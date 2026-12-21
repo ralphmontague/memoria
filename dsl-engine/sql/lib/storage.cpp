@@ -91,6 +91,11 @@
 
 namespace memoria::sql {
 
+// The file's helpers live in a named namespace, not an anonymous one, so that the
+// files this one is split into share them (docs/sql-architecture-design.md, M1).
+namespace storage_impl {}
+using namespace storage_impl;
+
 namespace lw = logos::writ;
 using P = CoreApiProfile;
 using CtrID = ApiProfileCtrID<P>;
@@ -101,7 +106,7 @@ using Objects = Multimap<RowId, UTinyInt>;
 using Names = Map<WritKey, WritDoc>;
 using Depends = Set<Varchar>;   // [referenced, referencing] as ordered bytes (T3)
 
-namespace {
+namespace storage_impl {
 
 CtrID ctr_id(uint64_t n)
 {
@@ -325,7 +330,7 @@ std::string name_key(uint64_t schema, char cls, std::string_view name) {
 // The unique keys a table may have.
 constexpr uint64_t MaxUniqueKeys = 63;
 
-}
+}   // namespace storage_impl
 
 bool indexable(const Table& t, const std::vector<int>& cols)
 {
@@ -333,7 +338,7 @@ bool indexable(const Table& t, const std::vector<int>& cols)
     return !cols.empty();
 }
 
-namespace {
+namespace storage_impl {
 
 // The column a table is clustered by (T1, T-f): its primary key's when that
 // is one column of an integer type; else -1 (a heap table). Keys of other
@@ -348,7 +353,7 @@ int cluster_column(const Table& t)
     return is_integer(t.cols[size_t(c)].type.id) ? c : -1;
 }
 
-}
+}   // namespace storage_impl
 
 int Table::find(std::string_view col) const noexcept
 {
@@ -360,7 +365,7 @@ int Table::find(std::string_view col) const noexcept
     return -1;
 }
 
-namespace {
+namespace storage_impl {
 thread_local const char* stack_top = nullptr;
 thread_local const char* stack_low = nullptr;   // the stack's end plus StackReserve; null: unknown
 // What stack_too_deep() compares with, one thread-local read on the hot path
@@ -413,7 +418,7 @@ fibers::mutex& the_statement_lock()
     }
     return *statement_lock;
 }
-}
+}   // namespace storage_impl
 
 StackAnchor::StackAnchor() noexcept
 {
@@ -491,12 +496,14 @@ bool stack_too_deep() noexcept
 
 // Bytes of stack left above the reserve; SIZE_MAX outside a statement or
 // where the stack's end is not known.
-static size_t stack_left() noexcept
+namespace storage_impl {
+size_t stack_left() noexcept
 {
     const char* here = static_cast<const char*>(__builtin_frame_address(0));
     if (!stack_top || !stack_low || here > stack_top) return SIZE_MAX;
     return here > stack_low ? size_t(here - stack_low) : 0;
 }
+}   // namespace storage_impl
 
 Unexpected stack_depth_error()
 {
@@ -704,7 +711,7 @@ Unexpected sql_error_at(std::string_view state, std::string message, uint32_t po
     return make_error(ErrorCode::INVALID_ARGUMENT, "{} (SQLSTATE {} at {})", message, state, pos);
 }
 
-namespace {
+namespace storage_impl {
 
 // A role this transaction read, dropped on the cluster's head by another
 // session's committed DROP ROLE (CL3's check and its writes).
@@ -714,9 +721,9 @@ Unexpected role_dropped(uint64_t rid)
                             std::format("A role this transaction refers to (RID {}) was dropped by another session.", rid));
 }
 
-}   // namespace
+}   // namespace storage_impl
 
-namespace {
+namespace storage_impl {
 
 // An SQL error's tail: " (SQLSTATE XXXXX)" or " (SQLSTATE XXXXX at N)" at the
 // end of its text.
@@ -746,9 +753,9 @@ SqlTail sql_tail(std::string_view text)
     return t;
 }
 
-}
+}   // namespace storage_impl
 
-namespace {
+namespace storage_impl {
 
 // The field after `mark` up to the next field or the tail; empty: none.
 std::string sql_field(const Error& e, std::string_view mark)
@@ -765,7 +772,7 @@ std::string sql_field(const Error& e, std::string_view mark)
     return text.substr(f + mark.size(), end - f - mark.size());
 }
 
-}
+}   // namespace storage_impl
 
 std::string sql_message(const Error& e)
 {
@@ -859,7 +866,7 @@ int pg_error_position(const Error& e, std::string_view text, size_t offset)
     return chars;
 }
 
-namespace {
+namespace storage_impl {
 
 Error error_of_fields(const Error& e, std::string_view query_field, std::string_view context, std::string_view tail,
                       std::optional<std::string> object = std::nullopt)
@@ -871,7 +878,7 @@ Error error_of_fields(const Error& e, std::string_view query_field, std::string_
                       context.empty() ? "" : ContextMark, context, object->empty() ? "" : ObjectMark, *object, tail);
 }
 
-}
+}   // namespace storage_impl
 
 Unexpected about(Unexpected&& e, const ErrorObject& o)
 {
@@ -908,9 +915,9 @@ Error with_object(Error&& e, const ErrorObject& o)
     return error_of_fields(e, sql_field(e, QueryMark), sql_context(e), text.substr(t.at), std::move(f));
 }
 
-namespace {
+namespace storage_impl {
 
-}
+}   // namespace storage_impl
 
 Error with_context_replaced(Error&& e, std::string_view context)
 {
@@ -1067,7 +1074,7 @@ struct Catalog {
 constexpr uint64_t TempBase = uint64_t(1) << 48;
 constexpr bool temp_id(uint64_t n) noexcept { return n >= TempBase; }
 
-namespace {
+namespace storage_impl {
 
 std::mutex temp_dir_mutex;
 std::string temp_dir_set;
@@ -1097,7 +1104,7 @@ std::optional<pid_t> session_file_pid(std::string_view name)
     return pid;
 }
 
-}
+}   // namespace storage_impl
 
 // A session's own OLTP store (SS-1): made at its first temporary relation,
 // in the sessions' directory, never durable (no consistency point: its
@@ -1150,7 +1157,7 @@ void Storage::set_temp_dir(std::string dir)
     temp_dir_set = std::move(dir);
 }
 
-namespace {
+namespace storage_impl {
 
 using SpillWords = Vector<UBigInt>;
 
@@ -1348,7 +1355,7 @@ private:
     CtrSharedPtr<ICtrApi<SpillWords, P>> ctr_;
 };
 
-}
+}   // namespace storage_impl
 
 std::string Storage::temp_dir()
 {
@@ -1741,7 +1748,7 @@ struct Storage::Shared {
     std::atomic<uint64_t> generation{};
 };
 
-namespace {
+namespace storage_impl {
 
 // P3.2 (docs/msqld-parallelism-design.md): a thread's read contexts, one per
 // OLTP store it reads (by the store's hub), and the head each opened last:
@@ -1850,7 +1857,7 @@ std::mutex exports_mutex;
 std::map<std::string, std::shared_ptr<SnapshotExport>, std::less<>> exports_by_id;
 std::atomic<uint32_t> exports_made{0};
 
-}
+}   // namespace storage_impl
 
 void Storage::close_thread_reads() noexcept
 {
@@ -4965,7 +4972,7 @@ struct Storage::Impl {
     Expected<void> load();
 };
 
-namespace {
+namespace storage_impl {
 std::atomic<bool> no_sync_stores{false};
 std::atomic<bool> no_sync_points{false};
 // The stores' parameters with the process's no_sync.
@@ -4974,7 +4981,7 @@ SWMRParams store_params(SWMRParams p = {})
     if (no_sync_stores.load(std::memory_order_relaxed)) p.no_sync();
     return p;
 }
-}
+}   // namespace storage_impl
 
 void set_store_no_sync(bool on, bool points) noexcept
 {
@@ -5067,9 +5074,9 @@ Expected<std::unique_ptr<Storage>> Storage::create(std::string oltp_path, bool o
     return std::move(s);
 }
 
-namespace {
+namespace storage_impl {
 void finish_resets(Storage::Impl& m);
-}
+}   // namespace storage_impl
 
 Expected<std::unique_ptr<Storage>> Storage::open(std::string path, StoreKind kind)
 {
@@ -5353,7 +5360,7 @@ Expected<void> Storage::save()
 
 Storage::~Storage() = default;
 
-namespace {
+namespace storage_impl {
 
 // The type's description (enum.hpp's) under the catalog's OIDs.
 int32_t describe_type(const UserType& u, uint32_t oid, uint32_t array_oid, std::string_view schema_name,
@@ -5402,7 +5409,7 @@ bool retype(SqlType& t, TypeId kind, int32_t from, int32_t to) noexcept
     return false;
 }
 
-}
+}   // namespace storage_impl
 
 Expected<void> Storage::Impl::load()
 {
@@ -6203,7 +6210,7 @@ Expected<void> Storage::import_snapshot(std::string_view id, bool serializable, 
 }
 // Branches (docs/sql-branches-design.md, BR2).
 
-namespace {
+namespace storage_impl {
 
 [[gnu::cold]] Unexpected no_branches()
 {
@@ -6234,7 +6241,7 @@ bool has_branch(ISWMRStore<P>& store, std::string_view name)
     return false;
 }
 
-}
+}   // namespace storage_impl
 
 bool Storage::has_branches() const noexcept { return bool(impl_->sh->swmr); }
 
@@ -6289,7 +6296,7 @@ Expected<std::unique_ptr<Storage>> Storage::open_branch(std::string_view name) c
     return std::move(s);
 }
 
-namespace {
+namespace storage_impl {
 
 // The history as the SQL functions see it (BR3): every snapshot's info by
 // its ID's text, the branches' heads. A point is a persistent snapshot or a
@@ -6371,9 +6378,9 @@ Expected<size_t> resolve_at(const HistoryView& h, std::string_view branch, std::
     return sql_error("22023", std::format("branch \"{}\" has no point at or before {}", branch, at));
 }
 
-}
+}   // namespace storage_impl
 
-namespace {
+namespace storage_impl {
 
 // A commit of the store (a branch made, deleted, reset): the store's one
 // writer, a point at once; every open branch's view after it.
@@ -6418,9 +6425,9 @@ void commit_point(W& w)
     }
 }
 
-}
+}   // namespace storage_impl
 
-namespace {
+namespace storage_impl {
 
 // A branch's operation is the store's: its thread's (G-R1: a function that
 // called memoria_branch ran on another thread and used the store there).
@@ -6431,7 +6438,7 @@ namespace {
                             "(docs/msqld-parallelism-design.md, P3.2).");
 }
 
-}
+}   // namespace storage_impl
 
 Expected<void> Storage::create_branch(std::string_view name, std::string_view at)
 {
@@ -6461,7 +6468,7 @@ Expected<void> Storage::create_branch(std::string_view name, std::string_view at
     });
 }
 
-namespace {
+namespace storage_impl {
 
 // BR-L6: a branch with sessions (a server's, told by `in_use`; else the
 // open Storage of it) is not deleted or reset.
@@ -6541,7 +6548,7 @@ void finish_resets(Storage::Impl& m)
     }
 }
 
-}
+}   // namespace storage_impl
 
 Expected<void> Storage::delete_branch(std::string_view name, std::optional<bool> in_use)
 {
@@ -8281,10 +8288,10 @@ Expected<std::unique_ptr<Storage>> Storage::open_cluster(std::string path, std::
     return std::move(s);
 }
 
-namespace {
+namespace storage_impl {
 // Tests' crash points of a two-phase commit (Database::set_two_phase_hook).
 std::function<void (int)> two_phase_hook;
-}
+}   // namespace storage_impl
 
 void Storage::set_two_phase_hook(std::function<void (int step)> fn)
 {
@@ -8375,9 +8382,9 @@ std::string Storage::bootstrap_name(std::string_view login) const
     return role(login) ? std::string("postgres") : std::string(login);
 }
 
-namespace {
+namespace storage_impl {
 size_t catalog_role_references(const Storage::Shared& sh, uint64_t rid);
-}
+}   // namespace storage_impl
 
 size_t Storage::role_references(uint64_t rid) const
 {
@@ -8406,7 +8413,7 @@ std::vector<std::pair<std::string, size_t>> Storage::joined_role_references(uint
     return r;
 }
 
-namespace {
+namespace storage_impl {
 size_t catalog_role_references(const Storage::Shared& sh, uint64_t rid)
 {
     auto c = sh.catalog.load();
@@ -8435,9 +8442,9 @@ size_t catalog_role_references(const Storage::Shared& sh, uint64_t rid)
     }
     return n;
 }
-} // namespace
+}   // namespace storage_impl
 
-namespace {
+namespace storage_impl {
 // CC2: the cluster's writer is held by sessions of other databases (other
 // registries' entries): a wait for it shows in pg_stat_activity and makes
 // no edge of this database's graph.
@@ -8448,7 +8455,7 @@ Storage::WaitHooks cluster_hooks(const Storage::WaitHooks& h)
     c.tag = h.tag;
     return c;
 }
-}
+}   // namespace storage_impl
 
 Expected<Storage*> Storage::cluster_writing()
 {
@@ -8468,7 +8475,7 @@ Expected<Storage*> Storage::cluster_writing()
     return &c;
 }
 
-namespace {
+namespace storage_impl {
 
 // The roles a catalog refers to (owners, ACL items, default privileges,
 // policies): the bootstrap superuser (0) and PUBLIC not among them.
@@ -8491,7 +8498,7 @@ void role_refs(const Catalog& c, std::unordered_set<uint64_t>& out)
     }
 }
 
-} // namespace
+}   // namespace storage_impl
 
 // C3: a commit that newly refers to a role checks that the role is in the
 // cluster's last commit, holding the cluster's writer through its own commit
@@ -8976,7 +8983,7 @@ Expected<void> Storage::drop_sequence(std::string_view key)
     return {};
 }
 
-namespace {
+namespace storage_impl {
 
 // A nextval's step from a state (its value, or 2200H), PostgreSQL's.
 template <typename State>
@@ -9007,7 +9014,7 @@ Expected<int64_t> advance(const Sequence& q, State& st)
     return v;
 }
 
-}
+}   // namespace storage_impl
 
 // nextval and setval write the snapshot (S2, W): the writer taken (waited
 // for: lock_timeout), the transaction's state changed; a statement outside a
@@ -9132,11 +9139,11 @@ const Index* Storage::index(std::string_view name) const
     return it == impl_->cat().indexes.end() ? nullptr : &it->second;
 }
 
-namespace {
+namespace storage_impl {
 template <typename Fn>
 Expected<std::string> rewrite_view_refs(const std::string& sql, Fn&& fn);
 std::string quote_ident(std::string_view name);
-}
+}   // namespace storage_impl
 
 Expected<void> Storage::create_table(std::shared_ptr<Table> t)
 {
@@ -9295,7 +9302,7 @@ std::string index_key_names(const Index& ix, const Table& t)
     return r;
 }
 
-namespace {
+namespace storage_impl {
 
 // The columns an expression reads (unqualified, as an index's: its table's).
 void columns_read(const ast::Expr& e, std::vector<std::string>& r)
@@ -9325,7 +9332,7 @@ ast::ExprP renamed_copy(const ast::ExprP& e, const std::vector<std::pair<std::st
     return c;
 }
 
-}
+}   // namespace storage_impl
 
 // G10: a derived index's expressions over `after`'s names (columns matched by
 // attnum with `before`'s; copies: the AST is shared with older catalogs);
@@ -9414,7 +9421,7 @@ std::string index_sql(const Index& ix, const Table& t, std::string_view schema)
     return sql;
 }
 
-namespace {
+namespace storage_impl {
 
 // P1e: a partition's references end with its parent's RID (E3: ATTACH and
 // DETACH PARTITION change it).
@@ -9425,7 +9432,7 @@ void set_parent_ref(ObjDoc& o, uint64_t before, uint64_t parent)
     if (parent) o.refs.push_back(parent);
 }
 
-}
+}   // namespace storage_impl
 
 Expected<void> Storage::reparent(std::string_view key, std::shared_ptr<Table> nt)
 {
@@ -10054,12 +10061,14 @@ Expected<void> Storage::set_fkey_links(std::string_view key, std::string_view na
 }
 
 // The relation's OID before it is written (its write_on's).
-static std::optional<uint64_t> relation_rid(const auto& cat, std::string_view key)
+namespace storage_impl {
+std::optional<uint64_t> relation_rid(const auto& cat, std::string_view key)
 {
     if (auto it = cat.tables.find(key); it != cat.tables.end()) return it->second->oid;
     if (auto it = cat.views.find(key); it != cat.views.end()) return it->second.oid;
     return std::nullopt;
 }
+}   // namespace storage_impl
 
 Expected<void> Storage::create_trigger(std::string_view key, Trigger tr, std::string sql)
 {
@@ -10223,7 +10232,7 @@ Expected<std::vector<std::pair<std::string, uint64_t>>> Storage::dependents(std:
     return r;
 }
 
-namespace {
+namespace storage_impl {
 
 // The table references of a query that name relations (not CTEs, not functions).
 void table_refs_of(const ast::Query& q, std::vector<const ast::TableRef*>& out, std::vector<std::string>& ctes);
@@ -10345,7 +10354,7 @@ Expected<std::string> rewrite_view_refs(const std::string& sql, Fn&& fn)
     return out;
 }
 
-}
+}   // namespace storage_impl
 
 std::vector<std::pair<std::string, std::string>> query_relations(const ast::Query& q)
 {
@@ -11671,7 +11680,7 @@ Expected<std::optional<Inspection>> Inspection::open(SnpSharedPtr<IMemorySnapsho
     return std::optional<Inspection>(std::move(in));
 }
 
-namespace {
+namespace storage_impl {
 
 void json_string(std::string_view v, std::string& out)
 {
@@ -11692,7 +11701,7 @@ void json_string(std::string_view v, std::string& out)
     out += '"';
 }
 
-}
+}   // namespace storage_impl
 
 Expected<void> Inspection::rows(uint64_t oid, const std::function<bool (int64_t rid, std::string_view json)>& fn,
                                 uint64_t from) const
