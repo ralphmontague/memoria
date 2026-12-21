@@ -431,6 +431,21 @@ before the statement's start (transaction control, the session's statements), it
 whether it is DDL's. `execute_statement` and `run_ddl` dispatch through it, in place of
 their switches. A kind added to `SK` without an entry fails to compile, by its name.
 
+`binder.cpp` (12,289 lines) is split the same way into `lib/binder/`: 11 files, by the file's
+own sections; the largest, `functions.cpp`, is 2.6k lines.
+
+The split's cost (`database.cpp`; scripts/perf-probe.sh on `build/release` sql_bench, the median
+of 5 runs of 100k rows, before the split and after). It is within ±0.25 % but for foreign keys and
+partitions:
+- part-fk-insert +0.81 %, part-range-insert +0.57 %, plain-fk-insert +0.53 %;
+- view-insert +0.14 %, insert +0.08 %, update −0.05 %, part-trig-insert −0.16 %,
+  plain-insert −0.19 %, plain-trig-insert −0.24 %;
+- join and point (controls) unchanged.
+
+The checks of a row now live in another file from the INSERT that calls them, so they are no
+longer inlined across the two. If it matters, the hot helpers move into the header as inline
+functions, or the library builds with LTO.
+
 M1 can run in parallel with M0: it moves code and changes nothing in it. M2 and M3 need M0's views.
 M4 is the largest: the binder is 12k lines and `database.cpp` 25k over `ast::`.
 

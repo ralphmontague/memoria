@@ -1252,7 +1252,7 @@ Expected<Value> plpgsql_trigger(const Function& f, const TriggerCall& call, Ctx&
 std::string trigger_def(const Storage& st, const Table& t, const Trigger& tr, bool pretty = false);
 // F-L10: the function may write (a volatile one whose body has DML, calls
 // nextval or setval, or a user function that may); a text calls one that may
-// (binder.cpp; msqld's routing of a read).
+// (lib/binder; msqld's routing of a read).
 class Storage;
 bool function_may_write(const Storage& st, const Function& f, int depth = 0);
 bool function_names_branches(const Storage& st, const Function& f, int depth = 0);
@@ -2687,7 +2687,7 @@ private:
     std::vector<SqlType>& params_;
     int next_cte_{1};
     std::vector<CteDef*> cte_env_;
-    std::vector<std::shared_ptr<CteDef>> outer_defs_;   // G6: outer_ctes' (shared: CteDef is binder.cpp's)
+    std::vector<std::shared_ptr<CteDef>> outer_defs_;   // G6: outer_ctes' (shared: CteDef is lib/binder/internal.hpp's)
 };
 
 // G4, G10: an expression of immutable functions only (PostgreSQL's
