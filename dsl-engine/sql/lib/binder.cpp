@@ -53,6 +53,11 @@
 
 namespace memoria::sql {
 
+// The file's helpers live in a named namespace, not an anonymous one, so that the
+// files this one is split into share them (docs/sql-architecture-design.md, M1).
+namespace binder_impl {}
+using namespace binder_impl;
+
 // G15: a collation by its name: pg_catalog's (the built-ins), then a user
 // one's by the scope (its schema's, or the search path's).
 Expected<uint16_t> collation_named(std::string_view name, const TypeScope* scope)
@@ -284,7 +289,7 @@ struct Unit {
     int lo{}, hi{};   // its slots in the FROM's row
 };
 
-namespace {
+namespace binder_impl {
 
 // A set of a FROM's units, any number of them (Q-R31: a uint64_t, a 65th unit
 // was undefined behaviour: wrong rows, a crash). Bits past the words are 0.
@@ -820,7 +825,7 @@ bool contains_agg(const BExpr& e)
     return false;
 }
 
-}
+}   // namespace binder_impl
 
 // ---- keys, remapping, slots
 
@@ -2862,7 +2867,8 @@ Expected<void> Binder::agg_type(AggSpec& spec, const std::string& name)
 // of it. `upto`: the names visible (a WINDOW entry: the ones before it).
 using NamedWindows = std::vector<std::pair<std::string, std::shared_ptr<ast::WindowDef>>>;
 
-static Expected<ast::WindowDef> resolved_window(const ast::WindowDef& d, const NamedWindows* named, size_t upto, bool in_clause)
+namespace binder_impl {
+Expected<ast::WindowDef> resolved_window(const ast::WindowDef& d, const NamedWindows* named, size_t upto, bool in_clause)
 {
     if (d.ref.empty()) return d;
     const ast::WindowDef* base = nullptr;
@@ -2896,8 +2902,9 @@ static Expected<ast::WindowDef> resolved_window(const ast::WindowDef& d, const N
     if (r.order.empty()) r.order = b.order;
     return r;
 }
+}   // namespace binder_impl
 
-namespace {
+namespace binder_impl {
 bool has_column_ref(const BExpr& e);
 
 // H-R6: the first column reference's position (parse_clause.c's
@@ -2911,7 +2918,7 @@ ast::Pos first_column_pos(const Expr& x)
     }
     return 0;
 }
-}
+}   // namespace binder_impl
 
 // A window function (Q6, 6.5): its arguments, partition and order bound in the
 // query's scope (aggregates allowed: they are the grouping's); the call is a
@@ -3179,7 +3186,7 @@ Expected<BExprP> Binder::window(const Expr& e, Scope& s)
     return r;
 }
 
-namespace {
+namespace binder_impl {
 
 // PostgreSQL's parameters of the functions that take arguments by name: the
 // name, and the default as a literal ("" required; "s:" a string, "b:" a
@@ -3213,7 +3220,7 @@ const std::vector<NamedParams>& named_params()
     return table;
 }
 
-}
+}   // namespace binder_impl
 
 Expected<std::optional<Expr>> Binder::named_args(const Expr& e, Scope& s)
 {
@@ -3345,7 +3352,7 @@ Expected<std::optional<Expr>> Binder::named_args(const Expr& e, Scope& s)
 
 // ---- user functions (docs/sql-functions-design.md, F1)
 
-namespace {
+namespace binder_impl {
 
 std::pair<std::string, std::string> split_fn_name(const std::string& n)
 {
@@ -3384,7 +3391,7 @@ bool same_type(SqlType a, SqlType b)
     return true;
 }
 
-}
+}   // namespace binder_impl
 
 bool Binder::user_before_catalog(const std::string& name) const
 {
@@ -5927,7 +5934,7 @@ Expected<BExprP> Binder::builtin_func(const Expr& e, Scope& s)
 
 // ---- FROM
 
-namespace {
+namespace binder_impl {
 
 // A plan reads its correlation frame (BK::outer) itself, not in a subquery's.
 bool correlated(const BExpr& e)
@@ -6013,7 +6020,7 @@ Expected<void> check_recursive_term(const Plan& p, int cte, const std::string& n
     return {};
 }
 
-}
+}   // namespace binder_impl
 
 Expected<PlanP> Binder::unknowns_as_text(PlanP p)
 {
@@ -6965,7 +6972,7 @@ Expected<PlanP> Binder::relation_body(const TableRef& t, Scope& s)
     return plan;
 }
 
-namespace {
+namespace binder_impl {
 
 bool is_lateral_unit(const PlanP& p)
 {
@@ -6992,7 +6999,7 @@ PlanP lateral_join(const PlanP& unit, PlanP in, const std::vector<int>& map, ast
     return j;
 }
 
-}
+}   // namespace binder_impl
 
 bool key_compatible(SqlType col, SqlType val)
 {
@@ -7260,7 +7267,7 @@ std::vector<std::pair<uint32_t, BExprP>> column_equalities(const BExprP& pred)
     return r;
 }
 
-namespace {
+namespace binder_impl {
 
 void conjuncts_of(const BExprP& e, std::vector<BExprP>& out)
 {
@@ -7293,7 +7300,7 @@ BExprP and_all(const std::vector<BExprP>& cs)
     return r;
 }
 
-}
+}   // namespace binder_impl
 
 // A FROM item: units and conjuncts for the inner joins (flatten), one plan for
 // an outer join.
@@ -8150,7 +8157,7 @@ Expected<PlanP> Binder::from_clause(const Query& q, Scope& s)
 
 // ---- queries
 
-namespace {
+namespace binder_impl {
 
 // Grouped: group expressions to their slots, aggregates after them.
 Expected<BExprP> regroup(const BExprP& e, const std::vector<BExprP>& groups, int ngroups, int gid)
@@ -8326,7 +8333,7 @@ Expected<void> no_other_constant(const Expr& e, std::string_view clause)
     return {};
 }
 
-}
+}   // namespace binder_impl
 
 Expected<PlanP> Binder::select(const Query& q, Scope* parent, std::vector<BExprP>* corr)
 {
@@ -9358,7 +9365,7 @@ Expected<Binder::Returning> Binder::bind_returning(std::span<const SelectItem> i
     return r;
 }
 
-namespace {
+namespace binder_impl {
 
 const Expr* first_subquery_of(const Expr& e)
 {
@@ -9375,7 +9382,7 @@ bool has_subquery(const Expr& e)
     return first_subquery_of(e) != nullptr;
 }
 
-}
+}   // namespace binder_impl
 
 const ast::Expr* first_subquery(const ast::Expr& e)
 {
@@ -9475,7 +9482,7 @@ Expected<BExprP> Binder::bind_check_over(const ast::Expr& x, const Table& t)
     return boolean(e, "CHECK");
 }
 
-namespace {
+namespace binder_impl {
 
 struct BuiltinProc {
     std::string_view name;
@@ -9486,7 +9493,7 @@ constexpr BuiltinProc BuiltinProcs[] = {
 #include "pg_builtin_procs.inc"
 };
 
-}
+}   // namespace binder_impl
 
 Unexpected missing_function(std::string_view signature, std::string_view name, size_t nargs)
 {
@@ -9515,7 +9522,7 @@ Unexpected missing_function(std::string_view signature, std::string_view name, s
                                      ? "You might need to add explicit type casts." : "");
 }
 
-namespace {
+namespace binder_impl {
 
 bool immutable_in(const BExpr& e, Storage* inline_st, int depth);
 
@@ -9550,7 +9557,7 @@ bool inlined_immutable(Storage& st, const Function& f, int depth)
     return x && immutable_in(**x, &st, depth + 1);
 }
 
-}
+}   // namespace binder_impl
 
 bool immutable_after_planning(Storage& st, const BExpr& e, int depth)
 {
@@ -9562,7 +9569,7 @@ bool immutable_expr(const BExpr& e)
     return immutable_in(e, nullptr, 0);
 }
 
-namespace {
+namespace binder_impl {
 
 bool immutable_in(const BExpr& e, Storage* inline_st, int depth)
 {
@@ -9606,7 +9613,7 @@ bool immutable_in(const BExpr& e, Storage* inline_st, int depth)
     return true;
 }
 
-}
+}   // namespace binder_impl
 
 Expected<BExprP> Binder::bind_generated(const Table& t, size_t col, bool validate)
 {
@@ -10093,7 +10100,7 @@ const char* Binder::view_level(const View& v, bool check_cols, ViewLevel& out)
     return nullptr;
 }
 
-namespace {
+namespace binder_impl {
 
 Unexpected view_not_updatable_error(const View& v, char cmd, const char* why)
 {
@@ -10110,7 +10117,7 @@ Unexpected view_not_updatable_error(const View& v, char cmd, const char* why)
     }
 }
 
-}
+}   // namespace binder_impl
 
 const char* view_not_updatable(Storage& st, const View& v, bool check_cols)
 {
@@ -10121,7 +10128,7 @@ const char* view_not_updatable(Storage& st, const View& v, bool check_cols)
     return b.view_level(v, check_cols, lv);
 }
 
-namespace {
+namespace binder_impl {
 
 int updatable_events(Storage& st, std::string_view key, bool include_triggers, const std::vector<int>* cols, int depth)
 {
@@ -10153,7 +10160,7 @@ int updatable_events(Storage& st, std::string_view key, bool include_triggers, c
     return events | auto_events;
 }
 
-}
+}   // namespace binder_impl
 
 int relation_updatable_events(Storage& st, std::string_view key, bool include_triggers, const std::vector<int>* cols)
 {
@@ -10223,7 +10230,7 @@ Expected<std::vector<int>> TargetView::written(const std::vector<int>& cols) con
 
 // ---- G16: row security (docs/sql-pg-gaps-design.md)
 
-namespace {
+namespace binder_impl {
 
 BExprP int8_const(int64_t v)
 {
@@ -10241,7 +10248,7 @@ BExprP bool_call(Fn f, std::vector<BExprP> args)
     return call(f, SqlType{TypeId::boolean}, std::move(args));
 }
 
-}
+}   // namespace binder_impl
 
 BExprP bool_and(BExprP a, BExprP b)
 {
@@ -10368,7 +10375,7 @@ Expected<void> Binder::rls_checks(const Table& t, char cmd, bool select, Checks&
 
 // ---- arrays (docs/sql-pg-compat-design.md, P1)
 
-namespace {
+namespace binder_impl {
 
 // An array's element type for an element of type `t`: its own (unknown: text).
 SqlType elem_type_of(SqlType t)
@@ -10376,7 +10383,7 @@ SqlType elem_type_of(SqlType t)
     return t.id == TypeId::unknown ? SqlType{TypeId::text} : SqlType{t.id, t.mod};
 }
 
-}
+}   // namespace binder_impl
 
 Expected<BExprP> Binder::array_expr(const Expr& e, Scope& s)
 {
@@ -10893,7 +10900,7 @@ Expected<BExprP> Binder::array_func(const std::string& name, std::vector<BExprP>
 
 // ---- json and jsonb (docs/sql-json-design.md, J2)
 
-namespace {
+namespace binder_impl {
 
 bool is_json_type(TypeId t) noexcept
 {
@@ -10917,7 +10924,7 @@ SqlType json_result(JsonFn f, SqlType jt)
     }
 }
 
-}
+}   // namespace binder_impl
 
 Expected<BExprP> Binder::ts_binop(std::string_view op, BExprP a, BExprP b)
 {
@@ -11225,7 +11232,7 @@ Expected<BExprP> Binder::json_key_arg(BExprP e)
     return c;
 }
 
-namespace {
+namespace binder_impl {
 
 // An input's ENCODING: PostgreSQL converts the bytea from it (pg_convert_from);
 // UTF16 and UTF32 are no server encodings (Q-R24: they were taken as UTF8).
@@ -11251,7 +11258,7 @@ BExprP bool_const(bool b)
     return constant(Value::of_bool(b), SqlType{TypeId::boolean});
 }
 
-}
+}   // namespace binder_impl
 
 Expected<BExprP> Binder::json_formatted(BExprP v, const ast::JsonFormat& f, bool implicit, uint32_t pos)
 {
@@ -11532,7 +11539,7 @@ ast::Pos leftmost_pos(const Expr& x)
     return p;
 }
 
-namespace {
+namespace binder_impl {
 
 bool has_subplan_or_agg(const BExpr& e)
 {
@@ -11566,7 +11573,7 @@ bool has_column_ref(const BExpr& e)
     return false;
 }
 
-}
+}   // namespace binder_impl
 
 // A SQL/JSON function's context item: jsonb (a string's text parsed, json's cast;
 // transformJsonValueExpr's).
