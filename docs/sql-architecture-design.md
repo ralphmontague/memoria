@@ -426,6 +426,10 @@ the catalog's format version and migrates on load.
 statement family over one internal header, `internal.hpp`. The split is mechanical, by a
 script over the file's top-level entities: a type, template or inline function used by
 another file moved into the header, and a function so used left a declaration there.
+A statement's handlers are one table by its kind (`lib/session/handlers.cpp`): what runs
+before the statement's start (transaction control, the session's statements), its run, and
+whether it is DDL's. `execute_statement` and `run_ddl` dispatch through it, in place of
+their switches. A kind added to `SK` without an entry fails to compile, by its name.
 
 M1 can run in parallel with M0: it moves code and changes nothing in it. M2 and M3 need M0's views.
 M4 is the largest: the binder is 12k lines and `database.cpp` 25k over `ast::`.

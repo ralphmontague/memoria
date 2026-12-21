@@ -1092,6 +1092,280 @@ Expected<void> run_maintenance(Prepared& p)
     return {};
 }
 
+// BEGIN: before the statement's start.
+Expected<void> control_begin(Prepared& p)
+{
+    [[maybe_unused]] auto& st = *p.engine->st;
+    [[maybe_unused]] const Stmt& s = *p.stmt;
+    if (st.in_transaction()) {
+        notice(p, "25001", "there is already a transaction in progress", {}, "WARNING");
+        return {};
+    }
+    end_transaction_modes(*p.engine);
+    LOGOS_TRY_VOID(st.begin());
+    p.engine->txn_settings = p.engine->settings;
+    LOGOS_TRY_VOID(set_transaction_modes(*p.engine, s.values));
+    // CC7 (docs/msqld-concurrency-design.md): READ WRITE said is a
+    // writer's transaction, the branch's writer taken now (one
+    // snapshot, the head's); a plain BEGIN takes it at its first write.
+    if (std::ranges::contains(s.values, std::string_view("transaction_read_only=off"))) {
+        set_writer_timeouts(*p.engine);
+        auto w = st.begin_statement(true);
+        if (!w) {
+            // Not begun: the session as before the BEGIN.
+            (void)st.rollback();
+            end_transaction_modes(*p.engine, true);
+            return w;
+        }
+    }
+    return {};
+}
+
+// SET TRANSACTION: before the statement's start.
+Expected<void> control_set_transaction(Prepared& p)
+{
+    [[maybe_unused]] auto& st = *p.engine->st;
+    [[maybe_unused]] const Stmt& s = *p.stmt;
+    if (s.object_kind == "snapshot") return set_transaction_snapshot(p);
+    if (s.or_replace) {
+        // SET SESSION CHARACTERISTICS AS TRANSACTION: the defaults.
+        for (const auto& m: s.values) {
+            const auto eq = m.find('=');
+            if (m.starts_with("transaction_deferrable")) continue;
+            LOGOS_TRY_VOID(set_setting(*p.engine, "default_" + m.substr(0, eq), {m.substr(eq + 1)}));
+        }
+        return {};
+    }
+    if (!st.in_transaction()) {
+        notice(p, "25P01", "SET TRANSACTION can only be used in transaction blocks", {}, "WARNING");
+        return {};
+    }
+    return set_transaction_modes(*p.engine, s.values);
+}
+
+// CHECKPOINT: before the statement's start.
+Expected<void> control_checkpoint(Prepared& p)
+{
+    [[maybe_unused]] auto& st = *p.engine->st;
+    [[maybe_unused]] const Stmt& s = *p.stmt;
+    // CL7: a superuser's or pg_checkpoint's member's (ExecCheckpoint's).
+    if (st.has_roles() && !has_privs_of(st, current_who(*p.engine), PgCheckpoint)) {
+        return sql_error_detail_hint("42501", "permission denied to execute CHECKPOINT command",
+                                     "Only roles with privileges of the \"pg_checkpoint\" role may execute this command.", "");
+    }
+    if (st.in_transaction()) {
+        p.engine->checkpoint_pending = true;
+        return {};
+    }
+    return st.save();
+}
+
+// COMMIT, ROLLBACK: before the statement's start.
+Expected<void> control_commit(Prepared& p)
+{
+    [[maybe_unused]] auto& st = *p.engine->st;
+    [[maybe_unused]] const Stmt& s = *p.stmt;
+    if (s.kind == SK::commit && (s.object_kind == "commit" || s.object_kind == "rollback")) {
+        // COMMIT PREPARED, ROLLBACK PREPARED: no transaction is prepared here.
+        if (st.in_transaction()) {
+            return sql_error("25001", std::format("{} PREPARED cannot run inside a transaction block",
+                                                  s.object_kind == "commit" ? "COMMIT" : "ROLLBACK"));
+        }
+        return sql_error("42704", std::format("prepared transaction with identifier \"{}\" does not exist", s.target));
+    }
+    if (!st.in_transaction()) {
+        notice(p, "25P01", "there is no transaction in progress", {}, "WARNING");
+        return {};
+    }
+    if (s.kind == SK::commit && s.object_kind == "prepare") {
+        // PREPARE TRANSACTION (PostgreSQL's with max_prepared_transactions
+        // = 0): refused, its transaction rolled back. A transaction of
+        // temporary objects first (XACT_FLAGS_ACCESSEDTEMPNAMESPACE).
+        // Its deferred checks first (PrepareTransaction's AfterTriggerFireDeferred).
+        Ctx dctx{&st, p.run_pool, p.params, {}, {}, {}};
+        EngineSession dsession(*p.engine);
+        dctx.session = &dsession;
+        auto deferred = fk_check_deferred(st, p.engine->fk_defer, dctx, [](const ForeignKey&) { return true; });
+        auto err = !deferred ? Unexpected(std::move(deferred.error()))
+            : st.temp_touched()
+            ? sql_error("0A000", "cannot PREPARE a transaction that has operated on temporary objects")
+            : sql_error_detail_hint("55000", "prepared transactions are disabled", "",
+                                    "Set \"max_prepared_transactions\" to a nonzero value.");
+        end_transaction_modes(*p.engine, true);
+        (void)st.rollback();
+        forget_rolled_back(st);
+        notify_at_end(*p.engine, false);
+        if (p.engine->cursors) cursors_at_end(*p.engine->cursors, false);
+        return err;
+    }
+    {
+        if (s.kind == SK::commit) {
+            // FK3: the deferred checks, then ON COMMIT's actions.
+            Ctx ctx{&st, p.run_pool, p.params, {}, {}, {}};
+            EngineSession session(*p.engine);
+            ctx.session = &session;
+            auto a = fk_check_deferred(st, p.engine->fk_defer, ctx, [](const ForeignKey&) { return true; });
+            if (a) a = on_commit_actions(st);
+            if (!a) {
+                // PostgreSQL's: an error at the commit rolls it back.
+                end_transaction_modes(*p.engine, true);
+                (void)st.rollback();
+                forget_rolled_back(st);
+                notify_at_end(*p.engine, false);
+                return a;
+            }
+        }
+        end_transaction_modes(*p.engine, s.kind == SK::rollback);
+        auto r = s.kind == SK::commit ? st.commit() : st.rollback();
+        if (s.kind == SK::rollback || !r) forget_rolled_back(st);
+        notify_at_end(*p.engine, s.kind == SK::commit && r);
+        if (p.engine->cursors) cursors_at_end(*p.engine->cursors, r && s.kind == SK::commit);
+        if (r) checkpoint_at_end(p);
+        return r;
+    }
+}
+
+// CLOSE CURSOR: before the statement's start.
+Expected<void> control_close_cursor(Prepared& p)
+{
+    [[maybe_unused]] auto& st = *p.engine->st;
+    [[maybe_unused]] const Stmt& s = *p.stmt;
+    if (s.name.empty()) {
+        if (p.engine->cursors) p.engine->cursors->by_name.clear();
+        return {};
+    }
+    if (!p.engine->cursors || !p.engine->cursors->by_name.erase(s.name)) {
+        return sql_error("34000", std::format("cursor \"{}\" does not exist", s.name));
+    }
+    return {};
+}
+
+// LISTEN, UNLISTEN, NOTIFY: before the statement's start.
+Expected<void> control_notify(Prepared& p)
+{
+    [[maybe_unused]] auto& st = *p.engine->st;
+    [[maybe_unused]] const Stmt& s = *p.stmt;
+    if (s.kind == SK::notify) {
+        LOGOS_TRY_VOID(queue_notify(*p.engine, s.name, s.values.empty() ? std::string_view{} : std::string_view(s.values[0])));
+        if (!st.in_transaction()) notify_at_end(*p.engine, true);
+        return {};
+    }
+    session_of(*p.engine);
+    p.engine->listens.emplace_back(s.kind == SK::listen ? 'l' : 'u', s.name);
+    if (!st.in_transaction()) notify_at_end(*p.engine, true);
+    return {};
+}
+
+// SET: before the statement's start.
+Expected<void> control_set(Prepared& p)
+{
+    [[maybe_unused]] auto& st = *p.engine->st;
+    [[maybe_unused]] const Stmt& s = *p.stmt;
+    Engine& e = *p.engine;
+    const bool path = lower_ascii(s.name) == "search_path";
+    const ParamDef* def = path ? nullptr : find_param(s.name);
+    const std::string key = def ? lower_ascii(def->name) : std::string();
+    if (s.local && !in_local_scope(e)) {
+        // PostgreSQL's: until the transaction's end; outside one, nothing
+        // (Q-R27: a session beside another's transaction took that one's).
+        notice(p, "25P01", "SET LOCAL can only be used in transaction blocks", {}, "WARNING");
+        return {};
+    }
+    if (s.local && e.implicit_warn) notice(p, "25P01", "SET LOCAL can only be used in transaction blocks", {}, "WARNING");
+    if (s.values.empty() && lower_ascii(s.name) == "all") {
+        // RESET ALL: every setting the session set, its user and the
+        // transaction's modes apart (PostgreSQL's).
+        return reset_all(e, false);
+    }
+    if (key == "temp_buffers" && !s.values.empty() && st.session_store_made()) {
+        // PostgreSQL's check_temp_buffers: the session store's cache is set when it is made.
+        return sql_error_detail_hint("22023", std::format("invalid value for parameter \"temp_buffers\": {}", s.values[0]),
+                                     "\"temp_buffers\" cannot be changed after any temporary tables have been accessed in the session.", "");
+    }
+    remember_session_set(e, s.name, s.local);
+    if (key == "application_name" && s.values.size() == 1) {
+        // The cut's NOTICE, PostgreSQL's truncate_identifier.
+        const auto clean = clean_application_name(s.values[0]);
+        std::string full;
+        for (char c: s.values[0]) {
+            const auto b = uint8_t(c);
+            full += b < 32 || b > 126 ? std::format("\\x{:02x}", b) : std::string(1, c);
+        }
+        if (full.size() > 63) notice(p, "42622", std::format("identifier \"{}\" will be truncated to \"{}\"", full, clean));
+    }
+    return set_setting(e, s.name, s.values);
+}
+
+// DEALLOCATE: before the statement's start.
+Expected<void> control_deallocate(Prepared& p)
+{
+    [[maybe_unused]] auto& st = *p.engine->st;
+    [[maybe_unused]] const Stmt& s = *p.stmt;
+    if (s.name.empty()) {
+        if (p.engine->prepared) p.engine->prepared->by_name.clear();
+        return {};
+    }
+    if (!p.engine->prepared || !p.engine->prepared->by_name.erase(s.name)) {
+        return sql_error("26000", std::format("prepared statement \"{}\" does not exist", s.name));
+    }
+    return {};
+}
+
+// SELECT, EXPLAIN, SHOW: the query's rows, to its producer, its sink or its rows.
+Expected<void> run_query(Prepared& p, Ctx& ctx)
+{
+    auto& st = *p.engine->st;
+    LOGOS_TRY(auto rows_scope, run_cte_stmts(p, ctx));   // G6
+    (void)rows_scope;
+    p.rows = Rows(p.plan->types);
+    p.rows_plan = p.plan;
+    // W1 (docs/sql-work-mem.md): a query's rows release the strings
+    // made for them; its consumers here copy (Rows) or read (a sink).
+    ctx.release_rows = true;
+    if (p.producer) {
+        // SS6c: each row into the producer's batch, a full one
+        // taken before the run goes on.
+        auto& r = *p.producer;
+        r.batch = Rows(p.plan->types);
+        LOGOS_TRY(bool ok, run(*p.plan, ctx, [&](RowRef row) -> Expected<bool> {
+            LOGOS_TRY(uint32_t n, r.batch.append(row));
+            p.streamed++;
+            if (r.drain) {
+                // SS6d: drained past work_mem, the rows not taken to a table.
+                if (n % 64 == 63 && ctx.work_mem > 0 && int64_t(r.batch.bytes()) > ctx.work_mem) {
+                    LOGOS_TRY_VOID(rows_to_table(st, r.table, r.batch, r.next, p.plan->types));
+                    r.batch.clear();
+                    r.next = 0;
+                }
+            }
+            else if (n - r.next + 1 >= BatchRows || (n % 16 == 15 && r.batch.bytes() >= BatchBytes)) {
+                hand_over(p);
+            }
+            return !p.stop_rows;   // stopped by its consumer: not an error
+        }));
+        (void)ok;
+        return {};
+    }
+    if (p.sink) {
+        // S1, S3: each row to the sink, none kept.
+        LOGOS_TRY(bool ok, run(*p.plan, ctx, [&](RowRef row) -> Expected<bool> {
+            p.current.assign(row.begin(), row.end());
+            p.streamed++;
+            LOGOS_TRY_VOID((*p.sink)());
+            return true;
+        }));
+        (void)ok;
+        return {};
+    }
+    LOGOS_TRY(bool ok, run(*p.plan, ctx, [&](RowRef row) -> Expected<bool> {
+        LOGOS_TRY(uint32_t n, p.rows.append(row));
+        (void)n;
+        return true;
+    }));
+    (void)ok;
+    return {};
+}
+
 Expected<void> execute_statement(Prepared& p)
 {
     auto& st = *p.engine->st;
@@ -1126,205 +1400,12 @@ Expected<void> execute_statement(Prepared& p)
             return sql_error("25006", "cannot execute SELECT in a read-only transaction");
         }
     }
-    switch (s.kind) {
-        case SK::begin: {
-            if (st.in_transaction()) {
-                notice(p, "25001", "there is already a transaction in progress", {}, "WARNING");
-                return {};
-            }
-            end_transaction_modes(*p.engine);
-            LOGOS_TRY_VOID(st.begin());
-            p.engine->txn_settings = p.engine->settings;
-            LOGOS_TRY_VOID(set_transaction_modes(*p.engine, s.values));
-            // CC7 (docs/msqld-concurrency-design.md): READ WRITE said is a
-            // writer's transaction, the branch's writer taken now (one
-            // snapshot, the head's); a plain BEGIN takes it at its first write.
-            if (std::ranges::contains(s.values, std::string_view("transaction_read_only=off"))) {
-                set_writer_timeouts(*p.engine);
-                auto w = st.begin_statement(true);
-                if (!w) {
-                    // Not begun: the session as before the BEGIN.
-                    (void)st.rollback();
-                    end_transaction_modes(*p.engine, true);
-                    return w;
-                }
-            }
-            return {};
-        }
-        case SK::set_constraints: return set_constraints(p);
-        case SK::set_transaction:
-            if (s.object_kind == "snapshot") return set_transaction_snapshot(p);
-            if (s.or_replace) {
-                // SET SESSION CHARACTERISTICS AS TRANSACTION: the defaults.
-                for (const auto& m: s.values) {
-                    const auto eq = m.find('=');
-                    if (m.starts_with("transaction_deferrable")) continue;
-                    LOGOS_TRY_VOID(set_setting(*p.engine, "default_" + m.substr(0, eq), {m.substr(eq + 1)}));
-                }
-                return {};
-            }
-            if (!st.in_transaction()) {
-                notice(p, "25P01", "SET TRANSACTION can only be used in transaction blocks", {}, "WARNING");
-                return {};
-            }
-            return set_transaction_modes(*p.engine, s.values);
-        case SK::maintenance: return run_maintenance(p);
-        case SK::checkpoint:
-            // CL7: a superuser's or pg_checkpoint's member's (ExecCheckpoint's).
-            if (st.has_roles() && !has_privs_of(st, current_who(*p.engine), PgCheckpoint)) {
-                return sql_error_detail_hint("42501", "permission denied to execute CHECKPOINT command",
-                                             "Only roles with privileges of the \"pg_checkpoint\" role may execute this command.", "");
-            }
-            if (st.in_transaction()) {
-                p.engine->checkpoint_pending = true;
-                return {};
-            }
-            return st.save();
-        case SK::create_database: case SK::drop_database: case SK::alter_database:
-            // CL5: the statements that write a database's attributes (the
-            // cluster's) run as statements, their writes committed at their
-            // end; RENAME and SET TABLESPACE are the server's alone.
-            if (s.kind == SK::alter_database && (s.alter_op == "rename" || s.alter_op == "tablespace")) return database_statement(p);
-            break;
-        case SK::commit:
-        case SK::rollback:
-            if (s.kind == SK::commit && (s.object_kind == "commit" || s.object_kind == "rollback")) {
-                // COMMIT PREPARED, ROLLBACK PREPARED: no transaction is prepared here.
-                if (st.in_transaction()) {
-                    return sql_error("25001", std::format("{} PREPARED cannot run inside a transaction block",
-                                                          s.object_kind == "commit" ? "COMMIT" : "ROLLBACK"));
-                }
-                return sql_error("42704", std::format("prepared transaction with identifier \"{}\" does not exist", s.target));
-            }
-            if (!st.in_transaction()) {
-                notice(p, "25P01", "there is no transaction in progress", {}, "WARNING");
-                return {};
-            }
-            if (s.kind == SK::commit && s.object_kind == "prepare") {
-                // PREPARE TRANSACTION (PostgreSQL's with max_prepared_transactions
-                // = 0): refused, its transaction rolled back. A transaction of
-                // temporary objects first (XACT_FLAGS_ACCESSEDTEMPNAMESPACE).
-                // Its deferred checks first (PrepareTransaction's AfterTriggerFireDeferred).
-                Ctx dctx{&st, p.run_pool, p.params, {}, {}, {}};
-                EngineSession dsession(*p.engine);
-                dctx.session = &dsession;
-                auto deferred = fk_check_deferred(st, p.engine->fk_defer, dctx, [](const ForeignKey&) { return true; });
-                auto err = !deferred ? Unexpected(std::move(deferred.error()))
-                    : st.temp_touched()
-                    ? sql_error("0A000", "cannot PREPARE a transaction that has operated on temporary objects")
-                    : sql_error_detail_hint("55000", "prepared transactions are disabled", "",
-                                            "Set \"max_prepared_transactions\" to a nonzero value.");
-                end_transaction_modes(*p.engine, true);
-                (void)st.rollback();
-                forget_rolled_back(st);
-                notify_at_end(*p.engine, false);
-                if (p.engine->cursors) cursors_at_end(*p.engine->cursors, false);
-                return err;
-            }
-            {
-                if (s.kind == SK::commit) {
-                    // FK3: the deferred checks, then ON COMMIT's actions.
-                    Ctx ctx{&st, p.run_pool, p.params, {}, {}, {}};
-                    EngineSession session(*p.engine);
-                    ctx.session = &session;
-                    auto a = fk_check_deferred(st, p.engine->fk_defer, ctx, [](const ForeignKey&) { return true; });
-                    if (a) a = on_commit_actions(st);
-                    if (!a) {
-                        // PostgreSQL's: an error at the commit rolls it back.
-                        end_transaction_modes(*p.engine, true);
-                        (void)st.rollback();
-                        forget_rolled_back(st);
-                        notify_at_end(*p.engine, false);
-                        return a;
-                    }
-                }
-                end_transaction_modes(*p.engine, s.kind == SK::rollback);
-                auto r = s.kind == SK::commit ? st.commit() : st.rollback();
-                if (s.kind == SK::rollback || !r) forget_rolled_back(st);
-                notify_at_end(*p.engine, s.kind == SK::commit && r);
-                if (p.engine->cursors) cursors_at_end(*p.engine->cursors, r && s.kind == SK::commit);
-                if (r) checkpoint_at_end(p);
-                return r;
-            }
-        case SK::close_cursor:
-            if (s.name.empty()) {
-                if (p.engine->cursors) p.engine->cursors->by_name.clear();
-                return {};
-            }
-            if (!p.engine->cursors || !p.engine->cursors->by_name.erase(s.name)) {
-                return sql_error("34000", std::format("cursor \"{}\" does not exist", s.name));
-            }
-            return {};
-        case SK::savepoint: return engine_savepoint(*p.engine, s.name, false);
-        case SK::rollback_to: return engine_rollback_to(*p.engine, s.name, false);
-        case SK::release: return engine_release(*p.engine, s.name, false);
-        case SK::listen:
-        case SK::unlisten:
-        case SK::notify: {
-            if (s.kind == SK::notify) {
-                LOGOS_TRY_VOID(queue_notify(*p.engine, s.name, s.values.empty() ? std::string_view{} : std::string_view(s.values[0])));
-                if (!st.in_transaction()) notify_at_end(*p.engine, true);
-                return {};
-            }
-            session_of(*p.engine);
-            p.engine->listens.emplace_back(s.kind == SK::listen ? 'l' : 'u', s.name);
-            if (!st.in_transaction()) notify_at_end(*p.engine, true);
-            return {};
-        }
-        case SK::set: {
-            Engine& e = *p.engine;
-            const bool path = lower_ascii(s.name) == "search_path";
-            const ParamDef* def = path ? nullptr : find_param(s.name);
-            const std::string key = def ? lower_ascii(def->name) : std::string();
-            if (s.local && !in_local_scope(e)) {
-                // PostgreSQL's: until the transaction's end; outside one, nothing
-                // (Q-R27: a session beside another's transaction took that one's).
-                notice(p, "25P01", "SET LOCAL can only be used in transaction blocks", {}, "WARNING");
-                return {};
-            }
-            if (s.local && e.implicit_warn) notice(p, "25P01", "SET LOCAL can only be used in transaction blocks", {}, "WARNING");
-            if (s.values.empty() && lower_ascii(s.name) == "all") {
-                // RESET ALL: every setting the session set, its user and the
-                // transaction's modes apart (PostgreSQL's).
-                return reset_all(e, false);
-            }
-            if (key == "temp_buffers" && !s.values.empty() && st.session_store_made()) {
-                // PostgreSQL's check_temp_buffers: the session store's cache is set when it is made.
-                return sql_error_detail_hint("22023", std::format("invalid value for parameter \"temp_buffers\": {}", s.values[0]),
-                                             "\"temp_buffers\" cannot be changed after any temporary tables have been accessed in the session.", "");
-            }
-            remember_session_set(e, s.name, s.local);
-            if (key == "application_name" && s.values.size() == 1) {
-                // The cut's NOTICE, PostgreSQL's truncate_identifier.
-                const auto clean = clean_application_name(s.values[0]);
-                std::string full;
-                for (char c: s.values[0]) {
-                    const auto b = uint8_t(c);
-                    full += b < 32 || b > 126 ? std::format("\\x{:02x}", b) : std::string(1, c);
-                }
-                if (full.size() > 63) notice(p, "42622", std::format("identifier \"{}\" will be truncated to \"{}\"", full, clean));
-            }
-            return set_setting(e, s.name, s.values);
-        }
-        case SK::deallocate:
-            if (s.name.empty()) {
-                if (p.engine->prepared) p.engine->prepared->by_name.clear();
-                return {};
-            }
-            if (!p.engine->prepared || !p.engine->prepared->by_name.erase(s.name)) {
-                return sql_error("26000", std::format("prepared statement \"{}\" does not exist", s.name));
-            }
-            return {};
-        case SK::prepare: return prepare_named(p);
-        case SK::execute: return execute_named(p);
-        case SK::copy:
-            if (!s.copy->from) return run_copy_to(p);
-            break;
-        case SK::show: {
-            LOGOS_TRY_VOID(bind(p));   // the value now
-            break;
-        }
-        default: break;
+    // Before the statement's start: transaction control and the session's
+    // statements end here; a few go on (stmt_handler).
+    const StmtHandler& h = stmt_handler(s.kind);
+    if (h.control) {
+        LOGOS_TRY(bool ended, h.control(p));
+        if (ended) return {};
     }
 
     if (p.version != st.version()) {
@@ -1391,74 +1472,8 @@ Expected<void> execute_statement(Prepared& p)
         }
         LOGOS_TRY_VOID(arm_interrupt(*p.engine, ctx));
         LOGOS_TRY_VOID(check_perms(*p.engine, p.perms));   // G7b2
-        switch (s.kind) {
-            case SK::select:
-            case SK::explain:
-            case SK::show: {
-                LOGOS_TRY(auto rows_scope, run_cte_stmts(p, ctx));   // G6
-                (void)rows_scope;
-                p.rows = Rows(p.plan->types);
-                p.rows_plan = p.plan;
-                // W1 (docs/sql-work-mem.md): a query's rows release the strings
-                // made for them; its consumers here copy (Rows) or read (a sink).
-                ctx.release_rows = true;
-                if (p.producer) {
-                    // SS6c: each row into the producer's batch, a full one
-                    // taken before the run goes on.
-                    auto& r = *p.producer;
-                    r.batch = Rows(p.plan->types);
-                    LOGOS_TRY(bool ok, run(*p.plan, ctx, [&](RowRef row) -> Expected<bool> {
-                        LOGOS_TRY(uint32_t n, r.batch.append(row));
-                        p.streamed++;
-                        if (r.drain) {
-                            // SS6d: drained past work_mem, the rows not taken to a table.
-                            if (n % 64 == 63 && ctx.work_mem > 0 && int64_t(r.batch.bytes()) > ctx.work_mem) {
-                                LOGOS_TRY_VOID(rows_to_table(st, r.table, r.batch, r.next, p.plan->types));
-                                r.batch.clear();
-                                r.next = 0;
-                            }
-                        }
-                        else if (n - r.next + 1 >= BatchRows || (n % 16 == 15 && r.batch.bytes() >= BatchBytes)) {
-                            hand_over(p);
-                        }
-                        return !p.stop_rows;   // stopped by its consumer: not an error
-                    }));
-                    (void)ok;
-                    return {};
-                }
-                if (p.sink) {
-                    // S1, S3: each row to the sink, none kept.
-                    LOGOS_TRY(bool ok, run(*p.plan, ctx, [&](RowRef row) -> Expected<bool> {
-                        p.current.assign(row.begin(), row.end());
-                        p.streamed++;
-                        LOGOS_TRY_VOID((*p.sink)());
-                        return true;
-                    }));
-                    (void)ok;
-                    return {};
-                }
-                LOGOS_TRY(bool ok, run(*p.plan, ctx, [&](RowRef row) -> Expected<bool> {
-                    LOGOS_TRY(uint32_t n, p.rows.append(row));
-                    (void)n;
-                    return true;
-                }));
-                (void)ok;
-                return {};
-            }
-            case SK::declare_cursor: return declare_cursor(p, ctx);
-            case SK::fetch: return fetch_cursor(p);
-            case SK::insert:
-                p.described = true;   // the run binds what describe_dml would
-                return run_insert(p, ctx);
-            case SK::update:
-            case SK::delete_:
-            case SK::merge:
-                p.described = true;
-                return run_dml(p, ctx);
-            case SK::copy: return run_copy_from(p, ctx);
-            case SK::create_database: case SK::drop_database: case SK::alter_database: return database_statement(p);
-            default: return run_ddl(p, ctx);
-        }
+        if (h.ddl) return run_ddl(p, ctx);
+        return h.run(p, ctx);
     }();
     // The statements that may change the store: their branch is committed,
     // the others' dropped (P1 step 3: a SET, a LISTEN committed an unchanged

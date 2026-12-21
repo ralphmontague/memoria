@@ -1926,3 +1926,50 @@ namespace memoria::sql::pg_port {
 void set_tsearch_data_dir(std::string dir);
 }   // namespace memoria::sql::pg_port
 
+namespace memoria::sql {
+
+// ---- handlers.cpp
+
+// A statement's handlers, by its kind (docs/sql-architecture-design.md, M1): the
+// runs execute_statement and run_ddl dispatch to, one entry a kind.
+struct StmtHandler {
+    // Before the statement's start (transaction control, the session's
+    // statements): true when it ended the statement, false when it goes on.
+    Expected<bool> (*control)(Prepared& p) = nullptr;
+    // In the statement, after its start: its run (none: nothing to run).
+    Expected<void> (*run)(Prepared& p, Ctx& ctx) = nullptr;
+    // DDL's: run by run_ddl, under its checks and an ALTER TABLE's passes. A
+    // kind no entry names is DDL's with no run: the checks, then nothing.
+    bool ddl = true;
+};
+const StmtHandler& stmt_handler(SK kind);
+
+namespace session_impl {
+Expected<void> run_set_transaction(Prepared& p, Ctx& ctx);
+Expected<void> run_do_block(Prepared& p, Ctx& ctx);
+Expected<void> run_discard(Prepared& p, Ctx& ctx);
+Expected<void> run_create_table(Prepared& p, Ctx& ctx);
+Expected<void> run_alter_table(Prepared& p, Ctx& ctx);
+Expected<void> run_truncate(Prepared& p, Ctx& ctx);
+Expected<void> run_drop_relation(Prepared& p, Ctx& ctx);
+Expected<void> run_drop_sequence(Prepared& p, Ctx& ctx);
+Expected<void> run_create_schema(Prepared& p, Ctx& ctx);
+Expected<void> run_drop_schema(Prepared& p, Ctx& ctx);
+Expected<void> run_rename(Prepared& p, Ctx& ctx);
+Expected<void> run_create_index(Prepared& p, Ctx& ctx);
+Expected<void> run_create_view(Prepared& p, Ctx& ctx);
+Expected<void> run_query(Prepared& p, Ctx& ctx);
+Expected<void> prepare_named(Prepared& p);
+Expected<void> execute_named(Prepared& p);
+Expected<void> run_copy_to(Prepared& p);
+Expected<void> control_begin(Prepared& p);
+Expected<void> control_set_transaction(Prepared& p);
+Expected<void> control_checkpoint(Prepared& p);
+Expected<void> control_commit(Prepared& p);
+Expected<void> control_close_cursor(Prepared& p);
+Expected<void> control_notify(Prepared& p);
+Expected<void> control_set(Prepared& p);
+Expected<void> control_deallocate(Prepared& p);
+}   // namespace session_impl
+
+}   // namespace memoria::sql
