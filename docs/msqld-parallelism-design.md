@@ -178,7 +178,7 @@ The session's state today, by where it is:
 
 | Where | Core (shared) | Session |
 |---|---|---|
-| `Engine` (database.cpp) | `st` (Storage), `registry`, `server_files`, `closed` | `settings`, `identity_stale`, `cursors`, `prepared`, `session` (its registry entry), NOTIFY's `notes`/`listens`/`sp_notify`, `sp_cursors`, COPY FREEZE's subtransactions, `txn_settings`, `sp_settings`, SET LOCAL's `local_saved`/`local_search_path`, `txn_queried`, `checkpoint_pending`, `txn_now`, `interrupt` |
+| `Engine` (lib/session/internal.hpp) | `st` (Storage), `registry`, `server_files`, `closed` | `settings`, `identity_stale`, `cursors`, `prepared`, `session` (its registry entry), NOTIFY's `notes`/`listens`/`sp_notify`, `sp_cursors`, COPY FREEZE's subtransactions, `txn_settings`, `sp_settings`, SET LOCAL's `local_saved`/`local_search_path`, `txn_queried`, `checkpoint_pending`, `txn_now`, `interrupt` |
 | `Storage::Impl` (storage.cpp) | `store`; the committed catalog (`tables`, `indexes`, `views`, `externals`, `schemas`, `next_ctr`); the OIDs (`pg_of`, `rid_of`, `key_oids`) | the transaction's writable snapshot `snp` and the containers opened on it (`heaps`, `clustereds`, `objects`, `names`, `depends`); the catalog as the transaction changed it; `path`, `txn_path`, `sp_paths`, `temp`, `settings`; `explicit_`, `aborted_` |
 | msqld's `Session` (server.cpp) | `Server::owner_` (the lock) | `settings` swapped in by `with_settings`, `set_detached`, `set_implicit_block` |
 

@@ -576,7 +576,7 @@ using ObjectComments = std::map<std::pair<char, std::string>, std::string>;
 
 class Storage;
 class TextPool;
-// G10: a derived index's key of a row of its table (database.cpp): false when
+// G10: a derived index's key of a row of its table (lib/session/table_def.cpp): false when
 // the row has no entry (its predicate not true).
 Expected<bool> index_keys(Storage& st, const Table& t, const Index& ix, const Row& row, Row& vals, TextPool& pool);
 // FTS4: a derived index's first key expression's key (set_key's, bound over
@@ -3632,7 +3632,7 @@ uint64_t external_oid(std::string_view name, size_t place);
 // An SQL cursor (docs/sql-session-messages-design.md, S3): its query's rows
 // taken at DECLARE, and a position: 0 before the first row, size + 1 after
 // the last.
-struct Prepared;   // database.cpp's
+struct Prepared;   // lib/session/internal.hpp's
 
 struct Cursor {
     std::string name;

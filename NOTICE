@@ -33,8 +33,8 @@ PostgreSQL 19.0's src/backend/utils/adt/float.c under the PostgreSQL License,
 with the copyright notices above.
 
 The SQL engine's partitioned tables (dsl-engine/sql/lib/partition.cpp, the
-partition checks of dsl-engine/sql/lib/database.cpp, the hash functions of
-dsl-engine/sql/lib/eval.cpp) follow PostgreSQL 19.0's
+partition checks of dsl-engine/sql/lib/session/partitions.cpp and table_def.cpp,
+the hash functions of dsl-engine/sql/lib/eval.cpp) follow PostgreSQL 19.0's
 src/backend/partitioning/partbounds.c (check_new_partition_bound,
 partition_rbound_cmp, partition_range_bsearch, get_qual_for_list,
 get_qual_for_range, compute_partition_hash_value), src/common/hashfn.c

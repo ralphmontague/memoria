@@ -422,6 +422,11 @@ the catalog's format version and migrates on load.
 | M5 | **L4 between the binder and the row engine.** Planning moves out of the binder into `sql-core`; the row engine plans L4 into its `Plan`. Datalog's front end lowers to the same L4. | SQL and Datalog meet at L4; the binder has no access-path choice |
 | M6 | **Engines on L4.** DBSP as the rewrite of L4 (the incremental mode for SQL, and incremental Datalog, which replaces the counting-based I3 of sql-engine-design.md 8.2; A7); then the columnar engine and the federator, each its own module. | each engine is a module depending only on `sql-core`, `sql-types` and adapters |
 
+**Progress.** M1: `database.cpp` is split (2026-12-21) into `lib/session/`: 15 files by
+statement family over one internal header, `internal.hpp`. The split is mechanical, by a
+script over the file's top-level entities: a type, template or inline function used by
+another file moved into the header, and a function so used left a declaration there.
+
 M1 can run in parallel with M0: it moves code and changes nothing in it. M2 and M3 need M0's views.
 M4 is the largest: the binder is 12k lines and `database.cpp` 25k over `ast::`.
 

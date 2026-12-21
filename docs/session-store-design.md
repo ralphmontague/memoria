@@ -219,7 +219,7 @@ instructions:u`, setup subtracted:
   write (what was read before keeps reading the view, as the database's writer). Its commit
   follows the database's, with no consistency point; a rollback rolls back both.
   `ROLLBACK TO` a savepoint made before a temporary write is 0A000.
-- **SS2b: temporary-only statements** (`temp_only`, database.cpp). A statement whose
+- **SS2b: temporary-only statements** (`temp_only`, lib/session/execute.cpp). A statement whose
   names are all the session's temporary relations does not take the database's writer at
   its start: INSERT, UPDATE, DELETE, COPY FROM, TRUNCATE, DROP, ALTER, RENAME of them,
   CREATE INDEX on one, CREATE TEMP TABLE | VIEW | SEQUENCE. Its commit is the session
@@ -757,7 +757,7 @@ runs its query into `Cursor::rows`: both keep every row in memory.
 
 ### 7.3.3 SS6c as built (2026-12-14)
 
-- **The producer** (dsl-engine/sql/lib/database.cpp, `Producer`): `step()` of a SELECT,
+- **The producer** (dsl-engine/sql/lib/session/execute.cpp, `Producer`): `step()` of a SELECT,
   EXPLAIN or SHOW starts a fiber (8 MiB stack, as msqld's sessions) that runs the statement
   through `execute()`; `execute_statement` puts each row into the producer's batch and, at
   256 rows (or 64 KiB, checked every 16 rows), hands over: the statement set aside
