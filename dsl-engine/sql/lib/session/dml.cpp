@@ -3520,7 +3520,7 @@ Expected<void> run_merge(Prepared& p, Ctx& ctx)
         c->else_ = lit(ast::Lit::integer, "0", at);
         ast::SelectItem it;
         it.expr = c;
-        it.alias = "\x01act";
+        it.alias = "\x01" "act";
         q->items.push_back(std::move(it));
     }
     {
@@ -3600,7 +3600,7 @@ Expected<void> run_merge(Prepared& p, Ctx& ctx)
         j->pos = at;
         j->name = "\x01merge";
         sub->from.push_back(j);
-        sub->where = binary("=", column_ref({}, "\x01act", at), lit(ast::Lit::integer, std::to_string(k + 1), at), at);
+        sub->where = binary("=", column_ref({}, "\x01" "act", at), lit(ast::Lit::integer, std::to_string(k + 1), at), at);
         auto r = std::make_shared<ast::TableRef>();
         r->kind = ast::TableRef::K::subquery;
         r->pos = at;
