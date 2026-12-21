@@ -62,8 +62,13 @@
 
 namespace memoria::sql {
 
+// The file's helpers live in a named namespace, not an anonymous one, so that the
+// files this one is split into share them (docs/sql-architecture-design.md, M1).
+namespace session_impl {}
+using namespace session_impl;
+
 // PB4: a statement's k-th key's INCLUDE names (none: nullptr; defined by table_key).
-static const std::vector<std::string>* key_include(const ast::Stmt& s, size_t k);
+namespace session_impl { const std::vector<std::string>* key_include(const ast::Stmt& s, size_t k); }
 
 // G15: a column type's COLLATE clause as SQL (empty: the type's own).
 std::string collate_sql(SqlType t)
@@ -394,7 +399,7 @@ struct DatabaseAccess {
     }
 };
 
-namespace {
+namespace session_impl {
 
 // PostgreSQL's makeObjectName: name1_name2_label within NAMEDATALEN - 1
 // bytes, the longer of the names cut first, at a character's start (Q-R37:
@@ -442,7 +447,7 @@ int64_t scanned(const Plan& p)
 
 const JitMode the_jit_mode = jit_mode_from_env();
 
-}
+}   // namespace session_impl
 
 // ---- the declared table
 
@@ -467,7 +472,7 @@ Expected<void> storable(const std::string& col, SqlType type)
 // arrays by their encoding, not as PostgreSQL's).
 // G10: a derived index's keys, its expressions bound once per thread: by the
 // index's identity, its SQL and its table's columns (a changed table: bound again).
-namespace {
+namespace session_impl {
 
 struct BoundIndex {
     uint64_t oid{};
@@ -488,9 +493,10 @@ bool same_shape(const BoundIndex& b, const Table& t)
     return true;
 }
 
-}
+}   // namespace session_impl
 
-static Expected<const BoundIndex*> bound_index(Storage& st, const Table& t, const Index& ix)
+namespace session_impl {
+Expected<const BoundIndex*> bound_index(Storage& st, const Table& t, const Index& ix)
 {
     thread_local std::unordered_map<const Index*, std::unique_ptr<BoundIndex>> cache;
     auto it = cache.find(&ix);
@@ -515,6 +521,7 @@ static Expected<const BoundIndex*> bound_index(Storage& st, const Table& t, cons
     }
     return it->second.get();
 }
+}   // namespace session_impl
 
 Expected<std::pair<std::string, SqlType>> index_key_expr(Storage& st, const Table& t, const Index& ix)
 {
@@ -822,14 +829,17 @@ Expected<StmtP> expand_like(Storage& st, const Stmt& s)
 }
 
 // An identity column's int2, int4 or int8 (SQ3).
-static bool is_identity_type(TypeId id) noexcept
+namespace session_impl {
+bool is_identity_type(TypeId id) noexcept
 {
     return id == TypeId::int2 || id == TypeId::int4 || id == TypeId::int8;
 }
+}   // namespace session_impl
 
 // A column's GENERATED ... AS IDENTITY (SQ3): its kind, NOT NULL; its default
 // is its sequence's (made by the statement's run, a load's link).
-static Expected<void> identity_column(Column& col, const ast::ColumnDef& c, std::string_view table, bool serial)
+namespace session_impl {
+Expected<void> identity_column(Column& col, const ast::ColumnDef& c, std::string_view table, bool serial)
 {
     if (c.generated) {
         if (serial) {
@@ -848,25 +858,31 @@ static Expected<void> identity_column(Column& col, const ast::ColumnDef& c, std:
     col.not_null = true;
     return {};
 }
+}   // namespace session_impl
 
 // H-R4: the next generated column's `gen_seq`.
-static uint32_t next_gen_seq(const Table& t)
+namespace session_impl {
+uint32_t next_gen_seq(const Table& t)
 {
     uint32_t m = uint32_t(t.cols.size());
     for (const auto& c: t.cols) m = std::max(m, c.gen_seq);
     return m + 1;
 }
+}   // namespace session_impl
 
 // Whether the table has a key or a check of that name.
-static bool constraint_named(const Table& t, std::string_view n)
+namespace session_impl {
+bool constraint_named(const Table& t, std::string_view n)
 {
     return std::ranges::any_of(t.checks, [&](const Table::Check& c) { return c.name == n; })
         || std::ranges::any_of(t.uniques, [&](const UniqueKey& u) { return u.name == n; });
 }
+}   // namespace session_impl
 
 // An unnamed CHECK's name: <table>_<column>_check when it reads one column,
 // else <table>_check, numbered when taken (PostgreSQL's ChooseConstraintName).
-static std::string check_name(const Table& t, std::string_view table, const ast::Expr& e)
+namespace session_impl {
+std::string check_name(const Table& t, std::string_view table, const ast::Expr& e)
 {
     std::vector<std::string> cols;
     auto walk = [&](this auto& self, const ast::Expr& x) -> void {
@@ -882,10 +898,12 @@ static std::string check_name(const Table& t, std::string_view table, const ast:
     return choose_name(table, cols.size() == 1 ? std::string_view(cols[0]) : std::string_view{}, "check",
                        [&](const std::string& n) { return constraint_named(t, n); });
 }
+}   // namespace session_impl
 
 // G15b: a unique key's equality is its bytes' (the index's keys); a key of a
 // nondeterministic collation (equal strings of other bytes) is refused.
-static Expected<void> deterministic_key(std::string_view what, SqlType type)
+namespace session_impl {
+Expected<void> deterministic_key(std::string_view what, SqlType type)
 {
     const uint16_t coll = type.id == TypeId::array ? type.element().coll : type.coll;
     if (!collate_nondeterministic(coll)) return {};
@@ -894,14 +912,17 @@ static Expected<void> deterministic_key(std::string_view what, SqlType type)
                                  "A unique key's values are compared by their bytes.",
                                  "Use a deterministic collation for the key, or a unique index on an expression such as lower(...).");
 }
+}   // namespace session_impl
 
 // G15b: text_pattern_ops' and bpchar_pattern_ops' order is the bytes', not a
 // nondeterministic collation's equality (PostgreSQL's btree check).
-static Expected<void> pattern_opclass_ok(std::string_view opclass, SqlType type)
+namespace session_impl {
+Expected<void> pattern_opclass_ok(std::string_view opclass, SqlType type)
 {
     if (!opclass.ends_with("_pattern_ops") || !collate_nondeterministic(type.coll)) return {};
     return sql_error("0A000", std::format("nondeterministic collations are not supported for operator class \"{}\"", opclass));
 }
+}   // namespace session_impl
 
 // An index's or a key's columns' names in its name, joined by _
 // (ChooseIndexColumnNames': a name met before gets a number, "a", "a1"; PB4).
@@ -936,16 +957,19 @@ std::string include_sql(const Table& t, const std::vector<int>& cols)
 }
 
 // PB4: a statement's k-th key's INCLUDE names (none: nullptr).
-static const std::vector<std::string>* key_include(const Stmt& s, size_t k)
+namespace session_impl {
+const std::vector<std::string>* key_include(const Stmt& s, size_t k)
 {
     return k < s.key_includes.size() && !s.key_includes[k].empty() ? &s.key_includes[k] : nullptr;
 }
+}   // namespace session_impl
 
 // A key of the table (CREATE TABLE's; G2: ALTER TABLE ADD's): its columns
 // found, a primary key's NOT NULL; its name given, else chosen past the
 // table's constraints' names, the table's and those `taken` says.
+namespace session_impl {
 template <typename Taken>
-static Expected<UniqueKey> table_key(Table& t, std::string_view table, const std::vector<std::string>& cols, bool pk,
+Expected<UniqueKey> table_key(Table& t, std::string_view table, const std::vector<std::string>& cols, bool pk,
                                      std::string name, Taken&& taken, const std::vector<std::string>* include = nullptr)
 {
     UniqueKey u;
@@ -999,6 +1023,7 @@ static Expected<UniqueKey> table_key(Table& t, std::string_view table, const std
     }
     return u;
 }
+}   // namespace session_impl
 
 // G3b: a column of a domain keeps its RID; with no default of its own, the domain's.
 void column_domain(Column& col, const ast::TypeName& tn, const TypeScope* scope)
@@ -1337,7 +1362,7 @@ void name_not_nulls(Table& t, std::string_view table)
     }
 }
 
-namespace {
+namespace session_impl {
 
 ast::ExprP clone_expr(const ast::ExprP& e)
 {
@@ -1366,7 +1391,7 @@ void rename_column(ast::Expr& e, std::string_view from, const std::string& to)
     if (e.else_) rename_column(*e.else_, from, to);
 }
 
-}
+}   // namespace session_impl
 
 // P1b: a PARTITION BY's keys with a column renamed (a copy).
 std::shared_ptr<const ast::PartSpecDef> renamed_part_spec(const ast::PartSpecDef& spec, std::string_view from, const std::string& to)
@@ -1770,7 +1795,7 @@ Expected<void> apply_alter_body(Table& t, const Stmt& s, const TypeScope* scope)
 
 // User types (docs/sql-pg-gaps-design.md, G3): their definitions.
 
-namespace {
+namespace session_impl {
 
 // EnumValuesCreate's check of a label.
 Expected<void> enum_label_ok(const std::string& l)
@@ -1781,9 +1806,9 @@ Expected<void> enum_label_ok(const std::string& l)
     return {};
 }
 
-}
+}   // namespace session_impl
 
-namespace {
+namespace session_impl {
 
 // A domain's check's name: its own, or PostgreSQL's <domain>_check[n] past the taken ones.
 std::string domain_check_name(const UserType& u, const std::string& given)
@@ -1797,7 +1822,7 @@ std::string domain_check_name(const UserType& u, const std::string& given)
     return n;
 }
 
-}
+}   // namespace session_impl
 
 // PostgreSQL's DefineRange and DefineCompositeType look a type up with no parse
 // state: an unknown one's error has no position.
@@ -2058,7 +2083,7 @@ Expected<void> apply_alter_type(UserType& u, const Stmt& s, const TypeScope* sco
     return {};
 }
 
-namespace {
+namespace session_impl {
 
 // A relation of that name in the schema (relations share one namespace a schema).
 bool name_taken(const Storage& st, uint64_t schema, std::string_view name)
@@ -2425,11 +2450,11 @@ std::vector<SqlType> types_of(const Table& t)
     return r;
 }
 
-}
+}   // namespace session_impl
 
 // ---- FK1: foreign keys (docs/sql-foreign-keys-design.md)
 
-namespace {
+namespace session_impl {
 
 std::string column_names(const Table& t, const std::vector<int>& cols)
 {
@@ -2449,7 +2474,7 @@ const char* fk_action_text(char a)
     }
 }
 
-}
+}   // namespace session_impl
 
 std::string fk_definition(const Storage& st, const Table& child, const ForeignKey& fk, bool shown)
 {
@@ -2478,7 +2503,7 @@ std::string fk_definition(const Storage& st, const Table& child, const ForeignKe
     return r;
 }
 
-namespace {
+namespace session_impl {
 
 // Whether a child column's values can reference the parent column's (an
 // equality between the types: PostgreSQL's ri_triggers needs an operator).
@@ -2505,7 +2530,7 @@ bool fk_comparable(SqlType fk, SqlType pk)
     return false;
 }
 
-}
+}   // namespace session_impl
 
 Expected<FkTarget> fk_target(const Storage& st, const Table& child, const ForeignKey& fk)
 {
@@ -2531,7 +2556,7 @@ Expected<FkTarget> fk_target(const Storage& st, const Table& child, const Foreig
     return sql_error("XX000", std::format("foreign key \"{}\": no unique key of \"{}\" for it", fk.name, r.parent->name));
 }
 
-namespace {
+namespace session_impl {
 
 // A child row's key in the parent's key order and types; none: not checked
 // (MATCH SIMPLE: a NULL; FULL: all NULL), or a value no parent row can have.
@@ -3885,11 +3910,11 @@ Expected<void> fk_check_deferred(Storage& st, FkDeferred& d, Ctx& ctx, const std
     return {};
 }
 
-}
+}   // namespace session_impl
 
 // ---- statements
 
-namespace {
+namespace session_impl {
 
 Expected<void> run_insert(Prepared& p, Ctx& ctx);
 void describe_dml(Prepared& p);
@@ -4570,14 +4595,14 @@ std::string deadlock(SessionRegistry& r, const SessionEntry& me, uint32_t db)
 
 }
 
-}   // namespace
+}   // namespace session_impl
 
 Engine::~Engine()
 {
     if (session && (adv_session || !adv_xact.empty())) adv::release_all(*registry, *session, true, true);
 }
 
-namespace {
+namespace session_impl {
 
 // The transaction's advisory holds released at its end (G13).
 void advisory_at_end(Engine& e)
@@ -7609,7 +7634,6 @@ Expected<void> rows_unchanged(Storage& st, const Table& t, const std::vector<int
 // columns after the target's own, J's values. W's conjuncts that read no F
 // item are the statement's WHERE too (an index finds the rows by them). A
 // name of both the target's and F's columns, unqualified, is 42702.
-namespace {
 
 struct FromScope {
     std::vector<std::string> quals;   // F's items' names and aliases, in order
@@ -8043,7 +8067,6 @@ Expected<std::unique_ptr<FromJoin>> plan_from(Binder& b, const ast::Stmt& s, con
     return j;
 }
 
-}
 
 Expected<void> run_update_delete(Prepared& p, Ctx& ctx)
 {
@@ -9241,7 +9264,6 @@ Expected<void> check_part_unique(Storage& st, const Table& t, const ast::PartSpe
     return {};
 }
 
-namespace {
 
 std::string part_literal(const PartDatum& d)
 {
@@ -9289,7 +9311,6 @@ std::string child_name(Storage& st, const PartChild& c)
     return c.key;
 }
 
-}   // namespace
 
 // CREATE TABLE name PARTITION OF parent FOR VALUES ... (PostgreSQL's
 // DefineRelation for a partition, transformPartitionBound,
@@ -10217,7 +10238,6 @@ std::string table_definition_sql(Storage& st, const Table& t)
     return sql + alters;
 }
 
-namespace {
 
 // A column's type as its SQL names it (a domain's its name).
 std::string column_type_text(Storage& st, const Column& c)
@@ -10274,7 +10294,6 @@ Expected<void> rows_unique(Storage& st, const Table& t, const std::vector<std::s
     return {};
 }
 
-}   // namespace
 
 // P1c2b: a key's columns' names in its table.
 std::vector<std::string> key_col_names(const Table& t, const UniqueKey& u)
@@ -12111,7 +12130,6 @@ std::string fn_object(const Function& f);
 
 Expected<void> run_ddl(Prepared& p, Ctx& ctx);   // H-R3: DROP TYPE ... CASCADE's columns
 
-namespace {
 
 // The columns of tables that have the type (an enum, an array of it): (table's key, column).
 std::vector<std::pair<std::string, std::string>> type_columns(const Storage& st, const UserType& u)
@@ -12741,7 +12759,6 @@ Expected<void> drop_types(Prepared& p, Ctx& ctx)
     return {};
 }
 
-}
 
 Expected<void> create_sequence(Prepared& p)
 {
@@ -16276,7 +16293,7 @@ Expected<void> drop_function(Prepared& p, Ctx& ctx)
 
 // ---- F5: CREATE, DROP, ALTER TRIGGER (docs/sql-functions-design.md 7)
 
-}   // namespace
+}   // namespace session_impl
 
 Expected<std::shared_ptr<Table>> view_table(Storage& st, std::string_view key)
 {
@@ -16301,7 +16318,7 @@ Expected<std::shared_ptr<Table>> view_table(Storage& st, std::string_view key)
     return t;
 }
 
-namespace {
+namespace session_impl {
 
 // Where a WHEN's text names `word` as a qualifier (word followed by a dot),
 // outside strings and quoted names; npos nowhere.
@@ -18794,7 +18811,6 @@ Expected<std::optional<bool>> session_has_privilege(Engine& e, const Session::Pr
 // right checked (a role's, a database's: their own rules), the text kept on it.
 // ---- G15: collations (PostgreSQL's collationcmds.c)
 
-namespace {
 
 std::string coll_missing_text(std::string_view schema, std::string_view name)
 {
@@ -18877,7 +18893,6 @@ std::string coll_literal(std::string_view v)
     return r + "'";
 }
 
-}
 
 // G16 (docs/sql-pg-gaps-design.md): CREATE / ALTER / DROP POLICY, PostgreSQL's
 // policy.c. A policy's SQL: its CREATE POLICY with its options written (its
@@ -22247,7 +22262,6 @@ Expected<void> change_config(const Engine& e, std::vector<std::string>& cfg, con
     return {};
 }
 
-namespace {
 
 // CL5: a database's attributes, the defaults when none are stored.
 DbAttrs attrs_of(const Storage& st, uint32_t oid)
@@ -22308,7 +22322,6 @@ Expected<void> must_own_database(const Engine& e, const Storage& st, uint32_t oi
 
 bool may_create_db(const Who& me) { return me.super || (me.role && me.role->createdb); }
 
-}  // namespace
 
 // CREATE, DROP, ALTER DATABASE (docs/msqld-databases-design.md, D3): the
 // options checked here, the rest the server's (ServerHooks). CL5: a
@@ -24127,7 +24140,7 @@ void stop_producer(Prepared& p)
     p.stop_rows = false;
 }
 
-}
+}   // namespace session_impl
 
 Prepared::~Prepared()
 {
@@ -24141,7 +24154,8 @@ Prepared::~Prepared()
 
 // A wait for the writer in the session's pg_stat_activity entry: wait_event
 // Lock (P4: the store's writer, PostgreSQL's transactionid lock).
-static // G16: the session's hook of Storage::keys_hidden.
+namespace session_impl {
+// G16: the session's hook of Storage::keys_hidden.
 std::function<bool (uint64_t)> keys_hook(Engine& e)
 {
     return [ep = &e](uint64_t rid) {
@@ -24151,6 +24165,7 @@ std::function<bool (uint64_t)> keys_hook(Engine& e)
         return on && *on;
     };
 }
+}   // namespace session_impl
 
 // A session's waits for the branch's writer (CC2): pg_stat_activity's
 // wait_event, the waits-for graph's edge to the holder, the cycle through it.
@@ -24813,7 +24828,7 @@ std::shared_ptr<Interrupt> Database::interrupt() const
     return e_->interrupt;
 }
 
-namespace {
+namespace session_impl {
 
 // The reported parameters and their keys, found once.
 const std::vector<std::pair<const ParamDef*, std::string>>& reported_params()
@@ -24840,7 +24855,7 @@ void each_reported_of(const std::map<std::string, std::string>& values, const st
     fn("search_path", text);
 }
 
-}
+}   // namespace session_impl
 
 std::vector<std::pair<std::string, std::string>> Database::reported() const
 {
@@ -25174,7 +25189,7 @@ Expected<Database> Database::open_cluster(std::string_view path, std::function<b
     return Database(std::move(e));
 }
 
-namespace {
+namespace session_impl {
 
 bool same_role_attributes(const Role& a, const Role& b)
 {
@@ -25353,7 +25368,7 @@ Expected<void> take_own_roles(Engine& e, uint32_t joined_as)
     return r;
 }
 
-}  // namespace
+}   // namespace session_impl
 
 Expected<void> Database::set_cluster(const Database& cluster)
 {
