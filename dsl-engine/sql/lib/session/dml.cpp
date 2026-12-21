@@ -3385,7 +3385,6 @@ bool reads_qual(const ast::ExprP& e, std::string_view q)
     return reads_qual(e->else_, q);
 }
 }   // namespace merge_ast
-   // namespace merge_ast
 
 Expected<void> run_merge(Prepared& p, Ctx& ctx)
 {

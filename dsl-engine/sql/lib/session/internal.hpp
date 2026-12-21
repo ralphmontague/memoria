@@ -428,7 +428,6 @@ std::string check_name(const Table& t, std::string_view table, const ast::Expr& 
 Expected<void> deterministic_key(std::string_view what, SqlType type);
 Expected<void> pattern_opclass_ok(std::string_view opclass, SqlType type);
 }   // namespace session_impl
-   // namespace session_impl
 
 // An index's or a key's columns' names in its name, joined by _
 // (ChooseIndexColumnNames': a name met before gets a number, "a", "a1"; PB4).

@@ -194,7 +194,6 @@ Expected<void> no_other_constant(const Expr& e, std::string_view clause)
     return {};
 }
 }   // namespace binder_impl
-   // namespace binder_impl
 
 Expected<PlanP> Binder::select(const Query& q, Scope* parent, std::vector<BExprP>* corr)
 {
@@ -1242,7 +1241,6 @@ bool has_subquery(const Expr& e)
     return first_subquery_of(e) != nullptr;
 }
 }   // namespace binder_impl
-   // namespace binder_impl
 
 const ast::Expr* first_subquery(const ast::Expr& e)
 {
@@ -1352,7 +1350,6 @@ constexpr BuiltinProc BuiltinProcs[] = {
 #include "../pg_builtin_procs.inc"
 };
 }   // namespace binder_impl
-   // namespace binder_impl
 
 Unexpected missing_function(std::string_view signature, std::string_view name, size_t nargs)
 {
@@ -1413,7 +1410,6 @@ bool inlined_immutable(Storage& st, const Function& f, int depth)
     return x && immutable_in(**x, &st, depth + 1);
 }
 }   // namespace binder_impl
-   // namespace binder_impl
 
 bool immutable_after_planning(Storage& st, const BExpr& e, int depth)
 {
@@ -1468,7 +1464,6 @@ bool immutable_in(const BExpr& e, Storage* inline_st, int depth)
     return true;
 }
 }   // namespace binder_impl
-   // namespace binder_impl
 
 Expected<BExprP> Binder::bind_generated(const Table& t, size_t col, bool validate)
 {
@@ -1971,7 +1966,6 @@ Unexpected view_not_updatable_error(const View& v, char cmd, const char* why)
     }
 }
 }   // namespace binder_impl
-   // namespace binder_impl
 
 const char* view_not_updatable(Storage& st, const View& v, bool check_cols)
 {
@@ -2013,7 +2007,6 @@ int updatable_events(Storage& st, std::string_view key, bool include_triggers, c
     return events | auto_events;
 }
 }   // namespace binder_impl
-   // namespace binder_impl
 
 int relation_updatable_events(Storage& st, std::string_view key, bool include_triggers, const std::vector<int>* cols)
 {

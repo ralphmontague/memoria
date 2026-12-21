@@ -17,7 +17,6 @@
 #include "internal.hpp"
 
 namespace memoria::sql {
-   // namespace session_impl
 
 // ---- the declared table
 
@@ -83,7 +82,6 @@ Expected<const BoundIndex*> bound_index(Storage& st, const Table& t, const Index
     return it->second.get();
 }
 }   // namespace session_impl
-   // namespace session_impl
 
 Expected<std::pair<std::string, SqlType>> index_key_expr(Storage& st, const Table& t, const Index& ix)
 {
@@ -477,7 +475,6 @@ const std::vector<std::string>* key_include(const Stmt& s, size_t k)
     return k < s.key_includes.size() && !s.key_includes[k].empty() ? &s.key_includes[k] : nullptr;
 }
 }   // namespace session_impl
-   // namespace session_impl
 
 // G3b: a column of a domain keeps its RID; with no default of its own, the domain's.
 void column_domain(Column& col, const ast::TypeName& tn, const TypeScope* scope)
@@ -844,7 +841,6 @@ void rename_column(ast::Expr& e, std::string_view from, const std::string& to)
     if (e.else_) rename_column(*e.else_, from, to);
 }
 }   // namespace session_impl
-   // namespace session_impl
 
 // P1b: a PARTITION BY's keys with a column renamed (a copy).
 std::shared_ptr<const ast::PartSpecDef> renamed_part_spec(const ast::PartSpecDef& spec, std::string_view from, const std::string& to)
@@ -1266,7 +1262,6 @@ std::string domain_check_name(const UserType& u, const std::string& given)
     return n;
 }
 }   // namespace session_impl
-   // namespace session_impl
 
 // PostgreSQL's DefineRange and DefineCompositeType look a type up with no parse
 // state: an unknown one's error has no position.

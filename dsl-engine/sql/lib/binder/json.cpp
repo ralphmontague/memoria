@@ -42,7 +42,6 @@ SqlType json_result(JsonFn f, SqlType jt)
     }
 }
 }   // namespace binder_impl
-   // namespace binder_impl
 
 Expected<BExprP> Binder::ts_binop(std::string_view op, BExprP a, BExprP b)
 {
@@ -375,7 +374,6 @@ BExprP bool_const(bool b)
     return constant(Value::of_bool(b), SqlType{TypeId::boolean});
 }
 }   // namespace binder_impl
-   // namespace binder_impl
 
 Expected<BExprP> Binder::json_formatted(BExprP v, const ast::JsonFormat& f, bool implicit, uint32_t pos)
 {
@@ -689,7 +687,6 @@ bool has_column_ref(const BExpr& e)
     return false;
 }
 }   // namespace binder_impl
-   // namespace binder_impl
 
 // A SQL/JSON function's context item: jsonb (a string's text parsed, json's cast;
 // transformJsonValueExpr's).

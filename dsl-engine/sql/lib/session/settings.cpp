@@ -543,7 +543,6 @@ std::string deadlock(SessionRegistry& r, const SessionEntry& me, uint32_t db)
 }   // namespace adv
 
 }   // namespace session_impl
-   // namespace session_impl
 
 Engine::~Engine()
 {

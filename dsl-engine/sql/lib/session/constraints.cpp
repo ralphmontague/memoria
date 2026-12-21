@@ -38,7 +38,6 @@ const char* fk_action_text(char a)
     }
 }
 }   // namespace session_impl
-   // namespace session_impl
 
 std::string fk_definition(const Storage& st, const Table& child, const ForeignKey& fk, bool shown)
 {
@@ -93,7 +92,6 @@ bool fk_comparable(SqlType fk, SqlType pk)
     return false;
 }
 }   // namespace session_impl
-   // namespace session_impl
 
 Expected<FkTarget> fk_target(const Storage& st, const Table& child, const ForeignKey& fk)
 {

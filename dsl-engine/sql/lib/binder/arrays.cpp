@@ -26,7 +26,6 @@ SqlType elem_type_of(SqlType t)
     return t.id == TypeId::unknown ? SqlType{TypeId::text} : SqlType{t.id, t.mod};
 }
 }   // namespace binder_impl
-   // namespace binder_impl
 
 Expected<BExprP> Binder::array_expr(const Expr& e, Scope& s)
 {

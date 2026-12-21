@@ -36,7 +36,6 @@ BExprP bool_call(Fn f, std::vector<BExprP> args)
     return call(f, SqlType{TypeId::boolean}, std::move(args));
 }
 }   // namespace binder_impl
-   // namespace binder_impl
 
 BExprP bool_and(BExprP a, BExprP b)
 {

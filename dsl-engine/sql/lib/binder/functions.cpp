@@ -57,7 +57,6 @@ bool same_type(SqlType a, SqlType b)
     return true;
 }
 }   // namespace binder_impl
-   // namespace binder_impl
 
 bool Binder::user_before_catalog(const std::string& name) const
 {

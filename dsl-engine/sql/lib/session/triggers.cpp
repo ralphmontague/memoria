@@ -1719,7 +1719,6 @@ Expected<void> drop_function(Prepared& p, Ctx& ctx)
     return {};
 }
 }   // namespace session_impl
-   // namespace session_impl
 
 Expected<std::shared_ptr<Table>> view_table(Storage& st, std::string_view key)
 {

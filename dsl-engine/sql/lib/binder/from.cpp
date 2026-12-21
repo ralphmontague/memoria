@@ -101,7 +101,6 @@ Expected<void> check_recursive_term(const Plan& p, int cte, const std::string& n
     return {};
 }
 }   // namespace binder_impl
-   // namespace binder_impl
 
 Expected<PlanP> Binder::unknowns_as_text(PlanP p)
 {
@@ -1079,7 +1078,6 @@ PlanP lateral_join(const PlanP& unit, PlanP in, const std::vector<int>& map, ast
     return j;
 }
 }   // namespace binder_impl
-   // namespace binder_impl
 
 bool key_compatible(SqlType col, SqlType val)
 {
@@ -1379,7 +1377,6 @@ BExprP and_all(const std::vector<BExprP>& cs)
     return r;
 }
 }   // namespace binder_impl
-   // namespace binder_impl
 
 // A FROM item: units and conjuncts for the inner joins (flatten), one plan for
 // an outer join.

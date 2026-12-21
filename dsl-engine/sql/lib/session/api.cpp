@@ -31,7 +31,6 @@ std::function<bool (uint64_t)> keys_hook(Engine& e)
     };
 }
 }   // namespace session_impl
-   // namespace session_impl
 
 // A session's waits for the branch's writer (CC2): pg_stat_activity's
 // wait_event, the waits-for graph's edge to the holder, the cycle through it.
@@ -710,7 +709,6 @@ void each_reported_of(const std::map<std::string, std::string>& values, const st
     fn("search_path", text);
 }
 }   // namespace session_impl
-   // namespace session_impl
 
 std::vector<std::pair<std::string, std::string>> Database::reported() const
 {
@@ -1222,7 +1220,6 @@ Expected<void> take_own_roles(Engine& e, uint32_t joined_as)
     return r;
 }
 }   // namespace session_impl
-   // namespace session_impl
 
 Expected<void> Database::set_cluster(const Database& cluster)
 {
@@ -1298,5 +1295,4 @@ Expected<void> partition_legacy_keys(const Table& parent, Table& t)
     return legacy_keys_of(parent, t);
 }
 }   // namespace memoria::sql
-   // namespace memoria::sql
 

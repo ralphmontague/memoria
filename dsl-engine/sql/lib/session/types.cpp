@@ -1291,7 +1291,6 @@ std::optional<std::tuple<size_t, size_t, std::string>> ident_at(std::string_view
     return std::make_tuple(i, j, n);
 }
 }   // namespace view_text
-   // namespace view_text
 
 Expected<std::string> view_text_rewritten(const std::string& sql, uint32_t base, const Binder::ViewText& vt, const std::string& new_col)
 {

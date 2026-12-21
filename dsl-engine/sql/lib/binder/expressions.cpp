@@ -1129,7 +1129,6 @@ ast::Pos first_column_pos(const Expr& x)
     return 0;
 }
 }   // namespace binder_impl
-   // namespace binder_impl
 
 // A window function (Q6, 6.5): its arguments, partition and order bound in the
 // query's scope (aggregates allowed: they are the grouping's); the call is a
@@ -1430,7 +1429,6 @@ const std::vector<NamedParams>& named_params()
     return table;
 }
 }   // namespace binder_impl
-   // namespace binder_impl
 
 Expected<std::optional<Expr>> Binder::named_args(const Expr& e, Scope& s)
 {

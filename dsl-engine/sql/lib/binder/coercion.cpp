@@ -17,7 +17,6 @@
 #include "internal.hpp"
 
 namespace memoria::sql {
-   // namespace binder_impl
 
 // ---- keys, remapping, slots
 

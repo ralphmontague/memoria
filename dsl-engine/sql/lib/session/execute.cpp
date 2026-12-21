@@ -1656,7 +1656,6 @@ void stop_producer(Prepared& p)
     p.stop_rows = false;
 }
 }   // namespace session_impl
-   // namespace session_impl
 
 Prepared::~Prepared()
 {
