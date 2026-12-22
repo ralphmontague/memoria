@@ -216,7 +216,8 @@ public:
             case EK::like: {
                 LOGOS_TRY(auto a, arg(e, 0));
                 LOGOS_TRY(auto p, arg(e, 1));
-                std::string r = "(" + a + (e.negated ? " NOT " : " ") + (e.op == "ilike" ? "ILIKE " : "LIKE ") + p;
+                const char* op = e.op == "ilike" ? "ILIKE " : e.op == "similar" ? "SIMILAR TO " : "LIKE ";
+                std::string r = "(" + a + (e.negated ? " NOT " : " ") + op + p;
                 if (e.args.size() > 2 && e.args[2]) {
                     LOGOS_TRY(auto x, expr(*e.args[2]));
                     r += " ESCAPE " + x;
@@ -286,7 +287,7 @@ public:
             }
             case EK::default_: return std::string("DEFAULT");
             case EK::json_ctor:
-            case EK::is_json: return not_printed("SQL/JSON");
+            case EK::is_json: return json(e);
         }
         return sql_error("XX000", "an expression of no kind");
     }
@@ -378,6 +379,14 @@ private:
             }
         }
         r += ")";
+        LOGOS_TRY(auto t, agg_tail(e));
+        return r + t;
+    }
+
+    // An aggregate's FILTER and OVER.
+    Expected<std::string> agg_tail(const Expr& e)
+    {
+        std::string r;
         if (e.filter) {
             LOGOS_TRY(auto f, expr(*e.filter));
             r += " FILTER (WHERE " + f + ")";
@@ -390,6 +399,108 @@ private:
             }
         }
         return r;
+    }
+
+    static std::string format(const JsonFormat& f)
+    {
+        if (!f.json) return {};
+        return f.encoding.empty() ? std::string(" FORMAT JSON") : " FORMAT JSON ENCODING " + f.encoding;
+    }
+
+    // SQL/JSON's constructors, query functions and IS JSON, as the grammar has them.
+    Expected<std::string> json(const Expr& e)
+    {
+        if (!e.json) return sql_error("XX000", "an SQL/JSON expression without its clause");
+        const JsonClause& j = *e.json;
+        auto upper = [](std::string w) {
+            for (auto& c: w) c = char(std::toupper(uint8_t(c)));
+            return w;
+        };
+        const std::string unique = j.unique < 0 ? "" : j.unique ? " WITH UNIQUE KEYS" : " WITHOUT UNIQUE KEYS";
+        if (e.kind == EK::is_json) {
+            LOGOS_TRY(auto a, arg(e, 0));
+            return "(" + a + " IS " + (e.negated ? "NOT " : "") + "JSON" + (j.form == "value" ? std::string() : " " + upper(j.form)) + unique + ")";
+        }
+        auto with_format = [&](size_t i) -> Expected<std::string> {
+            LOGOS_TRY(auto a, arg(e, i));
+            return a + (i < j.formats.size() ? format(j.formats[i]) : std::string());
+        };
+        std::string returning;
+        if (j.returning) {
+            LOGOS_TRY(auto t, type(j.ret));
+            returning = " RETURNING " + t + format(j.ret_format);
+        }
+        const std::string on_null = j.absent < 0 ? "" : j.absent ? " ABSENT ON NULL" : " NULL ON NULL";
+        if (j.form == "json") {
+            LOGOS_TRY(auto a, arg(e, 0));
+            return "JSON(" + a + format(j.format) + unique + ")";
+        }
+        if (j.form == "json_scalar") {
+            LOGOS_TRY(auto a, arg(e, 0));
+            return "JSON_SCALAR(" + a + ")";
+        }
+        if (j.form == "json_serialize") {
+            LOGOS_TRY(auto a, arg(e, 0));
+            return "JSON_SERIALIZE(" + a + format(j.format) + returning + ")";
+        }
+        if (j.form == "json_object" || j.form == "json_objectagg") {
+            std::string r = upper(j.form) + "(";
+            for (size_t i = 0; i + 1 < e.args.size(); i += 2) {
+                LOGOS_TRY(auto k, arg(e, i));
+                LOGOS_TRY(auto v, with_format(i + 1));
+                r += (i ? ", " : "") + k + " : " + v;
+            }
+            r += on_null + unique + returning + ")";
+            if (j.form == "json_object") return r;
+            LOGOS_TRY(auto t, agg_tail(e));
+            return r + t;
+        }
+        if (j.form == "json_array" || j.form == "json_arrayagg") {
+            std::string r = upper(j.form) + "(";
+            if (e.query) {
+                LOGOS_TRY(auto q, sub(e));
+                return r + q + format(j.format) + returning + ")";
+            }
+            for (size_t i = 0; i < e.args.size(); i++) {
+                LOGOS_TRY(auto v, with_format(i));
+                r += (i ? ", " : "") + v;
+            }
+            if (!e.agg_order.empty()) {
+                LOGOS_TRY(auto o, sort(e.agg_order));
+                r += " ORDER BY " + o;
+            }
+            r += on_null + returning + ")";
+            if (j.form == "json_array") return r;
+            LOGOS_TRY(auto t, agg_tail(e));
+            return r + t;
+        }
+        if (j.form == "json_query" || j.form == "json_value" || j.form == "json_exists") {
+            if (!j.column.empty()) return not_printed("a JSON_TABLE column");
+            LOGOS_TRY(auto c, with_format(0));
+            LOGOS_TRY(auto path, arg(e, 1));
+            std::string r = upper(j.form) + "(" + c + ", " + path;
+            for (size_t k = 0; k < j.names.size(); k++) {
+                LOGOS_TRY(auto v, with_format(2 + k));
+                r += (k ? ", " : " PASSING ") + v + " AS " + ident(j.names[k]);
+            }
+            r += returning;
+            if (j.wrapper >= 0) r += j.wrapper == 0 ? " WITHOUT WRAPPER" : j.wrapper == 2 ? " WITH CONDITIONAL WRAPPER" : " WITH WRAPPER";
+            if (j.quotes >= 0) r += j.quotes ? " OMIT QUOTES" : " KEEP QUOTES";
+            auto behavior = [&](const JsonClause::Behavior& b, const char* on) -> Expected<std::string> {
+                if (b.kind.empty()) return std::string();
+                if (b.kind == "default") {
+                    if (b.def < 0) return sql_error("XX000", "an SQL/JSON DEFAULT without its expression");
+                    LOGOS_TRY(auto d, arg(e, size_t(b.def)));
+                    return " DEFAULT " + d + on;
+                }
+                const std::string w = b.kind == "empty_array" ? "EMPTY ARRAY" : b.kind == "empty_object" ? "EMPTY OBJECT" : upper(b.kind);
+                return " " + w + on;
+            };
+            LOGOS_TRY(auto be, behavior(j.on_empty, " ON EMPTY"));
+            LOGOS_TRY(auto bo, behavior(j.on_error, " ON ERROR"));
+            return r + be + bo + ")";
+        }
+        return not_printed("SQL/JSON's " + j.form);
     }
 
     Expected<std::string> sort(const std::vector<OrderItem>& xs)

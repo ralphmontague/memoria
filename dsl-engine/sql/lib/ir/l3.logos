@@ -91,7 +91,11 @@ pub schema Json : code(0x0003000000000014) {
     absent: Option<i32> = 7, unique: Option<i32> = 8, returning: Option<WRef<TypeRef>> = 9,
     ret_format: Option<WRef<JsonFormat>> = 10, names: Option<WSeq<WRef<Name>>> = 11,
     wrapper: Option<i32> = 12, quotes: Option<i32> = 13, on_empty: Option<WRef<JsonBehavior>> = 14,
-    on_error: Option<WRef<JsonBehavior>> = 15, column: Option<&str> = 16
+    on_error: Option<WRef<JsonBehavior>> = 15, column: Option<&str> = 16,
+    // M3 (Q3): JSON_ARRAY(query)'s query; JSON_OBJECTAGG's and JSON_ARRAYAGG's ORDER BY,
+    // FILTER and OVER.
+    query: Option<WRef<Query>> = 17, agg_order: Option<WSeq<WRef<SortKey>>> = 18, filter: Option<WRef<Expr>> = 19,
+    over: Option<WRef<WindowDef>> = 20
 }
 // FORMAT JSON [ENCODING e]; `json` absent: none given.
 pub schema JsonFormat : code(0x0003000000000015) { json: Option<u8> = 1, encoding: Option<&str> = 2 }

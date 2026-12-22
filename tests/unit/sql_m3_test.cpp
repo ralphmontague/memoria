@@ -291,6 +291,14 @@ TEST_CASE("sql m3: Q2, queries read back as themselves", "[sql][m3]")
         "SELECT a FROM t WHERE a OPERATOR(pg_catalog.=) 1",
         "SELECT (ARRAY[ROW(1, 'x')::pt])[1].k, ((ARRAY[ROW(1, 'x')::pt])[1]).k",
         "SELECT pk(ROW(1, 'x')::pt)",
+        "SELECT b SIMILAR TO 'x%' FROM t",
+        // SQL/JSON.
+        "SELECT JSON_OBJECT('a' : a, 'b' VALUE b ABSENT ON NULL WITH UNIQUE KEYS RETURNING jsonb), JSON_ARRAY(a, b NULL ON NULL) FROM t",
+        "SELECT JSON_OBJECTAGG(b : a), JSON_ARRAYAGG(a ORDER BY a DESC RETURNING jsonb) FILTER (WHERE a > 0) FROM t",
+        "SELECT JSON_ARRAY(SELECT a FROM t), JSON('{\"x\": 1}' WITH UNIQUE KEYS), JSON_SCALAR(1), JSON_SERIALIZE('[1]'::json RETURNING text)",
+        "SELECT JSON_QUERY('{\"a\": [1, 2]}'::jsonb, '$.a' RETURNING jsonb WITH CONDITIONAL WRAPPER KEEP QUOTES EMPTY ARRAY ON EMPTY ERROR ON ERROR)",
+        "SELECT JSON_VALUE('{\"a\": 1}'::jsonb, '$.a + $x' PASSING 2 AS x RETURNING int DEFAULT 0 ON ERROR), "
+        "JSON_EXISTS('{\"a\": 1}'::jsonb, '$.a' FALSE ON ERROR), '{}' IS JSON OBJECT, '[]' IS NOT JSON SCALAR",
     };
     Binder::check_resolutions = true;
     Binder::round_trips = 0;

@@ -343,9 +343,8 @@ law reads.
    - **`x[i].f`**: a subscript's parentheses are printed only where written (they end a
      chain `a[i][j]`); `OPERATOR(schema.op)` for an operator written with its schema; a
      whole row as `(t.*)` (the binder takes no schema before a whole row).
-   - **Not printed (0A000):** SQL/JSON constructors and predicates (47 queries of the
-     corpus), JSON_TABLE, a data-modifying WITH query. SQL/JSON's printing is Q3's
-     first part: a view holding it keeps its text until then.
+   - **Not printed (0A000):** JSON_TABLE, a data-modifying WITH query. SQL/JSON
+     constructors and predicates (47 queries of the corpus) were, until Q3's first part.
    - **The law:** 21,270 queries of the corpus read back, bind to the same plan and
      print to the same tree; none broken. `sql m3: Q2, queries read back as
      themselves` has 33 queries of the printer's cases.
@@ -356,6 +355,28 @@ law reads.
 3. **Q3. Views and materialized views stored as trees.** Their renames re-read the
    dependents; `rewrite_view_refs` and `view_text_rewritten` are used only for objects
    without a `def`. Q-L2 and Q-L4.
+
+   **Q3's design (2026-12-22).**
+   - **Q3a, views.** CREATE [OR REPLACE] VIEW binds its query with a record and writes
+     its tree (`View::def`, the object's `def`); one the tree does not hold (0A000) has
+     none and is kept as today. At open a view with a `def` has its AST made from it,
+     after every relation and function is loaded (a view names others by RID).
+   - **A rename** of a relation, a column or a function re-reads every view with a
+     `def` (`reread_views`): its AST from the tree, its query's text printed
+     (`query_sql`) in place of the old one in its CREATE VIEW (the rest, its name,
+     columns and options, kept). The tree is not written: Q-L2 holds by construction.
+     A column's rename is no longer refused for such a view (its columns' names are
+     the tree's targets', frozen at CREATE as PostgreSQL's are). Until Q6 gives the
+     dependencies, every view with a `def` is re-read; a view's text that comes out
+     the same is not written.
+   - **Q3b, materialized views,** the same over `mv_query` once Q3a is built.
+   - SQL/JSON's printing comes first: a view holding it has a tree it could not print
+     after a rename. **Built 2026-12-22:** every constructor, JSON_QUERY, JSON_VALUE,
+     JSON_EXISTS and IS JSON printed as the grammar has them; L3's Json holds, in a
+     query, JSON_ARRAY(query) and the SQL/JSON aggregates' ORDER BY, FILTER and OVER
+     (M2's expressions refuse them still). The law: the corpus's 47 such queries print
+     to their trees; `SIMILAR TO` was printed as LIKE (no corpus query has it; the
+     unit test does now).
 4. **Q4. Policies as trees.** The 2026-12-22 refusal goes away. A relation's rename
    reaches policies.
 5. **Q5. SQL-standard function bodies as trees.** `fn_statements` makes the body's ASTs

@@ -1002,11 +1002,27 @@ private:
 
     Expected<ir::Expr> json(const ast::Expr& e)
     {
-        if (e.query) return not_held("JSON_ARRAY(subquery)");
-        if (e.filter || e.over || !e.agg_order.empty()) return not_held("a SQL/JSON aggregate");
+        if (e.query && !in_query()) return not_held("JSON_ARRAY(subquery)");
+        if ((e.filter || e.over || !e.agg_order.empty()) && !in_query()) return not_held("a SQL/JSON aggregate");
         if (!e.json) return sql_error("XX000", "an SQL/JSON expression without its clauses");
         const auto& j = *e.json;
         LOGOS_TRY(auto n, ir::Json::make(doc_));
+        if (e.query) {
+            LOGOS_TRY(auto q, query(*e.query));
+            LOGOS_TRY_VOID(n.set_query(q));
+        }
+        if (!e.agg_order.empty()) {
+            LOGOS_TRY(auto ks, sort_keys(e.agg_order));
+            LOGOS_TRY_VOID(n.set_agg_order(ks));
+        }
+        if (e.filter) {
+            LOGOS_TRY(auto f, expr(*e.filter));
+            LOGOS_TRY_VOID(n.set_filter(f));
+        }
+        if (e.over) {
+            LOGOS_TRY(auto w, window(*e.over, ""));
+            LOGOS_TRY_VOID(n.set_over(w));
+        }
         LOGOS_TRY_VOID(n.set_is_json(flag(e.kind == EK::is_json)));
         LOGOS_TRY_VOID(n.set_form(j.form));
         LOGOS_TRY(auto as, list(e.args, 0));
@@ -1694,6 +1710,10 @@ private:
         e.kind = n.is_json() ? EK::is_json : EK::json_ctor;
         e.negated = n.negated().has_value();
         LOGOS_TRY_VOID(push_all(e, n.args()));
+        if (auto q = n.query()) { LOGOS_TRY(e.query, query(*q)); }
+        if (auto ks = n.agg_order()) { LOGOS_TRY(e.agg_order, sort_keys(*ks)); }
+        if (auto f = n.filter()) { LOGOS_TRY(e.filter, expr(*f)); }
+        if (auto w = n.over()) { LOGOS_TRY(e.over, window(*w)); }
         auto j = std::make_shared<ast::JsonClause>();
         j->form = std::string(n.form());
         if (auto fs = n.formats()) {
