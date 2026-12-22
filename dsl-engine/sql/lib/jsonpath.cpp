@@ -20,9 +20,10 @@
 
 #include "jsonpath.hpp"
 
-#include "engine.hpp"
+#include "types/sql_types.hpp"
 
-#include <memoria/sql/database.hpp>
+#include <memoria/sql/errors.hpp>
+#include <memoria/sql/statement_types.hpp>
 #include <memoria/sql/json.hpp>
 #include <memoria/sql/numeric.hpp>
 #include <memoria/sql/text_pool.hpp>

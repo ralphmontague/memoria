@@ -17,9 +17,10 @@
 // src/backend/utils/adt/jsonfuncs.c, the server's encoding UTF-8.
 
 #include <memoria/sql/json.hpp>
-#include <memoria/sql/database.hpp>
+#include <memoria/sql/errors.hpp>
+#include <memoria/sql/statement_types.hpp>
 
-#include "engine.hpp"
+#include "types/sql_types.hpp"
 
 #include <format>
 

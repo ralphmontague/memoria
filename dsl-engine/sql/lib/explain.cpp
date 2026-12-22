@@ -14,7 +14,7 @@
 
 // EXPLAIN (docs/sql-engine-design.md 6.5, R4): the plan's tree, a line a node.
 
-#include "engine.hpp"
+#include "exec/exec.hpp"
 #include "gin.hpp"
 
 #include <memoria/tables/relation.hpp>

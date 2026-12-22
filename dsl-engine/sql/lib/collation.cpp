@@ -17,7 +17,7 @@
 
 #include <memoria/sql/collation.hpp>
 
-#include "engine.hpp"
+#include "types/sql_types.hpp"
 #include "pg_regex_raw.hpp"
 
 #include <unicode/ucasemap.h>

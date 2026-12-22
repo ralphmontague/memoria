@@ -19,7 +19,7 @@
 // its groups; sort, set operations and recursion materialize. Whatever is kept
 // beyond a call of a sink is kept in Writ batches (6.3): `Rows`, `RowSet`.
 
-#include "engine.hpp"
+#include "exec/exec.hpp"
 #include "spill.hpp"
 #include "external_sort.hpp"
 #include "gin.hpp"

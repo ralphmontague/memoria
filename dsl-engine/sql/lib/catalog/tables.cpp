@@ -14,7 +14,7 @@
 
 // A table's model (docs/sql-catalog-split-design.md, 2.1): its columns and keys, a relation's key, a table built from its DDL and changed by ALTER.
 
-#include "../engine.hpp"
+#include "catalog.hpp"
 
 #include <format>
 

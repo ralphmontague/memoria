@@ -187,34 +187,6 @@ Unexpected role_dropped(uint64_t rid)
 
 }   // namespace storage_impl
 
-// The part of a storage its sessions share (P1 step 2c,
-// docs/msqld-parallelism-design.md): the store and its file, the committed
-// catalog, the relations attached, the numbers given across sessions. A
-// session (Impl) has its transaction's snapshot, its working catalog, its
-// search path, temporary schema and savepoints.
-// A version of the catalog (docs/msqld-parallelism-design.md, P2): what a
-// statement binds against. Published, it is not changed (its tables' row
-// estimates aside: Table::size_hint).
-// CL7: the predefined roles as a catalog has them before its own (pg_monitor
-// a member of pg_read_all_settings, pg_read_all_stats, pg_stat_scan_tables;
-// pg_auth_members' OIDs PostgreSQL's).
-const std::map<std::string, RoleP, std::less<>>& predefined_roles_map()
-{
-    static const auto m = [] {
-        std::map<std::string, RoleP, std::less<>> r;
-        for (const auto& p: PredefinedRoles) {
-            auto x = std::make_shared<Role>();
-            x->name = p.name;
-            x->oid = predef_rid(p.oid);
-            const uint32_t member_oid = p.oid == 3374 ? 6311 : p.oid == 3375 ? 6312 : p.oid == 3377 ? 6313 : 0;
-            if (member_oid) x->members.push_back(Role::Member{.member = PgMonitor, .grantor = 0, .pg_oid = member_oid});
-            r.emplace(std::string(p.name), RoleP(std::move(x)));
-        }
-        return r;
-    }();
-    return m;
-}
-
 std::string_view ts_kind_name(char kind)
 {
     switch (kind) {

@@ -14,7 +14,7 @@
 
 // PostgreSQL's identifiers: a qualified name's parts, a name quoted as quote_ident quotes it.
 
-#include "../engine.hpp"
+#include "sql_types.hpp"
 
 #include <algorithm>
 

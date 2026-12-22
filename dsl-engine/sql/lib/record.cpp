@@ -14,7 +14,8 @@
 
 #include <memoria/sql/record.hpp>
 #include <memoria/sql/array.hpp>
-#include <memoria/sql/database.hpp>
+#include <memoria/sql/errors.hpp>
+#include <memoria/sql/statement_types.hpp>
 
 #include <cctype>
 #include <cstring>

@@ -14,7 +14,7 @@
 
 // A type's or a domain's name looked up in a scope (TypeScope): PostgreSQL's type names and their aliases.
 
-#include "../engine.hpp"
+#include "sql_types.hpp"
 
 namespace memoria::sql {
 

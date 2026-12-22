@@ -43,21 +43,20 @@ ORDER = ['sql-ir', 'sql-types', 'sql-front', 'sql-catalog', 'sql-exec', 'sql-ana
          'engine-datalog', 'sql-storage', 'sql-session']
 
 # A file's module: the first pattern that matches its path, relative to SQL_DIR
-# (a generated parser: gen/<name>). 'umbrella' is engine.hpp while it lasts (E1, E2):
-# reported by the includes check, never a module.
+# (a generated parser: gen/<name>). Each module's header is lib/<dir>/<name>.hpp
+# (sql_types, front, catalog, exec, analyze, storage, session), including the one below.
 MODULES = [
-    ('umbrella', ['lib/engine.hpp']),
     ('sql-ir', ['include/memoria/sql/ast.hpp', 'lib/tom_read.hpp']),
     ('sql-front', ['lib/front/*', 'include/memoria/sql/parser.hpp', 'lib/sql_lower.cpp', 'lib/plpgsql.cpp', 'lib/plpgsql.hpp',
                    'lib/datalog.cpp', 'include/memoria/sql/datalog.hpp', 'include/memoria/sql/datalog_state.hpp',
                    'lib/dl_state.hpp', 'gen/datalog_parser*', 'gen/sql_parser*']),
     ('sql-catalog', ['lib/catalog/*', 'lib/extensions.cpp', 'lib/ts_catalog.cpp']),
-    ('sql-exec', ['lib/exec/*', 'lib/relation.*', 'lib/eval.cpp', 'lib/exec.cpp', 'lib/jit.cpp', 'lib/rows.cpp', 'lib/rows.hpp',
+    ('sql-exec', ['lib/exec/*', 'lib/relation.*', 'lib/eval.cpp', 'lib/exec.cpp', 'lib/jit.cpp',
                   'lib/spill.cpp', 'lib/spill.hpp', 'lib/external_sort.*', 'lib/explain.cpp', 'lib/functions.cpp',
                   'lib/native_call.cpp', 'lib/native_functions.cpp', 'include/memoria/sql/functions.hpp',
                   'lib/external.cpp', 'lib/json_ops.*', 'lib/jsonpath_exec.cpp', 'lib/dl_eval.cpp',
                   # built-in functions that take the statement (Ctx)
-                  'lib/pg_regex.cpp', 'lib/pg_tsearch.*', 'lib/pg_trgm.*', 'lib/pg_varbit.*',
+                  'lib/pg_regex.*', 'lib/pg_tsearch.*', 'lib/pg_trgm.*', 'lib/pg_varbit.*',
                   # GIN's operator classes: pg_trgm's and tsvector's are the ports'
                   'lib/gin.*',
                   # a row's partition, the leaves a read takes
@@ -69,10 +68,10 @@ MODULES = [
     ('sql-analyze', ['lib/binder/*', 'lib/partition.cpp', 'lib/catalog_relations.cpp', 'lib/storage/table_def.*',
                      'lib/sequence.cpp']),
     ('engine-datalog', ['lib/datalog_engine.cpp', 'include/memoria/sql/datalog_engine.hpp']),
-    ('sql-storage', ['lib/storage/*']),
+    ('sql-storage', ['lib/storage/*', 'include/memoria/sql/inspect.hpp']),
     ('sql-session', ['lib/session/*', 'lib/plpgsql_exec.cpp', 'lib/cursor.cpp', 'lib/copy.*',
                      'lib/extensions.cpp', 'include/memoria/sql/database.hpp', 'include/memoria/sql/embedded.hpp',
-                     'include/memoria/sql/inspect.hpp', 'include/memoria/sql/capi.h']),
+                     'include/memoria/sql/capi.h']),
     # The rest: values, types and their functions (jsonpath's and GIN's too),
     # text search's objects, the run-time parameters, PostgreSQL's ports.
     ('sql-types', ['lib/types/*', 'lib/*', 'gen/jsonpath_parser*', 'include/memoria/sql/*']),
@@ -114,7 +113,7 @@ def check_includes(sql_dir):
     edges = defaultdict(int)
     for src in sorted(sources(sql_dir)):
         m = module_of(src)
-        if m is None or m == 'umbrella':
+        if m is None:
             continue
         with open(os.path.join(sql_dir, src), errors='replace') as f:
             for ln, line in enumerate(f, 1):
@@ -126,7 +125,7 @@ def check_includes(sql_dir):
                 if n is None or n == m:
                     continue
                 edges[(m, n)] += 1
-                if n == 'umbrella' or rank(n) > rank(m):
+                if rank(n) > rank(m):
                     bad.append(f'{src}:{ln}: includes {dst}: {m} may not use {n}')
     return bad, edges
 
@@ -146,7 +145,7 @@ def check_symbols(sql_dir, obj_dir):
             path = os.path.join(dirpath, n)
             rel = os.path.relpath(path, obj_dir)[:-2]   # lib/x.cpp, gen/x.cpp
             m = module_of(rel)
-            if m is None or m == 'umbrella':
+            if m is None:
                 continue
             if rel.startswith('lib/') and not os.path.isfile(os.path.join(sql_dir, rel)):
                 continue   # a stale object: its source is gone
@@ -182,7 +181,7 @@ def main():
             edges[k] += v
     if a.matrix:
         for (m, n), c in sorted(edges.items(), key=lambda x: (rank(x[0][0]) if x[0][0] in ORDER else -1, x[0][1])):
-            mark = '  UP' if n == 'umbrella' or rank(n) > rank(m) else ''
+            mark = '  UP' if rank(n) > rank(m) else ''
             print(f'{m:16} -> {n:16} {c:6}{mark}')
     for b in bad:
         print(b)

@@ -23,7 +23,8 @@
 #include <memoria/sql/value.hpp>
 #include <memoria/sql/numeric.hpp>
 #include <memoria/sql/datetime.hpp>
-#include <memoria/sql/database.hpp>
+#include <memoria/sql/errors.hpp>
+#include <memoria/sql/statement_types.hpp>
 #include <memoria/core/error.hpp>
 
 #include <meta>

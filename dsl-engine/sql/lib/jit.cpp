@@ -17,7 +17,7 @@
 // function per fragment; rows are `Value` arrays on its stack; what the code
 // does not compile natively it asks the interpreter (`rt_eval`).
 
-#include "engine.hpp"
+#include "exec/exec.hpp"
 #include "relation.hpp"
 
 #include <mutex>

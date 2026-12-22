@@ -32,7 +32,7 @@
 
 #pragma once
 
-#include "../engine.hpp"
+#include "analyze.hpp"
 #include <memoria/sql/functions.hpp>
 #include "../gin.hpp"
 #include "../pg_tsearch.hpp"

@@ -20,9 +20,10 @@
 
 #include <memoria/sql/datetime.hpp>
 
-#include <memoria/sql/database.hpp>
+#include <memoria/sql/errors.hpp>
+#include <memoria/sql/statement_types.hpp>
 
-#include "engine.hpp"
+#include "types/sql_types.hpp"
 
 #include <algorithm>
 #include <cctype>

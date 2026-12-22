@@ -18,7 +18,8 @@
 // (pg_numeric.inc, its license in its header): the digits are PostgreSQL's.
 
 #include <memoria/sql/numeric.hpp>
-#include <memoria/sql/database.hpp>
+#include <memoria/sql/errors.hpp>
+#include <memoria/sql/statement_types.hpp>
 
 #include <algorithm>
 #include <cassert>

@@ -134,9 +134,28 @@ Each step leaves the suite green.
    - `database_name`, the predefined roles and `Index::gin_key_suffix` are `sql-catalog`'s;
    - `attach_catalog_relations` takes the store's attach as a function.
 
-   After C3 `scripts/sql-modules.py` finds no use of a symbol against the graph. What is
-   left are includes: `engine.hpp` and `database.hpp` from the modules below (C4).
+   After C3 `scripts/sql-modules.py` found no use of a symbol against the graph. What was
+   left were includes: `engine.hpp` and `database.hpp` from the modules below (C4).
 4. **C4.** `engine.hpp` split into the modules' headers. Every file includes what it uses.
+   Built 2026-12-22. `engine.hpp` (3.9k lines) is gone; a script split it into one header a
+   module, each including the one below:
+   `lib/types/sql_types.hpp`, `lib/front/front.hpp`, `lib/catalog/catalog.hpp`,
+   `lib/exec/exec.hpp`, `lib/binder/analyze.hpp`, `lib/storage/storage.hpp`,
+   `lib/session/session.hpp`.
+   - Where a declaration went: a function's with its definition's module; a type, a constant
+     or an inline function to the lowest module that uses it, and what it uses with it. A
+     name used only through a pointer or a reference is declared ahead (`struct X;`).
+   - A file includes the header of the highest module it uses. The granularity is the
+     module's: a header a module, not a header an object.
+   - What the modules below the session took from `database.hpp` (notices, notifications,
+     columns' sources, a COPY's streams, the interrupt, the store kinds, a server's rows) is
+     `<memoria/sql/statement_types.hpp>`, a `sql-types` header; `Database` keeps its names
+     for the rows as aliases.
+   - `pg_regex.hpp` is split: the regex core (`lib/types/pg_regex_core.hpp`) and regexp.c's
+     SQL functions (`sql-exec`). `predefined_roles_map` is `sql-catalog`'s; `inspect.hpp`,
+     the store's inspection, is `sql-storage`'s.
+
+   After C4 `scripts/sql-modules.py` finds nothing against the graph: no include, no symbol.
 5. **C5.** Directories by module, OBJECT libraries, and `sql.modules` in ctest.
 
 ## 4. Costs

@@ -15,7 +15,7 @@
 // Calls of C++ functions (docs/sql-functions-design.md, 5): the arguments as
 // the registration takes them, STRICT's NULL, the result as the declared type.
 
-#include "engine.hpp"
+#include "exec/exec.hpp"
 
 #include <memoria/sql/functions.hpp>
 

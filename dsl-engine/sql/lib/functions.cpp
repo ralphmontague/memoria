@@ -16,7 +16,7 @@
 // CREATE FUNCTION's checks (PostgreSQL's functioncmds.c, pg_proc.c), the
 // catalog's canonical text, the calls' resolution (parse_func.c, simplified).
 
-#include "engine.hpp"
+#include "exec/exec.hpp"
 
 #include <memoria/sql/functions.hpp>
 #include "plpgsql.hpp"

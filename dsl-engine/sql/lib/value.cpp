@@ -21,7 +21,8 @@
 #include <memoria/sql/range.hpp>
 #include <memoria/sql/json.hpp>
 #include <memoria/sql/acl.hpp>
-#include <memoria/sql/database.hpp>
+#include <memoria/sql/errors.hpp>
+#include <memoria/sql/statement_types.hpp>
 #include "tsearch_types.hpp"
 #include "varbit_types.hpp"
 

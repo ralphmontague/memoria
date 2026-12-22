@@ -24,7 +24,7 @@
 #include <memoria/sql/collation.hpp>
 #include <memoria/sql/json.hpp>
 #include <memoria/sql/binary_codec.hpp>
-#include "../engine.hpp"
+#include "session.hpp"
 #include "../plpgsql.hpp"
 #include "../pg_tsearch.hpp"
 #include "../gin.hpp"

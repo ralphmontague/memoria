@@ -3,7 +3,7 @@
 // and pg_hba.conf's /regex tokens. regexp.c's SQL functions are
 // lib/pg_regex.cpp's.
 
-#include "../pg_regex.hpp"
+#include "pg_regex_core.hpp"
 
 #include <memoria/sql/regex.hpp>
 #include <memoria/sql/collation.hpp>

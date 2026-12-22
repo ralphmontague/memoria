@@ -13,9 +13,10 @@
 // limitations under the License.
 
 #include "spill.hpp"
-#include "engine.hpp"
+#include "catalog/catalog.hpp"
 
-#include <memoria/sql/database.hpp>
+#include <memoria/sql/errors.hpp>
+#include <memoria/sql/statement_types.hpp>
 #include <memoria/sql/value.hpp>
 
 #include <cerrno>

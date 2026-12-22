@@ -16,7 +16,7 @@
 // ALTER SEQUENCE's options as PostgreSQL's init_params (sequence.c) applies
 // them, and the catalog object's SQL.
 
-#include "engine.hpp"
+#include "binder/analyze.hpp"
 
 #include <charconv>
 #include <format>

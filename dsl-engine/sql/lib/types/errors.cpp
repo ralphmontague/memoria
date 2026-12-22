@@ -14,7 +14,7 @@
 
 // SQL errors: PostgreSQL's SQLSTATE and fields in an error's text.
 
-#include "../engine.hpp"
+#include "sql_types.hpp"
 
 #include <memoria/fibers/fibers.hpp>
 

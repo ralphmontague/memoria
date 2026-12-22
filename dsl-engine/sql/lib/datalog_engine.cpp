@@ -18,7 +18,7 @@
 // append-only relations.
 
 #include "dl_state.hpp"
-#include "engine.hpp"
+#include "exec/exec.hpp"
 #include "relation.hpp"
 
 #include <memoria/sql/datalog_engine.hpp>

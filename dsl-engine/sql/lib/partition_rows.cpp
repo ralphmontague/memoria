@@ -15,7 +15,7 @@
 // // Partitions (docs/sql-fts-extensions-design.md, P1b): a row's partition (PostgreSQL's
 // get_partition_for_tuple) and the leaves a read takes, run by the engine (sql-exec).
 
-#include "engine.hpp"
+#include "exec/exec.hpp"
 #include <memoria/sql/dense_key.hpp>
 
 namespace memoria::sql {

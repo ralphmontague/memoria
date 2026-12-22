@@ -17,7 +17,7 @@
 // widths' overflow, and subqueries evaluated per frame of correlation, cached
 // by the frame's values.
 
-#include "engine.hpp"
+#include "exec/exec.hpp"
 #include "external_sort.hpp"
 #include "formatting.hpp"
 #include "pg_regex.hpp"

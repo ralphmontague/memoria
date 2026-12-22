@@ -15,7 +15,7 @@
 // E1 (docs/sql-fts-extensions-design.md): the built-in extensions, as
 // PostgreSQL 19's control files and scripts describe them.
 
-#include "engine.hpp"
+#include "catalog/catalog.hpp"
 
 namespace memoria::sql {
 

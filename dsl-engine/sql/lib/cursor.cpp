@@ -15,7 +15,7 @@
 // SQL cursors' moves (docs/sql-session-messages-design.md, S3): PostgreSQL's
 // DoPortalRunFetch over rows taken at DECLARE.
 
-#include "engine.hpp"
+#include "session/session.hpp"
 
 #include <algorithm>
 

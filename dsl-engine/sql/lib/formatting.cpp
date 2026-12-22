@@ -18,10 +18,11 @@
 
 #include "formatting.hpp"
 
-#include <memoria/sql/database.hpp>
+#include <memoria/sql/errors.hpp>
+#include <memoria/sql/statement_types.hpp>
 #include <memoria/sql/timezone.hpp>
 
-#include "engine.hpp"
+#include "types/sql_types.hpp"
 
 #include <cerrno>
 #include <climits>

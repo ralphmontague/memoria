@@ -20,7 +20,7 @@
 // did.
 
 #include "plpgsql.hpp"
-#include "engine.hpp"
+#include "session/session.hpp"
 
 #include <memoria/sql/array.hpp>
 #include <memoria/sql/parser.hpp>

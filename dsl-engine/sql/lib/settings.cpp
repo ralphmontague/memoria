@@ -16,8 +16,9 @@
 #include "ts_objects.hpp"
 
 #include <memoria/sql/timezone.hpp>
-#include "engine.hpp"
-#include <memoria/sql/database.hpp>
+#include "types/sql_types.hpp"
+#include <memoria/sql/errors.hpp>
+#include <memoria/sql/statement_types.hpp>
 
 #include <algorithm>
 #include <array>

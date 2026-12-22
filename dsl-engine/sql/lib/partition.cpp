@@ -16,7 +16,7 @@
 // tree made from the catalog, a row's partition (PostgreSQL's
 // get_partition_for_tuple), the texts PostgreSQL shows of a key and a bound.
 
-#include "engine.hpp"
+#include "binder/analyze.hpp"
 
 #include <memoria/sql/dense_key.hpp>
 #include <memoria/sql/parser.hpp>

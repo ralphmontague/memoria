@@ -17,7 +17,7 @@
 // COPY (docs/sql-copy-design.md): PostgreSQL's copy.c options and copyto.c's
 // output, ported.
 
-#include "engine.hpp"
+#include "types/sql_types.hpp"
 
 #include <cstdint>
 #include <functional>

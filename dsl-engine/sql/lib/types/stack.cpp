@@ -14,7 +14,7 @@
 
 // A statement's stack: its bounds, the depth checks and the thread's statement lock.
 
-#include "../engine.hpp"
+#include "sql_types.hpp"
 
 #include <memoria/fibers/fibers.hpp>
 

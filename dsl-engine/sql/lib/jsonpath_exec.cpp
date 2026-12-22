@@ -22,11 +22,12 @@
 
 #include "jsonpath.hpp"
 
-#include "engine.hpp"
+#include "exec/exec.hpp"
 #include "formatting.hpp"
 #include "pg_regex.hpp"
 
-#include <memoria/sql/database.hpp>
+#include <memoria/sql/errors.hpp>
+#include <memoria/sql/statement_types.hpp>
 #include <memoria/sql/datetime.hpp>
 #include <memoria/sql/numeric.hpp>
 #include <memoria/sql/timezone.hpp>

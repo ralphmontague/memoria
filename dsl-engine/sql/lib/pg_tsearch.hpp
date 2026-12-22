@@ -4,7 +4,7 @@
 // without the varlena header (TSVectorData, TSQueryData from `size` on).
 #pragma once
 
-#include "engine.hpp"
+#include "exec/exec.hpp"
 #include "tsearch_types.hpp"
 #include "gin.hpp"
 

@@ -15,7 +15,7 @@
 // FTS3 (docs/sql-fts-extensions-design.md): the text search objects a
 // storage's statements see, its catalog's beside the built-ins (pg_catalog's).
 
-#include "engine.hpp"
+#include "catalog/catalog.hpp"
 
 namespace memoria::sql {
 

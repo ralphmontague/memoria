@@ -18,7 +18,7 @@
 // operator uses (docs/session-store-design.md 5.3): a sort (SS4f) and a set
 // read by its rows' hashes (SS4e).
 
-#include "engine.hpp"
+#include "exec/exec.hpp"
 #include "spill.hpp"
 
 #include <algorithm>

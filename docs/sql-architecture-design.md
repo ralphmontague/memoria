@@ -586,6 +586,8 @@ functions, or the library builds with LTO.
   definitions; its "storage" section holds the catalog's definition texts. `engine.hpp` stays
   for a while as an umbrella over them.
 - **E2.** Every file includes only the headers it uses. `engine.hpp` is removed.
+  E1 and E2 built 2026-12-22 (sql-catalog-split-design.md, C4): a header a module, by what
+  its symbols are; `scripts/sql-modules.py` finds nothing against the graph.
 - **E3.** `Storage` split as in sql-catalog-split-design.md (C1–C3). The cycles that
   `sql.modules` reports are broken, one commit each, by moving code to
   the module of what it depends on. Built 2026-12-21 (C1–C3):

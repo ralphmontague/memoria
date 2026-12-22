@@ -19,7 +19,7 @@
 #include <memoria/sql/array.hpp>
 #include <memoria/sql/text_pool.hpp>
 
-#include "engine.hpp"
+#include "types/sql_types.hpp"
 
 #include <algorithm>
 #include <cctype>

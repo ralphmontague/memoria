@@ -19,7 +19,7 @@
 // superuser), no ACLs, no comments.
 
 #include "varbit_types.hpp"
-#include "engine.hpp"
+#include "binder/analyze.hpp"
 #include <memoria/sql/enum.hpp>
 #include <memoria/sql/range.hpp>
 #include <memoria/sql/collation.hpp>

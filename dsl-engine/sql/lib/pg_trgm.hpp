@@ -3,7 +3,7 @@
 // engine's values.
 #pragma once
 
-#include "engine.hpp"
+#include "exec/exec.hpp"
 #include "gin.hpp"
 
 namespace memoria::sql::trgm {

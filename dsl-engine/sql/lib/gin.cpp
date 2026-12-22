@@ -19,7 +19,8 @@
 #include "pg_tsearch.hpp"
 
 #include <memoria/sql/array.hpp>
-#include <memoria/sql/database.hpp>
+#include <memoria/sql/errors.hpp>
+#include <memoria/sql/statement_types.hpp>
 #include <memoria/sql/dense_key.hpp>
 
 #include <algorithm>

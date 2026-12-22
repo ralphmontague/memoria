@@ -15,7 +15,7 @@
 // External relations (docs/sql-engine-design.md 6.5, R3): a relation of the
 // table model read as a table, opened by an access pattern with bindings.
 
-#include "engine.hpp"
+#include "exec/exec.hpp"
 #include "temporal_cells.hpp"
 
 #include <memoria/sql/array.hpp>
