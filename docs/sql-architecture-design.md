@@ -248,6 +248,28 @@ Each module is a CMake library. A module depends only on the modules below it in
 - **The engines do not depend on each other** or on `sql-session`. An engine depends on
   `sql-core`, `sql-types` and the adapters' interface, and nothing else.
 
+**Until M5, `sql-exec` sits below `sql-analyze`** (decided 2026-12-21). The binder still
+plans: it makes the row engine's `Plan`, and it folds constants with `eval`. `eval` and `exec`
+call each other, because a subquery is a plan that an expression runs. So until L4 exists, the
+row engine's expressions and plans form one module below the binder:
+
+`sql-ir` < `sql-types` < `sql-front` < `sql-catalog` < `sql-exec` < `sql-analyze` <
+`engine-datalog` < `sql-storage` < `sql-session` < servers
+
+In M5 the binder makes L4, `sql-core` comes between `sql-analyze` and the engines, and
+`sql-exec` becomes `engine-row` above it. Folding constants then needs an evaluator that does
+not depend on an engine.
+
+**The graph is checked by a script**, a ctest (`sql.modules`). It does two checks:
+- **Includes**: an `#include` from one module's file to another module's header must follow
+  an edge of the graph.
+- **Symbols**: a module's objects may leave undefined only symbols that the module itself or
+  the modules below it define. A declaration in a low header whose definition lives in a
+  higher module fails here, which the includes alone do not show.
+
+The public headers (`include/memoria/sql`) stay where they are, each assigned to a module, so
+the users' include paths do not change.
+
 ### A6. Room for WASM and Logos, not built now
 
 Nothing in this document builds a WASM host or moves a module to Logos. What it does is keep that
@@ -546,6 +568,20 @@ partitions:
 The checks of a row now live in another file from the INSERT that calls them, so they are no
 longer inlined across the two. If it matters, the hot helpers move into the header as inline
 functions, or the library builds with LTO.
+
+**The rest of M1: `engine.hpp` and the modules.**
+- **E1.** `engine.hpp` (3.7k lines) is split into the modules' headers by what its symbols
+  are, not by its section labels. Its "binder" section holds partitions and table
+  definitions; its "storage" section holds the catalog's definition texts. `engine.hpp` stays
+  for a while as an umbrella over them.
+- **E2.** Every file includes only the headers it uses. `engine.hpp` is removed.
+- **E3.** The cycles that `sql.modules` reports are broken, one commit each, by moving code to
+  the module of what it depends on:
+  - partitions, a table built from its DDL, and the definition texts go to `sql-catalog`;
+  - the builders of `BExpr` go to `sql-exec`;
+  - `partition.cpp` is split into routing and hashing below, and binding bounds above.
+- **E4.** The files go into their modules' directories, each module an OBJECT library, and
+  `sql.modules` runs in ctest.
 
 M1 can run in parallel with M0: it moves code and changes nothing in it. M2 and M3 need M0's views.
 M4 is the largest: the binder is 12k lines and `database.cpp` 25k over `ast::`.
