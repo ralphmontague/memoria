@@ -157,7 +157,7 @@ direction: NEXT | PRIOR | FIRST | LAST | ABSOLUTE n | RELATIVE n | n | ALL
   fifteen new words are unreserved keywords and bare labels (`bare_kw`: `SELECT x prior`,
   a column `no` work as before). `pg_get_keywords()` has them, `barelabel` true for them.
 - `Cursor` and `Cursors` (lib/engine.hpp), `cursor_fetch` and `cursors_at_end`
-  (lib/cursor.cpp): the directions as PostgreSQL's (the rows and tags of a script of
+  (lib/session/cursor.cpp): the directions as PostgreSQL's (the rows and tags of a script of
   every direction, NO SCROLL's refusals, through psql to msqld and the embedded msql, are
   PostgreSQL 18's). DECLARE binds its query as a SELECT (its parameters too) and keeps
   the rows; FETCH's columns are its cursor's when it is prepared (34000 when there is

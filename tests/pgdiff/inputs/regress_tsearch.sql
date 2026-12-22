@@ -1,5 +1,5 @@
 -- PostgreSQL 19.0's src/test/regress/sql/tsearch.sql (PostgreSQL License, see
--- dsl-engine/sql/lib/pg_port/COPYRIGHT); data/tsearch.data inline.
+-- dsl-engine/sql/lib/types/pg_port/COPYRIGHT); data/tsearch.data inline.
 
 --
 -- Sanity checks for text search catalogs

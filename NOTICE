@@ -12,7 +12,7 @@ xxHash 0.8.3 (core/lib/third_party/xxhash/xxhash.h, XXH3-128 of blocks, docs/mer
 is under the BSD 2-Clause License, Copyright (c) 2012-2021 Yann Collet, see
 core/lib/third_party/xxhash/LICENSE.
 
-The SQL engine's regular expressions (dsl-engine/sql/lib/pg_regex/,
+The SQL engine's regular expressions (dsl-engine/sql/lib/types/pg_regex/,
 docs/sql-regex-design.md) are PostgreSQL 19.0's src/backend/regex, compiled
 as C++ with stand-ins for the server's headers: Henry Spencer's package,
 Copyright (c) 1998, 1999 Henry Spencer, with parts under Tcl's license and
@@ -20,21 +20,21 @@ the PostgreSQL License; the notices are in pg_regex/COPYRIGHT and in the
 files' headers. tests/unit/data/pg_regex holds PostgreSQL's test_regex
 corpus (from Tcl's reg.test) under the same terms.
 
-The SQL engine's numeric arithmetic (dsl-engine/sql/lib/pg_numeric.inc,
+The SQL engine's numeric arithmetic (dsl-engine/sql/lib/types/pg_numeric.inc,
 docs/sql-numeric-design.md) is ported from PostgreSQL 19.0's
 src/backend/utils/adt/numeric.c and is under the PostgreSQL License,
 Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group,
 Portions Copyright (c) 1994, The Regents of the University of California;
 the license's text is in the file's header.
 
-The SQL engine's trigonometric functions (pg_trig in dsl-engine/sql/lib/eval.cpp:
+The SQL engine's trigonometric functions (pg_trig in dsl-engine/sql/lib/exec/eval.cpp:
 sin ... atanh and the degree variants sind ... atan2d) are ported from
 PostgreSQL 19.0's src/backend/utils/adt/float.c under the PostgreSQL License,
 with the copyright notices above.
 
-The SQL engine's partitioned tables (dsl-engine/sql/lib/partition.cpp, the
+The SQL engine's partitioned tables (dsl-engine/sql/lib/analyze/partition.cpp, the
 partition checks of dsl-engine/sql/lib/session/partitions.cpp and table_def.cpp,
-the hash functions of dsl-engine/sql/lib/eval.cpp) follow PostgreSQL 19.0's
+the hash functions of dsl-engine/sql/lib/exec/eval.cpp) follow PostgreSQL 19.0's
 src/backend/partitioning/partbounds.c (check_new_partition_bound,
 partition_rbound_cmp, partition_range_bsearch, get_qual_for_list,
 get_qual_for_range, compute_partition_hash_value), src/common/hashfn.c
@@ -43,11 +43,11 @@ src/include/common/hashfn.h (hash_combine64), under the PostgreSQL License,
 with the copyright notices above.
 
 The SQL engine's pg_trgm, its full text search and its port of PostgreSQL's
-code (dsl-engine/sql/lib/pg_port/, dsl-engine/sql/lib/pg_trgm.cpp,
-dsl-engine/sql/lib/pg_tsearch.cpp, dsl-engine/sql/lib/pg_tsearch_port.cpp,
-dsl-engine/sql/lib/pg_ts_cache.cpp, dsl-engine/sql/lib/ts_objects.cpp,
-dsl-engine/sql/lib/pg_tsearch_dicts.cpp, dsl-engine/sql/lib/pg_tsearch_data.cpp,
-dsl-engine/sql/lib/pg_port_rt.cpp, dsl-engine/sql/lib/pg_varbit.cpp,
+code (dsl-engine/sql/lib/types/pg_port/, dsl-engine/sql/lib/exec/pg_trgm.cpp,
+dsl-engine/sql/lib/exec/pg_tsearch.cpp, dsl-engine/sql/lib/types/pg_tsearch_port.cpp,
+dsl-engine/sql/lib/types/pg_ts_cache.cpp, dsl-engine/sql/lib/types/ts_objects.cpp,
+dsl-engine/sql/lib/types/pg_tsearch_dicts.cpp, dsl-engine/sql/lib/types/pg_tsearch_data.cpp,
+dsl-engine/sql/lib/types/pg_port_rt.cpp, dsl-engine/sql/lib/exec/pg_varbit.cpp,
 docs/sql-fts-extensions-design.md, docs/sql-pgboss-design.md) are
 PostgreSQL 19.0's contrib/pg_trgm, src/backend/utils/adt's tsvector.c,
 tsvector_parser.c, tsvector_op.c, tsquery.c, tsquery_op.c, tsquery_util.c,
@@ -73,11 +73,11 @@ Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group,
 Portions Copyright (c) 1994, The Regents of the University of California;
 the license's text is in pg_port/COPYRIGHT and the files' headers.
 
-The SQL engine's stemmers and stop word lists (dsl-engine/sql/lib/pg_port/
+The SQL engine's stemmers and stop word lists (dsl-engine/sql/lib/types/pg_port/
 snowball/libstemmer, snowball/stopwords, snowball_inc/snowball/libstemmer)
 are the Snowball project's (https://snowballstem.org/), as PostgreSQL 19.0
 distributes them (Snowball 3.0.0, src/backend/snowball), under Snowball's
-BSD license; its text is in dsl-engine/sql/lib/pg_port/snowball/COPYING.
+BSD license; its text is in dsl-engine/sql/lib/types/pg_port/snowball/COPYING.
 
 Some of the SQL engine's differential tests (tests/pgdiff/inputs/*_regress.sql,
 tests/pgdiff/inputs/regress_*.sql) are PostgreSQL 19.0's regression tests

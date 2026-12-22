@@ -1,5 +1,5 @@
 -- PostgreSQL 19.0's contrib/pg_trgm/sql/pg_strict_word_trgm.sql (PostgreSQL License, see
--- dsl-engine/sql/lib/pg_port/COPYRIGHT), its \copy of data/trgm2.data as INSERTs.
+-- dsl-engine/sql/lib/types/pg_port/COPYRIGHT), its \copy of data/trgm2.data as INSERTs.
 -- (PostgreSQL's file runs after pg_trgm.sql, its extension created there.)
 CREATE EXTENSION pg_trgm;
 DROP INDEX trgm_idx2;

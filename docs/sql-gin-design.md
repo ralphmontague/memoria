@@ -146,7 +146,7 @@ instruction counts in the progress entry.
 
 ## 4. Progress
 
-- **J5.3 done** 2026-12-11: `@?` and `@@` by `jsonb_ops` and `jsonb_path_ops`: lib/gin.cpp's
+- **J5.3 done** 2026-12-11: `@?` and `@@` by `jsonb_ops` and `jsonb_path_ops`: lib/exec/gin.cpp's
   `JpExtract`, a port of jsonb_gin.c's extract_jsp_query (an equality's path keys and value,
   a lax string as a key's or a value's entry, filters and EXISTS, De Morgan through `!`, an
   and's unsupported arm left to the recheck, an or's making the whole a scan). The query is a
@@ -165,7 +165,7 @@ instruction counts in the progress entry.
   A GIN index of jsonb_ops costs an insert 2.5 times its cost without (6 entries a row).
 
 - **J5.2 done** 2026-12-11: G2–G3 for `jsonb_ops`, `jsonb_path_ops` (`@>`) and `array_ops`.
-  lib/gin.hpp (the opclasses' entries and queries); `Index::gin`, `opclass` (the catalog's SQL
+  lib/exec/gin.hpp (the opclasses' entries and queries); `Index::gin`, `opclass` (the catalog's SQL
   keeps `USING gin (col opclass)`, a table rewritten too); storage.cpp's `gin_cols`, the writes'
   entries (one row, batches, updates, deletes, CREATE INDEX), `gin_lookup` (entries' RIDs
   intersected or united); the binder's `gin_read` for a table's conjunct; `run_index_scan`'s

@@ -89,7 +89,7 @@ struct JsonbScalar {
 };
 Expected<JsonbScalar> jsonb_scalar(std::string_view image, TextPool& pool);
 
-// jsonpath (J3.1): a Writ document's image (lib/jsonpath.hpp). jsonpath_in is
+// jsonpath (J3.1): a Writ document's image (lib/types/jsonpath.hpp). jsonpath_in is
 // PostgreSQL's parse with its errors (42601 "... of jsonpath input", 22P02 for an
 // empty path); jsonpath_out printJsonPathItem's text.
 Expected<std::string> jsonpath_in(std::string_view text);

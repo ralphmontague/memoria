@@ -1,5 +1,5 @@
 -- PostgreSQL 19.0's src/test/regress/sql/index_including.sql (PostgreSQL License, see
--- dsl-engine/sql/lib/pg_port/COPYRIGHT), PB4 (docs/sql-pgboss-design.md): its box columns
+-- dsl-engine/sql/lib/types/pg_port/COPYRIGHT), PB4 (docs/sql-pgboss-design.md): its box columns
 -- text (the engine has no geometric types), '4,4,4,4' the text '4,4,4,4'.
 /*
  * 1.test CREATE INDEX

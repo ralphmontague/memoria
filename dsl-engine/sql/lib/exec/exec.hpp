@@ -18,7 +18,7 @@
 #pragma once
 
 #include "../catalog/catalog.hpp"
-#include "../json_ops.hpp"
+#include "json_ops.hpp"
 
 namespace memoria::sql {
 
@@ -118,11 +118,11 @@ enum class Fn: uint16_t {
     // J2: json's and jsonb's operators and functions, args[0] the JsonFn (an int4 constant)
     json_fn,
     // FTS1: tsvector's and tsquery's functions and operators, args[0] the
-    // signature's index (an int4 constant, lib/pg_tsearch.hpp); strict
+    // signature's index (an int4 constant, lib/exec/pg_tsearch.hpp); strict
     ts_fn,
     // PostgreSQL's pg_input_is_valid, pg_input_error_info: args[1]'s type the type
     input_is_valid, input_error_info,
-    // PB3: bit strings' functions (args[0] the varbit::Op; lib/pg_varbit.hpp); strict
+    // PB3: bit strings' functions (args[0] the varbit::Op; lib/exec/pg_varbit.hpp); strict
     bit_fn,
     // PB1: args[0] made without an error of its data (22xxx): jsonb_populate_record_valid's
     valid_or_false,

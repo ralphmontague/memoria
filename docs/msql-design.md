@@ -214,7 +214,7 @@ links the OpenSSL runtimes found):
   reactor's threads and taken by `sigtimedwait` (runtimes/reactor: `io_getevents`'s
   `-EINTR` is now retried), the database written at the end.
 
-The engine gained a session's settings (lib/settings.cpp: PostgreSQL's parameters it
+The engine gained a session's settings (lib/types/settings.cpp: PostgreSQL's parameters it
 knows — read-only ones, ones it follows only one value of (`DateStyle` ISO, MDY,
 `IntervalStyle`, `client_encoding` UTF8), free ones; `SET`, `RESET`, `SHOW`, numbers in
 `SET`; `Database::settings`/`set_settings`/`set`/`show`/`reported`), `transaction_status()`,

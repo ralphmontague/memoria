@@ -1,5 +1,5 @@
 -- PostgreSQL 19.0's src/test/regress/sql/indexing.sql (PostgreSQL License, see
--- dsl-engine/sql/lib/pg_port/COPYRIGHT), P1c2 (docs/sql-fts-extensions-design.md): as it is.
+-- dsl-engine/sql/lib/types/pg_port/COPYRIGHT), P1c2 (docs/sql-fts-extensions-design.md): as it is.
 -- Creating an index on a partitioned table makes the partitions
 -- automatically get the index
 create table idxpart (a int, b int, c text) partition by range (a);

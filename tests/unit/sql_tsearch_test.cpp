@@ -13,7 +13,7 @@
 // limitations under the License.
 
 // tsvector and tsquery (docs/sql-fts-extensions-design.md, FTS1): the engine
-// orders, groups and indexes them by keys (lib/pg_tsearch.cpp's vector_key,
+// orders, groups and indexes them by keys (lib/exec/pg_tsearch.cpp's vector_key,
 // query_key); the law is that the keys' order is PostgreSQL's (tsvector_cmp,
 // tsquery_cmp, the port's functions): <, = and a btree index agree with them,
 // and GROUP BY's classes are cmp's.
@@ -21,7 +21,7 @@
 // FTS2: the parser and the dictionaries (to_tsvector's family). The laws: a
 // text matches its own plainto_tsquery and phraseto_tsquery under any
 // configuration (when they have lexemes), and a thread's dictionaries (their
-// state is the thread's, lib/pg_ts_cache.cpp) give what another thread's do.
+// state is the thread's, lib/types/pg_ts_cache.cpp) give what another thread's do.
 
 #include <memoria/sql/database.hpp>
 #include <memoria/sql/value.hpp>

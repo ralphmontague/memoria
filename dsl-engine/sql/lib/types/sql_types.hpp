@@ -18,8 +18,8 @@
 
 #pragma once
 
-#include "../rows.hpp"
-#include "../ts_objects.hpp"
+#include "rows.hpp"
+#include "ts_objects.hpp"
 
 #include <memoria/sql/acl.hpp>
 #include <memoria/sql/ast.hpp>
@@ -187,7 +187,7 @@ void resume_regex_state(RegexThreadState&& s) noexcept;
 namespace memoria::sql {
 
 // The running statement's interrupt check (Ctx::poll_interrupt), for the code
-// below the row engine that runs long (a regex's match): lib/exec.cpp sets it
+// below the row engine that runs long (a regex's match): lib/exec/exec.cpp sets it
 // at its start, lib/types/regex.cpp calls it.
 extern Expected<void> (*poll_statement_interrupt)(Ctx* ctx);
 

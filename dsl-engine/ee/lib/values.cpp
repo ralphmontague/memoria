@@ -117,7 +117,7 @@ std::optional<T> parse_int(std::string_view t)
         return std::nullopt;
     }
     // Out of T's range is no value; a hexadecimal or binary literal is a bit
-    // pattern (M-R13, as sql/lib/dl_eval.cpp).
+    // pattern (M-R13, as sql/lib/exec/dl_eval.cpp).
     if constexpr (std::is_signed_v<T>) {
         const uint64_t limit = uint64_t(std::numeric_limits<T>::max()) + (neg ? 1 : 0);
         if (v > limit && !(base != 10 && !neg)) {

@@ -1,5 +1,5 @@
 -- PostgreSQL 19.0's src/test/regress/sql/foreign_key.sql (PostgreSQL License, see
--- dsl-engine/sql/lib/pg_port/COPYRIGHT), its parts on partitioned tables (lines 1470-2665),
+-- dsl-engine/sql/lib/types/pg_port/COPYRIGHT), its parts on partitioned tables (lines 1470-2665),
 -- P1c4 (docs/sql-fts-extensions-design.md): as they are.
 
 -- Foreign keys and partitioned tables

@@ -28,7 +28,7 @@
 
 #include "storage.hpp"
 #include <memoria/sql/collation.hpp>
-#include "../gin.hpp"
+#include "../exec/gin.hpp"
 #include <sys/stat.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -39,8 +39,8 @@
 #include <memoria/sql/inspect.hpp>
 #include <memoria/sql/dense_row.hpp>
 #include <memoria/store/internal/writer.hpp>
-#include "../temporal_cells.hpp"
-#include "../settings.hpp"
+#include "../types/temporal_cells.hpp"
+#include "../types/settings.hpp"
 #include <memoria/sql/parser.hpp>
 #include <array>
 #include <charconv>
@@ -58,7 +58,7 @@
 #include <memoria/api/set/set_api.hpp>
 #include <memoria/api/vector/vector_api.hpp>
 #include <memoria/api/common/frame.hpp>
-#include "../spill.hpp"
+#include "../exec/spill.hpp"
 #include <memoria/api/store/memory_store_api.hpp>
 #include <memoria/api/store/swmr_store_api.hpp>
 #include <memoria/fibers/condition_variable.hpp>

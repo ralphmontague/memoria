@@ -39,3 +39,29 @@ add_test(NAME sql.handlers.missing
 set_tests_properties(sql.handlers.missing PROPERTIES TIMEOUT 180 LABELS "unit;sql"
     PASS_REGULAR_EXPRESSION "SK::rename has no handler in make_handlers\\(\\) \\(lib/session/handlers.cpp\\)")
 
+
+# The engine's module graph (docs/sql-architecture-design.md, A5): every include and
+# every symbol of a module's objects from itself or a module below
+# (scripts/sql-modules.py). Its message, in the modules' terms, on a fixture with
+# both kinds of use against the graph (modules/).
+add_subdirectory(modules)
+find_program(SQL_MODULES_PYTHON python3)
+if(SQL_MODULES_PYTHON)
+  get_property(_targets GLOBAL PROPERTY MEMORIA_SQL_MODULE_TARGETS)
+  set(_objects)
+  foreach(t IN LISTS _targets)
+    list(APPEND _objects "$<TARGET_OBJECTS:${t}>")
+  endforeach()
+  add_test(NAME sql.modules
+      COMMAND ${SQL_MODULES_PYTHON} ${PROJECT_SOURCE_DIR}/scripts/sql-modules.py ${PROJECT_SOURCE_DIR}/dsl-engine/sql
+          --objects ${_objects}
+      COMMAND_EXPAND_LISTS)
+  set_tests_properties(sql.modules PROPERTIES TIMEOUT 300 LABELS "unit;sql")
+  add_test(NAME sql.modules.message
+      COMMAND ${SQL_MODULES_PYTHON} ${PROJECT_SOURCE_DIR}/scripts/sql-modules.py ${CMAKE_CURRENT_SOURCE_DIR}/modules
+          --objects $<TARGET_OBJECTS:MemoriaSqlModulesFixture>
+      COMMAND_EXPAND_LISTS)
+  # Matched against the whole output; the exit status is 1.
+  set_tests_properties(sql.modules.message PROPERTIES TIMEOUT 60 LABELS "unit;sql"
+      PASS_REGULAR_EXPRESSION "lib/types/uses_exec.cpp:3: includes lib/exec/exec_fn.hpp: sql-types may not use sql-exec\nlib/types/uses_exec.cpp: uses exec_fn\\(\\), defined in sql-exec: sql-types may not use sql-exec\n")
+endif()

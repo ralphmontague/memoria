@@ -1,5 +1,5 @@
 -- PostgreSQL 19.0's contrib/pg_trgm/sql/pg_trgm.sql (PostgreSQL License, see
--- dsl-engine/sql/lib/pg_port/COPYRIGHT), its \copy of data/trgm.data as INSERTs.
+-- dsl-engine/sql/lib/types/pg_port/COPYRIGHT), its \copy of data/trgm.data as INSERTs.
 CREATE EXTENSION pg_trgm;
 
 -- Check whether any of our opclasses fail amvalidate

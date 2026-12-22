@@ -17,7 +17,7 @@
 
 #pragma once
 
-#include "../copy.hpp"
+#include "copy.hpp"
 #include <memoria/sql/array.hpp>
 #include <memoria/sql/enum.hpp>
 #include <memoria/sql/range.hpp>
@@ -25,11 +25,11 @@
 #include <memoria/sql/json.hpp>
 #include <memoria/sql/binary_codec.hpp>
 #include "session.hpp"
-#include "../plpgsql.hpp"
-#include "../pg_tsearch.hpp"
-#include "../gin.hpp"
-#include "../json_ops.hpp"
-#include "../settings.hpp"
+#include "../front/plpgsql.hpp"
+#include "../exec/pg_tsearch.hpp"
+#include "../exec/gin.hpp"
+#include "../exec/json_ops.hpp"
+#include "../types/settings.hpp"
 #include <memoria/sql/datetime.hpp>
 #include <memoria/sql/parser.hpp>
 #include <memoria/sql/dense_key.hpp>
@@ -45,7 +45,7 @@
 #include <memoria/fibers/condition_variable.hpp>
 #include <memoria/fibers/fiber.hpp>
 #include <memoria/fibers/mutex.hpp>
-#include "../spill.hpp"
+#include "../exec/spill.hpp"
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
@@ -65,7 +65,7 @@ namespace memoria::sql {
 // files of lib/session share them (M1); lookup is as an anonymous namespace's.
 }   // namespace memoria::sql
 
-#include "../storage/table_def.hpp"
+#include "../analyze/table_def.hpp"
 
 namespace memoria::sql {
 
@@ -399,7 +399,7 @@ int64_t scanned(const Plan& p);
 inline const JitMode the_jit_mode = jit_mode_from_env();
 }   // namespace session_impl
 
-// ---- table_def.cpp (the definitions: ../storage/table_def.hpp)
+// ---- table_def.cpp (the definitions: ../analyze/table_def.hpp)
 
 namespace session_impl {
 

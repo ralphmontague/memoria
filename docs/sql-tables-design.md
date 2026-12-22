@@ -540,7 +540,7 @@ relation is named (FROM, DML's targets, DDL), `schema.table.column` and `schema.
   names alone; a table of the same name is made in another schema and read qualified.
 
 **As built, step T-c4 (2026-12-05).** The catalog as relations, PostgreSQL's names and
-columns, a subset (`dsl-engine/sql/lib/catalog_relations.cpp`; records in
+columns, a subset (`dsl-engine/sql/lib/analyze/catalog_relations.cpp`; records in
 `tests/sql/slt/pg_catalog.test`, PostgreSQL's):
 
 | relation | columns |

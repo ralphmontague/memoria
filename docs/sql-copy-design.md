@@ -133,7 +133,7 @@ size_t Statement::copy_column_count() const;
   backslash before a line's end) are the surface. Values convert with `parse_value` and
   print with `format`, the same as a cast from and to text.
 - **Binary values** use the protocol's codecs. msqld's `binary.cpp` moves into the
-  engine (`lib/binary_codec.cpp`), so COPY BINARY and the protocol share one
+  engine (`lib/types/binary_codec.cpp`), so COPY BINARY and the protocol share one
   implementation.
 - **Files.**
   - `COPY ... FROM/TO 'file'` works only in a Database opened with
@@ -170,7 +170,7 @@ size_t Statement::copy_column_count() const;
 ## 6. Stages
 
 - **C1. The statement and COPY TO.** Done 2026-12-11.
-  - The grammar takes both syntaxes. `lib/copy.cpp` holds `ProcessCopyOptions` with
+  - The grammar takes both syntaxes. `lib/session/copy.cpp` holds `ProcessCopyOptions` with
     define.c's `defGet*`, their errors and positions, and copyto.c's text and CSV
     writers.
   - `bind_copy` makes DoCopy's and BeginCopyTo's checks in their order: PROGRAM with
@@ -184,7 +184,7 @@ size_t Statement::copy_column_count() const;
   - Tests: `tests/pgdiff/inputs/copy_to.sql` (66 of 66 equal) and msqld's `copy` test
     (a 5 000-row stream, json's one column, the extended protocol, the refusals).
 - **C2. COPY FROM.** Done 2026-12-11.
-  - `CopyReader` (`lib/copy.cpp`) ports `CopyReadLineText` (the newline style fixed by
+  - `CopyReader` (`lib/session/copy.cpp`) ports `CopyReadLineText` (the newline style fixed by
     the first line, `\.` and its errors, CSV's quoted newlines) and
     `CopyReadAttributesText` / `CopyReadAttributesCSV` (escapes, octal and hex bytes
     checked as UTF-8, the null string, the DEFAULT marker) over a stream of chunks that
@@ -211,7 +211,7 @@ size_t Statement::copy_column_count() const;
     extended protocol), `tests/msql/copy.sql` (against psql).
 - **C3. Binary.** Done 2026-12-11.
   - msqld's codecs are the engine's now: `include/memoria/sql/binary_codec.hpp` and
-    `lib/binary_codec.cpp` (`to_binary`, `from_binary`, `result_oid`, `BeReader`,
+    `lib/types/binary_codec.cpp` (`to_binary`, `from_binary`, `result_oid`, `BeReader`,
     `put_be`), without pgwire (which needs OpenSSL); msqld calls them as before.
   - COPY TO writes copyto.c's stream: the signature, flags 0, no header extension, a
     tuple each (its count, then each value's length and bytes, −1 for NULL), the trailer

@@ -1,7 +1,7 @@
 // PostgreSQL's regular expressions, ported (docs/sql-regex-design.md): a
 // pattern compiled and cached, a match with the statement's interrupt polled,
 // and pg_hba.conf's /regex tokens. regexp.c's SQL functions are
-// lib/pg_regex.cpp's.
+// lib/exec/pg_regex.cpp's.
 
 #include "pg_regex_core.hpp"
 

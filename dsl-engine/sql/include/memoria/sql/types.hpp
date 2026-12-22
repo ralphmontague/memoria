@@ -59,7 +59,7 @@ enum class TypeId: uint8_t {
     // docs/sql-json-design.md
     json,          // s: the text as given (R1)
     jsonb,         // s: a Writ document's image (R2)
-    jsonpath,      // s: a Writ document's image (J3.1, lib/jsonpath.hpp)
+    jsonpath,      // s: a Writ document's image (J3.1, lib/types/jsonpath.hpp)
     // docs/sql-pg-gaps-design.md, G3a: s: the label's order key and the label
     // (memoria/sql/enum.hpp); SqlType::mod the type's description.
     enum_,
@@ -73,15 +73,15 @@ enum class TypeId: uint8_t {
     // an array's, a record's and a range's bytes keep TypeId's numbers.
     regprocedure,
     // docs/sql-fts-extensions-design.md, FTS1: s: PostgreSQL's image without
-    // its varlena header (lib/pg_tsearch.hpp).
+    // its varlena header (lib/exec/pg_tsearch.hpp).
     tsvector,
     tsquery,
     // FTS2: reg types (as regclass) of a text search configuration and a
-    // dictionary (lib/ts_objects.hpp).
+    // dictionary (lib/types/ts_objects.hpp).
     regconfig,
     regdictionary,
     // docs/sql-pgboss-design.md, PB3: s: PostgreSQL's VarBit without its
-    // varlena header (lib/pg_varbit.hpp); SqlType::mod the length (-1 none).
+    // varlena header (lib/exec/pg_varbit.hpp); SqlType::mod the length (-1 none).
     bit,
     varbit,
     // PB5 (docs/sql-pgboss-design.md): i: a transaction number, unsigned 32 bits

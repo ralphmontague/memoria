@@ -1,6 +1,6 @@
 # The catalog apart from the store
 
-Status: decided 2026-12-21, being built (M1 of [sql-architecture-design.md](sql-architecture-design.md)).
+Status: decided 2026-12-21, built 2026-12-22 (C1–C5; M1 of [sql-architecture-design.md](sql-architecture-design.md)).
 
 ## 1. The problem
 
@@ -128,7 +128,7 @@ Each step leaves the suite green.
    read methods go.
 3. **C3.** `StoreAccess`: `Ctx` and the binder take it. `Storage` implements the interface.
    Built 2026-12-21. The free functions over the catalog went where what they call is:
-   - `catalog_relations.cpp`, `partition.cpp`, a table from its DDL (`storage/table_def.*`)
+   - `catalog_relations.cpp`, `partition.cpp`, a table from its DDL (`storage/table_def.*`, now `lib/analyze/table_def.*`)
      and `sequence.cpp` bind expressions, so they are `sql-analyze`'s until M3;
    - a row's partition and the leaves a read takes (`partition_rows.cpp`) are `sql-exec`'s;
    - `database_name`, the predefined roles and `Index::gin_key_suffix` are `sql-catalog`'s;
@@ -140,7 +140,7 @@ Each step leaves the suite green.
    Built 2026-12-22. `engine.hpp` (3.9k lines) is gone; a script split it into one header a
    module, each including the one below:
    `lib/types/sql_types.hpp`, `lib/front/front.hpp`, `lib/catalog/catalog.hpp`,
-   `lib/exec/exec.hpp`, `lib/binder/analyze.hpp`, `lib/storage/storage.hpp`,
+   `lib/exec/exec.hpp`, `lib/analyze/analyze.hpp`, `lib/storage/storage.hpp`,
    `lib/session/session.hpp`.
    - Where a declaration went: a function's with its definition's module; a type, a constant
      or an inline function to the lowest module that uses it, and what it uses with it. A
@@ -157,6 +157,28 @@ Each step leaves the suite green.
 
    After C4 `scripts/sql-modules.py` finds nothing against the graph: no include, no symbol.
 5. **C5.** Directories by module, OBJECT libraries, and `sql.modules` in ctest.
+   Built 2026-12-22.
+   - A module is a directory: `lib/ir` (headers only), `lib/types`, `lib/front`,
+     `lib/catalog`, `lib/exec`, `lib/analyze` (the binder's files with the rest of
+     `sql-analyze`), `lib/datalog`, `lib/storage`, `lib/session`. A file's module is its
+     directory's; `scripts/sql-modules.py` keeps only the public headers by name.
+     PostgreSQL's ports and their stand-ins went with their modules (`lib/types/pg_port`,
+     `lib/types/pg_regex`; `pg_trgm.cpp`, `pg_tsearch.cpp`, `pg_varbit.cpp` and
+     `pg_regex.cpp` to `lib/exec`).
+   - Each module is an OBJECT library, `MemoriaSql<Module>` (`MemoriaSqlTypes` ...
+     `MemoriaSqlSession`), linked to the one below for its usage requirements;
+     `MemoriaSql` is their objects. The generated parsers are a target of their own
+     (`MemoriaSqlParsers`) every module waits for.
+   - `sql.modules` (labels `unit`, `sql`) runs the script on the modules' objects
+     (`$<TARGET_OBJECTS>`): includes and symbols. `sql.modules.message` runs it on a
+     fixture (`tests/sql/modules`) with an include and a call against the graph and
+     matches both lines of its output.
+   - The script reads an object's source from its path after `<target>.dir/`, so it takes
+     the objects of any target, the fixture's too.
+
+   The modules do not compile apart yet: each module's header includes the one below, and a
+   module links to all below it. What a module may use is the script's to say; CMake gives
+   the order of the build, not the check.
 
 ## 4. Costs
 

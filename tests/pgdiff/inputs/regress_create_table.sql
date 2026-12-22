@@ -1,5 +1,5 @@
 -- PostgreSQL 19.0's src/test/regress/sql/create_table.sql (PostgreSQL License, see
--- dsl-engine/sql/lib/pg_port/COPYRIGHT), P1b (docs/sql-fts-extensions-design.md): as it is.
+-- dsl-engine/sql/lib/types/pg_port/COPYRIGHT), P1b (docs/sql-fts-extensions-design.md): as it is.
 --
 -- CREATE_TABLE
 --

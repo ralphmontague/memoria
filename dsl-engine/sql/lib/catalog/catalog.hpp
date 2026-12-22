@@ -941,7 +941,7 @@ public:
     std::shared_ptr<const UserCollation> user_collation_by_rid(uint64_t rid) const;
     std::vector<std::shared_ptr<const UserCollation>> user_collations() const;
     // FTS3 (docs/sql-fts-extensions-design.md): text search's objects of the
-    // database (lib/ts_objects.hpp; kinds 'p', 't', 'd', 'c'): one of `kind` in
+    // database (lib/types/ts_objects.hpp; kinds 'p', 't', 'd', 'c'): one of `kind` in
     // `schema` by name, by RID, all of a kind (by RID). A new one (`o->rid` 0:
     // made, its rid and oid set; its owner the creator's for a dictionary and a
     // configuration) or one written anew (its rid's: name, schema, definition);

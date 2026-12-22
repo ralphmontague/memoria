@@ -17,7 +17,7 @@
 #include <memoria/sql/capi.h>
 #include <memoria/sql/embedded.hpp>
 
-#include "../lib/rows.hpp"
+#include "../lib/types/rows.hpp"
 
 #include <memoria/sql/database.hpp>
 #include <memoria/sql/parser.hpp>

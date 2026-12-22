@@ -21,12 +21,13 @@ Two checks:
 
   includes  an #include from a file of module M of a header of module N needs
             N <= M;
-  symbols   (with --objects DIR) an undefined symbol of M's objects must be
+  symbols   (with --objects) an undefined symbol of M's objects must be
             defined (strongly or weakly) by M or a module below it.
 
-usage: sql-modules.py SQL_DIR [--objects OBJ_DIR] [--matrix]
-  SQL_DIR  dsl-engine/sql; OBJ_DIR  the MemoriaSql target's object directory
-  (build/<preset>/dsl-engine/sql/CMakeFiles/MemoriaSql.dir).
+usage: sql-modules.py SQL_DIR [--objects OBJ ...] [--matrix]
+  SQL_DIR  dsl-engine/sql; OBJ  the modules' object files or directories that hold
+  them (build/<preset>/dsl-engine/sql/CMakeFiles/MemoriaSql<Module>.dir); an object's
+  source is its path after the "<target>.dir/".
 Exit status 1 and one line a violation, in the modules' terms, when the graph is broken.
 """
 
@@ -43,38 +44,27 @@ ORDER = ['sql-ir', 'sql-types', 'sql-front', 'sql-catalog', 'sql-exec', 'sql-ana
          'engine-datalog', 'sql-storage', 'sql-session']
 
 # A file's module: the first pattern that matches its path, relative to SQL_DIR
-# (a generated parser: gen/<name>). Each module's header is lib/<dir>/<name>.hpp
-# (sql_types, front, catalog, exec, analyze, storage, session), including the one below.
+# (a generated parser: gen/<name>). A module is a directory lib/<dir> (C5 of
+# docs/sql-catalog-split-design.md), its header lib/<dir>/<name>.hpp including the
+# one below, and its public headers.
 MODULES = [
-    ('sql-ir', ['include/memoria/sql/ast.hpp', 'lib/tom_read.hpp']),
-    ('sql-front', ['lib/front/*', 'include/memoria/sql/parser.hpp', 'lib/sql_lower.cpp', 'lib/plpgsql.cpp', 'lib/plpgsql.hpp',
-                   'lib/datalog.cpp', 'include/memoria/sql/datalog.hpp', 'include/memoria/sql/datalog_state.hpp',
-                   'lib/dl_state.hpp', 'gen/datalog_parser*', 'gen/sql_parser*']),
-    ('sql-catalog', ['lib/catalog/*', 'lib/extensions.cpp', 'lib/ts_catalog.cpp']),
-    ('sql-exec', ['lib/exec/*', 'lib/relation.*', 'lib/eval.cpp', 'lib/exec.cpp', 'lib/jit.cpp',
-                  'lib/spill.cpp', 'lib/spill.hpp', 'lib/external_sort.*', 'lib/explain.cpp', 'lib/functions.cpp',
-                  'lib/native_call.cpp', 'lib/native_functions.cpp', 'include/memoria/sql/functions.hpp',
-                  'lib/external.cpp', 'lib/json_ops.*', 'lib/jsonpath_exec.cpp', 'lib/dl_eval.cpp',
-                  # built-in functions that take the statement (Ctx)
-                  'lib/pg_regex.*', 'lib/pg_tsearch.*', 'lib/pg_trgm.*', 'lib/pg_varbit.*',
-                  # GIN's operator classes: pg_trgm's and tsvector's are the ports'
-                  'lib/gin.*',
-                  # a row's partition, the leaves a read takes
-                  'lib/partition_rows.cpp']),
+    ('sql-ir', ['lib/ir/*', 'include/memoria/sql/ast.hpp']),
+    ('sql-front', ['lib/front/*', 'include/memoria/sql/parser.hpp', 'include/memoria/sql/datalog.hpp',
+                   'include/memoria/sql/datalog_state.hpp', 'gen/datalog_parser*', 'gen/sql_parser*']),
+    ('sql-catalog', ['lib/catalog/*']),
+    ('sql-exec', ['lib/exec/*', 'include/memoria/sql/functions.hpp']),
     # The catalog's texts and trees that bind expressions (an index's, a view's,
     # a partition bound's) and a table from its DDL, until the catalog keeps
     # them resolved (M3); sql-exec calls them through AnalyzeOps (2.5 of
     # docs/sql-catalog-split-design.md).
-    ('sql-analyze', ['lib/binder/*', 'lib/partition.cpp', 'lib/catalog_relations.cpp', 'lib/storage/table_def.*',
-                     'lib/sequence.cpp']),
-    ('engine-datalog', ['lib/datalog_engine.cpp', 'include/memoria/sql/datalog_engine.hpp']),
+    ('sql-analyze', ['lib/analyze/*']),
+    ('engine-datalog', ['lib/datalog/*', 'include/memoria/sql/datalog_engine.hpp']),
     ('sql-storage', ['lib/storage/*', 'include/memoria/sql/inspect.hpp']),
-    ('sql-session', ['lib/session/*', 'lib/plpgsql_exec.cpp', 'lib/cursor.cpp', 'lib/copy.*',
-                     'lib/extensions.cpp', 'include/memoria/sql/database.hpp', 'include/memoria/sql/embedded.hpp',
+    ('sql-session', ['lib/session/*', 'include/memoria/sql/database.hpp', 'include/memoria/sql/embedded.hpp',
                      'include/memoria/sql/capi.h']),
-    # The rest: values, types and their functions (jsonpath's and GIN's too),
-    # text search's objects, the run-time parameters, PostgreSQL's ports.
-    ('sql-types', ['lib/types/*', 'lib/*', 'gen/jsonpath_parser*', 'include/memoria/sql/*']),
+    # Values, types and their functions (jsonpath's and GIN's too), text search's
+    # objects, the run-time parameters, PostgreSQL's ports, the public headers of them.
+    ('sql-types', ['lib/types/*', 'gen/jsonpath_parser*', 'include/memoria/sql/*']),
 ]
 
 
@@ -135,24 +125,34 @@ def nm(path, *flags):
     return set(out.stdout.split())
 
 
-def check_symbols(sql_dir, obj_dir):
+def objects(paths):
+    for p in paths:
+        if os.path.isdir(p):
+            for dirpath, _, names in os.walk(p):
+                for n in sorted(names):
+                    if n.endswith('.o'):
+                        yield os.path.join(dirpath, n)
+        elif p.endswith('.o'):
+            yield p
+
+
+def check_symbols(sql_dir, objs):
     defined = defaultdict(set)   # symbol -> modules
     undefined = []               # (module, object, symbol)
-    for dirpath, _, names in os.walk(obj_dir):
-        for n in names:
-            if not n.endswith('.o'):
-                continue
-            path = os.path.join(dirpath, n)
-            rel = os.path.relpath(path, obj_dir)[:-2]   # lib/x.cpp, gen/x.cpp
-            m = module_of(rel)
-            if m is None:
-                continue
-            if rel.startswith('lib/') and not os.path.isfile(os.path.join(sql_dir, rel)):
-                continue   # a stale object: its source is gone
-            for s in nm(path, '--defined-only'):
-                defined[s].add(m)
-            for s in nm(path, '--undefined-only'):
-                undefined.append((m, rel, s))
+    for path in objects(objs):
+        mm = re.search(r'\.dir/(.*)\.o$', path)
+        if not mm:
+            continue
+        rel = os.path.normpath(mm.group(1))   # lib/x/y.cpp, gen/x.cpp
+        m = module_of(rel)
+        if m is None:
+            continue
+        if rel.startswith('lib/') and not os.path.isfile(os.path.join(sql_dir, rel)):
+            continue   # a stale object: its source is gone
+        for s in nm(path, '--defined-only'):
+            defined[s].add(m)
+        for s in nm(path, '--undefined-only'):
+            undefined.append((m, rel, s))
     bad = []
     edges = defaultdict(int)
     for m, rel, s in undefined:
@@ -170,7 +170,7 @@ def check_symbols(sql_dir, obj_dir):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('sql_dir')
-    ap.add_argument('--objects')
+    ap.add_argument('--objects', nargs='+')
     ap.add_argument('--matrix', action='store_true', help='print the edges between modules and their counts')
     a = ap.parse_args()
     bad, edges = check_includes(a.sql_dir)

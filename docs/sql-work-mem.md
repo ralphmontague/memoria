@@ -153,7 +153,7 @@ bound.
 
 - `Ctx::work_mem` is read from the session's `work_mem` when a statement runs; the default
   is 4MB, as in PostgreSQL. `setting_integer` parses a setting's text, as SET keeps it.
-- lib/spill.hpp:
+- lib/exec/spill.hpp:
   - `RowCodec`: the words of `Rows`' layout, with a string's or a long numeric's slot
     holding its offset and length in the bytes after them.
   - `SpillFile`: `O_TMPFILE` in `TMPDIR`, else /tmp, with a 64 KiB write buffer and

@@ -185,7 +185,7 @@ engine's object's, a system object's PostgreSQL's):
 
 ## P-a as built (2026-12-05)
 
-- `include/memoria/sql/array.hpp`, `lib/array.cpp`: `ArrayView`, `ArrayBuilder`,
+- `include/memoria/sql/array.hpp`, `lib/types/array.cpp`: `ArrayView`, `ArrayBuilder`,
   `format_array` / `parse_array`, `compare_arrays`, `hash_array`, `cast_array`, the OIDs.
   `record.hpp` / `record.cpp`: the record's bytes (`[u32 n]`, then each field's
   `[u8 TypeId]` and the element encoding above), its output and order, for P-c.

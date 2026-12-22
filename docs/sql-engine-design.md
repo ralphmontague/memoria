@@ -491,7 +491,7 @@ are left out (5.2's list). They go in by features, a stage each:
 Then random programs against Soufflé (~/sandbox/souffle) and the DBSP law over random updates.
 
 Progress:
-- 2026-12-11, V7.1: components and `#define` in the reader (lib/datalog.cpp). 12 tests added:
+- 2026-12-11, V7.1: components and `#define` in the reader (lib/front/datalog.cpp). 12 tests added:
   components, components1–3, comp-override1–3, empty_relations, magic_components, magic_dfa,
   magic_dominance, magic_strategies (the corpus: 125 tests). components_generic
   waits for records.
@@ -931,7 +931,7 @@ values, transactions, and the errors' messages with their SQLSTATEs.
 **The pieces.** `dsl-engine/sql`: `grammars/sql.peg` (peg_gen_cpp, keywords without case),
 `ast.hpp`, `types`, `numeric` (a 128-bit coefficient and a scale, PostgreSQL's scales of
 division, its rounding), `value` (PostgreSQL's input and output functions and casts),
-`lib/binder/`, `lib/eval.cpp`, `lib/exec.cpp`, `lib/storage/`, `lib/session/` (the statements, split by family in M1 of docs/sql-architecture-design.md),
+`lib/analyze/`, `lib/exec/eval.cpp`, `lib/exec/exec.cpp`, `lib/storage/`, `lib/session/` (the statements, split by family in M1 of docs/sql-architecture-design.md),
 `database.hpp` (the API). Tools: `msql` (a shell), `sqllogictest` (the runner, and with
 libpq the oracle).
 
@@ -1256,7 +1256,7 @@ C++ parser here and a Logos parser there, and the same tree comes out of both (p
 oracles check this byte for byte for `logos.peg`).
 
 The grammar keeps syntax only. What the old actions did beyond building nodes is
-semantics, and moves to a reader on the engine's side, `lower_sql` (`lib/sql_lower.cpp`):
+semantics, and moves to a reader on the engine's side, `lower_sql` (`lib/front/sql_lower.cpp`):
 TOM → `ast::Stmt`. It:
 
 - spells names (an unquoted one in lower case, a quoted one unquoted with `""` as `"`)
@@ -1296,7 +1296,7 @@ explicit `%meta lexer: "dfa"`: the longest match wins, at equal length a literal
 pattern and an earlier pattern a later one (so `select` in any case is `KW_SELECT`,
 `select1` an `IDENT`; Datalog's `lor` a keyword, `lorry` an `IDENT`).
 
-**Datalog.** `datalog.peg` is converted the same way; its reader is in `lib/datalog.cpp`
+**Datalog.** `datalog.peg` is converted the same way; its reader is in `lib/front/datalog.cpp`
 (`Reader`: items into `DatalogState`, a body's disjunctions split into rules, DNF). The
 old grammar told Soufflé's operator words (`lor`, `band`, `match`, `count`, ...) from
 names in C++ checks; now they are keyword tokens, as in Soufflé's own lexer (none of the

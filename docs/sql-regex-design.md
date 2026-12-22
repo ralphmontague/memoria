@@ -32,7 +32,7 @@ licenses, all permissive (credit kept in the files' headers and in NOTICE).
 
 The port follows `pg_numeric.inc` (docs/sql-numeric-design.md, N2):
 - the sources are kept as PostgreSQL has them, compiled as C++ in one translation unit
-  (`dsl-engine/sql/lib/pg_regex/`);
+  (`dsl-engine/sql/lib/types/pg_regex/`);
 - a shim stands in for `postgres.h` and for the code the files take from the server.
 
 What the shim gives:
@@ -102,8 +102,8 @@ Datalog's `match` functor stays std::regex's ECMAScript: Soufflé's (V7) is that
 ## 5. Stages
 
 - **R1. The engine.** Done 2026-12-11.
-  - The sources unchanged in `lib/pg_regex/`, each compiled by its own `lib/pg_reg*.cpp`
-    with `-I lib/pg_regex`, `-fpermissive` (C's `void*` conversions) and `-w`.
+  - The sources unchanged in `lib/types/pg_regex/`, each compiled by its own `lib/types/pg_reg*.cpp`
+    with `-I lib/types/pg_regex`, `-fpermissive` (C's `void*` conversions) and `-w`.
   - The stand-ins `postgres.h`, `miscadmin.h`, `mb/pg_wchar.h`, `utils/pg_locale.h`
     (and empty ones) give exactly what the sources use.
   - `pg_regex_raw.hpp` is the interface without PostgreSQL's macros. `pg_regex.hpp` is

@@ -120,13 +120,13 @@ AST's image; the evaluator walks the AST over a jsonb's Writ value.
     `exists`, `is unknown`, `last`, slices, `.**{m to n}`; `@?`, `@@`, `jsonb_path_exists / _match /
     _query / _query_array / _query_first` (and `_tz`). Law 6 for `jsonb_jsonpath.sql`.
   - **J3.3** the datetime methods (`.datetime(template)`, `.date()`, `.time()`, `.timestamp_tz()`, ...):
-    they need to_timestamp's templates first: formatting.c's DCH part (lib/formatting.cpp: parse_format,
+    they need to_timestamp's templates first: formatting.c's DCH part (lib/types/formatting.cpp: parse_format,
     DCH_to_char, DCH_from_char, do_to_timestamp, parse_datetime) and with it `to_char` of the temporal
     types, `to_timestamp(text, text)`, `to_date`; the number part (`to_number`, `to_char` of numbers) is
     F31's. The `_tz` functions and to_char / to_timestamp need the session's zone: TimeZone parsed as
     check_timezone does (memoria/sql/timezone.hpp: the tz database's zones by std::chrono, an offset of
     hours or of an interval, a POSIX zone's standard part), PostgreSQL's DetermineTimeZoneOffset, its
-    Default abbreviations (lib/tz_abbrevs.inc, generated from tznames/Default) for the TZ field. A
+    Default abbreviations (lib/types/tz_abbrevs.inc, generated from tznames/Default) for the TZ field. A
     datetime item is a string of the run's document (its JSON text, JsonEncodeDateTime's) with its
     value kept aside by its address: no new kind of Writ value. Not here: timestamptz shown and read in
     the session's zone (still UTC, msql-design M4): a stage of its own (TZ), with timetz as a SQL type.
@@ -180,10 +180,10 @@ AST's image; the evaluator walks the AST over a jsonb's Writ value.
   lists), VARIADIC and named arguments, subscript assignment in UPDATE, json_object_agg as a window function,
   `$tag$` strings, text search over json.
 - **J3.1 done** 2026-12-11: the `jsonpath` type (OIDs 4072/4073, input proc 4001): `grammars/jsonpath.peg`,
-  read into a Writ document of `[code, operands...]` nodes (lib/jsonpath.hpp: PostgreSQL's item types, a
+  read into a Writ document of `[code, operands...]` nodes (lib/types/jsonpath.hpp: PostgreSQL's item types, a
   `seq` node for its `next` chain; strings decoded, numbers the Numeric user datatype); output by
   printJsonPathItem's rules. Keywords in any case but `null`, `true`, `false` (checkKeyword's). Errors as
-  PostgreSQL's: where the parse fails, jsonpath_scan.l is followed token by token to there (lib/jsonpath.cpp's
+  PostgreSQL's: where the parse fails, jsonpath_scan.l is followed token by token to there (lib/types/jsonpath.cpp's
   `lex`), so the scanner's errors (junk after a number, escapes, surrogates, unterminated strings and
   comments) come first and a syntax error names flex's yytext (`"` for a string, the end for a name ended by
   a special); a predicate where an expression stands (and back) is the parser's error after it; `@` outside
@@ -191,7 +191,7 @@ AST's image; the evaluator walks the AST over a jsonb's Writ value.
   pg_regerror's texts, for `~` too). With it: `pg_input_is_valid`, `pg_input_error_info` (the type named by a
   constant, as parseTypeString's) and any function in FROM (a scalar one as a row, a composite's fields as
   columns). pgdiff: jsonpath.sql 259 of 259 equal; json.sql 242, jsonb.sql 693.
-- **J3.2 done** 2026-12-11: execution (lib/jsonpath_exec.cpp), jsonpath_exec.c function by function: an
+- **J3.2 done** 2026-12-11: execution (lib/exec/jsonpath_exec.cpp), jsonpath_exec.c function by function: an
   item is a Writ value of the target's, the vars' or the run's own document (the numbers, strings and
   keyvalue()'s objects the path makes), read in place; RETURN_ERROR's errors the statement's unless `silent`.
   keyvalue()'s `id` is PostgreSQL's: the container's byte offset in binary jsonb (convertJsonbValue's layout
@@ -205,7 +205,7 @@ AST's image; the evaluator walks the AST over a jsonb's Writ value.
   jsonb_jsonpath.sql 641 of 918 equal, the rest the datetime methods (J3.3) and `SHOW timezone` of an offset
   zone (PostgreSQL's `<+10>-10`); jsonb.sql 776 of 1121.
 - **J3.3 done** 2026-12-11: the datetime methods (jsonpath_exec.c's executeDateTimeMethod, compareDatetime,
-  checkTimezoneIsUsedForCast; the precision's warnings, the statement's notices), lib/formatting.cpp
+  checkTimezoneIsUsedForCast; the precision's warnings, the statement's notices), lib/types/formatting.cpp
   (`to_char` of timestamp, timestamptz, interval, date and time; `to_timestamp(text, text)`, `to_date`),
   memoria/sql/timezone.hpp (SET TIME ZONE checked, SHOW's name PostgreSQL's: `<+10>-10`, `+02:00`,
   `America/New_York`; `SHOW TIME ZONE`, `RESET TIME ZONE`). A one-column function's column is its alias

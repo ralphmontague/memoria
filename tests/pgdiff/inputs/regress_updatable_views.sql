@@ -1,5 +1,5 @@
 -- PostgreSQL 19.0's src/test/regress/sql/updatable_views.sql (PostgreSQL License, see
--- dsl-engine/sql/lib/pg_port/COPYRIGHT), P1a (docs/sql-fts-extensions-design.md):
+-- dsl-engine/sql/lib/types/pg_port/COPYRIGHT), P1a (docs/sql-fts-extensions-design.md):
 -- without the sections of rules, inheritance, partitions, MERGE and EXPLAIN
 -- (not built or the plan's form), ctid replaced by a column of text.
 

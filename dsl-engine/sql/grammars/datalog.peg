@@ -2,7 +2,7 @@
 // 5.1, 5.2 and 6.7), Soufflé's syntax, the subset of stage Q2. peg_gen generates the
 // parser in AST mode: the parse is a Writ document of TOM nodes, as Logos's grammars,
 // with no target language in the grammar. Memoria's reader of the tree is
-// lib/datalog.cpp (to the core IR, memoria/ee/ir.hpp).
+// lib/front/datalog.cpp (to the core IR, memoria/ee/ir.hpp).
 //
 //   program    := item*
 //   item       := .decl | .type | .input/.output/.printsize | .pragma | clause

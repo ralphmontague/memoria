@@ -1,6 +1,6 @@
 -- pgdiff: locale C.UTF-8
 -- PostgreSQL 19.0's contrib/pg_trgm/sql/pg_utf8_trgm.sql (PostgreSQL License, see
--- dsl-engine/sql/lib/pg_port/COPYRIGHT), its \copy of data/trgm_utf8.data as an
+-- dsl-engine/sql/lib/types/pg_port/COPYRIGHT), its \copy of data/trgm_utf8.data as an
 -- INSERT, in a C.UTF-8 database; then queries of the index (R2, L1).
 CREATE EXTENSION pg_trgm;
 SELECT getdatabaseencoding() <> 'UTF8' AS skip_test;

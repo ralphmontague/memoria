@@ -1,10 +1,10 @@
 // PostgreSQL's regular expressions, ported (docs/sql-regex-design.md): the
 // engine's interface, regexp.c's RE_compile_and_cache and RE_wchar_execute
-// (sql-types; the SQL functions over them are lib/pg_regex.hpp's).
+// (sql-types; the SQL functions over them are lib/exec/pg_regex.hpp's).
 #pragma once
 
 #include "sql_types.hpp"
-#include "../pg_regex_raw.hpp"
+#include "pg_regex_raw.hpp"
 
 #include <memory>
 #include <span>

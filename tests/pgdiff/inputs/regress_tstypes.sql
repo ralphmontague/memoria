@@ -1,5 +1,5 @@
 -- PostgreSQL 19.0's src/test/regress/sql/tstypes.sql (PostgreSQL License, see
--- dsl-engine/sql/lib/pg_port/COPYRIGHT).
+-- dsl-engine/sql/lib/types/pg_port/COPYRIGHT).
 -- deal with numeric instability of ts_rank
 SET extra_float_digits = 0;
 

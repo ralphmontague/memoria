@@ -1,5 +1,5 @@
 -- PostgreSQL 19.0's src/test/regress/sql/triggers.sql (PostgreSQL License, see
--- dsl-engine/sql/lib/pg_port/COPYRIGHT), its parts on partitioned tables (lines 1223-1734,
+-- dsl-engine/sql/lib/types/pg_port/COPYRIGHT), its parts on partitioned tables (lines 1223-1734,
 -- 2577-2662, 2776-2822, 2888-2922), P1c3 (docs/sql-fts-extensions-design.md): as they are.
 
 -- Verify cases that are unsupported with partitioned tables

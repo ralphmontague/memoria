@@ -71,7 +71,7 @@ against msqld 2026-12-19, each with a probe against PostgreSQL 19:
     `json[b]_populate_recordset` there an SRF of the base's records; in FROM the
     four are `SrfCall::Kind::json_record` (one generation for a FROM's columns,
     `json_record_rows` out of the project_set loop). `json_populate`
-    (lib/json_ops.cpp) is jsonfuncs.c's populate_record_field: a jsonb input as
+    (lib/exec/json_ops.cpp) is jsonfuncs.c's populate_record_field: a jsonb input as
     its text, arrays by populate_array_dim_jsonb's rules and messages,
     composites recursively over a base. A base of no type (`ROW(...)`,
     `NULL::record`) needs a list in FROM (42601), its fields' names and types
@@ -111,7 +111,7 @@ against msqld 2026-12-19, each with a probe against PostgreSQL 19:
     sql_pgboss_test.cpp [pb2]. Costs: none on a path of another statement (one
     case of eval's switch).
 - **PB3, `bit(n)` and `bit varying(n)`**, PostgreSQL 19's varbit.c ported as
-  pg_trgm's was (lib/pg_varbit.cpp includes lib/pg_port/adt/varbit.c, compiled
+  pg_trgm's was (lib/exec/pg_varbit.cpp includes lib/types/pg_port/adt/varbit.c, compiled
   as C++ against the port's stand-ins; its typmod and planner-support functions
   are the engine's, marked MEMORIA in it).
   - Types: `TypeId::bit`, `TypeId::varbit` (pg_type 1560 and 1562, arrays 1561

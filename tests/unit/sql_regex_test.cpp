@@ -17,7 +17,7 @@
 // its expected output the law. test_regex() is test_regex.c's, ported here
 // over the port's raw interface; its arguments are evaluated by the engine.
 
-#include "../../dsl-engine/sql/lib/pg_regex_raw.hpp"
+#include "../../dsl-engine/sql/lib/types/pg_regex_raw.hpp"
 
 #include <memoria/sql/database.hpp>
 #include <memoria/sql/value.hpp>

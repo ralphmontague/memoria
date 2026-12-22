@@ -1,6 +1,6 @@
 // jsonpath.peg: PostgreSQL's jsonpath (docs/sql-json-design.md, R7 and J3.1), its
 // jsonpath_gram.y and jsonpath_scan.l as the reference. peg_gen generates the parser in AST
-// mode, as sql.peg's; Memoria's reader of the tree is lib/jsonpath.cpp, which lowers it to
+// mode, as sql.peg's; Memoria's reader of the tree is lib/types/jsonpath.cpp, which lowers it to
 // the jsonpath value (a Writ document) and checks what the grammar leaves loose:
 // - a predicate's operands (&&, ||, !, ?( ), is unknown) are predicates, not bare
 //   expressions (the grammar takes an expression where a predicate may stand);

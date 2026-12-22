@@ -16,8 +16,8 @@
 // sql-types (tsvector, tsquery, bit strings): filled by the ports when the
 // library starts (docs/sql-catalog-split-design.md, 2.5).
 
-#include "../tsearch_types.hpp"
-#include "../varbit_types.hpp"
+#include "tsearch_types.hpp"
+#include "varbit_types.hpp"
 
 namespace memoria::sql::tsearch {
 TypeOps type_ops{};

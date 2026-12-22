@@ -11,7 +11,7 @@ block the event loop; forward-only cursors become fibers. SS6 approved 2026-12-1
 
 **Spills.** A statement past work_mem writes rows to temporary files (docs/sql-work-mem.md:
 W2 to W5): an external sort's runs, a hash aggregate's partitions and a hash join's batches.
-Each file is a `SpillFile` (lib/spill.cpp): an `O_TMPFILE` in TMPDIR (else a named file,
+Each file is a `SpillFile` (lib/exec/spill.cpp): an `O_TMPFILE` in TMPDIR (else a named file,
 unlinked at once), appended through a buffer and read at offsets, gone when closed. Rows are
 `RowCodec` bytes. Eight operators are not bounded yet (sql-work-mem.md, "Not bounded yet"):
 DISTINCT and set operations' `RowSet`s, the window's input, a recursive CTE's log, a join's

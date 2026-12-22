@@ -561,7 +561,7 @@ before the statement's start (transaction control, the session's statements), it
 whether it is DDL's. `execute_statement` and `run_ddl` dispatch through it, in place of
 their switches. A kind added to `SK` without an entry fails to compile, by its name.
 
-`binder.cpp` (12,289 lines) is split the same way into `lib/binder/`: 11 files, by the file's
+`binder.cpp` (12,289 lines) is split the same way into `lib/analyze/`: 11 files, by the file's
 own sections; the largest, `functions.cpp`, is 2.6k lines.
 `storage.cpp` (11,840 lines) is split into `lib/storage/`: 8 files. The store's state,
 `Storage::Impl`, is a class whose members are defined in its body, about 3,100 lines. It
@@ -599,6 +599,12 @@ functions, or the library builds with LTO.
   - no use of a symbol against the graph is left; the includes are E1 and E2's.
 - **E4.** The files go into their modules' directories, each module an OBJECT library, and
   `sql.modules` runs in ctest.
+  Built 2026-12-22 (sql-catalog-split-design.md, C5): `lib/<module>/`, `MemoriaSql<Module>`
+  OBJECT libraries, `sql.modules` and `sql.modules.message` in ctest. With E1–E4 the
+  rest of M1 is done: no file in `lib` is over 5k lines (the largest, `lib/exec/eval.cpp`,
+  4.6k), and the DAG is enforced by `sql.modules`. CMake's targets give the order of the
+  build, not the check: the headers are reached by relative paths, which an include
+  directory a module would not stop.
 
 M1 can run in parallel with M0: it moves code and changes nothing in it. M2 and M3 need M0's views.
 M4 is the largest: the binder is 12k lines and `database.cpp` 25k over `ast::`.

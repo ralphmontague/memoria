@@ -118,9 +118,9 @@ built into the server, and `CREATE EXTENSION` turns one on in a database.
   `pg_trgm.similarity_threshold`, `pg_trgm.word_similarity_threshold`,
   `pg_trgm.strict_word_similarity_threshold` (reals in 0 .. 1, known to every session:
   the module is built in, PostgreSQL's after its first load).
-  As built (2026-12-17): `lib/pg_trgm.cpp` compiles trgm_op.c unchanged but for its three
+  As built (2026-12-17): `lib/exec/pg_trgm.cpp` compiles trgm_op.c unchanged but for its three
   variables, thread_local, set from the session's settings before each call;
-  `lib/pg_port_rt.cpp` is the server the sources see (palloc into a call's arena,
+  `lib/types/pg_port_rt.cpp` is the server the sources see (palloc into a call's arena,
   ereport as an `Expected`'s error by longjmp, notices to the statement's). The
   functions and the operators on text bind while the extension is on (in its schema
   when qualified; 42883 otherwise); `set_limit` sets the session's setting.
@@ -148,9 +148,9 @@ built into the server, and `CREATE EXTENSION` turns one on in a database.
   Not built (R2b built `~`, `~*`): `ORDER BY col <-> x` is a top-N sort, not an ordered index read;
   indexes over expressions (`gin (lower(col) gin_trgm_ops)`).
 - R2b, `~` and `~*` by the index (design 2026-12-19). PostgreSQL's way, ported:
-  `regexport.c` joins the regex port (lib/pg_regex: the compiled regex's NFA, its
+  `regexport.c` joins the regex port (lib/types/pg_regex: the compiled regex's NFA, its
   states, arcs and colors, read through `pgre_raw`), `trgm_regexp.c` joins pg_trgm.cpp
-  over the port (lib/pg_port: `regex/regexport.h` over `pgre_raw`, `utils/hsearch.h`'s
+  over the port (lib/types/pg_port: `regex/regexport.h` over `pgre_raw`, `utils/hsearch.h`'s
   dynahash calls over a hash map freed with its memory context). `createTrgmNFA` gives
   the query's trigrams and its packed graph; GIN's consistent function for them,
   `trigramsMatchGraph`, is a path from the initial state to the final one over the arcs
@@ -163,9 +163,9 @@ built into the server, and `CREATE EXTENSION` turns one on in a database.
   the scan's (the GIN law of R2 with random regular expressions, `~` and `~*`, in C and
   C.UTF-8); the candidates include every row the regex matches (a row the graph drops
   that the regex matches is missing from the index's rows: the same law sees it).
-- R2b as built (2026-12-19): lib/pg_regex/regexport.c (pg_regexport.cpp; its
+- R2b as built (2026-12-19): lib/types/pg_regex/regexport.c (pg_regexport.cpp; its
   check_stack_depth the port's stack check), `pgre_raw::nfa_*` and `color_*`;
-  lib/pg_port's `regex/regexport.h` and `utils/hsearch.h` (pg_port_rt.cpp: a hash map
+  lib/types/pg_port's `regex/regexport.h` and `utils/hsearch.h` (pg_port_rt.cpp: a hash map
   keyed by the entries' own bytes, entries the context's chunks, the map freed by the
   context's reset); the port's `regex_t` holds its regex by a holder in its context (the
   reset callback's argument was the `regex_t`, a stack variable in createTrgmNFA).
@@ -217,7 +217,7 @@ built into the server, and `CREATE EXTENSION` turns one on in a database.
   `unnest`, `tsvector_to_array`, `array_to_tsvector`, `numnode`, `querytree`,
   `tsquery_phrase`, `ts_rewrite`, `ts_rank`, `ts_rank_cd`; arrays of them; btree order.
 
-  As built (2026-12-17): `lib/pg_tsearch_port.cpp` compiles `tsvector.c`,
+  As built (2026-12-17): `lib/types/pg_tsearch_port.cpp` compiles `tsvector.c`,
   `tsvector_parser.c`, `tsvector_op.c`, `tsquery.c`, `tsquery_op.c`, `tsquery_util.c`,
   `tsquery_cleanup.c`, `tsquery_rewrite.c`, `tsrank.c` and `nodes/list.c` unchanged but
   for `#ifndef MEMORIA_PORT` around what is the engine's or FTS2's (marked MEMORIA):
@@ -225,7 +225,7 @@ built into the server, and `CREATE EXTENSION` turns one on in a database.
   identifier `operator` (C++'s keyword) is renamed by a macro. The stand-ins grew
   `nodes.h` (List only), `stringinfo.h`, `pqformat.h`, `miscnodes.h` (soft errors:
   `pg_input_is_valid`, `pg_input_error_info`), `fmgrprotos.h` (generated from
-  `pg_proc.dat`), `qsort_arg`. `lib/pg_tsearch.cpp` binds them: a table of signatures
+  `pg_proc.dat`), `qsort_arg`. `lib/exec/pg_tsearch.cpp` binds them: a table of signatures
   (`Fn::ts_fn`, the signature's index its first argument), the operators by
   `tsearch::operator_signature` (`@@`, `@@@` either order, `||`, `&&`, `!!`, `<->`,
   `@>`, `<@`); an unknown operand takes the other side's type, `unknown @@ tsquery`
@@ -279,12 +279,12 @@ built into the server, and `CREATE EXTENSION` turns one on in a database.
   dictionaries `simple` and one Snowball dictionary per language with its stop words, the
   configurations `simple` and one per Snowball language (PostgreSQL 19 has 31), in
   `pg_ts_parser`, `pg_ts_template`, `pg_ts_dict`, `pg_ts_config`, `pg_ts_config_map`.
-  As built, FTS2a (2026-12-17): `lib/pg_tsearch_port.cpp` compiles `ts_utils.c`,
+  As built, FTS2a (2026-12-17): `lib/types/pg_tsearch_port.cpp` compiles `ts_utils.c`,
   `dict.c`, `dict_simple.c`, `ts_parse.c`, `wparser_def.c` and `to_tsany.c` as they are;
   `dict_snowball.c` and libstemmer's UTF-8 modules are translation units of their own
   (their statics repeat), the ISO-8859 and KOI8 modules left out (`#ifndef
   MEMORIA_PORT`: a database is UTF-8). `ts_cache.c` is the engine's
-  (`lib/pg_ts_cache.cpp`): the objects are built in (`lib/ts_objects.cpp`: the parser
+  (`lib/types/pg_ts_cache.cpp`): the objects are built in (`lib/types/ts_objects.cpp`: the parser
   `default` 3722, the templates `simple` 3727, `synonym`, `ispell`, `thesaurus` and
   `snowball` 13700, the dictionary `simple` 3765 and `<language>_stem` 13701 + 2i, the
   configuration `simple` 3748 and `<language>` 13702 + 2i, i a language's place in
@@ -293,7 +293,7 @@ built into the server, and `CREATE EXTENSION` turns one on in a database.
   environment its lexize changes) in a memory context of its own, the thread's (msqld's
   threads share none), made at its first use; one whose init failed is dropped at the
   next lookup. The stop word files are in the binary (`#embed`,
-  `lib/pg_tsearch_data.cpp`), read through `tsearch_readline` as `share/tsearch_data/`'s.
+  `lib/types/pg_tsearch_data.cpp`), read through `tsearch_readline` as `share/tsearch_data/`'s.
   `regconfig` (3734) and `regdictionary` (3769) are reg types (their input a literal's
   error at its position, as `regclass`'s); `default_text_search_config` is
   `pg_catalog.english`, initdb's for the locales C, POSIX and C.UTF-8 (a name kept
@@ -704,7 +704,7 @@ without INSTEAD OF triggers: 55000, "Views are not automatically updatable here"
   - The tree is not kept on `p`'s table: `Table::part_spec` (the PARTITION BY) is on
     the root, a partition's on its view (`View::part_spec`), its bound
     (`View::part_bound`) and parent (`View::part_parent`, the RID; the object's
-    second reference). `partition_tree` (lib/partition.cpp) makes the `PartTree` from
+    second reference). `partition_tree` (lib/analyze/partition.cpp) makes the `PartTree` from
     the catalog and keeps it in the storage's cache by the catalog's version: a node a
     partitioned relation (keys bound over the root's row, LIST's values in a hash map
     of their dense keys, RANGE's children sorted by lower bound, HASH's remainders a

@@ -1,5 +1,5 @@
 -- PostgreSQL 19.0's src/test/regress/sql/json.sql (lines 422-653, 787-823) and jsonb.sql
--- (lines 563-841) (PostgreSQL License, see dsl-engine/sql/lib/pg_port/COPYRIGHT), their
+-- (lines 563-841) (PostgreSQL License, see dsl-engine/sql/lib/types/pg_port/COPYRIGHT), their
 -- populate_record and to_record parts, PB1 (docs/sql-pgboss-design.md): as they are.
 
 -- populate_record

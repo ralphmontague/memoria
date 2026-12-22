@@ -391,7 +391,7 @@ pg_language.
 - Diagnostics (static_assert with messages computed by reflection: the position
   and the type's name), each with a compile-fail test
   (`tests/sql_functions`, `ctest -R sql_functions`).
-- The registry (`lib/native_functions.cpp`): a map by name filled before main();
+- The registry (`lib/exec/native_functions.cpp`): a map by name filled before main();
   a name registered twice aborts at the program's start.
 - Linking: `dsl-engine/sql/functions/*.cpp` and the cache variable
   `MEMORIA_SQL_FUNCTION_SOURCES` make the OBJECT library `MemoriaSqlFunctions`,

@@ -460,7 +460,7 @@ DIAGNOSTICS (SCHEMA_NAME ... PG_DATATYPE_NAME) and the C API's `msql_errfield(db
 **CONTEXT and DETAIL (F59).** "function f(...) does not exist" has
 func_lookup_failure_details' DETAIL: no function of the name, none of the number of
 arguments (defaults and VARIADIC counted), none of the types (with the HINT), judged by
-PostgreSQL 19's pg_catalog functions (lib/pg_builtin_procs.inc, generated from pg_proc;
+PostgreSQL 19's pg_catalog functions (lib/types/pg_builtin_procs.inc, generated from pg_proc;
 the user's functions have their own path). An SQL function PostgreSQL would inline
 (inline_function: one SELECT of one expression, no FROM, no subquery, not strict, not
 SECURITY DEFINER, no SET, not SETOF, void or record; as volatile as declared at most) has

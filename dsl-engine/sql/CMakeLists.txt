@@ -41,11 +41,44 @@ add_custom_command(
     DEPENDS $<TARGET_FILE:Logos::peg_gen_cpp> ${MEMORIA_JSONPATH_GRAMMAR}
     COMMENT "Generating the jsonpath parser from jsonpath.peg")
 
-add_library(MemoriaSql STATIC)
+# The generated parsers, made before any module compiles (their headers are included above sql-front).
+add_custom_target(MemoriaSqlParsers DEPENDS
+  ${MEMORIA_SQL_GEN_DIR}/datalog_parser.hpp ${MEMORIA_SQL_GEN_DIR}/datalog_parser.cpp
+  ${MEMORIA_SQL_GEN_DIR}/sql_parser.hpp ${MEMORIA_SQL_GEN_DIR}/sql_parser.cpp
+  ${MEMORIA_SQL_GEN_DIR}/jsonpath_parser.hpp ${MEMORIA_SQL_GEN_DIR}/jsonpath_parser.cpp)
 
-file(GLOB MEMORIA_SQL_SOURCES CONFIGURE_DEPENDS lib/*.cpp lib/*/*.cpp)
-target_sources(MemoriaSql PRIVATE ${MEMORIA_SQL_SOURCES} ${MEMORIA_SQL_GEN_DIR}/datalog_parser.cpp ${MEMORIA_SQL_GEN_DIR}/sql_parser.cpp
-  ${MEMORIA_SQL_GEN_DIR}/jsonpath_parser.cpp)
+# The engine's modules (docs/sql-architecture-design.md, A5; docs/sql-catalog-split-design.md,
+# C5), lowest first: a directory lib/<dir> and an OBJECT library each, linked to the one
+# below for its usage requirements. sql-ir (lib/ir) is headers only. MemoriaSql is their
+# objects. A module uses only itself and the modules below it: scripts/sql-modules.py
+# checks it, by includes and by symbols (the sql.modules test).
+set(MEMORIA_SQL_MODULE_DIRS types front catalog exec analyze datalog storage session)
+set(MEMORIA_SQL_MODULE_TARGETS)
+set(_below)
+foreach(dir IN LISTS MEMORIA_SQL_MODULE_DIRS)
+  string(SUBSTRING ${dir} 0 1 _first)
+  string(TOUPPER ${_first} _first)
+  string(SUBSTRING ${dir} 1 -1 _rest)
+  set(_tgt MemoriaSql${_first}${_rest})
+  file(GLOB _srcs CONFIGURE_DEPENDS lib/${dir}/*.cpp)
+  add_library(${_tgt} OBJECT ${_srcs})
+  target_include_directories(${_tgt} PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
+  target_include_directories(${_tgt} PRIVATE ${MEMORIA_SQL_GEN_DIR})
+  if(_below)
+    target_link_libraries(${_tgt} PUBLIC ${_below})
+  else()
+    target_link_libraries(${_tgt} PUBLIC MemoriaEE AppInit Stores Containers)
+  endif()
+  add_dependencies(${_tgt} MemoriaSqlParsers)
+  list(APPEND MEMORIA_SQL_MODULE_TARGETS ${_tgt})
+  set(_below ${_tgt})
+endforeach()
+set_property(GLOBAL PROPERTY MEMORIA_SQL_MODULE_TARGETS ${MEMORIA_SQL_MODULE_TARGETS})   # sql.modules
+target_sources(MemoriaSqlTypes PRIVATE ${MEMORIA_SQL_GEN_DIR}/jsonpath_parser.cpp)
+target_sources(MemoriaSqlFront PRIVATE ${MEMORIA_SQL_GEN_DIR}/datalog_parser.cpp ${MEMORIA_SQL_GEN_DIR}/sql_parser.cpp)
+
+add_library(MemoriaSql STATIC)
+target_link_libraries(MemoriaSql PUBLIC ${MEMORIA_SQL_MODULE_TARGETS})
 target_include_directories(MemoriaSql PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
 )
@@ -53,36 +86,38 @@ target_include_directories(MemoriaSql PRIVATE ${MEMORIA_SQL_GEN_DIR})
 set_source_files_properties(${MEMORIA_SQL_GEN_DIR}/datalog_parser.cpp ${MEMORIA_SQL_GEN_DIR}/sql_parser.cpp
   ${MEMORIA_SQL_GEN_DIR}/jsonpath_parser.cpp PROPERTIES
   COMPILE_OPTIONS "-Wno-unused-variable;-Wno-unused-label;-Wno-unused-but-set-variable")
+set(_types ${CMAKE_CURRENT_SOURCE_DIR}/lib/types)
+set(_exec ${CMAKE_CURRENT_SOURCE_DIR}/lib/exec)
 # PostgreSQL's regular expressions, ported (docs/sql-regex-design.md): their
-# sources include the server's headers by name, the stand-ins in lib/pg_regex.
-set(MEMORIA_SQL_PG_REGEX ${CMAKE_CURRENT_SOURCE_DIR}/lib/pg_regcomp.cpp ${CMAKE_CURRENT_SOURCE_DIR}/lib/pg_regexec.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/lib/pg_regerror.cpp ${CMAKE_CURRENT_SOURCE_DIR}/lib/pg_regfree.cpp ${CMAKE_CURRENT_SOURCE_DIR}/lib/pg_regexport.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/lib/pg_regex_c.cpp)
+# sources include the server's headers by name, the stand-ins in lib/types/pg_regex.
+set(MEMORIA_SQL_PG_REGEX ${_types}/pg_regcomp.cpp ${_types}/pg_regexec.cpp
+  ${_types}/pg_regerror.cpp ${_types}/pg_regfree.cpp ${_types}/pg_regexport.cpp
+  ${_types}/pg_regex_c.cpp)
 # The sources are C: -fpermissive takes their void* conversions, -w its warnings of them.
 # C++26 zeroes their uninitialized locals (P2795): pg_regexec's `struct vars` and
 # DFAs, written before they are read, cost a memset of kilobytes a match (R4);
 # -ftrivial-auto-var-init=uninitialized keeps C's semantics.
 set_source_files_properties(${MEMORIA_SQL_PG_REGEX} PROPERTIES
-  INCLUDE_DIRECTORIES ${CMAKE_CURRENT_SOURCE_DIR}/lib/pg_regex
+  INCLUDE_DIRECTORIES ${_types}/pg_regex
   COMPILE_OPTIONS "-fpermissive;-w;-ftrivial-auto-var-init=uninitialized")
 # pg_trgm and full text search, ported (docs/sql-fts-extensions-design.md): the
-# sources (lib/pg_port) include the server's headers by name, the stand-ins
+# sources (lib/types/pg_port) include the server's headers by name, the stand-ins
 # there; C's semantics as the regex port's.
-set(MEMORIA_SQL_PG_PORT ${CMAKE_CURRENT_SOURCE_DIR}/lib/pg_port_rt.cpp ${CMAKE_CURRENT_SOURCE_DIR}/lib/pg_trgm.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/lib/pg_port_crc.cpp ${CMAKE_CURRENT_SOURCE_DIR}/lib/pg_tsearch.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/lib/pg_tsearch_port.cpp ${CMAKE_CURRENT_SOURCE_DIR}/lib/pg_ts_cache.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/lib/pg_tsearch_dicts.cpp ${CMAKE_CURRENT_SOURCE_DIR}/lib/pg_varbit.cpp)
+set(MEMORIA_SQL_PG_PORT ${_types}/pg_port_rt.cpp ${_exec}/pg_trgm.cpp
+  ${_types}/pg_port_crc.cpp ${_exec}/pg_tsearch.cpp
+  ${_types}/pg_tsearch_port.cpp ${_types}/pg_ts_cache.cpp
+  ${_types}/pg_tsearch_dicts.cpp ${_exec}/pg_varbit.cpp)
 set_source_files_properties(${MEMORIA_SQL_PG_PORT} PROPERTIES
-  INCLUDE_DIRECTORIES ${CMAKE_CURRENT_SOURCE_DIR}/lib/pg_port
+  INCLUDE_DIRECTORIES ${_types}/pg_port
   COMPILE_OPTIONS "-fpermissive;-w;-ftrivial-auto-var-init=uninitialized")
 # Snowball's stemmers (FTS2): dict_snowball.c and libstemmer's UTF-8 modules,
 # a translation unit each (their static names repeat), C as C++; their
-# snowball_runtime.h is PostgreSQL's wrapper (lib/pg_port/snowball_inc).
-file(GLOB MEMORIA_SQL_SNOWBALL CONFIGURE_DEPENDS lib/pg_port/snowball/*.c lib/pg_port/snowball/libstemmer/*.c)
-target_sources(MemoriaSql PRIVATE ${MEMORIA_SQL_SNOWBALL})
+# snowball_runtime.h is PostgreSQL's wrapper (lib/types/pg_port/snowball_inc).
+file(GLOB MEMORIA_SQL_SNOWBALL CONFIGURE_DEPENDS lib/types/pg_port/snowball/*.c lib/types/pg_port/snowball/libstemmer/*.c)
+target_sources(MemoriaSqlTypes PRIVATE ${MEMORIA_SQL_SNOWBALL})
 set_source_files_properties(${MEMORIA_SQL_SNOWBALL} PROPERTIES
   LANGUAGE CXX
-  INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/lib/pg_port;${CMAKE_CURRENT_SOURCE_DIR}/lib/pg_port/snowball_inc/snowball;${CMAKE_CURRENT_SOURCE_DIR}/lib/pg_port/snowball_inc/snowball/libstemmer;${CMAKE_CURRENT_SOURCE_DIR}/lib/pg_port/snowball_inc"
+  INCLUDE_DIRECTORIES "${_types}/pg_port;${_types}/pg_port/snowball_inc/snowball;${_types}/pg_port/snowball_inc/snowball/libstemmer;${_types}/pg_port/snowball_inc"
   COMPILE_DEFINITIONS MEMORIA_PORT=1
   COMPILE_OPTIONS "-xc++;-fpermissive;-w;-ftrivial-auto-var-init=uninitialized")
 target_link_libraries(MemoriaSql PUBLIC MemoriaEE AppInit Stores Containers)
@@ -100,7 +135,7 @@ else()
 endif()
 if(MEMORIA_SQL_JIT)
   message(STATUS "SQL engine JIT: ${MEMORIA_SQL_LLVM_LIB}")
-  set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/lib/jit.cpp PROPERTIES
+  set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/lib/exec/jit.cpp PROPERTIES
     INCLUDE_DIRECTORIES ${MEMORIA_SQL_LLVM_ROOT}/include COMPILE_DEFINITIONS MEMORIA_SQL_JIT=1)
   target_link_libraries(MemoriaSql PRIVATE ${MEMORIA_SQL_LLVM_LIB})
 else()
