@@ -424,34 +424,52 @@ are a closed `schema enum`:
   RECURSIVE ... UNION ALL`, which keeps duplicates and so is not `set`. In Z-sets it is the
   plain sum.
 - **`lattice(key, ops)`**: one value per key in each non-key attribute. A new value is joined
-  with the old by the attribute's operation. The operations come from a closed list: `min`,
-  `max`, the union of sets (arrays or bits), `bool_or`, `bool_and`. This expresses shortest
-  paths, data-flow analyses and type inference.
+  with the old by the attribute's operation. The operations come from a closed list:
+  - `min` and `max` first;
+  - `bool_or` and `bool_and`, which are `max` and `min` over booleans;
+  - the union of sets (arrays or bits) later.
+
+  This expresses shortest paths, data-flow analyses and type inference.
   - Today such a program is refused: an aggregate in a recursion. For example, `d(b, m) :-
     e(_, b, _), m = min x+w : { d(a, x), e(a, b, w) }`.
   - Until `lattice` is built, the verifier refuses it with its own error.
 
-**The rules for `lattice`, for when it is built:**
+**The rules for `lattice`, for when it is built.** They follow what Deem has built (Logos's
+`docs/spec/deem.md`, `deem.datalog.rel-columns`; ADR 0031). Deem's key is all the columns but
+the last, its value any `Ord`.
 
 - **Monotone bodies.**
   - One answer exists only if the rules' bodies are monotone in the lattice's order.
+  - Deem does not check the bodies against a list. Its lattice is an aggregate in the head
+    over positive Datalog. Memoria's surface is wider (SQL's expressions, functors), so it
+    checks.
   - The verifier allows a lattice value only through a closed list of functions. `x + w` is
     allowed for `min` and `max`.
   - A condition on a lattice value, such as `x > 5`, is refused.
 - **No `sum` or `count`.** Deriving the same tuple again changes their result, so they are not
   lattices.
+- **One direction in a recursive component.** In a strongly connected component with a
+  lattice binding, every binding is a lattice of the same direction. A `set` binding there is
+  refused: it would keep tuples derived from values since improved. Then the answer is the
+  least fixed point of the lattices' product, whatever the order of the rounds.
 - **Termination is not guaranteed by the lattice.** `min` over a cycle of negative weight
-  keeps decreasing. The stratum class analysis (below) reports such strata. A lattice binding
-  also has an improvement limit per key, and passing it is an error (54001), not a hang.
+  keeps decreasing. The stratum class analysis (below) reports such strata. Deem bounds a
+  lattice's rounds at 2·keys + 16; past that it is an error, not a hang.
 - **Storage.**
   - Today's `Relation` only appends. A relation's version is a prefix of its rows
     (sql-engine-design.md 5.5).
   - An improved value would make the old row dead, which breaks that.
   - So a lattice binding is a keyed map, the key to its current values. The semi-naive delta
     of a round is the keys improved in it.
-- **Incrementality.** Deleting a tuple can make a value worse. A stratum with a lattice binding
-  is evaluated again on a delete. The law `batch(D ⊕ Δ) = incremental(batch(D), Δ)` holds;
-  only the cost is a stratum's. `set` and `bag` are DBSP's (A7, principle 4).
+- **Incrementality is DBSP's too** (A7, principle 4), as Deem does it (Logos ADR 0033, D4,
+  I7).
+  - The Z-set's weights are on the candidates, the pairs (key, value) the rules derive, not on
+    the best values.
+  - A key's value in a round is its best candidate present in that round.
+  - Deleting the best candidate falls back to the next one present. A cycle that only
+    supports itself loses its rows with their support.
+  - Evaluating the stratum again on a delete would keep the law
+    `batch(D ⊕ Δ) = incremental(batch(D), Δ)` too, but it breaks principle 4.
 
 **Surface.** Soufflé is the oracle, so its forms are taken. Soufflé 2.5 has both, checked on
 this machine:
@@ -460,7 +478,10 @@ this machine:
   runs it as it is.
   - Memoria accepts the subsumptions of that pattern, where the head's key is the same and the
     comparison is one attribute's `<=` or `>=`, and lowers them to `lattice(key, min | max)`.
-  - Other subsumptions are refused.
+  - Other subsumptions, where domination is a partial order (a Pareto front), are refused
+    for now. Deem has them (`subsume a by b where P`): it rejects a dominated new row and
+    deletes a dominated old one in each round, as Soufflé does. Its incremental mode evaluates
+    such a relation again on a change.
 - **`.lattice T<> { Bottom -> c, Lub -> @f(_, _), Glb -> @g(_, _) }`**: here Soufflé requires
   `Lub` and `Glb` to be user-defined functors. Comparing with the oracle then needs a library of
   functors, so this form comes after subsumption.
