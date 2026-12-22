@@ -1,6 +1,6 @@
 # Stored queries as resolved trees (M3)
 
-Status: draft 2026-12-22, for review; nothing built. M3 of
+Status: approved 2026-12-22 (the user: Q10, Q11 and Q12 as recommended); nothing built. M3 of
 [sql-architecture-design.md](sql-architecture-design.md). It follows M2
 ([sql-stored-expressions-design.md](sql-stored-expressions-design.md)), whose L3 trees,
 laws and steps it extends from expressions to queries.
@@ -215,7 +215,7 @@ law reads.
 - **Open:** making each view's AST from its tree in place of parsing its text. This is
   measured at Q3 on a store of 10k views (the probe to be written then).
 
-## 6. Open questions
+## 6. Questions (decided 2026-12-22 as recommended)
 
 - **Q10. The record now, or M3 after M4?** Without the record, M3 waits for M4's binder
   to write L3. Until then, renames are followed by splicing text (views and policies) or
