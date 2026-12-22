@@ -149,7 +149,7 @@ TEST_CASE("sql functions: SQL-standard bodies and their dependencies", "[sql][fn
     exec(db, "SELECT ins(5)");
     CHECK(rows(db, "SELECT cnt()") == "3");
     CHECK(rows(db, "SELECT pg_get_functiondef('cnt'::regproc)") ==
-          "CREATE OR REPLACE FUNCTION public.cnt()\n RETURNS bigint\n LANGUAGE sql\nRETURN (SELECT count(*) FROM t)\n");
+          "CREATE OR REPLACE FUNCTION public.cnt()\n RETURNS bigint\n LANGUAGE sql\nRETURN (SELECT count(*) AS count FROM t)\n");
     CHECK(error_of(db, "DROP TABLE t") ==
           "2BP01: cannot drop table t because other objects depend on it\n"
           "DETAIL: function cnt() depends on table t\nfunction ins(integer) depends on table t\n"

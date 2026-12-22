@@ -619,7 +619,7 @@ std::string function_sql(const Function& f, std::string_view schema_name)
 }
 
 // ruleutils.c's pg_get_functiondef.
-std::string function_definition(const Function& f, std::string_view schema_name)
+std::string function_definition(const Function& f, std::string_view schema_name, const std::string* sqlbody)
 {
     std::string r = std::format("CREATE OR REPLACE {} {}.{}(", f.kind == 'p' ? "PROCEDURE" : "FUNCTION", sql_ident(schema_name), sql_ident(f.name));
     r += function_args_text(f, true, true, true) + ")\n";
@@ -664,7 +664,7 @@ std::string function_definition(const Function& f, std::string_view schema_name)
         }
         r += " SET " + sql_ident(n) + " TO " + q + "'\n";
     }
-    if (f.body_kind == 'r' || f.body_kind == 'a') r += function_sqlbody(f);
+    if (f.body_kind == 'r' || f.body_kind == 'a') r += sqlbody ? *sqlbody : function_sqlbody(f);
     else r += "AS " + dollar_quoted(f.body, f.kind == 'p' ? "procedure" : "function");
     return r + "\n";
 }

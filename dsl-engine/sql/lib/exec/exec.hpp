@@ -303,7 +303,8 @@ std::shared_ptr<Function> specialize(const Function& f, SqlType elem, SqlType co
 std::string function_args_text(const Function& f, bool with_names, bool with_defaults, bool outs);
 
 // pg_get_functiondef's text (`schema_name` its schema's).
-std::string function_definition(const Function& f, std::string_view schema_name);
+// `sqlbody`: the SQL-standard body's text, printed from its tree (M3 Q7), else function_sqlbody's.
+std::string function_definition(const Function& f, std::string_view schema_name, const std::string* sqlbody = nullptr);
 
 // An SQL-standard body's text (RETURN expr, BEGIN ATOMIC ... END); empty for an AS body.
 std::string function_sqlbody(const Function& f);
@@ -1134,6 +1135,9 @@ struct AnalyzeOps {
     std::optional<std::string> (*index_definition)(StoreAccess& st, uint64_t oid, int column);
     std::optional<std::string> (*constraint_definition)(StoreAccess& st, uint64_t oid);
     std::optional<std::string> (*view_definition_of)(StoreAccess& st, uint64_t oid);
+    // M3 Q7: an SQL-standard body's text in ruleutils' layout, from its tree; nothing for one
+    // without a tree (function_sqlbody's then).
+    std::optional<std::string> (*ruled_function_sqlbody)(StoreAccess& st, const Function& f);
     std::string (*trigger_def)(const StoreAccess& st, const Table& t, const Trigger& tr, bool pretty);
     std::vector<uint32_t> (*fn_signature_oids)(StoreAccess& st, const Function& f);
     // pg_relation_is_updatable, pg_column_is_updatable (relation_updatable_events).

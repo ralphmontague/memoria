@@ -111,6 +111,22 @@ void Binder::empty_tsquery_notice(const Value& v, std::string_view text, uint32_
 
 Expected<BExprP> Binder::coerce(BExprP e, SqlType to)
 {
+    if (!resolutions) [[likely]] return coerce_body(std::move(e), to);
+    // M3 Q7: the node of what is coerced records the type it is coerced to.
+    const BExpr* in = e.get();
+    auto r = coerce_body(std::move(e), to);
+    if (r && *r && r->get() != in) {
+        if (auto it = rec_src_.find(in); it != rec_src_.end()) {
+            const ast::Expr* x = it->second.first;
+            resolutions->coerced[x] = (*r)->type;
+            rec_src_[r->get()] = {x, *r};
+        }
+    }
+    return r;
+}
+
+Expected<BExprP> Binder::coerce_body(BExprP e, SqlType to)
+{
     if (to.id == TypeId::unknown || (e->type.id == to.id && e->type.elem == to.elem && (to.mod < 0 || e->type.mod == to.mod) &&
                                      e->type.is_vector() == to.is_vector())) {
         return e;

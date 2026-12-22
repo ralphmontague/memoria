@@ -3668,13 +3668,15 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
             if (!ctx.st) return Value::null_of(TypeId::text);
             auto f = ctx.st->catalog().function_of_pg_oid(uint32_t(a.i));
             if (!f) return Value::null_of(TypeId::text);
-            return Value::of_text(TypeId::text, ctx.pool.keep(function_definition(*f, ctx.st->catalog().schema_name(f->schema))));
+            const auto body = analyze_ops.ruled_function_sqlbody(*ctx.st, *f);
+            return Value::of_text(TypeId::text,
+                                  ctx.pool.keep(function_definition(*f, ctx.st->catalog().schema_name(f->schema), body ? &*body : nullptr)));
         }
         case Fn::function_sqlbody: {
             if (!ctx.st) return Value::null_of(TypeId::text);
             auto f = ctx.st->catalog().function_of_pg_oid(uint32_t(a.i));
             if (!f || (f->body_kind != 'r' && f->body_kind != 'a')) return Value::null_of(TypeId::text);
-            return Value::of_text(TypeId::text, ctx.pool.keep(function_sqlbody(*f)));
+            return Value::of_text(TypeId::text, ctx.pool.keep(analyze_ops.ruled_function_sqlbody(*ctx.st, *f).value_or(function_sqlbody(*f))));
         }
         case Fn::function_result: {
             if (ctx.st) {

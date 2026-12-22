@@ -1,0 +1,4 @@
+# Ordered-set aggregates (WITHIN GROUP) are not parsed by the engine: the view is not made.
+view x11
+# LIMIT ALL is no limit in the AST (nothing to print it from).
+view x25

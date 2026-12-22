@@ -38,7 +38,9 @@ pub schema Func : code(0x0003000000000005) {
     // S4b: the user function the call names (its RID), its name then the function's now.
     fn_rid: Option<u64> = 7,
     // M3 (Q2): a window function's OVER, an aggregate's FILTER and ORDER BY.
-    over: Option<WRef<WindowDef>> = 8, filter: Option<WRef<Expr>> = 9, agg_order: Option<WSeq<WRef<SortKey>>> = 10
+    over: Option<WRef<WindowDef>> = 8, filter: Option<WRef<Expr>> = 9, agg_order: Option<WSeq<WRef<SortKey>>> = 10,
+    // M3 (Q7): written in SQL's own syntax (EXTRACT(f FROM x), x AT TIME ZONE z, ...).
+    sql_syntax: Option<u8> = 11
 }
 pub schema Name : code(0x0003000000000006) { text: &str = 1 }
 // CASE [operand] WHEN w THEN t ... [ELSE e]: `whens` the pairs, w then t.
@@ -68,7 +70,8 @@ pub schema Like : code(0x000300000000000D) {
     op: &str = 1, arg: WRef<Expr> = 2, pattern: WRef<Expr> = 3, escape: Option<WRef<Expr>> = 4,
     negated: Option<u8> = 5
 }
-pub schema Row : code(0x000300000000000E) { items: WSeq<WRef<Expr>> = 1 }
+// bare: written (a, b), not ROW(a, b) (Q7: printed as written, ruleutils' row_format).
+pub schema Row : code(0x000300000000000E) { items: WSeq<WRef<Expr>> = 1, bare: Option<u8> = 2 }
 pub schema Array : code(0x000300000000000F) { items: WSeq<WRef<Expr>> = 1 }
 // arg[lo] or, a slice, arg[lo:hi] (a bound absent: open); `parens`: written in
 // parentheses, (a[i])[j] two subscripts.

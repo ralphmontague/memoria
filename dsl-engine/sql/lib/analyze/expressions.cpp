@@ -34,6 +34,10 @@ Expected<BExprP> Binder::expr(const Expr& e, Scope& s)
         }
     }
     if (origin_pos && r && *r && e.pos) [[unlikely]] origin_pos->try_emplace(r->get(), uint32_t(e.pos));   // S6
+    if (resolutions && r && *r) [[unlikely]] {   // M3 Q7: its type, and its node for coerce
+        resolutions->types[&e] = (*r)->type;
+        rec_src_[r->get()] = {&e, *r};
+    }
     if (r && e.kind == EK::literal && e.lit == Lit::string && e.pos) {
         literal_pos_[r->get()] = {*r, e.pos};   // an untyped literal's input error points at it
     }

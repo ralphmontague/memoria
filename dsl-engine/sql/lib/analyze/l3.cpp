@@ -223,6 +223,7 @@ public:
                     LOGOS_TRY_VOID(n.set_arg_names(ns));
                 }
                 if (e.variadic >= 0) { LOGOS_TRY_VOID(n.set_variadic(int32_t(e.variadic))); }
+                if (in_query()) { LOGOS_TRY_VOID(n.set_sql_syntax(flag(e.sql_syntax))); }
                 if (in_query()) {
                     // M3 Q2: the function the binder chose (none: a built-in).
                     auto it = s_.rec->nodes.find(&e);
@@ -334,6 +335,7 @@ public:
                 LOGOS_TRY(auto n, ir::Row::make(doc_));
                 LOGOS_TRY(auto xs, list(e.args, 0));
                 LOGOS_TRY_VOID(n.set_items(xs));
+                LOGOS_TRY_VOID(n.set_bare(flag(e.parens && e.args.size() > 1)));
                 return ir::Expr(n);
             }
             case EK::array: {
@@ -1205,6 +1207,7 @@ public:
                     e->arg_name_pos.assign(e->arg_names.size(), 0);
                 }
                 if (auto v = n.variadic()) e->variadic = *v;
+                e->sql_syntax = n.sql_syntax().has_value();
                 if (auto w = n.over()) { LOGOS_TRY(e->over, window(*w)); }
                 if (auto f = n.filter()) { LOGOS_TRY(e->filter, expr(*f)); }
                 if (auto ks = n.agg_order()) { LOGOS_TRY(e->agg_order, sort_keys(*ks)); }
@@ -1264,6 +1267,7 @@ public:
             },
             [&](const ir::Row& n) -> Expected<void> {
                 e->kind = EK::row;
+                e->parens = n.bare().has_value();
                 return push_all(*e, n.items());
             },
             [&](const ir::Array& n) -> Expected<void> {

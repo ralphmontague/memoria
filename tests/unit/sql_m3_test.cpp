@@ -482,8 +482,10 @@ TEST_CASE("sql m3: Q4, policies read back as themselves", "[sql][m3]")
 }
 
 // Q5: an SQL-standard body follows a rename of a column, of a relation and of a function
-// it names, by its tree; and so across an open. A body no rename touched keeps its text,
-// as does a view (a reread rewrites only a definition whose tree prints another text).
+// it names, by its tree; and so across an open. A body no rename touched keeps its text
+// (prosqlbody, the stored text: a reread rewrites only a definition whose tree prints
+// another text). Q7: pg_get_function_sqlbody and pg_views print the trees in ruleutils'
+// layout.
 TEST_CASE("sql m3: Q5, a function body follows renames by its tree, across an open", "[sql][m3]")
 {
     for (StoreKind kind: {StoreKind::memory, StoreKind::oltp}) {
@@ -509,7 +511,7 @@ TEST_CASE("sql m3: Q5, a function body follows renames by its tree, across an op
             q3_exec(*db, "ALTER TABLE t RENAME TO tt");
             q3_exec(*db, "ALTER FUNCTION twice(int) RENAME TO double_it");
             CHECK(q3_rows(*db, calls) == seen);
-            const auto src = q3_rows(*db, "SELECT proname || ': ' || pg_get_function_sqlbody(oid) FROM pg_proc WHERE proname IN ('fa', 'fb', 'fc', 'fd') ORDER BY 1");
+            const auto src = q3_rows(*db, "SELECT proname || ': ' || prosqlbody FROM pg_proc WHERE proname IN ('fa', 'fb', 'fc', 'fd') ORDER BY 1");
             REQUIRE(src.size() == 4);
             INFO(src[0] + "\n" + src[1] + "\n" + src[2] + "\n" + src[3]);
             CHECK(src[0].find("public.tt.bb") != std::string::npos);
@@ -517,7 +519,11 @@ TEST_CASE("sql m3: Q5, a function body follows renames by its tree, across an op
             CHECK(src[1].find("FROM public.tt WHERE (public.tt.aa >= $1)") != std::string::npos);
             CHECK(src[2] == "fc: RETURN k   +   1");   // no name of it renamed: the user's text
             CHECK(src[3].find("double_it($1)") != std::string::npos);
-            CHECK(q3_rows(*db, "SELECT definition FROM pg_views WHERE viewname = 'w'") == std::vector<std::string>{"SELECT   1 AS one;"});
+            const auto ruled = q3_rows(*db, "SELECT proname || ': ' || pg_get_function_sqlbody(oid) FROM pg_proc WHERE proname IN ('fa', 'fb', 'fc', 'fd') ORDER BY 1");
+            CHECK(ruled == std::vector<std::string>{"fa: RETURN (SELECT tt.bb AS b FROM tt WHERE (tt.aa = fa.k))",
+                                                    "fb: BEGIN ATOMIC\n SELECT 0;\n SELECT count(*) AS count\n    FROM tt\n   WHERE (tt.aa >= fb.k);\nEND",
+                                                    "fc: RETURN (k + 1)", "fd: RETURN double_it(k)"});
+            CHECK(q3_rows(*db, "SELECT definition FROM pg_views WHERE viewname = 'w'") == std::vector<std::string>{" SELECT 1 AS one;"});
         }
         {
             auto db = Database::open(path.string(), kind);
@@ -525,7 +531,8 @@ TEST_CASE("sql m3: Q5, a function body follows renames by its tree, across an op
             CHECK(q3_rows(*db, calls) == seen);
             q3_exec(*db, "ALTER TABLE tt RENAME COLUMN bb TO bbb");
             CHECK(q3_rows(*db, calls) == seen);
-            CHECK(q3_rows(*db, "SELECT pg_get_function_sqlbody('fc(int)'::regprocedure)") == std::vector<std::string>{"RETURN k   +   1"});
+            CHECK(q3_rows(*db, "SELECT prosqlbody FROM pg_proc WHERE proname = 'fc'") == std::vector<std::string>{"RETURN k   +   1"});
+            CHECK(q3_rows(*db, "SELECT pg_get_function_sqlbody('fc(int)'::regprocedure)") == std::vector<std::string>{"RETURN (k + 1)"});
         }
         std::filesystem::remove(path, ec);
     }
@@ -611,7 +618,7 @@ TEST_CASE("sql m3: Q6, dependencies are the trees' objects", "[sql][m3]")
     CHECK(q3_rows(*db, "SELECT f(1)") == std::vector<std::string>{"3"});
     q3_exec(*db, "ALTER SEQUENCE s RENAME TO s2");
     CHECK(q3_rows(*db, "SELECT f(1)") == std::vector<std::string>{"4"});
-    CHECK(q3_rows(*db, "SELECT pg_get_function_sqlbody('f'::regproc)") == std::vector<std::string>{"RETURN (nextval('public.s2') + public.h($1))"});
+    CHECK(q3_rows(*db, "SELECT pg_get_function_sqlbody('f'::regproc)") == std::vector<std::string>{"RETURN (nextval('s2'::regclass) + h(k))"});
     q3_exec(*db, "DROP FUNCTION h(text)");   // f calls the other
     auto r = db->exec("DROP FUNCTION h(int)");
     REQUIRE(!r);

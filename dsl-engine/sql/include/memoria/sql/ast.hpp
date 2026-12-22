@@ -140,6 +140,10 @@ struct Expr {
     bool negated{};
     bool symmetric{};
     bool parens{};       // written in parentheses: (a[i])[j] is two subscripts, not a[i][j] (G12)
+    // A call written in SQL's own syntax: EXTRACT(f FROM x), SUBSTRING(s FROM a FOR b),
+    // POSITION(a IN s), OVERLAY(...), TRIM(...), x AT TIME ZONE z, COLLATION FOR (x)
+    // (M3 Q7: printed so, as ruleutils' COERCE_SQL_SYNTAX).
+    bool sql_syntax{};
     std::shared_ptr<WindowDef> over;   // a window function's
     std::shared_ptr<Expr> filter;      // an aggregate's FILTER (WHERE ...)
     std::shared_ptr<JsonClause> json;  // EK::json_ctor's, EK::is_json's

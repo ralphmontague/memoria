@@ -183,6 +183,9 @@ struct Func {
     /// `agg_order: logos.lang.option.Option<logos.lang.writ.wmap.WSeq<logos.mem.writ.el_ir.WRef<memoria.sql.ir.l3.SortKey>>>` (key 10).
     std::optional<::logos::idl::Seq<::memoria::sql::ir::l3::SortKey>> agg_order() const noexcept;
     ::logos::expected<void> set_agg_order(const std::optional<::logos::idl::Seq<::memoria::sql::ir::l3::SortKey>>& v) noexcept;
+    /// `sql_syntax: logos.lang.option.Option<u8>` (key 11).
+    std::optional<uint8_t> sql_syntax() const noexcept;
+    ::logos::expected<void> set_sql_syntax(const std::optional<uint8_t>& v) noexcept;
 };
 }  // namespace memoria::sql::ir::l3
 
@@ -474,6 +477,9 @@ struct Row {
     /// `items: logos.lang.writ.wmap.WSeq<logos.mem.writ.el_ir.WRef<memoria.sql.ir.l3.Expr>>` (key 1, required).
     ::logos::idl::Seq<::memoria::sql::ir::l3::Expr> items() const noexcept;
     ::logos::expected<void> set_items(const ::logos::idl::Seq<::memoria::sql::ir::l3::Expr>& v) noexcept;
+    /// `bare: logos.lang.option.Option<u8>` (key 2).
+    std::optional<uint8_t> bare() const noexcept;
+    ::logos::expected<void> set_bare(const std::optional<uint8_t>& v) noexcept;
 };
 }  // namespace memoria::sql::ir::l3
 
@@ -1810,7 +1816,7 @@ inline auto ::memoria::sql::ir::l3::Binary::set_rhs(const ::memoria::sql::ir::l3
     return idl_map_.put(3, a);
 }
 inline auto ::memoria::sql::ir::l3::Func::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::l3::Func> {
-    LOGOS_TRY(auto m, doc.make_tiny_map_view(10));
+    LOGOS_TRY(auto m, doc.make_tiny_map_view(11));
     m.set_schema_type_code(idl_code);
     return ::memoria::sql::ir::l3::Func{std::move(m)};
 }
@@ -1898,6 +1904,14 @@ inline auto ::memoria::sql::ir::l3::Func::set_agg_order(const std::optional<::lo
     LOGOS_TRY(auto a, ::logos::idl::Wire<std::optional<::logos::idl::Seq<::memoria::sql::ir::l3::SortKey>>>::make(idl_map_.holder(), v));
     if (a.is_null()) { idl_map_.remove(10); return {}; }
     return idl_map_.put(10, a);
+}
+inline auto ::memoria::sql::ir::l3::Func::sql_syntax() const noexcept -> std::optional<uint8_t> {
+    return ::logos::idl::Wire<std::optional<uint8_t>>::read(idl_map_.get(11), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l3::Func::set_sql_syntax(const std::optional<uint8_t>& v) noexcept -> ::logos::expected<void> {
+    LOGOS_TRY(auto a, ::logos::idl::Wire<std::optional<uint8_t>>::make(idl_map_.holder(), v));
+    if (a.is_null()) { idl_map_.remove(11); return {}; }
+    return idl_map_.put(11, a);
 }
 inline auto ::memoria::sql::ir::l3::Name::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::l3::Name> {
     LOGOS_TRY(auto m, doc.make_tiny_map_view(1));
@@ -2362,7 +2376,7 @@ inline auto ::memoria::sql::ir::l3::Like::set_negated(const std::optional<uint8_
     return idl_map_.put(5, a);
 }
 inline auto ::memoria::sql::ir::l3::Row::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::l3::Row> {
-    LOGOS_TRY(auto m, doc.make_tiny_map_view(1));
+    LOGOS_TRY(auto m, doc.make_tiny_map_view(2));
     m.set_schema_type_code(idl_code);
     return ::memoria::sql::ir::l3::Row{std::move(m)};
 }
@@ -2378,6 +2392,14 @@ inline auto ::memoria::sql::ir::l3::Row::set_items(const ::logos::idl::Seq<::mem
     LOGOS_TRY(auto a, ::logos::idl::Wire<::logos::idl::Seq<::memoria::sql::ir::l3::Expr>>::make(idl_map_.holder(), v));
     if (a.is_null()) { idl_map_.remove(1); return {}; }
     return idl_map_.put(1, a);
+}
+inline auto ::memoria::sql::ir::l3::Row::bare() const noexcept -> std::optional<uint8_t> {
+    return ::logos::idl::Wire<std::optional<uint8_t>>::read(idl_map_.get(2), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l3::Row::set_bare(const std::optional<uint8_t>& v) noexcept -> ::logos::expected<void> {
+    LOGOS_TRY(auto a, ::logos::idl::Wire<std::optional<uint8_t>>::make(idl_map_.holder(), v));
+    if (a.is_null()) { idl_map_.remove(2); return {}; }
+    return idl_map_.put(2, a);
 }
 inline auto ::memoria::sql::ir::l3::Array::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::l3::Array> {
     LOGOS_TRY(auto m, doc.make_tiny_map_view(1));

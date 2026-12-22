@@ -1,6 +1,6 @@
 # Stored queries as resolved trees (M3)
 
-Status: approved 2026-12-22 (the user: Q10, Q11 and Q12 as recommended); being built: Q1 to Q6 built. M3 of
+Status: approved 2026-12-22 (the user: Q10, Q11 and Q12 as recommended); being built: Q1 to Q7 built. M3 of
 [sql-architecture-design.md](sql-architecture-design.md). It follows M2
 ([sql-stored-expressions-design.md](sql-stored-expressions-design.md)), whose L3 trees,
 laws and steps it extends from expressions to queries.
@@ -541,6 +541,75 @@ law reads.
    - Test: `sql m3: Q6, dependencies are the trees' objects` (under check_resolutions).
 7. **Q7. The SELECT printer in ruleutils' layout** (Q-D4). `pg_get_viewdef` and the rest
    print the tree; pgdiff's view outputs are compared.
+
+   **Q7's design (2026-12-22).**
+   - **What ruleutils prints is the analysed query.** Its constants carry their types
+     (`'z'::text`, `(2)::numeric` for an integer coerced to numeric), an argument coerced
+     implicitly shows its cast (`(a)::numeric > 1.5`), `*` is its columns, `ORDER BY 1`
+     its expression, BETWEEN two comparisons, LIKE `~~`. The L3 tree has names, not
+     types; the AST read back from it, bound, has both.
+   - **The record gains types** (Q-D1's record, `Resolutions`): for each expression node
+     of the AST, the type the binder gave it (`types`) and the type it was coerced to
+     where it is an argument (`coerced`): `Binder::expr` maps the BExpr it makes to its
+     node, `Binder::coerce` follows the map to the coerced BExpr. Nothing when no record
+     is given (a statement's binding).
+   - **The printer** (lib/analyze/ruleutils.cpp, `ruleutils_query`) prints the AST with
+     the record in `get_query_def`'s layout at PRETTYFLAG_INDENT, as `pg_get_viewdef(oid)`,
+     `pg_views` and pg_dump print a view: `appendContextKeyword`'s indentation (8 a
+     level, 4 a join's and a target's), a target a line, the non-pretty parentheses (each
+     operator's, a join's), a column qualified when the query has more than one range
+     or is under another (`varprefix`), AS where the name is not the expression's own.
+     `pg_get_viewdef(oid, true)` (psql's `\d+`) adds PRETTYFLAG_PAREN.
+   - **Where.** A view, a materialized view, an SQL-standard body (`pg_get_functiondef`,
+     `pg_get_function_sqlbody`), a policy's expressions (`pg_policies`): the object's
+     tree read, bound with a record, printed, at the read (no cache until a store with
+     many views measures it). An object without a tree prints its text as now.
+   - **Measure.** pgdiff needs msqld, which this machine's OpenSSL (3.0; runtimes/http
+     needs 3.5) does not build. `tests/viewdiff` runs a corpus of definitions through
+     msql and a PostgreSQL cluster (initdb from /usr/lib/postgresql, as pgdiff) and
+     compares their printed texts, a unit each; a `.diffs` list as pgdiff's.
+   - **Steps.** Q7a the record's types and the harness; Q7b the layout of a query and of
+     its expressions; Q7c the objects' texts printed (views, materialized views, bodies,
+     policies); Q7d what the corpus finds.
+   **Q7 built (2026-12-22).** `ruleutils_query` and `ruleutils_expr` (lib/analyze/ruleutils.cpp)
+   print a tree read back and bound with a record; `ruled_view_definition`,
+   `ruled_matview_definition`, `ruled_function_sqlbody` and `ruled_policy` serve
+   `pg_views`, `pg_matviews`, `pg_get_viewdef`, `pg_get_functiondef`,
+   `pg_get_function_sqlbody` and `pg_policies`. `prosqlbody` keeps the stored text (until
+   Q8). What matching PostgreSQL 19 took, beyond the layout:
+   - **Constants' own types.** A number literal is make_const's (integer, bigint, numeric)
+     and printed by its type's output (`1e3` is `'1000'::numeric`); an integer coerced
+     to numeric shows `(2)::numeric`. A string literal takes the type it is coerced to.
+   - **Cross-type operators.** No cast where PostgreSQL has an operator of the operand's
+     type and the type the other operand ends as (int2/int4/int8, float4/float8, date and
+     timestamps): `d = 3` for a bigint `d`, `r < (1.5)::double precision` for a real `r`.
+     varchar's operators are text's: `(h)::text = 'abc'::text`.
+   - **Rows.** `(a, b) = (1, 'x')` is the pairs' AND (make_row_comparison_op); `<>` their
+     OR; another operator `(ROW(..) < ROW(..))`. The tree keeps `(a, b)` against
+     `ROW(a, b)` (`Row.bare`, AST `parens` on a row).
+   - **SQL's syntax.** EXTRACT, SUBSTRING ... FROM, POSITION ... IN, OVERLAY, TRIM, AT TIME
+     ZONE, COLLATION FOR are printed so when written so (`Func.sql_syntax`, AST
+     `sql_syntax`; query_sql prints them too, for Q-L3); called by name, as calls.
+   - **Names.** quote_identifier quotes PostgreSQL's col_name, type_func_name and reserved
+     keywords (`AS "coalesce"`); a function in FROM always has its column list and is
+     LATERAL where its arguments read a range before it; NATURAL is JOIN ... USING its
+     common columns; FOR UPDATE names its relations; ROLLUP and CUBE are recognized in the
+     sets the lowering made.
+   - **Bodies.** RETURN's expression on one line (print_function_sqlbody's prettyFlags 0),
+     BEGIN ATOMIC's statements at indentation 1; columns qualified (the function's
+     namespace is above), parameters by name, qualified by the function's name where a
+     range is in scope; `nextval('s2'::regclass)`.
+   - **Policies.** pg_get_expr's: indented, the table's own columns unqualified.
+   - **Left.** `pg_get_viewdef(oid, true)` (PRETTYFLAG_PAREN) prints as `(oid)`;
+     `LIMIT ALL` is not in the AST; `WITHIN GROUP` is not parsed. The parser reads
+     PostgreSQL's own `POSITION(('x'::text) IN (b))` as position of an IN list (its
+     arguments are `expr`, not gram.y's `b_expr`): a dump of such a view does not restore
+     here until the grammar takes `b_expr IN b_expr` (query_sql prints `POSITION(x IN s)`).
+   - **Measured.** `ctest -R viewdiff` (label `viewdiff`, PostgreSQL's newest initdb):
+     inputs basic, queries, hostile, hostile2, bodies, policies: 171 units, 168 equal,
+     the 3 others listed (`.diffs`). pgdiff's inputs that leave definitions: 34 units, 33
+     equal (one view PostgreSQL refuses). Not on a statement's path: a catalog read binds
+     the definitions it prints (not measured).
 8. **Q8. The text dropped.** Together with M2's S4c: the format number, the migration,
    and the end of `rewrite_view_refs` and `view_text_rewritten`.
 

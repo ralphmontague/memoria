@@ -410,8 +410,8 @@ TEST_CASE("G16: a column a policy's subquery reads is renamed in the policy", "[
     // The subquery's b is u's (its own scope first, as PostgreSQL's).
     CHECK(column(db, "SELECT policyname || ': ' || coalesce(qual, '') || ' / ' || coalesce(with_check, '') FROM pg_policies ORDER BY 1") ==
           std::vector<std::string>{
-              "p: ((aa IN (SELECT public.u.x AS x FROM public.u)) AND EXISTS (SELECT 1 AS \"?column?\" FROM public.u WHERE (public.u.x = public.u.b))) / ",
-              "w: TRUE / (zz = (SELECT max(t2.q) AS max FROM public.t AS t2))"});
+              "p: ((aa IN ( SELECT u.x\n   FROM u)) AND (EXISTS ( SELECT 1\n   FROM u\n  WHERE (u.x = u.b)))) / ",
+              "w: true / (zz = ( SELECT max(t2.q) AS max\n   FROM t t2))"});
     // w reads its own table (infinite recursion for a role it applies to, as PostgreSQL's).
     exec(db, "DROP POLICY w ON t");
     exec(db, "SET ROLE rls_c");
@@ -439,8 +439,8 @@ TEST_CASE("G16: a relation a policy reads, renamed, is renamed in the policy", "
     exec(db, "ALTER TABLE u RENAME TO uu");
     CHECK(column(db, "SELECT policyname || ': ' || coalesce(qual, with_check) FROM pg_policies ORDER BY 1") ==
           std::vector<std::string>{
-              "p: ((a IN (SELECT public.uu.x AS x FROM public.uu)) AND EXISTS (SELECT 1 AS \"?column?\" FROM public.uu WHERE ((public.uu.x = 1) AND ('u' <> ''))))",
-              "w: (a > (SELECT min(y.x) AS min FROM public.uu AS y))"});
+              "p: ((a IN ( SELECT uu.x\n   FROM uu)) AND (EXISTS ( SELECT 1\n   FROM uu\n  WHERE ((uu.x = 1) AND ('u'::text <> ''::text)))))",
+              "w: (a > ( SELECT min(y.x) AS min\n   FROM uu y))"});
     exec(db, "SET ROLE rls_r");
     CHECK(column(db, "SELECT a FROM t") == std::vector<std::string>{"1"});
     CHECK(state_of(db, "INSERT INTO t VALUES (0)") == "42501");

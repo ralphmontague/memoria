@@ -1619,10 +1619,10 @@ std::optional<std::string> view_definition_of(StoreAccess& st, uint64_t oid)
 {
     const auto c = st.catalog().contents();
     for (const auto* v: c.views) {
-        if (st.catalog().pg_oid(v->oid) == oid) return view_definition(*v);
+        if (st.catalog().pg_oid(v->oid) == oid) return ruled_view_definition(st, *v).value_or(view_definition(*v));
     }
     for (const auto& t: c.tables) {   // G11
-        if (t->matview() && st.catalog().pg_oid(t->oid) == oid) return matview_definition(*t);
+        if (t->matview() && st.catalog().pg_oid(t->oid) == oid) return ruled_matview_definition(st, *t).value_or(matview_definition(*t));
     }
     return std::nullopt;
 }
@@ -3321,9 +3321,12 @@ Expected<void> attach_catalog_relations(StoreAccess& st, const AttachRelation& a
                 std::ranges::sort(names);
                 for (const auto& n: names) b.push(Value::of_text(TypeId::text, n));
                 const char* cmd = pol.cmd == 'r' ? "SELECT" : pol.cmd == 'a' ? "INSERT" : pol.cmd == 'w' ? "UPDATE" : pol.cmd == 'd' ? "DELETE" : "ALL";
+                // M3 Q7: printed from the tree in ruleutils' layout, else as written.
+                const auto ruled = ruled_policy(st, pol, *t);
+                Cell qual = ruled ? (ruled->using_ ? Cell{*ruled->using_} : Cell{}) : pol.using_.empty() ? Cell{} : Cell{pol.using_};
+                Cell check = ruled ? (ruled->check ? Cell{*ruled->check} : Cell{}) : pol.check.empty() ? Cell{} : Cell{pol.check};
                 r.push_back({schema_text(c, t->schema), t->name, pol.name, std::string(pol.permissive ? "PERMISSIVE" : "RESTRICTIVE"),
-                             Cell(std::move(b).finish()), std::string(cmd), pol.using_.empty() ? Cell{} : Cell{pol.using_},
-                             pol.check.empty() ? Cell{} : Cell{pol.check}});
+                             Cell(std::move(b).finish()), std::string(cmd), std::move(qual), std::move(check)});
             }
         }
         return r;
@@ -3337,7 +3340,7 @@ Expected<void> attach_catalog_relations(StoreAccess& st, const AttachRelation& a
         for (const auto& t: c.tables) {
             if (!t->matview()) continue;
             r.push_back({schema_text(c, t->schema), t->name, owner_name(st, t->oid), Cell{}, has_indexes(*t, c), t->populated,
-                         matview_definition(*t)});
+                         ruled_matview_definition(st, *t).value_or(matview_definition(*t))});
         }
         return r;
     }));
@@ -3347,7 +3350,7 @@ Expected<void> attach_catalog_relations(StoreAccess& st, const AttachRelation& a
                        [owner_name](StoreAccess& st, const SessionCatalog::Contents& c) {
         CRows r;
         for (const auto* v: c.views) {
-            r.push_back({schema_text(c, v->schema), v->name, owner_name(st, v->oid), view_definition(*v)});
+            r.push_back({schema_text(c, v->schema), v->name, owner_name(st, v->oid), ruled_view_definition(st, *v).value_or(view_definition(*v))});
         }
         return r;
     }));
@@ -3817,6 +3820,7 @@ const bool analyze_ops_set = (analyze_ops = AnalyzeOps{
     .index_definition = index_definition,
     .constraint_definition = constraint_definition,
     .view_definition_of = view_definition_of,
+    .ruled_function_sqlbody = ruled_function_sqlbody,
     .trigger_def = trigger_def,
     .fn_signature_oids = fn_signature_oids,
     .relation_updatable_events = relation_updatable_events,

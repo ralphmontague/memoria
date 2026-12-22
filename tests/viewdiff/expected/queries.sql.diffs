@@ -1,0 +1,2 @@
+# pg_get_keywords()'s catcode is text here, "char" in PostgreSQL: the function's type, not the printer.
+view f7

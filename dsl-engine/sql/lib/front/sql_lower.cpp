@@ -1002,6 +1002,7 @@ private:
             }
             auto e = node(EK::row, xs[0]->pos);
             e->args = std::move(xs);
+            e->parens = true;   // (a, b): a row written without ROW
             return e;
         }
         case T::ARRAY_CTOR: {
@@ -1039,6 +1040,7 @@ private:
             args.push_back(std::move(base));
             auto e = func("timezone", at, std::move(args));
             e->qual = "pg_catalog";   // its errors name pg_catalog.timezone
+            e->sql_syntax = true;
             return e;
         }
         case T::COLLATE: {
@@ -1324,7 +1326,9 @@ private:
             }
         }
         if (chars) strs.push_back(std::move(chars));
-        return func(spec == "leading" ? "ltrim" : spec == "trailing" ? "rtrim" : "btrim", p, std::move(strs));
+        auto e = func(spec == "leading" ? "ltrim" : spec == "trailing" ? "rtrim" : "btrim", p, std::move(strs));
+        e->sql_syntax = true;
+        return e;
     }
 
     ExprP call(AnyVal n, Pos p)
@@ -1332,6 +1336,8 @@ private:
         // pg_catalog.f is f; another schema's name is kept whole (information_schema's
         // functions, or the binder's 42883).
         auto [schema, name] = qname(get(n, T::NAME));
+        // EXTRACT(f FROM x), COLLATION FOR (x): their names keywords, not a function's name.
+        const bool keyword_form = code_of(get(n, T::NAME)) != T::QNAME && code_of(get(n, T::NAME)) != T::IDENTIFIER;
         if (!schema.empty() && schema != "pg_catalog") name = schema + "." + name;
         if (name == "collation" && schema.empty()) name = "pg_collation_for";   // G15: COLLATION FOR (x)
         std::vector<std::string> arg_names;
@@ -1349,10 +1355,14 @@ private:
                 args.push_back(std::move(a));
                 args.push_back(expr(get(tail, T::RHS)));
                 if (has(tail, T::VALUE)) args.push_back(expr(get(tail, T::VALUE)));
-                return func("overlay", p, std::move(args));
+                auto e = func("overlay", p, std::move(args));
+                e->sql_syntax = true;
+                return e;
             }
             if (kw == "in" && name == "position" && args.size() == 1) {
-                return func("position", p, {std::move(a), std::move(args[0])});   // PostgreSQL's position(text, text): strpos
+                auto e = func("position", p, {std::move(a), std::move(args[0])});   // PostgreSQL's position(text, text): strpos
+                e->sql_syntax = true;
+                return e;
             }
             if (kw != "in" && name == "substring" && args.size() == 1) {
                 if (kw == "from" || kw == "similar") {
@@ -1363,7 +1373,9 @@ private:
                     args.push_back(literal(Lit::integer, p, "1"));
                     args.push_back(std::move(a));
                 }
-                return func(std::move(name), p, std::move(args));
+                auto e = func(std::move(name), p, std::move(args));
+                e->sql_syntax = kw != "similar";
+                return e;
             }
             // Not a form of SQL's: a function of that name never takes it.
             return func(name + " " + kw, p, std::move(args));
@@ -1374,6 +1386,7 @@ private:
             if (f == "nfc" || f == "nfd" || f == "nfkc" || f == "nfkd") args[1] = literal(Lit::string, args[1]->pos, f);
         }
         auto e = func(std::move(name), p, std::move(args));
+        e->sql_syntax = keyword_form && (e->op == "extract" || e->op == "pg_collation_for");
         e->arg_names = std::move(arg_names);
         e->arg_name_pos = std::move(arg_name_pos);
         e->variadic = variadic;

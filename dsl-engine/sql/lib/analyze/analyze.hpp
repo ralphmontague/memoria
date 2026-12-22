@@ -329,6 +329,10 @@ struct Resolutions {
     // level sees them (by its ast::TableRef): the writer has the AST, not the plan.
     std::unordered_map<const void*, std::vector<std::string>> outputs;
     std::unordered_map<const void*, std::vector<std::string>> columns;
+    // Q7: an expression's type as the binder gave it (by its ast::Expr), and the type it
+    // was coerced to where it is an argument (an implicit cast's; a literal's type then).
+    std::unordered_map<const void*, SqlType> types;
+    std::unordered_map<const void*, SqlType> coerced;
 };
 
 // S6 (docs/sql-stored-expressions-design.md, D7): `err`, an error of evaluating a stored
@@ -604,6 +608,9 @@ private:
     Expected<BExprP> policy_boolean(BExprP b);
     // The string literals' positions (each kept, so that its address is not another's).
     std::unordered_map<const BExpr*, std::pair<BExprP, ast::Pos>> literal_pos_;
+    // M3 Q7: while a record is kept, each BExpr's node (the BExpr held: its address not
+    // reused), for coerce to record the type a node is coerced to.
+    std::unordered_map<const BExpr*, std::pair<const ast::Expr*, BExprP>> rec_src_;
     Expected<PlanP> cte_plan(CteDef& c);
     Expected<BExprP> resolve(const std::string& qual, const std::string& name, Scope& s, ast::Pos pos);
     Resolution last_res_{};   // resolve's (M3 Q1), while `resolutions` is set
@@ -689,6 +696,7 @@ private:
     Expected<BExprP> any_all_rest(const ast::Expr& e, BExprP x, BExprP a, Scope& s);
     Expected<BExprP> array_func(const std::string& name, std::vector<BExprP>& args, bool& found);
     Expected<BExprP> coerce(BExprP e, SqlType to);
+    Expected<BExprP> coerce_body(BExprP e, SqlType to);
     // `pos`: where the operand is (its error's position); ~0: none.
     Expected<BExprP> boolean(BExprP e, std::string_view ctx, ast::Pos pos = ~ast::Pos{0});
     // pos: the elements' positions, an error's (Q-R23: PostgreSQL's at the
@@ -930,5 +938,34 @@ Expected<std::string> query_expr_sql(const ast::Expr& e);
 // ('r') the expression of its one query's one target, BEGIN ATOMIC's ('a') each query
 // followed by ";".
 Expected<std::string> body_sql(char body_kind, const std::vector<ast::QueryP>& stmts);
+
+// M3 Q7: a query's text in PostgreSQL's ruleutils layout (pg_get_viewdef's, pg_dump's),
+// from its AST (a tree read back) and the record of its binding (`rec`: its names' ranges,
+// its expressions' types and implicit casts). `names`: the outputs' names shown (a view's
+// columns); 0A000 for what it does not print.
+struct RuleOptions {
+    bool paren = false;    // PRETTYFLAG_PAREN (pg_get_viewdef(oid, true)): fewer parentheses
+    bool prefix = false;   // columns qualified by their range at the top level too
+    int start_indent = 0;
+    const std::vector<std::string>* arg_names{};   // a function body's: its arguments' names
+    std::string function_name;                     // ... qualifying them where a range is in scope
+    bool col_names_visible = true;                 // false: a body's statements (no AS ?column?)
+    bool indent = true;                            // PRETTYFLAG_INDENT; false: one line (a RETURN body's)
+    std::string relation;                          // a policy's: its table's name, for its columns
+};
+Expected<std::string> ruleutils_query(const ast::Query& q, const Resolutions& rec, const std::vector<std::string>* names,
+                                      const RuleOptions& o = {});
+Expected<std::string> ruleutils_expr(const ast::Expr& e, const Resolutions& rec, const RuleOptions& o = {});
+// A view's (a materialized view's) query in that layout, from its tree; nothing for one
+// without a tree or one it does not print (the text then, as before).
+std::optional<std::string> ruled_view_definition(StoreAccess& st, const View& v);
+std::optional<std::string> ruled_matview_definition(StoreAccess& st, const Table& t);
+std::optional<std::string> ruled_function_sqlbody(StoreAccess& st, const Function& f);
+// A policy's USING and WITH CHECK expressions (pg_policies' qual, with_check); nothing for
+// a policy without a tree.
+struct RuledPolicy {
+    std::optional<std::string> using_, check;
+};
+std::optional<RuledPolicy> ruled_policy(StoreAccess& st, const Policy& pol, const Table& t);
 
 }   // namespace memoria::sql

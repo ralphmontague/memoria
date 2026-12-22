@@ -243,7 +243,7 @@ public:
             }
             case EK::row: {
                 LOGOS_TRY(auto xs, list(e.args, 0));
-                return "ROW(" + xs + ")";
+                return (e.parens && e.args.size() > 1 ? "(" : "ROW(") + xs + ")";
             }
             case EK::array: {
                 if (e.query) {
@@ -360,6 +360,32 @@ private:
             std::string w = e.op;
             for (auto& c: w) c = char(std::toupper(uint8_t(c)));
             return w;
+        }
+        if (e.sql_syntax) {
+            // SQL's own syntax, as written (M3 Q7).
+            std::vector<std::string> xs, bare;
+            for (const auto& a: e.args) {
+                if (!a) return sql_error("XX000", "a call's argument is missing");
+                LOGOS_TRY(auto x, expr(*a));
+                bare.push_back(x);
+                xs.push_back("(" + x + ")");
+            }
+            const size_t n = xs.size();
+            if (e.op == "extract" && n == 2 && e.args[0]->kind == EK::literal) return "EXTRACT(" + sql_quoted(e.args[0]->text) + " FROM " + xs[1] + ")";
+            if (e.op == "timezone" && n == 2) return "(" + xs[1] + " AT TIME ZONE " + xs[0] + ")";
+            if (e.op == "timezone" && n == 1) return "(" + xs[0] + " AT LOCAL)";
+            if ((e.op == "btrim" || e.op == "ltrim" || e.op == "rtrim") && (n == 1 || n == 2)) {
+                const char* spec = e.op == "btrim" ? "BOTH" : e.op == "ltrim" ? "LEADING" : "TRAILING";
+                return std::format("TRIM({} {}FROM {})", spec, n == 2 ? xs[1] + " " : std::string(), xs[0]);
+            }
+            // Not (a) IN (b): the parser reads that as an IN list (its arguments are expr's,
+            // not PostgreSQL's b_expr).
+            if (e.op == "position" && n == 2) return "POSITION(" + bare[1] + " IN " + bare[0] + ")";
+            if (e.op == "substring" && (n == 2 || n == 3)) return "SUBSTRING(" + xs[0] + " FROM " + xs[1] + (n == 3 ? " FOR " + xs[2] : "") + ")";
+            if (e.op == "overlay" && (n == 3 || n == 4)) {
+                return "OVERLAY(" + xs[0] + " PLACING " + xs[1] + " FROM " + xs[2] + (n == 4 ? " FOR " + xs[3] : "") + ")";
+            }
+            if (e.op == "pg_collation_for" && n == 1) return "COLLATION FOR " + xs[0];
         }
         std::string r = dotted(e.op) + "(";
         if (e.star) r += "*";
