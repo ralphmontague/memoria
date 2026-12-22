@@ -378,7 +378,9 @@ int main(int argc, char** argv)
         return bad ? 1 : 0;
     }
     if (out == "-") {
+        // As write_outputs: .printsize's count, then .output's rows.
         for (const auto& rel: interp.program().rels) {
+            if (rel.printsize) std::cout << rel.name << "\t" << interp.size(rel.name) << "\n";
             if (rel.output) {
                 std::cout << "---------------\n" << rel.name << "\n===============\n";
                 for (const auto& l: interp.lines(rel.name)) {

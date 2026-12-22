@@ -49,6 +49,12 @@ set_tests_properties(datalog.expect.empty_line_missing PROPERTIES WILL_FAIL TRUE
 
 # V7 (docs/sql-engine-design.md, 5.2.1): random programs against Soufflé and the
 # DBSP law on each, a short run; long runs by hand (dldiff.py --seeds A:B).
+# -D-: the outputs and .printsize's counts to stdout, as -D dir prints the counts.
+set(dir ${CMAKE_CURRENT_SOURCE_DIR}/souffle/eqrel_inc)
+add_test(NAME datalog.stdout.printsize COMMAND mdatalog ${dir}/eqrel_inc.dl -F ${dir} -D-)
+set_tests_properties(datalog.stdout.printsize PROPERTIES LABELS datalog TIMEOUT 60
+                     PASS_REGULAR_EXPRESSION "(^|\n)e\t10201\n")
+
 find_program(DLDIFF_PYTHON python3)
 find_program(DLDIFF_SOUFFLE souffle)
 if(DLDIFF_PYTHON AND DLDIFF_SOUFFLE)
