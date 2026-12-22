@@ -260,6 +260,17 @@ In M5 the binder makes L4, `sql-core` comes between `sql-analyze` and the engine
 `sql-exec` becomes `engine-row` above it. Folding constants then needs an evaluator that does
 not depend on an engine.
 
+**The catalog apart from the store** (decided 2026-12-21,
+[sql-catalog-split-design.md](sql-catalog-split-design.md)). `Storage` is both a session's
+catalog and the store. It is split into three:
+- `SessionCatalog` in `sql-catalog`: the catalog's version, the draft and the session's reading
+  context, with every read;
+- `StoreAccess` in `sql-catalog`: an abstract interface of rows, sequences, branches and spills,
+  which is the adapters' interface;
+- `Storage` in `sql-storage`, which implements `StoreAccess` and writes the catalog.
+
+The engines and the binder see only the first two.
+
 **The graph is checked by a script**, a ctest (`sql.modules`). It does two checks:
 - **Includes**: an `#include` from one module's file to another module's header must follow
   an edge of the graph.
@@ -575,7 +586,8 @@ functions, or the library builds with LTO.
   definitions; its "storage" section holds the catalog's definition texts. `engine.hpp` stays
   for a while as an umbrella over them.
 - **E2.** Every file includes only the headers it uses. `engine.hpp` is removed.
-- **E3.** The cycles that `sql.modules` reports are broken, one commit each, by moving code to
+- **E3.** `Storage` split as in sql-catalog-split-design.md (C1–C3). The cycles that
+  `sql.modules` reports are broken, one commit each, by moving code to
   the module of what it depends on:
   - partitions, a table built from its DDL, and the definition texts go to `sql-catalog`;
   - the builders of `BExpr` go to `sql-exec`;
