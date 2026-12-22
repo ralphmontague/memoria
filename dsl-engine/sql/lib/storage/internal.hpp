@@ -4048,6 +4048,11 @@ struct DefsBefore {
 };
 DefsBefore defs_before(const Catalog& c);
 Expected<void> reread_dependents(Storage::Impl& m, const DefsBefore& b);
+// M3 Q3: each view with a tree, its query made from the tree and its text's query
+// printed from it (the names now); written where the text changed.
+Expected<void> reread_views(Storage::Impl& m);
+// A tree copied into a document of its own.
+Expected<lw::WritCtr> copy_def(const lw::WritCtr& d);
 // ---- transactions.cpp
 
 void finish_resets(Storage::Impl& m);

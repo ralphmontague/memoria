@@ -429,6 +429,8 @@ public:
     // CREATE OR REPLACE VIEW's: the view's definition anew, its object (its OID,
     // the views that read it) kept.
     Expected<void> replace_view(std::string_view key, View v);
+    // M3 Q3: the views with trees read again from them (a column's rename's).
+    Expected<void> reread_views();
     // H-R7: a materialized view's query text (a column it reads renamed),
     // its references as they were.
     Expected<void> set_matview_sql(std::string_view key, std::string sql);

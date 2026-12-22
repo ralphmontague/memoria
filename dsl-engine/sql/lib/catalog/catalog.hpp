@@ -21,6 +21,8 @@
 
 #include "../front/front.hpp"
 
+#include <logos/writ/document.hpp>
+
 namespace memoria::sql {
 
 struct BExpr;
@@ -474,6 +476,10 @@ struct View {
     ast::QueryP query;
     std::string sql;                 // its relations qualified by their schemas (T-c3)
     uint64_t oid{};                  // its object in the catalog (T7)
+    // M3 Q3 (docs/sql-stored-queries-design.md): its query as an L3 tree, the objects
+    // it names by RID; `query` is made from it, and `sql`'s query printed from it after
+    // a rename. Null: none (one the tree does not hold, or written before Q3).
+    std::shared_ptr<const logos::writ::WritCtr> def;
     std::vector<Trigger> triggers;   // F5: INSTEAD OF and statement triggers, by name
     // H-R5: its options (WITH, ALTER VIEW SET): security_barrier,
     // security_invoker, as written (pg_class.reloptions); its SQL's.

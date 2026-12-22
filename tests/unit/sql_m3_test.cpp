@@ -31,6 +31,7 @@
 #include <map>
 #include <sstream>
 #include <string>
+#include <unistd.h>
 
 using namespace memoria::sql;
 
@@ -316,4 +317,76 @@ TEST_CASE("sql m3: Q2, queries read back as themselves", "[sql][m3]")
     for (const auto& f: skipped) UNSCOPED_INFO(f);
     CHECK(skipped.empty());
     CHECK(Binder::round_trips >= queries.size());
+}
+
+namespace {
+
+std::vector<std::string> q3_rows(Database& db, std::string_view text)
+{
+    auto st = db.prepare(text);
+    if (!st) FAIL(std::string(text) + ": " + memoria::to_string(st.error()));
+    std::vector<std::string> r;
+    while (true) {
+        auto more = st->step();
+        if (!more) FAIL(std::string(text) + ": " + memoria::to_string(more.error()));
+        if (!*more) break;
+        std::string line;
+        for (size_t c = 0; c < st->column_count(); c++) line += (c ? "|" : "") + format(st->column(c)).value_or("NULL");
+        r.push_back(line);
+    }
+    return r;
+}
+
+void q3_exec(Database& db, std::string_view text)
+{
+    auto r = db.exec(text);
+    if (!r) FAIL(std::string(text) + ": " + memoria::to_string(r.error()));
+}
+
+}   // namespace
+
+// Q3: a view is its tree. A rename of a table, a column or a function it names is
+// followed (its text printed from the tree with the new names; its columns' names as
+// at its CREATE), and the view is made from its tree again when the store opens.
+TEST_CASE("sql m3: Q3, a view follows renames by its tree, across an open", "[sql][m3]")
+{
+    for (StoreKind kind: {StoreKind::memory, StoreKind::oltp}) {
+        const char* dir = std::getenv("TMPDIR");
+        const auto path = std::filesystem::path(dir && *dir ? dir : "/tmp") / std::format("sql-m3-q3-{}-{}.db", int(kind), ::getpid());
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+        {
+            auto db = Database::open(path.string(), kind);
+            REQUIRE(db);
+            q3_exec(*db, "CREATE TABLE t (a int, b text); INSERT INTO t VALUES (1, 'x'), (2, 'z')");
+            q3_exec(*db, "CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql AS 'SELECT x * 10'");
+            q3_exec(*db, "CREATE VIEW v AS SELECT a, f(a) AS fa, b, (SELECT count(*) FROM t s WHERE s.a <= t.a) AS n FROM t WHERE b <> 'z'");
+            q3_exec(*db, "CREATE VIEW w AS SELECT * FROM v");
+            q3_exec(*db, "ALTER TABLE t RENAME COLUMN a TO aa");
+            q3_exec(*db, "ALTER TABLE t RENAME TO t2");
+            q3_exec(*db, "ALTER FUNCTION f(int) RENAME TO g");
+            q3_exec(*db, "ALTER VIEW v RENAME TO v2");
+            CHECK(q3_rows(*db, "SELECT * FROM w") == std::vector<std::string>{"1|10|x|1"});
+            const auto def = q3_rows(*db, "SELECT pg_get_viewdef('v2'::regclass)");
+            REQUIRE(def.size() == 1);
+            INFO(def[0]);
+            CHECK(def[0].find("t2") != std::string::npos);
+            CHECK(def[0].find("aa") != std::string::npos);
+            CHECK(def[0].find("g(") != std::string::npos);
+            CHECK(def[0].find(" f(") == std::string::npos);
+            const auto wdef = q3_rows(*db, "SELECT pg_get_viewdef('w'::regclass)");
+            REQUIRE(wdef.size() == 1);
+            CHECK(wdef[0].find("v2") != std::string::npos);
+        }
+        {
+            auto db = Database::open(path.string(), kind);
+            REQUIRE(db);
+            CHECK(q3_rows(*db, "SELECT * FROM w") == std::vector<std::string>{"1|10|x|1"});
+            CHECK(q3_rows(*db, "SELECT attname FROM pg_attribute WHERE attrelid = 'v2'::regclass AND attnum > 0 ORDER BY attnum")
+                  == std::vector<std::string>{"a", "fa", "b", "n"});
+            q3_exec(*db, "INSERT INTO t2 VALUES (0, 'y')");
+            CHECK(q3_rows(*db, "SELECT a, n FROM v2 ORDER BY a") == std::vector<std::string>{"0|1", "1|2"});
+        }
+        std::filesystem::remove(path, ec);
+    }
 }

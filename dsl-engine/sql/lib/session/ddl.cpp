@@ -854,6 +854,7 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
                 LOGOS_TRY_VOID(st.set_matview_sql(vk, std::move(sql)));
                 continue;
             }
+            if (v->def) continue;   // M3 Q3: read again from its tree (below)
             LOGOS_TRY(auto vs, parse_sql(v->sql));
             if (vs.size() != 1 || !vs[0]->query) continue;
             Binder::ViewText vt;
@@ -948,6 +949,9 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
             const std::string name = n.name;
             LOGOS_TRY_VOID(st.replace_trigger(key, name, std::move(n), std::move(sql)));
         }
+        // M3 Q3: the views with trees name the column by its new name; their columns'
+        // names are the tree's, as at their CREATE (PostgreSQL's keep attnums).
+        LOGOS_TRY_VOID(st.reread_views());
         return check_readers();
     }
     LOGOS_TRY(auto all, st.read(*t));
@@ -1986,8 +1990,11 @@ Expected<void> run_create_view(Prepared& p, [[maybe_unused]] Ctx& ctx)
     Binder::ViewText vt;   // H-R2: its '*' items expanded now
     vt.stars = true;
     b.view_text = &vt;
+    Resolutions rec;   // M3 Q3: what its query names, for its tree
+    b.resolutions = &rec;
     LOGOS_TRY(auto plan, b.bind_query(*s.query));
     b.view_text = nullptr;
+    b.resolutions = nullptr;
     if (!temp && b.temp_function) {
         // X1: one calling a temporary function is temporary too.
         const Function& tf = *b.temp_function;
@@ -2027,6 +2034,15 @@ Expected<void> run_create_view(Prepared& p, [[maybe_unused]] Ctx& ctx)
     v.cols = s.cols;
     v.query = s.query;
     v.sql = s.text;
+    {
+        // M3 Q3: its query's tree (none: one the tree does not hold, kept as its text).
+        l3::Scope sc;
+        sc.cat = &st.catalog().cat();
+        sc.rec = &rec;
+        auto doc = l3::query_of(*s.query, sc);
+        if (doc) v.def = std::make_shared<const logos::writ::WritCtr>(std::move(*doc));
+        else if (sqlstate(doc.error()) != "0A000") return Unexpected(std::move(doc.error()));
+    }
     if (!vt.star_text.empty()) {
         LOGOS_TRY(v.sql, view_text_rewritten(s.text, uint32_t(s.pos), vt, {}));
         LOGOS_TRY(auto vs, parse_sql(v.sql));

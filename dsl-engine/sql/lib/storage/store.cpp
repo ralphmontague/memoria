@@ -1190,6 +1190,10 @@ Expected<void> Storage::Impl::load()
             v.sql = o.sql;
             v.options = s.reloptions;   // H-R5
             for (auto& [n, val]: v.options) if (val.empty()) val = "true";
+            if (o.def) {   // M3 Q3: its query made from the tree once all is loaded
+                LOGOS_TRY(auto d, storage_impl::copy_def(o.def));
+                v.def = std::make_shared<const lw::WritCtr>(std::move(d));
+            }
             wcat().views.emplace(rel_key(v.schema, v.name), std::move(v));
         }
         return true;
@@ -1294,6 +1298,16 @@ Expected<void> Storage::Impl::load()
     for (const auto& [k, q]: wcat().sequences) {
         for (const auto& [toid, attnum]: q->defaults) seq_default_set(*q, toid, attnum);
         if (q->identity) seq_default_set(*q, q->owner, q->owner_col);   // SQ3: its internal default
+    }
+    // M3 Q3: a view with a tree: its query made from it, the objects it names by RID
+    // (all of them loaded now).
+    {
+        l3::Scope sc;
+        sc.cat = &wcat();
+        for (auto& [k, v]: wcat().views) {
+            if (!v.def) continue;
+            LOGOS_TRY(v.query, l3::query_ast(*v.def, sc));
+        }
     }
 #ifndef NDEBUG
     for (auto& [r, o]: l4_checks) {

@@ -1,6 +1,6 @@
 # Stored queries as resolved trees (M3)
 
-Status: approved 2026-12-22 (the user: Q10, Q11 and Q12 as recommended); being built: Q1, Q2 and Q2b built. M3 of
+Status: approved 2026-12-22 (the user: Q10, Q11 and Q12 as recommended); being built: Q1, Q2, Q2b and Q3a built. M3 of
 [sql-architecture-design.md](sql-architecture-design.md). It follows M2
 ([sql-stored-expressions-design.md](sql-stored-expressions-design.md)), whose L3 trees,
 laws and steps it extends from expressions to queries.
@@ -370,6 +370,19 @@ law reads.
      dependencies, every view with a `def` is re-read; a view's text that comes out
      the same is not written.
    - **Q3b, materialized views,** the same over `mv_query` once Q3a is built.
+
+   **Q3a built 2026-12-22.** `View::def` (catalog.hpp), the object's `def`; CREATE
+   [OR REPLACE] VIEW writes it (session/ddl.cpp), the store's load makes the view's
+   query from it after the functions are loaded (store.cpp), `reread_views`
+   (storage/databases.cpp) runs at the end of `reread_dependents` (a relation's or a
+   function's rename) and after a column's rename (`Storage::reread_views`). A view
+   with a tree is skipped by the column rename's splice (`view_text_rewritten`); the
+   relation rename's splice still runs before it and is overwritten. Until Q7 the text
+   after a rename is the printer's (`SELECT public.t.aa AS a ... WHERE (public.t.b <>
+   'z')`), not ruleutils'. Test: `sql m3: Q3, a view follows renames by its tree,
+   across an open` (memory and OLTP stores: a table's, a column's, a function's and a
+   view's renames, a view over the view, the store opened again). No statement's path
+   changes: a view's query binds to the plan its text's did (Q-L1).
    - SQL/JSON's printing comes first: a view holding it has a tree it could not print
      after a rename. **Built 2026-12-22:** every constructor, JSON_QUERY, JSON_VALUE,
      JSON_EXISTS and IS JSON printed as the grammar has them; L3's Json holds, in a

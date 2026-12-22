@@ -409,6 +409,43 @@ bool take_changed(T& now, const T& fresh, const std::vector<std::string>& before
     return any;
 }
 
+Expected<lw::WritCtr> copy_def(const lw::WritCtr& d)
+{
+    LOGOS_TRY(auto r, lw::WritCtr::make(256));
+    lw::DeepCopyState cs(r.holder());
+    const lw::AnyVal c = lw::deep_copy_anyval(d.root(), cs);
+    if (c.is_null() || cs.failed) return make_error(ErrorCode::INTERNAL, "a definition not copied");
+    r.set_root(c);
+    return r;
+}
+
+Expected<void> reread_views(Storage::Impl& m)
+{
+    auto& c = m.wcat();
+    l3::Scope sc;
+    sc.cat = &c;
+    for (auto& [key, v]: c.views) {
+        if (!v.def) continue;
+        LOGOS_TRY(auto q, l3::query_ast(*v.def, sc));
+        LOGOS_TRY(auto text, query_sql(*q));
+        LOGOS_TRY(auto parsed, parse_sql(v.sql));
+        if (parsed.size() != 1) return sql_error("XX000", std::format("view {}: its SQL is not one statement", v.name));
+        const uint32_t at = parsed[0]->query_at, end = parsed[0]->query_end;
+        std::string sql = v.sql.substr(0, at) + text + (end > at && end < v.sql.size() ? v.sql.substr(end) : std::string());
+        if (sql == v.sql) continue;
+        LOGOS_TRY(auto again, parse_sql(sql));
+        if (again.size() != 1 || !again[0]->query) return sql_error("XX000", std::format("view {}: its printed SQL does not parse: {}", v.name, sql));
+        LOGOS_TRY_VOID(m.write_on(temp_id(v.oid)));
+        LOGOS_TRY(auto o, m.object(v.oid));
+        o.sql = sql;
+        LOGOS_TRY(auto bytes, Storage::Impl::encode(o));
+        LOGOS_TRY_VOID(m.obj_update(v.oid, bytes));
+        v.sql = std::move(sql);
+        v.query = again[0]->query;
+    }
+    return {};
+}
+
 Expected<void> reread_dependents(Storage::Impl& m, const DefsBefore& b)
 {
     auto& c = m.wcat();
@@ -463,7 +500,7 @@ Expected<void> reread_dependents(Storage::Impl& m, const DefsBefore& b)
         LOGOS_TRY(auto d, domain_def_of(*nu, c));
         LOGOS_TRY_VOID(mark(x.rid, [&](ObjDoc& o) { o.def = std::move(d); }));
     }
-    return {};
+    return reread_views(m);   // M3 Q3
 }
 
 }   // namespace storage_impl
@@ -2004,6 +2041,7 @@ Expected<void> Storage::create_view(View v)
     LOGOS_TRY(auto stmts, parse_sql(sql));
     v.sql = o.sql = sql;
     v.query = stmts[0]->query;
+    if (v.def) { LOGOS_TRY(o.def, storage_impl::copy_def(*v.def)); }   // M3 Q3
     LOGOS_TRY(v.oid, m.add_object(o));
     m.wcat().views.emplace(rel_key(v.schema, v.name), std::move(v));
     catalog_->version++;
@@ -2098,6 +2136,8 @@ Expected<void> Storage::replace_view(std::string_view key, View v)
     }));
     LOGOS_TRY(auto stmts, parse_sql(sql));
     o.sql = sql;
+    o.def = {};
+    if (v.def) { LOGOS_TRY(o.def, storage_impl::copy_def(*v.def)); }   // M3 Q3
     LOGOS_TRY(auto bytes, Impl::encode(o));
     LOGOS_TRY_VOID(m.obj_update(oid, bytes));
     for (uint64_t ref: o.refs) {
@@ -2109,6 +2149,14 @@ Expected<void> Storage::replace_view(std::string_view key, View v)
     w.sql = sql;
     w.query = stmts[0]->query;
     w.options = std::move(v.options);   // H-R5
+    w.def = std::move(v.def);
+    catalog_->version++;
+    return {};
+}
+
+Expected<void> Storage::reread_views()
+{
+    LOGOS_TRY_VOID(storage_impl::reread_views(*impl_));
     catalog_->version++;
     return {};
 }
