@@ -77,8 +77,9 @@ reads key 0 or `SRC_LINE`.
 - **I6. Logos's minimum.** The generated views need `logos/idl/runtime.hpp` with the sums
   (Logos f369b4ade, 2026-12-21), after the last version bump. Memoria's minimum moves to the
   first Logos version that has them when the first reader uses them (asked of Logos: a bump,
-  or a feature macro to probe). Until then a build against an older Logos fails in
-  `lib/types/jsonpath.cpp`.
+  or a feature macro to probe). Done 2026-12-22: Logos 0.198.0 is the first with the sums
+  (and `LOGOS_IDL_SUMS`), and Memoria's minimum is 0.198.0 (`cmake/LogosWrit.cmake`); a probe
+  would not help, since the readers cannot do without the sums.
 
 ## 3. Steps
 
