@@ -1247,7 +1247,7 @@ Expected<void> unique_rows(const Table& t, const UniqueKey& u, const Rows& rows,
             rows.decode(i, r);
             return about(sql_error_detail("23505", std::format("could not create unique index \"{}\"", u.name),
                                           std::format("{} is duplicated.", fk_key_detail(t, u.cols, r))),
-                         rel_object(ctx.st, t, {}, u.name));
+                         rel_object(storage_of(ctx.st), t, {}, u.name));
         }
     }
     return {};

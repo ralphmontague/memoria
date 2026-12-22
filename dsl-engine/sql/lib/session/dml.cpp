@@ -241,8 +241,8 @@ Expected<void> bind(Prepared& p)
     struct BindNotices {
         Storage& st;
         std::vector<Notice>* prev;
-        ~BindNotices() { st.bind_notices = prev; }
-    } bind_notices{st, std::exchange(st.bind_notices, &p.parse_notices)};
+        ~BindNotices() { st.catalog().bind_notices = prev; }
+    } bind_notices{st, std::exchange(st.catalog().bind_notices, &p.parse_notices)};
     p.plan_pool.clear();
     p.plan.reset();
     p.runs = 0;
@@ -992,7 +992,7 @@ Expected<void> insert_on_conflict(Prepared& p, Ctx& ctx, Binder& b, Table& t, co
             for (size_t u = 0; u < nk; u++) {
                 if (arbiter[u] || t.part_spec) continue;   // (P1c2b: a partitioned table's: its leaves')
                 LOGOS_TRY(MaybeId x, in_way(u, row));
-                if (x) return duplicate_in(ctx.st, t, t.uniques[u], row, ctx);
+                if (x) return duplicate_in(storage_of(ctx.st), t, t.uniques[u], row, ctx);
             }
             if (leaf_keys) {   // P1c2b
                 auto ok = leaf_keys->check(row, ctx);
@@ -1066,7 +1066,7 @@ Expected<void> insert_on_conflict(Prepared& p, Ctx& ctx, Binder& b, Table& t, co
         }
         for (size_t u = 0; u < nk && !t.part_spec; u++) {   // (P1c2b: a partitioned table's: its leaves')
             LOGOS_TRY(MaybeId x, in_way(u, nr));
-            if (x && *x != way) return duplicate_in(ctx.st, t, t.uniques[u], nr, ctx);
+            if (x && *x != way) return duplicate_in(storage_of(ctx.st), t, t.uniques[u], nr, ctx);
         }
         if (leaf_keys) {   // P1c2b
             const std::unordered_set<int64_t> self{way};
@@ -1207,10 +1207,10 @@ Expected<void> insert_rows(Prepared& p, Ctx& ctx, Table& t, Rows& rows, Returner
                 const auto& uk = t.uniques[u];
                 if (auto k = key_of(uk, row)) {
                     LOGOS_TRY(bool fresh, sets[u].insert(*k));
-                    if (!fresh) return placed(duplicate_in(ctx.st, t, uk, row, ctx), i);
+                    if (!fresh) return placed(duplicate_in(storage_of(ctx.st), t, uk, row, ctx), i);
                     if (key_indexed(t, uk)) {
                         LOGOS_TRY(auto ids, key_rows(st, t, uk, *k, ctx));
-                        if (!ids.empty()) return placed(duplicate_in(ctx.st, t, uk, row, ctx), i);
+                        if (!ids.empty()) return placed(duplicate_in(storage_of(ctx.st), t, uk, row, ctx), i);
                     }
                 }
             }

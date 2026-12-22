@@ -241,7 +241,7 @@ Expected<void> partition_check_row_of(const Table& t, const Row& row, const Bind
             return about(sql_error_detail("23502", std::format("null value in column \"{}\" of relation \"{}\" violates not-null constraint",
                                                                lt.cols[i].name, rel.name),
                                           failing_row(row)),
-                         rel_object(ctx.st, t, lt.cols[i].name));
+                         rel_object(storage_of(ctx.st), t, lt.cols[i].name));
         }
     }
     for (const auto& [name, e]: rel.checks) {
@@ -249,7 +249,7 @@ Expected<void> partition_check_row_of(const Table& t, const Row& row, const Bind
         if (!v.null && !v.b) {
             return about(sql_error_detail("23514", std::format("new row for relation \"{}\" violates check constraint \"{}\"", rel.name, name),
                                           failing_row(row)),
-                         rel_object(ctx.st, t, {}, name));
+                         rel_object(storage_of(ctx.st), t, {}, name));
         }
     }
     for (const auto& [name, e]: checks) {
@@ -295,7 +295,7 @@ Expected<void> check_row(const Table& t, Row& row, const Binder::Checks& checks,
             return about(sql_error_detail("23502", std::format("null value in column \"{}\" of relation \"{}\" violates not-null constraint",
                                                                t.cols[i].name, t.name),
                                           failing_row(row)),
-                         rel_object(ctx.st, t, t.cols[i].name));
+                         rel_object(storage_of(ctx.st), t, t.cols[i].name));
         }
     }
     bool view = false;   // P1a: a view's CHECK OPTION after the table's (a call a row less without)
@@ -309,7 +309,7 @@ Expected<void> check_row(const Table& t, Row& row, const Binder::Checks& checks,
         if (!v.null && !v.b) {
             return about(sql_error_detail("23514", std::format("new row for relation \"{}\" violates check constraint \"{}\"", t.name, name),
                                           failing_row(row)),
-                         rel_object(ctx.st, t, {}, name));
+                         rel_object(storage_of(ctx.st), t, {}, name));
         }
     }
     if (t.part_parent && !part_update) [[unlikely]] { LOGOS_TRY_VOID(partition_constraint_row(t, row, ctx)); }

@@ -326,9 +326,9 @@ Expected<void> check_nesting(std::string_view src)
 // The session a statement reading the catalog runs in (pg_settings): set by
 // run_external around a relation's open().
 thread_local const Session* tls_session = nullptr;
-thread_local Storage* tls_storage = nullptr;
+thread_local StoreAccess* tls_storage = nullptr;
 
-std::pair<const Session*, Storage*> session_scope_state() noexcept
+std::pair<const Session*, StoreAccess*> session_scope_state() noexcept
 {
     return {tls_session, tls_storage};
 }
@@ -347,13 +347,13 @@ void set_default_ctype_utf8(bool on) noexcept
     tl_ctype_utf8 = on;
 }
 
-void set_session_scope_state(const Session* s, Storage* st) noexcept
+void set_session_scope_state(const Session* s, StoreAccess* st) noexcept
 {
     tls_session = s;
     tls_storage = st;
 }
 
-SessionScope::SessionScope(const Session* s, Storage* st) noexcept: saved_(tls_session), saved_st_(tls_storage)
+SessionScope::SessionScope(const Session* s, StoreAccess* st) noexcept: saved_(tls_session), saved_st_(tls_storage)
 {
     tls_session = s;
     if (st) tls_storage = st;

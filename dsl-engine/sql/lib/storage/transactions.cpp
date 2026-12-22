@@ -40,7 +40,7 @@ Expected<void> Storage::begin_statement(bool write)
     set_default_ctype_utf8(m.cat().ctype_utf8);   // L1: the statement's database's ctype
     set_public_on_search_path(std::ranges::contains(m.path, std::string("public")));
     if (write) {
-        auto r = m.writer(&version_);
+        auto r = m.writer(&catalog_->version);
         set_default_ctype_utf8(m.cat().ctype_utf8);
         return r;
     }
@@ -102,9 +102,9 @@ Expected<bool> Storage::refresh()
         Storage& c = *m.cl;
         if (!c.explicit_ && !c.impl_->open() && c.impl_->sh->catalog.load() != c.impl_->pub_) {
             c.impl_->restore_committed();
-            c.version_++;
-            c.impl_->committed_version = c.version_;
-            m.bump(version_);
+            c.catalog_->version++;
+            c.impl_->committed_version = c.catalog_->version;
+            m.bump(catalog_->version);
             cl_changed = true;
         }
     }
@@ -118,14 +118,14 @@ Expected<bool> Storage::refresh()
         m.cat_ = m.with_temp(m.pub_);
         m.catalog_touched = false;
         m.seen_generation = m.pub_->generation;
-        version_++;
-        m.committed_version = version_;
+        catalog_->version++;
+        m.committed_version = catalog_->version;
         return true;
     }
     if (m.open() || explicit_ || m.seen_generation == m.sh->generation) return cl_changed;
     m.restore_committed();
-    version_++;
-    m.committed_version = version_;
+    catalog_->version++;
+    m.committed_version = catalog_->version;
     return true;
 }
 
@@ -245,8 +245,8 @@ Expected<void> Storage::import_snapshot(std::string_view id, bool serializable, 
     m.seen_generation = m.pub_->generation;
     m.view_commits = e->commits;
     m.catalog_touched = false;
-    version_++;
-    m.committed_version = version_;
+    catalog_->version++;
+    m.committed_version = catalog_->version;
     return {};
 }
 namespace storage_impl {
@@ -307,9 +307,9 @@ Expected<std::unique_ptr<Storage>> Storage::open_branch(std::string_view name) c
     for (auto& b: m0.sh->open_branches()) {
         if (b->branch == name && !b->removed && !b->pinned) {
             std::unique_ptr<Storage> s(new Storage());
-            s->impl_ = std::make_unique<Impl>(std::move(b)); s->impl_->self = &*s;
+            s->impl_ = std::make_unique<Impl>(std::move(b)); s->impl_->self = &*s; s->catalog_ = &s->impl_->sc;
             s->impl_->restore_committed();
-            s->impl_->committed_version = s->version_;
+            s->impl_->committed_version = s->catalog_->version;
             return std::move(s);
         }
     }
@@ -318,7 +318,7 @@ Expected<std::unique_ptr<Storage>> Storage::open_branch(std::string_view name) c
         return sql_error("3D000", std::format("branch \"{}\" does not exist", name));
     }
     std::unique_ptr<Storage> s(new Storage());
-    s->impl_ = std::make_unique<Impl>(Shared::make(m0.sh->host, std::string(name))); s->impl_->self = &*s;
+    s->impl_ = std::make_unique<Impl>(Shared::make(m0.sh->host, std::string(name))); s->impl_->self = &*s; s->catalog_ = &s->impl_->sc;
     auto& m = *s->impl_;
     LOGOS_TRY_VOID(catch_as_error([&]{ m.sh->durable_view = m.sh->open_head(); }));
     LOGOS_TRY_VOID(m.open_view());
@@ -329,7 +329,7 @@ Expected<std::unique_ptr<Storage>> Storage::open_branch(std::string_view name) c
     auto l = m.load();
     m.drop_branch();
     LOGOS_TRY_VOID(std::move(l));
-    m.keep_committed(s->version_);
+    m.keep_committed(s->catalog_->version);
     LOGOS_TRY_VOID(attach_catalog_relations(*s));
     return std::move(s);
 }
@@ -745,9 +745,9 @@ Expected<std::unique_ptr<Storage>> Storage::open_point(std::string_view at) cons
     for (auto& b: m0.sh->open_branches()) {
         if (b->pinned && b->point == text) {
             std::unique_ptr<Storage> s(new Storage());
-            s->impl_ = std::make_unique<Impl>(std::move(b)); s->impl_->self = &*s;
+            s->impl_ = std::make_unique<Impl>(std::move(b)); s->impl_->self = &*s; s->catalog_ = &s->impl_->sc;
             s->impl_->restore_committed();
-            s->impl_->committed_version = s->version_;
+            s->impl_->committed_version = s->catalog_->version;
             return std::move(s);
         }
     }
@@ -755,7 +755,7 @@ Expected<std::unique_ptr<Storage>> Storage::open_point(std::string_view at) cons
     sh->pinned = true;
     sh->point = text;
     std::unique_ptr<Storage> s(new Storage());
-    s->impl_ = std::make_unique<Impl>(std::move(sh)); s->impl_->self = &*s;
+    s->impl_ = std::make_unique<Impl>(std::move(sh)); s->impl_->self = &*s; s->catalog_ = &s->impl_->sc;
     auto& m = *s->impl_;
     LOGOS_TRY_VOID(catch_as_error([&]{ m.sh->durable_view = m.sh->swmr->open(id, true); }));
     LOGOS_TRY_VOID(m.open_view());
@@ -766,7 +766,7 @@ Expected<std::unique_ptr<Storage>> Storage::open_point(std::string_view at) cons
     auto l = m.load();
     m.drop_branch();
     LOGOS_TRY_VOID(std::move(l));
-    m.keep_committed(s->version_);
+    m.keep_committed(s->catalog_->version);
     LOGOS_TRY_VOID(attach_catalog_relations(*s));
     return std::move(s);
 }
@@ -793,7 +793,7 @@ Expected<void> Storage::set_database_oid(uint32_t oid)
         LOGOS_TRY(auto bytes, Impl::encode(o));
         LOGOS_TRY_VOID(m.obj_update(DatabaseOid, bytes));
         m.wcat().database_oid = oid;
-        version_++;
+        catalog_->version++;
         return {};
     }();
     LOGOS_TRY_VOID(end_statement(bool(r)));
@@ -815,7 +815,7 @@ Expected<void> Storage::set_locale(std::string_view locale)
         LOGOS_TRY(auto bytes, Impl::encode(o));
         LOGOS_TRY_VOID(m.obj_update(DatabaseOid, bytes));
         m.wcat().ctype_utf8 = utf8;
-        version_++;
+        catalog_->version++;
         return {};
     }();
     LOGOS_TRY_VOID(end_statement(bool(r)));
@@ -863,9 +863,9 @@ bool Storage::writers_busy() const
 std::unique_ptr<Storage> Storage::session() const
 {
     std::unique_ptr<Storage> s(new Storage());
-    s->impl_ = std::make_unique<Impl>(impl_->sh); s->impl_->self = &*s;
+    s->impl_ = std::make_unique<Impl>(impl_->sh); s->impl_->self = &*s; s->catalog_ = &s->impl_->sc;
     s->impl_->restore_committed();
-    s->impl_->committed_version = s->version_;
+    s->impl_->committed_version = s->catalog_->version;
     if (impl_->cl) {
         s->impl_->cl = impl_->cl->session();   // CL3: the cluster's session of its own
         s->impl_->sc.cluster = &s->impl_->cl->catalog();
@@ -881,9 +881,9 @@ Expected<void> Storage::end_statement_local(bool ok, bool wrote)
         // relations' keys' OIDs now, the ones its later reads and its commit
         // see (S-R10: given at the commit, a read before saw others).
         auto& m = *impl_;
-        if (ok && (m.writing() || m.twriting()) && m.catalog_changed(version_) && m.keys_version != version_) {
+        if (ok && (m.writing() || m.twriting()) && m.catalog_changed(catalog_->version) && m.keys_version != catalog_->version) {
             LOGOS_TRY_VOID(m.assign_keys());
-            m.keys_version = version_;
+            m.keys_version = catalog_->version;
         }
         return {};
     }
@@ -910,7 +910,7 @@ Expected<void> Storage::end_statement_local(bool ok, bool wrote)
     std::optional<Error> seq_error;
     // The relations' keys' OIDs of a changed catalog (series 6 R1); a
     // cluster's prepared writer had them before its prepare (CL3).
-    if (ok && m.catalog_changed(version_) && !m.tp_prepared) {
+    if (ok && m.catalog_changed(catalog_->version) && !m.tp_prepared) {
         if (auto w = m.assign_keys(); !w) {
             seq_error = std::move(w.error());
             ok = false;
@@ -930,13 +930,13 @@ Expected<void> Storage::end_statement_local(bool ok, bool wrote)
         m.drop_branch();
         m.drop_marks();
         if (ok && r) {
-            if (m.catalog_changed(version_)) m.keep_temp(version_);
+            if (m.catalog_changed(catalog_->version)) m.keep_temp(catalog_->version);
             return {};
         }
-        if (m.catalog_changed(version_)) {
-            version_++;
+        if (m.catalog_changed(catalog_->version)) {
+            catalog_->version++;
             m.restore_committed();
-            m.committed_version = version_;
+            m.committed_version = catalog_->version;
         }
         if (!r) return r;
         if (seq_error) return std::unexpected(std::move(*seq_error));
@@ -946,7 +946,7 @@ Expected<void> Storage::end_statement_local(bool ok, bool wrote)
         // The OLTP store's commit (P4): one that changed the catalog is a
         // consistency point at once; one of rows only is made without, and
         // waits for the group's (wait_durable).
-        const bool catalog = m.catalog_changed(version_);
+        const bool catalog = m.catalog_changed(catalog_->version);
         // --no-sync: a commit of rows only is made without a consistency
         // point, its head published to this thread's readers in memory, no
         // group commit's wait (a flusher waited there for another session's
@@ -983,18 +983,18 @@ Expected<void> Storage::end_statement_local(bool ok, bool wrote)
         }
         m.drop_branch();
         if (!r) {
-            version_++;
+            catalog_->version++;
             LOGOS_TRY_VOID(m.open_view());
             auto l = m.load();
             m.drop_branch();
             if (l) {
                 if (auto* s = m.ts(); s && s->committed) Impl::add_part(m.wcat(), *s->committed);
-                m.keep_committed(version_);
+                m.keep_committed(catalog_->version);
             }
             return r;
         }
         if (catalog) {
-            m.keep_committed(version_);
+            m.keep_committed(catalog_->version);
             return {};
         }
         if (point || no_sync) return {};
@@ -1009,10 +1009,10 @@ Expected<void> Storage::end_statement_local(bool ok, bool wrote)
         if (moved) {
             m.drop_branch();
             m.drop_marks();
-            if (m.catalog_changed(version_)) {
-                version_++;
+            if (m.catalog_changed(catalog_->version)) {
+                catalog_->version++;
                 m.restore_committed();
-                m.committed_version = version_;
+                m.committed_version = catalog_->version;
             }
             return sql_error("40001", "could not serialize access due to concurrent update");
         }
@@ -1034,25 +1034,25 @@ Expected<void> Storage::end_statement_local(bool ok, bool wrote)
         m.drop_branch();
         if (!r) {
             // The store's state after a failed commit: read again.
-            version_++;
+            catalog_->version++;
             LOGOS_TRY_VOID(m.open_view());
             auto l = m.load();
             m.drop_branch();
             if (l) {
                 if (auto* s = m.ts(); s && s->committed) Impl::add_part(m.wcat(), *s->committed);
-                m.keep_committed(version_);
+                m.keep_committed(catalog_->version);
             }
             return r;
         }
-        if (m.catalog_changed(version_)) m.keep_committed(version_);
+        if (m.catalog_changed(catalog_->version)) m.keep_committed(catalog_->version);
         return {};
     }
     m.drop_branch();
     m.drop_marks();
-    if (m.catalog_changed(version_)) {
-        version_++;
+    if (m.catalog_changed(catalog_->version)) {
+        catalog_->version++;
         m.restore_committed();
-        m.committed_version = version_;
+        m.committed_version = catalog_->version;
     }
     if (seq_error) return std::unexpected(std::move(*seq_error));
     return {};
@@ -1145,7 +1145,7 @@ Expected<void> Storage::rollback_to(std::string_view name, bool internal)
     m.drop_branch(false);
     LOGOS_TRY_VOID(catch_as_error([&]{ m.snp = store::internal::branch(*mark); }));
     LOGOS_TRY_VOID(m.reopen());
-    version_++;
+    catalog_->version++;
     aborted_ = false;
     LOGOS_TRY_VOID(m.load());
     if (tpart) Impl::add_part(m.wcat(), *tpart);
@@ -1314,7 +1314,7 @@ Expected<void> Storage::rollback()
     implicit_ = false;
     if (impl_->path != impl_->txn_path) {
         impl_->path = impl_->txn_path;
-        version_++;
+        catalog_->version++;
     }
     impl_->txn_wrote = false;
     return end_statement(false);

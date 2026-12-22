@@ -18,6 +18,7 @@
 #include "../engine.hpp"
 
 #include <algorithm>
+#include <filesystem>
 #include <format>
 
 namespace memoria::sql {
@@ -719,6 +720,37 @@ std::vector<SessionCatalog::IxCols> SessionCatalog::index_cols(const Table& t) c
         for (size_t j = i; j > 0 && key(r[j - 1]) > key(r[j]); j--) std::swap(r[j - 1], r[j]);
     }
     return r;
+}
+
+std::shared_ptr<const UserType> SessionCatalog::user_type_def(std::string_view schema, std::string_view name) const
+{
+    return user_type_named(schema, name);
+}
+
+const PredefinedRole* predefined_role(std::string_view name) noexcept
+{
+    if (!name.starts_with("pg_")) return nullptr;
+    for (const auto& p: PredefinedRoles) {
+        if (p.name == name) return &p;
+    }
+    return nullptr;
+}
+
+const PredefinedRole* predefined_role_of_oid(uint32_t oid) noexcept
+{
+    for (const auto& p: PredefinedRoles) {
+        if (p.oid == oid) return &p;
+    }
+    return nullptr;
+}
+
+std::string database_name(const StoreAccess& st)
+{
+    // The server's name for it; else the file's name without its extension;
+    // "memory" in memory.
+    if (!st.name().empty()) return st.name();
+    if (st.path().empty()) return "memory";
+    return std::filesystem::path(st.path()).stem().string();
 }
 
 }   // namespace memoria::sql

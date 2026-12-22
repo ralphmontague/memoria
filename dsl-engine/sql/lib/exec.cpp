@@ -47,7 +47,7 @@ namespace {
 const bool poll_statement_interrupt_set = (poll_statement_interrupt = [](Ctx* c) { return c->poll_interrupt(); }, true);
 }
 
-int (*relation_updatable_events_of)(Storage& st, std::string_view key, bool include_triggers, const std::vector<int>* cols) = nullptr;
+AnalyzeOps analyze_ops{};   // set by sql-analyze (catalog_relations.cpp)
 
 namespace {
 
@@ -1091,7 +1091,7 @@ Expected<bool> run_index_scan(const Plan& p, RowRef outer, Ctx& ctx, const Sink&
 
 }
 
-Expected<std::vector<int64_t>> index_row_ids(Storage& st, uint64_t ctr, const std::vector<BExprP>& eq,
+Expected<std::vector<int64_t>> index_row_ids(StoreAccess& st, uint64_t ctr, const std::vector<BExprP>& eq,
                                              const BExprP& lo, bool lo_strict, const BExprP& hi, bool hi_strict,
                                              const std::vector<BExprP>& in_items, RowRef outer, Ctx& ctx)
 {
@@ -3243,7 +3243,7 @@ Expected<bool> run(const Plan& p, Ctx& ctx, const Sink& sink)
                             g.rows = gens[k - 1].rows;
                         }
                         else {
-                            LOGOS_TRY(auto rows, partition_srf_rows(c.tsrf, uint32_t(a[0].i), ctx));
+                            LOGOS_TRY(auto rows, analyze_ops.partition_srf_rows(c.tsrf, uint32_t(a[0].i), ctx));
                             g.rows = std::make_shared<const std::vector<std::vector<Value>>>(std::move(rows));
                         }
                         g.live = !g.rows->empty();

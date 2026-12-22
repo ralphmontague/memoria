@@ -234,7 +234,7 @@ constexpr std::string_view NoOperatorDetail = "No operator of that name accepts 
 constexpr std::string_view NoOperatorHint = "You might need to add explicit type casts.";
 Unexpected no_operator(std::string_view op, SqlType a, SqlType b);
 Unexpected no_function_for(std::string_view n, const std::vector<BExprP>& as);
-std::optional<SqlType> range_type_named(const Storage& st, std::string_view name);
+std::optional<SqlType> range_type_named(const StoreAccess& st, std::string_view name);
 bool unordered(SqlType t) noexcept;
 Expected<void> needs_equality(SqlType t);
 Expected<void> needs_order(SqlType t);
@@ -285,8 +285,8 @@ PlanP project(PlanP in, std::vector<BExprP> exprs, std::vector<std::string> name
 Unexpected missing_function(std::string_view signature, std::string_view name, size_t nargs);
 namespace binder_impl {
 
-bool immutable_in(const BExpr& e, Storage* inline_st, int depth);
-bool immutable_in(const BExpr& e, Storage* inline_st, int depth);
+bool immutable_in(const BExpr& e, StoreAccess* inline_st, int depth);
+bool immutable_in(const BExpr& e, StoreAccess* inline_st, int depth);
 }   // namespace binder_impl
 
 // ---- row_security.cpp

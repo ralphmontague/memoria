@@ -424,13 +424,13 @@ std::vector<SqlType> types_of(const Table& t);
 
 // ---- constraints.cpp
 
-std::string fk_definition(const Storage& st, const Table& child, const ForeignKey& fk, bool shown);
+std::string fk_definition(const StoreAccess& st, const Table& child, const ForeignKey& fk, bool shown);
 namespace session_impl {
 
 bool fk_comparable(SqlType fk, SqlType pk);
 }   // namespace session_impl
 
-Expected<FkTarget> fk_target(const Storage& st, const Table& child, const ForeignKey& fk);
+Expected<FkTarget> fk_target(const StoreAccess& st, const Table& child, const ForeignKey& fk);
 namespace session_impl {
 
 std::string fk_key_detail(const Table& t, const std::vector<int>& cols, RowRef row);
@@ -1668,7 +1668,7 @@ Expected<void> create_function(Prepared& p);
 Expected<void> drop_function(Prepared& p, Ctx& ctx);
 }   // namespace session_impl
 
-Expected<std::shared_ptr<Table>> view_table(Storage& st, std::string_view key);
+Expected<std::shared_ptr<Table>> view_table(StoreAccess& st, std::string_view key);
 namespace session_impl {
 
 bool when_column(std::string_view text, std::string_view rec, std::string_view col);

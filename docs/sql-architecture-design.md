@@ -588,10 +588,13 @@ functions, or the library builds with LTO.
 - **E2.** Every file includes only the headers it uses. `engine.hpp` is removed.
 - **E3.** `Storage` split as in sql-catalog-split-design.md (C1–C3). The cycles that
   `sql.modules` reports are broken, one commit each, by moving code to
-  the module of what it depends on:
-  - partitions, a table built from its DDL, and the definition texts go to `sql-catalog`;
-  - the builders of `BExpr` go to `sql-exec`;
-  - `partition.cpp` is split into routing and hashing below, and binding bounds above.
+  the module of what it depends on. Built 2026-12-21 (C1–C3):
+  - partitions' trees, a table built from its DDL, and the definition texts bind
+    expressions: they are `sql-analyze`'s until the catalog keeps them resolved (M3), and the
+    row engine calls them through `AnalyzeOps`;
+  - `partition.cpp` is split into routing and hashing (`partition_rows.cpp`, `sql-exec`) and
+    the trees and bounds (`sql-analyze`);
+  - no use of a symbol against the graph is left; the includes are E1 and E2's.
 - **E4.** The files go into their modules' directories, each module an OBJECT library, and
   `sql.modules` runs in ctest.
 

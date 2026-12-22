@@ -682,12 +682,12 @@ Expected<void> check_sql_body(Engine& e, const Function& f, const Stmt& create)
     // their types are a call's.
     if (f.polymorphic()) return {};
     shift = body->shift;
-    const ParamScope* saved = st.param_scope;
-    st.param_scope = &body->scope;
+    const ParamScope* saved = st.catalog().param_scope;
+    st.catalog().param_scope = &body->scope;
     struct Restore {
         Storage& st;
         const ParamScope* saved;
-        ~Restore() { st.param_scope = saved; }
+        ~Restore() { st.catalog().param_scope = saved; }
     } restore{st, saved};
     std::vector<SqlType> out;
     bool rows = false;

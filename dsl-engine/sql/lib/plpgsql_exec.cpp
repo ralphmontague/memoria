@@ -2313,7 +2313,7 @@ Expected<std::unique_ptr<Exec>> make_exec(const sql::Function& f, Ctx& ctx, std:
     if (!ctx.session) return sql_error("0A000", std::format("function {} is called where no session runs it", f.name));
     if (!f.pl) return sql_error("XX000", std::format("PL/pgSQL function {} has no compiled body", f.name));
     Cache& c = cache_of(*ctx.session, cache_key(f), f.pl, cache);
-    auto x = std::unique_ptr<Exec>(new Exec{*ctx.session, ctx, *ctx.st, &f, *f.pl, std::string(), c});
+    auto x = std::unique_ptr<Exec>(new Exec{*ctx.session, ctx, storage_of(*ctx.st), &f, *f.pl, std::string(), c});
     return x;
 }
 
@@ -2368,7 +2368,7 @@ Expected<void> plpgsql_do(const plpgsql::Function& code, Ctx& ctx)
 {
     if (!ctx.session) return sql_error("0A000", "DO is run where no session runs it");
     std::shared_ptr<Cache> cache = std::make_shared<Cache>();
-    Exec x{*ctx.session, ctx, *ctx.st, nullptr, code, "inline_code_block", *cache};
+    Exec x{*ctx.session, ctx, storage_of(*ctx.st), nullptr, code, "inline_code_block", *cache};
     return run_function(x, {});
 }
 

@@ -295,12 +295,12 @@ Expected<NestedResult> nested_run_in(Engine& e, NestedStmt& ns, const ParamScope
     auto& st = *e.st;
     // The stack's check is the limit; a count of calls a net under it (K-R10).
     if (e.fn_depth >= MaxFnDepth || stack_too_deep()) return stack_depth_error();
-    const ParamScope* saved = st.param_scope;
-    st.param_scope = scope;
+    const ParamScope* saved = st.catalog().param_scope;
+    st.catalog().param_scope = scope;
     struct Restore {
         Storage& st;
         const ParamScope* saved;
-        ~Restore() { st.param_scope = saved; }
+        ~Restore() { st.catalog().param_scope = saved; }
     } restore{st, saved};
     const bool binding = !p.plan;
     n.bind_failed = false;
@@ -339,12 +339,12 @@ Expected<std::pair<FunctionP, const ast::Expr*>> nested_callee_in(Engine& e, Nes
     Prepared& p = *n.p;
     if (p.stmt->kind != SK::call || !p.stmt->call) return std::pair<FunctionP, const ast::Expr*>{};
     auto& st = *e.st;
-    const ParamScope* saved = st.param_scope;
-    st.param_scope = scope;
+    const ParamScope* saved = st.catalog().param_scope;
+    st.catalog().param_scope = scope;
     struct Restore {
         Storage& st;
         const ParamScope* saved;
-        ~Restore() { st.param_scope = saved; }
+        ~Restore() { st.catalog().param_scope = saved; }
     } restore{st, saved};
     std::vector<SqlType> ts(types.begin(), types.end());
     TextPool pool;
@@ -369,10 +369,10 @@ Expected<std::pair<std::shared_ptr<FnBody>, Prepared*>> run_fn_body(Engine& e, c
     }
     auto body = std::move(*made);
     auto& st = *e.st;
-    const ParamScope* saved = st.param_scope;
+    const ParamScope* saved = st.catalog().param_scope;
     body->busy = true;
     e.fn_depth++;
-    st.param_scope = &body->scope;
+    st.catalog().param_scope = &body->scope;
     struct Restore {
         Storage& st;
         const ParamScope* saved;
@@ -380,7 +380,7 @@ Expected<std::pair<std::shared_ptr<FnBody>, Prepared*>> run_fn_body(Engine& e, c
         int& depth;
         ~Restore()
         {
-            st.param_scope = saved;
+            st.catalog().param_scope = saved;
             b.busy = false;
             depth--;
         }

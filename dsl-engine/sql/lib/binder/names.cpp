@@ -24,12 +24,12 @@ Expected<BExprP> Binder::resolve(const std::string& qual, const std::string& nam
 {
     // PL/pgSQL's variable_conflict (plpgsql_post_column_ref): use_variable
     // takes the variable first; error refuses a name both (42702).
-    if (const ParamScope* ps = st_.param_scope; ps && ps->conflict != 'c' && !ps->vars.empty()) {
+    if (const ParamScope* ps = st_.catalog().param_scope; ps && ps->conflict != 'c' && !ps->vars.empty()) {
         if (auto f = ps->find(qual, name)) {
             if (ps->conflict == 'e') {
-                st_.param_scope = nullptr;
+                st_.catalog().param_scope = nullptr;
                 auto col = resolve(qual, name, s, pos);
-                st_.param_scope = ps;
+                st_.catalog().param_scope = ps;
                 if (col && (*col)->kind != BK::param) {
                     const std::string shown = qual.empty() ? name : qual + "." + name;
                     return sql_error_detail("42702", std::format("column reference \"{}\" is ambiguous", shown),
@@ -178,7 +178,7 @@ Expected<BExprP> Binder::resolve(const std::string& qual, const std::string& nam
         return o;
     }
     // A function body's parameter by its name (after the columns).
-    if (const ParamScope* ps = st_.param_scope) {
+    if (const ParamScope* ps = st_.catalog().param_scope) {
         if (auto f = ps->find(qual, name)) {
             const size_t i = size_t(f->first);
             if (params_.size() <= i) params_.resize(i + 1);

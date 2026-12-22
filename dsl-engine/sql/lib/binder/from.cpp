@@ -1201,7 +1201,7 @@ std::shared_ptr<const GinRead> gin_read(const BExpr& e, const std::vector<GinInd
     return nullptr;
 }
 
-IndexRead choose_index(Storage& st, const Table& t, const std::vector<std::pair<uint32_t, BExprP>>& eqs, size_t need_from,
+IndexRead choose_index(StoreAccess& st, const Table& t, const std::vector<std::pair<uint32_t, BExprP>>& eqs, size_t need_from,
                        const std::vector<ColumnBound>& ranges)
 {
     const int64_t rows = std::max<int64_t>(1, t.size_hint - 1);

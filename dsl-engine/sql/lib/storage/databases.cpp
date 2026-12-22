@@ -29,7 +29,7 @@ Expected<void> Storage::set_db_attrs(DbAttrs a)
             LOGOS_TRY(Storage* c, cluster_writing());
             return c->set_db_attrs(std::move(a));
         }));
-        impl_->bump(version_);
+        impl_->bump(catalog_->version);
         return {};
     }
     auto& m = *impl_;
@@ -54,7 +54,7 @@ Expected<void> Storage::set_db_attrs(DbAttrs a)
         LOGOS_TRY(a.rid, m.add_object(Impl::dbattr_doc(a)));
         m.wcat().dbattrs[a.datoid] = std::make_shared<const DbAttrs>(std::move(a));
     }
-    version_++;
+    catalog_->version++;
     return {};
 }
 
@@ -75,7 +75,7 @@ Expected<void> Storage::set_owner(uint64_t rid, uint64_t role)
     LOGOS_TRY_VOID(m.obj_update(rid, bytes));
     if (role) m.wcat().owners[rid] = role;
     else m.wcat().owners.erase(rid);
-    version_++;
+    catalog_->version++;
     return {};
 }
 
@@ -93,7 +93,7 @@ Expected<void> Storage::set_comment(uint64_t rid, char kind, std::string key, st
             LOGOS_TRY(Storage* c, cluster_writing());
             return c->set_comment(rid, kind, std::move(key), std::move(text));
         }));
-        m.bump(version_);
+        m.bump(catalog_->version);
         return {};
     }
     uint64_t at = rid;
@@ -117,7 +117,7 @@ Expected<void> Storage::set_comment(uint64_t rid, char kind, std::string key, st
     LOGOS_TRY_VOID(m.obj_update(at, bytes));
     if (c.empty()) m.wcat().comments.erase(rid);
     else m.wcat().comments[rid] = std::make_shared<const ObjectComments>(std::move(c));
-    version_++;
+    catalog_->version++;
     return {};
 }
 
@@ -138,7 +138,7 @@ Expected<void> Storage::set_acl(uint64_t rid, Acl a)
     LOGOS_TRY_VOID(m.obj_update(rid, bytes));
     if (a.empty()) m.wcat().acls.erase(rid);
     else m.wcat().acls[rid] = std::make_shared<const Acl>(std::move(a));
-    version_++;
+    catalog_->version++;
     return {};
 }
 
@@ -163,7 +163,7 @@ Expected<void> Storage::set_default_acls(std::vector<DefaultAcl> d)
     LOGOS_TRY_VOID(m.obj_update(DatabaseOid, bytes));
     std::erase_if(d, [](const DefaultAcl& x) { return x.items.empty(); });
     m.wcat().default_acls = std::move(d);
-    version_++;
+    catalog_->version++;
     return {};
 }
 
@@ -196,7 +196,7 @@ Expected<void> Storage::relink_sequence(std::string_view key, uint64_t owner, in
     LOGOS_TRY(auto bytes, Impl::encode(o));
     LOGOS_TRY_VOID(m.obj_update(q->oid, bytes));
     it->second = std::move(q);
-    version_++;
+    catalog_->version++;
     return {};
 }
 
@@ -215,7 +215,7 @@ Expected<void> Storage::drop_sequence(std::string_view key)
     LOGOS_TRY_VOID(catch_as_error([&]{ m.wsnp_of(c)->drop_ctr(ctr_id(c)); }));
     LOGOS_TRY_VOID(m.remove_object(it->second->oid));
     m.wcat().sequences.erase(it);
-    version_++;
+    catalog_->version++;
     return {};
 }   // namespace storage_impl
 
@@ -319,6 +319,13 @@ void Storage::forget_sequences() noexcept
     impl_->last_seq.reset();
 }
 
+Expected<void> attach_catalog_relations(Storage& st)
+{
+    return attach_catalog_relations(st, [&](std::shared_ptr<const External> e, uint64_t schema) {
+        return st.attach(std::move(e), schema);
+    });
+}
+
 Expected<void> Storage::attach(std::shared_ptr<const External> e, uint64_t schema)
 {
     auto key = rel_key(schema, e->name);
@@ -326,7 +333,7 @@ Expected<void> Storage::attach(std::shared_ptr<const External> e, uint64_t schem
         return sql_error("42P07", std::format("relation \"{}\" already exists", e->name));
     }
     impl_->externals.emplace(std::move(key), std::move(e));
-    version_++;
+    catalog_->version++;
     return {};
 }
 
@@ -354,7 +361,7 @@ Expected<void> Storage::create_table(std::shared_ptr<Table> t)
         o.pkeys = t->partition();
         LOGOS_TRY(t->oid, m.add_object(o));
         m.wcat().tables[rel_key(t->schema, t->name)] = std::move(t);
-        version_++;
+        catalog_->version++;
         return {};
     }
     t->ctr = m.new_ctr(tmp);
@@ -398,7 +405,7 @@ Expected<void> Storage::create_table(std::shared_ptr<Table> t)
     }
     LOGOS_TRY(t->oid, m.add_object(o));
     m.wcat().tables[rel_key(t->schema, t->name)] = std::move(t);
-    version_++;
+    catalog_->version++;
     return {};
 }
 
@@ -418,7 +425,7 @@ Expected<void> Storage::set_populated(std::string_view key, bool populated)
     auto t = std::make_shared<Table>(*it->second);   // the version's is not changed
     t->populated = populated;
     it->second = std::move(t);
-    version_++;
+    catalog_->version++;
     return {};
 }
 
@@ -465,7 +472,7 @@ Expected<void> Storage::drop_table(std::string_view name)
     }
     LOGOS_TRY_VOID(m.remove_object(it->second->oid));
     m.wcat().tables.erase(it);
-    version_++;
+    catalog_->version++;
     return {};
 }   // catalog_relations.cpp
 
@@ -543,23 +550,6 @@ bool rename_index_columns(Index& ix, const Table& before, const Table& after, bo
     }
     if (ix.where) ix.where = renamed_copy(ix.where, names);
     return true;
-}
-
-std::string Index::gin_key_suffix() const
-{
-    if (!gin) return {};
-    const bool is_default = opclass.empty() || opclass == "jsonb_ops" || opclass == "array_ops" || opclass == "tsvector_ops"
-                            || opclass == "tsquery_ops";
-    if (is_default && opclass_params.empty()) return {};
-    std::string r = " " + (opclass.empty() ? std::string("tsvector_ops") : opclass);
-    if (!opclass_params.empty()) {
-        r += " (";
-        for (size_t i = 0; i < opclass_params.size(); i++) {
-            r += std::format("{}{}='{}'", i ? ", " : "", opclass_params[i].first, opclass_params[i].second);
-        }
-        r += ")";
-    }
-    return r;
 }
 
 std::string index_sql(const Index& ix, const Table& t, std::string_view schema)
@@ -656,7 +646,7 @@ Expected<void> Storage::remap_fkeys(std::string_view key, const Table& old)
             o.fk = Impl::fk_ints(f);
             LOGOS_TRY(auto b, Impl::encode(o));
             LOGOS_TRY_VOID(m.obj_update(f.oid, b));
-            version_++;
+            catalog_->version++;
         }
     }
     return {};
@@ -781,7 +771,7 @@ Expected<void> Storage::redefine(std::string_view key, std::shared_ptr<Table> nt
     const uint64_t oid = nt->oid;
     const bool parted = bool(nt->part_spec);
     it->second = std::move(nt);
-    version_++;
+    catalog_->version++;
     // P1e: its partitions' tables are made of its (columns, CHECKs).
     if (parted && partitions) { LOGOS_TRY_VOID(refresh_partitions(oid)); }
     return {};
@@ -802,7 +792,7 @@ Expected<void> Storage::set_index_options(std::string_view key, std::vector<std:
     io.sql = ix.sql;
     LOGOS_TRY(auto ib, Impl::encode(io));
     LOGOS_TRY_VOID(m.obj_update(ix.oid, ib));
-    version_++;
+    catalog_->version++;
     return {};
 }
 
@@ -1006,7 +996,7 @@ Expected<void> Storage::rebuild(std::string_view key, std::shared_ptr<Table> nt,
     LOGOS_TRY_VOID(m.obj_update(nt->oid, bytes));
     m.wcat().tables[k] = nt;
     m.clustereds.clear();
-    version_++;
+    catalog_->version++;
 
     // The rows, then the kept indexes over them. A heap's rows at their RIDs
     // (Q-R3: they were given RIDs from 1 again): runs of consecutive RIDs
@@ -1053,7 +1043,7 @@ Expected<void> Storage::rebuild(std::string_view key, std::shared_ptr<Table> nt,
         if (ix.unique && !ix.derived()) nt->uniques.push_back(UniqueKey{ix.name, ix.cols, ix.ctr, false, true, {}, false, false, ix.include});
         m.wcat().indexes.emplace(rel_key(ix.schema, ix.name), std::move(ix));
     }
-    version_++;
+    catalog_->version++;
     return {};
 }
 
@@ -1104,7 +1094,7 @@ Expected<void> Storage::truncate(Table& t)
             memoria::create(m.wsnp_of(c), IndexCtr(), ctr_id(c));
         }));
     }
-    version_++;
+    catalog_->version++;
     return {};
 }
 
@@ -1136,7 +1126,7 @@ Expected<void> Storage::create_index(Index ix)
         t->uniques.push_back(UniqueKey{ix.name, ix.cols, ix.ctr, false, true, {}, false, false, ix.include});
     }
     m.wcat().indexes.emplace(rel_key(ix.schema, ix.name), std::move(ix));
-    version_++;
+    catalog_->version++;
     return {};
 }
 
@@ -1157,7 +1147,7 @@ Expected<void> Storage::set_key_tree(std::string_view table, std::string_view na
     o.pkeys = t->partition();
     LOGOS_TRY(auto b, Impl::encode(o));
     LOGOS_TRY_VOID(m.obj_update(t->oid, b));
-    version_++;
+    catalog_->version++;
     return {};
 }
 
@@ -1176,7 +1166,7 @@ Expected<void> Storage::set_index_tree(std::string_view key, uint64_t parent, bo
     LOGOS_TRY_VOID(m.obj_update(ix.oid, ib));
     ix.parent = parent;
     ix.valid = valid;
-    version_++;
+    catalog_->version++;
     return {};
 }
 
@@ -1196,7 +1186,7 @@ Expected<void> Storage::drop_index(std::string_view name)
     }
     LOGOS_TRY_VOID(m.remove_object(it->second.oid));
     m.wcat().indexes.erase(it);
-    version_++;
+    catalog_->version++;
     return {};
 }
 
@@ -1215,7 +1205,7 @@ Expected<void> Storage::create_fkey(std::string_view key, ForeignKey fk)
     o.fkparts = fkparts_text(fk);
     LOGOS_TRY(fk.oid, m.add_object(o));
     t->fkeys.push_back(std::move(fk));
-    version_++;
+    catalog_->version++;
     return {};
 }
 
@@ -1237,7 +1227,7 @@ Expected<void> Storage::set_fkey_links(std::string_view key, std::string_view na
     o.fkparts = fkparts_text(*f);
     LOGOS_TRY(auto b, Impl::encode(o));
     LOGOS_TRY_VOID(m.obj_update(f->oid, b));
-    version_++;
+    catalog_->version++;
     return {};
 }
 namespace storage_impl {
@@ -1261,7 +1251,7 @@ Expected<void> Storage::create_trigger(std::string_view key, Trigger tr, std::st
     LOGOS_TRY(tr.oid, m.add_object(m.trigger_doc(schema, rel, tr, std::move(sql))));
     auto at = std::ranges::lower_bound(*trs, tr.name, {}, &Trigger::name);
     trs->insert(at, std::move(tr));
-    version_++;
+    catalog_->version++;
     return {};
 }
 
@@ -1277,7 +1267,7 @@ Expected<void> Storage::drop_trigger(std::string_view key, std::string_view name
     if (f == trs->end()) return make_error(ErrorCode::NOT_FOUND, "no trigger {} of {}", name, key);
     LOGOS_TRY_VOID(m.remove_object(f->oid));
     trs->erase(f);
-    version_++;
+    catalog_->version++;
     return {};
 }
 
@@ -1298,7 +1288,7 @@ Expected<void> Storage::replace_trigger(std::string_view key, std::string_view n
     LOGOS_TRY(tr.oid, m.add_object(o));
     auto at = std::ranges::lower_bound(*trs, tr.name, {}, &Trigger::name);
     trs->insert(at, std::move(tr));
-    version_++;
+    catalog_->version++;
     return {};
 }
 
@@ -1313,7 +1303,7 @@ Expected<void> Storage::create_policy(std::string_view key, Policy pol, std::str
     LOGOS_TRY(pol.oid, m.add_object(m.policy_doc(t->schema, t->oid, pol, std::move(sql))));
     auto at = std::ranges::lower_bound(t->policies, pol.name, {}, &Policy::name);
     t->policies.insert(at, std::move(pol));
-    version_++;
+    catalog_->version++;
     return {};
 }
 
@@ -1328,7 +1318,7 @@ Expected<void> Storage::drop_policy(std::string_view key, std::string_view name)
     if (f == t->policies.end()) return make_error(ErrorCode::NOT_FOUND, "no policy {} of {}", name, key);
     LOGOS_TRY_VOID(m.remove_object(f->oid));
     t->policies.erase(f);
-    version_++;
+    catalog_->version++;
     return {};
 }
 
@@ -1348,7 +1338,7 @@ Expected<void> Storage::replace_policy(std::string_view key, std::string_view na
     LOGOS_TRY(pol.oid, m.add_object(o));
     auto at = std::ranges::lower_bound(t->policies, pol.name, {}, &Policy::name);
     t->policies.insert(at, std::move(pol));
-    version_++;
+    catalog_->version++;
     return {};
 }
 
@@ -1364,7 +1354,7 @@ Expected<void> Storage::drop_fkey(std::string_view key, std::string_view name)
     if (f == t->fkeys.end()) return make_error(ErrorCode::NOT_FOUND, "no foreign key {} of {}", name, key);
     LOGOS_TRY_VOID(m.remove_object(f->oid));
     t->fkeys.erase(f);
-    version_++;
+    catalog_->version++;
     return {};
 }
 
@@ -1520,7 +1510,7 @@ Expected<void> Storage::create_schema(std::string_view name)
     LOGOS_TRY_VOID(m.write_on(tmp));
     LOGOS_TRY(auto oid, m.add_object(ObjDoc{.kind = "schema", .name = std::string(name), .refs = {DatabaseOid}}, tmp));
     m.wcat().schemas.emplace(std::string(name), oid);
-    version_++;
+    catalog_->version++;
     return {};
 }
 
@@ -1531,7 +1521,7 @@ Expected<void> Storage::drop_schema(std::string_view name)
     LOGOS_TRY_VOID(m.write_on(temp_id(it->second)));
     LOGOS_TRY_VOID(m.remove_object(it->second));
     m.wcat().schemas.erase(it);
-    version_++;
+    catalog_->version++;
     return {};
 }
 
@@ -1612,9 +1602,9 @@ void Storage::rebind() noexcept
     // failed with 40001 at each new session (its user set at the startup)
     // under P3.2's load.
     auto& m = *impl_;
-    const bool clean = version_ == m.committed_version;
-    version_++;
-    if (clean) m.committed_version = version_;
+    const bool clean = catalog_->version == m.committed_version;
+    catalog_->version++;
+    if (clean) m.committed_version = catalog_->version;
 }
 
 
@@ -1629,10 +1619,10 @@ void Storage::set_temp(std::shared_ptr<TempSchema> t)
         m.tdrop(true);
     }
     m.temp = std::move(t);
-    const bool clean = version_ == m.committed_version;
+    const bool clean = catalog_->version == m.committed_version;
     if (!explicit_ && !m.draft_) m.restore_committed();
-    version_++;
-    if (clean) m.committed_version = version_;
+    catalog_->version++;
+    if (clean) m.committed_version = catalog_->version;
 }
 
 
@@ -1755,7 +1745,7 @@ Expected<void> Storage::rename(std::string_view key, std::string_view to)
         v.sql = sql;
         v.query = stmts[0]->query;
     }
-    version_++;
+    catalog_->version++;
     return {};
 }
 
@@ -1780,7 +1770,7 @@ Expected<void> Storage::create_view(View v)
     v.query = stmts[0]->query;
     LOGOS_TRY(v.oid, m.add_object(o));
     m.wcat().views.emplace(rel_key(v.schema, v.name), std::move(v));
-    version_++;
+    catalog_->version++;
     return {};
 }
 
@@ -1883,7 +1873,7 @@ Expected<void> Storage::replace_view(std::string_view key, View v)
     w.sql = sql;
     w.query = stmts[0]->query;
     w.options = std::move(v.options);   // H-R5
-    version_++;
+    catalog_->version++;
     return {};
 }
 
@@ -1897,7 +1887,7 @@ Expected<void> Storage::drop_view(std::string_view key)
     }
     LOGOS_TRY_VOID(m.remove_object(it->second.oid));
     m.wcat().views.erase(it);
-    version_++;
+    catalog_->version++;
     return {};
 }
 

@@ -48,7 +48,7 @@ private:
     RowLayout layout_;
 };
 
-class Storage;
+class StoreAccess;
 
 // A spill's container: words appended, read from a position, removed with
 // it (SS-L6). Storage::create_spill() makes them.
@@ -70,7 +70,7 @@ public:
 // through a buffer, read at offsets (bytes, of words).
 class SpillFile {
 public:
-    static Expected<SpillFile> create(Storage* st);
+    static Expected<SpillFile> create(StoreAccess* st);
 
     SpillFile() = default;
     SpillFile(SpillFile&& o) noexcept = default;

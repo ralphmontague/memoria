@@ -103,7 +103,7 @@ Expected<BExprP> Binder::expr_body(const Expr& e, Scope& s)
         case EK::param: {
             const size_t i = size_t(e.param - 1);
             // A function body's: its parameters only (docs/sql-functions-design.md).
-            if (st_.param_scope && i >= st_.param_scope->names.size()) {
+            if (st_.catalog().param_scope && i >= st_.catalog().param_scope->names.size()) {
                 return sql_error_at("42P02", std::format("there is no parameter ${}", e.param), uint32_t(e.pos));
             }
             if (params_.size() <= i) {

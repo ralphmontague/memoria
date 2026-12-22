@@ -139,7 +139,7 @@ size_t padded(size_t n) noexcept { return (n + 7) & ~size_t(7); }
 
 }
 
-Expected<SpillFile> SpillFile::create(Storage* st)
+Expected<SpillFile> SpillFile::create(StoreAccess* st)
 {
     // A Vector<UBigInt> of the session's store (SS6); Datalog's evaluation
     // has no storage, and no work_mem.

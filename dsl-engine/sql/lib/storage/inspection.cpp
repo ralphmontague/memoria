@@ -28,7 +28,7 @@ std::string Inspection::ctr_text(uint64_t n)
 Expected<std::optional<Inspection>> Inspection::open(SnpSharedPtr<IMemorySnapshot<CoreApiProfile>> snp)
 {
     std::shared_ptr<Storage> s(new Storage());
-    s->impl_ = std::make_unique<Storage::Impl>(Storage::Shared::make()); s->impl_->self = &*s;
+    s->impl_ = std::make_unique<Storage::Impl>(Storage::Shared::make()); s->impl_->self = &*s; s->catalog_ = &s->impl_->sc;
     auto& m = *s->impl_;
     // The catalog's handles are the writer's types; on a committed snapshot
     // they only read (a mutation is refused: the snapshot is not active).
@@ -211,21 +211,5 @@ uint64_t Storage::spills_made() const noexcept
     return n;
 }
 
-const PredefinedRole* predefined_role(std::string_view name) noexcept
-{
-    if (!name.starts_with("pg_")) return nullptr;
-    for (const auto& p: PredefinedRoles) {
-        if (p.name == name) return &p;
-    }
-    return nullptr;
-}
-
-const PredefinedRole* predefined_role_of_oid(uint32_t oid) noexcept
-{
-    for (const auto& p: PredefinedRoles) {
-        if (p.oid == oid) return &p;
-    }
-    return nullptr;
-}
 }   // namespace memoria::sql
 

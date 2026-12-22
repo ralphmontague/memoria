@@ -16,8 +16,13 @@
 // LIKE, partitions), as the session's DDL and the store's catalog replay make
 // them, and the store's uses of them (docs/sql-catalog-split-design.md, 2.4).
 
-#include "internal.hpp"
 #include "table_def.hpp"
+
+#include <memoria/sql/enum.hpp>
+#include <memoria/sql/parser.hpp>
+#include <memoria/sql/range.hpp>
+
+#include <format>
 
 namespace memoria::sql {
 
@@ -62,7 +67,7 @@ bool same_shape(const BoundIndex& b, const Table& t)
     return true;
 }
 
-Expected<const BoundIndex*> bound_index(Storage& st, const Table& t, const Index& ix)
+Expected<const BoundIndex*> bound_index(StoreAccess& st, const Table& t, const Index& ix)
 {
     thread_local std::unordered_map<const Index*, std::unique_ptr<BoundIndex>> cache;
     auto it = cache.find(&ix);
@@ -209,7 +214,7 @@ ast::ExprP default_of(const ast::ExprP& e)
 
 // H-R3: a type as SQL a load reads again (its user type's name qualified,
 // a domain's by its RID).
-std::string type_sql(const Storage& st, SqlType t, uint64_t domain)
+std::string type_sql(const StoreAccess& st, SqlType t, uint64_t domain)
 {
     auto named = [&](const UserType& u) { return std::format("{}.{}", sql_ident(st.catalog().schema_name(u.schema)), sql_ident(u.name)); };
     if (domain) {
@@ -248,7 +253,7 @@ std::string part_spec_sql(const ast::PartSpecDef& spec)
 // CREATE TABLE ... (LIKE source [INCLUDING ...]) (F79): the statement as the
 // columns, defaults, checks and keys written out, so the table's SQL (what a
 // load reads again) does not depend on the source.
-Expected<StmtP> expand_like(Storage& st, const Stmt& s)
+Expected<StmtP> expand_like(StoreAccess& st, const Stmt& s)
 {
     std::vector<std::string> elems;
     // An identity column's clause (SQ3): its options written again.
@@ -506,7 +511,7 @@ bool part_spec_reads(const ast::PartSpecDef& spec, std::string_view col)
 // P1b: the partitioned table (the root or a partition) whose key reads the
 // root table's column; empty: none (PostgreSQL's internal dependency of a
 // partitioned table on its key's columns).
-Expected<std::string> partition_key_user(Storage& st, const Table& t, std::string_view col)
+Expected<std::string> partition_key_user(StoreAccess& st, const Table& t, std::string_view col)
 {
     if (!t.part_spec) return std::string();
     LOGOS_TRY(auto tree, partition_tree(st, t.oid));
@@ -890,7 +895,7 @@ std::string object_name(std::string_view name1, std::string_view name2, std::str
 
 // ---- the store's uses: index keys of a row, a foreign key's target and text, a partition's legacy keys
 
-Expected<bool> index_keys(Storage& st, const Table& t, const Index& ix, const Row& row, Row& vals, TextPool& pool)
+Expected<bool> index_keys(StoreAccess& st, const Table& t, const Index& ix, const Row& row, Row& vals, TextPool& pool)
 {
     LOGOS_TRY(const BoundIndex* bp, bound_index(st, t, ix));
     const BoundIndex& b = *bp;
@@ -912,7 +917,7 @@ Expected<bool> index_keys(Storage& st, const Table& t, const Index& ix, const Ro
     return true;
 }
 
-std::string fk_definition(const Storage& st, const Table& child, const ForeignKey& fk, bool shown)
+std::string fk_definition(const StoreAccess& st, const Table& child, const ForeignKey& fk, bool shown)
 {
     auto parent = fk.parent == child.oid ? nullptr : st.catalog().table_of_rid(fk.parent);
     const Table& p = parent ? *parent : child;
@@ -939,7 +944,7 @@ std::string fk_definition(const Storage& st, const Table& child, const ForeignKe
     return r;
 }
 
-Expected<FkTarget> fk_target(const Storage& st, const Table& child, const ForeignKey& fk)
+Expected<FkTarget> fk_target(const StoreAccess& st, const Table& child, const ForeignKey& fk)
 {
     FkTarget r;
     r.parent = st.catalog().table_of_rid(fk.parent);
@@ -969,7 +974,7 @@ Expected<void> partition_legacy_keys(const Table& parent, Table& t)
     return legacy_keys_of(parent, t);
 }
 
-Expected<std::pair<std::string, SqlType>> index_key_expr(Storage& st, const Table& t, const Index& ix)
+Expected<std::pair<std::string, SqlType>> index_key_expr(StoreAccess& st, const Table& t, const Index& ix)
 {
     LOGOS_TRY(const BoundIndex* b, bound_index(st, t, ix));
     if (b->keys.empty() || !b->keys[0]) return make_error(ErrorCode::INVALID_ARGUMENT, "index {}: no expression", ix.name);

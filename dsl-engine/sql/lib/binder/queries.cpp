@@ -1382,7 +1382,7 @@ namespace binder_impl {
 // inline_function's conditions (an SQL function of one SELECT of one item, no
 // FROM; not SECURITY DEFINER, SETOF, of a record, of a SET clause), its body
 // bound with its arguments as parameters and by their names.
-bool inlined_immutable(Storage& st, const Function& f, int depth)
+bool inlined_immutable(StoreAccess& st, const Function& f, int depth)
 {
     if (depth > 16 || f.language != "sql" || f.definer || f.setof || f.ret_void || f.trigger || !f.cols.empty() || f.body_kind == 'a') {
         return false;
@@ -1411,7 +1411,7 @@ bool inlined_immutable(Storage& st, const Function& f, int depth)
 }
 }   // namespace binder_impl
 
-bool immutable_after_planning(Storage& st, const BExpr& e, int depth)
+bool immutable_after_planning(StoreAccess& st, const BExpr& e, int depth)
 {
     return immutable_in(e, &st, depth);
 }
@@ -1422,7 +1422,7 @@ bool immutable_expr(const BExpr& e)
 }
 namespace binder_impl {
 
-bool immutable_in(const BExpr& e, Storage* inline_st, int depth)
+bool immutable_in(const BExpr& e, StoreAccess* inline_st, int depth)
 {
     if (e.kind == BK::call) {
         switch (e.fn) {
@@ -1967,7 +1967,7 @@ Unexpected view_not_updatable_error(const View& v, char cmd, const char* why)
 }
 }   // namespace binder_impl
 
-const char* view_not_updatable(Storage& st, const View& v, bool check_cols)
+const char* view_not_updatable(StoreAccess& st, const View& v, bool check_cols)
 {
     TextPool pool;
     std::vector<SqlType> pts;
@@ -1977,7 +1977,7 @@ const char* view_not_updatable(Storage& st, const View& v, bool check_cols)
 }
 namespace binder_impl {
 
-int updatable_events(Storage& st, std::string_view key, bool include_triggers, const std::vector<int>* cols, int depth)
+int updatable_events(StoreAccess& st, std::string_view key, bool include_triggers, const std::vector<int>* cols, int depth)
 {
     constexpr int all = 8 | 4 | 16;
     if (auto t = st.catalog().table(key)) return t->matview() ? 0 : all;
@@ -2008,16 +2008,13 @@ int updatable_events(Storage& st, std::string_view key, bool include_triggers, c
 }
 }   // namespace binder_impl
 
-int relation_updatable_events(Storage& st, std::string_view key, bool include_triggers, const std::vector<int>* cols)
+int relation_updatable_events(StoreAccess& st, std::string_view key, bool include_triggers, const std::vector<int>* cols)
 {
     return updatable_events(st, key, include_triggers, cols, 0);
 }
 
-namespace {
-const bool updatable_events_set = (relation_updatable_events_of = relation_updatable_events, true);
-}
 
-Expected<std::shared_ptr<TargetView>> target_view_of(Storage& st, std::string_view key, char cmd)
+Expected<std::shared_ptr<TargetView>> target_view_of(StoreAccess& st, std::string_view key, char cmd)
 {
     const View* v = key.empty() ? nullptr : st.catalog().view(key);
     if (!v) return std::shared_ptr<TargetView>();
@@ -2096,7 +2093,7 @@ ast::ExprP domain_check_over(const ast::ExprP& check, const std::string& col)
     return e;
 }
 
-Expected<std::shared_ptr<Table>> view_table(Storage& st, std::string_view key)
+Expected<std::shared_ptr<Table>> view_table(StoreAccess& st, std::string_view key)
 {
     const View* v = st.catalog().view(key);
     if (!v) return std::shared_ptr<Table>();

@@ -54,6 +54,11 @@ A session's view of the catalog, and every read of it.
 
   The free functions over the catalog move with them: partition trees, relation refs, the
   definition texts, view targets, `trigger_def`, the foreign keys' targets.
+- **What binding is given.** The function body being bound (`param_scope`) and the running
+  statement's notices (`bind_notices`): the session sets them around a statement.
+- **What is made of a version.** `version`, bumped by every change of the catalog (plans bound
+  before it are bound again), and the caches of one version: the partition trees
+  (`part_trees`) and the catalog relations' lookups (`relations_cache`).
 - **Writes** are the store's. `sql-storage` gets the draft (`draft()`) to change it. It
   publishes a version at a commit and installs the session's state: the path, the user and the
   temporary schema.
@@ -64,21 +69,28 @@ A session's view of the catalog, and every read of it.
 
 ### 2.3 `StoreAccess` (`sql-catalog`; the adapters' interface)
 
-An abstract class: what an engine asks of a store. It has four groups.
+An abstract class: what an engine asks of a store. It gives the session's catalog and has
+four groups of operations.
 
 | Group | Operations |
 |---|---|
-| rows | `stream`, `fetch`, `lookup`, `gin_lookup`, `row_count`, `relation_size` |
+| catalog | `catalog()`, `version()`: not virtual, the `SessionCatalog` the implementation set |
+| rows | `stream`, `fetch`, `lookup` (two), `gin_indexes_of`, `gin_lookup`, `row_count`, `relation_size`, `object_named` |
 | sequences | `nextval`, `currval`, `setval`, `lastval`, `sequence_value` |
-| branches | `branch`, `create_branch`, `delete_branch`, `reset_branch`, `current_point`, `contents`, `path` |
-| work space | `create_spill`, `export_snapshot` |
+| branches | `branch`, `current_point`, `path`, `name`, `create_branch`, `delete_branch`, `reset_branch`, `branches`, `points` |
+| work space | `create_spill` |
 
-- `Storage` implements it, and the session store later can too.
-- An engine reaches a store only through it. `Ctx` holds a `const SessionCatalog*` and a
-  `StoreAccess*` in place of `Storage*`. The binder holds the same pair.
+- `Storage` implements it (`final`), and the session store later can too.
+- An engine reaches a store only through it. `Ctx::st` and the binder hold a `StoreAccess*`
+  (`&`) in place of `Storage*`. The doc first had them hold a pair, a `SessionCatalog*` and a
+  `StoreAccess*`; one handle is enough. Every function that takes the store also reads the
+  catalog, and `catalog()` is a load of a pointer, so a read of the catalog costs no virtual
+  call.
+- The layers above the engines, `sql-storage` and `sql-session`, made the statement and know its
+  store: `storage_of(StoreAccess&)` gives the `Storage` back for a write (DML, DDL).
 - **Cost.** A virtual call per operation. `stream` opens a cursor once per scan, and its rows
   are read by the cursor, as today. `fetch` and `lookup` are a call per probe. The probes of
-  `sql_bench` are measured before and after, and the numbers go in section 4.
+  `sql_bench` are measured before and after, and the numbers are in section 4.
 
 ### 2.4 What stays in `sql-storage`
 
@@ -97,7 +109,7 @@ never names a symbol defined above it, so `scripts/sql-modules.py` passes.
 |---|---|---|---|
 | `poll_statement_interrupt` | `sql-types` (regex) | `sql-exec` (`exec.cpp`) | a regex's long match polls the statement (`Ctx`) |
 | `tsearch::type_ops`, `varbit::type_ops` | `sql-types` | `sql-exec` (`pg_tsearch.cpp`, `pg_varbit.cpp`) | the ports of tsvector, tsquery and bit strings are one translation unit each with their SQL functions, which take the statement |
-| `relation_updatable_events_of` | `sql-exec` | `sql-analyze` | a view's updatability binds its query; it goes when a view's catalog entry carries it (M3) |
+| `analyze_ops` (`AnalyzeOps`) | `sql-exec` | `sql-analyze` (`catalog_relations.cpp`) | the catalog functions the row engine calls whose texts and trees bind expressions: `pg_get_indexdef`'s, `pg_get_viewdef`'s, `pg_get_triggerdef`'s, `pg_get_constraintdef`'s, a comment's, a relation's reference by OID or key, a partition tree and its texts, `pg_partition_tree`, the signature of a function, a view's updatability. They go when the catalog keeps the trees resolved (M3) or the engine is above the binder (M5) |
 
 Each one is an indirect call where there was a direct one. None of them is on
 a row's path, except the ported types' compare and hash.
@@ -114,12 +126,36 @@ Each step leaves the suite green.
 2. **C2.** `SessionCatalog`: the state moves from `Storage::Impl` into it, with the reads.
    `Storage::catalog()` gives it. The callers below `sql-storage` use it, and `Storage`'s
    read methods go.
-3. **C3.** `StoreAccess`: `Ctx` and the binder take the pair. `Storage` implements the
-   interface.
+3. **C3.** `StoreAccess`: `Ctx` and the binder take it. `Storage` implements the interface.
+   Built 2026-12-21. The free functions over the catalog went where what they call is:
+   - `catalog_relations.cpp`, `partition.cpp`, a table from its DDL (`storage/table_def.*`)
+     and `sequence.cpp` bind expressions, so they are `sql-analyze`'s until M3;
+   - a row's partition and the leaves a read takes (`partition_rows.cpp`) are `sql-exec`'s;
+   - `database_name`, the predefined roles and `Index::gin_key_suffix` are `sql-catalog`'s;
+   - `attach_catalog_relations` takes the store's attach as a function.
+
+   After C3 `scripts/sql-modules.py` finds no use of a symbol against the graph. What is
+   left are includes: `engine.hpp` and `database.hpp` from the modules below (C4).
 4. **C4.** `engine.hpp` split into the modules' headers. Every file includes what it uses.
 5. **C5.** Directories by module, OBJECT libraries, and `sql.modules` in ctest.
 
 ## 4. Costs
 
-The `sql_bench` probes (`scripts/perf-probe.sh`), with the instruction counts before C3 and
-after it, are recorded here when C3 is done.
+The `sql_bench` probes (`scripts/perf-probe.sh` on `build/release`, the median of 5 runs of
+100k rows), before C3 (d74543d60) and after it:
+
+| Probe | Before | After | Change |
+|---|---|---|---|
+| point | 120,600 | 121,009 | +409 (+0.34 %) |
+| part-point | 98,811 | 99,436 | +625 (+0.63 %) |
+| scan | 100,069 | 100,130 | +61 (+0.06 %) |
+| ixjoin | 18,187,819 | 18,190,922 | +3,103 (+0.017 %) |
+| ixrange | 113,165,893 | 113,169,944 | +4,051 (+0.004 %) |
+| part-join | 27,158,827 | 27,168,554 | +9,727 (+0.036 %) |
+| rows | 204,079,530 | 204,084,257 | +4,727 (+0.002 %) |
+| join | 285,984,111 | 286,009,657 | +25,546 (+0.009 %) |
+
+A probe of an index (`ixjoin`: 1,000 lookups) costs about 3 instructions more, the virtual
+call. A point query costs a few hundred more, its plan's calls (`gin_indexes_of`,
+`row_count`, `lookup`) made through the interface. A scan's rows cost nothing more: the
+cursor reads them.

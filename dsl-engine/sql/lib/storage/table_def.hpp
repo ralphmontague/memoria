@@ -45,15 +45,15 @@ std::string choose_name(std::string_view name1, std::string_view name2, std::str
 using namespace ddl_impl;
 
 Expected<void> storable(const std::string& col, SqlType type);
-Expected<bool> index_keys(Storage& st, const Table& t, const Index& ix, const Row& row, Row& vals, TextPool& pool);
+Expected<bool> index_keys(StoreAccess& st, const Table& t, const Index& ix, const Row& row, Row& vals, TextPool& pool);
 Expected<void> check_reloptions(std::vector<std::pair<std::string, std::string>>& opts, char kind, bool names_only = false);
 Expected<void> keyable(const Table& t, const std::vector<int>& cols);
 void unqualify_checks(Table& t);
 constexpr size_t MaxIndexColumns = 32;
 ast::ExprP default_of(const ast::ExprP& e);
-std::string type_sql(const Storage& st, SqlType t, uint64_t domain);
+std::string type_sql(const StoreAccess& st, SqlType t, uint64_t domain);
 std::string part_spec_sql(const ast::PartSpecDef& spec);
-Expected<StmtP> expand_like(Storage& st, const Stmt& s);
+Expected<StmtP> expand_like(StoreAccess& st, const Stmt& s);
 namespace ddl_impl {
 
 bool constraint_named(const Table& t, std::string_view n);
@@ -147,7 +147,7 @@ const Row& rel_row(const PartTree& tree, uint64_t from, uint64_t to, const Row& 
 
 std::shared_ptr<const ast::PartSpecDef> renamed_part_spec(const ast::PartSpecDef& spec, std::string_view from, const std::string& to);
 bool part_spec_reads(const ast::PartSpecDef& spec, std::string_view col);
-Expected<std::string> partition_key_user(Storage& st, const Table& t, std::string_view col);
+Expected<std::string> partition_key_user(StoreAccess& st, const Table& t, std::string_view col);
 ast::ExprP domain_check_over(const ast::ExprP& check, const std::string& col);
 std::chrono::milliseconds timeout_of(std::string_view t);
 

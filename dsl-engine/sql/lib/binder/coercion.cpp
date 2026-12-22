@@ -104,9 +104,9 @@ Expected<BExprP> Binder::subscript_int(BExprP i)
 // statement's parse analysis: its next run gives it).
 void Binder::empty_tsquery_notice(const Value& v, std::string_view text, uint32_t pos)
 {
-    if (!st_.bind_notices || view_depth_ || v.null) return;
+    if (!st_.catalog().bind_notices || view_depth_ || v.null) return;
     if (auto out = tsearch::query_out(v.s); !out || !out->empty()) return;
-    st_.bind_notices->push_back(Notice{"NOTICE", "00000", std::format("text-search query doesn't contain lexemes: \"{}\"", text), {}, {}, {}, pos ? int(pos) + 1 : 0});   // 1-based, as an error's after its run
+    st_.catalog().bind_notices->push_back(Notice{"NOTICE", "00000", std::format("text-search query doesn't contain lexemes: \"{}\"", text), {}, {}, {}, pos ? int(pos) + 1 : 0});   // 1-based, as an error's after its run
 }
 
 Expected<BExprP> Binder::coerce(BExprP e, SqlType to)

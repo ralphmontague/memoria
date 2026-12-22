@@ -149,7 +149,7 @@ constexpr size_t StackReserve = size_t(256) << 10;
 // check: a recursion whose frames are off eval's checks still stops).
 constexpr int MaxFnDepth = 4000;
 class Session;
-class Storage;
+class StoreAccess;
 class SessionCatalog;
 class SpillCtr;
 class SpillFile;
@@ -223,7 +223,7 @@ private:
     const char* saved_;
     const char* saved_low_;
     const Session* session_;
-    Storage* storage_;
+    StoreAccess* storage_;
     int float_digits_;
     bool ctype_utf8_{};   // L1: the thread's default ctype
     bool public_visible_{true};   // docs/sql-pg-dump-design.md: public_on_search_path
@@ -231,12 +231,12 @@ private:
     bool foreign_{};   // H-R13: another fiber's statement owns the thread's state: nothing set aside
     pgre_raw::RegexThreadState regex_;
 };
-std::pair<const Session*, Storage*> session_scope_state() noexcept;
-void set_session_scope_state(const Session* s, Storage* st) noexcept;
+std::pair<const Session*, StoreAccess*> session_scope_state() noexcept;
+void set_session_scope_state(const Session* s, StoreAccess* st) noexcept;
 // The session and the storage a statement reading the catalog runs in (pg_settings): set by
 // run_external around a relation's open() (SessionScope), lib/types/stack.cpp.
 extern thread_local const Session* tls_session;
-extern thread_local Storage* tls_storage;
+extern thread_local StoreAccess* tls_storage;
 bool stack_too_deep() noexcept;
 Unexpected stack_depth_error();
 // The text nests deeper than the parser's stack takes (parentheses,
@@ -591,14 +591,14 @@ struct Index {
 // G10: an object's comments: (kind, key): text (Storage::set_comment).
 using ObjectComments = std::map<std::pair<char, std::string>, std::string>;
 
-class Storage;
+class StoreAccess;
 class TextPool;
 // G10: a derived index's key of a row of its table (lib/session/table_def.cpp): false when
 // the row has no entry (its predicate not true).
-Expected<bool> index_keys(Storage& st, const Table& t, const Index& ix, const Row& row, Row& vals, TextPool& pool);
+Expected<bool> index_keys(StoreAccess& st, const Table& t, const Index& ix, const Row& row, Row& vals, TextPool& pool);
 // FTS4: a derived index's first key expression's key (set_key's, bound over
 // the table's columns: $i its i-th) and type.
-Expected<std::pair<std::string, SqlType>> index_key_expr(Storage& st, const Table& t, const Index& ix);
+Expected<std::pair<std::string, SqlType>> index_key_expr(StoreAccess& st, const Table& t, const Index& ix);
 // G10: an index's keys as SQL ("lower(s), b"), its columns by name.
 std::string index_key_names(const Index& ix, const Table& t);
 // G10: CREATE INDEX's text of an index, as the catalog keeps it.
@@ -882,7 +882,7 @@ std::string seq_opt_text(const ast::SeqOpt& o);
 // A sequence's type's name as PostgreSQL's pg_sequences shows it (smallint, ...).
 std::string_view sequence_type_name(TypeId t) noexcept;
 
-class Storage;
+class StoreAccess;
 
 // ---- bound expressions
 
@@ -1266,14 +1266,14 @@ struct TriggerCall {
 // Its result: the function's RETURN's (a record, or NULL).
 Expected<Value> plpgsql_trigger(const Function& f, const TriggerCall& call, Ctx& ctx);
 // pg_get_triggerdef's text of a trigger of table `t` (the names now).
-std::string trigger_def(const Storage& st, const Table& t, const Trigger& tr, bool pretty = false);
+std::string trigger_def(const StoreAccess& st, const Table& t, const Trigger& tr, bool pretty = false);
 // F-L10: the function may write (a volatile one whose body has DML, calls
 // nextval or setval, or a user function that may); a text calls one that may
 // (lib/binder; msqld's routing of a read).
-class Storage;
-bool function_may_write(const Storage& st, const Function& f, int depth = 0);
-bool function_names_branches(const Storage& st, const Function& f, int depth = 0);
-bool calls_writing_function(const Storage& st, std::string_view text, int depth = 0);
+class StoreAccess;
+bool function_may_write(const StoreAccess& st, const Function& f, int depth = 0);
+bool function_names_branches(const StoreAccess& st, const Function& f, int depth = 0);
+bool calls_writing_function(const StoreAccess& st, std::string_view text, int depth = 0);
 // The names a text calls (schema, name; lower case, strings skipped).
 std::vector<std::pair<std::string, std::string>> called_names(std::string_view text);
 bool implicit_cast(SqlType from, SqlType to) noexcept;
@@ -1599,7 +1599,7 @@ bool key_compatible(SqlType col, SqlType val);
 // The index of `t` whose leading columns the (column, value) equalities bind
 // with the fewest rows estimated (a unique key bound whole: 1); with
 // `need_from` < eqs.size(), one of eqs[need_from..] must be among them.
-IndexRead choose_index(Storage& st, const Table& t, const std::vector<std::pair<uint32_t, BExprP>>& eqs, size_t need_from,
+IndexRead choose_index(StoreAccess& st, const Table& t, const std::vector<std::pair<uint32_t, BExprP>>& eqs, size_t need_from,
                        const std::vector<ColumnBound>& ranges = {});
 // The conjuncts `column < value` (<=, >, >=) and `column IN (values)` of a
 // predicate over a table's row, the values over no column, as ColumnBounds.
@@ -1616,7 +1616,7 @@ std::vector<std::pair<uint32_t, BExprP>> column_equalities(const BExprP& pred);
 // The row ids an index read finds (C5): the leading columns equal to `eq`'s
 // values, then the next column within [lo, hi] or one of `in_items`; over
 // `outer`; sorted, without repeats.
-Expected<std::vector<int64_t>> index_row_ids(Storage& st, uint64_t ctr, const std::vector<BExprP>& eq,
+Expected<std::vector<int64_t>> index_row_ids(StoreAccess& st, uint64_t ctr, const std::vector<BExprP>& eq,
                                              const BExprP& lo, bool lo_strict, const BExprP& hi, bool hi_strict,
                                              const std::vector<BExprP>& in_items, RowRef outer, Ctx& ctx);
 
@@ -2014,7 +2014,7 @@ struct PartRoute {
     bool reordered{};   // E4: the leaf's columns in another order than the written relation's
 };
 struct Ctx {
-    Storage* st;                      // none for Datalog (5.5)
+    StoreAccess* st;                      // none for Datalog (5.5)
     TextPool& pool;
     const std::vector<Value>& params;
     std::vector<const Value*> corr;   // the correlation frames' values
@@ -2091,9 +2091,9 @@ Expected<Value> reg_in(const Value& v, TypeId t, Ctx& ctx);
 // G17: a user function's signature as regprocedure has it, its input
 // arguments' type OIDs (IN, INOUT, VARIADIC; a procedure's OUT not, as
 // PostgreSQL 19's); a domain's own OID.
-std::vector<uint32_t> fn_signature_oids(Storage& st, const Function& f);
+std::vector<uint32_t> fn_signature_oids(StoreAccess& st, const Function& f);
 // H-R5: whether the search path finds the function by its name and types (format_procedure's test).
-bool function_on_path(Storage& st, const Function& f);   // eval.cpp
+bool function_on_path(StoreAccess& st, const Function& f);   // eval.cpp
 
 using Sink = std::function<Expected<bool> (RowRef)>;
 
@@ -2175,22 +2175,17 @@ struct TargetView {
 };
 
 // F5: a view as a table of its columns; none for no view of the key.
-Expected<std::shared_ptr<Table>> view_table(Storage& st, std::string_view key);
+Expected<std::shared_ptr<Table>> view_table(StoreAccess& st, std::string_view key);
 // Why the view is not automatically updatable (PostgreSQL's DETAIL), for a
 // statement that writes columns (`check_cols`) or not; none: it is.
-const char* view_not_updatable(Storage& st, const View& v, bool check_cols);
+const char* view_not_updatable(StoreAccess& st, const View& v, bool check_cols);
 // P1a: PostgreSQL's relation_is_updatable: the events (8 INSERT, 4 UPDATE,
 // 16 DELETE) the relation of `key` takes (with its INSTEAD OF triggers';
 // `cols` its columns asked, 0-based; none: any).
-int relation_updatable_events(Storage& st, std::string_view key, bool include_triggers, const std::vector<int>* cols);
-// The same for the row engine (pg_relation_is_updatable, pg_column_is_updatable):
-// the binder sets it when the library starts. A view's updatability needs its
-// query bound, which the binder does above the engine; it goes when a view's
-// catalog entry carries it (M3, docs/sql-catalog-split-design.md, 2.5).
-extern int (*relation_updatable_events_of)(Storage& st, std::string_view key, bool include_triggers, const std::vector<int>* cols);
+int relation_updatable_events(StoreAccess& st, std::string_view key, bool include_triggers, const std::vector<int>* cols);
 // P1a: `key` a view's: its target down to its table for `cmd` ('i', 'u',
 // 'd'); PostgreSQL's 55000 when it is not automatically updatable.
-Expected<std::shared_ptr<TargetView>> target_view_of(Storage& st, std::string_view key, char cmd);
+Expected<std::shared_ptr<TargetView>> target_view_of(StoreAccess& st, std::string_view key, char cmd);
 
 // P1b (docs/sql-fts-extensions-design.md): a partitioned table's tree, made
 // from the catalog (the table's PARTITION BY, its partitions' views) and kept
@@ -2335,17 +2330,17 @@ struct PartRead {
 };
 // The read of the partitioned `t` by conjuncts (choose_index's arguments);
 // none when no leaf has an index they serve and none prunes.
-std::shared_ptr<const PartRead> choose_part_read(Storage& st, const Table& t, const std::vector<std::pair<uint32_t, BExprP>>& eqs,
+std::shared_ptr<const PartRead> choose_part_read(StoreAccess& st, const Table& t, const std::vector<std::pair<uint32_t, BExprP>>& eqs,
                                                  size_t need_from, const std::vector<ColumnBound>& ranges);
 // The leaves (indexes of r.leaves, in order) the conjuncts admit, their values
 // over `outer`.
 Expected<void> part_read_leaves(const PartRead& r, RowRef outer, Ctx& ctx, std::vector<uint32_t>& out);
 // A table's rows, estimated: a partitioned table's its leaves'.
-int64_t table_rows(Storage& st, const Table& t);
+int64_t table_rows(StoreAccess& st, const Table& t);
 
 // The tree of the partitioned table or partition `oid` belongs to (its
 // root's); none when it is neither.
-Expected<std::shared_ptr<const PartTree>> partition_tree(Storage& st, uint64_t oid);
+Expected<std::shared_ptr<const PartTree>> partition_tree(StoreAccess& st, uint64_t oid);
 // The child of `node` a row's key values `keys` (the node's keys') go to;
 // -1: none.
 Expected<int> partition_child(const PartNode& node, std::span<const Value> keys);
@@ -2370,7 +2365,7 @@ std::string partition_value_text(const PartDatum& d, const SqlType& type);
 std::string partition_key_text(const PartNode& node);
 // pg_get_partition_constraintdef's text of a partition's constraint (its
 // ancestors' and its own); none: none.
-std::optional<std::string> partition_constraint_text(Storage& st, const PartTree& tree, uint64_t oid);
+std::optional<std::string> partition_constraint_text(StoreAccess& st, const PartTree& tree, uint64_t oid);
 // pg_partition_ancestors (which 0: regclass rows) and pg_partition_tree (1:
 // partition_tree_columns' rows) of a relation's OID.
 Expected<std::vector<std::vector<Value>>> partition_srf_rows(int which, uint32_t rel, Ctx& ctx);
@@ -2378,13 +2373,37 @@ std::vector<RecordField> partition_tree_columns();
 uint64_t pg_hash_any_extended(std::string_view s, uint64_t seed) noexcept;
 uint64_t pg_hash_uint32_extended(uint32_t k, uint64_t seed) noexcept;
 
+// The operations of sql-analyze the row engine (sql-exec) calls: the catalog's
+// functions whose texts and trees bind expressions (an index's, a view's, a
+// partition bound's, a view's updatability), above the engine while it is
+// below the binder (M5) and the catalog does not keep them resolved (M3).
+// sql-analyze sets them when the library starts (docs/sql-catalog-split-design.md, 2.5).
+struct RelationRef;
+struct AnalyzeOps {
+    const RelationRef* (*relation_ref)(StoreAccess& st, uint64_t oid);
+    const RelationRef* (*relation_ref_by_key)(StoreAccess& st, std::string_view key);
+    Expected<std::shared_ptr<const PartTree>> (*partition_tree)(StoreAccess& st, uint64_t oid);
+    std::string (*partition_key_text)(const PartNode& node);
+    std::optional<std::string> (*partition_constraint_text)(StoreAccess& st, const PartTree& tree, uint64_t oid);
+    Expected<std::vector<std::vector<Value>>> (*partition_srf_rows)(int which, uint32_t rel, Ctx& ctx);
+    std::optional<std::string> (*description_of)(StoreAccess& st, int64_t objoid, int64_t classoid, int64_t subid, bool shared);
+    std::optional<std::string> (*index_definition)(StoreAccess& st, uint64_t oid, int column);
+    std::optional<std::string> (*constraint_definition)(StoreAccess& st, uint64_t oid);
+    std::optional<std::string> (*view_definition_of)(StoreAccess& st, uint64_t oid);
+    std::string (*trigger_def)(const StoreAccess& st, const Table& t, const Trigger& tr, bool pretty);
+    std::vector<uint32_t> (*fn_signature_oids)(StoreAccess& st, const Function& f);
+    // pg_relation_is_updatable, pg_column_is_updatable (relation_updatable_events).
+    int (*relation_updatable_events)(StoreAccess& st, std::string_view key, bool include_triggers, const std::vector<int>* cols);
+};
+extern AnalyzeOps analyze_ops;
+
 class Binder {
 public:
-    Binder(Storage& st, TextPool& pool, std::vector<SqlType>& params): st_(st), pool_(pool), params_(params) {}
+    Binder(StoreAccess& st, TextPool& pool, std::vector<SqlType>& params): st_(st), pool_(pool), params_(params) {}
     // P1a: the DML statement's target a view: its columns the expressions over
     // the table's row its levels make (bind_over_table, bind_returning, ...).
     std::shared_ptr<const TargetView> target_view;
-    Storage& storage() noexcept { return st_; }
+    StoreAccess& storage() noexcept { return st_; }
     // Each level's WHERE over the table's row, the statement's view's first.
     Expected<std::vector<BExprP>> target_view_quals();
     // The table's columns its levels read (their select lists', WHEREs').
@@ -2704,7 +2723,7 @@ private:
     // resolveTargetListUnknowns).
     Expected<PlanP> unknowns_as_text(PlanP p);
 
-    Storage& st_;
+    StoreAccess& st_;
     TextPool& pool_;
     std::vector<SqlType>& params_;
     int next_cte_{1};
@@ -2718,7 +2737,7 @@ private:
 bool immutable_expr(const BExpr& e);
 // P1b: PostgreSQL's contain_mutable_functions_after_planning: an SQL
 // function's call that inline_function inlines is as mutable as its body.
-bool immutable_after_planning(Storage& st, const BExpr& e, int depth = 0);
+bool immutable_after_planning(StoreAccess& st, const BExpr& e, int depth = 0);
 // G5 (F59): PostgreSQL's 42883 of a call no function matches, its DETAIL by
 // PostgreSQL's functions of the name (lib/pg_builtin_procs.inc).
 Unexpected missing_function(std::string_view signature, std::string_view name, size_t nargs);
@@ -3036,10 +3055,7 @@ public:
     // path (`schema` empty) or in the schema.
     std::optional<SqlType> user_type(std::string_view schema, std::string_view name) const;
     std::shared_ptr<const UserType> user_type_named(std::string_view schema, std::string_view name) const;
-    std::shared_ptr<const UserType> user_type_def(std::string_view schema, std::string_view name) const
-    {
-        return user_type_named(schema, name);
-    }
+    std::shared_ptr<const UserType> user_type_def(std::string_view schema, std::string_view name) const override;
     std::shared_ptr<const UserType> user_type_by_rid(uint64_t rid) const;
     std::shared_ptr<const UserType> user_type_in(uint64_t schema, std::string_view name) const;
     std::shared_ptr<const UserType> user_type_of_pg_oid(uint32_t oid) const;
@@ -3171,12 +3187,122 @@ public:
 
 private:
     StorageTsObjects ts_view_{*this};
+public:
+    // What the session gives binding (the store's, set around a statement):
+    // the function body being bound, its parameters' names (none: not in
+    // one); the running statement's notices (N-R2: what binding its text
+    // says, PostgreSQL's parse analysis: an empty tsquery literal's NOTICE;
+    // none outside a statement's execution).
+    const ParamScope* param_scope{};
+    std::vector<Notice>* bind_notices{};
+    // The catalog's version: a change of it bumps it (the store's), and what
+    // was made of an older one is made again (plans bound before rebind, the
+    // caches here).
+    uint64_t version{1};
+    // P1b: the partition trees made at `version` (partition_tree's cache).
+    struct PartTrees {
+        uint64_t version{};
+        std::unordered_map<uint64_t, std::shared_ptr<const PartTree>> by_oid;
+    };
+    mutable PartTrees part_trees;
+    // The catalog relations' derived lookups (catalog_relations.cpp), of one
+    // version (Q-R19: rebuilt at each call, a query over pg_class quadratic).
+    mutable std::shared_ptr<void> relations_cache;
 };
 
-class Storage {
+// What an engine asks of a store (docs/sql-catalog-split-design.md, 2.3):
+// the session's catalog, and through virtual calls the rows, the sequences,
+// the branches and the work space. Storage is one; an engine (sql-exec,
+// sql-analyze) reaches a store only through this.
+class StoreAccess {
 public:
-    // The function body being bound, its parameters' names (none: not in one).
-    const ParamScope* param_scope{};
+    struct SeqValue {
+        int64_t last{};
+        bool called{};
+    };
+    // The session's catalog: every read of the catalog is its.
+    const SessionCatalog& catalog() const noexcept { return *catalog_; }
+    SessionCatalog& catalog() noexcept { return *catalog_; }
+    // The catalog's version (SessionCatalog::version): the relations are by
+    // key (rel_key), resolve() gives it.
+    uint64_t version() const noexcept { return catalog_->version; }
+
+    // Rows. stream: a table's rows as they are read, fn(rowid, row), the
+    // row's strings views into its document valid during the call; fn must
+    // not write to the table; false from fn stops the scan. `used`: the
+    // columns decoded (the others NULL); null: all. `from`: the rows from this
+    // row number (0: the first, in the table's order) on.
+    virtual Expected<void> stream(const Table& t, const std::function<Expected<bool> (int64_t, RowRef)>& fn,
+                                  const std::vector<uint8_t>* used = nullptr, uint64_t from = 0) = 0;
+    // The rows of `ids` as stream's (an id not in the table skipped).
+    virtual Expected<void> fetch(const Table& t, std::span<const int64_t> ids,
+                                 const std::function<Expected<bool> (int64_t, RowRef)>& fn,
+                                 const std::vector<uint8_t>* used = nullptr) = 0;
+    // The row ids whose columns of the index are `key` (none when a value is NULL).
+    virtual Expected<std::vector<int64_t>> lookup(uint64_t ctr, std::span<const Value> key) = 0;
+    // The row ids whose leading columns of the index are `eq` and whose next
+    // column is within the bounds (nullptr: unbounded; a NULL bound: none).
+    virtual Expected<std::vector<int64_t>> lookup(uint64_t ctr, std::span<const Value> eq, const Value* lo, bool lo_strict,
+                                                  const Value* hi, bool hi_strict) = 0;
+    // GIN (docs/sql-gin-design.md): the table's GIN indexes; the RIDs of the
+    // rows having all (any) of the entries, ascending.
+    virtual std::vector<GinIndex> gin_indexes_of(const Table& t) = 0;
+    virtual Expected<std::vector<int64_t>> gin_lookup(uint64_t ctr, const GinQuery& q) = 0;
+    // The rows a table has in the statement's snapshot; a relation's bytes.
+    virtual Expected<int64_t> row_count(const Table& t) = 0;
+    virtual Expected<int64_t> relation_size(std::string_view key, RelPart part) = 0;
+    // An object's kind and name ("table", "t") by its RID; nullopt: none.
+    virtual std::optional<std::pair<std::string, std::string>> object_named(uint64_t rid) = 0;
+
+    // Sequences: nextval, setval (`remember`: the session's currval too),
+    // the state; the session's currval and lastval.
+    virtual Expected<int64_t> nextval(const Sequence& s) = 0;
+    virtual Expected<void> setval(const Sequence& s, int64_t v, bool called, bool remember) = 0;
+    virtual Expected<SeqValue> sequence_value(const Sequence& s) = 0;
+    virtual std::optional<int64_t> currval(uint64_t oid) const = 0;
+    virtual std::optional<std::pair<uint64_t, int64_t>> lastval() const = 0;
+
+    // Branches (docs/sql-branches-design.md): the session's branch, the point
+    // it reads, the store's file; a branch made, removed, made again.
+    virtual const std::string& branch() const noexcept = 0;
+    virtual std::optional<std::string> current_point() const = 0;
+    virtual const std::string& path() const noexcept = 0;
+    // The database's name as a server gave it (empty: the file's).
+    virtual const std::string& name() const noexcept = 0;
+    virtual Expected<void> create_branch(std::string_view name, std::string_view at) = 0;
+    virtual Expected<void> delete_branch(std::string_view name, std::optional<bool> in_use = std::nullopt) = 0;
+    virtual Expected<void> reset_branch(std::string_view name, std::string_view at,
+                                        std::optional<bool> in_use = std::nullopt) = 0;
+    // The store's branches (memoria_branches).
+    struct BranchRow {
+        std::string name;
+        std::string head;        // the head's point (a snapshot's ID)
+        uint64_t sequence{};
+        std::string made_from;   // the branch it was made from, and the point
+        std::string made_at;
+        int64_t time{};          // the head's commit (timestamptz; 0: unknown)
+    };
+    virtual Expected<std::vector<BranchRow>> branches() = 0;
+    // History (BR3): the points (memoria_log: `ancestry`, what the session
+    // reads and its ancestors, newest first; memoria_points: all, newest first).
+    struct PointRow {
+        std::string point, parent, branch;
+        uint64_t sequence{};
+        int64_t time{};          // timestamptz; 0: unknown
+    };
+    virtual Expected<std::vector<PointRow>> points(bool ancestry) = 0;
+
+    // Work space: a spill's container (docs/session-store-design.md, SS6).
+    virtual Expected<std::unique_ptr<SpillCtr>> create_spill() = 0;
+
+protected:
+    StoreAccess() = default;
+    ~StoreAccess() = default;
+    SessionCatalog* catalog_{};   // the implementation's, set when it is made
+};
+
+class Storage final: public StoreAccess {
+public:
     // A new database: in a memory store, or with `path` a store of `kind`
     // (oltp, swmr) made at it (`temp`: its file removed at the end; P0).
     static Expected<std::unique_ptr<Storage>> create(std::string path = {}, bool temp = false,
@@ -3187,10 +3313,6 @@ public:
     // it is).
     static Expected<std::unique_ptr<Storage>> open(std::string path, StoreKind kind = StoreKind::memory);
     ~Storage();
-    // The session's catalog (docs/sql-catalog-split-design.md): every read of
-    // the catalog is its.
-    const SessionCatalog& catalog() const noexcept;
-    SessionCatalog& catalog() noexcept;
     // H-R12: the references to the role in the other databases joined to
     // this one's cluster in this process (their names: their files' stems).
     std::vector<std::pair<std::string, size_t>> joined_role_references(uint64_t rid) const;
@@ -3199,7 +3321,7 @@ public:
     Expected<std::optional<std::pair<std::string, std::string>>> temp_relation_read(const std::string& sql) const;
     // GIN (docs/sql-gin-design.md): the table's GIN indexes; the RIDs of the rows having
     // all (any) of the entries, ascending.
-    std::vector<GinIndex> gin_indexes_of(const Table& t);
+    std::vector<GinIndex> gin_indexes_of(const Table& t) override;
     // ts_view_ refers to the object: not copied, not moved.
     Storage(const Storage&) = delete;
     Storage& operator=(const Storage&) = delete;
@@ -3207,12 +3329,12 @@ public:
     // The store to its file (written aside, then renamed over it); outside a
     // transaction. Nothing to do for a database without a file.
     Expected<void> save();
-    const std::string& path() const noexcept;
+    const std::string& path() const noexcept override;
     // A server's database (docs/msqld-databases-design.md, D2): its name as
     // the server gave it (empty: the file's), its OID among the server's
     // databases (5 until one is written; the database object's datoid,
     // written by a statement of its own, outside a transaction).
-    const std::string& name() const noexcept;
+    const std::string& name() const noexcept override;
     void set_name(std::string name);
     Expected<void> set_database_oid(uint32_t oid);
     Expected<void> set_locale(std::string_view locale);
@@ -3264,7 +3386,7 @@ public:
     // A spill's container (docs/session-store-design.md, SS6): a Vector<UBigInt>
     // in the session store's writer, not counted as a temporary write (a
     // ROLLBACK TO past it is not refused); removed with the result (SS-L6).
-    Expected<std::unique_ptr<SpillCtr>> create_spill();
+    Expected<std::unique_ptr<SpillCtr>> create_spill() override;
     // A heap table of the session's results store of this thread (SS6d),
     // made at its first need; and the tables alive.
     Expected<std::unique_ptr<RowTable>> create_row_table();
@@ -3335,41 +3457,25 @@ public:
     // In a transaction block for a branch's operation (25001).
     bool in_block() const noexcept;
     // The branch the session's database is ("main" of a store without).
-    const std::string& branch() const noexcept;
+    const std::string& branch() const noexcept override;
     // A session of the branch `name` (its own catalog; one shared state a
     // branch: a branch opened again is joined). 3D000: no such branch.
     Expected<std::unique_ptr<Storage>> open_branch(std::string_view name) const;
     // A branch made at `from`'s head (none: the session's branch), a point
     // at once. Outside a transaction block (25001); 42710: the name taken.
-    Expected<void> create_branch(std::string_view name, std::string_view at);
+    Expected<void> create_branch(std::string_view name, std::string_view at) override;
     // A branch removed (its snapshots go with the history's eviction): not
     // main, not the session's, none with sessions (55006; `in_use`: a
     // server's sessions of it).
-    Expected<void> delete_branch(std::string_view name, std::optional<bool> in_use = std::nullopt);
+    Expected<void> delete_branch(std::string_view name, std::optional<bool> in_use = std::nullopt) override;
     // memoria_branch_reset (BR3): the branch made again at `at` (its later
     // points go with it); as delete_branch's refusals.
-    Expected<void> reset_branch(std::string_view name, std::string_view at, std::optional<bool> in_use = std::nullopt);
-    struct BranchRow {
-        std::string name;
-        std::string head;        // the head's point (a snapshot's ID)
-        uint64_t sequence{};
-        std::string made_from;   // the branch it was made from, and the point
-        std::string made_at;
-        int64_t time{};          // the head's commit (timestamptz; 0: unknown)
-    };
-    Expected<std::vector<BranchRow>> branches();
+    Expected<void> reset_branch(std::string_view name, std::string_view at, std::optional<bool> in_use = std::nullopt) override;
+    Expected<std::vector<BranchRow>> branches() override;
 
-    // History (docs/sql-branches-design.md, BR3): the points (memoria_log:
-    // `ancestry`, what the session reads and its ancestors, newest first;
-    // memoria_points: all, newest first).
-    struct PointRow {
-        std::string point, parent, branch;
-        uint64_t sequence{};
-        int64_t time{};          // timestamptz; 0: unknown
-    };
-    Expected<std::vector<PointRow>> points(bool ancestry);
+    Expected<std::vector<PointRow>> points(bool ancestry) override;
     // The point the session reads (memoria_snapshot()); none: no history.
-    std::optional<std::string> current_point() const;
+    std::optional<std::string> current_point() const override;
     // A session of the point `at` (a point's ID, a branch's name, a time on
     // the session's branch): read only (25006), its catalog the point's.
     Expected<std::unique_ptr<Storage>> open_point(std::string_view at) const;
@@ -3402,10 +3508,6 @@ public:
     Expected<void> savepoint(std::string_view name, bool internal = false);
     // A savepoint is open (PostgreSQL's subtransaction; X2).
     bool in_subtransaction() const noexcept;
-    // N-R2: the running statement's notices, for what binding its text says
-    // (PostgreSQL's parse analysis: an empty tsquery literal's NOTICE); none
-    // outside a statement's execution.
-    std::vector<Notice>* bind_notices{};
     Expected<void> rollback_to(std::string_view name, bool internal = false);
     Expected<void> release(std::string_view name, bool internal = false);
 private:
@@ -3424,12 +3526,6 @@ public:
     // Failed, its writes rolled back, no savepoint: only its end is left.
     bool aborted_released() const noexcept;
 
-    // The catalog: changes bump the version (plans bound before rebind). The
-    // relations are by key (rel_key): resolve() gives it.
-    uint64_t version() const noexcept { return version_; }
-    // The catalog relations' derived lookups (catalog_relations.cpp), of one
-    // version (Q-R19: rebuilt at each call, a query over pg_class quadratic).
-    std::shared_ptr<void>& catalog_cache() const noexcept { return catalog_cache_; }
     // An external relation, in pg_catalog (or `schema`): the database's for its life.
     Expected<void> attach(std::shared_ptr<const External> e, uint64_t schema = PgCatalogOid);
 
@@ -3466,10 +3562,10 @@ public:
     Expected<void> drop_schema(std::string_view name);
     // The bytes of a relation's blocks (pg_relation_size and its kin): of its
     // heap, of its indexes (the unique keys' too), or both; an index's own.
-    Expected<int64_t> relation_size(std::string_view key, RelPart part);
+    Expected<int64_t> relation_size(std::string_view key, RelPart part) override;
     // The rows a table has in the statement's snapshot: its heap's (clustered
     // tree's) size; a partitioned table's its leaves' sum.
-    Expected<int64_t> row_count(const Table& t);
+    Expected<int64_t> row_count(const Table& t) override;
     void set_search_path(std::vector<std::string> path);
     // The session's settings, for "$user" in the search path (its
     // session_authorization; "memoria" when not set): the engine's map, which
@@ -3535,7 +3631,7 @@ public:
     void set_creator(uint64_t role) noexcept;
     uint64_t creator() const noexcept;
     // An object's kind and name ("table", "t") by its RID; nullopt: none.
-    std::optional<std::pair<std::string, std::string>> object_named(uint64_t rid);
+    std::optional<std::pair<std::string, std::string>> object_named(uint64_t rid) override;
     Expected<void> set_acl(uint64_t rid, Acl a);
     // G10: COMMENT ON: an object's comment (kind 'o' the object's, key empty;
     // 'c' a column's, key its attnum; 'k' a constraint's, key its name); none
@@ -3590,24 +3686,20 @@ public:
     // `identity`: the owner column's identity sequence (SQ3).
     Expected<void> relink_sequence(std::string_view key, uint64_t owner, int16_t owner_col,
                                    std::vector<std::pair<uint64_t, int16_t>> defaults, bool identity = false);
-    struct SeqValue {
-        int64_t last{};
-        bool called{};
-    };
     // nextval: the next value under the definition (2200H past a bound
     // without CYCLE); the session's currval and lastval. It and setval write:
     // the writer taken (waited for), the transaction's cache of the state
     // written to its row before the commit.
-    Expected<int64_t> nextval(const Sequence& s);
+    Expected<int64_t> nextval(const Sequence& s) override;
     // setval and ALTER ... RESTART: the state set (22003 outside the bounds);
     // `remember`: the session's currval too (setval with is_called).
-    Expected<void> setval(const Sequence& s, int64_t v, bool called, bool remember);
-    Expected<SeqValue> sequence_value(const Sequence& s);
+    Expected<void> setval(const Sequence& s, int64_t v, bool called, bool remember) override;
+    Expected<SeqValue> sequence_value(const Sequence& s) override;
     // A view calls nextval or setval (its text says): a read of it may write.
     bool views_write_sequences() const;
     // The session's: the value its last nextval(s) gave; the last of any.
-    std::optional<int64_t> currval(uint64_t oid) const;
-    std::optional<std::pair<uint64_t, int64_t>> lastval() const;
+    std::optional<int64_t> currval(uint64_t oid) const override;
+    std::optional<std::pair<uint64_t, int64_t>> lastval() const override;
     // DISCARD SEQUENCES | ALL: the session's memory of them.
     void forget_sequences() noexcept;
 
@@ -3617,14 +3709,14 @@ public:
     // `used`: the columns decoded (the others NULL); null: all. `from`: the
     // rows from this row number (0: the first, in the table's order) on.
     Expected<void> stream(const Table& t, const std::function<Expected<bool> (int64_t, RowRef)>& fn,
-                          const std::vector<uint8_t>* used = nullptr, uint64_t from = 0);
+                          const std::vector<uint8_t>* used = nullptr, uint64_t from = 0) override;
     // The rows of `ids` as stream's (an id not in the table skipped).
     Expected<void> fetch(const Table& t, std::span<const int64_t> ids, const std::function<Expected<bool> (int64_t, RowRef)>& fn,
-                         const std::vector<uint8_t>* used = nullptr);
+                         const std::vector<uint8_t>* used = nullptr) override;
     // H-R7: its derived UNIQUE indexes (expressions, predicates), in their
     // creation's order: ON CONFLICT's arbiters.
     std::vector<const Index*> derived_unique_indexes(const Table& t);
-    Expected<std::vector<int64_t>> gin_lookup(uint64_t ctr, const GinQuery& q);
+    Expected<std::vector<int64_t>> gin_lookup(uint64_t ctr, const GinQuery& q) override;
     // The rows of a table read whole into batches (6.3), and their ids: for a
     // statement that writes to the table it reads.
     Expected<std::pair<Rows, std::vector<int64_t>>> read(const Table& t);
@@ -3667,13 +3759,13 @@ public:
     Expected<void> append_rows(Table& t, size_t n, const std::function<void (size_t, Row&)>& row_at);
     Expected<void> remove(const Table& t, int64_t rowid, const Row& old);
     // The row ids whose columns of the index are `key` (none when a value is NULL).
-    Expected<std::vector<int64_t>> lookup(uint64_t ctr, std::span<const Value> key);
+    Expected<std::vector<int64_t>> lookup(uint64_t ctr, std::span<const Value> key) override;
     // H-R7: a NULLS NOT DISTINCT index's: a NULL equal to a NULL.
     Expected<std::vector<int64_t>> lookup_nulls_equal(uint64_t ctr, std::span<const Value> key);
     // The row ids whose leading columns of the index are `eq` and whose next
     // column is within the bounds (nullptr: unbounded; a NULL bound: none).
     Expected<std::vector<int64_t>> lookup(uint64_t ctr, std::span<const Value> eq, const Value* lo, bool lo_strict,
-                                          const Value* hi, bool hi_strict);
+                                          const Value* hi, bool hi_strict) override;
 
     // P1e: the leaf a row of the partitioned table `t` is in (its RID's tag).
     Expected<std::shared_ptr<Table>> part_leaf(const Table& t, int64_t rid);
@@ -3707,17 +3799,14 @@ private:
     bool explicit_{};
     bool implicit_{};   // the transaction is a server's implicit one (set_implicit)
     bool aborted_{};
-    uint64_t version_{1};
-public:
-    // P1b: the partition trees made at `version_` (partition_tree's cache).
-    struct PartTrees {
-        uint64_t version{};
-        std::unordered_map<uint64_t, std::shared_ptr<const PartTree>> by_oid;
-    };
-    PartTrees part_trees_;
-private:
-    mutable std::shared_ptr<void> catalog_cache_;
 };
+// The store behind a statement's StoreAccess (Ctx::st), for the layers above
+// the engines (sql-storage, sql-session) that made the statement: Storage is
+// the only implementation of StoreAccess (docs/sql-catalog-split-design.md, 2.3).
+inline Storage& storage_of(StoreAccess& a) noexcept { return static_cast<Storage&>(a); }
+inline const Storage& storage_of(const StoreAccess& a) noexcept { return static_cast<const Storage&>(a); }
+inline Storage* storage_of(StoreAccess* a) noexcept { return static_cast<Storage*>(a); }
+
 
 // FK1: what a foreign key reads of its parent: the table, the unique key its
 // columns are, and for each of the key's columns the foreign key's position.
@@ -3728,11 +3817,11 @@ struct FkTarget {
     std::vector<int> child_cols;    // the child's columns, in the fk's order
     std::vector<int> parent_cols;   // the parent's, in the fk's order
 };
-Expected<FkTarget> fk_target(const Storage& st, const Table& child, const ForeignKey& fk);
+Expected<FkTarget> fk_target(const StoreAccess& st, const Table& child, const ForeignKey& fk);
 // PostgreSQL's pg_get_constraintdef of a foreign key, with the names now.
 // `shown`: pg_get_constraintdef's (the referenced table qualified when the
 // search path does not find it; else when its schema is not the child's).
-std::string fk_definition(const Storage& st, const Table& child, const ForeignKey& fk, bool shown = false);
+std::string fk_definition(const StoreAccess& st, const Table& child, const ForeignKey& fk, bool shown = false);
 
 // lock_timeout's and statement_timeout's text: milliseconds (0: none).
 std::chrono::milliseconds timeout_of(std::string_view t);
@@ -3742,7 +3831,10 @@ std::chrono::milliseconds timeout_of(std::string_view t);
 Expected<std::shared_ptr<External>> sequence_relation(std::shared_ptr<const Sequence> q);
 
 // pg_catalog's and information_schema's relations over the catalog (T-c4),
-// attached when a store is made.
+// attached when a store is made: `attach` the store's (Storage::attach).
+using AttachRelation = std::function<Expected<void> (std::shared_ptr<const External> e, uint64_t schema)>;
+Expected<void> attach_catalog_relations(StoreAccess& st, const AttachRelation& attach);
+// The same with the store's own attach.
 Expected<void> attach_catalog_relations(Storage& st);
 
 // The relations as the catalog numbers them (pg_class.oid, regclass:
@@ -3755,10 +3847,10 @@ struct RelationRef {
     char kind{};        // r, v, i, S
 };
 // The catalog's relations (cached for the catalog's version).
-const std::vector<RelationRef>& relation_refs(Storage& st);
+const std::vector<RelationRef>& relation_refs(StoreAccess& st);
 // One by its OID, by its key (rel_key); null when none.
-const RelationRef* relation_ref(Storage& st, uint64_t oid);
-const RelationRef* relation_ref_by_key(Storage& st, std::string_view key);
+const RelationRef* relation_ref(StoreAccess& st, uint64_t oid);
+const RelationRef* relation_ref_by_key(StoreAccess& st, std::string_view key);
 // An attached relation's OID: PostgreSQL's for its catalog's, else one of
 // 10000 + its place among the attached.
 uint64_t external_oid(std::string_view name, size_t place);
@@ -3818,17 +3910,17 @@ struct SqlKeyword {
 const std::vector<SqlKeyword>& sql_keywords();
 // pg_get_indexdef(oid[, column]): CREATE INDEX's text, or a column's name (1-based);
 // nothing for an OID of no index.
-std::optional<std::string> index_definition(Storage& st, uint64_t oid, int column);
+std::optional<std::string> index_definition(StoreAccess& st, uint64_t oid, int column);
 // G10: a comment (COMMENT ON) by PostgreSQL's OIDs (classoid 0: any catalog); a view's columns.
-std::optional<std::string> description_of(Storage& st, int64_t objoid, int64_t classoid, int64_t subid, bool shared);
+std::optional<std::string> description_of(StoreAccess& st, int64_t objoid, int64_t classoid, int64_t subid, bool shared);
 struct View;
-std::optional<std::vector<std::string>> view_column_names(Storage& st, const View& v);
+std::optional<std::vector<std::string>> view_column_names(StoreAccess& st, const View& v);
 // pg_get_constraintdef(oid): PRIMARY KEY (a), UNIQUE (a, b), CHECK ((expr)).
-std::optional<std::string> constraint_definition(Storage& st, uint64_t oid);
+std::optional<std::string> constraint_definition(StoreAccess& st, uint64_t oid);
 // pg_get_viewdef: a view's query as its SQL has it (by its PostgreSQL OID).
-std::optional<std::string> view_definition_of(Storage& st, uint64_t oid);
+std::optional<std::string> view_definition_of(StoreAccess& st, uint64_t oid);
 // current_database(), pg_database's: the file's name without its extension, memory in memory.
-std::string database_name(const Storage& st);
+std::string database_name(const StoreAccess& st);
 
 // The session of the statement that opens the catalog's relations (pg_settings,
 // pg_roles: its settings) and its storage (pg_class and the others: its
@@ -3836,14 +3928,14 @@ std::string database_name(const Storage& st);
 // session's), for the scope's life (run_external's).
 class SessionScope {
 public:
-    SessionScope(const class Session* s, Storage* st) noexcept;
+    SessionScope(const class Session* s, StoreAccess* st) noexcept;
     ~SessionScope();
     SessionScope(const SessionScope&) = delete;
     SessionScope& operator=(const SessionScope&) = delete;
 
 private:
     const class Session* saved_;
-    Storage* saved_st_;
+    StoreAccess* saved_st_;
 };
 
 

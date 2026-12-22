@@ -218,7 +218,7 @@ Expected<std::unique_ptr<Storage>> Storage::create(std::string oltp_path, bool o
     std::call_once(init, []{ InitMemoriaExplicit(); });
 
     std::unique_ptr<Storage> s(new Storage());
-    s->impl_ = std::make_unique<Impl>(Storage::Shared::make()); s->impl_->self = &*s;
+    s->impl_ = std::make_unique<Impl>(Storage::Shared::make()); s->impl_->self = &*s; s->catalog_ = &s->impl_->sc;
     auto& m = *s->impl_;
     LOGOS_TRY_VOID(catch_as_error([&]{
         if (!oltp_path.empty()) {
@@ -290,7 +290,7 @@ Expected<std::unique_ptr<Storage>> Storage::create(std::string oltp_path, bool o
         }));
         m.sh->durable = m.sh->commits;
     }
-    m.keep_committed(s->version_);
+    m.keep_committed(s->catalog_->version);
     LOGOS_TRY_VOID(attach_catalog_relations(*s));
     return std::move(s);
 }   // namespace storage_impl
@@ -367,7 +367,7 @@ Expected<std::unique_ptr<Storage>> Storage::open(std::string path, StoreKind kin
     }
     if (is_oltp || is_swmr) {
         std::unique_ptr<Storage> s(new Storage());
-        s->impl_ = std::make_unique<Impl>(Storage::Shared::make()); s->impl_->self = &*s;
+        s->impl_ = std::make_unique<Impl>(Storage::Shared::make()); s->impl_->self = &*s; s->catalog_ = &s->impl_->sc;
         auto& m = *s->impl_;
         m.sh->path = std::move(path);
         LOGOS_TRY_VOID(catch_as_error([&]{
@@ -392,7 +392,7 @@ Expected<std::unique_ptr<Storage>> Storage::open(std::string path, StoreKind kin
         auto l = m.load();
         m.drop_branch();
         LOGOS_TRY_VOID(std::move(l));
-        m.keep_committed(s->version_);
+        m.keep_committed(s->catalog_->version);
         LOGOS_TRY_VOID(attach_catalog_relations(*s));
         return std::move(s);
     }
@@ -401,7 +401,7 @@ Expected<std::unique_ptr<Storage>> Storage::open(std::string path, StoreKind kin
         return make_error(ErrorCode::INVALID_ARGUMENT, "{} is not a Memoria database (a memory store's image)", path);
     }
     std::unique_ptr<Storage> s(new Storage());
-    s->impl_ = std::make_unique<Impl>(Storage::Shared::make()); s->impl_->self = &*s;
+    s->impl_ = std::make_unique<Impl>(Storage::Shared::make()); s->impl_->self = &*s; s->catalog_ = &s->impl_->sc;
     s->impl_->sh->path = std::move(path);
     auto& m = *s->impl_;
     LOGOS_TRY_VOID(catch_as_error([&]{ m.store = load_memory_store(U8String(s->impl_->sh->path)); }));
@@ -413,7 +413,7 @@ Expected<std::unique_ptr<Storage>> Storage::open(std::string path, StoreKind kin
     auto l = m.load();
     m.drop_branch();
     LOGOS_TRY_VOID(std::move(l));
-    m.keep_committed(s->version_);
+    m.keep_committed(s->catalog_->version);
     LOGOS_TRY_VOID(attach_catalog_relations(*s));
     return std::move(s);
 }
@@ -577,8 +577,6 @@ Expected<void> Storage::save()
 
 Storage::~Storage() = default;
 
-const SessionCatalog& Storage::catalog() const noexcept { return impl_->sc; }
-SessionCatalog& Storage::catalog() noexcept { return impl_->sc; }
 namespace storage_impl {
 
 // The type's description (enum.hpp's) under the catalog's OIDs.

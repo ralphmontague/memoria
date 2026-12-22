@@ -127,7 +127,7 @@ std::vector<std::pair<std::string, std::string>> called_names(std::string_view t
     return r;
 }
 
-bool calls_writing_function(const Storage& st, std::string_view text, int depth)
+bool calls_writing_function(const StoreAccess& st, std::string_view text, int depth)
 {
     return scan_calls(text, [&](const std::string& w, bool call) {
         if (!call) return false;
@@ -145,7 +145,7 @@ bool calls_writing_function(const Storage& st, std::string_view text, int depth)
 // A function that names a store of branches' functions or views
 // (memoria_...), itself or by the functions it calls: the store's thread's,
 // whatever its volatility (G-R1: one ran on another thread).
-bool function_names_branches(const Storage& st, const Function& f, int depth)
+bool function_names_branches(const StoreAccess& st, const Function& f, int depth)
 {
     if ((f.language != "sql" && f.language != "plpgsql") || depth > 16) return false;
     return scan_calls(f.body, [&](const std::string& w, bool call) {
@@ -160,7 +160,7 @@ bool function_names_branches(const Storage& st, const Function& f, int depth)
     });
 }
 
-bool function_may_write(const Storage& st, const Function& f, int depth)
+bool function_may_write(const StoreAccess& st, const Function& f, int depth)
 {
     if (f.volatility != 'v') return false;
     // A C++ function: its registration says (sql::writes); none registered, it may.

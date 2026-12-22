@@ -68,7 +68,7 @@ Expected<void> Storage::set_cluster(const Storage& cluster)
         std::erase_if(csh.joined, [&](const auto& w) { return w.expired() || w.lock() == impl_->sh; });
         csh.joined.push_back(impl_->sh);
     }
-    impl_->bump(version_);
+    impl_->bump(catalog_->version);
     return {};
 }
 
@@ -82,7 +82,7 @@ Expected<std::unique_ptr<Storage>> Storage::open_cluster(std::string path, std::
     LOGOS_TRY(bool is_oltp, catch_as_error([&]{ return is_oltp_store(U8String(path)); }));
     if (!is_oltp) return make_error(ErrorCode::INVALID_ARGUMENT, "{} is not an OLTP store (a cluster's system database)", path);
     std::unique_ptr<Storage> s(new Storage());
-    s->impl_ = std::make_unique<Impl>(Storage::Shared::make()); s->impl_->self = &*s;
+    s->impl_ = std::make_unique<Impl>(Storage::Shared::make()); s->impl_->self = &*s; s->catalog_ = &s->impl_->sc;
     auto& m = *s->impl_;
     m.sh->path = std::move(path);
     bool kept = false;   // a head in doubt kept: its mark cleared below
@@ -108,7 +108,7 @@ Expected<std::unique_ptr<Storage>> Storage::open_cluster(std::string path, std::
     auto l = m.load();
     m.drop_branch();
     LOGOS_TRY_VOID(std::move(l));
-    m.keep_committed(s->version_);
+    m.keep_committed(s->catalog_->version);
     if (kept) {
         // C3's step 4 after a crash: an empty consistency point over the
         // kept head, the mark gone (the next open asks nothing).
@@ -174,7 +174,7 @@ Expected<void> Storage::set_cluster_superuser(std::string name)
         LOGOS_TRY(auto bytes, Impl::encode(o));
         LOGOS_TRY_VOID(m.obj_update(DatabaseOid, bytes));
         m.wcat().superuser = std::move(name);
-        version_++;
+        catalog_->version++;
         return {};
     }();
     LOGOS_TRY_VOID(end_statement(bool(r)));
@@ -358,12 +358,12 @@ Expected<void> Storage::end_with_cluster(bool ok, bool wrote)
         if (c.explicit_ || cm.open()) return;
         if (cm.sh->catalog.load() == cm.pub_) return;
         cm.restore_committed();
-        c.version_++;
-        cm.committed_version = c.version_;
-        m.bump(version_);
+        c.catalog_->version++;
+        cm.committed_version = c.catalog_->version;
+        m.bump(catalog_->version);
     };
     auto check_refs = [&]() -> Expected<void> {
-        if (!(ok && m.writing() && m.catalog_changed(version_))) return {};
+        if (!(ok && m.writing() && m.catalog_changed(catalog_->version))) return {};
         return on_cluster([&] { return check_new_role_refs(); });
     };
     if (!c.explicit_) {
@@ -378,7 +378,7 @@ Expected<void> Storage::end_with_cluster(bool ok, bool wrote)
         refresh_cluster();
         return r;
     }
-    const bool cwrote = cm.writing() && cm.catalog_changed(c.version_);
+    const bool cwrote = cm.writing() && cm.catalog_changed(c.catalog_->version);
     if (cwrote && !db_writes && !m.twriting()) wrote = false;
     if (!ok || !cwrote) {
         auto r = end_statement_local(ok, wrote);
@@ -412,14 +412,14 @@ Expected<void> Storage::end_with_cluster(bool ok, bool wrote)
             refresh_cluster();
             return r;
         }
-        m.bump(version_);
+        m.bump(catalog_->version);
         return end_statement_local(ok, wrote);
     }
     // Two phases. 1: the cluster prepared, its mark this database's OID and a
     // random half.
     const UUID mark(catalog().database_oid(), UUID::make_random().lo());
     auto p = on_cluster([&]() -> Expected<void> {
-        if (cm.catalog_changed(c.version_)) {
+        if (cm.catalog_changed(c.catalog_->version)) {
             LOGOS_TRY_VOID(cm.assign_keys());
         }
         LOGOS_TRY_VOID(catch_as_error([&]{ store::internal::prepare_two_phase(cm.owriter, mark); }));
@@ -460,7 +460,7 @@ Expected<void> Storage::end_with_cluster(bool ok, bool wrote)
     if (two_phase_hook) [[unlikely]] two_phase_hook(2);
     // 3: the cluster's commit (its head published; no IO).
     auto k = cl_commit();
-    m.bump(version_);
+    m.bump(catalog_->version);
     if (!k) {
         // Decided (recorded here) but not published in this process: the
         // cluster's reopen keeps it. The server's state is behind its store's.

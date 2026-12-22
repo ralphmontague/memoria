@@ -274,7 +274,7 @@ Unexpected no_function_for(std::string_view n, const std::vector<BExprP>& as)
 
 // G14: the range or multirange type a constructor's name names (a built-in's,
 // a user range's or its multirange's), if any.
-std::optional<SqlType> range_type_named(const Storage& st, std::string_view name)
+std::optional<SqlType> range_type_named(const StoreAccess& st, std::string_view name)
 {
     if (auto t = builtin_range_named(name)) return t;
     std::string_view schema, n = name;

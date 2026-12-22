@@ -16,6 +16,8 @@
 
 #include "../engine.hpp"
 
+#include <format>
+
 namespace memoria::sql {
 
 int Table::find(std::string_view col) const noexcept
@@ -90,6 +92,23 @@ const Row& rel_row(const PartTree& tree, uint64_t from, uint64_t to, const Row& 
     if (m.same()) return row;
     m.apply(row, scratch);
     return scratch;
+}
+
+std::string Index::gin_key_suffix() const
+{
+    if (!gin) return {};
+    const bool is_default = opclass.empty() || opclass == "jsonb_ops" || opclass == "array_ops" || opclass == "tsvector_ops"
+                            || opclass == "tsquery_ops";
+    if (is_default && opclass_params.empty()) return {};
+    std::string r = " " + (opclass.empty() ? std::string("tsvector_ops") : opclass);
+    if (!opclass_params.empty()) {
+        r += " (";
+        for (size_t i = 0; i < opclass_params.size(); i++) {
+            r += std::format("{}{}='{}'", i ? ", " : "", opclass_params[i].first, opclass_params[i].second);
+        }
+        r += ")";
+    }
+    return r;
 }
 
 }   // namespace memoria::sql

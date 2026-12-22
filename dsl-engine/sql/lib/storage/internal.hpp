@@ -2573,7 +2573,7 @@ struct Storage::Impl {
         // from", its delete leaving the value).
         if (auto it = cat().tables.find(k); it != cat().tables.end() && it->second->oid == t.oid) {
             wtable(k)->large = c;
-            bump(self->version_);
+            bump(self->catalog_->version);
         }
         else t.large = c;
         return heap(c);

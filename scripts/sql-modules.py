@@ -51,7 +51,7 @@ MODULES = [
     ('sql-front', ['lib/front/*', 'include/memoria/sql/parser.hpp', 'lib/sql_lower.cpp', 'lib/plpgsql.cpp', 'lib/plpgsql.hpp',
                    'lib/datalog.cpp', 'include/memoria/sql/datalog.hpp', 'include/memoria/sql/datalog_state.hpp',
                    'lib/dl_state.hpp', 'gen/datalog_parser*', 'gen/sql_parser*']),
-    ('sql-catalog', ['lib/catalog/*', 'lib/extensions.cpp']),
+    ('sql-catalog', ['lib/catalog/*', 'lib/extensions.cpp', 'lib/ts_catalog.cpp']),
     ('sql-exec', ['lib/exec/*', 'lib/relation.*', 'lib/eval.cpp', 'lib/exec.cpp', 'lib/jit.cpp', 'lib/rows.cpp', 'lib/rows.hpp',
                   'lib/spill.cpp', 'lib/spill.hpp', 'lib/external_sort.*', 'lib/explain.cpp', 'lib/functions.cpp',
                   'lib/native_call.cpp', 'lib/native_functions.cpp', 'include/memoria/sql/functions.hpp',
@@ -59,11 +59,17 @@ MODULES = [
                   # built-in functions that take the statement (Ctx)
                   'lib/pg_regex.cpp', 'lib/pg_tsearch.*', 'lib/pg_trgm.*', 'lib/pg_varbit.*',
                   # GIN's operator classes: pg_trgm's and tsvector's are the ports'
-                  'lib/gin.*']),
-    ('sql-analyze', ['lib/binder/*']),
+                  'lib/gin.*',
+                  # a row's partition, the leaves a read takes
+                  'lib/partition_rows.cpp']),
+    # The catalog's texts and trees that bind expressions (an index's, a view's,
+    # a partition bound's) and a table from its DDL, until the catalog keeps
+    # them resolved (M3); sql-exec calls them through AnalyzeOps (2.5 of
+    # docs/sql-catalog-split-design.md).
+    ('sql-analyze', ['lib/binder/*', 'lib/partition.cpp', 'lib/catalog_relations.cpp', 'lib/storage/table_def.*',
+                     'lib/sequence.cpp']),
     ('engine-datalog', ['lib/datalog_engine.cpp', 'include/memoria/sql/datalog_engine.hpp']),
-    ('sql-storage', ['lib/storage/*', 'lib/sequence.cpp', 'lib/partition.cpp', 'lib/ts_catalog.cpp',
-                     'lib/catalog_relations.cpp']),
+    ('sql-storage', ['lib/storage/*']),
     ('sql-session', ['lib/session/*', 'lib/plpgsql_exec.cpp', 'lib/cursor.cpp', 'lib/copy.*',
                      'lib/extensions.cpp', 'include/memoria/sql/database.hpp', 'include/memoria/sql/embedded.hpp',
                      'include/memoria/sql/inspect.hpp', 'include/memoria/sql/capi.h']),

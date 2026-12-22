@@ -70,7 +70,7 @@ Expected<void> Storage::create_type(std::shared_ptr<UserType> u)
         u->shown = sname == "public" || sname.empty() ? u->name : std::format("{}.{}", sname, u->name);
     }
     c.types[rel_key(u->schema, u->name)] = std::move(u);
-    version_++;
+    catalog_->version++;
     return {};
 }
 
@@ -98,7 +98,7 @@ Expected<void> Storage::redefine_type(std::shared_ptr<UserType> u)
             t = std::move(nt);
         }
         it->second = std::move(u);
-        version_++;
+        catalog_->version++;
         return {};
     }
     const int32_t from = it->second->mod;
@@ -123,7 +123,7 @@ Expected<void> Storage::redefine_type(std::shared_ptr<UserType> u)
     const int32_t to = u->mod;
     const uint64_t self = u->oid;
     it->second = std::move(u);
-    version_++;
+    catalog_->version++;
     std::vector<std::shared_ptr<UserType>> over;
     for (auto& [k, d]: c.types) {
         if (d->oid == self || (d->kind != 'c' && d->kind != 'd')) continue;
@@ -150,7 +150,7 @@ Expected<void> Storage::drop_type(uint64_t rid)
         LOGOS_TRY_VOID(m.write_on(temp_id(rid)));
         LOGOS_TRY_VOID(m.remove_object(rid));
         c.types.erase(it);
-        version_++;
+        catalog_->version++;
         return {};
     }
     return make_error(ErrorCode::INVALID_ARGUMENT, "no type {}", rid);
@@ -176,7 +176,7 @@ Expected<void> Storage::create_collation(std::shared_ptr<UserCollation> uc, Coll
     d.nsp_oid = catalog().pg_oid(uc->schema);
     LOGOS_TRY(uc->id, register_collation(std::move(d)));
     m.wcat().collations[rel_key(uc->schema, uc->name)] = std::move(uc);
-    version_++;
+    catalog_->version++;
     return {};
 }
 
@@ -216,7 +216,7 @@ Expected<void> Storage::move_collation(uint64_t rid, std::string_view name, uint
     LOGOS_TRY(uc->id, register_collation(std::move(d)));
     cs.erase(it);
     cs[rel_key(uc->schema, uc->name)] = std::move(uc);
-    version_++;
+    catalog_->version++;
     return {};
 }
 
@@ -229,7 +229,7 @@ Expected<void> Storage::drop_collation(uint64_t rid)
     LOGOS_TRY_VOID(m.write_on(temp_id(rid)));
     LOGOS_TRY_VOID(m.remove_object(rid));
     cs.erase(it);
-    version_++;
+    catalog_->version++;
     return {};
 }
 
@@ -315,7 +315,7 @@ Expected<void> Storage::put_ts_object(std::shared_ptr<tsearch::Object> x)
         x->oid = catalog().pg_oid(rid);
     }
     m.wcat().ts_objects[x->rid] = std::move(x);
-    version_++;
+    catalog_->version++;
     return {};
 }
 
@@ -326,7 +326,7 @@ Expected<void> Storage::drop_ts_object(uint64_t rid)
     LOGOS_TRY_VOID(m.write_on(temp_id(rid)));
     LOGOS_TRY_VOID(m.remove_object(rid));
     m.wcat().ts_objects.erase(rid);
-    version_++;
+    catalog_->version++;
     return {};
 }
 
@@ -342,7 +342,7 @@ Expected<void> Storage::create_extension(std::shared_ptr<Extension> x)
              .sql = x->version};
     LOGOS_TRY(x->oid, m.add_object(o, false));
     m.wcat().extensions[x->name] = std::move(x);
-    version_++;
+    catalog_->version++;
     return {};
 }
 
@@ -371,7 +371,7 @@ Expected<void> Storage::update_extension(uint64_t rid, std::string version, uint
     x->version = std::move(version);
     x->schema = schema;
     it->second = std::move(x);
-    version_++;
+    catalog_->version++;
     return {};
 }
 
@@ -384,7 +384,7 @@ Expected<void> Storage::drop_extension(uint64_t rid)
     LOGOS_TRY_VOID(m.write_on(false));
     LOGOS_TRY_VOID(m.remove_object(rid));
     xs.erase(it);
-    version_++;
+    catalog_->version++;
     return {};
 }
 
@@ -409,7 +409,7 @@ Expected<void> Storage::create_function(std::shared_ptr<Function> f)
     LOGOS_TRY_VOID(m.write_on(tmp));
     LOGOS_TRY(f->oid, m.add_object(o, tmp));
     m.wcat().functions[f->oid] = std::move(f);
-    version_++;
+    catalog_->version++;
     return {};
 }
 
@@ -459,7 +459,7 @@ Expected<void> Storage::replace_function(std::shared_ptr<Function> f)
     LOGOS_TRY(auto bytes, Impl::encode(o));
     LOGOS_TRY_VOID(m.obj_update(f->oid, bytes));
     it->second = std::move(f);
-    version_++;
+    catalog_->version++;
     return {};
 }
 
@@ -470,7 +470,7 @@ Expected<void> Storage::drop_function(uint64_t rid)
     LOGOS_TRY_VOID(m.write_on(temp_id(rid)));
     LOGOS_TRY_VOID(m.remove_object(rid));
     m.wcat().functions.erase(rid);
-    version_++;
+    catalog_->version++;
     return {};
 }
 
@@ -496,7 +496,7 @@ Expected<void> Storage::create_sequence(std::shared_ptr<Sequence> q)
     for (const auto& [t, c]: q->defaults) o.defaults.insert(o.defaults.end(), {t, uint64_t(c)});
     LOGOS_TRY(q->oid, m.add_object(o));
     m.wcat().sequences[rel_key(q->schema, q->name)] = std::move(q);
-    version_++;
+    catalog_->version++;
     return {};
 }
 
@@ -511,7 +511,7 @@ Expected<void> Storage::redefine_sequence(std::string_view key, std::shared_ptr<
     LOGOS_TRY(auto bytes, Impl::encode(o));
     LOGOS_TRY_VOID(m.obj_update(q->oid, bytes));
     it->second = std::move(q);
-    version_++;
+    catalog_->version++;
     return {};
 }
 
@@ -530,7 +530,7 @@ Expected<uint64_t> Storage::create_role(Role r)
             LOGOS_TRY(rid, c->create_role(std::move(r)));
             return {};
         }));
-        impl_->bump(version_);
+        impl_->bump(catalog_->version);
         return rid;
     }
     auto& m = *impl_;
@@ -542,7 +542,7 @@ Expected<uint64_t> Storage::create_role(Role r)
     r.oid = rid;
     std::string name = r.name;   // the key before r is moved
     m.wcat().roles.emplace(std::move(name), std::make_shared<const Role>(std::move(r)));
-    version_++;
+    catalog_->version++;
     return rid;
 }
 
@@ -566,7 +566,7 @@ Expected<void> Storage::forget_own_roles()
     w.roles = predefined_roles_map();
     w.predef_objs.clear();
     w.dbattrs.clear();
-    version_++;
+    catalog_->version++;
     return {};
 }
 
@@ -580,7 +580,7 @@ Expected<void> Storage::replace_role(Role r)
             if (!c->catalog().role_by_rid(r.oid)) [[unlikely]] return role_dropped(r.oid);
             return c->replace_role(std::move(r));
         }));
-        impl_->bump(version_);
+        impl_->bump(catalog_->version);
         return {};
     }
     auto& m = *impl_;
@@ -609,7 +609,7 @@ Expected<void> Storage::replace_role(Role r)
         }
         std::string name = r.name;
         m.wcat().roles[name] = std::make_shared<const Role>(std::move(r));
-        version_++;
+        catalog_->version++;
         return {};
     }
     LOGOS_TRY(auto o, m.object(r.oid));
@@ -629,7 +629,7 @@ Expected<void> Storage::replace_role(Role r)
     m.wcat().roles.erase(old->name);
     std::string name = r.name;
     m.wcat().roles.emplace(std::move(name), std::make_shared<const Role>(std::move(r)));
-    version_++;
+    catalog_->version++;
     return {};
 }
 
@@ -641,7 +641,7 @@ Expected<void> Storage::drop_role(uint64_t rid)
             if (!c->catalog().role_by_rid(rid)) [[unlikely]] return role_dropped(rid);
             return c->drop_role(rid);
         }));
-        impl_->bump(version_);
+        impl_->bump(catalog_->version);
         return {};
     }
     auto& m = *impl_;
@@ -651,7 +651,7 @@ Expected<void> Storage::drop_role(uint64_t rid)
     LOGOS_TRY_VOID(m.write_on(false));
     LOGOS_TRY_VOID(m.remove_object(rid));
     m.wcat().roles.erase(old->name);
-    version_++;
+    catalog_->version++;
     return {};
 }
 }   // namespace memoria::sql

@@ -780,7 +780,7 @@ Expected<std::string> partition_bound_checked(Storage& st, Ctx& ctx, const PartT
 
 Expected<void> create_partition(Prepared& p, Ctx& ctx, uint64_t schema)
 {
-    auto& st = *ctx.st;
+    auto& st = storage_of(*ctx.st);
     const Stmt& s = *p.stmt;
     const auto& bd = *s.part_bound;
     const auto pkey = st.catalog().resolve(s.part_parent_schema, s.part_parent);
@@ -1278,7 +1278,7 @@ Expected<std::shared_ptr<const Table>> partition_command_target(Storage& st, con
 // its containers, checked against its bound.
 Expected<void> attach_partition(Prepared& p, Ctx& ctx, const std::string& pkey)
 {
-    auto& st = *ctx.st;
+    auto& st = storage_of(*ctx.st);
     const Stmt& s = *p.stmt;
     LOGOS_TRY(auto parent, partition_command_target(st, pkey, s));
     LOGOS_TRY_VOID(must_own(*p.engine, parent->oid, "table", parent->name));
@@ -1470,7 +1470,7 @@ Expected<void> attach_partition(Prepared& p, Ctx& ctx, const std::string& pkey)
 // detach here (no reader waits for it); FINALIZE has no detach pending.
 Expected<void> detach_partition(Prepared& p, Ctx& ctx, const std::string& pkey)
 {
-    auto& st = *ctx.st;
+    auto& st = storage_of(*ctx.st);
     const Stmt& s = *p.stmt;
     LOGOS_TRY(auto parent, partition_command_target(st, pkey, s));
     LOGOS_TRY_VOID(must_own(*p.engine, parent->oid, "table", parent->name));
@@ -1808,7 +1808,7 @@ Expected<void> alter_partition(Prepared& p, const std::string& key, Ctx& ctx)
 
 Expected<void> create_table_as(Prepared& p, Ctx& ctx)
 {
-    auto& st = *ctx.st;
+    auto& st = storage_of(*ctx.st);
     const Stmt& s = *p.stmt;
     TextPool pool;
     std::vector<SqlType> pts;
@@ -1979,7 +1979,7 @@ Expected<void> lock_table(Prepared& p)
 
 Expected<void> refresh_matview(Prepared& p, Ctx& ctx)
 {
-    auto& st = *ctx.st;
+    auto& st = storage_of(*ctx.st);
     const Stmt& s = *p.stmt;
     LOGOS_TRY_VOID(schema_usage(*p.engine, s.schema));   // H-R15: as VACUUM's, before the name
     const auto key = st.catalog().resolve(s.schema, s.name);
