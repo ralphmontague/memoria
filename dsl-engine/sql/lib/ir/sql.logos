@@ -1,0 +1,501 @@
+// The SQL parse (grammars/sql.peg), an IR of the sql-ir module (docs/sql-ir-design.md,
+// R4): a schema a node of the grammar's %nodes, its code CAT_AST | the node's, each field at
+// the grammar's %fields key, the tree as the generated parser builds it. Made from the
+// grammar by scripts/sql-ir-items.py once, kept by hand after; sql.ir.grammars checks it
+// against the grammar. A field of mixed kinds is WAny (sums by role come with M4's reader).
+#![no_main]
+package memoria.sql.ir.sql;
+use logos.lang.writ.container;
+use logos.lang.writ.anyval;
+use logos.lang.writ.wmap;
+use logos.lang.writ.objdata;
+use logos.lang.slice;
+use logos.lang.ptr;
+use logos.lang.option;
+use logos.lang.result;
+use logos.mem.writ.el_ir;
+
+// Keys (%fields): NAME 1, ITEMS 2, VALUE 3, OP 4, LHS 5, RHS 6, ARGS 7, QUERY 8, TYPE 9, ALIAS
+// 10, COLS 11, WHERE 12, FROM 13, GROUP 14, HAVING 15, ORDER 16, LIMIT 17, WITH 18, BODY 19,
+// DISTINCT 20, NEG 21, ALL 22, KIND 23, QUAL 24, STAR 25, FILTER 26, OVER 27, PARTITION 28,
+// FRAME 29, ELSE 30, SETS 31, RETURNING 32, CONFLICT 33, TARGET 34, TABLE 35, UNIQUE 36,
+// IF_EXISTS 37, RECURSIVE 38, SYMMETRIC 39, NATURAL 40, NULLS 41, DESC 42, MODS 43, TZ 44,
+// ESCAPE 45, TAIL 46, SCHEMA 47, FORMAT 48, QUOTES 49, SRC_LINE 50, SRC_SPAN 51.
+
+pub schema Script : code(0x0001000000000001) { items: WSeq<WAny> = 2, span: i64 = 51 }
+pub schema Identifier : code(0x0001000000000002) { value: &str = 3, span: i64 = 51 }
+pub schema List : code(0x0001000000000003) { name: Option<WRef<Identifier>> = 1, items: Option<WSeq<WAny>> = 2, value: Option<WAny> = 3, op: Option<&str> = 4, lhs: Option<WRef<JsonBehavior>> = 5, rhs: Option<WRef<JsonBehavior>> = 6, span: i64 = 51 }
+pub schema Explain : code(0x000100000000000A) { name: Option<WRef<Identifier>> = 1, items: Option<WRef<List>> = 2, args: Option<WRef<List>> = 7, query: Option<WRef<QueryExpr>> = 8, span: i64 = 51 }
+pub schema CreateTable : code(0x000100000000000B) { name: WAny = 1, value: Option<WRef<PartBound>> = 3, op: Option<WRef<Word>> = 4, with_: Option<WRef<List>> = 18, body: Option<WAny> = 19, kind: Option<&str> = 23, partition: Option<WRef<PartSpec>> = 28, target: Option<WAny> = 34, if_exists: Option<WAny> = 37, span: i64 = 51 }
+pub schema TableElems : code(0x000100000000000C) { items: Option<WSeq<WAny>> = 2, span: i64 = 51 }
+pub schema TableAs : code(0x000100000000000D) { name: Option<WRef<Identifier>> = 1, value: Option<WRef<Word>> = 3, op: Option<WRef<Word>> = 4, args: Option<WRef<List>> = 7, query: Option<WRef<QueryExpr>> = 8, cols: Option<WRef<List>> = 11, with_: Option<WRef<List>> = 18, span: i64 = 51 }
+pub schema NamedConstraint : code(0x000100000000000E) { name: WRef<Identifier> = 1, value: WAny = 3, neg: Option<&str> = 21, span: i64 = 51 }
+pub schema Check : code(0x000100000000000F) { value: WAny = 3, span: i64 = 51 }
+pub schema PrimaryKey : code(0x0001000000000010) { cols: Option<WRef<List>> = 11, tail: Option<WRef<List>> = 46, span: i64 = 51 }
+pub schema UniqueKey : code(0x0001000000000011) { cols: Option<WRef<List>> = 11, tail: Option<WRef<List>> = 46, span: i64 = 51 }
+pub schema ColumnDef : code(0x0001000000000012) { name: WRef<Identifier> = 1, items: WSeq<WAny> = 2, ty: Option<WAny> = 9, span: i64 = 51 }
+pub schema NotNull : code(0x0001000000000013) { span: i64 = 51 }
+pub schema Nullable : code(0x0001000000000014) { span: i64 = 51 }
+pub schema DefaultValue : code(0x0001000000000015) { value: Option<WAny> = 3, span: i64 = 51 }
+pub schema ConstraintName : code(0x0001000000000016) { name: WRef<Identifier> = 1, span: i64 = 51 }
+pub schema CreateIndex : code(0x0001000000000017) { name: Option<WRef<Identifier>> = 1, value: Option<&str> = 3, op: Option<&str> = 4, cols: WRef<List> = 11, where_: Option<WAny> = 12, with_: Option<WRef<List>> = 18, all: Option<&str> = 22, table: WAny = 35, unique: Option<&str> = 36, if_exists: Option<WAny> = 37, nulls: Option<WRef<Word>> = 41, tail: Option<WRef<List>> = 46, span: i64 = 51 }
+pub schema IndexCol : code(0x0001000000000018) { name: Option<WRef<Identifier>> = 1, value: Option<WAny> = 3, op: Option<WRef<Qname>> = 4, rhs: Option<WRef<CollClause>> = 6, nulls: Option<WRef<NullsOrder>> = 41, desc: Option<&str> = 42, span: i64 = 51 }
+pub schema CreateView : code(0x0001000000000019) { name: WAny = 1, value: Option<WRef<Word>> = 3, op: Option<WAny> = 4, query: WRef<QueryExpr> = 8, cols: Option<WRef<List>> = 11, with_: Option<WRef<List>> = 18, kind: Option<&str> = 23, span: i64 = 51 }
+pub schema Drop : code(0x000100000000001A) { op: Option<&str> = 4, cols: WRef<List> = 11, all: Option<&str> = 22, kind: WAny = 23, if_exists: Option<WAny> = 37, span: i64 = 51 }
+pub schema Insert : code(0x000100000000001B) { name: WAny = 1, query: WAny = 8, alias: Option<WRef<Identifier>> = 10, cols: Option<WRef<List>> = 11, kind: Option<WRef<Word>> = 23, returning: Option<WRef<List>> = 32, conflict: Option<WRef<OnConflict>> = 33, span: i64 = 51 }
+pub schema OnConflict : code(0x000100000000001C) { value: WAny = 3, target: Option<WAny> = 34, span: i64 = 51 }
+pub schema ConflictCols : code(0x000100000000001D) { cols: WRef<List> = 11, where_: Option<WAny> = 12, span: i64 = 51 }
+pub schema ConflictConstraint : code(0x000100000000001E) { name: WRef<Identifier> = 1, span: i64 = 51 }
+pub schema DoNothing : code(0x000100000000001F) { span: i64 = 51 }
+pub schema DoUpdate : code(0x0001000000000020) { where_: Option<WAny> = 12, sets: WRef<List> = 31, span: i64 = 51 }
+pub schema SetItem : code(0x0001000000000021) { name: Option<WRef<Identifier>> = 1, value: Option<WAny> = 3, args: Option<WRef<List>> = 7, cols: Option<WRef<List>> = 11, target: Option<WRef<List>> = 34, span: i64 = 51 }
+pub schema Update : code(0x0001000000000022) { name: WAny = 1, alias: Option<WAny> = 10, where_: Option<WAny> = 12, from_: Option<WRef<List>> = 13, kind: Option<&str> = 23, sets: WRef<List> = 31, returning: Option<WRef<List>> = 32, span: i64 = 51 }
+pub schema Delete : code(0x0001000000000023) { name: WAny = 1, alias: Option<WAny> = 10, where_: Option<WAny> = 12, from_: Option<WRef<List>> = 13, kind: Option<&str> = 23, returning: Option<WRef<List>> = 32, span: i64 = 51 }
+pub schema Begin : code(0x0001000000000024) { items: Option<WRef<List>> = 2, span: i64 = 51 }
+pub schema Commit : code(0x0001000000000025) { value: Option<WRef<LitStr>> = 3, op: Option<&str> = 4, span: i64 = 51 }
+pub schema Rollback : code(0x0001000000000026) { name: Option<WAny> = 1, span: i64 = 51 }
+pub schema Savepoint : code(0x0001000000000027) { name: WRef<Identifier> = 1, span: i64 = 51 }
+pub schema Release : code(0x0001000000000028) { name: WRef<Identifier> = 1, span: i64 = 51 }
+pub schema Truncate : code(0x0001000000000029) { value: Option<&str> = 3, op: Option<WRef<SeqOpt>> = 4, cols: WRef<List> = 11, span: i64 = 51 }
+pub schema AlterRename : code(0x000100000000002A) { name: WAny = 1, kind: WAny = 23, target: WRef<Identifier> = 34, if_exists: Option<WAny> = 37, span: i64 = 51 }
+pub schema Qname : code(0x000100000000002B) { name: WAny = 1, with_: Option<WRef<List>> = 18, schema_: Option<WAny> = 47, span: i64 = 51 }
+pub schema CreateSchema : code(0x000100000000002C) { name: Option<WRef<Identifier>> = 1, items: WRef<List> = 2, target: Option<WRef<RoleSpec>> = 34, if_exists: Option<WAny> = 37, span: i64 = 51 }
+pub schema SetVar : code(0x000100000000002D) { name: WAny = 1, items: Option<WRef<List>> = 2, op: Option<&str> = 4, target: Option<WRef<Word>> = 34, span: i64 = 51 }
+pub schema Show : code(0x000100000000002E) { name: WAny = 1, span: i64 = 51 }
+pub schema AlterTable : code(0x000100000000002F) { name: WAny = 1, items: Option<WSeq<WAny>> = 2, value: WAny = 3, all: Option<&str> = 22, kind: Option<&str> = 23, if_exists: Option<WAny> = 37, span: i64 = 51 }
+pub schema AddColumn : code(0x0001000000000030) { value: WRef<ColumnDef> = 3, if_exists: Option<WAny> = 37, span: i64 = 51 }
+pub schema DropColumn : code(0x0001000000000031) { name: WRef<Identifier> = 1, op: Option<&str> = 4, if_exists: Option<WAny> = 37, span: i64 = 51 }
+pub schema QueryExpr : code(0x0001000000000032) { op: WSeq<WRef<List>> = 4, order: Option<WRef<List>> = 16, limit: WSeq<WAny> = 17, with_: Option<WRef<WithClause>> = 18, body: WAny = 19, span: i64 = 51 }
+pub schema WithClause : code(0x0001000000000033) { items: WSeq<WRef<Cte>> = 2, recursive: Option<&str> = 38, span: i64 = 51 }
+pub schema Cte : code(0x0001000000000034) { name: WRef<Identifier> = 1, query: WAny = 8, cols: Option<WRef<List>> = 11, span: i64 = 51 }
+pub schema SetOp : code(0x0001000000000035) { op: &str = 4, lhs: WAny = 5, rhs: WAny = 6, all: Option<&str> = 22, span: i64 = 51 }
+pub schema Values : code(0x0001000000000036) { items: WSeq<WRef<List>> = 2, span: i64 = 51 }
+pub schema Select : code(0x0001000000000037) { items: Option<WRef<List>> = 2, where_: Option<WAny> = 12, from_: Option<WRef<List>> = 13, group: Option<WRef<List>> = 14, having: Option<WAny> = 15, distinct: Option<WRef<DistinctClause>> = 20, star: Option<&str> = 25, target: Option<WRef<List>> = 34, span: i64 = 51 }
+pub schema DistinctClause : code(0x0001000000000038) { op: &str = 4, args: Option<WRef<List>> = 7, span: i64 = 51 }
+pub schema StarItem : code(0x0001000000000039) { qual: Option<WRef<Identifier>> = 24, schema_: Option<WRef<Identifier>> = 47, span: i64 = 51 }
+pub schema SelectItem : code(0x000100000000003A) { value: WAny = 3, alias: Option<WRef<Identifier>> = 10, span: i64 = 51 }
+pub schema Join : code(0x000100000000003B) { value: Option<WAny> = 3, lhs: WAny = 5, rhs: WAny = 6, kind: Option<WAny> = 23, natural: Option<&str> = 40, span: i64 = 51 }
+pub schema JoinType : code(0x000100000000003C) { op: &str = 4, span: i64 = 51 }
+pub schema OnCond : code(0x000100000000003D) { value: WAny = 3, span: i64 = 51 }
+pub schema UsingCols : code(0x000100000000003E) { cols: WRef<List> = 11, span: i64 = 51 }
+pub schema SubqueryRef : code(0x000100000000003F) { query: WRef<QueryExpr> = 8, alias: Option<WRef<TableAlias>> = 10, span: i64 = 51 }
+pub schema Lateral : code(0x0001000000000040) { value: WAny = 3, span: i64 = 51 }
+pub schema TableRef : code(0x0001000000000041) { name: WAny = 1, op: Option<WRef<Identifier>> = 4, args: Option<WRef<FuncArgs>> = 7, alias: Option<WRef<TableAlias>> = 10, kind: Option<&str> = 23, span: i64 = 51 }
+pub schema FuncArgs : code(0x0001000000000042) { args: Option<WRef<List>> = 7, span: i64 = 51 }
+pub schema TableAlias : code(0x0001000000000043) { name: Option<&str> = 1, items: Option<WRef<List>> = 2, cols: Option<WRef<List>> = 11, span: i64 = 51 }
+pub schema OrderItem : code(0x0001000000000044) { value: WAny = 3, nulls: Option<WRef<NullsOrder>> = 41, desc: Option<&str> = 42, span: i64 = 51 }
+pub schema NullsOrder : code(0x0001000000000045) { op: &str = 4, span: i64 = 51 }
+pub schema LimitN : code(0x0001000000000046) { value: Option<WAny> = 3, all: Option<&str> = 22, span: i64 = 51 }
+pub schema OffsetN : code(0x0001000000000047) { value: WAny = 3, span: i64 = 51 }
+pub schema FetchOne : code(0x0001000000000048) { span: i64 = 51 }
+pub schema RenameColumn : code(0x0001000000000049) { name: WRef<Identifier> = 1, op: Option<&str> = 4, target: WRef<Identifier> = 34, span: i64 = 51 }
+pub schema Checkpoint : code(0x000100000000004A) { span: i64 = 51 }
+pub schema Deallocate : code(0x000100000000004B) { name: Option<WRef<Identifier>> = 1, span: i64 = 51 }
+pub schema DeclareCursor : code(0x000100000000004C) { name: WRef<Identifier> = 1, items: WRef<List> = 2, op: Option<WRef<CursorOpt>> = 4, query: WRef<QueryExpr> = 8, span: i64 = 51 }
+pub schema FetchCursor : code(0x000100000000004D) { name: WRef<Identifier> = 1, value: Option<WRef<FetchDir>> = 3, op: &str = 4, span: i64 = 51 }
+pub schema CloseCursor : code(0x000100000000004E) { name: Option<WRef<Identifier>> = 1, span: i64 = 51 }
+pub schema FetchDir : code(0x000100000000004F) { value: Option<WAny> = 3, op: Option<&str> = 4, all: Option<&str> = 22, span: i64 = 51 }
+pub schema TypeName : code(0x0001000000000050) { name: WAny = 1, op: Option<&str> = 4, rhs: Option<WRef<IvFields>> = 6, mods: Option<WRef<TypeMods>> = 43, tz: Option<WRef<TimeZone>> = 44, schema_: Option<WRef<Identifier>> = 47, span: i64 = 51 }
+pub schema TypeMods : code(0x0001000000000051) { lhs: &str = 5, rhs: Option<WRef<IntMod>> = 6, span: i64 = 51 }
+pub schema IntMod : code(0x0001000000000052) { value: &str = 3, neg: Option<&str> = 21, span: i64 = 51 }
+pub schema TimeZone : code(0x0001000000000053) { op: &str = 4, span: i64 = 51 }
+pub schema Binop : code(0x000100000000005A) { op: WAny = 4, lhs: WAny = 5, rhs: WAny = 6, span: i64 = 51 }
+pub schema Unary : code(0x000100000000005B) { value: WAny = 3, op: WAny = 4, span: i64 = 51 }
+pub schema Is : code(0x000100000000005C) { op: &str = 4, lhs: WAny = 5, rhs: Option<WAny> = 6, neg: Option<&str> = 21, span: i64 = 51 }
+pub schema Quantified : code(0x000100000000005D) { op: WAny = 4, lhs: WAny = 5, rhs: Option<WAny> = 6, query: Option<WRef<QueryExpr>> = 8, neg: Option<&str> = 21, all: &str = 22, span: i64 = 51 }
+pub schema Between : code(0x000100000000005E) { lhs: WAny = 5, args: WSeq<WAny> = 7, neg: Option<&str> = 21, symmetric: Option<&str> = 39, span: i64 = 51 }
+pub schema InQuery : code(0x000100000000005F) { lhs: WAny = 5, query: WRef<QueryExpr> = 8, neg: Option<&str> = 21, span: i64 = 51 }
+pub schema InList : code(0x0001000000000060) { lhs: WAny = 5, args: WRef<List> = 7, neg: Option<&str> = 21, span: i64 = 51 }
+pub schema Like : code(0x0001000000000061) { op: &str = 4, lhs: WAny = 5, rhs: WAny = 6, neg: Option<&str> = 21, escape: Option<WAny> = 45, span: i64 = 51 }
+pub schema Cast : code(0x0001000000000062) { value: WAny = 3, op: Option<&str> = 4, rhs: Option<WRef<IvFields>> = 6, ty: WAny = 9, span: i64 = 51 }
+pub schema LitInt : code(0x0001000000000063) { value: &str = 3, op: Option<&str> = 4, span: i64 = 51 }
+pub schema LitDec : code(0x0001000000000064) { value: &str = 3, op: Option<&str> = 4, span: i64 = 51 }
+pub schema LitStr : code(0x0001000000000065) { value: &str = 3, span: i64 = 51 }
+pub schema LitNull : code(0x0001000000000066) { span: i64 = 51 }
+pub schema LitBool : code(0x0001000000000067) { value: &str = 3, span: i64 = 51 }
+pub schema ParamRef : code(0x0001000000000068) { value: &str = 3, span: i64 = 51 }
+pub schema Exists : code(0x0001000000000069) { query: WRef<QueryExpr> = 8, span: i64 = 51 }
+pub schema Subquery : code(0x000100000000006A) { query: WRef<QueryExpr> = 8, span: i64 = 51 }
+pub schema Paren : code(0x000100000000006B) { items: WSeq<WAny> = 2, span: i64 = 51 }
+pub schema Row : code(0x000100000000006C) { args: Option<WRef<List>> = 7, span: i64 = 51 }
+pub schema Case : code(0x000100000000006D) { items: WSeq<WRef<When>> = 2, value: Option<WAny> = 3, else_: Option<WAny> = 30, span: i64 = 51 }
+pub schema When : code(0x000100000000006E) { lhs: WAny = 5, rhs: WAny = 6, span: i64 = 51 }
+pub schema Func : code(0x000100000000006F) { name: WAny = 1, args: Option<WAny> = 7, order: Option<WRef<List>> = 16, distinct: Option<&str> = 20, star: Option<&str> = 25, filter: Option<WAny> = 26, over: Option<WRef<Window>> = 27, tail: Option<WRef<CallTail>> = 46, span: i64 = 51 }
+pub schema Trim : code(0x0001000000000070) { op: Option<&str> = 4, args: WRef<TrimArgs> = 7, span: i64 = 51 }
+pub schema TrimArgs : code(0x0001000000000071) { value: Option<WAny> = 3, args: Option<WRef<List>> = 7, tail: Option<WAny> = 46, span: i64 = 51 }
+pub schema TrimFrom : code(0x0001000000000072) { args: WRef<List> = 7, span: i64 = 51 }
+pub schema CallTail : code(0x0001000000000073) { value: Option<WAny> = 3, op: &str = 4, lhs: WAny = 5, rhs: Option<WAny> = 6, span: i64 = 51 }
+pub schema Column : code(0x0001000000000074) { name: WRef<Identifier> = 1, qual: Option<WRef<Identifier>> = 24, star: Option<&str> = 25, schema_: Option<WRef<Identifier>> = 47, span: i64 = 51 }
+pub schema Word : code(0x0001000000000075) { name: Option<WAny> = 1, value: Option<WAny> = 3, op: Option<&str> = 4, cols: Option<WRef<List>> = 11, neg: Option<&str> = 21, span: i64 = 51 }
+pub schema Window : code(0x0001000000000076) { name: Option<WRef<Identifier>> = 1, order: Option<WRef<List>> = 16, partition: Option<WRef<List>> = 28, frame: Option<WRef<WindowFrame>> = 29, target: Option<WRef<Identifier>> = 34, span: i64 = 51 }
+pub schema WindowFrame : code(0x0001000000000077) { op: &str = 4, lhs: WRef<FrameBound> = 5, rhs: Option<WRef<FrameBound>> = 6, kind: Option<WRef<Word>> = 23, span: i64 = 51 }
+pub schema FrameBound : code(0x0001000000000078) { value: Option<WAny> = 3, op: Option<&str> = 4, kind: Option<&str> = 23, span: i64 = 51 }
+pub schema ArrayType : code(0x0001000000000079) { ty: WRef<TypeName> = 9, span: i64 = 51 }
+pub schema ArrayCtor : code(0x000100000000007A) { args: Option<WRef<List>> = 7, query: Option<WRef<QueryExpr>> = 8, span: i64 = 51 }
+pub schema Subscript : code(0x000100000000007B) { value: Option<WAny> = 3, op: Option<&str> = 4, lhs: Option<WAny> = 5, rhs: Option<WAny> = 6, span: i64 = 51 }
+pub schema OperatorRef : code(0x000100000000007C) { op: &str = 4, schema_: Option<WRef<Identifier>> = 47, span: i64 = 51 }
+pub schema Field : code(0x000100000000007D) { name: Option<WRef<Identifier>> = 1, value: WAny = 3, op: Option<&str> = 4, span: i64 = 51 }
+pub schema References : code(0x000100000000007E) { name: WAny = 1, items: WSeq<WRef<FkOpt>> = 2, cols: Option<WRef<List>> = 11, span: i64 = 51 }
+pub schema CursorOpt : code(0x000100000000007F) { op: &str = 4, span: i64 = 51 }
+pub schema FetchNeg : code(0x0001000000000080) { value: &str = 3, span: i64 = 51 }
+pub schema Collate : code(0x0001000000000081) { name: WAny = 1, value: WAny = 3, span: i64 = 51 }
+pub schema Prepare : code(0x0001000000000082) { name: WRef<Identifier> = 1, items: Option<WRef<List>> = 2, value: WAny = 3, span: i64 = 51 }
+pub schema Execute : code(0x0001000000000083) { name: WRef<Identifier> = 1, args: Option<WRef<List>> = 7, span: i64 = 51 }
+pub schema DefaultExpr : code(0x0001000000000084) { span: i64 = 51 }
+pub schema DefaultValues : code(0x0001000000000085) { span: i64 = 51 }
+pub schema GenericOpt : code(0x0001000000000086) { name: &str = 1, value: Option<&str> = 3, span: i64 = 51 }
+pub schema Maintenance : code(0x0001000000000087) { name: Option<WAny> = 1, items: Option<WRef<List>> = 2, value: Option<&str> = 3, op: &str = 4, cols: Option<WRef<List>> = 11, kind: Option<&str> = 23, span: i64 = 51 }
+pub schema TxnMode : code(0x0001000000000088) { value: Option<&str> = 3, op: &str = 4, span: i64 = 51 }
+pub schema SetTransaction : code(0x0001000000000089) { items: Option<WRef<List>> = 2, value: Option<WRef<LitStr>> = 3, op: Option<&str> = 4, span: i64 = 51 }
+pub schema QmarkOp : code(0x000100000000008A) { op: Option<&str> = 4, span: i64 = 51 }
+pub schema NamedArg : code(0x000100000000008B) { name: WRef<Identifier> = 1, value: WAny = 3, span: i64 = 51 }
+pub schema VariadicArg : code(0x000100000000008C) { value: WAny = 3, span: i64 = 51 }
+pub schema JsonCtor : code(0x000100000000008D) { op: &str = 4, args: Option<WAny> = 7, query: Option<WRef<QueryExpr>> = 8, order: Option<WRef<List>> = 16, filter: Option<WAny> = 26, over: Option<WRef<Window>> = 27, returning: Option<WRef<JsonReturning>> = 32, unique: Option<WRef<Word>> = 36, nulls: Option<WRef<Word>> = 41, format: Option<WRef<JsonFormat>> = 48, span: i64 = 51 }
+pub schema JsonArg : code(0x000100000000008E) { value: WAny = 3, format: Option<WRef<JsonFormat>> = 48, span: i64 = 51 }
+pub schema JsonKv : code(0x000100000000008F) { lhs: WAny = 5, rhs: WRef<JsonArg> = 6, span: i64 = 51 }
+pub schema JsonFormat : code(0x0001000000000090) { value: Option<WRef<Identifier>> = 3, span: i64 = 51 }
+pub schema JsonReturning : code(0x0001000000000091) { ty: WAny = 9, format: Option<WRef<JsonFormat>> = 48, span: i64 = 51 }
+pub schema IsJson : code(0x0001000000000092) { lhs: WAny = 5, neg: Option<&str> = 21, kind: Option<&str> = 23, unique: Option<WRef<Word>> = 36, span: i64 = 51 }
+pub schema JsonFunc : code(0x0001000000000093) { value: WRef<JsonArg> = 3, op: &str = 4, lhs: Option<WRef<List>> = 5, rhs: WAny = 6, args: Option<WRef<List>> = 7, kind: Option<WRef<Word>> = 23, returning: Option<WRef<JsonReturning>> = 32, quotes: Option<WRef<Word>> = 49, span: i64 = 51 }
+pub schema JsonBehavior : code(0x0001000000000094) { value: Option<WAny> = 3, op: &str = 4, kind: Option<&str> = 23, span: i64 = 51 }
+pub schema JsonTable : code(0x0001000000000095) { name: Option<WRef<Identifier>> = 1, value: WRef<JsonArg> = 3, lhs: Option<WRef<List>> = 5, rhs: WAny = 6, args: Option<WRef<List>> = 7, alias: Option<WRef<TableAlias>> = 10, cols: WRef<List> = 11, span: i64 = 51 }
+pub schema JsonTableCol : code(0x0001000000000096) { name: Option<WAny> = 1, op: Option<&str> = 4, lhs: Option<WRef<List>> = 5, rhs: Option<WRef<LitStr>> = 6, ty: Option<WAny> = 9, cols: Option<WRef<List>> = 11, kind: Option<WRef<Word>> = 23, format: Option<WRef<JsonFormat>> = 48, quotes: Option<WRef<Word>> = 49, span: i64 = 51 }
+pub schema GroupingSet : code(0x0001000000000097) { items: Option<WAny> = 2, op: Option<&str> = 4, span: i64 = 51 }
+pub schema Discard : code(0x0001000000000098) { op: &str = 4, span: i64 = 51 }
+pub schema Notify : code(0x0001000000000099) { name: Option<WRef<Identifier>> = 1, value: Option<WRef<LitStr>> = 3, op: &str = 4, span: i64 = 51 }
+pub schema Copy : code(0x000100000000009A) { name: Option<WAny> = 1, items: Option<WRef<List>> = 2, value: WAny = 3, op: &str = 4, query: Option<WAny> = 8, cols: Option<WRef<List>> = 11, where_: Option<WRef<List>> = 12, kind: Option<&str> = 23, tail: Option<WRef<CopyOpt>> = 46, format: Option<WRef<CopyOpt>> = 48, span: i64 = 51 }
+pub schema CopyOpt : code(0x000100000000009B) { name: Option<WAny> = 1, value: Option<WAny> = 3, op: Option<&str> = 4, span: i64 = 51 }
+pub schema TableLike : code(0x000100000000009C) { name: WAny = 1, items: WSeq<WRef<Word>> = 2, span: i64 = 51 }
+pub schema IvFields : code(0x000100000000009D) { op: &str = 4, mods: Option<WRef<TypeMods>> = 43, span: i64 = 51 }
+pub schema CreateSequence : code(0x000100000000009E) { name: WAny = 1, items: WSeq<WRef<SeqOpt>> = 2, kind: Option<&str> = 23, if_exists: Option<WAny> = 37, span: i64 = 51 }
+pub schema AlterSequence : code(0x000100000000009F) { name: WAny = 1, items: WSeq<WRef<SeqOpt>> = 2, if_exists: Option<WAny> = 37, span: i64 = 51 }
+pub schema SeqOpt : code(0x00010000000000A0) { name: Option<&str> = 1, value: Option<WAny> = 3, op: &str = 4, ty: Option<WAny> = 9, neg: Option<&str> = 21, span: i64 = 51 }
+pub schema AlterDefault : code(0x00010000000000A1) { name: WRef<Identifier> = 1, value: Option<WAny> = 3, span: i64 = 51 }
+pub schema IdentityCol : code(0x00010000000000A2) { items: Option<WRef<List>> = 2, op: &str = 4, span: i64 = 51 }
+pub schema AlterIdentity : code(0x00010000000000A3) { name: WRef<Identifier> = 1, items: Option<WSeq<WAny>> = 2, value: Option<WRef<IdentityCol>> = 3, op: Option<&str> = 4, if_exists: Option<WAny> = 37, span: i64 = 51 }
+pub schema CreateDatabase : code(0x00010000000000A4) { name: WRef<Identifier> = 1, items: WSeq<WRef<DbOpt>> = 2, span: i64 = 51 }
+pub schema DropDatabase : code(0x00010000000000A5) { name: WRef<Identifier> = 1, items: Option<WRef<List>> = 2, if_exists: Option<WAny> = 37, span: i64 = 51 }
+pub schema AlterDatabase : code(0x00010000000000A6) { name: WRef<Identifier> = 1, items: Option<WSeq<WRef<DbOpt>>> = 2, value: Option<WRef<SetVar>> = 3, op: Option<&str> = 4, kind: Option<WRef<Identifier>> = 23, target: Option<WRef<Identifier>> = 34, span: i64 = 51 }
+pub schema DbOpt : code(0x00010000000000A7) { name: &str = 1, value: WAny = 3, op: Option<&str> = 4, span: i64 = 51 }
+pub schema FetchTies : code(0x00010000000000A8) { value: Option<WAny> = 3, span: i64 = 51 }
+pub schema ForeignKey : code(0x00010000000000A9) { value: WRef<References> = 3, cols: WRef<List> = 11, span: i64 = 51 }
+pub schema AddConstraint : code(0x00010000000000AA) { name: Option<WRef<Identifier>> = 1, value: WAny = 3, neg: Option<WAny> = 21, span: i64 = 51 }
+pub schema DropConstraint : code(0x00010000000000AB) { name: WRef<Identifier> = 1, op: Option<&str> = 4, if_exists: Option<WAny> = 37, span: i64 = 51 }
+pub schema ValidateConstraint : code(0x00010000000000AC) { name: WRef<Identifier> = 1, span: i64 = 51 }
+pub schema FkOpt : code(0x00010000000000AD) { value: Option<WAny> = 3, op: &str = 4, neg: Option<&str> = 21, span: i64 = 51 }
+pub schema AlterConstraint : code(0x00010000000000AE) { name: WRef<Identifier> = 1, items: WSeq<WRef<FkOpt>> = 2, span: i64 = 51 }
+pub schema SetConstraints : code(0x00010000000000AF) { value: &str = 3, op: Option<&str> = 4, cols: Option<WRef<List>> = 11, span: i64 = 51 }
+pub schema CreateFunction : code(0x00010000000000B0) { name: WAny = 1, items: WSeq<WRef<FnOpt>> = 2, op: Option<WAny> = 4, ty: Option<WRef<FnReturns>> = 9, cols: Option<WRef<List>> = 11, kind: &str = 23, span: i64 = 51 }
+pub schema FnArg : code(0x00010000000000B1) { name: Option<WRef<Identifier>> = 1, value: Option<WAny> = 3, op: Option<&str> = 4, ty: WAny = 9, span: i64 = 51 }
+pub schema FnReturns : code(0x00010000000000B2) { op: Option<&str> = 4, ty: Option<WAny> = 9, cols: Option<WRef<List>> = 11, span: i64 = 51 }
+pub schema FnOpt : code(0x00010000000000B3) { name: Option<WAny> = 1, items: Option<WRef<List>> = 2, value: Option<WAny> = 3, op: &str = 4, rhs: Option<WAny> = 6, neg: Option<&str> = 21, span: i64 = 51 }
+pub schema FnSig : code(0x00010000000000B4) { name: WAny = 1, op: Option<&str> = 4, cols: Option<WRef<List>> = 11, span: i64 = 51 }
+pub schema DropFunction : code(0x00010000000000B5) { items: WRef<List> = 2, op: Option<&str> = 4, kind: &str = 23, if_exists: Option<WAny> = 37, span: i64 = 51 }
+pub schema AlterFunction : code(0x00010000000000B6) { name: WRef<FnSig> = 1, items: Option<WSeq<WRef<FnOpt>>> = 2, op: Option<&str> = 4, kind: &str = 23, target: Option<WRef<Identifier>> = 34, span: i64 = 51 }
+pub schema Call : code(0x00010000000000B7) { value: WAny = 3, span: i64 = 51 }
+pub schema DoBlock : code(0x00010000000000B8) { name: Option<&str> = 1, value: WRef<LitStr> = 3, span: i64 = 51 }
+pub schema CreateTrigger : code(0x00010000000000B9) { name: WRef<Identifier> = 1, items: WRef<List> = 2, op: Option<WAny> = 4, args: Option<WRef<List>> = 7, where_: Option<WAny> = 12, from_: Option<WAny> = 13, with_: Option<WRef<List>> = 18, neg: Option<&str> = 21, all: Option<WRef<List>> = 22, kind: WAny = 23, conflict: WSeq<WRef<FkOpt>> = 33, target: WAny = 34, table: WAny = 35, span: i64 = 51 }
+pub schema TrigEvent : code(0x00010000000000BA) { op: &str = 4, cols: Option<WRef<List>> = 11, span: i64 = 51 }
+pub schema DropTrigger : code(0x00010000000000BB) { name: WRef<Identifier> = 1, op: Option<&str> = 4, table: WAny = 35, if_exists: Option<WAny> = 37, span: i64 = 51 }
+pub schema AlterTrigger : code(0x00010000000000BC) { name: WRef<Identifier> = 1, target: WRef<Identifier> = 34, table: WAny = 35, span: i64 = 51 }
+pub schema EnableTrigger : code(0x00010000000000BD) { name: Option<WRef<Identifier>> = 1, op: &str = 4, kind: Option<&str> = 23, span: i64 = 51 }
+pub schema TrigArg : code(0x00010000000000BE) { value: &str = 3, span: i64 = 51 }
+pub schema AlterNotNull : code(0x00010000000000BF) { name: WRef<Identifier> = 1, value: Option<WAny> = 3, op: &str = 4, span: i64 = 51 }
+pub schema AlterColumnType : code(0x00010000000000C0) { name: WRef<Identifier> = 1, value: Option<WAny> = 3, rhs: Option<WRef<CollClause>> = 6, ty: WAny = 9, span: i64 = 51 }
+pub schema CreateEnum : code(0x00010000000000C1) { name: WAny = 1, items: Option<WRef<List>> = 2, span: i64 = 51 }
+pub schema AlterTypeValue : code(0x00010000000000C2) { name: WAny = 1, value: WRef<LitStr> = 3, op: &str = 4, kind: Option<WRef<List>> = 23, target: Option<WRef<LitStr>> = 34, if_exists: Option<WAny> = 37, span: i64 = 51 }
+pub schema CreateDomain : code(0x00010000000000C3) { name: WAny = 1, items: WSeq<WRef<DomItem>> = 2, ty: WAny = 9, span: i64 = 51 }
+pub schema DomItem : code(0x00010000000000C4) { name: Option<WAny> = 1, value: Option<WAny> = 3, op: &str = 4, neg: Option<WAny> = 21, span: i64 = 51 }
+pub schema AlterDomain : code(0x00010000000000C5) { name: WAny = 1, value: Option<WAny> = 3, op: &str = 4, rhs: Option<WRef<Identifier>> = 6, kind: Option<&str> = 23, target: Option<WRef<Identifier>> = 34, if_exists: Option<WAny> = 37, span: i64 = 51 }
+pub schema CreateComposite : code(0x00010000000000C6) { name: WAny = 1, items: Option<WRef<List>> = 2, span: i64 = 51 }
+pub schema CompAttr : code(0x00010000000000C7) { name: WRef<Identifier> = 1, rhs: Option<WRef<CollClause>> = 6, ty: WAny = 9, span: i64 = 51 }
+pub schema GeneratedCol : code(0x00010000000000C8) { value: WAny = 3, op: Option<&str> = 4, span: i64 = 51 }
+pub schema AlterGenExpr : code(0x00010000000000C9) { name: WRef<Identifier> = 1, value: Option<WAny> = 3, if_exists: Option<WAny> = 37, span: i64 = 51 }
+pub schema DmlWith : code(0x00010000000000CA) { value: WAny = 3, with_: WRef<WithClause> = 18, span: i64 = 51 }
+pub schema Merge : code(0x00010000000000CB) { name: WAny = 1, items: WSeq<WRef<MergeWhen>> = 2, alias: Option<WAny> = 10, where_: WAny = 12, from_: WAny = 13, returning: Option<WRef<List>> = 32, span: i64 = 51 }
+pub schema MergeWhen : code(0x00010000000000CC) { value: WAny = 3, op: WRef<Word> = 4, where_: Option<WRef<List>> = 12, span: i64 = 51 }
+pub schema MergeInsert : code(0x00010000000000CD) { value: Option<WRef<List>> = 3, cols: Option<WRef<List>> = 11, kind: Option<WRef<Word>> = 23, span: i64 = 51 }
+pub schema MergeDelete : code(0x00010000000000CE) { span: i64 = 51 }
+pub schema CreateRole : code(0x00010000000000CF) { name: WRef<Identifier> = 1, items: WSeq<WRef<RoleOpt>> = 2, kind: WRef<Word> = 23, span: i64 = 51 }
+pub schema AlterRole : code(0x00010000000000D0) { name: Option<WRef<RoleSpec>> = 1, items: Option<WSeq<WRef<RoleOpt>>> = 2, value: Option<WRef<SetVar>> = 3, op: Option<&str> = 4, kind: WRef<Word> = 23, target: Option<WRef<Identifier>> = 34, span: i64 = 51 }
+pub schema DropRole : code(0x00010000000000D1) { items: WRef<List> = 2, kind: WRef<Word> = 23, if_exists: Option<WAny> = 37, span: i64 = 51 }
+pub schema RoleOpt : code(0x00010000000000D2) { items: Option<WRef<List>> = 2, value: Option<WAny> = 3, op: &str = 4, neg: Option<&str> = 21, span: i64 = 51 }
+pub schema GrantRole : code(0x00010000000000D3) { items: WRef<List> = 2, value: Option<WRef<List>> = 3, cols: WRef<List> = 11, target: Option<WRef<RoleSpec>> = 34, span: i64 = 51 }
+pub schema RevokeRole : code(0x00010000000000D4) { items: WRef<List> = 2, op: Option<WRef<Word>> = 4, cols: WRef<List> = 11, kind: Option<&str> = 23, target: Option<WRef<RoleSpec>> = 34, span: i64 = 51 }
+pub schema AlterOwner : code(0x00010000000000D5) { name: WAny = 1, kind: WRef<Word> = 23, target: WRef<RoleSpec> = 34, if_exists: Option<WAny> = 37, span: i64 = 51 }
+pub schema ReassignOwned : code(0x00010000000000D6) { items: WRef<List> = 2, target: WRef<RoleSpec> = 34, span: i64 = 51 }
+pub schema DropOwned : code(0x00010000000000D7) { items: WRef<List> = 2, op: Option<&str> = 4, span: i64 = 51 }
+pub schema RoleSpec : code(0x00010000000000D8) { value: &str = 3, span: i64 = 51 }
+pub schema GrantPriv : code(0x00010000000000D9) { items: WRef<List> = 2, value: WRef<List> = 3, op: Option<WRef<Word>> = 4, kind: WRef<PrivTarget> = 23, target: Option<WRef<RoleSpec>> = 34, span: i64 = 51 }
+pub schema RevokePriv : code(0x00010000000000DA) { name: Option<&str> = 1, items: WRef<List> = 2, value: WRef<List> = 3, op: Option<WRef<Word>> = 4, kind: WRef<PrivTarget> = 23, target: Option<WRef<RoleSpec>> = 34, span: i64 = 51 }
+pub schema Priv : code(0x00010000000000DB) { value: Option<WAny> = 3, cols: Option<WRef<List>> = 11, span: i64 = 51 }
+pub schema PrivTarget : code(0x00010000000000DC) { name: Option<&str> = 1, items: Option<WRef<List>> = 2, op: Option<&str> = 4, span: i64 = 51 }
+pub schema AlterDefaultPrivs : code(0x00010000000000DD) { items: WSeq<WRef<DefPrivOpt>> = 2, value: WAny = 3, span: i64 = 51 }
+pub schema DefPrivOpt : code(0x00010000000000DE) { items: WRef<List> = 2, op: &str = 4, span: i64 = 51 }
+pub schema WindowNamed : code(0x00010000000000DF) { name: WRef<Identifier> = 1, value: WRef<Window> = 3, span: i64 = 51 }
+pub schema AtTimeZone : code(0x00010000000000E0) { value: WAny = 3, rhs: Option<WAny> = 6, span: i64 = 51 }
+pub schema RelOpt : code(0x00010000000000E1) { name: &str = 1, value: Option<WAny> = 3, schema_: Option<&str> = 47, span: i64 = 51 }
+pub schema CommentOn : code(0x00010000000000E2) { name: Option<WAny> = 1, value: Option<WRef<FnSig>> = 3, op: WAny = 4, rhs: Option<WAny> = 6, cols: Option<WRef<List>> = 11, kind: Option<&str> = 23, table: Option<WAny> = 35, desc: Option<&str> = 42, span: i64 = 51 }
+pub schema CreateMatview : code(0x00010000000000E3) { name: Option<WAny> = 1, op: Option<WAny> = 4, query: Option<WRef<QueryExpr>> = 8, cols: Option<WRef<List>> = 11, with_: Option<WRef<List>> = 18, kind: Option<&str> = 23, if_exists: Option<WAny> = 37, span: i64 = 51 }
+pub schema RefreshMatview : code(0x00010000000000E4) { name: WAny = 1, value: Option<WRef<Word>> = 3, op: Option<&str> = 4, span: i64 = 51 }
+pub schema CreateRange : code(0x00010000000000E5) { name: WAny = 1, items: WRef<List> = 2, span: i64 = 51 }
+pub schema RangeOpt : code(0x00010000000000E6) { name: WRef<Identifier> = 1, value: Option<WAny> = 3, ty: Option<WAny> = 9, span: i64 = 51 }
+pub schema CollClause : code(0x00010000000000E7) { name: WAny = 1, span: i64 = 51 }
+pub schema CollationStmt : code(0x00010000000000E8) { name: Option<WAny> = 1, items: Option<WRef<List>> = 2, op: &str = 4, kind: Option<&str> = 23, target: Option<WAny> = 34, if_exists: Option<WAny> = 37, span: i64 = 51 }
+pub schema CollOpt : code(0x00010000000000E9) { name: Option<WRef<Identifier>> = 1, value: WAny = 3, op: Option<&str> = 4, span: i64 = 51 }
+pub schema PolicyStmt : code(0x00010000000000EA) { name: WRef<Identifier> = 1, items: Option<WRef<List>> = 2, value: Option<WRef<Word>> = 3, op: &str = 4, where_: Option<WRef<List>> = 12, kind: Option<WRef<Word>> = 23, else_: Option<WRef<List>> = 30, target: Option<WRef<Identifier>> = 34, table: WAny = 35, if_exists: Option<WAny> = 37, desc: Option<&str> = 42, span: i64 = 51 }
+pub schema RowSecurity : code(0x00010000000000EB) { op: &str = 4, neg: Option<&str> = 21, span: i64 = 51 }
+pub schema SetRelOptions : code(0x00010000000000EC) { op: &str = 4, with_: WRef<List> = 18, span: i64 = 51 }
+pub schema AlterTypeAttr : code(0x00010000000000ED) { name: WAny = 1, items: Option<WRef<List>> = 2, value: Option<WRef<Identifier>> = 3, op: Option<&str> = 4, target: Option<WRef<Identifier>> = 34, span: i64 = 51 }
+pub schema TypeAttrCmd : code(0x00010000000000EE) { name: Option<WRef<Identifier>> = 1, value: Option<WRef<CompAttr>> = 3, op: &str = 4, rhs: Option<WRef<CollClause>> = 6, ty: Option<WAny> = 9, if_exists: Option<WAny> = 37, span: i64 = 51 }
+pub schema AlterViewOpts : code(0x00010000000000EF) { name: WAny = 1, op: &str = 4, with_: Option<WRef<List>> = 18, kind: Option<&str> = 23, target: Option<WAny> = 34, if_exists: Option<WAny> = 37, span: i64 = 51 }
+pub schema LockTable : code(0x00010000000000F0) { op: Option<WRef<List>> = 4, cols: WRef<List> = 11, span: i64 = 51 }
+pub schema ExtensionStmt : code(0x00010000000000F1) { name: Option<WRef<Identifier>> = 1, items: Option<WAny> = 2, value: Option<WRef<List>> = 3, op: &str = 4, kind: Option<&str> = 23, target: Option<WRef<Identifier>> = 34, if_exists: Option<WAny> = 37, span: i64 = 51 }
+pub schema TsStmt : code(0x00010000000000F2) { name: Option<WAny> = 1, items: Option<WRef<List>> = 2, value: Option<WAny> = 3, op: &str = 4, kind: &str = 23, if_exists: Option<WAny> = 37, desc: Option<&str> = 42, span: i64 = 51 }
+pub schema TsDef : code(0x00010000000000F3) { name: WRef<Identifier> = 1, value: Option<WAny> = 3, span: i64 = 51 }
+pub schema TsAlter : code(0x00010000000000F4) { items: Option<WRef<List>> = 2, value: Option<WAny> = 3, op: &str = 4, rhs: Option<WAny> = 6, cols: Option<WRef<List>> = 11, target: Option<WAny> = 34, if_exists: Option<WAny> = 37, span: i64 = 51 }
+pub schema PartSpec : code(0x00010000000000F5) { name: WRef<Identifier> = 1, items: WRef<List> = 2, span: i64 = 51 }
+pub schema PartElem : code(0x00010000000000F6) { name: Option<WRef<Identifier>> = 1, value: Option<WAny> = 3, op: Option<WAny> = 4, rhs: Option<WRef<CollClause>> = 6, span: i64 = 51 }
+pub schema PartBound : code(0x00010000000000F7) { items: Option<WRef<List>> = 2, cols: Option<WRef<List>> = 11, kind: &str = 23, span: i64 = 51 }
+pub schema HashElem : code(0x00010000000000F8) { name: WRef<Identifier> = 1, value: WRef<List> = 3, span: i64 = 51 }
+pub schema AlterPartition : code(0x00010000000000F9) { name: WAny = 1, value: Option<WRef<PartBound>> = 3, op: &str = 4, kind: Option<&str> = 23, span: i64 = 51 }
+pub schema LitBit : code(0x00010000000000FA) { value: &str = 3, span: i64 = 51 }
+
+export Script;
+export Identifier;
+export List;
+export Explain;
+export CreateTable;
+export TableElems;
+export TableAs;
+export NamedConstraint;
+export Check;
+export PrimaryKey;
+export UniqueKey;
+export ColumnDef;
+export NotNull;
+export Nullable;
+export DefaultValue;
+export ConstraintName;
+export CreateIndex;
+export IndexCol;
+export CreateView;
+export Drop;
+export Insert;
+export OnConflict;
+export ConflictCols;
+export ConflictConstraint;
+export DoNothing;
+export DoUpdate;
+export SetItem;
+export Update;
+export Delete;
+export Begin;
+export Commit;
+export Rollback;
+export Savepoint;
+export Release;
+export Truncate;
+export AlterRename;
+export Qname;
+export CreateSchema;
+export SetVar;
+export Show;
+export AlterTable;
+export AddColumn;
+export DropColumn;
+export QueryExpr;
+export WithClause;
+export Cte;
+export SetOp;
+export Values;
+export Select;
+export DistinctClause;
+export StarItem;
+export SelectItem;
+export Join;
+export JoinType;
+export OnCond;
+export UsingCols;
+export SubqueryRef;
+export Lateral;
+export TableRef;
+export FuncArgs;
+export TableAlias;
+export OrderItem;
+export NullsOrder;
+export LimitN;
+export OffsetN;
+export FetchOne;
+export RenameColumn;
+export Checkpoint;
+export Deallocate;
+export DeclareCursor;
+export FetchCursor;
+export CloseCursor;
+export FetchDir;
+export TypeName;
+export TypeMods;
+export IntMod;
+export TimeZone;
+export Binop;
+export Unary;
+export Is;
+export Quantified;
+export Between;
+export InQuery;
+export InList;
+export Like;
+export Cast;
+export LitInt;
+export LitDec;
+export LitStr;
+export LitNull;
+export LitBool;
+export ParamRef;
+export Exists;
+export Subquery;
+export Paren;
+export Row;
+export Case;
+export When;
+export Func;
+export Trim;
+export TrimArgs;
+export TrimFrom;
+export CallTail;
+export Column;
+export Word;
+export Window;
+export WindowFrame;
+export FrameBound;
+export ArrayType;
+export ArrayCtor;
+export Subscript;
+export OperatorRef;
+export Field;
+export References;
+export CursorOpt;
+export FetchNeg;
+export Collate;
+export Prepare;
+export Execute;
+export DefaultExpr;
+export DefaultValues;
+export GenericOpt;
+export Maintenance;
+export TxnMode;
+export SetTransaction;
+export QmarkOp;
+export NamedArg;
+export VariadicArg;
+export JsonCtor;
+export JsonArg;
+export JsonKv;
+export JsonFormat;
+export JsonReturning;
+export IsJson;
+export JsonFunc;
+export JsonBehavior;
+export JsonTable;
+export JsonTableCol;
+export GroupingSet;
+export Discard;
+export Notify;
+export Copy;
+export CopyOpt;
+export TableLike;
+export IvFields;
+export CreateSequence;
+export AlterSequence;
+export SeqOpt;
+export AlterDefault;
+export IdentityCol;
+export AlterIdentity;
+export CreateDatabase;
+export DropDatabase;
+export AlterDatabase;
+export DbOpt;
+export FetchTies;
+export ForeignKey;
+export AddConstraint;
+export DropConstraint;
+export ValidateConstraint;
+export FkOpt;
+export AlterConstraint;
+export SetConstraints;
+export CreateFunction;
+export FnArg;
+export FnReturns;
+export FnOpt;
+export FnSig;
+export DropFunction;
+export AlterFunction;
+export Call;
+export DoBlock;
+export CreateTrigger;
+export TrigEvent;
+export DropTrigger;
+export AlterTrigger;
+export EnableTrigger;
+export TrigArg;
+export AlterNotNull;
+export AlterColumnType;
+export CreateEnum;
+export AlterTypeValue;
+export CreateDomain;
+export DomItem;
+export AlterDomain;
+export CreateComposite;
+export CompAttr;
+export GeneratedCol;
+export AlterGenExpr;
+export DmlWith;
+export Merge;
+export MergeWhen;
+export MergeInsert;
+export MergeDelete;
+export CreateRole;
+export AlterRole;
+export DropRole;
+export RoleOpt;
+export GrantRole;
+export RevokeRole;
+export AlterOwner;
+export ReassignOwned;
+export DropOwned;
+export RoleSpec;
+export GrantPriv;
+export RevokePriv;
+export Priv;
+export PrivTarget;
+export AlterDefaultPrivs;
+export DefPrivOpt;
+export WindowNamed;
+export AtTimeZone;
+export RelOpt;
+export CommentOn;
+export CreateMatview;
+export RefreshMatview;
+export CreateRange;
+export RangeOpt;
+export CollClause;
+export CollationStmt;
+export CollOpt;
+export PolicyStmt;
+export RowSecurity;
+export SetRelOptions;
+export AlterTypeAttr;
+export TypeAttrCmd;
+export AlterViewOpts;
+export LockTable;
+export ExtensionStmt;
+export TsStmt;
+export TsDef;
+export TsAlter;
+export PartSpec;
+export PartElem;
+export PartBound;
+export HashElem;
+export AlterPartition;
+export LitBit;

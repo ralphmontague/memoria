@@ -77,12 +77,12 @@ if(MEMORIA_LOGOSC)
 endif()
 
 # R2: the items describe the trees the grammars build (peg_gen_cpp --check-schema; skipped
-# by a peg_gen_cpp without it). sql.peg's items come with R4.
+# by a peg_gen_cpp without it).
 set(_ir_dir ${PROJECT_SOURCE_DIR}/dsl-engine/sql/lib/ir)
 set(_grammar_dir ${PROJECT_SOURCE_DIR}/dsl-engine/sql/grammars)
 add_test(NAME sql.ir.grammars
     COMMAND ${CMAKE_COMMAND} -DPEG_GEN=$<TARGET_FILE:Logos::peg_gen_cpp>
-        "-DPAIRS=${_grammar_dir}/jsonpath.peg=${_ir_dir}/jsonpath.logos|${_grammar_dir}/datalog.peg=${_ir_dir}/datalog.logos"
+        "-DPAIRS=${_grammar_dir}/jsonpath.peg=${_ir_dir}/jsonpath.logos|${_grammar_dir}/datalog.peg=${_ir_dir}/datalog.logos|${_grammar_dir}/sql.peg=${_ir_dir}/sql.logos"
         -DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/ir-grammars
         -P ${PROJECT_SOURCE_DIR}/cmake/SqlIrCheckGrammars.cmake)
 set_tests_properties(sql.ir.grammars PROPERTIES TIMEOUT 120 LABELS "unit;sql" SKIP_RETURN_CODE 77)

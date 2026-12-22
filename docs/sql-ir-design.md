@@ -1,6 +1,6 @@
 # The sql-ir module: IR schemas and their generated views (M0)
 
-Status: decided 2026-12-22, being built: R1 and R3 built (M0 of [sql-architecture-design.md](sql-architecture-design.md)).
+Status: decided 2026-12-22, being built: R1, R2, R3 and R4 (without its sums, M4's) built; R5 is M2's (M0 of [sql-architecture-design.md](sql-architecture-design.md)).
 
 The SQL engine's trees are Writ documents (A1). Their shapes are declared once, as Logos
 `pub schema` items, and C++ reads them through views that `logos-idl --cxx` generates from
@@ -112,7 +112,26 @@ reads key 0 or `SRC_LINE`.
    - Not measured: a program's parse is not on a statement's path.
 4. **R4. sql.peg's IR**: the items of its ~300 nodes, generated from the grammar by a script
    once and kept by hand after, checked by R2; sums by role (statements, expressions, table
-   references, ...). Its reader moves to the views in M4.
+   references, ...). Its reader moves to the views in M4. Built 2026-12-22, without the
+   sums:
+   - `lib/ir/sql.logos`: 238 schemas, one a node some action builds (every `%nodes` entry
+     is). Made by `scripts/sql-ir-items.py` (a reader of the grammar's rules: what each
+     action writes at a field is typed by what the grammar captures there, a fixed point
+     over the rules), kept by hand from now on.
+   - A field is `&str` (a token, a string constant), `WRef<S>` (a rule whose alternatives
+     build one node), `WSeq<T>` (a repetition, `$...`), and `Option` when an alternative
+     of the node leaves it out or captures it with `?`. A field of more kinds is `WAny`
+     (141 of 994): the sums by role that type them are made with the reader, in M4, where
+     each place says what it reads.
+   - Checked two ways: statically by `sql.ir.grammars` (R2), and by a law on what the
+     parser builds, the unit test `sql ir: the parse's items describe every tree of the
+     regression inputs`: the 23,476 statements of `tests/pgdiff/inputs` that the engine
+     parses, each node of its item's code, its required fields there, no key its item
+     lacks, every value of its field's type. It reads the items from `sql.logos` itself
+     (not the views), in 0.4 s; 230 of the 238 items and 924 of the 994 fields occur.
+   - The views (`sql_ir.hpp`, about 1 MB; they compile) are not kept in the tree yet,
+     against I3: no reader includes them before M4, and the items will change with the
+     sums. `sql` joins `MEMORIA_SQL_IRS` with the first reader.
 5. **R5. L3 and the stored trees' schemas** (M2's), with `ORIGIN` and the source map.
 
 ## 4. Costs

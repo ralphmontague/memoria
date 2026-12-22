@@ -610,6 +610,10 @@ functions, or the library builds with LTO.
 `%nodes` parsers build today, the readers move to the generated views first, and the grammars
 move to `%schema` mode each with its reader's rewrite (`sql.peg` with M4). R1, jsonpath's IR
 and its reader on the views, built 2026-12-22: no cost (−1.8 % instructions on `jsonpath-in`).
+R2 (the items checked against the grammars by `peg_gen_cpp --check-schema`, `sql.ir.grammars`),
+R3 (Datalog's IR and reader) and R4 (sql.peg's 238 items, without the sums by role, which come
+with M4's reader; a law over the regression inputs' trees) built the same day: M0's exit is
+met. R5, L3's items, is M2's.
 
 M1 can run in parallel with M0: it moves code and changes nothing in it. M2 and M3 need M0's views.
 M4 is the largest: the binder is 12k lines and `database.cpp` 25k over `ast::`.

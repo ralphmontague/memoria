@@ -32,6 +32,11 @@ set_target_properties(memoria_unit_tests PROPERTIES COMPILE_FLAGS "${MEMORIA_COM
 target_link_libraries(memoria_unit_tests PRIVATE AppInit Stores Containers ReactorLib FibersLib Catch2::Catch2WithMain)   # AppInit: store_inspect_test; ReactorLib: uid_text_test (IPv4)
 target_link_libraries(memoria_unit_tests PRIVATE DatascopeLib MemoriaStoreFixture MemoriaTables MemoriaSql MemoriaSqlFunctions IntrospectSqlite)   # introspect_test, datascope_test, store_relations_test, tables_test, datalog_test
 target_compile_definitions(memoria_unit_tests PRIVATE MEMORIA_UNIT_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
+# sql_ir_items_test: the generated SQL parser, the items, the regression inputs.
+target_include_directories(memoria_unit_tests PRIVATE ${PROJECT_BINARY_DIR}/dsl-engine/sql/gen)
+add_dependencies(memoria_unit_tests MemoriaSqlParsers)
+target_compile_definitions(memoria_unit_tests PRIVATE MEMORIA_SQL_IR_DIR="${PROJECT_SOURCE_DIR}/dsl-engine/sql/lib/ir"
+    MEMORIA_PGDIFF_INPUTS="${PROJECT_SOURCE_DIR}/tests/pgdiff/inputs")
 if (TARGET MemoriaPgWire)
   target_link_libraries(memoria_unit_tests PRIVATE MemoriaPgWire)   # pgwire_test
 endif()
