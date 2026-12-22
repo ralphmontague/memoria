@@ -15,6 +15,7 @@
 // The session (docs/sql-architecture-design.md, M1): partitions (docs/sql-fts-extensions-design.md, P1b).
 
 #include "internal.hpp"
+#include "../analyze/l3.hpp"
 
 namespace memoria::sql {
 
@@ -339,18 +340,20 @@ Expected<std::string> partition_index_made(Storage& st, const Table& t, Index ix
 
 // P1e: an index of a leaf made for `ix` (its definition's; P1c2a:
 // CompareIndexInfo's: not the keys' order options nor storage parameters).
-bool same_index_def(const Index& a, const Index& b)
+bool same_index_def(const Index& a, const Index& b, const Table& t)
 {
     if (a.cols != b.cols || a.include != b.include || a.unique != b.unique || a.gin != b.gin || a.gist != b.gist || a.opclass != b.opclass
         || a.opclasses != b.opclasses || a.nulls_not_distinct != b.nulls_not_distinct
         || a.opclass_params != b.opclass_params || a.exprs.size() != b.exprs.size() || bool(a.where) != bool(b.where)) {
         return false;
     }
+    // The expressions and predicates as trees over t (D5).
+    const l3::Scope scope{&t};
     for (size_t i = 0; i < a.exprs.size(); i++) {
         if (bool(a.exprs[i]) != bool(b.exprs[i])) return false;
-        if (a.exprs[i] && expr_text(*a.exprs[i]) != expr_text(*b.exprs[i])) return false;
+        if (a.exprs[i] && !l3::same(*a.exprs[i], *b.exprs[i], scope)) return false;
     }
-    return !a.where || expr_text(*a.where) == expr_text(*b.where);
+    return !a.where || l3::same(*a.where, *b.where, scope);
 }
 
 // P1c2a: an index by its RID (none: nullptr).
@@ -424,7 +427,7 @@ Expected<std::string> partition_index_ensured(Storage& st, const Table& t, const
     const auto ckey = rel_key(c.schema, c.name);
     std::vector<const Index*> own;
     for (const Index* x: st.catalog().contents().indexes) {
-        if (x->table == ckey && !x->parent && (x->valid || !attaching) && same_index_def(want, *x)) own.push_back(x);
+        if (x->table == ckey && !x->parent && (x->valid || !attaching) && same_index_def(want, *x, c)) own.push_back(x);
     }
     if (!own.empty()) {
         std::ranges::sort(own, {}, &Index::oid);
@@ -875,7 +878,7 @@ Expected<void> create_partition(Prepared& p, Ctx& ctx, uint64_t schema)
             std::string name = c.name;
             if (name.empty()) name = check_name(names, s.name, *c.expr);
             if (auto it = std::ranges::find(inherited, name, &ast::CheckDef::name); it != inherited.end()) {
-                if (expr_text(*it->expr) != expr_text(*c.expr)) {
+                if (!l3::same(*it->expr, *c.expr, l3::Scope{root.get()})) {
                     return sql_error("42710", std::format("constraint \"{}\" for relation \"{}\" already exists", name, s.name));
                 }
                 notice(p, "00000", std::format("merging constraint \"{}\" with inherited definition", name), {}, "NOTICE");
@@ -1362,7 +1365,7 @@ Expected<void> attach_partition(Prepared& p, Ctx& ctx, const std::string& pkey)
     for (const auto& pk: parent->checks) {
         auto it = std::ranges::find(child->checks, pk.name, &Table::Check::name);
         if (it == child->checks.end()) return sql_error("42804", std::format("child table is missing constraint \"{}\"", pk.name));
-        if (expr_text(*it->expr) != expr_text(*pk.expr)) {
+        if (!l3::same(*it->expr, *pk.expr, l3::Scope{child.get()})) {
             return sql_error("42804", std::format("child table \"{}\" has different definition for check constraint \"{}\"", child->name, pk.name));
         }
     }

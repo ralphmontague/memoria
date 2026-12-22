@@ -194,7 +194,7 @@ Expected<void> attach_index(Prepared& p, const std::string& pkey)
         if (std::ranges::find(parts, cix->table) == parts.end()) {
             return refused("55000", std::format("Index \"{}\" is not an index on any partition of table \"{}\".", cname, ptab->name));
         }
-        if (!same_index_def(index_cols_as(*pix, *ptab, *ctab), *cix)) return refused("42P17", "The index definitions do not match.");
+        if (!same_index_def(index_cols_as(*pix, *ptab, *ctab), *cix, *ctab)) return refused("42P17", "The index definitions do not match.");
         LOGOS_TRY_VOID(st.set_index_tree(ckey, pix->oid, cix->valid));
         return validate_part_index(st, pkey);
     }

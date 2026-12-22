@@ -18,6 +18,7 @@
 
 #include <logos/writ/semantics.hpp>
 
+#include <algorithm>
 #include <format>
 
 namespace memoria::sql::l3 {
@@ -614,6 +615,23 @@ bool equal(const Tree& a, const Tree& b) noexcept
 uint64_t hash(const Tree& t) noexcept
 {
     return lw::writ_hash(t.root_value());
+}
+
+bool same(const ast::Expr& a, const ast::Expr& b, const Scope& s)
+{
+    auto x = of(a, s);
+    if (!x) return false;
+    auto y = of(b, s);
+    return y && equal(*x, *y);
+}
+
+bool same_set(const std::vector<Tree>& a, const std::vector<Tree>& b) noexcept
+{
+    auto within = [](const Tree& x, const std::vector<Tree>& in) {
+        return std::ranges::any_of(in, [&](const Tree& y) { return equal(x, y); });
+    };
+    return std::ranges::all_of(a, [&](const Tree& x) { return within(x, b); })
+           && std::ranges::all_of(b, [&](const Tree& y) { return within(y, a); });
 }
 
 Expected<void> check_round_trip([[maybe_unused]] const ast::Expr& e, [[maybe_unused]] const Scope& s,

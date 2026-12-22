@@ -1359,7 +1359,7 @@ Expected<void> each_partition_own(Storage& st, uint64_t root,
                                                                      std::vector<PartKeySql>&)>& fn);
 Index index_cols_as(Index ix, const Table& from, const Table& to);
 std::string index_key_label(const ast::Expr& e0);
-bool same_index_def(const Index& a, const Index& b);
+bool same_index_def(const Index& a, const Index& b, const Table& t);   // expressions over t
 const Index* index_of_rid(Storage& st, uint64_t rid);
 std::vector<const Index*> index_children(Storage& st, uint64_t rid);
 Expected<std::vector<std::string>> partition_keys_of(Storage& st, const Table& t);

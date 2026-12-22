@@ -105,6 +105,9 @@ const std::vector<std::pair<std::string, std::string>> queries = {
     // (plain-insert) and into partitioned ones of four partitions, by RANGE (id),
     // by HASH (id), by LIST (g % 4) then RANGE (id); a leaf's scan (its query's
     // partition_member a row) against the root's.
+    // M2 S2 (docs/sql-stored-expressions-design.md): n rows by ON CONFLICT against a
+    // unique index of an expression with a predicate, its arbiter inferred by trees.
+    {"upsert-expr-insert", "INSERT INTO ue SELECT id, s FROM a ON CONFLICT ((lower(s))) WHERE id > 0 DO NOTHING"},
     {"plain-insert", "INSERT INTO pn SELECT id, g FROM a"},
     {"part-range-insert", "INSERT INTO pr SELECT id, g FROM a"},
     {"part-hash-insert", "INSERT INTO ph SELECT id, g FROM a"},
@@ -309,6 +312,9 @@ int main(int argc, char** argv)
     check(db->exec("CREATE VIEW dv AS SELECT g AS gg, id AS k FROM d WHERE g >= 0"));
     // (Before P1a a view took no CHECK OPTION: the probes' baseline ran without.)
     if (auto r = db->exec("ALTER VIEW dv SET (check_option = local)"); !r) fmt::print(stderr, "{}\n", to_string(r.error()));
+    if (only == "upsert-expr-insert") {
+        check(db->exec("CREATE TABLE ue(id int, s text); CREATE UNIQUE INDEX ue_l ON ue (lower(s)) WHERE id > 0"));
+    }
     if (only.starts_with("part-") || only == "plain-insert" || only == "plain-trig-insert" || only == "plain-fk-insert") {
         // P1b: not made for the other probes (their baselines predate PARTITION BY).
         const int q = int(n / 4);

@@ -177,3 +177,49 @@ TEST_CASE("sql l3: what a stored expression does not hold", "[sql][l3]")
     REQUIRE_FALSE(r);
     CHECK(sqlstate(r.error()) == "42703");
 }
+
+// S2: the comparisons of definitions are the trees' (D5).
+#include <memoria/sql/database.hpp>
+
+namespace {
+
+std::string run(Database& db, const std::string& sql)
+{
+    auto r = db.exec(sql);
+    return r ? std::string("ok") : sqlstate(r.error());
+}
+
+}   // namespace
+
+TEST_CASE("sql l3: S2, CHECKs merge, indexes match and ON CONFLICT infers by trees", "[sql][l3]")
+{
+    auto db = Database::open();
+    REQUIRE(db);
+    // A partition's CHECK of its table's qualifier is its parent's (PostgreSQL compares
+    // the analyzed trees; the deparsed texts differed: (p1.a > 0), (a > 0)).
+    CHECK(run(*db, "CREATE TABLE p (a int, b text) PARTITION BY LIST (a)") == "ok");
+    CHECK(run(*db, "ALTER TABLE p ADD CONSTRAINT c CHECK (a > 0)") == "ok");
+    CHECK(run(*db, "CREATE TABLE p1 (a int, b text, CONSTRAINT c CHECK (p1.a > 0))") == "ok");
+    CHECK(run(*db, "ALTER TABLE p ATTACH PARTITION p1 FOR VALUES IN (1)") == "ok");
+    CHECK(run(*db, "CREATE TABLE p2 (a int, b text, CONSTRAINT c CHECK (a >= 0))") == "ok");
+    CHECK(run(*db, "ALTER TABLE p ATTACH PARTITION p2 FOR VALUES IN (2)") == "42804");
+    // A partition's index of the parent's expression, its column elsewhere in the
+    // partition (attnums differ; the trees are over the partition).
+    CHECK(run(*db, "CREATE TABLE q (a int, s text) PARTITION BY LIST (a)") == "ok");
+    CHECK(run(*db, "CREATE TABLE q1 (s text, a int)") == "ok");
+    CHECK(run(*db, "CREATE INDEX q1_l ON q1 (lower(s))") == "ok");
+    CHECK(run(*db, "ALTER TABLE q ATTACH PARTITION q1 FOR VALUES IN (1)") == "ok");
+    CHECK(run(*db, "CREATE INDEX q_l ON q (lower(s))") == "ok");
+    auto st = db->prepare("SELECT count(*) FROM pg_indexes WHERE tablename = 'q1'");
+    REQUIRE(st);
+    REQUIRE(st->step());
+    CHECK(st->column(0).i == 1);   // q1_l attached, not another made
+    // ON CONFLICT's target: the index's expression and predicate, as trees.
+    CHECK(run(*db, "CREATE TABLE u (a int, s text)") == "ok");
+    CHECK(run(*db, "CREATE UNIQUE INDEX u_l ON u (lower(s)) WHERE a > 0") == "ok");
+    CHECK(run(*db, "INSERT INTO u VALUES (1, 'X') ON CONFLICT ((lower(s))) WHERE a > 0 DO NOTHING") == "ok");
+    CHECK(run(*db, "INSERT INTO u VALUES (1, 'x') ON CONFLICT ((LOWER(u.s))) WHERE (a > 0) DO NOTHING") == "ok");
+    CHECK(run(*db, "INSERT INTO u VALUES (1, 'x') ON CONFLICT ((upper(s))) WHERE a > 0 DO NOTHING") == "42P10");
+    CHECK(run(*db, "INSERT INTO u VALUES (1, 'x') ON CONFLICT ((lower(s))) WHERE a > -1 DO NOTHING") == "42P10");
+    CHECK(run(*db, "INSERT INTO u VALUES (1, 'x') ON CONFLICT ((lower(s))) WHERE a > 1 DO NOTHING") == "ok");   // implies a > 0
+}

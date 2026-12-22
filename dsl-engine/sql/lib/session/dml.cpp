@@ -15,6 +15,7 @@
 // The session (docs/sql-architecture-design.md, M1): nested statements of functions, parameters, INSERT, UPDATE, DELETE, MERGE, COPY FROM.
 
 #include "internal.hpp"
+#include "../analyze/l3.hpp"
 
 namespace memoria::sql {
 
@@ -702,20 +703,27 @@ bool bound_implies(const ColumnBound& t, const ColumnBound& p)
     return false;
 }
 
-bool predicate_implied(const ast::Expr* where, const ast::Expr& pred)
+bool predicate_implied(const ast::Expr* where, const ast::Expr& pred, const Table& t)
 {
     if (!where) return false;
     std::vector<const ast::Expr*> ts, ps;
     conjuncts(*where, ts);
     conjuncts(pred, ps);
+    // The conjuncts as trees over the table (D5): equal trees, one condition.
+    const l3::Scope scope{&t};
+    std::vector<std::optional<l3::Tree>> tt;
+    for (const ast::Expr* x: ts) {
+        auto r = l3::of(*x, scope);
+        tt.push_back(r ? std::optional<l3::Tree>(std::move(*r)) : std::nullopt);
+    }
     for (const ast::Expr* p: ps) {
-        const auto ptext = expr_sql_text(*p);
+        auto pt = l3::of(*p, scope);
         const auto pb = column_bound(*p);
         bool ok = false;
-        for (const ast::Expr* t: ts) {
-            if (expr_sql_text(*t) == ptext) ok = true;
+        for (size_t i = 0; i < ts.size(); i++) {
+            if (pt && tt[i] && l3::equal(*tt[i], *pt)) ok = true;
             else if (pb) {
-                if (auto tb = column_bound(*t); tb && bound_implies(*tb, *pb)) ok = true;
+                if (auto tb = column_bound(*ts[i]); tb && bound_implies(*tb, *pb)) ok = true;
             }
             if (ok) break;
         }
@@ -786,7 +794,8 @@ Expected<void> insert_on_conflict(Prepared& p, Ctx& ctx, Binder& b, Table& t, co
     }
     else if (!oc.cols.empty()) {
         std::vector<int> cols;
-        std::vector<std::string> exprs;   // the expressions' text, as an index keeps them
+        std::vector<l3::Tree> exprs;   // the expressions' trees over the table (D5)
+        const l3::Scope scope{&t};
         for (size_t k = 0; k < oc.cols.size(); k++) {
             const ast::Expr* x = k < oc.exprs.size() ? oc.exprs[k].get() : nullptr;
             if (x && x->kind == ast::EK::column && x->qual.empty()) {
@@ -798,7 +807,8 @@ Expected<void> insert_on_conflict(Prepared& p, Ctx& ctx, Binder& b, Table& t, co
             if (x) {
                 LOGOS_TRY(auto bx, b.bind_index_part(*x, t, false, true, x->pos));
                 (void)bx;
-                exprs.push_back(expr_sql_text(*x));
+                LOGOS_TRY(auto tx, l3::of(*x, scope));
+                exprs.push_back(std::move(tx));
                 continue;
             }
             const int i = t.find(oc.cols[k]);
@@ -807,8 +817,6 @@ Expected<void> insert_on_conflict(Prepared& p, Ctx& ctx, Binder& b, Table& t, co
         }
         std::ranges::sort(cols);
         cols.erase(std::unique(cols.begin(), cols.end()), cols.end());
-        std::ranges::sort(exprs);
-        exprs.erase(std::unique(exprs.begin(), exprs.end()), exprs.end());
         if (oc.index_where) {
             LOGOS_TRY(auto bw, b.bind_index_part(*oc.index_where, t, true, true));
             (void)bw;
@@ -823,20 +831,25 @@ Expected<void> insert_on_conflict(Prepared& p, Ctx& ctx, Binder& b, Table& t, co
         }
         for (const Index* ix: derived) {
             std::vector<int> ic;
-            std::vector<std::string> ie;
             for (size_t k = 0; k < ix->cols.size(); k++) {
                 const ast::Expr* e = k < ix->exprs.size() ? ix->exprs[k].get() : nullptr;
-                if (e) ie.push_back(expr_sql_text(*e));
-                else ic.push_back(ix->cols[k]);
+                if (!e) ic.push_back(ix->cols[k]);
             }
             std::ranges::sort(ic);
             ic.erase(std::unique(ic.begin(), ic.end()), ic.end());
-            std::ranges::sort(ie);
-            ie.erase(std::unique(ie.begin(), ie.end()), ie.end());
-            if (ic != cols || ie != exprs) continue;
+            if (ic != cols) continue;
+            // Its expressions the target's, each list as a set.
+            std::vector<l3::Tree> ie;
+            for (size_t k = 0; k < ix->cols.size(); k++) {
+                const ast::Expr* e = k < ix->exprs.size() ? ix->exprs[k].get() : nullptr;
+                if (!e) continue;
+                LOGOS_TRY(auto te, l3::of(*e, scope));
+                ie.push_back(std::move(te));
+            }
+            if (!l3::same_set(ie, exprs)) continue;
             // Its predicate implied by the inference's: the same (the planner's
             // predicate_implied_by, its plain case).
-            if (ix->where && !predicate_implied(oc.index_where.get(), *ix->where)) continue;
+            if (ix->where && !predicate_implied(oc.index_where.get(), *ix->where, t)) continue;
             derived_arbiters.push_back(ix);
             found = true;
         }

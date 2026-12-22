@@ -33,6 +33,7 @@
 #include <logos/writ/document.hpp>
 
 #include <string_view>
+#include <vector>
 
 namespace memoria::sql {
 
@@ -77,6 +78,13 @@ Expected<ast::ExprP> to_ast(const ir::Expr& e, const Scope& s);
 // Writ's equality and hash of the trees.
 bool equal(const Tree& a, const Tree& b) noexcept;
 uint64_t hash(const Tree& t) noexcept;
+
+// Whether a and b over s are one expression: their trees are equal (D5). False when
+// either is no tree over s (a column not in it, a part L3 does not hold).
+bool same(const ast::Expr& a, const ast::Expr& b, const Scope& s);
+
+// Whether two lists of trees hold the same trees, each list as a set.
+bool same_set(const std::vector<Tree>& a, const std::vector<Tree>& b) noexcept;
 
 // Whether e's expression over s satisfies L1 (in builds with assertions; else nothing):
 // an error (XX000) naming `what` when not. An expression of a part L3 does not hold is

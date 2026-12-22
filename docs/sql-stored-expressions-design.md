@@ -1,6 +1,6 @@
 # Stored expressions as resolved trees (M2)
 
-Status: draft 2026-12-22, being built: S1 built (M2 of [sql-architecture-design.md](sql-architecture-design.md);
+Status: draft 2026-12-22, being built: S1 and S2 built (M2 of [sql-architecture-design.md](sql-architecture-design.md);
 the IRs per [sql-ir-design.md](sql-ir-design.md)).
 
 A table's DEFAULTs, CHECKs, generated columns and partition key, an index's expressions and
@@ -213,8 +213,20 @@ Each step leaves the suite green.
    - `tests/unit/sql_l3_test.cpp`: L1 over an expression of each kind, L2's equal and
      unequal pairs (among them what the deparse drops: a named argument, SQL/JSON's
      ON NULL), L3 over attnums with a gap, a domain's VALUE, the refusals.
-2. **S2. Comparisons by trees.** The four text comparisons (D5) on `writ_equal`; an index
-   keeps its expressions' trees. Measured on the ON CONFLICT and partition probes.
+2. **S2. Comparisons by trees.** The four text comparisons (D5) on `writ_equal`. Built
+   2026-12-22:
+   - `predicate_implied` and ON CONFLICT's arbiter inference (`lib/session/dml.cpp`):
+     the target's expressions and an index's as sets of trees over the table
+     (`l3::same_set`), the predicates' conjuncts as trees; an index's trees are made only
+     when its columns already match.
+   - `same_index_def` and the CHECK merges (CREATE ... PARTITION OF, ATTACH, ADD CHECK
+     on a partitioned table): `l3::same`, both sides over the partition's table, so a
+     column at another attnum in the partition is still the same column.
+   - What changes: a qualified column is its table's (`CHECK (p1.a > 0)` merges with
+     the parent's `CHECK (a > 0)`, as PostgreSQL's analyzed trees compare); what the
+     deparse dropped is compared (a named argument, SQL/JSON's clauses).
+   - The trees are made per comparison, not kept beside the ASTs: the probe shows no
+     cost to keep them for (section 5).
 3. **S3. Indexes as definitions.** The index object stores its columns by attnum, its
    expressions and predicate as trees, its options; `rename_index_columns` and the
    re-deparse on `redefine` go. The format number (D8), and the migration of indexes.
@@ -229,6 +241,16 @@ S1 and S2 change nothing stored. S3 to S5 each migrate their objects, so S3 intr
 format number.
 
 ## 5. Costs
+
+| Probe (S2) | Before | After | Change |
+|---|---|---|---|
+| upsert-expr-insert | 8,799,999,218 | 8,799,356,284 | −0.007 % (spread 0.04 %) |
+| plain-insert (control) | 378,441,363 | 378,440,506 | 0 |
+
+`upsert-expr-insert` (`sql_bench`): 100k rows by `ON CONFLICT ((lower(s))) WHERE id > 0`
+against a unique index of that expression and predicate; the median of 5 runs on
+`build/release`. The inference is a statement's, not a row's, and its trees cost nothing
+seen.
 
 The binder does what it does today: a stored expression is bound per statement from an AST.
 What changes cost is the load (no replay: faster), the comparisons (tree equality in place of
