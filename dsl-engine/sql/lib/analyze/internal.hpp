@@ -93,6 +93,7 @@ struct Rel {
     std::vector<int> not_null;
     // P1a: a target view's: its columns' expressions over its table's row.
     std::vector<BExprP> exprs;
+    const ast::TableRef* ref{};   // its FROM item (M3 Q1)
 
     void mark(size_t c) const {
         if (used && c < used->size()) (*used)[c] = 1;
@@ -123,6 +124,7 @@ struct Binder::CteDef {
 
 struct Binder::Scope {
     Scope* parent{};
+    const ast::Query* query{};   // the query whose level it is (M3 Q1: the record's levels)
     std::vector<BExprP>* corr{};
     std::vector<Rel> rels;
     std::vector<std::pair<int, int>> star;   // (rel, col), the order of '*'
@@ -135,6 +137,7 @@ struct Binder::Scope {
     std::vector<WinSpec>* wins{};   // the select list's, ORDER BY's, DISTINCT ON's
     // G8: the query's WINDOW clause (its window functions' OVER names).
     const std::vector<std::pair<std::string, std::shared_ptr<ast::WindowDef>>>* named_windows{};
+    std::vector<uint8_t>* windows_used{};   // M3 Q1: which of them an OVER names (directly or by another's base)
     bool in_win{};
     bool in_win_def{};   // H-R6: in an OVER's PARTITION BY / ORDER BY
     std::vector<SrfCall>* srfs{};   // the select list's set-returning functions (P3)

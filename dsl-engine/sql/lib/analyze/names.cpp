@@ -42,6 +42,7 @@ Expected<BExprP> Binder::resolve(const std::string& qual, const std::string& nam
             auto p = mk(BK::param, params_[i]);
             p->index = int(i);
             set_key(*p);
+            if (resolutions) [[unlikely]] last_res_ = Resolution{.kind = Resolution::K::param, .col = int(i)};
             return p;
         }
     }
@@ -69,6 +70,7 @@ Expected<BExprP> Binder::resolve(const std::string& qual, const std::string& nam
     if (matches == 1) {
         const auto& rel = s.rels[size_t(found_rel)];
         rel.mark(size_t(found_col));
+        if (resolutions) [[unlikely]] last_res_ = Resolution{.kind = Resolution::K::column, .col = found_col, .level = s.query, .range = rel.ref};
         if (view_text && !view_depth_ && pos && view_text->table_oid && rel.table_oid == view_text->table_oid && name == view_text->col) {
             view_text->col_refs.insert(uint32_t(pos));
         }
@@ -86,6 +88,7 @@ Expected<BExprP> Binder::resolve(const std::string& qual, const std::string& nam
         }
         if (n == 1 || (n > 1 && !qual.empty())) {
             const auto& rel = s.rels[size_t(hit)];
+            if (resolutions) [[unlikely]] last_res_ = Resolution{.kind = Resolution::K::column, .col = -2, .level = s.query, .range = rel.ref};   // tableoid
             uint32_t oid = rel.table_oid;
             if (!oid) {
                 for (const auto& r: relation_refs(st_)) {
@@ -120,8 +123,10 @@ Expected<BExprP> Binder::resolve(const std::string& qual, const std::string& nam
     if (qual.empty()) {
         // PostgreSQL's whole-row reference: a FROM item's name not a column's is
         // its row, a record of its columns by their names.
-        for (const auto& rel: s.rels) {
+        for (size_t ri = 0; ri < s.rels.size(); ri++) {
+            const auto& rel = s.rels[ri];
             if (!qual_matches(rel, name)) continue;
+            if (resolutions) [[unlikely]] last_res_ = Resolution{.kind = Resolution::K::column, .col = -1, .level = s.query, .range = rel.ref};   // its whole row
             if (rel.scalar) {
                 rel.mark(0);
                 return colref(rel.offset, rel.types[0], rel.alias + "." + rel.cols[0]);
@@ -186,6 +191,7 @@ Expected<BExprP> Binder::resolve(const std::string& qual, const std::string& nam
             auto p = mk(BK::param, params_[i]);
             p->index = int(i);
             set_key(*p);
+            if (resolutions) [[unlikely]] last_res_ = Resolution{.kind = Resolution::K::param, .col = int(i)};
             return p;
         }
         // A composite parameter's field: r.a (PostgreSQL's sql_fn_post_column_ref).
@@ -200,6 +206,7 @@ Expected<BExprP> Binder::resolve(const std::string& qual, const std::string& nam
                 const auto fields = record_shape_fields(p->type.mod);
                 for (size_t j = 0; j < fields.size(); j++) {
                     if (fields[j].name == name) {
+                        if (resolutions) [[unlikely]] last_res_ = Resolution{.kind = Resolution::K::param, .col = int(i), .rid = j + 1};   // its field j
                         auto r = call(Fn::record_field, fields[j].type,
                                       {p, constant(Value::of_int(TypeId::int4, int64_t(j)), SqlType{TypeId::int4})});
                         r->name = std::string(name);
@@ -302,9 +309,12 @@ Expected<BExprP> Binder::column(const Expr& e, Scope& s)
             return missing_rte(e.text, s);
         }
         if (!r && sqlstate(r.error()) == "42703") return missing_rte(e.text, s);
+        if (r) resolved(&e, last_res_);
         return r;
     }
-    return resolve(e.qual, e.text, s, e.pos);
+    auto r = resolve(e.qual, e.text, s, e.pos);
+    if (r) resolved(&e, last_res_);
+    return r;
 }
 }   // namespace memoria::sql
 

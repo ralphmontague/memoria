@@ -210,6 +210,7 @@ Expected<PlanP> Binder::select(const Query& q, Scope* parent, std::vector<BExprP
     Scope s;
     s.parent = parent;
     s.corr = corr;
+    s.query = &q;
     LOGOS_TRY(auto plan, from_clause(q, s));
 
     // The select list: '*' expanded.
@@ -222,6 +223,8 @@ Expected<PlanP> Binder::select(const Query& q, Scope* parent, std::vector<BExprP
     s.wins = &wins;
     // G8: the WINDOW clause checked whole (PostgreSQL's: its entries used or not).
     s.named_windows = &q.windows;
+    std::vector<uint8_t> windows_used(q.windows.size(), 0);
+    s.windows_used = &windows_used;
     for (size_t i = 0; i < q.windows.size(); i++) {
         for (size_t k = 0; k < i; k++) {
             if (q.windows[k].first == q.windows[i].first) {
@@ -267,8 +270,10 @@ Expected<PlanP> Binder::select(const Query& q, Scope* parent, std::vector<BExprP
                 items.push_back(colref(rel.offset + c, rel.types[size_t(c)], rel.alias + "." + rel.cols[size_t(c)]));
                 names.push_back(rel.cols[size_t(c)]);
                 item_ast.push_back(nullptr);
+                if (resolutions) [[unlikely]] resolutions->stars[&it].push_back(Resolution{.kind = Resolution::K::column, .col = c, .level = &q, .range = rel.ref});   // M3 Q1
                 any = true;
             }
+            if (resolutions) [[unlikely]] resolutions->stars.try_emplace(&it);   // (none: no columns)
             if (!it.star_qual.empty() && !any) {
                 bool known = false;
                 for (const auto& rel: s.rels) known |= qual_matches(rel, it.star_qual);
@@ -359,6 +364,7 @@ Expected<PlanP> Binder::select(const Query& q, Scope* parent, std::vector<BExprP
             for (size_t i = 0; i < names.size(); i++) {
                 if (names[i] == g->text && item_ast[i]) {
                     groups.push_back(items[i]);
+                    resolved(g.get(), Resolution{.kind = Resolution::K::output, .col = int(i), .level = &q});   // M3 Q1
                     found = true;
                     break;
                 }
@@ -435,6 +441,7 @@ Expected<PlanP> Binder::select(const Query& q, Scope* parent, std::vector<BExprP
                                                 o.expr->pos));
             }
             k.col = found;
+            if (found >= 0) resolved(o.expr.get(), Resolution{.kind = Resolution::K::output, .col = found, .level = &q});   // M3 Q1
         }
         if (k.col < 0) {
             LOGOS_TRY(k.e, expr(*o.expr, s));
@@ -460,6 +467,22 @@ Expected<PlanP> Binder::select(const Query& q, Scope* parent, std::vector<BExprP
         }
         LOGOS_TRY(auto e, expr(*d, s));
         don.push_back(e);
+    }
+
+    // A named window no OVER reads: its expressions bound all the same (PostgreSQL's
+    // transformWindowDefinitions: an unknown column in it is an error; M3 Q1: a stored
+    // query's every name resolved), then dropped.
+    for (size_t i = 0; i < q.windows.size(); i++) {
+        if (windows_used[i]) continue;
+        const auto& w = *q.windows[i].second;
+        s.in_win_def = true;
+        for (const auto& p: w.partition) {
+            LOGOS_TRY_VOID(expr(*p, s));
+        }
+        for (const auto& o: w.order) {
+            LOGOS_TRY_VOID(expr(*o.expr, s));
+        }
+        s.in_win_def = false;
     }
 
     // Grouping.
@@ -975,6 +998,7 @@ Expected<PlanP> Binder::query(const Query& q, Scope* parent, std::vector<BExprP>
                         for (size_t i = 0; i < p->names.size(); i++) {
                             if (p->names[i] == o.expr->text) {
                                 col = int(i);
+                                resolved(o.expr.get(), Resolution{.kind = Resolution::K::output, .col = col, .level = &q});   // M3 Q1
                                 break;
                             }
                         }
@@ -1019,6 +1043,7 @@ Expected<PlanP> Binder::query(const Query& q, Scope* parent, std::vector<BExprP>
             Scope s;
             s.parent = parent;
             s.corr = corr;
+            s.query = &q;
             s.no_aggs = "VALUES";
             for (const auto& row: q.values) {
                 if (row.size() != width) {
@@ -1073,7 +1098,24 @@ Expected<PlanP> Binder::query(const Query& q, Scope* parent, std::vector<BExprP>
 
 Expected<PlanP> Binder::bind_query(const Query& q)
 {
+    if (check_resolutions.load(std::memory_order_relaxed) && !resolutions) [[unlikely]] return bind_query_checked(q);
     return query(q, nullptr, nullptr);
+}
+
+// M3 Q1's law (tests): the query bound with a record, then each name it resolved found
+// in the record.
+Expected<PlanP> Binder::bind_query_checked(const Query& q)
+{
+    Resolutions rec;
+    resolutions = &rec;
+    auto p = query(q, nullptr, nullptr);
+    resolutions = nullptr;
+    if (!p) return p;
+    if (auto m = resolutions_missing(q, rec, [&](const std::string& n) { return user_named(n); }); !m.empty()) {
+        return sql_error("XX000", std::format("M3 Q1: the binder's record misses {}", m));
+    }
+    if (resolutions_seen) resolutions_seen(q, rec);
+    return p;
 }
 
 Expected<BExprP> Binder::array_assignment(BExprP a, BExprP v, std::span<const ast::ExprP> subs, const std::string& col, Scope& s)

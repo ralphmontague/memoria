@@ -1,6 +1,6 @@
 # Stored queries as resolved trees (M3)
 
-Status: approved 2026-12-22 (the user: Q10, Q11 and Q12 as recommended); nothing built. M3 of
+Status: approved 2026-12-22 (the user: Q10, Q11 and Q12 as recommended); being built: Q1 built. M3 of
 [sql-architecture-design.md](sql-architecture-design.md). It follows M2
 ([sql-stored-expressions-design.md](sql-stored-expressions-design.md)), whose L3 trees,
 laws and steps it extends from expressions to queries.
@@ -190,6 +190,49 @@ law reads.
 1. **Q1. The record.** `Binder::Resolutions`, filled when a flag asks for it, and a law
    suite that runs it on the corpus: every name the binder resolved is in the record.
    Nothing is stored yet.
+
+   **Built 2026-12-22.** `Binder::resolutions`, a pointer, set while a definition is
+   bound; `Binder::Resolution` an entry, keyed by the AST node it resolves
+   (`lib/analyze/analyze.hpp`, `resolutions.cpp`):
+   - **Levels and ranges are AST nodes, not counts.** A column's entry holds the
+     `ast::Query` whose scope found it (`level`) and its FROM item, an `ast::TableRef`
+     (`range`), with the column's ordinal in that item. The binder's scopes are not
+     PostgreSQL's levels: a FROM function's arguments get a scope of their own under
+     their query's, and a FROM subquery that is not LATERAL binds with the scope above
+     its query's. The L3 writer walks the AST and counts levelsup and range ordinals in
+     its own levels (Q-D2's), so neither quirk reaches the tree. A whole-row reference is
+     column −1, tableoid −2.
+   - **A USING column of a join** (the merged one, `coalesce` of both sides for a FULL
+     JOIN): range the join's `TableRef`, column the USING column's ordinal.
+   - **Kinds:** column; param (a function body's parameter; a composite's field by
+     number); output (ORDER BY's or GROUP BY's name of an output column, set operations'
+     too); relation (table, view, materialized view, sequence: its RID); system (a
+     catalog relation, by its name); cte (a WITH query: its body's `ast::Query`); function
+     (a call of a name a user function has: its RID, 0 when the built-in of the name
+     won: the binder tries the built-in first unless the search path puts the user's
+     schema before pg_catalog). A `*` records its columns in `stars`, by the select
+     item.
+   - **Types are not recorded.** A type's name has no overloads and resolves by the
+     search path alone, which the writer has as the binder had it: M2's `user_type_rid`
+     resolves it. The design's "a user type: its RID" is that. There are no user
+     operators (no CREATE OPERATOR), so none are recorded.
+   - **A named window no OVER uses** is now bound, as PostgreSQL's
+     `transformWindowDefinitions` binds every one: an unknown column in it is 42703, as
+     in PostgreSQL, where it was ignored. The law found it: a stored view would have
+     held a name nothing resolved.
+   - **The law** (`Binder::check_resolutions`, tests only): every query `bind_query`
+     binds is bound again with a record, and a walk of its AST requires each column
+     (with its level and range), each table reference, each `*`, each output name, and
+     each call whose name a user function has, to be in the record; a miss is XX000
+     "M3 Q1: the binder's record misses ...". `sql m3: Q1, the binder's record holds each
+     name it resolved` runs the corpus (`tests/pgdiff/inputs`: 182 files, 23,484
+     statements, 18,595 without an error of their own): no miss. `sql m3: Q1, the
+     record's entries` checks the entries of a correlated subquery, a user function's
+     call, an output column, a FULL JOIN's `*` and a whole row.
+   - **Costs** (`build/release`, perf-probe, after S6b → after Q1): point 119,053 →
+     119,064 (spread 0.1 %), join 285,973,922 → 285,977,019, window-rows 689,228,634 →
+     689,232,544: noise. The statement's path loads one flag in `bind_query` and tests
+     a null pointer per resolved name.
 2. **Q2. L3's query items, the writer and `ast_of`.** Q-L1 and Q-L3, still in memory
    only.
 3. **Q3. Views and materialized views stored as trees.** Their renames re-read the

@@ -502,6 +502,7 @@ Expected<BExprP> Binder::user_func(const Expr& e, Scope& s, bool proc_call, Erro
     }
     Cand& c = fit[0];
     if (used_fns) used_fns->push_back(c.f->oid);
+    resolved(&e, Resolution{.kind = Resolution::K::function, .rid = c.f->oid});   // M3 Q1
     if (c.f->polymorphic()) c.f = specialize(*c.f, c.elem, c.common, c.rng1, c.rng2);   // F7: its types the call's
     const Function& f = *c.f;
     if (proc_call && f.kind != 'p') {
@@ -632,10 +633,12 @@ Expected<BExprP> Binder::func(const Expr& e, Scope& s)
             auto u = user_func(e, s, false);
             if (u || sqlstate(u.error()) != "42883") return u;
             auto r = builtin_func(e, s);
+            if (r) resolved(&e, Resolution{.kind = Resolution::K::function});   // M3 Q1: the built-in of the name (rid 0)
             if (r || sqlstate(r.error()) != "42883") return r;
             return u;
         }
         auto r = builtin_func(e, s);
+        if (r) resolved(&e, Resolution{.kind = Resolution::K::function});   // M3 Q1: the built-in of the name (rid 0)
         if (r || sqlstate(r.error()) != "42883") return r;
         return user_func(e, s, false, &r.error());
     }

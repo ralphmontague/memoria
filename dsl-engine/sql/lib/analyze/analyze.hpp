@@ -19,6 +19,8 @@
 #pragma once
 
 #include "../exec/exec.hpp"
+#include <atomic>
+#include <unordered_map>
 
 namespace memoria::sql {
 
@@ -331,6 +333,41 @@ public:
     void empty_tsquery_notice(const Value& v, std::string_view text, uint32_t pos);   // N-R2
 
     Expected<PlanP> bind_query(const ast::Query& q);
+
+    // M3 Q1 (docs/sql-stored-queries-design.md, Q-D1): what the binder resolved, by the
+    // AST node it resolved, while `resolutions` is set (a stored definition bound: none
+    // on a statement's path). The L3 writer reads it with the AST (Q2); M4's binder,
+    // writing L3 itself, deletes it.
+    // Levels and ranges are the AST's nodes, not counts: the L3 writer, walking the AST,
+    // counts them in its own levels (a FROM function's arguments are of their query's
+    // level, a FROM subquery's level is under its query's, as PostgreSQL has them).
+    struct Resolution {
+        enum class K: uint8_t {
+            column,     // a range's column: level, range, col (-1 its whole row, -2 tableoid)
+            param,      // a function body's parameter: col its number (0-based); rid a composite's field's (1-based; 0 none)
+            output,     // ORDER BY's, GROUP BY's name of an output column: level, col its ordinal
+            relation,   // a table, view, materialized view or sequence: rid
+            system,     // a catalog relation (pg_class, ...): by its name
+            cte,        // a WITH query: range its body (the ast::Query of its Cte)
+            function,   // a call of a name a user function has: rid (0: the built-in of the name)
+        };
+        K kind{};
+        int col{-1};
+        uint64_t rid{};
+        const void* level{};   // the ast::Query whose scope resolved it
+        const void* range{};   // a column's FROM item (ast::TableRef; a join's: its USING column col)
+    };
+    struct Resolutions {
+        std::unordered_map<const void*, Resolution> nodes;
+        std::unordered_map<const void*, std::vector<Resolution>> stars;   // a select list's `*`: its columns
+    };
+    Resolutions* resolutions{};
+    // Tests (the record's law, Q-L0): every query bound by bind_query is checked against
+    // its record: each name of it the binder resolved is in it (XX000 if not).
+    static inline std::atomic<bool> check_resolutions{false};
+    // Tests: each record checked, with its query (one thread's statements).
+    static inline std::function<void(const ast::Query&, const Resolutions&)> resolutions_seen;
+    Expected<PlanP> bind_query_checked(const ast::Query& q);
     // H-R7: the relations and functions bound from here checked as `role`'s
     // (REFRESH MATERIALIZED VIEW's query: its owner's, as a view's).
     void bind_as(uint64_t role) { perm_as_.push_back(role); }
@@ -552,6 +589,11 @@ private:
     std::unordered_map<const BExpr*, std::pair<BExprP, ast::Pos>> literal_pos_;
     Expected<PlanP> cte_plan(CteDef& c);
     Expected<BExprP> resolve(const std::string& qual, const std::string& name, Scope& s, ast::Pos pos);
+    Resolution last_res_{};   // resolve's (M3 Q1), while `resolutions` is set
+    void resolved(const void* node, const Resolution& r)
+    {
+        if (resolutions) [[unlikely]] resolutions->nodes[node] = r;
+    }
     // The DML target's relation at `offset` in `s`: the table's, or (P1a) the
     // target view's columns over the table's row; `quals` its levels' WHEREs.
     Expected<void> push_target(Scope& s, const Table& t, const std::string& alias, int offset,
@@ -851,5 +893,10 @@ std::optional<std::string> constraint_definition(StoreAccess& st, uint64_t oid);
 
 // pg_get_viewdef: a view's query as its SQL has it (by its PostgreSQL OID).
 std::optional<std::string> view_definition_of(StoreAccess& st, uint64_t oid);
+
+// M3 Q1: the first name of q the binder resolved that `rec` does not hold ("" none).
+// `user_fn`: whether a call's name is a user function's (its call recorded).
+std::string resolutions_missing(const ast::Query& q, const Binder::Resolutions& rec,
+                                const std::function<bool(const std::string&)>& user_fn);
 
 }   // namespace memoria::sql

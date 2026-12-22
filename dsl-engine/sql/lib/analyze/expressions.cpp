@@ -1181,6 +1181,15 @@ Expected<BExprP> Binder::window(const Expr& e, Scope& s)
     }
 
     LOGOS_TRY(const ast::WindowDef over_def, resolved_window(*e.over, s.named_windows, SIZE_MAX, false));
+    if (s.windows_used) {   // the named windows it reads: its own, their bases
+        for (std::string_view ref = e.over->ref; !ref.empty();) {
+            const auto& nw = *s.named_windows;
+            const auto it = std::ranges::find_if(nw, [&](const auto& x) { return x.first == ref; });
+            if (it == nw.end() || (*s.windows_used)[size_t(it - nw.begin())]) break;
+            (*s.windows_used)[size_t(it - nw.begin())] = 1;
+            ref = it->second->ref;
+        }
+    }
     const ast::WindowDef* over = &over_def;
     struct InWin {
         bool& f;

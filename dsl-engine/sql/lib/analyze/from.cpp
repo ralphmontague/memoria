@@ -674,6 +674,12 @@ Expected<PlanP> Binder::relation_body(const TableRef& t, Scope& s)
             fs.srfs = &fsrfs;
             LOGOS_TRY(auto v, expr(fe, fs));
             fs.srfs = nullptr;
+            if (resolutions) [[unlikely]] {   // M3 Q1: the call's, the FROM item's
+                if (auto n = resolutions->nodes.extract(&fe)) {
+                    n.key() = &t;
+                    resolutions->nodes.insert(std::move(n));
+                }
+            }
             if (v->kind == BK::srf && fsrfs.size() == 1 && fsrfs[0].kind == SrfCall::Kind::partition) {
                 // P1b: pg_partition_ancestors (a column), pg_partition_tree (its record's).
                 auto one = std::make_shared<Plan>();
@@ -840,6 +846,15 @@ Expected<PlanP> Binder::relation_body(const TableRef& t, Scope& s)
         }
         if (cte && cte->dml && !cte->returning) {
             return sql_error("0A000", std::format("WITH query \"{}\" does not have a RETURNING clause", cte->name));
+        }
+        if (resolutions) [[unlikely]] {   // M3 Q1
+            if (cte) {
+                resolved(&t, Resolution{.kind = Resolution::K::cte, .range = cte->q});
+            }
+            else if (auto v = st_.catalog().view(key)) resolved(&t, Resolution{.kind = Resolution::K::relation, .rid = v->oid});
+            else if (st_.catalog().external(key)) resolved(&t, Resolution{.kind = Resolution::K::system});
+            else if (auto q = st_.catalog().sequence(key)) resolved(&t, Resolution{.kind = Resolution::K::relation, .rid = q->oid});
+            else if (auto tb = st_.catalog().table(key)) resolved(&t, Resolution{.kind = Resolution::K::relation, .rid = tb->oid});
         }
         if (cte) {
             if (cte->work_id) {
@@ -1034,6 +1049,7 @@ Expected<PlanP> Binder::relation_body(const TableRef& t, Scope& s)
     if (origins.size() == rel.cols.size()) rel.origins = std::move(origins);
     rel.pk = std::move(pk_cols);
     rel.not_null = std::move(not_null_cols);
+    rel.ref = &t;
     s.width += int(rel.cols.size());
     const int ri = int(s.rels.size());
     for (size_t c = 0; c < rel.cols.size(); c++) s.star.emplace_back(ri, int(c));
@@ -1476,6 +1492,7 @@ Expected<PlanP> Binder::from_item(const TableRef& t, Scope& s, std::vector<BExpr
     if (!merged.empty()) {
         Rel m;
         m.offset = s.width;
+        m.ref = &t;
         for (size_t i = 0; i < merged.size(); i++) {
             LOGOS_TRY(auto both, unify({merged[i].first, merged[i].second}, "JOIN/USING"));
             const SqlType type = both[0]->type;
