@@ -33,6 +33,7 @@ Expected<BExprP> Binder::expr(const Expr& e, Scope& s)
                                             (*r)->coll_pos2 ? (*r)->coll_pos2 : e.pos));
         }
     }
+    if (origin_pos && r && *r && e.pos) [[unlikely]] origin_pos->try_emplace(r->get(), uint32_t(e.pos));   // S6
     if (r && e.kind == EK::literal && e.lit == Lit::string && e.pos) {
         literal_pos_[r->get()] = {*r, e.pos};   // an untyped literal's input error points at it
     }

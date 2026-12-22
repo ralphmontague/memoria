@@ -234,6 +234,8 @@ RunError Remote::error_of(const pgwire::Notice& n)
     e.context = n.get('W');
     e.hint = n.get('H');
     if (auto p = n.get('P'); !p.empty()) e.position = std::atoi(p.c_str());
+    e.internal_query = n.get('q');
+    if (auto p = n.get('p'); !p.empty()) e.internal_position = std::atoi(p.c_str());
     return e;
 }
 

@@ -35,6 +35,8 @@ RunError error_of(const Error& e, std::string_view text = {}, size_t offset = 0)
     r.context = sql::sql_context(e);
     r.position = sql::pg_error_position(e, text, offset);
     if (r.position) r.query = std::string(text);
+    r.internal_query = sql::sql_internal_query(e);
+    if (!r.internal_query.empty()) r.internal_position = sql::sql_internal_position(e);
     return r;
 }
 

@@ -49,6 +49,10 @@ struct RunError {
     std::string context;   // ErrorResponse 'W'
     int position{};       // a remote server's: 1-based, in characters of `query`
     std::string query;
+    // ErrorResponse 'q' and 'p': a definition's text the error is in (a stored
+    // expression's, a function body's) and the place in it (0: none).
+    std::string internal_query;
+    int internal_position{};
 };
 
 // A notice of the server (psql prints it as it comes).

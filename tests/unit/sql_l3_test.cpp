@@ -553,3 +553,60 @@ TEST_CASE("sql l3: S4b, renames followed by the expressions that name an object"
         std::filesystem::remove(path, ec);
     }
 }
+
+// S6a (docs/sql-stored-expressions-design.md, D7, Q9): an error of evaluating a CHECK or a
+// generated column carries the expression's source as its internal query, the failing
+// node's place in it as its internal position (an operator's: its token, as PostgreSQL's),
+// and the object in CONTEXT; no position in the statement. The source is the deparse
+// (pg_get_constraintdef's text) until S6b keeps the text as written. Before and after a
+// reopen (the definition from its tree then).
+TEST_CASE("sql l3: S6a, a stored expression's errors placed in its source", "[sql][l3]")
+{
+    auto placed = [](Database& db, std::string_view sql) {
+        auto r = db.exec(sql);
+        if (r) return std::string("none");
+        const auto& e = r.error();
+        return std::format("{} | q={} | p={} | P={} | {}", sql_message(e), sql_internal_query(e), sql_internal_position(e),
+                           sql_position(e), sql_context(e));
+    };
+    const char* dir = std::getenv("TMPDIR");
+    const auto path = std::filesystem::path(dir && *dir ? dir : "/tmp") / std::format("sql-l3-s6a-{}.db", ::getpid());
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+    for (int open = 0; open < 2; open++) {
+        auto db = Database::open(path.string(), StoreKind::oltp);
+        REQUIRE(db);
+        if (open == 0) {
+            CHECK(run(*db, "CREATE TABLE t (a int, b int CONSTRAINT pos CHECK (b > 0 AND 10 / (a - 1) < 100),"
+                           " c int GENERATED ALWAYS AS (5 / (a - 2)) STORED)") == "ok");
+        }
+        INFO(open);
+        CHECK(placed(*db, "INSERT INTO t (a, b) VALUES (1, 5)") ==
+              "division by zero | q=((b > 0) AND ((10 / (a - 1)) < 100)) | p=19 | P=0 | check constraint \"pos\" of relation \"t\"");
+        CHECK(placed(*db, "INSERT INTO t (a, b) VALUES (2, 5)") ==
+              "division by zero | q=(5 / (a - 2)) | p=4 | P=0 | generation expression of column \"c\" of relation \"t\"");
+        CHECK(placed(*db, "INSERT INTO t (a, b) VALUES (3, 5)") == "none");
+        CHECK(placed(*db, "UPDATE t SET a = 1 WHERE a = 3") ==
+              "division by zero | q=((b > 0) AND ((10 / (a - 1)) < 100)) | p=19 | P=0 | check constraint \"pos\" of relation \"t\"");
+        CHECK(placed(*db, "DELETE FROM t WHERE a = 3") == "none");
+        REQUIRE(db->close());
+    }
+    std::filesystem::remove(path, ec);
+}
+
+TEST_CASE("sql l3: S6a, an index expression's errors placed in its source", "[sql][l3]")
+{
+    auto db = Database::open();
+    REQUIRE(db);
+    auto placed = [&](std::string_view sql) {
+        auto r = db->exec(sql);
+        if (r) return std::string("none");
+        const auto& e = r.error();
+        return std::format("{} | q={} | p={} | {}", sql_message(e), sql_internal_query(e), sql_internal_position(e), sql_context(e));
+    };
+    CHECK(run(*db, "CREATE TABLE t (a int, b int)") == "ok");
+    CHECK(run(*db, "CREATE INDEX t_x ON t ((b / a)) WHERE 100 / (b - 7) > 0") == "ok");
+    CHECK(placed("INSERT INTO t VALUES (0, 8)") == "division by zero | q=(b / a) | p=4 | expression of index \"t_x\"");
+    CHECK(placed("INSERT INTO t VALUES (1, 7)") == "division by zero | q=((100 / (b - 7)) > 0) | p=7 | predicate of index \"t_x\"");
+    CHECK(placed("INSERT INTO t VALUES (1, 1)") == "none");
+}

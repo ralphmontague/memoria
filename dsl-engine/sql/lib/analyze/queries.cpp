@@ -1628,26 +1628,31 @@ Expected<Binder::Checks> Binder::bind_checks(const Table& t)
         }
     }
     for (const auto& c: t.checks) {
-        if (has_subquery(*c.expr)) {
-            return sql_error("0A000", "cannot use subquery in check constraint");
-        }
-        Scope s;
-        s.no_aggs = "check constraints";
-        Rel rel;
-        rel.alias = t.name;
-        rel.schema = st_.catalog().schema_name(t.schema);
-        for (const auto& col: t.cols) {
-            rel.cols.push_back(col.name);
-            rel.types.push_back(col.type);
-        }
-        rel.hidden.assign(rel.cols.size(), false);
-        s.width = int(rel.cols.size());
-        s.rels.push_back(std::move(rel));
-        LOGOS_TRY(auto e, expr(*c.expr, s));
-        LOGOS_TRY(e, boolean(e, "CHECK"));
+        LOGOS_TRY(auto e, bind_table_check(t, *c.expr));
         r.emplace_back(c.name, e);
     }
     return r;
+}
+
+Expected<BExprP> Binder::bind_table_check(const Table& t, const ast::Expr& x)
+{
+    if (has_subquery(x)) {
+        return sql_error("0A000", "cannot use subquery in check constraint");
+    }
+    Scope s;
+    s.no_aggs = "check constraints";
+    Rel rel;
+    rel.alias = t.name;
+    rel.schema = st_.catalog().schema_name(t.schema);
+    for (const auto& col: t.cols) {
+        rel.cols.push_back(col.name);
+        rel.types.push_back(col.type);
+    }
+    rel.hidden.assign(rel.cols.size(), false);
+    s.width = int(rel.cols.size());
+    s.rels.push_back(std::move(rel));
+    LOGOS_TRY(auto e, expr(x, s));
+    return boolean(e, "CHECK");
 }
 
 // G7b2: a relation the statement reads, as the current user (a view's: as its owner).

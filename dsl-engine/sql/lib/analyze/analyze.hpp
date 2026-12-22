@@ -297,6 +297,17 @@ Expected<std::vector<std::vector<Value>>> partition_srf_rows(int which, uint32_t
 
 std::vector<RecordField> partition_tree_columns();
 
+// S6 (docs/sql-stored-expressions-design.md, D7): `err`, an error of evaluating a stored
+// expression (`stored`, its AST) over `row`, placed in its source: the source is the
+// expression's text (expr_sql_text), parsed and bound again by `bind` with the nodes'
+// positions recorded; the node that fails while its arguments do not gives `p`, the
+// source `q`, and `context` (the object, "check constraint ...") CONTEXT. Run on the
+// error's path only: nothing on the expression's own path changes. An error already
+// placed, or one the source does not raise again, keeps its place and gains the context.
+class Binder;
+Error placed_in_source(Error err, StoreAccess& st, const ast::Expr& stored, RowRef row, Ctx& ctx, std::string_view context,
+                       const std::function<Expected<BExprP> (Binder&, const ast::Expr&)>& bind);
+
 class Binder {
 public:
     Binder(StoreAccess& st, TextPool& pool, std::vector<SqlType>& params): st_(st), pool_(pool), params_(params) {}
@@ -391,6 +402,11 @@ public:
     // A table's CHECK constraints over its row: (name, boolean expression).
     using Checks = std::vector<std::pair<std::string, BExprP>>;
     Expected<Checks> bind_checks(const Table& t);
+    // One of t's CHECK constraints' expression, as bind_checks binds it.
+    Expected<BExprP> bind_table_check(const Table& t, const ast::Expr& e);
+    // S6 (docs/sql-stored-expressions-design.md, D7): each node bound here, the position
+    // of the AST node it is made from (placed_in_source's).
+    std::unordered_map<const BExpr*, uint32_t>* origin_pos{};
     // G16 (docs/sql-pg-gaps-design.md): row security. The predicate of the
     // table's rows a command reads ('r' SELECT, 'w' UPDATE, 'd' DELETE; their
     // policies ANDed); null: the table has no row security. The new rows'

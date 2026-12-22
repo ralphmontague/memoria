@@ -324,9 +324,13 @@ void Shell::report(const RunError& e, const std::string& where)
     had_error_ = true;
     std::string text = where.empty() ? std::string() : "msql:" + where + ": ";
     text += e.severity + ":  " + e.message + "\n";
-    text += error_position_text(e.query, e.position);
+    // libpq's pqBuildErrorMessage3: the statement's position, else the internal
+    // query's; an internal query without one is a QUERY line.
+    if (e.position) text += error_position_text(e.query, e.position);
+    else if (!e.internal_query.empty() && e.internal_position > 0) text += error_position_text(e.internal_query, e.internal_position);
     if (!e.detail.empty()) text += "DETAIL:  " + e.detail + "\n";
     if (!e.hint.empty()) text += "HINT:  " + e.hint + "\n";
+    if (!e.internal_query.empty() && !e.position && e.internal_position <= 0) text += "QUERY:  " + e.internal_query + "\n";
     if (!e.context.empty()) text += "CONTEXT:  " + e.context + "\n";
     std::cout.flush();
     std::cerr << text;

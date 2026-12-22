@@ -903,14 +903,24 @@ Expected<bool> index_keys(StoreAccess& st, const Table& t, const Index& ix, cons
     static const std::vector<Value> no_params;
     Ctx ctx{&st, pool, no_params, {}, {}, {}};
     ctx.session = st.calls_session;   // its user functions' calls (none: 0A000 at one)
+    // S6a: an expression's error placed in its source, the index in CONTEXT.
+    auto placed = [&](Error e, const ast::Expr* x, bool pred) -> Unexpected {
+        if (!x) return Unexpected(std::move(e));
+        return Unexpected(placed_in_source(std::move(e), st, *x, row, ctx,
+                                           std::format("{} of index \"{}\"", pred ? "predicate" : "expression", ix.name),
+                                           [&](Binder& bb, const ast::Expr& y) { return bb.bind_index_part(y, t, pred, false); }));
+    };
     if (b.pred) {
-        LOGOS_TRY(auto v, eval(*b.pred, row, ctx));
-        if (v.null || !v.b) return false;
+        auto v = eval(*b.pred, row, ctx);
+        if (!v) [[unlikely]] return placed(std::move(v.error()), ix.where.get(), true);
+        if (v->null || !v->b) return false;
     }
     vals.resize(ix.cols.size());
     for (size_t i = 0; i < ix.cols.size(); i++) {
         if (b.keys[i]) {
-            LOGOS_TRY(vals[i], eval(*b.keys[i], row, ctx));
+            auto v = eval(*b.keys[i], row, ctx);
+            if (!v) [[unlikely]] return placed(std::move(v.error()), i < ix.exprs.size() ? ix.exprs[i].get() : nullptr, false);
+            vals[i] = std::move(*v);
         }
         else {
             vals[i] = row[size_t(ix.cols[i])];
