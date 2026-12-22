@@ -1,0 +1,240 @@
+# Stored queries as resolved trees (M3)
+
+Status: draft 2026-12-22, for review; nothing built. M3 of
+[sql-architecture-design.md](sql-architecture-design.md). It follows M2
+([sql-stored-expressions-design.md](sql-stored-expressions-design.md)), whose L3 trees,
+laws and steps it extends from expressions to queries.
+
+The objects: views, materialized views, SQL-standard function bodies (`RETURN`, `BEGIN
+ATOMIC`) and RLS policies (`USING`, `WITH CHECK`). M3 is done when `rewrite_view_refs`
+and `view_text_rewritten` are gone and a pg_dump round trip is what it is today.
+
+## 1. What exists
+
+All four are SQL text. The store parses the text again when it opens, and a statement
+binds the result again each time it is bound. None of them has an L3 tree, and none of
+them is followed by `reread_dependents` (S4b): that covers tables, indexes and domains only.
+
+| Object | Held as | Stored as | At open | At use |
+|---|---|---|---|---|
+| view | `View::sql`, `query` (catalog.hpp:470) | `o.sql`: the user's text, with its relations spliced in as `"schema"."name"` (`rewrite_view_refs`, databases.cpp:1912) | parsed (store.cpp:1006) | bound inline into each statement (from.cpp:869) |
+| materialized view | `Table::mv_sql`, `mv_query` (catalog.hpp:275) | `o.mvquery`, spliced the same way (databases.cpp:505) | parsed (store.cpp:1097) | bound at REFRESH only |
+| SQL function | `Function::body` (the text), `body_kind`, `refs` (catalog.hpp:531) | `o.sql`: a generated CREATE header, then the body as written (`function_sql`, exec/functions.cpp:563) | parsed (`function_of_sql`) | parsed again and prepared, cached in `Engine::fn_bodies` by RID and catalog version (session/functions.cpp:121) |
+| policy | `Policy::using_`, `check` (the text), their ASTs, `refs` (catalog.hpp:229) | `o.sql`: a generated CREATE POLICY with the expression texts (`policy_sql`, collations.cpp:111) | parsed (`attach_policy`) | bound into each statement (row_security.cpp:73) |
+
+**What follows a rename:**
+- **A relation's rename:** views and materialized views follow it, because
+  `rewrite_view_refs` splices the new name in. Policies and function bodies do not. A
+  policy whose subquery reads a renamed table makes every read of its table fail,
+  checked 2026-12-22: `relation "u" does not exist`.
+- **A column's rename:** views follow it by binding again (`ViewText.col_refs`) and
+  splicing (`view_text_rewritten`); a view whose shape would change is refused (0A000).
+  - The table's own policies follow it at their top level, through `rename_column` over
+    the AST and `expr_sql_text`.
+  - Neither reaches into a subquery. `expr_sql` has no queries: it prints `(...)`
+    (catalog_relations.cpp:767).
+  - Since 2026-12-22 a rename of a column that a policy holding a subquery names is
+    refused (0A000), as a view's is. Before, the policy kept the old name, and every
+    read of the table failed with 42703.
+- **A function's rename:** only the L3 trees follow it (S4b). Views, policies and function
+  bodies keep the old name.
+- **A type's or a schema's rename:** refused, or not in the grammar.
+
+**Dependencies:**
+- Views and materialized views depend on relations through the Depends container.
+- Policies and functions depend on relations through a scan of their `refs`.
+- A SQL-standard body's relations are found from the AST. Its sequences and the
+  functions it calls are found by text scans (`body_refs`, triggers.cpp:1030).
+- `DROP FUNCTION` finds dependents by binding every view, DEFAULT, CHECK, argument
+  default and partition key again (triggers.cpp:1600). It does not see policies:
+  dropping a function a policy calls succeeds, checked 2026-12-22.
+
+**Text read back:**
+- `pg_get_viewdef` returns the stored text after its first `AS`
+  (catalog_relations.cpp:526).
+- `pg_get_functiondef` and `pg_get_function_sqlbody` return the body as written.
+- `pg_policies` returns the expression texts as stored.
+- There is no SELECT deparser. `expr_sql` covers expressions without queries.
+
+## 2. Decisions
+
+### Q-D1. The binder records what it resolves; the L3 writer reads that record
+
+A query's names are scoped: FROM items, aliases, CTEs, LATERAL, correlated subqueries.
+M2 resolved an expression's references statically, at the write (`Scope::cat`), because a
+stored expression sees one table. Resolving a query in the same way would duplicate the
+binder's scoping, which is about 12k lines. Instead:
+- **While binding,** the binder records each reference it resolves in a side table,
+  `Binder::Resolutions`, keyed by the AST node:
+  - a relation reference: its RID;
+  - a column reference: its range (levels up, the FROM item's ordinal) and attnum, or
+    the output ordinal of a subquery, CTE or function range;
+  - a user function's call: its RID;
+  - an operator, where it is a user operator: its RID;
+  - a user type: its RID;
+  - a `*`: the columns it expanded to.
+- **The L3 writer** reads the AST together with that record. A node the record does not
+  resolve is written as M2 writes it (a built-in by name).
+- **In M4** the binder writes L3 itself, and the record is deleted. Until then the record
+  adds only an append per resolved name, and only while a stored definition is bound
+  (CREATE or ALTER of the object, or a rename that re-reads it), not on a statement's
+  path.
+
+### Q-D2. L3 grows queries
+
+New items in `lib/ir/l3.logos`, after PostgreSQL's `Query`, `RangeTblEntry`, `Var` and
+`SubLink`:
+- `Query`:
+  - `with`: CTEs, each with its name and recursive flag;
+  - `body`: a `Select`, a `SetOp` or `Values`;
+  - `order`, `limit`, `offset`, `locking`.
+- `Select`:
+  - `targets`: each an expression and its output name; `*` is already expanded;
+  - `from`, `where`, `group` (grouping sets included), `having`, `windows`, `distinct`.
+- A range, one of:
+  - `RelRange{rid, alias}`;
+  - `QueryRange{query, alias, cols}`;
+  - `JoinRange{kind, lhs, rhs, on | using}`;
+  - `FuncRange{call, ordinality, cols}`;
+  - `CteRange{index}`.
+- `Var{up, range, attno}`: a column of a range. It replaces `ColRef` inside a query.
+  `ColRef` stays for a stored expression over its table.
+- `SubLink{kind, test, op, query}`: `EXISTS`, `IN` / `ANY` / `ALL`, a scalar subquery,
+  `ARRAY(...)`.
+- What M2 refuses with `not_held` comes in here:
+  - window functions (`over`, `filter`), an aggregate's `ORDER BY`;
+  - `Param{n}`: a function body's argument, by position.
+
+A view keeps its output column names, frozen at CREATE as PostgreSQL's are, so a `*`
+becomes its columns at the write. That removes `view_text_rewritten`.
+
+### Q-D3. The AST is made from the tree; the binder is unchanged
+
+As M2's D4: `ast_of(Query, Catalog)` gives an `ast::Query` that names each object by its
+current name, qualified where the search path would not find it. The binder binds it as
+today. At open, the store makes each view's AST from its tree, once: a bind per use costs
+what it costs now. In M4 the binder reads L3 itself.
+
+### Q-D4. The text is the deparse of the tree, in ruleutils' layout
+
+`pg_get_viewdef`, `pg_get_functiondef`'s body, `pg_get_function_sqlbody`, `pg_policies`
+and pg_dump print the tree. The printer works over `ast_of`'s AST, as M2's `when_text`
+does. It is new: a SELECT printer in PostgreSQL's ruleutils layout (`get_query_def`), each
+clause on its own line, with ruleutils' parentheses and qualification. pgdiff and
+pg_dump's round trip measure it. The user's text is kept as the source (M2's D6), for
+errors only.
+
+### Q-D5. Function bodies: the SQL-standard ones are trees, quoted ones stay text
+
+As in PostgreSQL:
+- A SQL-standard body (`RETURN e`, `BEGIN ATOMIC ... END`) is parsed and bound at CREATE,
+  and stored as trees (`prosqlbody`).
+- A quoted body (`AS '...'`) is text (`prosrc`): checked at CREATE, bound at the call,
+  with no dependencies.
+
+So a SQL-standard body follows renames and holds dependencies, and a quoted one does
+neither, as in PostgreSQL. Arguments are `Param{n}`.
+
+### Q-D6. Policies are expression trees over their table
+
+`USING` and `WITH CHECK` are L3 expressions:
+- the table's columns are `ColRef` by attnum (side 0);
+- a subquery is a `SubLink` holding a `Query`.
+
+Q-D1 records the names, binding the policy over its table as `bind_policy_expr` does
+now. The rename refusal of 2026-12-22 goes away.
+
+### Q-D7. Dependencies are the trees' references
+
+The RIDs an object's trees hold become its dependencies, as `pg_depend` does it, one key
+each in the Depends container:
+- a relation, a column (as RID and attnum), a function, an operator, a type, a sequence
+  (a `regclass` literal).
+
+They replace:
+- the text scans of `body_refs` (`called_names`, the `nextval` scan);
+- the binding of every definition again in `DROP FUNCTION`.
+
+`DROP FUNCTION` then sees views, policies and bodies: `RESTRICT` refuses and `CASCADE`
+drops, as PostgreSQL does. A column's dependencies give `ALTER COLUMN TYPE` and `DROP
+COLUMN` their dependents without binding again.
+
+### Q-D8. Stored beside the text first
+
+As M2's S3 and S5: the tree is stored beside the object's SQL, in `def`. An older build
+ignores it, so no format number is needed until the text is dropped, which happens with
+M2's S4c (format number, migration). An object whose definition the writer cannot hold
+keeps its text and no `def`, as `index_def_or_none` does. A JSON_TABLE range is the first
+expected case, until its items come.
+
+## 3. Laws
+
+Each runs on every CREATE VIEW, CREATE POLICY and SQL-standard CREATE FUNCTION in the
+unit tests, in the slt files and in `tests/pgdiff/inputs`. That corpus is the one the R4
+law reads.
+
+- **Q-L1, the round trip.** `ast_of(write(q))` binds to the plan `q` binds to (EXPLAIN
+  VERBOSE's text equal).
+- **Q-L2, renames change no tree.** Rename every object a stored tree names: the tree
+  is `writ_equal` to what it was, and its deparse names the new names.
+- **Q-L3, the deparse is a fixed point.** `write(bind(parse(deparse(t))))` is
+  `writ_equal` to `t`.
+- **Q-L4, the open is the definition.** As M2's L4: the object made from `def` at open
+  equals the one made from the text (debug builds).
+- **Q-L5, dependencies are exact.** For each object, the set of RIDs its tree holds
+  equals its Depends keys. A `DROP ... RESTRICT` of each is refused exactly when that set
+  names it.
+- **Q-L6, pg_dump round trips.** dump, restore, dump: the two dumps are equal.
+
+## 4. Steps
+
+1. **Q1. The record.** `Binder::Resolutions`, filled when a flag asks for it, and a law
+   suite that runs it on the corpus: every name the binder resolved is in the record.
+   Nothing is stored yet.
+2. **Q2. L3's query items, the writer and `ast_of`.** Q-L1 and Q-L3, still in memory
+   only.
+3. **Q3. Views and materialized views stored as trees.** Their renames re-read the
+   dependents; `rewrite_view_refs` and `view_text_rewritten` are used only for objects
+   without a `def`. Q-L2 and Q-L4.
+4. **Q4. Policies as trees.** The 2026-12-22 refusal goes away. A relation's rename
+   reaches policies.
+5. **Q5. SQL-standard function bodies as trees.** `fn_statements` makes the body's ASTs
+   from them.
+6. **Q6. Dependencies from the trees** (Q-D7, Q-L5). `DROP FUNCTION` sees policies and
+   bodies.
+7. **Q7. The SELECT printer in ruleutils' layout** (Q-D4). `pg_get_viewdef` and the rest
+   print the tree; pgdiff's view outputs are compared.
+8. **Q8. The text dropped.** Together with M2's S4c: the format number, the migration,
+   and the end of `rewrite_view_refs` and `view_text_rewritten`.
+
+## 5. Costs
+
+- **Queries:** none on a statement's path. A view's AST is made once, at open. A bind
+  costs what it costs now, and a function body's cache is unchanged.
+- **DDL:** the record (Q-D1) appends while a definition is bound. A rename re-reads the
+  trees that name the object.
+- **Open:** making each view's AST from its tree in place of parsing its text. This is
+  measured at Q3 on a store of 10k views (the probe to be written then).
+
+## 6. Open questions
+
+- **Q10. The record now, or M3 after M4?** Without the record, M3 waits for M4's binder
+  to write L3, and the bugs of section 1 (renames not followed into policies and bodies,
+  DROP FUNCTION blind to policies) stay until then. **Recommended: the record.** It is
+  about one append per resolved name in the binder, and M4 deletes it.
+- **Q11. `pg_get_viewdef`'s layout.** Today it returns the user's text. ruleutils' layout
+  is PostgreSQL's, and pg_dump and the pgdiff outputs show it. **Recommended:**
+  ruleutils', at Q7, with the user's text as the source until then.
+- **Q12. Quoted function bodies.** PostgreSQL keeps them as text with no dependencies.
+  Following them (parse at CREATE, a tree when every statement binds) would go beyond
+  PostgreSQL. **Recommended:** not; a quoted body stays text.
+
+## 7. Seen while surveying (2026-12-22)
+
+- A column a policy's subquery reads was renamed under it, and every read of the table
+  failed (42703). Fixed by a refusal (0A000), as for views; Q4 follows the rename instead.
+- A relation's rename is not followed into other tables' policies: reads fail with
+  42P01. Not fixed. Q4.
+- `DROP FUNCTION` drops a function a policy calls. Not fixed. Q6.
+- msql splits `CREATE FUNCTION ... BEGIN ATOMIC ...; END` at its first `;`, which psql
+  does not (msql's input splitter). Not fixed.
