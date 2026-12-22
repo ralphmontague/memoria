@@ -1,7 +1,7 @@
 # Stored expressions as resolved trees (M2)
 
 Status: draft 2026-12-22, being built: S1, S2, S3, S4a, S4b, S4c, S5, S6a and S6b built;
-S4d, S6b2 and S6c to come; S4c and S6 approved 2026-12-22 (M2 of
+S4d, S6b2 and S6c after M3 (section 4, S6); S4c and S6 approved 2026-12-22 (M2 of
 [sql-architecture-design.md](sql-architecture-design.md); the IRs per
 [sql-ir-design.md](sql-ir-design.md)).
 
@@ -502,6 +502,19 @@ Each step leaves the suite green.
      COPY by hand in msql.
    - **Next:** S6b2 (above); S6c, the source as written, kept with its map (D6), in
      place of the deparse.
+
+   **Order after S6b (decided 2026-12-22): M3 next; S4d, S6b2 and S6c after it.**
+   - **S4d** (a partition's bound and own options in its definition) rewrites
+     partitions.cpp's regeneration of a partition's SQL from `part_stmt`. Little
+     reads that SQL: a bound's values are constants and name nothing, and the
+     definition holds the partition's CHECKs. Old builds are refused by the
+     partitioned table's marker already.
+   - **S6b2** needs a way from the evaluator (sql-exec) to the binder
+     (sql-analyze) for a cast's domain CHECK. It covers a domain CHECK that fails
+     at run time, not one that is violated, which is a rare error.
+   - **S6c** improves a text that is already placed (L6 holds over the deparse).
+   - M3 follows renames into views, policies and SQL-standard function bodies,
+     which today splice text, refuse the rename, or miss it.
 
 S1 and S2 change nothing stored. S3 and S5 add a definition beside the object's SQL, which
 an older build ignores: no format number, no migration (an object gets its definition at
