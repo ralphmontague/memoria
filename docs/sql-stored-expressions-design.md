@@ -1,6 +1,6 @@
 # Stored expressions as resolved trees (M2)
 
-Status: draft 2026-12-22, being built: S1, S2, S3, S4a, S4b and S5 built (M2 of [sql-architecture-design.md](sql-architecture-design.md);
+Status: draft 2026-12-22, being built: S1, S2, S3, S4a, S4b and S5 built; S4c waits for review, S6 for Q9 (M2 of [sql-architecture-design.md](sql-architecture-design.md);
 the IRs per [sql-ir-design.md](sql-ir-design.md)).
 
 A table's DEFAULTs, CHECKs, generated columns and partition key, an index's expressions and
@@ -363,7 +363,25 @@ Each step leaves the suite green.
    - A WHEN of a system column (`NEW.ctid`) is no tree: its text, as before.
    - Test: `sql l3: S5`, the section's case, a reopen, a second rename after it; `OLD.*`
      and whole-row WHENs fire as before.
-6. **S6. Sources, maps, placed errors** (D6, D7). L6.
+6. **S6. Sources, maps, placed errors** (D6, D7). L6. **Waits for Q9** (2026-12-22).
+
+   **Q9, open: D7's run-time errors against PostgreSQL's.** PostgreSQL places no error of a
+   stored expression: a CHECK's, a DEFAULT's, a generated column's, a domain CHECK's or an
+   index expression's `division by zero` at an INSERT or a cast is the message alone, no
+   `P`, no `q`, no CONTEXT (PostgreSQL 19, checked 2026-12-22 with `\set VERBOSITY
+   verbose`: each is `ERROR: 22012: division by zero` and its LOCATION). D7 would add
+   them: psql then prints `LINE 1:` and a caret for a query it was not sent, and the wire
+   carries fields PostgreSQL never sends there; `pgdiff` and the oracle files compare that
+   output. The choices:
+   - (a) D7's places only where PostgreSQL has no behaviour to keep: a definition that
+     fails to bind at an open or a rebind (it replays text and never meets that);
+   - (b) **recommended**: (a), and the run-time places behind a setting
+     (`memoria.stored_error_places`, off by default), so the default is PostgreSQL's and
+     a user debugging a store turns them on;
+   - (c) D7 as written, the divergence accepted and the oracle files' expectations
+     changed.
+   D6 (the sources and their maps) does not depend on it: it is the store's, and it changes
+   no output.
 
 S1 and S2 change nothing stored. S3 and S5 add a definition beside the object's SQL, which
 an older build ignores: no format number, no migration (an object gets its definition at
