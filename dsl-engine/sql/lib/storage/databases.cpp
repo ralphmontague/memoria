@@ -1909,6 +1909,21 @@ Expected<void> Storage::rename(std::string_view key, std::string_view to)
     return {};
 }
 
+Expected<std::optional<std::string>> expr_relation_renamed(std::string_view text, std::string_view schema,
+                                                           std::string_view from, std::string_view dest)
+{
+    using namespace storage_impl;
+    static constexpr std::string_view head = "SELECT ";
+    bool any = false;
+    LOGOS_TRY(auto sql, rewrite_view_refs(std::string(head) + std::string(text), [&](const ast::TableRef& r) -> std::optional<std::string> {
+        if (r.name != from || !(r.schema.empty() || r.schema == schema)) return std::nullopt;
+        any = true;
+        return quote_ident(schema) + "." + quote_ident(dest) + (r.alias.empty() ? " " + quote_ident(from) : std::string());
+    }));
+    if (!any) return std::optional<std::string>{};
+    return std::optional<std::string>{sql.substr(head.size())};
+}
+
 Expected<void> Storage::create_view(View v)
 {
     auto& m = *impl_;

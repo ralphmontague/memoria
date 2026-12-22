@@ -1583,7 +1583,44 @@ Expected<void> run_rename(Prepared& p, [[maybe_unused]] Ctx& ctx)
     if (name_taken(st, key_schema(key), s.target)) {
         return sql_error("42P07", std::format("relation \"{}\" already exists", s.target));
     }
-    return st.rename(key, s.target);
+    uint64_t rid = 0;
+    std::string from;
+    if (auto t = st.catalog().table(key)) rid = t->oid, from = t->name;
+    else if (const auto* v = st.catalog().view(key)) rid = v->oid, from = v->name;
+    else if (auto q = st.catalog().sequence(key)) rid = q->oid, from = q->name;
+    const std::string schema = st.catalog().schema_name(key_schema(key));
+    LOGOS_TRY_VOID(st.rename(key, s.target));
+    if (rid == 0) return {};
+    // The policies reading it (its table's own, other tables' by their refs) name it
+    // anew, as its views do (Storage::rename): they named the old name, every read of
+    // their table failing with 42P01. M3 stores them by RID (sql-stored-queries-design.md).
+    std::vector<std::pair<std::string, Policy>> changed;
+    for (const auto& t: st.catalog().contents().tables) {
+        for (const auto& pol: t->policies) {
+            if (t->oid != rid && std::ranges::find(pol.refs, rid) == pol.refs.end()) continue;
+            Policy n = pol;
+            bool any = false;
+            for (auto [text, expr]: {std::pair{&n.using_, &n.using_expr}, std::pair{&n.check, &n.check_expr}}) {
+                if (text->empty()) continue;
+                LOGOS_TRY(auto r, expr_relation_renamed(*text, schema, from, s.target));
+                if (!r) continue;
+                LOGOS_TRY(auto stmts, parse_sql("SELECT " + *r));
+                if (stmts.size() != 1 || !stmts[0]->query || stmts[0]->query->items.size() != 1) {
+                    return sql_error("XX000", std::format("policy {}: its expression renamed is not one: {}", pol.name, *r));
+                }
+                *text = *r;
+                *expr = stmts[0]->query->items[0].expr;
+                any = true;
+            }
+            if (any) changed.emplace_back(rel_key(t->schema, t->name), std::move(n));
+        }
+    }
+    for (auto& [k, n]: changed) {
+        const std::string name = n.name;
+        std::string sql = policy_sql(n);
+        LOGOS_TRY_VOID(st.replace_policy(k, name, std::move(n), std::move(sql)));
+    }
+    return {};
 }
 
 // CREATE INDEX (run_ddl's).

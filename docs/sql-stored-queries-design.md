@@ -24,9 +24,8 @@ them is followed by `reread_dependents` (S4b): that covers tables, indexes and d
 
 **What follows a rename:**
 - **A relation's rename:** views and materialized views follow it, because
-  `rewrite_view_refs` splices the new name in. Policies and function bodies do not. A
-  policy whose subquery reads a renamed table makes every read of its table fail,
-  checked 2026-12-22: `relation "u" does not exist`.
+  `rewrite_view_refs` splices the new name in. Policies follow it the same way since
+  2026-12-22. Function bodies do not.
 - **A column's rename:** views follow it by binding again (`ViewText.col_refs`) and
   splicing (`view_text_rewritten`); a view whose shape would change is refused (0A000).
   - The table's own policies follow it at their top level, through `rename_column` over
@@ -46,8 +45,8 @@ them is followed by `reread_dependents` (S4b): that covers tables, indexes and d
 - A SQL-standard body's relations are found from the AST. Its sequences and the
   functions it calls are found by text scans (`body_refs`, triggers.cpp:1030).
 - `DROP FUNCTION` finds dependents by binding every view, DEFAULT, CHECK, argument
-  default and partition key again (triggers.cpp:1600). It does not see policies:
-  dropping a function a policy calls succeeds, checked 2026-12-22.
+  default and partition key again (triggers.cpp:1600). It sees policies too since
+  2026-12-22.
 
 **Text read back:**
 - `pg_get_viewdef` returns the stored text after its first `AS`
@@ -219,8 +218,8 @@ law reads.
 ## 6. Open questions
 
 - **Q10. The record now, or M3 after M4?** Without the record, M3 waits for M4's binder
-  to write L3, and the bugs of section 1 (renames not followed into policies and bodies,
-  DROP FUNCTION blind to policies) stay until then. **Recommended: the record.** It is
+  to write L3. Until then, renames are followed by splicing text (views and policies) or
+  refused (a column a policy's subquery reads), and function bodies do not follow them. **Recommended: the record.** It is
   about one append per resolved name in the binder, and M4 deletes it.
 - **Q11. `pg_get_viewdef`'s layout.** Today it returns the user's text. ruleutils' layout
   is PostgreSQL's, and pg_dump and the pgdiff outputs show it. **Recommended:**
@@ -233,8 +232,11 @@ law reads.
 
 - A column a policy's subquery reads was renamed under it, and every read of the table
   failed (42703). Fixed by a refusal (0A000), as for views; Q4 follows the rename instead.
-- A relation's rename is not followed into other tables' policies: reads fail with
-  42P01. Not fixed. Q4.
-- `DROP FUNCTION` drops a function a policy calls. Not fixed. Q6.
+- A relation's rename was not followed into other tables' policies: reads failed with
+  42P01. Fixed on 2026-12-22 by splicing the new name into the policy's text, as for
+  views (`expr_relation_renamed`, in `run_rename`). Q4 replaces the splice.
+- `DROP FUNCTION` dropped a function a policy calls. Fixed on 2026-12-22: the policies
+  join the dependents found by binding again. RESTRICT refuses and CASCADE drops the
+  policy, with PostgreSQL 19's messages. Q6 replaces this with the trees' references.
 - msql splits `CREATE FUNCTION ... BEGIN ATOMIC ...; END` at its first `;`, which psql
   does not (msql's input splitter). Not fixed.

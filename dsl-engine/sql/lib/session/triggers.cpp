@@ -1614,7 +1614,7 @@ Expected<void> drop_function(Prepared& p, Ctx& ctx)
                 uint64_t rid;
                 std::string line;            // "view v", "default value for column ...", "constraint ... on table t"
                 std::string key;             // the relation's
-                char kind;                   // 'v' a view, 'd' a default, 'c' a check, 't' a partitioned table (P1b)
+                char kind;                   // 'v' a view, 'd' a default, 'c' a check, 't' a partitioned table (P1b), 'p' a policy
                 std::string what;            // the column's or the constraint's name
             };
             std::vector<Dep> deps;
@@ -1664,6 +1664,13 @@ Expected<void> drop_function(Prepared& p, Ctx& ctx)
                         deps.push_back({t->oid, std::format("constraint {} on {}", c.name, described(st, k)), k, 'c', c.name});
                     }
                 }
+                // Its policies calling it (they were dropped past: the policy then failed
+                // every read of its table).
+                for (const auto& pol: t->policies) {
+                    const bool uses = (pol.using_expr && calls([&](Binder& b) { (void)b.bind_policy_expr(*pol.using_expr, *t); })) ||
+                                      (pol.check_expr && calls([&](Binder& b) { (void)b.bind_policy_expr(*pol.check_expr, *t); }));
+                    if (uses) deps.push_back({t->oid, std::format("policy {} on {}", pol.name, described(st, k)), k, 'p', pol.name});
+                }
             }
             std::ranges::stable_sort(deps, {}, &Dep::rid);
             if (!deps.empty() && !s.cascade) {
@@ -1705,6 +1712,12 @@ Expected<void> drop_function(Prepared& p, Ctx& ctx)
                 }
                 auto t = st.catalog().table(d.key);
                 if (!t) continue;
+                if (d.kind == 'p') {
+                    if (std::ranges::none_of(t->policies, [&](const Policy& x) { return x.name == d.what; })) continue;
+                    dropped.push_back(d.line);
+                    LOGOS_TRY_VOID(st.drop_policy(d.key, d.what));
+                    continue;
+                }
                 dropped.push_back(d.line);
                 const auto table = std::format("{}.{}", sql_ident(st.catalog().schema_name(t->schema)), sql_ident(t->name));
                 LOGOS_TRY_VOID(alter_by_text(st, *t, d.kind == 'd' ? std::format("ALTER TABLE {} ALTER COLUMN {} DROP DEFAULT", table, sql_ident(d.what))

@@ -31,6 +31,12 @@ bool store_no_sync_points() noexcept;
 // The relations a query names (schema, name; CTEs' names not), lib/storage.
 std::vector<std::pair<std::string, std::string>> query_relations(const ast::Query& q);
 
+// An expression's text (a policy's USING) with its references to the relation `schema`.`from`
+// (written qualified so, or bare) naming `schema`.`dest`, the old name the alias of one
+// without an alias (as a view's are, Storage::rename). Nothing: no reference to it.
+Expected<std::optional<std::string>> expr_relation_renamed(std::string_view text, std::string_view schema,
+                                                           std::string_view from, std::string_view dest);
+
 // FTS2: the built-in trigger function of the name (Trigger::builtin), 0: none.
 inline uint8_t builtin_trigger_function(std::string_view schema, std::string_view name) noexcept
 {

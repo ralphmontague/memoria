@@ -411,3 +411,51 @@ TEST_CASE("G16: a column a policy's subquery reads is not renamed under it", "[s
     CHECK(column(db, "SELECT qual FROM pg_policies WHERE policyname = 'p'") ==
           std::vector<std::string>{"a IN (SELECT x FROM u) AND EXISTS (SELECT 1 FROM u WHERE x = b)"});
 }
+
+// A relation a policy reads, renamed: the policy names it anew (as a view does), the old
+// name the alias of a reference without one; its table's rows as before. It named the old
+// one, every read of the table failing with 42P01.
+TEST_CASE("G16: a relation a policy reads, renamed, is renamed in the policy", "[sql][rls]")
+{
+    auto db = open_db();
+    exec(db, "CREATE ROLE rls_r");
+    exec(db, "CREATE TABLE u (x int)");
+    exec(db, "INSERT INTO u VALUES (1)");
+    exec(db, "CREATE TABLE t (a int)");
+    exec(db, "INSERT INTO t VALUES (1), (2)");
+    exec(db, "ALTER TABLE t ENABLE ROW LEVEL SECURITY");
+    exec(db, "CREATE POLICY p ON t USING (a IN (SELECT x FROM u) AND EXISTS (SELECT 1 FROM public.u WHERE u.x = 1 AND 'u' <> ''))");
+    exec(db, "CREATE POLICY w ON t FOR INSERT WITH CHECK (a > (SELECT min(y.x) FROM u y))");
+    exec(db, "GRANT SELECT, INSERT ON t, u TO rls_r");
+    exec(db, "ALTER TABLE u RENAME TO uu");
+    CHECK(column(db, "SELECT policyname || ': ' || coalesce(qual, with_check) FROM pg_policies ORDER BY 1") ==
+          std::vector<std::string>{
+              "p: a IN (SELECT x FROM \"public\".\"uu\" \"u\") AND EXISTS (SELECT 1 FROM \"public\".\"uu\" \"u\" WHERE u.x = 1 AND 'u' <> '')",
+              "w: a > (SELECT min(y.x) FROM \"public\".\"uu\" y)"});
+    exec(db, "SET ROLE rls_r");
+    CHECK(column(db, "SELECT a FROM t") == std::vector<std::string>{"1"});
+    CHECK(state_of(db, "INSERT INTO t VALUES (0)") == "42501");
+    exec(db, "INSERT INTO t VALUES (5)");
+    exec(db, "RESET ROLE");
+}
+
+// DROP FUNCTION of a function a policy calls: RESTRICT refused, CASCADE drops the policy
+// (PostgreSQL's dependency; it was dropped under the policy, every read of its table then
+// failing with 42883).
+TEST_CASE("G16: a function a policy calls is not dropped under it", "[sql][rls]")
+{
+    auto db = open_db();
+    exec(db, "CREATE FUNCTION ok(int) RETURNS bool LANGUAGE sql IMMUTABLE AS 'SELECT $1 > 0'");
+    exec(db, "CREATE TABLE t (a int)");
+    exec(db, "ALTER TABLE t ENABLE ROW LEVEL SECURITY");
+    exec(db, "CREATE POLICY p ON t USING (ok(a))");
+    exec(db, "CREATE POLICY q ON t FOR INSERT WITH CHECK (ok(a + 1))");
+    exec(db, "CREATE POLICY z ON t USING (a = 0)");
+    CHECK(error_of(db, "DROP FUNCTION ok(int)") ==
+          "cannot drop function ok(integer) because other objects depend on it\n"
+          "DETAIL:  policy p on table t depends on function ok(integer)\n"
+          "policy q on table t depends on function ok(integer)\n"
+          "HINT:  Use DROP ... CASCADE to drop the dependent objects too. (SQLSTATE 2BP01)");   // PostgreSQL 19's
+    exec(db, "DROP FUNCTION ok(int) CASCADE");
+    CHECK(column(db, "SELECT policyname FROM pg_policies") == std::vector<std::string>{"z"});
+}
