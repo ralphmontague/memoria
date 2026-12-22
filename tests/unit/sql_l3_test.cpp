@@ -411,6 +411,10 @@ TEST_CASE("sql l3: S4a, tables by their definitions after a reopen", "[sql][l3]"
                      "CREATE TABLE pt2 (a int NOT NULL, b text, c date, CHECK (c > '2000-01-01'))",
                      "ALTER TABLE pt ATTACH PARTITION pt2 FOR VALUES FROM (10, 'z') TO (20, 'z')",
                      "INSERT INTO t (m, p, s, vv) VALUES ('sad', 3, 'x', 'y')",
+                     // A sequence renamed after its table's last write: the open names it.
+                     "CREATE SEQUENCE sq",
+                     "CREATE TABLE w (k bigint DEFAULT nextval('sq'))",
+                     "ALTER SEQUENCE sq RENAME TO sq2",
                  }) {
                 INFO(s);
                 CHECK(run(*db, s) == "ok");
@@ -428,6 +432,59 @@ TEST_CASE("sql l3: S4a, tables by their definitions after a reopen", "[sql][l3]"
         CHECK(run(*db, "INSERT INTO t (s, vv) VALUES ('z', 'w')") == "ok");
         CHECK(column_of(*db, "SELECT id || ' ' || n || ' ' || m || ' ' || p || ' ' || q FROM t WHERE s = 'z'") == std::vector<std::string>{"2 2 ok 1 1.50"});
         CHECK(run(*db, "INSERT INTO t (s, vv, p) VALUES ('w', 'w', 0)") == "23514");
+        REQUIRE(db->close());
+        std::filesystem::remove(path, ec);
+    }
+}
+
+// S4a: a domain's object keeps its definition (a DomainDef); the open reads it.
+TEST_CASE("sql l3: S4a, domains by their definitions after a reopen", "[sql][l3]")
+{
+    const char* catalog[] = {
+        "SELECT typname || ' ' || format_type(typbasetype, typtypmod) || ' ' || typnotnull || ' ' || coalesce(typdefault, '')"
+        "  || ' ' || coalesce((SELECT collname FROM pg_collation c WHERE c.oid = typcollation), '')"
+        "  FROM pg_type WHERE typnamespace = 'public'::regnamespace AND typtype = 'd' ORDER BY 1",
+        "SELECT contypid::regtype || ' ' || conname || ' ' || convalidated || ' ' || pg_get_constraintdef(oid)"
+        "  FROM pg_constraint WHERE contypid <> 0 ORDER BY 1",
+    };
+    for (auto kind: {StoreKind::memory, StoreKind::oltp}) {
+        const char* dir = std::getenv("TMPDIR");
+        const auto path = std::filesystem::path(dir && *dir ? dir : "/tmp") / std::format("sql-l3-dom-{}-{}.db", int(kind), ::getpid());
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+        std::vector<std::vector<std::string>> before;
+        {
+            auto db = Database::open(path.string(), kind);
+            REQUIRE(db);
+            for (const char* s: {
+                     "CREATE TYPE mood AS ENUM ('sad', 'ok')",
+                     "CREATE DOMAIN pos AS numeric(8, 2) DEFAULT 1 CHECK (VALUE > 0)",
+                     "CREATE DOMAIN small AS pos CHECK (VALUE < 100)",
+                     "CREATE DOMAIN nice AS mood NOT NULL DEFAULT 'ok'",
+                     "CREATE DOMAIN code AS varchar(8) COLLATE \"C\" CHECK (VALUE ~ '^[a-z]+$')",
+                     "ALTER DOMAIN pos ADD CONSTRAINT pos_even CHECK (VALUE <> 13) NOT VALID",
+                     "ALTER DOMAIN small SET DEFAULT 5",
+                     "ALTER DOMAIN code SET NOT NULL",
+                     "ALTER DOMAIN code RENAME CONSTRAINT code_check TO code_lower",
+                     "CREATE TABLE t (a small, b nice, c code)",
+                     "INSERT INTO t (c) VALUES ('x')",
+                 }) {
+                INFO(s);
+                CHECK(run(*db, s) == "ok");
+            }
+            for (const char* q: catalog) before.push_back(column_of(*db, q));
+            REQUIRE(db->close());
+        }
+        auto db = Database::open(path.string(), kind);
+        if (!db) FAIL(memoria::to_string(db.error()));
+        for (size_t i = 0; i < std::size(catalog); i++) {
+            INFO(catalog[i]);
+            CHECK(column_of(*db, catalog[i]) == before[i]);
+        }
+        CHECK(column_of(*db, "SELECT a || ' ' || b || ' ' || c FROM t") == std::vector<std::string>{"5.00 ok x"});
+        CHECK(run(*db, "INSERT INTO t (a, c) VALUES (100, 'y')") == "23514");
+        CHECK(run(*db, "INSERT INTO t (a, c) VALUES (2, 'Y')") == "23514");
+        CHECK(run(*db, "INSERT INTO t (a, c) VALUES (2, NULL)") == "23502");
         REQUIRE(db->close());
         std::filesystem::remove(path, ec);
     }

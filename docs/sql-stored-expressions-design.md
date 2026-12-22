@@ -283,14 +283,32 @@ Each step leaves the suite green.
        (its own parts name the old name until the next write, which writes the
        definition) and a DEFAULT with a subquery (refused after the write; rolled
        back). Builds with assertions print each such case to stderr.
+     - Domains likewise (built 2026-12-22): `DomainDef` (its base type as `ColType` and
+       as written, the domain it is over by RID, NOT NULL, DEFAULT and CHECKs over
+       VALUE), written by CREATE DOMAIN and every ALTER DOMAIN, read at the open, checked
+       against the replay of its history in builds with assertions. Test: `sql l3:
+       S4a, domains` (a domain over a domain, over an enum, with a collation; ALTER
+       DOMAIN's ADD CONSTRAINT NOT VALID, SET DEFAULT, SET NOT NULL, RENAME
+       CONSTRAINT; pg_type and pg_constraint after a reopen as before).
      - Test: `sql l3: S4a`. A table of every part (identity, serial, an enum, a domain
        and an array of it, a composite, a collation, typmods, generated, keys with
        INCLUDE, a NOT VALID CHECK, RLS, reloptions, a dropped column, a rename), an
        unlogged one, a partitioned one with an expression key, created and attached
        partitions; the catalog after a reopen is the catalog before.
    - **S4b: references resolved.** In the trees, user types, functions, sequences
-     (`nextval`'s regclass) and collations become identifiers (D2). `seq_default_set`
-     goes.
+     (`nextval`'s regclass) and collations become identifiers (D2). A rename of one
+     re-reads its dependents from their definitions; the history of a table so
+     re-read is stale, and its object says so (the open's L4 check does not replay
+     it). No format number: an older build reads the history, as stale as it is today
+     after such a rename (the dependents break today in memory as well: a function's
+     or a type's rename leaves its name in DEFAULTs and CHECKs).
+     - (2026-12-22) Order: S4b before S4c. S4c changes what an older build can
+       read, and it waits for a review of D8's form. Old builds check no
+       number, so "fails with a message naming the format" needs their refusal by
+       another means, e.g. a `sql` an older build does not parse as one statement.
+     - Also seen: the open's L4 check compares the table loaded (the sequences'
+       defaults set) with the replayed one, not the stored definition: a sequence's
+       rename changes its tables in memory and writes no table object.
    - **S4c: no history.** The format number and the migration (D8). The load parses no
      table SQL. A partition's bound and own options go into the definition.
      `unqualify_checks` and the replay at load go; the replay remains as the

@@ -15,6 +15,7 @@
 // The table model (docs/sql-architecture-design.md, M1): the catalog's objects: user types, collations, text search, extensions, functions, sequences, roles.
 
 #include "internal.hpp"
+#include "../analyze/l3.hpp"
 
 namespace memoria::sql {
 
@@ -33,6 +34,30 @@ namespace memoria::sql {
 
 
 
+// S4 (docs/sql-stored-expressions-design.md): a domain's definition as its object keeps
+// it; in builds with assertions read back and compared (L4). None when a part is no tree
+// (its SQL alone then).
+Expected<lw::WritCtr> domain_def_of(const UserType& u, const Catalog& c)
+{
+    auto d = l3::domain_def(u, c);
+    if (!d) {
+#ifndef NDEBUG
+        std::fprintf(stderr, "S4: domain %s keeps no definition: %s\n", u.name.c_str(), sql_message(d.error()).c_str());
+#endif
+        return lw::WritCtr{};
+    }
+#ifndef NDEBUG
+    UserType r;
+    r.name = u.name;
+    LOGOS_TRY_VOID(l3::domain_from_def(d->root_object(), c, r));
+    LOGOS_TRY(auto rd, l3::domain_def(r, c));
+    if (auto diff = l3::domain_def_diff(d->root_object(), rd.root_object()); !diff.empty()) {
+        return sql_error("XX000", std::format("domain {}: its definition read back is another: {}", u.name, diff));
+    }
+#endif
+    return std::move(*d);
+}
+
 Expected<void> Storage::create_type(std::shared_ptr<UserType> u)
 {
     auto& m = *impl_;
@@ -40,6 +65,7 @@ Expected<void> Storage::create_type(std::shared_ptr<UserType> u)
     LOGOS_TRY_VOID(m.write_on(tmp));
     ObjDoc o{.kind = "type", .name = u->name, .schema = u->schema, .tablespace = 0, .refs = {u->schema}, .containers = {},
              .sql = u->sql};
+    if (u->kind == 'd') { LOGOS_TRY(o.def, domain_def_of(*u, m.cat())); }   // S4
     // Its array type's OID now: its description names it (assign_keys keeps it).
     LOGOS_TRY(uint32_t array_oid, m.alloc_pg_oid(tmp));
     o.keys = {uint64_t(uint8_t('a')), array_oid};
@@ -83,6 +109,7 @@ Expected<void> Storage::redefine_type(std::shared_ptr<UserType> u)
     LOGOS_TRY_VOID(m.write_on(temp_id(u->oid)));
     LOGOS_TRY(auto o, m.object(u->oid));
     o.sql = u->sql;
+    if (u->kind == 'd') { LOGOS_TRY(o.def, domain_def_of(*u, m.cat())); }   // S4
     LOGOS_TRY(auto bytes, Impl::encode(o));
     LOGOS_TRY_VOID(m.obj_update(u->oid, bytes));
     if (u->kind == 'd') {

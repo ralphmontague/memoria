@@ -117,6 +117,12 @@ Expected<void> table_from_def(const logos::writ::Object& def, const Catalog& c, 
 // Where two definitions differ (L4's check): "" when they are one.
 std::string table_def_diff(const logos::writ::Object& a, const logos::writ::Object& b);
 
+// S4: a domain as its definition (a DomainDef), and the domain a definition makes (its
+// name, schema, OID and SQL the caller's); where two differ ("" none).
+Expected<logos::writ::WritCtr> domain_def(const UserType& u, const Catalog& c);
+Expected<void> domain_from_def(const logos::writ::Object& def, const Catalog& c, UserType& u);
+std::string domain_def_diff(const logos::writ::Object& a, const logos::writ::Object& b);
+
 // L1 over every expression of a table (its DEFAULTs, generated columns, CHECKs, partition
 // key), an index's (keys, predicate), a domain's CHECKs, in builds with assertions: what a
 // table, an index or a domain is given checks, at DDL and at a load.

@@ -898,12 +898,34 @@ Expected<void> Storage::Impl::load()
             return make_error(ErrorCode::CORRUPT_DATA, "a type's catalog object is not a CREATE TYPE: {}", o.sql);
         }
         scope.schema = o.schema;
-        LOGOS_TRY(auto u, user_type_of(*stmts[0], &scope));
-        for (size_t i = 1; i < stmts.size(); i++) {
-            if (stmts[i]->kind != ast::SK::alter_type) {
-                return make_error(ErrorCode::CORRUPT_DATA, "type {}: not an ALTER TYPE in its SQL: {}", o.name, stmts[i]->text);
+        auto replay = [&]() -> Expected<std::shared_ptr<UserType>> {
+            LOGOS_TRY(auto u, user_type_of(*stmts[0], &scope));
+            for (size_t i = 1; i < stmts.size(); i++) {
+                if (stmts[i]->kind != ast::SK::alter_type) {
+                    return make_error(ErrorCode::CORRUPT_DATA, "type {}: not an ALTER TYPE in its SQL: {}", o.name, stmts[i]->text);
+                }
+                LOGOS_TRY_VOID(apply_alter_type(*u, *stmts[i], &scope));
             }
-            LOGOS_TRY_VOID(apply_alter_type(*u, *stmts[i], &scope));
+            return u;
+        };
+        std::shared_ptr<UserType> u;
+        if (o.def && stmts[0]->object_kind == "domain") {
+            // S4 (docs/sql-stored-expressions-design.md): a domain by its definition.
+            u = std::make_shared<UserType>();
+            u->name = o.name;
+            LOGOS_TRY_VOID(l3::domain_from_def(o.def.root_object(), wcat(), *u));
+#ifndef NDEBUG
+            // L4: the definition is the domain its SQL makes.
+            LOGOS_TRY(auto r, replay());
+            r->name = o.name;
+            LOGOS_TRY(auto rd, l3::domain_def(*r, wcat()));
+            if (auto diff = l3::domain_def_diff(o.def.root_object(), rd.root_object()); !diff.empty()) {
+                return sql_error("XX000", std::format("domain {}: its definition is not the domain its SQL makes: {}", o.name, diff));
+            }
+#endif
+        }
+        else {
+            LOGOS_TRY(u, replay());
         }
         u->name = o.name;
         u->schema = o.schema;
@@ -1263,8 +1285,15 @@ Expected<void> Storage::Impl::load()
             for (const auto& [toid, attnum]: q->defaults) set(toid, attnum);
             if (q->identity) set(q->owner, q->owner_col);
         }
+        // The table loaded (its sequences' defaults set) against the replay's.
+        const Table* loaded = nullptr;
+        for (const auto& [k, x]: wcat().tables) {
+            if (x->oid == r->oid) loaded = x.get();
+        }
+        if (!loaded) return sql_error("XX000", std::format("table {}: not loaded", o->name));
+        LOGOS_TRY(auto ld, l3::table_def(*loaded, wcat()));
         LOGOS_TRY(auto rd, l3::table_def(*r, wcat()));
-        if (auto diff = l3::table_def_diff(o->def.root_object(), rd.root_object()); !diff.empty()) {
+        if (auto diff = l3::table_def_diff(ld.root_object(), rd.root_object()); !diff.empty()) {
             return sql_error("XX000", std::format("table {}: its definition is not the table its SQL makes: {}", o->name, diff));
         }
     }

@@ -51,6 +51,7 @@ Unexpected not_held(std::string_view what)
 // The writer: an AST into the document.
 class Writer {
 public:
+    Expected<ir::TypeRef> type_ref(const ast::TypeName& t) { return type(t); }
     Writer(lw::WritCtr& doc, const Scope& s): doc_(doc), s_(s) {}
 
     Expected<ir::Expr> expr(const ast::Expr& e)
@@ -386,6 +387,7 @@ private:
 // The reader: a tree into an AST.
 class Reader {
 public:
+    static ast::TypeName type_name(const ir::TypeRef& t) { return type(t); }
     explicit Reader(const Scope& s): s_(s) {}
 
     Expected<ast::ExprP> expr(const ir::Expr& x)
@@ -1182,6 +1184,84 @@ std::string table_def_diff(const lw::Object& a, const lw::Object& b)
     if (!eq(x->reloptions(), y->reloptions())) return "reloptions";
     if (!eq(x->part(), y->part())) return "partition key";
     return lw::writ_equal(x->idl_map_.to_anyval(), y->idl_map_.to_anyval()) ? std::string() : std::string("(another field)");
+}
+
+Expected<lw::WritCtr> domain_def(const UserType& u, const Catalog& c)
+{
+    if (u.kind != 'd') return sql_error("XX000", std::format("type {}: not a domain", u.name));
+    LOGOS_TRY(auto doc, lw::WritCtr::make(256));
+    const Scope s{nullptr, true};
+    Writer w(doc, s);
+    LOGOS_TRY(auto d, ir::DomainDef::make(doc));
+    LOGOS_TRY(auto base, col_type(doc, u.base, c, u.name));
+    LOGOS_TRY_VOID(d.set_base(base));
+    LOGOS_TRY(auto bn, w.type_ref(u.base_name));
+    LOGOS_TRY_VOID(d.set_base_name(bn));
+    if (u.parent) { LOGOS_TRY_VOID(d.set_parent(u.parent)); }
+    LOGOS_TRY_VOID(d.set_not_null(flag(u.not_null)));
+    if (u.default_) {
+        LOGOS_TRY(auto e, w.expr(*u.default_));
+        LOGOS_TRY_VOID(d.set_default(e));
+    }
+    LOGOS_TRY(auto checks, opt_seq<ir::CheckDef>(doc, u.checks.size()));
+    for (const auto& k: u.checks) {
+        if (!k.expr) return sql_error("XX000", std::format("domain {}: CHECK {} without its expression", u.name, k.name));
+        LOGOS_TRY(auto x, ir::CheckDef::make(doc));
+        LOGOS_TRY_VOID(x.set_name(k.name));
+        LOGOS_TRY(auto e, w.expr(*k.expr));
+        LOGOS_TRY_VOID(x.set_expr(e));
+        LOGOS_TRY_VOID(x.set_not_valid(flag(!k.validated)));
+        LOGOS_TRY_VOID(checks->push_back(x));
+    }
+    LOGOS_TRY_VOID(d.set_checks(checks));
+    doc.set_root(d.idl_map_.to_anyval());
+    return doc;
+}
+
+Expected<void> domain_from_def(const lw::Object& def, const Catalog& c, UserType& u)
+{
+    auto d = ir::DomainDef::view(def);
+    if (!d) return sql_error("XX000", std::format("domain {}: its definition is not a domain's", u.name));
+    const Scope s{nullptr, true};
+    u.kind = 'd';
+    LOGOS_TRY(u.base, col_type_of(d->base(), c, u.name));
+    u.base_name = Reader::type_name(d->base_name());
+    u.parent = d->parent().value_or(0);
+    u.not_null = d->not_null().has_value();
+    u.default_ = nullptr;
+    if (auto e = d->default_()) {
+        LOGOS_TRY(u.default_, to_ast(*e, s));
+    }
+    u.checks.clear();
+    if (auto ks = d->checks()) {
+        for (uint64_t i = 0; i < ks->size(); i++) {
+            const ir::CheckDef x = (*ks)[i];
+            UserType::Check k;
+            k.name = x.name();
+            LOGOS_TRY(k.expr, to_ast(x.expr(), s));
+            k.validated = !x.not_valid();
+            u.checks.push_back(std::move(k));
+        }
+    }
+    return {};
+}
+
+std::string domain_def_diff(const lw::Object& a, const lw::Object& b)
+{
+    auto x = ir::DomainDef::view(a);
+    auto y = ir::DomainDef::view(b);
+    if (!x || !y) return "not a domain's definition";
+    if (!same_view(x->base(), y->base())) return "base";
+    if (!same_view(x->base_name(), y->base_name())) return "base_name";
+    if (x->parent() != y->parent()) return "parent";
+    if (x->not_null() != y->not_null()) return "not null";
+    auto eq = [](const auto& p, const auto& q) {
+        if (p.has_value() != q.has_value()) return false;
+        return !p || same_view(*p, *q);
+    };
+    if (!eq(x->default_(), y->default_())) return "default";
+    if (!eq(x->checks(), y->checks())) return "checks";
+    return same_view(*x, *y) ? std::string() : std::string("(another field)");
 }
 
 Expected<Tree> when_tree(std::string_view when, const Table& t)

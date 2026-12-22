@@ -152,6 +152,14 @@ pub schema PartKey : code(0x0003000000000036) {
     attnum: Option<i32> = 1, expr: Option<WRef<Expr>> = 2, collation: Option<&str> = 3, opclass: Option<&str> = 4
 }
 
+// S4: a domain as its definition: its base type resolved and as written (a domain's: that
+// domain's name), the domain it is over (its RID), NOT NULL, its DEFAULT and CHECKs over
+// VALUE (ColRef attnum 0).
+pub schema DomainDef : code(0x0003000000000037) {
+    base: WRef<ColType> = 1, base_name: WRef<TypeRef> = 2, parent: Option<u64> = 3, not_null: Option<u8> = 4,
+    default: Option<WRef<Expr>> = 5, checks: Option<WSeq<WRef<CheckDef>>> = 6
+}
+
 pub schema enum Expr {
     Lit(Lit), ColRef(ColRef), Unary(Unary), Binary(Binary), Func(Func), Case(Case), Cast(Cast),
     Is(Is), Between(Between), InList(InList), Like(Like), Row(Row), Array(Array),
@@ -173,3 +181,4 @@ export CheckDef;
 export KeyDef;
 export PartSpec;
 export PartKey;
+export DomainDef;

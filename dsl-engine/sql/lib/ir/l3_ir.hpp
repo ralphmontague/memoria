@@ -35,6 +35,7 @@ namespace memoria::sql::ir::l3 {
     struct KeyDef;
     struct PartSpec;
     struct PartKey;
+    struct DomainDef;
     struct Expr;
 }  // namespace memoria::sql::ir::l3
 
@@ -865,6 +866,37 @@ struct PartKey {
     /// `opclass: logos.lang.option.Option<&str>` (key 4).
     std::optional<std::string_view> opclass() const noexcept;
     ::logos::expected<void> set_opclass(const std::optional<std::string_view>& v) noexcept;
+};
+}  // namespace memoria::sql::ir::l3
+
+namespace memoria::sql::ir::l3 {
+/// The schema `memoria.sql.ir.l3.DomainDef`.
+struct DomainDef {
+    static constexpr uint64_t idl_code = 0x3000000000037ull;
+    static constexpr uint64_t idl_required = 0x6ull;
+    ::logos::writ::TinyMapView idl_map_;
+    /// A fresh document of this schema in `doc`, every field absent.
+    static ::logos::expected<::memoria::sql::ir::l3::DomainDef> make(::logos::writ::WritCtr& doc) noexcept;
+    /// `o` read as this schema: none unless a tiny map of its code holding every required field.
+    static std::optional<::memoria::sql::ir::l3::DomainDef> view(const ::logos::writ::Object& o) noexcept;
+    /// `base: logos.mem.writ.el_ir.WRef<memoria.sql.ir.l3.ColType>` (key 1, required).
+    ::memoria::sql::ir::l3::ColType base() const noexcept;
+    ::logos::expected<void> set_base(const ::memoria::sql::ir::l3::ColType& v) noexcept;
+    /// `base_name: logos.mem.writ.el_ir.WRef<memoria.sql.ir.l3.TypeRef>` (key 2, required).
+    ::memoria::sql::ir::l3::TypeRef base_name() const noexcept;
+    ::logos::expected<void> set_base_name(const ::memoria::sql::ir::l3::TypeRef& v) noexcept;
+    /// `parent: logos.lang.option.Option<u64>` (key 3).
+    std::optional<uint64_t> parent() const noexcept;
+    ::logos::expected<void> set_parent(const std::optional<uint64_t>& v) noexcept;
+    /// `not_null: logos.lang.option.Option<u8>` (key 4).
+    std::optional<uint8_t> not_null() const noexcept;
+    ::logos::expected<void> set_not_null(const std::optional<uint8_t>& v) noexcept;
+    /// `default: logos.lang.option.Option<logos.mem.writ.el_ir.WRef<memoria.sql.ir.l3.Expr>>` (key 5).
+    std::optional<::memoria::sql::ir::l3::Expr> default_() const noexcept;
+    ::logos::expected<void> set_default(const std::optional<::memoria::sql::ir::l3::Expr>& v) noexcept;
+    /// `checks: logos.lang.option.Option<logos.lang.writ.wmap.WSeq<logos.mem.writ.el_ir.WRef<memoria.sql.ir.l3.CheckDef>>>` (key 6).
+    std::optional<::logos::idl::Seq<::memoria::sql::ir::l3::CheckDef>> checks() const noexcept;
+    ::logos::expected<void> set_checks(const std::optional<::logos::idl::Seq<::memoria::sql::ir::l3::CheckDef>>& v) noexcept;
 };
 }  // namespace memoria::sql::ir::l3
 
@@ -2395,6 +2427,64 @@ inline auto ::memoria::sql::ir::l3::PartKey::set_opclass(const std::optional<std
     LOGOS_TRY(auto a, ::logos::idl::Wire<std::optional<std::string_view>>::make(idl_map_.holder(), v));
     if (a.is_null()) { idl_map_.remove(4); return {}; }
     return idl_map_.put(4, a);
+}
+inline auto ::memoria::sql::ir::l3::DomainDef::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::l3::DomainDef> {
+    LOGOS_TRY(auto m, doc.make_tiny_map_view(6));
+    m.set_schema_type_code(idl_code);
+    return ::memoria::sql::ir::l3::DomainDef{std::move(m)};
+}
+inline auto ::memoria::sql::ir::l3::DomainDef::view(const ::logos::writ::Object& o) noexcept -> std::optional<::memoria::sql::ir::l3::DomainDef> {
+    auto m = o.try_tiny_map();
+    if (!m || m->schema_type_code() != idl_code || (m->bitmap() & idl_required) != idl_required) return std::nullopt;
+    return ::memoria::sql::ir::l3::DomainDef{*m};
+}
+inline auto ::memoria::sql::ir::l3::DomainDef::base() const noexcept -> ::memoria::sql::ir::l3::ColType {
+    return ::logos::idl::Wire<::memoria::sql::ir::l3::ColType>::read(idl_map_.get(1), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l3::DomainDef::set_base(const ::memoria::sql::ir::l3::ColType& v) noexcept -> ::logos::expected<void> {
+    LOGOS_TRY(auto a, ::logos::idl::Wire<::memoria::sql::ir::l3::ColType>::make(idl_map_.holder(), v));
+    if (a.is_null()) { idl_map_.remove(1); return {}; }
+    return idl_map_.put(1, a);
+}
+inline auto ::memoria::sql::ir::l3::DomainDef::base_name() const noexcept -> ::memoria::sql::ir::l3::TypeRef {
+    return ::logos::idl::Wire<::memoria::sql::ir::l3::TypeRef>::read(idl_map_.get(2), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l3::DomainDef::set_base_name(const ::memoria::sql::ir::l3::TypeRef& v) noexcept -> ::logos::expected<void> {
+    LOGOS_TRY(auto a, ::logos::idl::Wire<::memoria::sql::ir::l3::TypeRef>::make(idl_map_.holder(), v));
+    if (a.is_null()) { idl_map_.remove(2); return {}; }
+    return idl_map_.put(2, a);
+}
+inline auto ::memoria::sql::ir::l3::DomainDef::parent() const noexcept -> std::optional<uint64_t> {
+    return ::logos::idl::Wire<std::optional<uint64_t>>::read(idl_map_.get(3), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l3::DomainDef::set_parent(const std::optional<uint64_t>& v) noexcept -> ::logos::expected<void> {
+    LOGOS_TRY(auto a, ::logos::idl::Wire<std::optional<uint64_t>>::make(idl_map_.holder(), v));
+    if (a.is_null()) { idl_map_.remove(3); return {}; }
+    return idl_map_.put(3, a);
+}
+inline auto ::memoria::sql::ir::l3::DomainDef::not_null() const noexcept -> std::optional<uint8_t> {
+    return ::logos::idl::Wire<std::optional<uint8_t>>::read(idl_map_.get(4), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l3::DomainDef::set_not_null(const std::optional<uint8_t>& v) noexcept -> ::logos::expected<void> {
+    LOGOS_TRY(auto a, ::logos::idl::Wire<std::optional<uint8_t>>::make(idl_map_.holder(), v));
+    if (a.is_null()) { idl_map_.remove(4); return {}; }
+    return idl_map_.put(4, a);
+}
+inline auto ::memoria::sql::ir::l3::DomainDef::default_() const noexcept -> std::optional<::memoria::sql::ir::l3::Expr> {
+    return ::logos::idl::Wire<std::optional<::memoria::sql::ir::l3::Expr>>::read(idl_map_.get(5), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l3::DomainDef::set_default(const std::optional<::memoria::sql::ir::l3::Expr>& v) noexcept -> ::logos::expected<void> {
+    LOGOS_TRY(auto a, ::logos::idl::Wire<std::optional<::memoria::sql::ir::l3::Expr>>::make(idl_map_.holder(), v));
+    if (a.is_null()) { idl_map_.remove(5); return {}; }
+    return idl_map_.put(5, a);
+}
+inline auto ::memoria::sql::ir::l3::DomainDef::checks() const noexcept -> std::optional<::logos::idl::Seq<::memoria::sql::ir::l3::CheckDef>> {
+    return ::logos::idl::Wire<std::optional<::logos::idl::Seq<::memoria::sql::ir::l3::CheckDef>>>::read(idl_map_.get(6), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l3::DomainDef::set_checks(const std::optional<::logos::idl::Seq<::memoria::sql::ir::l3::CheckDef>>& v) noexcept -> ::logos::expected<void> {
+    LOGOS_TRY(auto a, ::logos::idl::Wire<std::optional<::logos::idl::Seq<::memoria::sql::ir::l3::CheckDef>>>::make(idl_map_.holder(), v));
+    if (a.is_null()) { idl_map_.remove(6); return {}; }
+    return idl_map_.put(6, a);
 }
 inline auto ::memoria::sql::ir::l3::Expr::kind() const noexcept -> std::optional<Kind> {
     switch (idl_v_.index()) {
