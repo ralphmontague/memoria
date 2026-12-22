@@ -1,6 +1,6 @@
 # Stored queries as resolved trees (M3)
 
-Status: approved 2026-12-22 (the user: Q10, Q11 and Q12 as recommended); being built: Q1 and Q2 built. M3 of
+Status: approved 2026-12-22 (the user: Q10, Q11 and Q12 as recommended); being built: Q1, Q2 and Q2b built. M3 of
 [sql-architecture-design.md](sql-architecture-design.md). It follows M2
 ([sql-stored-expressions-design.md](sql-stored-expressions-design.md)), whose L3 trees,
 laws and steps it extends from expressions to queries.
@@ -313,6 +313,46 @@ law reads.
      (the statement's own functions: +80).
    - `sql-ir-update` passed `NAMES` to its script unquoted (a list's `;` split the
      command): it is `VERBATIM` now.
+
+   **Q2b. The query printer (decided 2026-12-22).** Q3 needs a view's text after a
+   rename to come from its tree: splicing names into the text (`rewrite_view_refs`,
+   `view_text_rewritten`) is what Q3 ends. Q7's ruleutils layout is a presentation of
+   the same printer, so the printer comes first, as its own step: `query_sql(ast)`, a
+   SELECT's text that parses back to the AST it was printed from (no ruleutils rewrites:
+   `expr_sql`'s `'-5'::integer` for `-5` would make another tree). Law Q-L3 comes with
+   it, from Q7: `write(bind(parse(query_sql(query_ast(t)))))` is `writ_equal` to `t`,
+   over the corpus. Q7 then lays the same printer out as ruleutils does.
+
+   **Built 2026-12-22.** `query_sql` (`lib/analyze/query_sql.cpp`): each operator in
+   parentheses, a cast as `CAST(x AS t)`, a name quoted when it is not a plain
+   lower-case identifier or is a keyword other than an unreserved one, a set
+   operation's sides in parentheses, ROLLUP and CUBE as the GROUPING SETS they are. Q-L3
+   runs in the Q1 and Q2 law: the tree read back is printed, parsed, bound with a record
+   and written; the two trees are `writ_equal`. What it found, and how each is one tree
+   now:
+   - **A range's columns of one name** were named apart by the reader; the printed text
+     names them so with column aliases, a tree with aliases. The writer names them apart
+     (cols and col_aliases both), and a FROM function's alias equal to its name is none.
+   - **A user function's call** written `f` or `public.f`: with its RID written, its
+     name is written without the schema (in calls and FROM functions).
+   - **`r.f` and `($1).f`**, a parameter's field: one ArgRef with its field.
+   - **ROLLUP (a, b) and GROUPING SETS ((a, b), (a), ())** listed GROUP BY's
+     expressions differently. With grouping sets the writer lists each expression once
+     (by tree equality), and so does the binder (PostgreSQL's `transformGroupClause`):
+     its grouped rows' layout no longer depends on how often an expression is written.
+   - **`x[i].f`**: a subscript's parentheses are printed only where written (they end a
+     chain `a[i][j]`); `OPERATOR(schema.op)` for an operator written with its schema; a
+     whole row as `(t.*)` (the binder takes no schema before a whole row).
+   - **Not printed (0A000):** SQL/JSON constructors and predicates (47 queries of the
+     corpus), JSON_TABLE, a data-modifying WITH query. SQL/JSON's printing is Q3's
+     first part: a view holding it keeps its text until then.
+   - **The law:** 21,270 queries of the corpus read back, bind to the same plan and
+     print to the same tree; none broken. `sql m3: Q2, queries read back as
+     themselves` has 33 queries of the printer's cases.
+   - **Costs:** none on a statement's path; a grouping sets query's binding compares its
+     GROUP BY expressions' keys once, before, where it compared them once, after.
+     Measured (`build/release`, perf-probe, Q2 → Q2b): point 121,392 → 121,363, join
+     286,015,239 → 285,999,481, window-rows 689,210,628 → 689,189,684.
 3. **Q3. Views and materialized views stored as trees.** Their renames re-read the
    dependents; `rewrite_view_refs` and `view_text_rewritten` are used only for objects
    without a `def`. Q-L2 and Q-L4.

@@ -228,6 +228,8 @@ public:
                     auto it = s_.rec->nodes.find(&e);
                     if (it != s_.rec->nodes.end() && it->second.kind == Resolution::K::function && it->second.rid) {
                         LOGOS_TRY_VOID(n.set_fn_rid(it->second.rid));
+                        // Its RID names it: its name without the schema it was written with.
+                        if (const size_t d = e.op.rfind('.'); d != std::string::npos) { LOGOS_TRY_VOID(n.set_name(e.op.substr(d + 1))); }
                     }
                     if (e.over) {
                         LOGOS_TRY(auto w, window(*e.over, ""));
@@ -369,6 +371,13 @@ public:
                 return ir::Expr(n);
             }
             case EK::field: {
+                if (in_query() && !e.star && !e.args.empty() && e.args[0] && e.args[0]->kind == EK::param) {
+                    // ($1).f is r.f, r the parameter: one ArgRef with its field.
+                    LOGOS_TRY(auto n, ir::ArgRef::make(doc_));
+                    LOGOS_TRY_VOID(n.set_n(int32_t(e.args[0]->param - 1)));
+                    LOGOS_TRY_VOID(n.set_field(std::string_view(e.text)));
+                    return ir::Expr(n);
+                }
                 LOGOS_TRY(auto n, ir::Field::make(doc_));
                 LOGOS_TRY(auto a, arg(e, 0));
                 LOGOS_TRY_VOID(n.set_arg(a));
@@ -568,8 +577,30 @@ private:
             LOGOS_TRY(auto x, expr(*q.where));
             LOGOS_TRY_VOID(n.set_cond(x));
         }
+        // Grouping sets name GROUP BY's expressions by their ordinals: each expression
+        // once (ROLLUP (a, b) and GROUPING SETS ((a, b), (a), ()), as the printer writes it,
+        // one tree).
+        std::vector<int> group_at(q.group.size());
         if (!q.group.empty()) {
-            LOGOS_TRY(auto xs, list(q.group, 0));
+            LOGOS_TRY(auto xs, Seq<ir::Expr>::make(doc_, q.group.size()));
+            std::vector<ir::Expr> kept;
+            for (size_t i = 0; i < q.group.size(); i++) {
+                if (!q.group[i]) return sql_error("XX000", "a GROUP BY expression is missing");
+                LOGOS_TRY(auto x, expr(*q.group[i]));
+                group_at[i] = int(kept.size());
+                if (!q.grouping_sets.empty()) {
+                    for (size_t j = 0; j < kept.size(); j++) {
+                        if (lw::writ_equal(x.idl_map().to_anyval(), kept[j].idl_map().to_anyval())) {
+                            group_at[i] = int(j);
+                            break;
+                        }
+                    }
+                }
+                if (group_at[i] == int(kept.size())) {
+                    kept.push_back(x);
+                    LOGOS_TRY_VOID(xs.push_back(x));
+                }
+            }
             LOGOS_TRY_VOID(n.set_group_by(xs));
         }
         if (!q.grouping_sets.empty()) {
@@ -578,8 +609,9 @@ private:
                 LOGOS_TRY(auto g, ir::GroupingSet::make(doc_));
                 LOGOS_TRY(auto is, Seq<ir::Ordinal>::make(doc_, std::max<size_t>(1, set.size())));
                 for (int i: set) {
+                    if (i < 0 || size_t(i) >= group_at.size()) return sql_error("XX000", "a grouping set names no GROUP BY expression");
                     LOGOS_TRY(auto o, ir::Ordinal::make(doc_));
-                    LOGOS_TRY_VOID(o.set_n(int32_t(i)));
+                    LOGOS_TRY_VOID(o.set_n(int32_t(group_at[size_t(i)])));
                     LOGOS_TRY_VOID(is.push_back(o));
                 }
                 LOGOS_TRY_VOID(g.set_items(is));
@@ -604,18 +636,42 @@ private:
 
     Expected<ir::Range> range(const ast::TableRef& t)
     {
+        // Columns of one name in a range (unnest(a, b)'s two "unnest") are named apart
+        // (unnest, unnest_1), as ruleutils names them, so that each Var names its own: its
+        // columns and their aliases are those names, as the query's printed text has them
+        // (Q2b; a range with no alias of its own has none to put them under).
+        std::vector<std::string> bound_cols;
+        if (auto it = s_.rec->columns.find(&t); it != s_.rec->columns.end()) bound_cols = it->second;
+        const bool aliasable = t.kind == ast::TableRef::K::function || t.kind == ast::TableRef::K::table || !t.alias.empty();
+        std::optional<std::vector<std::string>> apart;
+        if (aliasable) {
+            std::set<std::string> seen;
+            bool dup = false;
+            for (const auto& c: bound_cols) dup = dup || !seen.insert(c).second;
+            if (dup) {
+                std::set<std::string> used;
+                apart.emplace();
+                for (const auto& c: bound_cols) {
+                    std::string u = c;
+                    for (int i = 1; used.contains(u); i++) u = std::format("{}_{}", c, i);
+                    used.insert(u);
+                    apart->push_back(u);
+                }
+                bound_cols = *apart;
+            }
+        }
         auto aliases = [&](auto& x) -> Expected<void> {
-            LOGOS_TRY_VOID(x.set_alias(text(t.alias)));
-            if (!t.col_aliases.empty()) {
-                LOGOS_TRY(auto ns, names(t.col_aliases));
+            // A FROM function's alias by default is its name: one written so is none.
+            const bool default_alias = t.kind == ast::TableRef::K::function && t.alias == t.name;
+            LOGOS_TRY_VOID(x.set_alias(text(default_alias ? std::string() : t.alias)));
+            const auto& ca = apart ? *apart : t.col_aliases;
+            if (!ca.empty()) {
+                LOGOS_TRY(auto ns, names(ca));
                 LOGOS_TRY_VOID(x.set_col_aliases(ns));
             }
             return {};
         };
-        auto cols = [&]() -> Expected<Seq<ir::Name>> {
-            auto it = s_.rec->columns.find(&t);
-            return names(it == s_.rec->columns.end() ? std::vector<std::string>{} : it->second);
-        };
+        auto cols = [&]() -> Expected<Seq<ir::Name>> { return names(bound_cols); };
         switch (t.kind) {
             case ast::TableRef::K::table: {
                 const Resolution* r = resolution(&t);
@@ -686,7 +742,9 @@ private:
             case ast::TableRef::K::function: {
                 if (t.jtable) return not_held("JSON_TABLE");
                 LOGOS_TRY(auto f, ir::Func::make(doc_));
-                LOGOS_TRY_VOID(f.set_name(t.schema.empty() ? t.name : t.schema + "." + t.name));
+                const Resolution* fr = resolution(&t);
+                const bool by_rid = fr && fr->kind == Resolution::K::function && fr->rid;
+                LOGOS_TRY_VOID(f.set_name(t.schema.empty() || by_rid ? t.name : t.schema + "." + t.name));   // a RID names it
                 LOGOS_TRY(auto as, list(t.args, 0));
                 LOGOS_TRY_VOID(f.set_args(as));
                 if (!t.arg_names.empty()) {
@@ -1535,25 +1593,6 @@ private:
                 return {};
             },
         }));
-        // Columns of one name in a range (unnest(a, b)'s): named apart by column aliases, as
-        // ruleutils names them, so that each Var names its own.
-        if (!rr.table) {
-            std::set<std::string> seen;
-            bool dup = false;
-            for (const auto& c: rr.cols) dup = dup || !seen.insert(c).second;
-            if (dup) {
-                std::set<std::string> used;
-                std::vector<std::string> unique;
-                for (const auto& c: rr.cols) {
-                    std::string u = c;
-                    for (int i = 1; used.contains(u); i++) u = std::format("{}_{}", c, i);
-                    used.insert(u);
-                    unique.push_back(u);
-                }
-                t->col_aliases = unique;
-                rr.cols = std::move(unique);
-            }
-        }
         levels_.back().ranges[idx] = std::move(rr);
         return t;
     }

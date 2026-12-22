@@ -72,7 +72,7 @@ TEST_CASE("sql m3: Q1 and Q2, the binder's record holds each name it resolved; e
                 const std::string what = m.substr(m.find("misses ") + 7);
                 misses.try_emplace(what.substr(0, what.rfind(" at ")), e.path().filename().string() + ": " + st);
             }
-            else if (m.starts_with("M3 Q2:")) {
+            else if (m.find("M3 Q2") != std::string::npos) {   // also one wrapped in another statement's message
                 broken.try_emplace(m.substr(0, 300), e.path().filename().string() + ": " + st);
             }
         }
@@ -254,7 +254,9 @@ TEST_CASE("sql m3: Q2, queries read back as themselves", "[sql][m3]")
     auto db = Database::open();
     REQUIRE(db);
     REQUIRE(db->exec("CREATE TABLE t (a int, b text); CREATE TABLE u (a int, c int); INSERT INTO t VALUES (1, 'x'), (2, 'y'); "
-                     "INSERT INTO u VALUES (1, 10), (3, 30)"));
+                     "INSERT INTO u VALUES (1, 10), (3, 30); "
+                     "CREATE FUNCTION vsum(VARIADIC xs int[]) RETURNS int LANGUAGE sql AS 'SELECT sum(x)::int FROM unnest(xs) x'; "
+                     "CREATE TYPE pt AS (k int, v text); CREATE FUNCTION pk(r pt) RETURNS int LANGUAGE sql AS 'SELECT r.k + ($1).k'"));
     const std::vector<std::string> queries = {
         "SELECT * FROM t FULL JOIN u USING (a) ORDER BY a",
         "SELECT t.a, count(*) FILTER (WHERE c > 5) FROM t LEFT JOIN u ON u.a = t.a GROUP BY t.a ORDER BY 1",
@@ -267,6 +269,28 @@ TEST_CASE("sql m3: Q2, queries read back as themselves", "[sql][m3]")
         "SELECT ARRAY(SELECT c FROM u ORDER BY c), (SELECT max(c) FROM u WHERE u.a < t.a) FROM t",
         "SELECT g, count(*) FROM (VALUES (1), (2), (2)) v(g) GROUP BY ROLLUP (g)",
         "SELECT t, t.tableoid::regclass FROM t",
+        // Q2b: what the printer quotes, spells or keeps.
+        "SELECT \"Mixed\".\"select\", \"Mixed\".\"Upper\" FROM (SELECT 1 AS \"select\", 2 AS \"Upper\") \"Mixed\"",
+        "SELECT -5, 1.5e3, 'it''s', B'0101', X'1F', true, NULL::int, DATE '2026-12-22', interval '1 day'",
+        "SELECT b COLLATE \"C\", b LIKE 'x!%' ESCAPE '!', a IS DISTINCT FROM 2, a NOT BETWEEN SYMMETRIC 3 AND 1 FROM t",
+        "SELECT CASE a WHEN 1 THEN 'one' ELSE 'other' END, CASE WHEN a > 1 THEN b END, (ARRAY[1, 2, 3])[2:3] FROM t",
+        "SELECT DISTINCT ON (a) a, b FROM t ORDER BY a, b DESC NULLS LAST",
+        "SELECT a FROM t ORDER BY a FETCH FIRST 1 ROWS WITH TIES",
+        "SELECT a, b, count(*) FROM t GROUP BY GROUPING SETS ((a), (a, b), ())",
+        "SELECT sum(a) OVER (PARTITION BY b ORDER BY a GROUPS BETWEEN 1 PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE TIES) FROM t",
+        "SELECT string_agg(b, ',' ORDER BY b DESC), array_agg(DISTINCT a) FROM t",
+        "SELECT vsum(VARIADIC ARRAY[1, 2]), vsum(1, 2), make_interval(days => 2), CURRENT_DATE IS NOT NULL",
+        "SELECT * FROM t ORDER BY a OFFSET 1 LIMIT 1",
+        "SELECT * FROM (VALUES (1, 'a'), (2, 'b')) AS v(n, s) WHERE (n, s) IN (VALUES (1, 'a'))",
+        "SELECT * FROM t NATURAL JOIN u",
+        "SELECT * FROM generate_series(1, 2) g CROSS JOIN LATERAL (SELECT g + 1 AS h) x",
+        "SELECT x.a FROM (SELECT 1 AS a, 2 AS a) x(a, b)",
+        "(SELECT a FROM t EXCEPT ALL SELECT c FROM u) INTERSECT SELECT 1",
+        "SELECT a, b, count(*), grouping(b, a) FROM t GROUP BY CUBE (a, b)",
+        "SELECT a, count(*) FROM t GROUP BY a, ROLLUP (b) HAVING count(*) > 0",
+        "SELECT a FROM t WHERE a OPERATOR(pg_catalog.=) 1",
+        "SELECT (ARRAY[ROW(1, 'x')::pt])[1].k, ((ARRAY[ROW(1, 'x')::pt])[1]).k",
+        "SELECT pk(ROW(1, 'x')::pt)",
     };
     Binder::check_resolutions = true;
     Binder::round_trips = 0;

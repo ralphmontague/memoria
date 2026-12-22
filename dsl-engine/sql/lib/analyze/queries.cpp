@@ -488,6 +488,25 @@ Expected<PlanP> Binder::select(const Query& q, Scope* parent, std::vector<BExprP
 
     // Grouping.
     const bool sets = !q.grouping_sets.empty();
+    // Grouping sets: the same expression twice is one group (PostgreSQL's
+    // transformGroupClause), so GROUPING SETS ((a, b), (a)) and ROLLUP (a, b) lay out
+    // their rows alike (M3 Q2b: a query's text reads back as its tree). `group_of`: a
+    // GROUP BY expression's group.
+    std::vector<int> group_of(groups.size());
+    if (sets) {
+        std::vector<BExprP> once;
+        for (size_t g = 0; g < groups.size(); g++) {
+            group_of[g] = -1;
+            for (size_t h = 0; h < once.size() && group_of[g] < 0; h++) {
+                if (once[h]->key == groups[g]->key) group_of[g] = int(h);
+            }
+            if (group_of[g] < 0) {
+                group_of[g] = int(once.size());
+                once.push_back(groups[g]);
+            }
+        }
+        groups = std::move(once);
+    }
     bool grouped = !groups.empty() || !aggs.empty() || sets;
     if (grouped) {
         for (const auto& g: groups) {
@@ -522,31 +541,18 @@ Expected<PlanP> Binder::select(const Query& q, Scope* parent, std::vector<BExprP
             // as [the groups (a set's absent ones NULL), the set's gid, the aggregates],
             // all of them appended. gid has the bit g of each group g the set lacks.
             if (q.grouping_sets.size() > 4096) return sql_error("54001", "too many grouping sets present (maximum 4096)");
-            // The same expression twice is one group.
-            std::vector<int> canon(groups.size());
-            for (size_t g = 0; g < groups.size(); g++) {
-                canon[g] = int(g);
-                for (size_t h = 0; h < g; h++) {
-                    if (groups[h]->key == groups[g]->key) {
-                        canon[g] = int(h);
-                        break;
-                    }
-                }
-            }
             if (ng > 62) return sql_error("54000", "too many grouping columns in grouping sets");
             PlanP all;
             for (const auto& set: q.grouping_sets) {
                 std::vector<bool> in(groups.size());
-                for (int g: set) in[size_t(canon[size_t(g)])] = true;
+                for (int g: set) in[size_t(group_of[size_t(g)])] = true;
                 std::vector<BExprP> ks;
                 std::vector<int> at(groups.size(), -1);
                 int64_t bits = 0;
                 for (size_t g = 0; g < groups.size(); g++) {
-                    if (in[size_t(canon[g])]) {
-                        if (canon[g] == int(g)) {
-                            at[g] = int(ks.size());
-                            ks.push_back(groups[g]);
-                        }
+                    if (in[g]) {
+                        at[g] = int(ks.size());
+                        ks.push_back(groups[g]);
                     }
                     else {
                         bits |= int64_t(1) << g;
@@ -556,7 +562,7 @@ Expected<PlanP> Binder::select(const Query& q, Scope* parent, std::vector<BExprP
                 std::vector<BExprP> cols;
                 std::vector<std::string> names;
                 for (size_t g = 0; g < groups.size(); g++) {
-                    const int src = at[size_t(canon[g])];
+                    const int src = at[g];
                     cols.push_back(src >= 0 ? colref(src, groups[g]->type) : constant(Value::null_of(groups[g]->type.id), groups[g]->type));
                     names.push_back("?group?");
                 }

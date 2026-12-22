@@ -379,6 +379,8 @@ public:
     // Tests (Q2's law, Q-L1): each such query also written as its L3 tree, read back and
     // bound by another binder to the same plan (XX000 if not). One the tree does not
     // hold (0A000) is given to `round_trip_skipped`; the others counted.
+    // Q2b's law (Q-L3): the tree read back is printed (query_sql), parsed, bound and
+    // written again: the same tree.
     static inline std::function<void(std::string_view)> round_trip_skipped;
     static inline std::atomic<size_t> round_trips{0};
     Expected<void> query_round_trip(const ast::Query& q, const Resolutions& rec, const Plan& p);
@@ -916,5 +918,9 @@ std::string resolutions_missing(const ast::Query& q, const Binder::Resolutions& 
 // Q2: a plan's fingerprint (its nodes' kinds, types, names, EXPLAIN lines; its
 // expressions' structure; subplans by theirs): equal for plans that compute the same.
 std::string plan_fingerprint(const Plan& p);
+// M3 Q2b: a query's AST as SQL text that parses back to it (positions aside); not
+// ruleutils' layout (Q7's). 0A000 for what it does not print (JSON_TABLE, SQL/JSON,
+// a data-modifying WITH query).
+Expected<std::string> query_sql(const ast::Query& q);
 
 }   // namespace memoria::sql

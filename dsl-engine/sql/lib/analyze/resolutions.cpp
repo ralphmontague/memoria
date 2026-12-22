@@ -19,6 +19,9 @@
 #include "l3.hpp"
 
 #include <memoria/sql/errors.hpp>
+#include <memoria/sql/parser.hpp>
+#include <logos/writ/semantics.hpp>
+#include <logos/writ/stringify.hpp>
 
 #include <format>
 
@@ -314,6 +317,45 @@ Expected<void> Binder::query_round_trip(const Query& q, const Resolutions& rec, 
         const size_t from = i > 80 ? i - 80 : 0;
         return sql_error("XX000", std::format("M3 Q2: the query's tree read back binds to another plan, at {}: {} | {}", i, a.substr(from, 160),
                                               c.substr(from, 160)));
+    }
+    // Q-L3: printed, parsed, bound with a record and written, the same tree.
+    auto text = query_sql(**back);
+    if (!text) {
+        if (sqlstate(text.error()) == "0A000") {
+            if (round_trip_skipped) round_trip_skipped(sql_message(text.error()));
+            round_trips++;
+            return {};
+        }
+        return sql_error("XX000", std::format("M3 Q2b: the query's text: {}", sql_message(text.error())));
+    }
+    auto stmts = parse_sql(*text);
+    if (!stmts || stmts->size() != 1 || !(*stmts)[0]->query) {
+        return sql_error("XX000", std::format("M3 Q2b: the query's text does not parse: {}: {}", *text,
+                                              stmts ? std::string("not one query") : sql_message(stmts.error())));
+    }
+    std::vector<SqlType> params3 = params_;
+    Binder b3(st_, pool_, params3);
+    b3.check_populated = check_populated;
+    b3.rls_off = rls_off;
+    b3.temp_function = temp_function;
+    b3.collect_relations = collect_relations;
+    Resolutions rec3;
+    b3.resolutions = &rec3;
+    const ast::Query& q3 = *(*stmts)[0]->query;
+    auto p3 = b3.query(q3, nullptr, nullptr);
+    if (!p3) return sql_error("XX000", std::format("M3 Q2b: the query's text does not bind: {}: {}", *text, sql_message(p3.error())));
+    l3::Scope sc3;
+    sc3.cat = sc.cat;
+    sc3.rec = &rec3;
+    auto doc3 = l3::query_of(q3, sc3);
+    if (!doc3) return sql_error("XX000", std::format("M3 Q2b: the query's text's tree: {}: {}", *text, sql_message(doc3.error())));
+    if (!logos::writ::writ_equal(doc->root(), doc3->root())) {
+        const std::string a = logos::writ::stringify(*doc), c = logos::writ::stringify(*doc3);
+        size_t i = 0;
+        while (i < a.size() && i < c.size() && a[i] == c[i]) i++;
+        const size_t from = i > 100 ? i - 100 : 0;
+        return sql_error("XX000", std::format("M3 Q2b: the query's text makes another tree: {} -- at {}: {} | {}", *text, i, a.substr(from, 200),
+                                              c.substr(from, 200)));
     }
     round_trips++;
     return {};
