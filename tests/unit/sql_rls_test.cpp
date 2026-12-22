@@ -385,3 +385,29 @@ TEST_CASE("H-R5: security_invoker views read as the reader, after a reopen too",
         }
     }
 }
+
+// A policy reading a column in a subquery: RENAME COLUMN refused (its text would keep the
+// old name, every read of the table then failing with 42703; nor is the text made again
+// from an expression holding a subquery); a column no such policy names renames. PostgreSQL follows it by attnum; M3 stores policies as trees.
+TEST_CASE("G16: a column a policy's subquery reads is not renamed under it", "[sql][rls]")
+{
+    auto db = open_db();
+    exec(db, "CREATE TABLE u (x int, b int)");
+    exec(db, "CREATE TABLE t (a int, b int, \"Q\" int, z int, y int)");
+    exec(db, "INSERT INTO u VALUES (1, 1)");
+    exec(db, "INSERT INTO t VALUES (1, 1, 0, 0, 0), (2, 2, 0, 0, 0)");
+    exec(db, "ALTER TABLE t ENABLE ROW LEVEL SECURITY");
+    exec(db, "CREATE POLICY p ON t USING (a IN (SELECT x FROM u) AND EXISTS (SELECT 1 FROM u WHERE x = b))");
+    exec(db, "CREATE POLICY w ON t USING (true) WITH CHECK (z = (SELECT max(\"Q\") FROM t t2))");
+    CHECK(error_of(db, "ALTER TABLE t RENAME COLUMN b TO c") ==
+          "cannot rename column b of table t: policy p reads it in a subquery (SQLSTATE 0A000)");
+    CHECK(state_of(db, "ALTER TABLE t RENAME COLUMN a TO aa") == "0A000");
+    CHECK(state_of(db, "ALTER TABLE t RENAME COLUMN \"Q\" TO q") == "0A000");
+    // Named outside the subquery of an expression that holds one: its text is not made
+    // again (the subquery would be lost), refused too.
+    CHECK(state_of(db, "ALTER TABLE t RENAME COLUMN z TO zz") == "0A000");
+    exec(db, "ALTER TABLE t RENAME COLUMN y TO yy");   // named by no policy
+    CHECK(column(db, "SELECT count(*) FROM t") == std::vector<std::string>{"2"});
+    CHECK(column(db, "SELECT qual FROM pg_policies WHERE policyname = 'p'") ==
+          std::vector<std::string>{"a IN (SELECT x FROM u) AND EXISTS (SELECT 1 FROM u WHERE x = b)"});
+}

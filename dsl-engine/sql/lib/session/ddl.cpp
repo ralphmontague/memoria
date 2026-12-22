@@ -21,6 +21,53 @@ namespace memoria::sql {
 
 namespace session_impl {
 
+// A policy's expression holding a subquery: its text is not made again from the tree
+// (expr_sql has no queries) and a rename of a column is not followed into it (its
+// names are scoped by the subquery's FROM). M3 stores it as a tree by attnum.
+static bool holds_query(const ast::Expr& e)
+{
+    if (e.query) return true;
+    for (const auto& a: e.args) {
+        if (a && holds_query(*a)) return true;
+    }
+    return e.else_ && holds_query(*e.else_);
+}
+
+// `name` written in `text` as an identifier, bare (case-insensitive) or quoted: what a
+// subquery may read the column by (string literals skipped).
+static bool names_identifier(std::string_view text, std::string_view name)
+{
+    auto lower = [](char c) { return char(std::tolower(static_cast<unsigned char>(c))); };
+    for (size_t i = 0; i < text.size();) {
+        const char c = text[i];
+        if (c == '\'') {
+            size_t j = i + 1;
+            while (j < text.size() && !(text[j] == '\'' && (j + 1 >= text.size() || text[j + 1] != '\''))) j += text[j] == '\'' ? 2 : 1;
+            i = j + 1;
+        }
+        else if (c == '"') {
+            std::string id;
+            size_t j = i + 1;
+            while (j < text.size()) {
+                if (text[j] == '"' && j + 1 < text.size() && text[j + 1] == '"') id += '"', j += 2;
+                else if (text[j] == '"') break;
+                else id += text[j++];
+            }
+            if (id == name) return true;
+            i = j + 1;
+        }
+        else if (std::isalpha(static_cast<unsigned char>(c)) || c == '_') {
+            size_t j = i;
+            std::string id;
+            while (j < text.size() && (std::isalnum(static_cast<unsigned char>(text[j])) || text[j] == '_' || text[j] == '$')) id += lower(text[j++]);
+            if (id == name) return true;
+            i = j;
+        }
+        else i++;
+    }
+    return false;
+}
+
 // H-R1/H-R2: PostgreSQL's pass of an ALTER TABLE action (tablecmds.c's
 // AlterTablePass): the actions of one statement run pass by pass, in the
 // statement's order within a pass (`SET NOT NULL, DROP NOT NULL` leaves the
@@ -755,6 +802,19 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
         cascade_notice(p, dropped);
         return {};
     };
+    // A policy reading the column in a subquery: refused, as a view's reading it is (its
+    // text would keep the old name and every read of the table fail; PostgreSQL follows
+    // it by attnum, M3's trees will).
+    if (s.alter_op == "rename") {
+        for (const auto& pol: t->policies) {
+            const bool u = pol.using_expr && holds_query(*pol.using_expr) && names_identifier(pol.using_, s.column);
+            const bool c = pol.check_expr && holds_query(*pol.check_expr) && names_identifier(pol.check, s.column);
+            if (u || c) {
+                return sql_error("0A000", std::format("cannot rename column {} of table {}: policy {} reads it in a subquery",
+                                                      s.column, t->name, pol.name));
+            }
+        }
+    }
     TextPool pool;
     std::vector<SqlType> pts;
     Binder b(st, pool, pts);
