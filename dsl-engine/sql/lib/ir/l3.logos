@@ -36,7 +36,9 @@ pub schema Func : code(0x0003000000000005) {
     name: &str = 1, args: WSeq<WRef<Expr>> = 2, distinct: Option<u8> = 3, star: Option<u8> = 4,
     arg_names: Option<WSeq<WRef<Name>>> = 5, variadic: Option<i32> = 6,
     // S4b: the user function the call names (its RID), its name then the function's now.
-    fn_rid: Option<u64> = 7
+    fn_rid: Option<u64> = 7,
+    // M3 (Q2): a window function's OVER, an aggregate's FILTER and ORDER BY.
+    over: Option<WRef<WindowDef>> = 8, filter: Option<WRef<Expr>> = 9, agg_order: Option<WSeq<WRef<SortKey>>> = 10
 }
 pub schema Name : code(0x0003000000000006) { text: &str = 1 }
 // CASE [operand] WHEN w THEN t ... [ELSE e]: `whens` the pairs, w then t.
@@ -76,7 +78,9 @@ pub schema Subscript : code(0x0003000000000010) {
 }
 // lhs op ANY | ALL (rhs, an array).
 pub schema AnyArray : code(0x0003000000000011) { op: &str = 1, lhs: WRef<Expr> = 2, rhs: WRef<Expr> = 3, all: Option<u8> = 4 }
-pub schema Field : code(0x0003000000000012) { arg: WRef<Expr> = 1, name: &str = 2 }
+// M3 Q2: a select list's (x).*, a target a field: the first `star` the fields' number, the
+// others 0.
+pub schema Field : code(0x0003000000000012) { arg: WRef<Expr> = 1, name: &str = 2, star: Option<u32> = 3 }
 pub schema Collate : code(0x0003000000000013) { arg: WRef<Expr> = 1, name: &str = 2 }
 // A SQL/JSON constructor (form: json, json_object, json_array, ...; its arguments) or
 // x IS [NOT] JSON (form: value, scalar, array, object; args the operand), with the
@@ -93,6 +97,94 @@ pub schema Json : code(0x0003000000000014) {
 pub schema JsonFormat : code(0x0003000000000015) { json: Option<u8> = 1, encoding: Option<&str> = 2 }
 // ON EMPTY / ON ERROR: its kind; DEFAULT's expression by its index in the arguments.
 pub schema JsonBehavior : code(0x0003000000000016) { kind: &str = 1, def: Option<i32> = 2 }
+
+// M3 (docs/sql-stored-queries-design.md, Q2): a query's expressions.
+// A column of a range: `up` levels up (each Query one, a set operation's sides too),
+// the level's range by its number in its FROM tree's preorder, `attno` a table's attnum,
+// another range's column's number from 1 (a join's: its USING column's), 0 the whole row,
+// -6 tableoid.
+pub schema Var : code(0x0003000000000017) { up: Option<u32> = 1, range: u32 = 2, attno: i32 = 3 }
+// ORDER BY's or GROUP BY's name of an output column: its number from 0.
+pub schema OutputRef : code(0x0003000000000018) { n: i32 = 1 }
+// A function body's parameter by its number from 0; a composite's field by its name.
+pub schema ArgRef : code(0x0003000000000019) { n: i32 = 1, field: Option<&str> = 2 }
+// A subquery: kind 1 EXISTS, 2 a scalar subquery, 3 lhs op ANY | ALL | IN (quant: any,
+// all; IN: op "=" and quant absent), 4 ARRAY(query).
+pub schema SubLink : code(0x000300000000001A) {
+    kind: u8 = 1, lhs: Option<WRef<Expr>> = 2, op: Option<&str> = 3, quant: Option<&str> = 4,
+    negated: Option<u8> = 5, query: WRef<Query> = 6
+}
+// A sort key: DESC; nulls 1 FIRST, 2 LAST (absent: the default).
+pub schema SortKey : code(0x000300000000001B) { expr: WRef<Expr> = 1, desc: Option<u8> = 2, nulls: Option<u8> = 3 }
+// A window: a WINDOW clause's (name) or an OVER's; its base window (`base`), PARTITION BY,
+// ORDER BY, frame (mode 1 ROWS, 2 RANGE, 3 GROUPS; bounds; EXCLUDE's letter); `bare`: OVER
+// name, without parentheses.
+pub schema WindowDef : code(0x000300000000001C) {
+    name: Option<&str> = 1, base: Option<&str> = 2, partition: Option<WSeq<WRef<Expr>>> = 3,
+    order_by: Option<WSeq<WRef<SortKey>>> = 4, mode: Option<u8> = 5, start: Option<WRef<FrameBound>> = 6,
+    end: Option<WRef<FrameBound>> = 7, exclude: Option<u8> = 8, between: Option<u8> = 9, bare: Option<u8> = 10
+}
+// A frame's bound: ast::BoundKind's number, its offset.
+pub schema FrameBound : code(0x000300000000001D) { kind: u8 = 1, offset: Option<WRef<Expr>> = 2 }
+
+// A query: a SELECT (targets, ranges, ...), a VALUES (rows) or a set operation (setop 1
+// UNION, 2 INTERSECT, 3 EXCEPT; all; lhs, rhs), with its WITH (ctes, recursive), ORDER BY,
+// LIMIT, OFFSET, FETCH ... WITH TIES, FOR UPDATE | SHARE.
+pub schema Query : code(0x0003000000000040) {
+    ctes: Option<WSeq<WRef<Cte>>> = 1, recursive: Option<u8> = 2,
+    setop: Option<u8> = 3, all: Option<u8> = 4, lhs: Option<WRef<Query>> = 5, rhs: Option<WRef<Query>> = 6,
+    rows: Option<WSeq<WRef<Row>>> = 7,
+    distinct: Option<u8> = 8, distinct_on: Option<WSeq<WRef<Expr>>> = 9,
+    targets: Option<WSeq<WRef<Target>>> = 10, ranges: Option<WSeq<WRef<Range>>> = 11,
+    cond: Option<WRef<Expr>> = 12, group_by: Option<WSeq<WRef<Expr>>> = 13,
+    grouping_sets: Option<WSeq<WRef<GroupingSet>>> = 14, having: Option<WRef<Expr>> = 15,
+    windows: Option<WSeq<WRef<WindowDef>>> = 16, order_by: Option<WSeq<WRef<SortKey>>> = 17,
+    limit: Option<WRef<Expr>> = 18, offset: Option<WRef<Expr>> = 19, with_ties: Option<u8> = 20,
+    locking: Option<u8> = 21
+}
+// An output column: its expression and its name (the binder's: its alias, else
+// FigureColname's).
+pub schema Target : code(0x0003000000000041) { expr: WRef<Expr> = 1, name: &str = 2 }
+pub schema Cte : code(0x0003000000000042) { name: &str = 1, cols: Option<WSeq<WRef<Name>>> = 2, query: WRef<Query> = 3 }
+// One of GROUP BY's grouping sets: its expressions by their numbers in group_by.
+pub schema GroupingSet : code(0x0003000000000043) { items: WSeq<WRef<Ordinal>> = 1 }
+pub schema Ordinal : code(0x0003000000000044) { n: i32 = 1 }
+// The ranges of FROM. Each: its alias and column aliases as written, its columns' names
+// as the binder named them (a table's are its columns' by attnum, not these).
+// A table, view, materialized view or sequence by its RID; ONLY.
+pub schema RelRange : code(0x0003000000000045) {
+    rid: u64 = 1, alias: Option<&str> = 2, col_aliases: Option<WSeq<WRef<Name>>> = 3, only: Option<u8> = 4,
+    cols: Option<WSeq<WRef<Name>>> = 5
+}
+// A catalog relation (pg_class, ...) by its name; its columns' names.
+pub schema SysRange : code(0x0003000000000046) {
+    schema_name: Option<&str> = 1, name: &str = 2, alias: Option<&str> = 3, col_aliases: Option<WSeq<WRef<Name>>> = 4,
+    cols: WSeq<WRef<Name>> = 5
+}
+pub schema QueryRange : code(0x0003000000000047) {
+    query: WRef<Query> = 1, alias: Option<&str> = 2, col_aliases: Option<WSeq<WRef<Name>>> = 3, lateral: Option<u8> = 4,
+    cols: Option<WSeq<WRef<Name>>> = 5
+}
+// A join: ast::JoinKind's number; ON, USING or NATURAL; its alias.
+pub schema JoinRange : code(0x0003000000000048) {
+    kind: u8 = 1, lhs: WRef<Range> = 2, rhs: WRef<Range> = 3, on: Option<WRef<Expr>> = 4,
+    using_cols: Option<WSeq<WRef<Name>>> = 5, natural: Option<u8> = 6, alias: Option<&str> = 7,
+    col_aliases: Option<WSeq<WRef<Name>>> = 8, cols: Option<WSeq<WRef<Name>>> = 9
+}
+// A function in FROM: its call, its columns' names (the binder's), a column definition
+// list, WITH ORDINALITY.
+pub schema FuncRange : code(0x0003000000000049) {
+    call: WRef<Func> = 1, alias: Option<&str> = 2, col_aliases: Option<WSeq<WRef<Name>>> = 3,
+    cols: WSeq<WRef<Name>> = 4, col_defs: Option<WSeq<WRef<ColDefName>>> = 5, ordinality: Option<u8> = 6
+}
+pub schema ColDefName : code(0x000300000000004A) { name: &str = 1, ty: WRef<TypeRef> = 2 }
+// A WITH query of this level or one above, by its name.
+pub schema CteRange : code(0x000300000000004B) {
+    name: &str = 1, alias: Option<&str> = 2, col_aliases: Option<WSeq<WRef<Name>>> = 3, cols: Option<WSeq<WRef<Name>>> = 4
+}
+pub schema enum Range {
+    Rel(RelRange), Sys(SysRange), Sub(QueryRange), Join(JoinRange), Fn(FuncRange), Cte(CteRange),
+}
 
 // An index's definition (S3): its keys (a column by attnum, or an expression), its
 // INCLUDE columns, its predicate, its method's and keys' options, its storage parameters.
@@ -171,6 +263,7 @@ pub schema enum Expr {
     Lit(Lit), ColRef(ColRef), Unary(Unary), Binary(Binary), Func(Func), Case(Case), Cast(Cast),
     Is(Is), Between(Between), InList(InList), Like(Like), Row(Row), Array(Array),
     Subscript(Subscript), AnyArray(AnyArray), Field(Field), Collate(Collate), Json(Json),
+    Var(Var), OutputRef(OutputRef), ArgRef(ArgRef), SubLink(SubLink),
 }
 
 export Expr;
@@ -189,3 +282,5 @@ export KeyDef;
 export PartSpec;
 export PartKey;
 export DomainDef;
+export Query;
+export Range;

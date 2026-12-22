@@ -1,6 +1,6 @@
 # Stored queries as resolved trees (M3)
 
-Status: approved 2026-12-22 (the user: Q10, Q11 and Q12 as recommended); being built: Q1 built. M3 of
+Status: approved 2026-12-22 (the user: Q10, Q11 and Q12 as recommended); being built: Q1 and Q2 built. M3 of
 [sql-architecture-design.md](sql-architecture-design.md). It follows M2
 ([sql-stored-expressions-design.md](sql-stored-expressions-design.md)), whose L3 trees,
 laws and steps it extends from expressions to queries.
@@ -235,6 +235,84 @@ law reads.
      a null pointer per resolved name.
 2. **Q2. L3's query items, the writer and `ast_of`.** Q-L1 and Q-L3, still in memory
    only.
+
+   **Q2's design (2026-12-22), Q-D2 made exact:**
+   - **`Query` follows `ast::Query`**, one item for a SELECT, a VALUES and a set
+     operation (its `lhs` and `rhs` Queries), as the AST and the binder have them; Q-D2's
+     `Select` / `SetOp` / `Values` split is the printer's (Q7), not the store's. Its
+     WITH is `Cte{name, cols, query}`; a data-modifying CTE is not held (0A000).
+   - **A target is `Target{expr, name}`, the name always the binder's** (its alias, else
+     what the binder named it: FigureColname's). `ast_of` writes every target with its
+     name as its alias, so a range's columns keep their names in the AST, and a `*` is
+     its columns, each a `Var` named as the binder named it.
+   - **The binder's record gains each level's output names and each FROM item's
+     column names** (`Resolutions::outputs`, `columns`): the writer has the AST, not the
+     plan.
+   - **Ranges:** `RelRange{rid, alias, cols, only}` (a table, a view, a materialized view,
+     a sequence), `SysRange{name, alias, cols}` (a catalog relation, by its name),
+     `QueryRange{query, alias, cols, lateral}`, `JoinRange{kind, lhs, rhs, on, using,
+     natural, alias, cols}`, `FuncRange{call, alias, cols, col_defs, ordinality,
+     lateral}`, `CteRange{name, alias, cols}`. A level's ranges are numbered in the
+     preorder of its FROM tree, a join before its sides (PostgreSQL's rtable has the join
+     after them; the order is the tree's, a convention of L3 alone). JSON_TABLE is not
+     held yet (Q-D8).
+   - **`Var{up, range, attno}`:** `up` the L3 levels (each `Query` item one, a set
+     operation's sides included), `range` the level's range number, `attno` a table's
+     attnum (not its position: dropped columns keep their numbers), a view's or another
+     range's column's number from 1, 0 the whole row, −6 tableoid (PostgreSQL's). A USING
+     column of a join is the join's column by its number in USING.
+   - **`OutputRef{n}`:** ORDER BY's or GROUP BY's name of an output column, its number
+     from 0. **`ArgRef{n, field}`:** a function body's parameter by number (a composite's
+     field by its name). **`SubLink{kind, lhs, op, all, negated, query}`:** EXISTS, IN /
+     ANY / ALL, a scalar subquery, ARRAY(subquery). `Func` gains `over`, `filter`,
+     `agg_order`; a window is `WindowDef`, a sort key `SortKey`.
+   - **`ast_of` names each Var by its range:** its alias, else its relation's name (a
+     table's column by attnum now); a join's USING column unqualified. A name an inner
+     level could capture after a rename is Q3's (ruleutils' unique aliases), not Q2's: Q2
+     reads back what it wrote, in one catalog.
+   - **Q-L1 is checked by the law of Q1** (`Binder::check_resolutions`): every query
+     `bind_query` binds is written, read back by `ast_of`, and bound by a second binder;
+     the two plans' fingerprints (each node's kind, types, names and EXPLAIN line, each
+     expression's structure, subplans by their fingerprints) are equal, else XX000. A
+     query the writer does not hold is counted, not failed.
+   - **Q-L3 needs a deparse of queries**, which is Q7's printer; it moves to Q7.
+
+   **Built 2026-12-22.** `l3::query_of(q, scope)` and `l3::query_ast(doc, scope)`
+   (`lib/analyze/l3.cpp`, the M2 writer and reader grown by a query mode); the items in
+   `lib/ir/l3.logos` as above, with these found while building:
+   - **Every range keeps its columns' names** (`cols`), the binder's at the write; a
+     table's are its columns' by attnum instead, so its renames are followed.
+   - **`ast_of` qualifies what it names by RID:** a relation by its schema (`pg_temp` a
+     temporary one's), a user function by its schema. Unqualified, a temporary table
+     took the place of `public.t`, and the built-in `abs` that of `public.abs`. A
+     `::regclass` literal keeps its text while that names the relation still (the
+     constant is the plan's), else is its name qualified.
+   - **Columns of one name in a range** (`unnest(a, b)`'s two `unnest`) are named apart by
+     column aliases (`unnest`, `unnest_1`), as ruleutils names them: a `*` read back is
+     its Vars, and each must name its own.
+   - **`(x).*` in a select list** is its fields' targets, the first marked with their
+     number (`Field.star`), and reads back as `(x).*` again: x is bound once, as the
+     binder binds it, where separate `(x).f` targets would call x once a field.
+   - **M2's reader gave a SQL/JSON function no formats** when none was written; the
+     binder reads one an argument. It gives them now (the law found it: a crash).
+   - **Not held:** JSON_TABLE (0A000). The law skips, as no stored query's, a query
+     bound under a statement's WITH (an INSERT's, a data-modifying CTE's) and a PL/pgSQL
+     statement (its variables are not a body's parameters).
+   - **The law** runs with Q1's over the corpus: 21,270 queries read back and bind to
+     the same plan; 9 JSON_TABLE queries not held; 528 under a statement's WITH and
+     25,485 PL/pgSQL statements skipped; none broken. `sql m3: Q2, a query's tree`
+     checks a tree's Vars (a level up, an attnum past a dropped column), its names and
+     a user function's RID; `sql m3: Q2, queries read back as themselves` runs joins
+     USING, FILTER, windows, a recursive CTE, sublinks, LATERAL, ORDINALITY, set
+     operations, ROLLUP, a whole row and tableoid.
+   - **Costs:** `query_of` runs only under the law. The binder's record gains an append
+     of a query's output names and a FROM item's columns, while it records. Measured
+     (`build/release`, perf-probe, after Q1 → after Q2): point 119,059 → 121,351, join
+     285,975,661 → 286,002,402. Callgrind puts point's difference (1,814 of it) in glibc:
+     `malloc_consolidate` +1,276 and `unlink_chunk` +456, the heap's state, not the code
+     (the statement's own functions: +80).
+   - `sql-ir-update` passed `NAMES` to its script unquoted (a list's `;` split the
+     command): it is `VERBATIM` now.
 3. **Q3. Views and materialized views stored as trees.** Their renames re-read the
    dependents; `rewrite_view_refs` and `view_text_rewritten` are used only for objects
    without a `def`. Q-L2 and Q-L4.

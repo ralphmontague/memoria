@@ -15,6 +15,7 @@
 // M3 (docs/sql-stored-queries-design.md): stored queries as resolved trees.
 
 #include "../../dsl-engine/sql/lib/analyze/analyze.hpp"
+#include "../../dsl-engine/sql/lib/analyze/l3.hpp"
 #include "sql_corpus.hpp"
 
 #include <memoria/sql/database.hpp>
@@ -38,7 +39,7 @@ using namespace memoria::sql;
 // a subquery's) has each name the binder resolved in the binder's record. The corpus's
 // statements run in order, a file in a database of its own; a statement's own errors
 // are the corpus's; the law's are XX000 "M3 Q1: ...".
-TEST_CASE("sql m3: Q1, the binder's record holds each name it resolved", "[sql][m3]")
+TEST_CASE("sql m3: Q1 and Q2, the binder's record holds each name it resolved; each query's tree reads back as itself", "[sql][m3]")
 {
     struct Flag {
         Flag() { Binder::check_resolutions = true; }
@@ -46,6 +47,10 @@ TEST_CASE("sql m3: Q1, the binder's record holds each name it resolved", "[sql][
     } flag;
     size_t files = 0, run = 0, ok = 0;
     std::map<std::string, std::string> misses;   // the miss: the first statement of it
+    std::map<std::string, std::string> broken;   // Q2's: the round trip's failure, the first statement of it
+    std::map<std::string, size_t> skipped;       // Q2's: what the tree does not hold, how often
+    Binder::round_trips = 0;
+    Binder::round_trip_skipped = [&](std::string_view m) { skipped[std::string(m)]++; };
     for (const auto& e: std::filesystem::directory_iterator(MEMORIA_PGDIFF_INPUTS)) {
         if (e.path().extension() != ".sql") continue;
         files++;
@@ -63,15 +68,26 @@ TEST_CASE("sql m3: Q1, the binder's record holds each name it resolved", "[sql][
                 continue;
             }
             const std::string m = sql_message(r.error());
-            if (!m.starts_with("M3 Q1:")) continue;
-            const std::string what = m.substr(m.find("misses ") + 7);
-            misses.try_emplace(what.substr(0, what.rfind(" at ")), e.path().filename().string() + ": " + st);
+            if (m.starts_with("M3 Q1:")) {
+                const std::string what = m.substr(m.find("misses ") + 7);
+                misses.try_emplace(what.substr(0, what.rfind(" at ")), e.path().filename().string() + ": " + st);
+            }
+            else if (m.starts_with("M3 Q2:")) {
+                broken.try_emplace(m.substr(0, 300), e.path().filename().string() + ": " + st);
+            }
         }
     }
+    Binder::round_trip_skipped = nullptr;
+    std::string skips;
+    for (const auto& [what, n]: skipped) skips += std::format("\n  {} x {}", n, what);
     for (const auto& [what, where]: misses) UNSCOPED_INFO(what << "\n    " << where.substr(0, 300));
     CHECK(misses.empty());
+    for (const auto& [what, where]: broken) UNSCOPED_INFO(what << "\n    " << where.substr(0, 600));
+    CHECK(broken.empty());
     CHECK(files > 100);
     WARN(std::format("sql m3 Q1: {} files, {} statements run, {} without error; {} names missed", files, run, ok, misses.size()));
+    WARN(std::format("sql m3 Q2: {} queries read back as themselves, {} kinds broken; not held:{}", size_t(Binder::round_trips), broken.size(),
+                     skips));
 }
 
 // Q1: the record's entries: a column's level and FROM item (an outer level's for a
@@ -91,7 +107,7 @@ TEST_CASE("sql m3: Q1, the record's entries", "[sql][m3]")
     };
     Binder::check_resolutions = true;
     int seen = 0;
-    Binder::resolutions_seen = [&](const ast::Query& q, const Binder::Resolutions& rec) {
+    Binder::resolutions_seen = [&](const ast::Query& q, const Binder::Resolutions& rec, const Catalog&) {
         auto get = [&](const void* n) -> const Binder::Resolution* {
             auto it = rec.nodes.find(n);
             return it == rec.nodes.end() ? nullptr : &it->second;
@@ -166,4 +182,106 @@ TEST_CASE("sql m3: Q1, an unused named window is bound", "[sql][m3]")
     CHECK(sql_message(bad2.error()) == "window functions are not allowed in window definitions");
     auto ok = db->exec("SELECT g, sum(v) OVER w FROM w WINDOW w AS (ORDER BY g), unused AS (PARTITION BY v) ORDER BY g");
     REQUIRE(ok);
+}
+
+// Q2: a query's tree. A correlated column is a Var a level up; a table's column is its
+// attnum (a dropped column before it keeps its number); a user function's call holds its
+// RID; the output names are the binder's.
+TEST_CASE("sql m3: Q2, a query's tree", "[sql][m3]")
+{
+    namespace ir = memoria::sql::ir::l3;
+    auto db = Database::open();
+    REQUIRE(db);
+    REQUIRE(db->exec("CREATE TABLE t (x int, a int, b int); ALTER TABLE t DROP COLUMN x; CREATE TABLE u (a int, c int); "
+                     "CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql AS 'SELECT x + 1'"));
+    std::vector<std::string> failed;
+    auto check = [&](bool ok, std::string what) {
+        if (!ok) failed.push_back(std::move(what));
+    };
+    int seen = 0;
+    Binder::check_resolutions = true;
+    Binder::resolutions_seen = [&](const ast::Query& q, const Resolutions& rec, const Catalog& cat) {
+        if (!(q.items.size() == 3 && q.from.size() == 1 && q.from[0]->name == "t")) return;
+        seen++;
+        l3::Scope sc;
+        sc.cat = &cat;
+        sc.rec = &rec;
+        auto doc = l3::query_of(q, sc);
+        check(bool(doc), "the query's tree");
+        if (!doc) return;
+        auto root = ir::Query::view(doc->root_object());
+        check(bool(root), "its root a Query");
+        if (!root) return;
+        auto ts = root->targets();
+        check(ts && ts->size() == 3, "three targets");
+        if (!ts || ts->size() != 3) return;
+        auto b = (*ts)[0].expr().get_if<ir::Var>();
+        check(b && !b->up() && b->range() == 0 && b->attno() == 3, "t.b: range 0, attnum 3 (x dropped)");
+        check((*ts)[0].name() == "b", "t.b's name");
+        check((*ts)[2].name() == "f", "f(b)'s name");
+        auto sl = (*ts)[1].expr().get_if<ir::SubLink>();
+        check(sl && sl->kind() == 2, "a scalar subquery");
+        if (sl) {
+            auto cond = sl->query().cond();
+            auto eq = cond ? cond->get_if<ir::Binary>() : nullptr;
+            auto ua = eq ? eq->lhs().get_if<ir::Var>() : nullptr;
+            auto ta = eq ? eq->rhs().get_if<ir::Var>() : nullptr;
+            check(ua && !ua->up() && ua->attno() == 1, "u.a: this level's, attnum 1");
+            check(ta && ta->up() == 1u && ta->range() == 0 && ta->attno() == 2, "t.a: a level up, attnum 2");
+        }
+        auto fc = (*ts)[2].expr().get_if<ir::Func>();
+        check(fc && fc->fn_rid().has_value(), "f(b): f's RID");
+        auto rs = root->ranges();
+        check(rs && rs->size() == 1 && (*rs)[0].get_if<ir::RelRange>(), "FROM t: a RelRange");
+        // Read back: the AST names t.b and the outer t.a by their names now.
+        auto back = l3::query_ast(*doc, sc);
+        check(back && (*back)->items.size() == 3 && (*back)->items[0].expr->qual == "public.t" && (*back)->items[0].expr->text == "b",
+              "read back: public.t.b");
+    };
+    auto r = db->exec("SELECT t.b, (SELECT c FROM u WHERE u.a = t.a), f(b) FROM t");
+    Binder::resolutions_seen = nullptr;
+    Binder::check_resolutions = false;
+    CHECK(r);
+    CHECK(seen == 1);
+    for (const auto& f: failed) UNSCOPED_INFO(f);
+    CHECK(failed.empty());
+}
+
+// Q2: queries of each kind the tree holds read back as themselves (Q-L1, the law of the
+// corpus test, here on its own).
+TEST_CASE("sql m3: Q2, queries read back as themselves", "[sql][m3]")
+{
+    auto db = Database::open();
+    REQUIRE(db);
+    REQUIRE(db->exec("CREATE TABLE t (a int, b text); CREATE TABLE u (a int, c int); INSERT INTO t VALUES (1, 'x'), (2, 'y'); "
+                     "INSERT INTO u VALUES (1, 10), (3, 30)"));
+    const std::vector<std::string> queries = {
+        "SELECT * FROM t FULL JOIN u USING (a) ORDER BY a",
+        "SELECT t.a, count(*) FILTER (WHERE c > 5) FROM t LEFT JOIN u ON u.a = t.a GROUP BY t.a ORDER BY 1",
+        "SELECT a, sum(a) OVER w, rank() OVER (ORDER BY b DESC) FROM t WINDOW w AS (ORDER BY a ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)",
+        "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 3) SELECT * FROM r",
+        "SELECT a FROM t WHERE EXISTS (SELECT 1 FROM u WHERE u.a = t.a) OR a IN (SELECT c FROM u) OR a = ANY (SELECT c FROM u)",
+        "SELECT x.* FROM (SELECT a, b FROM t) x, LATERAL (SELECT x.a + 1 AS y) l",
+        "SELECT * FROM unnest(ARRAY[1, 2], ARRAY['a', 'b']) WITH ORDINALITY",
+        "SELECT a FROM t UNION SELECT c FROM u ORDER BY a LIMIT 3",
+        "SELECT ARRAY(SELECT c FROM u ORDER BY c), (SELECT max(c) FROM u WHERE u.a < t.a) FROM t",
+        "SELECT g, count(*) FROM (VALUES (1), (2), (2)) v(g) GROUP BY ROLLUP (g)",
+        "SELECT t, t.tableoid::regclass FROM t",
+    };
+    Binder::check_resolutions = true;
+    Binder::round_trips = 0;
+    std::vector<std::string> skipped;
+    Binder::round_trip_skipped = [&](std::string_view m) { skipped.emplace_back(m); };
+    std::vector<std::string> failed;
+    for (const auto& q: queries) {
+        auto r = db->exec(q);
+        if (!r) failed.push_back(q + ": " + sql_message(r.error()));
+    }
+    Binder::round_trip_skipped = nullptr;
+    Binder::check_resolutions = false;
+    for (const auto& f: failed) UNSCOPED_INFO(f);
+    CHECK(failed.empty());
+    for (const auto& f: skipped) UNSCOPED_INFO(f);
+    CHECK(skipped.empty());
+    CHECK(Binder::round_trips >= queries.size());
 }

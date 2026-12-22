@@ -299,6 +299,7 @@ Expected<PlanP> Binder::select(const Query& q, Scope* parent, std::vector<BExprP
                 items.push_back(call(Fn::record_field, fields[i].type, {x, constant(Value::of_int(TypeId::int4, int64_t(i)), SqlType{TypeId::int4})}));
                 names.push_back(fields[i].name);
                 item_ast.push_back(nullptr);
+                if (resolutions) [[unlikely]] resolutions->stars[&it].push_back(Resolution{.kind = Resolution::K::output, .col = int(i)});   // M3 Q2
             }
             continue;
         }
@@ -1093,6 +1094,7 @@ Expected<PlanP> Binder::query(const Query& q, Scope* parent, std::vector<BExprP>
         return select(q, parent, corr);
     }();
     cte_env_.resize(env_size);
+    if (resolutions && r) [[unlikely]] resolutions->outputs[&q] = (*r)->names;   // M3 Q2
     return r;
 }
 
@@ -1114,7 +1116,8 @@ Expected<PlanP> Binder::bind_query_checked(const Query& q)
     if (auto m = resolutions_missing(q, rec, [&](const std::string& n) { return user_named(n); }); !m.empty()) {
         return sql_error("XX000", std::format("M3 Q1: the binder's record misses {}", m));
     }
-    if (resolutions_seen) resolutions_seen(q, rec);
+    if (resolutions_seen) resolutions_seen(q, rec, st_.catalog().cat());
+    LOGOS_TRY_VOID(query_round_trip(q, rec, **p));
     return p;
 }
 

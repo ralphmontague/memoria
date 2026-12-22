@@ -16,6 +16,9 @@
 // resolved, and its law: each name of a query the binder resolved is in the record.
 
 #include "internal.hpp"
+#include "l3.hpp"
+
+#include <memoria/sql/errors.hpp>
 
 #include <format>
 
@@ -118,6 +121,11 @@ struct LawWalk {
         for (const auto& d: q->distinct_on) expr(d.get());
         for (const auto& t: q->from) table(t.get());
         for (const auto& i: q->items) {
+            if (i.expr && i.expr->kind == EK::field && i.expr->star) {   // (x).*: its fields
+                if (!rec.stars.contains(&i)) miss("(x).*", i.pos);
+                expr(i.expr->args.empty() ? nullptr : i.expr->args[0].get());
+                continue;
+            }
             if (i.star) {
                 const auto it = rec.stars.find(&i);
                 if (it == rec.stars.end() || !std::ranges::all_of(it->second, placed)) {
@@ -144,6 +152,171 @@ std::string resolutions_missing(const Query& q, const Binder::Resolutions& rec, 
     LawWalk w{rec, user_fn, {}};
     w.query(&q);
     return w.missing;
+}
+
+}   // namespace memoria::sql
+
+namespace memoria::sql {
+
+namespace {
+
+void fp_plan(const Plan* p, std::string& out);
+
+void fp_type(const SqlType& t, std::string& out)
+{
+    out += std::format("{}.{}.{}.{};", int(t.id), int(t.elem), t.mod, t.coll);
+}
+
+void fp_expr(const BExpr* e, std::string& out)
+{
+    if (!e) {
+        out += "_";
+        return;
+    }
+    out += std::format("(k{} f{} d{} i{} n{} g{} c{}.{} ", int(e->kind), int(e->fn), int(e->dl), e->index, int(e->negated), int(e->flag),
+                       int(e->coll_how), e->coll);
+    fp_type(e->type, out);
+    if (e->kind == BK::constant) {
+        auto t = format(e->val);
+        out += t ? "'" + *t + "'" : std::string("null");
+    }
+    if (e->ufn) out += std::format(" u{}", e->ufn->oid);
+    if (e->jspec) out += " j" + e->jspec->key;
+    for (const auto& a: e->args) fp_expr(a.get(), out);
+    if (e->else_) {
+        out += " e";
+        fp_expr(e->else_.get(), out);
+    }
+    if (e->lhs) {
+        out += " l";
+        fp_expr(e->lhs.get(), out);
+    }
+    for (const auto& a: e->items) {
+        out += " i";
+        fp_expr(a.get(), out);
+    }
+    if (e->sub) {
+        out += " s";
+        fp_plan(e->sub.get(), out);
+    }
+    out += ")";
+}
+
+void fp_exprs(const std::vector<BExprP>& xs, std::string& out)
+{
+    out += "[";
+    for (const auto& x: xs) fp_expr(x.get(), out);
+    out += "]";
+}
+
+void fp_agg(const AggSpec& a, std::string& out)
+{
+    out += std::format("{{a{} d{} j{} ", int(a.fn), int(a.distinct), int(a.json_flags));
+    fp_type(a.type, out);
+    fp_expr(a.arg.get(), out);
+    fp_expr(a.arg2.get(), out);
+    fp_exprs(a.order, out);
+    for (bool b: a.desc) out += b ? "D" : "A";
+    for (bool b: a.nulls_first) out += b ? "F" : "L";
+    fp_expr(a.filter.get(), out);
+    fp_exprs(a.witnesses, out);
+    out += "}";
+}
+
+void fp_plan(const Plan* p, std::string& out)
+{
+    if (!p) {
+        out += "~";
+        return;
+    }
+    out += std::format("[P{} j{} s{} a{} nd{} c{} wt{} t{} ", int(p->kind), int(p->join), int(p->setop), int(p->all), p->ndistinct, p->cte,
+                       int(p->with_ties), p->table ? p->table->oid : 0);
+    for (const auto& t: p->types) fp_type(t, out);
+    for (const auto& n: p->names) out += n + ",";
+    for (bool b: p->desc) out += b ? "D" : "A";
+    for (bool b: p->nulls_first) out += b ? "F" : "L";
+    fp_expr(p->pred.get(), out);
+    fp_exprs(p->exprs, out);
+    fp_exprs(p->exprs2, out);
+    for (const auto& r: p->rows) fp_exprs(r, out);
+    fp_expr(p->limit.get(), out);
+    fp_expr(p->offset.get(), out);
+    fp_expr(p->lo.get(), out);
+    fp_expr(p->hi.get(), out);
+    fp_exprs(p->in_items, out);
+    for (const auto& a: p->aggs) fp_agg(a, out);
+    for (const auto& w: p->wins) {
+        out += std::format("{{w{} m{} x{} {}.{} ", int(w.fn), int(w.mode), int(w.exclude), int(w.start.kind), int(w.end.kind));
+        fp_exprs(w.args, out);
+        fp_agg(w.agg, out);
+        fp_exprs(w.partition, out);
+        fp_exprs(w.order, out);
+        for (bool b: w.desc) out += b ? "D" : "A";
+        fp_expr(w.start.n.get(), out);
+        fp_expr(w.end.n.get(), out);
+        out += "}";
+    }
+    for (const auto& s: p->srfs) {
+        out += std::format("{{r{} t{} c{} u{} ", int(s.kind), int(s.tsrf), s.col, s.ufn ? s.ufn->oid : 0);
+        fp_exprs(s.args, out);
+        out += "}";
+    }
+    fp_plan(p->in.get(), out);
+    fp_plan(p->in2.get(), out);
+    out += "]";
+}
+
+}   // namespace
+
+std::string plan_fingerprint(const Plan& p)
+{
+    std::string r;
+    for (const auto& l: explain(p)) r += l + "\n";
+    fp_plan(&p, r);
+    return r;
+}
+
+Expected<void> Binder::query_round_trip(const Query& q, const Resolutions& rec, const Plan& p)
+{
+    l3::Scope sc;
+    sc.cat = &st_.catalog().cat();
+    sc.rec = &rec;
+    // A statement's WITH (an INSERT's, a data-modifying one's) and a PL/pgSQL statement's
+    // variables are no stored query's.
+    if (!cte_env_.empty() || (st_.catalog().param_scope && !st_.catalog().param_scope->vars.empty())) {
+        if (round_trip_skipped) round_trip_skipped(!cte_env_.empty() ? "a statement's WITH" : "a PL/pgSQL statement");
+        return {};
+    }
+    auto doc = l3::query_of(q, sc);
+    if (!doc) {
+        if (sqlstate(doc.error()) == "0A000") {
+            if (round_trip_skipped) round_trip_skipped(sql_message(doc.error()));
+            return {};
+        }
+        return sql_error("XX000", std::format("M3 Q2: the query's tree: {}", sql_message(doc.error())));
+    }
+    auto back = l3::query_ast(*doc, sc);
+    if (!back) return sql_error("XX000", std::format("M3 Q2: the query's tree read back: {}", sql_message(back.error())));
+    std::vector<SqlType> params = params_;
+    Binder b(st_, pool_, params);
+    b.check_populated = check_populated;
+    b.rls_off = rls_off;
+    b.temp_function = temp_function;
+    b.collect_relations = collect_relations;
+    Resolutions none;
+    b.resolutions = &none;
+    auto p2 = b.query(**back, nullptr, nullptr);
+    if (!p2) return sql_error("XX000", std::format("M3 Q2: the query's tree read back does not bind: {}", sql_message(p2.error())));
+    const std::string a = plan_fingerprint(p), c = plan_fingerprint(**p2);
+    if (a != c) {
+        size_t i = 0;
+        while (i < a.size() && i < c.size() && a[i] == c[i]) i++;
+        const size_t from = i > 80 ? i - 80 : 0;
+        return sql_error("XX000", std::format("M3 Q2: the query's tree read back binds to another plan, at {}: {} | {}", i, a.substr(from, 160),
+                                              c.substr(from, 160)));
+    }
+    round_trips++;
+    return {};
 }
 
 }   // namespace memoria::sql

@@ -59,7 +59,8 @@ if(MEMORIA_LOGOSC)
     COMMAND ${CMAKE_COMMAND} -DLOGOSC=${MEMORIA_LOGOSC} -DIR_DIR=${CMAKE_CURRENT_SOURCE_DIR}/lib/ir
             "-DNAMES=${MEMORIA_SQL_IRS}" -DOUT_DIR=${CMAKE_CURRENT_SOURCE_DIR}/lib/ir
             -P ${PROJECT_SOURCE_DIR}/cmake/SqlIrGenerate.cmake
-    COMMENT "Generating the sql-ir views (lib/ir/*_ir.hpp)")
+    COMMENT "Generating the sql-ir views (lib/ir/*_ir.hpp)"
+    VERBATIM)
 endif()
 
 # The engine's modules (docs/sql-architecture-design.md, A5; docs/sql-catalog-split-design.md,

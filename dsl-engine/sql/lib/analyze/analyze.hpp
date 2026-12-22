@@ -299,6 +299,38 @@ Expected<std::vector<std::vector<Value>>> partition_srf_rows(int which, uint32_t
 
 std::vector<RecordField> partition_tree_columns();
 
+// M3 Q1 (docs/sql-stored-queries-design.md, Q-D1): what the binder resolved, by the
+// AST node it resolved, while Binder::resolutions is set (a stored definition bound: none
+// on a statement's path). The L3 writer reads it with the AST (Q2); M4's binder,
+// writing L3 itself, deletes it.
+// Levels and ranges are the AST's nodes, not counts: the L3 writer, walking the AST,
+// counts them in its own levels (a FROM function's arguments are of their query's
+// level, a FROM subquery's level is under its query's, as PostgreSQL has them).
+struct Resolution {
+    enum class K: uint8_t {
+        column,     // a range's column: level, range, col (-1 its whole row, -2 tableoid)
+        param,      // a function body's parameter: col its number (0-based); rid a composite's field's (1-based; 0 none)
+        output,     // ORDER BY's, GROUP BY's name of an output column: level, col its ordinal
+        relation,   // a table, view, materialized view or sequence: rid
+        system,     // a catalog relation (pg_class, ...): by its name
+        cte,        // a WITH query: range its body (the ast::Query of its Cte)
+        function,   // a call of a name a user function has: rid (0: the built-in of the name)
+    };
+    K kind{};
+    int col{-1};
+    uint64_t rid{};
+    const void* level{};   // the ast::Query whose scope resolved it
+    const void* range{};   // a column's FROM item (ast::TableRef; a join's: its USING column col)
+};
+struct Resolutions {
+    std::unordered_map<const void*, Resolution> nodes;
+    std::unordered_map<const void*, std::vector<Resolution>> stars;   // a select list's `*`: its columns
+    // Q2: a query's output names (by its ast::Query), a FROM item's columns' names as its
+    // level sees them (by its ast::TableRef): the writer has the AST, not the plan.
+    std::unordered_map<const void*, std::vector<std::string>> outputs;
+    std::unordered_map<const void*, std::vector<std::string>> columns;
+};
+
 // S6 (docs/sql-stored-expressions-design.md, D7): `err`, an error of evaluating a stored
 // expression (`stored`, its AST) over `row`, placed in its source: the source is the
 // expression's text (expr_sql_text), parsed and bound again by `bind` with the nodes'
@@ -334,39 +366,22 @@ public:
 
     Expected<PlanP> bind_query(const ast::Query& q);
 
-    // M3 Q1 (docs/sql-stored-queries-design.md, Q-D1): what the binder resolved, by the
-    // AST node it resolved, while `resolutions` is set (a stored definition bound: none
-    // on a statement's path). The L3 writer reads it with the AST (Q2); M4's binder,
-    // writing L3 itself, deletes it.
-    // Levels and ranges are the AST's nodes, not counts: the L3 writer, walking the AST,
-    // counts them in its own levels (a FROM function's arguments are of their query's
-    // level, a FROM subquery's level is under its query's, as PostgreSQL has them).
-    struct Resolution {
-        enum class K: uint8_t {
-            column,     // a range's column: level, range, col (-1 its whole row, -2 tableoid)
-            param,      // a function body's parameter: col its number (0-based); rid a composite's field's (1-based; 0 none)
-            output,     // ORDER BY's, GROUP BY's name of an output column: level, col its ordinal
-            relation,   // a table, view, materialized view or sequence: rid
-            system,     // a catalog relation (pg_class, ...): by its name
-            cte,        // a WITH query: range its body (the ast::Query of its Cte)
-            function,   // a call of a name a user function has: rid (0: the built-in of the name)
-        };
-        K kind{};
-        int col{-1};
-        uint64_t rid{};
-        const void* level{};   // the ast::Query whose scope resolved it
-        const void* range{};   // a column's FROM item (ast::TableRef; a join's: its USING column col)
-    };
-    struct Resolutions {
-        std::unordered_map<const void*, Resolution> nodes;
-        std::unordered_map<const void*, std::vector<Resolution>> stars;   // a select list's `*`: its columns
-    };
+    // M3 Q1 (docs/sql-stored-queries-design.md, Q-D1): what the binder resolved, while
+    // `resolutions` is set (Resolutions, above).
+    using Resolution = sql::Resolution;
+    using Resolutions = sql::Resolutions;
     Resolutions* resolutions{};
     // Tests (the record's law, Q-L0): every query bound by bind_query is checked against
     // its record: each name of it the binder resolved is in it (XX000 if not).
     static inline std::atomic<bool> check_resolutions{false};
     // Tests: each record checked, with its query (one thread's statements).
-    static inline std::function<void(const ast::Query&, const Resolutions&)> resolutions_seen;
+    static inline std::function<void(const ast::Query&, const Resolutions&, const Catalog&)> resolutions_seen;
+    // Tests (Q2's law, Q-L1): each such query also written as its L3 tree, read back and
+    // bound by another binder to the same plan (XX000 if not). One the tree does not
+    // hold (0A000) is given to `round_trip_skipped`; the others counted.
+    static inline std::function<void(std::string_view)> round_trip_skipped;
+    static inline std::atomic<size_t> round_trips{0};
+    Expected<void> query_round_trip(const ast::Query& q, const Resolutions& rec, const Plan& p);
     Expected<PlanP> bind_query_checked(const ast::Query& q);
     // H-R7: the relations and functions bound from here checked as `role`'s
     // (REFRESH MATERIALIZED VIEW's query: its owner's, as a view's).
@@ -898,5 +913,8 @@ std::optional<std::string> view_definition_of(StoreAccess& st, uint64_t oid);
 // `user_fn`: whether a call's name is a user function's (its call recorded).
 std::string resolutions_missing(const ast::Query& q, const Binder::Resolutions& rec,
                                 const std::function<bool(const std::string&)>& user_fn);
+// Q2: a plan's fingerprint (its nodes' kinds, types, names, EXPLAIN lines; its
+// expressions' structure; subplans by theirs): equal for plans that compute the same.
+std::string plan_fingerprint(const Plan& p);
 
 }   // namespace memoria::sql

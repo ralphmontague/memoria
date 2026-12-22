@@ -41,6 +41,7 @@ struct Table;
 struct Index;
 struct UserType;
 struct Catalog;
+struct Resolutions;
 
 namespace l3 {
 
@@ -56,6 +57,8 @@ struct Scope {
     // S4b: references resolved by it (a user function's, a user type's, a ::regclass
     // relation's RID) and read back with the names they have in it; null: by name.
     const Catalog* cat{};
+    // M3 Q2: a query's names, as the binder resolved them (Binder::resolutions).
+    const Resolutions* rec{};
 };
 
 // A tree: its document and its root.
@@ -80,6 +83,14 @@ Expected<Tree> of(const ast::Expr& e, const Scope& s);
 
 // The AST of a tree, its columns by their names now. Positions are none (0).
 Expected<ast::ExprP> to_ast(const ir::Expr& e, const Scope& s);
+
+// M3 Q2 (docs/sql-stored-queries-design.md, Q-D2): a query as a tree (a document whose
+// root is a Query), its names by s.rec, the record of the binder's binding of it, and
+// s.cat; and the AST of one, its names as they are in s.cat now. Errors: a part the
+// tree does not hold (0A000: a data-modifying WITH query, JSON_TABLE), a name the
+// record does not hold (XX000).
+Expected<logos::writ::WritCtr> query_of(const ast::Query& q, const Scope& s);
+Expected<ast::QueryP> query_ast(const logos::writ::WritCtr& doc, const Scope& s);
 
 // Writ's equality and hash of the trees.
 bool equal(const Tree& a, const Tree& b) noexcept;

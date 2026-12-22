@@ -1050,6 +1050,7 @@ Expected<PlanP> Binder::relation_body(const TableRef& t, Scope& s)
     rel.pk = std::move(pk_cols);
     rel.not_null = std::move(not_null_cols);
     rel.ref = &t;
+    if (resolutions) [[unlikely]] resolutions->columns[&t] = rel.cols;   // M3 Q2
     s.width += int(rel.cols.size());
     const int ri = int(s.rels.size());
     for (size_t c = 0; c < rel.cols.size(); c++) s.star.emplace_back(ri, int(c));
@@ -1493,6 +1494,7 @@ Expected<PlanP> Binder::from_item(const TableRef& t, Scope& s, std::vector<BExpr
         Rel m;
         m.offset = s.width;
         m.ref = &t;
+        if (resolutions) [[unlikely]] resolutions->columns[&t] = using_cols;   // M3 Q2: a join's, its USING columns
         for (size_t i = 0; i < merged.size(); i++) {
             LOGOS_TRY(auto both, unify({merged[i].first, merged[i].second}, "JOIN/USING"));
             const SqlType type = both[0]->type;
