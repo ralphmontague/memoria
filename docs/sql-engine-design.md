@@ -931,7 +931,7 @@ values, transactions, and the errors' messages with their SQLSTATEs.
 **The pieces.** `dsl-engine/sql`: `grammars/sql.peg` (peg_gen_cpp, keywords without case),
 `ast.hpp`, `types`, `numeric` (a 128-bit coefficient and a scale, PostgreSQL's scales of
 division, its rounding), `value` (PostgreSQL's input and output functions and casts),
-`lib/binder/`, `lib/eval.cpp`, `lib/exec.cpp`, `lib/storage.cpp`, `lib/session/` (the statements, split by family in M1 of docs/sql-architecture-design.md),
+`lib/binder/`, `lib/eval.cpp`, `lib/exec.cpp`, `lib/storage/`, `lib/session/` (the statements, split by family in M1 of docs/sql-architecture-design.md),
 `database.hpp` (the API). Tools: `msql` (a shell), `sqllogictest` (the runner, and with
 libpq the oracle).
 

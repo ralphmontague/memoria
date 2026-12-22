@@ -194,7 +194,7 @@ instructions:u`, setup subtracted:
 
 ## 5.1 SS1 and SS2 as built (2026-12-14)
 
-- **The store** (`SessionStore`, storage.cpp) hangs on the session's `TempSchema`, so it goes
+- **The store** (`SessionStore`, lib/storage/internal.hpp) hangs on the session's `TempSchema`, so it goes
   with the session: `Database::drop_session_store()` (msqld's connection end, `close()`), or
   the last holder of the schema. Its file is `<dir>/msql-session-<pid>-<n>.mma`, `<dir>`
   msqld's `--temp-dir` (by default TMPDIR, else /tmp; `Database::set_temp_dir`). Not
@@ -833,7 +833,7 @@ writer, so they cannot be committed apart from it.
 
 ### 7.3.5 SS6d as built (2026-12-14)
 
-- **The results store** (storage.cpp, `ResultsStore`): one a thread of the session (msqld
+- **The results store** (lib/storage, `ResultsStore`): one a thread of the session (msqld
   runs a session's statements on its thread and on the home one; a store is one thread's),
   made at the first table, `msql-session-<pid>-<n>.results.mma` (a dead process's removed
   as the session store's), cache 4 MiB, no sync, its writer begun at once and never
@@ -1078,7 +1078,7 @@ not stand in its way.
 
 ### 8.6 SS7 as built (2026-12-15)
 
-- storage.cpp: `results_store()` makes the calling thread's results store (cache
+- lib/storage: `results_store()` makes the calling thread's results store (cache
   `temp_cache()`, temp_buffers as the session store's); `create_spill()` and
   `create_row_table()` use it; `SpillVector` is a container of its writer, dropped with the
   spill; `spills_alive()` and `spills_made()` sum the results stores. A store that failed

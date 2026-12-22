@@ -118,7 +118,7 @@ stores-api) gives explicit `begin`, `branch`, `branch_from`, `prepare`, `commit`
 for code that needs them. They go through `WriterAccess` (stores-api, txn_ctx.hpp), the one
 class the interfaces let call their writers' commit and rollback after WT4:
 
-- the SQL engine (dsl-engine/sql/lib/storage.cpp): an interactive BEGIN…COMMIT spans
+- the SQL engine (dsl-engine/sql/lib/storage/): an interactive BEGIN…COMMIT spans
   messages; a savepoint is a committed snapshot and a branch from it;
 - the crash and recovery tests: a prepared, uncommitted writer (swmr_crash_test.cpp,
   cow_blockmap_test.cpp);

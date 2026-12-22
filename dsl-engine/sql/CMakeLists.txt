@@ -43,7 +43,7 @@ add_custom_command(
 
 add_library(MemoriaSql STATIC)
 
-file(GLOB MEMORIA_SQL_SOURCES CONFIGURE_DEPENDS lib/*.cpp lib/session/*.cpp lib/binder/*.cpp)
+file(GLOB MEMORIA_SQL_SOURCES CONFIGURE_DEPENDS lib/*.cpp lib/session/*.cpp lib/binder/*.cpp lib/storage/*.cpp)
 target_sources(MemoriaSql PRIVATE ${MEMORIA_SQL_SOURCES} ${MEMORIA_SQL_GEN_DIR}/datalog_parser.cpp ${MEMORIA_SQL_GEN_DIR}/sql_parser.cpp
   ${MEMORIA_SQL_GEN_DIR}/jsonpath_parser.cpp)
 target_include_directories(MemoriaSql PUBLIC

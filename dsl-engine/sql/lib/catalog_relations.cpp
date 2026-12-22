@@ -3812,13 +3812,13 @@ std::string trigger_def(const Storage& st, const Table& t, const Trigger& tr, bo
     return r + ")";
 }
 
-// G10: an expression's text as pg_get_expr's (storage.cpp's index SQL).
+// G10: an expression's text as pg_get_expr's (lib/storage's index SQL).
 std::string expr_sql_text(const ast::Expr& e)
 {
     return expr_sql(e);
 }
 
-// H-R7: pg_get_indexdef_columns(..., pretty)'s (storage.cpp's Key DETAIL).
+// H-R7: pg_get_indexdef_columns(..., pretty)'s (lib/storage's Key DETAIL).
 std::string expr_sql_pretty(const ast::Expr& e)
 {
     return expr_sql_paren_pretty(e);

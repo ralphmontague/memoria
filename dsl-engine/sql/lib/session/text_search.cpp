@@ -638,7 +638,7 @@ Expected<void> run_comment(Prepared& p)
             notice(p, "3D000", std::format("database \"{}\" does not exist", s.name), {}, "WARNING");
             return {};
         }
-        constexpr uint64_t DatabaseRid = 1;   // the database's object (storage.cpp's DatabaseOid)
+        constexpr uint64_t DatabaseRid = 1;   // the database's object (lib/storage's DatabaseOid)
         LOGOS_TRY_VOID(must_own(e, db_rid(st.database_oid()), "database", s.name));
         return st.set_comment(DatabaseRid, 'o', {}, std::move(text));
     }

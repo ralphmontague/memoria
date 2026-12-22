@@ -2,7 +2,7 @@
 
 Status: accepted (the user's decisions, 2026-12-05); not started. Replaces the default table
 model of [sql-engine-design.md](sql-engine-design.md), section 4, and its 6.1 storage
-(`dsl-engine/sql/lib/storage.cpp`). The engine's other layers (binder, executor, JIT,
+(`dsl-engine/sql/lib/storage/`). The engine's other layers (binder, executor, JIT,
 Datalog) keep their contracts; external relations and intermediates stay Writ.
 
 ## 1. Why

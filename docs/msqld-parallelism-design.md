@@ -179,7 +179,7 @@ The session's state today, by where it is:
 | Where | Core (shared) | Session |
 |---|---|---|
 | `Engine` (lib/session/internal.hpp) | `st` (Storage), `registry`, `server_files`, `closed` | `settings`, `identity_stale`, `cursors`, `prepared`, `session` (its registry entry), NOTIFY's `notes`/`listens`/`sp_notify`, `sp_cursors`, COPY FREEZE's subtransactions, `txn_settings`, `sp_settings`, SET LOCAL's `local_saved`/`local_search_path`, `txn_queried`, `checkpoint_pending`, `txn_now`, `interrupt` |
-| `Storage::Impl` (storage.cpp) | `store`; the committed catalog (`tables`, `indexes`, `views`, `externals`, `schemas`, `next_ctr`); the OIDs (`pg_of`, `rid_of`, `key_oids`) | the transaction's writable snapshot `snp` and the containers opened on it (`heaps`, `clustereds`, `objects`, `names`, `depends`); the catalog as the transaction changed it; `path`, `txn_path`, `sp_paths`, `temp`, `settings`; `explicit_`, `aborted_` |
+| `Storage::Impl` (lib/storage/internal.hpp) | `store`; the committed catalog (`tables`, `indexes`, `views`, `externals`, `schemas`, `next_ctr`); the OIDs (`pg_of`, `rid_of`, `key_oids`) | the transaction's writable snapshot `snp` and the containers opened on it (`heaps`, `clustereds`, `objects`, `names`, `depends`); the catalog as the transaction changed it; `path`, `txn_path`, `sp_paths`, `temp`, `settings`; `explicit_`, `aborted_` |
 | msqld's `Session` (server.cpp) | `Server::owner_` (the lock) | `settings` swapped in by `with_settings`, `set_detached`, `set_implicit_block` |
 
 The catalog is the hard part: a transaction changes `tables` and the others in place, and
@@ -249,7 +249,7 @@ version change (`Prepared::version`); that check stays, against the version's nu
 
 ### P2, as built (2026-12-12)
 
-- **A version** (`Catalog` in storage.cpp): the tables, indexes, views, schemas, the next
+- **A version** (`Catalog` in lib/storage/internal.hpp): the tables, indexes, views, schemas, the next
   container's number, the PostgreSQL OIDs. Published as `std::shared_ptr<const Catalog>`
   in the store's shared state (`std::atomic<std::shared_ptr>`: workers on other threads
   take it), with its number (`generation`, atomic).
@@ -428,7 +428,7 @@ with epoch reclamation, and branches are replicated across domains.
   taken there. msqld with N worker threads: sessions placed round-robin (P5's balancer
   later), writes handed to the writer's thread (P4's queue).
 - **P3.2 as built (2026-12-12).**
-  - **The engine** (dsl-engine/sql/lib/storage.cpp). The thread that opens a database in an
+  - **The engine** (dsl-engine/sql/lib/storage/). The thread that opens a database in an
     OLTP store is its home: it writes, commits, makes durable. A session used on another
     thread reads through that thread's read context (P3.1; `thread_local`, one per store,
     made at the first read, its head opened once per published head and shared by the

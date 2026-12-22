@@ -201,7 +201,7 @@ RegexThreadState suspend_regex_state() noexcept;
 void resume_regex_state(RegexThreadState&& s) noexcept;
 }
 
-// Database::set_no_sync: the process's setting (storage.cpp).
+// Database::set_no_sync: the process's setting (lib/storage).
 void set_store_no_sync(bool on, bool points) noexcept;
 bool store_no_sync() noexcept;
 bool store_no_sync_points() noexcept;
@@ -324,7 +324,7 @@ inline constexpr uint64_t PgCatalogOid = 3;
 inline constexpr uint64_t PublicOid = 4;
 inline constexpr uint64_t InformationSchemaOid = 5;
 std::string rel_key(uint64_t schema, std::string_view name);
-// The relations a query names (schema, name; CTEs' names not), storage.cpp.
+// The relations a query names (schema, name; CTEs' names not), lib/storage.
 std::vector<std::pair<std::string, std::string>> query_relations(const ast::Query& q);
 uint64_t key_schema(std::string_view key) noexcept;
 
@@ -2748,7 +2748,7 @@ void slots_of(const BExpr& e, std::vector<int>& out);
 // ---- storage
 
 // A session's store (docs/session-store-design.md, SS-1): an OLTP store of
-// its own, made at its first temporary relation; storage.cpp's.
+// its own, made at its first temporary relation; lib/storage's.
 struct SessionStore;
 
 // A session's temporary relations (docs/sql-temp-tables-design.md): their
@@ -3552,7 +3552,7 @@ private:
     Storage() = default;
     friend class Inspection;
 public:
-    // Opaque (storage.cpp's): named by its helpers there.
+    // Opaque (lib/storage's): named by its helpers there.
     struct Shared;
     struct StoreHost;   // what the branches of one store share (BR2)
     struct Impl;

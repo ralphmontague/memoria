@@ -433,6 +433,10 @@ their switches. A kind added to `SK` without an entry fails to compile, by its n
 
 `binder.cpp` (12,289 lines) is split the same way into `lib/binder/`: 11 files, by the file's
 own sections; the largest, `functions.cpp`, is 2.6k lines.
+`storage.cpp` (11,840 lines) is split into `lib/storage/`: 8 files. The store's state,
+`Storage::Impl`, is a class whose members are defined in its body, about 3,100 lines. It
+moved whole into `lib/storage/internal.hpp` (4.1k lines), so its members stay inline where the
+rows are read.
 
 The split's cost (`database.cpp`; scripts/perf-probe.sh on `build/release` sql_bench, the median
 of 5 runs of 100k rows, before the split and after). It is within ±0.25 % but for foreign keys and
