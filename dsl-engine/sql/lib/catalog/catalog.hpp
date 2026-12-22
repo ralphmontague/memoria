@@ -39,6 +39,7 @@ struct Role;
 struct Sequence;
 class SessionCatalog;
 class StoreAccess;
+class Session;
 struct Table;
 struct TempSchema;
 struct UserCollation;
@@ -1089,6 +1090,10 @@ public:
 // sql-analyze) reaches a store only through this.
 class StoreAccess {
 public:
+    // The session whose statement runs (an EngineSession's, while it is): the calls of
+    // user functions in what the store computes itself (an expression index's keys).
+    // None: a store without a session's statement (Datalog's, a load).
+    Session* calls_session{};
     struct SeqValue {
         int64_t last{};
         bool called{};

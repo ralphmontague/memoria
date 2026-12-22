@@ -322,3 +322,36 @@ TEST_CASE("sql functions: a reopen of a file store", "[sql][fn]")
         }
     }
 }
+
+// A user function in an expression index (SQL's and PL/pgSQL's): its keys computed where
+// a row is written, kept, deleted, rolled back (the store's own calls of it: the
+// statement's session, StoreAccess::calls_session). It failed with 0A000 "function ... is
+// called where no session runs it".
+TEST_CASE("sql functions: in an expression index's keys and predicate", "[sql][fn]")
+{
+    for (auto kind: {StoreKind::memory, StoreKind::oltp}) {
+        TempFile f(std::format("ix{}", int(kind)));
+        auto dbx = Database::open(f.path.string(), kind);
+        REQUIRE(dbx);
+        auto& db = *dbx;
+        exec(db, "CREATE FUNCTION two() RETURNS int LANGUAGE sql IMMUTABLE AS 'SELECT 2'");
+        exec(db, "CREATE FUNCTION three() RETURNS int LANGUAGE plpgsql IMMUTABLE AS 'BEGIN RETURN 3; END'");
+        exec(db, "CREATE TABLE t (a int, b int)");
+        exec(db, "CREATE UNIQUE INDEX t_x ON t ((a + two())) WHERE a > three() - 10");
+        exec(db, "CREATE INDEX t_y ON t ((b * three()))");
+        exec(db, "INSERT INTO t VALUES (1, 1), (2, 2)");
+        CHECK(error_of(db, "INSERT INTO t VALUES (1, 5)") ==
+              "23505: duplicate key value violates unique constraint \"t_x\"\nDETAIL: Key ((a + two()))=(3) already exists.");
+        CHECK(error_of(db, "INSERT INTO t VALUES (-20, 5), (-20, 6)") == "none");   // outside the predicate
+        exec(db, "UPDATE t SET b = 7 WHERE a = 2");
+        exec(db, "BEGIN");
+        exec(db, "INSERT INTO t VALUES (3, 3)");
+        exec(db, "ROLLBACK");
+        exec(db, "DELETE FROM t WHERE a = 1");
+        exec(db, "INSERT INTO t VALUES (1, 8)");
+        CHECK(rows(db, "SELECT a, b FROM t WHERE a > 0 ORDER BY a") == "1|8\n2|7");
+        CHECK(rows(db, "SELECT a FROM t WHERE a + two() = 4") == "2");
+        CHECK(rows(db, "SELECT a FROM t WHERE b * three() = 24") == "1");
+        REQUIRE(db.close());
+    }
+}

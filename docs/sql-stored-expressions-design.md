@@ -324,9 +324,13 @@ Each step leaves the suite green.
      - Not yet: a trigger's WHEN calling a renamed function (its text); ALTER TYPE
        and ALTER DOMAIN ... RENAME stay refused (0A000): the type's description holds
        its name (`describe_type`), and a rename of it is a step of its own.
-     - Seen, not S4b's: a user function in an expression index is not computed where
-       a row is written (`index_keys` makes a `Ctx` with no session: 0A000 "function
-       ... is called where no session runs it"), with or without a rename.
+     - Seen, not S4b's, fixed beside it: a user function in an expression index was
+       not computed where a row is written (`index_keys` made a `Ctx` with no session:
+       0A000 "function ... is called where no session runs it"), with or without a
+       rename. An `EngineSession` now sets itself as its store's `calls_session` while
+       it lives (nested ones restore the outer), and `index_keys` calls through it.
+       `plain-insert` 378,170,533 → 378,172,813 instructions (+0.0006 %, spread
+       0.001 %). Test: `sql functions: in an expression index's keys and predicate`.
      - Test: `sql l3: S4b` (a function in a DEFAULT, a CHECK, a generated column, a
        domain CHECK, an index key and predicate; a qualified one; a ::regclass of a
        table; renamed; the expressions name the new names and run, in memory and

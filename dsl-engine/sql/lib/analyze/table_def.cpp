@@ -902,6 +902,7 @@ Expected<bool> index_keys(StoreAccess& st, const Table& t, const Index& ix, cons
     const BoundIndex& b = *bp;
     static const std::vector<Value> no_params;
     Ctx ctx{&st, pool, no_params, {}, {}, {}};
+    ctx.session = st.calls_session;   // its user functions' calls (none: 0A000 at one)
     if (b.pred) {
         LOGOS_TRY(auto v, eval(*b.pred, row, ctx));
         if (v.null || !v.b) return false;

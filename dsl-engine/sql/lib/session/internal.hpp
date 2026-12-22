@@ -815,7 +815,19 @@ bool transaction_read_only(const Engine& e);
 
 class EngineSession final: public Session {
 public:
-    explicit EngineSession(Engine& e) noexcept: e_(e) {}
+    explicit EngineSession(Engine& e) noexcept: e_(e), at_(e.st.get())
+    {
+        if (at_) {
+            prev_ = at_->calls_session;
+            at_->calls_session = this;
+        }
+    }
+    ~EngineSession()
+    {
+        if (at_ && at_->calls_session == this) at_->calls_session = prev_;
+    }
+    EngineSession(const EngineSession&) = delete;
+    EngineSession& operator=(const EngineSession&) = delete;
     Expected<Value> call_function(const Function& fn, std::span<const Value> args, Ctx& ctx) override
     {
         return call_user_function(e_, fn, args, ctx);
@@ -1258,6 +1270,8 @@ public:
 
 private:
     Engine& e_;
+    StoreAccess* at_{};
+    Session* prev_{};
 };
 Expected<Value> param_value(const Value& v, SqlType t, TextPool& pool);
 Expected<void> settle_params(Prepared& p);

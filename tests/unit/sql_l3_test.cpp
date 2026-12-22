@@ -531,7 +531,6 @@ TEST_CASE("sql l3: S4b, renames followed by the expressions that name an object"
             CHECK(std::ranges::any_of(before[0], [](const std::string& x) { return x.find("o.dix(a)") != std::string::npos; }));
             CHECK(std::ranges::any_of(before[1], [](const std::string& x) { return x.find("'rr'::regclass") != std::string::npos; }));
             CHECK(std::ranges::any_of(before[2], [](const std::string& x) { return x.find("deux()") != std::string::npos; }));
-            CHECK(run(*db, "DROP INDEX t_x") == "ok");   // (a user function's index is kept by no session: not this test's)
             CHECK(run(*db, "INSERT INTO t (b) VALUES (5)") == "ok");
             CHECK(run(*db, "INSERT INTO t (b) VALUES (6)") == "ok");
             CHECK(run(*db, "INSERT INTO t (a, b) VALUES (30, 6)") == "23514");
