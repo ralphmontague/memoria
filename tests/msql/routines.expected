@@ -1,0 +1,24 @@
+CREATE TABLE
+CREATE FUNCTION
+CREATE PROCEDURE
+CREATE FUNCTION
+BEGIN
+ add_two 
+---------
+       7
+(1 row)
+
+CALL
+COMMIT
+ a  | size  
+----+-------
+  5 | small
+ 10 | big
+ 11 | big
+(3 rows)
+
+ quoted 
+--------
+      1
+(1 row)
+

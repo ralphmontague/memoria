@@ -16,7 +16,10 @@
 
 // Where the statements of msql's input end (psql's lexer, the part a shell
 // needs): a ';' outside strings ('...', E'...', "...", $tag$...$tag$),
-// comments (--, nested /* */) and parentheses ends a statement.
+// comments (--, nested /* */) and parentheses ends a statement; in a
+// CREATE [OR REPLACE] FUNCTION or PROCEDURE, not within BEGIN ... END
+// (a SQL-standard body's BEGIN ATOMIC; psqlscan.l's begin_depth, CASE
+// counted inside one).
 
 #include <string>
 #include <string_view>
@@ -49,6 +52,13 @@ private:
     int parens_{};
     std::string tag_;      // the dollar quote's
     bool content_{};       // a character not a space nor in a comment
+    // psqlscan.l's: the statement's first words' initials (c, o, r, f, p, or
+    // 0), its words' count, and the BEGIN ... END nesting in a CREATE FUNCTION.
+    char words_[4]{};
+    int word_count_{};
+    int begin_depth_{};
+    void word(std::string_view w) noexcept;
+    void end_statement() noexcept;
 };
 
 }
