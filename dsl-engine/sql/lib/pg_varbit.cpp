@@ -78,7 +78,7 @@ int32_t bit_length(std::string_view image) noexcept
     return n;
 }
 
-std::string output(std::string_view image)
+std::string output_port(std::string_view image)
 {
     // bit_out (varbit_out): a digit a bit.
     const int32_t n = bit_length(image);
@@ -90,7 +90,7 @@ std::string output(std::string_view image)
     return r;
 }
 
-int compare(std::string_view a, std::string_view b) noexcept
+int compare_port(std::string_view a, std::string_view b) noexcept
 {
     // bit_cmp: the common bytes, then the bit length.
     const size_t la = a.size() - sizeof(int32_t), lb = b.size() - sizeof(int32_t);
@@ -100,7 +100,7 @@ int compare(std::string_view a, std::string_view b) noexcept
     return na < nb ? -1 : na > nb ? 1 : 0;
 }
 
-void key(std::string_view image, std::string& out)
+void key_port(std::string_view image, std::string& out)
 {
     // bit_cmp's order: a prefix of bytes first (0 escaped, then 0 0); equal
     // bytes by the length.
@@ -116,7 +116,7 @@ void key(std::string_view image, std::string& out)
     for (int i = 3; i >= 0; i--) out.push_back(char(uint8_t(len >> (8 * i))));
 }
 
-Expected<std::string> input(std::string_view text, bool varying, int32_t typmod)
+Expected<std::string> input_port(std::string_view text, bool varying, int32_t typmod)
 {
     std::string out;
     LOGOS_TRY_VOID(run([&] {
@@ -128,7 +128,7 @@ Expected<std::string> input(std::string_view text, bool varying, int32_t typmod)
     return out;
 }
 
-Expected<std::string> coerce(std::string_view image, bool varying, int32_t typmod, bool explicit_)
+Expected<std::string> coerce_port(std::string_view image, bool varying, int32_t typmod, bool explicit_)
 {
     if (typmod < 0) return std::string(image);
     std::string out;
@@ -153,7 +153,7 @@ Expected<std::string> bitwise(char op, std::string_view a, std::string_view b)
     return out;
 }
 
-Expected<std::string> from_int(int64_t v, bool int8, int32_t typmod)
+Expected<std::string> from_int_port(int64_t v, bool int8, int32_t typmod)
 {
     std::string out;
     LOGOS_TRY_VOID(run([&] {
@@ -165,7 +165,7 @@ Expected<std::string> from_int(int64_t v, bool int8, int32_t typmod)
     return out;
 }
 
-Expected<int64_t> to_int(std::string_view image, bool int8)
+Expected<int64_t> to_int_port(std::string_view image, bool int8)
 {
     int64_t out = 0;
     LOGOS_TRY_VOID(run([&] {
@@ -176,7 +176,7 @@ Expected<int64_t> to_int(std::string_view image, bool int8)
     return out;
 }
 
-std::string send(std::string_view image)
+std::string send_port(std::string_view image)
 {
     // bit_send: the length (int32, network order), then the bytes.
     std::string out;
@@ -186,7 +186,7 @@ std::string send(std::string_view image)
     return out;
 }
 
-Expected<std::string> recv(std::string_view bytes, bool varying, int32_t typmod)
+Expected<std::string> recv_port(std::string_view bytes, bool varying, int32_t typmod)
 {
     std::string out;
     LOGOS_TRY_VOID(run([&] {
@@ -262,3 +262,10 @@ Expected<Value> call(Op op, std::span<const Value> args, Ctx& ctx)
 }
 
 }
+
+// The type's operations, for sql-types (varbit_types.hpp's TypeOps).
+namespace memoria::sql::varbit {
+namespace {
+const bool type_ops_filled = (type_ops = TypeOps{input_port, output_port, coerce_port, from_int_port, to_int_port, send_port, recv_port, compare_port, key_port}, true);
+}
+}   // namespace memoria::sql::varbit

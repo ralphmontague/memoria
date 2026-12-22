@@ -57,7 +57,9 @@ MODULES = [
                   'lib/native_call.cpp', 'lib/native_functions.cpp', 'include/memoria/sql/functions.hpp',
                   'lib/external.cpp', 'lib/json_ops.*', 'lib/jsonpath_exec.cpp', 'lib/dl_eval.cpp',
                   # built-in functions that take the statement (Ctx)
-                  'lib/pg_regex.cpp', 'lib/pg_tsearch.*', 'lib/pg_trgm.*', 'lib/pg_varbit.*']),
+                  'lib/pg_regex.cpp', 'lib/pg_tsearch.*', 'lib/pg_trgm.*', 'lib/pg_varbit.*',
+                  # GIN's operator classes: pg_trgm's and tsvector's are the ports'
+                  'lib/gin.*']),
     ('sql-analyze', ['lib/binder/*']),
     ('engine-datalog', ['lib/datalog_engine.cpp', 'include/memoria/sql/datalog_engine.hpp']),
     ('sql-storage', ['lib/storage/*', 'lib/sequence.cpp', 'lib/partition.cpp', 'lib/ts_catalog.cpp',

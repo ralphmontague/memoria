@@ -86,6 +86,22 @@ Transactions, the writer, commits, catalog persistence (loading a `Catalog` from
 documents, writing the draft's changes), DDL's application to the draft, rows' writes,
 indexes, GIN, TOAST, partitions' routing of writes, and the cluster.
 
+### 2.5 Operations a module above provides
+
+Code below a module sometimes needs an operation that only the module above
+has. Then the lower module declares a pointer to the function or a table of
+them, and the upper module sets it when the library starts. A lower module
+never names a symbol defined above it, so `scripts/sql-modules.py` passes.
+
+| Pointer | Declared in | Set by | Why the code is above |
+|---|---|---|---|
+| `poll_statement_interrupt` | `sql-types` (regex) | `sql-exec` (`exec.cpp`) | a regex's long match polls the statement (`Ctx`) |
+| `tsearch::type_ops`, `varbit::type_ops` | `sql-types` | `sql-exec` (`pg_tsearch.cpp`, `pg_varbit.cpp`) | the ports of tsvector, tsquery and bit strings are one translation unit each with their SQL functions, which take the statement |
+| `relation_updatable_events_of` | `sql-exec` | `sql-analyze` | a view's updatability binds its query; it goes when a view's catalog entry carries it (M3) |
+
+Each one is an indirect call where there was a direct one. None of them is on
+a row's path, except the ported types' compare and hash.
+
 ## 3. Steps
 
 Each step leaves the suite green.

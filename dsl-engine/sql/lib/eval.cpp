@@ -3539,9 +3539,9 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
             const bool col = e.fn == Fn::column_is_updatable;
             if (!r) return col ? Value::of_bool(false) : Value::of_int(TypeId::int4, 0);
             const bool triggers = av[col ? 2 : 1].b;
-            if (!col) return Value::of_int(TypeId::int4, relation_updatable_events(*ctx.st, rel_key(r->schema, r->name), triggers, nullptr));
+            if (!col) return Value::of_int(TypeId::int4, relation_updatable_events_of(*ctx.st, rel_key(r->schema, r->name), triggers, nullptr));
             const std::vector<int> cols{int(b.i) - 1};
-            const int ev = relation_updatable_events(*ctx.st, rel_key(r->schema, r->name), triggers, &cols);
+            const int ev = relation_updatable_events_of(*ctx.st, rel_key(r->schema, r->name), triggers, &cols);
             return Value::of_bool((ev & (8 | 4)) == (8 | 4));
         }
         case Fn::is_other_temp_schema: {

@@ -597,16 +597,16 @@ int operator_signature(std::string_view op, TypeId a, TypeId b)
     return -1;
 }
 
-Expected<std::string> vector_in(std::string_view text) { return io(tsvectorin, text, true, false); }
-Expected<std::string> vector_out(std::string_view image) { return io(tsvectorout, image, false, true); }
-Expected<std::string> query_in(std::string_view text) { return io(tsqueryin, text, true, false); }
-Expected<std::string> query_out(std::string_view image) { return io(tsqueryout, image, false, true); }
-Expected<std::string> vector_send(std::string_view image) { return io(tsvectorsend, image, false, false); }
-Expected<std::string> query_send(std::string_view image) { return io(tsquerysend, image, false, false); }
-Expected<std::string> vector_recv(std::string_view bytes) { return recv(tsvectorrecv, bytes); }
-Expected<std::string> query_recv(std::string_view bytes) { return recv(tsqueryrecv, bytes); }
+Expected<std::string> vector_in_port(std::string_view text) { return io(tsvectorin, text, true, false); }
+Expected<std::string> vector_out_port(std::string_view image) { return io(tsvectorout, image, false, true); }
+Expected<std::string> query_in_port(std::string_view text) { return io(tsqueryin, text, true, false); }
+Expected<std::string> query_out_port(std::string_view image) { return io(tsqueryout, image, false, true); }
+Expected<std::string> vector_send_port(std::string_view image) { return io(tsvectorsend, image, false, false); }
+Expected<std::string> query_send_port(std::string_view image) { return io(tsquerysend, image, false, false); }
+Expected<std::string> vector_recv_port(std::string_view bytes) { return recv(tsvectorrecv, bytes); }
+Expected<std::string> query_recv_port(std::string_view bytes) { return recv(tsqueryrecv, bytes); }
 
-void vector_key(std::string_view image, std::string& out)
+void vector_key_port(std::string_view image, std::string& out)
 {
     // silly_cmp_tsvector: the size, the entries' count; an entry's haspos (with
     // positions first), lexeme, its positions' count (more first), each
@@ -630,7 +630,7 @@ void vector_key(std::string_view image, std::string& out)
     }
 }
 
-void query_key(std::string_view image, std::string& out)
+void query_key_port(std::string_view image, std::string& out)
 {
     // CompareTSQ: the items' count, the size; then QTNodeCompare over the tree
     // (QT2QTN's: child 0 the next item, child 1 at `left`): a node's type,
@@ -675,7 +675,7 @@ void query_key(std::string_view image, std::string& out)
     }
 }
 
-int vector_compare(std::string_view a, std::string_view b) noexcept
+int vector_compare_port(std::string_view a, std::string_view b) noexcept
 {
     // silly_cmp_tsvector on the images in place (vector_key's order; the law
     // in tests/unit/sql_tsearch_test.cpp). The image: int32 size, the WordEntry
@@ -712,7 +712,7 @@ int vector_compare(std::string_view a, std::string_view b) noexcept
     return 0;
 }
 
-int query_compare(std::string_view a, std::string_view b) noexcept
+int query_compare_port(std::string_view a, std::string_view b) noexcept
 {
     tl_key_a.clear();
     tl_key_b.clear();
@@ -722,14 +722,14 @@ int query_compare(std::string_view a, std::string_view b) noexcept
     return c < 0 ? -1 : c > 0;
 }
 
-uint64_t vector_hash(std::string_view image) noexcept
+uint64_t vector_hash_port(std::string_view image) noexcept
 {
     tl_key_a.clear();
     vector_key(image, tl_key_a);
     return hash_bytes(tl_key_a);
 }
 
-uint64_t query_hash(std::string_view image) noexcept
+uint64_t query_hash_port(std::string_view image) noexcept
 {
     tl_key_a.clear();
     query_key(image, tl_key_a);
@@ -1388,3 +1388,10 @@ GinQuery gin_match_query(std::string_view image)
 }
 
 }
+
+// The type's operations, for sql-types (tsearch_types.hpp's TypeOps).
+namespace memoria::sql::tsearch {
+namespace {
+const bool type_ops_filled = (type_ops = TypeOps{vector_in_port, vector_out_port, query_in_port, query_out_port, vector_send_port, vector_recv_port, query_send_port, query_recv_port, vector_key_port, query_key_port, vector_compare_port, query_compare_port, vector_hash_port, query_hash_port}, true);
+}
+}   // namespace memoria::sql::tsearch

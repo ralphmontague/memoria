@@ -47,6 +47,8 @@ namespace {
 const bool poll_statement_interrupt_set = (poll_statement_interrupt = [](Ctx* c) { return c->poll_interrupt(); }, true);
 }
 
+int (*relation_updatable_events_of)(Storage& st, std::string_view key, bool include_triggers, const std::vector<int>* cols) = nullptr;
+
 namespace {
 
 // generate_series_step_numeric's checks: NaN and the infinities are no bound

@@ -100,4 +100,22 @@ std::shared_ptr<const UserType> domain_named(const ast::TypeName& t, const TypeS
     return u && u->kind == 'd' ? u : nullptr;
 }
 
+// G15: a collation by its name: pg_catalog's (the built-ins), then a user
+// one's by the scope (its schema's, or the search path's).
+Expected<uint16_t> collation_named(std::string_view name, const TypeScope* scope)
+{
+    std::string_view schema, n = name;
+    if (const auto dot = name.find('.'); dot != std::string_view::npos) {
+        schema = name.substr(0, dot);
+        n = name.substr(dot + 1);
+    }
+    if (schema.empty() || schema == "pg_catalog") {
+        if (auto c = builtin_collation(n)) return *c;
+    }
+    if (scope && schema != "pg_catalog") {
+        if (auto c = scope->user_collation(schema, n)) return *c;
+    }
+    return sql_error("42704", std::format("collation \"{}\" for encoding \"UTF8\" does not exist", name));
+}
+
 }   // namespace memoria::sql

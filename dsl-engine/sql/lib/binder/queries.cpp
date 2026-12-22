@@ -2013,6 +2013,10 @@ int relation_updatable_events(Storage& st, std::string_view key, bool include_tr
     return updatable_events(st, key, include_triggers, cols, 0);
 }
 
+namespace {
+const bool updatable_events_set = (relation_updatable_events_of = relation_updatable_events, true);
+}
+
 Expected<std::shared_ptr<TargetView>> target_view_of(Storage& st, std::string_view key, char cmd)
 {
     const View* v = key.empty() ? nullptr : st.view(key);

@@ -2180,6 +2180,11 @@ const char* view_not_updatable(Storage& st, const View& v, bool check_cols);
 // 16 DELETE) the relation of `key` takes (with its INSTEAD OF triggers';
 // `cols` its columns asked, 0-based; none: any).
 int relation_updatable_events(Storage& st, std::string_view key, bool include_triggers, const std::vector<int>* cols);
+// The same for the row engine (pg_relation_is_updatable, pg_column_is_updatable):
+// the binder sets it when the library starts. A view's updatability needs its
+// query bound, which the binder does above the engine; it goes when a view's
+// catalog entry carries it (M3, docs/sql-catalog-split-design.md, 2.5).
+extern int (*relation_updatable_events_of)(Storage& st, std::string_view key, bool include_triggers, const std::vector<int>* cols);
 // P1a: `key` a view's: its target down to its table for `cmd` ('i', 'u',
 // 'd'); PostgreSQL's 55000 when it is not automatically updatable.
 Expected<std::shared_ptr<TargetView>> target_view_of(Storage& st, std::string_view key, char cmd);
