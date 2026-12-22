@@ -1,0 +1,132 @@
+// Datalog's parse (grammars/datalog.peg), an IR of the sql-ir module (docs/sql-ir-design.md,
+// R3): a schema a node of the grammar's %nodes, its code CAT_AST | the node's, each field at
+// the grammar's %fields key, the tree as the generated parser builds it. lib/ir/datalog_ir.hpp
+// is what `logosc --emit-idl --cxx` makes of it; lib/front/datalog.cpp reads the parse
+// through it. A LIST's elements are of the kind its place says (a field's comment): their
+// type is the reader's to view.
+#![no_main]
+package memoria.sql.ir.datalog;
+use logos.lang.writ.container;
+use logos.lang.writ.anyval;
+use logos.lang.writ.wmap;
+use logos.lang.writ.objdata;
+use logos.lang.slice;
+use logos.lang.ptr;
+use logos.lang.option;
+use logos.lang.result;
+use logos.mem.writ.el_ir;
+
+// Keys (%fields): NAME 1, ITEMS 2, VALUE 3, OP 4, LHS 5, RHS 6, ARGS 7, TYPE 8, PARAMS 9,
+// BODY 10, HEADS 11, QUALS 12, BASES 13, SRC_SPAN 51.
+
+pub schema Program : code(0x0001000000000001) { items: WSeq<WRef<Item>> = 2, span: i64 = 51 }
+pub schema List : code(0x0001000000000002) { items: WSeq<WAny> = 2, span: i64 = 51 }
+pub schema NameRef : code(0x0001000000000003) { value: &str = 3, span: i64 = 51 }
+// name: NameRefs; args: Attrs.
+pub schema Decl : code(0x0001000000000004) { name: WRef<List> = 1, args: Option<WRef<List>> = 7, quals: WSeq<WRef<Qual>> = 12, span: i64 = 51 }
+pub schema Attr : code(0x0001000000000005) { name: &str = 1, ty: &str = 8, span: i64 = 51 }
+pub schema Qualifier : code(0x0001000000000006) { value: &str = 3, span: i64 = 51 }
+pub schema TypeDef : code(0x0001000000000007) { name: WRef<NameRef> = 1, items: Option<WRef<TypeParts>> = 2, value: Option<WRef<TypeBody>> = 3, span: i64 = 51 }
+pub schema Io : code(0x0001000000000008) { items: WSeq<WRef<IoTarget>> = 2, op: &str = 4, span: i64 = 51 }
+pub schema IoTarget : code(0x0001000000000009) { name: WRef<QName> = 1, params: Option<WRef<IoParams>> = 9, span: i64 = 51 }
+// items: IoParams.
+pub schema IoParams : code(0x000100000000000A) { items: Option<WRef<List>> = 2, span: i64 = 51 }
+pub schema IoParam : code(0x000100000000000B) { name: &str = 1, value: &str = 3, span: i64 = 51 }
+pub schema PragmaItem : code(0x000100000000000C) { span: i64 = 51 }
+// heads: Atoms.
+pub schema Clause : code(0x000100000000000D) { body: Option<WRef<Disj>> = 10, heads: WRef<List> = 11, span: i64 = 51 }
+pub schema Disj : code(0x000100000000000E) { items: WSeq<WRef<Conj>> = 2, span: i64 = 51 }
+pub schema Conj : code(0x000100000000000F) { items: WSeq<WRef<Term>> = 2, span: i64 = 51 }
+pub schema NegLit : code(0x0001000000000010) { value: WRef<Literal> = 3, span: i64 = 51 }
+pub schema Cmp : code(0x0001000000000011) { lhs: WRef<Expr> = 5, rhs: WRef<CmpRhs> = 6, span: i64 = 51 }
+pub schema CmpRhs : code(0x0001000000000012) { op: &str = 4, rhs: WRef<Expr> = 6, span: i64 = 51 }
+pub schema Pred : code(0x0001000000000013) { name: &str = 1, lhs: WRef<Expr> = 5, rhs: WRef<Expr> = 6, span: i64 = 51 }
+pub schema BoolLit : code(0x0001000000000014) { value: &str = 3, span: i64 = 51 }
+// args: Exprs.
+pub schema Atom : code(0x0001000000000015) { name: WRef<QName> = 1, args: Option<WRef<List>> = 7, span: i64 = 51 }
+pub schema Binop : code(0x0001000000000016) { op: &str = 4, lhs: WRef<Expr> = 5, rhs: WRef<Expr> = 6, span: i64 = 51 }
+pub schema NegExpr : code(0x0001000000000017) { value: WRef<Expr> = 3, span: i64 = 51 }
+pub schema Unop : code(0x0001000000000018) { value: WRef<Expr> = 3, op: &str = 4, span: i64 = 51 }
+// args: Exprs.
+pub schema Functor : code(0x0001000000000019) { name: &str = 1, args: Option<WRef<List>> = 7, span: i64 = 51 }
+pub schema Var : code(0x000100000000001A) { name: &str = 1, span: i64 = 51 }
+pub schema IntConst : code(0x000100000000001B) { value: &str = 3, span: i64 = 51 }
+pub schema UintConst : code(0x000100000000001C) { value: &str = 3, span: i64 = 51 }
+pub schema FloatConst : code(0x000100000000001D) { value: &str = 3, span: i64 = 51 }
+pub schema StrConst : code(0x000100000000001E) { value: &str = 3, span: i64 = 51 }
+pub schema Aggregate : code(0x000100000000001F) { name: &str = 1, value: Option<WRef<Expr>> = 3, body: WRef<AggBody> = 10, span: i64 = 51 }
+// params: NameRefs; bases: CompRefs.
+pub schema CompDef : code(0x0001000000000020) { name: &str = 1, items: WSeq<WRef<Item>> = 2, params: Option<WRef<List>> = 9, bases: Option<WRef<List>> = 13, span: i64 = 51 }
+// args: QNames.
+pub schema CompRef : code(0x0001000000000021) { name: &str = 1, args: Option<WRef<List>> = 7, span: i64 = 51 }
+pub schema Init : code(0x0001000000000022) { name: &str = 1, value: WRef<CompRef> = 3, span: i64 = 51 }
+pub schema Override : code(0x0001000000000023) { name: &str = 1, span: i64 = 51 }
+pub schema QName : code(0x0001000000000024) { items: WSeq<WRef<NameRef>> = 2, span: i64 = 51 }
+// items: Attrs.
+pub schema RecordType : code(0x0001000000000025) { items: Option<WRef<List>> = 2, span: i64 = 51 }
+// args: Exprs.
+pub schema Record : code(0x0001000000000026) { args: Option<WRef<List>> = 7, span: i64 = 51 }
+pub schema Nil : code(0x0001000000000027) { span: i64 = 51 }
+pub schema AdtType : code(0x0001000000000028) { items: WSeq<WRef<AdtBranch>> = 2, span: i64 = 51 }
+// items: Attrs.
+pub schema AdtBranch : code(0x0001000000000029) { name: &str = 1, items: Option<WRef<List>> = 2, span: i64 = 51 }
+// args: Exprs.
+pub schema Ctor : code(0x000100000000002A) { name: &str = 1, args: Option<WRef<List>> = 7, span: i64 = 51 }
+// items: lists of NameRefs, a key each.
+pub schema Choice : code(0x000100000000002B) { items: WSeq<WRef<List>> = 2, span: i64 = 51 }
+
+// A program's or a component's item.
+pub schema enum Item : category(0x0001000000000000) {
+    Decl(Decl), TypeDef(TypeDef), Io(Io), PragmaItem(PragmaItem), CompDef(CompDef),
+    Init(Init), Override(Override), Clause(Clause),
+}
+
+// An expression.
+pub schema enum Expr : category(0x0001000000000000) {
+    Binop(Binop), NegExpr(NegExpr), Unop(Unop), Functor(Functor), Var(Var), IntConst(IntConst),
+    UintConst(UintConst), FloatConst(FloatConst), StrConst(StrConst), Record(Record), Nil(Nil),
+    Ctor(Ctor), Aggregate(Aggregate),
+}
+
+// A body's literal: an atom, its negation, a constraint.
+pub schema enum Literal : category(0x0001000000000000) {
+    Atom(Atom), NegLit(NegLit), Cmp(Cmp), Pred(Pred), BoolLit(BoolLit),
+}
+
+// A conjunction's term: a literal or a parenthesised disjunction.
+pub schema enum Term : category(0x0001000000000000) {
+    Atom(Atom), NegLit(NegLit), Cmp(Cmp), Pred(Pred), BoolLit(BoolLit), Disj(Disj),
+}
+
+// A declaration's qualifier.
+pub schema enum Qual : category(0x0001000000000000) {
+    Choice(Choice), Qualifier(Qualifier),
+}
+
+// `.type t = [...]` or `.type t = A {...} | ...`.
+pub schema enum TypeBody : category(0x0001000000000000) {
+    RecordType(RecordType), AdtType(AdtType),
+}
+
+// `.type t <: u` (one name) or `.type t = u | v` (a LIST of them).
+pub schema enum TypeParts : category(0x0001000000000000) {
+    NameRef(NameRef), List(List),
+}
+
+// An aggregate's body: an atom or `{ literals }`.
+pub schema enum AggBody : category(0x0001000000000000) {
+    Atom(Atom), Conj(Conj),
+}
+
+export Program;
+export Item;
+export Expr;
+export Literal;
+export Term;
+export Qual;
+export TypeBody;
+export TypeParts;
+export AggBody;
+// Reached only as a LIST's elements.
+export Attr;
+export IoParam;

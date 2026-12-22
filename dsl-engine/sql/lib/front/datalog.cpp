@@ -17,6 +17,7 @@
 #include <memoria/sql/datalog_state.hpp>
 
 #include "datalog_parser.hpp"
+#include "../ir/datalog_ir.hpp"
 #include "../ir/tom_read.hpp"
 
 #include <algorithm>
@@ -819,50 +820,84 @@ void DatalogState::lower_records()
 
 namespace {
 
-namespace T = datalog_grammar::datalog_ast;   // the tree's fields and node codes (datalog.peg)
-
-using tom::AnyVal;
-using tom::get;
+namespace dl = memoria::sql::ir::datalog;   // the tree's schemas (lib/ir/datalog.logos)
+using logos::idl::overloaded;
 
 // The reader of the parse's tree (docs/sql-engine-design.md, 6.7): the program's
-// items into the builder; a body split into rules (DNF).
+// items into the builder; a body split into rules (DNF). It reads the tree through
+// the sql-ir views (docs/sql-ir-design.md, R3).
 class Reader {
 public:
     explicit Reader(DatalogState& st): st_(st) {}
 
-    void program(AnyVal root)
+    void program(const dl::Program& root)
     {
-        collect(list(root), nullptr, globals_);
-        for (AnyVal i: list(root)) item(i);
+        collect(root.items(), nullptr, globals_);
+        each(root.items(), [&](const dl::Item& i) { item(i); });
     }
 
 private:
-    Loc at(AnyVal n) const noexcept { return st_.loc(tom::span_start(tom::span(n, T::SRC_SPAN))); }
-
-    // A list node's ITEMS, a repetition's array, or one node.
-    static std::vector<AnyVal> list(AnyVal v)
+    template <typename V>
+    Loc at(const V& n) const noexcept
     {
-        const int32_t c = tom::code(v);
-        if (c == T::LIST || c == T::PROGRAM || c == T::CONJ || c == T::DISJ || c == T::IO_PARAMS) {
-            return tom::elements(get(v, T::ITEMS));
+        if constexpr (requires { n.span(); }) {
+            return st_.loc(tom::span_start(uint64_t(n.span())));
         }
-        if (c >= 0) return {v};
-        return tom::elements(v);
+        else {
+            return st_.loc(tom::span_start(uint64_t(n.visit([](const auto& x) { return x.span(); }))));
+        }
     }
 
-    static std::string_view name(AnyVal n)
+    // A sequence's elements, those that hold a node of their type.
+    template <typename T, typename F>
+    static void each(const logos::idl::Seq<T>& xs, F&& f)
     {
-        return tom::text(tom::code(n) == T::NAME_REF ? get(n, T::VALUE) : n);
+        for (uint64_t k = 0; k < xs.size(); k++) {
+            const T x = xs[k];
+            if constexpr (requires { x.visit([](const auto&) {}); }) {
+                if (!x) continue;
+            }
+            f(x);
+        }
     }
 
-    // A qualified name's text (a.b.c); a plain name's.
-    static std::string qname(AnyVal n)
+    // A LIST's elements of the type its place says; another node is skipped.
+    template <typename V>
+    static std::vector<V> elements(const dl::List& l)
     {
-        if (tom::code(n) != T::QNAME) return std::string(name(n));
+        std::vector<V> r;
+        const auto xs = l.items();
+        for (uint64_t k = 0; k < xs.size(); k++) {
+            if (auto v = V::view(xs[k])) r.push_back(std::move(*v));
+        }
+        return r;
+    }
+
+    template <typename V>
+    static std::vector<V> elements(const std::optional<dl::List>& l)
+    {
+        return l ? elements<V>(*l) : std::vector<V>{};
+    }
+
+    // A qualified name's text (a.b.c).
+    static std::string qname(const dl::QName& n)
+    {
         std::string r;
-        for (AnyVal p: tom::elements(get(n, T::ITEMS))) {
+        each(n.items(), [&](const dl::NameRef& p) {
             if (!r.empty()) r += '.';
-            r += name(p);
+            r += p.value();
+        });
+        return r;
+    }
+
+    std::vector<Attr> attrs(const std::optional<dl::List>& l) const
+    {
+        std::vector<Attr> r;
+        for (const auto& a: elements<dl::Attr>(l)) {
+            Attr x;
+            x.name = std::string(a.name());
+            x.type_name = resolve_type(std::string(a.ty()));
+            r.push_back(std::move(x));
         }
         return r;
     }
@@ -872,7 +907,7 @@ private:
     // A component's definition: its node, the components defined in it, and
     // the scope it is defined in (a component's name is looked up from there out).
     struct CompDef {
-        AnyVal node;
+        dl::CompDef node;
         const CompDef* parent{};
         std::map<std::string, CompDef, std::less<>> nested;
         std::vector<std::string> params;
@@ -897,21 +932,22 @@ private:
         std::set<std::string, std::less<>> overridden;
     };
 
-    void collect(const std::vector<AnyVal>& items, const CompDef* parent, std::map<std::string, CompDef, std::less<>>& into)
+    void collect(const logos::idl::Seq<dl::Item>& items, const CompDef* parent, std::map<std::string, CompDef, std::less<>>& into)
     {
-        for (AnyVal i: items) {
-            if (tom::code(i) != T::COMP_DEF) continue;
-            const std::string nm(tom::text(get(i, T::NAME)));
+        each(items, [&](const dl::Item& it) {
+            const auto* i = it.get_if<dl::CompDef>();
+            if (!i) return;
+            const std::string nm(i->name());
             if (into.contains(nm)) {
-                st_.add_error(at(i), std::format("component '{}' is defined twice", nm));
-                continue;
+                st_.add_error(at(*i), std::format("component '{}' is defined twice", nm));
+                return;
             }
             auto& d = into[nm];
-            d.node = i;
+            d.node = *i;
             d.parent = parent;
-            for (AnyVal p: list(get(i, T::PARAMS))) d.params.emplace_back(name(p));
-            collect(list(get(i, T::ITEMS)), &d, d.nested);
-        }
+            for (const auto& p: elements<dl::NameRef>(i->params())) d.params.emplace_back(p.value());
+            collect(i->items(), &d, d.nested);
+        });
     }
 
     const CompDef* find_comp(std::string_view nm, const CompDef* from) const
@@ -942,16 +978,16 @@ private:
     }
 
     // A component reference's definition and type arguments (resolved in the context).
-    std::optional<std::pair<const CompDef*, std::map<std::string, std::string, std::less<>>>> comp_of(AnyVal ref)
+    std::optional<std::pair<const CompDef*, std::map<std::string, std::string, std::less<>>>> comp_of(const dl::CompRef& ref)
     {
-        const auto nm = tom::text(get(ref, T::NAME));
+        const auto nm = ref.name();
         const CompDef* d = find_comp(nm, ctx_.def);
         if (!d) {
             st_.add_error(at(ref), std::format("component '{}' is not defined", nm));
             return std::nullopt;
         }
         std::vector<std::string> args;
-        for (AnyVal a: list(get(ref, T::ARGS))) args.push_back(resolve_type(qname(a)));
+        for (const auto& a: elements<dl::QName>(ref.args())) args.push_back(resolve_type(qname(a)));
         if (args.size() != d->params.size()) {
             st_.add_error(at(ref), std::format("component '{}' takes {} type arguments, given {}", nm, d->params.size(), args.size()));
             return std::nullopt;
@@ -967,7 +1003,7 @@ private:
         if (depth > MaxCompDepth) return;
         Ctx saved = ctx_;
         ctx_.def = &d;
-        for (AnyVal b: list(get(d.node, T::BASES))) {
+        for (const auto& b: elements<dl::CompRef>(d.node.bases())) {
             if (auto c = comp_of(b)) {
                 ctx_.targs = c->second;
                 declared(*c->first, into, depth + 1);
@@ -975,36 +1011,34 @@ private:
                 ctx_.def = &d;
             }
         }
-        for (AnyVal i: list(get(d.node, T::ITEMS))) {
-            switch (tom::code(i)) {
-            case T::DECL:
-                for (AnyVal r: list(get(i, T::NAME))) into.rels.emplace(name(r));
-                break;
-            case T::TYPE_DEF: into.types.emplace(name(get(i, T::NAME))); break;
-            case T::INIT: {
-                if (auto c = comp_of(get(i, T::VALUE))) {
+        each(d.node.items(), [&](const dl::Item& it) {
+            if (const auto* i = it.get_if<dl::Decl>()) {
+                for (const auto& r: elements<dl::NameRef>(i->name())) into.rels.emplace(r.value());
+            }
+            else if (const auto* t = it.get_if<dl::TypeDef>()) {
+                into.types.emplace(t->name().value());
+            }
+            else if (const auto* n = it.get_if<dl::Init>()) {
+                if (auto c = comp_of(n->value())) {
                     Inst sub;
                     ctx_.targs = c->second;
                     declared(*c->first, sub, depth + 1);
-                    const std::string j(tom::text(get(i, T::NAME)));
+                    const std::string j(n->name());
                     for (const auto& r: sub.rels) into.rels.insert(j + "." + r);
                     for (const auto& t: sub.types) into.types.insert(j + "." + t);
                     ctx_ = saved;
                     ctx_.def = &d;
                 }
-                break;
             }
-            default: break;
-            }
-        }
+        });
         ctx_ = saved;
     }
 
     // `.init j = C<...>` in the context: the instance's items expanded.
-    void instantiate(AnyVal init)
+    void instantiate(const dl::Init& init)
     {
-        const std::string j(tom::text(get(init, T::NAME)));
-        auto c = comp_of(get(init, T::VALUE));
+        const std::string j(init.name());
+        auto c = comp_of(init.value());
         if (!c) return;
         if (++depth_ > MaxCompDepth) {
             st_.add_error(at(init), std::format("components instantiated deeper than {} (a component instantiates itself?)", MaxCompDepth));
@@ -1038,12 +1072,12 @@ private:
         ctx_.def = &d;
         ctx_.targs = targs;
         std::set<std::string, std::less<>> own;
-        for (AnyVal i: list(get(d.node, T::ITEMS))) {
-            if (tom::code(i) == T::OVERRIDE) own.emplace(tom::text(get(i, T::NAME)));
-        }
+        each(d.node.items(), [&](const dl::Item& it) {
+            if (const auto* o = it.get_if<dl::Override>()) own.emplace(o->name());
+        });
         auto down = overridden;
         down.insert(own.begin(), own.end());
-        for (AnyVal b: list(get(d.node, T::BASES))) {
+        for (const auto& b: elements<dl::CompRef>(d.node.bases())) {
             if (auto c = comp_of(b)) {
                 expand(*c->first, c->second, down);
                 ctx_.def = &d;
@@ -1051,205 +1085,211 @@ private:
             }
         }
         ctx_.overridden = overridden;
-        for (AnyVal i: list(get(d.node, T::ITEMS))) item(i);
+        each(d.node.items(), [&](const dl::Item& i) { item(i); });
         ctx_ = saved;
         depth_--;
     }
 
-    void item(AnyVal n)
+    void item(const dl::Item& n)
     {
         const std::string prefix = ctx_.inst ? ctx_.inst->prefix : std::string();
-        switch (tom::code(n)) {
-        case T::COMP_DEF: break;   // collected
-        case T::INIT: instantiate(n); break;
-        case T::OVERRIDE: break;   // read by expand
-        case T::DECL: {
-            std::vector<Attr> attrs;
-            for (AnyVal a: list(get(n, T::ARGS))) {
-                Attr x;
-                x.name = std::string(tom::text(get(a, T::NAME)));
-                x.type_name = resolve_type(std::string(tom::text(get(a, T::TYPE))));
-                attrs.push_back(std::move(x));
-            }
-            std::vector<DatalogState::Qualifier> quals;
-            for (AnyVal q: list(get(n, T::QUALS))) {
-                if (tom::code(q) == T::CHOICE) {
-                    DatalogState::Qualifier c{"choice-domain", at(q), {}};
-                    for (AnyVal k: tom::elements(get(q, T::ITEMS))) {
-                        auto& key = c.keys.emplace_back();
-                        for (AnyVal a: tom::elements(get(k, T::ITEMS))) key.emplace_back(name(a));
+        n.visit(overloaded{
+            [](const dl::CompDef&) {},    // collected
+            [&](const dl::Init& x) { instantiate(x); },
+            [](const dl::Override&) {},   // read by expand
+            [](const dl::PragmaItem&) {},
+            [&](const dl::Decl& x) {
+                const auto as = attrs(x.args());
+                std::vector<DatalogState::Qualifier> quals;
+                each(x.quals(), [&](const dl::Qual& q) {
+                    q.visit(overloaded{
+                        [&](const dl::Choice& c) {
+                            DatalogState::Qualifier r{"choice-domain", at(c), {}};
+                            each(c.items(), [&](const dl::List& k) {
+                                auto& key = r.keys.emplace_back();
+                                for (const auto& a: elements<dl::NameRef>(k)) key.emplace_back(a.value());
+                            });
+                            quals.push_back(std::move(r));
+                        },
+                        [&](const dl::Qualifier& v) { quals.push_back({v.value(), at(v), {}}); },
+                    });
+                });
+                for (const auto& r: elements<dl::NameRef>(x.name())) st_.add_decl(prefix + std::string(r.value()), at(r), as, quals);
+            },
+            [&](const dl::TypeDef& x) {
+                const auto nm = x.name();
+                if (const auto body = x.value()) {
+                    body->visit(overloaded{
+                        [&](const dl::AdtType& adt) {
+                            std::vector<std::pair<std::string, std::vector<Attr>>> branches;
+                            each(adt.items(), [&](const dl::AdtBranch& b) {
+                                branches.emplace_back(std::string(b.name()), attrs(b.items()));
+                            });
+                            st_.add_adt(prefix + std::string(nm.value()), at(nm), std::move(branches));
+                        },
+                        [&](const dl::RecordType& rt) {
+                            st_.add_record_type(prefix + std::string(nm.value()), at(nm), attrs(rt.items()));
+                        },
+                    });
+                    return;
+                }
+                std::vector<std::string> parts;
+                if (const auto ps = x.items()) {
+                    ps->visit(overloaded{
+                        [&](const dl::NameRef& p) { parts.push_back(resolve_type(std::string(p.value()))); },
+                        [&](const dl::List& l) {
+                            for (const auto& p: elements<dl::NameRef>(l)) parts.push_back(resolve_type(std::string(p.value())));
+                        },
+                    });
+                }
+                st_.add_type(prefix + std::string(nm.value()), at(nm), parts);
+            },
+            [&](const dl::Io& x) {
+                std::vector<IoTarget> ts;
+                each(x.items(), [&](const dl::IoTarget& t) {
+                    IoTarget r{resolve_rel(qname(t.name())), at(t), {}};
+                    if (const auto ps = t.params()) {
+                        for (const auto& p: elements<dl::IoParam>(ps->items())) {
+                            const auto v = p.value();
+                            r.params.emplace_back(std::string(p.name()), v.starts_with('"') ? unquote(v) : std::string(v));
+                        }
                     }
-                    quals.push_back(std::move(c));
-                    continue;
+                    ts.push_back(std::move(r));
+                });
+                st_.add_io(x.op(), ts);
+            },
+            [&](const dl::Clause& x) {
+                std::vector<Atom> heads;
+                for (const auto& h: elements<dl::Atom>(x.heads())) {
+                    // A clause of a relation the deriving component overrides: not inherited.
+                    if (ctx_.overridden.contains(qname(h.name()))) return;
+                    heads.push_back(atom(h));
                 }
-                quals.push_back({tom::text(get(q, T::VALUE)), at(q), {}});
-            }
-            for (AnyVal r: list(get(n, T::NAME))) st_.add_decl(prefix + std::string(name(r)), at(r), attrs, quals);
-            break;
-        }
-        case T::TYPE_DEF: {
-            if (AnyVal rt = get(n, T::VALUE); !rt.is_null() && tom::code(rt) == T::ADT_TYPE) {
-                std::vector<std::pair<std::string, std::vector<Attr>>> branches;
-                for (AnyVal b: list(get(rt, T::ITEMS))) {
-                    std::vector<Attr> fields;
-                    for (AnyVal a: list(get(b, T::ITEMS))) {
-                        Attr x;
-                        x.name = std::string(tom::text(get(a, T::NAME)));
-                        x.type_name = resolve_type(std::string(tom::text(get(a, T::TYPE))));
-                        fields.push_back(std::move(x));
-                    }
-                    branches.emplace_back(std::string(tom::text(get(b, T::NAME))), std::move(fields));
-                }
-                AnyVal nm = get(n, T::NAME);
-                st_.add_adt(prefix + std::string(name(nm)), at(nm), std::move(branches));
-                break;
-            }
-            if (AnyVal rt = get(n, T::VALUE); !rt.is_null()) {
-                std::vector<Attr> fields;
-                for (AnyVal a: list(get(rt, T::ITEMS))) {
-                    Attr x;
-                    x.name = std::string(tom::text(get(a, T::NAME)));
-                    x.type_name = resolve_type(std::string(tom::text(get(a, T::TYPE))));
-                    fields.push_back(std::move(x));
-                }
-                AnyVal nm = get(n, T::NAME);
-                st_.add_record_type(prefix + std::string(name(nm)), at(nm), std::move(fields));
-                break;
-            }
-            std::vector<std::string> parts;
-            for (AnyVal p: list(get(n, T::ITEMS))) parts.push_back(resolve_type(std::string(name(p))));
-            AnyVal nm = get(n, T::NAME);
-            st_.add_type(prefix + std::string(name(nm)), at(nm), parts);
-            break;
-        }
-        case T::IO: {
-            std::vector<IoTarget> ts;
-            for (AnyVal t: list(get(n, T::ITEMS))) {
-                IoTarget x{resolve_rel(qname(get(t, T::NAME))), at(t), {}};
-                for (AnyVal p: list(get(get(t, T::PARAMS), T::ITEMS))) {
-                    const auto v = tom::text(get(p, T::VALUE));
-                    x.params.emplace_back(std::string(tom::text(get(p, T::NAME))),
-                                          v.starts_with('"') ? unquote(v) : std::string(v));
-                }
-                ts.push_back(std::move(x));
-            }
-            st_.add_io(tom::text(get(n, T::OP)), ts);
-            break;
-        }
-        case T::CLAUSE: {
-            std::vector<Atom> heads;
-            for (AnyVal h: list(get(n, T::HEADS))) {
-                // A clause of a relation the deriving component overrides: not inherited.
-                if (ctx_.overridden.contains(qname(get(h, T::NAME)))) return;
-                heads.push_back(atom(h));
-            }
-            AnyVal body = get(n, T::BODY);
-            st_.add_clause(std::move(heads), body.is_null() ? Dnf{{}} : dnf(body));
-            break;
-        }
-        default: break;   // .pragma
-        }
+                const auto body = x.body();
+                st_.add_clause(std::move(heads), body ? dnf(*body) : Dnf{{}});
+            },
+        });
     }
 
-    Dnf dnf(AnyVal n)
-    {
-        // A body's disjunctions are multiplied out into rules: a conjunction
-        // of n disjunctions makes 2^n (M-R13: 26 ran out of memory). Up to
-        // MaxBodyRules a clause.
-        constexpr size_t MaxBodyRules = 4096;
-        if (tom::code(n) == T::DISJ) {
-            Dnf r;
-            for (AnyVal c: list(n)) {
-                for (auto& conj: dnf(c)) r.push_back(std::move(conj));
-                if (r.size() > MaxBodyRules) {
-                    st_.add_error(at(n), std::format("a body of more than {} alternatives (disjunctions multiplied out)", MaxBodyRules));
-                    return Dnf{{}};
-                }
-            }
-            return r;
-        }
-        if (tom::code(n) == T::CONJ) {
-            Dnf r{{}};
-            for (AnyVal t: list(n)) {
-                Dnf d = dnf(t);
-                if (r.size() * d.size() > MaxBodyRules) {
-                    st_.add_error(at(n), std::format("a body of more than {} alternatives (disjunctions multiplied out)", MaxBodyRules));
-                    return Dnf{{}};
-                }
-                r = dnf_and(r, d);
-            }
-            return r;
-        }
-        return Dnf{{literal(n)}};
-    }
+    // A body's disjunctions are multiplied out into rules: a conjunction
+    // of n disjunctions makes 2^n (M-R13: 26 ran out of memory). Up to
+    // MaxBodyRules a clause.
+    static constexpr size_t MaxBodyRules = 4096;
 
-    Literal literal(AnyVal n)
+    Dnf dnf(const dl::Disj& n)
     {
-        switch (tom::code(n)) {
-        case T::ATOM: return positive(atom(n));
-        case T::NEG_LIT: {
-            AnyVal v = get(n, T::VALUE);
-            if (tom::code(v) == T::ATOM) return negation(atom(v));
-            return constraint(st_.functor("not", {}, {condition(v)}));
+        Dnf r;
+        bool over = false;
+        each(n.items(), [&](const dl::Conj& c) {
+            if (over) return;
+            for (auto& conj: dnf(c)) r.push_back(std::move(conj));
+            if (r.size() > MaxBodyRules) over = true;
+        });
+        if (over) {
+            st_.add_error(at(n), std::format("a body of more than {} alternatives (disjunctions multiplied out)", MaxBodyRules));
+            return Dnf{{}};
         }
-        default: return constraint(condition(n));
-        }
-    }
-
-    ExprPtr condition(AnyVal n)
-    {
-        switch (tom::code(n)) {
-        case T::CMP: {
-            AnyVal rhs = get(n, T::RHS);
-            return st_.functor(tom::text(get(rhs, T::OP)), at(rhs), {expr(get(n, T::LHS)), expr(get(rhs, T::RHS))});
-        }
-        case T::PRED: return st_.functor(tom::text(get(n, T::NAME)), at(n), {expr(get(n, T::LHS)), expr(get(n, T::RHS))});
-        default: return st_.functor(tom::text(get(n, T::VALUE)), at(n), {});   // true, false
-        }
-    }
-
-    Atom atom(AnyVal n)
-    {
-        Atom a;
-        a.rel = resolve_rel(qname(get(n, T::NAME)));
-        a.loc = at(n);
-        a.args = exprs(get(n, T::ARGS));
-        return a;
-    }
-
-    std::vector<ExprPtr> exprs(AnyVal l)
-    {
-        std::vector<ExprPtr> r;
-        for (AnyVal x: list(l)) r.push_back(expr(x));
         return r;
     }
 
-    ExprPtr expr(AnyVal n)
+    Dnf dnf(const dl::Conj& n)
     {
-        switch (tom::code(n)) {
-        case T::BINOP:
-            return st_.functor(tom::text(get(n, T::OP)), at(n), {expr(get(n, T::LHS)), expr(get(n, T::RHS))});
-        case T::NEG_EXPR: return st_.negate(at(n), expr(get(n, T::VALUE)));
-        case T::UNOP: return st_.functor(tom::text(get(n, T::OP)), at(n), {expr(get(n, T::VALUE))});
-        case T::FUNCTOR: return st_.functor(tom::text(get(n, T::NAME)), at(n), exprs(get(n, T::ARGS)));
-        case T::VAR: return st_.variable(tom::text(get(n, T::NAME)), at(n));
-        case T::INT_CONST: return st_.constant(tom::text(get(n, T::VALUE)), ConstForm::integer, at(n));
-        case T::UINT_CONST: return st_.constant(tom::text(get(n, T::VALUE)), ConstForm::unsigned_, at(n));
-        case T::FLOAT_CONST: return st_.constant(tom::text(get(n, T::VALUE)), ConstForm::float_, at(n));
-        case T::STR_CONST: return st_.constant(tom::text(get(n, T::VALUE)), ConstForm::string, at(n));
-        case T::RECORD: return st_.record(at(n), exprs(get(n, T::ARGS)));
-        case T::NIL: return st_.nil(at(n));
-        case T::CTOR: return st_.constructor(tom::text(get(n, T::NAME)), at(n), exprs(get(n, T::ARGS)));
-        case T::AGGREGATE: {
-            AnyVal body = get(n, T::BODY);
-            std::vector<Literal> lits;
-            for (AnyVal l: list(body)) lits.push_back(literal(l));
-            AnyVal target = get(n, T::VALUE);
-            return st_.aggregate(tom::text(get(n, T::NAME)), at(n), target.is_null() ? ExprPtr{} : expr(target),
-                                 std::move(lits));
+        Dnf r{{}};
+        bool over = false;
+        each(n.items(), [&](const dl::Term& t) {
+            if (over) return;
+            Dnf d = t.visit(overloaded{
+                [&](const dl::Disj& x) { return dnf(x); },
+                [&](const auto& x) { return Dnf{{literal(dl::Literal(x))}}; },
+            });
+            if (r.size() * d.size() > MaxBodyRules) {
+                over = true;
+                return;
+            }
+            r = dnf_and(r, d);
+        });
+        if (over) {
+            st_.add_error(at(n), std::format("a body of more than {} alternatives (disjunctions multiplied out)", MaxBodyRules));
+            return Dnf{{}};
         }
-        default: return st_.variable("_", at(n));   // not an expression: the grammar's bug
-        }
+        return r;
+    }
+
+    Literal literal(const dl::Literal& n)
+    {
+        return n.visit(overloaded{
+            [&](const dl::Atom& x) { return positive(atom(x)); },
+            [&](const dl::NegLit& x) {
+                const auto v = x.value();
+                if (const auto* a = v.get_if<dl::Atom>()) return negation(atom(*a));
+                return constraint(st_.functor("not", {}, {condition(v)}));
+            },
+            [&](const auto&) { return constraint(condition(n)); },
+        });
+    }
+
+    ExprPtr condition(const dl::Literal& n)
+    {
+        return n.visit(overloaded{
+            [&](const dl::Cmp& x) {
+                const auto rhs = x.rhs();
+                return st_.functor(rhs.op(), at(rhs), {expr(x.lhs()), expr(rhs.rhs())});
+            },
+            [&](const dl::Pred& x) { return st_.functor(x.name(), at(x), {expr(x.lhs()), expr(x.rhs())}); },
+            [&](const dl::BoolLit& x) { return st_.functor(x.value(), at(x), {}); },   // true, false
+            [&](const auto& x) { return st_.variable("_", at(x)); },   // an atom: not a condition (the grammar's bug)
+        });
+    }
+
+    Atom atom(const dl::Atom& n)
+    {
+        Atom a;
+        a.rel = resolve_rel(qname(n.name()));
+        a.loc = at(n);
+        a.args = exprs(n.args());
+        return a;
+    }
+
+    std::vector<ExprPtr> exprs(const std::optional<dl::List>& l)
+    {
+        std::vector<ExprPtr> r;
+        for (const auto& x: elements<dl::Expr>(l)) r.push_back(expr(x));
+        return r;
+    }
+
+    ExprPtr expr(const dl::Expr& n)
+    {
+        if (!n) return st_.variable("_", {});   // not an expression: the grammar's bug
+        return n.visit(overloaded{
+            [&](const dl::Binop& x) { return st_.functor(x.op(), at(x), {expr(x.lhs()), expr(x.rhs())}); },
+            [&](const dl::NegExpr& x) { return st_.negate(at(x), expr(x.value())); },
+            [&](const dl::Unop& x) { return st_.functor(x.op(), at(x), {expr(x.value())}); },
+            [&](const dl::Functor& x) { return st_.functor(x.name(), at(x), exprs(x.args())); },
+            [&](const dl::Var& x) { return st_.variable(x.name(), at(x)); },
+            [&](const dl::IntConst& x) { return st_.constant(x.value(), ConstForm::integer, at(x)); },
+            [&](const dl::UintConst& x) { return st_.constant(x.value(), ConstForm::unsigned_, at(x)); },
+            [&](const dl::FloatConst& x) { return st_.constant(x.value(), ConstForm::float_, at(x)); },
+            [&](const dl::StrConst& x) { return st_.constant(x.value(), ConstForm::string, at(x)); },
+            [&](const dl::Record& x) { return st_.record(at(x), exprs(x.args())); },
+            [&](const dl::Nil& x) { return st_.nil(at(x)); },
+            [&](const dl::Ctor& x) { return st_.constructor(x.name(), at(x), exprs(x.args())); },
+            [&](const dl::Aggregate& x) {
+                std::vector<Literal> lits;
+                x.body().visit(overloaded{
+                    [&](const dl::Atom& a) { lits.push_back(positive(atom(a))); },
+                    [&](const dl::Conj& c) {
+                        each(c.items(), [&](const dl::Term& t) {
+                            t.visit(overloaded{
+                                [&](const dl::Disj& d) { lits.push_back(constraint(st_.variable("_", at(d)))); },
+                                [&](const auto& l) { lits.push_back(literal(dl::Literal(l))); },
+                            });
+                        });
+                    },
+                });
+                const auto target = x.value();
+                return st_.aggregate(x.name(), at(x), target ? expr(*target) : ExprPtr{}, std::move(lits));
+            },
+        });
     }
 
     static constexpr int MaxCompDepth = 64;
@@ -1462,7 +1502,9 @@ Expected<Program> parse_datalog(std::string_view source_text, std::string file)
         return make_error(ErrorCode::PARSE_ERROR, "{}:{}:{}: syntax error {}", st.program.file, p.furthest_line(),
                           p.furthest_column(), text.empty() ? std::string("at the end") : std::format("near '{}'", text));
     }
-    Reader(st).program(doc.root());
+    const auto root = ir::datalog::Program::view(doc.root_object());
+    if (!root) return make_error(ErrorCode::PARSE_ERROR, "{}: the parse is not a program", st.program.file);
+    Reader(st).program(*root);
     if (auto err = st.finish()) {
         return make_error(ErrorCode::PARSE_ERROR, "{}", *err);
     }

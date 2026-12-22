@@ -1,6 +1,6 @@
 # The sql-ir module: IR schemas and their generated views (M0)
 
-Status: decided 2026-12-22, being built (M0 of [sql-architecture-design.md](sql-architecture-design.md)).
+Status: decided 2026-12-22, being built: R1 and R3 built (M0 of [sql-architecture-design.md](sql-architecture-design.md)).
 
 The SQL engine's trees are Writ documents (A1). Their shapes are declared once, as Logos
 `pub schema` items, and C++ reads them through views that `logos-idl --cxx` generates from
@@ -87,7 +87,20 @@ reads key 0 or `SRC_LINE`.
    reader reads the parse through `jsonpath_ir.hpp`: `Path::view` of the root, `visit` over
    `Expr` and `Accessor`. `sql.ir.fresh` in ctest. The probe `jsonpath-in` (sql_bench).
 2. **R2. The check of the items against the grammars** (I2), when `peg_gen_cpp` has it.
-3. **R3. datalog.peg's IR** and `lib/front/datalog.cpp` on its views.
+3. **R3. datalog.peg's IR** and `lib/front/datalog.cpp` on its views. Built 2026-12-22:
+   `lib/ir/datalog.logos`, 43 schemas and eight sums (`Item`, `Expr`, `Literal`, `Term`,
+   `Qual`, `TypeBody`, `TypeParts`, `AggBody`).
+   - The grammar's `LIST` is one node type whose elements are of the kind its place says
+     (the names of a `.decl`, its attributes, an atom's arguments): its schema holds
+     `WSeq<WAny>`, and the reader views each element as the schema its place says. The
+     schemas reached only that way (`Attr`, `IoParam`) are exported by name, or
+     `logos-idl` would not generate them.
+   - The reader's generic helpers over raw trees (`list`, `name`, `qname` of any shape)
+     are gone: each place reads the type it holds, and a node type added to `Item`,
+     `Expr` or `Literal` fails to compile until the reader handles it.
+   - A view's `&str` getter is a `string_view` into the parse: what keeps one (a
+     qualifier's name) keeps it, not a copy.
+   - Not measured: a program's parse is not on a statement's path.
 4. **R4. sql.peg's IR**: the items of its ~300 nodes, generated from the grammar by a script
    once and kept by hand after, checked by R2; sums by role (statements, expressions, table
    references, ...). Its reader moves to the views in M4.
