@@ -1053,6 +1053,32 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
     for (const auto& n: pols) {
         LOGOS_TRY_VOID(st.drop_policy(key, n));
     }
+    // M3 Q5: an SQL-standard body reading the column (its tree names its attnum, which
+    // reads back no more): refused, with CASCADE dropped (PostgreSQL's prosqlbody
+    // dependency on the column).
+    {
+        std::vector<std::pair<uint64_t, std::string>> fns;   // (RID, "function f(integer)")
+        l3::Scope sc;
+        sc.cat = &st.catalog().cat();
+        for (const auto& [oid, f]: st.catalog().cat().functions) {
+            if (!f->def || std::ranges::find(f->refs, t->oid) == f->refs.end()) continue;
+            if (l3::func_body_ast(*f->def, sc)) continue;
+            fns.emplace_back(oid, std::format("{} {}({})", f->kind == 'p' ? "procedure" : "function", f->name, function_args_text(*f, false, false, false)));
+        }
+        if (!fns.empty() && !s.cascade) {
+            std::string detail;
+            for (const auto& [o, d]: fns) detail += (detail.empty() ? "" : "\n") + std::format("{} depends on column {} of table {}", d, s.column, t->name);
+            return sql_error_detail_hint("2BP01", std::format("cannot drop column {} of table {} because other objects depend on it", s.column, t->name),
+                                         detail, "Use DROP ... CASCADE to drop the dependent objects too.");
+        }
+        std::vector<std::string> named;
+        for (const auto& [o, d]: fns) {
+            LOGOS_TRY_VOID(st.drop_function(o));
+            p.engine->fn_bodies.erase(o);
+            named.push_back(d);
+        }
+        cascade_notice(p, named);
+    }
     return check_readers();
 }
 

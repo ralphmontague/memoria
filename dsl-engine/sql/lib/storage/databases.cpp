@@ -419,15 +419,51 @@ Expected<lw::WritCtr> copy_def(const lw::WritCtr& d)
     return r;
 }
 
+Expected<std::string> printed_query(const lw::WritCtr& def, const Catalog& c)
+{
+    l3::Scope sc;
+    sc.cat = &c;
+    LOGOS_TRY(auto q, l3::query_ast(def, sc));
+    return query_sql(*q);
+}
+
+Expected<std::string> printed_policy(const lw::WritCtr& def, const Table& t, const Catalog& c)
+{
+    l3::Scope sc;
+    sc.cat = &c;
+    sc.table = &t;
+    LOGOS_TRY(auto back, l3::policy_ast(def, sc));
+    std::string r;
+    if (back.using_) { LOGOS_TRY(r, query_expr_sql(*back.using_)); }
+    r += "\n";
+    if (back.check) {
+        LOGOS_TRY(auto x, query_expr_sql(*back.check));
+        r += x;
+    }
+    return r;
+}
+
+Expected<std::string> printed_body(char body_kind, const lw::WritCtr& def, const Catalog& c)
+{
+    l3::Scope sc;
+    sc.cat = &c;
+    LOGOS_TRY(auto qs, l3::func_body_ast(def, sc));
+    return body_sql(body_kind, qs);
+}
+
 Expected<void> reread_views(Storage::Impl& m)
 {
     auto& c = m.wcat();
     l3::Scope sc;
     sc.cat = &c;
+    // Q5: a definition's text rewritten only where its tree prints another than when
+    // last read (a name it uses renamed); the others keep their users' text.
     for (auto& [key, v]: c.views) {
         if (!v.def) continue;
         LOGOS_TRY(auto q, l3::query_ast(*v.def, sc));
         LOGOS_TRY(auto text, query_sql(*q));
+        if (text == v.def_text) continue;
+        v.def_text = text;
         LOGOS_TRY(auto parsed, parse_sql(v.sql));
         if (parsed.size() != 1) return sql_error("XX000", std::format("view {}: its SQL is not one statement", v.name));
         const uint32_t at = parsed[0]->query_at, end = parsed[0]->query_end;
@@ -448,11 +484,17 @@ Expected<void> reread_views(Storage::Impl& m)
         if (!tp->mv_def) continue;
         LOGOS_TRY(auto q, l3::query_ast(*tp->mv_def, sc));
         LOGOS_TRY(auto text, query_sql(*q));
+        if (text == tp->mv_def_text) continue;
         LOGOS_TRY(auto parsed, parse_sql(tp->mv_sql));
         if (parsed.size() != 1) return sql_error("XX000", std::format("materialized view {}: its SQL is not one statement", tp->name));
         const uint32_t at = parsed[0]->query_at, end = parsed[0]->query_end;
         std::string sql = tp->mv_sql.substr(0, at) + text + (end > at && end < tp->mv_sql.size() ? tp->mv_sql.substr(end) : std::string());
-        if (sql == tp->mv_sql) continue;
+        if (sql == tp->mv_sql) {
+            auto nt = std::make_shared<Table>(*tp);
+            nt->mv_def_text = std::move(text);
+            tp = std::move(nt);
+            continue;
+        }
         LOGOS_TRY(auto again, parse_sql(sql));
         if (again.size() != 1 || !again[0]->query) {
             return sql_error("XX000", std::format("materialized view {}: its printed SQL does not parse: {}", tp->name, sql));
@@ -465,6 +507,7 @@ Expected<void> reread_views(Storage::Impl& m)
         auto nt = std::make_shared<Table>(*tp);
         nt->mv_sql = std::move(sql);
         nt->mv_query = again[0]->query;
+        nt->mv_def_text = std::move(text);
         tp = std::move(nt);
     }
     // Q4: the policies': their texts printed from their trees, over their tables now.
@@ -487,7 +530,9 @@ Expected<void> reread_views(Storage::Impl& m)
             Policy n = pol;
             if (back->using_) { LOGOS_TRY(n.using_, query_expr_sql(*back->using_)); }
             if (back->check) { LOGOS_TRY(n.check, query_expr_sql(*back->check)); }
-            if (n.using_ == pol.using_ && n.check == pol.check) continue;
+            const std::string printed = n.using_ + "\n" + n.check;
+            if (printed == pol.def_text) continue;
+            n.def_text = printed;
             n.using_expr = back->using_;
             n.check_expr = back->check;
             LOGOS_TRY_VOID(m.write_on(temp_id(n.oid)));
@@ -499,6 +544,27 @@ Expected<void> reread_views(Storage::Impl& m)
             nt->policies[i] = std::move(n);
         }
         if (nt) tp = std::move(nt);
+    }
+    // Q5: the SQL-standard bodies': each printed from its tree, the function's SQL made
+    // again; a call parses the new body (fn_body's cache compares the SQL).
+    for (auto& [oid, fp]: c.functions) {
+        if (!fp->def) continue;
+        LOGOS_TRY(auto text, printed_body(fp->body_kind, *fp->def, c));
+        if (text == fp->def_text) continue;
+        auto nf = std::make_shared<Function>(*fp);
+        nf->body = text;
+        nf->def_text = std::move(text);
+        std::string schema;
+        for (const auto& [n, o]: c.schemas) {
+            if (o == nf->schema) schema = n;
+        }
+        nf->sql = function_sql(*nf, schema);
+        LOGOS_TRY_VOID(m.write_on(temp_id(nf->oid)));
+        LOGOS_TRY(auto o, m.object(nf->oid));
+        o.sql = nf->sql;
+        LOGOS_TRY(auto bytes, Storage::Impl::encode(o));
+        LOGOS_TRY_VOID(m.obj_update(nf->oid, bytes));
+        fp = std::move(nf);
     }
     return {};
 }
@@ -672,7 +738,10 @@ Expected<void> Storage::create_table(std::shared_ptr<Table> t)
         LOGOS_TRY(auto stmts, parse_sql(sql));
         t->mv_sql = o.mvquery = sql;
         t->mv_query = stmts[0]->query;
-        if (t->mv_def) { LOGOS_TRY(o.mvdef, storage_impl::copy_def(*t->mv_def)); }   // M3 Q3b
+        if (t->mv_def) {   // M3 Q3b
+            LOGOS_TRY(o.mvdef, storage_impl::copy_def(*t->mv_def));
+            LOGOS_TRY(t->mv_def_text, printed_query(*t->mv_def, m.cat()));
+        }
         o.mvnodata = !t->populated;
     }
     for (size_t k = 0; k < t->uniques.size(); k++) {
@@ -1614,6 +1683,8 @@ Expected<void> Storage::create_policy(std::string_view key, Policy pol, std::str
     if (it == m.cat().tables.end()) return make_error(ErrorCode::NOT_FOUND, "no table {}", key);
     LOGOS_TRY_VOID(m.write_on(temp_id(it->second->oid)));
     auto t = m.wtable(key);
+    pol.def_text.clear();
+    if (pol.def) { LOGOS_TRY(pol.def_text, printed_policy(*pol.def, *t, m.cat())); }   // M3 Q5
     LOGOS_TRY(pol.oid, m.add_object(m.policy_doc(t->schema, t->oid, pol, std::move(sql))));
     auto at = std::ranges::lower_bound(t->policies, pol.name, {}, &Policy::name);
     t->policies.insert(at, std::move(pol));
@@ -1645,6 +1716,8 @@ Expected<void> Storage::replace_policy(std::string_view key, std::string_view na
     auto t = m.wtable(key);
     auto f = std::ranges::find(t->policies, name, &Policy::name);
     if (f == t->policies.end()) return make_error(ErrorCode::NOT_FOUND, "no policy {} of {}", name, key);
+    pol.def_text.clear();
+    if (pol.def) { LOGOS_TRY(pol.def_text, printed_policy(*pol.def, *t, m.cat())); }   // M3 Q5
     ObjDoc o = m.policy_doc(t->schema, t->oid, pol, std::move(sql));
     o.pg_oid = catalog().pg_oid(f->oid);
     LOGOS_TRY_VOID(m.remove_object(f->oid));
@@ -2099,7 +2172,10 @@ Expected<void> Storage::create_view(View v)
     LOGOS_TRY(auto stmts, parse_sql(sql));
     v.sql = o.sql = sql;
     v.query = stmts[0]->query;
-    if (v.def) { LOGOS_TRY(o.def, storage_impl::copy_def(*v.def)); }   // M3 Q3
+    if (v.def) {   // M3 Q3
+        LOGOS_TRY(o.def, storage_impl::copy_def(*v.def));
+        LOGOS_TRY(v.def_text, printed_query(*v.def, m.cat()));
+    }
     LOGOS_TRY(v.oid, m.add_object(o));
     m.wcat().views.emplace(rel_key(v.schema, v.name), std::move(v));
     catalog_->version++;
@@ -2208,6 +2284,8 @@ Expected<void> Storage::replace_view(std::string_view key, View v)
     w.query = stmts[0]->query;
     w.options = std::move(v.options);   // H-R5
     w.def = std::move(v.def);
+    w.def_text.clear();
+    if (w.def) { LOGOS_TRY(w.def_text, printed_query(*w.def, m.cat())); }
     catalog_->version++;
     return {};
 }

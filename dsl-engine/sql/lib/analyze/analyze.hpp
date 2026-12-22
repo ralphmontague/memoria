@@ -926,5 +926,9 @@ std::string expr_fingerprint(const BExpr& e);
 Expected<std::string> query_sql(const ast::Query& q);
 // M3 Q4: an expression's text, as query_sql prints one (a policy's).
 Expected<std::string> query_expr_sql(const ast::Expr& e);
+// M3 Q5: an SQL-standard function body's text (Function::body) from its queries: RETURN's
+// ('r') the expression of its one query's one target, BEGIN ATOMIC's ('a') each query
+// followed by ";".
+Expected<std::string> body_sql(char body_kind, const std::vector<ast::QueryP>& stmts);
 
 }   // namespace memoria::sql

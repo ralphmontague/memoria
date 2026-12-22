@@ -433,6 +433,7 @@ Expected<void> Storage::create_function(std::shared_ptr<Function> f)
     // One of a temporary object's: temporary itself, in the session's store
     // (PostgreSQL's "effectively temporary"), gone with the session.
     const bool tmp = std::ranges::any_of(o.refs, [](uint64_t r) { return temp_id(r); });
+    if (f->def) { LOGOS_TRY(o.def, storage_impl::copy_def(*f->def)); }   // M3 Q5
     LOGOS_TRY_VOID(m.write_on(tmp));
     LOGOS_TRY(f->oid, m.add_object(o, tmp));
     m.wcat().functions[f->oid] = std::move(f);
@@ -487,10 +488,34 @@ Expected<void> Storage::replace_function(std::shared_ptr<Function> f)
         }
     }
     o.sql = f->sql;
+    o.def = {};   // M3 Q5: a rename's copy keeps its tree; a new body has none (set_function_def's)
+    if (f->def) { LOGOS_TRY(o.def, storage_impl::copy_def(*f->def)); }
     LOGOS_TRY(auto bytes, Impl::encode(o));
     LOGOS_TRY_VOID(m.obj_update(f->oid, bytes));
     it->second = std::move(f);
     if (before) { LOGOS_TRY_VOID(storage_impl::reread_dependents(m, *before)); }
+    catalog_->version++;
+    return {};
+}
+
+Expected<void> Storage::set_function_def(uint64_t rid, std::shared_ptr<const lw::WritCtr> def)
+{
+    auto& m = *impl_;
+    auto it = m.wcat().functions.find(rid);
+    if (it == m.wcat().functions.end()) return make_error(ErrorCode::INVALID_ARGUMENT, "no function {}", rid);
+    LOGOS_TRY_VOID(m.write_on(temp_id(rid)));
+    LOGOS_TRY(auto o, m.object(rid));
+    auto nf = std::make_shared<Function>(*it->second);
+    o.def = {};
+    nf->def_text.clear();
+    if (def) {
+        LOGOS_TRY(o.def, storage_impl::copy_def(*def));
+        LOGOS_TRY(nf->def_text, storage_impl::printed_body(nf->body_kind, *def, m.cat()));
+    }
+    nf->def = std::move(def);
+    LOGOS_TRY(auto bytes, Impl::encode(o));
+    LOGOS_TRY_VOID(m.obj_update(rid, bytes));
+    it->second = std::move(nf);
     catalog_->version++;
     return {};
 }

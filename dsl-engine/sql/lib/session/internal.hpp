@@ -282,6 +282,8 @@ struct Prepared {
 
     // Bound
     bool describing{};          // a DML statement bound to describe it, not run
+    // M3 Q5: the record a SELECT's binding writes (Binder::resolutions); null: none.
+    Resolutions* resolutions{};
     bool described{true};       // its parameters' types and columns known (a DML statement's: on demand)
     // Its result's types fixed at its first bind (SQL PREPARE's, a protocol
     // Parse's: a client holds their description): a re-plan that changes

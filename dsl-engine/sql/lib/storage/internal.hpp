@@ -104,6 +104,12 @@ using namespace storage_impl;
 namespace lw = logos::writ;
 namespace storage_impl {
 Expected<lw::WritCtr> copy_def(const lw::WritCtr& d);   // databases.cpp
+// M3 Q5: the text a definition's tree prints over c now (a view's or a materialized
+// view's query, a policy's expressions over t, a function's body): a reread compares it
+// with the text it printed when last read. databases.cpp.
+Expected<std::string> printed_query(const lw::WritCtr& def, const Catalog& c);
+Expected<std::string> printed_policy(const lw::WritCtr& def, const Table& t, const Catalog& c);
+Expected<std::string> printed_body(char body_kind, const lw::WritCtr& def, const Catalog& c);
 }
 using P = CoreApiProfile;
 using CtrID = ApiProfileCtrID<P>;

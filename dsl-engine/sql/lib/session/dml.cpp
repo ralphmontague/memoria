@@ -279,6 +279,7 @@ Expected<void> bind(Prepared& p)
     }
     else if (s.kind == SK::select) {
         Binder b(st, p.plan_pool, p.param_types);
+        b.resolutions = p.resolutions;
         LOGOS_TRY(p.plan, b.bind_query(*s.query));
         p.names = p.plan->names;
         p.types = p.plan->types;

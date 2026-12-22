@@ -1,6 +1,6 @@
 # Stored queries as resolved trees (M3)
 
-Status: approved 2026-12-22 (the user: Q10, Q11 and Q12 as recommended); being built: Q1 to Q4 built. M3 of
+Status: approved 2026-12-22 (the user: Q10, Q11 and Q12 as recommended); being built: Q1 to Q5 built. M3 of
 [sql-architecture-design.md](sql-architecture-design.md). It follows M2
 ([sql-stored-expressions-design.md](sql-stored-expressions-design.md)), whose L3 trees,
 laws and steps it extends from expressions to queries.
@@ -445,6 +445,53 @@ law reads.
      for a policy without a tree.
 5. **Q5. SQL-standard function bodies as trees.** `fn_statements` makes the body's ASTs
    from them.
+
+   **Q5's design (2026-12-22).**
+   - **What is held.** A body of `RETURN e` or `BEGIN ATOMIC ... END` whose statements
+     are all queries (a SELECT, VALUES; no data-modifying WITH), of a function that is not
+     polymorphic (its statements' types are a call's). `RETURN e` is the query
+     `SELECT e`, as `fn_statements` parses it. A body with an INSERT, UPDATE, DELETE or
+     MERGE keeps its text: L3 holds no writes until M4's binder writes them.
+   - **The tree.** `FuncBody { stmts: Seq<Query> }`, the ObjDoc's `def`. A parameter is
+     an `ArgRef` (its position); its text is `$n` until Q7 prints names.
+   - **When.** After CREATE or REPLACE stored the function (ProcedureCreate's order: a
+     recursive call finds it) and checked its body. The statements are bound with a
+     record (`Prepared::resolutions`, the Binder's) and the function's parameters in
+     scope, even with `check_function_bodies` off (PostgreSQL analyses an SQL-standard
+     body always); a binding error then leaves the body its text, as now.
+   - **A rename.** `reread_views` prints the body from its tree (each statement by
+     `query_sql`; RETURN's by `query_expr_sql`) and makes the function's SQL again
+     (`function_sql`); a call parses the new text (`fn_body`'s cache compares the SQL).
+   - **The text only where a name changed.** Since Q3 a reread rewrote every view's
+     text with the printer's, its names changed or not. Each definition with a tree now
+     keeps the text its tree printed when last read (in memory: made at CREATE and at the
+     open); a reread rewrites the SQL only where the printed text is another. A view no
+     rename touched keeps its user's text (views, materialized views, policies, bodies).
+   - **Law (Q-L5's part).** Under `check_resolutions`: the body printed from the tree
+     parses to as many statements, each a query whose tree is the stored one (each
+     statement's Q-L1 and Q-L3 run already as it is bound).
+   - **A column dropped.** A body's tree names the column by attnum, which a drop
+     leaves to nothing: the next reread could not read the body back (and a rename of
+     anything would fail). DROP COLUMN is refused for a body that reads the column
+     (2BP01, "function f(integer) depends on column a of table t"), and drops the
+     function with CASCADE, PostgreSQL's prosqlbody dependency. Found before Q6, which
+     makes every dependency from the trees.
+
+   **Built 2026-12-22.** `l3::func_body_of`, `func_body_ast`; `body_sql`
+   (query_sql.cpp); `body_tree` (session/triggers.cpp) after CREATE FUNCTION,
+   `Storage::set_function_def`; `Function::def`, `def_text`; the reread of bodies in
+   `reread_views`; `printed_query`, `printed_policy`, `printed_body` (storage) for the
+   texts of views, materialized views, policies and bodies when last read.
+   - The law found that `p.x` and `(p).y` over a parameter `p` wrote two trees (an
+     ArgRef with its field, a Field over an ArgRef) and their texts one; a field over
+     a whole parameter is now an ArgRef with its field.
+   - The corpus: 21,250 queries read back, none broken; its statements' errors those
+     of Q4's build.
+   - Tests: `sql m3: Q5, a function body follows renames by its tree, across an open`,
+     `sql m3: Q5, bodies read back as themselves`, `sql m3: Q5, a column a body reads
+     is not dropped under it`.
+   - Not yet: ALTER COLUMN TYPE of a column a body reads (PostgreSQL refuses it; here
+     the body binds the new type at its next call), Q6's.
 6. **Q6. Dependencies from the trees** (Q-D7, Q-L5). `DROP FUNCTION` sees policies and
    bodies.
 7. **Q7. The SELECT printer in ruleutils' layout** (Q-D4). `pg_get_viewdef` and the rest

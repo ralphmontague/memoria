@@ -240,6 +240,9 @@ struct Policy {
     // M3 Q4: its expressions as an L3 PolicyDef (the expressions made from it, their
     // texts printed from it after a rename). Null: none (one the tree does not hold).
     std::shared_ptr<const logos::writ::WritCtr> def;
+    // M3 Q5: the texts its tree printed when last read (USING's, then WITH CHECK's, a
+    // line apart): a reread rewrites its SQL only when they change.
+    std::string def_text;
     bool applies_to(char c) const noexcept { return cmd == '*' || cmd == c; }
 };
 
@@ -285,6 +288,7 @@ struct Table {
     ast::QueryP mv_query;
     // M3 Q3b: a materialized view's query as an L3 tree (View::def's); null: none.
     std::shared_ptr<const logos::writ::WritCtr> mv_def;
+    std::string mv_def_text;   // M3 Q5: View::def_text's
     bool populated{true};
 
     bool matview() const noexcept { return !mv_sql.empty(); }
@@ -489,6 +493,9 @@ struct View {
     // it names by RID; `query` is made from it, and `sql`'s query printed from it after
     // a rename. Null: none (one the tree does not hold, or written before Q3).
     std::shared_ptr<const logos::writ::WritCtr> def;
+    // M3 Q5: the text its tree printed when last read (made at CREATE and at the open):
+    // a reread rewrites `sql` only when it changes (a rename of a name it uses).
+    std::string def_text;
     std::vector<Trigger> triggers;   // F5: INSTEAD OF and statement triggers, by name
     // H-R5: its options (WITH, ALTER VIEW SET): security_barrier,
     // security_invoker, as written (pg_class.reloptions); its SQL's.
@@ -618,6 +625,12 @@ struct Function {
     double cost{100}, rows{0};
     std::vector<std::pair<std::string, std::string>> config;   // SET name = value
     std::string sql;                   // its CREATE, canonical
+    // M3 Q5 (docs/sql-stored-queries-design.md): an SQL-standard body as an L3 FuncBody,
+    // the objects it names by RID; `body` printed from it after a rename (`def_text`:
+    // the text it printed when last read). Null: none (a quoted body, a write, a
+    // polymorphic function's, one the tree does not hold).
+    std::shared_ptr<const logos::writ::WritCtr> def;
+    std::string def_text;
 
     // The IN, INOUT and VARIADIC arguments (a procedure's OUT ones too): a call's.
     // Its signature's (proargtypes'): IN, INOUT, VARIADIC.

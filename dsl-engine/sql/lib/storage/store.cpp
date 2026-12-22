@@ -1290,6 +1290,10 @@ Expected<void> Storage::Impl::load()
         f->schema = o->schema;
         f->oid = oid;
         f->sql = o->sql;
+        if (o->def) {   // M3 Q5: its body's tree (its text printed once all is loaded)
+            LOGOS_TRY(auto d, storage_impl::copy_def(o->def));
+            f->def = std::make_shared<const lw::WritCtr>(std::move(d));
+        }
         // Its body's objects: the document's references past its schema and row types.
         const auto rts = f->rowtypes();
         for (uint64_t r: o->refs) {
@@ -1308,12 +1312,17 @@ Expected<void> Storage::Impl::load()
     {
         l3::Scope sc;
         sc.cat = &wcat();
+        // Q5: each with the text its tree prints (what a reread compares).
         for (auto& [k, v]: wcat().views) {
             if (!v.def) continue;
             LOGOS_TRY(v.query, l3::query_ast(*v.def, sc));
+            LOGOS_TRY(v.def_text, query_sql(*v.query));
         }
         for (auto& [k, t]: wcat().tables) {
-            if (t->mv_def) { LOGOS_TRY(t->mv_query, l3::query_ast(*t->mv_def, sc)); }
+            if (t->mv_def) {
+                LOGOS_TRY(t->mv_query, l3::query_ast(*t->mv_def, sc));
+                LOGOS_TRY(t->mv_def_text, query_sql(*t->mv_query));
+            }
             for (auto& pol: t->policies) {   // Q4
                 if (!pol.def) continue;
                 l3::Scope ps;
@@ -1322,7 +1331,14 @@ Expected<void> Storage::Impl::load()
                 LOGOS_TRY(auto back, l3::policy_ast(*pol.def, ps));
                 pol.using_expr = back.using_;
                 pol.check_expr = back.check;
+                LOGOS_TRY(pol.def_text, storage_impl::printed_policy(*pol.def, *t, wcat()));
             }
+        }
+        for (auto& [oid, f]: wcat().functions) {
+            if (!f->def) continue;
+            auto nf = std::make_shared<Function>(*f);
+            LOGOS_TRY(nf->def_text, storage_impl::printed_body(nf->body_kind, *nf->def, wcat()));
+            f = std::move(nf);
         }
     }
 #ifndef NDEBUG

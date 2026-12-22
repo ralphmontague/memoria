@@ -480,3 +480,108 @@ TEST_CASE("sql m3: Q4, policies read back as themselves", "[sql][m3]")
     for (const auto& f: failed) UNSCOPED_INFO(f);
     CHECK(failed.empty());
 }
+
+// Q5: an SQL-standard body follows a rename of a column, of a relation and of a function
+// it names, by its tree; and so across an open. A body no rename touched keeps its text,
+// as does a view (a reread rewrites only a definition whose tree prints another text).
+TEST_CASE("sql m3: Q5, a function body follows renames by its tree, across an open", "[sql][m3]")
+{
+    for (StoreKind kind: {StoreKind::memory, StoreKind::oltp}) {
+        const char* dir = std::getenv("TMPDIR");
+        const auto path = std::filesystem::path(dir && *dir ? dir : "/tmp") / std::format("sql-m3-q5-{}-{}.db", int(kind), ::getpid());
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+        const std::vector<std::string> seen{"x|2|2|4"};
+        const std::string calls = "SELECT fa(1), fb(1), fc(1), fd(2)";
+        {
+            auto db = Database::open(path.string(), kind);
+            REQUIRE(db);
+            q3_exec(*db, "CREATE TABLE t (a int, b text); INSERT INTO t VALUES (1, 'x'), (2, 'y')");
+            q3_exec(*db, "CREATE FUNCTION twice(x int) RETURNS int LANGUAGE sql RETURN x * 2");
+            q3_exec(*db, "CREATE FUNCTION fa(k int) RETURNS text LANGUAGE sql RETURN (SELECT b FROM t WHERE a = k)");
+            q3_exec(*db, "CREATE FUNCTION fb(k int) RETURNS bigint LANGUAGE sql BEGIN ATOMIC SELECT 0; SELECT count(*) FROM t WHERE a >= k; END");
+            q3_exec(*db, "CREATE FUNCTION fc(k int) RETURNS int LANGUAGE sql RETURN k   +   1");
+            q3_exec(*db, "CREATE FUNCTION fd(k int) RETURNS int LANGUAGE sql RETURN twice(k)");
+            q3_exec(*db, "CREATE VIEW w AS SELECT   1 AS one");
+            CHECK(q3_rows(*db, calls) == seen);
+            q3_exec(*db, "ALTER TABLE t RENAME COLUMN a TO aa");
+            q3_exec(*db, "ALTER TABLE t RENAME COLUMN b TO bb");
+            q3_exec(*db, "ALTER TABLE t RENAME TO tt");
+            q3_exec(*db, "ALTER FUNCTION twice(int) RENAME TO double_it");
+            CHECK(q3_rows(*db, calls) == seen);
+            const auto src = q3_rows(*db, "SELECT proname || ': ' || pg_get_function_sqlbody(oid) FROM pg_proc WHERE proname IN ('fa', 'fb', 'fc', 'fd') ORDER BY 1");
+            REQUIRE(src.size() == 4);
+            INFO(src[0] + "\n" + src[1] + "\n" + src[2] + "\n" + src[3]);
+            CHECK(src[0].find("public.tt.bb") != std::string::npos);
+            CHECK(src[0].find("public.tt.aa = $1") != std::string::npos);
+            CHECK(src[1].find("FROM public.tt WHERE (public.tt.aa >= $1)") != std::string::npos);
+            CHECK(src[2] == "fc: RETURN k   +   1");   // no name of it renamed: the user's text
+            CHECK(src[3].find("double_it($1)") != std::string::npos);
+            CHECK(q3_rows(*db, "SELECT definition FROM pg_views WHERE viewname = 'w'") == std::vector<std::string>{"SELECT   1 AS one;"});
+        }
+        {
+            auto db = Database::open(path.string(), kind);
+            REQUIRE(db);
+            CHECK(q3_rows(*db, calls) == seen);
+            q3_exec(*db, "ALTER TABLE tt RENAME COLUMN bb TO bbb");
+            CHECK(q3_rows(*db, calls) == seen);
+            CHECK(q3_rows(*db, "SELECT pg_get_function_sqlbody('fc(int)'::regprocedure)") == std::vector<std::string>{"RETURN k   +   1"});
+        }
+        std::filesystem::remove(path, ec);
+    }
+}
+
+// Q5's law on bodies of each kind (under check_resolutions: each statement's Q-L1 and
+// Q-L3 as it is bound, the body printed from the tree parsing as as many queries); bodies
+// the tree does not hold keep their text and run.
+TEST_CASE("sql m3: Q5, bodies read back as themselves", "[sql][m3]")
+{
+    auto db = Database::open();
+    REQUIRE(db);
+    q3_exec(*db, "CREATE TABLE t (a int, b text); INSERT INTO t VALUES (1, 'x')");
+    q3_exec(*db, "CREATE TYPE pair AS (x int, y int)");
+    const std::vector<std::string> fns = {
+        "CREATE FUNCTION f1(k int) RETURNS text LANGUAGE sql RETURN (SELECT b FROM t WHERE a = k)",
+        "CREATE FUNCTION f2(k int, VARIADIC r int[]) RETURNS int LANGUAGE sql RETURN k + r[1]",
+        "CREATE FUNCTION f3(p pair) RETURNS int LANGUAGE sql RETURN p.x + (p).y",
+        "CREATE FUNCTION f4(k int) RETURNS SETOF int LANGUAGE sql BEGIN ATOMIC SELECT a FROM t WHERE a > k UNION ALL SELECT k; END",
+        "CREATE FUNCTION f5(k int) RETURNS TABLE (x int, y text) LANGUAGE sql BEGIN ATOMIC SELECT a, b FROM t ORDER BY 1 LIMIT k; END",
+        "CREATE FUNCTION f6() RETURNS int LANGUAGE sql BEGIN ATOMIC INSERT INTO t VALUES (9, 'z'); SELECT 1; END",   // a write: text
+        "CREATE FUNCTION f7(x anyelement) RETURNS anyelement LANGUAGE sql AS 'SELECT x'",                            // quoted: text
+        "CREATE FUNCTION f8(k int) RETURNS int LANGUAGE sql RETURN f8.k + $1",
+        "CREATE PROCEDURE p1(k int) LANGUAGE sql BEGIN ATOMIC SELECT k; END",
+    };
+    Binder::check_resolutions = true;
+    std::vector<std::string> failed;
+    for (const auto& q: fns) {
+        auto r = db->exec(q);
+        if (!r) failed.push_back(q + ": " + sql_message(r.error()));
+    }
+    Binder::check_resolutions = false;
+    for (const auto& f: failed) UNSCOPED_INFO(f);
+    CHECK(failed.empty());
+    CHECK(q3_rows(*db, "SELECT f1(1), f2(1, 2), f3(ROW(1, 2)::pair), (SELECT count(*) FROM f4(0)), (SELECT count(*) FROM f5(1)), f7(3), f8(2)") ==
+          std::vector<std::string>{"x|3|3|2|1|3|4"});
+}
+
+// Q5: a column an SQL-standard body reads is not dropped under it (PostgreSQL's
+// prosqlbody dependency): refused, with CASCADE the function dropped; the next rename
+// reads every other tree back.
+TEST_CASE("sql m3: Q5, a column a body reads is not dropped under it", "[sql][m3]")
+{
+    auto db = Database::open();
+    REQUIRE(db);
+    q3_exec(*db, "CREATE TABLE t (a int, b int, c int); CREATE TABLE x (y int)");
+    q3_exec(*db, "CREATE FUNCTION f(k int) RETURNS int LANGUAGE sql RETURN (SELECT max(a) FROM t)");
+    q3_exec(*db, "CREATE FUNCTION g() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT max(b) FROM t; END");
+    auto r = db->exec("ALTER TABLE t DROP COLUMN a");
+    REQUIRE(!r);
+    CHECK(sqlstate(r.error()) == "2BP01");
+    CHECK(sql_detail(r.error()) == "function f(integer) depends on column a of table t");
+    q3_exec(*db, "ALTER TABLE t DROP COLUMN c");   // read by none
+    q3_exec(*db, "ALTER TABLE t DROP COLUMN a CASCADE");
+    q3_exec(*db, "ALTER TABLE x RENAME TO xx");
+    CHECK(q3_rows(*db, "SELECT proname FROM pg_proc WHERE proname IN ('f', 'g')") == std::vector<std::string>{"g"});
+    q3_exec(*db, "INSERT INTO t VALUES (5)");
+    CHECK(q3_rows(*db, "SELECT g()") == std::vector<std::string>{"5"});
+}

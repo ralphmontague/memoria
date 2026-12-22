@@ -189,6 +189,9 @@ pub schema CteRange : code(0x000300000000004B) {
 // M3 Q4: a policy's expressions, USING's (qual) and WITH CHECK's, over its table (its
 // columns ColRef by attnum, at the top and inside its subqueries).
 pub schema PolicyDef : code(0x000300000000004C) { qual: Option<WRef<Expr>> = 1, check: Option<WRef<Expr>> = 2 }
+// M3 Q5: an SQL-standard function body (RETURN e: the query SELECT e), its statements'
+// trees.
+pub schema FuncBody : code(0x000300000000004D) { stmts: WSeq<WRef<Query>> = 1 }
 pub schema enum Range {
     Rel(RelRange), Sys(SysRange), Sub(QueryRange), Join(JoinRange), Fn(FuncRange), Cte(CteRange),
 }
@@ -292,3 +295,4 @@ export DomainDef;
 export Query;
 export Range;
 export PolicyDef;
+export FuncBody;

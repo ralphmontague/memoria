@@ -15,6 +15,7 @@
 // The session (docs/sql-architecture-design.md, M1): triggers and their statements (docs/sql-functions-design.md, F5).
 
 #include "internal.hpp"
+#include "../analyze/l3.hpp"
 
 namespace memoria::sql {
 
@@ -720,6 +721,69 @@ Expected<void> check_sql_body(Engine& e, const Function& f, const Stmt& create)
         }
     }
     return sql_result_check(f, rows, std::move(out));
+}
+
+// M3 Q5 (docs/sql-stored-queries-design.md): an SQL-standard body's tree, its
+// statements bound each with a record, the function's parameters in scope. Null: a body
+// the tree does not hold (a quoted one, a write, a polymorphic function's, a part L3
+// does not hold), or one that does not bind (check_function_bodies off: as before).
+Expected<std::shared_ptr<const logos::writ::WritCtr>> body_tree(Engine& e, const Function& f)
+{
+    using Tree = std::shared_ptr<const logos::writ::WritCtr>;
+    if ((f.body_kind != 'r' && f.body_kind != 'a') || f.polymorphic()) return Tree{};
+    auto& st = *e.st;
+    auto made = make_fn_body(e, f, false);
+    if (!made) return Tree{};
+    auto body = std::move(*made);
+    for (const auto& pp: body->stmts) {
+        const Stmt& s = *pp->stmt;
+        if (s.kind != SK::select || !s.query) return Tree{};
+        if (std::ranges::any_of(s.query->with, [](const ast::Cte& c) { return bool(c.dml); })) return Tree{};
+    }
+    const ParamScope* saved = st.catalog().param_scope;
+    st.catalog().param_scope = &body->scope;
+    struct Restore {
+        Storage& st;
+        const ParamScope* saved;
+        ~Restore() { st.catalog().param_scope = saved; }
+    } restore{st, saved};
+    std::vector<Resolutions> recs(body->stmts.size());
+    std::vector<l3::BodyStatement> stmts;
+    for (size_t i = 0; i < body->stmts.size(); i++) {
+        auto& p = *body->stmts[i];
+        p.resolutions = &recs[i];
+        auto r = bind(p);
+        p.resolutions = nullptr;
+        if (!r) {
+            if (sqlstate(r.error()) == "XX000") return Unexpected(std::move(r.error()));
+            return Tree{};
+        }
+        stmts.push_back({p.stmt->query.get(), &recs[i]});
+    }
+    auto doc = l3::func_body_of(stmts, st.catalog().cat());
+    if (!doc) {
+        if (sqlstate(doc.error()) == "XX000") return Unexpected(std::move(doc.error()));
+        return Tree{};
+    }
+    if (Binder::check_resolutions.load(std::memory_order_relaxed)) [[unlikely]] {
+        // The law: the body printed from the tree parses as as many queries.
+        l3::Scope sc;
+        sc.cat = &st.catalog().cat();
+        LOGOS_TRY(auto back, l3::func_body_ast(*doc, sc));
+        LOGOS_TRY(auto text, body_sql(f.body_kind, back));
+        Function g = f;
+        g.body = text;
+        int shift = 0;
+        auto again = fn_statements(g, shift);
+        if (!again) {
+            return sql_error("XX000", std::format("M3 Q5: function {}'s body printed from its tree does not parse ({}): {}", f.name,
+                                                  sql_message(again.error()), text));
+        }
+        if (again->size() != back.size() || std::ranges::any_of(*again, [](const StmtP& s) { return !s || s->kind != SK::select; })) {
+            return sql_error("XX000", std::format("M3 Q5: function {}'s body printed from its tree is other statements: {}", f.name, text));
+        }
+    }
+    return std::make_shared<const logos::writ::WritCtr>(std::move(*doc));
 }
 
 // check_sql_fn_retval: a body's last statement's columns `out` (`rows`: it
@@ -1497,6 +1561,10 @@ Expected<void> create_function(Prepared& p)
     p.engine->fn_bodies.erase(made->oid);
     if (check) {
         LOGOS_TRY_VOID(check_sql_body(*p.engine, *made, s));
+    }
+    if (made->language == "sql") {   // M3 Q5
+        LOGOS_TRY(auto tree, body_tree(*p.engine, *made));
+        if (tree) { LOGOS_TRY_VOID(st.set_function_def(made->oid, std::move(tree))); }
     }
     return {};
 }

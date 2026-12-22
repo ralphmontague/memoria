@@ -723,4 +723,22 @@ Expected<std::string> query_expr_sql(const Expr& e)
     return Printer().expr(e);
 }
 
+Expected<std::string> body_sql(char body_kind, const std::vector<QueryP>& stmts)
+{
+    if (body_kind == 'r') {
+        if (stmts.size() != 1 || !stmts[0] || stmts[0]->items.size() != 1 || !stmts[0]->items[0].expr) {
+            return sql_error("XX000", "a RETURN body's tree is not one query of one expression");
+        }
+        return Printer().expr(*stmts[0]->items[0].expr);
+    }
+    if (body_kind != 'a') return sql_error("XX000", "a body of no SQL-standard kind");
+    std::string r = " ";
+    for (const auto& q: stmts) {
+        if (!q) return sql_error("XX000", "a BEGIN ATOMIC body's statement is missing");
+        LOGOS_TRY(auto x, Printer().query(*q));
+        r += x + "; ";
+    }
+    return r;
+}
+
 }   // namespace memoria::sql

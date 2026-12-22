@@ -32,6 +32,7 @@
 
 #include <logos/writ/document.hpp>
 
+#include <span>
 #include <string_view>
 #include <vector>
 
@@ -101,6 +102,15 @@ struct PolicyExprs {
 };
 Expected<logos::writ::WritCtr> policy_of(const ast::Expr* using_, const ast::Expr* check, const Scope& s);
 Expected<PolicyExprs> policy_ast(const logos::writ::WritCtr& doc, const Scope& s);
+// M3 Q5: an SQL-standard function body's statements, each a query with the record of
+// its binding, as a tree (a document whose root is a FuncBody), the objects they name by
+// `cat`; and the queries of one, their names in s.cat now. RETURN e is the query SELECT e.
+struct BodyStatement {
+    const ast::Query* query{};
+    const Resolutions* rec{};
+};
+Expected<logos::writ::WritCtr> func_body_of(std::span<const BodyStatement> stmts, const Catalog& cat);
+Expected<std::vector<ast::QueryP>> func_body_ast(const logos::writ::WritCtr& doc, const Scope& s);
 
 // Writ's equality and hash of the trees.
 bool equal(const Tree& a, const Tree& b) noexcept;

@@ -378,8 +378,15 @@ public:
                     LOGOS_TRY_VOID(n.set_field(std::string_view(e.text)));
                     return ir::Expr(n);
                 }
-                LOGOS_TRY(auto n, ir::Field::make(doc_));
                 LOGOS_TRY(auto a, arg(e, 0));
+                if (auto r = a.get_if<ir::ArgRef>(); in_query() && !e.star && r && !r->field()) {
+                    // (p).f, p a parameter by its name: r.f too (as ($1).f, Q5's law).
+                    LOGOS_TRY(auto n, ir::ArgRef::make(doc_));
+                    LOGOS_TRY_VOID(n.set_n(r->n()));
+                    LOGOS_TRY_VOID(n.set_field(std::string_view(e.text)));
+                    return ir::Expr(n);
+                }
+                LOGOS_TRY(auto n, ir::Field::make(doc_));
                 LOGOS_TRY_VOID(n.set_arg(a));
                 LOGOS_TRY_VOID(n.set_name(e.text));
                 return ir::Expr(n);
@@ -1835,6 +1842,38 @@ Expected<PolicyExprs> policy_ast(const lw::WritCtr& doc, const Scope& s)
     PolicyExprs r;
     if (auto x = p->qual()) { LOGOS_TRY(r.using_, Reader(s).expr(*x)); }
     if (auto x = p->check()) { LOGOS_TRY(r.check, Reader(s).expr(*x)); }
+    return r;
+}
+
+Expected<lw::WritCtr> func_body_of(std::span<const BodyStatement> stmts, const Catalog& cat)
+{
+    LOGOS_TRY(auto doc, lw::WritCtr::make(1024));
+    LOGOS_TRY(auto root, ir::FuncBody::make(doc));
+    LOGOS_TRY(auto qs, Seq<ir::Query>::make(doc, std::max<size_t>(1, stmts.size())));
+    for (const auto& st: stmts) {
+        if (!st.query || !st.rec) return sql_error("XX000", "a function body's statement is written with its binding's record");
+        Scope s;
+        s.cat = &cat;
+        s.rec = st.rec;
+        Writer w(doc, s);
+        LOGOS_TRY(auto q, w.query(*st.query));
+        LOGOS_TRY_VOID(qs.push_back(q));
+    }
+    LOGOS_TRY_VOID(root.set_stmts(qs));
+    doc.set_root(root.idl_map_.to_anyval());
+    return doc;
+}
+
+Expected<std::vector<ast::QueryP>> func_body_ast(const lw::WritCtr& doc, const Scope& s)
+{
+    auto b = ir::FuncBody::view(doc.root_object());
+    if (!b) return sql_error("XX000", "an L3 function body's document holds no body");
+    std::vector<ast::QueryP> r;
+    const auto qs = b->stmts();
+    for (uint64_t i = 0; i < qs.size(); i++) {
+        LOGOS_TRY(auto q, Reader(s).query(qs[i]));
+        r.push_back(std::move(q));
+    }
     return r;
 }
 
