@@ -49,6 +49,134 @@ Unexpected not_held(std::string_view what)
 }
 
 // The writer: an AST into the document.
+// S4b: references by identifiers. A name not qualified is looked up in public, then in
+// the table's schema; one in both is not resolved (nor a temporary object): it stays a
+// name, as before.
+std::vector<uint64_t> lookup_schemas(const Catalog& c, const Table* t, std::string_view schema)
+{
+    std::vector<uint64_t> r;
+    if (!schema.empty()) {
+        if (auto it = c.schemas.find(schema); it != c.schemas.end()) r.push_back(it->second);
+        return r;
+    }
+    if (auto it = c.schemas.find("public"); it != c.schemas.end()) r.push_back(it->second);
+    if (t && t->schema && !temp_id(t->schema) && std::ranges::find(r, t->schema) == r.end()) r.push_back(t->schema);
+    return r;
+}
+
+std::string schema_name_of(const Catalog& c, uint64_t oid)
+{
+    for (const auto& [n, o]: c.schemas) {
+        if (o == oid) return n;
+    }
+    return {};
+}
+
+std::optional<uint64_t> relation_rid(const Catalog& c, std::string_view text, const Table* t)
+{
+    const auto parts = name_parts(text);
+    if (parts.empty() || parts.size() > 2) return std::nullopt;
+    std::optional<uint64_t> r;
+    for (uint64_t sc: lookup_schemas(c, t, parts.size() == 2 ? std::string_view(parts[0]) : std::string_view())) {
+        const auto key = rel_key(sc, parts.back());
+        uint64_t rid = 0;
+        if (auto x = c.tables.find(key); x != c.tables.end()) rid = x->second->oid;
+        else if (auto v = c.views.find(key); v != c.views.end()) rid = v->second.oid;
+        else if (auto q = c.sequences.find(key); q != c.sequences.end()) rid = q->second->oid;
+        else if (auto i = c.indexes.find(key); i != c.indexes.end()) rid = i->second.oid;
+        if (!rid) continue;
+        if (r || temp_id(rid)) return std::nullopt;
+        r = rid;
+    }
+    return r;
+}
+
+// A relation's name as PostgreSQL's regclass output shows it on the default path: bare
+// in public, else qualified.
+std::optional<std::string> relation_text(const Catalog& c, uint64_t rid)
+{
+    auto shown = [&](uint64_t schema, const std::string& name) {
+        const auto sn = schema_name_of(c, schema);
+        return sn.empty() || sn == "public" ? sql_ident(name) : sql_ident(sn) + "." + sql_ident(name);
+    };
+    for (const auto& [k, x]: c.tables) if (x->oid == rid) return shown(x->schema, x->name);
+    for (const auto& [k, v]: c.views) if (v.oid == rid) return shown(v.schema, v.name);
+    for (const auto& [k, q]: c.sequences) if (q->oid == rid) return shown(q->schema, q->name);
+    for (const auto& [k, i]: c.indexes) if (i.oid == rid) return shown(i.schema, i.name);
+    return std::nullopt;
+}
+
+std::optional<std::pair<uint64_t, uint8_t>> user_type_rid(const Catalog& c, const ast::TypeName& tn, const Table* t)
+{
+    std::string_view name = tn.name;
+    uint8_t dims = 0;
+    while (name.ends_with("[]")) {
+        name.remove_suffix(2);
+        dims++;
+    }
+    ast::TypeName base;
+    base.name = std::string(name);
+    if (type_named(base, nullptr)) return std::nullopt;   // a built-in's
+    std::string_view schema;
+    if (const auto dot = name.rfind('.'); dot != std::string_view::npos) {
+        schema = name.substr(0, dot);
+        name = name.substr(dot + 1);
+    }
+    std::optional<uint64_t> r;
+    for (uint64_t sc: lookup_schemas(c, t, schema)) {
+        auto it = c.types.find(rel_key(sc, name));
+        if (it == c.types.end() || it->second->name != name) continue;
+        if (r || temp_id(it->second->oid)) return std::nullopt;
+        r = it->second->oid;
+    }
+    if (!r) return std::nullopt;
+    return std::pair{*r, dims};
+}
+
+std::optional<std::string> user_type_text(const Catalog& c, uint64_t rid, uint8_t dims)
+{
+    for (const auto& [k, u]: c.types) {
+        if (u->oid != rid) continue;
+        std::string r = u->shown.empty() ? u->name : u->shown;
+        for (uint8_t i = 0; i < dims; i++) r += "[]";
+        return r;
+    }
+    return std::nullopt;
+}
+
+// The user function a call names: one of its name and number of arguments, with no
+// DEFAULTs and no VARIADIC; a name PostgreSQL has a built-in of only when qualified
+// (the binder tries the built-in first).
+std::optional<uint64_t> user_function_rid(const Catalog& c, const ast::Expr& e, const Table* t)
+{
+    if (!e.arg_names.empty() || e.variadic >= 0 || e.star || e.distinct) return std::nullopt;
+    std::string_view schema, name = e.op;
+    if (const auto dot = name.rfind('.'); dot != std::string_view::npos) {
+        schema = name.substr(0, dot);
+        name = name.substr(dot + 1);
+    }
+    if (schema == "pg_catalog" || (schema.empty() && pg_builtin_function_named(name))) return std::nullopt;
+    const auto schemas = lookup_schemas(c, t, schema);
+    std::optional<uint64_t> r;
+    for (const auto& [rid, f]: c.functions) {
+        if (f->kind != 'f' || f->name != name || std::ranges::find(schemas, f->schema) == schemas.end()) continue;
+        const auto args = f->call_args();
+        if (args.size() != e.args.size()) continue;
+        if (std::ranges::any_of(args, [](const Function::Arg* a) { return !a->def_sql.empty() || a->mode == 'v' || a->poly; })) return std::nullopt;
+        if (r || temp_id(rid)) return std::nullopt;
+        r = rid;
+    }
+    return r;
+}
+
+std::optional<std::string> function_text(const Catalog& c, uint64_t rid)
+{
+    auto it = c.functions.find(rid);
+    if (it == c.functions.end()) return std::nullopt;
+    const auto sn = schema_name_of(c, it->second->schema);
+    return sn.empty() || sn == "public" ? it->second->name : sn + "." + it->second->name;
+}
+
 class Writer {
 public:
     Expected<ir::TypeRef> type_ref(const ast::TypeName& t) { return type(t); }
@@ -94,6 +222,9 @@ public:
                     LOGOS_TRY_VOID(n.set_arg_names(ns));
                 }
                 if (e.variadic >= 0) { LOGOS_TRY_VOID(n.set_variadic(int32_t(e.variadic))); }
+                if (s_.cat) {
+                    if (auto rid = user_function_rid(*s_.cat, e, s_.table)) { LOGOS_TRY_VOID(n.set_fn_rid(*rid)); }
+                }
                 return ir::Expr(n);
             }
             case EK::case_: {
@@ -112,6 +243,18 @@ public:
             }
             case EK::cast: {
                 LOGOS_TRY(auto n, ir::Cast::make(doc_));
+                const ast::Expr* x = e.args.empty() ? nullptr : e.args[0].get();
+                if (s_.cat && x && x->kind == EK::literal && x->lit == ast::Lit::string && e.type.name == "regclass") {
+                    // S4b: 'name'::regclass, the relation by its RID.
+                    LOGOS_TRY(auto l, ir::Lit::make(doc_));
+                    LOGOS_TRY_VOID(l.set_kind(uint8_t(x->lit)));
+                    LOGOS_TRY_VOID(l.set_text(text(x->text)));
+                    if (auto rid = relation_rid(*s_.cat, x->text, s_.table)) { LOGOS_TRY_VOID(l.set_rel(*rid)); }
+                    LOGOS_TRY_VOID(n.set_arg(ir::Expr(l)));
+                    LOGOS_TRY(auto t, type(e.type));
+                    LOGOS_TRY_VOID(n.set_ty(t));
+                    return ir::Expr(n);
+                }
                 LOGOS_TRY(auto a, arg(e, 0));
                 LOGOS_TRY_VOID(n.set_arg(a));
                 LOGOS_TRY(auto t, type(e.type));
@@ -265,6 +408,12 @@ private:
         if (t.m1 >= 0) { LOGOS_TRY_VOID(n.set_m1(t.m1)); }
         if (t.m2 != ast::NoMod) { LOGOS_TRY_VOID(n.set_m2(t.m2)); }
         LOGOS_TRY_VOID(n.set_collation(text(t.collation)));
+        if (s_.cat) {
+            if (auto u = user_type_rid(*s_.cat, t, s_.table)) {
+                LOGOS_TRY_VOID(n.set_user(u->first));
+                if (u->second) { LOGOS_TRY_VOID(n.set_dims(u->second)); }
+            }
+        }
         return n;
     }
 
@@ -387,7 +536,7 @@ private:
 // The reader: a tree into an AST.
 class Reader {
 public:
-    static ast::TypeName type_name(const ir::TypeRef& t) { return type(t); }
+    static ast::TypeName type_name(const ir::TypeRef& t, const Catalog* c) { return type(t, c); }
     explicit Reader(const Scope& s): s_(s) {}
 
     Expected<ast::ExprP> expr(const ir::Expr& x)
@@ -399,6 +548,9 @@ public:
                 e->kind = EK::literal;
                 e->lit = ast::Lit(n.kind());
                 if (auto t = n.text()) e->text = std::string(*t);
+                if (auto rid = n.rel(); rid && s_.cat) {
+                    if (auto x = relation_text(*s_.cat, *rid)) e->text = std::move(*x);   // S4b: its name now
+                }
                 return {};
             },
             [&](const ir::ColRef& n) -> Expected<void> {
@@ -434,6 +586,9 @@ public:
             [&](const ir::Func& n) -> Expected<void> {
                 e->kind = EK::func;
                 e->op = std::string(n.name());
+                if (auto rid = n.fn_rid(); rid && s_.cat) {
+                    if (auto x = function_text(*s_.cat, *rid)) e->op = std::move(*x);   // S4b: its name now
+                }
                 LOGOS_TRY_VOID(push_all(*e, n.args()));
                 e->distinct = n.distinct().has_value();
                 e->star = n.star().has_value();
@@ -460,7 +615,7 @@ public:
             },
             [&](const ir::Cast& n) -> Expected<void> {
                 e->kind = EK::cast;
-                e->type = type(n.ty());
+                e->type = type(n.ty(), s_.cat);
                 return push(*e, n.arg());
             },
             [&](const ir::Is& n) -> Expected<void> {
@@ -559,10 +714,13 @@ private:
         return {};
     }
 
-    static ast::TypeName type(const ir::TypeRef& t)
+    static ast::TypeName type(const ir::TypeRef& t, const Catalog* c)
     {
         ast::TypeName r;
         r.name = std::string(t.name());
+        if (auto rid = t.user(); rid && c) {
+            if (auto x = user_type_text(*c, *rid, t.dims().value_or(0))) r.name = std::move(*x);   // S4b: its name now
+        }
         if (auto m = t.m1()) r.m1 = *m;
         if (auto m = t.m2()) r.m2 = *m;
         if (auto c = t.collation()) r.collation = std::string(*c);
@@ -602,7 +760,7 @@ private:
         if (auto x = n.unique()) j->unique = int8_t(*x);
         if (auto t = n.returning()) {
             j->returning = true;
-            j->ret = type(*t);
+            j->ret = type(*t, s_.cat);
         }
         j->ret_format = format(n.ret_format());
         if (auto ns = n.names()) {
@@ -656,10 +814,10 @@ uint64_t hash(const Tree& t) noexcept
     return lw::writ_hash(t.root_value());
 }
 
-Expected<lw::WritCtr> index_def(const Index& ix, const Table& t)
+Expected<lw::WritCtr> index_def(const Index& ix, const Table& t, const Catalog* c)
 {
     LOGOS_TRY(auto doc, lw::WritCtr::make(256));
-    const Scope s{&t};
+    const Scope s{&t, false, false, c};
     Writer w(doc, s);
     auto col = [&](int pos) -> Expected<int32_t> {
         if (pos < 0 || size_t(pos) >= t.cols.size()) return sql_error("XX000", std::format("index {}: a column of no position {}", ix.name, pos));
@@ -729,11 +887,11 @@ Expected<lw::WritCtr> index_def(const Index& ix, const Table& t)
     return doc;
 }
 
-Expected<void> index_from_def(const lw::Object& def, const Table& t, Index& ix)
+Expected<void> index_from_def(const lw::Object& def, const Table& t, Index& ix, const Catalog* c)
 {
     auto d = ir::IndexDef::view(def);
     if (!d) return sql_error("XX000", std::format("index {}: its definition is not an index's", ix.name));
-    const Scope s{&t};
+    const Scope s{&t, false, false, c};
     auto pos = [&](int32_t attnum) -> Expected<int> {
         const int c = column_at(t, int16_t(attnum));
         if (c < 0) return sql_error("XX000", std::format("index {}: its column of attnum {} is not its table's", ix.name, attnum));
@@ -916,7 +1074,7 @@ Expected<std::vector<int>> positions(const Table& t, const Seq<ir::ColRef>& xs, 
 Expected<lw::WritCtr> table_def(const Table& t, const Catalog& c)
 {
     LOGOS_TRY(auto doc, lw::WritCtr::make(1024));
-    const Scope s{&t};
+    const Scope s{&t, false, false, &c};
     Writer w(doc, s);
     LOGOS_TRY(auto d, ir::TableDef::make(doc));
     LOGOS_TRY(auto cols, Seq<ir::ColumnDef>::make(doc, t.cols.size()));
@@ -1046,7 +1204,7 @@ Expected<void> table_from_def(const lw::Object& def, const Catalog& c, Table& t)
         t.cols.push_back(std::move(col));
     }
     t.natts = int16_t(d->natts());
-    const Scope s{&t};
+    const Scope s{&t, false, false, &c};
     for (uint64_t i = 0; i < cols.size(); i++) {
         const ir::ColumnDef x = cols[i];
         Column& col = t.cols[i];
@@ -1151,6 +1309,116 @@ bool same_view(const T& a, const T& b) noexcept
 
 }   // namespace
 
+Expected<void> reread_expressions(const lw::Object& def, const Catalog& c, Table& t)
+{
+    Table r;
+    r.name = t.name;
+    LOGOS_TRY_VOID(table_from_def(def, c, r));
+    if (r.cols.size() != t.cols.size() || r.checks.size() != t.checks.size()) {
+        return sql_error("XX000", std::format("table {}: its definition is not of its columns and CHECKs", t.name));
+    }
+    for (size_t i = 0; i < t.cols.size(); i++) {
+        if (!t.cols[i].domain_default) t.cols[i].default_ = r.cols[i].default_;
+        t.cols[i].generated = r.cols[i].generated;
+    }
+    for (size_t i = 0; i < t.checks.size(); i++) t.checks[i].expr = r.checks[i].expr;
+    if (t.part_spec && r.part_spec) t.part_spec = r.part_spec;
+    return {};
+}
+
+Expected<void> reread_domain_expressions(const lw::Object& def, const Catalog& c, UserType& u)
+{
+    UserType r;
+    r.name = u.name;
+    LOGOS_TRY_VOID(domain_from_def(def, c, r));
+    if (r.checks.size() != u.checks.size()) return sql_error("XX000", std::format("domain {}: its definition is not of its CHECKs", u.name));
+    u.default_ = r.default_;
+    for (size_t i = 0; i < u.checks.size(); i++) u.checks[i].expr = r.checks[i].expr;
+    return {};
+}
+
+Expected<void> reread_index_expressions(const lw::Object& def, const Table& t, const Catalog& c, Index& ix)
+{
+    Index r = ix;
+    LOGOS_TRY_VOID(index_from_def(def, t, r, &c));
+    ix.exprs = r.exprs;
+    ix.where = r.where;
+    return {};
+}
+
+namespace {
+
+std::string expr_or_empty(const ast::ExprP& e) { return e ? expr_sql_text(*e) : std::string(); }
+
+}   // namespace
+
+// A table's places: each column's own DEFAULT and generated expression, each CHECK, the
+// partition key (one place).
+std::vector<std::string> expression_texts(const Table& t)
+{
+    std::vector<std::string> r;
+    for (const auto& col: t.cols) {
+        r.push_back(col.domain_default ? std::string() : expr_or_empty(col.default_));
+        r.push_back(expr_or_empty(col.generated));
+    }
+    for (const auto& k: t.checks) r.push_back(expr_or_empty(k.expr));
+    std::string pk;
+    if (t.part_spec) {
+        for (const auto& k: t.part_spec->keys) pk += expr_or_empty(k.expr) + '\x1e';
+    }
+    r.push_back(std::move(pk));
+    return r;
+}
+
+void take_expression(Table& t, const Table& from, size_t place)
+{
+    const size_t cols = t.cols.size() * 2;
+    if (place < cols) {
+        auto& c = t.cols[place / 2];
+        const auto& f = from.cols[place / 2];
+        if (place % 2 == 0) {
+            if (!c.domain_default) c.default_ = f.default_;
+        }
+        else {
+            c.generated = f.generated;
+        }
+        return;
+    }
+    if (place < cols + t.checks.size()) {
+        t.checks[place - cols].expr = from.checks[place - cols].expr;
+        return;
+    }
+    if (from.part_spec) t.part_spec = from.part_spec;
+}
+
+// A domain's: its DEFAULT, each CHECK.
+std::vector<std::string> expression_texts(const UserType& u)
+{
+    std::vector<std::string> r{expr_or_empty(u.default_)};
+    for (const auto& k: u.checks) r.push_back(expr_or_empty(k.expr));
+    return r;
+}
+
+void take_expression(UserType& u, const UserType& from, size_t place)
+{
+    if (place == 0) u.default_ = from.default_;
+    else u.checks[place - 1].expr = from.checks[place - 1].expr;
+}
+
+// An index's: its predicate, each key's expression.
+std::vector<std::string> expression_texts(const Index& ix)
+{
+    std::vector<std::string> r{expr_or_empty(ix.where)};
+    for (const auto& e: ix.exprs) r.push_back(expr_or_empty(e));
+    return r;
+}
+
+void take_expression(Index& ix, const Index& from, size_t place)
+{
+    if (place == 0) ix.where = from.where;
+    else ix.exprs[place - 1] = from.exprs[place - 1];
+}
+
 std::string table_def_diff(const lw::Object& a, const lw::Object& b)
 {
     auto x = ir::TableDef::view(a);
@@ -1190,7 +1458,7 @@ Expected<lw::WritCtr> domain_def(const UserType& u, const Catalog& c)
 {
     if (u.kind != 'd') return sql_error("XX000", std::format("type {}: not a domain", u.name));
     LOGOS_TRY(auto doc, lw::WritCtr::make(256));
-    const Scope s{nullptr, true};
+    const Scope s{nullptr, true, false, &c};
     Writer w(doc, s);
     LOGOS_TRY(auto d, ir::DomainDef::make(doc));
     LOGOS_TRY(auto base, col_type(doc, u.base, c, u.name));
@@ -1222,10 +1490,10 @@ Expected<void> domain_from_def(const lw::Object& def, const Catalog& c, UserType
 {
     auto d = ir::DomainDef::view(def);
     if (!d) return sql_error("XX000", std::format("domain {}: its definition is not a domain's", u.name));
-    const Scope s{nullptr, true};
+    const Scope s{nullptr, true, false, &c};
     u.kind = 'd';
     LOGOS_TRY(u.base, col_type_of(d->base(), c, u.name));
-    u.base_name = Reader::type_name(d->base_name());
+    u.base_name = Reader::type_name(d->base_name(), &c);
     u.parent = d->parent().value_or(0);
     u.not_null = d->not_null().has_value();
     u.default_ = nullptr;
@@ -1264,18 +1532,18 @@ std::string domain_def_diff(const lw::Object& a, const lw::Object& b)
     return same_view(*x, *y) ? std::string() : std::string("(another field)");
 }
 
-Expected<Tree> when_tree(std::string_view when, const Table& t)
+Expected<Tree> when_tree(std::string_view when, const Table& t, const Catalog* c)
 {
     LOGOS_TRY(auto stmts, parse_sql("SELECT " + std::string(when)));
     if (stmts.size() != 1 || !stmts[0]->query || stmts[0]->query->items.size() != 1 || !stmts[0]->query->items[0].expr) {
         return sql_error("XX000", std::format("a trigger's WHEN is not one expression: {}", when));
     }
-    return of(*stmts[0]->query->items[0].expr, Scope{&t, false, true});
+    return of(*stmts[0]->query->items[0].expr, Scope{&t, false, true, c});
 }
 
-Expected<std::string> when_text(const ir::Expr& e, const Table& t)
+Expected<std::string> when_text(const ir::Expr& e, const Table& t, const Catalog* c)
 {
-    LOGOS_TRY(auto a, to_ast(e, Scope{&t, false, true}));
+    LOGOS_TRY(auto a, to_ast(e, Scope{&t, false, true, c}));
     return expr_sql_text(*a);
 }
 

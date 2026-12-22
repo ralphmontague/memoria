@@ -22,7 +22,9 @@ use logos.mem.writ.el_ir;
 
 // A constant: ast::Lit's kind (null 0, integer 1, decimal 2, string 3, boolean 4, bitstr 5)
 // and its text (a string's without quotes).
-pub schema Lit : code(0x0003000000000001) { kind: u8 = 1, text: Option<&str> = 2 }
+// A literal; the argument of a ::regclass of a relation the catalog has: that relation's
+// RID too (S4b), its text then the relation's name now.
+pub schema Lit : code(0x0003000000000001) { kind: u8 = 1, text: Option<&str> = 2, rel: Option<u64> = 3 }
 // A column of the definition's table by attnum (a domain's VALUE: 0); in a trigger's WHEN,
 // of its NEW (side 1) or OLD (side 2) row, attnum 0 the whole row.
 pub schema ColRef : code(0x0003000000000002) { attnum: i32 = 1, side: Option<u8> = 2 }
@@ -32,7 +34,9 @@ pub schema Binary : code(0x0003000000000004) { op: &str = 1, lhs: WRef<Expr> = 2
 // a positional one's; VARIADIC's index.
 pub schema Func : code(0x0003000000000005) {
     name: &str = 1, args: WSeq<WRef<Expr>> = 2, distinct: Option<u8> = 3, star: Option<u8> = 4,
-    arg_names: Option<WSeq<WRef<Name>>> = 5, variadic: Option<i32> = 6
+    arg_names: Option<WSeq<WRef<Name>>> = 5, variadic: Option<i32> = 6,
+    // S4b: the user function the call names (its RID), its name then the function's now.
+    fn_rid: Option<u64> = 7
 }
 pub schema Name : code(0x0003000000000006) { text: &str = 1 }
 // CASE [operand] WHEN w THEN t ... [ELSE e]: `whens` the pairs, w then t.
@@ -43,7 +47,10 @@ pub schema Cast : code(0x0003000000000008) { arg: WRef<Expr> = 1, ty: WRef<TypeR
 // A type: its name as written (lower case, words apart by one space), its modifiers, the
 // collation it is given.
 pub schema TypeRef : code(0x0003000000000009) {
-    name: &str = 1, m1: Option<i32> = 2, m2: Option<i32> = 3, collation: Option<&str> = 4
+    name: &str = 1, m1: Option<i32> = 2, m2: Option<i32> = 3, collation: Option<&str> = 4,
+    // S4b: a user type's RID and the array dimensions written ([] each); its name then
+    // the type's now.
+    user: Option<u64> = 5, dims: Option<u8> = 6
 }
 // x IS [NOT] what: null, true, false, unknown, distinct (FROM rhs).
 pub schema Is : code(0x000300000000000A) {

@@ -489,3 +489,68 @@ TEST_CASE("sql l3: S4a, domains by their definitions after a reopen", "[sql][l3]
         std::filesystem::remove(path, ec);
     }
 }
+
+// S4b: a user function, a ::regclass relation, a user type in a stored expression by
+// RID: a rename of it is followed in memory and after a reopen (PostgreSQL's by OID).
+TEST_CASE("sql l3: S4b, renames followed by the expressions that name an object", "[sql][l3]")
+{
+    const char* exprs[] = {
+        "SELECT adrelid::regclass || ' ' || adnum || ' ' || pg_get_expr(adbin, adrelid) FROM pg_attrdef ORDER BY 1",
+        "SELECT conname || ' ' || pg_get_constraintdef(oid) FROM pg_constraint WHERE connamespace = 'public'::regnamespace ORDER BY 1",
+        "SELECT indexname || ' ' || indexdef FROM pg_indexes WHERE schemaname = 'public' ORDER BY 1",
+    };
+    for (auto kind: {StoreKind::memory, StoreKind::oltp}) {
+        const char* dir = std::getenv("TMPDIR");
+        const auto path = std::filesystem::path(dir && *dir ? dir : "/tmp") / std::format("sql-l3-ren-{}-{}.db", int(kind), ::getpid());
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+        std::vector<std::vector<std::string>> before;
+        {
+            auto db = Database::open(path.string(), kind);
+            REQUIRE(db);
+            for (const char* s: {
+                     "CREATE FUNCTION two() RETURNS int LANGUAGE sql IMMUTABLE AS 'SELECT 2'",
+                     "CREATE SCHEMA o",
+                     "CREATE FUNCTION o.ten(x int) RETURNS int LANGUAGE sql IMMUTABLE AS 'SELECT x * 10'",
+                     "CREATE TYPE mood AS ENUM ('sad', 'ok')",
+                     "CREATE DOMAIN small AS int CHECK (VALUE < two() * 100)",
+                     "CREATE TABLE r (id int)",
+                     "CREATE TABLE t (a int DEFAULT two(), b small, c int GENERATED ALWAYS AS (a + o.ten(a)) STORED,"
+                     "  m text DEFAULT ('ok'::mood)::text, CHECK (a < two() * 10), CHECK ('r'::regclass IS NOT NULL))",
+                     "CREATE INDEX t_x ON t ((a + two())) WHERE a > o.ten(-1)",
+                     "ALTER FUNCTION two() RENAME TO deux",
+                     "ALTER FUNCTION o.ten(int) RENAME TO dix",
+                     "ALTER TABLE r RENAME TO rr",
+                 }) {
+                INFO(s);
+                CHECK(run(*db, s) == "ok");
+            }
+            for (const char* q: exprs) before.push_back(column_of(*db, q));
+            // The expressions name the new names, and run.
+            CHECK(std::ranges::any_of(before[0], [](const std::string& x) { return x.find("deux()") != std::string::npos; }));
+            CHECK(std::ranges::any_of(before[0], [](const std::string& x) { return x.find("o.dix(a)") != std::string::npos; }));
+            CHECK(std::ranges::any_of(before[1], [](const std::string& x) { return x.find("'rr'::regclass") != std::string::npos; }));
+            CHECK(std::ranges::any_of(before[2], [](const std::string& x) { return x.find("deux()") != std::string::npos; }));
+            CHECK(run(*db, "DROP INDEX t_x") == "ok");   // (a user function's index is kept by no session: not this test's)
+            CHECK(run(*db, "INSERT INTO t (b) VALUES (5)") == "ok");
+            CHECK(run(*db, "INSERT INTO t (b) VALUES (6)") == "ok");
+            CHECK(run(*db, "INSERT INTO t (a, b) VALUES (30, 6)") == "23514");
+            CHECK(run(*db, "INSERT INTO t (b) VALUES (300)") == "23514");
+            CHECK(column_of(*db, "SELECT a || ' ' || b || ' ' || c || ' ' || m FROM t ORDER BY b") == std::vector<std::string>{"2 5 22 ok", "2 6 22 ok"});
+            before = {};
+            for (const char* q: exprs) before.push_back(column_of(*db, q));
+            REQUIRE(db->close());
+        }
+        auto db = Database::open(path.string(), kind);
+        if (!db) FAIL(memoria::to_string(db.error()));
+        for (size_t i = 0; i < std::size(exprs); i++) {
+            INFO(exprs[i]);
+            CHECK(column_of(*db, exprs[i]) == before[i]);
+        }
+        CHECK(run(*db, "INSERT INTO t (b) VALUES (7)") == "ok");
+        CHECK(run(*db, "INSERT INTO t (a, b) VALUES (30, 7)") == "23514");
+        CHECK(column_of(*db, "SELECT c FROM t WHERE b = 7") == std::vector<std::string>{"22"});
+        REQUIRE(db->close());
+        std::filesystem::remove(path, ec);
+    }
+}

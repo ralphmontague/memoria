@@ -450,6 +450,10 @@ Expected<void> Storage::replace_function(std::shared_ptr<Function> f)
         return sql_error("0A000", std::format("function \"{}\" cannot be replaced by one that depends on temporary objects", f->name));
     }
     LOGOS_TRY_VOID(m.write_on(temp_id(f->oid)));
+    // S4b: a rename, a move to another schema: the expressions naming it by RID read again.
+    const bool renamed = it->second->name != f->name || it->second->schema != f->schema;
+    std::optional<storage_impl::DefsBefore> before;
+    if (renamed) before = storage_impl::defs_before(m.cat());
     LOGOS_TRY(auto o, m.object(f->oid));
     const auto identity = function_identity(*f);
     std::vector<uint64_t> refs{f->schema};
@@ -486,6 +490,7 @@ Expected<void> Storage::replace_function(std::shared_ptr<Function> f)
     LOGOS_TRY(auto bytes, Impl::encode(o));
     LOGOS_TRY_VOID(m.obj_update(f->oid, bytes));
     it->second = std::move(f);
+    if (before) { LOGOS_TRY_VOID(storage_impl::reread_dependents(m, *before)); }
     catalog_->version++;
     return {};
 }

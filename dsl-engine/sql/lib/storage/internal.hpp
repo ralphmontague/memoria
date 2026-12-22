@@ -182,6 +182,10 @@ struct ObjDoc {
     // G11: a materialized view's query (Table::mv_sql), not populated.
     std::string mvquery;
     bool mvnodata{};
+    // S4b: its SQL (a table's, a domain's history; an index's CREATE INDEX) names what a
+    // rename changed since: its definition is the object (the open's L4 check does not
+    // replay it).
+    bool hstale{};
     // E4: a partition of its own column order: Table::col_order (attnums).
     std::vector<uint64_t> colorder;
     // P1c2a: an index's parent index (Index::parent) and !Index::valid.
@@ -3233,6 +3237,10 @@ struct Storage::Impl {
             LOGOS_TRY(auto one, detail::dt_make_int(arena, 1));
             LOGOS_TRY_VOID(map->put("mvnodata", one, arena));
         }
+        if (o.hstale) {
+            LOGOS_TRY(auto one, detail::dt_make_int(arena, 1));
+            LOGOS_TRY_VOID(map->put("hstale", one, arena));
+        }
         if (!o.keys.empty()) {
             LOGOS_TRY(auto a, int_array(arena, o.keys));
             LOGOS_TRY_VOID(map->put("keys", a, arena));
@@ -3333,6 +3341,7 @@ struct Storage::Impl {
         o.comments = str("comments");
         o.mvquery = str("mvquery");
         o.mvnodata = num("mvnodata") != 0;
+        o.hstale = num("hstale") != 0;
         return o;
     }
 
@@ -3612,7 +3621,7 @@ struct Storage::Impl {
             // S5: WHEN by its tree, over the columns' names now.
             auto e = l3::ir::Expr::view(o.def.root_object());
             if (!e) return bad();
-            LOGOS_TRY(tr.when, l3::when_text(*e, *t));
+            LOGOS_TRY(tr.when, l3::when_text(*e, *t, &wcat()));
         }
         tr.args = stmts[0]->trig->args;
         if (o.refs.size() == 2) {
@@ -3985,12 +3994,31 @@ SWMRParams store_params(SWMRParams p = {});
 
 bool store_no_sync_points() noexcept;
 bool store_no_sync() noexcept;
+// S3, S4 (docs/sql-stored-expressions-design.md): an index's, a table's, a domain's
+// definition as its object keeps it (databases.cpp, catalog.cpp).
+lw::WritCtr index_def_or_none(const Index& ix, const Table& t, const Catalog& c);
+Expected<lw::WritCtr> table_def_of(const Table& t, const Catalog& c);
+Expected<lw::WritCtr> domain_def_of(const UserType& u, const Catalog& c);
 namespace storage_impl {
 
 void finish_resets(Storage::Impl& m);
 int32_t describe_type(const UserType& u, uint32_t oid, uint32_t array_oid, std::string_view schema_name,
                       uint32_t mr_oid = 0, uint32_t mr_array_oid = 0, std::string_view mr_schema_name = {});
 bool retype(SqlType& t, TypeId kind, int32_t from, int32_t to) noexcept;
+// S4b (docs/sql-stored-expressions-design.md): the definitions of the tables, indexes
+// and domains before a rename of an object their expressions may name by RID; after it,
+// those whose expressions read otherwise made again from them, their objects written
+// (their SQL stale).
+struct DefsBefore {
+    struct Def {
+        uint64_t rid;
+        lw::WritCtr def;
+        std::vector<std::string> texts;   // l3::expression_texts before
+    };
+    std::vector<Def> tables, indexes, domains;
+};
+DefsBefore defs_before(const Catalog& c);
+Expected<void> reread_dependents(Storage::Impl& m, const DefsBefore& b);
 // ---- transactions.cpp
 
 void finish_resets(Storage::Impl& m);

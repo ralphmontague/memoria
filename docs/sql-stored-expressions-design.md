@@ -1,6 +1,6 @@
 # Stored expressions as resolved trees (M2)
 
-Status: draft 2026-12-22, being built: S1, S2, S3, S4a and S5 built (M2 of [sql-architecture-design.md](sql-architecture-design.md);
+Status: draft 2026-12-22, being built: S1, S2, S3, S4a, S4b and S5 built (M2 of [sql-architecture-design.md](sql-architecture-design.md);
 the IRs per [sql-ir-design.md](sql-ir-design.md)).
 
 A table's DEFAULTs, CHECKs, generated columns and partition key, an index's expressions and
@@ -295,8 +295,42 @@ Each step leaves the suite green.
        INCLUDE, a NOT VALID CHECK, RLS, reloptions, a dropped column, a rename), an
        unlogged one, a partitioned one with an expression key, created and attached
        partitions; the catalog after a reopen is the catalog before.
-   - **S4b: references resolved.** In the trees, user types, functions, sequences
-     (`nextval`'s regclass) and collations become identifiers (D2). A rename of one
+   - **S4b: references resolved, built 2026-12-22.** In the trees, user types, functions, sequences
+     (`nextval`'s regclass) and collations become identifiers (D2).
+     - Built: a user function's call (`Func.fn_rid`), a `'name'::regclass` literal's
+       relation (`Lit.rel`: a table, view, sequence or index), a user type in a cast
+       (`TypeRef.user`, `dims`). The name as written stays beside the RID: an object
+       gone reads back by it (a store opens; the expression fails where it runs, as
+       before). Collations stay by name: ALTER COLLATION RENAME has no dependents to
+       follow yet.
+     - Resolution is static, at the write, by `Scope::cat`: a qualified name in its
+       schema; an unqualified one in public, then the table's schema, unresolved when
+       found in both or in a temporary schema. A function: one of the name and number
+       of arguments, with no DEFAULTs, VARIADIC or polymorphic ones; an unqualified
+       name PostgreSQL has a built-in of stays a name (the binder tries the built-in
+       first). M4, where the binder writes L3, makes this the binder's choice.
+     - `ALTER FUNCTION ... RENAME` and `SET SCHEMA` (`replace_function`) and a
+       relation's rename (`Storage::rename`): the tables', indexes' and domains'
+       definitions are made before (`defs_before`), and after it those whose
+       expressions read otherwise are made again from them (`reread_dependents`),
+       place by place: only an expression whose text from the definition changed is
+       taken (a sequence's rename sets its defaults' text itself, `seq_default_set`):
+       DEFAULTs, generated columns, CHECKs, partition keys, index keys and
+       predicates, domain DEFAULTs and CHECKs. Their objects are written with
+       `hstale`: their history names the old name, the open's L4 check does not
+       replay it. An index's CREATE INDEX is made again (not stale).
+     - Before S4b a function's rename left its old name in every DEFAULT and CHECK:
+       the next INSERT failed (42883). PostgreSQL follows it by OID.
+     - Not yet: a trigger's WHEN calling a renamed function (its text); ALTER TYPE
+       and ALTER DOMAIN ... RENAME stay refused (0A000): the type's description holds
+       its name (`describe_type`), and a rename of it is a step of its own.
+     - Seen, not S4b's: a user function in an expression index is not computed where
+       a row is written (`index_keys` makes a `Ctx` with no session: 0A000 "function
+       ... is called where no session runs it"), with or without a rename.
+     - Test: `sql l3: S4b` (a function in a DEFAULT, a CHECK, a generated column, a
+       domain CHECK, an index key and predicate; a qualified one; a ::regclass of a
+       table; renamed; the expressions name the new names and run, in memory and
+       after a reopen). A rename of one
      re-reads its dependents from their definitions; the history of a table so
      re-read is stale, and its object says so (the open's L4 check does not replay
      it). No format number: an older build reads the history, as stale as it is today

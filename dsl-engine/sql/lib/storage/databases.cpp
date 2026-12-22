@@ -370,6 +370,102 @@ Expected<lw::WritCtr> table_def_of(const Table& t, const Catalog& c)
 #endif
 }
 
+namespace storage_impl {
+
+DefsBefore defs_before(const Catalog& c)
+{
+    DefsBefore b;
+    for (const auto& [k, t]: c.tables) {
+        if (auto d = l3::table_def(*t, c)) b.tables.push_back({t->oid, std::move(*d), l3::expression_texts(*t)});
+    }
+    for (const auto& [k, ix]: c.indexes) {
+        if (ix.exprs.empty() && !ix.where) continue;
+        auto t = c.tables.find(ix.table);
+        if (t == c.tables.end()) continue;
+        if (auto d = l3::index_def(ix, *t->second, &c)) b.indexes.push_back({ix.oid, std::move(*d), l3::expression_texts(ix)});
+    }
+    for (const auto& [k, u]: c.types) {
+        if (u->kind != 'd') continue;
+        if (auto d = l3::domain_def(*u, c)) b.domains.push_back({u->oid, std::move(*d), l3::expression_texts(*u)});
+    }
+    return b;
+}
+
+// The places whose expression reads otherwise from the definition now than before: taken
+// from `fresh` into `now`. False: none.
+template <typename T>
+bool take_changed(T& now, const T& fresh, const std::vector<std::string>& before)
+{
+    const auto texts = l3::expression_texts(fresh);
+    if (texts.size() != before.size() || l3::expression_texts(now).size() != before.size()) return false;
+    bool any = false;
+    for (size_t i = 0; i < texts.size(); i++) {
+        if (texts[i] == before[i]) continue;
+        l3::take_expression(now, fresh, i);
+        any = true;
+    }
+    return any;
+}
+
+Expected<void> reread_dependents(Storage::Impl& m, const DefsBefore& b)
+{
+    auto& c = m.wcat();
+    auto mark = [&](uint64_t oid, const std::function<void (ObjDoc&)>& more) -> Expected<void> {
+        LOGOS_TRY_VOID(m.write_on(temp_id(oid)));
+        LOGOS_TRY(auto o, m.object(oid));
+        o.hstale = true;
+        more(o);
+        LOGOS_TRY(auto bytes, Storage::Impl::encode(o));
+        return m.obj_update(oid, bytes);
+    };
+    for (const auto& x: b.tables) {
+        auto it = std::ranges::find_if(c.tables, [&](const auto& y) { return y.second->oid == x.rid; });
+        if (it == c.tables.end()) continue;
+        Table fresh = *it->second;
+        LOGOS_TRY_VOID(l3::reread_expressions(x.def.root_object(), c, fresh));
+        auto nt = std::make_shared<Table>(*it->second);
+        if (!take_changed(*nt, fresh, x.texts)) continue;
+        it->second = nt;
+        LOGOS_TRY(auto d, table_def_of(*nt, c));
+        LOGOS_TRY_VOID(mark(x.rid, [&](ObjDoc& o) { o.def = std::move(d); }));
+    }
+    for (const auto& x: b.indexes) {
+        auto it = std::ranges::find_if(c.indexes, [&](const auto& y) { return y.second.oid == x.rid; });
+        if (it == c.indexes.end()) continue;
+        auto t = c.tables.find(it->second.table);
+        if (t == c.tables.end()) continue;
+        Index fresh = it->second;
+        LOGOS_TRY_VOID(l3::reread_index_expressions(x.def.root_object(), *t->second, c, fresh));
+        Index ix = it->second;
+        if (!take_changed(ix, fresh, x.texts)) continue;
+        std::string sname;
+        for (const auto& [n, so]: c.schemas) {
+            if (so == t->second->schema) sname = n;
+        }
+        ix.sql = index_sql(ix, *t->second, sname);
+        it->second = ix;
+        LOGOS_TRY_VOID(mark(x.rid, [&](ObjDoc& o) {
+            o.sql = ix.sql;   // CREATE INDEX regenerated: not stale
+            o.hstale = false;
+            o.def = index_def_or_none(ix, *t->second, c);
+        }));
+    }
+    for (const auto& x: b.domains) {
+        auto it = std::ranges::find_if(c.types, [&](const auto& y) { return y.second->oid == x.rid; });
+        if (it == c.types.end()) continue;
+        UserType fresh = *it->second;
+        LOGOS_TRY_VOID(l3::reread_domain_expressions(x.def.root_object(), c, fresh));
+        auto nu = std::make_shared<UserType>(*it->second);
+        if (!take_changed(*nu, fresh, x.texts)) continue;
+        it->second = nu;
+        LOGOS_TRY(auto d, domain_def_of(*nu, c));
+        LOGOS_TRY_VOID(mark(x.rid, [&](ObjDoc& o) { o.def = std::move(d); }));
+    }
+    return {};
+}
+
+}   // namespace storage_impl
+
 Expected<void> Storage::create_table(std::shared_ptr<Table> t)
 {
     auto& m = *impl_;
@@ -586,9 +682,9 @@ bool rename_index_columns(Index& ix, const Table& before, const Table& after, bo
 
 // S3 (docs/sql-stored-expressions-design.md): an index's definition as its object
 // keeps it; none when its tree cannot be made (a column it reads gone): its SQL then.
-lw::WritCtr index_def_or_none(const Index& ix, const Table& t)
+lw::WritCtr index_def_or_none(const Index& ix, const Table& t, const Catalog& c)
 {
-    auto d = l3::index_def(ix, t);
+    auto d = l3::index_def(ix, t, &c);
     return d ? std::move(*d) : lw::WritCtr{};
 }
 
@@ -806,7 +902,7 @@ Expected<void> Storage::redefine(std::string_view key, std::shared_ptr<Table> nt
         ix.sql = index_sql(ix, *nt, schema);
         LOGOS_TRY(auto io, m.object(ix.oid));
         io.sql = ix.sql;
-        io.def = index_def_or_none(ix, *nt);
+        io.def = index_def_or_none(ix, *nt, m.cat());
         LOGOS_TRY(auto ib, Impl::encode(io));
         LOGOS_TRY_VOID(m.obj_update(ix.oid, ib));
     }
@@ -832,7 +928,7 @@ Expected<void> Storage::set_index_options(std::string_view key, std::vector<std:
     ix.sql = index_sql(ix, *tt->second, catalog().schema_name(tt->second->schema));
     LOGOS_TRY(auto io, m.object(ix.oid));
     io.sql = ix.sql;
-    io.def = index_def_or_none(ix, *tt->second);
+    io.def = index_def_or_none(ix, *tt->second, m.cat());
     LOGOS_TRY(auto ib, Impl::encode(io));
     LOGOS_TRY_VOID(m.obj_update(ix.oid, ib));
     catalog_->version++;
@@ -1081,7 +1177,7 @@ Expected<void> Storage::rebuild(std::string_view key, std::shared_ptr<Table> nt,
         }
         LOGOS_TRY(auto io, m.object(ix.oid));
         io.sql = ix.sql;
-        io.def = index_def_or_none(ix, *nt);
+        io.def = index_def_or_none(ix, *nt, m.cat());
         io.containers = {ix.ctr};
         LOGOS_TRY(auto ib, Impl::encode(io));
         LOGOS_TRY_VOID(m.obj_update(ix.oid, ib));
@@ -1166,7 +1262,7 @@ Expected<void> Storage::create_index(Index ix)
              .refs = {ix.schema, DefaultTablespaceOid, t->oid}, .containers = {ix.ctr}, .sql = ix.sql};
     o.ixparent = ix.parent;   // P1c2a
     o.ixinvalid = !ix.valid;
-    o.def = index_def_or_none(ix, *t);
+    o.def = index_def_or_none(ix, *t, m.cat());
     LOGOS_TRY(ix.oid, m.add_object(o));
     if (ix.unique && !ix.derived()) {
         t->uniques.push_back(UniqueKey{ix.name, ix.cols, ix.ctr, false, true, {}, false, false, ix.include});
@@ -1290,12 +1386,12 @@ std::optional<uint64_t> relation_rid(const auto& cat, std::string_view key)
 // S5 (docs/sql-stored-expressions-design.md): a table's trigger's WHEN as its object
 // keeps it, over the table's attnums; none without one, or when its tree cannot be made
 // (a system column: its SQL then).
-lw::WritCtr when_def_or_none(const auto& tables, std::string_view key, const Trigger& tr)
+lw::WritCtr when_def_or_none(const Catalog& c, std::string_view key, const Trigger& tr)
 {
     if (tr.when.empty()) return {};
-    auto it = tables.find(key);
-    if (it == tables.end()) return {};
-    auto d = l3::when_tree(tr.when, *it->second);
+    auto it = c.tables.find(key);
+    if (it == c.tables.end()) return {};
+    auto d = l3::when_tree(tr.when, *it->second, &c);
     return d ? d->doc() : lw::WritCtr{};
 }
 
@@ -1308,7 +1404,7 @@ Expected<void> Storage::create_trigger(std::string_view key, Trigger tr, std::st
     uint64_t schema = 0, rel = 0;
     auto* trs = m.wtriggers(key, schema, rel);
     ObjDoc o = m.trigger_doc(schema, rel, tr, std::move(sql));
-    o.def = when_def_or_none(m.cat().tables, key, tr);
+    o.def = when_def_or_none(m.cat(), key, tr);
     LOGOS_TRY(tr.oid, m.add_object(o));
     auto at = std::ranges::lower_bound(*trs, tr.name, {}, &Trigger::name);
     trs->insert(at, std::move(tr));
@@ -1343,7 +1439,7 @@ Expected<void> Storage::replace_trigger(std::string_view key, std::string_view n
     auto f = std::ranges::find(*trs, name, &Trigger::name);
     if (f == trs->end()) return make_error(ErrorCode::NOT_FOUND, "no trigger {} of {}", name, key);
     ObjDoc o = m.trigger_doc(schema, rel, tr, std::move(sql));
-    o.def = when_def_or_none(m.cat().tables, key, tr);
+    o.def = when_def_or_none(m.cat(), key, tr);
     o.pg_oid = catalog().pg_oid(f->oid);
     LOGOS_TRY_VOID(m.remove_object(f->oid));
     trs->erase(f);
@@ -1719,6 +1815,7 @@ Expected<void> Storage::rename(std::string_view key, std::string_view to)
         return make_error(ErrorCode::INVALID_ARGUMENT, "no relation {}", key);
     }
     LOGOS_TRY_VOID(m.write_on(temp_id(oid)));
+    const auto before = storage_impl::defs_before(m.cat());   // S4b: its ::regclass constants'
     const std::string from_key(key);
     const std::string dest(to);
     const std::string dest_key = rel_key(schema, dest);
@@ -1807,6 +1904,7 @@ Expected<void> Storage::rename(std::string_view key, std::string_view to)
         v.sql = sql;
         v.query = stmts[0]->query;
     }
+    LOGOS_TRY_VOID(storage_impl::reread_dependents(m, before));   // S4b
     catalog_->version++;
     return {};
 }

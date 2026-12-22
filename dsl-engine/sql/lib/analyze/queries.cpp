@@ -1351,6 +1351,11 @@ constexpr BuiltinProc BuiltinProcs[] = {
 };
 }   // namespace binder_impl
 
+bool pg_builtin_function_named(std::string_view name) noexcept
+{
+    return std::ranges::binary_search(BuiltinProcs, name, {}, &BuiltinProc::name);
+}
+
 Unexpected missing_function(std::string_view signature, std::string_view name, size_t nargs)
 {
     // func_lookup_failure_details: no function of the name, none of the

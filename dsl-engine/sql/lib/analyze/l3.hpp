@@ -53,6 +53,9 @@ struct Scope {
     bool domain{};
     // A trigger's WHEN (S5): NEW.x and OLD.x the table's columns, NEW and OLD its rows.
     bool trigger{};
+    // S4b: references resolved by it (a user function's, a user type's, a ::regclass
+    // relation's RID) and read back with the names they have in it; null: by name.
+    const Catalog* cat{};
 };
 
 // A tree: its document and its root.
@@ -85,13 +88,13 @@ uint64_t hash(const Tree& t) noexcept;
 // An index's definition over its table's attnums (S3): a document whose root is an
 // IndexDef; the index made back from one (its keys, expressions, predicate, options; not
 // its name, container, parent or validity, which are its catalog object's).
-Expected<logos::writ::WritCtr> index_def(const Index& ix, const Table& t);
-Expected<void> index_from_def(const logos::writ::Object& def, const Table& t, Index& ix);
+Expected<logos::writ::WritCtr> index_def(const Index& ix, const Table& t, const Catalog* c = nullptr);
+Expected<void> index_from_def(const logos::writ::Object& def, const Table& t, Index& ix, const Catalog* c = nullptr);
 
 // A trigger's WHEN, its text as the trigger keeps it, as a tree over t's columns (S5);
 // and the text of a tree over t's names now (the deparse).
-Expected<Tree> when_tree(std::string_view when, const Table& t);
-Expected<std::string> when_text(const ir::Expr& e, const Table& t);
+Expected<Tree> when_tree(std::string_view when, const Table& t, const Catalog* c = nullptr);
+Expected<std::string> when_text(const ir::Expr& e, const Table& t, const Catalog* c = nullptr);
 
 // Whether a and b over s are one expression: their trees are equal (D5). False when
 // either is no tree over s (a column not in it, a part L3 does not hold).
@@ -116,6 +119,22 @@ Expected<logos::writ::WritCtr> table_def(const Table& t, const Catalog& c);
 Expected<void> table_from_def(const logos::writ::Object& def, const Catalog& c, Table& t);
 // Where two definitions differ (L4's check): "" when they are one.
 std::string table_def_diff(const logos::writ::Object& a, const logos::writ::Object& b);
+
+// S4b: the expressions of t (its own DEFAULTs, generated columns, CHECKs, partition key)
+// made again from a definition of it, their references by RID with their names in c; the
+// rest of t kept. Likewise a domain's (DEFAULT, CHECKs) and an index's (keys, predicate).
+Expected<void> reread_expressions(const logos::writ::Object& def, const Catalog& c, Table& t);
+Expected<void> reread_domain_expressions(const logos::writ::Object& def, const Catalog& c, UserType& u);
+Expected<void> reread_index_expressions(const logos::writ::Object& def, const Table& t, const Catalog& c, Index& ix);
+// The text of each expression of t, of u, of ix, in a fixed order of places; and one
+// place's expression taken from another version of it: what a reread changed, taken
+// alone (a sequence's rename sets its defaults' text itself).
+std::vector<std::string> expression_texts(const Table& t);
+std::vector<std::string> expression_texts(const UserType& u);
+std::vector<std::string> expression_texts(const Index& ix);
+void take_expression(Table& t, const Table& from, size_t place);
+void take_expression(UserType& u, const UserType& from, size_t place);
+void take_expression(Index& ix, const Index& from, size_t place);
 
 // S4: a domain as its definition (a DomainDef), and the domain a definition makes (its
 // name, schema, OID and SQL the caller's); where two differ ("" none).

@@ -643,6 +643,8 @@ bool immutable_after_planning(StoreAccess& st, const BExpr& e, int depth = 0);
 // G5 (F59): PostgreSQL's 42883 of a call no function matches, its DETAIL by
 // PostgreSQL's functions of the name (lib/types/pg_builtin_procs.inc).
 Unexpected missing_function(std::string_view signature, std::string_view name, size_t nargs);
+// Whether PostgreSQL has a built-in function of the name (pg_builtin_procs.inc).
+bool pg_builtin_function_named(std::string_view name) noexcept;
 
 // G3b: a domain's check (null: its NOT NULL) as an expression over a column
 // (VALUE the column).

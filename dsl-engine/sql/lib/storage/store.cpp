@@ -915,12 +915,14 @@ Expected<void> Storage::Impl::load()
             u->name = o.name;
             LOGOS_TRY_VOID(l3::domain_from_def(o.def.root_object(), wcat(), *u));
 #ifndef NDEBUG
-            // L4: the definition is the domain its SQL makes.
-            LOGOS_TRY(auto r, replay());
-            r->name = o.name;
-            LOGOS_TRY(auto rd, l3::domain_def(*r, wcat()));
-            if (auto diff = l3::domain_def_diff(o.def.root_object(), rd.root_object()); !diff.empty()) {
-                return sql_error("XX000", std::format("domain {}: its definition is not the domain its SQL makes: {}", o.name, diff));
+            // L4: the definition is the domain its SQL makes (S4b: one a rename made stale not).
+            if (!o.hstale) {
+                LOGOS_TRY(auto r, replay());
+                r->name = o.name;
+                LOGOS_TRY(auto rd, l3::domain_def(*r, wcat()));
+                if (auto diff = l3::domain_def_diff(o.def.root_object(), rd.root_object()); !diff.empty()) {
+                    return sql_error("XX000", std::format("domain {}: its definition is not the domain its SQL makes: {}", o.name, diff));
+                }
             }
 #endif
         }
@@ -990,7 +992,7 @@ Expected<void> Storage::Impl::load()
             }
             if (t == wcat().tables.end()) return false;   // P1e: a partition's, loaded later
             ix.table = t->first;
-            LOGOS_TRY_VOID(l3::index_from_def(o.def.root_object(), *t->second, ix));
+            LOGOS_TRY_VOID(l3::index_from_def(o.def.root_object(), *t->second, ix, &wcat()));
             LOGOS_TRY_VOID(l3::check_index(*t->second, ix));
             ix.ctr = o.containers.empty() ? 0 : o.containers[0];
             ix.parent = o.ixparent;   // P1c2a
@@ -1065,8 +1067,10 @@ Expected<void> Storage::Impl::load()
 #ifndef NDEBUG
                 // L4: the definition is the table its SQL makes, checked at the load's
                 // end (its sequences' defaults set then).
-                LOGOS_TRY(auto r, replay());
-                l4_checks.emplace_back(std::move(r), &o);
+                if (!o.hstale) {   // (S4b: a history a rename made stale is not the table)
+                    LOGOS_TRY(auto r, replay());
+                    l4_checks.emplace_back(std::move(r), &o);
+                }
 #endif
             }
             else {
