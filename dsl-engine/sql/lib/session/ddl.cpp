@@ -869,6 +869,25 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
             std::string sql = policy_sql(n);
             LOGOS_TRY_VOID(st.replace_policy(key, name, std::move(n), std::move(sql)));
         }
+        // S5 (docs/sql-stored-expressions-design.md): the triggers' WHEN read the
+        // column by its new name: each a tree over the table's attnums, read back over
+        // the new names (it was left naming the old one, the trigger failing at its
+        // next firing).
+        for (const auto& tr: t->triggers) {
+            if (tr.when.empty()) continue;
+            auto tree = l3::when_tree(tr.when, *t);
+            if (!tree) continue;   // a system column's: not a tree (its text as it was)
+            LOGOS_TRY(auto was, l3::when_text(tree->root(), *t));
+            LOGOS_TRY(auto when, l3::when_text(tree->root(), *nt));
+            if (when == was) continue;   // not of the column
+            Trigger n = tr;
+            n.when = std::move(when);
+            n.when_fn = std::make_shared<TriggerWhen>();
+            auto cur = st.catalog().table(key);
+            std::string sql = trigger_def(st, *cur, n);
+            const std::string name = n.name;
+            LOGOS_TRY_VOID(st.replace_trigger(key, name, std::move(n), std::move(sql)));
+        }
         return check_readers();
     }
     LOGOS_TRY(auto all, st.read(*t));

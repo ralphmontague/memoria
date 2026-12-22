@@ -4,6 +4,8 @@
 // attnums. No positions: equal trees are equal meanings (writ_equal, writ_hash). Codes in
 // their own category, CAT_L3 = 0x0003 << 48.
 //
+// And the definitions that hold them (S3: an index's).
+//
 // S1: columns are resolved; types, functions and collations keep their names as written
 // (S3, S4 resolve them, when the trees are stored).
 #![no_main]
@@ -21,8 +23,9 @@ use logos.mem.writ.el_ir;
 // A constant: ast::Lit's kind (null 0, integer 1, decimal 2, string 3, boolean 4, bitstr 5)
 // and its text (a string's without quotes).
 pub schema Lit : code(0x0003000000000001) { kind: u8 = 1, text: Option<&str> = 2 }
-// A column of the definition's table by attnum (a domain's VALUE: 0).
-pub schema ColRef : code(0x0003000000000002) { attnum: i32 = 1 }
+// A column of the definition's table by attnum (a domain's VALUE: 0); in a trigger's WHEN,
+// of its NEW (side 1) or OLD (side 2) row, attnum 0 the whole row.
+pub schema ColRef : code(0x0003000000000002) { attnum: i32 = 1, side: Option<u8> = 2 }
 pub schema Unary : code(0x0003000000000003) { op: &str = 1, arg: WRef<Expr> = 2 }
 pub schema Binary : code(0x0003000000000004) { op: &str = 1, lhs: WRef<Expr> = 2, rhs: WRef<Expr> = 3 }
 // A call: its name as written, lower case (qualified: s.f); a named argument's name, ""
@@ -84,6 +87,24 @@ pub schema JsonFormat : code(0x0003000000000015) { json: Option<u8> = 1, encodin
 // ON EMPTY / ON ERROR: its kind; DEFAULT's expression by its index in the arguments.
 pub schema JsonBehavior : code(0x0003000000000016) { kind: &str = 1, def: Option<i32> = 2 }
 
+// An index's definition (S3): its keys (a column by attnum, or an expression), its
+// INCLUDE columns, its predicate, its method's and keys' options, its storage parameters.
+// Its container, parent and validity are its catalog object's.
+pub schema IndexDef : code(0x0003000000000020) {
+    keys: WSeq<WRef<IndexKey>> = 1, include: Option<WSeq<WRef<ColRef>>> = 2,
+    predicate: Option<WRef<Expr>> = 3, unique: Option<u8> = 4,
+    // gin or gist (built as GIN); absent: btree.
+    method: Option<&str> = 5, opclass: Option<&str> = 6, opclass_params: Option<WSeq<WRef<Param>>> = 7,
+    nulls_not_distinct: Option<u8> = 8, reloptions: Option<WSeq<WRef<Param>>> = 9
+}
+// A key: a column (attnum) or an expression; a btree key's operator class as written;
+// its options (indoption: 1 DESC, 2 NULLS FIRST).
+pub schema IndexKey : code(0x0003000000000021) {
+    attnum: Option<i32> = 1, expr: Option<WRef<Expr>> = 2, opclass: Option<&str> = 3, option: Option<i32> = 4
+}
+// name = value, as written.
+pub schema Param : code(0x0003000000000022) { name: &str = 1, value: &str = 2 }
+
 pub schema enum Expr {
     Lit(Lit), ColRef(ColRef), Unary(Unary), Binary(Binary), Func(Func), Case(Case), Cast(Cast),
     Is(Is), Between(Between), InList(InList), Like(Like), Row(Row), Array(Array),
@@ -95,3 +116,6 @@ export Name;
 export TypeRef;
 export JsonFormat;
 export JsonBehavior;
+export IndexDef;
+export IndexKey;
+export Param;

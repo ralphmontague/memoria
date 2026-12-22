@@ -16,6 +16,8 @@
 #include "analyze.hpp"
 #include "../front/front.hpp"
 
+#include <memoria/sql/parser.hpp>
+
 #include <logos/writ/semantics.hpp>
 
 #include <algorithm>
@@ -266,6 +268,7 @@ private:
     Expected<ir::Expr> column(const ast::Expr& e)
     {
         if (e.star) return not_held("a whole-row reference");
+        if (s_.trigger) return trigger_column(e);
         if (s_.domain) {
             if (!e.qual.empty() || e.text != "value") return sql_error("42703", std::format("column \"{}\" does not exist", e.text));
             LOGOS_TRY(auto n, ir::ColRef::make(doc_));
@@ -279,6 +282,30 @@ private:
             if (t.cols[i].name != e.text) continue;
             LOGOS_TRY(auto n, ir::ColRef::make(doc_));
             LOGOS_TRY_VOID(n.set_attnum(attnum_of(t, i)));
+            return ir::Expr(n);
+        }
+        return sql_error("42703", std::format("column \"{}\" does not exist", e.text));
+    }
+
+    // NEW.x, OLD.x: the table's column x of that row; NEW, OLD: the row.
+    Expected<ir::Expr> trigger_column(const ast::Expr& e)
+    {
+        auto side_of = [](std::string_view q) -> uint8_t { return q == "new" ? 1 : q == "old" ? 2 : 0; };
+        LOGOS_TRY(auto n, ir::ColRef::make(doc_));
+        if (e.qual.empty()) {
+            const uint8_t side = side_of(e.text);
+            if (!side) return not_held("a WHEN's column of no row");
+            LOGOS_TRY_VOID(n.set_attnum(0));
+            LOGOS_TRY_VOID(n.set_side(side));
+            return ir::Expr(n);
+        }
+        const uint8_t side = side_of(e.qual);
+        if (!side) return not_held("a WHEN's column of no row");
+        const Table& t = *s_.table;
+        for (size_t i = 0; i < t.cols.size(); i++) {
+            if (t.cols[i].name != e.text) continue;
+            LOGOS_TRY_VOID(n.set_attnum(attnum_of(t, i)));
+            LOGOS_TRY_VOID(n.set_side(side));
             return ir::Expr(n);
         }
         return sql_error("42703", std::format("column \"{}\" does not exist", e.text));
@@ -372,6 +399,14 @@ public:
             },
             [&](const ir::ColRef& n) -> Expected<void> {
                 e->kind = EK::column;
+                if (auto side = n.side()) {
+                    const std::string row = *side == 2 ? "old" : "new";
+                    if (n.attnum() == 0) {
+                        e->text = row;
+                        return {};
+                    }
+                    e->qual = row;
+                }
                 if (s_.domain) {
                     e->text = "value";
                     return {};
@@ -615,6 +650,160 @@ bool equal(const Tree& a, const Tree& b) noexcept
 uint64_t hash(const Tree& t) noexcept
 {
     return lw::writ_hash(t.root_value());
+}
+
+Expected<lw::WritCtr> index_def(const Index& ix, const Table& t)
+{
+    LOGOS_TRY(auto doc, lw::WritCtr::make(256));
+    const Scope s{&t};
+    Writer w(doc, s);
+    auto col = [&](int pos) -> Expected<int32_t> {
+        if (pos < 0 || size_t(pos) >= t.cols.size()) return sql_error("XX000", std::format("index {}: a column of no position {}", ix.name, pos));
+        return int32_t(attnum_of(t, size_t(pos)));
+    };
+    auto params = [&](const std::vector<std::pair<std::string, std::string>>& xs) -> Expected<Seq<ir::Param>> {
+        LOGOS_TRY(auto r, Seq<ir::Param>::make(doc, xs.size()));
+        for (const auto& [n, v]: xs) {
+            LOGOS_TRY(auto p, ir::Param::make(doc));
+            LOGOS_TRY_VOID(p.set_name(n));
+            LOGOS_TRY_VOID(p.set_value(v));
+            LOGOS_TRY_VOID(r.push_back(p));
+        }
+        return r;
+    };
+    LOGOS_TRY(auto d, ir::IndexDef::make(doc));
+    LOGOS_TRY(auto keys, Seq<ir::IndexKey>::make(doc, ix.cols.size()));
+    for (size_t i = 0; i < ix.cols.size(); i++) {
+        LOGOS_TRY(auto k, ir::IndexKey::make(doc));
+        const ast::Expr* e = i < ix.exprs.size() ? ix.exprs[i].get() : nullptr;
+        if (e) {
+            LOGOS_TRY(auto x, w.expr(*e));
+            LOGOS_TRY_VOID(k.set_expr(x));
+        }
+        else {
+            LOGOS_TRY(auto a, col(ix.cols[i]));
+            LOGOS_TRY_VOID(k.set_attnum(a));
+        }
+        if (i < ix.opclasses.size()) {
+            LOGOS_TRY_VOID(k.set_opclass(text(ix.opclasses[i])));
+        }
+        if (i < ix.options.size() && ix.options[i]) {
+            LOGOS_TRY_VOID(k.set_option(int32_t(ix.options[i])));
+        }
+        LOGOS_TRY_VOID(keys.push_back(k));
+    }
+    LOGOS_TRY_VOID(d.set_keys(keys));
+    if (!ix.include.empty()) {
+        LOGOS_TRY(auto inc, Seq<ir::ColRef>::make(doc, ix.include.size()));
+        for (int c: ix.include) {
+            LOGOS_TRY(auto r, ir::ColRef::make(doc));
+            LOGOS_TRY(auto a, col(c));
+            LOGOS_TRY_VOID(r.set_attnum(a));
+            LOGOS_TRY_VOID(inc.push_back(r));
+        }
+        LOGOS_TRY_VOID(d.set_include(inc));
+    }
+    if (ix.where) {
+        LOGOS_TRY(auto x, w.expr(*ix.where));
+        LOGOS_TRY_VOID(d.set_predicate(x));
+    }
+    LOGOS_TRY_VOID(d.set_unique(flag(ix.unique)));
+    if (ix.gin) {
+        LOGOS_TRY_VOID(d.set_method(std::string_view(ix.gist ? "gist" : "gin")));
+    }
+    LOGOS_TRY_VOID(d.set_opclass(text(ix.opclass)));
+    if (!ix.opclass_params.empty()) {
+        LOGOS_TRY(auto ps, params(ix.opclass_params));
+        LOGOS_TRY_VOID(d.set_opclass_params(ps));
+    }
+    LOGOS_TRY_VOID(d.set_nulls_not_distinct(flag(ix.nulls_not_distinct)));
+    if (!ix.reloptions.empty()) {
+        LOGOS_TRY(auto ps, params(ix.reloptions));
+        LOGOS_TRY_VOID(d.set_reloptions(ps));
+    }
+    doc.set_root(d.idl_map_.to_anyval());
+    return doc;
+}
+
+Expected<void> index_from_def(const lw::Object& def, const Table& t, Index& ix)
+{
+    auto d = ir::IndexDef::view(def);
+    if (!d) return sql_error("XX000", std::format("index {}: its definition is not an index's", ix.name));
+    const Scope s{&t};
+    auto pos = [&](int32_t attnum) -> Expected<int> {
+        const int c = column_at(t, int16_t(attnum));
+        if (c < 0) return sql_error("XX000", std::format("index {}: its column of attnum {} is not its table's", ix.name, attnum));
+        return c;
+    };
+    auto params = [](const std::optional<Seq<ir::Param>>& ps) {
+        std::vector<std::pair<std::string, std::string>> r;
+        if (!ps) return r;
+        for (uint64_t i = 0; i < ps->size(); i++) r.emplace_back((*ps)[i].name(), (*ps)[i].value());
+        return r;
+    };
+    ix.cols.clear();
+    ix.exprs.clear();
+    ix.options.clear();
+    ix.opclasses.clear();
+    const auto keys = d->keys();
+    bool any_opclass = false, any_option = false;
+    for (uint64_t i = 0; i < keys.size(); i++) {
+        const ir::IndexKey k = keys[i];
+        if (auto x = k.expr()) {
+            LOGOS_TRY(auto e, to_ast(*x, s));
+            ix.cols.push_back(-1);
+            ix.exprs.push_back(std::move(e));
+        }
+        else {
+            LOGOS_TRY(auto c, pos(k.attnum().value_or(0)));
+            ix.cols.push_back(c);
+            ix.exprs.push_back(nullptr);
+        }
+        const auto oc = k.opclass();
+        ix.opclasses.emplace_back(oc ? std::string(*oc) : std::string());
+        any_opclass = any_opclass || oc;
+        ix.options.push_back(int16_t(k.option().value_or(0)));
+        any_option = any_option || k.option();
+    }
+    if (!any_opclass) ix.opclasses.clear();
+    if (!any_option) ix.options.clear();
+    ix.include.clear();
+    if (auto inc = d->include()) {
+        for (uint64_t i = 0; i < inc->size(); i++) {
+            LOGOS_TRY(auto c, pos((*inc)[i].attnum()));
+            ix.include.push_back(c);
+        }
+    }
+    ix.where = nullptr;
+    if (auto p = d->predicate()) {
+        LOGOS_TRY(ix.where, to_ast(*p, s));
+    }
+    ix.unique = d->unique().has_value();
+    const auto m = d->method();
+    ix.gin = m && (*m == "gin" || *m == "gist");
+    ix.gist = m && *m == "gist";
+    const auto oc = d->opclass();
+    ix.opclass = oc ? std::string(*oc) : std::string();
+    ix.opclass_params = params(d->opclass_params());
+    ix.nulls_not_distinct = d->nulls_not_distinct().has_value();
+    ix.reloptions = params(d->reloptions());
+    if (!ix.derived()) ix.exprs.clear();
+    return {};
+}
+
+Expected<Tree> when_tree(std::string_view when, const Table& t)
+{
+    LOGOS_TRY(auto stmts, parse_sql("SELECT " + std::string(when)));
+    if (stmts.size() != 1 || !stmts[0]->query || stmts[0]->query->items.size() != 1 || !stmts[0]->query->items[0].expr) {
+        return sql_error("XX000", std::format("a trigger's WHEN is not one expression: {}", when));
+    }
+    return of(*stmts[0]->query->items[0].expr, Scope{&t, false, true});
+}
+
+Expected<std::string> when_text(const ir::Expr& e, const Table& t)
+{
+    LOGOS_TRY(auto a, to_ast(e, Scope{&t, false, true}));
+    return expr_sql_text(*a);
 }
 
 bool same(const ast::Expr& a, const ast::Expr& b, const Scope& s)

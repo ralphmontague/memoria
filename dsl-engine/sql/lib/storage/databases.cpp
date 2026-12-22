@@ -15,6 +15,7 @@
 // The table model (docs/sql-architecture-design.md, M1): databases' attributes (CL5), relations' changes.
 
 #include "internal.hpp"
+#include "../analyze/l3.hpp"
 
 namespace memoria::sql {
 
@@ -552,6 +553,14 @@ bool rename_index_columns(Index& ix, const Table& before, const Table& after, bo
     return true;
 }
 
+// S3 (docs/sql-stored-expressions-design.md): an index's definition as its object
+// keeps it; none when its tree cannot be made (a column it reads gone): its SQL then.
+lw::WritCtr index_def_or_none(const Index& ix, const Table& t)
+{
+    auto d = l3::index_def(ix, t);
+    return d ? std::move(*d) : lw::WritCtr{};
+}
+
 std::string index_sql(const Index& ix, const Table& t, std::string_view schema)
 {
     std::string sql = std::format("CREATE {}INDEX {} ON {}.{} {}(", ix.unique ? "UNIQUE " : "", sql_ident(ix.name),
@@ -765,6 +774,7 @@ Expected<void> Storage::redefine(std::string_view key, std::shared_ptr<Table> nt
         ix.sql = index_sql(ix, *nt, schema);
         LOGOS_TRY(auto io, m.object(ix.oid));
         io.sql = ix.sql;
+        io.def = index_def_or_none(ix, *nt);
         LOGOS_TRY(auto ib, Impl::encode(io));
         LOGOS_TRY_VOID(m.obj_update(ix.oid, ib));
     }
@@ -790,6 +800,7 @@ Expected<void> Storage::set_index_options(std::string_view key, std::vector<std:
     ix.sql = index_sql(ix, *tt->second, catalog().schema_name(tt->second->schema));
     LOGOS_TRY(auto io, m.object(ix.oid));
     io.sql = ix.sql;
+    io.def = index_def_or_none(ix, *tt->second);
     LOGOS_TRY(auto ib, Impl::encode(io));
     LOGOS_TRY_VOID(m.obj_update(ix.oid, ib));
     catalog_->version++;
@@ -1037,6 +1048,7 @@ Expected<void> Storage::rebuild(std::string_view key, std::shared_ptr<Table> nt,
         }
         LOGOS_TRY(auto io, m.object(ix.oid));
         io.sql = ix.sql;
+        io.def = index_def_or_none(ix, *nt);
         io.containers = {ix.ctr};
         LOGOS_TRY(auto ib, Impl::encode(io));
         LOGOS_TRY_VOID(m.obj_update(ix.oid, ib));
@@ -1121,6 +1133,7 @@ Expected<void> Storage::create_index(Index ix)
              .refs = {ix.schema, DefaultTablespaceOid, t->oid}, .containers = {ix.ctr}, .sql = ix.sql};
     o.ixparent = ix.parent;   // P1c2a
     o.ixinvalid = !ix.valid;
+    o.def = index_def_or_none(ix, *t);
     LOGOS_TRY(ix.oid, m.add_object(o));
     if (ix.unique && !ix.derived()) {
         t->uniques.push_back(UniqueKey{ix.name, ix.cols, ix.ctr, false, true, {}, false, false, ix.include});
@@ -1240,6 +1253,18 @@ std::optional<uint64_t> relation_rid(const auto& cat, std::string_view key)
 }
 }   // namespace storage_impl
 
+// S5 (docs/sql-stored-expressions-design.md): a table's trigger's WHEN as its object
+// keeps it, over the table's attnums; none without one, or when its tree cannot be made
+// (a system column: its SQL then).
+lw::WritCtr when_def_or_none(const auto& tables, std::string_view key, const Trigger& tr)
+{
+    if (tr.when.empty()) return {};
+    auto it = tables.find(key);
+    if (it == tables.end()) return {};
+    auto d = l3::when_tree(tr.when, *it->second);
+    return d ? d->doc() : lw::WritCtr{};
+}
+
 Expected<void> Storage::create_trigger(std::string_view key, Trigger tr, std::string sql)
 {
     auto& m = *impl_;
@@ -1248,7 +1273,9 @@ Expected<void> Storage::create_trigger(std::string_view key, Trigger tr, std::st
     LOGOS_TRY_VOID(m.write_on(temp_id(*rid)));
     uint64_t schema = 0, rel = 0;
     auto* trs = m.wtriggers(key, schema, rel);
-    LOGOS_TRY(tr.oid, m.add_object(m.trigger_doc(schema, rel, tr, std::move(sql))));
+    ObjDoc o = m.trigger_doc(schema, rel, tr, std::move(sql));
+    o.def = when_def_or_none(m.cat().tables, key, tr);
+    LOGOS_TRY(tr.oid, m.add_object(o));
     auto at = std::ranges::lower_bound(*trs, tr.name, {}, &Trigger::name);
     trs->insert(at, std::move(tr));
     catalog_->version++;
@@ -1282,6 +1309,7 @@ Expected<void> Storage::replace_trigger(std::string_view key, std::string_view n
     auto f = std::ranges::find(*trs, name, &Trigger::name);
     if (f == trs->end()) return make_error(ErrorCode::NOT_FOUND, "no trigger {} of {}", name, key);
     ObjDoc o = m.trigger_doc(schema, rel, tr, std::move(sql));
+    o.def = when_def_or_none(m.cat().tables, key, tr);
     o.pg_oid = catalog().pg_oid(f->oid);
     LOGOS_TRY_VOID(m.remove_object(f->oid));
     trs->erase(f);

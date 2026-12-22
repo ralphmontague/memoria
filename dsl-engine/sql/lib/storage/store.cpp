@@ -952,6 +952,30 @@ Expected<void> Storage::Impl::load()
     std::vector<std::pair<uint64_t, const ObjDoc*>> later;   // P1e
     // A table, index or view loaded; false: its parent partition or its table not yet.
     auto load_rel = [&](uint64_t oid, const ObjDoc& o) -> Expected<bool> {
+        if (o.kind == "index" && o.def) {
+            // S3 (docs/sql-stored-expressions-design.md): its definition, not its SQL parsed.
+            Index ix;
+            ix.oid = oid;
+            ix.name = o.name;
+            ix.schema = o.schema;
+            ix.sql = o.sql;
+            auto t = wcat().tables.end();
+            for (auto i = wcat().tables.begin(); i != wcat().tables.end(); ++i) {
+                if (!o.refs.empty() && i->second->oid == o.refs.back()) t = i;
+            }
+            if (t == wcat().tables.end()) return false;   // P1e: a partition's, loaded later
+            ix.table = t->first;
+            LOGOS_TRY_VOID(l3::index_from_def(o.def.root_object(), *t->second, ix));
+            LOGOS_TRY_VOID(l3::check_index(*t->second, ix));
+            ix.ctr = o.containers.empty() ? 0 : o.containers[0];
+            ix.parent = o.ixparent;   // P1c2a
+            ix.valid = !o.ixinvalid;
+            if (ix.unique && !ix.derived()) {
+                t->second->uniques.push_back(UniqueKey{ix.name, ix.cols, ix.ctr, false, true, {}, false, false, ix.include});
+            }
+            wcat().indexes.emplace(rel_key(ix.schema, ix.name), std::move(ix));
+            return true;
+        }
         LOGOS_TRY(auto stmts, parse_sql(o.sql));
         // A table's: its CREATE TABLE and the ALTER TABLEs since (T-h).
         if (stmts.empty() || (stmts.size() != 1 && o.kind != "table")) {

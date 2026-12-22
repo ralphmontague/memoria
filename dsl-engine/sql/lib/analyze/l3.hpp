@@ -50,6 +50,8 @@ namespace ir = memoria::sql::ir::l3;
 struct Scope {
     const Table* table{};
     bool domain{};
+    // A trigger's WHEN (S5): NEW.x and OLD.x the table's columns, NEW and OLD its rows.
+    bool trigger{};
 };
 
 // A tree: its document and its root.
@@ -78,6 +80,17 @@ Expected<ast::ExprP> to_ast(const ir::Expr& e, const Scope& s);
 // Writ's equality and hash of the trees.
 bool equal(const Tree& a, const Tree& b) noexcept;
 uint64_t hash(const Tree& t) noexcept;
+
+// An index's definition over its table's attnums (S3): a document whose root is an
+// IndexDef; the index made back from one (its keys, expressions, predicate, options; not
+// its name, container, parent or validity, which are its catalog object's).
+Expected<logos::writ::WritCtr> index_def(const Index& ix, const Table& t);
+Expected<void> index_from_def(const logos::writ::Object& def, const Table& t, Index& ix);
+
+// A trigger's WHEN, its text as the trigger keeps it, as a tree over t's columns (S5);
+// and the text of a tree over t's names now (the deparse).
+Expected<Tree> when_tree(std::string_view when, const Table& t);
+Expected<std::string> when_text(const ir::Expr& e, const Table& t);
 
 // Whether a and b over s are one expression: their trees are equal (D5). False when
 // either is no tree over s (a column not in it, a part L3 does not hold).

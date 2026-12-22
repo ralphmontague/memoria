@@ -223,3 +223,146 @@ TEST_CASE("sql l3: S2, CHECKs merge, indexes match and ON CONFLICT infers by tre
     CHECK(run(*db, "INSERT INTO u VALUES (1, 'x') ON CONFLICT ((lower(s))) WHERE a > -1 DO NOTHING") == "42P10");
     CHECK(run(*db, "INSERT INTO u VALUES (1, 'x') ON CONFLICT ((lower(s))) WHERE a > 1 DO NOTHING") == "ok");   // implies a > 0
 }
+
+// S3: an index's object keeps its definition (an IndexDef); a store's open reads it, not
+// its SQL. L4: the indexes after a reopen are the indexes before.
+#include <memoria/sql/value.hpp>
+
+#include <algorithm>
+#include <filesystem>
+#include <format>
+#include <unistd.h>
+
+namespace {
+
+std::vector<std::string> column_of(Database& db, const std::string& sql)
+{
+    std::vector<std::string> r;
+    auto st = db.prepare(sql);
+    REQUIRE(st);
+    while (true) {
+        auto more = st->step();
+        REQUIRE(more);
+        if (!*more) break;
+        r.push_back(format(st->column(0)).value_or("NULL"));
+    }
+    return r;
+}
+
+const char* IndexDefs = "SELECT indexname || ': ' || indexdef FROM pg_indexes WHERE schemaname = 'public' ORDER BY 1";
+
+}   // namespace
+
+TEST_CASE("sql l3: S3, indexes by their definitions after a reopen", "[sql][l3]")
+{
+    for (auto kind: {StoreKind::memory, StoreKind::oltp}) {
+        const char* dir = std::getenv("TMPDIR");
+        const auto path = std::filesystem::path(dir && *dir ? dir : "/tmp") / std::format("sql-l3-ix-{}-{}.db", int(kind), ::getpid());
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+        std::vector<std::string> before;
+        {
+            auto db = Database::open(path.string(), kind);
+            REQUIRE(db);
+            for (const char* s: {
+                     "CREATE TABLE t (a int, dropped int, b text, c numeric, j jsonb, v tsvector)",
+                     "ALTER TABLE t DROP COLUMN dropped",   // attnums with a gap
+                     "CREATE INDEX t_a ON t (a DESC NULLS LAST)",
+                     "CREATE UNIQUE INDEX t_lb ON t (lower(b)) WHERE a > 0 AND c IS NOT NULL",
+                     "CREATE INDEX t_inc ON t (a) INCLUDE (b, c)",
+                     "CREATE INDEX t_ops ON t (b text_pattern_ops, (a + 1) DESC)",
+                     "CREATE UNIQUE INDEX t_nnd ON t (a, b) NULLS NOT DISTINCT",
+                     "CREATE INDEX t_with ON t (c) WITH (fillfactor = 70)",
+                     "CREATE INDEX t_gin ON t USING gin (j jsonb_path_ops)",
+                     "CREATE INDEX t_gist ON t USING gist (v)",
+                     "INSERT INTO t VALUES (1, 'X', 1.5, '{\"k\": 1}', 'a b')",
+                 }) {
+                INFO(s);
+                CHECK(run(*db, s) == "ok");
+            }
+            before = column_of(*db, IndexDefs);
+            REQUIRE(before.size() == 8);
+            REQUIRE(db->close());
+        }
+        {
+            auto db = Database::open(path.string(), kind);
+            REQUIRE(db);
+            CHECK(column_of(*db, IndexDefs) == before);
+            // A renamed column: the definitions keep attnums; the text names the new name.
+            CHECK(run(*db, "ALTER TABLE t RENAME COLUMN b TO bb") == "ok");
+            CHECK(run(*db, "INSERT INTO t VALUES (2, 'x', 2, '{}', 'c')") == "23505");   // t_lb: lower('x')
+            REQUIRE(db->close());
+        }
+        {
+            auto db = Database::open(path.string(), kind);
+            REQUIRE(db);
+            auto after = column_of(*db, IndexDefs);
+            REQUIRE(after.size() == 8);
+            for (const auto& x: after) {
+                INFO(x);
+                CHECK(x.find("(b)") == std::string::npos);
+                CHECK(x.find("(b ") == std::string::npos);
+                CHECK(x.find(" b,") == std::string::npos);
+                CHECK(x.find("(b,") == std::string::npos);
+            }
+            CHECK(std::ranges::any_of(after, [](const std::string& x) { return x.find("lower(bb)") != std::string::npos; }));
+            CHECK(run(*db, "INSERT INTO t VALUES (3, 'X', 3, '{}', 'd')") == "23505");
+            REQUIRE(db->close());
+        }
+        std::filesystem::remove(path, ec);
+    }
+}
+
+// S5: a trigger's WHEN as a tree over the table's attnums, NEW's and OLD's.
+TEST_CASE("sql l3: S5, a trigger's WHEN after a rename of its column and a reopen", "[sql][l3]")
+{
+    for (auto kind: {StoreKind::memory, StoreKind::oltp}) {
+        const char* dir = std::getenv("TMPDIR");
+        const auto path = std::filesystem::path(dir && *dir ? dir : "/tmp") / std::format("sql-l3-tg-{}-{}.db", int(kind), ::getpid());
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+        const char* defs = "SELECT tgname || ': ' || pg_get_triggerdef(oid) FROM pg_trigger ORDER BY 1";
+        {
+            auto db = Database::open(path.string(), kind);
+            REQUIRE(db);
+            for (const char* s: {
+                     "CREATE TABLE t (a int, gone int, b int)",
+                     "ALTER TABLE t DROP COLUMN gone",
+                     "CREATE FUNCTION f() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.b := NEW.b + 1; RETURN NEW; END $$",
+                     "CREATE TRIGGER tg_a BEFORE INSERT ON t FOR EACH ROW WHEN (NEW.a > 0) EXECUTE FUNCTION f()",
+                     "CREATE TRIGGER tg_d BEFORE UPDATE ON t FOR EACH ROW WHEN (OLD.* IS DISTINCT FROM NEW.*) EXECUTE FUNCTION f()",
+                     "CREATE TRIGGER tg_r BEFORE UPDATE ON t FOR EACH ROW WHEN (OLD IS DISTINCT FROM NEW) EXECUTE FUNCTION f()",
+                     "INSERT INTO t VALUES (1, 0), (-1, 0)",
+                     // The bug S5 fixes: WHEN named the old column after the rename.
+                     "ALTER TABLE t RENAME COLUMN a TO c",
+                     "INSERT INTO t VALUES (2, 0), (-2, 0)",
+                 }) {
+                INFO(s);
+                CHECK(run(*db, s) == "ok");
+            }
+            CHECK(column_of(*db, "SELECT c || ':' || b FROM t ORDER BY c") == std::vector<std::string>{"-2:0", "-1:0", "1:1", "2:1"});
+            auto d = column_of(*db, defs);
+            REQUIRE(d.size() == 3);
+            CHECK(d[0].find("WHEN ((new.c > 0))") != std::string::npos);
+            REQUIRE(db->close());
+        }
+        {
+            auto db = Database::open(path.string(), kind);
+            REQUIRE(db);
+            CHECK(column_of(*db, defs)[0].find("WHEN ((new.c > 0))") != std::string::npos);
+            CHECK(run(*db, "ALTER TABLE t RENAME COLUMN c TO e") == "ok");
+            REQUIRE(db->close());
+        }
+        {
+            auto db = Database::open(path.string(), kind);
+            REQUIRE(db);
+            CHECK(column_of(*db, defs)[0].find("WHEN ((new.e > 0))") != std::string::npos);
+            CHECK(run(*db, "INSERT INTO t VALUES (3, 0)") == "ok");
+            CHECK(column_of(*db, "SELECT b FROM t WHERE e = 3") == std::vector<std::string>{"1"});
+            CHECK(run(*db, "UPDATE t SET b = 10 WHERE e = 3") == "ok");   // tg_d, tg_r: changed rows, b + 2
+            CHECK(column_of(*db, "SELECT b FROM t WHERE e = 3") == std::vector<std::string>{"12"});
+            REQUIRE(db->close());
+        }
+        std::filesystem::remove(path, ec);
+    }
+}

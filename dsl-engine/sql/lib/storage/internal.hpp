@@ -82,6 +82,10 @@
 #include <signal.h>
 #include <cctype>
 #include <cstring>
+#include "../analyze/l3.hpp"
+
+#include <logos/writ/clone.hpp>
+
 #include <format>
 #include <generator>
 #include <numeric>
@@ -144,6 +148,10 @@ struct ObjDoc {
     // each "<length>:<name>".
     std::vector<uint64_t> keys;
     std::string key_names;
+    // M2 (docs/sql-stored-expressions-design.md, S3): the object's definition as an L3
+    // tree (an index's IndexDef), its meaning; `sql` beside it its source, read by a
+    // build before S3. Null: none (an object written before S3, read from `sql`).
+    lw::WritCtr def;
     // The database object's: the next PostgreSQL OID (Catalog::next_pg; S-R9).
     uint64_t next_oid{};
     // The database object's: its OID among a server's databases
@@ -3226,6 +3234,12 @@ struct Storage::Impl {
             LOGOS_TRY(auto n, str_val(arena, o.key_names));
             LOGOS_TRY_VOID(map->put("keynames", n, arena));
         }
+        if (o.def) {
+            lw::DeepCopyState cs(doc.holder());
+            const lw::AnyVal d = lw::deep_copy_anyval(o.def.root(), cs);
+            if (d.is_null() || cs.failed) return make_error(ErrorCode::INTERNAL, "a catalog object's definition not copied");
+            LOGOS_TRY_VOID(map->put("def", d, arena));
+        }
         lw::AnyVal root;
         root.set_ref(map);
         doc.set_root(root);
@@ -3283,6 +3297,13 @@ struct Storage::Impl {
         o.ixparent = num("ixparent");
         o.ixinvalid = num("ixinvalid") != 0;
         o.keytree = str("keytree");
+        if (const lw::AnyVal d = map.get("def"); !d.is_null()) {
+            LOGOS_TRY(o.def, lw::WritCtr::make(256));
+            lw::DeepCopyState cs(o.def.holder());
+            const lw::AnyVal c = lw::deep_copy_anyval(d, cs);
+            if (c.is_null() || cs.failed) return make_error(ErrorCode::CORRUPT_DATA, "a catalog object's definition not read");
+            o.def.set_root(c);
+        }
         o.tgparent = str("tgparent");
         o.fkparent = str("fkparent");
         o.fkparts = str("fkparts");
@@ -3582,6 +3603,12 @@ struct Storage::Impl {
         LOGOS_TRY(auto stmts, parse_sql(o.sql));
         if (stmts.size() != 1 || stmts[0]->kind != ast::SK::create_trigger || !stmts[0]->trig) return bad();
         tr.when = stmts[0]->trig->when_text;
+        if (o.def && t) {
+            // S5: WHEN by its tree, over the columns' names now.
+            auto e = l3::ir::Expr::view(o.def.root_object());
+            if (!e) return bad();
+            LOGOS_TRY(tr.when, l3::when_text(*e, *t));
+        }
         tr.args = stmts[0]->trig->args;
         if (o.refs.size() == 2) {
             // FTS2: a built-in trigger function's, by its name.

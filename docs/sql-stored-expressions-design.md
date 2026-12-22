@@ -1,6 +1,6 @@
 # Stored expressions as resolved trees (M2)
 
-Status: draft 2026-12-22, being built: S1 and S2 built (M2 of [sql-architecture-design.md](sql-architecture-design.md);
+Status: draft 2026-12-22, being built: S1, S2, S3 and S5 built (M2 of [sql-architecture-design.md](sql-architecture-design.md);
 the IRs per [sql-ir-design.md](sql-ir-design.md)).
 
 A table's DEFAULTs, CHECKs, generated columns and partition key, an index's expressions and
@@ -56,7 +56,7 @@ its argument, which is already that text. No deparser exists from a bound `BExpr
 indexes and the policies, and appends the ALTER to the table's history. A trigger's WHEN is
 not renamed: after `ALTER TABLE t RENAME COLUMN a TO c`, a trigger `WHEN (NEW.a > 0)` fails at
 its next firing (`record "new" has no field "a"`), and `pg_get_triggerdef` still shows
-`new.a`; PostgreSQL shows `new.c` and fires. A sequence's rename rebuilds its dependents' defaults (`seq_default_set`).
+`new.a`; PostgreSQL shows `new.c` and fires. (Fixed by S5.) A sequence's rename rebuilds its dependents' defaults (`seq_default_set`).
 
 **No format version.** The catalog has no format number; old stores are read through optional
 fields and fallbacks (`pgoid` absent, `partition_legacy_keys`).
@@ -169,6 +169,8 @@ and names the object in CONTEXT. Two steps:
   later format, not in M2.
 - A format-2 store opened by an older build fails with a message naming the format, not a
   parse error.
+- (2026-12-22, S3) The number comes with S4, not S3: S3 and S5 keep `sql` beside the
+  definition, so an older build reads their objects as before.
 
 ## 3. Laws
 
@@ -228,17 +230,47 @@ Each step leaves the suite green.
    - The trees are made per comparison, not kept beside the ASTs: the probe shows no
      cost to keep them for (section 5).
 3. **S3. Indexes as definitions.** The index object stores its columns by attnum, its
-   expressions and predicate as trees, its options; `rename_index_columns` and the
-   re-deparse on `redefine` go. The format number (D8), and the migration of indexes.
+   expressions and predicate as trees, its options. Built 2026-12-22:
+   - `IndexDef`, `IndexKey`, `Param` in `lib/ir/l3.logos`; `l3::index_def` and
+     `l3::index_from_def`. The catalog object (`ObjDoc`) carries the definition as a
+     Writ subtree, `def`, beside `sql`.
+   - **`sql` stays, as the source (D6)**: the CREATE INDEX as written, regenerated
+     after a change (as before). A store's open reads `def` when there is one and parses
+     `sql` only for an object written before S3. A build before S3 ignores `def` and
+     reads `sql`, so S3 needs no format number: D8's number comes with the first object
+     whose `sql` is no longer enough for an older build.
+   - The definition is written wherever the object's SQL was (CREATE INDEX, a table's
+     redefinition, its rebuild, SET storage parameters): an ATTACH that maps a table's
+     columns to its new root's attnums rewrites it as it rewrote the text.
+   - An object written before S3 gets its `def` at its next write; it is not migrated at
+     the open (nothing needs it: its `sql` is read as before).
+   - `rename_index_columns` stays for the in-memory ASTs until M4: the binder reads
+     names.
+   - Test: `sql l3: S3`, an index of each kind (DESC NULLS LAST, an expression with a
+     predicate, INCLUDE, operator classes, NULLS NOT DISTINCT, WITH, gin, gist) over
+     attnums with a gap, its `pg_indexes.indexdef` after a reopen; a renamed column, then
+     a reopen: the uniqueness and the names hold.
 4. **S4. Tables and domains as definitions.** The table definition schema; the load without
    replay; DETACH and CREATE TABLE LIKE copy definitions instead of regenerating text;
    `seq_default_set` and `unqualify_checks` go. The migration of tables and domains. L3, L4, L5.
 5. **S5. Trigger WHEN as a tree**, over `ColRef{attnum, side}`: the rename of a column it
-   names works (the bug of section 1).
+   names works (the bug of section 1). Built 2026-12-22:
+   - `ColRef.side` (1 NEW, 2 OLD; attnum 0 the row: `OLD IS DISTINCT FROM NEW`);
+     `l3::when_tree` and `l3::when_text`.
+   - A table's trigger object keeps its WHEN's tree (`def`) beside its CREATE TRIGGER;
+     the open makes the trigger's WHEN text from the tree with the columns' names now.
+   - `ALTER TABLE ... RENAME COLUMN` reads each trigger's WHEN as a tree over the table
+     before and writes its text over the table after: a trigger whose WHEN names the
+     column is replaced (its text, its compiled condition dropped), the others are left.
+   - A WHEN of a system column (`NEW.ctid`) is no tree: its text, as before.
+   - Test: `sql l3: S5`, the section's case, a reopen, a second rename after it; `OLD.*`
+     and whole-row WHENs fire as before.
 6. **S6. Sources, maps, placed errors** (D6, D7). L6.
 
-S1 and S2 change nothing stored. S3 to S5 each migrate their objects, so S3 introduces the
-format number.
+S1 and S2 change nothing stored. S3 and S5 add a definition beside the object's SQL, which
+an older build ignores: no format number, no migration (an object gets its definition at
+its next write). S4 is the first step whose objects an older build cannot read (a table
+without its history), so S4 introduces the format number and the migration (D8).
 
 ## 5. Costs
 
