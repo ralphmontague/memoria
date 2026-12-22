@@ -498,26 +498,17 @@ Expected<void> Storage::replace_function(std::shared_ptr<Function> f)
     return {};
 }
 
-Expected<void> Storage::set_function_def(uint64_t rid, std::shared_ptr<const lw::WritCtr> def)
+Expected<void> Storage::set_function_def(uint64_t rid, std::shared_ptr<const lw::WritCtr> def, std::vector<uint64_t> refs)
 {
     auto& m = *impl_;
     auto it = m.wcat().functions.find(rid);
     if (it == m.wcat().functions.end()) return make_error(ErrorCode::INVALID_ARGUMENT, "no function {}", rid);
-    LOGOS_TRY_VOID(m.write_on(temp_id(rid)));
-    LOGOS_TRY(auto o, m.object(rid));
     auto nf = std::make_shared<Function>(*it->second);
-    o.def = {};
     nf->def_text.clear();
-    if (def) {
-        LOGOS_TRY(o.def, storage_impl::copy_def(*def));
-        LOGOS_TRY(nf->def_text, storage_impl::printed_body(nf->body_kind, *def, m.cat()));
-    }
+    if (def) { LOGOS_TRY(nf->def_text, storage_impl::printed_body(nf->body_kind, *def, m.cat())); }
     nf->def = std::move(def);
-    LOGOS_TRY(auto bytes, Impl::encode(o));
-    LOGOS_TRY_VOID(m.obj_update(rid, bytes));
-    it->second = std::move(nf);
-    catalog_->version++;
-    return {};
+    nf->refs = std::move(refs);   // Q6: its Depends keys (replace_function's)
+    return replace_function(std::move(nf));
 }
 
 

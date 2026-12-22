@@ -214,7 +214,7 @@ public:
                 if ((e.filter || !e.agg_order.empty()) && !in_query()) return not_held("an aggregate's FILTER or ORDER BY");
                 LOGOS_TRY(auto n, ir::Func::make(doc_));
                 LOGOS_TRY_VOID(n.set_name(e.op));
-                LOGOS_TRY(auto as, list(e.args, 0));
+                LOGOS_TRY(auto as, sequence_call(e) ? sequence_args(e) : list(e.args, 0));
                 LOGOS_TRY_VOID(n.set_args(as));
                 LOGOS_TRY_VOID(n.set_distinct(flag(e.distinct)));
                 LOGOS_TRY_VOID(n.set_star(flag(e.star)));
@@ -911,6 +911,37 @@ private:
         return expr(*e.args[i]);
     }
 
+    // M3 Q6: nextval('s'), currval's, setval's: in a query, a policy or a body (a record
+    // given), the built-in's literal argument is a regclass constant (PostgreSQL's): its
+    // relation by RID, as 's'::regclass's (followed by a rename, a dependency).
+    bool sequence_call(const ast::Expr& e) const
+    {
+        if (!s_.rec || !s_.cat || e.args.empty() || !e.args[0] || e.args[0]->kind != EK::literal || e.args[0]->lit != ast::Lit::string) return false;
+        std::string op = e.op;
+        for (auto& c: op) c = char(std::tolower(uint8_t(c)));
+        if (op.starts_with("pg_catalog.")) op = op.substr(11);
+        if (op != "nextval" && op != "currval" && op != "setval") return false;
+        auto it = s_.rec->nodes.find(&e);
+        return it == s_.rec->nodes.end() || it->second.kind != Resolution::K::function || !it->second.rid;   // not a user function
+    }
+
+    Expected<Seq<ir::Expr>> sequence_args(const ast::Expr& e)
+    {
+        LOGOS_TRY(auto r, Seq<ir::Expr>::make(doc_, e.args.size()));
+        const ast::Expr& x = *e.args[0];
+        LOGOS_TRY(auto l, ir::Lit::make(doc_));
+        LOGOS_TRY_VOID(l.set_kind(uint8_t(x.lit)));
+        LOGOS_TRY_VOID(l.set_text(text(x.text)));
+        if (auto rid = relation_rid(*s_.cat, x.text, s_.table)) { LOGOS_TRY_VOID(l.set_rel(*rid)); }
+        LOGOS_TRY_VOID(r.push_back(ir::Expr(l)));
+        for (size_t i = 1; i < e.args.size(); i++) {
+            if (!e.args[i]) return sql_error("XX000", "an L3 expression's list item is missing");
+            LOGOS_TRY(auto a, expr(*e.args[i]));
+            LOGOS_TRY_VOID(r.push_back(a));
+        }
+        return r;
+    }
+
     Expected<Seq<ir::Expr>> list(const std::vector<ast::ExprP>& xs, size_t from)
     {
         LOGOS_TRY(auto r, Seq<ir::Expr>::make(doc_, std::max<size_t>(1, xs.size() - std::min(from, xs.size()))));
@@ -1099,6 +1130,7 @@ public:
                 e->kind = EK::literal;
                 e->lit = ast::Lit(n.kind());
                 if (auto t = n.text()) e->text = std::string(*t);
+                if (auto rid = n.rel()) note(*rid);
                 if (auto rid = n.rel(); rid && s_.cat) {
                     // S4b: its name now. M3 Q2: in a query, the text as written while it names
                     // the relation still, else its name qualified (the constant is the plan's).
@@ -1125,6 +1157,7 @@ public:
                     e->text = "value";
                     return {};
                 }
+                if (!n.side() && s_.table) note(s_.table->oid, n.attnum());
                 const int i = column_at(*s_.table, int16_t(n.attnum()));
                 if (i < 0) return sql_error("XX000", std::format("an L3 tree names attnum {}, a column {} does not have", n.attnum(), s_.table->name));
                 e->text = s_.table->cols[size_t(i)].name;
@@ -1157,6 +1190,7 @@ public:
             [&](const ir::Func& n) -> Expected<void> {
                 e->kind = EK::func;
                 e->op = std::string(n.name());
+                if (auto rid = n.fn_rid()) note(*rid);
                 if (auto rid = n.fn_rid(); rid && s_.cat) {
                     // S4b: its name now; M3 Q2: in a query, qualified (a built-in of its name
                     // or another schema's function does not take it).
@@ -1551,6 +1585,7 @@ private:
         };
         LOGOS_TRY_VOID(x.visit(overloaded{
             [&](const ir::RelRange& n) -> Expected<void> {
+                note(n.rid());
                 auto r = rel_of(n.rid());
                 if (!r) return sql_error("XX000", std::format("an L3 query names relation {}, which the catalog does not have", n.rid()));
                 t->kind = ast::TableRef::K::table;
@@ -1599,6 +1634,7 @@ private:
                 const ir::Func f = n.call();
                 std::string name(f.name());
                 if (auto rid = f.fn_rid()) {
+                    note(*rid);
                     if (auto x = qualified_function(*rid)) name = std::move(*x);   // its name now
                 }
                 if (const auto dot = name.rfind('.'); dot != std::string::npos) {
@@ -1642,6 +1678,12 @@ private:
         return t;
     }
 
+    // M3 Q6: an object read, recorded in the scope's sink.
+    void note(uint64_t rid, int32_t attnum = 0) const
+    {
+        if (s_.refs) s_.refs->push_back(Ref{rid, attnum});
+    }
+
     Expected<void> var(ast::Expr& e, const ir::Var& n)
     {
         const uint32_t up = n.up().value_or(0);
@@ -1663,6 +1705,7 @@ private:
             return {};
         }
         if (r.table) {
+            if (attno > 0) note(r.table->oid, attno);
             const int i = column_at(*r.table, int16_t(attno));
             if (i < 0) return sql_error("XX000", std::format("an L3 tree names attnum {}, a column {} does not have", attno, r.table->name));
             e.text = size_t(i) < r.cols.size() ? r.cols[size_t(i)] : r.table->cols[size_t(i)].name;
@@ -1874,6 +1917,32 @@ Expected<std::vector<ast::QueryP>> func_body_ast(const lw::WritCtr& doc, const S
         LOGOS_TRY(auto q, Reader(s).query(qs[i]));
         r.push_back(std::move(q));
     }
+    return r;
+}
+
+Expected<std::vector<Ref>> refs_of(const lw::WritCtr& doc, DefKind kind, const Catalog& cat, const Table* table)
+{
+    std::vector<Ref> r;
+    Scope s;
+    s.cat = &cat;
+    s.table = table;
+    s.refs = &r;
+    Error err;
+    bool ok = true;
+    auto take = [&](auto&& x) {
+        if (!x) {
+            err = std::move(x.error());
+            ok = false;
+        }
+    };
+    switch (kind) {
+        case DefKind::query: take(query_ast(doc, s)); break;
+        case DefKind::policy: take(policy_ast(doc, s)); break;
+        case DefKind::body: take(func_body_ast(doc, s)); break;
+    }
+    if (!ok) return Unexpected(std::move(err));
+    std::ranges::sort(r);
+    r.erase(std::unique(r.begin(), r.end()), r.end());
     return r;
 }
 

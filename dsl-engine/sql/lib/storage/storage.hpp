@@ -443,7 +443,7 @@ public:
     Expected<void> create_function(std::shared_ptr<Function> f);
     Expected<void> replace_function(std::shared_ptr<Function> f);
     // M3 Q5: function `rid`'s body's tree (null: none), written to its object.
-    Expected<void> set_function_def(uint64_t rid, std::shared_ptr<const logos::writ::WritCtr> def);
+    Expected<void> set_function_def(uint64_t rid, std::shared_ptr<const logos::writ::WritCtr> def, std::vector<uint64_t> refs);
     Expected<void> drop_function(uint64_t rid);
 
     // ALTER SEQUENCE: the definition replaced (its object's SQL), the state kept.

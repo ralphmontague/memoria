@@ -820,6 +820,36 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
     std::vector<SqlType> pts;
     Binder b(st, pool, pts);
     BExprP conv;
+    // M3 Q5, Q6: the SQL-standard bodies whose trees read the column (PostgreSQL's
+    // prosqlbody dependency on it): ALTER COLUMN TYPE refused; DROP COLUMN refused, with
+    // CASCADE the functions dropped (their trees would name a column of no attnum).
+    if ((s.alter_op == "type" || s.alter_op == "drop") && t->find(s.column) >= 0) {
+        const int32_t attnum = attnum_of(*t, size_t(t->find(s.column)));
+        std::vector<std::pair<uint64_t, std::string>> fns;   // (RID, "function f(integer)")
+        for (const auto& [oid, f]: st.catalog().cat().functions) {
+            if (!f->def || std::ranges::find(f->refs, t->oid) == f->refs.end()) continue;
+            LOGOS_TRY(auto refs, l3::refs_of(*f->def, l3::DefKind::body, st.catalog().cat()));
+            if (std::ranges::find(refs, l3::Ref{t->oid, attnum}) == refs.end()) continue;
+            fns.emplace_back(oid, std::format("{} {}({})", f->kind == 'p' ? "procedure" : "function", f->name, function_args_text(*f, false, false, false)));
+        }
+        if (!fns.empty() && s.alter_op == "type") {
+            return sql_error_detail("0A000", "cannot alter type of a column used by function or procedure",
+                                    std::format("{} depends on column \"{}\"", fns[0].second, s.column));
+        }
+        if (!fns.empty() && !s.cascade) {
+            std::string detail;
+            for (const auto& [o, d]: fns) detail += (detail.empty() ? "" : "\n") + std::format("{} depends on column {} of table {}", d, s.column, t->name);
+            return sql_error_detail_hint("2BP01", std::format("cannot drop column {} of table {} because other objects depend on it", s.column, t->name),
+                                         detail, "Use DROP ... CASCADE to drop the dependent objects too.");
+        }
+        std::vector<std::string> named;
+        for (const auto& [o, d]: fns) {
+            LOGOS_TRY_VOID(st.drop_function(o));
+            p.engine->fn_bodies.erase(o);
+            named.push_back(d);
+        }
+        cascade_notice(p, named);
+    }
     if (s.alter_op == "type") { LOGOS_TRY(conv, type_conversion(*t, *nt, s, b)); }
     for (size_t i = 0; i < nt->cols.size(); i++) {   // G4: PostgreSQL's checks of the expressions
         if (!nt->cols[i].generated) continue;
@@ -1052,32 +1082,6 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
     }, all.second));
     for (const auto& n: pols) {
         LOGOS_TRY_VOID(st.drop_policy(key, n));
-    }
-    // M3 Q5: an SQL-standard body reading the column (its tree names its attnum, which
-    // reads back no more): refused, with CASCADE dropped (PostgreSQL's prosqlbody
-    // dependency on the column).
-    {
-        std::vector<std::pair<uint64_t, std::string>> fns;   // (RID, "function f(integer)")
-        l3::Scope sc;
-        sc.cat = &st.catalog().cat();
-        for (const auto& [oid, f]: st.catalog().cat().functions) {
-            if (!f->def || std::ranges::find(f->refs, t->oid) == f->refs.end()) continue;
-            if (l3::func_body_ast(*f->def, sc)) continue;
-            fns.emplace_back(oid, std::format("{} {}({})", f->kind == 'p' ? "procedure" : "function", f->name, function_args_text(*f, false, false, false)));
-        }
-        if (!fns.empty() && !s.cascade) {
-            std::string detail;
-            for (const auto& [o, d]: fns) detail += (detail.empty() ? "" : "\n") + std::format("{} depends on column {} of table {}", d, s.column, t->name);
-            return sql_error_detail_hint("2BP01", std::format("cannot drop column {} of table {} because other objects depend on it", s.column, t->name),
-                                         detail, "Use DROP ... CASCADE to drop the dependent objects too.");
-        }
-        std::vector<std::string> named;
-        for (const auto& [o, d]: fns) {
-            LOGOS_TRY_VOID(st.drop_function(o));
-            p.engine->fn_bodies.erase(o);
-            named.push_back(d);
-        }
-        cascade_notice(p, named);
     }
     return check_readers();
 }

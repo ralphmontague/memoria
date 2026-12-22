@@ -1564,7 +1564,19 @@ Expected<void> create_function(Prepared& p)
     }
     if (made->language == "sql") {   // M3 Q5
         LOGOS_TRY(auto tree, body_tree(*p.engine, *made));
-        if (tree) { LOGOS_TRY_VOID(st.set_function_def(made->oid, std::move(tree))); }
+        if (tree) {
+            // Q6: its dependencies the tree's objects, and its argument defaults' sequences
+            // (body_refs of it without its body), in place of the body's scans.
+            Function g = *made;
+            g.body_kind = 0;
+            g.body.clear();
+            LOGOS_TRY(auto refs, body_refs(st, g));
+            LOGOS_TRY(auto named, l3::refs_of(*tree, l3::DefKind::body, st.catalog().cat()));
+            for (const auto& r: named) {
+                if (r.rid != made->oid && std::ranges::find(refs, r.rid) == refs.end()) refs.push_back(r.rid);
+            }
+            LOGOS_TRY_VOID(st.set_function_def(made->oid, std::move(tree), std::move(refs)));
+        }
     }
     return {};
 }
@@ -1701,10 +1713,68 @@ Expected<void> drop_function(Prepared& p, Ctx& ctx)
                     if (uses) deps.push_back({o, described(st, node->key), node->key, 't', {}});
                 }
             }
+            // M3 Q6: a definition with a tree by the tree's objects (Q-L5: under
+            // check_resolutions, bound too and found alike), one without by binding it.
+            const bool law = Binder::check_resolutions.load(std::memory_order_relaxed);
+            auto named = [&](const logos::writ::WritCtr& def, l3::DefKind kind, const Table* t) -> Expected<bool> {
+                LOGOS_TRY(auto refs, l3::refs_of(def, kind, st.catalog().cat(), t));
+                return std::ranges::any_of(refs, [&](const l3::Ref& r) { return r.rid == f->oid; });
+            };
+            // The law's: binding a definition binds the views it reads, so it calls what
+            // they call; its tree names those views (PostgreSQL's dependency is on them).
+            std::map<uint64_t, bool> through_memo;
+            std::function<Expected<bool> (const std::vector<l3::Ref>&)> through = [&](const std::vector<l3::Ref>& refs) -> Expected<bool> {
+                for (const auto& r: refs) {
+                    if (r.rid == f->oid) return true;
+                    if (auto m = through_memo.find(r.rid); m != through_memo.end()) {
+                        if (m->second) return true;
+                        continue;
+                    }
+                    through_memo[r.rid] = false;
+                    for (const auto* w: st.catalog().contents().views) {
+                        if (w->oid != r.rid) continue;
+                        bool uses = false;
+                        if (w->def) {
+                            LOGOS_TRY(auto wr, l3::refs_of(*w->def, l3::DefKind::query, st.catalog().cat()));
+                            LOGOS_TRY(uses, through(wr));
+                        }
+                        else {
+                            uses = calls([&](Binder& b) { (void)b.bind_query(*w->query); });
+                        }
+                        through_memo[r.rid] = uses;
+                        if (uses) return true;
+                    }
+                }
+                return false;
+            };
+            auto agree = [&](const logos::writ::WritCtr& def, l3::DefKind kind, const Table* t, bool by_binding, const std::string& what) -> Expected<void> {
+                LOGOS_TRY(auto refs, l3::refs_of(def, kind, st.catalog().cat(), t));
+                LOGOS_TRY(bool by_tree, through(refs));
+                if (by_tree == by_binding) return {};
+                return sql_error("XX000", std::format("M3 Q6: {}'s tree {} function {}, its binding {}", what, by_tree ? "names" : "does not name",
+                                                      f->name, by_binding ? "calls it" : "does not"));
+            };
             for (const auto* v: st.catalog().contents().views) {
-                if (calls([&](Binder& b) { (void)b.bind_query(*v->query); })) {
+                bool uses = false;
+                if (v->def) {
+                    LOGOS_TRY(uses, named(*v->def, l3::DefKind::query, nullptr));
+                    if (law) { LOGOS_TRY_VOID(agree(*v->def, l3::DefKind::query, nullptr, calls([&](Binder& b) { (void)b.bind_query(*v->query); }), "view " + v->name)); }
+                }
+                else {
+                    uses = calls([&](Binder& b) { (void)b.bind_query(*v->query); });
+                }
+                if (uses) {
                     const auto k = rel_key(v->schema, v->name);
                     deps.push_back({v->oid, described(st, k), k, 'v', {}});
+                }
+            }
+            // A materialized view by its tree (one without: not found, as before).
+            for (const auto& t: st.catalog().contents().tables) {
+                if (!t->mv_def) continue;
+                LOGOS_TRY(bool uses, named(*t->mv_def, l3::DefKind::query, nullptr));
+                if (uses) {
+                    const auto k = rel_key(t->schema, t->name);
+                    deps.push_back({t->oid, described(st, k), k, 'm', {}});
                 }
             }
             // Other functions' argument defaults calling it.
@@ -1735,8 +1805,18 @@ Expected<void> drop_function(Prepared& p, Ctx& ctx)
                 // Its policies calling it (they were dropped past: the policy then failed
                 // every read of its table).
                 for (const auto& pol: t->policies) {
-                    const bool uses = (pol.using_expr && calls([&](Binder& b) { (void)b.bind_policy_expr(*pol.using_expr, *t); })) ||
-                                      (pol.check_expr && calls([&](Binder& b) { (void)b.bind_policy_expr(*pol.check_expr, *t); }));
+                    auto bound = [&] {
+                        return (pol.using_expr && calls([&](Binder& b) { (void)b.bind_policy_expr(*pol.using_expr, *t); })) ||
+                               (pol.check_expr && calls([&](Binder& b) { (void)b.bind_policy_expr(*pol.check_expr, *t); }));
+                    };
+                    bool uses = false;
+                    if (pol.def) {   // M3 Q6
+                        LOGOS_TRY(uses, named(*pol.def, l3::DefKind::policy, t.get()));
+                        if (law) { LOGOS_TRY_VOID(agree(*pol.def, l3::DefKind::policy, t.get(), bound(), "policy " + pol.name)); }
+                    }
+                    else {
+                        uses = bound();
+                    }
                     if (uses) deps.push_back({t->oid, std::format("policy {} on {}", pol.name, described(st, k)), k, 'p', pol.name});
                 }
             }
@@ -1748,13 +1828,14 @@ Expected<void> drop_function(Prepared& p, Ctx& ctx)
                                              "Use DROP ... CASCADE to drop the dependent objects too.");
             }
             for (const auto& d: deps) {
-                if (d.kind == 't') {   // P1b: DROP TABLE ... CASCADE of it
+                if (d.kind == 't' || d.kind == 'm') {   // P1b: DROP TABLE ... CASCADE of it; Q6: a materialized view's
                     auto t = st.catalog().table(d.key);
                     const View* v = t ? nullptr : st.catalog().view(d.key);
                     if (!t && !v) continue;
                     const uint64_t schema = t ? t->schema : v->schema;
                     const std::string name = t ? t->name : v->name;
-                    LOGOS_TRY(auto stmts, parse_sql(std::format("DROP TABLE {}.{} CASCADE", sql_ident(st.catalog().schema_name(schema)), sql_ident(name))));
+                    LOGOS_TRY(auto stmts, parse_sql(std::format("DROP {} {}.{} CASCADE", d.kind == 'm' ? "MATERIALIZED VIEW" : "TABLE",
+                                                                sql_ident(st.catalog().schema_name(schema)), sql_ident(name))));
                     const StmtP whole = p.stmt;
                     p.stmt = stmts.at(0);
                     const auto notices = p.notices.size();

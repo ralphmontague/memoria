@@ -1,6 +1,6 @@
 # Stored queries as resolved trees (M3)
 
-Status: approved 2026-12-22 (the user: Q10, Q11 and Q12 as recommended); being built: Q1 to Q5 built. M3 of
+Status: approved 2026-12-22 (the user: Q10, Q11 and Q12 as recommended); being built: Q1 to Q6 built. M3 of
 [sql-architecture-design.md](sql-architecture-design.md). It follows M2
 ([sql-stored-expressions-design.md](sql-stored-expressions-design.md)), whose L3 trees,
 laws and steps it extends from expressions to queries.
@@ -494,6 +494,51 @@ law reads.
      the body binds the new type at its next call), Q6's.
 6. **Q6. Dependencies from the trees** (Q-D7, Q-L5). `DROP FUNCTION` sees policies and
    bodies.
+
+   **Q6's design (2026-12-22).**
+   - **A tree's references.** The reader, given a sink (`Scope::refs`), records each
+     object it reads by RID: a relation (`RelRange`), a column of a table (a `Var` of a
+     table's range, a `ColRef` of the policy's table: RID and attnum), a function
+     (`Func`, `FuncRange`), a relation of a regclass constant (`Lit`). `l3::refs_of`
+     reads a query, a policy or a body for them. Types are not among them yet (as
+     `body_refs`'s kinds; a type's dependents are found as now).
+   - **nextval('s').** Its argument is a regclass constant in PostgreSQL (a dependency,
+     followed by a rename); the writer gives the literal argument of nextval, currval
+     and setval its relation's RID as it gives `'s'::regclass`'s.
+   - **A body's dependencies** (`Function::refs`, its Depends keys) are its tree's
+     relations and functions, and its argument defaults' sequences (scanned as now), in
+     place of `body_refs`' scans of the body; `set_function_def` writes them.
+   - **DROP FUNCTION** finds a view, a materialized view or a policy with a tree by the
+     tree's references, binding only those without one. A body is found by its
+     Depends keys, as now.
+   - **A column's dependents.** DROP COLUMN refuses (2BP01) or with CASCADE drops a
+     function whose tree reads the column; ALTER COLUMN TYPE refuses it (0A000,
+     PostgreSQL's "cannot alter type of a column used by function or procedure").
+   - **Law (Q-L5).** Under `check_resolutions`, DROP FUNCTION finds the dependents with
+     trees both ways, by their trees and by binding them, and they are one set (XX000
+     "M3 Q6" if not).
+   - **Not here.** A rename rereads every definition with a tree, comparing the text it
+     prints with the one it printed (Q5): exact, at one print each. A reread of only the
+     dependents needs every kind's references in Depends; it waits for a store with
+     many definitions to measure.
+
+   **Built 2026-12-22.** `l3::Ref`, `Scope::refs`, `refs_of` (lib/analyze/l3.cpp);
+   `sequence_call` and `sequence_args` in the writer; the body's references in
+   `create_function` (session/triggers.cpp), `set_function_def(rid, def, refs)` through
+   `replace_function`; DROP FUNCTION's views, materialized views and policies; the
+   column's bodies in `run_alter_column` (session/ddl.cpp).
+   - **The law and views over views.** Binding a definition binds the views it reads,
+     so a view over a view calling f "calls" f, while its tree names the view it reads
+     (vimm2 over vimm, functions_sql_hostile.sql). PostgreSQL's dependency is the
+     tree's: DROP FUNCTION lists the view that calls f, and CASCADE drops the view over
+     it with that view. The law compares the binding with the trees' references closed
+     over the views they name.
+   - **An overload.** `body_refs`' scan of a body made it depend on every function of a
+     name it calls; the tree names the one the binder chose: `DROP FUNCTION h(text)`
+     passes when the body calls `h(int)`.
+   - **Order of DETAIL.** The dependents are listed by their RIDs; a policy's is its
+     table's, so it comes first (PostgreSQL's order is the policy's OID).
+   - Test: `sql m3: Q6, dependencies are the trees' objects` (under check_resolutions).
 7. **Q7. The SELECT printer in ruleutils' layout** (Q-D4). `pg_get_viewdef` and the rest
    print the tree; pgdiff's view outputs are compared.
 8. **Q8. The text dropped.** Together with M2's S4c: the format number, the migration,

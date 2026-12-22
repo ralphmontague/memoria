@@ -585,3 +585,49 @@ TEST_CASE("sql m3: Q5, a column a body reads is not dropped under it", "[sql][m3
     q3_exec(*db, "INSERT INTO t VALUES (5)");
     CHECK(q3_rows(*db, "SELECT g()") == std::vector<std::string>{"5"});
 }
+
+// Q6: dependencies from the trees. A body depends on the overload it calls (not every
+// function of its name) and on the sequence of its nextval('s'), which follows a rename;
+// DROP FUNCTION finds views, materialized views and policies by their trees (and, under
+// check_resolutions, finds them alike by binding them: Q-L5); ALTER COLUMN TYPE of a
+// column a body reads is refused.
+TEST_CASE("sql m3: Q6, dependencies are the trees' objects", "[sql][m3]")
+{
+    auto db = Database::open();
+    REQUIRE(db);
+    Binder::check_resolutions = true;
+    struct Off {
+        ~Off() { Binder::check_resolutions = false; }
+    } off;
+    q3_exec(*db, "CREATE TABLE t (a int, b int); INSERT INTO t VALUES (1, 2); CREATE SEQUENCE s");
+    q3_exec(*db, "CREATE FUNCTION h(x int) RETURNS int LANGUAGE sql RETURN x + 1");
+    q3_exec(*db, "CREATE FUNCTION h(x text) RETURNS text LANGUAGE sql RETURN x");
+    q3_exec(*db, "CREATE FUNCTION f(k int) RETURNS bigint LANGUAGE sql RETURN nextval('s') + h(k)");
+    q3_exec(*db, "CREATE FUNCTION g() RETURNS int LANGUAGE sql RETURN (SELECT max(a) FROM t)");
+    q3_exec(*db, "CREATE VIEW v AS SELECT h(a) AS x FROM t");
+    q3_exec(*db, "CREATE MATERIALIZED VIEW mv AS SELECT h(b) AS y FROM t");
+    q3_exec(*db, "ALTER TABLE t ENABLE ROW LEVEL SECURITY");
+    q3_exec(*db, "CREATE POLICY p ON t USING (h(a) > 0 AND EXISTS (SELECT 1 FROM t AS u WHERE u.b = h(t.a)))");
+    CHECK(q3_rows(*db, "SELECT f(1)") == std::vector<std::string>{"3"});
+    q3_exec(*db, "ALTER SEQUENCE s RENAME TO s2");
+    CHECK(q3_rows(*db, "SELECT f(1)") == std::vector<std::string>{"4"});
+    CHECK(q3_rows(*db, "SELECT pg_get_function_sqlbody('f'::regproc)") == std::vector<std::string>{"RETURN (nextval('public.s2') + public.h($1))"});
+    q3_exec(*db, "DROP FUNCTION h(text)");   // f calls the other
+    auto r = db->exec("DROP FUNCTION h(int)");
+    REQUIRE(!r);
+    CHECK(sqlstate(r.error()) == "2BP01");
+    CHECK(sql_detail(r.error()) == "policy p on table t depends on function h(integer)\n"
+                                   "view v depends on function h(integer)\n"
+                                   "materialized view mv depends on function h(integer)");
+    r = db->exec("ALTER TABLE t ALTER COLUMN a TYPE bigint");
+    REQUIRE(!r);
+    CHECK(sql_message(r.error()) == "cannot alter type of a column used by function or procedure");
+    CHECK(sql_detail(r.error()) == "function g() depends on column \"a\"");
+    r = db->exec("DROP SEQUENCE s2");
+    REQUIRE(!r);
+    CHECK(sql_detail(r.error()) == "function f(integer) depends on sequence s2");
+    q3_exec(*db, "DROP FUNCTION h(int) CASCADE");
+    CHECK(q3_rows(*db, "SELECT count(*) FROM pg_class WHERE relname IN ('v', 'mv')") == std::vector<std::string>{"0"});
+    CHECK(q3_rows(*db, "SELECT count(*) FROM pg_policies") == std::vector<std::string>{"0"});
+    CHECK(q3_rows(*db, "SELECT proname FROM pg_proc WHERE proname IN ('f', 'g', 'h')") == std::vector<std::string>{"g"});
+}

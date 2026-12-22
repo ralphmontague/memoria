@@ -60,6 +60,16 @@ struct Scope {
     const Catalog* cat{};
     // M3 Q2: a query's names, as the binder resolved them (Binder::resolutions).
     const Resolutions* rec{};
+    // M3 Q6: where the reader records each object it reads by RID (null: nowhere).
+    std::vector<struct Ref>* refs{};
+};
+
+// M3 Q6: an object a tree names: a relation, a function, a regclass constant's relation
+// (attnum 0), a table's column (its attnum).
+struct Ref {
+    uint64_t rid{};
+    int32_t attnum{};
+    auto operator<=>(const Ref&) const = default;
 };
 
 // A tree: its document and its root.
@@ -111,6 +121,10 @@ struct BodyStatement {
 };
 Expected<logos::writ::WritCtr> func_body_of(std::span<const BodyStatement> stmts, const Catalog& cat);
 Expected<std::vector<ast::QueryP>> func_body_ast(const logos::writ::WritCtr& doc, const Scope& s);
+// M3 Q6: the objects a definition's tree names (a query's, a policy's over `table`, a
+// body's), sorted, each once. Errors: a tree that does not read back.
+enum class DefKind { query, policy, body };
+Expected<std::vector<Ref>> refs_of(const logos::writ::WritCtr& doc, DefKind kind, const Catalog& cat, const Table* table = nullptr);
 
 // Writ's equality and hash of the trees.
 bool equal(const Tree& a, const Tree& b) noexcept;
