@@ -1,0 +1,94 @@
+// Copyright 2026 Ralph Montague
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// L3 trees of the catalog's expressions (docs/sql-stored-expressions-design.md, S1): an
+// expression of a table's definition as a Writ tree with its columns by attnum
+// (lib/ir/l3.logos), the AST made back from one, and their equality.
+//
+// Laws (section 3), checked in builds with assertions at each definition a table or an
+// index is given (check_round_trip):
+// - L1: expr_sql(to_ast(of(e))) is expr_sql(e) with the table's qualifiers dropped, and
+//   of(to_ast(of(e))) equals of(e);
+// - L2: equal trees deparse equal; equal deparses over one table make equal trees, but
+//   where the deparse drops a part (a call's named arguments, SQL/JSON's clauses).
+
+#pragma once
+
+#include "../ir/l3_ir.hpp"
+
+#include <memoria/sql/ast.hpp>
+#include <memoria/sql/errors.hpp>
+
+#include <logos/writ/document.hpp>
+
+#include <string_view>
+
+namespace memoria::sql {
+
+struct Table;
+struct Index;
+struct UserType;
+
+namespace l3 {
+
+namespace ir = memoria::sql::ir::l3;
+
+// What an expression's names resolve in: a table's columns, or a domain's VALUE
+// (attnum 0).
+struct Scope {
+    const Table* table{};
+    bool domain{};
+};
+
+// A tree: its document and its root.
+class Tree {
+public:
+    Tree() = default;
+    Tree(logos::writ::WritCtr doc): doc_(std::move(doc)) {}
+
+    ir::Expr root() const noexcept;
+    logos::writ::AnyVal root_value() const noexcept { return doc_.root(); }
+    const logos::writ::WritCtr& doc() const noexcept { return doc_; }
+    explicit operator bool() const noexcept { return bool(doc_); }
+
+private:
+    logos::writ::WritCtr doc_;
+};
+
+// e's tree over the scope. Errors: a column not in it (42703), a part an L3 expression
+// does not hold (0A000: a subquery, an aggregate's clauses, a parameter, a whole-row
+// reference).
+Expected<Tree> of(const ast::Expr& e, const Scope& s);
+
+// The AST of a tree, its columns by their names now. Positions are none (0).
+Expected<ast::ExprP> to_ast(const ir::Expr& e, const Scope& s);
+
+// Writ's equality and hash of the trees.
+bool equal(const Tree& a, const Tree& b) noexcept;
+uint64_t hash(const Tree& t) noexcept;
+
+// Whether e's expression over s satisfies L1 (in builds with assertions; else nothing):
+// an error (XX000) naming `what` when not. An expression of a part L3 does not hold is
+// not checked.
+Expected<void> check_round_trip(const ast::Expr& e, const Scope& s, std::string_view what);
+
+// L1 over every expression of a table (its DEFAULTs, generated columns, CHECKs, partition
+// key), an index's (keys, predicate), a domain's CHECKs, in builds with assertions: what a
+// table, an index or a domain is given checks, at DDL and at a load.
+Expected<void> check_table(const Table& t);
+Expected<void> check_index(const Table& t, const Index& ix);
+Expected<void> check_domain(const UserType& u);
+
+}   // namespace l3
+}   // namespace memoria::sql

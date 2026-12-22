@@ -17,6 +17,7 @@
 // them, and the store's uses of them (docs/sql-catalog-split-design.md, 2.4).
 
 #include "table_def.hpp"
+#include "l3.hpp"
 
 #include <memoria/sql/enum.hpp>
 #include <memoria/sql/parser.hpp>
@@ -1074,6 +1075,7 @@ Expected<std::shared_ptr<Table>> table_of(const Stmt& s, const TypeScope* scope)
     }
     number_columns(*t);
     name_not_nulls(*t);
+    LOGOS_TRY_VOID(l3::check_table(*t));
     return t;
 }
 
@@ -1201,6 +1203,12 @@ Expected<std::shared_ptr<Table>> partition_table_of(const Table& parent, const s
         }
         t->checks.push_back(Table::Check{c.name, c.expr, !c.not_valid});
     }
+    // A refresh (`old`) runs while a rename of the parent's column is under way, its
+    // own CHECKs naming the old name until each_partition_own renames them: checked
+    // when made and loaded.
+    if (!old) {
+        LOGOS_TRY_VOID(l3::check_table(*t));
+    }
     return t;
 }
 
@@ -1276,6 +1284,7 @@ Expected<void> apply_alter(Table& t, const Stmt& s, const TypeScope* scope)
 {
     LOGOS_TRY_VOID(apply_alter_body(t, s, scope));
     name_not_nulls(t, s.name);
+    LOGOS_TRY_VOID(l3::check_table(t));
     return {};
 }
 
@@ -1388,6 +1397,7 @@ Expected<std::shared_ptr<UserType>> user_type_of(const Stmt& s, const TypeScope*
         u->labels.emplace_back(key, l);
         key += EnumKeyStep;
     }
+    LOGOS_TRY_VOID(l3::check_domain(*u));
     return u;
 }
 

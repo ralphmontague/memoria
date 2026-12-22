@@ -1,6 +1,6 @@
 # Stored expressions as resolved trees (M2)
 
-Status: draft 2026-12-22 (M2 of [sql-architecture-design.md](sql-architecture-design.md);
+Status: draft 2026-12-22, being built: S1 built (M2 of [sql-architecture-design.md](sql-architecture-design.md);
 the IRs per [sql-ir-design.md](sql-ir-design.md)).
 
 A table's DEFAULTs, CHECKs, generated columns and partition key, an index's expressions and
@@ -193,9 +193,26 @@ each CREATE TABLE, ALTER, CREATE INDEX, CREATE DOMAIN and CREATE TRIGGER of `tes
 
 Each step leaves the suite green.
 
-1. **S1. The L3 expression IR.** `lib/ir/l3.logos`: the expression schemas, `Expr`, the
-   references; `Resolutions` recorded by the binder; `l3_of(ast, scope, resolutions)` and
-   `ast_of(tree, names)` in a new `lib/analyze/l3.cpp`; `ast::Expr::len`. Laws L1 and L2.
+1. **S1. The L3 expression IR.** `lib/ir/l3.logos`: the expression schemas, `Expr`;
+   `l3::of(ast, scope)` and `l3::to_ast(tree, scope)` in `lib/analyze/l3.cpp`. Laws L1 and
+   L2. Built 2026-12-22:
+   - 22 schemas and the sum `Expr` (18 kinds: every `ast::EK` a definition may hold;
+     a subquery, a parameter, a window function, an aggregate's clauses and a whole-row
+     reference are 0A000).
+   - **Only columns are resolved in S1**, to attnums. Types, functions and collations keep
+     their names as written: S1 and S2 store nothing, so within one catalog version a
+     name is as good as an identifier. S3 and S4, which store trees, resolve them (D2).
+   - **L1 is checked in every build with assertions**, as PostgreSQL's
+     `WRITE_READ_PARSE_PLAN_TREES` does: each table, partition, domain and index made or
+     loaded (`table_of`, `apply_alter`, `user_type_of`, CREATE INDEX, a store's open)
+     sends each of its expressions through its tree and back, and an error (XX000)
+     names the one that does not come back as itself. The whole suite is the corpus.
+     A partition's refresh during a rename of its parent's column is not checked: its
+     own CHECKs name the old name until `each_partition_own` renames them (the
+     staging S4 removes).
+   - `tests/unit/sql_l3_test.cpp`: L1 over an expression of each kind, L2's equal and
+     unequal pairs (among them what the deparse drops: a named argument, SQL/JSON's
+     ON NULL), L3 over attnums with a gap, a domain's VALUE, the refusals.
 2. **S2. Comparisons by trees.** The four text comparisons (D5) on `writ_equal`; an index
    keeps its expressions' trees. Measured on the ON CONFLICT and partition probes.
 3. **S3. Indexes as definitions.** The index object stores its columns by attnum, its

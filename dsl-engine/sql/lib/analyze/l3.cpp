@@ -1,0 +1,686 @@
+// Copyright 2026 Ralph Montague
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+#include "l3.hpp"
+#include "analyze.hpp"
+#include "../front/front.hpp"
+
+#include <logos/writ/semantics.hpp>
+
+#include <format>
+
+namespace memoria::sql::l3 {
+
+namespace lw = logos::writ;
+using logos::idl::overloaded;
+using logos::idl::Seq;
+using ast::EK;
+
+ir::Expr Tree::root() const noexcept
+{
+    auto e = ir::Expr::view(doc_.root_object());
+    return e ? *e : ir::Expr{};
+}
+
+namespace {
+
+std::optional<uint8_t> flag(bool b) noexcept { return b ? std::optional<uint8_t>(1) : std::nullopt; }
+std::optional<std::string_view> text(const std::string& s) noexcept { return s.empty() ? std::nullopt : std::optional<std::string_view>(s); }
+
+Unexpected not_held(std::string_view what)
+{
+    return sql_error("0A000", std::format("{} is not held by a stored expression (L3)", what));
+}
+
+// The writer: an AST into the document.
+class Writer {
+public:
+    Writer(lw::WritCtr& doc, const Scope& s): doc_(doc), s_(s) {}
+
+    Expected<ir::Expr> expr(const ast::Expr& e)
+    {
+        switch (e.kind) {
+            case EK::literal: {
+                LOGOS_TRY(auto n, ir::Lit::make(doc_));
+                LOGOS_TRY_VOID(n.set_kind(uint8_t(e.lit)));
+                LOGOS_TRY_VOID(n.set_text(text(e.text)));
+                return ir::Expr(n);
+            }
+            case EK::column: return column(e);
+            case EK::unary: {
+                LOGOS_TRY(auto n, ir::Unary::make(doc_));
+                LOGOS_TRY_VOID(n.set_op(e.op));
+                LOGOS_TRY(auto a, arg(e, 0));
+                LOGOS_TRY_VOID(n.set_arg(a));
+                return ir::Expr(n);
+            }
+            case EK::binary: {
+                LOGOS_TRY(auto n, ir::Binary::make(doc_));
+                LOGOS_TRY_VOID(n.set_op(e.op));
+                LOGOS_TRY(auto l, arg(e, 0));
+                LOGOS_TRY(auto r, arg(e, 1));
+                LOGOS_TRY_VOID(n.set_lhs(l));
+                LOGOS_TRY_VOID(n.set_rhs(r));
+                return ir::Expr(n);
+            }
+            case EK::func: {
+                if (e.over) return not_held("a window function");
+                if (e.filter || !e.agg_order.empty()) return not_held("an aggregate's FILTER or ORDER BY");
+                LOGOS_TRY(auto n, ir::Func::make(doc_));
+                LOGOS_TRY_VOID(n.set_name(e.op));
+                LOGOS_TRY(auto as, list(e.args, 0));
+                LOGOS_TRY_VOID(n.set_args(as));
+                LOGOS_TRY_VOID(n.set_distinct(flag(e.distinct)));
+                LOGOS_TRY_VOID(n.set_star(flag(e.star)));
+                if (!e.arg_names.empty()) {
+                    LOGOS_TRY(auto ns, names(e.arg_names));
+                    LOGOS_TRY_VOID(n.set_arg_names(ns));
+                }
+                if (e.variadic >= 0) { LOGOS_TRY_VOID(n.set_variadic(int32_t(e.variadic))); }
+                return ir::Expr(n);
+            }
+            case EK::case_: {
+                LOGOS_TRY(auto n, ir::Case::make(doc_));
+                if (!e.args.empty() && e.args[0]) {
+                    LOGOS_TRY(auto o, expr(*e.args[0]));
+                    LOGOS_TRY_VOID(n.set_operand(o));
+                }
+                LOGOS_TRY(auto ws, list(e.args, 1));
+                LOGOS_TRY_VOID(n.set_whens(ws));
+                if (e.else_) {
+                    LOGOS_TRY(auto x, expr(*e.else_));
+                    LOGOS_TRY_VOID(n.set_otherwise(x));
+                }
+                return ir::Expr(n);
+            }
+            case EK::cast: {
+                LOGOS_TRY(auto n, ir::Cast::make(doc_));
+                LOGOS_TRY(auto a, arg(e, 0));
+                LOGOS_TRY_VOID(n.set_arg(a));
+                LOGOS_TRY(auto t, type(e.type));
+                LOGOS_TRY_VOID(n.set_ty(t));
+                return ir::Expr(n);
+            }
+            case EK::is: {
+                LOGOS_TRY(auto n, ir::Is::make(doc_));
+                LOGOS_TRY(auto a, arg(e, 0));
+                LOGOS_TRY_VOID(n.set_arg(a));
+                LOGOS_TRY_VOID(n.set_what(e.op));
+                if (e.args.size() > 1 && e.args[1]) {
+                    LOGOS_TRY(auto r, expr(*e.args[1]));
+                    LOGOS_TRY_VOID(n.set_rhs(r));
+                }
+                LOGOS_TRY_VOID(n.set_negated(flag(e.negated)));
+                return ir::Expr(n);
+            }
+            case EK::between: {
+                LOGOS_TRY(auto n, ir::Between::make(doc_));
+                LOGOS_TRY(auto a, arg(e, 0));
+                LOGOS_TRY(auto lo, arg(e, 1));
+                LOGOS_TRY(auto hi, arg(e, 2));
+                LOGOS_TRY_VOID(n.set_arg(a));
+                LOGOS_TRY_VOID(n.set_lo(lo));
+                LOGOS_TRY_VOID(n.set_hi(hi));
+                LOGOS_TRY_VOID(n.set_negated(flag(e.negated)));
+                LOGOS_TRY_VOID(n.set_symmetric(flag(e.symmetric)));
+                return ir::Expr(n);
+            }
+            case EK::in_list: {
+                LOGOS_TRY(auto n, ir::InList::make(doc_));
+                LOGOS_TRY(auto a, arg(e, 0));
+                LOGOS_TRY_VOID(n.set_arg(a));
+                LOGOS_TRY(auto xs, list(e.args, 1));
+                LOGOS_TRY_VOID(n.set_items(xs));
+                LOGOS_TRY_VOID(n.set_negated(flag(e.negated)));
+                return ir::Expr(n);
+            }
+            case EK::like: {
+                LOGOS_TRY(auto n, ir::Like::make(doc_));
+                LOGOS_TRY_VOID(n.set_op(e.op));
+                LOGOS_TRY(auto a, arg(e, 0));
+                LOGOS_TRY(auto p, arg(e, 1));
+                LOGOS_TRY_VOID(n.set_arg(a));
+                LOGOS_TRY_VOID(n.set_pattern(p));
+                if (e.args.size() > 2 && e.args[2]) {
+                    LOGOS_TRY(auto x, expr(*e.args[2]));
+                    LOGOS_TRY_VOID(n.set_escape(x));
+                }
+                LOGOS_TRY_VOID(n.set_negated(flag(e.negated)));
+                return ir::Expr(n);
+            }
+            case EK::row: {
+                LOGOS_TRY(auto n, ir::Row::make(doc_));
+                LOGOS_TRY(auto xs, list(e.args, 0));
+                LOGOS_TRY_VOID(n.set_items(xs));
+                return ir::Expr(n);
+            }
+            case EK::array: {
+                if (e.query) return not_held("ARRAY(subquery)");
+                LOGOS_TRY(auto n, ir::Array::make(doc_));
+                LOGOS_TRY(auto xs, list(e.args, 0));
+                LOGOS_TRY_VOID(n.set_items(xs));
+                return ir::Expr(n);
+            }
+            case EK::subscript: {
+                LOGOS_TRY(auto n, ir::Subscript::make(doc_));
+                LOGOS_TRY(auto a, arg(e, 0));
+                LOGOS_TRY_VOID(n.set_arg(a));
+                if (e.args.size() > 1 && e.args[1]) {
+                    LOGOS_TRY(auto lo, expr(*e.args[1]));
+                    LOGOS_TRY_VOID(n.set_lo(lo));
+                }
+                if (e.args.size() > 2 && e.args[2]) {
+                    LOGOS_TRY(auto hi, expr(*e.args[2]));
+                    LOGOS_TRY_VOID(n.set_hi(hi));
+                }
+                LOGOS_TRY_VOID(n.set_slice(flag(e.star)));
+                LOGOS_TRY_VOID(n.set_parens(flag(e.parens)));
+                return ir::Expr(n);
+            }
+            case EK::any_array: {
+                LOGOS_TRY(auto n, ir::AnyArray::make(doc_));
+                LOGOS_TRY_VOID(n.set_op(e.op));
+                LOGOS_TRY(auto l, arg(e, 0));
+                LOGOS_TRY(auto r, arg(e, 1));
+                LOGOS_TRY_VOID(n.set_lhs(l));
+                LOGOS_TRY_VOID(n.set_rhs(r));
+                LOGOS_TRY_VOID(n.set_all(flag(e.text == "all")));
+                return ir::Expr(n);
+            }
+            case EK::field: {
+                LOGOS_TRY(auto n, ir::Field::make(doc_));
+                LOGOS_TRY(auto a, arg(e, 0));
+                LOGOS_TRY_VOID(n.set_arg(a));
+                LOGOS_TRY_VOID(n.set_name(e.text));
+                return ir::Expr(n);
+            }
+            case EK::collate: {
+                LOGOS_TRY(auto n, ir::Collate::make(doc_));
+                LOGOS_TRY(auto a, arg(e, 0));
+                LOGOS_TRY_VOID(n.set_arg(a));
+                LOGOS_TRY_VOID(n.set_name(e.text));
+                return ir::Expr(n);
+            }
+            case EK::json_ctor:
+            case EK::is_json: return json(e);
+            case EK::param: return not_held("a parameter");
+            case EK::in_query:
+            case EK::exists:
+            case EK::subquery: return not_held("a subquery");
+            case EK::default_: return not_held("DEFAULT");
+        }
+        return not_held("an expression of this kind");
+    }
+
+private:
+    Expected<ir::Expr> arg(const ast::Expr& e, size_t i)
+    {
+        if (i >= e.args.size() || !e.args[i]) return sql_error("XX000", "an L3 expression's operand is missing");
+        return expr(*e.args[i]);
+    }
+
+    Expected<Seq<ir::Expr>> list(const std::vector<ast::ExprP>& xs, size_t from)
+    {
+        LOGOS_TRY(auto r, Seq<ir::Expr>::make(doc_, std::max<size_t>(1, xs.size() - std::min(from, xs.size()))));
+        for (size_t i = from; i < xs.size(); i++) {
+            if (!xs[i]) return sql_error("XX000", "an L3 expression's list item is missing");
+            LOGOS_TRY(auto x, expr(*xs[i]));
+            LOGOS_TRY_VOID(r.push_back(x));
+        }
+        return r;
+    }
+
+    Expected<Seq<ir::Name>> names(const std::vector<std::string>& xs)
+    {
+        LOGOS_TRY(auto r, Seq<ir::Name>::make(doc_, xs.size()));
+        for (const auto& x: xs) {
+            LOGOS_TRY(auto n, ir::Name::make(doc_));
+            LOGOS_TRY_VOID(n.set_text(x));
+            LOGOS_TRY_VOID(r.push_back(n));
+        }
+        return r;
+    }
+
+    Expected<ir::TypeRef> type(const ast::TypeName& t)
+    {
+        LOGOS_TRY(auto n, ir::TypeRef::make(doc_));
+        LOGOS_TRY_VOID(n.set_name(t.name));
+        if (t.m1 >= 0) { LOGOS_TRY_VOID(n.set_m1(t.m1)); }
+        if (t.m2 != ast::NoMod) { LOGOS_TRY_VOID(n.set_m2(t.m2)); }
+        LOGOS_TRY_VOID(n.set_collation(text(t.collation)));
+        return n;
+    }
+
+    Expected<ir::Expr> column(const ast::Expr& e)
+    {
+        if (e.star) return not_held("a whole-row reference");
+        if (s_.domain) {
+            if (!e.qual.empty() || e.text != "value") return sql_error("42703", std::format("column \"{}\" does not exist", e.text));
+            LOGOS_TRY(auto n, ir::ColRef::make(doc_));
+            LOGOS_TRY_VOID(n.set_attnum(0));
+            return ir::Expr(n);
+        }
+        // A qualifier names the one table in scope (the binder refused another): the
+        // table's name then, which a rename does not rewrite.
+        const Table& t = *s_.table;
+        for (size_t i = 0; i < t.cols.size(); i++) {
+            if (t.cols[i].name != e.text) continue;
+            LOGOS_TRY(auto n, ir::ColRef::make(doc_));
+            LOGOS_TRY_VOID(n.set_attnum(attnum_of(t, i)));
+            return ir::Expr(n);
+        }
+        return sql_error("42703", std::format("column \"{}\" does not exist", e.text));
+    }
+
+    Expected<std::optional<ir::JsonFormat>> format(const ast::JsonFormat& f)
+    {
+        if (!f.json && f.encoding.empty()) return std::optional<ir::JsonFormat>{};
+        LOGOS_TRY(auto n, ir::JsonFormat::make(doc_));
+        LOGOS_TRY_VOID(n.set_json(flag(f.json)));
+        LOGOS_TRY_VOID(n.set_encoding(text(f.encoding)));
+        return std::optional<ir::JsonFormat>(n);
+    }
+
+    Expected<std::optional<ir::JsonBehavior>> behavior(const ast::JsonClause::Behavior& b)
+    {
+        if (b.kind.empty()) return std::optional<ir::JsonBehavior>{};
+        LOGOS_TRY(auto n, ir::JsonBehavior::make(doc_));
+        LOGOS_TRY_VOID(n.set_kind(b.kind));
+        if (b.def >= 0) { LOGOS_TRY_VOID(n.set_def(int32_t(b.def))); }
+        return std::optional<ir::JsonBehavior>(n);
+    }
+
+    Expected<ir::Expr> json(const ast::Expr& e)
+    {
+        if (e.query) return not_held("JSON_ARRAY(subquery)");
+        if (e.filter || e.over || !e.agg_order.empty()) return not_held("a SQL/JSON aggregate");
+        if (!e.json) return sql_error("XX000", "an SQL/JSON expression without its clauses");
+        const auto& j = *e.json;
+        LOGOS_TRY(auto n, ir::Json::make(doc_));
+        LOGOS_TRY_VOID(n.set_is_json(flag(e.kind == EK::is_json)));
+        LOGOS_TRY_VOID(n.set_form(j.form));
+        LOGOS_TRY(auto as, list(e.args, 0));
+        LOGOS_TRY_VOID(n.set_args(as));
+        LOGOS_TRY_VOID(n.set_negated(flag(e.negated)));
+        bool any_format = false;
+        for (const auto& f: j.formats) any_format = any_format || f.json || !f.encoding.empty();
+        if (any_format) {
+            LOGOS_TRY(auto fs, Seq<ir::JsonFormat>::make(doc_, j.formats.size()));
+            for (const auto& f: j.formats) {
+                LOGOS_TRY(auto x, ir::JsonFormat::make(doc_));
+                LOGOS_TRY_VOID(x.set_json(flag(f.json)));
+                LOGOS_TRY_VOID(x.set_encoding(text(f.encoding)));
+                LOGOS_TRY_VOID(fs.push_back(x));
+            }
+            LOGOS_TRY_VOID(n.set_formats(fs));
+        }
+        LOGOS_TRY(auto f, format(j.format));
+        LOGOS_TRY_VOID(n.set_format(f));
+        if (j.absent >= 0) { LOGOS_TRY_VOID(n.set_absent(int32_t(j.absent))); }
+        if (j.unique >= 0) { LOGOS_TRY_VOID(n.set_unique(int32_t(j.unique))); }
+        if (j.returning) {
+            LOGOS_TRY(auto t, type(j.ret));
+            LOGOS_TRY_VOID(n.set_returning(t));
+        }
+        LOGOS_TRY(auto rf, format(j.ret_format));
+        LOGOS_TRY_VOID(n.set_ret_format(rf));
+        if (!j.names.empty()) {
+            LOGOS_TRY(auto ns, names(j.names));
+            LOGOS_TRY_VOID(n.set_names(ns));
+        }
+        if (j.wrapper >= 0) { LOGOS_TRY_VOID(n.set_wrapper(int32_t(j.wrapper))); }
+        if (j.quotes >= 0) { LOGOS_TRY_VOID(n.set_quotes(int32_t(j.quotes))); }
+        LOGOS_TRY(auto oe, behavior(j.on_empty));
+        LOGOS_TRY_VOID(n.set_on_empty(oe));
+        LOGOS_TRY(auto oerr, behavior(j.on_error));
+        LOGOS_TRY_VOID(n.set_on_error(oerr));
+        LOGOS_TRY_VOID(n.set_column(text(j.column)));
+        return ir::Expr(n);
+    }
+
+    lw::WritCtr& doc_;
+    const Scope& s_;
+};
+
+// The reader: a tree into an AST.
+class Reader {
+public:
+    explicit Reader(const Scope& s): s_(s) {}
+
+    Expected<ast::ExprP> expr(const ir::Expr& x)
+    {
+        if (!x) return sql_error("XX000", "an L3 tree holds a node of no expression's schema");
+        auto e = std::make_shared<ast::Expr>();
+        LOGOS_TRY_VOID(x.visit(overloaded{
+            [&](const ir::Lit& n) -> Expected<void> {
+                e->kind = EK::literal;
+                e->lit = ast::Lit(n.kind());
+                if (auto t = n.text()) e->text = std::string(*t);
+                return {};
+            },
+            [&](const ir::ColRef& n) -> Expected<void> {
+                e->kind = EK::column;
+                if (s_.domain) {
+                    e->text = "value";
+                    return {};
+                }
+                const int i = column_at(*s_.table, int16_t(n.attnum()));
+                if (i < 0) return sql_error("XX000", std::format("an L3 tree names attnum {}, a column {} does not have", n.attnum(), s_.table->name));
+                e->text = s_.table->cols[size_t(i)].name;
+                return {};
+            },
+            [&](const ir::Unary& n) -> Expected<void> {
+                e->kind = EK::unary;
+                e->op = std::string(n.op());
+                return push(*e, n.arg());
+            },
+            [&](const ir::Binary& n) -> Expected<void> {
+                e->kind = EK::binary;
+                e->op = std::string(n.op());
+                LOGOS_TRY_VOID(push(*e, n.lhs()));
+                return push(*e, n.rhs());
+            },
+            [&](const ir::Func& n) -> Expected<void> {
+                e->kind = EK::func;
+                e->op = std::string(n.name());
+                LOGOS_TRY_VOID(push_all(*e, n.args()));
+                e->distinct = n.distinct().has_value();
+                e->star = n.star().has_value();
+                if (auto ns = n.arg_names()) {
+                    for (uint64_t i = 0; i < ns->size(); i++) e->arg_names.emplace_back((*ns)[i].text());
+                    e->arg_name_pos.assign(e->arg_names.size(), 0);
+                }
+                if (auto v = n.variadic()) e->variadic = *v;
+                return {};
+            },
+            [&](const ir::Case& n) -> Expected<void> {
+                e->kind = EK::case_;
+                if (auto o = n.operand()) {
+                    LOGOS_TRY_VOID(push(*e, *o));
+                }
+                else {
+                    e->args.push_back(nullptr);
+                }
+                LOGOS_TRY_VOID(push_all(*e, n.whens()));
+                if (auto x = n.otherwise()) {
+                    LOGOS_TRY(e->else_, expr(*x));
+                }
+                return {};
+            },
+            [&](const ir::Cast& n) -> Expected<void> {
+                e->kind = EK::cast;
+                e->type = type(n.ty());
+                return push(*e, n.arg());
+            },
+            [&](const ir::Is& n) -> Expected<void> {
+                e->kind = EK::is;
+                e->op = std::string(n.what());
+                LOGOS_TRY_VOID(push(*e, n.arg()));
+                if (auto r = n.rhs()) { LOGOS_TRY_VOID(push(*e, *r)); }
+                e->negated = n.negated().has_value();
+                return {};
+            },
+            [&](const ir::Between& n) -> Expected<void> {
+                e->kind = EK::between;
+                LOGOS_TRY_VOID(push(*e, n.arg()));
+                LOGOS_TRY_VOID(push(*e, n.lo()));
+                LOGOS_TRY_VOID(push(*e, n.hi()));
+                e->negated = n.negated().has_value();
+                e->symmetric = n.symmetric().has_value();
+                return {};
+            },
+            [&](const ir::InList& n) -> Expected<void> {
+                e->kind = EK::in_list;
+                LOGOS_TRY_VOID(push(*e, n.arg()));
+                LOGOS_TRY_VOID(push_all(*e, n.items()));
+                e->negated = n.negated().has_value();
+                return {};
+            },
+            [&](const ir::Like& n) -> Expected<void> {
+                e->kind = EK::like;
+                e->op = std::string(n.op());
+                LOGOS_TRY_VOID(push(*e, n.arg()));
+                LOGOS_TRY_VOID(push(*e, n.pattern()));
+                if (auto x = n.escape()) { LOGOS_TRY_VOID(push(*e, *x)); }
+                e->negated = n.negated().has_value();
+                return {};
+            },
+            [&](const ir::Row& n) -> Expected<void> {
+                e->kind = EK::row;
+                return push_all(*e, n.items());
+            },
+            [&](const ir::Array& n) -> Expected<void> {
+                e->kind = EK::array;
+                return push_all(*e, n.items());
+            },
+            [&](const ir::Subscript& n) -> Expected<void> {
+                e->kind = EK::subscript;
+                LOGOS_TRY_VOID(push(*e, n.arg()));
+                e->star = n.slice().has_value();
+                e->parens = n.parens().has_value();
+                if (auto lo = n.lo()) {
+                    LOGOS_TRY_VOID(push(*e, *lo));
+                }
+                else {
+                    e->args.push_back(nullptr);
+                }
+                if (auto hi = n.hi()) {
+                    LOGOS_TRY_VOID(push(*e, *hi));
+                }
+                else if (e->star) {
+                    e->args.push_back(nullptr);
+                }
+                return {};
+            },
+            [&](const ir::AnyArray& n) -> Expected<void> {
+                e->kind = EK::any_array;
+                e->op = std::string(n.op());
+                e->text = n.all() ? "all" : "any";
+                LOGOS_TRY_VOID(push(*e, n.lhs()));
+                return push(*e, n.rhs());
+            },
+            [&](const ir::Field& n) -> Expected<void> {
+                e->kind = EK::field;
+                e->text = std::string(n.name());
+                return push(*e, n.arg());
+            },
+            [&](const ir::Collate& n) -> Expected<void> {
+                e->kind = EK::collate;
+                e->text = std::string(n.name());
+                return push(*e, n.arg());
+            },
+            [&](const ir::Json& n) -> Expected<void> { return json(*e, n); },
+        }));
+        return e;
+    }
+
+private:
+    Expected<void> push(ast::Expr& e, const ir::Expr& x)
+    {
+        LOGOS_TRY(auto a, expr(x));
+        e.args.push_back(std::move(a));
+        return {};
+    }
+
+    Expected<void> push_all(ast::Expr& e, const Seq<ir::Expr>& xs)
+    {
+        for (uint64_t i = 0; i < xs.size(); i++) { LOGOS_TRY_VOID(push(e, xs[i])); }
+        return {};
+    }
+
+    static ast::TypeName type(const ir::TypeRef& t)
+    {
+        ast::TypeName r;
+        r.name = std::string(t.name());
+        if (auto m = t.m1()) r.m1 = *m;
+        if (auto m = t.m2()) r.m2 = *m;
+        if (auto c = t.collation()) r.collation = std::string(*c);
+        return r;
+    }
+
+    static ast::JsonFormat format(const std::optional<ir::JsonFormat>& f)
+    {
+        ast::JsonFormat r;
+        if (!f) return r;
+        r.json = f->json().has_value();
+        if (auto x = f->encoding()) r.encoding = std::string(*x);
+        return r;
+    }
+
+    static ast::JsonClause::Behavior behavior(const std::optional<ir::JsonBehavior>& b)
+    {
+        ast::JsonClause::Behavior r;
+        if (!b) return r;
+        r.kind = std::string(b->kind());
+        if (auto d = b->def()) r.def = *d;
+        return r;
+    }
+
+    Expected<void> json(ast::Expr& e, const ir::Json& n)
+    {
+        e.kind = n.is_json() ? EK::is_json : EK::json_ctor;
+        e.negated = n.negated().has_value();
+        LOGOS_TRY_VOID(push_all(e, n.args()));
+        auto j = std::make_shared<ast::JsonClause>();
+        j->form = std::string(n.form());
+        if (auto fs = n.formats()) {
+            for (uint64_t i = 0; i < fs->size(); i++) j->formats.push_back(format((*fs)[i]));
+        }
+        j->format = format(n.format());
+        if (auto x = n.absent()) j->absent = int8_t(*x);
+        if (auto x = n.unique()) j->unique = int8_t(*x);
+        if (auto t = n.returning()) {
+            j->returning = true;
+            j->ret = type(*t);
+        }
+        j->ret_format = format(n.ret_format());
+        if (auto ns = n.names()) {
+            for (uint64_t i = 0; i < ns->size(); i++) j->names.emplace_back((*ns)[i].text());
+        }
+        if (auto x = n.wrapper()) j->wrapper = int8_t(*x);
+        if (auto x = n.quotes()) j->quotes = int8_t(*x);
+        j->on_empty = behavior(n.on_empty());
+        j->on_error = behavior(n.on_error());
+        if (auto c = n.column()) j->column = std::string(*c);
+        e.json = std::move(j);
+        return {};
+    }
+
+    const Scope& s_;
+};
+
+// e with the table's qualifiers of its columns dropped (what a tree keeps), for L1.
+void unqualify(ast::Expr& e)
+{
+    if (e.kind == EK::column) e.qual.clear();
+    for (auto& a: e.args) {
+        if (a) unqualify(*a);
+    }
+    if (e.else_) unqualify(*e.else_);
+}
+
+}   // namespace
+
+Expected<Tree> of(const ast::Expr& e, const Scope& s)
+{
+    LOGOS_TRY(auto doc, lw::WritCtr::make(256));
+    Writer w(doc, s);
+    LOGOS_TRY(auto root, w.expr(e));
+    doc.set_root(root.idl_map().to_anyval());
+    return Tree(std::move(doc));
+}
+
+Expected<ast::ExprP> to_ast(const ir::Expr& e, const Scope& s)
+{
+    return Reader(s).expr(e);
+}
+
+bool equal(const Tree& a, const Tree& b) noexcept
+{
+    return lw::writ_equal(a.root_value(), b.root_value());
+}
+
+uint64_t hash(const Tree& t) noexcept
+{
+    return lw::writ_hash(t.root_value());
+}
+
+Expected<void> check_round_trip([[maybe_unused]] const ast::Expr& e, [[maybe_unused]] const Scope& s,
+                                [[maybe_unused]] std::string_view what)
+{
+#ifndef NDEBUG
+    auto t = of(e, s);
+    if (!t) {
+        if (sqlstate(t.error()) == "0A000") return {};
+        return sql_error("XX000", std::format("L1: {}'s expression {} is not an L3 tree: {}", what, expr_sql_text(e), sql_message(t.error())));
+    }
+    LOGOS_TRY(auto back, to_ast(t->root(), s));
+    auto plain = clone_expr(std::make_shared<ast::Expr>(e));
+    unqualify(*plain);
+    const std::string want = expr_sql_text(*plain), got = expr_sql_text(*back);
+    if (want != got) {
+        return sql_error("XX000", std::format("L1: {}'s expression {} reads back from its L3 tree as {}", what, want, got));
+    }
+    LOGOS_TRY(auto again, of(*back, s));
+    if (!equal(*t, again)) {
+        return sql_error("XX000", std::format("L1: {}'s expression {} makes another L3 tree when read back", what, want));
+    }
+#endif
+    return {};
+}
+
+Expected<void> check_table([[maybe_unused]] const Table& t)
+{
+#ifndef NDEBUG
+    const Scope s{&t};
+    for (const auto& c: t.cols) {
+        if (c.default_ && !c.domain_default) { LOGOS_TRY_VOID(check_round_trip(*c.default_, s, std::format("{}.{}'s DEFAULT", t.name, c.name))); }
+        if (c.generated) { LOGOS_TRY_VOID(check_round_trip(*c.generated, s, std::format("{}.{}'s generation", t.name, c.name))); }
+    }
+    for (const auto& k: t.checks) {
+        if (k.expr) { LOGOS_TRY_VOID(check_round_trip(*k.expr, s, std::format("{}'s CHECK {}", t.name, k.name))); }
+    }
+    if (t.part_spec) {
+        for (const auto& k: t.part_spec->keys) {
+            if (k.expr) { LOGOS_TRY_VOID(check_round_trip(*k.expr, s, std::format("{}'s partition key", t.name))); }
+        }
+    }
+#endif
+    return {};
+}
+
+Expected<void> check_index([[maybe_unused]] const Table& t, [[maybe_unused]] const Index& ix)
+{
+#ifndef NDEBUG
+    const Scope s{&t};
+    for (const auto& x: ix.exprs) {
+        if (x) { LOGOS_TRY_VOID(check_round_trip(*x, s, std::format("index {}'s key", ix.name))); }
+    }
+    if (ix.where) { LOGOS_TRY_VOID(check_round_trip(*ix.where, s, std::format("index {}'s predicate", ix.name))); }
+#endif
+    return {};
+}
+
+Expected<void> check_domain([[maybe_unused]] const UserType& u)
+{
+#ifndef NDEBUG
+    const Scope s{nullptr, true};
+    for (const auto& k: u.checks) {
+        if (k.expr) { LOGOS_TRY_VOID(check_round_trip(*k.expr, s, std::format("domain {}'s CHECK {}", u.name, k.name))); }
+    }
+#endif
+    return {};
+}
+
+}   // namespace memoria::sql::l3

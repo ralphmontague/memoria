@@ -15,6 +15,7 @@
 // The table model (docs/sql-architecture-design.md, M1): a session's store; the store's state, its opening and loading.
 
 #include "internal.hpp"
+#include "../analyze/l3.hpp"
 
 namespace memoria::sql {
 
@@ -1057,6 +1058,7 @@ Expected<void> Storage::Impl::load()
             ix.options = s.index_options;
             if (std::ranges::all_of(ix.options, [](int16_t o) { return o == 0; })) ix.options.clear();
             ix.where = s.where;
+            LOGOS_TRY_VOID(l3::check_index(*t->second, ix));
             ix.reloptions = s.reloptions;
             ix.ctr = o.containers.empty() ? 0 : o.containers[0];
             ix.parent = o.ixparent;   // P1c2a

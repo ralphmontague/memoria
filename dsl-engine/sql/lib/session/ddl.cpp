@@ -15,6 +15,7 @@
 // The session (docs/sql-architecture-design.md, M1): DDL's statements and the databases' statements.
 
 #include "internal.hpp"
+#include "../analyze/l3.hpp"
 
 namespace memoria::sql {
 
@@ -1613,6 +1614,7 @@ Expected<void> run_create_index(Prepared& p, [[maybe_unused]] Ctx& ctx)
     }
     ix.nulls_not_distinct = s.nulls_not_distinct && s.unique;
     if (!ix.derived()) ix.exprs.clear();
+    LOGOS_TRY_VOID(l3::check_index(*t, ix));
     ix.options = s.index_options;
     if (std::ranges::all_of(ix.options, [](int16_t o) { return o == 0; })) ix.options.clear();
     ix.reloptions = s.reloptions;
