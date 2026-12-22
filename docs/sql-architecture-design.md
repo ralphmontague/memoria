@@ -407,6 +407,82 @@ What today's code breaks first:
 - `catch` and rethrow in `storage.cpp`;
 - arithmetic that relies on unsigned wraparound.
 
+### A8. A recursive binding's merge
+
+Decided 2026-12-21. It is in the schema of L4 from its first version; only `set` and `bag`
+are built.
+
+**Every binding of a `LetRec` names how a new tuple merges into its relation.** In A4 a
+node's capacity is its schema's field count, so a field cannot be added later. The merge also
+changes what the recursion means to the optimiser, to DBSP and to every engine. The merges
+are a closed `schema enum`:
+
+- **`set`**: a tuple already there is not added again. This is Datalog's merge, and SQL's
+  `WITH RECURSIVE ... UNION`. In Z-sets (A7, principle 1) it is `distinct` after the
+  integration.
+- **`bag`**: every tuple is added, even when it is already there. This is SQL's `WITH
+  RECURSIVE ... UNION ALL`, which keeps duplicates and so is not `set`. In Z-sets it is the
+  plain sum.
+- **`lattice(key, ops)`**: one value per key in each non-key attribute. A new value is joined
+  with the old by the attribute's operation. The operations come from a closed list: `min`,
+  `max`, the union of sets (arrays or bits), `bool_or`, `bool_and`. This expresses shortest
+  paths, data-flow analyses and type inference.
+  - Today such a program is refused: an aggregate in a recursion. For example, `d(b, m) :-
+    e(_, b, _), m = min x+w : { d(a, x), e(a, b, w) }`.
+  - Until `lattice` is built, the verifier refuses it with its own error.
+
+**The rules for `lattice`, for when it is built:**
+
+- **Monotone bodies.**
+  - One answer exists only if the rules' bodies are monotone in the lattice's order.
+  - The verifier allows a lattice value only through a closed list of functions. `x + w` is
+    allowed for `min` and `max`.
+  - A condition on a lattice value, such as `x > 5`, is refused.
+- **No `sum` or `count`.** Deriving the same tuple again changes their result, so they are not
+  lattices.
+- **Termination is not guaranteed by the lattice.** `min` over a cycle of negative weight
+  keeps decreasing. The stratum class analysis (below) reports such strata. A lattice binding
+  also has an improvement limit per key, and passing it is an error (54001), not a hang.
+- **Storage.**
+  - Today's `Relation` only appends. A relation's version is a prefix of its rows
+    (sql-engine-design.md 5.5).
+  - An improved value would make the old row dead, which breaks that.
+  - So a lattice binding is a keyed map, the key to its current values. The semi-naive delta
+    of a round is the keys improved in it.
+- **Incrementality.** Deleting a tuple can make a value worse. A stratum with a lattice binding
+  is evaluated again on a delete. The law `batch(D ⊕ Δ) = incremental(batch(D), Δ)` holds;
+  only the cost is a stratum's. `set` and `bag` are DBSP's (A7, principle 4).
+
+**Surface.** Soufflé is the oracle, so its forms are taken. Soufflé 2.5 has both, checked on
+this machine:
+
+- **Subsumption**: `d(b, w1) <= d(b, w2) :- w2 <= w1.` keeps a key's least value. Soufflé
+  runs it as it is.
+  - Memoria accepts the subsumptions of that pattern, where the head's key is the same and the
+    comparison is one attribute's `<=` or `>=`, and lowers them to `lattice(key, min | max)`.
+  - Other subsumptions are refused.
+- **`.lattice T<> { Bottom -> c, Lub -> @f(_, _), Glb -> @g(_, _) }`**: here Soufflé requires
+  `Lub` and `Glb` to be user-defined functors. Comparing with the oracle then needs a library of
+  functors, so this form comes after subsumption.
+
+**Related, not in the stages** (they add features; M0–M6 do not):
+
+- **The stratum class.** `analyse()` marks a recursive stratum *finite* or *unbounded*.
+  - It works on a graph over the stratum's attributes. An edge is special when the value went
+    through a functor that makes values: arithmetic, `cat`, `substr`, `to_string`, `range`,
+    `autoinc`, `@pack`.
+  - A cycle through a special edge makes the stratum unbounded.
+  - Today the dialect makes values in a recursion, `n(cat(s, "a")) :- n(s).`, and nothing says
+    the program will not stop.
+  - The analysis is conservative: `z(i+1) :- z(i), i < 50.` is marked too. So it is a
+    report or a warning, not an error.
+  - It lives in `ee/lib/analysis.cpp` and in `Stratum`. It moves to `LetRec` after M5.
+- **Ticks** (Dedalus, Statelog), after M6. An outer loop feeds a program's outputs to its next
+  step's inputs. The incremental mode keeps the interface of `DatalogEngine::step`: input
+  changes in, output changes out, whatever implements it (DBSP, A7).
+- **Not yet:** external functions with a contract (purity, monotonicity, required arguments),
+  and backtracking search. Both wait for a real task.
+
 ## 3. Stages
 
 Each stage leaves the suite green and adds no feature. A stage that changes stored data bumps
