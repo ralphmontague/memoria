@@ -821,6 +821,7 @@ struct Catalog {
     std::unordered_set<uint32_t> key_oid_set;
     uint32_t next_pg{FirstNormalOid};
     uint32_t written_next_pg{};   // the database object's: next_pg as the snapshot has it
+    uint32_t catalog_format{1};   // the database object's catfmt (S4c, docs/sql-stored-expressions-design.md D8)
     uint32_t database_oid{};      // the database object's datoid (D2); 0: 5
     UUID twophase;                // CL3: the database object's last two-phase decision recorded
     std::string superuser;        // CL4: a cluster's bootstrap superuser's name (its database object's)

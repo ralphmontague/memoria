@@ -123,6 +123,17 @@ constexpr uint64_t DependsCtr = 3;
 constexpr uint64_t DatabaseOid = 1;
 constexpr uint64_t DefaultTablespaceOid = 2;
 
+// S4c (docs/sql-stored-expressions-design.md, D8): the catalog's format, the
+// database object's `catfmt`. 1 (none written): a table is its SQL, its CREATE
+// TABLE and the ALTERs since, replayed at the load. 2: a table is its definition
+// (`def`); its `sql` is a comment a build before format 2 stops at ("not one
+// statement", the comment shown), the table's history dropped. A partition keeps
+// its one CREATE TABLE ... PARTITION OF (its bound) in both.
+constexpr uint64_t CatalogFormat = 2;
+inline constexpr std::string_view TableMarker = "-- SQL catalog format 2: ";
+std::string table_marker(std::string_view name);
+inline bool table_marked(std::string_view sql) noexcept { return sql.starts_with(TableMarker); }
+
 // An object of the catalog as its document says (T-c1).
 struct ObjDoc {
     std::string kind;
@@ -154,6 +165,7 @@ struct ObjDoc {
     lw::WritCtr def;
     // The database object's: the next PostgreSQL OID (Catalog::next_pg; S-R9).
     uint64_t next_oid{};
+    uint64_t catfmt{};   // the database object's: the catalog's format (S4c); 0: 1
     // The database object's: its OID among a server's databases
     // (docs/msqld-databases-design.md, D2); 0: PostgreSQL's postgres's, 5.
     uint32_t datoid{};
@@ -3115,7 +3127,9 @@ struct Storage::Impl {
         LOGOS_TRY_VOID(map->put("refs", refs, arena));
         LOGOS_TRY(auto ctrs, int_array(arena, o.containers));
         LOGOS_TRY_VOID(map->put("containers", ctrs, arena));
-        LOGOS_TRY(auto sql, str_val(arena, o.sql));
+        // S4c: a table of a definition, not a partition: no history (CatalogFormat).
+        const bool marked = o.kind == "table" && o.def && !o.pkeys;
+        LOGOS_TRY(auto sql, str_val(arena, marked ? table_marker(o.name) : o.sql));
         LOGOS_TRY_VOID(map->put("sql", sql, arena));
         if (o.pg_oid) {
             LOGOS_TRY(auto po, detail::dt_make_int(arena, int64_t(o.pg_oid)));
@@ -3172,6 +3186,10 @@ struct Storage::Impl {
         if (o.next_oid) {
             LOGOS_TRY(auto no, detail::dt_make_int(arena, int64_t(o.next_oid)));
             LOGOS_TRY_VOID(map->put("nextoid", no, arena));
+        }
+        if (o.catfmt) {
+            LOGOS_TRY(auto f, detail::dt_make_int(arena, int64_t(o.catfmt)));
+            LOGOS_TRY_VOID(map->put("catfmt", f, arena));
         }
         if (o.datoid) {
             LOGOS_TRY(auto no, detail::dt_make_int(arena, int64_t(o.datoid)));
@@ -3325,6 +3343,7 @@ struct Storage::Impl {
         o.keys = nums("keys");
         o.key_names = str("keynames");
         o.next_oid = num("nextoid");
+        o.catfmt = num("catfmt");
         o.datoid = uint32_t(num("datoid"));
         o.twophase = nums("twophase");
         o.superuser = str("superuser");
@@ -3946,8 +3965,18 @@ struct Storage::Impl {
             LOGOS_TRY_VOID(catch_as_error([&]{ objects->update(1, bytes); }));
             c.written_next_pg = c.next_pg;
         }
+        // S4c: a catalog of an older format, written by this build: migrated in the
+        // transaction (D8; at the first write of the catalog, not at the open: an
+        // open, a read-only one, writes nothing).
+        if (c.catalog_format < CatalogFormat && writing()) {
+            LOGOS_TRY_VOID(migrate_catalog());
+        }
         return {};
     }
+    Expected<void> migrate_catalog();
+    // S4c: a write of a catalog of an older format, which migrates it (any write: a
+    // statement of rows alone changes no catalog, and would leave it unmigrated).
+    bool migrates() const noexcept { return writing() && cat().catalog_format < CatalogFormat; }
 
     Expected<uint32_t> alloc_pg_oid(bool tmp = false)
     {

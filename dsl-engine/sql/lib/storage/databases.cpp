@@ -348,6 +348,8 @@ Expected<void> Storage::attach(std::shared_ptr<const External> e, uint64_t schem
 Expected<lw::WritCtr> table_def_of(const Table& t, const Catalog& c)
 {
     auto d = l3::table_def(t, c);
+    // S4c: a table loaded from its definition has no history to keep in its place.
+    if (!d && table_marked(t.sql)) [[unlikely]] return Unexpected(std::move(d.error()));
 #ifdef NDEBUG
     if (!d) return lw::WritCtr{};
     return std::move(*d);
@@ -465,6 +467,65 @@ Expected<void> reread_dependents(Storage::Impl& m, const DefsBefore& b)
 }
 
 }   // namespace storage_impl
+
+namespace storage_impl {
+
+std::string table_marker(std::string_view name)
+{
+    return std::format("{}table \"{}\" is kept as its definition; a Memoria build before this format does not read it",
+                       TableMarker, name);
+}
+
+}   // namespace storage_impl
+
+// S4c (docs/sql-stored-expressions-design.md, D8): a catalog of an older format, at
+// its first write by this build: each table, index and domain keeps its definition (a
+// table's history dropped: CatalogFormat), the database object the format. One whose
+// definition cannot be made keeps its SQL, read as before.
+Expected<void> Storage::Impl::migrate_catalog()
+{
+    auto& c = wcat();
+    auto rewrite = [&](uint64_t rid, const std::function<void (ObjDoc&)>& f) -> Expected<void> {
+        LOGOS_TRY(auto o, object(rid));
+        f(o);
+        LOGOS_TRY(auto bytes, encode(o));
+        return obj_update(rid, bytes);
+    };
+    for (const auto& [k, t]: c.tables) {
+        if (temp_id(t->oid)) continue;
+        LOGOS_TRY(auto d, table_def_of(*t, c));
+        if (!d) continue;
+        LOGOS_TRY_VOID(rewrite(t->oid, [&](ObjDoc& o) {
+            o.def = std::move(d);
+            o.sql = t->sql;   // a partition's statement as it is now (P1c2b: its keys named)
+            o.pkeys = t->partition();
+            o.hstale = false;
+        }));
+    }
+    for (const auto& [k, ix]: c.indexes) {
+        if (temp_id(ix.oid)) continue;
+        auto t = c.tables.find(ix.table);
+        if (t == c.tables.end()) continue;
+        LOGOS_TRY(auto o, object(ix.oid));
+        if (o.def) continue;
+        o.def = index_def_or_none(ix, *t->second, c);
+        if (!o.def) continue;
+        LOGOS_TRY(auto bytes, encode(o));
+        LOGOS_TRY_VOID(obj_update(ix.oid, bytes));
+    }
+    for (const auto& [k, u]: c.types) {
+        if (u->kind != 'd' || temp_id(u->oid)) continue;
+        LOGOS_TRY(auto o, object(u->oid));
+        if (o.def) continue;
+        LOGOS_TRY(o.def, domain_def_of(*u, c));
+        if (!o.def) continue;
+        LOGOS_TRY(auto bytes, encode(o));
+        LOGOS_TRY_VOID(obj_update(u->oid, bytes));
+    }
+    LOGOS_TRY_VOID(rewrite(DatabaseOid, [](ObjDoc& o) { o.catfmt = CatalogFormat; }));
+    c.catalog_format = CatalogFormat;
+    return {};
+}
 
 Expected<void> Storage::create_table(std::shared_ptr<Table> t)
 {

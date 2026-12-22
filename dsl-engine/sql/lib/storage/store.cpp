@@ -263,6 +263,7 @@ Expected<std::unique_ptr<Storage>> Storage::create(std::string oltp_path, bool o
     for (size_t i = 0; i < std::size(system); i++) {
         ObjDoc o = system[i];
         o.pg_oid = system_pg_oid(oids[i]);
+        if (oids[i] == DatabaseOid) o.catfmt = CatalogFormat;   // S4c
         // initdb's comment on public (pg_dump writes COMMENT ON SCHEMA public IS '' without it).
         if (oids[i] == PublicOid) o.comments = text_of_comments(ObjectComments{{{'o', std::string()}, "standard public schema"}});
         LOGOS_TRY(uint64_t oid, m.add_object(o));
@@ -270,6 +271,7 @@ Expected<std::unique_ptr<Storage>> Storage::create(std::string oltp_path, bool o
             return make_error(ErrorCode::CORRUPT_DATA, "the system object {} has OID {}, not {}", system[i].name, oid, oids[i]);
         }
     }
+    m.wcat().catalog_format = CatalogFormat;
     m.wcat().schemas.emplace("pg_catalog", PgCatalogOid);
     m.wcat().schemas.emplace("public", PublicOid);
     m.wcat().schemas.emplace("information_schema", InformationSchemaOid);
@@ -667,6 +669,12 @@ Expected<void> Storage::Impl::load()
     // objects dropped since, not given again.
     for (auto& [oid, o]: objs) {
         if (o.kind != "database") continue;
+        // S4c: a format this build does not know (a newer build's): refused, by its number.
+        if (o.catfmt > CatalogFormat) {
+            return make_error(ErrorCode::INVALID_ARGUMENT, "the database's SQL catalog is format {}: this build of Memoria reads formats 1 to {}",
+                              o.catfmt, CatalogFormat);
+        }
+        wcat().catalog_format = o.catfmt ? uint32_t(o.catfmt) : 1;
         wcat().database_oid = o.datoid;
         wcat().ctype_utf8 = o.locale == "C.UTF-8";
         if (o.twophase.size() == 2) wcat().twophase = UUID(o.twophase[0], o.twophase[1]);
@@ -1003,12 +1011,21 @@ Expected<void> Storage::Impl::load()
             wcat().indexes.emplace(rel_key(ix.schema, ix.name), std::move(ix));
             return true;
         }
-        LOGOS_TRY(auto stmts, parse_sql(o.sql));
-        // A table's: its CREATE TABLE and the ALTER TABLEs since (T-h).
-        if (stmts.empty() || (stmts.size() != 1 && o.kind != "table")) {
-            return make_error(ErrorCode::CORRUPT_DATA, "a catalog object's SQL is not one statement: {}", o.sql);
+        // S4c: a table of catalog format 2 (its SQL the marker): its definition, no SQL.
+        const bool marked = o.kind == "table" && table_marked(o.sql);
+        if (marked && !o.def) {
+            return make_error(ErrorCode::CORRUPT_DATA, "table {}: its catalog object keeps no definition", o.name);
         }
-        const auto& s = *stmts[0];
+        std::vector<ast::StmtP> stmts;
+        if (!marked) {
+            LOGOS_TRY(stmts, parse_sql(o.sql));
+            // A table's (format 1): its CREATE TABLE and the ALTER TABLEs since (T-h).
+            if (stmts.empty() || (stmts.size() != 1 && o.kind != "table")) {
+                return make_error(ErrorCode::CORRUPT_DATA, "a catalog object's SQL is not one statement: {}", o.sql);
+            }
+        }
+        static const ast::Stmt no_stmt{};
+        const auto& s = marked ? no_stmt : *stmts[0];
         if (o.kind == "table") {
             scope.schema = o.schema;
             std::shared_ptr<Table> parent;
@@ -1067,7 +1084,7 @@ Expected<void> Storage::Impl::load()
 #ifndef NDEBUG
                 // L4: the definition is the table its SQL makes, checked at the load's
                 // end (its sequences' defaults set then).
-                if (!o.hstale) {   // (S4b: a history a rename made stale is not the table)
+                if (!o.hstale && !marked) {   // (S4b: a history a rename made stale is not the table; S4c: none)
                     LOGOS_TRY(auto r, replay());
                     l4_checks.emplace_back(std::move(r), &o);
                 }

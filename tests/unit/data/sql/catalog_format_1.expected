@@ -1,0 +1,71 @@
+## SELECT c.relname, c.relkind FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname IN ('public','s') ORDER BY 1;
+ids|S
+p|p
+p1|r
+p2|r
+t|r
+t_bb|i
+t_pkey|i
+t_x|i
+tm|m
+tv|v
+u_id_seq|S
+u_pkey|i
+uu|r
+## SELECT conrelid::regclass, conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE connamespace = 'public'::regnamespace ORDER BY 1, 2;
+-|posint_check|CHECK ((VALUE > 0))
+-|small|CHECK ((VALUE < 1000000))
+t|ab|CHECK (((a > 0) OR (bb IS NULL)))
+t|dpos|CHECK ((d >= 0))
+t|t_a_not_null|NOT NULL a
+t|t_b_check|CHECK ((bb <> ''))
+t|t_id_not_null|NOT NULL id
+t|t_pkey|PRIMARY KEY (id)
+uu|u_id_not_null|NOT NULL id
+uu|u_pkey|PRIMARY KEY (id)
+uu|u_t_id_fkey|FOREIGN KEY (t_id) REFERENCES t(id) ON DELETE CASCADE
+p|p_k_check|CHECK ((k <> 13))
+p1|p_k_check|CHECK ((k <> 13))
+p2|p2v|CHECK ((v IS NOT NULL))
+p2|p_k_check|CHECK ((k <> 13))
+## SELECT attrelid::regclass, attname, format_type(atttypid, atttypmod), attnotnull, attgenerated, pg_get_expr(d.adbin, d.adrelid) FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum WHERE attrelid IN ('t'::regclass, 'uu'::regclass, 'p'::regclass, 'p1'::regclass, 'p2'::regclass) AND attnum > 0 AND NOT attisdropped ORDER BY 1, attnum;
+t|id|integer|t||nextval('ids'::regclass)
+t|a|integer|t||s.twice(21)
+t|bb|text|f||
+t|g|integer|f|s|(a + 1)
+t|d|numeric(10,2)|f||2.5
+uu|id|integer|t||nextval('u_id_seq'::regclass)
+uu|t_id|integer|f||
+uu|v|text|f||
+p|k|integer|f||
+p|v|text|f||
+p1|k|integer|f||
+p1|v|text|f||
+p2|k|integer|f||
+p2|v|text|f||
+## SELECT indexrelid::regclass, pg_get_indexdef(indexrelid) FROM pg_index WHERE indrelid IN ('t'::regclass, 'uu'::regclass) ORDER BY 1;
+t_pkey|CREATE UNIQUE INDEX t_pkey ON public.t USING btree (id)
+t_x|CREATE INDEX t_x ON public.t USING btree (((a * 2))) WHERE (bb IS NOT NULL)
+t_bb|CREATE UNIQUE INDEX t_bb ON public.t USING btree (bb)
+u_pkey|CREATE UNIQUE INDEX u_pkey ON public.uu USING btree (id)
+## SELECT tgname, pg_get_triggerdef(oid) FROM pg_trigger ORDER BY 1;
+u_up|CREATE TRIGGER u_up BEFORE INSERT OR UPDATE ON public.uu FOR EACH ROW WHEN ((new.v IS NOT NULL)) EXECUTE FUNCTION trg()
+## SELECT c.relname, pg_get_expr(c.relpartbound, c.oid) FROM pg_class c WHERE c.relispartition ORDER BY 1;
+p1|FOR VALUES FROM (0) TO (100)
+p2|FOR VALUES FROM (100) TO (200)
+## SELECT pg_get_partkeydef('p'::regclass);
+RANGE (k)
+## SELECT pg_get_viewdef('tv'::regclass);
+SELECT id, a, bb FROM "public"."t" WHERE a > 1;
+## SELECT typname, pg_get_constraintdef(c.oid) FROM pg_constraint c JOIN pg_type t ON t.oid = c.contypid ORDER BY 2;
+posint|CHECK ((VALUE < 1000000))
+posint|CHECK ((VALUE > 0))
+## SELECT * FROM t ORDER BY id;
+1|1|x|2|2.50
+2|5||6|2.50
+## SELECT * FROM uu ORDER BY id;
+1|1|LOW
+## SELECT * FROM p ORDER BY k;
+1|a
+150|b
+## SELECT * FROM tm ORDER BY a;

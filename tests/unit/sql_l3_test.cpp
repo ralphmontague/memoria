@@ -610,3 +610,124 @@ TEST_CASE("sql l3: S6a, an index expression's errors placed in its source", "[sq
     CHECK(placed("INSERT INTO t VALUES (1, 7)") == "division by zero | q=((100 / (b - 7)) > 0) | p=7 | predicate of index \"t_x\"");
     CHECK(placed("INSERT INTO t VALUES (1, 1)") == "none");
 }
+
+// S4c (D8), L5: a store of catalog format 1, made by the build before M2
+// (tests/unit/data/sql/catalog_format_1.sql), reads as that build read it; the first
+// write migrates it (its tables their definitions, their histories dropped for the
+// marker a build before format 2 stops at); it reads the same after.
+#include <fstream>
+#include <sstream>
+
+namespace {
+
+std::string catalog_format_1_answers(Database& db)
+{
+    std::ifstream qs(MEMORIA_UNIT_DATA_DIR "/sql/catalog_format_1_queries.sql");
+    REQUIRE(qs);
+    std::string out, q;
+    while (std::getline(qs, q)) {
+        out += "## " + q + "\n";
+        auto st = db.prepare(q);
+        if (!st) FAIL(q + ": " + sql_message(st.error()));
+        while (true) {
+            auto more = st->step();
+            if (!more) FAIL(q + ": " + sql_message(more.error()));
+            if (!*more) break;
+            for (size_t i = 0; i < st->column_count(); i++) {
+                out += (i ? "|" : "") + (st->column(i).null ? std::string() : format(st->column(i)).value_or("?"));
+            }
+            out += "\n";
+        }
+    }
+    return out;
+}
+
+size_t count_in_file(const std::filesystem::path& p, std::string_view what)
+{
+    std::ifstream f(p, std::ios::binary);
+    std::stringstream b;
+    b << f.rdbuf();
+    const std::string s = b.str();
+    size_t n = 0;
+    for (size_t at = s.find(what); at != std::string::npos; at = s.find(what, at + 1)) n++;
+    return n;
+}
+
+}   // namespace
+
+TEST_CASE("sql l3: S4c, a store of catalog format 1 migrated (L5)", "[sql][l3]")
+{
+    std::string expected;
+    {
+        std::ifstream e(MEMORIA_UNIT_DATA_DIR "/sql/catalog_format_1.expected");
+        REQUIRE(e);
+        std::stringstream b;
+        b << e.rdbuf();
+        expected = b.str();
+    }
+    const char* dir = std::getenv("TMPDIR");
+    const auto path = std::filesystem::path(dir && *dir ? dir : "/tmp") / std::format("sql-l3-fmt1-{}.db", ::getpid());
+    std::filesystem::copy_file(MEMORIA_UNIT_DATA_DIR "/sql/catalog_format_1.db", path, std::filesystem::copy_options::overwrite_existing);
+    const std::string marker = "-- SQL catalog format 2: table";
+    {
+        auto db = Database::open(path.string());
+        REQUIRE(db);
+        CHECK(catalog_format_1_answers(*db) == expected);
+        REQUIRE(db->close());
+    }
+    CHECK(count_in_file(path, marker) == 0);   // read: format 1 still, the build before reads it
+    {
+        auto db = Database::open(path.string());
+        REQUIRE(db);
+        // Its CHECKs, defaults, generated column, domain, partitions, trigger run.
+        CHECK(run(*db, "INSERT INTO t (a, bb, d) VALUES (3, 'z', -1)") == "23514");
+        CHECK(run(*db, "INSERT INTO t (a, bb) VALUES (0, 'z')") == "23514");
+        CHECK(run(*db, "INSERT INTO p VALUES (13, 'x')") == "23514");
+        CHECK(run(*db, "INSERT INTO p VALUES (150, NULL)") == "23514");
+        // Written: migrated in the first write's transaction (an INSERT's).
+        CHECK(run(*db, "INSERT INTO t (a, bb) VALUES (7, 'y')") == "ok");
+        CHECK(run(*db, "DELETE FROM t WHERE a = 7") == "ok");
+        CHECK(catalog_format_1_answers(*db) == expected);
+        REQUIRE(db->close());
+    }
+    // Its tables (t, uu, p, tm) marked; its partitions keep their CREATE TABLE ... PARTITION OF.
+    CHECK(count_in_file(path, marker) == 4);
+    {
+        auto db = Database::open(path.string());
+        REQUIRE(db);
+        CHECK(catalog_format_1_answers(*db) == expected);
+        // Read from their definitions: a table altered after, and a function renamed
+        // (S4b: the history would name the old name), read again.
+        CHECK(run(*db, "ALTER TABLE t ADD COLUMN e int DEFAULT 3 CHECK (e < 10)") == "ok");
+        CHECK(run(*db, "ALTER FUNCTION s.twice(int) RENAME TO double") == "ok");
+        REQUIRE(db->close());
+    }
+    {
+        auto db = Database::open(path.string());
+        REQUIRE(db);
+        CHECK(run(*db, "INSERT INTO t (bb) VALUES ('w')") == "ok");
+        CHECK(column_of(*db, "SELECT a || ',' || e FROM t WHERE bb = 'w'") == std::vector<std::string>{"42,3"});
+        CHECK(column_of(*db, "SELECT pg_get_expr(adbin, adrelid) FROM pg_attrdef WHERE adrelid = 't'::regclass AND adnum = 2")
+              == std::vector<std::string>{"s.double(21)"});
+        CHECK(run(*db, "INSERT INTO t (bb, e) VALUES ('v', 10)") == "23514");
+        REQUIRE(db->close());
+    }
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+}
+
+TEST_CASE("sql l3: S4c, a new store's tables are their definitions", "[sql][l3]")
+{
+    const char* dir = std::getenv("TMPDIR");
+    const auto path = std::filesystem::path(dir && *dir ? dir : "/tmp") / std::format("sql-l3-fmt3-{}.db", ::getpid());
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+    {
+        auto db = Database::open(path.string());
+        REQUIRE(db);
+        CHECK(run(*db, "CREATE TABLE t (a int CHECK (a > 0))") == "ok");
+        REQUIRE(db->close());
+    }
+    CHECK(count_in_file(path, "-- SQL catalog format 2: table \"t\"") == 1);   // made in format 2
+    std::filesystem::remove(path, ec);
+}

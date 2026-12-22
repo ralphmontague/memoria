@@ -1,0 +1,13 @@
+SELECT c.relname, c.relkind FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname IN ('public','s') ORDER BY 1;
+SELECT conrelid::regclass, conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE connamespace = 'public'::regnamespace ORDER BY 1, 2;
+SELECT attrelid::regclass, attname, format_type(atttypid, atttypmod), attnotnull, attgenerated, pg_get_expr(d.adbin, d.adrelid) FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum WHERE attrelid IN ('t'::regclass, 'uu'::regclass, 'p'::regclass, 'p1'::regclass, 'p2'::regclass) AND attnum > 0 AND NOT attisdropped ORDER BY 1, attnum;
+SELECT indexrelid::regclass, pg_get_indexdef(indexrelid) FROM pg_index WHERE indrelid IN ('t'::regclass, 'uu'::regclass) ORDER BY 1;
+SELECT tgname, pg_get_triggerdef(oid) FROM pg_trigger ORDER BY 1;
+SELECT c.relname, pg_get_expr(c.relpartbound, c.oid) FROM pg_class c WHERE c.relispartition ORDER BY 1;
+SELECT pg_get_partkeydef('p'::regclass);
+SELECT pg_get_viewdef('tv'::regclass);
+SELECT typname, pg_get_constraintdef(c.oid) FROM pg_constraint c JOIN pg_type t ON t.oid = c.contypid ORDER BY 2;
+SELECT * FROM t ORDER BY id;
+SELECT * FROM uu ORDER BY id;
+SELECT * FROM p ORDER BY k;
+SELECT * FROM tm ORDER BY a;

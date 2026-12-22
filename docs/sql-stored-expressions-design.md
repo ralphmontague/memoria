@@ -1,7 +1,9 @@
 # Stored expressions as resolved trees (M2)
 
-Status: draft 2026-12-22, being built: S1, S2, S3, S4a, S4b and S5 built; S4c and S6 approved 2026-12-22 (M2 of [sql-architecture-design.md](sql-architecture-design.md);
-the IRs per [sql-ir-design.md](sql-ir-design.md)).
+Status: draft 2026-12-22, being built: S1, S2, S3, S4a, S4b, S4c, S5 and S6a built; S4d,
+S6b and S6c to come; S4c and S6 approved 2026-12-22 (M2 of
+[sql-architecture-design.md](sql-architecture-design.md); the IRs per
+[sql-ir-design.md](sql-ir-design.md)).
 
 A table's DEFAULTs, CHECKs, generated columns and partition key, an index's expressions and
 predicate, a domain's CHECKs and a trigger's WHEN are kept in the catalog as SQL text today.
@@ -352,6 +354,68 @@ Each step leaves the suite green.
      table SQL. A partition's bound and own options go into the definition.
      `unqualify_checks` and the replay at load go; the replay remains as the
      migration's reader. Domains follow the same steps.
+     **Built 2026-12-22**, in this form:
+     - **The number.** `catfmt` in the database object (RID 1): 0 or none is 1, this
+       build writes 2 (`CatalogFormat`). A new store is made in format 2. A format
+       above the build's is refused at the open: `the database's SQL catalog is
+       format 3: this build of Memoria reads formats 1 to 2`.
+     - **No history.** A table object with a definition, not a partition, keeps in
+       `sql` a comment in place of its CREATE TABLE and ALTERs: `-- SQL catalog format
+       2: table "t" is kept as its definition; a Memoria build before this format
+       does not read it` (`table_marker`, written by `encode`). The load reads such a
+       table from its definition and parses no SQL of it.
+     - **An older build** checks no number. It parses every table's SQL, finds the
+       comment is not one statement, and stops with the comment as its message. This
+       was checked with msql built from 7d6608108:
+       `msql: error: a catalog object's SQL is not one statement: -- SQL catalog
+       format 2: table "t" is kept as ...`.
+       A store with no table but a domain is still read by an older build, from the
+       domain's history.
+     - **Migration** (`Storage::Impl::migrate_catalog`) runs at the first write
+       transaction, not at the open. An open, a read-only one included, writes
+       nothing; a store only read stays readable by the build before.
+       - The write may be a statement of rows alone: the end of a writing statement
+         asks `migrates()`, with no catalog change needed.
+       - In the write's transaction, each table, index and domain without a
+         definition gets one (each table is rewritten: its history dropped), then the
+         number is written.
+       - An object whose definition cannot be made keeps its SQL, and the load
+         replays it as before, in either format. A table read from its definition
+         whose definition then cannot be made fails the statement: it has no history
+         to fall back on (`table_def_of`).
+       - A rolled-back write leaves format 1.
+     - **What stays.** The replay (`table_of`, `apply_alter`, `unqualify_checks`)
+       remains as format 1's reader, for objects without a definition. The open's
+       L4 check replays only those.
+       - A partition keeps its one CREATE TABLE ... PARTITION OF, regenerated, not a
+         history. Its bound and own options are read from it at the load; moving
+         them into the definition is S4d.
+       - A domain keeps its history beside its definition, unread when the
+         definition is there.
+       - A trigger keeps its CREATE TRIGGER; its WHEN tree is written as before (S5),
+         and the migration adds none.
+     - `DROP TEXT SEARCH ...`'s dependents search a table's stored expressions, not
+       its SQL.
+     - **L5**: tests/unit/data/sql/catalog_format_1.db, made by msql of 7d6608108
+       from catalog_format_1.sql. Its catalog queries
+       (catalog_format_1_queries.sql) answer as that build answered
+       (catalog_format_1.expected) at three points: read, after the migrating
+       write, and after a reopen. Its CHECKs, defaults, generated column, domain,
+       partitions and trigger run. After the migration a table is altered, a
+       function its DEFAULT calls is renamed, and both read back after a reopen.
+       Test: `sql l3: S4c`.
+     - **Costs** (`build/release`, perf-probe, after S6a → after S4c). A statement
+       asks `migrates()` once, which is a load and a compare.
+       - `plain-insert`: 378,072,773 → 378,339,699 (+0.07 %).
+       - `filter`: 155,849,966 → 155,859,194.
+       - `numeric`: 359,393,498 → 359,393,325.
+       - `group`: 190,002,028 → 190,021,782.
+
+       Callgrind puts the whole `plain-insert` difference in `Storage::append_rows`,
+       +2 instructions a row. It calls nothing S4c changed: its register allocation
+       differs (rows.cpp sees only `internal.hpp`'s new declarations). Neither
+       moving `Catalog::catalog_format` nor taking `table_marker` out of line
+       changed it.
 5. **S5. Trigger WHEN as a tree**, over `ColRef{attnum, side}`: the rename of a column it
    names works (the bug of section 1). Built 2026-12-22:
    - `ColRef.side` (1 NEW, 2 OLD; attnum 0 the row: `OLD IS DISTINCT FROM NEW`);

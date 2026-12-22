@@ -15,6 +15,7 @@
 // The session (docs/sql-architecture-design.md, M1): text search's objects (docs/sql-fts-extensions-design.md, FTS3).
 
 #include "internal.hpp"
+#include "../analyze/l3.hpp"
 
 namespace memoria::sql {
 
@@ -94,7 +95,8 @@ std::vector<std::pair<uint64_t, std::string>> ts_literal_dependents(Storage& st,
     const std::string target = ts_desc(st, o);
     const auto c = st.catalog().contents();
     for (const auto& t: c.tables) {
-        if (!names_it(t->sql)) continue;
+        // Its stored expressions (S4c: a table's SQL is no history to search).
+        if (std::ranges::none_of(l3::expression_texts(*t), names_it)) continue;
         bool column = false;
         for (const auto& col: t->cols) {
             const ast::Expr* x = col.generated ? col.generated.get() : col.default_.get();
