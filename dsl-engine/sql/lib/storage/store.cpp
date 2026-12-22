@@ -576,6 +576,9 @@ Expected<void> Storage::save()
 }
 
 Storage::~Storage() = default;
+
+const SessionCatalog& Storage::catalog() const noexcept { return impl_->sc; }
+SessionCatalog& Storage::catalog() noexcept { return impl_->sc; }
 namespace storage_impl {
 
 // The type's description (enum.hpp's) under the catalog's OIDs.

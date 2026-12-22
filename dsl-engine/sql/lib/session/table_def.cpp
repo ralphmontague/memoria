@@ -46,7 +46,7 @@ namespace session_impl {
 bool name_taken(const Storage& st, uint64_t schema, std::string_view name)
 {
     const auto key = rel_key(schema, name);
-    return st.table(key) || st.view(key) || st.index(key) || st.sequence(key) || st.external(key) || st.key_named(schema, name);
+    return st.catalog().table(key) || st.catalog().view(key) || st.catalog().index(key) || st.catalog().sequence(key) || st.catalog().external(key) || st.catalog().key_named(schema, name);
 }
 
 std::string index_name(const Table& t, const std::vector<std::string>& cols, const Storage& st)
@@ -82,7 +82,7 @@ std::string key_text(const Table& t, const UniqueKey& u, const Row& row)
 // F14: a table's error's object (errtable, errtablecol, errtableconstraint).
 ErrorObject rel_object(const Storage* st, const Table& t, std::string_view column, std::string_view constraint)
 {
-    return ErrorObject{st ? st->schema_name(t.schema) : std::string(), t.name, std::string(column), std::string(constraint), {}};
+    return ErrorObject{st ? st->catalog().schema_name(t.schema) : std::string(), t.name, std::string(column), std::string(constraint), {}};
 }
 
 Unexpected duplicate(const Storage* st, const Table& t, const UniqueKey& u, const Row& row)
@@ -157,7 +157,7 @@ Expected<void> view_check_row(const Row& row, const Binder::Checks& checks, Ctx&
 Expected<void> no_partition(const Table& t, const Row& row, const PartNode* failed, Ctx& ctx)
 {
     std::string name = t.name;
-    if (auto ft = ctx.st->table(failed->key)) name = ft->name;
+    if (auto ft = ctx.st->catalog().table(failed->key)) name = ft->name;
     const auto msg = std::format("no partition of relation \"{}\" found for row", name);
     // ExecBuildSlotPartitionKeyDescription: none of a key of an expression,
     // of a table under row security, of columns the user may not read.
@@ -167,7 +167,7 @@ Expected<void> no_partition(const Table& t, const Row& row, const PartNode* fail
         if (rls) return sql_error("23514", msg);
         Session::PrivAsk q;
         q.what = 't';
-        q.oid = ctx.st->pg_oid(rid);
+        q.oid = ctx.st->catalog().pg_oid(rid);
         q.privs = "SELECT";
         LOGOS_TRY(auto whole, ctx.session->has_privilege(q));
         if (!whole || !*whole) {
@@ -334,7 +334,7 @@ Expected<void> view_perm_needs(Storage& st, const TargetView& tv, PermNeed top,
     out.push_back(std::move(top));
     for (size_t l = 0; l < tv.levels.size(); l++) {
         const ViewLevel& lv = tv.levels[l];
-        as = lv.view->security_invoker() ? std::nullopt : std::optional<uint64_t>(st.owner_of(lv.view->oid));
+        as = lv.view->security_invoker() ? std::nullopt : std::optional<uint64_t>(st.catalog().owner_of(lv.view->oid));
         const bool last = l + 1 == tv.levels.size();
         std::shared_ptr<const Table> rt = tv.table;
         if (!last) { LOGOS_TRY(rt, view_table(st, lv.key)); }

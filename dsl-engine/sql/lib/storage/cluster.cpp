@@ -49,7 +49,7 @@ Expected<void> Storage::set_cluster(const Storage& cluster)
             auto c = x.catalog.load();
             return c && c->database_oid ? c->database_oid : 5;
         };
-        const uint32_t mine = database_oid();
+        const uint32_t mine = catalog().database_oid();
         if (std::ranges::any_of(others, [&](const auto& x) { return oid_of(*x) == mine; })) {
             uint32_t next = 16384;   // PostgreSQL's FirstNormalObjectId
             for (const auto& x: others) next = std::max(next, oid_of(*x) + 1);
@@ -60,6 +60,7 @@ Expected<void> Storage::set_cluster(const Storage& cluster)
         }
     }
     impl_->cl = cluster.session();
+    impl_->sc.cluster = &impl_->cl->catalog();
     impl_->cl->set_lock_timeout(impl_->lock_timeout, impl_->stmt_timeout);
     {
         auto& csh = *cluster.impl_->sh;
@@ -71,7 +72,6 @@ Expected<void> Storage::set_cluster(const Storage& cluster)
     return {};
 }
 
-bool Storage::has_cluster() const noexcept { return bool(impl_->cl); }
 
 Expected<std::unique_ptr<Storage>> Storage::open_cluster(std::string path, std::function<bool (const UUID&)> decided)
 {
@@ -128,10 +128,6 @@ void Storage::set_two_phase_hook(std::function<void (int step)> fn)
     two_phase_hook = std::move(fn);
 }
 
-bool Storage::decided(const UUID& mark) const
-{
-    return mark.is_set() && impl_->cat().twophase == mark;
-}
 
 // The cluster's session in the transaction, its writer taken (a role
 // statement's write): it waits for another session's role statements as a
@@ -185,59 +181,16 @@ Expected<void> Storage::set_cluster_superuser(std::string name)
     return r;
 }
 
-std::string Storage::cluster_superuser() const
-{
-    const auto& n = impl_->cat().superuser;
-    return n.empty() ? std::string("postgres") : n;
-}
 
-uint32_t Storage::role_oid(uint64_t rid) const
-{
-    if (!rid) return 10;
-    if (is_predef_rid(rid)) return uint32_t(rid);   // CL7: PostgreSQL's
-    return impl_->cl ? impl_->cl->pg_oid(rid) : pg_oid(rid);
-}
 
-RoleP Storage::role_of_oid(uint32_t oid) const
-{
-    if (oid == 10) return nullptr;
-    if (const auto* pd = predefined_role_of_oid(oid)) return role(pd->name);   // CL7
-    auto rid = impl_->cl ? impl_->cl->rid_of_pg_oid(oid) : rid_of_pg_oid(oid);
-    return rid ? role_by_rid(*rid) : nullptr;
-}
 
-std::string Storage::bootstrap_name(std::string_view login) const
-{
-    if (impl_->cl) [[unlikely]] return impl_->cl->cluster_superuser();
-    return role(login) ? std::string("postgres") : std::string(login);
-}   // namespace storage_impl
+   // namespace storage_impl
 
 size_t Storage::role_references(uint64_t rid) const
 {
     return catalog_role_references(*impl_->sh, rid);
 }
 
-std::vector<std::pair<std::string, size_t>> Storage::joined_role_references(uint64_t rid) const
-{
-    std::vector<std::pair<std::string, size_t>> r;
-    if (!impl_->cl) return r;
-    auto& csh = *impl_->cl->impl_->sh;
-    std::vector<std::shared_ptr<Shared>> dbs;
-    {
-        std::lock_guard lk(csh.joined_mutex);
-        std::erase_if(csh.joined, [](const auto& w) { return w.expired(); });
-        for (const auto& w: csh.joined) {
-            if (auto x = w.lock(); x && x != impl_->sh) dbs.push_back(std::move(x));
-        }
-    }
-    for (const auto& x: dbs) {
-        if (const size_t n = catalog_role_references(*x, rid)) {
-            r.emplace_back(std::filesystem::path(x->path).stem().string(), n);
-        }
-    }
-    std::ranges::sort(r);
-    return r;
-}
 namespace storage_impl {
 
 size_t catalog_role_references(const Storage::Shared& sh, uint64_t rid)
@@ -349,7 +302,7 @@ Expected<void> Storage::check_new_role_refs()
     }
     for (uint64_t r: now) {
         if (before.contains(r)) continue;
-        if (!c.role_by_rid(r)) {
+        if (!c.catalog().role_by_rid(r)) {
             return role_dropped(r);
         }
     }
@@ -464,7 +417,7 @@ Expected<void> Storage::end_with_cluster(bool ok, bool wrote)
     }
     // Two phases. 1: the cluster prepared, its mark this database's OID and a
     // random half.
-    const UUID mark(database_oid(), UUID::make_random().lo());
+    const UUID mark(catalog().database_oid(), UUID::make_random().lo());
     auto p = on_cluster([&]() -> Expected<void> {
         if (cm.catalog_changed(c.version_)) {
             LOGOS_TRY_VOID(cm.assign_keys());
@@ -529,5 +482,28 @@ Expected<void> Storage::end_with_cluster(bool ok, bool wrote)
     (void)clear;
     return {};
 }
+
+std::vector<std::pair<std::string, size_t>> Storage::joined_role_references(uint64_t rid) const
+{
+    std::vector<std::pair<std::string, size_t>> r;
+    if (!impl_->cl) return r;
+    auto& csh = *impl_->cl->impl_->sh;
+    std::vector<std::shared_ptr<Shared>> dbs;
+    {
+        std::lock_guard lk(csh.joined_mutex);
+        std::erase_if(csh.joined, [](const auto& w) { return w.expired(); });
+        for (const auto& w: csh.joined) {
+            if (auto x = w.lock(); x && x != impl_->sh) dbs.push_back(std::move(x));
+        }
+    }
+    for (const auto& x: dbs) {
+        if (const size_t n = catalog_role_references(*x, rid)) {
+            r.emplace_back(std::filesystem::path(x->path).stem().string(), n);
+        }
+    }
+    std::ranges::sort(r);
+    return r;
+}
+
 }   // namespace memoria::sql
 

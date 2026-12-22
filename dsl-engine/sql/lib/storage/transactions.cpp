@@ -780,11 +780,6 @@ bool Storage::temp_touched() const noexcept { return impl_->temp_touched; }
 
 bool Storage::session_store_made() const noexcept { return impl_->temp && impl_->temp->store; }
 
-uint32_t Storage::database_oid() const noexcept
-{
-    const uint32_t o = impl_->cat().database_oid;
-    return o ? o : 5;
-}
 
 Expected<void> Storage::set_database_oid(uint32_t oid)
 {
@@ -805,10 +800,6 @@ Expected<void> Storage::set_database_oid(uint32_t oid)
     return r;
 }
 
-bool Storage::ctype_utf8() const noexcept
-{
-    return impl_->cat().ctype_utf8;
-}
 
 Expected<void> Storage::set_locale(std::string_view locale)
 {
@@ -875,7 +866,10 @@ std::unique_ptr<Storage> Storage::session() const
     s->impl_ = std::make_unique<Impl>(impl_->sh); s->impl_->self = &*s;
     s->impl_->restore_committed();
     s->impl_->committed_version = s->version_;
-    if (impl_->cl) s->impl_->cl = impl_->cl->session();   // CL3: the cluster's session of its own
+    if (impl_->cl) {
+        s->impl_->cl = impl_->cl->session();   // CL3: the cluster's session of its own
+        s->impl_->sc.cluster = &s->impl_->cl->catalog();
+    }
     return s;
 }
 
@@ -1190,7 +1184,7 @@ Expected<void> Storage::oltp_rollback_to(std::string_view name)
     while (m.undo.size() > mark) {
         Impl::Undo u = std::move(m.undo.back());
         m.undo.pop_back();
-        auto t = table(u.key);
+        auto t = catalog().table(u.key);
         if (!t) return make_error(ErrorCode::INVALID_ARGUMENT, "ROLLBACK TO: table {} is gone", u.key);
         const int64_t rid = at(u.key, u.rid);
         if (!u.done) {

@@ -26,7 +26,7 @@ namespace session_impl {
 
 std::string coll_missing_text(std::string_view schema, std::string_view name)
 {
-    return std::format("collation \"{}\" for encoding \"UTF8\" does not exist", Storage::shown(std::string(schema), std::string(name)));
+    return std::format("collation \"{}\" for encoding \"UTF8\" does not exist", SessionCatalog::shown(std::string(schema), std::string(name)));
 }
 
 // The objects that use a user collation (pg_depend's of it), in the order
@@ -35,14 +35,14 @@ std::vector<std::pair<uint64_t, std::string>> collation_dependents(Storage& st, 
 {
     std::vector<std::pair<uint64_t, std::string>> out;
     const auto uses = [&](SqlType t) { return t.coll == c.id || (t.id == TypeId::array && t.element().coll == c.id); };
-    for (const auto& t: st.contents().tables) {
+    for (const auto& t: st.catalog().contents().tables) {
         for (const auto& col: t->cols) {
             if (!col.domain && uses(col.type)) {
                 out.emplace_back(t->oid, std::format("column {} of table {} depends on collation {}", col.name, t->name, c.name));
             }
         }
     }
-    for (const auto& u: st.user_types()) {
+    for (const auto& u: st.catalog().user_types()) {
         if ((u->kind == 'd' || u->kind == 'r') && !u->parent && uses(u->base)) {
             out.emplace_back(u->oid, std::format("type {} depends on collation {}", u->name, c.name));
         }
@@ -84,10 +84,10 @@ std::vector<std::pair<uint64_t, std::string>> collation_dependents(Storage& st, 
         }
         return false;
     };
-    for (const auto& v: st.contents().views) {
+    for (const auto& v: st.catalog().contents().views) {
         if (names_it(v->sql)) out.emplace_back(v->oid, std::format("view {} depends on collation {}", v->name, c.name));
     }
-    for (const auto* ix: st.contents().indexes) {
+    for (const auto* ix: st.catalog().contents().indexes) {
         if (names_it(ix->sql)) out.emplace_back(ix->oid, std::format("index {} depends on collation {}", ix->name, c.name));
     }
     std::ranges::stable_sort(out, {}, [](const auto& x) { return x.first; });
@@ -123,7 +123,7 @@ Expected<std::string> view_sql_with(Storage& st, const View& v, const std::vecto
 {
     LOGOS_TRY(auto parsed, parse_sql(v.sql));
     const uint32_t at = parsed.at(0)->query_at, end = parsed.at(0)->query_end;
-    std::string sql = "CREATE VIEW " + sql_ident(st.schema_name(v.schema)) + "." + sql_ident(v.name);
+    std::string sql = "CREATE VIEW " + sql_ident(st.catalog().schema_name(v.schema)) + "." + sql_ident(v.name);
     if (!v.cols.empty()) {
         sql += " (";
         for (size_t i = 0; i < v.cols.size(); i++) sql += (i ? ", " : "") + sql_ident(v.cols[i]);
@@ -160,24 +160,24 @@ Expected<void> attach_index(Prepared& p, const std::string& pkey)
 {
     auto& st = *p.engine->st;
     const Stmt& s = *p.stmt;
-    const Index* pix = st.index(pkey);
-    auto ptab = st.table(pix->table);
+    const Index* pix = st.catalog().index(pkey);
+    auto ptab = st.catalog().table(pix->table);
     if (!ptab) return sql_error("XX000", "an index of no table");
     if (!ptab->part_spec) {
         return sql_error_detail("42809", std::format("ALTER action ATTACH PARTITION cannot be performed on relation \"{}\"", pix->name),
                                 "This operation is not supported for indexes.");
     }
-    const auto ckey = st.resolve(s.part_child_schema, s.part_child);
+    const auto ckey = st.catalog().resolve(s.part_child_schema, s.part_child);
     if (ckey.empty()) {
         if (key_index_named(st, s.part_child_schema, s.part_child).second) {   // P1c2b
             return sql_error("0A000", std::format("attaching the index \"{}\" of a constraint to the index \"{}\" of none is not supported",
                                                   s.part_child, pix->name));
         }
-        return sql_error("42P01", std::format("relation \"{}\" does not exist", Storage::shown(s.part_child_schema, s.part_child)));
+        return sql_error("42P01", std::format("relation \"{}\" does not exist", SessionCatalog::shown(s.part_child_schema, s.part_child)));
     }
-    const Index* cix = st.index(ckey);
+    const Index* cix = st.catalog().index(ckey);
     if (!cix) return sql_error("42P17", std::format("\"{}\" is not an index", s.part_child));
-    auto ctab = st.table(cix->table);
+    auto ctab = st.catalog().table(cix->table);
     if (!ctab) return sql_error("XX000", "an index of no table");
     const std::string pname = pix->name, cname = cix->name;
     auto refused = [&](const char* code, std::string detail) {
@@ -220,16 +220,16 @@ Expected<void> attach_key(Prepared& p, std::shared_ptr<const Table> ptab, const 
     };
     LOGOS_TRY(auto parts, partition_keys_of(st, *ptab));
     auto attached_in = [&](const std::string& tk) -> std::string {
-        if (auto c = st.table(tk)) {
+        if (auto c = st.catalog().table(tk)) {
             for (const auto& u: c->uniques) {
                 if (!u.index && u.parent == pname) return u.name;
             }
         }
         return {};
     };
-    const auto ixkey = st.resolve(s.part_child_schema, s.part_child);
-    if (const Index* cix = ixkey.empty() ? nullptr : st.index(ixkey)) {
-        auto ctab = st.table(cix->table);
+    const auto ixkey = st.catalog().resolve(s.part_child_schema, s.part_child);
+    if (const Index* cix = ixkey.empty() ? nullptr : st.catalog().index(ixkey)) {
+        auto ctab = st.catalog().table(cix->table);
         if (!ctab) return sql_error("XX000", "an index of no table");
         if (auto other = attached_in(cix->table); !other.empty()) {
             return refused("55000", cix->name, std::format("Another index \"{}\" is already attached for partition \"{}\".", other, ctab->name));
@@ -247,7 +247,7 @@ Expected<void> attach_key(Prepared& p, std::shared_ptr<const Table> ptab, const 
                                                        pname, ptab->name, cix->name));
     }
     auto [ctab, cu0] = key_index_named(st, s.part_child_schema, s.part_child);
-    if (!cu0) return sql_error("42P01", std::format("relation \"{}\" does not exist", Storage::shown(s.part_child_schema, s.part_child)));
+    if (!cu0) return sql_error("42P01", std::format("relation \"{}\" does not exist", SessionCatalog::shown(s.part_child_schema, s.part_child)));
     const UniqueKey cu = *cu0;
     const auto ctkey = rel_key(ctab->schema, ctab->name);
     if (cu.parent == pname && ctab->part_parent == ptab->oid) {
@@ -281,9 +281,9 @@ Expected<void> alter_index_options(Prepared& p)
     auto& e = *p.engine;
     auto& st = *e.st;
     const Stmt& s = *p.stmt;
-    const auto key = st.resolve(s.schema, s.name);
-    const auto shown = Storage::shown(s.schema, s.name);
-    const Index* ix = key.empty() ? nullptr : st.index(key);
+    const auto key = st.catalog().resolve(s.schema, s.name);
+    const auto shown = SessionCatalog::shown(s.schema, s.name);
+    const Index* ix = key.empty() ? nullptr : st.catalog().index(key);
     if (!ix && key.empty()) {
         // P1c2b: a key's index.
         if (auto [kt, ku] = key_index_named(st, s.schema, s.name); ku) {
@@ -299,7 +299,7 @@ Expected<void> alter_index_options(Prepared& p)
         }
         return sql_error("42P01", std::format("relation \"{}\" does not exist", shown));
     }
-    auto t = st.table(ix->table);
+    auto t = st.catalog().table(ix->table);
     if (t) {
         LOGOS_TRY_VOID(must_own(e, t->oid, "index", ix->name));
     }
@@ -321,9 +321,9 @@ Expected<void> alter_view_options(Prepared& p)
     auto& st = *e.st;
     const Stmt& s = *p.stmt;
     if (s.object_kind == "index") return alter_index_options(p);   // H-R7
-    const auto key = st.resolve(s.schema, s.name);
-    const auto shown = Storage::shown(s.schema, s.name);
-    const View* v = key.empty() ? nullptr : st.view(key);
+    const auto key = st.catalog().resolve(s.schema, s.name);
+    const auto shown = SessionCatalog::shown(s.schema, s.name);
+    const View* v = key.empty() ? nullptr : st.catalog().view(key);
     if (!v) {
         if (!key.empty()) return sql_error("42809", std::format("\"{}\" is not a view", shown));
         if (s.if_exists) {
@@ -358,11 +358,11 @@ Expected<void> run_policy(Prepared& p)
     auto& st = *e.st;
     const Stmt& s = *p.stmt;
     const auto& d = *s.policy;
-    const auto key = st.resolve(s.schema, s.name);
-    const auto shown = Storage::shown(s.schema, s.name);
-    auto t = key.empty() ? nullptr : st.table(key);
+    const auto key = st.catalog().resolve(s.schema, s.name);
+    const auto shown = SessionCatalog::shown(s.schema, s.name);
+    auto t = key.empty() ? nullptr : st.catalog().table(key);
     if (!t) {
-        if (!key.empty() && (st.view(key) || st.sequence(key) || st.index(key))) {
+        if (!key.empty() && (st.catalog().view(key) || st.catalog().sequence(key) || st.catalog().index(key))) {
             return sql_error("42809", std::format("\"{}\" is not a table", s.name));
         }
         if (s.alter_op == "drop" && s.if_exists) {
@@ -484,7 +484,7 @@ Expected<void> run_extension(Prepared& p)
             if (name == "plpgsql") {
                 return sql_error("0A000", "cannot drop extension plpgsql: PL/pgSQL is built into the engine");
             }
-            auto x = st.extension(name);
+            auto x = st.catalog().extension(name);
             if (!x) {
                 if (s.if_exists) {
                     notice(p, "00000", std::format("extension \"{}\" does not exist, skipping", name));
@@ -501,7 +501,7 @@ Expected<void> run_extension(Prepared& p)
         std::vector<std::pair<std::string, std::string>> views;  // N-R1: views using its functions or operators
         for (const auto& x: xs) {
             if (x->name != "pg_trgm") continue;
-            const auto contents = st.contents();
+            const auto contents = st.catalog().contents();
             std::vector<const View*> vs(contents.views.begin(), contents.views.end());
             std::ranges::sort(vs, {}, &View::oid);
             for (const View* v: vs) {
@@ -515,7 +515,7 @@ Expected<void> run_extension(Prepared& p)
                 views.emplace_back(rel_key(v->schema, v->name), std::format("view {} depends on {}", v->name, used.front()));
             }
             std::vector<const Index*> ixs;
-            for (const Index* ix: st.contents().indexes) {
+            for (const Index* ix: st.catalog().contents().indexes) {
                 if (ix->gin && (ix->opclass == "gin_trgm_ops" || ix->opclass == "gist_trgm_ops")) ixs.push_back(ix);
             }
             // PostgreSQL's order: the latest made first.
@@ -535,12 +535,12 @@ Expected<void> run_extension(Prepared& p)
         }
         std::vector<std::string> named;
         for (const auto& [k, d]: views) {
-            if (!st.view(k)) continue;   // an earlier one's CASCADE took it
+            if (!st.catalog().view(k)) continue;   // an earlier one's CASCADE took it
             LOGOS_TRY_VOID(drop_relations(st, {k}, true, "view", &named, true));
         }
         for (const auto& [k, d]: deps) {
-            if (!st.index(k)) continue;
-            named.push_back("index " + st.index(k)->name);
+            if (!st.catalog().index(k)) continue;
+            named.push_back("index " + st.catalog().index(k)->name);
             LOGOS_TRY_VOID(st.drop_index(k));
         }
         cascade_notice(p, named);
@@ -550,7 +550,7 @@ Expected<void> run_extension(Prepared& p)
         return {};
     }
     if (op == "update" || op == "schema") {
-        auto x = st.extension(s.name);
+        auto x = st.catalog().extension(s.name);
         if (!x) {
             if (s.name == "plpgsql") {
                 if (op == "schema") return sql_error("0A000", "extension \"plpgsql\" does not support SET SCHEMA");
@@ -562,7 +562,7 @@ Expected<void> run_extension(Prepared& p)
         LOGOS_TRY_VOID(must_own(e, x->oid, "extension", x->name));
         const auto* b = builtin_extension(x->name);
         if (op == "schema") {
-            auto o = st.schema_oid(s.target);
+            auto o = st.catalog().schema_oid(s.target);
             if (!o) return sql_error("3F000", std::format("schema \"{}\" does not exist", s.target));
             if (*o == x->schema) return {};
             if (b && !b->relocatable) return sql_error("0A000", std::format("extension \"{}\" does not support SET SCHEMA", x->name));
@@ -587,7 +587,7 @@ Expected<void> run_extension(Prepared& p)
     }
 
     // CREATE EXTENSION (CreateExtension).
-    if (s.name == "plpgsql" || st.extension(s.name)) {
+    if (s.name == "plpgsql" || st.catalog().extension(s.name)) {
         if (s.if_not_exists) {
             notice(p, "42710", std::format("extension \"{}\" already exists, skipping", s.name));
             return {};
@@ -603,29 +603,29 @@ Expected<void> run_extension(Prepared& p)
     }
     uint64_t schema = 0;
     if (!s.target.empty()) {
-        auto o = st.schema_oid(s.target);
+        auto o = st.catalog().schema_oid(s.target);
         if (!o) return sql_error("3F000", std::format("schema \"{}\" does not exist", s.target));
         schema = *o;
     }
     else {
-        LOGOS_TRY(schema, st.creation_schema(""));
+        LOGOS_TRY(schema, st.catalog().creation_schema(""));
     }
-    if (st.has_roles()) {
+    if (st.catalog().has_roles()) {
         const Who me = current_who(e);
         if (!me.super) {
             auto has = [&](uint64_t rid, char kind, uint32_t privs) {
-                return bool(acl_mask(st, obj_acl(st, rid, kind), me, st.owner_of(rid), acl_all_rights(kind), kind).first & privs);
+                return bool(acl_mask(st, obj_acl(st, rid, kind), me, st.catalog().owner_of(rid), acl_all_rights(kind), kind).first & privs);
             };
             if (!b->trusted) {
                 return sql_error_detail_hint("42501", std::format("permission denied to create extension \"{}\"", s.name), "",
                                              "Must be superuser to create this extension.");
             }
-            if (!has(db_rid(st.database_oid()), 'd', priv::create)) {
+            if (!has(db_rid(st.catalog().database_oid()), 'd', priv::create)) {
                 return sql_error_detail_hint("42501", std::format("permission denied to create extension \"{}\"", s.name), "",
                                              "Must have CREATE privilege on current database to create this extension.");
             }
             if (!has(schema, 'n', priv::create)) {
-                return sql_error("42501", std::format("permission denied for schema {}", st.schema_name(schema)));
+                return sql_error("42501", std::format("permission denied for schema {}", st.catalog().schema_name(schema)));
             }
         }
     }
@@ -636,7 +636,7 @@ Expected<void> run_extension(Prepared& p)
     LOGOS_TRY_VOID(st.create_extension(std::move(x)));
     // Its control file's comment (PostgreSQL's CREATE EXTENSION runs COMMENT ON
     // EXTENSION with it; pg_dump writes it).
-    auto made = st.extension(s.name);
+    auto made = st.catalog().extension(s.name);
     if (!made || b->comment.empty()) return {};
     return st.set_comment(made->oid, 'o', {}, std::string(b->comment));
 }
@@ -652,7 +652,7 @@ Expected<void> run_collation(Prepared& p)
         return {};
     }
     if (op == "refresh") {
-        if (!st.user_collation_named(s.schema, s.name)) {
+        if (!st.catalog().user_collation_named(s.schema, s.name)) {
             const bool builtin = (s.schema.empty() || s.schema == "pg_catalog") && builtin_collation(s.name);
             if (!builtin) return sql_error("42704", coll_missing_text(s.schema, s.name));
         }
@@ -663,13 +663,13 @@ Expected<void> run_collation(Prepared& p)
         for (size_t i = 0; i < s.names.size(); i++) {
             const auto& schema = s.schemas[i];
             const auto& name = s.names[i];
-            auto c = st.user_collation_named(schema, name);
+            auto c = st.catalog().user_collation_named(schema, name);
             if (!c) {
                 if ((schema.empty() || schema == "pg_catalog") && builtin_collation(name)) {
                     return sql_error("2BP01", std::format("cannot drop collation {} because it is required by the database system", sql_ident(name)));
                 }
                 if (s.if_exists) {
-                    notice(p, "00000", std::format("collation \"{}\" does not exist, skipping", Storage::shown(schema, name)));
+                    notice(p, "00000", std::format("collation \"{}\" does not exist, skipping", SessionCatalog::shown(schema, name)));
                     continue;
                 }
                 return sql_error("42704", coll_missing_text(schema, name));
@@ -690,20 +690,20 @@ Expected<void> run_collation(Prepared& p)
         return {};
     }
     if (op == "rename" || op == "schema") {
-        auto c = st.user_collation_named(s.schema, s.name);
+        auto c = st.catalog().user_collation_named(s.schema, s.name);
         if (!c) return sql_error("42704", coll_missing_text(s.schema, s.name));
         LOGOS_TRY_VOID(must_own(e, c->oid, "collation", c->name));
         uint64_t to_schema = c->schema;
         std::string to_name = c->name;
         if (op == "rename") to_name = s.target;
         else {
-            auto o = st.schema_oid(s.target);
+            auto o = st.catalog().schema_oid(s.target);
             if (!o) return sql_error("3F000", std::format("schema \"{}\" does not exist", s.target));
             to_schema = *o;
         }
         if (to_schema == c->schema && to_name == c->name) return {};
-        if (st.user_collation_named(st.schema_name(to_schema), to_name)) {
-            return sql_error("42710", std::format("collation \"{}\" already exists in schema \"{}\"", to_name, st.schema_name(to_schema)));
+        if (st.catalog().user_collation_named(st.catalog().schema_name(to_schema), to_name)) {
+            return sql_error("42710", std::format("collation \"{}\" already exists in schema \"{}\"", to_name, st.catalog().schema_name(to_schema)));
         }
         // The catalog keeps the objects' SQL, a collation in it by its name.
         const auto deps = collation_dependents(st, *c);
@@ -718,7 +718,7 @@ Expected<void> run_collation(Prepared& p)
 
     // CREATE COLLATION (DefineCollation).
     LOGOS_TRY(uint64_t schema, creation_schema(st, s, false));
-    if (st.user_collation_named(st.schema_name(schema), s.name)) {
+    if (st.catalog().user_collation_named(st.catalog().schema_name(schema), s.name)) {
         if (s.if_not_exists) {
             notice(p, "42710", std::format("collation \"{}\" already exists, skipping", s.name));
             return {};
@@ -749,7 +749,7 @@ Expected<void> run_collation(Prepared& p)
     CollationDesc d;
     std::string collcollate, collctype;
     if (auto f = opt.find("from"); f != opt.end()) {
-        auto from = collation_named(f->second, &st);
+        auto from = collation_named(f->second, &st.catalog());
         if (!from) return Unexpected(std::move(from.error()));
         const auto& src = collation_desc(*from);
         if (src.provider == 'd') return sql_error("42P17", "collation \"default\" cannot be copied");
@@ -844,7 +844,7 @@ Expected<void> run_collation(Prepared& p)
         else if (d.provider == 'i') d.version = icu_collation_version(d.locale, d.rules);
     }
     // Its canonical SQL (the catalog's).
-    std::string sql = std::format("CREATE COLLATION {}.{} (provider = {}", sql_ident(st.schema_name(schema)), sql_ident(s.name),
+    std::string sql = std::format("CREATE COLLATION {}.{} (provider = {}", sql_ident(st.catalog().schema_name(schema)), sql_ident(s.name),
                                   d.provider == 'i' ? "icu" : d.provider == 'b' ? "builtin" : "libc");
     if (d.provider == 'c') sql += ", lc_collate = " + coll_literal(collcollate) + ", lc_ctype = " + coll_literal(collctype);
     else sql += ", locale = " + coll_literal(d.locale);

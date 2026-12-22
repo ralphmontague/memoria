@@ -20,21 +20,7 @@ namespace memoria::sql {
 
 // ---- CL5: databases' attributes
 
-DbAttrsP Storage::db_attrs(uint32_t datoid) const
-{
-    if (impl_->cl) [[unlikely]] return impl_->cl->db_attrs(datoid);
-    const auto& d = impl_->cat().dbattrs;
-    auto it = d.find(datoid);
-    return it == d.end() ? nullptr : it->second;
-}
 
-std::vector<DbAttrsP> Storage::all_db_attrs() const
-{
-    if (impl_->cl) [[unlikely]] return impl_->cl->all_db_attrs();
-    std::vector<DbAttrsP> v;
-    for (const auto& [o, a]: impl_->cat().dbattrs) v.push_back(a);
-    return v;
-}
 
 Expected<void> Storage::set_db_attrs(DbAttrs a)
 {
@@ -47,7 +33,7 @@ Expected<void> Storage::set_db_attrs(DbAttrs a)
         return {};
     }
     auto& m = *impl_;
-    auto old = db_attrs(a.datoid);
+    auto old = catalog().db_attrs(a.datoid);
     if (!old && a.is_default()) return {};
     LOGOS_TRY_VOID(m.write_on(false));
     if (a.acl && a.acl->empty()) a.acl = nullptr;
@@ -72,21 +58,11 @@ Expected<void> Storage::set_db_attrs(DbAttrs a)
     return {};
 }
 
-uint64_t Storage::owner_of(uint64_t rid) const
-{
-    if (is_db_rid(rid)) [[unlikely]] {
-        auto a = db_attrs(uint32_t(rid));
-        return a ? a->owner : 0;
-    }
-    const auto& o = impl_->cat().owners;
-    auto it = o.find(rid);
-    return it == o.end() ? 0 : it->second;
-}
 
 Expected<void> Storage::set_owner(uint64_t rid, uint64_t role)
 {
     if (is_db_rid(rid)) [[unlikely]] {
-        auto old = db_attrs(uint32_t(rid));
+        auto old = catalog().db_attrs(uint32_t(rid));
         DbAttrs a = old ? *old : DbAttrs{.datoid = uint32_t(rid)};
         a.owner = role;
         return set_db_attrs(std::move(a));
@@ -103,31 +79,12 @@ Expected<void> Storage::set_owner(uint64_t rid, uint64_t role)
     return {};
 }
 
-std::vector<uint64_t> Storage::owned_by(uint64_t role) const
-{
-    std::vector<uint64_t> v;
-    for (const auto& [rid, r]: impl_->cat().owners) {
-        if (r == role) v.push_back(rid);
-    }
-    std::sort(v.begin(), v.end());
-    return v;
-}
 
-std::shared_ptr<const Acl> Storage::acl_of(uint64_t rid) const
-{
-    if (is_db_rid(rid)) [[unlikely]] {
-        auto a = db_attrs(uint32_t(rid));
-        return a ? a->acl : nullptr;
-    }
-    const auto& a = impl_->cat().acls;
-    auto it = a.find(rid);
-    return it == a.end() ? nullptr : it->second;
-}
 
 Expected<void> Storage::set_comment(uint64_t rid, char kind, std::string key, std::optional<std::string> text)
 {
     auto& m = *impl_;
-    const bool role = is_predef_rid(rid) || role_by_rid(rid);
+    const bool role = is_predef_rid(rid) || catalog().role_by_rid(rid);
     if (m.cl && role) [[unlikely]] {
         // H-R15: a role's comment is the cluster's (PostgreSQL's
         // pg_shdescription); a joined database looked for the role's object
@@ -143,7 +100,7 @@ Expected<void> Storage::set_comment(uint64_t rid, char kind, std::string key, st
     if (is_predef_rid(rid)) [[unlikely]] {
         // A predefined role's comment is its `predefrole` object's (made for
         // it, with the role's members, when it has none).
-        auto r = role_by_rid(rid);
+        auto r = catalog().role_by_rid(rid);
         if (!r) return make_error(ErrorCode::INVALID_ARGUMENT, "no role of RID {}", rid);
         if (!m.cat().predef_objs.contains(r->name)) {
             LOGOS_TRY_VOID(replace_role(*r));
@@ -164,23 +121,11 @@ Expected<void> Storage::set_comment(uint64_t rid, char kind, std::string key, st
     return {};
 }
 
-std::vector<std::pair<uint64_t, std::shared_ptr<const ObjectComments>>> Storage::comments() const
-{
-    std::vector<std::pair<uint64_t, std::shared_ptr<const ObjectComments>>> v(impl_->cat().comments.begin(), impl_->cat().comments.end());
-    if (impl_->cl) [[unlikely]] {
-        // H-R15: the roles' comments are the cluster's.
-        for (const auto& [rid, cm]: impl_->cl->impl_->cat().comments) {
-            if (is_predef_rid(rid) || impl_->cl->role_by_rid(rid)) v.emplace_back(rid, cm);
-        }
-    }
-    std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-    return v;
-}
 
 Expected<void> Storage::set_acl(uint64_t rid, Acl a)
 {
     if (is_db_rid(rid)) [[unlikely]] {
-        auto old = db_attrs(uint32_t(rid));
+        auto old = catalog().db_attrs(uint32_t(rid));
         DbAttrs d = old ? *old : DbAttrs{.datoid = uint32_t(rid)};
         d.acl = a.empty() ? nullptr : std::make_shared<const Acl>(std::move(a));
         return set_db_attrs(std::move(d));
@@ -197,18 +142,7 @@ Expected<void> Storage::set_acl(uint64_t rid, Acl a)
     return {};
 }
 
-std::vector<uint64_t> Storage::acl_objects() const
-{
-    std::vector<uint64_t> v;
-    for (const auto& [rid, a]: impl_->cat().acls) v.push_back(rid);
-    for (const auto& d: all_db_attrs()) {   // CL5: the databases' (the cluster's)
-        if (d->acl) v.push_back(db_rid(d->datoid));
-    }
-    std::sort(v.begin(), v.end());
-    return v;
-}
 
-const std::vector<DefaultAcl>& Storage::default_acls() const { return impl_->cat().default_acls; }
 
 Expected<void> Storage::set_default_acls(std::vector<DefaultAcl> d)
 {
@@ -266,13 +200,6 @@ Expected<void> Storage::relink_sequence(std::string_view key, uint64_t owner, in
     return {};
 }
 
-std::shared_ptr<const Table> Storage::table_of_rid(uint64_t oid) const
-{
-    for (const auto& [k, t]: impl_->cat().tables) {
-        if (t->oid == oid) return t;
-    }
-    return nullptr;
-}
 
 Expected<void> Storage::drop_sequence(std::string_view key)
 {
@@ -403,17 +330,8 @@ Expected<void> Storage::attach(std::shared_ptr<const External> e, uint64_t schem
     return {};
 }
 
-const View* Storage::view(std::string_view name) const
-{
-    auto it = impl_->cat().views.find(name);
-    return it == impl_->cat().views.end() ? nullptr : &it->second;
-}
 
-const Index* Storage::index(std::string_view name) const
-{
-    auto it = impl_->cat().indexes.find(name);
-    return it == impl_->cat().indexes.end() ? nullptr : &it->second;
-}   // namespace storage_impl
+   // namespace storage_impl
 
 Expected<void> Storage::create_table(std::shared_ptr<Table> t)
 {
@@ -454,13 +372,13 @@ Expected<void> Storage::create_table(std::shared_ptr<Table> t)
     if (t->matview()) {
         // G11: its query's references qualified and kept, as a view's (create_view).
         LOGOS_TRY(auto sql, rewrite_view_refs(t->mv_sql, [&](const ast::TableRef& r) -> std::optional<std::string> {
-            const auto key = resolve(r.schema, r.name);
+            const auto key = catalog().resolve(r.schema, r.name);
             if (key.empty()) return std::nullopt;
             uint64_t ref = 0;
             if (auto x = m.wcat().tables.find(key); x != m.wcat().tables.end()) ref = x->second->oid;
             else if (auto w = m.wcat().views.find(key); w != m.wcat().views.end()) ref = w->second.oid;
             if (ref && std::find(o.refs.begin(), o.refs.end(), ref) == o.refs.end()) o.refs.push_back(ref);
-            return quote_ident(schema_name(key_schema(key))) + "." + quote_ident(r.name);
+            return quote_ident(catalog().schema_name(key_schema(key))) + "." + quote_ident(r.name);
         }));
         LOGOS_TRY(auto stmts, parse_sql(sql));
         t->mv_sql = o.mvquery = sql;
@@ -699,7 +617,7 @@ void set_parent_ref(ObjDoc& o, uint64_t before, uint64_t parent)
 
 Expected<void> Storage::reparent(std::string_view key, std::shared_ptr<Table> nt)
 {
-    const auto before = table(key);
+    const auto before = catalog().table(key);
     LOGOS_TRY_VOID(reparent_table(key, std::move(nt)));
     if (!before) return {};
     return remap_fkeys(key, *before);
@@ -708,7 +626,7 @@ Expected<void> Storage::reparent(std::string_view key, std::shared_ptr<Table> nt
 Expected<void> Storage::remap_fkeys(std::string_view key, const Table& old)
 {
     auto& m = *impl_;
-    const auto now = table(key);
+    const auto now = catalog().table(key);
     if (!now) return {};
     auto map = [&](int16_t a) -> int16_t {
         const int i = column_at(old, a);
@@ -849,7 +767,7 @@ Expected<void> Storage::redefine(std::string_view key, std::shared_ptr<Table> nt
     LOGOS_TRY(auto bytes, Impl::encode(o));
     LOGOS_TRY_VOID(m.obj_update(nt->oid, bytes));
     // Its indexes' SQL names its columns: written again (a column renamed).
-    const std::string schema = schema_name(nt->schema);
+    const std::string schema = catalog().schema_name(nt->schema);
     const auto& before = *it->second;
     for (auto& [ik, ix]: m.wcat().indexes) {
         if (ix.table != key) continue;
@@ -879,7 +797,7 @@ Expected<void> Storage::set_index_options(std::string_view key, std::vector<std:
     if (tt == m.wcat().tables.end()) return make_error(ErrorCode::CORRUPT_DATA, "an index of no table: {}", key);
     LOGOS_TRY_VOID(m.write_on(temp_id(tt->second->oid)));
     ix.reloptions = std::move(opts);
-    ix.sql = index_sql(ix, *tt->second, schema_name(tt->second->schema));
+    ix.sql = index_sql(ix, *tt->second, catalog().schema_name(tt->second->schema));
     LOGOS_TRY(auto io, m.object(ix.oid));
     io.sql = ix.sql;
     LOGOS_TRY(auto ib, Impl::encode(io));
@@ -961,7 +879,7 @@ Expected<void> Storage::rebuild(std::string_view key, std::shared_ptr<Table> nt,
             level.clear();
             for (const auto& xk: kids) {
                 auto x = m.wcat().tables.at(xk);
-                auto parent = table_of_rid(x->part_parent);
+                auto parent = catalog().table_of_rid(x->part_parent);
                 LOGOS_TRY(auto stmts, parse_sql(x->sql));
                 if (stmts.size() != 1 || !stmts[0]->part_bound) return sql_error("XX000", std::format("partition \"{}\": its SQL does not parse", x->name));
                 LOGOS_TRY(auto nx, partition_table_of(*parent, stmts[0], nullptr, x.get()));
@@ -1117,7 +1035,7 @@ Expected<void> Storage::rebuild(std::string_view key, std::shared_ptr<Table> nt,
         }
         nt->size_hint = std::max(new_next, old_next);
     }
-    const std::string schema = schema_name(nt->schema);
+    const std::string schema = catalog().schema_name(nt->schema);
     for (auto& ix: kept) {
         ix.sql = index_sql(ix, *nt, schema);
         ix.ctr = 0;
@@ -1150,7 +1068,7 @@ Expected<void> Storage::truncate(Table& t)
         for (uint32_t i = sp->second.first; i < sp->second.second; i++) {
             auto r = tree->rels.find(tree->leaves[i]);
             if (r == tree->rels.end()) continue;
-            if (auto leaf = table(r->second.key)) { LOGOS_TRY_VOID(truncate(*leaf)); }
+            if (auto leaf = catalog().table(r->second.key)) { LOGOS_TRY_VOID(truncate(*leaf)); }
         }
         return {};
     }
@@ -1374,7 +1292,7 @@ Expected<void> Storage::replace_trigger(std::string_view key, std::string_view n
     auto f = std::ranges::find(*trs, name, &Trigger::name);
     if (f == trs->end()) return make_error(ErrorCode::NOT_FOUND, "no trigger {} of {}", name, key);
     ObjDoc o = m.trigger_doc(schema, rel, tr, std::move(sql));
-    o.pg_oid = pg_oid(f->oid);
+    o.pg_oid = catalog().pg_oid(f->oid);
     LOGOS_TRY_VOID(m.remove_object(f->oid));
     trs->erase(f);
     LOGOS_TRY(tr.oid, m.add_object(o));
@@ -1424,7 +1342,7 @@ Expected<void> Storage::replace_policy(std::string_view key, std::string_view na
     auto f = std::ranges::find(t->policies, name, &Policy::name);
     if (f == t->policies.end()) return make_error(ErrorCode::NOT_FOUND, "no policy {} of {}", name, key);
     ObjDoc o = m.policy_doc(t->schema, t->oid, pol, std::move(sql));
-    o.pg_oid = pg_oid(f->oid);
+    o.pg_oid = catalog().pg_oid(f->oid);
     LOGOS_TRY_VOID(m.remove_object(f->oid));
     t->policies.erase(f);
     LOGOS_TRY(pol.oid, m.add_object(o));
@@ -1434,18 +1352,6 @@ Expected<void> Storage::replace_policy(std::string_view key, std::string_view na
     return {};
 }
 
-std::vector<std::pair<std::shared_ptr<const Table>, const ForeignKey*>> Storage::referencing(uint64_t parent) const
-{
-    std::vector<std::pair<std::shared_ptr<const Table>, const ForeignKey*>> r;
-    for (const auto& [k, t]: impl_->cat().tables) {
-        for (const auto& fk: t->fkeys) {
-            // P1c4a: a partition's clone acts as its parent's (PostgreSQL's
-            // action triggers are the top constraint's only).
-            if (fk.parent == parent && fk.parent_fk.empty()) r.emplace_back(t, &fk);
-        }
-    }
-    return r;
-}
 
 Expected<void> Storage::drop_fkey(std::string_view key, std::string_view name)
 {
@@ -1596,112 +1502,15 @@ std::vector<std::pair<std::string, std::string>> query_relations(const ast::Quer
     return r;
 }
 
-uint32_t Storage::pg_oid(uint64_t rid) const
-{
-    auto it = impl_->cat().pg_of.find(rid);
-    return it == impl_->cat().pg_of.end() ? 0 : it->second;
-}
 
-std::optional<uint64_t> Storage::rid_of_pg_oid(uint32_t oid) const
-{
-    auto it = impl_->cat().rid_of.find(oid);
-    if (it == impl_->cat().rid_of.end()) return std::nullopt;
-    return it->second;
-}
 
-uint32_t Storage::key_pg_oid(uint64_t rel, char kind, std::string_view name) const
-{
-    auto& m = *impl_;
-    const auto key = std::make_tuple(rel, kind, std::string(name));
-    if (auto it = m.cat().key_oids.find(key); it != m.cat().key_oids.end()) return it->second;
-    {
-        std::lock_guard lock(m.key_mutex);
-        auto it = m.key_oids.find(key);
-        if (it != m.key_oids.end()) return it->second;
-    }
-    // A relation whose keys have no OIDs yet (a store made before S-R1, until
-    // its first DDL commit): one of the process's, from the top of the space
-    // down, the catalog not touched (S-R11: a read changed the session's
-    // catalog, copied whole, and a later commit published it).
-    std::lock_guard lock(m.key_mutex);
-    if (auto it = m.key_oids.find(key); it != m.key_oids.end()) return it->second;
-    const auto& c = m.cat();
-    while (m.sh->fallback_next >= FirstNormalOid) {
-        const uint32_t o = m.sh->fallback_next--;
-        if (c.rid_of.contains(o) || c.key_oid_set.contains(o) || m.key_of.contains(o)) continue;
-        m.key_oids.emplace(key, o);
-        m.key_of.emplace(o, 0);
-        return o;
-    }
-    return 0;   // every OID in use
-}
 
-std::optional<uint64_t> Storage::schema_oid(std::string_view name) const
-{
-    if (name == "pg_temp") {
-        if (!impl_->temp || impl_->temp->name.empty()) return std::nullopt;
-        name = impl_->temp->name;
-    }
-    auto it = impl_->cat().schemas.find(name);
-    if (it == impl_->cat().schemas.end()) return std::nullopt;
-    return it->second;
-}
 
-std::string Storage::schema_name(uint64_t oid) const
-{
-    for (const auto& [n, o]: impl_->cat().schemas) {
-        if (o == oid) return n;
-    }
-    return {};
-}
 
-std::string Storage::resolve(std::string_view schema, std::string_view name) const
-{
-    auto& m = *impl_;
-    if (!schema.empty()) {
-        auto oid = schema_oid(schema);
-        if (!oid || other_temp(schema)) return {};
-        auto key = rel_key(*oid, name);
-        return m.relation_exists(key) ? key : std::string{};
-    }
-    for (uint64_t oid: m.path_oids()) {
-        auto key = rel_key(oid, name);
-        if (m.relation_exists(key)) return key;
-    }
-    return {};
-}
 
-std::vector<uint64_t> Storage::search_schema_oids() const
-{
-    return impl_->path_oids();
-}
 
-std::vector<uint64_t> Storage::function_schema_oids() const
-{
-    auto r = impl_->path_oids();
-    if (impl_->temp && !impl_->temp->name.empty()) {
-        if (auto it = impl_->cat().schemas.find(impl_->temp->name); it != impl_->cat().schemas.end()) std::erase(r, it->second);
-    }
-    return r;
-}
 
-std::string Storage::shown(std::string_view schema, std::string_view name)
-{
-    return schema.empty() ? std::string(name) : std::format("{}.{}", schema, name);
-}
 
-Expected<uint64_t> Storage::creation_schema(std::string_view schema) const
-{
-    if (!schema.empty()) {
-        auto oid = schema_oid(schema);
-        if (!oid) return sql_error("3F000", std::format("schema \"{}\" does not exist", schema));
-        return *oid;
-    }
-    for (const auto& p: impl_->path) {
-        if (auto oid = schema_oid(p == "$user" ? impl_->user() : p)) return *oid;
-    }
-    return sql_error("3F000", "no schema has been selected to create in");
-}
 
 Expected<void> Storage::create_schema(std::string_view name)
 {
@@ -1783,25 +1592,7 @@ Expected<int64_t> Storage::relation_size(std::string_view key, RelPart part)
     return bytes;
 }
 
-std::vector<std::string> Storage::relations_in(uint64_t schema) const
-{
-    std::vector<std::string> r;
-    for (const auto& [k, t]: impl_->cat().tables) {
-        if (t->schema == schema) r.push_back(k);
-    }
-    for (const auto& [k, v]: impl_->cat().views) {
-        if (v.schema == schema) r.push_back(k);
-    }
-    for (const auto& [k, q]: impl_->cat().sequences) {
-        if (q->schema == schema) r.push_back(k);
-    }
-    return r;
-}
 
-const std::vector<std::string>& Storage::search_path() const noexcept
-{
-    return impl_->path;
-}
 
 void Storage::set_settings_source(const std::map<std::string, std::string>* settings) noexcept
 {
@@ -1826,10 +1617,6 @@ void Storage::rebind() noexcept
     if (clean) m.committed_version = version_;
 }
 
-const std::shared_ptr<TempSchema>& Storage::temp() const noexcept
-{
-    return impl_->temp;
-}
 
 void Storage::set_temp(std::shared_ptr<TempSchema> t)
 {
@@ -1848,37 +1635,8 @@ void Storage::set_temp(std::shared_ptr<TempSchema> t)
     if (clean) m.committed_version = version_;
 }
 
-bool Storage::temporary(std::string_view key) const
-{
-    const auto& c = impl_->cat();
-    if (auto t = c.tables.find(key); t != c.tables.end()) return temp_id(t->second->oid);
-    if (auto v = c.views.find(key); v != c.views.end()) return temp_id(v->second.oid);
-    if (auto i = c.indexes.find(key); i != c.indexes.end()) return temp_id(i->second.oid);
-    if (auto q = c.sequences.find(key); q != c.sequences.end()) return temp_id(q->second->oid);
-    return false;
-}
 
-bool Storage::other_temp(std::string_view schema) const noexcept
-{
-    if (!is_temp_schema(schema)) return false;
-    return !impl_->temp || impl_->temp->name != schema;
-}
 
-Expected<std::optional<std::pair<std::string, std::string>>> Storage::temp_relation_read(const std::string& sql) const
-{
-    auto& m = *impl_;
-    std::optional<std::pair<std::string, std::string>> r;
-    if (!m.temp || m.temp->name.empty()) return r;
-    const auto tmp = schema_oid(m.temp->name);
-    if (!tmp) return r;
-    LOGOS_TRY(auto out, rewrite_view_refs(sql, [&](const ast::TableRef& t) -> std::optional<std::string> {
-        const auto key = resolve(t.schema, t.name);
-        if (!r && !key.empty() && key_schema(key) == *tmp) r.emplace(m.cat().views.contains(key) ? "view" : "table", t.name);
-        return std::nullopt;
-    }));
-    (void)out;
-    return r;
-}
 
 Expected<uint64_t> Storage::temp_creation_schema()
 {
@@ -1912,7 +1670,7 @@ Expected<void> Storage::rename(std::string_view key, std::string_view to)
     const std::string from_key(key);
     const std::string dest(to);
     const std::string dest_key = rel_key(schema, dest);
-    const std::string schema_text = schema_name(schema);
+    const std::string schema_text = catalog().schema_name(schema);
     LOGOS_TRY(auto readers, dependents(from_key));
 
     // Its document and its name.
@@ -2009,13 +1767,13 @@ Expected<void> Storage::create_view(View v)
     // Its references qualified: it reads what they name now, whatever the
     // search path later (PostgreSQL's views refer by OID).
     LOGOS_TRY(auto sql, rewrite_view_refs(v.sql, [&](const ast::TableRef& r) -> std::optional<std::string> {
-        const auto key = resolve(r.schema, r.name);
+        const auto key = catalog().resolve(r.schema, r.name);
         if (key.empty()) return std::nullopt;
         uint64_t ref = 0;
         if (auto t = m.wcat().tables.find(key); t != m.wcat().tables.end()) ref = t->second->oid;
         else if (auto w = m.wcat().views.find(key); w != m.wcat().views.end()) ref = w->second.oid;
         if (ref && std::find(o.refs.begin(), o.refs.end(), ref) == o.refs.end()) o.refs.push_back(ref);
-        return quote_ident(schema_name(key_schema(key))) + "." + quote_ident(r.name);
+        return quote_ident(catalog().schema_name(key_schema(key))) + "." + quote_ident(r.name);
     }));
     LOGOS_TRY(auto stmts, parse_sql(sql));
     v.sql = o.sql = sql;
@@ -2104,13 +1862,13 @@ Expected<void> Storage::replace_view(std::string_view key, View v)
     }
     o.refs = {v.schema};
     LOGOS_TRY(auto sql, rewrite_view_refs(v.sql, [&](const ast::TableRef& r) -> std::optional<std::string> {
-        const auto k = resolve(r.schema, r.name);
+        const auto k = catalog().resolve(r.schema, r.name);
         if (k.empty()) return std::nullopt;
         uint64_t ref = 0;
         if (auto t = m.wcat().tables.find(k); t != m.wcat().tables.end()) ref = t->second->oid;
         else if (auto w = m.wcat().views.find(k); w != m.wcat().views.end()) ref = w->second.oid;
         if (ref && ref != oid && std::find(o.refs.begin(), o.refs.end(), ref) == o.refs.end()) o.refs.push_back(ref);
-        return quote_ident(schema_name(key_schema(k))) + "." + quote_ident(r.name);
+        return quote_ident(catalog().schema_name(key_schema(k))) + "." + quote_ident(r.name);
     }));
     LOGOS_TRY(auto stmts, parse_sql(sql));
     o.sql = sql;
@@ -2142,5 +1900,22 @@ Expected<void> Storage::drop_view(std::string_view key)
     version_++;
     return {};
 }
+
+Expected<std::optional<std::pair<std::string, std::string>>> Storage::temp_relation_read(const std::string& sql) const
+{
+    auto& m = *impl_;
+    std::optional<std::pair<std::string, std::string>> r;
+    if (!m.temp || m.temp->name.empty()) return r;
+    const auto tmp = catalog().schema_oid(m.temp->name);
+    if (!tmp) return r;
+    LOGOS_TRY(auto out, rewrite_view_refs(sql, [&](const ast::TableRef& t) -> std::optional<std::string> {
+        const auto key = catalog().resolve(t.schema, t.name);
+        if (!r && !key.empty() && key_schema(key) == *tmp) r.emplace(m.cat().views.contains(key) ? "view" : "table", t.name);
+        return std::nullopt;
+    }));
+    (void)out;
+    return r;
+}
+
 }   // namespace memoria::sql
 

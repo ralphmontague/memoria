@@ -20,114 +20,18 @@ namespace memoria::sql {
 
 // ---- the catalog
 
-bool Storage::key_named(uint64_t schema, std::string_view name) const
-{
-    for (const auto& [k, t]: impl_->cat().tables) {
-        if (t->schema != schema) continue;
-        for (const auto& u: t->uniques) {
-            if (u.name == name) return true;
-        }
-    }
-    return false;
-}
 
-std::shared_ptr<Table> Storage::table(std::string_view name) const
-{
-    auto it = impl_->cat().tables.find(name);
-    return it == impl_->cat().tables.end() ? nullptr : it->second;
-}
 
-std::shared_ptr<const External> Storage::external(std::string_view name) const
-{
-    auto it = impl_->externals.find(name);
-    return it == impl_->externals.end() ? nullptr : it->second;
-}
 
-Storage::Contents Storage::contents() const
-{
-    Contents c;
-    for (const auto& [n, o]: impl_->cat().schemas) c.schemas.emplace_back(n, o);
-    std::ranges::sort(c.schemas, {}, [](const auto& s) { return s.second; });
-    for (const auto& [k, t]: impl_->cat().tables) c.tables.push_back(t);
-    for (const auto& [k, v]: impl_->cat().views) c.views.push_back(&v);
-    for (const auto& [k, ix]: impl_->cat().indexes) c.indexes.push_back(&ix);
-    for (const auto& [k, e]: impl_->externals) c.externals.emplace_back(key_schema(k), e);
-    for (const auto& [k, q]: impl_->cat().sequences) c.sequences.push_back(q);
-    for (const auto& [k, f]: impl_->cat().functions) c.functions.push_back(f);
-    for (const auto& [k, u]: impl_->cat().types) c.types.push_back(u);
-    return c;
-}
 
 // ---- user types (docs/sql-pg-gaps-design.md, G3)
 
-std::optional<SqlType> Storage::user_type(std::string_view schema, std::string_view name) const
-{
-    auto u = user_type_named(schema, name);
-    if (!u) return std::nullopt;
-    return u->type_named(name);
-}
 
-std::shared_ptr<const UserType> Storage::user_type_in(uint64_t schema, std::string_view name) const
-{
-    const auto& types = impl_->cat().types;
-    auto it = types.find(rel_key(schema, name));
-    if (it != types.end()) return it->second;
-    for (const auto& [k, u]: types) {   // G14: a range's multirange
-        if (u->kind == 'r' && u->mr_name == name && u->mr_schema == schema) return u;
-    }
-    return nullptr;
-}
 
-std::shared_ptr<const UserType> Storage::user_type_named(std::string_view schema, std::string_view name) const
-{
-    if (!schema.empty()) {
-        auto s = schema_oid(schema);
-        return s ? user_type_in(*s, name) : nullptr;
-    }
-    for (uint64_t s: search_schema_oids()) {
-        if (auto u = user_type_in(s, name)) return u;
-    }
-    return nullptr;
-}
 
-std::shared_ptr<const UserType> Storage::user_type_by_rid(uint64_t rid) const
-{
-    for (const auto& [k, u]: impl_->cat().types) {
-        if (u->oid == rid) return u;
-    }
-    return nullptr;
-}
 
-std::shared_ptr<const UserType> Storage::user_type_of_pg_oid(uint32_t oid) const
-{
-    auto rid = rid_of_pg_oid(oid);
-    if (!rid) return nullptr;
-    for (const auto& [k, u]: impl_->cat().types) {
-        if (u->oid == *rid) return u;
-    }
-    return nullptr;
-}
 
-std::optional<SqlType> Storage::type_of_pg_oid(uint32_t oid) const
-{
-    if (auto t = type_of_oid(oid)) return t;
-    for (const auto& [k, u]: impl_->cat().types) {
-        if (pg_oid(u->oid) == oid) return u->type();
-        if (key_pg_oid(u->oid, 'a') == oid) return SqlType::array_of(u->type());
-        if (u->kind == 'r') {   // G14
-            if (key_pg_oid(u->oid, 'm') == oid) return SqlType{TypeId::multirange, u->mod};
-            if (key_pg_oid(u->oid, 'M') == oid) return SqlType{TypeId::array, u->mod, TypeId::multirange};
-        }
-    }
-    return std::nullopt;
-}
 
-std::vector<std::shared_ptr<const UserType>> Storage::user_types() const
-{
-    std::vector<std::shared_ptr<const UserType>> r;
-    for (const auto& [k, u]: impl_->cat().types) r.push_back(u);
-    return r;
-}
 
 Expected<void> Storage::create_type(std::shared_ptr<UserType> u)
 {
@@ -158,11 +62,11 @@ Expected<void> Storage::create_type(std::shared_ptr<UserType> u)
         c.key_oids[{u->oid, 'M', std::string()}] = mr_array_oid;
         c.key_oid_set.insert(mr_oid);
         c.key_oid_set.insert(mr_array_oid);
-        u->mod = describe_type(*u, pg_oid(u->oid), array_oid, schema_name(u->schema), mr_oid, mr_array_oid, schema_name(u->mr_schema));
+        u->mod = describe_type(*u, catalog().pg_oid(u->oid), array_oid, catalog().schema_name(u->schema), mr_oid, mr_array_oid, catalog().schema_name(u->mr_schema));
     }
-    else if (u->kind != 'd') u->mod = describe_type(*u, pg_oid(u->oid), array_oid, schema_name(u->schema));
+    else if (u->kind != 'd') u->mod = describe_type(*u, catalog().pg_oid(u->oid), array_oid, catalog().schema_name(u->schema));
     {
-        const auto sname = schema_name(u->schema);
+        const auto sname = catalog().schema_name(u->schema);
         u->shown = sname == "public" || sname.empty() ? u->name : std::format("{}.{}", sname, u->name);
     }
     c.types[rel_key(u->schema, u->name)] = std::move(u);
@@ -200,8 +104,8 @@ Expected<void> Storage::redefine_type(std::shared_ptr<UserType> u)
     const int32_t from = it->second->mod;
     // H-R3: an enum's and a composite's (their ids apart: the kind compared too).
     const TypeId kind = u->kind == 'e' ? TypeId::enum_ : u->kind == 'c' ? TypeId::record : u->kind == 'r' ? TypeId::range : TypeId::unknown;
-    u->mod = describe_type(*u, pg_oid(u->oid), key_pg_oid(u->oid, 'a'), schema_name(u->schema), key_pg_oid(u->oid, 'm'),
-                           key_pg_oid(u->oid, 'M'), schema_name(u->mr_schema));
+    u->mod = describe_type(*u, catalog().pg_oid(u->oid), catalog().key_pg_oid(u->oid, 'a'), catalog().schema_name(u->schema), catalog().key_pg_oid(u->oid, 'm'),
+                           catalog().key_pg_oid(u->oid, 'M'), catalog().schema_name(u->mr_schema));
     // The tables' columns of it: the new description (their SQL names the type).
     for (auto& [k, t]: c.tables) {
         bool changed = false;
@@ -254,41 +158,9 @@ Expected<void> Storage::drop_type(uint64_t rid)
 
 // ---- collations (G15)
 
-std::optional<uint16_t> Storage::user_collation(std::string_view schema, std::string_view name) const
-{
-    auto c = user_collation_named(schema, name);
-    return c ? std::optional<uint16_t>(c->id) : std::nullopt;
-}
 
-std::shared_ptr<const UserCollation> Storage::user_collation_named(std::string_view schema, std::string_view name) const
-{
-    const auto& cs = impl_->cat().collations;
-    if (!schema.empty()) {
-        auto so = schema_oid(schema);
-        if (!so) return nullptr;
-        auto it = cs.find(rel_key(*so, name));
-        return it == cs.end() ? nullptr : it->second;
-    }
-    for (uint64_t so: search_schema_oids()) {
-        if (auto it = cs.find(rel_key(so, name)); it != cs.end()) return it->second;
-    }
-    return nullptr;
-}
 
-std::shared_ptr<const UserCollation> Storage::user_collation_by_rid(uint64_t rid) const
-{
-    for (const auto& [k, c]: impl_->cat().collations) {
-        if (c->oid == rid) return c;
-    }
-    return nullptr;
-}
 
-std::vector<std::shared_ptr<const UserCollation>> Storage::user_collations() const
-{
-    std::vector<std::shared_ptr<const UserCollation>> r;
-    for (const auto& [k, c]: impl_->cat().collations) r.push_back(c);
-    return r;
-}
 
 Expected<void> Storage::create_collation(std::shared_ptr<UserCollation> uc, CollationDesc d)
 {
@@ -298,10 +170,10 @@ Expected<void> Storage::create_collation(std::shared_ptr<UserCollation> uc, Coll
     ObjDoc o{.kind = "collation", .name = uc->name, .schema = uc->schema, .tablespace = 0, .refs = {uc->schema}, .containers = {},
              .sql = uc->sql};
     LOGOS_TRY(uc->oid, m.add_object(o, tmp));
-    d.oid = pg_oid(uc->oid);
+    d.oid = catalog().pg_oid(uc->oid);
     d.name = uc->name;
     d.schema = uc->schema;
-    d.nsp_oid = pg_oid(uc->schema);
+    d.nsp_oid = catalog().pg_oid(uc->schema);
     LOGOS_TRY(uc->id, register_collation(std::move(d)));
     m.wcat().collations[rel_key(uc->schema, uc->name)] = std::move(uc);
     version_++;
@@ -340,7 +212,7 @@ Expected<void> Storage::move_collation(uint64_t rid, std::string_view name, uint
     CollationDesc d = collation_desc(uc->id);
     d.name = uc->name = std::string(name);
     d.schema = uc->schema = schema;
-    d.nsp_oid = pg_oid(schema);
+    d.nsp_oid = catalog().pg_oid(schema);
     LOGOS_TRY(uc->id, register_collation(std::move(d)));
     cs.erase(it);
     cs[rel_key(uc->schema, uc->name)] = std::move(uc);
@@ -363,29 +235,8 @@ Expected<void> Storage::drop_collation(uint64_t rid)
 
 // ---- text search's objects (docs/sql-fts-extensions-design.md, FTS3)
 
-std::shared_ptr<const tsearch::Object> Storage::ts_object(char kind, uint64_t schema, std::string_view name) const
-{
-    for (const auto& [rid, o]: impl_->cat().ts_objects) {
-        if (o->kind == kind && o->schema == schema && o->name == name) return o;
-    }
-    return nullptr;
-}
 
-std::shared_ptr<const tsearch::Object> Storage::ts_object_by_rid(uint64_t rid) const
-{
-    const auto& m = impl_->cat().ts_objects;
-    auto it = m.find(rid);
-    return it == m.end() ? nullptr : it->second;
-}
 
-std::vector<std::shared_ptr<const tsearch::Object>> Storage::ts_objects(char kind) const
-{
-    std::vector<std::shared_ptr<const tsearch::Object>> r;
-    for (const auto& [rid, o]: impl_->cat().ts_objects) {
-        if (o->kind == kind) r.push_back(o);
-    }
-    return r;
-}
 
 Expected<void> Storage::put_ts_object(std::shared_ptr<tsearch::Object> x)
 {
@@ -395,7 +246,7 @@ Expected<void> Storage::put_ts_object(std::shared_ptr<tsearch::Object> x)
              .containers = {}};
     auto ref = [&](uint32_t oid) -> Expected<uint64_t> {
         if (oid < FirstNormalOid) return uint64_t(oid);
-        auto rid = rid_of_pg_oid(oid);
+        auto rid = catalog().rid_of_pg_oid(oid);
         if (!rid) return make_error(ErrorCode::INVALID_ARGUMENT, "no text search object of OID {}", oid);
         if (std::ranges::find(d.refs, *rid) == d.refs.end()) d.refs.push_back(*rid);
         return *rid | TsUserRef;
@@ -432,7 +283,7 @@ Expected<void> Storage::put_ts_object(std::shared_ptr<tsearch::Object> x)
         const bool tmp = temp_id(x->schema);
         LOGOS_TRY_VOID(m.write_on(tmp));
         LOGOS_TRY(x->rid, m.add_object(d, tmp));
-        x->oid = pg_oid(x->rid);
+        x->oid = catalog().pg_oid(x->rid);
     }
     else {
         // Written anew: its name's key and its references replaced.
@@ -461,7 +312,7 @@ Expected<void> Storage::put_ts_object(std::shared_ptr<tsearch::Object> x)
         }
         LOGOS_TRY(auto bytes, Impl::encode(o));
         LOGOS_TRY_VOID(m.obj_update(rid, bytes));
-        x->oid = pg_oid(rid);
+        x->oid = catalog().pg_oid(rid);
     }
     m.wcat().ts_objects[x->rid] = std::move(x);
     version_++;
@@ -481,20 +332,7 @@ Expected<void> Storage::drop_ts_object(uint64_t rid)
 
 // ---- extensions (docs/sql-fts-extensions-design.md, E1)
 
-std::shared_ptr<const Extension> Storage::extension(std::string_view name) const
-{
-    const auto& xs = impl_->cat().extensions;
-    auto it = xs.find(name);
-    return it == xs.end() ? nullptr : it->second;
-}
 
-std::vector<std::shared_ptr<const Extension>> Storage::extensions() const
-{
-    std::vector<std::shared_ptr<const Extension>> r;
-    for (const auto& [n, x]: impl_->cat().extensions) r.push_back(x);
-    std::ranges::sort(r, {}, &Extension::oid);
-    return r;
-}
 
 Expected<void> Storage::create_extension(std::shared_ptr<Extension> x)
 {
@@ -552,26 +390,8 @@ Expected<void> Storage::drop_extension(uint64_t rid)
 
 // ---- functions (docs/sql-functions-design.md, F1)
 
-std::vector<FunctionP> Storage::functions(uint64_t schema, std::string_view name) const
-{
-    std::vector<FunctionP> r;
-    for (const auto& [k, f]: impl_->cat().functions) {
-        if ((name.empty() || f->name == name) && (!schema || f->schema == schema)) r.push_back(f);
-    }
-    return r;
-}
 
-FunctionP Storage::function(uint64_t rid) const
-{
-    auto it = impl_->cat().functions.find(rid);
-    return it == impl_->cat().functions.end() ? nullptr : it->second;
-}
 
-FunctionP Storage::function_of_pg_oid(uint32_t oid) const
-{
-    auto rid = rid_of_pg_oid(oid);
-    return rid ? function(*rid) : nullptr;
-}
 
 Expected<void> Storage::create_function(std::shared_ptr<Function> f)
 {
@@ -643,10 +463,6 @@ Expected<void> Storage::replace_function(std::shared_ptr<Function> f)
     return {};
 }
 
-bool Storage::is_temp_id(uint64_t rid) noexcept
-{
-    return temp_id(rid);
-}
 
 Expected<void> Storage::drop_function(uint64_t rid)
 {
@@ -660,21 +476,7 @@ Expected<void> Storage::drop_function(uint64_t rid)
 
 // ---- sequences (docs/sql-sequences-design.md, SQ1)
 
-std::shared_ptr<const Sequence> Storage::sequence(std::string_view key) const
-{
-    auto it = impl_->cat().sequences.find(key);
-    return it == impl_->cat().sequences.end() ? nullptr : it->second;
-}
 
-std::shared_ptr<const Sequence> Storage::sequence_of_pg_oid(uint32_t oid) const
-{
-    auto rid = rid_of_pg_oid(oid);
-    if (!rid) return nullptr;
-    for (const auto& [k, q]: impl_->cat().sequences) {
-        if (q->oid == *rid) return q;
-    }
-    return nullptr;
-}
 
 Expected<void> Storage::create_sequence(std::shared_ptr<Sequence> q)
 {
@@ -715,36 +517,9 @@ Expected<void> Storage::redefine_sequence(std::string_view key, std::shared_ptr<
 
 // ---- G7: roles, owners
 
-RoleP Storage::role(std::string_view name) const
-{
-    if (impl_->cl) [[unlikely]] return impl_->cl->role(name);
-    const auto& r = impl_->cat().roles;
-    auto it = r.find(name);
-    return it == r.end() ? nullptr : it->second;
-}
 
-RoleP Storage::role_by_rid(uint64_t rid) const
-{
-    if (impl_->cl) [[unlikely]] return impl_->cl->role_by_rid(rid);
-    for (const auto& [n, r]: impl_->cat().roles) {
-        if (r->oid == rid) return r;
-    }
-    return nullptr;
-}
 
-bool Storage::has_roles() const noexcept
-{
-    // CL7: a role besides the predefined ones (always there, their names reserved).
-    return (impl_->cl ? impl_->cl->impl_->cat() : impl_->cat()).roles.size() > std::size(PredefinedRoles);
-}
 
-std::vector<RoleP> Storage::roles() const
-{
-    if (impl_->cl) [[unlikely]] return impl_->cl->roles();
-    std::vector<RoleP> v;
-    for (const auto& [n, r]: impl_->cat().roles) v.push_back(r);
-    return v;
-}
 
 Expected<uint64_t> Storage::create_role(Role r)
 {
@@ -771,36 +546,15 @@ Expected<uint64_t> Storage::create_role(Role r)
     return rid;
 }
 
-std::vector<RoleP> Storage::own_roles() const
-{
-    const auto& c = impl_->cat();
-    std::vector<RoleP> v;
-    for (const auto& [n, r]: c.roles) {
-        if (!is_predef_rid(r->oid) || c.predef_objs.contains(n)) v.push_back(r);
-    }
-    return v;
-}
 
-std::vector<DbAttrsP> Storage::own_db_attrs() const
-{
-    std::vector<DbAttrsP> v;
-    for (const auto& [o, a]: impl_->cat().dbattrs) v.push_back(a);
-    return v;
-}
 
-std::vector<std::pair<uint64_t, uint64_t>> Storage::owners() const
-{
-    std::vector<std::pair<uint64_t, uint64_t>> v(impl_->cat().owners.begin(), impl_->cat().owners.end());
-    std::sort(v.begin(), v.end());
-    return v;
-}
 
 Expected<void> Storage::forget_own_roles()
 {
     auto& m = *impl_;
     LOGOS_TRY_VOID(m.write_on(false));
     std::vector<uint64_t> gone;
-    for (const auto& r: own_roles()) {
+    for (const auto& r: catalog().own_roles()) {
         if (!is_predef_rid(r->oid)) gone.push_back(r->oid);
     }
     for (const auto& [n, at]: m.cat().predef_objs) gone.push_back(at);
@@ -823,14 +577,14 @@ Expected<void> Storage::replace_role(Role r)
             LOGOS_TRY(Storage* c, cluster_writing());
             // Read in this database's snapshot, dropped since on the cluster's
             // head by another session (GRANT a TO b against DROP ROLE a).
-            if (!c->role_by_rid(r.oid)) [[unlikely]] return role_dropped(r.oid);
+            if (!c->catalog().role_by_rid(r.oid)) [[unlikely]] return role_dropped(r.oid);
             return c->replace_role(std::move(r));
         }));
         impl_->bump(version_);
         return {};
     }
     auto& m = *impl_;
-    auto old = role_by_rid(r.oid);
+    auto old = catalog().role_by_rid(r.oid);
     if (!old) return make_error(ErrorCode::INVALID_ARGUMENT, "no role of RID {}", r.oid);
     LOGOS_TRY_VOID(m.write_on(false));
     for (auto& x: r.members) {
@@ -884,14 +638,14 @@ Expected<void> Storage::drop_role(uint64_t rid)
     if (impl_->cl) [[unlikely]] {
         LOGOS_TRY_VOID(on_cluster([&]() -> Expected<void> {
             LOGOS_TRY(Storage* c, cluster_writing());
-            if (!c->role_by_rid(rid)) [[unlikely]] return role_dropped(rid);
+            if (!c->catalog().role_by_rid(rid)) [[unlikely]] return role_dropped(rid);
             return c->drop_role(rid);
         }));
         impl_->bump(version_);
         return {};
     }
     auto& m = *impl_;
-    auto old = role_by_rid(rid);
+    auto old = catalog().role_by_rid(rid);
     if (!old) return make_error(ErrorCode::INVALID_ARGUMENT, "no role of RID {}", rid);
     if (is_predef_rid(rid)) return make_error(ErrorCode::INVALID_ARGUMENT, "a predefined role is not dropped");
     LOGOS_TRY_VOID(m.write_on(false));

@@ -76,7 +76,7 @@ Expected<void> bind_copy(Prepared& p)
     }
     // CL7: a file's COPY: the engine's files allowed (a server's are not),
     // then a superuser's or the predefined role's member's (DoCopy's).
-    const bool file_role = c.stdio || !st.has_roles()
+    const bool file_role = c.stdio || !st.catalog().has_roles()
         || has_privs_of(st, current_who(*p.engine), from ? PgReadServerFiles : PgWriteServerFiles);
     if (!c.stdio && (!p.engine->server_files || !file_role)) {
         return from ? sql_error_fields("42501", "permission denied to COPY from a file",
@@ -87,10 +87,10 @@ Expected<void> bind_copy(Prepared& p)
     std::shared_ptr<Table> t;
     std::string rel_name;
     if (!s.name.empty()) {
-        const auto key = st.resolve(s.schema, s.name);
-        t = st.table(key);
-        if (!t && !st.view(key)) {
-            return sql_error("42P01", std::format("relation \"{}\" does not exist", Storage::shown(s.schema, s.name)));
+        const auto key = st.catalog().resolve(s.schema, s.name);
+        t = st.catalog().table(key);
+        if (!t && !st.catalog().view(key)) {
+            return sql_error("42P01", std::format("relation \"{}\" does not exist", SessionCatalog::shown(s.schema, s.name)));
         }
         if (t && t->matview() && from) {   // G11
             return sql_error("42809", std::format("cannot copy to materialized view \"{}\"", s.name));
@@ -426,7 +426,7 @@ Expected<void> prepare_ctes(Prepared& p, const std::vector<ast::Cte>& with, bool
     c->recursive = recursive;
     for (const auto& x: with) {
         if (x.dml && !x.name.starts_with('\x01')) {
-            auto k = p.engine->st->resolve(x.dml->schema, x.dml->name);
+            auto k = p.engine->st->catalog().resolve(x.dml->schema, x.dml->name);
             if (!k.empty()) c->written.insert(std::move(k));
         }
     }
@@ -500,14 +500,14 @@ Expected<StmtRowsScope> run_cte_stmts(Prepared& p, Ctx& ctx)
     if (p.ctes && p.cte_writes) {
         std::map<std::string, int> writers;
         for (const auto& np: p.cte_stmts) {
-            if (np) writers[p.engine->st->resolve(np->stmt->schema, np->stmt->name)]++;
+            if (np) writers[p.engine->st->catalog().resolve(np->stmt->schema, np->stmt->name)]++;
         }
         const auto k = p.stmt->kind;
         if (k == SK::insert || k == SK::update || k == SK::delete_ || k == SK::merge) {
-            writers[p.engine->st->resolve(p.stmt->schema, p.stmt->name)]++;
+            writers[p.engine->st->catalog().resolve(p.stmt->schema, p.stmt->name)]++;
         }
         for (const auto& [key, n]: writers) {
-            auto t = n > 1 && !key.empty() ? p.engine->st->table(key) : nullptr;
+            auto t = n > 1 && !key.empty() ? p.engine->st->catalog().table(key) : nullptr;
             if (!t) continue;
             if (!p.stmt_rows) p.stmt_rows = std::make_unique<Engine::StmtRows>();
             auto& ids = p.stmt_rows->before[key];
@@ -756,7 +756,7 @@ Expected<void> insert_on_conflict(Prepared& p, Ctx& ctx, Binder& b, Table& t, co
     auto usable = [&](size_t u) {
         const UniqueKey& k = t.uniques[u];
         if (!k.index) return !k.invalid;
-        const Index* ix = st.index(rel_key(t.schema, k.name));
+        const Index* ix = st.catalog().index(rel_key(t.schema, k.name));
         return !ix || ix->valid;
     };
     // H-R7: the derived UNIQUE indexes (expressions, predicates) arbiters too,
@@ -769,7 +769,7 @@ Expected<void> insert_on_conflict(Prepared& p, Ctx& ctx, Binder& b, Table& t, co
         // A constraint's name: not a CREATE UNIQUE INDEX's (Q-R38: taken),
         // a CHECK's has no index (42809).
         for (size_t u = 0; u < nk; u++) {
-            if (t.uniques[u].name == oc.constraint && !st.index(rel_key(t.schema, oc.constraint))) arbiter[u] = found = true;
+            if (t.uniques[u].name == oc.constraint && !st.catalog().index(rel_key(t.schema, oc.constraint))) arbiter[u] = found = true;
         }
         for (const Index* ix: derived) {
             if (ix->name == oc.constraint) {
@@ -974,7 +974,7 @@ Expected<void> insert_on_conflict(Prepared& p, Ctx& ctx, Binder& b, Table& t, co
             ctx.route_out = nullptr;
             LOGOS_TRY_VOID(std::move(c));
             if (row_leaf && route.table && route.table->oid != row_leaf) {   // P1c3: moved by a leaf's own BEFORE trigger
-                auto lt = st.table_of_rid(row_leaf);
+                auto lt = st.catalog().table_of_rid(row_leaf);
                 return sql_error_detail("23514", std::format("new row for relation \"{}\" violates partition constraint", lt ? lt->name : std::string()),
                                         failing_row(row));
             }
@@ -1350,9 +1350,9 @@ Expected<void> run_copy_from(Prepared& p, Ctx& ctx)
         StackSuspend suspend;
         return p.copy_io.in();
     };
-    auto t = st.table(st.resolve(s.schema, s.name));
+    auto t = st.catalog().table(st.catalog().resolve(s.schema, s.name));
     std::shared_ptr<TargetView> tv;
-    if (!t) return sql_error("42P01", std::format("relation \"{}\" does not exist", Storage::shown(s.schema, s.name)));
+    if (!t) return sql_error("42P01", std::format("relation \"{}\" does not exist", SessionCatalog::shown(s.schema, s.name)));
     const auto& o = p.copy_opts;
     // FREEZE (copyfrom.c): rows no other transaction could have seen, so only
     // into a table created or truncated in the current subtransaction. The
@@ -1385,7 +1385,7 @@ Expected<void> run_copy_from(Prepared& p, Ctx& ctx)
     std::vector<int> target;
     for (const auto& name: p.copy_names) target.push_back(t->find(name));
     const size_t n = target.size();
-    if (st.has_roles()) {
+    if (st.catalog().has_roles()) {
         // G7b2: INSERT of the columns given.
         PermNeed need;
         need.rid = tv ? tv->levels[0].view->oid : t->oid;
@@ -1413,7 +1413,7 @@ Expected<void> run_copy_from(Prepared& p, Ctx& ctx)
     for (size_t i = 0; i < t->cols.size(); i++) {
         const auto& col = t->cols[i];
         const uint64_t d = col.domain ? col.domain : col.domain_elem;
-        auto u = d ? st.user_type_by_rid(d) : nullptr;
+        auto u = d ? st.catalog().user_type_by_rid(d) : nullptr;
         if (!u) continue;
         auto v = std::make_shared<BExpr>();
         v->kind = BK::column;
@@ -1737,7 +1737,7 @@ Expected<void> run_copy_from(Prepared& p, Ctx& ctx)
             ctx.route_leaf = 0;
         }
         if (c && row_leaf && route.table && route.table->oid != row_leaf) {   // P1c3
-            auto lt = st.table_of_rid(row_leaf);
+            auto lt = st.catalog().table_of_rid(row_leaf);
             c = sql_error_detail("23514", std::format("new row for relation \"{}\" violates partition constraint", lt ? lt->name : std::string()),
                                  failing_row(row));
         }
@@ -1783,28 +1783,28 @@ Unexpected no_matview_change(const Table& t)
 // superuser's).
 Unexpected catalog_write_denied(Engine& e, std::string_view name)
 {
-    if (e.st->has_roles() && !current_who(e).super) return sql_error("42501", std::format("permission denied for table {}", name));
+    if (e.st->catalog().has_roles() && !current_who(e).super) return sql_error("42501", std::format("permission denied for table {}", name));
     return sql_error("42501", std::format("permission denied: \"{}\" is a system catalog", name));
 }
 
 Unexpected no_dml_target(Engine& e, const Stmt& s)
 {
     const Storage& st = *e.st;
-    const auto key = st.resolve(s.schema, s.name);
+    const auto key = st.catalog().resolve(s.schema, s.name);
     const char* verb = s.kind == SK::insert ? "insert into" : s.kind == SK::update ? "update" : s.kind == SK::delete_ ? "delete from" : "truncate";
-    if (!key.empty() && st.view(key)) {
+    if (!key.empty() && st.catalog().view(key)) {
         return sql_error_detail_hint("55000", std::format("cannot {} view \"{}\"", verb, s.name), "Views are not automatically updatable here.", "");
     }
-    if (!key.empty() && st.external(key)) return catalog_write_denied(e, s.name);
-    if (!key.empty() && st.sequence(key) && s.kind != SK::truncate) {
+    if (!key.empty() && st.catalog().external(key)) return catalog_write_denied(e, s.name);
+    if (!key.empty() && st.catalog().sequence(key) && s.kind != SK::truncate) {
         return sql_error("42809", std::format("cannot change sequence \"{}\"", s.name));
     }
     if (!key.empty()) return sql_error("42809", std::format("\"{}\" is not a table", s.name));
     // The target's name placed (parserOpenTable's); TRUNCATE's is not.
     if (s.kind != SK::truncate && s.name_pos) {
-        return sql_error_at("42P01", std::format("relation \"{}\" does not exist", Storage::shown(s.schema, s.name)), uint32_t(s.name_pos));
+        return sql_error_at("42P01", std::format("relation \"{}\" does not exist", SessionCatalog::shown(s.schema, s.name)), uint32_t(s.name_pos));
     }
-    return sql_error("42P01", std::format("relation \"{}\" does not exist", Storage::shown(s.schema, s.name)));
+    return sql_error("42P01", std::format("relation \"{}\" does not exist", SessionCatalog::shown(s.schema, s.name)));
 }
 
 // F5: a trigger function called as another (plpgsql_compile's, its CONTEXT).
@@ -1833,8 +1833,8 @@ Expected<void> run_insert(Prepared& p, Ctx& ctx)
     auto& st = *p.engine->st;
     const Stmt& s = *p.stmt;
     if (!s.with.empty()) { LOGOS_TRY_VOID(prepare_ctes(p, s.with, s.with_recursive)); }   // G6
-    const auto key = st.resolve(s.schema, s.name);
-    auto t = st.table(key);
+    const auto key = st.catalog().resolve(s.schema, s.name);
+    auto t = st.catalog().table(key);
     bool instead = false;   // F5: a view's, its INSTEAD OF triggers' rows
     std::shared_ptr<TargetView> tv;   // P1a: an automatically updatable view's, its table's rows
     if (!t) {
@@ -2100,7 +2100,7 @@ Expected<void> run_insert(Prepared& p, Ctx& ctx)
         }
         return {};
     }
-    if (st.has_roles()) {
+    if (st.catalog().has_roles()) {
         // G7b2: INSERT of the columns given (ON CONFLICT DO UPDATE: UPDATE of
         // its SET's; RETURNING: SELECT of its columns), the source's.
         PermNeed n;
@@ -2248,7 +2248,7 @@ Expected<void> run_insert(Prepared& p, Ctx& ctx)
             ctx.route_leaf = 0;
             if (c && route.table && route.table->oid != row_leaf) {
                 // P1c3: a leaf's own BEFORE trigger moved it (ExecInsert's ExecPartitionCheck).
-                auto lt = st.table_of_rid(row_leaf);
+                auto lt = st.catalog().table_of_rid(row_leaf);
                 c = sql_error_detail("23514", std::format("new row for relation \"{}\" violates partition constraint", lt ? lt->name : std::string()),
                                      failing_row(row));
             }
@@ -2333,7 +2333,7 @@ Expected<void> instead_update_delete(Prepared& p, Ctx& ctx, Binder& b, const Tab
                                      const Binder::Checks& checks)
 {
     const Stmt& s = *p.stmt;
-    const View* v = p.engine->st->view(rel_key(t.schema, t.name));
+    const View* v = p.engine->st->catalog().view(rel_key(t.schema, t.name));
     LOGOS_TRY(auto plan, b.bind_query(*v->query));
     Rows all(types_of(t));
     LOGOS_TRY(bool ok, run(*plan, ctx, [&](RowRef r) -> Expected<bool> {
@@ -2826,8 +2826,8 @@ Expected<void> run_update_delete(Prepared& p, Ctx& ctx)
 {
     auto& st = *p.engine->st;
     if (!p.stmt->with.empty()) { LOGOS_TRY_VOID(prepare_ctes(p, p.stmt->with, p.stmt->with_recursive)); }   // G6
-    const auto key = st.resolve(p.stmt->schema, p.stmt->name);
-    auto t = st.table(key);
+    const auto key = st.catalog().resolve(p.stmt->schema, p.stmt->name);
+    auto t = st.catalog().table(key);
     Binder b(st, p.plan_pool, p.param_types);
     if (p.ctes) b.outer_ctes(*p.ctes, p.ctes_visible);
     b.note_target(p.stmt->name, p.stmt->alias, key);
@@ -2970,7 +2970,7 @@ Expected<void> run_update_delete(Prepared& p, Ctx& ctx)
         if (s.kind == SK::update) { LOGOS_TRY_VOID(b.rls_checks(*t, 'w', reads, checks)); }
     }
     if (p.describing) return {};
-    if (st.has_roles()) {
+    if (st.catalog().has_roles()) {
         // G7b2: UPDATE of the columns set, DELETE; SELECT of the columns read.
         PermNeed n;
         n.rid = tv ? tv->shape->oid : t->oid;
@@ -3241,7 +3241,7 @@ Expected<void> run_update_delete(Prepared& p, Ctx& ctx)
         ctx.route_out = nullptr;
         LOGOS_TRY_VOID(std::move(c));
         if (pf && dest != src && route.table && route.table->oid != dest) {   // P1c3: the new leaf's own BEFORE INSERT moved it
-            auto lt = st.table_of_rid(dest);
+            auto lt = st.catalog().table_of_rid(dest);
             return sql_error_detail("23514", std::format("new row for relation \"{}\" violates partition constraint", lt ? lt->name : std::string()),
                                     failing_row(nr));
         }
@@ -3391,9 +3391,9 @@ Expected<void> run_merge(Prepared& p, Ctx& ctx)
     using namespace merge_ast;
     auto& st = *p.engine->st;
     const Stmt& s = *p.stmt;
-    const auto key = st.resolve(s.schema, s.name);
-    auto t = st.table(key);
-    if (const View* v = t || key.empty() ? nullptr : st.view(key)) {
+    const auto key = st.catalog().resolve(s.schema, s.name);
+    auto t = st.catalog().table(key);
+    if (const View* v = t || key.empty() ? nullptr : st.catalog().view(key)) {
         // P1a: a view not automatically updatable: PostgreSQL's
         // error_view_not_updatable of its first action no INSTEAD OF trigger takes.
         bool writes = false;
@@ -3819,8 +3819,8 @@ Expected<void> run_dml(Prepared& p, Ctx& ctx)
 // a temporary one's is the session's temporary schema, made on the first.
 Expected<uint64_t> creation_schema(Storage& st, const Stmt& s, bool temp, bool implied)
 {
-    const bool own = s.schema == "pg_temp" || (!s.schema.empty() && st.temp() && s.schema == st.temp()->name);
-    if (st.other_temp(s.schema)) {
+    const bool own = s.schema == "pg_temp" || (!s.schema.empty() && st.catalog().temp() && s.schema == st.catalog().temp()->name);
+    if (st.catalog().other_temp(s.schema)) {
         return sql_error_at("42P16", "cannot create relations in temporary schemas of other sessions", s.name_pos);
     }
     if (temp && !s.schema.empty() && !own) {
@@ -3833,13 +3833,13 @@ Expected<uint64_t> creation_schema(Storage& st, const Stmt& s, bool temp, bool i
     // The path's first schema that exists, "pg_temp" the session's temporary
     // one (Q-R27: skipped); pg_catalog refused, PostgreSQL's.
     if (s.schema.empty()) {
-        for (const auto& n: st.search_path()) {
+        for (const auto& n: st.catalog().search_path()) {
             if (n == "pg_temp") return st.temp_creation_schema();
-            if (n == "$user" || st.schema_oid(n)) break;   // the storage's choice
+            if (n == "$user" || st.catalog().schema_oid(n)) break;   // the storage's choice
         }
     }
-    LOGOS_TRY(uint64_t oid, st.creation_schema(s.schema));
-    if (st.schema_oid("pg_catalog") == oid) {
+    LOGOS_TRY(uint64_t oid, st.catalog().creation_schema(s.schema));
+    if (st.catalog().schema_oid("pg_catalog") == oid) {
         return sql_error_detail("42501", std::format("permission denied to create \"pg_catalog.{}\"", s.name),
                                 "System catalog modifications are currently disallowed.");
     }
@@ -3850,7 +3850,7 @@ Expected<uint64_t> creation_schema(Storage& st, const Stmt& s, bool temp, bool i
 void keep_on_commit(Storage& st, const Stmt& s, const Table& t)
 {
     if (s.on_commit != 'd' && s.on_commit != 'x') return;
-    st.temp()->on_commit[rel_key(t.schema, t.name)] =
+    st.catalog().temp()->on_commit[rel_key(t.schema, t.name)] =
         TempSchema::Action{s.on_commit == 'd' ? TempSchema::OnCommit::delete_rows : TempSchema::OnCommit::drop, t.oid};
 }
 }   // namespace session_impl

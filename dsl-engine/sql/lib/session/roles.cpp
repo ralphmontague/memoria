@@ -182,7 +182,7 @@ Expected<void> add_member(Prepared& p, Role& r, uint64_t member, const std::stri
     m.member = member;
     m.grantor = grantor;
     m.admin = admin > 0;
-    auto mr = e.st->role_by_rid(member);
+    auto mr = e.st->catalog().role_by_rid(member);
     m.inherit = inherit >= 0 ? bool(inherit) : (!mr || mr->inherit);
     m.set = set != 0;
     r.members.push_back(m);
@@ -204,31 +204,31 @@ std::string object_description(Engine& e, uint64_t rid)
     auto& st = *e.st;
     // getObjectDescription's: the schema's name when the search path does not have it.
     auto q = [&](uint64_t schema, const std::string& n) {
-        const auto sn = st.schema_name(schema);
-        const auto& path = st.search_path();
+        const auto sn = st.catalog().schema_name(schema);
+        const auto& path = st.catalog().search_path();
         if (sn == "pg_catalog" || std::ranges::find(path, sn) != path.end()) return n;
         return sql_ident(sn) + "." + n;
     };
-    for (const auto& t: st.contents().tables) {
+    for (const auto& t: st.catalog().contents().tables) {
         if (t->oid == rid) return std::format("table {}", q(t->schema, t->name));
     }
-    for (const auto* v: st.contents().views) {
+    for (const auto* v: st.catalog().contents().views) {
         if (v->oid == rid) return std::format("view {}", q(v->schema, v->name));
     }
-    for (const auto& sq: st.contents().sequences) {
+    for (const auto& sq: st.catalog().contents().sequences) {
         if (sq->oid == rid) return std::format("sequence {}", q(sq->schema, sq->name));
     }
-    for (const auto& u: st.contents().types) {
+    for (const auto& u: st.catalog().contents().types) {
         if (u->oid == rid) return std::format("type {}", u->shown);
     }
-    for (const auto& f: st.contents().functions) {
+    for (const auto& f: st.catalog().contents().functions) {
         if (f->oid == rid) return fn_object_shown(st, *f);
     }
-    for (const auto& [n, o]: st.contents().schemas) {
+    for (const auto& [n, o]: st.catalog().contents().schemas) {
         if (o == rid) return std::format("schema {}", n);
     }
-    if (auto o = st.ts_object_by_rid(rid)) return ts_desc(st, *o);   // FTS3
-    if (auto uc = st.user_collation_by_rid(rid)) return std::format("collation {}", q(uc->schema, sql_ident(uc->name)));   // G15
+    if (auto o = st.catalog().ts_object_by_rid(rid)) return ts_desc(st, *o);   // FTS3
+    if (auto uc = st.catalog().user_collation_by_rid(rid)) return std::format("collation {}", q(uc->schema, sql_ident(uc->name)));   // G15
     return std::format("object {}", rid);
 }
 
@@ -237,7 +237,7 @@ std::string object_description(Engine& e, uint64_t rid)
 Expected<void> must_own(Engine& e, uint64_t rid, std::string_view what, std::string_view name)
 {
     const Who w = current_who(e);
-    if (w.super || member_of(*e.st, w.rid, e.st->owner_of(rid), 'u')) return {};
+    if (w.super || member_of(*e.st, w.rid, e.st->catalog().owner_of(rid), 'u')) return {};
     return sql_error("42501", std::format("must be owner of {} {}", what, name));
 }
 
@@ -248,17 +248,17 @@ bool owns_schema_of(Engine& e, uint64_t schema)
 {
     const Who w = current_who(e);
     if (w.super) return true;
-    if (!e.st->has_roles() || !schema || schema == PgCatalogOid) return false;
-    return member_of(*e.st, w.rid, e.st->owner_of(schema), 'u');
+    if (!e.st->catalog().has_roles() || !schema || schema == PgCatalogOid) return false;
+    return member_of(*e.st, w.rid, e.st->catalog().owner_of(schema), 'u');
 }
 
 // H-R5: a qualified name's schema looked up (LookupExplicitNamespace's USAGE).
 Expected<void> schema_usage(Engine& e, const std::string& schema)
 {
     auto& st = *e.st;
-    if (schema.empty() || !st.has_roles() || current_who(e).super) return {};
-    auto o = st.schema_oid(schema);
-    if (!o || *o == PgCatalogOid || Storage::is_temp_schema(schema)) return {};
+    if (schema.empty() || !st.catalog().has_roles() || current_who(e).super) return {};
+    auto o = st.catalog().schema_oid(schema);
+    if (!o || *o == PgCatalogOid || SessionCatalog::is_temp_schema(schema)) return {};
     return check_any(e, *o, 'n', priv::usage, "schema", schema);
 }
 
@@ -269,26 +269,26 @@ Expected<void> ownership_checks(Prepared& p)
     auto& e = *p.engine;
     auto& st = *e.st;
     const Stmt& s = *p.stmt;
-    if (!st.has_roles() || current_who(e).super) return {};
+    if (!st.catalog().has_roles() || current_who(e).super) return {};
     // H-R5: a qualified name's schema looked up first (LookupExplicitNamespace's USAGE).
     auto usage = [&](const std::string& schema) { return schema_usage(e, schema); };
     auto rel = [&](const std::string& schema, const std::string& name, bool drop = false) -> Expected<void> {
         LOGOS_TRY_VOID(usage(schema));
-        const auto key = st.resolve(schema, name);
+        const auto key = st.catalog().resolve(schema, name);
         if (key.empty()) return {};
         if (drop && owns_schema_of(e, key_schema(key))) return {};   // H-R5
-        if (auto t = st.table(key)) return must_own(e, t->oid, "table", name);
-        if (auto v = st.view(key)) return must_own(e, v->oid, "view", name);
-        if (auto q = st.sequence(key)) return must_own(e, q->oid, "sequence", name);
-        if (auto ix = st.index(key)) {
-            if (auto t = st.table(ix->table)) return must_own(e, t->oid, "index", name);
+        if (auto t = st.catalog().table(key)) return must_own(e, t->oid, "table", name);
+        if (auto v = st.catalog().view(key)) return must_own(e, v->oid, "view", name);
+        if (auto q = st.catalog().sequence(key)) return must_own(e, q->oid, "sequence", name);
+        if (auto ix = st.catalog().index(key)) {
+            if (auto t = st.catalog().table(ix->table)) return must_own(e, t->oid, "index", name);
         }
         return {};
     };
     auto type = [&](const std::string& schema, const std::string& name, bool drop = false) -> Expected<void> {
         LOGOS_TRY_VOID(usage(schema));
-        if (auto u = st.user_type_named(schema, name); u && drop && owns_schema_of(e, u->schema)) return {};   // H-R5
-        if (auto u = st.user_type_named(schema, name)) return must_own(e, u->oid, u->kind == 'd' ? "domain" : "type", u->shown);
+        if (auto u = st.catalog().user_type_named(schema, name); u && drop && owns_schema_of(e, u->schema)) return {};   // H-R5
+        if (auto u = st.catalog().user_type_named(schema, name)) return must_own(e, u->oid, u->kind == 'd' ? "domain" : "type", u->shown);
         return {};
     };
     switch (s.kind) {
@@ -306,7 +306,7 @@ Expected<void> ownership_checks(Prepared& p)
             return type(s.schema, s.name);
         case SK::drop_schema:
             for (const auto& n: s.names) {
-                if (auto o = st.schema_oid(n)) { LOGOS_TRY_VOID(must_own(e, *o, "schema", n)); }
+                if (auto o = st.catalog().schema_oid(n)) { LOGOS_TRY_VOID(must_own(e, *o, "schema", n)); }
             }
             return {};
         default: return {};
@@ -327,7 +327,7 @@ Expected<void> run_role_stmt(Prepared& p, Ctx& ctx)
             return sql_error_detail_hint("42501", "permission denied to create role", "Only roles with the CREATEROLE attribute may create roles.", "");
         }
         LOGOS_TRY_VOID(role_name_ok(s.name, s.name_pos));
-        if (st.role(s.name) || s.name == bootstrap_name(e)) return sql_error("42710", std::format("role \"{}\" already exists", s.name));
+        if (st.catalog().role(s.name) || s.name == bootstrap_name(e)) return sql_error("42710", std::format("role \"{}\" already exists", s.name));
         Role r;
         r.name = s.name;
         r.login = s.object_kind == "user";
@@ -358,7 +358,7 @@ Expected<void> run_role_stmt(Prepared& p, Ctx& ctx)
         LOGOS_TRY(uint64_t rid, st.create_role(r));
         for (const auto& name: c.in_roles) {
             LOGOS_TRY(auto x, role_of_spec(e, name));
-            auto of = st.role_by_rid(x.first);
+            auto of = st.catalog().role_by_rid(x.first);
             if (!of) return sql_error("0A000", "the bootstrap superuser has no members here");
             if (!admin_of(st, me, of->oid)) {
                 return sql_error_detail_hint("42501", std::format("permission denied to grant role \"{}\"", of->name),
@@ -384,7 +384,7 @@ Expected<void> run_role_stmt(Prepared& p, Ctx& ctx)
                 if (!o) return sql_error("3D000", std::format("database \"{}\" does not exist", s.inner->target));
                 oid = *o;
             }
-            auto old = st.db_attrs(oid);
+            auto old = st.catalog().db_attrs(oid);
             DbAttrs a = old ? *old : DbAttrs{.datoid = oid};
             LOGOS_TRY_VOID(change_config(e, a.config, *s.inner));
             return st.set_db_attrs(std::move(a));
@@ -394,7 +394,7 @@ Expected<void> run_role_stmt(Prepared& p, Ctx& ctx)
             return sql_error_detail_hint("42939", std::format("role name \"{}\" is reserved", x.second),
                                          s.alter_op == "rename" ? "Role names starting with \"pg_\" are reserved." : "Cannot alter reserved roles.", "");
         }
-        auto old = st.role_by_rid(x.first);
+        auto old = st.catalog().role_by_rid(x.first);
         if (!old) return sql_error("0A000", std::format("the bootstrap superuser \"{}\" cannot be altered here", x.second));
         Role r = *old;
         const auto admin_detail = std::format("Only roles with the CREATEROLE attribute and the ADMIN option on role \"{}\" may alter this role.", r.name);
@@ -411,7 +411,7 @@ Expected<void> run_role_stmt(Prepared& p, Ctx& ctx)
                                              std::format("Only roles with the CREATEROLE attribute and the ADMIN option on role \"{}\" may rename this role.", r.name), "");
             }
             LOGOS_TRY_VOID(role_name_ok(s.target));
-            if (st.role(s.target) || s.target == bootstrap_name(e)) return sql_error("42710", std::format("role \"{}\" already exists", s.target));
+            if (st.catalog().role(s.target) || s.target == bootstrap_name(e)) return sql_error("42710", std::format("role \"{}\" already exists", s.target));
             r.name = s.target;
             return st.replace_role(std::move(r));
         }
@@ -425,7 +425,7 @@ Expected<void> run_role_stmt(Prepared& p, Ctx& ctx)
             if (!set.target.empty()) {   // CL5: IN DATABASE: pg_db_role_setting's (database, role) row
                 auto o = database_oid_named(e, set.target);
                 if (!o) return sql_error("3D000", std::format("database \"{}\" does not exist", set.target));
-                auto old = st.db_attrs(*o);
+                auto old = st.catalog().db_attrs(*o);
                 DbAttrs a = old ? *old : DbAttrs{.datoid = *o};
                 auto& cfg = a.role_config[r.oid];
                 LOGOS_TRY_VOID(change_config(e, cfg, set));
@@ -471,7 +471,7 @@ Expected<void> run_role_stmt(Prepared& p, Ctx& ctx)
         }
         for (const auto& spec: s.names) {
             const auto name = spec_name(spec);
-            auto r = st.role(name);
+            auto r = st.catalog().role(name);
             if (!r) {
                 if (name == bootstrap_name(e)) {
                     return sql_error("55006", name == current_user_of(e) ? "current user cannot be dropped" : "session user cannot be dropped");
@@ -498,16 +498,16 @@ Expected<void> run_role_stmt(Prepared& p, Ctx& ctx)
             // CL4: the cluster's writer held from here to the transaction's
             // end: no other database's commit refers to the role meanwhile.
             LOGOS_TRY_VOID(st.lock_roles());
-            const auto owned = st.owned_by(r->oid);
+            const auto owned = st.catalog().owned_by(r->oid);
             auto deps = acl_dependents(e, r->oid);   // G7b
-            for (uint64_t o: owned) deps.emplace_back(st.pg_oid(o), std::format("owner of {}", object_description(e, o)));
-            for (const auto& d: st.all_db_attrs()) {   // CL5: the databases it owns (pg_shdepend's shared objects)
+            for (uint64_t o: owned) deps.emplace_back(st.catalog().pg_oid(o), std::format("owner of {}", object_description(e, o)));
+            for (const auto& d: st.catalog().all_db_attrs()) {   // CL5: the databases it owns (pg_shdepend's shared objects)
                 if (d->datoid && d->owner == r->oid) deps.emplace_back(d->datoid, std::format("owner of database {}", database_name_of_oid(e, d->datoid)));
             }
-            for (const auto& t: st.contents().tables) {   // G16: the policies naming it
+            for (const auto& t: st.catalog().contents().tables) {   // G16: the policies naming it
                 for (const auto& pol: t->policies) {
                     if (std::ranges::find(pol.roles, r->oid) != pol.roles.end()) {
-                        deps.emplace_back(st.pg_oid(pol.oid), std::format("target of policy {} on table {}", pol.name, t->name));
+                        deps.emplace_back(st.catalog().pg_oid(pol.oid), std::format("target of policy {} on table {}", pol.name, t->name));
                     }
                 }
             }
@@ -526,7 +526,7 @@ Expected<void> run_role_stmt(Prepared& p, Ctx& ctx)
                 return sql_error_detail_hint("2BP01", std::format("role \"{}\" cannot be dropped because some objects depend on it", r->name), detail, "");
             }
             // CL5: its settings in the databases go with it (DropSetting).
-            for (const auto& d: st.all_db_attrs()) {
+            for (const auto& d: st.catalog().all_db_attrs()) {
                 if (!d->role_config.contains(r->oid)) continue;
                 DbAttrs a = *d;
                 a.role_config.erase(r->oid);
@@ -534,7 +534,7 @@ Expected<void> run_role_stmt(Prepared& p, Ctx& ctx)
             }
             // Its memberships in other roles go with it; the grants it made are
             // the bootstrap superuser's.
-            for (const auto& other: st.roles()) {
+            for (const auto& other: st.catalog().roles()) {
                 if (other->oid == r->oid) continue;
                 bool touched = false;
                 Role o = *other;
@@ -562,7 +562,7 @@ Expected<void> run_role_stmt(Prepared& p, Ctx& ctx)
             (o.word == "admin" ? admin : o.word == "inherit" ? inherit : set) = v;
         }
         for (const auto& rn: s.names) {
-            auto r0 = st.role(rn);
+            auto r0 = st.catalog().role(rn);
             if (!r0) {
                 if (rn == bootstrap_name(e)) return sql_error("0A000", "the bootstrap superuser has no members here");
                 return sql_error("42704", std::format("role \"{}\" does not exist", rn));
@@ -632,7 +632,7 @@ Expected<void> run_role_stmt(Prepared& p, Ctx& ctx)
         std::string what = s.object_kind, shown = s.name;
         std::vector<uint64_t> also;   // a table's sequences
         if (s.object_kind == "schema") {
-            auto o = st.schema_oid(s.name);
+            auto o = st.catalog().schema_oid(s.name);
             if (!o) return sql_error("3F000", std::format("schema \"{}\" does not exist", s.name));
             rid = *o;
         }
@@ -644,8 +644,8 @@ Expected<void> run_role_stmt(Prepared& p, Ctx& ctx)
             shown = o->name;
         }
         else if (s.object_kind == "type" || s.object_kind == "domain") {
-            auto u = st.user_type_named(s.schema, s.name);
-            if (!u) return sql_error("42704", std::format("type \"{}\" does not exist", Storage::shown(s.schema, s.name)));
+            auto u = st.catalog().user_type_named(s.schema, s.name);
+            if (!u) return sql_error("42704", std::format("type \"{}\" does not exist", SessionCatalog::shown(s.schema, s.name)));
             if (u->kind == 'r' && s.name != u->name) {   // G14: a range's multirange
                 return sql_error_detail_hint("42809", std::format("cannot alter multirange type {}", s.name), "",
                                              std::format("You can alter type {}, which will alter the multirange type as well.", u->name));
@@ -660,7 +660,7 @@ Expected<void> run_role_stmt(Prepared& p, Ctx& ctx)
             auto o = database_oid_named(e, s.name);
             if (!o) return sql_error("3D000", std::format("database \"{}\" does not exist", s.name));
             const uint64_t drid = db_rid(*o);
-            const uint64_t from = st.owner_of(drid);
+            const uint64_t from = st.catalog().owner_of(drid);
             if (from == to.first) return {};
             if (!me.super) {
                 if (!member_of(st, me.rid, from, 'u')) return sql_error("42501", std::format("must be owner of database {}", s.name));
@@ -672,42 +672,42 @@ Expected<void> run_role_stmt(Prepared& p, Ctx& ctx)
         }
         else if (s.object_kind == "collation") {
             // G15: a user collation (the built-ins' owner is the bootstrap superuser's).
-            auto c = st.user_collation_named(s.schema, s.name);
+            auto c = st.catalog().user_collation_named(s.schema, s.name);
             if (!c) {
-                return sql_error("42704", std::format("collation \"{}\" for encoding \"UTF8\" does not exist", Storage::shown(s.schema, s.name)));
+                return sql_error("42704", std::format("collation \"{}\" for encoding \"UTF8\" does not exist", SessionCatalog::shown(s.schema, s.name)));
             }
             rid = c->oid;
         }
         else {
-            const auto key = st.resolve(s.schema, s.name);
-            if (auto t = key.empty() ? nullptr : st.table(key)) {
+            const auto key = st.catalog().resolve(s.schema, s.name);
+            if (auto t = key.empty() ? nullptr : st.catalog().table(key)) {
                 rid = t->oid;
                 what = t->matview() ? "materialized view" : "table";
                 if (s.object_kind == "materialized view" && !t->matview()) {
                     return sql_error("42809", std::format("\"{}\" is not a materialized view", s.name));
                 }
-                for (const auto& q: st.contents().sequences) {
+                for (const auto& q: st.catalog().contents().sequences) {
                     if (q->owner == t->oid) also.push_back(q->oid);
                 }
             }
-            else if (auto v = key.empty() ? nullptr : st.view(key)) rid = v->oid, what = "view";
-            else if (auto q = key.empty() ? nullptr : st.sequence(key)) rid = q->oid, what = "sequence";
+            else if (auto v = key.empty() ? nullptr : st.catalog().view(key)) rid = v->oid, what = "view";
+            else if (auto q = key.empty() ? nullptr : st.catalog().sequence(key)) rid = q->oid, what = "sequence";
             else if (s.if_exists) {
-                notice(p, "00000", std::format("relation \"{}\" does not exist, skipping", Storage::shown(s.schema, s.name)));
+                notice(p, "00000", std::format("relation \"{}\" does not exist, skipping", SessionCatalog::shown(s.schema, s.name)));
                 return {};
             }
             else {
-                return sql_error("42P01", std::format("relation \"{}\" does not exist", Storage::shown(s.schema, s.name)));
+                return sql_error("42P01", std::format("relation \"{}\" does not exist", SessionCatalog::shown(s.schema, s.name)));
             }
         }
-        if (st.owner_of(rid) == to.first) return {};
+        if (st.catalog().owner_of(rid) == to.first) return {};
         LOGOS_TRY_VOID(must_own(e, rid, what, shown));
         if (!can_set_role(st, me, to.first)) return sql_error("42501", std::format("must be able to SET ROLE \"{}\"", to.second));
-        const uint64_t from = st.owner_of(rid);
+        const uint64_t from = st.catalog().owner_of(rid);
         LOGOS_TRY_VOID(st.set_owner(rid, to.first));
         LOGOS_TRY_VOID(acl_new_owner(st, rid, from, to.first));   // G7b
         for (uint64_t q: also) {
-            const uint64_t qf = st.owner_of(q);
+            const uint64_t qf = st.catalog().owner_of(q);
             LOGOS_TRY_VOID(st.set_owner(q, to.first));
             LOGOS_TRY_VOID(acl_new_owner(st, q, qf, to.first));
         }
@@ -739,11 +739,11 @@ Expected<void> run_role_stmt(Prepared& p, Ctx& ctx)
                                              std::format("Only roles with privileges of role \"{}\" may reassign objects to it.", to.second), "");
             }
             for (const auto& [o, n]: olds) {
-                for (uint64_t rid: st.owned_by(o)) {
+                for (uint64_t rid: st.catalog().owned_by(o)) {
                     LOGOS_TRY_VOID(st.set_owner(rid, to.first));
                     LOGOS_TRY_VOID(acl_new_owner(st, rid, o, to.first));   // G7b
                 }
-                for (const auto& d: st.all_db_attrs()) {   // CL5: its databases (shared objects)
+                for (const auto& d: st.catalog().all_db_attrs()) {   // CL5: its databases (shared objects)
                     if (!d->datoid || d->owner != o) continue;
                     LOGOS_TRY_VOID(st.set_owner(db_rid(d->datoid), to.first));
                     LOGOS_TRY_VOID(acl_new_owner(st, db_rid(d->datoid), o, to.first));
@@ -754,16 +754,16 @@ Expected<void> run_role_stmt(Prepared& p, Ctx& ctx)
         // DROP OWNED: the objects dropped as DROP would (functions and views
         // first, schemas last).
         std::vector<std::string> sql;
-        auto c = st.contents();
+        auto c = st.catalog().contents();
         const std::string how = s.cascade ? " CASCADE" : "";
         auto owned = [&](uint64_t rid) {
-            return std::ranges::any_of(olds, [&](const auto& o) { return st.owner_of(rid) == o.first; });
+            return std::ranges::any_of(olds, [&](const auto& o) { return st.catalog().owner_of(rid) == o.first; });
         };
-        auto q = [&](uint64_t schema, const std::string& n) { return std::format("{}.{}", sql_ident(st.schema_name(schema)), sql_ident(n)); };
+        auto q = [&](uint64_t schema, const std::string& n) { return std::format("{}.{}", sql_ident(st.catalog().schema_name(schema)), sql_ident(n)); };
         for (const auto& f: c.functions) {
             if (!owned(f->oid)) continue;
             const auto d = fn_object(*f);
-            sql.push_back(std::format("DROP {} IF EXISTS {}.{}{}{}", f->kind == 'p' ? "PROCEDURE" : "FUNCTION", sql_ident(st.schema_name(f->schema)),
+            sql.push_back(std::format("DROP {} IF EXISTS {}.{}{}{}", f->kind == 'p' ? "PROCEDURE" : "FUNCTION", sql_ident(st.catalog().schema_name(f->schema)),
                                       sql_ident(f->name), d.substr(d.find('(')), how));
         }
         for (const auto* v: c.views) {
@@ -780,13 +780,13 @@ Expected<void> run_role_stmt(Prepared& p, Ctx& ctx)
         }
         // FTS3: text search configurations, then dictionaries; G15's collations.
         for (char k: {'c', 'd'}) {
-            for (const auto& o: st.ts_objects(k)) {
+            for (const auto& o: st.catalog().ts_objects(k)) {
                 if (owned(o->rid)) {
                     sql.push_back(std::format("DROP TEXT SEARCH {} IF EXISTS {}{}", k == 'c' ? "CONFIGURATION" : "DICTIONARY", q(o->schema, o->name), how));
                 }
             }
         }
-        for (const auto& uc: st.user_collations()) {
+        for (const auto& uc: st.catalog().user_collations()) {
             if (owned(uc->oid)) sql.push_back(std::format("DROP COLLATION IF EXISTS {}{}", q(uc->schema, uc->name), how));
         }
         for (const auto& [n, o]: c.schemas) {
@@ -796,13 +796,13 @@ Expected<void> run_role_stmt(Prepared& p, Ctx& ctx)
         for (const auto& [o, n]: olds) { LOGOS_TRY_VOID(drop_owned_privileges(st, o)); }   // G7b
         // G16: the policies naming the roles lose them (RemoveRoleFromObjectPolicy);
         // one naming no role left is dropped.
-        for (const auto& t: st.contents().tables) {
+        for (const auto& t: st.catalog().contents().tables) {
             const auto key = rel_key(t->schema, t->name);
             for (const auto& pol: t->policies) {
                 Policy np = pol;
                 std::erase_if(np.roles, [&](uint64_t x) { return std::ranges::any_of(olds, [&](const auto& o) { return o.first == x; }); });
                 if (np.roles.size() == pol.roles.size()) continue;
-                if (!me.super && !member_of(st, me.rid, st.owner_of(t->oid), 'u')) {
+                if (!me.super && !member_of(st, me.rid, st.catalog().owner_of(t->oid), 'u')) {
                     for (const auto& [o, n]: olds) {
                         if (std::ranges::find(pol.roles, o) == pol.roles.end()) continue;
                         notice(p, "01000", std::format("role \"{}\" could not be removed from policy \"{}\" for table \"{}\"", n, pol.name, t->name),
@@ -851,13 +851,13 @@ std::string acl_role_name(const Engine& e, uint64_t rid)
 // An object's ACL as stored or its defaults.
 std::vector<AclItem> obj_acl(const Storage& st, uint64_t rid, char kind)
 {
-    auto a = st.acl_of(rid);
+    auto a = st.catalog().acl_of(rid);
     if (a && a->obj) return *a->obj;
     // The public schema's (PostgreSQL 15's): CREATE the database owner's, USAGE PUBLIC's.
-    if (kind == 'n' && !st.owner_of(rid) && st.schema_oid("public") == std::optional<uint64_t>(rid)) {
+    if (kind == 'n' && !st.catalog().owner_of(rid) && st.catalog().schema_oid("public") == std::optional<uint64_t>(rid)) {
         return {{0, 0, priv::usage | priv::create, 0}, {AclPublic, 0, priv::usage, 0}};
     }
-    return acl_default(kind, st.owner_of(rid));
+    return acl_default(kind, st.catalog().owner_of(rid));
 }
 
 // aclmask: the privileges (and grant options) `who` has by the ACL, the
@@ -902,9 +902,9 @@ Expected<std::vector<PrivObject>> priv_objects(Prepared& p)
     auto schema_of = [&](size_t i) { return i < s.schemas.size() ? s.schemas[i] : std::string(); };
     if (k.starts_with("all ")) {
         for (const auto& n: s.names) {
-            auto o = st.schema_oid(n);
+            auto o = st.catalog().schema_oid(n);
             if (!o) return sql_error("3F000", std::format("schema \"{}\" does not exist", n));
-            auto c = st.contents();
+            auto c = st.catalog().contents();
             if (k == "all tables") {
                 std::vector<PrivObject> rel;
                 for (const auto& t: c.tables) {
@@ -949,7 +949,7 @@ Expected<std::vector<PrivObject>> priv_objects(Prepared& p)
     for (size_t i = 0; i < s.names.size(); i++) {
         const auto& n = s.names[i];
         if (k == "schema") {
-            auto o = st.schema_oid(n);
+            auto o = st.catalog().schema_oid(n);
             if (!o) return sql_error("3F000", std::format("schema \"{}\" does not exist", n));
             r.push_back({*o, 'n', "schema", n, nullptr});
         }
@@ -960,12 +960,12 @@ Expected<std::vector<PrivObject>> priv_objects(Prepared& p)
             r.push_back({db_rid(*o), 'd', "database", n, nullptr});
         }
         else if (k == "type" || k == "domain") {
-            auto u = st.user_type_named(schema_of(i), n);
+            auto u = st.catalog().user_type_named(schema_of(i), n);
             if (!u) {
                 if (schema_of(i).empty() && type_of_name(n)) {
                     return sql_error("0A000", std::format("privileges of the system's type {} are not kept", n));
                 }
-                return sql_error("42704", std::format("type \"{}\" does not exist", Storage::shown(schema_of(i), n)));
+                return sql_error("42704", std::format("type \"{}\" does not exist", SessionCatalog::shown(schema_of(i), n)));
             }
             if (k == "domain" && u->kind != 'd') return sql_error("42809", std::format("\"{}\" is not a domain", u->shown));
             if (u->kind == 'r' && n != u->name) {   // G14
@@ -978,19 +978,19 @@ Expected<std::vector<PrivObject>> priv_objects(Prepared& p)
             return sql_error("0A000", "languages' privileges are not kept: every language is PUBLIC's");
         }
         else {
-            const auto key = st.resolve(schema_of(i), n);
-            if (auto t = key.empty() ? nullptr : st.table(key)) r.push_back({t->oid, 'r', "table", n, t});
-            else if (auto v = key.empty() ? nullptr : st.view(key)) {   // P1a: its columns' privileges too
+            const auto key = st.catalog().resolve(schema_of(i), n);
+            if (auto t = key.empty() ? nullptr : st.catalog().table(key)) r.push_back({t->oid, 'r', "table", n, t});
+            else if (auto v = key.empty() ? nullptr : st.catalog().view(key)) {   // P1a: its columns' privileges too
                 auto vt = view_table(st, key);
                 r.push_back({v->oid, 'r', "view", n, vt ? std::shared_ptr<const Table>(*vt) : nullptr});
             }
-            else if (auto q = key.empty() ? nullptr : st.sequence(key)) {
+            else if (auto q = key.empty() ? nullptr : st.catalog().sequence(key)) {
                 if (k == "sequence" || k == "table") r.push_back({q->oid, 's', "sequence", n, nullptr});
             }
             else if (k == "sequence") {
-                return sql_error("42P01", std::format("relation \"{}\" does not exist", Storage::shown(schema_of(i), n)));
+                return sql_error("42P01", std::format("relation \"{}\" does not exist", SessionCatalog::shown(schema_of(i), n)));
             }
-            else return sql_error("42P01", std::format("relation \"{}\" does not exist", Storage::shown(schema_of(i), n)));
+            else return sql_error("42P01", std::format("relation \"{}\" does not exist", SessionCatalog::shown(schema_of(i), n)));
             if (k == "sequence" && r.back().kind != 's') {
                 return sql_error("42809", std::format("\"{}\" is not a sequence", n));
             }
@@ -1113,9 +1113,9 @@ Expected<void> run_grant(Prepared& p)
         }
         // select_best_grantor: the owner (a superuser, a member of the owner),
         // else the role whose grant options cover the most.
-        const uint64_t owner = st.owner_of(o.rid);
+        const uint64_t owner = st.catalog().owner_of(o.rid);
         std::vector<AclItem> acl = obj_acl(st, o.rid, o.kind);
-        auto a = st.acl_of(o.rid);
+        auto a = st.catalog().acl_of(o.rid);
         Acl na = a ? *a : Acl{};
         uint64_t grantor = owner;
         uint32_t avail = all_rights;
@@ -1251,7 +1251,7 @@ Expected<void> run_default_privs(Prepared& p)
     }
     std::vector<uint64_t> schemas;
     for (const auto& n: s.schemas) {
-        auto o = st.schema_oid(n);
+        auto o = st.catalog().schema_oid(n);
         if (!o) return sql_error("3F000", std::format("schema \"{}\" does not exist", n));
         schemas.push_back(*o);
     }
@@ -1275,7 +1275,7 @@ Expected<void> run_default_privs(Prepared& p)
         LOGOS_TRY(auto r, role_of_spec(e, n));
         grantees.push_back(r.first);
     }
-    auto d = st.default_acls();
+    auto d = st.catalog().default_acls();
     auto sorted = [](std::vector<AclItem> v) {
         std::ranges::sort(v, {}, [](const AclItem& a) { return std::tuple(a.grantee, a.grantor, a.privs, a.grants); });
         return v;
@@ -1290,7 +1290,7 @@ Expected<void> run_default_privs(Prepared& p)
             }
             const bool none = sch ? acl.empty() : sorted(acl) == sorted(acl_default(ak, role));
             // H-R5: SetDefaultACL keeps it sorted (aclitemsort: grantee, grantor, rights by OID; PUBLIC's 0).
-            auto pg_of = [&](uint64_t r) -> uint64_t { return r == AclPublic ? 0 : r == 0 ? 10 : st.pg_oid(r); };
+            auto pg_of = [&](uint64_t r) -> uint64_t { return r == AclPublic ? 0 : r == 0 ? 10 : st.catalog().pg_oid(r); };
             std::ranges::stable_sort(acl, {}, [&](const AclItem& a) { return std::tuple(pg_of(a.grantee), pg_of(a.grantor), a.privs | uint64_t(a.grants) << 32); });
             if (it != d.end()) {
                 if (none) d.erase(it);
@@ -1312,16 +1312,16 @@ std::vector<std::pair<uint32_t, std::string>> acl_dependents(Engine& e, uint64_t
     auto names = [&](const std::vector<AclItem>& v) {
         return std::ranges::any_of(v, [&](const AclItem& a) { return a.grantee == role || a.grantor == role; });
     };
-    for (uint64_t rid: st.acl_objects()) {
-        if (st.owner_of(rid) == role) continue;   // its owner's: "owner of"
-        auto a = st.acl_of(rid);
+    for (uint64_t rid: st.catalog().acl_objects()) {
+        if (st.catalog().owner_of(rid) == role) continue;   // its owner's: "owner of"
+        auto a = st.catalog().acl_of(rid);
         const std::string obj = is_db_rid(rid) ? std::format("database {}", database_name_of_oid(e, uint32_t(rid))) : object_description(e, rid);
-        const uint32_t oid = is_db_rid(rid) ? uint32_t(rid) : st.pg_oid(rid);
+        const uint32_t oid = is_db_rid(rid) ? uint32_t(rid) : st.catalog().pg_oid(rid);
         if (a->obj && names(*a->obj)) r.emplace_back(oid, "privileges for " + obj);
         for (const auto& [n, items]: a->cols) {
             if (!names(items)) continue;
             std::string col = std::to_string(n);
-            for (const auto& t: st.contents().tables) {
+            for (const auto& t: st.catalog().contents().tables) {
                 if (t->oid != rid) continue;
                 for (size_t i = 0; i < t->cols.size(); i++) {
                     if (attnum_of(*t, i) == n) col = t->cols[i].name;
@@ -1330,14 +1330,14 @@ std::vector<std::pair<uint32_t, std::string>> acl_dependents(Engine& e, uint64_t
             r.emplace_back(oid, std::format("privileges for column {} of {}", col, obj));
         }
     }
-    for (const auto& d: st.default_acls()) {
+    for (const auto& d: st.catalog().default_acls()) {
         if (d.role != role && !names(d.items)) continue;
         const char* what = d.kind == 'r' ? "relations" : d.kind == 'S' ? "sequences" : d.kind == 'f' ? "functions"
                          : d.kind == 'T' ? "types" : "schemas";
         // H-R5: the role's own entry is its owner's (recordDependencyOnOwner), another's an ACL's.
         std::string line = std::format("{} default privileges on new {} belonging to role {}", d.role == role ? "owner of" : "privileges for", what,
                                        role_name_of(e, d.role));
-        if (d.schema) line += std::format(" in schema {}", st.schema_name(d.schema));
+        if (d.schema) line += std::format(" in schema {}", st.catalog().schema_name(d.schema));
         r.emplace_back(d.pg_oid, std::move(line));
     }
     return r;
@@ -1346,7 +1346,7 @@ std::vector<std::pair<uint32_t, std::string>> acl_dependents(Engine& e, uint64_t
 // aclnewowner: an ACL's old owner's items made the new owner's.
 Expected<void> acl_new_owner(Storage& st, uint64_t rid, uint64_t from, uint64_t to)
 {
-    auto a = st.acl_of(rid);
+    auto a = st.catalog().acl_of(rid);
     if (!a || from == to) return {};
     Acl na = *a;
     auto fix = [&](std::vector<AclItem>& v) {
@@ -1374,8 +1374,8 @@ Expected<void> acl_new_owner(Storage& st, uint64_t rid, uint64_t from, uint64_t 
 // DROP OWNED's privileges: the role's own (as grantee) revoked, its default privileges dropped.
 Expected<void> drop_owned_privileges(Storage& st, uint64_t role)
 {
-    for (uint64_t rid: st.acl_objects()) {
-        auto a = st.acl_of(rid);
+    for (uint64_t rid: st.catalog().acl_objects()) {
+        auto a = st.catalog().acl_of(rid);
         Acl na = *a;
         bool touched = false;
         auto drop = [&](std::vector<AclItem>& v) {
@@ -1387,7 +1387,7 @@ Expected<void> drop_owned_privileges(Storage& st, uint64_t role)
         if (touched) { LOGOS_TRY_VOID(st.set_acl(rid, std::move(na))); }
     }
     // Its default privileges, and its grants in others' (an entry left as the defaults: none).
-    auto d = st.default_acls();
+    auto d = st.catalog().default_acls();
     bool changed = std::erase_if(d, [&](const DefaultAcl& x) { return x.role == role; }) > 0;
     auto sorted = [](std::vector<AclItem> v) {
         std::ranges::sort(v, {}, [](const AclItem& a) { return std::tuple(a.grantee, a.grantor, a.privs, a.grants); });
@@ -1411,7 +1411,7 @@ Expected<void> check_need(const Storage& st, const Who& w, const PermNeed& n)
 {
     if (w.super) return {};
     const char ak = n.kind;
-    const uint64_t owner = ak == 'd' ? 0 : st.owner_of(n.rid);
+    const uint64_t owner = ak == 'd' ? 0 : st.catalog().owner_of(n.rid);
     const auto acl = obj_acl(st, n.rid, ak);
     const auto [have, go] = acl_mask(st, acl, w, owner, acl_all_rights(ak), ak);
     (void)go;
@@ -1424,7 +1424,7 @@ Expected<void> check_need(const Storage& st, const Who& w, const PermNeed& n)
     if (ak != 'r' || (missing & ~acl_all_rights('c'))) return denied();
     // The columns' own privileges (pg_attribute_aclcheck): each column read
     // or written, none: any column.
-    auto a = st.acl_of(n.rid);
+    auto a = st.catalog().acl_of(n.rid);
     if (!a || a->cols.empty()) return denied();
     const uint32_t col_all = acl_all_rights('c');
     auto col_has = [&](int16_t at, uint32_t bit) {
@@ -1457,7 +1457,7 @@ Expected<void> check_need(const Storage& st, const Who& w, const PermNeed& n)
 Expected<void> check_perms(Engine& e, const std::vector<PermNeed>& needs, bool rls_first)
 {
     auto& st = *e.st;
-    if (needs.empty() || !st.has_roles()) return {};
+    if (needs.empty() || !st.catalog().has_roles()) return {};
     const Who me = current_who(e);
     // G16: row security first (PostgreSQL's rewriter, before the executor's
     // checks); COPY of a table's after (DoCopy's).
@@ -1484,7 +1484,7 @@ Expected<void> check_perms(Engine& e, const std::vector<PermNeed>& needs, bool r
         }
         if (n.as) {
             if (!*n.as) continue;   // the bootstrap superuser's view
-            auto r = st.role_by_rid(*n.as);
+            auto r = st.catalog().role_by_rid(*n.as);
             if (!r) continue;
             LOGOS_TRY_VOID(check_need(st, who_named(st, r->name), n));
             continue;
@@ -1502,7 +1502,7 @@ Who rls_who(Engine& e, std::optional<uint64_t> as)
 {
     if (!as) return current_who(e);
     if (!*as) return Who{.name = bootstrap_name(e), .super = true};
-    auto r = e.st->role_by_rid(*as);
+    auto r = e.st->catalog().role_by_rid(*as);
     return r ? who_named(*e.st, r->name) : Who{.name = bootstrap_name(e), .super = true};
 }
 
@@ -1512,12 +1512,12 @@ Who rls_who(Engine& e, std::optional<uint64_t> as)
 Expected<bool> rls_applies_for(Engine& e, uint64_t rid, std::optional<uint64_t> as, bool no_error)
 {
     auto& st = *e.st;
-    if (!st.has_roles()) return false;
-    auto t = st.table_of_rid(rid);
+    if (!st.catalog().has_roles()) return false;
+    auto t = st.catalog().table_of_rid(rid);
     if (!t || !t->rls) return false;
     const Who w = rls_who(e, as);
     if (w.super || (w.role && w.role->bypassrls)) return false;
-    const bool owner = member_of(st, w.rid, st.owner_of(rid), 'u');
+    const bool owner = member_of(st, w.rid, st.catalog().owner_of(rid), 'u');
     if (owner && !t->rls_force) return false;
     LOGOS_TRY(auto on, show_setting(e, "row_security"));
     if (on == "off" && !no_error) {
@@ -1542,10 +1542,10 @@ bool rls_member_for(Engine& e, std::span<const uint64_t> roles, std::optional<ui
 Expected<void> check_any(Engine& e, uint64_t rid, char kind, uint32_t privs, std::string_view what, std::string_view name)
 {
     auto& st = *e.st;
-    if (!st.has_roles()) return {};
+    if (!st.catalog().has_roles()) return {};
     const Who w = current_who(e);
     if (w.super) return {};
-    const auto [have, go] = acl_mask(st, obj_acl(st, rid, kind), w, st.owner_of(rid), acl_all_rights(kind), kind);
+    const auto [have, go] = acl_mask(st, obj_acl(st, rid, kind), w, st.catalog().owner_of(rid), acl_all_rights(kind), kind);
     (void)go;
     if (have & privs) return {};
     return sql_error("42501", std::format("permission denied for {} {}", what, name));
@@ -1560,25 +1560,25 @@ Expected<void> creation_checks(Prepared& p)
     auto& e = *p.engine;
     auto& st = *e.st;
     const Stmt& s = *p.stmt;
-    if (!st.has_roles()) return {};
+    if (!st.catalog().has_roles()) return {};
     const Who me = current_who(e);
     if (me.super) return {};
     auto has = [&](uint64_t rid, char kind, uint32_t privs) {
-        return bool(acl_mask(st, obj_acl(st, rid, kind), me, st.owner_of(rid), acl_all_rights(kind), kind).first & privs);
+        return bool(acl_mask(st, obj_acl(st, rid, kind), me, st.catalog().owner_of(rid), acl_all_rights(kind), kind).first & privs);
     };
     auto in_schema = [&](const std::string& schema, ast::Pos at) -> Expected<void> {
-        if (s.temp || Storage::is_temp_schema(schema)) {
-            if (has(db_rid(st.database_oid()), 'd', priv::temp)) return {};
+        if (s.temp || SessionCatalog::is_temp_schema(schema)) {
+            if (has(db_rid(st.catalog().database_oid()), 'd', priv::temp)) return {};
             return sql_error("42501", std::format("permission denied to create temporary tables in database \"{}\"", database_name(st)));
         }
-        auto rid = st.creation_schema(schema);
+        auto rid = st.catalog().creation_schema(schema);
         if (!rid) return {};   // its own error later
         if (has(*rid, 'n', priv::create)) return {};
-        auto m = std::format("permission denied for schema {}", st.schema_name(*rid));
+        auto m = std::format("permission denied for schema {}", st.catalog().schema_name(*rid));
         return at ? sql_error_at("42501", std::move(m), uint32_t(at)) : sql_error("42501", std::move(m));
     };
     auto references = [&](const ast::FkDef& fk) -> Expected<void> {
-        auto t = st.table(st.resolve(fk.schema, fk.table));
+        auto t = st.catalog().table(st.catalog().resolve(fk.schema, fk.table));
         if (!t) return {};
         PermNeed n;
         n.rid = t->oid;
@@ -1597,7 +1597,7 @@ Expected<void> creation_checks(Prepared& p)
     };
     switch (s.kind) {
         case SK::create_table: case SK::create_view: case SK::create_sequence: {
-            if (s.kind == SK::create_view && s.or_replace && !st.resolve(s.schema, s.name).empty()) return {};
+            if (s.kind == SK::create_view && s.or_replace && !st.catalog().resolve(s.schema, s.name).empty()) return {};
             // H-R5: a position for CREATE TABLE's only (transformCreateStmt's
             // callback); CREATE VIEW, SEQUENCE and TABLE AS check it without one.
             const bool at = s.kind == SK::create_table && !s.query && s.exec_name.empty();
@@ -1619,14 +1619,14 @@ Expected<void> creation_checks(Prepared& p)
             return {};
         }
         case SK::create_schema:
-            if (has(db_rid(st.database_oid()), 'd', priv::create)) return {};
+            if (has(db_rid(st.catalog().database_oid()), 'd', priv::create)) return {};
             return sql_error("42501", std::format("permission denied for database {}", database_name(st)));
         case SK::create_trigger: {
-            const auto key = st.resolve(s.schema, s.name);
+            const auto key = st.catalog().resolve(s.schema, s.name);
             uint64_t rid = 0;
             std::string what = "table";
-            if (auto t = st.table(key)) rid = t->oid;
-            else if (auto v = st.view(key)) rid = v->oid, what = "view";
+            if (auto t = st.catalog().table(key)) rid = t->oid;
+            else if (auto v = st.catalog().view(key)) rid = v->oid, what = "view";
             if (!rid || has(rid, 'r', priv::trigger)) return {};
             return sql_error("42501", std::format("permission denied for {} {}", what, s.name));
         }
@@ -1674,7 +1674,7 @@ Expected<std::optional<bool>> session_has_privilege(Engine& e, const Session::Pr
     if (q.user_oid) {
         if (*q.user_oid == 10) w = who_named(st, bootstrap_name(e));
         else {
-            auto r = st.role_of_oid(*q.user_oid);
+            auto r = st.catalog().role_of_oid(*q.user_oid);
             if (!r) return R{};
             w = who_named(st, r->name);
         }
@@ -1703,19 +1703,19 @@ Expected<std::optional<bool>> session_has_privilege(Engine& e, const Session::Pr
         case 't': case 'c': case 'a': case 's': {
             const uint32_t allowed = q.what == 's' ? usage | select | update : q.what == 't' ? rel_privs : col_privs;
             LOGOS_TRY(auto ask, privs_asked(q.privs, allowed));
-            const auto rid = q.oid ? st.rid_of_pg_oid(*q.oid) : std::nullopt;
+            const auto rid = q.oid ? st.catalog().rid_of_pg_oid(*q.oid) : std::nullopt;
             std::shared_ptr<const Table> table;
             char kind = 'r';
             std::string shown;
             if (rid) {
-                for (const auto& t: st.contents().tables) {
+                for (const auto& t: st.catalog().contents().tables) {
                     if (t->oid == *rid) table = t, shown = t->name;
                 }
-                for (const auto* v: st.contents().views) {
+                for (const auto* v: st.catalog().contents().views) {
                     if (v->oid != *rid) continue;
                     shown = v->name;
                 }
-                for (const auto& s: st.contents().sequences) {
+                for (const auto& s: st.catalog().contents().sequences) {
                     if (s->oid == *rid) kind = 's', shown = s->name;
                 }
             }
@@ -1728,12 +1728,12 @@ Expected<std::optional<bool>> session_has_privilege(Engine& e, const Session::Pr
                 return R{};
             }
             if (q.what == 's' && kind != 's') return sql_error("42809", std::format("\"{}\" is not a sequence", shown));
-            const uint64_t owner = st.owner_of(*rid);
+            const uint64_t owner = st.catalog().owner_of(*rid);
             const auto acl = obj_acl(st, *rid, kind);
             const uint32_t all = acl_all_rights(kind);
             if (answer(acl, owner, all, ask.first, ask.second, kind)) return R{true};
             if (q.what == 't' || q.what == 's') return R{false};
-            auto a = st.acl_of(*rid);
+            auto a = st.catalog().acl_of(*rid);
             if (q.what == 'c') {
                 int16_t at = 0;
                 if (q.attnum) {
@@ -1766,17 +1766,17 @@ Expected<std::optional<bool>> session_has_privilege(Engine& e, const Session::Pr
             std::optional<uint64_t> rid;
             std::string name = q.name;
             if (q.oid) {
-                rid = st.rid_of_pg_oid(*q.oid);
+                rid = st.catalog().rid_of_pg_oid(*q.oid);
                 if (rid) {
                     name.clear();
-                    for (const auto& [n, o]: st.contents().schemas) {
+                    for (const auto& [n, o]: st.catalog().contents().schemas) {
                         if (o == *rid) name = n;
                     }
                     if (name.empty()) rid.reset();
                 }
             }
             else {
-                rid = st.schema_oid(name);
+                rid = st.catalog().schema_oid(name);
             }
             if (!rid) {
                 // The system's schemas: USAGE is PUBLIC's.
@@ -1786,7 +1786,7 @@ Expected<std::optional<bool>> session_has_privilege(Engine& e, const Session::Pr
                 if (q.oid && !(*q.oid == 11 || *q.oid == 99 || (*q.oid > 11 && *q.oid < 16384))) return R{};
                 return R{w.super || bool(ask.first & usage)};
             }
-            return R{answer(obj_acl(st, *rid, 'n'), st.owner_of(*rid), acl_all_rights('n'), ask.first, ask.second, 'n')};
+            return R{answer(obj_acl(st, *rid, 'n'), st.catalog().owner_of(*rid), acl_all_rights('n'), ask.first, ask.second, 'n')};
         }
         case 'd': {
             LOGOS_TRY(auto ask, privs_asked(q.privs, create | connect | temp));
@@ -1800,12 +1800,12 @@ Expected<std::optional<bool>> session_has_privilege(Engine& e, const Session::Pr
                 return sql_error("3D000", std::format("database \"{}\" does not exist", q.name));
             }
             const uint64_t rid = db_rid(*oid);
-            return R{answer(obj_acl(st, rid, 'd'), st.owner_of(rid), acl_all_rights('d'), ask.first, ask.second)};
+            return R{answer(obj_acl(st, rid, 'd'), st.catalog().owner_of(rid), acl_all_rights('d'), ask.first, ask.second)};
         }
         case 'f': {
             LOGOS_TRY(auto ask, privs_asked(q.privs, execute));
             std::optional<uint64_t> rid;
-            if (q.oid) rid = st.rid_of_pg_oid(*q.oid);
+            if (q.oid) rid = st.catalog().rid_of_pg_oid(*q.oid);
             else {
                 auto stmts = parse_sql("DROP ROUTINE " + q.name);
                 if (stmts && stmts->size() == 1 && !(*stmts)[0]->fn_refs.empty()) {
@@ -1816,18 +1816,18 @@ Expected<std::optional<bool>> session_has_privilege(Engine& e, const Session::Pr
             }
             std::shared_ptr<const Function> fn;
             if (rid) {
-                for (const auto& f: st.contents().functions) {
+                for (const auto& f: st.catalog().contents().functions) {
                     if (f->oid == *rid) fn = f;
                 }
             }
             if (!fn) return q.oid && *q.oid >= 16384 ? R{} : R{w.super || bool(ask.first & execute)};   // the system's: PUBLIC's
-            return R{answer(obj_acl(st, fn->oid, 'f'), st.owner_of(fn->oid), execute, ask.first, ask.second)};
+            return R{answer(obj_acl(st, fn->oid, 'f'), st.catalog().owner_of(fn->oid), execute, ask.first, ask.second)};
         }
         case 'T': {
             LOGOS_TRY(auto ask, privs_asked(q.privs, usage));
-            const auto rid = q.oid ? st.rid_of_pg_oid(*q.oid) : std::nullopt;
-            for (const auto& u: st.contents().types) {
-                if (rid && u->oid == *rid) return R{answer(obj_acl(st, u->oid, 'T'), st.owner_of(u->oid), usage, ask.first, ask.second)};
+            const auto rid = q.oid ? st.catalog().rid_of_pg_oid(*q.oid) : std::nullopt;
+            for (const auto& u: st.catalog().contents().types) {
+                if (rid && u->oid == *rid) return R{answer(obj_acl(st, u->oid, 'T'), st.catalog().owner_of(u->oid), usage, ask.first, ask.second)};
             }
             return R{w.super || bool(ask.first & usage)};
         }

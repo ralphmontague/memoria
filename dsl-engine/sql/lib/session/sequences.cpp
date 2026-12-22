@@ -48,7 +48,7 @@ Expected<std::string> make_serial_sequence(Storage& st, uint64_t schema, const s
         if (!name.empty()) return sql_error_at("42601", "conflicting or redundant options", o.pos);
         name = o.names.back();
         if (o.names.size() == 2) {
-            const auto named = st.schema_oid(o.names[0]);
+            const auto named = st.catalog().schema_oid(o.names[0]);
             if (!named) return sql_error("3F000", std::format("schema \"{}\" does not exist", o.names[0]));
             schema = *named;
         }
@@ -64,7 +64,7 @@ Expected<std::string> make_serial_sequence(Storage& st, uint64_t schema, const s
     LOGOS_TRY(auto def, sequence_of(all, nullptr, std::nullopt, nullptr));
     def.name = name;
     def.schema = schema;
-    def.sql = sequence_sql(def, st.schema_name(schema));
+    def.sql = sequence_sql(def, st.catalog().schema_name(schema));
     LOGOS_TRY_VOID(st.create_sequence(std::make_shared<Sequence>(std::move(def))));
     return rel_key(schema, name);
 }
@@ -73,8 +73,8 @@ Expected<std::string> make_serial_sequence(Storage& st, uint64_t schema, const s
 // regclass (bare in public and the temporary schema).
 ast::ExprP serial_default(const Storage& st, const Sequence& q)
 {
-    const auto schema = st.schema_name(q.schema);
-    const bool bare = schema.empty() || schema == "public" || Storage::is_temp_schema(schema);
+    const auto schema = st.catalog().schema_name(q.schema);
+    const bool bare = schema.empty() || schema == "public" || SessionCatalog::is_temp_schema(schema);
     return nextval_default(bare ? sql_ident(q.name) : sql_ident(schema) + "." + sql_ident(q.name));
 }
 
@@ -94,8 +94,8 @@ std::shared_ptr<const Sequence> default_sequence(const Storage& st, const ast::E
     if (!a || a->kind != ast::EK::literal || a->lit != ast::Lit::string) return nullptr;
     const auto parts = name_parts(a->text);
     if (parts.empty() || parts.size() > 2) return nullptr;
-    const auto key = parts.size() == 2 ? st.resolve(parts[0], parts[1]) : st.resolve({}, parts[0]);
-    return key.empty() ? nullptr : st.sequence(key);
+    const auto key = parts.size() == 2 ? st.catalog().resolve(parts[0], parts[1]) : st.catalog().resolve({}, parts[0]);
+    return key.empty() ? nullptr : st.catalog().sequence(key);
 }
 
 std::string seq_key(const Sequence& q) { return rel_key(q.schema, q.name); }
@@ -111,7 +111,7 @@ std::string column_named(const Table& t, int16_t attnum)
 // The table's columns (one, or all) no longer defaults of any sequence.
 Expected<void> unlink_defaults(Storage& st, uint64_t toid, std::optional<int16_t> attnum)
 {
-    for (const auto& q: st.contents().sequences) {
+    for (const auto& q: st.catalog().contents().sequences) {
         auto d = q->defaults;
         std::erase_if(d, [&](const auto& x) { return x.first == toid && (!attnum || x.second == *attnum); });
         if (d.size() != q->defaults.size()) {
@@ -135,7 +135,7 @@ Expected<void> link_default(Storage& st, uint64_t toid, int16_t attnum, const as
 // A column's identity sequence (SQ3); null when none.
 std::shared_ptr<const Sequence> identity_sequence(const Storage& st, uint64_t toid, int16_t attnum)
 {
-    for (const auto& q: st.contents().sequences) {
+    for (const auto& q: st.catalog().contents().sequences) {
         if (q->identity && q->owner == toid && q->owner_col == attnum) return q;
     }
     return nullptr;
@@ -146,7 +146,7 @@ std::shared_ptr<const Sequence> identity_sequence(const Storage& st, uint64_t to
 Expected<void> drop_owned(Storage& st, uint64_t toid, std::optional<int16_t> attnum)
 {
     std::vector<std::string> keys;
-    for (const auto& q: st.contents().sequences) {
+    for (const auto& q: st.catalog().contents().sequences) {
         if (q->owner == toid && (!attnum || q->owner_col == *attnum)) keys.push_back(seq_key(*q));
     }
     for (const auto& k: keys) {
@@ -160,7 +160,7 @@ Expected<void> alter_by_text(Storage& st, const Table& t, const std::string& tex
 {
     LOGOS_TRY(auto stmts, parse_sql(text));
     auto nt = std::make_shared<Table>(t);
-    LOGOS_TRY_VOID(apply_alter(*nt, *stmts.at(0), &st));
+    LOGOS_TRY_VOID(apply_alter(*nt, *stmts.at(0), &st.catalog()));
     return st.redefine(rel_key(t.schema, t.name), nt);
 }
 
@@ -171,9 +171,9 @@ Expected<void> drop_relations(Storage& st, const std::vector<std::string>& keys,
     // An identity column's sequence goes with its column only (SQ3: PostgreSQL's
     // internal dependency, CASCADE too).
     for (const auto& key: keys) {
-        auto q = st.sequence(key);
+        auto q = st.catalog().sequence(key);
         if (!q || !q->identity) continue;
-        auto t = st.table_of_rid(q->owner);
+        auto t = st.catalog().table_of_rid(q->owner);
         if (!t || std::find(keys.begin(), keys.end(), rel_key(t->schema, t->name)) != keys.end()) continue;
         const auto col = column_named(*t, q->owner_col);
         return sql_error_detail_hint("2BP01", std::format("cannot drop sequence {} because column {} of table {} requires it", q->name, col, t->name),
@@ -185,7 +185,7 @@ Expected<void> drop_relations(Storage& st, const std::vector<std::string>& keys,
     std::vector<std::pair<uint64_t, std::string>> why;
     std::optional<std::string> refused;
     for (const auto& key: keys) {
-        if (st.index(key)) continue;
+        if (st.catalog().index(key)) continue;
         std::vector<std::string> todo{key};
         while (!todo.empty()) {
             const std::string at = std::move(todo.back());
@@ -196,8 +196,8 @@ Expected<void> drop_relations(Storage& st, const std::vector<std::string>& keys,
                 if (!cascade && !refused) {
                     // P1b: a partition dropped with its parent: the parent named.
                     const auto& named = via && via->contains(key) ? via->at(key) : key;
-                    const auto* v = st.view(named);
-                    auto t = st.table(named);
+                    const auto* v = st.catalog().view(named);
+                    auto t = st.catalog().table(named);
                     refused = std::format("cannot drop {} {} because other objects depend on it", kind,
                                           shown_rel(st, named, v ? v->name : t ? t->name : named));
                 }
@@ -216,16 +216,16 @@ Expected<void> drop_relations(Storage& st, const std::vector<std::string>& keys,
     // (their dependents are the table's: the error names the table).
     std::vector<std::pair<std::shared_ptr<const Sequence>, std::string>> seqs_gone;
     for (const auto& key: keys) {
-        if (auto q = st.sequence(key)) seqs_gone.emplace_back(q, std::format("sequence {}", q->name));
-        else if (auto t = st.table(key)) {
-            for (const auto& q: st.contents().sequences) {
+        if (auto q = st.catalog().sequence(key)) seqs_gone.emplace_back(q, std::format("sequence {}", q->name));
+        else if (auto t = st.catalog().table(key)) {
+            for (const auto& q: st.catalog().contents().sequences) {
                 if (q->owner == t->oid) seqs_gone.emplace_back(q, std::format("{} {}", kind, t->name));
             }
         }
     }
     for (const auto& [q, whose]: seqs_gone) {
         for (const auto& [toid, attnum]: q->defaults) {
-            auto t = st.table_of_rid(toid);
+            auto t = st.catalog().table_of_rid(toid);
             if (!t || std::find(keys.begin(), keys.end(), rel_key(t->schema, t->name)) != keys.end()) continue;
             if (!cascade && !refused) refused = std::format("cannot drop {} because other objects depend on it", whose);
             if (!cascade) why.emplace_back(q->oid, std::format("default value for column {} of table {} depends on sequence {}",
@@ -246,11 +246,11 @@ Expected<void> drop_relations(Storage& st, const std::vector<std::string>& keys,
     auto dropped_key = [&](const Table& t) { return std::find(keys.begin(), keys.end(), rel_key(t.schema, t.name)) != keys.end(); };
     for (const auto& key: keys) {
         std::shared_ptr<const Table> parent;
-        const Index* ix = st.index(key);
-        if (ix && ix->unique) parent = st.table(ix->table);
-        else if (!ix) parent = st.table(key);
+        const Index* ix = st.catalog().index(key);
+        if (ix && ix->unique) parent = st.catalog().table(ix->table);
+        else if (!ix) parent = st.catalog().table(key);
         if (!parent) continue;
-        for (const auto& [child, fk]: st.referencing(parent->oid)) {
+        for (const auto& [child, fk]: st.catalog().referencing(parent->oid)) {
             if (dropped_key(*child)) continue;
             if (ix) {
                 auto tg = fk_target(st, *child, *fk);
@@ -269,9 +269,9 @@ Expected<void> drop_relations(Storage& st, const std::vector<std::string>& keys,
         // the foreign keys of its ancestors (their constraints for it).
         if (ix || !parent->partition()) continue;
         for (uint64_t at = parent->part_parent; at;) {
-            auto a = st.table_of_rid(at);
+            auto a = st.catalog().table_of_rid(at);
             if (!a || dropped_key(*a)) break;
-            for (const auto& [child, fk]: st.referencing(a->oid)) {
+            for (const auto& [child, fk]: st.catalog().referencing(a->oid)) {
                 if (dropped_key(*child)) continue;
                 if (std::ranges::any_of(lost_fks, [&](const LostFk& l) { return l.oid == fk->oid; })) continue;
                 const auto line = std::format("constraint {} on {} depends on {}", fk->name, described(st, rel_key(child->schema, child->name)),
@@ -293,19 +293,19 @@ Expected<void> drop_relations(Storage& st, const std::vector<std::string>& keys,
     {
         std::vector<std::pair<uint64_t, std::string>> gone;   // (RID, key)
         for (const auto& key: keys) {
-            if (const auto* v = st.view(key)) gone.emplace_back(v->oid, key);
-            else if (auto t = st.table(key)) gone.emplace_back(t->oid, key);
-            else if (auto q = st.sequence(key)) gone.emplace_back(q->oid, key);
+            if (const auto* v = st.catalog().view(key)) gone.emplace_back(v->oid, key);
+            else if (auto t = st.catalog().table(key)) gone.emplace_back(t->oid, key);
+            else if (auto q = st.catalog().sequence(key)) gone.emplace_back(q->oid, key);
         }
         for (const auto& r: readers) gone.emplace_back(r.second, r.first);
-        for (const auto& t: st.contents().tables) {
+        for (const auto& t: st.catalog().contents().tables) {
             if (dropped_key(*t) || std::ranges::any_of(readers, [&](const auto& r) { return r.first == rel_key(t->schema, t->name); })) continue;
             for (const auto& pol: t->policies) {
                 for (const auto& [rid, gk]: gone) {
                     if (std::ranges::find(pol.refs, rid) == pol.refs.end()) continue;
                     if (!cascade && !refused) {
-                        const auto* v = st.view(gk);
-                        auto gt = st.table(gk);
+                        const auto* v = st.catalog().view(gk);
+                        auto gt = st.catalog().table(gk);
                         refused = std::format("cannot drop {} {} because other objects depend on it", kind,
                                               shown_rel(st, gk, v ? v->name : gt ? gt->name : gk));
                     }
@@ -324,7 +324,7 @@ Expected<void> drop_relations(Storage& st, const std::vector<std::string>& keys,
     {
         std::vector<std::tuple<std::string, uint64_t, std::string>> firsts;
         for (const auto& key: keys) {
-            if (st.index(key)) continue;
+            if (st.catalog().index(key)) continue;
             LOGOS_TRY(auto deps, st.dependents(key));
             std::ranges::sort(deps, {}, [](const auto& d) { return d.second; });
             for (auto& [dk, doid]: deps) {
@@ -346,27 +346,27 @@ Expected<void> drop_relations(Storage& st, const std::vector<std::string>& keys,
         if (all) {
             std::unordered_set<uint64_t> oids;   // P1b: a partition of one of them goes with it, unnamed
             for (const auto& key: keys) {
-                if (const auto* v = st.view(key)) oids.insert(v->oid);
-                else if (auto t = st.table(key)) oids.insert(t->oid);
+                if (const auto* v = st.catalog().view(key)) oids.insert(v->oid);
+                else if (auto t = st.catalog().table(key)) oids.insert(t->oid);
             }
             for (const auto& key: keys) {
-                if (auto pt = st.table(key); pt && pt->partition() && oids.contains(pt->part_parent)) continue;
-                if (const auto* v = st.view(key)) named.emplace_back(v->oid, described(st, key));
-                else if (auto t = st.table(key)) named.emplace_back(t->oid, described(st, key));
-                else if (auto q = st.sequence(key)) {
+                if (auto pt = st.catalog().table(key); pt && pt->partition() && oids.contains(pt->part_parent)) continue;
+                if (const auto* v = st.catalog().view(key)) named.emplace_back(v->oid, described(st, key));
+                else if (auto t = st.catalog().table(key)) named.emplace_back(t->oid, described(st, key));
+                else if (auto q = st.catalog().sequence(key)) {
                     // One its table owns goes with the table, unnamed (PostgreSQL's automatic dependency).
-                    auto owner = q->owner ? st.table_of_rid(q->owner) : nullptr;
+                    auto owner = q->owner ? st.catalog().table_of_rid(q->owner) : nullptr;
                     if (owner && std::find(keys.begin(), keys.end(), rel_key(owner->schema, owner->name)) != keys.end()) continue;
                     named.emplace_back(q->oid, described(st, key));
                 }
             }
         }
         for (const auto& l: lost_fks) {
-            auto c = st.table(l.child);
+            auto c = st.catalog().table(l.child);
             named.emplace_back(l.oid, std::format("constraint {} on table {}", l.name, c ? c->name : l.child));
         }
         for (const auto& l: lost_policies) {
-            auto c = st.table(l.table);
+            auto c = st.catalog().table(l.table);
             named.emplace_back(l.oid, std::format("policy {} on table {}", l.name, c ? c->name : l.table));
         }
         in_reader_order(named, reader_order);
@@ -376,14 +376,14 @@ Expected<void> drop_relations(Storage& st, const std::vector<std::string>& keys,
         }
     }
     for (const auto& [t, attnum]: lost_defaults) {
-        auto now = st.table_of_rid(t->oid);
+        auto now = st.catalog().table_of_rid(t->oid);
         if (!now) continue;
         LOGOS_TRY_VOID(alter_by_text(st, *now, std::format("ALTER TABLE {}.{} ALTER COLUMN {} DROP DEFAULT",
-                                                           sql_ident(st.schema_name(now->schema)), sql_ident(now->name),
+                                                           sql_ident(st.catalog().schema_name(now->schema)), sql_ident(now->name),
                                                            sql_ident(column_named(*now, attnum)))));
     }
     for (const auto& l: lost_fks) {
-        if (auto c = st.table(l.child)) { LOGOS_TRY_VOID(fkey_clones_dropped(st, *c, l.name)); }   // P1c4a
+        if (auto c = st.catalog().table(l.child)) { LOGOS_TRY_VOID(fkey_clones_dropped(st, *c, l.name)); }   // P1c4a
         LOGOS_TRY_VOID(st.drop_fkey(l.child, l.name));
     }
     for (const auto& l: lost_policies) {
@@ -391,10 +391,10 @@ Expected<void> drop_relations(Storage& st, const std::vector<std::string>& keys,
     }
     std::ranges::sort(readers, std::greater<>{}, [](const auto& d) { return d.second; });
     for (const auto& d: readers) {
-        if (st.view(d.first)) {
+        if (st.catalog().view(d.first)) {
             LOGOS_TRY_VOID(st.drop_view(d.first));
         }
-        else if (auto mt = st.table(d.first); mt && mt->matview()) {   // G11
+        else if (auto mt = st.catalog().table(d.first); mt && mt->matview()) {   // G11
             const uint64_t moid = mt->oid;
             LOGOS_TRY_VOID(st.drop_table(d.first));
             LOGOS_TRY_VOID(drop_owned(st, moid, std::nullopt));
@@ -404,29 +404,29 @@ Expected<void> drop_relations(Storage& st, const std::vector<std::string>& keys,
     // The views among them first, the later made first: one may read another.
     std::vector<std::pair<uint64_t, std::string>> views;
     for (const auto& key: keys) {
-        if (const auto* v = st.view(key)) views.emplace_back(v->oid, key);
+        if (const auto* v = st.catalog().view(key)) views.emplace_back(v->oid, key);
     }
     std::ranges::sort(views, std::greater<>{});
     for (const auto& [oid, key]: views) {
         LOGOS_TRY_VOID(st.drop_view(key));
     }
     for (const auto& key: keys) {
-        if (auto t = st.table(key)) {
+        if (auto t = st.catalog().table(key)) {
             const uint64_t toid = t->oid;
             LOGOS_TRY_VOID(st.drop_table(key));
             // Its sequences go with it; its defaults' links too.
             LOGOS_TRY_VOID(drop_owned(st, toid, std::nullopt));
             LOGOS_TRY_VOID(unlink_defaults(st, toid, std::nullopt));
         }
-        else if (st.index(key)) {
+        else if (st.catalog().index(key)) {
             // P1c2a: a partitioned table's: the indexes attached to it too.
             std::vector<std::string> tree;
             index_subtree(st, key, tree);
             for (const auto& k: tree) {
-                if (st.index(k)) { LOGOS_TRY_VOID(st.drop_index(k)); }
+                if (st.catalog().index(k)) { LOGOS_TRY_VOID(st.drop_index(k)); }
             }
         }
-        else if (st.sequence(key)) {
+        else if (st.catalog().sequence(key)) {
             LOGOS_TRY_VOID(st.drop_sequence(key));   // (dropped with its table above: not there)
         }
     }
@@ -580,19 +580,19 @@ void cascade_notice(Prepared& p, const std::vector<std::string>& dropped)
 // the session's end); the schema's name kept for the next.
 Expected<void> discard_temp(Storage& st)
 {
-    const auto t = st.temp();
+    const auto t = st.catalog().temp();
     if (!t) return {};
     t->on_commit.clear();
     if (t->name.empty()) return {};
-    const auto oid = st.schema_oid(t->name);
+    const auto oid = st.catalog().schema_oid(t->name);
     if (!oid) return {};
     // The temporary functions (of temporary objects) first.
-    for (const auto& f: st.contents().functions) {
-        if (Storage::is_temp_id(f->oid)) {
+    for (const auto& f: st.catalog().contents().functions) {
+        if (SessionCatalog::is_temp_id(f->oid)) {
             LOGOS_TRY_VOID(st.drop_function(f->oid));
         }
     }
-    LOGOS_TRY_VOID(drop_relations(st, st.relations_in(*oid), true, "schema", nullptr, true));
+    LOGOS_TRY_VOID(drop_relations(st, st.catalog().relations_in(*oid), true, "schema", nullptr, true));
     return st.drop_schema(t->name);
 }
 
@@ -600,15 +600,15 @@ Expected<void> discard_temp(Storage& st)
 // its new key (Q-R26: its action was lost), a gone one's forgotten.
 void rekey_on_commit(Storage& st, TempSchema& t)
 {
-    std::optional<Storage::Contents> all;
+    std::optional<SessionCatalog::Contents> all;
     std::vector<std::pair<std::string, TempSchema::Action>> moved;
     for (auto it = t.on_commit.begin(); it != t.on_commit.end();) {
-        auto tab = st.table(it->first);
+        auto tab = st.catalog().table(it->first);
         if (tab && tab->oid == it->second.rid) {
             ++it;
             continue;
         }
-        if (!all) all = st.contents();
+        if (!all) all = st.catalog().contents();
         for (const auto& x: all->tables) {
             if (x->oid == it->second.rid) {
                 moved.emplace_back(rel_key(x->schema, x->name), it->second);
@@ -628,7 +628,7 @@ Expected<void> pending_enums_committed(Storage& st)
 {
     if (!st.enums_pending) return {};
     st.enums_pending = false;
-    for (const auto& u: st.user_types()) {
+    for (const auto& u: st.catalog().user_types()) {
         if (u->kind != 'e' || (u->pending.empty() && !u->fresh)) continue;
         auto n = std::make_shared<UserType>(*u);
         n->pending.clear();
@@ -641,7 +641,7 @@ Expected<void> pending_enums_committed(Storage& st)
 Expected<void> on_commit_actions(Storage& st)
 {
     LOGOS_TRY_VOID(pending_enums_committed(st));
-    const auto t = st.temp();
+    const auto t = st.catalog().temp();
     if (!t) return {};
     if (!t->on_commit.empty()) rekey_on_commit(st, *t);
     // K-R2: a table emptied referenced by one that is not (heap_truncate_check_FKs).
@@ -651,9 +651,9 @@ Expected<void> on_commit_actions(Storage& st)
     }
     for (const auto& [k, a]: t->on_commit) {
         if (a.what != TempSchema::OnCommit::delete_rows) continue;
-        auto tab = st.table(k);
+        auto tab = st.catalog().table(k);
         if (!tab || tab->oid != a.rid) continue;
-        for (const auto& [child, fk]: st.referencing(tab->oid)) {
+        for (const auto& [child, fk]: st.catalog().referencing(tab->oid)) {
             if (emptied.contains(child->oid)) continue;
             return sql_error_detail("0A000", "unsupported ON COMMIT and foreign key combination",
                                     std::format("Table \"{}\" references \"{}\", but they do not have the same ON COMMIT setting.",
@@ -661,7 +661,7 @@ Expected<void> on_commit_actions(Storage& st)
         }
     }
     for (auto it = t->on_commit.begin(); it != t->on_commit.end();) {
-        auto tab = st.table(it->first);
+        auto tab = st.catalog().table(it->first);
         if (!tab || tab->oid != it->second.rid) {
             it = t->on_commit.erase(it);
             continue;
@@ -681,7 +681,7 @@ Expected<void> on_commit_actions(Storage& st)
 // After a rollback: the actions of tables it took away forgotten.
 void forget_rolled_back(Storage& st)
 {
-    const auto t = st.temp();
+    const auto t = st.catalog().temp();
     if (t && !t->on_commit.empty()) rekey_on_commit(st, *t);
 }
 
@@ -692,7 +692,7 @@ void forget_rolled_back(Storage& st)
 std::pair<std::string, const char*> drop_missing(const Storage& st, const char* kind, std::string_view schema,
                                                  std::string_view name, const char* code)
 {
-    const bool there = schema == "pg_temp" ? st.temp() && !st.temp()->name.empty() : bool(st.schema_oid(schema));
+    const bool there = schema == "pg_temp" ? st.catalog().temp() && !st.catalog().temp()->name.empty() : bool(st.catalog().schema_oid(schema));
     if (!schema.empty() && !there) {
         return {std::format("schema \"{}\" does not exist", schema), "3F000"};
     }
@@ -701,12 +701,12 @@ std::pair<std::string, const char*> drop_missing(const Storage& st, const char* 
 
 std::string drop_hint(const Storage& st, const std::string& key)
 {
-    if (auto t = st.table(key)) {
+    if (auto t = st.catalog().table(key)) {
         return t->matview() ? "Use DROP MATERIALIZED VIEW to remove a materialized view." : "Use DROP TABLE to remove a table.";
     }
-    if (st.view(key)) return "Use DROP VIEW to remove a view.";
-    if (st.index(key)) return "Use DROP INDEX to remove an index.";
-    if (st.sequence(key)) return "Use DROP SEQUENCE to remove a sequence.";
+    if (st.catalog().view(key)) return "Use DROP VIEW to remove a view.";
+    if (st.catalog().index(key)) return "Use DROP INDEX to remove an index.";
+    if (st.catalog().sequence(key)) return "Use DROP SEQUENCE to remove a sequence.";
     return {};
 }
 
@@ -722,12 +722,12 @@ Expected<std::pair<uint64_t, int16_t>> owned_by_of(const Storage& st, const ast:
     const std::string column = o.names.back();
     const std::string schema = o.names.size() == 3 ? o.names[0] : std::string();
     const std::string table = o.names[o.names.size() - 2];
-    const auto key = st.resolve(schema, table);
-    if (key.empty()) return sql_error("42P01", std::format("relation \"{}\" does not exist", Storage::shown(schema, table)));
-    auto t = st.table(key);
+    const auto key = st.catalog().resolve(schema, table);
+    if (key.empty()) return sql_error("42P01", std::format("relation \"{}\" does not exist", SessionCatalog::shown(schema, table)));
+    auto t = st.catalog().table(key);
     if (!t) {
         // PostgreSQL's DETAIL names the kind (S-R12).
-        const char* kind = st.index(key) ? "indexes" : st.view(key) ? "views" : st.sequence(key) ? "sequences" : nullptr;
+        const char* kind = st.catalog().index(key) ? "indexes" : st.catalog().view(key) ? "views" : st.catalog().sequence(key) ? "sequences" : nullptr;
         if (kind) {
             return sql_error_detail("42809", std::format("sequence cannot be owned by relation \"{}\"", table),
                                     std::format("This operation is not supported for {}.", kind));

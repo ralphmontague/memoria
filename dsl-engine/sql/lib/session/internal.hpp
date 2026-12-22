@@ -826,7 +826,7 @@ public:
     {
         auto& st = *e_.st;
         if (function_on_path(st, fn)) return {};
-        return sql_ident(st.schema_name(fn.schema)) + ".";
+        return sql_ident(st.catalog().schema_name(fn.schema)) + ".";
     }
     Expected<std::vector<std::vector<Value>>> call_function_rows(const Function& fn, std::span<const Value> args, Ctx& ctx) override
     {
@@ -1050,7 +1050,7 @@ public:
         std::lock_guard lk(me.mutex);
         if (me.wait_event == "advisory") me.wait_event_type.clear(), me.wait_event.clear();
     }
-    std::string advisory_deadlock(AdvisoryKey) override { return adv::deadlock(*e_.registry, session_of(e_), e_.st->database_oid()); }
+    std::string advisory_deadlock(AdvisoryKey) override { return adv::deadlock(*e_.registry, session_of(e_), e_.st->catalog().database_oid()); }
     bool advisory_unlock(AdvisoryKey k, bool excl) override { return adv::release(*e_.registry, session_of(e_), k, excl, false); }
     std::map<AdvisoryKey, AdvisoryLock> advisory_locks() const override
     {
@@ -1111,10 +1111,10 @@ public:
         }
         // CL7: pg_signal_backend's checks: a superuser's session a superuser's;
         // another, a role with its privileges or pg_signal_backend's.
-        if (user && e_.st->has_roles()) {
+        if (user && e_.st->catalog().has_roles()) {
             const Who me = current_who(e_);
             if (!me.super) {
-                auto target = e_.st->role(*user);
+                auto target = e_.st->catalog().role(*user);
                 if (!target || target->super) {
                     return sql_error_detail_hint("42501", terminate ? "permission denied to terminate process" : "permission denied to cancel query",
                                                  terminate ? "Only roles with the SUPERUSER attribute may terminate processes of roles with the SUPERUSER attribute."
@@ -1142,28 +1142,28 @@ public:
     bool stats_visible(std::string_view user) const override
     {
         const Storage& st = *e_.st;
-        if (!st.has_roles()) return true;
+        if (!st.catalog().has_roles()) return true;
         const Who me = current_who(e_);
         if (me.super || me.name == user || has_privs_of(st, me, PgReadAllStats)) return true;
-        auto r = st.role(user);
+        auto r = st.catalog().role(user);
         return r && has_privs_of(st, me, r->oid);
     }
     uint32_t role_oid_of(std::string_view user) const override
     {
-        auto r = e_.st->role(user);
-        return r ? e_.st->role_oid(r->oid) : 10;
+        auto r = e_.st->catalog().role(user);
+        return r ? e_.st->catalog().role_oid(r->oid) : 10;
     }
     Expected<bool> reload_conf() override
     {
         // PostgreSQL's: EXECUTE revoked from PUBLIC.
-        if (e_.st->has_roles() && !current_who(e_).super) return sql_error("42501", "permission denied for function pg_reload_conf");
+        if (e_.st->catalog().has_roles() && !current_who(e_).super) return sql_error("42501", "permission denied for function pg_reload_conf");
         if (!e_.domains || !e_.domains->reload_conf) return true;
         StackSuspend suspend;   // the server's main thread reads the file
         return e_.domains->reload_conf();
     }
     Expected<std::vector<Database::HbaRuleRow>> hba_file_rules() const override
     {
-        if (e_.st->has_roles() && !current_who(e_).super) return sql_error("42501", "permission denied for view pg_hba_file_rules");
+        if (e_.st->catalog().has_roles() && !current_who(e_).super) return sql_error("42501", "permission denied for view pg_hba_file_rules");
         if (!e_.domains || !e_.domains->hba_file_rules) return std::vector<Database::HbaRuleRow>{};
         StackSuspend suspend;
         return e_.domains->hba_file_rules();
@@ -1210,7 +1210,7 @@ public:
         // What is a session's of its branch's database does not move to
         // another's (docs/sql-branches-design.md 4.1): its settings do.
         const char* held = nullptr;
-        if (e_.st->temp() && !e_.st->temp()->name.empty()) held = "temporary relations";
+        if (e_.st->catalog().temp() && !e_.st->catalog().temp()->name.empty()) held = "temporary relations";
         else if (e_.cursors && !e_.cursors->by_name.empty()) held = "open cursors";
         else if (!listening_channels().empty()) held = "LISTEN channels";
         if (held) {
@@ -1597,9 +1597,9 @@ struct FnSettings final: FnFrame {
     }
     Expected<void> enter(const Function& f)
     {
-        if (f.definer && e.st->has_roles()) {
+        if (f.definer && e.st->catalog().has_roles()) {
             save("role");
-            const uint64_t owner = e.st->owner_of(f.oid);
+            const uint64_t owner = e.st->catalog().owner_of(f.oid);
             e.settings["role"] = role_name_of(e, owner);
             e.identity_stale = true;
             e.st->user_changed();
@@ -1608,7 +1608,7 @@ struct FnSettings final: FnFrame {
         }
         for (const auto& [n, v]: f.config) {
             if (lower_ascii(n) == "search_path") {
-                if (!path) path = e.st->search_path();
+                if (!path) path = e.st->catalog().search_path();
             }
             else if (const ParamDef* d = find_param(n)) {
                 save(lower_ascii(d->name));

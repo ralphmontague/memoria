@@ -149,7 +149,7 @@ Expected<PartDatum> datum_of(const ast::Expr& e, const SqlType& type, TextPool& 
 
 struct Builder {
     Storage& st;
-    Storage::Contents c;
+    SessionCatalog::Contents c;
     std::shared_ptr<const Table> root;
     std::shared_ptr<TextPool> pool = std::make_shared<TextPool>();
     std::shared_ptr<PartTree> tree = std::make_shared<PartTree>();
@@ -237,7 +237,7 @@ struct Builder {
                 PartRel rel;
                 rel.name = v->name;
                 rel.key = ch.key;
-                rel.table = st.table(ch.key);
+                rel.table = st.catalog().table(ch.key);
                 rel.not_null.resize(v->cols.size());
                 for (size_t i = 0; i < v->cols.size(); i++) rel.not_null[i] = v->cols[i].not_null;
                 for (const auto& ck: v->checks) {
@@ -353,7 +353,7 @@ Expected<std::shared_ptr<const PartTree>> partition_tree(Storage& st, uint64_t o
         cache.version = st.version();
     }
     if (auto it = cache.by_oid.find(oid); it != cache.by_oid.end()) return it->second;
-    Builder b{st, st.contents(), {}};
+    Builder b{st, st.catalog().contents(), {}};
     // The root: up the partitions' parents to a table.
     uint64_t r = oid;
     for (int depth = 0; depth < 1000; depth++) {
@@ -670,7 +670,7 @@ std::vector<std::string> level_quals(Storage& st, const PartNode& n, const PartC
 {
     switch (n.strategy) {
         case 'h': {
-            std::string r = std::format("satisfies_hash_partition('{}'::oid, {}, {}", st.pg_oid(n.oid), c.modulus, c.remainder);
+            std::string r = std::format("satisfies_hash_partition('{}'::oid, {}, {}", st.catalog().pg_oid(n.oid), c.modulus, c.remainder);
             for (const auto& k: n.keys) r += ", " + key_text(k);
             return {r + ")"};
         }
@@ -1143,12 +1143,12 @@ Expected<std::vector<std::vector<Value>>> partition_srf_rows(int which, uint32_t
 {
     Storage& st = *ctx.st;
     std::vector<std::vector<Value>> rows;
-    auto rid = st.rid_of_pg_oid(rel);
+    auto rid = st.catalog().rid_of_pg_oid(rel);
     if (!rid) return rows;
     LOGOS_TRY(auto tree, partition_tree(st, *rid));
     if (!tree) return rows;
     auto oid_of = [&](uint64_t r) {
-        auto v = reg_in(Value::of_int(TypeId::oid, int64_t(st.pg_oid(r))), TypeId::regclass, ctx);   // an OID's: no error
+        auto v = reg_in(Value::of_int(TypeId::oid, int64_t(st.catalog().pg_oid(r))), TypeId::regclass, ctx);   // an OID's: no error
         return v ? *v : Value::null_of(TypeId::regclass);
     };
     auto parent_of = [&](uint64_t r) -> uint64_t {
@@ -1166,7 +1166,7 @@ Expected<std::vector<std::vector<Value>>> partition_srf_rows(int which, uint32_t
         if (nit == tree->nodes.end()) continue;
         std::vector<uint64_t> kids;
         for (const auto& c: nit->second->children) kids.push_back(c.oid);
-        std::ranges::sort(kids, {}, [&](uint64_t k) { return st.pg_oid(k); });
+        std::ranges::sort(kids, {}, [&](uint64_t k) { return st.catalog().pg_oid(k); });
         order.insert(order.end(), kids.begin(), kids.end());
     }
     for (uint64_t r: order) {

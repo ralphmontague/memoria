@@ -387,7 +387,7 @@ Expected<void> run_port(std::vector<pp::Report>* notices, Make&& make, Take&& ta
 {
     pp::Env env = ctype_env();
     env.notices = notices;
-    if (ctx && ctx->st) env.ts_objects = &ctx->st->ts();   // FTS3: the database's objects
+    if (ctx && ctx->st) env.ts_objects = &ctx->st->catalog().ts();   // FTS3: the database's objects
     if (ctx && ctx->session) {
         // getTSCurrentConfig's default_text_search_config, read when asked.
         env.setting = [s = ctx->session](std::string_view name) -> std::optional<std::string> {
@@ -906,7 +906,7 @@ Expected<uint32_t> object_named(std::string_view text, std::string_view what, Fi
     return *oid;
 }
 
-const Objects* objects_of(Ctx& ctx) { return ctx.st ? &ctx.st->ts() : nullptr; }
+const Objects* objects_of(Ctx& ctx) { return ctx.st ? &ctx.st->catalog().ts() : nullptr; }
 
 Expected<uint32_t> parser_arg(const Value& v, Ctx& ctx)
 {

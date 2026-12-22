@@ -114,7 +114,6 @@ CtrID ctr_id(uint64_t n);
 constexpr uint64_t ObjectsCtr = 1;
 constexpr uint64_t NamesCtr = 2;
 constexpr uint64_t DependsCtr = 3;
-constexpr uint64_t FirstCtr = 4;
 
 // The system objects, made with the store (the bootstrap).
 constexpr uint64_t DatabaseOid = 1;
@@ -200,8 +199,6 @@ void apply_keytree(Table& t, std::string_view s);
 void keep_keytree(Table& nt, const Table& old);
 std::string text_of_comments(const ObjectComments& c);
 
-// PostgreSQL's FirstNormalObjectId: the OIDs below are the system's.
-constexpr uint32_t FirstNormalOid = 16384;
 uint32_t system_pg_oid(uint64_t rid);
 std::string name_key(uint64_t schema, char cls, std::string_view name);
 
@@ -238,53 +235,10 @@ constexpr uint64_t TsUserRef = uint64_t(1) << 63;
 std::string_view ts_kind_name(char kind);
 char ts_kind_of(std::string_view name);
 
-struct Catalog {
-    std::map<std::string, std::shared_ptr<Table>, std::less<>> tables;
-    std::map<std::string, Index, std::less<>> indexes;
-    std::map<std::string, View, std::less<>> views;
-    std::map<std::string, uint64_t, std::less<>> schemas;   // name: OID
-    std::map<std::string, std::shared_ptr<const Sequence>, std::less<>> sequences;
-    std::map<uint64_t, std::shared_ptr<const Function>> functions;   // by RID (docs/sql-functions-design.md)
-    std::map<std::string, std::shared_ptr<const UserType>, std::less<>> types;   // G3: by rel_key
-    std::map<std::string, std::shared_ptr<const UserCollation>, std::less<>> collations;   // G15: by rel_key
-    std::map<uint64_t, std::shared_ptr<const tsearch::Object>> ts_objects;   // FTS3: text search's, by RID
-    std::map<std::string, std::shared_ptr<const Extension>, std::less<>> extensions;   // E1: by name
-    std::map<std::string, RoleP, std::less<>> roles{predefined_roles_map()};   // G7: by name (CL7: the predefined first)
-    std::map<std::string, uint64_t, std::less<>> predef_objs;   // CL7: a predefined role's stored members' object
-    std::map<uint32_t, DbAttrsP> dbattrs;               // CL5: by the database's OID
-    std::unordered_map<uint64_t, uint64_t> owners;      // G7: an object's RID: its owner's (none: 0)
-    std::unordered_map<uint64_t, std::shared_ptr<const Acl>> acls;   // G7b: an object's RID: its ACL (none: defaults)
-    std::vector<DefaultAcl> default_acls;                // G7b: the database object's
-    std::unordered_map<uint64_t, std::shared_ptr<const ObjectComments>> comments;   // G10: an object's RID: its comments
-    uint64_t next_ctr{FirstCtr};
-    // PostgreSQL's OIDs: the objects' (their documents'); their keys' (row
-    // types, constraints, defaults: given at the commit that made them,
-    // kept in their relation's document; series 6 R1).
-    std::unordered_map<uint64_t, uint32_t> pg_of;   // RID: OID
-    std::unordered_map<uint32_t, uint64_t> rid_of;
-    std::map<std::tuple<uint64_t, char, std::string>, uint32_t> key_oids;   // (relation's RID, kind, name)
-    std::unordered_set<uint32_t> key_oid_set;
-    uint32_t next_pg{FirstNormalOid};
-    uint32_t written_next_pg{};   // the database object's: next_pg as the snapshot has it
-    uint32_t database_oid{};      // the database object's datoid (D2); 0: 5
-    UUID twophase;                // CL3: the database object's last two-phase decision recorded
-    std::string superuser;        // CL4: a cluster's bootstrap superuser's name (its database object's)
-    bool ctype_utf8{};            // L1: the database object's locale C.UTF-8 (Unicode's classes and case)
-    // The version's number (Shared::generation when it was published): a
-    // session takes the two together (P3.2: a session made on another thread
-    // while a version was published took the new version with the old
-    // number, and its next write failed with 40001).
-    uint64_t generation{};
-};
 // ---- store.cpp
 
 // ---- a session's store (docs/session-store-design.md, SS-1, SS-2)
 
-// The numbers of a session's temporary relations: their objects' RIDs and
-// their containers' are from here on (a database's never reach it), so a
-// number says which store has it.
-constexpr uint64_t TempBase = uint64_t(1) << 48;
-constexpr bool temp_id(uint64_t n) noexcept { return n >= TempBase; }
 namespace storage_impl {
 
 std::string session_dir();
@@ -958,7 +912,13 @@ struct Storage::Impl {
         return k == "table" || k == "view" || k == "sequence" || k == "function" || k == "type" || k == "schema" || k == "collation"
             || k == "tsdict" || k == "tsconfig";   // FTS3 (parsers and templates have no owner)
     }
-    explicit Impl(std::shared_ptr<Shared> s): sh(std::move(s)) { sh->sessions++; sh->branch_sessions++; }
+    explicit Impl(std::shared_ptr<Shared> s): sh(std::move(s))
+    {
+        sh->sessions++;
+        sh->branch_sessions++;
+        sc.externals = &sh->externals;
+        sc.key_oid_fallback = [this](uint64_t rel, char kind, std::string_view name) { return key_oid_fallback(rel, kind, name); };
+    }
     ~Impl()
     {
         drop_exports();
@@ -1481,12 +1441,15 @@ struct Storage::Impl {
     // The catalog the session reads: a published version (P2), or the
     // transaction's draft once it changed the catalog: the version's maps
     // copied, its tables shared until one is changed (wtable).
-    std::shared_ptr<const Catalog> cat_ = std::make_shared<const Catalog>();
-    std::shared_ptr<Catalog> draft_;
+    // The session's catalog (docs/sql-catalog-split-design.md, 2.2): what it
+    // reads; the members below name its parts.
+    SessionCatalog sc;
+    std::shared_ptr<const Catalog>& cat_{sc.cat_};
+    std::shared_ptr<Catalog>& draft_{sc.draft_};
     // The published version taken (SS-2): cat_ is it with the session's
     // temporary part, or it.
-    std::shared_ptr<const Catalog> pub_ = cat_;
-    const Catalog& cat() const noexcept { return draft_ ? *draft_ : *cat_; }
+    std::shared_ptr<const Catalog>& pub_{sc.pub_};
+    const Catalog& cat() const noexcept { return sc.cat(); }
     Catalog& wcat()
     {
         if (!draft_) draft_ = std::make_shared<Catalog>(*cat_);
@@ -1697,7 +1660,7 @@ struct Storage::Impl {
                 }
                 // Qualified but in public or the session's temporary schema
                 // (PostgreSQL's regclass output, the default search path).
-                const bool bare = schema.empty() || schema == "public" || Storage::is_temp_schema(schema);
+                const bool bare = schema.empty() || schema == "public" || SessionCatalog::is_temp_schema(schema);
                 nt->cols[i].default_ = nextval_default(bare ? sql_ident(q.name) : sql_ident(schema) + "." + sql_ident(q.name));
                 t = std::move(nt);
                 return;
@@ -1762,8 +1725,35 @@ struct Storage::Impl {
 
     // The session's search path (SET search_path): PostgreSQL's default; as
     // it was when the transaction began and at its savepoints.
-    std::vector<std::string> path{"$user", "public"};
-    std::shared_ptr<TempSchema> temp;   // the session's temporary schema
+    // An OID of a relation's thing the catalog has none for (SessionCatalog::key_pg_oid).
+    uint32_t key_oid_fallback(uint64_t rel, char kind, std::string_view name)
+    {
+        auto& m = *this;
+        const auto key = std::make_tuple(rel, kind, std::string(name));
+        {
+            std::lock_guard lock(m.key_mutex);
+            auto it = m.key_oids.find(key);
+            if (it != m.key_oids.end()) return it->second;
+        }
+        // A relation whose keys have no OIDs yet (a store made before S-R1, until
+        // its first DDL commit): one of the process's, from the top of the space
+        // down, the catalog not touched (S-R11: a read changed the session's
+        // catalog, copied whole, and a later commit published it).
+        std::lock_guard lock(m.key_mutex);
+        if (auto it = m.key_oids.find(key); it != m.key_oids.end()) return it->second;
+        const auto& c = cat();
+        while (m.sh->fallback_next >= FirstNormalOid) {
+            const uint32_t o = m.sh->fallback_next--;
+            if (c.rid_of.contains(o) || c.key_oid_set.contains(o) || m.key_of.contains(o)) continue;
+            m.key_oids.emplace(key, o);
+            m.key_of.emplace(o, 0);
+            return o;
+        }
+        return 0;   // every OID in use
+    }
+
+    std::vector<std::string>& path{sc.path};
+    std::shared_ptr<TempSchema>& temp{sc.temp_};   // the session's temporary schema
     // SS6d: the session's results stores, by thread (a server runs its
     // statements on two); before the temporary schema goes, as its tables.
     std::map<std::thread::id, std::unique_ptr<ResultsStore>> results;
@@ -2122,48 +2112,14 @@ struct Storage::Impl {
     }
     uint32_t& next_temp{sh->next_temp};
     std::vector<std::string> txn_path;
-    const std::map<std::string, std::string>* settings{};
-    // "$user": the session's user (PostgreSQL's: a schema of the user's name, when there is one).
-    std::string user() const
-    {
-        if (settings) {
-            // G7: the current user's, SET ROLE's when set.
-            if (auto it = settings->find("role"); it != settings->end() && it->second != "none") return it->second;
-            if (auto it = settings->find("session_authorization"); it != settings->end()) return it->second;
-        }
-        return "memoria";
-    }
+    const std::map<std::string, std::string>*& settings{sc.settings};
+    std::string user() const { return sc.user(); }
     std::vector<std::vector<std::string>> sp_paths;
     std::vector<uint64_t> sp_twrites;   // the session store's writes at each savepoint (SS-2)
 
-    // The schemas searched: pg_catalog first unless the path names it, then
-    // the path's that exist ("$user": the schema of the user's name).
-    // The session's temporary schema is searched first (PostgreSQL's, for
-    // relations) unless the path names pg_temp.
-    std::vector<uint64_t> path_oids() const
-    {
-        std::vector<uint64_t> r;
-        std::optional<uint64_t> tmp;
-        if (temp && !temp->name.empty()) {
-            if (auto it = cat().schemas.find(temp->name); it != cat().schemas.end()) tmp = it->second;
-        }
-        if (tmp && std::find(path.begin(), path.end(), "pg_temp") == path.end()) r.push_back(*tmp);
-        if (std::find(path.begin(), path.end(), "pg_catalog") == path.end()) r.push_back(PgCatalogOid);
-        for (const auto& p: path) {
-            if (p == "pg_temp") {
-                if (tmp) r.push_back(*tmp);
-                continue;
-            }
-            if (auto it = cat().schemas.find(p == "$user" ? user() : p); it != cat().schemas.end()) r.push_back(it->second);
-        }
-        return r;
-    }
+    std::vector<uint64_t> path_oids() const { return sc.path_oids(); }
 
-    bool relation_exists(std::string_view key) const
-    {
-        return cat().tables.contains(key) || cat().views.contains(key) || cat().indexes.contains(key) ||
-               cat().sequences.contains(key) || externals.contains(key);
-    }
+    bool relation_exists(std::string_view key) const { return sc.relation_exists(key); }
 
     void find_catalog()
     {
@@ -2926,35 +2882,8 @@ struct Storage::Impl {
         return catch_as_error([&]{ ix->remove(k); });
     }
 
-    // The table's index containers: (container, columns; a derived index's
-    // (G10) its Index, its keys computed).
-    struct IxCols {
-        uint64_t first{};
-        std::vector<int> second;
-        const Index* ix{};
-    };
-    std::vector<IxCols> index_cols(const Table& t)
-    {
-        std::vector<IxCols> r;
-        for (const auto& u: t.uniques) {
-            if (u.ctr && u.ctr != t.ctr) r.push_back(IxCols{u.ctr, u.cols, nullptr});
-        }
-        for (const auto& [n, ix]: cat().indexes) {
-            if (ix.table != rel_key(t.schema, t.name) || !ix.ctr || ix.gin) continue;
-            const bool derived = ix.derived();
-            if (ix.unique && !derived) continue;   // among the table's keys
-            r.push_back(IxCols{ix.ctr, ix.cols, derived ? &ix : nullptr});
-        }
-        // H-R7: the derived UNIQUE ones checked in their creation's order, as
-        // PostgreSQL inserts into the indexes by OID (was the names' order).
-        // An insertion sort (stable, no buffer): a plain table's path is the
-        // loop's tests alone.
-        auto key = [](const IxCols& e) { return e.ix ? e.ix->oid : uint64_t(0); };
-        for (size_t i = 1; i < r.size(); i++) {
-            for (size_t j = i; j > 0 && key(r[j - 1]) > key(r[j]); j--) std::swap(r[j - 1], r[j]);
-        }
-        return r;
-    }
+    using IxCols = SessionCatalog::IxCols;
+    std::vector<IxCols> index_cols(const Table& t) const { return sc.index_cols(t); }
 
     // A row's key in an index: its columns' values, a derived index's
     // computed; false: no entry (a partial index's predicate not true).
@@ -2982,7 +2911,7 @@ struct Storage::Impl {
             for (size_t i = 0; i < vals.size(); i++) shown += (i ? ", " : "") + format(vals[i]).value_or("null");
             return about(sql_error_detail("23505", std::format("duplicate key value violates unique constraint \"{}\"", e.ix->name),
                                           std::format("Key ({})=({}) already exists.", index_key_names(*e.ix, t), shown)),
-                         ErrorObject{self->schema_name(t.schema), t.name, {}, e.ix->name, {}});
+                         ErrorObject{self->catalog().schema_name(t.schema), t.name, {}, e.ix->name, {}});
         }
         return {};
     }
@@ -3105,7 +3034,7 @@ struct Storage::Impl {
                         for (size_t j = 0; j < vals.size(); j++) shown += (j ? ", " : "") + format(vals[j]).value_or("null");
                         return about(sql_error_detail("23505", std::format("could not create unique index \"{}\"", ix.name),
                                                       std::format("Key ({})=({}) is duplicated.", index_key_names(ix, t), shown)),
-                                     ErrorObject{self->schema_name(t.schema), t.name, {}, ix.name, {}});
+                                     ErrorObject{self->catalog().schema_name(t.schema), t.name, {}, ix.name, {}});
                     }
                 }
                 LOGOS_TRY_VOID(key_run_add(run, vals, rows.second[i]));

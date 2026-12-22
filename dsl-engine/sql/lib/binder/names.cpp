@@ -95,11 +95,11 @@ Expected<BExprP> Binder::resolve(const std::string& qual, const std::string& nam
             // P1b: a partitioned table's row is in its leaf partition.
             // (P1c1: a partition written to, its row's columns the view's
             // expressions over the table's.)
-            if (auto rid = oid ? st_.rid_of_pg_oid(oid) : std::nullopt; rid) {
+            if (auto rid = oid ? st_.catalog().rid_of_pg_oid(oid) : std::nullopt; rid) {
                 LOGOS_TRY(auto tree, partition_tree(st_, *rid));
                 const bool in = tree && (rel.exprs.empty() ? tree->nodes.contains(*rid) : tree->nodes.contains(*rid) || tree->parent.contains(*rid));
                 if (in) {
-                    auto root = st_.table(tree->root->key);
+                    auto root = st_.catalog().table(tree->root->key);
                     if (root && root->cols.size() == rel.cols.size() && (rel.exprs.empty() || rel.exprs.size() == rel.cols.size())) {
                         std::vector<BExprP> args{constant(Value::of_int(TypeId::oid, oid), SqlType{TypeId::oid}),
                                                  constant(Value::of_int(TypeId::int4, 3), SqlType{TypeId::int4})};
@@ -238,7 +238,7 @@ void Binder::note_target(const std::string& name, const std::string& alias, std:
 // has an item of that name or of the relation the name finds.
 Unexpected Binder::missing_rte(const std::string& qual, const Scope& s) const
 {
-    const std::string rel_key = qual.find('.') == std::string::npos ? st_.resolve("", qual) : std::string{};
+    const std::string rel_key = qual.find('.') == std::string::npos ? st_.catalog().resolve("", qual) : std::string{};
     const SeenRel* hit = nullptr;
     for (int d = depth_; d >= 0 && !hit; d--) {
         for (const auto& x: seen_) {

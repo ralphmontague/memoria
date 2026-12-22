@@ -282,7 +282,7 @@ std::optional<SqlType> range_type_named(const Storage& st, std::string_view name
         schema = name.substr(0, dot);
         n = name.substr(dot + 1);
     }
-    auto t = st.user_type(schema, n);
+    auto t = st.catalog().user_type(schema, n);
     if (t && (t->id == TypeId::range || t->id == TypeId::multirange)) return t;
     return std::nullopt;
 }

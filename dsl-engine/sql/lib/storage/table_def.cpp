@@ -211,9 +211,9 @@ ast::ExprP default_of(const ast::ExprP& e)
 // a domain's by its RID).
 std::string type_sql(const Storage& st, SqlType t, uint64_t domain)
 {
-    auto named = [&](const UserType& u) { return std::format("{}.{}", sql_ident(st.schema_name(u.schema)), sql_ident(u.name)); };
+    auto named = [&](const UserType& u) { return std::format("{}.{}", sql_ident(st.catalog().schema_name(u.schema)), sql_ident(u.name)); };
     if (domain) {
-        if (auto d = st.user_type_by_rid(domain)) return named(*d) + (t.id == TypeId::array ? "[]" : "");
+        if (auto d = st.catalog().user_type_by_rid(domain)) return named(*d) + (t.id == TypeId::array ? "[]" : "");
     }
     const bool array = t.id == TypeId::array;
     const SqlType e = array ? t.element() : t;
@@ -224,8 +224,8 @@ std::string type_sql(const Storage& st, SqlType t, uint64_t domain)
     }
     else if (e.id == TypeId::range) oid = range_desc(e.mod).oid;
     if (oid) {
-        for (const auto& u: st.user_types()) {
-            if (st.pg_oid(u->oid) == oid) return named(*u) + (array ? "[]" : "");
+        for (const auto& u: st.catalog().user_types()) {
+            if (st.catalog().pg_oid(u->oid) == oid) return named(*u) + (array ? "[]" : "");
         }
     }
     return type_name(t) + collate_sql(t);
@@ -256,7 +256,7 @@ Expected<StmtP> expand_like(Storage& st, const Stmt& s)
         return std::format(" GENERATED {} AS IDENTITY{}", kind == 'a' ? "ALWAYS" : "BY DEFAULT", opts.empty() ? "" : " (" + opts + ")");
     };
     auto own = [&](const ast::ColumnDef& c) -> Expected<void> {
-        LOGOS_TRY(auto type, type_named(c.type, &st));
+        LOGOS_TRY(auto type, type_named(c.type, &st.catalog()));
         std::string opts;
         for (const auto& o: c.identity_opts) opts += (opts.empty() ? "" : " ") + seq_opt_text(o);
         elems.push_back(std::format("{} {}{}{}{}", sql_ident(c.name), type_name(type), c.not_null ? " NOT NULL" : "",
@@ -268,11 +268,11 @@ Expected<StmtP> expand_like(Storage& st, const Stmt& s)
         if (!l.bad_option.empty()) {
             return sql_error_at("42601", std::format("syntax error at or near \"{}\"", l.bad_option), l.bad_pos);
         }
-        const auto key = st.resolve(l.schema, l.name);
-        auto t = st.table(key);
+        const auto key = st.catalog().resolve(l.schema, l.name);
+        auto t = st.catalog().table(key);
         if (!t) {
-            if (st.view(key)) return sql_error("0A000", std::format("LIKE of a view (\"{}\") is not supported", l.name));
-            return sql_error_at("42P01", std::format("relation \"{}\" does not exist", Storage::shown(l.schema, l.name)), l.pos);
+            if (st.catalog().view(key)) return sql_error("0A000", std::format("LIKE of a view (\"{}\") is not supported", l.name));
+            return sql_error_at("42P01", std::format("relation \"{}\" does not exist", SessionCatalog::shown(l.schema, l.name)), l.pos);
         }
         for (size_t i = 0; i < t->cols.size(); i++) {
             const auto& c = t->cols[i];
@@ -280,7 +280,7 @@ Expected<StmtP> expand_like(Storage& st, const Stmt& s)
             // INCLUDING IDENTITY (a new sequence), its default never (SQ3).
             std::string identity;
             if (c.identity && (l.including & ast::LikeIdentity)) {
-                for (const auto& q: st.contents().sequences) {
+                for (const auto& q: st.catalog().contents().sequences) {
                     if (q->identity && q->owner == t->oid && q->owner_col == attnum_of(*t, i)) identity = identity_text(c.identity, sequence_options(*q));
                 }
             }
@@ -302,7 +302,7 @@ Expected<StmtP> expand_like(Storage& st, const Stmt& s)
             for (const auto& u: t->uniques) {
                 // A CREATE UNIQUE INDEX's is copied as an index, named as
                 // CREATE INDEX names it (Q-R30: a UNIQUE constraint, t_b_key).
-                if (std::ranges::any_of(st.contents().indexes, [&](const Index* ix) { return ix->table == key && ix->name == u.name; })) continue;
+                if (std::ranges::any_of(st.catalog().contents().indexes, [&](const Index* ix) { return ix->table == key && ix->name == u.name; })) continue;
                 std::string cols;
                 for (int i: u.cols) cols += (cols.empty() ? "" : ", ") + sql_ident(t->cols[size_t(i)].name);
                 elems.push_back(std::format("{} ({}){}", u.primary ? "PRIMARY KEY" : "UNIQUE", cols, include_sql(*t, u.include)));
@@ -516,7 +516,7 @@ Expected<std::string> partition_key_user(Storage& st, const Table& t, std::strin
         const PartNode& n = *order[i];
         std::shared_ptr<const ast::PartSpecDef> sp = t.part_spec;
         std::string name = t.name;
-        if (auto v = st.table(n.key)) {
+        if (auto v = st.catalog().table(n.key)) {
             sp = v->part_spec;
             name = v->name;
         }
@@ -914,11 +914,11 @@ Expected<bool> index_keys(Storage& st, const Table& t, const Index& ix, const Ro
 
 std::string fk_definition(const Storage& st, const Table& child, const ForeignKey& fk, bool shown)
 {
-    auto parent = fk.parent == child.oid ? nullptr : st.table_of_rid(fk.parent);
+    auto parent = fk.parent == child.oid ? nullptr : st.catalog().table_of_rid(fk.parent);
     const Table& p = parent ? *parent : child;
     std::string pname = sql_ident(p.name);
-    const bool qualify = shown ? st.resolve("", p.name) != rel_key(p.schema, p.name) : p.schema != child.schema;   // (generate_relation_name)
-    if (qualify) pname = sql_ident(st.schema_name(p.schema)) + "." + pname;
+    const bool qualify = shown ? st.catalog().resolve("", p.name) != rel_key(p.schema, p.name) : p.schema != child.schema;   // (generate_relation_name)
+    if (qualify) pname = sql_ident(st.catalog().schema_name(p.schema)) + "." + pname;
     std::string r = std::format("FOREIGN KEY ({}) REFERENCES {}({})", column_names(child, fk_columns(child, fk)), pname,
                                 column_names(p, fk_columns(p, fk, true)));
     if (fk.match == 'f') r += " MATCH FULL";
@@ -942,7 +942,7 @@ std::string fk_definition(const Storage& st, const Table& child, const ForeignKe
 Expected<FkTarget> fk_target(const Storage& st, const Table& child, const ForeignKey& fk)
 {
     FkTarget r;
-    r.parent = st.table_of_rid(fk.parent);
+    r.parent = st.catalog().table_of_rid(fk.parent);
     if (!r.parent) return sql_error("XX000", std::format("foreign key \"{}\": its referenced table is gone", fk.name));
     r.child_cols = fk_columns(child, fk);
     r.parent_cols = fk_columns(*r.parent, fk, true);

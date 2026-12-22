@@ -52,7 +52,7 @@ Expected<std::string> show_setting(const Engine& e, std::string_view name)
     if (lower_ascii(name) == "search_path") {
         // PostgreSQL's text of the list: its names quoted where they must be.
         std::string text;
-        for (const auto& n: e.st->search_path()) {
+        for (const auto& n: e.st->catalog().search_path()) {
             text += (text.empty() ? "" : ", ") + sql_ident(n);
         }
         return text;
@@ -130,13 +130,13 @@ std::string current_user_of(const Engine& e)
 // role of the database has it.
 std::string bootstrap_name(const Engine& e)
 {
-    return e.st->bootstrap_name(login_user(e));
+    return e.st->catalog().bootstrap_name(login_user(e));
 }
 
 Who who_named(const Storage& st, std::string name)
 {
     Who w;
-    w.role = st.role(name);
+    w.role = st.catalog().role(name);
     w.name = std::move(name);
     w.rid = w.role ? w.role->oid : 0;
     w.super = !w.role || w.role->super;
@@ -149,7 +149,7 @@ Who session_who(const Engine& e) { return who_named(*e.st, session_user_of(e)); 
 std::string role_name_of(const Engine& e, uint64_t rid)
 {
     if (!rid) return bootstrap_name(e);
-    auto r = e.st->role_by_rid(rid);
+    auto r = e.st->catalog().role_by_rid(rid);
     return r ? r->name : std::format("unknown (OID={})", rid);
 }
 
@@ -161,10 +161,10 @@ bool member_of(const Storage& st, uint64_t rid, uint64_t of, char how)
     if (of == PgDatabaseOwner) [[unlikely]] {
         // CL7: the current database's owner is its member, implicitly (it has
         // no explicit members).
-        const uint64_t owner = st.owner_of(db_rid(st.database_oid()));
+        const uint64_t owner = st.catalog().owner_of(db_rid(st.catalog().database_oid()));
         return owner != PgDatabaseOwner && member_of(st, rid, owner, how);
     }
-    const auto roles = st.roles();
+    const auto roles = st.catalog().roles();
     std::vector<uint64_t> todo{rid};
     std::set<uint64_t> seen{rid};
     while (!todo.empty()) {
@@ -187,7 +187,7 @@ bool can_set_role(const Storage& st, const Who& w, uint64_t of) { return w.super
 bool admin_of(const Storage& st, const Who& w, uint64_t of)
 {
     if (w.super) return true;
-    auto r = st.role_by_rid(of);
+    auto r = st.catalog().role_by_rid(of);
     if (!r) return false;
     for (const auto& m: r->members) {
         if (m.admin && member_of(st, w.rid, m.member, 'm')) return true;
@@ -202,7 +202,7 @@ Expected<std::pair<uint64_t, std::string>> role_of_spec(const Engine& e, const s
     if (spec == "\x01public") return sql_error("42704", "role \"public\" does not exist");
     const bool special = spec == "\x01current_user" || spec == "\x01session_user";
     std::string name = spec == "\x01current_user" ? current_user_of(e) : spec == "\x01session_user" ? session_user_of(e) : spec;
-    if (auto r = e.st->role(name)) return std::pair{r->oid, name};
+    if (auto r = e.st->catalog().role(name)) return std::pair{r->oid, name};
     if (special || name == bootstrap_name(e)) return std::pair{uint64_t(0), name};
     return sql_error("42704", std::format("role \"{}\" does not exist", name));
 }
@@ -216,7 +216,7 @@ Expected<void> check_role_setting(Engine& e, std::string_view key, const std::st
     }
     if (key == "role") {
         if (v == "none") return {};
-        auto r = e.st->role(v);
+        auto r = e.st->catalog().role(v);
         if (!r && v != bootstrap_name(e)) return sql_error("22023", std::format("role \"{}\" does not exist", v));
         if (!can_set_role(*e.st, session_who(e), r ? r->oid : 0)) {
             return sql_error("42501", std::format("permission denied to set role \"{}\"", v));
@@ -225,7 +225,7 @@ Expected<void> check_role_setting(Engine& e, std::string_view key, const std::st
     }
     // Before the startup's user is set, anything (the server authenticated it).
     if (!e.session || !e.session->reset_values.contains("session_authorization")) return {};
-    auto r = e.st->role(v);
+    auto r = e.st->catalog().role(v);
     if (!r && v != bootstrap_name(e)) return sql_error("22023", std::format("role \"{}\" does not exist", v));
     const auto login = login_user(e);
     if (v != login && !who_named(*e.st, login).super) {
@@ -250,7 +250,7 @@ Expected<void> set_setting(Engine& e, std::string_view name, const std::vector<s
         return {};
     }
     const ParamDef* def = find_param(name);
-    if (!def && !values.empty() && lower_ascii(name).starts_with("pg_trgm.") && e.st->extension("pg_trgm")) {
+    if (!def && !values.empty() && lower_ascii(name).starts_with("pg_trgm.") && e.st->catalog().extension("pg_trgm")) {
         // N-R1: the loaded module's prefix (MarkGUCPrefixReserved): no placeholder in it.
         return sql_error_detail_hint("42602", std::format("invalid configuration parameter name \"{}\"", name),
                                      "\"pg_trgm\" is a reserved prefix.", "");
@@ -280,7 +280,7 @@ Expected<void> set_setting(Engine& e, std::string_view name, const std::vector<s
     }
     std::string text;
     for (const auto& v: values) text += (text.empty() ? "" : ", ") + v;
-    LOGOS_TRY(auto v, check_setting(*def, text, e.st ? &e.st->ts() : nullptr));
+    LOGOS_TRY(auto v, check_setting(*def, text, e.st ? &e.st->catalog().ts() : nullptr));
     // A transaction's mode outside one: no effect (PostgreSQL's: the
     // statement's own transaction has it; Q-R9: it stuck to the session).
     if ((key == "transaction_read_only" || key == "transaction_isolation" || key == "transaction_deferrable")
@@ -661,7 +661,7 @@ void remember_session_set(Engine& e, std::string_view name, bool local)
         // would put back the call's value (a SECURITY DEFINER's role).
         const std::string held = path ? std::string("search_path") : key;
         if (!held.empty() && std::ranges::any_of(e.fn_frames, [&](const FnFrame* f) { return f->holds(held); })) return;
-        if (path && !e.local_search_path) e.local_search_path = e.st->search_path();
+        if (path && !e.local_search_path) e.local_search_path = e.st->catalog().search_path();
         if (def && !e.local_saved.contains(key)) {
             const auto it = e.settings.find(key);
             e.local_saved[key] = it == e.settings.end() ? std::nullopt : std::optional<std::string>(it->second);

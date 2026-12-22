@@ -95,13 +95,13 @@ Expected<std::shared_ptr<FnBody>> make_fn_body(Engine& e, const Function& f, boo
             if (auto dot = n.rfind('.'); dot != std::string::npos) sc = n.substr(0, dot), n = n.substr(dot + 1);
             std::vector<uint64_t> schemas;
             if (!sc.empty()) {
-                if (auto o = e.st->schema_oid(sc)) schemas.push_back(*o);
+                if (auto o = e.st->catalog().schema_oid(sc)) schemas.push_back(*o);
             }
             else {
-                schemas = e.st->function_schema_oids();
+                schemas = e.st->catalog().function_schema_oids();
             }
             for (uint64_t o: schemas) {
-                for (const auto& g: e.st->functions(o, n)) {
+                for (const auto& g: e.st->catalog().functions(o, n)) {
                     if (g->kind == 'p' && !g->ret_void) return sql_error("0A000", "calling procedures with output arguments is not supported in SQL functions");
                 }
             }
@@ -280,7 +280,7 @@ Expected<NestedResult> nested_run_in(Engine& e, NestedStmt& ns, const ParamScope
 {
     auto& n = static_cast<NestedImpl&>(ns);
     Prepared& p = *n.p;
-    if (const auto& path = e.st->search_path(); path != n.search_path) {
+    if (const auto& path = e.st->catalog().search_path(); path != n.search_path) {
         n.search_path = path;
         n.bound = false;
     }

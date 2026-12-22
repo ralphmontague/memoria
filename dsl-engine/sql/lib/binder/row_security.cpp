@@ -46,7 +46,7 @@ BExprP Binder::rls_applies_expr(const Table& t)
 {
     const int64_t as = perm_as() ? int64_t(*perm_as()) : -1;
     // check_perms asks first (row_security off: the statement's error, whatever its rows).
-    if (st_.has_roles()) {
+    if (st_.catalog().has_roles()) {
         const bool seen = std::ranges::any_of(perms, [&](const PermNeed& n) {
             return n.kind == 'R' && n.rid == t.oid && n.as == (as < 0 ? std::nullopt : std::optional<uint64_t>(uint64_t(as)));
         });

@@ -287,8 +287,8 @@ Expected<PlanP> Binder::relation_body(const TableRef& t, Scope& s)
     uint32_t table_oid = 0;
     std::string ext_key;
     auto own_origins = [&](uint64_t rid, size_t n) {
-        table_oid = st_.pg_oid(rid);
-        const uint32_t oid = st_.pg_oid(rid);
+        table_oid = st_.catalog().pg_oid(rid);
+        const uint32_t oid = st_.catalog().pg_oid(rid);
         for (size_t i = 0; i < n; i++) origins.push_back(ColumnOrigin{oid, int16_t(i + 1)});
     };
     if (t.kind == TableRef::K::subquery && t.lateral) {
@@ -396,7 +396,7 @@ Expected<PlanP> Binder::relation_body(const TableRef& t, Scope& s)
             auto nm = [&](std::string_view v) { return constant(Value::of_text(TypeId::name, std::string(v)), name); };
             auto installed = [&](const BuiltinExtension& b) -> std::optional<std::string> {
                 if (b.name == "plpgsql") return std::string("1.0");
-                if (auto x = st_.extension(b.name)) return x->version;
+                if (auto x = st_.catalog().extension(b.name)) return x->version;
                 return std::nullopt;
             };
             if (t.name == "pg_available_extensions") {
@@ -820,8 +820,8 @@ Expected<PlanP> Binder::relation_body(const TableRef& t, Scope& s)
                 break;
             }
         }
-        const std::string key = cte ? std::string{} : st_.resolve(t.schema, t.name);
-        if (!aliased && !key.empty()) rel_schema = st_.schema_name(key_schema(key));
+        const std::string key = cte ? std::string{} : st_.catalog().resolve(t.schema, t.name);
+        if (!aliased && !key.empty()) rel_schema = st_.catalog().schema_name(key_schema(key));
         if (!key.empty() && !t.schema.empty()) need_schema(key_schema(key), uint32_t(t.pos));
         if (cte && cte->binding) {
             if (cte->in_anchor) {
@@ -867,7 +867,7 @@ Expected<PlanP> Binder::relation_body(const TableRef& t, Scope& s)
                 origins = plan->origins;
             }
         }
-        else if (auto v = st_.view(key)) {
+        else if (auto v = st_.catalog().view(key)) {
             // A view reading itself (CREATE OR REPLACE VIEW makes one):
             // PostgreSQL's error, not an endless descent (Q-R7).
             if (std::ranges::find(view_keys_, key) != view_keys_.end()) {
@@ -880,7 +880,7 @@ Expected<PlanP> Binder::relation_body(const TableRef& t, Scope& s)
             view_keys_.push_back(std::string(key));
             // Its relations: its owner's privileges and policies; H-R5: a
             // security_invoker view's the reader's (an enclosing view's owner).
-            perm_as_.push_back(v->security_invoker() ? AsInvoker : st_.owner_of(v->oid));
+            perm_as_.push_back(v->security_invoker() ? AsInvoker : st_.catalog().owner_of(v->oid));
             view_locking_ = locking_;   // P1a: FOR UPDATE | SHARE reaches its relations (markQueryForLocking)
             auto p = query(*v->query, nullptr, nullptr);
             perm_as_.pop_back();
@@ -891,12 +891,12 @@ Expected<PlanP> Binder::relation_body(const TableRef& t, Scope& s)
             for (size_t i = 0; i < v->cols.size() && i < plan->names.size(); i++) plan->names[i] = v->cols[i];
             own_origins(v->oid, plan->names.size());   // PostgreSQL's: the view's columns, not its tables'
         }
-        else if (auto ext = st_.external(key)) {
+        else if (auto ext = st_.catalog().external(key)) {
             plan = std::make_shared<Plan>();
             plan->kind = PK::external;
             plan->ext = ext;
             ext_key = key;
-            if (ext->name == "pg_hba_file_rules" && st_.has_roles()) {   // CL6
+            if (ext->name == "pg_hba_file_rules" && st_.catalog().has_roles()) {   // CL6
                 PermNeed n;
                 n.kind = 'S';
                 n.name = ext->name;
@@ -906,7 +906,7 @@ Expected<PlanP> Binder::relation_body(const TableRef& t, Scope& s)
             plan->types = ext->types;
             plan->names = ext->cols;
         }
-        else if (auto seq = st_.sequence(key)) {
+        else if (auto seq = st_.catalog().sequence(key)) {
             // A sequence's one row (SQ1).
             LOGOS_TRY(auto ext, sequence_relation(seq));
             plan = std::make_shared<Plan>();
@@ -918,7 +918,7 @@ Expected<PlanP> Binder::relation_body(const TableRef& t, Scope& s)
             own_origins(seq->oid, ext->cols.size());
             need_relation(seq->oid, 's', "sequence", seq->name, nullptr, nullptr);   // G7b2
         }
-        else if (auto tab = st_.table(key)) {
+        else if (auto tab = st_.catalog().table(key)) {
             if (!tab->populated && check_populated) {   // G11: ExecCheckRelationsScannable's
                 return Unexpected(unplaced(sql_error_detail_hint("55000", std::format("materialized view \"{}\" has not been populated", tab->name),
                                                                  "", "Use the REFRESH MATERIALIZED VIEW command.").error()));
@@ -926,7 +926,7 @@ Expected<PlanP> Binder::relation_body(const TableRef& t, Scope& s)
             if (locking_ && tab->matview()) {   // H-R7: CheckValidRowMarkRel's
                 return Unexpected(unplaced(sql_error("42809", std::format("cannot lock rows in materialized view \"{}\"", tab->name)).error()));
             }
-            if (locking_ && !st_.temporary(key)) locks_rows = true;   // CC4: the transaction's first write
+            if (locking_ && !st_.catalog().temporary(key)) locks_rows = true;   // CC4: the transaction's first write
             plan = std::make_shared<Plan>();
             plan->kind = PK::scan;
             plan->table = tab;
@@ -975,10 +975,10 @@ Expected<PlanP> Binder::relation_body(const TableRef& t, Scope& s)
             // Another session's temporary schema (docs/sql-temp-tables-design.md):
             // its relations are in that session's store, not seen here
             // (docs/session-store-design.md, SS-2), so whatever the name.
-            if (st_.other_temp(t.schema)) {
+            if (st_.catalog().other_temp(t.schema)) {
                 return sql_error("0A000", "cannot access temporary tables of other sessions");
             }
-            return sql_error("42P01", std::format("relation \"{}\" does not exist", Storage::shown(t.schema, t.name)));
+            return sql_error("42P01", std::format("relation \"{}\" does not exist", SessionCatalog::shown(t.schema, t.name)));
         }
     }
 
@@ -1011,7 +1011,7 @@ Expected<PlanP> Binder::relation_body(const TableRef& t, Scope& s)
         SeenRel x;
         x.ref = alias.empty() ? t.name : alias;
         x.aliased = !t.alias.empty();
-        if (t.kind == TableRef::K::table) x.key = st_.resolve(t.schema, t.name);
+        if (t.kind == TableRef::K::table) x.key = st_.catalog().resolve(t.schema, t.name);
         x.depth = depth_;
         seen_.push_back(std::move(x));
     }
@@ -1206,7 +1206,7 @@ IndexRead choose_index(Storage& st, const Table& t, const std::vector<std::pair<
 {
     const int64_t rows = std::max<int64_t>(1, t.size_hint - 1);
     IndexRead best;
-    for (const auto& [ctr, cols]: st.indexes_of(t)) {
+    for (const auto& [ctr, cols]: st.catalog().indexes_of(t)) {
         IndexRead ch;
         ch.ctr = ctr;
         bool needed = need_from >= eqs.size();
@@ -1388,8 +1388,8 @@ Expected<PlanP> Binder::from_item(const TableRef& t, Scope& s, std::vector<BExpr
         LOGOS_TRY(auto p, relation(t, s));
         if (t.only && t.kind == TableRef::K::table) {
             // P1b: ONLY a partitioned table (or partition): its own rows, none.
-            const auto key = st_.resolve(t.schema, t.name);
-            auto rt = key.empty() ? nullptr : st_.table(key);
+            const auto key = st_.catalog().resolve(t.schema, t.name);
+            auto rt = key.empty() ? nullptr : st_.catalog().table(key);
             if (rt && rt->part_spec) {
                 p = filter(p, constant(Value::of_bool(false), SqlType{TypeId::boolean}));
             }

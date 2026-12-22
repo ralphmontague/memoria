@@ -34,6 +34,7 @@
 #include <memoria/sql/value.hpp>
 
 #include <memoria/core/error.hpp>
+#include <memoria/core/tools/uuid.hpp>
 #include <memoria/store/device/domain_cache.hpp>
 
 #include <deque>
@@ -48,6 +49,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace memoria { class UUID; }
@@ -148,6 +150,7 @@ constexpr size_t StackReserve = size_t(256) << 10;
 constexpr int MaxFnDepth = 4000;
 class Session;
 class Storage;
+class SessionCatalog;
 class SpillCtr;
 class SpillFile;
 class RowCodec;
@@ -2770,20 +2773,6 @@ void slots_of(const BExpr& e, std::vector<int>& out);
 // its own, made at its first temporary relation; lib/storage's.
 struct SessionStore;
 
-// A session's temporary relations (docs/sql-temp-tables-design.md): their
-// schema, made on the first, and the ON COMMIT actions of its tables. They
-// are in the session's store (docs/session-store-design.md, SS-2), which
-// goes with the last holder of this.
-struct TempSchema {
-    std::string name;   // pg_temp_N; empty until made
-    std::shared_ptr<SessionStore> store;
-    enum class OnCommit: uint8_t { delete_rows, drop };
-    struct Action {
-        OnCommit what;
-        uint64_t rid;   // the table's: one made again under the name has none
-    };
-    std::map<std::string, Action, std::less<>> on_commit;   // by the table's key
-};
 
 // The engine's live sessions (docs/sql-notify-design.md; the registry of
 // docs/sql-system-catalog-design.md 3): in the process's memory.
@@ -2886,7 +2875,7 @@ struct ParamScope {
 // the built-ins), lib/ts_catalog.cpp.
 class StorageTsObjects final: public tsearch::Objects {
 public:
-    explicit StorageTsObjects(const Storage& st) noexcept: st_(st) {}
+    explicit StorageTsObjects(const SessionCatalog& st) noexcept: st_(st) {}
     std::shared_ptr<const tsearch::Object> object(char kind, uint32_t oid) const override;
     std::optional<uint32_t> oid_of(char kind, std::string_view schema, std::string_view name) const override;
     std::string shown(char kind, uint32_t oid) const override;
@@ -2894,10 +2883,297 @@ public:
     std::string schema_name(uint64_t schema) const override;
 
 private:
-    const Storage& st_;
+    const SessionCatalog& st_;
 };
 
-class Storage: public TypeScope {
+// ---- the session's catalog (docs/sql-catalog-split-design.md)
+
+constexpr uint64_t FirstCtr = 4;
+// PostgreSQL's FirstNormalObjectId: the OIDs below are the system's.
+constexpr uint32_t FirstNormalOid = 16384;
+
+const std::map<std::string, RoleP, std::less<>>& predefined_roles_map();
+
+// The numbers of a session's temporary relations: their objects' RIDs and
+// their containers' are from here on (a database's never reach it), so a
+// number says which store has it.
+constexpr uint64_t TempBase = uint64_t(1) << 48;
+constexpr bool temp_id(uint64_t n) noexcept { return n >= TempBase; }
+
+struct Catalog {
+    std::map<std::string, std::shared_ptr<Table>, std::less<>> tables;
+    std::map<std::string, Index, std::less<>> indexes;
+    std::map<std::string, View, std::less<>> views;
+    std::map<std::string, uint64_t, std::less<>> schemas;   // name: OID
+    std::map<std::string, std::shared_ptr<const Sequence>, std::less<>> sequences;
+    std::map<uint64_t, std::shared_ptr<const Function>> functions;   // by RID (docs/sql-functions-design.md)
+    std::map<std::string, std::shared_ptr<const UserType>, std::less<>> types;   // G3: by rel_key
+    std::map<std::string, std::shared_ptr<const UserCollation>, std::less<>> collations;   // G15: by rel_key
+    std::map<uint64_t, std::shared_ptr<const tsearch::Object>> ts_objects;   // FTS3: text search's, by RID
+    std::map<std::string, std::shared_ptr<const Extension>, std::less<>> extensions;   // E1: by name
+    std::map<std::string, RoleP, std::less<>> roles{predefined_roles_map()};   // G7: by name (CL7: the predefined first)
+    std::map<std::string, uint64_t, std::less<>> predef_objs;   // CL7: a predefined role's stored members' object
+    std::map<uint32_t, DbAttrsP> dbattrs;               // CL5: by the database's OID
+    std::unordered_map<uint64_t, uint64_t> owners;      // G7: an object's RID: its owner's (none: 0)
+    std::unordered_map<uint64_t, std::shared_ptr<const Acl>> acls;   // G7b: an object's RID: its ACL (none: defaults)
+    std::vector<DefaultAcl> default_acls;                // G7b: the database object's
+    std::unordered_map<uint64_t, std::shared_ptr<const ObjectComments>> comments;   // G10: an object's RID: its comments
+    uint64_t next_ctr{FirstCtr};
+    // PostgreSQL's OIDs: the objects' (their documents'); their keys' (row
+    // types, constraints, defaults: given at the commit that made them,
+    // kept in their relation's document; series 6 R1).
+    std::unordered_map<uint64_t, uint32_t> pg_of;   // RID: OID
+    std::unordered_map<uint32_t, uint64_t> rid_of;
+    std::map<std::tuple<uint64_t, char, std::string>, uint32_t> key_oids;   // (relation's RID, kind, name)
+    std::unordered_set<uint32_t> key_oid_set;
+    uint32_t next_pg{FirstNormalOid};
+    uint32_t written_next_pg{};   // the database object's: next_pg as the snapshot has it
+    uint32_t database_oid{};      // the database object's datoid (D2); 0: 5
+    UUID twophase;                // CL3: the database object's last two-phase decision recorded
+    std::string superuser;        // CL4: a cluster's bootstrap superuser's name (its database object's)
+    bool ctype_utf8{};            // L1: the database object's locale C.UTF-8 (Unicode's classes and case)
+    // The version's number (Shared::generation when it was published): a
+    // session takes the two together (P3.2: a session made on another thread
+    // while a version was published took the new version with the old
+    // number, and its next write failed with 40001).
+    uint64_t generation{};
+};
+
+// A session's temporary relations (docs/sql-temp-tables-design.md): their
+// schema, made on the first, and the ON COMMIT actions of its tables. They
+// are in the session's store (docs/session-store-design.md, SS-2), which
+// goes with the last holder of this.
+struct TempSchema {
+    std::string name;   // pg_temp_N; empty until made
+    std::shared_ptr<SessionStore> store;
+    enum class OnCommit: uint8_t { delete_rows, drop };
+    struct Action {
+        OnCommit what;
+        uint64_t rid;   // the table's: one made again under the name has none
+    };
+    std::map<std::string, Action, std::less<>> on_commit;   // by the table's key
+};
+
+// What a session reads the catalog by: the published version it took, the
+// transaction's draft, the temporary part, the cluster's catalog (roles), the
+// foreign relations, the search path and the user. Every read of the catalog
+// is here; the store (Storage) writes the draft, publishes it at a commit and
+// sets the rest (docs/sql-catalog-split-design.md, 2.2).
+class SessionCatalog: public TypeScope {
+public:
+    SessionCatalog() = default;
+    // ts_view_ refers to the object: not copied, not moved.
+    SessionCatalog(const SessionCatalog&) = delete;
+    SessionCatalog& operator=(const SessionCatalog&) = delete;
+
+    // The catalog the session reads: a published version (P2), or the
+    // transaction's draft once it changed the catalog: the version's maps
+    // copied, its tables shared until one is changed (wtable).
+    std::shared_ptr<const Catalog> cat_ = std::make_shared<const Catalog>();
+    std::shared_ptr<Catalog> draft_;
+    // The published version taken (SS-2): cat_ is it with the session's
+    // temporary part, or it.
+    std::shared_ptr<const Catalog> pub_ = cat_;
+    const Catalog& cat() const noexcept { return draft_ ? *draft_ : *cat_; }
+    std::vector<std::string> path{"$user", "public"};
+    std::shared_ptr<TempSchema> temp_;   // the session's temporary schema
+    const std::map<std::string, std::string>* settings{};
+    // The relations attached (the database's, shared by its sessions).
+    const std::map<std::string, std::shared_ptr<const External>, std::less<>>* externals{};
+    // CL: the cluster's system database's catalog (roles, databases); none:
+    // this is a cluster's, or a database alone.
+    const SessionCatalog* cluster{};
+    // The OID of a relation's thing that has none yet (key_pg_oid): the
+    // store's, given for the session.
+    std::function<uint32_t(uint64_t rel, char kind, std::string_view name)> key_oid_fallback;
+
+    // "$user": the session's user (PostgreSQL's: a schema of the user's name, when there is one).
+    std::string user() const;
+    // The schemas searched: pg_catalog first unless the path names it, then
+    // the path's that exist ("$user": the schema of the user's name).
+    // The session's temporary schema is searched first (PostgreSQL's, for
+    // relations) unless the path names pg_temp.
+    std::vector<uint64_t> path_oids() const;
+    bool relation_exists(std::string_view key) const;
+    // The table's index containers: (container, columns; a derived index's
+    // (G10) its Index, its keys computed).
+    struct IxCols {
+        uint64_t first{};
+        std::vector<int> second;
+        const Index* ix{};
+    };
+    std::vector<IxCols> index_cols(const Table& t) const;
+
+    uint32_t database_oid() const noexcept;
+    // L1: the database's locale C.UTF-8 (else C); set outside a transaction.
+    bool ctype_utf8() const noexcept;
+    std::shared_ptr<Table> table(std::string_view key) const;
+    // A table's UNIQUE or PRIMARY KEY of that name in the schema (its index
+    // is a relation of the name; Q-R7).
+    bool key_named(uint64_t schema, std::string_view name) const;
+    const View* view(std::string_view key) const;
+    std::shared_ptr<const External> external(std::string_view key) const;
+    // The catalog as it is, for pg_catalog's and information_schema's
+    // relations (T-c4); valid while the catalog does not change.
+    struct Contents {
+        std::vector<std::pair<std::string, uint64_t>> schemas;   // name, OID
+        std::vector<std::shared_ptr<const Table>> tables;
+        std::vector<const View*> views;
+        std::vector<const Index*> indexes;
+        std::vector<std::pair<uint64_t, std::shared_ptr<const External>>> externals;   // schema, relation
+        std::vector<std::shared_ptr<const Sequence>> sequences;
+        std::vector<FunctionP> functions;   // docs/sql-functions-design.md
+        std::vector<std::shared_ptr<const UserType>> types;   // G3
+    };
+    Contents contents() const;
+    const Index* index(std::string_view key) const;
+    // Schemas (T-c3). The search path is the session's (SET search_path), its
+    // changes undone by ROLLBACK as PostgreSQL's; pg_catalog is searched
+    // first unless the path names it.
+    std::optional<uint64_t> schema_oid(std::string_view name) const;
+    std::string schema_name(uint64_t oid) const;
+    // User types (docs/sql-pg-gaps-design.md, G3). TypeScope's: by the search
+    // path (`schema` empty) or in the schema.
+    std::optional<SqlType> user_type(std::string_view schema, std::string_view name) const;
+    std::shared_ptr<const UserType> user_type_named(std::string_view schema, std::string_view name) const;
+    std::shared_ptr<const UserType> user_type_def(std::string_view schema, std::string_view name) const
+    {
+        return user_type_named(schema, name);
+    }
+    std::shared_ptr<const UserType> user_type_by_rid(uint64_t rid) const;
+    std::shared_ptr<const UserType> user_type_in(uint64_t schema, std::string_view name) const;
+    std::shared_ptr<const UserType> user_type_of_pg_oid(uint32_t oid) const;
+    // The type of a PostgreSQL OID: a built-in one's, a user type's or its array's.
+    std::optional<SqlType> type_of_pg_oid(uint32_t oid) const;
+    std::vector<std::shared_ptr<const UserType>> user_types() const;
+    // G15: user collations, by the search path (`schema` empty) or in the schema.
+    std::optional<uint16_t> user_collation(std::string_view schema, std::string_view name) const;
+    std::shared_ptr<const UserCollation> user_collation_named(std::string_view schema, std::string_view name) const;
+    std::shared_ptr<const UserCollation> user_collation_by_rid(uint64_t rid) const;
+    std::vector<std::shared_ptr<const UserCollation>> user_collations() const;
+    // FTS3 (docs/sql-fts-extensions-design.md): text search's objects of the
+    // database (lib/ts_objects.hpp; kinds 'p', 't', 'd', 'c'): one of `kind` in
+    // `schema` by name, by RID, all of a kind (by RID). A new one (`o->rid` 0:
+    // made, its rid and oid set; its owner the creator's for a dictionary and a
+    // configuration) or one written anew (its rid's: name, schema, definition);
+    // one dropped (its comment too).
+    std::shared_ptr<const tsearch::Object> ts_object(char kind, uint64_t schema, std::string_view name) const;
+    std::shared_ptr<const tsearch::Object> ts_object_by_rid(uint64_t rid) const;
+    std::vector<std::shared_ptr<const tsearch::Object>> ts_objects(char kind) const;
+    // The objects the storage's statements see.
+    const tsearch::Objects& ts() const noexcept { return ts_view_; }
+    // E1 (docs/sql-fts-extensions-design.md): the built-in extensions turned
+    // on in the database, by name (CREATE EXTENSION).
+    std::shared_ptr<const Extension> extension(std::string_view name) const;
+    std::vector<std::shared_ptr<const Extension>> extensions() const;
+    // PostgreSQL's OIDs (docs/sql-pg-compat-design.md, P4): an object's, 32
+    // bits, apart from its RID (the catalog's key, the `oid` members here). 0: none.
+    uint32_t pg_oid(uint64_t rid) const;
+    std::optional<uint64_t> rid_of_pg_oid(uint32_t oid) const;
+    // The OID of a thing of a relation that has no object of its own: given on
+    // the first ask, for the session. `kind`: 'i' a unique key's index (a
+    // clustered table's primary key, a key of several columns), 'c' a
+    // constraint, 'd' a column's default, 't' the row type, 'a' its array.
+    uint32_t key_pg_oid(uint64_t rel, char kind, std::string_view name = {}) const;
+    // The key of `schema.name`, or of `name` by the search path; empty: none.
+    std::string resolve(std::string_view schema, std::string_view name) const;
+    // The schemas an unqualified name is looked up in, in order (pg_catalog first
+    // unless the path names it).
+    std::vector<uint64_t> search_schema_oids() const;
+    // X1 (docs/sql-fts-extensions-design.md 8): a function's or a procedure's: the
+    // path without the session's temporary schema, which is never searched for
+    // them (PostgreSQL's; a pg_temp function is called qualified).
+    std::vector<uint64_t> function_schema_oids() const;
+    // A relation's name as PostgreSQL's messages show it: qualified when written so.
+    static std::string shown(std::string_view schema, std::string_view name);
+    // The schema a relation is made in: the named one, or the first of the
+    // search path that exists (3F000 when none).
+    Expected<uint64_t> creation_schema(std::string_view schema) const;
+    // The keys of a schema's tables and views.
+    std::vector<std::string> relations_in(uint64_t schema) const;
+    const std::vector<std::string>& search_path() const noexcept;
+    // The session's temporary schema (null: none yet). Its schema is searched
+    // first for relations, unless the path names pg_temp; `pg_temp` names it.
+    const std::shared_ptr<TempSchema>& temp() const noexcept;
+    // The relation of `key` (a table, view, index or sequence) is the
+    // session's temporary one: in its store (docs/session-store-design.md, SS-2).
+    bool temporary(std::string_view key) const;
+    // A schema of temporary relations: the session's or another's.
+    static bool is_temp_schema(std::string_view name) noexcept { return name.starts_with("pg_temp_"); }
+    // Another session's temporary schema.
+    bool other_temp(std::string_view schema) const noexcept;
+    // G7: roles, by name (the catalog's), and owners. An object's owner is a
+    // role's RID, 0 the bootstrap superuser (an object without one); the
+    // objects made take the creator's (set_creator, the current user's).
+    RoleP role(std::string_view name) const;
+    RoleP role_by_rid(uint64_t rid) const;
+    std::vector<RoleP> roles() const;
+    bool has_roles() const noexcept;
+    // CL8 (docs/msqld-cluster-design.md, section 5): a joined database's own
+    // roles and attributes, read past the cluster (its file's from before it
+    // was joined): its roles but the predefined ones with no members stored;
+    // the objects' owners (RID, owner's RID); the own roles' and attributes'
+    // objects removed (taken into the cluster).
+    std::vector<RoleP> own_roles() const;
+    std::vector<DbAttrsP> own_db_attrs() const;
+    std::vector<std::pair<uint64_t, uint64_t>> owners() const;
+    bool has_cluster() const noexcept;
+    // Whether this database's last commit recorded `mark` as its two-phase
+    // decision (the resolver's question; the mark's high half is the
+    // database's OID, database_oid()).
+    bool decided(const UUID& mark) const;
+    std::string cluster_superuser() const;
+    // CL5: a role's PostgreSQL OID (10: the bootstrap superuser's, RID 0)
+    // and the role of one (none: 10, or no role): the cluster's catalog's
+    // when there is one (a role's RID is the cluster's object's, not this
+    // database's: pg_oid would read another object's).
+    uint32_t role_oid(uint64_t rid) const;
+    RoleP role_of_oid(uint32_t oid) const;
+    // The bootstrap superuser's name (RID 0): the cluster's; without one the
+    // login user's unless a role has that name ("postgres" then; R1).
+    std::string bootstrap_name(std::string_view login) const;
+    // CL5: a database's attributes (nullptr: the defaults), the cluster's
+    // when there is one; all of them; set (the defaults: removed).
+    DbAttrsP db_attrs(uint32_t datoid) const;
+    std::vector<DbAttrsP> all_db_attrs() const;
+    // An object's owner and ACL; a database's (db_rid) its attributes'.
+    uint64_t owner_of(uint64_t rid) const;
+    // The objects a role owns (their RIDs).
+    std::vector<uint64_t> owned_by(uint64_t role) const;
+    // G7b: an object's privileges (none: its defaults and no column's; RID 1
+    // the database's); the objects with ACLs; the default privileges. An
+    // object made gets the defaults' ACL of its owner (and schema).
+    std::shared_ptr<const Acl> acl_of(uint64_t rid) const;
+    std::vector<std::pair<uint64_t, std::shared_ptr<const ObjectComments>>> comments() const;
+    std::vector<uint64_t> acl_objects() const;
+    const std::vector<DefaultAcl>& default_acls() const;
+    // FK1: the foreign keys that reference the table of RID `parent`: their
+    // tables (a pointer into each: the table's fkeys).
+    // The foreign keys referencing the table `parent` (P1c4a: not a partition's clones).
+    std::vector<std::pair<std::shared_ptr<const Table>, const ForeignKey*>> referencing(uint64_t parent) const;
+    // Sequences (docs/sql-sequences-design.md). The definition is the
+    // catalog's; the state is a row of the sequence's heap: both the
+    // snapshot's, committed and rolled back with the transaction (S2).
+    std::shared_ptr<const Sequence> sequence(std::string_view key) const;
+    // The sequence of a PostgreSQL OID (regclass); null when it is none.
+    std::shared_ptr<const Sequence> sequence_of_pg_oid(uint32_t oid) const;
+    // Functions (docs/sql-functions-design.md): their objects, kept by RID.
+    // The functions named `name` (empty: any) in schema `schema` (0: every schema).
+    std::vector<FunctionP> functions(uint64_t schema, std::string_view name) const;
+    FunctionP function(uint64_t rid) const;
+    FunctionP function_of_pg_oid(uint32_t oid) const;
+    // The table of an object RID (an owner's); null when none.
+    std::shared_ptr<const Table> table_of_rid(uint64_t oid) const;
+    // An object of the session's store (temporary).
+    static bool is_temp_id(uint64_t rid) noexcept;
+    // A table's indexes: (container, columns), the unique keys' first.
+    std::vector<std::pair<uint64_t, std::vector<int>>> indexes_of(const Table& t);
+
+private:
+    StorageTsObjects ts_view_{*this};
+};
+
+class Storage {
 public:
     // The function body being bound, its parameters' names (none: not in one).
     const ParamScope* param_scope{};
@@ -2911,6 +3187,19 @@ public:
     // it is).
     static Expected<std::unique_ptr<Storage>> open(std::string path, StoreKind kind = StoreKind::memory);
     ~Storage();
+    // The session's catalog (docs/sql-catalog-split-design.md): every read of
+    // the catalog is its.
+    const SessionCatalog& catalog() const noexcept;
+    SessionCatalog& catalog() noexcept;
+    // H-R12: the references to the role in the other databases joined to
+    // this one's cluster in this process (their names: their files' stems).
+    std::vector<std::pair<std::string, size_t>> joined_role_references(uint64_t rid) const;
+    // The first temporary relation the statement's SQL reads by an unqualified
+    // or pg_temp name: its kind ("table", "view") and name; none: nullopt.
+    Expected<std::optional<std::pair<std::string, std::string>>> temp_relation_read(const std::string& sql) const;
+    // GIN (docs/sql-gin-design.md): the table's GIN indexes; the RIDs of the rows having
+    // all (any) of the entries, ascending.
+    std::vector<GinIndex> gin_indexes_of(const Table& t);
     // ts_view_ refers to the object: not copied, not moved.
     Storage(const Storage&) = delete;
     Storage& operator=(const Storage&) = delete;
@@ -2925,10 +3214,7 @@ public:
     // written by a statement of its own, outside a transaction).
     const std::string& name() const noexcept;
     void set_name(std::string name);
-    uint32_t database_oid() const noexcept;
     Expected<void> set_database_oid(uint32_t oid);
-    // L1: the database's locale C.UTF-8 (else C); set outside a transaction.
-    bool ctype_utf8() const noexcept;
     Expected<void> set_locale(std::string_view locale);
     bool dirty() const noexcept;
     // Outside a transaction, the committed catalog taken when another
@@ -3144,53 +3430,14 @@ public:
     // The catalog relations' derived lookups (catalog_relations.cpp), of one
     // version (Q-R19: rebuilt at each call, a query over pg_class quadratic).
     std::shared_ptr<void>& catalog_cache() const noexcept { return catalog_cache_; }
-    std::shared_ptr<Table> table(std::string_view key) const;
-    // A table's UNIQUE or PRIMARY KEY of that name in the schema (its index
-    // is a relation of the name; Q-R7).
-    bool key_named(uint64_t schema, std::string_view name) const;
-    const View* view(std::string_view key) const;
-    std::shared_ptr<const External> external(std::string_view key) const;
     // An external relation, in pg_catalog (or `schema`): the database's for its life.
     Expected<void> attach(std::shared_ptr<const External> e, uint64_t schema = PgCatalogOid);
 
-    // The catalog as it is, for pg_catalog's and information_schema's
-    // relations (T-c4); valid while the catalog does not change.
-    struct Contents {
-        std::vector<std::pair<std::string, uint64_t>> schemas;   // name, OID
-        std::vector<std::shared_ptr<const Table>> tables;
-        std::vector<const View*> views;
-        std::vector<const Index*> indexes;
-        std::vector<std::pair<uint64_t, std::shared_ptr<const External>>> externals;   // schema, relation
-        std::vector<std::shared_ptr<const Sequence>> sequences;
-        std::vector<FunctionP> functions;   // docs/sql-functions-design.md
-        std::vector<std::shared_ptr<const UserType>> types;   // G3
-    };
-    Contents contents() const;
-    const Index* index(std::string_view key) const;
     // The views that read the relation (a table or a view), by the catalog's
     // reverse references (T7): their keys and OIDs.
     Expected<std::vector<std::pair<std::string, uint64_t>>> dependents(std::string_view key) const;
 
-    // Schemas (T-c3). The search path is the session's (SET search_path), its
-    // changes undone by ROLLBACK as PostgreSQL's; pg_catalog is searched
-    // first unless the path names it.
-    std::optional<uint64_t> schema_oid(std::string_view name) const;
-    std::string schema_name(uint64_t oid) const;
 
-    // User types (docs/sql-pg-gaps-design.md, G3). TypeScope's: by the search
-    // path (`schema` empty) or in the schema.
-    std::optional<SqlType> user_type(std::string_view schema, std::string_view name) const override;
-    std::shared_ptr<const UserType> user_type_named(std::string_view schema, std::string_view name) const;
-    std::shared_ptr<const UserType> user_type_def(std::string_view schema, std::string_view name) const override
-    {
-        return user_type_named(schema, name);
-    }
-    std::shared_ptr<const UserType> user_type_by_rid(uint64_t rid) const override;
-    std::shared_ptr<const UserType> user_type_in(uint64_t schema, std::string_view name) const;
-    std::shared_ptr<const UserType> user_type_of_pg_oid(uint32_t oid) const;
-    // The type of a PostgreSQL OID: a built-in one's, a user type's or its array's.
-    std::optional<SqlType> type_of_pg_oid(uint32_t oid) const;
-    std::vector<std::shared_ptr<const UserType>> user_types() const;
     // A new type (its object; `u->oid`, `u->mod` set); one changed (its SQL and
     // description anew, its object kept; the tables' columns of it retyped).
     Expected<void> create_type(std::shared_ptr<UserType> u);
@@ -3200,63 +3447,20 @@ public:
     bool enums_pending{};
     Expected<void> drop_type(uint64_t rid);
 
-    // G15: user collations, by the search path (`schema` empty) or in the schema.
-    std::optional<uint16_t> user_collation(std::string_view schema, std::string_view name) const override;
-    std::shared_ptr<const UserCollation> user_collation_named(std::string_view schema, std::string_view name) const;
-    std::shared_ptr<const UserCollation> user_collation_by_rid(uint64_t rid) const;
-    std::vector<std::shared_ptr<const UserCollation>> user_collations() const;
     // A new one (its object, `uc->oid` and `uc->id` set; `d` its description);
     // one renamed or moved to another schema; one dropped.
     Expected<void> create_collation(std::shared_ptr<UserCollation> uc, CollationDesc d);
     Expected<void> move_collation(uint64_t rid, std::string_view name, uint64_t schema);
     Expected<void> drop_collation(uint64_t rid);
 
-    // FTS3 (docs/sql-fts-extensions-design.md): text search's objects of the
-    // database (lib/ts_objects.hpp; kinds 'p', 't', 'd', 'c'): one of `kind` in
-    // `schema` by name, by RID, all of a kind (by RID). A new one (`o->rid` 0:
-    // made, its rid and oid set; its owner the creator's for a dictionary and a
-    // configuration) or one written anew (its rid's: name, schema, definition);
-    // one dropped (its comment too).
-    std::shared_ptr<const tsearch::Object> ts_object(char kind, uint64_t schema, std::string_view name) const;
-    std::shared_ptr<const tsearch::Object> ts_object_by_rid(uint64_t rid) const;
-    std::vector<std::shared_ptr<const tsearch::Object>> ts_objects(char kind) const;
     Expected<void> put_ts_object(std::shared_ptr<tsearch::Object> o);
     Expected<void> drop_ts_object(uint64_t rid);
-    // The objects the storage's statements see.
-    const tsearch::Objects& ts() const noexcept { return ts_view_; }
 
-    // E1 (docs/sql-fts-extensions-design.md): the built-in extensions turned
-    // on in the database, by name (CREATE EXTENSION).
-    std::shared_ptr<const Extension> extension(std::string_view name) const;
-    std::vector<std::shared_ptr<const Extension>> extensions() const;
     // An extension turned on (`x->oid` set), its version or schema changed, off.
     Expected<void> create_extension(std::shared_ptr<Extension> x);
     Expected<void> update_extension(uint64_t rid, std::string version, uint64_t schema);
     Expected<void> drop_extension(uint64_t rid);
 
-    // PostgreSQL's OIDs (docs/sql-pg-compat-design.md, P4): an object's, 32
-    // bits, apart from its RID (the catalog's key, the `oid` members here). 0: none.
-    uint32_t pg_oid(uint64_t rid) const;
-    std::optional<uint64_t> rid_of_pg_oid(uint32_t oid) const;
-    // The OID of a thing of a relation that has no object of its own: given on
-    // the first ask, for the session. `kind`: 'i' a unique key's index (a
-    // clustered table's primary key, a key of several columns), 'c' a
-    // constraint, 'd' a column's default, 't' the row type, 'a' its array.
-    uint32_t key_pg_oid(uint64_t rel, char kind, std::string_view name = {}) const;
-    // The key of `schema.name`, or of `name` by the search path; empty: none.
-    std::string resolve(std::string_view schema, std::string_view name) const;
-    // The schemas an unqualified name is looked up in, in order (pg_catalog first
-    // unless the path names it).
-    std::vector<uint64_t> search_schema_oids() const;
-    // X1 (docs/sql-fts-extensions-design.md 8): a function's or a procedure's: the
-    // path without the session's temporary schema, which is never searched for
-    // them (PostgreSQL's; a pg_temp function is called qualified).
-    std::vector<uint64_t> function_schema_oids() const;
-    // A relation's name as PostgreSQL's messages show it: qualified when written so.
-    static std::string shown(std::string_view schema, std::string_view name);
-    // The schema a relation is made in: the named one, or the first of the
-    // search path that exists (3F000 when none).
-    Expected<uint64_t> creation_schema(std::string_view schema) const;
     Expected<void> create_schema(std::string_view name);
     // The schema's object removed; its relations are the caller's to drop first.
     Expected<void> drop_schema(std::string_view name);
@@ -3266,9 +3470,6 @@ public:
     // The rows a table has in the statement's snapshot: its heap's (clustered
     // tree's) size; a partitioned table's its leaves' sum.
     Expected<int64_t> row_count(const Table& t);
-    // The keys of a schema's tables and views.
-    std::vector<std::string> relations_in(uint64_t schema) const;
-    const std::vector<std::string>& search_path() const noexcept;
     void set_search_path(std::vector<std::string> path);
     // The session's settings, for "$user" in the search path (its
     // session_authorization; "memoria" when not set): the engine's map, which
@@ -3279,22 +3480,9 @@ public:
     // The session's statements bound again, the catalog not changed (a
     // commit after it publishes no version): a user, a search path.
     void rebind() noexcept;
-    // The session's temporary schema (null: none yet). Its schema is searched
-    // first for relations, unless the path names pg_temp; `pg_temp` names it.
-    const std::shared_ptr<TempSchema>& temp() const noexcept;
     void set_temp(std::shared_ptr<TempSchema> t);
     // The session's temporary schema, made when it has none (in the transaction).
     Expected<uint64_t> temp_creation_schema();
-    // The relation of `key` (a table, view, index or sequence) is the
-    // session's temporary one: in its store (docs/session-store-design.md, SS-2).
-    bool temporary(std::string_view key) const;
-    // A schema of temporary relations: the session's or another's.
-    static bool is_temp_schema(std::string_view name) noexcept { return name.starts_with("pg_temp_"); }
-    // Another session's temporary schema.
-    bool other_temp(std::string_view schema) const noexcept;
-    // The first temporary relation the statement's SQL reads by an unqualified
-    // or pg_temp name: its kind ("table", "view") and name; none: nullopt.
-    Expected<std::optional<std::pair<std::string, std::string>>> temp_relation_read(const std::string& sql) const;
 
     // A relation renamed (ALTER TABLE | VIEW | INDEX ... RENAME TO, T-c2): its
     // document and name; the views that read it read it under the new name.
@@ -3317,22 +3505,7 @@ public:
                                   std::vector<std::pair<uint64_t, std::string>> ref_parts);
     // H-R7: ALTER INDEX ... SET | RESET (options): its storage parameters.
     Expected<void> set_index_options(std::string_view key, std::vector<std::pair<std::string, std::string>> opts);
-    // G7: roles, by name (the catalog's), and owners. An object's owner is a
-    // role's RID, 0 the bootstrap superuser (an object without one); the
-    // objects made take the creator's (set_creator, the current user's).
-    RoleP role(std::string_view name) const;
-    RoleP role_by_rid(uint64_t rid) const;
-    std::vector<RoleP> roles() const;
-    bool has_roles() const noexcept;
     Expected<uint64_t> create_role(Role r);
-    // CL8 (docs/msqld-cluster-design.md, section 5): a joined database's own
-    // roles and attributes, read past the cluster (its file's from before it
-    // was joined): its roles but the predefined ones with no members stored;
-    // the objects' owners (RID, owner's RID); the own roles' and attributes'
-    // objects removed (taken into the cluster).
-    std::vector<RoleP> own_roles() const;
-    std::vector<DbAttrsP> own_db_attrs() const;
-    std::vector<std::pair<uint64_t, uint64_t>> owners() const;
     Expected<void> forget_own_roles();
     // Its attributes, members or name anew (its object kept).
     Expected<void> replace_role(Role r);
@@ -3345,62 +3518,29 @@ public:
     // before the sessions are made; `cluster` a storage of a file store
     // (Storage::open_cluster), this one too.
     Expected<void> set_cluster(const Storage& cluster);
-    bool has_cluster() const noexcept;
     // The cluster's system database at `path` (made when there is none); a
     // head in doubt (a crash between C3's steps 1 and 2) kept when
     // `decided(mark)`, else dropped.
     static Expected<std::unique_ptr<Storage>> open_cluster(std::string path, std::function<bool (const UUID&)> decided);
-    // Whether this database's last commit recorded `mark` as its two-phase
-    // decision (the resolver's question; the mark's high half is the
-    // database's OID, database_oid()).
-    bool decided(const UUID& mark) const;
     static void set_two_phase_hook(std::function<void (int step)> fn);
     // CL4: see Database's.
     void set_cluster_runner(std::function<void (const std::function<void ()>&)> run);
     Expected<void> set_cluster_superuser(std::string name);
-    std::string cluster_superuser() const;
-    // CL5: a role's PostgreSQL OID (10: the bootstrap superuser's, RID 0)
-    // and the role of one (none: 10, or no role): the cluster's catalog's
-    // when there is one (a role's RID is the cluster's object's, not this
-    // database's: pg_oid would read another object's).
-    uint32_t role_oid(uint64_t rid) const;
-    RoleP role_of_oid(uint32_t oid) const;
     size_t role_references(uint64_t rid) const;
-    // H-R12: the references to the role in the other databases joined to
-    // this one's cluster in this process (their names: their files' stems).
-    std::vector<std::pair<std::string, size_t>> joined_role_references(uint64_t rid) const;
-    // The bootstrap superuser's name (RID 0): the cluster's; without one the
-    // login user's unless a role has that name ("postgres" then; R1).
-    std::string bootstrap_name(std::string_view login) const;
     // CL4: the cluster's writer taken for the transaction (DROP ROLE before
     // its checks of references); nothing without a cluster.
     Expected<void> lock_roles();
-    // CL5: a database's attributes (nullptr: the defaults), the cluster's
-    // when there is one; all of them; set (the defaults: removed).
-    DbAttrsP db_attrs(uint32_t datoid) const;
-    std::vector<DbAttrsP> all_db_attrs() const;
     Expected<void> set_db_attrs(DbAttrs a);
-    // An object's owner and ACL; a database's (db_rid) its attributes'.
-    uint64_t owner_of(uint64_t rid) const;
     Expected<void> set_owner(uint64_t rid, uint64_t role);
-    // The objects a role owns (their RIDs).
-    std::vector<uint64_t> owned_by(uint64_t role) const;
     void set_creator(uint64_t role) noexcept;
     uint64_t creator() const noexcept;
     // An object's kind and name ("table", "t") by its RID; nullopt: none.
     std::optional<std::pair<std::string, std::string>> object_named(uint64_t rid);
-    // G7b: an object's privileges (none: its defaults and no column's; RID 1
-    // the database's); the objects with ACLs; the default privileges. An
-    // object made gets the defaults' ACL of its owner (and schema).
-    std::shared_ptr<const Acl> acl_of(uint64_t rid) const;
     Expected<void> set_acl(uint64_t rid, Acl a);
     // G10: COMMENT ON: an object's comment (kind 'o' the object's, key empty;
     // 'c' a column's, key its attnum; 'k' a constraint's, key its name); none
     // or empty: removed. All of them, by object.
     Expected<void> set_comment(uint64_t rid, char kind, std::string key, std::optional<std::string> text);
-    std::vector<std::pair<uint64_t, std::shared_ptr<const ObjectComments>>> comments() const;
-    std::vector<uint64_t> acl_objects() const;
-    const std::vector<DefaultAcl>& default_acls() const;
     Expected<void> set_default_acls(std::vector<DefaultAcl> d);
 
     // FK1: a foreign key of the table `key` (its object made); one dropped by name.
@@ -3416,10 +3556,6 @@ public:
     Expected<void> create_policy(std::string_view key, Policy pol, std::string sql);
     Expected<void> drop_policy(std::string_view key, std::string_view name);
     Expected<void> replace_policy(std::string_view key, std::string_view name, Policy pol, std::string sql);
-    // FK1: the foreign keys that reference the table of RID `parent`: their
-    // tables (a pointer into each: the table's fkeys).
-    // The foreign keys referencing the table `parent` (P1c4a: not a partition's clones).
-    std::vector<std::pair<std::shared_ptr<const Table>, const ForeignKey*>> referencing(uint64_t parent) const;
     // A view; its SQL's relations are qualified by their schemas here, so that
     // it reads what they named when it was made, whatever the search path.
     Expected<void> create_view(View v);
@@ -3439,19 +3575,8 @@ public:
     Expected<void> set_matview_sql(std::string_view key, std::string sql);
     Expected<void> drop_view(std::string_view key);
 
-    // Sequences (docs/sql-sequences-design.md). The definition is the
-    // catalog's; the state is a row of the sequence's heap: both the
-    // snapshot's, committed and rolled back with the transaction (S2).
-    std::shared_ptr<const Sequence> sequence(std::string_view key) const;
-    // The sequence of a PostgreSQL OID (regclass); null when it is none.
-    std::shared_ptr<const Sequence> sequence_of_pg_oid(uint32_t oid) const;
     // A new sequence: its object, its heap, its state at its start.
     Expected<void> create_sequence(std::shared_ptr<Sequence> s);
-    // Functions (docs/sql-functions-design.md): their objects, kept by RID.
-    // The functions named `name` (empty: any) in schema `schema` (0: every schema).
-    std::vector<FunctionP> functions(uint64_t schema, std::string_view name) const;
-    FunctionP function(uint64_t rid) const;
-    FunctionP function_of_pg_oid(uint32_t oid) const;
     // A new function (its object; `f->oid` given); CREATE OR REPLACE's and
     // ALTER's: the definition anew, its object kept (`f->oid` the old one's).
     Expected<void> create_function(std::shared_ptr<Function> f);
@@ -3465,10 +3590,6 @@ public:
     // `identity`: the owner column's identity sequence (SQ3).
     Expected<void> relink_sequence(std::string_view key, uint64_t owner, int16_t owner_col,
                                    std::vector<std::pair<uint64_t, int16_t>> defaults, bool identity = false);
-    // The table of an object RID (an owner's); null when none.
-    std::shared_ptr<const Table> table_of_rid(uint64_t oid) const;
-    // An object of the session's store (temporary).
-    static bool is_temp_id(uint64_t rid) noexcept;
     struct SeqValue {
         int64_t last{};
         bool called{};
@@ -3500,14 +3621,9 @@ public:
     // The rows of `ids` as stream's (an id not in the table skipped).
     Expected<void> fetch(const Table& t, std::span<const int64_t> ids, const std::function<Expected<bool> (int64_t, RowRef)>& fn,
                          const std::vector<uint8_t>* used = nullptr);
-    // A table's indexes: (container, columns), the unique keys' first.
-    std::vector<std::pair<uint64_t, std::vector<int>>> indexes_of(const Table& t);
     // H-R7: its derived UNIQUE indexes (expressions, predicates), in their
     // creation's order: ON CONFLICT's arbiters.
     std::vector<const Index*> derived_unique_indexes(const Table& t);
-    // GIN (docs/sql-gin-design.md): the table's GIN indexes; the RIDs of the rows having
-    // all (any) of the entries, ascending.
-    std::vector<GinIndex> gin_indexes_of(const Table& t);
     Expected<std::vector<int64_t>> gin_lookup(uint64_t ctr, const GinQuery& q);
     // The rows of a table read whole into batches (6.3), and their ids: for a
     // statement that writes to the table it reads.
@@ -3601,7 +3717,6 @@ public:
     PartTrees part_trees_;
 private:
     mutable std::shared_ptr<void> catalog_cache_;
-    StorageTsObjects ts_view_{*this};
 };
 
 // FK1: what a foreign key reads of its parent: the table, the unique key its

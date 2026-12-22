@@ -878,9 +878,9 @@ struct Exec {
         auto relation = [&](const std::vector<std::string>& ps, size_t n) -> Expected<std::shared_ptr<const Table>> {
             std::string sch = n == 2 ? ps[0] : std::string();
             const std::string& tbl = ps[n - 1];
-            if (!sch.empty() && !st.schema_oid(sch)) return sql_error("3F000", std::format("schema \"{}\" does not exist", sch));
-            const auto k = st.resolve(sch, tbl);
-            auto tab = k.empty() ? nullptr : st.table(k);
+            if (!sch.empty() && !st.catalog().schema_oid(sch)) return sql_error("3F000", std::format("schema \"{}\" does not exist", sch));
+            const auto k = st.catalog().resolve(sch, tbl);
+            auto tab = k.empty() ? nullptr : st.catalog().table(k);
             if (!tab) return sql_error("42P01", std::format("relation \"{}\" does not exist", sch.empty() ? tbl : sch + "." + tbl));
             return std::shared_ptr<const Table>(tab);
         };
@@ -931,14 +931,14 @@ struct Exec {
             || stmts[0]->query->items[0].expr->kind != ast::EK::cast) {
             return sql_error("42704", std::format("type \"{}\" does not exist", t));
         }
-        if (domain) *domain = domain_named(stmts[0]->query->items[0].expr->type, &st);
+        if (domain) *domain = domain_named(stmts[0]->query->items[0].expr->type, &st.catalog());
         LOGOS_TRY(auto r, function_arg_type(stmts[0]->query->items[0].expr->type, [this](std::string_view schema, std::string_view name) -> std::optional<RowTypeRef> {
-            const auto key = st.resolve(schema, name);
+            const auto key = st.catalog().resolve(schema, name);
             if (key.empty()) return std::nullopt;
-            auto tab = st.table(key);
+            auto tab = st.catalog().table(key);
             if (!tab) return std::nullopt;
-            return RowTypeRef{tab, st.schema_name(tab->schema)};
-        }, &st));
+            return RowTypeRef{tab, st.catalog().schema_name(tab->schema)};
+        }, &st.catalog()));
         if (r.first.id == TypeId::record) {
             record = true;
             fixed = r.second != 0 || r.first.mod >= 0;
@@ -996,7 +996,7 @@ struct Exec {
             // G15: its COLLATE, else the function's input collation (pl_comp.c's
             // plpgsql_build_variable: the parameters' collation).
             if (!d.collation.empty()) {
-                auto c = collation_named(d.collation, &st);
+                auto c = collation_named(d.collation, &st.catalog());
                 if (!c) {
                     sealed = true;
                     return Unexpected(with_context(std::move(c.error()), std::format("compilation of PL/pgSQL function \"{}\" near line {}",

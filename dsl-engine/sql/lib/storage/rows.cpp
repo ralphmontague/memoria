@@ -46,7 +46,7 @@ Expected<void> Storage::scan_parted(const Table& t, const std::span<const int64_
     bool stopped = false;
     auto leaf_of = [&](uint32_t i) -> std::shared_ptr<Table> {
         auto r = tree->rels.find(tree->leaves[i]);
-        return r == tree->rels.end() ? nullptr : table(r->second.key);
+        return r == tree->rels.end() ? nullptr : catalog().table(r->second.key);
     };
     // E4: a leaf of another column order: its rows as `t`'s, the columns
     // read its own.
@@ -103,7 +103,7 @@ Expected<std::shared_ptr<Table>> Storage::part_leaf(const Table& t, int64_t rid)
     const uint32_t tag = part_tag(rid);
     if (!tree || !tag || tag > tree->leaves.size()) return sql_error("XX000", std::format("a row of \"{}\" in no partition", t.name));
     auto r = tree->rels.find(tree->leaves[tag - 1]);
-    std::shared_ptr<Table> leaf = r == tree->rels.end() ? nullptr : table(r->second.key);
+    std::shared_ptr<Table> leaf = r == tree->rels.end() ? nullptr : catalog().table(r->second.key);
     if (!leaf) return sql_error("XX000", std::format("a row of \"{}\" in no partition", t.name));
     return leaf;
 }
@@ -487,10 +487,6 @@ Expected<void> Storage::append_rows(Table& t, size_t n, const std::function<void
     return {};
 }
 
-std::vector<GinIndex> Storage::gin_indexes_of(const Table& t)
-{
-    return impl_->gin_cols(t);
-}
 
 // The RIDs of a GIN query's rows, ascending (G3): of all (any) of its entries, or of
 // its tree's (J5.3).
@@ -628,16 +624,6 @@ Expected<std::vector<int64_t>> Storage::gin_lookup(uint64_t ctr, const GinQuery&
     return std::move(rows.back());
 }
 
-std::vector<std::pair<uint64_t, std::vector<int>>> Storage::indexes_of(const Table& t)
-{
-    // A derived index's keys are not columns (G10): not the planner's.
-    std::vector<std::pair<uint64_t, std::vector<int>>> r;
-    if (t.cluster >= 0) r.emplace_back(t.ctr, t.uniques[0].cols);   // the table, by its key
-    for (auto& e: impl_->index_cols(t)) {
-        if (!e.ix) r.emplace_back(e.first, std::move(e.second));
-    }
-    return r;
-}
 
 std::vector<const Index*> Storage::derived_unique_indexes(const Table& t)
 {
@@ -715,5 +701,10 @@ Expected<void> Storage::remove(const Table& t, int64_t rowid, const Row& old)
     done();
     return m.drop_moved(t, moved);
 }
+std::vector<GinIndex> Storage::gin_indexes_of(const Table& t)
+{
+    return impl_->gin_cols(t);
+}
+
 }   // namespace memoria::sql
 

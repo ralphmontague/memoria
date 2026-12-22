@@ -279,7 +279,7 @@ Expected<BExprP> Binder::expr_body(const Expr& e, Scope& s)
             return c;
         }
         case EK::cast: {
-            if (e.type.name.ends_with("[]") && !domain_named(e.type, &st_)) {
+            if (e.type.name.ends_with("[]") && !domain_named(e.type, &st_.catalog())) {
                 // H-R3: a cast to an array of a domain: to its base's array,
                 // then each element checked.
                 TypeName et = e.type;
@@ -288,10 +288,10 @@ Expected<BExprP> Binder::expr_body(const Expr& e, Scope& s)
                     et.name.resize(et.name.size() - 2);
                     dims += "[]";
                 }
-                if (auto d = domain_named(et, &st_)) {
+                if (auto d = domain_named(et, &st_.catalog())) {
                     auto base = d;
                     while (base->parent) {
-                        auto p = st_.user_type_by_rid(base->parent);
+                        auto p = st_.catalog().user_type_by_rid(base->parent);
                         if (!p) break;
                         base = p;
                     }
@@ -306,12 +306,12 @@ Expected<BExprP> Binder::expr_body(const Expr& e, Scope& s)
                     return domain_checked(std::move(v), *d, 1);
                 }
             }
-            if (auto d = domain_named(e.type, &st_)) {
+            if (auto d = domain_named(e.type, &st_.catalog())) {
                 // G3b: a cast to a domain: to its base type, then its
                 // constraints and its base domains' checked (the messages name it).
                 auto base = d;
                 while (base->parent) {
-                    auto p = st_.user_type_by_rid(base->parent);
+                    auto p = st_.catalog().user_type_by_rid(base->parent);
                     if (!p) break;
                     base = p;
                 }
@@ -661,7 +661,7 @@ Expected<BExprP> Binder::expr_body(const Expr& e, Scope& s)
             return array_expr(e, s);
         case EK::collate: {
             // G15: an explicit collation (PostgreSQL's CollateExpr).
-            LOGOS_TRY(auto coll, collation_named(e.text, &st_));
+            LOGOS_TRY(auto coll, collation_named(e.text, &st_.catalog()));
             LOGOS_TRY(auto a, expr(*e.args[0], s));
             if (is_unknown(a)) { LOGOS_TRY(a, coerce(a, SqlType{TypeId::text})); }
             if (!collatable(a->type)) {

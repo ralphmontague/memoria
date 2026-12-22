@@ -292,11 +292,11 @@ Unexpected fk_child_violation_parted(Storage& st, const Table& t, const ForeignK
             for (const auto& g: lt.fkeys) {
                 // Up the clones' parents to `t`'s.
                 std::string n = g.parent_fk;
-                for (auto at = st.table_of_rid(lt.part_parent); at && at->oid != t.oid;) {
+                for (auto at = st.catalog().table_of_rid(lt.part_parent); at && at->oid != t.oid;) {
                     auto f = std::ranges::find(at->fkeys, n, &ForeignKey::name);
                     if (f == at->fkeys.end()) break;
                     n = f->parent_fk;
-                    at = at->partition() ? st.table_of_rid(at->part_parent) : nullptr;
+                    at = at->partition() ? st.catalog().table_of_rid(at->part_parent) : nullptr;
                 }
                 if (n != fk.name) continue;
                 auto ltg = fk_target(st, lt, g);
@@ -437,7 +437,7 @@ Expected<void> child_refs_init(Storage& st, ChildRefs& cr)
         }
         return order;
     };
-    for (const Index* ix: st.contents().indexes) {
+    for (const Index* ix: st.catalog().contents().indexes) {
         if (ix->table != key || !ix->ctr || ix->gin) continue;
         if (auto o = try_cols(ix->cols)) {
             cr.index = ix;
@@ -781,14 +781,14 @@ Expected<void> write_updates(Storage& st, Table& t, std::vector<int64_t>& ids, c
 // reference: true when one does (a plain table: its own).
 bool fk_referenced(Storage& st, const Table& t)
 {
-    if (!t.part_spec && !t.partition()) [[likely]] return !st.referencing(t.oid).empty();
+    if (!t.part_spec && !t.partition()) [[likely]] return !st.catalog().referencing(t.oid).empty();
     auto tree = partition_tree(st, t.oid);
-    if (!tree || !*tree) return !st.referencing(t.oid).empty();
+    if (!tree || !*tree) return !st.catalog().referencing(t.oid).empty();
     for (const auto& [oid, node]: (*tree)->nodes) {
-        if (!st.referencing(oid).empty()) return true;
+        if (!st.catalog().referencing(oid).empty()) return true;
     }
     for (uint64_t leaf: (*tree)->leaves) {
-        if (!st.referencing(leaf).empty()) return true;
+        if (!st.catalog().referencing(leaf).empty()) return true;
     }
     return false;
 }
@@ -836,16 +836,16 @@ Expected<void> fk_check_parent(Storage& st, const Table& parent, const Rows& old
         bool above = false;   // a level at or above the statement's relation
         for (uint64_t lv: levels) {
             above = above || lv == parent.oid;
-            if (st.referencing(lv).empty()) continue;
+            if (st.catalog().referencing(lv).empty()) continue;
             if (moved && !above && lv != leaf) {   // ExecCrossPartitionUpdateForeignKey's
-                auto at = st.table_of_rid(lv);
+                auto at = st.catalog().table_of_rid(lv);
                 return sql_error_detail_hint("0A000", "cannot move tuple across partitions when a non-root ancestor of the source partition is "
                                                       "directly referenced in a foreign key",
                                              std::format("A foreign key points to ancestor \"{}\" but not the root ancestor \"{}\".",
                                                          at ? at->name : std::string(), parent.name),
                                              std::format("Consider defining the foreign key on table \"{}\".", parent.name));
             }
-            auto lt = st.table_of_rid(lv);
+            auto lt = st.catalog().table_of_rid(lv);
             if (!lt) continue;
             const bool update = news && (!moved || above);
             std::vector<SqlType> types;
@@ -869,7 +869,7 @@ Expected<void> fk_check_parent(Storage& st, const Table& parent, const Rows& old
 Expected<void> fk_check_parent_of(Storage& st, const Table& parent, const Rows& olds, const Rows* news, Ctx& ctx, Prepared* p_stmt,
                                   const FkLeafNaming* naming)
 {
-    if (std::ranges::none_of(st.referencing(parent.oid), [](const auto& r) { return r.second->enforced; })) return {};
+    if (std::ranges::none_of(st.catalog().referencing(parent.oid), [](const auto& r) { return r.second->enforced; })) return {};
     // session_replication_role = replica: neither the checks nor the actions.
     if (ctx.session && ctx.session->replica_role()) return {};
     struct Item {
@@ -878,7 +878,7 @@ Expected<void> fk_check_parent_of(Storage& st, const Table& parent, const Rows& 
         const Rows* news{};
         std::shared_ptr<Rows> own_olds, own_news;   // a cascade's
     };
-    std::vector<Item> work{{st.table_of_rid(parent.oid), &olds, news, {}, {}}};
+    std::vector<Item> work{{st.catalog().table_of_rid(parent.oid), &olds, news, {}, {}}};
     TextPool pool;
     std::vector<SqlType> pts;
     Binder binder(st, pool, pts);
@@ -926,7 +926,7 @@ Expected<void> fk_check_parent_of(Storage& st, const Table& parent, const Rows& 
     };
     // The statement ri_triggers runs for an action (its CONTEXT line).
     auto action_sql = [&](const Table& child, const FkTarget& tg, const ForeignKey& fk, char action, bool update) {
-        std::string t = "\"" + st.schema_name(child.schema) + "\".\"" + child.name + "\"";
+        std::string t = "\"" + st.catalog().schema_name(child.schema) + "\".\"" + child.name + "\"";
         const size_t n = tg.child_cols.size();
         std::string r, where;
         size_t param = 1;
@@ -979,14 +979,14 @@ Expected<void> fk_check_parent_of(Storage& st, const Table& parent, const Rows& 
         const Rows& wolds = *work[w].olds;
         const Rows* wnews = work[w].news;
         Row o(p.cols.size()), n(p.cols.size());
-        auto refs = st.referencing(p.oid);
+        auto refs = st.catalog().referencing(p.oid);
         std::erase_if(refs, [](const auto& r) { return !r.second->enforced; });
         std::ranges::sort(refs, {}, [](const auto& r) { return r.second->oid; });
         // The actions (L2).
         for (auto& [child_c, fk]: refs) {
             const char action = wnews ? fk->on_update : fk->on_delete;
             if (action == 'a' || action == 'r') continue;
-            auto child = st.table(rel_key(child_c->schema, child_c->name));   // the writable one, as it is now
+            auto child = st.catalog().table(rel_key(child_c->schema, child_c->name));   // the writable one, as it is now
             ChildRefs cr{child, fk};
             LOGOS_TRY_VOID(child_refs_init(st, cr));
             // The child's rows to change, each once, with the parent's row that was theirs.
@@ -1134,24 +1134,24 @@ Expected<void> fk_check_parent_of(Storage& st, const Table& parent, const Rows& 
             // default must be a parent's key; L1).
             // Its new keys checked after the action's statement, as PostgreSQL's
             // AFTER trigger of it: no CONTEXT.
-            LOGOS_TRY_VOID(fk_check_children(st, *st.table(rel_key(child->schema, child->name)), *cnew, cold.get(), ctx));
+            LOGOS_TRY_VOID(fk_check_children(st, *st.catalog().table(rel_key(child->schema, child->name)), *cnew, cold.get(), ctx));
             if (fire) {
                 LOGOS_TRY_VOID(placed(action_fire_after(*fire, *cold, cnew.get())));
                 LOGOS_TRY_VOID(placed(action_fire_statement(*fire, 'a')));
             }
-            work.push_back(Item{st.table(rel_key(child->schema, child->name)), cold.get(), cnew.get(), cold, cnew});
+            work.push_back(Item{st.catalog().table(rel_key(child->schema, child->name)), cold.get(), cnew.get(), cold, cnew});
         }
     }
     // At the end, in the constraints' order (PostgreSQL's AFTER triggers by
     // name): RESTRICT (L3: a child row referenced an old key), NO ACTION and
     // SET DEFAULT (L1: a key gone that a child row still references).
     for (const auto& item: work) {
-        auto p = st.table_of_rid(item.table->oid);
+        auto p = st.catalog().table_of_rid(item.table->oid);
         if (!p) continue;
         const Rows& wolds = *item.olds;
         const Rows* wnews = item.news;
         Row o(p->cols.size()), n(p->cols.size());
-        auto refs = st.referencing(p->oid);
+        auto refs = st.catalog().referencing(p->oid);
         std::erase_if(refs, [](const auto& r) { return !r.second->enforced; });
         std::ranges::sort(refs, {}, [](const auto& r) { return r.second->oid; });
         for (auto& [child, fk]: refs) {
@@ -1198,7 +1198,7 @@ Expected<void> fk_check_deferred(Storage& st, FkDeferred& d, Ctx& ctx, const std
 {
     // The foreign keys by RID, as they are now (one dropped: its checks go).
     std::map<uint64_t, std::pair<std::shared_ptr<const Table>, const ForeignKey*>> fks;
-    for (const auto& t: st.contents().tables) {
+    for (const auto& t: st.catalog().contents().tables) {
         for (const auto& fk: t->fkeys) fks.emplace(fk.oid, std::pair{t, &fk});
     }
     // A check locks the parent's row (SELECT ... FOR KEY SHARE): refused in
@@ -1226,7 +1226,7 @@ Expected<void> fk_check_deferred(Storage& st, FkDeferred& d, Ctx& ctx, const std
         }
         ChildRefs cr{child, fk};
         LOGOS_TRY_VOID(child_refs_init(st, cr));
-        if (read_only && !it->second.empty() && !Storage::is_temp_schema(st.schema_name(cr.tg.parent->schema))) {
+        if (read_only && !it->second.empty() && !SessionCatalog::is_temp_schema(st.catalog().schema_name(cr.tg.parent->schema))) {
             return sql_error("25006", "cannot execute SELECT FOR KEY SHARE in a read-only transaction");
         }
         ParentKeys pk;

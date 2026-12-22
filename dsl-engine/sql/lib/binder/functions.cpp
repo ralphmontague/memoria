@@ -60,13 +60,13 @@ bool same_type(SqlType a, SqlType b)
 
 bool Binder::user_before_catalog(const std::string& name) const
 {
-    const auto& path = st_.search_path();
+    const auto& path = st_.catalog().search_path();
     auto cat = std::ranges::find(path, std::string("pg_catalog"));
     if (cat == path.end()) return false;
     for (auto it = path.begin(); it != cat; ++it) {
         if (*it == "$user") continue;
-        auto oid = st_.schema_oid(*it);
-        if (oid && !st_.functions(*oid, name).empty()) return true;
+        auto oid = st_.catalog().schema_oid(*it);
+        if (oid && !st_.catalog().functions(*oid, name).empty()) return true;
     }
     return false;
 }
@@ -74,9 +74,9 @@ bool Binder::user_before_catalog(const std::string& name) const
 bool Binder::user_named(const std::string& name) const
 {
     auto [schema, n] = split_fn_name(name);
-    if (schema.empty()) return !st_.functions(0, n).empty();
-    auto oid = st_.schema_oid(schema);
-    return oid && !st_.functions(*oid, n).empty();
+    if (schema.empty()) return !st_.catalog().functions(0, n).empty();
+    auto oid = st_.catalog().schema_oid(schema);
+    return oid && !st_.catalog().functions(*oid, n).empty();
 }
 
 // The words of a text followed by "(": calls (strings skipped); `fn` given
@@ -133,7 +133,7 @@ bool calls_writing_function(const Storage& st, std::string_view text, int depth)
         if (!call) return false;
         const auto dot = w.find('.');
         const std::string n = dot == std::string::npos ? w : w.substr(dot + 1);
-        for (const auto& g: st.functions(0, n)) {
+        for (const auto& g: st.catalog().functions(0, n)) {
             if (function_may_write(st, *g, depth + 1)) return true;
             // A server runs it on the database's thread as a write (G-R1).
             if (depth == 0 && function_names_branches(st, *g, 1)) return true;
@@ -153,7 +153,7 @@ bool function_names_branches(const Storage& st, const Function& f, int depth)
         const std::string n = dot == std::string::npos ? w : w.substr(dot + 1);
         if (n.starts_with("memoria_")) return true;
         if (!call) return false;
-        for (const auto& g: st.functions(0, n)) {
+        for (const auto& g: st.catalog().functions(0, n)) {
             if (function_names_branches(st, *g, depth + 1)) return true;
         }
         return false;
@@ -191,7 +191,7 @@ Expected<BExprP> Binder::bind_call(const Expr& e)
     auto r = [&]() -> Expected<BExprP> {
         if (user_named(e.op)) return user_func(e, s, true);
         auto [schema, n] = split_fn_name(e.op);
-        if (!schema.empty() && !st_.schema_oid(schema)) return sql_error("3F000", std::format("schema \"{}\" does not exist", schema));
+        if (!schema.empty() && !st_.catalog().schema_oid(schema)) return sql_error("3F000", std::format("schema \"{}\" does not exist", schema));
         std::string sig = e.op + "(";
         for (size_t i = 0; i < e.args.size(); i++) {
             auto b = expr(*e.args[i], s);
@@ -219,19 +219,19 @@ Expected<BExprP> Binder::user_func(const Expr& e, Scope& s, bool proc_call, Erro
     auto [schema, name] = split_fn_name(e.op);
     std::vector<uint64_t> schemas;
     if (!schema.empty()) {
-        auto oid = st_.schema_oid(schema);
+        auto oid = st_.catalog().schema_oid(schema);
         if (!oid) return sql_error("3F000", std::format("schema \"{}\" does not exist", schema));
         schemas.push_back(*oid);
         need_schema(*oid, uint32_t(e.pos));   // H-R5: LookupExplicitNamespace's USAGE
     }
     else {
-        schemas = st_.function_schema_oids();   // X1: not the temporary schema
+        schemas = st_.catalog().function_schema_oids();   // X1: not the temporary schema
     }
     // The visible candidates: by the path's order, one of a signature (the first schema's).
     std::vector<FunctionP> cands;
     std::set<std::string> sigs;
     for (uint64_t sc: schemas) {
-        for (auto& f: st_.functions(sc, name)) {
+        for (auto& f: st_.catalog().functions(sc, name)) {
             std::string sig;
             for (const auto* a: f->call_args()) {
                 sig += std::to_string(int(a->type.id)) + ":" + std::to_string(int(a->type.elem)) + ":" + std::to_string(a->type.mod) + ":"
@@ -414,7 +414,7 @@ Expected<BExprP> Binder::user_func(const Expr& e, Scope& s, bool proc_call, Erro
     auto none = [&]() -> Unexpected {
         if (builtin && cands.empty()) {
             // One elsewhere (K-R4): the built-in's error with PostgreSQL's DETAIL.
-            if (schema.empty() && !st_.functions(0, name).empty()) {
+            if (schema.empty() && !st_.catalog().functions(0, name).empty()) {
                 return sql_error_detail_hint("42883", std::format("{} {} does not exist", what, sig()),
                                              std::format("A {} of that name exists, but it is not in the search_path.", what), "");
             }
@@ -428,7 +428,7 @@ Expected<BExprP> Binder::user_func(const Expr& e, Scope& s, bool proc_call, Erro
         std::string detail, hint;
         if (cands.empty()) {
             if (!schema.empty()) detail = "";
-            else if (!st_.functions(0, name).empty()) detail = std::format("A {} of that name exists, but it is not in the search_path.", what);
+            else if (!st_.catalog().functions(0, name).empty()) detail = std::format("A {} of that name exists, but it is not in the search_path.", what);
             else detail = std::format("There is no {} of that name.", what);
         }
         else if (!count_ok) detail = std::format("No {} of that name accepts the given number of arguments.", what);
@@ -546,7 +546,7 @@ Expected<BExprP> Binder::user_func(const Expr& e, Scope& s, bool proc_call, Erro
         }
         if (ins[j]->domain && ins[j]->mode != 'o') {
             // G3b: an argument of a domain: its constraints checked.
-            if (auto d = st_.user_type_by_rid(ins[j]->domain)) { LOGOS_TRY(a, domain_checked(std::move(a), *d)); }
+            if (auto d = st_.catalog().user_type_by_rid(ins[j]->domain)) { LOGOS_TRY(a, domain_checked(std::move(a), *d)); }
         }
         if (ins[j]->mode == 'o') {
             // A procedure's OUT argument: matched, not evaluated (PostgreSQL's).
@@ -612,7 +612,7 @@ Expected<BExprP> Binder::user_func(const Expr& e, Scope& s, bool proc_call, Erro
     else r->key += std::format("#f{}", f.oid);
     if (f.ret_domain) {
         // G3b: a result of a domain: its constraints checked.
-        if (auto d = st_.user_type_by_rid(f.ret_domain)) return domain_checked(std::move(r), *d);
+        if (auto d = st_.catalog().user_type_by_rid(f.ret_domain)) return domain_checked(std::move(r), *d);
     }
     return r;
 }
@@ -653,7 +653,7 @@ Expected<BExprP> Binder::builtin_func(const Expr& e, Scope& s)
         return window(e, s);
     }
     std::string name = e.op;   // pg_listening_channels() binds as unnest
-    if (const auto dot = name.find('.'); dot != std::string::npos && !st_.schema_oid(name.substr(0, dot))) {
+    if (const auto dot = name.find('.'); dot != std::string::npos && !st_.catalog().schema_oid(name.substr(0, dot))) {
         // A schema-qualified name (the parser's pg_catalog's dropped): PostgreSQL's
         // check of the schema first.
         return sql_error("3F000", std::format("schema \"{}\" does not exist", name.substr(0, dot)));
@@ -1394,7 +1394,7 @@ Expected<BExprP> Binder::builtin_func(const Expr& e, Scope& s)
             "similarity_op", "word_similarity_op", "word_similarity_commutator_op", "word_similarity_dist_op",
             "word_similarity_dist_commutator_op", "strict_word_similarity_op", "strict_word_similarity_commutator_op",
             "strict_word_similarity_dist_op", "strict_word_similarity_dist_commutator_op", "show_limit", "set_limit", "show_trgm"};
-        if (std::ranges::contains(Names, name) && st_.extension("pg_trgm")) {
+        if (std::ranges::contains(Names, name) && st_.catalog().extension("pg_trgm")) {
             return sql_error_detail_hint("42883", std::format("function {} does not exist", sig()),
                                          "A function of that name exists, but it is not in the search_path.",
                                          "");
@@ -1703,7 +1703,7 @@ Expected<BExprP> Binder::builtin_func(const Expr& e, Scope& s)
             if (x && x->kind == EK::cast) cast = x.get();
         }
         if (!cast) return sql_error("42601", std::format("invalid type name \"{}\"", tn));
-        LOGOS_TRY(auto ty, type_named(cast->type, &st_));
+        LOGOS_TRY(auto ty, type_named(cast->type, &st_.catalog()));
         // The name's text stays (the function is strict), the node's type the type's.
         auto named = std::make_shared<BExpr>(*args[1]);
         named->type = ty;
@@ -1753,8 +1753,8 @@ Expected<BExprP> Binder::builtin_func(const Expr& e, Scope& s)
                     rs = rn.substr(0, dot);
                     rn.remove_prefix(dot + 1);
                 }
-                if (auto ut = st_.user_type_def(rs, rn); ut && ut->kind == 'r') {
-                    if (auto dom = domain_named(ut->base_name, &st_)) {
+                if (auto ut = st_.catalog().user_type_def(rs, rn); ut && ut->kind == 'r') {
+                    if (auto dom = domain_named(ut->base_name, &st_.catalog())) {
                         for (size_t i = 0; i < 2; i++) {
                             LOGOS_TRY(args[i], domain_checked(std::move(args[i]), *dom));
                         }
@@ -2028,8 +2028,8 @@ Expected<BExprP> Binder::builtin_func(const Expr& e, Scope& s)
     }
     if (name == "pg_my_temp_schema" && arity(0, 0)) {
         // The session's temporary schema (0: none yet); a plan is bound again when it changes.
-        const auto oid = st_.schema_oid("pg_temp");
-        return constant(Value::of_int(TypeId::oid, oid ? st_.pg_oid(*oid) : 0), SqlType{TypeId::oid});
+        const auto oid = st_.catalog().schema_oid("pg_temp");
+        return constant(Value::of_int(TypeId::oid, oid ? st_.catalog().pg_oid(*oid) : 0), SqlType{TypeId::oid});
     }
     if (name == "pg_relation_is_updatable" && arity(2, 2)) {   // P1a
         LOGOS_TRY_VOID(oid_arg(0));

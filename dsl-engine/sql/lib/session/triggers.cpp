@@ -84,8 +84,8 @@ Expected<std::optional<Value>> TriggerFire::call(const Trigger& tr, bool row, co
         std::vector<RecordField> fs;
         for (const auto& c: t.cols) fs.push_back(RecordField{c.name, c.type});
         row_type = SqlType{TypeId::record, record_shape(fs)};
-        schema = st.schema_name(t.schema);
-        relid = st.pg_oid(t.oid);
+        schema = st.catalog().schema_name(t.schema);
+        relid = st.catalog().pg_oid(t.oid);
         shaped = true;
     }
     // TG_ARGV: made once a statement.
@@ -143,7 +143,7 @@ Expected<std::optional<Value>> TriggerFire::call(const Trigger& tr, bool row, co
         LOGOS_TRY_VOID(tsvector_update(tr, *row_new));
         return std::optional<Value>();
     }
-    auto f = st.function(tr.fn);
+    auto f = st.catalog().function(tr.fn);
     if (!f) return sql_error("XX000", std::format("trigger \"{}\": its function is gone", tr.name));
     struct Depth {
         Session* s;
@@ -190,7 +190,7 @@ Expected<void> TriggerFire::tsvector_update(const Trigger& tr, Row& nw)
         cfg = ct == TypeId::oid ? uint32_t(v.i) : reg_oid(v.s);
     }
     else {
-        LOGOS_TRY(cfg, tsearch::trigger_config(tr.args[1], ctx.st ? &ctx.st->ts() : nullptr));
+        LOGOS_TRY(cfg, tsearch::trigger_config(tr.args[1], ctx.st ? &ctx.st->catalog().ts() : nullptr));
     }
     bool update_needed = ev == ast::TrigInsert;
     std::vector<std::string_view> texts;
@@ -240,7 +240,7 @@ Expected<bool> TriggerFire::before_row(const Row* old, Row* nw, char timing)
         if (!r) continue;
         if (r->null) return false;
         if (nw) {
-            auto f = p.engine->st->function(tr.fn);
+            auto f = p.engine->st->catalog().function(tr.fn);
             LOGOS_TRY(*nw, row_of(tr, *f, *r));
             if (on_before) { LOGOS_TRY_VOID(on_before(tr, *nw)); }   // P1c3
         }
@@ -338,7 +338,7 @@ Expected<void> PartFire::init(uint8_t evs)
                     if (r && r->table && r->table->oid == lt->oid) return {};
                     return sql_error_detail("0A000", "moving row to another partition during a BEFORE FOR EACH ROW trigger is not supported",
                                             std::format("Before executing trigger \"{}\", the row was to be in partition \"{}.{}\".", tr.name,
-                                                        st.schema_name(lt->schema), lt->name));
+                                                        st.catalog().schema_name(lt->schema), lt->name));
                 };
             }
             lf.fires[slot(ev)] = std::move(f);
@@ -771,11 +771,11 @@ Expected<void> sql_result_check(const Function& f, bool rows, std::vector<SqlTyp
 RowTypeLookup row_types(Storage& st)
 {
     return [&st](std::string_view schema, std::string_view name) -> std::optional<RowTypeRef> {
-        const auto key = st.resolve(schema, name);
+        const auto key = st.catalog().resolve(schema, name);
         if (key.empty()) return std::nullopt;
-        auto t = st.table(key);
+        auto t = st.catalog().table(key);
         if (!t) return std::nullopt;
-        return RowTypeRef{t, st.schema_name(t->schema)};
+        return RowTypeRef{t, st.catalog().schema_name(t->schema)};
     };
 }
 
@@ -785,19 +785,19 @@ Expected<FunctionP> find_function(Storage& st, const ast::FnRef& r, std::string_
 {
     std::vector<uint64_t> schemas;
     if (!r.schema.empty()) {
-        auto oid = st.schema_oid(r.schema);
+        auto oid = st.catalog().schema_oid(r.schema);
         if (!oid) return sql_error("3F000", std::format("schema \"{}\" does not exist", r.schema));
         schemas.push_back(*oid);
     }
     else {
-        schemas = st.function_schema_oids();
+        schemas = st.catalog().function_schema_oids();
     }
     const std::string shown = r.schema.empty() ? r.name : r.schema + "." + r.name;
     const char* what = kind == "procedure" ? "procedure" : kind == "routine" ? "routine" : "function";
     if (!r.has_args) {
         std::vector<FunctionP> all;
         for (uint64_t sc: schemas) {
-            for (auto& f: st.functions(sc, r.name)) all.push_back(f);
+            for (auto& f: st.catalog().functions(sc, r.name)) all.push_back(f);
             if (!all.empty()) break;
         }
         if (all.empty()) {
@@ -827,12 +827,12 @@ Expected<FunctionP> find_function(Storage& st, const ast::FnRef& r, std::string_
             w.type = SqlType{TypeId::unknown};
         }
         else {
-            LOGOS_TRY(auto t, function_arg_type(a.type, row_types(st), &st));
+            LOGOS_TRY(auto t, function_arg_type(a.type, row_types(st), &st.catalog()));
             w.type = t.first;
             w.rowtype = t.second;
             ast::TypeName q = a.type;
             if (!a.type_schema.empty()) q.name = a.type_schema + "." + q.name;
-            if (auto d = domain_named(q, &st)) w.domain = d->oid;
+            if (auto d = domain_named(q, &st.catalog())) w.domain = d->oid;
         }
         want_all.push_back(w);
         if (a.mode != 'o') want.push_back(w);
@@ -855,7 +855,7 @@ Expected<FunctionP> find_function(Storage& st, const ast::FnRef& r, std::string_
     FunctionP by_in, by_all;
     bool ambiguous = false;
     for (uint64_t sc: schemas) {
-        for (auto& f: st.functions(sc, r.name)) {
+        for (auto& f: st.catalog().functions(sc, r.name)) {
             if (fits(f->inputs(), want)) by_in = f;
         }
         if (by_in) break;
@@ -863,7 +863,7 @@ Expected<FunctionP> find_function(Storage& st, const ast::FnRef& r, std::string_
     const bool modes = std::ranges::any_of(r.args, [](const auto& a) { return a.mode_given; });
     if ((kind == "procedure" || kind == "routine") && !r.args.empty() && !modes) {
         for (uint64_t sc: schemas) {
-            for (auto& f: st.functions(sc, r.name)) {
+            for (auto& f: st.catalog().functions(sc, r.name)) {
                 if ((kind == "routine" || f->kind == 'p') && fits(f->call_args(), want_all)) {
                     ambiguous = ambiguous || (by_all && by_all != f);
                     by_all = f;
@@ -901,10 +901,10 @@ std::string fn_object(const Function& f)
 std::string fn_object_shown(Storage& st, const Function& f)
 {
     auto r = fn_object(f);
-    const auto schema = st.schema_name(f.schema);
-    const auto& path = st.search_path();
+    const auto schema = st.catalog().schema_name(f.schema);
+    const auto& path = st.catalog().search_path();
     // N-R9: a temporary function's always (never searched for functions).
-    if (schema != "pg_catalog" && (Storage::is_temp_schema(schema) || std::ranges::find(path, schema) == path.end())) {
+    if (schema != "pg_catalog" && (SessionCatalog::is_temp_schema(schema) || std::ranges::find(path, schema) == path.end())) {
         const auto at = r.find(' ') + 1;
         r.insert(at, sql_ident(schema) + ".");
     }
@@ -927,9 +927,9 @@ std::vector<std::pair<uint64_t, std::string>> outside_triggers(Storage& st, cons
             if (tr.fn == f.oid) r.emplace_back(tr.oid, std::format("trigger {} on {}", tr.name, described(st, k)));
         }
     };
-    for (const auto& t: st.contents().tables) of(t->schema, t->name, t->triggers);
-    for (const auto* v: st.contents().views) of(v->schema, v->name, v->triggers);
-    std::ranges::sort(r, {}, [&](const auto& x) { return st.pg_oid(x.first); });
+    for (const auto& t: st.catalog().contents().tables) of(t->schema, t->name, t->triggers);
+    for (const auto* v: st.catalog().contents().views) of(v->schema, v->name, v->triggers);
+    std::ranges::sort(r, {}, [&](const auto& x) { return st.catalog().pg_oid(x.first); });
     return r;
 }
 
@@ -948,14 +948,14 @@ Expected<std::vector<std::pair<std::string, std::string>>> schema_dependents(Sto
     std::unordered_set<std::string> inside(rels.begin(), rels.end());
     std::unordered_set<uint64_t> oids;   // P1b: a partition of one of them goes with it, unnamed
     for (const auto& k: rels) {
-        if (auto t = st.table(k)) oids.insert(t->oid);
-        else if (const auto* v = st.view(k)) oids.insert(v->oid);
+        if (auto t = st.catalog().table(k)) oids.insert(t->oid);
+        else if (const auto* v = st.catalog().view(k)) oids.insert(v->oid);
     }
     for (const auto& k: rels) {
-        if (auto t = st.table(k); t && t->partition() && oids.contains(t->part_parent)) continue;
-        if (auto t = st.table(k)) members.push_back({t->oid, k, {}});
-        else if (const auto* v = st.view(k)) members.push_back({v->oid, k, {}});
-        else if (auto q = st.sequence(k)) {
+        if (auto t = st.catalog().table(k); t && t->partition() && oids.contains(t->part_parent)) continue;
+        if (auto t = st.catalog().table(k)) members.push_back({t->oid, k, {}});
+        else if (const auto* v = st.catalog().view(k)) members.push_back({v->oid, k, {}});
+        else if (auto q = st.catalog().sequence(k)) {
             if (!q->owner) members.push_back({q->oid, k, {}});   // an owned one: its table's
         }
     }
@@ -967,8 +967,8 @@ Expected<std::vector<std::pair<std::string, std::string>>> schema_dependents(Sto
     std::unordered_set<std::string> type_seen;   // the types' dependents' lines
     std::function<Expected<void> (const std::string&, const std::string&)> deps = [&](const std::string& key, const std::string& shown) -> Expected<void> {
         std::vector<std::tuple<uint64_t, std::string, std::string>> next;   // (rid, line's object, its key or "")
-        if (auto t = st.table(key)) {
-            for (const auto& [child, fk]: st.referencing(t->oid)) {
+        if (auto t = st.catalog().table(key)) {
+            for (const auto& [child, fk]: st.catalog().referencing(t->oid)) {
                 const auto ck = rel_key(child->schema, child->name);
                 if (inside.contains(ck)) continue;
                 next.emplace_back(fk->oid, std::format("constraint {} on {}", fk->name, described(st, ck)), std::string());
@@ -1003,7 +1003,7 @@ Expected<std::vector<std::pair<std::string, std::string>>> schema_dependents(Sto
                 std::optional<uint64_t> of;
                 if (d.kind == 't' && d.table) of = d.table->schema;
                 else if (d.kind == 'd' || d.kind == 'c') {
-                    if (auto u = st.user_type_by_rid(d.rid)) of = u->schema;
+                    if (auto u = st.catalog().user_type_by_rid(d.rid)) of = u->schema;
                 }
                 else if (d.kind == 'f') {
                     if (std::ranges::any_of(fns, [&](const auto& f) { return f->oid == d.rid; })) continue;
@@ -1037,11 +1037,11 @@ Expected<std::vector<uint64_t>> body_refs(Storage& st, const Function& f)
         if (x && std::ranges::find(r, x) == r.end()) r.push_back(x);
     };
     auto rel = [&](const std::string& schema, const std::string& name) {
-        const auto key = st.resolve(schema, name);
+        const auto key = st.catalog().resolve(schema, name);
         if (key.empty()) return;
-        if (auto t = st.table(key)) add(t->oid);
-        else if (const auto* v = st.view(key)) add(v->oid);
-        else if (auto q = st.sequence(key)) add(q->oid);
+        if (auto t = st.catalog().table(key)) add(t->oid);
+        else if (const auto* v = st.catalog().view(key)) add(v->oid);
+        else if (auto q = st.catalog().sequence(key)) add(q->oid);
     };
     const bool std_body = f.body_kind == 'r' || f.body_kind == 'a';
     if (std_body) {
@@ -1079,13 +1079,13 @@ Expected<std::vector<uint64_t>> body_refs(Storage& st, const Function& f)
     for (const auto& [sc, n]: called_names(b)) {
         std::vector<uint64_t> schemas;
         if (!sc.empty()) {
-            if (auto o = st.schema_oid(sc)) schemas.push_back(*o);
+            if (auto o = st.catalog().schema_oid(sc)) schemas.push_back(*o);
         }
         else {
-            schemas = st.function_schema_oids();
+            schemas = st.catalog().function_schema_oids();
         }
         for (uint64_t o: schemas) {
-            for (const auto& g: st.functions(o, n)) add(g->oid);
+            for (const auto& g: st.catalog().functions(o, n)) add(g->oid);
         }
     }
     return r;
@@ -1098,7 +1098,7 @@ Expected<void> drop_orphan_functions(Prepared& p, std::vector<std::string>& drop
     auto& st = *p.engine->st;
     for (bool again = true; again;) {
         again = false;
-        const auto c = st.contents();
+        const auto c = st.catalog().contents();
         std::unordered_set<uint64_t> live;
         for (const auto& t: c.tables) live.insert(t->oid);
         for (const auto* v: c.views) live.insert(v->oid);
@@ -1131,7 +1131,7 @@ Expected<void> drop_dependent_functions(Prepared& p, const std::vector<uint64_t>
     while (!todo.empty()) {
         const uint64_t at = todo.back();
         todo.pop_back();
-        for (const auto& f: st.contents().functions) {
+        for (const auto& f: st.catalog().contents().functions) {
             if (std::ranges::find(rids, f->oid) != rids.end() || std::ranges::find(deps, f) != deps.end()) continue;
             const auto rts = f->rowtypes();
             const bool on_type = std::ranges::find(rts, at) != rts.end();
@@ -1398,7 +1398,7 @@ Expected<void> create_function(Prepared& p)
     auto& st = *p.engine->st;
     const Stmt& s = *p.stmt;
     LOGOS_TRY(uint64_t schema, creation_schema(st, s, false));
-    LOGOS_TRY(auto f, function_of_def(s, row_types(st), &st));
+    LOGOS_TRY(auto f, function_of_def(s, row_types(st), &st.catalog()));
     f->schema = schema;
     if (f->language == "plpgsql") {
         LOGOS_TRY_VOID(compile_pl(*p.engine, s, *f, &p.notices));
@@ -1410,7 +1410,7 @@ Expected<void> create_function(Prepared& p)
     const char* what = f->kind == 'p' ? "procedure" : "function";
     const auto identity = function_identity(*f);
     FunctionP old;
-    for (auto& g: st.functions(schema, f->name)) {
+    for (auto& g: st.catalog().functions(schema, f->name)) {
         if (function_identity(*g) == identity) old = g;
     }
     // format_procedure's list: the types apart by "," alone.
@@ -1418,7 +1418,7 @@ Expected<void> create_function(Prepared& p)
     for (size_t k = drop_args.find(", "); k != std::string::npos; k = drop_args.find(", ", k)) drop_args.erase(k + 1, 1);
     for (size_t k = drop_args.find("VARIADIC "); k != std::string::npos; k = drop_args.find("VARIADIC ", k)) drop_args.erase(k, 9);
     // N-R9: format_procedure's name, a temporary function's qualified.
-    const std::string shown_name = Storage::is_temp_schema(st.schema_name(schema)) ? st.schema_name(schema) + "." + f->name : f->name;
+    const std::string shown_name = SessionCatalog::is_temp_schema(st.catalog().schema_name(schema)) ? st.catalog().schema_name(schema) + "." + f->name : f->name;
     const std::string drop_hint = std::format("Use DROP {} {}({}) first.", old && old->kind == 'p' ? "PROCEDURE" : "FUNCTION", shown_name, drop_args);
     if (old) {
         if (!s.or_replace) {
@@ -1464,10 +1464,10 @@ Expected<void> create_function(Prepared& p)
     LOGOS_TRY(f->refs, body_refs(st, *f));
     std::erase(f->refs, old ? old->oid : 0);
     for (uint64_t r: f->refs) {
-        if (!old && Storage::is_temp_id(r)) {
+        if (!old && SessionCatalog::is_temp_id(r)) {
             // dependency.c's notice: the first temporary object.
             std::string what = "function";
-            const auto c = st.contents();
+            const auto c = st.catalog().contents();
             for (const auto& q: c.sequences) {
                 if (q->oid == r) what = "sequence " + q->name;
             }
@@ -1482,7 +1482,7 @@ Expected<void> create_function(Prepared& p)
             break;
         }
     }
-    f->sql = function_sql(*f, st.schema_name(schema));
+    f->sql = function_sql(*f, st.catalog().schema_name(schema));
     // Stored, then its body checked (ProcedureCreate's order: a recursive
     // call finds it); an error undoes the statement.
     const bool check = f->language == "sql" && check_bodies(*p.engine);
@@ -1508,7 +1508,7 @@ Expected<void> drop_function(Prepared& p, Ctx& ctx)
     std::vector<FunctionP> fns;
     for (const auto& r: s.fn_refs) {
         LOGOS_TRY_VOID(schema_usage(*p.engine, r.schema));   // H-R5
-        if (s.if_exists && !r.schema.empty() && !st.schema_oid(r.schema)) {
+        if (s.if_exists && !r.schema.empty() && !st.catalog().schema_oid(r.schema)) {
             // X1: pg_temp of a session with no temporary schema too (PostgreSQL's).
             notice(p, "00000", std::format("schema \"{}\" does not exist, skipping", r.schema));
             continue;
@@ -1569,18 +1569,18 @@ Expected<void> drop_function(Prepared& p, Ctx& ctx)
     }
     std::vector<std::string> dropped;
     for (const auto& f: fns) {
-        if (!st.function(f->oid)) continue;   // a CASCADE's before
+        if (!st.catalog().function(f->oid)) continue;   // a CASCADE's before
         // F5: its triggers (PostgreSQL's normal dependency): 2BP01, or dropped with CASCADE.
         {
             // (relation key, trigger, "table x"), in the triggers' order of creation (PostgreSQL's by OID).
             std::vector<std::tuple<uint64_t, std::string, std::string, std::string>> deps;
             auto of = [&](uint64_t schema, const std::string& name, const std::vector<Trigger>& list, const char* kind) {
                 for (const auto& tr: list) {
-                    if (tr.fn == f->oid) deps.emplace_back(st.pg_oid(tr.oid), rel_key(schema, name), tr.name, std::format("{} {}", kind, name));
+                    if (tr.fn == f->oid) deps.emplace_back(st.catalog().pg_oid(tr.oid), rel_key(schema, name), tr.name, std::format("{} {}", kind, name));
                 }
             };
-            for (const auto& t: st.contents().tables) of(t->schema, t->name, t->triggers, "table");
-            for (const auto* v: st.contents().views) of(v->schema, v->name, v->triggers, "view");
+            for (const auto& t: st.catalog().contents().tables) of(t->schema, t->name, t->triggers, "table");
+            for (const auto* v: st.catalog().contents().views) of(v->schema, v->name, v->triggers, "view");
             std::ranges::sort(deps);
             std::vector<std::tuple<std::string, std::string, std::string>> trs;
             std::string why;
@@ -1619,12 +1619,12 @@ Expected<void> drop_function(Prepared& p, Ctx& ctx)
             };
             std::vector<Dep> deps;
             // P1b: a partitioned table of a key expression calling it.
-            for (const auto& t: st.contents().tables) {
+            for (const auto& t: st.catalog().contents().tables) {
                 if (!t->part_spec) continue;
                 LOGOS_TRY(auto tree, partition_tree(st, t->oid));
                 if (!tree) continue;
                 for (const auto& [o, node]: tree->nodes) {
-                    auto v = st.table(node->key);
+                    auto v = st.catalog().table(node->key);
                     const auto& sp = v ? v->part_spec : t->part_spec;
                     if (!sp) continue;
                     const bool uses = std::ranges::any_of(sp->keys, [&](const ast::PartKeyDef& k) {
@@ -1633,14 +1633,14 @@ Expected<void> drop_function(Prepared& p, Ctx& ctx)
                     if (uses) deps.push_back({o, described(st, node->key), node->key, 't', {}});
                 }
             }
-            for (const auto* v: st.contents().views) {
+            for (const auto* v: st.catalog().contents().views) {
                 if (calls([&](Binder& b) { (void)b.bind_query(*v->query); })) {
                     const auto k = rel_key(v->schema, v->name);
                     deps.push_back({v->oid, described(st, k), k, 'v', {}});
                 }
             }
             // Other functions' argument defaults calling it.
-            for (const auto& g: st.contents().functions) {
+            for (const auto& g: st.catalog().contents().functions) {
                 if (g->oid == f->oid) continue;
                 bool uses = false;
                 for (const auto* a: g->call_args()) {
@@ -1652,7 +1652,7 @@ Expected<void> drop_function(Prepared& p, Ctx& ctx)
                 }
                 if (uses) deps.push_back({g->oid, fn_object(*g), std::to_string(g->oid), 'f', {}});
             }
-            for (const auto& t: st.contents().tables) {
+            for (const auto& t: st.catalog().contents().tables) {
                 const auto k = rel_key(t->schema, t->name);
                 for (const auto& c: t->cols) {
                     if (c.default_ && calls([&](Binder& b) { (void)b.bind_scalar(*c.default_); })) {
@@ -1674,12 +1674,12 @@ Expected<void> drop_function(Prepared& p, Ctx& ctx)
             }
             for (const auto& d: deps) {
                 if (d.kind == 't') {   // P1b: DROP TABLE ... CASCADE of it
-                    auto t = st.table(d.key);
-                    const View* v = t ? nullptr : st.view(d.key);
+                    auto t = st.catalog().table(d.key);
+                    const View* v = t ? nullptr : st.catalog().view(d.key);
                     if (!t && !v) continue;
                     const uint64_t schema = t ? t->schema : v->schema;
                     const std::string name = t ? t->name : v->name;
-                    LOGOS_TRY(auto stmts, parse_sql(std::format("DROP TABLE {}.{} CASCADE", sql_ident(st.schema_name(schema)), sql_ident(name))));
+                    LOGOS_TRY(auto stmts, parse_sql(std::format("DROP TABLE {}.{} CASCADE", sql_ident(st.catalog().schema_name(schema)), sql_ident(name))));
                     const StmtP whole = p.stmt;
                     p.stmt = stmts.at(0);
                     const auto notices = p.notices.size();
@@ -1691,22 +1691,22 @@ Expected<void> drop_function(Prepared& p, Ctx& ctx)
                     continue;
                 }
                 if (d.kind == 'v') {
-                    if (!st.view(d.key)) continue;   // an earlier one's CASCADE took it
+                    if (!st.catalog().view(d.key)) continue;   // an earlier one's CASCADE took it
                     LOGOS_TRY_VOID(drop_relations(st, {d.key}, true, "view", &dropped, true));
                     continue;
                 }
                 if (d.kind == 'f') {
                     const uint64_t g = std::stoull(d.key);
-                    if (!st.function(g)) continue;
+                    if (!st.catalog().function(g)) continue;
                     dropped.push_back(d.line);
                     LOGOS_TRY_VOID(st.drop_function(g));
                     p.engine->fn_bodies.erase(g);
                     continue;
                 }
-                auto t = st.table(d.key);
+                auto t = st.catalog().table(d.key);
                 if (!t) continue;
                 dropped.push_back(d.line);
-                const auto table = std::format("{}.{}", sql_ident(st.schema_name(t->schema)), sql_ident(t->name));
+                const auto table = std::format("{}.{}", sql_ident(st.catalog().schema_name(t->schema)), sql_ident(t->name));
                 LOGOS_TRY_VOID(alter_by_text(st, *t, d.kind == 'd' ? std::format("ALTER TABLE {} ALTER COLUMN {} DROP DEFAULT", table, sql_ident(d.what))
                                                                    : std::format("ALTER TABLE {} DROP CONSTRAINT {}", table, sql_ident(d.what))));
             }
@@ -1790,10 +1790,10 @@ bool when_column(std::string_view text, std::string_view rec, std::string_view c
 // The table a trigger statement names: 42P01, or a relation that has none.
 Expected<std::shared_ptr<const Table>> trigger_table(Storage& st, const Stmt& s, std::string& key)
 {
-    key = st.resolve(s.schema, s.name);
-    const auto shown = Storage::shown(s.schema, s.name);
-    if (auto t = key.empty() ? nullptr : st.table(key)) return std::shared_ptr<const Table>(t);
-    if (!key.empty() && st.view(key)) {
+    key = st.catalog().resolve(s.schema, s.name);
+    const auto shown = SessionCatalog::shown(s.schema, s.name);
+    if (auto t = key.empty() ? nullptr : st.catalog().table(key)) return std::shared_ptr<const Table>(t);
+    if (!key.empty() && st.catalog().view(key)) {
         // CreateTriggerFiringOn's checks of a view's.
         if (s.kind == SK::create_trigger) {
             const auto& d = *s.trig;
@@ -1815,7 +1815,7 @@ Expected<std::shared_ptr<const Table>> trigger_table(Storage& st, const Stmt& s,
         LOGOS_TRY(auto v, view_table(st, key));
         return std::shared_ptr<const Table>(v);
     }
-    if (!key.empty() && st.external(key)) {
+    if (!key.empty() && st.catalog().external(key)) {
         return sql_error("42501", std::format("permission denied: \"{}\" is a system catalog", s.name));
     }
     if (!key.empty()) {
@@ -1832,7 +1832,7 @@ Expected<std::shared_ptr<const Table>> trigger_table(Storage& st, const Stmt& s,
 // by the columns' names.
 Expected<void> clone_trigger(Storage& st, const Trigger& tr, const std::string& ckey, bool replace)
 {
-    auto c = st.table(ckey);
+    auto c = st.catalog().table(ckey);
     if (!c) return sql_error("XX000", "a partition not found");
     Trigger k = tr;
     k.oid = 0;
@@ -1846,7 +1846,7 @@ Expected<void> clone_trigger(Storage& st, const Trigger& tr, const std::string& 
     else {
         LOGOS_TRY_VOID(st.create_trigger(ckey, k, sql));
     }
-    auto c2 = st.table(ckey);
+    auto c2 = st.catalog().table(ckey);
     if (!c2 || !c2->part_spec) return {};
     LOGOS_TRY(auto parts, partition_keys_of(st, *c2));
     for (const auto& pk: parts) {
@@ -1872,7 +1872,7 @@ Expected<void> drop_trigger_clones(Storage& st, const Table& t, const std::strin
 {
     LOGOS_TRY(auto parts, partition_keys_of(st, t));
     for (const auto& pk: parts) {
-        auto c = st.table(pk);
+        auto c = st.catalog().table(pk);
         if (!c) continue;
         auto f = std::ranges::find(c->triggers, name, &Trigger::name);
         if (f == c->triggers.end() || f->parent != name) continue;
@@ -1886,14 +1886,14 @@ Expected<void> drop_trigger_clones(Storage& st, const Table& t, const std::strin
 // `ckey`'s clones of its parent's triggers (and theirs below) dropped.
 Expected<void> partition_trigger_clones_dropped(Storage& st, const std::string& ckey)
 {
-    auto c = st.table(ckey);
+    auto c = st.catalog().table(ckey);
     if (!c) return {};
     std::vector<std::string> names;
     for (const auto& tr: c->triggers) {
         if (!tr.parent.empty()) names.push_back(tr.name);
     }
     for (const auto& n: names) {
-        LOGOS_TRY_VOID(drop_trigger_clones(st, *st.table(ckey), n));
+        LOGOS_TRY_VOID(drop_trigger_clones(st, *st.catalog().table(ckey), n));
         LOGOS_TRY_VOID(st.drop_trigger(ckey, n));
     }
     return {};
@@ -1904,7 +1904,7 @@ Expected<void> rename_trigger_clones(Storage& st, const Table& t, const std::str
 {
     LOGOS_TRY(auto parts, partition_keys_of(st, t));
     for (const auto& pk: parts) {
-        auto c = st.table(pk);
+        auto c = st.catalog().table(pk);
         if (!c) continue;
         auto f = std::ranges::find(c->triggers, from, &Trigger::name);
         if (f == c->triggers.end() || f->parent != from) continue;
@@ -1915,7 +1915,7 @@ Expected<void> rename_trigger_clones(Storage& st, const Table& t, const std::str
         tr.name = to;
         tr.parent = to;
         LOGOS_TRY_VOID(st.replace_trigger(pk, from, tr, trigger_def(st, *c, tr)));
-        LOGOS_TRY_VOID(rename_trigger_clones(st, *st.table(pk), from, to));
+        LOGOS_TRY_VOID(rename_trigger_clones(st, *st.catalog().table(pk), from, to));
     }
     return {};
 }
@@ -1925,7 +1925,7 @@ Expected<void> enable_trigger_clones(Storage& st, const Table& t, const std::str
 {
     LOGOS_TRY(auto parts, partition_keys_of(st, t));
     for (const auto& pk: parts) {
-        auto c = st.table(pk);
+        auto c = st.catalog().table(pk);
         if (!c) continue;
         auto f = std::ranges::find(c->triggers, name, &Trigger::name);
         if (f == c->triggers.end() || f->parent != name) continue;
@@ -1934,7 +1934,7 @@ Expected<void> enable_trigger_clones(Storage& st, const Table& t, const std::str
             tr.enabled = enabled;
             LOGOS_TRY_VOID(st.replace_trigger(pk, name, tr, trigger_def(st, *c, tr)));
         }
-        LOGOS_TRY_VOID(enable_trigger_clones(st, *st.table(pk), name, enabled));
+        LOGOS_TRY_VOID(enable_trigger_clones(st, *st.catalog().table(pk), name, enabled));
     }
     return {};
 }
@@ -1949,7 +1949,7 @@ Expected<void> create_trigger(Prepared& p)
     std::string key;
     LOGOS_TRY(auto t, trigger_table(st, s, key));
     LOGOS_TRY_VOID(not_in_use(p, *t, "CREATE TRIGGER"));
-    if (d.timing == 'i' && !st.view(key)) {
+    if (d.timing == 'i' && !st.catalog().view(key)) {
         return sql_error_detail("42809", std::format("\"{}\" is a table", t->name), "Tables cannot have INSTEAD OF triggers.");
     }
     if (d.referencing && d.row && t->part_spec) {   // P1c3
@@ -2091,7 +2091,7 @@ Expected<void> drop_trigger(Prepared& p)
     auto t = trigger_table(st, s, key);
     if (!t) {
         if (s.if_exists && key.empty()) {
-            notice(p, "00000", std::format("relation \"{}\" does not exist, skipping", Storage::shown(s.schema, s.name)));
+            notice(p, "00000", std::format("relation \"{}\" does not exist, skipping", SessionCatalog::shown(s.schema, s.name)));
             return {};
         }
         return Unexpected(std::move(t.error()));
@@ -2107,7 +2107,7 @@ Expected<void> drop_trigger(Prepared& p)
     // P1c3: a clone of its parent's: 2BP01 (its PARTITION dependency); a parent's: its clones too.
     const auto& tr = *std::ranges::find((*t)->triggers, s.column, &Trigger::name);
     if (!tr.parent.empty()) {
-        auto pt = st.table_of_rid((*t)->part_parent);
+        auto pt = st.catalog().table_of_rid((*t)->part_parent);
         const std::string pn = pt ? pt->name : std::string();
         return sql_error_detail_hint("2BP01", std::format("cannot drop trigger {} on table {} because trigger {} on table {} requires it", s.column, (*t)->name, tr.parent, pn), "",
                               std::format("You can drop trigger {} on table {} instead.", tr.parent, pn));
@@ -2129,14 +2129,14 @@ Expected<void> alter_trigger(Prepared& p)
         return sql_error("42710", std::format("trigger \"{}\" for relation \"{}\" already exists", s.target, t->name));
     }
     if (!it->parent.empty()) {   // P1c3: a clone's name its parent's
-        auto pt = st.table_of_rid(t->part_parent);
+        auto pt = st.catalog().table_of_rid(t->part_parent);
         return sql_error_detail_hint("0A000", std::format("cannot rename trigger \"{}\" on table \"{}\"", s.column, t->name), "",
                               std::format("Rename the trigger on the partitioned table \"{}\" instead.", pt ? pt->name : std::string()));
     }
     Trigger tr = *it;
     tr.name = s.target;
     LOGOS_TRY_VOID(st.replace_trigger(key, s.column, tr, trigger_def(st, *t, tr)));
-    if (t->part_spec) { LOGOS_TRY_VOID(rename_trigger_clones(st, *st.table(key), s.column, s.target)); }   // P1c3
+    if (t->part_spec) { LOGOS_TRY_VOID(rename_trigger_clones(st, *st.catalog().table(key), s.column, s.target)); }   // P1c3
     return {};
 }
 
@@ -2145,7 +2145,7 @@ Expected<void> enable_trigger(Prepared& p, const std::string& key)
 {
     auto& st = *p.engine->st;
     const Stmt& s = *p.stmt;
-    auto t = st.table(key);
+    auto t = st.catalog().table(key);
     if (!s.column.empty() && std::ranges::find(t->triggers, s.column, &Trigger::name) == t->triggers.end()) {
         return sql_error("42704", std::format("trigger \"{}\" for table \"{}\" does not exist", s.column, t->name));
     }
@@ -2157,10 +2157,10 @@ Expected<void> enable_trigger(Prepared& p, const std::string& key)
         const std::string name = tr.name;
         if (tr.enabled != s.target[0]) {
             tr.enabled = s.target[0];
-            LOGOS_TRY_VOID(st.replace_trigger(key, name, tr, trigger_def(st, *st.table(key), tr)));
+            LOGOS_TRY_VOID(st.replace_trigger(key, name, tr, trigger_def(st, *st.catalog().table(key), tr)));
         }
         // P1c3: a row trigger's clones too (not under ONLY), changed or not here.
-        if (t->part_spec && tr.row && !s.only) { LOGOS_TRY_VOID(enable_trigger_clones(st, *st.table(key), name, s.target[0])); }
+        if (t->part_spec && tr.row && !s.only) { LOGOS_TRY_VOID(enable_trigger_clones(st, *st.catalog().table(key), name, s.target[0])); }
     }
     return {};
 }
@@ -2188,7 +2188,7 @@ Expected<void> alter_function(Prepared& p)
         Function probe = *f;
         probe.name = name;
         const auto id = function_identity(probe);
-        for (auto& g: st.functions(schema, name)) {
+        for (auto& g: st.catalog().functions(schema, name)) {
             if (g->oid != f->oid && function_identity(*g) == id) return true;
         }
         return false;
@@ -2196,15 +2196,15 @@ Expected<void> alter_function(Prepared& p)
     if (s.alter_op == "rename") {
         if (s.target == f->name || taken(f->schema, s.target)) {   // N-R9: its own name too (IsThereFunctionInNamespace)
             return sql_error("42723", std::format("{} {}({}) already exists in schema \"{}\"", what, s.target,
-                                                  function_args_text(*f, false, false, false), st.schema_name(f->schema)));
+                                                  function_args_text(*f, false, false, false), st.catalog().schema_name(f->schema)));
         }
         f->name = s.target;
     }
     else if (s.alter_op == "schema") {
-        auto oid = st.schema_oid(s.target);
+        auto oid = st.catalog().schema_oid(s.target);
         if (!oid) return sql_error("3F000", std::format("schema \"{}\" does not exist", s.target));
         // X1: into or out of the temporary schema: the function's store would change.
-        if (Storage::is_temp_schema(st.schema_name(*oid)) != Storage::is_temp_id(f->oid)) {
+        if (SessionCatalog::is_temp_schema(st.catalog().schema_name(*oid)) != SessionCatalog::is_temp_id(f->oid)) {
             return sql_error("0A000", "cannot move objects into or out of temporary schemas");   // N-R9: CheckSetNamespace's
         }
         if (taken(*oid, f->name)) {
@@ -2216,7 +2216,7 @@ Expected<void> alter_function(Prepared& p)
     else if (s.alter_op == "owner") {
         // G7: the new owner a role the user may become.
         LOGOS_TRY(auto to, role_of_spec(*p.engine, s.target));
-        if (st.owner_of(old->oid) == to.first) return {};
+        if (st.catalog().owner_of(old->oid) == to.first) return {};
         LOGOS_TRY_VOID(must_own(*p.engine, old->oid, old->kind == 'p' ? "procedure" : "function", old->name));
         const Who me = current_who(*p.engine);
         if (!can_set_role(st, me, to.first)) return sql_error("42501", std::format("must be able to SET ROLE \"{}\"", to.second));
@@ -2266,7 +2266,7 @@ Expected<void> alter_function(Prepared& p)
             // Its DML now refused at its calls (a non-volatile function's).
         }
     }
-    f->sql = function_sql(*f, st.schema_name(f->schema));
+    f->sql = function_sql(*f, st.catalog().schema_name(f->schema));
     if (f->sql == old->sql) return {};
     p.engine->fn_bodies.erase(f->oid);
     return st.replace_function(std::move(f));
@@ -2339,9 +2339,9 @@ Expected<void> set_constraints(Prepared& p)
         // path's schemas; one not deferrable, or a key's or a check's, 55000.
         for (size_t i = 0; i < s.names.size(); i++) {
             bool found = false;
-            for (const auto& t: st.contents().tables) {
-                const auto schema = st.schema_name(t->schema);
-                const bool on_path = Storage::is_temp_schema(schema) || std::ranges::find(st.search_path(), schema) != st.search_path().end()
+            for (const auto& t: st.catalog().contents().tables) {
+                const auto schema = st.catalog().schema_name(t->schema);
+                const bool on_path = SessionCatalog::is_temp_schema(schema) || std::ranges::find(st.catalog().search_path(), schema) != st.catalog().search_path().end()
                                   || (schema == "pg_catalog");
                 if (!s.schemas[i].empty() ? schema != s.schemas[i] : !on_path) continue;
                 for (const auto& fk: t->fkeys) {

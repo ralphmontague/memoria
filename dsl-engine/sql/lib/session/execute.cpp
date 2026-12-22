@@ -581,7 +581,7 @@ Expected<void> prepare_named(Prepared& p)
     t->stmt = s.inner;
     t->text = s.text;
     for (const auto& n: s.types) {
-        LOGOS_TRY(auto type, type_named(n, p.engine->st.get()));
+        LOGOS_TRY(auto type, type_named(n, &p.engine->st->catalog()));
         t->declared.push_back(type);
     }
     t->fixed_shape = true;
@@ -840,16 +840,16 @@ bool writes(SK k)
 // statement this does not recognize takes the writer, as any other.
 bool temp_only(const Storage& st, const Stmt& s, bool writes_sequences)
 {
-    if (writes_sequences || !st.temp()) return false;
+    if (writes_sequences || !st.catalog().temp()) return false;
     // F5: a temporary table with triggers is not: its functions may write the database's.
     auto temp_rel = [&](const std::string& schema, const std::string& name) {
-        const auto key = st.resolve(schema, name);
-        if (key.empty() || !st.temporary(key)) return false;
-        auto t = st.table(key);
+        const auto key = st.catalog().resolve(schema, name);
+        if (key.empty() || !st.catalog().temporary(key)) return false;
+        auto t = st.catalog().table(key);
         return !t || t->triggers.empty();
     };
     auto own_schema = [&] {
-        return s.temp || s.schema == "pg_temp" || (!s.schema.empty() && st.temp() && s.schema == st.temp()->name);
+        return s.temp || s.schema == "pg_temp" || (!s.schema.empty() && st.catalog().temp() && s.schema == st.catalog().temp()->name);
     };
     switch (s.kind) {
         case SK::insert: case SK::update: case SK::delete_: case SK::merge:
@@ -984,7 +984,7 @@ Expected<void> run_maintenance(Prepared& p)
     // WARNING), REINDEX fails; REINDEX SCHEMA the schema's owner's or
     // pg_maintain's.
     const bool reindex = s.object_kind == "reindex";
-    const bool checks = st.has_roles();
+    const bool checks = st.catalog().has_roles();
     if (reindex) {
         // PB5 (docs/sql-pgboss-design.md): ExecReindex's checks; nothing
         // is rebuilt (an index is its table's always).
@@ -1011,7 +1011,7 @@ Expected<void> run_maintenance(Prepared& p)
         if ((s.target == "database" || s.target == "system") && !s.name.empty() && s.name != database_name(st)) {
             return sql_error("0A000", "can only reindex the currently open database");
         }
-        if (s.target == "schema" && !st.schema_oid(s.name)) {
+        if (s.target == "schema" && !st.catalog().schema_oid(s.name)) {
             return sql_error("3F000", std::format("schema \"{}\" does not exist", s.name));
         }
         if (s.target == "schema" && s.concurrently && (s.name == "pg_catalog" || s.name == "information_schema")) {
@@ -1022,7 +1022,7 @@ Expected<void> run_maintenance(Prepared& p)
     const char* none_msg = s.concurrently ? "table \"{}\" has no indexes that can be reindexed concurrently"
                                           : "table \"{}\" has no indexes to reindex";
     if (reindex && s.target == "schema" && checks) {
-        auto o = st.schema_oid(s.name);
+        auto o = st.catalog().schema_oid(s.name);
         if (!o) return sql_error("3F000", std::format("schema \"{}\" does not exist", s.name));
         if (!has_privs_of(st, current_who(*p.engine), PgMaintain)) {
             LOGOS_TRY_VOID(must_own(*p.engine, *o, "schema", s.name));
@@ -1033,7 +1033,7 @@ Expected<void> run_maintenance(Prepared& p)
         // LookupExplicitNamespace): pg_maintain's MAINTAIN reached a schema it
         // can not use.
         LOGOS_TRY_VOID(schema_usage(*p.engine, s.schemas[i]));
-        const auto key = st.resolve(s.schemas[i], s.names[i]);
+        const auto key = st.catalog().resolve(s.schemas[i], s.names[i]);
         if (key.empty() && reindex && s.target == "index") {
             // PB5: a key's index (a PRIMARY KEY's, a UNIQUE constraint's).
             if (auto [kt, ku] = key_index_named(st, s.schemas[i], s.names[i]); ku) {
@@ -1044,34 +1044,34 @@ Expected<void> run_maintenance(Prepared& p)
             }
         }
         if (key.empty()) {
-            return sql_error("42P01", std::format("relation \"{}\" does not exist", Storage::shown(s.schemas[i], s.names[i])));
+            return sql_error("42P01", std::format("relation \"{}\" does not exist", SessionCatalog::shown(s.schemas[i], s.names[i])));
         }
-        auto t = st.table(key);
+        auto t = st.catalog().table(key);
         if (reindex && (s.target == "index" || s.target == "table")) {
             // N-R8: the lookup callbacks' kinds (RangeVarCallbackForReindexIndex, ReindexTable's).
-            const bool index = !t && std::ranges::any_of(st.contents().indexes, [&](const Index* ix) { return rel_key(ix->schema, ix->name) == key; });
-            if (s.target == "index" && !index && !st.external(key)) {
+            const bool index = !t && std::ranges::any_of(st.catalog().contents().indexes, [&](const Index* ix) { return rel_key(ix->schema, ix->name) == key; });
+            if (s.target == "index" && !index && !st.catalog().external(key)) {
                 return sql_error("42809", std::format("\"{}\" is not an index", s.names[i]));
             }
-            if (s.target == "table" && !t && (index || st.view(key))) {
+            if (s.target == "table" && !t && (index || st.catalog().view(key))) {
                 return sql_error("42809", std::format("\"{}\" is not a table or materialized view", s.names[i]));
             }
         }
-        if (reindex && s.concurrently && !t && st.external(key)) {   // a catalog's relation
+        if (reindex && s.concurrently && !t && st.catalog().external(key)) {   // a catalog's relation
             return sql_error("0A000", "cannot reindex system catalogs concurrently");
         }
         if (!checks) {
             if (reindex && s.target == "table" && t
-                && std::ranges::none_of(st.contents().indexes, [&](const Index* ix) { return ix->table == key; })) {
+                && std::ranges::none_of(st.catalog().contents().indexes, [&](const Index* ix) { return ix->table == key; })) {
                 notice(p, "00000", std::vformat(none_msg, std::make_format_args(t->name)));
             }
             continue;
         }
         const char* what = "table";
         if (!t && reindex && s.target == "index") {
-            for (const Index* ix: st.contents().indexes) {
+            for (const Index* ix: st.catalog().contents().indexes) {
                 if (rel_key(ix->schema, ix->name) == key) {
-                    t = st.table(ix->table);
+                    t = st.catalog().table(ix->table);
                     what = "index";
                     break;
                 }
@@ -1081,7 +1081,7 @@ Expected<void> run_maintenance(Prepared& p)
         auto ok = check_any(*p.engine, t->oid, 'r', priv::maintain, what, s.names[i]);
         if (ok) {
             if (reindex && s.target == "table"
-                && std::ranges::none_of(st.contents().indexes, [&](const Index* ix) { return ix->table == key; })) {
+                && std::ranges::none_of(st.catalog().contents().indexes, [&](const Index* ix) { return ix->table == key; })) {
                 notice(p, "00000", std::vformat(none_msg, std::make_format_args(t->name)));
             }
             continue;
@@ -1149,7 +1149,7 @@ Expected<void> control_checkpoint(Prepared& p)
     [[maybe_unused]] auto& st = *p.engine->st;
     [[maybe_unused]] const Stmt& s = *p.stmt;
     // CL7: a superuser's or pg_checkpoint's member's (ExecCheckpoint's).
-    if (st.has_roles() && !has_privs_of(st, current_who(*p.engine), PgCheckpoint)) {
+    if (st.catalog().has_roles() && !has_privs_of(st, current_who(*p.engine), PgCheckpoint)) {
         return sql_error_detail_hint("42501", "permission denied to execute CHECKPOINT command",
                                      "Only roles with privileges of the \"pg_checkpoint\" role may execute this command.", "");
     }
@@ -1370,7 +1370,7 @@ Expected<void> execute_statement(Prepared& p)
 {
     auto& st = *p.engine->st;
     LOGOS_TRY_VOID(st.refresh());   // another session's committed DDL: its plan bound again below
-    st.set_creator(st.has_roles() ? current_who(*p.engine).rid : 0);   // G7: the objects it makes are the current user's
+    st.set_creator(st.catalog().has_roles() ? current_who(*p.engine).rid : 0);   // G7: the objects it makes are the current user's
     const Stmt& s = *p.stmt;
     p.rows.clear();
     p.next = 0;

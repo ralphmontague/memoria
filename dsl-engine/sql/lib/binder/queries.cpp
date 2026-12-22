@@ -1257,7 +1257,7 @@ Expected<BExprP> Binder::domain_checked(BExprP v, const UserType& d, int mode)
     std::vector<const UserType*> chain{&d};
     std::vector<std::shared_ptr<const UserType>> keep;
     while (chain.front()->parent) {
-        auto p = st_.user_type_by_rid(chain.front()->parent);
+        auto p = st_.catalog().user_type_by_rid(chain.front()->parent);
         if (!p) break;
         keep.push_back(p);
         chain.insert(chain.begin(), p.get());
@@ -1322,7 +1322,7 @@ Expected<BExprP> Binder::bind_field_assignment(SqlType type, BExprP base, const 
 Expected<void> Binder::literal_domain_check(const BExprP& v, uint64_t domain, bool elements, ast::Pos pos)
 {
     if (!v || v->kind != BK::constant) return {};
-    auto d = st_.user_type_by_rid(domain);
+    auto d = st_.catalog().user_type_by_rid(domain);
     if (!d) return {};
     LOGOS_TRY(auto c, domain_checked(v, *d, elements ? 1 : 0));
     std::vector<Value> none;
@@ -1596,7 +1596,7 @@ Expected<Binder::Checks> Binder::bind_checks(const Table& t)
     for (size_t i = 0; i < t.cols.size(); i++) {
         const auto& col = t.cols[i];
         if (!col.domain_elem) continue;
-        auto d = st_.user_type_by_rid(col.domain_elem);
+        auto d = st_.catalog().user_type_by_rid(col.domain_elem);
         if (!d) continue;
         auto v = mk(BK::column, col.type);
         v->index = int(i);
@@ -1607,7 +1607,7 @@ Expected<Binder::Checks> Binder::bind_checks(const Table& t)
     for (const auto& col: t.cols) {
         if (!col.domain) continue;
         std::vector<std::shared_ptr<const UserType>> chain;
-        for (auto d = st_.user_type_by_rid(col.domain); d; d = d->parent ? st_.user_type_by_rid(d->parent) : nullptr) {
+        for (auto d = st_.catalog().user_type_by_rid(col.domain); d; d = d->parent ? st_.catalog().user_type_by_rid(d->parent) : nullptr) {
             chain.insert(chain.begin(), d);
         }
         // (H-R3: an array's elements: their domain's checks, by domain_check.)
@@ -1630,7 +1630,7 @@ Expected<Binder::Checks> Binder::bind_checks(const Table& t)
         s.no_aggs = "check constraints";
         Rel rel;
         rel.alias = t.name;
-        rel.schema = st_.schema_name(t.schema);
+        rel.schema = st_.catalog().schema_name(t.schema);
         for (const auto& col: t.cols) {
             rel.cols.push_back(col.name);
             rel.types.push_back(col.type);
@@ -1649,7 +1649,7 @@ Expected<Binder::Checks> Binder::bind_checks(const Table& t)
 void Binder::need_relation(uint64_t rid, char kind, std::string_view what, std::string_view name, std::shared_ptr<const Table> t,
                            std::shared_ptr<std::vector<uint8_t>> read)
 {
-    if (!st_.has_roles() && !collect_relations) return;   // the bootstrap superuser alone (a role made: plans bound again)
+    if (!st_.catalog().has_roles() && !collect_relations) return;   // the bootstrap superuser alone (a role made: plans bound again)
     PermNeed n;
     n.rid = rid;
     n.kind = kind;
@@ -1669,9 +1669,9 @@ void Binder::need_relation(uint64_t rid, char kind, std::string_view what, std::
 // at its creation. pg_catalog and information_schema: PUBLIC's.
 void Binder::need_schema(uint64_t schema, uint32_t pos)
 {
-    if (!st_.has_roles() || !perm_as_.empty()) return;
-    const std::string name = st_.schema_name(schema);
-    if (name == "pg_catalog" || name == "information_schema" || Storage::is_temp_schema(name)) return;
+    if (!st_.catalog().has_roles() || !perm_as_.empty()) return;
+    const std::string name = st_.catalog().schema_name(schema);
+    if (name == "pg_catalog" || name == "information_schema" || SessionCatalog::is_temp_schema(name)) return;
     if (std::ranges::any_of(perms, [&](const PermNeed& x) { return x.kind == 'n' && x.rid == schema; })) return;
     PermNeed n;
     n.rid = schema;
@@ -1685,10 +1685,10 @@ void Binder::need_schema(uint64_t schema, uint32_t pos)
 
 void Binder::need_literal_schema(const BExpr& lit)
 {
-    if (!st_.has_roles() || !perm_as_.empty() || lit.val.null) return;
+    if (!st_.catalog().has_roles() || !perm_as_.empty() || lit.val.null) return;
     const auto parts = name_parts(lit.val.s);
     if (parts.size() != 2) return;
-    auto o = st_.schema_oid(parts[0]);
+    auto o = st_.catalog().schema_oid(parts[0]);
     if (!o) return;
     const auto it = literal_pos_.find(&lit);
     need_schema(*o, it != literal_pos_.end() ? uint32_t(it->second.second) : 0);
@@ -1696,8 +1696,8 @@ void Binder::need_literal_schema(const BExpr& lit)
 
 void Binder::need_function(const Function& f)
 {
-    if (!temp_function && Storage::is_temp_id(f.oid)) temp_function = &f;
-    if (!st_.has_roles()) return;
+    if (!temp_function && SessionCatalog::is_temp_id(f.oid)) temp_function = &f;
+    if (!st_.catalog().has_roles()) return;
     PermNeed n;
     n.rid = f.oid;
     n.kind = 'f';
@@ -1736,7 +1736,7 @@ Expected<void> Binder::push_target(Scope& s, const Table& t, const std::string& 
     const Table& bt = tv ? *tv->table : t;
     Rel rel;
     rel.alias = alias.empty() ? bt.name : alias;
-    if (alias.empty()) rel.schema = st_.schema_name(bt.schema);
+    if (alias.empty()) rel.schema = st_.catalog().schema_name(bt.schema);
     for (const auto& c: bt.cols) {
         rel.cols.push_back(c.name);
         rel.types.push_back(c.type);
@@ -1745,7 +1745,7 @@ Expected<void> Binder::push_target(Scope& s, const Table& t, const std::string& 
     rel.offset = offset;
     // H-R4: its tableoid (a generation expression's, a check's); a table not
     // yet made has none (its 1 a placeholder: the definition's check only).
-    rel.table_oid = bt.oid ? st_.pg_oid(bt.oid) : 0;
+    rel.table_oid = bt.oid ? st_.catalog().pg_oid(bt.oid) : 0;
     if (!rel.table_oid) rel.table_oid = 1;
     const int width = offset + int(bt.cols.size());
     s.width = std::max(s.width, width);
@@ -1775,7 +1775,7 @@ Expected<void> Binder::push_target(Scope& s, const Table& t, const std::string& 
         auto saved = cte_env_;
         cte_env_.clear();
         view_depth_++;
-        perm_as_.push_back(lv.view->security_invoker() ? AsInvoker : st_.owner_of(lv.view->oid));
+        perm_as_.push_back(lv.view->security_invoker() ? AsInvoker : st_.catalog().owner_of(lv.view->oid));
         auto bound = [&]() -> Expected<void> {
             for (const auto& it: q.items) {
                 if (!it.expr) {   // '*': the relation's columns
@@ -1809,7 +1809,7 @@ Expected<void> Binder::push_target(Scope& s, const Table& t, const std::string& 
         }
         else {
             next.alias = alias.empty() ? lv.view->name : alias;
-            if (alias.empty()) next.schema = st_.schema_name(lv.view->schema);
+            if (alias.empty()) next.schema = st_.catalog().schema_name(lv.view->schema);
         }
         rel = std::move(next);
     }
@@ -1856,14 +1856,14 @@ const char* Binder::view_level(const View& v, bool check_cols, ViewLevel& out)
     std::shared_ptr<const Table> rt;
     if (!q.is_values && q.from.size() == 1 && q.from[0]->kind == ast::TableRef::K::table) {
         const auto& f = *q.from[0];
-        out.key = st_.resolve(f.schema, f.name);
-        if (auto t = st_.table(out.key); t && !t->matview()) rt = t;
-        else if (st_.view(out.key)) {
+        out.key = st_.catalog().resolve(f.schema, f.name);
+        if (auto t = st_.catalog().table(out.key); t && !t->matview()) rt = t;
+        else if (st_.catalog().view(out.key)) {
             auto vt = view_table(st_, out.key);
             if (vt) rt = *vt;
         }
         out.ref = f.alias.empty() ? f.name : f.alias;
-        if (f.alias.empty() && rt) out.ref_schema = st_.schema_name(rt->schema);
+        if (f.alias.empty() && rt) out.ref_schema = st_.catalog().schema_name(rt->schema);
     }
     // Its aggregates, window functions, set-returning functions: its items
     // bound over the relation (over none, read from the text).
@@ -1911,7 +1911,7 @@ const char* Binder::view_level(const View& v, bool check_cols, ViewLevel& out)
     if (!rt) return not_single;
     // Its columns: a bare column of the relation each, or why not.
     // (A view being made, CREATE VIEW's: its names from its text.)
-    auto shape = st_.view(rel_key(v.schema, v.name)) == &v ? view_table(st_, rel_key(v.schema, v.name)) : Expected<std::shared_ptr<Table>>{};
+    auto shape = st_.catalog().view(rel_key(v.schema, v.name)) == &v ? view_table(st_, rel_key(v.schema, v.name)) : Expected<std::shared_ptr<Table>>{};
     bool any = false;
     auto add = [&](std::string name, int src, const char* why) {
         const size_t k = out.cols.size();
@@ -1980,8 +1980,8 @@ namespace binder_impl {
 int updatable_events(Storage& st, std::string_view key, bool include_triggers, const std::vector<int>* cols, int depth)
 {
     constexpr int all = 8 | 4 | 16;
-    if (auto t = st.table(key)) return t->matview() ? 0 : all;
-    const View* v = st.view(key);
+    if (auto t = st.catalog().table(key)) return t->matview() ? 0 : all;
+    const View* v = st.catalog().view(key);
     if (!v || depth > 100) return 0;
     int events = 0;
     if (include_triggers) {
@@ -2003,7 +2003,7 @@ int updatable_events(Storage& st, std::string_view key, bool include_triggers, c
         if (lv.src[c] >= 0 && (!cols || std::ranges::find(*cols, int(c)) != cols->end())) updatable.push_back(lv.src[c]);
     }
     int auto_events = updatable.empty() ? 16 : all;   // DELETE needs no column
-    if (!st.table(lv.key)) auto_events &= updatable_events(st, lv.key, include_triggers, &updatable, depth + 1);
+    if (!st.catalog().table(lv.key)) auto_events &= updatable_events(st, lv.key, include_triggers, &updatable, depth + 1);
     return events | auto_events;
 }
 }   // namespace binder_impl
@@ -2019,7 +2019,7 @@ const bool updatable_events_set = (relation_updatable_events_of = relation_updat
 
 Expected<std::shared_ptr<TargetView>> target_view_of(Storage& st, std::string_view key, char cmd)
 {
-    const View* v = key.empty() ? nullptr : st.view(key);
+    const View* v = key.empty() ? nullptr : st.catalog().view(key);
     if (!v) return std::shared_ptr<TargetView>();
     auto tv = std::make_shared<TargetView>();
     tv->cmd = cmd;
@@ -2036,11 +2036,11 @@ Expected<std::shared_ptr<TargetView>> target_view_of(Storage& st, std::string_vi
         if (const char* why = b.view_level(*cur, cmd != 'd', lv)) return view_not_updatable_error(*cur, cmd, why);
         const std::string next = lv.key;
         tv->levels.push_back(std::move(lv));
-        if (auto t = st.table(next)) {
+        if (auto t = st.catalog().table(next)) {
             tv->table = std::move(t);
             break;
         }
-        cur = st.view(next);
+        cur = st.catalog().view(next);
         // A view below with INSTEAD OF triggers of the event: they write
         // (PostgreSQL's rewriter stops at it).
         const uint8_t ev = cmd == 'i' ? ast::TrigInsert : cmd == 'u' ? ast::TrigUpdate : ast::TrigDelete;
@@ -2098,7 +2098,7 @@ ast::ExprP domain_check_over(const ast::ExprP& check, const std::string& col)
 
 Expected<std::shared_ptr<Table>> view_table(Storage& st, std::string_view key)
 {
-    const View* v = st.view(key);
+    const View* v = st.catalog().view(key);
     if (!v) return std::shared_ptr<Table>();
     TextPool pool;
     std::vector<SqlType> pts;

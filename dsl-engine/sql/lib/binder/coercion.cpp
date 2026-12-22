@@ -350,9 +350,9 @@ std::optional<std::pair<Fn, int>> Binder::trgm_function(std::string_view name) c
     }
     for (const auto& [n, f]: Functions) {
         if (n != bare) continue;
-        auto x = st_.extension("pg_trgm");
+        auto x = st_.catalog().extension("pg_trgm");
         if (!x) return std::nullopt;
-        if (!schema.empty() ? st_.schema_name(x->schema) != schema : !trgm_on_path(x->schema)) return std::nullopt;
+        if (!schema.empty() ? st_.catalog().schema_name(x->schema) != schema : !trgm_on_path(x->schema)) return std::nullopt;
         if (used_exts) {
             const std::string_view args = f.second == 0 ? "" : f.first == Fn::trgm_set_limit ? "real" : f.second == 1 ? "text" : "text,text";
             used_exts->push_back(std::format("function {}({})", n, args));
@@ -364,7 +364,7 @@ std::optional<std::pair<Fn, int>> Binder::trgm_function(std::string_view name) c
 
 bool Binder::trgm_on_path(uint64_t schema) const
 {
-    return std::ranges::contains(st_.function_schema_oids(), schema);
+    return std::ranges::contains(st_.catalog().function_schema_oids(), schema);
 }
 
 // R1: pg_trgm's operators on text while the extension is on: their functions.
@@ -390,9 +390,9 @@ std::optional<Fn> Binder::trgm_operator(std::string_view op) const
     }
     for (const auto& [o, f]: Operators) {
         if (o != bare) continue;
-        auto x = st_.extension("pg_trgm");
+        auto x = st_.catalog().extension("pg_trgm");
         if (!x) return std::nullopt;
-        if (!schema.empty() ? st_.schema_name(x->schema) != schema : !trgm_on_path(x->schema)) return std::nullopt;
+        if (!schema.empty() ? st_.catalog().schema_name(x->schema) != schema : !trgm_on_path(x->schema)) return std::nullopt;
         if (used_exts) used_exts->push_back(std::format("operator {}(text,text)", o));
         return f;
     }

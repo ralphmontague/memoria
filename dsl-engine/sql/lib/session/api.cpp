@@ -24,7 +24,7 @@ namespace session_impl {
 std::function<bool (uint64_t)> keys_hook(Engine& e)
 {
     return [ep = &e](uint64_t rid) {
-        auto t = ep->st->table_of_rid(rid);
+        auto t = ep->st->catalog().table_of_rid(rid);
         if (!t || !t->rls) return false;
         auto on = rls_applies_for(*ep, rid, std::nullopt, true);
         return on && *on;
@@ -56,7 +56,7 @@ Storage::WaitHooks wait_hook(Engine& e)
         if (on && !me.waits_since) me.waits_since = wall_clock_tstz();
         if (!on) me.waits_since = 0;
     };
-    h.deadlock = [&e] { return adv::deadlock(*e.registry, session_of(e), e.st->database_oid()); };
+    h.deadlock = [&e] { return adv::deadlock(*e.registry, session_of(e), e.st->catalog().database_oid()); };
     h.deadlock_after = [&e] {
         auto it = e.settings.find("deadlock_timeout");
         return timeout_of(it == e.settings.end() ? std::string_view("1s") : std::string_view(it->second));
@@ -111,8 +111,8 @@ Expected<Database> Database::open(std::string_view path, StoreKind kind)
     e->st->keys_hidden = keys_hook(*e);
     Database db(std::move(e));
     // The temporary schemas a process left (it ended before its sessions did).
-    for (const auto& [name, oid]: db.e_->st->contents().schemas) {
-        if (Storage::is_temp_schema(name)) {
+    for (const auto& [name, oid]: db.e_->st->catalog().contents().schemas) {
+        if (SessionCatalog::is_temp_schema(name)) {
             LOGOS_TRY_VOID(db.exec(std::format("DROP SCHEMA {} CASCADE", sql_ident(name))));
         }
     }
@@ -209,7 +209,7 @@ Expected<void> Database::close()
 void Database::drop_session_store()
 {
     auto& st = *e_->st;
-    if (!st.temp() || st.in_transaction()) return;
+    if (!st.catalog().temp() || st.in_transaction()) return;
     // Its relations, their ON COMMIT actions and the store go.
     st.set_temp(nullptr);
 }
@@ -261,7 +261,7 @@ bool Database::in_transaction() const
 
 bool Database::portable() const
 {
-    const auto& t = e_->st->temp();
+    const auto& t = e_->st->catalog().temp();
     return !e_->st->in_transaction() && !(t && !t->name.empty());
 }
 
@@ -399,13 +399,13 @@ bool Database::Settings::has_temp() const
 
 Database::Settings Database::settings() const
 {
-    return Settings{e_->st->search_path(), e_->settings, e_->cursors, e_->prepared, e_->st->temp(), e_->session,
-                    e_->local_saved, e_->local_search_path, e_->registry, e_->st->database_oid()};
+    return Settings{e_->st->catalog().search_path(), e_->settings, e_->cursors, e_->prepared, e_->st->catalog().temp(), e_->session,
+                    e_->local_saved, e_->local_search_path, e_->registry, e_->st->catalog().database_oid()};
 }
 
 void Database::set_settings(Settings s)
 {
-    if (s.search_path != e_->st->search_path()) e_->st->set_search_path(std::move(s.search_path));
+    if (s.search_path != e_->st->catalog().search_path()) e_->st->set_search_path(std::move(s.search_path));
     auto user = [](const std::map<std::string, std::string>& m) {
         auto it = m.find("session_authorization");
         return it == m.end() ? std::string_view() : std::string_view(it->second);
@@ -594,7 +594,7 @@ Expected<std::string> Database::show(std::string_view name) const
 
 std::optional<Database::LoginRole> Database::login_role(std::string_view user) const
 {
-    auto r = e_->st->role(user);
+    auto r = e_->st->catalog().role(user);
     if (!r) return std::nullopt;
     LoginRole l;
     l.login = r->login;
@@ -635,15 +635,15 @@ size_t Database::sessions_of(std::string_view user) const
 bool Database::role_member(std::string_view user, std::string_view role) const
 {
     const Storage& st = *e_->st;
-    auto u = st.role(user);
-    auto r = st.role(role);
+    auto u = st.catalog().role(user);
+    auto r = st.catalog().role(role);
     return u && r && member_of(st, u->oid, r->oid, 'm');
 }
 
 Database::LoginDatabase Database::login_database() const
 {
     LoginDatabase l;
-    if (auto a = e_->st->db_attrs(e_->st->database_oid())) {
+    if (auto a = e_->st->catalog().db_attrs(e_->st->catalog().database_oid())) {
         l.allow = a->allowconn;
         l.connlimit = a->connlimit;
     }
@@ -664,9 +664,9 @@ std::vector<std::pair<std::string, std::string>> Database::login_settings(std::s
         }
     };
     const Storage& st = *e_->st;
-    auto role = st.role(user);
-    auto all = st.db_attrs(0);
-    auto db = st.db_attrs(st.database_oid());
+    auto role = st.catalog().role(user);
+    auto all = st.catalog().db_attrs(0);
+    auto db = st.catalog().db_attrs(st.catalog().database_oid());
     if (all) put(all->config);
     if (db) put(db->config);
     if (role) {
@@ -713,7 +713,7 @@ void each_reported_of(const std::map<std::string, std::string>& values, const st
 std::vector<std::pair<std::string, std::string>> Database::reported() const
 {
     std::vector<std::pair<std::string, std::string>> r;
-    each_reported_of(e_->settings, e_->st->search_path(), [&](std::string_view k, std::string_view v) { r.emplace_back(k, v); });
+    each_reported_of(e_->settings, e_->st->catalog().search_path(), [&](std::string_view k, std::string_view v) { r.emplace_back(k, v); });
     return r;
 }
 
@@ -731,7 +731,7 @@ void Database::each_reported(const Settings& s, const std::function<void(std::st
 
 void Database::each_reported(const std::function<void(std::string_view, std::string_view)>& fn) const
 {
-    each_reported_of(e_->settings, e_->st->search_path(), fn);
+    each_reported_of(e_->settings, e_->st->catalog().search_path(), fn);
 }
 
 Expected<void> Database::attach(std::string name, std::shared_ptr<const tables::Relation> rel)
@@ -1061,15 +1061,15 @@ bool same_role_attributes(const Role& a, const Role& b)
 Expected<void> take_own_roles(Engine& e, uint32_t joined_as)
 {
     Storage& st = *e.st;
-    const auto own = st.own_roles();
-    const auto attrs = st.own_db_attrs();
+    const auto own = st.catalog().own_roles();
+    const auto attrs = st.catalog().own_db_attrs();
     if (own.empty() && attrs.empty()) return {};
     const std::string db = database_name(st);
     auto log = [&](const std::string& m) { std::fprintf(stderr, "memoria: database %s: %s\n", db.c_str(), m.c_str()); };
     LOGOS_TRY_VOID(st.begin_statement(true));
     auto r = [&]() -> Expected<void> {
         LOGOS_TRY_VOID(st.writing());
-        const std::string boot = st.bootstrap_name("");
+        const std::string boot = st.catalog().bootstrap_name("");
         std::unordered_map<uint64_t, uint64_t> map;   // own RID: the cluster's
         for (const auto& x: own) {
             if (is_predef_rid(x->oid)) {
@@ -1081,7 +1081,7 @@ Expected<void> take_own_roles(Engine& e, uint32_t joined_as)
                 log(std::format("role \"{}\" is the cluster's bootstrap superuser", x->name));
                 continue;
             }
-            if (auto c = st.role(x->name)) {
+            if (auto c = st.catalog().role(x->name)) {
                 map[x->oid] = c->oid;
                 if (!same_role_attributes(*c, *x)) log(std::format("role \"{}\": the cluster's attributes kept (this database's differ)", x->name));
                 continue;
@@ -1100,7 +1100,7 @@ Expected<void> take_own_roles(Engine& e, uint32_t joined_as)
         for (const auto& x: own) {
             const uint64_t target = map.at(x->oid);
             if (x->members.empty() || !target) continue;
-            auto c = st.role_by_rid(target);
+            auto c = st.catalog().role_by_rid(target);
             if (!c) continue;
             Role n = *c;
             for (Role::Member m: x->members) {
@@ -1114,7 +1114,7 @@ Expected<void> take_own_roles(Engine& e, uint32_t joined_as)
                 // the role already a member of its new member). Each file was
                 // loop-free alone; together they made one.
                 if (member_of(st, target, m.member, 'm')) {
-                    auto mr = st.role_by_rid(m.member);
+                    auto mr = st.catalog().role_by_rid(m.member);
                     const std::string mn = mr ? mr->name : std::to_string(m.member);
                     log(std::format("role \"{}\" not made a member of role \"{}\": \"{}\" is a member of \"{}\"", mn, c->name, c->name, mn));
                     continue;
@@ -1145,12 +1145,12 @@ Expected<void> take_own_roles(Engine& e, uint32_t joined_as)
             v = std::move(out);
             return changed;
         };
-        for (const auto& [rid, owner]: st.owners()) {
+        for (const auto& [rid, owner]: st.catalog().owners()) {
             if (to(owner) != owner) { LOGOS_TRY_VOID(st.set_owner(rid, to(owner))); }
         }
-        for (uint64_t rid: st.acl_objects()) {
+        for (uint64_t rid: st.catalog().acl_objects()) {
             if (is_db_rid(rid)) continue;
-            auto a = st.acl_of(rid);
+            auto a = st.catalog().acl_of(rid);
             if (!a) continue;
             Acl n = *a;
             bool changed = false;
@@ -1159,7 +1159,7 @@ Expected<void> take_own_roles(Engine& e, uint32_t joined_as)
             if (changed) { LOGOS_TRY_VOID(st.set_acl(rid, std::move(n))); }
         }
         {
-            auto d = st.default_acls();
+            auto d = st.catalog().default_acls();
             bool changed = false;
             for (auto& x: d) {
                 const uint64_t r2 = to(x.role);
@@ -1170,7 +1170,7 @@ Expected<void> take_own_roles(Engine& e, uint32_t joined_as)
             if (changed) { LOGOS_TRY_VOID(st.set_default_acls(std::move(d))); }
         }
         std::vector<std::pair<std::string, Policy>> policies;
-        for (const auto& t: st.contents().tables) {
+        for (const auto& t: st.catalog().contents().tables) {
             for (const auto& pol: t->policies) policies.emplace_back(rel_key(t->schema, t->name), pol);
         }
         for (auto& [key, pol]: policies) {
@@ -1194,13 +1194,13 @@ Expected<void> take_own_roles(Engine& e, uint32_t joined_as)
         // The database's attributes (and ALTER ROLE ALL's): the cluster's
         // when it has some already.
         for (const auto& a: attrs) {
-            if (st.db_attrs(a->datoid == joined_as ? st.database_oid() : a->datoid)) {
+            if (st.catalog().db_attrs(a->datoid == joined_as ? st.catalog().database_oid() : a->datoid)) {
                 log(std::format("the attributes of database OID {}: the cluster's kept", a->datoid));
                 continue;
             }
             DbAttrs n = *a;
             n.rid = 0;
-            if (n.datoid == joined_as) n.datoid = st.database_oid();   // H-R15: renumbered at the join
+            if (n.datoid == joined_as) n.datoid = st.catalog().database_oid();   // H-R15: renumbered at the join
             n.owner = to(n.owner);
             if (n.acl) {
                 Acl x = *n.acl;
@@ -1224,14 +1224,14 @@ Expected<void> take_own_roles(Engine& e, uint32_t joined_as)
 Expected<void> Database::set_cluster(const Database& cluster)
 {
     StackAnchor anchor;
-    const uint32_t before = e_->st->database_oid();
+    const uint32_t before = e_->st->catalog().database_oid();
     LOGOS_TRY_VOID(e_->st->set_cluster(*cluster.e_->st));
     return take_own_roles(*e_, before);
 }
 
 bool Database::decided(const UUID& mark) const
 {
-    return e_->st->decided(mark);
+    return e_->st->catalog().decided(mark);
 }
 
 void Database::set_two_phase_hook(std::function<void (int step)> fn)
@@ -1252,7 +1252,7 @@ Expected<void> Database::set_cluster_superuser(std::string name)
 
 std::string Database::cluster_superuser() const
 {
-    return e_->st->cluster_superuser();
+    return e_->st->catalog().cluster_superuser();
 }
 
 size_t Database::role_references(uint64_t rid) const
@@ -1262,7 +1262,7 @@ size_t Database::role_references(uint64_t rid) const
 
 uint32_t Database::database_oid() const
 {
-    return e_->st->database_oid();
+    return e_->st->catalog().database_oid();
 }
 
 Expected<void> Database::set_database_oid(uint32_t oid)
@@ -1277,7 +1277,7 @@ Expected<void> Database::set_database_oid(uint32_t oid)
 
 std::string Database::locale() const
 {
-    return e_->st->ctype_utf8() ? "C.UTF-8" : "C";
+    return e_->st->catalog().ctype_utf8() ? "C.UTF-8" : "C";
 }
 
 Expected<void> Database::set_locale(std::string_view locale)

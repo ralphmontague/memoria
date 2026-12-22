@@ -768,12 +768,12 @@ uint32_t find_procedure(Storage& st, std::string_view schema, std::string_view n
 {
     std::vector<uint64_t> schemas;
     if (!schema.empty()) {
-        auto o = st.schema_oid(schema);
+        auto o = st.catalog().schema_oid(schema);
         if (!o) return 0;
         schemas.push_back(*o);
     }
     else {
-        schemas = st.function_schema_oids();
+        schemas = st.catalog().function_schema_oids();
     }
     for (uint64_t sc: schemas) {
         if (sc == PgCatalogOid && args.size() == 1 && args[0] == CstringOid) {
@@ -781,8 +781,8 @@ uint32_t find_procedure(Storage& st, std::string_view schema, std::string_view n
                 if (p.name == name) return p.oid;
             }
         }
-        for (const auto& f: st.functions(sc, name)) {
-            if (std::ranges::equal(fn_signature_oids(st, *f), args)) return st.pg_oid(f->oid);
+        for (const auto& f: st.catalog().functions(sc, name)) {
+            if (std::ranges::equal(fn_signature_oids(st, *f), args)) return st.catalog().pg_oid(f->oid);
         }
     }
     return 0;
@@ -798,11 +798,11 @@ std::string procedure_out(uint32_t oid, Storage& st)
     for (const auto& p: pg_procs()) {
         if (p.oid == oid) return std::string(p.name) + "(cstring)";
     }
-    auto f = st.function_of_pg_oid(oid);
+    auto f = st.catalog().function_of_pg_oid(oid);
     if (!f) return {};
     const auto args = fn_signature_oids(st, *f);
     std::string r = find_procedure(st, {}, f->name, args) == oid ? sql_ident(f->name)
-                                                                  : sql_ident(st.schema_name(f->schema)) + "." + sql_ident(f->name);
+                                                                  : sql_ident(st.catalog().schema_name(f->schema)) + "." + sql_ident(f->name);
     r += '(';
     for (size_t i = 0; i < args.size(); i++) {
         if (i) r += ',';
@@ -821,26 +821,26 @@ std::string reg_out(TypeId t, uint32_t oid, Storage& st)
             if (const auto* found = relation_ref(st, oid)) {
                 const auto& r = *found;
                 // Qualified when the search path would not find it by its name.
-                const auto schema = st.schema_name(r.schema);
-                const auto& path = st.search_path();
+                const auto schema = st.catalog().schema_name(r.schema);
+                const auto& path = st.catalog().search_path();
                 const bool on_path = r.schema == PgCatalogOid || std::ranges::find(path, schema) != path.end();
-                if (st.resolve({}, r.name) == rel_key(r.schema, r.name) || (r.kind == 'i' && on_path && st.resolve({}, r.name).empty())) {
+                if (st.catalog().resolve({}, r.name) == rel_key(r.schema, r.name) || (r.kind == 'i' && on_path && st.catalog().resolve({}, r.name).empty())) {
                     return sql_ident(r.name);
                 }
                 return sql_ident(schema) + "." + sql_ident(r.name);
             }
             return {};
         case TypeId::regnamespace: {
-            const auto rid = st.rid_of_pg_oid(oid);
-            if (!rid || st.schema_name(*rid).empty()) return {};
-            return sql_ident(st.schema_name(*rid));
+            const auto rid = st.catalog().rid_of_pg_oid(oid);
+            if (!rid || st.catalog().schema_name(*rid).empty()) return {};
+            return sql_ident(st.catalog().schema_name(*rid));
         }
         case TypeId::regtype: {
             if (auto p = pseudo_type_name(oid); !p.empty()) return std::string(p);
-            if (auto u = st.user_type_of_pg_oid(oid); u && u->kind == 'd') {   // G3b
+            if (auto u = st.catalog().user_type_of_pg_oid(oid); u && u->kind == 'd') {   // G3b
                 return visible_type_name(u->shown.empty() ? u->name : u->shown, u->schema == PublicOid);
             }
-            auto ty = st.type_of_pg_oid(oid);
+            auto ty = st.catalog().type_of_pg_oid(oid);
             return ty ? type_name(*ty) : std::string{};
         }
         case TypeId::regproc:
@@ -849,14 +849,14 @@ std::string reg_out(TypeId t, uint32_t oid, Storage& st)
             }
             if (oid == 3752) return "tsvector_update_trigger";          // FTS2: the built-in triggers' (Trigger::builtin)
             if (oid == 3753) return "tsvector_update_trigger_column";
-            if (auto f = st.function_of_pg_oid(oid)) return sql_ident(f->name);
+            if (auto f = st.catalog().function_of_pg_oid(oid)) return sql_ident(f->name);
             return {};
         case TypeId::regprocedure: return procedure_out(oid, st);
         case TypeId::regconfig:   // FTS2, FTS3: qualified unless visible
-            if (st.ts().object('c', oid)) return st.ts().shown('c', oid);
+            if (st.catalog().ts().object('c', oid)) return st.catalog().ts().shown('c', oid);
             return {};
         case TypeId::regdictionary:
-            if (st.ts().object('d', oid)) return st.ts().shown('d', oid);
+            if (st.catalog().ts().object('d', oid)) return st.catalog().ts().shown('d', oid);
             return {};
         default: return {};
     }
@@ -887,11 +887,11 @@ Expected<Value> reg_in(const Value& v, TypeId t, Ctx& ctx)
             if (parts.size() > 2) return sql_error("42601", std::format("improper relation name (too many dotted names): {}", text));
             if (parts.size() == 2 && ctx.session) {
                 // H-R5: LookupExplicitNamespace's USAGE (to_regclass's too).
-                if (auto o = st.schema_oid(parts[0]); o && *o != PgCatalogOid) {
+                if (auto o = st.catalog().schema_oid(parts[0]); o && *o != PgCatalogOid) {
                     LOGOS_TRY_VOID(ctx.session->check_privilege(*o, 'n', priv::usage, "schema", parts[0]));
                 }
             }
-            const auto key = parts.size() == 2 ? st.resolve(parts[0], parts[1]) : st.resolve({}, parts[0]);
+            const auto key = parts.size() == 2 ? st.catalog().resolve(parts[0], parts[1]) : st.catalog().resolve({}, parts[0]);
             if (!key.empty()) {
                 if (const auto* r = relation_ref_by_key(st, key)) return made(uint32_t(r->oid));
             }
@@ -899,12 +899,12 @@ Expected<Value> reg_in(const Value& v, TypeId t, Ctx& ctx)
             // name in the named schema, or in the search path's order.
             std::vector<uint64_t> schemas;
             if (parts.size() == 2) {
-                if (auto o = st.schema_oid(parts[0])) schemas.push_back(*o);
+                if (auto o = st.catalog().schema_oid(parts[0])) schemas.push_back(*o);
             }
             else {
                 schemas.push_back(PgCatalogOid);
-                for (const auto& p: st.search_path()) {
-                    if (auto o = st.schema_oid(p)) schemas.push_back(*o);
+                for (const auto& p: st.catalog().search_path()) {
+                    if (auto o = st.catalog().schema_oid(p)) schemas.push_back(*o);
                 }
             }
             for (uint64_t sc: schemas) {
@@ -917,12 +917,12 @@ Expected<Value> reg_in(const Value& v, TypeId t, Ctx& ctx)
             if (parts.empty() || parts.size() > 2) return sql_error("42601", "improper qualified name (too many dotted names): " + std::string(text));
             const std::string_view schema = parts.size() == 2 ? std::string_view(parts[0]) : std::string_view();
             const bool cfg = t == TypeId::regconfig;
-            if (auto o = st.ts().oid_of(cfg ? 'c' : 'd', schema, parts.back())) return made(*o);
+            if (auto o = st.catalog().ts().oid_of(cfg ? 'c' : 'd', schema, parts.back())) return made(*o);
             return sql_error("42704", std::format("text search {} \"{}\" does not exist", cfg ? "configuration" : "dictionary", text));
         }
         case TypeId::regnamespace: {
             if (parts.size() != 1) return sql_error("42601", std::format("invalid name syntax"));
-            if (auto o = st.schema_oid(parts[0])) return made(st.pg_oid(*o));
+            if (auto o = st.catalog().schema_oid(parts[0])) return made(st.catalog().pg_oid(*o));
             return sql_error("3F000", std::format("schema \"{}\" does not exist", text));
         }
         case TypeId::regtype: {
@@ -944,16 +944,16 @@ Expected<Value> reg_in(const Value& v, TypeId t, Ctx& ctx)
                 bool array = un.ends_with("[]");
                 if (array) un.remove_suffix(2);
                 auto up = name_parts(un);
-                if (!array && !up.empty() && up.back().starts_with("_") && !st.user_type(up.size() == 2 ? up[0] : std::string(), up.back())) {
+                if (!array && !up.empty() && up.back().starts_with("_") && !st.catalog().user_type(up.size() == 2 ? up[0] : std::string(), up.back())) {
                     up.back().erase(0, 1);   // _name: the array's (pg_type's typname)
                     array = true;
                 }
                 if (up.size() <= 2) {
-                    if (auto d = st.user_type_def(up.size() == 2 ? up[0] : std::string(), up.back()); d && d->kind == 'd') {
+                    if (auto d = st.catalog().user_type_def(up.size() == 2 ? up[0] : std::string(), up.back()); d && d->kind == 'd') {
                         // A domain's own OID (G3b), its array's.
-                        return made(array ? st.key_pg_oid(d->oid, 'a') : st.pg_oid(d->oid));
+                        return made(array ? st.catalog().key_pg_oid(d->oid, 'a') : st.catalog().pg_oid(d->oid));
                     }
-                    if (auto u = st.user_type(up.size() == 2 ? up[0] : std::string(), up.back())) {
+                    if (auto u = st.catalog().user_type(up.size() == 2 ? up[0] : std::string(), up.back())) {
                         return made(pg_type_oid(array ? SqlType::array_of(*u) : *u));
                     }
                 }
@@ -972,16 +972,16 @@ Expected<Value> reg_in(const Value& v, TypeId t, Ctx& ctx)
             if (ctx.st) {
                 std::vector<FunctionP> fs;
                 if (parts.size() == 2) {
-                    if (auto sc = ctx.st->schema_oid(parts[0])) fs = ctx.st->functions(*sc, n);
+                    if (auto sc = ctx.st->catalog().schema_oid(parts[0])) fs = ctx.st->catalog().functions(*sc, n);
                 }
                 else {
-                    for (uint64_t sc: ctx.st->function_schema_oids()) {
-                        fs = ctx.st->functions(sc, n);
+                    for (uint64_t sc: ctx.st->catalog().function_schema_oids()) {
+                        fs = ctx.st->catalog().functions(sc, n);
                         if (!fs.empty()) break;
                     }
                 }
                 if (fs.size() > 1) return sql_error("42725", std::format("more than one function named \"{}\"", text));
-                if (fs.size() == 1) return made(ctx.st->pg_oid(fs[0]->oid));
+                if (fs.size() == 1) return made(ctx.st->catalog().pg_oid(fs[0]->oid));
             }
             return sql_error("42883", std::format("function \"{}\" does not exist", text));
         }
@@ -1833,7 +1833,7 @@ Expected<Value> satisfies_hash_partition(const BExpr& e, const Value& parent, Ro
     if (m.i <= 0) return value_error("modulus for hash partition must be an integer value greater than zero");
     if (r.i < 0) return value_error("remainder for hash partition must be an integer value greater than or equal to zero");
     if (r.i >= m.i) return value_error("remainder for hash partition must be less than modulus");
-    auto rid = ctx.st->rid_of_pg_oid(uint32_t(parent.i));
+    auto rid = ctx.st->catalog().rid_of_pg_oid(uint32_t(parent.i));
     std::shared_ptr<const PartTree> tree;
     if (rid) { LOGOS_TRY(tree, partition_tree(*ctx.st, *rid)); }
     const PartNode* node = nullptr;
@@ -2178,11 +2178,11 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
             LOGOS_TRY(auto op, eval(*e.args[1], row, ctx));
             if (op.i == 4) return satisfies_hash_partition(e, o, row, ctx);
             if (o.null) return Value::null_of(e.type.id);
-            auto rid = ctx.st->rid_of_pg_oid(uint32_t(o.i));
+            auto rid = ctx.st->catalog().rid_of_pg_oid(uint32_t(o.i));
             if (!rid) return Value::null_of(e.type.id);
             LOGOS_TRY(auto tree, partition_tree(*ctx.st, *rid));
             if (!tree) return Value::null_of(e.type.id);
-            if (op.i == 2) return reg_in(Value::of_int(TypeId::oid, int64_t(ctx.st->pg_oid(tree->root->oid))), TypeId::regclass, ctx);
+            if (op.i == 2) return reg_in(Value::of_int(TypeId::oid, int64_t(ctx.st->catalog().pg_oid(tree->root->oid))), TypeId::regclass, ctx);
             if (op.i == 3) {   // tableoid: the row's leaf partition
                 Row r(e.args.size() - 2);
                 for (size_t i = 0; i < r.size(); i++) {
@@ -2190,7 +2190,7 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
                 }
                 Row scratch;   // (E4: the scanned relation's row as the root's)
                 LOGOS_TRY(uint64_t leaf, partition_route(*tree, rel_row(*tree, *rid, tree->root->oid, r, scratch), ctx));
-                return leaf ? Value::of_int(TypeId::oid, int64_t(ctx.st->pg_oid(leaf))) : o;
+                return leaf ? Value::of_int(TypeId::oid, int64_t(ctx.st->catalog().pg_oid(leaf))) : o;
             }
             if (op.i == 0) {
                 auto n = tree->nodes.find(*rid);
@@ -2488,14 +2488,14 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
             if (auto p = pseudo_type_name(uint32_t(o.i)); !p.empty()) return Value::of_text(TypeId::text, p);
             if (ctx.st) {
                 // A domain's name (G3b), its array's; no modifier of its own.
-                for (const auto& u: ctx.st->user_types()) {
+                for (const auto& u: ctx.st->catalog().user_types()) {
                     if (u->kind != 'd') continue;
                     const auto n = visible_type_name(u->shown.empty() ? u->name : u->shown, u->schema == PublicOid);
-                    if (ctx.st->pg_oid(u->oid) == uint32_t(o.i)) return Value::of_text(TypeId::text, ctx.pool.keep(n));
-                    if (ctx.st->key_pg_oid(u->oid, 'a') == uint32_t(o.i)) return Value::of_text(TypeId::text, ctx.pool.keep(n + "[]"));
+                    if (ctx.st->catalog().pg_oid(u->oid) == uint32_t(o.i)) return Value::of_text(TypeId::text, ctx.pool.keep(n));
+                    if (ctx.st->catalog().key_pg_oid(u->oid, 'a') == uint32_t(o.i)) return Value::of_text(TypeId::text, ctx.pool.keep(n + "[]"));
                 }
             }
-            auto ty = ctx.st ? ctx.st->type_of_pg_oid(uint32_t(o.i)) : type_of_oid(uint32_t(o.i));
+            auto ty = ctx.st ? ctx.st->catalog().type_of_pg_oid(uint32_t(o.i)) : type_of_oid(uint32_t(o.i));
             if (!ty) return Value::of_text(TypeId::text, "???");
             SqlType st = unmodified(*ty);
             const int32_t tm = m.null ? -1 : int32_t(m.i);
@@ -2979,10 +2979,10 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
             std::string owner;
             if (b.i == 10) owner = ctx.session ? ctx.session->login_user() : std::string("memoria");
             else {
-                auto r = ctx.st->role_of_oid(uint32_t(b.i));
+                auto r = ctx.st->catalog().role_of_oid(uint32_t(b.i));
                 owner = r ? r->name : std::to_string(b.i);
             }
-            if (b.i == 10 && ctx.st->role(owner)) owner = "postgres";
+            if (b.i == 10 && ctx.st->catalog().role(owner)) owner = "postgres";
             ArrayBuilder ab(TypeId::aclitem);
             std::vector<std::string> texts;
             for (const auto& x: items) texts.push_back(aclitem_text(x, [&](uint64_t) { return owner; }));
@@ -2995,9 +2995,9 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
                 if (oid == 0) return std::string();
                 if (oid == 10) {
                     std::string l = ctx.session ? ctx.session->login_user() : std::string("memoria");
-                    return ctx.st->bootstrap_name(l);
+                    return ctx.st->catalog().bootstrap_name(l);
                 }
-                auto r = ctx.st->role_of_oid(uint32_t(oid));
+                auto r = ctx.st->catalog().role_of_oid(uint32_t(oid));
                 if (!r) return sql_error("42704", std::format("role with OID {} does not exist", oid));
                 return r->name;
             };
@@ -3045,7 +3045,7 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
             auto name = [&](const Value& v) -> Expected<std::string> {
                 if (v.type != TypeId::oid && v.type != TypeId::int4 && v.type != TypeId::int8) return std::string(v.s);
                 if (v.i == 10) return ctx.session->login_user();
-                auto ro = ctx.st ? ctx.st->role_of_oid(uint32_t(v.i)) : nullptr;
+                auto ro = ctx.st ? ctx.st->catalog().role_of_oid(uint32_t(v.i)) : nullptr;
                 if (!ro) return sql_error("42704", std::format("role with OID {} does not exist", v.i));
                 return ro->name;
             };
@@ -3116,7 +3116,7 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
                         LOGOS_TRY(auto r, reg_in(o, TypeId::regclass, ctx));
                         oid = reg_oid(r.s);
                     }
-                    auto rid = ctx.st->rid_of_pg_oid(oid);
+                    auto rid = ctx.st->catalog().rid_of_pg_oid(oid);
                     if (!rid) return Value::of_bool(false);
                     LOGOS_TRY(bool on, ctx.session->rls_applies(*rid, std::nullopt, true));
                     return Value::of_bool(on);
@@ -3150,8 +3150,8 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
                     // The session's temporary schema, once made: "pg_temp" its
                     // name, first of the implicit ones unless the path names it
                     // (PostgreSQL's; Q-R26: left out, "pg_temp" printed).
-                    const auto& path = ctx.st->search_path();
-                    const auto tmp = ctx.st->temp();
+                    const auto& path = ctx.st->catalog().search_path();
+                    const auto tmp = ctx.st->catalog().temp();
                     const std::string temp_name = tmp ? tmp->name : std::string();
                     if (implicit && !temp_name.empty() && std::ranges::find(path, std::string_view("pg_temp")) == path.end()) {
                         found.push_back(temp_name);
@@ -3164,7 +3164,7 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
                         }
                         const std::string n = s == "$user" ? user : s;
                         // Once each (Q-R27: a path naming one twice listed it twice).
-                        if (ctx.st->schema_oid(n) && std::ranges::find(found, n) == found.end()) found.push_back(n);
+                        if (ctx.st->catalog().schema_oid(n) && std::ranges::find(found, n) == found.end()) found.push_back(n);
                     }
                     if (f == SessionFact::schema) {
                         if (found.empty()) return Value::null_of(TypeId::name);
@@ -3227,7 +3227,7 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
             // docs/sql-sequences-design.md, SQ1.
             if (!ctx.st) return sql_error("0A000", "no catalog here");
             auto& st = *ctx.st;
-            auto q = st.sequence_of_pg_oid(uint32_t(a.i));
+            auto q = st.catalog().sequence_of_pg_oid(uint32_t(a.i));
             if (!q) {
                 if (const auto* r = relation_ref(st, uint64_t(a.i))) {
                     return sql_error("42809", std::format("\"{}\" is not a sequence", r->name));
@@ -3235,7 +3235,7 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
                 return sql_error("XX000", std::format("could not open relation with OID {}", uint32_t(a.i)));
             }
             const bool changes = e.fn == Fn::nextval || e.fn == Fn::setval;
-            if (e.fn != Fn::seq_last_value && st.has_roles() && ctx.session) [[unlikely]] {
+            if (e.fn != Fn::seq_last_value && st.catalog().has_roles() && ctx.session) [[unlikely]] {
                 // G7b2: nextval USAGE or UPDATE, currval SELECT or USAGE, setval UPDATE.
                 const uint32_t want = e.fn == Fn::nextval ? priv::usage | priv::update
                                     : e.fn == Fn::currval ? priv::select | priv::usage : priv::update;
@@ -3245,7 +3245,7 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
                 auto ro = ctx.session->show("transaction_read_only");
                 ctx.read_only = ro && *ro == "on";
             }
-            if (changes && ctx.read_only.value_or(false) && !Storage::is_temp_schema(st.schema_name(q->schema))) {
+            if (changes && ctx.read_only.value_or(false) && !SessionCatalog::is_temp_schema(st.catalog().schema_name(q->schema))) {
                 {
                     return sql_error("25006", std::format("cannot execute {}() in a read-only transaction",
                                                           e.fn == Fn::nextval ? "nextval" : "setval"));
@@ -3283,16 +3283,16 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
             auto& st = *ctx.st;
             const auto parts = name_parts(a.s);
             if (parts.empty() || parts.size() > 2) return sql_error("42601", std::format("improper relation name (too many dotted names): {}", a.s));
-            const auto key = parts.size() == 2 ? st.resolve(parts[0], parts[1]) : st.resolve({}, parts[0]);
+            const auto key = parts.size() == 2 ? st.catalog().resolve(parts[0], parts[1]) : st.catalog().resolve({}, parts[0]);
             if (key.empty()) return sql_error("42P01", std::format("relation \"{}\" does not exist", a.s));
-            auto t = st.table(key);
+            auto t = st.catalog().table(key);
             if (!t) return Value::null_of(TypeId::text);
             const int i = t->find(b.s);
             if (i < 0) return sql_error("42703", std::format("column \"{}\" of relation \"{}\" does not exist", b.s, t->name));
             const int16_t attnum = attnum_of(*t, size_t(i));
-            for (const auto& q: st.contents().sequences) {
+            for (const auto& q: st.catalog().contents().sequences) {
                 if (q->owner == t->oid && q->owner_col == attnum) {
-                    return Value::of_text(TypeId::text, ctx.pool.keep(sql_ident(st.schema_name(q->schema)) + "." + sql_ident(q->name)));
+                    return Value::of_text(TypeId::text, ctx.pool.keep(sql_ident(st.catalog().schema_name(q->schema)) + "." + sql_ident(q->name)));
                 }
             }
             return Value::null_of(TypeId::text);
@@ -3303,7 +3303,7 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
             // Its sequence dropped since: none (PostgreSQL's).
             bool there = false;
             if (lv) {
-                for (const auto& q: ctx.st->contents().sequences) there |= q->oid == lv->first;
+                for (const auto& q: ctx.st->catalog().contents().sequences) there |= q->oid == lv->first;
             }
             if (!there) return sql_error("55000", "lastval is not yet defined in this session");
             return Value::of_int(TypeId::int8, lv->second);
@@ -3512,13 +3512,13 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
             if (a.i == 6171) return Value::of_text(TypeId::name, "pg_database_owner");
             if (a.i != 10) {
                 // G7: a role's.
-                if (auto r = ctx.st ? ctx.st->role_of_oid(uint32_t(a.i)) : nullptr) return Value::of_text(TypeId::name, ctx.pool.keep(r->name));
+                if (auto r = ctx.st ? ctx.st->catalog().role_of_oid(uint32_t(a.i)) : nullptr) return Value::of_text(TypeId::name, ctx.pool.keep(r->name));
                 return Value::of_text(TypeId::name, ctx.pool.keep(std::format("unknown (OID={})", uint32_t(a.i))));
             }
             if (!ctx.session) return sql_error("0A000", "no session here");
             // The bootstrap superuser (R1): the starting user, "postgres" when a role has its name.
             std::string u = ctx.session->login_user();
-            if (ctx.st) u = ctx.st->bootstrap_name(u);
+            if (ctx.st) u = ctx.st->catalog().bootstrap_name(u);
             return Value::of_text(TypeId::name, ctx.pool.keep(std::move(u)));
         }
         case Fn::table_is_visible: {
@@ -3527,7 +3527,7 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
             // its name is its own (a key's index has no object a name resolves to).
             const auto* r = relation_ref(*ctx.st, uint64_t(a.i));
             if (!r) return Value::null_of(TypeId::boolean);
-            for (uint64_t s: ctx.st->search_schema_oids()) {
+            for (uint64_t s: ctx.st->catalog().search_schema_oids()) {
                 if (relation_ref_by_key(*ctx.st, rel_key(s, r->name))) return Value::of_bool(s == r->schema);
             }
             return Value::of_bool(false);
@@ -3546,24 +3546,24 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
         }
         case Fn::is_other_temp_schema: {
             if (!ctx.st) return sql_error("0A000", "no catalog here");
-            const auto rid = ctx.st->rid_of_pg_oid(uint32_t(a.i));
-            return Value::of_bool(rid && ctx.st->other_temp(ctx.st->schema_name(*rid)));
+            const auto rid = ctx.st->catalog().rid_of_pg_oid(uint32_t(a.i));
+            return Value::of_bool(rid && ctx.st->catalog().other_temp(ctx.st->catalog().schema_name(*rid)));
         }
         case Fn::type_is_visible: {
-            const bool there = ctx.st ? bool(ctx.st->type_of_pg_oid(uint32_t(a.i))) : bool(type_of_oid(uint32_t(a.i)));
+            const bool there = ctx.st ? bool(ctx.st->catalog().type_of_pg_oid(uint32_t(a.i))) : bool(type_of_oid(uint32_t(a.i)));
             return there ? Value::of_bool(true) : Value::null_of(TypeId::boolean);
         }
         case Fn::pg_get_triggerdef: {
             if (!ctx.st) return sql_error("0A000", "no catalog here");
-            const auto rid = ctx.st->rid_of_pg_oid(uint32_t(a.i));
+            const auto rid = ctx.st->catalog().rid_of_pg_oid(uint32_t(a.i));
             if (!rid) return Value::null_of(TypeId::text);
             const bool pretty = n > 1 && !b.null && b.b;
-            for (const auto& t: ctx.st->contents().tables) {
+            for (const auto& t: ctx.st->catalog().contents().tables) {
                 for (const auto& tr: t->triggers) {
                     if (tr.oid == *rid) return Value::of_text(TypeId::text, ctx.pool.keep(trigger_def(*ctx.st, *t, tr, pretty)));
                 }
             }
-            for (const auto* v: ctx.st->contents().views) {
+            for (const auto* v: ctx.st->catalog().contents().views) {
                 for (const auto& tr: v->triggers) {
                     if (tr.oid != *rid) continue;
                     Table t;   // (its name and schema, trigger_def's)
@@ -3600,7 +3600,7 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
         }
         case Fn::function_args: {
             if (ctx.st) {
-                if (auto f = ctx.st->function_of_pg_oid(uint32_t(a.i))) {
+                if (auto f = ctx.st->catalog().function_of_pg_oid(uint32_t(a.i))) {
                     const bool identity = n > 1 && b.i == 1;
                     return Value::of_text(TypeId::text, ctx.pool.keep(function_args_text(*f, true, !identity, !identity)));
                 }
@@ -3616,10 +3616,10 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
             bool found = false;
             if (b.i == 0) {
                 for (const auto& p: pg_procs()) found |= p.oid == oid;
-                if (auto f = found ? nullptr : ctx.st->function_of_pg_oid(oid)) {
+                if (auto f = found ? nullptr : ctx.st->catalog().function_of_pg_oid(oid)) {
                     // FunctionIsVisible: its schema on the path, no function of
                     // its name and inputs in one before.
-                    const auto path = ctx.st->function_schema_oids();
+                    const auto path = ctx.st->catalog().function_schema_oids();
                     const auto id = function_identity(*f);
                     bool vis = false;
                     for (uint64_t sc: path) {
@@ -3627,7 +3627,7 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
                             vis = true;
                             break;
                         }
-                        if (std::ranges::any_of(ctx.st->functions(sc, f->name), [&](const auto& g) { return function_identity(*g) == id; })) break;
+                        if (std::ranges::any_of(ctx.st->catalog().functions(sc, f->name), [&](const auto& g) { return function_identity(*g) == id; })) break;
                     }
                     return Value::of_bool(vis);
                 }
@@ -3638,9 +3638,9 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
             else {
                 // TSConfigIsVisible's and the like: the name finds the object by the path.
                 const char k = char(b.i);
-                auto o = ctx.st->ts().object(k, oid);
+                auto o = ctx.st->catalog().ts().object(k, oid);
                 if (!o) return Value::null_of(TypeId::boolean);
-                return Value::of_bool(ctx.st->ts().oid_of(k, {}, o->name) == oid);
+                return Value::of_bool(ctx.st->catalog().ts().oid_of(k, {}, o->name) == oid);
             }
             return found ? Value::of_bool(true) : Value::null_of(TypeId::boolean);
         }
@@ -3666,19 +3666,19 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
         }
         case Fn::functiondef: {
             if (!ctx.st) return Value::null_of(TypeId::text);
-            auto f = ctx.st->function_of_pg_oid(uint32_t(a.i));
+            auto f = ctx.st->catalog().function_of_pg_oid(uint32_t(a.i));
             if (!f) return Value::null_of(TypeId::text);
-            return Value::of_text(TypeId::text, ctx.pool.keep(function_definition(*f, ctx.st->schema_name(f->schema))));
+            return Value::of_text(TypeId::text, ctx.pool.keep(function_definition(*f, ctx.st->catalog().schema_name(f->schema))));
         }
         case Fn::function_sqlbody: {
             if (!ctx.st) return Value::null_of(TypeId::text);
-            auto f = ctx.st->function_of_pg_oid(uint32_t(a.i));
+            auto f = ctx.st->catalog().function_of_pg_oid(uint32_t(a.i));
             if (!f || (f->body_kind != 'r' && f->body_kind != 'a')) return Value::null_of(TypeId::text);
             return Value::of_text(TypeId::text, ctx.pool.keep(function_sqlbody(*f)));
         }
         case Fn::function_result: {
             if (ctx.st) {
-                if (auto f = ctx.st->function_of_pg_oid(uint32_t(a.i))) {
+                if (auto f = ctx.st->catalog().function_of_pg_oid(uint32_t(a.i))) {
                     if (f->kind == 'p') return Value::null_of(TypeId::text);
                     std::string r;
                     if (f->returns_table) {
@@ -4286,7 +4286,7 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
                 // nor a key's index that is the table's own order (T-f).
                 if (const auto* found = relation_ref(*ctx.st, uint64_t(a.i))) {
                     const auto& r = *found;
-                    const auto key = r.kind == 'v' ? std::string() : ctx.st->resolve(ctx.st->schema_name(r.schema), r.name);
+                    const auto key = r.kind == 'v' ? std::string() : ctx.st->catalog().resolve(ctx.st->catalog().schema_name(r.schema), r.name);
                     if (key.empty()) return Value::of_int(TypeId::int8, 0);
                     LOGOS_TRY(auto bytes, ctx.st->relation_size(key, RelPart(b.i)));
                     return Value::of_int(TypeId::int8, bytes);
@@ -4297,7 +4297,7 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
             const auto dot = a.s.find('.');
             const auto schema = dot == std::string_view::npos ? std::string_view{} : a.s.substr(0, dot);
             const auto name = dot == std::string_view::npos ? a.s : a.s.substr(dot + 1);
-            const auto key = ctx.st->resolve(schema, name);
+            const auto key = ctx.st->catalog().resolve(schema, name);
             if (key.empty()) return sql_error("42P01", std::format("relation \"{}\" does not exist", a.s));
             LOGOS_TRY(auto bytes, ctx.st->relation_size(key, RelPart(b.i)));
             return Value::of_int(TypeId::int8, bytes);
@@ -4311,7 +4311,7 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
             if (dbs.empty() && ctx.st) {
                 std::error_code ec;
                 const auto n = ctx.st->path().empty() ? 0 : std::filesystem::file_size(ctx.st->path(), ec);
-                dbs.push_back({database_name(*ctx.st), ctx.st->database_oid(), {}, ec ? 0 : int64_t(n)});
+                dbs.push_back({database_name(*ctx.st), ctx.st->catalog().database_oid(), {}, ec ? 0 : int64_t(n)});
             }
             for (const auto& d: dbs) {
                 if (a.type == TypeId::oid ? d.oid == uint64_t(a.i) : d.name == a.s) return Value::of_int(TypeId::int8, d.bytes);
@@ -4552,12 +4552,12 @@ Expected<std::vector<std::vector<Value>>> aclexplode_rows(const Value& acl, Ctx&
     auto av = ArrayView::of(acl.s);
     if (!av) return rows;
     // A role's OID by its name in the item: PUBLIC 0, the bootstrap superuser 10.
-    const std::string boot = ctx.st ? ctx.st->bootstrap_name(ctx.session ? ctx.session->login_user() : std::string("memoria"))
+    const std::string boot = ctx.st ? ctx.st->catalog().bootstrap_name(ctx.session ? ctx.session->login_user() : std::string("memoria"))
                                     : std::string("postgres");
     auto oid_of = [&](const std::string& name) -> Expected<int64_t> {
         if (name.empty()) return int64_t(0);
         if (ctx.st) {
-            if (auto r = ctx.st->role(name)) return int64_t(ctx.st->role_oid(r->oid));
+            if (auto r = ctx.st->catalog().role(name)) return int64_t(ctx.st->catalog().role_oid(r->oid));
         }
         if (name == boot || !ctx.st) return int64_t(10);
         return sql_error("42704", std::format("role \"{}\" does not exist", name));
@@ -4578,7 +4578,7 @@ Expected<std::vector<std::vector<Value>>> aclexplode_rows(const Value& acl, Ctx&
 
 bool function_on_path(Storage& st, const Function& f)
 {
-    return find_procedure(st, {}, f.name, fn_signature_oids(st, f)) == st.pg_oid(f.oid);
+    return find_procedure(st, {}, f.name, fn_signature_oids(st, f)) == st.catalog().pg_oid(f.oid);
 }
 
 }  // namespace memoria::sql

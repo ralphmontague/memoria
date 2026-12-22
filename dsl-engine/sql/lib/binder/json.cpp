@@ -404,7 +404,7 @@ Expected<BExprP> Binder::json_formatted(BExprP v, const ast::JsonFormat& f, bool
 Expected<BExprP> Binder::json_returning(BExprP v, const ast::JsonClause& j)
 {
     if (!j.returning) return v;
-    LOGOS_TRY(auto t, type_named(j.ret, &st_));
+    LOGOS_TRY(auto t, type_named(j.ret, &st_.catalog()));
     if (t.id == v->type.id && (t.mod < 0 || t.mod == v->type.mod)) return v;
     if (t.id == TypeId::bytea) {
         // convert_to(text, 'UTF8')
@@ -435,7 +435,7 @@ Expected<BExprP> Binder::json_ctor(const Expr& e, Scope& s)
     // RETURNING's type and format (transformJsonOutput, checkJsonOutputFormat).
     std::optional<SqlType> ret;
     if (j.returning) {
-        LOGOS_TRY(auto t, type_named(j.ret, &st_));
+        LOGOS_TRY(auto t, type_named(j.ret, &st_.catalog()));
         ret = t;
         const auto& f = j.ret_format;
         if (f.json) {
@@ -723,21 +723,21 @@ Expected<BExprP> Binder::json_context(const Expr& x, const ast::JsonFormat& f, S
 // had: its table's changes are not followed).
 Expected<SqlType> Binder::cast_type_named(const ast::TypeName& tn)
 {
-    auto t = type_named(tn, &st_);
+    auto t = type_named(tn, &st_.catalog());
     if (t || sqlstate(t.error()) != "42704" || !tn.collation.empty() || tn.name.ends_with("[]")) return t;
     std::string_view n = tn.name, schema;
     if (const auto dot = n.find('.'); dot != std::string_view::npos) {
         schema = n.substr(0, dot);
         n = n.substr(dot + 1);
     }
-    const std::string key = st_.resolve(schema, n);
+    const std::string key = st_.catalog().resolve(schema, n);
     if (key.empty()) return t;
-    auto tab = st_.table(key);
+    auto tab = st_.catalog().table(key);
     if (!tab) return t;
     std::vector<RecordField> fields;
     for (const auto& c: tab->cols) fields.push_back(RecordField{c.name, c.type});
-    const std::string sn = st_.schema_name(tab->schema);
-    RecordName name{st_.key_pg_oid(tab->oid, 't'), st_.key_pg_oid(tab->oid, 'a'),
+    const std::string sn = st_.catalog().schema_name(tab->schema);
+    RecordName name{st_.catalog().key_pg_oid(tab->oid, 't'), st_.catalog().key_pg_oid(tab->oid, 'a'),
                     sn == "public" || sn.empty() ? sql_ident(tab->name) : std::format("{}.{}", sql_ident(sn), sql_ident(tab->name))};
     return SqlType{TypeId::record, record_shape(fields, name)};
 }
@@ -752,7 +752,7 @@ Expected<std::vector<RecordField>> Binder::col_def_fields(const ast::TableRef& t
                                         uint32_t(t.col_defs_pos)));
     }
     for (const auto& d: t.col_defs) {
-        LOGOS_TRY(auto ty, type_named(d.type, &st_));
+        LOGOS_TRY(auto ty, type_named(d.type, &st_.catalog()));
         r.push_back(RecordField{d.name, ty});
     }
     for (size_t i = 0; i < r.size(); i++) {
@@ -920,7 +920,7 @@ Expected<BExprP> Binder::json_func(const Expr& e, Scope& s, const JsonColumnCtx*
         // quotes' JSON_QUERY's.
         bool composite = j.wrapper >= 0 || j.quotes >= 0;
         if (!composite) {
-            LOGOS_TRY(auto t, type_named(j.ret, &st_));
+            LOGOS_TRY(auto t, type_named(j.ret, &st_.catalog()));
             composite = t.id == TypeId::json || t.id == TypeId::jsonb || t.id == TypeId::record || t.id == TypeId::array;
         }
         if (composite) op = JsonExprSpec::Op::query;
@@ -979,7 +979,7 @@ Expected<BExprP> Binder::json_func(const Expr& e, Scope& s, const JsonColumnCtx*
     // RETURNING: exists bool, value text, query jsonb by default.
     SqlType ret{op == JsonExprSpec::Op::exists ? TypeId::boolean : op == JsonExprSpec::Op::value ? TypeId::text : TypeId::jsonb};
     if (j.returning) {
-        LOGOS_TRY(ret, type_named(j.ret, &st_));
+        LOGOS_TRY(ret, type_named(j.ret, &st_.catalog()));
         if (op == JsonExprSpec::Op::query && j.ret_format.json) {
             LOGOS_TRY_VOID(json_encoding_check(j.ret_format));
             if (!j.ret_format.encoding.empty() && ret.id != TypeId::bytea) {

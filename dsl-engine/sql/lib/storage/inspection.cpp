@@ -44,8 +44,8 @@ Expected<std::optional<Inspection>> Inspection::open(SnpSharedPtr<IMemorySnapsho
 
     Inspection in;
     in.st_ = s;
-    auto schema_of = [&](uint64_t oid) { return s->schema_name(oid); };
-    auto c = s->contents();
+    auto schema_of = [&](uint64_t oid) { return s->catalog().schema_name(oid); };
+    auto c = s->catalog().contents();
     for (const auto& t: c.tables) {
         Relation r{.oid = t->oid, .schema = schema_of(t->schema), .name = t->name, .kind = "table", .sql = t->sql};
         for (const auto& col: t->cols) r.cols.push_back(Column{col.name, type_name(col.type), col.not_null});

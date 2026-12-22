@@ -35,7 +35,7 @@ using namespace ast;
 
 namespace {
 
-std::string quoted(std::string_view name)
+std::string quoted_name(std::string_view name)
 {
     std::string r = "\"";
     for (char c: name) {
@@ -107,7 +107,7 @@ Expected<Resolved> resolve_type(const TypeName& tn, const std::string& schema, c
             }
             r.type = SqlType{TypeId::record, record_shape(fields)};
             r.rowtype = t->table->oid;
-            r.name = quoted(t->schema_name) + "." + quoted(t->table->name);
+            r.name = quoted_name(t->schema_name) + "." + quoted_name(t->table->name);
             return r;
         }
     }
@@ -563,15 +563,15 @@ Expected<std::shared_ptr<Function>> function_of_def(const Stmt& s, const RowType
 std::string function_sql(const Function& f, std::string_view schema_name)
 {
     std::string r = f.kind == 'p' ? "CREATE PROCEDURE " : "CREATE FUNCTION ";
-    if (!schema_name.empty()) r += quoted(schema_name) + ".";
-    r += quoted(f.name) + "(";
+    if (!schema_name.empty()) r += quoted_name(schema_name) + ".";
+    r += quoted_name(f.name) + "(";
     bool first = true;
     for (const auto& a: f.args) {
         if (a.mode == 't') continue;
         if (!first) r += ", ";
         first = false;
         r += mode_word(a.mode);
-        if (!a.name.empty()) r += quoted(a.name) + " ";
+        if (!a.name.empty()) r += quoted_name(a.name) + " ";
         r += a.type_name;
         if (!a.def_sql.empty()) r += " DEFAULT " + a.def_sql;
     }
@@ -584,7 +584,7 @@ std::string function_sql(const Function& f, std::string_view schema_name)
                 if (a.mode != 't') continue;
                 if (!f1) r += ", ";
                 f1 = false;
-                r += quoted(a.name) + " " + a.type_name;
+                r += quoted_name(a.name) + " " + a.type_name;
             }
             r += ")";
         }
@@ -610,7 +610,7 @@ std::string function_sql(const Function& f, std::string_view schema_name)
             q += c;
             if (c == '\'') q += c;
         }
-        r += " SET " + quoted(n) + " TO " + q + "'";
+        r += " SET " + quoted_name(n) + " TO " + q + "'";
     }
     if (f.body_kind == 'r') r += " RETURN " + f.body;
     else if (f.body_kind == 'a') r += " BEGIN ATOMIC" + f.body + "END";
