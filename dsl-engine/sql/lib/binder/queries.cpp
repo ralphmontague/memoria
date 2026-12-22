@@ -2072,5 +2072,48 @@ Expected<std::vector<int>> TargetView::written(const std::vector<int>& cols) con
     }
     return req;
 }
+
+ast::ExprP domain_check_over(const ast::ExprP& check, const std::string& col)
+{
+    if (!check) {
+        // NOT NULL: col IS NOT NULL.
+        auto c = std::make_shared<ast::Expr>();
+        c->kind = ast::EK::column;
+        c->text = col;
+        auto e = std::make_shared<ast::Expr>();
+        e->kind = ast::EK::is;
+        e->op = "null";
+        e->negated = true;
+        e->args = {c};
+        return e;
+    }
+    auto e = clone_expr(check);
+    rename_column(*e, "value", col);
+    return e;
+}
+
+Expected<std::shared_ptr<Table>> view_table(Storage& st, std::string_view key)
+{
+    const View* v = st.view(key);
+    if (!v) return std::shared_ptr<Table>();
+    TextPool pool;
+    std::vector<SqlType> pts;
+    Binder b(st, pool, pts);
+    LOGOS_TRY(auto plan, b.bind_query(*v->query));
+    auto t = std::make_shared<Table>();
+    t->name = v->name;
+    t->schema = v->schema;
+    t->oid = v->oid;
+    t->triggers = v->triggers;
+    for (size_t i = 0; i < plan->types.size(); i++) {
+        Column c;
+        c.name = i < v->cols.size() ? v->cols[i] : plan->names[i];
+        c.type = plan->types[i].id == TypeId::unknown ? SqlType{TypeId::text} : plan->types[i];
+        t->cols.push_back(std::move(c));
+    }
+    number_columns(*t);
+    return t;
+}
+
 }   // namespace memoria::sql
 

@@ -51,11 +51,6 @@ using Cell = std::variant<std::monostate, int64_t, std::string, bool, double>;
 using CRow = std::vector<Cell>;
 using CRows = std::vector<CRow>;
 
-// The session a statement reading the catalog runs in (pg_settings): set by
-// run_external around a relation's open().
-thread_local const Session* tls_session = nullptr;
-thread_local Storage* tls_storage = nullptr;
-
 // The columns' types: PostgreSQL's; i2vec and oidvec its int2vector and
 // oidvector (docs/sql-pg-dump-design.md, 2), their cells int2[] and oid[].
 // PB5: f8, xid, interval, f4v (real[]) for the statistics views.
@@ -1414,42 +1409,6 @@ std::string database_name(const Storage& st)
     return std::filesystem::path(st.path()).stem().string();
 }
 
-std::pair<const Session*, Storage*> session_scope_state() noexcept
-{
-    return {tls_session, tls_storage};
-}
-
-namespace {
-thread_local bool tl_ctype_utf8 = false;   // L1: the running statement's database's (Storage::begin_statement)
-}
-
-uint16_t default_ctype_collation() noexcept
-{
-    return tl_ctype_utf8 ? CollCUtf8 : CollDefault;
-}
-
-void set_default_ctype_utf8(bool on) noexcept
-{
-    tl_ctype_utf8 = on;
-}
-
-void set_session_scope_state(const Session* s, Storage* st) noexcept
-{
-    tls_session = s;
-    tls_storage = st;
-}
-
-SessionScope::SessionScope(const Session* s, Storage* st) noexcept: saved_(tls_session), saved_st_(tls_storage)
-{
-    tls_session = s;
-    if (st) tls_storage = st;
-}
-
-SessionScope::~SessionScope()
-{
-    tls_session = saved_;
-    tls_storage = saved_st_;
-}
 
 // The grammar's keywords (grammars/sql.peg's KW_ tokens), 'U' the ones that are
 // names too (its kw_name), 'R' the others; bare column labels too: its bare_kw.

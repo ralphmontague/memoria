@@ -1596,21 +1596,6 @@ std::vector<std::pair<std::string, std::string>> query_relations(const ast::Quer
     return r;
 }
 
-std::string rel_key(uint64_t schema, std::string_view name)
-{
-    return std::format("{}/{}", schema, name);
-}
-
-uint64_t key_schema(std::string_view key) noexcept
-{
-    uint64_t r = 0;
-    for (char c: key) {
-        if (c < '0' || c > '9') break;
-        r = r * 10 + uint64_t(c - '0');
-    }
-    return r;
-}
-
 uint32_t Storage::pg_oid(uint64_t rid) const
 {
     auto it = impl_->cat().pg_of.find(rid);

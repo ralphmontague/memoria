@@ -200,6 +200,10 @@ struct RegexThreadState {
 RegexThreadState suspend_regex_state() noexcept;
 void resume_regex_state(RegexThreadState&& s) noexcept;
 }
+// The running statement's interrupt check (Ctx::poll_interrupt), for the code
+// below the row engine that runs long (a regex's match): lib/exec.cpp sets it
+// at its start, lib/types/regex.cpp calls it.
+extern Expected<void> (*poll_statement_interrupt)(Ctx* ctx);
 
 // Database::set_no_sync: the process's setting (lib/storage).
 void set_store_no_sync(bool on, bool points) noexcept;
@@ -226,6 +230,10 @@ private:
 };
 std::pair<const Session*, Storage*> session_scope_state() noexcept;
 void set_session_scope_state(const Session* s, Storage* st) noexcept;
+// The session and the storage a statement reading the catalog runs in (pg_settings): set by
+// run_external around a relation's open() (SessionScope), lib/types/stack.cpp.
+extern thread_local const Session* tls_session;
+extern thread_local Storage* tls_storage;
 bool stack_too_deep() noexcept;
 Unexpected stack_depth_error();
 // The text nests deeper than the parser's stack takes (parentheses,
@@ -258,6 +266,12 @@ Error with_query(Error&& e, std::string_view query, int shift = 0);
 Error unplaced(Error&& e);
 // G2: e with no position, whatever it had (an error of another statement's text).
 Error placeless(Error&& e);
+
+// Edits of the parser's trees (lib/front/ast_edit.cpp): a deep copy, whether an
+// expression reads a column, a column renamed in it.
+ast::ExprP clone_expr(const ast::ExprP& e);
+bool reads_column(const ast::Expr& e, std::string_view col);
+void rename_column(ast::Expr& e, std::string_view from, const std::string& to);
 
 // ---- the catalog
 

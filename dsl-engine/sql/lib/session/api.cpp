@@ -1289,10 +1289,5 @@ Expected<void> Database::set_locale(std::string_view locale)
     return r;
 }
 
-// P1c2b: engine.hpp's (the loader's).
-Expected<void> partition_legacy_keys(const Table& parent, Table& t)
-{
-    return legacy_keys_of(parent, t);
-}
 }   // namespace memoria::sql
 

@@ -213,101 +213,6 @@ std::string child_name(Storage& st, const PartChild& c)
     return c.key;
 }
 
-// P1c1: a partition's own columns' options and CHECKs as its SQL writes them
-// ("(...) " before FOR VALUES; empty: none).
-std::string partition_own_sql(const std::vector<ast::ColumnDef>& cols, const std::vector<ast::CheckDef>& checks,
-                              const std::vector<PartKeySql>& keys)
-{
-    std::string r;
-    for (const auto& c: cols) {
-        if (!c.not_null && !c.default_) continue;
-        r += (r.empty() ? "" : ", ") + sql_ident(c.name) + " WITH OPTIONS";
-        if (c.not_null) r += (c.nn_name.empty() ? "" : " CONSTRAINT " + sql_ident(c.nn_name)) + " NOT NULL";
-        if (c.default_) r += " DEFAULT " + expr_text(*c.default_);
-    }
-    // P1c2b: its keys, each named (the primary key first: the parser's order).
-    for (int pass = 0; pass < 2; pass++) {
-        for (const auto& k: keys) {
-            if (k.primary != (pass == 0)) continue;
-            r += std::format("{}CONSTRAINT {} {} (", r.empty() ? "" : ", ", sql_ident(k.name), k.primary ? "PRIMARY KEY" : "UNIQUE");
-            for (size_t i = 0; i < k.cols.size(); i++) r += (i ? ", " : "") + sql_ident(k.cols[i]);
-            r += ")" + include_sql(k.include);
-        }
-    }
-    for (const auto& k: checks) {
-        r += std::format("{}CONSTRAINT {} CHECK ({}){}", r.empty() ? "" : ", ", sql_ident(k.name), expr_text(*k.expr), k.not_valid ? " NOT VALID" : "");
-    }
-    return r.empty() ? r : "(" + r + ") ";
-}
-
-// P1c1: a partition's SQL with its own options and CHECKs `own` (partition_own_sql's)
-// in place of those it has: its text "CREATE [UNLOGGED ]TABLE s.c PARTITION OF
-// s.p [(...) ]FOR VALUES ..." scanned past the names.
-Expected<std::string> partition_sql_own(const std::string& sql, const std::string& own)
-{
-    size_t i = 0;
-    auto word = [&](std::string_view w) {
-        if (sql.compare(i, w.size(), w) != 0) return false;
-        i += w.size();
-        return true;
-    };
-    auto ident = [&]() {
-        if (i < sql.size() && sql[i] == '"') {
-            for (i++; i < sql.size(); i++) {
-                if (sql[i] != '"') continue;
-                if (i + 1 < sql.size() && sql[i + 1] == '"') i++;
-                else {
-                    i++;
-                    return true;
-                }
-            }
-            return false;
-        }
-        const size_t b = i;
-        while (i < sql.size() && sql[i] != ' ' && sql[i] != '.' && sql[i] != '(') i++;
-        return i > b;
-    };
-    auto qname = [&]() { return ident() && word(".") && ident(); };
-    if (!word("CREATE ") || !(word("UNLOGGED TABLE ") || word("TABLE ")) || !qname() || !word(" PARTITION OF ") || !qname() || !word(" ")) {
-        return sql_error("XX000", "a partition's SQL is not CREATE TABLE ... PARTITION OF");
-    }
-    const size_t from = i;
-    if (i < sql.size() && sql[i] == '(') {
-        int depth = 0;
-        for (; i < sql.size(); i++) {
-            const char c = sql[i];
-            if (c == '\'' || c == '"') {
-                for (i++; i < sql.size(); i++) {
-                    if (sql[i] != c) continue;
-                    if (i + 1 < sql.size() && sql[i + 1] == c) i++;
-                    else break;
-                }
-            }
-            else if (c == '(') depth++;
-            else if (c == ')' && --depth == 0) {
-                i++;
-                break;
-            }
-        }
-        if (!word(" ")) return sql_error("XX000", "a partition's SQL's options do not end");
-    }
-    return sql.substr(0, from) + own + sql.substr(i);
-}
-
-// P1c2b: a partition's keys as its SQL writes them.
-std::vector<PartKeySql> partition_keys_sql(const Table& v)
-{
-    std::vector<PartKeySql> r;
-    for (const auto& u: v.uniques) {
-        if (u.index) continue;
-        PartKeySql k{u.name, {}, u.primary};
-        for (int c: u.cols) k.cols.push_back(v.cols[size_t(c)].name);
-        for (int c: u.include) k.include.push_back(v.cols[size_t(c)].name);   // PB4
-        r.push_back(std::move(k));
-    }
-    return r;
-}
-
 // P1c1: a partition's own options and CHECKs made `cols` and `checks`
 // (P1c2b: its keys `keys`; none given: its own).
 Expected<void> set_partition_own(Storage& st, const Table& v, const std::vector<ast::ColumnDef>& cols, const std::vector<ast::CheckDef>& checks,
@@ -1353,28 +1258,6 @@ Expected<void> relink_keys(Storage& st, const Table& t, const std::string& befor
             if (!u.index && u.parent == before) { LOGOS_TRY_VOID(st.set_key_tree(k, u.name, after, u.made_inh, u.invalid)); }
         }
     }
-    return {};
-}
-
-// P1c2b: a partition of a store made before P1c2b: its parent's keys, attached
-// to them, named as P1e named them; its SQL naming them.
-Expected<void> legacy_keys_of(const Table& parent, Table& t)
-{
-    for (const auto& u: parent.uniques) {
-        if (u.index) continue;
-        UniqueKey k;
-        k.cols = u.cols;
-        k.include = u.include;   // PB4
-        k.primary = u.primary;
-        ColNames joined;
-        for (int c: u.cols) joined.add(t.cols[size_t(c)].name);
-        k.name = object_name(t.part_stmt ? t.part_stmt->name : t.name, u.primary ? std::string_view{} : std::string_view(joined), u.primary ? "pkey" : "key");
-        k.parent = u.name;
-        k.made_inh = true;
-        t.uniques.push_back(std::move(k));
-    }
-    if (!t.part_stmt) return {};
-    LOGOS_TRY(t.sql, partition_sql_own(t.sql, partition_own_sql(t.part_stmt->columns, t.part_stmt->checks, partition_keys_sql(t))));
     return {};
 }
 

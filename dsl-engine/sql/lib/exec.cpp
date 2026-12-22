@@ -41,6 +41,12 @@
 
 namespace memoria::sql {
 
+// The code below the row engine polls the statement's interrupt through this
+// (engine.hpp, poll_statement_interrupt).
+namespace {
+const bool poll_statement_interrupt_set = (poll_statement_interrupt = [](Ctx* c) { return c->poll_interrupt(); }, true);
+}
+
 namespace {
 
 // generate_series_step_numeric's checks: NaN and the infinities are no bound

@@ -20,51 +20,8 @@ namespace memoria::sql {
 
 namespace session_impl {
 
-std::string column_names(const Table& t, const std::vector<int>& cols)
-{
-    std::string r;
-    for (int c: cols) r += (r.empty() ? "" : ", ") + (c >= 0 ? sql_ident(t.cols[size_t(c)].name) : std::string("?"));
-    return r;
-}
-
-const char* fk_action_text(char a)
-{
-    switch (a) {
-        case 'r': return "RESTRICT";
-        case 'c': return "CASCADE";
-        case 'n': return "SET NULL";
-        case 'd': return "SET DEFAULT";
-        default: return "NO ACTION";
-    }
-}
 }   // namespace session_impl
 
-std::string fk_definition(const Storage& st, const Table& child, const ForeignKey& fk, bool shown)
-{
-    auto parent = fk.parent == child.oid ? nullptr : st.table_of_rid(fk.parent);
-    const Table& p = parent ? *parent : child;
-    std::string pname = sql_ident(p.name);
-    const bool qualify = shown ? st.resolve("", p.name) != rel_key(p.schema, p.name) : p.schema != child.schema;   // (generate_relation_name)
-    if (qualify) pname = sql_ident(st.schema_name(p.schema)) + "." + pname;
-    std::string r = std::format("FOREIGN KEY ({}) REFERENCES {}({})", column_names(child, fk_columns(child, fk)), pname,
-                                column_names(p, fk_columns(p, fk, true)));
-    if (fk.match == 'f') r += " MATCH FULL";
-    if (fk.on_update != 'a') r += std::format(" ON UPDATE {}", fk_action_text(fk.on_update));
-    if (fk.on_delete != 'a') {
-        r += std::format(" ON DELETE {}", fk_action_text(fk.on_delete));
-        if (!fk.delete_set_cols.empty()) {
-            std::vector<int> cols;
-            for (int16_t a: fk.delete_set_cols) cols.push_back(column_at(child, a));
-            r += " (" + column_names(child, cols) + ")";
-        }
-    }
-    if (fk.deferrable) r += " DEFERRABLE";
-    if (fk.deferred) r += " INITIALLY DEFERRED";
-    // ruleutils.c's: validity is irrelevant when NOT ENFORCED.
-    if (!fk.enforced) r += " NOT ENFORCED";
-    else if (!fk.validated) r += " NOT VALID";
-    return r;
-}
 namespace session_impl {
 
 // Whether a child column's values can reference the parent column's (an
@@ -93,29 +50,6 @@ bool fk_comparable(SqlType fk, SqlType pk)
 }
 }   // namespace session_impl
 
-Expected<FkTarget> fk_target(const Storage& st, const Table& child, const ForeignKey& fk)
-{
-    FkTarget r;
-    r.parent = st.table_of_rid(fk.parent);
-    if (!r.parent) return sql_error("XX000", std::format("foreign key \"{}\": its referenced table is gone", fk.name));
-    r.child_cols = fk_columns(child, fk);
-    r.parent_cols = fk_columns(*r.parent, fk, true);
-    for (const auto& u: r.parent->uniques) {
-        if (u.cols.size() != r.parent_cols.size()) continue;
-        std::vector<size_t> order;
-        for (int c: u.cols) {
-            auto it = std::ranges::find(r.parent_cols, c);
-            if (it == r.parent_cols.end()) break;
-            order.push_back(size_t(it - r.parent_cols.begin()));
-        }
-        if (order.size() == u.cols.size()) {
-            r.key = &u;
-            r.order = std::move(order);
-            return r;
-        }
-    }
-    return sql_error("XX000", std::format("foreign key \"{}\": no unique key of \"{}\" for it", fk.name, r.parent->name));
-}
 namespace session_impl {
 
 // A child row's key in the parent's key order and types; none: not checked

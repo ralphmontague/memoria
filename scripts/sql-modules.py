@@ -48,23 +48,26 @@ ORDER = ['sql-ir', 'sql-types', 'sql-front', 'sql-catalog', 'sql-exec', 'sql-ana
 MODULES = [
     ('umbrella', ['lib/engine.hpp']),
     ('sql-ir', ['include/memoria/sql/ast.hpp', 'lib/tom_read.hpp']),
-    ('sql-front', ['include/memoria/sql/parser.hpp', 'lib/sql_lower.cpp', 'lib/plpgsql.cpp', 'lib/plpgsql.hpp',
+    ('sql-front', ['lib/front/*', 'include/memoria/sql/parser.hpp', 'lib/sql_lower.cpp', 'lib/plpgsql.cpp', 'lib/plpgsql.hpp',
                    'lib/datalog.cpp', 'include/memoria/sql/datalog.hpp', 'include/memoria/sql/datalog_state.hpp',
-                   'lib/dl_state.hpp', 'gen/*', 'lib/jsonpath.cpp', 'lib/jsonpath.hpp']),
-    ('sql-catalog', ['lib/catalog/*']),
-    ('sql-exec', ['lib/exec/*', 'lib/eval.cpp', 'lib/exec.cpp', 'lib/jit.cpp', 'lib/rows.cpp', 'lib/rows.hpp',
+                   'lib/dl_state.hpp', 'gen/datalog_parser*', 'gen/sql_parser*']),
+    ('sql-catalog', ['lib/catalog/*', 'lib/extensions.cpp']),
+    ('sql-exec', ['lib/exec/*', 'lib/relation.*', 'lib/eval.cpp', 'lib/exec.cpp', 'lib/jit.cpp', 'lib/rows.cpp', 'lib/rows.hpp',
                   'lib/spill.cpp', 'lib/spill.hpp', 'lib/external_sort.*', 'lib/explain.cpp', 'lib/functions.cpp',
                   'lib/native_call.cpp', 'lib/native_functions.cpp', 'include/memoria/sql/functions.hpp',
-                  'lib/external.cpp', 'lib/json_ops.*', 'lib/jsonpath_exec.cpp']),
+                  'lib/external.cpp', 'lib/json_ops.*', 'lib/jsonpath_exec.cpp', 'lib/dl_eval.cpp',
+                  # built-in functions that take the statement (Ctx)
+                  'lib/pg_regex.cpp', 'lib/pg_tsearch.*', 'lib/pg_trgm.*', 'lib/pg_varbit.*']),
     ('sql-analyze', ['lib/binder/*']),
-    ('engine-datalog', ['lib/datalog_engine.cpp', 'lib/dl_eval.cpp', 'include/memoria/sql/datalog_engine.hpp']),
-    ('sql-storage', ['lib/storage/*', 'lib/gin.*', 'lib/sequence.cpp', 'lib/partition.cpp', 'lib/relation.*',
-                     'lib/ts_objects.*', 'lib/ts_catalog.cpp', 'lib/catalog_relations.cpp']),
-    ('sql-session', ['lib/session/*', 'lib/plpgsql_exec.cpp', 'lib/settings.*', 'lib/cursor.cpp', 'lib/copy.*',
+    ('engine-datalog', ['lib/datalog_engine.cpp', 'include/memoria/sql/datalog_engine.hpp']),
+    ('sql-storage', ['lib/storage/*', 'lib/sequence.cpp', 'lib/partition.cpp', 'lib/ts_catalog.cpp',
+                     'lib/catalog_relations.cpp']),
+    ('sql-session', ['lib/session/*', 'lib/plpgsql_exec.cpp', 'lib/cursor.cpp', 'lib/copy.*',
                      'lib/extensions.cpp', 'include/memoria/sql/database.hpp', 'include/memoria/sql/embedded.hpp',
                      'include/memoria/sql/inspect.hpp', 'include/memoria/sql/capi.h']),
-    # The rest: values, types and their functions, PostgreSQL's ports.
-    ('sql-types', ['lib/*', 'include/memoria/sql/*']),
+    # The rest: values, types and their functions (jsonpath's and GIN's too),
+    # text search's objects, the run-time parameters, PostgreSQL's ports.
+    ('sql-types', ['lib/types/*', 'lib/*', 'gen/jsonpath_parser*', 'include/memoria/sql/*']),
 ]
 
 
