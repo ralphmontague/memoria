@@ -1654,6 +1654,18 @@ struct Storage::Impl {
         return {q.owner, uint64_t(q.owner_col)};
     }
 
+    // A sequence's column default: nextval of its name, qualified but in public or the
+    // session's temporary schema (PostgreSQL's regclass output, the default search path).
+    ast::ExprP seq_default_of(const Sequence& q)
+    {
+        std::string schema;
+        for (const auto& [n, o]: wcat().schemas) {
+            if (o == q.schema) schema = n;
+        }
+        const bool bare = schema.empty() || schema == "public" || SessionCatalog::is_temp_schema(schema);
+        return nextval_default(bare ? sql_ident(q.name) : sql_ident(schema) + "." + sql_ident(q.name));
+    }
+
     // A sequence's column default (its table's in the draft catalog).
     void seq_default_set(const Sequence& q, uint64_t toid, int16_t attnum)
     {
@@ -1662,14 +1674,7 @@ struct Storage::Impl {
             for (size_t i = 0; i < t->cols.size(); i++) {
                 if (attnum_of(*t, i) != attnum) continue;
                 auto nt = std::make_shared<Table>(*t);   // a published version is not changed
-                std::string schema;
-                for (const auto& [n, o]: wcat().schemas) {
-                    if (o == q.schema) schema = n;
-                }
-                // Qualified but in public or the session's temporary schema
-                // (PostgreSQL's regclass output, the default search path).
-                const bool bare = schema.empty() || schema == "public" || SessionCatalog::is_temp_schema(schema);
-                nt->cols[i].default_ = nextval_default(bare ? sql_ident(q.name) : sql_ident(schema) + "." + sql_ident(q.name));
+                nt->cols[i].default_ = seq_default_of(q);
                 t = std::move(nt);
                 return;
             }

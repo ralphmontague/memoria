@@ -17,6 +17,8 @@
 #include "../front/front.hpp"
 
 #include <memoria/sql/parser.hpp>
+#include <memoria/sql/collation.hpp>
+#include <memoria/sql/range.hpp>
 
 #include <logos/writ/semantics.hpp>
 
@@ -789,6 +791,397 @@ Expected<void> index_from_def(const lw::Object& def, const Table& t, Index& ix)
     ix.reloptions = params(d->reloptions());
     if (!ix.derived()) ix.exprs.clear();
     return {};
+}
+
+namespace {
+
+// A user type a column's type names (its modifier the type's description): an enum's,
+// a range's or its multirange's, a composite's; an array's element's.
+std::shared_ptr<const UserType> user_type_of_type(SqlType t, const Catalog& c)
+{
+    const TypeId id = t.id == TypeId::array ? t.elem : t.id;
+    if (t.mod < 0 || t.is_vector()) return nullptr;
+    char kind = 0;
+    if (id == TypeId::enum_) kind = 'e';
+    else if ((id == TypeId::range || id == TypeId::multirange) && t.mod >= BuiltinRanges) kind = 'r';
+    else if (id == TypeId::record) kind = 'c';
+    if (!kind) return nullptr;
+    for (const auto& [k, u]: c.types) {
+        if (u->kind == kind && u->mod == t.mod) return u;
+    }
+    return nullptr;
+}
+
+std::shared_ptr<const UserType> user_type_by_rid(uint64_t rid, const Catalog& c)
+{
+    for (const auto& [k, u]: c.types) {
+        if (u->oid == rid) return u;
+    }
+    return nullptr;
+}
+
+bool user_type_kind(SqlType t) noexcept
+{
+    const TypeId id = t.id == TypeId::array ? t.elem : t.id;
+    if (t.mod < 0 || t.is_vector()) return false;
+    return id == TypeId::enum_ || id == TypeId::record || ((id == TypeId::range || id == TypeId::multirange) && t.mod >= BuiltinRanges);
+}
+
+Expected<ir::ColType> col_type(lw::WritCtr& doc, SqlType t, const Catalog& c, std::string_view what)
+{
+    LOGOS_TRY(auto r, ir::ColType::make(doc));
+    LOGOS_TRY_VOID(r.set_type_id(uint8_t(t.id)));
+    if (t.elem != TypeId::unknown) { LOGOS_TRY_VOID(r.set_elem(uint8_t(t.elem))); }
+    if (user_type_kind(t)) {
+        auto u = user_type_of_type(t, c);
+        if (!u) return sql_error("XX000", std::format("{}: its type's description is no user type's", what));
+        LOGOS_TRY_VOID(r.set_user(u->oid));
+    }
+    else if (t.mod != -1) {
+        LOGOS_TRY_VOID(r.set_mod(t.mod));
+    }
+    if (t.coll && t.coll != CollIndeterminate) {
+        const UserCollation* uc = nullptr;
+        for (const auto& [k, x]: c.collations) {
+            if (x->id == t.coll) uc = x.get();
+        }
+        if (uc) { LOGOS_TRY_VOID(r.set_coll(uc->oid)); }
+        else { LOGOS_TRY_VOID(r.set_coll_name(std::string_view(collation_desc(t.coll).name))); }
+    }
+    return r;
+}
+
+Expected<SqlType> col_type_of(const ir::ColType& r, const Catalog& c, std::string_view what)
+{
+    if (r.type_id() > uint8_t(TypeId::xid) || r.elem().value_or(0) > uint8_t(TypeId::xid)) {
+        return sql_error("XX000", std::format("{}: a type of no TypeId {}", what, r.type_id()));
+    }
+    SqlType t{TypeId(r.type_id()), r.mod().value_or(-1), TypeId(r.elem().value_or(0))};
+    if (auto rid = r.user()) {
+        auto u = user_type_by_rid(*rid, c);
+        if (!u) return sql_error("XX000", std::format("{}: its type, object {}, is not the catalog's", what, *rid));
+        t.mod = u->mod;
+    }
+    if (auto rid = r.coll()) {
+        const UserCollation* uc = nullptr;
+        for (const auto& [k, x]: c.collations) {
+            if (x->oid == *rid) uc = x.get();
+        }
+        if (!uc) return sql_error("XX000", std::format("{}: its collation, object {}, is not the catalog's", what, *rid));
+        t.coll = uc->id;
+    }
+    else if (auto n = r.coll_name()) {
+        auto id = builtin_collation(*n);
+        if (!id) return sql_error("XX000", std::format("{}: no built-in collation {}", what, *n));
+        t.coll = *id;
+    }
+    return t;
+}
+
+template <typename T>
+Expected<std::optional<Seq<T>>> opt_seq(lw::WritCtr& doc, size_t n)
+{
+    if (!n) return std::optional<Seq<T>>{};
+    LOGOS_TRY(auto r, Seq<T>::make(doc, n));
+    return std::optional<Seq<T>>(r);
+}
+
+Expected<Seq<ir::ColRef>> col_refs(lw::WritCtr& doc, const Table& t, const std::vector<int>& cols, std::string_view what)
+{
+    LOGOS_TRY(auto r, Seq<ir::ColRef>::make(doc, cols.size()));
+    for (int c: cols) {
+        if (c < 0 || size_t(c) >= t.cols.size()) return sql_error("XX000", std::format("{}: a column of no position {}", what, c));
+        LOGOS_TRY(auto x, ir::ColRef::make(doc));
+        LOGOS_TRY_VOID(x.set_attnum(attnum_of(t, size_t(c))));
+        LOGOS_TRY_VOID(r.push_back(x));
+    }
+    return r;
+}
+
+Expected<std::vector<int>> positions(const Table& t, const Seq<ir::ColRef>& xs, std::string_view what)
+{
+    std::vector<int> r;
+    for (uint64_t i = 0; i < xs.size(); i++) {
+        const int c = column_at(t, int16_t(xs[i].attnum()));
+        if (c < 0) return sql_error("XX000", std::format("{}: no column of attnum {}", what, xs[i].attnum()));
+        r.push_back(c);
+    }
+    return r;
+}
+
+}   // namespace
+
+Expected<lw::WritCtr> table_def(const Table& t, const Catalog& c)
+{
+    LOGOS_TRY(auto doc, lw::WritCtr::make(1024));
+    const Scope s{&t};
+    Writer w(doc, s);
+    LOGOS_TRY(auto d, ir::TableDef::make(doc));
+    LOGOS_TRY(auto cols, Seq<ir::ColumnDef>::make(doc, t.cols.size()));
+    for (size_t i = 0; i < t.cols.size(); i++) {
+        const Column& col = t.cols[i];
+        const std::string what = std::format("{}.{}", t.name, col.name);
+        LOGOS_TRY(auto x, ir::ColumnDef::make(doc));
+        LOGOS_TRY_VOID(x.set_name(col.name));
+        LOGOS_TRY_VOID(x.set_attnum(attnum_of(t, i)));
+        LOGOS_TRY(auto ty, col_type(doc, col.type, c, what));
+        LOGOS_TRY_VOID(x.set_ty(ty));
+        LOGOS_TRY_VOID(x.set_not_null(flag(col.not_null)));
+        LOGOS_TRY_VOID(x.set_nn_name(text(col.nn_name)));
+        LOGOS_TRY_VOID(x.set_nn_merged(flag(col.nn_merged && col.not_null)));   // (keytree_text's: a NOT NULL's)
+        if (col.default_ && !col.domain_default) {
+            LOGOS_TRY(auto e, w.expr(*col.default_));
+            LOGOS_TRY_VOID(x.set_default(e));
+        }
+        if (col.identity) { LOGOS_TRY_VOID(x.set_identity(uint8_t(col.identity))); }
+        if (col.domain) { LOGOS_TRY_VOID(x.set_domain(col.domain)); }
+        if (col.domain_elem) { LOGOS_TRY_VOID(x.set_domain_elem(col.domain_elem)); }
+        if (col.generated) {
+            LOGOS_TRY(auto e, w.expr(*col.generated));
+            LOGOS_TRY_VOID(x.set_generated(e));
+        }
+        if (col.gen_kind) { LOGOS_TRY_VOID(x.set_gen_kind(uint8_t(col.gen_kind))); }
+        if (col.gen_seq) { LOGOS_TRY_VOID(x.set_gen_seq(col.gen_seq)); }
+        LOGOS_TRY_VOID(cols.push_back(x));
+    }
+    LOGOS_TRY_VOID(d.set_columns(cols));
+    LOGOS_TRY_VOID(d.set_natts(int32_t(t.natts)));
+    LOGOS_TRY(auto checks, opt_seq<ir::CheckDef>(doc, t.checks.size()));
+    for (const auto& k: t.checks) {
+        if (!k.expr) return sql_error("XX000", std::format("{}: CHECK {} without its expression", t.name, k.name));
+        LOGOS_TRY(auto x, ir::CheckDef::make(doc));
+        LOGOS_TRY_VOID(x.set_name(k.name));
+        LOGOS_TRY(auto e, w.expr(*k.expr));
+        LOGOS_TRY_VOID(x.set_expr(e));
+        LOGOS_TRY_VOID(x.set_not_valid(flag(!k.validated)));
+        LOGOS_TRY_VOID(x.set_not_local(flag(!k.local)));
+        if (k.inherited) { LOGOS_TRY_VOID(x.set_inherited(int32_t(k.inherited))); }
+        LOGOS_TRY_VOID(checks->push_back(x));
+    }
+    LOGOS_TRY_VOID(d.set_checks(checks));
+    const size_t nkeys = size_t(std::ranges::count_if(t.uniques, [](const UniqueKey& u) { return !u.index; }));
+    LOGOS_TRY(auto keys, opt_seq<ir::KeyDef>(doc, nkeys));
+    for (const auto& u: t.uniques) {
+        if (u.index) continue;   // its index's
+        const std::string what = std::format("{}'s key {}", t.name, u.name);
+        LOGOS_TRY(auto x, ir::KeyDef::make(doc));
+        LOGOS_TRY_VOID(x.set_name(u.name));
+        LOGOS_TRY(auto kc, col_refs(doc, t, u.cols, what));
+        LOGOS_TRY_VOID(x.set_cols(kc));
+        LOGOS_TRY_VOID(x.set_primary(flag(u.primary)));
+        LOGOS_TRY_VOID(x.set_parent(text(u.parent)));
+        LOGOS_TRY_VOID(x.set_made_inh(flag(u.made_inh)));
+        LOGOS_TRY_VOID(x.set_invalid(flag(u.invalid)));
+        if (!u.include.empty()) {
+            LOGOS_TRY(auto inc, col_refs(doc, t, u.include, what));
+            LOGOS_TRY_VOID(x.set_include(inc));
+        }
+        LOGOS_TRY_VOID(keys->push_back(x));
+    }
+    LOGOS_TRY_VOID(d.set_keys(keys));
+    LOGOS_TRY_VOID(d.set_rls(flag(t.rls)));
+    LOGOS_TRY_VOID(d.set_rls_force(flag(t.rls_force)));
+    LOGOS_TRY_VOID(d.set_unlogged(flag(t.unlogged)));
+    if (!t.reloptions.empty()) {
+        LOGOS_TRY(auto ps, Seq<ir::Param>::make(doc, t.reloptions.size()));
+        for (const auto& [n, v]: t.reloptions) {
+            LOGOS_TRY(auto p, ir::Param::make(doc));
+            LOGOS_TRY_VOID(p.set_name(n));
+            LOGOS_TRY_VOID(p.set_value(v));
+            LOGOS_TRY_VOID(ps.push_back(p));
+        }
+        LOGOS_TRY_VOID(d.set_reloptions(ps));
+    }
+    if (t.part_spec) {
+        LOGOS_TRY(auto ps, ir::PartSpec::make(doc));
+        LOGOS_TRY_VOID(ps.set_strategy(t.part_spec->strategy));
+        LOGOS_TRY(auto pk, Seq<ir::PartKey>::make(doc, t.part_spec->keys.size()));
+        for (const auto& k: t.part_spec->keys) {
+            LOGOS_TRY(auto x, ir::PartKey::make(doc));
+            if (k.expr) {
+                LOGOS_TRY(auto e, w.expr(*k.expr));
+                LOGOS_TRY_VOID(x.set_expr(e));
+            }
+            else {
+                const int pos = t.find(k.col);
+                if (pos < 0) return sql_error("XX000", std::format("{}: its partition key's column {} is not its", t.name, k.col));
+                LOGOS_TRY_VOID(x.set_attnum(attnum_of(t, size_t(pos))));
+            }
+            LOGOS_TRY_VOID(x.set_collation(text(k.collation)));
+            LOGOS_TRY_VOID(x.set_opclass(text(k.opclass)));
+            LOGOS_TRY_VOID(pk.push_back(x));
+        }
+        LOGOS_TRY_VOID(ps.set_keys(pk));
+        LOGOS_TRY_VOID(d.set_part(ps));
+    }
+    doc.set_root(d.idl_map_.to_anyval());
+    return doc;
+}
+
+Expected<void> table_from_def(const lw::Object& def, const Catalog& c, Table& t)
+{
+    auto d = ir::TableDef::view(def);
+    if (!d) return sql_error("XX000", std::format("table {}: its definition is not a table's", t.name));
+    const auto cols = d->columns();
+    t.cols.clear();
+    t.cols.reserve(cols.size());
+    // The columns first: the expressions' attnums are theirs.
+    for (uint64_t i = 0; i < cols.size(); i++) {
+        const ir::ColumnDef x = cols[i];
+        Column col;
+        col.name = x.name();
+        const std::string what = std::format("{}.{}", t.name, col.name);
+        col.attnum = int16_t(x.attnum());
+        LOGOS_TRY(col.type, col_type_of(x.ty(), c, what));
+        col.not_null = x.not_null().has_value();
+        if (auto n = x.nn_name()) col.nn_name = *n;
+        col.nn_merged = x.nn_merged().has_value();
+        col.identity = char(x.identity().value_or(0));
+        col.domain = x.domain().value_or(0);
+        col.domain_elem = x.domain_elem().value_or(0);
+        col.gen_kind = char(x.gen_kind().value_or(0));
+        col.gen_seq = x.gen_seq().value_or(0);
+        t.cols.push_back(std::move(col));
+    }
+    t.natts = int16_t(d->natts());
+    const Scope s{&t};
+    for (uint64_t i = 0; i < cols.size(); i++) {
+        const ir::ColumnDef x = cols[i];
+        Column& col = t.cols[i];
+        if (auto e = x.default_()) {
+            LOGOS_TRY(col.default_, to_ast(*e, s));
+        }
+        else if (col.domain) {
+            // G3b: a domain's column without a DEFAULT of its own: the domain's now.
+            auto u = user_type_by_rid(col.domain, c);
+            if (!u) return sql_error("XX000", std::format("{}.{}: its domain, object {}, is not the catalog's", t.name, col.name, col.domain));
+            if (u->default_) {
+                col.default_ = u->default_;
+                col.domain_default = true;
+            }
+        }
+        if (auto e = x.generated()) {
+            LOGOS_TRY(col.generated, to_ast(*e, s));
+        }
+    }
+    t.checks.clear();
+    if (auto ks = d->checks()) {
+        for (uint64_t i = 0; i < ks->size(); i++) {
+            const ir::CheckDef x = (*ks)[i];
+            Table::Check k;
+            k.name = x.name();
+            LOGOS_TRY(k.expr, to_ast(x.expr(), s));
+            k.validated = !x.not_valid();
+            k.local = !x.not_local();
+            k.inherited = int16_t(x.inherited().value_or(0));
+            t.checks.push_back(std::move(k));
+        }
+    }
+    t.uniques.clear();
+    if (auto ks = d->keys()) {
+        for (uint64_t i = 0; i < ks->size(); i++) {
+            const ir::KeyDef x = (*ks)[i];
+            UniqueKey u;
+            u.name = x.name();
+            const std::string what = std::format("{}'s key {}", t.name, u.name);
+            LOGOS_TRY(u.cols, positions(t, x.cols(), what));
+            u.primary = x.primary().has_value();
+            if (auto p = x.parent()) u.parent = *p;
+            u.made_inh = x.made_inh().has_value();
+            u.invalid = x.invalid().has_value();
+            if (auto inc = x.include()) {
+                LOGOS_TRY(u.include, positions(t, *inc, what));
+            }
+            t.uniques.push_back(std::move(u));
+        }
+    }
+    t.rls = d->rls().has_value();
+    t.rls_force = d->rls_force().has_value();
+    t.unlogged = d->unlogged().has_value();
+    t.reloptions.clear();
+    if (auto ps = d->reloptions()) {
+        for (uint64_t i = 0; i < ps->size(); i++) t.reloptions.emplace_back((*ps)[i].name(), (*ps)[i].value());
+    }
+    t.part_spec = nullptr;
+    if (auto p = d->part()) {
+        auto ps = std::make_shared<ast::PartSpecDef>();
+        ps->strategy = p->strategy();
+        const auto keys = p->keys();
+        for (uint64_t i = 0; i < keys.size(); i++) {
+            const ir::PartKey x = keys[i];
+            ast::PartKeyDef k;
+            if (auto e = x.expr()) {
+                LOGOS_TRY(k.expr, to_ast(*e, s));
+            }
+            else {
+                const int pos = column_at(t, int16_t(x.attnum().value_or(0)));
+                if (pos < 0) return sql_error("XX000", std::format("{}: its partition key's attnum {} is no column's", t.name, x.attnum().value_or(0)));
+                k.col = t.cols[size_t(pos)].name;
+            }
+            if (auto n = x.collation()) k.collation = *n;
+            if (auto n = x.opclass()) k.opclass = *n;
+            ps->keys.push_back(std::move(k));
+        }
+        t.part_spec = std::move(ps);
+    }
+    return {};
+}
+
+namespace {
+
+template <typename T>
+bool same_view(const T& a, const T& b) noexcept
+{
+    if constexpr (requires { a.array(); }) {
+        if (a.size() != b.size()) return false;
+        for (uint64_t i = 0; i < a.size(); i++) {
+            if (!same_view(a[i], b[i])) return false;
+        }
+        return true;
+    }
+    else if constexpr (requires { a.idl_map_; }) {
+        return lw::writ_equal(a.idl_map_.to_anyval(), b.idl_map_.to_anyval());
+    }
+    else {
+        return lw::writ_equal(a.idl_map().to_anyval(), b.idl_map().to_anyval());
+    }
+}
+
+}   // namespace
+
+std::string table_def_diff(const lw::Object& a, const lw::Object& b)
+{
+    auto x = ir::TableDef::view(a);
+    auto y = ir::TableDef::view(b);
+    if (!x || !y) return "not a table's definition";
+    auto eq = [](const auto& p, const auto& q) {
+        if (p.has_value() != q.has_value()) return false;
+        return !p || same_view(*p, *q);
+    };
+    const auto xc = x->columns(), yc = y->columns();
+    if (xc.size() != yc.size()) return std::format("columns: {} and {}", xc.size(), yc.size());
+    for (uint64_t i = 0; i < xc.size(); i++) {
+        const ir::ColumnDef p = xc[i], q = yc[i];
+        if (lw::writ_equal(p.idl_map_.to_anyval(), q.idl_map_.to_anyval())) continue;
+        std::string f = p.name() != q.name() ? "name" : p.attnum() != q.attnum() ? "attnum"
+                      : !lw::writ_equal(p.ty().idl_map_.to_anyval(), q.ty().idl_map_.to_anyval()) ? "type"
+                      : p.not_null() != q.not_null() ? "not null" : p.nn_name() != q.nn_name() ? "its NOT NULL's name"
+                      : p.nn_merged() != q.nn_merged() ? "nn_merged" : !eq(p.default_(), q.default_()) ? "default"
+                      : p.identity() != q.identity() ? "identity" : p.domain() != q.domain() ? "domain"
+                      : p.domain_elem() != q.domain_elem() ? "domain_elem" : !eq(p.generated(), q.generated()) ? "generated"
+                      : p.gen_kind() != q.gen_kind() ? "gen_kind" : "gen_seq";
+        return std::format("column {} ({}): {} (not null {} and {}, its name {} and {}, merged {} and {})", i, p.name(), f,
+                           p.not_null().has_value(), q.not_null().has_value(), p.nn_name().value_or(""), q.nn_name().value_or(""),
+                           p.nn_merged().has_value(), q.nn_merged().has_value());
+    }
+    if (x->natts() != y->natts()) return std::format("natts: {} and {}", x->natts(), y->natts());
+    if (!eq(x->checks(), y->checks())) return "checks";
+    if (!eq(x->keys(), y->keys())) return "keys";
+    if (x->rls() != y->rls() || x->rls_force() != y->rls_force()) return "rls";
+    if (x->unlogged() != y->unlogged()) return "unlogged";
+    if (!eq(x->reloptions(), y->reloptions())) return "reloptions";
+    if (!eq(x->part(), y->part())) return "partition key";
+    return lw::writ_equal(x->idl_map_.to_anyval(), y->idl_map_.to_anyval()) ? std::string() : std::string("(another field)");
 }
 
 Expected<Tree> when_tree(std::string_view when, const Table& t)

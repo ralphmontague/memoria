@@ -967,7 +967,7 @@ TEST_CASE("sql partitions: ATTACH and DETACH keep a table's rows, routing follow
                 if (kind != StoreKind::memory && step % 150 == 149) {
                     db.reset();
                     auto o = Database::open(path.string(), kind);
-                    REQUIRE(o);
+                    if (!o) FAIL(to_string(o.error()));
                     db.emplace(std::move(*o));
                     for (const auto& x: trees) check_attach_tree(*db, x);
                 }
@@ -1792,7 +1792,7 @@ TEST_CASE("sql partitions: a partition's keys are its own, attached to its paren
         auto open = [&] {
             db.reset();
             auto o = Database::open(path.string(), kind);
-            REQUIRE(o);
+            if (!o) FAIL(to_string(o.error()));
             db.emplace(std::move(*o));
         };
         open();
@@ -2903,7 +2903,7 @@ TEST_CASE("sql partitions: keys referencing a tree are each partition's, its wri
         auto open = [&] {
             db.reset();
             auto o = Database::open(path.string(), kind);
-            REQUIRE(o);
+            if (!o) FAIL(to_string(o.error()));
             db.emplace(std::move(*o));
         };
         open();

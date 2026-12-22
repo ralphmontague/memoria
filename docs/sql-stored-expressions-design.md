@@ -1,6 +1,6 @@
 # Stored expressions as resolved trees (M2)
 
-Status: draft 2026-12-22, being built: S1, S2, S3 and S5 built (M2 of [sql-architecture-design.md](sql-architecture-design.md);
+Status: draft 2026-12-22, being built: S1, S2, S3, S4a and S5 built (M2 of [sql-architecture-design.md](sql-architecture-design.md);
 the IRs per [sql-ir-design.md](sql-ir-design.md)).
 
 A table's DEFAULTs, CHECKs, generated columns and partition key, an index's expressions and
@@ -253,6 +253,48 @@ Each step leaves the suite green.
 4. **S4. Tables and domains as definitions.** The table definition schema; the load without
    replay; DETACH and CREATE TABLE LIKE copy definitions instead of regenerating text;
    `seq_default_set` and `unqualify_checks` go. The migration of tables and domains. L3, L4, L5.
+   Built in three steps, each green:
+   - **S4a, built 2026-12-22: the definition beside the history.**
+     - `TableDef`, `ColumnDef`, `ColType`, `CheckDef`, `KeyDef`, `PartSpec`, `PartKey` in
+       `lib/ir/l3.logos`; `l3::table_def`, `l3::table_from_def`, `l3::table_def_diff`.
+     - A column's type is the engine's `TypeId` (its numbers are on disk already, in
+       arrays and records), its modifier; a user type (an enum, a range, a composite,
+       an array's element) by its RID, a user collation by its RID, a built-in one by
+       its name. A domain's DEFAULT is not the column's: the load takes the domain's,
+       as `column_domain` does (ALTER DOMAIN SET DEFAULT changes the tables in memory
+       and writes no table object).
+     - The table's object keeps the definition (`def`) beside its history, written
+       wherever the object is (CREATE, `redefine`, `rebuild`, its keys' links). A
+       store's open makes the table from the definition: no replay. A partition's bound
+       and own column options still come from its one generated CREATE TABLE ...
+       PARTITION OF (S4c).
+     - **L4 is checked in every build with assertions, at every write and every
+       open.** A write reads its definition back and compares. An open replays the
+       history as well and compares the two tables' definitions at the load's end (the
+       sequences' defaults are set then): an error (XX000) names the first field that
+       differs.
+     - The check found a bug from before (P1c2b): `keytree_text` wrote a merged NOT
+       NULL as `"\x1f\x1f4"`, whose `\x1f4` is one escape (the byte 0xF4), so a
+       partition's NOT NULL merged at ATTACH came back unmerged after a reopen
+       (`pg_constraint.conislocal` true). Written as `"\x1f\x1f" "4"` now; the old
+       record is read as well.
+     - A table no definition holds keeps its history alone (the load replays it). Two
+       cases are known: a partition's refresh during a rename of its parent's column
+       (its own parts name the old name until the next write, which writes the
+       definition) and a DEFAULT with a subquery (refused after the write; rolled
+       back). Builds with assertions print each such case to stderr.
+     - Test: `sql l3: S4a`. A table of every part (identity, serial, an enum, a domain
+       and an array of it, a composite, a collation, typmods, generated, keys with
+       INCLUDE, a NOT VALID CHECK, RLS, reloptions, a dropped column, a rename), an
+       unlogged one, a partitioned one with an expression key, created and attached
+       partitions; the catalog after a reopen is the catalog before.
+   - **S4b: references resolved.** In the trees, user types, functions, sequences
+     (`nextval`'s regclass) and collations become identifiers (D2). `seq_default_set`
+     goes.
+   - **S4c: no history.** The format number and the migration (D8). The load parses no
+     table SQL. A partition's bound and own options go into the definition.
+     `unqualify_checks` and the replay at load go; the replay remains as the
+     migration's reader. Domains follow the same steps.
 5. **S5. Trigger WHEN as a tree**, over `ColRef{attnum, side}`: the rename of a column it
    names works (the bug of section 1). Built 2026-12-22:
    - `ColRef.side` (1 NEW, 2 OLD; attnum 0 the row: `OLD IS DISTINCT FROM NEW`);

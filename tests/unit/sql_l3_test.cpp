@@ -366,3 +366,69 @@ TEST_CASE("sql l3: S5, a trigger's WHEN after a rename of its column and a reope
         std::filesystem::remove(path, ec);
     }
 }
+
+// S4a: a table's object keeps its definition (a TableDef) beside its SQL; a store's open
+// reads it. L4: the catalog after a reopen is the catalog before; in builds with
+// assertions the open checks each definition against the table its SQL makes.
+TEST_CASE("sql l3: S4a, tables by their definitions after a reopen", "[sql][l3]")
+{
+    const char* catalog[] = {
+        "SELECT attrelid::regclass || '.' || attname || ' ' || attnum || ' ' || format_type(atttypid, atttypmod) || ' ' || attnotnull"
+        "  || ' ' || coalesce(attidentity, '') || coalesce(attgenerated, '') || ' ' || coalesce((SELECT collname FROM pg_collation c WHERE c.oid = attcollation), '')"
+        "  FROM pg_attribute WHERE attrelid IN (SELECT oid FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p'))"
+        "  AND attnum > 0 AND NOT attisdropped ORDER BY 1",
+        "SELECT adrelid::regclass || ' ' || adnum || ' ' || pg_get_expr(adbin, adrelid) FROM pg_attrdef ORDER BY 1",
+        "SELECT conrelid::regclass || ' ' || conname || ' ' || contype || ' ' || convalidated || ' ' || conislocal || ' ' || pg_get_constraintdef(oid)"
+        "  FROM pg_constraint WHERE connamespace = 'public'::regnamespace ORDER BY 1",
+        "SELECT relname || ' ' || relpersistence || ' ' || relrowsecurity || ' ' || relforcerowsecurity || ' ' || coalesce(array_to_string(reloptions, ','), '')"
+        "  || ' ' || coalesce(pg_get_partkeydef(oid), '') FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p') ORDER BY 1",
+    };
+    for (auto kind: {StoreKind::memory, StoreKind::oltp}) {
+        const char* dir = std::getenv("TMPDIR");
+        const auto path = std::filesystem::path(dir && *dir ? dir : "/tmp") / std::format("sql-l3-tab-{}-{}.db", int(kind), ::getpid());
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+        std::vector<std::vector<std::string>> before;
+        {
+            auto db = Database::open(path.string(), kind);
+            REQUIRE(db);
+            for (const char* s: {
+                     "CREATE TYPE mood AS ENUM ('sad', 'ok')",
+                     "CREATE DOMAIN pos AS int DEFAULT 1 CHECK (VALUE > 0)",
+                     "CREATE TYPE pair AS (x int, y text)",
+                     "CREATE TABLE t (id int GENERATED ALWAYS AS IDENTITY, gone int, n serial, m mood DEFAULT 'ok', p pos, ps pos[],"
+                     "  pr pair, s text COLLATE \"C\" NOT NULL, v varchar(12), q numeric(10, 2) DEFAULT 1.5,"
+                     "  g int GENERATED ALWAYS AS (n * 2) STORED, CONSTRAINT t_pk PRIMARY KEY (id) INCLUDE (s),"
+                     "  CONSTRAINT t_u UNIQUE (s, v), CHECK (q > 0 AND length(s) < 100)) WITH (fillfactor = 80)",
+                     "ALTER TABLE t DROP COLUMN gone",
+                     "ALTER TABLE t ADD CONSTRAINT t_nv CHECK (n > 0) NOT VALID",
+                     "ALTER TABLE t ENABLE ROW LEVEL SECURITY",
+                     "ALTER TABLE t FORCE ROW LEVEL SECURITY",
+                     "ALTER TABLE t RENAME COLUMN v TO vv",
+                     "CREATE UNLOGGED TABLE u (a int)",
+                     "CREATE TABLE pt (a int NOT NULL, b text, c date) PARTITION BY RANGE (a, (lower(b)))",
+                     "CREATE TABLE pt1 PARTITION OF pt FOR VALUES FROM (0, 'a') TO (10, 'z')",
+                     "CREATE TABLE pt2 (a int NOT NULL, b text, c date, CHECK (c > '2000-01-01'))",
+                     "ALTER TABLE pt ATTACH PARTITION pt2 FOR VALUES FROM (10, 'z') TO (20, 'z')",
+                     "INSERT INTO t (m, p, s, vv) VALUES ('sad', 3, 'x', 'y')",
+                 }) {
+                INFO(s);
+                CHECK(run(*db, s) == "ok");
+            }
+            for (const char* q: catalog) before.push_back(column_of(*db, q));
+            REQUIRE(db->close());
+        }
+        auto db = Database::open(path.string(), kind);
+        if (!db) FAIL(memoria::to_string(db.error()));
+        for (size_t i = 0; i < std::size(catalog); i++) {
+            INFO(catalog[i]);
+            CHECK(column_of(*db, catalog[i]) == before[i]);
+        }
+        CHECK(column_of(*db, "SELECT id || ' ' || n || ' ' || m || ' ' || p || ' ' || g FROM t") == std::vector<std::string>{"1 1 sad 3 2"});
+        CHECK(run(*db, "INSERT INTO t (s, vv) VALUES ('z', 'w')") == "ok");
+        CHECK(column_of(*db, "SELECT id || ' ' || n || ' ' || m || ' ' || p || ' ' || q FROM t WHERE s = 'z'") == std::vector<std::string>{"2 2 ok 1 1.50"});
+        CHECK(run(*db, "INSERT INTO t (s, vv, p) VALUES ('w', 'w', 0)") == "23514");
+        REQUIRE(db->close());
+        std::filesystem::remove(path, ec);
+    }
+}

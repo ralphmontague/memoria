@@ -341,6 +341,35 @@ Expected<void> Storage::attach(std::shared_ptr<const External> e, uint64_t schem
 
    // namespace storage_impl
 
+// S4 (docs/sql-stored-expressions-design.md): a table's definition as its object keeps
+// it. In builds with assertions the definition read back is the table (L4), and a table
+// no definition holds is an error (XX000) naming the part; else that table's object
+// keeps its SQL alone (a load replays it).
+Expected<lw::WritCtr> table_def_of(const Table& t, const Catalog& c)
+{
+    auto d = l3::table_def(t, c);
+#ifdef NDEBUG
+    if (!d) return lw::WritCtr{};
+    return std::move(*d);
+#else
+    if (!d) {
+        // A partition's refresh in a rename of its parent's column: its own parts name
+        // the old name until they are renamed (a later write's definition). Shown, to
+        // find a table no definition holds.
+        std::fprintf(stderr, "S4: table %s keeps no definition: %s\n", t.name.c_str(), sql_message(d.error()).c_str());
+        return lw::WritCtr{};
+    }
+    Table r;
+    r.name = t.name;
+    LOGOS_TRY_VOID(l3::table_from_def(d->root_object(), c, r));
+    LOGOS_TRY(auto rd, l3::table_def(r, c));
+    if (auto diff = l3::table_def_diff(d->root_object(), rd.root_object()); !diff.empty()) {
+        return sql_error("XX000", std::format("table {}: its definition read back is another: {}", t.name, diff));
+    }
+    return std::move(*d);
+#endif
+}
+
 Expected<void> Storage::create_table(std::shared_ptr<Table> t)
 {
     auto& m = *impl_;
@@ -360,6 +389,7 @@ Expected<void> Storage::create_table(std::shared_ptr<Table> t)
         if (t->part_parent) o.refs.push_back(t->part_parent);
         o.keytree = keytree_text(*t);   // P1c2b
         o.pkeys = t->partition();
+        LOGOS_TRY(o.def, table_def_of(*t, m.cat()));
         LOGOS_TRY(t->oid, m.add_object(o));
         m.wcat().tables[rel_key(t->schema, t->name)] = std::move(t);
         catalog_->version++;
@@ -404,6 +434,7 @@ Expected<void> Storage::create_table(std::shared_ptr<Table> t)
         }
         o.containers.push_back(t->uniques[k].ctr);
     }
+    LOGOS_TRY(o.def, table_def_of(*t, m.cat()));
     LOGOS_TRY(t->oid, m.add_object(o));
     m.wcat().tables[rel_key(t->schema, t->name)] = std::move(t);
     catalog_->version++;
@@ -763,6 +794,7 @@ Expected<void> Storage::redefine(std::string_view key, std::shared_ptr<Table> nt
         }
         if (nt->large) o.containers.push_back(nt->large);
     }
+    LOGOS_TRY(o.def, table_def_of(*nt, m.cat()));
     LOGOS_TRY(auto bytes, Impl::encode(o));
     LOGOS_TRY_VOID(m.obj_update(nt->oid, bytes));
     // Its indexes' SQL names its columns: written again (a column renamed).
@@ -1003,6 +1035,7 @@ Expected<void> Storage::rebuild(std::string_view key, std::shared_ptr<Table> nt,
         o.containers.push_back(nt->uniques[u].ctr);
     }
     o.sql = nt->sql;
+    LOGOS_TRY(o.def, table_def_of(*nt, m.cat()));
     LOGOS_TRY(auto bytes, Impl::encode(o));
     LOGOS_TRY_VOID(m.obj_update(nt->oid, bytes));
     m.wcat().tables[k] = nt;
@@ -1158,6 +1191,7 @@ Expected<void> Storage::set_key_tree(std::string_view table, std::string_view na
     LOGOS_TRY(auto o, m.object(t->oid));
     o.keytree = keytree_text(*t);
     o.pkeys = t->partition();
+    LOGOS_TRY(o.def, table_def_of(*t, m.cat()));
     LOGOS_TRY(auto b, Impl::encode(o));
     LOGOS_TRY_VOID(m.obj_update(t->oid, b));
     catalog_->version++;

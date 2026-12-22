@@ -105,6 +105,53 @@ pub schema IndexKey : code(0x0003000000000021) {
 // name = value, as written.
 pub schema Param : code(0x0003000000000022) { name: &str = 1, value: &str = 2 }
 
+// S4: a table as its definition (docs/sql-stored-expressions-design.md, D1): its
+// columns, CHECKs, constraint keys, partition key and options. Its name, schema and
+// containers are its object's; a unique index's key its index's; its foreign keys,
+// triggers and policies objects of their own.
+pub schema TableDef : code(0x0003000000000030) {
+    columns: WSeq<WRef<ColumnDef>> = 1, natts: i32 = 2,
+    checks: Option<WSeq<WRef<CheckDef>>> = 3, keys: Option<WSeq<WRef<KeyDef>>> = 4,
+    rls: Option<u8> = 5, rls_force: Option<u8> = 6, unlogged: Option<u8> = 7,
+    reloptions: Option<WSeq<WRef<Param>>> = 8, part: Option<WRef<PartSpec>> = 9
+}
+// A column: its attnum (dropped ones' not kept: natts counts them), its type; its NOT
+// NULL's name and whether merged into its parent's at ATTACH; its own DEFAULT (a domain's
+// is its domain's, taken at the load); identity 'a' | 'd'; its domain's RID, or its
+// elements' (an array of a domain); GENERATED's expression, kind ('s', 'v') and order.
+pub schema ColumnDef : code(0x0003000000000031) {
+    name: &str = 1, attnum: i32 = 2, ty: WRef<ColType> = 3, not_null: Option<u8> = 4,
+    nn_name: Option<&str> = 5, nn_merged: Option<u8> = 6, default: Option<WRef<Expr>> = 7,
+    identity: Option<u8> = 8, domain: Option<u64> = 9, domain_elem: Option<u64> = 10,
+    generated: Option<WRef<Expr>> = 11, gen_kind: Option<u8> = 12, gen_seq: Option<u32> = 13
+}
+// A column's type: the engine's TypeId (its numbers are on disk already: arrays, records),
+// an array's element's, the modifier; a user type's (an enum's, a range's, a composite's,
+// an array's element's) by its RID, its modifier then the type's; the collation, a user
+// one's by its RID, a built-in's by its name.
+pub schema ColType : code(0x0003000000000032) {
+    type_id: u8 = 1, elem: Option<u8> = 2, mod: Option<i32> = 3, user: Option<u64> = 4,
+    coll: Option<u64> = 5, coll_name: Option<&str> = 6
+}
+// A CHECK: NOT VALID until validated; a partition's: inherited from its parent (count),
+// not its own (local false).
+pub schema CheckDef : code(0x0003000000000033) {
+    name: &str = 1, expr: WRef<Expr> = 2, not_valid: Option<u8> = 3, not_local: Option<u8> = 4,
+    inherited: Option<i32> = 5
+}
+// A PRIMARY KEY or UNIQUE constraint: its columns, INCLUDE's; a partition's attached to
+// its parent's key (its name), made for it, not attached in each partition (invalid).
+pub schema KeyDef : code(0x0003000000000034) {
+    name: &str = 1, cols: WSeq<WRef<ColRef>> = 2, primary: Option<u8> = 3, parent: Option<&str> = 4,
+    made_inh: Option<u8> = 5, invalid: Option<u8> = 6, include: Option<WSeq<WRef<ColRef>>> = 7
+}
+// PARTITION BY: its strategy as written; each key a column or an expression, its
+// collation and operator class as written.
+pub schema PartSpec : code(0x0003000000000035) { strategy: &str = 1, keys: WSeq<WRef<PartKey>> = 2 }
+pub schema PartKey : code(0x0003000000000036) {
+    attnum: Option<i32> = 1, expr: Option<WRef<Expr>> = 2, collation: Option<&str> = 3, opclass: Option<&str> = 4
+}
+
 pub schema enum Expr {
     Lit(Lit), ColRef(ColRef), Unary(Unary), Binary(Binary), Func(Func), Case(Case), Cast(Cast),
     Is(Is), Between(Between), InList(InList), Like(Like), Row(Row), Array(Array),
@@ -119,3 +166,10 @@ export JsonBehavior;
 export IndexDef;
 export IndexKey;
 export Param;
+export TableDef;
+export ColumnDef;
+export ColType;
+export CheckDef;
+export KeyDef;
+export PartSpec;
+export PartKey;

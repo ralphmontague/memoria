@@ -40,6 +40,7 @@ namespace memoria::sql {
 struct Table;
 struct Index;
 struct UserType;
+struct Catalog;
 
 namespace l3 {
 
@@ -103,6 +104,18 @@ bool same_set(const std::vector<Tree>& a, const std::vector<Tree>& b) noexcept;
 // an error (XX000) naming `what` when not. An expression of a part L3 does not hold is
 // not checked.
 Expected<void> check_round_trip(const ast::Expr& e, const Scope& s, std::string_view what);
+
+// S4 (docs/sql-stored-expressions-design.md, D1): a table as its definition (a TableDef):
+// its columns (types resolved: a user type's, a user collation's by RID), CHECKs,
+// constraint keys, partition key, options; its expressions as trees over its attnums.
+// An error when it has a part no tree holds (its object then keeps its SQL alone).
+Expected<logos::writ::WritCtr> table_def(const Table& t, const Catalog& c);
+// The table a definition makes: what table_def keeps, set in t (its name, schema, OID,
+// SQL, containers, a partition's parent and bound the caller's). A column of a domain
+// without a DEFAULT of its own takes its domain's (column_domain's rule).
+Expected<void> table_from_def(const logos::writ::Object& def, const Catalog& c, Table& t);
+// Where two definitions differ (L4's check): "" when they are one.
+std::string table_def_diff(const logos::writ::Object& a, const logos::writ::Object& b);
 
 // L1 over every expression of a table (its DEFAULTs, generated columns, CHECKs, partition
 // key), an index's (keys, predicate), a domain's CHECKs, in builds with assertions: what a

@@ -951,6 +951,9 @@ Expected<void> Storage::Impl::load()
     std::vector<std::pair<uint64_t, const ObjDoc*>> fkey_docs, function_docs, trigger_docs, policy_docs;
     std::vector<std::pair<uint64_t, const ObjDoc*>> later;   // P1e
     // A table, index or view loaded; false: its parent partition or its table not yet.
+#ifndef NDEBUG
+    std::vector<std::pair<std::shared_ptr<Table>, const ObjDoc*>> l4_checks;
+#endif
     auto load_rel = [&](uint64_t oid, const ObjDoc& o) -> Expected<bool> {
         if (o.kind == "index" && o.def) {
             // S3 (docs/sql-stored-expressions-design.md): its definition, not its SQL parsed.
@@ -984,35 +987,69 @@ Expected<void> Storage::Impl::load()
         const auto& s = *stmts[0];
         if (o.kind == "table") {
             scope.schema = o.schema;
-            std::shared_ptr<Table> t;
+            std::shared_ptr<Table> parent;
             if (s.part_bound) {
                 // P1e: a partition: its parent's columns, CHECKs (its parent first).
                 if (o.refs.size() < 3) return make_error(ErrorCode::CORRUPT_DATA, "partition {}: no parent", o.name);
-                std::shared_ptr<Table> parent;
                 for (const auto& [k, x]: wcat().tables) {
                     if (x->oid == o.refs[2]) parent = x;
                 }
                 if (!parent) return false;
-                LOGOS_TRY(t, partition_table_of(*parent, stmts[0], &scope));
-                if (!o.pkeys) { LOGOS_TRY_VOID(partition_legacy_keys(*parent, *t)); }   // P1c2b: one made before
-                for (uint64_t a: o.colorder) t->col_order.push_back(int16_t(a));   // E4
-                apply_col_order(*t);
+            }
+            // The table its SQL makes: its CREATE TABLE, its ALTER TABLEs replayed.
+            auto replay = [&]() -> Expected<std::shared_ptr<Table>> {
+                std::shared_ptr<Table> t;
+                if (s.part_bound) {
+                    LOGOS_TRY(t, partition_table_of(*parent, stmts[0], &scope));
+                    if (!o.pkeys) { LOGOS_TRY_VOID(partition_legacy_keys(*parent, *t)); }   // P1c2b: one made before
+                    for (uint64_t a: o.colorder) t->col_order.push_back(int16_t(a));   // E4
+                    apply_col_order(*t);
+                }
+                else {
+                    LOGOS_TRY(t, table_of(s, &scope));
+                }
+                for (size_t i = 1; i < stmts.size(); i++) {
+                    if (stmts[i]->kind != ast::SK::alter_table) {
+                        return make_error(ErrorCode::CORRUPT_DATA, "table {}: not an ALTER TABLE in its SQL: {}", o.name, stmts[i]->text);
+                    }
+                    LOGOS_TRY_VOID(apply_alter(*t, *stmts[i], &scope));
+                }
+                unqualify_checks(*t);   // written with the names the table had
+                t->name = o.name;   // the document's: a rename does not rewrite the SQL
+                t->schema = o.schema;
+                t->oid = oid;
+                if (o.pkeys || !s.part_bound) t->sql = o.sql;   // (P1c2b: a partition made before, its SQL naming its keys)
+                apply_keytree(*t, o.keytree);   // P1c2b
+                return t;
+            };
+            std::shared_ptr<Table> t;
+            if (o.def) {
+                // S4 (docs/sql-stored-expressions-design.md): its definition, not its
+                // SQL replayed. A partition's bound and its own column options its SQL's
+                // (its one CREATE TABLE ... PARTITION OF, generated) until S4c.
+                t = std::make_shared<Table>();
+                t->name = o.name;
+                t->schema = o.schema;
+                t->oid = oid;
+                t->sql = o.sql;
+                LOGOS_TRY_VOID(l3::table_from_def(o.def.root_object(), wcat(), *t));
+                if (s.part_bound) {
+                    t->part_parent = parent->oid;
+                    t->part_bound = s.part_bound;
+                    t->part_stmt = stmts[0];
+                    for (uint64_t a: o.colorder) t->col_order.push_back(int16_t(a));   // E4: its columns already in it
+                }
+                LOGOS_TRY_VOID(l3::check_table(*t));
+#ifndef NDEBUG
+                // L4: the definition is the table its SQL makes, checked at the load's
+                // end (its sequences' defaults set then).
+                LOGOS_TRY(auto r, replay());
+                l4_checks.emplace_back(std::move(r), &o);
+#endif
             }
             else {
-                LOGOS_TRY(t, table_of(s, &scope));
+                LOGOS_TRY(t, replay());
             }
-            for (size_t i = 1; i < stmts.size(); i++) {
-                if (stmts[i]->kind != ast::SK::alter_table) {
-                    return make_error(ErrorCode::CORRUPT_DATA, "table {}: not an ALTER TABLE in its SQL: {}", o.name, stmts[i]->text);
-                }
-                LOGOS_TRY_VOID(apply_alter(*t, *stmts[i], &scope));
-            }
-            unqualify_checks(*t);   // written with the names the table had
-            t->name = o.name;   // the document's: a rename does not rewrite the SQL
-            t->schema = o.schema;
-            t->oid = oid;
-            if (o.pkeys || !s.part_bound) t->sql = o.sql;   // (P1c2b: a partition made before, its SQL naming its keys)
-            apply_keytree(*t, o.keytree);   // P1c2b
             if (t->part_spec) {
                 // P1e: a partitioned table: no containers.
                 for (auto& u: t->uniques) u.ctr = 0;
@@ -1215,6 +1252,23 @@ Expected<void> Storage::Impl::load()
         for (const auto& [toid, attnum]: q->defaults) seq_default_set(*q, toid, attnum);
         if (q->identity) seq_default_set(*q, q->owner, q->owner_col);   // SQ3: its internal default
     }
+#ifndef NDEBUG
+    for (auto& [r, o]: l4_checks) {
+        for (const auto& [k, q]: wcat().sequences) {
+            auto set = [&](uint64_t toid, int16_t attnum) {
+                if (toid != r->oid) return;
+                const int c = column_at(*r, attnum);
+                if (c >= 0) r->cols[size_t(c)].default_ = seq_default_of(*q);
+            };
+            for (const auto& [toid, attnum]: q->defaults) set(toid, attnum);
+            if (q->identity) set(q->owner, q->owner_col);
+        }
+        LOGOS_TRY(auto rd, l3::table_def(*r, wcat()));
+        if (auto diff = l3::table_def_diff(o->def.root_object(), rd.root_object()); !diff.empty()) {
+            return sql_error("XX000", std::format("table {}: its definition is not the table its SQL makes: {}", o->name, diff));
+        }
+    }
+#endif
     return {};
 }
 }   // namespace memoria::sql
