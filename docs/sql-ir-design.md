@@ -55,13 +55,15 @@ reads key 0 or `SRC_LINE`.
   (`sql.peg` with M4, when `sql_lower` becomes the normaliser). They need from
   `peg_gen_cpp` the `SRC_SPAN` encoding, an undecoded token type and a repetition always
   written (asked of Logos, 2026-12-22); until then `%schema` mode would change every reader
-  twice.
+  twice. Logos dev has them since 2026-12-22 (merge 368e6e5a9: `span`, `tok`, `$...` to
+  `WAny`; `peg_gen_cpp` only, not `peg_gen_logos`), under 0.198.0: a grammar moved to
+  `%schema` mode will need a Logos version after it, asked for then.
 - **I2. The items are checked against the grammars.** M0's exit "the grammars checked against
   the items" is a `--check-schema` for a `%nodes` grammar: for each alternative's `CODE: X`,
   the item of code `CAT_AST | X` exists and holds every field the alternative writes at its
-  `%fields` key (asked of Logos, 2026-12-22; a ctest behind a probe when it lands). Until
-  then the views themselves check at run time: `view` refuses a node of another code or
-  without a required field, and the reader reports it (`XX000`).
+  `%fields` key (Logos dev, 2026-12-22; the ctest `sql.ir.grammars`, R2). The views also
+  check at run time: `view` refuses a node of another code or without a required field,
+  and the reader reports it (`XX000`).
 - **I3. The generated views are kept in the tree.** `lib/ir/<name>.logos` holds an IR's
   items; `lib/ir/<name>_ir.hpp` is what `logosc --emit-idl --cxx` makes of it, committed, so
   that a build needs no `logosc` (the Logos package exports `peg_gen_cpp`, not `logosc`).
@@ -87,7 +89,13 @@ reads key 0 or `SRC_LINE`.
    an expression, 17 variants) and `Accessor` (a chain's step, 7). `lib/types/jsonpath.cpp`'s
    reader reads the parse through `jsonpath_ir.hpp`: `Path::view` of the root, `visit` over
    `Expr` and `Accessor`. `sql.ir.fresh` in ctest. The probe `jsonpath-in` (sql_bench).
-2. **R2. The check of the items against the grammars** (I2), when `peg_gen_cpp` has it.
+2. **R2. The check of the items against the grammars** (I2). Built 2026-12-22: the ctest
+   `sql.ir.grammars` runs `peg_gen_cpp GRAMMAR --check-schema ITEMS` for jsonpath.peg and
+   datalog.peg (`cmake/SqlIrCheckGrammars.cmake`): an action's node with no item at its
+   code, or a field the action writes that its item lacks, fails it with the rule and the
+   field named. Logos added `--check-schema` without a new version number (dev, merge
+   368e6e5a9; still 0.198.0), so the probe is `peg_gen_cpp --help`: a `peg_gen_cpp`
+   without it skips the test (exit 77), and the minimum stays. sql.peg joins it with R4.
 3. **R3. datalog.peg's IR** and `lib/front/datalog.cpp` on its views. Built 2026-12-22:
    `lib/ir/datalog.logos`, 43 schemas and eight sums (`Item`, `Expr`, `Literal`, `Term`,
    `Qual`, `TypeBody`, `TypeParts`, `AggBody`).
