@@ -21,6 +21,10 @@ namespace memoria::sql {
 
 namespace session_impl {
 
+// S6a: a DEFAULT's error placed (below).
+Error default_error(Error e, const Table& t, const Column& col, Ctx& ctx);
+Error set_error(Error e, const Table& t, int c, const std::vector<std::pair<std::string, ast::ExprP>>& sets, Ctx& ctx);
+
 // A parameter's value for its type `t`: an untyped literal through the
 // type's input, a value of another type cast; as it is when `t` is unknown.
 Expected<Value> param_value(const Value& v, SqlType t, TextPool& pool)
@@ -1051,7 +1055,9 @@ Expected<void> insert_on_conflict(Prepared& p, Ctx& ctx, Binder& b, Table& t, co
         }
         nr = old;
         for (const auto& [c, e]: sets) {
-            LOGOS_TRY(nr[size_t(c)], eval(*e, both, ctx));
+            auto v = eval(*e, both, ctx);
+            if (!v) [[unlikely]] return Unexpected(set_error(std::move(v.error()), t, c, oc.sets, ctx));
+            nr[size_t(c)] = std::move(*v);
         }
         const uint64_t way_leaf = pf ? pf->leaf_of_tag(part_tag(way)) : 0;   // P1c3
         if (bu && pf) {
@@ -1138,6 +1144,37 @@ Expected<void> insert_on_conflict(Prepared& p, Ctx& ctx, Binder& b, Table& t, co
 Expected<ast::ExprP> target_default(Binder&, const Column& col)
 {
     return col.default_;
+}
+
+// S6a (docs/sql-stored-expressions-design.md, D7): an error of col's DEFAULT placed in
+// its source, the column in CONTEXT (the evaluation's error path only).
+[[gnu::noinline, gnu::cold]] Error default_error(Error e, const Table& t, const Column& col, Ctx& ctx)
+{
+    if (!col.default_ || !ctx.st) return e;
+    return placed_in_source(std::move(e), *ctx.st, *col.default_, RowRef{}, ctx,
+                            std::format("default value of column \"{}\" of relation \"{}\"", col.name, t.name),
+                            [&](Binder& b, const ast::Expr& x) -> Expected<BExprP> {
+                                LOGOS_TRY(auto d, b.bind_scalar(x));
+                                return b.coerce_assign(d, col.type, col.name);
+                            });
+}
+
+// S6a: an error of SET's value for column c: its default's when the SET is DEFAULT.
+[[gnu::noinline, gnu::cold]] Error set_error(Error e, const Table& t, int c, const std::vector<std::pair<std::string, ast::ExprP>>& sets, Ctx& ctx)
+{
+    if (c < 0 || size_t(c) >= t.cols.size()) return e;
+    for (const auto& [name, x]: sets) {
+        if (x && x->kind == ast::EK::default_ && t.find(name) == c) return default_error(std::move(e), t, t.cols[size_t(c)], ctx);
+    }
+    return e;
+}
+
+// A column's bound DEFAULT evaluated, its error placed (COPY's).
+[[gnu::noinline]] Expected<Value> eval_default(const BExpr& d, const Table& t, size_t col, Ctx& ctx)
+{
+    auto v = eval(d, RowRef{}, ctx);
+    if (!v) [[unlikely]] return Unexpected(default_error(std::move(v.error()), t, t.cols[col], ctx));
+    return v;
 }
 
 // DEFAULT for a column: its default, or a null of its type.
@@ -1650,7 +1687,7 @@ Expected<void> run_copy_from(Prepared& p, Ctx& ctx)
                 attval = v;
                 Value& out = row[size_t(target[k])];
                 if (rd.is_default(k)) {
-                    COPY_TRY(dv, eval(*defaults[size_t(target[k])], RowRef{}, ctx));
+                    COPY_TRY(dv, eval_default(*defaults[size_t(target[k])], *t, size_t(target[k]), ctx));
                     out = dv;
                 }
                 else if (!v) {
@@ -1713,7 +1750,7 @@ Expected<void> run_copy_from(Prepared& p, Ctx& ctx)
         for (size_t i = 0; i < t->cols.size(); i++) {
             if (copied[i]) continue;
             if (defaults[i]) {
-                COPY_TRY(dv, eval(*defaults[i], RowRef{}, ctx));
+                COPY_TRY(dv, eval_default(*defaults[i], *t, i, ctx));
                 row[i] = dv;
             }
             else {
@@ -2208,10 +2245,21 @@ Expected<void> run_insert(Prepared& p, Ctx& ctx)
         }
         return {};
     };
+    // S6a: a default's error, placed after make_row returns it (its loop as before).
+    int default_failed = -1;
+    auto placed_default = [&](Error&& e) -> Unexpected {
+        if (default_failed < 0) return Unexpected(std::move(e));
+        return Unexpected(default_error(std::move(e), *t, t->cols[size_t(default_failed)], ctx));
+    };
     auto make_row = [&](RowRef given) -> Expected<bool> {
         for (size_t i = 0; i < t->cols.size(); i++) {
             if (defaults[i]) {
-                LOGOS_TRY(row[i], eval(*defaults[i], RowRef{}, ctx));
+                auto v = eval(*defaults[i], RowRef{}, ctx);
+                if (!v) [[unlikely]] {
+                    default_failed = int(i);
+                    return Unexpected(std::move(v.error()));
+                }
+                row[i] = std::move(*v);
             }
             else {
                 row[i] = Value::null_of(t->cols[i].type.id);
@@ -2276,14 +2324,23 @@ Expected<void> run_insert(Prepared& p, Ctx& ctx)
     };
     if (plain_values) {
         Row given;
-        for (const auto& r: value_rows) {
+        for (size_t ri = 0; ri < value_rows.size(); ri++) {
+            const auto& r = value_rows[ri];
             given.clear();
-            for (const auto& e: r) {
-                LOGOS_TRY(auto v, eval(*e, RowRef{}, ctx));
-                given.push_back(v);
+            for (size_t j = 0; j < r.size(); j++) {
+                auto v = eval(*r[j], RowRef{}, ctx);
+                if (!v) [[unlikely]] {
+                    // S6a: a DEFAULT item's error, its column's default's.
+                    if (ri < q.values.size() && j < q.values[ri].size() && j < target.size() && q.values[ri][j]->kind == ast::EK::default_) {
+                        return Unexpected(default_error(std::move(v.error()), *t, t->cols[size_t(target[j])], ctx));
+                    }
+                    return Unexpected(std::move(v.error()));
+                }
+                given.push_back(std::move(*v));
             }
-            LOGOS_TRY(bool ok, make_row(given));
-            if (!ok) break;
+            auto ok = make_row(given);
+            if (!ok) [[unlikely]] return placed_default(std::move(ok.error()));
+            if (!*ok) break;
         }
     }
     else if (br) {
@@ -2298,12 +2355,16 @@ Expected<void> run_insert(Prepared& p, Ctx& ctx)
         Row g(plan->types.size());
         for (size_t i = 0; i < given.size(); i++) {
             given.decode(i, g);
-            LOGOS_TRY(bool more, make_row(g));
+            auto mr = make_row(g);
+            if (!mr) [[unlikely]] return placed_default(std::move(mr.error()));
+            const bool more = *mr;
             if (!more) break;
         }
     }
     else {
-        LOGOS_TRY(bool ok, run(*plan, ctx, make_row));
+        auto rr = run(*plan, ctx, make_row);
+        if (!rr) [[unlikely]] return placed_default(std::move(rr.error()));
+        const bool ok = *rr;
         (void)ok;
     }
     if (instead) {
@@ -3197,7 +3258,9 @@ Expected<void> run_update_delete(Prepared& p, Ctx& ctx)
         nr = r;
         if (fj) fj->extend(r, m, rx);
         for (const auto& [c, e]: sets) {
-            LOGOS_TRY(nr[size_t(c)], eval(*e, fj ? RowRef(rx) : RowRef(r), ctx));
+            auto v = eval(*e, fj ? RowRef(rx) : RowRef(r), ctx);
+            if (!v) [[unlikely]] return Unexpected(set_error(std::move(v.error()), *t, c, s.sets, ctx));
+            nr[size_t(c)] = std::move(*v);
         }
         // F5: BEFORE ROW triggers, before the row's constraints; NULL keeps the row as it is.
         auto keep_row = [&]() -> Expected<void> {

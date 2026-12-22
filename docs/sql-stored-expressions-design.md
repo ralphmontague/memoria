@@ -1,7 +1,7 @@
 # Stored expressions as resolved trees (M2)
 
-Status: draft 2026-12-22, being built: S1, S2, S3, S4a, S4b, S4c, S5 and S6a built; S4d,
-S6b and S6c to come; S4c and S6 approved 2026-12-22 (M2 of
+Status: draft 2026-12-22, being built: S1, S2, S3, S4a, S4b, S4c, S5, S6a and S6b built;
+S4d, S6b2 and S6c to come; S4c and S6 approved 2026-12-22 (M2 of
 [sql-architecture-design.md](sql-architecture-design.md); the IRs per
 [sql-ir-design.md](sql-ir-design.md)).
 
@@ -440,6 +440,68 @@ Each step leaves the suite green.
    that differ from PostgreSQL's are changed with it. The alternatives weighed were (a)
    places only where PostgreSQL has no behaviour, and (b) run-time places behind a
    setting.
+
+   **S6a, run-time errors placed: built 2026-12-22.**
+   - The place is found on the error's path only (`placed_in_source`,
+     lib/analyze/placed.cpp). The source is the expression's deparse
+     (`expr_sql_text`, `pg_get_constraintdef`'s text). It is parsed and bound
+     again, with each bound node's AST position recorded (`Binder::origin_pos`),
+     and the same error is raised again from that tree. The node that fails
+     while its operands do not gives `p`: the first operand that fails, in the
+     evaluator's order, and a CASE's branch taken. A node the binder made
+     itself (an implicit cast) takes its nearest recorded ancestor's position.
+   - The error gets `q` (the source), `p`, and CONTEXT naming the object: `check
+     constraint "c" of relation "t"`, `generation expression of column "c" of
+     relation "t"`, `expression of index "i"`, `predicate of index "i"`.
+   - No BExpr field and no change on the evaluator's path. `plain-insert`:
+     378,172,754 → 378,072,773 instructions (−0.03 %; the error paths made cold).
+     `filter`, `numeric` and `group` change by under 0.003 %.
+   - An expression evaluated again on the error's path calls its functions again
+     (a `nextval` in it advances twice); the statement fails anyway.
+   - msql prints `q` and `p` as libpq does: `LINE 1:` and a caret under the
+     internal query when there is no statement position, a `QUERY:` line when it
+     has no position. PL/pgSQL's errors with an internal query show the same.
+   - Test: `sql l3: S6a`, before and after a reopen.
+
+   **S6b, a DEFAULT's errors placed: built 2026-12-22.** A column's DEFAULT is bound
+   into the statement (`column_default`) and evaluated with its other values, so the
+   place is found where the default is evaluated, not in the evaluator. Each place's
+   error goes to `default_error`, cold, which places it as S6a does: `q` the
+   default's source, `p` the failing node, CONTEXT `default value of column "b" of
+   relation "t"`.
+   - INSERT's columns not given: `make_row` notes the column and returns the error,
+     and its callers place it; the per-row loop is unchanged.
+   - A `DEFAULT` item of VALUES: its AST item says so.
+   - UPDATE's and ON CONFLICT DO UPDATE's `SET c = DEFAULT`: `set_error` finds the
+     SET by its column.
+   - COPY FROM's columns not copied and DEFAULT markers: `eval_default`, then
+     COPY's line in CONTEXT after the default's.
+   - A domain's DEFAULT, taken as the column's, is placed as the column's.
+   - **Not placed yet** (S6b2):
+     - domain CHECKs. In `check_row` a check is bound over the column, not over
+       VALUE, and in a cast (`Fn::domain_check`) it is evaluated in the
+       evaluator, below the binder.
+     - partition keys of a partitioned table's routing.
+   - Costs (`build/release`, perf-probe, after S4c → after S6b):
+     - `plain-insert`: 378,340,372 → 378,272,292 (−0.02 %).
+     - `copy-from`: 705,160,764 → 705,251,430 (+0.013 %, spread 0.02 %).
+     - `update`: 14,291,963,651 → 14,295,597,616 (+0.025 %).
+     - `filter`, `numeric`, `group`: within their spreads.
+
+     Each first form cost more and was changed:
+     - In `make_row`, a direct call to `default_error` cost +1 instruction a row
+       on `plain-insert`. Noting the column instead costs nothing on the row's path.
+     - In COPY, the same direct call cost +3 a row on `copy-from`, where the code is
+       never run. The check placed inside the `placed` lambda cost +0.11 %:
+       it is inlined at every `COPY_TRY`.
+     - `update`'s difference stays when UPDATE's SET loop is put back as it was.
+       Callgrind counts the other way, 14,456,738,781 → 14,444,684,120, all of it
+       in `malloc` and `PackedAllocator::find_element`. So the difference is the
+       heap's layout, not this change's code.
+   - Test: `sql l3: S6b` (each place; a value of the statement's own unplaced);
+     COPY by hand in msql.
+   - **Next:** S6b2 (above); S6c, the source as written, kept with its map (D6), in
+     place of the deparse.
 
 S1 and S2 change nothing stored. S3 and S5 add a definition beside the object's SQL, which
 an older build ignores: no format number, no migration (an object gets its definition at

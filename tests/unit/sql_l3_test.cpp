@@ -731,3 +731,26 @@ TEST_CASE("sql l3: S4c, a new store's tables are their definitions", "[sql][l3]"
     CHECK(count_in_file(path, "-- SQL catalog format 2: table \"t\"") == 1);   // made in format 2
     std::filesystem::remove(path, ec);
 }
+
+TEST_CASE("sql l3: S6b, a DEFAULT's errors placed in its source", "[sql][l3]")
+{
+    auto db = Database::open();
+    REQUIRE(db);
+    auto placed = [&](std::string_view sql) {
+        auto r = db->exec(sql);
+        if (r) return std::string("none");
+        const auto& e = r.error();
+        return std::format("{} | q={} | p={} | {}", sql_message(e), sql_internal_query(e), sql_internal_position(e), sql_context(e));
+    };
+    CHECK(run(*db, "CREATE TABLE t (a int PRIMARY KEY, b int DEFAULT 10 / (2 - 2), c int)") == "ok");
+    CHECK(run(*db, "INSERT INTO t VALUES (1, 1, 1)") == "ok");
+    const std::string b = "division by zero | q=(10 / (2 - 2)) | p=5 | default value of column \"b\" of relation \"t\"";
+    CHECK(placed("INSERT INTO t (a) VALUES (2)") == b);                  // a column not given
+    CHECK(placed("INSERT INTO t VALUES (2, DEFAULT, 2)") == b);          // DEFAULT in VALUES
+    CHECK(placed("INSERT INTO t (a) SELECT 2") == b);                    // a query's rows
+    CHECK(placed("UPDATE t SET b = DEFAULT") == b);                      // SET ... = DEFAULT
+    CHECK(placed("INSERT INTO t VALUES (1, 1, 1) ON CONFLICT (a) DO UPDATE SET b = DEFAULT") == b);
+    // A value of the statement's own: no definition's place.
+    CHECK(placed("UPDATE t SET c = 1 / 0") == "division by zero | q= | p=0 | ");
+    CHECK(placed("INSERT INTO t VALUES (2, 1, 1)") == "none");
+}
