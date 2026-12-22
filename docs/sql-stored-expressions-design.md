@@ -1,0 +1,220 @@
+# Stored expressions as resolved trees (M2)
+
+Status: draft 2026-12-22 (M2 of [sql-architecture-design.md](sql-architecture-design.md);
+the IRs per [sql-ir-design.md](sql-ir-design.md)).
+
+A table's DEFAULTs, CHECKs, generated columns and partition key, an index's expressions and
+predicate, a domain's CHECKs and a trigger's WHEN are kept in the catalog as SQL text today.
+They are parsed again at every load, compared as deparsed text, and rewritten as text when
+something they name is renamed. This document makes them Writ trees whose references are
+resolved to the objects' identifiers (A2), and says in what order.
+
+## 1. What exists
+
+Facts as of `dev` at `90ce67984`.
+
+**Where each definition lives.**
+
+| Definition | In memory | Stored | Bound |
+|---|---|---|---|
+| column DEFAULT | `Column::default_`, `ast::ExprP` | in the table's `sql` | per statement (`column_default`) |
+| table CHECK | `Table::Check::expr` | in the table's `sql` | per statement (`bind_checks`); a leaf partition's in the cached partition tree |
+| generated column | `Column::generated` | in the table's `sql` | per statement (`bind_generated`) |
+| partition key | `Table::part_spec` | PARTITION BY in the table's `sql` | in the partition tree, cached per catalog version |
+| partition bound | `Table::part_bound` | a generated `CREATE TABLE ... PARTITION OF ... FOR VALUES` | as datums in the partition tree |
+| index expressions, predicate | `Index::exprs`, `Index::where` | the index object's `sql` (as written, or deparsed after a rename) | `bound_index`, a thread-local cache |
+| domain CHECK | `UserType::Check::expr` | in the domain's `sql` | per statement (`domain_checked`) |
+| trigger WHEN | `Trigger::when`, text | the trigger object's `sql`, deparsed | as a PL/pgSQL function, cached |
+| RLS policy | `Policy::using_`, `check` (text) and their ASTs | the policy object's `sql` | per statement (`rls_qual`) |
+
+**A table is its history.** `Table::sql` holds the CREATE TABLE as written, followed by every
+later ALTER TABLE, separated by `";\n"`. A store's open replays it (`store.cpp`, `load_rel`):
+`parse_sql`, `table_of`, then `apply_alter` for each step. A partition's text is generated.
+After a rename the text keeps the old names: the object's name comes from the object
+document, and `unqualify_checks` strips qualifiers at load.
+
+**One deparser, over the AST.** `expr_sql(const ast::Expr&)` (`lib/analyze/catalog_relations.cpp`)
+makes every text the catalog shows: `pg_attrdef.adbin`, `pg_constraint.conbin`,
+`pg_get_constraintdef`, `pg_get_indexdef`, `pg_indexes.indexdef`, `pg_get_triggerdef`,
+`pg_get_partkeydef`, information_schema. pg_dump reads these relations. `pg_get_expr` returns
+its argument, which is already that text. No deparser exists from a bound `BExpr`.
+
+**Comparisons as text.**
+- Partial-index implication (`predicate_implied`, `lib/session/dml.cpp`): conjuncts compared
+  as `expr_sql_text`.
+- ON CONFLICT's arbiter inference (`dml.cpp`): the target's expressions and each index's
+  as sorted vectors of `expr_sql_text`.
+- `same_index_def` (`lib/session/partitions.cpp`): an index's expressions and predicate
+  as `expr_text`.
+- The CHECK merge of CREATE PARTITION OF, ATTACH and ADD CHECK on a partitioned table
+  (PostgreSQL's MergeWithExistingConstraint): `expr_text`.
+- GIN expression indexes match a query's expression by `BExpr::key`, a canonical string built
+  from the children's keys (quadratic in depth). That one compares bound expressions, not
+  stored ones, and stays until M4.
+
+**Renames.** A column's rename renames the in-memory ASTs (`rename_column`), re-deparses the
+indexes and the policies, and appends the ALTER to the table's history. A trigger's WHEN is
+not renamed: after `ALTER TABLE t RENAME COLUMN a TO c`, a trigger `WHEN (NEW.a > 0)` fails at
+its next firing (`record "new" has no field "a"`), and `pg_get_triggerdef` still shows
+`new.a`; PostgreSQL shows `new.c` and fires. A sequence's rename rebuilds its dependents' defaults (`seq_default_set`).
+
+**No format version.** The catalog has no format number; old stores are read through optional
+fields and fallbacks (`pgoid` absent, `partition_legacy_keys`).
+
+**Errors carry no place in the definition.** A DEFAULT dividing by zero, or a failing CHECK,
+reports no position: `BExpr` keeps no source offset. Errors at DDL time are stripped of their
+position (`placeless`, `unplaced`). The trigger WHEN is the exception: it runs as PL/pgSQL and
+reports `p`/`q` against `SELECT <when>`.
+
+## 2. Decisions
+
+### D1. M2 stores tables as definitions
+
+A table's expressions cannot be trees while the table is rebuilt from its DDL text, so the
+table itself is stored as a definition: a Writ document of its columns, constraints, keys,
+partitioning and options, with its expressions as L3 trees. This moves "tables stored as
+definitions, not DDL replay" from M3 to M2. Domains move with them. M3 keeps views,
+materialized views, function bodies and policies, which hold queries.
+
+### D2. L3 for stored expressions: resolved references, no node types yet
+
+M2's L3 expression is the parse's expression (L2's shape: the kinds of `ast::EK`) with every
+reference to a catalog object replaced by the object's identifier:
+
+| Reference | Stored as |
+|---|---|
+| a column of the table (or VALUE of a domain) | `ColRef{attnum}` (VALUE: attnum 0) |
+| a trigger's `NEW.x`, `OLD.x` | `ColRef{attnum, side}` |
+| a type in a cast or a constructor | `TypeRef{oid, mod}`: PostgreSQL's type OID for built-in types, the object's RID for a user type, a domain or a row type |
+| a relation named by a `regclass` constant (`nextval('s')`) | `RelConst{rid}` |
+| a user function | `FnRef{rid}`, the overload the binder chose |
+| a collation | `CollRef{rid}` (built-in: its registry id) |
+| a built-in function or operator | its name, as written in lower case |
+
+- Built-in functions, operators and types cannot be renamed or dropped, so their names are
+  already stable identifiers; a built-in function has no OID in the engine, and none is
+  invented for it.
+- **Types of nodes are not stored.** The binder computes them from the referenced objects at
+  use, as it does now. M4, where the binder writes L3, adds them. A stored expression's result
+  type is its place's (the column's, boolean), so nothing is lost.
+- **Subqueries, aggregates and window functions are not L3 expressions in M2**: PostgreSQL
+  refuses them in every definition here. A policy may hold a subquery, so policies wait for
+  M3's queries.
+- **The writer takes the binder's resolutions.** Which overload a call means, and which
+  object a qualified name is, are the binder's answers. When a definition is validated (the
+  DDL binds it anyway), the binder records them in a side table, keyed by the AST node
+  (`Resolutions`, a member pointer that is null outside DDL). The writer reads that table
+  and never resolves on its own, so a stored tree cannot disagree with what ran.
+
+### D3. The schemas are Logos items, the C++ is the generated views
+
+`lib/ir/l3.logos` (package `memoria.sql.ir.l3`) holds the expression schemas, a sum `Expr`
+over them, the references, the table definition and the source map. `l3_ir.hpp` is generated
+as the other IRs are (`MEMORIA_SQL_IRS`, `sql.ir.fresh`). Codes are in their own category,
+`CAT_L3 = 0x0003 << 48`, so a tree of one IR is never read as another's.
+
+### D4. Load makes the AST from the tree
+
+Until M4 the binder reads `ast::Expr`. A loaded definition's tree is turned into an
+`ast::Expr` with the referenced objects' current names (`ast_of(tree, names)`): a `ColRef`
+becomes the column's name, a `TypeRef` the type's name, an `FnRef` the function's qualified
+name. Everything after (the binder, the caches) is unchanged.
+
+- The in-memory `Column::default_` and the others stay ASTs in M2. After a rename the
+  in-memory ASTs are renamed as today; the stored tree is not touched.
+- **The deparser is unchanged**: `pg_get_expr` and the others deparse `ast_of(tree)` with
+  `expr_sql`. A deparser over L3 itself comes with M4, when there is no AST.
+
+### D5. Equality is the trees'
+
+The four text comparisons of section 1 compare L3 trees: `writ_equal` and `writ_hash` over
+the trees of the two sides, written for the same table. A tree holds no positions (A4), so
+equal trees are equal meanings up to the parse's normalisation. The trees of an index's
+expressions are kept beside its ASTs, so the comparison writes only the query's side.
+
+### D6. The source and its map
+
+A definition keeps the text it was written as, its **source**, and a map from the tree's
+nodes, by their pre-order ordinal, to spans of the source (A2). The map is beside the tree in
+the object's document, never read for meaning.
+- `ast::Expr` gains the parse's span length (`len`, from `SRC_SPAN`), which `sql_lower` drops
+  today, so the writer can cut each expression's source out of its statement.
+- **Q7 is decided: the source is regenerated** after a change that makes it say other than
+  the tree (a rename of something it names): it becomes the deparse, with a new map. The
+  user's formatting is lost then, as PostgreSQL loses it always.
+- A source is stored with its definition: a CHECK's, a DEFAULT's, an index's whole
+  expression list. A partition bound is datums and has none.
+
+### D7. Errors point into the definition
+
+An error raised while a stored expression is bound or evaluated reports the definition's
+source as `q` and the place of the node as `p` (PostgreSQL's internal query and position),
+and names the object in CONTEXT. Two steps:
+- **At DDL and at bind**: the binder's positions are offsets into the AST it binds. For a
+  loaded definition they are offsets into its source (the AST made by `ast_of` carries the
+  map's spans), and the error is returned `with_query(source)` in place of `placeless`.
+- **At run time**: a bound expression of a stored definition carries an origin (A4's
+  `ORIGIN`): its `BExpr` call nodes keep the node's source offset (`uint32_t src`, in the
+  struct's padding), and the evaluator's errors are placed by the node that raised them.
+  This is the first `ORIGIN`; L4's come with M5.
+
+### D8. A format version, and old stores migrated at open
+
+- **Q8 is decided: old stores are migrated.** The catalog gets a format number, `catalog_format`
+  in the store's settings document: 1 for today's text, 2 for definitions.
+- A writable open of a format-1 store replays each table, domain, index and trigger as today,
+  writes its definition, and sets the format to 2, in one transaction. A read-only open
+  (datascope, a replica) converts in memory and writes nothing.
+- The replay (`table_of`, `apply_alter`) stays as the migration's reader. It is removed with a
+  later format, not in M2.
+- A format-2 store opened by an older build fails with a message naming the format, not a
+  parse error.
+
+## 3. Laws
+
+The law suite (`tests/sql/l3`) runs over every stored expression of the regression corpus:
+each CREATE TABLE, ALTER, CREATE INDEX, CREATE DOMAIN and CREATE TRIGGER of `tests/sql/regress`.
+
+- **L1. Round trip.** `expr_sql(ast_of(l3_of(e))) == expr_sql(e)` with the same names.
+- **L2. Equality is meaning.** For expressions over one table, `writ_equal(l3_of(a), l3_of(b))`
+  iff `expr_sql_text(a) == expr_sql_text(b)` (the old comparison), with names resolved; and
+  `writ_hash` agrees with `writ_equal`.
+- **L3. Rename invariance.** Renaming a column, a table, a type, a sequence or a function
+  leaves every stored tree byte-equal, and the deparse names the new name.
+- **L4. Load is the definition.** A store reopened gives each table the same `Table` (columns,
+  constraints, partitioning, the ASTs' deparse) as before closing: the golden `describe` of
+  the catalog relations is unchanged by a reopen.
+- **L5. Migration.** A format-1 store from the corpus (made by the build before M2) opens,
+  migrates, and its catalog relations read the same as before.
+- **L6. Every error is placed.** A stored expression's DDL and run-time errors carry `p` and
+  `q` that cut the failing node's text out of the source.
+
+## 4. Steps
+
+Each step leaves the suite green.
+
+1. **S1. The L3 expression IR.** `lib/ir/l3.logos`: the expression schemas, `Expr`, the
+   references; `Resolutions` recorded by the binder; `l3_of(ast, scope, resolutions)` and
+   `ast_of(tree, names)` in a new `lib/analyze/l3.cpp`; `ast::Expr::len`. Laws L1 and L2.
+2. **S2. Comparisons by trees.** The four text comparisons (D5) on `writ_equal`; an index
+   keeps its expressions' trees. Measured on the ON CONFLICT and partition probes.
+3. **S3. Indexes as definitions.** The index object stores its columns by attnum, its
+   expressions and predicate as trees, its options; `rename_index_columns` and the
+   re-deparse on `redefine` go. The format number (D8), and the migration of indexes.
+4. **S4. Tables and domains as definitions.** The table definition schema; the load without
+   replay; DETACH and CREATE TABLE LIKE copy definitions instead of regenerating text;
+   `seq_default_set` and `unqualify_checks` go. The migration of tables and domains. L3, L4, L5.
+5. **S5. Trigger WHEN as a tree**, over `ColRef{attnum, side}`: the rename of a column it
+   names works (the bug of section 1).
+6. **S6. Sources, maps, placed errors** (D6, D7). L6.
+
+S1 and S2 change nothing stored. S3 to S5 each migrate their objects, so S3 introduces the
+format number.
+
+## 5. Costs
+
+The binder does what it does today: a stored expression is bound per statement from an AST.
+What changes cost is the load (no replay: faster), the comparisons (tree equality in place of
+two deparses: cheaper), and the AST a load makes from a tree. S2 states instruction counts on
+`sql_bench`'s `part-fk-insert`, `plain-insert` and an ON CONFLICT probe; S4 states the time of
+a store's open on the regression corpus's largest catalog.

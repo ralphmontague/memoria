@@ -546,8 +546,8 @@ the catalog's format version and migrates on load.
 |---|---|---|
 | M0 | **Measures and tools.** Measure what the second tree, `shared_ptr` and owning views cost in prepare (6.7 deferred this to measures; Q1). Write the IRs' Logos `pub schema` items; move the grammars to `%schema` mode with `--check-schema` in ctest; generate the C++ API with `logos-idl --cxx`. Ask Logos for exhaustive dispatch over the wrappers in `idl_cxx` if it is missing. Create the `sql-ir` library. | numbers in this document; the grammars checked against the items; the generated views used by one reader |
 | M1 | **Split `database.cpp`** by statement family into `sql-session` files with a handler table. No change of behaviour; `engine.hpp` split by module. | no file in `lib` over ~5k lines; the module DAG enforced by CMake |
-| M2 | **Stored expressions as resolved trees**: DEFAULT, CHECK, generated columns, partition keys and bounds, index expressions and predicates, policies, trigger WHEN. `writ_equal` replaces the text comparisons. The expression deparser over L3. Source maps, and errors of stored expressions with `p`/`q` locations. | the four text comparisons of section 1 gone; pg_get_expr from trees; a CHECK's or a DEFAULT's error points into its source |
-| M3 | **Views, materialized views and SQL function bodies** as resolved trees; tables stored as definitions, not DDL replay; the query deparser for `pg_get_viewdef` and pg_dump. | `rewrite_view_refs` and `view_text_rewritten` gone; pg_dump round trip as today |
+| M2 | **Stored expressions as resolved trees**: DEFAULT, CHECK, generated columns, partition keys and bounds, index expressions and predicates, domain CHECKs, trigger WHEN; tables and domains stored as definitions, not DDL replay (planned in [sql-stored-expressions-design.md](sql-stored-expressions-design.md), D1). `writ_equal` replaces the text comparisons. Source maps, and errors of stored expressions with `p`/`q` locations. A catalog format number, old stores migrated at open. | the four text comparisons of section 1 gone; no replay at load; a CHECK's or a DEFAULT's error points into its source |
+| M3 | **Views, materialized views, SQL function bodies and RLS policies** as resolved trees (they hold queries); the query deparser for `pg_get_viewdef` and pg_dump. | `rewrite_view_refs` and `view_text_rewritten` gone; pg_dump round trip as today |
 | M4 | **The binder reads Writ.** `sql_lower` becomes the normaliser (Writ → Writ); the binder reads L2 and writes L3; `ast.hpp` is removed, expressions first, statements by family. The session API replaces `ast::` in msqld and msql. | no `ast::` left; one tree per parse |
 | M5 | **L4 between the binder and the row engine.** Planning moves out of the binder into `sql-core`; the row engine plans L4 into its `Plan`. Datalog's front end lowers to the same L4. | SQL and Datalog meet at L4; the binder has no access-path choice |
 | M6 | **Engines on L4.** DBSP as the rewrite of L4 (the incremental mode for SQL, and incremental Datalog, which replaces the counting-based I3 of sql-engine-design.md 8.2; A7); then the columnar engine and the federator, each its own module. | each engine is a module depending only on `sql-core`, `sql-types` and adapters |
@@ -640,6 +640,8 @@ M4 is the largest: the binder is 12k lines and `database.cpp` 25k over `ast::`.
 - **Q7. Sources after an ALTER.** A2 replaces a definition's source with deparsed text after an
   ALTER or a rename, which loses the user's formatting and comments. The other way is to keep the
   original text and patch the renamed identifiers in it by their spans, shifting the map. Is
-  that worth it?
+  that worth it? **Decided (2026-12-22, sql-stored-expressions-design.md D6):** regenerated.
 - **Q8. Old catalogs.** A catalog of today keeps SQL text. Its load parses the text once and
   stores trees (a format migration), or the text stays readable alongside the trees.
+  **Decided (2026-12-22, sql-stored-expressions-design.md D8):** a format number; a writable
+  open migrates, a read-only open converts in memory.
