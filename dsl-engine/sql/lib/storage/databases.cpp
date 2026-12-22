@@ -443,6 +443,30 @@ Expected<void> reread_views(Storage::Impl& m)
         v.sql = std::move(sql);
         v.query = again[0]->query;
     }
+    // Q3b: the materialized views'.
+    for (auto& [key, tp]: c.tables) {
+        if (!tp->mv_def) continue;
+        LOGOS_TRY(auto q, l3::query_ast(*tp->mv_def, sc));
+        LOGOS_TRY(auto text, query_sql(*q));
+        LOGOS_TRY(auto parsed, parse_sql(tp->mv_sql));
+        if (parsed.size() != 1) return sql_error("XX000", std::format("materialized view {}: its SQL is not one statement", tp->name));
+        const uint32_t at = parsed[0]->query_at, end = parsed[0]->query_end;
+        std::string sql = tp->mv_sql.substr(0, at) + text + (end > at && end < tp->mv_sql.size() ? tp->mv_sql.substr(end) : std::string());
+        if (sql == tp->mv_sql) continue;
+        LOGOS_TRY(auto again, parse_sql(sql));
+        if (again.size() != 1 || !again[0]->query) {
+            return sql_error("XX000", std::format("materialized view {}: its printed SQL does not parse: {}", tp->name, sql));
+        }
+        LOGOS_TRY_VOID(m.write_on(temp_id(tp->oid)));
+        LOGOS_TRY(auto o, m.object(tp->oid));
+        o.mvquery = sql;
+        LOGOS_TRY(auto bytes, Storage::Impl::encode(o));
+        LOGOS_TRY_VOID(m.obj_update(tp->oid, bytes));
+        auto nt = std::make_shared<Table>(*tp);
+        nt->mv_sql = std::move(sql);
+        nt->mv_query = again[0]->query;
+        tp = std::move(nt);
+    }
     return {};
 }
 
@@ -615,6 +639,7 @@ Expected<void> Storage::create_table(std::shared_ptr<Table> t)
         LOGOS_TRY(auto stmts, parse_sql(sql));
         t->mv_sql = o.mvquery = sql;
         t->mv_query = stmts[0]->query;
+        if (t->mv_def) { LOGOS_TRY(o.mvdef, storage_impl::copy_def(*t->mv_def)); }   // M3 Q3b
         o.mvnodata = !t->populated;
     }
     for (size_t k = 0; k < t->uniques.size(); k++) {

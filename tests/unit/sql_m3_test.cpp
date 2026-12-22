@@ -348,7 +348,7 @@ void q3_exec(Database& db, std::string_view text)
 // Q3: a view is its tree. A rename of a table, a column or a function it names is
 // followed (its text printed from the tree with the new names; its columns' names as
 // at its CREATE), and the view is made from its tree again when the store opens.
-TEST_CASE("sql m3: Q3, a view follows renames by its tree, across an open", "[sql][m3]")
+TEST_CASE("sql m3: Q3, a view follows renames by its tree, across an open (Q3a, Q3b)", "[sql][m3]")
 {
     for (StoreKind kind: {StoreKind::memory, StoreKind::oltp}) {
         const char* dir = std::getenv("TMPDIR");
@@ -362,6 +362,7 @@ TEST_CASE("sql m3: Q3, a view follows renames by its tree, across an open", "[sq
             q3_exec(*db, "CREATE FUNCTION f(x int) RETURNS int LANGUAGE sql AS 'SELECT x * 10'");
             q3_exec(*db, "CREATE VIEW v AS SELECT a, f(a) AS fa, b, (SELECT count(*) FROM t s WHERE s.a <= t.a) AS n FROM t WHERE b <> 'z'");
             q3_exec(*db, "CREATE VIEW w AS SELECT * FROM v");
+            q3_exec(*db, "CREATE MATERIALIZED VIEW mv AS SELECT a, f(a) AS fa FROM t WHERE b <> 'z' WITH NO DATA");
             q3_exec(*db, "ALTER TABLE t RENAME COLUMN a TO aa");
             q3_exec(*db, "ALTER TABLE t RENAME TO t2");
             q3_exec(*db, "ALTER FUNCTION f(int) RENAME TO g");
@@ -377,6 +378,15 @@ TEST_CASE("sql m3: Q3, a view follows renames by its tree, across an open", "[sq
             const auto wdef = q3_rows(*db, "SELECT pg_get_viewdef('w'::regclass)");
             REQUIRE(wdef.size() == 1);
             CHECK(wdef[0].find("v2") != std::string::npos);
+            // Q3b: a materialized view's.
+            q3_exec(*db, "REFRESH MATERIALIZED VIEW mv");
+            CHECK(q3_rows(*db, "SELECT * FROM mv") == std::vector<std::string>{"1|10"});
+            const auto mdef = q3_rows(*db, "SELECT definition FROM pg_matviews WHERE matviewname = 'mv'");
+            REQUIRE(mdef.size() == 1);
+            INFO(mdef[0]);
+            CHECK(mdef[0].find("t2") != std::string::npos);
+            CHECK(mdef[0].find("g(") != std::string::npos);
+            CHECK(mdef[0].find("NO DATA") == std::string::npos);
         }
         {
             auto db = Database::open(path.string(), kind);
@@ -386,6 +396,8 @@ TEST_CASE("sql m3: Q3, a view follows renames by its tree, across an open", "[sq
                   == std::vector<std::string>{"a", "fa", "b", "n"});
             q3_exec(*db, "INSERT INTO t2 VALUES (0, 'y')");
             CHECK(q3_rows(*db, "SELECT a, n FROM v2 ORDER BY a") == std::vector<std::string>{"0|1", "1|2"});
+            q3_exec(*db, "REFRESH MATERIALIZED VIEW mv");
+            CHECK(q3_rows(*db, "SELECT * FROM mv ORDER BY a") == std::vector<std::string>{"0|0", "1|10"});
         }
         std::filesystem::remove(path, ec);
     }

@@ -194,6 +194,7 @@ struct ObjDoc {
     // G11: a materialized view's query (Table::mv_sql), not populated.
     std::string mvquery;
     bool mvnodata{};
+    lw::WritCtr mvdef;   // M3 Q3b: its query's tree (null: none)
     // S4b: its SQL (a table's, a domain's history; an index's CREATE INDEX) names what a
     // rename changed since: its definition is the object (the open's L4 check does not
     // replay it).
@@ -3255,6 +3256,12 @@ struct Storage::Impl {
             LOGOS_TRY(auto one, detail::dt_make_int(arena, 1));
             LOGOS_TRY_VOID(map->put("mvnodata", one, arena));
         }
+        if (o.mvdef) {
+            lw::DeepCopyState cs(doc.holder());
+            const lw::AnyVal d = lw::deep_copy_anyval(o.mvdef.root(), cs);
+            if (d.is_null() || cs.failed) return make_error(ErrorCode::INTERNAL, "a materialized view's tree not copied");
+            LOGOS_TRY_VOID(map->put("mvdef", d, arena));
+        }
         if (o.hstale) {
             LOGOS_TRY(auto one, detail::dt_make_int(arena, 1));
             LOGOS_TRY_VOID(map->put("hstale", one, arena));
@@ -3360,6 +3367,13 @@ struct Storage::Impl {
         o.comments = str("comments");
         o.mvquery = str("mvquery");
         o.mvnodata = num("mvnodata") != 0;
+        if (const lw::AnyVal d = map.get("mvdef"); !d.is_null()) {
+            LOGOS_TRY(o.mvdef, lw::WritCtr::make(256));
+            lw::DeepCopyState cs(o.mvdef.holder());
+            const lw::AnyVal c = lw::deep_copy_anyval(d, cs);
+            if (c.is_null() || cs.failed) return make_error(ErrorCode::CORRUPT_DATA, "a materialized view's tree not read");
+            o.mvdef.set_root(c);
+        }
         o.hstale = num("hstale") != 0;
         return o;
     }

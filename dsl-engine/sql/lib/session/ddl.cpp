@@ -838,7 +838,7 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
             if (!v) {
                 // H-R7: a materialized view's query too (was refused).
                 auto mt = st.catalog().table(vk);
-                if (!mt || !mt->matview()) continue;
+                if (!mt || !mt->matview() || mt->mv_def) continue;   // M3 Q3b: one with a tree read again from it
                 LOGOS_TRY(auto ms, parse_sql(mt->mv_sql));
                 if (ms.size() != 1 || !ms[0]->query) continue;
                 Binder::ViewText vt;

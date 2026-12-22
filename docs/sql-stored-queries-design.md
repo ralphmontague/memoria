@@ -1,6 +1,6 @@
 # Stored queries as resolved trees (M3)
 
-Status: approved 2026-12-22 (the user: Q10, Q11 and Q12 as recommended); being built: Q1, Q2, Q2b and Q3a built. M3 of
+Status: approved 2026-12-22 (the user: Q10, Q11 and Q12 as recommended); being built: Q1, Q2, Q2b and Q3 built. M3 of
 [sql-architecture-design.md](sql-architecture-design.md). It follows M2
 ([sql-stored-expressions-design.md](sql-stored-expressions-design.md)), whose L3 trees,
 laws and steps it extends from expressions to queries.
@@ -383,6 +383,12 @@ law reads.
    across an open` (memory and OLTP stores: a table's, a column's, a function's and a
    view's renames, a view over the view, the store opened again). No statement's path
    changes: a view's query binds to the plan its text's did (Q-L1).
+
+   **Q3b built 2026-12-22.** A materialized view's tree is `Table::mv_def`, the
+   object's `mvdef` (its `def` is the table's, M2's); CREATE MATERIALIZED VIEW writes
+   it (not AS EXECUTE's), the load makes `mv_query` from it, `reread_views` prints its
+   `mv_sql`'s query from it, and a column's rename no longer splices its text. The
+   same test covers it (REFRESH after the renames, after the open; `pg_matviews`).
    - SQL/JSON's printing comes first: a view holding it has a tree it could not print
      after a rename. **Built 2026-12-22:** every constructor, JSON_QUERY, JSON_VALUE,
      JSON_EXISTS and IS JSON printed as the grammar has them; L3's Json holds, in a

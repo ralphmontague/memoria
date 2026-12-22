@@ -1119,6 +1119,10 @@ Expected<void> Storage::Impl::load()
                 t->mv_sql = o.mvquery;
                 t->mv_query = mq[0]->query;
                 t->populated = !o.mvnodata;
+                if (o.mvdef) {   // M3 Q3b: its query made from the tree once all is loaded
+                    LOGOS_TRY(auto d, storage_impl::copy_def(o.mvdef));
+                    t->mv_def = std::make_shared<const lw::WritCtr>(std::move(d));
+                }
             }
             t->cluster = cluster_column(*t);
             if (t->cluster >= 0) {
@@ -1307,6 +1311,9 @@ Expected<void> Storage::Impl::load()
         for (auto& [k, v]: wcat().views) {
             if (!v.def) continue;
             LOGOS_TRY(v.query, l3::query_ast(*v.def, sc));
+        }
+        for (auto& [k, t]: wcat().tables) {
+            if (t->mv_def) { LOGOS_TRY(t->mv_query, l3::query_ast(*t->mv_def, sc)); }
         }
     }
 #ifndef NDEBUG

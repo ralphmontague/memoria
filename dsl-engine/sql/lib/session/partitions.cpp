@@ -1826,6 +1826,7 @@ Expected<void> create_table_as(Prepared& p, Ctx& ctx)
     std::shared_ptr<Prepared> target;
     std::vector<BExprP> exec_args;
     PlanP plan;
+    std::shared_ptr<const logos::writ::WritCtr> mv_def;
     if (!s.exec_name.empty()) {
         LOGOS_TRY(target, find_prepared(*p.engine, s.exec_name));
         if (target->stmt->kind != SK::select) return sql_error("42809", "prepared statement is not a SELECT");
@@ -1838,8 +1839,19 @@ Expected<void> create_table_as(Prepared& p, Ctx& ctx)
         plan->types = target->types;
     }
     else {
+        Resolutions rec;   // M3 Q3b: a materialized view's query's names, for its tree
+        if (s.matview) b.resolutions = &rec;
         LOGOS_TRY(plan, b.bind_query(*s.query));
+        b.resolutions = nullptr;
         LOGOS_TRY_VOID(check_perms(*p.engine, b.perms));   // G7b2
+        if (s.matview) {
+            l3::Scope sc;
+            sc.cat = &st.catalog().cat();
+            sc.rec = &rec;
+            auto doc = l3::query_of(*s.query, sc);
+            if (doc) mv_def = std::make_shared<const logos::writ::WritCtr>(std::move(*doc));
+            else if (sqlstate(doc.error()) != "0A000") return Unexpected(std::move(doc.error()));
+        }
     }
     if (s.names.size() > plan->types.size()) {
         return sql_error("42601", "too many column names were specified");
@@ -1884,6 +1896,7 @@ Expected<void> create_table_as(Prepared& p, Ctx& ctx)
     t->sql = sql + ")";
     if (s.matview) {
         t->mv_sql = s.text;   // qualified by create_table
+        t->mv_def = std::move(mv_def);
         t->populated = !s.no_data;
     }
 

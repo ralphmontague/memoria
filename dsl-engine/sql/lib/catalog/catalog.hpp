@@ -276,6 +276,8 @@ struct Table {
     // relations qualified (empty: a table), parsed; populated (relispopulated).
     std::string mv_sql;
     ast::QueryP mv_query;
+    // M3 Q3b: a materialized view's query as an L3 tree (View::def's); null: none.
+    std::shared_ptr<const logos::writ::WritCtr> mv_def;
     bool populated{true};
 
     bool matview() const noexcept { return !mv_sql.empty(); }
