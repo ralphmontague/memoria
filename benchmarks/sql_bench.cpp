@@ -79,6 +79,9 @@ const std::vector<std::pair<std::string, std::string>> queries = {
     // numeric's short form (docs/sql-numeric-design.md, N6): casts, a product,
     // sums and an average (a division) per group, a comparison.
     {"numeric", "SELECT g, sum(id::numeric * 1.5), avg(id::numeric) FROM a WHERE id::numeric > 10.5 GROUP BY g"},
+    // jsonpath's input (docs/sql-ir-design.md, M0): a path parsed and read a row,
+    // its tree read through the sql-ir views.
+    {"jsonpath-in", "SELECT count(*) FROM a WHERE ('strict $.a[' || (id % 100)::text || ' to last].b ? (@.c > 1 || exists(@.d)).e.decimal(5, 2)')::jsonpath IS NOT NULL"},
     // Reads by an index (12.1, C5), beside the same query planned without it
     // (`+ 0` hides the column): the plan before.
     {"point", "SELECT s FROM a WHERE id = 54321"},

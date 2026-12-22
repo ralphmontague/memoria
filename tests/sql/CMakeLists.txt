@@ -65,3 +65,13 @@ if(SQL_MODULES_PYTHON)
   set_tests_properties(sql.modules.message PROPERTIES TIMEOUT 60 LABELS "unit;sql"
       PASS_REGULAR_EXPRESSION "lib/types/uses_exec.cpp:3: includes lib/exec/exec_fn.hpp: sql-types may not use sql-exec\nlib/types/uses_exec.cpp: uses exec_fn\\(\\), defined in sql-exec: sql-types may not use sql-exec\n")
 endif()
+
+# The sql-ir views kept in the tree are what their schemas generate (docs/sql-ir-design.md).
+get_property(_irs GLOBAL PROPERTY MEMORIA_SQL_IRS)
+if(MEMORIA_LOGOSC)
+  add_test(NAME sql.ir.fresh
+      COMMAND ${CMAKE_COMMAND} -DLOGOSC=${MEMORIA_LOGOSC} -DIR_DIR=${PROJECT_SOURCE_DIR}/dsl-engine/sql/lib/ir
+          "-DNAMES=${_irs}" -DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR} -DCHECK=1
+          -P ${PROJECT_SOURCE_DIR}/cmake/SqlIrGenerate.cmake)
+  set_tests_properties(sql.ir.fresh PROPERTIES TIMEOUT 120 LABELS "unit;sql")
+endif()

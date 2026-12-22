@@ -1,0 +1,63 @@
+// jsonpath's parse (grammars/jsonpath.peg), the sql-ir module's first IR (M0 of
+// docs/sql-architecture-design.md; docs/sql-ir-design.md): a schema a node of the
+// grammar's %nodes, its code CAT_AST | the node's, each field at the grammar's %fields
+// key, the tree as the generated parser builds it. lib/ir/jsonpath_ir.hpp is what
+// `logosc --emit-idl --cxx` makes of it (the sql-ir-update target; sql.ir.fresh
+// checks it); lib/types/jsonpath.cpp reads the parse through it.
+#![no_main]
+package memoria.sql.ir.jsonpath;
+use logos.lang.writ.container;
+use logos.lang.writ.anyval;
+use logos.lang.writ.wmap;
+use logos.lang.writ.objdata;
+use logos.lang.slice;
+use logos.lang.ptr;
+use logos.lang.option;
+use logos.lang.result;
+use logos.mem.writ.el_ir;
+
+// Keys (%fields): VALUE 1, OP 2, LHS 3, RHS 4, ITEMS 5, FLAGS 6, SRC_SPAN 51.
+
+pub schema Path : code(0x0001000000000001) { value: WRef<Expr> = 1, op: Option<&str> = 2, span: i64 = 51 }
+pub schema Binop : code(0x0001000000000002) { op: &str = 2, lhs: WRef<Expr> = 3, rhs: WRef<Expr> = 4, span: i64 = 51 }
+pub schema Unary : code(0x0001000000000003) { value: WRef<Expr> = 1, op: &str = 2, span: i64 = 51 }
+pub schema IsUnknown : code(0x0001000000000004) { value: WRef<Expr> = 1, span: i64 = 51 }
+pub schema Exists : code(0x0001000000000005) { value: WRef<Expr> = 1, span: i64 = 51 }
+pub schema StartsWith : code(0x0001000000000006) { lhs: WRef<Expr> = 3, rhs: WRef<Expr> = 4, span: i64 = 51 }
+pub schema LikeRegex : code(0x0001000000000007) { value: &str = 1, lhs: WRef<Expr> = 3, flags: Option<&str> = 6, span: i64 = 51 }
+pub schema Chain : code(0x0001000000000008) { value: WRef<Expr> = 1, items: WSeq<WRef<Accessor>> = 5, span: i64 = 51 }
+pub schema Root : code(0x0001000000000009) { span: i64 = 51 }
+pub schema Current : code(0x000100000000000A) { span: i64 = 51 }
+pub schema Last : code(0x000100000000000B) { span: i64 = 51 }
+pub schema Str : code(0x000100000000000C) { value: &str = 1, span: i64 = 51 }
+pub schema Num : code(0x000100000000000D) { value: &str = 1, op: Option<&str> = 2, span: i64 = 51 }
+pub schema NullLit : code(0x000100000000000E) { span: i64 = 51 }
+pub schema TrueLit : code(0x000100000000000F) { span: i64 = 51 }
+pub schema FalseLit : code(0x0001000000000010) { span: i64 = 51 }
+pub schema Var : code(0x0001000000000011) { value: &str = 1, span: i64 = 51 }
+pub schema Key : code(0x0001000000000012) { value: &str = 1, span: i64 = 51 }
+pub schema AnyKey : code(0x0001000000000013) { span: i64 = 51 }
+pub schema AnyArray : code(0x0001000000000014) { span: i64 = 51 }
+pub schema IndexArray : code(0x0001000000000015) { items: WSeq<WRef<Subscript>> = 5, span: i64 = 51 }
+pub schema Subscript : code(0x0001000000000016) { lhs: WRef<Expr> = 3, rhs: Option<WRef<Expr>> = 4, span: i64 = 51 }
+pub schema Any : code(0x0001000000000017) { lhs: Option<&str> = 3, rhs: Option<&str> = 4, span: i64 = 51 }
+pub schema Method : code(0x0001000000000018) { value: Option<WRef<Expr>> = 1, op: &str = 2, lhs: Option<WRef<Expr>> = 3, rhs: Option<WRef<Expr>> = 4, items: Option<WSeq<WRef<Num>>> = 5, span: i64 = 51 }
+pub schema Filter : code(0x0001000000000019) { value: WRef<Expr> = 1, span: i64 = 51 }
+pub schema Paren : code(0x000100000000001A) { value: WRef<Expr> = 1, span: i64 = 51 }
+
+// A predicate or an expression (the grammar takes either where the other stands).
+pub schema enum Expr : category(0x0001000000000000) {
+    Binop(Binop), Unary(Unary), IsUnknown(IsUnknown), Exists(Exists), StartsWith(StartsWith),
+    LikeRegex(LikeRegex), Chain(Chain), Root(Root), Current(Current), Last(Last), Str(Str),
+    Num(Num), NullLit(NullLit), TrueLit(TrueLit), FalseLit(FalseLit), Var(Var), Paren(Paren),
+}
+
+// A chain's step after its primary.
+pub schema enum Accessor : category(0x0001000000000000) {
+    Key(Key), AnyKey(AnyKey), AnyArray(AnyArray), Any(Any), IndexArray(IndexArray),
+    Method(Method), Filter(Filter),
+}
+
+export Path;
+export Expr;
+export Accessor;

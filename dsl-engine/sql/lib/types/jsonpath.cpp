@@ -40,6 +40,7 @@
 #if defined(LOGOS_WRIT_ORDERED_MAP) && defined(LOGOS_WRIT_VARIABLE_USER_DATATYPES)
 
 #include "jsonpath_parser.hpp"
+#include "../ir/jsonpath_ir.hpp"
 #include "../ir/tom_read.hpp"
 
 namespace memoria::sql {
@@ -48,9 +49,8 @@ namespace {
 
 using namespace jsonpath;
 namespace lw = logos::writ;
-namespace T = jsonpath_grammar::jsonpath_ast;
+namespace jir = memoria::sql::ir::jsonpath;
 using jsonb_writ::Writer;
-using tom::get;
 
 // ---- PostgreSQL's scanner, as far as its errors go
 
@@ -476,10 +476,11 @@ public:
     // filter, `last` outside a subscript.
     std::optional<LexError> deferred;
 
-    Expected<lw::AnyVal> path(lw::AnyVal n)
+    Expected<lw::AnyVal> path(const jir::Path& n)
     {
-        const bool strict = !get(n, T::OP).is_null() && lower(tom::text(get(n, T::OP))) == "strict";
-        LOGOS_TRY(auto e, item(get(n, T::VALUE)));
+        const auto mode = n.op();
+        const bool strict = mode && lower(*mode) == "strict";
+        LOGOS_TRY(auto e, item(n.value()));
         LOGOS_TRY(auto root, materialize(e));
         const lw::AnyVal parts[] = {Writer::boolean(strict), root};
         return w_.array(parts);
@@ -492,7 +493,7 @@ private:
         lw::AnyVal v;
         bool pred = false;
         std::vector<lw::AnyVal> next;
-        lw::AnyVal src;   // the tree's node: where a misplaced item ends
+        int64_t src = 0;   // the tree's node's span: where a misplaced item ends
     };
 
     static std::string lower(std::string_view t)
@@ -502,9 +503,9 @@ private:
         return r;
     }
 
-    size_t end_of(lw::AnyVal n) const noexcept
+    size_t end_of(int64_t span) const noexcept
     {
-        const uint64_t sp = tom::span(n, T::SRC_SPAN);
+        const uint64_t sp = uint64_t(span);
         const size_t len = tom::span_length(sp);
         return len == size_t(-1) ? src_.size() : std::min(src_.size(), tom::span_start(sp) + len);
     }
@@ -539,23 +540,22 @@ private:
         return w_.array(xs);
     }
 
-    Expected<lw::AnyVal> expr(lw::AnyVal n)
+    Expected<lw::AnyVal> expr(const jir::Expr& n)
     {
         LOGOS_TRY(auto i, item(n));
         if (i.pred) return misplaced(i);
         return materialize(i);
     }
 
-    Expected<lw::AnyVal> predicate(lw::AnyVal n)
+    Expected<lw::AnyVal> predicate(const jir::Expr& n)
     {
         LOGOS_TRY(auto i, item(n));
         if (!i.pred) return misplaced(i);
         return materialize(i);
     }
 
-    Expected<lw::AnyVal> text_node(Jpi code, lw::AnyVal token, bool variable)
+    Expected<lw::AnyVal> text_node(Jpi code, std::string_view t, bool variable)
     {
-        std::string_view t = tom::text(token);
         if (variable) t.remove_prefix(1);
         const bool quoted = !t.empty() && t[0] == '"';
         auto sc = scan_text(t, quoted ? 1 : 0, quoted);
@@ -574,18 +574,25 @@ private:
     }
 
     // An int_elem: NUM with its sign folded (makeItemUnary's).
-    Expected<lw::AnyVal> signed_int(lw::AnyVal n)
+    Expected<lw::AnyVal> signed_int(const jir::Num& n)
     {
-        const auto sign = get(n, T::OP);
-        std::string t(tom::text(get(n, T::VALUE)));
-        if (!sign.is_null() && tom::text(sign) == "-") t.insert(0, "-");
+        std::string t(n.value());
+        if (const auto sign = n.op(); sign && *sign == "-") t.insert(0, "-");
         return number(t);
     }
 
-    Expected<lw::AnyVal> string_arg(lw::AnyVal n)
+    // A method's argument, a STR or a NUM node (the grammar's str_arg, int_elem).
+    static const jir::Num* num_of(const std::optional<jir::Expr>& n) noexcept
     {
-        if (n.is_null()) return lw::AnyVal{};
-        return text_node(Jpi::string, get(n, T::VALUE), false);
+        return n ? n->get_if<jir::Num>() : nullptr;
+    }
+
+    Expected<lw::AnyVal> string_arg(const std::optional<jir::Expr>& n)
+    {
+        if (!n) return lw::AnyVal{};
+        const auto* s = n->get_if<jir::Str>();
+        if (!s) return sql_error("XX000", "a jsonpath method's argument is not a string");
+        return text_node(Jpi::string, s->value(), false);
     }
 
     static std::optional<Jpi> comparison(std::string_view op)
@@ -628,115 +635,111 @@ private:
         return std::nullopt;
     }
 
-    Expected<Item> item(lw::AnyVal n)
+    // A leaf: its node alone.
+    Expected<Item> leaf(int64_t span, Expected<lw::AnyVal> v)
     {
-        Item r;
-        r.src = n;
-        switch (tom::code(n)) {
-            case T::PAREN: {
-                LOGOS_TRY(auto i, item(get(n, T::VALUE)));
-                i.src = n;
+        LOGOS_TRY(auto x, std::move(v));
+        return Item{.v = x, .src = span};
+    }
+
+    // A predicate's node.
+    Expected<Item> pred(int64_t span, Expected<lw::AnyVal> v)
+    {
+        LOGOS_TRY(auto x, std::move(v));
+        return Item{.v = x, .pred = true, .src = span};
+    }
+
+    Expected<Item> item(const jir::Expr& n)
+    {
+        if (!n) return sql_error("XX000", "an unknown jsonpath node");
+        return n.visit(logos::idl::overloaded{
+            [&](const jir::Paren& x) -> Expected<Item> {
+                LOGOS_TRY(auto i, item(x.value()));
+                i.src = x.span();
                 return i;
-            }
-            case T::BINOP: {
-                const auto op = tom::text(get(n, T::OP));
+            },
+            [&](const jir::Binop& x) -> Expected<Item> {
+                const auto op = x.op();
                 if (op == "&&" || op == "||") {
-                    LOGOS_TRY(auto a, predicate(get(n, T::LHS)));
-                    LOGOS_TRY(auto b, predicate(get(n, T::RHS)));
-                    LOGOS_TRY(r.v, node(op == "&&" ? Jpi::and_ : Jpi::or_, {a, b}));
-                    r.pred = true;
-                    return r;
+                    LOGOS_TRY(auto a, predicate(x.lhs()));
+                    LOGOS_TRY(auto b, predicate(x.rhs()));
+                    return pred(x.span(), node(op == "&&" ? Jpi::and_ : Jpi::or_, {a, b}));
                 }
                 const auto cmp = comparison(op);
-                LOGOS_TRY(auto a, expr(get(n, T::LHS)));
-                LOGOS_TRY(auto b, expr(get(n, T::RHS)));
-                LOGOS_TRY(r.v, node(cmp ? *cmp : *arithmetic(op), {a, b}));
-                r.pred = cmp.has_value();
-                return r;
-            }
-            case T::UNARY: {
-                const auto op = tom::text(get(n, T::OP));
+                LOGOS_TRY(auto a, expr(x.lhs()));
+                LOGOS_TRY(auto b, expr(x.rhs()));
+                LOGOS_TRY(auto v, node(cmp ? *cmp : *arithmetic(op), {a, b}));
+                return Item{.v = v, .pred = cmp.has_value(), .src = x.span()};
+            },
+            [&](const jir::Unary& x) -> Expected<Item> {
+                const auto op = x.op();
                 if (op == "!") {
                     // `!(x)`: x must be a predicate, the error after x (the delimited
                     // predicate's own parentheses).
-                    auto arg = get(n, T::VALUE);
-                    if (tom::code(arg) == T::PAREN) arg = get(arg, T::VALUE);
+                    auto arg = x.value();
+                    if (const auto* p = arg.get_if<jir::Paren>()) arg = p->value();
                     LOGOS_TRY(auto a, predicate(arg));
-                    LOGOS_TRY(r.v, node(Jpi::not_, {a}));
-                    r.pred = true;
-                    return r;
+                    return pred(x.span(), node(Jpi::not_, {a}));
                 }
-                LOGOS_TRY(auto a, item(get(n, T::VALUE)));
+                LOGOS_TRY(auto a, item(x.value()));
                 if (a.pred) return misplaced(a);
                 if (a.next.empty() && code_of(a.v) == Jpi::numeric) {
                     // makeItemUnary: a sign on a number is the number's.
                     if (op == "+") {
-                        a.src = n;
+                        a.src = x.span();
                         return a;
                     }
-                    LOGOS_TRY(r.v, w_.number(neg(jsonb_writ::num_of(jsonb_writ::arr_of(a.v)->get(1)))));
-                    LOGOS_TRY(r.v, node(Jpi::numeric, {r.v}));
-                    return r;
+                    LOGOS_TRY(auto v, w_.number(neg(jsonb_writ::num_of(jsonb_writ::arr_of(a.v)->get(1)))));
+                    return leaf(x.span(), node(Jpi::numeric, {v}));
                 }
-                LOGOS_TRY(auto x, materialize(a));
-                LOGOS_TRY(r.v, node(op == "+" ? Jpi::plus : Jpi::minus, {x}));
-                return r;
-            }
-            case T::IS_UNKNOWN: {
-                LOGOS_TRY(auto a, predicate(get(n, T::VALUE)));
-                LOGOS_TRY(r.v, node(Jpi::is_unknown, {a}));
-                r.pred = true;
-                return r;
-            }
-            case T::EXISTS: {
-                LOGOS_TRY(auto a, expr(get(n, T::VALUE)));
-                LOGOS_TRY(r.v, node(Jpi::exists, {a}));
-                r.pred = true;
-                return r;
-            }
-            case T::STARTS_WITH: {
-                LOGOS_TRY(auto a, expr(get(n, T::LHS)));
-                const auto rhs = get(n, T::RHS);
-                LOGOS_TRY(auto b, tom::code(rhs) == T::VAR ? text_node(Jpi::variable, get(rhs, T::VALUE), true)
-                                                           : text_node(Jpi::string, get(rhs, T::VALUE), false));
-                LOGOS_TRY(r.v, node(Jpi::starts_with, {a, b}));
-                r.pred = true;
-                return r;
-            }
-            case T::LIKE_REGEX: return like_regex(n);
-            case T::CHAIN: return chain(n);
-            case T::ROOT: { LOGOS_TRY(r.v, node(Jpi::root)); return r; }
-            case T::CURRENT: {
+                LOGOS_TRY(auto v, materialize(a));
+                return leaf(x.span(), node(op == "+" ? Jpi::plus : Jpi::minus, {v}));
+            },
+            [&](const jir::IsUnknown& x) -> Expected<Item> {
+                LOGOS_TRY(auto a, predicate(x.value()));
+                return pred(x.span(), node(Jpi::is_unknown, {a}));
+            },
+            [&](const jir::Exists& x) -> Expected<Item> {
+                LOGOS_TRY(auto a, expr(x.value()));
+                return pred(x.span(), node(Jpi::exists, {a}));
+            },
+            [&](const jir::StartsWith& x) -> Expected<Item> {
+                LOGOS_TRY(auto a, expr(x.lhs()));
+                const auto rhs = x.rhs();
+                Expected<lw::AnyVal> b = lw::AnyVal{};
+                if (const auto* v = rhs.get_if<jir::Var>()) b = text_node(Jpi::variable, v->value(), true);
+                else if (const auto* s = rhs.get_if<jir::Str>()) b = text_node(Jpi::string, s->value(), false);
+                else return sql_error("XX000", "starts with's operand is not a string");
+                LOGOS_TRY(auto bv, std::move(b));
+                return pred(x.span(), node(Jpi::starts_with, {a, bv}));
+            },
+            [&](const jir::LikeRegex& x) -> Expected<Item> { return like_regex(x); },
+            [&](const jir::Chain& x) -> Expected<Item> { return chain(x); },
+            [&](const jir::Root& x) -> Expected<Item> { return leaf(x.span(), node(Jpi::root)); },
+            [&](const jir::Current& x) -> Expected<Item> {
                 if (filters_ == 0 && !deferred) deferred = LexError{"42601", "@ is not allowed in root expressions", {}};
-                LOGOS_TRY(r.v, node(Jpi::current));
-                return r;
-            }
-            case T::LAST: {
+                return leaf(x.span(), node(Jpi::current));
+            },
+            [&](const jir::Last& x) -> Expected<Item> {
                 if (!subscript_ && !deferred) deferred = LexError{"42601", "LAST is allowed only in array subscripts", {}};
-                LOGOS_TRY(r.v, node(Jpi::last));
-                return r;
-            }
-            case T::STR: { LOGOS_TRY(r.v, text_node(Jpi::string, get(n, T::VALUE), false)); return r; }
-            case T::NUM: { LOGOS_TRY(r.v, number(tom::text(get(n, T::VALUE)))); return r; }
-            case T::NULL_LIT: { LOGOS_TRY(r.v, node(Jpi::null_)); return r; }
-            case T::TRUE_LIT: { LOGOS_TRY(r.v, node(Jpi::boolean, {Writer::boolean(true)})); return r; }
-            case T::FALSE_LIT: { LOGOS_TRY(r.v, node(Jpi::boolean, {Writer::boolean(false)})); return r; }
-            case T::VAR: { LOGOS_TRY(r.v, text_node(Jpi::variable, get(n, T::VALUE), true)); return r; }
-            default: break;
-        }
-        return sql_error("XX000", "an unknown jsonpath node");
+                return leaf(x.span(), node(Jpi::last));
+            },
+            [&](const jir::Str& x) -> Expected<Item> { return leaf(x.span(), text_node(Jpi::string, x.value(), false)); },
+            [&](const jir::Num& x) -> Expected<Item> { return leaf(x.span(), number(x.value())); },
+            [&](const jir::NullLit& x) -> Expected<Item> { return leaf(x.span(), node(Jpi::null_)); },
+            [&](const jir::TrueLit& x) -> Expected<Item> { return leaf(x.span(), node(Jpi::boolean, {Writer::boolean(true)})); },
+            [&](const jir::FalseLit& x) -> Expected<Item> { return leaf(x.span(), node(Jpi::boolean, {Writer::boolean(false)})); },
+            [&](const jir::Var& x) -> Expected<Item> { return leaf(x.span(), text_node(Jpi::variable, x.value(), true)); },
+        });
     }
 
-    Expected<Item> like_regex(lw::AnyVal n)
+    Expected<Item> like_regex(const jir::LikeRegex& n)
     {
-        Item r;
-        r.src = n;
-        r.pred = true;
-        LOGOS_TRY(auto a, expr(get(n, T::LHS)));
-        LOGOS_TRY(auto pattern, text_node(Jpi::string, get(n, T::VALUE), false));
+        LOGOS_TRY(auto a, expr(n.lhs()));
+        LOGOS_TRY(auto pattern, text_node(Jpi::string, n.value(), false));
         int32_t flags = 0;
-        if (const auto f = get(n, T::FLAGS); !f.is_null()) {
-            auto sc = scan_text(tom::text(f), 1, true);
+        if (const auto f = n.flags()) {
+            auto sc = scan_text(*f, 1, true);
             if (sc.error) return sc.error->error();
             for (char c: sc.text) {
                 switch (c) {
@@ -759,29 +762,27 @@ private:
         const lw::AnyVal pat = jsonb_writ::arr_of(pattern)->get(1);
         // makeItemLikeRegex compiles the pattern to check it.
         LOGOS_TRY_VOID(check_regex(jsonb_writ::str_of(pat), like_regex_cflags(flags)));
-        LOGOS_TRY(r.v, node(Jpi::like_regex, {a, pat, lw::AnyVal::from_value(flags)}));
-        return r;
+        return pred(n.span(), node(Jpi::like_regex, {a, pat, lw::AnyVal::from_value(flags)}));
     }
 
-    Expected<Item> chain(lw::AnyVal n)
+    Expected<Item> chain(const jir::Chain& n)
     {
-        LOGOS_TRY(auto head, item(get(n, T::VALUE)));
-        const auto ops = tom::elements(get(n, T::ITEMS));
-        if (ops.empty()) return head;
+        LOGOS_TRY(auto head, item(n.value()));
+        const auto ops = n.items();
+        if (ops.size() == 0) return head;
         // makeItemList: the accessors after the head's own.
         Item r = std::move(head);
-        r.src = n;
+        r.src = n.span();
         r.pred = false;
-        for (auto op: ops) {
-            LOGOS_TRY(auto a, accessor(op));
+        for (uint64_t k = 0; k < ops.size(); k++) {
+            LOGOS_TRY(auto a, accessor(ops[k]));
             r.next.push_back(a);
         }
         return r;
     }
 
-    Expected<lw::AnyVal> any_level(lw::AnyVal t)
+    Expected<lw::AnyVal> any_level(std::string_view s)
     {
-        const auto s = tom::text(t);
         if (lower(s) == "last") return lw::AnyVal::from_value(int64_t(AnyLast));
         TextPool pool;
         LOGOS_TRY(auto v, Numeric::parse(s, pool));
@@ -790,85 +791,89 @@ private:
         return lw::AnyVal::from_value(int64_t(i));
     }
 
-    Expected<lw::AnyVal> accessor(lw::AnyVal n)
+    Expected<lw::AnyVal> accessor(const jir::Accessor& n)
     {
-        switch (tom::code(n)) {
-            case T::KEY: return text_node(Jpi::key, get(n, T::VALUE), false);
-            case T::ANY_KEY: return node(Jpi::any_key);
-            case T::ANY_ARRAY: return node(Jpi::any_array);
-            case T::ANY: {
-                const auto lhs = get(n, T::LHS), rhs = get(n, T::RHS);
-                if (lhs.is_null()) return node(Jpi::any, {lw::AnyVal::from_value(int64_t(0)), lw::AnyVal::from_value(int64_t(AnyLast))});
-                LOGOS_TRY(auto first, any_level(lhs));
-                if (rhs.is_null()) return node(Jpi::any, {first, first});
-                LOGOS_TRY(auto last, any_level(rhs));
+        if (!n) return sql_error("XX000", "an unknown jsonpath accessor");
+        return n.visit(logos::idl::overloaded{
+            [&](const jir::Key& x) { return text_node(Jpi::key, x.value(), false); },
+            [&](const jir::AnyKey&) { return node(Jpi::any_key); },
+            [&](const jir::AnyArray&) { return node(Jpi::any_array); },
+            [&](const jir::Any& x) -> Expected<lw::AnyVal> {
+                const auto lhs = x.lhs(), rhs = x.rhs();
+                if (!lhs) return node(Jpi::any, {lw::AnyVal::from_value(int64_t(0)), lw::AnyVal::from_value(int64_t(AnyLast))});
+                LOGOS_TRY(auto first, any_level(*lhs));
+                if (!rhs) return node(Jpi::any, {first, first});
+                LOGOS_TRY(auto last, any_level(*rhs));
                 return node(Jpi::any, {first, last});
-            }
-            case T::INDEX_ARRAY: {
+            },
+            [&](const jir::IndexArray& x) -> Expected<lw::AnyVal> {
                 std::vector<lw::AnyVal> xs{lw::AnyVal::from_value(int32_t(Jpi::index_array))};
                 const bool was = subscript_;
                 subscript_ = true;
-                for (auto s: tom::elements(get(n, T::ITEMS))) {
-                    LOGOS_TRY(auto from, expr(get(s, T::LHS)));
+                const auto subs = x.items();
+                for (uint64_t k = 0; k < subs.size(); k++) {
+                    const auto s = subs[k];
+                    LOGOS_TRY(auto from, expr(s.lhs()));
                     lw::AnyVal to;
-                    if (const auto t = get(s, T::RHS); !t.is_null()) {
-                        LOGOS_TRY(to, expr(t));
+                    if (const auto t = s.rhs()) {
+                        LOGOS_TRY(to, expr(*t));
                     }
                     xs.push_back(from);
                     xs.push_back(to);
                 }
                 subscript_ = was;
                 return w_.array(xs);
-            }
-            case T::FILTER: {
+            },
+            [&](const jir::Filter& x) -> Expected<lw::AnyVal> {
                 filters_++;
-                LOGOS_TRY(auto a, predicate(get(n, T::VALUE)));
+                LOGOS_TRY(auto a, predicate(x.value()));
                 filters_--;
                 return node(Jpi::filter, {a});
-            }
-            case T::METHOD: return method(n);
-            default: break;
-        }
-        return sql_error("XX000", "an unknown jsonpath accessor");
+            },
+            [&](const jir::Method& x) { return method(x); },
+        });
     }
 
-    Expected<lw::AnyVal> method(lw::AnyVal n)
+    Expected<lw::AnyVal> method(const jir::Method& n)
     {
-        const auto m = method_of(lower(tom::text(get(n, T::OP))));
+        const auto m = method_of(lower(n.op()));
         if (!m) return sql_error("XX000", "an unknown jsonpath method");
         switch (*m) {
             case Jpi::decimal: {
-                const auto args = tom::elements(get(n, T::ITEMS));
-                if (args.size() > 2) return invalid(".decimal() can only have an optional precision[,scale].", "42601").error();
+                const auto args = n.items();
+                const uint64_t count = args ? args->size() : 0;
+                if (count > 2) return invalid(".decimal() can only have an optional precision[,scale].", "42601").error();
                 lw::AnyVal p, s;
-                if (args.size() > 0) {
-                    LOGOS_TRY(p, signed_int(args[0]));
+                if (count > 0) {
+                    LOGOS_TRY(p, signed_int((*args)[0]));
                 }
-                if (args.size() > 1) {
-                    LOGOS_TRY(s, signed_int(args[1]));
+                if (count > 1) {
+                    LOGOS_TRY(s, signed_int((*args)[1]));
                 }
                 return node(Jpi::decimal, {p, s});
             }
             case Jpi::datetime: case Jpi::str_ltrim: case Jpi::str_rtrim: case Jpi::str_btrim: {
-                LOGOS_TRY(auto a, string_arg(get(n, T::VALUE)));
+                LOGOS_TRY(auto a, string_arg(n.value()));
                 return node(*m, {a});
             }
             case Jpi::time: case Jpi::time_tz: case Jpi::timestamp: case Jpi::timestamp_tz: {
                 lw::AnyVal a;
-                if (const auto v = get(n, T::VALUE); !v.is_null()) {
-                    LOGOS_TRY(a, number(tom::text(get(v, T::VALUE))));
+                if (const auto* v = num_of(n.value())) {
+                    LOGOS_TRY(a, number(v->value()));
                 }
                 return node(*m, {a});
             }
             case Jpi::str_replace: {
-                LOGOS_TRY(auto a, string_arg(get(n, T::LHS)));
-                LOGOS_TRY(auto b, string_arg(get(n, T::RHS)));
+                LOGOS_TRY(auto a, string_arg(n.lhs()));
+                LOGOS_TRY(auto b, string_arg(n.rhs()));
                 return node(*m, {a, b});
             }
             case Jpi::str_split_part: {
-                LOGOS_TRY(auto a, string_arg(get(n, T::LHS)));
-                LOGOS_TRY(auto b, signed_int(get(n, T::RHS)));
-                return node(*m, {a, b});
+                LOGOS_TRY(auto a, string_arg(n.lhs()));
+                const auto* b = num_of(n.rhs());
+                if (!b) return sql_error("XX000", "split_part's position is not a number");
+                LOGOS_TRY(auto bv, signed_int(*b));
+                return node(*m, {a, bv});
             }
             default: return node(*m);
         }
@@ -1201,7 +1206,9 @@ Expected<std::string> jsonpath_in(std::string_view text)
     }
     LOGOS_TRY(auto w, Writer::make(text.size() * 4));
     Reader r(text, w);
-    LOGOS_TRY(auto root, r.path(doc.root()));
+    const auto path = jir::Path::view(doc.root_object());
+    if (!path) return sql_error("XX000", "a jsonpath parse that is not a path");
+    LOGOS_TRY(auto root, r.path(*path));
     if (r.deferred) return r.deferred->error();
     return w.image(root);
 }

@@ -606,6 +606,11 @@ functions, or the library builds with LTO.
   build, not the check: the headers are reached by relative paths, which an include
   directory a module would not stop.
 
+**M0** is planned in [sql-ir-design.md](sql-ir-design.md): the items describe the trees the
+`%nodes` parsers build today, the readers move to the generated views first, and the grammars
+move to `%schema` mode each with its reader's rewrite (`sql.peg` with M4). R1, jsonpath's IR
+and its reader on the views, built 2026-12-22: no cost (−1.8 % instructions on `jsonpath-in`).
+
 M1 can run in parallel with M0: it moves code and changes nothing in it. M2 and M3 need M0's views.
 M4 is the largest: the binder is 12k lines and `database.cpp` 25k over `ast::`.
 
