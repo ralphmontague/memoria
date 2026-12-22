@@ -1,6 +1,6 @@
 # Stored queries as resolved trees (M3)
 
-Status: approved 2026-12-22 (the user: Q10, Q11 and Q12 as recommended); being built: Q1, Q2, Q2b and Q3 built. M3 of
+Status: approved 2026-12-22 (the user: Q10, Q11 and Q12 as recommended); being built: Q1 to Q4 built. M3 of
 [sql-architecture-design.md](sql-architecture-design.md). It follows M2
 ([sql-stored-expressions-design.md](sql-stored-expressions-design.md)), whose L3 trees,
 laws and steps it extends from expressions to queries.
@@ -398,6 +398,51 @@ law reads.
      unit test does now).
 4. **Q4. Policies as trees.** The 2026-12-22 refusal goes away. A relation's rename
    reaches policies.
+
+   **Q4's design (2026-12-22).**
+   - A policy's tree is one `PolicyDef {qual, check}` (USING's, WITH CHECK's), in the
+     object's `def` and `Policy::def`. Its table's columns are `ColRef` by attnum (M2's
+     expressions over a table); a subquery is a `SubLink` with its `Query` (Q2's),
+     written with the binder's record of CREATE / ALTER POLICY's binding.
+   - **A column of the policy's table inside a subquery** (the binder records it with
+     no level and no range: the base relation's) is a `ColRef` too. The reader names it
+     qualified by the table's name, which the binder finds whatever alias a statement
+     gives the table. A subquery's range of that name would take it: such a policy is
+     not held (0A000), checked by reading the tree back at its CREATE, and kept as its
+     text.
+   - The load makes the policy's expressions from its tree after the functions are
+     loaded. `reread_views` re-reads the policies too: their texts printed from the
+     trees (`query_sql`'s expression printer), their SQL (`policy_sql`, moved to the
+     catalog module) written where a text changed. A column's rename skips the policies
+     with trees (no splice, no refusal); a relation's rename skips their splice.
+   - **The law (Q-L1 for policies):** under `check_resolutions` CREATE / ALTER POLICY
+     binds its expressions read back from the tree, and their bound keys equal the
+     expressions' own (XX000 "M3 Q4: ..." if not); the corpus law runs it.
+
+   **Built 2026-12-22.** `l3::policy_of`, `policy_ast` (lib/analyze/l3.cpp; the writer
+   takes a subquery wherever a record is given, not only inside a query); the schema
+   `PolicyDef` (0x4C); `Policy::def`, written by CREATE / ALTER POLICY
+   (session/collations.cpp), read at the load after the functions, re-read by
+   `reread_views` (texts by `query_expr_sql`, SQL by `policy_sql`, now in
+   lib/catalog/tables.cpp). What building it found:
+   - **A bound expression's `key` names a subquery's plan by its address**, so two
+     bindings of one policy never have equal keys. The law compares
+     `expr_fingerprint` (resolutions.cpp: subplans by their fingerprints).
+   - **A whole row by the table's name** (`USING (rls_tbl >= ROW(1, 1, 1))`) is a
+     column M2's writer did not find (42703): it is not held now (0A000), and any
+     error but XX000 leaves a policy its text.
+   - **The law missed queries bound with a caller's record** (CREATE VIEW's, since
+     Q3a): `bind_query_checked` now records into the caller's. The corpus: 21,240
+     queries read back (30 fewer than at Q2b: a column's rename no longer binds the
+     views with trees again), every policy of it read back as itself, none broken; its
+     statements' errors are those of a build without Q4's trees (compared by
+     `MEMORIA_M3_ERRORS=<file>`, the corpus test's list of them).
+   - Tests: `sql m3: Q4, a policy follows renames by its tree, across an open` (a
+     column of the table and one of the subquery's relation renamed, that relation
+     renamed, a function renamed; read as a role, with an alias; the store opened
+     again), `sql m3: Q4, policies read back as themselves`.
+   - The column rename's refusal (2026-12-22) and the relation rename's splice remain
+     for a policy without a tree.
 5. **Q5. SQL-standard function bodies as trees.** `fn_statements` makes the body's ASTs
    from them.
 6. **Q6. Dependencies from the trees** (Q-D7, Q-L5). `DROP FUNCTION` sees policies and

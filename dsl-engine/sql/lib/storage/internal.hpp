@@ -102,6 +102,9 @@ namespace storage_impl {}
 using namespace storage_impl;
 
 namespace lw = logos::writ;
+namespace storage_impl {
+Expected<lw::WritCtr> copy_def(const lw::WritCtr& d);   // databases.cpp
+}
 using P = CoreApiProfile;
 using CtrID = ApiProfileCtrID<P>;
 using Heap = Multimap<RowId, UTinyInt>;   // DenseSQLRows by RID (T1, T2, T5)
@@ -3574,6 +3577,9 @@ struct Storage::Impl {
         o.refs.insert(o.refs.end(), pol.refs.begin(), pol.refs.end());
         o.trig = {uint64_t(pol.cmd), pol.permissive, pol.roles.size()};
         o.trig.insert(o.trig.end(), pol.roles.begin(), pol.roles.end());
+        if (pol.def) {   // M3 Q4
+            if (auto d = storage_impl::copy_def(*pol.def)) o.def = std::move(*d);
+        }
         return o;
     }
 
@@ -3598,6 +3604,10 @@ struct Storage::Impl {
         pol.check = d.check_text;
         pol.using_expr = d.using_;
         pol.check_expr = d.check;
+        if (o.def) {   // M3 Q4: its expressions made from the tree once all is loaded
+            LOGOS_TRY(auto c, storage_impl::copy_def(o.def));
+            pol.def = std::make_shared<const lw::WritCtr>(std::move(c));
+        }
         auto at = std::ranges::lower_bound(t->policies, pol.name, {}, &Policy::name);
         t->policies.insert(at, std::move(pol));
         return {};
@@ -4065,8 +4075,7 @@ Expected<void> reread_dependents(Storage::Impl& m, const DefsBefore& b);
 // M3 Q3: each view with a tree, its query made from the tree and its text's query
 // printed from it (the names now); written where the text changed.
 Expected<void> reread_views(Storage::Impl& m);
-// A tree copied into a document of its own.
-Expected<lw::WritCtr> copy_def(const lw::WritCtr& d);
+// A tree copied into a document of its own (declared above).
 // ---- transactions.cpp
 
 void finish_resets(Storage::Impl& m);

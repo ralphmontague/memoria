@@ -111,4 +111,15 @@ std::string Index::gin_key_suffix() const
     return r;
 }
 
+// G16: a policy's SQL: its CREATE POLICY with its options written (its roles are its
+// document's, by RID).
+std::string policy_sql(const Policy& pol)
+{
+    std::string r = std::format("CREATE POLICY {} ON t AS {} FOR {}", sql_ident(pol.name), pol.permissive ? "PERMISSIVE" : "RESTRICTIVE",
+                                pol.cmd == 'r' ? "SELECT" : pol.cmd == 'a' ? "INSERT" : pol.cmd == 'w' ? "UPDATE" : pol.cmd == 'd' ? "DELETE" : "ALL");
+    if (!pol.using_.empty()) r += " USING (" + pol.using_ + ")";
+    if (!pol.check.empty()) r += " WITH CHECK (" + pol.check + ")";
+    return r;
+}
+
 }   // namespace memoria::sql

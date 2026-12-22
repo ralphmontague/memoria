@@ -337,7 +337,7 @@ public:
                 return ir::Expr(n);
             }
             case EK::array: {
-                if (e.query && in_query()) return sublink(e, 4);
+                if (e.query && s_.rec) return sublink(e, 4);
                 if (e.query) return not_held("ARRAY(subquery)");
                 LOGOS_TRY(auto n, ir::Array::make(doc_));
                 LOGOS_TRY(auto xs, list(e.args, 0));
@@ -402,7 +402,7 @@ public:
             case EK::in_query:
             case EK::exists:
             case EK::subquery: {
-                if (!in_query()) return not_held("a subquery");
+                if (!s_.rec) return not_held("a subquery");
                 return sublink(e, e.kind == EK::exists ? 1 : e.kind == EK::subquery ? 2 : 3);
             }
             case EK::default_: return not_held("DEFAULT");
@@ -783,6 +783,13 @@ private:
     {
         size_t li = levels_.size();
         while (li > 0 && levels_[li - 1].q != r.level) li--;
+        if (li == 0 && !r.level && !r.range && s_.table && !s_.trigger && !s_.domain) {
+            // Q4: the policy's table's column, from inside its subquery.
+            if (r.col < 0) return not_held("a whole row or tableoid of a policy's table in its subquery");
+            LOGOS_TRY(auto n, ir::ColRef::make(doc_));
+            LOGOS_TRY_VOID(n.set_attnum(attnum_of(*s_.table, size_t(r.col))));
+            return ir::Expr(n);
+        }
         if (li == 0) return sql_error("XX000", "a column's level is not one of the query's levels");
         const auto& rs = levels_[li - 1].ranges;
         const auto at = std::ranges::find(rs, static_cast<const ast::TableRef*>(r.range));
@@ -955,6 +962,8 @@ private:
             LOGOS_TRY_VOID(n.set_attnum(attnum_of(t, i)));
             return ir::Expr(n);
         }
+        // Q4: a policy's whole row by its table's name (the binder's; not held).
+        if (s_.rec && (e.text == t.name || (e.qual.empty() && e.text == t.name))) return not_held("a whole-row reference");
         return sql_error("42703", std::format("column \"{}\" does not exist", e.text));
     }
 
@@ -1002,7 +1011,7 @@ private:
 
     Expected<ir::Expr> json(const ast::Expr& e)
     {
-        if (e.query && !in_query()) return not_held("JSON_ARRAY(subquery)");
+        if (e.query && !s_.rec) return not_held("JSON_ARRAY(subquery)");
         if ((e.filter || e.over || !e.agg_order.empty()) && !in_query()) return not_held("a SQL/JSON aggregate");
         if (!e.json) return sql_error("XX000", "an SQL/JSON expression without its clauses");
         const auto& j = *e.json;
@@ -1112,6 +1121,19 @@ public:
                 const int i = column_at(*s_.table, int16_t(n.attnum()));
                 if (i < 0) return sql_error("XX000", std::format("an L3 tree names attnum {}, a column {} does not have", n.attnum(), s_.table->name));
                 e->text = s_.table->cols[size_t(i)].name;
+                if (!levels_.empty() && !n.side()) {
+                    // Q4: the policy's table's column inside its subquery: by the table's
+                    // name, which no range of the subquery's may take.
+                    const std::string& tn = s_.table->name;
+                    for (const auto& l: levels_) {
+                        for (const auto& r: l.ranges) {
+                            if (r.qual == tn || (r.qual.size() > tn.size() && r.qual.ends_with("." + tn))) {
+                                return not_held(std::format("a column of table \"{}\" under a range of its name", tn));
+                            }
+                        }
+                    }
+                    e->qual = tn;
+                }
                 return {};
             },
             [&](const ir::Unary& n) -> Expected<void> {
@@ -1785,6 +1807,35 @@ Expected<ast::QueryP> query_ast(const lw::WritCtr& doc, const Scope& s)
     auto q = ir::Query::view(doc.root_object());
     if (!q) return sql_error("XX000", "an L3 query's document holds no query");
     return Reader(s).query(*q);
+}
+
+Expected<lw::WritCtr> policy_of(const ast::Expr* using_, const ast::Expr* check, const Scope& s)
+{
+    if (!s.table) return sql_error("XX000", "a policy's tree is written over its table");
+    LOGOS_TRY(auto doc, lw::WritCtr::make(256));
+    Writer w(doc, s);
+    LOGOS_TRY(auto root, ir::PolicyDef::make(doc));
+    if (using_) {
+        LOGOS_TRY(auto x, w.expr(*using_));
+        LOGOS_TRY_VOID(root.set_qual(x));
+    }
+    if (check) {
+        LOGOS_TRY(auto x, w.expr(*check));
+        LOGOS_TRY_VOID(root.set_check(x));
+    }
+    doc.set_root(root.idl_map_.to_anyval());
+    return doc;
+}
+
+Expected<PolicyExprs> policy_ast(const lw::WritCtr& doc, const Scope& s)
+{
+    if (!s.table) return sql_error("XX000", "a policy's tree is read over its table");
+    auto p = ir::PolicyDef::view(doc.root_object());
+    if (!p) return sql_error("XX000", "an L3 policy's document holds no policy");
+    PolicyExprs r;
+    if (auto x = p->qual()) { LOGOS_TRY(r.using_, Reader(s).expr(*x)); }
+    if (auto x = p->check()) { LOGOS_TRY(r.check, Reader(s).expr(*x)); }
+    return r;
 }
 
 bool equal(const Tree& a, const Tree& b) noexcept

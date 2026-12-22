@@ -918,9 +918,13 @@ std::string resolutions_missing(const ast::Query& q, const Binder::Resolutions& 
 // Q2: a plan's fingerprint (its nodes' kinds, types, names, EXPLAIN lines; its
 // expressions' structure; subplans by theirs): equal for plans that compute the same.
 std::string plan_fingerprint(const Plan& p);
+// M3 Q4: a bound expression's (its subqueries' plans by theirs, not by their places).
+std::string expr_fingerprint(const BExpr& e);
 // M3 Q2b: a query's AST as SQL text that parses back to it (positions aside); not
 // ruleutils' layout (Q7's). 0A000 for what it does not print (JSON_TABLE, SQL/JSON,
 // a data-modifying WITH query).
 Expected<std::string> query_sql(const ast::Query& q);
+// M3 Q4: an expression's text, as query_sql prints one (a policy's).
+Expected<std::string> query_expr_sql(const ast::Expr& e);
 
 }   // namespace memoria::sql

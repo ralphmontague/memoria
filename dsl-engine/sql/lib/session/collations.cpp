@@ -15,6 +15,7 @@
 // The session (docs/sql-architecture-design.md, M1): collations (PostgreSQL's collationcmds.c).
 
 #include "internal.hpp"
+#include "../analyze/l3.hpp"
 
 namespace memoria::sql {
 
@@ -106,16 +107,7 @@ std::string coll_literal(std::string_view v)
 }
 
 // G16 (docs/sql-pg-gaps-design.md): CREATE / ALTER / DROP POLICY, PostgreSQL's
-// policy.c. A policy's SQL: its CREATE POLICY with its options written (its
-// roles are its document's, by RID).
-std::string policy_sql(const Policy& pol)
-{
-    std::string r = std::format("CREATE POLICY {} ON t AS {} FOR {}", sql_ident(pol.name), pol.permissive ? "PERMISSIVE" : "RESTRICTIVE",
-                                pol.cmd == 'r' ? "SELECT" : pol.cmd == 'a' ? "INSERT" : pol.cmd == 'w' ? "UPDATE" : pol.cmd == 'd' ? "DELETE" : "ALL");
-    if (!pol.using_.empty()) r += " USING (" + pol.using_ + ")";
-    if (!pol.check.empty()) r += " WITH CHECK (" + pol.check + ")";
-    return r;
-}
+// policy.c (policy_sql: lib/catalog/tables.cpp).
 
 // H-R5, P1a: a view's text with `opts` its WITH (...) (WITH CHECK OPTION's
 // among them, as DefineView keeps it).
@@ -445,10 +437,55 @@ Expected<void> run_policy(Prepared& p)
         Binder b(st, pool, pts);
         b.collect_relations = true;
         b.rls_off = true;   // recursion is the query's error (PostgreSQL's), not the DDL's
+        Resolutions rec;   // M3 Q4: their subqueries' names, for the tree
+        b.resolutions = &rec;
+        std::vector<BExprP> bound;
         // (Their errors have no place: PostgreSQL's policy expressions are parsed apart.)
         for (const auto* x: {pol.using_expr.get(), pol.check_expr.get()}) {
             if (!x) continue;
-            if (auto r = b.bind_policy_expr(*x, *t); !r) return Unexpected(placeless(std::move(r).error()));
+            auto r = b.bind_policy_expr(*x, *t);
+            if (!r) return Unexpected(placeless(std::move(r).error()));
+            bound.push_back(*r);
+        }
+        b.resolutions = nullptr;
+        {
+            // M3 Q4: the expressions' tree; none for one it does not hold (kept as text).
+            l3::Scope sc;
+            sc.cat = &st.catalog().cat();
+            sc.table = t.get();
+            sc.rec = &rec;
+            pol.def = nullptr;
+            // An internal error is one; another (0A000: not held) leaves the policy its text.
+            auto doc = l3::policy_of(pol.using_expr.get(), pol.check_expr.get(), sc);
+            if (!doc && sqlstate(doc.error()) == "XX000") return Unexpected(std::move(doc.error()));
+            if (doc) {
+                auto back = l3::policy_ast(*doc, sc);   // a subquery's range may take the table's name
+                if (!back && sqlstate(back.error()) == "XX000") return Unexpected(std::move(back.error()));
+                if (back && Binder::check_resolutions) {
+                    // Q4's law: the expressions read back bind as themselves.
+                    TextPool lpool;
+                    std::vector<SqlType> lpts;
+                    Binder lb(st, lpool, lpts);
+                    lb.rls_off = true;
+                    size_t i = 0;
+                    for (const auto& x: {back->using_, back->check}) {
+                        if (!x) continue;
+                        auto r = lb.bind_policy_expr(*x, *t);
+                        if (!r) return sql_error("XX000", std::format("M3 Q4: policy {}'s expression read back does not bind: {}", pol.name,
+                                                                      sql_message(r.error())));
+                        const std::string was = i < bound.size() ? expr_fingerprint(*bound[i]) : std::string(), now = expr_fingerprint(**r);
+                        if (was != now) {
+                            size_t at = 0;
+                            while (at < was.size() && at < now.size() && was[at] == now[at]) at++;
+                            const size_t from = at > 80 ? at - 80 : 0;
+                            return sql_error("XX000", std::format("M3 Q4: policy {}'s expression read back binds to another, at {}: {} | {}", pol.name,
+                                                                  at, was.substr(from, 200), now.substr(from, 200)));
+                        }
+                        i++;
+                    }
+                }
+                if (back) pol.def = std::make_shared<const logos::writ::WritCtr>(std::move(*doc));
+            }
         }
         // Its dependencies: the relations its expressions read.
         pol.refs.clear();

@@ -271,6 +271,13 @@ void fp_plan(const Plan* p, std::string& out)
 
 }   // namespace
 
+std::string expr_fingerprint(const BExpr& e)
+{
+    std::string r;
+    fp_expr(&e, r);
+    return r;
+}
+
 std::string plan_fingerprint(const Plan& p)
 {
     std::string r;

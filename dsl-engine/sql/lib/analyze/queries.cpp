@@ -1106,18 +1106,20 @@ Expected<PlanP> Binder::query(const Query& q, Scope* parent, std::vector<BExprP>
 
 Expected<PlanP> Binder::bind_query(const Query& q)
 {
-    if (check_resolutions.load(std::memory_order_relaxed) && !resolutions) [[unlikely]] return bind_query_checked(q);
+    if (check_resolutions.load(std::memory_order_relaxed)) [[unlikely]] return bind_query_checked(q);
     return query(q, nullptr, nullptr);
 }
 
-// M3 Q1's law (tests): the query bound with a record, then each name it resolved found
-// in the record.
+// M3 Q1's law (tests): the query bound with a record (the caller's, a CREATE VIEW's,
+// else one of its own), then each name it resolved found in the record.
 Expected<PlanP> Binder::bind_query_checked(const Query& q)
 {
-    Resolutions rec;
+    Resolutions own;
+    Resolutions* const callers = resolutions;
+    Resolutions& rec = callers ? *callers : own;
     resolutions = &rec;
     auto p = query(q, nullptr, nullptr);
-    resolutions = nullptr;
+    resolutions = callers;
     if (!p) return p;
     if (auto m = resolutions_missing(q, rec, [&](const std::string& n) { return user_named(n); }); !m.empty()) {
         return sql_error("XX000", std::format("M3 Q1: the binder's record misses {}", m));

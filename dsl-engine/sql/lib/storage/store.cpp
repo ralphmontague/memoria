@@ -1314,6 +1314,15 @@ Expected<void> Storage::Impl::load()
         }
         for (auto& [k, t]: wcat().tables) {
             if (t->mv_def) { LOGOS_TRY(t->mv_query, l3::query_ast(*t->mv_def, sc)); }
+            for (auto& pol: t->policies) {   // Q4
+                if (!pol.def) continue;
+                l3::Scope ps;
+                ps.cat = &wcat();
+                ps.table = t.get();
+                LOGOS_TRY(auto back, l3::policy_ast(*pol.def, ps));
+                pol.using_expr = back.using_;
+                pol.check_expr = back.check;
+            }
         }
     }
 #ifndef NDEBUG

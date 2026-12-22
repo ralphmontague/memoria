@@ -807,6 +807,7 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
     // it by attnum, M3's trees will).
     if (s.alter_op == "rename") {
         for (const auto& pol: t->policies) {
+            if (pol.def) continue;   // M3 Q4: followed by its tree
             const bool u = pol.using_expr && holds_query(*pol.using_expr) && names_identifier(pol.using_, s.column);
             const bool c = pol.check_expr && holds_query(*pol.check_expr) && names_identifier(pol.check, s.column);
             if (u || c) {
@@ -912,6 +913,7 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
         // (PostgreSQL's keep attnums; they were left naming the old one,
         // every read of the table then failing).
         for (const auto& pol: t->policies) {
+            if (pol.def) continue;   // M3 Q4: read again from its tree (reread_views, below)
             const bool u = pol.using_expr && reads_column(*pol.using_expr, s.column);
             const bool c = pol.check_expr && reads_column(*pol.check_expr, s.column);
             if (!u && !c) continue;
@@ -1601,6 +1603,7 @@ Expected<void> run_rename(Prepared& p, [[maybe_unused]] Ctx& ctx)
     std::vector<std::pair<std::string, Policy>> changed;
     for (const auto& t: st.catalog().contents().tables) {
         for (const auto& pol: t->policies) {
+            if (pol.def) continue;   // M3 Q4: read again from its tree (Storage::rename)
             if (t->oid != rid && std::ranges::find(pol.refs, rid) == pol.refs.end()) continue;
             Policy n = pol;
             bool any = false;

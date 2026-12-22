@@ -237,8 +237,15 @@ struct Policy {
     std::string using_, check;         // USING's, WITH CHECK's expressions as written; empty: none
     std::vector<uint64_t> refs;        // the relations its expressions read (but its table): it depends on them
     ast::ExprP using_expr, check_expr; // parsed
+    // M3 Q4: its expressions as an L3 PolicyDef (the expressions made from it, their
+    // texts printed from it after a rename). Null: none (one the tree does not hold).
+    std::shared_ptr<const logos::writ::WritCtr> def;
     bool applies_to(char c) const noexcept { return cmd == '*' || cmd == c; }
 };
+
+// G16: a policy's SQL, its CREATE POLICY (its table's name a placeholder: the
+// document's reference is its table).
+std::string policy_sql(const Policy& pol);
 
 struct Table {
     std::string name;

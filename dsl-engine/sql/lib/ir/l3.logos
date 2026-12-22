@@ -186,6 +186,9 @@ pub schema ColDefName : code(0x000300000000004A) { name: &str = 1, ty: WRef<Type
 pub schema CteRange : code(0x000300000000004B) {
     name: &str = 1, alias: Option<&str> = 2, col_aliases: Option<WSeq<WRef<Name>>> = 3, cols: Option<WSeq<WRef<Name>>> = 4
 }
+// M3 Q4: a policy's expressions, USING's (qual) and WITH CHECK's, over its table (its
+// columns ColRef by attnum, at the top and inside its subqueries).
+pub schema PolicyDef : code(0x000300000000004C) { qual: Option<WRef<Expr>> = 1, check: Option<WRef<Expr>> = 2 }
 pub schema enum Range {
     Rel(RelRange), Sys(SysRange), Sub(QueryRange), Join(JoinRange), Fn(FuncRange), Cte(CteRange),
 }
@@ -288,3 +291,4 @@ export PartKey;
 export DomainDef;
 export Query;
 export Range;
+export PolicyDef;

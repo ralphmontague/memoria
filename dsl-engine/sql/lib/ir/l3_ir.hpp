@@ -55,6 +55,7 @@ namespace memoria::sql::ir::l3 {
     struct PartSpec;
     struct PartKey;
     struct DomainDef;
+    struct PolicyDef;
     struct Expr;
     struct Range;
 }  // namespace memoria::sql::ir::l3
@@ -1473,6 +1474,25 @@ struct DomainDef {
     /// `checks: logos.lang.option.Option<logos.lang.writ.wmap.WSeq<logos.mem.writ.el_ir.WRef<memoria.sql.ir.l3.CheckDef>>>` (key 6).
     std::optional<::logos::idl::Seq<::memoria::sql::ir::l3::CheckDef>> checks() const noexcept;
     ::logos::expected<void> set_checks(const std::optional<::logos::idl::Seq<::memoria::sql::ir::l3::CheckDef>>& v) noexcept;
+};
+}  // namespace memoria::sql::ir::l3
+
+namespace memoria::sql::ir::l3 {
+/// The schema `memoria.sql.ir.l3.PolicyDef`.
+struct PolicyDef {
+    static constexpr uint64_t idl_code = 0x300000000004cull;
+    static constexpr uint64_t idl_required = 0x0ull;
+    ::logos::writ::TinyMapView idl_map_;
+    /// A fresh document of this schema in `doc`, every field absent.
+    static ::logos::expected<::memoria::sql::ir::l3::PolicyDef> make(::logos::writ::WritCtr& doc) noexcept;
+    /// `o` read as this schema: none unless a tiny map of its code holding every required field.
+    static std::optional<::memoria::sql::ir::l3::PolicyDef> view(const ::logos::writ::Object& o) noexcept;
+    /// `qual: logos.lang.option.Option<logos.mem.writ.el_ir.WRef<memoria.sql.ir.l3.Expr>>` (key 1).
+    std::optional<::memoria::sql::ir::l3::Expr> qual() const noexcept;
+    ::logos::expected<void> set_qual(const std::optional<::memoria::sql::ir::l3::Expr>& v) noexcept;
+    /// `check: logos.lang.option.Option<logos.mem.writ.el_ir.WRef<memoria.sql.ir.l3.Expr>>` (key 2).
+    std::optional<::memoria::sql::ir::l3::Expr> check() const noexcept;
+    ::logos::expected<void> set_check(const std::optional<::memoria::sql::ir::l3::Expr>& v) noexcept;
 };
 }  // namespace memoria::sql::ir::l3
 
@@ -4147,6 +4167,32 @@ inline auto ::memoria::sql::ir::l3::DomainDef::set_checks(const std::optional<::
     LOGOS_TRY(auto a, ::logos::idl::Wire<std::optional<::logos::idl::Seq<::memoria::sql::ir::l3::CheckDef>>>::make(idl_map_.holder(), v));
     if (a.is_null()) { idl_map_.remove(6); return {}; }
     return idl_map_.put(6, a);
+}
+inline auto ::memoria::sql::ir::l3::PolicyDef::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::l3::PolicyDef> {
+    LOGOS_TRY(auto m, doc.make_tiny_map_view(2));
+    m.set_schema_type_code(idl_code);
+    return ::memoria::sql::ir::l3::PolicyDef{std::move(m)};
+}
+inline auto ::memoria::sql::ir::l3::PolicyDef::view(const ::logos::writ::Object& o) noexcept -> std::optional<::memoria::sql::ir::l3::PolicyDef> {
+    auto m = o.try_tiny_map();
+    if (!m || m->schema_type_code() != idl_code || (m->bitmap() & idl_required) != idl_required) return std::nullopt;
+    return ::memoria::sql::ir::l3::PolicyDef{*m};
+}
+inline auto ::memoria::sql::ir::l3::PolicyDef::qual() const noexcept -> std::optional<::memoria::sql::ir::l3::Expr> {
+    return ::logos::idl::Wire<std::optional<::memoria::sql::ir::l3::Expr>>::read(idl_map_.get(1), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l3::PolicyDef::set_qual(const std::optional<::memoria::sql::ir::l3::Expr>& v) noexcept -> ::logos::expected<void> {
+    LOGOS_TRY(auto a, ::logos::idl::Wire<std::optional<::memoria::sql::ir::l3::Expr>>::make(idl_map_.holder(), v));
+    if (a.is_null()) { idl_map_.remove(1); return {}; }
+    return idl_map_.put(1, a);
+}
+inline auto ::memoria::sql::ir::l3::PolicyDef::check() const noexcept -> std::optional<::memoria::sql::ir::l3::Expr> {
+    return ::logos::idl::Wire<std::optional<::memoria::sql::ir::l3::Expr>>::read(idl_map_.get(2), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l3::PolicyDef::set_check(const std::optional<::memoria::sql::ir::l3::Expr>& v) noexcept -> ::logos::expected<void> {
+    LOGOS_TRY(auto a, ::logos::idl::Wire<std::optional<::memoria::sql::ir::l3::Expr>>::make(idl_map_.holder(), v));
+    if (a.is_null()) { idl_map_.remove(2); return {}; }
+    return idl_map_.put(2, a);
 }
 inline auto ::memoria::sql::ir::l3::Expr::kind() const noexcept -> std::optional<Kind> {
     switch (idl_v_.index()) {

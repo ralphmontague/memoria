@@ -805,7 +805,6 @@ Expected<std::pair<FunctionP, const ast::Expr*>> nested_callee_in(Engine& e, Nes
 
 Expected<std::optional<bool>> session_has_privilege(Engine& e, const Session::PrivAsk& q);
 Expected<bool> rls_applies_for(Engine& e, uint64_t rid, std::optional<uint64_t> as, bool no_error = false);
-std::string policy_sql(const Policy& pol);
 bool rls_member_for(Engine& e, std::span<const uint64_t> roles, std::optional<uint64_t> as);
 Expected<std::pair<uint32_t, uint32_t>> privs_asked(std::string_view text, uint32_t allowed);
 Expected<void> check_any(Engine& e, uint64_t rid, char kind, uint32_t privs, std::string_view what, std::string_view name);
@@ -1729,7 +1728,6 @@ Expected<std::pair<uint32_t, uint32_t>> privs_asked(std::string_view text, uint3
 Expected<std::optional<bool>> session_has_privilege(Engine& e, const Session::PrivAsk& q);
 // ---- collations.cpp
 
-std::string policy_sql(const Policy& pol);
 
 std::string view_option_text(const std::pair<std::string, std::string>& o);
 Expected<std::string> view_sql_with(Storage& st, const View& v, const std::vector<std::pair<std::string, std::string>>& opts);

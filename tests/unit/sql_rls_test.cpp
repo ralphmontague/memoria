@@ -386,12 +386,14 @@ TEST_CASE("H-R5: security_invoker views read as the reader, after a reopen too",
     }
 }
 
-// A policy reading a column in a subquery: RENAME COLUMN refused (its text would keep the
-// old name, every read of the table then failing with 42703; nor is the text made again
-// from an expression holding a subquery); a column no such policy names renames. PostgreSQL follows it by attnum; M3 stores policies as trees.
-TEST_CASE("G16: a column a policy's subquery reads is not renamed under it", "[sql][rls]")
+// A policy reading a column in a subquery (M3 Q4: a tree, its table's columns by attnum):
+// RENAME COLUMN is followed into it, at its top and in its subqueries. Refused from
+// 2026-12-22 until Q4 (its text would have kept the old name, every read of the table
+// then failing with 42703).
+TEST_CASE("G16: a column a policy's subquery reads is renamed in the policy", "[sql][rls]")
 {
     auto db = open_db();
+    exec(db, "CREATE ROLE rls_c");
     exec(db, "CREATE TABLE u (x int, b int)");
     exec(db, "CREATE TABLE t (a int, b int, \"Q\" int, z int, y int)");
     exec(db, "INSERT INTO u VALUES (1, 1)");
@@ -399,22 +401,29 @@ TEST_CASE("G16: a column a policy's subquery reads is not renamed under it", "[s
     exec(db, "ALTER TABLE t ENABLE ROW LEVEL SECURITY");
     exec(db, "CREATE POLICY p ON t USING (a IN (SELECT x FROM u) AND EXISTS (SELECT 1 FROM u WHERE x = b))");
     exec(db, "CREATE POLICY w ON t USING (true) WITH CHECK (z = (SELECT max(\"Q\") FROM t t2))");
-    CHECK(error_of(db, "ALTER TABLE t RENAME COLUMN b TO c") ==
-          "cannot rename column b of table t: policy p reads it in a subquery (SQLSTATE 0A000)");
-    CHECK(state_of(db, "ALTER TABLE t RENAME COLUMN a TO aa") == "0A000");
-    CHECK(state_of(db, "ALTER TABLE t RENAME COLUMN \"Q\" TO q") == "0A000");
-    // Named outside the subquery of an expression that holds one: its text is not made
-    // again (the subquery would be lost), refused too.
-    CHECK(state_of(db, "ALTER TABLE t RENAME COLUMN z TO zz") == "0A000");
+    exec(db, "GRANT SELECT, INSERT ON t, u TO rls_c");
+    exec(db, "ALTER TABLE t RENAME COLUMN b TO c");
+    exec(db, "ALTER TABLE t RENAME COLUMN a TO aa");
+    exec(db, "ALTER TABLE t RENAME COLUMN \"Q\" TO q");
+    exec(db, "ALTER TABLE t RENAME COLUMN z TO zz");
     exec(db, "ALTER TABLE t RENAME COLUMN y TO yy");   // named by no policy
-    CHECK(column(db, "SELECT count(*) FROM t") == std::vector<std::string>{"2"});
-    CHECK(column(db, "SELECT qual FROM pg_policies WHERE policyname = 'p'") ==
-          std::vector<std::string>{"a IN (SELECT x FROM u) AND EXISTS (SELECT 1 FROM u WHERE x = b)"});
+    // The subquery's b is u's (its own scope first, as PostgreSQL's).
+    CHECK(column(db, "SELECT policyname || ': ' || coalesce(qual, '') || ' / ' || coalesce(with_check, '') FROM pg_policies ORDER BY 1") ==
+          std::vector<std::string>{
+              "p: ((aa IN (SELECT public.u.x AS x FROM public.u)) AND EXISTS (SELECT 1 AS \"?column?\" FROM public.u WHERE (public.u.x = public.u.b))) / ",
+              "w: TRUE / (zz = (SELECT max(t2.q) AS max FROM public.t AS t2))"});
+    // w reads its own table (infinite recursion for a role it applies to, as PostgreSQL's).
+    exec(db, "DROP POLICY w ON t");
+    exec(db, "SET ROLE rls_c");
+    CHECK(column(db, "SELECT aa FROM t") == std::vector<std::string>{"1"});
+    CHECK(state_of(db, "INSERT INTO t (aa) VALUES (7)") == "42501");
+    exec(db, "INSERT INTO t (aa) VALUES (1)");
+    exec(db, "RESET ROLE");
 }
 
-// A relation a policy reads, renamed: the policy names it anew (as a view does), the old
-// name the alias of a reference without one; its table's rows as before. It named the old
-// one, every read of the table failing with 42P01.
+// A relation a policy reads, renamed: the policy names it anew (M3 Q4: by RID, its text
+// printed from its tree); its table's rows as before. It named the old one, every read
+// of the table failing with 42P01.
 TEST_CASE("G16: a relation a policy reads, renamed, is renamed in the policy", "[sql][rls]")
 {
     auto db = open_db();
@@ -430,8 +439,8 @@ TEST_CASE("G16: a relation a policy reads, renamed, is renamed in the policy", "
     exec(db, "ALTER TABLE u RENAME TO uu");
     CHECK(column(db, "SELECT policyname || ': ' || coalesce(qual, with_check) FROM pg_policies ORDER BY 1") ==
           std::vector<std::string>{
-              "p: a IN (SELECT x FROM \"public\".\"uu\" \"u\") AND EXISTS (SELECT 1 FROM \"public\".\"uu\" \"u\" WHERE u.x = 1 AND 'u' <> '')",
-              "w: a > (SELECT min(y.x) FROM \"public\".\"uu\" y)"});
+              "p: ((a IN (SELECT public.uu.x AS x FROM public.uu)) AND EXISTS (SELECT 1 AS \"?column?\" FROM public.uu WHERE ((public.uu.x = 1) AND ('u' <> ''))))",
+              "w: (a > (SELECT min(y.x) AS min FROM public.uu AS y))"});
     exec(db, "SET ROLE rls_r");
     CHECK(column(db, "SELECT a FROM t") == std::vector<std::string>{"1"});
     CHECK(state_of(db, "INSERT INTO t VALUES (0)") == "42501");

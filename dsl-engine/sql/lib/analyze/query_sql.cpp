@@ -718,4 +718,9 @@ Expected<std::string> query_sql(const Query& q)
     return Printer().query(q);
 }
 
+Expected<std::string> query_expr_sql(const Expr& e)
+{
+    return Printer().expr(e);
+}
+
 }   // namespace memoria::sql

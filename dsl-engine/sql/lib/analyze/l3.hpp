@@ -92,6 +92,16 @@ Expected<ast::ExprP> to_ast(const ir::Expr& e, const Scope& s);
 Expected<logos::writ::WritCtr> query_of(const ast::Query& q, const Scope& s);
 Expected<ast::QueryP> query_ast(const logos::writ::WritCtr& doc, const Scope& s);
 
+// M3 Q4: a policy's expressions (either null: none) over s.table as a tree (a document
+// whose root is a PolicyDef), their subqueries' names by s.rec; and the expressions of
+// one, over s.table and s.cat now. A column of the table inside a subquery is read
+// qualified by the table's name: a subquery's range of that name is 0A000.
+struct PolicyExprs {
+    ast::ExprP using_, check;
+};
+Expected<logos::writ::WritCtr> policy_of(const ast::Expr* using_, const ast::Expr* check, const Scope& s);
+Expected<PolicyExprs> policy_ast(const logos::writ::WritCtr& doc, const Scope& s);
+
 // Writ's equality and hash of the trees.
 bool equal(const Tree& a, const Tree& b) noexcept;
 uint64_t hash(const Tree& t) noexcept;

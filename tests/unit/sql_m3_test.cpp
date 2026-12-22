@@ -29,6 +29,7 @@
 #include <fstream>
 #include <functional>
 #include <map>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <unistd.h>
@@ -52,6 +53,9 @@ TEST_CASE("sql m3: Q1 and Q2, the binder's record holds each name it resolved; e
     std::map<std::string, size_t> skipped;       // Q2's: what the tree does not hold, how often
     Binder::round_trips = 0;
     Binder::round_trip_skipped = [&](std::string_view m) { skipped[std::string(m)]++; };
+    // MEMORIA_M3_ERRORS=<file>: each statement's error (file, SQLSTATE, message), to compare runs.
+    std::unique_ptr<std::ofstream> errors_out;
+    if (const char* f = std::getenv("MEMORIA_M3_ERRORS"); f && *f) errors_out = std::make_unique<std::ofstream>(f);
     for (const auto& e: std::filesystem::directory_iterator(MEMORIA_PGDIFF_INPUTS)) {
         if (e.path().extension() != ".sql") continue;
         files++;
@@ -69,11 +73,12 @@ TEST_CASE("sql m3: Q1 and Q2, the binder's record holds each name it resolved; e
                 continue;
             }
             const std::string m = sql_message(r.error());
+            if (errors_out) *errors_out << e.path().filename().string() << "\t" << sqlstate(r.error()) << "\t" << m << "\n";
             if (m.starts_with("M3 Q1:")) {
                 const std::string what = m.substr(m.find("misses ") + 7);
                 misses.try_emplace(what.substr(0, what.rfind(" at ")), e.path().filename().string() + ": " + st);
             }
-            else if (m.find("M3 Q2") != std::string::npos) {   // also one wrapped in another statement's message
+            else if (m.find("M3 Q") != std::string::npos) {   // the laws' (Q2, Q2b, Q4); also one wrapped in another's message
                 broken.try_emplace(m.substr(0, 300), e.path().filename().string() + ": " + st);
             }
         }
@@ -401,4 +406,77 @@ TEST_CASE("sql m3: Q3, a view follows renames by its tree, across an open (Q3a, 
         }
         std::filesystem::remove(path, ec);
     }
+}
+
+// Q4: a policy is its tree. Its table's columns by attnum, at its top and inside its
+// subquery; the relations and functions it reads by RID. A column's rename (refused
+// before Q4 when a subquery read it), a relation's and a function's are followed, and
+// the policy is made from its tree when the store opens.
+TEST_CASE("sql m3: Q4, a policy follows renames by its tree, across an open", "[sql][m3]")
+{
+    for (StoreKind kind: {StoreKind::memory, StoreKind::oltp}) {
+        const char* dir = std::getenv("TMPDIR");
+        const auto path = std::filesystem::path(dir && *dir ? dir : "/tmp") / std::format("sql-m3-q4-{}-{}.db", int(kind), ::getpid());
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+        const std::vector<std::string> seen{"1|1"};
+        {
+            auto db = Database::open(path.string(), kind);
+            REQUIRE(db);
+            q3_exec(*db, "CREATE TABLE u (o int); INSERT INTO u VALUES (1)");
+            q3_exec(*db, "CREATE TABLE t (a int, o int); INSERT INTO t VALUES (1, 1), (2, 2), (3, 1)");
+            q3_exec(*db, "CREATE FUNCTION small(x int) RETURNS bool LANGUAGE sql AS 'SELECT x < 3'");
+            q3_exec(*db, "CREATE ROLE r1; GRANT SELECT ON t, u TO r1; GRANT EXECUTE ON FUNCTION small(int) TO r1");
+            q3_exec(*db, "ALTER TABLE t ENABLE ROW LEVEL SECURITY");
+            q3_exec(*db, "CREATE POLICY p ON t USING (EXISTS (SELECT 1 FROM u WHERE u.o = t.o) AND small(a))");
+            q3_exec(*db, "ALTER TABLE t RENAME COLUMN o TO owner");
+            q3_exec(*db, "ALTER TABLE u RENAME COLUMN o TO uo");
+            q3_exec(*db, "ALTER TABLE u RENAME TO users");
+            q3_exec(*db, "ALTER FUNCTION small(int) RENAME TO tiny");
+            q3_exec(*db, "SET ROLE r1");
+            CHECK(q3_rows(*db, "SELECT a, owner FROM t") == seen);
+            CHECK(q3_rows(*db, "SELECT x.a, x.owner FROM t AS x") == seen);
+            q3_exec(*db, "RESET ROLE");
+            const auto qual = q3_rows(*db, "SELECT qual FROM pg_policies WHERE policyname = 'p'");
+            REQUIRE(qual.size() == 1);
+            INFO(qual[0]);
+            CHECK(qual[0].find("users") != std::string::npos);
+            CHECK(qual[0].find("uo") != std::string::npos);
+            CHECK(qual[0].find("owner") != std::string::npos);
+            CHECK(qual[0].find("tiny(") != std::string::npos);
+        }
+        {
+            auto db = Database::open(path.string(), kind);
+            REQUIRE(db);
+            q3_exec(*db, "SET ROLE r1");
+            CHECK(q3_rows(*db, "SELECT a, owner FROM t") == seen);
+        }
+        std::filesystem::remove(path, ec);
+    }
+}
+
+// Q4's law on policies of each kind: the expressions read back from the tree bind as
+// the expressions themselves (CREATE POLICY checks it under check_resolutions).
+TEST_CASE("sql m3: Q4, policies read back as themselves", "[sql][m3]")
+{
+    auto db = Database::open();
+    REQUIRE(db);
+    q3_exec(*db, "CREATE TABLE uaccount (pguser name, seclv int); CREATE TABLE document (did int, dlevel int, dauthor name, dtitle text)");
+    const std::vector<std::string> policies = {
+        "CREATE POLICY p1 ON document USING (dlevel <= (SELECT seclv FROM uaccount WHERE pguser = current_user))",
+        "CREATE POLICY p2 ON document FOR INSERT WITH CHECK (dauthor = current_user)",
+        "CREATE POLICY p3 ON document USING (did % 2 = 0)",
+        "CREATE POLICY p4 ON document USING (did IN (SELECT seclv FROM uaccount WHERE dtitle LIKE '%22%'))",
+        "CREATE POLICY p5 ON document USING (EXISTS (SELECT 1 FROM uaccount u WHERE u.seclv = document.dlevel))",
+        "CREATE POLICY p6 ON document USING (true) WITH CHECK (dlevel > 0)",
+    };
+    Binder::check_resolutions = true;
+    std::vector<std::string> failed;
+    for (const auto& q: policies) {
+        auto r = db->exec(q);
+        if (!r) failed.push_back(q + ": " + sql_message(r.error()));
+    }
+    Binder::check_resolutions = false;
+    for (const auto& f: failed) UNSCOPED_INFO(f);
+    CHECK(failed.empty());
 }

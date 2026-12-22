@@ -467,6 +467,39 @@ Expected<void> reread_views(Storage::Impl& m)
         nt->mv_query = again[0]->query;
         tp = std::move(nt);
     }
+    // Q4: the policies': their texts printed from their trees, over their tables now.
+    for (auto& [key, tp]: c.tables) {
+        std::shared_ptr<Table> nt;
+        for (size_t i = 0; i < tp->policies.size(); i++) {
+            const Policy& pol = (nt ? *nt : *tp).policies[i];
+            if (!pol.def) continue;
+            l3::Scope ps;
+            ps.cat = &c;
+            ps.table = tp.get();
+            auto back = l3::policy_ast(*pol.def, ps);
+            if (!back) {
+                if (sqlstate(back.error()) == "0A000") {
+                    return sql_error("0A000", std::format("cannot rename: policy {} of table {} would read another relation by its table's name ({})",
+                                                          pol.name, tp->name, sql_message(back.error())));
+                }
+                return Unexpected(std::move(back.error()));
+            }
+            Policy n = pol;
+            if (back->using_) { LOGOS_TRY(n.using_, query_expr_sql(*back->using_)); }
+            if (back->check) { LOGOS_TRY(n.check, query_expr_sql(*back->check)); }
+            if (n.using_ == pol.using_ && n.check == pol.check) continue;
+            n.using_expr = back->using_;
+            n.check_expr = back->check;
+            LOGOS_TRY_VOID(m.write_on(temp_id(n.oid)));
+            LOGOS_TRY(auto o, m.object(n.oid));
+            o.sql = policy_sql(n);
+            LOGOS_TRY(auto bytes, Storage::Impl::encode(o));
+            LOGOS_TRY_VOID(m.obj_update(n.oid, bytes));
+            if (!nt) nt = std::make_shared<Table>(*tp);
+            nt->policies[i] = std::move(n);
+        }
+        if (nt) tp = std::move(nt);
+    }
     return {};
 }
 
