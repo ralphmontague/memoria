@@ -15,6 +15,7 @@
 // The session (docs/sql-architecture-design.md, M1): partitions (docs/sql-fts-extensions-design.md, P1b).
 
 #include "internal.hpp"
+#include "../ir/l2_write.hpp"
 #include "../analyze/l3.hpp"
 
 namespace memoria::sql {
@@ -1378,9 +1379,10 @@ Expected<void> attach_partition(Prepared& p, Ctx& ctx, const std::string& pkey)
     // A column of a default in the parent and none in the table: DEFAULT NULL
     // (none: an attached table's defaults are its own, a write through the
     // parent its).
-    auto null_lit = std::make_shared<ast::Expr>();
-    null_lit->kind = ast::EK::literal;
-    null_lit->lit = ast::Lit::null;
+    ast::Expr null_v;
+    null_v.kind = ast::EK::literal;
+    null_v.lit = ast::Lit::null;
+    const ExprH null_lit = make_node(std::move(null_v));
     std::vector<ast::ColumnDef> own_cols;
     for (const auto& c: child->cols) {
         const bool own_default = c.default_ && !c.generated && !c.domain_default;
@@ -1611,11 +1613,11 @@ Expected<void> alter_partition(Prepared& p, const std::string& key, Ctx& ctx)
             LOGOS_TRY_VOID(b.coerce_assign(e, col.type, col.name));
         }
         else {   // DROP DEFAULT: none, the inherited one too
-            auto n = std::make_shared<ast::Expr>();
-            n->kind = ast::EK::literal;
-            n->lit = ast::Lit::null;
-            n->text = "NULL";
-            d = std::move(n);
+            ast::Expr n;
+            n.kind = ast::EK::literal;
+            n.lit = ast::Lit::null;
+            n.text = "NULL";
+            d = make_node(std::move(n));
         }
         own_col(i).default_ = d;
     }

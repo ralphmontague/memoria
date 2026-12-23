@@ -17,6 +17,7 @@
 // them, and the catalog object's SQL.
 
 #include "analyze.hpp"
+#include "../ir/l2_write.hpp"
 
 #include <charconv>
 #include <format>
@@ -177,19 +178,20 @@ Expected<Sequence> sequence_of(std::span<const ast::SeqOpt> opts, const Sequence
 
 ExprH nextval_default(std::string_view shown)
 {
-    auto lit = std::make_shared<ast::Expr>();
-    lit->kind = ast::EK::literal;
-    lit->lit = ast::Lit::string;
-    lit->text = std::string(shown);
-    auto cast = std::make_shared<ast::Expr>();
-    cast->kind = ast::EK::cast;
-    cast->type = ast::TypeName{"regclass"};
-    cast->args.push_back(std::move(lit));
-    auto call = std::make_shared<ast::Expr>();
-    call->kind = ast::EK::func;
-    call->op = "nextval";
-    call->args.push_back(std::move(cast));
-    return call;
+    L2Writer w;   // B2c3d: the three nodes one document's
+    ast::Expr lit;
+    lit.kind = ast::EK::literal;
+    lit.lit = ast::Lit::string;
+    lit.text = std::string(shown);
+    ast::Expr cast;
+    cast.kind = ast::EK::cast;
+    cast.type = ast::TypeName{"regclass"};
+    cast.args.push_back(w.finish(std::move(lit)));
+    ast::Expr call;
+    call.kind = ast::EK::func;
+    call.op = "nextval";
+    call.args.push_back(w.finish(std::move(cast)));
+    return w.finish(std::move(call));
 }
 
 std::optional<TypeId> serial_type(std::string_view name) noexcept

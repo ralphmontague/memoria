@@ -69,7 +69,7 @@ private:
     ExprRef keep(ast::Expr&& e);
     static std::vector<ExprH> operands(std::span<const ExprRef> args);
 
-    L2Writer w_;   // B2c3a: the builder's document
+    L2Writer w_{true};   // B2c3a: the builder's document, its operands the statement's borrowed
     std::vector<ExprH> made_;
 };
 

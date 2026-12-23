@@ -703,7 +703,7 @@ private:
     struct L2Scope {
         Lower& l;
         bool was, fresh = false;
-        std::shared_ptr<lw::WritCtr> doc;
+        L2Writer::DocP doc;
         L2Scope(Lower& lo, bool on): l(lo), was(lo.l2_)
         {
             on = on && lower_writes_l2.load(std::memory_order_relaxed);
@@ -4294,7 +4294,7 @@ private:
     std::string_view orig_;
     std::vector<ExprH> qparams_;
     bool l2_ = false;
-    L2Writer w_;   // the statement's document, its L2 items'
+    L2Writer w_{true};   // the statement's document, its L2 items' (their operands its own: no document to keep)
 };
 
 // The token after `offset` (PostgreSQL names the token where the parse failed,

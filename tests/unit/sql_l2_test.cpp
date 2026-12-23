@@ -662,3 +662,45 @@ TEST_CASE("sql l2: B2c3b, an edit makes a new tree", "[sql][l2]")
     CHECK(expr_sql_text(*unqualified(qe)) == "(a + b)");
     CHECK(expr_sql_text(*qe) == "(t.a + t.b)");
 }
+
+// B2c3d: a maker's node over another document's items keeps that document (the operands'
+// handles gone); a borrowed operand (no document) only a borrowing writer takes.
+TEST_CASE("sql l2: B2c3d, an item keeps its operands' documents", "[sql][l2]")
+{
+    ExprH sum;
+    ExprRef col;
+    {
+        ast::Expr c;
+        c.kind = EK::column;
+        c.text = "x";
+        const ExprH a = make_node(std::move(c));
+        ast::Expr one;
+        one.kind = EK::literal;
+        one.lit = ast::Lit::integer;
+        one.text = "1";
+        const ExprH b = make_node(std::move(one));
+        REQUIRE(a->is_l2());
+        REQUIRE(b->is_l2());
+        ast::Expr e;
+        e.kind = EK::binary;
+        e.op = "+";
+        e.args = {a, b};
+        sum = make_node(std::move(e));
+        col = *a;
+    }
+    REQUIRE(sum->is_l2());
+    CHECK(sum->args()[0] == col);
+    CHECK(sum->args()[0].text() == "x");
+    CHECK(sum->args()[1].text() == "1");
+    auto parsed = parse_sql("SELECT y FROM t");
+    REQUIRE(parsed);
+    const ExprRef y = *(*parsed)[0]->query->items[0].expr;
+    REQUIRE(y.is_l2());
+    ast::Expr neg;
+    neg.kind = EK::unary;
+    neg.op = "-";
+    neg.args = {borrowed(y)};
+    CHECK(!make_node(ast::Expr(neg))->is_l2());   // borrowed: not kept, so not taken
+    L2Writer borrowing(true);
+    CHECK(borrowing.finish(std::move(neg))->is_l2());
+}

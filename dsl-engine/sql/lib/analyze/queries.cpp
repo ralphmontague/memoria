@@ -15,6 +15,7 @@
 // The binder (docs/sql-architecture-design.md, M1): queries.
 
 #include "internal.hpp"
+#include "../ir/l2_write.hpp"
 
 namespace memoria::sql {
 
@@ -2143,15 +2144,16 @@ ExprH domain_check_over(const ExprH& check, const std::string& col)
 {
     if (!check) {
         // NOT NULL: col IS NOT NULL.
-        auto c = std::make_shared<ast::Expr>();
-        c->kind = ast::EK::column;
-        c->text = col;
-        auto e = std::make_shared<ast::Expr>();
-        e->kind = ast::EK::is;
-        e->op = "null";
-        e->negated = true;
-        e->args = {c};
-        return e;
+        L2Writer w;
+        ast::Expr c;
+        c.kind = ast::EK::column;
+        c.text = col;
+        ast::Expr e;
+        e.kind = ast::EK::is;
+        e.op = "null";
+        e.negated = true;
+        e.args = {w.finish(std::move(c))};
+        return w.finish(std::move(e));
     }
     return renamed_column(check, "value", col);
 }

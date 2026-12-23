@@ -1,6 +1,6 @@
 # The binder reads Writ (M4)
 
-Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
+Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
 (section 3): `sql_lower` becomes the normaliser (Writ to Writ), the binder reads L2 and
 writes L3, and `ast.hpp` is removed. The decisions below were made under the standing
 instruction to choose by the recommendations; nothing is built yet.
@@ -82,7 +82,7 @@ object's tree goes through a third (L3) and back. M4's exit: one tree per parse,
 | B2c3a | **One L2 writer** (`lib/ir/l2_write.hpp`, sql-ir: headers only): `sql_lower`'s node writer, a document and the finish of a node (an L2 item over L2 operands, else an AST node). `ExprBuilder` makes through it, into the binder's document; operands kept as they are. | the suite; the laws; the cost stated |
 | B2c3b | **The session's and the definitions' makers**: `dml.cpp`'s rewrites, `sequence.cpp`, `partitions.cpp`, `types.cpp`, `table_def.cpp`, `queries.cpp`'s, `databases.cpp`'s; an edit of a tree (`ast_edit.cpp`: a rename, a qualifier dropped, a clone) makes a new one: no tree changed through `ast()`. | the suite |
 | B2c3c | **The stored trees' reader** (`l3.cpp`'s `Reader`, `to_ast`, `l2_to_ast`) makes L2 items: a view's, a default's, a policy's expression read into the reader's document. After B2c3b: the catalog's trees are every session's, and a bridge's AST made of a shared L2 node (a write to `ExprH`'s mutable members) would race; with no tree changed through `ast()` and no `ExprP` kept, the bridges go first (decided 2026-12-23). | B1's and M3's laws |
-| B2c3d | **datalog and PL/pgSQL** make L2. | their suites; no `ast::Expr` made of a form L2 holds |
+| B2c3d | **The makers left** make L2: the session's (DML's rewrites, MERGE's), the definitions' (`nextval` defaults, a domain's NOT NULL, a partition's NULL default), an edit's new nodes; a writer's document keeps its operands' documents. (datalog has its own IR and PL/pgSQL's expressions come from the parser, L2 already: neither makes an `ast::Expr`; checked 2026-12-23.) | the suite; no `make_shared<ast::Expr>` of a form L2 holds |
 | B2c4 | **`ast::Expr` goes**, and `ExprRef`'s other half; resolutions go into the tree, the printers read them. After B3: an `ast::Expr` holds a query, a window, an aggregate's ORDER BY and SQL/JSON until L2 holds them (decided 2026-12-23). | B2's row above |
 
 | B3 | **Queries.** `ir::Query` from the normaliser; `from.cpp`, `queries.cpp` read it. `rewrite` passes over queries (views' references) work on L3 copies (A4: copy and share). | no `ast::Query`; views and functions' bodies stored as the binder leaves them, without `l3.cpp`'s writer |
@@ -174,6 +174,24 @@ subscripts. `ExprBuilder::held` gives an AST container (a query's item) a node w
 owning it, until B3. The binder's maps (`multi_subs_`, the record's) key by `id()`. Left:
 `domain_check_over` (a DDL helper, B5's). The prepare probes do not move (point 147.53 K,
 update 69.70 K, view 274.15 K, join3 646.45 K, insert 43.52 K).
+
+**B2c3d as built (2026-12-23).** An `L2Writer`'s document (`L2Doc`) keeps the documents of
+its items' operands (each operand handle's `doc()`), so a maker's item over another
+tree's items is as long-lived as they are; a borrowed operand (no `doc()`) is taken only
+by a writer made to borrow (`ExprBuilder`'s), another makes an AST node over it.
+`make_node` finishes one node in a small document of its own. Through it, or one writer
+for a maker's few nodes: `rewrite`'s new nodes, `renamed_column`'s, `unqualified`'s;
+dml's `and_of`, `column_ref`, the hidden columns' copies, an ON CONFLICT SET's base,
+MERGE's `lit`/`binary`/`is` and its action CASE; `nextval_default`; a domain's NOT NULL;
+the NULL defaults of partitions and `ALTER ... DROP DEFAULT`; a `(x).*` target read back.
+What stays an AST node: a form L2 does not hold (a query, a window, SQL/JSON, a function
+of a control-character name such as `\x01merge_when`) and a stored root's source. A test
+holds the kept documents and the borrowing rule. Prepare probes against B2c3c: point
+151.38 → 152.41 K, update 69.85 → 70.48 K, view 276.92 → 277.30 K, join3 645.94 → 648.05
+K, insert 42.55 → 42.87 K (under 0.7 % of B0's each). Callgrind (prepare-update, against
+B2c3c's binary): `fits`, the operands' check, about 700 a statement; the rest an inlining
+GCC no longer does (`box_in` of an item's position called from `L2Writer::put`, about
+1000; `[[gnu::flatten]]` on `put` costs a long compile and does not recover it).
 
 **B2c3c as built (2026-12-23).** `l3.cpp`'s `Reader` makes each node by value and
 finishes it through its own `L2Writer`: a stored tree's expressions (a view's query, a

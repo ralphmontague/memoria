@@ -15,6 +15,7 @@
 // The session (docs/sql-architecture-design.md, M1): nested statements of functions, parameters, INSERT, UPDATE, DELETE, MERGE, COPY FROM.
 
 #include "internal.hpp"
+#include "../ir/l2_write.hpp"
 #include "../analyze/l3.hpp"
 
 namespace memoria::sql {
@@ -632,12 +633,12 @@ Expected<void> bind_conflict_update(Binder& b, const Table& t, const Stmt& s,
                 if (set && !x->args().empty()) {
                     ast::Expr v = node_value(*x, x.doc());
                     v.args[0] = self(x.operand(x->args()[0]));
-                    return ExprH(std::make_shared<ast::Expr>(std::move(v)));
+                    return make_node(std::move(v));
                 }
                 if (x->kind() != ast::EK::column || !x->qual().empty()) return x;
                 ast::Expr v = node_value(*x, x.doc());
                 v.qual = q;
-                return ExprH(std::make_shared<ast::Expr>(std::move(v)));
+                return make_node(std::move(v));
             };
             se = base(e);
         }
@@ -2611,24 +2612,24 @@ ExprH and_of(const std::vector<ExprH>& cs)
             r = c;
             continue;
         }
-        auto a = std::make_shared<ast::Expr>();
-        a->kind = ast::EK::binary;
-        a->op = "and";
-        a->pos = c->pos();
-        a->args = {r, c};
-        r = std::move(a);
+        ast::Expr a;
+        a.kind = ast::EK::binary;
+        a.op = "and";
+        a.pos = c->pos();
+        a.args = {r, c};
+        r = make_node(std::move(a));
     }
     return r;
 }
 
 ExprH column_ref(std::string qual, std::string name, ast::Pos pos)
 {
-    auto c = std::make_shared<ast::Expr>();
-    c->kind = ast::EK::column;
-    c->qual = std::move(qual);
-    c->text = std::move(name);
-    c->pos = pos;
-    return c;
+    ast::Expr c;
+    c.kind = ast::EK::column;
+    c.qual = std::move(qual);
+    c.text = std::move(name);
+    c.pos = pos;
+    return make_node(std::move(c));
 }
 
 // Copies of expressions with F's columns references to hidden ones ("\x01f<n>",
@@ -2659,13 +2660,13 @@ struct Hider {
             LOGOS_TRY(bool mine, from_column(*e, *fp, top));
             return mine ? hide(*e) : e;
         }
-        auto c = std::make_shared<ast::Expr>(node_value(*e, e.doc()));
-        for (auto& a: c->args) { LOGOS_TRY(a, expr(a, top)); }
-        LOGOS_TRY(c->else_, expr(c->else_, top));
-        LOGOS_TRY(c->filter, expr(c->filter, top));
-        for (auto& o: c->agg_order) { LOGOS_TRY(o.expr, expr(o.expr, top)); }
-        LOGOS_TRY(c->query, query(c->query));
-        return ExprH(std::move(c));
+        ast::Expr c = node_value(*e, e.doc());
+        for (auto& a: c.args) { LOGOS_TRY(a, expr(a, top)); }
+        LOGOS_TRY(c.else_, expr(c.else_, top));
+        LOGOS_TRY(c.filter, expr(c.filter, top));
+        for (auto& o: c.agg_order) { LOGOS_TRY(o.expr, expr(o.expr, top)); }
+        LOGOS_TRY(c.query, query(c.query));
+        return make_node(std::move(c));
     }
 
     Expected<ast::TableRefP> table(const ast::TableRefP& t)
@@ -2874,11 +2875,11 @@ Expected<std::unique_ptr<FromJoin>> plan_from(Binder& b, const ast::Stmt& s, con
     }
     if (q->items.empty()) {
         ast::SelectItem i;
-        auto t = std::make_shared<ast::Expr>();
-        t->kind = ast::EK::literal;
-        t->lit = ast::Lit::boolean;
-        t->text = "true";
-        i.expr = std::move(t);
+        ast::Expr t;
+        t.kind = ast::EK::literal;
+        t.lit = ast::Lit::boolean;
+        t.text = "true";
+        i.expr = make_node(std::move(t));
         q->items.push_back(std::move(i));
     }
     auto target = std::make_shared<ast::TableRef>();
@@ -3398,34 +3399,34 @@ namespace merge_ast {
 
 ExprH lit(ast::Lit k, std::string text, ast::Pos pos)
 {
-    auto e = std::make_shared<ast::Expr>();
-    e->kind = ast::EK::literal;
-    e->lit = k;
-    e->text = std::move(text);
-    e->pos = pos;
-    return e;
+    ast::Expr e;
+    e.kind = ast::EK::literal;
+    e.lit = k;
+    e.text = std::move(text);
+    e.pos = pos;
+    return make_node(std::move(e));
 }
 
 ExprH binary(std::string op, ExprH a, ExprH b, ast::Pos pos)
 {
-    auto e = std::make_shared<ast::Expr>();
-    e->kind = ast::EK::binary;
-    e->op = std::move(op);
-    e->args = {std::move(a), std::move(b)};
-    e->pos = pos;
-    return e;
+    ast::Expr e;
+    e.kind = ast::EK::binary;
+    e.op = std::move(op);
+    e.args = {std::move(a), std::move(b)};
+    e.pos = pos;
+    return make_node(std::move(e));
 }
 
 ExprH is(std::string what, bool negated, ExprH a, ExprH b, ast::Pos pos)
 {
-    auto e = std::make_shared<ast::Expr>();
-    e->kind = ast::EK::is;
-    e->op = std::move(what);
-    e->negated = negated;
-    e->args.push_back(std::move(a));
-    if (b) e->args.push_back(std::move(b));
-    e->pos = pos;
-    return e;
+    ast::Expr e;
+    e.kind = ast::EK::is;
+    e.op = std::move(what);
+    e.negated = negated;
+    e.args.push_back(std::move(a));
+    if (b) e.args.push_back(std::move(b));
+    e.pos = pos;
+    return make_node(std::move(e));
 }
 
 ExprH and_(ExprH a, ExprH b, ast::Pos pos)
@@ -3573,10 +3574,10 @@ Expected<void> run_merge(Prepared& p, Ctx& ctx)
             if (!need) return yes ? ExprH() : lit(ast::Lit::boolean, "false", at);
             return is("null", yes, column_ref(qual, col, at), nullptr, at);
         };
-        auto c = std::make_shared<ast::Expr>();
-        c->kind = ast::EK::case_;
-        c->pos = at;
-        c->args.push_back(nullptr);
+        ast::Expr c;
+        c.kind = ast::EK::case_;
+        c.pos = at;
+        c.args.push_back(nullptr);
         for (size_t i = 0; i < s.merge_whens.size(); i++) {
             const auto& w = s.merge_whens[i];
             ExprH when;
@@ -3594,12 +3595,12 @@ Expected<void> run_merge(Prepared& p, Ctx& ctx)
             }
             when = and_(when, cond, at);
             if (!when) when = lit(ast::Lit::boolean, "true", at);
-            c->args.push_back(when);
-            c->args.push_back(lit(ast::Lit::integer, std::to_string(i + 1), at));
+            c.args.push_back(when);
+            c.args.push_back(lit(ast::Lit::integer, std::to_string(i + 1), at));
         }
-        c->else_ = lit(ast::Lit::integer, "0", at);
+        c.else_ = lit(ast::Lit::integer, "0", at);
         ast::SelectItem it;
-        it.expr = c;
+        it.expr = make_node(std::move(c));
         it.alias = "\x01" "act";
         q->items.push_back(std::move(it));
     }

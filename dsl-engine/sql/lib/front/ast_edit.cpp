@@ -54,7 +54,7 @@ ExprH rewrite(const ExprH& e, std::function_ref<std::optional<ExprH>(const ExprH
     v.args = std::move(xs);
     v.else_ = std::move(el2);
     v.filter = std::move(fl2);
-    return std::make_shared<ast::Expr>(std::move(v));
+    return make_node(std::move(v));
 }
 
 ExprH renamed_column(const ExprH& e, std::string_view from, std::string_view to)
@@ -63,7 +63,7 @@ ExprH renamed_column(const ExprH& e, std::string_view from, std::string_view to)
         if (x->kind() != ast::EK::column || x->text() != from) return std::nullopt;
         ast::Expr v = node_value(*x, x.doc());
         v.text = std::string(to);
-        return ExprH(std::make_shared<ast::Expr>(std::move(v)));
+        return make_node(std::move(v));
     });
 }
 
@@ -73,15 +73,10 @@ ExprH unqualified(const ExprH& e)
         if (x->kind() != ast::EK::column || x->qual().empty()) return std::nullopt;
         ast::Expr v = node_value(*x, x.doc());
         v.qual.clear();
-        return ExprH(std::make_shared<ast::Expr>(std::move(v)));
+        return make_node(std::move(v));
     });
 }
 
-ExprH fresh_node(const ExprH& e)
-{
-    if (!e) return e;
-    return std::make_shared<ast::Expr>(node_value(*e, e.doc()));
-}
 
 
 }   // namespace memoria::sql

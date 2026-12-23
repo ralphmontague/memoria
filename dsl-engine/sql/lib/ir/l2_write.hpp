@@ -16,8 +16,10 @@
 // (sql_lower) and the binder's (ExprBuilder). A node made as an ast::Expr by value is
 // finished as an L2 item of the writer's document when L2 holds its form and its operands
 // are L2 items, else as an AST node over them. The items are l3.cpp's Writer's L2 form
-// (the laws hold the two alike). An operand may be an item of another document that
-// outlives this one's (the statement's, under the binder's): reads follow pointers.
+// (the laws hold the two alike). An operand may be an item of another document: reads
+// follow pointers, and the writer's document keeps the operand's (B2c3d: its handle's
+// `doc()`); a borrowed operand (no `doc()`: the binder's statement, which outlives the
+// binder) only for a writer made to borrow (ExprBuilder's).
 #pragma once
 
 #include <memoria/sql/ast.hpp>
@@ -34,19 +36,35 @@ namespace memoria::sql {
 
 namespace l2w = memoria::sql::ir::l3;
 
+// A writer's document: its items, and the documents of its items' operands it keeps.
+struct L2Doc {
+    logos::writ::WritCtr ctr;
+    std::vector<std::shared_ptr<const void>> keeps;
+
+    void keep(const std::shared_ptr<const void>& d)
+    {
+        if (std::ranges::find(keeps, d) == keeps.end()) keeps.push_back(d);
+    }
+};
+
 class L2Writer {
     using TinyMapView = logos::writ::TinyMapView;
 public:
+    using DocP = std::shared_ptr<L2Doc>;
+
+    L2Writer() = default;
+    // One that takes borrowed operands (ExprBuilder's: the statement outlives it).
+    explicit L2Writer(bool borrows) noexcept: borrows_(borrows) {}
 
     // The document's (made at the first item; none when L2 is off for the writer).
-    const std::shared_ptr<logos::writ::WritCtr>& document() const noexcept { return doc_; }
+    const DocP& document() const noexcept { return doc_; }
     // A statement's own document: the one before given back (L2Scope's).
-    std::shared_ptr<logos::writ::WritCtr> exchange(std::shared_ptr<logos::writ::WritCtr> d) noexcept { return std::exchange(doc_, std::move(d)); }
+    DocP exchange(DocP d) noexcept { return std::exchange(doc_, std::move(d)); }
     // A fresh document, or none (a write's error: the nodes stay ASTs).
-    static std::shared_ptr<logos::writ::WritCtr> fresh(size_t bytes = 1024)
+    static DocP fresh(size_t bytes = 1024)
     {
         auto d = logos::writ::WritCtr::make(bytes);
-        return d ? std::make_shared<logos::writ::WritCtr>(std::move(*d)) : nullptr;
+        return d ? std::make_shared<L2Doc>(L2Doc{std::move(*d), {}}) : nullptr;
     }
 
     // e finished: an L2 item when L2 holds it, its operands items (a document made if
@@ -90,14 +108,26 @@ public:
     {
         if (e.query || e.over || e.json || !e.agg_order.empty() || e.within_group) return std::nullopt;
         for (const auto& a: e.args) {
-            if (a && !a->is_l2()) return std::nullopt;
+            if (!fits(a)) return std::nullopt;
         }
-        if ((e.else_ && !e.else_->is_l2()) || (e.filter && !e.filter->is_l2())) return std::nullopt;
+        if (!fits(e.else_) || !fits(e.filter)) return std::nullopt;
         auto m = item(e);
         if (!m) return std::nullopt;
         if (e.pos) { L2_TRY(put(*m, 40, std::optional<uint32_t>(uint32_t(e.pos)))); }
         if (e.parens && e.kind != ast::EK::subscript) { L2_TRY(put(*m, 41, std::optional<uint8_t>(1))); }
         return m;
+    }
+
+    // An operand an item may take: an L2 item of this document, of another it keeps, or
+    // borrowed (a borrowing writer's).
+    bool fits(const ExprH& a)
+    {
+        if (!a) return true;
+        if (!a->is_l2()) return false;
+        if (borrows_ || a->l2_map().holder() == doc_->ctr.holder()) return true;   // a borrowing writer's: the statement keeps them
+        if (!a.doc()) return false;
+        doc_->keep(a.doc());
+        return true;
     }
 
     static logos::writ::AnyVal av(const ExprH& h) noexcept { return h->l2_map().to_anyval(); }
@@ -115,7 +145,7 @@ public:
     }
     bool list(logos::writ::TinyMapView& m, uint8_t k, const std::vector<ExprH>& xs, size_t from) noexcept
     {
-        auto a = doc_->make_array(std::max<size_t>(1, xs.size() - std::min(from, xs.size())));
+        auto a = doc_->ctr.make_array(std::max<size_t>(1, xs.size() - std::min(from, xs.size())));
         if (!a) return false;
         for (size_t i = from; i < xs.size(); i++) {
             if (!xs[i] || !a->push_back(av(xs[i]))) return false;
@@ -125,7 +155,7 @@ public:
 
     std::optional<logos::writ::TinyMapView> item(const ast::Expr& e)
     {
-        logos::writ::WritCtr& d = *doc_;
+        logos::writ::WritCtr& d = doc_->ctr;
         switch (e.kind) {
             case ast::EK::literal: {
                 L2_LET(n, l2w::Lit::make(d));
@@ -292,7 +322,17 @@ public:
 #undef L2_LET
 
 private:
-    std::shared_ptr<logos::writ::WritCtr> doc_;
+    DocP doc_;
+    bool borrows_ = false;
 };
+
+// B2c3d: a node a maker makes alone (an edit's, a definition's): an L2 item of a small
+// document of its own where L2 holds it (its operands' documents kept), else an AST node.
+inline ExprH make_node(ast::Expr&& e)
+{
+    L2Writer w;
+    w.exchange(L2Writer::fresh(256));
+    return w.finish(std::move(e));
+}
 
 }   // namespace memoria::sql

@@ -18,6 +18,7 @@
 
 #include "table_def.hpp"
 #include "l3.hpp"
+#include "../ir/l2_write.hpp"
 
 #include <memoria/sql/enum.hpp>
 #include <memoria/sql/parser.hpp>
@@ -1651,11 +1652,11 @@ PartitionOwn partition_own_of(const Table& t)
         if (c.own_default) {
             if (c.default_) o.default_ = c.default_;
             else {   // DEFAULT NULL: the parent's overridden
-                auto d = std::make_shared<ast::Expr>();
-                d->kind = ast::EK::literal;
-                d->lit = ast::Lit::null;
-                d->text = "NULL";
-                o.default_ = d;
+                ast::Expr d;
+                d.kind = ast::EK::literal;
+                d.lit = ast::Lit::null;
+                d.text = "NULL";
+                o.default_ = make_node(std::move(d));
             }
         }
         r.cols.push_back(std::move(o));

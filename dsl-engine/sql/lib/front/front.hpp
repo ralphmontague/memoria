@@ -40,8 +40,4 @@ ExprH renamed_column(const ExprH& e, std::string_view from, std::string_view to)
 // e with its columns' qualifiers dropped (what a stored tree keeps of a table's columns).
 ExprH unqualified(const ExprH& e);
 
-// A node of e's form with its own identity (a copy of the node alone; its operands
-// shared): what the binder's record keys by.
-ExprH fresh_node(const ExprH& e);
-
 }   // namespace memoria::sql

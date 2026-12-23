@@ -1542,11 +1542,11 @@ public:
                     if (auto f = t.expr().get_if<ir::Field>(); f && f->star().value_or(0) > 0) {
                         // (x).*: its fields' targets one item again, x bound once.
                         ast::SelectItem it;
-                        auto x = std::make_shared<ast::Expr>();
-                        x->kind = EK::field;
-                        x->star = true;
-                        LOGOS_TRY_VOID(push(*x, f->arg()));
-                        it.expr = std::move(x);
+                        ast::Expr x;
+                        x.kind = EK::field;
+                        x.star = true;
+                        LOGOS_TRY_VOID(push(x, f->arg()));
+                        it.expr = w_.finish(std::move(x));
                         q->items.push_back(std::move(it));
                         i += *f->star() - 1;
                         continue;
