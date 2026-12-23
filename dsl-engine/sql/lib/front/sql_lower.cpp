@@ -25,8 +25,10 @@
 #include "sql_parser.hpp"
 
 #include "../ir/tom_read.hpp"
+#include "../ir/l3_ir.hpp"
 
 #include <algorithm>
+#include <cassert>
 #include <cctype>
 #include <charconv>
 #include <cstring>
@@ -34,6 +36,8 @@
 #include <format>
 
 namespace memoria::sql {
+
+std::atomic<bool> lower_writes_l2{true};
 
 using namespace ast;
 
@@ -76,6 +80,9 @@ thread_local Truncations* tls_truncations = nullptr;
 // PostgreSQL's NAMEDATALEN - 1, cut at a character's start (pg_mbcliplen).
 constexpr size_t MaxIdentifier = 63;
 
+namespace l2w = memoria::sql::ir::l3;
+namespace lw = logos::writ;
+
 class Lower {
 public:
     // `source` parsed; `original` the text as given, of the same length
@@ -109,7 +116,10 @@ public:
         // `?` is numbered by its place in the script.
         std::ranges::stable_sort(qparams_, {}, [](const auto& p) { return p->pos(); });
         int n = 1;
-        for (auto& p: qparams_) p.ast()->param = n++;
+        for (auto& p: qparams_) {
+            if (p->is_l2()) l2_put(p->l2_map().own(), 1, int32_t(n++));   // ParamRef's n, written 0
+            else p.ast()->param = n++;
+        }
         return r;
     }
 
@@ -150,8 +160,8 @@ private:
     {
         auto e = expr(n);
         std::vector<int> r;
-        if (e->kind == EK::row) {
-            for (auto& a: e->args) {
+        if (e->kind() == EK::row) {
+            for (auto& a: e.ast()->args) {
                 q.group.push_back(std::move(a));
                 r.push_back(int(q.group.size() - 1));
             }
@@ -278,7 +288,7 @@ private:
     ExprP stored(AnyVal n)
     {
         auto e = expr(n);
-        if (e) e->src = std::make_shared<const std::string>(text(n));
+        if (e) e.ast()->src = std::make_shared<const std::string>(text(n));
         return e;
     }
 
@@ -655,15 +665,302 @@ private:
 
     // ---- expressions
 
-    static ExprP node(EK kind, Pos pos)
+    // ---- M4 B2c2c: expressions written as L2 (docs/sql-binder-writ-design.md)
+
+    // A node being made: on the stack; finished, an L2 item of the statement's document
+    // when L2 holds it and its operands are L2 items, else an AST node of its operands.
+    struct Node {
+        Lower* l;
+        Expr x;
+        Expr* operator->() noexcept { return &x; }
+        Expr& operator*() noexcept { return x; }
+        bool spent = false;
+        // Finished once: a second finish is a programming error (two items of one node).
+        operator ExprH()
+        {
+            assert(!spent && "a node finished twice");
+            spent = true;
+            return l->finish(std::move(x));
+        }
+        ExprP ast()   // an AST node, L2 or not
+        {
+            assert(!spent && "a node finished twice");
+            spent = true;
+            return std::make_shared<Expr>(std::move(x));
+        }
+    };
+
+    Node node(EK kind, Pos pos)
     {
-        auto e = std::make_shared<Expr>();
-        e->kind = kind;
-        e->pos = pos;
-        return e;
+        Node n{this, {}};
+        n.x.kind = kind;
+        n.x.pos = pos;
+        return n;
     }
 
-    ExprP literal(Lit lit, Pos p, std::string text)
+    // L2 on for a statement's expressions (a SELECT's, INSERT's, UPDATE's, DELETE's), its
+    // document made; off (ON CONFLICT's, B4) for a clause's.
+    struct L2Scope {
+        Lower& l;
+        bool was;
+        std::shared_ptr<lw::WritCtr> doc;
+        L2Scope(Lower& lo, bool on): l(lo), was(lo.l2_), doc(lo.doc_)
+        {
+            on = on && lower_writes_l2.load(std::memory_order_relaxed);
+            if (on && !l.l2_) {
+                auto d = lw::WritCtr::make(1024);
+                if (d) l.doc_ = std::make_shared<lw::WritCtr>(std::move(*d));
+                else on = false;
+            }
+            l.l2_ = on;
+        }
+        ~L2Scope()
+        {
+            l.l2_ = was;
+            l.doc_ = std::move(doc);
+        }
+    };
+
+    template <typename T>
+    static bool l2_put(lw::TinyMapView m, uint8_t k, const T& v) noexcept
+    {
+        auto a = logos::idl::Wire<T>::make(m.holder(), v);
+        if (!a) return false;
+        if (a->is_null()) {
+            m.remove(k);
+            return true;
+        }
+        return bool(m.put(k, *a));
+    }
+    static std::optional<uint8_t> l2_flag(bool b) noexcept { return b ? std::optional<uint8_t>(1) : std::nullopt; }
+    static std::optional<std::string_view> l2_text(std::string_view s) noexcept
+    {
+        return s.empty() ? std::nullopt : std::optional<std::string_view>(s);
+    }
+
+    ExprH finish(Expr&& e)
+    {
+        if (l2_) {
+            if (auto m = l2_write(e)) return ExprH::l2(doc_, ExprRef::of_l2(m->borrow()));
+        }
+        return std::make_shared<Expr>(std::move(e));
+    }
+
+#define L2_TRY(x) \
+    if (!(x)) return std::nullopt
+#define L2_LET(v, x)                     \
+    auto v##_r = (x);                    \
+    if (!v##_r) return std::nullopt;     \
+    auto v = std::move(*v##_r)
+
+    // e as an L2 item (l3.cpp's Writer's L2 form, the laws hold the two alike), its
+    // operands L2 items already; none when L2 does not hold it.
+    std::optional<lw::TinyMapView> l2_write(const Expr& e)
+    {
+        if (e.query || e.over || e.json || !e.agg_order.empty() || e.within_group) return std::nullopt;
+        for (const auto& a: e.args) {
+            if (a && !a->is_l2()) return std::nullopt;
+        }
+        if ((e.else_ && !e.else_->is_l2()) || (e.filter && !e.filter->is_l2())) return std::nullopt;
+        auto m = l2_item(e);
+        if (!m) return std::nullopt;
+        if (e.pos) { L2_TRY(l2_put(*m, 40, std::optional<uint32_t>(uint32_t(e.pos)))); }
+        if (e.parens && e.kind != EK::subscript) { L2_TRY(l2_put(*m, 41, std::optional<uint8_t>(1))); }
+        return m;
+    }
+
+    static lw::AnyVal l2_av(const ExprH& h) noexcept { return h->l2_map().to_anyval(); }
+
+    // Operand i, present (L2 holds no expression without its operand).
+    bool l2_arg(lw::TinyMapView& m, uint8_t k, const Expr& e, size_t i) noexcept
+    {
+        if (i >= e.args.size() || !e.args[i]) return false;
+        return bool(m.put(k, l2_av(e.args[i])));
+    }
+    bool l2_opt(lw::TinyMapView& m, uint8_t k, const ExprH& x) noexcept
+    {
+        if (!x) return true;
+        return bool(m.put(k, l2_av(x)));
+    }
+    bool l2_list(lw::TinyMapView& m, uint8_t k, const std::vector<ExprH>& xs, size_t from) noexcept
+    {
+        auto a = doc_->make_array(std::max<size_t>(1, xs.size() - std::min(from, xs.size())));
+        if (!a) return false;
+        for (size_t i = from; i < xs.size(); i++) {
+            if (!xs[i] || !a->push_back(l2_av(xs[i]))) return false;
+        }
+        return bool(m.put(k, a->to_anyval()));
+    }
+
+    std::optional<lw::TinyMapView> l2_item(const Expr& e)
+    {
+        lw::WritCtr& d = *doc_;
+        switch (e.kind) {
+            case EK::literal: {
+                L2_LET(n, l2w::Lit::make(d));
+                L2_TRY(n.set_kind(uint8_t(e.lit)));
+                L2_TRY(n.set_text(l2_text(e.text)));
+                return n.idl_map_;
+            }
+            case EK::column: {
+                L2_LET(n, l2w::ColName::make(d));
+                L2_TRY(n.set_qual(l2_text(e.qual)));
+                L2_TRY(n.set_name(e.text));
+                L2_TRY(n.set_star(l2_flag(e.star)));
+                return n.idl_map_;
+            }
+            case EK::param: {
+                L2_LET(n, l2w::ParamRef::make(d));
+                L2_TRY(n.set_n(int32_t(e.param)));
+                return n.idl_map_;
+            }
+            case EK::default_: {
+                L2_LET(n, l2w::DefaultExpr::make(d));
+                return n.idl_map_;
+            }
+            case EK::unary: {
+                L2_LET(n, l2w::Unary::make(d));
+                L2_TRY(n.set_op(e.op));
+                L2_TRY(l2_arg(n.idl_map_, 2, e, 0));
+                return n.idl_map_;
+            }
+            case EK::binary: {
+                L2_LET(n, l2w::Binary::make(d));
+                L2_TRY(n.set_op(e.op));
+                L2_TRY(l2_arg(n.idl_map_, 2, e, 0));
+                L2_TRY(l2_arg(n.idl_map_, 3, e, 1));
+                return n.idl_map_;
+            }
+            case EK::func: {
+                // UPDATE's targets ("\x01array_set", ...: a control character first): B4's.
+                if (!e.op.empty() && uint8_t(e.op[0]) < 0x20) return std::nullopt;
+                L2_LET(n, l2w::Func::make(d));
+                L2_TRY(n.set_name(e.op));
+                L2_TRY(l2_list(n.idl_map_, 2, e.args, 0));
+                L2_TRY(n.set_distinct(l2_flag(e.distinct)));
+                L2_TRY(n.set_star(l2_flag(e.star)));
+                if (!e.arg_names.empty()) {
+                    L2_LET(ns, logos::idl::Seq<l2w::Name>::make(d, e.arg_names.size()));
+                    for (const auto& x: e.arg_names) {
+                        L2_LET(nm, l2w::Name::make(d));
+                        L2_TRY(nm.set_text(x));
+                        L2_TRY(ns.push_back(nm));
+                    }
+                    L2_TRY(n.set_arg_names(ns));
+                }
+                if (e.variadic >= 0) { L2_TRY(n.set_variadic(int32_t(e.variadic))); }
+                L2_TRY(n.set_sql_syntax(l2_flag(e.sql_syntax)));
+                if (std::ranges::any_of(e.arg_name_pos, [](Pos p) { return p != 0; })) {
+                    L2_LET(ps, logos::idl::Seq<int64_t>::make(d, e.arg_name_pos.size()));
+                    for (Pos p: e.arg_name_pos) { L2_TRY(ps.push_back(int64_t(p))); }
+                    L2_TRY(n.set_arg_name_pos(ps));
+                }
+                L2_TRY(n.set_qual(l2_text(e.qual)));
+                L2_TRY(l2_opt(n.idl_map_, 9, e.filter));
+                return n.idl_map_;
+            }
+            case EK::case_: {
+                L2_LET(n, l2w::Case::make(d));
+                if (!e.args.empty()) { L2_TRY(l2_opt(n.idl_map_, 1, e.args[0])); }
+                L2_TRY(l2_list(n.idl_map_, 2, e.args, 1));
+                L2_TRY(l2_opt(n.idl_map_, 3, e.else_));
+                return n.idl_map_;
+            }
+            case EK::cast: {
+                L2_LET(n, l2w::Cast::make(d));
+                L2_TRY(l2_arg(n.idl_map_, 1, e, 0));
+                L2_LET(t, l2w::TypeRef::make(d));
+                L2_TRY(t.set_name(e.type.name));
+                if (e.type.m1 >= 0) { L2_TRY(t.set_m1(e.type.m1)); }
+                if (e.type.m2 != NoMod) { L2_TRY(t.set_m2(e.type.m2)); }
+                L2_TRY(t.set_collation(l2_text(e.type.collation)));
+                if (e.type.pos) { L2_TRY(t.set_pos(uint32_t(e.type.pos))); }
+                if (e.type.coll_pos) { L2_TRY(t.set_coll_pos(uint32_t(e.type.coll_pos))); }
+                L2_TRY(n.set_ty(t));
+                if (e.op_pos) { L2_TRY(n.set_op_pos(uint32_t(e.op_pos))); }
+                return n.idl_map_;
+            }
+            case EK::is: {
+                L2_LET(n, l2w::Is::make(d));
+                L2_TRY(l2_arg(n.idl_map_, 1, e, 0));
+                L2_TRY(n.set_what(e.op));
+                if (e.args.size() > 1) { L2_TRY(l2_opt(n.idl_map_, 3, e.args[1])); }
+                L2_TRY(n.set_negated(l2_flag(e.negated)));
+                return n.idl_map_;
+            }
+            case EK::between: {
+                L2_LET(n, l2w::Between::make(d));
+                L2_TRY(l2_arg(n.idl_map_, 1, e, 0));
+                L2_TRY(l2_arg(n.idl_map_, 2, e, 1));
+                L2_TRY(l2_arg(n.idl_map_, 3, e, 2));
+                L2_TRY(n.set_negated(l2_flag(e.negated)));
+                L2_TRY(n.set_symmetric(l2_flag(e.symmetric)));
+                return n.idl_map_;
+            }
+            case EK::in_list: {
+                L2_LET(n, l2w::InList::make(d));
+                L2_TRY(l2_arg(n.idl_map_, 1, e, 0));
+                L2_TRY(l2_list(n.idl_map_, 2, e.args, 1));
+                L2_TRY(n.set_negated(l2_flag(e.negated)));
+                return n.idl_map_;
+            }
+            case EK::like: {
+                L2_LET(n, l2w::Like::make(d));
+                L2_TRY(n.set_op(e.op));
+                L2_TRY(l2_arg(n.idl_map_, 2, e, 0));
+                L2_TRY(l2_arg(n.idl_map_, 3, e, 1));
+                if (e.args.size() > 2) { L2_TRY(l2_opt(n.idl_map_, 4, e.args[2])); }
+                L2_TRY(n.set_negated(l2_flag(e.negated)));
+                return n.idl_map_;
+            }
+            case EK::row: {
+                L2_LET(n, l2w::Row::make(d));
+                L2_TRY(l2_list(n.idl_map_, 1, e.args, 0));
+                L2_TRY(n.set_bare(l2_flag(e.parens && e.args.size() > 1)));
+                return n.idl_map_;
+            }
+            case EK::array: {
+                L2_LET(n, l2w::Array::make(d));
+                L2_TRY(l2_list(n.idl_map_, 1, e.args, 0));
+                return n.idl_map_;
+            }
+            case EK::subscript: {
+                L2_LET(n, l2w::Subscript::make(d));
+                L2_TRY(l2_arg(n.idl_map_, 1, e, 0));
+                if (e.args.size() > 1) { L2_TRY(l2_opt(n.idl_map_, 2, e.args[1])); }
+                if (e.args.size() > 2) { L2_TRY(l2_opt(n.idl_map_, 3, e.args[2])); }
+                L2_TRY(n.set_slice(l2_flag(e.star)));
+                L2_TRY(n.set_parens(l2_flag(e.parens)));
+                return n.idl_map_;
+            }
+            case EK::any_array: {
+                L2_LET(n, l2w::AnyArray::make(d));
+                L2_TRY(n.set_op(e.op));
+                L2_TRY(l2_arg(n.idl_map_, 2, e, 0));
+                L2_TRY(l2_arg(n.idl_map_, 3, e, 1));
+                L2_TRY(n.set_all(l2_flag(e.text == "all")));
+                return n.idl_map_;
+            }
+            case EK::field: {
+                L2_LET(n, l2w::Field::make(d));
+                L2_TRY(l2_arg(n.idl_map_, 1, e, 0));
+                L2_TRY(n.set_name(e.text));
+                if (e.star) { L2_TRY(n.set_star(uint32_t(1))); }
+                return n.idl_map_;
+            }
+            case EK::collate: {
+                L2_LET(n, l2w::Collate::make(d));
+                L2_TRY(l2_arg(n.idl_map_, 1, e, 0));
+                L2_TRY(n.set_name(e.text));
+                return n.idl_map_;
+            }
+            default: return std::nullopt;   // a query's, SQL/JSON's: B3's
+        }
+    }
+#undef L2_TRY
+#undef L2_LET
+
+    Node literal(Lit lit, Pos p, std::string text)
     {
         auto e = node(EK::literal, p);
         e->lit = lit;
@@ -678,7 +975,7 @@ private:
         return r;
     }
 
-    ExprP opt_expr(AnyVal n) { return n.is_null() ? nullptr : expr(n); }
+    ExprH opt_expr(AnyVal n) { return n.is_null() ? nullptr : expr(n); }
 
     // G12: an assignment's subscript ([i] or [lo:hi]): EK::subscript of its bounds.
     // H-R3: `base` with its field path[k] assigned `value` (the binder's
@@ -692,13 +989,13 @@ private:
             auto sel = node(EK::field, at);
             sel->text = path[k];
             sel->args = {base};
-            value = field_assignment(sel, path, k + 1, std::move(value), at);
+            value = field_assignment(sel.ast(), path, k + 1, std::move(value), at);
         }
         e->args = {std::move(base), std::move(value)};
-        return e;
+        return e.ast();
     }
 
-    ExprP subscript_spec(AnyVal n)
+    ExprH subscript_spec(AnyVal n)
     {
         auto e = node(EK::subscript, pos(n));
         e->args.push_back(opt_expr(get(n, T::LHS)));
@@ -783,7 +1080,7 @@ private:
         return op == "!=" ? std::string("<>") : op;
     }
 
-    ExprP func(std::string name, Pos p, std::vector<ExprH> args)
+    Node func(std::string name, Pos p, std::vector<ExprH> args)
     {
         auto e = node(EK::func, p);
         e->op = std::move(name);
@@ -791,7 +1088,7 @@ private:
         return e;
     }
 
-    ExprP expr(AnyVal n)
+    ExprH expr(AnyVal n)
     {
         const Pos p = pos(n);
         if (too_deep || stack_too_deep()) [[unlikely]] {
@@ -818,17 +1115,19 @@ private:
         case T::PARAM_REF: {
             auto e = node(EK::param, p);
             const auto t = text_of(get(n, T::VALUE));
-            if (t == "?") qparams_.push_back(e);
-            else e->param = std::stoi(std::string(t.substr(1)));
-            return e;
+            if (t != "?") return (e->param = std::stoi(std::string(t.substr(1))), ExprH(e));
+            ExprH h = e;   // finished once: the item `?`'s number is written into
+            qparams_.push_back(h);
+            return h;
         }
         case T::COLUMN: {
             AnyVal nm = get(n, T::NAME);
             auto name = ident(nm);
             const bool qualified = has(n, T::QUAL);
-            if (!qualified && (name == "current_date" || name == "current_timestamp" || name == "localtimestamp" || name == "localtime"
-                               || name == "current_catalog" || name == "current_schema" || name == "current_user"
-                               || name == "session_user" || name == "current_role" || name == "user")
+            const std::string_view nv = name;   // compared as views: no strlen a keyword
+            if (!qualified && (nv == "current_date" || nv == "current_timestamp" || nv == "localtimestamp" || nv == "localtime"
+                               || nv == "current_catalog" || nv == "current_schema" || nv == "current_user"
+                               || nv == "session_user" || nv == "current_role" || nv == "user")
                 && text_of(code_of(nm) == T::IDENTIFIER ? get(nm, T::VALUE) : nm).front() != '"') {
                 // SQL's niladic functions: reserved words, as PostgreSQL's.
                 return func(std::move(name), pos(nm), {});
@@ -846,7 +1145,7 @@ private:
             auto op = op_text(get(n, T::OP));
             if (op == "~~" || op == "!~~" || op == "~~*" || op == "!~~*") {
                 // PostgreSQL's operators of LIKE and ILIKE.
-                auto e = node(EK::like, a->pos);
+                auto e = node(EK::like, a->pos());
                 e->negated = op[0] == '!';
                 e->op = op.back() == '*' ? "ilike" : "like";
                 e->args.push_back(std::move(a));
@@ -856,12 +1155,12 @@ private:
             // At its operator, as PostgreSQL's errors point (S1).
             if (is_cmp(op) && is_cmp_node(get(n, T::LHS)) && !nonassoc) {
                 // After the inner comparison's right side: the left's span ends past it.
-                nonassoc.emplace(op_pos(get(get(n, T::LHS), T::RHS), a->pos), op);
+                nonassoc.emplace(op_pos(get(get(n, T::LHS), T::RHS), a->pos()), op);
             }
             // `a = b < ANY (...)`: the quantified comparison's operator meets this one
             // (gram.y's comparisons do not associate).
-            if (is_cmp(op) && is_cmp_quantified(get(n, T::RHS))) nonassoc_at(op_pos(get(get(n, T::RHS), T::LHS), a->pos));
-            auto e = node(EK::binary, op_pos(get(n, T::LHS), a->pos));
+            if (is_cmp(op) && is_cmp_quantified(get(n, T::RHS))) nonassoc_at(op_pos(get(get(n, T::RHS), T::LHS), a->pos()));
+            auto e = node(EK::binary, op_pos(get(n, T::LHS), a->pos()));
             e->op = std::move(op);
             e->args.push_back(std::move(a));
             e->args.push_back(expr(get(n, T::RHS)));
@@ -869,12 +1168,17 @@ private:
         }
         case T::UNARY: {
             const auto op = op_text(get(n, T::OP));
-            auto x = expr(get(n, T::VALUE));
+            ExprH x = expr(get(n, T::VALUE));
             // A negative number literal stays a literal (PostgreSQL folds it too).
-            if (op == "-" && x->kind == EK::literal && (x->lit == Lit::integer || x->lit == Lit::decimal) &&
-                x->text[0] != '-') {
-                x->text = "-" + x->text;
-                x->pos = p;
+            if (op == "-" && x->kind() == EK::literal && (x->lit() == Lit::integer || x->lit() == Lit::decimal) &&
+                x->text()[0] != '-') {
+                const std::string t = "-" + std::string(x->text());
+                if (x->is_l2()) {   // the item not yet an operand: its text and place rewritten
+                    auto m = x->l2_map().own();
+                    if (l2_put(m, 2, std::optional<std::string_view>(t)) && l2_put(m, 40, std::optional<uint32_t>(uint32_t(p)))) return x;
+                }
+                x.ast()->text = t;
+                x.ast()->pos = p;
                 return x;
             }
             auto e = node(EK::unary, p);
@@ -885,14 +1189,14 @@ private:
         case T::IS: {
             auto a = expr(get(n, T::LHS));
             // IS DISTINCT FROM's errors at its IS, as PostgreSQL's.
-            auto e = node(EK::is, has(n, T::RHS) ? op_pos(get(n, T::LHS), a->pos) : a->pos);
+            auto e = node(EK::is, has(n, T::RHS) ? op_pos(get(n, T::LHS), a->pos()) : a->pos());
             auto what = op_text(get(n, T::OP));
             {
                 // IS DISTINCT FROM's right side ends before another IS (gram.y's
                 // %nonassoc IS): `a IS DISTINCT FROM b IS NULL` is a syntax error.
                 AnyVal l = get(n, T::LHS);
                 if (code_of(l) == T::IS && has(l, T::RHS) && !nonassoc) {
-                    const Pos at = op_pos(l, a->pos);
+                    const Pos at = op_pos(l, a->pos());
                     std::string word;
                     for (size_t i = at; i < src_.size() && std::isalpha(static_cast<unsigned char>(src_[i])); i++) word += char(std::toupper(src_[i]));
                     nonassoc.emplace(at, word);
@@ -914,7 +1218,7 @@ private:
             if (!has(n, T::QUERY)) {
                 // op ANY | ALL (an array); at the operator, as gram.y's @2
                 // (Q-R22: at the left operand).
-                auto e = node(EK::any_array, op_pos(get(n, T::LHS), a->pos));
+                auto e = node(EK::any_array, op_pos(get(n, T::LHS), a->pos()));
                 e->op = op_text(get(n, T::OP));
                 // [NOT] LIKE | ILIKE ANY (...): the operators ~~, ~~*, !~~, !~~*.
                 if (e->op == "like" || e->op == "ilike") {
@@ -925,7 +1229,7 @@ private:
                 e->args.push_back(expr(get(n, T::RHS)));
                 return e;
             }
-            auto e = node(EK::in_query, op_pos(get(n, T::LHS), a->pos));
+            auto e = node(EK::in_query, op_pos(get(n, T::LHS), a->pos()));
             e->op = op_text(get(n, T::OP));
             e->text = op_text(get(n, T::ALL)) == "all" ? "all" : "any";
             e->args.push_back(std::move(a));
@@ -938,7 +1242,7 @@ private:
             // BETWEEN and LIKE do not associate with each other or IN: `a LIKE b NOT IN
             // (...)`. An IN ends at its ')', which binds tighter: `a IN (b) BETWEEN ...` is one.
             if (code_of(get(n, T::LHS)) == T::BETWEEN || code_of(get(n, T::LHS)) == T::LIKE) {
-                nonassoc_at(end_of(get(n, T::LHS), a->pos));
+                nonassoc_at(end_of(get(n, T::LHS), a->pos()));
             }
             if (c == T::BETWEEN) {
                 // The lower bound is a b_expr: no ANY or ALL.
@@ -948,7 +1252,7 @@ private:
                     break;
                 }
                 if (!lo.is_null() && code_of(lo) == T::QUANTIFIED) {
-                    Pos at = op_pos(get(lo, T::LHS), a->pos);
+                    Pos at = op_pos(get(lo, T::LHS), a->pos());
                     while (at < src_.size() && std::strchr("<>=! \t\n\r", src_[at])) at++;
                     nonassoc_at(at);
                 }
@@ -956,7 +1260,7 @@ private:
             // BETWEEN's, IN (query)'s and LIKE's errors at the keyword (gram.y's
             // @2; Q-R22: an IN's and a LIKE's at the left operand).
             auto e = node(c == T::BETWEEN ? EK::between : c == T::IN_QUERY ? EK::in_query : c == T::IN_LIST ? EK::in_list : EK::like,
-                          c != T::IN_LIST ? op_pos(get(n, T::LHS), a->pos) : a->pos);
+                          c != T::IN_LIST ? op_pos(get(n, T::LHS), a->pos()) : a->pos());
             e->negated = has(n, T::NEG);
             e->args.push_back(std::move(a));
             if (c == T::BETWEEN) {
@@ -990,7 +1294,7 @@ private:
         case T::CAST: {
             auto x = expr(get(n, T::VALUE));
             // x::type at the operand's place, CAST(...) and type 'text' at their first token.
-            auto e = node(EK::cast, std::min(p, x->pos));
+            auto e = node(EK::cast, std::min(p, x->pos()));
             e->op_pos = has(n, T::OP) ? op_pos(get(n, T::VALUE), p) : p;   // ::, after the operand
             e->type = type(get(n, T::TYPE));
             interval_fields(e->type, get(n, T::RHS));
@@ -1005,6 +1309,10 @@ private:
         case T::PAREN: {
             auto xs = exprs(get(n, T::ITEMS));
             if (xs.size() == 1) {
+                if (xs[0]->is_l2()) {   // the item not yet an operand: its `parens` written
+                    const uint8_t k = xs[0]->kind() == EK::subscript ? 5 : 41;
+                    if (l2_put(xs[0]->l2_map().own(), k, std::optional<uint8_t>(1))) return xs[0];
+                }
                 xs[0].ast()->parens = true;
                 return xs[0].ast();
             }
@@ -1021,7 +1329,7 @@ private:
         }
         case T::SUBSCRIPT: {
             auto base = expr(get(n, T::VALUE));
-            auto e = node(EK::subscript, base->pos);
+            auto e = node(EK::subscript, base->pos());
             e->args.push_back(std::move(base));
             e->args.push_back(opt_expr(get(n, T::LHS)));
             if (has(n, T::OP)) {
@@ -1032,7 +1340,7 @@ private:
         }
         case T::FIELD: {
             auto base = expr(get(n, T::VALUE));
-            auto e = node(EK::field, base->pos);
+            auto e = node(EK::field, base->pos());
             e->args.push_back(std::move(base));
             if (has(n, T::OP)) e->star = true;   // (x).*: the select list's (G3c)
             else e->text = ident(get(n, T::NAME));
@@ -1042,7 +1350,7 @@ private:
             // G9: timezone(zone, x), AT LOCAL's timezone(x) (PostgreSQL's
             // rewrite), at AT.
             auto base = expr(get(n, T::VALUE));
-            const Pos at = op_pos(get(n, T::VALUE), base->pos);
+            const Pos at = op_pos(get(n, T::VALUE), base->pos());
             std::vector<ExprH> args;
             if (has(n, T::RHS)) args.push_back(expr(get(n, T::RHS)));
             args.push_back(std::move(base));
@@ -1054,7 +1362,7 @@ private:
         case T::COLLATE: {
             auto base = expr(get(n, T::VALUE));
             // At COLLATE, PostgreSQL's errors' position.
-            auto e = node(EK::collate, op_pos(get(n, T::VALUE), base->pos));
+            auto e = node(EK::collate, op_pos(get(n, T::VALUE), base->pos()));
             e->args.push_back(std::move(base));
             e->text = collation_text(get(n, T::NAME));
             return e;
@@ -1081,7 +1389,7 @@ private:
         case T::JSON_FUNC: return json_func(n, p);
         case T::IS_JSON: {
             auto a = expr(get(n, T::LHS));
-            auto e = node(EK::is_json, a->pos);
+            auto e = node(EK::is_json, a->pos());
             e->negated = has(n, T::NEG);
             e->json = std::make_shared<JsonClause>();
             e->json->form = has(n, T::KIND) ? lower(text_of(get(n, T::KIND))) : "value";
@@ -1157,8 +1465,8 @@ private:
                     col.pos = pos(get(c, T::NAME));
                 }
                 auto pe = expr(get(c, T::RHS));
-                col.path = pe->text;
-                col.path_pos = pe->pos;
+                col.path = pe->text();
+                col.path_pos = pe->pos();
                 col.cols = json_table_cols(get(c, T::COLS), jt);
                 r.push_back(std::move(col));
                 continue;
@@ -1229,7 +1537,7 @@ private:
         behavior(get(bs, T::RHS), j.on_error);
     }
 
-    ExprP json_func(AnyVal n, Pos p)
+    ExprH json_func(AnyVal n, Pos p)
     {
         auto e = node(EK::json_ctor, p);
         auto j = std::make_shared<JsonClause>();
@@ -1262,7 +1570,7 @@ private:
         return e;
     }
 
-    ExprP json_ctor(AnyVal n, Pos p)
+    ExprH json_ctor(AnyVal n, Pos p)
     {
         auto e = node(EK::json_ctor, p);
         auto j = std::make_shared<JsonClause>();
@@ -1312,7 +1620,7 @@ private:
     }
 
     // trim([LEADING | TRAILING | BOTH] [chars] FROM s), trim(s[, chars]): btrim, ltrim, rtrim.
-    ExprP trim(AnyVal n, Pos p)
+    ExprH trim(AnyVal n, Pos p)
     {
         const auto spec = lower(text_of(get(n, T::OP)));
         AnyVal a = get(n, T::ARGS);
@@ -1339,7 +1647,7 @@ private:
         return e;
     }
 
-    ExprP call(AnyVal n, Pos p)
+    ExprH call(AnyVal n, Pos p)
     {
         // pg_catalog.f is f; another schema's name is kept whole (information_schema's
         // functions, or the binder's 42883).
@@ -1401,7 +1709,7 @@ private:
                 s = std::move(in->args[1]);
             }
             else {
-                s = node(EK::subquery, in->pos);
+                s = node(EK::subquery, in->pos).ast();
                 s->query = std::move(in->query);
             }
             auto e = func("position", p, {std::move(s), std::move(in->args[0])});   // as the tail's: (s, a)
@@ -2142,7 +2450,7 @@ private:
                     ExprP base;
                     if (has(c, T::VALUE)) base = expr(get(c, T::VALUE));
                     else {
-                        base = node(EK::column, pos(get(c, T::NAME)));
+                        base = node(EK::column, pos(get(c, T::NAME))).ast();
                         base->text = ident(get(c, T::NAME));
                     }
                     auto e = node(EK::collate, base->pos);   // PostgreSQL's error points at the key
@@ -3232,6 +3540,7 @@ private:
             return s;
         }
         case T::INSERT: {
+            L2Scope l2on(*this, true);
             auto s = make(SK::insert, n);
             std::tie(s->schema, s->name) = qname(get(n, T::NAME));
             s->name_pos = pos(get(n, T::NAME));
@@ -3281,6 +3590,7 @@ private:
             return s;
         }
         case T::UPDATE: {
+            L2Scope l2on(*this, true);
             auto s = make(SK::update, n);
             s->only = has(n, T::KIND);   // P1b
             std::tie(s->schema, s->name) = qname(get(n, T::NAME));
@@ -3294,6 +3604,7 @@ private:
             return s;
         }
         case T::DELETE: {
+            L2Scope l2on(*this, true);
             auto s = make(SK::delete_, n);
             s->only = has(n, T::KIND);   // P1b
             std::tie(s->schema, s->name) = qname(get(n, T::NAME));
@@ -3413,6 +3724,7 @@ private:
             return s;
         }
         default: {
+            L2Scope l2on(*this, true);
             auto s = make(SK::select, n);
             s->query = query(n);
             return s;
@@ -3443,28 +3755,28 @@ private:
                 }
                 auto value = expr(get(i, T::VALUE));
                 auto fail = [&](const char* m) {
-                    auto e = node(EK::func, value->pos);
+                    auto e = node(EK::func, value->pos());
                     e->op = "\x01set_error";
                     e->text = m;
                     r.emplace_back(cols[0], e);
                     set_pos_.push_back(at[0]);
                 };
-                if (value->kind == EK::row && !(cols.size() == 1 && !row_explicit(get(i, T::VALUE)))) {
-                    if (value->args.size() != cols.size()) {
-                        value->pos = pos(get(i, T::VALUE));
+                if (value->kind() == EK::row && !(cols.size() == 1 && !row_explicit(get(i, T::VALUE)))) {
+                    if (value->args().size() != cols.size()) {
+                        value.ast()->pos = pos(get(i, T::VALUE));
                         fail("number of columns does not match number of values");
                         continue;
                     }
                     for (size_t k = 0; k < cols.size(); k++) {
-                        r.emplace_back(cols[k], value->args[k]);
+                        r.emplace_back(cols[k], value.ast()->args[k]);
                         set_pos_.push_back(at[k]);
                     }
                 }
-                else if (value->kind == EK::subquery) {
+                else if (value->kind() == EK::subquery) {
                     for (size_t k = 0; k < cols.size(); k++) {
                         // At its column's expression (a coercion's error), as PostgreSQL's.
-                        uint32_t at_k = value->pos;
-                        if (value->query && k < value->query->items.size() && value->query->items[k].expr) at_k = value->query->items[k].expr->pos();
+                        uint32_t at_k = value->pos();
+                        if (value->query() && k < value->query()->items.size() && value->query()->items[k].expr) at_k = value->query()->items[k].expr->pos();
                         auto e = node(EK::func, at_k);
                         e->op = "\x01multiassign";
                         e->text = std::format("{}/{}", k, cols.size());
@@ -3491,7 +3803,7 @@ private:
                 ExprP base;
                 if (prev != r.end()) base = prev->second.ast();
                 else {
-                    base = node(EK::column, pos(get(i, T::NAME)));
+                    base = node(EK::column, pos(get(i, T::NAME))).ast();
                     base->text = name;
                 }
                 e->args = {base, value};
@@ -3513,7 +3825,7 @@ private:
                 ExprP base;
                 if (prev != r.end()) base = prev->second.ast();
                 else {
-                    base = node(EK::column, pos(get(i, T::NAME)));
+                    base = node(EK::column, pos(get(i, T::NAME))).ast();
                     base->text = name;
                 }
                 std::vector<std::string> path;
@@ -3533,6 +3845,7 @@ private:
 
     std::shared_ptr<OnConflict> on_conflict(AnyVal n)
     {
+        L2Scope l2off(*this, false);   // ON CONFLICT's: the AST's (B4)
         auto c = std::make_shared<OnConflict>();
         AnyVal t = get(n, T::TARGET);
         if (code_of(t) == T::CONFLICT_COLS) {
@@ -3542,10 +3855,10 @@ private:
                 if (has(k, T::RHS)) {   // COLLATE: the key's expression under it
                     ExprP base = x;
                     if (!base) {
-                        base = node(EK::column, pos(get(k, T::NAME)));
+                        base = node(EK::column, pos(get(k, T::NAME))).ast();
                         base->text = ident(get(k, T::NAME));
                     }
-                    x = node(EK::collate, base->pos);
+                    x = node(EK::collate, base->pos).ast();
                     x->args.push_back(std::move(base));
                     x->text = collation_text(get(get(k, T::RHS), T::NAME));
                 }
@@ -4213,6 +4526,8 @@ private:
     std::string_view src_;
     std::string_view orig_;
     std::vector<ExprH> qparams_;
+    bool l2_ = false;
+    std::shared_ptr<lw::WritCtr> doc_;   // the statement's, its L2 items'
 };
 
 // The token after `offset` (PostgreSQL names the token where the parse failed,

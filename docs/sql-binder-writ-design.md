@@ -1,6 +1,6 @@
 # The binder reads Writ (M4)
 
-Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
+Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
 (section 3): `sql_lower` becomes the normaliser (Writ to Writ), the binder reads L2 and
 writes L3, and `ast.hpp` is removed. The decisions below were made under the standing
 instruction to choose by the recommendations; nothing is built yet.
@@ -171,6 +171,28 @@ subscripts. `ExprBuilder::held` gives an AST container (a query's item) a node w
 owning it, until B3. The binder's maps (`multi_subs_`, the record's) key by `id()`. Left:
 `domain_check_over` (a DDL helper, B5's). The prepare probes do not move (point 147.53 K,
 update 69.70 K, view 274.15 K, join3 646.45 K, insert 43.52 K).
+
+**B2c2c as built (2026-12-23).** `sql_lower` writes a SELECT's, INSERT's, UPDATE's and
+DELETE's expressions as L2 items of the statement's document (one a statement, `L2Scope`),
+and B2c2b's second pass (`L2Exprs`, an `l2_of` a root) is gone. A node is made on the stack
+(`Lower::Node`, an `ast::Expr` by value); finished, it is an L2 item when L2 holds its form
+and its operands are L2 items, else an AST node over them: the tree is written bottom up,
+an AST node where a subquery, a window, an aggregate's ORDER BY or SQL/JSON is, its operands
+L2 items still. The writer (`Lower::l2_item`) is l3.cpp's Writer's L2 form for the plain
+kinds, a law holds the two alike. Three changes after a node is made are writes into its
+item (a map's capacity is its schema's fields, puts keep its place): `(x)`'s `parens`, a
+folded negative literal's text and place, `?`'s number at the script's end (`ParamRef`'s n,
+written 0). ON CONFLICT's and UPDATE's targets stay ASTs (B4). `lower_writes_l2` (parser.hpp)
+turns it off for the laws that read ASTs. The law (`sql l2: B2c2c`): each of the corpus's
+23487 statements parsed both ways, its 30699 roots read alike accessor by accessor; 56987 of
+their 61309 nodes are L2 items.
+
+D6: the L2 writes cost about 900 instructions a node (a `TinyObjectMap` made, a `put` a
+field, Logos's); the same step drops `check_nesting`'s allocation of each word (a stack
+buffer of the keywords' length) and the niladic names' `strlen`s. Prepare probes against B0
+(the budget's base): point 147.6 → 151.86 K (+2.9%), update 69.7 → 69.83 K (+0.2%), view
+273.4 → 277.07 K (+1.3%), join3 646.3 → 648.30 K (+0.3%), insert 43.5 → 42.54 K (−2.2%):
+within 3%. Against B2c2b: −5.6%, −15.9%, −6.5%, −8.4%, −13.5%.
 
 **B2c2b as built (2026-12-23).** `prepare` and `exec` write a SELECT's, INSERT's,
 UPDATE's and DELETE's expressions as L2 once the parse is whole (`session_impl::L2Exprs`):

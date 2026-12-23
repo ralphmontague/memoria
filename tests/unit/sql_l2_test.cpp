@@ -42,37 +42,43 @@ using EK = ast::EK;
 
 // ---- every expression of a statement (its roots: a subexpression is its root's)
 
-struct Roots {
-    std::function<void(const ast::Expr&)> on;
+// M4 B2c2c: the parse as ASTs (lower_writes_l2 off), for the laws that read them so.
+struct AstParse {
+    AstParse() { lower_writes_l2 = false; }
+    ~AstParse() { lower_writes_l2 = true; }
+};
 
-    void expr(ExprRef r)
+struct Roots {
+    std::function<void(ExprRef)> on;
+
+    void expr(ExprRef e)
     {
-        if (!r) return;
-        const ast::Expr* e = &r.ast();
-        if (e->kind == EK::func && !e->op.empty() && uint8_t(e->op[0]) < 0x20) {
+        if (!e) return;
+        if (e.kind() == EK::func && !e.op().empty() && uint8_t(e.op()[0]) < 0x20) {
             // UPDATE's targets as the parse writes them ("\x01array_set", "\x01field_set",
             // "\x01multiassign", "\x01set_error"; a control character first, the
             // literal's \x01a one character): B4's items; their operands are
             // expressions, an array_set's subscripts (args from 2) their bounds.
-            for (size_t i = 0; i < e->args.size(); i++) {
-                const auto& a = e->args[i];
-                if (a && e->op == "\x01array_set" && i >= 2 && a->kind() == EK::subscript) exprs(a->args());
+            const auto as = e.args();
+            for (size_t i = 0; i < as.size(); i++) {
+                const ExprRef a = as[i];
+                if (a && e.op() == "\x01array_set" && i >= 2 && a.kind() == EK::subscript) exprs(a.args());
                 else expr(a);
             }
             return;
         }
-        on(*e);
-        inner(*e);
+        on(e);
+        inner(e);
     }
     // The queries under an expression: their expressions are roots of their own.
-    void inner(const ast::Expr& e)
+    void inner(ExprRef e)
     {
-        if (e.query) query(*e.query);
-        for (const auto& a: e.args) {
-            if (a) inner(a->ast());
+        if (e.query()) query(*e.query());
+        for (ExprRef a: e.args()) {
+            if (a) inner(a);
         }
-        if (e.else_) inner(e.else_->ast());
-        if (e.filter) inner(e.filter->ast());
+        if (e.else_()) inner(e.else_());
+        if (e.filter()) inner(e.filter());
     }
     void exprs(const auto& xs)
     {
@@ -252,6 +258,7 @@ struct Diff {
 
 TEST_CASE("sql l2: B1, every expression of the regression inputs reads back from L2 as itself", "[sql][l2]")
 {
+    AstParse ast_parse;
     size_t files = 0, exprs = 0, round = 0;
     std::map<std::string, size_t> skipped;      // not held (a subquery): how often
     std::map<std::string, std::string> broken;  // the difference: the first statement of it
@@ -265,7 +272,7 @@ TEST_CASE("sql l2: B1, every expression of the regression inputs reads back from
             auto parsed = parse_sql(st);
             if (!parsed) continue;
             Roots roots;
-            roots.on = [&](const ast::Expr& e) {
+            roots.on = [&](ExprRef e) {
                 exprs++;
                 auto t = l3::l2_of(e);
                 if (!t) {
@@ -273,7 +280,7 @@ TEST_CASE("sql l2: B1, every expression of the regression inputs reads back from
                         skipped[sql_message(t.error())]++;
                         return;
                     }
-                    broken.try_emplace(std::format("written (kind {}, {}): {}", int(e.kind), e.op, sql_message(t.error())), f.path().filename().string() + ": " + st);
+                    broken.try_emplace(std::format("written (kind {}, {}): {}", int(e.kind()), e.op(), sql_message(t.error())), f.path().filename().string() + ": " + st);
                     return;
                 }
                 auto back = l3::l2_to_ast(t->root());
@@ -282,8 +289,8 @@ TEST_CASE("sql l2: B1, every expression of the regression inputs reads back from
                     return;
                 }
                 Diff d;
-                if (!d.expr(&e, back->get())) {
-                    broken.try_emplace(std::format("{} (a root of kind {}, {})", d.where, int(e.kind), e.op), f.path().filename().string() + ": " + st);
+                if (!d.expr(&e.ast(), back->get())) {
+                    broken.try_emplace(std::format("{} (a root of kind {}, {})", d.where, int(e.kind()), e.op()), f.path().filename().string() + ": " + st);
                     return;
                 }
                 round++;
@@ -306,13 +313,15 @@ TEST_CASE("sql l2: B1, every expression of the regression inputs reads back from
 // DEFAULT, positions and parentheses.
 TEST_CASE("sql l2: B1, L2's own forms", "[sql][l2]")
 {
+    AstParse ast_parse;
     auto parsed = parse_sql("UPDATE t SET a = DEFAULT, b = (s.t.c + $2) * (r).* WHERE x.* IS NOT NULL");
     REQUIRE(parsed);
     REQUIRE(parsed->size() == 1);
     const ast::Stmt& s = *(*parsed)[0];
     size_t n = 0;
     Roots roots;
-    roots.on = [&](const ast::Expr& e) {
+    roots.on = [&](ExprRef r) {
+        const ast::Expr& e = r.ast();
         n++;
         auto t = l3::l2_of(e);
         REQUIRE(t);
@@ -351,6 +360,7 @@ concept addressable = requires(const T r) { &r; };
 
 TEST_CASE("sql l2: B2a, ExprRef's identity", "[sql][l2]")
 {
+    AstParse ast_parse;
     static_assert(!addressable<ExprRef>);
     static_assert(addressable<const ast::Expr*>);
     auto parsed = parse_sql("SELECT a + 1");
@@ -371,6 +381,7 @@ TEST_CASE("sql l2: B2a, ExprRef's identity", "[sql][l2]")
 // and drops names; its operands are the statement's own nodes.
 TEST_CASE("sql l2: B2b, the binder's expressions", "[sql][l2]")
 {
+    AstParse ast_parse;
     auto parsed = parse_sql("SELECT count(DISTINCT a) FILTER (WHERE b) FROM t");
     REQUIRE(parsed);
     const ExprRef e = *(*parsed)[0]->query->items[0].expr;
@@ -412,6 +423,8 @@ bool plain(ExprRef e)
 
 struct Alike {
     std::string where;
+    bool l2_only = true;   // B2c2a: every node of b an L2 node; B2c2c: either, counted
+    size_t l2_nodes = 0, nodes = 0;
 
     bool fail(std::string what)
     {
@@ -422,7 +435,9 @@ struct Alike {
     {
         if (bool(a) != bool(b)) return fail("an operand's presence");
         if (!a) return true;
-        if (!b.is_l2()) return fail("not an L2 node");
+        nodes++;
+        if (b.is_l2()) l2_nodes++;
+        else if (l2_only) return fail("not an L2 node");
         const std::string k = std::format("kind {}", int(a.kind()));
         if (a.kind() != b.kind()) return fail(std::format("{} read as kind {}", k, int(b.kind())));
         if (a.pos() != b.pos() || a.op_pos() != b.op_pos()) return fail(k + ": a position");
@@ -455,6 +470,7 @@ struct Alike {
 
 TEST_CASE("sql l2: B2c2a, ExprRef reads an L2 node as its AST", "[sql][l2]")
 {
+    AstParse ast_parse;
     static_assert(l2::code::Lit == ir::l3::Lit::idl_code && l2::code::Unary == ir::l3::Unary::idl_code &&
                   l2::code::Binary == ir::l3::Binary::idl_code && l2::code::Func == ir::l3::Func::idl_code &&
                   l2::code::Case == ir::l3::Case::idl_code && l2::code::Cast == ir::l3::Cast::idl_code &&
@@ -478,7 +494,7 @@ TEST_CASE("sql l2: B2c2a, ExprRef reads an L2 node as its AST", "[sql][l2]")
             auto parsed = parse_sql(st);
             if (!parsed) continue;
             Roots roots;
-            roots.on = [&](const ast::Expr& e) {
+            roots.on = [&](ExprRef e) {
                 exprs++;
                 if (!plain(e)) {
                     not_plain++;
@@ -503,4 +519,73 @@ TEST_CASE("sql l2: B2c2a, ExprRef reads an L2 node as its AST", "[sql][l2]")
     CHECK(broken.empty());
     CHECK(alike > 10000);
     WARN(std::format("sql l2 B2c2a: {} expressions, {} read alike, {} hold what an L2 node does not (B3)", exprs, alike, not_plain));
+}
+
+// B2c2c: the parse writes a SELECT's, INSERT's, UPDATE's and DELETE's expressions as L2
+// (an AST node where L2 does not hold it, over L2 operands): every corpus statement's
+// expressions read as the AST parse's, accessor by accessor.
+TEST_CASE("sql l2: B2c2c, the parse's L2 expressions read as its ASTs", "[sql][l2]")
+{
+    size_t stmts = 0, roots = 0, nodes = 0, l2_nodes = 0;
+    std::map<std::string, std::string> broken;
+    for (const auto& f: std::filesystem::directory_iterator(MEMORIA_PGDIFF_INPUTS)) {
+        if (f.path().extension() != ".sql") continue;
+        std::ifstream in(f.path());
+        std::stringstream ss;
+        ss << in.rdbuf();
+        for (const auto& st: sql_corpus::statements(ss.str())) {
+            const std::string where = f.path().filename().string() + ": " + st;
+            lower_writes_l2 = false;
+            auto a = parse_sql(st);
+            lower_writes_l2 = true;
+            auto b = parse_sql(st);
+            if (bool(a) != bool(b)) {
+                broken.try_emplace("the parse's result", where);
+                continue;
+            }
+            if (!a) continue;
+            stmts++;
+            std::vector<ExprRef> ra, rb;
+            Roots wa, wb;
+            wa.on = [&](ExprRef e) { ra.push_back(e); };
+            wb.on = [&](ExprRef e) { rb.push_back(e); };
+            for (const auto& s: *a) {
+                if (s) wa.stmt(*s);
+            }
+            for (const auto& s: *b) {
+                if (s) wb.stmt(*s);
+            }
+            if (ra.size() != rb.size()) {
+                broken.try_emplace("the roots' number", where);
+                continue;
+            }
+            for (size_t i = 0; i < ra.size(); i++) {
+                Alike d;
+                d.l2_only = false;
+                roots++;
+                if (!d.expr(ra[i], rb[i])) broken.try_emplace(d.where, where);
+                nodes += d.nodes;
+                l2_nodes += d.l2_nodes;
+            }
+        }
+    }
+    for (const auto& [what, where]: broken) UNSCOPED_INFO(what << "\n    " << where.substr(0, 400));
+    CHECK(broken.empty());
+    CHECK(l2_nodes > 10000);
+    WARN(std::format("sql l2 B2c2c: {} statements, {} roots, {} nodes, {} of them L2 items", stmts, roots, nodes, l2_nodes));
+}
+
+// B2c2c: `?` numbered at the script's end by its place, written into its L2 item.
+TEST_CASE("sql l2: B2c2c, a question mark parameter numbered in its item", "[sql][l2]")
+{
+    auto parsed = parse_sql("SELECT ? + 1, $3, ? FROM t WHERE a = ?");
+    REQUIRE(parsed);
+    const ast::Query& q = *(*parsed)[0]->query;
+    const ExprRef sum = *q.items[0].expr;
+    REQUIRE(sum.is_l2());
+    CHECK(sum.args()[0].kind() == EK::param);
+    CHECK(sum.args()[0].param() == 1);
+    CHECK(q.items[1].expr->param() == 3);
+    CHECK(q.items[2].expr->param() == 2);
+    CHECK(q.where->args()[1].param() == 3);
 }

@@ -256,8 +256,15 @@ Expected<void> check_nesting(std::string_view src)
         if (std::isalpha(uint8_t(c)) || c == '_' || uint8_t(c) >= 0x80) {
             size_t j = i;
             while (j < n && (std::isalnum(uint8_t(src[j])) || src[j] == '_' || src[j] == '$' || uint8_t(src[j]) >= 0x80)) j++;
-            std::string w(src.substr(i, j - i));
-            for (auto& ch: w) ch = char(std::tolower(uint8_t(ch)));
+            // The word lower case, the keywords' length at most (7, "between"): a
+            // longer one is none of them (no allocation: a short statement's prepare
+            // spent 5 K instructions here, B2c2c).
+            char lw[7];
+            std::string_view w;
+            if (j - i <= sizeof(lw)) {
+                for (size_t k = 0; k < j - i; k++) lw[k] = char(std::tolower(uint8_t(src[i + k])));
+                w = std::string_view(lw, j - i);
+            }
             i = j;
             if (w == "case") {
                 depth += 2;

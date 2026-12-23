@@ -22,12 +22,17 @@
 
 #include <memoria/core/error.hpp>
 
+#include <atomic>
 #include <string_view>
 #include <vector>
 
 namespace memoria::sql {
 
 Expected<std::vector<ast::StmtP>> parse_sql(std::string_view source);
+
+// M4 B2c2c (docs/sql-binder-writ-design.md): a SELECT's, INSERT's, UPDATE's and DELETE's
+// expressions are written as L2 by the parse; off, as ASTs (the laws compare the two).
+extern std::atomic<bool> lower_writes_l2;
 
 // A statement with a data-modifying CTE in its top-level WITH (PostgreSQL's
 // only place for one): WITH x AS (UPDATE ... RETURNING ...) SELECT ... writes
