@@ -421,8 +421,10 @@ std::string col_name(const BExpr& e, ExprRef a)
                 }
             }
             if (e.kind == BK::call && e.fn == Fn::domain_check) {
-                // A domain's: its name as written, unqualified (G3b).
-                std::string_view n = a.type().name;
+                // A domain's: its name as written, unqualified (G3b). type() is a value:
+                // kept, so that n does not view a destroyed one.
+                const ast::TypeName ty = a.type();
+                std::string_view n = ty.name;
                 if (const auto dot = n.rfind('.'); dot != std::string_view::npos) n.remove_prefix(dot + 1);
                 if (a.args()[0].kind() != EK::case_ && a.args()[0].kind() != EK::cast) {
                     auto inner = col_name(*e.args[0], a.args()[0]);
@@ -463,7 +465,8 @@ std::string col_name(const BExpr& e, ExprRef a)
                         if (t == TypeId::multirange && e.type.mod < BuiltinRanges) return range_desc(e.type.mod).mr_name;
                         if (t == TypeId::record && !record_shape_name(e.type.mod)) return "record";
                         // A user type's: its name as written, unqualified (G3a, G3c).
-                        std::string_view n = a.type().name;
+                        const ast::TypeName ty = a.type();   // a value: kept while n views it
+                        std::string_view n = ty.name;
                         while (n.ends_with("[]")) n.remove_suffix(2);
                         if (const auto dot = n.rfind('.'); dot != std::string_view::npos) n.remove_prefix(dot + 1);
                         return std::string(n);

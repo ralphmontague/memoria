@@ -356,3 +356,24 @@ TEST_CASE("sql uuid: keys and rows at a load", "[sql][types]")
         CHECK(state_of(db, "INSERT INTO u (id) VALUES ('00000000-0000-4000-8000-000000000001')") == "23505");
     });
 }
+
+// A cast to a user type names its column by the type (FigureColname), unqualified: a
+// name read from the cast's type kept while it is cut (ExprRef::type() is a value; a
+// view of a temporary's name showed freed bytes, pgdiff.domain_g3).
+TEST_CASE("sql user types: a cast to a domain or an enum names its column by the type", "[sql][types]")
+{
+    auto db = Database::open();
+    REQUIRE(db);
+    exec(*db, "CREATE SCHEMA app");
+    exec(*db, "CREATE DOMAIN posint AS int CHECK (VALUE > 0)");
+    exec(*db, "CREATE DOMAIN app.a_domain_of_a_rather_long_name AS text");
+    exec(*db, "CREATE TYPE mood AS ENUM ('sad', 'ok')");
+    exec(*db, "CREATE TYPE app.an_enumeration_of_a_long_name AS ENUM ('x')");
+    auto st = db->prepare("SELECT 5::posint, 'v'::app.a_domain_of_a_rather_long_name, 'ok'::mood, "
+                          "'x'::app.an_enumeration_of_a_long_name, '{x}'::app.an_enumeration_of_a_long_name[]");
+    REQUIRE(st);
+    std::vector<std::string> names;
+    for (size_t c = 0; c < st->column_count(); c++) names.emplace_back(st->column_name(c));
+    CHECK(names == std::vector<std::string>{"posint", "a_domain_of_a_rather_long_name", "mood", "an_enumeration_of_a_long_name",
+                                            "an_enumeration_of_a_long_name"});
+}
