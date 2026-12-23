@@ -21,7 +21,7 @@
 
 #pragma once
 
-#include "expr_ref.hpp"
+#include <memoria/sql/ast.hpp>
 
 #include <span>
 #include <string_view>
@@ -65,9 +65,9 @@ public:
 
 private:
     ExprRef keep(ast::ExprP e);
-    static std::vector<ast::ExprP> operands(std::span<const ExprRef> args);
+    static std::vector<ExprH> operands(std::span<const ExprRef> args);
 
-    std::vector<ast::ExprP> made_;
+    std::vector<ExprH> made_;
 };
 
 }   // namespace memoria::sql

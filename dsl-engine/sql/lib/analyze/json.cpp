@@ -769,7 +769,7 @@ Expected<PlanP> Binder::json_table(const TableRef& t, Scope& fs)
                                             .error(),
                                         jt.on_error.pos));
     }
-    if (jt.path->kind != EK::literal || jt.path->lit != ast::Lit::string) {
+    if (jt.path->kind() != EK::literal || jt.path->lit() != ast::Lit::string) {
         return sql_error_at("0A000", "only string constants are supported in JSON_TABLE path specification", leftmost_pos(*jt.path));
     }
     // The names of the columns and the paths: distinct (CheckDuplicateColumnOrPathNames).
@@ -807,7 +807,7 @@ Expected<PlanP> Binder::json_table(const TableRef& t, Scope& fs)
             LOGOS_TRY(v, coerce(v, SqlType{TypeId::text}));
         }
         if (jt.formats[i].json) {
-            LOGOS_TRY(v, json_formatted(v, jt.formats[i], false, jt.passing[i]->pos));
+            LOGOS_TRY(v, json_formatted(v, jt.formats[i], false, jt.passing[i]->pos()));
         }
         args.push_back(v);
         auto ci = mk(BK::column, v->type);
@@ -861,7 +861,7 @@ Expected<PlanP> Binder::json_table(const TableRef& t, Scope& fs)
         scan->child = child;
         return std::shared_ptr<const JsonTablePlan>(scan);
     };
-    LOGOS_TRY(spec->root, level(jt.cols, jt.path->text, jt.path->pos));
+    LOGOS_TRY(spec->root, level(jt.cols, jt.path->text(), jt.path->pos()));
     auto one = std::make_shared<Plan>();
     one->kind = PK::one;
     auto plan = std::make_shared<Plan>();

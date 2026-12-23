@@ -396,17 +396,17 @@ bool constraint_named(const Table& t, std::string_view n)
         || std::ranges::any_of(t.uniques, [&](const UniqueKey& u) { return u.name == n; });
 }
 
-std::string check_name(const Table& t, std::string_view table, const ast::Expr& e)
+std::string check_name(const Table& t, std::string_view table, ExprRef e)
 {
     std::vector<std::string> cols;
-    auto walk = [&](this auto& self, const ast::Expr& x) -> void {
-        if (x.kind == ast::EK::column && t.find(x.text) >= 0 && std::find(cols.begin(), cols.end(), x.text) == cols.end()) {
-            cols.push_back(x.text);
+    auto walk = [&](this auto& self, ExprRef x) -> void {
+        if (x.kind() == ast::EK::column && t.find(x.text()) >= 0 && std::find(cols.begin(), cols.end(), x.text()) == cols.end()) {
+            cols.push_back(x.text());
         }
-        for (const auto& a: x.args) {
-            if (a) self(*a);
+        for (const auto& a: x.args()) {
+            if (a) self(a);
         }
-        if (x.else_) self(*x.else_);
+        if (x.else_()) self(x.else_());
     };
     walk(e);
     return choose_name(table, cols.size() == 1 ? std::string_view(cols[0]) : std::string_view{}, "check",
@@ -497,7 +497,7 @@ std::shared_ptr<const ast::PartSpecDef> renamed_part_spec(const ast::PartSpecDef
         if (k.col == from) k.col = to;
         if (k.expr && reads_column(*k.expr, from)) {
             k.expr = clone_expr(k.expr);
-            rename_column(*k.expr, from, to);
+            rename_column(*k.expr.ast(), from, to);
         }
     }
     return r;
@@ -908,7 +908,7 @@ Expected<bool> index_keys(StoreAccess& st, const Table& t, const Index& ix, cons
         if (!x) return Unexpected(std::move(e));
         return Unexpected(placed_in_source(std::move(e), st, *x, row, ctx,
                                            std::format("{} of index \"{}\"", pred ? "predicate" : "expression", ix.name),
-                                           [&](Binder& bb, const ast::Expr& y) { return bb.bind_index_part(y, t, pred, false); }));
+                                           [&](Binder& bb, ExprRef y) { return bb.bind_index_part(y, t, pred, false); }));
     };
     if (b.pred) {
         auto v = eval(*b.pred, row, ctx);
@@ -1681,18 +1681,18 @@ PartitionOwn partition_own_of(const Table& t)
 namespace {
 
 // A bound's value as create_partition writes it: a literal quoted, MINVALUE, MAXVALUE, NULL.
-std::string bound_value_sql(const ast::Expr& e)
+std::string bound_value_sql(ExprRef e)
 {
-    if (e.kind == ast::EK::column && e.qual.empty() && (e.text == "minvalue" || e.text == "maxvalue")) {
-        return e.text == "minvalue" ? "MINVALUE" : "MAXVALUE";
+    if (e.kind() == ast::EK::column && e.qual().empty() && (e.text() == "minvalue" || e.text() == "maxvalue")) {
+        return e.text() == "minvalue" ? "MINVALUE" : "MAXVALUE";
     }
     std::string text;
-    if (e.kind == ast::EK::literal) {
-        if (e.lit == ast::Lit::null) return "NULL";
-        text = e.text;
+    if (e.kind() == ast::EK::literal) {
+        if (e.lit() == ast::Lit::null) return "NULL";
+        text = e.text();
     }
-    else if (e.kind == ast::EK::unary && e.op == "-" && e.args.size() == 1 && e.args[0]->kind == ast::EK::literal) {
-        text = "-" + e.args[0]->text;
+    else if (e.kind() == ast::EK::unary && e.op() == "-" && e.args().size() == 1 && e.args()[0].kind() == ast::EK::literal) {
+        text = "-" + e.args()[0].text();
     }
     else {
         return expr_text(e);
@@ -1709,7 +1709,7 @@ std::string bound_value_sql(const ast::Expr& e)
 
 std::string partition_bound_sql(const ast::PartBoundDef& b)
 {
-    auto list = [](const std::vector<ast::ExprP>& es) {
+    auto list = [](const std::vector<ExprH>& es) {
         std::string r;
         for (size_t i = 0; i < es.size(); i++) r += (i ? ", " : "") + bound_value_sql(*es[i]);
         return r;

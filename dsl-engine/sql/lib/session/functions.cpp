@@ -89,9 +89,9 @@ Expected<std::shared_ptr<FnBody>> make_fn_body(Engine& e, const Function& f, boo
             return sql_error_fields("0A000", std::format("{} is not allowed in a non-volatile function", statement_word(*s)), "", "",
                                     std::format("SQL function \"{}\" statement {}", f.name, stmt_no));
         }
-        if (s->kind == SK::call && s->call && s->call->kind == ast::EK::func) {
+        if (s->kind == SK::call && s->call && s->call->kind() == ast::EK::func) {
             // functions.c's check: a CALL's OUT arguments have nowhere to go.
-            auto [sc, n] = std::pair{std::string(), s->call->op};
+            auto [sc, n] = std::pair{std::string(), s->call->op()};
             if (auto dot = n.rfind('.'); dot != std::string::npos) sc = n.substr(0, dot), n = n.substr(dot + 1);
             std::vector<uint64_t> schemas;
             if (!sc.empty()) {

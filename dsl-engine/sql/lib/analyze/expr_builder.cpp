@@ -35,9 +35,9 @@ ExprRef ExprBuilder::keep(ast::ExprP e)
     return ExprRef(r);
 }
 
-std::vector<ast::ExprP> ExprBuilder::operands(std::span<const ExprRef> args)
+std::vector<ExprH> ExprBuilder::operands(std::span<const ExprRef> args)
 {
-    std::vector<ast::ExprP> r;
+    std::vector<ExprH> r;
     r.reserve(args.size());
     for (ExprRef a: args) r.push_back(held(a));
     return r;

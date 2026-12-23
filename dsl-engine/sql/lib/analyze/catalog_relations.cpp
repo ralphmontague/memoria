@@ -583,7 +583,7 @@ std::string integer_literal_type(std::string_view digits)
     return "numeric";
 }
 
-std::string expr_sql(const ast::Expr& e);
+std::string expr_sql(ExprRef e);
 
 namespace {
 // H-R7: ruleutils' PRETTYFLAG_PAREN (a unique index's Key DETAIL,
@@ -591,24 +591,24 @@ namespace {
 // an argument's kept where isSimpleNode says.
 thread_local bool pretty_paren = false;
 
-bool bool_op(const ast::Expr& e)
+bool bool_op(ExprRef e)
 {
-    return (e.kind == ast::EK::binary && (e.op == "and" || e.op == "or")) || (e.kind == ast::EK::unary && e.op == "not");
+    return (e.kind() == ast::EK::binary && (e.op() == "and" || e.op() == "or")) || (e.kind() == ast::EK::unary && e.op() == "not");
 }
 
-int arith_prio(const ast::Expr& e)   // 1 + -, 2 * / %, 0 another
+int arith_prio(ExprRef e)   // 1 + -, 2 * / %, 0 another
 {
-    if (e.kind != ast::EK::binary) return 0;
-    if (e.op == "+" || e.op == "-") return 1;
-    if (e.op == "*" || e.op == "/" || e.op == "%") return 2;
+    if (e.kind() != ast::EK::binary) return 0;
+    if (e.op() == "+" || e.op() == "-") return 1;
+    if (e.op() == "*" || e.op() == "/" || e.op() == "%") return 2;
     return 0;
 }
 
 // isSimpleNode(c, parent): no parentheses needed around `c` as `parent`'s argument.
-bool simple_under(const ast::Expr& c, const ast::Expr& parent, bool left)
+bool simple_under(ExprRef c, ExprRef parent, bool left)
 {
     using ast::EK;
-    switch (c.kind) {
+    switch (c.kind()) {
         case EK::column: case EK::literal: case EK::param: case EK::func: case EK::case_: case EK::row: case EK::array:
         case EK::subscript: case EK::cast:
             return true;
@@ -616,12 +616,12 @@ bool simple_under(const ast::Expr& c, const ast::Expr& parent, bool left)
     }
     if (bool_op(c)) {
         if (!bool_op(parent)) return false;
-        const bool parent_and_or = parent.kind == EK::binary;
-        if (c.op == "not" || c.op == "and") return parent_and_or;
-        return parent_and_or && parent.op == "or";   // OR under OR
+        const bool parent_and_or = parent.kind() == EK::binary;
+        if (c.op() == "not" || c.op() == "and") return parent_and_or;
+        return parent_and_or && parent.op() == "or";   // OR under OR
     }
-    if (c.kind == EK::binary) {
-        if (parent.kind == EK::binary && !bool_op(parent)) {
+    if (c.kind() == EK::binary) {
+        if (parent.kind() == EK::binary && !bool_op(parent)) {
             const int cp = arith_prio(c), pp = arith_prio(parent);
             if (!cp || !pp) return false;
             if (cp > pp) return true;
@@ -633,7 +633,7 @@ bool simple_under(const ast::Expr& c, const ast::Expr& parent, bool left)
     return bool_op(parent);
 }
 
-std::string paren_arg(const ast::Expr& c, const ast::Expr& parent, bool left)
+std::string paren_arg(ExprRef c, ExprRef parent, bool left)
 {
     std::string x = expr_sql(c);
     return simple_under(c, parent, left) ? x : "(" + x + ")";
@@ -641,7 +641,7 @@ std::string paren_arg(const ast::Expr& c, const ast::Expr& parent, bool left)
 }
 
 // H-R7: an expression's pretty text (ruleutils' PRETTYFLAG_PAREN).
-std::string expr_sql_paren_pretty(const ast::Expr& e)
+std::string expr_sql_paren_pretty(ExprRef e)
 {
     const bool was = std::exchange(pretty_paren, true);
     std::string r = expr_sql(e);
@@ -649,12 +649,15 @@ std::string expr_sql_paren_pretty(const ast::Expr& e)
     return r;
 }
 
-std::string expr_sql(const ast::Expr& e)
+std::string expr_sql(ExprRef e)
 {
     using ast::EK;
-    auto list = [](const std::vector<ast::ExprP>& xs, size_t from = 0) {
+    auto list = [](const auto& xs, size_t from = 0) {
         std::string r;
-        for (size_t i = from; i < xs.size(); i++) r += (i > from ? ", " : "") + (xs[i] ? expr_sql(*xs[i]) : "NULL");
+        for (size_t i = from; i < xs.size(); i++) {
+            const ExprRef x = xs[i];
+            r += (i > from ? ", " : "") + (x ? expr_sql(x) : "NULL");
+        }
         return r;
     };
     auto type_text = [](const ast::TypeName& t) {
@@ -662,117 +665,117 @@ std::string expr_sql(const ast::Expr& e)
         if (t.m1 >= 0) r += std::format("({}{})", t.m1, t.m2 != ast::NoMod ? std::format(",{}", t.m2) : "");
         return r;
     };
-    switch (e.kind) {
+    switch (e.kind()) {
         case EK::default_: return "DEFAULT";
         case EK::literal:
-            switch (e.lit) {
+            switch (e.lit()) {
                 case ast::Lit::null: return "NULL";
                 case ast::Lit::string: {
                     std::string r = "'";
-                    for (char c: e.text) r += c == '\'' ? std::string("''") : std::string(1, c);
+                    for (char c: e.text()) r += c == '\'' ? std::string("''") : std::string(1, c);
                     return r + "'";
                 }
-                case ast::Lit::boolean: return e.text == "t" || e.text == "true" || e.text == "TRUE" ? "true" : "false";
+                case ast::Lit::boolean: return e.text() == "t" || e.text() == "true" || e.text() == "TRUE" ? "true" : "false";
                 case ast::Lit::bitstr: {
                     // PB3: ruleutils' '0101'::"bit".
-                    auto image = varbit::input(e.text, false, -1);
-                    return "'" + (image ? varbit::output(*image) : e.text) + "'::\"bit\"";
+                    auto image = varbit::input(e.text(), false, -1);
+                    return "'" + (image ? varbit::output(*image) : e.text()) + "'::\"bit\"";
                 }
                 case ast::Lit::integer:
                 case ast::Lit::decimal: {
                     // PostgreSQL's: a negative constant, or one past int4 that is
                     // bigint, shown as text of its type.
-                    const bool neg = e.text.starts_with('-');
-                    const std::string digits = neg ? e.text.substr(1) : e.text;
-                    const std::string type = e.lit == ast::Lit::decimal ? std::string("numeric") : integer_literal_type(digits);
-                    return neg || type == "bigint" ? "'" + e.text + "'::" + type : e.text;
+                    const bool neg = e.text().starts_with('-');
+                    const std::string digits(neg ? e.text().substr(1) : std::string_view(e.text()));
+                    const std::string type = e.lit() == ast::Lit::decimal ? std::string("numeric") : integer_literal_type(digits);
+                    return neg || type == "bigint" ? "'" + e.text() + "'::" + type : e.text();
                 }
-                default: return e.text;
+                default: return e.text();
             }
         case EK::column:
-            if (e.star) return sql_ident(e.text) + ".*";
-            return e.qual.empty() ? sql_ident(e.text) : sql_ident(e.qual) + "." + sql_ident(e.text);
-        case EK::param: return std::format("${}", e.param + 1);
+            if (e.star()) return sql_ident(e.text()) + ".*";
+            return e.qual().empty() ? sql_ident(e.text()) : sql_ident(e.qual()) + "." + sql_ident(e.text());
+        case EK::param: return std::format("${}", e.param() + 1);
         case EK::unary:
-            if (pretty_paren && e.op == "not") return "NOT " + paren_arg(*e.args[0], e, true);
-            if (e.op == "not") return "(NOT " + expr_sql(*e.args[0]) + ")";
-            if (e.op == "-" && e.args[0]->kind == EK::literal && (e.args[0]->lit == ast::Lit::integer || e.args[0]->lit == ast::Lit::decimal)) {
+            if (pretty_paren && e.op() == "not") return "NOT " + paren_arg(e.args()[0], e, true);
+            if (e.op() == "not") return "(NOT " + expr_sql(e.args()[0]) + ")";
+            if (e.op() == "-" && e.args()[0].kind() == EK::literal && (e.args()[0].lit() == ast::Lit::integer || e.args()[0].lit() == ast::Lit::decimal)) {
                 // PostgreSQL's: a negative constant, as its type's text.
-                const auto& a = *e.args[0];
-                return "'-" + a.text + "'::" + (a.lit == ast::Lit::decimal ? std::string("numeric") : integer_literal_type(a.text));
+                const auto& a = e.args()[0];
+                return "'-" + a.text() + "'::" + (a.lit() == ast::Lit::decimal ? std::string("numeric") : integer_literal_type(a.text()));
             }
-            return "(" + e.op + expr_sql(*e.args[0]) + ")";
+            return "(" + e.op() + expr_sql(e.args()[0]) + ")";
         case EK::binary: {
-            std::string op = e.op;
+            std::string op = e.op();
             if (op == "and" || op == "or") op = op == "and" ? "AND" : "OR";
-            if (pretty_paren) return paren_arg(*e.args[0], e, true) + " " + op + " " + paren_arg(*e.args[1], e, false);
-            return "(" + expr_sql(*e.args[0]) + " " + op + " " + expr_sql(*e.args[1]) + ")";
+            if (pretty_paren) return paren_arg(e.args()[0], e, true) + " " + op + " " + paren_arg(e.args()[1], e, false);
+            return "(" + expr_sql(e.args()[0]) + " " + op + " " + expr_sql(e.args()[1]) + ")";
         }
         case EK::func:
-            if (e.star) return e.op + "(*)";
+            if (e.star()) return e.op() + "(*)";
             // SQL's niladic functions as PostgreSQL shows them (Q-R19:
             // "current_timestamp()", a syntax error).
-            if (e.args.empty() && (e.op == "current_date" || e.op == "current_timestamp" || e.op == "localtimestamp"
-                                   || e.op == "localtime" || e.op == "current_catalog" || e.op == "current_user"
-                                   || e.op == "session_user" || e.op == "current_role" || e.op == "user")) {
-                std::string w = e.op == "current_role" ? std::string("CURRENT_USER") : e.op;
+            if (e.args().empty() && (e.op() == "current_date" || e.op() == "current_timestamp" || e.op() == "localtimestamp"
+                                   || e.op() == "localtime" || e.op() == "current_catalog" || e.op() == "current_user"
+                                   || e.op() == "session_user" || e.op() == "current_role" || e.op() == "user")) {
+                std::string w = e.op() == "current_role" ? std::string("CURRENT_USER") : e.op();
                 for (auto& c: w) c = char(std::toupper(uint8_t(c)));
                 return w;
             }
-            if (e.op == "coalesce" || e.op == "nullif" || e.op == "greatest" || e.op == "least") {
+            if (e.op() == "coalesce" || e.op() == "nullif" || e.op() == "greatest" || e.op() == "least") {
                 // H-R4: ruleutils' own nodes (CoalesceExpr, NullIfExpr, MinMaxExpr): upper case.
-                std::string w = e.op;
+                std::string w = e.op();
                 for (auto& c: w) c = char(std::toupper(uint8_t(c)));
-                return w + "(" + list(e.args) + ")";
+                return w + "(" + list(e.args()) + ")";
             }
-            return e.op + "(" + std::string(e.distinct ? "DISTINCT " : "") + list(e.args) + ")";
+            return e.op() + "(" + std::string(e.distinct() ? "DISTINCT " : "") + list(e.args()) + ")";
         case EK::cast:
             // ruleutils' get_coercion_expr: a constant's as it is, another's in parentheses.
-            if (e.args[0]->kind == EK::literal) return expr_sql(*e.args[0]) + "::" + type_text(e.type);
-            if (pretty_paren && (e.args[0]->kind == EK::column || e.args[0]->kind == EK::func || e.args[0]->kind == EK::param)) {
-                return expr_sql(*e.args[0]) + "::" + type_text(e.type);
+            if (e.args()[0].kind() == EK::literal) return expr_sql(e.args()[0]) + "::" + type_text(e.type());
+            if (pretty_paren && (e.args()[0].kind() == EK::column || e.args()[0].kind() == EK::func || e.args()[0].kind() == EK::param)) {
+                return expr_sql(e.args()[0]) + "::" + type_text(e.type());
             }
-            return "(" + expr_sql(*e.args[0]) + ")::" + type_text(e.type);
+            return "(" + expr_sql(e.args()[0]) + ")::" + type_text(e.type());
         case EK::is: {
             if (pretty_paren) {
-                std::string r = paren_arg(*e.args[0], e, true) + " IS " + (e.negated ? "NOT " : "");
-                if (e.op == "distinct") return r + "DISTINCT FROM " + paren_arg(*e.args[1], e, false);
-                std::string w = e.op;
+                std::string r = paren_arg(e.args()[0], e, true) + " IS " + (e.negated() ? "NOT " : "");
+                if (e.op() == "distinct") return r + "DISTINCT FROM " + paren_arg(e.args()[1], e, false);
+                std::string w = e.op();
                 for (auto& c: w) c = char(std::toupper(uint8_t(c)));
                 return r + w;
             }
-            std::string r = "(" + expr_sql(*e.args[0]) + " IS " + (e.negated ? "NOT " : "");
-            if (e.op == "distinct") return r + "DISTINCT FROM " + expr_sql(*e.args[1]) + ")";
-            std::string w = e.op;
+            std::string r = "(" + expr_sql(e.args()[0]) + " IS " + (e.negated() ? "NOT " : "");
+            if (e.op() == "distinct") return r + "DISTINCT FROM " + expr_sql(e.args()[1]) + ")";
+            std::string w = e.op();
             for (auto& c: w) c = char(std::toupper(uint8_t(c)));
             return r + w + ")";
         }
         case EK::between:
-            return "((" + expr_sql(*e.args[0]) + (e.negated ? ") NOT BETWEEN " : ") BETWEEN ") + expr_sql(*e.args[1]) + " AND "
-                   + expr_sql(*e.args[2]) + ")";
-        case EK::in_list: return "(" + expr_sql(*e.args[0]) + (e.negated ? " NOT IN (" : " IN (") + list(e.args, 1) + "))";
+            return "((" + expr_sql(e.args()[0]) + (e.negated() ? ") NOT BETWEEN " : ") BETWEEN ") + expr_sql(e.args()[1]) + " AND "
+                   + expr_sql(e.args()[2]) + ")";
+        case EK::in_list: return "(" + expr_sql(e.args()[0]) + (e.negated() ? " NOT IN (" : " IN (") + list(e.args(), 1) + "))";
         case EK::like: {
-            std::string op = e.op == "ilike" ? "ILIKE" : "LIKE";
-            return "(" + expr_sql(*e.args[0]) + (e.negated ? " NOT " : " ") + op + " " + expr_sql(*e.args[1]) + ")";
+            std::string op = e.op() == "ilike" ? "ILIKE" : "LIKE";
+            return "(" + expr_sql(e.args()[0]) + (e.negated() ? " NOT " : " ") + op + " " + expr_sql(e.args()[1]) + ")";
         }
         case EK::case_: {
             std::string r = "CASE";
-            if (e.args[0]) r += " " + expr_sql(*e.args[0]);
-            for (size_t i = 1; i + 1 < e.args.size(); i += 2) {
-                r += " WHEN " + expr_sql(*e.args[i]) + " THEN " + expr_sql(*e.args[i + 1]);
+            if (e.args()[0]) r += " " + expr_sql(e.args()[0]);
+            for (size_t i = 1; i + 1 < e.args().size(); i += 2) {
+                r += " WHEN " + expr_sql(e.args()[i]) + " THEN " + expr_sql(e.args()[i + 1]);
             }
-            if (e.else_) r += " ELSE " + expr_sql(*e.else_);
+            if (e.else_()) r += " ELSE " + expr_sql(e.else_());
             return r + " END";
         }
-        case EK::row: return "ROW(" + list(e.args) + ")";
-        case EK::array: return "ARRAY[" + list(e.args) + "]";
+        case EK::row: return "ROW(" + list(e.args()) + ")";
+        case EK::array: return "ARRAY[" + list(e.args()) + "]";
         case EK::subscript:
-            return expr_sql(*e.args[0]) + "[" + (e.args[1] ? expr_sql(*e.args[1]) : "")
-                   + (e.star ? ":" + (e.args.size() > 2 && e.args[2] ? expr_sql(*e.args[2]) : "") : "") + "]";
-        case EK::field: return "(" + expr_sql(*e.args[0]) + ")." + sql_ident(e.text);
-        case EK::collate: return expr_sql(*e.args[0]) + " COLLATE " + sql_ident(e.text);
+            return expr_sql(e.args()[0]) + "[" + (e.args()[1] ? expr_sql(e.args()[1]) : "")
+                   + (e.star() ? ":" + (e.args().size() > 2 && e.args()[2] ? expr_sql(e.args()[2]) : "") : "") + "]";
+        case EK::field: return "(" + expr_sql(e.args()[0]) + ")." + sql_ident(e.text());
+        case EK::collate: return expr_sql(e.args()[0]) + " COLLATE " + sql_ident(e.text());
         case EK::any_array:
-            return "(" + expr_sql(*e.args[0]) + " " + e.op + " " + (e.text == "all" ? "ALL" : "ANY") + " (" + expr_sql(*e.args[1]) + "))";
+            return "(" + expr_sql(e.args()[0]) + " " + e.op() + " " + (e.text() == "all" ? "ALL" : "ANY") + " (" + expr_sql(e.args()[1]) + "))";
         default: return "(...)";   // a subquery: not in a default or a CHECK
     }
 }
@@ -1013,21 +1016,21 @@ std::vector<IndexRow> index_rows(StoreAccess& st, const SessionCatalog::Contents
             }
             if (e->kind == ast::EK::collate) {
                 // G15: a key under a collation: PostgreSQL's column (or expression) and indcollation.
-                const ast::Expr& in = *e->args[0];
-                const bool column = in.kind == ast::EK::column && in.qual.empty() && t->find(in.text) >= 0;
+                const ExprRef in = e->args[0];
+                const bool column = in.kind() == ast::EK::column && in.qual().empty() && t->find(in.text()) >= 0;
                 const auto xi = expr_sql(in);
                 const auto coll = " COLLATE " + (collation_named(e->text, &st.catalog()) ? collation_shown(*collation_named(e->text, &st.catalog())) : sql_ident(e->text));
                 if (column) {
-                    const auto c = size_t(t->find(in.text));
+                    const auto c = size_t(t->find(in.text()));
                     row.cols.push_back(t->cols[c].name);
                     row.attnums.push_back(attnum_of(*t, c));
                     row.keys.push_back(sql_ident(t->cols[c].name) + coll);
                     row.types.push_back(t->cols[c].type);
                     continue;
                 }
-                row.cols.push_back(in.kind == ast::EK::func ? in.op : "expr");
+                row.cols.push_back(in.kind() == ast::EK::func ? std::string(in.op()) : "expr");
                 row.attnums.push_back(0);
-                row.keys.push_back((in.kind == ast::EK::func ? xi : "(" + xi + ")") + coll);
+                row.keys.push_back((in.kind() == ast::EK::func ? xi : "(" + xi + ")") + coll);
                 row.key_text.resize(k);
                 row.key_text.push_back(xi);
                 row.exprs += (row.exprs.empty() ? "" : ", ") + xi;
@@ -1144,13 +1147,11 @@ struct ConstraintRow {
     std::vector<std::string> include;   // PB4: a key's INCLUDE columns
 };
 
-bool reads_column(const ast::Expr& e, std::string_view col);
-
 // A column's default as PostgreSQL's pg_get_expr gives it: a string constant
 // is the column's type's ('x'::character varying), the rest expr_sql's.
-std::string default_sql(const ast::Expr& e, SqlType type)
+std::string default_sql(ExprRef e, SqlType type)
 {
-    if (e.kind == ast::EK::literal && e.lit == ast::Lit::string) {
+    if (e.kind() == ast::EK::literal && e.lit() == ast::Lit::string) {
         SqlType t = type;
         t = unmodified(t);
         // PB3: bit without its length is "bit" (format_type's: bare bit is bit(1)).
@@ -1367,15 +1368,6 @@ std::vector<ConstraintRow> constraint_rows(StoreAccess& st, const SessionCatalog
         }
     }
     return r;
-}
-
-bool reads_column(const ast::Expr& e, std::string_view col)
-{
-    if (e.kind == ast::EK::column && e.text == col) return true;
-    for (const auto& a: e.args) {
-        if (a && reads_column(*a, col)) return true;
-    }
-    return e.else_ && reads_column(*e.else_, col);
 }
 
 std::string constraint_def(const ConstraintRow& k)
@@ -3695,7 +3687,7 @@ Expected<void> attach_catalog_relations(StoreAccess& st, const AttachRelation& a
 
 // An expression as SQL that parses back to it (pg_get_expr's text; CREATE
 // TABLE ... LIKE writes a source's defaults and checks with it, F79).
-std::string expr_text(const ast::Expr& e)
+std::string expr_text(ExprRef e)
 {
     return expr_sql(e);
 }
@@ -3766,13 +3758,13 @@ std::string trigger_def(const StoreAccess& st, const Table& t, const Trigger& tr
 }
 
 // G10: an expression's text as pg_get_expr's (lib/storage's index SQL).
-std::string expr_sql_text(const ast::Expr& e)
+std::string expr_sql_text(ExprRef e)
 {
     return expr_sql(e);
 }
 
 // H-R7: pg_get_indexdef_columns(..., pretty)'s (lib/storage's Key DETAIL).
-std::string expr_sql_pretty(const ast::Expr& e)
+std::string expr_sql_pretty(ExprRef e)
 {
     return expr_sql_paren_pretty(e);
 }

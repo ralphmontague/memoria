@@ -18,7 +18,6 @@
 // expression with a subquery is B3's: its own expressions are checked, it is not.
 
 #include "../../dsl-engine/sql/lib/analyze/expr_builder.hpp"
-#include "../../dsl-engine/sql/lib/analyze/expr_ref.hpp"
 #include "../../dsl-engine/sql/lib/analyze/l3.hpp"
 #include "sql_corpus.hpp"
 
@@ -45,9 +44,10 @@ using EK = ast::EK;
 struct Roots {
     std::function<void(const ast::Expr&)> on;
 
-    void expr(const ast::ExprP& e)
+    void expr(ExprRef r)
     {
-        if (!e) return;
+        if (!r) return;
+        const ast::Expr* e = &r.ast();
         if (e->kind == EK::func && !e->op.empty() && uint8_t(e->op[0]) < 0x20) {
             // UPDATE's targets as the parse writes them ("\x01array_set", "\x01field_set",
             // "\x01multiassign", "\x01set_error"; a control character first, the
@@ -55,7 +55,7 @@ struct Roots {
             // expressions, an array_set's subscripts (args from 2) their bounds.
             for (size_t i = 0; i < e->args.size(); i++) {
                 const auto& a = e->args[i];
-                if (a && e->op == "\x01array_set" && i >= 2 && a->kind == EK::subscript) exprs(a->args);
+                if (a && e->op == "\x01array_set" && i >= 2 && a->kind() == EK::subscript) exprs(a->args());
                 else expr(a);
             }
             return;
@@ -68,14 +68,14 @@ struct Roots {
     {
         if (e.query) query(*e.query);
         for (const auto& a: e.args) {
-            if (a) inner(*a);
+            if (a) inner(a->ast());
         }
-        if (e.else_) inner(*e.else_);
-        if (e.filter) inner(*e.filter);
+        if (e.else_) inner(e.else_->ast());
+        if (e.filter) inner(e.filter->ast());
     }
-    void exprs(const std::vector<ast::ExprP>& xs)
+    void exprs(const auto& xs)
     {
-        for (const auto& x: xs) expr(x);
+        for (size_t i = 0; i < xs.size(); i++) expr(xs[i]);
     }
     void items(const std::vector<ast::SelectItem>& xs)
     {
@@ -128,7 +128,7 @@ struct Roots {
         // item: their bounds are expressions.
         for (const auto& r: s.col_subs) {
             for (const auto& x: r) {
-                if (x) exprs(x->args);
+                if (x) exprs(x->args());
             }
         }
         for (const auto& [n, x]: s.sets) expr(x);
@@ -354,7 +354,7 @@ TEST_CASE("sql l2: B2a, ExprRef's identity", "[sql][l2]")
     static_assert(addressable<const ast::Expr*>);
     auto parsed = parse_sql("SELECT a + 1");
     REQUIRE(parsed);
-    const ast::Expr& e = *(*parsed)[0]->query->items[0].expr;
+    const ast::Expr& e = (*parsed)[0]->query->items[0].expr->ast();
     const ExprRef r = e, r2 = e;
     CHECK(r.id() == &e);
     CHECK(r == r2);
@@ -372,14 +372,14 @@ TEST_CASE("sql l2: B2b, the binder's expressions", "[sql][l2]")
 {
     auto parsed = parse_sql("SELECT count(DISTINCT a) FILTER (WHERE b) FROM t");
     REQUIRE(parsed);
-    const ast::Expr& e = *(*parsed)[0]->query->items[0].expr;
+    const ExprRef e = *(*parsed)[0]->query->items[0].expr;
     ExprBuilder made;
     const ExprRef a = ExprRef(e).args()[0];
     const ExprRef c = made.with_call(e, "count", std::array{a});
     CHECK(c.op() == "count");
     CHECK(c.distinct());
     CHECK(c.filter() == ExprRef(e).filter());
-    CHECK(c.pos() == e.pos);
+    CHECK(c.pos() == e.pos());
     CHECK(c.arg_names().empty());
     CHECK(c.args()[0] == a);
     const ExprRef b = made.binary("=", a, made.literal(ast::Lit::integer, "1", 7), 5);

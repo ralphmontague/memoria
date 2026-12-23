@@ -1422,7 +1422,7 @@ Expected<void> add_table_constraint(Prepared& p, const std::string& key, Ctx& ct
         if (t->part_spec) {
             // P1c1: a partition's CHECK of the name: merged into the new one
             // when of its expression (MergeWithExistingConstraint), else 42710.
-            const ast::Expr& added = *a->checks[0].expr;
+            const ExprRef added = *a->checks[0].expr;
             LOGOS_TRY_VOID(each_partition_own(st, t->oid, [&](const Table& v, std::vector<ast::ColumnDef>&,
                                                               std::vector<ast::CheckDef>& checks, std::vector<PartKeySql>&) -> Expected<void> {
                 auto it = std::ranges::find(checks, name, &ast::CheckDef::name);
@@ -1485,8 +1485,8 @@ Expected<BExprP> type_conversion(const Table& t, const Table& nt, const Stmt& s,
     auto src = s.using_expr;
     if (!src) {
         src = std::make_shared<ast::Expr>();
-        src->kind = ast::EK::column;
-        src->text = s.column;
+        src.ast()->kind = ast::EK::column;
+        src.ast()->text = s.column;
     }
     LOGOS_TRY(auto e, b.bind_over_table(*src, t, ""));
     auto conv = b.coerce_assign(e, to, s.column);

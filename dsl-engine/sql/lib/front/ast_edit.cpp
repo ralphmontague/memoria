@@ -24,27 +24,27 @@ ast::ExprP clone_expr(const ast::ExprP& e)
 {
     if (!e) return e;
     auto c = std::make_shared<ast::Expr>(*e);
-    for (auto& a: c->args) a = clone_expr(a);
-    c->else_ = clone_expr(c->else_);
+    for (auto& a: c->args) a = clone_expr(a.ast());
+    c->else_ = clone_expr(c->else_.ast());
     return c;
 }
 
-bool reads_column(const ast::Expr& e, std::string_view col)
+bool reads_column(ExprRef e, std::string_view col)
 {
-    if (e.kind == ast::EK::column && e.text == col) return true;
-    for (const auto& a: e.args) {
-        if (a && reads_column(*a, col)) return true;
+    if (e.kind() == ast::EK::column && e.text() == col) return true;
+    for (const auto& a: e.args()) {
+        if (a && reads_column(a, col)) return true;
     }
-    return e.else_ && reads_column(*e.else_, col);
+    return e.else_() && reads_column(e.else_(), col);
 }
 
 void rename_column(ast::Expr& e, std::string_view from, const std::string& to)
 {
     if (e.kind == ast::EK::column && e.text == from) e.text = to;
     for (auto& a: e.args) {
-        if (a) rename_column(*a, from, to);
+        if (a) rename_column(*a.ast(), from, to);
     }
-    if (e.else_) rename_column(*e.else_, from, to);
+    if (e.else_) rename_column(*e.else_.ast(), from, to);
 }
 
 

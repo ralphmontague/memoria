@@ -3609,8 +3609,8 @@ struct Storage::Impl {
         const auto& d = *stmts[0]->policy;
         pol.using_ = d.using_text;
         pol.check = d.check_text;
-        pol.using_expr = d.using_;
-        pol.check_expr = d.check;
+        pol.using_expr = d.using_.ast();
+        pol.check_expr = d.check.ast();
         if (o.def) {   // M3 Q4: its expressions made from the tree once all is loaded
             LOGOS_TRY(auto c, storage_impl::copy_def(o.def));
             pol.def = std::make_shared<const lw::WritCtr>(std::move(c));
@@ -4127,8 +4127,8 @@ Expected<std::string> rewrite_view_refs(const std::string& sql, Fn&& fn);
 std::string quote_ident(std::string_view name);
 }   // namespace storage_impl
 
-std::string expr_sql_text(const ast::Expr& e);   // catalog_relations.cpp
-std::string expr_sql_pretty(const ast::Expr& e);
+std::string expr_sql_text(ExprRef e);   // catalog_relations.cpp
+std::string expr_sql_pretty(ExprRef e);
 std::string index_key_names(const Index& ix, const Table& t);
 namespace storage_impl {
 

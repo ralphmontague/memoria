@@ -692,7 +692,7 @@ Expected<BExprP> Binder::ordered_set_agg(ExprRef e, Scope& s)
         auto x = expr(*o.expr, s);
         if (!x) { bound = Unexpected(std::move(x.error())); break; }
         keys.push_back(*x);
-        key_pos.push_back(uint32_t(o.expr->pos));
+        key_pos.push_back(uint32_t(o.expr->pos()));
     }
     s.in_agg = false;
     LOGOS_TRY_VOID(std::move(bound));
@@ -747,7 +747,7 @@ Expected<BExprP> Binder::ordered_set_agg(ExprRef e, Scope& s)
     for (size_t i = 0; i < keys.size(); i++) {
         const auto& o = e.agg_order()[i];
         if (auto q = needs_order(keys[i]->type); !q) return Unexpected(with_position(std::move(q.error()), key_pos[i]));
-        LOGOS_TRY_VOID(key_collation_ok(*keys[i], o.expr->pos));   // G15
+        LOGOS_TRY_VOID(key_collation_ok(*keys[i], o.expr->pos()));   // G15
         spec.order.push_back(keys[i]);
         spec.desc.push_back(o.desc);
         spec.nulls_first.push_back(o.nulls == 0 ? o.desc : o.nulls == 1);
@@ -958,8 +958,8 @@ Expected<BExprP> Binder::builtin_func(ExprRef e, Scope& s)
             if (is_unknown(ke)) {
                 LOGOS_TRY(ke, coerce(ke, SqlType{TypeId::text}));
             }
-            if (auto q = needs_order(ke->type); !q) return Unexpected(with_position(std::move(q.error()), uint32_t(o.expr->pos)));
-            LOGOS_TRY_VOID(key_collation_ok(*ke, o.expr->pos));   // G15
+            if (auto q = needs_order(ke->type); !q) return Unexpected(with_position(std::move(q.error()), uint32_t(o.expr->pos())));
+            LOGOS_TRY_VOID(key_collation_ok(*ke, o.expr->pos()));   // G15
             if (spec.distinct && !(spec.arg && ke->key == (spec.raw ? spec.raw : spec.arg)->key)) {
                 return sql_error("42P10", "in an aggregate with DISTINCT, ORDER BY expressions must appear in argument list");
             }
@@ -1832,7 +1832,7 @@ Expected<BExprP> Binder::builtin_func(ExprRef e, Scope& s)
         const ast::Expr* cast = nullptr;
         if (stmts && stmts->size() == 1 && (*stmts)[0]->query && (*stmts)[0]->query->items.size() == 1) {
             const auto& x = (*stmts)[0]->query->items[0].expr;
-            if (x && x->kind == EK::cast) cast = x.get();
+            if (x && x->kind() == EK::cast) cast = x.get();
         }
         if (!cast) return sql_error("42601", std::format("invalid type name \"{}\"", tn));
         LOGOS_TRY(auto ty, type_named(cast->type, &st_.catalog()));

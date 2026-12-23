@@ -125,17 +125,17 @@ TEST_CASE("sql m3: Q1, the record's entries", "[sql][m3]")
             check(rt && rt->kind == K::relation && rt->rid != 0, "FROM t: its RID");
             auto tb = get(q.items[0].expr.get());
             check(tb && tb->kind == K::column && tb->col == 1 && tb->level == &q && tb->range == tr, "t.b: t's column 1");
-            const ast::Query& sq = *q.items[1].expr->query;
-            const ast::Expr& eq = *sq.where;
-            auto ua = get(eq.args[0].get());
+            const ast::Query& sq = *q.items[1].expr->query();
+            const ExprRef eq = *sq.where;
+            auto ua = get(eq.args()[0].id());
             check(ua && ua->kind == K::column && ua->col == 0 && ua->level == &sq && ua->range == sq.from[0].get(), "u.a: u's column 0");
-            auto ta = get(eq.args[1].get());
+            auto ta = get(eq.args()[1].id());
             check(ta && ta->kind == K::column && ta->col == 0 && ta->level == &q && ta->range == tr, "t.a: the outer level's t's column 0");
             auto c = get(sq.items[0].expr.get());
             check(c && c->col == 1 && c->level == &sq, "c: u's column 1");
             auto f = get(q.items[2].expr.get());
             check(f && f->kind == K::function && f->rid != 0, "f(b): f's RID");
-            auto b = get(q.items[2].expr->args[0].get());
+            auto b = get(q.items[2].expr->args()[0].id());
             check(b && b->col == 1 && b->range == tr, "f's argument b: t's column 1");
             auto o = get(q.order[0].expr.get());
             check(o && o->kind == K::output && o->col == 0 && o->level == &q, "ORDER BY b: the output column 0");
@@ -241,7 +241,7 @@ TEST_CASE("sql m3: Q2, a query's tree", "[sql][m3]")
         check(rs && rs->size() == 1 && (*rs)[0].get_if<ir::RelRange>(), "FROM t: a RelRange");
         // Read back: the AST names t.b and the outer t.a by their names now.
         auto back = l3::query_ast(*doc, sc);
-        check(back && (*back)->items.size() == 3 && (*back)->items[0].expr->qual == "public.t" && (*back)->items[0].expr->text == "b",
+        check(back && (*back)->items.size() == 3 && (*back)->items[0].expr->qual() == "public.t" && (*back)->items[0].expr->text() == "b",
               "read back: public.t.b");
     };
     auto r = db->exec("SELECT t.b, (SELECT c FROM u WHERE u.a = t.a), f(b) FROM t");

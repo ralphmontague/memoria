@@ -288,9 +288,9 @@ Expected<PlanP> Binder::select(const Query& q, Scope* parent, std::vector<BExprP
             if (text) view_text->star_text[uint32_t(it.pos)] = std::move(expanded);
             continue;
         }
-        if (it.expr->kind == EK::field && it.expr->star) {
+        if (it.expr->kind() == EK::field && it.expr->star()) {
             // (x).*: x's fields, each a column (PostgreSQL's expansion).
-            LOGOS_TRY(auto x, expr(*it.expr->args[0], s));
+            LOGOS_TRY(auto x, expr(it.expr->args()[0], s));
             if (x->type.id != TypeId::record || x->type.mod < 0) {
                 return sql_error("42809", std::format("type {} is not composite", tname(x->type)));
             }
@@ -303,8 +303,8 @@ Expected<PlanP> Binder::select(const Query& q, Scope* parent, std::vector<BExprP
             }
             continue;
         }
-        if (view_text && !view_depth_ && it.alias.empty() && it.expr->kind == EK::column && it.expr->pos) {
-            view_text->named_items.insert(uint32_t(it.expr->pos));   // H-R2: its name the column's
+        if (view_text && !view_depth_ && it.alias.empty() && it.expr->kind() == EK::column && it.expr->pos()) {
+            view_text->named_items.insert(uint32_t(it.expr->pos()));   // H-R2: its name the column's
         }
         LOGOS_TRY(auto e, expr(*it.expr, s));
         if (e->kind == BK::call && e->fn == Fn::array_ctor && e->type.id == TypeId::array && e->type.elem == TypeId::unknown && e->args.empty()) {
@@ -312,7 +312,7 @@ Expected<PlanP> Binder::select(const Query& q, Scope* parent, std::vector<BExprP
             return Unexpected(with_position(std::move(sql_error_detail_hint("42P18", "cannot determine type of empty array", "",
                                                                             "Explicitly cast to the desired type, for example ARRAY[]::integer[].")
                                                           .error()),
-                                            it.expr->pos));
+                                            it.expr->pos()));
         }
         names.push_back(it.alias.empty() ? col_name(*e, *it.expr) : it.alias);
         items.push_back(e);
@@ -342,7 +342,7 @@ Expected<PlanP> Binder::select(const Query& q, Scope* parent, std::vector<BExprP
     for (const auto& g: q.group) {
         LOGOS_TRY_VOID(no_other_constant(*g, "GROUP BY"));
         if (is_int_literal(*g)) {
-            const long n = std::strtol(g->text.c_str(), nullptr, 10);
+            const long n = std::strtol(std::string(g->text()).c_str(), nullptr, 10);
             if (n < 1 || size_t(n) > items.size()) {
                 return sql_error("42P10", std::format("GROUP BY position {} is not in select list", n));
             }
@@ -359,11 +359,11 @@ Expected<PlanP> Binder::select(const Query& q, Scope* parent, std::vector<BExprP
         auto e = expr(*g, s);
         s.aggs = saved;
         s.wins = &wins;
-        if (!e && g->kind == EK::column && g->qual.empty()) {
+        if (!e && g->kind() == EK::column && g->qual().empty()) {
             // An output column's name.
             bool found = false;
             for (size_t i = 0; i < names.size(); i++) {
-                if (names[i] == g->text && item_ast[i]) {
+                if (names[i] == g->text() && item_ast[i]) {
                     groups.push_back(items[i]);
                     resolved(g.get(), Resolution{.kind = Resolution::K::output, .col = int(i), .level = &q});   // M3 Q1
                     found = true;
@@ -423,23 +423,23 @@ Expected<PlanP> Binder::select(const Query& q, Scope* parent, std::vector<BExprP
         k.nulls_first = o.nulls == 0 ? o.desc : o.nulls == 1;
         LOGOS_TRY_VOID(no_other_constant(*o.expr, "ORDER BY"));
         if (is_int_literal(*o.expr)) {
-            const long n = std::strtol(o.expr->text.c_str(), nullptr, 10);
+            const long n = std::strtol(std::string(o.expr->text()).c_str(), nullptr, 10);
             if (n < 1 || size_t(n) > items.size()) {
                 return sql_error("42P10", std::format("ORDER BY position {} is not in select list", n));
             }
             k.col = int(n - 1);
         }
-        else if (o.expr->kind == EK::column && o.expr->qual.empty()) {
+        else if (o.expr->kind() == EK::column && o.expr->qual().empty()) {
             int found = -1, count = 0;
             for (size_t i = 0; i < names.size(); i++) {
-                if (names[i] == o.expr->text) {
+                if (names[i] == o.expr->text()) {
                     if (found < 0) found = int(i);
                     else if (items[i]->key != items[size_t(found)]->key) count++;
                 }
             }
             if (count > 0) {
-                return Unexpected(with_position(std::move(sql_error("42702", std::format("ORDER BY \"{}\" is ambiguous", o.expr->text)).error()),
-                                                o.expr->pos));
+                return Unexpected(with_position(std::move(sql_error("42702", std::format("ORDER BY \"{}\" is ambiguous", o.expr->text())).error()),
+                                                o.expr->pos()));
             }
             k.col = found;
             if (found >= 0) resolved(o.expr.get(), Resolution{.kind = Resolution::K::output, .col = found, .level = &q});   // M3 Q1
@@ -450,7 +450,7 @@ Expected<PlanP> Binder::select(const Query& q, Scope* parent, std::vector<BExprP
                 LOGOS_TRY(k.e, coerce(k.e, SqlType{TypeId::text}));
             }
         }
-        LOGOS_TRY_VOID(key_collation_ok(k.e ? *k.e : *items[size_t(k.col)], o.expr->pos));
+        LOGOS_TRY_VOID(key_collation_ok(k.e ? *k.e : *items[size_t(k.col)], o.expr->pos()));
         keys.push_back(std::move(k));
     }
 
@@ -459,7 +459,7 @@ Expected<PlanP> Binder::select(const Query& q, Scope* parent, std::vector<BExprP
     for (const auto& d: q.distinct_on) {
         LOGOS_TRY_VOID(no_other_constant(*d, "DISTINCT ON"));
         if (is_int_literal(*d)) {
-            const long n = std::strtol(d->text.c_str(), nullptr, 10);
+            const long n = std::strtol(std::string(d->text()).c_str(), nullptr, 10);
             if (n < 1 || size_t(n) > items.size()) {
                 return sql_error("42P10", std::format("SELECT DISTINCT ON position {} is not in select list", n));
             }
@@ -601,17 +601,17 @@ Expected<PlanP> Binder::select(const Query& q, Scope* parent, std::vector<BExprP
             const std::string name = text.substr(q1 + 1, q2 - q1 - 1);
             const size_t dot = name.rfind('.');
             const std::string col = dot == std::string::npos ? name : name.substr(dot + 1);
-            std::function<const Expr*(const Expr&)> find = [&](const Expr& x) -> const Expr* {
-                if (x.kind == EK::column && x.text == col) return &x;
-                for (const auto& a: x.args) {
+            std::function<ExprRef(ExprRef)> find = [&](ExprRef x) -> ExprRef {
+                if (x.kind() == EK::column && x.text() == col) return x;
+                for (const auto& a: x.args()) {
                     if (a) {
-                        if (auto r = find(*a)) return r;
+                        if (auto r = find(a)) return r;
                     }
                 }
-                if (x.else_) return find(*x.else_);
-                return nullptr;
+                if (x.else_()) return find(x.else_());
+                return {};
             };
-            if (auto at = find(*ast_)) return with_position(std::move(err), uint32_t(at->pos));
+            if (auto at = find(*ast_)) return with_position(std::move(err), uint32_t(at.pos()));
             return std::move(err);
         };
         for (size_t i = 0; i < items.size(); i++) {
@@ -995,15 +995,15 @@ Expected<PlanP> Binder::query(const Query& q, Scope* parent, std::vector<BExprP>
                     int col = -1;
                     LOGOS_TRY_VOID(no_other_constant(*o.expr, "ORDER BY"));
                     if (is_int_literal(*o.expr)) {
-                        const long n = std::strtol(o.expr->text.c_str(), nullptr, 10);
+                        const long n = std::strtol(std::string(o.expr->text()).c_str(), nullptr, 10);
                         if (n < 1 || size_t(n) > p->types.size()) {
                             return sql_error("42P10", std::format("ORDER BY position {} is not in select list", n));
                         }
                         col = int(n - 1);
                     }
-                    else if (o.expr->kind == EK::column && o.expr->qual.empty()) {
+                    else if (o.expr->kind() == EK::column && o.expr->qual().empty()) {
                         for (size_t i = 0; i < p->names.size(); i++) {
-                            if (p->names[i] == o.expr->text) {
+                            if (p->names[i] == o.expr->text()) {
                                 col = int(i);
                                 resolved(o.expr.get(), Resolution{.kind = Resolution::K::output, .col = col, .level = &q});   // M3 Q1
                                 break;
@@ -1173,7 +1173,7 @@ Expected<BExprP> Binder::array_assignment(BExprP a, BExprP v, std::span<const Ex
     return call(slice ? Fn::array_set_slice : Fn::array_set, a->type, std::move(args));
 }
 
-Expected<BExprP> Binder::bind_array_assignment(SqlType type, BExprP v, std::span<const ast::ExprP> subs, const std::string& col,
+Expected<BExprP> Binder::bind_array_assignment(SqlType type, BExprP v, std::span<const ExprH> subs, const std::string& col,
                                                BExprP base)
 {
     Scope s;
@@ -1535,22 +1535,22 @@ Expected<BExprP> Binder::bind_generated(const Table& t, size_t col, bool validat
         // H-R4: a system column other than tableoid too (cookDefault's).
         std::string bad, sys;
         ast::Pos bad_pos{}, sys_pos{};
-        auto walk = [&](this auto& self, const ast::Expr& x) -> void {
-            if (x.kind == ast::EK::column && bad.empty()) {
-                const int i = t.find(x.text);
+        auto walk = [&](this auto& self, ExprRef x) -> void {
+            if (x.kind() == ast::EK::column && bad.empty()) {
+                const int i = t.find(x.text());
                 if (i >= 0 && t.cols[size_t(i)].generated) {
-                    bad = x.text;
-                    bad_pos = x.pos;
+                    bad = x.text();
+                    bad_pos = x.pos();
                 }
-                if (i < 0 && sys.empty() && (x.text == "ctid" || x.text == "xmin" || x.text == "xmax" || x.text == "cmin" || x.text == "cmax")) {
-                    sys = x.text;
-                    sys_pos = x.pos;
+                if (i < 0 && sys.empty() && (x.text() == "ctid" || x.text() == "xmin" || x.text() == "xmax" || x.text() == "cmin" || x.text() == "cmax")) {
+                    sys = x.text();
+                    sys_pos = x.pos();
                 }
             }
-            for (const auto& a: x.args) {
-                if (a) self(*a);
+            for (const auto& a: x.args()) {
+                if (a) self(a);
             }
-            if (x.else_) self(*x.else_);
+            if (x.else_()) self(x.else_());
         };
         walk(*c.generated);
         if (!sys.empty()) {
@@ -1598,16 +1598,16 @@ Expected<BExprP> Binder::bind_generated(const Table& t, size_t col, bool validat
         find(*e);
         if (user) {
             ast::Pos at{};
-            auto where = [&](this auto& self, const ast::Expr& x) -> void {
+            auto where = [&](this auto& self, ExprRef x) -> void {
                 if (at) return;
-                if (x.kind == ast::EK::func && user->ufn && x.op == user->ufn->name) {
-                    at = x.pos;
+                if (x.kind() == ast::EK::func && user->ufn && x.op() == user->ufn->name) {
+                    at = x.pos();
                     return;
                 }
-                for (const auto& a: x.args) {
-                    if (a) self(*a);
+                for (const auto& a: x.args()) {
+                    if (a) self(a);
                 }
-                if (x.else_) self(*x.else_);
+                if (x.else_()) self(x.else_());
             };
             where(*c.generated);
             auto err = sql_error_detail("0A000", "generation expression uses user-defined function",
@@ -1958,13 +1958,13 @@ const char* Binder::view_level(const View& v, bool check_cols, ViewLevel& out)
         }
     }
     else {
-        auto walk = [&](auto& self, const Expr& e) -> void {
-            if (e.over) wins.emplace_back();
-            else if (e.kind == EK::func && sql_agg_of(e.op)) aggs.emplace_back();
-            for (const auto& a: e.args) {
-                if (a) self(self, *a);
+        auto walk = [&](auto& self, ExprRef e) -> void {
+            if (e.over()) wins.emplace_back();
+            else if (e.kind() == EK::func && sql_agg_of(e.op())) aggs.emplace_back();
+            for (const auto& a: e.args()) {
+                if (a) self(self, a);
             }
-            if (e.else_) self(self, *e.else_);
+            if (e.else_()) self(self, e.else_());
         };
         for (const auto& it: q.items) {
             if (it.expr) walk(walk, *it.expr);

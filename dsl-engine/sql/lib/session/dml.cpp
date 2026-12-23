@@ -23,7 +23,7 @@ namespace session_impl {
 
 // S6a: a DEFAULT's error placed (below).
 Error default_error(Error e, const Table& t, const Column& col, Ctx& ctx);
-Error set_error(Error e, const Table& t, int c, const std::vector<std::pair<std::string, ast::ExprP>>& sets, Ctx& ctx);
+Error set_error(Error e, const Table& t, int c, const std::vector<std::pair<std::string, ExprH>>& sets, Ctx& ctx);
 
 // A parameter's value for its type `t`: an untyped literal through the
 // type's input, a value of another type cast; as it is when `t` is unknown.
@@ -615,7 +615,7 @@ Expected<void> bind_conflict_update(Binder& b, const Table& t, const Stmt& s,
         for (const auto& x: sets) {
             if (x.first == i) return sql_error("42601", std::format("multiple assignments to same column \"{}\"", name));
         }
-        if (e->kind == ast::EK::default_) {
+        if (e->kind() == ast::EK::default_) {
             LOGOS_TRY(auto be, column_default(b, t.cols[size_t(i)]));
             sets.emplace_back(i, be);
             continue;
@@ -624,11 +624,11 @@ Expected<void> bind_conflict_update(Binder& b, const Table& t, const Stmt& s,
         // SET c[i] = v, c.f = v: c is the target's column, not excluded's
         // (the assignment's base qualified; G12).
         ast::ExprP se = e;
-        if (e->kind == ast::EK::func && (e->op == "\x01array_set" || e->op == "\x01field_set")) {
-            auto top = std::make_shared<ast::Expr>(*e);
+        if (e->kind() == ast::EK::func && (e->op() == "\x01array_set" || e->op() == "\x01field_set")) {
+            auto top = std::make_shared<ast::Expr>(*e.ast());
             ast::Expr* x = top.get();
             while (x->kind == ast::EK::func && (x->op == "\x01array_set" || x->op == "\x01field_set") && !x->args.empty()) {
-                auto c = std::make_shared<ast::Expr>(*x->args[0]);
+                auto c = std::make_shared<ast::Expr>(*x->args[0].ast());
                 x->args[0] = c;
                 x = c.get();
             }
@@ -652,14 +652,14 @@ Expected<void> bind_conflict_update(Binder& b, const Table& t, const Stmt& s,
 // (the planner's predicate_implied_by in its plain cases): each conjunct of
 // the predicate one of the WHERE's, or implied by one as `column op constant`
 // of the same column (a > 4 implies a > 3).
-void conjuncts(const ast::Expr& e, std::vector<const ast::Expr*>& r)
+void conjuncts(ExprRef e, std::vector<ExprRef>& r)
 {
-    if (e.kind == ast::EK::binary && e.op == "and") {
-        conjuncts(*e.args[0], r);
-        conjuncts(*e.args[1], r);
+    if (e.kind() == ast::EK::binary && e.op() == "and") {
+        conjuncts(e.args()[0], r);
+        conjuncts(e.args()[1], r);
         return;
     }
-    r.push_back(&e);
+    r.push_back(e);
 }
 
 struct ColumnBound {
@@ -667,25 +667,25 @@ struct ColumnBound {
     double c{};
 };
 
-std::optional<ColumnBound> column_bound(const ast::Expr& e)
+std::optional<ColumnBound> column_bound(ExprRef e)
 {
     static constexpr std::string_view ops[] = {"<", "<=", "=", ">=", ">"};
-    if (e.kind != ast::EK::binary || std::ranges::find(ops, std::string_view(e.op)) == std::end(ops)) return std::nullopt;
-    const ast::Expr* l = e.args[0].get();
-    const ast::Expr* r = e.args[1].get();
-    std::string op = e.op;
-    if (l->kind != ast::EK::column) {   // 3 < a: a > 3
+    if (e.kind() != ast::EK::binary || std::ranges::find(ops, std::string_view(e.op())) == std::end(ops)) return std::nullopt;
+    ExprRef l = e.args()[0];
+    ExprRef r = e.args()[1];
+    std::string op(e.op());
+    if (l.kind() != ast::EK::column) {   // 3 < a: a > 3
         std::swap(l, r);
         op = op == "<" ? ">" : op == "<=" ? ">=" : op == ">" ? "<" : op == ">=" ? "<=" : op;
     }
-    if (l->kind != ast::EK::column || !l->qual.empty()) return std::nullopt;
+    if (l.kind() != ast::EK::column || !l.qual().empty()) return std::nullopt;
     double sign = 1;
-    if (r->kind == ast::EK::unary && r->op == "-") {
+    if (r.kind() == ast::EK::unary && r.op() == "-") {
         sign = -1;
-        r = r->args[0].get();
+        r = r.args()[0];
     }
-    if (r->kind != ast::EK::literal || (r->lit != ast::Lit::integer && r->lit != ast::Lit::decimal)) return std::nullopt;
-    return ColumnBound{l->text, op, sign * std::strtod(r->text.c_str(), nullptr)};
+    if (r.kind() != ast::EK::literal || (r.lit() != ast::Lit::integer && r.lit() != ast::Lit::decimal)) return std::nullopt;
+    return ColumnBound{l.text(), op, sign * std::strtod(std::string(r.text()).c_str(), nullptr)};
 }
 
 bool bound_implies(const ColumnBound& t, const ColumnBound& p)
@@ -708,27 +708,27 @@ bool bound_implies(const ColumnBound& t, const ColumnBound& p)
     return false;
 }
 
-bool predicate_implied(const ast::Expr* where, const ast::Expr& pred, const Table& t)
+bool predicate_implied(ExprRef where, ExprRef pred, const Table& t)
 {
     if (!where) return false;
-    std::vector<const ast::Expr*> ts, ps;
-    conjuncts(*where, ts);
+    std::vector<ExprRef> ts, ps;
+    conjuncts(where, ts);
     conjuncts(pred, ps);
     // The conjuncts as trees over the table (D5): equal trees, one condition.
     const l3::Scope scope{&t};
     std::vector<std::optional<l3::Tree>> tt;
-    for (const ast::Expr* x: ts) {
-        auto r = l3::of(*x, scope);
+    for (ExprRef x: ts) {
+        auto r = l3::of(x, scope);
         tt.push_back(r ? std::optional<l3::Tree>(std::move(*r)) : std::nullopt);
     }
-    for (const ast::Expr* p: ps) {
-        auto pt = l3::of(*p, scope);
-        const auto pb = column_bound(*p);
+    for (ExprRef p: ps) {
+        auto pt = l3::of(p, scope);
+        const auto pb = column_bound(p);
         bool ok = false;
         for (size_t i = 0; i < ts.size(); i++) {
             if (pt && tt[i] && l3::equal(*tt[i], *pt)) ok = true;
             else if (pb) {
-                if (auto tb = column_bound(*ts[i]); tb && bound_implies(*tb, *pb)) ok = true;
+                if (auto tb = column_bound(ts[i]); tb && bound_implies(*tb, *pb)) ok = true;
             }
             if (ok) break;
         }
@@ -854,7 +854,7 @@ Expected<void> insert_on_conflict(Prepared& p, Ctx& ctx, Binder& b, Table& t, co
             if (!l3::same_set(ie, exprs)) continue;
             // Its predicate implied by the inference's: the same (the planner's
             // predicate_implied_by, its plain case).
-            if (ix->where && !predicate_implied(oc.index_where.get(), *ix->where, t)) continue;
+            if (ix->where && !predicate_implied(oc.index_where, *ix->where, t)) continue;
             derived_arbiters.push_back(ix);
             found = true;
         }
@@ -1154,18 +1154,18 @@ Expected<ast::ExprP> target_default(Binder&, const Column& col)
     if (!col.default_ || !ctx.st) return e;
     return placed_in_source(std::move(e), *ctx.st, *col.default_, RowRef{}, ctx,
                             std::format("default value of column \"{}\" of relation \"{}\"", col.name, t.name),
-                            [&](Binder& b, const ast::Expr& x) -> Expected<BExprP> {
+                            [&](Binder& b, ExprRef x) -> Expected<BExprP> {
                                 LOGOS_TRY(auto d, b.bind_scalar(x));
                                 return b.coerce_assign(d, col.type, col.name);
                             });
 }
 
 // S6a: an error of SET's value for column c: its default's when the SET is DEFAULT.
-[[gnu::noinline, gnu::cold]] Error set_error(Error e, const Table& t, int c, const std::vector<std::pair<std::string, ast::ExprP>>& sets, Ctx& ctx)
+[[gnu::noinline, gnu::cold]] Error set_error(Error e, const Table& t, int c, const std::vector<std::pair<std::string, ExprH>>& sets, Ctx& ctx)
 {
     if (c < 0 || size_t(c) >= t.cols.size()) return e;
     for (const auto& [name, x]: sets) {
-        if (x && x->kind == ast::EK::default_ && t.find(name) == c) return default_error(std::move(e), t, t.cols[size_t(c)], ctx);
+        if (x && x->kind() == ast::EK::default_ && t.find(name) == c) return default_error(std::move(e), t, t.cols[size_t(c)], ctx);
     }
     return e;
 }
@@ -2033,7 +2033,7 @@ Expected<void> run_insert(Prepared& p, Ctx& ctx)
                 return sql_error("42601", "VALUES lists must all be the same length");
             }
             if (row.size() > target.size()) {   // at the first one more (transformInsertRow's)
-                return sql_error_at("42601", "INSERT has more expressions than target columns", uint32_t(row[target.size()]->pos));
+                return sql_error_at("42601", "INSERT has more expressions than target columns", uint32_t(row[target.size()]->pos()));
             }
             if (row.size() < target.size()) {
                 return sql_error_at("42601", "INSERT has more target columns than expressions", col_at(row.size()));
@@ -2041,7 +2041,7 @@ Expected<void> run_insert(Prepared& p, Ctx& ctx)
             std::vector<BExprP> r;
             for (size_t i = 0; i < row.size(); i++) {
                 const auto& col = t->cols[size_t(target[i])];
-                if (row[i]->kind == ast::EK::default_) {
+                if (row[i]->kind() == ast::EK::default_) {
                     LOGOS_TRY(auto e, column_default(b, col));
                     r.push_back(e);
                     continue;
@@ -2063,9 +2063,9 @@ Expected<void> run_insert(Prepared& p, Ctx& ctx)
                 }
                 else {
                     LOGOS_TRY(e, b.coerce_assign(e, col.type, col.name));
-                    if (row[i]->kind == ast::EK::literal && row[i]->lit == ast::Lit::string && col.domain_elem) {
+                    if (row[i]->kind() == ast::EK::literal && row[i]->lit() == ast::Lit::string && col.domain_elem) {
                         // H-R3: an array of a domain's literal: array_in's domain_in at the parse.
-                        LOGOS_TRY_VOID(b.literal_domain_check(e, col.domain_elem, true, row[i]->pos));
+                        LOGOS_TRY_VOID(b.literal_domain_check(e, col.domain_elem, true, row[i]->pos()));
                     }
                 }
                 r.push_back(e);
@@ -2332,7 +2332,7 @@ Expected<void> run_insert(Prepared& p, Ctx& ctx)
                 auto v = eval(*r[j], RowRef{}, ctx);
                 if (!v) [[unlikely]] {
                     // S6a: a DEFAULT item's error, its column's default's.
-                    if (ri < q.values.size() && j < q.values[ri].size() && j < target.size() && q.values[ri][j]->kind == ast::EK::default_) {
+                    if (ri < q.values.size() && j < q.values[ri].size() && j < target.size() && q.values[ri][j]->kind() == ast::EK::default_) {
                         return Unexpected(default_error(std::move(v.error()), *t, t->cols[size_t(target[j])], ctx));
                     }
                     return Unexpected(std::move(v.error()));
@@ -2550,12 +2550,12 @@ Expected<bool> reads_from_query(const ast::Query* q, const FromScope& f0)
 
 // Whether a column reference is F's (`top`: the statement's own expression,
 // where an unqualified name of both is ambiguous).
-Expected<bool> from_column(const ast::Expr& e, const FromScope& f, bool top)
+Expected<bool> from_column(ExprRef e, const FromScope& f, bool top)
 {
-    if (!e.qual.empty()) return f.is_qual(e.qual);
-    if (!top || !f.cols.contains(e.text)) return false;
-    if (f.target.contains(e.text)) {
-        return sql_error_at("42702", std::format("column reference \"{}\" is ambiguous", e.text), e.pos);
+    if (!e.qual().empty()) return f.is_qual(e.qual());
+    if (!top || !f.cols.contains(e.text())) return false;
+    if (f.target.contains(e.text())) {
+        return sql_error_at("42702", std::format("column reference \"{}\" is ambiguous", e.text()), e.pos());
     }
     return true;
 }
@@ -2635,15 +2635,15 @@ struct Hider {
 
     static std::string hidden(size_t i) { return "\x01" "f" + std::to_string(i); }
 
-    ast::ExprP hide(const ast::Expr& e)
+    ast::ExprP hide(ExprRef e)
     {
-        const auto key = e.qual + "." + e.text;
+        const auto key = e.qual() + "." + e.text();
         auto it = by_name.find(key);
         if (it == by_name.end()) {
             it = by_name.emplace(key, sources.size()).first;
-            sources.push_back(column_ref(e.qual, e.text, e.pos));
+            sources.push_back(column_ref(e.qual(), e.text(), e.pos()));
         }
-        return column_ref({}, hidden(it->second), e.pos);
+        return column_ref({}, hidden(it->second), e.pos());
     }
 
     Expected<ast::ExprP> expr(const ast::ExprP& e, bool top)
@@ -2816,14 +2816,14 @@ Expected<std::unique_ptr<FromJoin>> plan_from(Binder& b, const ast::Stmt& s, con
     }
     r->where = and_of(own);
     for (auto& [name, e]: r->sets) {
-        if (e && e->kind != ast::EK::default_) { LOGOS_TRY(e, h.expr(e, true)); }
+        if (e && e->kind() != ast::EK::default_) { LOGOS_TRY(e, h.expr(e, true)); }
     }
     // RETURNING: a star the target's columns and F's (PostgreSQL's), each named.
     std::vector<ast::SelectItem> ret;
     for (const auto& item: s.returning) {
         if (!item.star) {
             ast::SelectItem c = item;
-            if (c.alias.empty() && c.expr->kind == ast::EK::column) c.alias = c.expr->text;
+            if (c.alias.empty() && c.expr->kind() == ast::EK::column) c.alias = c.expr->text();
             LOGOS_TRY(c.expr, h.expr(c.expr, true));
             ret.push_back(std::move(c));
             continue;
@@ -2869,9 +2869,9 @@ Expected<std::unique_ptr<FromJoin>> plan_from(Binder& b, const ast::Stmt& s, con
     if (q->items.empty()) {
         ast::SelectItem i;
         i.expr = std::make_shared<ast::Expr>();
-        i.expr->kind = ast::EK::literal;
-        i.expr->lit = ast::Lit::boolean;
-        i.expr->text = "true";
+        i.expr.ast()->kind = ast::EK::literal;
+        i.expr.ast()->lit = ast::Lit::boolean;
+        i.expr.ast()->text = "true";
         q->items.push_back(std::move(i));
     }
     auto target = std::make_shared<ast::TableRef>();
@@ -2978,7 +2978,7 @@ Expected<void> run_update_delete(Prepared& p, Ctx& ctx)
     for (size_t k = 0; k < s.sets.size(); k++) {
         const auto& e = s.sets[k].second;
         // (c[i] = v, c.f = v: its column first, transformAssignmentIndirection's.)
-        if (e->kind == ast::EK::default_ || (e->kind == ast::EK::func && (e->op == "\x01array_set" || e->op == "\x01field_set"))) continue;
+        if (e->kind() == ast::EK::default_ || (e->kind() == ast::EK::func && (e->op() == "\x01array_set" || e->op() == "\x01field_set"))) continue;
         LOGOS_TRY(values[k], b.bind_over_table(*e, *bt, s.alias, nullptr, "UPDATE"));
     }
     for (size_t k = 0; k < s.sets.size(); k++) {
@@ -2987,7 +2987,7 @@ Expected<void> run_update_delete(Prepared& p, Ctx& ctx)
         if (i < 0) {
             auto msg = std::format("column \"{}\" of relation \"{}\" does not exist", name, shape.name);
             // PostgreSQL's hint for SET t.c = v (t the target's name or alias).
-            const bool qualified = e->kind == ast::EK::func && e->op == "\x01field_set" && name == (s.alias.empty() ? s.name : s.alias);
+            const bool qualified = e->kind() == ast::EK::func && e->op() == "\x01field_set" && name == (s.alias.empty() ? s.name : s.alias);
             auto err = sql_error_detail_hint("42703", std::move(msg), "", qualified ? "SET target columns cannot be qualified with the relation name." : "");
             if (k < s.set_pos.size()) return Unexpected(with_position(std::move(err.error()), s.set_pos[k]));
             return err;
@@ -3005,7 +3005,7 @@ Expected<void> run_update_delete(Prepared& p, Ctx& ctx)
         for (const auto& x: sets) {
             if (x.first == i) return sql_error("42601", std::format("multiple assignments to same column \"{}\"", t->cols[size_t(i)].name));
         }
-        if (e->kind == ast::EK::default_) {
+        if (e->kind() == ast::EK::default_) {
             LOGOS_TRY(auto be, column_default(b, t->cols[size_t(i)]));
             sets.emplace_back(i, be);
             continue;
@@ -3014,7 +3014,7 @@ Expected<void> run_update_delete(Prepared& p, Ctx& ctx)
         if (!values[k]) { LOGOS_TRY(values[k], b.bind_over_table(*e, *bt, s.alias, nullptr, "UPDATE")); }
         auto co = b.coerce_assign(values[k], t->cols[size_t(i)].type, name);
         // H-R1: at the value (a sub-SELECT's column's: SET (a, b) = (SELECT ...)).
-        if (!co && e->pos && e->kind == ast::EK::func && e->op == "\x01multiassign") return Unexpected(with_position(std::move(co.error()), uint32_t(e->pos)));
+        if (!co && e->pos() && e->kind() == ast::EK::func && e->op() == "\x01multiassign") return Unexpected(with_position(std::move(co.error()), uint32_t(e->pos())));
         LOGOS_TRY(auto be, std::move(co));
         sets.emplace_back(i, be);
     }
@@ -3584,7 +3584,7 @@ Expected<void> run_merge(Prepared& p, Ctx& ctx)
             if (w.cond) {
                 cond = std::make_shared<ast::Expr>();
                 cond->kind = ast::EK::func;
-                cond->pos = w.cond->pos;
+                cond->pos = w.cond->pos();
                 cond->op = "\x01merge_when";
                 cond->args = {w.cond};
             }
@@ -3690,8 +3690,8 @@ Expected<void> run_merge(Prepared& p, Ctx& ctx)
         for (const auto& it: s.returning) {
             if (!it.star) {
                 ast::SelectItem c = it;
-                if (c.alias.empty() && c.expr->kind == ast::EK::column) c.alias = c.expr->text;
-                if (c.alias.empty() && c.expr->kind == ast::EK::func && c.expr->op == "merge_action") c.alias = "merge_action";
+                if (c.alias.empty() && c.expr->kind() == ast::EK::column) c.alias = c.expr->text();
+                if (c.alias.empty() && c.expr->kind() == ast::EK::func && c.expr->op() == "merge_action") c.alias = "merge_action";
                 c.expr = with_action(c.expr, word);
                 r.push_back(std::move(c));
                 continue;
@@ -3738,14 +3738,14 @@ Expected<void> run_merge(Prepared& p, Ctx& ctx)
                         for (size_t i = 0; i < t->cols.size() && i < w.values.size(); i++) cols.push_back(t->cols[i].name);
                     }
                     if (w.values.size() > cols.size()) {
-                        return sql_error_at("42601", "INSERT has more expressions than target columns", uint32_t(w.values[cols.size()]->pos));
+                        return sql_error_at("42601", "INSERT has more expressions than target columns", uint32_t(w.values[cols.size()]->pos()));
                     }
                     if (w.values.size() < cols.size()) {
                         const ast::Pos cp = w.values.size() < w.col_pos.size() ? w.col_pos[w.values.size()] : at;
                         return sql_error_at("42601", "INSERT has more target columns than expressions", uint32_t(cp));
                     }
                     for (size_t i = 0; i < cols.size(); i++) {
-                        if (w.values[i]->kind == ast::EK::default_) continue;
+                        if (w.values[i]->kind() == ast::EK::default_) continue;
                         ns->cols.push_back(cols[i]);
                         ast::SelectItem it;
                         it.expr = w.values[i];

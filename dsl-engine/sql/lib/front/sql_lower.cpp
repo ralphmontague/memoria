@@ -107,9 +107,9 @@ public:
             if (r.back()) r.back()->truncated = std::move(tr.messages);
         }
         // `?` is numbered by its place in the script.
-        std::ranges::stable_sort(qparams_, {}, [](const auto& p) { return p->pos; });
+        std::ranges::stable_sort(qparams_, {}, [](const auto& p) { return p->pos(); });
         int n = 1;
-        for (auto& p: qparams_) p->param = n++;
+        for (auto& p: qparams_) p.ast()->param = n++;
         return r;
     }
 
@@ -671,9 +671,9 @@ private:
         return e;
     }
 
-    std::vector<ExprP> exprs(AnyVal list)
+    std::vector<ExprH> exprs(AnyVal list)
     {
-        std::vector<ExprP> r;
+        std::vector<ExprH> r;
         for (AnyVal x: items_of(list)) r.push_back(expr(x));
         return r;
     }
@@ -738,9 +738,9 @@ private:
     }
 
     // A call's arguments (call_args): named ones' names, the VARIADIC one's index.
-    std::vector<ExprP> call_args(AnyVal list, std::vector<std::string>& names, std::vector<Pos>& name_pos, int& variadic)
+    std::vector<ExprH> call_args(AnyVal list, std::vector<std::string>& names, std::vector<Pos>& name_pos, int& variadic)
     {
-        std::vector<ExprP> r;
+        std::vector<ExprH> r;
         for (AnyVal x: items_of(list)) {
             if (code_of(x) == T::NAMED_ARG) {
                 names.resize(r.size());
@@ -783,7 +783,7 @@ private:
         return op == "!=" ? std::string("<>") : op;
     }
 
-    ExprP func(std::string name, Pos p, std::vector<ExprP> args)
+    ExprP func(std::string name, Pos p, std::vector<ExprH> args)
     {
         auto e = node(EK::func, p);
         e->op = std::move(name);
@@ -974,7 +974,7 @@ private:
                 auto e2 = node(EK::binary, e->pos);
                 e2->op = e->negated ? "!~" : "~";
                 e2->args.push_back(std::move(e->args[0]));
-                std::vector<ExprP> fa;
+                std::vector<ExprH> fa;
                 fa.push_back(expr(get(n, T::RHS)));
                 if (has(n, T::ESCAPE)) fa.push_back(expr(get(n, T::ESCAPE)));
                 e2->args.push_back(func("similar_to_escape", e->pos, std::move(fa)));
@@ -1005,10 +1005,10 @@ private:
         case T::PAREN: {
             auto xs = exprs(get(n, T::ITEMS));
             if (xs.size() == 1) {
-                xs[0]->parens = true;
-                return xs[0];
+                xs[0].ast()->parens = true;
+                return xs[0].ast();
             }
-            auto e = node(EK::row, xs[0]->pos);
+            auto e = node(EK::row, xs[0]->pos());
             e->args = std::move(xs);
             e->parens = true;   // (a, b): a row written without ROW
             return e;
@@ -1043,7 +1043,7 @@ private:
             // rewrite), at AT.
             auto base = expr(get(n, T::VALUE));
             const Pos at = op_pos(get(n, T::VALUE), base->pos);
-            std::vector<ExprP> args;
+            std::vector<ExprH> args;
             if (has(n, T::RHS)) args.push_back(expr(get(n, T::RHS)));
             args.push_back(std::move(base));
             auto e = func("timezone", at, std::move(args));
@@ -1061,7 +1061,7 @@ private:
         }
         case T::ROW: {
             auto xs = exprs(get(n, T::ARGS));
-            auto e = node(EK::row, xs.empty() ? 0 : xs[0]->pos);
+            auto e = node(EK::row, xs.empty() ? 0 : xs[0]->pos());
             e->args = std::move(xs);
             return e;
         }
@@ -1316,7 +1316,7 @@ private:
     {
         const auto spec = lower(text_of(get(n, T::OP)));
         AnyVal a = get(n, T::ARGS);
-        std::vector<ExprP> strs;
+        std::vector<ExprH> strs;
         ExprP chars;
         if (!has(a, T::VALUE)) {
             strs = exprs(get(a, T::ARGS));
@@ -1388,9 +1388,9 @@ private:
             // Not a form of SQL's: a function of that name never takes it.
             return func(name + " " + kw, p, std::move(args));
         }
-        if (name == "position" && keyword_form == false && schema.empty() && args.size() == 1 && !args[0]->negated &&
-            ((args[0]->kind == EK::in_list && args[0]->args.size() == 2) ||
-             (args[0]->kind == EK::in_query && args[0]->op.empty() && args[0]->query))) {
+        if (name == "position" && keyword_form == false && schema.empty() && args.size() == 1 && !args[0]->negated() &&
+            ((args[0]->kind() == EK::in_list && args[0]->args().size() == 2) ||
+             (args[0]->kind() == EK::in_query && args[0]->op().empty() && args[0]->query()))) {
             // POSITION((a) IN (s)), as PostgreSQL's ruleutils prints it: the argument
             // read as a's IN list (or IN query). gram.y's position(b_expr IN b_expr) has
             // no other reading, and no function position takes one argument: s is the
@@ -1408,10 +1408,10 @@ private:
             e->sql_syntax = true;
             return e;
         }
-        if (name == "normalize" && schema.empty() && args.size() == 2 && args[1]->kind == EK::column && args[1]->qual.empty()) {
+        if (name == "normalize" && schema.empty() && args.size() == 2 && args[1]->kind() == EK::column && args[1]->qual().empty()) {
             // G15: NORMALIZE(s, form): the form a word (gram.y's unicode_normal_form).
-            const std::string f = lower(args[1]->text);
-            if (f == "nfc" || f == "nfd" || f == "nfkc" || f == "nfkd") args[1] = literal(Lit::string, args[1]->pos, f);
+            const std::string f = lower(args[1]->text());
+            if (f == "nfc" || f == "nfd" || f == "nfkc" || f == "nfkd") args[1] = literal(Lit::string, args[1]->pos(), f);
         }
         auto e = func(std::move(name), p, std::move(args));
         e->sql_syntax = keyword_form && (e->op == "extract" || e->op == "pg_collation_for");
@@ -3248,7 +3248,7 @@ private:
                     s->col_subs.resize(s->cols.size());
                     for (AnyVal sub: items_of(get(c, T::ARGS))) {
                         s->col_subs.back().push_back(subscript_spec(sub));
-                        s->col_subs.back().back()->pos = pos(get(c, T::NAME));   // the assignment's errors at the column
+                        s->col_subs.back().back().ast()->pos = pos(get(c, T::NAME));   // the assignment's errors at the column
                     }
                 }
                 else {
@@ -3425,9 +3425,9 @@ private:
 
     // The SET list's assignments and their positions (set_pos_, a column's).
     std::vector<uint32_t> set_pos_;
-    std::vector<std::pair<std::string, ExprP>> sets(AnyVal list)
+    std::vector<std::pair<std::string, ExprH>> sets(AnyVal list)
     {
-        std::vector<std::pair<std::string, ExprP>> r;
+        std::vector<std::pair<std::string, ExprH>> r;
         set_pos_.clear();
         for (AnyVal i: items_of(list)) {
             if (has(i, T::COLS)) {
@@ -3464,7 +3464,7 @@ private:
                     for (size_t k = 0; k < cols.size(); k++) {
                         // At its column's expression (a coercion's error), as PostgreSQL's.
                         uint32_t at_k = value->pos;
-                        if (value->query && k < value->query->items.size() && value->query->items[k].expr) at_k = value->query->items[k].expr->pos;
+                        if (value->query && k < value->query->items.size() && value->query->items[k].expr) at_k = value->query->items[k].expr->pos();
                         auto e = node(EK::func, at_k);
                         e->op = "\x01multiassign";
                         e->text = std::format("{}/{}", k, cols.size());
@@ -3489,7 +3489,7 @@ private:
                 auto e = node(EK::func, pos(get(i, T::NAME)));
                 e->op = "\x01array_set";
                 ExprP base;
-                if (prev != r.end()) base = prev->second;
+                if (prev != r.end()) base = prev->second.ast();
                 else {
                     base = node(EK::column, pos(get(i, T::NAME)));
                     base->text = name;
@@ -3497,7 +3497,7 @@ private:
                 e->args = {base, value};
                 for (AnyVal sub: items_of(get(i, T::ARGS))) {
                     e->args.push_back(subscript_spec(sub));
-                    e->args.back()->pos = pos(get(i, T::NAME));   // the assignment's errors at the column
+                    e->args.back().ast()->pos = pos(get(i, T::NAME));   // the assignment's errors at the column
                 }
                 if (prev != r.end()) prev->second = e;
                 else r.emplace_back(std::move(name), e);
@@ -3508,10 +3508,10 @@ private:
                 // binder's "\x01field_set"); a column's fields set one after another.
                 // H-R3: SET c.f.g = v: c's f replaced by (c).f with its g replaced.
                 auto prev = std::ranges::find_if(r, [&](const auto& x) {
-                    return x.first == name && x.second->kind == EK::func && x.second->op == "\x01field_set";
+                    return x.first == name && x.second->kind() == EK::func && x.second->op() == "\x01field_set";
                 });
                 ExprP base;
-                if (prev != r.end()) base = prev->second;
+                if (prev != r.end()) base = prev->second.ast();
                 else {
                     base = node(EK::column, pos(get(i, T::NAME)));
                     base->text = name;
@@ -3552,7 +3552,7 @@ private:
                 c->cols.push_back(x ? std::string() : ident(get(k, T::NAME)));
                 c->exprs.push_back(std::move(x));
             }
-            if (std::ranges::all_of(c->exprs, [](const ExprP& x) { return !x; })) c->exprs.clear();
+            if (std::ranges::all_of(c->exprs, [](const ExprH& x) { return !x; })) c->exprs.clear();
             c->index_where = opt_expr(get(t, T::WHERE));
         }
         if (code_of(t) == T::CONFLICT_CONSTRAINT) c->constraint = ident(get(t, T::NAME));
@@ -3946,8 +3946,8 @@ private:
             if (has(e, T::VALUE)) k.expr = stored(get(e, T::VALUE));
             else k.col = ident(get(e, T::NAME));
             // "(column)": a column's key (ComputePartitionAttrs' simple Var).
-            if (k.expr && k.expr->kind == EK::column && k.expr->qual.empty() && k.expr->args.empty()) {
-                k.col = k.expr->text;
+            if (k.expr && k.expr->kind() == EK::column && k.expr->qual().empty() && k.expr->args().empty()) {
+                k.col = k.expr->text();
                 k.expr = nullptr;
             }
             if (has(e, T::RHS)) k.collation = collation_text(get(get(e, T::RHS), T::NAME));
@@ -4212,7 +4212,7 @@ private:
 
     std::string_view src_;
     std::string_view orig_;
-    std::vector<ExprP> qparams_;
+    std::vector<ExprH> qparams_;
 };
 
 // The token after `offset` (PostgreSQL names the token where the parse failed,

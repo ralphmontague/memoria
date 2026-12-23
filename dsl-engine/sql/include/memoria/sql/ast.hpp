@@ -17,21 +17,26 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
+#include <format>
 #include <memory>
 #include <optional>
 #include <map>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace memoria::sql::ast {
 
 struct Expr;
 struct JsonClause;
+struct OrderItem;
+struct WindowDef;
 struct Query;
 struct TableRef;
-using ExprP = std::shared_ptr<Expr>;
+using ExprP = std::shared_ptr<Expr>;   // a maker's node; the AST holds it as an ExprH (M4 B2c1)
 using QueryP = std::shared_ptr<Query>;
 using TableRefP = std::shared_ptr<TableRef>;
 
@@ -88,8 +93,178 @@ enum class EK: uint8_t {
 
 enum class Lit: uint8_t { null, integer, decimal, string, boolean, bitstr /* PB3: bit_in's input, b0101 or x1F */ };
 
+}   // namespace memoria::sql::ast
+
+namespace memoria::sql {
+
+class ExprH;
+
+// An expression's name or text as ExprRef gives it: a string_view (L2's strings are the
+// document's) that reads as a std::string where the code it replaced kept one (a copy, a
+// concatenation, a std::format argument).
+struct TextRef: std::string_view {
+    using std::string_view::string_view;
+    TextRef(std::string_view s) noexcept: std::string_view(s) {}
+    operator std::string() const { return std::string(std::string_view(*this)); }
+
+    friend std::string operator+(const char* a, TextRef b) { return std::string(a).append(b); }
+    friend std::string operator+(TextRef a, const char* b) { return std::string(a).append(b); }
+    friend std::string operator+(char a, TextRef b) { return std::string(1, a).append(b); }
+    friend std::string operator+(TextRef a, char b) { return std::string(a) += b; }
+    friend std::string operator+(const std::string& a, TextRef b) { return std::string(a).append(b); }
+    friend std::string operator+(std::string&& a, TextRef b) { return std::move(a.append(b)); }
+    friend std::string operator+(TextRef a, const std::string& b) { return std::string(a).append(b); }
+    friend std::string operator+(TextRef a, TextRef b) { return std::string(a).append(b); }
+};
+
+// M4 B2a (docs/sql-binder-writ-design.md, "B2's reading interface"): the binder's
+// reading of an expression. ExprRef has ast::Expr's fields as accessors of the same
+// names; it borrows (the statement outlives the bind). Until B2c2 it holds a pointer to
+// an ast::Expr, made implicitly of one; from B2c2 it may hold an L2 node, args() reading
+// the item's fields in ast::Expr's order.
+class ExprRef {
+public:
+    ExprRef() = default;
+    ExprRef(const ast::Expr& e) noexcept: e_(&e) {}   // implicit: what has not moved passes an ast::Expr
+    ExprRef(const ast::ExprP& e) noexcept: e_(e.get()) {}
+
+    explicit operator bool() const noexcept { return e_ != nullptr; }
+    // A handle's address is not the expression's identity (a map keyed by &e would key
+    // by the handle): id() is.
+    void operator&() const = delete("an ExprRef's identity is id(), not its address");
+    // Identity: the binder's maps of expressions key by it.
+    const void* id() const noexcept { return e_; }
+    friend bool operator==(ExprRef a, ExprRef b) noexcept { return a.e_ == b.e_; }
+
+    // An absent operand (a CASE without an operand, an open slice's bound) is a null one.
+    class Args {
+    public:
+        class iterator {
+        public:
+            using value_type = ExprRef;
+            using difference_type = std::ptrdiff_t;
+            iterator() = default;
+            explicit iterator(const ExprH* p) noexcept: p_(p) {}
+            ExprRef operator*() const noexcept;
+            iterator& operator++() noexcept;
+            iterator operator++(int) noexcept
+            {
+                auto r = *this;
+                ++*this;
+                return r;
+            }
+            friend bool operator==(iterator a, iterator b) noexcept { return a.p_ == b.p_; }
+
+        private:
+            const ExprH* p_{};
+        };
+
+        explicit Args(const std::vector<ExprH>& v) noexcept: v_(&v) {}
+        size_t size() const noexcept;
+        bool empty() const noexcept { return size() == 0; }
+        ExprRef operator[](size_t i) const noexcept;
+        ExprRef front() const noexcept { return (*this)[0]; }
+        ExprRef back() const noexcept { return (*this)[size() - 1]; }
+        iterator begin() const noexcept;
+        iterator end() const noexcept;
+
+    private:
+        const std::vector<ExprH>* v_;
+    };
+
+    ast::EK kind() const noexcept;
+    ast::Pos pos() const noexcept;
+    ast::Pos op_pos() const noexcept;
+    ast::Lit lit() const noexcept;
+    TextRef text() const noexcept;
+    TextRef qual() const noexcept;
+    TextRef op() const noexcept;
+    Args args() const noexcept;
+    ExprRef else_() const noexcept;
+    const ast::QueryP& query() const noexcept;
+    const ast::TypeName& type() const noexcept;
+    int param() const noexcept;
+    bool distinct() const noexcept;
+    bool star() const noexcept;
+    bool negated() const noexcept;
+    bool symmetric() const noexcept;
+    bool parens() const noexcept;
+    bool sql_syntax() const noexcept;
+    const std::shared_ptr<ast::WindowDef>& over() const noexcept;
+    ExprRef filter() const noexcept;
+    const std::shared_ptr<ast::JsonClause>& json() const noexcept;
+    const std::vector<ast::OrderItem>& agg_order() const noexcept;
+    bool within_group() const noexcept;
+    const std::vector<std::string>& arg_names() const noexcept;
+    const std::vector<ast::Pos>& arg_name_pos() const noexcept;
+    int variadic() const noexcept;
+    const std::shared_ptr<const std::string>& src() const noexcept;
+
+    // B2a's and B2b's way to what has not moved; gone in B2c4.
+    const ast::Expr& ast() const noexcept;
+
+private:
+    const ast::Expr* e_{};
+};
+
+
+// M4 B2c1: an expression as the AST's containers hold it (a query's WHERE, a select
+// item, a column's DEFAULT, ...): its owner and its ExprRef. `->` and `*` read it as an
+// ExprRef; ast() is the node for the makers that change it, until B2c3.
+class ExprH {
+public:
+    ExprH() = default;
+    ExprH(std::nullptr_t) noexcept {}
+    ExprH(ast::ExprP e) noexcept: p_(std::move(e)), r_(p_) {}   // implicit: a maker's node
+    ExprH& operator=(ast::ExprP e) noexcept
+    {
+        p_ = std::move(e);
+        r_ = ExprRef(p_);
+        return *this;
+    }
+    ExprH& operator=(std::nullptr_t) noexcept
+    {
+        p_.reset();
+        r_ = ExprRef();
+        return *this;
+    }
+
+    explicit operator bool() const noexcept { return bool(r_); }
+    const ExprRef& operator*() const noexcept { return r_; }
+    const ExprRef* operator->() const noexcept { return std::addressof(r_); }
+    operator ExprRef() const noexcept { return r_; }
+    ExprRef ref() const noexcept { return r_; }
+
+    // B2c1–B2c3: the node, for its makers and for what keeps an ast::ExprP (the catalog's
+    // definitions) until they move (gone in B2c4).
+    const ast::ExprP& ast() const noexcept { return p_; }
+    operator const ast::ExprP&() const noexcept { return p_; }
+    const ast::Expr* get() const noexcept { return p_.get(); }
+
+private:
+    ast::ExprP p_;
+    ExprRef r_;
+};
+
+// ExprRef::Args' members that need ExprH complete.
+inline ExprRef::Args::iterator& ExprRef::Args::iterator::operator++() noexcept
+{
+    ++p_;
+    return *this;
+}
+inline size_t ExprRef::Args::size() const noexcept { return v_->size(); }
+inline ExprRef::Args::iterator ExprRef::Args::begin() const noexcept { return iterator(v_->data()); }
+inline ExprRef::Args::iterator ExprRef::Args::end() const noexcept { return iterator(v_->data() + v_->size()); }
+
+}   // namespace memoria::sql
+
+template <>
+struct std::formatter<memoria::sql::TextRef, char>: std::formatter<std::string_view, char> {};
+
+namespace memoria::sql::ast {
+
 struct OrderItem {
-    ExprP expr;
+    ExprH expr;
     bool desc{};
     int nulls{};   // 0 default, 1 first, 2 last
 };
@@ -100,7 +275,7 @@ enum class BoundKind: uint8_t { unbounded_preceding, preceding, current, followi
 
 struct FrameBound {
     BoundKind kind{BoundKind::current};
-    std::shared_ptr<Expr> n;
+    ExprH n;
     uint32_t pos{};   // H-R6: the bound's (gram.y's frame_bound location, its errors')
 };
 
@@ -108,7 +283,7 @@ enum class FrameMode: uint8_t { none, rows, range, groups };
 
 // OVER (PARTITION BY ... ORDER BY ... frame).
 struct WindowDef {
-    std::vector<std::shared_ptr<Expr>> partition;
+    std::vector<ExprH> partition;
     std::vector<OrderItem> order;
     FrameMode mode{FrameMode::none};
     FrameBound start{BoundKind::unbounded_preceding, nullptr};
@@ -130,8 +305,8 @@ struct Expr {
     std::string text;      // literal's text (a string without quotes), the column's name
     std::string qual;      // a column's qualifier
     std::string op;        // an operator or a function's name, lower case
-    std::vector<ExprP> args;
-    ExprP else_;
+    std::vector<ExprH> args;
+    ExprH else_;
     QueryP query;
     TypeName type;
     int param{};
@@ -145,7 +320,7 @@ struct Expr {
     // (M3 Q7: printed so, as ruleutils' COERCE_SQL_SYNTAX).
     bool sql_syntax{};
     std::shared_ptr<WindowDef> over;   // a window function's
-    std::shared_ptr<Expr> filter;      // an aggregate's FILTER (WHERE ...)
+    ExprH filter;      // an aggregate's FILTER (WHERE ...)
     std::shared_ptr<JsonClause> json;  // EK::json_ctor's, EK::is_json's
     std::vector<OrderItem> agg_order;  // an aggregate's ORDER BY
     bool within_group{};               // G18: agg_order written as WITHIN GROUP (ORDER BY ...)
@@ -158,6 +333,47 @@ struct Expr {
     // written (its errors placed in it, when it still binds to what the expression does).
     std::shared_ptr<const std::string> src;
 };
+
+}   // namespace memoria::sql::ast
+
+namespace memoria::sql {
+
+// ExprRef's accessors, ast::Expr complete.
+inline ast::EK ExprRef::kind() const noexcept { return e_->kind; }
+inline ast::Pos ExprRef::pos() const noexcept { return e_->pos; }
+inline ast::Pos ExprRef::op_pos() const noexcept { return e_->op_pos; }
+inline ast::Lit ExprRef::lit() const noexcept { return e_->lit; }
+inline TextRef ExprRef::text() const noexcept { return std::string_view(e_->text); }
+inline TextRef ExprRef::qual() const noexcept { return std::string_view(e_->qual); }
+inline TextRef ExprRef::op() const noexcept { return std::string_view(e_->op); }
+inline ExprRef::Args ExprRef::args() const noexcept { return Args(e_->args); }
+inline ExprRef ExprRef::else_() const noexcept { return ExprRef(e_->else_); }
+inline const ast::QueryP& ExprRef::query() const noexcept { return e_->query; }
+inline const ast::TypeName& ExprRef::type() const noexcept { return e_->type; }
+inline int ExprRef::param() const noexcept { return e_->param; }
+inline bool ExprRef::distinct() const noexcept { return e_->distinct; }
+inline bool ExprRef::star() const noexcept { return e_->star; }
+inline bool ExprRef::negated() const noexcept { return e_->negated; }
+inline bool ExprRef::symmetric() const noexcept { return e_->symmetric; }
+inline bool ExprRef::parens() const noexcept { return e_->parens; }
+inline bool ExprRef::sql_syntax() const noexcept { return e_->sql_syntax; }
+inline const std::shared_ptr<ast::WindowDef>& ExprRef::over() const noexcept { return e_->over; }
+inline ExprRef ExprRef::filter() const noexcept { return ExprRef(e_->filter); }
+inline const std::shared_ptr<ast::JsonClause>& ExprRef::json() const noexcept { return e_->json; }
+inline const std::vector<ast::OrderItem>& ExprRef::agg_order() const noexcept { return e_->agg_order; }
+inline bool ExprRef::within_group() const noexcept { return e_->within_group; }
+inline const std::vector<std::string>& ExprRef::arg_names() const noexcept { return e_->arg_names; }
+inline const std::vector<ast::Pos>& ExprRef::arg_name_pos() const noexcept { return e_->arg_name_pos; }
+inline int ExprRef::variadic() const noexcept { return e_->variadic; }
+inline const std::shared_ptr<const std::string>& ExprRef::src() const noexcept { return e_->src; }
+inline const ast::Expr& ExprRef::ast() const noexcept { return *e_; }
+inline ExprRef ExprRef::Args::iterator::operator*() const noexcept { return p_->ref(); }
+inline ExprRef ExprRef::Args::operator[](size_t i) const noexcept { return (*v_)[i].ref(); }
+
+}   // namespace memoria::sql
+
+namespace memoria::sql::ast {
+
 
 // SQL/JSON's FORMAT JSON [ENCODING e] (J4.1); `json` false: none given.
 struct JsonFormat {
@@ -195,7 +411,7 @@ struct JsonClause {
 };
 
 struct SelectItem {
-    ExprP expr;           // null for a star
+    ExprH expr;           // null for a star
     std::string alias;
     bool star{};
     std::string star_qual;   // a relation's name or alias; schema.table for a qualified one
@@ -211,20 +427,20 @@ struct JsonTableCol {
     Pos pos{};           // the name's
     // value, exists: JSON_VALUE (FORMAT JSON's, a wrapper's or quotes' JSON_QUERY),
     // JSON_EXISTS of the row's item (args[0] none) by the column's path.
-    ExprP fn;
+    ExprH fn;
     std::string path;    // NESTED's
     Pos path_pos{};
     std::vector<JsonTableCol> cols;   // NESTED's
 };
 
 struct JsonTable {
-    ExprP context;
+    ExprH context;
     JsonFormat format;
-    ExprP path;                 // a string literal (gram.y checks it)
+    ExprH path;                 // a string literal (gram.y checks it)
     std::string path_name;
     Pos name_pos{};
     std::vector<std::string> names;    // PASSING's
-    std::vector<ExprP> passing;
+    std::vector<ExprH> passing;
     std::vector<JsonFormat> formats;   // PASSING's
     JsonClause::Behavior on_error;
     std::vector<JsonTableCol> cols;
@@ -241,11 +457,11 @@ struct TableRef {
     QueryP query;
     JoinKind join{};
     TableRefP left, right;
-    ExprP on;
+    ExprH on;
     std::vector<std::string> using_cols;
     bool natural{};
     bool lateral{};   // a LATERAL subquery: it sees the FROM's items before it
-    std::vector<ExprP> args;   // a function's (name): LATERAL as PostgreSQL's
+    std::vector<ExprH> args;   // a function's (name): LATERAL as PostgreSQL's
     std::vector<std::string> arg_names;   // as Expr's
     std::vector<Pos> arg_name_pos;
     int variadic = -1;
@@ -283,23 +499,23 @@ struct Query {
     QueryP left, right;
 
     bool is_values{};
-    std::vector<std::vector<ExprP>> values;
+    std::vector<std::vector<ExprH>> values;
 
     bool distinct{};
-    std::vector<ExprP> distinct_on;
+    std::vector<ExprH> distinct_on;
     std::vector<SelectItem> items;
     std::vector<TableRefP> from;
-    ExprP where;
-    std::vector<ExprP> group;
+    ExprH where;
+    std::vector<ExprH> group;
     // ROLLUP, CUBE, GROUPING SETS (V6): the sets of `group`'s indexes, their
     // concatenations already crossed; empty: a plain GROUP BY.
     std::vector<std::vector<int>> grouping_sets;
-    ExprP having;
+    ExprH having;
     // G8: WINDOW name AS (...), in order.
     std::vector<std::pair<std::string, std::shared_ptr<WindowDef>>> windows;
 
     std::vector<OrderItem> order;
-    ExprP limit, offset;
+    ExprH limit, offset;
     bool with_ties{};   // FETCH FIRST ... WITH TIES: the rows tied with the last given too (X-R4)
     std::vector<Cte> with;
     bool recursive{};
@@ -340,12 +556,12 @@ struct ColumnDef {
     std::string nn_name;   // CONSTRAINT name NOT NULL: its name (empty: the default)
     bool primary{};
     bool unique{};
-    ExprP default_;
+    ExprH default_;
     // SQ3: GENERATED ALWAYS ('a') | BY DEFAULT ('d') AS IDENTITY, its sequence's options.
     char identity{};
     std::vector<SeqOpt> identity_opts;
     // G4: GENERATED ALWAYS AS (expr) STORED ('s') | VIRTUAL ('v', PostgreSQL 18's default).
-    ExprP generated;
+    ExprH generated;
     char gen_kind{};
 };
 
@@ -487,13 +703,13 @@ struct RoleOpt {
 // empty, default_values), 'n' DO NOTHING.
 struct MergeWhen {
     char match{};
-    std::shared_ptr<struct Expr> cond;
+    ExprH cond;
     char action{};
-    std::vector<std::pair<std::string, std::shared_ptr<struct Expr>>> sets;
+    std::vector<std::pair<std::string, ExprH>> sets;
     std::vector<Pos> set_pos;
     std::vector<std::string> cols;
     std::vector<Pos> col_pos;
-    std::vector<std::shared_ptr<struct Expr>> values;
+    std::vector<ExprH> values;
     bool default_values{};
     char overriding{};
     Pos pos{};
@@ -551,7 +767,7 @@ inline constexpr uint32_t LikeDefaults = 1, LikeConstraints = 2, LikeIndexes = 4
 
 struct CheckDef {
     std::string name;
-    ExprP expr;
+    ExprH expr;
     bool not_valid{};   // P1c1: a partition's SQL's NOT VALID (PostgreSQL's CREATE TABLE ignores it)
 };
 
@@ -559,7 +775,7 @@ struct CheckDef {
 // expression, its COLLATE and operator class as written.
 struct PartKeyDef {
     std::string col;          // empty: `expr`
-    ExprP expr;
+    ExprH expr;
     std::string collation;    // COLLATE's (qualified as written: "schema.name")
     std::string opclass;
     Pos pos{};
@@ -574,7 +790,7 @@ struct PartSpecDef {
 struct PartBoundDef {
     char kind{};
     Pos pos{};
-    std::vector<ExprP> values, lower, upper;
+    std::vector<ExprH> values, lower, upper;
     // (name, (value, its position)) as written; the value -2: signed, -3: no
     // integer constant (hash_text[i] its text), the position then the value's.
     std::vector<std::pair<std::string, std::pair<int64_t, Pos>>> hash;
@@ -610,7 +826,7 @@ struct FnArgDef {
     std::string name;
     TypeName type;
     std::string type_schema;   // a schema-qualified type's (a table's row type)
-    ExprP def;
+    ExprH def;
     std::string def_text;      // the DEFAULT as written
     Pos pos{};
     Pos type_pos{};
@@ -629,7 +845,7 @@ struct FnDef {
     std::string language;                 // lower case; empty: not given
     std::vector<std::string> as;          // AS 'body' | AS 'file', 'symbol'
     Pos body_pos{};                       // the AS string's position
-    ExprP return_expr;                    // RETURN expr (an SQL-standard body)
+    ExprH return_expr;                    // RETURN expr (an SQL-standard body)
     std::string return_text;
     std::vector<std::shared_ptr<struct Stmt>> atomic;   // BEGIN ATOMIC ... END
     bool has_atomic{};
@@ -659,7 +875,7 @@ struct TriggerDef {
     uint8_t events{};                     // TrigInsert | ...
     std::vector<std::string> update_cols; // UPDATE OF
     bool row{};                           // FOR EACH ROW (else STATEMENT)
-    ExprP when;                           // WHEN (cond)
+    ExprH when;                           // WHEN (cond)
     std::string when_text;                // its text as written
     std::string fn_schema, fn_name;       // EXECUTE FUNCTION's
     std::vector<std::string> args;        // its arguments as strings
@@ -682,7 +898,7 @@ struct PolicyDef {
     std::optional<bool> permissive;       // AS PERMISSIVE | RESTRICTIVE
     char cmd{'*'};                        // FOR: '*' ALL, 'r' SELECT, 'a' INSERT, 'w' UPDATE, 'd' DELETE (pg_policy's polcmd)
     std::optional<std::vector<std::string>> roles;   // TO's (role_spec's form)
-    ExprP using_, check;                  // USING (...), WITH CHECK (...)
+    ExprH using_, check;                  // USING (...), WITH CHECK (...)
     std::string using_text, check_text;   // their texts as written
     Pos using_pos{}, check_pos{}, as_pos{};
     std::string as_word;                  // AS's word as written
@@ -702,12 +918,12 @@ struct OnConflict {
     std::vector<std::string> cols;
     // H-R7: gram.y's index_params: a key's expression (its `cols` entry
     // empty), the inference's WHERE (a partial index's predicate).
-    std::vector<ExprP> exprs;
-    ExprP index_where;
+    std::vector<ExprH> exprs;
+    ExprH index_where;
     std::string constraint;
     bool update{};
-    std::vector<std::pair<std::string, ExprP>> sets;
-    ExprP where;
+    std::vector<std::pair<std::string, ExprH>> sets;
+    ExprH where;
 };
 
 struct Stmt {
@@ -754,7 +970,7 @@ struct Stmt {
     // source's, not inserted, its RETURNING's (qualified `merge_pass_qual`).
     size_t merge_pass{};
     std::string merge_pass_qual;
-    ExprP call;                    // CALL's
+    ExprH call;                    // CALL's
     std::string object_kind;       // rename's: "table", "view", "index"
     std::string target;            // rename's new name
     std::string alter_op;          // ALTER TABLE's: "add", "drop", "rename"
@@ -785,7 +1001,7 @@ struct Stmt {
     // its keys' options (PostgreSQL's indoption: 1 DESC, 2 NULLS FIRST), its
     // predicate in `where`; CREATE INDEX's and CREATE TABLE's WITH (name, value
     // as written; no value: empty), names lowercased, `toast.` kept.
-    std::vector<ExprP> index_exprs;
+    std::vector<ExprH> index_exprs;
     std::vector<int16_t> index_options;
     std::vector<Pos> index_pos;          // each key's place (an expression's errors')
     // N-R4: each key's ordering written (1: ASC or DESC, 2: NULLS FIRST or LAST),
@@ -814,13 +1030,13 @@ struct Stmt {
     bool concurrently{};   // (P1c2a: CREATE INDEX's, DROP INDEX's too)
     // G12: INSERT's t(a[i], ...): each column's subscripts (EK::subscript of
     // {lo[, hi]}, star a slice's), parallel to `cols`; empty: none anywhere.
-    std::vector<std::vector<ExprP>> col_subs;
+    std::vector<std::vector<ExprH>> col_subs;
     std::vector<std::vector<std::string>> col_fields;   // H-R3: INSERT's t(c.f.g): a column's field path
     std::vector<Pos> col_pos;                           // H-R3: INSERT's columns' positions
     // G13: EXPLAIN EXECUTE name(args), CREATE TABLE ... AS EXECUTE name(args): the
     // prepared statement's name (its arguments in `args`).
     std::string exec_name;
-    std::vector<std::pair<std::string, ExprP>> sets;
+    std::vector<std::pair<std::string, ExprH>> sets;
     std::vector<Pos> set_pos;            // UPDATE's SET items' names' positions
     // G2: an ALTER TABLE's actions after its first, each a statement of its
     // own; the action's text in the table's SQL (empty: `text`).
@@ -828,23 +1044,23 @@ struct Stmt {
     std::string alter_text;
     std::string constraint_text;   // ADD CONSTRAINT's constraint as written (G2)
     bool not_valid{};              // ADD CONSTRAINT ... NOT VALID (a CHECK's, G2)
-    ExprP using_expr;              // ALTER COLUMN TYPE's USING (G2)
+    ExprH using_expr;              // ALTER COLUMN TYPE's USING (G2)
     Pos type_pos{};                // ALTER COLUMN TYPE's, CREATE DOMAIN's type's position (G2, G3b)
     Pos column_pos{};              // N-R6: ALTER COLUMN TYPE's column's position
     std::vector<TableRefP> from;         // UPDATE's FROM, DELETE's USING (G1)
     std::string alias;
-    ExprP where;
+    ExprH where;
     std::shared_ptr<OnConflict> on_conflict;
     std::vector<SelectItem> returning;   // INSERT's, UPDATE's, DELETE's
     CursorDef cursor;                    // DECLARE's
     FetchDef fetch;                      // FETCH's, MOVE's
     std::shared_ptr<Stmt> inner;         // PREPARE's statement
     std::vector<TypeName> types;         // PREPARE's parameters' types
-    std::vector<ExprP> args;             // EXECUTE's parameters
+    std::vector<ExprH> args;             // EXECUTE's parameters
     std::shared_ptr<CopyDef> copy;       // COPY's
     std::vector<DbOpt> db_opts;   // CREATE DATABASE's
     std::vector<SeqOpt> seq;      // CREATE | ALTER SEQUENCE's options; ALTER COLUMN's identity options (SET, RESTART)
-    ExprP default_;               // ALTER COLUMN c SET DEFAULT's (alter_op "default"; none: DROP DEFAULT)
+    ExprH default_;               // ALTER COLUMN c SET DEFAULT's (alter_op "default"; none: DROP DEFAULT)
     bool restart_identity{};      // TRUNCATE ... RESTART IDENTITY
     // P1b: UPDATE ONLY, DELETE FROM ONLY; TRUNCATE's ONLY names (by `names`);
     // P1c2a: CREATE INDEX ... ON ONLY.

@@ -93,12 +93,12 @@ Expected<void> check_part_spec(Storage& st, const Table& t, const ast::PartSpecD
                 }
             }
             if (!immutable_after_planning(st, *e)) return sql_error("42P17", "functions in partition key expression must be marked IMMUTABLE");
-            auto refs = [](this auto& self, const ast::Expr& x) -> bool {
-                if (x.kind == ast::EK::column) return true;
-                for (const auto& a: x.args) {
-                    if (a && self(*a)) return true;
+            auto refs = [](this auto& self, ExprRef x) -> bool {
+                if (x.kind() == ast::EK::column) return true;
+                for (const auto& a: x.args()) {
+                    if (a && self(a)) return true;
                 }
-                return x.else_ && self(*x.else_);
+                return x.else_() && self(x.else_());
             };
             if (!refs(*k.expr)) {
                 return sql_error("42P17", "cannot use constant expression as partition key");
@@ -285,12 +285,12 @@ Index index_cols_as(Index ix, const Table& from, const Table& to)
 // An index key's name in its index's name (ChooseIndexColumnNames): a
 // column's (G15: under its COLLATE too: PostgreSQL's IndexElem keeps the
 // collation apart), a call's function's, else "expr".
-std::string index_key_label(const ast::Expr& e0)
+std::string index_key_label(ExprRef e0)
 {
-    const ast::Expr* e = &e0;
-    if (e->kind == ast::EK::collate && !e->args.empty() && e->args[0]) e = e->args[0].get();
-    if (e->kind == ast::EK::column && e->qual.empty() && !e->star) return e->text;
-    return e->kind == ast::EK::func ? e->op : std::string("expr");
+    ExprRef e = e0;
+    if (e.kind() == ast::EK::collate && !e.args().empty() && e.args()[0]) e = e.args()[0];
+    if (e.kind() == ast::EK::column && e.qual().empty() && !e.star()) return e.text();
+    return e.kind() == ast::EK::func ? e.op() : std::string("expr");
 }
 
 // P1c2a: an index of `t` made like `ix` (its parent `ix.parent`), named
@@ -550,24 +550,24 @@ Expected<std::string> partition_bound_checked(Storage& st, Ctx& ctx, const PartT
         TextPool& pool = *tree.pool;
         std::vector<SqlType> pts;
         Binder b(st, pool, pts);
-        auto value = [&](const ast::Expr& e, size_t i, bool range) -> Expected<PartDatum> {
+        auto value = [&](ExprRef e, size_t i, bool range) -> Expected<PartDatum> {
             PartDatum d;
-            if (range && e.kind == ast::EK::column && e.qual.empty() && (e.text == "minvalue" || e.text == "maxvalue")) {
-                d.kind = e.text == "minvalue" ? 'n' : 'x';
+            if (range && e.kind() == ast::EK::column && e.qual().empty() && (e.text() == "minvalue" || e.text() == "maxvalue")) {
+                d.kind = e.text() == "minvalue" ? 'n' : 'x';
                 return d;
             }
             // transformPartitionBoundValue: a column reference, a subquery at its place.
-            auto column = [](this auto& self, const ast::Expr& x) -> const ast::Expr* {
-                if (x.kind == ast::EK::column) return &x;
-                for (const auto& a: x.args) {
+            auto column = [](this auto& self, ExprRef x) -> ExprRef {
+                if (x.kind() == ast::EK::column) return x;
+                for (const auto& a: x.args()) {
                     if (a) {
-                        if (auto* c = self(*a)) return c;
+                        if (auto c = self(a)) return c;
                     }
                 }
-                return x.else_ ? self(*x.else_) : nullptr;
+                return x.else_() ? self(x.else_()) : ExprRef();
             };
-            if (const ast::Expr* c = column(e)) {
-                return sql_error_at("42P10", "cannot use column reference in partition bound expression", uint32_t(c->pos));
+            if (const ExprRef c = column(e)) {
+                return sql_error_at("42P10", "cannot use column reference in partition bound expression", uint32_t(c.pos()));
             }
             if (ExprRef q = first_subquery(e)) {
                 return sql_error_at("0A000", "cannot use subquery in partition bound", uint32_t(q.pos()));
@@ -579,7 +579,7 @@ Expected<std::string> partition_bound_checked(Storage& st, Ctx& ctx, const PartT
                 if (sqlstate(c.error()) != "42804") return Unexpected(std::move(c.error()));
                 return sql_error_at("42804", std::format("specified value cannot be cast to type {} for column \"{}\"", type_name(k.type),
                                                          key_name(i)),
-                                    uint32_t(e.pos));
+                                    uint32_t(e.pos()));
             }
             LOGOS_TRY(d.value, eval(**c, {}, ctx));
             if (d.value.null) {
@@ -619,7 +619,7 @@ Expected<std::string> partition_bound_checked(Storage& st, Ctx& ctx, const PartT
                     else {
                         return sql_error_at("42804", std::format("every bound following {} must also be {}", kind == 'x' ? "MAXVALUE" : "MINVALUE",
                                                                  kind == 'x' ? "MAXVALUE" : "MINVALUE"),
-                                            uint32_t((*ds)[i]->pos));
+                                            uint32_t((*ds)[i]->pos()));
                     }
                 }
             }
@@ -683,7 +683,7 @@ Expected<std::string> partition_bound_checked(Storage& st, Ctx& ctx, const PartT
             if (with >= 0) {
                 return sql_error_at("42P17", std::format("partition \"{}\" would overlap partition \"{}\"", cname,
                                                          child_name(st, node.children[size_t(with)])),
-                                    uint32_t(bd.values[i]->pos));
+                                    uint32_t(bd.values[i]->pos()));
             }
         }
     }
@@ -693,7 +693,7 @@ Expected<std::string> partition_bound_checked(Storage& st, Ctx& ctx, const PartT
             return Unexpected(with_position(std::move(sql_error_detail("42P17", std::format("empty range bound specified for partition \"{}\"", cname),
                                                                        std::format("Specified lower bound {} is greater than or equal to upper bound {}.",
                                                                                    rbound_text(nc.lower, node), rbound_text(nc.upper, node))).error()),
-                                            uint32_t(bd.lower[col - 1]->pos)));
+                                            uint32_t(bd.lower[col - 1]->pos())));
         }
         // check_new_partition_bound's: the bounds as its PartitionBoundInfo
         // (sorted, an upper and an equal lower one bound), the new lower one
@@ -760,7 +760,7 @@ Expected<std::string> partition_bound_checked(Storage& st, Ctx& ctx, const PartT
                     const ptrdiff_t with = index_at(offset + 2);
                     return sql_error_at("42P17", std::format("partition \"{}\" would overlap partition \"{}\"", cname,
                                                              with >= 0 ? child_name(st, node.children[size_t(with)]) : std::string()),
-                                        uint32_t(bd.upper[size_t(std::abs(cmpval)) - 1]->pos));
+                                        uint32_t(bd.upper[size_t(std::abs(cmpval)) - 1]->pos()));
                 }
             }
         }
@@ -768,7 +768,7 @@ Expected<std::string> partition_bound_checked(Storage& st, Ctx& ctx, const PartT
             const ptrdiff_t with = index_at(offset + 1);
             return sql_error_at("42P17", std::format("partition \"{}\" would overlap partition \"{}\"", cname,
                                                      child_name(st, node.children[size_t(with)])),
-                                uint32_t(bd.lower[cmpval == 0 ? 0 : size_t(std::abs(cmpval)) - 1]->pos));
+                                uint32_t(bd.lower[cmpval == 0 ? 0 : size_t(std::abs(cmpval)) - 1]->pos()));
         }
     }
     auto list = [](const std::vector<PartDatum>& ds) {
@@ -1575,7 +1575,7 @@ Expected<void> alter_partition(Prepared& p, const std::string& key, Ctx& ctx)
         cols.push_back(std::move(c));
         return cols.back();
     };
-    auto check_failing = [&](const ast::Expr& e, const std::string& cname) -> Expected<void> {
+    auto check_failing = [&](ExprRef e, const std::string& cname) -> Expected<void> {
         std::vector<SqlType> pts;
         Binder b(st, p.plan_pool, pts);
         LOGOS_TRY(auto be, b.bind_check_over(e, *root));

@@ -53,37 +53,37 @@ struct LawWalk {
 
     void order(const std::vector<OrderItem>& items)
     {
-        for (const auto& o: items) expr(o.expr.get());
+        for (const auto& o: items) expr(o.expr);
     }
 
     void window(const WindowDef* w)
     {
         if (!w) return;
-        for (const auto& p: w->partition) expr(p.get());
+        for (const auto& p: w->partition) expr(p);
         order(w->order);
-        expr(w->start.n.get());
-        expr(w->end.n.get());
+        expr(w->start.n);
+        expr(w->end.n);
     }
 
-    void expr(const Expr* e)
+    void expr(ExprRef e)
     {
         if (!e || !missing.empty()) return;
-        if (e->kind == EK::column) {
-            const auto it = rec.nodes.find(e);
+        if (e.kind() == EK::column) {
+            const auto it = rec.nodes.find(e.id());
             if (it == rec.nodes.end() || !placed(it->second)) {
-                miss(std::format("column {}{}{}{}", e->qual, e->qual.empty() ? "" : ".", e->star ? "*" : e->text,
-                                 it == rec.nodes.end() ? "" : " (its level or range)"), e->pos);
+                miss(std::format("column {}{}{}{}", e.qual(), e.qual().empty() ? "" : ".", e.star() ? std::string_view("*") : e.text(),
+                                 it == rec.nodes.end() ? "" : " (its level or range)"), e.pos());
             }
         }
-        if (e->kind == EK::func && !e->over && !e->star && !e->filter && e->agg_order.empty() && !rec.nodes.contains(e) && user_fn(e->op)) {
-            miss(std::format("function {}", e->op), e->pos);
+        if (e.kind() == EK::func && !e.over() && !e.star() && !e.filter() && e.agg_order().empty() && !rec.nodes.contains(e.id()) && user_fn(e.op())) {
+            miss(std::format("function {}", e.op()), e.pos());
         }
-        for (const auto& a: e->args) expr(a.get());
-        expr(e->else_.get());
-        expr(e->filter.get());
-        order(e->agg_order);
-        window(e->over.get());
-        query(e->query.get());
+        for (ExprRef a: e.args()) expr(a);
+        expr(e.else_());
+        expr(e.filter());
+        order(e.agg_order());
+        window(e.over().get());
+        query(e.query().get());
     }
 
     void table(const TableRef* t)
@@ -97,16 +97,16 @@ struct LawWalk {
             case TableRef::K::join:
                 table(t->left.get());
                 table(t->right.get());
-                expr(t->on.get());
+                expr(t->on);
                 break;
             case TableRef::K::function:
                 if (!t->jtable && !rec.nodes.contains(t) && user_fn(t->schema.empty() || t->schema == "pg_catalog" ? t->name : t->schema + "." + t->name)) {
                     miss(std::format("function {}", t->name), t->pos);
                 }
-                for (const auto& a: t->args) expr(a.get());
+                for (const auto& a: t->args) expr(a);
                 if (t->jtable) {
-                    expr(t->jtable->context.get());
-                    for (const auto& p: t->jtable->passing) expr(p.get());
+                    expr(t->jtable->context);
+                    for (const auto& p: t->jtable->passing) expr(p);
                 }
                 break;
         }
@@ -119,14 +119,14 @@ struct LawWalk {
         query(q->left.get());
         query(q->right.get());
         for (const auto& row: q->values) {
-            for (const auto& v: row) expr(v.get());
+            for (const auto& v: row) expr(v);
         }
-        for (const auto& d: q->distinct_on) expr(d.get());
+        for (const auto& d: q->distinct_on) expr(d);
         for (const auto& t: q->from) table(t.get());
         for (const auto& i: q->items) {
-            if (i.expr && i.expr->kind == EK::field && i.expr->star) {   // (x).*: its fields
+            if (i.expr && i.expr->kind() == EK::field && i.expr->star()) {   // (x).*: its fields
                 if (!rec.stars.contains(&i)) miss("(x).*", i.pos);
-                expr(i.expr->args.empty() ? nullptr : i.expr->args[0].get());
+                expr(i.expr->args().empty() ? ExprRef() : i.expr->args()[0]);
                 continue;
             }
             if (i.star) {
@@ -136,15 +136,15 @@ struct LawWalk {
                 }
                 continue;
             }
-            expr(i.expr.get());
+            expr(i.expr);
         }
-        expr(q->where.get());
-        for (const auto& g: q->group) expr(g.get());
-        expr(q->having.get());
+        expr(q->where);
+        for (const auto& g: q->group) expr(g);
+        expr(q->having);
         for (const auto& [name, w]: q->windows) window(w.get());
         order(q->order);
-        expr(q->limit.get());
-        expr(q->offset.get());
+        expr(q->limit);
+        expr(q->offset);
     }
 };
 

@@ -37,29 +37,29 @@ namespace {
 
 // A bound's value of an expression as stored (a literal, a signed number,
 // MINVALUE, MAXVALUE) of the key's type.
-Expected<PartDatum> datum_of(const ast::Expr& e, const SqlType& type, TextPool& pool)
+Expected<PartDatum> datum_of(ExprRef e, const SqlType& type, TextPool& pool)
 {
     PartDatum d;
-    if (e.kind == ast::EK::column && e.qual.empty()) {
-        if (e.text == "minvalue") {
+    if (e.kind() == ast::EK::column && e.qual().empty()) {
+        if (e.text() == "minvalue") {
             d.kind = 'n';
             return d;
         }
-        if (e.text == "maxvalue") {
+        if (e.text() == "maxvalue") {
             d.kind = 'x';
             return d;
         }
     }
     std::string text;
-    if (e.kind == ast::EK::literal) {
-        if (e.lit == ast::Lit::null) {
+    if (e.kind() == ast::EK::literal) {
+        if (e.lit() == ast::Lit::null) {
             d.null = true;
             return d;
         }
-        text = e.text;
+        text = e.text();
     }
-    else if (e.kind == ast::EK::unary && e.op == "-" && e.args.size() == 1 && e.args[0]->kind == ast::EK::literal) {
-        text = "-" + e.args[0]->text;
+    else if (e.kind() == ast::EK::unary && e.op() == "-" && e.args().size() == 1 && e.args()[0].kind() == ast::EK::literal) {
+        text = "-" + e.args()[0].text();
     }
     else {
         return sql_error("XX000", "a partition bound's value is not a literal");
@@ -137,7 +137,7 @@ struct Builder {
             ch.key = rel_key(v->schema, v->name);
             const auto& b = *v->part_bound;
             ch.kind = b.kind;
-            auto datums = [&](const std::vector<ast::ExprP>& es, std::vector<PartDatum>& out, bool one_key) -> Expected<void> {
+            auto datums = [&](const std::vector<ExprH>& es, std::vector<PartDatum>& out, bool one_key) -> Expected<void> {
                 for (size_t i = 0; i < es.size(); i++) {
                     const auto& t = n->keys[one_key ? 0 : std::min(i, n->keys.size() - 1)].type;
                     LOGOS_TRY(auto d, datum_of(*es[i], t, *pool));

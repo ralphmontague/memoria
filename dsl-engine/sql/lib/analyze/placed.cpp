@@ -58,8 +58,8 @@ void failing_path(const BExpr& n, RowRef row, Ctx& ctx, std::vector<const BExpr*
 
 }   // namespace
 
-Error placed_in_source(Error err, StoreAccess& st, const ast::Expr& stored, RowRef row, Ctx& ctx, std::string_view context,
-                       const std::function<Expected<BExprP> (Binder&, const ast::Expr&)>& bind)
+Error placed_in_source(Error err, StoreAccess& st, ExprRef stored, RowRef row, Ctx& ctx, std::string_view context,
+                       const std::function<Expected<BExprP> (Binder&, ExprRef)>& bind)
 {
     auto contexted = [&](Error e) { return context.empty() ? std::move(e) : with_context(std::move(e), context); };
     if (sql_position(err) > 0 || !sql_internal_query(err).empty() || sqlstate(err).empty()) return contexted(std::move(err));
@@ -68,7 +68,7 @@ Error placed_in_source(Error err, StoreAccess& st, const ast::Expr& stored, RowR
     auto placed_in = [&](const std::string& source, bool checked) -> std::optional<uint32_t> {
         auto stmts = parse_sql(std::string(Head) + source);
         if (!stmts || stmts->size() != 1 || !(*stmts)[0]->query || (*stmts)[0]->query->items.size() != 1) return std::nullopt;
-        const ast::Expr& x = *(*stmts)[0]->query->items[0].expr;
+        const ExprRef x = *(*stmts)[0]->query->items[0].expr;
         TextPool pool;
         std::vector<SqlType> pts;
         Binder b(st, pool, pts);
@@ -93,9 +93,9 @@ Error placed_in_source(Error err, StoreAccess& st, const ast::Expr& stored, RowR
         if (!pos) return std::nullopt;
         return pos;
     };
-    if (stored.src) {
-        if (auto pos = placed_in(*stored.src, true)) {
-            return contexted(with_query(with_position(std::move(err), *pos), *stored.src, int(Head.size())));
+    if (stored.src()) {
+        if (auto pos = placed_in(*stored.src(), true)) {
+            return contexted(with_query(with_position(std::move(err), *pos), *stored.src(), int(Head.size())));
         }
     }
     const std::string source = expr_sql_text(stored);
@@ -129,7 +129,7 @@ Error placed_domain_check(Error err, StoreAccess& st, uint64_t domain, std::stri
     const Value one[1] = {v};
     return placed_in_source(std::move(err), st, *k->expr, RowRef(one), ctx,
                             std::format("check constraint \"{}\" of domain \"{}\"", k->name, holder->name),
-                            [&](Binder& b, const ast::Expr& x) { return b.bind_check_over(x, pt); });
+                            [&](Binder& b, ExprRef x) { return b.bind_check_over(x, pt); });
 }
 
 // S6b2: Fn::domain_check's check `i` (its domain's RID in its `val`) of the value `v`.
@@ -149,7 +149,7 @@ Error partition_key_error(Error err, const PartTree& tree, const PartNode& node,
     auto rel = ctx.st->catalog().table_of_rid(node.oid);
     return placed_in_source(std::move(err), *ctx.st, *node.keys[k].expr, row, ctx,
                             std::format("partition key expression of relation \"{}\"", rel ? rel->name : node.key),
-                            [&](Binder& b, const ast::Expr& x) { return b.bind_over_table(x, *root, root->name, nullptr, "PARTITION BY"); });
+                            [&](Binder& b, ExprRef x) { return b.bind_over_table(x, *root, root->name, nullptr, "PARTITION BY"); });
 }
 
 }   // namespace memoria::sql

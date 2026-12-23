@@ -93,11 +93,11 @@ private:
 // e's tree over the scope. Errors: a column not in it (42703), a part an L3 expression
 // does not hold (0A000: a subquery, an aggregate's clauses, a parameter, a whole-row
 // reference).
-Expected<Tree> of(const ast::Expr& e, const Scope& s);
+Expected<Tree> of(ExprRef e, const Scope& s);
 
 // M4 B1: e as L2 (Scope::l2): what the normaliser will write. Errors: a subquery (0A000,
 // L2's queries are B3's).
-Expected<Tree> l2_of(const ast::Expr& e);
+Expected<Tree> l2_of(ExprRef e);
 // The AST of an L2 tree, positions and parentheses included.
 Expected<ast::ExprP> l2_to_ast(const ir::Expr& e);
 
@@ -152,7 +152,7 @@ Expected<std::string> when_text(const ir::Expr& e, const Table& t, const Catalog
 
 // Whether a and b over s are one expression: their trees are equal (D5). False when
 // either is no tree over s (a column not in it, a part L3 does not hold).
-bool same(const ast::Expr& a, const ast::Expr& b, const Scope& s);
+bool same(ExprRef a, ExprRef b, const Scope& s);
 
 // Whether two lists of trees hold the same trees, each list as a set.
 bool same_set(const std::vector<Tree>& a, const std::vector<Tree>& b) noexcept;
@@ -160,7 +160,7 @@ bool same_set(const std::vector<Tree>& a, const std::vector<Tree>& b) noexcept;
 // Whether e's expression over s satisfies L1 (in builds with assertions; else nothing):
 // an error (XX000) naming `what` when not. An expression of a part L3 does not hold is
 // not checked.
-Expected<void> check_round_trip(const ast::Expr& e, const Scope& s, std::string_view what);
+Expected<void> check_round_trip(ExprRef e, const Scope& s, std::string_view what);
 
 // S4 (docs/sql-stored-expressions-design.md, D1): a table as its definition (a TableDef):
 // its columns (types resolved: a user type's, a user collation's by RID), CHECKs,

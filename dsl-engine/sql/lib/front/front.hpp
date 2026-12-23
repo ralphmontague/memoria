@@ -24,7 +24,7 @@ namespace memoria::sql {
 // expression reads a column, a column renamed in it.
 ast::ExprP clone_expr(const ast::ExprP& e);
 
-bool reads_column(const ast::Expr& e, std::string_view col);
+bool reads_column(ExprRef e, std::string_view col);
 
 void rename_column(ast::Expr& e, std::string_view from, const std::string& to);
 

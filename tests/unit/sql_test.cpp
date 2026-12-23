@@ -157,7 +157,7 @@ TEST_CASE("sql: the parser takes scripts and names the place of an error", "[sql
     // Keywords without case; quoted names keep theirs.
     auto q = parse_sql("select \"Mixed\" From T");
     REQUIRE(q);
-    CHECK((*q)[0]->query->items[0].expr->text == "Mixed");
+    CHECK((*q)[0]->query->items[0].expr->text() == "Mixed");
     CHECK((*q)[0]->query->from[0]->name == "t");
 }
 

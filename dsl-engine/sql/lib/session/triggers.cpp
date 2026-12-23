@@ -2172,12 +2172,12 @@ Expected<void> create_trigger(Prepared& p)
     // transformWhereClause's EXPR_KIND_TRIGGER_WHEN: no subqueries.
     if (d.when) {
         bool sub = false;
-        std::function<void (const ast::Expr&)> walk = [&](const ast::Expr& e) {
-            if (e.kind == ast::EK::subquery || e.kind == ast::EK::exists || e.kind == ast::EK::in_query) sub = true;
-            for (const auto& a: e.args) {
-                if (a) walk(*a);
+        std::function<void (ExprRef)> walk = [&](ExprRef e) {
+            if (e.kind() == ast::EK::subquery || e.kind() == ast::EK::exists || e.kind() == ast::EK::in_query) sub = true;
+            for (const auto& a: e.args()) {
+                if (a) walk(a);
             }
-            if (e.else_) walk(*e.else_);
+            if (e.else_()) walk(e.else_());
         };
         walk(*d.when);
         if (sub) return sql_error_at("0A000", "cannot use subquery in trigger WHEN condition", d.when_pos);

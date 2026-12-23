@@ -129,76 +129,76 @@ public:
         return r;
     }
 
-    Expected<std::string> expr(const Expr& e)
+    Expected<std::string> expr(ExprRef e)
     {
-        switch (e.kind) {
+        switch (e.kind()) {
             case EK::literal:
-                switch (e.lit) {
+                switch (e.lit()) {
                     case Lit::null: return std::string("NULL");
-                    case Lit::string: return sql_quoted(e.text);
-                    case Lit::boolean: return std::string(e.text == "true" ? "TRUE" : "FALSE");
+                    case Lit::string: return sql_quoted(e.text());
+                    case Lit::boolean: return std::string(e.text() == "true" ? "TRUE" : "FALSE");
                     case Lit::bitstr:
-                        if (e.text.empty()) return sql_error("XX000", "a bit string's text is empty");
-                        return std::string(e.text[0] == 'x' ? "X" : "B") + sql_quoted(e.text.substr(1));
+                        if (e.text().empty()) return sql_error("XX000", "a bit string's text is empty");
+                        return std::string(e.text()[0] == 'x' ? "X" : "B") + sql_quoted(e.text().substr(1));
                     case Lit::integer:
-                    case Lit::decimal: return e.text;
+                    case Lit::decimal: return e.text();
                 }
                 return sql_error("XX000", "a literal of no kind");
             case EK::column: {
-                std::string q = e.qual.empty() ? std::string() : dotted(e.qual) + ".";
-                if (e.star) {
+                std::string q = e.qual().empty() ? std::string() : dotted(e.qual()) + ".";
+                if (e.star()) {
                     // A range's whole row, as an expression: (t.*). By the range's own name:
                     // the binder takes no schema before it, and one level's ranges are
                     // named apart.
-                    std::string_view r = e.text;
+                    std::string_view r = e.text();
                     if (const size_t d = r.rfind('.'); d != std::string_view::npos) r = r.substr(d + 1);
                     return "(" + ident(r) + ".*)";
                 }
-                return q + ident(e.text);
+                return q + ident(e.text());
             }
-            case EK::param: return std::format("${}", e.param);
+            case EK::param: return std::format("${}", e.param());
             case EK::unary: {
                 LOGOS_TRY(auto a, arg(e, 0));
-                std::string op = e.op == "not" ? std::string("NOT") : op_text(e.op);
+                std::string op = e.op() == "not" ? std::string("NOT") : op_text(e.op());
                 return "(" + op + " " + a + ")";
             }
             case EK::binary: {
                 LOGOS_TRY(auto l, arg(e, 0));
                 LOGOS_TRY(auto r, arg(e, 1));
-                std::string op = e.op == "and" ? std::string("AND") : e.op == "or" ? std::string("OR") : op_text(e.op);
+                std::string op = e.op() == "and" ? std::string("AND") : e.op() == "or" ? std::string("OR") : op_text(e.op());
                 return "(" + l + " " + op + " " + r + ")";
             }
             case EK::func: return func(e);
             case EK::case_: {
                 std::string r = "CASE";
-                if (!e.args.empty() && e.args[0]) {
-                    LOGOS_TRY(auto o, expr(*e.args[0]));
+                if (!e.args().empty() && e.args()[0]) {
+                    LOGOS_TRY(auto o, expr(e.args()[0]));
                     r += " " + o;
                 }
-                for (size_t i = 1; i + 1 < e.args.size(); i += 2) {
+                for (size_t i = 1; i + 1 < e.args().size(); i += 2) {
                     LOGOS_TRY(auto w, arg(e, i));
                     LOGOS_TRY(auto t, arg(e, i + 1));
                     r += " WHEN " + w + " THEN " + t;
                 }
-                if (e.else_) {
-                    LOGOS_TRY(auto x, expr(*e.else_));
+                if (e.else_()) {
+                    LOGOS_TRY(auto x, expr(e.else_()));
                     r += " ELSE " + x;
                 }
                 return r + " END";
             }
             case EK::cast: {
                 LOGOS_TRY(auto a, arg(e, 0));
-                LOGOS_TRY(auto t, type(e.type));
+                LOGOS_TRY(auto t, type(e.type()));
                 return "CAST(" + a + " AS " + t + ")";
             }
             case EK::is: {
                 LOGOS_TRY(auto a, arg(e, 0));
-                std::string r = "(" + a + " IS " + (e.negated ? "NOT " : "");
-                if (e.op == "distinct") {
+                std::string r = "(" + a + " IS " + (e.negated() ? "NOT " : "");
+                if (e.op() == "distinct") {
                     LOGOS_TRY(auto b, arg(e, 1));
                     return r + "DISTINCT FROM " + b + ")";
                 }
-                std::string w = e.op;
+                std::string w(e.op());
                 for (auto& c: w) c = char(std::toupper(uint8_t(c)));
                 return r + w + ")";
             }
@@ -206,27 +206,27 @@ public:
                 LOGOS_TRY(auto a, arg(e, 0));
                 LOGOS_TRY(auto lo, arg(e, 1));
                 LOGOS_TRY(auto hi, arg(e, 2));
-                return "(" + a + (e.negated ? " NOT" : "") + " BETWEEN " + (e.symmetric ? "SYMMETRIC " : "") + lo + " AND " + hi + ")";
+                return "(" + a + (e.negated() ? " NOT" : "") + " BETWEEN " + (e.symmetric() ? "SYMMETRIC " : "") + lo + " AND " + hi + ")";
             }
             case EK::in_list: {
                 LOGOS_TRY(auto a, arg(e, 0));
-                LOGOS_TRY(auto xs, list(e.args, 1));
-                return "(" + a + (e.negated ? " NOT IN (" : " IN (") + xs + "))";
+                LOGOS_TRY(auto xs, list(e.args(), 1));
+                return "(" + a + (e.negated() ? " NOT IN (" : " IN (") + xs + "))";
             }
             case EK::like: {
                 LOGOS_TRY(auto a, arg(e, 0));
                 LOGOS_TRY(auto p, arg(e, 1));
-                const char* op = e.op == "ilike" ? "ILIKE " : e.op == "similar" ? "SIMILAR TO " : "LIKE ";
-                std::string r = "(" + a + (e.negated ? " NOT " : " ") + op + p;
-                if (e.args.size() > 2 && e.args[2]) {
-                    LOGOS_TRY(auto x, expr(*e.args[2]));
+                const char* op = e.op() == "ilike" ? "ILIKE " : e.op() == "similar" ? "SIMILAR TO " : "LIKE ";
+                std::string r = "(" + a + (e.negated() ? " NOT " : " ") + op + p;
+                if (e.args().size() > 2 && e.args()[2]) {
+                    LOGOS_TRY(auto x, expr(e.args()[2]));
                     r += " ESCAPE " + x;
                 }
                 return r + ")";
             }
             case EK::exists: {
                 LOGOS_TRY(auto q, sub(e));
-                return std::string(e.negated ? "(NOT EXISTS (" : "EXISTS (") + q + (e.negated ? "))" : ")");
+                return std::string(e.negated() ? "(NOT EXISTS (" : "EXISTS (") + q + (e.negated() ? "))" : ")");
             }
             case EK::subquery: {
                 LOGOS_TRY(auto q, sub(e));
@@ -235,35 +235,35 @@ public:
             case EK::in_query: {
                 LOGOS_TRY(auto a, arg(e, 0));
                 LOGOS_TRY(auto q, sub(e));
-                if (!e.text.empty()) {
-                    std::string quant = e.text == "all" ? "ALL" : "ANY";
-                    return std::string(e.negated ? "(NOT " : "(") + a + " " + op_text(e.op) + " " + quant + " (" + q + "))";
+                if (!e.text().empty()) {
+                    std::string quant = e.text() == "all" ? "ALL" : "ANY";
+                    return std::string(e.negated() ? "(NOT " : "(") + a + " " + op_text(e.op()) + " " + quant + " (" + q + "))";
                 }
-                return "(" + a + (e.negated ? " NOT IN (" : " IN (") + q + "))";
+                return "(" + a + (e.negated() ? " NOT IN (" : " IN (") + q + "))";
             }
             case EK::row: {
-                LOGOS_TRY(auto xs, list(e.args, 0));
-                return (e.parens && e.args.size() > 1 ? "(" : "ROW(") + xs + ")";
+                LOGOS_TRY(auto xs, list(e.args(), 0));
+                return (e.parens() && e.args().size() > 1 ? "(" : "ROW(") + xs + ")";
             }
             case EK::array: {
-                if (e.query) {
+                if (e.query()) {
                     LOGOS_TRY(auto q, sub(e));
                     return "ARRAY(" + q + ")";
                 }
-                LOGOS_TRY(auto xs, list(e.args, 0));
+                LOGOS_TRY(auto xs, list(e.args(), 0));
                 return "ARRAY[" + xs + "]";
             }
             case EK::subscript: {
                 LOGOS_TRY(auto a, arg(e, 0));
-                std::string r = (e.parens ? "(" + a + ")" : a) + "[";
-                if (e.args.size() > 1 && e.args[1]) {
-                    LOGOS_TRY(auto lo, expr(*e.args[1]));
+                std::string r = (e.parens() ? "(" + a + ")" : a) + "[";
+                if (e.args().size() > 1 && e.args()[1]) {
+                    LOGOS_TRY(auto lo, expr(e.args()[1]));
                     r += lo;
                 }
-                if (e.star) {
+                if (e.star()) {
                     r += ":";
-                    if (e.args.size() > 2 && e.args[2]) {
-                        LOGOS_TRY(auto hi, expr(*e.args[2]));
+                    if (e.args().size() > 2 && e.args()[2]) {
+                        LOGOS_TRY(auto hi, expr(e.args()[2]));
                         r += hi;
                     }
                 }
@@ -272,18 +272,18 @@ public:
             case EK::any_array: {
                 LOGOS_TRY(auto l, arg(e, 0));
                 LOGOS_TRY(auto r, arg(e, 1));
-                return "(" + l + " " + op_text(e.op) + " " + (e.text == "all" ? "ALL" : "ANY") + " (" + r + "))";
+                return "(" + l + " " + op_text(e.op()) + " " + (e.text() == "all" ? "ALL" : "ANY") + " (" + r + "))";
             }
             case EK::field: {
                 LOGOS_TRY(auto a, arg(e, 0));
-                const std::string f = e.star ? std::string("*") : ident(e.text);
+                const std::string f = e.star() ? std::string("*") : ident(e.text());
                 // a[i].f: a subscript's parentheses are its own (they end a chain a[i][j]).
-                if (e.args[0]->kind == EK::subscript && !e.args[0]->parens) return a + "." + f;
+                if (e.args()[0].kind() == EK::subscript && !e.args()[0].parens()) return a + "." + f;
                 return "(" + a + ")." + f;
             }
             case EK::collate: {
                 LOGOS_TRY(auto a, arg(e, 0));
-                return "(" + a + " COLLATE " + dotted(e.text) + ")";
+                return "(" + a + " COLLATE " + dotted(e.text()) + ")";
             }
             case EK::default_: return std::string("DEFAULT");
             case EK::json_ctor:
@@ -300,27 +300,29 @@ private:
         return r;
     }
 
-    Expected<std::string> arg(const Expr& e, size_t i)
+    Expected<std::string> arg(ExprRef e, size_t i)
     {
-        if (i >= e.args.size() || !e.args[i]) return sql_error("XX000", "an operand is missing");
-        return expr(*e.args[i]);
+        if (i >= e.args().size() || !e.args()[i]) return sql_error("XX000", "an operand is missing");
+        return expr(e.args()[i]);
     }
 
-    Expected<std::string> list(const std::vector<ExprP>& xs, size_t from = 0)
+    // An expression's operands (ExprRef::Args) or a statement's list (ExprHs).
+    Expected<std::string> list(const auto& xs, size_t from = 0)
     {
         std::string r;
         for (size_t i = from; i < xs.size(); i++) {
-            if (!xs[i]) return sql_error("XX000", "a list's item is missing");
-            LOGOS_TRY(auto x, expr(*xs[i]));
+            const ExprRef e = xs[i];
+            if (!e) return sql_error("XX000", "a list's item is missing");
+            LOGOS_TRY(auto x, expr(e));
             r += (i > from ? ", " : "") + x;
         }
         return r;
     }
 
-    Expected<std::string> sub(const Expr& e)
+    Expected<std::string> sub(ExprRef e)
     {
-        if (!e.query) return sql_error("XX000", "a subquery's query is missing");
-        return query(*e.query);
+        if (!e.query()) return sql_error("XX000", "a subquery's query is missing");
+        return query(*e.query());
     }
 
     static Expected<std::string> type(const TypeName& t)
@@ -351,62 +353,62 @@ private:
         return r;
     }
 
-    Expected<std::string> func(const Expr& e)
+    Expected<std::string> func(ExprRef e)
     {
         static const std::set<std::string_view, std::less<>> niladic = {"current_date", "current_timestamp", "localtimestamp", "localtime",
                                                                         "current_catalog", "current_user", "session_user", "current_role",
                                                                         "user", "current_time", "current_schema"};
-        if (e.args.empty() && !e.star && niladic.contains(e.op) && !e.over && !e.filter) {
-            std::string w = e.op;
+        if (e.args().empty() && !e.star() && niladic.contains(e.op()) && !e.over() && !e.filter()) {
+            std::string w(e.op());
             for (auto& c: w) c = char(std::toupper(uint8_t(c)));
             return w;
         }
-        if (e.sql_syntax) {
+        if (e.sql_syntax()) {
             // SQL's own syntax, as written (M3 Q7).
             std::vector<std::string> xs, bare;
-            for (const auto& a: e.args) {
+            for (const auto& a: e.args()) {
                 if (!a) return sql_error("XX000", "a call's argument is missing");
-                LOGOS_TRY(auto x, expr(*a));
+                LOGOS_TRY(auto x, expr(a));
                 bare.push_back(x);
                 xs.push_back("(" + x + ")");
             }
             const size_t n = xs.size();
-            if (e.op == "extract" && n == 2 && e.args[0]->kind == EK::literal) return "EXTRACT(" + sql_quoted(e.args[0]->text) + " FROM " + xs[1] + ")";
-            if (e.op == "timezone" && n == 2) return "(" + xs[1] + " AT TIME ZONE " + xs[0] + ")";
-            if (e.op == "timezone" && n == 1) return "(" + xs[0] + " AT LOCAL)";
-            if ((e.op == "btrim" || e.op == "ltrim" || e.op == "rtrim") && (n == 1 || n == 2)) {
-                const char* spec = e.op == "btrim" ? "BOTH" : e.op == "ltrim" ? "LEADING" : "TRAILING";
+            if (e.op() == "extract" && n == 2 && e.args()[0].kind() == EK::literal) return "EXTRACT(" + sql_quoted(e.args()[0].text()) + " FROM " + xs[1] + ")";
+            if (e.op() == "timezone" && n == 2) return "(" + xs[1] + " AT TIME ZONE " + xs[0] + ")";
+            if (e.op() == "timezone" && n == 1) return "(" + xs[0] + " AT LOCAL)";
+            if ((e.op() == "btrim" || e.op() == "ltrim" || e.op() == "rtrim") && (n == 1 || n == 2)) {
+                const char* spec = e.op() == "btrim" ? "BOTH" : e.op() == "ltrim" ? "LEADING" : "TRAILING";
                 return std::format("TRIM({} {}FROM {})", spec, n == 2 ? xs[1] + " " : std::string(), xs[0]);
             }
             // Not (a) IN (b): the parser reads that as an IN list (its arguments are expr's,
             // not PostgreSQL's b_expr).
-            if (e.op == "position" && n == 2) return "POSITION(" + bare[1] + " IN " + bare[0] + ")";
-            if (e.op == "substring" && (n == 2 || n == 3)) return "SUBSTRING(" + xs[0] + " FROM " + xs[1] + (n == 3 ? " FOR " + xs[2] : "") + ")";
-            if (e.op == "overlay" && (n == 3 || n == 4)) {
+            if (e.op() == "position" && n == 2) return "POSITION(" + bare[1] + " IN " + bare[0] + ")";
+            if (e.op() == "substring" && (n == 2 || n == 3)) return "SUBSTRING(" + xs[0] + " FROM " + xs[1] + (n == 3 ? " FOR " + xs[2] : "") + ")";
+            if (e.op() == "overlay" && (n == 3 || n == 4)) {
                 return "OVERLAY(" + xs[0] + " PLACING " + xs[1] + " FROM " + xs[2] + (n == 4 ? " FOR " + xs[3] : "") + ")";
             }
-            if (e.op == "pg_collation_for" && n == 1) return "COLLATION FOR " + xs[0];
+            if (e.op() == "pg_collation_for" && n == 1) return "COLLATION FOR " + xs[0];
         }
-        std::string r = dotted(e.op) + "(";
-        if (e.star) r += "*";
+        std::string r = dotted(e.op()) + "(";
+        if (e.star()) r += "*";
         else {
-            if (e.distinct) r += "DISTINCT ";
-            for (size_t i = 0; i < e.args.size(); i++) {
-                if (!e.args[i]) return sql_error("XX000", "a call's argument is missing");
+            if (e.distinct()) r += "DISTINCT ";
+            for (size_t i = 0; i < e.args().size(); i++) {
+                if (!e.args()[i]) return sql_error("XX000", "a call's argument is missing");
                 if (i) r += ", ";
-                if (int(i) == e.variadic) r += "VARIADIC ";
-                if (i < e.arg_names.size() && !e.arg_names[i].empty()) r += ident(e.arg_names[i]) + " => ";
-                LOGOS_TRY(auto x, expr(*e.args[i]));
+                if (int(i) == e.variadic()) r += "VARIADIC ";
+                if (i < e.arg_names().size() && !e.arg_names()[i].empty()) r += ident(e.arg_names()[i]) + " => ";
+                LOGOS_TRY(auto x, expr(e.args()[i]));
                 r += x;
             }
-            if (!e.agg_order.empty() && !e.within_group) {
-                LOGOS_TRY(auto o, sort(e.agg_order));
+            if (!e.agg_order().empty() && !e.within_group()) {
+                LOGOS_TRY(auto o, sort(e.agg_order()));
                 r += " ORDER BY " + o;
             }
         }
         r += ")";
-        if (e.within_group) {   // G18
-            LOGOS_TRY(auto o, sort(e.agg_order));
+        if (e.within_group()) {   // G18
+            LOGOS_TRY(auto o, sort(e.agg_order()));
             r += " WITHIN GROUP (ORDER BY " + o + ")";
         }
         LOGOS_TRY(auto t, agg_tail(e));
@@ -414,17 +416,17 @@ private:
     }
 
     // An aggregate's FILTER and OVER.
-    Expected<std::string> agg_tail(const Expr& e)
+    Expected<std::string> agg_tail(ExprRef e)
     {
         std::string r;
-        if (e.filter) {
-            LOGOS_TRY(auto f, expr(*e.filter));
+        if (e.filter()) {
+            LOGOS_TRY(auto f, expr(e.filter()));
             r += " FILTER (WHERE " + f + ")";
         }
-        if (e.over) {
-            if (e.over->bare) r += " OVER " + ident(e.over->ref);
+        if (e.over()) {
+            if (e.over()->bare) r += " OVER " + ident(e.over()->ref);
             else {
-                LOGOS_TRY(auto w, window(*e.over));
+                LOGOS_TRY(auto w, window(*e.over()));
                 r += " OVER " + w;
             }
         }
@@ -438,18 +440,18 @@ private:
     }
 
     // SQL/JSON's constructors, query functions and IS JSON, as the grammar has them.
-    Expected<std::string> json(const Expr& e)
+    Expected<std::string> json(ExprRef e)
     {
-        if (!e.json) return sql_error("XX000", "an SQL/JSON expression without its clause");
-        const JsonClause& j = *e.json;
+        if (!e.json()) return sql_error("XX000", "an SQL/JSON expression without its clause");
+        const JsonClause& j = *e.json();
         auto upper = [](std::string w) {
             for (auto& c: w) c = char(std::toupper(uint8_t(c)));
             return w;
         };
         const std::string unique = j.unique < 0 ? "" : j.unique ? " WITH UNIQUE KEYS" : " WITHOUT UNIQUE KEYS";
-        if (e.kind == EK::is_json) {
+        if (e.kind() == EK::is_json) {
             LOGOS_TRY(auto a, arg(e, 0));
-            return "(" + a + " IS " + (e.negated ? "NOT " : "") + "JSON" + (j.form == "value" ? std::string() : " " + upper(j.form)) + unique + ")";
+            return "(" + a + " IS " + (e.negated() ? "NOT " : "") + "JSON" + (j.form == "value" ? std::string() : " " + upper(j.form)) + unique + ")";
         }
         auto with_format = [&](size_t i) -> Expected<std::string> {
             LOGOS_TRY(auto a, arg(e, i));
@@ -475,7 +477,7 @@ private:
         }
         if (j.form == "json_object" || j.form == "json_objectagg") {
             std::string r = upper(j.form) + "(";
-            for (size_t i = 0; i + 1 < e.args.size(); i += 2) {
+            for (size_t i = 0; i + 1 < e.args().size(); i += 2) {
                 LOGOS_TRY(auto k, arg(e, i));
                 LOGOS_TRY(auto v, with_format(i + 1));
                 r += (i ? ", " : "") + k + " : " + v;
@@ -487,16 +489,16 @@ private:
         }
         if (j.form == "json_array" || j.form == "json_arrayagg") {
             std::string r = upper(j.form) + "(";
-            if (e.query) {
+            if (e.query()) {
                 LOGOS_TRY(auto q, sub(e));
                 return r + q + format(j.format) + returning + ")";
             }
-            for (size_t i = 0; i < e.args.size(); i++) {
+            for (size_t i = 0; i < e.args().size(); i++) {
                 LOGOS_TRY(auto v, with_format(i));
                 r += (i ? ", " : "") + v;
             }
-            if (!e.agg_order.empty()) {
-                LOGOS_TRY(auto o, sort(e.agg_order));
+            if (!e.agg_order().empty()) {
+                LOGOS_TRY(auto o, sort(e.agg_order()));
                 r += " ORDER BY " + o;
             }
             r += on_null + returning + ")";
@@ -748,7 +750,7 @@ Expected<std::string> query_sql(const Query& q)
     return Printer().query(q);
 }
 
-Expected<std::string> query_expr_sql(const Expr& e)
+Expected<std::string> query_expr_sql(ExprRef e)
 {
     return Printer().expr(e);
 }

@@ -20,7 +20,7 @@
 
 #include "../exec/exec.hpp"
 #include "expr_builder.hpp"
-#include "expr_ref.hpp"
+#include <memoria/sql/ast.hpp>
 #include <atomic>
 #include <unordered_map>
 
@@ -93,7 +93,7 @@ Expected<bool> index_keys(StoreAccess& st, const Table& t, const Index& ix, cons
 Expected<std::pair<std::string, SqlType>> index_key_expr(StoreAccess& st, const Table& t, const Index& ix);
 
 // G10: an expression's text as pg_get_expr's (catalog_relations.cpp).
-std::string expr_sql_text(const ast::Expr& e);
+std::string expr_sql_text(ExprRef e);
 
 Expected<std::shared_ptr<UserType>> user_type_of(const ast::Stmt& create, const TypeScope* scope);
 
@@ -345,8 +345,8 @@ struct Resolutions {
 // error's path only: nothing on the expression's own path changes. An error already
 // placed, or one the source does not raise again, keeps its place and gains the context.
 class Binder;
-Error placed_in_source(Error err, StoreAccess& st, const ast::Expr& stored, RowRef row, Ctx& ctx, std::string_view context,
-                       const std::function<Expected<BExprP> (Binder&, const ast::Expr&)>& bind);
+Error placed_in_source(Error err, StoreAccess& st, ExprRef stored, RowRef row, Ctx& ctx, std::string_view context,
+                       const std::function<Expected<BExprP> (Binder&, ExprRef)>& bind);
 // S6b2: a domain CHECK's error placed (the constraint of the domain or of one it is over;
 // `type` the value's), CONTEXT naming the domain holding it; Fn::domain_check's and a
 // partition key's (AnalyzeOps).
@@ -403,7 +403,7 @@ public:
     void bind_as(uint64_t role) { perm_as_.push_back(role); }
     // An expression over no tables (a DEFAULT, VALUES of an INSERT).
     // G12: INSERT's t(a[i]...): `v` assigned at the subscripts to a NULL of `type` (array_set).
-    Expected<BExprP> bind_array_assignment(SqlType type, BExprP v, std::span<const ast::ExprP> subs, const std::string& col,
+    Expected<BExprP> bind_array_assignment(SqlType type, BExprP v, std::span<const ExprH> subs, const std::string& col,
                                            BExprP base = nullptr);
     Expected<BExprP> bind_scalar(ExprRef e, const char* what = "VALUES");
     // G7b2 (docs/sql-pg-gaps-design.md, R4): the privileges the statement
@@ -962,7 +962,7 @@ std::string expr_fingerprint(const BExpr& e);
 // a data-modifying WITH query).
 Expected<std::string> query_sql(const ast::Query& q);
 // M3 Q4: an expression's text, as query_sql prints one (a policy's).
-Expected<std::string> query_expr_sql(const ast::Expr& e);
+Expected<std::string> query_expr_sql(ExprRef e);
 // M3 Q5: an SQL-standard function body's text (Function::body) from its queries: RETURN's
 // ('r') the expression of its one query's one target, BEGIN ATOMIC's ('a') each query
 // followed by ";".
@@ -984,7 +984,7 @@ struct RuleOptions {
 };
 Expected<std::string> ruleutils_query(const ast::Query& q, const Resolutions& rec, const std::vector<std::string>* names,
                                       const RuleOptions& o = {});
-Expected<std::string> ruleutils_expr(const ast::Expr& e, const Resolutions& rec, const RuleOptions& o = {});
+Expected<std::string> ruleutils_expr(ExprRef e, const Resolutions& rec, const RuleOptions& o = {});
 // A view's (a materialized view's) query in that layout, from its tree; nothing for one
 // without a tree or one it does not print (the text then, as before).
 std::optional<std::string> ruled_view_definition(StoreAccess& st, const View& v, bool pretty = false);

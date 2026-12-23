@@ -883,13 +883,13 @@ std::string index_key_names(const Index& ix, const Table& t)
 namespace storage_impl {
 
 // The columns an expression reads (unqualified, as an index's: its table's).
-void columns_read(const ast::Expr& e, std::vector<std::string>& r)
+void columns_read(ExprRef e, std::vector<std::string>& r)
 {
-    if (e.kind == ast::EK::column) r.push_back(e.text);
-    for (const auto& a: e.args) {
-        if (a) columns_read(*a, r);
+    if (e.kind() == ast::EK::column) r.push_back(e.text());
+    for (const auto& a: e.args()) {
+        if (a) columns_read(a, r);
     }
-    if (e.else_) columns_read(*e.else_, r);
+    if (e.else_()) columns_read(e.else_(), r);
 }
 
 ast::ExprP renamed_copy(const ast::ExprP& e, const std::vector<std::pair<std::string, std::string>>& names)
@@ -1818,28 +1818,28 @@ Expected<std::vector<std::pair<std::string, uint64_t>>> Storage::dependents(std:
 }
 namespace storage_impl {
 
-void table_refs_of_expr(const ast::Expr& e, std::vector<const ast::TableRef*>& out, std::vector<std::string>& ctes)
+void table_refs_of_expr(ExprRef e, std::vector<const ast::TableRef*>& out, std::vector<std::string>& ctes)
 {
-    if (e.query) table_refs_of(*e.query, out, ctes);
-    for (const auto& a: e.args) {
-        if (a) table_refs_of_expr(*a, out, ctes);
+    if (e.query()) table_refs_of(*e.query(), out, ctes);
+    for (const auto& a: e.args()) {
+        if (a) table_refs_of_expr(a, out, ctes);
     }
-    if (e.else_) table_refs_of_expr(*e.else_, out, ctes);
+    if (e.else_()) table_refs_of_expr(e.else_(), out, ctes);
     // A window's, an aggregate's FILTER and ORDER BY (Q-R37: their subqueries
     // were no dependencies, a renamed table's view read another of its name).
-    if (e.over) {
-        for (const auto& x: e.over->partition) {
+    if (e.over()) {
+        for (const auto& x: e.over()->partition) {
             if (x) table_refs_of_expr(*x, out, ctes);
         }
-        for (const auto& o: e.over->order) {
+        for (const auto& o: e.over()->order) {
             if (o.expr) table_refs_of_expr(*o.expr, out, ctes);
         }
-        for (const auto* b: {&e.over->start, &e.over->end}) {
+        for (const auto* b: {&e.over()->start, &e.over()->end}) {
             if (b->n) table_refs_of_expr(*b->n, out, ctes);
         }
     }
-    if (e.filter) table_refs_of_expr(*e.filter, out, ctes);
-    for (const auto& o: e.agg_order) {
+    if (e.filter()) table_refs_of_expr(e.filter(), out, ctes);
+    for (const auto& o: e.agg_order()) {
         if (o.expr) table_refs_of_expr(*o.expr, out, ctes);
     }
 }

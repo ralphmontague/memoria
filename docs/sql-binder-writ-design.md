@@ -1,6 +1,6 @@
 # The binder reads Writ (M4)
 
-Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
+Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1 built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
 (section 3): `sql_lower` becomes the normaliser (Writ to Writ), the binder reads L2 and
 writes L3, and `ast.hpp` is removed. The decisions below were made under the standing
 instruction to choose by the recommendations; nothing is built yet.
@@ -169,6 +169,18 @@ subscripts. `ExprBuilder::held` gives an AST container (a query's item) a node w
 owning it, until B3. The binder's maps (`multi_subs_`, the record's) key by `id()`. Left:
 `domain_check_over` (a DDL helper, B5's). The prepare probes do not move (point 147.53 K,
 update 69.70 K, view 274.15 K, join3 646.45 K, insert 43.52 K).
+
+**B2c1 as built (2026-12-23).** `ast.hpp` holds no `ExprP`: every expression field (a
+query's, a statement's, `ast::Expr`'s own operands, an ORDER BY's, a window's, a JSON
+clause's) is an `ExprH`. `ExprRef` and `ExprH` live in `ast.hpp` (sql-ir), `ExprRef::Args`
+reads a `std::vector<ExprH>`. `ExprRef::text()`, `qual()`, `op()` are `TextRef`s: a
+`string_view` that concatenates with strings, converts to one and formats, so the code
+that kept them as strings reads on. The readers take `ExprRef`: the printers (ruleutils,
+`query_sql`, `pg_get_expr`'s `expr_sql`), the L3 writer, the catalog's and the session's
+walkers. Three bridges stay for the makers and for what keeps an `ast::ExprP` (the
+catalog's definitions, a policy's, a partition key's), until B2c3: `ExprH::ast()`, an
+implicit conversion to `const ast::ExprP&`, `ExprH::get()`. An L2-backed `ExprH` (B2c2)
+gives them its tree made again as an `ast::Expr` (B1's `l2_to_ast`), once, on demand.
 
 **What does not change in M4.** `BExpr` and `Plan` stay the binder's output (M5 puts L4
 between the binder and the row engine); the catalog's format number stays 2 unless a stage

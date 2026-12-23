@@ -24,13 +24,13 @@ namespace session_impl {
 // A policy's expression holding a subquery: its text is not made again from the tree
 // (expr_sql has no queries) and a rename of a column is not followed into it (its
 // names are scoped by the subquery's FROM). M3 stores it as a tree by attnum.
-static bool holds_query(const ast::Expr& e)
+static bool holds_query(ExprRef e)
 {
-    if (e.query) return true;
-    for (const auto& a: e.args) {
-        if (a && holds_query(*a)) return true;
+    if (e.query()) return true;
+    for (const auto& a: e.args()) {
+        if (a && holds_query(a)) return true;
     }
-    return e.else_ && holds_query(*e.else_);
+    return e.else_() && holds_query(e.else_());
 }
 
 // `name` written in `text` as an identifier, bare (case-insensitive) or quoted: what a
@@ -937,7 +937,7 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
                 for (auto& c: checks) {
                     if (!reads_column(*c.expr, s.column)) continue;
                     c.expr = clone_expr(c.expr);
-                    rename_column(*c.expr, s.column, s.target);
+                    rename_column(*c.expr.ast(), s.column, s.target);
                 }
                 return {};
             }));

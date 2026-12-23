@@ -42,7 +42,7 @@ ir::Expr Tree::root() const noexcept
 namespace {
 
 std::optional<uint8_t> flag(bool b) noexcept { return b ? std::optional<uint8_t>(1) : std::nullopt; }
-std::optional<std::string_view> text(const std::string& s) noexcept { return s.empty() ? std::nullopt : std::optional<std::string_view>(s); }
+std::optional<std::string_view> text(std::string_view s) noexcept { return s.empty() ? std::nullopt : std::optional<std::string_view>(s); }
 
 Unexpected not_held(std::string_view what)
 {
@@ -148,10 +148,10 @@ std::optional<std::string> user_type_text(const Catalog& c, uint64_t rid, uint8_
 // The user function a call names: one of its name and number of arguments, with no
 // DEFAULTs and no VARIADIC; a name PostgreSQL has a built-in of only when qualified
 // (the binder tries the built-in first).
-std::optional<uint64_t> user_function_rid(const Catalog& c, const ast::Expr& e, const Table* t)
+std::optional<uint64_t> user_function_rid(const Catalog& c, ExprRef e, const Table* t)
 {
-    if (!e.arg_names.empty() || e.variadic >= 0 || e.star || e.distinct) return std::nullopt;
-    std::string_view schema, name = e.op;
+    if (!e.arg_names().empty() || e.variadic() >= 0 || e.star() || e.distinct()) return std::nullopt;
+    std::string_view schema, name = e.op();
     if (const auto dot = name.rfind('.'); dot != std::string_view::npos) {
         schema = name.substr(0, dot);
         name = name.substr(dot + 1);
@@ -162,7 +162,7 @@ std::optional<uint64_t> user_function_rid(const Catalog& c, const ast::Expr& e, 
     for (const auto& [rid, f]: c.functions) {
         if (f->kind != 'f' || f->name != name || std::ranges::find(schemas, f->schema) == schemas.end()) continue;
         const auto args = f->call_args();
-        if (args.size() != e.args.size()) continue;
+        if (args.size() != e.args().size()) continue;
         if (std::ranges::any_of(args, [](const Function::Arg* a) { return !a->def_sql.empty() || a->mode == 'v' || a->poly; })) return std::nullopt;
         if (r || temp_id(rid)) return std::nullopt;
         r = rid;
@@ -184,35 +184,35 @@ public:
     Writer(lw::WritCtr& doc, const Scope& s): doc_(doc), s_(s) {}
 
     // B1: an expression; in L2, with its position and parentheses (keys 40, 41).
-    Expected<ir::Expr> expr(const ast::Expr& e)
+    Expected<ir::Expr> expr(ExprRef e)
     {
         if (!s_.l2) return node(e);
         LOGOS_TRY(auto x, l2_node(e));
         auto m = x.idl_map();
-        if (e.pos) {
-            LOGOS_TRY(auto p, logos::idl::Wire<std::optional<uint32_t>>::make(m.holder(), std::optional<uint32_t>(e.pos)));
+        if (e.pos()) {
+            LOGOS_TRY(auto p, logos::idl::Wire<std::optional<uint32_t>>::make(m.holder(), std::optional<uint32_t>(e.pos())));
             LOGOS_TRY_VOID(m.put(40, p));
         }
-        if (e.parens && e.kind != EK::subscript) {   // a subscript's its own field
+        if (e.parens() && e.kind() != EK::subscript) {   // a subscript's its own field
             LOGOS_TRY(auto p, logos::idl::Wire<std::optional<uint8_t>>::make(m.holder(), std::optional<uint8_t>(1)));
             LOGOS_TRY_VOID(m.put(41, p));
         }
         return x;
     }
 
-    Expected<ir::Expr> l2_node(const ast::Expr& e)
+    Expected<ir::Expr> l2_node(ExprRef e)
     {
-        switch (e.kind) {
+        switch (e.kind()) {
             case EK::column: {
                 LOGOS_TRY(auto n, ir::ColName::make(doc_));
-                LOGOS_TRY_VOID(n.set_qual(text(e.qual)));
-                LOGOS_TRY_VOID(n.set_name(e.text));
-                LOGOS_TRY_VOID(n.set_star(flag(e.star)));
+                LOGOS_TRY_VOID(n.set_qual(text(e.qual())));
+                LOGOS_TRY_VOID(n.set_name(e.text()));
+                LOGOS_TRY_VOID(n.set_star(flag(e.star())));
                 return ir::Expr(n);
             }
             case EK::param: {
                 LOGOS_TRY(auto n, ir::ParamRef::make(doc_));
-                LOGOS_TRY_VOID(n.set_n(int32_t(e.param)));
+                LOGOS_TRY_VOID(n.set_n(int32_t(e.param())));
                 return ir::Expr(n);
             }
             case EK::default_: {
@@ -223,15 +223,15 @@ public:
                 LOGOS_TRY(auto n, ir::Field::make(doc_));
                 LOGOS_TRY(auto a, arg(e, 0));
                 LOGOS_TRY_VOID(n.set_arg(a));
-                LOGOS_TRY_VOID(n.set_name(e.text));
-                if (e.star) { LOGOS_TRY_VOID(n.set_star(uint32_t(1))); }
+                LOGOS_TRY_VOID(n.set_name(e.text()));
+                if (e.star()) { LOGOS_TRY_VOID(n.set_star(uint32_t(1))); }
                 return ir::Expr(n);
             }
             case EK::cast: {
                 LOGOS_TRY(auto x, node(e));
-                if (auto c = x.get_if<ir::Cast>(); c && e.op_pos) {
+                if (auto c = x.get_if<ir::Cast>(); c && e.op_pos()) {
                     ir::Cast m = *c;
-                    LOGOS_TRY_VOID(m.set_op_pos(uint32_t(e.op_pos)));
+                    LOGOS_TRY_VOID(m.set_op_pos(uint32_t(e.op_pos())));
                 }
                 return x;
             }
@@ -244,44 +244,44 @@ public:
 
     // L2: a call's OVER, FILTER, ORDER BY and WITHIN GROUP (a query's are written with its
     // record's names below).
-    Expected<void> clauses_of(const ast::Expr& e, ir::Func& n)
+    Expected<void> clauses_of(ExprRef e, ir::Func& n)
     {
-        if (e.over) {
-            LOGOS_TRY(auto w, window(*e.over, ""));
+        if (e.over()) {
+            LOGOS_TRY(auto w, window(*e.over(), ""));
             LOGOS_TRY_VOID(n.set_over(w));
         }
-        if (e.filter) {
-            LOGOS_TRY(auto f, expr(*e.filter));
+        if (e.filter()) {
+            LOGOS_TRY(auto f, expr(e.filter()));
             LOGOS_TRY_VOID(n.set_filter(f));
         }
-        if (!e.agg_order.empty()) {
-            LOGOS_TRY(auto ks, sort_keys(e.agg_order));
+        if (!e.agg_order().empty()) {
+            LOGOS_TRY(auto ks, sort_keys(e.agg_order()));
             LOGOS_TRY_VOID(n.set_agg_order(ks));
         }
-        if (e.within_group) { LOGOS_TRY_VOID(n.set_within_group(flag(true))); }
+        if (e.within_group()) { LOGOS_TRY_VOID(n.set_within_group(flag(true))); }
         return {};
     }
 
-    Expected<ir::Expr> node(const ast::Expr& e)
+    Expected<ir::Expr> node(ExprRef e)
     {
-        switch (e.kind) {
+        switch (e.kind()) {
             case EK::literal: {
                 LOGOS_TRY(auto n, ir::Lit::make(doc_));
-                LOGOS_TRY_VOID(n.set_kind(uint8_t(e.lit)));
-                LOGOS_TRY_VOID(n.set_text(text(e.text)));
+                LOGOS_TRY_VOID(n.set_kind(uint8_t(e.lit())));
+                LOGOS_TRY_VOID(n.set_text(text(e.text())));
                 return ir::Expr(n);
             }
             case EK::column: return column(e);
             case EK::unary: {
                 LOGOS_TRY(auto n, ir::Unary::make(doc_));
-                LOGOS_TRY_VOID(n.set_op(e.op));
+                LOGOS_TRY_VOID(n.set_op(e.op()));
                 LOGOS_TRY(auto a, arg(e, 0));
                 LOGOS_TRY_VOID(n.set_arg(a));
                 return ir::Expr(n);
             }
             case EK::binary: {
                 LOGOS_TRY(auto n, ir::Binary::make(doc_));
-                LOGOS_TRY_VOID(n.set_op(e.op));
+                LOGOS_TRY_VOID(n.set_op(e.op()));
                 LOGOS_TRY(auto l, arg(e, 0));
                 LOGOS_TRY(auto r, arg(e, 1));
                 LOGOS_TRY_VOID(n.set_lhs(l));
@@ -289,50 +289,50 @@ public:
                 return ir::Expr(n);
             }
             case EK::func: {
-                if (e.over && !clauses()) return not_held("a window function");
-                if ((e.filter || !e.agg_order.empty()) && !clauses()) return not_held("an aggregate's FILTER or ORDER BY");
+                if (e.over() && !clauses()) return not_held("a window function");
+                if ((e.filter() || !e.agg_order().empty()) && !clauses()) return not_held("an aggregate's FILTER or ORDER BY");
                 LOGOS_TRY(auto n, ir::Func::make(doc_));
-                LOGOS_TRY_VOID(n.set_name(e.op));
-                LOGOS_TRY(auto as, sequence_call(e) ? sequence_args(e) : list(e.args, 0));
+                LOGOS_TRY_VOID(n.set_name(e.op()));
+                LOGOS_TRY(auto as, sequence_call(e) ? sequence_args(e) : list(e.args(), 0));
                 LOGOS_TRY_VOID(n.set_args(as));
-                LOGOS_TRY_VOID(n.set_distinct(flag(e.distinct)));
-                LOGOS_TRY_VOID(n.set_star(flag(e.star)));
-                if (!e.arg_names.empty()) {
-                    LOGOS_TRY(auto ns, names(e.arg_names));
+                LOGOS_TRY_VOID(n.set_distinct(flag(e.distinct())));
+                LOGOS_TRY_VOID(n.set_star(flag(e.star())));
+                if (!e.arg_names().empty()) {
+                    LOGOS_TRY(auto ns, names(e.arg_names()));
                     LOGOS_TRY_VOID(n.set_arg_names(ns));
                 }
-                if (e.variadic >= 0) { LOGOS_TRY_VOID(n.set_variadic(int32_t(e.variadic))); }
-                if (clauses()) { LOGOS_TRY_VOID(n.set_sql_syntax(flag(e.sql_syntax))); }
+                if (e.variadic() >= 0) { LOGOS_TRY_VOID(n.set_variadic(int32_t(e.variadic()))); }
+                if (clauses()) { LOGOS_TRY_VOID(n.set_sql_syntax(flag(e.sql_syntax()))); }
                 if (s_.l2) {
-                    if (std::ranges::any_of(e.arg_name_pos, [](ast::Pos p) { return p != 0; })) {
-                        LOGOS_TRY(auto ps, Seq<int64_t>::make(doc_, e.arg_name_pos.size()));
-                        for (ast::Pos p: e.arg_name_pos) { LOGOS_TRY_VOID(ps.push_back(int64_t(p))); }
+                    if (std::ranges::any_of(e.arg_name_pos(), [](ast::Pos p) { return p != 0; })) {
+                        LOGOS_TRY(auto ps, Seq<int64_t>::make(doc_, e.arg_name_pos().size()));
+                        for (ast::Pos p: e.arg_name_pos()) { LOGOS_TRY_VOID(ps.push_back(int64_t(p))); }
                         LOGOS_TRY_VOID(n.set_arg_name_pos(ps));
                     }
-                    LOGOS_TRY_VOID(n.set_qual(text(e.qual)));
+                    LOGOS_TRY_VOID(n.set_qual(text(e.qual())));
                     LOGOS_TRY_VOID(clauses_of(e, n));
                 }
                 if (in_query()) {
                     // M3 Q2: the function the binder chose (none: a built-in).
-                    auto it = s_.rec->nodes.find(&e);
+                    auto it = s_.rec->nodes.find(e.id());
                     if (it != s_.rec->nodes.end() && it->second.kind == Resolution::K::function && it->second.rid) {
                         LOGOS_TRY_VOID(n.set_fn_rid(it->second.rid));
                         // Its RID names it: its name without the schema it was written with.
-                        if (const size_t d = e.op.rfind('.'); d != std::string::npos) { LOGOS_TRY_VOID(n.set_name(e.op.substr(d + 1))); }
+                        if (const size_t d = e.op().rfind('.'); d != std::string::npos) { LOGOS_TRY_VOID(n.set_name(e.op().substr(d + 1))); }
                     }
-                    if (e.over) {
-                        LOGOS_TRY(auto w, window(*e.over, ""));
+                    if (e.over()) {
+                        LOGOS_TRY(auto w, window(*e.over(), ""));
                         LOGOS_TRY_VOID(n.set_over(w));
                     }
-                    if (e.filter) {
-                        LOGOS_TRY(auto f, expr(*e.filter));
+                    if (e.filter()) {
+                        LOGOS_TRY(auto f, expr(e.filter()));
                         LOGOS_TRY_VOID(n.set_filter(f));
                     }
-                    if (!e.agg_order.empty()) {
-                        LOGOS_TRY(auto ks, sort_keys(e.agg_order));
+                    if (!e.agg_order().empty()) {
+                        LOGOS_TRY(auto ks, sort_keys(e.agg_order()));
                         LOGOS_TRY_VOID(n.set_agg_order(ks));
                     }
-                    if (e.within_group) { LOGOS_TRY_VOID(n.set_within_group(flag(true))); }
+                    if (e.within_group()) { LOGOS_TRY_VOID(n.set_within_group(flag(true))); }
                 }
                 else if (s_.cat) {
                     if (auto rid = user_function_rid(*s_.cat, e, s_.table)) { LOGOS_TRY_VOID(n.set_fn_rid(*rid)); }
@@ -341,35 +341,35 @@ public:
             }
             case EK::case_: {
                 LOGOS_TRY(auto n, ir::Case::make(doc_));
-                if (!e.args.empty() && e.args[0]) {
-                    LOGOS_TRY(auto o, expr(*e.args[0]));
+                if (!e.args().empty() && e.args()[0]) {
+                    LOGOS_TRY(auto o, expr(e.args()[0]));
                     LOGOS_TRY_VOID(n.set_operand(o));
                 }
-                LOGOS_TRY(auto ws, list(e.args, 1));
+                LOGOS_TRY(auto ws, list(e.args(), 1));
                 LOGOS_TRY_VOID(n.set_whens(ws));
-                if (e.else_) {
-                    LOGOS_TRY(auto x, expr(*e.else_));
+                if (e.else_()) {
+                    LOGOS_TRY(auto x, expr(e.else_()));
                     LOGOS_TRY_VOID(n.set_otherwise(x));
                 }
                 return ir::Expr(n);
             }
             case EK::cast: {
                 LOGOS_TRY(auto n, ir::Cast::make(doc_));
-                const ast::Expr* x = e.args.empty() ? nullptr : e.args[0].get();
-                if (s_.cat && x && x->kind == EK::literal && x->lit == ast::Lit::string && e.type.name == "regclass") {
+                const ExprRef x = e.args().empty() ? ExprRef() : e.args()[0];
+                if (s_.cat && x && x.kind() == EK::literal && x.lit() == ast::Lit::string && e.type().name == "regclass") {
                     // S4b: 'name'::regclass, the relation by its RID.
                     LOGOS_TRY(auto l, ir::Lit::make(doc_));
-                    LOGOS_TRY_VOID(l.set_kind(uint8_t(x->lit)));
-                    LOGOS_TRY_VOID(l.set_text(text(x->text)));
-                    if (auto rid = relation_rid(*s_.cat, x->text, s_.table)) { LOGOS_TRY_VOID(l.set_rel(*rid)); }
+                    LOGOS_TRY_VOID(l.set_kind(uint8_t(x.lit())));
+                    LOGOS_TRY_VOID(l.set_text(text(x.text())));
+                    if (auto rid = relation_rid(*s_.cat, x.text(), s_.table)) { LOGOS_TRY_VOID(l.set_rel(*rid)); }
                     LOGOS_TRY_VOID(n.set_arg(ir::Expr(l)));
-                    LOGOS_TRY(auto t, type(e.type));
+                    LOGOS_TRY(auto t, type(e.type()));
                     LOGOS_TRY_VOID(n.set_ty(t));
                     return ir::Expr(n);
                 }
                 LOGOS_TRY(auto a, arg(e, 0));
                 LOGOS_TRY_VOID(n.set_arg(a));
-                LOGOS_TRY(auto t, type(e.type));
+                LOGOS_TRY(auto t, type(e.type()));
                 LOGOS_TRY_VOID(n.set_ty(t));
                 return ir::Expr(n);
             }
@@ -377,12 +377,12 @@ public:
                 LOGOS_TRY(auto n, ir::Is::make(doc_));
                 LOGOS_TRY(auto a, arg(e, 0));
                 LOGOS_TRY_VOID(n.set_arg(a));
-                LOGOS_TRY_VOID(n.set_what(e.op));
-                if (e.args.size() > 1 && e.args[1]) {
-                    LOGOS_TRY(auto r, expr(*e.args[1]));
+                LOGOS_TRY_VOID(n.set_what(e.op()));
+                if (e.args().size() > 1 && e.args()[1]) {
+                    LOGOS_TRY(auto r, expr(e.args()[1]));
                     LOGOS_TRY_VOID(n.set_rhs(r));
                 }
-                LOGOS_TRY_VOID(n.set_negated(flag(e.negated)));
+                LOGOS_TRY_VOID(n.set_negated(flag(e.negated())));
                 return ir::Expr(n);
             }
             case EK::between: {
@@ -393,45 +393,45 @@ public:
                 LOGOS_TRY_VOID(n.set_arg(a));
                 LOGOS_TRY_VOID(n.set_lo(lo));
                 LOGOS_TRY_VOID(n.set_hi(hi));
-                LOGOS_TRY_VOID(n.set_negated(flag(e.negated)));
-                LOGOS_TRY_VOID(n.set_symmetric(flag(e.symmetric)));
+                LOGOS_TRY_VOID(n.set_negated(flag(e.negated())));
+                LOGOS_TRY_VOID(n.set_symmetric(flag(e.symmetric())));
                 return ir::Expr(n);
             }
             case EK::in_list: {
                 LOGOS_TRY(auto n, ir::InList::make(doc_));
                 LOGOS_TRY(auto a, arg(e, 0));
                 LOGOS_TRY_VOID(n.set_arg(a));
-                LOGOS_TRY(auto xs, list(e.args, 1));
+                LOGOS_TRY(auto xs, list(e.args(), 1));
                 LOGOS_TRY_VOID(n.set_items(xs));
-                LOGOS_TRY_VOID(n.set_negated(flag(e.negated)));
+                LOGOS_TRY_VOID(n.set_negated(flag(e.negated())));
                 return ir::Expr(n);
             }
             case EK::like: {
                 LOGOS_TRY(auto n, ir::Like::make(doc_));
-                LOGOS_TRY_VOID(n.set_op(e.op));
+                LOGOS_TRY_VOID(n.set_op(e.op()));
                 LOGOS_TRY(auto a, arg(e, 0));
                 LOGOS_TRY(auto p, arg(e, 1));
                 LOGOS_TRY_VOID(n.set_arg(a));
                 LOGOS_TRY_VOID(n.set_pattern(p));
-                if (e.args.size() > 2 && e.args[2]) {
-                    LOGOS_TRY(auto x, expr(*e.args[2]));
+                if (e.args().size() > 2 && e.args()[2]) {
+                    LOGOS_TRY(auto x, expr(e.args()[2]));
                     LOGOS_TRY_VOID(n.set_escape(x));
                 }
-                LOGOS_TRY_VOID(n.set_negated(flag(e.negated)));
+                LOGOS_TRY_VOID(n.set_negated(flag(e.negated())));
                 return ir::Expr(n);
             }
             case EK::row: {
                 LOGOS_TRY(auto n, ir::Row::make(doc_));
-                LOGOS_TRY(auto xs, list(e.args, 0));
+                LOGOS_TRY(auto xs, list(e.args(), 0));
                 LOGOS_TRY_VOID(n.set_items(xs));
-                LOGOS_TRY_VOID(n.set_bare(flag(e.parens && e.args.size() > 1)));
+                LOGOS_TRY_VOID(n.set_bare(flag(e.parens() && e.args().size() > 1)));
                 return ir::Expr(n);
             }
             case EK::array: {
-                if (e.query && s_.rec) return sublink(e, 4);
-                if (e.query) return not_held("ARRAY(subquery)");
+                if (e.query() && s_.rec) return sublink(e, 4);
+                if (e.query()) return not_held("ARRAY(subquery)");
                 LOGOS_TRY(auto n, ir::Array::make(doc_));
-                LOGOS_TRY(auto xs, list(e.args, 0));
+                LOGOS_TRY(auto xs, list(e.args(), 0));
                 LOGOS_TRY_VOID(n.set_items(xs));
                 return ir::Expr(n);
             }
@@ -439,54 +439,54 @@ public:
                 LOGOS_TRY(auto n, ir::Subscript::make(doc_));
                 LOGOS_TRY(auto a, arg(e, 0));
                 LOGOS_TRY_VOID(n.set_arg(a));
-                if (e.args.size() > 1 && e.args[1]) {
-                    LOGOS_TRY(auto lo, expr(*e.args[1]));
+                if (e.args().size() > 1 && e.args()[1]) {
+                    LOGOS_TRY(auto lo, expr(e.args()[1]));
                     LOGOS_TRY_VOID(n.set_lo(lo));
                 }
-                if (e.args.size() > 2 && e.args[2]) {
-                    LOGOS_TRY(auto hi, expr(*e.args[2]));
+                if (e.args().size() > 2 && e.args()[2]) {
+                    LOGOS_TRY(auto hi, expr(e.args()[2]));
                     LOGOS_TRY_VOID(n.set_hi(hi));
                 }
-                LOGOS_TRY_VOID(n.set_slice(flag(e.star)));
-                LOGOS_TRY_VOID(n.set_parens(flag(e.parens)));
+                LOGOS_TRY_VOID(n.set_slice(flag(e.star())));
+                LOGOS_TRY_VOID(n.set_parens(flag(e.parens())));
                 return ir::Expr(n);
             }
             case EK::any_array: {
                 LOGOS_TRY(auto n, ir::AnyArray::make(doc_));
-                LOGOS_TRY_VOID(n.set_op(e.op));
+                LOGOS_TRY_VOID(n.set_op(e.op()));
                 LOGOS_TRY(auto l, arg(e, 0));
                 LOGOS_TRY(auto r, arg(e, 1));
                 LOGOS_TRY_VOID(n.set_lhs(l));
                 LOGOS_TRY_VOID(n.set_rhs(r));
-                LOGOS_TRY_VOID(n.set_all(flag(e.text == "all")));
+                LOGOS_TRY_VOID(n.set_all(flag(e.text() == "all")));
                 return ir::Expr(n);
             }
             case EK::field: {
-                if (in_query() && !e.star && !e.args.empty() && e.args[0] && e.args[0]->kind == EK::param) {
+                if (in_query() && !e.star() && !e.args().empty() && e.args()[0] && e.args()[0].kind() == EK::param) {
                     // ($1).f is r.f, r the parameter: one ArgRef with its field.
                     LOGOS_TRY(auto n, ir::ArgRef::make(doc_));
-                    LOGOS_TRY_VOID(n.set_n(int32_t(e.args[0]->param - 1)));
-                    LOGOS_TRY_VOID(n.set_field(std::string_view(e.text)));
+                    LOGOS_TRY_VOID(n.set_n(int32_t(e.args()[0].param() - 1)));
+                    LOGOS_TRY_VOID(n.set_field(std::string_view(e.text())));
                     return ir::Expr(n);
                 }
                 LOGOS_TRY(auto a, arg(e, 0));
-                if (auto r = a.get_if<ir::ArgRef>(); in_query() && !e.star && r && !r->field()) {
+                if (auto r = a.get_if<ir::ArgRef>(); in_query() && !e.star() && r && !r->field()) {
                     // (p).f, p a parameter by its name: r.f too (as ($1).f, Q5's law).
                     LOGOS_TRY(auto n, ir::ArgRef::make(doc_));
                     LOGOS_TRY_VOID(n.set_n(r->n()));
-                    LOGOS_TRY_VOID(n.set_field(std::string_view(e.text)));
+                    LOGOS_TRY_VOID(n.set_field(std::string_view(e.text())));
                     return ir::Expr(n);
                 }
                 LOGOS_TRY(auto n, ir::Field::make(doc_));
                 LOGOS_TRY_VOID(n.set_arg(a));
-                LOGOS_TRY_VOID(n.set_name(e.text));
+                LOGOS_TRY_VOID(n.set_name(e.text()));
                 return ir::Expr(n);
             }
             case EK::collate: {
                 LOGOS_TRY(auto n, ir::Collate::make(doc_));
                 LOGOS_TRY(auto a, arg(e, 0));
                 LOGOS_TRY_VOID(n.set_arg(a));
-                LOGOS_TRY_VOID(n.set_name(e.text));
+                LOGOS_TRY_VOID(n.set_name(e.text()));
                 return ir::Expr(n);
             }
             case EK::json_ctor:
@@ -494,14 +494,14 @@ public:
             case EK::param: {
                 if (!in_query()) return not_held("a parameter");
                 LOGOS_TRY(auto n, ir::ArgRef::make(doc_));
-                LOGOS_TRY_VOID(n.set_n(int32_t(e.param - 1)));
+                LOGOS_TRY_VOID(n.set_n(int32_t(e.param() - 1)));
                 return ir::Expr(n);
             }
             case EK::in_query:
             case EK::exists:
             case EK::subquery: {
                 if (!s_.rec) return not_held("a subquery");
-                return sublink(e, e.kind == EK::exists ? 1 : e.kind == EK::subquery ? 2 : 3);
+                return sublink(e, e.kind() == EK::exists ? 1 : e.kind() == EK::subquery ? 2 : 3);
             }
             case EK::default_: return not_held("DEFAULT");
         }
@@ -642,10 +642,10 @@ private:
                 continue;
             }
             if (!it.expr) return sql_error("XX000", "an L3 query's target is missing");
-            if (it.expr->kind == EK::field && it.expr->star) {
+            if (it.expr->kind() == EK::field && it.expr->star()) {
                 // (x).*: a target a field, x written again for each (PostgreSQL's expansion).
                 auto st = s_.rec->stars.find(&it);
-                if (st == s_.rec->stars.end() || it.expr->args.empty()) return sql_error("XX000", "the binder's record has no fields of a (x).*");
+                if (st == s_.rec->stars.end() || it.expr->args().empty()) return sql_error("XX000", "the binder's record has no fields of a (x).*");
                 for (size_t i = 0; i < st->second.size(); i++) {
                     LOGOS_TRY(auto f, ir::Field::make(doc_));
                     LOGOS_TRY(auto a, arg(*it.expr, 0));
@@ -906,16 +906,16 @@ private:
         return ir::Expr(v);
     }
 
-    Expected<ir::Expr> query_column(const ast::Expr& e)
+    Expected<ir::Expr> query_column(ExprRef e)
     {
-        const Resolution* r = resolution(&e);
-        if (!r) return sql_error("XX000", std::format("the binder's record does not resolve column \"{}\"", e.text));
+        const Resolution* r = resolution(e.id());
+        if (!r) return sql_error("XX000", std::format("the binder's record does not resolve column \"{}\"", e.text()));
         switch (r->kind) {
             case Resolution::K::column: return var(*r);
             case Resolution::K::param: {
                 LOGOS_TRY(auto n, ir::ArgRef::make(doc_));
                 LOGOS_TRY_VOID(n.set_n(int32_t(r->col)));
-                if (r->rid) { LOGOS_TRY_VOID(n.set_field(std::string_view(e.text))); }
+                if (r->rid) { LOGOS_TRY_VOID(n.set_field(std::string_view(e.text()))); }
                 return ir::Expr(n);
             }
             case Resolution::K::output: {
@@ -925,23 +925,23 @@ private:
             }
             default: break;
         }
-        return sql_error("XX000", std::format("the binder's record resolves column \"{}\" as no column", e.text));
+        return sql_error("XX000", std::format("the binder's record resolves column \"{}\" as no column", e.text()));
     }
 
     // kind: 1 EXISTS, 2 a scalar subquery, 3 IN / ANY / ALL, 4 ARRAY(query).
-    Expected<ir::Expr> sublink(const ast::Expr& e, uint8_t kind)
+    Expected<ir::Expr> sublink(ExprRef e, uint8_t kind)
     {
-        if (!e.query) return sql_error("XX000", "an L3 subquery's query is missing");
+        if (!e.query()) return sql_error("XX000", "an L3 subquery's query is missing");
         LOGOS_TRY(auto n, ir::SubLink::make(doc_));
         LOGOS_TRY_VOID(n.set_kind(kind));
         if (kind == 3) {
             LOGOS_TRY(auto l, arg(e, 0));
             LOGOS_TRY_VOID(n.set_lhs(l));
-            LOGOS_TRY_VOID(n.set_op(text(e.op)));
-            LOGOS_TRY_VOID(n.set_quant(text(e.text)));
+            LOGOS_TRY_VOID(n.set_op(text(e.op())));
+            LOGOS_TRY_VOID(n.set_quant(text(e.text())));
         }
-        LOGOS_TRY_VOID(n.set_negated(flag(e.negated)));
-        LOGOS_TRY(auto q, query(*e.query));
+        LOGOS_TRY_VOID(n.set_negated(flag(e.negated())));
+        LOGOS_TRY(auto q, query(*e.query()));
         LOGOS_TRY_VOID(n.set_query(q));
         return ir::Expr(n);
     }
@@ -998,49 +998,51 @@ private:
         return n;
     }
 
-    Expected<ir::Expr> arg(const ast::Expr& e, size_t i)
+    Expected<ir::Expr> arg(ExprRef e, size_t i)
     {
-        if (i >= e.args.size() || !e.args[i]) return sql_error("XX000", "an L3 expression's operand is missing");
-        return expr(*e.args[i]);
+        if (i >= e.args().size() || !e.args()[i]) return sql_error("XX000", "an L3 expression's operand is missing");
+        return expr(e.args()[i]);
     }
 
     // M3 Q6: nextval('s'), currval's, setval's: in a query, a policy or a body (a record
     // given), the built-in's literal argument is a regclass constant (PostgreSQL's): its
     // relation by RID, as 's'::regclass's (followed by a rename, a dependency).
-    bool sequence_call(const ast::Expr& e) const
+    bool sequence_call(ExprRef e) const
     {
-        if (!s_.rec || !s_.cat || e.args.empty() || !e.args[0] || e.args[0]->kind != EK::literal || e.args[0]->lit != ast::Lit::string) return false;
-        std::string op = e.op;
+        if (!s_.rec || !s_.cat || e.args().empty() || !e.args()[0] || e.args()[0].kind() != EK::literal || e.args()[0].lit() != ast::Lit::string) return false;
+        std::string op(e.op());
         for (auto& c: op) c = char(std::tolower(uint8_t(c)));
         if (op.starts_with("pg_catalog.")) op = op.substr(11);
         if (op != "nextval" && op != "currval" && op != "setval") return false;
-        auto it = s_.rec->nodes.find(&e);
+        auto it = s_.rec->nodes.find(e.id());
         return it == s_.rec->nodes.end() || it->second.kind != Resolution::K::function || !it->second.rid;   // not a user function
     }
 
-    Expected<Seq<ir::Expr>> sequence_args(const ast::Expr& e)
+    Expected<Seq<ir::Expr>> sequence_args(ExprRef e)
     {
-        LOGOS_TRY(auto r, Seq<ir::Expr>::make(doc_, e.args.size()));
-        const ast::Expr& x = *e.args[0];
+        LOGOS_TRY(auto r, Seq<ir::Expr>::make(doc_, e.args().size()));
+        ExprRef x = e.args()[0];
         LOGOS_TRY(auto l, ir::Lit::make(doc_));
-        LOGOS_TRY_VOID(l.set_kind(uint8_t(x.lit)));
-        LOGOS_TRY_VOID(l.set_text(text(x.text)));
-        if (auto rid = relation_rid(*s_.cat, x.text, s_.table)) { LOGOS_TRY_VOID(l.set_rel(*rid)); }
+        LOGOS_TRY_VOID(l.set_kind(uint8_t(x.lit())));
+        LOGOS_TRY_VOID(l.set_text(text(x.text())));
+        if (auto rid = relation_rid(*s_.cat, x.text(), s_.table)) { LOGOS_TRY_VOID(l.set_rel(*rid)); }
         LOGOS_TRY_VOID(r.push_back(ir::Expr(l)));
-        for (size_t i = 1; i < e.args.size(); i++) {
-            if (!e.args[i]) return sql_error("XX000", "an L3 expression's list item is missing");
-            LOGOS_TRY(auto a, expr(*e.args[i]));
+        for (size_t i = 1; i < e.args().size(); i++) {
+            if (!e.args()[i]) return sql_error("XX000", "an L3 expression's list item is missing");
+            LOGOS_TRY(auto a, expr(e.args()[i]));
             LOGOS_TRY_VOID(r.push_back(a));
         }
         return r;
     }
 
-    Expected<Seq<ir::Expr>> list(const std::vector<ast::ExprP>& xs, size_t from)
+    // An expression's operands (ExprRef::Args) or a statement's list (ExprHs).
+    Expected<Seq<ir::Expr>> list(const auto& xs, size_t from)
     {
         LOGOS_TRY(auto r, Seq<ir::Expr>::make(doc_, std::max<size_t>(1, xs.size() - std::min(from, xs.size()))));
         for (size_t i = from; i < xs.size(); i++) {
-            if (!xs[i]) return sql_error("XX000", "an L3 expression's list item is missing");
-            LOGOS_TRY(auto x, expr(*xs[i]));
+            const ExprRef e = xs[i];
+            if (!e) return sql_error("XX000", "an L3 expression's list item is missing");
+            LOGOS_TRY(auto x, expr(e));
             LOGOS_TRY_VOID(r.push_back(x));
         }
         return r;
@@ -1075,13 +1077,13 @@ private:
         return n;
     }
 
-    Expected<ir::Expr> column(const ast::Expr& e)
+    Expected<ir::Expr> column(ExprRef e)
     {
         if (in_query()) return query_column(e);
-        if (e.star) return not_held("a whole-row reference");
+        if (e.star()) return not_held("a whole-row reference");
         if (s_.trigger) return trigger_column(e);
         if (s_.domain) {
-            if (!e.qual.empty() || e.text != "value") return sql_error("42703", std::format("column \"{}\" does not exist", e.text));
+            if (!e.qual().empty() || e.text() != "value") return sql_error("42703", std::format("column \"{}\" does not exist", e.text()));
             LOGOS_TRY(auto n, ir::ColRef::make(doc_));
             LOGOS_TRY_VOID(n.set_attnum(0));
             return ir::Expr(n);
@@ -1090,38 +1092,38 @@ private:
         // table's name then, which a rename does not rewrite.
         const Table& t = *s_.table;
         for (size_t i = 0; i < t.cols.size(); i++) {
-            if (t.cols[i].name != e.text) continue;
+            if (t.cols[i].name != e.text()) continue;
             LOGOS_TRY(auto n, ir::ColRef::make(doc_));
             LOGOS_TRY_VOID(n.set_attnum(attnum_of(t, i)));
             return ir::Expr(n);
         }
         // Q4: a policy's whole row by its table's name (the binder's; not held).
-        if (s_.rec && (e.text == t.name || (e.qual.empty() && e.text == t.name))) return not_held("a whole-row reference");
-        return sql_error("42703", std::format("column \"{}\" does not exist", e.text));
+        if (s_.rec && (e.text() == t.name || (e.qual().empty() && e.text() == t.name))) return not_held("a whole-row reference");
+        return sql_error("42703", std::format("column \"{}\" does not exist", e.text()));
     }
 
     // NEW.x, OLD.x: the table's column x of that row; NEW, OLD: the row.
-    Expected<ir::Expr> trigger_column(const ast::Expr& e)
+    Expected<ir::Expr> trigger_column(ExprRef e)
     {
         auto side_of = [](std::string_view q) -> uint8_t { return q == "new" ? 1 : q == "old" ? 2 : 0; };
         LOGOS_TRY(auto n, ir::ColRef::make(doc_));
-        if (e.qual.empty()) {
-            const uint8_t side = side_of(e.text);
+        if (e.qual().empty()) {
+            const uint8_t side = side_of(e.text());
             if (!side) return not_held("a WHEN's column of no row");
             LOGOS_TRY_VOID(n.set_attnum(0));
             LOGOS_TRY_VOID(n.set_side(side));
             return ir::Expr(n);
         }
-        const uint8_t side = side_of(e.qual);
+        const uint8_t side = side_of(e.qual());
         if (!side) return not_held("a WHEN's column of no row");
         const Table& t = *s_.table;
         for (size_t i = 0; i < t.cols.size(); i++) {
-            if (t.cols[i].name != e.text) continue;
+            if (t.cols[i].name != e.text()) continue;
             LOGOS_TRY_VOID(n.set_attnum(attnum_of(t, i)));
             LOGOS_TRY_VOID(n.set_side(side));
             return ir::Expr(n);
         }
-        return sql_error("42703", std::format("column \"{}\" does not exist", e.text));
+        return sql_error("42703", std::format("column \"{}\" does not exist", e.text()));
     }
 
     Expected<std::optional<ir::JsonFormat>> format(const ast::JsonFormat& f)
@@ -1145,38 +1147,38 @@ private:
         return std::optional<ir::JsonBehavior>(n);
     }
 
-    Expected<ir::Expr> json(const ast::Expr& e)
+    Expected<ir::Expr> json(ExprRef e)
     {
-        if (e.query && !s_.rec) return not_held("JSON_ARRAY(subquery)");
-        if ((e.filter || e.over || !e.agg_order.empty()) && !clauses()) return not_held("a SQL/JSON aggregate");
-        if (!e.json) return sql_error("XX000", "an SQL/JSON expression without its clauses");
-        const auto& j = *e.json;
+        if (e.query() && !s_.rec) return not_held("JSON_ARRAY(subquery)");
+        if ((e.filter() || e.over() || !e.agg_order().empty()) && !clauses()) return not_held("a SQL/JSON aggregate");
+        if (!e.json()) return sql_error("XX000", "an SQL/JSON expression without its clauses");
+        const auto& j = *e.json();
         LOGOS_TRY(auto n, ir::Json::make(doc_));
-        if (e.query) {
-            LOGOS_TRY(auto q, query(*e.query));
+        if (e.query()) {
+            LOGOS_TRY(auto q, query(*e.query()));
             LOGOS_TRY_VOID(n.set_query(q));
         }
-        if (!e.agg_order.empty()) {
-            LOGOS_TRY(auto ks, sort_keys(e.agg_order));
+        if (!e.agg_order().empty()) {
+            LOGOS_TRY(auto ks, sort_keys(e.agg_order()));
             LOGOS_TRY_VOID(n.set_agg_order(ks));
         }
-        if (e.filter) {
-            LOGOS_TRY(auto f, expr(*e.filter));
+        if (e.filter()) {
+            LOGOS_TRY(auto f, expr(e.filter()));
             LOGOS_TRY_VOID(n.set_filter(f));
         }
-        if (e.over) {
-            LOGOS_TRY(auto w, window(*e.over, ""));
+        if (e.over()) {
+            LOGOS_TRY(auto w, window(*e.over(), ""));
             LOGOS_TRY_VOID(n.set_over(w));
         }
-        LOGOS_TRY_VOID(n.set_is_json(flag(e.kind == EK::is_json)));
+        LOGOS_TRY_VOID(n.set_is_json(flag(e.kind() == EK::is_json)));
         LOGOS_TRY_VOID(n.set_form(j.form));
-        LOGOS_TRY(auto as, list(e.args, 0));
+        LOGOS_TRY(auto as, list(e.args(), 0));
         LOGOS_TRY_VOID(n.set_args(as));
-        LOGOS_TRY_VOID(n.set_negated(flag(e.negated)));
+        LOGOS_TRY_VOID(n.set_negated(flag(e.negated())));
         bool any_format = false;
         for (const auto& f: j.formats) any_format = any_format || f.json || !f.encoding.empty() || (s_.l2 && (f.pos || f.enc_pos));
         // L2: the formats as parsed, one an argument or none (IS JSON's).
-        any_format = any_format || (s_.l2 && j.formats.size() != e.args.size());
+        any_format = any_format || (s_.l2 && j.formats.size() != e.args().size());
         if (any_format) {
             LOGOS_TRY(auto fs, Seq<ir::JsonFormat>::make(doc_, std::max<size_t>(1, j.formats.size())));
             for (const auto& f: j.formats) {
@@ -1537,9 +1539,9 @@ public:
                         // (x).*: its fields' targets one item again, x bound once.
                         ast::SelectItem it;
                         it.expr = std::make_shared<ast::Expr>();
-                        it.expr->kind = EK::field;
-                        it.expr->star = true;
-                        LOGOS_TRY_VOID(push(*it.expr, f->arg()));
+                        it.expr.ast()->kind = EK::field;
+                        it.expr.ast()->star = true;
+                        LOGOS_TRY_VOID(push(*it.expr.ast(), f->arg()));
                         q->items.push_back(std::move(it));
                         i += *f->star() - 1;
                         continue;
@@ -1615,9 +1617,9 @@ private:
         return {};
     }
 
-    Expected<std::vector<ast::ExprP>> exprs(const Seq<ir::Expr>& xs)
+    Expected<std::vector<ExprH>> exprs(const Seq<ir::Expr>& xs)
     {
-        std::vector<ast::ExprP> r;
+        std::vector<ExprH> r;
         for (uint64_t i = 0; i < xs.size(); i++) {
             LOGOS_TRY(auto x, expr(xs[i]));
             r.push_back(std::move(x));
@@ -1966,14 +1968,14 @@ void unqualify(ast::Expr& e)
 {
     if (e.kind == EK::column) e.qual.clear();
     for (auto& a: e.args) {
-        if (a) unqualify(*a);
+        if (a) unqualify(*a.ast());
     }
-    if (e.else_) unqualify(*e.else_);
+    if (e.else_) unqualify(*e.else_.ast());
 }
 
 }   // namespace
 
-Expected<Tree> of(const ast::Expr& e, const Scope& s)
+Expected<Tree> of(ExprRef e, const Scope& s)
 {
     LOGOS_TRY(auto doc, lw::WritCtr::make(256));
     Writer w(doc, s);
@@ -1982,7 +1984,7 @@ Expected<Tree> of(const ast::Expr& e, const Scope& s)
     return Tree(std::move(doc));
 }
 
-Expected<Tree> l2_of(const ast::Expr& e)
+Expected<Tree> l2_of(ExprRef e)
 {
     LOGOS_TRY(auto doc, lw::WritCtr::make(256));
     Scope s;
@@ -2121,10 +2123,10 @@ uint64_t hash(const Tree& t) noexcept
 namespace {
 
 // S6c: a stored expression's source as written, as its definition keeps it.
-std::optional<std::string_view> src_of(const ast::Expr& e) noexcept
+std::optional<std::string_view> src_of(ExprRef e) noexcept
 {
-    if (!e.src) return std::nullopt;
-    return std::string_view(*e.src);
+    if (!e.src()) return std::nullopt;
+    return std::string_view(*e.src());
 }
 
 // S6c: the AST a tree made, with the source its definition keeps.
@@ -2133,6 +2135,8 @@ ast::ExprP with_src(ast::ExprP e, const std::optional<std::string_view>& src)
     if (e && src) e->src = std::make_shared<const std::string>(*src);
     return e;
 }
+
+ast::ExprP with_src(const ExprH& e, const std::optional<std::string_view>& src) { return with_src(e.ast(), src); }
 
 }   // namespace
 
@@ -2398,7 +2402,7 @@ Expected<std::vector<int>> positions(const Table& t, const Seq<ir::ColRef>& xs, 
 
 Expected<lw::WritCtr> table_def(const Table& t, const Catalog& c, bool sources)
 {
-    auto src = [&](const ast::Expr& e) { return sources ? src_of(e) : std::nullopt; };
+    auto src = [&](ExprRef e) { return sources ? src_of(e) : std::nullopt; };
     LOGOS_TRY(auto doc, lw::WritCtr::make(1024));
     const Scope s{&t, false, false, &c};
     Writer w(doc, s);
@@ -2511,20 +2515,20 @@ Expected<lw::WritCtr> table_def(const Table& t, const Catalog& c, bool sources)
         const auto& pb = *t.part_bound;
         LOGOS_TRY(auto b, ir::PartBound::make(doc));
         LOGOS_TRY_VOID(b.set_kind(uint8_t(pb.kind)));
-        auto datums = [&](const std::vector<ast::ExprP>& es) -> Expected<std::optional<Seq<ir::PartDatum>>> {
+        auto datums = [&](const std::vector<ExprH>& es) -> Expected<std::optional<Seq<ir::PartDatum>>> {
             if (es.empty()) return std::optional<Seq<ir::PartDatum>>{};
             LOGOS_TRY(auto r, Seq<ir::PartDatum>::make(doc, es.size()));
             for (const auto& e: es) {
                 LOGOS_TRY(auto x, ir::PartDatum::make(doc));
                 char kind = 'v';
                 std::string text;
-                if (e->kind == ast::EK::column && e->qual.empty() && (e->text == "minvalue" || e->text == "maxvalue")) {
-                    kind = e->text == "minvalue" ? 'n' : 'x';
+                if (e->kind() == ast::EK::column && e->qual().empty() && (e->text() == "minvalue" || e->text() == "maxvalue")) {
+                    kind = e->text() == "minvalue" ? 'n' : 'x';
                 }
-                else if (e->kind == ast::EK::literal && e->lit == ast::Lit::null) kind = '0';
-                else if (e->kind == ast::EK::literal) text = e->text;
-                else if (e->kind == ast::EK::unary && e->op == "-" && e->args.size() == 1 && e->args[0]->kind == ast::EK::literal) {
-                    text = "-" + e->args[0]->text;
+                else if (e->kind() == ast::EK::literal && e->lit() == ast::Lit::null) kind = '0';
+                else if (e->kind() == ast::EK::literal) text = e->text();
+                else if (e->kind() == ast::EK::unary && e->op() == "-" && e->args().size() == 1 && e->args()[0].kind() == ast::EK::literal) {
+                    text = "-" + std::string(e->args()[0].text());
                 }
                 else {
                     return sql_error("XX000", std::format("{}: a value of its partition bound is not a constant", t.name));
@@ -2783,7 +2787,7 @@ Expected<void> reread_index_expressions(const lw::Object& def, const Table& t, c
 
 namespace {
 
-std::string expr_or_empty(const ast::ExprP& e) { return e ? expr_sql_text(*e) : std::string(); }
+std::string expr_or_empty(ExprRef e) { return e ? expr_sql_text(e) : std::string(); }
 
 }   // namespace
 
@@ -2892,7 +2896,7 @@ std::string table_def_diff(const lw::Object& a, const lw::Object& b)
 
 Expected<lw::WritCtr> domain_def(const UserType& u, const Catalog& c, bool sources)
 {
-    auto src = [&](const ast::Expr& e) { return sources ? src_of(e) : std::nullopt; };
+    auto src = [&](ExprRef e) { return sources ? src_of(e) : std::nullopt; };
     if (u.kind != 'd') return sql_error("XX000", std::format("type {}: not a domain", u.name));
     LOGOS_TRY(auto doc, lw::WritCtr::make(256));
     const Scope s{nullptr, true, false, &c};
@@ -2988,7 +2992,7 @@ Expected<std::string> when_text(const ir::Expr& e, const Table& t, const Catalog
     return expr_sql_text(*a);
 }
 
-bool same(const ast::Expr& a, const ast::Expr& b, const Scope& s)
+bool same(ExprRef a, ExprRef b, const Scope& s)
 {
     auto x = of(a, s);
     if (!x) return false;
@@ -3005,7 +3009,7 @@ bool same_set(const std::vector<Tree>& a, const std::vector<Tree>& b) noexcept
            && std::ranges::all_of(b, [&](const Tree& y) { return within(y, a); });
 }
 
-Expected<void> check_round_trip([[maybe_unused]] const ast::Expr& e, [[maybe_unused]] const Scope& s,
+Expected<void> check_round_trip([[maybe_unused]] ExprRef e, [[maybe_unused]] const Scope& s,
                                 [[maybe_unused]] std::string_view what)
 {
 #ifndef NDEBUG
@@ -3015,7 +3019,7 @@ Expected<void> check_round_trip([[maybe_unused]] const ast::Expr& e, [[maybe_unu
         return sql_error("XX000", std::format("L1: {}'s expression {} is not an L3 tree: {}", what, expr_sql_text(e), sql_message(t.error())));
     }
     LOGOS_TRY(auto back, to_ast(t->root(), s));
-    auto plain = clone_expr(std::make_shared<ast::Expr>(e));
+    auto plain = clone_expr(std::make_shared<ast::Expr>(e.ast()));
     unqualify(*plain);
     const std::string want = expr_sql_text(*plain), got = expr_sql_text(*back);
     if (want != got) {

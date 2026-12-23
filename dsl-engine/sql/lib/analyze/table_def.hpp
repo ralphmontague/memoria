@@ -57,7 +57,7 @@ Expected<StmtP> expand_like(StoreAccess& st, const Stmt& s);
 namespace ddl_impl {
 
 bool constraint_named(const Table& t, std::string_view n);
-std::string check_name(const Table& t, std::string_view table, const ast::Expr& e);
+std::string check_name(const Table& t, std::string_view table, ExprRef e);
 Expected<void> deterministic_key(std::string_view what, SqlType type);
 Expected<void> pattern_opclass_ok(std::string_view opclass, SqlType type);
 }   // namespace ddl_impl
@@ -160,7 +160,7 @@ Expected<void> apply_alter_type(UserType& u, const Stmt& s, const TypeScope* sco
 // A column's type with its collation, as a definition's text has it.
 std::string collate_sql(SqlType t);
 // A CHECK's or a DEFAULT's expression as text (catalog_relations.cpp).
-std::string expr_text(const ast::Expr& e);
+std::string expr_text(ExprRef e);
 // A type's name with no position: its errors are placed by the statement.
 ast::TypeName unplaced(ast::TypeName t);
 // A partition's own SQL (its columns, checks and keys after its parent's) and its keys' (P1c1, P1c2b).
