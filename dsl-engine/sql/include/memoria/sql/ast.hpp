@@ -153,6 +153,9 @@ struct Expr {
     std::vector<std::string> arg_names;
     std::vector<Pos> arg_name_pos;   // where each named argument's name is
     int variadic = -1;
+    // S6c (docs/sql-stored-expressions-design.md): a stored expression's root: its text as
+    // written (its errors placed in it, when it still binds to what the expression does).
+    std::shared_ptr<const std::string> src;
 };
 
 // SQL/JSON's FORMAT JSON [ENCODING e] (J4.1); `json` false: none given.

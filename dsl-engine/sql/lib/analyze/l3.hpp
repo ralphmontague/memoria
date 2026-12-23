@@ -157,7 +157,9 @@ Expected<void> check_round_trip(const ast::Expr& e, const Scope& s, std::string_
 // its columns (types resolved: a user type's, a user collation's by RID), CHECKs,
 // constraint keys, partition key, options; its expressions as trees over its attnums.
 // An error when it has a part no tree holds (its object then keeps its SQL alone).
-Expected<logos::writ::WritCtr> table_def(const Table& t, const Catalog& c);
+// S6c: `sources` false: without the expressions' sources as written (L4's comparisons: never
+// read for meaning).
+Expected<logos::writ::WritCtr> table_def(const Table& t, const Catalog& c, bool sources = true);
 // The table a definition makes: what table_def keeps, set in t (its name, schema, OID,
 // SQL, containers, a partition's parent and bound the caller's). A column of a domain
 // without a DEFAULT of its own takes its domain's (column_domain's rule).
@@ -186,7 +188,7 @@ void take_expression(Index& ix, const Index& from, size_t place);
 
 // S4: a domain as its definition (a DomainDef), and the domain a definition makes (its
 // name, schema, OID and SQL the caller's); where two differ ("" none).
-Expected<logos::writ::WritCtr> domain_def(const UserType& u, const Catalog& c);
+Expected<logos::writ::WritCtr> domain_def(const UserType& u, const Catalog& c, bool sources = true);
 Expected<void> domain_from_def(const logos::writ::Object& def, const Catalog& c, UserType& u);
 std::string domain_def_diff(const logos::writ::Object& a, const logos::writ::Object& b);
 

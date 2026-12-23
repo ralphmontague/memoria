@@ -202,17 +202,21 @@ pub schema enum Range {
 // An index's definition (S3): its keys (a column by attnum, or an expression), its
 // INCLUDE columns, its predicate, its method's and keys' options, its storage parameters.
 // Its container, parent and validity are its catalog object's.
+// S6c: a field `src`, `*_src` an expression's text as written (its errors' source when it
+// still binds to the tree's expression), never read for meaning.
 pub schema IndexDef : code(0x0003000000000020) {
     keys: WSeq<WRef<IndexKey>> = 1, include: Option<WSeq<WRef<ColRef>>> = 2,
     predicate: Option<WRef<Expr>> = 3, unique: Option<u8> = 4,
     // gin or gist (built as GIN); absent: btree.
     method: Option<&str> = 5, opclass: Option<&str> = 6, opclass_params: Option<WSeq<WRef<Param>>> = 7,
-    nulls_not_distinct: Option<u8> = 8, reloptions: Option<WSeq<WRef<Param>>> = 9
+    nulls_not_distinct: Option<u8> = 8, reloptions: Option<WSeq<WRef<Param>>> = 9,
+    predicate_src: Option<&str> = 10
 }
 // A key: a column (attnum) or an expression; a btree key's operator class as written;
 // its options (indoption: 1 DESC, 2 NULLS FIRST).
 pub schema IndexKey : code(0x0003000000000021) {
-    attnum: Option<i32> = 1, expr: Option<WRef<Expr>> = 2, opclass: Option<&str> = 3, option: Option<i32> = 4
+    attnum: Option<i32> = 1, expr: Option<WRef<Expr>> = 2, opclass: Option<&str> = 3, option: Option<i32> = 4,
+    src: Option<&str> = 5
 }
 // name = value, as written.
 pub schema Param : code(0x0003000000000022) { name: &str = 1, value: &str = 2 }
@@ -247,7 +251,7 @@ pub schema ColumnDef : code(0x0003000000000031) {
     nn_name: Option<&str> = 5, nn_merged: Option<u8> = 6, default: Option<WRef<Expr>> = 7,
     identity: Option<u8> = 8, domain: Option<u64> = 9, domain_elem: Option<u64> = 10,
     generated: Option<WRef<Expr>> = 11, gen_kind: Option<u8> = 12, gen_seq: Option<u32> = 13,
-    own: Option<u8> = 14
+    own: Option<u8> = 14, default_src: Option<&str> = 15, gen_src: Option<&str> = 16
 }
 // A column's type: the engine's TypeId (its numbers are on disk already: arrays, records),
 // an array's element's, the modifier; a user type's (an enum's, a range's, a composite's,
@@ -261,7 +265,7 @@ pub schema ColType : code(0x0003000000000032) {
 // not its own (local false).
 pub schema CheckDef : code(0x0003000000000033) {
     name: &str = 1, expr: WRef<Expr> = 2, not_valid: Option<u8> = 3, not_local: Option<u8> = 4,
-    inherited: Option<i32> = 5
+    inherited: Option<i32> = 5, src: Option<&str> = 6
 }
 // A PRIMARY KEY or UNIQUE constraint: its columns, INCLUDE's; a partition's attached to
 // its parent's key (its name), made for it, not attached in each partition (invalid).
@@ -273,7 +277,8 @@ pub schema KeyDef : code(0x0003000000000034) {
 // collation and operator class as written.
 pub schema PartSpec : code(0x0003000000000035) { strategy: &str = 1, keys: WSeq<WRef<PartKey>> = 2 }
 pub schema PartKey : code(0x0003000000000036) {
-    attnum: Option<i32> = 1, expr: Option<WRef<Expr>> = 2, collation: Option<&str> = 3, opclass: Option<&str> = 4
+    attnum: Option<i32> = 1, expr: Option<WRef<Expr>> = 2, collation: Option<&str> = 3, opclass: Option<&str> = 4,
+    src: Option<&str> = 5
 }
 
 // S4: a domain as its definition: its base type resolved and as written (a domain's: that
@@ -281,7 +286,7 @@ pub schema PartKey : code(0x0003000000000036) {
 // VALUE (ColRef attnum 0).
 pub schema DomainDef : code(0x0003000000000037) {
     base: WRef<ColType> = 1, base_name: WRef<TypeRef> = 2, parent: Option<u64> = 3, not_null: Option<u8> = 4,
-    default: Option<WRef<Expr>> = 5, checks: Option<WSeq<WRef<CheckDef>>> = 6
+    default: Option<WRef<Expr>> = 5, checks: Option<WSeq<WRef<CheckDef>>> = 6, default_src: Option<&str> = 7
 }
 
 pub schema enum Expr {

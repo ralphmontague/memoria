@@ -557,9 +557,9 @@ TEST_CASE("sql l3: S4b, renames followed by the expressions that name an object"
 // S6a (docs/sql-stored-expressions-design.md, D7, Q9): an error of evaluating a CHECK or a
 // generated column carries the expression's source as its internal query, the failing
 // node's place in it as its internal position (an operator's: its token, as PostgreSQL's),
-// and the object in CONTEXT; no position in the statement. The source is the deparse
-// (pg_get_constraintdef's text) until S6b keeps the text as written. Before and after a
-// reopen (the definition from its tree then).
+// and the object in CONTEXT; no position in the statement. S6c: the source is the text as
+// written, before and after a reopen (the definition from its tree then); after a rename
+// of a column it names, the deparse with the name now (the text binds no more).
 TEST_CASE("sql l3: S6a, a stored expression's errors placed in its source", "[sql][l3]")
 {
     auto placed = [](Database& db, std::string_view sql) {
@@ -582,13 +582,22 @@ TEST_CASE("sql l3: S6a, a stored expression's errors placed in its source", "[sq
         }
         INFO(open);
         CHECK(placed(*db, "INSERT INTO t (a, b) VALUES (1, 5)") ==
-              "division by zero | q=((b > 0) AND ((10 / (a - 1)) < 100)) | p=19 | P=0 | check constraint \"pos\" of relation \"t\"");
+              "division by zero | q=b > 0 AND 10 / (a - 1) < 100 | p=14 | P=0 | check constraint \"pos\" of relation \"t\"");
         CHECK(placed(*db, "INSERT INTO t (a, b) VALUES (2, 5)") ==
-              "division by zero | q=(5 / (a - 2)) | p=4 | P=0 | generation expression of column \"c\" of relation \"t\"");
+              "division by zero | q=5 / (a - 2) | p=3 | P=0 | generation expression of column \"c\" of relation \"t\"");
         CHECK(placed(*db, "INSERT INTO t (a, b) VALUES (3, 5)") == "none");
         CHECK(placed(*db, "UPDATE t SET a = 1 WHERE a = 3") ==
-              "division by zero | q=((b > 0) AND ((10 / (a - 1)) < 100)) | p=19 | P=0 | check constraint \"pos\" of relation \"t\"");
+              "division by zero | q=b > 0 AND 10 / (a - 1) < 100 | p=14 | P=0 | check constraint \"pos\" of relation \"t\"");
         CHECK(placed(*db, "DELETE FROM t WHERE a = 3") == "none");
+        REQUIRE(db->close());
+    }
+    for (int open = 0; open < 2; open++) {
+        auto db = Database::open(path.string(), StoreKind::oltp);
+        REQUIRE(db);
+        if (open == 0) { CHECK(run(*db, "ALTER TABLE t RENAME COLUMN a TO aa") == "ok"); }
+        INFO(open);
+        CHECK(placed(*db, "INSERT INTO t (aa, b) VALUES (1, 5)") ==
+              "division by zero | q=((b > 0) AND ((10 / (aa - 1)) < 100)) | p=19 | P=0 | check constraint \"pos\" of relation \"t\"");
         REQUIRE(db->close());
     }
     std::filesystem::remove(path, ec);
@@ -606,8 +615,8 @@ TEST_CASE("sql l3: S6a, an index expression's errors placed in its source", "[sq
     };
     CHECK(run(*db, "CREATE TABLE t (a int, b int)") == "ok");
     CHECK(run(*db, "CREATE INDEX t_x ON t ((b / a)) WHERE 100 / (b - 7) > 0") == "ok");
-    CHECK(placed("INSERT INTO t VALUES (0, 8)") == "division by zero | q=(b / a) | p=4 | expression of index \"t_x\"");
-    CHECK(placed("INSERT INTO t VALUES (1, 7)") == "division by zero | q=((100 / (b - 7)) > 0) | p=7 | predicate of index \"t_x\"");
+    CHECK(placed("INSERT INTO t VALUES (0, 8)") == "division by zero | q=b / a | p=3 | expression of index \"t_x\"");
+    CHECK(placed("INSERT INTO t VALUES (1, 7)") == "division by zero | q=100 / (b - 7) > 0 | p=5 | predicate of index \"t_x\"");
     CHECK(placed("INSERT INTO t VALUES (1, 1)") == "none");
 }
 
@@ -744,7 +753,7 @@ TEST_CASE("sql l3: S6b, a DEFAULT's errors placed in its source", "[sql][l3]")
     };
     CHECK(run(*db, "CREATE TABLE t (a int PRIMARY KEY, b int DEFAULT 10 / (2 - 2), c int)") == "ok");
     CHECK(run(*db, "INSERT INTO t VALUES (1, 1, 1)") == "ok");
-    const std::string b = "division by zero | q=(10 / (2 - 2)) | p=5 | default value of column \"b\" of relation \"t\"";
+    const std::string b = "division by zero | q=10 / (2 - 2) | p=4 | default value of column \"b\" of relation \"t\"";
     CHECK(placed("INSERT INTO t (a) VALUES (2)") == b);                  // a column not given
     CHECK(placed("INSERT INTO t VALUES (2, DEFAULT, 2)") == b);          // DEFAULT in VALUES
     CHECK(placed("INSERT INTO t (a) SELECT 2") == b);                    // a query's rows
@@ -860,9 +869,9 @@ TEST_CASE("sql l3: S6b2, a domain CHECK's and a partition key's errors placed", 
     const auto path = std::filesystem::path(dir && *dir ? dir : "/tmp") / std::format("sql-l3-s6b2-{}.db", ::getpid());
     std::error_code ec;
     std::filesystem::remove(path, ec);
-    const std::string c1 = "division by zero | q=((100 / (value - 7)) > 0) | p=7 | check constraint \"c1\" of domain \"dd\"";
-    const std::string c0 = "division by zero | q=((10 / (value - 5)) <> 99) | p=6 | check constraint \"c0\" of domain \"d0\"";
-    const std::string pk = "division by zero | q=(100 / (a - 7)) | p=6 | partition key expression of relation \"p\"";
+    const std::string c1 = "division by zero | q=100 / (VALUE - 7) > 0 | p=5 | check constraint \"c1\" of domain \"dd\"";
+    const std::string c0 = "division by zero | q=10 / (VALUE - 5) <> 99 | p=4 | check constraint \"c0\" of domain \"d0\"";
+    const std::string pk = "division by zero | q=100 / (a - 7) | p=5 | partition key expression of relation \"p\"";
     for (int round = 0; round < 2; round++) {
         auto db = Database::open(path.string());
         REQUIRE(db);

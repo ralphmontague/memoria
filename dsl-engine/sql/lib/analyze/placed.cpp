@@ -63,28 +63,44 @@ Error placed_in_source(Error err, StoreAccess& st, const ast::Expr& stored, RowR
 {
     auto contexted = [&](Error e) { return context.empty() ? std::move(e) : with_context(std::move(e), context); };
     if (sql_position(err) > 0 || !sql_internal_query(err).empty() || sqlstate(err).empty()) return contexted(std::move(err));
-    const std::string source = expr_sql_text(stored);
-    auto stmts = parse_sql(std::string(Head) + source);
-    if (!stmts || stmts->size() != 1 || !(*stmts)[0]->query || (*stmts)[0]->query->items.size() != 1) return contexted(std::move(err));
-    const ast::Expr& x = *(*stmts)[0]->query->items[0].expr;
-    TextPool pool;
-    std::vector<SqlType> pts;
-    Binder b(st, pool, pts);
-    std::unordered_map<const BExpr*, uint32_t> at;
-    b.origin_pos = &at;
-    auto bound = bind(b, x);
-    if (!bound || !*bound) return contexted(std::move(err));
-    // The same error again, from the source's tree: else its place is not this one's.
-    auto again = eval(**bound, row, ctx);
-    if (again || sqlstate(again.error()) != sqlstate(err)) return contexted(std::move(err));
-    std::vector<const BExpr*> path;
-    failing_path(**bound, row, ctx, path);
-    uint32_t pos = 0;
-    for (auto it = path.rbegin(); it != path.rend() && !pos; ++it) {
-        if (auto p = at.find(*it); p != at.end()) pos = p->second;
+    // The error placed in `source` (its node's position), or nothing. S6c: the source as
+    // written (`checked`) only when it binds to what the stored expression does.
+    auto placed_in = [&](const std::string& source, bool checked) -> std::optional<uint32_t> {
+        auto stmts = parse_sql(std::string(Head) + source);
+        if (!stmts || stmts->size() != 1 || !(*stmts)[0]->query || (*stmts)[0]->query->items.size() != 1) return std::nullopt;
+        const ast::Expr& x = *(*stmts)[0]->query->items[0].expr;
+        TextPool pool;
+        std::vector<SqlType> pts;
+        Binder b(st, pool, pts);
+        std::unordered_map<const BExpr*, uint32_t> at;
+        b.origin_pos = &at;
+        auto bound = bind(b, x);
+        if (!bound || !*bound) return std::nullopt;
+        if (checked) {
+            Binder sb(st, pool, pts);
+            auto same = bind(sb, stored);
+            if (!same || !*same || (*same)->key.empty() || (*same)->key != (**bound).key) return std::nullopt;
+        }
+        // The same error again, from the source's tree: else its place is not this one's.
+        auto again = eval(**bound, row, ctx);
+        if (again || sqlstate(again.error()) != sqlstate(err)) return std::nullopt;
+        std::vector<const BExpr*> path;
+        failing_path(**bound, row, ctx, path);
+        uint32_t pos = 0;
+        for (auto it = path.rbegin(); it != path.rend() && !pos; ++it) {
+            if (auto p = at.find(*it); p != at.end()) pos = p->second;
+        }
+        if (!pos) return std::nullopt;
+        return pos;
+    };
+    if (stored.src) {
+        if (auto pos = placed_in(*stored.src, true)) {
+            return contexted(with_query(with_position(std::move(err), *pos), *stored.src, int(Head.size())));
+        }
     }
-    if (!pos) return contexted(std::move(err));
-    return contexted(with_query(with_position(std::move(err), pos), source, int(Head.size())));
+    const std::string source = expr_sql_text(stored);
+    if (auto pos = placed_in(source, false)) return contexted(with_query(with_position(std::move(err), *pos), source, int(Head.size())));
+    return contexted(std::move(err));
 }
 
 // S6b2: a domain CHECK's: the constraint `constraint` of the domain `domain` or of a

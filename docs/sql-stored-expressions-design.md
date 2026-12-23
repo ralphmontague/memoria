@@ -1,7 +1,7 @@
 # Stored expressions as resolved trees (M2)
 
-Status: draft 2026-12-22, being built: S1, S2, S3, S4a, S4b, S4c, S4d, S5, S6a, S6b and
-S6b2 built; S6c next (section 4, S6); S4c and S6 approved 2026-12-22 (M2 of
+Status: built 2026-12-22: S1, S2, S3, S4a, S4b, S4c, S4d, S5, S6a, S6b, S6b2 and S6c (section
+4); S4c and S6 approved 2026-12-22 (M2 of
 [sql-architecture-design.md](sql-architecture-design.md); the IRs per
 [sql-ir-design.md](sql-ir-design.md)).
 
@@ -625,6 +625,47 @@ Each step leaves the suite green.
    - Test: `sql l3: S6b2, a domain CHECK's and a partition key's errors placed` (a cast,
      a domain over a domain, an INSERT's value, an array's element, UPDATE, the
      routing; before and after an open; a CHECK false unplaced); COPY by hand in msql.
+
+   **S6c, the source as written: design 2026-12-22.**
+   - **No map.** D6 kept a map from the tree's nodes to spans of the source for D7's
+     run-time origins (`BExpr.src`). S6a places an error otherwise: on its path it
+     parses a source again, binds it with the nodes' positions recorded, and raises
+     the error again from it. Any text that binds to the same expression places
+     the error in itself, so the source is kept alone, without a map.
+   - **The source.** `ast::Expr.src`, the text of a stored expression's root as
+     written (`sql_lower`'s `stored`, the node's span: `100 / (a - 7) > 0`, not the
+     deparse `((100 / (a - 7)) > 0)`). It is set for a column's DEFAULT and generated
+     expression (CREATE TABLE, ALTER TABLE's ADD COLUMN, SET DEFAULT, SET
+     EXPRESSION), a CHECK (a column's, a table's, ADD CONSTRAINT), an index's
+     expressions and predicate, a partition key's expression, a domain's DEFAULT and
+     CHECKs (CREATE DOMAIN, ALTER DOMAIN). A copy of the AST shares it.
+   - **Stored** beside the tree: `CheckDef.src` (a table's and a domain's),
+     `ColumnDef.default_src` and `gen_src`, `IndexKey.src`, `IndexDef.predicate_src`,
+     `PartKey.src`, `DomainDef.default_src`. The load sets it on the AST the tree
+     makes. Never read for meaning.
+   - **Checked where it is used** (Q7's regeneration, done lazily): `placed_in_source`
+     binds the source and the stored AST and takes the source when their keys
+     (`BExpr::key`, equal keys equal expressions) are equal, else the deparse. A
+     rename of something the source names (a column, a function) makes the source
+     bind otherwise or not at all, and the deparse places the error, with the names
+     now. The stale text stays stored until a write of an AST without it; nothing
+     reads it but this check.
+   - **What shows it**: the errors' `q` and `p` (S6a, S6b, S6b2). The catalog's texts
+     (`pg_get_constraintdef`, `pg_get_expr`) stay the deparse, as PostgreSQL's.
+
+   **S6c built (2026-12-22)**, as designed, and:
+   - L4's comparisons (the open's replay against the loaded table or domain) write both
+     without sources (`table_def`'s and `domain_def`'s `sources` false): a replayed
+     history's text gives its expressions sources a definition written before S6c
+     has not. The write's read-back compares them (they round-trip).
+   - A domain CHECK's source shows VALUE as written.
+   - Test: S6a's, S6b's and S6b2's tests expect the text as written; S6a's renames the
+     column its CHECK names and finds the deparse with the new name, before and after
+     a reopen.
+   - Costs (`build/release`, perf-probe, after S6b2 → after S6c): `plain-insert`
+     378,074,187 → 378,076,237; `part-range-insert` 460,085,978 → 460,090,414;
+     `filter` 155,854,285 (after S4d) → 155,852,503. `ast::Expr` is 16 bytes larger
+     (a statement's parse); the rest is DDL, the open and the error's path.
 
    **Order after S6b (decided 2026-12-22): M3 next; S4d, S6b2 and S6c after it.**
    - **S4d** (a partition's bound and own options in its definition) rewrites

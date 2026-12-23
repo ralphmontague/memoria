@@ -927,8 +927,9 @@ Expected<void> Storage::Impl::load()
             if (!o.hstale) {
                 LOGOS_TRY(auto r, replay());
                 r->name = o.name;
-                LOGOS_TRY(auto rd, l3::domain_def(*r, wcat()));
-                if (auto diff = l3::domain_def_diff(o.def.root_object(), rd.root_object()); !diff.empty()) {
+                LOGOS_TRY(auto ld, l3::domain_def(*u, wcat(), false));   // (S6c: sources not compared)
+                LOGOS_TRY(auto rd, l3::domain_def(*r, wcat(), false));
+                if (auto diff = l3::domain_def_diff(ld.root_object(), rd.root_object()); !diff.empty()) {
                     return sql_error("XX000", std::format("domain {}: its definition is not the domain its SQL makes: {}", o.name, diff));
                 }
             }
@@ -1386,8 +1387,8 @@ Expected<void> Storage::Impl::load()
             if (x->oid == r->oid) loaded = x.get();
         }
         if (!loaded) return sql_error("XX000", std::format("table {}: not loaded", o->name));
-        LOGOS_TRY(auto ld, l3::table_def(*loaded, wcat()));
-        LOGOS_TRY(auto rd, l3::table_def(*r, wcat()));
+        LOGOS_TRY(auto ld, l3::table_def(*loaded, wcat(), false));   // (S6c: sources not compared)
+        LOGOS_TRY(auto rd, l3::table_def(*r, wcat(), false));
         if (auto diff = l3::table_def_diff(ld.root_object(), rd.root_object()); !diff.empty()) {
             return sql_error("XX000", std::format("table {}: its definition is not the table its SQL makes: {}", o->name, diff));
         }

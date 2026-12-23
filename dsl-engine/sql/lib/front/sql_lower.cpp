@@ -274,6 +274,14 @@ private:
         return op == "=" || op == "<>" || op == "!=" || op == "<" || op == ">" || op == "<=" || op == ">=";
     }
 
+    // S6c: a stored expression (a DEFAULT, a CHECK, ...): its root keeps its text as written.
+    ExprP stored(AnyVal n)
+    {
+        auto e = expr(n);
+        if (e) e->src = std::make_shared<const std::string>(text(n));
+        return e;
+    }
+
     bool is_cmp_node(AnyVal n) const
     {
         return code_of(n) == T::BINOP && is_cmp(op_text(get(n, T::OP)));
@@ -1945,7 +1953,7 @@ private:
                 s->column = ident(get(a, T::NAME));
                 if (has(a, T::VALUE)) {
                     s->alter_op = "set_expression";
-                    s->default_ = expr(get(a, T::VALUE));
+                    s->default_ = stored(get(a, T::VALUE));
                 }
                 else {
                     s->alter_op = "drop_expression";
@@ -1955,7 +1963,7 @@ private:
             case T::ALTER_DEFAULT:
                 s->alter_op = "default";
                 s->column = ident(get(a, T::NAME));
-                if (has(a, T::VALUE)) s->default_ = expr(get(a, T::VALUE));
+                if (has(a, T::VALUE)) s->default_ = stored(get(a, T::VALUE));
                 break;
             case T::ALTER_IDENTITY: {
                 // SQ3: ADD GENERATED ... AS IDENTITY [(options)], DROP IDENTITY
@@ -2115,7 +2123,7 @@ private:
                 }
                 else if (has(c, T::VALUE)) {
                     s->cols.emplace_back();
-                    s->index_exprs.push_back(expr(get(c, T::VALUE)));
+                    s->index_exprs.push_back(stored(get(c, T::VALUE)));
                     s->index_pos.resize(s->index_exprs.size() - 1);
                     s->index_pos.push_back(pos(c));
                 }
@@ -2150,7 +2158,7 @@ private:
                 s->opclasses.push_back(std::move(oc));
             }
             rel_options(*s, get(n, T::WITH));
-            s->where = opt_expr(get(n, T::WHERE));
+            if (has(n, T::WHERE)) s->where = stored(get(n, T::WHERE));
             s->nulls_not_distinct = has(n, T::NULLS) && has(get(n, T::NULLS), T::NEG);   // H-R7
             for (AnyVal c: items_of(get(n, T::TAIL))) {   // PB4: INCLUDE's (the grammar's TAIL)
                 s->index_include.push_back(has(c, T::NAME) ? ident(get(c, T::NAME)) : std::string());
@@ -2268,7 +2276,7 @@ private:
                 const auto op = std::string(text_of(get(it, T::OP)));
                 if (op == "default") {
                     if (c.default_) lowering_error("42601", "multiple default expressions", pos(it));
-                    c.default_ = expr(get(it, T::VALUE));
+                    c.default_ = stored(get(it, T::VALUE));
                 }
                 else if (op == "collate") {   // G15
                     if (!c.type.collation.empty()) lowering_error("42601", "multiple COLLATE clauses not allowed", pos(it));
@@ -2284,7 +2292,7 @@ private:
                 else {
                     CheckDef d;
                     if (has(it, T::NAME)) d.name = ident(get(it, T::NAME));
-                    d.expr = expr(get(it, T::VALUE));
+                    d.expr = stored(get(it, T::VALUE));
                     s->checks.push_back(std::move(d));
                 }
             }
@@ -2299,14 +2307,14 @@ private:
             s->alter_op = std::string(text_of(get(n, T::OP)));
             if (s->alter_op == "set_default") {
                 ColumnDef c;
-                c.default_ = expr(get(n, T::VALUE));
+                c.default_ = stored(get(n, T::VALUE));
                 s->columns.push_back(std::move(c));
             }
             else if (s->alter_op == "add") {
                 AnyVal it = get(n, T::VALUE);
                 CheckDef d;
                 if (has(it, T::NAME)) d.name = ident(get(it, T::NAME));
-                d.expr = expr(get(it, T::VALUE));
+                d.expr = stored(get(it, T::VALUE));
                 s->checks.push_back(std::move(d));
                 s->not_valid = has(it, T::NEG);
             }
@@ -3586,7 +3594,7 @@ private:
         switch (code_of(c)) {
         case T::PRIMARY_KEY: cs.key(true, names(get(c, T::COLS)), {}, pos(c), names(get(c, T::TAIL))); break;
         case T::UNIQUE_KEY: cs.key(false, names(get(c, T::COLS)), {}, {}, names(get(c, T::TAIL))); break;
-        case T::CHECK: cs.check(expr(get(c, T::VALUE)), {}); break;
+        case T::CHECK: cs.check(stored(get(c, T::VALUE)), {}); break;
         case T::FOREIGN_KEY: {
             cs.fkeys.push_back(foreign_key(get(c, T::VALUE), names(get(c, T::COLS)), {}, true));
             cs.last = 3;
@@ -3903,7 +3911,7 @@ private:
         for (AnyVal e: items_of(get(n, T::ITEMS))) {
             PartKeyDef k;
             k.pos = pos(e);
-            if (has(e, T::VALUE)) k.expr = expr(get(e, T::VALUE));
+            if (has(e, T::VALUE)) k.expr = stored(get(e, T::VALUE));
             else k.col = ident(get(e, T::NAME));
             // "(column)": a column's key (ComputePartitionAttrs' simple Var).
             if (k.expr && k.expr->kind == EK::column && k.expr->qual.empty() && k.expr->args.empty()) {
@@ -3998,8 +4006,8 @@ private:
                 c.unique = true;
                 cs.key(false, {c.name}, std::move(cname));
             }
-            if (code == T::DEFAULT_VALUE) c.default_ = expr(get(k, T::VALUE));
-            if (code == T::CHECK) cs.check(expr(get(k, T::VALUE)), std::move(cname));
+            if (code == T::DEFAULT_VALUE) c.default_ = stored(get(k, T::VALUE));
+            if (code == T::CHECK) cs.check(stored(get(k, T::VALUE)), std::move(cname));
             if (code == T::REFERENCES) {
                 cs.fkeys.push_back(foreign_key(k, {c.name}, std::move(cname), false));
                 cs.last = 3;
@@ -4018,7 +4026,7 @@ private:
                     lowering_error("42601", std::format("both identity and generation expression specified for column \"{}\" of table \"{}\"",
                                                         c.name, table), pos(k));
                 }
-                c.generated = expr(get(k, T::VALUE));
+                c.generated = stored(get(k, T::VALUE));
                 c.gen_kind = has(k, T::OP) && lower(text_of(get(k, T::OP))) == "stored" ? 's' : 'v';
             }
             if (code == T::DEFAULT_VALUE && c.generated) {
@@ -4125,7 +4133,7 @@ private:
             }
             case T::NAMED_CONSTRAINT:
                 if (has(e, T::NEG)) {   // P1c1: a partition's CHECK added NOT VALID (its SQL's)
-                    cs.check(expr(get(e, T::VALUE)), {});
+                    cs.check(stored(get(e, T::VALUE)), {});
                     cs.name_last(ident(get(e, T::NAME)));
                     cs.checks.back().not_valid = true;
                     break;
