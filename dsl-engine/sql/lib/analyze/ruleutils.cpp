@@ -23,6 +23,7 @@
 
 #include <memoria/sql/errors.hpp>
 
+#include <cstring>
 #include <format>
 #include <functional>
 #include <set>
@@ -131,6 +132,135 @@ private:
     std::unordered_map<const void*, std::string> refname_;
 
     void put(std::string_view s) { *buf_ += s; }
+
+    // ---- PRETTYFLAG_PAREN (pg_get_viewdef(oid, true)). A node prints no parentheses of
+    // its own (ruleutils' `if (!PRETTY_PAREN(context))`); where get_rule_expr_paren prints
+    // an operand, the operand gets them unless isSimpleNode finds it needs none. The node
+    // an expression prints as, in isSimpleNode's terms:
+    struct PNode {
+        enum K : uint8_t { simple, op, boolexpr, test, cast, field, other };
+        K k = simple;
+        char opc = 0;               // op: its operator of one character (get_simple_binary_op_name), else 0
+        char boolop = 0;            // boolexpr: 'a' AND, 'o' OR, 'n' NOT
+        const Expr* arg = nullptr;  // cast (RelabelType, CoerceViaIO): what it casts; simple as that is
+    };
+
+    static PNode pn(PNode::K k, char op = 0) { return PNode{k, k == PNode::op ? op : char(0), k == PNode::boolexpr ? op : char(0), nullptr}; }
+
+    // isSimpleNode(node, parentNode); `first`: the parent's first operand. A parent here is
+    // what calls get_rule_expr_paren: an operator, AND/OR/NOT, a test (IS ..., IS DISTINCT
+    // FROM), a cast (a FuncExpr's of a cast or of SQL's syntax, a RelabelType), another
+    // (ScalarArrayOpExpr, CollateExpr).
+    bool is_simple(const PNode& n, const PNode& parent, bool first) const
+    {
+        auto basic = [](char c) { return c != 0 && std::strchr("+-*/%", c) != nullptr; };
+        switch (n.k) {
+            case PNode::simple: return true;
+            case PNode::field: return parent.k != PNode::field;
+            case PNode::cast: return !n.arg || is_simple(node_of(*n.arg), pn(PNode::cast), true);
+            case PNode::op:
+                if (parent.k == PNode::op) {
+                    if (!basic(n.opc) || !basic(parent.opc)) return false;
+                    const bool hi = std::strchr("*/%", n.opc), phi = std::strchr("*/%", parent.opc);
+                    if (hi && !phi) return true;    // binds tighter than its parent
+                    if (!hi && phi) return false;
+                    return first;                   // (a - b) - c, not a - (b - c)
+                }
+                return parent.k == PNode::boolexpr;
+            case PNode::test: return parent.k == PNode::boolexpr;
+            case PNode::boolexpr:
+                if (parent.k != PNode::boolexpr) return false;
+                if (n.boolop == 'n' || n.boolop == 'a') return parent.boolop == 'a' || parent.boolop == 'o';
+                return parent.boolop == 'o';
+            case PNode::other: return false;
+        }
+        return false;
+    }
+
+    // The node expr(e) prints.
+    PNode node_of(const Expr& e) const
+    {
+        switch (e.kind) {
+            case EK::unary: return e.op == "not" ? pn(PNode::boolexpr, 'n') : pn(PNode::op, 0);
+            case EK::binary:
+                if (e.op == "and" || e.op == "or") return pn(PNode::boolexpr, e.op == "and" ? 'a' : 'o');
+                if (e.args.size() == 2 && e.args[0] && e.args[1] && e.args[0]->kind == EK::row && e.args[1]->kind == EK::row &&
+                    e.args[0]->args.size() == e.args[1]->args.size()) {
+                    if (e.op != "=" && e.op != "<>") return pn(PNode::other);   // RowCompareExpr
+                    if (e.args[0]->args.size() > 1) return pn(PNode::boolexpr, e.op == "=" ? 'a' : 'o');
+                }
+                return pn(PNode::op, e.op.size() == 1 ? e.op[0] : char(0));
+            case EK::cast: {
+                if (e.args.empty() || !e.args[0]) return pn(PNode::simple);
+                const Expr& x = *e.args[0];
+                const auto t = type_of(e);
+                if (x.kind == EK::literal && (x.lit == Lit::string || x.lit == Lit::null)) return pn(PNode::simple);   // a Const
+                if (auto own = type_of(x); t && own && own->id == t->id && own->mod == t->mod && own->elem == t->elem) return node_of(x);
+                if (x.kind == EK::array && !x.query && !x.args.empty() && t && t->id == TypeId::array) return pn(PNode::simple);
+                if (function_cast(e)) return pn(PNode::simple);   // a FuncExpr
+                PNode c = pn(PNode::cast);
+                c.arg = &x;
+                return c;
+            }
+            case EK::is:
+                if (e.op == "distinct" && e.negated) return pn(PNode::boolexpr, 'n');
+                return pn(PNode::test);
+            case EK::between: return pn(PNode::boolexpr, e.negated ? 'o' : 'a');
+            case EK::in_list: case EK::any_array: case EK::collate: return pn(PNode::other);
+            case EK::like: return pn(PNode::op, 0);
+            case EK::exists: case EK::in_query: return e.negated ? pn(PNode::boolexpr, 'n') : pn(PNode::test);
+            case EK::subquery: return pn(PNode::test);
+            case EK::field: return pn(PNode::field);
+            default: return pn(PNode::simple);
+        }
+    }
+
+    // The node arg(e, bare) prints: an implicit cast shown, or the expression's.
+    PNode arg_node(const Expr& e, bool bare) const
+    {
+        const auto to = coerced_to(e);
+        const auto own = own_type(e);
+        if (e.kind == EK::literal && e.lit == Lit::string && own && own->id == TypeId::varchar) return pn(PNode::simple);
+        if (e.kind == EK::literal && (e.lit != Lit::integer && e.lit != Lit::decimal)) return pn(PNode::simple);
+        PNode c = pn(PNode::cast);
+        c.arg = &e;
+        if (own && own->id == TypeId::varchar && (!to || to->id == TypeId::varchar)) return c;   // a RelabelType to text
+        if (!bare && to && own && !(to->id == own->id && (to->mod == own->mod || to->mod < 0)) && own->id != TypeId::unknown) {
+            auto io = [](TypeId t) { return t == TypeId::text || t == TypeId::varchar || t == TypeId::bpchar || t == TypeId::name; };
+            return to->id != own->id && !io(to->id) && !io(own->id) ? pn(PNode::simple) : c;   // a FuncExpr, else a coercion
+        }
+        return node_of(e);
+    }
+
+    // A node's own parentheses.
+    void open() { if (!o_.paren) put("("); }
+    void close() { if (!o_.paren) put(")"); }
+
+    // get_rule_expr_paren: operand i of `owner` (its implicit cast shown) under `parent`.
+    Expected<void> operand(const Expr& owner, size_t i, const PNode& parent, bool bare = false)
+    {
+        if (i >= owner.args.size() || !owner.args[i]) return sql_error("XX000", "an operand is missing");
+        return operand_of(*owner.args[i], parent, i == 0, bare);
+    }
+
+    Expected<void> operand_of(const Expr& e, const PNode& parent, bool first, bool bare = false)
+    {
+        const bool p = o_.paren && !is_simple(arg_node(e, bare), parent, first);
+        if (p) put("(");
+        LOGOS_TRY_VOID(arg(e, bare));
+        if (p) put(")");
+        return {};
+    }
+
+    // get_coercion_expr's operand: (x)::type, x::type where x is simple.
+    Expected<void> cast_operand(const Expr& x, const std::function<Expected<void> ()>& print)
+    {
+        const bool p = !o_.paren || !is_simple(node_of(x), pn(PNode::cast), true);
+        if (p) put("(");
+        LOGOS_TRY_VOID(print());
+        if (p) put(")");
+        return {};
+    }
 
     // appendContextKeyword.
     void keyword(std::string_view s, int before, int after, int plus)
@@ -891,15 +1021,13 @@ private:
         }
         if (e.kind == EK::literal && (e.lit != Lit::integer && e.lit != Lit::decimal)) return constant(e, 0);
         if (own && own->id == TypeId::varchar && (!to || to->id == TypeId::varchar)) {
-            put("(");
-            LOGOS_TRY_VOID(expr(e, true));
-            put(")::text");
+            LOGOS_TRY_VOID(cast_operand(e, [&] { return expr(e, true); }));
+            put("::text");
             return {};
         }
         if (!bare && to && own && !(to->id == own->id && (to->mod == own->mod || to->mod < 0)) && own->id != TypeId::unknown) {
-            put("(");
-            LOGOS_TRY_VOID(expr(e, true));
-            put(")::" + type_name(*to));
+            LOGOS_TRY_VOID(cast_operand(e, [&] { return expr(e, true); }));
+            put("::" + type_name(*to));
             return {};
         }
         return expr(e, true);
@@ -944,7 +1072,8 @@ private:
             return {};
         }
         const bool one = l.args.size() == 1;
-        if (!one) put("(");
+        if (!one) open();
+        const PNode me = pn(PNode::op, e.op.size() == 1 ? e.op[0] : char(0));
         for (size_t i = 0; i < l.args.size(); i++) {
             if (!l.args[i] || !r.args[i]) return sql_error("XX000", "a row's item is missing");
             if (i) put(e.op == "=" ? " AND " : " OR ");
@@ -952,13 +1081,13 @@ private:
             pair.kind = EK::binary;
             pair.op = e.op;
             pair.args = {l.args[i], r.args[i]};
-            put("(");
-            LOGOS_TRY_VOID(arg(*l.args[i], cross_type(pair, 0)));
+            open();   // an OpExpr under the BoolExpr: simple there
+            LOGOS_TRY_VOID(operand_of(*l.args[i], me, true, cross_type(pair, 0)));
             put(" " + op_name(e.op) + " ");
-            LOGOS_TRY_VOID(arg(*r.args[i], cross_type(pair, 1)));
-            put(")");
+            LOGOS_TRY_VOID(operand_of(*r.args[i], me, false, cross_type(pair, 1)));
+            close();
         }
-        if (!one) put(")");
+        if (!one) close();
         return {};
     }
 
@@ -1127,11 +1256,19 @@ private:
             put(")");
         }
         else if (name == "timezone" && (n == 1 || n == 2)) {
+            // Its operands get_rule_expr_paren's, under the FuncExpr of SQL's syntax.
+            auto xp = [&](size_t i) -> Expected<void> {
+                const bool p = o_.paren && !is_simple(node_of(*e.args[i]), pn(PNode::cast), i == n - 1);
+                if (p) put("(");
+                LOGOS_TRY_VOID(x(i));
+                if (p) put(")");
+                return {};
+            };
             put("(");
-            LOGOS_TRY_VOID(x(n - 1));
+            LOGOS_TRY_VOID(xp(n - 1));
             if (n == 2) {
                 put(" AT TIME ZONE ");
-                LOGOS_TRY_VOID(x(0));
+                LOGOS_TRY_VOID(xp(0));
             }
             else put(" AT LOCAL");
             put(")");
@@ -1277,18 +1414,18 @@ private:
                 if (a.kind == EK::literal && (a.lit == Lit::string || a.lit == Lit::null)) { LOGOS_TRY_VOID(const_of(a, el, 0)); }
                 else if (own && own->id == el.id && own->mod == el.mod) { LOGOS_TRY_VOID(expr(a, true)); }
                 else {
-                    put("(");
-                    LOGOS_TRY_VOID(expr(a, true));
-                    put(")::" + type_name(el));
+                    LOGOS_TRY_VOID(cast_operand(a, [&] { return expr(a, true); }));
+                    put("::" + type_name(el));
                 }
             }
             put("]");
             return {};
         }
-        put("(");
-        if (x.kind == EK::literal) { LOGOS_TRY_VOID(const_of(x, type_of(x).value_or(SqlType{}), -1)); }
-        else { LOGOS_TRY_VOID(expr(x, true)); }
-        put(")::" + type_name(*t));
+        LOGOS_TRY_VOID(cast_operand(x, [&]() -> Expected<void> {
+            if (x.kind == EK::literal) return const_of(x, type_of(x).value_or(SqlType{}), -1);
+            return expr(x, true);
+        }));
+        put("::" + type_name(*t));
         return {};
     }
 
@@ -1317,38 +1454,41 @@ private:
             }
             case EK::param: return param(e.param, e);
             case EK::unary: {
+                open();
                 if (e.op == "not") {
-                    put("(NOT ");
-                    LOGOS_TRY_VOID(arg_at(e, 0));
-                    put(")");
-                    return {};
+                    put("NOT ");
+                    LOGOS_TRY_VOID(operand(e, 0, pn(PNode::boolexpr, 'n')));
                 }
-                put("(" + op_name(e.op) + " ");
-                LOGOS_TRY_VOID(arg_at(e, 0));
-                put(")");
+                else {
+                    put(op_name(e.op) + " ");
+                    LOGOS_TRY_VOID(operand(e, 0, pn(PNode::op, 0)));
+                }
+                close();
                 return {};
             }
             case EK::binary: {
                 if (e.op == "and" || e.op == "or") {
                     std::vector<const Expr*> xs;
                     flatten(e, e.op, xs);
-                    put("(");
+                    open();
+                    const PNode me = pn(PNode::boolexpr, e.op == "and" ? 'a' : 'o');
                     for (size_t i = 0; i < xs.size(); i++) {
                         if (i) put(e.op == "and" ? " AND " : " OR ");
-                        LOGOS_TRY_VOID(arg(*xs[i]));
+                        LOGOS_TRY_VOID(operand_of(*xs[i], me, i == 0));
                     }
-                    put(")");
+                    close();
                     return {};
                 }
                 if (e.args.size() == 2 && e.args[0] && e.args[1] && e.args[0]->kind == EK::row && e.args[1]->kind == EK::row &&
                     e.args[0]->args.size() == e.args[1]->args.size()) {
                     return row_compare(e);
                 }
-                put("(");
-                LOGOS_TRY_VOID(arg_at(e, 0, cross_type(e, 0)));
+                const PNode me = pn(PNode::op, e.op.size() == 1 ? e.op[0] : char(0));
+                open();
+                LOGOS_TRY_VOID(operand(e, 0, me, cross_type(e, 0)));
                 put(" " + op_name(e.op) + " ");
-                LOGOS_TRY_VOID(arg_at(e, 1, cross_type(e, 1)));
-                put(")");
+                LOGOS_TRY_VOID(operand(e, 1, me, cross_type(e, 1)));
+                close();
                 return {};
             }
             case EK::func: return func(e);
@@ -1356,61 +1496,81 @@ private:
             case EK::cast: return type_cast(e);
             case EK::is: {
                 if (e.op == "distinct") {
-                    put(e.negated ? "(NOT (" : "(");
-                    LOGOS_TRY_VOID(arg_at(e, 0));
+                    // IS NOT DISTINCT FROM: NOT over the DistinctExpr (simple there).
+                    if (e.negated) {
+                        open();
+                        put("NOT ");
+                    }
+                    open();
+                    LOGOS_TRY_VOID(operand(e, 0, pn(PNode::test)));
                     put(" IS DISTINCT FROM ");
-                    LOGOS_TRY_VOID(arg_at(e, 1));
-                    put(e.negated ? "))" : ")");
+                    LOGOS_TRY_VOID(operand(e, 1, pn(PNode::test)));
+                    close();
+                    if (e.negated) close();
                     return {};
                 }
-                put("(");
-                LOGOS_TRY_VOID(arg_at(e, 0));
+                open();
+                LOGOS_TRY_VOID(operand(e, 0, pn(PNode::test)));
                 std::string w = e.op;
                 for (auto& c: w) c = char(std::toupper(uint8_t(c)));
-                put(" IS " + std::string(e.negated ? "NOT " : "") + w + ")");
+                put(" IS " + std::string(e.negated ? "NOT " : "") + w);
+                close();
                 return {};
             }
             case EK::between: {
                 if (e.symmetric) return not_printed("BETWEEN SYMMETRIC");
-                // ((a >= lo) AND (a <= hi)); NOT: ((a < lo) OR (a > hi)).
-                put("((");
-                LOGOS_TRY_VOID(arg_at(e, 0));
+                // ((a >= lo) AND (a <= hi)); NOT: ((a < lo) OR (a > hi)). The comparisons
+                // are simple under the AND (OR).
+                const PNode lo = pn(PNode::op, e.negated ? '<' : char(0)), hi = pn(PNode::op, e.negated ? '>' : char(0));
+                open();
+                open();
+                LOGOS_TRY_VOID(operand(e, 0, lo));
                 put(e.negated ? " < " : " >= ");
-                LOGOS_TRY_VOID(arg_at(e, 1));
-                put(e.negated ? ") OR (" : ") AND (");
-                LOGOS_TRY_VOID(arg_at(e, 0));
+                LOGOS_TRY_VOID(operand_of(*e.args.at(1), lo, false));
+                close();
+                put(e.negated ? " OR " : " AND ");
+                open();
+                LOGOS_TRY_VOID(operand(e, 0, hi));
                 put(e.negated ? " > " : " <= ");
-                LOGOS_TRY_VOID(arg_at(e, 2));
-                put("))");
+                LOGOS_TRY_VOID(operand_of(*e.args.at(2), hi, false));
+                close();
+                close();
                 return {};
             }
             case EK::in_list: {
                 // transformAExprIn: the constants' = ANY (ARRAY[...]), a Var's equality OR'ed.
-                put("(");
-                LOGOS_TRY_VOID(arg_at(e, 0));
+                open();
+                LOGOS_TRY_VOID(operand(e, 0, pn(PNode::other)));
                 put(e.negated ? " <> ALL (ARRAY[" : " = ANY (ARRAY[");
                 for (size_t i = 1; i < e.args.size(); i++) {
                     if (i > 1) put(", ");
                     LOGOS_TRY_VOID(arg_at(e, i));
                 }
-                put("]))");
+                put("])");
+                close();
                 return {};
             }
             case EK::like: {
                 if (e.op == "similar") return not_printed("SIMILAR TO");
                 if (e.args.size() > 2 && e.args[2]) return not_printed("LIKE ... ESCAPE");
                 const bool i = e.op == "ilike";
-                put("(");
-                LOGOS_TRY_VOID(arg_at(e, 0));
+                open();
+                LOGOS_TRY_VOID(operand(e, 0, pn(PNode::op, 0)));
                 put(std::string(" ") + (e.negated ? "!" : "") + (i ? "~~* " : "~~ "));
-                LOGOS_TRY_VOID(arg_at(e, 1));
-                put(")");
+                LOGOS_TRY_VOID(operand(e, 1, pn(PNode::op, 0)));
+                close();
                 return {};
             }
             case EK::exists: {
-                put(e.negated ? "(NOT (EXISTS (" : "(EXISTS (");
+                // NOT EXISTS: NOT over the SubLink (simple there), whose parentheses are its own.
+                if (e.negated) {
+                    open();
+                    put("NOT ");
+                }
+                put("(EXISTS (");
                 LOGOS_TRY_VOID(sublink_query(e));
-                put(e.negated ? ")))" : "))");
+                put("))");
+                if (e.negated) close();
                 return {};
             }
             case EK::subquery: {
@@ -1420,12 +1580,17 @@ private:
                 return {};
             }
             case EK::in_query: {
-                put(e.negated ? "(NOT (" : "(");
+                if (e.negated) {
+                    open();
+                    put("NOT ");
+                }
+                put("(");
                 LOGOS_TRY_VOID(arg_at(e, 0));
                 if (!e.text.empty()) put(" " + op_name(e.op) + (e.text == "all" ? " ALL (" : " ANY ("));
                 else put(" IN (");
                 LOGOS_TRY_VOID(sublink_query(e));
-                put(e.negated ? ")))" : "))");
+                put("))");
+                if (e.negated) close();
                 return {};
             }
             case EK::row: {
@@ -1471,11 +1636,12 @@ private:
                 return {};
             }
             case EK::any_array: {
-                put("(");
-                LOGOS_TRY_VOID(arg_at(e, 0));
+                open();
+                LOGOS_TRY_VOID(operand(e, 0, pn(PNode::other)));
                 put(" " + op_name(e.op) + (e.text == "all" ? " ALL (" : " ANY ("));
-                LOGOS_TRY_VOID(arg_at(e, 1));
-                put("))");
+                LOGOS_TRY_VOID(operand(e, 1, pn(PNode::other)));
+                put(")");
+                close();
                 return {};
             }
             case EK::field: {
@@ -1489,9 +1655,10 @@ private:
                 return {};
             }
             case EK::collate: {
-                put("(");
-                LOGOS_TRY_VOID(arg_at(e, 0));
-                put(" COLLATE " + quote_ident(last_part(e.text)) + ")");
+                open();
+                LOGOS_TRY_VOID(operand(e, 0, pn(PNode::other)));
+                put(" COLLATE " + quote_ident(last_part(e.text)));
+                close();
                 return {};
             }
             case EK::default_: put("DEFAULT"); return {};
@@ -1533,7 +1700,7 @@ namespace {
 
 // A stored query's tree read back, bound with a record, printed; nothing where any step
 // fails (the text then).
-std::optional<std::string> ruled(StoreAccess& st, const logos::writ::WritCtr& def, const std::vector<std::string>& names)
+std::optional<std::string> ruled(StoreAccess& st, const logos::writ::WritCtr& def, const std::vector<std::string>& names, bool pretty)
 {
     l3::Scope sc;
     sc.cat = &st.catalog().cat();
@@ -1550,17 +1717,19 @@ std::optional<std::string> ruled(StoreAccess& st, const logos::writ::WritCtr& de
     std::vector<std::string> shown;
     if (auto it = rec.outputs.find(q->get()); it != rec.outputs.end()) shown = it->second;
     for (size_t i = 0; i < names.size() && i < shown.size(); i++) shown[i] = names[i];
-    auto r = ruleutils_query(**q, rec, &shown);
+    RuleOptions o;
+    o.paren = pretty;
+    auto r = ruleutils_query(**q, rec, &shown, o);
     if (!r) return std::nullopt;
     return *r + ";";
 }
 
 }   // namespace
 
-std::optional<std::string> ruled_view_definition(StoreAccess& st, const View& v)
+std::optional<std::string> ruled_view_definition(StoreAccess& st, const View& v, bool pretty)
 {
     if (!v.def) return std::nullopt;
-    return ruled(st, *v.def, v.cols);
+    return ruled(st, *v.def, v.cols, pretty);
 }
 
 std::optional<std::string> ruled_function_sqlbody(StoreAccess& st, const Function& f)
@@ -1644,12 +1813,12 @@ std::optional<RuledPolicy> ruled_policy(StoreAccess& st, const Policy& pol, cons
     return r;
 }
 
-std::optional<std::string> ruled_matview_definition(StoreAccess& st, const Table& t)
+std::optional<std::string> ruled_matview_definition(StoreAccess& st, const Table& t, bool pretty)
 {
     if (!t.mv_def) return std::nullopt;
     std::vector<std::string> names;
     for (const auto& c: t.cols) names.push_back(c.name);
-    return ruled(st, *t.mv_def, names);
+    return ruled(st, *t.mv_def, names, pretty);
 }
 
 }   // namespace memoria::sql

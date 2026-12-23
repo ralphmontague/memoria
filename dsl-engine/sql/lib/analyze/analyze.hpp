@@ -939,8 +939,9 @@ std::optional<std::vector<std::string>> view_column_names(StoreAccess& st, const
 // pg_get_constraintdef(oid): PRIMARY KEY (a), UNIQUE (a, b), CHECK ((expr)).
 std::optional<std::string> constraint_definition(StoreAccess& st, uint64_t oid);
 
-// pg_get_viewdef: a view's query as its SQL has it (by its PostgreSQL OID).
-std::optional<std::string> view_definition_of(StoreAccess& st, uint64_t oid);
+// pg_get_viewdef: a view's query as its SQL has it (by its PostgreSQL OID); `pretty`:
+// pg_get_viewdef(oid, true)'s, PRETTYFLAG_PAREN.
+std::optional<std::string> view_definition_of(StoreAccess& st, uint64_t oid, bool pretty = false);
 
 // M3 Q1: the first name of q the binder resolved that `rec` does not hold ("" none).
 // `user_fn`: whether a call's name is a user function's (its call recorded).
@@ -981,8 +982,8 @@ Expected<std::string> ruleutils_query(const ast::Query& q, const Resolutions& re
 Expected<std::string> ruleutils_expr(const ast::Expr& e, const Resolutions& rec, const RuleOptions& o = {});
 // A view's (a materialized view's) query in that layout, from its tree; nothing for one
 // without a tree or one it does not print (the text then, as before).
-std::optional<std::string> ruled_view_definition(StoreAccess& st, const View& v);
-std::optional<std::string> ruled_matview_definition(StoreAccess& st, const Table& t);
+std::optional<std::string> ruled_view_definition(StoreAccess& st, const View& v, bool pretty = false);
+std::optional<std::string> ruled_matview_definition(StoreAccess& st, const Table& t, bool pretty = false);
 std::optional<std::string> ruled_function_sqlbody(StoreAccess& st, const Function& f);
 // A policy's USING and WITH CHECK expressions (pg_policies' qual, with_check); nothing for
 // a policy without a tree.

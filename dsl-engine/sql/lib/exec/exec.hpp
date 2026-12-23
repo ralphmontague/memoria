@@ -1134,7 +1134,7 @@ struct AnalyzeOps {
     std::optional<std::string> (*description_of)(StoreAccess& st, int64_t objoid, int64_t classoid, int64_t subid, bool shared);
     std::optional<std::string> (*index_definition)(StoreAccess& st, uint64_t oid, int column);
     std::optional<std::string> (*constraint_definition)(StoreAccess& st, uint64_t oid);
-    std::optional<std::string> (*view_definition_of)(StoreAccess& st, uint64_t oid);
+    std::optional<std::string> (*view_definition_of)(StoreAccess& st, uint64_t oid, bool pretty);
     // M3 Q7: an SQL-standard body's text in ruleutils' layout, from its tree; nothing for one
     // without a tree (function_sqlbody's then).
     std::optional<std::string> (*ruled_function_sqlbody)(StoreAccess& st, const Function& f);

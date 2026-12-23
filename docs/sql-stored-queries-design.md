@@ -600,11 +600,19 @@ law reads.
      namespace is above), parameters by name, qualified by the function's name where a
      range is in scope; `nextval('s2'::regclass)`.
    - **Policies.** pg_get_expr's: indented, the table's own columns unqualified.
-   - **Left.** `pg_get_viewdef(oid, true)` (PRETTYFLAG_PAREN) prints as `(oid)`;
-     `LIMIT ALL` is not in the AST; `WITHIN GROUP` is not parsed. The parser reads
-     PostgreSQL's own `POSITION(('x'::text) IN (b))` as position of an IN list (its
-     arguments are `expr`, not gram.y's `b_expr`): a dump of such a view does not restore
-     here until the grammar takes `b_expr IN b_expr` (query_sql prints `POSITION(x IN s)`).
+   - **Left.** `WITHIN GROUP` is not parsed.
+   - **Closed after (2026-12-23).**
+     - `pg_get_viewdef(oid, true)` and `(oid, wrap)`: PRETTYFLAG_PAREN. A node prints no
+       parentheses of its own, and an operand where get_rule_expr_paren prints one gets
+       them unless isSimpleNode finds it needs none (`RulePrinter::is_simple`, over the
+       node an expression prints as: an OpExpr, a BoolExpr, a test, a cast...). The wrap
+       column is not followed (its targets a line each, as wrap 0). viewdiff has the
+       units "pretty" (each view and materialized view through `pg_get_viewdef(oid,
+       true)`): all equal but the ones its non-pretty units list.
+     - `LIMIT ALL` is a null limit, gram.y's makeNullAConst, printed `LIMIT ALL`.
+     - `POSITION((a) IN (s))`: the lowering takes position's one argument read as an IN
+       list of one item (or an IN query: a scalar subquery) as SQL's form; no function
+       position takes one argument.
    - **Measured.** `ctest -R viewdiff` (label `viewdiff`, PostgreSQL's newest initdb):
      inputs basic, queries, hostile, hostile2, bodies, policies: 171 units, 168 equal,
      the 3 others listed (`.diffs`). pgdiff's inputs that leave definitions: 34 units, 33

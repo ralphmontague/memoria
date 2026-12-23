@@ -1962,11 +1962,14 @@ Expected<BExprP> Binder::builtin_func(const Expr& e, Scope& s)
         }
         LOGOS_TRY_VOID(oid_arg(0));
         if (args.size() > 1) {
-            // pretty (boolean) or a wrap column (integer): the text is as stored.
-            if (!is_integer(args[1]->type.id)) {
+            // pretty (boolean), or a wrap column (integer: pg_get_viewdef_wrap's, pretty; its
+            // targets a line each, as wrap 0 has them).
+            if (is_integer(args[1]->type.id)) {
+                args[1] = constant(Value::of_bool(true), SqlType{TypeId::boolean});
+            }
+            else {
                 LOGOS_TRY(args[1], boolean(args[1], "pg_get_viewdef"));
             }
-            args.pop_back();
         }
         return call(Fn::get_viewdef, SqlType{TypeId::text}, std::move(args));
     }

@@ -3513,7 +3513,7 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
         }
         case Fn::get_viewdef: {
             if (!ctx.st) return sql_error("0A000", "no catalog here");
-            auto d = analyze_ops.view_definition_of(*ctx.st, uint64_t(a.i));
+            auto d = analyze_ops.view_definition_of(*ctx.st, uint64_t(a.i), n > 1 && !b.null && b.b);
             if (!d) return Value::null_of(TypeId::text);
             return Value::of_text(TypeId::text, ctx.pool.keep(std::move(*d)));
         }

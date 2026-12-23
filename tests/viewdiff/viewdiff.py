@@ -16,7 +16,8 @@
 # The printed definitions against PostgreSQL's (docs/sql-stored-queries-design.md, Q7):
 # each FILE runs through msql (a database in memory) and through a PostgreSQL cluster
 # (a database of its own); then each side prints its definitions: a view's and a
-# materialized view's query (pg_views, pg_matviews), an SQL-standard body
+# materialized view's query (pg_views, pg_matviews; and pg_get_viewdef(oid, true), PRETTYFLAG_PAREN,
+# units "pretty"), an SQL-standard body
 # (pg_get_function_sqlbody), a policy's expressions (pg_policies). A unit is one object,
 # by its kind and name; it is equal when both sides print one text.
 #
@@ -51,6 +52,12 @@ SELECT '@@viewdiff@@' || coalesce(json_agg(json_build_array(k, d) ORDER BY k), '
   SELECT 'view ' || viewname AS k, definition AS d FROM pg_views WHERE schemaname = 'public'
   UNION ALL
   SELECT 'matview ' || matviewname, definition FROM pg_matviews WHERE schemaname = 'public'
+  UNION ALL
+  SELECT 'pretty ' || viewname, pg_get_viewdef((quote_ident(schemaname) || '.' || quote_ident(viewname))::regclass, true)
+    FROM pg_views WHERE schemaname = 'public'
+  UNION ALL
+  SELECT 'pretty ' || matviewname, pg_get_viewdef((quote_ident(schemaname) || '.' || quote_ident(matviewname))::regclass, true)
+    FROM pg_matviews WHERE schemaname = 'public'
   UNION ALL
   SELECT 'policy ' || tablename || '.' || policyname, coalesce(qual, '-') || ' / ' || coalesce(with_check, '-')
     FROM pg_policies WHERE schemaname = 'public'

@@ -1388,6 +1388,26 @@ private:
             // Not a form of SQL's: a function of that name never takes it.
             return func(name + " " + kw, p, std::move(args));
         }
+        if (name == "position" && keyword_form == false && schema.empty() && args.size() == 1 && !args[0]->negated &&
+            ((args[0]->kind == EK::in_list && args[0]->args.size() == 2) ||
+             (args[0]->kind == EK::in_query && args[0]->op.empty() && args[0]->query))) {
+            // POSITION((a) IN (s)), as PostgreSQL's ruleutils prints it: the argument
+            // read as a's IN list (or IN query). gram.y's position(b_expr IN b_expr) has
+            // no other reading, and no function position takes one argument: s is the
+            // list's one item (a scalar subquery).
+            ExprP in = std::move(args[0]);
+            ExprP s;
+            if (in->kind == EK::in_list) {
+                s = std::move(in->args[1]);
+            }
+            else {
+                s = node(EK::subquery, in->pos);
+                s->query = std::move(in->query);
+            }
+            auto e = func("position", p, {std::move(s), std::move(in->args[0])});   // as the tail's: (s, a)
+            e->sql_syntax = true;
+            return e;
+        }
         if (name == "normalize" && schema.empty() && args.size() == 2 && args[1]->kind == EK::column && args[1]->qual.empty()) {
             // G15: NORMALIZE(s, form): the form a word (gram.y's unicode_normal_form).
             const std::string f = lower(args[1]->text);
@@ -1543,7 +1563,11 @@ private:
                 q->limit = has(l, T::VALUE) ? expr(get(l, T::VALUE)) : literal(Lit::integer, pos(l), "1");
                 q->with_ties = true;
                 break;
-            default: q->limit = opt_expr(get(l, T::VALUE)); q->with_ties = false; break;   // LIMIT ALL: none
+            default:
+                // LIMIT ALL: a null, as gram.y's makeNullAConst (no limit; ruleutils prints it so).
+                q->limit = has(l, T::ALL) ? literal(Lit::null, pos(l), "NULL") : opt_expr(get(l, T::VALUE));
+                q->with_ties = false;
+                break;
             }
         }
         return q;

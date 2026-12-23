@@ -1,6 +1,7 @@
 # An SWMR commit's costs
 
-Status: draft 2026-12-23. W1 built; W2–W5 proposed. The OLTP store's round
+Status: draft 2026-12-23. W1 built; W2–W5 proposed, deferred by the user the same day
+(«пока исправлять не будем»). The OLTP store's round
 (docs/oltp-eviction-queue-design.md, docs/hot-roots.md, docs/writer-block-state.md) asked
 again of SWMRStore: its COW profile (`create_swmr_store`) and its CowLite profile
 (`create_lite_swmr_store`), COUNTERS reclamation.

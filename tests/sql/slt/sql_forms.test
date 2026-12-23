@@ -37,11 +37,30 @@ SELECT substring(upper(trim(' hello ')) FROM 2 FOR position('l' IN 'hello'))
 ----
 ELL
 
+# POSITION((a) IN (s)), as ruleutils prints it (pg_get_viewdef, pg_dump): the
+# operands in parentheses, s a scalar subquery too.
+query II nosort
+SELECT POSITION(('cd'::text) IN ('abcdef'::text)), POSITION(('b') IN (SELECT 'abc'))
+----
+3
+2
+
 statement ok
 CREATE TABLE w(id integer, s text)
 
 statement ok
 INSERT INTO w VALUES (1, 'apple'), (2, 'Banana'), (3, 'cherry'), (4, NULL), (5, 'apricot 42')
+
+statement ok
+CREATE VIEW wp AS SELECT id, POSITION(('p'::text) IN (s)) AS p FROM w
+
+query II nosort
+SELECT id, p FROM wp WHERE id < 3 ORDER BY id
+----
+1
+2
+2
+0
 
 query I nosort
 SELECT id FROM w WHERE s ~ '^a' ORDER BY id

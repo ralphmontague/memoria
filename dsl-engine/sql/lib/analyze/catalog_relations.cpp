@@ -1612,14 +1612,16 @@ uint64_t external_oid(std::string_view name, size_t place)
     return 10000 + place;   // below FirstNormalObjectId: the system's range
 }
 
-std::optional<std::string> view_definition_of(StoreAccess& st, uint64_t oid)
+std::optional<std::string> view_definition_of(StoreAccess& st, uint64_t oid, bool pretty)
 {
     const auto c = st.catalog().contents();
     for (const auto* v: c.views) {
-        if (st.catalog().pg_oid(v->oid) == oid) return ruled_view_definition(st, *v).value_or(view_definition(*v));
+        if (st.catalog().pg_oid(v->oid) == oid) return ruled_view_definition(st, *v, pretty).value_or(view_definition(*v));
     }
     for (const auto& t: c.tables) {   // G11
-        if (t->matview() && st.catalog().pg_oid(t->oid) == oid) return ruled_matview_definition(st, *t).value_or(matview_definition(*t));
+        if (t->matview() && st.catalog().pg_oid(t->oid) == oid) {
+            return ruled_matview_definition(st, *t, pretty).value_or(matview_definition(*t));
+        }
     }
     return std::nullopt;
 }
