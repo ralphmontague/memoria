@@ -1393,7 +1393,7 @@ Expected<void> execute_statement(Prepared& p)
         }
     }
     if (s.kind == SK::select && s.query && st.in_transaction()
-        && std::ranges::any_of(s.query->with, [](const ast::Cte& c) { return bool(c.dml); })) {
+        && std::ranges::any_of(QueryRef(s.query).with(), [](const CteRef c) { return bool(c.dml()); })) {
         // G6: a SELECT's data-modifying CTEs (ExecCheckXactReadOnly: the statement's word).
         auto ro = p.engine->settings.find("transaction_read_only");
         if (ro != p.engine->settings.end() && ro->second == "on") {

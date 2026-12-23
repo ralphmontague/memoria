@@ -29,7 +29,7 @@ bool store_no_sync() noexcept;
 bool store_no_sync_points() noexcept;
 
 // The relations a query names (schema, name; CTEs' names not), lib/storage.
-std::vector<std::pair<std::string, std::string>> query_relations(const ast::Query& q);
+std::vector<std::pair<std::string, std::string>> query_relations(QueryRef q);
 
 // An expression's text (a policy's USING) with its references to the relation `schema`.`from`
 // (written qualified so, or bare) naming `schema`.`dest`, the old name the alias of one

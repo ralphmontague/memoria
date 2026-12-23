@@ -262,7 +262,7 @@ Expected<void> bind(Prepared& p)
     p.perms.clear();
     p.snapshots.clear();
     const Stmt& s = *p.stmt;
-    if (s.kind == SK::select && std::ranges::any_of(s.query->with, [](const ast::Cte& c) { return bool(c.dml); })) {
+    if (s.kind == SK::select && std::ranges::any_of(QueryRef(s.query).with(), [](const CteRef c) { return bool(c.dml()); })) {
         // G6: data-modifying CTEs: the query bound without its WITH, which the
         // statement's CTEs give.
         LOGOS_TRY_VOID(prepare_ctes(p, s.query->with, s.query->recursive));
@@ -2488,36 +2488,36 @@ Expected<void> rows_unchanged(Storage& st, const Table& t, const std::vector<int
                                  "", "Consider using an AFTER trigger instead of a BEFORE trigger to propagate changes to other rows.");
 }
 
-void from_quals(const ast::TableRef& r, std::vector<std::string>& q)
+void from_quals(RangeRef r, std::vector<std::string>& q)
 {
-    if (r.kind == ast::TableRef::K::join && r.alias.empty()) {
-        if (r.left) from_quals(*r.left, q);
-        if (r.right) from_quals(*r.right, q);
+    if (r.kind() == ast::TableRef::K::join && r.alias().empty()) {
+        if (r.left()) from_quals(r.left(), q);
+        if (r.right()) from_quals(r.right(), q);
         return;
     }
-    q.push_back(r.alias.empty() ? r.name : r.alias);
+    q.emplace_back(r.alias().empty() ? r.name() : r.alias());
 }
 
 // H-R1: F as a nested query sees it: the names its own FROM and WITH define
 // hide F's items of those names (`UPDATE t ... FROM s` with `(SELECT s.v
 // FROM s ...)` in SET reads the subquery's s, not F's).
-std::optional<FromScope> shadowed(const FromScope& f, const ast::Query& q)
+std::optional<FromScope> shadowed(const FromScope& f, QueryRef q)
 {
     std::vector<std::string> own;
-    for (const auto& t: q.from) {
-        if (t) from_quals(*t, own);
+    for (const RangeRef t: q.from()) {
+        if (t) from_quals(t, own);
     }
-    for (const auto& c: q.with) own.push_back(c.name);
+    for (const CteRef c: q.with()) own.emplace_back(c.name());
     if (std::ranges::none_of(own, [&](const std::string& n) { return std::ranges::find(f.quals, n) != f.quals.end(); })) return std::nullopt;
     FromScope g = f;
     std::erase_if(g.quals, [&](const std::string& n) { return std::ranges::find(own, n) != own.end(); });
     return g;
 }
 
-Expected<bool> reads_from_query(const ast::Query* q, const FromScope& f0)
+Expected<bool> reads_from_query(QueryRef q, const FromScope& f0)
 {
     if (!q) return false;
-    const auto sh = shadowed(f0, *q);
+    const auto sh = shadowed(f0, q);
     const FromScope& f = sh ? *sh : f0;
     bool r = false;
     auto ex = [&](ExprRef e) -> Expected<void> {
@@ -2526,32 +2526,32 @@ Expected<bool> reads_from_query(const ast::Query* q, const FromScope& f0)
         r |= x;
         return {};
     };
-    for (const auto& i: q->items) { LOGOS_TRY_VOID(ex(i.expr)); }
-    LOGOS_TRY_VOID(ex(q->where));
-    LOGOS_TRY_VOID(ex(q->having));
-    for (const auto& g: q->group) { LOGOS_TRY_VOID(ex(g)); }
-    for (const auto& o: q->order) { LOGOS_TRY_VOID(ex(o.expr)); }
-    for (const auto& row: q->values) {
-        for (const auto& v: row) { LOGOS_TRY_VOID(ex(v)); }
+    for (const ItemRef i: q.items()) { LOGOS_TRY_VOID(ex(i.expr())); }
+    LOGOS_TRY_VOID(ex(q.where()));
+    LOGOS_TRY_VOID(ex(q.having()));
+    for (ExprRef g: q.group()) { LOGOS_TRY_VOID(ex(g)); }
+    for (const SortRef o: q.order()) { LOGOS_TRY_VOID(ex(o.expr())); }
+    for (const auto row: q.values()) {
+        for (ExprRef v: row) { LOGOS_TRY_VOID(ex(v)); }
     }
-    std::function<Expected<void>(const ast::TableRef*)> tr = [&](const ast::TableRef* t) -> Expected<void> {
+    std::function<Expected<void>(RangeRef)> tr = [&](RangeRef t) -> Expected<void> {
         if (!t) return {};
-        LOGOS_TRY_VOID(ex(t->on));
-        for (const auto& a: t->args) { LOGOS_TRY_VOID(ex(a)); }
-        if (t->query) {
-            LOGOS_TRY(bool x, reads_from_query(t->query.get(), f));
+        LOGOS_TRY_VOID(ex(t.on()));
+        for (ExprRef a: t.args()) { LOGOS_TRY_VOID(ex(a)); }
+        if (t.query()) {
+            LOGOS_TRY(bool x, reads_from_query(t.query(), f));
             r |= x;
         }
-        LOGOS_TRY_VOID(tr(t->left.get()));
-        return tr(t->right.get());
+        LOGOS_TRY_VOID(tr(t.left()));
+        return tr(t.right());
     };
-    for (const auto& t: q->from) { LOGOS_TRY_VOID(tr(t.get())); }
-    for (const auto& c: q->with) {
-        LOGOS_TRY(bool x, reads_from_query(c.query.get(), f));
+    for (const RangeRef t: q.from()) { LOGOS_TRY_VOID(tr(t)); }
+    for (const CteRef c: q.with()) {
+        LOGOS_TRY(bool x, reads_from_query(c.query(), f));
         r |= x;
     }
-    if (!r && q->left) { LOGOS_TRY(r, reads_from_query(q->left.get(), f)); }
-    if (!r && q->right) { LOGOS_TRY(r, reads_from_query(q->right.get(), f)); }
+    if (!r && q.left()) { LOGOS_TRY(r, reads_from_query(q.left(), f)); }
+    if (!r && q.right()) { LOGOS_TRY(r, reads_from_query(q.right(), f)); }
     return r;
 }
 
@@ -2587,7 +2587,7 @@ Expected<bool> reads_from(ExprRef e, const FromScope& f, bool top)
         r |= y;
     }
     if (e.query()) {
-        LOGOS_TRY(bool y, reads_from_query(e.query().get(), f));
+        LOGOS_TRY(bool y, reads_from_query(e.query(), f));
         r |= y;
     }
     return r;
@@ -2684,7 +2684,7 @@ struct Hider {
     Expected<ast::QueryP> query(const ast::QueryP& q)
     {
         if (!q) return q;
-        LOGOS_TRY(bool reads, reads_from_query(q.get(), *fp));
+        LOGOS_TRY(bool reads, reads_from_query(q, *fp));
         if (!reads) return q;
         // H-R1: the names the query defines are its own inside it.
         const auto sh = shadowed(*fp, *q);

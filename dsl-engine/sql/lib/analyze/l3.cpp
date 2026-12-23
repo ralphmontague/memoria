@@ -256,7 +256,7 @@ public:
             LOGOS_TRY_VOID(n.set_filter(f));
         }
         if (!e.agg_order().empty()) {
-            LOGOS_TRY(auto ks, sort_keys(e.agg_order()));
+            LOGOS_TRY(auto ks, sort_keys(Sorts(e.agg_order())));
             LOGOS_TRY_VOID(n.set_agg_order(ks));
         }
         if (e.within_group()) { LOGOS_TRY_VOID(n.set_within_group(flag(true))); }
@@ -330,7 +330,7 @@ public:
                         LOGOS_TRY_VOID(n.set_filter(f));
                     }
                     if (!e.agg_order().empty()) {
-                        LOGOS_TRY(auto ks, sort_keys(e.agg_order()));
+                        LOGOS_TRY(auto ks, sort_keys(Sorts(e.agg_order())));
                         LOGOS_TRY_VOID(n.set_agg_order(ks));
                     }
                     if (e.within_group()) { LOGOS_TRY_VOID(n.set_within_group(flag(true))); }
@@ -514,47 +514,47 @@ public:
 
     // A query: its level the writer's (levels_), its ranges numbered in its FROM tree's
     // preorder before any of its expressions is written.
-    Expected<ir::Query> query(const ast::Query& q)
+    Expected<ir::Query> query(QueryRef q)
     {
         if (!s_.rec || !s_.cat) return sql_error("XX000", "an L3 query is written with the binder's record and a catalog");
         LOGOS_TRY(auto n, ir::Query::make(doc_));
-        levels_.push_back(Level{&q, {}});
+        levels_.push_back(Level{q.id(), {}});
         struct Pop {
             std::vector<Level>& l;
             ~Pop() { l.pop_back(); }
         } pop{levels_};
-        for (const auto& t: q.from) {
-            if (t) collect(*t, levels_.back().ranges);
+        for (const auto& t: q.from()) {
+            if (t) collect(t, levels_.back().ranges);
         }
-        if (!q.with.empty()) {
-            LOGOS_TRY(auto cs, Seq<ir::Cte>::make(doc_, q.with.size()));
-            for (const auto& c: q.with) {
-                if (c.dml || !c.query) return not_held("a data-modifying WITH query");
+        if (!q.with().empty()) {
+            LOGOS_TRY(auto cs, Seq<ir::Cte>::make(doc_, q.with().size()));
+            for (const auto& c: q.with()) {
+                if (c.dml() || !c.query()) return not_held("a data-modifying WITH query");
                 LOGOS_TRY(auto x, ir::Cte::make(doc_));
-                LOGOS_TRY_VOID(x.set_name(c.name));
-                if (!c.cols.empty()) {
-                    LOGOS_TRY(auto ns, names(c.cols));
+                LOGOS_TRY_VOID(x.set_name(c.name()));
+                if (!c.cols().empty()) {
+                    LOGOS_TRY(auto ns, names(c.cols()));
                     LOGOS_TRY_VOID(x.set_cols(ns));
                 }
-                LOGOS_TRY(auto cq, query(*c.query));
+                LOGOS_TRY(auto cq, query(c.query()));
                 LOGOS_TRY_VOID(x.set_query(cq));
                 LOGOS_TRY_VOID(cs.push_back(x));
             }
             LOGOS_TRY_VOID(n.set_ctes(cs));
-            LOGOS_TRY_VOID(n.set_recursive(flag(q.recursive)));
+            LOGOS_TRY_VOID(n.set_recursive(flag(q.recursive())));
         }
-        if (q.op != ast::SetOp::none) {
-            if (!q.left || !q.right) return sql_error("XX000", "an L3 set operation's side is missing");
-            LOGOS_TRY_VOID(n.set_setop(uint8_t(q.op)));
-            LOGOS_TRY_VOID(n.set_all(flag(q.all)));
-            LOGOS_TRY(auto l, query(*q.left));
-            LOGOS_TRY(auto r, query(*q.right));
+        if (q.op() != ast::SetOp::none) {
+            if (!q.left() || !q.right()) return sql_error("XX000", "an L3 set operation's side is missing");
+            LOGOS_TRY_VOID(n.set_setop(uint8_t(q.op())));
+            LOGOS_TRY_VOID(n.set_all(flag(q.all())));
+            LOGOS_TRY(auto l, query(q.left()));
+            LOGOS_TRY(auto r, query(q.right()));
             LOGOS_TRY_VOID(n.set_lhs(l));
             LOGOS_TRY_VOID(n.set_rhs(r));
         }
-        else if (q.is_values) {
-            LOGOS_TRY(auto rows, Seq<ir::Row>::make(doc_, std::max<size_t>(1, q.values.size())));
-            for (const auto& row: q.values) {
+        else if (q.is_values()) {
+            LOGOS_TRY(auto rows, Seq<ir::Row>::make(doc_, std::max<size_t>(1, q.values().size())));
+            for (const auto& row: q.values()) {
                 LOGOS_TRY(auto r, ir::Row::make(doc_));
                 LOGOS_TRY(auto xs, list(row, 0));
                 LOGOS_TRY_VOID(r.set_items(xs));
@@ -565,38 +565,38 @@ public:
         else {
             LOGOS_TRY_VOID(select(q, n));
         }
-        if (!q.order.empty()) {
-            LOGOS_TRY(auto ks, sort_keys(q.order));
+        if (!q.order().empty()) {
+            LOGOS_TRY(auto ks, sort_keys(q.order()));
             LOGOS_TRY_VOID(n.set_order_by(ks));
         }
-        if (q.limit) {
-            LOGOS_TRY(auto x, expr(*q.limit));
+        if (q.limit()) {
+            LOGOS_TRY(auto x, expr(q.limit()));
             LOGOS_TRY_VOID(n.set_limit(x));
         }
-        if (q.offset) {
-            LOGOS_TRY(auto x, expr(*q.offset));
+        if (q.offset()) {
+            LOGOS_TRY(auto x, expr(q.offset()));
             LOGOS_TRY_VOID(n.set_offset(x));
         }
-        LOGOS_TRY_VOID(n.set_with_ties(flag(q.with_ties)));
-        LOGOS_TRY_VOID(n.set_locking(flag(q.locking)));
+        LOGOS_TRY_VOID(n.set_with_ties(flag(q.with_ties())));
+        LOGOS_TRY_VOID(n.set_locking(flag(q.locking())));
         return n;
     }
 
 private:
     struct Level {
-        const ast::Query* q{};
-        std::vector<const ast::TableRef*> ranges;   // its FROM tree's, in preorder
+        const void* q{};   // the query's id()
+        std::vector<RangeRef> ranges;   // its FROM tree's, in preorder
     };
     std::vector<Level> levels_;
 
     bool in_query() const noexcept { return s_.rec && !levels_.empty(); }
 
-    static void collect(const ast::TableRef& t, std::vector<const ast::TableRef*>& out)
+    static void collect(RangeRef t, std::vector<RangeRef>& out)
     {
-        out.push_back(&t);
-        if (t.kind != ast::TableRef::K::join) return;
-        if (t.left) collect(*t.left, out);
-        if (t.right) collect(*t.right, out);
+        out.push_back(t);
+        if (t.kind() != ast::TableRef::K::join) return;
+        if (t.left()) collect(t.left(), out);
+        if (t.right()) collect(t.right(), out);
     }
 
     const Table* table_by_rid(uint64_t rid) const
@@ -613,14 +613,14 @@ private:
         return it == s_.rec->nodes.end() ? nullptr : &it->second;
     }
 
-    Expected<void> select(const ast::Query& q, ir::Query& n)
+    Expected<void> select(QueryRef q, ir::Query& n)
     {
-        LOGOS_TRY_VOID(n.set_distinct(flag(q.distinct)));
-        if (!q.distinct_on.empty()) {
-            LOGOS_TRY(auto xs, list(q.distinct_on, 0));
+        LOGOS_TRY_VOID(n.set_distinct(flag(q.distinct())));
+        if (!q.distinct_on().empty()) {
+            LOGOS_TRY(auto xs, list(q.distinct_on(), 0));
             LOGOS_TRY_VOID(n.set_distinct_on(xs));
         }
-        const auto out = s_.rec->outputs.find(&q);
+        const auto out = s_.rec->outputs.find(q.id());
         if (out == s_.rec->outputs.end()) return sql_error("XX000", "the binder's record has no output names of a query");
         const auto& outs = out->second;
         LOGOS_TRY(auto ts, Seq<ir::Target>::make(doc_, std::max<size_t>(1, outs.size())));
@@ -632,9 +632,9 @@ private:
             LOGOS_TRY_VOID(t.set_name(outs[k++]));
             return ts.push_back(t);
         };
-        for (const auto& it: q.items) {
-            if (it.star) {
-                auto st = s_.rec->stars.find(&it);
+        for (const auto& it: q.items()) {
+            if (it.star()) {
+                auto st = s_.rec->stars.find(it.id());
                 if (st == s_.rec->stars.end()) return sql_error("XX000", "the binder's record has no columns of a `*`");
                 for (const auto& r: st->second) {
                     LOGOS_TRY(auto v, var(r));
@@ -642,14 +642,14 @@ private:
                 }
                 continue;
             }
-            if (!it.expr) return sql_error("XX000", "an L3 query's target is missing");
-            if (it.expr->kind() == EK::field && it.expr->star()) {
+            if (!it.expr()) return sql_error("XX000", "an L3 query's target is missing");
+            if (it.expr().kind() == EK::field && it.expr().star()) {
                 // (x).*: a target a field, x written again for each (PostgreSQL's expansion).
-                auto st = s_.rec->stars.find(&it);
-                if (st == s_.rec->stars.end() || it.expr->args().empty()) return sql_error("XX000", "the binder's record has no fields of a (x).*");
+                auto st = s_.rec->stars.find(it.id());
+                if (st == s_.rec->stars.end() || it.expr().args().empty()) return sql_error("XX000", "the binder's record has no fields of a (x).*");
                 for (size_t i = 0; i < st->second.size(); i++) {
                     LOGOS_TRY(auto f, ir::Field::make(doc_));
-                    LOGOS_TRY(auto a, arg(*it.expr, 0));
+                    LOGOS_TRY(auto a, arg(it.expr(), 0));
                     LOGOS_TRY_VOID(f.set_arg(a));
                     if (k >= outs.size()) return sql_error("XX000", "a query's targets outnumber the binder's output names");
                     LOGOS_TRY_VOID(f.set_name(outs[k]));
@@ -658,36 +658,36 @@ private:
                 }
                 continue;
             }
-            LOGOS_TRY(auto x, expr(*it.expr));
+            LOGOS_TRY(auto x, expr(it.expr()));
             LOGOS_TRY_VOID(target(x));
         }
         if (k != outs.size()) return sql_error("XX000", "the binder's output names outnumber a query's targets");
         LOGOS_TRY_VOID(n.set_targets(ts));
-        if (!q.from.empty()) {
-            LOGOS_TRY(auto rs, Seq<ir::Range>::make(doc_, q.from.size()));
-            for (const auto& t: q.from) {
+        if (!q.from().empty()) {
+            LOGOS_TRY(auto rs, Seq<ir::Range>::make(doc_, q.from().size()));
+            for (const auto& t: q.from()) {
                 if (!t) return sql_error("XX000", "an L3 query's range is missing");
-                LOGOS_TRY(auto r, range(*t));
+                LOGOS_TRY(auto r, range(t));
                 LOGOS_TRY_VOID(rs.push_back(r));
             }
             LOGOS_TRY_VOID(n.set_ranges(rs));
         }
-        if (q.where) {
-            LOGOS_TRY(auto x, expr(*q.where));
+        if (q.where()) {
+            LOGOS_TRY(auto x, expr(q.where()));
             LOGOS_TRY_VOID(n.set_cond(x));
         }
         // Grouping sets name GROUP BY's expressions by their ordinals: each expression
         // once (ROLLUP (a, b) and GROUPING SETS ((a, b), (a), ()), as the printer writes it,
         // one tree).
-        std::vector<int> group_at(q.group.size());
-        if (!q.group.empty()) {
-            LOGOS_TRY(auto xs, Seq<ir::Expr>::make(doc_, q.group.size()));
+        std::vector<int> group_at(q.group().size());
+        if (!q.group().empty()) {
+            LOGOS_TRY(auto xs, Seq<ir::Expr>::make(doc_, q.group().size()));
             std::vector<ir::Expr> kept;
-            for (size_t i = 0; i < q.group.size(); i++) {
-                if (!q.group[i]) return sql_error("XX000", "a GROUP BY expression is missing");
-                LOGOS_TRY(auto x, expr(*q.group[i]));
+            for (size_t i = 0; i < q.group().size(); i++) {
+                if (!q.group()[i]) return sql_error("XX000", "a GROUP BY expression is missing");
+                LOGOS_TRY(auto x, expr(q.group()[i]));
                 group_at[i] = int(kept.size());
-                if (!q.grouping_sets.empty()) {
+                if (!q.grouping_sets().empty()) {
                     for (size_t j = 0; j < kept.size(); j++) {
                         if (lw::writ_equal(x.idl_map().to_anyval(), kept[j].idl_map().to_anyval())) {
                             group_at[i] = int(j);
@@ -702,9 +702,9 @@ private:
             }
             LOGOS_TRY_VOID(n.set_group_by(xs));
         }
-        if (!q.grouping_sets.empty()) {
-            LOGOS_TRY(auto gs, Seq<ir::GroupingSet>::make(doc_, q.grouping_sets.size()));
-            for (const auto& set: q.grouping_sets) {
+        if (!q.grouping_sets().empty()) {
+            LOGOS_TRY(auto gs, Seq<ir::GroupingSet>::make(doc_, q.grouping_sets().size()));
+            for (const auto& set: q.grouping_sets()) {
                 LOGOS_TRY(auto g, ir::GroupingSet::make(doc_));
                 LOGOS_TRY(auto is, Seq<ir::Ordinal>::make(doc_, std::max<size_t>(1, set.size())));
                 for (int i: set) {
@@ -718,13 +718,13 @@ private:
             }
             LOGOS_TRY_VOID(n.set_grouping_sets(gs));
         }
-        if (q.having) {
-            LOGOS_TRY(auto x, expr(*q.having));
+        if (q.having()) {
+            LOGOS_TRY(auto x, expr(q.having()));
             LOGOS_TRY_VOID(n.set_having(x));
         }
-        if (!q.windows.empty()) {
-            LOGOS_TRY(auto ws, Seq<ir::WindowDef>::make(doc_, q.windows.size()));
-            for (const auto& [name, w]: q.windows) {
+        if (!q.windows().empty()) {
+            LOGOS_TRY(auto ws, Seq<ir::WindowDef>::make(doc_, q.windows().size()));
+            for (const auto& [name, w]: q.windows()) {
                 LOGOS_TRY(auto x, window(*w, name));
                 LOGOS_TRY_VOID(ws.push_back(x));
             }
@@ -733,15 +733,15 @@ private:
         return {};
     }
 
-    Expected<ir::Range> range(const ast::TableRef& t)
+    Expected<ir::Range> range(RangeRef t)
     {
         // Columns of one name in a range (unnest(a, b)'s two "unnest") are named apart
         // (unnest, unnest_1), as ruleutils names them, so that each Var names its own: its
         // columns and their aliases are those names, as the query's printed text has them
         // (Q2b; a range with no alias of its own has none to put them under).
         std::vector<std::string> bound_cols;
-        if (auto it = s_.rec->columns.find(&t); it != s_.rec->columns.end()) bound_cols = it->second;
-        const bool aliasable = t.kind == ast::TableRef::K::function || t.kind == ast::TableRef::K::table || !t.alias.empty();
+        if (auto it = s_.rec->columns.find(t.id()); it != s_.rec->columns.end()) bound_cols = it->second;
+        const bool aliasable = t.kind() == ast::TableRef::K::function || t.kind() == ast::TableRef::K::table || !t.alias().empty();
         std::optional<std::vector<std::string>> apart;
         if (aliasable) {
             std::set<std::string> seen;
@@ -761,9 +761,9 @@ private:
         }
         auto aliases = [&](auto& x) -> Expected<void> {
             // A FROM function's alias by default is its name: one written so is none.
-            const bool default_alias = t.kind == ast::TableRef::K::function && t.alias == t.name;
-            LOGOS_TRY_VOID(x.set_alias(text(default_alias ? std::string() : t.alias)));
-            const auto& ca = apart ? *apart : t.col_aliases;
+            const bool default_alias = t.kind() == ast::TableRef::K::function && t.alias() == t.name();
+            LOGOS_TRY_VOID(x.set_alias(text(default_alias ? std::string() : t.alias())));
+            const std::vector<std::string> ca = apart ? *apart : t.col_aliases().strings();
             if (!ca.empty()) {
                 LOGOS_TRY(auto ns, names(ca));
                 LOGOS_TRY_VOID(x.set_col_aliases(ns));
@@ -771,15 +771,15 @@ private:
             return {};
         };
         auto cols = [&]() -> Expected<Seq<ir::Name>> { return names(bound_cols); };
-        switch (t.kind) {
+        switch (t.kind()) {
             case ast::TableRef::K::table: {
-                const Resolution* r = resolution(&t);
-                if (!r) return sql_error("XX000", std::format("the binder's record does not resolve relation \"{}\"", t.name));
+                const Resolution* r = resolution(t.id());
+                if (!r) return sql_error("XX000", std::format("the binder's record does not resolve relation \"{}\"", t.name()));
                 if (r->kind == Resolution::K::relation) {
                     LOGOS_TRY(auto x, ir::RelRange::make(doc_));
                     LOGOS_TRY_VOID(x.set_rid(r->rid));
                     LOGOS_TRY_VOID(aliases(x));
-                    LOGOS_TRY_VOID(x.set_only(flag(t.only)));
+                    LOGOS_TRY_VOID(x.set_only(flag(t.only())));
                     if (!table_by_rid(r->rid)) {
                         LOGOS_TRY(auto cs, cols());
                         LOGOS_TRY_VOID(x.set_cols(cs));
@@ -788,8 +788,8 @@ private:
                 }
                 if (r->kind == Resolution::K::system) {
                     LOGOS_TRY(auto x, ir::SysRange::make(doc_));
-                    LOGOS_TRY_VOID(x.set_schema_name(text(t.schema)));
-                    LOGOS_TRY_VOID(x.set_name(t.name));
+                    LOGOS_TRY_VOID(x.set_schema_name(text(t.schema())));
+                    LOGOS_TRY_VOID(x.set_name(t.name()));
                     LOGOS_TRY_VOID(aliases(x));
                     LOGOS_TRY(auto cs, cols());
                     LOGOS_TRY_VOID(x.set_cols(cs));
@@ -797,61 +797,61 @@ private:
                 }
                 if (r->kind == Resolution::K::cte) {
                     LOGOS_TRY(auto x, ir::CteRange::make(doc_));
-                    LOGOS_TRY_VOID(x.set_name(t.name));
+                    LOGOS_TRY_VOID(x.set_name(t.name()));
                     LOGOS_TRY_VOID(aliases(x));
                     LOGOS_TRY(auto cs, cols());
                     LOGOS_TRY_VOID(x.set_cols(cs));
                     return ir::Range(x);
                 }
-                return sql_error("XX000", std::format("the binder's record resolves relation \"{}\" as no relation", t.name));
+                return sql_error("XX000", std::format("the binder's record resolves relation \"{}\" as no relation", t.name()));
             }
             case ast::TableRef::K::subquery: {
-                if (!t.query) return sql_error("XX000", "an L3 subquery range's query is missing");
+                if (!t.query()) return sql_error("XX000", "an L3 subquery range's query is missing");
                 LOGOS_TRY(auto x, ir::QueryRange::make(doc_));
-                LOGOS_TRY(auto sq, query(*t.query));
+                LOGOS_TRY(auto sq, query(t.query()));
                 LOGOS_TRY_VOID(x.set_query(sq));
                 LOGOS_TRY_VOID(aliases(x));
-                LOGOS_TRY_VOID(x.set_lateral(flag(t.lateral)));
+                LOGOS_TRY_VOID(x.set_lateral(flag(t.lateral())));
                 LOGOS_TRY(auto cs, cols());
                 LOGOS_TRY_VOID(x.set_cols(cs));
                 return ir::Range(x);
             }
             case ast::TableRef::K::join: {
-                if (!t.left || !t.right) return sql_error("XX000", "an L3 join's side is missing");
+                if (!t.left() || !t.right()) return sql_error("XX000", "an L3 join's side is missing");
                 LOGOS_TRY(auto x, ir::JoinRange::make(doc_));
-                LOGOS_TRY_VOID(x.set_kind(uint8_t(t.join)));
-                LOGOS_TRY(auto l, range(*t.left));
-                LOGOS_TRY(auto r, range(*t.right));
+                LOGOS_TRY_VOID(x.set_kind(uint8_t(t.join())));
+                LOGOS_TRY(auto l, range(t.left()));
+                LOGOS_TRY(auto r, range(t.right()));
                 LOGOS_TRY_VOID(x.set_lhs(l));
                 LOGOS_TRY_VOID(x.set_rhs(r));
-                if (t.on) {
-                    LOGOS_TRY(auto on, expr(*t.on));
+                if (t.on()) {
+                    LOGOS_TRY(auto on, expr(t.on()));
                     LOGOS_TRY_VOID(x.set_on(on));
                 }
-                if (!t.using_cols.empty()) {
-                    LOGOS_TRY(auto us, names(t.using_cols));
+                if (!t.using_cols().empty()) {
+                    LOGOS_TRY(auto us, names(t.using_cols()));
                     LOGOS_TRY_VOID(x.set_using_cols(us));
                 }
-                LOGOS_TRY_VOID(x.set_natural(flag(t.natural)));
+                LOGOS_TRY_VOID(x.set_natural(flag(t.natural())));
                 LOGOS_TRY_VOID(aliases(x));
                 LOGOS_TRY(auto cs, cols());
                 LOGOS_TRY_VOID(x.set_cols(cs));
                 return ir::Range(x);
             }
             case ast::TableRef::K::function: {
-                if (t.jtable) return not_held("JSON_TABLE");
+                if (t.jtable()) return not_held("JSON_TABLE");
                 LOGOS_TRY(auto f, ir::Func::make(doc_));
-                const Resolution* fr = resolution(&t);
+                const Resolution* fr = resolution(t.id());
                 const bool by_rid = fr && fr->kind == Resolution::K::function && fr->rid;
-                LOGOS_TRY_VOID(f.set_name(t.schema.empty() || by_rid ? t.name : t.schema + "." + t.name));   // a RID names it
-                LOGOS_TRY(auto as, list(t.args, 0));
+                LOGOS_TRY_VOID(f.set_name(t.schema().empty() || by_rid ? t.name() : t.schema() + "." + t.name()));   // a RID names it
+                LOGOS_TRY(auto as, list(t.args(), 0));
                 LOGOS_TRY_VOID(f.set_args(as));
-                if (!t.arg_names.empty()) {
-                    LOGOS_TRY(auto ns, names(t.arg_names));
+                if (!t.arg_names().empty()) {
+                    LOGOS_TRY(auto ns, names(t.arg_names()));
                     LOGOS_TRY_VOID(f.set_arg_names(ns));
                 }
-                if (t.variadic >= 0) { LOGOS_TRY_VOID(f.set_variadic(int32_t(t.variadic))); }
-                if (const Resolution* r = resolution(&t); r && r->kind == Resolution::K::function && r->rid) {
+                if (t.variadic() >= 0) { LOGOS_TRY_VOID(f.set_variadic(int32_t(t.variadic()))); }
+                if (const Resolution* r = resolution(t.id()); r && r->kind == Resolution::K::function && r->rid) {
                     LOGOS_TRY_VOID(f.set_fn_rid(r->rid));
                 }
                 LOGOS_TRY(auto x, ir::FuncRange::make(doc_));
@@ -859,9 +859,9 @@ private:
                 LOGOS_TRY_VOID(aliases(x));
                 LOGOS_TRY(auto cs, cols());
                 LOGOS_TRY_VOID(x.set_cols(cs));
-                if (t.has_col_defs) {
-                    LOGOS_TRY(auto ds, Seq<ir::ColDefName>::make(doc_, std::max<size_t>(1, t.col_defs.size())));
-                    for (const auto& d: t.col_defs) {
+                if (t.has_col_defs()) {
+                    LOGOS_TRY(auto ds, Seq<ir::ColDefName>::make(doc_, std::max<size_t>(1, t.col_defs().size())));
+                    for (const auto& d: t.col_defs()) {
                         LOGOS_TRY(auto c, ir::ColDefName::make(doc_));
                         LOGOS_TRY_VOID(c.set_name(d.name));
                         LOGOS_TRY(auto ty, type(d.type));
@@ -870,7 +870,7 @@ private:
                     }
                     LOGOS_TRY_VOID(x.set_col_defs(ds));
                 }
-                LOGOS_TRY_VOID(x.set_ordinality(flag(t.ordinality)));
+                LOGOS_TRY_VOID(x.set_ordinality(flag(t.ordinality())));
                 return ir::Range(x);
             }
         }
@@ -891,11 +891,11 @@ private:
         }
         if (li == 0) return sql_error("XX000", "a column's level is not one of the query's levels");
         const auto& rs = levels_[li - 1].ranges;
-        const auto at = std::ranges::find(rs, static_cast<const ast::TableRef*>(r.range));
+        const auto at = std::ranges::find(rs, r.range, &RangeRef::id);
         if (at == rs.end()) return sql_error("XX000", "a column's range is not one of its level's");
         int32_t attno = r.col == -1 ? 0 : r.col == -2 ? -6 : r.col + 1;
-        if (r.col >= 0 && (*at)->kind == ast::TableRef::K::table) {
-            if (const Resolution* rr = resolution(*at); rr && rr->kind == Resolution::K::relation) {
+        if (r.col >= 0 && at->kind() == ast::TableRef::K::table) {
+            if (const Resolution* rr = resolution(at->id()); rr && rr->kind == Resolution::K::relation) {
                 if (const Table* tab = table_by_rid(rr->rid)) attno = attnum_of(*tab, size_t(r.col));
             }
         }
@@ -947,16 +947,16 @@ private:
         return ir::Expr(n);
     }
 
-    Expected<Seq<ir::SortKey>> sort_keys(const std::vector<ast::OrderItem>& xs)
+    Expected<Seq<ir::SortKey>> sort_keys(Sorts xs)
     {
         LOGOS_TRY(auto r, Seq<ir::SortKey>::make(doc_, std::max<size_t>(1, xs.size())));
-        for (const auto& o: xs) {
-            if (!o.expr) return sql_error("XX000", "an L3 sort key's expression is missing");
+        for (const SortRef o: xs) {
+            if (!o.expr()) return sql_error("XX000", "an L3 sort key's expression is missing");
             LOGOS_TRY(auto k, ir::SortKey::make(doc_));
-            LOGOS_TRY(auto x, expr(*o.expr));
+            LOGOS_TRY(auto x, expr(o.expr()));
             LOGOS_TRY_VOID(k.set_expr(x));
-            LOGOS_TRY_VOID(k.set_desc(flag(o.desc)));
-            if (o.nulls) { LOGOS_TRY_VOID(k.set_nulls(uint8_t(o.nulls))); }
+            LOGOS_TRY_VOID(k.set_desc(flag(o.desc())));
+            if (o.nulls()) { LOGOS_TRY_VOID(k.set_nulls(uint8_t(o.nulls()))); }
             LOGOS_TRY_VOID(r.push_back(k));
         }
         return r;
@@ -972,7 +972,7 @@ private:
             LOGOS_TRY_VOID(n.set_partition(xs));
         }
         if (!w.order.empty()) {
-            LOGOS_TRY(auto ks, sort_keys(w.order));
+            LOGOS_TRY(auto ks, sort_keys(Sorts(w.order)));
             LOGOS_TRY_VOID(n.set_order_by(ks));
         }
         if (w.mode != ast::FrameMode::none) {
@@ -1049,7 +1049,7 @@ private:
         return r;
     }
 
-    Expected<Seq<ir::Name>> names(const std::vector<std::string>& xs)
+    Expected<Seq<ir::Name>> names(const auto& xs)   // names, or NameRefs
     {
         LOGOS_TRY(auto r, Seq<ir::Name>::make(doc_, xs.size()));
         for (const auto& x: xs) {
@@ -1160,7 +1160,7 @@ private:
             LOGOS_TRY_VOID(n.set_query(q));
         }
         if (!e.agg_order().empty()) {
-            LOGOS_TRY(auto ks, sort_keys(e.agg_order()));
+            LOGOS_TRY(auto ks, sort_keys(Sorts(e.agg_order())));
             LOGOS_TRY_VOID(n.set_agg_order(ks));
         }
         if (e.filter()) {
@@ -2004,7 +2004,7 @@ Expected<ExprH> to_ast(const ir::Expr& e, const Scope& s)
     return Reader(s).expr(e);
 }
 
-Expected<lw::WritCtr> query_of(const ast::Query& q, const Scope& s)
+Expected<lw::WritCtr> query_of(QueryRef q, const Scope& s)
 {
     LOGOS_TRY(auto doc, lw::WritCtr::make(1024));
     Writer w(doc, s);

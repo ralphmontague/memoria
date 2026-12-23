@@ -79,33 +79,33 @@ std::string sql_quoted(std::string_view s)
 
 class Printer {
 public:
-    Expected<std::string> query(const Query& q)
+    Expected<std::string> query(QueryRef q)
     {
         std::string r;
-        if (!q.with.empty()) {
-            r += q.recursive ? "WITH RECURSIVE " : "WITH ";
-            for (size_t i = 0; i < q.with.size(); i++) {
-                const Cte& c = q.with[i];
-                if (c.dml || !c.query) return not_printed("a data-modifying WITH query");
+        if (!q.with().empty()) {
+            r += q.recursive() ? "WITH RECURSIVE " : "WITH ";
+            for (size_t i = 0; i < q.with().size(); i++) {
+                const CteRef c = q.with()[i];
+                if (c.dml() || !c.query()) return not_printed("a data-modifying WITH query");
                 if (i) r += ", ";
-                r += ident(c.name);
-                if (!c.cols.empty()) r += "(" + names(c.cols) + ")";
-                LOGOS_TRY(auto b, query(*c.query));
+                r += ident(c.name());
+                if (!c.cols().empty()) r += "(" + names(c.cols()) + ")";
+                LOGOS_TRY(auto b, query(c.query()));
                 r += " AS (" + b + ")";
             }
             r += " ";
         }
-        if (q.op != SetOp::none) {
-            if (!q.left || !q.right) return sql_error("XX000", "a set operation's side is missing");
-            LOGOS_TRY(auto l, query(*q.left));
-            LOGOS_TRY(auto rt, query(*q.right));
-            const char* op = q.op == SetOp::union_ ? " UNION " : q.op == SetOp::intersect ? " INTERSECT " : " EXCEPT ";
-            r += "(" + l + ")" + op + (q.all ? "ALL " : "") + "(" + rt + ")";
+        if (q.op() != SetOp::none) {
+            if (!q.left() || !q.right()) return sql_error("XX000", "a set operation's side is missing");
+            LOGOS_TRY(auto l, query(q.left()));
+            LOGOS_TRY(auto rt, query(q.right()));
+            const char* op = q.op() == SetOp::union_ ? " UNION " : q.op() == SetOp::intersect ? " INTERSECT " : " EXCEPT ";
+            r += "(" + l + ")" + op + (q.all() ? "ALL " : "") + "(" + rt + ")";
         }
-        else if (q.is_values) {
+        else if (q.is_values()) {
             r += "VALUES ";
-            for (size_t i = 0; i < q.values.size(); i++) {
-                LOGOS_TRY(auto row, list(q.values[i]));
+            for (size_t i = 0; i < q.values().size(); i++) {
+                LOGOS_TRY(auto row, list(q.values()[i]));
                 r += (i ? ", (" : "(") + row + ")";
             }
         }
@@ -113,19 +113,19 @@ public:
             LOGOS_TRY(auto s, select(q));
             r += s;
         }
-        if (!q.order.empty()) {
-            LOGOS_TRY(auto o, sort(q.order));
+        if (!q.order().empty()) {
+            LOGOS_TRY(auto o, sort(q.order()));
             r += " ORDER BY " + o;
         }
-        if (q.offset) {
-            LOGOS_TRY(auto x, expr(*q.offset));
+        if (q.offset()) {
+            LOGOS_TRY(auto x, expr(q.offset()));
             r += " OFFSET " + x;
         }
-        if (q.limit) {
-            LOGOS_TRY(auto x, expr(*q.limit));
-            r += q.with_ties ? " FETCH FIRST (" + x + ") ROWS WITH TIES" : " LIMIT " + x;
+        if (q.limit()) {
+            LOGOS_TRY(auto x, expr(q.limit()));
+            r += q.with_ties() ? " FETCH FIRST (" + x + ") ROWS WITH TIES" : " LIMIT " + x;
         }
-        if (q.locking) r += " FOR UPDATE";
+        if (q.locking()) r += " FOR UPDATE";
         return r;
     }
 
@@ -293,7 +293,7 @@ public:
     }
 
 private:
-    static std::string names(const std::vector<std::string>& xs)
+    static std::string names(const auto& xs)   // names, or NameRefs
     {
         std::string r;
         for (size_t i = 0; i < xs.size(); i++) r += (i ? ", " : "") + ident(xs[i]);
@@ -402,13 +402,13 @@ private:
                 r += x;
             }
             if (!e.agg_order().empty() && !e.within_group()) {
-                LOGOS_TRY(auto o, sort(e.agg_order()));
+                LOGOS_TRY(auto o, sort(Sorts(e.agg_order())));
                 r += " ORDER BY " + o;
             }
         }
         r += ")";
         if (e.within_group()) {   // G18
-            LOGOS_TRY(auto o, sort(e.agg_order()));
+            LOGOS_TRY(auto o, sort(Sorts(e.agg_order())));
             r += " WITHIN GROUP (ORDER BY " + o + ")";
         }
         LOGOS_TRY(auto t, agg_tail(e));
@@ -498,7 +498,7 @@ private:
                 r += (i ? ", " : "") + v;
             }
             if (!e.agg_order().empty()) {
-                LOGOS_TRY(auto o, sort(e.agg_order()));
+                LOGOS_TRY(auto o, sort(Sorts(e.agg_order())));
                 r += " ORDER BY " + o;
             }
             r += on_null + returning + ")";
@@ -535,15 +535,15 @@ private:
         return not_printed("SQL/JSON's " + j.form);
     }
 
-    Expected<std::string> sort(const std::vector<OrderItem>& xs)
+    Expected<std::string> sort(Sorts xs)
     {
         std::string r;
         for (size_t i = 0; i < xs.size(); i++) {
-            if (!xs[i].expr) return sql_error("XX000", "a sort key is missing");
-            LOGOS_TRY(auto x, expr(*xs[i].expr));
-            r += (i ? ", " : "") + x + (xs[i].desc ? " DESC" : "");
-            if (xs[i].nulls == 1) r += " NULLS FIRST";
-            if (xs[i].nulls == 2) r += " NULLS LAST";
+            if (!xs[i].expr()) return sql_error("XX000", "a sort key is missing");
+            LOGOS_TRY(auto x, expr(xs[i].expr()));
+            r += (i ? ", " : "") + x + (xs[i].desc() ? " DESC" : "");
+            if (xs[i].nulls() == 1) r += " NULLS FIRST";
+            if (xs[i].nulls() == 2) r += " NULLS LAST";
         }
         return r;
     }
@@ -557,7 +557,7 @@ private:
             parts.push_back("PARTITION BY " + p);
         }
         if (!w.order.empty()) {
-            LOGOS_TRY(auto o, sort(w.order));
+            LOGOS_TRY(auto o, sort(Sorts(w.order)));
             parts.push_back("ORDER BY " + o);
         }
         if (w.mode != FrameMode::none) {
@@ -597,55 +597,55 @@ private:
         return sql_error("XX000", "a frame bound of no kind");
     }
 
-    Expected<std::string> select(const Query& q)
+    Expected<std::string> select(QueryRef q)
     {
         std::string r = "SELECT ";
-        if (!q.distinct_on.empty()) {
-            LOGOS_TRY(auto d, list(q.distinct_on));
+        if (!q.distinct_on().empty()) {
+            LOGOS_TRY(auto d, list(q.distinct_on()));
             r += "DISTINCT ON (" + d + ") ";
         }
-        else if (q.distinct) {
+        else if (q.distinct()) {
             r += "DISTINCT ";
         }
-        for (size_t i = 0; i < q.items.size(); i++) {
-            const SelectItem& it = q.items[i];
+        for (size_t i = 0; i < q.items().size(); i++) {
+            const ItemRef it = q.items()[i];
             if (i) r += ", ";
-            if (it.star) {
-                r += it.star_qual.empty() ? std::string("*") : dotted(it.star_qual) + ".*";
+            if (it.star()) {
+                r += it.star_qual().empty() ? std::string("*") : dotted(it.star_qual()) + ".*";
                 continue;
             }
-            if (!it.expr) return sql_error("XX000", "a select item is missing");
-            LOGOS_TRY(auto x, expr(*it.expr));
+            if (!it.expr()) return sql_error("XX000", "a select item is missing");
+            LOGOS_TRY(auto x, expr(it.expr()));
             r += x;
-            if (!it.alias.empty()) r += " AS " + ident(it.alias);
+            if (!it.alias().empty()) r += " AS " + ident(it.alias());
         }
-        if (!q.from.empty()) {
+        if (!q.from().empty()) {
             r += " FROM ";
-            for (size_t i = 0; i < q.from.size(); i++) {
-                if (!q.from[i]) return sql_error("XX000", "a FROM item is missing");
-                LOGOS_TRY(auto t, range(*q.from[i]));
+            for (size_t i = 0; i < q.from().size(); i++) {
+                if (!q.from()[i]) return sql_error("XX000", "a FROM item is missing");
+                LOGOS_TRY(auto t, range(q.from()[i]));
                 r += (i ? ", " : "") + t;
             }
         }
-        if (q.where) {
-            LOGOS_TRY(auto w, expr(*q.where));
+        if (q.where()) {
+            LOGOS_TRY(auto w, expr(q.where()));
             r += " WHERE " + w;
         }
-        if (!q.group.empty() || !q.grouping_sets.empty()) {
-            if (q.grouping_sets.empty()) {
-                LOGOS_TRY(auto g, list(q.group));
+        if (!q.group().empty() || !q.grouping_sets().empty()) {
+            if (q.grouping_sets().empty()) {
+                LOGOS_TRY(auto g, list(q.group()));
                 r += " GROUP BY " + g;
             }
             else {
                 r += " GROUP BY GROUPING SETS (";
-                for (size_t i = 0; i < q.grouping_sets.size(); i++) {
+                for (size_t i = 0; i < q.grouping_sets().size(); i++) {
                     r += i ? ", (" : "(";
-                    const auto& set = q.grouping_sets[i];
+                    const auto& set = q.grouping_sets()[i];
                     for (size_t j = 0; j < set.size(); j++) {
-                        if (set[j] < 0 || size_t(set[j]) >= q.group.size() || !q.group[size_t(set[j])]) {
+                        if (set[j] < 0 || size_t(set[j]) >= q.group().size() || !q.group()[size_t(set[j])]) {
                             return sql_error("XX000", "a grouping set's expression is missing");
                         }
-                        LOGOS_TRY(auto x, expr(*q.group[size_t(set[j])]));
+                        LOGOS_TRY(auto x, expr(q.group()[size_t(set[j])]));
                         r += (j ? ", " : "") + x;
                     }
                     r += ")";
@@ -653,88 +653,88 @@ private:
                 r += ")";
             }
         }
-        if (q.having) {
-            LOGOS_TRY(auto h, expr(*q.having));
+        if (q.having()) {
+            LOGOS_TRY(auto h, expr(q.having()));
             r += " HAVING " + h;
         }
-        if (!q.windows.empty()) {
+        if (!q.windows().empty()) {
             r += " WINDOW ";
-            for (size_t i = 0; i < q.windows.size(); i++) {
-                LOGOS_TRY(auto w, window(*q.windows[i].second));
-                r += (i ? ", " : "") + ident(q.windows[i].first) + " AS " + w;
+            for (size_t i = 0; i < q.windows().size(); i++) {
+                LOGOS_TRY(auto w, window(*q.windows()[i].second));
+                r += (i ? ", " : "") + ident(q.windows()[i].first) + " AS " + w;
             }
         }
         return r;
     }
 
     // A FROM item's alias and column aliases (a column definition list's names and types).
-    Expected<std::string> alias_of(const TableRef& t)
+    Expected<std::string> alias_of(RangeRef t)
     {
-        const bool named = !t.alias.empty() && t.alias != "*subquery*";
-        if (t.has_col_defs) {
-            std::string r = named ? " AS " + ident(t.alias) + "(" : std::string(" AS (");
-            for (size_t i = 0; i < t.col_defs.size(); i++) {
-                LOGOS_TRY(auto ty, type(t.col_defs[i].type));
-                r += (i ? ", " : "") + ident(t.col_defs[i].name) + " " + ty;
+        const bool named = !t.alias().empty() && t.alias() != "*subquery*";
+        if (t.has_col_defs()) {
+            std::string r = named ? " AS " + ident(t.alias()) + "(" : std::string(" AS (");
+            for (size_t i = 0; i < t.col_defs().size(); i++) {
+                LOGOS_TRY(auto ty, type(t.col_defs()[i].type));
+                r += (i ? ", " : "") + ident(t.col_defs()[i].name) + " " + ty;
             }
             return r + ")";
         }
-        if (!named && t.col_aliases.empty()) return std::string();
-        std::string r = " AS " + (named ? ident(t.alias) : ident(t.name));
-        if (!t.col_aliases.empty()) r += "(" + names(t.col_aliases) + ")";
+        if (!named && t.col_aliases().empty()) return std::string();
+        std::string r = " AS " + (named ? ident(t.alias()) : ident(t.name()));
+        if (!t.col_aliases().empty()) r += "(" + names(t.col_aliases()) + ")";
         return r;
     }
 
-    Expected<std::string> range(const TableRef& t)
+    Expected<std::string> range(RangeRef t)
     {
-        switch (t.kind) {
+        switch (t.kind()) {
             case TableRef::K::table: {
-                std::string r = t.only ? "ONLY " : "";
-                r += t.schema.empty() ? ident(t.name) : ident(t.schema) + "." + ident(t.name);
+                std::string r = t.only() ? "ONLY " : "";
+                r += t.schema().empty() ? ident(t.name()) : ident(t.schema()) + "." + ident(t.name());
                 LOGOS_TRY(auto a, alias_of(t));
                 return r + a;
             }
             case TableRef::K::subquery: {
-                if (!t.query) return sql_error("XX000", "a subquery range's query is missing");
-                LOGOS_TRY(auto q, query(*t.query));
+                if (!t.query()) return sql_error("XX000", "a subquery range's query is missing");
+                LOGOS_TRY(auto q, query(t.query()));
                 LOGOS_TRY(auto a, alias_of(t));
-                return std::string(t.lateral ? "LATERAL (" : "(") + q + ")" + a;
+                return std::string(t.lateral() ? "LATERAL (" : "(") + q + ")" + a;
             }
             case TableRef::K::join: {
-                if (!t.left || !t.right) return sql_error("XX000", "a join's side is missing");
-                LOGOS_TRY(auto l, range(*t.left));
-                LOGOS_TRY(auto r, range(*t.right));
-                const char* kind = t.join == JoinKind::left ? "LEFT JOIN " : t.join == JoinKind::right ? "RIGHT JOIN "
-                                 : t.join == JoinKind::full ? "FULL JOIN " : t.join == JoinKind::cross ? "CROSS JOIN " : "JOIN ";
-                std::string j = "(" + l + (t.natural ? " NATURAL " : " ") + kind + r;
-                if (t.on) {
-                    LOGOS_TRY(auto on, expr(*t.on));
+                if (!t.left() || !t.right()) return sql_error("XX000", "a join's side is missing");
+                LOGOS_TRY(auto l, range(t.left()));
+                LOGOS_TRY(auto r, range(t.right()));
+                const char* kind = t.join() == JoinKind::left ? "LEFT JOIN " : t.join() == JoinKind::right ? "RIGHT JOIN "
+                                 : t.join() == JoinKind::full ? "FULL JOIN " : t.join() == JoinKind::cross ? "CROSS JOIN " : "JOIN ";
+                std::string j = "(" + l + (t.natural() ? " NATURAL " : " ") + kind + r;
+                if (t.on()) {
+                    LOGOS_TRY(auto on, expr(t.on()));
                     j += " ON " + on;
                 }
-                else if (!t.using_cols.empty() && !t.natural) {
-                    j += " USING (" + names(t.using_cols) + ")";
+                else if (!t.using_cols().empty() && !t.natural()) {
+                    j += " USING (" + names(t.using_cols()) + ")";
                 }
                 j += ")";
-                if (!t.alias.empty()) {
-                    j += " AS " + ident(t.alias);
-                    if (!t.col_aliases.empty()) j += "(" + names(t.col_aliases) + ")";
+                if (!t.alias().empty()) {
+                    j += " AS " + ident(t.alias());
+                    if (!t.col_aliases().empty()) j += "(" + names(t.col_aliases()) + ")";
                 }
                 return j;
             }
             case TableRef::K::function: {
-                if (t.jtable) return not_printed("JSON_TABLE");
-                std::string r = t.lateral ? "LATERAL " : "";
-                r += (t.schema.empty() ? std::string() : ident(t.schema) + ".") + ident(t.name) + "(";
-                for (size_t i = 0; i < t.args.size(); i++) {
-                    if (!t.args[i]) return sql_error("XX000", "a FROM function's argument is missing");
+                if (t.jtable()) return not_printed("JSON_TABLE");
+                std::string r = t.lateral() ? "LATERAL " : "";
+                r += (t.schema().empty() ? std::string() : ident(t.schema()) + ".") + ident(t.name()) + "(";
+                for (size_t i = 0; i < t.args().size(); i++) {
+                    if (!t.args()[i]) return sql_error("XX000", "a FROM function's argument is missing");
                     if (i) r += ", ";
-                    if (int(i) == t.variadic) r += "VARIADIC ";
-                    if (i < t.arg_names.size() && !t.arg_names[i].empty()) r += ident(t.arg_names[i]) + " => ";
-                    LOGOS_TRY(auto x, expr(*t.args[i]));
+                    if (int(i) == t.variadic()) r += "VARIADIC ";
+                    if (i < t.arg_names().size() && !t.arg_names()[i].empty()) r += ident(t.arg_names()[i]) + " => ";
+                    LOGOS_TRY(auto x, expr(t.args()[i]));
                     r += x;
                 }
                 r += ")";
-                if (t.ordinality) r += " WITH ORDINALITY";
+                if (t.ordinality()) r += " WITH ORDINALITY";
                 LOGOS_TRY(auto a, alias_of(t));
                 return r + a;
             }
@@ -745,7 +745,7 @@ private:
 
 }   // namespace
 
-Expected<std::string> query_sql(const Query& q)
+Expected<std::string> query_sql(QueryRef q)
 {
     return Printer().query(q);
 }

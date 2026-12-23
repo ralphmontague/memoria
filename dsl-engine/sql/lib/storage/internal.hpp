@@ -4133,8 +4133,7 @@ std::string index_key_names(const Index& ix, const Table& t);
 namespace storage_impl {
 
 // The table references of a query that name relations (not CTEs, not functions).
-void table_refs_of(const ast::Query& q, std::vector<const ast::TableRef*>& out, std::vector<std::string>& ctes);
-void table_refs_of(const ast::Query& q, std::vector<const ast::TableRef*>& out, std::vector<std::string>& ctes);
+void table_refs_of(QueryRef q, std::vector<RangeRef>& out, std::vector<std::string>& ctes);
 std::string quote_ident(std::string_view name);
 
 // A view's SQL with its relation references rewritten: `fn(ref)` gives the
@@ -4147,16 +4146,16 @@ Expected<std::string> rewrite_view_refs(const std::string& sql, Fn&& fn)
         return make_error(ErrorCode::CORRUPT_DATA, "a view's SQL is not one CREATE VIEW: {}", sql);
     }
     const auto& st = *stmts[0];
-    std::vector<const ast::TableRef*> refs;
+    std::vector<RangeRef> refs;
     std::vector<std::string> ctes;
-    table_refs_of(*st.query, refs, ctes);
+    table_refs_of(st.query, refs, ctes);
     std::vector<std::tuple<size_t, size_t, std::string>> at;
-    for (const auto* r: refs) {
-        if (r->schema.empty() && std::find(ctes.begin(), ctes.end(), r->name) != ctes.end()) {
+    for (const RangeRef r: refs) {
+        if (r.schema().empty() && std::ranges::find(ctes, r.name()) != ctes.end()) {
             continue;   // a CTE's name there
         }
-        if (auto text = fn(*r)) {
-            at.emplace_back(size_t(r->pos - st.pos), size_t(r->name_end - r->pos), std::move(*text));
+        if (auto text = fn(r)) {
+            at.emplace_back(size_t(r.pos() - st.pos), size_t(r.name_end() - r.pos()), std::move(*text));
         }
     }
     std::ranges::sort(at);

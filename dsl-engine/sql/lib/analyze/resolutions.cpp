@@ -51,16 +51,16 @@ struct LawWalk {
         return true;
     }
 
-    void order(const std::vector<OrderItem>& items)
+    void order(Sorts items)
     {
-        for (const auto& o: items) expr(o.expr);
+        for (const SortRef o: items) expr(o.expr());
     }
 
     void window(const WindowDef* w)
     {
         if (!w) return;
         for (const auto& p: w->partition) expr(p);
-        order(w->order);
+        order(Sorts(w->order));
         expr(w->start.n);
         expr(w->end.n);
     }
@@ -81,79 +81,80 @@ struct LawWalk {
         for (ExprRef a: e.args()) expr(a);
         expr(e.else_());
         expr(e.filter());
-        order(e.agg_order());
+        order(Sorts(e.agg_order()));
         window(e.over().get());
-        query(e.query().get());
+        query(e.query());
     }
 
-    void table(const TableRef* t)
+    void table(RangeRef t)
     {
         if (!t || !missing.empty()) return;
-        switch (t->kind) {
+        switch (t.kind()) {
             case TableRef::K::table:
-                if (!rec.nodes.contains(t)) miss(std::format("relation {}{}{}", t->schema, t->schema.empty() ? "" : ".", t->name), t->pos);
+                if (!rec.nodes.contains(t.id())) miss(std::format("relation {}{}{}", t.schema(), t.schema().empty() ? "" : ".", t.name()), t.pos());
                 break;
-            case TableRef::K::subquery: query(t->query.get()); break;
+            case TableRef::K::subquery: query(t.query()); break;
             case TableRef::K::join:
-                table(t->left.get());
-                table(t->right.get());
-                expr(t->on);
+                table(t.left());
+                table(t.right());
+                expr(t.on());
                 break;
             case TableRef::K::function:
-                if (!t->jtable && !rec.nodes.contains(t) && user_fn(t->schema.empty() || t->schema == "pg_catalog" ? t->name : t->schema + "." + t->name)) {
-                    miss(std::format("function {}", t->name), t->pos);
+                if (!t.jtable() && !rec.nodes.contains(t.id())
+                    && user_fn(t.schema().empty() || t.schema() == "pg_catalog" ? std::string(t.name()) : std::format("{}.{}", t.schema(), t.name()))) {
+                    miss(std::format("function {}", t.name()), t.pos());
                 }
-                for (const auto& a: t->args) expr(a);
-                if (t->jtable) {
-                    expr(t->jtable->context);
-                    for (const auto& p: t->jtable->passing) expr(p);
+                for (ExprRef a: t.args()) expr(a);
+                if (t.jtable()) {
+                    expr(t.jtable()->context);
+                    for (const auto& p: t.jtable()->passing) expr(p);
                 }
                 break;
         }
     }
 
-    void query(const Query* q)
+    void query(QueryRef q)
     {
         if (!q || !missing.empty()) return;
-        for (const auto& c: q->with) query(c.query.get());
-        query(q->left.get());
-        query(q->right.get());
-        for (const auto& row: q->values) {
-            for (const auto& v: row) expr(v);
+        for (const CteRef c: q.with()) query(c.query());
+        query(q.left());
+        query(q.right());
+        for (const auto row: q.values()) {
+            for (ExprRef v: row) expr(v);
         }
-        for (const auto& d: q->distinct_on) expr(d);
-        for (const auto& t: q->from) table(t.get());
-        for (const auto& i: q->items) {
-            if (i.expr && i.expr->kind() == EK::field && i.expr->star()) {   // (x).*: its fields
-                if (!rec.stars.contains(&i)) miss("(x).*", i.pos);
-                expr(i.expr->args().empty() ? ExprRef() : i.expr->args()[0]);
+        for (ExprRef d: q.distinct_on()) expr(d);
+        for (const RangeRef t: q.from()) table(t);
+        for (const ItemRef i: q.items()) {
+            if (i.expr() && i.expr().kind() == EK::field && i.expr().star()) {   // (x).*: its fields
+                if (!rec.stars.contains(i.id())) miss("(x).*", i.pos());
+                expr(i.expr().args().empty() ? ExprRef() : i.expr().args()[0]);
                 continue;
             }
-            if (i.star) {
-                const auto it = rec.stars.find(&i);
+            if (i.star()) {
+                const auto it = rec.stars.find(i.id());
                 if (it == rec.stars.end() || !std::ranges::all_of(it->second, placed)) {
-                    miss(std::format("{}{}*", i.star_qual, i.star_qual.empty() ? "" : "."), i.pos);
+                    miss(std::format("{}{}*", i.star_qual(), i.star_qual().empty() ? "" : "."), i.pos());
                 }
                 continue;
             }
-            expr(i.expr);
+            expr(i.expr());
         }
-        expr(q->where);
-        for (const auto& g: q->group) expr(g);
-        expr(q->having);
-        for (const auto& [name, w]: q->windows) window(w.get());
-        order(q->order);
-        expr(q->limit);
-        expr(q->offset);
+        expr(q.where());
+        for (ExprRef g: q.group()) expr(g);
+        expr(q.having());
+        for (const auto& [name, w]: q.windows()) window(w.get());
+        order(q.order());
+        expr(q.limit());
+        expr(q.offset());
     }
 };
 
 }   // namespace
 
-std::string resolutions_missing(const Query& q, const Binder::Resolutions& rec, const std::function<bool(const std::string&)>& user_fn)
+std::string resolutions_missing(QueryRef q, const Binder::Resolutions& rec, const std::function<bool(const std::string&)>& user_fn)
 {
     LawWalk w{rec, user_fn, {}};
-    w.query(&q);
+    w.query(q);
     return w.missing;
 }
 
@@ -297,7 +298,7 @@ Expected<void> Binder::query_round_trip(QueryRef q, const Resolutions& rec, cons
         if (round_trip_skipped) round_trip_skipped(!cte_env_.empty() ? "a statement's WITH" : "a PL/pgSQL statement");
         return {};
     }
-    auto doc = l3::query_of(q.ast(), sc);
+    auto doc = l3::query_of(q, sc);
     if (!doc) {
         if (sqlstate(doc.error()) == "0A000") {
             if (round_trip_skipped) round_trip_skipped(sql_message(doc.error()));

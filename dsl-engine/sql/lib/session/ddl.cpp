@@ -2016,7 +2016,7 @@ Expected<void> run_create_view(Prepared& p, [[maybe_unused]] Ctx& ctx)
     b.rls_off = true;   // G16: a view's definition reads no policy (applied when it is read)
     b.check_populated = false;   // H-R7: checked when the view is read
     // H-R1: PostgreSQL's DefineView check (before the query's analysis's).
-    if (std::ranges::any_of(s.query->with, [](const ast::Cte& c) { return bool(c.dml); })) {
+    if (std::ranges::any_of(QueryRef(s.query).with(), [](const CteRef c) { return bool(c.dml()); })) {
         return sql_error("0A000", "views must not contain data-modifying statements in WITH");
     }
     Binder::ViewText vt;   // H-R2: its '*' items expanded now

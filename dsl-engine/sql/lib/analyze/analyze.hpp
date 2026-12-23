@@ -951,7 +951,7 @@ std::optional<std::string> view_definition_of(StoreAccess& st, uint64_t oid, boo
 
 // M3 Q1: the first name of q the binder resolved that `rec` does not hold ("" none).
 // `user_fn`: whether a call's name is a user function's (its call recorded).
-std::string resolutions_missing(const ast::Query& q, const Binder::Resolutions& rec,
+std::string resolutions_missing(QueryRef q, const Binder::Resolutions& rec,
                                 const std::function<bool(const std::string&)>& user_fn);
 // Q2: a plan's fingerprint (its nodes' kinds, types, names, EXPLAIN lines; its
 // expressions' structure; subplans by theirs): equal for plans that compute the same.
@@ -961,7 +961,7 @@ std::string expr_fingerprint(const BExpr& e);
 // M3 Q2b: a query's AST as SQL text that parses back to it (positions aside); not
 // ruleutils' layout (Q7's). 0A000 for what it does not print (JSON_TABLE, SQL/JSON,
 // a data-modifying WITH query).
-Expected<std::string> query_sql(const ast::Query& q);
+Expected<std::string> query_sql(QueryRef q);
 // M3 Q4: an expression's text, as query_sql prints one (a policy's).
 Expected<std::string> query_expr_sql(ExprRef e);
 // M3 Q5: an SQL-standard function body's text (Function::body) from its queries: RETURN's
@@ -983,7 +983,7 @@ struct RuleOptions {
     bool indent = true;                            // PRETTYFLAG_INDENT; false: one line (a RETURN body's)
     std::string relation;                          // a policy's: its table's name, for its columns
 };
-Expected<std::string> ruleutils_query(const ast::Query& q, const Resolutions& rec, const std::vector<std::string>* names,
+Expected<std::string> ruleutils_query(QueryRef q, const Resolutions& rec, const std::vector<std::string>* names,
                                       const RuleOptions& o = {});
 Expected<std::string> ruleutils_expr(ExprRef e, const Resolutions& rec, const RuleOptions& o = {});
 // A view's (a materialized view's) query in that layout, from its tree; nothing for one

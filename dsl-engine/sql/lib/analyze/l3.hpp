@@ -28,6 +28,7 @@
 #include "../ir/l3_ir.hpp"
 
 #include <memoria/sql/ast.hpp>
+#include <memoria/sql/query_ref.hpp>
 #include <memoria/sql/errors.hpp>
 
 #include <logos/writ/document.hpp>
@@ -109,7 +110,7 @@ Expected<ExprH> to_ast(const ir::Expr& e, const Scope& s);
 // s.cat; and the AST of one, its names as they are in s.cat now. Errors: a part the
 // tree does not hold (0A000: a data-modifying WITH query, JSON_TABLE), a name the
 // record does not hold (XX000).
-Expected<logos::writ::WritCtr> query_of(const ast::Query& q, const Scope& s);
+Expected<logos::writ::WritCtr> query_of(QueryRef q, const Scope& s);
 Expected<ast::QueryP> query_ast(const logos::writ::WritCtr& doc, const Scope& s);
 
 // M3 Q4: a policy's expressions (either null: none) over s.table as a tree (a document

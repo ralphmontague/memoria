@@ -760,14 +760,14 @@ Expected<void> Storage::create_table(std::shared_ptr<Table> t)
             }
         }
         else {
-            LOGOS_TRY(sql, rewrite_view_refs(t->mv_sql, [&](const ast::TableRef& r) -> std::optional<std::string> {
-            const auto key = catalog().resolve(r.schema, r.name);
+            LOGOS_TRY(sql, rewrite_view_refs(t->mv_sql, [&](RangeRef r) -> std::optional<std::string> {
+            const auto key = catalog().resolve(r.schema(), r.name());
             if (key.empty()) return std::nullopt;
             uint64_t ref = 0;
             if (auto x = m.wcat().tables.find(key); x != m.wcat().tables.end()) ref = x->second->oid;
             else if (auto w = m.wcat().views.find(key); w != m.wcat().views.end()) ref = w->second.oid;
             if (ref && std::find(o.refs.begin(), o.refs.end(), ref) == o.refs.end()) o.refs.push_back(ref);
-            return quote_ident(catalog().schema_name(key_schema(key))) + "." + quote_ident(r.name);
+            return quote_ident(catalog().schema_name(key_schema(key))) + "." + quote_ident(r.name());
         })); }
         LOGOS_TRY(auto stmts, parse_sql(sql));
         t->mv_sql = o.mvquery = sql;
@@ -1812,9 +1812,9 @@ Expected<std::vector<std::pair<std::string, uint64_t>>> Storage::dependents(std:
 }
 namespace storage_impl {
 
-void table_refs_of_expr(ExprRef e, std::vector<const ast::TableRef*>& out, std::vector<std::string>& ctes)
+void table_refs_of_expr(ExprRef e, std::vector<RangeRef>& out, std::vector<std::string>& ctes)
 {
-    if (e.query()) table_refs_of(*e.query(), out, ctes);
+    if (e.query()) table_refs_of(e.query(), out, ctes);
     for (const auto& a: e.args()) {
         if (a) table_refs_of_expr(a, out, ctes);
     }
@@ -1838,53 +1838,53 @@ void table_refs_of_expr(ExprRef e, std::vector<const ast::TableRef*>& out, std::
     }
 }
 
-void table_refs_of_ref(const ast::TableRef& t, std::vector<const ast::TableRef*>& out, std::vector<std::string>& ctes)
+void table_refs_of_ref(RangeRef t, std::vector<RangeRef>& out, std::vector<std::string>& ctes)
 {
-    if (t.kind == ast::TableRef::K::table) out.push_back(&t);
-    if (t.query) table_refs_of(*t.query, out, ctes);
-    if (t.left) table_refs_of_ref(*t.left, out, ctes);
-    if (t.right) table_refs_of_ref(*t.right, out, ctes);
-    if (t.on) table_refs_of_expr(*t.on, out, ctes);
-    for (const auto& a: t.args) {   // a function's arguments (Q-R37)
-        if (a) table_refs_of_expr(*a, out, ctes);
+    if (t.kind() == ast::TableRef::K::table) out.push_back(t);
+    if (t.query()) table_refs_of(t.query(), out, ctes);
+    if (t.left()) table_refs_of_ref(t.left(), out, ctes);
+    if (t.right()) table_refs_of_ref(t.right(), out, ctes);
+    if (t.on()) table_refs_of_expr(t.on(), out, ctes);
+    for (ExprRef a: t.args()) {   // a function's arguments (Q-R37)
+        if (a) table_refs_of_expr(a, out, ctes);
     }
-    if (t.jtable) {
-        for (const ExprRef x: {*t.jtable->context, *t.jtable->path}) {
+    if (t.jtable()) {
+        for (const ExprRef x: {*t.jtable()->context, *t.jtable()->path}) {
             if (x) table_refs_of_expr(x, out, ctes);
         }
-        for (const auto& x: t.jtable->passing) {
+        for (const auto& x: t.jtable()->passing) {
             if (x) table_refs_of_expr(*x, out, ctes);
         }
     }
 }
 
-void table_refs_of(const ast::Query& q, std::vector<const ast::TableRef*>& out, std::vector<std::string>& ctes)
+void table_refs_of(QueryRef q, std::vector<RangeRef>& out, std::vector<std::string>& ctes)
 {
-    if (q.left) table_refs_of(*q.left, out, ctes);
-    if (q.right) table_refs_of(*q.right, out, ctes);
-    for (const auto& c: q.with) {
-        ctes.push_back(c.name);
-        table_refs_of(*c.query, out, ctes);
+    if (q.left()) table_refs_of(q.left(), out, ctes);
+    if (q.right()) table_refs_of(q.right(), out, ctes);
+    for (const CteRef c: q.with()) {
+        ctes.emplace_back(c.name());
+        table_refs_of(c.query(), out, ctes);
     }
-    for (const auto& row: q.values) {
-        for (const auto& e: row) table_refs_of_expr(*e, out, ctes);
+    for (const auto row: q.values()) {
+        for (ExprRef e: row) table_refs_of_expr(e, out, ctes);
     }
-    for (const auto& it: q.items) {
-        if (it.expr) table_refs_of_expr(*it.expr, out, ctes);
+    for (const ItemRef it: q.items()) {
+        if (it.expr()) table_refs_of_expr(it.expr(), out, ctes);
     }
-    for (const auto& t: q.from) table_refs_of_ref(*t, out, ctes);
-    for (const ExprRef e: {*q.where, *q.having}) {
+    for (const RangeRef t: q.from()) table_refs_of_ref(t, out, ctes);
+    for (const ExprRef e: {q.where(), q.having()}) {
         if (e) table_refs_of_expr(e, out, ctes);
     }
-    for (const auto& g: q.group) table_refs_of_expr(*g, out, ctes);
+    for (ExprRef g: q.group()) table_refs_of_expr(g, out, ctes);
     // DISTINCT ON, ORDER BY, LIMIT, OFFSET (Q-R37: not dependencies).
-    for (const auto& d: q.distinct_on) {
-        if (d) table_refs_of_expr(*d, out, ctes);
+    for (ExprRef d: q.distinct_on()) {
+        if (d) table_refs_of_expr(d, out, ctes);
     }
-    for (const auto& o: q.order) {
-        if (o.expr) table_refs_of_expr(*o.expr, out, ctes);
+    for (const SortRef o: q.order()) {
+        if (o.expr()) table_refs_of_expr(o.expr(), out, ctes);
     }
-    for (const ExprRef e: {*q.limit, *q.offset}) {
+    for (const ExprRef e: {q.limit(), q.offset()}) {
         if (e) table_refs_of_expr(e, out, ctes);
     }
 }
@@ -1900,15 +1900,15 @@ std::string quote_ident(std::string_view name)
 }
 }   // namespace storage_impl
 
-std::vector<std::pair<std::string, std::string>> query_relations(const ast::Query& q)
+std::vector<std::pair<std::string, std::string>> query_relations(QueryRef q)
 {
-    std::vector<const ast::TableRef*> refs;
+    std::vector<RangeRef> refs;
     std::vector<std::string> ctes;
     table_refs_of(q, refs, ctes);
     std::vector<std::pair<std::string, std::string>> r;
-    for (const auto* t: refs) {
-        if (t->schema.empty() && std::find(ctes.begin(), ctes.end(), t->name) != ctes.end()) continue;
-        r.emplace_back(t->schema, t->name);
+    for (const RangeRef t: refs) {
+        if (t.schema().empty() && std::ranges::find(ctes, t.name()) != ctes.end()) continue;
+        r.emplace_back(t.schema(), t.name());
     }
     return r;
 }
@@ -2138,9 +2138,9 @@ Expected<void> Storage::rename(std::string_view key, std::string_view to)
     // The views that read it: their SQL, its references qualified (create_view),
     // reads the new name, the old one the alias of a reference without one.
     for (const auto& [vkey, voi]: readers) {
-        auto renamed = [&](const ast::TableRef& r) -> std::optional<std::string> {
-            if (r.schema != schema_text || r.name != from) return std::nullopt;
-            return quote_ident(schema_text) + "." + quote_ident(dest) + (r.alias.empty() ? " " + quote_ident(from) : std::string());
+        auto renamed = [&](RangeRef r) -> std::optional<std::string> {
+            if (r.schema() != schema_text || r.name() != from) return std::nullopt;
+            return quote_ident(schema_text) + "." + quote_ident(dest) + (r.alias().empty() ? " " + quote_ident(from) : std::string());
         };
         if (auto mt = m.wcat().tables.find(vkey); mt != m.wcat().tables.end()) {   // G11: a materialized view
             if (mt->second->mv_def) continue;   // M3 Q8: its tree's text (reread)
@@ -2180,10 +2180,10 @@ Expected<std::optional<std::string>> expr_relation_renamed(std::string_view text
     using namespace storage_impl;
     static constexpr std::string_view head = "SELECT ";
     bool any = false;
-    LOGOS_TRY(auto sql, rewrite_view_refs(std::string(head) + std::string(text), [&](const ast::TableRef& r) -> std::optional<std::string> {
-        if (r.name != from || !(r.schema.empty() || r.schema == schema)) return std::nullopt;
+    LOGOS_TRY(auto sql, rewrite_view_refs(std::string(head) + std::string(text), [&](RangeRef r) -> std::optional<std::string> {
+        if (r.name() != from || !(r.schema().empty() || r.schema() == schema)) return std::nullopt;
         any = true;
-        return quote_ident(schema) + "." + quote_ident(dest) + (r.alias.empty() ? " " + quote_ident(from) : std::string());
+        return quote_ident(schema) + "." + quote_ident(dest) + (r.alias().empty() ? " " + quote_ident(from) : std::string());
     }));
     if (!any) return std::optional<std::string>{};
     return std::optional<std::string>{sql.substr(head.size())};
@@ -2212,14 +2212,14 @@ Expected<void> Storage::create_view(View v)
     }
     // Its references qualified: it reads what they name now, whatever the
     // search path later (PostgreSQL's views refer by OID).
-    LOGOS_TRY(auto sql, rewrite_view_refs(v.sql, [&](const ast::TableRef& r) -> std::optional<std::string> {
-        const auto key = catalog().resolve(r.schema, r.name);
+    LOGOS_TRY(auto sql, rewrite_view_refs(v.sql, [&](RangeRef r) -> std::optional<std::string> {
+        const auto key = catalog().resolve(r.schema(), r.name());
         if (key.empty()) return std::nullopt;
         uint64_t ref = 0;
         if (auto t = m.wcat().tables.find(key); t != m.wcat().tables.end()) ref = t->second->oid;
         else if (auto w = m.wcat().views.find(key); w != m.wcat().views.end()) ref = w->second.oid;
         if (ref && std::find(o.refs.begin(), o.refs.end(), ref) == o.refs.end()) o.refs.push_back(ref);
-        return quote_ident(catalog().schema_name(key_schema(key))) + "." + quote_ident(r.name);
+        return quote_ident(catalog().schema_name(key_schema(key))) + "." + quote_ident(r.name());
     }));
     LOGOS_TRY(auto stmts, parse_sql(sql));
     v.sql = o.sql = sql;
@@ -2326,14 +2326,14 @@ Expected<void> Storage::replace_view(std::string_view key, View v)
         for (uint64_t r: rels) o.refs.push_back(r);
     }
     else {
-        LOGOS_TRY(sql, rewrite_view_refs(v.sql, [&](const ast::TableRef& r) -> std::optional<std::string> {
-        const auto k = catalog().resolve(r.schema, r.name);
+        LOGOS_TRY(sql, rewrite_view_refs(v.sql, [&](RangeRef r) -> std::optional<std::string> {
+        const auto k = catalog().resolve(r.schema(), r.name());
         if (k.empty()) return std::nullopt;
         uint64_t ref = 0;
         if (auto t = m.wcat().tables.find(k); t != m.wcat().tables.end()) ref = t->second->oid;
         else if (auto w = m.wcat().views.find(k); w != m.wcat().views.end()) ref = w->second.oid;
         if (ref && ref != oid && std::find(o.refs.begin(), o.refs.end(), ref) == o.refs.end()) o.refs.push_back(ref);
-        return quote_ident(catalog().schema_name(key_schema(k))) + "." + quote_ident(r.name);
+        return quote_ident(catalog().schema_name(key_schema(k))) + "." + quote_ident(r.name());
     })); }
     LOGOS_TRY(auto stmts, parse_sql(sql));
     o.sql = sql;
@@ -2385,9 +2385,9 @@ Expected<std::optional<std::pair<std::string, std::string>>> Storage::temp_relat
     if (!m.temp || m.temp->name.empty()) return r;
     const auto tmp = catalog().schema_oid(m.temp->name);
     if (!tmp) return r;
-    LOGOS_TRY(auto out, rewrite_view_refs(sql, [&](const ast::TableRef& t) -> std::optional<std::string> {
-        const auto key = catalog().resolve(t.schema, t.name);
-        if (!r && !key.empty() && key_schema(key) == *tmp) r.emplace(m.cat().views.contains(key) ? "view" : "table", t.name);
+    LOGOS_TRY(auto out, rewrite_view_refs(sql, [&](RangeRef t) -> std::optional<std::string> {
+        const auto key = catalog().resolve(t.schema(), t.name());
+        if (!r && !key.empty() && key_schema(key) == *tmp) r.emplace(m.cat().views.contains(key) ? "view" : "table", t.name());
         return std::nullopt;
     }));
     (void)out;

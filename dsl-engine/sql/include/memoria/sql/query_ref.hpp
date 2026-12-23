@@ -35,8 +35,8 @@ public:
         using value_type = R;
         using difference_type = std::ptrdiff_t;
         iterator() = default;
-        iterator(const RefList* l, size_t i) noexcept: l_(l), i_(i) {}
-        R operator*() const noexcept { return (*l_)[i_]; }
+        iterator(const std::vector<V>* v, size_t i) noexcept: v_(v), i_(i) {}
+        R operator*() const noexcept { return R((*v_)[i_]); }
         iterator& operator++() noexcept
         {
             ++i_;
@@ -51,7 +51,7 @@ public:
         friend bool operator==(iterator a, iterator b) noexcept { return a.i_ == b.i_; }
 
     private:
-        const RefList* l_{};
+        const std::vector<V>* v_{};   // the vector's, not the list's: a list is often a temporary
         size_t i_{};
     };
 
@@ -62,8 +62,8 @@ public:
     R operator[](size_t i) const noexcept { return R((*v_)[i]); }
     R front() const noexcept { return (*this)[0]; }
     R back() const noexcept { return (*this)[size() - 1]; }
-    iterator begin() const noexcept { return iterator(this, 0); }
-    iterator end() const noexcept { return iterator(this, size()); }
+    iterator begin() const noexcept { return iterator(v_, 0); }
+    iterator end() const noexcept { return iterator(v_, size()); }
     // As the vector it reads (a copy), for what keeps one.
     std::vector<std::string> strings() const
         requires std::same_as<V, std::string>
