@@ -529,8 +529,8 @@ public:
     // CALL's procedure (docs/sql-functions-design.md): its call, Fn::user.
     Expected<BExprP> bind_call(ExprRef e);
     // A user function of the name is in the catalog (schema-qualified or not).
-    bool user_named(const std::string& name) const;
-    bool user_before_catalog(const std::string& name) const;   // K-R4
+    bool user_named(std::string_view name) const;
+    bool user_before_catalog(std::string_view name) const;   // K-R4
     // The function may write (F-L10): a volatile one whose body has DML,
     // calls nextval or setval, or calls a user function that may.
     bool function_writes(const Function& f, int depth = 0) const;
@@ -585,7 +585,7 @@ private:
     int depth_ = 0;
     std::vector<int> from_sub_;   // levels binding a FROM subquery that is not LATERAL
     int lateral_ = 0;             // binding a LATERAL item's body
-    Unexpected missing_rte(const std::string& qual, const Scope& s) const;
+    Unexpected missing_rte(std::string_view qual, const Scope& s) const;
     Expected<PlanP> query(const ast::Query& q, Scope* parent, std::vector<BExprP>* corr);
     Expected<PlanP> set_query(const ast::Query& q, Scope* parent, std::vector<BExprP>* corr);
     Expected<PlanP> select(const ast::Query& q, Scope* parent, std::vector<BExprP>* corr);
@@ -620,7 +620,7 @@ private:
     // reused), for coerce to record the type a node is coerced to.
     std::unordered_map<const BExpr*, std::pair<const ast::Expr*, BExprP>> rec_src_;
     Expected<PlanP> cte_plan(CteDef& c);
-    Expected<BExprP> resolve(const std::string& qual, const std::string& name, Scope& s, ast::Pos pos);
+    Expected<BExprP> resolve(std::string_view qual, std::string_view name, Scope& s, ast::Pos pos);
     Resolution last_res_{};   // resolve's (M3 Q1), while `resolutions` is set
     void resolved(const void* node, const Resolution& r)
     {
@@ -646,7 +646,7 @@ private:
     // parameters' names and defaults); nullopt when it has none.
     Expected<std::optional<ast::Expr>> named_args(const ast::Expr& e, Scope& s);
     Expected<BExprP> window(ExprRef e, Scope& s);
-    Expected<void> agg_type(AggSpec& spec, const std::string& name);
+    Expected<void> agg_type(AggSpec& spec, std::string_view name);
     // G18: an ordered-set or hypothetical-set aggregate (WITHIN GROUP), or its misuse.
     Expected<BExprP> ordered_set_agg(ExprRef e, Scope& s);
     Expected<BExprP> subquery(ExprRef e, Scope& s);

@@ -20,11 +20,11 @@ namespace memoria::sql {
 
 namespace binder_impl {
 
-std::pair<std::string, std::string> split_fn_name(const std::string& n)
+std::pair<std::string, std::string> split_fn_name(std::string_view n)
 {
     const auto dot = n.find('.');
-    if (dot == std::string::npos) return {std::string(), n};
-    return {n.substr(0, dot), n.substr(dot + 1)};
+    if (dot == std::string::npos) return {std::string(), std::string(n)};
+    return {std::string(n.substr(0, dot)), std::string(n.substr(dot + 1))};
 }
 
 // PostgreSQL's type categories (TypeCategory), for the candidates' choice.
@@ -58,7 +58,7 @@ bool same_type(SqlType a, SqlType b)
 }
 }   // namespace binder_impl
 
-bool Binder::user_before_catalog(const std::string& name) const
+bool Binder::user_before_catalog(std::string_view name) const
 {
     const auto& path = st_.catalog().search_path();
     auto cat = std::ranges::find(path, std::string("pg_catalog"));
@@ -66,12 +66,12 @@ bool Binder::user_before_catalog(const std::string& name) const
     for (auto it = path.begin(); it != cat; ++it) {
         if (*it == "$user") continue;
         auto oid = st_.catalog().schema_oid(*it);
-        if (oid && !st_.catalog().functions(*oid, name).empty()) return true;
+        if (oid && !st_.catalog().functions(*oid, std::string(name)).empty()) return true;
     }
     return false;
 }
 
-bool Binder::user_named(const std::string& name) const
+bool Binder::user_named(std::string_view name) const
 {
     auto [schema, n] = split_fn_name(name);
     if (schema.empty()) return !st_.catalog().functions(0, n).empty();
@@ -192,7 +192,7 @@ Expected<BExprP> Binder::bind_call(ExprRef e)
         if (user_named(e.op())) return user_func(e, s, true);
         auto [schema, n] = split_fn_name(e.op());
         if (!schema.empty() && !st_.catalog().schema_oid(schema)) return sql_error("3F000", std::format("schema \"{}\" does not exist", schema));
-        std::string sig = e.op() + "(";
+        std::string sig = std::string(e.op()) + "(";
         for (size_t i = 0; i < e.args().size(); i++) {
             auto b = expr(e.args()[i], s);
             if (i) sig += ", ";
@@ -265,7 +265,7 @@ Expected<BExprP> Binder::user_func(ExprRef e, Scope& s, bool proc_call, Error* b
         }
     }
     auto sig = [&] {
-        std::string r = e.op() + "(";
+        std::string r = std::string(e.op()) + "(";
         for (size_t i = 0; i < bound.size(); i++) {
             if (i) r += ", ";
             if (i < e.arg_names().size() && !e.arg_names()[i].empty()) r += e.arg_names()[i] + " => ";
@@ -650,7 +650,7 @@ Expected<BExprP> Binder::func(ExprRef e, Scope& s)
 // dense_rank, percent_rank, cume_dist WITHIN GROUP).
 Expected<BExprP> Binder::ordered_set_agg(ExprRef e, Scope& s)
 {
-    const std::string& name = e.op();
+    const std::string_view name = e.op();
     static const std::pair<std::string_view, AggFn> fns[] = {
         {"percentile_cont", AggFn::percentile_cont}, {"percentile_disc", AggFn::percentile_disc}, {"mode", AggFn::mode},
         {"rank", AggFn::hyp_rank}, {"dense_rank", AggFn::hyp_dense_rank}, {"percent_rank", AggFn::hyp_percent_rank},
@@ -697,7 +697,7 @@ Expected<BExprP> Binder::ordered_set_agg(ExprRef e, Scope& s)
     s.in_agg = false;
     LOGOS_TRY_VOID(std::move(bound));
     auto missing = [&] {
-        std::string sig = name + "(";
+        std::string sig = std::string(name) + "(";
         for (size_t i = 0; i < direct.size(); i++) sig += (i ? ", " : "") + tname(direct[i]->type);
         sig += direct.empty() ? "ORDER BY " : " ORDER BY ";
         for (size_t i = 0; i < keys.size(); i++) sig += (i ? ", " : "") + tname(keys[i]->type);
@@ -782,7 +782,7 @@ Expected<BExprP> Binder::builtin_func(ExprRef e, Scope& s)
     if (e.over()) {
         return window(e, s);
     }
-    std::string name = e.op();   // pg_listening_channels() binds as unnest
+    std::string name(e.op());   // pg_listening_channels() binds as unnest
     if (const auto dot = name.find('.'); dot != std::string::npos && !st_.catalog().schema_oid(name.substr(0, dot))) {
         // A schema-qualified name (the parser's pg_catalog's dropped): PostgreSQL's
         // check of the schema first.
@@ -814,12 +814,12 @@ Expected<BExprP> Binder::builtin_func(ExprRef e, Scope& s)
         // then an index a dimension, or Fn::array_set_slice's (lo, hi) pairs,
         // ArrayNoBound for one not given).
         LOGOS_TRY(auto a, expr(e.args()[0], s));
-        const std::string col = e.args()[0].kind() == EK::column ? e.args()[0].text() : std::string("?");
+        const std::string col = e.args()[0].kind() == EK::column ? std::string(e.args()[0].text()) : std::string("?");
         LOGOS_TRY(auto v, expr(e.args()[1], s));
         return array_assignment(a, v, std::span<const ast::ExprP>(e.ast().args.begin() + 2, e.ast().args.end()), col, s);
     }
 
-    if (name == "\x01set_error") return sql_error_at("42601", e.text(), e.pos());
+    if (name == "\x01set_error") return sql_error_at("42601", std::string(e.text()), e.pos());
     if (name == "\x01merge_when") {
         // H-R1: a MERGE's WHEN condition (run_merge's): no aggregate, window
         // or set-returning function (PostgreSQL's EXPR_KIND_MERGE_WHEN).
@@ -847,7 +847,7 @@ Expected<BExprP> Binder::builtin_func(ExprRef e, Scope& s)
         // H-R1: SET (a, b) = (SELECT ...): the sub-SELECT's row a record (one
         // subquery for its columns, PostgreSQL's MULTIEXPR), the column's field.
         const auto slash = e.text().find('/');
-        const size_t k = std::stoul(e.text().substr(0, slash)), n = std::stoul(e.text().substr(slash + 1));
+        const size_t k = std::stoul(std::string(e.text().substr(0, slash))), n = std::stoul(std::string(e.text().substr(slash + 1)));
         ExprRef sq = e.args()[0];
         auto it = multi_subs_.find(&sq.ast());
         if (it == multi_subs_.end()) {
@@ -1462,7 +1462,7 @@ Expected<BExprP> Binder::builtin_func(ExprRef e, Scope& s)
         // timestamptz_zone, their interval forms): an unknown or a date value
         // is a timestamptz (the preferred type); time's are timetz's (none here).
         const size_t v = args.size() - 1;
-        auto missing = [&] { return missing_function((e.qual().empty() ? "" : e.qual() + ".") + sig(), name, args.size()); };
+        auto missing = [&] { return missing_function((e.qual().empty() ? std::string() : std::string(e.qual()) + ".") + sig(), name, args.size()); };
         {
             const TypeId t = args[v]->type.id;
             if (!is_unknown(args[v]) && t != TypeId::date && t != TypeId::time && t != TypeId::timestamp && t != TypeId::timestamptz) {

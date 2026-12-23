@@ -24,6 +24,7 @@
 
 #include <cstddef>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace memoria::sql {
@@ -86,10 +87,9 @@ public:
     ast::Pos pos() const noexcept { return e_->pos; }
     ast::Pos op_pos() const noexcept { return e_->op_pos; }
     ast::Lit lit() const noexcept { return e_->lit; }
-    // std::string until the binder's helpers take string_views (before B2c).
-    const std::string& text() const noexcept { return e_->text; }
-    const std::string& qual() const noexcept { return e_->qual; }
-    const std::string& op() const noexcept { return e_->op; }
+    std::string_view text() const noexcept { return e_->text; }
+    std::string_view qual() const noexcept { return e_->qual; }
+    std::string_view op() const noexcept { return e_->op; }
     Args args() const noexcept { return Args(e_->args); }
     ExprRef else_() const noexcept { return ExprRef(e_->else_); }
     const ast::QueryP& query() const noexcept { return e_->query; }

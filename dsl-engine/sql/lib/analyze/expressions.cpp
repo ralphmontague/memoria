@@ -58,7 +58,7 @@ Expected<BExprP> Binder::expr_body(ExprRef e, Scope& s)
                 case Lit::null: return constant(Value::null_of(TypeId::unknown), SqlType{});
                 case Lit::boolean: return constant(Value::of_bool(e.text() == "true"), SqlType{TypeId::boolean});
                 case Lit::string: {
-                    Value v = Value::of_text(TypeId::unknown, pool_.keep(e.text()));
+                    Value v = Value::of_text(TypeId::unknown, pool_.keep(std::string(e.text())));
                     return constant(v, SqlType{});
                 }
                 case Lit::integer: {
@@ -687,7 +687,7 @@ Expected<BExprP> Binder::expr_body(ExprRef e, Scope& s)
 // A comparison of row values as the comparisons of their items: = an AND, <> an
 // OR, an order lexicographic (PostgreSQL's: the first unequal pair decides, a NULL
 // there makes it NULL).
-Expected<ast::ExprP> row_compare(const std::string& op, const Expr& a, const Expr& b)
+Expected<ast::ExprP> row_compare(std::string_view op, const Expr& a, const Expr& b)
 {
     if (a.kind != EK::row || b.kind != EK::row) {
         return sql_error("42601", "a row value is compared with a row value of as many items");
@@ -698,10 +698,10 @@ Expected<ast::ExprP> row_compare(const std::string& op, const Expr& a, const Exp
     if (a.args.empty()) {
         return sql_error("0A000", "cannot compare rows of zero length");
     }
-    auto bin = [&](std::string o, ast::ExprP x, ast::ExprP y) {
+    auto bin = [&](std::string_view o, ast::ExprP x, ast::ExprP y) {
         auto e = std::make_shared<Expr>();
         e->kind = EK::binary;
-        e->op = std::move(o);
+        e->op = std::string(o);
         e->pos = a.pos;
         e->args = {std::move(x), std::move(y)};
         return e;
@@ -717,7 +717,7 @@ Expected<ast::ExprP> row_compare(const std::string& op, const Expr& a, const Exp
     }
     // From the last pair: r_i = a_i <s b_i OR (a_i = b_i AND r_{i+1}); the last
     // pair takes the operator itself (<= and >= include equality).
-    const std::string strict = op.substr(0, 1);
+    const std::string strict(op.substr(0, 1));
     ast::ExprP r = bin(op, a.args[n - 1], b.args[n - 1]);
     for (size_t i = n - 1; i-- > 0;) {
         r = bin("or", bin(strict, a.args[i], b.args[i]), bin("and", bin("=", a.args[i], b.args[i]), r));
@@ -852,7 +852,7 @@ Expected<BExprP> Binder::row_subquery(ExprRef e, bool row_left, Scope& s)
 {
     ExprRef row = e.args()[row_left ? 0 : 1];
     ExprRef sq = e.args()[row_left ? 1 : 0];
-    const std::string& op = e.op();
+    const std::string_view op = e.op();
     const bool comparison = op == "=" || op == "<>" || op == "<" || op == "<=" || op == ">" || op == ">=";
     std::vector<BExprP> corr;
     LOGOS_TRY(auto plan, query(*sq.query(), &s, &corr));
@@ -900,7 +900,7 @@ Expected<BExprP> Binder::row_subquery(ExprRef e, bool row_left, Scope& s)
         }
         return c;
     }
-    const std::string strict = op.substr(0, 1);
+    const std::string strict(op.substr(0, 1));
     LOGOS_TRY(auto c, binop(op, l[n - 1], r[n - 1]));
     for (size_t i = n - 1; i-- > 0;) {
         LOGOS_TRY(auto lt, binop(strict, l[i], r[i]));
@@ -934,11 +934,11 @@ std::optional<AggFn> sql_agg_of(std::string_view name)
     return std::nullopt;
 }
 
-Expected<void> Binder::agg_type(AggSpec& spec, const std::string& name)
+Expected<void> Binder::agg_type(AggSpec& spec, std::string_view name)
 {
     auto& arg = spec.arg;
     auto sig = [&] {
-        std::string r = name + "(" + tname(arg->type);
+        std::string r = std::string(name) + "(" + tname(arg->type);
         if (spec.arg2) r += ", " + tname(spec.arg2->type);
         return r + ")";
     };
@@ -1140,7 +1140,7 @@ ast::Pos first_column_pos(ExprRef x)
 // BK::window replaced by the window node's column.
 Expected<BExprP> Binder::window(ExprRef e, Scope& s)
 {
-    const std::string& name = e.op();
+    const std::string_view name = e.op();
     if (!e.agg_order().empty()) {
         return sql_error("0A000", "aggregate ORDER BY is not implemented for window functions");
     }
@@ -1315,7 +1315,7 @@ Expected<BExprP> Binder::window(ExprRef e, Scope& s)
     }
 
     auto nofn = [&] {
-        std::string sig = name + "(";
+        std::string sig = std::string(name) + "(";
         for (size_t i = 0; i < args.size(); i++) sig += (i ? ", " : "") + tname(args[i]->type);
         return missing_function(sig + ")", name, args.size());
     };
@@ -1465,7 +1465,7 @@ Expected<std::optional<Expr>> Binder::named_args(const Expr& e, Scope& s)
     }
     // The signature PostgreSQL's message shows: the types, the names.
     auto missing = [&](std::string_view detail) -> Unexpected {
-        std::string sig = name + "(";
+        std::string sig = std::string(name) + "(";
         for (size_t i = 0; i < e.args.size(); i++) {
             auto b = expr(*e.args[i], s);
             if (i) sig += ", ";

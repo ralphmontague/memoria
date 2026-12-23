@@ -389,13 +389,13 @@ std::optional<TypeId> timestamp_series(const std::vector<BExprP>& args)
 std::string col_name(const BExpr& e, ExprRef a)
 {
     switch (a.kind()) {
-        case EK::column: return a.text();
+        case EK::column: return std::string(a.text());
         case EK::func: {
             // A qualified function's column is its name's.
             const auto dot = a.op().rfind('.');
-            return dot == std::string::npos ? a.op() : a.op().substr(dot + 1);
+            return std::string(dot == std::string::npos ? a.op() : a.op().substr(dot + 1));
         }
-        case EK::field: return a.text();
+        case EK::field: return std::string(a.text());
         case EK::collate: return col_name(e, a.args()[0]);
         case EK::json_ctor:
             // PostgreSQL's FigureColname: the form's name; FORMAT JSON's, its value's.
@@ -414,7 +414,7 @@ std::string col_name(const BExpr& e, ExprRef a)
                 // call's: int4range(1, 5)::int4multirange::text is int4range).
                 ExprRef in = a.args()[0];
                 while (in && in.kind() == EK::cast && !in.args().empty()) in = in.args()[0];
-                if (in != a.args()[0] && in && in.kind() == EK::column && !in.star()) return in.text();
+                if (in != a.args()[0] && in && in.kind() == EK::column && !in.star()) return std::string(in.text());
                 if (in != a.args()[0] && in && in.kind() == EK::func) {
                     auto inner = col_name(e, in);
                     if (inner != "?column?") return inner;

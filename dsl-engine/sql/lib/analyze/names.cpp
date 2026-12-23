@@ -20,7 +20,7 @@ namespace memoria::sql {
 
 // ---- names
 
-Expected<BExprP> Binder::resolve(const std::string& qual, const std::string& name, Scope& s, Pos pos)
+Expected<BExprP> Binder::resolve(std::string_view qual, std::string_view name, Scope& s, Pos pos)
 {
     // PL/pgSQL's variable_conflict (plpgsql_post_column_ref): use_variable
     // takes the variable first; error refuses a name both (42702).
@@ -31,7 +31,7 @@ Expected<BExprP> Binder::resolve(const std::string& qual, const std::string& nam
                 auto col = resolve(qual, name, s, pos);
                 st_.catalog().param_scope = ps;
                 if (col && (*col)->kind != BK::param) {
-                    const std::string shown = qual.empty() ? name : qual + "." + name;
+                    const std::string shown = qual.empty() ? std::string(name) : std::format("{}.{}", qual, name);
                     return sql_error_detail("42702", std::format("column reference \"{}\" is ambiguous", shown),
                                             "It could refer to either a PL/pgSQL variable or a table column.");
                 }
@@ -65,7 +65,7 @@ Expected<BExprP> Binder::resolve(const std::string& qual, const std::string& nam
         }
     }
     if (matches > 1) {
-        return sql_error("42702", std::format("column reference \"{}\" is ambiguous", qual.empty() ? name : qual + "." + name));
+        return sql_error("42702", std::format("column reference \"{}\" is ambiguous", qual.empty() ? std::string(name) : std::format("{}.{}", qual, name)));
     }
     if (matches == 1) {
         const auto& rel = s.rels[size_t(found_rel)];
@@ -243,7 +243,7 @@ void Binder::note_target(const std::string& name, const std::string& alias, std:
 // PostgreSQL's errorMissingRTE (and check_lateral_ref_ok's for a DML
 // target): a qualifier that names no visible FROM item, but one of the levels
 // has an item of that name or of the relation the name finds.
-Unexpected Binder::missing_rte(const std::string& qual, const Scope& s) const
+Unexpected Binder::missing_rte(std::string_view qual, const Scope& s) const
 {
     const std::string rel_key = qual.find('.') == std::string::npos ? st_.catalog().resolve("", qual) : std::string{};
     const SeenRel* hit = nullptr;

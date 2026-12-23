@@ -259,8 +259,8 @@ void slots_of(const BExpr& e, std::vector<int>& out);
 
 // ---- expressions
 
-Expected<ast::ExprP> row_compare(const std::string& op, const Expr& a, const Expr& b);
-Expected<ast::ExprP> row_compare(const std::string& op, const Expr& a, const Expr& b);
+Expected<ast::ExprP> row_compare(std::string_view op, const Expr& a, const Expr& b);
+Expected<ast::ExprP> row_compare(std::string_view op, const Expr& a, const Expr& b);
 std::optional<AggFn> sql_agg_of(std::string_view name);
 
 // G8: a window's definition with its named window's (PostgreSQL's
