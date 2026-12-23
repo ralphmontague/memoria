@@ -131,3 +131,11 @@ target_compile_definitions(cep_bench PRIVATE MEMORIA_CEP_RULES="${CMAKE_CURRENT_
 add_executable(writ_upsert_bench)
 target_link_libraries(writ_upsert_bench PRIVATE AppInit Stores Containers)
 target_sources(writ_upsert_bench PRIVATE writ_upsert_bench.cpp)
+
+# Short write transactions over 10M counters, OLTPStore against LMDB's C API.
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(COUNTERS_LMDB REQUIRED IMPORTED_TARGET lmdb)
+add_executable(counters_bench)
+target_link_libraries(counters_bench PRIVATE AppInit Stores Containers PkgConfig::COUNTERS_LMDB)
+target_sources(counters_bench PRIVATE counters_bench.cpp)
+set_target_properties(counters_bench PROPERTIES COMPILE_FLAGS "${MEMORIA_COMPILE_FLAGS}")
