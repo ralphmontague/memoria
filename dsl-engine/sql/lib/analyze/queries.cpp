@@ -178,17 +178,17 @@ PlanP project(PlanP in, std::vector<BExprP> exprs, std::vector<std::string> name
     return p;
 }
 
-bool is_int_literal(const Expr& e)
+bool is_int_literal(ExprRef e)
 {
-    return e.kind == EK::literal && e.lit == Lit::integer;
+    return e.kind() == EK::literal && e.lit() == Lit::integer;
 }
 
 // PostgreSQL's findTargetlistEntrySQL92: a constant there is a position or 42601.
-Expected<void> no_other_constant(const Expr& e, std::string_view clause)
+Expected<void> no_other_constant(ExprRef e, std::string_view clause)
 {
-    if (e.kind == EK::literal && e.lit != Lit::integer) {
+    if (e.kind() == EK::literal && e.lit() != Lit::integer) {
         auto err = sql_error("42601", std::format("non-integer constant in {}", clause));
-        if (e.pos) return Unexpected(with_position(std::move(err.error()), uint32_t(e.pos)));
+        if (e.pos()) return Unexpected(with_position(std::move(err.error()), uint32_t(e.pos())));
         return err;
     }
     return {};
@@ -1205,14 +1205,14 @@ Expected<bool> Binder::subscripts_as_series(std::vector<BExprP>& args)
     return true;
 }
 
-Expected<BExprP> Binder::bind_scalar(const Expr& e, const char* what)
+Expected<BExprP> Binder::bind_scalar(ExprRef e, const char* what)
 {
     Scope s;
     s.no_aggs = what;
     return expr(e, s);
 }
 
-Expected<BExprP> Binder::bind_over_tables(const Expr& e, const Table& t, const std::string& alias, const std::string& alias2)
+Expected<BExprP> Binder::bind_over_tables(ExprRef e, const Table& t, const std::string& alias, const std::string& alias2)
 {
     Scope s;
     s.no_aggs = "ON CONFLICT DO UPDATE";
@@ -1279,28 +1279,28 @@ Expected<Binder::Returning> Binder::bind_returning(std::span<const SelectItem> i
 }
 namespace binder_impl {
 
-const Expr* first_subquery_of(const Expr& e)
+ExprRef first_subquery_of(ExprRef e)
 {
-    if (e.kind == EK::in_query || e.kind == EK::exists || e.kind == EK::subquery) return &e;
-    for (const auto& a: e.args) {
-        if (const Expr* q = a ? first_subquery_of(*a) : nullptr) return q;
+    if (e.kind() == EK::in_query || e.kind() == EK::exists || e.kind() == EK::subquery) return e;
+    for (ExprRef a: e.args()) {
+        if (ExprRef q = a ? first_subquery_of(a) : ExprRef{}) return q;
     }
-    if (const Expr* q = e.else_ ? first_subquery_of(*e.else_) : nullptr) return q;
-    return e.filter ? first_subquery_of(*e.filter) : nullptr;
+    if (ExprRef q = e.else_() ? first_subquery_of(e.else_()) : ExprRef{}) return q;
+    return e.filter() ? first_subquery_of(e.filter()) : ExprRef{};
 }
 
-bool has_subquery(const Expr& e)
+bool has_subquery(ExprRef e)
 {
-    return first_subquery_of(e) != nullptr;
+    return bool(first_subquery_of(e));
 }
 }   // namespace binder_impl
 
-const ast::Expr* first_subquery(const ast::Expr& e)
+ExprRef first_subquery(ExprRef e)
 {
     return first_subquery_of(e);
 }
 
-bool expr_has_subquery(const ast::Expr& e)
+bool expr_has_subquery(ExprRef e)
 {
     return has_subquery(e);
 }
@@ -1388,7 +1388,7 @@ Expected<void> Binder::literal_domain_check(const BExprP& v, uint64_t domain, bo
     return {};
 }
 
-Expected<BExprP> Binder::bind_check_over(const ast::Expr& x, const Table& t)
+Expected<BExprP> Binder::bind_check_over(ExprRef x, const Table& t)
 {
     LOGOS_TRY(auto e, bind_over_base(x, t, "", nullptr, "check constraints"));
     return boolean(e, "CHECK");
@@ -1528,8 +1528,8 @@ Expected<BExprP> Binder::bind_generated(const Table& t, size_t col, bool validat
 {
     const Column& c = t.cols[col];
     if (validate) {
-        if (const ast::Expr* q = first_subquery(*c.generated)) {
-            return sql_error_at("0A000", "cannot use subquery in column generation expression", uint32_t(q->pos));
+        if (ExprRef q = first_subquery(*c.generated)) {
+            return sql_error_at("0A000", "cannot use subquery in column generation expression", uint32_t(q.pos()));
         }
         // A generated column read: PostgreSQL's 42P17, at the reference.
         // H-R4: a system column other than tableoid too (cookDefault's).
@@ -1620,17 +1620,17 @@ Expected<BExprP> Binder::bind_generated(const Table& t, size_t col, bool validat
     return coerce_assign(e, c.type, c.name);
 }
 
-Expected<BExprP> Binder::bind_index_part(const ast::Expr& e, const Table& t, bool predicate, bool validate, ast::Pos at)
+Expected<BExprP> Binder::bind_index_part(ExprRef e, const Table& t, bool predicate, bool validate, ast::Pos at)
 {
     const char* what = predicate ? "index predicate" : "index expression";
     if (validate) {
-        if (const ast::Expr* q = first_subquery(e)) {
-            return sql_error_at("0A000", std::format("cannot use subquery in {}", what), uint32_t(q->pos));
+        if (ExprRef q = first_subquery(e)) {
+            return sql_error_at("0A000", std::format("cannot use subquery in {}", what), uint32_t(q.pos()));
         }
     }
     LOGOS_TRY(auto b, bind_over_base(e, t, "", nullptr, predicate ? "index predicates" : "index expressions"));
     if (predicate) {
-        LOGOS_TRY(b, boolean(b, "WHERE", e.pos));
+        LOGOS_TRY(b, boolean(b, "WHERE", e.pos()));
     }
     if (validate && !immutable_expr(*b)) {
         auto err = sql_error("42P17", std::format("functions in {} must be marked IMMUTABLE", what));
@@ -1689,7 +1689,7 @@ Expected<Binder::Checks> Binder::bind_checks(const Table& t)
     return r;
 }
 
-Expected<BExprP> Binder::bind_table_check(const Table& t, const ast::Expr& x)
+Expected<BExprP> Binder::bind_table_check(const Table& t, ExprRef x)
 {
     if (has_subquery(x)) {
         return sql_error("0A000", "cannot use subquery in check constraint");
@@ -1773,7 +1773,7 @@ void Binder::need_function(const Function& f)
     perms.push_back(std::move(n));
 }
 
-Expected<BExprP> Binder::bind_over_table(const Expr& e, const Table& t, const std::string& alias,
+Expected<BExprP> Binder::bind_over_table(ExprRef e, const Table& t, const std::string& alias,
                                          std::shared_ptr<std::vector<uint8_t>> used, const char* clause)
 {
     Scope s;
@@ -1785,7 +1785,7 @@ Expected<BExprP> Binder::bind_over_table(const Expr& e, const Table& t, const st
 // N-R5: an expression of the table itself (a generation expression, a check,
 // an index's, a policy's): over its own columns, whatever view the statement
 // writes through (bind_over_table names them as the view does).
-Expected<BExprP> Binder::bind_over_base(const Expr& e, const Table& t, const std::string& alias,
+Expected<BExprP> Binder::bind_over_base(ExprRef e, const Table& t, const std::string& alias,
                                         std::shared_ptr<std::vector<uint8_t>> used, const char* clause)
 {
     auto tv = std::exchange(target_view, nullptr);

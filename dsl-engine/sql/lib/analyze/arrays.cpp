@@ -73,39 +73,39 @@ Expected<BExprP> Binder::array_expr(ExprRef e, Scope& s)
     if (e.kind() == EK::subscript) {
         // G12: a chain a[i][j]... is one subscript of an array (PostgreSQL's
         // A_Indirection); a jsonb's are applied one by one.
-        std::vector<const ast::Expr*> chain;
-        const ast::Expr* base = &e.ast();
-        while (base->kind == EK::subscript && (chain.empty() || !base->parens)) {
+        std::vector<ExprRef> chain;
+        ExprRef base = e;
+        while (base.kind() == EK::subscript && (chain.empty() || !base.parens())) {
             chain.push_back(base);
-            base = base->args[0].get();
+            base = base.args()[0];
         }
         std::ranges::reverse(chain);
-        LOGOS_TRY(auto a, expr(*base, s));
+        LOGOS_TRY(auto a, expr(base, s));
         if (a->type.id == TypeId::array) {
             if (chain.size() > size_t(MaxArrayDims)) {   // H-R8: transformContainerSubscripts' (no position)
                 return Unexpected(unplaced(sql_error("54000", std::format("number of array dimensions ({}) exceeds the maximum allowed ({})",
                                                                           chain.size(), MaxArrayDims)).error()));
             }
-            auto index = [&](const ast::ExprP& x, int32_t open) -> Expected<BExprP> {
+            auto index = [&](ExprRef x, int32_t open) -> Expected<BExprP> {
                 if (!x) return constant(Value::of_int(TypeId::int4, open), SqlType{TypeId::int4});
-                LOGOS_TRY(auto i, expr(*x, s));
+                LOGOS_TRY(auto i, expr(x, s));
                 return subscript_int(i);
             };
-            const bool slice = std::ranges::any_of(chain, [](const ast::Expr* x) { return x->star; });
+            const bool slice = std::ranges::any_of(chain, [](ExprRef x) { return x.star(); });
             std::vector<BExprP> args{a};
-            for (const auto* x: chain) {
+            for (ExprRef x: chain) {
                 if (!slice) {
-                    LOGOS_TRY(auto i, index(x->args[1], 1));
+                    LOGOS_TRY(auto i, index(x.args()[1], 1));
                     args.push_back(i);
                 }
-                else if (!x->star) {   // i as 1:i
-                    LOGOS_TRY(auto i, index(x->args[1], 1));
+                else if (!x.star()) {   // i as 1:i
+                    LOGOS_TRY(auto i, index(x.args()[1], 1));
                     args.push_back(constant(Value::of_int(TypeId::int4, 1), SqlType{TypeId::int4}));
                     args.push_back(i);
                 }
                 else {
-                    LOGOS_TRY(auto lo, index(x->args[1], std::numeric_limits<int32_t>::min()));
-                    LOGOS_TRY(auto hi, index(x->args[2], std::numeric_limits<int32_t>::max()));
+                    LOGOS_TRY(auto lo, index(x.args()[1], std::numeric_limits<int32_t>::min()));
+                    LOGOS_TRY(auto hi, index(x.args()[2], std::numeric_limits<int32_t>::max()));
                     args.push_back(lo);
                     args.push_back(hi);
                 }
@@ -113,8 +113,8 @@ Expected<BExprP> Binder::array_expr(ExprRef e, Scope& s)
             if (!slice) return call(Fn::subscript, a->type.element(), std::move(args));
             return call(Fn::array_slice, a->type, std::move(args));
         }
-        for (const auto* x: chain) {
-            LOGOS_TRY(a, subscript_one(a, *x, s));
+        for (ExprRef x: chain) {
+            LOGOS_TRY(a, subscript_one(a, x, s));
         }
         return a;
     }

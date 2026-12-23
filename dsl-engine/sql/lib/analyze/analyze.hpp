@@ -208,7 +208,7 @@ std::vector<std::pair<uint32_t, BExprP>> column_equalities(const BExprP& pred);
 std::vector<uint32_t> fn_signature_oids(StoreAccess& st, const Function& f);
 
 // An expression's leftmost position (PostgreSQL's exprLocation of an operator's).
-ast::Pos leftmost_pos(const ast::Expr& x);
+ast::Pos leftmost_pos(ExprRef x);
 
 // a AND b, boolean (G16: a predicate before another).
 BExprP bool_and(BExprP a, BExprP b);
@@ -404,7 +404,7 @@ public:
     // G12: INSERT's t(a[i]...): `v` assigned at the subscripts to a NULL of `type` (array_set).
     Expected<BExprP> bind_array_assignment(SqlType type, BExprP v, std::span<const ast::ExprP> subs, const std::string& col,
                                            BExprP base = nullptr);
-    Expected<BExprP> bind_scalar(const ast::Expr& e, const char* what = "VALUES");
+    Expected<BExprP> bind_scalar(ExprRef e, const char* what = "VALUES");
     // G7b2 (docs/sql-pg-gaps-design.md, R4): the privileges the statement
     // needs, as the binder finds its relations and functions; a DML
     // statement's target's columns its expressions read (null: none kept).
@@ -428,14 +428,14 @@ public:
     // An expression over one table's row (UPDATE's SET and WHERE, DELETE's WHERE).
     // `used`: marked with the columns e reads.
     // `clause`: its name in errors (aggregates "are not allowed in WHERE").
-    Expected<BExprP> bind_over_table(const ast::Expr& e, const Table& t, const std::string& alias,
+    Expected<BExprP> bind_over_table(ExprRef e, const Table& t, const std::string& alias,
                                      std::shared_ptr<std::vector<uint8_t>> used = nullptr, const char* clause = "WHERE");
     // An expression over the table's row followed by a row of its columns named
     // `alias2` (ON CONFLICT's `excluded`, docs 6.6).
     // N-R5: over the table's own columns, not a target view's names.
-    Expected<BExprP> bind_over_base(const ast::Expr& e, const Table& t, const std::string& alias,
+    Expected<BExprP> bind_over_base(ExprRef e, const Table& t, const std::string& alias,
                                     std::shared_ptr<std::vector<uint8_t>> used = nullptr, const char* clause = "WHERE");
-    Expected<BExprP> bind_over_tables(const ast::Expr& e, const Table& t, const std::string& alias, const std::string& alias2);
+    Expected<BExprP> bind_over_tables(ExprRef e, const Table& t, const std::string& alias, const std::string& alias2);
     // A RETURNING list over the table's row: its expressions, names, types.
     struct Returning {
         std::vector<BExprP> exprs;
@@ -469,7 +469,7 @@ public:
     using Checks = std::vector<std::pair<std::string, BExprP>>;
     Expected<Checks> bind_checks(const Table& t);
     // One of t's CHECK constraints' expression, as bind_checks binds it.
-    Expected<BExprP> bind_table_check(const Table& t, const ast::Expr& e);
+    Expected<BExprP> bind_table_check(const Table& t, ExprRef e);
     // S6 (docs/sql-stored-expressions-design.md, D7): each node bound here, the position
     // of the AST node it is made from (placed_in_source's).
     std::unordered_map<const BExpr*, uint32_t>* origin_pos{};
@@ -484,9 +484,9 @@ public:
     // "\x03" mark ...: '\x04' ON CONFLICT DO UPDATE's, "new row ... (USING
     // expression)"; '\x05' MERGE's, "target row ... (USING expression)".)
     // A policy's expression over the table's row: boolean (CREATE / ALTER POLICY's check).
-    Expected<BExprP> bind_policy_expr(const ast::Expr& e, const Table& t);
+    Expected<BExprP> bind_policy_expr(ExprRef e, const Table& t);
     // G3b: a check's expression over the table's row, boolean (a domain's).
-    Expected<BExprP> bind_check_over(const ast::Expr& e, const Table& t);
+    Expected<BExprP> bind_check_over(ExprRef e, const Table& t);
     // G4: a generated column's expression over the table's row, its value of
     // the column's type; `validate`: PostgreSQL's checks of it (no subquery,
     // no generated column, immutable).
@@ -495,7 +495,7 @@ public:
     // the table's row; `validate`: PostgreSQL's checks of it (no subquery,
     // immutable).
     // `at`: the place of its errors (PostgreSQL's: the key's; a predicate's none).
-    Expected<BExprP> bind_index_part(const ast::Expr& e, const Table& t, bool predicate, bool validate, ast::Pos at = {});
+    Expected<BExprP> bind_index_part(ExprRef e, const Table& t, bool predicate, bool validate, ast::Pos at = {});
     // G3b: a value of a domain's base type, the domain's constraints checked
     // (Fn::domain_check; its base domains' too).
     // `mode` (H-R3): 0 the value; 1 an array's elements, the array the result;
@@ -787,10 +787,10 @@ Expected<void> partition_legacy_keys(const Table& parent, Table& t);
 void unqualify_checks(Table& t);
 
 // The expression has a subquery (a CHECK's or DEFAULT's may not; Q-R7).
-bool expr_has_subquery(const ast::Expr& e);
+bool expr_has_subquery(ExprRef e);
 
 // Its first subquery (IN, EXISTS, scalar), or null.
-const ast::Expr* first_subquery(const ast::Expr& e);
+ExprRef first_subquery(ExprRef e);
 
 // An ALTER TABLE's change of a table's definition (T-h): applied when it runs
 // and when the catalog is read (a table's SQL is its CREATE TABLE and the

@@ -645,11 +645,11 @@ Expected<BExprP> Binder::json_ctor(ExprRef e, Scope& s)
 }
 
 // An expression's leftmost position (PostgreSQL's exprLocation of an operator's).
-ast::Pos leftmost_pos(const Expr& x)
+ast::Pos leftmost_pos(ExprRef x)
 {
-    ast::Pos p = x.pos;
-    for (const auto& a: x.args) {
-        if (a && a->pos && a->pos < p) p = std::min(p, leftmost_pos(*a));
+    ast::Pos p = x.pos();
+    for (const auto& a: x.args()) {
+        if (a && a.pos() && a.pos() < p) p = std::min(p, leftmost_pos(a));
     }
     return p;
 }
@@ -1057,7 +1057,7 @@ Expected<BExprP> Binder::json_func(ExprRef e, Scope& s, const JsonColumnCtx* col
     auto deflt = [&](const ast::JsonClause::Behavior& b, bool& as_json) -> Expected<BExprP> {
         if (b.def < 0) return BExprP{};
         const auto& ae = e.args()[size_t(b.def)];
-        const auto leftmost = [](ExprRef x) { return leftmost_pos(x.ast()); };
+        const auto leftmost = [](ExprRef x) { return leftmost_pos(x); };
         if (ae.kind() == EK::subquery || ae.kind() == EK::exists || (ae.kind() == EK::array && ae.query()) || ae.over()) {
             return sql_error_at("42804", "can only specify a constant, non-aggregate function, or operator expression for DEFAULT",
                                 leftmost(ae));

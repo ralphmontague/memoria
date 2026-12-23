@@ -246,7 +246,7 @@ std::optional<TypeId> arith_type(TypeId a, TypeId b);
 bool datetime_castable(TypeId from, TypeId to);
 std::optional<TypeId> compare_type(TypeId a, TypeId b);
 std::optional<TypeId> timestamp_series(const std::vector<BExprP>& args);
-std::string col_name(const BExpr& e, const Expr& a);
+std::string col_name(const BExpr& e, ExprRef a);
 bool contains_agg(const BExpr& e);
 }   // namespace binder_impl
 
@@ -297,7 +297,7 @@ bool immutable_in(const BExpr& e, StoreAccess* inline_st, int depth);
 BExprP bool_and(BExprP a, BExprP b);
 // ---- json.cpp
 
-ast::Pos leftmost_pos(const Expr& x);
+ast::Pos leftmost_pos(ExprRef x);
 namespace binder_impl {
 
 bool has_column_ref(const BExpr& e);

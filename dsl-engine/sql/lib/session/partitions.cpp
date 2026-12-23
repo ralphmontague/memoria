@@ -569,8 +569,8 @@ Expected<std::string> partition_bound_checked(Storage& st, Ctx& ctx, const PartT
             if (const ast::Expr* c = column(e)) {
                 return sql_error_at("42P10", "cannot use column reference in partition bound expression", uint32_t(c->pos));
             }
-            if (const ast::Expr* q = first_subquery(e)) {
-                return sql_error_at("0A000", "cannot use subquery in partition bound", uint32_t(q->pos));
+            if (ExprRef q = first_subquery(e)) {
+                return sql_error_at("0A000", "cannot use subquery in partition bound", uint32_t(q.pos()));
             }
             const auto& k = node.keys[std::min(i, node.keys.size() - 1)];
             LOGOS_TRY(auto x, b.bind_scalar(e, "partition bound"));

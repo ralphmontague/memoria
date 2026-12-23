@@ -1488,8 +1488,8 @@ Expected<void> run_copy_from(Prepared& p, Ctx& ctx)
     BExprP where;
     if (s.where) {
         // transformExpr's EXPR_KIND_COPY_WHERE (Q-R21: a subquery ran).
-        if (const ast::Expr* q = first_subquery(*s.where)) {
-            return sql_error_at("0A000", "cannot use subquery in COPY FROM WHERE condition", uint32_t(q->pos));
+        if (ExprRef q = first_subquery(*s.where)) {
+            return sql_error_at("0A000", "cannot use subquery in COPY FROM WHERE condition", uint32_t(q.pos()));
         }
         LOGOS_TRY(where, b.bind_over_table(*s.where, *t, "", nullptr, "COPY FROM WHERE conditions"));
         if (where->type.id != TypeId::boolean) {

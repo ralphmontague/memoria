@@ -84,7 +84,7 @@ Expected<BExprP> Binder::rls_qual(const Table& t, const Policy& pol, bool check,
     return policy_boolean(*r);
 }
 
-Expected<BExprP> Binder::bind_policy_expr(const Expr& e, const Table& t)
+Expected<BExprP> Binder::bind_policy_expr(ExprRef e, const Table& t)
 {
     LOGOS_TRY(auto b, bind_over_base(e, t, "", std::make_shared<std::vector<uint8_t>>(t.cols.size(), uint8_t(0)), "policy expressions"));
     return policy_boolean(b);

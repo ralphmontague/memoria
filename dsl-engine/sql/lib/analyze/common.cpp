@@ -386,21 +386,21 @@ std::optional<TypeId> timestamp_series(const std::vector<BExprP>& args)
     return all_ts ? TypeId::timestamp : TypeId::timestamptz;
 }
 
-std::string col_name(const BExpr& e, const Expr& a)
+std::string col_name(const BExpr& e, ExprRef a)
 {
-    switch (a.kind) {
-        case EK::column: return a.text;
+    switch (a.kind()) {
+        case EK::column: return a.text();
         case EK::func: {
             // A qualified function's column is its name's.
-            const auto dot = a.op.rfind('.');
-            return dot == std::string::npos ? a.op : a.op.substr(dot + 1);
+            const auto dot = a.op().rfind('.');
+            return dot == std::string::npos ? a.op() : a.op().substr(dot + 1);
         }
-        case EK::field: return a.text;
-        case EK::collate: return col_name(e, *a.args[0]);
+        case EK::field: return a.text();
+        case EK::collate: return col_name(e, a.args()[0]);
         case EK::json_ctor:
             // PostgreSQL's FigureColname: the form's name; FORMAT JSON's, its value's.
-            if (a.json->form == "format_json") return col_name(e, *a.args[0]);
-            return a.json->form;
+            if (a.json()->form == "format_json") return col_name(e, a.args()[0]);
+            return a.json()->form;
         case EK::row: return "row";
         case EK::array: return "array";
         case EK::cast: {
@@ -412,27 +412,27 @@ std::string col_name(const BExpr& e, const Expr& a)
                 // H-R9: FigureColnameInternal's strength through a chain of
                 // casts: the innermost operand's strong name (a column's, a
                 // call's: int4range(1, 5)::int4multirange::text is int4range).
-                const Expr* in = a.args[0].get();
-                while (in && in->kind == EK::cast && !in->args.empty()) in = in->args[0].get();
-                if (in != a.args[0].get() && in && in->kind == EK::column && !in->star) return in->text;
-                if (in != a.args[0].get() && in && in->kind == EK::func) {
-                    auto inner = col_name(e, *in);
+                ExprRef in = a.args()[0];
+                while (in && in.kind() == EK::cast && !in.args().empty()) in = in.args()[0];
+                if (in != a.args()[0] && in && in.kind() == EK::column && !in.star()) return in.text();
+                if (in != a.args()[0] && in && in.kind() == EK::func) {
+                    auto inner = col_name(e, in);
                     if (inner != "?column?") return inner;
                 }
             }
             if (e.kind == BK::call && e.fn == Fn::domain_check) {
                 // A domain's: its name as written, unqualified (G3b).
-                std::string_view n = a.type.name;
+                std::string_view n = a.type().name;
                 if (const auto dot = n.rfind('.'); dot != std::string_view::npos) n.remove_prefix(dot + 1);
-                if (a.args[0]->kind != EK::case_ && a.args[0]->kind != EK::cast) {
-                    auto inner = col_name(*e.args[0], *a.args[0]);
+                if (a.args()[0].kind() != EK::case_ && a.args()[0].kind() != EK::cast) {
+                    auto inner = col_name(*e.args[0], a.args()[0]);
                     if (inner != "?column?") return inner;
                 }
                 return std::string(n);
             }
             // A cast's operand that is a cast names weakly (FigureColname's strength 1).
-            if (a.args[0]->kind != EK::case_ && a.args[0]->kind != EK::cast) {
-                auto inner = col_name(e, *a.args[0]);
+            if (a.args()[0].kind() != EK::case_ && a.args()[0].kind() != EK::cast) {
+                auto inner = col_name(e, a.args()[0]);
                 if (inner != "?column?") return inner;
             }
             {
@@ -463,7 +463,7 @@ std::string col_name(const BExpr& e, const Expr& a)
                         if (t == TypeId::multirange && e.type.mod < BuiltinRanges) return range_desc(e.type.mod).mr_name;
                         if (t == TypeId::record && !record_shape_name(e.type.mod)) return "record";
                         // A user type's: its name as written, unqualified (G3a, G3c).
-                        std::string_view n = a.type.name;
+                        std::string_view n = a.type().name;
                         while (n.ends_with("[]")) n.remove_suffix(2);
                         if (const auto dot = n.rfind('.'); dot != std::string_view::npos) n.remove_prefix(dot + 1);
                         return std::string(n);
@@ -475,34 +475,34 @@ std::string col_name(const BExpr& e, const Expr& a)
         case EK::subscript:
             // A subscript's column is its operand's (an array's; a jsonb's, the
             // operand after the JsonFn's code).
-            if (e.kind == BK::call && e.fn == Fn::json_fn) return col_name(*e.args[1], *a.args[0]);
+            if (e.kind == BK::call && e.fn == Fn::json_fn) return col_name(*e.args[1], a.args()[0]);
             if (e.kind == BK::call && (e.fn == Fn::subscript || e.fn == Fn::array_slice) && !e.args.empty()) {
                 // G12: a[i][j] is one call; its operand the innermost subscript's.
-                const Expr* x = a.args[0].get();
-                while (x->kind == EK::subscript && !x->args.empty()) x = x->args[0].get();
-                return col_name(*e.args[0], *x);
+                ExprRef x = a.args()[0];
+                while (x.kind() == EK::subscript && !x.args().empty()) x = x.args()[0];
+                return col_name(*e.args[0], x);
             }
-            return e.args.empty() ? std::string("?column?") : col_name(*e.args[0], *a.args[0]);
+            return e.args.empty() ? std::string("?column?") : col_name(*e.args[0], a.args()[0]);
         case EK::case_: {
             // PostgreSQL's FigureColname: its ELSE's name when that is strong (a
             // column's, a function's, a row's, ...), else "case" (Q-R28).
-            const Expr* x = a.else_.get();
+            ExprRef x = a.else_();
             // A cast's strength is its operand's when that is strong.
-            while (x && (x->kind == EK::case_ || x->kind == EK::collate || x->kind == EK::cast)) {
-                x = x->kind == EK::case_ ? x->else_.get() : x->args[0].get();
+            while (x && (x.kind() == EK::case_ || x.kind() == EK::collate || x.kind() == EK::cast)) {
+                x = x.kind() == EK::case_ ? x.else_() : x.args()[0];
             }
             if (x) {
-                switch (x->kind) {
+                switch (x.kind()) {
                     case EK::column: case EK::func: case EK::field: case EK::row: case EK::array: case EK::exists:
-                        return col_name(e, *x);
+                        return col_name(e, x);
                     case EK::subquery: {
                         // Its query's column, whatever it is ("?column?" too).
-                        const BExpr* b = x == a.else_.get() ? e.else_.get() : nullptr;
+                        const BExpr* b = x == a.else_() ? e.else_.get() : nullptr;
                         while (b && b->kind == BK::cast && !b->args.empty()) b = b->args[0].get();
                         return b && b->sub && !b->sub->names.empty() ? b->sub->names[0] : std::string("?column?");
                     }
                     case EK::json_ctor:
-                        if (x->json->form != "format_json") return col_name(e, *x);
+                        if (x.json()->form != "format_json") return col_name(e, x);
                         break;
                     default: break;
                 }

@@ -1124,12 +1124,12 @@ Expected<ast::WindowDef> resolved_window(const ast::WindowDef& d, const NamedWin
 
 // H-R6: the first column reference's position (parse_clause.c's
 // locate_var_of_level).
-ast::Pos first_column_pos(const Expr& x)
+ast::Pos first_column_pos(ExprRef x)
 {
-    if (x.kind == EK::column) return x.pos;
-    for (const auto& a: x.args) {
+    if (x.kind() == EK::column) return x.pos();
+    for (const auto& a: x.args()) {
         if (!a) continue;
-        if (const ast::Pos p = first_column_pos(*a)) return p;
+        if (const ast::Pos p = first_column_pos(a)) return p;
     }
     return 0;
 }
@@ -1283,7 +1283,7 @@ Expected<BExprP> Binder::window(ExprRef e, Scope& s)
     for (size_t bi = 0; bi < 2; bi++) {
         WinBound* wb = bi ? &w.end : &w.start;
         if (!wb->n) continue;
-        const ast::Expr& ax = *(bi ? over->end.n : over->start.n);
+        const ExprRef ax = bi ? over->end.n : over->start.n;
         if (w.mode == ast::FrameMode::range) {
             const TypeId ot = w.order[0]->type.id;
             const bool temporal = ot == TypeId::date || ot == TypeId::time || ot == TypeId::timestamp
