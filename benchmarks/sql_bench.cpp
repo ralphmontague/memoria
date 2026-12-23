@@ -290,6 +290,34 @@ public:
     return rows;
 }
 
+// B0 (docs/sql-binder-writ-design.md): a statement's prepare alone (its parse,
+// lowering, binding and plan) `times` times; named so callgrind's *q_run* counts it.
+[[gnu::noinline]] int64_t q_run_prepare(Database& db, std::string_view sql, int times)
+{
+    for (int i = 0; i < times; i++) {
+        auto st = db.prepare(sql);
+        if (!st) {
+            fmt::print(stderr, "{}\n", to_string(st.error()));
+            std::exit(1);
+        }
+    }
+    return times;
+}
+
+// A CREATE TABLE of 40 columns of several types, a key, defaults and checks.
+std::string wide_ddl()
+{
+    std::string r = "CREATE TABLE wide (id int PRIMARY KEY";
+    static const char* types[] = {"int", "bigint", "text", "numeric(12, 2)", "timestamptz", "boolean", "varchar(40)", "float8"};
+    for (int i = 1; i < 40; i++) {
+        r += fmt::format(", c{} {}", i, types[i % 8]);
+        if (i % 5 == 0) r += " NOT NULL";
+        if (i % 8 == 0) r += fmt::format(" DEFAULT {}", i);
+        if (i % 8 == 1) r += fmt::format(" CHECK (c{} > 0)", i);
+    }
+    return r + ")";
+}
+
 }
 
 int main(int argc, char** argv)
@@ -444,6 +472,37 @@ int main(int argc, char** argv)
         }
         return data;
     };
+    // B0: prepares, 1000 each (`prepare-...`): a point SELECT, an INSERT of values,
+    // an UPDATE by key, a join of three tables, a view's expansion, a wide CREATE TABLE.
+    const std::string ddl = wide_ddl();
+    const std::pair<std::string, std::string> prepares[] = {
+        {"prepare-point", "SELECT s FROM a WHERE id = $1"},
+        {"prepare-insert", "INSERT INTO d VALUES ($1, $2)"},
+        {"prepare-update", "UPDATE b SET w = w + 1 WHERE id = $1"},
+        {"prepare-join3", "SELECT a.s, b.w FROM a JOIN b ON a.id = b.id JOIN c ON c.k = a.g WHERE b.w = 3 AND a.v > $1 ORDER BY a.s LIMIT 10"},
+        {"prepare-view", "SELECT gg, count(*) FROM av WHERE k < $1 GROUP BY gg"},
+        {"prepare-ddl", ddl},
+    };
+    constexpr int PREPARES = 1000;
+    for (const auto& [name, sql]: prepares) {
+        if (!only.empty() && name != only) continue;
+        if (!only.empty()) {
+            PerfControl perf;
+            perf.enable();
+            q_run_prepare(*db, sql, PREPARES);
+            perf.disable();
+            fmt::print("{} {} prepares\n", name, PREPARES);
+            return 0;
+        }
+        double best = 1e300;
+        for (int i = 0; i < 5; i++) {
+            const auto t0 = std::chrono::steady_clock::now();
+            q_run_prepare(*db, sql, PREPARES);
+            const auto t1 = std::chrono::steady_clock::now();
+            best = std::min(best, std::chrono::duration<double, std::nano>(t1 - t0).count());
+        }
+        fmt::print("{:<10} {:8.1f} ns/prepare\n", name, best / PREPARES);
+    }
     std::string source;
     size_t at = 0;
     size_t sunk = 0;

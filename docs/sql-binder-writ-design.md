@@ -1,6 +1,6 @@
 # The binder reads Writ (M4)
 
-Status: draft 2026-12-23. Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
+Status: draft 2026-12-23, decided under the standing instruction (B0 built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
 (section 3): `sql_lower` becomes the normaliser (Writ to Writ), the binder reads L2 and
 writes L3, and `ast.hpp` is removed. The decisions below were made under the standing
 instruction to choose by the recommendations; nothing is built yet.
@@ -28,16 +28,22 @@ object's tree goes through a third (L3) and back. M4's exit: one tree per parse,
 
 ## 2. Decisions
 
-- **D1. L2 and L3 share their schemas.** L2 is the L3 items with their resolution fields
-  empty (`fn_rid`, a column's `attnum`, a relation's `rid`, the types). The normaliser
-  writes those nodes; the binder fills the empty fields in place while the tree is the
-  statement's own (A4: "annotations fill in place"). No second set of items: the reader
-  and the printers serve both layers, and what M3 stores is what the binder leaves.
-  - A field L2 needs and L3 does not yet have (a position, below) is added to the item:
-    the catalog's format number does not change, a stored tree without it reads as before
-    (as G18's `within_group`).
-  - The few nodes the parse has and L3 does not (a statement's options, DDL's clauses)
-    get L3 items as their family moves (D5).
+- **D1. L2 is L3's items plus the unresolved forms.** One set of items (`l3.logos`):
+  - nodes both layers have (operators, calls, CASE, casts, literals, sort keys, window
+    definitions, a query's clauses) are written by the normaliser and kept by the binder;
+    the binder fills their empty resolution fields in place while the tree is the
+    statement's own (A4: "annotations fill in place"): a call's `fn_rid`, a type's OID;
+  - the names the binder resolves are nodes of their own L2 items: a column by name
+    (`ColName {schema, qual, name}`), a relation by name (`RelName`), a type by name. The
+    binder replaces each by its resolved node (`Var`, `RelRange`, `TypeRef` with its OID)
+    in the L3 it writes, sharing every untouched subtree (A4: "rewrites copy and share");
+  - the catalog stores L3 only: a stored tree has no L2 node (a check at store, an
+    error in the developer's terms if one is left);
+  - a field L2 needs and L3 lacks (a position, below) is an optional field of the item:
+    the catalog's format number does not change, a stored tree without it reads as
+    before (as G18's `within_group`).
+  The reader and the printers then serve both layers, and what M3 stores is what the
+  binder leaves.
 - **D2. Positions.** An L2 node carries `pos: Option<u32>` (the byte offset of its first
   token), the one an error needs. Before a tree is stored, `l3.cpp` drops them into the
   source map it writes today (S6c's `*_src` texts stay as they are). A stored tree
@@ -62,13 +68,39 @@ object's tree goes through a third (L3) and back. M4's exit: one tree per parse,
 
 | Stage | What | Done when |
 |---|---|---|
-| B0 | **A prepare probe.** `sql_bench` gets probes that count `Database::prepare` alone (parse, lower, bind, plan) of a point SELECT, an INSERT of values, an UPDATE by key, a join of three tables and a 40-column CREATE TABLE. | the probes' counts in this document |
+| B0 | **A prepare probe** (built 2026-12-23, below). `sql_bench` gets probes that count `Database::prepare` alone (parse, lower, bind, plan) of a point SELECT, an INSERT of values, an UPDATE by key, a join of three tables and a 40-column CREATE TABLE. | the probes' counts in this document |
 | B1 | **The normaliser writes L2 for expressions.** `sql_lower`'s `expr()` builds `ir::Expr` nodes (D1, D2); `l3.cpp`'s reader turns them into `ast::Expr` for the binder. The items get `pos`. | every expression goes through L2; the reader is the only maker of `ast::Expr`; B0's counts |
 | B2 | **The binder reads expressions from L2.** `Binder::expr` and the functions it calls take `ir::Expr` views; resolutions go into the tree's fields; the printers read them. The expression adapter and `Resolution` for expressions go. | no `ast::Expr` in `lib/analyze/expressions.cpp`, `functions.cpp`, `json.cpp`, `coercion.cpp` |
 | B3 | **Queries.** `ir::Query` from the normaliser; `from.cpp`, `queries.cpp` read it. `rewrite` passes over queries (views' references) work on L3 copies (A4: copy and share). | no `ast::Query`; views and functions' bodies stored as the binder leaves them, without `l3.cpp`'s writer |
 | B4 | **DML.** INSERT, UPDATE, DELETE, MERGE, COPY get L3 items; the session's handlers read them. | no `ast::` in `lib/session/dml.cpp`, `copy.cpp` |
 | B5 | **DDL by family**, a commit each: tables and constraints, indexes, types and domains, functions and triggers, roles and grants, the rest. | no `ast::` in `lib/session/`, `lib/storage/` |
 | B6 | **The session API.** msqld and msql ask a prepared statement what they need (its kind, its parameters' types, its result's columns, whether it is a transaction's statement) instead of reading `ast::`. `ast.hpp` is deleted. | `ast.hpp` gone; one tree per parse |
+
+**B0 as built (2026-12-23).** `sql_bench`'s probes `prepare-point`, `prepare-insert`,
+`prepare-update`, `prepare-join3`, `prepare-view` and `prepare-ddl` count 1000 calls of
+`Database::prepare` (`q_run_prepare`). scripts/perf-probe.sh on `build/release`, tables
+of 1000 rows, medians of 5, instructions a prepare:
+
+| probe | instructions | statement |
+|---|---|---|
+| prepare-insert | 43.5 K | `INSERT INTO d VALUES ($1, $2)` |
+| prepare-update | 69.7 K | `UPDATE b SET w = w + 1 WHERE id = $1` |
+| prepare-point | 147.6 K | `SELECT s FROM a WHERE id = $1` |
+| prepare-view | 273.4 K | a GROUP BY over a view |
+| prepare-join3 | 646.3 K | three tables, a filter, ORDER BY, LIMIT |
+| prepare-ddl | 825.3 K | a CREATE TABLE of 40 columns, defaults, checks |
+
+Where `prepare-point`'s 149.7 K go (callgrind, `--toggle-collect=*q_run*`):
+- the parse, 63.6 K (42 %): the grammar 36.2 K, `sql_lower` (the second tree, what B1–B3
+  remove) 15.6 K, `check_nesting` 6.4 K;
+- the bind, 74.3 K (50 %): `from_clause` 65.2 K, in it the relation's lookup 16.2 K and
+  the index choice 11.0 K; `set_key` 25.2 K (17 % of the prepare: a `BExpr`'s canonical
+  key text, built by `std::format`), `remap` 11.1 K;
+- the prepared statement's release, 8.1 K.
+
+So the second tree is a tenth of a short statement's prepare, and M4's budget (D6, 3 %) is
+a third of what removing it saves. `set_key`'s text keys are not M4's (they belong to
+`BExpr`, which M5 replaces) but are the largest single item.
 
 **What does not change in M4.** `BExpr` and `Plan` stay the binder's output (M5 puts L4
 between the binder and the row engine); the catalog's format number stays 2 unless a stage
