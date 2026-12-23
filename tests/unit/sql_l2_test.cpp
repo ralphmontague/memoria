@@ -17,6 +17,7 @@
 // written as L2 (l3::l2_of) and read back (l3::l2_to_ast), is itself, positions included. An
 // expression with a subquery is B3's: its own expressions are checked, it is not.
 
+#include "../../dsl-engine/sql/lib/analyze/expr_ref.hpp"
 #include "../../dsl-engine/sql/lib/analyze/l3.hpp"
 #include "sql_corpus.hpp"
 
@@ -338,4 +339,28 @@ TEST_CASE("sql l2: B1, L2's own forms", "[sql][l2]")
     REQUIRE(c);
     CHECK(c->name() == "x");
     CHECK(c->star());
+}
+
+// B2a (docs/sql-binder-writ-design.md): an ExprRef is the binder's reading of an
+// expression; its address is refused (the binder's maps key by id(), the expression's
+// identity, not by the handle's place: "an ExprRef's identity is id(), not its address").
+template <typename T>
+concept addressable = requires(const T r) { &r; };
+
+TEST_CASE("sql l2: B2a, ExprRef's identity", "[sql][l2]")
+{
+    static_assert(!addressable<ExprRef>);
+    static_assert(addressable<const ast::Expr*>);
+    auto parsed = parse_sql("SELECT a + 1");
+    REQUIRE(parsed);
+    const ast::Expr& e = *(*parsed)[0]->query->items[0].expr;
+    const ExprRef r = e, r2 = e;
+    CHECK(r.id() == &e);
+    CHECK(r == r2);
+    CHECK(r.args()[0].text() == "a");
+    CHECK(r.args()[1].id() == e.args[1].get());
+    size_t n = 0;
+    for (ExprRef a: r.args()) n += a ? 1 : 0;
+    CHECK(n == 2);
+    CHECK_FALSE(ExprRef{});
 }

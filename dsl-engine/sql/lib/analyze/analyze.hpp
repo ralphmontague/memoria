@@ -19,6 +19,7 @@
 #pragma once
 
 #include "../exec/exec.hpp"
+#include "expr_ref.hpp"
 #include <atomic>
 #include <unordered_map>
 
@@ -526,7 +527,7 @@ public:
     // them ("function similarity(text,text)"; DROP EXTENSION's dependencies).
     std::vector<std::string>* used_exts{};
     // CALL's procedure (docs/sql-functions-design.md): its call, Fn::user.
-    Expected<BExprP> bind_call(const ast::Expr& e);
+    Expected<BExprP> bind_call(ExprRef e);
     // A user function of the name is in the catalog (schema-qualified or not).
     bool user_named(const std::string& name) const;
     bool user_before_catalog(const std::string& name) const;   // K-R4
@@ -630,27 +631,27 @@ private:
     Expected<void> push_target(Scope& s, const Table& t, const std::string& alias, int offset,
                                std::shared_ptr<std::vector<uint8_t>> used, std::vector<BExprP>* quals = nullptr);
     // An expression; its error at its position (S1) unless an inner one gave one.
-    Expected<BExprP> expr(const ast::Expr& e, Scope& s);
-    Expected<BExprP> expr_body(const ast::Expr& e, Scope& s);
+    Expected<BExprP> expr(ExprRef e, Scope& s);
+    Expected<BExprP> expr_body(ExprRef e, Scope& s);
     // A ROW(...)'s x.* items as x's fields, (x).f1, (x).f2, ... (F5: ROW(OLD.*) compared).
     Expected<ast::ExprP> row_stars(const ast::Expr& row, Scope& s);
-    Expected<BExprP> column(const ast::Expr& e, Scope& s);
-    Expected<BExprP> func(const ast::Expr& e, Scope& s);
-    Expected<BExprP> builtin_func(const ast::Expr& e, Scope& s);
+    Expected<BExprP> column(ExprRef e, Scope& s);
+    Expected<BExprP> func(ExprRef e, Scope& s);
+    Expected<BExprP> builtin_func(ExprRef e, Scope& s);
     // A user function's call (docs/sql-functions-design.md, F1): PostgreSQL's
     // func_get_detail, simplified; `builtin` the built-in's error when one of
     // the name failed (shown when no user function is of it either).
-    Expected<BExprP> user_func(const ast::Expr& e, Scope& s, bool proc_call, Error* builtin = nullptr);
+    Expected<BExprP> user_func(ExprRef e, Scope& s, bool proc_call, Error* builtin = nullptr);
     // A call with named or VARIADIC arguments as one with positional ones (PostgreSQL's
     // parameters' names and defaults); nullopt when it has none.
     Expected<std::optional<ast::Expr>> named_args(const ast::Expr& e, Scope& s);
-    Expected<BExprP> window(const ast::Expr& e, Scope& s);
+    Expected<BExprP> window(ExprRef e, Scope& s);
     Expected<void> agg_type(AggSpec& spec, const std::string& name);
     // G18: an ordered-set or hypothetical-set aggregate (WITHIN GROUP), or its misuse.
-    Expected<BExprP> ordered_set_agg(const ast::Expr& e, Scope& s);
-    Expected<BExprP> subquery(const ast::Expr& e, Scope& s);
+    Expected<BExprP> ordered_set_agg(ExprRef e, Scope& s);
+    Expected<BExprP> subquery(ExprRef e, Scope& s);
     // `(a, b) op (SELECT x, y ...)`: e a binary comparison, the row on the left or not.
-    Expected<BExprP> row_subquery(const ast::Expr& e, bool row_left, Scope& s);
+    Expected<BExprP> row_subquery(ExprRef e, bool row_left, Scope& s);
     Expected<BExprP> binop(std::string_view op, BExprP a, BExprP b);
     // Arrays' operators, constructor, subscripts, quantified comparisons, functions.
     Expected<BExprP> array_binop(std::string_view op, BExprP a, BExprP b);
@@ -677,16 +678,16 @@ private:
     Expected<BExprP> json_value_arg(BExprP e);
     Expected<BExprP> json_key_arg(BExprP e);
     // SQL/JSON's constructors and IS JSON (J4.1): parse_expr.c's transformJson*.
-    Expected<BExprP> json_ctor(const ast::Expr& e, Scope& s);
-    Expected<BExprP> is_json(const ast::Expr& e, Scope& s);
+    Expected<BExprP> json_ctor(ExprRef e, Scope& s);
+    Expected<BExprP> is_json(ExprRef e, Scope& s);
     // JSON_EXISTS, JSON_VALUE, JSON_QUERY (J4.2): transformJsonFuncExpr's.
     // A JSON_TABLE column's (J4.3): its item and PASSING's values bound already.
     struct JsonColumnCtx {
         BExprP item;
         std::vector<BExprP> passing;
     };
-    Expected<BExprP> json_func(const ast::Expr& e, Scope& s, const JsonColumnCtx* col = nullptr);
-    Expected<BExprP> json_context(const ast::Expr& x, const ast::JsonFormat& f, Scope& s);
+    Expected<BExprP> json_func(ExprRef e, Scope& s, const JsonColumnCtx* col = nullptr);
+    Expected<BExprP> json_context(ExprRef x, const ast::JsonFormat& f, Scope& s);
     Expected<PlanP> json_table(const ast::TableRef& t, Scope& fs);
     // PB1 (docs/sql-pgboss-design.md): a FROM function's column definition
     // list's fields; a function returning record specialized to them.
@@ -698,11 +699,11 @@ private:
     Expected<BExprP> json_formatted(BExprP v, const ast::JsonFormat& f, bool implicit, uint32_t pos);
     // coerceJsonFuncExpr: a constructor's JSON as RETURNING's type.
     Expected<BExprP> json_returning(BExprP v, const ast::JsonClause& j);
-    Expected<BExprP> array_expr(const ast::Expr& e, Scope& s);
-    Expected<BExprP> subscript_one(BExprP a, const ast::Expr& e, Scope& s);
+    Expected<BExprP> array_expr(ExprRef e, Scope& s);
+    Expected<BExprP> subscript_one(BExprP a, ExprRef e, Scope& s);
     Expected<bool> subscripts_as_series(std::vector<BExprP>& args);
     Expected<BExprP> array_assignment(BExprP a, BExprP v, std::span<const ast::ExprP> subs, const std::string& col, Scope& s);
-    Expected<BExprP> any_all_rest(const ast::Expr& e, BExprP x, BExprP a, Scope& s);
+    Expected<BExprP> any_all_rest(ExprRef e, BExprP x, BExprP a, Scope& s);
     Expected<BExprP> array_func(const std::string& name, std::vector<BExprP>& args, bool& found);
     Expected<BExprP> coerce(BExprP e, SqlType to);
     Expected<BExprP> coerce_body(BExprP e, SqlType to);

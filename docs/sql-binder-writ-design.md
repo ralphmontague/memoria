@@ -1,6 +1,6 @@
 # The binder reads Writ (M4)
 
-Status: draft 2026-12-23, decided under the standing instruction (B0, B1 built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
+Status: draft 2026-12-23, decided under the standing instruction (B0, B1 built; B2a under way). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
 (section 3): `sql_lower` becomes the normaliser (Writ to Writ), the binder reads L2 and
 writes L3, and `ast.hpp` is removed. The decisions below were made under the standing
 instruction to choose by the recommendations; nothing is built yet.
@@ -73,7 +73,10 @@ object's tree goes through a third (L3) and back. M4's exit: one tree per parse,
 | B0 | **A prepare probe** (built 2026-12-23, below). `sql_bench` gets probes that count `Database::prepare` alone (parse, lower, bind, plan) of a point SELECT, an INSERT of values, an UPDATE by key, a join of three tables and a 40-column CREATE TABLE. | the probes' counts in this document |
 | B1 | **L2's items for expressions, and a law.** The unresolved forms (`ColName`, a parameter by number, ...) and every field `ast::Expr` holds that L3 lacks (positions, `parens`, ...) become items of `l3.logos`; `l3.cpp` writes an `ast::Expr` as L2 (no binder, no catalog) and reads it back. The law: every expression of every statement of the regression inputs reads back as itself, positions included. No statement's path changes. | the law green over the pgdiff inputs; the items cover every `EK` |
 | B2 | **Expressions in L2, both ends at once.** `sql_lower` writes L2 expressions into the statement's document; the binder's expression functions (`expressions.cpp`, `functions.cpp`, `json.cpp`, `coercion.cpp`, ...) read the views; resolutions go into the tree; the printers read them. Until B3 the AST's queries and statements hold their expressions as `ir::Expr` views. No adapter: one (L2 written, then `ast::Expr` made of it) would cost a short statement's prepare about a tenth (B0's `sql_lower` share) against D6's 3 %. | no `ast::Expr`; `Resolution` gone for expressions; B0's counts |
-| B3 | **Queries.** `ir::Query` from the normaliser; `from.cpp`, `queries.cpp` read it. `rewrite` passes over queries (views' references) work on L3 copies (A4: copy and share). | no `ast::Query`; views and functions' bodies stored as the binder leaves them, without `l3.cpp`'s writer |
+| B2a | **`ExprRef`, the binder's reading of an expression** (below). A handle with `ast::Expr`'s fields as accessors, implicitly made of a `const ast::Expr&`, a pointer in B2a (no cost); the binder's functions take it, file by file, a commit each; `.ast()` the way to what has not moved. | no `const ast::Expr&` parameter in `lib/analyze/` but `ExprRef`'s |
+| B2b | **The binder's own expressions through a builder.** What the binder makes (named arguments reordered, a rewritten call, a qualified column, PL/pgSQL's variables) goes through `ExprBuilder` instead of `make_shared<ast::Expr>` and copies; `.ast()` gone from `lib/analyze/`. | no `ast::Expr` made or copied in `lib/analyze/` |
+| B2c | **The switch.** `ExprRef` becomes a view of an L2 node (B1's items), `ExprBuilder` writes L2 into the statement's document, `sql_lower` writes L2; queries and statements hold their expressions as `ExprRef`s and the statement's document. Resolutions into the tree, the printers read them. | B2's row above |
+ `ir::Query` from the normaliser; `from.cpp`, `queries.cpp` read it. `rewrite` passes over queries (views' references) work on L3 copies (A4: copy and share). | no `ast::Query`; views and functions' bodies stored as the binder leaves them, without `l3.cpp`'s writer |
 | B4 | **DML.** INSERT, UPDATE, DELETE, MERGE, COPY get L3 items; the session's handlers read them. | no `ast::` in `lib/session/dml.cpp`, `copy.cpp` |
 | B5 | **DDL by family**, a commit each: tables and constraints, indexes, types and domains, functions and triggers, roles and grants, the rest. | no `ast::` in `lib/session/`, `lib/storage/` |
 | B6 | **The session API.** msqld and msql ask a prepared statement what they need (its kind, its parameters' types, its result's columns, whether it is a transaction's statement) instead of reading `ast::`. `ast.hpp` is deleted. | `ast.hpp` gone; one tree per parse |
@@ -135,10 +138,43 @@ on `build/release`, medians of 5): insert 43.50 → 43.52 K, update 69.70 → 69
 `malloc_consolidate`, with the same calls of `malloc`: the heap's layout, not the
 writer's or the reader's code.
 
+**B2a, first step (2026-12-23).** `lib/analyze/expr_ref.hpp`; the expression binder's
+entry and its callees take `ExprRef`: `Binder::expr`, `expr_body`, `subquery`,
+`row_subquery`, `window`, `column`, `func`, `builtin_func`, `user_func`, `ordered_set_agg`,
+`bind_call`, `json_ctor`, `json_context`, `json_func`, `is_json`, `array_expr`,
+`subscript_one`, `any_all_rest`. The functions that make expressions (`named_args`,
+`row_stars`, `row_compare`) keep `const ast::Expr&` for B2b; their callers pass `.ast()`, as
+do the places that copy a node to change it. `text()`, `qual()` and `op()` return
+`const std::string&` until the helpers they feed (`resolve`, `missing_rte`, ...) take
+`string_view`s. The handle's address is refused (`= delete` with its message): a map keyed
+by `&e` would key by the handle. The prepare probes do not move (point 147.53 → 147.50 K,
+update 69.71 → 69.69 K, view 274.28 → 274.35 K, join3 646.60 → 646.77 K).
+
 **What does not change in M4.** `BExpr` and `Plan` stay the binder's output (M5 puts L4
 between the binder and the row engine); the catalog's format number stays 2 unless a stage
 changes what is stored, which none plans to; `sql.peg` stays a `%nodes` grammar until B1
 moves its expressions to `%schema` mode (sql-ir-design.md's plan), one family at a time.
+
+### B2's reading interface
+
+B2 at both ends in one commit is a rewrite of the binder's 12 000 lines of expression code
+(`expressions.cpp`, `functions.cpp`, `json.cpp`, `arrays.cpp`, `coercion.cpp`, `operators.cpp`,
+the expressions of `queries.cpp` and `from.cpp`) with the normaliser at once, green only at
+its end. B2a–B2c split it so each commit is green and costs nothing until the switch:
+
+- **`ExprRef`** (`lib/analyze/expr_ref.hpp`) has `ast::Expr`'s fields as accessors of the
+  same names: `kind()`, `pos()`, `text()` (a `string_view`), `args()` (a range of
+  `ExprRef`s, an absent operand a null one), `else_()`, `query()`, `type()`, `over()`, ...
+  The binder's code changes by syntax only (`e.args[0]->kind` is `e.args()[0].kind()`).
+  In B2a and B2b it holds a `const ast::Expr*`; in B2c an L2 node, and `args()` reads each
+  item's fields in `ast::Expr`'s order (a `Between`'s `arg`, `lo`, `hi`; a `Case`'s operand
+  or null, its `whens`, ...), the order B1's law proved the items hold.
+- **Identity.** The binder's maps keyed by `const ast::Expr*` key by `ExprRef::id()`: the
+  pointer in B2a, the node's offset in its document in B2c.
+- **Not owning.** An `ExprRef` borrows: the statement (its document) outlives the bind.
+  B2c measures whether an owning view's count would cost (O2).
+- **B2c's cost** is the normaliser writing Writ instead of `shared_ptr` nodes and the
+  accessors' switch on the item; the prepare probes decide it against D6's budget.
 
 ## 4. Laws and tests
 

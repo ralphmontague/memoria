@@ -300,20 +300,20 @@ Expected<ast::ExprP> Binder::row_stars(const Expr& row, Scope& s)
     return r;
 }
 
-Expected<BExprP> Binder::column(const Expr& e, Scope& s)
+Expected<BExprP> Binder::column(ExprRef e, Scope& s)
 {
     // x.*: x's whole row (a FROM item's, a record variable's).
-    if (e.star) {
-        auto r = resolve("", e.text, s, e.pos);
+    if (e.star()) {
+        auto r = resolve("", e.text(), s, e.pos());
         if (r && (*r)->type.id != TypeId::record && !(*r)->name.empty() && (*r)->kind == BK::column) {
-            return missing_rte(e.text, s);
+            return missing_rte(e.text(), s);
         }
-        if (!r && sqlstate(r.error()) == "42703") return missing_rte(e.text, s);
-        if (r) resolved(&e, last_res_);
+        if (!r && sqlstate(r.error()) == "42703") return missing_rte(e.text(), s);
+        if (r) resolved(e.id(), last_res_);
         return r;
     }
-    auto r = resolve(e.qual, e.text, s, e.pos);
-    if (r) resolved(&e, last_res_);
+    auto r = resolve(e.qual(), e.text(), s, e.pos());
+    if (r) resolved(e.id(), last_res_);
     return r;
 }
 }   // namespace memoria::sql

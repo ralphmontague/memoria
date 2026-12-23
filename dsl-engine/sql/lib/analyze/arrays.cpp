@@ -27,13 +27,13 @@ SqlType elem_type_of(SqlType t)
 }
 }   // namespace binder_impl
 
-Expected<BExprP> Binder::array_expr(const Expr& e, Scope& s)
+Expected<BExprP> Binder::array_expr(ExprRef e, Scope& s)
 {
-    if (e.kind == EK::array) {
+    if (e.kind() == EK::array) {
         std::vector<BExprP> xs;
         bool subarrays = false;
-        for (const auto& a: e.args) {
-            LOGOS_TRY(auto x, expr(*a, s));
+        for (const auto& a: e.args()) {
+            LOGOS_TRY(auto x, expr(a, s));
             subarrays |= x->type.id == TypeId::array;
             xs.push_back(std::move(x));
         }
@@ -70,11 +70,11 @@ Expected<BExprP> Binder::array_expr(const Expr& e, Scope& s)
         // "cannot determine type of empty array" without the cast).
         return call(Fn::array_ctor, SqlType::array_of(t), std::move(xs));
     }
-    if (e.kind == EK::subscript) {
+    if (e.kind() == EK::subscript) {
         // G12: a chain a[i][j]... is one subscript of an array (PostgreSQL's
         // A_Indirection); a jsonb's are applied one by one.
         std::vector<const ast::Expr*> chain;
-        const ast::Expr* base = &e;
+        const ast::Expr* base = &e.ast();
         while (base->kind == EK::subscript && (chain.empty() || !base->parens)) {
             chain.push_back(base);
             base = base->args[0].get();
@@ -119,8 +119,8 @@ Expected<BExprP> Binder::array_expr(const Expr& e, Scope& s)
         return a;
     }
     // x op ANY | ALL (array)
-    LOGOS_TRY(auto x, expr(*e.args[0], s));
-    LOGOS_TRY(auto a, expr(*e.args[1], s));
+    LOGOS_TRY(auto x, expr(e.args()[0], s));
+    LOGOS_TRY(auto a, expr(e.args()[1], s));
     // The matches' operators (Q-R22): ~ ~* !~ !~* and LIKE's ~~ ~~* !~~ !~~*,
     // text against each element as text.
     LOGOS_TRY(auto ret, any_all_rest(e, x, a, s));
@@ -128,13 +128,13 @@ Expected<BExprP> Binder::array_expr(const Expr& e, Scope& s)
 }
 
 // A jsonb's subscript (and the errors of another type's).
-Expected<BExprP> Binder::subscript_one(BExprP a, const ast::Expr& e, Scope& s)
+Expected<BExprP> Binder::subscript_one(BExprP a, ExprRef e, Scope& s)
 {
     {
         if (a->type.id == TypeId::jsonb) {
             // PostgreSQL's jsonb subscript: #> of a path of one, an integer's as its text.
-            if (e.star) return sql_error("42804", "jsonb subscript does not support slices");
-            LOGOS_TRY(auto i, expr(*e.args[1], s));
+            if (e.star()) return sql_error("42804", "jsonb subscript does not support slices");
+            LOGOS_TRY(auto i, expr(e.args()[1], s));
             if (is_unknown(i) || is_string(i->type.id)) {
                 LOGOS_TRY(i, coerce(i, SqlType{TypeId::text}));
             }
@@ -151,9 +151,9 @@ Expected<BExprP> Binder::subscript_one(BExprP a, const ast::Expr& e, Scope& s)
             auto path = call(Fn::array_ctor, SqlType::array_of(SqlType{TypeId::text}), {i});
             return json_call_expr(JsonFn::path, SqlType{TypeId::jsonb}, {a, path});
         }
-        if (a->type.id == TypeId::name && !e.star && e.args.size() == 2) {
+        if (a->type.id == TypeId::name && !e.star() && e.args().size() == 2) {
             // name is PostgreSQL's char[64] (pg_dump's typname[0] = '_').
-            LOGOS_TRY(auto i, expr(*e.args[1], s));
+            LOGOS_TRY(auto i, expr(e.args()[1], s));
             LOGOS_TRY(i, coerce(i, SqlType{TypeId::int4}));
             return call(Fn::name_byte, SqlType{TypeId::char_}, {a, i});
         }
@@ -161,21 +161,21 @@ Expected<BExprP> Binder::subscript_one(BExprP a, const ast::Expr& e, Scope& s)
     }
 }
 
-Expected<BExprP> Binder::any_all_rest(const ast::Expr& e, BExprP x, BExprP a, Scope& s)
+Expected<BExprP> Binder::any_all_rest(ExprRef e, BExprP x, BExprP a, Scope& s)
 {
     static const std::pair<std::string_view, int> matches[] = {
         {"~", AnyMatchRegex}, {"~*", AnyMatchRegex | AnyMatchFold}, {"!~", AnyMatchRegex | AnyMatchNot},
         {"!~*", AnyMatchRegex | AnyMatchFold | AnyMatchNot}, {"~~", AnyMatchLike}, {"~~*", AnyMatchLike | AnyMatchFold},
         {"!~~", AnyMatchLike | AnyMatchNot}, {"!~~*", AnyMatchLike | AnyMatchFold | AnyMatchNot}};
     for (auto [o, m]: matches) {
-        if (o != e.op) continue;
+        if (o != e.op()) continue;
         if (is_unknown(a)) {
             LOGOS_TRY(a, coerce(a, SqlType::array_of(SqlType{TypeId::text})));
         }
         if (a->type.id != TypeId::array) return sql_error("42809", "op ANY/ALL (array) requires array on right side");
         const SqlType elem = a->type.element();
         if (!(is_string(x->type.id) || is_unknown(x)) || !(is_string(elem.id) || elem.id == TypeId::unknown)) {
-            return no_operator(e.op, x->type, elem);
+            return no_operator(e.op(), x->type, elem);
         }
         const auto width = x->type.id == TypeId::bpchar ? x->type.mod : -1;
         LOGOS_TRY(x, coerce(x, SqlType{TypeId::text}));
@@ -186,25 +186,25 @@ Expected<BExprP> Binder::any_all_rest(const ast::Expr& e, BExprP x, BExprP a, Sc
         auto r = mk(BK::any_array, SqlType{TypeId::boolean});
         r->fn = Fn::regex;
         r->index = m;
-        r->negated = e.text == "all";
+        r->negated = e.text() == "all";
         r->args = {x, a};
         set_key(*r);
         return r;
     }
-    if (is_ts(x->type.id) && (e.op == "@@" || e.op == "@@@" || e.op == "@>" || e.op == "<@")) {
+    if (is_ts(x->type.id) && (e.op() == "@@" || e.op() == "@@@" || e.op() == "@>" || e.op() == "<@")) {
         // FTS2: tsvector @@ ANY (tsquery[]) and the tsqueries' boolean
         // operators: an element's call (an unknown array: the operator's
         // other side).
-        const TypeId other = x->type.id == TypeId::tsvector || e.op == "@>" || e.op == "<@" ? TypeId::tsquery : TypeId::tsvector;
+        const TypeId other = x->type.id == TypeId::tsvector || e.op() == "@>" || e.op() == "<@" ? TypeId::tsquery : TypeId::tsvector;
         if (is_unknown(a)) {
             LOGOS_TRY(a, coerce(a, SqlType::array_of(SqlType{other})));
         }
         if (a->type.id != TypeId::array) return sql_error("42809", "op ANY/ALL (array) requires array on right side");
-        const int sig = tsearch::operator_signature(e.op, x->type.id, a->type.element().id);
-        if (sig < 0) return no_operator(e.op, x->type, a->type.element());
+        const int sig = tsearch::operator_signature(e.op(), x->type.id, a->type.element().id);
+        if (sig < 0) return no_operator(e.op(), x->type, a->type.element());
         auto r = mk(BK::any_array, SqlType{TypeId::boolean});
         r->fn = Fn::ts_fn;
-        r->negated = e.text == "all";
+        r->negated = e.text() == "all";
         r->args = {x, a, constant(Value::of_int(TypeId::int4, sig), SqlType{TypeId::int4})};
         set_key(*r);
         return r;
@@ -221,7 +221,7 @@ Expected<BExprP> Binder::any_all_rest(const ast::Expr& e, BExprP x, BExprP a, Sc
         LOGOS_TRY(x, coerce(x, elem));
     }
     auto ct = compare_type(x->type.id, elem.id);
-    if (!ct) return no_operator(e.op, x->type, elem);
+    if (!ct) return no_operator(e.op(), x->type, elem);
     LOGOS_TRY(x, coerce(x, SqlType{*ct}));
     LOGOS_TRY(a, coerce(a, SqlType::array_of(SqlType{*ct})));
     static const std::pair<std::string_view, Fn> ops[] = {
@@ -229,17 +229,17 @@ Expected<BExprP> Binder::any_all_rest(const ast::Expr& e, BExprP x, BExprP a, Sc
     auto r = mk(BK::any_array, SqlType{TypeId::boolean});
     bool found = false;
     for (auto [o, f]: ops) {
-        if (o == e.op) {
+        if (o == e.op()) {
             r->fn = f;
             found = true;
         }
     }
     static constexpr std::string_view valued[] = {"||", "+", "-", "*", "/", "%", "^", "&", "|", "#", "<<", ">>"};
-    if (!found && std::ranges::find(valued, std::string_view(e.op)) != std::end(valued)) {
+    if (!found && std::ranges::find(valued, std::string_view(e.op())) != std::end(valued)) {
         return sql_error("42809", "op ANY/ALL (array) requires operator to yield boolean");
     }
-    if (!found) return sql_error_detail_hint("42883", std::format("operator does not exist: {} {} {}", tname(x->type), e.op, tname(elem)), NoOperatorDetail, NoOperatorHint);
-    r->negated = e.text == "all";
+    if (!found) return sql_error_detail_hint("42883", std::format("operator does not exist: {} {} {}", tname(x->type), e.op(), tname(elem)), NoOperatorDetail, NoOperatorHint);
+    r->negated = e.text() == "all";
     r->args = {x, a};
     set_key(*r);
     return r;
