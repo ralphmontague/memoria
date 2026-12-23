@@ -272,32 +272,23 @@ Unexpected Binder::missing_rte(std::string_view qual, const Scope& s) const
     return sql_error_detail_hint("42P01", m, there, lateral_hint ? "To reference that table, you must mark this subquery with LATERAL." : "");
 }
 
-Expected<ast::ExprP> Binder::row_stars(const Expr& row, Scope& s)
+Expected<ExprRef> Binder::row_stars(ExprRef row, Scope& s)
 {
-    auto r = std::make_shared<Expr>(row);
-    if (std::ranges::none_of(row.args, [](const ast::ExprP& a) { return a->kind == EK::column && a->star; })) return r;
-    r->args.clear();
-    for (const auto& a: row.args) {
-        if (!(a->kind == EK::column && a->star)) {
-            r->args.push_back(a);
+    if (std::ranges::none_of(row.args(), [](ExprRef a) { return a.kind() == EK::column && a.star(); })) return row;
+    std::vector<ExprRef> args;
+    for (ExprRef a: row.args()) {
+        if (!(a.kind() == EK::column && a.star())) {
+            args.push_back(a);
             continue;
         }
-        LOGOS_TRY(auto x, expr(*a, s));
+        LOGOS_TRY(auto x, expr(a, s));
         if (x->type.id != TypeId::record || x->type.mod < 0) {
-            r->args.push_back(a);
+            args.push_back(a);
             continue;
         }
-        for (const auto& f: record_shape_fields(x->type.mod)) {
-            auto whole = std::make_shared<Expr>(*a);
-            auto fe = std::make_shared<Expr>();
-            fe->kind = EK::field;
-            fe->pos = a->pos;
-            fe->text = f.name;
-            fe->args.push_back(whole);
-            r->args.push_back(fe);
-        }
+        for (const auto& f: record_shape_fields(x->type.mod)) args.push_back(made_.field(made_.copy(a), f.name, a.pos()));
     }
-    return r;
+    return made_.with_args(row, args);
 }
 
 Expected<BExprP> Binder::column(ExprRef e, Scope& s)

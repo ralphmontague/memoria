@@ -310,25 +310,18 @@ Expected<PlanP> Binder::relation_body(const TableRef& t, Scope& s)
         fs.corr = &lat_corr;
         fs.no_aggs = "functions in FROM";
         // Named and VARIADIC arguments as positional ones.
-        std::vector<ExprP> targs = t.args;
+        std::vector<ExprRef> targs(t.args.begin(), t.args.end());
         const std::string fq = t.schema.empty() || t.schema == "pg_catalog" ? t.name : t.schema + "." + t.name;
         const bool user = user_named(fq);
         if (!user && (!t.arg_names.empty() || t.variadic >= 0)) {
-            Expr fe;
-            fe.kind = EK::func;
-            fe.pos = t.pos;
-            fe.op = t.name;
-            fe.args = t.args;
-            fe.arg_names = t.arg_names;
-            fe.arg_name_pos = t.arg_name_pos;
-            fe.variadic = t.variadic;
+            const ExprRef fe = made_.call(t.name, targs, t.pos, t.arg_names, t.arg_name_pos, t.variadic);
             LOGOS_TRY(auto n, named_args(fe, fs));
-            if (n->kind != EK::func) return sql_error("0A000", std::format("VARIADIC arguments of {} in FROM are not supported", t.name));
-            targs = n->args;
+            if (n.kind() != EK::func) return sql_error("0A000", std::format("VARIADIC arguments of {} in FROM are not supported", t.name));
+            targs.assign(n.args().begin(), n.args().end());
         }
         std::vector<BExprP> args;
-        for (const auto& a: targs) {
-            LOGOS_TRY(auto e, expr(*a, fs));
+        for (ExprRef a: targs) {
+            LOGOS_TRY(auto e, expr(a, fs));
             args.push_back(std::move(e));
         }
         // PB1: a column definition list's fields (its function's columns).
@@ -658,16 +651,7 @@ Expected<PlanP> Binder::relation_body(const TableRef& t, Scope& s)
         else if (t.name != "generate_series" && !subscripts) {
             // Another function: a scalar one's value as one row, PostgreSQL's; a
             // composite's fields its columns (pg_input_error_info's).
-            ast::Expr fe;
-            fe.kind = EK::func;
-            fe.pos = t.pos;
-            fe.op = t.schema.empty() || t.schema == "pg_catalog" ? t.name : t.schema + "." + t.name;
-            fe.args = targs;
-            if (user) {
-                fe.arg_names = t.arg_names;
-                fe.arg_name_pos = t.arg_name_pos;
-                fe.variadic = t.variadic;
-            }
+            const ExprRef fe = user ? made_.call(fq, targs, t.pos, t.arg_names, t.arg_name_pos, t.variadic) : made_.call(fq, targs, t.pos);
             // A user function's set (docs/sql-functions-design.md): a project_set
             // over one row, a column each of its result's.
             std::vector<SrfCall> fsrfs;
@@ -675,7 +659,7 @@ Expected<PlanP> Binder::relation_body(const TableRef& t, Scope& s)
             LOGOS_TRY(auto v, expr(fe, fs));
             fs.srfs = nullptr;
             if (resolutions) [[unlikely]] {   // M3 Q1: the call's, the FROM item's
-                if (auto n = resolutions->nodes.extract(&fe)) {
+                if (auto n = resolutions->nodes.extract(fe.id())) {
                     n.key() = &t;
                     resolutions->nodes.insert(std::move(n));
                 }

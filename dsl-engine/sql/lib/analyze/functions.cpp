@@ -770,9 +770,9 @@ Expected<BExprP> Binder::ordered_set_agg(ExprRef e, Scope& s)
 Expected<BExprP> Binder::builtin_func(ExprRef e, Scope& s)
 {
     if (!e.arg_names().empty() || e.variadic() >= 0) {
-        LOGOS_TRY(auto n, named_args(e.ast(), s));
-        if (n->kind == EK::binary) return expr(*n, s);
-        return func(*n, s);
+        LOGOS_TRY(auto n, named_args(e, s));
+        if (n.kind() == EK::binary) return expr(n, s);
+        return func(n, s);
     }
     // An ordered-set aggregate without WITHIN GROUP: its error, unless a user
     // function has the name (its call then).
@@ -816,7 +816,9 @@ Expected<BExprP> Binder::builtin_func(ExprRef e, Scope& s)
         LOGOS_TRY(auto a, expr(e.args()[0], s));
         const std::string col = e.args()[0].kind() == EK::column ? std::string(e.args()[0].text()) : std::string("?");
         LOGOS_TRY(auto v, expr(e.args()[1], s));
-        return array_assignment(a, v, std::span<const ast::ExprP>(e.ast().args.begin() + 2, e.ast().args.end()), col, s);
+        std::vector<ExprRef> subs;
+        for (size_t i = 2; i < e.args().size(); i++) subs.push_back(e.args()[i]);
+        return array_assignment(a, v, subs, col, s);
     }
 
     if (name == "\x01set_error") return sql_error_at("42601", std::string(e.text()), e.pos());
@@ -849,7 +851,7 @@ Expected<BExprP> Binder::builtin_func(ExprRef e, Scope& s)
         const auto slash = e.text().find('/');
         const size_t k = std::stoul(std::string(e.text().substr(0, slash))), n = std::stoul(std::string(e.text().substr(slash + 1)));
         ExprRef sq = e.args()[0];
-        auto it = multi_subs_.find(&sq.ast());
+        auto it = multi_subs_.find(sq.id());
         if (it == multi_subs_.end()) {
             std::vector<BExprP> corr;
             LOGOS_TRY(auto plan, query(*sq.query(), &s, &corr));
@@ -872,7 +874,7 @@ Expected<BExprP> Binder::builtin_func(ExprRef e, Scope& s)
             sub->sub = p;
             sub->args = std::move(corr);
             set_key(*sub);
-            it = multi_subs_.emplace(&sq.ast(), sub).first;
+            it = multi_subs_.emplace(sq.id(), sub).first;
         }
         const auto& rt = record_shape_fields(it->second->type.mod);
         return call(Fn::record_field, rt[k].type, {it->second, constant(Value::of_int(TypeId::int4, int64_t(k)), SqlType{TypeId::int4})});

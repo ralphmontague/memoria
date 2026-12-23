@@ -558,25 +558,22 @@ Expected<BExprP> Binder::json_ctor(ExprRef e, Scope& s)
         // The aggregate of PostgreSQL's transformJsonArrayAgg, transformJsonObjectAgg:
         // its value as FORMAT JSON makes it (format_json), its kind by the type.
         const size_t vi = pairs ? 1 : 0;
-        auto call_ast = std::make_shared<Expr>();
-        call_ast->kind = EK::func;
-        call_ast->pos = e.pos();
-        if (pairs) call_ast->args.push_back(e.ast().args[0]);
-        auto fv = std::make_shared<Expr>();
-        fv->kind = EK::json_ctor;
-        fv->pos = e.args()[vi].pos();
-        fv->args.push_back(e.ast().args[vi]);
-        fv->json = std::make_shared<ast::JsonClause>();
-        fv->json->form = "format_json";
-        fv->json->formats.push_back(j.formats[vi]);
-        call_ast->args.push_back(fv);
+        std::vector<ExprRef> call_args;
+        if (pairs) call_args.push_back(e.args()[0]);
+        {
+            ast::JsonClause fj;
+            fj.form = "format_json";
+            fj.formats.push_back(j.formats[vi]);
+            const ExprRef v = e.args()[vi];
+            call_args.push_back(made_.json(std::array{v}, fj, v.pos()));
+        }
         TypeId kind = TypeId::json;
         if (ret) kind = ret->id == TypeId::jsonb ? TypeId::jsonb : TypeId::json;
         else {
             // The arguments' types (a jsonb one: jsonb), bound apart.
             std::vector<BExprP> xs;
-            for (const auto& a: call_ast->args) {
-                LOGOS_TRY(auto v, expr(*a, s));
+            for (ExprRef a: call_args) {
+                LOGOS_TRY(auto v, expr(a, s));
                 xs.push_back(std::move(v));
             }
             kind = out_type(xs);
@@ -586,14 +583,10 @@ Expected<BExprP> Binder::json_ctor(ExprRef e, Scope& s)
         if (pairs) name += j.unique == 1 ? "_object_agg_unique" : "_object_agg";
         else name += "_agg";
         if (absent) name += "_strict";
-        call_ast->op = name;
-        call_ast->agg_order = e.agg_order();
-        call_ast->filter = e.ast().filter;
-        call_ast->over = e.over();
         if (e.over() && !e.agg_order().empty()) {
             return sql_error_at("0A000", "aggregate ORDER BY is not implemented for window functions", e.pos());
         }
-        LOGOS_TRY(auto r, expr(*call_ast, s));
+        LOGOS_TRY(auto r, expr(made_.call_with_clauses(e, name, call_args, e.pos()), s));
         return json_returning(r, j);
     }
     if (form == "json_array" && e.query()) {
@@ -604,18 +597,11 @@ Expected<BExprP> Binder::json_ctor(ExprRef e, Scope& s)
             LOGOS_TRY(auto p, query(*e.query(), &s, &corr));
             if (p->types.size() != 1) return sql_error_at("42601", "subquery must return only one column", e.pos());
         }
-        auto col = std::make_shared<Expr>();
-        col->kind = EK::column;
-        col->pos = e.pos();
-        col->qual = "q";
-        col->text = "a";
-        auto agg = std::make_shared<Expr>();
-        agg->kind = EK::json_ctor;
-        agg->pos = e.pos();
-        agg->args.push_back(col);
-        agg->json = std::make_shared<ast::JsonClause>(j);
-        agg->json->form = "json_arrayagg";
-        agg->json->formats = {j.format};
+        const ExprRef col = made_.column("q", "a", e.pos());
+        ast::JsonClause aj = j;
+        aj.form = "json_arrayagg";
+        aj.formats = {j.format};
+        const ExprRef agg = made_.json(std::array{col}, aj, e.pos());
         auto from = std::make_shared<ast::TableRef>();
         from->kind = ast::TableRef::K::subquery;
         from->pos = e.pos();
@@ -624,22 +610,10 @@ Expected<BExprP> Binder::json_ctor(ExprRef e, Scope& s)
         from->col_aliases = {"a"};
         auto sel = std::make_shared<ast::Query>();
         sel->pos = e.pos();
-        sel->items.push_back(ast::SelectItem{agg, "", false, ""});
+        sel->items.push_back(ast::SelectItem{ExprBuilder::held(agg), "", false, ""});
         sel->from.push_back(from);
-        auto sub = std::make_shared<Expr>();
-        sub->kind = EK::subquery;
-        sub->pos = e.pos();
-        sub->query = sel;
-        auto empty = std::make_shared<Expr>();
-        empty->kind = EK::literal;
-        empty->lit = ast::Lit::string;
-        empty->text = "[]";
-        auto co = std::make_shared<Expr>();
-        co->kind = EK::func;
-        co->pos = e.pos();
-        co->op = "coalesce";
-        co->args = {sub, empty};
-        return expr(*co, s);
+        const ExprRef co_args[] = {made_.subquery(sel, e.pos()), made_.literal(ast::Lit::string, "[]", 0)};
+        return expr(made_.call("coalesce", co_args, e.pos()), s);
     }
     return sql_error("0A000", std::format("{} is not supported", form));
 }

@@ -17,6 +17,7 @@
 // written as L2 (l3::l2_of) and read back (l3::l2_to_ast), is itself, positions included. An
 // expression with a subquery is B3's: its own expressions are checked, it is not.
 
+#include "../../dsl-engine/sql/lib/analyze/expr_builder.hpp"
 #include "../../dsl-engine/sql/lib/analyze/expr_ref.hpp"
 #include "../../dsl-engine/sql/lib/analyze/l3.hpp"
 #include "sql_corpus.hpp"
@@ -363,4 +364,30 @@ TEST_CASE("sql l2: B2a, ExprRef's identity", "[sql][l2]")
     for (ExprRef a: r.args()) n += a ? 1 : 0;
     CHECK(n == 2);
     CHECK_FALSE(ExprRef{});
+}
+
+// B2b: what the binder makes. A call made again keeps its DISTINCT, clauses and position
+// and drops names; its operands are the statement's own nodes.
+TEST_CASE("sql l2: B2b, the binder's expressions", "[sql][l2]")
+{
+    auto parsed = parse_sql("SELECT count(DISTINCT a) FILTER (WHERE b) FROM t");
+    REQUIRE(parsed);
+    const ast::Expr& e = *(*parsed)[0]->query->items[0].expr;
+    ExprBuilder made;
+    const ExprRef a = ExprRef(e).args()[0];
+    const ExprRef c = made.with_call(e, "count", std::array{a});
+    CHECK(c.op() == "count");
+    CHECK(c.distinct());
+    CHECK(c.filter() == ExprRef(e).filter());
+    CHECK(c.pos() == e.pos);
+    CHECK(c.arg_names().empty());
+    CHECK(c.args()[0] == a);
+    const ExprRef b = made.binary("=", a, made.literal(ast::Lit::integer, "1", 7), 5);
+    CHECK(b.kind() == ast::EK::binary);
+    CHECK(b.args()[0] == a);
+    CHECK(b.args()[1].text() == "1");
+    CHECK(b.pos() == 5);
+    // held: the AST's containers hold it, owning nothing.
+    CHECK(ExprBuilder::held(a).use_count() == 0);
+    CHECK(ExprBuilder::held(a).get() == a.id());
 }

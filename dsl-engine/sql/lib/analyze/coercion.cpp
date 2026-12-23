@@ -117,7 +117,7 @@ Expected<BExprP> Binder::coerce(BExprP e, SqlType to)
     auto r = coerce_body(std::move(e), to);
     if (r && *r && r->get() != in) {
         if (auto it = rec_src_.find(in); it != rec_src_.end()) {
-            const ast::Expr* x = it->second.first;
+            const void* x = it->second.first;
             resolutions->coerced[x] = (*r)->type;
             rec_src_[r->get()] = {x, *r};
         }

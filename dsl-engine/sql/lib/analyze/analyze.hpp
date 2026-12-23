@@ -19,6 +19,7 @@
 #pragma once
 
 #include "../exec/exec.hpp"
+#include "expr_builder.hpp"
 #include "expr_ref.hpp"
 #include <atomic>
 #include <unordered_map>
@@ -581,7 +582,8 @@ private:
     };
     std::vector<SeenRel> seen_;
     // H-R1: a multiple-column SET's sub-SELECT, bound once for its columns.
-    std::map<const ast::Expr*, BExprP> multi_subs_;
+    std::map<const void*, BExprP> multi_subs_;
+    ExprBuilder made_;   // B2b: the expressions the binder makes
     int depth_ = 0;
     std::vector<int> from_sub_;   // levels binding a FROM subquery that is not LATERAL
     int lateral_ = 0;             // binding a LATERAL item's body
@@ -618,7 +620,7 @@ private:
     std::unordered_map<const BExpr*, std::pair<BExprP, ast::Pos>> literal_pos_;
     // M3 Q7: while a record is kept, each BExpr's node (the BExpr held: its address not
     // reused), for coerce to record the type a node is coerced to.
-    std::unordered_map<const BExpr*, std::pair<const ast::Expr*, BExprP>> rec_src_;
+    std::unordered_map<const BExpr*, std::pair<const void*, BExprP>> rec_src_;
     Expected<PlanP> cte_plan(CteDef& c);
     Expected<BExprP> resolve(std::string_view qual, std::string_view name, Scope& s, ast::Pos pos);
     Resolution last_res_{};   // resolve's (M3 Q1), while `resolutions` is set
@@ -634,7 +636,7 @@ private:
     Expected<BExprP> expr(ExprRef e, Scope& s);
     Expected<BExprP> expr_body(ExprRef e, Scope& s);
     // A ROW(...)'s x.* items as x's fields, (x).f1, (x).f2, ... (F5: ROW(OLD.*) compared).
-    Expected<ast::ExprP> row_stars(const ast::Expr& row, Scope& s);
+    Expected<ExprRef> row_stars(ExprRef row, Scope& s);
     Expected<BExprP> column(ExprRef e, Scope& s);
     Expected<BExprP> func(ExprRef e, Scope& s);
     Expected<BExprP> builtin_func(ExprRef e, Scope& s);
@@ -644,7 +646,7 @@ private:
     Expected<BExprP> user_func(ExprRef e, Scope& s, bool proc_call, Error* builtin = nullptr);
     // A call with named or VARIADIC arguments as one with positional ones (PostgreSQL's
     // parameters' names and defaults); nullopt when it has none.
-    Expected<std::optional<ast::Expr>> named_args(const ast::Expr& e, Scope& s);
+    Expected<ExprRef> named_args(ExprRef e, Scope& s);
     Expected<BExprP> window(ExprRef e, Scope& s);
     Expected<void> agg_type(AggSpec& spec, std::string_view name);
     // G18: an ordered-set or hypothetical-set aggregate (WITHIN GROUP), or its misuse.
@@ -702,7 +704,7 @@ private:
     Expected<BExprP> array_expr(ExprRef e, Scope& s);
     Expected<BExprP> subscript_one(BExprP a, ExprRef e, Scope& s);
     Expected<bool> subscripts_as_series(std::vector<BExprP>& args);
-    Expected<BExprP> array_assignment(BExprP a, BExprP v, std::span<const ast::ExprP> subs, const std::string& col, Scope& s);
+    Expected<BExprP> array_assignment(BExprP a, BExprP v, std::span<const ExprRef> subs, const std::string& col, Scope& s);
     Expected<BExprP> any_all_rest(ExprRef e, BExprP x, BExprP a, Scope& s);
     Expected<BExprP> array_func(const std::string& name, std::vector<BExprP>& args, bool& found);
     Expected<BExprP> coerce(BExprP e, SqlType to);

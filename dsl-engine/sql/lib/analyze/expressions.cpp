@@ -35,8 +35,8 @@ Expected<BExprP> Binder::expr(ExprRef e, Scope& s)
     }
     if (origin_pos && r && *r && e.pos()) [[unlikely]] origin_pos->try_emplace(r->get(), uint32_t(e.pos()));   // S6
     if (resolutions && r && *r) [[unlikely]] {   // M3 Q7: its type, and its node for coerce
-        resolutions->types[&e.ast()] = (*r)->type;
-        rec_src_[r->get()] = {&e.ast(), *r};
+        resolutions->types[e.id()] = (*r)->type;
+        rec_src_[r->get()] = {e.id(), *r};
     }
     if (r && e.kind() == EK::literal && e.lit() == Lit::string && e.pos()) {
         literal_pos_[r->get()] = {*r, e.pos()};   // an untyped literal's input error points at it
@@ -167,10 +167,10 @@ Expected<BExprP> Binder::expr_body(ExprRef e, Scope& s)
         }
         case EK::binary: {
             if (e.args()[0].kind() == EK::row && e.args()[1].kind() == EK::row) {
-                LOGOS_TRY(auto l, row_stars(e.args()[0].ast(), s));
-                LOGOS_TRY(auto r, row_stars(e.args()[1].ast(), s));
-                LOGOS_TRY(auto x, row_compare(e.op(), *l, *r));
-                return expr(*x, s);
+                LOGOS_TRY(auto l, row_stars(e.args()[0], s));
+                LOGOS_TRY(auto r, row_stars(e.args()[1], s));
+                LOGOS_TRY(auto x, row_compare(made_, e.op(), l, r));
+                return expr(x, s);
             }
             if (e.args()[0].kind() == EK::row || e.args()[1].kind() == EK::row) {
                 // A row constructor against a subquery: the row's items with its
@@ -300,11 +300,10 @@ Expected<BExprP> Binder::expr_body(ExprRef e, Scope& s)
                         if (!p) break;
                         base = p;
                     }
-                    Expr inner = e.ast();
-                    inner.type = base->base_name;
-                    inner.type.name += dims;
-                    inner.type.pos = e.type().pos;
-                    LOGOS_TRY(auto v, expr(inner, s));
+                    TypeName bt = base->base_name;
+                    bt.name += dims;
+                    bt.pos = e.type().pos;
+                    LOGOS_TRY(auto v, expr(made_.with_type(e, bt), s));
                     if (e.args()[0].kind() == EK::literal && e.args()[0].lit() == Lit::string) {
                         LOGOS_TRY_VOID(literal_domain_check(v, d->oid, true, e.args()[0].pos()));
                     }
@@ -320,10 +319,9 @@ Expected<BExprP> Binder::expr_body(ExprRef e, Scope& s)
                     if (!p) break;
                     base = p;
                 }
-                Expr inner = e.ast();
-                inner.type = base->base_name;
-                inner.type.pos = e.type().pos;
-                LOGOS_TRY(auto v, expr(inner, s));
+                TypeName bt = base->base_name;
+                bt.pos = e.type().pos;
+                LOGOS_TRY(auto v, expr(made_.with_type(e, bt), s));
                 return domain_checked(std::move(v), *d);
             }
             if (e.args()[0].kind() == EK::array && !e.args()[0].query() && e.type().name.ends_with("[]")) {
@@ -332,27 +330,19 @@ Expected<BExprP> Binder::expr_body(ExprRef e, Scope& s)
                 TypeName et = e.type();
                 et.name.resize(et.name.size() - 2);
                 bool any = false;
-                std::function<ast::ExprP(const ast::ExprP&)> typed = [&](const ast::ExprP& x) -> ast::ExprP {
-                    if (x->kind == EK::array && !x->query) {
-                        auto c = std::make_shared<Expr>(*x);
-                        for (auto& a: c->args) a = typed(a);
-                        return c;
+                std::function<ExprRef(ExprRef)> typed = [&](ExprRef x) -> ExprRef {
+                    if (!x) return x;
+                    if (x.kind() == EK::array && !x.query()) {
+                        std::vector<ExprRef> as;
+                        for (ExprRef a: x.args()) as.push_back(typed(a));
+                        return made_.with_args(x, as);
                     }
-                    if (x->kind != EK::literal || x->lit != ast::Lit::string) return x;
+                    if (x.kind() != EK::literal || x.lit() != ast::Lit::string) return x;
                     any = true;
-                    auto c = std::make_shared<Expr>();
-                    c->kind = EK::cast;
-                    c->pos = x->pos;
-                    c->type = et;
-                    c->args = {x};
-                    return c;
+                    return made_.cast(x, et, x.pos());
                 };
-                auto arr = typed(e.ast().args[0]);
-                if (any) {
-                    Expr outer = e.ast();
-                    outer.args = {arr};
-                    return expr(outer, s);
-                }
+                const ExprRef arr = typed(e.args()[0]);
+                if (any) return expr(made_.with_args(e, std::array{arr}), s);
             }
             if (e.args()[0].kind() == EK::row
                 && std::ranges::none_of(e.args()[0].args(), [](ExprRef x) { return x.kind() == EK::column && x.star(); })) {
@@ -555,29 +545,13 @@ Expected<BExprP> Binder::expr_body(ExprRef e, Scope& s)
         case EK::in_list: {
             if (e.args()[0].kind() == EK::row) {
                 // (a, b) IN ((1, 2), ...): the rows' equalities ORed.
-                ast::ExprP any;
+                ExprRef any;
                 for (size_t i = 1; i < e.args().size(); i++) {
-                    LOGOS_TRY(auto eq, row_compare("=", e.args()[0].ast(), e.args()[i].ast()));
-                    if (!any) {
-                        any = eq;
-                        continue;
-                    }
-                    auto o = std::make_shared<Expr>();
-                    o->kind = EK::binary;
-                    o->op = "or";
-                    o->pos = e.pos();
-                    o->args = {any, eq};
-                    any = o;
+                    LOGOS_TRY(auto eq, row_compare(made_, "=", e.args()[0], e.args()[i]));
+                    any = any ? made_.binary("or", any, eq, e.pos()) : eq;
                 }
-                if (e.negated()) {
-                    auto n = std::make_shared<Expr>();
-                    n->kind = EK::unary;
-                    n->op = "not";
-                    n->pos = e.pos();
-                    n->args = {any};
-                    any = n;
-                }
-                return expr(*any, s);
+                if (e.negated()) any = made_.unary("not", any, e.pos());
+                return expr(any, s);
             }
             std::vector<BExprP> all;
             for (const auto& a: e.args()) {
@@ -687,29 +661,23 @@ Expected<BExprP> Binder::expr_body(ExprRef e, Scope& s)
 // A comparison of row values as the comparisons of their items: = an AND, <> an
 // OR, an order lexicographic (PostgreSQL's: the first unequal pair decides, a NULL
 // there makes it NULL).
-Expected<ast::ExprP> row_compare(std::string_view op, const Expr& a, const Expr& b)
+Expected<ExprRef> row_compare(ExprBuilder& made, std::string_view op, ExprRef a, ExprRef b)
 {
-    if (a.kind != EK::row || b.kind != EK::row) {
+    if (a.kind() != EK::row || b.kind() != EK::row) {
         return sql_error("42601", "a row value is compared with a row value of as many items");
     }
-    if (a.args.size() != b.args.size()) {
+    if (a.args().size() != b.args().size()) {
         return sql_error("42601", "unequal number of entries in row expressions");
     }
-    if (a.args.empty()) {
+    if (a.args().empty()) {
         return sql_error("0A000", "cannot compare rows of zero length");
     }
-    auto bin = [&](std::string_view o, ast::ExprP x, ast::ExprP y) {
-        auto e = std::make_shared<Expr>();
-        e->kind = EK::binary;
-        e->op = std::string(o);
-        e->pos = a.pos;
-        e->args = {std::move(x), std::move(y)};
-        return e;
-    };
-    const size_t n = a.args.size();
+    auto bin = [&](std::string_view o, ExprRef x, ExprRef y) { return made.binary(o, x, y, a.pos()); };
+    const auto as = a.args(), bs = b.args();
+    const size_t n = as.size();
     if (op == "=" || op == "<>") {
-        ast::ExprP r = bin(op, a.args[0], b.args[0]);
-        for (size_t i = 1; i < n; i++) r = bin(op == "=" ? "and" : "or", r, bin(op, a.args[i], b.args[i]));
+        ExprRef r = bin(op, as[0], bs[0]);
+        for (size_t i = 1; i < n; i++) r = bin(op == "=" ? "and" : "or", r, bin(op, as[i], bs[i]));
         return r;
     }
     if (op != "<" && op != "<=" && op != ">" && op != ">=") {
@@ -717,10 +685,10 @@ Expected<ast::ExprP> row_compare(std::string_view op, const Expr& a, const Expr&
     }
     // From the last pair: r_i = a_i <s b_i OR (a_i = b_i AND r_{i+1}); the last
     // pair takes the operator itself (<= and >= include equality).
-    const std::string strict(op.substr(0, 1));
-    ast::ExprP r = bin(op, a.args[n - 1], b.args[n - 1]);
+    const std::string_view strict = op.substr(0, 1);
+    ExprRef r = bin(op, as[n - 1], bs[n - 1]);
     for (size_t i = n - 1; i-- > 0;) {
-        r = bin("or", bin(strict, a.args[i], b.args[i]), bin("and", bin("=", a.args[i], b.args[i]), r));
+        r = bin("or", bin(strict, as[i], bs[i]), bin("and", bin("=", as[i], bs[i]), r));
     }
     return r;
 }
@@ -1444,132 +1412,109 @@ const std::vector<NamedParams>& named_params()
 }
 }   // namespace binder_impl
 
-Expected<std::optional<Expr>> Binder::named_args(const Expr& e, Scope& s)
+Expected<ExprRef> Binder::named_args(ExprRef e, Scope& s)
 {
-    if (e.arg_names.empty() && e.variadic < 0) return std::optional<Expr>{};
-    const std::string& name = e.op;
+    if (e.arg_names().empty() && e.variadic() < 0) return e;
+    const std::string_view name = e.op();
+    const auto args = e.args();
+    const auto& names = e.arg_names();
     // parse_func.c's checks of the names.
     bool named = false;
-    for (size_t i = 0; i < e.arg_names.size(); i++) {
-        if (e.arg_names[i].empty()) {
-            if (named) return sql_error_at("42601", "positional argument cannot follow named argument", uint32_t(e.args[i]->pos));
+    for (size_t i = 0; i < names.size(); i++) {
+        if (names[i].empty()) {
+            if (named) return sql_error_at("42601", "positional argument cannot follow named argument", uint32_t(args[i].pos()));
             continue;
         }
         named = true;
         for (size_t j = 0; j < i; j++) {
-            if (e.arg_names[j] == e.arg_names[i]) {
-                return sql_error_at("42601", std::format("argument name \"{}\" used more than once", e.arg_names[i]),
-                                    uint32_t(e.arg_name_pos[i]));
+            if (names[j] == names[i]) {
+                return sql_error_at("42601", std::format("argument name \"{}\" used more than once", names[i]),
+                                    uint32_t(e.arg_name_pos()[i]));
             }
         }
     }
     // The signature PostgreSQL's message shows: the types, the names.
     auto missing = [&](std::string_view detail) -> Unexpected {
         std::string sig = std::string(name) + "(";
-        for (size_t i = 0; i < e.args.size(); i++) {
-            auto b = expr(*e.args[i], s);
+        for (size_t i = 0; i < args.size(); i++) {
+            auto b = expr(args[i], s);
             if (i) sig += ", ";
-            if (i < e.arg_names.size() && !e.arg_names[i].empty()) sig += e.arg_names[i] + " => ";
-            if (int(i) == e.variadic) sig += "VARIADIC ";
+            if (i < names.size() && !names[i].empty()) sig += names[i] + " => ";
+            if (int(i) == e.variadic()) sig += "VARIADIC ";
             sig += b ? tname((*b)->type) : std::string("unknown");
         }
         return sql_error_detail_hint("42883", std::format("function {}) does not exist", sig), detail,
                                      detail.starts_with("No function of that name accepts the given argument types")
                                          ? "You might need to add explicit type casts." : "");
     };
-    Expr r = e;
-    r.arg_names.clear();
-    r.variadic = -1;
-    if (e.variadic >= 0) {
-        if (e.variadic + 1 != int(e.args.size()) || named) {
+    if (e.variadic() >= 0) {
+        if (e.variadic() + 1 != int(args.size()) || named) {
             return missing("No function of that name accepts the given argument types.");
         }
         // A function whose last parameter is variadic, its array given whole: the
         // engine's form of the same call.
         // The operands cast to the function's parameters' types, as its call would.
-        auto op = [&](std::string o, std::string_view t0) {
-            Expr b;
-            b.kind = EK::binary;
-            b.pos = e.pos;
-            b.op = std::move(o);
-            for (auto [a, t]: {std::pair{e.args[0], std::string(t0)}, std::pair{e.args[1], std::string("text[]")}}) {
-                auto c = std::make_shared<Expr>();
-                c->kind = EK::cast;
-                c->pos = a->pos;
-                c->args = {a};
-                c->type.name = t;
-                b.args.push_back(std::move(c));
-            }
-            return b;
+        auto op = [&](std::string_view o, std::string_view t0) {
+            TypeName t0n, arr;
+            t0n.name = std::string(t0);
+            arr.name = "text[]";
+            return made_.binary(o, made_.cast(args[0], t0n, args[0].pos()), made_.cast(args[1], arr, args[1].pos()), e.pos());
         };
-        if (name == "jsonb_delete" && e.args.size() == 2) return std::optional<Expr>{op("-", "jsonb")};
-        if ((name == "json_extract_path" || name == "jsonb_extract_path") && e.args.size() == 2) {
-            return std::optional<Expr>{op("#>", name.starts_with("jsonb") ? "jsonb" : "json")};
+        if (name == "jsonb_delete" && args.size() == 2) return op("-", "jsonb");
+        if ((name == "json_extract_path" || name == "jsonb_extract_path") && args.size() == 2) {
+            return op("#>", name.starts_with("jsonb") ? "jsonb" : "json");
         }
-        if ((name == "json_extract_path_text" || name == "jsonb_extract_path_text") && e.args.size() == 2) {
-            return std::optional<Expr>{op("#>>", name.starts_with("jsonb") ? "jsonb" : "json")};
+        if ((name == "json_extract_path_text" || name == "jsonb_extract_path_text") && args.size() == 2) {
+            return op("#>>", name.starts_with("jsonb") ? "jsonb" : "json");
         }
-        if ((name == "concat" && e.args.size() == 1) || (name == "concat_ws" && e.args.size() == 2)) {
+        if ((name == "concat" && args.size() == 1) || (name == "concat_ws" && args.size() == 2)) {
             // concat's NULLs skipped, as array_to_string's.
-            r.op = "array_to_string";
-            if (name == "concat") {
-                auto sep = std::make_shared<Expr>();
-                sep->kind = EK::literal;
-                sep->lit = Lit::string;
-                sep->pos = e.pos;
-                r.args.push_back(std::move(sep));
-            }
-            else {
-                std::swap(r.args[0], r.args[1]);
-            }
-            return std::optional<Expr>{std::move(r)};
+            std::vector<ExprRef> xs(args.begin(), args.end());
+            if (name == "concat") xs.push_back(made_.literal(Lit::string, "", e.pos()));
+            else std::swap(xs[0], xs[1]);
+            return made_.with_call(e, "array_to_string", xs);
         }
-        if (auto rt = range_type_named(st_, name); rt && rt->id == TypeId::multirange && e.args.size() == 1) {
+        if (auto rt = range_type_named(st_, name); rt && rt->id == TypeId::multirange && args.size() == 1) {
             // G14: a multirange's constructor given its ranges' array.
-            r.op = "\x01multirange_array";
-            r.text = name;
-            return std::optional<Expr>{std::move(r)};
+            const ExprRef a = args[0];
+            return made_.with_call(e, "\x01multirange_array", std::array{a}, name);
         }
         return sql_error("0A000", std::format("VARIADIC arguments of {} are not supported", name));
     }
     const auto& table = named_params();
-    const auto it = std::ranges::find(table, std::string_view(name), &NamedParams::fn);
+    const auto it = std::ranges::find(table, name, &NamedParams::fn);
     if (it == table.end()) return missing("No function of that name accepts the given argument names.");
     const auto& ps = it->params;
     size_t positional = 0;
-    while (positional < e.arg_names.size() && e.arg_names[positional].empty()) positional++;
-    if (e.args.size() > ps.size()) return missing("No function of that name accepts the given number of arguments.");
-    std::vector<ExprP> slots(ps.size());
-    for (size_t i = 0; i < positional; i++) slots[i] = e.args[i];
-    for (size_t i = positional; i < e.args.size(); i++) {
-        const auto p = std::ranges::find(ps, std::string_view(e.arg_names[i]), &std::pair<std::string_view, std::string_view>::first);
+    while (positional < names.size() && names[positional].empty()) positional++;
+    if (args.size() > ps.size()) return missing("No function of that name accepts the given number of arguments.");
+    std::vector<ExprRef> slots(ps.size());
+    for (size_t i = 0; i < positional; i++) slots[i] = args[i];
+    for (size_t i = positional; i < args.size(); i++) {
+        const auto p = std::ranges::find(ps, std::string_view(names[i]), &std::pair<std::string_view, std::string_view>::first);
         if (p == ps.end()) return missing("No function of that name accepts the given argument names.");
         const size_t k = size_t(p - ps.begin());
         if (k < positional) return missing("In the closest available match, an argument was specified both positionally and by name.");
-        slots[k] = e.args[i];
+        slots[k] = args[i];
     }
     size_t last = 0;
     for (size_t k = 0; k < slots.size(); k++) {
         if (slots[k]) last = k + 1;
     }
-    r.args.clear();
+    std::vector<ExprRef> xs;
     for (size_t k = 0; k < last; k++) {
         if (!slots[k]) {
             const auto d = ps[k].second;
             if (d.empty()) return missing("In the closest available match, not all required arguments were supplied.");
-            auto lit = std::make_shared<Expr>();
-            lit->kind = EK::literal;
-            lit->pos = e.pos;
-            lit->lit = d[0] == 's' ? Lit::string : d[0] == 'b' ? Lit::boolean : d[0] == 'i' ? Lit::integer : Lit::decimal;
-            lit->text = std::string(d.substr(2));
-            slots[k] = std::move(lit);
+            const Lit kind = d[0] == 's' ? Lit::string : d[0] == 'b' ? Lit::boolean : d[0] == 'i' ? Lit::integer : Lit::decimal;
+            slots[k] = made_.literal(kind, d.substr(2), e.pos());
         }
-        r.args.push_back(slots[k]);
+        xs.push_back(slots[k]);
     }
     for (size_t k = last; k < ps.size(); k++) {
         if (ps[k].second.empty()) return missing("In the closest available match, not all required arguments were supplied.");
     }
-    return std::optional<Expr>{std::move(r)};
+    return made_.with_call(e, name, xs);
 }
 }   // namespace memoria::sql
 

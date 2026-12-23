@@ -1,6 +1,6 @@
 # The binder reads Writ (M4)
 
-Status: draft 2026-12-23, decided under the standing instruction (B0, B1 built; B2a under way). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
+Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
 (section 3): `sql_lower` becomes the normaliser (Writ to Writ), the binder reads L2 and
 writes L3, and `ast.hpp` is removed. The decisions below were made under the standing
 instruction to choose by the recommendations; nothing is built yet.
@@ -149,6 +149,22 @@ do the places that copy a node to change it. `text()`, `qual()` and `op()` retur
 `string_view`s. The handle's address is refused (`= delete` with its message): a map keyed
 by `&e` would key by the handle. The prepare probes do not move (point 147.53 → 147.50 K,
 update 69.71 → 69.69 K, view 274.28 → 274.35 K, join3 646.60 → 646.77 K).
+
+**B2a's rest and B2b (2026-12-23).** The binder's entries (`bind_scalar`, `bind_over_*`,
+`bind_check_over`, `bind_index_part`, `bind_table_check`, `bind_policy_expr`) and walkers
+(`first_subquery`, `expr_has_subquery`, `col_name`, `leftmost_pos`, ...) take `ExprRef`;
+`text()`, `qual()`, `op()` are `string_view`s and `resolve`, `missing_rte`, `user_named`,
+`agg_type` take them. `lib/analyze/expr_builder.hpp`: what the binder makes goes through
+`Binder::made_`, an `ExprBuilder` (`literal`, `column`, `unary`, `binary`, `cast`, `field`,
+`call`, `json`, `subquery`; `with_args`, `with_type`, `with_call`, `call_with_clauses`,
+`copy`), which owns its nodes for the binder's life: a cast to a domain's base type, the
+typed literals of `ARRAY[...]::t[]`, a row comparison's pairs and a row `IN` list's
+disjunction (`row_compare`), `row_stars`, `named_args` (now an `ExprRef`), a SQL/JSON
+aggregate's call and `JSON_ARRAY(query)`'s, a FROM function's call, an array assignment's
+subscripts. `ExprBuilder::held` gives an AST container (a query's item) a node without
+owning it, until B3. The binder's maps (`multi_subs_`, the record's) key by `id()`. Left:
+`domain_check_over` (a DDL helper, B5's). The prepare probes do not move (point 147.53 K,
+update 69.70 K, view 274.15 K, join3 646.45 K, insert 43.52 K).
 
 **What does not change in M4.** `BExpr` and `Plan` stay the binder's output (M5 puts L4
 between the binder and the row engine); the catalog's format number stays 2 unless a stage

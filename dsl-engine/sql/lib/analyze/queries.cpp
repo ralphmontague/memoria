@@ -1129,12 +1129,12 @@ Expected<PlanP> Binder::bind_query_checked(const Query& q)
     return p;
 }
 
-Expected<BExprP> Binder::array_assignment(BExprP a, BExprP v, std::span<const ast::ExprP> subs, const std::string& col, Scope& s)
+Expected<BExprP> Binder::array_assignment(BExprP a, BExprP v, std::span<const ExprRef> subs, const std::string& col, Scope& s)
 {
     if (a->type.id != TypeId::array) {
         return sql_error("42804", std::format("cannot subscript type {} because it does not support subscripting", tname(a->type)));
     }
-    const bool slice = std::ranges::any_of(subs, [](const auto& x) { return x->star; });
+    const bool slice = std::ranges::any_of(subs, [](ExprRef x) { return x.star(); });
     if (subs.size() > size_t(MaxArrayDims)) {
         return sql_error("54000", std::format("number of array dimensions ({}) exceeds the maximum allowed ({})", subs.size(), MaxArrayDims));
     }
@@ -1145,29 +1145,28 @@ Expected<BExprP> Binder::array_assignment(BExprP a, BExprP v, std::span<const as
             auto err = sql_error_detail_hint("42804", std::format("subscripted assignment to \"{}\" requires type {} but expression is of type {}", col,
                                                                      tname(want), tname(v->type)),
                                                 "", "You will need to rewrite or cast the expression.");
-            if (subs.empty() || !subs[0]->pos) return err;
-            return Unexpected(with_position(std::move(err.error()), uint32_t(subs[0]->pos)));
+            if (subs.empty() || !subs[0].pos()) return err;
+            return Unexpected(with_position(std::move(err.error()), uint32_t(subs[0].pos())));
         }
         LOGOS_TRY(v, std::move(c));
     }
     std::vector<BExprP> args{a, v};
-    auto bound = [&](const ast::ExprP& x) -> Expected<BExprP> {
+    auto bound = [&](ExprRef x) -> Expected<BExprP> {
         if (!x) return constant(Value::of_int(TypeId::int8, ArrayNoBound), SqlType{TypeId::int8});
-        LOGOS_TRY(auto i, expr(*x, s));
+        LOGOS_TRY(auto i, expr(x, s));
         return subscript_int(i);
     };
-    for (const auto& xp: subs) {
-        const auto& x = *xp;
-        if (slice && !x.star) {   // i as 1:i
+    for (ExprRef x: subs) {
+        if (slice && !x.star()) {   // i as 1:i
             args.push_back(constant(Value::of_int(TypeId::int4, 1), SqlType{TypeId::int4}));
-            LOGOS_TRY(auto i, bound(x.args[0]));
+            LOGOS_TRY(auto i, bound(x.args()[0]));
             args.push_back(i);
             continue;
         }
-        LOGOS_TRY(auto lo, bound(x.args[0]));
+        LOGOS_TRY(auto lo, bound(x.args()[0]));
         args.push_back(lo);
         if (slice) {
-            LOGOS_TRY(auto hi, bound(x.args[1]));
+            LOGOS_TRY(auto hi, bound(x.args()[1]));
             args.push_back(hi);
         }
     }
@@ -1181,7 +1180,8 @@ Expected<BExprP> Binder::bind_array_assignment(SqlType type, BExprP v, std::span
     s.no_aggs = "VALUES";
     // H-R8: t(a[1], a[2]): the earlier item's array the later's base.
     if (!base) base = constant(Value::null_of(type.id), type);
-    return array_assignment(std::move(base), std::move(v), subs, col, s);
+    const std::vector<ExprRef> refs(subs.begin(), subs.end());
+    return array_assignment(std::move(base), std::move(v), refs, col, s);
 }
 
 // G12: generate_subscripts(a, d[, reverse]) as generate_series(lower, upper)
