@@ -162,6 +162,9 @@ Expected<logos::writ::WritCtr> table_def(const Table& t, const Catalog& c);
 // SQL, containers, a partition's parent and bound the caller's). A column of a domain
 // without a DEFAULT of its own takes its domain's (column_domain's rule).
 Expected<void> table_from_def(const logos::writ::Object& def, const Catalog& c, Table& t);
+// S4d: a partition's bound as its definition keeps it, as its SQL writes it (FOR VALUES ...
+// | DEFAULT); none: a definition of no partition, or one written before S4d.
+std::optional<std::string> partition_bound_text(const logos::writ::Object& def);
 // Where two definitions differ (L4's check): "" when they are one.
 std::string table_def_diff(const logos::writ::Object& a, const logos::writ::Object& b);
 

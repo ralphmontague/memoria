@@ -1111,21 +1111,29 @@ Expected<std::shared_ptr<Table>> partition_table_of(const Table& parent, const s
     t->natts = parent.natts;
     for (auto& c: t->cols) {
         if (c.not_null && c.nn_name.empty()) c.nn_name = std::format("{}_{}_not_null", parent.name, c.name);
+        c.own_nn = c.own_default = false;   // (S4d: its parent's own options, inherited, not its)
     }
     for (const auto& cd: s.columns) {
         // (One not the parent's: a column the parent's ALTER renamed, its
-        // partitions' SQL rewritten next: each_partition_own.)
-        const int c = t->find(cd.name);
+        // partitions' SQL rewritten next: each_partition_own. S4d: the column of
+        // its attnum in the table before, its own options then the table's.)
+        int c = t->find(cd.name);
+        if (c < 0 && old) {
+            const int oc = old->find(cd.name);
+            if (oc >= 0) c = column_at(*t, attnum_of(*old, size_t(oc)));
+        }
         if (c < 0) continue;
         auto& col = t->cols[size_t(c)];
         if (cd.not_null) {
             col.not_null = true;
             col.nn_name = cd.nn_name.empty() ? std::format("{}_{}_not_null", s.name, cd.name) : cd.nn_name;
+            col.own_nn = true;
         }
         if (cd.default_) {
             // A NULL literal: none (ALTER COLUMN DROP DEFAULT of a partition's own).
             col.default_ = default_of(cd.default_);
             col.domain_default = false;
+            col.own_default = true;
         }
     }
     // P1c2b: its keys, its SQL's (each named; those attached to its parent's
@@ -1637,6 +1645,105 @@ std::string partition_own_sql(const std::vector<ast::ColumnDef>& cols, const std
         r += std::format("{}CONSTRAINT {} CHECK ({}){}", r.empty() ? "" : ", ", sql_ident(k.name), expr_text(*k.expr), k.not_valid ? " NOT VALID" : "");
     }
     return r.empty() ? r : "(" + r + ") ";
+}
+
+// S4d: a partition's own column options and CHECKs, from its table (its names now).
+PartitionOwn partition_own_of(const Table& t)
+{
+    PartitionOwn r;
+    for (const auto& c: t.cols) {
+        if (!c.own_nn && !c.own_default) continue;
+        ast::ColumnDef o;
+        o.name = c.name;
+        o.options_only = true;
+        if (c.own_nn) {
+            o.not_null = true;
+            o.nn_name = c.nn_name;
+        }
+        if (c.own_default) {
+            if (c.default_) o.default_ = c.default_;
+            else {   // DEFAULT NULL: the parent's overridden
+                auto d = std::make_shared<ast::Expr>();
+                d->kind = ast::EK::literal;
+                d->lit = ast::Lit::null;
+                d->text = "NULL";
+                o.default_ = d;
+            }
+        }
+        r.cols.push_back(std::move(o));
+    }
+    for (const auto& k: t.checks) {
+        if (k.local) r.checks.push_back(ast::CheckDef{k.name, k.expr, !k.validated});
+    }
+    return r;
+}
+
+namespace {
+
+// A bound's value as create_partition writes it: a literal quoted, MINVALUE, MAXVALUE, NULL.
+std::string bound_value_sql(const ast::Expr& e)
+{
+    if (e.kind == ast::EK::column && e.qual.empty() && (e.text == "minvalue" || e.text == "maxvalue")) {
+        return e.text == "minvalue" ? "MINVALUE" : "MAXVALUE";
+    }
+    std::string text;
+    if (e.kind == ast::EK::literal) {
+        if (e.lit == ast::Lit::null) return "NULL";
+        text = e.text;
+    }
+    else if (e.kind == ast::EK::unary && e.op == "-" && e.args.size() == 1 && e.args[0]->kind == ast::EK::literal) {
+        text = "-" + e.args[0]->text;
+    }
+    else {
+        return expr_text(e);
+    }
+    std::string r = "'";
+    for (char c: text) {
+        if (c == '\'') r += '\'';
+        r += c;
+    }
+    return r + "'";
+}
+
+}   // namespace
+
+std::string partition_bound_sql(const ast::PartBoundDef& b)
+{
+    auto list = [](const std::vector<ast::ExprP>& es) {
+        std::string r;
+        for (size_t i = 0; i < es.size(); i++) r += (i ? ", " : "") + bound_value_sql(*es[i]);
+        return r;
+    };
+    switch (b.kind) {
+        case 'l': return "FOR VALUES IN (" + list(b.values) + ")";
+        case 'r': return "FOR VALUES FROM (" + list(b.lower) + ") TO (" + list(b.upper) + ")";
+        case 'h': {
+            int64_t m = 0, r = 0;
+            for (const auto& [name, val]: b.hash) {
+                if (name == "modulus") m = val.first;
+                else if (name == "remainder") r = val.first;
+            }
+            return std::format("FOR VALUES WITH (MODULUS {}, REMAINDER {})", m, r);
+        }
+        default: return "DEFAULT";
+    }
+}
+
+std::string partition_sql(const Table& t, std::string_view schema, const Table& parent, std::string_view parent_schema,
+                          const std::string* own, const ast::PartSpecDef* spec, const std::string* bound)
+{
+    std::string r = std::format("CREATE {}TABLE {}.{} PARTITION OF {}.{} ", t.unlogged ? "UNLOGGED " : "", sql_ident(schema), sql_ident(t.name),
+                                sql_ident(parent_schema), sql_ident(parent.name));
+    if (own) r += *own;
+    else {
+        const auto o = partition_own_of(t);
+        r += partition_own_sql(o.cols, o.checks, partition_keys_sql(t));
+    }
+    if (bound) r += *bound;
+    else if (t.part_bound) r += partition_bound_sql(*t.part_bound);
+    if (spec) r += part_spec_sql(*spec);
+    else if (t.part_spec) r += part_spec_sql(*t.part_spec);
+    return r;
 }
 
 // P1c1: a partition's SQL with its own options and CHECKs `own` (partition_own_sql's)

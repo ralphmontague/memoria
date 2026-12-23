@@ -364,6 +364,8 @@ Expected<lw::WritCtr> table_def_of(const Table& t, const Catalog& c)
     Table r;
     r.name = t.name;
     LOGOS_TRY_VOID(l3::table_from_def(d->root_object(), c, r));
+    r.part_parent = t.part_parent;   // (S4d: a bound is read back as its SQL, by the load)
+    r.part_bound = t.part_bound;
     LOGOS_TRY(auto rd, l3::table_def(r, c));
     if (auto diff = l3::table_def_diff(d->root_object(), rd.root_object()); !diff.empty()) {
         return sql_error("XX000", std::format("table {}: its definition read back is another: {}", t.name, diff));
@@ -2268,9 +2270,16 @@ Expected<void> Storage::refresh_partitions(uint64_t oid)
         if (x->part_parent == oid) kids.push_back(k);
     }
     if (!parent) return {};
+    auto schema_named = [&](uint64_t oid) {
+        for (const auto& [n, sc]: m.wcat().schemas) {
+            if (sc == oid) return n;
+        }
+        return std::string("public");
+    };
     for (const auto& k: kids) {
         auto old = m.wcat().tables.at(k);
-        LOGOS_TRY(auto stmts, parse_sql(old->sql));
+        // S4d: its SQL from its table (its own options with the names now), not the text it had.
+        LOGOS_TRY(auto stmts, parse_sql(ddl_impl::partition_sql(*old, schema_named(old->schema), *parent, schema_named(parent->schema))));
         if (stmts.size() != 1 || !stmts[0]->part_bound) return sql_error("XX000", std::format("partition \"{}\": its SQL does not parse", old->name));
         LOGOS_TRY(auto nt, partition_table_of(*parent, stmts[0], nullptr, old.get()));
         Impl::keep_partition_state(*nt, *old);

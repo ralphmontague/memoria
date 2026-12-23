@@ -1,7 +1,7 @@
 # Stored expressions as resolved trees (M2)
 
-Status: draft 2026-12-22, being built: S1, S2, S3, S4a, S4b, S4c, S5, S6a and S6b built;
-S4d, S6b2 and S6c after M3 (section 4, S6); S4c and S6 approved 2026-12-22 (M2 of
+Status: draft 2026-12-22, being built: S1, S2, S3, S4a, S4b, S4c, S4d, S5, S6a and S6b
+built; S6b2 and S6c next (section 4, S6); S4c and S6 approved 2026-12-22 (M2 of
 [sql-architecture-design.md](sql-architecture-design.md); the IRs per
 [sql-ir-design.md](sql-ir-design.md)).
 
@@ -416,6 +416,65 @@ Each step leaves the suite green.
        differs (rows.cpp sees only `internal.hpp`'s new declarations). Neither
        moving `Catalog::catalog_format` nor taking `table_marker` out of line
        changed it.
+
+   **S4d, a partition's bound and own options in its definition: design 2026-12-22.**
+   - **The bug.** A partition's own column options and CHECKs (`p1 PARTITION OF p (b
+     DEFAULT d(), CONSTRAINT k CHECK (...))`) are kept twice: in its table (its
+     definition, by RID since S4b) and in `part_stmt`, the parse of its generated SQL.
+     Every rebuild of the partition reads them from the second: `refresh_partitions`
+     (any ALTER of the parent) parses the partition's SQL, `each_partition_own` and
+     `set_partition_keys` splice into it. The text names objects by name and is
+     rewritten only for its parent's column renames. So `ALTER FUNCTION d RENAME TO
+     d2; ALTER TABLE p ADD COLUMN z int; INSERT INTO p1 (a) VALUES (1)` fails with
+     `function d() does not exist`, in the session and after an open alike.
+   - **Own options from the table.** `Column` knows which of its options are the
+     partition's own: `own_nn` (its NOT NULL), `own_default` (its DEFAULT; one of NULL,
+     `default_` empty, overrides the parent's). `partition_table_of` sets them from the
+     statement and clears those copied from its parent's columns.
+     `partition_own_of(t)` gives the own column options and CHECKs (`local`) as the
+     ASTs of the table now. It replaces every read of `part_stmt->columns` and
+     `->checks`.
+   - **The SQL from the table.** `partition_sql(catalog, t, parent)` writes `CREATE
+     [UNLOGGED ]TABLE s.c PARTITION OF s.p [(own) ]FOR VALUES ... [PARTITION BY ...]`
+     from the table with the names now: its own options, its bound, its partition key.
+     `refresh_partitions`, `set_partition_own` and the rename of a sub-partitioned
+     partition's key column parse it in place of the text they had.
+   - **The definition.** `ColumnDef.own` (1 NOT NULL, 2 DEFAULT) and `TableDef.bound`, a
+     `PartBound`: the strategy's kind (`l`, `r`, `h`, `d`), the values as `PartDatum`s
+     (MINVALUE, MAXVALUE, NULL or a literal's text: a bound's values are constants
+     and name nothing), the modulus and remainder. The load makes the partition's
+     SQL from its definition (`partition_sql`, the names now) and parses that for its
+     bound's AST, as CREATE ... PARTITION OF does; it reads no stored text.
+   - **The stored SQL stays.** The object keeps `partition_sql`'s text, written at
+     each write (not a marker): the builds of format 2 before S4d (origin/dev has
+     them) read a partition from it. Its names are those of the last write. So no
+     format number: the store is format 2 either way.
+   - **Before S4d.** A format-2 partition whose definition has no bound: its SQL is
+     parsed at the load as before, and its own options' flags come from that
+     statement. Its next write writes them.
+   - **L5**: tests/unit/data/sql/catalog_format_2_s4c.db, made by msql of 6eb89c4b2
+     from catalog_format_2_s4c.sql (own DEFAULTs, a NOT NULL, a CHECK calling a
+     function, a sub-partitioned partition with a MINVALUE bound, a DEFAULT partition).
+
+   **S4d built (2026-12-22)**, as designed, and:
+   - A parent's column rename makes its partitions again before `each_partition_own`
+     renames their own options. An own option of the column's old name is found by its
+     attnum in the partition before (`partition_table_of`'s `old`, as its keys
+     already were): the text kept it under the old name before, the table now keeps
+     it under the new.
+   - An own NOT NULL is written with its name (`c WITH OPTIONS CONSTRAINT p1_c_not_null
+     NOT NULL`), the name it has, not one made again from the partition's name.
+   - The write's L4 check reads a definition back with its bound taken from the table:
+     the load reads the bound as text (`l3::partition_bound_text`), parsed with the
+     rest of the partition's SQL.
+   - `Table::part_stmt` stays the parse of the partition's SQL (its name for
+     `legacy_keys_of`, a format-1 store's). No reader takes own options from it.
+   - Tests: `sql l3: S4d, a partition's bound and own options in its definition`
+     (memory and OLTP; the bug's case, a key expression's function renamed under a
+     sub-partitioned partition, `DROP DEFAULT` over the parent's, an open) and `sql l3:
+     S4d, a store's partitions written before it` (the L5 store above).
+   - Costs: DDL and the open only (the open parses a partition's SQL, made now from its
+     definition, as it parsed the stored one); not measured.
 5. **S5. Trigger WHEN as a tree**, over `ColRef{attnum, side}`: the rename of a column it
    names works (the bug of section 1). Built 2026-12-22:
    - `ColRef.side` (1 NEW, 2 OLD; attnum 0 the row: `OLD IS DISTINCT FROM NEW`);

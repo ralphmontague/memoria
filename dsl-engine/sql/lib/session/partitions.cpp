@@ -216,19 +216,24 @@ std::string child_name(Storage& st, const PartChild& c)
 
 // P1c1: a partition's own options and CHECKs made `cols` and `checks`
 // (P1c2b: its keys `keys`; none given: its own).
+// S4d: its SQL from its table (partition_sql), `own` in place of its own options.
 Expected<void> set_partition_own(Storage& st, const Table& v, const std::vector<ast::ColumnDef>& cols, const std::vector<ast::CheckDef>& checks,
                                  const std::vector<PartKeySql>* keys = nullptr)
 {
-    LOGOS_TRY(auto sql, partition_sql_own(v.sql, partition_own_sql(cols, checks, keys ? *keys : partition_keys_sql(v))));
-    if (sql == v.sql) return {};
+    auto parent = st.catalog().table_of_rid(v.part_parent);
+    if (!parent) return sql_error("XX000", std::format("partition \"{}\": no parent", v.name));
+    const std::string own = partition_own_sql(cols, checks, keys ? *keys : partition_keys_sql(v));
+    const std::string schema = st.catalog().schema_name(v.schema), pschema = st.catalog().schema_name(parent->schema);
+    std::string sql = partition_sql(v, schema, *parent, pschema, &own);
+    if (sql == partition_sql(v, schema, *parent, pschema)) return {};
     return st.set_partition_sql(rel_key(v.schema, v.name), std::move(sql));
 }
 
 // P1c2b: a partition's keys made `keys` (its options and CHECKs kept).
 Expected<void> set_partition_keys(Storage& st, const Table& v, const std::vector<PartKeySql>& keys)
 {
-    if (!v.part_stmt) return sql_error("XX000", "a partition without its statement");
-    return set_partition_own(st, v, v.part_stmt->columns, v.part_stmt->checks, &keys);
+    const auto own = partition_own_of(v);   // S4d
+    return set_partition_own(st, v, own.cols, own.checks, &keys);
 }
 
 // P1c1: every partition under `root`'s own options and CHECKs passed through
@@ -252,9 +257,7 @@ Expected<void> each_partition_own(Storage& st, uint64_t root,
             auto v = st.catalog().table(k);
             if (!v) continue;
             level.push_back(v->oid);
-            if (!v->part_stmt) continue;
-            auto cols = v->part_stmt->columns;
-            auto checks = v->part_stmt->checks;
+            auto [cols, checks] = partition_own_of(*v);   // S4d
             auto keys = partition_keys_sql(*v);
             LOGOS_TRY_VOID(fn(*v, cols, checks, keys));
             LOGOS_TRY_VOID(set_partition_own(st, *v, cols, checks, &keys));
@@ -1542,12 +1545,7 @@ Expected<void> alter_partition(Prepared& p, const std::string& key, Ctx& ctx)
     auto parent = st.catalog().table_of_rid(pv->part_parent);
     if (!parent) return sql_error("XX000", "a partition without its parent");
     const auto root = pv;   // (its columns: the root's)
-    std::vector<ast::ColumnDef> cols;
-    std::vector<ast::CheckDef> checks;
-    if (pv->part_stmt) {
-        cols = pv->part_stmt->columns;
-        checks = pv->part_stmt->checks;
-    }
+    auto [cols, checks] = partition_own_of(*pv);   // S4d
     std::vector<ast::CheckDef> inherited;
     for (const auto& c: parent->checks) inherited.push_back(ast::CheckDef{c.name, c.expr, !c.validated});
     auto parent_nn = [&](size_t i) {   // (E4: by name: the partition may be of another order)

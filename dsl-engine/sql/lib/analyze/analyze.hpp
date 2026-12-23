@@ -753,6 +753,22 @@ std::string include_sql(const std::vector<std::string>& names);
 Expected<std::shared_ptr<Table>> partition_table_of(const Table& parent, const std::shared_ptr<const ast::Stmt>& s, const TypeScope* scope,
                                                      const Table* old = nullptr);
 
+namespace ddl_impl {
+// S4d: a partition's own column options and CHECKs (local), from its table.
+struct PartitionOwn {
+    std::vector<ast::ColumnDef> cols;
+    std::vector<ast::CheckDef> checks;
+};
+PartitionOwn partition_own_of(const Table& t);
+// S4d: a partition's bound as its SQL writes it (FOR VALUES ... | DEFAULT).
+std::string partition_bound_sql(const ast::PartBoundDef& b);
+// S4d: a partition's SQL from its table, with the names now: "CREATE [UNLOGGED ]TABLE s.c
+// PARTITION OF s.p [(own) ]FOR VALUES ...[ PARTITION BY ...]"; `own`, `spec`, `bound`
+// given in place of its table's.
+std::string partition_sql(const Table& t, std::string_view schema, const Table& parent, std::string_view parent_schema,
+                          const std::string* own = nullptr, const ast::PartSpecDef* spec = nullptr, const std::string* bound = nullptr);
+}   // namespace ddl_impl
+
 // P1c2b: a partition of a store made before P1c2b (its keys its parent's,
 // not its SQL's): its parent's keys appended, attached, its SQL naming them.
 Expected<void> partition_legacy_keys(const Table& parent, Table& t);

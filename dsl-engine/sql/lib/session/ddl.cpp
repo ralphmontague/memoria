@@ -921,7 +921,10 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
             for (const auto& sk: subs) {
                 auto v = st.catalog().table(sk);
                 auto spec = renamed_part_spec(*v->part_spec, s.column, s.target);
-                std::string sql = v->sql.substr(0, v->sql.rfind(" PARTITION BY ")) + part_spec_sql(*spec);
+                auto vp = st.catalog().table_of_rid(v->part_parent);
+                if (!vp) return sql_error("XX000", std::format("partition \"{}\": no parent", v->name));
+                std::string sql = partition_sql(*v, st.catalog().schema_name(v->schema), *vp, st.catalog().schema_name(vp->schema), nullptr,
+                                                spec.get());   // S4d
                 LOGOS_TRY_VOID(st.set_partition_sql(sk, std::move(sql)));
             }
             // P1c1: the partitions' own options and CHECKs.

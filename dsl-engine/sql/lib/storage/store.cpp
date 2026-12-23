@@ -1016,8 +1016,10 @@ Expected<void> Storage::Impl::load()
         if (marked && !o.def) {
             return make_error(ErrorCode::CORRUPT_DATA, "table {}: its catalog object keeps no definition", o.name);
         }
+        // S4d: a partition whose definition keeps its bound: its definition, no SQL.
+        const auto def_bound = o.kind == "table" && o.def ? l3::partition_bound_text(o.def.root_object()) : std::nullopt;
         std::vector<ast::StmtP> stmts;
-        if (!marked) {
+        if (!marked && !def_bound) {
             LOGOS_TRY(stmts, parse_sql(o.sql));
             // A table's (format 1): its CREATE TABLE and the ALTER TABLEs since (T-h).
             if (stmts.empty() || (stmts.size() != 1 && o.kind != "table")) {
@@ -1025,11 +1027,11 @@ Expected<void> Storage::Impl::load()
             }
         }
         static const ast::Stmt no_stmt{};
-        const auto& s = marked ? no_stmt : *stmts[0];
+        const auto& s = marked || def_bound ? no_stmt : *stmts[0];
         if (o.kind == "table") {
             scope.schema = o.schema;
             std::shared_ptr<Table> parent;
-            if (s.part_bound) {
+            if (s.part_bound || def_bound) {
                 // P1e: a partition: its parent's columns, CHECKs (its parent first).
                 if (o.refs.size() < 3) return make_error(ErrorCode::CORRUPT_DATA, "partition {}: no parent", o.name);
                 for (const auto& [k, x]: wcat().tables) {
@@ -1074,17 +1076,43 @@ Expected<void> Storage::Impl::load()
                 t->oid = oid;
                 t->sql = o.sql;
                 LOGOS_TRY_VOID(l3::table_from_def(o.def.root_object(), wcat(), *t));
-                if (s.part_bound) {
+                if (def_bound) {
+                    // S4d: its SQL made from its definition, with the names now, and parsed
+                    // for its bound's AST (as CREATE ... PARTITION OF's is).
+                    t->part_parent = parent->oid;
+                    for (uint64_t a: o.colorder) t->col_order.push_back(int16_t(a));   // E4: its columns already in it
+                    auto schema_named = [&](uint64_t oid) {
+                        for (const auto& [n, sc]: wcat().schemas) {
+                            if (sc == oid) return n;
+                        }
+                        return std::string("public");
+                    };
+                    t->sql = ddl_impl::partition_sql(*t, schema_named(t->schema), *parent, schema_named(parent->schema), nullptr, nullptr, &*def_bound);
+                    LOGOS_TRY(auto ps, parse_sql(t->sql));
+                    if (ps.size() != 1 || !ps[0]->part_bound) {
+                        return make_error(ErrorCode::CORRUPT_DATA, "partition {}: the SQL of its definition does not parse: {}", o.name, t->sql);
+                    }
+                    t->part_bound = ps[0]->part_bound;
+                    t->part_stmt = ps[0];
+                }
+                else if (s.part_bound) {
                     t->part_parent = parent->oid;
                     t->part_bound = s.part_bound;
                     t->part_stmt = stmts[0];
                     for (uint64_t a: o.colorder) t->col_order.push_back(int16_t(a));   // E4: its columns already in it
+                    // S4d: written before it: its own options its SQL's.
+                    for (const auto& cd: s.columns) {
+                        const int c = t->find(cd.name);
+                        if (c < 0) continue;
+                        if (cd.not_null) t->cols[size_t(c)].own_nn = true;
+                        if (cd.default_) t->cols[size_t(c)].own_default = true;
+                    }
                 }
                 LOGOS_TRY_VOID(l3::check_table(*t));
 #ifndef NDEBUG
                 // L4: the definition is the table its SQL makes, checked at the load's
                 // end (its sequences' defaults set then).
-                if (!o.hstale && !marked) {   // (S4b: a history a rename made stale is not the table; S4c: none)
+                if (!o.hstale && !marked && !def_bound) {   // (S4b: a history a rename made stale is not the table; S4c, S4d: none)
                     LOGOS_TRY(auto r, replay());
                     l4_checks.emplace_back(std::move(r), &o);
                 }

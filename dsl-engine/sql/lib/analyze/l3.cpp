@@ -2248,6 +2248,9 @@ Expected<lw::WritCtr> table_def(const Table& t, const Catalog& c)
         }
         if (col.gen_kind) { LOGOS_TRY_VOID(x.set_gen_kind(uint8_t(col.gen_kind))); }
         if (col.gen_seq) { LOGOS_TRY_VOID(x.set_gen_seq(col.gen_seq)); }
+        if (col.own_nn || col.own_default) {   // S4d (a partition's)
+            LOGOS_TRY_VOID(x.set_own(uint8_t((col.own_nn ? 1 : 0) | (col.own_default ? 2 : 0))));
+        }
         LOGOS_TRY_VOID(cols.push_back(x));
     }
     LOGOS_TRY_VOID(d.set_columns(cols));
@@ -2320,8 +2323,84 @@ Expected<lw::WritCtr> table_def(const Table& t, const Catalog& c)
         LOGOS_TRY_VOID(ps.set_keys(pk));
         LOGOS_TRY_VOID(d.set_part(ps));
     }
+    if (t.partition() && t.part_bound) {   // S4d: its bound, as datums
+        const auto& pb = *t.part_bound;
+        LOGOS_TRY(auto b, ir::PartBound::make(doc));
+        LOGOS_TRY_VOID(b.set_kind(uint8_t(pb.kind)));
+        auto datums = [&](const std::vector<ast::ExprP>& es) -> Expected<std::optional<Seq<ir::PartDatum>>> {
+            if (es.empty()) return std::optional<Seq<ir::PartDatum>>{};
+            LOGOS_TRY(auto r, Seq<ir::PartDatum>::make(doc, es.size()));
+            for (const auto& e: es) {
+                LOGOS_TRY(auto x, ir::PartDatum::make(doc));
+                char kind = 'v';
+                std::string text;
+                if (e->kind == ast::EK::column && e->qual.empty() && (e->text == "minvalue" || e->text == "maxvalue")) {
+                    kind = e->text == "minvalue" ? 'n' : 'x';
+                }
+                else if (e->kind == ast::EK::literal && e->lit == ast::Lit::null) kind = '0';
+                else if (e->kind == ast::EK::literal) text = e->text;
+                else if (e->kind == ast::EK::unary && e->op == "-" && e->args.size() == 1 && e->args[0]->kind == ast::EK::literal) {
+                    text = "-" + e->args[0]->text;
+                }
+                else {
+                    return sql_error("XX000", std::format("{}: a value of its partition bound is not a constant", t.name));
+                }
+                LOGOS_TRY_VOID(x.set_kind(uint8_t(kind)));
+                if (kind == 'v') { LOGOS_TRY_VOID(x.set_text(std::string_view(text))); }
+                LOGOS_TRY_VOID(r.push_back(x));
+            }
+            return std::optional<Seq<ir::PartDatum>>{r};
+        };
+        LOGOS_TRY(auto vs, datums(pb.values));
+        LOGOS_TRY_VOID(b.set_values(vs));
+        LOGOS_TRY(auto lo, datums(pb.lower));
+        LOGOS_TRY_VOID(b.set_lower(lo));
+        LOGOS_TRY(auto up, datums(pb.upper));
+        LOGOS_TRY_VOID(b.set_upper(up));
+        for (const auto& [name, val]: pb.hash) {
+            if (name == "modulus") { LOGOS_TRY_VOID(b.set_modulus(val.first)); }
+            else if (name == "remainder") { LOGOS_TRY_VOID(b.set_remainder(val.first)); }
+        }
+        LOGOS_TRY_VOID(d.set_bound(b));
+    }
     doc.set_root(d.idl_map_.to_anyval());
     return doc;
+}
+
+std::optional<std::string> partition_bound_text(const lw::Object& def)
+{
+    auto d = ir::TableDef::view(def);
+    if (!d) return std::nullopt;
+    auto b = d->bound();
+    if (!b) return std::nullopt;
+    auto list = [](const std::optional<Seq<ir::PartDatum>>& ds) {
+        std::string r;
+        if (!ds) return r;
+        for (uint64_t i = 0; i < ds->size(); i++) {
+            const ir::PartDatum x = (*ds)[i];
+            if (i) r += ", ";
+            switch (char(x.kind())) {
+                case 'n': r += "MINVALUE"; break;
+                case 'x': r += "MAXVALUE"; break;
+                case '0': r += "NULL"; break;
+                default: {
+                    r += '\'';
+                    for (char c: x.text().value_or("")) {
+                        if (c == '\'') r += '\'';
+                        r += c;
+                    }
+                    r += '\'';
+                }
+            }
+        }
+        return r;
+    };
+    switch (char(b->kind())) {
+        case 'l': return "FOR VALUES IN (" + list(b->values()) + ")";
+        case 'r': return "FOR VALUES FROM (" + list(b->lower()) + ") TO (" + list(b->upper()) + ")";
+        case 'h': return std::format("FOR VALUES WITH (MODULUS {}, REMAINDER {})", b->modulus().value_or(0), b->remainder().value_or(0));
+        default: return std::string("DEFAULT");
+    }
 }
 
 Expected<void> table_from_def(const lw::Object& def, const Catalog& c, Table& t)
@@ -2347,6 +2426,9 @@ Expected<void> table_from_def(const lw::Object& def, const Catalog& c, Table& t)
         col.domain_elem = x.domain_elem().value_or(0);
         col.gen_kind = char(x.gen_kind().value_or(0));
         col.gen_seq = x.gen_seq().value_or(0);
+        const uint8_t own = x.own().value_or(0);   // S4d
+        col.own_nn = own & 1;
+        col.own_default = own & 2;
         t.cols.push_back(std::move(col));
     }
     t.natts = int16_t(d->natts());
@@ -2585,7 +2667,7 @@ std::string table_def_diff(const lw::Object& a, const lw::Object& b)
                       : p.nn_merged() != q.nn_merged() ? "nn_merged" : !eq(p.default_(), q.default_()) ? "default"
                       : p.identity() != q.identity() ? "identity" : p.domain() != q.domain() ? "domain"
                       : p.domain_elem() != q.domain_elem() ? "domain_elem" : !eq(p.generated(), q.generated()) ? "generated"
-                      : p.gen_kind() != q.gen_kind() ? "gen_kind" : "gen_seq";
+                      : p.gen_kind() != q.gen_kind() ? "gen_kind" : p.gen_seq() != q.gen_seq() ? "gen_seq" : "own";
         return std::format("column {} ({}): {} (not null {} and {}, its name {} and {}, merged {} and {})", i, p.name(), f,
                            p.not_null().has_value(), q.not_null().has_value(), p.nn_name().value_or(""), q.nn_name().value_or(""),
                            p.nn_merged().has_value(), q.nn_merged().has_value());
@@ -2597,6 +2679,7 @@ std::string table_def_diff(const lw::Object& a, const lw::Object& b)
     if (x->unlogged() != y->unlogged()) return "unlogged";
     if (!eq(x->reloptions(), y->reloptions())) return "reloptions";
     if (!eq(x->part(), y->part())) return "partition key";
+    if (!eq(x->bound(), y->bound())) return "partition bound";
     return lw::writ_equal(x->idl_map_.to_anyval(), y->idl_map_.to_anyval()) ? std::string() : std::string("(another field)");
 }
 

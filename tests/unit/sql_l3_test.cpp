@@ -754,3 +754,99 @@ TEST_CASE("sql l3: S6b, a DEFAULT's errors placed in its source", "[sql][l3]")
     CHECK(placed("UPDATE t SET c = 1 / 0") == "division by zero | q= | p=0 | ");
     CHECK(placed("INSERT INTO t VALUES (2, 1, 1)") == "none");
 }
+
+// S4d: a partition's own options (a DEFAULT and a CHECK calling a function, a NOT NULL, a
+// DEFAULT NULL over its parent's) and a sub-partitioned one's key are its table's, by RID:
+// a function renamed, then an ALTER of the parent (which makes its partitions again) keeps
+// them, in the session and after an open; its bound is its definition's.
+TEST_CASE("sql l3: S4d, a partition's bound and own options in its definition", "[sql][l3]")
+{
+    for (StoreKind kind: {StoreKind::memory, StoreKind::oltp}) {
+        const char* dir = std::getenv("TMPDIR");
+        const auto path = std::filesystem::path(dir && *dir ? dir : "/tmp") / std::format("sql-l3-s4d-{}-{}.db", int(kind), ::getpid());
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+        const std::vector<std::string> bounds{"p1|FOR VALUES IN (1)", "p2|FOR VALUES IN (2)", "p21|FOR VALUES FROM (MINVALUE) TO (100)",
+                                              "p3|FOR VALUES IN (3)", "pd|DEFAULT"};
+        const std::string bound_q = "SELECT relname || '|' || pg_get_expr(relpartbound, oid) FROM pg_class WHERE relispartition ORDER BY relname";
+        const std::string rows_q = "SELECT tableoid::regclass || '|' || a || '|' || coalesce(b::text, '-') FROM p ORDER BY 1";
+        {
+            auto db = Database::open(path.string(), kind);
+            REQUIRE(db);
+            CHECK(run(*db, "CREATE FUNCTION d() RETURNS int LANGUAGE sql IMMUTABLE RETURN 7") == "ok");
+            CHECK(run(*db, "CREATE FUNCTION f(int) RETURNS int LANGUAGE sql IMMUTABLE RETURN $1 * 2") == "ok");
+            CHECK(run(*db, "CREATE TABLE p (a int, b int DEFAULT 4, c text) PARTITION BY LIST (a)") == "ok");
+            CHECK(run(*db, "CREATE TABLE p1 PARTITION OF p (b DEFAULT d(), c NOT NULL, CONSTRAINT k CHECK (b < d() * 10)) FOR VALUES IN (1)") == "ok");
+            CHECK(run(*db, "CREATE TABLE p2 PARTITION OF p FOR VALUES IN (2) PARTITION BY RANGE ((f(b)))") == "ok");
+            CHECK(run(*db, "CREATE TABLE p21 PARTITION OF p2 FOR VALUES FROM (MINVALUE) TO (100)") == "ok");
+            CHECK(run(*db, "CREATE TABLE p3 PARTITION OF p FOR VALUES IN (3)") == "ok");
+            CHECK(run(*db, "ALTER TABLE p3 ALTER COLUMN b DROP DEFAULT") == "ok");
+            CHECK(run(*db, "CREATE TABLE pd PARTITION OF p DEFAULT") == "ok");
+            CHECK(run(*db, "ALTER FUNCTION d RENAME TO d2") == "ok");
+            CHECK(run(*db, "ALTER FUNCTION f RENAME TO f2") == "ok");
+            // The partitions made again from their tables, not from the SQL naming d and f.
+            CHECK(run(*db, "ALTER TABLE p ADD COLUMN z int") == "ok");
+            CHECK(run(*db, "INSERT INTO p1 (a, c) VALUES (1, 'x')") == "ok");
+            CHECK(run(*db, "INSERT INTO p1 (a) VALUES (1)") == "23502");
+            CHECK(run(*db, "INSERT INTO p1 (a, b, c) VALUES (1, 70, 'x')") == "23514");
+            CHECK(run(*db, "INSERT INTO p2 (a, b) VALUES (2, 10)") == "ok");
+            CHECK(run(*db, "INSERT INTO p2 (a, b) VALUES (2, 60)") == "23514");   // f2(60) = 120: no partition
+            CHECK(run(*db, "INSERT INTO p3 (a) VALUES (3)") == "ok");
+            CHECK(column_of(*db, rows_q) == std::vector<std::string>{"p1|1|7", "p21|2|10", "p3|3|-"});
+            CHECK(column_of(*db, bound_q) == bounds);
+            REQUIRE(db->close());
+        }
+        {
+            auto db = Database::open(path.string(), kind);
+            REQUIRE(db);
+            CHECK(column_of(*db, bound_q) == bounds);
+            CHECK(column_of(*db, "SELECT conname || '|' || conislocal || '|' || pg_get_constraintdef(oid) FROM pg_constraint "
+                                 "WHERE conrelid = 'p1'::regclass ORDER BY 1")
+                  == std::vector<std::string>{"k|true|CHECK ((b < (d2() * 10)))", "p1_c_not_null|true|NOT NULL c"});
+            CHECK(run(*db, "ALTER TABLE p ADD COLUMN w int") == "ok");
+            CHECK(run(*db, "INSERT INTO p1 (a, c) VALUES (1, 'y')") == "ok");
+            CHECK(run(*db, "INSERT INTO p1 (a, b, c) VALUES (1, 70, 'x')") == "23514");
+            CHECK(run(*db, "INSERT INTO p3 (a) VALUES (3)") == "ok");
+            CHECK(run(*db, "INSERT INTO p2 (a, b) VALUES (2, 20)") == "ok");
+            CHECK(column_of(*db, rows_q) == std::vector<std::string>{"p1|1|7", "p1|1|7", "p21|2|10", "p21|2|20", "p3|3|-", "p3|3|-"});
+            REQUIRE(db->close());
+        }
+        std::filesystem::remove(path, ec);
+    }
+}
+
+// S4d, L5: a store of format 2 written before S4d (tests/unit/data/sql/catalog_format_2_s4c.sql):
+// its partitions' own options are read from their SQL, and then kept by RID.
+TEST_CASE("sql l3: S4d, a store's partitions written before it", "[sql][l3]")
+{
+    const char* dir = std::getenv("TMPDIR");
+    const auto path = std::filesystem::path(dir && *dir ? dir : "/tmp") / std::format("sql-l3-fmt2s4c-{}.db", ::getpid());
+    std::filesystem::copy_file(MEMORIA_UNIT_DATA_DIR "/sql/catalog_format_2_s4c.db", path, std::filesystem::copy_options::overwrite_existing);
+    const std::string rows_q = "SELECT tableoid::regclass || '|' || a || '|' || b || '|' || c FROM p ORDER BY 1";
+    const std::vector<std::string> bounds{"p1|FOR VALUES IN (1, 2)", "p2|FOR VALUES IN (3)", "p21|FOR VALUES FROM (MINVALUE) TO (100)", "pd|DEFAULT"};
+    const std::string bound_q = "SELECT relname || '|' || pg_get_expr(relpartbound, oid) FROM pg_class WHERE relispartition ORDER BY relname";
+    {
+        auto db = Database::open(path.string());
+        REQUIRE(db);
+        CHECK(column_of(*db, bound_q) == bounds);
+        CHECK(run(*db, "ALTER FUNCTION d RENAME TO d2") == "ok");
+        CHECK(run(*db, "ALTER TABLE p ADD COLUMN z int") == "ok");
+        CHECK(run(*db, "INSERT INTO p1 (a, c) VALUES (2, 'y')") == "ok");
+        CHECK(run(*db, "INSERT INTO p1 (a) VALUES (1)") == "23502");
+        CHECK(run(*db, "INSERT INTO p21 (a) VALUES (3)") == "ok");
+        CHECK(column_of(*db, rows_q) == std::vector<std::string>{"p1|1|7|x", "p1|2|7|y", "p21|3|5|z"});
+        REQUIRE(db->close());
+    }
+    {
+        auto db = Database::open(path.string());
+        REQUIRE(db);
+        CHECK(column_of(*db, bound_q) == bounds);
+        CHECK(run(*db, "ALTER TABLE p ADD COLUMN w int") == "ok");
+        CHECK(run(*db, "INSERT INTO p1 (a, b, c) VALUES (1, 70, 'q')") == "23514");
+        CHECK(run(*db, "INSERT INTO p1 (a, c) VALUES (1, 'q')") == "ok");
+        CHECK(column_of(*db, rows_q) == std::vector<std::string>{"p1|1|7|q", "p1|1|7|x", "p1|2|7|y", "p21|3|5|z"});
+        REQUIRE(db->close());
+    }
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+}

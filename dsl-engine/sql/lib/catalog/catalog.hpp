@@ -95,6 +95,9 @@ struct Column {
     // theirs); given by name_not_nulls at each step of the table's replay.
     std::string nn_name;
     bool nn_merged{};   // P1c2b: a partition's NOT NULL merged into its parent's at ATTACH (its name kept, conislocal false)
+    // S4d: a partition's own options (its SQL's `c WITH OPTIONS ...`): its NOT NULL,
+    // its DEFAULT (one of NULL: default_ empty, the parent's overridden).
+    bool own_nn{}, own_default{};
     ast::ExprP default_;
     // PostgreSQL's attnum: given when the column is made, kept when columns
     // before it are dropped (Q-R19: the later columns moved down, a client

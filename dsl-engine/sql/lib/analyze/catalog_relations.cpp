@@ -1201,10 +1201,7 @@ std::vector<ConstraintRow> constraint_rows(StoreAccess& st, const SessionCatalog
                 if (x->oid == t->part_parent) parent = x;
             }
         }
-        auto nn_own = [&](size_t i) {
-            if (!t->part_stmt) return true;
-            return std::ranges::any_of(t->part_stmt->columns, [&](const ast::ColumnDef& cd) { return cd.not_null && cd.name == t->cols[i].name; });
-        };
+        auto nn_own = [&](size_t i) { return !t->partition() || t->cols[i].own_nn; };   // S4d
         // A column NOT NULL, or of the primary key: PostgreSQL's constraint
         // <table>_<column>_not_null.
         std::vector<bool> nn(t->cols.size());
