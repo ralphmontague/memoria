@@ -109,7 +109,24 @@ std::optional<std::pair<std::string_view, std::string_view>> domain_of_check(std
 {
     if (!n.starts_with('\x01')) return std::nullopt;
     const auto sep = n.find('\x01', 1);
-    return std::pair{n.substr(1, sep - 1), n.substr(sep + 1)};
+    const auto col = n.find('\x01', sep + 1);   // (S6b2: the column's position after it)
+    return std::pair{n.substr(1, sep - 1), n.substr(sep + 1, col == std::string_view::npos ? std::string_view::npos : col - sep - 1)};
+}
+
+// S6b2: an error of a column's domain CHECK in t's checks (`name` domain_of_check's, the
+// column's position last) placed in the CHECK's source, the value the row's column.
+[[gnu::noinline, gnu::cold]] static Error domain_entry_error(Error e, const Table& t, std::string_view name, const Row& row, Ctx& ctx)
+{
+    const auto d = domain_of_check(name);
+    const auto at = name.rfind('\x01');
+    if (!d || d->second.empty() || at == std::string_view::npos || at <= 1 + d->first.size()) return e;
+    size_t i = 0;
+    for (char c: name.substr(at + 1)) {
+        if (c < '0' || c > '9') return e;
+        i = i * 10 + size_t(c - '0');
+    }
+    if (i >= t.cols.size() || i >= row.size() || !t.cols[i].domain) return e;
+    return placed_domain_check(std::move(e), *ctx.st, t.cols[i].domain, d->second, t.cols[i].type, row[i], ctx);
 }
 
 // The error of a domain's constraint a value violates.
@@ -289,6 +306,21 @@ Expected<void> partition_check_row(const Table& t, const Row& row, const Binder:
     return partition_check_row_of<false>(t, row, checks, ctx, at, tree.get());
 }
 
+// G3b: the columns' domains' constraints of `checks` from `at` (S6b2: an error placed).
+[[gnu::noinline]] static Expected<void> domain_check_row(const Table& t, const Row& row, const Binder::Checks& checks, Ctx& ctx, size_t at)
+{
+    for (size_t k = at; k < checks.size(); k++) {
+        const auto& [name, e] = checks[k];
+        auto d = domain_of_check(name);
+        if (!d) break;
+        auto ev = eval(*e, row, ctx);
+        if (!ev) [[unlikely]] return Unexpected(domain_entry_error(std::move(ev.error()), t, name, row, ctx));
+        const Value& v = *ev;
+        if (!v.null && !v.b) return domain_violation(d->first, d->second);
+    }
+    return {};
+}
+
 Expected<void> check_row(const Table& t, Row& row, const Binder::Checks& checks, Ctx& ctx)
 {
     // G4: the generated columns' values (first in `checks`), in the columns' order.
@@ -299,13 +331,8 @@ Expected<void> check_row(const Table& t, Row& row, const Binder::Checks& checks,
         if (!ev) [[unlikely]] return Unexpected(generated_error(std::move(ev.error()), t, c, row, ctx));
         row[c] = std::move(*ev);
     }
-    for (size_t k = at; k < checks.size(); k++) {
-        const auto& [name, e] = checks[k];
-        auto d = domain_of_check(name);
-        if (!d) break;   // the domains' are next
-        LOGOS_TRY(auto v, eval(*e, row, ctx));
-        if (!v.null && !v.b) return domain_violation(d->first, d->second);
-    }
+    // The domains' are next (S6b2: out of the row's path when there are none).
+    if (at < checks.size() && checks[at].first.starts_with('\x01')) [[unlikely]] { LOGOS_TRY_VOID(domain_check_row(t, row, checks, ctx, at)); }
     if (t.part_spec) [[unlikely]] return partition_check_row(t, row, checks, ctx, at);
     // P1e: a leaf partition written to: its constraint (ExecUpdate's first,
     // ExecInsert's after the table's).

@@ -1,7 +1,7 @@
 # Stored expressions as resolved trees (M2)
 
-Status: draft 2026-12-22, being built: S1, S2, S3, S4a, S4b, S4c, S4d, S5, S6a and S6b
-built; S6b2 and S6c next (section 4, S6); S4c and S6 approved 2026-12-22 (M2 of
+Status: draft 2026-12-22, being built: S1, S2, S3, S4a, S4b, S4c, S4d, S5, S6a, S6b and
+S6b2 built; S6c next (section 4, S6); S4c and S6 approved 2026-12-22 (M2 of
 [sql-architecture-design.md](sql-architecture-design.md); the IRs per
 [sql-ir-design.md](sql-ir-design.md)).
 
@@ -561,6 +561,70 @@ Each step leaves the suite green.
      COPY by hand in msql.
    - **Next:** S6b2 (above); S6c, the source as written, kept with its map (D6), in
      place of the deparse.
+
+   **S6b2, a domain CHECK's and a partition key's errors placed: design 2026-12-22.**
+   - **Where they fail.** A domain CHECK is evaluated in two places:
+     - `Fn::domain_check` (exec), a value's coercion to the domain: a cast, an
+       INSERT's value of a domain column, an array of a domain's elements,
+       PL/pgSQL's assignment. Its CHECKs are bound over VALUE, a row of one value.
+     - `check_row` (session), a column's domain CHECKs bound over the column
+       (`domain_check_over`), named `"\x01<domain>\x01<constraint>"`.
+
+     A partition key's expression is evaluated in the routing (`partition_route`,
+     `partition_keys`, exec), bound over the root table's row.
+   - **exec reaches the binder by `analyze_ops`** (sql-exec is below sql-analyze), on
+     the error's path only, from a cold function:
+     - `domain_check_error(err, st, call, i, value, ctx)`: the call keeps its
+       domain's RID in its `val` (a call's `val` is unused: no new field). The
+       constraint is found by its name in the domain's chain.
+     - `partition_key_error(err, st, tree, node, k, row, ctx)`.
+   - **Placed as S6a places**: `q` the source (`expr_sql_text` of the stored AST),
+     `p` the failing node, the same error raised again from the source's tree.
+     - A domain CHECK's source is over VALUE, bound over a table of one column
+       `value` of the value's type; the row is the value alone. CONTEXT `check
+       constraint "c" of domain "d"`, `d` the domain holding the constraint.
+     - `check_row`'s entry names its column too (`"\x01<domain>\x01<constraint>\x01<i>"`):
+       the value is the row's column `i`, placed the same way.
+     - A partition key's source is bound over the root table, as the tree binds
+       it. CONTEXT `partition key expression of relation "p"`, `p` the
+       partitioned table whose key it is.
+   - **A CHECK that is false** is not an error of the expression: its message is as
+     before, unplaced (PostgreSQL's).
+   - **Costs**: the routing is on a partitioned INSERT's path. `part-range-insert`,
+     `part-nested-insert` and `plain-insert` (control) before and after. No probe has
+     a domain column; its error path is cold.
+
+   **S6b2 built (2026-12-22)**, as designed, and:
+   - The routing's loop is as it was. `partition_route` checks its result once, and on
+     an error `route_failed` (cold) routes the row again to find the key expression
+     that fails, then places it. `partition_keys` (pruning's) is unplaced.
+   - `Fn::domain_check`'s evaluation is out of `eval`'s body (`eval_domain_check`), and
+     `check_row`'s domains' loop out of its own (`domain_check_row`, called when the
+     first entry is a domain's).
+   - A CHECK's source shows VALUE as `value` (`expr_sql_text`'s): S6c, the source as
+     written, gives VALUE back.
+   - Costs (`build/release`, perf-probe, after S4d → after S6b2), each spread under
+     0.01 %:
+     - `plain-insert`: 378,074,094 → 378,074,187 (0).
+     - `part-range-insert`: 459,584,650 → 460,085,978 (+0.11 %).
+     - `part-nested-insert` (an expression key): 509,410,084 → 509,908,853 (+0.10 %).
+     - `part-hash-insert`: 483,874,486 → 484,374,522 (+0.10 %).
+
+     Callgrind puts the partitioned probes' difference in `check_row`, +12
+     instructions a row, with `partition_route` −2 and `eval` −2. Its domain loop is
+     not run there (one test of the first entry's name). Each first form cost more and
+     was changed:
+     - The placement in the routing's loop: +11 a row on `part-range-insert`, whose
+       key is a column and evaluates nothing.
+     - The key's evaluation in a function of its own: +56 a row on
+       `part-nested-insert` (a call returning `Expected<Value>` a level).
+     - The route in a function of its own that GCC did not inline: +46 a row
+       (`always_inline` now).
+     - `check_row`'s domain loop kept in place with its error placed: `plain-insert`
+       +2 a row, the partitioned probes as now.
+   - Test: `sql l3: S6b2, a domain CHECK's and a partition key's errors placed` (a cast,
+     a domain over a domain, an INSERT's value, an array's element, UPDATE, the
+     routing; before and after an open; a CHECK false unplaced); COPY by hand in msql.
 
    **Order after S6b (decided 2026-12-22): M3 next; S4d, S6b2 and S6c after it.**
    - **S4d** (a partition's bound and own options in its definition) rewrites

@@ -1325,6 +1325,7 @@ Expected<BExprP> Binder::domain_checked(BExprP v, const UserType& d, int mode)
     c->fn = Fn::domain_check;
     c->name = d.name;
     c->index = mode;
+    c->val = Value::of_int(TypeId::int8, int64_t(d.oid));   // S6b2: its domain, for its errors' places
     if (collatable(c->type) && d.base.coll && d.base.coll != CollIndeterminate) {
         // G15: a domain's COLLATE the coercion's (CoerceToDomain's typcollation), implicit.
         c->type.coll = d.base.coll;
@@ -1673,7 +1674,8 @@ Expected<Binder::Checks> Binder::bind_checks(const Table& t)
             auto one = [&](const ast::ExprP& check, const std::string& name) -> Expected<void> {
                 LOGOS_TRY(auto e, bind_check_over(*domain_check_over(check, col.name), t));
                 // PostgreSQL's messages name the column's domain (a base domain's checks too).
-                r.emplace_back(std::format("\x01{}\x01{}", chain.back()->name, name), e);
+                // S6b2: the column's position after it, for its errors' places.
+                r.emplace_back(std::format("\x01{}\x01{}\x01{}", chain.back()->name, name, &col - t.cols.data()), e);
                 return {};
             };
             if (d->not_null) { LOGOS_TRY_VOID(one(nullptr, "")); }

@@ -1142,6 +1142,10 @@ struct AnalyzeOps {
     std::vector<uint32_t> (*fn_signature_oids)(StoreAccess& st, const Function& f);
     // pg_relation_is_updatable, pg_column_is_updatable (relation_updatable_events).
     int (*relation_updatable_events)(StoreAccess& st, std::string_view key, bool include_triggers, const std::vector<int>* cols);
+    // S6b2: an error of a domain CHECK (Fn::domain_check's check `i` of `v`) and of a
+    // partition key's expression placed in its source (on the error's path only).
+    Error (*domain_check_error)(Error err, const BExpr& call, size_t i, const Value& v, Ctx& ctx);
+    Error (*partition_key_error)(Error err, const PartTree& tree, const PartNode& node, size_t k, const Row& row, Ctx& ctx);
 };
 
 extern AnalyzeOps analyze_ops;

@@ -70,6 +70,60 @@ const TimeZone& Ctx::zone()
 
 namespace {
 
+// S6b2: a domain CHECK's error placed in its source (by sql-analyze), off the value's path.
+[[gnu::noinline, gnu::cold]] Error domain_check_failed(Error err, const BExpr& call, size_t i, const Value& v, Ctx& ctx)
+{
+    return analyze_ops.domain_check_error ? analyze_ops.domain_check_error(std::move(err), call, i, v, ctx) : std::move(err);
+}
+
+// G3b, H-R3: Fn::domain_check's value (S6b2: out of eval's body, its errors placed).
+[[gnu::noinline]] Expected<Value> eval_domain_check(const BExpr& e, RowRef row, Ctx& ctx)
+{
+    if (e.index) {
+        // H-R3: an array of the domain: each element its value.
+        LOGOS_TRY(auto a, eval(*e.args[0], row, ctx));
+        if (!a.null) {
+            auto av = ArrayView::of(a.s);
+            if (av) {
+                for (Value x: *av) {
+                    if (x.null) {
+                        if (e.flag) return about(sql_error("23502", std::format("domain {} does not allow null values", e.name)), domain_object(e.name));
+                        continue;
+                    }
+                    const Value one[1] = {x};
+                    for (size_t i = 1; i < e.args.size(); i++) {
+                        auto ok = eval(*e.args[i], RowRef(one), ctx);
+                        if (!ok) [[unlikely]] return Unexpected(domain_check_failed(std::move(ok.error()), e, i, x, ctx));
+                        if (!ok->null && !ok->b) {
+                            return about(sql_error("23514", std::format("value for domain {} violates check constraint \"{}\"", e.name,
+                                                                        e.items[i - 1]->val.s)),
+                                         domain_object(e.name, e.items[i - 1]->val.s));
+                        }
+                    }
+                }
+            }
+        }
+        return e.index == 2 ? Value::of_bool(true) : a;
+    }
+    // Not strict: NULL is the domain's NOT NULL's.
+    LOGOS_TRY(auto v, eval(*e.args[0], row, ctx));
+    if (v.null) {
+        if (e.flag) return about(sql_error("23502", std::format("domain {} does not allow null values", e.name)), domain_object(e.name));
+        return v;
+    }
+    const Value one[1] = {v};
+    for (size_t i = 1; i < e.args.size(); i++) {
+        auto ok = eval(*e.args[i], RowRef(one), ctx);
+        if (!ok) [[unlikely]] return Unexpected(domain_check_failed(std::move(ok.error()), e, i, v, ctx));
+        if (!ok->null && !ok->b) {
+            return about(sql_error("23514", std::format("value for domain {} violates check constraint \"{}\"", e.name,
+                                                        e.items[i - 1]->val.s)),
+                         domain_object(e.name, e.items[i - 1]->val.s));
+        }
+    }
+    return v;
+}
+
 // PostgreSQL's width_bucket_numeric and width_bucket_float8: the bucket of
 // `x` among `count` equal ones from b1 (inclusive) to b2 (exclusive), 0 below
 // them, count + 1 above (NaN above).
@@ -2555,49 +2609,7 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
             fs.at(size_t(i.i)) = v;
             return Value::of_text(TypeId::record, ctx.pool.keep(make_record(fs)));
         }
-        case Fn::domain_check: {
-            if (e.index) {
-                // H-R3: an array of the domain: each element its value.
-                LOGOS_TRY(auto a, eval(*e.args[0], row, ctx));
-                if (!a.null) {
-                    auto av = ArrayView::of(a.s);
-                    if (av) {
-                        for (Value x: *av) {
-                            if (x.null) {
-                                if (e.flag) return about(sql_error("23502", std::format("domain {} does not allow null values", e.name)), domain_object(e.name));
-                                continue;
-                            }
-                            const Value one[1] = {x};
-                            for (size_t i = 1; i < e.args.size(); i++) {
-                                LOGOS_TRY(auto ok, eval(*e.args[i], RowRef(one), ctx));
-                                if (!ok.null && !ok.b) {
-                                    return about(sql_error("23514", std::format("value for domain {} violates check constraint \"{}\"", e.name,
-                                                                                e.items[i - 1]->val.s)),
-                                                 domain_object(e.name, e.items[i - 1]->val.s));
-                                }
-                            }
-                        }
-                    }
-                }
-                return e.index == 2 ? Value::of_bool(true) : a;
-            }
-            // Not strict: NULL is the domain's NOT NULL's.
-            LOGOS_TRY(auto v, eval(*e.args[0], row, ctx));
-            if (v.null) {
-                if (e.flag) return about(sql_error("23502", std::format("domain {} does not allow null values", e.name)), domain_object(e.name));
-                return v;
-            }
-            const Value one[1] = {v};
-            for (size_t i = 1; i < e.args.size(); i++) {
-                LOGOS_TRY(auto ok, eval(*e.args[i], RowRef(one), ctx));
-                if (!ok.null && !ok.b) {
-                    return about(sql_error("23514", std::format("value for domain {} violates check constraint \"{}\"", e.name,
-                                                                e.items[i - 1]->val.s)),
-                                 domain_object(e.name, e.items[i - 1]->val.s));
-                }
-            }
-            return v;
-        }
+        case Fn::domain_check: return eval_domain_check(e, row, ctx);
         case Fn::range_ctor: {
             // G14: not strict: a NULL bound is infinite (range_constructor2/3).
             LOGOS_TRY(auto lo, eval(*e.args[0], row, ctx));

@@ -152,6 +152,44 @@ Expected<uint64_t> partition_row_hash(std::span<const Value> keys)
     return h;
 }
 
+namespace {
+
+// S6b2: a partition key's error placed in its source (by sql-analyze), off the route's path.
+Error key_failed(Error err, const PartTree* tree, const PartNode& n, size_t k, const Row& row, Ctx& ctx)
+{
+    if (!tree || !analyze_ops.partition_key_error) return err;
+    return analyze_ops.partition_key_error(std::move(err), *tree, n, k, row, ctx);
+}
+
+// S6b2: the route's error: the key expression that fails found by routing the row again
+// (its error is the route's), placed in its source.
+[[gnu::noinline, gnu::cold]] Error route_failed(Error err, const PartTree& tree, const Row& row, Ctx& ctx)
+{
+    const PartNode* n = tree.root.get();
+    std::vector<Value> keys;
+    for (int depth = 0; n && depth < 1000; depth++) {
+        keys.clear();
+        for (size_t k = 0; k < n->keys.size(); k++) {
+            const auto& key = n->keys[k];
+            if (key.col >= 0) {
+                keys.push_back(row[size_t(key.col)]);
+                continue;
+            }
+            auto v = eval(*key.bound, row, ctx);
+            if (!v) return key_failed(std::move(err), &tree, *n, k, row, ctx);
+            keys.push_back(*v);
+        }
+        auto i = partition_child(*n, keys);
+        if (!i || *i < 0) return err;
+        const auto& ch = n->children[size_t(*i)];
+        if (!ch.sub) return err;
+        n = ch.sub.get();
+    }
+    return err;
+}
+
+}   // namespace
+
 Expected<void> partition_keys(const PartNode& n, const Row& row, Ctx& ctx, std::vector<Value>& keys)
 {
     keys.clear();
@@ -165,7 +203,9 @@ Expected<void> partition_keys(const PartNode& n, const Row& row, Ctx& ctx, std::
     return {};
 }
 
-Expected<uint64_t> partition_route(const PartTree& tree, const Row& row, Ctx& ctx, const PartNode** failed)
+namespace {
+
+[[gnu::always_inline]] inline Expected<uint64_t> route(const PartTree& tree, const Row& row, Ctx& ctx, const PartNode** failed)
 {
     const PartNode* n = tree.root.get();
     // A level's keys on the stack (a vector a row cost an allocation: 10 % of
@@ -197,6 +237,15 @@ Expected<uint64_t> partition_route(const PartTree& tree, const Row& row, Ctx& ct
     }
     if (failed) *failed = n;
     return uint64_t(0);
+}
+
+}   // namespace
+
+Expected<uint64_t> partition_route(const PartTree& tree, const Row& row, Ctx& ctx, const PartNode** failed)
+{
+    auto r = route(tree, row, ctx, failed);
+    if (!r) [[unlikely]] return Unexpected(route_failed(std::move(r.error()), tree, row, ctx));
+    return r;
 }
 
 Expected<bool> partition_row_in(const PartTree& tree, const Row& row, Ctx& ctx, uint64_t oid)

@@ -3821,6 +3821,8 @@ const bool analyze_ops_set = (analyze_ops = AnalyzeOps{
     .trigger_def = trigger_def,
     .fn_signature_oids = fn_signature_oids,
     .relation_updatable_events = relation_updatable_events,
+    .domain_check_error = domain_check_error,
+    .partition_key_error = partition_key_error,
 }, true);
 }
 

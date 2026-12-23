@@ -345,6 +345,13 @@ struct Resolutions {
 class Binder;
 Error placed_in_source(Error err, StoreAccess& st, const ast::Expr& stored, RowRef row, Ctx& ctx, std::string_view context,
                        const std::function<Expected<BExprP> (Binder&, const ast::Expr&)>& bind);
+// S6b2: a domain CHECK's error placed (the constraint of the domain or of one it is over;
+// `type` the value's), CONTEXT naming the domain holding it; Fn::domain_check's and a
+// partition key's (AnalyzeOps).
+Error placed_domain_check(Error err, StoreAccess& st, uint64_t domain, std::string_view constraint, const SqlType& type, const Value& v,
+                          Ctx& ctx);
+Error domain_check_error(Error err, const BExpr& call, size_t i, const Value& v, Ctx& ctx);
+Error partition_key_error(Error err, const PartTree& tree, const PartNode& node, size_t k, const Row& row, Ctx& ctx);
 
 class Binder {
 public:

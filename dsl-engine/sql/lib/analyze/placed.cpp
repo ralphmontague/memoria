@@ -87,4 +87,53 @@ Error placed_in_source(Error err, StoreAccess& st, const ast::Expr& stored, RowR
     return contexted(with_query(with_position(std::move(err), pos), source, int(Head.size())));
 }
 
+// S6b2: a domain CHECK's: the constraint `constraint` of the domain `domain` or of a
+// domain it is over, its source over VALUE, bound over a row of the value alone.
+Error placed_domain_check(Error err, StoreAccess& st, uint64_t domain, std::string_view constraint, const SqlType& type, const Value& v,
+                          Ctx& ctx)
+{
+    std::shared_ptr<const UserType> holder;
+    const UserType::Check* k = nullptr;
+    for (auto d = st.catalog().user_type_by_rid(domain); d && !k; d = d->parent ? st.catalog().user_type_by_rid(d->parent) : nullptr) {
+        for (const auto& c: d->checks) {
+            if (c.name == constraint && c.expr) {
+                holder = d;
+                k = &c;
+                break;
+            }
+        }
+    }
+    if (!k) return err;
+    Table pt;
+    pt.name = holder->name;
+    Column vc;
+    vc.name = "value";
+    vc.type = type;
+    pt.cols.push_back(vc);
+    const Value one[1] = {v};
+    return placed_in_source(std::move(err), st, *k->expr, RowRef(one), ctx,
+                            std::format("check constraint \"{}\" of domain \"{}\"", k->name, holder->name),
+                            [&](Binder& b, const ast::Expr& x) { return b.bind_check_over(x, pt); });
+}
+
+// S6b2: Fn::domain_check's check `i` (its domain's RID in its `val`) of the value `v`.
+Error domain_check_error(Error err, const BExpr& call, size_t i, const Value& v, Ctx& ctx)
+{
+    if (!ctx.st || i == 0 || i > call.items.size() || call.args.empty() || call.val.type != TypeId::int8 || call.val.null) return err;
+    const SqlType type = call.index ? call.args[0]->type.element() : call.args[0]->type;
+    return placed_domain_check(std::move(err), *ctx.st, uint64_t(call.val.i), call.items[i - 1]->val.s, type, v, ctx);
+}
+
+// S6b2: a partition key's expression `k` of `node`, bound over the root table's row.
+Error partition_key_error(Error err, const PartTree& tree, const PartNode& node, size_t k, const Row& row, Ctx& ctx)
+{
+    if (!ctx.st || !tree.root || k >= node.keys.size() || !node.keys[k].expr) return err;
+    auto root = ctx.st->catalog().table_of_rid(tree.root->oid);
+    if (!root) return err;
+    auto rel = ctx.st->catalog().table_of_rid(node.oid);
+    return placed_in_source(std::move(err), *ctx.st, *node.keys[k].expr, row, ctx,
+                            std::format("partition key expression of relation \"{}\"", rel ? rel->name : node.key),
+                            [&](Binder& b, const ast::Expr& x) { return b.bind_over_table(x, *root, root->name, nullptr, "PARTITION BY"); });
+}
+
 }   // namespace memoria::sql

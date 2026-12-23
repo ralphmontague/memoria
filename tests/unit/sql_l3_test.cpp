@@ -850,3 +850,45 @@ TEST_CASE("sql l3: S4d, a store's partitions written before it", "[sql][l3]")
     std::error_code ec;
     std::filesystem::remove(path, ec);
 }
+
+// S6b2: a domain CHECK's errors (a value's coercion: a cast, an INSERT's value, an array's
+// elements; a column's check in UPDATE) and a partition key's in the routing, placed in
+// their sources, before and after an open; a CHECK false is unplaced.
+TEST_CASE("sql l3: S6b2, a domain CHECK's and a partition key's errors placed", "[sql][l3]")
+{
+    const char* dir = std::getenv("TMPDIR");
+    const auto path = std::filesystem::path(dir && *dir ? dir : "/tmp") / std::format("sql-l3-s6b2-{}.db", ::getpid());
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+    const std::string c1 = "division by zero | q=((100 / (value - 7)) > 0) | p=7 | check constraint \"c1\" of domain \"dd\"";
+    const std::string c0 = "division by zero | q=((10 / (value - 5)) <> 99) | p=6 | check constraint \"c0\" of domain \"d0\"";
+    const std::string pk = "division by zero | q=(100 / (a - 7)) | p=6 | partition key expression of relation \"p\"";
+    for (int round = 0; round < 2; round++) {
+        auto db = Database::open(path.string());
+        REQUIRE(db);
+        auto placed = [&](std::string_view sql) {
+            auto r = db->exec(sql);
+            if (r) return std::string("none");
+            const auto& e = r.error();
+            return std::format("{} | q={} | p={} | {}", sql_message(e), sql_internal_query(e), sql_internal_position(e), sql_context(e));
+        };
+        if (round == 0) {
+            CHECK(run(*db, "CREATE DOMAIN d0 AS int CONSTRAINT c0 CHECK (10 / (VALUE - 5) <> 99)") == "ok");
+            CHECK(run(*db, "CREATE DOMAIN dd AS d0 CONSTRAINT c1 CHECK (100 / (VALUE - 7) > 0)") == "ok");
+            CHECK(run(*db, "CREATE TABLE t (a dd, b dd[])") == "ok");
+            CHECK(run(*db, "CREATE TABLE p (a int) PARTITION BY RANGE ((100 / (a - 7)))") == "ok");
+            CHECK(run(*db, "CREATE TABLE p1 PARTITION OF p FOR VALUES FROM (MINVALUE) TO (MAXVALUE)") == "ok");
+            CHECK(run(*db, "INSERT INTO t (a) VALUES (8)") == "ok");
+        }
+        CHECK(placed("SELECT 7::dd") == c1);                          // a cast
+        CHECK(placed("SELECT 5::dd") == c0);                          // the domain it is over's
+        CHECK(placed("INSERT INTO t (a) VALUES (7)") == c1);          // an INSERT's value
+        CHECK(placed("INSERT INTO t (b) VALUES (ARRAY[8, 7])") == c1); // an array's element
+        CHECK(placed("UPDATE t SET a = 7") == c1);
+        CHECK(placed("INSERT INTO p VALUES (7)") == pk);              // the routing
+        CHECK(placed("INSERT INTO p VALUES (8)") == "none");
+        CHECK(placed("INSERT INTO t (a) VALUES (-1)") == "value for domain dd violates check constraint \"c1\" | q= | p=0 | ");
+        REQUIRE(db->close());
+    }
+    std::filesystem::remove(path, ec);
+}
