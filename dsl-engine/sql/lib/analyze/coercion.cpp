@@ -20,39 +20,96 @@ namespace memoria::sql {
 
 // ---- keys, remapping, slots
 
+namespace {
+// An integer's decimal digits appended (set_key's; std::format's cost several hundred
+// instructions a field, and a prepare keys every node the binder makes).
+void put_int(std::string& k, int64_t v)
+{
+    char buf[24];
+    k.append(buf, std::to_chars(buf, buf + sizeof buf, v).ptr);
+}
+}   // namespace
+
+// The node's key: its kind, type, payload, flags, collations and its operands' keys, as
+// text (equal keys, equal nodes).
 void set_key(BExpr& e)
 {
-    std::string k = std::format("{}:{}:{}:", int(e.kind), int(e.type.id), int(e.type.elem));
+    size_t n = 32;
+    for (const auto& a: e.args) n += (a ? a->key.size() : 1) + 1;
+    if (e.lhs) n += e.lhs->key.size() + 1;
+    for (const auto& a: e.items) n += a->key.size() + 1;
+    if (e.else_) n += e.else_->key.size() + 1;
+    std::string k;
+    k.reserve(n);
+    put_int(k, int(e.kind));
+    k += ':';
+    put_int(k, int(e.type.id));
+    k += ':';
+    put_int(k, int(e.type.elem));
+    k += ':';
+    auto tagged = [&](char tag, int64_t v) {
+        k += tag;
+        put_int(k, v);
+    };
     switch (e.kind) {
         case BK::constant: {
             auto t = format(e.val);
-            k += t ? "'" + *t + "'" : "null";
+            if (t) {
+                k += '\'';
+                k += *t;
+                k += '\'';
+            }
+            else {
+                k += "null";
+            }
             break;
         }
-        case BK::column: k += "$" + std::to_string(e.index); break;
-        case BK::outer: k += "o" + std::to_string(e.index); break;
-        case BK::param: k += "p" + std::to_string(e.index); break;
-        case BK::agg: k += "a" + std::to_string(e.index); break;
-        case BK::window: k += "w" + std::to_string(e.index); break;
-        case BK::srf: k += "r" + std::to_string(e.index); break;
-        case BK::json_expr: k += "j" + e.jspec->key; break;
-        case BK::call: k += "f" + std::to_string(int(e.fn)); break;
-        case BK::any_array: k += std::format("f{}m{}", int(e.fn), e.index); break;
+        case BK::column: tagged('$', e.index); break;
+        case BK::outer: tagged('o', e.index); break;
+        case BK::param: tagged('p', e.index); break;
+        case BK::agg: tagged('a', e.index); break;
+        case BK::window: tagged('w', e.index); break;
+        case BK::srf: tagged('r', e.index); break;
+        case BK::json_expr:
+            k += 'j';
+            k += e.jspec->key;
+            break;
+        case BK::call: tagged('f', int(e.fn)); break;
+        case BK::any_array:
+            tagged('f', int(e.fn));
+            tagged('m', e.index);
+            break;
         case BK::exists: case BK::scalar_sub: case BK::in_sub: case BK::array_sub:
             k += std::format("s{}", static_cast<const void*>(e.sub.get()));
             break;
         default: break;
     }
-    k += std::format("{}{}{}(", e.negated ? "!" : "", e.flag ? "#" : "", e.type.mod);
-    if (e.coll || e.type.coll) k += std::format("c{}.{}", e.coll, e.type.coll);   // G15
-    for (const auto& a: e.args) {
-        k += a ? a->key : std::string("_");
-        k += ",";
+    if (e.negated) k += '!';
+    if (e.flag) k += '#';
+    put_int(k, e.type.mod);
+    k += '(';
+    if (e.coll || e.type.coll) {   // G15
+        tagged('c', e.coll);
+        tagged('.', e.type.coll);
     }
-    if (e.lhs) k += "l" + e.lhs->key;
-    for (const auto& a: e.items) k += "i" + a->key;
-    if (e.else_) k += "e" + e.else_->key;
-    k += ")";
+    for (const auto& a: e.args) {
+        if (a) k += a->key;
+        else k += '_';
+        k += ',';
+    }
+    if (e.lhs) {
+        k += 'l';
+        k += e.lhs->key;
+    }
+    for (const auto& a: e.items) {
+        k += 'i';
+        k += a->key;
+    }
+    if (e.else_) {
+        k += 'e';
+        k += e.else_->key;
+    }
+    k += ')';
     e.key = std::move(k);
 }
 

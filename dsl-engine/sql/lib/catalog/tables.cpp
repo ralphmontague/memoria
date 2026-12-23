@@ -16,6 +16,7 @@
 
 #include "catalog.hpp"
 
+#include <charconv>
 #include <format>
 
 namespace memoria::sql {
@@ -32,7 +33,14 @@ int Table::find(std::string_view col) const noexcept
 
 std::string rel_key(uint64_t schema, std::string_view name)
 {
-    return std::format("{}/{}", schema, name);
+    // "schema/name", not std::format's (about 600 instructions a call; a prepare makes a
+    // dozen of them, the catalog's lookups).
+    char buf[20];
+    const auto end = std::to_chars(buf, buf + sizeof buf, schema).ptr;
+    std::string r;
+    r.reserve(size_t(end - buf) + 1 + name.size());
+    r.append(buf, end).append(1, '/').append(name);
+    return r;
 }
 
 uint64_t key_schema(std::string_view key) noexcept

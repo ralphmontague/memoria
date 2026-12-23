@@ -241,6 +241,13 @@ law compares the parse's subqueries too. Prepare probes against B3b: point 152.0
 152.76 K, update 70.38 → 70.43 K, view 277.21 → 279.02 K, join3 649.33 → 647.88 K, insert
 42.77 → 42.84 K (a branch in each accessor; point now 3.5% over B0).
 
+**D6 regained (2026-12-23).** A profile of prepare-point (callgrind) gave 18% of its
+instructions to `std::format`: `rel_key` (the catalog's "schema/name", 16 a prepare, about
+620 instructions each) and `set_key` (a bound node's key, every node). Both now append
+`std::to_chars`' digits; the keys are the same text. Prepare probes: point 152.76 → 125.06
+K, update 70.43 → 70.27 K, view 279.02 → 216.95 K, join3 647.88 → 505.37 K, insert 42.84 →
+42.67 K: against B0, −15.3%, +0.8%, −20.6%, −21.8%, −1.9%.
+
 **B3a1 as built (2026-12-23).** `include/memoria/sql/query_ref.hpp`: `QueryRef`,
 `RangeRef` (a FROM item), `ItemRef` (a target as written), `CteRef`, `SortRef`, over the
 lists `RefList<V, Ref>` (a list read as its items' references; `NameRefs` of names as
