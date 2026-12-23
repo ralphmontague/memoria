@@ -274,22 +274,34 @@ private:
 
 // M4 B2c1: an expression as the AST's containers hold it (a query's WHERE, a select
 // item, a column's DEFAULT, ...): its owner and its ExprRef. `->` and `*` read it as an
-// ExprRef; ast() is the node for the makers that change it, until B2c3.
+// ExprRef; ast() is the node for the makers that change it, until B2c3. B2c2b: or an L2
+// node and what keeps its document (`ExprH::l2`); the bridges below make it an AST of its
+// ExprRef, once, and hold that from then on (the L2 node's document kept: an ExprRef read
+// before still reads).
 class ExprH {
 public:
     ExprH() = default;
     ExprH(std::nullptr_t) noexcept {}
     ExprH(ast::ExprP e) noexcept: p_(std::move(e)), r_(p_) {}   // implicit: a maker's node
+    static ExprH l2(std::shared_ptr<const void> doc, ExprRef node) noexcept
+    {
+        ExprH h;
+        h.doc_ = std::move(doc);
+        h.r_ = node;
+        return h;
+    }
     ExprH& operator=(ast::ExprP e) noexcept
     {
         p_ = std::move(e);
         r_ = ExprRef(p_);
+        doc_.reset();
         return *this;
     }
     ExprH& operator=(std::nullptr_t) noexcept
     {
         p_.reset();
         r_ = ExprRef();
+        doc_.reset();
         return *this;
     }
 
@@ -301,13 +313,20 @@ public:
 
     // B2c1–B2c3: the node, for its makers and for what keeps an ast::ExprP (the catalog's
     // definitions) until they move (gone in B2c4).
-    const ast::ExprP& ast() const noexcept { return p_; }
-    operator const ast::ExprP&() const noexcept { return p_; }
-    const ast::Expr* get() const noexcept { return p_.get(); }
+    const ast::ExprP& ast() const
+    {
+        if (r_.is_l2()) [[unlikely]] made_ast();
+        return p_;
+    }
+    operator const ast::ExprP&() const { return ast(); }
+    const ast::Expr* get() const = delete("B2c2b: an ExprH is an L2 node or an AST: id() for its identity, ast() for an AST");
 
 private:
-    ast::ExprP p_;
-    ExprRef r_;
+    void made_ast() const;
+
+    mutable ast::ExprP p_;
+    mutable ExprRef r_;
+    mutable std::shared_ptr<const void> doc_;
 };
 
 // ExprRef::Args' members that need ExprH complete.
@@ -623,6 +642,56 @@ inline const std::shared_ptr<const std::string>& ExprRef::src() const noexcept
     return e_ ? e_->src : none;
 }
 inline const ast::Expr& ExprRef::ast() const noexcept { return *e_; }
+
+// An ast::Expr of what an ExprRef reads (an L2 node's: B2c2b's bridges): the node alone,
+// its operands the L2 nodes they are (their identity kept: the binder's record holds
+// them by it), `doc` keeping their document.
+inline ExprH operand_of(ExprRef a, const std::shared_ptr<const void>& doc)
+{
+    if (!a) return nullptr;
+    if (a.is_l2()) return ExprH::l2(doc, a);
+    return ast::ExprP(ast::ExprP{}, const_cast<ast::Expr*>(&a.ast()));   // aliasing, owning nothing
+}
+
+inline ast::ExprP make_ast(ExprRef r, const std::shared_ptr<const void>& doc = nullptr)
+{
+    if (!r) return nullptr;
+    auto e = std::make_shared<ast::Expr>();
+    e->kind = r.kind();
+    e->pos = r.pos();
+    e->op_pos = r.op_pos();
+    e->lit = r.lit();
+    e->text = r.text();
+    e->qual = r.qual();
+    e->op = r.op();
+    for (ExprRef a: r.args()) e->args.push_back(operand_of(a, doc));
+    e->else_ = operand_of(r.else_(), doc);
+    e->query = r.query();
+    e->type = r.type();
+    e->param = r.param();
+    e->distinct = r.distinct();
+    e->star = r.star();
+    e->negated = r.negated();
+    e->symmetric = r.symmetric();
+    e->parens = r.parens();
+    e->sql_syntax = r.sql_syntax();
+    e->over = r.over();
+    e->filter = operand_of(r.filter(), doc);
+    e->json = r.json();
+    e->agg_order = r.agg_order();
+    e->within_group = r.within_group();
+    e->arg_names = r.arg_names();
+    e->arg_name_pos = r.arg_name_pos();
+    e->variadic = r.variadic();
+    e->src = r.src();
+    return e;
+}
+
+inline void ExprH::made_ast() const
+{
+    p_ = make_ast(r_, doc_);
+    r_ = ExprRef(p_);
+}
 
 }   // namespace memoria::sql
 

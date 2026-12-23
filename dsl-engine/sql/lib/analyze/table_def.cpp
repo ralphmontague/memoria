@@ -207,9 +207,9 @@ constexpr size_t MaxColumns = 1600;
 // was true, information_schema's column_default 'NULL').
 ast::ExprP default_of(const ast::ExprP& e)
 {
-    const ast::Expr* x = e.get();
-    while (x && x->kind == ast::EK::cast && !x->args.empty()) x = x->args[0].get();
-    if (x && x->kind == ast::EK::literal && x->lit == ast::Lit::null) return nullptr;
+    ExprRef x = e ? ExprRef(e) : ExprRef();
+    while (x && x.kind() == ast::EK::cast && !x.args().empty()) x = x.args()[0];
+    if (x && x.kind() == ast::EK::literal && x.lit() == ast::Lit::null) return nullptr;
     return e;
 }
 

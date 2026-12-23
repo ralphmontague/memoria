@@ -2021,11 +2021,11 @@ struct Exec {
                 for (size_t i = 0; i < call.args.size(); i++) {
                     const std::string name = i < call.arg_names.size() ? call.arg_names[i] : std::string();
                     if (name.empty()) {
-                        if (i < given.size()) given[i] = call.args[i].get();
+                        if (i < given.size()) given[i] = call.args[i].ast().get();
                         continue;
                     }
                     for (size_t k = 0; k < params.size(); k++) {
-                        if (params[k]->name == name) given[k] = call.args[i].get();
+                        if (params[k]->name == name) given[k] = call.args[i].ast().get();
                     }
                 }
                 size_t col = 0;

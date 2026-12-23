@@ -1,6 +1,6 @@
 # The binder reads Writ (M4)
 
-Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
+Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
 (section 3): `sql_lower` becomes the normaliser (Writ to Writ), the binder reads L2 and
 writes L3, and `ast.hpp` is removed. The decisions below were made under the standing
 instruction to choose by the recommendations; nothing is built yet.
@@ -77,7 +77,7 @@ object's tree goes through a third (L3) and back. M4's exit: one tree per parse,
 | B2b | **The binder's own expressions through a builder.** What the binder makes (named arguments reordered, a rewritten call, a qualified column, PL/pgSQL's variables) goes through `ExprBuilder` instead of `make_shared<ast::Expr>` and copies; `.ast()` gone from `lib/analyze/`. | no `ast::Expr` made or copied in `lib/analyze/` |
 | B2c1 | **Expressions held as `ExprH`.** The AST's containers (a query's WHERE, a select item, a column's DEFAULT, ...) hold `ast::ExprH`, an owning handle (its owner and an `ExprRef`), instead of `ExprP`; their readers in `lib/front`, `lib/analyze`, `lib/session` read through it. `ast::Expr`-backed only. | no `ExprP` field in `ast.hpp` |
 | B2c2a | **ExprRef reads an L2 node.** `ExprRef::of_l2(map)`: its accessors read the item's fields (a branch on the half), `Args` an item's fixed operands and its sequence's. Law: every corpus expression L2 holds as ExprRef reads it, written by `l2_of` and read as an L2 node, gives its AST's accessors. | the law over the corpus |
-| B2c2b | **The statement's expressions as L2.** The parse's AST is written as L2 into the statement's document once it is whole; an `ExprH` holds an L2 node; the bridges (`ast()`, `get()`, the conversion to `ExprP`) turn it into an AST handle, made of its ExprRef, for the code that changes it or keeps an `ExprP`. What an L2 node does not hold (a query, a window, an aggregate's ORDER BY, SQL/JSON) stays in the AST. | the suite; the cost stated |
+| B2c2b | **The statement's expressions as L2.** The parse's AST is written as L2 into the statement's document once it is whole; an `ExprH` holds an L2 node; the bridges (`ast()`, the conversion to `ExprP`; `get()` removed) turn it into an AST handle, made of its ExprRef, for the code that changes it or keeps an `ExprP`. What an L2 node does not hold (a query, a window, an aggregate's ORDER BY, SQL/JSON) stays in the AST. | the suite; the cost stated |
 | B2c2c | **`sql_lower` writes L2**, not the AST it converts: the cost of B2c2b's second pass goes. | B0's counts within D6 |
 | B2c3 | **The other makers move**, a commit each: `ExprBuilder` (the binder's document, operands copied), the stored trees' reader (`l3.cpp`), PL/pgSQL, datalog, the session's handlers. | no `ast::Expr` made anywhere |
 | B2c4 | **`ast::Expr` goes**, and `ExprRef`'s other half; resolutions go into the tree, the printers read them. | B2's row above |
@@ -171,6 +171,21 @@ subscripts. `ExprBuilder::held` gives an AST container (a query's item) a node w
 owning it, until B3. The binder's maps (`multi_subs_`, the record's) key by `id()`. Left:
 `domain_check_over` (a DDL helper, B5's). The prepare probes do not move (point 147.53 K,
 update 69.70 K, view 274.15 K, join3 646.45 K, insert 43.52 K).
+
+**B2c2b as built (2026-12-23).** `prepare` and `exec` write a SELECT's, INSERT's,
+UPDATE's and DELETE's expressions as L2 once the parse is whole (`session_impl::L2Exprs`):
+each root L2 holds, with none of B3's parts in it, its own document (`l3::l2_of`) until
+`sql_lower` writes them (B2c2c); a definition's (DDL), CALL's, ON CONFLICT's and UPDATE's
+targets (the `\x01` functions) stay the AST's. `ExprH` holds an AST or an L2 node with what
+keeps its document; `ast()` and the conversion to `const ExprP&` make the node an AST, once,
+and hold it from then on: the node alone (`make_ast`), its operands the L2 nodes they are,
+so the binder's record (by identity) still finds them. `ExprH::get()` is gone (`= delete`
+with a message): it was the AST's identity and its node at once; the code takes `id()` for
+the one and `ExprRef` or `ast()` for the other. `ExprBuilder::held` keeps an L2 node as it
+is. Prepare probes against B2c2a, the cost of the second pass and a document per
+expression, B2c2c's to take back: point 147.52 → 160.94 K (+9.1%), update 69.54 → 83.05 K
+(+19.4%), view 273.77 → 296.48 K (+8.3%), join3 648.03 → 707.85 K (+9.2%), insert 43.40 →
+49.15 K (+13.2%).
 
 **B2c2a as built (2026-12-23).** `ast.hpp` includes Logos's `writ/view.hpp` and
 `idl/runtime.hpp`, not the generated views (a header every module includes): `l2::code`

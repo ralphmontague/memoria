@@ -1785,8 +1785,8 @@ Expected<void> drop_function(Prepared& p, Ctx& ctx)
                     if (a->def_sql.empty() || uses) continue;
                     auto stmts = parse_sql("SELECT " + a->def_sql);
                     if (!stmts || stmts->size() != 1 || !(*stmts)[0]->query || (*stmts)[0]->query->items.empty()) continue;
-                    const auto* x = (*stmts)[0]->query->items[0].expr.get();
-                    uses = calls([&](Binder& b) { (void)b.bind_scalar(*x); });
+                    const ExprRef x = *(*stmts)[0]->query->items[0].expr;
+                    uses = calls([&](Binder& b) { (void)b.bind_scalar(x); });
                 }
                 if (uses) deps.push_back({g->oid, fn_object(*g), std::to_string(g->oid), 'f', {}});
             }

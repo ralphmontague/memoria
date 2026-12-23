@@ -198,14 +198,14 @@ struct Diff {
         if (a.size() != b.size()) return fail("an ORDER BY's length");
         for (size_t i = 0; i < a.size(); i++) {
             if (a[i].desc != b[i].desc || a[i].nulls != b[i].nulls) return fail("a sort key");
-            if (!expr(a[i].expr.get(), b[i].expr.get())) return false;
+            if (!expr(a[i].expr.ast().get(), b[i].expr.ast().get())) return false;
         }
         return true;
     }
     bool bound(const ast::FrameBound& a, const ast::FrameBound& b)
     {
         if (a.kind != b.kind || a.pos != b.pos) return fail("a frame bound");
-        return expr(a.n.get(), b.n.get());
+        return expr(a.n.ast().get(), b.n.ast().get());
     }
     bool window(const ast::WindowDef* a, const ast::WindowDef* b)
     {
@@ -216,7 +216,7 @@ struct Diff {
         if (a->pos != b->pos) return fail("a window's position");
         if (a->partition.size() != b->partition.size()) return fail("PARTITION BY's length");
         for (size_t i = 0; i < a->partition.size(); i++) {
-            if (!expr(a->partition[i].get(), b->partition[i].get())) return false;
+            if (!expr(a->partition[i].ast().get(), b->partition[i].ast().get())) return false;
         }
         if (!order(a->order, b->order)) return false;
         if (a->mode == ast::FrameMode::none) return true;
@@ -241,9 +241,9 @@ struct Diff {
         if (a->kind == EK::cast && !type(a->type, b->type, "a cast")) return false;
         if (a->args.size() != b->args.size()) return fail(std::format("{}: {} operands read as {}", k, a->args.size(), b->args.size()));
         for (size_t i = 0; i < a->args.size(); i++) {
-            if (!expr(a->args[i].get(), b->args[i].get())) return false;
+            if (!expr(a->args[i].ast().get(), b->args[i].ast().get())) return false;
         }
-        return expr(a->else_.get(), b->else_.get()) && expr(a->filter.get(), b->filter.get()) && window(a->over.get(), b->over.get()) &&
+        return expr(a->else_.ast().get(), b->else_.ast().get()) && expr(a->filter.ast().get(), b->filter.ast().get()) && window(a->over.get(), b->over.get()) &&
                order(a->agg_order, b->agg_order) && json(a->json.get(), b->json.get());
     }
 };
@@ -360,7 +360,7 @@ TEST_CASE("sql l2: B2a, ExprRef's identity", "[sql][l2]")
     CHECK(r.id() == &e);
     CHECK(r == r2);
     CHECK(r.args()[0].text() == "a");
-    CHECK(r.args()[1].id() == e.args[1].get());
+    CHECK(r.args()[1].id() == e.args[1].ast().get());
     size_t n = 0;
     for (ExprRef a: r.args()) n += a ? 1 : 0;
     CHECK(n == 2);
@@ -389,8 +389,8 @@ TEST_CASE("sql l2: B2b, the binder's expressions", "[sql][l2]")
     CHECK(b.args()[1].text() == "1");
     CHECK(b.pos() == 5);
     // held: the AST's containers hold it, owning nothing.
-    CHECK(ExprBuilder::held(a).use_count() == 0);
-    CHECK(ExprBuilder::held(a).get() == a.id());
+    CHECK(ExprBuilder::held(a).ast().use_count() == 0);
+    CHECK(ExprBuilder::held(a).ast().get() == a.id());
 }
 
 // B2c2a: ExprRef's two halves read alike. Every expression of the regression inputs that

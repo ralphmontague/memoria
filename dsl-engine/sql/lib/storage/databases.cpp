@@ -1829,7 +1829,7 @@ void table_refs_of_expr(ExprRef e, std::vector<const ast::TableRef*>& out, std::
     // were no dependencies, a renamed table's view read another of its name).
     if (e.over()) {
         for (const auto& x: e.over()->partition) {
-            if (x) table_refs_of_expr(*x, out, ctes);
+            if (x) table_refs_of_expr(x, out, ctes);
         }
         for (const auto& o: e.over()->order) {
             if (o.expr) table_refs_of_expr(*o.expr, out, ctes);
@@ -1855,8 +1855,8 @@ void table_refs_of_ref(const ast::TableRef& t, std::vector<const ast::TableRef*>
         if (a) table_refs_of_expr(*a, out, ctes);
     }
     if (t.jtable) {
-        for (const auto* x: {t.jtable->context.get(), t.jtable->path.get()}) {
-            if (x) table_refs_of_expr(*x, out, ctes);
+        for (const ExprRef x: {*t.jtable->context, *t.jtable->path}) {
+            if (x) table_refs_of_expr(x, out, ctes);
         }
         for (const auto& x: t.jtable->passing) {
             if (x) table_refs_of_expr(*x, out, ctes);
@@ -1879,8 +1879,8 @@ void table_refs_of(const ast::Query& q, std::vector<const ast::TableRef*>& out, 
         if (it.expr) table_refs_of_expr(*it.expr, out, ctes);
     }
     for (const auto& t: q.from) table_refs_of_ref(*t, out, ctes);
-    for (const auto* e: {q.where.get(), q.having.get()}) {
-        if (e) table_refs_of_expr(*e, out, ctes);
+    for (const ExprRef e: {*q.where, *q.having}) {
+        if (e) table_refs_of_expr(e, out, ctes);
     }
     for (const auto& g: q.group) table_refs_of_expr(*g, out, ctes);
     // DISTINCT ON, ORDER BY, LIMIT, OFFSET (Q-R37: not dependencies).
@@ -1890,8 +1890,8 @@ void table_refs_of(const ast::Query& q, std::vector<const ast::TableRef*>& out, 
     for (const auto& o: q.order) {
         if (o.expr) table_refs_of_expr(*o.expr, out, ctes);
     }
-    for (const auto* e: {q.limit.get(), q.offset.get()}) {
-        if (e) table_refs_of_expr(*e, out, ctes);
+    for (const ExprRef e: {*q.limit, *q.offset}) {
+        if (e) table_refs_of_expr(e, out, ctes);
     }
 }
 

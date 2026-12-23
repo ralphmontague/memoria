@@ -1829,13 +1829,13 @@ Expected<BExprP> Binder::builtin_func(ExprRef e, Scope& s)
         }
         const std::string tn(args[1]->val.s);
         auto stmts = parse_sql(std::format("SELECT NULL::{}", tn));
-        const ast::Expr* cast = nullptr;
+        ExprRef cast;
         if (stmts && stmts->size() == 1 && (*stmts)[0]->query && (*stmts)[0]->query->items.size() == 1) {
             const auto& x = (*stmts)[0]->query->items[0].expr;
-            if (x && x->kind() == EK::cast) cast = x.get();
+            if (x && x->kind() == EK::cast) cast = *x;
         }
         if (!cast) return sql_error("42601", std::format("invalid type name \"{}\"", tn));
-        LOGOS_TRY(auto ty, type_named(cast->type, &st_.catalog()));
+        LOGOS_TRY(auto ty, type_named(cast.type(), &st_.catalog()));
         // The name's text stays (the function is strict), the node's type the type's.
         auto named = std::make_shared<BExpr>(*args[1]);
         named->type = ty;

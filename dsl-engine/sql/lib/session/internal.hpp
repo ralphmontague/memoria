@@ -1340,8 +1340,8 @@ struct FromScope {
 
 // Whether e (a WHERE's conjunct) reads an F item: a column qualified by one,
 // or unqualified and F's only; in a nested query, a qualified one.
-Expected<bool> reads_from(const ast::Expr* e, const FromScope& f, bool top);
-Expected<bool> reads_from(const ast::Expr* e, const FromScope& f, bool top);
+Expected<bool> reads_from(ExprRef e, const FromScope& f, bool top);
+Expected<bool> reads_from(ExprRef e, const FromScope& f, bool top);
 Expected<void> run_update_delete(Prepared& p, Ctx& ctx);
 namespace merge_ast {
 

@@ -350,7 +350,7 @@ Expected<std::pair<FunctionP, const ast::Expr*>> nested_callee_in(Engine& e, Nes
     TextPool pool;
     Binder b(st, pool, ts);
     LOGOS_TRY(auto c, b.bind_call(*p.stmt->call));
-    return std::pair<FunctionP, const ast::Expr*>{c->ufn, p.stmt->call.get()};
+    return std::pair<FunctionP, const ast::Expr*>{c->ufn, p.stmt->call.ast().get()};   // CALL's: the AST's
 }
 
 // The function's statements run; the last one's rows in its Prepared.

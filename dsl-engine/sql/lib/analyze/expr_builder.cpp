@@ -22,11 +22,15 @@ namespace memoria::sql {
 
 using EK = ast::EK;
 
-ast::ExprP ExprBuilder::held(ExprRef e)
+ExprH ExprBuilder::held(ExprRef e)
 {
     if (!e) return nullptr;
+    if (e.is_l2()) return ExprH::l2(nullptr, e);   // the statement's document keeps it
     return ast::ExprP(ast::ExprP{}, const_cast<ast::Expr*>(&e.ast()));   // aliasing, owning nothing
 }
+
+// A copy of e's node (an L2 node's made as an AST), its operands to be set.
+static ast::ExprP node_of(ExprRef e) { return e.is_l2() ? make_ast(e) : std::make_shared<ast::Expr>(e.ast()); }
 
 ExprRef ExprBuilder::keep(ast::ExprP e)
 {
@@ -148,21 +152,21 @@ ExprRef ExprBuilder::subquery(const ast::QueryP& q, ast::Pos pos)
 
 ExprRef ExprBuilder::with_args(ExprRef e, std::span<const ExprRef> args)
 {
-    auto c = std::make_shared<ast::Expr>(e.ast());
+    auto c = node_of(e);
     c->args = operands(args);
     return keep(std::move(c));
 }
 
 ExprRef ExprBuilder::with_type(ExprRef e, const ast::TypeName& t)
 {
-    auto c = std::make_shared<ast::Expr>(e.ast());
+    auto c = node_of(e);
     c->type = t;
     return keep(std::move(c));
 }
 
 ExprRef ExprBuilder::with_call(ExprRef e, std::string_view name, std::span<const ExprRef> args, std::string_view text)
 {
-    auto c = std::make_shared<ast::Expr>(e.ast());
+    auto c = node_of(e);
     c->op = std::string(name);
     c->args = operands(args);
     c->arg_names.clear();
@@ -186,7 +190,7 @@ ExprRef ExprBuilder::call_with_clauses(ExprRef e, std::string_view name, std::sp
 
 ExprRef ExprBuilder::copy(ExprRef e)
 {
-    return keep(std::make_shared<ast::Expr>(e.ast()));
+    return keep(node_of(e));
 }
 
 }   // namespace memoria::sql

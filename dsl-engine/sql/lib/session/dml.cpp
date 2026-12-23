@@ -802,7 +802,7 @@ Expected<void> insert_on_conflict(Prepared& p, Ctx& ctx, Binder& b, Table& t, co
         std::vector<l3::Tree> exprs;   // the expressions' trees over the table (D5)
         const l3::Scope scope{&t};
         for (size_t k = 0; k < oc.cols.size(); k++) {
-            const ast::Expr* x = k < oc.exprs.size() ? oc.exprs[k].get() : nullptr;
+            const ast::Expr* x = k < oc.exprs.size() ? oc.exprs[k].ast().get() : nullptr;   // ON CONFLICT's: the AST's (B4)
             if (x && x->kind == ast::EK::column && x->qual.empty()) {
                 const int i = t.find(x->text);
                 if (i < 0) return sql_error_at("42703", std::format("column \"{}\" does not exist", x->text), x->pos);
@@ -2513,24 +2513,24 @@ Expected<bool> reads_from_query(const ast::Query* q, const FromScope& f0)
     const auto sh = shadowed(f0, *q);
     const FromScope& f = sh ? *sh : f0;
     bool r = false;
-    auto ex = [&](const ast::Expr* e) -> Expected<void> {
+    auto ex = [&](ExprRef e) -> Expected<void> {
         if (r || !e) return {};
         LOGOS_TRY(bool x, reads_from(e, f, false));
         r |= x;
         return {};
     };
-    for (const auto& i: q->items) { LOGOS_TRY_VOID(ex(i.expr.get())); }
-    LOGOS_TRY_VOID(ex(q->where.get()));
-    LOGOS_TRY_VOID(ex(q->having.get()));
-    for (const auto& g: q->group) { LOGOS_TRY_VOID(ex(g.get())); }
-    for (const auto& o: q->order) { LOGOS_TRY_VOID(ex(o.expr.get())); }
+    for (const auto& i: q->items) { LOGOS_TRY_VOID(ex(i.expr)); }
+    LOGOS_TRY_VOID(ex(q->where));
+    LOGOS_TRY_VOID(ex(q->having));
+    for (const auto& g: q->group) { LOGOS_TRY_VOID(ex(g)); }
+    for (const auto& o: q->order) { LOGOS_TRY_VOID(ex(o.expr)); }
     for (const auto& row: q->values) {
-        for (const auto& v: row) { LOGOS_TRY_VOID(ex(v.get())); }
+        for (const auto& v: row) { LOGOS_TRY_VOID(ex(v)); }
     }
     std::function<Expected<void>(const ast::TableRef*)> tr = [&](const ast::TableRef* t) -> Expected<void> {
         if (!t) return {};
-        LOGOS_TRY_VOID(ex(t->on.get()));
-        for (const auto& a: t->args) { LOGOS_TRY_VOID(ex(a.get())); }
+        LOGOS_TRY_VOID(ex(t->on));
+        for (const auto& a: t->args) { LOGOS_TRY_VOID(ex(a)); }
         if (t->query) {
             LOGOS_TRY(bool x, reads_from_query(t->query.get(), f));
             r |= x;
@@ -2560,27 +2560,27 @@ Expected<bool> from_column(ExprRef e, const FromScope& f, bool top)
     return true;
 }
 
-Expected<bool> reads_from(const ast::Expr* e, const FromScope& f, bool top)
+Expected<bool> reads_from(ExprRef e, const FromScope& f, bool top)
 {
     if (!e) return false;
-    if (e->kind == ast::EK::column) return from_column(*e, f, top);
+    if (e.kind() == ast::EK::column) return from_column(e, f, top);
     bool r = false;
-    for (const auto& a: e->args) {
-        LOGOS_TRY(bool x, reads_from(a.get(), f, top));
+    for (ExprRef a: e.args()) {
+        LOGOS_TRY(bool x, reads_from(a, f, top));
         r |= x;
     }
-    LOGOS_TRY(bool x, reads_from(e->else_.get(), f, top));
+    LOGOS_TRY(bool x, reads_from(e.else_(), f, top));
     r |= x;
-    if (e->filter) {
-        LOGOS_TRY(bool y, reads_from(e->filter.get(), f, top));
+    if (e.filter()) {
+        LOGOS_TRY(bool y, reads_from(e.filter(), f, top));
         r |= y;
     }
-    for (const auto& o: e->agg_order) {
-        LOGOS_TRY(bool y, reads_from(o.expr.get(), f, top));
+    for (const auto& o: e.agg_order()) {
+        LOGOS_TRY(bool y, reads_from(o.expr, f, top));
         r |= y;
     }
-    if (e->query) {
-        LOGOS_TRY(bool y, reads_from_query(e->query.get(), f));
+    if (e.query()) {
+        LOGOS_TRY(bool y, reads_from_query(e.query().get(), f));
         r |= y;
     }
     return r;
@@ -2811,7 +2811,7 @@ Expected<std::unique_ptr<FromJoin>> plan_from(Binder& b, const ast::Stmt& s, con
     std::vector<ast::ExprP> cs, own;
     conjuncts(s.where, cs);
     for (const auto& c: cs) {
-        LOGOS_TRY(bool x, reads_from(c.get(), f, true));
+        LOGOS_TRY(bool x, reads_from(ExprRef(c), f, true));
         if (!x) own.push_back(c);
     }
     r->where = and_of(own);

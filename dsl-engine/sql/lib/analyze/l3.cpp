@@ -3019,7 +3019,7 @@ Expected<void> check_round_trip([[maybe_unused]] ExprRef e, [[maybe_unused]] con
         return sql_error("XX000", std::format("L1: {}'s expression {} is not an L3 tree: {}", what, expr_sql_text(e), sql_message(t.error())));
     }
     LOGOS_TRY(auto back, to_ast(t->root(), s));
-    auto plain = clone_expr(std::make_shared<ast::Expr>(e.ast()));
+    auto plain = clone_expr(e.is_l2() ? make_ast(e) : std::make_shared<ast::Expr>(e.ast()));
     unqualify(*plain);
     const std::string want = expr_sql_text(*plain), got = expr_sql_text(*back);
     if (want != got) {

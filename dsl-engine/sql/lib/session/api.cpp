@@ -14,11 +14,94 @@
 
 // The session (docs/sql-architecture-design.md, M1): the API: Database, Statement.
 
+#include "../analyze/l3.hpp"
 #include "internal.hpp"
 
 namespace memoria::sql {
 
 namespace session_impl {
+
+// M4 B2c2b (docs/sql-binder-writ-design.md): a statement's expressions as L2 nodes, each
+// root L2 holds (none of B3's: a query, a window, an aggregate's ORDER BY, SQL/JSON) its
+// own document (l3::l2_of), until sql_lower writes them (B2c2c). A query's and a DML
+// statement's: a definition's (DDL) stay the AST's.
+struct L2Exprs {
+    static bool plain(ExprRef e)
+    {
+        if (!e) return true;
+        if (e.query() || e.over() || e.json() || !e.agg_order().empty() || e.kind() == ast::EK::json_ctor || e.kind() == ast::EK::is_json) {
+            return false;
+        }
+        // UPDATE's targets ("\x01array_set", "\x01field_set", ...: a control character
+        // first): B4's items.
+        if (e.kind() == ast::EK::func && !e.op().empty() && uint8_t(e.op()[0]) < 0x20) return false;
+        for (ExprRef a: e.args()) {
+            if (!plain(a)) return false;
+        }
+        return plain(e.else_()) && plain(e.filter());
+    }
+    void expr(ExprH& h)
+    {
+        if (!h || h->is_l2() || !plain(*h)) return;
+        auto t = l3::l2_of(*h);
+        if (!t) return;
+        auto doc = std::make_shared<l3::Tree>(std::move(*t));
+        const auto root = doc->root();
+        const ExprRef node = ExprRef::of_l2(root.idl_map().borrow());
+        h = ExprH::l2(std::move(doc), node);
+    }
+    void exprs(std::vector<ExprH>& xs)
+    {
+        for (auto& x: xs) expr(x);
+    }
+    void items(std::vector<ast::SelectItem>& xs)
+    {
+        for (auto& i: xs) expr(i.expr);
+    }
+    void table(ast::TableRef& t)
+    {
+        if (t.query) query(*t.query);
+        if (t.left) table(*t.left);
+        if (t.right) table(*t.right);
+        expr(t.on);
+        exprs(t.args);
+    }
+    void query(ast::Query& q)
+    {
+        if (q.left) query(*q.left);
+        if (q.right) query(*q.right);
+        for (auto& r: q.values) exprs(r);
+        exprs(q.distinct_on);
+        items(q.items);
+        for (auto& t: q.from) {
+            if (t) table(*t);
+        }
+        expr(q.where);
+        exprs(q.group);
+        expr(q.having);
+        for (auto& o: q.order) expr(o.expr);
+        expr(q.limit);
+        expr(q.offset);
+        for (auto& c: q.with) {
+            if (c.query) query(*c.query);
+        }
+    }
+    void stmt(ast::Stmt& s)
+    {
+        using SK = ast::SK;
+        if (s.kind != SK::select && s.kind != SK::insert && s.kind != SK::update && s.kind != SK::delete_) return;
+        if (s.query) query(*s.query);
+        for (auto& [n, x]: s.sets) expr(x);
+        for (auto& t: s.from) {
+            if (t) table(*t);
+        }
+        expr(s.where);
+        items(s.returning);
+        for (auto& c: s.with) {
+            if (c.query) query(*c.query);
+        }
+    }
+};
 
 // G16: the session's hook of Storage::keys_hidden.
 std::function<bool (uint64_t)> keys_hook(Engine& e)
@@ -754,6 +837,7 @@ Expected<Statement> Database::prepare(std::string_view sql, std::span<const SqlT
         LOGOS_TRY_VOID(e_->st->refresh());   // bound against the catalog committed now
         auto p = std::make_shared<Prepared>();
         p->engine = e_.get();
+        session_impl::L2Exprs{}.stmt(*stmts[0]);
         p->stmt = stmts[0];
         p->text = std::string(sql);
         p->declared.assign(declared.begin(), declared.end());
@@ -783,6 +867,7 @@ Expected<void> Database::exec(std::string_view sql)
             fail_transaction();
             return std::unexpected(std::move(rf.error()));
         }
+        session_impl::L2Exprs{}.stmt(*s);
         auto p = std::make_shared<Prepared>();
         p->engine = e_.get();
         p->stmt = s;

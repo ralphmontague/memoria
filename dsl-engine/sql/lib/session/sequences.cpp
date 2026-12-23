@@ -83,13 +83,13 @@ ast::ExprP serial_default(const Storage& st, const Sequence& q)
 std::shared_ptr<const Sequence> default_sequence(const Storage& st, const ast::Expr* e)
 {
     if (!e || e->kind != ast::EK::func || e->op != "nextval" || e->args.size() != 1 || !e->qual.empty()) return nullptr;
-    const ast::Expr* a = e->args[0].get();
+    const ast::Expr* a = e->args[0].ast().get();
     // 'name' or 'name'::regclass: bound when the default is made. A text
     // ('name'::text) is looked up at each call: no dependency (PostgreSQL's;
     // S-R12: DROP SEQUENCE of it was refused).
     if (a && a->kind == ast::EK::cast) {
         if (a->type.name != "regclass" || a->args.empty()) return nullptr;
-        a = a->args[0].get();
+        a = a->args[0].ast().get();
     }
     if (!a || a->kind != ast::EK::literal || a->lit != ast::Lit::string) return nullptr;
     const auto parts = name_parts(a->text);

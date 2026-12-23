@@ -237,7 +237,7 @@ Expected<PlanP> Binder::select(const Query& q, Scope* parent, std::vector<BExprP
     s.srfs = &srfs;
     std::vector<BExprP> items;
     std::vector<std::string> names;
-    std::vector<const Expr*> item_ast;
+    std::vector<ExprRef> item_ast;
     for (const auto& it: q.items) {
         if (it.star) {
             bool any = false;
@@ -269,7 +269,7 @@ Expected<PlanP> Binder::select(const Query& q, Scope* parent, std::vector<BExprP
                 rel.mark(size_t(c));
                 items.push_back(colref(rel.offset + c, rel.types[size_t(c)], rel.alias + "." + rel.cols[size_t(c)]));
                 names.push_back(rel.cols[size_t(c)]);
-                item_ast.push_back(nullptr);
+                item_ast.push_back(ExprRef());
                 if (resolutions) [[unlikely]] resolutions->stars[&it].push_back(Resolution{.kind = Resolution::K::column, .col = c, .level = &q, .range = rel.ref});   // M3 Q1
                 any = true;
             }
@@ -298,7 +298,7 @@ Expected<PlanP> Binder::select(const Query& q, Scope* parent, std::vector<BExprP
             for (size_t i = 0; i < fields.size(); i++) {
                 items.push_back(call(Fn::record_field, fields[i].type, {x, constant(Value::of_int(TypeId::int4, int64_t(i)), SqlType{TypeId::int4})}));
                 names.push_back(fields[i].name);
-                item_ast.push_back(nullptr);
+                item_ast.push_back(ExprRef());
                 if (resolutions) [[unlikely]] resolutions->stars[&it].push_back(Resolution{.kind = Resolution::K::output, .col = int(i)});   // M3 Q2
             }
             continue;
@@ -316,7 +316,7 @@ Expected<PlanP> Binder::select(const Query& q, Scope* parent, std::vector<BExprP
         }
         names.push_back(it.alias.empty() ? col_name(*e, *it.expr) : it.alias);
         items.push_back(e);
-        item_ast.push_back(it.expr.get());
+        item_ast.push_back(*it.expr);
     }
     s.srfs = nullptr;
     LOGOS_TRY_VOID(check_srfs(items, aggs, wins, srfs));
@@ -365,7 +365,7 @@ Expected<PlanP> Binder::select(const Query& q, Scope* parent, std::vector<BExprP
             for (size_t i = 0; i < names.size(); i++) {
                 if (names[i] == g->text() && item_ast[i]) {
                     groups.push_back(items[i]);
-                    resolved(g.get(), Resolution{.kind = Resolution::K::output, .col = int(i), .level = &q});   // M3 Q1
+                    resolved(g->id(), Resolution{.kind = Resolution::K::output, .col = int(i), .level = &q});   // M3 Q1
                     found = true;
                     break;
                 }
@@ -442,7 +442,7 @@ Expected<PlanP> Binder::select(const Query& q, Scope* parent, std::vector<BExprP
                                                 o.expr->pos()));
             }
             k.col = found;
-            if (found >= 0) resolved(o.expr.get(), Resolution{.kind = Resolution::K::output, .col = found, .level = &q});   // M3 Q1
+            if (found >= 0) resolved(o.expr->id(), Resolution{.kind = Resolution::K::output, .col = found, .level = &q});   // M3 Q1
         }
         if (k.col < 0) {
             LOGOS_TRY(k.e, expr(*o.expr, s));
@@ -593,7 +593,7 @@ Expected<PlanP> Binder::select(const Query& q, Scope* parent, std::vector<BExprP
         const int na = sets ? ng + 1 : ng;   // the aggregates' first slot
         // 42803 at the column's reference, as PostgreSQL's: the column of the
         // message ("rel.col") found in the item's text.
-        auto placed = [&](Error&& err, const Expr* ast_) -> Error {
+        auto placed = [&](Error&& err, ExprRef ast_) -> Error {
             const std::string text = to_string(err);
             if (!ast_ || sqlstate(err) != "42803") return std::move(err);
             const size_t q1 = text.find('"'), q2 = q1 == std::string::npos ? q1 : text.find('"', q1 + 1);
@@ -611,17 +611,17 @@ Expected<PlanP> Binder::select(const Query& q, Scope* parent, std::vector<BExprP
                 if (x.else_()) return find(x.else_());
                 return {};
             };
-            if (auto at = find(*ast_)) return with_position(std::move(err), uint32_t(at.pos()));
+            if (auto at = find(ast_)) return with_position(std::move(err), uint32_t(at.pos()));
             return std::move(err);
         };
         for (size_t i = 0; i < items.size(); i++) {
             auto r = regroup(items[i], groups, na, gid);
-            if (!r) return Unexpected(placed(std::move(r.error()), i < item_ast.size() ? item_ast[i] : nullptr));
+            if (!r) return Unexpected(placed(std::move(r.error()), i < item_ast.size() ? item_ast[i] : ExprRef()));
             items[i] = std::move(*r);
         }
         if (having) {
             auto r = regroup(having, groups, na, gid);
-            if (!r) return Unexpected(placed(std::move(r.error()), q.having.get()));
+            if (!r) return Unexpected(placed(std::move(r.error()), *q.having));
             having = std::move(*r);
         }
         for (auto& k: keys) {
@@ -1005,7 +1005,7 @@ Expected<PlanP> Binder::query(const Query& q, Scope* parent, std::vector<BExprP>
                         for (size_t i = 0; i < p->names.size(); i++) {
                             if (p->names[i] == o.expr->text()) {
                                 col = int(i);
-                                resolved(o.expr.get(), Resolution{.kind = Resolution::K::output, .col = col, .level = &q});   // M3 Q1
+                                resolved(o.expr->id(), Resolution{.kind = Resolution::K::output, .col = col, .level = &q});   // M3 Q1
                                 break;
                             }
                         }
@@ -1988,23 +1988,23 @@ const char* Binder::view_level(const View& v, bool check_cols, ViewLevel& out)
         any = any || src >= 0;
     };
     for (size_t i = 0; i < q.items.size(); i++) {
-        const Expr* e = q.items[i].expr.get();
+        const ExprRef e = *q.items[i].expr;
         if (!e) {   // '*' (a view's text keeps it): the relation's columns
             for (size_t c = 0; c < rt->cols.size(); c++) add(rt->cols[c].name, int(c), nullptr);
             continue;
         }
-        std::string name = !q.items[i].alias.empty() ? q.items[i].alias : e->kind == EK::column ? e->text : std::string("?column?");
+        std::string name = !q.items[i].alias.empty() ? q.items[i].alias : e.kind() == EK::column ? std::string(e.text()) : std::string("?column?");
         int src = -1;
         const char* why = "View columns that are not columns of their base relation are not updatable.";
-        if (e && e->kind == EK::column) {
-            const bool ours = e->qual.empty() || e->qual == out.ref || (!out.ref_schema.empty() && e->qual == out.ref_schema + "." + out.ref);
+        if (e && e.kind() == EK::column) {
+            const std::string_view qual = e.qual(), text = e.text();
+            const bool ours = qual.empty() || qual == out.ref || (!out.ref_schema.empty() && qual == out.ref_schema + "." + out.ref);
             if (ours) {
-                if (const int c = rt->find(e->text); c >= 0) src = c;
-                else if (e->text == "ctid" || e->text == "xmin" || e->text == "xmax" || e->text == "cmin" || e->text == "cmax"
-                         || e->text == "tableoid") {
+                if (const int c = rt->find(std::string(text)); c >= 0) src = c;
+                else if (text == "ctid" || text == "xmin" || text == "xmax" || text == "cmin" || text == "cmax" || text == "tableoid") {
                     why = "View columns that refer to system columns are not updatable.";
                 }
-                else if (e->qual.empty() && e->text == out.ref) {
+                else if (qual.empty() && text == out.ref) {
                     why = "View columns that return whole-row references are not updatable.";
                 }
             }

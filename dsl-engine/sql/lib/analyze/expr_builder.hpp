@@ -61,7 +61,7 @@ public:
 
     // B2b's: an ExprRef as the AST's containers (a query's items) hold it; not owning
     // (the builder or the statement does). Gone in B2c, with those containers.
-    static ast::ExprP held(ExprRef e);
+    static ExprH held(ExprRef e);
 
 private:
     ExprRef keep(ast::ExprP e);

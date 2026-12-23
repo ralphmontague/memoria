@@ -123,7 +123,7 @@ TEST_CASE("sql m3: Q1, the record's entries", "[sql][m3]")
             const ast::TableRef* tr = q.from[0].get();
             auto rt = get(tr);
             check(rt && rt->kind == K::relation && rt->rid != 0, "FROM t: its RID");
-            auto tb = get(q.items[0].expr.get());
+            auto tb = get(q.items[0].expr->id());
             check(tb && tb->kind == K::column && tb->col == 1 && tb->level == &q && tb->range == tr, "t.b: t's column 1");
             const ast::Query& sq = *q.items[1].expr->query();
             const ExprRef eq = *sq.where;
@@ -131,13 +131,13 @@ TEST_CASE("sql m3: Q1, the record's entries", "[sql][m3]")
             check(ua && ua->kind == K::column && ua->col == 0 && ua->level == &sq && ua->range == sq.from[0].get(), "u.a: u's column 0");
             auto ta = get(eq.args()[1].id());
             check(ta && ta->kind == K::column && ta->col == 0 && ta->level == &q && ta->range == tr, "t.a: the outer level's t's column 0");
-            auto c = get(sq.items[0].expr.get());
+            auto c = get(sq.items[0].expr->id());
             check(c && c->col == 1 && c->level == &sq, "c: u's column 1");
-            auto f = get(q.items[2].expr.get());
+            auto f = get(q.items[2].expr->id());
             check(f && f->kind == K::function && f->rid != 0, "f(b): f's RID");
             auto b = get(q.items[2].expr->args()[0].id());
             check(b && b->col == 1 && b->range == tr, "f's argument b: t's column 1");
-            auto o = get(q.order[0].expr.get());
+            auto o = get(q.order[0].expr->id());
             check(o && o->kind == K::output && o->col == 0 && o->level == &q, "ORDER BY b: the output column 0");
         }
         if (q.items.size() == 1 && q.items[0].star && q.from.size() == 1 && q.from[0]->kind == ast::TableRef::K::join) {
@@ -155,7 +155,7 @@ TEST_CASE("sql m3: Q1, the record's entries", "[sql][m3]")
         }
         if (q.items.size() == 1 && !q.items[0].star && q.from.size() == 1 && q.from[0]->name == "u") {
             seen++;
-            auto w = get(q.items[0].expr.get());
+            auto w = get(q.items[0].expr->id());
             check(w && w->kind == K::column && w->col == -1 && w->range == q.from[0].get(), "u: its whole row");
         }
     };
@@ -164,6 +164,9 @@ TEST_CASE("sql m3: Q1, the record's entries", "[sql][m3]")
     auto r3 = db->exec("SELECT u FROM u");
     Binder::resolutions_seen = nullptr;
     Binder::check_resolutions = false;
+    for (const auto* r: {&r1, &r2, &r3}) {
+        if (!*r) UNSCOPED_INFO(sql_message(r->error()));
+    }
     CHECK(r1);
     CHECK(r2);
     CHECK(r3);
