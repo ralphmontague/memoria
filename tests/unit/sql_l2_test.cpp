@@ -19,6 +19,7 @@
 
 #include "../../dsl-engine/sql/lib/analyze/expr_builder.hpp"
 #include "../../dsl-engine/sql/lib/analyze/l3.hpp"
+#include "../../dsl-engine/sql/lib/ir/l3_ir.hpp"
 #include "sql_corpus.hpp"
 
 #include <memoria/sql/errors.hpp>
@@ -390,4 +391,116 @@ TEST_CASE("sql l2: B2b, the binder's expressions", "[sql][l2]")
     // held: the AST's containers hold it, owning nothing.
     CHECK(ExprBuilder::held(a).use_count() == 0);
     CHECK(ExprBuilder::held(a).get() == a.id());
+}
+
+// B2c2a: ExprRef's two halves read alike. Every expression of the regression inputs that
+// L2 holds as ExprRef reads it (no query, window, ORDER BY of an aggregate, SQL/JSON
+// clause: B3's), written as L2 (l3::l2_of) and read as an L2 node, gives what its AST
+// gives, accessor by accessor, its operands' too.
+namespace {
+
+// What an L2 node read by ExprRef holds.
+bool plain(ExprRef e)
+{
+    if (!e) return true;
+    if (e.query() || e.over() || e.json() || !e.agg_order().empty() || e.kind() == EK::json_ctor || e.kind() == EK::is_json) return false;
+    for (ExprRef a: e.args()) {
+        if (!plain(a)) return false;
+    }
+    return plain(e.else_()) && plain(e.filter());
+}
+
+struct Alike {
+    std::string where;
+
+    bool fail(std::string what)
+    {
+        if (where.empty()) where = std::move(what);
+        return false;
+    }
+    bool expr(ExprRef a, ExprRef b)
+    {
+        if (bool(a) != bool(b)) return fail("an operand's presence");
+        if (!a) return true;
+        if (!b.is_l2()) return fail("not an L2 node");
+        const std::string k = std::format("kind {}", int(a.kind()));
+        if (a.kind() != b.kind()) return fail(std::format("{} read as kind {}", k, int(b.kind())));
+        if (a.pos() != b.pos() || a.op_pos() != b.op_pos()) return fail(k + ": a position");
+        if (a.lit() != b.lit() || a.text() != b.text() || a.qual() != b.qual() || a.op() != b.op() || a.param() != b.param()) {
+            return fail(std::format("{}: its names ({} {} {} / {} {} {})", k, a.text(), a.qual(), a.op(), b.text(), b.qual(), b.op()));
+        }
+        if (a.distinct() != b.distinct() || a.star() != b.star() || a.negated() != b.negated() || a.symmetric() != b.symmetric() ||
+            a.parens() != b.parens() || a.sql_syntax() != b.sql_syntax() || a.within_group() != b.within_group() ||
+            a.variadic() != b.variadic()) {
+            return fail(k + ": a flag");
+        }
+        if (a.arg_names() != b.arg_names() || a.arg_name_pos() != b.arg_name_pos()) return fail(k + ": the arguments' names");
+        if (a.kind() == EK::cast) {
+            const auto x = a.type(), y = b.type();
+            if (x.name != y.name || x.m1 != y.m1 || x.m2 != y.m2 || x.collation != y.collation || x.pos != y.pos || x.coll_pos != y.coll_pos) {
+                return fail(k + ": the type");
+            }
+        }
+        const auto xs = a.args(), ys = b.args();
+        if (xs.size() != ys.size()) return fail(std::format("{}: {} operands read as {}", k, xs.size(), ys.size()));
+        size_t i = 0;
+        for (ExprRef y: ys) {
+            if (!expr(xs[i++], y)) return false;
+        }
+        return expr(a.else_(), b.else_()) && expr(a.filter(), b.filter());
+    }
+};
+
+}   // namespace
+
+TEST_CASE("sql l2: B2c2a, ExprRef reads an L2 node as its AST", "[sql][l2]")
+{
+    static_assert(l2::code::Lit == ir::l3::Lit::idl_code && l2::code::Unary == ir::l3::Unary::idl_code &&
+                  l2::code::Binary == ir::l3::Binary::idl_code && l2::code::Func == ir::l3::Func::idl_code &&
+                  l2::code::Case == ir::l3::Case::idl_code && l2::code::Cast == ir::l3::Cast::idl_code &&
+                  l2::code::Is == ir::l3::Is::idl_code && l2::code::Between == ir::l3::Between::idl_code &&
+                  l2::code::InList == ir::l3::InList::idl_code && l2::code::Like == ir::l3::Like::idl_code &&
+                  l2::code::Row == ir::l3::Row::idl_code && l2::code::Array == ir::l3::Array::idl_code &&
+                  l2::code::Subscript == ir::l3::Subscript::idl_code && l2::code::AnyArray == ir::l3::AnyArray::idl_code &&
+                  l2::code::Field == ir::l3::Field::idl_code && l2::code::Collate == ir::l3::Collate::idl_code &&
+                  l2::code::Json == ir::l3::Json::idl_code && l2::code::SubLink == ir::l3::SubLink::idl_code &&
+                  l2::code::ColName == ir::l3::ColName::idl_code && l2::code::ParamRef == ir::l3::ParamRef::idl_code &&
+                  l2::code::DefaultExpr == ir::l3::DefaultExpr::idl_code,
+                  "ExprRef's L2 codes are lib/ir/l3.logos's");
+    size_t exprs = 0, alike = 0, not_plain = 0;
+    std::map<std::string, std::string> broken;
+    for (const auto& f: std::filesystem::directory_iterator(MEMORIA_PGDIFF_INPUTS)) {
+        if (f.path().extension() != ".sql") continue;
+        std::ifstream in(f.path());
+        std::stringstream ss;
+        ss << in.rdbuf();
+        for (const auto& st: sql_corpus::statements(ss.str())) {
+            auto parsed = parse_sql(st);
+            if (!parsed) continue;
+            Roots roots;
+            roots.on = [&](const ast::Expr& e) {
+                exprs++;
+                if (!plain(e)) {
+                    not_plain++;
+                    return;
+                }
+                auto t = l3::l2_of(e);
+                if (!t) return;   // B1's law counts these
+                const ir::l3::Expr root = t->root();
+                Alike d;
+                if (!d.expr(e, ExprRef::of_l2(root.idl_map().borrow()))) {
+                    broken.try_emplace(d.where, f.path().filename().string() + ": " + st);
+                    return;
+                }
+                alike++;
+            };
+            for (const auto& s: *parsed) {
+                if (s) roots.stmt(*s);
+            }
+        }
+    }
+    for (const auto& [what, where]: broken) UNSCOPED_INFO(what << "\n    " << where.substr(0, 400));
+    CHECK(broken.empty());
+    CHECK(alike > 10000);
+    WARN(std::format("sql l2 B2c2a: {} expressions, {} read alike, {} hold what an L2 node does not (B3)", exprs, alike, not_plain));
 }
