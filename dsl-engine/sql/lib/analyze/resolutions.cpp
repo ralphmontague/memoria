@@ -286,7 +286,7 @@ std::string plan_fingerprint(const Plan& p)
     return r;
 }
 
-Expected<void> Binder::query_round_trip(const Query& q, const Resolutions& rec, const Plan& p)
+Expected<void> Binder::query_round_trip(QueryRef q, const Resolutions& rec, const Plan& p)
 {
     l3::Scope sc;
     sc.cat = &st_.catalog().cat();
@@ -297,7 +297,7 @@ Expected<void> Binder::query_round_trip(const Query& q, const Resolutions& rec, 
         if (round_trip_skipped) round_trip_skipped(!cte_env_.empty() ? "a statement's WITH" : "a PL/pgSQL statement");
         return {};
     }
-    auto doc = l3::query_of(q, sc);
+    auto doc = l3::query_of(q.ast(), sc);
     if (!doc) {
         if (sqlstate(doc.error()) == "0A000") {
             if (round_trip_skipped) round_trip_skipped(sql_message(doc.error()));

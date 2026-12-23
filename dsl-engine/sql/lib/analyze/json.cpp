@@ -716,16 +716,16 @@ Expected<SqlType> Binder::cast_type_named(const ast::TypeName& tn)
     return SqlType{TypeId::record, record_shape(fields, name)};
 }
 
-Expected<std::vector<RecordField>> Binder::col_def_fields(const ast::TableRef& t)
+Expected<std::vector<RecordField>> Binder::col_def_fields(RangeRef t)
 {
     std::vector<RecordField> r;
     // N-R8: transformRangeFunction's, then CheckAttributeNamesTypes' (the types first).
-    if (t.has_col_defs && t.ordinality) {
+    if (t.has_col_defs() && t.ordinality()) {
         return Unexpected(with_position(sql_error_detail_hint("42601", "WITH ORDINALITY cannot be used with a column definition list", "",
                                                               "Put the column definition list inside ROWS FROM().").error(),
-                                        uint32_t(t.col_defs_pos)));
+                                        uint32_t(t.col_defs_pos())));
     }
-    for (const auto& d: t.col_defs) {
+    for (const auto& d: t.col_defs()) {
         LOGOS_TRY(auto ty, type_named(d.type, &st_.catalog()));
         r.push_back(RecordField{d.name, ty});
     }
@@ -741,16 +741,16 @@ Expected<std::vector<RecordField>> Binder::col_def_fields(const ast::TableRef& t
 // definition list (its copy's cols, as a function of OUT parameters: its
 // body's result checked against them, PostgreSQL's expectedDesc); another
 // function none.
-Expected<FunctionP> Binder::col_defs_applied(const ast::TableRef& t, const FunctionP& f, std::span<const RecordField> defs)
+Expected<FunctionP> Binder::col_defs_applied(RangeRef t, const FunctionP& f, std::span<const RecordField> defs)
 {
     if (!anonymous_record(*f)) {
-        if (!t.has_col_defs) return f;
+        if (!t.has_col_defs()) return f;
         const bool outs = std::ranges::any_of(f->args, [](const auto& a) { return a.mode == 'o' || a.mode == 'b' || a.mode == 't'; });
         return sql_error_at("42601", outs ? "a column definition list is redundant for a function with OUT parameters"
                                           : "a column definition list is only allowed for functions returning \"record\"",
-                            t.col_defs_pos);
+                            t.col_defs_pos());
     }
-    if (!t.has_col_defs) return sql_error_at("42601", "a column definition list is required for functions returning \"record\"", t.pos);
+    if (!t.has_col_defs()) return sql_error_at("42601", "a column definition list is required for functions returning \"record\"", t.pos());
     auto g = std::make_shared<Function>(*f);
     for (const auto& d: defs) g->cols.emplace_back(d.name, d.type);
     g->ret = SqlType{TypeId::record, record_shape(defs)};
@@ -760,9 +760,9 @@ Expected<FunctionP> Binder::col_defs_applied(const ast::TableRef& t, const Funct
     return g;
 }
 
-Expected<PlanP> Binder::json_table(const TableRef& t, Scope& fs)
+Expected<PlanP> Binder::json_table(RangeRef t, Scope& fs)
 {
-    const auto& jt = *t.jtable;
+    const auto& jt = *t.jtable();
     if (!jt.on_error.kind.empty() && jt.on_error.kind != "error" && jt.on_error.kind != "empty_array") {
         return Unexpected(with_position(sql_error_detail_hint("42601", "invalid ON ERROR behavior",
                                                               "Only EMPTY [ ARRAY ] or ERROR is allowed in the top-level ON ERROR clause.", "")

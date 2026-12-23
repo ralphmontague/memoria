@@ -704,3 +704,65 @@ TEST_CASE("sql l2: B2c3d, an item keeps its operands' documents", "[sql][l2]")
     L2Writer borrowing(true);
     CHECK(borrowing.finish(std::move(neg))->is_l2());
 }
+
+// B3a: the binder reads a query through QueryRef and its family; a reference is a view,
+// so its identity is the node's id(), never its own address (the deleted operator&'s
+// messages say so).
+template <typename R>
+concept Addressable = requires(const R& r) { &r; };
+static_assert(!Addressable<QueryRef>);
+static_assert(!Addressable<RangeRef>);
+static_assert(!Addressable<ItemRef>);
+static_assert(!Addressable<CteRef>);
+static_assert(!Addressable<SortRef>);
+
+TEST_CASE("sql l2: B3a, QueryRef reads a query as its AST", "[sql][l2]")
+{
+    auto parsed = parse_sql(
+        "WITH RECURSIVE w(n) AS (SELECT 1) "
+        "SELECT DISTINCT ON (a) t.*, a AS x FROM s.t AS u(a, b) JOIN v USING (k), f(1, y => 2) WITH ORDINALITY "
+        "WHERE a > 1 GROUP BY a HAVING count(*) > 0 ORDER BY 2 DESC NULLS LAST LIMIT 3 OFFSET 4");
+    REQUIRE(parsed);
+    const ast::Query& a = *(*parsed)[0]->query;
+    const QueryRef q = a;
+    CHECK(q.id() == &a);
+    CHECK(q.recursive());
+    REQUIRE(q.with().size() == 1);
+    CHECK(q.with()[0].name() == "w");
+    CHECK(q.with()[0].cols().strings() == std::vector<std::string>{"n"});
+    CHECK(q.with()[0].query().id() == a.with[0].query.get());
+    CHECK(q.with()[0].id() == &a.with[0]);
+    REQUIRE(q.distinct_on().size() == 1);
+    CHECK(q.distinct_on()[0].id() == a.distinct_on[0]->id());
+    REQUIRE(q.items().size() == 2);
+    CHECK(q.items()[0].star());
+    CHECK(q.items()[0].star_qual() == "t");
+    CHECK(q.items()[1].alias() == "x");
+    CHECK(q.items()[1].expr().id() == a.items[1].expr->id());
+    CHECK(q.items()[1].id() == &a.items[1]);
+    REQUIRE(q.from().size() == 2);
+    const RangeRef j = q.from()[0];
+    CHECK(j.id() == a.from[0].get());
+    CHECK(j.kind() == ast::TableRef::K::join);
+    CHECK(j.using_cols().strings() == std::vector<std::string>{"k"});
+    const RangeRef u = j.left();
+    CHECK(u.schema() == "s");
+    CHECK(u.name() == "t");
+    CHECK(u.alias() == "u");
+    CHECK(u.col_aliases().strings() == std::vector<std::string>{"a", "b"});
+    CHECK(j.right().name() == "v");
+    const RangeRef f = q.from()[1];
+    CHECK(f.kind() == ast::TableRef::K::function);
+    CHECK(f.ordinality());
+    CHECK(f.args().size() == 2);
+    CHECK(f.arg_names() == a.from[1]->arg_names);
+    CHECK(q.where().id() == a.where->id());
+    CHECK(q.group().size() == 1);
+    CHECK(q.having().id() == a.having->id());
+    REQUIRE(q.order().size() == 1);
+    CHECK(q.order()[0].desc());
+    CHECK(q.order()[0].nulls() == a.order[0].nulls);
+    CHECK(q.order()[0].expr().id() == a.order[0].expr->id());
+    CHECK(q.limit().id() == a.limit->id());
+    CHECK(q.offset().id() == a.offset->id());
+}

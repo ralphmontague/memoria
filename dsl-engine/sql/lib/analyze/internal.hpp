@@ -93,7 +93,7 @@ struct Rel {
     std::vector<int> not_null;
     // P1a: a target view's: its columns' expressions over its table's row.
     std::vector<BExprP> exprs;
-    const ast::TableRef* ref{};   // its FROM item (M3 Q1)
+    const void* ref{};   // its FROM item's id() (M3 Q1)
 
     void mark(size_t c) const {
         if (used && c < used->size()) (*used)[c] = 1;
@@ -104,7 +104,7 @@ bool qual_matches(const Rel& rel, std::string_view qual);
 struct Binder::CteDef {
     std::string name;
     std::vector<std::string> cols;
-    const Query* q{};
+    QueryRef q;
     bool recursive{};
     Scope* parent{};
     std::vector<BExprP>* corr{};
@@ -124,7 +124,7 @@ struct Binder::CteDef {
 
 struct Binder::Scope {
     Scope* parent{};
-    const ast::Query* query{};   // the query whose level it is (M3 Q1: the record's levels)
+    const void* query{};   // the id() of the query whose level it is (M3 Q1: the record's levels)
     std::vector<BExprP>* corr{};
     std::vector<Rel> rels;
     std::vector<std::pair<int, int>> star;   // (rel, col), the order of '*'

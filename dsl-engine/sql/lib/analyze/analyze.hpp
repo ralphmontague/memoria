@@ -21,6 +21,7 @@
 #include "../exec/exec.hpp"
 #include "expr_builder.hpp"
 #include <memoria/sql/ast.hpp>
+#include <memoria/sql/query_ref.hpp>
 #include <atomic>
 #include <unordered_map>
 
@@ -377,7 +378,7 @@ public:
     bool trgm_on_path(uint64_t schema) const;
     void empty_tsquery_notice(const Value& v, std::string_view text, uint32_t pos);   // N-R2
 
-    Expected<PlanP> bind_query(const ast::Query& q);
+    Expected<PlanP> bind_query(QueryRef q);
 
     // M3 Q1 (docs/sql-stored-queries-design.md, Q-D1): what the binder resolved, while
     // `resolutions` is set (Resolutions, above).
@@ -396,8 +397,8 @@ public:
     // written again: the same tree.
     static inline std::function<void(std::string_view)> round_trip_skipped;
     static inline std::atomic<size_t> round_trips{0};
-    Expected<void> query_round_trip(const ast::Query& q, const Resolutions& rec, const Plan& p);
-    Expected<PlanP> bind_query_checked(const ast::Query& q);
+    Expected<void> query_round_trip(QueryRef q, const Resolutions& rec, const Plan& p);
+    Expected<PlanP> bind_query_checked(QueryRef q);
     // H-R7: the relations and functions bound from here checked as `role`'s
     // (REFRESH MATERIALIZED VIEW's query: its owner's, as a view's).
     void bind_as(uint64_t role) { perm_as_.push_back(role); }
@@ -588,14 +589,14 @@ private:
     std::vector<int> from_sub_;   // levels binding a FROM subquery that is not LATERAL
     int lateral_ = 0;             // binding a LATERAL item's body
     Unexpected missing_rte(std::string_view qual, const Scope& s) const;
-    Expected<PlanP> query(const ast::Query& q, Scope* parent, std::vector<BExprP>* corr);
-    Expected<PlanP> set_query(const ast::Query& q, Scope* parent, std::vector<BExprP>* corr);
-    Expected<PlanP> select(const ast::Query& q, Scope* parent, std::vector<BExprP>* corr);
-    Expected<PlanP> from_clause(const ast::Query& q, Scope& s);
-    Expected<PlanP> from_item(const ast::TableRef& t, Scope& s, std::vector<BExprP>& conjuncts, bool flatten,
+    Expected<PlanP> query(QueryRef q, Scope* parent, std::vector<BExprP>* corr);
+    Expected<PlanP> set_query(QueryRef q, Scope* parent, std::vector<BExprP>* corr);
+    Expected<PlanP> select(QueryRef q, Scope* parent, std::vector<BExprP>* corr);
+    Expected<PlanP> from_clause(QueryRef q, Scope& s);
+    Expected<PlanP> from_item(RangeRef t, Scope& s, std::vector<BExprP>& conjuncts, bool flatten,
                               std::vector<struct Unit>* units);
-    Expected<PlanP> relation(const ast::TableRef& t, Scope& s);
-    Expected<PlanP> relation_body(const ast::TableRef& t, Scope& s);
+    Expected<PlanP> relation(RangeRef t, Scope& s);
+    Expected<PlanP> relation_body(RangeRef t, Scope& s);
     int view_depth_ = 0;   // binding a view's query: its positions are its own text's
     std::vector<std::string> view_keys_;   // the views being bound, outermost first (a cycle: 42P17)
     std::vector<std::shared_ptr<std::vector<uint8_t>>>* level_used_{};   // P1a: target_view_reads'
@@ -690,12 +691,12 @@ private:
     };
     Expected<BExprP> json_func(ExprRef e, Scope& s, const JsonColumnCtx* col = nullptr);
     Expected<BExprP> json_context(ExprRef x, const ast::JsonFormat& f, Scope& s);
-    Expected<PlanP> json_table(const ast::TableRef& t, Scope& fs);
+    Expected<PlanP> json_table(RangeRef t, Scope& fs);
     // PB1 (docs/sql-pgboss-design.md): a FROM function's column definition
     // list's fields; a function returning record specialized to them.
-    Expected<std::vector<RecordField>> col_def_fields(const ast::TableRef& t);
+    Expected<std::vector<RecordField>> col_def_fields(RangeRef t);
     Expected<SqlType> cast_type_named(const ast::TypeName& tn);
-    Expected<FunctionP> col_defs_applied(const ast::TableRef& t, const FunctionP& f, std::span<const RecordField> defs);
+    Expected<FunctionP> col_defs_applied(RangeRef t, const FunctionP& f, std::span<const RecordField> defs);
     // transformJsonValueExpr's (isarg false, no target type): a value with FORMAT JSON
     // (`f`) as json; `implicit`: the format the default's (JSON(), JSON_SERIALIZE's).
     Expected<BExprP> json_formatted(BExprP v, const ast::JsonFormat& f, bool implicit, uint32_t pos);

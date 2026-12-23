@@ -63,7 +63,7 @@ void Binder::outer_ctes(const StmtCtes& c, size_t visible)
             for (size_t k = 0; k < x.cols.size() && k < d->work_names.size(); k++) d->work_names[k] = x.cols[k];
         }
         else {
-            d->q = x.query.get();
+            d->q = x.query;
         }
         cte_env_.push_back(d.get());
         outer_defs_.push_back(std::move(d));

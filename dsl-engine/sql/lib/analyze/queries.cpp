@@ -196,7 +196,7 @@ Expected<void> no_other_constant(ExprRef e, std::string_view clause)
 }
 }   // namespace binder_impl
 
-Expected<PlanP> Binder::select(const Query& q, Scope* parent, std::vector<BExprP>* corr)
+Expected<PlanP> Binder::select(QueryRef q, Scope* parent, std::vector<BExprP>* corr)
 {
     struct Level {
         Binder& b;
@@ -211,7 +211,7 @@ Expected<PlanP> Binder::select(const Query& q, Scope* parent, std::vector<BExprP
     Scope s;
     s.parent = parent;
     s.corr = corr;
-    s.query = &q;
+    s.query = q.id();
     LOGOS_TRY(auto plan, from_clause(q, s));
 
     // The select list: '*' expanded.
@@ -223,42 +223,42 @@ Expected<PlanP> Binder::select(const Query& q, Scope* parent, std::vector<BExprP
     std::vector<WinSpec> wins;
     s.wins = &wins;
     // G8: the WINDOW clause checked whole (PostgreSQL's: its entries used or not).
-    s.named_windows = &q.windows;
-    std::vector<uint8_t> windows_used(q.windows.size(), 0);
+    s.named_windows = &q.windows();
+    std::vector<uint8_t> windows_used(q.windows().size(), 0);
     s.windows_used = &windows_used;
-    for (size_t i = 0; i < q.windows.size(); i++) {
+    for (size_t i = 0; i < q.windows().size(); i++) {
         for (size_t k = 0; k < i; k++) {
-            if (q.windows[k].first == q.windows[i].first) {
-                return sql_error_at("42P20", std::format("window \"{}\" is already defined", q.windows[i].first), q.windows[i].second->pos);
+            if (q.windows()[k].first == q.windows()[i].first) {
+                return sql_error_at("42P20", std::format("window \"{}\" is already defined", q.windows()[i].first), q.windows()[i].second->pos);
             }
         }
-        LOGOS_TRY_VOID(resolved_window(*q.windows[i].second, &q.windows, i, true));
+        LOGOS_TRY_VOID(resolved_window(*q.windows()[i].second, &q.windows(), i, true));
     }
     std::vector<SrfCall> srfs;
     s.srfs = &srfs;
     std::vector<BExprP> items;
     std::vector<std::string> names;
     std::vector<ExprRef> item_ast;
-    for (const auto& it: q.items) {
-        if (it.star) {
+    for (const auto& it: q.items()) {
+        if (it.star()) {
             bool any = false;
             // '*': the FROM's columns, USING's first and once; t.*: t's own,
             // in its order, a USING column too (PostgreSQL's).
             std::vector<std::pair<int, int>> own;
-            if (!it.star_qual.empty()) {
+            if (!it.star_qual().empty()) {
                 for (size_t r = 0; r < s.rels.size(); r++) {
-                    if (!qual_matches(s.rels[r], it.star_qual)) continue;
+                    if (!qual_matches(s.rels[r], it.star_qual())) continue;
                     for (size_t c = 0; c < s.rels[r].cols.size(); c++) own.emplace_back(int(r), int(c));
                 }
             }
-            const bool text = view_text && view_text->stars && !view_depth_ && it.pos;
+            const bool text = view_text && view_text->stars && !view_depth_ && it.pos();
             std::string expanded;
-            for (auto [r, c]: it.star_qual.empty() ? s.star : own) {
+            for (auto [r, c]: it.star_qual().empty() ? s.star : own) {
                 const auto& rel = s.rels[size_t(r)];
                 if (text) {
                     // A USING column (merged: its right copy hidden) unqualified.
                     const auto& n = rel.cols[size_t(c)];
-                    const bool merged = it.star_qual.empty() && std::ranges::any_of(s.rels, [&](const Rel& x) {
+                    const bool merged = it.star_qual().empty() && std::ranges::any_of(s.rels, [&](const Rel& x) {
                         for (size_t k = 0; k < x.cols.size(); k++) {
                             if (x.hidden[k] && x.cols[k] == n) return true;
                         }
@@ -271,27 +271,27 @@ Expected<PlanP> Binder::select(const Query& q, Scope* parent, std::vector<BExprP
                 items.push_back(colref(rel.offset + c, rel.types[size_t(c)], rel.alias + "." + rel.cols[size_t(c)]));
                 names.push_back(rel.cols[size_t(c)]);
                 item_ast.push_back(ExprRef());
-                if (resolutions) [[unlikely]] resolutions->stars[&it].push_back(Resolution{.kind = Resolution::K::column, .col = c, .level = &q, .range = rel.ref});   // M3 Q1
+                if (resolutions) [[unlikely]] resolutions->stars[it.id()].push_back(Resolution{.kind = Resolution::K::column, .col = c, .level = q.id(), .range = rel.ref});   // M3 Q1
                 any = true;
             }
-            if (resolutions) [[unlikely]] resolutions->stars.try_emplace(&it);   // (none: no columns)
-            if (!it.star_qual.empty() && !any) {
+            if (resolutions) [[unlikely]] resolutions->stars.try_emplace(it.id());   // (none: no columns)
+            if (!it.star_qual().empty() && !any) {
                 bool known = false;
-                for (const auto& rel: s.rels) known |= qual_matches(rel, it.star_qual);
+                for (const auto& rel: s.rels) known |= qual_matches(rel, it.star_qual());
                 if (!known) {
-                    return it.pos && !view_depth_ ? Unexpected(with_position(std::move(missing_rte(it.star_qual, s).error()), uint32_t(it.pos)))
-                                                  : missing_rte(it.star_qual, s);
+                    return it.pos() && !view_depth_ ? Unexpected(with_position(std::move(missing_rte(it.star_qual(), s).error()), uint32_t(it.pos())))
+                                                  : missing_rte(it.star_qual(), s);
                 }
             }
-            if (it.star_qual.empty() && s.rels.empty()) {
+            if (it.star_qual().empty() && s.rels.empty()) {
                 return sql_error("42601", "SELECT * with no tables specified is not valid");
             }
-            if (text) view_text->star_text[uint32_t(it.pos)] = std::move(expanded);
+            if (text) view_text->star_text[uint32_t(it.pos())] = std::move(expanded);
             continue;
         }
-        if (it.expr->kind() == EK::field && it.expr->star()) {
+        if (it.expr().kind() == EK::field && it.expr().star()) {
             // (x).*: x's fields, each a column (PostgreSQL's expansion).
-            LOGOS_TRY(auto x, expr(it.expr->args()[0], s));
+            LOGOS_TRY(auto x, expr(it.expr().args()[0], s));
             if (x->type.id != TypeId::record || x->type.mod < 0) {
                 return sql_error("42809", std::format("type {} is not composite", tname(x->type)));
             }
@@ -300,24 +300,24 @@ Expected<PlanP> Binder::select(const Query& q, Scope* parent, std::vector<BExprP
                 items.push_back(call(Fn::record_field, fields[i].type, {x, constant(Value::of_int(TypeId::int4, int64_t(i)), SqlType{TypeId::int4})}));
                 names.push_back(fields[i].name);
                 item_ast.push_back(ExprRef());
-                if (resolutions) [[unlikely]] resolutions->stars[&it].push_back(Resolution{.kind = Resolution::K::output, .col = int(i)});   // M3 Q2
+                if (resolutions) [[unlikely]] resolutions->stars[it.id()].push_back(Resolution{.kind = Resolution::K::output, .col = int(i)});   // M3 Q2
             }
             continue;
         }
-        if (view_text && !view_depth_ && it.alias.empty() && it.expr->kind() == EK::column && it.expr->pos()) {
-            view_text->named_items.insert(uint32_t(it.expr->pos()));   // H-R2: its name the column's
+        if (view_text && !view_depth_ && it.alias().empty() && it.expr().kind() == EK::column && it.expr().pos()) {
+            view_text->named_items.insert(uint32_t(it.expr().pos()));   // H-R2: its name the column's
         }
-        LOGOS_TRY(auto e, expr(*it.expr, s));
+        LOGOS_TRY(auto e, expr(it.expr(), s));
         if (e->kind == BK::call && e->fn == Fn::array_ctor && e->type.id == TypeId::array && e->type.elem == TypeId::unknown && e->args.empty()) {
             // ARRAY[] output without a cast (transformArrayExpr's).
             return Unexpected(with_position(std::move(sql_error_detail_hint("42P18", "cannot determine type of empty array", "",
                                                                             "Explicitly cast to the desired type, for example ARRAY[]::integer[].")
                                                           .error()),
-                                            it.expr->pos()));
+                                            it.expr().pos()));
         }
-        names.push_back(it.alias.empty() ? col_name(*e, *it.expr) : it.alias);
+        names.push_back(it.alias().empty() ? col_name(*e, it.expr()) : it.alias());
         items.push_back(e);
-        item_ast.push_back(*it.expr);
+        item_ast.push_back(it.expr());
     }
     s.srfs = nullptr;
     LOGOS_TRY_VOID(check_srfs(items, aggs, wins, srfs));
@@ -340,10 +340,10 @@ Expected<PlanP> Binder::select(const Query& q, Scope* parent, std::vector<BExprP
 
     // GROUP BY: an output column's number or name, or an expression of the input.
     std::vector<BExprP> groups;
-    for (const auto& g: q.group) {
-        LOGOS_TRY_VOID(no_other_constant(*g, "GROUP BY"));
-        if (is_int_literal(*g)) {
-            const long n = std::strtol(std::string(g->text()).c_str(), nullptr, 10);
+    for (const auto& g: q.group()) {
+        LOGOS_TRY_VOID(no_other_constant(g, "GROUP BY"));
+        if (is_int_literal(g)) {
+            const long n = std::strtol(std::string(g.text()).c_str(), nullptr, 10);
             if (n < 1 || size_t(n) > items.size()) {
                 return sql_error("42P10", std::format("GROUP BY position {} is not in select list", n));
             }
@@ -357,16 +357,16 @@ Expected<PlanP> Binder::select(const Query& q, Scope* parent, std::vector<BExprP
         s.aggs = nullptr;
         s.wins = nullptr;
         s.no_aggs = "GROUP BY";
-        auto e = expr(*g, s);
+        auto e = expr(g, s);
         s.aggs = saved;
         s.wins = &wins;
-        if (!e && g->kind() == EK::column && g->qual().empty()) {
+        if (!e && g.kind() == EK::column && g.qual().empty()) {
             // An output column's name.
             bool found = false;
             for (size_t i = 0; i < names.size(); i++) {
-                if (names[i] == g->text() && item_ast[i]) {
+                if (names[i] == g.text() && item_ast[i]) {
                     groups.push_back(items[i]);
-                    resolved(g->id(), Resolution{.kind = Resolution::K::output, .col = int(i), .level = &q});   // M3 Q1
+                    resolved(g.id(), Resolution{.kind = Resolution::K::output, .col = int(i), .level = q.id()});   // M3 Q1
                     found = true;
                     break;
                 }
@@ -380,7 +380,7 @@ Expected<PlanP> Binder::select(const Query& q, Scope* parent, std::vector<BExprP
     // columns in a plain GROUP BY, the table's other columns are grouped by too
     // (the groups are the same), so the select list and HAVING may read them,
     // as PostgreSQL's check_functional_grouping allows.
-    if (!groups.empty() && q.grouping_sets.empty()) {
+    if (!groups.empty() && q.grouping_sets().empty()) {
         auto grouped_by = [&](int slot) {
             return std::ranges::any_of(groups, [&](const BExprP& g) { return g->kind == BK::column && g->index == slot; });
         };
@@ -400,10 +400,10 @@ Expected<PlanP> Binder::select(const Query& q, Scope* parent, std::vector<BExprP
     }
 
     BExprP having;
-    if (q.having) {
+    if (q.having()) {
         s.wins = nullptr;
         s.no_aggs = "HAVING";
-        LOGOS_TRY(having, expr(*q.having, s));
+        LOGOS_TRY(having, expr(q.having(), s));
         LOGOS_TRY(having, boolean(having, "HAVING"));
         s.wins = &wins;
         s.no_aggs = "WHERE";
@@ -418,65 +418,65 @@ Expected<PlanP> Binder::select(const Query& q, Scope* parent, std::vector<BExprP
         bool nulls_first{};
     };
     std::vector<Key> keys;
-    for (const auto& o: q.order) {
+    for (const auto& o: q.order()) {
         Key k;
-        k.desc = o.desc;
-        k.nulls_first = o.nulls == 0 ? o.desc : o.nulls == 1;
-        LOGOS_TRY_VOID(no_other_constant(*o.expr, "ORDER BY"));
-        if (is_int_literal(*o.expr)) {
-            const long n = std::strtol(std::string(o.expr->text()).c_str(), nullptr, 10);
+        k.desc = o.desc();
+        k.nulls_first = o.nulls() == 0 ? o.desc() : o.nulls() == 1;
+        LOGOS_TRY_VOID(no_other_constant(o.expr(), "ORDER BY"));
+        if (is_int_literal(o.expr())) {
+            const long n = std::strtol(std::string(o.expr().text()).c_str(), nullptr, 10);
             if (n < 1 || size_t(n) > items.size()) {
                 return sql_error("42P10", std::format("ORDER BY position {} is not in select list", n));
             }
             k.col = int(n - 1);
         }
-        else if (o.expr->kind() == EK::column && o.expr->qual().empty()) {
+        else if (o.expr().kind() == EK::column && o.expr().qual().empty()) {
             int found = -1, count = 0;
             for (size_t i = 0; i < names.size(); i++) {
-                if (names[i] == o.expr->text()) {
+                if (names[i] == o.expr().text()) {
                     if (found < 0) found = int(i);
                     else if (items[i]->key != items[size_t(found)]->key) count++;
                 }
             }
             if (count > 0) {
-                return Unexpected(with_position(std::move(sql_error("42702", std::format("ORDER BY \"{}\" is ambiguous", o.expr->text())).error()),
-                                                o.expr->pos()));
+                return Unexpected(with_position(std::move(sql_error("42702", std::format("ORDER BY \"{}\" is ambiguous", o.expr().text())).error()),
+                                                o.expr().pos()));
             }
             k.col = found;
-            if (found >= 0) resolved(o.expr->id(), Resolution{.kind = Resolution::K::output, .col = found, .level = &q});   // M3 Q1
+            if (found >= 0) resolved(o.expr().id(), Resolution{.kind = Resolution::K::output, .col = found, .level = q.id()});   // M3 Q1
         }
         if (k.col < 0) {
-            LOGOS_TRY(k.e, expr(*o.expr, s));
+            LOGOS_TRY(k.e, expr(o.expr(), s));
             if (is_unknown(k.e)) {
                 LOGOS_TRY(k.e, coerce(k.e, SqlType{TypeId::text}));
             }
         }
-        LOGOS_TRY_VOID(key_collation_ok(k.e ? *k.e : *items[size_t(k.col)], o.expr->pos()));
+        LOGOS_TRY_VOID(key_collation_ok(k.e ? *k.e : *items[size_t(k.col)], o.expr().pos()));
         keys.push_back(std::move(k));
     }
 
     // DISTINCT ON's expressions.
     std::vector<BExprP> don;
-    for (const auto& d: q.distinct_on) {
-        LOGOS_TRY_VOID(no_other_constant(*d, "DISTINCT ON"));
-        if (is_int_literal(*d)) {
-            const long n = std::strtol(std::string(d->text()).c_str(), nullptr, 10);
+    for (const auto& d: q.distinct_on()) {
+        LOGOS_TRY_VOID(no_other_constant(d, "DISTINCT ON"));
+        if (is_int_literal(d)) {
+            const long n = std::strtol(std::string(d.text()).c_str(), nullptr, 10);
             if (n < 1 || size_t(n) > items.size()) {
                 return sql_error("42P10", std::format("SELECT DISTINCT ON position {} is not in select list", n));
             }
             don.push_back(items[size_t(n - 1)]);
             continue;
         }
-        LOGOS_TRY(auto e, expr(*d, s));
+        LOGOS_TRY(auto e, expr(d, s));
         don.push_back(e);
     }
 
     // A named window no OVER reads: its expressions bound all the same (PostgreSQL's
     // transformWindowDefinitions: an unknown column in it is an error; M3 Q1: a stored
     // query's every name resolved), then dropped.
-    for (size_t i = 0; i < q.windows.size(); i++) {
+    for (size_t i = 0; i < q.windows().size(); i++) {
         if (windows_used[i]) continue;
-        const auto& w = *q.windows[i].second;
+        const auto& w = *q.windows()[i].second;
         s.in_win_def = true;
         for (const auto& p: w.partition) {
             LOGOS_TRY_VOID(expr(*p, s));
@@ -488,7 +488,7 @@ Expected<PlanP> Binder::select(const Query& q, Scope* parent, std::vector<BExprP
     }
 
     // Grouping.
-    const bool sets = !q.grouping_sets.empty();
+    const bool sets = !q.grouping_sets().empty();
     // Grouping sets: the same expression twice is one group (PostgreSQL's
     // transformGroupClause), so GROUPING SETS ((a, b), (a)) and ROLLUP (a, b) lay out
     // their rows alike (M3 Q2b: a query's text reads back as its tree). `group_of`: a
@@ -541,10 +541,10 @@ Expected<PlanP> Binder::select(const Query& q, Scope* parent, std::vector<BExprP
             // ROLLUP, CUBE, GROUPING SETS (V6): an aggregate per set, its rows laid out
             // as [the groups (a set's absent ones NULL), the set's gid, the aggregates],
             // all of them appended. gid has the bit g of each group g the set lacks.
-            if (q.grouping_sets.size() > 4096) return sql_error("54001", "too many grouping sets present (maximum 4096)");
+            if (q.grouping_sets().size() > 4096) return sql_error("54001", "too many grouping sets present (maximum 4096)");
             if (ng > 62) return sql_error("54000", "too many grouping columns in grouping sets");
             PlanP all;
-            for (const auto& set: q.grouping_sets) {
+            for (const auto& set: q.grouping_sets()) {
                 std::vector<bool> in(groups.size());
                 for (int g: set) in[size_t(group_of[size_t(g)])] = true;
                 std::vector<BExprP> ks;
@@ -622,7 +622,7 @@ Expected<PlanP> Binder::select(const Query& q, Scope* parent, std::vector<BExprP
         }
         if (having) {
             auto r = regroup(having, groups, na, gid);
-            if (!r) return Unexpected(placed(std::move(r.error()), *q.having));
+            if (!r) return Unexpected(placed(std::move(r.error()), q.having()));
             having = std::move(*r);
         }
         for (auto& k: keys) {
@@ -714,7 +714,7 @@ Expected<PlanP> Binder::select(const Query& q, Scope* parent, std::vector<BExprP
             }
         }
         if (k.col >= 0) continue;
-        if (q.distinct && q.distinct_on.empty()) {
+        if (q.distinct() && q.distinct_on().empty()) {
             return sql_error("42P10", "for SELECT DISTINCT, ORDER BY expressions must appear in select list");
         }
         k.col = int(all.size());
@@ -766,7 +766,7 @@ Expected<PlanP> Binder::select(const Query& q, Scope* parent, std::vector<BExprP
     for (const auto& k: keys) {
         LOGOS_TRY_VOID(needs_order(plan->types[size_t(k.col)]));
     }
-    if (q.distinct && don.empty()) {
+    if (q.distinct() && don.empty()) {
         for (const auto& t: plan->types) {
             LOGOS_TRY_VOID(needs_equality(t));
         }
@@ -795,24 +795,24 @@ Expected<PlanP> Binder::select(const Query& q, Scope* parent, std::vector<BExprP
         plan = sort_node(plan);
     }
 
-    if (q.limit || q.offset) {
+    if (q.limit() || q.offset()) {
         auto l = std::make_shared<Plan>();
         l->kind = PK::limit;
         l->in = plan;
         l->types = plan->types;
         l->names = plan->names;
-        if (q.with_ties) {
+        if (q.with_ties()) {
             if (keys.empty()) return sql_error("42601", "WITH TIES cannot be specified without ORDER BY clause");
             l->with_ties = true;
             for (const auto& k: keys) l->exprs.push_back(colref(k.col, plan->types[size_t(k.col)]));
         }
         Scope none;
-        if (q.limit) {
-            LOGOS_TRY(l->limit, expr(*q.limit, none));
+        if (q.limit()) {
+            LOGOS_TRY(l->limit, expr(q.limit(), none));
             LOGOS_TRY(l->limit, coerce(l->limit, SqlType{TypeId::int8}));
         }
-        if (q.offset) {
-            LOGOS_TRY(l->offset, expr(*q.offset, none));
+        if (q.offset()) {
+            LOGOS_TRY(l->offset, expr(q.offset(), none));
             LOGOS_TRY(l->offset, coerce(l->offset, SqlType{TypeId::int8}));
         }
         plan = l;
@@ -849,11 +849,11 @@ bool coll_explicit_of(const Plan* p, size_t i)
     return false;
 }
 
-Expected<PlanP> Binder::set_query(const Query& q, Scope* parent, std::vector<BExprP>* corr)
+Expected<PlanP> Binder::set_query(QueryRef q, Scope* parent, std::vector<BExprP>* corr)
 {
-    LOGOS_TRY(auto l, query(*q.left, parent, corr));
-    LOGOS_TRY(auto r, query(*q.right, parent, corr));
-    const char* opname = q.op == SetOp::union_ ? "UNION" : q.op == SetOp::intersect ? "INTERSECT" : "EXCEPT";
+    LOGOS_TRY(auto l, query(q.left(), parent, corr));
+    LOGOS_TRY(auto r, query(q.right(), parent, corr));
+    const char* opname = q.op() == SetOp::union_ ? "UNION" : q.op() == SetOp::intersect ? "INTERSECT" : "EXCEPT";
     if (l->types.size() != r->types.size()) {
         return sql_error("42601", std::format("each {} query must have the same number of columns", opname));
     }
@@ -899,7 +899,7 @@ Expected<PlanP> Binder::set_query(const Query& q, Scope* parent, std::vector<BEx
             }
             explicit_cols.resize(i + 1);
             explicit_cols[i] = st.how == CollExplicit;
-            if (st.how == CollConflict && !(q.op == SetOp::union_ && q.all)) {
+            if (st.how == CollConflict && !(q.op() == SetOp::union_ && q.all())) {
                 return sql_error_detail_hint("42P21", std::format("collation mismatch between implicit collations \"{}\" and \"{}\"",
                                                                   collation_desc(st.coll).name, collation_desc(st.coll2).name),
                                              "", "You can choose the collation by applying the COLLATE clause to one or both expressions.");
@@ -926,15 +926,15 @@ Expected<PlanP> Binder::set_query(const Query& q, Scope* parent, std::vector<BEx
     if (cast_r) {
         LOGOS_TRY(r, conform(r));
     }
-    if (!q.all) {
+    if (!q.all()) {
         for (const auto& t: types) {
             LOGOS_TRY_VOID(needs_equality(t));
         }
     }
     auto p = std::make_shared<Plan>();
     p->kind = PK::setop;
-    p->setop = q.op;
-    p->all = q.all;
+    p->setop = q.op();
+    p->all = q.all();
     p->in = l;
     p->in2 = r;
     p->types = types;
@@ -946,7 +946,7 @@ Expected<PlanP> Binder::set_query(const Query& q, Scope* parent, std::vector<BEx
     return p;
 }
 
-Expected<PlanP> Binder::query(const Query& q, Scope* parent, std::vector<BExprP>* corr)
+Expected<PlanP> Binder::query(QueryRef q, Scope* parent, std::vector<BExprP>* corr)
 {
     // A query nests through CTEs and FROM items with large frames between
     // the expressions' checks (Q-R31: a chain of 2100 CTEs overflowed).
@@ -956,26 +956,26 @@ Expected<PlanP> Binder::query(const Query& q, Scope* parent, std::vector<BExprP>
         bool& v;
         bool saved;
         ~LockingGuard() { v = saved; }
-    } locking_guard{locking_, std::exchange(locking_, q.locking || std::exchange(view_locking_, false))};
+    } locking_guard{locking_, std::exchange(locking_, q.locking() || std::exchange(view_locking_, false))};
     // WITH: its CTEs are visible in the query, each to the ones after it.
     const size_t env_size = cte_env_.size();
     std::vector<std::unique_ptr<CteDef>> defs;
-    for (const auto& c: q.with) {
-        if (c.dml) {
+    for (const auto& c: q.with()) {
+        if (c.dml()) {
             cte_env_.resize(env_size);
-            return sql_error_at("0A000", "WITH clause containing a data-modifying statement must be at the top level", uint32_t(c.pos));
+            return sql_error_at("0A000", "WITH clause containing a data-modifying statement must be at the top level", uint32_t(c.pos()));
         }
         for (const auto& d: defs) {
-            if (d->name == c.name) {
+            if (d->name == c.name()) {
                 cte_env_.resize(env_size);
-                return sql_error("42712", std::format("WITH query name \"{}\" specified more than once", c.name));
+                return sql_error("42712", std::format("WITH query name \"{}\" specified more than once", c.name()));
             }
         }
         auto d = std::make_unique<CteDef>();
-        d->name = c.name;
-        d->cols = c.cols;
-        d->q = c.query.get();
-        d->recursive = q.recursive;
+        d->name = c.name();
+        d->cols = c.cols().strings();
+        d->q = c.query();
+        d->recursive = q.recursive();
         d->parent = parent;
         d->corr = corr;
         d->env = cte_env_;
@@ -983,30 +983,30 @@ Expected<PlanP> Binder::query(const Query& q, Scope* parent, std::vector<BExprP>
         defs.push_back(std::move(d));
     }
     auto r = [&]() -> Expected<PlanP> {
-        if (q.op != SetOp::none) {
+        if (q.op() != SetOp::none) {
             LOGOS_TRY(auto p, set_query(q, parent, corr));
             // ORDER BY and LIMIT of a set operation: its output columns.
-            if (!q.order.empty()) {
+            if (!q.order().empty()) {
                 auto srt = std::make_shared<Plan>();
                 srt->kind = PK::sort;
                 srt->in = p;
                 srt->types = p->types;
                 srt->names = p->names;
-                for (const auto& o: q.order) {
+                for (const auto& o: q.order()) {
                     int col = -1;
-                    LOGOS_TRY_VOID(no_other_constant(*o.expr, "ORDER BY"));
-                    if (is_int_literal(*o.expr)) {
-                        const long n = std::strtol(std::string(o.expr->text()).c_str(), nullptr, 10);
+                    LOGOS_TRY_VOID(no_other_constant(o.expr(), "ORDER BY"));
+                    if (is_int_literal(o.expr())) {
+                        const long n = std::strtol(std::string(o.expr().text()).c_str(), nullptr, 10);
                         if (n < 1 || size_t(n) > p->types.size()) {
                             return sql_error("42P10", std::format("ORDER BY position {} is not in select list", n));
                         }
                         col = int(n - 1);
                     }
-                    else if (o.expr->kind() == EK::column && o.expr->qual().empty()) {
+                    else if (o.expr().kind() == EK::column && o.expr().qual().empty()) {
                         for (size_t i = 0; i < p->names.size(); i++) {
-                            if (p->names[i] == o.expr->text()) {
+                            if (p->names[i] == o.expr().text()) {
                                 col = int(i);
-                                resolved(o.expr->id(), Resolution{.kind = Resolution::K::output, .col = col, .level = &q});   // M3 Q1
+                                resolved(o.expr().id(), Resolution{.kind = Resolution::K::output, .col = col, .level = q.id()});   // M3 Q1
                                 break;
                             }
                         }
@@ -1016,50 +1016,50 @@ Expected<PlanP> Binder::query(const Query& q, Scope* parent, std::vector<BExprP>
                     }
                     LOGOS_TRY_VOID(key_collation_ok(*colref(col, p->types[size_t(col)]), 0));   // G15
                     srt->exprs.push_back(colref(col, p->types[size_t(col)]));
-                    srt->desc.push_back(o.desc);
-                    srt->nulls_first.push_back(o.nulls == 0 ? o.desc : o.nulls == 1);
+                    srt->desc.push_back(o.desc());
+                    srt->nulls_first.push_back(o.nulls() == 0 ? o.desc() : o.nulls() == 1);
                 }
                 p = srt;
             }
-            if (q.limit || q.offset) {
+            if (q.limit() || q.offset()) {
                 auto l = std::make_shared<Plan>();
                 l->kind = PK::limit;
                 l->in = p;
                 l->types = p->types;
                 l->names = p->names;
-                if (q.with_ties) {
-                    if (q.order.empty()) return sql_error("42601", "WITH TIES cannot be specified without ORDER BY clause");
+                if (q.with_ties()) {
+                    if (q.order().empty()) return sql_error("42601", "WITH TIES cannot be specified without ORDER BY clause");
                     l->with_ties = true;
                     l->exprs = p->exprs;   // the sort's: its columns
                 }
                 Scope none;
-                if (q.limit) {
-                    LOGOS_TRY(l->limit, expr(*q.limit, none));
+                if (q.limit()) {
+                    LOGOS_TRY(l->limit, expr(q.limit(), none));
                     LOGOS_TRY(l->limit, coerce(l->limit, SqlType{TypeId::int8}));
                 }
-                if (q.offset) {
-                    LOGOS_TRY(l->offset, expr(*q.offset, none));
+                if (q.offset()) {
+                    LOGOS_TRY(l->offset, expr(q.offset(), none));
                     LOGOS_TRY(l->offset, coerce(l->offset, SqlType{TypeId::int8}));
                 }
                 p = l;
             }
             return p;
         }
-        if (q.is_values) {
-            const size_t width = q.values[0].size();
+        if (q.is_values()) {
+            const size_t width = q.values()[0].size();
             std::vector<std::vector<BExprP>> rows;
             Scope s;
             s.parent = parent;
             s.corr = corr;
-            s.query = &q;
+            s.query = q.id();
             s.no_aggs = "VALUES";
-            for (const auto& row: q.values) {
+            for (const auto& row: q.values()) {
                 if (row.size() != width) {
                     return sql_error("42601", "VALUES lists must all be the same length");
                 }
                 std::vector<BExprP> r;
                 for (const auto& e: row) {
-                    LOGOS_TRY(auto b, expr(*e, s));
+                    LOGOS_TRY(auto b, expr(e, s));
                     r.push_back(b);
                 }
                 rows.push_back(std::move(r));
@@ -1093,7 +1093,7 @@ Expected<PlanP> Binder::query(const Query& q, Scope* parent, std::vector<BExprP>
                 p->names.push_back(std::format("column{}", c + 1));
             }
             p->rows = std::move(rows);
-            if (!q.order.empty() || q.limit || q.offset) {
+            if (!q.order().empty() || q.limit() || q.offset()) {
                 return sql_error("0A000", "ORDER BY and LIMIT of VALUES are not supported");
             }
             return p;
@@ -1101,11 +1101,11 @@ Expected<PlanP> Binder::query(const Query& q, Scope* parent, std::vector<BExprP>
         return select(q, parent, corr);
     }();
     cte_env_.resize(env_size);
-    if (resolutions && r) [[unlikely]] resolutions->outputs[&q] = (*r)->names;   // M3 Q2
+    if (resolutions && r) [[unlikely]] resolutions->outputs[q.id()] = (*r)->names;   // M3 Q2
     return r;
 }
 
-Expected<PlanP> Binder::bind_query(const Query& q)
+Expected<PlanP> Binder::bind_query(QueryRef q)
 {
     if (check_resolutions.load(std::memory_order_relaxed)) [[unlikely]] return bind_query_checked(q);
     return query(q, nullptr, nullptr);
@@ -1113,7 +1113,7 @@ Expected<PlanP> Binder::bind_query(const Query& q)
 
 // M3 Q1's law (tests): the query bound with a record (the caller's, a CREATE VIEW's,
 // else one of its own), then each name it resolved found in the record.
-Expected<PlanP> Binder::bind_query_checked(const Query& q)
+Expected<PlanP> Binder::bind_query_checked(QueryRef q)
 {
     Resolutions own;
     Resolutions* const callers = resolutions;
@@ -1122,10 +1122,10 @@ Expected<PlanP> Binder::bind_query_checked(const Query& q)
     auto p = query(q, nullptr, nullptr);
     resolutions = callers;
     if (!p) return p;
-    if (auto m = resolutions_missing(q, rec, [&](const std::string& n) { return user_named(n); }); !m.empty()) {
+    if (auto m = resolutions_missing(q.ast(), rec, [&](const std::string& n) { return user_named(n); }); !m.empty()) {
         return sql_error("XX000", std::format("M3 Q1: the binder's record misses {}", m));
     }
-    if (resolutions_seen) resolutions_seen(q, rec, st_.catalog().cat());
+    if (resolutions_seen) resolutions_seen(q.ast(), rec, st_.catalog().cat());
     LOGOS_TRY_VOID(query_round_trip(q, rec, **p));
     return p;
 }
