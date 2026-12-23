@@ -223,16 +223,17 @@ Expected<PlanP> Binder::select(QueryRef q, Scope* parent, std::vector<BExprP>* c
     std::vector<WinSpec> wins;
     s.wins = &wins;
     // G8: the WINDOW clause checked whole (PostgreSQL's: its entries used or not).
-    s.named_windows = &q.windows();
-    std::vector<uint8_t> windows_used(q.windows().size(), 0);
+    const Windows named = q.windows();
+    s.named_windows = named;
+    std::vector<uint8_t> windows_used(named.size(), 0);
     s.windows_used = &windows_used;
-    for (size_t i = 0; i < q.windows().size(); i++) {
+    for (size_t i = 0; i < named.size(); i++) {
         for (size_t k = 0; k < i; k++) {
-            if (q.windows()[k].first == q.windows()[i].first) {
-                return sql_error_at("42P20", std::format("window \"{}\" is already defined", q.windows()[i].first), q.windows()[i].second->pos);
+            if (named[k].name() == named[i].name()) {
+                return sql_error_at("42P20", std::format("window \"{}\" is already defined", named[i].name()), named[i].pos());
             }
         }
-        LOGOS_TRY_VOID(resolved_window(*q.windows()[i].second, &q.windows(), i, true));
+        LOGOS_TRY_VOID(resolved_window(named[i], named, i, true));
     }
     std::vector<SrfCall> srfs;
     s.srfs = &srfs;
@@ -380,7 +381,7 @@ Expected<PlanP> Binder::select(QueryRef q, Scope* parent, std::vector<BExprP>* c
     // columns in a plain GROUP BY, the table's other columns are grouped by too
     // (the groups are the same), so the select list and HAVING may read them,
     // as PostgreSQL's check_functional_grouping allows.
-    if (!groups.empty() && q.grouping_sets().empty()) {
+    if (!groups.empty() && !q.has_grouping_sets()) {
         auto grouped_by = [&](int slot) {
             return std::ranges::any_of(groups, [&](const BExprP& g) { return g->kind == BK::column && g->index == slot; });
         };
@@ -474,21 +475,21 @@ Expected<PlanP> Binder::select(QueryRef q, Scope* parent, std::vector<BExprP>* c
     // A named window no OVER reads: its expressions bound all the same (PostgreSQL's
     // transformWindowDefinitions: an unknown column in it is an error; M3 Q1: a stored
     // query's every name resolved), then dropped.
-    for (size_t i = 0; i < q.windows().size(); i++) {
+    for (size_t i = 0; i < named.size(); i++) {
         if (windows_used[i]) continue;
-        const auto& w = *q.windows()[i].second;
+        const WindowRef w = named[i];
         s.in_win_def = true;
-        for (const auto& p: w.partition) {
-            LOGOS_TRY_VOID(expr(*p, s));
+        for (ExprRef p: w.partition()) {
+            LOGOS_TRY_VOID(expr(p, s));
         }
-        for (const auto& o: w.order) {
-            LOGOS_TRY_VOID(expr(*o.expr, s));
+        for (const SortRef o: w.order()) {
+            LOGOS_TRY_VOID(expr(o.expr(), s));
         }
         s.in_win_def = false;
     }
 
     // Grouping.
-    const bool sets = !q.grouping_sets().empty();
+    const bool sets = q.has_grouping_sets();
     // Grouping sets: the same expression twice is one group (PostgreSQL's
     // transformGroupClause), so GROUPING SETS ((a, b), (a)) and ROLLUP (a, b) lay out
     // their rows alike (M3 Q2b: a query's text reads back as its tree). `group_of`: a
@@ -541,10 +542,11 @@ Expected<PlanP> Binder::select(QueryRef q, Scope* parent, std::vector<BExprP>* c
             // ROLLUP, CUBE, GROUPING SETS (V6): an aggregate per set, its rows laid out
             // as [the groups (a set's absent ones NULL), the set's gid, the aggregates],
             // all of them appended. gid has the bit g of each group g the set lacks.
-            if (q.grouping_sets().size() > 4096) return sql_error("54001", "too many grouping sets present (maximum 4096)");
+            const auto gsets = q.grouping_sets();
+            if (gsets.size() > 4096) return sql_error("54001", "too many grouping sets present (maximum 4096)");
             if (ng > 62) return sql_error("54000", "too many grouping columns in grouping sets");
             PlanP all;
-            for (const auto& set: q.grouping_sets()) {
+            for (const auto& set: gsets) {
                 std::vector<bool> in(groups.size());
                 for (int g: set) in[size_t(group_of[size_t(g)])] = true;
                 std::vector<BExprP> ks;
@@ -1943,7 +1945,7 @@ const char* Binder::view_level(const View& v, bool check_cols, ViewLevel& out)
         ls.wins = &wins;
         ls.srfs = &srfs;
         ls.has_grouping = &grouping;
-        ls.named_windows = &q.windows;
+        ls.named_windows = Windows(q.windows);
         Rel r;
         r.alias = out.ref;
         r.schema = out.ref_schema;

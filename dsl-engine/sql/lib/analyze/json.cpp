@@ -594,7 +594,7 @@ Expected<BExprP> Binder::json_ctor(ExprRef e, Scope& s)
         // FROM (query) q(a)), '[]'); the query of one column.
         {
             std::vector<BExprP> corr;
-            LOGOS_TRY(auto p, query(*e.query(), &s, &corr));
+            LOGOS_TRY(auto p, query(e.query(), &s, &corr));
             if (p->types.size() != 1) return sql_error_at("42601", "subquery must return only one column", e.pos());
         }
         const ExprRef col = made_.column("q", "a", e.pos());
@@ -605,7 +605,7 @@ Expected<BExprP> Binder::json_ctor(ExprRef e, Scope& s)
         auto from = std::make_shared<ast::TableRef>();
         from->kind = ast::TableRef::K::subquery;
         from->pos = e.pos();
-        from->query = e.query();
+        from->query = e.ast().query;   // a SQL/JSON constructor is an AST node (B3c)
         from->alias = "q";
         from->col_aliases = {"a"};
         auto sel = std::make_shared<ast::Query>();

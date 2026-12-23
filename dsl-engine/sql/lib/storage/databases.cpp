@@ -1821,20 +1821,20 @@ void table_refs_of_expr(ExprRef e, std::vector<RangeRef>& out, std::vector<std::
     if (e.else_()) table_refs_of_expr(e.else_(), out, ctes);
     // A window's, an aggregate's FILTER and ORDER BY (Q-R37: their subqueries
     // were no dependencies, a renamed table's view read another of its name).
-    if (e.over()) {
-        for (const auto& x: e.over()->partition) {
+    if (const WindowRef w = e.over()) {
+        for (ExprRef x: w.partition()) {
             if (x) table_refs_of_expr(x, out, ctes);
         }
-        for (const auto& o: e.over()->order) {
-            if (o.expr) table_refs_of_expr(*o.expr, out, ctes);
+        for (const SortRef o: w.order()) {
+            if (o.expr()) table_refs_of_expr(o.expr(), out, ctes);
         }
-        for (const auto* b: {&e.over()->start, &e.over()->end}) {
-            if (b->n) table_refs_of_expr(*b->n, out, ctes);
+        for (const WindowRef::Bound& b: {w.start(), w.end()}) {
+            if (b.n) table_refs_of_expr(b.n, out, ctes);
         }
     }
     if (e.filter()) table_refs_of_expr(e.filter(), out, ctes);
-    for (const auto& o: e.agg_order()) {
-        if (o.expr) table_refs_of_expr(*o.expr, out, ctes);
+    for (const SortRef o: e.agg_order()) {
+        if (o.expr()) table_refs_of_expr(o.expr(), out, ctes);
     }
 }
 

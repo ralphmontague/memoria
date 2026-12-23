@@ -1,6 +1,6 @@
 # The binder reads Writ (M4)
 
-Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
+Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
 (section 3): `sql_lower` becomes the normaliser (Writ to Writ), the binder reads L2 and
 writes L3, and `ast.hpp` is removed. The decisions below were made under the standing
 instruction to choose by the recommendations; nothing is built yet.
@@ -217,6 +217,29 @@ expressions with a subquery too (30698 of 30699). Prepare probes, on the Logos s
 of the varint fix (the same build before the step: point 152.44, update 70.45, view
 277.50, join3 647.73, insert 42.84 K): point 152.02 K, update 70.38 K, view 277.21 K,
 join3 649.33 K, insert 42.77 K.
+
+**B3c as built (2026-12-23).** The `QueryRef` family holds an AST node or an L2 item
+(`of_l2`), as `ExprRef` does: `QueryRef` (a `Query`), `ItemRef` (an `Item`), `RangeRef` (a
+`RelName`, `QueryRange`, `JoinRange` or `FuncRange`, its kind by its schema), `CteRef`,
+`SortRef` and a new `WindowRef` (an OVER's or a WINDOW entry's: `name`, `partition`,
+`order`, `mode`, `start` and `end` as `Bound`s, ...; `def()` the `ast::WindowDef` the
+binder's resolution makes new windows of, an L2 item's expressions borrowed). `RefList`
+reads a vector or an L2 sequence (`L2Element` makes an element's Ref: a `Name` a
+`TextRef`, a `Row` an `ExprRef::Args`). `ExprRef::query()` is a `QueryRef`, `over()` a
+`WindowRef`, `agg_order()` a `Sorts` (a `SubLink`'s, a call's, a SQL/JSON aggregate's);
+`query_ref.hpp` is included at `ast.hpp`'s end. Accessors that copied or that an L2 item
+cannot lend return by value or as Refs: `RangeRef::arg_names` (`NameRefs`),
+`arg_name_pos`, `col_defs`, `QueryRef::grouping_sets` (with `has_grouping_sets` for the
+test); `QueryRef::windows` is a `Windows` list. The binder's named windows are a
+`Windows` and `resolved_window` reads `WindowRef`s; the printers, l3's writer, the
+record's walk and the databases' walk read windows through `WindowRef`. What reads
+`ast()` still (an AST's alone): the makers, a SQL/JSON constructor's query. The law (`sql
+l2: B3c`): each of the corpus's 11445 queries L2 holds, read as an L2 item, gives its
+AST's accessors, its parts' and its expressions' (56141 nodes, each an L2 item's);
+`Alike`, B2c2a's comparison, now compares queries, windows and sort keys, so B2c2c's
+law compares the parse's subqueries too. Prepare probes against B3b: point 152.02 →
+152.76 K, update 70.38 → 70.43 K, view 277.21 → 279.02 K, join3 649.33 → 647.88 K, insert
+42.77 → 42.84 K (a branch in each accessor; point now 3.5% over B0).
 
 **B3a1 as built (2026-12-23).** `include/memoria/sql/query_ref.hpp`: `QueryRef`,
 `RangeRef` (a FROM item), `ItemRef` (a target as written), `CteRef`, `SortRef`, over the

@@ -136,7 +136,7 @@ struct Binder::Scope {
     bool in_agg{};
     std::vector<WinSpec>* wins{};   // the select list's, ORDER BY's, DISTINCT ON's
     // G8: the query's WINDOW clause (its window functions' OVER names).
-    const std::vector<std::pair<std::string, std::shared_ptr<ast::WindowDef>>>* named_windows{};
+    Windows named_windows;
     std::vector<uint8_t>* windows_used{};   // M3 Q1: which of them an OVER names (directly or by another's base)
     bool in_win{};
     bool in_win_def{};   // H-R6: in an OVER's PARTITION BY / ORDER BY
@@ -266,10 +266,9 @@ std::optional<AggFn> sql_agg_of(std::string_view name);
 // transformWindowDefinitions): OVER w is w; OVER (w ...) and a WINDOW entry's
 // (w ...) take w's PARTITION BY, its ORDER BY when they have none, and no frame
 // of it. `upto`: the names visible (a WINDOW entry: the ones before it).
-using NamedWindows = std::vector<std::pair<std::string, std::shared_ptr<ast::WindowDef>>>;
 namespace binder_impl {
 
-Expected<ast::WindowDef> resolved_window(const ast::WindowDef& d, const NamedWindows* named, size_t upto, bool in_clause);
+Expected<ast::WindowDef> resolved_window(WindowRef d, Windows named, size_t upto, bool in_clause);
 bool has_column_ref(const BExpr& e);
 // ---- from.cpp
 

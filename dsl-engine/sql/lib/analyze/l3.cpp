@@ -248,7 +248,7 @@ public:
     Expected<void> clauses_of(ExprRef e, ir::Func& n)
     {
         if (e.over()) {
-            LOGOS_TRY(auto w, window(*e.over(), ""));
+            LOGOS_TRY(auto w, window(e.over()));
             LOGOS_TRY_VOID(n.set_over(w));
         }
         if (e.filter()) {
@@ -322,7 +322,7 @@ public:
                         if (const size_t d = e.op().rfind('.'); d != std::string::npos) { LOGOS_TRY_VOID(n.set_name(e.op().substr(d + 1))); }
                     }
                     if (e.over()) {
-                        LOGOS_TRY(auto w, window(*e.over(), ""));
+                        LOGOS_TRY(auto w, window(e.over()));
                         LOGOS_TRY_VOID(n.set_over(w));
                     }
                     if (e.filter()) {
@@ -726,7 +726,7 @@ private:
                 if (!q.group()[i]) return sql_error("XX000", "a GROUP BY expression is missing");
                 LOGOS_TRY(auto x, expr(q.group()[i]));
                 group_at[i] = int(kept.size());
-                if (!q.grouping_sets().empty() && !s_.l2) {
+                if (q.has_grouping_sets() && !s_.l2) {
                     for (size_t j = 0; j < kept.size(); j++) {
                         if (lw::writ_equal(x.idl_map().to_anyval(), kept[j].idl_map().to_anyval())) {
                             group_at[i] = int(j);
@@ -741,9 +741,10 @@ private:
             }
             LOGOS_TRY_VOID(n.set_group_by(xs));
         }
-        if (!q.grouping_sets().empty()) {
-            LOGOS_TRY(auto gs, Seq<ir::GroupingSet>::make(doc_, q.grouping_sets().size()));
-            for (const auto& set: q.grouping_sets()) {
+        if (q.has_grouping_sets()) {
+            const auto sets = q.grouping_sets();
+            LOGOS_TRY(auto gs, Seq<ir::GroupingSet>::make(doc_, sets.size()));
+            for (const auto& set: sets) {
                 LOGOS_TRY(auto g, ir::GroupingSet::make(doc_));
                 LOGOS_TRY(auto is, Seq<ir::Ordinal>::make(doc_, std::max<size_t>(1, set.size())));
                 for (int i: set) {
@@ -763,8 +764,8 @@ private:
         }
         if (!q.windows().empty()) {
             LOGOS_TRY(auto ws, Seq<ir::WindowDef>::make(doc_, q.windows().size()));
-            for (const auto& [name, w]: q.windows()) {
-                LOGOS_TRY(auto x, window(*w, name));
+            for (const WindowRef w: q.windows()) {
+                LOGOS_TRY(auto x, window(w));
                 LOGOS_TRY_VOID(ws.push_back(x));
             }
             LOGOS_TRY_VOID(n.set_windows(ws));
@@ -1075,7 +1076,7 @@ private:
             LOGOS_TRY_VOID(n.set_quant(text(e.text())));
         }
         LOGOS_TRY_VOID(n.set_negated(flag(e.negated())));
-        LOGOS_TRY(auto q, query(*e.query()));
+        LOGOS_TRY(auto q, query(e.query()));
         LOGOS_TRY_VOID(n.set_query(q));
         return ir::Expr(n);
     }
@@ -1095,40 +1096,41 @@ private:
         return r;
     }
 
-    Expected<ir::WindowDef> window(const ast::WindowDef& w, std::string_view name)
+    // A window: an OVER's, or a WINDOW clause's entry (its name).
+    Expected<ir::WindowDef> window(WindowRef w)
     {
         LOGOS_TRY(auto n, ir::WindowDef::make(doc_));
-        if (!name.empty()) { LOGOS_TRY_VOID(n.set_name(name)); }
-        LOGOS_TRY_VOID(n.set_base(text(w.ref)));
-        if (!w.partition.empty()) {
-            LOGOS_TRY(auto xs, list(w.partition, 0));
+        LOGOS_TRY_VOID(n.set_name(text(w.name())));
+        LOGOS_TRY_VOID(n.set_base(text(w.ref())));
+        if (const Exprs ps = w.partition(); !ps.empty()) {
+            LOGOS_TRY(auto xs, list(ps, 0));
             LOGOS_TRY_VOID(n.set_partition(xs));
         }
-        if (!w.order.empty()) {
-            LOGOS_TRY(auto ks, sort_keys(Sorts(w.order)));
+        if (!w.order().empty()) {
+            LOGOS_TRY(auto ks, sort_keys(w.order()));
             LOGOS_TRY_VOID(n.set_order_by(ks));
         }
-        if (w.mode != ast::FrameMode::none) {
-            LOGOS_TRY_VOID(n.set_mode(uint8_t(w.mode)));
-            auto bound = [&](const ast::FrameBound& b) -> Expected<ir::FrameBound> {
+        if (w.mode() != ast::FrameMode::none) {
+            LOGOS_TRY_VOID(n.set_mode(uint8_t(w.mode())));
+            auto bound = [&](const WindowRef::Bound& b) -> Expected<ir::FrameBound> {
                 LOGOS_TRY(auto x, ir::FrameBound::make(doc_));
                 LOGOS_TRY_VOID(x.set_kind(uint8_t(b.kind)));
                 if (s_.l2 && b.pos) { LOGOS_TRY_VOID(x.set_pos(uint32_t(b.pos))); }
                 if (b.n) {
-                    LOGOS_TRY(auto o, expr(*b.n));
+                    LOGOS_TRY(auto o, expr(b.n));
                     LOGOS_TRY_VOID(x.set_offset(o));
                 }
                 return x;
             };
-            LOGOS_TRY(auto st, bound(w.start));
-            LOGOS_TRY(auto en, bound(w.end));
+            LOGOS_TRY(auto st, bound(w.start()));
+            LOGOS_TRY(auto en, bound(w.end()));
             LOGOS_TRY_VOID(n.set_start(st));
             LOGOS_TRY_VOID(n.set_end(en));
         }
-        if (w.exclude) { LOGOS_TRY_VOID(n.set_exclude(uint8_t(w.exclude))); }
-        LOGOS_TRY_VOID(n.set_between(flag(w.between)));
-        LOGOS_TRY_VOID(n.set_bare(flag(w.bare)));
-        if (s_.l2 && w.pos) { LOGOS_TRY_VOID(n.set_pos(uint32_t(w.pos))); }
+        if (w.exclude()) { LOGOS_TRY_VOID(n.set_exclude(uint8_t(w.exclude()))); }
+        LOGOS_TRY_VOID(n.set_between(flag(w.between())));
+        LOGOS_TRY_VOID(n.set_bare(flag(w.bare())));
+        if (s_.l2 && w.pos()) { LOGOS_TRY_VOID(n.set_pos(uint32_t(w.pos()))); }
         return n;
     }
 
@@ -1292,7 +1294,7 @@ private:
         const auto& j = *e.json();
         LOGOS_TRY(auto n, ir::Json::make(doc_));
         if (e.query()) {
-            LOGOS_TRY(auto q, query(*e.query()));
+            LOGOS_TRY(auto q, query(e.query()));
             LOGOS_TRY_VOID(n.set_query(q));
         }
         if (!e.agg_order().empty()) {
@@ -1304,7 +1306,7 @@ private:
             LOGOS_TRY_VOID(n.set_filter(f));
         }
         if (e.over()) {
-            LOGOS_TRY(auto w, window(*e.over(), ""));
+            LOGOS_TRY(auto w, window(e.over()));
             LOGOS_TRY_VOID(n.set_over(w));
         }
         LOGOS_TRY_VOID(n.set_is_json(flag(e.kind() == EK::is_json)));

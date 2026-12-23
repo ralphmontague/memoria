@@ -687,12 +687,12 @@ Expected<BExprP> Binder::ordered_set_agg(ExprRef e, Scope& s)
         if (!x) { bound = Unexpected(std::move(x.error())); break; }
         direct.push_back(*x);
     }
-    for (const auto& o: e.agg_order()) {
+    for (const SortRef o: e.agg_order()) {
         if (!bound) break;
-        auto x = expr(*o.expr, s);
+        auto x = expr(o.expr(), s);
         if (!x) { bound = Unexpected(std::move(x.error())); break; }
         keys.push_back(*x);
-        key_pos.push_back(uint32_t(o.expr->pos()));
+        key_pos.push_back(uint32_t(o.expr().pos()));
     }
     s.in_agg = false;
     LOGOS_TRY_VOID(std::move(bound));
@@ -745,12 +745,12 @@ Expected<BExprP> Binder::ordered_set_agg(ExprRef e, Scope& s)
         spec.type = spec.fn == AggFn::hyp_rank || spec.fn == AggFn::hyp_dense_rank ? SqlType{TypeId::int8} : f8;
     }
     for (size_t i = 0; i < keys.size(); i++) {
-        const auto& o = e.agg_order()[i];
+        const SortRef o = e.agg_order()[i];
         if (auto q = needs_order(keys[i]->type); !q) return Unexpected(with_position(std::move(q.error()), key_pos[i]));
-        LOGOS_TRY_VOID(key_collation_ok(*keys[i], o.expr->pos()));   // G15
+        LOGOS_TRY_VOID(key_collation_ok(*keys[i], o.expr().pos()));   // G15
         spec.order.push_back(keys[i]);
-        spec.desc.push_back(o.desc);
-        spec.nulls_first.push_back(o.nulls == 0 ? o.desc : o.nulls == 1);
+        spec.desc.push_back(o.desc());
+        spec.nulls_first.push_back(o.nulls() == 0 ? o.desc() : o.nulls() == 1);
     }
     spec.direct = std::move(direct);
     if (e.filter()) {
@@ -854,7 +854,7 @@ Expected<BExprP> Binder::builtin_func(ExprRef e, Scope& s)
         auto it = multi_subs_.find(sq.id());
         if (it == multi_subs_.end()) {
             std::vector<BExprP> corr;
-            LOGOS_TRY(auto plan, query(*sq.query(), &s, &corr));
+            LOGOS_TRY(auto plan, query(sq.query(), &s, &corr));
             LOGOS_TRY(plan, unknowns_as_text(plan));
             if (plan->types.size() != n) return sql_error_at("42601", "number of columns does not match number of values", sq.pos());
             std::vector<RecordField> fs;
@@ -950,22 +950,22 @@ Expected<BExprP> Binder::builtin_func(ExprRef e, Scope& s)
                 }
             }
         }
-        for (const auto& o: e.agg_order()) {
+        for (const SortRef o: e.agg_order()) {
             s.in_agg = true;
-            auto k = expr(*o.expr, s);
+            auto k = expr(o.expr(), s);
             s.in_agg = false;
             LOGOS_TRY(auto ke, std::move(k));
             if (is_unknown(ke)) {
                 LOGOS_TRY(ke, coerce(ke, SqlType{TypeId::text}));
             }
-            if (auto q = needs_order(ke->type); !q) return Unexpected(with_position(std::move(q.error()), uint32_t(o.expr->pos())));
-            LOGOS_TRY_VOID(key_collation_ok(*ke, o.expr->pos()));   // G15
+            if (auto q = needs_order(ke->type); !q) return Unexpected(with_position(std::move(q.error()), uint32_t(o.expr().pos())));
+            LOGOS_TRY_VOID(key_collation_ok(*ke, o.expr().pos()));   // G15
             if (spec.distinct && !(spec.arg && ke->key == (spec.raw ? spec.raw : spec.arg)->key)) {
                 return sql_error("42P10", "in an aggregate with DISTINCT, ORDER BY expressions must appear in argument list");
             }
             spec.order.push_back(ke);
-            spec.desc.push_back(o.desc);
-            spec.nulls_first.push_back(o.nulls == 0 ? o.desc : o.nulls == 1);
+            spec.desc.push_back(o.desc());
+            spec.nulls_first.push_back(o.nulls() == 0 ? o.desc() : o.nulls() == 1);
         }
         // PostgreSQL sorts a DISTINCT aggregate's input to remove the
         // duplicates: array_agg's and string_agg's results are in its order

@@ -696,7 +696,7 @@ Expected<ExprRef> row_compare(ExprBuilder& made, std::string_view op, ExprRef a,
 Expected<BExprP> Binder::subquery(ExprRef e, Scope& s)
 {
     std::vector<BExprP> corr;
-    LOGOS_TRY(auto plan, query(*e.query(), &s, &corr));
+    LOGOS_TRY(auto plan, query(e.query(), &s, &corr));
     // A sublink's unknown columns are text (PostgreSQL's resolveTargetListUnknowns):
     // `x IN (SELECT 'a')` compares with text.
     LOGOS_TRY(plan, unknowns_as_text(plan));
@@ -823,7 +823,7 @@ Expected<BExprP> Binder::row_subquery(ExprRef e, bool row_left, Scope& s)
     const std::string_view op = e.op();
     const bool comparison = op == "=" || op == "<>" || op == "<" || op == "<=" || op == ">" || op == ">=";
     std::vector<BExprP> corr;
-    LOGOS_TRY(auto plan, query(*sq.query(), &s, &corr));
+    LOGOS_TRY(auto plan, query(sq.query(), &s, &corr));
     LOGOS_TRY(plan, unknowns_as_text(plan));
     const size_t n = row.args().size();
     if (n != plan->types.size()) {
@@ -1055,35 +1055,33 @@ Expected<void> Binder::agg_type(AggSpec& spec, std::string_view name)
 }
 namespace binder_impl {
 
-Expected<ast::WindowDef> resolved_window(const ast::WindowDef& d, const NamedWindows* named, size_t upto, bool in_clause)
+Expected<ast::WindowDef> resolved_window(WindowRef d, Windows named, size_t upto, bool in_clause)
 {
-    if (d.ref.empty()) return d;
-    const ast::WindowDef* base = nullptr;
+    if (d.ref().empty()) return d.def();
+    WindowRef base;
     size_t at = 0;
-    if (named) {
-        for (size_t i = 0; i < std::min(upto, named->size()); i++) {
-            if ((*named)[i].first == d.ref) {
-                base = (*named)[i].second.get();
-                at = i;
-                break;
-            }
+    for (size_t i = 0; i < std::min(upto, named.size()); i++) {
+        if (named[i].name() == d.ref()) {
+            base = named[i];
+            at = i;
+            break;
         }
     }
-    if (!base) return sql_error_at("42704", std::format("window \"{}\" does not exist", d.ref), d.pos);
-    LOGOS_TRY(auto b, resolved_window(*base, named, at, true));
-    if (d.bare) return b;
-    if (!d.partition.empty()) {
-        return sql_error_at("42P20", std::format("cannot override PARTITION BY clause of window \"{}\"", d.ref), d.pos);
+    if (!base) return sql_error_at("42704", std::format("window \"{}\" does not exist", d.ref()), d.pos());
+    LOGOS_TRY(auto b, resolved_window(base, named, at, true));
+    if (d.bare()) return b;
+    if (!d.partition().empty()) {
+        return sql_error_at("42P20", std::format("cannot override PARTITION BY clause of window \"{}\"", d.ref()), d.pos());
     }
-    if (!d.order.empty() && !b.order.empty()) {
-        return sql_error_at("42P20", std::format("cannot override ORDER BY clause of window \"{}\"", d.ref), d.pos);
+    if (!d.order().empty() && !b.order.empty()) {
+        return sql_error_at("42P20", std::format("cannot override ORDER BY clause of window \"{}\"", d.ref()), d.pos());
     }
     if (b.mode != ast::FrameMode::none) {
-        auto m = std::format("cannot copy window \"{}\" because it has a frame clause", d.ref);
-        if (in_clause || !d.order.empty() || d.mode != ast::FrameMode::none) return sql_error_at("42P20", std::move(m), d.pos);
-        return Unexpected(with_position(std::move(sql_error_detail_hint("42P20", std::move(m), "", "Omit the parentheses in this OVER clause.").error()), d.pos));
+        auto m = std::format("cannot copy window \"{}\" because it has a frame clause", d.ref());
+        if (in_clause || !d.order().empty() || d.mode() != ast::FrameMode::none) return sql_error_at("42P20", std::move(m), d.pos());
+        return Unexpected(with_position(std::move(sql_error_detail_hint("42P20", std::move(m), "", "Omit the parentheses in this OVER clause.").error()), d.pos()));
     }
-    ast::WindowDef r = d;
+    ast::WindowDef r = d.def();
     r.ref.clear();
     r.partition = b.partition;
     if (r.order.empty()) r.order = b.order;
@@ -1152,14 +1150,15 @@ Expected<BExprP> Binder::window(ExprRef e, Scope& s)
         return sql_error("0A000", "FILTER is not implemented for non-aggregate window functions");
     }
 
-    LOGOS_TRY(const ast::WindowDef over_def, resolved_window(*e.over(), s.named_windows, SIZE_MAX, false));
+    LOGOS_TRY(const ast::WindowDef over_def, resolved_window(e.over(), s.named_windows, SIZE_MAX, false));
     if (s.windows_used) {   // the named windows it reads: its own, their bases
-        for (std::string_view ref = e.over()->ref; !ref.empty();) {
-            const auto& nw = *s.named_windows;
-            const auto it = std::ranges::find_if(nw, [&](const auto& x) { return x.first == ref; });
-            if (it == nw.end() || (*s.windows_used)[size_t(it - nw.begin())]) break;
-            (*s.windows_used)[size_t(it - nw.begin())] = 1;
-            ref = it->second->ref;
+        const Windows nw = s.named_windows;
+        for (std::string_view ref = e.over().ref(); !ref.empty();) {
+            size_t at = 0;
+            while (at < nw.size() && nw[at].name() != ref) at++;
+            if (at == nw.size() || (*s.windows_used)[at]) break;
+            (*s.windows_used)[at] = 1;
+            ref = nw[at].ref();
         }
     }
     const ast::WindowDef* over = &over_def;

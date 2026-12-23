@@ -56,13 +56,13 @@ struct LawWalk {
         for (const SortRef o: items) expr(o.expr());
     }
 
-    void window(const WindowDef* w)
+    void window(WindowRef w)
     {
         if (!w) return;
-        for (const auto& p: w->partition) expr(p);
-        order(Sorts(w->order));
-        expr(w->start.n);
-        expr(w->end.n);
+        for (ExprRef p: w.partition()) expr(p);
+        order(w.order());
+        expr(w.start().n);
+        expr(w.end().n);
     }
 
     void expr(ExprRef e)
@@ -81,8 +81,8 @@ struct LawWalk {
         for (ExprRef a: e.args()) expr(a);
         expr(e.else_());
         expr(e.filter());
-        order(Sorts(e.agg_order()));
-        window(e.over().get());
+        order(e.agg_order());
+        window(e.over());
         query(e.query());
     }
 
@@ -142,7 +142,7 @@ struct LawWalk {
         expr(q.where());
         for (ExprRef g: q.group()) expr(g);
         expr(q.having());
-        for (const auto& [name, w]: q.windows()) window(w.get());
+        for (const WindowRef w: q.windows()) window(w);
         order(q.order());
         expr(q.limit());
         expr(q.offset());

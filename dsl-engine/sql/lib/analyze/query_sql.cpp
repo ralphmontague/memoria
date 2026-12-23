@@ -322,7 +322,7 @@ private:
     Expected<std::string> sub(ExprRef e)
     {
         if (!e.query()) return sql_error("XX000", "a subquery's query is missing");
-        return query(*e.query());
+        return query(e.query());
     }
 
     static Expected<std::string> type(const TypeName& t)
@@ -423,10 +423,10 @@ private:
             LOGOS_TRY(auto f, expr(e.filter()));
             r += " FILTER (WHERE " + f + ")";
         }
-        if (e.over()) {
-            if (e.over()->bare) r += " OVER " + ident(e.over()->ref);
+        if (const WindowRef ow = e.over()) {
+            if (ow.bare()) r += " OVER " + ident(ow.ref());
             else {
-                LOGOS_TRY(auto w, window(*e.over()));
+                LOGOS_TRY(auto w, window(ow));
                 r += " OVER " + w;
             }
         }
@@ -548,32 +548,32 @@ private:
         return r;
     }
 
-    Expected<std::string> window(const WindowDef& w)
+    Expected<std::string> window(WindowRef w)
     {
         std::vector<std::string> parts;
-        if (!w.ref.empty()) parts.push_back(ident(w.ref));
-        if (!w.partition.empty()) {
-            LOGOS_TRY(auto p, list(w.partition));
+        if (!w.ref().empty()) parts.push_back(ident(w.ref()));
+        if (!w.partition().empty()) {
+            LOGOS_TRY(auto p, list(w.partition()));
             parts.push_back("PARTITION BY " + p);
         }
-        if (!w.order.empty()) {
-            LOGOS_TRY(auto o, sort(Sorts(w.order)));
+        if (!w.order().empty()) {
+            LOGOS_TRY(auto o, sort(w.order()));
             parts.push_back("ORDER BY " + o);
         }
-        if (w.mode != FrameMode::none) {
-            std::string f = w.mode == FrameMode::rows ? "ROWS " : w.mode == FrameMode::range ? "RANGE " : "GROUPS ";
-            LOGOS_TRY(auto s, bound(w.start));
-            if (w.between) {
-                LOGOS_TRY(auto en, bound(w.end));
+        if (w.mode() != FrameMode::none) {
+            std::string f = w.mode() == FrameMode::rows ? "ROWS " : w.mode() == FrameMode::range ? "RANGE " : "GROUPS ";
+            LOGOS_TRY(auto s, bound(w.start()));
+            if (w.between()) {
+                LOGOS_TRY(auto en, bound(w.end()));
                 f += "BETWEEN " + s + " AND " + en;
             }
             else {
                 f += s;
             }
-            if (w.exclude == 'c') f += " EXCLUDE CURRENT ROW";
-            else if (w.exclude == 'g') f += " EXCLUDE GROUP";
-            else if (w.exclude == 't') f += " EXCLUDE TIES";
-            else if (w.exclude == 'n') f += " EXCLUDE NO OTHERS";
+            if (w.exclude() == 'c') f += " EXCLUDE CURRENT ROW";
+            else if (w.exclude() == 'g') f += " EXCLUDE GROUP";
+            else if (w.exclude() == 't') f += " EXCLUDE TIES";
+            else if (w.exclude() == 'n') f += " EXCLUDE NO OTHERS";
             parts.push_back(f);
         }
         std::string r = "(";
@@ -581,7 +581,7 @@ private:
         return r + ")";
     }
 
-    Expected<std::string> bound(const FrameBound& b)
+    Expected<std::string> bound(const WindowRef::Bound& b)
     {
         switch (b.kind) {
             case BoundKind::unbounded_preceding: return std::string("UNBOUNDED PRECEDING");
@@ -590,7 +590,7 @@ private:
             case BoundKind::preceding:
             case BoundKind::following: {
                 if (!b.n) return sql_error("XX000", "a frame bound's offset is missing");
-                LOGOS_TRY(auto x, expr(*b.n));
+                LOGOS_TRY(auto x, expr(b.n));
                 return x + (b.kind == BoundKind::preceding ? " PRECEDING" : " FOLLOWING");
             }
         }
@@ -631,16 +631,17 @@ private:
             LOGOS_TRY(auto w, expr(q.where()));
             r += " WHERE " + w;
         }
-        if (!q.group().empty() || !q.grouping_sets().empty()) {
-            if (q.grouping_sets().empty()) {
+        if (!q.group().empty() || q.has_grouping_sets()) {
+            if (!q.has_grouping_sets()) {
                 LOGOS_TRY(auto g, list(q.group()));
                 r += " GROUP BY " + g;
             }
             else {
                 r += " GROUP BY GROUPING SETS (";
-                for (size_t i = 0; i < q.grouping_sets().size(); i++) {
+                const auto gsets = q.grouping_sets();
+                for (size_t i = 0; i < gsets.size(); i++) {
                     r += i ? ", (" : "(";
-                    const auto& set = q.grouping_sets()[i];
+                    const auto& set = gsets[i];
                     for (size_t j = 0; j < set.size(); j++) {
                         if (set[j] < 0 || size_t(set[j]) >= q.group().size() || !q.group()[size_t(set[j])]) {
                             return sql_error("XX000", "a grouping set's expression is missing");
@@ -659,9 +660,10 @@ private:
         }
         if (!q.windows().empty()) {
             r += " WINDOW ";
-            for (size_t i = 0; i < q.windows().size(); i++) {
-                LOGOS_TRY(auto w, window(*q.windows()[i].second));
-                r += (i ? ", " : "") + ident(q.windows()[i].first) + " AS " + w;
+            const Windows ws = q.windows();
+            for (size_t i = 0; i < ws.size(); i++) {
+                LOGOS_TRY(auto w, window(ws[i]));
+                r += (i ? ", " : "") + ident(ws[i].name()) + " AS " + w;
             }
         }
         return r;

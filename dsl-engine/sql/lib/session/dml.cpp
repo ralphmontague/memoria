@@ -2582,8 +2582,8 @@ Expected<bool> reads_from(ExprRef e, const FromScope& f, bool top)
         LOGOS_TRY(bool y, reads_from(e.filter(), f, top));
         r |= y;
     }
-    for (const auto& o: e.agg_order()) {
-        LOGOS_TRY(bool y, reads_from(o.expr, f, top));
+    for (const SortRef o: e.agg_order()) {
+        LOGOS_TRY(bool y, reads_from(o.expr(), f, top));
         r |= y;
     }
     if (e.query()) {

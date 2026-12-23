@@ -273,7 +273,8 @@ Expected<PlanP> Binder::relation_body(RangeRef t, Scope& s)
 {
     if (t.has_col_defs() && t.kind() != TableRef::K::function) [[unlikely]] {
         // PB1: gram.y's alias_clause of a table or a subquery takes names only.
-        const auto& d = t.col_defs()[0].type;
+        const auto defs = t.col_defs();
+        const auto& d = defs[0].type;
         const auto word = d.name.substr(0, d.name.find(' '));
         return sql_error_at("42601", std::format("syntax error at or near \"{}\"", word), d.pos);
     }
@@ -314,7 +315,7 @@ Expected<PlanP> Binder::relation_body(RangeRef t, Scope& s)
         const std::string fq = t.schema().empty() || t.schema() == "pg_catalog" ? t.name() : t.schema() + "." + t.name();
         const bool user = user_named(fq);
         if (!user && (!t.arg_names().empty() || t.variadic() >= 0)) {
-            const ExprRef fe = made_.call(t.name(), targs, t.pos(), t.arg_names(), t.arg_name_pos(), t.variadic());
+            const ExprRef fe = made_.call(t.name(), targs, t.pos(), t.arg_names().strings(), t.arg_name_pos(), t.variadic());
             LOGOS_TRY(auto n, named_args(fe, fs));
             if (n.kind() != EK::func) return sql_error("0A000", std::format("VARIADIC arguments of {} in FROM are not supported", t.name()));
             targs.assign(n.args().begin(), n.args().end());
@@ -651,7 +652,7 @@ Expected<PlanP> Binder::relation_body(RangeRef t, Scope& s)
         else if (t.name() != "generate_series" && !subscripts) {
             // Another function: a scalar one's value as one row, PostgreSQL's; a
             // composite's fields its columns (pg_input_error_info's).
-            const ExprRef fe = user ? made_.call(fq, targs, t.pos(), t.arg_names(), t.arg_name_pos(), t.variadic()) : made_.call(fq, targs, t.pos());
+            const ExprRef fe = user ? made_.call(fq, targs, t.pos(), t.arg_names().strings(), t.arg_name_pos(), t.variadic()) : made_.call(fq, targs, t.pos());
             // A user function's set (docs/sql-functions-design.md): a project_set
             // over one row, a column each of its result's.
             std::vector<SrfCall> fsrfs;

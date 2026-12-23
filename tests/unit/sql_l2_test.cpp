@@ -81,7 +81,7 @@ struct Roots {
     // The queries under an expression: their expressions are roots of their own.
     void inner(ExprRef e)
     {
-        if (e.query()) query(*e.query());
+        if (e.query()) query(e.query().ast());
         for (ExprRef a: e.args()) {
             if (a) inner(a);
         }
@@ -493,74 +493,6 @@ TEST_CASE("sql l2: B1, L2's own forms", "[sql][l2]")
     CHECK(c->star());
 }
 
-// B3b: the forms L2 holds for a query: a relation by its name (schema, ONLY, alias,
-// column aliases), a target as written (`q.*`, an alias, `*`), a function in FROM by its
-// name, places; the law's comparison sees a place moved.
-TEST_CASE("sql l2: B3b, L2's query forms", "[sql][l2]")
-{
-    AstParse ast_parse;
-    const std::string_view sql =
-        "SELECT u.*, a AS x, * FROM ONLY s.t AS u (c) JOIN s.f(1) WITH ORDINALITY AS g ON true "
-        "WHERE EXISTS (SELECT 1)";
-    auto parsed = parse_sql(sql);
-    REQUIRE(parsed);
-    REQUIRE(parsed->size() == 1);
-    const ast::Query& q = *(*parsed)[0]->query;
-    auto doc = l3::l2_of(QueryRef(q));
-    REQUIRE(doc);
-    auto n = l3::ir::Query::view(doc->root_object());
-    REQUIRE(n);
-    CHECK(!n->targets());
-    auto items = n->items();
-    REQUIRE(items);
-    REQUIRE(items->size() == 3);
-    CHECK((*items)[0].star());
-    CHECK((*items)[0].star_qual() == "u");
-    CHECK((*items)[0].pos() == sql.find("u.*"));
-    CHECK((*items)[1].alias() == "x");
-    CHECK((*items)[2].star());
-    CHECK(!(*items)[2].star_qual());
-    CHECK(!n->pos());   // the statement's first byte: none written
-    auto rs = n->ranges();
-    REQUIRE(rs);
-    REQUIRE(rs->size() == 1);
-    const l3::ir::Range r0 = (*rs)[0];
-    auto j = r0.get_if<l3::ir::JoinRange>();
-    REQUIRE(j);
-    const l3::ir::Range lhs = j->lhs();
-    auto rel = lhs.get_if<l3::ir::RelName>();
-    REQUIRE(rel);
-    CHECK(rel->schema_name() == "s");
-    CHECK(rel->name() == "t");
-    CHECK(rel->only());
-    CHECK(rel->alias() == "u");
-    REQUIRE(rel->col_aliases());
-    CHECK((*rel->col_aliases())[0].text() == "c");
-    const l3::ir::Range rhs = j->rhs();
-    auto fn = rhs.get_if<l3::ir::FuncRange>();
-    REQUIRE(fn);
-    CHECK(fn->schema_name() == "s");
-    CHECK(fn->call().name() == "f");
-    CHECK(fn->ordinality());
-    CHECK(fn->cols().size() == 0);
-    // The subquery under WHERE an L2 query too, its place kept.
-    const l3::ir::Expr cond = *n->cond();
-    auto ex = cond.get_if<l3::ir::SubLink>();
-    REQUIRE(ex);
-    CHECK(ex->query().items());
-
-    auto back = l3::l2_query_ast(*doc);
-    REQUIRE(back);
-    Diff d;
-    INFO(d.where);
-    CHECK(d.query(&q, back->get()));
-    // A target's place moved: the comparison says so.
-    (*back)->items[1].pos++;
-    Diff moved;
-    CHECK(!moved.query(&q, back->get()));
-    CHECK(moved.where == "a target: alias, star or place");
-}
-
 // B2a (docs/sql-binder-writ-design.md): an ExprRef is the binder's reading of an
 // expression; its address is refused (the binder's maps key by id(), the expression's
 // identity, not by the handle's place: "an ExprRef's identity is id(), not its address").
@@ -671,7 +603,107 @@ struct Alike {
         for (ExprRef y: ys) {
             if (!expr(xs[i++], y)) return false;
         }
-        return expr(a.else_(), b.else_()) && expr(a.filter(), b.filter());
+        return expr(a.else_(), b.else_()) && expr(a.filter(), b.filter()) && query(a.query(), b.query()) && window(a.over(), b.over()) &&
+               sorts(a.agg_order(), b.agg_order(), k + ": its ORDER BY");
+    }
+
+    // B3c: the readings of a query's parts alike.
+    bool names(NameRefs a, NameRefs b, std::string_view what) { return a.strings() == b.strings() || fail(std::format("{}: names", what)); }
+    bool exprs(Exprs a, Exprs b, std::string_view what)
+    {
+        if (a.size() != b.size()) return fail(std::format("{}: {} expressions read as {}", what, a.size(), b.size()));
+        for (size_t i = 0; i < a.size(); i++) {
+            if (!expr(a[i], b[i])) return false;
+        }
+        return true;
+    }
+    bool sorts(Sorts a, Sorts b, std::string_view what)
+    {
+        if (a.size() != b.size()) return fail(std::format("{}: {} sort keys read as {}", what, a.size(), b.size()));
+        for (size_t i = 0; i < a.size(); i++) {
+            if (a[i].desc() != b[i].desc() || a[i].nulls() != b[i].nulls()) return fail(std::format("{}: a sort key", what));
+            if (!expr(a[i].expr(), b[i].expr())) return false;
+        }
+        return true;
+    }
+    bool window(WindowRef a, WindowRef b)
+    {
+        if (bool(a) != bool(b)) return fail("a window's presence");
+        if (!a) return true;
+        if (a.name() != b.name() || a.ref() != b.ref() || a.mode() != b.mode() || a.exclude() != b.exclude() || a.between() != b.between() ||
+            a.bare() != b.bare() || a.pos() != b.pos()) {
+            return fail("a window");
+        }
+        const auto sa = a.start(), sb = b.start(), ea = a.end(), eb = b.end();
+        if (sa.kind != sb.kind || sa.pos != sb.pos || ea.kind != eb.kind || ea.pos != eb.pos) return fail("a window's frame");
+        return exprs(a.partition(), b.partition(), "PARTITION BY") && sorts(a.order(), b.order(), "a window's ORDER BY") && expr(sa.n, sb.n) &&
+               expr(ea.n, eb.n);
+    }
+    bool range(RangeRef a, RangeRef b)
+    {
+        if (bool(a) != bool(b)) return fail("a range's presence");
+        if (!a) return true;
+        const std::string k = std::format("range {} \"{}\"", int(a.kind()), a.name());
+        if (a.kind() != b.kind()) return fail(std::format("{}: read as kind {}", k, int(b.kind())));
+        if (a.pos() != b.pos() || a.name_end() != b.name_end() || a.col_defs_pos() != b.col_defs_pos()) return fail(k + ": a place");
+        if (a.schema() != b.schema() || a.name() != b.name() || a.alias() != b.alias()) return fail(k + ": schema, name or alias");
+        if (a.join() != b.join() || a.natural() != b.natural() || a.lateral() != b.lateral() || a.ordinality() != b.ordinality() ||
+            a.only() != b.only() || a.variadic() != b.variadic() || a.has_col_defs() != b.has_col_defs()) {
+            return fail(k + ": a flag");
+        }
+        if (a.arg_name_pos() != b.arg_name_pos()) return fail(k + ": arg_name_pos");
+        const auto da = a.col_defs(), db = b.col_defs();
+        if (da.size() != db.size()) return fail(k + ": the column definitions' number");
+        for (size_t i = 0; i < da.size(); i++) {
+            const auto &x = da[i].type, &y = db[i].type;
+            if (da[i].name != db[i].name || x.name != y.name || x.m1 != y.m1 || x.m2 != y.m2 || x.pos != y.pos) return fail(k + ": a column definition");
+        }
+        return names(a.col_aliases(), b.col_aliases(), k) && names(a.using_cols(), b.using_cols(), k) && names(a.arg_names(), b.arg_names(), k) &&
+               exprs(a.args(), b.args(), k) && expr(a.on(), b.on()) && query(a.query(), b.query()) && range(a.left(), b.left()) &&
+               range(a.right(), b.right());
+    }
+    bool query(QueryRef a, QueryRef b)
+    {
+        if (bool(a) != bool(b)) return fail("a query's presence");
+        if (!a) return true;
+        if (a.pos() != b.pos()) return fail(std::format("a query: pos {} read as {}", a.pos(), b.pos()));
+        if (a.op() != b.op() || a.all() != b.all() || a.is_values() != b.is_values() || a.distinct() != b.distinct() ||
+            a.with_ties() != b.with_ties() || a.recursive() != b.recursive() || a.locking() != b.locking() || a.has_grouping_sets() != b.has_grouping_sets()) {
+            return fail("a query: a flag");
+        }
+        const ExprRows va = a.values(), vb = b.values();
+        if (va.size() != vb.size()) return fail("VALUES: its rows' number");
+        for (size_t i = 0; i < va.size(); i++) {
+            if (!exprs(va[i], vb[i], "a VALUES row")) return false;
+        }
+        const auto ia = a.items(), ib = b.items();
+        if (ia.size() != ib.size()) return fail(std::format("a query: {} targets read as {}", ia.size(), ib.size()));
+        for (size_t i = 0; i < ia.size(); i++) {
+            if (ia[i].alias() != ib[i].alias() || ia[i].star() != ib[i].star() || ia[i].star_qual() != ib[i].star_qual() || ia[i].pos() != ib[i].pos()) {
+                return fail("a target: alias, star or place");
+            }
+            if (!expr(ia[i].expr(), ib[i].expr())) return false;
+        }
+        const Ranges fa = a.from(), fb = b.from();
+        if (fa.size() != fb.size()) return fail("FROM's length");
+        for (size_t i = 0; i < fa.size(); i++) {
+            if (!range(fa[i], fb[i])) return false;
+        }
+        if (a.grouping_sets() != b.grouping_sets()) return fail("the grouping sets");
+        const Windows wa = a.windows(), wb = b.windows();
+        if (wa.size() != wb.size()) return fail("WINDOW's length");
+        for (size_t i = 0; i < wa.size(); i++) {
+            if (!window(wa[i], wb[i])) return false;
+        }
+        const auto ca = a.with(), cb = b.with();
+        if (ca.size() != cb.size()) return fail("WITH's length");
+        for (size_t i = 0; i < ca.size(); i++) {
+            if (ca[i].name() != cb[i].name() || ca[i].pos() != cb[i].pos() || bool(ca[i].dml()) != bool(cb[i].dml())) return fail("a WITH query");
+            if (!names(ca[i].cols(), cb[i].cols(), "a WITH query") || !query(ca[i].query(), cb[i].query())) return false;
+        }
+        return query(a.left(), b.left()) && query(a.right(), b.right()) && exprs(a.distinct_on(), b.distinct_on(), "DISTINCT ON") &&
+               expr(a.where(), b.where()) && exprs(a.group(), b.group(), "GROUP BY") && expr(a.having(), b.having()) &&
+               sorts(a.order(), b.order(), "ORDER BY") && expr(a.limit(), b.limit()) && expr(a.offset(), b.offset());
     }
 };
 
@@ -728,6 +760,152 @@ TEST_CASE("sql l2: B2c2a, ExprRef reads an L2 node as its AST", "[sql][l2]")
     CHECK(broken.empty());
     CHECK(alike > 10000);
     WARN(std::format("sql l2 B2c2a: {} expressions, {} read alike, {} hold what an L2 node does not (B3)", exprs, alike, not_plain));
+}
+
+// B3b: the forms L2 holds for a query: a relation by its name (schema, ONLY, alias,
+// column aliases), a target as written (`q.*`, an alias, `*`), a function in FROM by its
+// name, places; the law's comparison sees a place moved.
+TEST_CASE("sql l2: B3b, L2's query forms", "[sql][l2]")
+{
+    AstParse ast_parse;
+    const std::string_view sql =
+        "SELECT u.*, a AS x, * FROM ONLY s.t AS u (c) JOIN s.f(1) WITH ORDINALITY AS g ON true "
+        "WHERE EXISTS (SELECT 1)";
+    auto parsed = parse_sql(sql);
+    REQUIRE(parsed);
+    REQUIRE(parsed->size() == 1);
+    const ast::Query& q = *(*parsed)[0]->query;
+    auto doc = l3::l2_of(QueryRef(q));
+    REQUIRE(doc);
+    auto n = l3::ir::Query::view(doc->root_object());
+    REQUIRE(n);
+    CHECK(!n->targets());
+    auto items = n->items();
+    REQUIRE(items);
+    REQUIRE(items->size() == 3);
+    CHECK((*items)[0].star());
+    CHECK((*items)[0].star_qual() == "u");
+    CHECK((*items)[0].pos() == sql.find("u.*"));
+    CHECK((*items)[1].alias() == "x");
+    CHECK((*items)[2].star());
+    CHECK(!(*items)[2].star_qual());
+    CHECK(!n->pos());   // the statement's first byte: none written
+    auto rs = n->ranges();
+    REQUIRE(rs);
+    REQUIRE(rs->size() == 1);
+    const l3::ir::Range r0 = (*rs)[0];
+    auto j = r0.get_if<l3::ir::JoinRange>();
+    REQUIRE(j);
+    const l3::ir::Range lhs = j->lhs();
+    auto rel = lhs.get_if<l3::ir::RelName>();
+    REQUIRE(rel);
+    CHECK(rel->schema_name() == "s");
+    CHECK(rel->name() == "t");
+    CHECK(rel->only());
+    CHECK(rel->alias() == "u");
+    REQUIRE(rel->col_aliases());
+    CHECK((*rel->col_aliases())[0].text() == "c");
+    const l3::ir::Range rhs = j->rhs();
+    auto fn = rhs.get_if<l3::ir::FuncRange>();
+    REQUIRE(fn);
+    CHECK(fn->schema_name() == "s");
+    CHECK(fn->call().name() == "f");
+    CHECK(fn->ordinality());
+    CHECK(fn->cols().size() == 0);
+    // The subquery under WHERE an L2 query too, its place kept.
+    const l3::ir::Expr cond = *n->cond();
+    auto ex = cond.get_if<l3::ir::SubLink>();
+    REQUIRE(ex);
+    CHECK(ex->query().items());
+
+    // B3c: QueryRef reads the item itself.
+    const QueryRef lq = QueryRef::of_l2(n->idl_map_.borrow());
+    REQUIRE(lq.is_l2());
+    CHECK(lq.items().size() == 3);
+    CHECK(lq.items()[0].star_qual() == "u");
+    CHECK(lq.items()[1].alias() == "x");
+    CHECK(lq.items()[1].expr().kind() == EK::column);
+    const RangeRef lj = lq.from()[0];
+    CHECK(lj.kind() == ast::TableRef::K::join);
+    CHECK(lj.left().schema() == "s");
+    CHECK(lj.left().only());
+    CHECK(lj.left().col_aliases().strings() == std::vector<std::string>{"c"});
+    CHECK(lj.right().kind() == ast::TableRef::K::function);
+    CHECK(lj.right().name() == "f");
+    CHECK(lj.right().ordinality());
+    CHECK(lj.right().args().size() == 1);
+    CHECK(lq.where().kind() == EK::exists);
+    CHECK(lq.where().query().is_l2());
+    CHECK(lq.where().query().items().size() == 1);
+    // The readings' comparison sees another query.
+    auto other = parse_sql("SELECT u.*, a AS y, * FROM ONLY s.t AS u (c) JOIN s.f(1) WITH ORDINALITY AS g ON true WHERE EXISTS (SELECT 1)");
+    REQUIRE(other);
+    Alike al;
+    CHECK(!al.query((*other)[0]->query, lq));
+
+    auto back = l3::l2_query_ast(*doc);
+    REQUIRE(back);
+    Diff d;
+    INFO(d.where);
+    CHECK(d.query(&q, back->get()));
+    // A target's place moved: the comparison says so.
+    (*back)->items[1].pos++;
+    Diff moved;
+    CHECK(!moved.query(&q, back->get()));
+    CHECK(moved.where == "a target: alias, star or place");
+}
+
+// B3c: QueryRef's two halves read alike. Every query of the regression inputs L2 holds,
+// written by l2_of and read as an L2 item (QueryRef::of_l2), gives its AST's accessors,
+// its parts' (ranges, targets, WITH queries, windows, sort keys) and its expressions'
+// subqueries, OVERs and ORDER BYs too; every node read an L2 item's.
+TEST_CASE("sql l2: B3c, QueryRef reads an L2 query as its AST", "[sql][l2]")
+{
+    AstParse ast_parse;
+    static_assert(l2::code::Query == ir::l3::Query::idl_code && l2::code::Item == ir::l3::Item::idl_code &&
+                  l2::code::Cte == ir::l3::Cte::idl_code && l2::code::SortKey == ir::l3::SortKey::idl_code &&
+                  l2::code::WindowDef == ir::l3::WindowDef::idl_code && l2::code::FrameBound == ir::l3::FrameBound::idl_code &&
+                  l2::code::RelName == ir::l3::RelName::idl_code && l2::code::QueryRange == ir::l3::QueryRange::idl_code &&
+                  l2::code::JoinRange == ir::l3::JoinRange::idl_code && l2::code::FuncRange == ir::l3::FuncRange::idl_code &&
+                  l2::code::Name == ir::l3::Name::idl_code && l2::code::TypeRef == ir::l3::TypeRef::idl_code &&
+                  l2::code::GroupingSet == ir::l3::GroupingSet::idl_code && l2::code::ColDefName == ir::l3::ColDefName::idl_code,
+                  "QueryRef's L2 codes are lib/ir/l3.logos's");
+    size_t queries = 0, alike = 0, nodes = 0;
+    std::map<std::string, std::string> broken;
+    for (const auto& f: std::filesystem::directory_iterator(MEMORIA_PGDIFF_INPUTS)) {
+        if (f.path().extension() != ".sql") continue;
+        std::ifstream in(f.path());
+        std::stringstream ss;
+        ss << in.rdbuf();
+        for (const auto& st: sql_corpus::statements(ss.str())) {
+            auto parsed = parse_sql(st);
+            if (!parsed) continue;
+            Roots roots;
+            roots.on_query = [&](QueryRef q) {
+                auto doc = l3::l2_of(q);
+                if (!doc) return;   // B3b's law counts these
+                queries++;
+                auto n = ir::l3::Query::view(doc->root_object());
+                REQUIRE(n);
+                Alike d;
+                const QueryRef b = QueryRef::of_l2(n->idl_map_.borrow());
+                CHECK(b.is_l2());
+                if (!d.query(q, b)) {
+                    broken.try_emplace(d.where, f.path().filename().string() + ": " + st);
+                    return;
+                }
+                nodes += d.nodes;
+                alike++;
+            };
+            for (const auto& s: *parsed) {
+                if (s) roots.stmt(*s);
+            }
+        }
+    }
+    for (const auto& [what, where]: broken) UNSCOPED_INFO(what << "\n    " << where.substr(0, 400));
+    CHECK(broken.empty());
+    CHECK(alike > 11000);
+    WARN(std::format("sql l2 B3c: {} queries, {} read alike ({} expression nodes, every one an L2 item's)", queries, alike, nodes));
 }
 
 // B2c2c: the parse writes a SELECT's, INSERT's, UPDATE's and DELETE's expressions as L2
@@ -962,7 +1140,7 @@ TEST_CASE("sql l2: B3a, QueryRef reads a query as its AST", "[sql][l2]")
     CHECK(f.kind() == ast::TableRef::K::function);
     CHECK(f.ordinality());
     CHECK(f.args().size() == 2);
-    CHECK(f.arg_names() == a.from[1]->arg_names);
+    CHECK(f.arg_names().strings() == a.from[1]->arg_names);
     CHECK(q.where().id() == a.where->id());
     CHECK(q.group().size() == 1);
     CHECK(q.having().id() == a.having->id());

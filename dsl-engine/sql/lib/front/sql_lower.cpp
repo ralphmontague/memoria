@@ -3543,7 +3543,7 @@ private:
                     for (size_t k = 0; k < cols.size(); k++) {
                         // At its column's expression (a coercion's error), as PostgreSQL's.
                         uint32_t at_k = value->pos();
-                        if (value->query() && k < value->query()->items.size() && value->query()->items[k].expr) at_k = value->query()->items[k].expr->pos();
+                        if (const QueryRef vq = value->query(); vq && k < vq.items().size() && vq.items()[k].expr()) at_k = vq.items()[k].expr().pos();
                         auto e = node(EK::func, at_k);
                         e->op = "\x01multiassign";
                         e->text = std::format("{}/{}", k, cols.size());

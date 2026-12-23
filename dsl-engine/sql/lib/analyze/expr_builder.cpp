@@ -178,9 +178,15 @@ ExprRef ExprBuilder::call_with_clauses(ExprRef e, std::string_view name, std::sp
     c.op = std::string(name);
     c.pos = pos;
     c.args = operands(args);
-    c.agg_order = e.agg_order();
     c.filter = held(e.filter());
-    c.over = e.over();
+    if (!e.is_l2()) {
+        c.agg_order = e.ast().agg_order;
+        c.over = e.ast().over;
+    }
+    else {   // B3c: an L2 call's clauses, its expressions held
+        for (const SortRef o: e.agg_order()) c.agg_order.push_back(ast::OrderItem{held(o.expr()), o.desc(), o.nulls()});
+        if (const WindowRef w = e.over()) c.over = std::make_shared<ast::WindowDef>(w.def());
+    }
     return keep(std::move(c));
 }
 

@@ -581,9 +581,9 @@ private:
             keyword(" WHERE ", -IndentStd, IndentStd, 1);
             LOGOS_TRY_VOID(expr(q.where(), false));
         }
-        if (!q.group().empty() || !q.grouping_sets().empty()) {
+        if (!q.group().empty() || q.has_grouping_sets()) {
             keyword(" GROUP BY ", -IndentStd, IndentStd, 1);
-            if (q.grouping_sets().empty()) {
+            if (!q.has_grouping_sets()) {
                 for (size_t i = 0; i < q.group().size(); i++) {
                     if (i) put(", ");
                     LOGOS_TRY_VOID(group_key(q, q.group()[i]));
@@ -599,9 +599,10 @@ private:
             }
             else {
                 put("GROUPING SETS (");
-                for (size_t i = 0; i < q.grouping_sets().size(); i++) {
+                const auto gsets = q.grouping_sets();
+                for (size_t i = 0; i < gsets.size(); i++) {
                     put(i ? ", (" : "(");
-                    const auto& set = q.grouping_sets()[i];
+                    const auto& set = gsets[i];
                     for (size_t j = 0; j < set.size(); j++) {
                         if (set[j] < 0 || size_t(set[j]) >= q.group().size()) return sql_error("XX000", "a grouping set's expression is missing");
                         if (j) put(", ");
@@ -618,10 +619,11 @@ private:
         }
         if (!q.windows().empty()) {
             keyword(" WINDOW ", -IndentStd, IndentStd, 1);
-            for (size_t i = 0; i < q.windows().size(); i++) {
+            const Windows ws = q.windows();
+            for (size_t i = 0; i < ws.size(); i++) {
                 if (i) put(", ");
-                put(quote_ident(q.windows()[i].first) + " AS ");
-                LOGOS_TRY_VOID(window(*q.windows()[i].second));
+                put(quote_ident(ws[i].name()) + " AS ");
+                LOGOS_TRY_VOID(window(ws[i]));
             }
         }
         return {};
@@ -1129,7 +1131,7 @@ private:
     Expected<void> sublink_query(ExprRef e)
     {
         if (!e.query()) return sql_error("XX000", "a subquery's query is missing");
-        return query_def(*e.query(), nullptr, false, indent_);
+        return query_def(e.query(), nullptr, false, indent_);
     }
 
     Expected<void> case_expr(ExprRef e)
@@ -1231,10 +1233,10 @@ private:
             LOGOS_TRY_VOID(expr(e.filter(), false));
             put(")");
         }
-        if (e.over()) {
+        if (const WindowRef ow = e.over()) {
             put(" OVER ");
-            if (e.over()->bare) put(quote_ident(e.over()->ref));
-            else { LOGOS_TRY_VOID(window(*e.over())); }
+            if (ow.bare()) put(quote_ident(ow.ref()));
+            else { LOGOS_TRY_VOID(window(ow)); }
         }
         return {};
     }
@@ -1345,47 +1347,47 @@ private:
         return {};
     }
 
-    Expected<void> window(const WindowDef& w)
+    Expected<void> window(WindowRef w)
     {
         put("(");
         bool sp = false;
-        if (!w.ref.empty()) {
-            put(quote_ident(w.ref));
+        if (!w.ref().empty()) {
+            put(quote_ident(w.ref()));
             sp = true;
         }
-        if (!w.partition.empty()) {
+        if (const Exprs ps = w.partition(); !ps.empty()) {
             if (sp) put(" ");
             put("PARTITION BY ");
-            for (size_t i = 0; i < w.partition.size(); i++) {
+            for (size_t i = 0; i < ps.size(); i++) {
                 if (i) put(", ");
-                LOGOS_TRY_VOID(sort_group_expr(*w.partition[i]));
+                LOGOS_TRY_VOID(sort_group_expr(ps[i]));
             }
             sp = true;
         }
-        if (!w.order.empty()) {
+        if (!w.order().empty()) {
             if (sp) put(" ");
             put("ORDER BY ");
-            LOGOS_TRY_VOID(sort_list(Sorts(w.order)));
+            LOGOS_TRY_VOID(sort_list(w.order()));
             sp = true;
         }
-        if (w.mode != FrameMode::none) {
+        if (w.mode() != FrameMode::none) {
             if (sp) put(" ");
-            put(w.mode == FrameMode::rows ? "ROWS " : w.mode == FrameMode::range ? "RANGE " : "GROUPS ");
-            if (w.between) put("BETWEEN ");
-            LOGOS_TRY_VOID(bound(w.start));
-            if (w.between) {
+            put(w.mode() == FrameMode::rows ? "ROWS " : w.mode() == FrameMode::range ? "RANGE " : "GROUPS ");
+            if (w.between()) put("BETWEEN ");
+            LOGOS_TRY_VOID(bound(w.start()));
+            if (w.between()) {
                 put(" AND ");
-                LOGOS_TRY_VOID(bound(w.end));
+                LOGOS_TRY_VOID(bound(w.end()));
             }
-            if (w.exclude == 'c') put(" EXCLUDE CURRENT ROW");
-            else if (w.exclude == 'g') put(" EXCLUDE GROUP");
-            else if (w.exclude == 't') put(" EXCLUDE TIES");
+            if (w.exclude() == 'c') put(" EXCLUDE CURRENT ROW");
+            else if (w.exclude() == 'g') put(" EXCLUDE GROUP");
+            else if (w.exclude() == 't') put(" EXCLUDE TIES");
         }
         put(")");
         return {};
     }
 
-    Expected<void> bound(const FrameBound& b)
+    Expected<void> bound(const WindowRef::Bound& b)
     {
         switch (b.kind) {
             case BoundKind::unbounded_preceding: put("UNBOUNDED PRECEDING"); return {};
@@ -1394,7 +1396,7 @@ private:
             case BoundKind::preceding:
             case BoundKind::following:
                 if (!b.n) return sql_error("XX000", "a frame bound's offset is missing");
-                LOGOS_TRY_VOID(expr(*b.n, false));
+                LOGOS_TRY_VOID(expr(b.n, false));
                 put(b.kind == BoundKind::preceding ? " PRECEDING" : " FOLLOWING");
                 return {};
         }

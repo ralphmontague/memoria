@@ -158,6 +158,15 @@ inline logos::writ::ArrayRef seq(Map m, uint8_t k) noexcept { return logos::writ
 // item's fields, args() its operands in ast::Expr's order. An L2 node holds no query,
 // window, ORDER BY, SQL/JSON clause or stored source (its maker keeps those trees in the
 // AST until B3): their accessors give none.
+// query_ref.hpp's (included at this file's end): what ExprRef's query(), over() and
+// agg_order() are.
+class QueryRef;
+class WindowRef;
+class SortRef;
+template <typename V, typename R>
+class RefList;
+using Sorts = RefList<ast::OrderItem, SortRef>;
+
 class ExprRef {
 public:
     ExprRef() = default;
@@ -240,7 +249,7 @@ public:
     TextRef op() const noexcept;
     Args args() const noexcept;
     ExprRef else_() const noexcept;
-    const ast::QueryP& query() const noexcept;
+    QueryRef query() const noexcept;
     ast::TypeName type() const;
     int param() const noexcept;
     bool distinct() const noexcept;
@@ -249,10 +258,10 @@ public:
     bool symmetric() const noexcept;
     bool parens() const noexcept;
     bool sql_syntax() const noexcept;
-    const std::shared_ptr<ast::WindowDef>& over() const noexcept;
+    WindowRef over() const noexcept;
     ExprRef filter() const noexcept;
     const std::shared_ptr<ast::JsonClause>& json() const noexcept;
-    const std::vector<ast::OrderItem>& agg_order() const noexcept;
+    Sorts agg_order() const noexcept;
     bool within_group() const noexcept;
     std::vector<std::string> arg_names() const;
     std::vector<ast::Pos> arg_name_pos() const;
@@ -537,11 +546,6 @@ inline ExprRef ExprRef::else_() const noexcept
     if (e_) [[likely]] return ExprRef(e_->else_);
     return code() == l2::code::Case ? opt(m_, 3) : ExprRef();
 }
-inline const ast::QueryP& ExprRef::query() const noexcept
-{
-    static const ast::QueryP none;
-    return e_ ? e_->query : none;
-}
 inline ast::TypeName ExprRef::type() const
 {
     if (e_) [[likely]] return e_->type;
@@ -596,11 +600,6 @@ inline bool ExprRef::parens() const noexcept
     }
 }
 inline bool ExprRef::sql_syntax() const noexcept { return e_ ? e_->sql_syntax : code() == l2::code::Func && l2::has(m_, 11); }
-inline const std::shared_ptr<ast::WindowDef>& ExprRef::over() const noexcept
-{
-    static const std::shared_ptr<ast::WindowDef> none;
-    return e_ ? e_->over : none;
-}
 inline ExprRef ExprRef::filter() const noexcept
 {
     if (e_) [[likely]] return ExprRef(e_->filter);
@@ -610,11 +609,6 @@ inline const std::shared_ptr<ast::JsonClause>& ExprRef::json() const noexcept
 {
     static const std::shared_ptr<ast::JsonClause> none;
     return e_ ? e_->json : none;
-}
-inline const std::vector<ast::OrderItem>& ExprRef::agg_order() const noexcept
-{
-    static const std::vector<ast::OrderItem> none;
-    return e_ ? e_->agg_order : none;
 }
 inline bool ExprRef::within_group() const noexcept { return e_ ? e_->within_group : code() == l2::code::Func && l2::has(m_, 12); }
 inline std::vector<std::string> ExprRef::arg_names() const
@@ -1431,3 +1425,5 @@ struct Stmt {
 using StmtP = std::shared_ptr<Stmt>;
 
 }
+
+#include <memoria/sql/query_ref.hpp>

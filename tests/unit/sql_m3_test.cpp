@@ -125,7 +125,7 @@ TEST_CASE("sql m3: Q1, the record's entries", "[sql][m3]")
             check(rt && rt->kind == K::relation && rt->rid != 0, "FROM t: its RID");
             auto tb = get(q.items[0].expr->id());
             check(tb && tb->kind == K::column && tb->col == 1 && tb->level == &q && tb->range == tr, "t.b: t's column 1");
-            const ast::Query& sq = *q.items[1].expr->query();
+            const ast::Query& sq = q.items[1].expr->query().ast();
             const ExprRef eq = *sq.where;
             auto ua = get(eq.args()[0].id());
             check(ua && ua->kind == K::column && ua->col == 0 && ua->level == &sq && ua->range == sq.from[0].get(), "u.a: u's column 0");
