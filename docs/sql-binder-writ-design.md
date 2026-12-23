@@ -75,7 +75,11 @@ object's tree goes through a third (L3) and back. M4's exit: one tree per parse,
 | B2 | **Expressions in L2, both ends at once.** `sql_lower` writes L2 expressions into the statement's document; the binder's expression functions (`expressions.cpp`, `functions.cpp`, `json.cpp`, `coercion.cpp`, ...) read the views; resolutions go into the tree; the printers read them. Until B3 the AST's queries and statements hold their expressions as `ir::Expr` views. No adapter: one (L2 written, then `ast::Expr` made of it) would cost a short statement's prepare about a tenth (B0's `sql_lower` share) against D6's 3 %. | no `ast::Expr`; `Resolution` gone for expressions; B0's counts |
 | B2a | **`ExprRef`, the binder's reading of an expression** (below). A handle with `ast::Expr`'s fields as accessors, implicitly made of a `const ast::Expr&`, a pointer in B2a (no cost); the binder's functions take it, file by file, a commit each; `.ast()` the way to what has not moved. | no `const ast::Expr&` parameter in `lib/analyze/` but `ExprRef`'s |
 | B2b | **The binder's own expressions through a builder.** What the binder makes (named arguments reordered, a rewritten call, a qualified column, PL/pgSQL's variables) goes through `ExprBuilder` instead of `make_shared<ast::Expr>` and copies; `.ast()` gone from `lib/analyze/`. | no `ast::Expr` made or copied in `lib/analyze/` |
-| B2c | **The switch.** `ExprRef` becomes a view of an L2 node (B1's items), `ExprBuilder` writes L2 into the statement's document, `sql_lower` writes L2; queries and statements hold their expressions as `ExprRef`s and the statement's document. Resolutions into the tree, the printers read them. | B2's row above |
+| B2c1 | **Expressions held as `ExprH`.** The AST's containers (a query's WHERE, a select item, a column's DEFAULT, ...) hold `ast::ExprH`, an owning handle (its owner and an `ExprRef`), instead of `ExprP`; their readers in `lib/front`, `lib/analyze`, `lib/session` read through it. `ast::Expr`-backed only. | no `ExprP` field in `ast.hpp` |
+| B2c2 | **L2 behind the same handle.** `ExprRef` holds an L2 node (a borrowed view, Logos's `LOGOS_IDL_BORROWED_VIEWS`) or an `ast::Expr`; `sql_lower` writes its expressions as L2 into the statement's document. The law: what it writes equals B1's `l2_of` of the AST it wrote before (`writ_equal`), over the corpus. | B0's counts within D6 |
+| B2c3 | **The other makers move**, a commit each: `ExprBuilder` (the binder's document, operands copied), the stored trees' reader (`l3.cpp`), PL/pgSQL, datalog, the session's handlers. | no `ast::Expr` made anywhere |
+| B2c4 | **`ast::Expr` goes**, and `ExprRef`'s other half; resolutions go into the tree, the printers read them. | B2's row above |
+
  `ir::Query` from the normaliser; `from.cpp`, `queries.cpp` read it. `rewrite` passes over queries (views' references) work on L3 copies (A4: copy and share). | no `ast::Query`; views and functions' bodies stored as the binder leaves them, without `l3.cpp`'s writer |
 | B4 | **DML.** INSERT, UPDATE, DELETE, MERGE, COPY get L3 items; the session's handlers read them. | no `ast::` in `lib/session/dml.cpp`, `copy.cpp` |
 | B5 | **DDL by family**, a commit each: tables and constraints, indexes, types and domains, functions and triggers, roles and grants, the rest. | no `ast::` in `lib/session/`, `lib/storage/` |
@@ -191,6 +195,16 @@ its end. B2a–B2c split it so each commit is green and costs nothing until the 
   B2c measures whether an owning view's count would cost (O2).
 - **B2c's cost** is the normaliser writing Writ instead of `shared_ptr` nodes and the
   accessors' switch on the item; the prepare probes decide it against D6's budget.
+- **Two halves until B2c4** (decided 2026-12-23). The makers of `ast::Expr` are not only
+  `sql_lower`: PL/pgSQL, datalog, the stored trees' reader, the session's DML and DDL
+  handlers and the builder make them too, and the AST's containers hold them. Moving them
+  all with the normaliser is one commit over the engine. So `ExprRef` holds either half
+  (a tag and a pointer: a branch on each read, no tree converted) and the makers move one
+  at a time; D5's argument against an adapter was the conversion's cost, which this does
+  not pay. B2c4 removes the `ast::Expr` half.
+- **The borrowed views** are Logos's (asked 2026-12-23, O2): `S::Ref`, `U::Ref`,
+  `SeqRef<T>`, `.borrow()`, `.own()`, probe `LOGOS_IDL_BORROWED_VIEWS`; B2c2 waits for
+  them.
 
 ## 4. Laws and tests
 
