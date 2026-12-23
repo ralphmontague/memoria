@@ -148,6 +148,7 @@ struct Expr {
     std::shared_ptr<Expr> filter;      // an aggregate's FILTER (WHERE ...)
     std::shared_ptr<JsonClause> json;  // EK::json_ctor's, EK::is_json's
     std::vector<OrderItem> agg_order;  // an aggregate's ORDER BY
+    bool within_group{};               // G18: agg_order written as WITHIN GROUP (ORDER BY ...)
     // A call's arguments' names (name => x), "" a positional one; empty when none
     // is named. `variadic`: the index of the VARIADIC argument, -1 none.
     std::vector<std::string> arg_names;

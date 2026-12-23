@@ -188,6 +188,9 @@ struct Func {
     /// `sql_syntax: logos.lang.option.Option<u8>` (key 11).
     std::optional<uint8_t> sql_syntax() const noexcept;
     ::logos::expected<void> set_sql_syntax(const std::optional<uint8_t>& v) noexcept;
+    /// `within_group: logos.lang.option.Option<u8>` (key 12).
+    std::optional<uint8_t> within_group() const noexcept;
+    ::logos::expected<void> set_within_group(const std::optional<uint8_t>& v) noexcept;
 };
 }  // namespace memoria::sql::ir::l3
 
@@ -1895,7 +1898,7 @@ inline auto ::memoria::sql::ir::l3::Binary::set_rhs(const ::memoria::sql::ir::l3
     return idl_map_.put(3, a);
 }
 inline auto ::memoria::sql::ir::l3::Func::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::l3::Func> {
-    LOGOS_TRY(auto m, doc.make_tiny_map_view(11));
+    LOGOS_TRY(auto m, doc.make_tiny_map_view(12));
     m.set_schema_type_code(idl_code);
     return ::memoria::sql::ir::l3::Func{std::move(m)};
 }
@@ -1991,6 +1994,14 @@ inline auto ::memoria::sql::ir::l3::Func::set_sql_syntax(const std::optional<uin
     LOGOS_TRY(auto a, ::logos::idl::Wire<std::optional<uint8_t>>::make(idl_map_.holder(), v));
     if (a.is_null()) { idl_map_.remove(11); return {}; }
     return idl_map_.put(11, a);
+}
+inline auto ::memoria::sql::ir::l3::Func::within_group() const noexcept -> std::optional<uint8_t> {
+    return ::logos::idl::Wire<std::optional<uint8_t>>::read(idl_map_.get(12), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l3::Func::set_within_group(const std::optional<uint8_t>& v) noexcept -> ::logos::expected<void> {
+    LOGOS_TRY(auto a, ::logos::idl::Wire<std::optional<uint8_t>>::make(idl_map_.holder(), v));
+    if (a.is_null()) { idl_map_.remove(12); return {}; }
+    return idl_map_.put(12, a);
 }
 inline auto ::memoria::sql::ir::l3::Name::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::l3::Name> {
     LOGOS_TRY(auto m, doc.make_tiny_map_view(1));

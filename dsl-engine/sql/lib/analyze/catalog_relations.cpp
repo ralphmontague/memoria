@@ -1579,6 +1579,7 @@ const std::vector<SqlKeyword>& sql_keywords()
         {"when", 'R'},
         {"where", 'R'},
         {"with", 'R'},
+        {"within", 'U'},
         {"without", 'U'},
         {"work", 'U'},
         {"write", 'U'},

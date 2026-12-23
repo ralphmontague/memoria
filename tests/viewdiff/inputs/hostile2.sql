@@ -35,3 +35,5 @@ CREATE VIEW x32 AS SELECT gen FROM generate_series(1, 10, 2) AS gen;
 CREATE VIEW x33 AS SELECT a, x FROM t, unnest(ar) AS x;
 CREATE VIEW x34 AS SELECT ROW(a, b) AS r, ROW(a) AS r1 FROM t;
 CREATE VIEW x35 AS WITH RECURSIVE c(n, s) AS (SELECT 1, 'a'::text UNION ALL SELECT n + 1, s || 'a' FROM c WHERE n < 3) SELECT * FROM c;
+CREATE VIEW x36 AS SELECT a, percentile_disc(ARRAY[0.1, 0.9]) WITHIN GROUP (ORDER BY b DESC) AS pd, mode() WITHIN GROUP (ORDER BY c) AS m, percentile_cont(0.25) WITHIN GROUP (ORDER BY ts - ts) AS pi FROM t GROUP BY a;
+CREATE VIEW x37 AS SELECT rank(3, 'b') WITHIN GROUP (ORDER BY a DESC NULLS LAST, b) AS r, dense_rank(1.5) WITHIN GROUP (ORDER BY c) AS dr, percent_rank(2) WITHIN GROUP (ORDER BY f) FILTER (WHERE a > 0) AS pr, cume_dist(a) WITHIN GROUP (ORDER BY a) AS cd FROM t GROUP BY a;

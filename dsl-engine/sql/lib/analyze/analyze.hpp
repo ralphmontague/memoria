@@ -646,6 +646,8 @@ private:
     Expected<std::optional<ast::Expr>> named_args(const ast::Expr& e, Scope& s);
     Expected<BExprP> window(const ast::Expr& e, Scope& s);
     Expected<void> agg_type(AggSpec& spec, const std::string& name);
+    // G18: an ordered-set or hypothetical-set aggregate (WITHIN GROUP), or its misuse.
+    Expected<BExprP> ordered_set_agg(const ast::Expr& e, Scope& s);
     Expected<BExprP> subquery(const ast::Expr& e, Scope& s);
     // `(a, b) op (SELECT x, y ...)`: e a binary comparison, the row on the left or not.
     Expected<BExprP> row_subquery(const ast::Expr& e, bool row_left, Scope& s);

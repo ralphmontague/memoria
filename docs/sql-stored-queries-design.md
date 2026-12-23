@@ -600,7 +600,7 @@ law reads.
      namespace is above), parameters by name, qualified by the function's name where a
      range is in scope; `nextval('s2'::regclass)`.
    - **Policies.** pg_get_expr's: indented, the table's own columns unqualified.
-   - **Left.** `WITHIN GROUP` is not parsed.
+   - **Left.** Nothing of Q7's list.
    - **Closed after (2026-12-23).**
      - `pg_get_viewdef(oid, true)` and `(oid, wrap)`: PRETTYFLAG_PAREN. A node prints no
        parentheses of its own, and an operand where get_rule_expr_paren prints one gets
@@ -613,6 +613,10 @@ law reads.
      - `POSITION((a) IN (s))`: the lowering takes position's one argument read as an IN
        list of one item (or an IN query: a scalar subquery) as SQL's form; no function
        position takes one argument.
+     - `WITHIN GROUP`: ordered-set and hypothetical-set aggregates
+       (docs/sql-pg-gaps-design.md, G18), kept in L3's `Func.within_group` and printed
+       `f(direct) WITHIN GROUP (ORDER BY ...)`. Along with it: an aggregate's ORDER BY and
+       a window's keys printed as get_rule_sortgroupclause prints them.
    - **Measured.** `ctest -R viewdiff` (label `viewdiff`, PostgreSQL's newest initdb):
      inputs basic, queries, hostile, hostile2, bodies, policies: 171 units, 168 equal,
      the 3 others listed (`.diffs`). pgdiff's inputs that leave definitions: 34 units, 33

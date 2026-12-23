@@ -225,7 +225,7 @@ private:
         PNode c = pn(PNode::cast);
         c.arg = &e;
         if (own && own->id == TypeId::varchar && (!to || to->id == TypeId::varchar)) return c;   // a RelabelType to text
-        if (!bare && to && own && !(to->id == own->id && (to->mod == own->mod || to->mod < 0)) && own->id != TypeId::unknown) {
+        if (!bare && to && own && !(to->id == own->id && to->elem == own->elem && (to->mod == own->mod || to->mod < 0)) && own->id != TypeId::unknown) {
             auto io = [](TypeId t) { return t == TypeId::text || t == TypeId::varchar || t == TypeId::bpchar || t == TypeId::name; };
             return to->id != own->id && !io(to->id) && !io(own->id) ? pn(PNode::simple) : c;   // a FuncExpr, else a coercion
         }
@@ -1025,7 +1025,7 @@ private:
             put("::text");
             return {};
         }
-        if (!bare && to && own && !(to->id == own->id && (to->mod == own->mod || to->mod < 0)) && own->id != TypeId::unknown) {
+        if (!bare && to && own && !(to->id == own->id && to->elem == own->elem && (to->mod == own->mod || to->mod < 0)) && own->id != TypeId::unknown) {
             LOGOS_TRY_VOID(cast_operand(e, [&] { return expr(e, true); }));
             put("::" + type_name(*to));
             return {};
@@ -1212,12 +1212,17 @@ private:
                 }
                 LOGOS_TRY_VOID(arg(*e.args[i]));
             }
-            if (!e.agg_order.empty()) {
+            if (!e.agg_order.empty() && !e.within_group) {
                 put(" ORDER BY ");
                 LOGOS_TRY_VOID(sort_list(e.agg_order));
             }
         }
         put(")");
+        if (e.within_group) {   // G18
+            put(" WITHIN GROUP (ORDER BY ");
+            LOGOS_TRY_VOID(sort_list(e.agg_order));
+            put(")");
+        }
         if (e.filter) {
             put(" FILTER (WHERE ");
             LOGOS_TRY_VOID(expr(*e.filter, false));
@@ -1328,7 +1333,8 @@ private:
         for (size_t i = 0; i < xs.size(); i++) {
             if (!xs[i].expr) return sql_error("XX000", "a sort key is missing");
             if (i) put(", ");
-            LOGOS_TRY_VOID(expr(*xs[i].expr, false));
+            // get_rule_orderby's keys: get_rule_sortgroupclause's.
+            LOGOS_TRY_VOID(sort_group_expr(*xs[i].expr));
             if (xs[i].desc) put(" DESC");
             if (xs[i].nulls == 1 && !xs[i].desc) put(" NULLS FIRST");
             if (xs[i].nulls == 2 && xs[i].desc) put(" NULLS LAST");
@@ -1349,7 +1355,7 @@ private:
             put("PARTITION BY ");
             for (size_t i = 0; i < w.partition.size(); i++) {
                 if (i) put(", ");
-                LOGOS_TRY_VOID(expr(*w.partition[i], false));
+                LOGOS_TRY_VOID(sort_group_expr(*w.partition[i]));
             }
             sp = true;
         }

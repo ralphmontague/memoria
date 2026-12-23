@@ -120,7 +120,7 @@ pub schema Paren : code(0x000100000000006B) { items: WSeq<WAny> = 2, span: i64 =
 pub schema Row : code(0x000100000000006C) { args: Option<WRef<List>> = 7, span: i64 = 51 }
 pub schema Case : code(0x000100000000006D) { items: WSeq<WRef<When>> = 2, value: Option<WAny> = 3, else_: Option<WAny> = 30, span: i64 = 51 }
 pub schema When : code(0x000100000000006E) { lhs: WAny = 5, rhs: WAny = 6, span: i64 = 51 }
-pub schema Func : code(0x000100000000006F) { name: WAny = 1, args: Option<WAny> = 7, order: Option<WRef<List>> = 16, distinct: Option<&str> = 20, star: Option<&str> = 25, filter: Option<WAny> = 26, over: Option<WRef<Window>> = 27, tail: Option<WRef<CallTail>> = 46, span: i64 = 51 }
+pub schema Func : code(0x000100000000006F) { name: WAny = 1, args: Option<WAny> = 7, order: Option<WRef<List>> = 16, group: Option<WRef<List>> = 14, distinct: Option<&str> = 20, star: Option<&str> = 25, filter: Option<WAny> = 26, over: Option<WRef<Window>> = 27, tail: Option<WRef<CallTail>> = 46, span: i64 = 51 }
 pub schema Trim : code(0x0001000000000070) { op: Option<&str> = 4, args: WRef<TrimArgs> = 7, span: i64 = 51 }
 pub schema TrimArgs : code(0x0001000000000071) { value: Option<WAny> = 3, args: Option<WRef<List>> = 7, tail: Option<WAny> = 46, span: i64 = 51 }
 pub schema TrimFrom : code(0x0001000000000072) { args: WRef<List> = 7, span: i64 = 51 }

@@ -40,7 +40,9 @@ pub schema Func : code(0x0003000000000005) {
     // M3 (Q2): a window function's OVER, an aggregate's FILTER and ORDER BY.
     over: Option<WRef<WindowDef>> = 8, filter: Option<WRef<Expr>> = 9, agg_order: Option<WSeq<WRef<SortKey>>> = 10,
     // M3 (Q7): written in SQL's own syntax (EXTRACT(f FROM x), x AT TIME ZONE z, ...).
-    sql_syntax: Option<u8> = 11
+    sql_syntax: Option<u8> = 11,
+    // G18: agg_order written as WITHIN GROUP (ORDER BY ...), an ordered-set aggregate's input.
+    within_group: Option<u8> = 12
 }
 pub schema Name : code(0x0003000000000006) { text: &str = 1 }
 // CASE [operand] WHEN w THEN t ... [ELSE e]: `whens` the pairs, w then t.

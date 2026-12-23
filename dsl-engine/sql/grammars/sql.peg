@@ -716,6 +716,7 @@
     KW_TIMESTAMP   = /[tT][iI][mM][eE][sS][tT][aA][mM][pP]/
     KW_INTERVAL    = /[iI][nN][tT][eE][rR][vV][aA][lL]/
     KW_WITHOUT     = /[wW][iI][tT][hH][oO][uU][tT]/
+    KW_WITHIN      = /[wW][iI][tT][hH][iI][nN]/
     KW_ZONE        = /[zZ][oO][nN][eE]/
     KW_EXTRACT     = /[eE][xX][tT][rR][aA][cC][tT]/
     KW_COLLATION   = /[cC][oO][lL][lL][aA][tT][iI][oO][nN]/
@@ -1846,7 +1847,7 @@
     kw_name <- KW_COMMENT / KW_REFRESH / KW_TIES / KW_EXCLUDE / KW_OTHERS / KW_AT / KW_FIRST / KW_LAST / KW_NULLS / KW_KEY / KW_OVER / KW_FILTER / KW_TEMP / KW_TEMPORARY
              / KW_PARTITION / KW_ROWS / KW_RANGE / KW_GROUPS / KW_UNBOUNDED / KW_PRECEDING
              / KW_FOLLOWING / KW_CURRENT / KW_ROW / KW_ANY / KW_DATE / KW_TIME / KW_TIMESTAMP
-             / KW_INTERVAL / KW_WITHOUT / KW_ZONE / KW_EXTRACT / KW_COLLATION / KW_SOME / KW_INDEX / KW_VIEW
+             / KW_INTERVAL / KW_WITHOUT / KW_WITHIN / KW_ZONE / KW_EXTRACT / KW_COLLATION / KW_SOME / KW_INDEX / KW_VIEW
              / KW_TRANSACTION / KW_WORK / KW_BEGIN / KW_COMMIT / KW_ROLLBACK / KW_SAVEPOINT
              / KW_RELEASE / KW_CONFLICT / KW_NOTHING / KW_TRUNCATE / KW_NEXT / KW_TRIM / KW_TO
              / KW_IF / KW_SET / KW_ESCAPE / KW_PRECISION / KW_VARYING / KW_INSERT / KW_UPDATE
@@ -2071,8 +2072,9 @@
              / json_ctor
              / json_func
              // JSON_TABLE is not a function (gram.y's col_name_keyword): a syntax error at its "(".
-             / !(KW_JSON_TABLE LPAREN) func_name LPAREN call_args? call_tail? order_clause? RPAREN filter_clause? over_clause?
-                   => { CODE: FUNC, NAME: $2, ARGS: $4, TAIL: $5, ORDER: $6, FILTER: $8, OVER: $9 }
+             // G18: WITHIN GROUP, an ordered-set aggregate's sorted input (gram.y's within_group_clause).
+             / !(KW_JSON_TABLE LPAREN) func_name LPAREN call_args? call_tail? order_clause? RPAREN within_group? filter_clause? over_clause?
+                   => { CODE: FUNC, NAME: $2, ARGS: $4, TAIL: $5, ORDER: $6, GROUP: $8, FILTER: $9, OVER: $10 }
              / name DOT name DOT name => { CODE: COLUMN, SCHEMA: $1, QUAL: $3, NAME: $5 }
              // x.*: a select list's x's columns (select_items), else its whole row (F5: NEW.*).
              / name DOT STAR => { CODE: COLUMN, NAME: $1, STAR: $3 }
@@ -2178,6 +2180,7 @@
                / name / KW_LEFT => { CODE: IDENTIFIER, VALUE: $1 } / KW_RIGHT => { CODE: IDENTIFIER, VALUE: $1 }
     // TEMP: the session's relation (docs/sql-temp-tables-design.md).
     temp <- KW_TEMPORARY / KW_TEMP
+    within_group <- KW_WITHIN KW_GROUP LPAREN order_clause RPAREN
     filter_clause <- KW_FILTER LPAREN KW_WHERE expr RPAREN
     over_clause <- KW_OVER window_spec
                  / KW_OVER window_ref

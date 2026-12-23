@@ -645,12 +645,139 @@ Expected<BExprP> Binder::func(const Expr& e, Scope& s)
     return builtin_func(e, s);
 }
 
+// G18 (docs/sql-pg-gaps-design.md): PostgreSQL's ordered-set aggregates
+// (percentile_cont, percentile_disc, mode) and hypothetical-set ones (rank,
+// dense_rank, percent_rank, cume_dist WITHIN GROUP).
+Expected<BExprP> Binder::ordered_set_agg(const Expr& e, Scope& s)
+{
+    const std::string& name = e.op;
+    static const std::pair<std::string_view, AggFn> fns[] = {
+        {"percentile_cont", AggFn::percentile_cont}, {"percentile_disc", AggFn::percentile_disc}, {"mode", AggFn::mode},
+        {"rank", AggFn::hyp_rank}, {"dense_rank", AggFn::hyp_dense_rank}, {"percent_rank", AggFn::hyp_percent_rank},
+        {"cume_dist", AggFn::hyp_cume_dist}};
+    std::optional<AggFn> fn;
+    for (auto [n, f]: fns) {
+        if (n == name) fn = f;
+    }
+    if (!e.within_group) {
+        return sql_error_at("42809", std::format("WITHIN GROUP is required for ordered-set aggregate {}", name), e.pos);
+    }
+    if (!fn) {
+        if (sql_agg_of(name)) {
+            return sql_error_at("42809", std::format("{} is not an ordered-set aggregate, so it cannot have WITHIN GROUP", name), e.pos);
+        }
+        return sql_error_at("42809", std::format("WITHIN GROUP specified, but {} is not an aggregate function", name), e.pos);
+    }
+    if (e.over) return sql_error_at("0A000", std::format("OVER is not supported for ordered-set aggregate {}", name), e.pos);
+    if (e.distinct) return sql_error_at("42601", "cannot use DISTINCT with WITHIN GROUP", e.pos);
+    if (e.star) return sql_error_at("42601", "cannot use * with WITHIN GROUP", e.pos);
+    if (!s.aggs) return sql_error("42803", std::format("aggregate functions are not allowed in {}", s.no_aggs));
+    if (s.in_agg) return sql_error("42803", "aggregate function calls cannot be nested");
+    AggSpec spec;
+    spec.fn = *fn;
+    // The direct arguments and the keys are of the group's rows: bound as an
+    // aggregate's argument (a direct argument's value is the group's first row's;
+    // PostgreSQL's: a grouped column's or a constant).
+    s.in_agg = true;
+    std::vector<BExprP> direct, keys;
+    std::vector<uint32_t> key_pos;
+    Expected<void> bound{};
+    for (const auto& a: e.args) {
+        auto x = expr(*a, s);
+        if (!x) { bound = Unexpected(std::move(x.error())); break; }
+        direct.push_back(*x);
+    }
+    for (const auto& o: e.agg_order) {
+        if (!bound) break;
+        auto x = expr(*o.expr, s);
+        if (!x) { bound = Unexpected(std::move(x.error())); break; }
+        keys.push_back(*x);
+        key_pos.push_back(uint32_t(o.expr->pos));
+    }
+    s.in_agg = false;
+    LOGOS_TRY_VOID(std::move(bound));
+    auto missing = [&] {
+        std::string sig = name + "(";
+        for (size_t i = 0; i < direct.size(); i++) sig += (i ? ", " : "") + tname(direct[i]->type);
+        sig += direct.empty() ? "ORDER BY " : " ORDER BY ";
+        for (size_t i = 0; i < keys.size(); i++) sig += (i ? ", " : "") + tname(keys[i]->type);
+        return missing_function(sig + ")", name, direct.size() + keys.size());
+    };
+    const SqlType f8{TypeId::float8};
+    if (spec.fn == AggFn::percentile_cont || spec.fn == AggFn::percentile_disc) {
+        if (direct.size() != 1 || keys.size() != 1) return missing();
+        // The fraction: float8, or float8[] (a result each).
+        const bool many = direct[0]->type.id == TypeId::array;
+        auto d = coerce(direct[0], many ? SqlType::array_of(f8) : f8);
+        if (!d) return missing();
+        direct[0] = *d;
+        if (spec.fn == AggFn::percentile_cont) {
+            // Of float8 or interval: linear interpolation.
+            if (keys[0]->type.id != TypeId::interval) {
+                if (!is_unknown(keys[0]) && !is_numeric_category(keys[0]->type.id)) return missing();
+                auto k = coerce(keys[0], f8);
+                if (!k) return missing();
+                keys[0] = *k;
+            }
+        }
+        else if (is_unknown(keys[0])) {
+            LOGOS_TRY(keys[0], coerce(keys[0], SqlType{TypeId::text}));
+        }
+        const SqlType kt = keys[0]->type;
+        spec.type = many ? SqlType::array_of(SqlType{kt.id, kt.mod}) : kt;
+    }
+    else if (spec.fn == AggFn::mode) {
+        if (!direct.empty() || keys.size() != 1) return missing();
+        if (is_unknown(keys[0])) {
+            LOGOS_TRY(keys[0], coerce(keys[0], SqlType{TypeId::text}));
+        }
+        spec.type = keys[0]->type;
+    }
+    else {
+        // A hypothetical row: a direct argument a key, each pair of a common type
+        // (PostgreSQL's unify_hypothetical_args).
+        if (direct.empty() || direct.size() != keys.size()) return missing();
+        for (size_t i = 0; i < keys.size(); i++) {
+            LOGOS_TRY(auto u, unify({direct[i], keys[i]}, "WITHIN GROUP", std::vector<uint32_t>{uint32_t(e.args[i]->pos), key_pos[i]}));
+            direct[i] = u[0];
+            keys[i] = u[1];
+        }
+        spec.type = spec.fn == AggFn::hyp_rank || spec.fn == AggFn::hyp_dense_rank ? SqlType{TypeId::int8} : f8;
+    }
+    for (size_t i = 0; i < keys.size(); i++) {
+        const auto& o = e.agg_order[i];
+        if (auto q = needs_order(keys[i]->type); !q) return Unexpected(with_position(std::move(q.error()), key_pos[i]));
+        LOGOS_TRY_VOID(key_collation_ok(*keys[i], o.expr->pos));   // G15
+        spec.order.push_back(keys[i]);
+        spec.desc.push_back(o.desc);
+        spec.nulls_first.push_back(o.nulls == 0 ? o.desc : o.nulls == 1);
+    }
+    spec.direct = std::move(direct);
+    if (e.filter) {
+        s.in_agg = true;
+        auto f = expr(*e.filter, s);
+        s.in_agg = false;
+        LOGOS_TRY(spec.filter, std::move(f));
+        LOGOS_TRY(spec.filter, boolean(spec.filter, "FILTER"));
+    }
+    auto r = mk(BK::agg, spec.type);
+    r->index = int(s.aggs->size());
+    s.aggs->push_back(std::move(spec));
+    set_key(*r);
+    return r;
+}
+
 Expected<BExprP> Binder::builtin_func(const Expr& e, Scope& s)
 {
     if (!e.arg_names.empty() || e.variadic >= 0) {
         LOGOS_TRY(auto n, named_args(e, s));
         if (n->kind == EK::binary) return expr(*n, s);
         return func(*n, s);
+    }
+    // An ordered-set aggregate without WITHIN GROUP: its error, unless a user
+    // function has the name (its call then).
+    if (e.within_group || ((e.op == "percentile_cont" || e.op == "percentile_disc" || e.op == "mode") && !user_named(e.op))) {
+        return ordered_set_agg(e, s);
     }
     if (e.over) {
         return window(e, s);

@@ -27,6 +27,7 @@ Built, in this order (an ORM's or a migration tool's needs first):
 | G15 | ICU collations (`CREATE COLLATION`, `"und-x-icu"`, ...), nondeterministic ones | |
 | G16 | row-level security (last) | |
 | G17 | `regprocedure`, `to_regprocedure` (found running a Prisma CRM's test suite, 2026-12-16) | |
+| G18 | ordered-set and hypothetical-set aggregates (`WITHIN GROUP`), found by Q7's viewdiff — done 2026-12-23 | |
 
 Not built (the user, 2026-12-16): XML; `CREATE EXTENSION` (another mechanism will come);
 rules; full-text search (later); `TABLESAMPLE`; `CLUSTER`; `LOCK TABLE` (transactions are
@@ -1605,3 +1606,81 @@ regprocedure shows its OID in its place. Cost of `is_reg`: no probe was run; the
 was a subtract and a compare, the new one is a shift and an `and` of a constant (x86's
 `bt`), both without a branch.
 
+### G18. Ordered-set and hypothetical-set aggregates (design 2026-12-23, built the same day)
+
+`WITHIN GROUP (ORDER BY ...)` was not parsed (docs/sql-stored-queries-design.md, Q7's
+"Left"). PostgreSQL's built-in ones:
+
+| function | direct arguments | the sorted input | result |
+|---|---|---|---|
+| `percentile_cont(f)` | `float8` | `float8` or `interval` | the input's type: linear interpolation at `f * (n - 1)` |
+| `percentile_cont(fs)` | `float8[]` | the same | an array, one per fraction (a null fraction null) |
+| `percentile_disc(f)`, `(fs)` | `float8`, `float8[]` | any sortable type | the first value whose cumulative share `i / n` reaches `f` |
+| `mode()` | none | any sortable type | the most frequent value, the first in the order of equally frequent ones |
+| `rank(args)`, `dense_rank`, `percent_rank`, `cume_dist` | one per sort key | the sort keys | the hypothetical row's rank among the rows: `int8`, `int8`, `float8`, `float8` |
+
+**Decisions.**
+- **Syntax.** gram.y's `func_application within_group_clause`: `WITHIN GROUP (ORDER BY
+  ...)` after a call's `)`, before `FILTER` and `OVER`. The tree's `Func` has it as
+  `group` (sql.peg's key GROUP, the ORDER BY list); WITHIN is an unreserved keyword. The
+  AST's `Expr` keeps it in `agg_order` with `within_group` set; L3's `Func` in its
+  `agg_order` with `within_group` (a new field of the tree; the catalog's format number
+  does not change: a tree without it reads as before).
+- **Semantics.** The direct arguments are evaluated once a group in PostgreSQL; here they
+  must be constants after folding (a group's column is 0A000, said so). The sorted input
+  ignores nulls (percentile_*, mode); a hypothetical rank counts them by the sort's NULLS
+  placement. No rows: percentile_* and mode null; the hypothetical ones the rank of the
+  hypothetical row alone (1, 1, 0, 1).
+- **Errors as PostgreSQL's.** `WITHIN GROUP` on another function: 42809 ("... is not an
+  ordered-set aggregate, so it cannot have WITHIN GROUP"); an ordered-set aggregate
+  without it: 42809 ("WITHIN GROUP is required for ordered-set aggregate ..."); `OVER`:
+  0A000 ("OVER is not supported for ordered-set aggregate ..."); `DISTINCT`: 0A000; a
+  fraction outside [0, 1]: 22003 ("percentile value ... is not between 0 and 1"); a
+  hypothetical aggregate's argument count unlike its ORDER BY's: 42883.
+- **Execution.** The aggregate is an ordered one (its ORDER BY the sort it runs, as
+  `string_agg(x ORDER BY y)`); its state keeps the sorted values (percentile_*, mode) or
+  counts the rows before and peer to the hypothetical row as they arrive.
+- **Printed** as PostgreSQL's ruleutils: `percentile_cont((0.5)::double precision) WITHIN
+  GROUP (ORDER BY f)`; query_sql the same.
+
+**Laws.** `percentile_disc(0) = min`, `percentile_disc(1) = max`, `percentile_cont(f)`
+between them and equal to `percentile_disc` where `f * (n - 1)` is whole; `rank(x)` of a
+value present is `rank() OVER (ORDER BY ...)` of its first row; `cume_dist` of a value
+above all is 1. Tests in `tests/unit/sql_ordered_set_test.cpp` and viewdiff's x11.
+
+**As built (2026-12-23).**
+- **Syntax.** sql.peg's `within_group` after a call's `)` (KW_WITHIN unreserved, in
+  `kw_name` and `sql_keywords`); the tree's `Func.group` (sql.logos, key 14); the AST's
+  `Expr::within_group`; L3's `Func.within_group` (key 12, l3.cpp writes and reads it).
+  `f(x ORDER BY y) WITHIN GROUP (...)` is gram.y's 42601.
+- **Binding.** `Binder::ordered_set_agg` (functions.cpp). One change from the decisions
+  above: a direct argument is bound as an aggregate's argument and its value is the
+  group's first row's, so a constant, a parameter and a grouped column all work;
+  PostgreSQL's 42803 for an ungrouped column is not given (that group's first row's value
+  is used). A user function named `mode` or `percentile_*` is still called without
+  WITHIN GROUP.
+- **Execution.** `AggFn::percentile_cont` ... `hyp_cume_dist`, `AggSpec::direct`; the
+  ordered aggregates' sort (run_aggregate), the direct arguments' values cells after the
+  keys. No values are kept: a percentile counts its group's rows as they come in, then
+  takes the one or two rows each fraction reads from the sorted output
+  (`percentile_rows`). mode counts runs of equal values. A hypothetical aggregate counts
+  the rows before its row, its peers and the distinct rows before it (`ordered_cmp`: the
+  sort's order, NULLS FIRST / LAST whatever the direction). Past work_mem the sort
+  spills like any ordered aggregate's.
+- **Printing.** `WITHIN GROUP (ORDER BY ...)` in ruleutils and query_sql. Fixed along the
+  way, both found by x36: an aggregate's ORDER BY, a window's PARTITION BY and ORDER BY
+  are printed as get_rule_sortgroupclause prints them (in parentheses when pretty, and a
+  function's call always); an implicit cast between array types of one kind and other
+  elements (`numeric[]` to `float8[]`) is shown.
+- **Tests.** `tests/unit/sql_ordered_set_test.cpp`: values, errors, the laws over 40
+  random groups, a sort past work_mem. viewdiff: x11 now equal, and x36 and x37 (array
+  fractions, interval, mode, several hypothetical keys, FILTER) equal.
+- **Costs.** sql_bench by scripts/perf-probe.sh (build/release, 100 000 rows, medians of 5),
+  HEAD 666cf37b2 then G18: group 190 007 323 to 190 140 557 (+0.07 %), agg-distinct
+  587 390 802 to 587 911 124 (+0.09 %: the sorted path's check of the kind, a row),
+  numeric 359 391 369 to 359 407 916 (+0.005 %), scan 99 509 to 101 311 (a statement's
+  parse and binding, not by rows). The first build cost group 18 instructions a row
+  (+0.96 %): the new steps inlined into run_aggregate's loops changed its other
+  aggregates' code. They are out of line and cold now (`ordered_set_input`,
+  `accumulate_ordered`, `ordered_result`), the sorted output's loop chosen once an
+  aggregate, a sorted row's width computed once.

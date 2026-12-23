@@ -135,6 +135,14 @@ struct AggState {
     // incremental mode changes (docs/sql-engine-design.md, 5.2.1, V7).
     std::vector<long double> fparts;
     FSumSpecial fspecial;
+    // G18's ordered-set aggregates (accumulate_ordered): a percentile's values at
+    // its rows (two a fraction), mode's current value, a hypothetical aggregate's
+    // row before; `run` the sorted rows seen (mode's: the current value's), `best_run`
+    // mode's longest run, `before`, `peers`, `dense` a hypothetical row's rows
+    // before it, peer to it, and distinct rows before it.
+    Row vals;
+    std::vector<std::unique_ptr<std::string>> vals_buf;
+    int64_t run{}, best_run{}, before{}, peers{}, dense{};
 };
 
 namespace {
@@ -468,6 +476,187 @@ Expected<void> accumulate(const AggSpec& a, AggState& s, const Value& v, TextPoo
     return {};
 }
 
+// G18: two rows' keys by an ordered-set aggregate's ORDER BY (its sort's order:
+// NULLS FIRST / LAST whatever the direction).
+int ordered_cmp(const AggSpec& a, std::span<const Value> x, std::span<const Value> y)
+{
+    for (size_t k = 0; k < a.order.size(); k++) {
+        const Value& u = x[k];
+        const Value& v = y[k];
+        if (u.null || v.null) {
+            if (u.null && v.null) continue;
+            return u.null == bool(a.nulls_first[k]) ? -1 : 1;
+        }
+        int c = compare(u, v, a.order[k]->type.coll);
+        if (c) return a.desc[k] ? -c : c;
+    }
+    return 0;
+}
+
+// A percentile's fraction (or fractions): its value in fparts, -2 a NULL one.
+void percentile_fractions(const Value& f, std::vector<long double>& out)
+{
+    out.clear();
+    if (f.null) {
+        out.push_back(-2);
+        return;
+    }
+    if (f.type != TypeId::array) {
+        out.push_back(f.f);
+        return;
+    }
+    if (auto a = ArrayView::of(f.s)) {
+        for (Value x: *a) out.push_back(x.null ? -2 : x.f);
+    }
+}
+
+// The rows a fraction reads (PostgreSQL's percentile_disc_final, percentile_cont_final):
+// 0-based, of n.
+std::pair<int64_t, int64_t> percentile_rows(AggFn fn, double p, int64_t n)
+{
+    if (fn == AggFn::percentile_disc) {
+        const int64_t r = std::max<int64_t>(int64_t(std::ceil(p * double(n))), 1) - 1;
+        return {r, r};
+    }
+    const double at = p * double(n - 1);
+    return {int64_t(std::floor(at)), int64_t(std::ceil(at))};
+}
+
+// G18: an input row of an ordered-set aggregate: its direct arguments' values
+// to `cells` (after its keys); false for a row not in its input (a percentile's,
+// mode's NULL). A percentile counts its rows (its result's rows are by their count).
+// Out of line, as the steps below: the other aggregates' loop stays as it was
+// (inlined, sql_bench's group cost 18 instructions a row more).
+[[gnu::noinline, gnu::cold]] Expected<bool> ordered_set_input(const AggSpec& a, AggState& s, Row& cells, RowRef r, Ctx& ctx)
+{
+    if (!hypothetical_set(a.fn)) {
+        if (cells[1].null) return false;
+        if (a.fn != AggFn::mode) s.count++;
+    }
+    const size_t at = cells.size() - a.direct.size();
+    for (size_t d = 0; d < a.direct.size(); d++) {
+        LOGOS_TRY(cells[at + d], eval(*a.direct[d], r, ctx));
+    }
+    return true;
+}
+
+// G18: a sorted row of an ordered-set aggregate's group: its keys, the direct
+// arguments' values. A percentile's rows were counted as they came (s.count).
+[[gnu::noinline, gnu::cold]] Expected<void> accumulate_ordered(const AggSpec& a, AggState& s, std::span<const Value> keys,
+                                                              std::span<const Value> direct)
+{
+    switch (a.fn) {
+        case AggFn::percentile_cont:
+        case AggFn::percentile_disc: {
+            if (s.run == 0) {
+                s.best = hold(s.best_buf, direct[0]);   // an array's shape the result's
+                percentile_fractions(direct[0], s.fparts);
+                s.vals.resize(2 * s.fparts.size());
+                s.vals_buf.resize(s.vals.size());
+            }
+            for (size_t f = 0; f < s.fparts.size(); f++) {
+                const double p = double(s.fparts[f]);
+                if (!(p >= 0 && p <= 1)) continue;   // a NULL, or out of range: result's
+                auto [lo, hi] = percentile_rows(a.fn, p, s.count);
+                if (s.run == lo) s.vals[2 * f] = hold(s.vals_buf[2 * f], keys[0]);
+                if (s.run == hi) s.vals[2 * f + 1] = hold(s.vals_buf[2 * f + 1], keys[0]);
+            }
+            s.run++;
+            return {};
+        }
+        case AggFn::mode: {
+            // The most frequent value, of equally frequent ones the first in the order.
+            s.count++;
+            if (s.vals.empty()) {
+                s.vals.resize(1);
+                s.vals_buf.resize(1);
+            }
+            if (s.count > 1 && compare(keys[0], s.vals[0], a.order[0]->type.coll) == 0) s.run++;
+            else {
+                s.vals[0] = hold(s.vals_buf[0], keys[0]);
+                s.run = 1;
+                s.flag = false;   // the best is not the current value
+            }
+            if (s.run > s.best_run) {
+                if (!s.flag) s.best = hold(s.best_buf, s.vals[0]);
+                s.flag = true;
+                s.best_run = s.run;
+            }
+            return {};
+        }
+        default: {
+            // A hypothetical row (the direct arguments) among the group's rows.
+            s.count++;
+            const int c = ordered_cmp(a, keys, direct);
+            if (c == 0) s.peers++;
+            if (c >= 0) return {};
+            s.before++;
+            if (a.fn == AggFn::hyp_dense_rank) {
+                if (s.vals.empty() || ordered_cmp(a, keys, s.vals) != 0) {
+                    s.dense++;
+                    s.vals.resize(keys.size());
+                    s.vals_buf.resize(keys.size());
+                    for (size_t k = 0; k < keys.size(); k++) s.vals[k] = hold(s.vals_buf[k], keys[k]);
+                }
+            }
+            return {};
+        }
+    }
+}
+
+// G18: an ordered-set aggregate's result.
+[[gnu::noinline, gnu::cold]] Expected<Value> ordered_result(const AggSpec& a, const AggState& s, TextPool& pool)
+{
+    switch (a.fn) {
+        case AggFn::hyp_rank: return Value::of_int(TypeId::int8, s.before + 1);
+        case AggFn::hyp_dense_rank: return Value::of_int(TypeId::int8, s.dense + 1);
+        case AggFn::hyp_percent_rank:
+            return Value::of_float(TypeId::float8, s.count ? double(s.before) / double(s.count) : 0.0);
+        case AggFn::hyp_cume_dist:
+            return Value::of_float(TypeId::float8, double(s.before + s.peers + 1) / double(s.count + 1));
+        case AggFn::mode:
+            return s.count ? s.best : Value::null_of(a.type.id);
+        default: break;
+    }
+    // percentile_cont, percentile_disc: of no rows NULL.
+    if (!s.count) return Value::null_of(a.type.id);
+    const bool many = a.type.id == TypeId::array;
+    const SqlType one = many ? SqlType{a.type.elem} : a.type;
+    std::vector<Value> rs;
+    for (size_t f = 0; f < s.fparts.size(); f++) {
+        const double p = double(s.fparts[f]);
+        if (p == -2) {
+            rs.push_back(Value::null_of(one.id));
+            continue;
+        }
+        if (!(p >= 0 && p <= 1)) return sql_error("22003", std::format("percentile value {} is not between 0 and 1", p));
+        const Value& lo = s.vals[2 * f];
+        const Value& hi = s.vals[2 * f + 1];
+        auto [l, h] = percentile_rows(a.fn, p, s.count);
+        if (a.fn == AggFn::percentile_disc || l == h) {
+            rs.push_back(lo);
+            continue;
+        }
+        const double t = p * double(s.count - 1) - double(l);
+        if (one.id == TypeId::interval) {
+            // PostgreSQL's interval_lerp: lo + (hi - lo) * t.
+            LOGOS_TRY(auto n, interval_neg(lo.iv));
+            LOGOS_TRY(auto d, interval_plus(hi.iv, n));
+            LOGOS_TRY(auto m, interval_mul(d, t));
+            LOGOS_TRY(auto r, interval_plus(lo.iv, m));
+            rs.push_back(Value::of_interval(r));
+        }
+        else {
+            rs.push_back(Value::of_float(TypeId::float8, lo.f + (hi.f - lo.f) * t));
+        }
+    }
+    if (!many) return rs.empty() ? Value::null_of(a.type.id) : rs[0];
+    ArrayBuilder b(one.id);
+    for (const auto& v: rs) b.push(v);
+    if (auto in = ArrayView::of(s.best.s); in && in->shaped()) b.set_shape(in->shape());
+    return std::move(b).value(pool);
+}
+
 Expected<Value> variance_of(const AggSpec& a, const AggState& s, TextPool& pool)
 {
     const bool samp = a.fn == AggFn::var_samp || a.fn == AggFn::stddev_samp;
@@ -491,6 +680,7 @@ Expected<Value> variance_of(const AggSpec& a, const AggState& s, TextPool& pool)
 
 Expected<Value> result(const AggSpec& a, const AggState& s, TextPool& pool)
 {
+    if (ordered_set(a.fn)) [[unlikely]] return ordered_result(a, s, pool);
     switch (a.fn) {
         case AggFn::dl_count: return Value::of_int(TypeId::int8, s.count);
         case AggFn::dl_sum:
@@ -1789,6 +1979,7 @@ static Expected<bool> run_aggregate(const Plan& p, Ctx& ctx, const Sink& sink,
         t.push_back(sp.arg2 ? sp.arg2->type : SqlType{TypeId::int8});
         if (sp.raw) t.push_back(sp.raw->type);
         if (sp.raw2) t.push_back(sp.raw2->type);
+        for (const auto& d: sp.direct) t.push_back(d->type);
         std::vector<ExternalSort::Key> keys{{0, false, false}};
         for (size_t k = 0; k < sp.order.size(); k++) keys.push_back({k + 1, bool(sp.desc[k]), bool(sp.nulls_first[k])});
         if (sp.distinct) {
@@ -1798,8 +1989,12 @@ static Expected<bool> run_aggregate(const Plan& p, Ctx& ctx, const Sink& sink,
         }
         ordered[a].emplace(std::move(t), std::move(keys), ctx, sort_budget);
     };
+    // A sorted row's cells: the group, the keys, arg, arg2, raw, raw2, G18's direct arguments.
+    std::vector<uint32_t> owidth(na);
     for (size_t a = 0; a < na; a++) {
         if (sorted_agg(p.aggs[a]) && !hashed(p.aggs[a])) make_sort(a);
+        const AggSpec& sp = p.aggs[a];
+        owidth[a] = uint32_t(sp.order.size() + 3 + (sp.raw ? 1 : 0) + (sp.raw2 ? 1 : 0) + sp.direct.size());
     }
     Row okeys;
     // W4 (docs/sql-work-mem.md): past work_mem no new groups; a row of a new
@@ -1887,10 +2082,14 @@ static Expected<bool> run_aggregate(const Plan& p, Ctx& ctx, const Sink& sink,
                 // A NULL is not accumulated (array_agg's and the json ones' are).
                 if (spec.distinct && v.null && spec.fn != AggFn::array_agg && spec.fn != AggFn::json_agg &&
                     spec.fn != AggFn::json_object_agg) continue;
-                okeys.assign(spec.order.size() + 3 + (spec.raw ? 1 : 0) + (spec.raw2 ? 1 : 0), Value{});
+                okeys.assign(owidth[a], Value{});
                 okeys[0] = Value::of_int(TypeId::int8, int64_t(g.first));
                 for (size_t k = 0; k < spec.order.size(); k++) {
                     LOGOS_TRY(okeys[k + 1], eval(*spec.order[k], r, ctx));
+                }
+                if (ordered_set(spec.fn)) [[unlikely]] {
+                    LOGOS_TRY(bool take, ordered_set_input(spec, st[a], okeys, r, ctx));
+                    if (!take) continue;
                 }
                 okeys[spec.order.size() + 1] = spec.arg ? v : Value::null_of(TypeId::int8);
                 okeys[spec.order.size() + 2] = spec.arg2 ? v2 : Value::null_of(TypeId::int8);
@@ -1939,6 +2138,18 @@ static Expected<bool> run_aggregate(const Plan& p, Ctx& ctx, const Sink& sink,
         uint16_t nd_coll = 0;
         if (spec.distinct && !spec.raw && spec.arg && collatable(spec.arg->type) && collate_nondeterministic(spec.arg->type.coll)) {
             nd_coll = spec.arg->type.coll;
+        }
+        if (ordered_set(spec.fn)) [[unlikely]] {
+            // G18: its keys, its direct arguments' values.
+            const size_t nd = spec.direct.size();
+            LOGOS_TRY(bool m, ordered[a]->finish(nk + 3 + nraw + nd, [&](RowRef cells) -> Expected<bool> {
+                LOGOS_TRY_VOID(accumulate_ordered(spec, states[size_t(cells[0].i) * na + a], cells.subspan(1, nk),
+                                                  cells.subspan(nk + 3 + nraw, nd)));
+                return true;
+            }));
+            (void)m;
+            ordered[a].reset();
+            continue;
         }
         LOGOS_TRY(bool m, ordered[a]->finish(nk + 3 + nraw, [&](RowRef cells) -> Expected<bool> {
             const int64_t g = cells[0].i;

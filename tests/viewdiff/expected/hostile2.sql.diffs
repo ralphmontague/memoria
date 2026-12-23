@@ -1,3 +1,0 @@
-# Ordered-set aggregates (WITHIN GROUP) are not parsed by the engine: the view is not made.
-view x11
-pretty x11

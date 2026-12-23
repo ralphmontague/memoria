@@ -355,6 +355,10 @@ enum class AggFn: uint8_t {
     json_agg, json_object_agg,   // J2.3: json or jsonb by the result's type; arg a JSON text (arg the key, arg2 the value)
     range_agg, range_intersect_agg,   // G14: of ranges or multiranges
     bit_and, bit_or, bit_xor,         // PB3: of integers (isum) or bit strings (text)
+    // G18 (docs/sql-pg-gaps-design.md): ordered-set aggregates, WITHIN GROUP's keys
+    // `order`, their direct arguments `direct`; no `arg`.
+    percentile_cont, percentile_disc, mode,
+    hyp_rank, hyp_dense_rank, hyp_percent_rank, hyp_cume_dist,   // hypothetical-set
     dl_count, dl_sum, dl_min, dl_max, dl_mean,   // Datalog's: last (accumulate_dl from dl_count on)
 };
 
@@ -375,7 +379,13 @@ struct AggSpec {
     BExprP raw, raw2;
     // dl_min, dl_max: values of the extremum's row, output after the aggregate's.
     std::vector<BExprP> witnesses;
+    // G18: an ordered-set aggregate's direct arguments (a percentile's fraction, a
+    // hypothetical row's keys), their values the group's first row's.
+    std::vector<BExprP> direct;
 };
+
+inline bool ordered_set(AggFn f) noexcept { return f >= AggFn::percentile_cont && f <= AggFn::hyp_cume_dist; }
+inline bool hypothetical_set(AggFn f) noexcept { return f >= AggFn::hyp_rank && f <= AggFn::hyp_cume_dist; }
 
 // The plan's tree, a line a node (EXPLAIN).
 std::vector<std::string> explain(const struct Plan& p);

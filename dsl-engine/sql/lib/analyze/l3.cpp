@@ -244,6 +244,7 @@ public:
                         LOGOS_TRY(auto ks, sort_keys(e.agg_order));
                         LOGOS_TRY_VOID(n.set_agg_order(ks));
                     }
+                    if (e.within_group) { LOGOS_TRY_VOID(n.set_within_group(flag(true))); }
                 }
                 else if (s_.cat) {
                     if (auto rid = user_function_rid(*s_.cat, e, s_.table)) { LOGOS_TRY_VOID(n.set_fn_rid(*rid)); }
@@ -1211,6 +1212,7 @@ public:
                 if (auto w = n.over()) { LOGOS_TRY(e->over, window(*w)); }
                 if (auto f = n.filter()) { LOGOS_TRY(e->filter, expr(*f)); }
                 if (auto ks = n.agg_order()) { LOGOS_TRY(e->agg_order, sort_keys(*ks)); }
+                e->within_group = n.within_group().has_value();
                 return {};
             },
             [&](const ir::Case& n) -> Expected<void> {

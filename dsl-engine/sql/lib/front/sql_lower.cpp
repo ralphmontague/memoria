@@ -1421,6 +1421,14 @@ private:
         e->star = has(n, T::STAR);
         e->distinct = has(n, T::DISTINCT);
         e->agg_order = order(get(n, T::ORDER));
+        if (has(n, T::GROUP)) {
+            // G18: f(x ORDER BY y) WITHIN GROUP (...) is gram.y's error.
+            if (!e->agg_order.empty()) {
+                lowering_error("42601", "cannot use multiple ORDER BY clauses with WITHIN GROUP", pos(get(n, T::GROUP)));
+            }
+            e->agg_order = order(get(n, T::GROUP));
+            e->within_group = true;
+        }
         e->filter = opt_expr(get(n, T::FILTER));
         if (has(n, T::OVER)) e->over = window(get(n, T::OVER));
         return e;

@@ -399,12 +399,16 @@ private:
                 LOGOS_TRY(auto x, expr(*e.args[i]));
                 r += x;
             }
-            if (!e.agg_order.empty()) {
+            if (!e.agg_order.empty() && !e.within_group) {
                 LOGOS_TRY(auto o, sort(e.agg_order));
                 r += " ORDER BY " + o;
             }
         }
         r += ")";
+        if (e.within_group) {   // G18
+            LOGOS_TRY(auto o, sort(e.agg_order));
+            r += " WITHIN GROUP (ORDER BY " + o + ")";
+        }
         LOGOS_TRY(auto t, agg_tail(e));
         return r + t;
     }
