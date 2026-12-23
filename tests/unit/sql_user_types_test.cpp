@@ -377,3 +377,24 @@ TEST_CASE("sql user types: a cast to a domain or an enum names its column by the
     CHECK(names == std::vector<std::string>{"posint", "a_domain_of_a_rather_long_name", "mood", "an_enumeration_of_a_long_name",
                                             "an_enumeration_of_a_long_name"});
 }
+
+// A user type written qualified where the search path does not find it (a dump's
+// `'ok'::public.mood` under an empty search_path): the table's definition keeps the
+// type by its RID and its catalog name, so it reads back as itself (msqld.pg_dump).
+TEST_CASE("sql user types: a default's type qualified off the search path reads back as itself", "[sql][types]")
+{
+    each_kind("qtype", [](const TempFile& f, StoreKind kind) {
+        {
+            auto db = open_kind(f, kind);
+            exec(db, "CREATE TYPE mood AS ENUM ('sad', 'ok')");
+            exec(db, "CREATE SCHEMA app");
+            exec(db, "SELECT pg_catalog.set_config('search_path', '', false)");
+            exec(db, "CREATE TABLE app.e (id int, m public.mood DEFAULT 'ok'::public.mood)");
+            exec(db, "INSERT INTO app.e (id) VALUES (1)");
+        }
+        auto db = open_kind(f, kind);
+        CHECK(rows(db, "SELECT id, m FROM app.e") == std::vector<std::string>{"1|ok"});
+        exec(db, "INSERT INTO app.e (id) VALUES (2)");
+        CHECK(rows(db, "SELECT count(*) FROM app.e WHERE m = 'ok'") == std::vector<std::string>{"2"});
+    });
+}

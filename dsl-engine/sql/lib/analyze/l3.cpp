@@ -1063,17 +1063,20 @@ private:
     Expected<ir::TypeRef> type(const ast::TypeName& t)
     {
         LOGOS_TRY(auto n, ir::TypeRef::make(doc_));
-        LOGOS_TRY_VOID(n.set_name(t.name));
+        // A user type's: by its RID, its name the catalog's (as the reader gives it), not
+        // as written: `public.mood` and `mood` are one type, so one definition (a dump's
+        // qualified names read back the same, msqld.pg_dump).
+        const auto u = s_.cat ? user_type_rid(*s_.cat, t, s_.table) : std::nullopt;
+        std::optional<std::string> shown = u ? user_type_text(*s_.cat, u->first, u->second) : std::nullopt;
+        LOGOS_TRY_VOID(n.set_name(shown ? std::string_view(*shown) : std::string_view(t.name)));
         if (t.m1 >= 0) { LOGOS_TRY_VOID(n.set_m1(t.m1)); }
         if (t.m2 != ast::NoMod) { LOGOS_TRY_VOID(n.set_m2(t.m2)); }
         LOGOS_TRY_VOID(n.set_collation(text(t.collation)));
         if (s_.l2 && t.pos) { LOGOS_TRY_VOID(n.set_pos(uint32_t(t.pos))); }
         if (s_.l2 && t.coll_pos) { LOGOS_TRY_VOID(n.set_coll_pos(uint32_t(t.coll_pos))); }
-        if (s_.cat) {
-            if (auto u = user_type_rid(*s_.cat, t, s_.table)) {
-                LOGOS_TRY_VOID(n.set_user(u->first));
-                if (u->second) { LOGOS_TRY_VOID(n.set_dims(u->second)); }
-            }
+        if (u) {
+            LOGOS_TRY_VOID(n.set_user(u->first));
+            if (u->second) { LOGOS_TRY_VOID(n.set_dims(u->second)); }
         }
         return n;
     }
