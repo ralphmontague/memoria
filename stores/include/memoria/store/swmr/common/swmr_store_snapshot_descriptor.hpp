@@ -219,9 +219,17 @@ public:
 
     // The deallocations deferred to the next consistency point move to the
     // snapshot that becomes the head without making one.
+    // Moved, not copied: without consistency points the list grows with every
+    // commit, and a copy (and the first push to the exact-sized copy) made
+    // each commit cost the length of the list.
     void transfer_postponed_deallocations_to(SnapshotDescriptor* other)
     {
-        other->postponed_deallocations_.push_back(Span<const AllocationMetadata<ApiProfile<Profile>>>(postponed_deallocations_.span()));
+        if (other->postponed_deallocations_.empty()) {
+            std::swap(other->postponed_deallocations_, postponed_deallocations_);
+        }
+        else {
+            other->postponed_deallocations_.push_back(Span<const AllocationMetadata<ApiProfile<Profile>>>(postponed_deallocations_.span()));
+        }
         clear_postponed_deallocations();
     }
 

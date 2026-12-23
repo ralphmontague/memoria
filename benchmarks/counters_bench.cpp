@@ -13,25 +13,26 @@
 // limitations under the License.
 
 // Short write transactions with random access to a large table: N counters,
-// T transactions each incrementing one, OLTPStore against LMDB (its C API).
+// T transactions each incrementing one, OLTPStore and the SWMR stores (cow:
+// SWMRStore, lite: its CowLite profile) against LMDB (its C API).
 //
-//   counters_bench <oltp|lmdb> <path> <sync|nosync> [n=<counters>] [txns=<T>]
+//   counters_bench <oltp|cow|lite|lmdb> <path> <sync|nosync> [n=<counters>] [txns=<T>]
 //                  [mb=<file MiB>] [cache=<MiB>] [seed=<S>] [heap]
 //
 // Phase 1, the fill: one transaction appends keys 0..n-1 in order, values 0,
-// and commits durably. OLTPStore: Map<BigInt, BigInt> (the registry has no
+// and commits durably. Memoria's stores: Map<BigInt, BigInt> (the registry has no
 // Map<UBigInt, UBigInt>; the same leaf layout, 8-byte keys and values),
 // append in batches of 10,000. LMDB: MDB_INTEGERKEY, mdb_put with MDB_APPEND.
 //
 // Phase 2, the updates: T transactions, each finds a random counter, adds 1
 // and commits. The same key sequence for both. OLTPStore: with_value (one
 // descent). LMDB: a cursor, MDB_SET_KEY, mdb_cursor_put with MDB_CURRENT.
-//   sync:   OLTPStore a consistency point every commit; LMDB as by default.
-//   nosync: OLTPStore commits without a consistency point; LMDB MDB_NOSYNC.
+//   sync:   Memoria a consistency point every commit; LMDB as by default.
+//   nosync: Memoria commits without a consistency point; LMDB MDB_NOSYNC.
 //
 // The check: a scan of the table, n counters whose sum is T.
 //
-// The file is made at its full size first (OLTPStore: SWMRParams(mb);
+// The file is made at its full size first (Memoria: SWMRParams(mb);
 // LMDB: posix_fallocate after the create). Written bytes are the thread's
 // write syscalls' (/proc/thread-self/io, wchar) over phase 2, a commit's
 // mean. `heap`: the thread allocates from a CPU heap.
@@ -117,11 +118,10 @@ void remove_files(const std::string& path)
     std::filesystem::remove(path + "-lock", ec);
 }
 
-Result run_oltp(const Options& o)
+template <typename StorePtr>
+Result run_memoria(const Options& o, StorePtr store)
 {
-    remove_files(o.path);
     Result r;
-    auto store = create_oltp_store(o.path, SWMRParams(o.mb).cache_size(o.cache_mb << 20));
     ApiProfileCtrID<CoreApiProfile> id;
 
     auto t0 = Clock::now();
@@ -260,7 +260,7 @@ Result run_lmdb(const Options& o)
 int main(int argc, char** argv)
 {
     if (argc < 4) {
-        std::fprintf(stderr, "usage: counters_bench <oltp|lmdb> <path> <sync|nosync> [n=N] [txns=T] [mb=MiB] [cache=MiB] "
+        std::fprintf(stderr, "usage: counters_bench <oltp|cow|lite|lmdb> <path> <sync|nosync> [n=N] [txns=T] [mb=MiB] [cache=MiB] "
                              "[seed=S] [heap]\n");
         return 2;
     }
@@ -289,7 +289,11 @@ int main(int argc, char** argv)
     }
     InitMemoriaExplicit();
     Result r;
-    if (o.kind == "oltp") r = run_oltp(o);
+    const auto params = SWMRParams(o.mb).cache_size(o.cache_mb << 20);
+    if (o.kind != "lmdb") remove_files(o.path);
+    if (o.kind == "oltp") r = run_memoria(o, create_oltp_store(o.path, params));
+    else if (o.kind == "cow") r = run_memoria(o, create_swmr_store(o.path, params));
+    else if (o.kind == "lite") r = run_memoria(o, create_lite_swmr_store(o.path, params));
     else if (o.kind == "lmdb") r = run_lmdb(o);
     else {
         std::fprintf(stderr, "unknown kind %s\n", o.kind.c_str());
