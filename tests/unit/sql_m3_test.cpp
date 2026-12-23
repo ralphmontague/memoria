@@ -482,10 +482,9 @@ TEST_CASE("sql m3: Q4, policies read back as themselves", "[sql][m3]")
 }
 
 // Q5: an SQL-standard body follows a rename of a column, of a relation and of a function
-// it names, by its tree; and so across an open. A body no rename touched keeps its text
-// (prosqlbody, the stored text: a reread rewrites only a definition whose tree prints
-// another text). Q7: pg_get_function_sqlbody and pg_views print the trees in ruleutils'
-// layout.
+// it names, by its tree; and so across an open. Q8: the stored text (prosqlbody) is the
+// text its tree prints, from its CREATE on. Q7: pg_get_function_sqlbody and pg_views
+// print the trees in ruleutils' layout.
 TEST_CASE("sql m3: Q5, a function body follows renames by its tree, across an open", "[sql][m3]")
 {
     for (StoreKind kind: {StoreKind::memory, StoreKind::oltp}) {
@@ -517,7 +516,7 @@ TEST_CASE("sql m3: Q5, a function body follows renames by its tree, across an op
             CHECK(src[0].find("public.tt.bb") != std::string::npos);
             CHECK(src[0].find("public.tt.aa = $1") != std::string::npos);
             CHECK(src[1].find("FROM public.tt WHERE (public.tt.aa >= $1)") != std::string::npos);
-            CHECK(src[2] == "fc: RETURN k   +   1");   // no name of it renamed: the user's text
+            CHECK(src[2] == "fc: RETURN ($1 + 1)");   // Q8: its tree's text, not the user's
             CHECK(src[3].find("double_it($1)") != std::string::npos);
             const auto ruled = q3_rows(*db, "SELECT proname || ': ' || pg_get_function_sqlbody(oid) FROM pg_proc WHERE proname IN ('fa', 'fb', 'fc', 'fd') ORDER BY 1");
             CHECK(ruled == std::vector<std::string>{"fa: RETURN (SELECT tt.bb AS b FROM tt WHERE (tt.aa = fa.k))",
@@ -531,7 +530,7 @@ TEST_CASE("sql m3: Q5, a function body follows renames by its tree, across an op
             CHECK(q3_rows(*db, calls) == seen);
             q3_exec(*db, "ALTER TABLE tt RENAME COLUMN bb TO bbb");
             CHECK(q3_rows(*db, calls) == seen);
-            CHECK(q3_rows(*db, "SELECT prosqlbody FROM pg_proc WHERE proname = 'fc'") == std::vector<std::string>{"RETURN k   +   1"});
+            CHECK(q3_rows(*db, "SELECT prosqlbody FROM pg_proc WHERE proname = 'fc'") == std::vector<std::string>{"RETURN ($1 + 1)"});
             CHECK(q3_rows(*db, "SELECT pg_get_function_sqlbody('fc(int)'::regprocedure)") == std::vector<std::string>{"RETURN (k + 1)"});
         }
         std::filesystem::remove(path, ec);
@@ -637,4 +636,47 @@ TEST_CASE("sql m3: Q6, dependencies are the trees' objects", "[sql][m3]")
     CHECK(q3_rows(*db, "SELECT count(*) FROM pg_class WHERE relname IN ('v', 'mv')") == std::vector<std::string>{"0"});
     CHECK(q3_rows(*db, "SELECT count(*) FROM pg_policies") == std::vector<std::string>{"0"});
     CHECK(q3_rows(*db, "SELECT proname FROM pg_proc WHERE proname IN ('f', 'g', 'h')") == std::vector<std::string>{"g"});
+}
+
+// Q8: a definition with a tree keeps the text its tree prints, not the user's: its `*`
+// its columns, its names qualified; its dependencies are its tree's relations (DROP TABLE
+// refuses, CASCADE drops it); a rename reaches it through its tree, and so after an open.
+TEST_CASE("sql m3: Q8, a definition's stored text is its tree's", "[sql][m3]")
+{
+    for (StoreKind kind: {StoreKind::memory, StoreKind::oltp}) {
+        const char* dir = std::getenv("TMPDIR");
+        const auto path = std::filesystem::path(dir && *dir ? dir : "/tmp") / std::format("sql-m3-q8-{}-{}.db", int(kind), ::getpid());
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+        const std::vector<std::string> shown{" SELECT a,\n    b\n   FROM t2\n  WHERE (a > 0);"};
+        {
+            auto db = Database::open(path.string(), kind);
+            REQUIRE(db);
+            q3_exec(*db, "CREATE TABLE t (a int, b text); INSERT INTO t VALUES (1, 'x'), (0, 'y')");
+            q3_exec(*db, "CREATE VIEW v AS SELECT   *   FROM t WHERE a>0");
+            q3_exec(*db, "CREATE MATERIALIZED VIEW mv AS SELECT count(*) AS n FROM v");
+            q3_exec(*db, "CREATE FUNCTION f() RETURNS bigint LANGUAGE sql RETURN (SELECT   count(*) FROM v)");
+            CHECK(q3_rows(*db, "SELECT prosqlbody FROM pg_proc WHERE proname = 'f'") ==
+                  std::vector<std::string>{"RETURN (SELECT count(*) AS count FROM public.v)"});
+            auto r = db->exec("DROP TABLE t");
+            REQUIRE(!r);
+            CHECK(sqlstate(r.error()) == "2BP01");
+            q3_exec(*db, "ALTER TABLE t RENAME TO t2");
+            q3_exec(*db, "ALTER TABLE t2 ADD COLUMN c int");
+            CHECK(q3_rows(*db, "SELECT * FROM v") == std::vector<std::string>{"1|x"});
+            CHECK(q3_rows(*db, "SELECT definition FROM pg_views WHERE viewname = 'v'") == shown);
+            CHECK(q3_rows(*db, "SELECT f()") == std::vector<std::string>{"1"});
+        }
+        {
+            auto db = Database::open(path.string(), kind);
+            REQUIRE(db);
+            CHECK(q3_rows(*db, "SELECT * FROM v") == std::vector<std::string>{"1|x"});
+            CHECK(q3_rows(*db, "SELECT definition FROM pg_views WHERE viewname = 'v'") == shown);
+            q3_exec(*db, "ALTER TABLE t2 RENAME COLUMN a TO aa");
+            CHECK(q3_rows(*db, "SELECT * FROM v") == std::vector<std::string>{"1|x"});
+            q3_exec(*db, "DROP TABLE t2 CASCADE");
+            CHECK(q3_rows(*db, "SELECT count(*) FROM pg_class WHERE relname IN ('v', 'mv')") == std::vector<std::string>{"0"});
+        }
+        std::filesystem::remove(path, ec);
+    }
 }

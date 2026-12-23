@@ -505,7 +505,12 @@ Expected<void> Storage::set_function_def(uint64_t rid, std::shared_ptr<const lw:
     if (it == m.wcat().functions.end()) return make_error(ErrorCode::INVALID_ARGUMENT, "no function {}", rid);
     auto nf = std::make_shared<Function>(*it->second);
     nf->def_text.clear();
-    if (def) { LOGOS_TRY(nf->def_text, storage_impl::printed_body(nf->body_kind, *def, m.cat())); }
+    if (def) {
+        // M3 Q8: its body the text its tree prints, its SQL made again with it.
+        LOGOS_TRY(nf->def_text, storage_impl::printed_body(nf->body_kind, *def, m.cat()));
+        nf->body = nf->def_text;
+        nf->sql = function_sql(*nf, catalog().schema_name(nf->schema));
+    }
     nf->def = std::move(def);
     nf->refs = std::move(refs);   // Q6: its Depends keys (replace_function's)
     return replace_function(std::move(nf));

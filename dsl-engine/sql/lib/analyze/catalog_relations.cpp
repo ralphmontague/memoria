@@ -3508,7 +3508,7 @@ Expected<void> attach_catalog_relations(StoreAccess& st, const AttachRelation& a
                 td = td || (tr.events & ast::TrigDelete);
                 ti = ti || (tr.events & ast::TrigInsert);
             }
-            r.push_back({database_name(st), schema_text(c, v->schema), v->name, view_definition(*v), check, yes((ev & 20) == 20),
+            r.push_back({database_name(st), schema_text(c, v->schema), v->name, ruled_view_definition(st, *v).value_or(view_definition(*v)), check, yes((ev & 20) == 20),
                          yes(ev & 8), yes(tu), yes(td), yes(ti)});
         }
         return r;

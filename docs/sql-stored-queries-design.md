@@ -1,6 +1,6 @@
 # Stored queries as resolved trees (M3)
 
-Status: approved 2026-12-22 (the user: Q10, Q11 and Q12 as recommended); being built: Q1 to Q7 built. M3 of
+Status: approved 2026-12-22 (the user: Q10, Q11 and Q12 as recommended); being built: Q1 to Q7 and Q8a built, Q8b deferred. M3 of
 [sql-architecture-design.md](sql-architecture-design.md). It follows M2
 ([sql-stored-expressions-design.md](sql-stored-expressions-design.md)), whose L3 trees,
 laws and steps it extends from expressions to queries.
@@ -612,6 +612,56 @@ law reads.
      the definitions it prints (not measured).
 8. **Q8. The text dropped.** Together with M2's S4c: the format number, the migration,
    and the end of `rewrite_view_refs` and `view_text_rewritten`.
+
+   **Q8's design (2026-12-22).**
+   - **What is dropped is the user's text as a source.** An object with a tree keeps in
+     its `sql` the text its tree prints (`query_sql`, the CREATE around it), written at
+     CREATE and at each reread (Q5's `def_text` already rewrites it after a rename). The
+     load reads the tree (Q3); `sql` is parsed only for what the CREATE has and the
+     query does not (a view's column list and options). `prosqlbody` shows that text.
+   - **No format number.** An older build reads each object's `sql`, and the text a tree
+     prints is SQL it parses (qualified names, Q-L3). A number is needed where `sql`
+     stops being SQL an older build reads, as S4c's tables did; Q8 changes nothing an
+     older build checks, so `CatalogFormat` stays 2. (The plan's line above expected a
+     number; this is why there is none.)
+   - **No splicing for an object with a tree.** A relation's rename, a column's rename
+     and CREATE VIEW's `*` reach such an object through its tree (reread); its
+     dependencies (`ObjDoc::refs`) are its tree's relations (`refs_of`), not a scan of
+     its text.
+   - **What stays.** An object the tree does not hold (a JSON_TABLE range today) keeps
+     the user's text, and `rewrite_view_refs` and `view_text_rewritten` stay as its
+     reader; they end when the tree holds it (M4's binder writing L3).
+   - **Objects from before Q3–Q5.** An object without a tree that a tree could hold gets
+     one at the load, in memory (its text bound with a record after the catalog is
+     loaded): it prints, follows renames and gives dependencies as one made now, and is
+     written with its tree at its next write. The open writes nothing (S4c's rule).
+   - **Steps.** Q8a: the stored text, the refs, no splicing for an object with a tree.
+     Q8b: trees at the load for objects without one.
+
+   **Q8a built (2026-12-22).**
+   - `create_view`, `replace_view`, a materialized view's create, `create_policy`,
+     `replace_policy` and `set_function_def` write, for an object with a tree, the text
+     its tree prints (`with_query_text` splices it into the CREATE; a policy's
+     expressions by `reprint_policy`; a body by `printed_body`, the function's SQL made
+     again), and depend on its tree's relations (`tree_relations`, from `refs_of`).
+   - A relation's rename no longer splices a reader with a tree (`reread_views` writes
+     its tree's text); CREATE VIEW's `*` is not spliced into the text of a view with a
+     tree (the read-back query has its columns).
+   - An older build of format 2 reads such an object: its load parses `sql` as this
+     build's does, and the text is query_sql's (Q-L3). A build before S4c refuses the
+     store anyway (its tables).
+   - Test: `sql m3: Q8, a definition's stored text is its tree's` (memory and OLTP,
+     across an open); Q5's test now finds the tree's text in `prosqlbody`.
+   - `information_schema.views.view_definition` prints the tree too (PostgreSQL's is
+     `pg_get_viewdef`'s; Q7 missed it); msql's `\d+` shows it.
+
+   **Q8b deferred (2026-12-22).** A tree for an object made before Q3–Q5 needs the
+   binder over a loaded catalog: at the load (the storage has no binder there and the
+   open writes nothing) or at a write's end (a hook from the session into the
+   storage's commit). Such an object works as before: its text, its splicing, its
+   dependencies by the text's scan; it gets a tree at its next CREATE OR REPLACE. The
+   only such store in use is the L5 fixture (`catalog_format_1.db`: a view and a
+   materialized view). Q8b comes with M4, whose binder writes L3 at any bind.
 
 ## 5. Costs
 

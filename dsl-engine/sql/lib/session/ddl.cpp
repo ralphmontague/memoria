@@ -2076,7 +2076,7 @@ Expected<void> run_create_view(Prepared& p, [[maybe_unused]] Ctx& ctx)
         if (doc) v.def = std::make_shared<const logos::writ::WritCtr>(std::move(*doc));
         else if (sqlstate(doc.error()) != "0A000") return Unexpected(std::move(doc.error()));
     }
-    if (!vt.star_text.empty()) {
+    if (!vt.star_text.empty() && !v.def) {   // M3 Q8: one with a tree prints its columns
         LOGOS_TRY(v.sql, view_text_rewritten(s.text, uint32_t(s.pos), vt, {}));
         LOGOS_TRY(auto vs, parse_sql(v.sql));
         v.query = vs.at(0)->query;
