@@ -291,10 +291,10 @@ struct UserType {
     ast::TypeName base_name;         // as written (a domain's: that domain's name)
     uint64_t parent{};
     bool not_null{};
-    ast::ExprP default_;
+    ExprH default_;
     struct Check {
         std::string name;
-        ast::ExprP expr;
+        ExprH expr;
         bool validated{true};
     };
     std::vector<Check> checks;

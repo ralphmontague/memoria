@@ -305,8 +305,8 @@ Expected<std::string> partition_index_made(Storage& st, const Table& t, Index ix
     ColNames joined;
     if (suffix != "pkey") {
         for (size_t k = 0; k < ix.cols.size(); k++) {
-            const ast::Expr* e = k < ix.exprs.size() ? ix.exprs[k].get() : nullptr;
-            const std::string n = e ? index_key_label(*e) : t.cols[size_t(ix.cols[k])].name;
+            ExprRef e = k < ix.exprs.size() ? ExprRef(ix.exprs[k]) : ExprRef();
+            const std::string n = e ? index_key_label(e) : t.cols[size_t(ix.cols[k])].name;
             joined.add(n);
         }
         for (int c: ix.include) joined.add(t.cols[size_t(c)].name);   // PB4
@@ -1603,7 +1603,7 @@ Expected<void> alter_partition(Prepared& p, const std::string& key, Ctx& ctx)
             return sql_error("42601", std::format("column \"{}\" of relation \"{}\" is {} column", s.column, name,
                                                   col.identity ? "an identity" : "a generated"));
         }
-        ast::ExprP d = s.default_;
+        ExprH d = s.default_;
         if (d) {
             std::vector<SqlType> pts;
             Binder b(st, p.plan_pool, pts);
@@ -1611,10 +1611,11 @@ Expected<void> alter_partition(Prepared& p, const std::string& key, Ctx& ctx)
             LOGOS_TRY_VOID(b.coerce_assign(e, col.type, col.name));
         }
         else {   // DROP DEFAULT: none, the inherited one too
-            d = std::make_shared<ast::Expr>();
-            d->kind = ast::EK::literal;
-            d->lit = ast::Lit::null;
-            d->text = "NULL";
+            auto n = std::make_shared<ast::Expr>();
+            n->kind = ast::EK::literal;
+            n->lit = ast::Lit::null;
+            n->text = "NULL";
+            d = std::move(n);
         }
         own_col(i).default_ = d;
     }

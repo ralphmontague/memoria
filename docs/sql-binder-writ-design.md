@@ -1,6 +1,6 @@
 # The binder reads Writ (M4)
 
-Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
+Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
 (section 3): `sql_lower` becomes the normaliser (Writ to Writ), the binder reads L2 and
 writes L3, and `ast.hpp` is removed. The decisions below were made under the standing
 instruction to choose by the recommendations; nothing is built yet.
@@ -85,7 +85,7 @@ object's tree goes through a third (L3) and back. M4's exit: one tree per parse,
 | B2c3d | **datalog and PL/pgSQL** make L2. | their suites; no `ast::Expr` made of a form L2 holds |
 | B2c4 | **`ast::Expr` goes**, and `ExprRef`'s other half; resolutions go into the tree, the printers read them. After B3: an `ast::Expr` holds a query, a window, an aggregate's ORDER BY and SQL/JSON until L2 holds them (decided 2026-12-23). | B2's row above |
 
- `ir::Query` from the normaliser; `from.cpp`, `queries.cpp` read it. `rewrite` passes over queries (views' references) work on L3 copies (A4: copy and share). | no `ast::Query`; views and functions' bodies stored as the binder leaves them, without `l3.cpp`'s writer |
+| B3 | **Queries.** `ir::Query` from the normaliser; `from.cpp`, `queries.cpp` read it. `rewrite` passes over queries (views' references) work on L3 copies (A4: copy and share). | no `ast::Query`; views and functions' bodies stored as the binder leaves them, without `l3.cpp`'s writer |
 | B4 | **DML.** INSERT, UPDATE, DELETE, MERGE, COPY get L3 items; the session's handlers read them. | no `ast::` in `lib/session/dml.cpp`, `copy.cpp` |
 | B5 | **DDL by family**, a commit each: tables and constraints, indexes, types and domains, functions and triggers, roles and grants, the rest. | no `ast::` in `lib/session/`, `lib/storage/` |
 | B6 | **The session API.** msqld and msql ask a prepared statement what they need (its kind, its parameters' types, its result's columns, whether it is a transaction's statement) instead of reading `ast::`. `ast.hpp` is deleted. | `ast.hpp` gone; one tree per parse |
@@ -174,6 +174,27 @@ subscripts. `ExprBuilder::held` gives an AST container (a query's item) a node w
 owning it, until B3. The binder's maps (`multi_subs_`, the record's) key by `id()`. Left:
 `domain_check_over` (a DDL helper, B5's). The prepare probes do not move (point 147.53 K,
 update 69.70 K, view 274.15 K, join3 646.45 K, insert 43.52 K).
+
+**B2c3b as built (2026-12-23).** No tree is changed through `ast()`, and no `ExprP` is
+kept of an expression: `ExprH`'s implicit `const ast::ExprP&` is deleted, its message
+saying what to use (a test holds both deletions by concepts). The catalog's expressions
+(`Column::default_`, `generated`, a check's, an index's keys and predicate, a policy's,
+a partition key's, a domain's) are `ExprH`; the functions over them take `ExprRef` or
+`ExprH`. An edit makes a new tree: `rewrite` (lib/front/front.hpp: f gives a node's
+replacement or reads on; a node with a replaced operand is a new AST node, the others
+shared, the tree itself when nothing is replaced) and over it `renamed_column`,
+`unqualified`; `clone_expr` and `rename_column` are gone (their copies were for edits in
+place). `ExprH::operand` gives an operand's handle that keeps its document; `node_value`
+(an `ExprRef`'s node by value) moved into `ast.hpp`, `make_ast` made of it. dml's
+makers (`and_of`, `column_ref`, `merge_ast`, the hidden columns' `Hider`, an ON
+CONFLICT SET's base) make `ExprH`. The `ast()` calls left: `sql_lower`'s on the nodes it
+is making, a DDL's stored expression's source (`stored`), ON CONFLICT and CALL (B4),
+PL/pgSQL's call arguments, `l3.cpp`'s `with_src` (over the reader's AST, B2c3c moves the
+source into the definition). The makers' nodes stay ASTs: an L2 node made in one
+document over another's operands keeps that document only while the binder's statement
+lives, and a catalog's tree outlives it; B2c3c gives the writer a copy of a foreign
+operand. Prepare probes against B2c3a: point 151.73 → 152.05 K, update 69.91 → 70.02 K,
+view 276.81 → 277.25 K, join3 647.76 → 647.47 K, insert 42.52 → 42.71 K.
 
 **B2c3a as built (2026-12-23).** `lib/ir/l2_write.hpp` holds `L2Writer`, sql_lower's
 writer moved: a document (made at the first item, or a statement's given by `exchange`),

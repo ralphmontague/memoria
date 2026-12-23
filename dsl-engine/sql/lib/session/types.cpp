@@ -242,7 +242,7 @@ void type_dependents(Storage& st, const UserType& u, std::vector<TypeDependent>&
 
 // ALTER DOMAIN ... SET NOT NULL, ADD CHECK, VALIDATE: the columns' rows
 // checked (PostgreSQL's validateDomainConstraint messages).
-Expected<void> domain_rows(Prepared& p, const UserType& u, const ast::ExprP& check)
+Expected<void> domain_rows(Prepared& p, const UserType& u, const ExprH& check)
 {
     auto& st = *p.engine->st;
     Ctx ctx{&st, p.run_pool, p.params, {}, {}, {}};
@@ -1484,9 +1484,10 @@ Expected<BExprP> type_conversion(const Table& t, const Table& nt, const Stmt& s,
     const auto tn = type_name(to);
     auto src = s.using_expr;
     if (!src) {
-        src = std::make_shared<ast::Expr>();
-        src.ast()->kind = ast::EK::column;
-        src.ast()->text = s.column;
+        auto c = std::make_shared<ast::Expr>();
+        c->kind = ast::EK::column;
+        c->text = s.column;
+        src = std::move(c);
     }
     LOGOS_TRY(auto e, b.bind_over_table(*src, t, ""));
     auto conv = b.coerce_assign(e, to, s.column);

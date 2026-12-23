@@ -98,7 +98,7 @@ struct Column {
     // S4d: a partition's own options (its SQL's `c WITH OPTIONS ...`): its NOT NULL,
     // its DEFAULT (one of NULL: default_ empty, the parent's overridden).
     bool own_nn{}, own_default{};
-    ast::ExprP default_;
+    ExprH default_;
     // PostgreSQL's attnum: given when the column is made, kept when columns
     // before it are dropped (Q-R19: the later columns moved down, a client
     // caching columns by (table, attnum) wrote to another column). 0: its
@@ -117,7 +117,7 @@ struct Column {
     uint64_t domain_elem{};
     // G4: GENERATED ALWAYS AS (expr): its value computed from the row's others
     // at each write ('s' STORED, 'v' VIRTUAL: stored here too, shown as written).
-    ast::ExprP generated;
+    ExprH generated;
     char gen_kind{};
     // H-R4: when its expression's dependencies were recorded (pg_depend's
     // order, ATPrepAlterColumnType's first): the CREATE's in column order,
@@ -239,7 +239,7 @@ struct Policy {
     std::vector<uint64_t> roles;       // the roles' RIDs; 0 PUBLIC
     std::string using_, check;         // USING's, WITH CHECK's expressions as written; empty: none
     std::vector<uint64_t> refs;        // the relations its expressions read (but its table): it depends on them
-    ast::ExprP using_expr, check_expr; // parsed
+    ExprH using_expr, check_expr; // parsed
     // M3 Q4: its expressions as an L3 PolicyDef (the expressions made from it, their
     // texts printed from it after a rename). Null: none (one the tree does not hold).
     std::shared_ptr<const logos::writ::WritCtr> def;
@@ -260,7 +260,7 @@ struct Table {
     std::vector<UniqueKey> uniques;   // the primary key first
     struct Check {
         std::string name;
-        ast::ExprP expr;              // over the table's row, bound per statement
+        ExprH expr;                   // over the table's row, bound per statement
         bool validated{true};         // G2: ADD ... NOT VALID's false until VALIDATE CONSTRAINT
         // P1e: a partition's: its parent's (coninhcount 1), its own too
         // (conislocal: a CHECK of its SQL, merged or not).
@@ -345,9 +345,9 @@ struct Index {
     // `cols` (an expression's column -1; none: no expression), its keys'
     // options (indoption: 1 DESC, 2 NULLS FIRST), its predicate (a partial
     // index), its storage parameters (name, value).
-    std::vector<ast::ExprP> exprs;
+    std::vector<ExprH> exprs;
     std::vector<int16_t> options;
-    ast::ExprP where;
+    ExprH where;
     std::vector<std::pair<std::string, std::string>> reloptions;
     // H-R7: NULLS NOT DISTINCT: a key with NULLs a value like another (a
     // derived index's check, unique_check's).
@@ -688,7 +688,7 @@ struct External {
 struct PartKey {
     int col{-1};               // a column of the root table's row; -1: `expr`
     std::string name;          // the column's
-    ast::ExprP expr;           // an expression's, as written
+    ExprH expr;                // an expression's, as written
     BExprP bound;              // `expr` bound over the root table's row
     SqlType type;
     std::string collation;     // its COLLATE's as written; empty: the column's or type's

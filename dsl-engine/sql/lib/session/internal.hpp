@@ -1345,9 +1345,9 @@ Expected<bool> reads_from(ExprRef e, const FromScope& f, bool top);
 Expected<void> run_update_delete(Prepared& p, Ctx& ctx);
 namespace merge_ast {
 
-ast::ExprP lit(ast::Lit k, std::string text, ast::Pos pos);
-ast::ExprP binary(std::string op, ast::ExprP a, ast::ExprP b, ast::Pos pos);
-ast::ExprP is(std::string what, bool negated, ast::ExprP a, ast::ExprP b, ast::Pos pos);
+ExprH lit(ast::Lit k, std::string text, ast::Pos pos);
+ExprH binary(std::string op, ExprH a, ExprH b, ast::Pos pos);
+ExprH is(std::string what, bool negated, ExprH a, ExprH b, ast::Pos pos);
 }   // namespace merge_ast
 
 Expected<void> run_dml(Prepared& p, Ctx& ctx);
@@ -1452,10 +1452,10 @@ void in_reader_order(std::vector<std::pair<uint64_t, std::string>>& lines, const
 Expected<std::string> make_serial_sequence(Storage& st, uint64_t schema, const std::string& table, const std::string& column,
                                            TypeId type, const std::function<bool (const std::string&)>& also,
                                            std::span<const ast::SeqOpt> opts = {});
-ast::ExprP serial_default(const Storage& st, const Sequence& q);
+ExprH serial_default(const Storage& st, const Sequence& q);
 std::string seq_key(const Sequence& q);
 Expected<void> unlink_defaults(Storage& st, uint64_t toid, std::optional<int16_t> attnum);
-Expected<void> link_default(Storage& st, uint64_t toid, int16_t attnum, const ast::Expr* def);
+Expected<void> link_default(Storage& st, uint64_t toid, int16_t attnum, ExprRef def);
 std::shared_ptr<const Sequence> identity_sequence(const Storage& st, uint64_t toid, int16_t attnum);
 Expected<void> drop_owned(Storage& st, uint64_t toid, std::optional<int16_t> attnum);
 Expected<void> alter_by_text(Storage& st, const Table& t, const std::string& text);

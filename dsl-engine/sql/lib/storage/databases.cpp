@@ -868,15 +868,15 @@ std::string index_key_names(const Index& ix, const Table& t)
     std::string r;
     for (size_t i = 0; i < ix.cols.size(); i++) {
         if (i) r += ", ";
-        const ast::Expr* e = i < ix.exprs.size() ? ix.exprs[i].get() : nullptr;
+        ExprRef e = i < ix.exprs.size() ? ExprRef(ix.exprs[i]) : ExprRef();
         if (!e) {
             r += sql_ident(t.cols[size_t(ix.cols[i])].name);
             continue;
         }
         // PostgreSQL's pg_get_indexdef_columns(..., pretty): a call bare,
         // another expression in parentheses, its own dropped (H-R7).
-        const auto x = expr_sql_pretty(*e);
-        r += e->kind == ast::EK::func ? x : "(" + x + ")";
+        const auto x = expr_sql_pretty(e);
+        r += e.kind() == ast::EK::func ? x : "(" + x + ")";
     }
     return r;
 }
@@ -892,22 +892,16 @@ void columns_read(ExprRef e, std::vector<std::string>& r)
     if (e.else_()) columns_read(e.else_(), r);
 }
 
-ast::ExprP renamed_copy(const ast::ExprP& e, const std::vector<std::pair<std::string, std::string>>& names)
+// M4 B2c3b: a new tree (the old one is older catalogs').
+ExprH renamed_copy(const ExprH& e, const std::vector<std::pair<std::string, std::string>>& names)
 {
-    auto c = std::make_shared<ast::Expr>(*e);
-    if (c->kind == ast::EK::column) {
+    return rewrite(e, [&](const ExprH& x) -> std::optional<ExprH> {
+        if (x->kind() != ast::EK::column) return std::nullopt;
         for (const auto& [from, to]: names) {
-            if (c->text == from) {
-                c->text = to;
-                break;
-            }
+            if (x->text() == from) return renamed_column(x, from, to);
         }
-    }
-    for (auto& a: c->args) {
-        if (a) a = renamed_copy(a, names);
-    }
-    if (c->else_) c->else_ = renamed_copy(c->else_, names);
-    return c;
+        return std::nullopt;
+    });
 }
 }   // namespace storage_impl
 
@@ -954,9 +948,9 @@ std::string index_sql(const Index& ix, const Table& t, std::string_view schema)
                                   !ix.gin ? "" : ix.gist ? "USING gist " : "USING gin ");
     for (size_t i = 0; i < ix.cols.size(); i++) {
         if (i) sql += ", ";
-        const ast::Expr* e = i < ix.exprs.size() ? ix.exprs[i].get() : nullptr;
+        ExprRef e = i < ix.exprs.size() ? ExprRef(ix.exprs[i]) : ExprRef();
         if (!e) sql += sql_ident(t.cols[size_t(ix.cols[i])].name);
-        else sql += "(" + expr_sql_text(*e) + ")";
+        else sql += "(" + expr_sql_text(e) + ")";
         if (i < ix.opclasses.size() && !ix.opclasses[i].empty()) sql += " " + ix.opclasses[i];   // H-R7
         const int16_t o = i < ix.options.size() ? ix.options[i] : 0;
         if (o & 1) sql += " DESC";

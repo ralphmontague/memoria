@@ -441,9 +441,9 @@ Expected<void> run_policy(Prepared& p)
         b.resolutions = &rec;
         std::vector<BExprP> bound;
         // (Their errors have no place: PostgreSQL's policy expressions are parsed apart.)
-        for (const auto* x: {pol.using_expr.get(), pol.check_expr.get()}) {
+        for (const ExprRef x: {ExprRef(pol.using_expr), ExprRef(pol.check_expr)}) {
             if (!x) continue;
-            auto r = b.bind_policy_expr(*x, *t);
+            auto r = b.bind_policy_expr(x, *t);
             if (!r) return Unexpected(placeless(std::move(r).error()));
             bound.push_back(*r);
         }
@@ -456,7 +456,7 @@ Expected<void> run_policy(Prepared& p)
             sc.rec = &rec;
             pol.def = nullptr;
             // An internal error is one; another (0A000: not held) leaves the policy its text.
-            auto doc = l3::policy_of(pol.using_expr.get(), pol.check_expr.get(), sc);
+            auto doc = l3::policy_of(pol.using_expr, pol.check_expr, sc);
             if (!doc && sqlstate(doc.error()) == "XX000") return Unexpected(std::move(doc.error()));
             if (doc) {
                 auto back = l3::policy_ast(*doc, sc);   // a subquery's range may take the table's name

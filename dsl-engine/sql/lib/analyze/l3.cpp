@@ -1538,10 +1538,11 @@ public:
                     if (auto f = t.expr().get_if<ir::Field>(); f && f->star().value_or(0) > 0) {
                         // (x).*: its fields' targets one item again, x bound once.
                         ast::SelectItem it;
-                        it.expr = std::make_shared<ast::Expr>();
-                        it.expr.ast()->kind = EK::field;
-                        it.expr.ast()->star = true;
-                        LOGOS_TRY_VOID(push(*it.expr.ast(), f->arg()));
+                        auto x = std::make_shared<ast::Expr>();
+                        x->kind = EK::field;
+                        x->star = true;
+                        LOGOS_TRY_VOID(push(*x, f->arg()));
+                        it.expr = std::move(x);
                         q->items.push_back(std::move(it));
                         i += *f->star() - 1;
                         continue;
@@ -1963,15 +1964,6 @@ private:
     const Scope& s_;
 };
 
-// e with the table's qualifiers of its columns dropped (what a tree keeps), for L1.
-void unqualify(ast::Expr& e)
-{
-    if (e.kind == EK::column) e.qual.clear();
-    for (auto& a: e.args) {
-        if (a) unqualify(*a.ast());
-    }
-    if (e.else_) unqualify(*e.else_.ast());
-}
 
 }   // namespace
 
@@ -2023,18 +2015,18 @@ Expected<ast::QueryP> query_ast(const lw::WritCtr& doc, const Scope& s)
     return Reader(s).query(*q);
 }
 
-Expected<lw::WritCtr> policy_of(const ast::Expr* using_, const ast::Expr* check, const Scope& s)
+Expected<lw::WritCtr> policy_of(ExprRef using_, ExprRef check, const Scope& s)
 {
     if (!s.table) return sql_error("XX000", "a policy's tree is written over its table");
     LOGOS_TRY(auto doc, lw::WritCtr::make(256));
     Writer w(doc, s);
     LOGOS_TRY(auto root, ir::PolicyDef::make(doc));
     if (using_) {
-        LOGOS_TRY(auto x, w.expr(*using_));
+        LOGOS_TRY(auto x, w.expr(using_));
         LOGOS_TRY_VOID(root.set_qual(x));
     }
     if (check) {
-        LOGOS_TRY(auto x, w.expr(*check));
+        LOGOS_TRY(auto x, w.expr(check));
         LOGOS_TRY_VOID(root.set_check(x));
     }
     doc.set_root(root.idl_map_.to_anyval());
@@ -2163,11 +2155,11 @@ Expected<lw::WritCtr> index_def(const Index& ix, const Table& t, const Catalog* 
     LOGOS_TRY(auto keys, Seq<ir::IndexKey>::make(doc, ix.cols.size()));
     for (size_t i = 0; i < ix.cols.size(); i++) {
         LOGOS_TRY(auto k, ir::IndexKey::make(doc));
-        const ast::Expr* e = i < ix.exprs.size() ? ix.exprs[i].get() : nullptr;
+        ExprRef e = i < ix.exprs.size() ? ExprRef(ix.exprs[i]) : ExprRef();
         if (e) {
-            LOGOS_TRY(auto x, w.expr(*e));
+            LOGOS_TRY(auto x, w.expr(e));
             LOGOS_TRY_VOID(k.set_expr(x));
-            LOGOS_TRY_VOID(k.set_src(src_of(*e)));
+            LOGOS_TRY_VOID(k.set_src(src_of(e)));
         }
         else {
             LOGOS_TRY(auto a, col(ix.cols[i]));
@@ -3019,8 +3011,7 @@ Expected<void> check_round_trip([[maybe_unused]] ExprRef e, [[maybe_unused]] con
         return sql_error("XX000", std::format("L1: {}'s expression {} is not an L3 tree: {}", what, expr_sql_text(e), sql_message(t.error())));
     }
     LOGOS_TRY(auto back, to_ast(t->root(), s));
-    auto plain = clone_expr(e.is_l2() ? make_ast(e) : std::make_shared<ast::Expr>(e.ast()));
-    unqualify(*plain);
+    const ExprH plain = unqualified(borrowed(e));
     const std::string want = expr_sql_text(*plain), got = expr_sql_text(*back);
     if (want != got) {
         return sql_error("XX000", std::format("L1: {}'s expression {} reads back from its L3 tree as {}", what, want, got));

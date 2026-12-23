@@ -16,18 +16,11 @@
 
 #include "front.hpp"
 
+#include "../ir/l2_write.hpp"
+
 namespace memoria::sql {
 
 
-
-ast::ExprP clone_expr(const ast::ExprP& e)
-{
-    if (!e) return e;
-    auto c = std::make_shared<ast::Expr>(*e);
-    for (auto& a: c->args) a = clone_expr(a.ast());
-    c->else_ = clone_expr(c->else_.ast());
-    return c;
-}
 
 bool reads_column(ExprRef e, std::string_view col)
 {
@@ -38,13 +31,56 @@ bool reads_column(ExprRef e, std::string_view col)
     return e.else_() && reads_column(e.else_(), col);
 }
 
-void rename_column(ast::Expr& e, std::string_view from, const std::string& to)
+ExprH rewrite(const ExprH& e, std::function_ref<std::optional<ExprH>(const ExprH&)> f)
 {
-    if (e.kind == ast::EK::column && e.text == from) e.text = to;
-    for (auto& a: e.args) {
-        if (a) rename_column(*a.ast(), from, to);
+    if (!e) return e;
+    if (auto r = f(e)) return std::move(*r);
+    // Its operands', a new node only if one is replaced.
+    const ExprRef n = *e;
+    const auto args = n.args();
+    std::vector<ExprH> xs;
+    bool changed = false;
+    xs.reserve(args.size());
+    for (ExprRef a: args) {
+        const ExprH h = e.operand(a);
+        xs.push_back(rewrite(h, f));
+        changed = changed || xs.back()->id() != h->id();
     }
-    if (e.else_) rename_column(*e.else_.ast(), from, to);
+    const ExprH el = e.operand(n.else_()), fl = e.operand(n.filter());
+    ExprH el2 = rewrite(el, f), fl2 = rewrite(fl, f);
+    changed = changed || el2->id() != el->id() || fl2->id() != fl->id();
+    if (!changed) return e;
+    ast::Expr v = node_value(n, e.doc());
+    v.args = std::move(xs);
+    v.else_ = std::move(el2);
+    v.filter = std::move(fl2);
+    return std::make_shared<ast::Expr>(std::move(v));
+}
+
+ExprH renamed_column(const ExprH& e, std::string_view from, std::string_view to)
+{
+    return rewrite(e, [&](const ExprH& x) -> std::optional<ExprH> {
+        if (x->kind() != ast::EK::column || x->text() != from) return std::nullopt;
+        ast::Expr v = node_value(*x, x.doc());
+        v.text = std::string(to);
+        return ExprH(std::make_shared<ast::Expr>(std::move(v)));
+    });
+}
+
+ExprH unqualified(const ExprH& e)
+{
+    return rewrite(e, [](const ExprH& x) -> std::optional<ExprH> {
+        if (x->kind() != ast::EK::column || x->qual().empty()) return std::nullopt;
+        ast::Expr v = node_value(*x, x.doc());
+        v.qual.clear();
+        return ExprH(std::make_shared<ast::Expr>(std::move(v)));
+    });
+}
+
+ExprH fresh_node(const ExprH& e)
+{
+    if (!e) return e;
+    return std::make_shared<ast::Expr>(node_value(*e, e.doc()));
 }
 
 

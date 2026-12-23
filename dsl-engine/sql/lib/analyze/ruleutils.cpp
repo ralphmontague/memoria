@@ -1812,10 +1812,10 @@ std::optional<RuledPolicy> ruled_policy(StoreAccess& st, const Policy& pol, cons
     RuleOptions o;   // pg_get_expr's: indented, its one relation's columns unqualified
     o.relation = t.name;
     RuledPolicy r;
-    for (auto [x, out]: {std::pair{back->using_.get(), &r.using_}, std::pair{back->check.get(), &r.check}}) {
+    for (auto [x, out]: {std::pair{ExprRef(back->using_), &r.using_}, std::pair{ExprRef(back->check), &r.check}}) {
         if (!x) continue;
-        if (!b.bind_policy_expr(*x, t)) return std::nullopt;
-        auto s = ruleutils_expr(*x, rec, o);
+        if (!b.bind_policy_expr(x, t)) return std::nullopt;
+        auto s = ruleutils_expr(x, rec, o);
         if (!s) return std::nullopt;
         *out = std::move(*s);
     }

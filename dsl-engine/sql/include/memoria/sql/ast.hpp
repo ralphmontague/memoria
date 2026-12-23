@@ -310,15 +310,20 @@ public:
     const ExprRef* operator->() const noexcept { return std::addressof(r_); }
     operator ExprRef() const noexcept { return r_; }
     ExprRef ref() const noexcept { return r_; }
+    // An L2 node's document (none: an AST node, or a node of a document another keeps).
+    const std::shared_ptr<const void>& doc() const noexcept { return doc_; }
+    // Its operand c (an L2 node's: of its document).
+    ExprH operand(ExprRef c) const;
 
-    // B2c1–B2c3: the node, for its makers and for what keeps an ast::ExprP (the catalog's
-    // definitions) until they move (gone in B2c4).
+    // B2c1–B2c3: the node as an AST, for its makers (a node the statement owns; gone in
+    // B2c4). An L2 node is made an AST in place: never one another thread reads.
     const ast::ExprP& ast() const
     {
         if (r_.is_l2()) [[unlikely]] made_ast();
         return p_;
     }
-    operator const ast::ExprP&() const { return ast(); }
+    // B2c3b: no implicit AST (an L2 node made an AST in place, a catalog's tree changed).
+    operator const ast::ExprP&() const = delete("B2c3b: read an ExprH as an ExprRef; an edit makes a new tree (rewrite, lib/front/front.hpp); ast() only for a node the statement owns");
     const ast::Expr* get() const = delete("B2c2b: an ExprH is an L2 node or an AST: id() for its identity, ast() for an AST");
 
 private:
@@ -653,38 +658,58 @@ inline ExprH operand_of(ExprRef a, const std::shared_ptr<const void>& doc)
     return ast::ExprP(ast::ExprP{}, const_cast<ast::Expr*>(&a.ast()));   // aliasing, owning nothing
 }
 
+// A handle of what an ExprRef reads, owning nothing (its owner outlives it).
+inline ExprH borrowed(ExprRef a) { return operand_of(a, nullptr); }
+
+inline ExprH ExprH::operand(ExprRef c) const
+{
+    if (!c) return nullptr;
+    if (r_.is_l2()) return l2(doc_, c);
+    // An AST node's: the handle it holds (its owner).
+    for (const auto& a: p_->args) {
+        if (a->id() == c.id()) return a;
+    }
+    if (p_->else_->id() == c.id()) return p_->else_;
+    if (p_->filter->id() == c.id()) return p_->filter;
+    return ast::ExprP(ast::ExprP{}, const_cast<ast::Expr*>(&c.ast()));   // aliasing, owning nothing
+}
+
+// e's node as an ast::Expr by value, its operands the handles they are (an L2 item's read
+// by its ExprRef: B2c3a's copies, ExprBuilder's with_* and copy), `doc` keeping an L2
+// node's operands (none: another keeps them, the binder's statement).
+inline ast::Expr node_value(ExprRef r, const std::shared_ptr<const void>& doc = nullptr)
+{
+    if (!r.is_l2()) return r.ast();
+    ast::Expr e;
+    e.kind = r.kind();
+    e.pos = r.pos();
+    e.op_pos = r.op_pos();
+    e.lit = r.lit();
+    e.text = r.text();
+    e.qual = r.qual();
+    e.op = r.op();
+    for (ExprRef a: r.args()) e.args.push_back(operand_of(a, doc));
+    e.else_ = operand_of(r.else_(), doc);
+    e.type = r.type();
+    e.param = r.param();
+    e.distinct = r.distinct();
+    e.star = r.star();
+    e.negated = r.negated();
+    e.symmetric = r.symmetric();
+    e.parens = r.parens();
+    e.sql_syntax = r.sql_syntax();
+    e.filter = operand_of(r.filter(), doc);
+    e.within_group = r.within_group();
+    e.arg_names = r.arg_names();
+    e.arg_name_pos = r.arg_name_pos();
+    e.variadic = r.variadic();
+    return e;
+}
+
 inline ast::ExprP make_ast(ExprRef r, const std::shared_ptr<const void>& doc = nullptr)
 {
     if (!r) return nullptr;
-    auto e = std::make_shared<ast::Expr>();
-    e->kind = r.kind();
-    e->pos = r.pos();
-    e->op_pos = r.op_pos();
-    e->lit = r.lit();
-    e->text = r.text();
-    e->qual = r.qual();
-    e->op = r.op();
-    for (ExprRef a: r.args()) e->args.push_back(operand_of(a, doc));
-    e->else_ = operand_of(r.else_(), doc);
-    e->query = r.query();
-    e->type = r.type();
-    e->param = r.param();
-    e->distinct = r.distinct();
-    e->star = r.star();
-    e->negated = r.negated();
-    e->symmetric = r.symmetric();
-    e->parens = r.parens();
-    e->sql_syntax = r.sql_syntax();
-    e->over = r.over();
-    e->filter = operand_of(r.filter(), doc);
-    e->json = r.json();
-    e->agg_order = r.agg_order();
-    e->within_group = r.within_group();
-    e->arg_names = r.arg_names();
-    e->arg_name_pos = r.arg_name_pos();
-    e->variadic = r.variadic();
-    e->src = r.src();
-    return e;
+    return std::make_shared<ast::Expr>(node_value(r, doc));
 }
 
 inline void ExprH::made_ast() const

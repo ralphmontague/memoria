@@ -123,7 +123,7 @@ struct PermNeed {
 
 // A column's default nextval('<name>'::regclass) of a sequence (`shown`: its
 // name, qualified when not in public).
-ast::ExprP nextval_default(std::string_view shown);
+ExprH nextval_default(std::string_view shown);
 
 // smallserial, serial, bigserial (serial2, serial4, serial8): the column's
 // integer type; none for another name.
@@ -743,7 +743,7 @@ bool pg_builtin_function_named(std::string_view name) noexcept;
 
 // G3b: a domain's check (null: its NOT NULL) as an expression over a column
 // (VALUE the column).
-ast::ExprP domain_check_over(const ast::ExprP& check, const std::string& col);
+ExprH domain_check_over(const ExprH& check, const std::string& col);
 
 // The declared table of a CREATE TABLE.
 Expected<std::shared_ptr<Table>> table_of(const ast::Stmt& s, const TypeScope* scope);

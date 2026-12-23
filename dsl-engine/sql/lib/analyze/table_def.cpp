@@ -205,7 +205,7 @@ constexpr size_t MaxColumns = 1600;
 
 // DEFAULT NULL (or a NULL cast): no default, PostgreSQL's (Q-R19: atthasdef
 // was true, information_schema's column_default 'NULL').
-ast::ExprP default_of(const ast::ExprP& e)
+ExprH default_of(const ExprH& e)
 {
     ExprRef x = e ? ExprRef(e) : ExprRef();
     while (x && x.kind() == ast::EK::cast && !x.args().empty()) x = x.args()[0];
@@ -495,10 +495,7 @@ std::shared_ptr<const ast::PartSpecDef> renamed_part_spec(const ast::PartSpecDef
     auto r = std::make_shared<ast::PartSpecDef>(spec);
     for (auto& k: r->keys) {
         if (k.col == from) k.col = to;
-        if (k.expr && reads_column(*k.expr, from)) {
-            k.expr = clone_expr(k.expr);
-            rename_column(*k.expr.ast(), from, to);
-        }
+        if (k.expr && reads_column(*k.expr, from)) k.expr = renamed_column(k.expr, from, to);
     }
     return r;
 }
@@ -536,8 +533,6 @@ Expected<std::string> partition_key_user(StoreAccess& st, const Table& t, std::s
 
 Expected<void> apply_alter_body(Table& t, const Stmt& s, const TypeScope* scope)
 {
-    // The checks copied: the table this one replaces keeps its own.
-    for (auto& c: t.checks) c.expr = clone_expr(c.expr);
     if (s.alter_op == "set_reloptions" || s.alter_op == "reset_reloptions") {   // H-R7: ATExecSetRelOptions'
         for (const auto& [n, v]: s.reloptions) {
             std::erase_if(t.reloptions, [&](const auto& o) { return o.first == n; });
@@ -830,11 +825,12 @@ Expected<void> apply_alter_body(Table& t, const Stmt& s, const TypeScope* scope)
         }
         t.cols[size_t(i)].name = s.target;
         if (t.part_spec) t.part_spec = renamed_part_spec(*t.part_spec, s.column, s.target);   // P1b
-        for (auto& c: t.checks) rename_column(*c.expr, s.column, s.target);
-        for (auto& c: t.cols) {   // G4: the generated columns' expressions (copies: the AST is shared)
-            if (!c.generated || !reads_column(*c.generated, s.column)) continue;
-            c.generated = clone_expr(c.generated);
-            rename_column(*c.generated, s.column, s.target);
+        // M4 B2c3b: new trees (a tree is not changed: the table this one replaces keeps its own).
+        for (auto& c: t.checks) {
+            if (reads_column(*c.expr, s.column)) c.expr = renamed_column(c.expr, s.column, s.target);
+        }
+        for (auto& c: t.cols) {   // G4: the generated columns' expressions
+            if (c.generated && reads_column(*c.generated, s.column)) c.generated = renamed_column(c.generated, s.column, s.target);
         }
     }
     t.sql += ";\n" + (s.alter_text.empty() ? s.text : s.alter_text);
@@ -904,22 +900,22 @@ Expected<bool> index_keys(StoreAccess& st, const Table& t, const Index& ix, cons
     Ctx ctx{&st, pool, no_params, {}, {}, {}};
     ctx.session = st.calls_session;   // its user functions' calls (none: 0A000 at one)
     // S6a: an expression's error placed in its source, the index in CONTEXT.
-    auto placed = [&](Error e, const ast::Expr* x, bool pred) -> Unexpected {
+    auto placed = [&](Error e, ExprRef x, bool pred) -> Unexpected {
         if (!x) return Unexpected(std::move(e));
-        return Unexpected(placed_in_source(std::move(e), st, *x, row, ctx,
+        return Unexpected(placed_in_source(std::move(e), st, x, row, ctx,
                                            std::format("{} of index \"{}\"", pred ? "predicate" : "expression", ix.name),
                                            [&](Binder& bb, ExprRef y) { return bb.bind_index_part(y, t, pred, false); }));
     };
     if (b.pred) {
         auto v = eval(*b.pred, row, ctx);
-        if (!v) [[unlikely]] return placed(std::move(v.error()), ix.where.get(), true);
+        if (!v) [[unlikely]] return placed(std::move(v.error()), ix.where, true);
         if (v->null || !v->b) return false;
     }
     vals.resize(ix.cols.size());
     for (size_t i = 0; i < ix.cols.size(); i++) {
         if (b.keys[i]) {
             auto v = eval(*b.keys[i], row, ctx);
-            if (!v) [[unlikely]] return placed(std::move(v.error()), i < ix.exprs.size() ? ix.exprs[i].get() : nullptr, false);
+            if (!v) [[unlikely]] return placed(std::move(v.error()), i < ix.exprs.size() ? ExprRef(ix.exprs[i]) : ExprRef(), false);
             vals[i] = std::move(*v);
         }
         else {
@@ -998,15 +994,7 @@ Expected<std::pair<std::string, SqlType>> index_key_expr(StoreAccess& st, const 
 // table leaves it readable (Q-R7).
 void unqualify_checks(Table& t)
 {
-    auto strip = [](this auto& self, const ast::ExprP& e) -> ast::ExprP {
-        if (!e) return e;
-        auto c = std::make_shared<ast::Expr>(*e);
-        if (c->kind == ast::EK::column) c->qual.clear();
-        for (auto& a: c->args) a = self(a);
-        c->else_ = self(c->else_);
-        return c;
-    };
-    for (auto& c: t.checks) c.expr = strip(c.expr);
+    for (auto& c: t.checks) c.expr = unqualified(c.expr);
 }
 
 std::string include_sql(const std::vector<std::string>& names)

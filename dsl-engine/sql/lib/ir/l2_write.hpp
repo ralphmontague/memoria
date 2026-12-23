@@ -295,35 +295,4 @@ private:
     std::shared_ptr<logos::writ::WritCtr> doc_;
 };
 
-// e's node as an ast::Expr by value, its operands the handles they are (an L2 item's read
-// by its ExprRef: B2c3a's copies, ExprBuilder's with_* and copy).
-inline ast::Expr node_value(ExprRef r)
-{
-    if (!r.is_l2()) return r.ast();
-    ast::Expr e;
-    e.kind = r.kind();
-    e.pos = r.pos();
-    e.op_pos = r.op_pos();
-    e.lit = r.lit();
-    e.text = r.text();
-    e.qual = r.qual();
-    e.op = r.op();
-    for (ExprRef a: r.args()) e.args.push_back(operand_of(a, nullptr));
-    e.else_ = operand_of(r.else_(), nullptr);
-    e.type = r.type();
-    e.param = r.param();
-    e.distinct = r.distinct();
-    e.star = r.star();
-    e.negated = r.negated();
-    e.symmetric = r.symmetric();
-    e.parens = r.parens();
-    e.sql_syntax = r.sql_syntax();
-    e.filter = operand_of(r.filter(), nullptr);
-    e.within_group = r.within_group();
-    e.arg_names = r.arg_names();
-    e.arg_name_pos = r.arg_name_pos();
-    e.variadic = r.variadic();
-    return e;
-}
-
 }   // namespace memoria::sql

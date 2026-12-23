@@ -17,8 +17,10 @@
 // written as L2 (l3::l2_of) and read back (l3::l2_to_ast), is itself, positions included. An
 // expression with a subquery is B3's: its own expressions are checked, it is not.
 
+#include "../../dsl-engine/sql/lib/analyze/analyze.hpp"
 #include "../../dsl-engine/sql/lib/analyze/expr_builder.hpp"
 #include "../../dsl-engine/sql/lib/analyze/l3.hpp"
+#include "../../dsl-engine/sql/lib/front/front.hpp"
 #include "../../dsl-engine/sql/lib/ir/l3_ir.hpp"
 #include "sql_corpus.hpp"
 
@@ -624,4 +626,39 @@ TEST_CASE("sql l2: B2c3a, the binder's expressions as L2 items", "[sql][l2]")
     const ExprRef over_ast = b.unary("-", ExprRef(ast_node), 1);
     CHECK(!over_ast.is_l2());
     CHECK(over_ast.args()[0].id() == ast_node.get());
+}
+
+// B2c3b: an ExprH is read, not changed: no implicit AST of it, no pointer to one (the
+// deleted members' messages say what to use instead).
+static_assert(!std::is_convertible_v<const ExprH&, const ast::ExprP&>);
+template <typename H>
+concept PointerOf = requires(const H& h) { h.get(); };
+static_assert(!PointerOf<ExprH>);
+
+// B2c3b: an edit makes a new tree: the old one as it was, its unchanged subtrees shared,
+// an L2 tree's too.
+TEST_CASE("sql l2: B2c3b, an edit makes a new tree", "[sql][l2]")
+{
+    auto parsed = parse_sql("SELECT f(a, b + 1, c) FROM t");
+    REQUIRE(parsed);
+    const ExprH& e = (*parsed)[0]->query->items[0].expr;
+    REQUIRE(e->is_l2());
+    const std::string before = expr_sql_text(*e);
+    const ExprH r = renamed_column(e, "b", "z");
+    CHECK(expr_sql_text(*e) == before);
+    CHECK(expr_sql_text(*r) == "f(a, (z + 1), c)");
+    CHECK(!(r->id() == e->id()));
+    CHECK(r->args()[0] == e->args()[0]);   // a: shared
+    CHECK(r->args()[2] == e->args()[2]);   // c: shared
+    CHECK(!(r->args()[1] == e->args()[1]));
+    CHECK(r->args()[1].args()[1] == e->args()[1].args()[1]);   // 1: shared
+    const ExprH same = renamed_column(e, "nothing", "z");
+    CHECK(same->id() == e->id());
+    const ExprH q = unqualified(renamed_column(e, "a", "t.x"));
+    CHECK(expr_sql_text(*q) == "f(\"t.x\", (b + 1), c)");
+    auto qualified = parse_sql("SELECT t.a + t.b FROM t");
+    REQUIRE(qualified);
+    const ExprH& qe = (*qualified)[0]->query->items[0].expr;
+    CHECK(expr_sql_text(*unqualified(qe)) == "(a + b)");
+    CHECK(expr_sql_text(*qe) == "(t.a + t.b)");
 }

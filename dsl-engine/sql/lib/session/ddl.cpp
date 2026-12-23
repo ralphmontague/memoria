@@ -342,7 +342,7 @@ Expected<void> run_create_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
             LOGOS_TRY_VOID(st.relink_sequence(it->second, t->oid, attnum, {{t->oid, attnum}}));
         }
         else {
-            LOGOS_TRY_VOID(link_default(st, t->oid, attnum, t->cols[i].default_.get()));
+            LOGOS_TRY_VOID(link_default(st, t->oid, attnum, t->cols[i].default_));
         }
     }
     p.engine->created_in[t->oid] = p.engine->current_sub();
@@ -656,7 +656,7 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
             LOGOS_TRY_VOID(st.relink_sequence(key, t->oid, col.attnum, {{t->oid, col.attnum}}));
         }
         else {
-            LOGOS_TRY_VOID(link_default(st, t->oid, col.attnum, col.default_.get()));
+            LOGOS_TRY_VOID(link_default(st, t->oid, col.attnum, col.default_));
         }
     }
     else if (s.alter_op == "drop") {
@@ -681,7 +681,7 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
             if (auto c = db.coerce_assign(*e, bare, col.name, true); !c) return Unexpected(placeless(std::move(c.error())));
         }
         LOGOS_TRY_VOID(unlink_defaults(st, t->oid, attnum));
-        LOGOS_TRY_VOID(link_default(st, t->oid, attnum, col.default_.get()));
+        LOGOS_TRY_VOID(link_default(st, t->oid, attnum, col.default_));
         return st.redefine(key, nt);
     }
     else if (s.alter_op.starts_with("identity_")) {
@@ -935,9 +935,7 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
                 }
                 for (auto& k: keys) std::ranges::replace(k.cols, s.column, s.target);   // P1c2b
                 for (auto& c: checks) {
-                    if (!reads_column(*c.expr, s.column)) continue;
-                    c.expr = clone_expr(c.expr);
-                    rename_column(*c.expr.ast(), s.column, s.target);
+                    if (reads_column(*c.expr, s.column)) c.expr = renamed_column(c.expr, s.column, s.target);
                 }
                 return {};
             }));
@@ -952,13 +950,11 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
             if (!u && !c) continue;
             Policy n = pol;
             if (u) {
-                n.using_expr = clone_expr(pol.using_expr);
-                rename_column(*n.using_expr, s.column, s.target);
+                n.using_expr = renamed_column(pol.using_expr, s.column, s.target);
                 n.using_ = expr_sql_text(*n.using_expr);
             }
             if (c) {
-                n.check_expr = clone_expr(pol.check_expr);
-                rename_column(*n.check_expr, s.column, s.target);
+                n.check_expr = renamed_column(pol.check_expr, s.column, s.target);
                 n.check = expr_sql_text(*n.check_expr);
             }
             const std::string name = n.name;
@@ -1691,12 +1687,12 @@ Expected<void> run_create_index(Prepared& p, [[maybe_unused]] Ctx& ctx)
     std::vector<std::string> key_names;
     std::vector<SqlType> key_types;   // FTS4: a GIN index's key's
     for (size_t k = 0; k < s.cols.size(); k++) {
-        ast::ExprP e = k < s.index_exprs.size() ? s.index_exprs[k] : nullptr;
+        ExprH e = k < s.index_exprs.size() ? s.index_exprs[k] : ExprH();
         std::string col_name = s.cols[k];
         // H-R7: an expression that is a column of the table is that
         // column's key (PostgreSQL's ComputeIndexAttrs: a Var).
-        if (e && e->kind == ast::EK::column && !e->star && (e->qual.empty() || e->qual == t->name)) {
-            col_name = e->text;
+        if (e && e->kind() == ast::EK::column && !e->star() && (e->qual().empty() || e->qual() == t->name)) {
+            col_name = e->text();
             e = nullptr;
         }
         if (e) {

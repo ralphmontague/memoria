@@ -47,7 +47,7 @@ Table table_abc()
     return t;
 }
 
-ast::ExprP parse(const std::string& e)
+ExprH parse(const std::string& e)
 {
     auto stmts = parse_sql("SELECT " + e + " FROM t");
     REQUIRE(stmts);

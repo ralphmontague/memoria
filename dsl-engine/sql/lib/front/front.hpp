@@ -18,14 +18,30 @@
 
 #include "../types/sql_types.hpp"
 
+#include <functional>
+#include <optional>
+
 namespace memoria::sql {
 
-// Edits of the parser's trees (lib/front/ast_edit.cpp): a deep copy, whether an
-// expression reads a column, a column renamed in it.
-ast::ExprP clone_expr(const ast::ExprP& e);
+// Edits of the parser's trees (lib/front/ast_edit.cpp). M4 B2c3b: a tree is not changed
+// (an L2 node is read only; a catalog's tree is every session's): an edit makes a new
+// tree, sharing its unchanged subtrees.
 
 bool reads_column(ExprRef e, std::string_view col);
 
-void rename_column(ast::Expr& e, std::string_view from, const std::string& to);
+// e with f's replacements: f(n) gives n's replacement, or none to read on into n's
+// operands (its arguments, ELSE, FILTER). A node with a replaced operand is a new node
+// (an AST node), the others the ones e has: e itself when nothing is replaced.
+ExprH rewrite(const ExprH& e, std::function_ref<std::optional<ExprH>(const ExprH&)> f);
+
+// e with its columns named `from` named `to`.
+ExprH renamed_column(const ExprH& e, std::string_view from, std::string_view to);
+
+// e with its columns' qualifiers dropped (what a stored tree keeps of a table's columns).
+ExprH unqualified(const ExprH& e);
+
+// A node of e's form with its own identity (a copy of the node alone; its operands
+// shared): what the binder's record keys by.
+ExprH fresh_node(const ExprH& e);
 
 }   // namespace memoria::sql

@@ -117,9 +117,9 @@ Expected<ast::QueryP> query_ast(const logos::writ::WritCtr& doc, const Scope& s)
 // one, over s.table and s.cat now. A column of the table inside a subquery is read
 // qualified by the table's name: a subquery's range of that name is 0A000.
 struct PolicyExprs {
-    ast::ExprP using_, check;
+    ExprH using_, check;
 };
-Expected<logos::writ::WritCtr> policy_of(const ast::Expr* using_, const ast::Expr* check, const Scope& s);
+Expected<logos::writ::WritCtr> policy_of(ExprRef using_, ExprRef check, const Scope& s);
 Expected<PolicyExprs> policy_ast(const logos::writ::WritCtr& doc, const Scope& s);
 // M3 Q5: an SQL-standard function body's statements, each a query with the record of
 // its binding, as a tree (a document whose root is a FuncBody), the objects they name by

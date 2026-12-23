@@ -71,7 +71,7 @@ Expected<std::string> make_serial_sequence(Storage& st, uint64_t schema, const s
 
 // A column's default of the sequence: its name as PostgreSQL shows a
 // regclass (bare in public and the temporary schema).
-ast::ExprP serial_default(const Storage& st, const Sequence& q)
+ExprH serial_default(const Storage& st, const Sequence& q)
 {
     const auto schema = st.catalog().schema_name(q.schema);
     const bool bare = schema.empty() || schema == "public" || SessionCatalog::is_temp_schema(schema);
@@ -80,19 +80,19 @@ ast::ExprP serial_default(const Storage& st, const Sequence& q)
 
 // The sequence a column default is nextval of: nextval('name') or
 // nextval('name'::regclass), a literal name; null for another default.
-std::shared_ptr<const Sequence> default_sequence(const Storage& st, const ast::Expr* e)
+std::shared_ptr<const Sequence> default_sequence(const Storage& st, ExprRef e)
 {
-    if (!e || e->kind != ast::EK::func || e->op != "nextval" || e->args.size() != 1 || !e->qual.empty()) return nullptr;
-    const ast::Expr* a = e->args[0].ast().get();
+    if (!e || e.kind() != ast::EK::func || e.op() != "nextval" || e.args().size() != 1 || !e.qual().empty()) return nullptr;
+    ExprRef a = e.args()[0];
     // 'name' or 'name'::regclass: bound when the default is made. A text
     // ('name'::text) is looked up at each call: no dependency (PostgreSQL's;
     // S-R12: DROP SEQUENCE of it was refused).
-    if (a && a->kind == ast::EK::cast) {
-        if (a->type.name != "regclass" || a->args.empty()) return nullptr;
-        a = a->args[0].ast().get();
+    if (a && a.kind() == ast::EK::cast) {
+        if (a.type().name != "regclass" || a.args().empty()) return nullptr;
+        a = a.args()[0];
     }
-    if (!a || a->kind != ast::EK::literal || a->lit != ast::Lit::string) return nullptr;
-    const auto parts = name_parts(a->text);
+    if (!a || a.kind() != ast::EK::literal || a.lit() != ast::Lit::string) return nullptr;
+    const auto parts = name_parts(a.text());
     if (parts.empty() || parts.size() > 2) return nullptr;
     const auto key = parts.size() == 2 ? st.catalog().resolve(parts[0], parts[1]) : st.catalog().resolve({}, parts[0]);
     return key.empty() ? nullptr : st.catalog().sequence(key);
@@ -122,7 +122,7 @@ Expected<void> unlink_defaults(Storage& st, uint64_t toid, std::optional<int16_t
 }
 
 // A column whose default is nextval of a sequence: its link.
-Expected<void> link_default(Storage& st, uint64_t toid, int16_t attnum, const ast::Expr* def)
+Expected<void> link_default(Storage& st, uint64_t toid, int16_t attnum, ExprRef def)
 {
     auto q = default_sequence(st, def);
     if (!q) return {};

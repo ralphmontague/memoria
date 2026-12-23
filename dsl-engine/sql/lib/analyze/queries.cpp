@@ -1671,7 +1671,7 @@ Expected<Binder::Checks> Binder::bind_checks(const Table& t)
         }
         // (H-R3: an array's elements: their domain's checks, by domain_check.)
         for (const auto& d: chain) {
-            auto one = [&](const ast::ExprP& check, const std::string& name) -> Expected<void> {
+            auto one = [&](const ExprH& check, const std::string& name) -> Expected<void> {
                 LOGOS_TRY(auto e, bind_check_over(*domain_check_over(check, col.name), t));
                 // PostgreSQL's messages name the column's domain (a base domain's checks too).
                 // S6b2: the column's position after it, for its errors' places.
@@ -2139,7 +2139,7 @@ Expected<std::vector<int>> TargetView::written(const std::vector<int>& cols) con
     return req;
 }
 
-ast::ExprP domain_check_over(const ast::ExprP& check, const std::string& col)
+ExprH domain_check_over(const ExprH& check, const std::string& col)
 {
     if (!check) {
         // NOT NULL: col IS NOT NULL.
@@ -2153,9 +2153,7 @@ ast::ExprP domain_check_over(const ast::ExprP& check, const std::string& col)
         e->args = {c};
         return e;
     }
-    auto e = clone_expr(check);
-    rename_column(*e, "value", col);
-    return e;
+    return renamed_column(check, "value", col);
 }
 
 Expected<std::shared_ptr<Table>> view_table(StoreAccess& st, std::string_view key)

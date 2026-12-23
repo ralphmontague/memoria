@@ -371,7 +371,7 @@ std::string partition_key_text(const PartNode& n)
         if (k.expr) {
             // pg_get_partkeydef: a call as it is, another expression in parentheses.
             const auto t = expr_sql_text(*k.expr);
-            r += k.expr->kind == ast::EK::func ? t : "(" + t + ")";
+            r += k.expr->kind() == ast::EK::func ? t : "(" + t + ")";
         }
         else {
             r += quote_ident_text(k.name);

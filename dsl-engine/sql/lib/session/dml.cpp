@@ -623,17 +623,23 @@ Expected<void> bind_conflict_update(Binder& b, const Table& t, const Stmt& s,
         if (t.cols[size_t(i)].identity == 'a' || t.cols[size_t(i)].generated) return update_always(t.cols[size_t(i)]);
         // SET c[i] = v, c.f = v: c is the target's column, not excluded's
         // (the assignment's base qualified; G12).
-        ast::ExprP se = e;
+        ExprH se = e;
         if (e->kind() == ast::EK::func && (e->op() == "\x01array_set" || e->op() == "\x01field_set")) {
-            auto top = std::make_shared<ast::Expr>(*e.ast());
-            ast::Expr* x = top.get();
-            while (x->kind == ast::EK::func && (x->op == "\x01array_set" || x->op == "\x01field_set") && !x->args.empty()) {
-                auto c = std::make_shared<ast::Expr>(*x->args[0].ast());
-                x->args[0] = c;
-                x = c.get();
-            }
-            if (x->kind == ast::EK::column && x->qual.empty()) x->qual = s.alias.empty() ? t.name : s.alias;
-            se = top;
+            // M4 B2c3b: a new path down to the base (the statement's tree is not changed).
+            const std::string q = s.alias.empty() ? t.name : s.alias;
+            auto base = [&](this auto& self, const ExprH& x) -> ExprH {
+                const bool set = x->kind() == ast::EK::func && (x->op() == "\x01array_set" || x->op() == "\x01field_set");
+                if (set && !x->args().empty()) {
+                    ast::Expr v = node_value(*x, x.doc());
+                    v.args[0] = self(x.operand(x->args()[0]));
+                    return ExprH(std::make_shared<ast::Expr>(std::move(v)));
+                }
+                if (x->kind() != ast::EK::column || !x->qual().empty()) return x;
+                ast::Expr v = node_value(*x, x.doc());
+                v.qual = q;
+                return ExprH(std::make_shared<ast::Expr>(std::move(v)));
+            };
+            se = base(e);
         }
         LOGOS_TRY(auto be, b.bind_over_tables(*se, t, s.alias, "excluded"));
         LOGOS_TRY(be, b.coerce_assign(be, t.cols[size_t(i)].type, name));
@@ -837,7 +843,7 @@ Expected<void> insert_on_conflict(Prepared& p, Ctx& ctx, Binder& b, Table& t, co
         for (const Index* ix: derived) {
             std::vector<int> ic;
             for (size_t k = 0; k < ix->cols.size(); k++) {
-                const ast::Expr* e = k < ix->exprs.size() ? ix->exprs[k].get() : nullptr;
+                ExprRef e = k < ix->exprs.size() ? ExprRef(ix->exprs[k]) : ExprRef();
                 if (!e) ic.push_back(ix->cols[k]);
             }
             std::ranges::sort(ic);
@@ -846,9 +852,9 @@ Expected<void> insert_on_conflict(Prepared& p, Ctx& ctx, Binder& b, Table& t, co
             // Its expressions the target's, each list as a set.
             std::vector<l3::Tree> ie;
             for (size_t k = 0; k < ix->cols.size(); k++) {
-                const ast::Expr* e = k < ix->exprs.size() ? ix->exprs[k].get() : nullptr;
+                ExprRef e = k < ix->exprs.size() ? ExprRef(ix->exprs[k]) : ExprRef();
                 if (!e) continue;
-                LOGOS_TRY(auto te, l3::of(*e, scope));
+                LOGOS_TRY(auto te, l3::of(e, scope));
                 ie.push_back(std::move(te));
             }
             if (!l3::same_set(ie, exprs)) continue;
@@ -1142,7 +1148,7 @@ Expected<void> insert_on_conflict(Prepared& p, Ctx& ctx, Binder& b, Table& t, co
 
 // A column's default for a write to the binder's target (P1e: a partition's
 // its table's: its own or its parents').
-Expected<ast::ExprP> target_default(Binder&, const Column& col)
+Expected<ExprH> target_default(Binder&, const Column& col)
 {
     return col.default_;
 }
@@ -2586,20 +2592,20 @@ Expected<bool> reads_from(ExprRef e, const FromScope& f, bool top)
     return r;
 }
 
-void conjuncts(const ast::ExprP& e, std::vector<ast::ExprP>& out)
+void conjuncts(const ExprH& e, std::vector<ExprH>& out)
 {
     if (!e) return;
-    if (e->kind == ast::EK::binary && e->op == "and") {
-        conjuncts(e->args[0], out);
-        conjuncts(e->args[1], out);
+    if (e->kind() == ast::EK::binary && e->op() == "and") {
+        conjuncts(e.operand(e->args()[0]), out);
+        conjuncts(e.operand(e->args()[1]), out);
         return;
     }
     out.push_back(e);
 }
 
-ast::ExprP and_of(const std::vector<ast::ExprP>& cs)
+ExprH and_of(const std::vector<ExprH>& cs)
 {
-    ast::ExprP r;
+    ExprH r;
     for (const auto& c: cs) {
         if (!r) {
             r = c;
@@ -2608,14 +2614,14 @@ ast::ExprP and_of(const std::vector<ast::ExprP>& cs)
         auto a = std::make_shared<ast::Expr>();
         a->kind = ast::EK::binary;
         a->op = "and";
-        a->pos = c->pos;
+        a->pos = c->pos();
         a->args = {r, c};
-        r = a;
+        r = std::move(a);
     }
     return r;
 }
 
-ast::ExprP column_ref(std::string qual, std::string name, ast::Pos pos)
+ExprH column_ref(std::string qual, std::string name, ast::Pos pos)
 {
     auto c = std::make_shared<ast::Expr>();
     c->kind = ast::EK::column;
@@ -2630,12 +2636,12 @@ ast::ExprP column_ref(std::string qual, std::string name, ast::Pos pos)
 // the references replaced, J's items.
 struct Hider {
     const FromScope* fp;
-    std::vector<ast::ExprP> sources;
+    std::vector<ExprH> sources;
     std::map<std::string, size_t> by_name;
 
     static std::string hidden(size_t i) { return "\x01" "f" + std::to_string(i); }
 
-    ast::ExprP hide(ExprRef e)
+    ExprH hide(ExprRef e)
     {
         const auto key = e.qual() + "." + e.text();
         auto it = by_name.find(key);
@@ -2646,20 +2652,20 @@ struct Hider {
         return column_ref({}, hidden(it->second), e.pos());
     }
 
-    Expected<ast::ExprP> expr(const ast::ExprP& e, bool top)
+    Expected<ExprH> expr(const ExprH& e, bool top)
     {
         if (!e) return e;
-        if (e->kind == ast::EK::column) {
+        if (e->kind() == ast::EK::column) {
             LOGOS_TRY(bool mine, from_column(*e, *fp, top));
             return mine ? hide(*e) : e;
         }
-        auto c = std::make_shared<ast::Expr>(*e);
+        auto c = std::make_shared<ast::Expr>(node_value(*e, e.doc()));
         for (auto& a: c->args) { LOGOS_TRY(a, expr(a, top)); }
         LOGOS_TRY(c->else_, expr(c->else_, top));
         LOGOS_TRY(c->filter, expr(c->filter, top));
         for (auto& o: c->agg_order) { LOGOS_TRY(o.expr, expr(o.expr, top)); }
         LOGOS_TRY(c->query, query(c->query));
-        return ast::ExprP(c);
+        return ExprH(std::move(c));
     }
 
     Expected<ast::TableRefP> table(const ast::TableRefP& t)
@@ -2808,7 +2814,7 @@ Expected<std::unique_ptr<FromJoin>> plan_from(Binder& b, const ast::Stmt& s, con
     r->from.clear();
     Hider h{&f, {}, {}};
     // WHERE: the conjuncts of the target alone.
-    std::vector<ast::ExprP> cs, own;
+    std::vector<ExprH> cs, own;
     conjuncts(s.where, cs);
     for (const auto& c: cs) {
         LOGOS_TRY(bool x, reads_from(ExprRef(c), f, true));
@@ -2868,10 +2874,11 @@ Expected<std::unique_ptr<FromJoin>> plan_from(Binder& b, const ast::Stmt& s, con
     }
     if (q->items.empty()) {
         ast::SelectItem i;
-        i.expr = std::make_shared<ast::Expr>();
-        i.expr.ast()->kind = ast::EK::literal;
-        i.expr.ast()->lit = ast::Lit::boolean;
-        i.expr.ast()->text = "true";
+        auto t = std::make_shared<ast::Expr>();
+        t->kind = ast::EK::literal;
+        t->lit = ast::Lit::boolean;
+        t->text = "true";
+        i.expr = std::move(t);
         q->items.push_back(std::move(i));
     }
     auto target = std::make_shared<ast::TableRef>();
@@ -3389,7 +3396,7 @@ Expected<void> run_update_delete(Prepared& p, Ctx& ctx)
 }
 namespace merge_ast {
 
-ast::ExprP lit(ast::Lit k, std::string text, ast::Pos pos)
+ExprH lit(ast::Lit k, std::string text, ast::Pos pos)
 {
     auto e = std::make_shared<ast::Expr>();
     e->kind = ast::EK::literal;
@@ -3399,7 +3406,7 @@ ast::ExprP lit(ast::Lit k, std::string text, ast::Pos pos)
     return e;
 }
 
-ast::ExprP binary(std::string op, ast::ExprP a, ast::ExprP b, ast::Pos pos)
+ExprH binary(std::string op, ExprH a, ExprH b, ast::Pos pos)
 {
     auto e = std::make_shared<ast::Expr>();
     e->kind = ast::EK::binary;
@@ -3409,7 +3416,7 @@ ast::ExprP binary(std::string op, ast::ExprP a, ast::ExprP b, ast::Pos pos)
     return e;
 }
 
-ast::ExprP is(std::string what, bool negated, ast::ExprP a, ast::ExprP b, ast::Pos pos)
+ExprH is(std::string what, bool negated, ExprH a, ExprH b, ast::Pos pos)
 {
     auto e = std::make_shared<ast::Expr>();
     e->kind = ast::EK::is;
@@ -3421,7 +3428,7 @@ ast::ExprP is(std::string what, bool negated, ast::ExprP a, ast::ExprP b, ast::P
     return e;
 }
 
-ast::ExprP and_(ast::ExprP a, ast::ExprP b, ast::Pos pos)
+ExprH and_(ExprH a, ExprH b, ast::Pos pos)
 {
     if (!a) return b;
     if (!b) return a;
@@ -3429,37 +3436,33 @@ ast::ExprP and_(ast::ExprP a, ast::ExprP b, ast::Pos pos)
 }
 
 // merge_action() replaced by the clause's word.
-ast::ExprP with_action(const ast::ExprP& e, std::string_view word)
+ExprH with_action(const ExprH& e, std::string_view word)
 {
-    if (!e) return e;
-    if (e->kind == ast::EK::func && e->op == "merge_action" && e->args.empty()) {
-        return lit(ast::Lit::string, std::string(word), e->pos);
-    }
-    auto c = std::make_shared<ast::Expr>(*e);
-    for (auto& a: c->args) a = with_action(a, word);
-    c->else_ = with_action(c->else_, word);
-    return c;
+    return rewrite(e, [&](const ExprH& x) -> std::optional<ExprH> {
+        if (x->kind() != ast::EK::func || x->op() != "merge_action" || !x->args().empty()) return std::nullopt;
+        return lit(ast::Lit::string, std::string(word), x->pos());
+    });
 }
 
 // The first column reference qualified by `q` (H-R1).
-const ast::Expr* find_qual(const ast::ExprP& e, std::string_view q)
+ExprRef find_qual(ExprRef e, std::string_view q)
 {
-    if (!e) return nullptr;
-    if (e->kind == ast::EK::column && e->qual == q) return e.get();
-    for (const auto& a: e->args) {
+    if (!e) return {};
+    if (e.kind() == ast::EK::column && e.qual() == q) return e;
+    for (ExprRef a: e.args()) {
         if (auto x = find_qual(a, q)) return x;
     }
-    return find_qual(e->else_, q);
+    return find_qual(e.else_(), q);
 }
 
-bool reads_qual(const ast::ExprP& e, std::string_view q)
+bool reads_qual(ExprRef e, std::string_view q)
 {
     if (!e) return false;
-    if (e->kind == ast::EK::column && e->qual == q) return true;
-    for (const auto& a: e->args) {
+    if (e.kind() == ast::EK::column && e.qual() == q) return true;
+    for (ExprRef a: e.args()) {
         if (reads_qual(a, q)) return true;
     }
-    return reads_qual(e->else_, q);
+    return reads_qual(e.else_(), q);
 }
 }   // namespace merge_ast
 
@@ -3523,14 +3526,14 @@ Expected<void> run_merge(Prepared& p, Ctx& ctx)
     for (const auto& w: s.merge_whens) {
         const std::string banned = w.match == 's' ? sq : w.match == 't' ? self : std::string{};
         if (banned.empty()) continue;
-        std::vector<ast::ExprP> es{w.cond};
+        std::vector<ExprH> es{w.cond};
         for (const auto& [n, e]: w.sets) es.push_back(e);
         for (const auto& e: w.values) es.push_back(e);
         for (const auto& e: es) {
-            if (const ast::Expr* x = find_qual(e, banned)) {
+            if (const ExprRef x = find_qual(e, banned)) {
                 auto err = sql_error_detail_hint("42P01", std::format("invalid reference to FROM-clause entry for table \"{}\"", banned),
                                                  std::format("There is an entry for table \"{}\", but it cannot be referenced from this part of the query.", banned), "");
-                if (x->pos) return Unexpected(with_position(std::move(err.error()), uint32_t(x->pos)));
+                if (x.pos()) return Unexpected(with_position(std::move(err.error()), uint32_t(x.pos())));
                 return err;
             }
         }
@@ -3566,8 +3569,8 @@ Expected<void> run_merge(Prepared& p, Ctx& ctx)
         q->items.push_back(std::move(it));
     }
     {
-        auto present = [&](bool need, const std::string& qual, const char* col, bool yes) -> ast::ExprP {
-            if (!need) return yes ? nullptr : lit(ast::Lit::boolean, "false", at);
+        auto present = [&](bool need, const std::string& qual, const char* col, bool yes) -> ExprH {
+            if (!need) return yes ? ExprH() : lit(ast::Lit::boolean, "false", at);
             return is("null", yes, column_ref(qual, col, at), nullptr, at);
         };
         auto c = std::make_shared<ast::Expr>();
@@ -3576,17 +3579,18 @@ Expected<void> run_merge(Prepared& p, Ctx& ctx)
         c->args.push_back(nullptr);
         for (size_t i = 0; i < s.merge_whens.size(); i++) {
             const auto& w = s.merge_whens[i];
-            ast::ExprP when;
+            ExprH when;
             if (w.match == 'm') when = and_(present(need_t, self, "\x01tp", true), present(need_s, sq, "\x01sp", true), at);
             else if (w.match == 't') when = present(need_t, self, "\x01tp", false);
             else when = present(need_s, sq, "\x01sp", false);
-            ast::ExprP cond;
+            ExprH cond;
             if (w.cond) {
-                cond = std::make_shared<ast::Expr>();
-                cond->kind = ast::EK::func;
-                cond->pos = w.cond->pos();
-                cond->op = "\x01merge_when";
-                cond->args = {w.cond};
+                auto f = std::make_shared<ast::Expr>();
+                f->kind = ast::EK::func;
+                f->pos = w.cond->pos();
+                f->op = "\x01merge_when";
+                f->args = {w.cond};
+                cond = std::move(f);
             }
             when = and_(when, cond, at);
             if (!when) when = lit(ast::Lit::boolean, "true", at);
@@ -3775,7 +3779,7 @@ Expected<void> run_merge(Prepared& p, Ctx& ctx)
                     ns->set_pos = w.set_pos;
                 }
                 ns->from.push_back(source_of(k));
-                ast::ExprP where;
+                ExprH where;
                 for (size_t i = 0; i < ident.size(); i++) {
                     auto l = column_ref(self, t->cols[size_t(ident[i])].name, at);
                     auto r = column_ref(sq, "\x01k" + std::to_string(i), at);

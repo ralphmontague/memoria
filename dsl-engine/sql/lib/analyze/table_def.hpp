@@ -50,7 +50,7 @@ Expected<void> check_reloptions(std::vector<std::pair<std::string, std::string>>
 Expected<void> keyable(const Table& t, const std::vector<int>& cols);
 void unqualify_checks(Table& t);
 constexpr size_t MaxIndexColumns = 32;
-ast::ExprP default_of(const ast::ExprP& e);
+ExprH default_of(const ExprH& e);
 std::string type_sql(const StoreAccess& st, SqlType t, uint64_t domain);
 std::string part_spec_sql(const ast::PartSpecDef& spec);
 Expected<StmtP> expand_like(StoreAccess& st, const Stmt& s);
@@ -148,7 +148,7 @@ const Row& rel_row(const PartTree& tree, uint64_t from, uint64_t to, const Row& 
 std::shared_ptr<const ast::PartSpecDef> renamed_part_spec(const ast::PartSpecDef& spec, std::string_view from, const std::string& to);
 bool part_spec_reads(const ast::PartSpecDef& spec, std::string_view col);
 Expected<std::string> partition_key_user(StoreAccess& st, const Table& t, std::string_view col);
-ast::ExprP domain_check_over(const ast::ExprP& check, const std::string& col);
+ExprH domain_check_over(const ExprH& check, const std::string& col);
 std::chrono::milliseconds timeout_of(std::string_view t);
 
 Expected<void> apply_alter_body(Table& t, const Stmt& s, const TypeScope* scope);

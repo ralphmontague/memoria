@@ -175,7 +175,7 @@ Expected<Sequence> sequence_of(std::span<const ast::SeqOpt> opts, const Sequence
     return s;
 }
 
-ast::ExprP nextval_default(std::string_view shown)
+ExprH nextval_default(std::string_view shown)
 {
     auto lit = std::make_shared<ast::Expr>();
     lit->kind = ast::EK::literal;

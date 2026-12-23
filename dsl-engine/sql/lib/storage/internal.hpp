@@ -1682,7 +1682,7 @@ struct Storage::Impl {
 
     // A sequence's column default: nextval of its name, qualified but in public or the
     // session's temporary schema (PostgreSQL's regclass output, the default search path).
-    ast::ExprP seq_default_of(const Sequence& q)
+    ExprH seq_default_of(const Sequence& q)
     {
         std::string schema;
         for (const auto& [n, o]: wcat().schemas) {
@@ -3609,8 +3609,8 @@ struct Storage::Impl {
         const auto& d = *stmts[0]->policy;
         pol.using_ = d.using_text;
         pol.check = d.check_text;
-        pol.using_expr = d.using_.ast();
-        pol.check_expr = d.check.ast();
+        pol.using_expr = d.using_;
+        pol.check_expr = d.check;
         if (o.def) {   // M3 Q4: its expressions made from the tree once all is loaded
             LOGOS_TRY(auto c, storage_impl::copy_def(o.def));
             pol.def = std::make_shared<const lw::WritCtr>(std::move(c));

@@ -99,8 +99,8 @@ std::vector<std::pair<uint64_t, std::string>> ts_literal_dependents(Storage& st,
         if (std::ranges::none_of(l3::expression_texts(*t), names_it)) continue;
         bool column = false;
         for (const auto& col: t->cols) {
-            const ast::Expr* x = col.generated ? col.generated.get() : col.default_.get();
-            if (x && names_it(expr_sql_text(*x))) {
+            const ExprRef x = col.generated ? ExprRef(col.generated) : ExprRef(col.default_);
+            if (x && names_it(expr_sql_text(x))) {
                 out.emplace_back(t->oid, std::format("column {} of table {} depends on {}", col.name, t->name, target));
                 column = true;
             }

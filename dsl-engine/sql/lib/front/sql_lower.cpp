@@ -285,10 +285,10 @@ private:
     }
 
     // S6c: a stored expression (a DEFAULT, a CHECK, ...): its root keeps its text as written.
-    ExprP stored(AnyVal n)
+    ExprH stored(AnyVal n)
     {
         auto e = expr(n);
-        if (e) e.ast()->src = std::make_shared<const std::string>(text(n));
+        if (e) e.ast()->src = std::make_shared<const std::string>(text(n));   // a DDL's: an AST node, the statement's own
         return e;
     }
 
@@ -1391,7 +1391,7 @@ private:
         const auto spec = lower(text_of(get(n, T::OP)));
         AnyVal a = get(n, T::ARGS);
         std::vector<ExprH> strs;
-        ExprP chars;
+        ExprH chars;
         if (!has(a, T::VALUE)) {
             strs = exprs(get(a, T::ARGS));
         }
@@ -1469,14 +1469,15 @@ private:
             // read as a's IN list (or IN query). gram.y's position(b_expr IN b_expr) has
             // no other reading, and no function position takes one argument: s is the
             // list's one item (a scalar subquery).
-            ExprP in = std::move(args[0]);
-            ExprP s;
+            ExprP in = args[0].ast();   // the statement's own node
+            ExprH s;
             if (in->kind == EK::in_list) {
-                s = std::move(in->args[1]);
+                s = in->args[1];
             }
             else {
-                s = node(EK::subquery, in->pos).ast();
-                s->query = std::move(in->query);
+                auto q = node(EK::subquery, in->pos).ast();
+                q->query = in->query;
+                s = std::move(q);
             }
             auto e = func("position", p, {std::move(s), std::move(in->args[0])});   // as the tail's: (s, a)
             e->sql_syntax = true;
@@ -2214,7 +2215,7 @@ private:
                 if (has(c, T::RHS)) {
                     // G15: a key's COLLATE: the column's or the expression's under it.
                     ExprP base;
-                    if (has(c, T::VALUE)) base = expr(get(c, T::VALUE));
+                    if (has(c, T::VALUE)) base = expr(get(c, T::VALUE)).ast();
                     else {
                         base = node(EK::column, pos(get(c, T::NAME))).ast();
                         base->text = ident(get(c, T::NAME));
@@ -3596,7 +3597,7 @@ private:
                 }
                 std::vector<std::string> path;
                 for (AnyVal f: items_of(get(i, T::TARGET))) path.push_back(ident(f));
-                auto e = field_assignment(base, path, 0, value, pos(get(i, T::NAME)));
+                auto e = field_assignment(base, path, 0, value.ast(), pos(get(i, T::NAME)));
                 if (prev != r.end()) {
                     prev->second = e;
                     continue;
@@ -3617,7 +3618,7 @@ private:
         if (code_of(t) == T::CONFLICT_COLS) {
             for (AnyVal k: items_of(get(t, T::COLS))) {
                 ExprP x;
-                if (has(k, T::VALUE)) x = expr(get(k, T::VALUE));
+                if (has(k, T::VALUE)) x = expr(get(k, T::VALUE)).ast();
                 if (has(k, T::RHS)) {   // COLLATE: the key's expression under it
                     ExprP base = x;
                     if (!base) {
@@ -3676,7 +3677,7 @@ private:
             }
             last = 1;
         }
-        void check(ExprP e, std::string name)
+        void check(ExprH e, std::string name)
         {
             checks.push_back(CheckDef{std::move(name), std::move(e)});
             last = 2;

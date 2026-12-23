@@ -1006,7 +1006,7 @@ std::vector<IndexRow> index_rows(StoreAccess& st, const SessionCatalog::Contents
         Binder binder(st, bp, pts);
         for (size_t k = 0; k < ix->cols.size(); k++) {
             const int col = ix->cols[k];
-            const ast::Expr* e = k < ix->exprs.size() ? ix->exprs[k].get() : nullptr;
+            ExprRef e = k < ix->exprs.size() ? ExprRef(ix->exprs[k]) : ExprRef();
             if (!e) {
                 row.cols.push_back(t->cols[size_t(col)].name);
                 row.attnums.push_back(attnum_of(*t, size_t(col)));
@@ -1014,12 +1014,12 @@ std::vector<IndexRow> index_rows(StoreAccess& st, const SessionCatalog::Contents
                 row.types.push_back(t->cols[size_t(col)].type);
                 continue;
             }
-            if (e->kind == ast::EK::collate) {
+            if (e.kind() == ast::EK::collate) {
                 // G15: a key under a collation: PostgreSQL's column (or expression) and indcollation.
-                const ExprRef in = e->args[0];
+                const ExprRef in = e.args()[0];
                 const bool column = in.kind() == ast::EK::column && in.qual().empty() && t->find(in.text()) >= 0;
                 const auto xi = expr_sql(in);
-                const auto coll = " COLLATE " + (collation_named(e->text, &st.catalog()) ? collation_shown(*collation_named(e->text, &st.catalog())) : sql_ident(e->text));
+                const auto coll = " COLLATE " + (collation_named(e.text(), &st.catalog()) ? collation_shown(*collation_named(e.text(), &st.catalog())) : sql_ident(e.text()));
                 if (column) {
                     const auto c = size_t(t->find(in.text()));
                     row.cols.push_back(t->cols[c].name);
@@ -1034,19 +1034,19 @@ std::vector<IndexRow> index_rows(StoreAccess& st, const SessionCatalog::Contents
                 row.key_text.resize(k);
                 row.key_text.push_back(xi);
                 row.exprs += (row.exprs.empty() ? "" : ", ") + xi;
-                auto b = binder.bind_index_part(*e, *t, false, false);
+                auto b = binder.bind_index_part(e, *t, false, false);
                 row.types.push_back(b ? (*b)->type : SqlType{TypeId::text});
                 continue;
             }
             // PostgreSQL's: attnum 0; the column named by FigureIndexColname.
-            row.cols.push_back(e->kind == ast::EK::func ? e->op : "expr");
+            row.cols.push_back(e.kind() == ast::EK::func ? e.op() : "expr");
             row.attnums.push_back(0);
-            const auto x = expr_sql(*e);
-            row.keys.push_back(e->kind == ast::EK::func ? x : "(" + x + ")");
+            const auto x = expr_sql(e);
+            row.keys.push_back(e.kind() == ast::EK::func ? x : "(" + x + ")");
             row.key_text.resize(k);
             row.key_text.push_back(x);
             row.exprs += (row.exprs.empty() ? "" : ", ") + x;
-            auto b = binder.bind_index_part(*e, *t, false, false);
+            auto b = binder.bind_index_part(e, *t, false, false);
             row.types.push_back(b ? (*b)->type : SqlType{TypeId::text});
         }
         for (int col: ix->include) {   // PB4
