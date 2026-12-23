@@ -120,13 +120,16 @@ covers both conditions:
   kept (SWMR keeps it to roll back the last consistency point, which QUEUE mode cannot: its
   blocks may be reused).
 
-**The queue on disk.** In memory the queue is a list of (S, blocks). A consistency point
+**The queue on disk.** (Replaced 2026-12-22 by docs/oltp-eviction-queue-design.md: the queue is
+a container of the snapshot again, with its newest entries in the superblock.) In memory the queue is a list of (S, blocks). A consistency point
 writes the entries not yet released, its own included, into the counters area of its header
 slot: QUEUE mode has no counters, and SWMR's two areas (A10) hold an entry for every block of
 the file, so the queue always fits, its write allocates nothing, and the area the other
-slot's header vouches for is never touched. (The first draft had a chain of allocated blocks;
-allocating them in prepare() would change the allocation map, whose copies are queued
-entries again.) Each entry is a block's raw allocation metadata; the header holds the
+slot's header vouches for is never touched. (Corrected 2026-12-22. The skeleton kept the queue in a
+`Vector<UBigInt>` container of the snapshot, and "The skeleton today" says this design
+keeps it. This paragraph dropped it without saying so, and the user had not been told. The
+reason given here, that allocating the queue's blocks in prepare() changes the allocation
+map, was wrong: the blocks come from the pool's reserve, as the map's own nodes do.) Each entry is a block's raw allocation metadata; the header holds the
 area's position and the number of entries. At open there are no readers and every entry is
 at or before the consistency point opened: the first commit releases them all.
 
@@ -369,8 +372,8 @@ commit S is reached by the snapshots in [B, S) only, never by a header the store
   new block (a first version used the map, and its pool, and was wrong both ways: unsafe
   when a reader older than a later consistency point held a young block, useless in a
   store that reuses its positions).
-- **Y4.** A consistency point writes the young entries into its header's area with the
-  others; after an open they are old entries. `copy_to` writes both. `check()` and
+- **Y4.** A consistency point writes the young entries with the others. They stay young entries
+  after it (docs/oltp-eviction-queue-design.md, E3). `copy_to` writes both. `check()` and
   `eviction_queue_blocks()` count both.
 - **Y5.** A snapshot older than the last young entry released is not readable
   (`ISWMRStore::open(id)` over QUEUE: "no longer readable"); the store drops such
@@ -399,6 +402,30 @@ between consistency points, and a reopened image has no young entries).
   inclusive, O7 off → on): `every10` 494,976,786 → 485,701,203 (-1.9%); `no` 440,091,026 →
   476,433,912 (+8.2%): without consistency points nothing was released before, the work
   piled up in the queue; now each commit frees what the one before replaced.
+
+## The writer's read snapshots (2026-12-22)
+
+- **What they were.** `init_snapshot()` opened two read-only snapshots at every begin, SWMR's: the
+  head's and the last consistency point's, for their allocation maps. In COUNTERS mode
+  `remove_block()` asks both when a freed block may be reused. QUEUE mode never read the
+  consistency point's, and asked the head's only whether a block was born in the transaction.
+- **Now** QUEUE mode opens neither. `queue_unref_block()` has the answer in the block's
+  references (`QueueRefs::born`). The release of the queue does not depend on them: the head and
+  the last two consistency points count as live by themselves (`oldest_live_sequence()`).
+- **One change of behaviour.** The blocks of the pool a commit leaves are allocated in its map.
+  A block taken from them and freed in the same transaction looked committed and waited in the
+  queue. Now it returns to the pool at once, as P3 says. Nothing but the writer reaches it: the
+  head and the consistency point have its position in their pools, not in their trees.
+- **Tests.** `model.store.oltp.born_and_freed`. Before the change was made, a build that compared
+  both answers ran the model and unit tests (929,000 freed blocks): every block that was not born
+  in the transaction was allocated in the head's map; 87,000 born ones were too, the case above.
+- **Costs** (one row appended a transaction, `Map<BigInt, BigInt>`, tmpfs, `build/release`, a CPU
+  heap; instructions by `perf stat`):
+
+  | consistency point | instructions a commit | commits a second |
+  |---|---|---|
+  | none | 244,396 → 213,774 (-12.5%) | 55,800 → 64,000 |
+  | every commit | 266,449 → 244,501 (-8.2%) | 36,100 → 39,300 |
 
 ## Open
 
@@ -496,7 +523,8 @@ between consistency points, and a reopened image has no young entries).
   synchronous), and `modify()` rolls back on a throw.
 - T5, 2026-12-07: datascope detects an OLTP store (`is_oltp_store()`, kind `oltp`) and reads
   it as SWMR's CowLite: the head's snapshot, its containers and nodes, `checks`; the
-  `superblocks` relation has `reclamation`, `eviction_queue_pos`, `eviction_queue_size`
+  `superblocks` relation has `reclamation`, `eviction_queue_pos` (`eviction_queue_root` since 2026-12-22),
+  `eviction_queue_size`
   (`SWMRSuperblockInfo` too). `store_relations.oltp_store` over the fixture's OLTP store. The
   costs are T2's (P8).
 - T6, 2026-12-07: `set_async()` (T2: `sync_commits`, AUTO makes every commit a consistency

@@ -76,6 +76,10 @@ the program, before -> after: CowLite 3,580,616,343 -> 3,341,183,358 (-6.7%), OL
 check that compared the counted L with a fresh one at every call passed the store tests
 and the pool tests with an 8 GiB store (`MEMORIA_POOL_STORE_MB=8192`).
 
+In QUEUE mode the store keeps L of the last commit's map for the next writer (2026-12-22), which
+opens the map only when it changes it. A small commit takes its blocks from the pool, gives the
+released ones to it, and does not read the map at all.
+
 The map's nodes and the BlockMap's nodes are 4 KiB, so system allocations are at level 0. A
 request of level k > 0 comes from a container with larger nodes and is ordinary.
 
@@ -123,6 +127,11 @@ blocks (`AllocationPool::set_refill_target()`, `refill_units()`). It is for test
 near its minimum and every bound above is exercised.
 
 ## Frees
+
+In QUEUE mode (the OLTP store) `remove_block()` asks no map: a block born in the snapshot goes
+back to the pool, a committed one to the eviction queue (docs/oltp-store-design.md, P3 and "The
+writer's read snapshots"). prepare() gives the blocks the queue releases to the pool while it has
+slots, and frees the rest in the map (docs/oltp-eviction-queue-design.md, E9). The rest of this section is COUNTERS mode.
 
 `remove_block()` frees a block whose last reference is gone. A block free in the head's map
 (allocated in this snapshot after a refill) goes back to the pool. A block allocated in the head

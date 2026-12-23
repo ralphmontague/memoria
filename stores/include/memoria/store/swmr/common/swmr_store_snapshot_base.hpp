@@ -27,6 +27,7 @@
 
 
 #include <memoria/api/map/map_api.hpp>
+#include <memoria/api/vector/vector_api.hpp>
 #include <memoria/api/allocation_map/allocation_map_api.hpp>
 #include <memoria/core/packed/sseq/packed_allocation_map.hpp>
 
@@ -40,6 +41,8 @@
 
 #include <memoria/core/tools/uid_256.hpp>
 
+#include <algorithm>
+
 
 namespace memoria {
 
@@ -49,6 +52,7 @@ using swmr::DirectoryCtrID;
 using swmr::AllocationMapCtrID;
 using swmr::HistoryCtrID;
 using swmr::BlockMapCtrID;
+using swmr::EvictionQueueCtrID;
 
 
 template <typename Profile>
@@ -119,6 +123,11 @@ protected:
     using HistoryCtrType    = Map<SnapshotID, SnapshotMetadataDT<DataTypeFromProfile<ApiProfileT>>>;
     using HistoryCtr        = ICtrApi<HistoryCtrType, ApiProfileT>;
 
+    // QUEUE (docs/oltp-eviction-queue-design.md): raw allocation metadata
+    // and the markers of the batches.
+    using EvictionQueueCtrType = Vector<UBigInt>;
+    using EvictionQueueCtr  = ICtrApi<EvictionQueueCtrType, ApiProfileT>;
+
     static constexpr int32_t BASIC_BLOCK_SIZE            = Store::BASIC_BLOCK_SIZE;
     static constexpr int32_t SUPERBLOCK_SIZE             = BASIC_BLOCK_SIZE;
     static constexpr size_t  HEADER_SIZE                 = Store::HEADER_SIZE;
@@ -147,6 +156,8 @@ protected:
     CtrSharedPtr<DirectoryCtr>      directory_ctr_;
     CtrSharedPtr<AllocationMapCtr>  allocation_map_ctr_;
     CtrSharedPtr<HistoryCtr>        history_ctr_;
+    // QUEUE: opened when it is asked for.
+    CtrSharedPtr<EvictionQueueCtr>  eviction_queue_ctr_;
 
     ReferenceCounterDelegate<Profile>* refcounter_delegate_;
 
@@ -355,9 +366,30 @@ public:
         {
             return ChildRef<BlockID>(sb->blockmap_root_id(), sb->blockmap_root_hash());
         }
-        else if (directory_ctr_)
+        else if (MMA_UNLIKELY(ctr_id == EvictionQueueCtrID))
         {
-            auto iter = directory_ctr_->find(ctr_id);
+            return ChildRef<BlockID>(sb->evc_root_id(), sb->evc_root_hash());
+        }
+        for (const auto& e: sb->hot_root_entries()) {
+            if (e.ctr_id == ctr_id) {
+                return ChildRef<BlockID>(e.root, e.hash);
+            }
+        }
+        return directory_ref(ctr_id);
+    }
+
+    // The directory; a writer opens it at its first use.
+    virtual CtrSharedPtr<DirectoryCtr> directory_ctr() {
+        return directory_ctr_;
+    }
+
+    // The root the directory has for a user container, null for none (none,
+    // or a hot one, docs/hot-roots.md). A writer has the last ones at hand.
+    virtual ChildRef<BlockID> directory_ref(const CtrID& ctr_id)
+    {
+        if (auto directory = directory_ctr())
+        {
+            auto iter = directory->find(ctr_id);
 
             if (iter->is_found(ctr_id))
             {
@@ -381,37 +413,36 @@ public:
         MEMORIA_MAKE_GENERIC_ERROR("set_root_legacy() is not implemented for ReadOnly commits").do_throw();
     }
 
-    virtual bool has_root_legacy(const CtrID& ctr_id)
+    virtual bool has_root_legacy(const CtrID& ctr_id) {
+        return root_ref(ctr_id).id().is_set();
+    }
+
+    // The user containers with their roots, fn(CtrID, BlockID), in the order
+    // of their IDs: the directory's and the hot ones (docs/hot-roots.md).
+    template <typename Fn>
+    void for_each_user_root(Fn&& fn)
     {
         auto sb = get_superblock();
+        std::vector<std::pair<CtrID, BlockID>> hot;
+        for (const auto& e: sb->hot_root_entries()) {
+            hot.emplace_back(e.ctr_id, e.root);
+        }
+        std::sort(hot.begin(), hot.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
 
-        if (MMA_UNLIKELY(ctr_id == DirectoryCtrID))
+        auto next = hot.begin();
+        if (auto directory = directory_ctr())
         {
-            return sb->directory_root_id().is_set();
+            directory->for_each([&](auto ctr_name, auto root_id) {
+                const CtrID id = ctr_name;
+                for (; next != hot.end() && next->first < id; ++next) {
+                    fn(next->first, next->second);
+                }
+                fn(id, BlockID(root_id));
+            });
         }
-        else if (MMA_UNLIKELY(ctr_id == AllocationMapCtrID))
-        {
-            return sb->allocator_root_id().is_set();
+        for (; next != hot.end(); ++next) {
+            fn(next->first, next->second);
         }
-        else if (MMA_UNLIKELY(ctr_id == HistoryCtrID))
-        {
-            return sb->history_root_id().is_set();
-        }
-        else if (MMA_UNLIKELY(ctr_id == BlockMapCtrID))
-        {
-            return sb->blockmap_root_id().is_set();
-        }
-        else if (directory_ctr_)
-        {
-            auto iter = directory_ctr_->find(ctr_id);
-
-            if (iter->is_found(ctr_id))
-            {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     virtual CtrID createCtrName() {
@@ -457,7 +488,8 @@ public:
     // them.
     static bool is_system_ctr_id(const CtrID& ctr_id) noexcept {
         return ctr_id == DirectoryCtrID || ctr_id == AllocationMapCtrID ||
-               ctr_id == HistoryCtrID || ctr_id == BlockMapCtrID;
+               ctr_id == HistoryCtrID || ctr_id == BlockMapCtrID ||
+               ctr_id == EvictionQueueCtrID;
     }
 
     static void check_user_ctr_id(const CtrID& ctr_id, const char* what)
@@ -535,7 +567,12 @@ public:
         };
 
         enter(DirectoryCtrID);
-        directory_ctr_->check(consumer);
+        directory_ctr()->check(consumer);
+        for (const auto& e: get_superblock()->hot_root_entries()) {
+            if (directory_ref(e.ctr_id).id().is_set()) {
+                consumer(CheckSeverity::ERROR, format_u8("The hot container {} is in the directory too", e.ctr_id));
+            }
+        }
 
         // A QUEUE store has no history container.
         init_history_ctr();
@@ -548,13 +585,19 @@ public:
         init_allocator_ctr();
         allocation_map_ctr_->check(consumer);
 
+        init_eviction_queue_ctr();
+        if (eviction_queue_ctr_) {
+            enter(EvictionQueueCtrID);
+            eviction_queue_ctr_->check(consumer);
+        }
+
         enter(Optional<CtrID>{});
         check_allocation_pool(consumer);
 
         enter(BlockMapCtrID);
         check_profile_ctrs(consumer);
 
-        directory_ctr_->for_each([&](auto ctr_name, auto block_id){
+        for_each_user_root([&](const CtrID& ctr_name, const BlockID& block_id){
           auto block = this->get_block_legacy(block_id);
 
           auto ctr_intf = ProfileMetadata<Profile>::local()
@@ -622,7 +665,7 @@ public:
             );
         }
 
-        directory_ctr_->for_each([&](auto ctr_name, auto root_id){
+        for_each_user_root([&](const CtrID& ctr_name, const BlockID& root_id){
           auto block = get_block_legacy(root_id);
 
           auto ctr_hash   = block->ctr_type_hash();
@@ -691,7 +734,7 @@ public:
     {
         std::vector<CtrID> names;
 
-        directory_ctr_->for_each([&](auto ctr_name, auto block_id){
+        const_cast<SWMRStoreSnapshotBase*>(this)->for_each_user_root([&](const CtrID& ctr_name, const BlockID& block_id){
           names.push_back(ctr_name);
         });
         return std::move(names);
@@ -802,12 +845,19 @@ public:
         auto sb = get_superblock();
 
         traverse_ctr(sb->directory_root_id(), handler);
+        for (const auto& e: sb->hot_root_entries()) {
+            traverse_ctr(e.root, handler);
+        }
 
         traverse_ctr(sb->history_root_id(), handler);
         traverse_ctr(sb->allocator_root_id(), handler);
 
         if (get_superblock()->blockmap_root_id().is_set()) {
             traverse_ctr(sb->blockmap_root_id(), handler);
+        }
+
+        if (sb->evc_root_id().is_set()) {
+            traverse_ctr(sb->evc_root_id(), handler);
         }
     }
 
@@ -837,7 +887,7 @@ public:
         {
             traverse_ctr_cow_tree(sb->directory_root_id(), vb, visitor, GraphVisitor::CtrType::DIRECTORY);
 
-            directory_ctr_->for_each([&](auto ctr_name, auto root_id){
+            for_each_user_root([&](const CtrID& ctr_name, const BlockID& root_id){
                 traverse_ctr_cow_tree(root_id, vb, visitor, GraphVisitor::CtrType::DATA);
             });
         }
@@ -891,9 +941,9 @@ public:
         auto ref = from_root_id(root_block_id);
         // Loaded data: a superblock's root may be a real block of another
         // container (a damaged ID); called through CtrName's interface it
-        // crashed.
-        using CtrApiT = ICtrApi<CtrName, ApiProfileT>;
-        if (MMA_UNLIKELY(!ref || !dynamic_cast<CtrApiT*>(ref.get()))) {
+        // crashed. By the type's hash: a dynamic_cast to the interface cost
+        // 4,700 instructions, twice a commit.
+        if (MMA_UNLIKELY(!ref || !ref->is_castable_to(TypeHashV<CtrName>))) {
             throw_error(make_error(ErrorCode::CORRUPT_DATA,
                 "The root {} is not of a container of the expected type", root_block_id));
         }
@@ -955,6 +1005,94 @@ public:
                 history_ctr_->internal_detouch_from_store();
             }
         }
+    }
+
+    // Null when the queue has never left the superblock.
+    void init_eviction_queue_ctr()
+    {
+        if (!eviction_queue_ctr_)
+        {
+            auto sb = get_superblock();
+            if (sb->evc_root_id().is_set()) {
+                eviction_queue_ctr_ = this->template internal_find_by_root_typed<EvictionQueueCtrType>(
+                            sb->evc_root_id(), sb->evc_root_hash());
+            }
+        }
+    }
+
+    // Loaded data: the header of a batch in the eviction queue's vector.
+    void check_eviction_batch(const uint64_t* header, bool young)
+    {
+        const uint64_t kind = header[0] & SWMREvictionTail::MARKER_MASK;
+        if (MMA_UNLIKELY(kind != (young ? SWMREvictionTail::YOUNG : SWMREvictionTail::OLD) ||
+                         header[2] == 0 || header[2] > SWMREvictionTail::BATCH)) {
+            throw_error(make_error(ErrorCode::CORRUPT_DATA,
+                "The eviction queue of snapshot {}: not a batch's header in the vector: {:x} {} {}",
+                snapshot_id(), header[0], header[1], header[2]));
+        }
+    }
+
+    // QUEUE: fn(sequence, after, young, raw entry) for every block that
+    // waits in this snapshot's eviction queue: the vector's batches, then the
+    // groups of the tail. Loaded data: a vector that is not what the
+    // superblock says is CORRUPT_DATA.
+    template <typename Fn>
+    void for_each_eviction(Fn&& fn)
+    {
+        auto sb = get_superblock();
+        const SWMREvictionTail& tail = sb->evc_tail();
+        if (tail.stored() > 0)
+        {
+            auto corrupt = [&](const char* what) {
+                throw_error(make_error(ErrorCode::CORRUPT_DATA, "The eviction queue of snapshot {}: {}", snapshot_id(), what));
+            };
+            init_eviction_queue_ctr();
+            if (!eviction_queue_ctr_) {
+                corrupt("its superblock has no root of the vector");
+            }
+            if (eviction_queue_ctr_->size() != static_cast<CtrSizeT>(tail.stored_words())) {
+                corrupt("the vector does not have the words its superblock counts");
+            }
+
+            // The young section, then the old one, their batches.
+            bool young = tail.section(true).words > 0;
+            uint64_t header[SWMREvictionTail::BATCH_HEADER]{};
+            uint64_t header_words{}, left{}, words{}, blocks{}, l0{};
+            eviction_queue_ctr_->first_entry()->for_each_remaining([&](uint64_t word) {
+                const auto& section = tail.section(young);
+                words++;
+                if (left > 0) {
+                    left--;
+                    blocks++;
+                    l0 += AllocationMetadataT::from_raw(word).size1();
+                    fn(header[0] >> SWMREvictionTail::MARKER_BITS, header[1], young, word);
+                }
+                else {
+                    header[header_words++] = word;
+                    if (header_words == SWMREvictionTail::BATCH_HEADER) {
+                        header_words = 0;
+                        left = header[2];
+                        check_eviction_batch(header, young);
+                        if (blocks == 0 && (header[0] >> SWMREvictionTail::MARKER_BITS != section.front_sequence ||
+                                            header[1] != section.front_after || left != section.front_blocks)) {
+                            corrupt("the first batch is not the one its superblock has");
+                        }
+                    }
+                }
+                if (words == section.words) {
+                    if (header_words > 0 || left > 0 || blocks != section.blocks || l0 != section.l0) {
+                        corrupt("the vector does not have the entries its superblock counts");
+                    }
+                    young = false;
+                    words = blocks = l0 = 0;
+                }
+            });
+        }
+        tail.for_each([&](const SWMREvictionTail::Group& group) {
+            for (uint64_t raw: group.blocks) {
+                fn(group.sequence, group.after, group.young, raw);
+            }
+        });
     }
 
     Optional<int64_t> find_root(const SnapshotID& snapshot_id) {
@@ -1447,6 +1585,7 @@ public:
             {AllocationMapCtrID, "allocator"},
             {HistoryCtrID, "history"},
             {BlockMapCtrID, "blockmap"},
+            {EvictionQueueCtrID, "eviction_queue"},
         };
 
         for (auto& [id, kind]: system) {
@@ -1456,12 +1595,9 @@ public:
             }
         }
 
-        if (directory_ctr_) {
-            directory_ctr_->for_each([&](auto ctr_name, auto root_id){
-                CtrID id = ctr_name;
-                roots.push_back(Root{root_id, id.to_u8(), U8String{}});
-            });
-        }
+        for_each_user_root([&](const CtrID& id, const BlockID& root_id){
+            roots.push_back(Root{root_id, id.to_u8(), U8String{}});
+        });
 
         VisitedBlocks all_roots;
         for (auto& r: roots) {

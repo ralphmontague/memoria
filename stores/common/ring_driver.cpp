@@ -279,6 +279,10 @@ RingDriver::~RingDriver() noexcept
     }
 }
 
+bool RingDriver::synchronous() const noexcept {
+    return !io::IoRing::current();
+}
+
 void RingDriver::start(IoTransfer& t)
 {
     io::IoRing* ring = io::IoRing::current();

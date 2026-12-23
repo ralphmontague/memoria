@@ -40,6 +40,13 @@
 
 #include <memoria/api/allocation_map/allocation_map_api.hpp>
 #include <memoria/store/swmr/common/allocation_pool.hpp>
+#include <memoria/store/swmr/common/eviction_tail.hpp>
+#include <memoria/store/swmr/common/hot_roots.hpp>
+
+#include <charconv>
+#include <cstring>
+#include <string>
+#include <string_view>
 
 
 namespace memoria {
@@ -81,8 +88,13 @@ public:
     // 11 (2026-12-16): the two-phase prepare's mark; an OLTP store keeps its
     // previous consistency point (docs/msqld-cluster-design.md, CL2): every
     // file of this format protects CP2, so it opens.
+    // 12 (2026-12-22): the eviction queue is a vector of the snapshot, its
+    // newest entries in the snapshot's superblock; an OLTP store has no
+    // counters run (docs/oltp-eviction-queue-design.md).
+    // 13 (2026-12-22): the roots of an OLTP store's hot containers in the
+    // snapshot's superblock (docs/hot-roots.md).
     // Older files are refused (no migration).
-    static constexpr uint64_t VERSION = 11;
+    static constexpr uint64_t VERSION = 13;
 
     // A counters run a growth replaced (G4): allocated until the prepare()
     // of consistency point `cp` frees it. Zero blocks: none.
@@ -103,10 +115,19 @@ public:
     using SnapshotID   = ApiProfileSnapshotID<ApiProfile<Profile>>;
     using SequenceID = uint64_t;
     using CtrSizeT   = ProfileCtrSizeT<Profile>;
+    using HotRoots   = SWMRHotRoots<ApiProfileCtrID<ApiProfile<Profile>>, BlockID>;
 
     using AllocationMetadataT = AllocationMetadata<ApiProfile<Profile>>;
 
     static constexpr size_t METADATA_SIZE = 1536;
+    // QUEUE: the end of a snapshot's own metadata area has the hot roots
+    // (docs/hot-roots.md) and the eviction queue's tail
+    // (docs/oltp-eviction-queue-design.md, E2); the document there is the
+    // branch's name, `main`. A header slot's copy has the store's parameters
+    // over the whole area.
+    static constexpr size_t EVC_TAIL_OFFSET = METADATA_SIZE - SWMREvictionTail::SIZE;
+    static constexpr size_t QUEUE_METADATA_SIZE = EVC_TAIL_OFFSET - sizeof(HotRoots);
+    static_assert(QUEUE_METADATA_SIZE % 8 == 0 && QUEUE_METADATA_SIZE < EVC_TAIL_OFFSET);
     static constexpr int32_t ALLOCATION_MAP_LEVELS = ICtrApi<AllocationMap, ApiProfile<Profile>>::LEVELS;
 
 private:
@@ -120,11 +141,11 @@ private:
     // stands.
     uint64_t check_word_;
 
-    // 336 bytes: with the check word, the retired counters runs, the block
-    // ID counter, the roots' hashes and the prepared mark (CL2) the
-    // superblock stays within its 4 KiB (the description is under 300
-    // characters).
-    char magic_buffer_[336];
+    // 304 bytes: with the check word, the retired counters runs, the block
+    // ID counter, the roots' hashes, the prepared mark (CL2) and the eviction
+    // queue's root the superblock stays within its 4 KiB (the description is
+    // under 300 characters).
+    char magic_buffer_[304];
     SequenceID sequence_id_;
     SequenceID consistency_point_sequence_id_;
     SnapshotID snapshot_id_;
@@ -152,10 +173,10 @@ private:
     SWMRStoreStatus store_status_;
 
     SWMRReclamation reclamation_;
-    // QUEUE: the eviction queue's entries a consistency point left
-    // unreleased, in the counters area of its header slot (the position of
-    // the first block, the number of entries).
-    uint64_t evc_queue_file_pos_;
+    // QUEUE: the eviction queue's vector and its root's seal, the number of
+    // the queue's blocks with the tail's (docs/oltp-eviction-queue-design.md).
+    BlockID evc_root_id_;
+    Hash128 evc_root_hash_;
     uint64_t evc_queue_size_;
 
     // The counters runs growths replaced (docs/swmr-file-growth-design.md, G4).
@@ -172,7 +193,7 @@ private:
 
     AllocationPoolData<216> allocation_pool_data_;
 
-    uint8_t metadata_[METADATA_SIZE];
+    alignas(8) uint8_t metadata_[METADATA_SIZE];
 
 public:
     SWMRSuperblock()  = default;
@@ -196,21 +217,25 @@ public:
     BlockID& directory_root_id()  {return directory_root_id_;}
     BlockID& allocator_root_id()  {return allocator_root_id_;}
     BlockID& blockmap_root_id()   {return blockmap_root_id_;}
+    BlockID& evc_root_id()        {return evc_root_id_;}
 
     const BlockID& history_root_id() const    {return history_root_id_;}
     const BlockID& directory_root_id() const  {return directory_root_id_;}
     const BlockID& allocator_root_id() const  {return allocator_root_id_;}
     const BlockID& blockmap_root_id() const  {return blockmap_root_id_;}
+    const BlockID& evc_root_id() const       {return evc_root_id_;}
 
     Hash128& history_root_hash()    {return history_root_hash_;}
     Hash128& directory_root_hash()  {return directory_root_hash_;}
     Hash128& allocator_root_hash()  {return allocator_root_hash_;}
     Hash128& blockmap_root_hash()   {return blockmap_root_hash_;}
+    Hash128& evc_root_hash()        {return evc_root_hash_;}
 
     const Hash128& history_root_hash() const    {return history_root_hash_;}
     const Hash128& directory_root_hash() const  {return directory_root_hash_;}
     const Hash128& allocator_root_hash() const  {return allocator_root_hash_;}
     const Hash128& blockmap_root_hash() const   {return blockmap_root_hash_;}
+    const Hash128& evc_root_hash() const        {return evc_root_hash_;}
 
     auto& allocation_pool_data() {
         return allocation_pool_data_;
@@ -311,12 +336,35 @@ public:
     const UUID& prepared_mark() const  {return prepared_mark_;}
     void set_prepared_mark(const UUID& mark)  {prepared_mark_ = mark;}
 
-    uint64_t evc_queue_file_pos() const  {return evc_queue_file_pos_;}
-    uint64_t evc_queue_size() const  {return evc_queue_size_;}
-    void set_evc_queue(uint64_t file_pos, uint64_t size)  {
-        evc_queue_file_pos_ = file_pos;
-        evc_queue_size_ = size;
+    // QUEUE: the eviction queue's tail, in a snapshot's own superblock only.
+    SWMREvictionTail& evc_tail() noexcept {
+        return *ptr_cast<SWMREvictionTail>(metadata_ + EVC_TAIL_OFFSET);
     }
+    const SWMREvictionTail& evc_tail() const noexcept {
+        return *ptr_cast<const SWMREvictionTail>(metadata_ + EVC_TAIL_OFFSET);
+    }
+
+    // QUEUE: the roots that are not in the directory, in a snapshot's own
+    // superblock only.
+    HotRoots& hot_roots() noexcept {
+        return *ptr_cast<HotRoots>(metadata_ + QUEUE_METADATA_SIZE);
+    }
+    const HotRoots& hot_roots() const noexcept {
+        return *ptr_cast<const HotRoots>(metadata_ + QUEUE_METADATA_SIZE);
+    }
+    // The same of a store of either mode: COUNTERS has none.
+    std::span<const typename HotRoots::Entry> hot_root_entries() const noexcept
+    {
+        if (!is_queue_reclamation()) {
+            return {};
+        }
+        return hot_roots().entries();
+    }
+
+    uint64_t evc_queue_size() const  {return evc_queue_size_;}
+    // The tail has changed: the number of the queue's blocks, for a reader
+    // of a header slot.
+    void update_evc_queue_size()  {evc_queue_size_ = evc_tail().total();}
 
     SWMRStoreStatus status() const  {return store_status_;}
 
@@ -371,13 +419,13 @@ public:
 
     // The metadata area holds a Writ document image, its byte length first
     // (ADR 0062 R11e; it was a Hermes image).
-    void init_metadata(const logos::writ::WritCtr& doc)
+    void init_metadata(const logos::writ::WritCtr& doc, size_t size = METADATA_SIZE)
     {
         auto image = writ_ok(logos::writ::compactify(doc), "superblock metadata");
         uint64_t length = image.blob_size();
 
-        if (sizeof(length) + length <= METADATA_SIZE) {
-            std::memset(metadata_, 0, METADATA_SIZE);
+        if (sizeof(length) + length <= size) {
+            std::memset(metadata_, 0, size);
             std::memcpy(metadata_, &length, sizeof(length));
             std::memcpy(metadata_ + sizeof(length), image.blob_data(), length);
         }
@@ -428,8 +476,10 @@ public:
 
         store_status_ = SWMRStoreStatus::UNCLEAN;
 
+        // The document, then zeros: an empty eviction queue's tail.
         reclamation_ = SWMRReclamation::COUNTERS;
-        evc_queue_file_pos_ = 0;
+        evc_root_id_ = BlockID{};
+        evc_root_hash_ = Hash128{};
         evc_queue_size_ = 0;
         prepared_mark_ = UUID{};
 
@@ -456,12 +506,15 @@ public:
     // only ever added to, so the head's map resolves the parent's blocks
     // too), the sequence and consistency point counters, the file size and
     // the block counters area.
+    //
+    // `meta` is the snapshot's metadata document; null: the parent's, a
+    // snapshot on the parent's branch.
     void init_from(
             const SWMRSuperblock& other,
             const SWMRSuperblock& parent,
             uint64_t superblock_file_pos,
             const SnapshotID& commit_id,
-            const logos::writ::WritCtr& meta)
+            const logos::writ::WritCtr* meta)
     {
         magick1_ = other.magick1_;
         magick2_ = other.magick2_;
@@ -497,7 +550,8 @@ public:
         store_status_        = SWMRStoreStatus::UNCLEAN;
 
         reclamation_ = other.reclamation_;
-        evc_queue_file_pos_ = other.evc_queue_file_pos_;
+        evc_root_id_ = other.evc_root_id_;
+        evc_root_hash_ = other.evc_root_hash_;
         evc_queue_size_ = other.evc_queue_size_;
         prepared_mark_ = UUID{};   // a prepare's own (CL2), never inherited
 
@@ -508,7 +562,18 @@ public:
 
         allocation_pool_data_ = other.allocation_pool_data_;
 
-        init_metadata(meta);
+        size_t metadata_size = METADATA_SIZE;
+        if (is_queue_reclamation()) {
+            evc_tail() = other.evc_tail();
+            hot_roots() = parent.hot_roots();   // the directory's part
+            metadata_size = QUEUE_METADATA_SIZE;
+        }
+        if (meta) {
+            init_metadata(*meta, metadata_size);
+        }
+        else {
+            std::memcpy(metadata_, parent.metadata_, metadata_size);
+        }
     }
 
     // Loaded data: the block IDs it names are of a type IDs have (a damaged
@@ -527,6 +592,7 @@ public:
         const std::pair<const char*, const BlockID*> ids[] = {
             {"history root", &history_root_id_}, {"directory root", &directory_root_id_},
             {"allocator root", &allocator_root_id_}, {"BlockMap root", &blockmap_root_id_},
+            {"eviction queue root", &evc_root_id_},
         };
         for (const auto& [name, id]: ids) {
             if (bad(*id)) {
@@ -538,6 +604,17 @@ public:
         }
         if (bad(block_id_base_)) {
             return fmt::format("the block ID base is of no ID type");
+        }
+        if (is_queue_reclamation())
+        {
+            if (auto problem = hot_roots().problem(); !problem.empty()) {
+                return problem;
+            }
+            for (const auto& e: hot_roots().entries()) {
+                if (bad(e.ctr_id) || bad(e.root)) {
+                    return fmt::format("the hot root {} of {} is of no ID type", e.root, e.ctr_id);
+                }
+            }
         }
         return {};
     }
@@ -566,31 +643,46 @@ public:
         init_metadata(doc);
     }
 
+    // The header's text for a reader of the raw bytes (a hex dump, file(1)).
+    // Every commit writes one: appended piece by piece, as format() was 8% of
+    // a commit of one row. The snapshot's ID is not in it (its field is).
     void build_superblock_description()
     {
-        return set_description(
-            "MEMORIA {} MAPPED STORE. VERSION:{}; SnapshotID:{}, SeqID:{}, CPSeqID:{}, SBFilePos:{}, FileSize:{}, Status:{}, Counters:{}, CounterAt:{}, Profile:{}",
-            (is_queue_reclamation() ? "OLTP" : "SWMR"), version_, snapshot_id_, sequence_id_,
-            consistency_point_sequence_id_, superblock_file_pos_,
-            file_size_, (is_clean() ? "CLEAN" : "UNCLEAN"), global_block_counters_size_,
-                    global_block_counters_file_pos_,
-                    TypeNameFactory<Profile>::name()
-        );
-    }
+        static const std::string profile = TypeNameFactory<Profile>::name().to_std_string();
 
+        size_t pos = 0;
+        auto text = [&](std::string_view str) {
+            if (MMA_UNLIKELY(str.size() >= sizeof(magic_buffer_) - pos)) {
+                MEMORIA_MAKE_GENERIC_ERROR("The superblock's description is longer than {} bytes",
+                                           sizeof(magic_buffer_) - 1).do_throw();
+            }
+            std::memcpy(magic_buffer_ + pos, str.data(), str.size());
+            pos += str.size();
+        };
+        auto number = [&](std::string_view name, uint64_t value) {
+            char digits[20];
+            auto res = std::to_chars(digits, digits + sizeof(digits), value);
+            text(name);
+            text(std::string_view(digits, res.ptr - digits));
+        };
 
-    template <typename... Args>
-    void set_description(const char* fmt, Args&&... args)
-    {
-        U8String str = format_u8(fmt, std::forward<Args>(args)...);
-        if (str.length() < sizeof(magic_buffer_))
-        {
-            MemCpyBuffer(str.data(), magic_buffer_, str.length());
-            magic_buffer_[str.length()] = 0;
+        text(is_queue_reclamation() ? "MEMORIA OLTP MAPPED STORE." : "MEMORIA SWMR MAPPED STORE.");
+        number(" VERSION:", version_);
+        number("; SeqID:", sequence_id_);
+        number(", CPSeqID:", consistency_point_sequence_id_);
+        number(", SBFilePos:", superblock_file_pos_);
+        number(", FileSize:", file_size_);
+        text(is_clean() ? ", Status:CLEAN" : ", Status:UNCLEAN");
+        if (is_queue_reclamation()) {
+            number(", EvictionQueue:", evc_queue_size_);
         }
         else {
-            MEMORIA_MAKE_GENERIC_ERROR("Supplied SWMR Superblock magic string is too long: {}", str).do_throw();
+            number(", Counters:", global_block_counters_size_);
+            number(", CounterAt:", global_block_counters_file_pos_);
         }
+        text(", Profile:");
+        text(profile);
+        magic_buffer_[pos] = 0;
     }
 
 private:

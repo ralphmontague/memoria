@@ -16,6 +16,8 @@
 #include <memoria/fibers/fiber.hpp>
 #include <memoria/fibers/scheduler.hpp>
 
+#include <boost/container/small_vector.hpp>
+
 #include <algorithm>
 #include <chrono>
 
@@ -152,12 +154,12 @@ Expected<void> execute_transfer(BlockDevice& device_, const DeviceLimits& limits
                 status = device_.writev(t.pos, std::span<const std::span<const uint8_t>>(&seg, 1), native);
             }
             else {
-                std::vector<std::span<const uint8_t>> segs;
+                boost::container::small_vector<std::span<const uint8_t>, 16> segs;
                 segs.reserve(t.parts.size());
                 for (IoRequest* r: t.parts) {
                     segs.push_back(r->buffer);
                 }
-                status = device_.writev(t.pos, segs, native);
+                status = device_.writev(t.pos, std::span<const std::span<const uint8_t>>(segs.data(), segs.size()), native);
             }
             if (status && fua && !native) {
                 status = device_.barrier();
@@ -329,21 +331,7 @@ std::unique_ptr<IoTransfer> IoQueue::pick_locked(uint64_t now)
         return nullptr;
     }
 
-    std::unique_ptr<IoTransfer> t;
-    if (free_transfers_.empty()) {
-        t = std::make_unique<IoTransfer>();
-    }
-    else {
-        t = std::move(free_transfers_.back());
-        free_transfers_.pop_back();
-        t->parts.clear();
-    }
-    t->op = first->op;
-    t->cls = first->cls;
-    t->flags = first->flags;
-    t->pos = first->pos;
-    t->bytes = first->op == IoOp::DISCARD ? first->length : first->buffer.size();
-    t->queue_ = this;
+    std::unique_ptr<IoTransfer> t = new_transfer(*first);
     t->parts.push_back(first);
 
     ClassQueue& q = classes_[static_cast<size_t>(first->cls)];
@@ -367,6 +355,34 @@ std::unique_ptr<IoTransfer> IoQueue::pick_locked(uint64_t now)
         q.last_pos = t->pos + t->bytes;
     }
 
+    count_start(*t);
+    return t;
+}
+
+std::unique_ptr<IoTransfer> IoQueue::new_transfer(const IoRequest& first)
+{
+    std::unique_ptr<IoTransfer> t;
+    if (free_transfers_.empty()) {
+        t = std::make_unique<IoTransfer>();
+    }
+    else {
+        t = std::move(free_transfers_.back());
+        free_transfers_.pop_back();
+        t->parts.clear();
+    }
+    t->op = first.op;
+    t->cls = first.cls;
+    t->flags = first.flags;
+    t->pos = first.pos;
+    t->bytes = first.op == IoOp::DISCARD ? first.length : first.buffer.size();
+    t->queue_ = this;
+    t->direct_ = false;
+    return t;
+}
+
+void IoQueue::count_start(const IoTransfer& transfer) noexcept
+{
+    const IoTransfer* t = &transfer;
     in_flight_++;
     if (t->op != IoOp::READ) {
         writes_in_flight_++;
@@ -392,11 +408,52 @@ std::unique_ptr<IoTransfer> IoQueue::pick_locked(uint64_t now)
     else {
         stats_.barriers++;
     }
-    return t;
+}
+
+void IoQueue::run_direct(std::span<IoRequest* const> requests)
+{
+    // A `done` may enter a request: it stays queued until all of these have
+    // run (a FLUSH covers the writes entered before it, R2).
+    direct_running_ = true;
+    for (IoRequest* r: requests) {
+        r->q_complete_ = false;
+        r->q_waiter_ = nullptr;
+        stats_.requests += r->op != IoOp::FLUSH;
+    }
+    for (size_t c = 0; c < requests.size();)
+    {
+        IoRequest* first = requests[c++];
+        std::unique_ptr<IoTransfer> t = new_transfer(*first);
+        t->direct_ = true;
+        t->parts.push_back(first);
+        for (; c < requests.size(); c++)
+        {
+            IoRequest* n = requests[c];
+            if (n->pos != t->pos + t->bytes || t->parts.size() >= limits_.max_segments ||
+                t->bytes + n->buffer.size() > limits_.max_bytes) {
+                break;
+            }
+            t->parts.push_back(n);
+            t->bytes += n->buffer.size();
+        }
+        if (first->op != IoOp::FLUSH) {
+            classes_[static_cast<size_t>(first->cls)].last_pos = t->pos + t->bytes;
+        }
+        count_start(*t);
+        // Completed when this returns (finish() takes it back).
+        driver_.start(*t.release());
+    }
+    direct_running_ = false;
+    if (queued_ > 0) {
+        dispatch();
+    }
 }
 
 void IoQueue::dispatch()
 {
+    if (direct_running_) {
+        return;     // run_direct() does it
+    }
     bool started = false;
     while (true) {
         std::unique_ptr<IoTransfer> t;
@@ -424,7 +481,7 @@ void IoQueue::finish(IoTransfer& t, Expected<void>&& status) noexcept
             writes_in_flight_--;
         }
         for (IoRequest* r: t.parts) {
-            if (r->op != IoOp::READ) {
+            if (r->op != IoOp::READ && !t.direct_) {
                 close_one(r->q_ordering_ ? orders_open_ : writes_open_, r->q_epoch_);
             }
         }
@@ -459,6 +516,11 @@ void IoQueue::refuse(IoRequest& r) noexcept
 void IoQueue::submit(IoRequest& request)
 {
     check_request(request);
+    if (runs_direct()) {
+        IoRequest* one = &request;
+        run_direct({&one, 1});
+        return;
+    }
     IoRequest* refused;
     {
         const uint64_t now = driver_.now_ns();
@@ -559,6 +621,8 @@ std::vector<IoRequest*> IoQueue::Plug::enter_all()
 
     // R2: the stretches between ordering points hold no overlapping requests.
     std::vector<IoRequest*> stretch;
+    stretch.reserve(requests.size());
+    bool plain_writes = true;
     auto check_stretch = [&] {
         std::sort(stretch.begin(), stretch.end(), [](const IoRequest* a, const IoRequest* b) { return a->pos < b->pos; });
         for (size_t c = 1; c < stretch.size(); c++) {
@@ -567,18 +631,24 @@ std::vector<IoRequest*> IoQueue::Plug::enter_all()
                       stretch[c - 1]->pos, stretch[c - 1]->end(), stretch[c]->pos, stretch[c]->end());
             }
         }
-        stretch.clear();
     };
     for (IoRequest* r: requests) {
         check_request(*r);
+        plain_writes = plain_writes && r->op == IoOp::WRITE && r->flags == IO_NONE && r->cls == requests[0]->cls;
         if (is_ordering(*r)) {
             check_stretch();
+            stretch.clear();
         }
         if (r->op != IoOp::FLUSH) {
             stretch.push_back(r);
         }
     }
     check_stretch();
+
+    if (plain_writes && queue_.runs_direct()) {
+        queue_.run_direct(stretch);
+        return requests;
+    }
 
     std::vector<IoRequest*> refused;
     {

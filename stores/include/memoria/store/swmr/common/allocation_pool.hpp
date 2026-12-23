@@ -22,7 +22,6 @@
 #include <memoria/core/error_adapters.hpp>
 
 #include <algorithm>
-#include <list>
 #include <utility>
 #include <vector>
 
@@ -87,7 +86,21 @@ class AllocationPool {
 
     class LevelQueue {
         SizeT total_;
-        std::list<AlcMetadata> buffer_;
+        // In a row, and the first `first_` are gone: a writer's begin copies
+        // the pool, and a list was an allocation an extent.
+        std::vector<AlcMetadata> buffer_;
+        size_t first_{};
+
+        static constexpr size_t MAX_GONE = 32;
+
+        void pop_front()
+        {
+            ++first_;
+            if (first_ == buffer_.size() || first_ >= MAX_GONE) {
+                buffer_.erase(buffer_.begin(), begin());
+                first_ = 0;
+            }
+        }
 
     public:
         void init() {
@@ -96,15 +109,16 @@ class AllocationPool {
 
         void clear()  {
             total_ = 0;
+            first_ = 0;
             buffer_.clear();
         }
 
         bool is_empty() const  {
-            return buffer_.empty();
+            return first_ == buffer_.size();
         }
 
         size_t size() const  {
-            return buffer_.size();
+            return buffer_.size() - first_;
         }
 
         SizeT total() const  {
@@ -129,7 +143,7 @@ class AllocationPool {
 
         AlcMetadata* find_exising(const AlcMetadata& meta)
         {
-            for (AlcMetadata& mm: buffer_) {
+            for (AlcMetadata& mm: *this) {
                 if (mm.joinable_with(meta)) {
                     return &mm;
                 }
@@ -139,17 +153,17 @@ class AllocationPool {
 
         AlcMetadata allocate_one()
         {
-            AlcMetadata& tail = buffer_.front();
+            AlcMetadata& tail = buffer_[first_];
             AlcMetadata meta = tail.take(1);
             --total_;
             if (tail.size_at_level() == 0) {
-                buffer_.pop_front();
+                pop_front();
             }
             return meta;
         }
 
         auto begin()  {
-            return buffer_.begin();
+            return buffer_.begin() + first_;
         }
 
         auto end()  {
@@ -157,7 +171,7 @@ class AllocationPool {
         }
 
         auto begin() const  {
-            return buffer_.cbegin();
+            return buffer_.cbegin() + first_;
         }
 
         auto end() const  {
@@ -165,7 +179,7 @@ class AllocationPool {
         }
 
         auto cbegin() const  {
-            return buffer_.cbegin();
+            return buffer_.cbegin() + first_;
         }
 
         auto cend() const  {
@@ -175,7 +189,7 @@ class AllocationPool {
         // Removes the extent that starts at the position of 'meta'.
         void remove(const AlcMetadata& meta)
         {
-            for (auto ii = buffer_.begin(); ii != buffer_.end(); ++ii)
+            for (auto ii = begin(); ii != end(); ++ii)
             {
                 if (ii->position() == meta.position()) {
                     total_ -= ii->size_at_level();
@@ -363,9 +377,10 @@ public:
     }
 
     // The code keeps the invariants of broken_invariant(); this checks them.
+    // Not in an NDEBUG build: it sorts the pool's extents, twice a commit.
     void assert_invariants() const
     {
-#ifndef MEMORIA_V1_NO_ASSERTS
+#if !defined(MEMORIA_V1_NO_ASSERTS) && !defined(NDEBUG)
         U8String problem = broken_invariant();
         MEMORIA_ASSERT(problem, ==, U8String{});
 #endif

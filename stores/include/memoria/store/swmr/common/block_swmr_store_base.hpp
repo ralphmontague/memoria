@@ -437,15 +437,6 @@ public:
             typename Base::LockGuard lock(this->history_mutex_);
             head = history_tree_.head();
         }
-        // The queue as the head left it: a writer's own entries join it only
-        // when it commits. Taken with the head, before anything suspends (a
-        // load below): a commit meanwhile adds entries the head reaches.
-        ArenaBuffer<typename Base::AllocationMetadataT> queue;
-        for (auto* q: {&this->evc_queue_, &this->evc_young_})
-        for (auto& entry: *q) {
-            queue.push_back(Span<const typename Base::AllocationMetadataT>(entry.blocks.span()));
-        }
-
         // In use before anything suspends (EQ2): a commit meanwhile released
         // the queue entries only the head reached, and reused their blocks.
         auto snp = do_open_readonly(head);
@@ -491,7 +482,14 @@ public:
 
         auto sb = this->get_superblock(head->superblock_ptr());
         snp->traverse_ctr(sb->directory_root_id(), writer);
+        for (const auto& e: sb->hot_root_entries()) {
+            snp->traverse_ctr(e.root, writer);
+        }
         snp->traverse_ctr(sb->allocator_root_id(), writer);
+        // The eviction queue: the vector, and the tail in the superblock.
+        if (sb->evc_root_id().is_set()) {
+            snp->traverse_ctr(sb->evc_root_id(), writer);
+        }
         write(head->superblock_ptr(), sb.get(), sizeof(SuperblockT), SEAL_SUPERBLOCK);
 
         // The header: slot c % 2 vouches for the head and its queue, with
@@ -504,35 +502,7 @@ public:
         header->set_clean_status();
 
         const uint64_t slot = header->consistency_point_sequence_id() % 2;
-        const uint64_t area = Base::counters_area_pos(header.get(), slot);
-        const uint64_t area_end = area + header->global_block_counters_blocks() / 2 * BASIC_BLOCK_SIZE;
-        uint64_t pos = area;
-        store::AlignedBuffer blk_bytes(COUNTER_BLOCK_SIZE);
-        auto* blk = ptr_cast<SWMREvictionBlock>(blk_bytes.data());
-        auto flush_block = [&](uint64_t next) {
-            blk->set_next_block_pos(next);
-            seal_chain_block(blk_bytes.span());
-            ok_or_throw(out.write(pos, blk_bytes.span()));
-        };
-        blk->init(COUNTER_BLOCK_SIZE, header->consistency_point_sequence_id());
-        for (const auto& alc: queue.span())
-        {
-            if (!blk->available()) {
-                if (MMA_UNLIKELY(pos + 2 * COUNTER_BLOCK_SIZE > area_end)) {
-                    MEMORIA_MAKE_GENERIC_ERROR("The eviction queue does not fit its area").do_throw();
-                }
-                flush_block(pos + COUNTER_BLOCK_SIZE);
-                pos += COUNTER_BLOCK_SIZE;
-                std::memset(blk_bytes.data(), 0, COUNTER_BLOCK_SIZE);
-                blk->init(COUNTER_BLOCK_SIZE, header->consistency_point_sequence_id());
-            }
-            blk->add(alc.raw_data());
-        }
-        if (blk->size() > 0) {
-            flush_block(0);
-        }
-        header->set_evc_queue(area, queue.size());
-
+        const uint64_t cp = header->consistency_point_sequence_id();
         auto write_slot = [&](SuperblockT* superblock, uint64_t sb_slot) {
             superblock->build_superblock_description();
             store::AlignedBuffer bytes(BASIC_BLOCK_SIZE);
@@ -542,7 +512,6 @@ public:
         };
 
         auto other = this->copy_superblock(header.get());
-        other->set_evc_queue(0, 0);
         other->mark_for_rollback();       // the consistency point sequence less 2
         other->inc_consistency_point_sequence_id();
         other->set_snapshot_id(header->snapshot_id());

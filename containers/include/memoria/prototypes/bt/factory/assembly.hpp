@@ -536,8 +536,10 @@ public:
             });
         }
 
+        // Made once: a store's find() asks for it.
         virtual U8String ctr_type_name() const {
-            return TypeNameFactory<ContainerTypeName>::name();
+            static const U8String name = TypeNameFactory<ContainerTypeName>::name();
+            return name;
         }
 
         class CtrNodesWalkerAdapter: public ContainerWalkerBase<ProfileT> {

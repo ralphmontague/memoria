@@ -206,7 +206,7 @@ Invariants (C1-C7 of block_cache.hpp, and the store's use of them):
   sealer before each of its writes (flush, eviction write-back, the controller; `copy_to`
   seals what it writes): a node in its header (XXH3-128 of its bytes, the cache traits, the
   reference counter and the seal hashed as zeros), a superblock copy by its check word, a
-  counters or eviction queue block in its last 16 bytes. A load verifies the seal before any
+  counters block in its last 16 bytes. A load verifies the seal before any
   other check (BC16): a mismatch is CORRUPT_DATA. A writer's own block reloaded after an
   eviction is verified by its seal (it skips the rest of the validation, BC15) and by the seal
   its write was recorded with (W1; review MR-3: a block not the one written is CORRUPT_DATA). A
@@ -258,7 +258,7 @@ Invariants:
 - **HS8 refusal** If that invalidation fails, the store refuses every new writer
   (`CONFLICT`, "The store takes no writers: ...") until it is opened again; readers go on.
 - **HS9 CLEAN** A header with status CLEAN vouches for its own slot's counters area
-  (COUNTERS) and its eviction-queue chain (QUEUE: always CLEAN). A header of a snapshot
+  (COUNTERS; a QUEUE header is always CLEAN). A header of a snapshot
   that changed counters after its last stored counters is UNCLEAN.
 - **HS10 metadata** The header's metadata area holds the store's parameters document
   (`store_params_`), a Writ image with its length first, within 1536 bytes.
@@ -268,15 +268,16 @@ without a CP writes nothing to the header and is lost by a crash (P2, ADR 0040 D
 
 ## A6. Snapshot superblock
 
-Representation (`SWMRSuperblock<Profile>`, ≤ 4 KiB, format 10): magic1/2, profile hash,
+Representation (`SWMRSuperblock<Profile>`, ≤ 4 KiB, format 13): magic1/2, profile hash,
 version, check word, `sequence_id`, `consistency_point_sequence_id`, `snapshot_id`,
 `file_size`, `superblock_file_pos`, `superblock_size`, the counters run
 (`global_block_counters_file_pos/size/blocks`), the roots (`history_root_id`,
 `directory_root_id`, `allocator_root_id`, `blockmap_root_id`), `store_status`
-(CLEAN/UNCLEAN), `reclamation`, the eviction queue (`evc_queue_file_pos/size`), the
+(CLEAN/UNCLEAN), `reclamation`, the eviction queue (`evc_root_id`, its seal, `evc_queue_size`), the
 retired runs (`retired_counters_pos/blocks/cp`, `retired_counters2_pos/blocks/cp`), Cow's `block_id_base` and
 `next_block_id`, the pool (`AllocationPoolData<216>`), metadata (1536 bytes: the branch
-name in a tiny map).
+name in a tiny map; QUEUE: 112 bytes, then the hot roots, 400 bytes, docs/hot-roots.md, and
+the queue's tail, 1024 bytes).
 
 Who writes it: the writer creates its superblock at `init_snapshot()` (a cache block, from
 the pool's reserve), changes it in place during the snapshot (it is pinned and DIRTY for the
@@ -288,8 +289,8 @@ Invariants:
 
 - **SB1 store-wide fields from the head** A new snapshot takes from the head: the history,
   allocation map and BlockMap roots, the sequence (+1) and CP sequence, `file_size`, the
-  counters run, the retired run, the reclamation mode, the queue position, the ID base and
-  counter, the pool. It takes the directory root from its parent. Status starts UNCLEAN.
+  counters run, the retired run, the reclamation mode, the queue's root and tail, the ID base and
+  counter, the pool. It takes the directory root and the hot roots from its parent. Status starts UNCLEAN.
 - **SB2 sequences** `sequence_id` is strictly increasing over commits (one writer at a time);
   `consistency_point_sequence_id` is incremented exactly once by a prepare that makes a CP.
 - **SB3** `superblock_file_pos` is the superblock's own position, a level-0 block allocated
@@ -442,7 +443,7 @@ Invariants:
   broken invariant (`panic`); a stored counter ≤ 0 is `CORRUPT_DATA`.
 - **CN3** A rollback leaves the store's counters untouched (the writer's deltas are dropped;
   a FULL CP stores the store's counters plus the writer's deltas without applying them).
-- **CR1 areas** A CP (or close) writes counters (QUEUE: the eviction queue) only into the
+- **CR1 areas** A CP (or close) writes counters only into the
   area of the slot its header goes to; the area the other slot's header vouches for is
   never written while that header is openable.
 - **CR2 chain** A loaded chain stays in its slot's area, aligned to 64 KiB, each block once,
@@ -536,20 +537,21 @@ Invariants:
 
 ## A15. QUEUE reclamation: the eviction queue
 
-Representation: store `evc_queue_` (entries (S, blocks) in commit order: the committed
-blocks commit S no longer reaches, plus the superblock of S−1), `evc_young_` (entries (S,
-blocks, young_after C)), `born_since_cp_` (raw allocation metadata of blocks committed since
+Design: docs/oltp-eviction-queue-design.md. Representation: in the snapshot, a tail in its
+superblock (`SWMREvictionTail`: groups (S, blocks) of the committed blocks commit S no longer
+reaches, plus the superblock of S−1, and young groups (S, C, blocks)) and a system container
+`Vector<UBigInt>` with older entries in batches, a young section and an old one. Store: `born_since_cp_` (raw allocation metadata of blocks committed since
 the last CP), `young_released_through_`. Writer: `queue_refs_` (deltas over a base of 1 for a
 committed block, 0 for a born one; `moved` flag from `content_moved_from`), `evc_queued_`,
-`evc_young_queued_`, `born_`, `evc_released_`, `evc_young_released_`. On disk: the entries
-not yet released, in the counters area of the CP's slot (`evc_queue_file_pos/size`).
+`evc_young_queued_`, `evc_young_spilled_`, `born_`. The store has no copy of the queue in memory.
 
 Invariants:
 
 - **EQ1 one parent** A block the head reaches has exactly one parent; no subtree is shared
   (no branches, persistent snapshots, clones or imports in QUEUE: refused, `UNSUPPORTED`
   message "An OLTP store ... has one branch").
-- **EQ2 R-durable + R-readers** An old entry S is released (freed in the map) only when S ≤
+- **EQ2 R-durable + R-readers** An old entry S is released (given to the pool, or freed in
+  the map when the pool has no slot) only when S ≤
   the oldest live sequence: min(head, CP1, CP2 when there is one, every snapshot a reader
   uses). CP2's term (cluster CL2) keeps everything CP2 reaches, its superblock included, until a
   newer CP retires it, so the store can roll back to it; its cost is one CP interval's
@@ -562,13 +564,15 @@ Invariants:
   head's map already marks is queued (old queue, until a CP) instead of returned; not
   unsafe, a delay of reuse.
 - **EQ5** The queue holds no block twice and none the head reaches (`check()`).
-- **EQ6 fits** The queue written at a CP fits its area (one entry per store block); a queue
-  that does not fit is a broken invariant (the area is sized for every block).
-- **EQ7 open** After an open every loaded entry is old and at or before the CP opened; the
-  first commit releases those at or before CP2 (all of them when there is no CP2); `young`
-  is empty and `born_since_cp_` is empty.
+- **EQ6 fits** A commit whose entries do not fit the tail moves the tail's entries to the
+  vector first; its own then fit.
+- **EQ7 open** After an open the queue is the CP's. Its entries are at or before the CP
+  opened; the first commit releases the old ones at or before CP2 (all of them when there is
+  no CP2) and the young ones; `born_since_cp_` is empty.
 - **EQ8 (Y5)** `open(id, true)` of a snapshot older than the oldest live sequence or than the
-  last released young entry fails ("no longer readable").
+  last released young entry fails ("no longer readable"), whether the writer that released it
+  committed or rolled back (its blocks may be reused in the prepare). `check()` walks no such
+  snapshot unless a reader or a CP holds it.
 - **EQ9** QUEUE headers are always CLEAN; CP2 is kept (cluster CL2), so a QUEUE store rolls back
   to its previous CP as a COUNTERS one does.
 - **TP1 two-phase prepare (cluster CL2, docs/msqld-cluster-design.md)** `store::internal::prepare_two_phase(writer, mark)` is a CP
@@ -679,7 +683,7 @@ completes the initialization; an inspection open refuses ("partially initialized
    (inspection).
 3. CP1 = the newer slot's snapshot; CP2 = the older's if both openable and set.
 4. LY5: CP1's `file_size` > device size → `CORRUPT_DATA`.
-5. QUEUE: history = CP1 only, branch `main`; load the queue chain (CR2) as one old entry;
+5. QUEUE: history = CP1 only, branch `main`; check the queue's tail (`CORRUPT_DATA`);
    load the pool (writable). Done.
 6. COUNTERS: read CP1's history container; load the history tree (HT1, parse branch
    heads, queue transient unheld snapshots for eviction); `needs_recovery = !CLEAN`.
@@ -852,8 +856,7 @@ that survived whole; a torn header fails HS2).
 **Pre**: ACTIVE (prepare runs) or PREPARED.
 
 **Steps**: `forget_blocks(held)` (discard the dead copies); CP → clear the head's CP-wide
-list, else transfer it to the new head (PD3); `do_commit`: QUEUE: drop released entries,
-append the snapshot's queued and young entries, update `born_since_cp_` (cleared at a CP),
+list, else transfer it to the new head (PD3); `do_commit`: QUEUE: update `born_since_cp_` (cleared at a CP),
 `young_released_through_`; COUNTERS: apply the writer's deltas to the store's counters;
 under the history mutex: `cleanup_eviction_queue()`, `attach_snapshot` (head, branch head,
 CP1/CP2), QUEUE forgets CP2, mark removed snapshots transient, remove removed branches.
@@ -1213,7 +1216,7 @@ Damaged images:
 - E76. Pool data overlapping, out of the file, in the header → `CORRUPT_DATA` at open.
 - E77. A node with level > 64, a wrong size for its position, a Cow BlockMap root that is not
   a BlockMap node → `CORRUPT_DATA`.
-- E78. Eviction queue chain damaged (QUEUE) → `CORRUPT_DATA`.
+- E78. Eviction queue's tail or vector damaged (QUEUE) → `CORRUPT_DATA`.
 - E79. Inspection open of a damaged store → opens; damaged blocks appear as rows with errors.
 
 Trim:

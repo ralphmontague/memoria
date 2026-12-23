@@ -2192,6 +2192,69 @@ TEST_CASE("check() under the fiber's own writer", "[store][swmr]")
     }
 }
 
+// E9 (docs/oltp-eviction-queue-design.md): a prepare reuses the blocks the
+// queue releases. A snapshot no one holds that reached them is refused, with
+// the writer prepared and after its rollback; one that opens is whole.
+TEST_CASE("OLTP: snapshots by ID around a prepare and its rollback", "[store][oltp]")
+{
+    introspect::store::init_memoria();
+    AlignedBuffer region(64ull << 20);
+    StorePtr st = create_device_swmr_store(std::make_unique<RamDevice>(region.span(), 4ull << 20), SWMRProfileKind::OLTP);
+    Entries model;
+    {
+        auto snp = ::memoria::store::internal::begin(*st);
+        create(snp, MapT(), map_id());
+        put(snp, model, 0, 3000);
+        ::memoria::store::internal::commit(snp, ConsistencyPoint::YES);
+    }
+    auto change = [](auto& snp, Entries& m, int64_t from, int64_t n, int64_t value) {
+        auto map = find<MapT>(snp, map_id());
+        for (int64_t k = from; k < from + n; k++) {
+            map->upsert_key(k, value + k);
+            m[k] = value + k;
+        }
+    };
+    std::vector<std::pair<ApiProfileSnapshotID<CoreApiProfile>, Entries>> commits;
+    size_t opened = 0, refused = 0;
+    auto open_all = [&](const char* when, int c) {
+        INFO(when << " of round " << c);
+        for (const auto& [id, content]: commits)
+        {
+            decltype(st->open(id, true)) snp;
+            try {
+                snp = st->open(id, true);
+            }
+            catch (const std::exception&) {
+                refused++;
+                continue;
+            }
+            opened++;
+            CHECK(read_snapshot(snp) == content);
+        }
+        CHECK(check(st).empty());
+        CHECK(read(st) == model);
+    };
+    for (int c = 0; c < 24; c++)
+    {
+        {
+            auto snp = ::memoria::store::internal::begin(*st);
+            change(snp, model, c * 100, 1500, (c + 1) * 100000);
+            commits.emplace_back(snp->snapshot_id(), model);
+            ::memoria::store::internal::commit(snp, c % 7 == 6 ? ConsistencyPoint::YES : ConsistencyPoint::NO);
+        }
+        auto w = ::memoria::store::internal::begin(*st);
+        Entries scratch = model;
+        change(w, scratch, c * 50, 2500, -100000);
+        ::memoria::store::internal::prepare(w, c % 3 ? ConsistencyPoint::NO : ConsistencyPoint::YES);
+        open_all("the prepare", c);
+        ::memoria::store::internal::rollback(w);
+        open_all("the rollback", c);
+    }
+    CHECK(opened > 0);
+    CHECK(refused > 0);
+    st->close();
+}
+
 // RS1 when the refused writer's prepare evicts many snapshots (their history
 // entries removed, allocation-map leaves copied): it still commits.
 TEST_CASE("a refused writer commits while evicting many snapshots", "[store][swmr]")

@@ -32,9 +32,14 @@ namespace memoria {
 //
 // A block ID that is a position (CowLite: CowBlockID<UID64>, the position in
 // 4 KiB units and the level) is kept in an array by position, in pages made
-// at the first write to one. Two blocks alive never share a position, so an
-// entry whose ID is not the one asked for is a dead block's: absent, and
-// overwritten by operator[]. Other IDs are kept in a hash map.
+// at the first write to one, under a directory of two levels. Two blocks
+// alive never share a position, so an entry whose ID is not the one asked for
+// is a dead block's: absent, and overwritten by operator[]. Other IDs are
+// kept in a hash map.
+//
+// The pages are small: a commit of a few blocks scattered over the file (what
+// a long reader's end leaves free) makes a page and a directory node for each,
+// some 6 KiB to zero. clear() keeps some of them. The top is one pointer for 2^16 positions, 256 MiB.
 template <typename BlockID, typename V>
 class PerBlock {
     ska::flat_hash_map<BlockID, V> map_;
@@ -58,9 +63,12 @@ template <typename V>
 class PerBlock<CowBlockID<UID64>, V> {
     using BlockID = CowBlockID<UID64>;
 
-    static constexpr size_t PAGE_BITS = 14;
+    static constexpr size_t PAGE_BITS = 7;
     static constexpr size_t PAGE_SIZE = size_t{1} << PAGE_BITS;
     static constexpr uint64_t PAGE_MASK = PAGE_SIZE - 1;
+    static constexpr size_t NODE_BITS = 9;
+    static constexpr size_t NODE_SIZE = size_t{1} << NODE_BITS;
+    static constexpr uint64_t NODE_MASK = NODE_SIZE - 1;
 
     struct Entry {
         // The block's ID; zero: none.
@@ -68,8 +76,20 @@ class PerBlock<CowBlockID<UID64>, V> {
         V value{};
     };
 
-    std::vector<std::unique_ptr<Entry[]>> pages_;
+    struct Node {
+        std::unique_ptr<Entry[]> pages[NODE_SIZE];
+    };
+
+    // What clear() leaves for the next writer: up to 256 pages, some 1.5 MB,
+    // wiped entry by entry when few were made.
+    static constexpr size_t KEPT_PAGES = 256;
+    static constexpr size_t MAX_TOUCHED = 1024;
+
+    std::vector<std::unique_ptr<Node>> nodes_;
     size_t size_{};
+    size_t pages_{};
+    // The positions of the entries made since clear(), the first MAX_TOUCHED.
+    std::vector<uint64_t> touched_;
 
     static uint64_t raw(const BlockID& id) noexcept { return id.value().atoms()[0]; }
     static uint64_t position(const BlockID& id) noexcept { return id.value().value(); }
@@ -78,10 +98,12 @@ class PerBlock<CowBlockID<UID64>, V> {
     {
         const uint64_t pos = position(id);
         const uint64_t page = pos >> PAGE_BITS;
-        if (page >= pages_.size() || !pages_[page]) {
+        const uint64_t node = page >> NODE_BITS;
+        if (node >= nodes_.size() || !nodes_[node]) {
             return nullptr;
         }
-        return &pages_[page][pos & PAGE_MASK];
+        Entry* entries = nodes_[node]->pages[page & NODE_MASK].get();
+        return entries ? entries + (pos & PAGE_MASK) : nullptr;
     }
 
 public:
@@ -101,15 +123,24 @@ public:
     {
         const uint64_t pos = position(id);
         const uint64_t page = pos >> PAGE_BITS;
-        if (page >= pages_.size()) {
-            pages_.resize(page + 1);
+        const uint64_t node = page >> NODE_BITS;
+        if (node >= nodes_.size()) {
+            nodes_.resize(node + 1);
         }
-        if (!pages_[page]) {
-            pages_[page] = std::make_unique<Entry[]>(PAGE_SIZE);
+        if (!nodes_[node]) {
+            nodes_[node] = std::make_unique<Node>();
         }
-        Entry& e = pages_[page][pos & PAGE_MASK];
+        auto& entries = nodes_[node]->pages[page & NODE_MASK];
+        if (!entries) {
+            entries = std::make_unique<Entry[]>(PAGE_SIZE);
+            pages_++;
+        }
+        Entry& e = entries[pos & PAGE_MASK];
         if (e.id != raw(id)) {
             if (!e.id) {
+                if (touched_.size() < MAX_TOUCHED) {
+                    touched_.push_back(pos);
+                }
                 size_++;
             }
             e.id = raw(id);
@@ -134,8 +165,18 @@ public:
 
     void clear() noexcept
     {
-        pages_.clear();
-        pages_.shrink_to_fit();
+        if (touched_.size() < MAX_TOUCHED && pages_ <= KEPT_PAGES) {
+            for (uint64_t pos: touched_) {
+                const uint64_t page = pos >> PAGE_BITS;
+                nodes_[page >> NODE_BITS]->pages[page & NODE_MASK][pos & PAGE_MASK] = Entry{};
+            }
+        }
+        else {
+            nodes_.clear();
+            nodes_.shrink_to_fit();
+            pages_ = 0;
+        }
+        touched_.clear();
         size_ = 0;
     }
 };

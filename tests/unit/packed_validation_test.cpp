@@ -39,6 +39,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <random>
 #include <vector>
 
 using namespace memoria;
@@ -342,6 +343,68 @@ TEST_CASE("packed validation: PkdAllocationMap", "[packed][validation]") {
     SECTION("capacity larger than the bitmaps") {
         map->metadata()->capacity() *= 4;
         CHECK_CORRUPT(validate_slot0<AMap>(alloc), "it needs");
+    }
+}
+
+// rebuild_bitmaps(level, idx, size): the levels above a changed range are what
+// the rebuild of the whole level makes, for ranges of every level cleared in
+// one batch, the lowest level first (the allocation map's leaf update).
+TEST_CASE("PkdAllocationMap: the levels rebuilt over a range", "[packed][allocation-map]") {
+    using AMap = PkdAllocationMap<PkdAllocationMapTypes>;
+    const size_t alloc_size = PackedAllocator::block_size(8192, 1);
+    auto make = [&](std::vector<uint64_t>& memory) {
+        memory.assign(alloc_size / sizeof(uint64_t) + 1, 0);
+        auto* alloc = ptr_cast<PackedAllocator>(memory.data());
+        alloc->allocatable().setTopLevelAllocator();
+        alloc->init(alloc_size, 1);
+        auto* map = alloc->template allocate_default<AMap>(0);
+        map->enlarge(map->capacity() / AMap::ValuesPerBranch * AMap::ValuesPerBranch);
+        return map;
+    };
+    std::vector<uint64_t> mem_a, mem_b;
+    auto* ranged = make(mem_a);
+    auto* whole = make(mem_b);
+    const size_t size = whole->size();
+    REQUIRE(size > 1024);
+
+    std::mt19937_64 rng(11);
+    for (int round = 0; round < 300; round++)
+    {
+        for (int c = 0; c < 20; c++) {
+            const size_t level = rng() % AMap::Indexes;
+            const size_t bits = size >> level;
+            if (bits == 0) continue;
+            const size_t idx = rng() % bits;
+            const size_t n = 1 + rng() % std::min<size_t>(bits - idx, 5);
+            ranged->set_bits(level, idx, n);
+            whole->set_bits(level, idx, n);
+        }
+        struct Range { size_t level, idx, size; };
+        std::vector<Range> batch;
+        for (int c = 0; c < 10; c++) {
+            const size_t level = rng() % AMap::Indexes;
+            const size_t bits = size >> level;
+            if (bits == 0) continue;
+            const size_t idx = c == 0 ? bits - 1 : rng() % bits;    // a level's last bit too
+            batch.push_back({level, idx, 1 + rng() % std::min<size_t>(bits - idx, 7)});
+        }
+        for (const auto& r: batch) {
+            ranged->clear_bits_opt(r.level, r.idx, r.size);
+            whole->clear_bits_opt(r.level, r.idx, r.size);
+        }
+        for (size_t ll = 0; ll < AMap::Indexes; ll++) {
+            for (const auto& r: batch) {
+                if (r.level == ll) ranged->rebuild_bitmaps(ll, r.idx, r.size);
+            }
+        }
+        whole->rebuild_bitmaps(0);
+        for (size_t ll = 0; ll < AMap::Indexes; ll++) {
+            for (size_t c = 0; c < size >> ll; c++) {
+                if (ranged->get_bit(ll, c) != whole->get_bit(ll, c)) {
+                    FAIL("round " << round << ", level " << ll << ", bit " << c);
+                }
+            }
+        }
     }
 }
 

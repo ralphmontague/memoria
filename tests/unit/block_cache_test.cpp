@@ -411,6 +411,75 @@ TEST_CASE("block cache: a smaller block inside a freed larger one", "[cache]")
     REQUIRE(v == 1);
 }
 
+// create() and prefetch() look for larger blocks only at the sizes some
+// resident block has: against a model of the bytes, blocks of four sizes
+// replace each other, are evicted, written back and read again. What a
+// smaller block leaves of a larger one it replaced is nobody's bytes.
+TEST_CASE("block cache: blocks of mixed sizes against a model", "[cache]")
+{
+    constexpr size_t BLOCKS = 64;
+    for (size_t bound: {size_t{0}, 24 * B, BLOCKS * B}) {
+        INFO("bound " << bound);
+        RamDevice dev(BLOCKS * B);
+        BlockCache cache(dev, bound, {}, 8 * B);
+        cache.set_dirty_thresholds(0, 0);
+        std::vector<uint8_t> model(BLOCKS * B);
+        std::map<uint64_t, size_t> live;    // the last block created at each place
+        std::mt19937_64 rng(bound + 1);
+        AlignedBuffer got(BLOCKS * B);
+        auto got_is_model = [&] {
+            return std::all_of(live.begin(), live.end(), [&](const auto& block) {
+                return std::memcmp(got.data() + block.first, model.data() + block.first, block.second) == 0;
+            });
+        };
+        for (int step = 0; step < 3000; step++) {
+            // Runs of one size: the other sizes' counts come to zero.
+            const size_t size = B << (rng() % 4 ? (step / 200) % 4 : rng() % 4);
+            const uint64_t pos = rng() % (BLOCKS * B / size) * size;
+            if (rng() % 3) {
+                auto pin = cache.create(pos, size);
+                REQUIRE(pin);
+                stamp(pin->span(), pos, step + 1);
+                std::memcpy(model.data() + pos, pin->data(), size);
+                for (auto it = live.begin(); it != live.end();) {
+                    const bool over = it->first < pos + size && pos < it->first + it->second;
+                    if (over) {
+                        const bool gone = it->first == pos || !cache.resident(it->first);
+                        REQUIRE(gone);
+                    }
+                    it = over ? live.erase(it) : std::next(it);
+                }
+                live[pos] = size;
+            }
+            else if (!live.empty()) {
+                auto it = std::next(live.begin(), rng() % live.size());
+                auto pin = cache.get(it->first, it->second);
+                REQUIRE(pin);
+                REQUIRE(std::memcmp(pin->data(), model.data() + it->first, it->second) == 0);
+            }
+            if (step % 50 == 0) {
+                REQUIRE(cache.read_through(0, got.span()));
+                REQUIRE(got_is_model());
+            }
+        }
+        REQUIRE(cache.flush());
+        REQUIRE(dev.read(0, got.span()));
+        REQUIRE(got_is_model());
+    }
+}
+
+// A damaged store's ID may put a block at no multiple of its size: create()
+// still finds it by the sizes no resident block has.
+TEST_CASE("block cache: a misplaced larger block is replaced", "[cache]")
+{
+    RamDevice dev(16 * B);
+    BlockCache cache(dev, 16 * B, {}, 8 * B);
+    REQUIRE(cache.get(4 * B, 8 * B));
+    REQUIRE(cache.resident(4 * B));
+    REQUIRE(cache.create(6 * B, B));
+    REQUIRE_FALSE(cache.resident(4 * B));
+}
+
 TEST_CASE("block cache: read_through sees resident blocks", "[cache]")
 {
     RamDevice dev(8 * B);

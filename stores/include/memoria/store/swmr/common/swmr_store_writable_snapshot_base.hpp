@@ -21,7 +21,7 @@
 #include <memoria/store/swmr/common/swmr_store_snapshot_base.hpp>
 #include <memoria/store/swmr/common/allocation_pool.hpp>
 #include <memoria/store/swmr/common/swmr_store_counters.hpp>
-#include <memoria/store/swmr/common/per_block.hpp>
+#include <memoria/store/swmr/common/writer_state.hpp>
 
 #include <memoria/core/flat_map/flat_hash_map.hpp>
 
@@ -74,12 +74,14 @@ protected:
     using typename Base::AllocationMapCtrType;
 
     using typename Base::HistoryCtr;
+    using typename Base::EvictionQueueCtrType;
     using typename Base::HistoryCtrType;
     using typename Base::CounterStorageT;
     using typename Base::Superblock;
     using typename Base::Shared;
 
     using typename Base::DirectoryCtrType;
+    using typename Base::DirectoryCtr;
 
     using Base::ref_block;
     using Base::unref_block;
@@ -88,6 +90,7 @@ protected:
     using Base::directory_ctr_;
     using Base::allocation_map_ctr_;
     using Base::history_ctr_;
+    using Base::eviction_queue_ctr_;
     using Base::createCtrName;
     using Base::getRootID;
     using Base::getBlock;
@@ -108,6 +111,7 @@ protected:
     using Base::MAX_BLOCK_SIZE;
 
     using CtrID = ProfileCtrID<Profile>;
+    using CtrSizeT = ProfileCtrSizeT<Profile>;
 
     using AllocationMetadataT = AllocationMetadata<ApiProfileT>;
     using ParentCommit        = SnpSharedPtr<SWMRStoreReadOnlySnapshotBase<Profile>>;
@@ -120,6 +124,7 @@ protected:
     using AllocationPoolT = AllocationPool<ApiProfileT, 9>;
 
 
+    // COUNTERS only; null in QUEUE mode (init_snapshot()).
     CtrSharedPtr<AllocationMapCtr> consistency_point_allocation_map_ctr_;
     CtrSharedPtr<AllocationMapCtr> head_allocation_map_ctr_;
     AllocationPoolT* allocation_pool_;
@@ -162,6 +167,10 @@ protected:
     SnapshotID parent_snapshot_id_;
 
     ArenaBuffer<AllocationMetadataT> postponed_deallocations_;
+    // prepare(): the ones whose allocation map leaves are copied, and how
+    // many of the head's (touch_postponed_deallocations()).
+    ArenaBuffer<AllocationMetadataT> touched_deallocations_;
+    size_t cp_touched_deallocations_{};
 
     // The blocks prepare() frees (R6, docs/raw-device-design.md): held out
     // of its flush, forgotten by commit(), released by a rollback, which
@@ -233,7 +242,15 @@ protected:
     // snapshots. Blocks this snapshot takes from the pool, or moves into it
     // from the allocation map, are owned by this snapshot's trees. A rollback
     // discards those trees, so it restores the pool from this copy.
-    AllocationPoolT pool_checkpoint_{0};
+    // Whether state_of_blocks_->roots are this snapshot's (init_snapshot()).
+    bool roots_kept_{false};
+
+    // This snapshot's superblock while the writer is open.
+    SharedSBPtr<Superblock> own_superblock_;
+
+    // In state_of_blocks_, which the store passes from writer to writer.
+    std::unique_ptr<WriterState<BlockID, AllocationPoolT, CtrID>> state_of_blocks_;
+    AllocationPoolT& pool_checkpoint_;
 
     bool do_consistency_point_{false};
     UUID two_phase_mark_;   // CL2: a two-phase prepare's transaction (null: none)
@@ -250,24 +267,18 @@ protected:
     // snapshot added and dropped.
     bool queue_mode_{};
 
-    struct QueueRefs {
-        int32_t delta{};
-        bool born{};
-        // content_moved_from(): its children went to another node.
-        bool moved{};
-    };
+    using QueueRefs = typename WriterState<BlockID, AllocationPoolT, CtrID>::QueueRefs;
     // By position in CowLite (docs/writer-block-state.md).
-    PerBlock<BlockID, QueueRefs> queue_refs_;
+    PerBlock<BlockID, QueueRefs>& queue_refs_;
 
     // The committed blocks this snapshot no longer reaches, for the eviction
-    // queue under its sequence id, and the number of the queue's first
-    // entries its prepare released.
+    // queue under its sequence id: prepare() writes them to it.
     ArenaBuffer<AllocationMetadataT> evc_queued_;
-    size_t evc_released_{};
     // O7 (docs/oltp-store-design.md): the committed blocks this snapshot
-    // frees that no durable header reaches, and the young entries released.
+    // frees that no durable header reaches. They are not in evc_queued_.
     ArenaBuffer<AllocationMetadataT> evc_young_queued_;
-    size_t evc_young_released_{};
+    // Those of them that are in the vector already.
+    ArenaBuffer<AllocationMetadataT> evc_young_spilled_;
     // The blocks this snapshot allocated: a rollback drops them from the
     // cache (BC13; their dirty bytes were written back to free positions,
     // over discards). QUEUE: at commit the store remembers them until the
@@ -293,7 +304,11 @@ public:
             RemovingBlocksConsumerFn removing_blocks_consumer_fn
     ) noexcept :
         Base(store, snapshot_descriptor, refcounter_delegate),
-        removing_blocks_consumer_fn_(removing_blocks_consumer_fn)
+        removing_blocks_consumer_fn_(removing_blocks_consumer_fn),
+        state_of_blocks_(store->spare_writer_state().take()),
+        pool_checkpoint_(state_of_blocks_->pool_checkpoint),
+        queue_refs_(state_of_blocks_->queue_refs),
+        written_(state_of_blocks_->written)
     {
         state_ = removing_blocks_consumer_fn_ ? State::COMMITTED : State::ACTIVE;
         allocation_pool_ = &store_->allocation_pool();
@@ -322,6 +337,7 @@ public:
             }
         }
         stop_recording();
+        store_->spare_writer_state().put(std::move(state_of_blocks_));
         if (counted_as_reader_) {
             Base::snapshot_descriptor_->unref();
         }
@@ -347,10 +363,8 @@ public:
 
     CountersT& counters()  {return counters_;}
 
-    ArenaBuffer<AllocationMetadataT>& evc_queued() {return evc_queued_;}
-    size_t evc_released() const {return evc_released_;}
     ArenaBuffer<AllocationMetadataT>& evc_young_queued() {return evc_young_queued_;}
-    size_t evc_young_released() const {return evc_young_released_;}
+    ArenaBuffer<AllocationMetadataT>& evc_young_spilled() {return evc_young_spilled_;}
     // The consistency point the young blocks were born after (CC1: the last
     // one at the prepare, follow_consistency_point()).
     uint64_t young_after() const {
@@ -453,6 +467,14 @@ public:
         return blocks * blockmap_update_cost();
     }
 
+    // The writer's map, opened at the first use: a QUEUE commit that takes
+    // its blocks from the pool and gives the released ones to it has none.
+    CtrSharedPtr<AllocationMapCtr>& allocation_map_ctr()
+    {
+        this->init_allocator_ctr();
+        return allocation_map_ctr_;
+    }
+
     // L, see above. Computed again when either map has a new root: the
     // height is read through the root (7% of a commit's instructions when
     // computed for every allocation).
@@ -461,8 +483,9 @@ public:
         if (MMA_UNLIKELY(leaf_cost_versions_[0] != allocator_root_version_ ||
                          leaf_cost_versions_[1] != blockmap_root_version_))
         {
-            uint64_t node_cost = node_blocks(*allocation_map_ctr_) + blockmap_update_cost();
-            leaf_cost_ = allocation_map_ctr_->tree_height() * node_cost;
+            auto& map = const_cast<MyType*>(this)->allocation_map_ctr();
+            uint64_t node_cost = node_blocks(*map) + blockmap_update_cost();
+            leaf_cost_ = map->tree_height() * node_cost;
             leaf_cost_versions_[0] = allocator_root_version_;
             leaf_cost_versions_[1] = blockmap_root_version_;
         }
@@ -688,6 +711,9 @@ public:
             if (sb->directory_root_id().is_set()) {
                 unref_ctr_root(sb->directory_root_id());
             }
+            for (const auto& e: sb->hot_root_entries()) {
+                unref_ctr_root(e.root);
+            }
 
             if (sb->allocator_root_id().is_set()) {
                 unref_ctr_root(sb->allocator_root_id());
@@ -695,6 +721,10 @@ public:
 
             if (sb->history_root_id().is_set()) {
                 unref_ctr_root(sb->history_root_id());
+            }
+
+            if (sb->evc_root_id().is_set()) {
+                unref_ctr_root(sb->evc_root_id());
             }
 
             drop_idmap();
@@ -715,11 +745,6 @@ public:
             throw;
         }
     }
-
-    void cleanup_data() {
-        directory_ctr_->cleanup();
-    }
-
 
     void open_snapshot()
     {
@@ -770,16 +795,23 @@ public:
         head_cp_deallocations_at_start_ = head->postponed_deallocations().size();
         consistency_point_snapshot_descriptor_ = consistency_point;
 
-        auto head_snp = store_->do_open_readonly(head);
-        auto head_allocation_map_ctr = head_snp->find_pooled(AllocationMapCtrID);
-        head_allocation_map_ctr_ = memoria_static_pointer_cast<AllocationMapCtr>(head_allocation_map_ctr);
-
-        // HEAD snapshot is not a consistency point
-        if (head != consistency_point)
+        // COUNTERS: the maps of the head and of the last consistency point
+        // say when a removed block may be reused (remove_block()). QUEUE
+        // opens neither: a block's references say whether it was born here,
+        // the eviction queue when a committed one is released.
+        if (!queue_mode_)
         {
-            auto consistency_point_snp = store_->do_open_readonly(consistency_point);
-            auto cp_allocation_map_ctr = consistency_point_snp->find_pooled(AllocationMapCtrID);
-            consistency_point_allocation_map_ctr_ = memoria_static_pointer_cast<AllocationMapCtr>(cp_allocation_map_ctr);
+            auto head_snp = store_->do_open_readonly(head);
+            auto head_allocation_map_ctr = head_snp->find_pooled(AllocationMapCtrID);
+            head_allocation_map_ctr_ = memoria_static_pointer_cast<AllocationMapCtr>(head_allocation_map_ctr);
+
+            // HEAD snapshot is not a consistency point
+            if (head != consistency_point)
+            {
+                auto consistency_point_snp = store_->do_open_readonly(consistency_point);
+                auto cp_allocation_map_ctr = consistency_point_snp->find_pooled(AllocationMapCtrID);
+                consistency_point_allocation_map_ctr_ = memoria_static_pointer_cast<AllocationMapCtr>(cp_allocation_map_ctr);
+            }
         }
 
         // Store-wide roots come from the head, the directory from the
@@ -792,13 +824,27 @@ public:
         auto superblock = allocate_superblock(
             head_sb.get(),
             parent_sb.get(),
-            profiles::make_random_snapshot_id<Profile>()
+            profiles::make_random_snapshot_id<Profile>(),
+            0,
+            parent_snapshot_descriptor->branch() == snapshot_descriptor_->branch()
         );
 
         uint64_t sb_pos = std::get<0>(superblock);
         auto sb = std::get<1>(superblock);
 
         snapshot_descriptor_->set_superblock(sb_pos, sb.get());
+        own_superblock_ = sb;
+
+        // The parent's directory is this snapshot's.
+        auto& roots = state_of_blocks_->roots;
+        if (roots.sequence != uint64_t(parent_snapshot_descriptor->sequence_id())) {
+            roots.forget();
+        }
+        roots.sequence = 0;
+        if (queue_mode_) {
+            commit_reserve_ = roots.reserve;
+        }
+        roots_kept_ = true;
 
         // QUEUE: the head's references of the roots pass to this snapshot,
         // which replaces it.
@@ -809,26 +855,44 @@ public:
         init_idmap();
 
 
-        internal_init_system_ctr<AllocationMapCtrType>(
-                    allocation_map_ctr_,
-                    sb->allocator_root_id(),
-                    AllocationMapCtrID
-        );
-
-        if (!queue_mode_) {
+        if (queue_mode_) {
+            // The head's map is this snapshot's.
+            if (auto cost = store_->map_leaf_cost(head_snapshot_descriptor_->sequence_id())) {
+                leaf_cost_ = cost;
+                leaf_cost_versions_[0] = allocator_root_version_;
+                leaf_cost_versions_[1] = blockmap_root_version_;
+            }
+        }
+        else {
+            internal_init_system_ctr<AllocationMapCtrType>(
+                allocation_map_ctr_,
+                sb->allocator_root_id(),
+                AllocationMapCtrID
+            );
             internal_init_system_ctr<HistoryCtrType>(
                 history_ctr_,
                 sb->history_root_id(),
                 HistoryCtrID
             );
+            directory_ctr();
         }
+    }
 
-        internal_init_system_ctr<DirectoryCtrType>(
-            directory_ctr_,
-            sb->directory_root_id(),
-            DirectoryCtrID
-        );
-
+    // Opened at the first use: a QUEUE commit that changes hot containers
+    // only has none (docs/hot-roots.md, H3). A committed writer's readers may
+    // be on several threads: each call has its own then.
+    CtrSharedPtr<DirectoryCtr> directory_ctr() override
+    {
+        if (directory_ctr_) {
+            return directory_ctr_;
+        }
+        auto sb = get_superblock();
+        CtrSharedPtr<DirectoryCtr> directory;
+        internal_init_system_ctr<DirectoryCtrType>(directory, sb->directory_root_id(), DirectoryCtrID);
+        if (state_ != State::COMMITTED) {
+            directory_ctr_ = directory;
+        }
+        return directory;
     }
 
     // The store takes whole allocation-map steps of the device; the rest
@@ -883,7 +947,8 @@ public:
 
         uint64_t total_blocks = buffer_size / BASIC_BLOCK_SIZE;
 
-        uint64_t counters_blocks = counters_run_blocks(total_blocks);
+        // E7 (docs/oltp-eviction-queue-design.md): QUEUE has no counters.
+        uint64_t counters_blocks = queue_mode_ ? 0 : counters_run_blocks(total_blocks);
 
         // Counter blocks are written back to back from counters_file_pos
         // (store_counters), so they take one contiguous run: one unit of the
@@ -950,7 +1015,7 @@ public:
 
     void finish_store_initialization()
     {
-        allocation_map_ctr_->expand(initial_store_size() / BASIC_BLOCK_SIZE);
+        allocation_map_ctr()->expand(initial_store_size() / BASIC_BLOCK_SIZE);
 
         // Every node of the allocation map was created in this snapshot and
         // is mutable, so marking the bits should copy nothing. Blocks that
@@ -960,7 +1025,7 @@ public:
         {
             ArenaBuffer<AllocationMetadataT> allocations = std::move(awaiting_init_allocations_);
             awaiting_init_allocations_.clear();
-            allocation_map_ctr_->setup_bits(allocations.span(), true);
+            allocation_map_ctr()->setup_bits(allocations.span(), true);
         }
 
         allocation_pool_->clear();
@@ -971,7 +1036,7 @@ public:
             // The pool is empty now. For the same reason as above the first
             // refill copies no nodes, so its leaf updates cost nothing.
             FlagScope scope(populating_allocation_pool_);
-            allocation_map_ctr_->populate_allocation_pool(*allocation_pool_, 0, 0);
+            allocation_map_ctr()->populate_allocation_pool(*allocation_pool_, 0, 0);
         }
 
         if (allocation_pool_->level0_total() == 0) {
@@ -1075,7 +1140,7 @@ public:
         // unrounded one fitted the run, the rounded file outgrew it).
         step = div_up(step, map_step) * map_step;
         uint64_t run_blocks = 0;
-        if ((old_size + step) / BASIC_BLOCK_SIZE > counters_run_capacity(sb->global_block_counters_blocks())) {
+        if (!queue_mode_ && (old_size + step) / BASIC_BLOCK_SIZE > counters_run_capacity(sb->global_block_counters_blocks())) {
             run_blocks = run_for(old_size + step);
             step += run_blocks * BASIC_BLOCK_SIZE;
             run_blocks = run_for(old_size + step);
@@ -1171,8 +1236,8 @@ public:
             pos += units * top_unit;
         }
 
-        allocation_map_ctr_->expand(to - from);
-        allocation_map_ctr_->setup_bits(taken.span(), true);
+        allocation_map_ctr()->expand(to - from);
+        allocation_map_ctr()->setup_bits(taken.span(), true);
 
         sb->set_file_size(new_size);
 
@@ -1188,7 +1253,7 @@ public:
                     p += n;
                     left -= n;
                 }
-                allocation_map_ctr_->setup_bits(run.span(), false);
+                allocation_map_ctr()->setup_bits(run.span(), false);
             }
             else {
                 // Consistency point c + 1 writes one area of the new run; once
@@ -1262,7 +1327,7 @@ public:
             return_small_extents(leaf_cost);
         }
 
-        allocation_map_ctr_->populate_allocation_pool(*allocation_pool_, level, leaf_cost);
+        allocation_map_ctr()->populate_allocation_pool(*allocation_pool_, level, leaf_cost);
 
         allocation_pool_->assert_invariants();
     }
@@ -1282,7 +1347,7 @@ public:
         extents.sort();
 
         auto update_cost = [&] {
-            return allocation_map_ctr_->count_leaves(extents.span()) * leaf_cost;
+            return allocation_map_ctr()->count_leaves(extents.span()) * leaf_cost;
         };
 
         while (extents.size() > 0 && allocation_pool_->level0_total() < keep + update_cost())
@@ -1295,7 +1360,7 @@ public:
         }
 
         if (extents.size() > 0) {
-            allocation_map_ctr_->setup_bits(extents.span(), false);
+            allocation_map_ctr()->setup_bits(extents.span(), false);
         }
     }
 
@@ -1303,7 +1368,8 @@ public:
             const Superblock* head_sb,
             const Superblock* parent_sb,
             const SnapshotID& snapshot_id,
-            uint64_t file_size = 0
+            uint64_t file_size = 0,
+            bool parent_branch = false
     ){
         using ResultT = std::pair<uint64_t, SharedSBPtr<Superblock>>;
 
@@ -1317,18 +1383,23 @@ public:
 
         uint64_t pos = (allocation.position() << SUPERBLOCK_ALLOCATION_LEVEL) * BASIC_BLOCK_SIZE;
 
+        // Its description is written by prepare().
+        auto superblock = new_superblock(pos);
+        if (parent_branch) {
+            superblock->init_from(*head_sb, *parent_sb, pos, snapshot_id, nullptr);
+            return ResultT{pos, superblock};
+        }
+
         auto meta = writ_ok(logos::writ::WritCtr::make(), "superblock metadata");
         auto map = writ_ok(meta.make_root_tiny_map(1), "superblock metadata");
         writ_ok(map.put_str(SWMR_METADATA_BRANCH_NAME, snapshot_descriptor_->branch().to_std_string()), "superblock metadata");
 
-        auto superblock = new_superblock(pos);
         if (head_sb) {
-            superblock->init_from(*head_sb, *parent_sb, pos, snapshot_id, meta);
+            superblock->init_from(*head_sb, *parent_sb, pos, snapshot_id, &meta);
         }
         else {
             superblock->init(pos, file_size, snapshot_id, SUPERBLOCK_SIZE, 1, 1, meta);
         }
-        superblock->build_superblock_description();
 
         return ResultT{pos, superblock};
     }
@@ -1426,24 +1497,25 @@ public:
         allocations.sort();
 
         ensure_leaf_update_budget();
-        allocation_map_ctr_->touch_bits(allocations.span(), [&] {
+        if (allocations.size() == 0) {
+            return;
+        }
+        allocation_map_ctr()->touch_bits(allocations.span(), [&] {
             ensure_leaf_update_budget();
         });
     }
 
-    void do_postponed_deallocations(bool consistency_point)
+    // Pre-builds the CoW-tree (copies the allocation map leaves) for the
+    // postponed deallocations of this snapshot, and, at a consistency
+    // point, for the CP-wide ones. The bits are cleared later
+    // (do_postponed_deallocations()). Copying allocation map nodes frees the
+    // old copies, which adds more postponed deallocations to either list, so
+    // it repeats until no new ones appear. The lists are copied before
+    // touching, because touching may append to them. May be called again
+    // after more updates.
+    void touch_postponed_deallocations(bool consistency_point)
     {
-        // Pre-build the CoW-tree (copy the allocation map leaves) for the
-        // postponed deallocations of this snapshot, and, at a consistency
-        // point, for the CP-wide ones. The bits are cleared later. Copying
-        // allocation map nodes frees the old copies, which adds more
-        // postponed deallocations to either list, so repeat until no new
-        // ones appear. The lists are copied before touching, because
-        // touching may append to them.
-        bool cp_wide = consistency_point && head_snapshot_descriptor_;
-        size_t cp_touched = 0;
-
-        ArenaBuffer<AllocationMetadataT> all_postponed_deallocations;
+        const bool cp_wide = consistency_point && head_snapshot_descriptor_;
         while (true)
         {
             bool touched = false;
@@ -1451,11 +1523,11 @@ public:
             if (cp_wide)
             {
                 auto& cp_deallocations = head_snapshot_descriptor_->postponed_deallocations();
-                if (cp_touched < cp_deallocations.size())
+                if (cp_touched_deallocations_ < cp_deallocations.size())
                 {
                     ArenaBuffer<AllocationMetadataT> batch;
-                    batch.push_back(Span<const AllocationMetadataT>(cp_deallocations.span(cp_touched)));
-                    cp_touched = cp_deallocations.size();
+                    batch.push_back(Span<const AllocationMetadataT>(cp_deallocations.span(cp_touched_deallocations_)));
+                    cp_touched_deallocations_ = cp_deallocations.size();
 
                     touch_allocation_map(batch);
                     touched = true;
@@ -1467,7 +1539,7 @@ public:
                 ArenaBuffer<AllocationMetadataT> batch = std::move(postponed_deallocations_);
                 postponed_deallocations_.clear();
 
-                all_postponed_deallocations.push_back(Span<const AllocationMetadataT>(batch.span()));
+                touched_deallocations_.push_back(Span<const AllocationMetadataT>(batch.span()));
 
                 touch_allocation_map(batch);
                 touched = true;
@@ -1477,26 +1549,273 @@ public:
                 break;
             }
         }
+    }
 
+    void do_postponed_deallocations(bool consistency_point)
+    {
         // The leaves are copied, so the updates below, and the ones of the
         // evicted blocks in prepare(), allocate nothing.
         open_system_window(0, "the deallocations in prepare() after their leaves are copied");
 
-        if (all_postponed_deallocations.size() > 0)
-        {            
-            // Mark blocks as free            
-            allocation_map_ctr_->setup_bits(all_postponed_deallocations.span(), false);
-            freed_blocks_ += blocks_of(all_postponed_deallocations.span());
-            free_at_commit(Span<const AllocationMetadataT>(all_postponed_deallocations.span()));
+        if (touched_deallocations_.size() > 0)
+        {
+            // Mark blocks as free
+            allocation_map_ctr()->setup_bits(touched_deallocations_.span(), false);
+            freed_blocks_ += blocks_of(touched_deallocations_.span());
+            free_at_commit(Span<const AllocationMetadataT>(touched_deallocations_.span()));
         }
 
         // The list is cleared by commit(): a rollback after prepare() keeps
         // the entries of the snapshots before this one.
-        if (consistency_point && head_snapshot_descriptor_) {
-            allocation_map_ctr_->setup_bits(head_snapshot_descriptor_->postponed_deallocations().span(), false);
+        if (consistency_point && head_snapshot_descriptor_ &&
+            head_snapshot_descriptor_->postponed_deallocations().size() > 0)
+        {
+            allocation_map_ctr()->setup_bits(head_snapshot_descriptor_->postponed_deallocations().span(), false);
             freed_blocks_ += blocks_of(head_snapshot_descriptor_->postponed_deallocations().span());
             free_at_commit(Span<const AllocationMetadataT>(head_snapshot_descriptor_->postponed_deallocations().span()));
         }
+    }
+
+    // ---- The eviction queue (docs/oltp-eviction-queue-design.md)
+
+    // The vector: the head's, or a new one at the first spill.
+    auto& eviction_queue_ctr()
+    {
+        this->init_eviction_queue_ctr();
+        if (!eviction_queue_ctr_) {
+            eviction_queue_ctr_ = this->template internal_create_by_name_typed<EvictionQueueCtrType>(EvictionQueueCtrID);
+        }
+        return eviction_queue_ctr_;
+    }
+
+    // E3-E5: the blocks of the queue no live snapshot reaches, appended to
+    // `out`, their entries removed: the tail's groups in any order, whole
+    // batches from the vector's front.
+    void release_evictions(ArenaBuffer<AllocationMetadataT>& out)
+    {
+        auto sb = get_superblock();
+        SWMREvictionTail& tail = sb->evc_tail();
+        bool has_young = tail.section(true).blocks > 0;
+        tail.for_each([&](const SWMREvictionTail::Group& group) { has_young |= group.young; });
+        const auto live = store_->begin_release(has_young);
+        uint64_t young_through = 0;
+        tail.remove_if([&](const SWMREvictionTail::Group& group) {
+            const bool free = group.young ? live.releases_young(group.after, group.sequence) :
+                                            live.releases_old(group.sequence);
+            if (free) {
+                for (uint64_t raw: group.blocks) {
+                    out.push_back(AllocationMetadataT::from_raw(raw));
+                }
+                if (group.young) {
+                    young_through = std::max(young_through, group.sequence);
+                }
+            }
+            return free;
+        });
+
+        const uint64_t limit = store_->release_limit(tail, evc_queued_.size() + evc_young_queued_.size());
+        uint64_t released = 0;
+        for (bool young: {true, false}) {
+            const uint64_t through = release_batches(tail, young, live, limit, released, out);
+            if (young) {
+                young_through = std::max(young_through, through);
+            }
+        }
+        store_->young_released_through(young_through);
+    }
+
+    // E9: a released block goes to the pool while it has a slot. The map has
+    // the pool's blocks allocated as it has this one, so nothing changes in it:
+    // a commit that takes from the pool what the one before it freed does not
+    // update the map. Whatever this writer does next may take the block: no
+    // live snapshot reaches it, the head's included, so a rollback needs its
+    // bytes no more than a commit does (it stays in the head's queue then),
+    // and the cache forgets them now. A snapshot of the history no one holds
+    // may have reached it: it is not readable from here on, after a rollback
+    // too (young_released_through()). What is left in `released` is freed in
+    // the map.
+    void recycle_evictions(ArenaBuffer<AllocationMetadataT>& released)
+    {
+        ArenaBuffer<AllocationMetadataT> recycled, rest;
+        // In the queue's order, that of their allocation: a commit takes
+        // neighbours again and writes them together (sorted by position, a
+        // small commit made 4.3 writes instead of 3.5).
+        // The levels the pool has no slot for: a reader that leaves releases
+        // thousands of blocks, and each add() looks through the extents.
+        uint64_t full = 0;
+        for (const auto& alc: released.span())
+        {
+            const uint64_t level = uint64_t{1} << alc.level();
+            if (!(full & level) && allocation_pool_->add(alc)) {
+                recycled.push_back(alc);
+            }
+            else {
+                full |= level;
+                rest.push_back(alc);
+            }
+        }
+        if (recycled.size() > 0) {
+            store_->forget_blocks(Span<const AllocationMetadataT>(recycled.span()));
+            released = std::move(rest);
+        }
+    }
+
+    // E4, E5: the first batches of one section of the vector, while they may
+    // go and `released` is below the limit. The last one's sequence, 0 for
+    // none.
+    template <typename LiveSnapshots>
+    uint64_t release_batches(SWMREvictionTail& tail, bool young, const LiveSnapshots& live, uint64_t limit,
+                             uint64_t& released, ArenaBuffer<AllocationMetadataT>& out)
+    {
+        auto& section = tail.section(young);
+        auto releases_front = [&] {
+            return section.front_blocks > 0 && released < limit &&
+                (young ? live.releases_young(section.front_after, section.front_sequence) :
+                         live.releases_old(section.front_sequence));
+        };
+        if (!releases_front()) {
+            return 0;
+        }
+
+        auto corrupt = [&](const char* what) {
+            throw_error(make_error(ErrorCode::CORRUPT_DATA, "The eviction queue of snapshot {}: {}", snapshot_id(), what));
+        };
+        const uint64_t start = tail.section_start(young);
+        auto& queue = eviction_queue_ctr();
+        uint64_t remove = 0;
+        uint64_t through = 0;
+        {
+            // The words from `start` on, chunk by chunk.
+            auto chunk = queue->seek_entry(static_cast<CtrSizeT>(start));
+            size_t in_chunk = chunk->entry_offset_in_chunk();
+            auto next_word = [&]() -> uint64_t {
+                while (is_valid_chunk(chunk) && in_chunk >= static_cast<size_t>(chunk->chunk_size())) {
+                    chunk = chunk->next_chunk();
+                    in_chunk = 0;
+                }
+                if (MMA_UNLIKELY(!is_valid_chunk(chunk))) {
+                    corrupt("the vector ends within a batch");
+                }
+                return chunk->keys()[in_chunk++];
+            };
+            uint64_t header[SWMREvictionTail::BATCH_HEADER];
+            auto read_header = [&] {
+                for (auto& word: header) {
+                    word = next_word();
+                }
+                this->check_eviction_batch(header, young);
+            };
+
+            read_header();
+            if (MMA_UNLIKELY(header[0] >> SWMREvictionTail::MARKER_BITS != section.front_sequence ||
+                             header[1] != section.front_after || header[2] != section.front_blocks)) {
+                corrupt("the first batch is not the one its superblock has");
+            }
+            while (releases_front())
+            {
+                const uint64_t blocks = section.front_blocks;
+                uint64_t l0 = 0;
+                for (uint64_t c = 0; c < blocks; c++) {
+                    const auto alc = AllocationMetadataT::from_raw(next_word());
+                    l0 += alc.size1();
+                    out.push_back(alc);
+                }
+                released += blocks;
+                remove += SWMREvictionTail::BATCH_HEADER + blocks;
+                through = section.front_sequence;
+                section.remove_front(l0);
+                if (section.blocks > 0) {
+                    read_header();
+                    section.set_front(header[0] >> SWMREvictionTail::MARKER_BITS, header[1], header[2]);
+                }
+            }
+        }
+        queue->remove(static_cast<CtrSizeT>(start), static_cast<CtrSizeT>(start + remove));
+        return through;
+    }
+
+    // E2: the tail has no room for this snapshot's entries. The old ones go
+    // to the vector's old section, the young ones to the young section when
+    // they take more than half of the tail. The vector's nodes replaced are
+    // entries again, for the caller's next look.
+    void spill_evictions()
+    {
+        SWMREvictionTail& tail = get_superblock()->evc_tail();
+        spill_evictions(tail, false);
+        if (tail.words() + SWMREvictionTail::words_for(0, evc_young_queued_.size()) > SWMREvictionTail::CAPACITY / 2) {
+            spill_evictions(tail, true);
+        }
+    }
+
+    // The batches have the sequence of this commit, the last of their
+    // entries', and the first `after` of theirs.
+    void spill_evictions(SWMREvictionTail& tail, bool young)
+    {
+        const uint64_t sequence = get_superblock()->sequence_id();
+        uint64_t after = young ? young_after() : 0;
+
+        ArenaBuffer<uint64_t> blocks;
+        tail.remove_if([&](const SWMREvictionTail::Group& group) {
+            if (group.young != young) {
+                return false;
+            }
+            blocks.push_back(Span<const uint64_t>(group.blocks.data(), group.blocks.size()));
+            after = std::min(after, group.after);
+            return true;
+        });
+        auto& queued = young ? evc_young_queued_ : evc_queued_;
+        for (const auto& alc: queued.span()) {
+            blocks.push_back(alc.raw_data());
+        }
+        if (young) {
+            evc_young_spilled_.push_back(Span<const AllocationMetadataT>(queued.span()));
+        }
+        queued.clear();
+        if (blocks.size() == 0) {
+            return;
+        }
+
+        auto& section = tail.section(young);
+        const auto all = blocks.span();
+        for (uint64_t raw: all) {
+            section.l0 += AllocationMetadataT::from_raw(raw).size1();
+        }
+        // The section's end, before its batches are counted.
+        const uint64_t at = tail.section_start(young) + section.words;
+        ArenaBuffer<uint64_t> words;
+        for (size_t from = 0; from < all.size(); from += SWMREvictionTail::BATCH)
+        {
+            const size_t n = std::min<size_t>(SWMREvictionTail::BATCH, all.size() - from);
+            words.push_back(SWMREvictionTail::marker(sequence, young ? SWMREvictionTail::YOUNG : SWMREvictionTail::OLD));
+            words.push_back(after);
+            words.push_back(n);
+            words.push_back(Span<const uint64_t>(all.data() + from, n));
+            section.add_batch(sequence, after, n);
+        }
+        eviction_queue_ctr()->insert(static_cast<CtrSizeT>(at), Span<const uint64_t>(words.span()));
+    }
+
+    // E6: the entries of this snapshot in the queue, the vector's updates
+    // done, and the allocation map's leaves of all deallocations copied. What
+    // the updates replace is entries too: until they fit the tail.
+    void queue_evictions(bool consistency_point)
+    {
+        auto sb = get_superblock();
+        SWMREvictionTail& tail = sb->evc_tail();
+        while (true)
+        {
+            touch_postponed_deallocations(consistency_point);
+            if (tail.fits(evc_queued_.size(), evc_young_queued_.size())) {
+                break;
+            }
+            spill_evictions();
+            // The pool's last change before it is stored, as in
+            // touch_allocation_map(). A refill may add entries.
+            ensure_leaf_update_budget();
+        }
+        tail.append(sb->sequence_id(), evc_queued_.span());
+        tail.append_young(sb->sequence_id(), young_after(), evc_young_queued_.span());
+        sb->update_evc_queue_size();
     }
 
     template <typename Fn>
@@ -1544,7 +1863,8 @@ public:
             auto path = [](const auto& ctr) -> uint64_t {
                 return ctr ? (2 * static_cast<uint64_t>(ctr->tree_height()) + 1) * node_blocks(*ctr) : 0;
             };
-            commit_reserve_ = path(history_ctr_) + path(directory_ctr_);
+            // QUEUE: a hot container's exchange updates the directory twice.
+            commit_reserve_ = path(history_ctr_) + (queue_mode_ ? 2 : 1) * path(directory_ctr());
         }
         return commit_reserve_;
     }
@@ -1676,14 +1996,11 @@ protected:
     }
 
 private:
-    struct WrittenSeal {
-        Hash128 seal{};
-        bool complete{};
-    };
+    using WrittenSeal = typename WriterState<BlockID, AllocationPoolT, CtrID>::WrittenSeal;
 
     // W1-W3: the seals of this snapshot's blocks the cache wrote, until M1.
     // By position in CowLite (docs/writer-block-state.md).
-    PerBlock<BlockID, WrittenSeal> written_;
+    PerBlock<BlockID, WrittenSeal>& written_;
     uint64_t m2_rereads_{};
 
     void start_recording() noexcept { store_->set_seal_recorder(this); }
@@ -1692,7 +2009,7 @@ private:
     void stop_recording() noexcept
     {
         store_->clear_seal_recorder(this);
-        written_ = {};
+        written_.clear();
     }
 
     // Whether the block is in the cache (W2: then its record is not used).
@@ -1772,14 +2089,27 @@ private:
         seal_root(sb->history_root_id(), sb->history_root_hash());
         seal_root(sb->allocator_root_id(), sb->allocator_root_hash());
         seal_root(sb->blockmap_root_id(), sb->blockmap_root_hash());
+        seal_root(sb->evc_root_id(), sb->evc_root_hash());
+        if (queue_mode_) {
+            for (auto& e: sb->hot_roots().entries()) {
+                seal_root(e.root, e.hash);
+            }
+        }
 
 #ifndef NDEBUG
         check_sealed(sb->directory_root_id(), sb->directory_root_hash());
         check_sealed(sb->history_root_id(), sb->history_root_hash());
         check_sealed(sb->allocator_root_id(), sb->allocator_root_hash());
         check_sealed(sb->blockmap_root_id(), sb->blockmap_root_hash());
+        check_sealed(sb->evc_root_id(), sb->evc_root_hash());
+        for (const auto& e: sb->hot_root_entries()) {
+            check_sealed(e.root, e.hash);
+        }
 #endif
         store_->note_sealing(m1_sealed_, m2_rereads_);
+        if (roots_kept_) {
+            seal_kept_roots();
+        }
         stop_recording();
     }
 
@@ -1965,8 +2295,8 @@ private:
                         CustomLog2(head_sb->superblock_size() / BASIC_BLOCK_SIZE)
                     ));
                 }
-                evc_released_ = store_->collect_releasable_evictions(evicting_blocks);
-                evc_young_released_ = store_->collect_releasable_young(evicting_blocks);
+                release_evictions(evicting_blocks);
+                recycle_evictions(evicting_blocks);
             }
             else store_->for_all_evicting_snapshots([&](SnapshotDescriptorT* snapshot_descriptor){
                 auto snp = store_->do_open_writable(snapshot_descriptor, [&](const BlockID& id, const AllocationMetadataT& meta){
@@ -1997,6 +2327,13 @@ private:
             // TODO: Collect all allocated but unused blocks here
             // and 'touch_bits' them.
 
+            if (queue_mode_) {
+                queue_evictions(do_consistency_point_);
+            }
+            else {
+                touch_postponed_deallocations(do_consistency_point_);
+            }
+
             // All 'touch bits' calls must be done before this line.
             do_postponed_deallocations(do_consistency_point_);
 
@@ -2013,7 +2350,7 @@ private:
 
             // Now it's safe to actually mark blocks as free
             if (evicting_blocks.size()) {
-                allocation_map_ctr_->setup_bits(evicting_blocks.span(), false);
+                allocation_map_ctr()->setup_bits(evicting_blocks.span(), false);
                 freed_blocks_ += blocks_of(evicting_blocks.span());
                 free_at_commit(Span<const AllocationMetadataT>(evicting_blocks.span()));
             }
@@ -2092,6 +2429,14 @@ public:
             }
         }
 
+        if (queue_mode_) {
+            store_->set_map_leaf_cost(Base::snapshot_descriptor_->sequence_id(), allocation_map_leaf_cost());
+        }
+        if (roots_kept_) {
+            state_of_blocks_->roots.reserve = commit_reserve_;
+            state_of_blocks_->roots.sequence = Base::snapshot_descriptor_->sequence_id();
+        }
+        own_superblock_.reset();
         store_->do_commit(Base::snapshot_descriptor_, do_consistency_point_, this);
         // Attached: the snapshot is the head, and a rollback now would give
         // its blocks away. What is left does not throw (out of memory
@@ -2134,6 +2479,7 @@ public:
         // the last one.)
         const bool header_written = header_at_risk_;
         stop_recording();
+        own_superblock_.reset();
 
         store_->hold_blocks(forget_at_commit_.span(), false);
         forget_at_commit_.clear();
@@ -2212,12 +2558,10 @@ public:
     // create refused in its directory update had allocated its root (a leak).
     void reserve_directory_update(const CtrID& name)
     {
-        if (!directory_ctr_) {
-            return;
-        }
-        const uint64_t height = static_cast<uint64_t>(directory_ctr_->tree_height());
+        auto directory = directory_ctr();
+        const uint64_t height = static_cast<uint64_t>(directory->tree_height());
         reserve_blocks_legacy(name, 3 * height + 2,
-            static_cast<int32_t>(node_blocks(*directory_ctr_) * BASIC_BLOCK_SIZE));
+            static_cast<int32_t>(node_blocks(*directory) * BASIC_BLOCK_SIZE));
     }
 
     virtual CtrSharedPtr<CtrReferenceable<ApiProfileT>> create(const TypeSignature& decl, const CtrID& ctr_id)
@@ -2452,29 +2796,170 @@ public:
                 MEMORIA_MAKE_GENERIC_ERROR("BlockMap removal attempted").do_throw();
             }
         }
-        else {
-            if (root.is_set())
+        else if (MMA_UNLIKELY(ctr_id == EvictionQueueCtrID))
+        {
+            if (!root.is_null())
             {
-                // The directory first: refused (OUT_OF_SPACE), it has changed
-                // nothing, and the root keeps its count (RS1, CN1).
-                auto prev_id = directory_ctr_->replace_and_return(ctr_id, root);
-                // The directory may have grown a level: the commit's room is
-                // counted again (creates raised it within one snapshot).
-                commit_reserve_ = ~uint64_t{0};
                 ref_block_legacy(root);
-                if (prev_id)
+
+                auto prev_id = sb->evc_root_id();
+                sb->evc_root_id() = root;
+                sb->evc_root_hash() = Hash128{};   // R1
+                if (prev_id.is_set())
                 {
-                    unref_ctr_root(prev_id.value());
+                    unref_ctr_root(prev_id);
                 }
             }
             else {
-                auto prev_id = directory_ctr_->remove_and_return(ctr_id);
-                if (prev_id)
-                {
-                    unref_ctr_root(prev_id.value());
-                }
+                MEMORIA_MAKE_GENERIC_ERROR("Eviction queue removal attempted").do_throw();
             }
         }
+        else {
+            set_user_root(ctr_id, root);
+        }
+    }
+
+    // A user container's new root, null for none: a hot one's into the
+    // superblock, another's into the directory (docs/hot-roots.md).
+    void set_user_root(const CtrID& ctr_id, const BlockID& root)
+    {
+        // The container's place first: refused (OUT_OF_SPACE), the update
+        // has not begun, and the root keeps its count (RS1, CN1).
+        BlockID prev_id{};
+        if (typename Superblock::HotRoots::Entry* hot = queue_mode_ ? get_superblock()->hot_roots().find(ctr_id) : nullptr)
+        {
+            prev_id = hot->root;
+            if (root.is_set()) {
+                hot->root = root;
+                hot->hash = Hash128{};      // R1
+            }
+            else {
+                get_superblock()->hot_roots().remove(hot);
+            }
+        }
+        else
+        {
+            const bool to_hot = root.is_set() && make_hot_root_slot(ctr_id);
+            auto directory = directory_ctr();
+            auto prev = root.is_set() && !to_hot ? directory->replace_and_return(ctr_id, root) :
+                                                   directory->remove_and_return(ctr_id);
+            if (prev) {
+                prev_id = prev.value();
+            }
+            // The directory may have grown a level: the commit's room is
+            // counted again (creates raised it within one snapshot).
+            commit_reserve_ = ~uint64_t{0};
+            if (to_hot) {
+                get_superblock()->hot_roots().add(ctr_id, root, Hash128{});
+            }
+            if (roots_kept_) {
+                state_of_blocks_->roots.of(ctr_id).ref = to_hot ? ChildRef<BlockID>{} : ChildRef<BlockID>(root, Hash128{});
+            }
+        }
+
+        if (roots_kept_)
+        {
+            if (root.is_set()) {
+                state_of_blocks_->roots.of(ctr_id).changed = snapshot_descriptor_->sequence_id();
+            }
+            else {
+                state_of_blocks_->roots.ctrs.erase(ctr_id);
+            }
+        }
+        if (root.is_set()) {
+            ref_block_legacy(root);
+        }
+        if (prev_id.is_set()) {
+            unref_ctr_root(prev_id);
+        }
+    }
+
+    // H2: whether there is a free entry for this container of the directory;
+    // the hot one changed longest ago may go to the directory for it.
+    static constexpr uint64_t HOT_WITHIN = 64;
+    static constexpr uint64_t HOT_IDLE = 16;
+
+    bool make_hot_root_slot(const CtrID& ctr_id)
+    {
+        if (!queue_mode_) {
+            return false;
+        }
+        auto& hot = get_superblock()->hot_roots();
+        if (!hot.full()) {
+            return true;
+        }
+        if (!roots_kept_) {
+            return false;
+        }
+
+        auto& roots = state_of_blocks_->roots;
+        const uint64_t now = snapshot_descriptor_->sequence_id();
+        const uint64_t changed = roots.changed(ctr_id);
+        if (changed == 0 || changed == now || changed + HOT_WITHIN < now) {
+            return false;
+        }
+        auto idle = std::min_element(hot.entries().begin(), hot.entries().end(), [&](const auto& a, const auto& b) {
+            return roots.changed(a.ctr_id) < roots.changed(b.ctr_id);
+        });
+        const uint64_t idle_changed = roots.changed(idle->ctr_id);
+        if (idle_changed + HOT_IDLE > now) {
+            return false;
+        }
+
+        // The reference moves, its count stays.
+        const CtrID idle_id = idle->ctr_id;
+        const ChildRef<BlockID> ref(idle->root, idle->hash);
+        directory_ctr()->replace_and_return(idle_id, ref);
+        commit_reserve_ = ~uint64_t{0};
+        auto& entries = get_superblock()->hot_roots();
+        entries.remove(entries.find(idle_id));
+        roots.of(idle_id) = {ref, idle_changed};
+        return true;
+    }
+
+    ChildRef<BlockID> directory_ref(const CtrID& ctr_id) override
+    {
+        if (!roots_kept_) {
+            return Base::directory_ref(ctr_id);
+        }
+        auto& roots = state_of_blocks_->roots;
+        if (auto ii = roots.ctrs.find(ctr_id); ii != roots.ctrs.end() && ii->second.ref.id().is_set()) {
+            return ii->second.ref;
+        }
+        auto ref = Base::directory_ref(ctr_id);
+        // Not in a committed writer: its readers may be on several threads.
+        if (ref.id().is_set() && state_ == State::ACTIVE) {
+            roots.of(ctr_id).ref = ref;
+        }
+        return ref;
+    }
+
+    // M1 has put the seals of the new roots into the directory: here too.
+    void seal_kept_roots()
+    {
+        auto& ctrs = state_of_blocks_->roots.ctrs;
+        for (auto& [id, kept]: ctrs)
+        {
+            auto& ref = kept.ref;
+            if (ref.id().is_set() && ref.hash().is_zero())
+            {
+                ref = block_resident(ref.id()) ?
+                    ChildRef<BlockID>(ref.id(), this->get_block_legacy(ref.id())->seal()) : ChildRef<BlockID>{};
+            }
+        }
+#ifndef NDEBUG
+        for (const auto& [id, kept]: ctrs) {
+            const auto& ref = kept.ref;
+            if (!ref.id().is_set()) {
+                continue;
+            }
+            const ChildRef<BlockID> stored = Base::directory_ref(id);
+            if (MMA_UNLIKELY(stored.id() != ref.id() || stored.hash() != ref.hash())) {
+                panic("the root kept for container {} is {} {}, the directory has {} {}", id,
+                      ref.id(), ref.hash().to_string(), stored.id(), stored.hash().to_string());
+            }
+        }
+#endif
     }
 
     void checkIfConainersCreationAllowed() {
@@ -2675,6 +3160,7 @@ public:
         }
 
         const bool moved = refs.moved;
+        const bool born = refs.born;
         queue_refs_.erase(block_id);
 
         if (!moved)
@@ -2688,7 +3174,7 @@ public:
             });
         }
 
-        remove_block(block_id);
+        remove_block(block_id, born);
     }
 
     virtual void unref_block_legacy(const BlockID& block_id) {
@@ -2765,7 +3251,8 @@ public:
     }
 
 
-    void remove_block(const BlockID& id)
+    // born: QUEUE, the block was made by this snapshot.
+    void remove_block(const BlockID& id, bool born = false)
     {
         auto block_alc = resolve_block_allocation(id);
 
@@ -2786,14 +3273,11 @@ public:
 
         if (queue_mode_)
         {
-            // A block the head has allocated waits in the eviction queue
-            // until no live snapshot reaches it; one born in this snapshot
-            // is free now.
-            auto head_status = head_allocation_map_ctr_
-                ? head_allocation_map_ctr_->get_allocation_status(block_alc.level(), block_alc.position())
-                : decltype(head_allocation_map_ctr_->get_allocation_status(0, 0)){};
-
-            if (head_status && head_status.value() != AllocationMapEntryStatus::FREE) {
+            // A committed block waits in the eviction queue until no live
+            // snapshot reaches it; one born in this snapshot is free now.
+            // (The head's map can't tell: it has the blocks of the pool the
+            // head left allocated, and they are born here.)
+            if (!born) {
                 queue_eviction(block_alc);
             }
             else {

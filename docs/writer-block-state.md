@@ -26,7 +26,8 @@ In CowLite (the OLTP store's profile) a block's ID is its position in 4 KiB unit
 level: `CowBlockID<UID64>`, `value()` the position, `metadata()` the level. Two blocks
 alive never share a position. So the state can be an array by position:
 
-- `PerBlock<V>`: pages of 2^14 entries, made at the first write to one; an entry holds the
+- `PerBlock<V>`: pages of entries (2^14 as built, 2^7 since 2026-12-22, see the end), made
+  at the first write to one; an entry holds the
   block's ID and `V`. An entry whose ID is not the one asked for is absent: a dead block's
   stale entry is overwritten by the next block at its position.
 - Operations as the maps' used: `find(id)` (a pointer or null), `operator[](id)` (made
@@ -69,3 +70,62 @@ against the maps' 2^20 buckets each (and twice that during a rehash).
 
   The sort in build/dev: 24.4 s, 213 MB before; 16.3 to 16.5 s, 115 MB after (msql alone
   is about 76 MB).
+
+## Small pages (2026-12-22)
+
+A page of 2^14 entries is 256 KiB (`queue_refs_`) or 512 KiB (`written_`) to zero. A
+transaction whose blocks lie together pays for one or two. After a long reader the free
+blocks are scattered over the file, and each block of a small commit touched a page of its
+own: about 60% of such a commit's time (perf, commits of 5 random updates over a file of
+1.6 GiB).
+
+The pages are now 2^7 entries, under nodes of 2^9 page pointers and a top array of one
+pointer for 2^16 positions (256 MiB of the file). A block on its own costs some 6 KiB to
+zero. With small pages under a flat array, a file of 1 TiB would cost 16 MiB of pointers
+a commit.
+
+Durable commits after the reader has gone (tmpfs, a file that grew to 1.6 GiB, us, measured
+with small pages under the flat array): 172 before, 62 after.
+
+## From writer to writer (2026-12-22)
+
+A small transaction made this state anew: a directory node and a page or two for each
+`PerBlock`, zeroed at the first write and walked by the destructor. The copy of the allocation
+pool for a rollback was a `std::list` with an allocation an extent.
+
+- `WriterState` (stores/include/memoria/store/swmr/common/writer_state.hpp) holds the two
+  `PerBlock`s and the pool's copy. The store keeps one (`SpareWriterState`): a writer takes it at
+  its begin and gives it back in its destructor, after a commit and after a rollback. A writer
+  that begins while an earlier one lives on as a reader makes a new one.
+- `clear()` wipes the entries made since the last one and keeps the pages. With more than 256
+  pages, or 1,024 entries made, it frees everything. L1 holds over a `clear()` as over a new
+  object; L2 as before, plus at most 256 pages (1.5 MB) kept by a store.
+- The pool's extents of a level are in a `std::vector`.
+- Test: "PerBlock: nothing of an earlier transaction after clear()".
+
+One row appended a transaction, no consistency points, heaps: 77,819 instructions a commit
+before, 73,142 after.
+
+## The roots of the last containers (2026-12-22)
+
+By the user's proposal, `WriterState` also has the roots of the containers used last, by their
+IDs: `Roots`, a `std::unordered_map` of at most 64 entries. A writer finds a container in it
+without a look into the directory.
+
+- An entry is the reference the directory has, the block's ID and its seal: the root's load is
+  verified against the seal as before.
+- `sequence` says which commit's directory the entries repeat. It is set at a commit and is 0
+  while a writer is open. A writer whose parent is another commit (another branch, or after a
+  rollback) begins with no entries.
+- A new root is entered with no seal (R1 of docs/merkle-design.md) and gets it after M1.
+- Law: after M1 every entry equals the directory's. A build with assertions checks it at every
+  commit.
+- The directory is still written at every commit that changes a container's root.
+
+One row appended a transaction to the only container of a store, heaps: 66,134 instructions a
+commit before, 64,900 after (-1.9%); with a consistency point 84,490 and 84,775. A directory of
+many containers was not measured.
+
+Since docs/hot-roots.md (the same day) a hot container's root is in the superblock and not in
+these entries. They keep the roots of the directory's containers, the commit that changed each
+container last, and the room a commit needs for the directory.

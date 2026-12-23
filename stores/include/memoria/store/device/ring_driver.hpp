@@ -52,6 +52,8 @@ public:
     ~RingDriver() noexcept override;
 
     DeviceLimits limits() const noexcept override { return limits_; }
+    // On a thread with no ring.
+    bool synchronous() const noexcept override;
     void start(IoTransfer& transfer) override;
     void flush_starts() override;
     bool reap(bool wait) override;

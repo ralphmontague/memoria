@@ -73,15 +73,13 @@ namespace detail {
 template <typename CtrName, typename Profile>
 CtrSharedPtr<ICtrApi<CtrName, Profile>> find_or_null(IROStoreSnapshotCtrOps<Profile>& snp, const ApiProfileCtrID<Profile>& ctr_id)
 {
-    if (!snp.ctr_type_name_for(ctr_id)) {
-        return CtrSharedPtr<ICtrApi<CtrName, Profile>>{};
-    }
+    // Null when the snapshot has no such container.
     auto ctr_ref = snp.find(ctr_id);
     if (!ctr_ref) {
         return CtrSharedPtr<ICtrApi<CtrName, Profile>>{};
     }
-    U8String signature = make_datatype_signature<CtrName>().name();
-    if (ctr_ref->describe_datatype() != signature) {
+    static const U8String signature = make_datatype_signature<CtrName>().name();
+    if (MMA_UNLIKELY(ctr_ref->describe_datatype() != signature)) {
         MEMORIA_MAKE_GENERIC_ERROR(
                     "Container type mismatch. Expected: {}, actual: {}",
                     signature,

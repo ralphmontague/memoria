@@ -80,6 +80,7 @@
 
 #include <memoria/fibers/mutex.hpp>
 
+#include <array>
 #include <functional>
 #include <unordered_map>
 #include <vector>
@@ -395,9 +396,27 @@ private:
     std::vector<detail::CacheEntry*> ring_;
     size_t hand_{};
 
+    // How many resident blocks there are of each size, by its log2. A search
+    // for a larger block over a position is one lookup a size; it leaves out
+    // the sizes with no block. [0] counts the blocks that do not start at a
+    // multiple of their size (IDs of a damaged store): while there is one,
+    // no size is left out.
+    std::array<size_t, 64> resident_sizes_{};
+    static size_t size_slot(const detail::CacheEntry* entry) noexcept;
+    bool may_hold_size(size_t size) const noexcept;
+
     size_t dirty_background_{};
     size_t dirty_limit_{};
     detail::CacheEntry* dirty_head_{};
+
+    // flush()'s lists, their capacity kept from one to the next.
+    struct FlushItem {
+        IoRequest request;
+        detail::CacheEntry* entry;
+        Expected<void> status;
+    };
+    std::vector<detail::CacheEntry*> flush_dirty_;
+    std::vector<FlushItem> flush_items_;
     detail::CacheEntry* dirty_tail_{};
     size_t dirty_count_{};
     size_t dirty_bytes_{};

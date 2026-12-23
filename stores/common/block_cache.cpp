@@ -16,6 +16,7 @@
 #include <memoria/fibers/fibers.hpp>
 
 #include <algorithm>
+#include <bit>
 #include <cstring>
 
 namespace memoria::store {
@@ -183,9 +184,21 @@ void BlockCache::wait_writes()
     }
 }
 
+size_t BlockCache::size_slot(const CacheEntry* entry) noexcept
+{
+    const size_t size = entry->bytes.size();
+    return std::has_single_bit(size) && entry->pos % size == 0 ? std::countr_zero(size) : 0;
+}
+
+bool BlockCache::may_hold_size(size_t size) const noexcept
+{
+    return resident_sizes_[std::countr_zero(size)] || resident_sizes_[0];
+}
+
 void BlockCache::insert(CacheEntry* entry) noexcept
 {
     map_.emplace(entry->pos, entry);
+    resident_sizes_[size_slot(entry)]++;
     entry->ring_index = ring_.size();
     ring_.push_back(entry);
     resident_ += entry->bytes.size();
@@ -195,6 +208,7 @@ void BlockCache::erase(CacheEntry* entry) noexcept
 {
     unlist_dirty(entry);
     map_.erase(entry->pos);
+    resident_sizes_[size_slot(entry)]--;
     CacheEntry* last = ring_.back();
     ring_[entry->ring_index] = last;
     last->ring_index = entry->ring_index;
@@ -387,7 +401,7 @@ Expected<CachePin> BlockCache::create(uint64_t pos, size_t size, bool zero)
         }
         for (uint64_t s = size * 2; s <= max_block_size_; s *= 2) {
             uint64_t start = pos / s * s;
-            if (start < pos) {
+            if (start < pos && may_hold_size(s)) {
                 waited |= remove_overlapping(start, pos, pos + size);
             }
         }
@@ -505,7 +519,8 @@ Expected<void> BlockCache::flush()
 {
     Use use(*this);
     collect_background();
-    std::vector<CacheEntry*> dirty;
+    // Taken: another fiber may flush while this one waits.
+    std::vector<CacheEntry*> dirty = std::exchange(flush_dirty_, {});
     dirty.reserve(dirty_count_);
     for (CacheEntry* e = dirty_head_; e; e = e->dirty_next) {
         e->pins++;
@@ -515,12 +530,8 @@ Expected<void> BlockCache::flush()
     // Pinned, a block is not chosen by an eviction or the controller again: a
     // write in flight is waited out, and the dirty ones go in one plug (Q5,
     // step 1), WRITING until it ends.
-    struct Item {
-        IoRequest request;
-        CacheEntry* entry;
-        Expected<void> status;
-    };
-    std::vector<Item> items;
+    using Item = FlushItem;
+    std::vector<Item> items = std::exchange(flush_items_, {});
     items.reserve(dirty.size());
     for (CacheEntry* e: dirty) {
         wait_out(queue_, e, CacheEntry::WRITING);
@@ -562,6 +573,14 @@ Expected<void> BlockCache::flush()
     }
     for (CacheEntry* e: dirty) {
         unpin(e);
+    }
+    // A large flush's lists are not kept.
+    constexpr size_t KEEP = 1024;
+    if (dirty.capacity() <= KEEP) {
+        dirty.clear();
+        items.clear();
+        flush_dirty_ = std::move(dirty);
+        flush_items_ = std::move(items);
     }
     return result;
 }
@@ -762,7 +781,7 @@ bool BlockCache::overlaps_resident(uint64_t pos, size_t size) const noexcept
     }
     for (uint64_t s = DEVICE_ALIGNMENT; s <= max_block_size_; s *= 2) {
         uint64_t start = pos / s * s;
-        if (start < pos) {
+        if (start < pos && may_hold_size(s)) {
             auto it = map_.find(start);
             if (it != map_.end() && start + it->second->bytes.size() > pos) {
                 return true;

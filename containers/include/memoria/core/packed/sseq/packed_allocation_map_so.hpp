@@ -89,6 +89,10 @@ public:
         return data_->clear_bits_opt(level, idx, size);
     }
 
+    void rebuild_bitmaps(size_t level, size_t idx, size_t size) noexcept {
+        data_->rebuild_bitmaps(level, idx, size);
+    }
+
     void rebuild_bitmaps(size_t level) noexcept {
         data_->rebuild_bitmaps(level);
     }

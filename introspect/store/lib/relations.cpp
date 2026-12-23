@@ -118,7 +118,7 @@ struct SuperblockRow {
     std::int64_t superblock_size;
     std::int64_t counters_blocks;
     std::string reclamation;
-    std::int64_t eviction_queue_pos;
+    std::optional<Identifier> eviction_queue_root;
     std::int64_t eviction_queue_size;
     std::int64_t retired_counters_pos;
     std::int64_t retired_counters_blocks;
@@ -143,7 +143,7 @@ SuperblockRow superblock_row(const InspectedStore& s, const SuperblockRecord& r)
         i64(i.counters_pos), i64(i.counters_size),
         i.metadata ? std::optional<std::string>(i.metadata->to_std_string()) : std::nullopt,
         r.role, i.magic_ok && i.profile_ok, i64(i.file_size), i64(i.superblock_size), i64(i.counters_blocks),
-        i.reclamation.to_std_string(), i64(i.eviction_queue_pos), i64(i.eviction_queue_size),
+        i.reclamation.to_std_string(), ident(i.eviction_queue_root.to_std_string()), i64(i.eviction_queue_size),
         i64(i.retired_counters_pos), i64(i.retired_counters_blocks), i64(i.retired_counters_cp),
         i64(i.retired_counters2_pos), i64(i.retired_counters2_blocks), i64(i.retired_counters2_cp),
         i.description.to_std_string(),
@@ -566,8 +566,8 @@ Catalog make_store_catalog(RegistryPtr registry, Levels levels) {
         .column("superblock_size", &SuperblockRow::superblock_size, "Superblock size in bytes.")
         .column("counters_blocks", &SuperblockRow::counters_blocks, "Basic blocks the counters take.")
         .column("reclamation", &SuperblockRow::reclamation, "COUNTERS (SWMR's block counters) or QUEUE (an OLTP store's eviction queue).")
-        .column("eviction_queue_pos", &SuperblockRow::eviction_queue_pos, "QUEUE: file position of the eviction queue the consistency point left.")
-        .column("eviction_queue_size", &SuperblockRow::eviction_queue_size, "QUEUE: the number of its entries, blocks the first commit after an open frees.")
+        .column("eviction_queue_root", &SuperblockRow::eviction_queue_root, "QUEUE: root block of the eviction queue's vector, null when the queue has never left the superblock.")
+        .column("eviction_queue_size", &SuperblockRow::eviction_queue_size, "QUEUE: the blocks that wait in the eviction queue, in its vector and in the superblock.")
         .column("retired_counters_pos", &SuperblockRow::retired_counters_pos, "File position of the counters run a growth retired; see retired_counters_blocks.")
         .column("retired_counters_blocks", &SuperblockRow::retired_counters_blocks, "Basic blocks of the retired counters run, 0 when there is none.")
         .column("retired_counters_cp", &SuperblockRow::retired_counters_cp, "The consistency point whose prepare frees the retired counters run.")

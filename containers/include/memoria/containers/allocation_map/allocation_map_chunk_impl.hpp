@@ -275,16 +275,32 @@ public:
             else {
                 constexpr size_t Levels = std::remove_pointer_t<decltype(bitmap)>::LEVELS;
                 bool levels[Levels]{false,};
+                size_t bits{};
 
                 for (auto alc: leaf_allocations) {
                     int32_t pos = (alc.position() - base) >> alc.level();
                     bitmap.clear_bits_opt(alc.level(), pos, alc.size_at_level());
                     levels[alc.level()] = true;
+                    bits += alc.size_at_level() + 2 * Levels;
                 }
 
-                for (size_t ll = 0; ll < Levels; ll++) {
-                    if (levels[ll]) {
+                // The levels above, from the lowest up: a level's bits are
+                // final before the next is made of them. A commit's few
+                // blocks: the bits over them; many: the whole leaf, by words.
+                const bool few = bits < bitmap.size() / 4;
+                for (size_t ll = 0; ll < Levels; ll++)
+                {
+                    if (!levels[ll]) {
+                        continue;
+                    }
+                    if (!few) {
                         bitmap.rebuild_bitmaps(ll);
+                        continue;
+                    }
+                    for (auto alc: leaf_allocations) {
+                        if (static_cast<size_t>(alc.level()) == ll) {
+                            bitmap.rebuild_bitmaps(ll, (alc.position() - base) >> ll, alc.size_at_level());
+                        }
                     }
                 }
             }

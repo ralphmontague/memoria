@@ -195,6 +195,7 @@ public:
             case CtrType::BLOCKMAP :  nodes_[id] = make_blockmap_style(ctr); break;
             case CtrType::DIRECTORY : nodes_[id] = make_directory_style(ctr); break;
             case CtrType::HISTORY :   nodes_[id] = make_history_style(ctr); break;
+            case CtrType::EVICTION_QUEUE : nodes_[id] = make_history_style(ctr); break;
             case CtrType::DATA :      nodes_[id] = make_ctr_style(ctr); break;
         }
 

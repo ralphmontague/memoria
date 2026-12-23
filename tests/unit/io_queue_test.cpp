@@ -488,6 +488,45 @@ TEST_CASE("io queue: flushes and PREFLUSH requests order a plug (R2)", "[ioqueue
     }
 }
 
+// A plug on an idle queue over a synchronous driver goes to the device at
+// once: a FLUSH its first completion enters is still after all its writes.
+TEST_CASE("io queue: a request entered by a completion waits for the plug (R2)", "[ioqueue]")
+{
+    RecordingDevice dev(64 * B);
+    IoQueue queue(dev);
+    Probe w1(IoOp::WRITE, 0, B, 1), w2(IoOp::WRITE, 2 * B, B, 2), w3(IoOp::WRITE, 3 * B, B, 3);
+    struct Entered {
+        IoQueue& queue;
+        Probe flush{IoOp::FLUSH, 0, 0};
+        int completions{0};
+    } entered{queue};
+    w1.request.context = &entered;
+    w1.request.done = [](IoRequest& r, Expected<void>&&) noexcept {
+        auto* e = static_cast<Entered*>(r.context);
+        e->completions++;
+        e->queue.submit(e->flush.request);
+    };
+
+    {
+        IoQueue::Plug plug(queue);
+        for (Probe* p: {&w3, &w1, &w2}) {
+            plug.add(p->request);
+        }
+        plug.submit();
+    }
+    REQUIRE(dev.calls.size() == 3);
+    CHECK(dev.calls[0].pos == 0);
+    CHECK(dev.calls[1].pos == 2 * B);
+    CHECK(dev.calls[1].segments == 2);
+    CHECK(dev.calls[2].op == 'b');
+    CHECK(entered.completions == 1);
+    CHECK(entered.flush.completions == 1);
+    CHECK(w2.completions == 1);
+    CHECK(w3.completions == 1);
+    CHECK(queue.queued() == 0);
+    CHECK(queue.in_flight() == 0);
+}
+
 // R5: a DISCARD is ordered as a write, never merged (with writes or other
 // discards), and reaches the device as one call; the synchronous helper too.
 TEST_CASE("io queue: discards are ordered as writes and not merged (R5)", "[ioqueue][discard]")

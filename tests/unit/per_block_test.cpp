@@ -119,6 +119,71 @@ TEST_CASE("PerBlock: the answers of a map keyed by ID (L1)", "[store][per-block]
     for (const auto& [pos, id]: alive) CHECK(dense.find(id) == nullptr);
 }
 
+// A store passes the writer's state to the next writer: clear() keeps pages,
+// not entries, after small transactions, scattered ones and large ones.
+TEST_CASE("PerBlock: nothing of an earlier transaction after clear()", "[store][per-block]")
+{
+    std::mt19937_64 rng(11);
+    PerBlock<LiteID, Val> dense;
+    std::vector<LiteID> before;
+    for (int round = 0; round < 600; round++)
+    {
+        const size_t blocks = round % 50 == 49 ? 3000 : 1 + rng() % 40;
+        const uint64_t positions = round % 3 == 0 ? 1ull << 26 : 2'000;
+        std::map<uint64_t, std::pair<LiteID, Val>> model;
+        for (size_t c = 0; c < blocks; c++) {
+            const uint64_t pos = 1 + rng() % positions;
+            const LiteID id = lite_id(pos, rng() % 6);
+            // A block of the position lives already.
+            if (model.count(pos)) {
+                if (rng() % 2) {
+                    dense.erase(model.at(pos).first);
+                    model.erase(pos);
+                }
+                continue;
+            }
+            CHECK(dense.find(id) == nullptr);
+            CHECK(dense[id] == Val{});
+            dense[id].a = round + 1;
+            model.emplace(pos, std::pair(id, Val{round + 1, false}));
+        }
+        CHECK(dense.size() == model.size());
+        for (const auto& [pos, entry]: model) {
+            const Val* v = dense.find(entry.first);
+            REQUIRE(v);
+            CHECK(*v == entry.second);
+        }
+        before.clear();
+        for (const auto& [pos, entry]: model) before.push_back(entry.first);
+        dense.clear();
+        CHECK(dense.empty());
+        for (const LiteID& id: before) CHECK(dense.find(id) == nullptr);
+    }
+}
+
+TEST_CASE("PerBlock: blocks scattered over a large file", "[store][per-block]")
+{
+    PerBlock<LiteID, Val> dense;
+    std::vector<LiteID> ids;
+    // Up to 4 TiB of 4 KiB blocks, and the borders of the pages and nodes.
+    for (uint64_t pos: {1ul, 127ul, 128ul, 65'535ul, 65'536ul, 1ul << 20, (1ul << 24) + 3, 1ul << 30}) {
+        ids.push_back(lite_id(pos, pos % 6));
+    }
+    for (size_t c = 0; c < ids.size(); c++) {
+        CHECK(dense.find(ids[c]) == nullptr);
+        dense[ids[c]] = Val{int32_t(c), true};
+        CHECK(dense.size() == c + 1);
+    }
+    for (size_t c = 0; c < ids.size(); c++) {
+        REQUIRE(dense.find(ids[c]) != nullptr);
+        CHECK(*dense.find(ids[c]) == Val{int32_t(c), true});
+    }
+    dense.erase(ids[3]);
+    CHECK(dense.find(ids[3]) == nullptr);
+    CHECK(dense.find(ids[4]) != nullptr);
+    CHECK(dense.size() == ids.size() - 1);
+}
+
 TEST_CASE("PerBlock: other IDs in a map", "[store][per-block]")
 {
     PerBlock<uint64_t, Val> map;

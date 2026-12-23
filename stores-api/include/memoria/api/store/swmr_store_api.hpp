@@ -62,6 +62,9 @@ constexpr UID256 HistoryCtrID = UID256(1149760052592017884ull, 11368207764395665
 // {1|30e0ee4a7012fde4fc983c6d4d8aeb95bf63183fa51816298b582da10c0803}
 constexpr UID256 BlockMapCtrID = UID256(5683297571480407555ull, 6466791747040283087ull, 10547854029910783739ull, 85709955492119992ull);
 
+// The eviction queue of an OLTP store (docs/oltp-eviction-queue-design.md).
+constexpr UID256 EvictionQueueCtrID = UID256(5619985553913422527ull, 7328290547462635798ull, 9632543461629207887ull, 129347205366717866ull);
+
 }
 
 template <typename Profile>
@@ -180,7 +183,7 @@ template <typename Profile>
 struct SWMRStoreGraphVisitor {
 
     enum class CtrType {
-        ALLOCATOR, HISTORY, BLOCKMAP, DIRECTORY, DATA
+        ALLOCATOR, HISTORY, BLOCKMAP, DIRECTORY, DATA, EVICTION_QUEUE
     };
 
     using SnapshotID   = ApiProfileSnapshotID<Profile>;
@@ -297,10 +300,10 @@ struct SWMRSuperblockInfo {
     uint64_t counters_pos{};
     uint64_t counters_size{};   // number of counters
     uint64_t counters_blocks{};
-    // COUNTERS or QUEUE (docs/oltp-store-design.md); QUEUE: the eviction
-    // queue a consistency point left, its position and number of entries.
+    // COUNTERS or QUEUE (docs/oltp-store-design.md); QUEUE: the root of the
+    // eviction queue's vector (empty: none yet), the queue's blocks.
     U8String reclamation;
-    uint64_t eviction_queue_pos{};
+    U8String eviction_queue_root;
     uint64_t eviction_queue_size{};
     // The counters run a growth retired, freed at consistency point
     // retired_counters_cp (docs/swmr-file-growth-design.md, G4); 0 blocks: none.

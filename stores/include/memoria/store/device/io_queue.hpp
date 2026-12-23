@@ -120,6 +120,7 @@ public:
 private:
     friend class IoQueue;
     IoQueue* queue_{};
+    bool direct_{};     // IoQueue::run_direct()
 };
 
 // A driver: bytes in and out for the queue.
@@ -139,6 +140,11 @@ public:
     // from elsewhere, an event loop (IoTransfer::complete_async(), which also
     // dispatches what the queue holds).
     virtual void start(IoTransfer& transfer) = 0;
+
+    // Whether start(), called on this thread now, completes the transfer
+    // before it returns: an idle queue then needs no order, no deadlines and
+    // no tags.
+    virtual bool synchronous() const noexcept { return false; }
 
     // After dispatch() has started transfers: they go to the device together
     // (a ring's submit).
@@ -166,6 +172,7 @@ public:
 
     DeviceLimits limits() const noexcept override { return limits_; }
     void start(IoTransfer& transfer) override;
+    bool synchronous() const noexcept override { return true; }
 
     BlockDevice& device() noexcept { return device_; }
 
@@ -298,6 +305,14 @@ private:
     bool dispatchable_locked(const IoRequest& request) const;
     IoRequest* sweep_locked(ClassQueue& q) const;
     std::unique_ptr<IoTransfer> pick_locked(uint64_t now);
+    std::unique_ptr<IoTransfer> new_transfer(const IoRequest& first);
+    void count_start(const IoTransfer& transfer) noexcept;
+
+    // An idle queue over a synchronous driver: the requests go to the device
+    // at once, in this order, neighbours merged as pick_locked() does. One
+    // request, or plain writes sorted by position.
+    bool runs_direct() const noexcept { return driver_.synchronous() && queued_ == 0 && in_flight_ == 0 && !direct_running_; }
+    void run_direct(std::span<IoRequest* const> requests);
 
     // Dispatches until nothing more can be.
     void dispatch();
@@ -310,6 +325,7 @@ private:
     DeviceLimits limits_;
     IoSchedulerParams params_;
     size_t reserve_;
+    bool direct_running_{};
 
     ClassQueue classes_[IO_CLASSES];
     size_t queued_{};

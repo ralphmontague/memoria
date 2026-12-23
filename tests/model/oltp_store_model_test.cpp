@@ -37,6 +37,7 @@
 #include "store_model_support.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <filesystem>
 #include <vector>
@@ -441,6 +442,10 @@ TEST_CASE("model.store.oltp.reclamation")
         for (int c = 0; c < 2; c++) {
             value_or_throw(store->write([](auto& ctx) { ctx.set_consistency_point(ConsistencyPoint::YES); }));
         }
+        // The commit that released the entries replaced the path of the
+        // queue's vector: it waits one commit more.
+        CHECK(store->eviction_queue_blocks() <= 8 + 3);
+        value_or_throw(store->write([](auto& ctx) { ctx.set_consistency_point(ConsistencyPoint::YES); }));
         CHECK(store->eviction_queue_blocks() <= 8);
 
         std::string errors;
@@ -450,6 +455,56 @@ TEST_CASE("model.store.oltp.reclamation")
         CHECK(errors.empty());
         INFO(errors);
 
+        store->close();
+        store = open_oltp_store(path, cache_params(SWMRParams()));
+        expect_head(store, head, "opened again");
+        store->close();
+    }
+    remove_file(path);
+}
+
+// P3 (docs/oltp-store-design.md): a block born in a transaction and freed by
+// it returns to the pool at once, also one from the pool the head left, whose
+// position the head's allocation map has allocated. No such block waits in
+// the eviction queue: it holds what a commit replaced in the head only.
+TEST_CASE("model.store.oltp.born_and_freed")
+{
+    std::string path = oltp_path("oltp_born_and_freed");
+    remove_file(path);
+    {
+        auto store = create_oltp_store(path, SWMRParams(16).max_file_size(16));
+        Content head;
+        value_or_throw(store->write([&](auto& snp) {
+            snp.set_consistency_point(ConsistencyPoint::YES);
+            memoria::create(snp, MapT(), ctr_id(1));
+            head[1] = {};
+            upsert_keys(snp, head, 1, 0, 100);
+        }));
+
+        for (int c = 0; c < 50; c++) {
+            value_or_throw(store->write([&](auto& snp) {
+                snp.set_consistency_point((c % 10 == 0) ? ConsistencyPoint::YES : ConsistencyPoint::NO);
+                upsert_keys(snp, head, 1, c, 1, c);
+                // Some 100 leaves, made and dropped here.
+                Content scratch;
+                memoria::create(snp, MapT(), ctr_id(2));
+                scratch[2] = {};
+                upsert_keys(snp, scratch, 2, 0, 20000);
+                CHECK(snp.drop_ctr(ctr_id(2)));
+            }));
+            INFO("commit " << c);
+            // The paths of the map, the directory and the allocation map,
+            // and the superblock, of the last commits.
+            CHECK(store->eviction_queue_blocks() <= 32);
+        }
+
+        std::string errors;
+        store->check([&](CheckSeverity sev, const U8String& msg) {
+            if (sev == CheckSeverity::ERROR) errors += msg.to_std_string() + "; ";
+        });
+        INFO(errors);
+        CHECK(errors.empty());
+        expect_head(store, head, "after the dropped containers");
         store->close();
         store = open_oltp_store(path, cache_params(SWMRParams()));
         expect_head(store, head, "opened again");
@@ -582,6 +637,102 @@ void upsert_one(Snp& snp, Content& content, int64_t k, int64_t v)
     content[1][k] = v;
 }
 
+}
+
+// docs/oltp-eviction-queue-design.md, in the store: a reader holds a long
+// queue while the store grows (the counters run is replaced), a crash at any
+// time keeps the last consistency point and its queue, and when the reader
+// goes the queue is released in portions (E5), at once in a store at its
+// bound.
+TEST_CASE("model.store.oltp.long_queue")
+{
+    const bool bounded = GENERATE(false, true);
+    INFO("bounded " << bounded);
+    std::string path = oltp_path(bounded ? "oltp_long_queue_bounded" : "oltp_long_queue");
+    remove_file(path);
+    {
+        // Bounded: the file has its full size from the start.
+        auto store = create_oltp_store(path, bounded ? SWMRParams(256).max_file_size(256) : SWMRParams(16));
+        Content head;
+        value_or_throw(store->write([&](auto& snp) {
+            snp.set_consistency_point(ConsistencyPoint::YES);
+            memoria::create(snp, MapT(), ctr_id(1));
+            head[1] = {};
+            upsert_keys(snp, head, 1, 0, 100000);
+        }));
+
+        auto check = [&](const std::string& when) {
+            std::string errors;
+            store->check([&](CheckSeverity sev, const U8String& msg) {
+                if (sev == CheckSeverity::ERROR && errors.size() < 2000) errors += msg.to_std_string() + "; ";
+            });
+            INFO(when << ": " << errors);
+            CHECK(errors.empty());
+        };
+
+        Content held_content = head;
+        Content durable = head;
+        auto reader = store->open();
+        // Every third commit is no consistency point: young entries too.
+        for (int c = 0; store->eviction_queue_blocks() < 14000; c++) {
+            REQUIRE(c < 5000);
+            const bool cp = c % 3 != 2;
+            value_or_throw(store->write([&](auto& snp) {
+                snp.set_consistency_point(cp ? ConsistencyPoint::YES : ConsistencyPoint::NO);
+                for (int k = 0; k < 20; k++) {
+                    upsert_keys(snp, head, 1, (c * 7919 + k * 4999) % 100000, 1, c);
+                }
+            }));
+            if (cp) durable = head;
+            if (c % 150 == 0) {
+                const std::string err = durable_differences(path, durable);
+                INFO("a crash after commit " << c << ": " << err);
+                REQUIRE(err.empty());
+            }
+        }
+        check("the reader held");
+        {
+            std::string err = snapshot_differences(reader, held_content, "the held reader");
+            INFO(err);
+            CHECK(err.empty());
+        }
+
+        const uint64_t waiting = store->eviction_queue_blocks();
+        reader.reset();
+        uint64_t most = 0;
+        int commits = 0;
+        for (uint64_t before = waiting; before > 64; commits++) {
+            REQUIRE(commits < 40);
+            value_or_throw(store->write([&](auto& snp) {
+                snp.set_consistency_point(ConsistencyPoint::YES);
+                upsert_keys(snp, head, 1, commits, 1, commits);
+            }));
+            const uint64_t after = store->eviction_queue_blocks();
+            most = std::max(most, before > after ? before - after : 0);
+            before = after;
+            if (commits % 3 == 0) {
+                const std::string err = durable_differences(path, head);
+                INFO("a crash while the queue drains, commit " << commits << ": " << err);
+                REQUIRE(err.empty());
+            }
+        }
+        INFO("the most released by a commit: " << most << " of " << waiting << ", commits: " << commits);
+        if (bounded) {
+            CHECK(most > 13000);
+        }
+        else {
+            // The portion, and the rest of the entry that reaches it.
+            CHECK(most < 4096 + 1024);
+        }
+        check("the queue drained");
+        store->close();
+
+        store = open_oltp_store(path, cache_params(SWMRParams()));
+        expect_head(store, head, "opened again");
+        check("opened again");
+        store->close();
+    }
+    remove_file(path);
 }
 
 // Asynchronous AUTO commits are consistency points by SWMR's thresholds:

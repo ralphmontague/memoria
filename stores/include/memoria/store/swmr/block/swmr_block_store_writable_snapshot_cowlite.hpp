@@ -238,6 +238,12 @@ public:
     // This snapshot's own superblock is changed in place: dirty, as a
     // block of this snapshot (resolve_block()).
     virtual SharedSBPtr<Superblock> get_superblock(uint64_t pos) override {
+        // Held by the writer until its end; asked for some 18 times a commit.
+        if (MMA_LIKELY(this->own_superblock_ && pos == this->snapshot_descriptor_->superblock_ptr() &&
+                       block_store_->is_attached())) {
+            this->own_superblock_.flush();
+            return this->own_superblock_;
+        }
         auto sb = block_store_->get_superblock(pos);
         if (pos == this->snapshot_descriptor_->superblock_ptr()) {
             sb.flush();

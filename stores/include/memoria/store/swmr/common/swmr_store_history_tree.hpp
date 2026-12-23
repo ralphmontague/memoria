@@ -445,9 +445,8 @@ public:
     }
 
     // O7 (docs/oltp-store-design.md): the head's sequence and those of the
-    // snapshots readers use (the writer itself holds the consistency
-    // point's, for its allocation map). A young entry waits for those newer
-    // than the consistency point it was young against.
+    // snapshots readers use. A young entry waits for those newer than the
+    // consistency point it was young against.
     SequeceID head_sequence() const {
         return head_ ? head_->sequence_id() : 0;
     }

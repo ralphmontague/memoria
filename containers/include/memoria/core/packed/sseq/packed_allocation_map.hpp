@@ -846,6 +846,25 @@ private:
     }
 
 public:
+    // The levels above level_from over its bits [idx, idx + size) only: what
+    // rebuild_bitmaps(level_from) gives when no other bit of it has changed.
+    void rebuild_bitmaps(size_t level_from, size_t idx, size_t size) noexcept
+    {
+        size_t start = idx;
+        size_t stop = idx + size;
+        for (size_t c = level_from; c < Indexes - 1; c++)
+        {
+            const BitmapType* src_bitmap = this->symbols(c);
+            BitmapType* tgt_bitmap = this->symbols(c + 1);
+            start /= 2;
+            // An odd last bit of a level has no bit above it.
+            stop = std::min((stop + 1) / 2, bitmap_level_size(this->size(), c) / 2);
+            for (size_t ii = start; ii < stop; ii++) {
+                SetBit(tgt_bitmap, ii, GetBit(src_bitmap, 2 * ii) | GetBit(src_bitmap, 2 * ii + 1));
+            }
+        }
+    }
+
     void rebuild_bitmaps(size_t level_from) noexcept
     {
         size_t bitmap_size = this->size();

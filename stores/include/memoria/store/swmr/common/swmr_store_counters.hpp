@@ -203,10 +203,10 @@ enum SWMRSealKind: uint8_t {
     SEAL_NONE = 0,
     SEAL_NODE = 1,          // a tree's node: its header's seal
     SEAL_SUPERBLOCK = 2,    // a snapshot's superblock copy: its check word
-    SEAL_CHAIN = 3,         // a counters or eviction queue block: its last 16 bytes
+    SEAL_CHAIN = 3,         // a counters block: its last 16 bytes
 };
 
-// A chain block (counters, the eviction queue) is sealed in its last 16
+// A chain block (counters) is sealed in its last 16
 // bytes: XXH3-128 of the bytes before them (docs/merkle-design.md S1-S3).
 inline constexpr size_t CHAIN_SEAL_SIZE = sizeof(Hash128);
 
@@ -285,49 +285,6 @@ public:
     static uint64_t capacity_for(int32_t block_size)
     {
         return (block_size - CHAIN_SEAL_SIZE - offsetof(SWMRCounterBlock, counters_)) / sizeof(CounterStorageT);
-    }
-};
-
-
-
-// A QUEUE store's consistency point leaves the eviction queue's unreleased
-// entries in the counters area of its header slot (docs/oltp-store-design.md,
-// P3): blocks of a counter block's size and header, each entry the raw
-// allocation metadata of one block.
-class SWMREvictionBlock {
-    uint64_t next_block_pos_;
-    uint64_t size_;
-    uint64_t capacity_;
-    uint64_t cp_;                   // as SWMRCounterBlock's
-    uint64_t entries_[1];
-public:
-    void init(int32_t block_size, uint64_t cp) noexcept
-    {
-        capacity_ = capacity_for(block_size);
-        size_ = 0;
-        next_block_pos_ = 0;
-        cp_ = cp;
-    }
-
-    uint64_t cp() const noexcept {return cp_;}
-
-    uint64_t size() const noexcept {return size_;}
-    uint64_t capacity() const noexcept {return capacity_;}
-    uint64_t available() const noexcept {return capacity_ - size_;}
-
-    uint64_t next_block_pos() const noexcept {return next_block_pos_;}
-    void set_next_block_pos(uint64_t val) noexcept {next_block_pos_ = val;}
-
-    Span<const uint64_t> entries() const noexcept {
-        return Span<const uint64_t>{entries_, size_};
-    }
-
-    void add(uint64_t raw_alc) noexcept {
-        entries_[size_++] = raw_alc;
-    }
-
-    static uint64_t capacity_for(int32_t block_size) noexcept {
-        return (block_size - CHAIN_SEAL_SIZE - offsetof(SWMREvictionBlock, entries_)) / sizeof(uint64_t);
     }
 };
 

@@ -84,6 +84,7 @@ protected:
                 {swmr::AllocationMapCtrID, "allocator"},
                 {swmr::HistoryCtrID, "history"},
                 {swmr::BlockMapCtrID, "blockmap"},
+                {swmr::EvictionQueueCtrID, "eviction_queue"},
             };
             // A system container that does not load is listed: its row has
             // the error (Q-R20: a damaged allocation map failed every query

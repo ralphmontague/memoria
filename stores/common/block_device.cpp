@@ -14,6 +14,8 @@
 
 #include <memoria/store/device/block_device.hpp>
 
+#include <boost/container/small_vector.hpp>
+
 #include <algorithm>
 #include <cerrno>
 #include <cstdlib>
@@ -489,7 +491,7 @@ DeviceLimits FileDevice::limits() const noexcept
 namespace {
 
 // Advances `iov` past `n` transferred bytes; returns the first segment left.
-size_t advance_iovecs(std::vector<struct iovec>& iov, size_t first, size_t n) noexcept
+size_t advance_iovecs(std::span<struct iovec> iov, size_t first, size_t n) noexcept
 {
     while (n > 0 && first < iov.size()) {
         if (n >= iov[first].iov_len) {
@@ -544,7 +546,7 @@ Expected<void> FileDevice::writev(uint64_t pos, std::span<const std::span<const 
         return make_error(ErrorCode::UNSUPPORTED, "{}: opened read-only", describe());
     }
     LOGOS_TRY_VOID(check_bounds(*this, pos, total, "writev"));
-    std::vector<struct iovec> iov(segments.size());
+    boost::container::small_vector<struct iovec, 16> iov(segments.size(), boost::container::default_init);
     for (size_t c = 0; c < segments.size(); c++) {
         iov[c] = {const_cast<uint8_t*>(segments[c].data()), segments[c].size()};
     }
