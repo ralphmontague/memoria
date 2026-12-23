@@ -74,7 +74,9 @@ class PkdRef {
 
     void push(size_t idx)
     {
-        if (MMA_UNLIKELY(depth_ == MaxDepth)) {
+        // >=, not ==: so the compiler knows the write below is in bounds (GCC 16 at
+        // -O3 otherwise sees depths up to 255, -Wstringop-overflow).
+        if (MMA_UNLIKELY(depth_ >= MaxDepth)) {
             panic("PkdRef: packed allocators nested over {} levels", MaxDepth);
         }
         slots_[depth_++] = static_cast<uint8_t>(idx);
