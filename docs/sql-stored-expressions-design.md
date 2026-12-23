@@ -475,6 +475,14 @@ Each step leaves the suite green.
      S4d, a store's partitions written before it` (the L5 store above).
    - Costs: DDL and the open only (the open parses a partition's SQL, made now from its
      definition, as it parsed the stored one); not measured.
+   - **Fixed 2026-12-23: the bound's codes.** S4d gave `PartBound` and `PartDatum` the
+     codes 0x4a and 0x4b, which Q2 had given `ColDefName` and `CteRange` (A4 of
+     sql-architecture-design.md: a code is never reused). They are 0x38 and 0x39 now. A
+     definition written with the old ones (origin/dev from 8f7eaa1a5 on) is recoded as its
+     catalog object is read (`l3::upgrade_def`, `ObjDoc::decode`): read without it, the
+     getter's view of the other code is empty and the bound reads as DEFAULT. Found while
+     M4's design listed the items' codes. Test: `sql l3: S4d, a bound of the old codes
+     recoded`.
 5. **S5. Trigger WHEN as a tree**, over `ColRef{attnum, side}`: the rename of a column it
    names works (the bug of section 1). Built 2026-12-22:
    - `ColRef.side` (1 NEW, 2 OLD; attnum 0 the row: `OLD IS DISTINCT FROM NEW`);

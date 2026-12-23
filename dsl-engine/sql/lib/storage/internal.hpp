@@ -3350,6 +3350,7 @@ struct Storage::Impl {
             const lw::AnyVal c = lw::deep_copy_anyval(d, cs);
             if (c.is_null() || cs.failed) return make_error(ErrorCode::CORRUPT_DATA, "a catalog object's definition not read");
             o.def.set_root(c);
+            l3::upgrade_def(o.def);
         }
         o.tgparent = str("tgparent");
         o.fkparent = str("fkparent");

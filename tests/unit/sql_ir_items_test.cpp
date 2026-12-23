@@ -244,3 +244,30 @@ TEST_CASE("sql ir: the parse's items describe every tree of the regression input
     WARN(std::format("sql ir: {} statements; {} of {} items and {} of {} fields seen", parsed, law.seen.size(), items.size(),
                      law.seen_fields.size(), fields));
 }
+
+// A4 of docs/sql-architecture-design.md: a code is never given to two items of an IR
+// (S4d gave PartBound and PartDatum ColDefName's and CteRange's until 2026-12-23): the
+// `code(...)`s of each IR in lib/ir are distinct. Two IRs may share one (the parsers'
+// CAT_AST | N, sql.peg's and jsonpath.peg's, each its own document).
+TEST_CASE("sql ir: no two items of an IR share a code", "[ir]")
+{
+    static const std::regex item_re(R"(pub schema (enum )?(\w+) : code\(0x([0-9A-Fa-f]+)\))");
+    size_t items = 0;
+    for (const auto& e: std::filesystem::directory_iterator(MEMORIA_SQL_IR_DIR)) {
+        if (e.path().extension() != ".logos") continue;
+        std::map<uint64_t, std::string> owner;
+        std::ifstream in(e.path());
+        std::stringstream ss;
+        ss << in.rdbuf();
+        const std::string text = ss.str();
+        for (auto m = std::sregex_iterator(text.begin(), text.end(), item_re); m != std::sregex_iterator(); ++m) {
+            const uint64_t code = std::stoull((*m)[3], nullptr, 16);
+            const std::string name = e.path().filename().string() + ": " + (*m)[2].str();
+            auto [it, fresh] = owner.emplace(code, name);
+            if (!fresh) UNSCOPED_INFO(std::format("code {:#x}: {} and {}", code, it->second, name));
+            CHECK(fresh);
+            items++;
+        }
+    }
+    CHECK(items > 300);
+}

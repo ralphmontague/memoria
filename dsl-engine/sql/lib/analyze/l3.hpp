@@ -159,6 +159,10 @@ Expected<void> check_round_trip(const ast::Expr& e, const Scope& s, std::string_
 // An error when it has a part no tree holds (its object then keeps its SQL alone).
 // S6c: `sources` false: without the expressions' sources as written (L4's comparisons: never
 // read for meaning).
+// A catalog object's definition as read: a table's partition bound written with the codes
+// S4d first gave it (ColDefName's and CteRange's, 0x4a and 0x4b; 2026-12-22 to -23)
+// recoded to PartBound's and PartDatum's.
+void upgrade_def(logos::writ::WritCtr& doc);
 Expected<logos::writ::WritCtr> table_def(const Table& t, const Catalog& c, bool sources = true);
 // The table a definition makes: what table_def keeps, set in t (its name, schema, OID,
 // SQL, containers, a partition's parent and bound the caller's). A column of a domain

@@ -1485,7 +1485,7 @@ struct PartKey {
 namespace memoria::sql::ir::l3 {
 /// The schema `memoria.sql.ir.l3.PartBound`.
 struct PartBound {
-    static constexpr uint64_t idl_code = 0x300000000004aull;
+    static constexpr uint64_t idl_code = 0x3000000000038ull;
     static constexpr uint64_t idl_required = 0x2ull;
     ::logos::writ::TinyMapView idl_map_;
     /// A fresh document of this schema in `doc`, every field absent.
@@ -1516,7 +1516,7 @@ struct PartBound {
 namespace memoria::sql::ir::l3 {
 /// The schema `memoria.sql.ir.l3.PartDatum`.
 struct PartDatum {
-    static constexpr uint64_t idl_code = 0x300000000004bull;
+    static constexpr uint64_t idl_code = 0x3000000000039ull;
     static constexpr uint64_t idl_required = 0x2ull;
     ::logos::writ::TinyMapView idl_map_;
     /// A fresh document of this schema in `doc`, every field absent.

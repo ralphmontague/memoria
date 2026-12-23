@@ -235,14 +235,16 @@ pub schema TableDef : code(0x0003000000000030) {
     bound: Option<WRef<PartBound>> = 10
 }
 // S4d: a partition's bound (FOR VALUES): its kind ('l' IN, 'r' FROM ... TO, 'h' WITH, 'd'
-// DEFAULT), its values, the modulus and remainder of a hash one's.
-pub schema PartBound : code(0x000300000000004a) {
+// DEFAULT), its values, the modulus and remainder of a hash one's. Its code and
+// PartDatum's were 0x4a and 0x4b, ColDefName's and CteRange's, until 2026-12-23: a table's
+// definition read with them is recoded (l3::upgrade_def).
+pub schema PartBound : code(0x0003000000000038) {
     kind: u8 = 1, values: Option<WSeq<WRef<PartDatum>>> = 2, lower: Option<WSeq<WRef<PartDatum>>> = 3,
     upper: Option<WSeq<WRef<PartDatum>>> = 4, modulus: Option<i64> = 5, remainder: Option<i64> = 6
 }
 // A bound's value: 'n' MINVALUE, 'x' MAXVALUE, '0' NULL, 'v' a literal's text (a constant:
 // it names nothing).
-pub schema PartDatum : code(0x000300000000004b) { kind: u8 = 1, text: Option<&str> = 2 }
+pub schema PartDatum : code(0x0003000000000039) { kind: u8 = 1, text: Option<&str> = 2 }
 // A column: its attnum (dropped ones' not kept: natts counts them), its type; its NOT
 // NULL's name and whether merged into its parent's at ATTACH; its own DEFAULT (a domain's
 // is its domain's, taken at the load); identity 'a' | 'd'; its domain's RID, or its

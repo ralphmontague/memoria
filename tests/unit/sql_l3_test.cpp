@@ -824,6 +824,58 @@ TEST_CASE("sql l3: S4d, a partition's bound and own options in its definition", 
     }
 }
 
+// A partition's bound written with S4d's first codes (ColDefName's and CteRange's, until
+// 2026-12-23) reads as a bound: upgrade_def recodes it.
+TEST_CASE("sql l3: S4d, a bound of the old codes recoded", "[sql][l3]")
+{
+    namespace lw = logos::writ;
+    namespace ir = memoria::sql::ir::l3;
+    auto doc = lw::WritCtr::make(256);
+    REQUIRE(doc);
+    auto d = ir::TableDef::make(*doc);
+    REQUIRE(d);
+    auto cols = logos::idl::Seq<ir::ColumnDef>::make(*doc, 0);
+    REQUIRE(cols);
+    REQUIRE(d->set_columns(*cols));
+    REQUIRE(d->set_natts(0));
+    auto b = ir::PartBound::make(*doc);
+    REQUIRE(b);
+    REQUIRE(b->set_kind(uint8_t('r')));
+    auto lo = logos::idl::Seq<ir::PartDatum>::make(*doc, 1);
+    auto hi = logos::idl::Seq<ir::PartDatum>::make(*doc, 1);   // the datums pushed before the bound is set: copied with it
+    REQUIRE(lo);
+    REQUIRE(hi);
+    auto x = ir::PartDatum::make(*doc);
+    auto y = ir::PartDatum::make(*doc);
+    REQUIRE(x);
+    REQUIRE(y);
+    REQUIRE(x->set_kind(uint8_t('n')));
+    REQUIRE(y->set_kind(uint8_t('v')));
+    REQUIRE(y->set_text(std::string_view("10")));
+    REQUIRE(lo->push_back(*x));
+    REQUIRE(hi->push_back(*y));
+    REQUIRE(b->set_lower(*lo));
+    REQUIRE(b->set_upper(*hi));
+    REQUIRE(d->set_bound(*b));
+    doc->set_root(d->idl_map_.to_anyval());
+    CHECK(l3::partition_bound_text(doc->root_object()) == "FOR VALUES FROM (MINVALUE) TO ('10')");
+    // As S4d wrote it: read so, its getter's view of another code is empty, a DEFAULT bound.
+    // (set_bound copied the nodes: recoded where the document has them.)
+    auto root = doc->root_object().try_tiny_map();
+    REQUIRE(root);
+    auto bm = lw::Object(root->get(10), doc->holder()).try_tiny_map();
+    REQUIRE(bm);
+    bm->set_schema_type_code(0x000300000000004a);
+    for (uint8_t k: {uint8_t(3), uint8_t(4)}) {
+        auto dm = lw::Object(lw::Object(bm->get(k), doc->holder()).as_array().get(0), doc->holder()).try_tiny_map();
+        REQUIRE(dm);
+        dm->set_schema_type_code(0x000300000000004b);
+    }
+    CHECK(l3::partition_bound_text(doc->root_object()) == "DEFAULT");
+    l3::upgrade_def(*doc);
+    CHECK(l3::partition_bound_text(doc->root_object()) == "FOR VALUES FROM (MINVALUE) TO ('10')");
+}
+
 // S4d, L5: a store of format 2 written before S4d (tests/unit/data/sql/catalog_format_2_s4c.sql):
 // its partitions' own options are read from their SQL, and then kept by RID.
 TEST_CASE("sql l3: S4d, a store's partitions written before it", "[sql][l3]")

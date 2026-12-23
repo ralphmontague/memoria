@@ -2395,6 +2395,25 @@ Expected<lw::WritCtr> table_def(const Table& t, const Catalog& c, bool sources)
     return doc;
 }
 
+void upgrade_def(lw::WritCtr& doc)
+{
+    constexpr uint64_t OldBound = 0x000300000000004a, OldDatum = 0x000300000000004b;
+    auto m = doc.root_object().try_tiny_map();
+    if (!m || m->schema_type_code() != ir::TableDef::idl_code) return;
+    auto b = lw::Object(m->get(10), doc.holder()).try_tiny_map();
+    if (!b || b->schema_type_code() != OldBound) return;
+    b->set_schema_type_code(ir::PartBound::idl_code);
+    for (uint8_t k: {uint8_t(2), uint8_t(3), uint8_t(4)}) {
+        lw::Object a(b->get(k), doc.holder());
+        if (!a.is_array()) continue;
+        const auto& xs = a.as_array();
+        for (uint64_t i = 0; i < xs.size(); i++) {
+            auto d = lw::Object(xs.get(i), doc.holder()).try_tiny_map();
+            if (d && d->schema_type_code() == OldDatum) d->set_schema_type_code(ir::PartDatum::idl_code);
+        }
+    }
+}
+
 std::optional<std::string> partition_bound_text(const lw::Object& def)
 {
     auto d = ir::TableDef::view(def);
