@@ -62,6 +62,9 @@ struct Scope {
     const Resolutions* rec{};
     // M3 Q6: where the reader records each object it reads by RID (null: nowhere).
     std::vector<struct Ref>* refs{};
+    // M4 B1 (docs/sql-binder-writ-design.md): the writer writes L2, the expression as
+    // parsed: names, parameters by number, positions; nothing resolved.
+    bool l2{};
 };
 
 // M3 Q6: an object a tree names: a relation, a function, a regclass constant's relation
@@ -91,6 +94,12 @@ private:
 // does not hold (0A000: a subquery, an aggregate's clauses, a parameter, a whole-row
 // reference).
 Expected<Tree> of(const ast::Expr& e, const Scope& s);
+
+// M4 B1: e as L2 (Scope::l2): what the normaliser will write. Errors: a subquery (0A000,
+// L2's queries are B3's).
+Expected<Tree> l2_of(const ast::Expr& e);
+// The AST of an L2 tree, positions and parentheses included.
+Expected<ast::ExprP> l2_to_ast(const ir::Expr& e);
 
 // The AST of a tree, its columns by their names now. Positions are none (0).
 Expected<ast::ExprP> to_ast(const ir::Expr& e, const Scope& s);

@@ -183,7 +183,86 @@ public:
     Expected<ir::TypeRef> type_ref(const ast::TypeName& t) { return type(t); }
     Writer(lw::WritCtr& doc, const Scope& s): doc_(doc), s_(s) {}
 
+    // B1: an expression; in L2, with its position and parentheses (keys 40, 41).
     Expected<ir::Expr> expr(const ast::Expr& e)
+    {
+        if (!s_.l2) return node(e);
+        LOGOS_TRY(auto x, l2_node(e));
+        auto m = x.idl_map();
+        if (e.pos) {
+            LOGOS_TRY(auto p, logos::idl::Wire<std::optional<uint32_t>>::make(m.holder(), std::optional<uint32_t>(e.pos)));
+            LOGOS_TRY_VOID(m.put(40, p));
+        }
+        if (e.parens && e.kind != EK::subscript) {   // a subscript's its own field
+            LOGOS_TRY(auto p, logos::idl::Wire<std::optional<uint8_t>>::make(m.holder(), std::optional<uint8_t>(1)));
+            LOGOS_TRY_VOID(m.put(41, p));
+        }
+        return x;
+    }
+
+    Expected<ir::Expr> l2_node(const ast::Expr& e)
+    {
+        switch (e.kind) {
+            case EK::column: {
+                LOGOS_TRY(auto n, ir::ColName::make(doc_));
+                LOGOS_TRY_VOID(n.set_qual(text(e.qual)));
+                LOGOS_TRY_VOID(n.set_name(e.text));
+                LOGOS_TRY_VOID(n.set_star(flag(e.star)));
+                return ir::Expr(n);
+            }
+            case EK::param: {
+                LOGOS_TRY(auto n, ir::ParamRef::make(doc_));
+                LOGOS_TRY_VOID(n.set_n(int32_t(e.param)));
+                return ir::Expr(n);
+            }
+            case EK::default_: {
+                LOGOS_TRY(auto n, ir::DefaultExpr::make(doc_));
+                return ir::Expr(n);
+            }
+            case EK::field: {
+                LOGOS_TRY(auto n, ir::Field::make(doc_));
+                LOGOS_TRY(auto a, arg(e, 0));
+                LOGOS_TRY_VOID(n.set_arg(a));
+                LOGOS_TRY_VOID(n.set_name(e.text));
+                if (e.star) { LOGOS_TRY_VOID(n.set_star(uint32_t(1))); }
+                return ir::Expr(n);
+            }
+            case EK::cast: {
+                LOGOS_TRY(auto x, node(e));
+                if (auto c = x.get_if<ir::Cast>(); c && e.op_pos) {
+                    ir::Cast m = *c;
+                    LOGOS_TRY_VOID(m.set_op_pos(uint32_t(e.op_pos)));
+                }
+                return x;
+            }
+            default: return node(e);
+        }
+    }
+
+    // A clause of a call or a SQL/JSON aggregate (OVER, FILTER, ORDER BY): a query's, or L2's.
+    bool clauses() const noexcept { return in_query() || s_.l2; }
+
+    // L2: a call's OVER, FILTER, ORDER BY and WITHIN GROUP (a query's are written with its
+    // record's names below).
+    Expected<void> clauses_of(const ast::Expr& e, ir::Func& n)
+    {
+        if (e.over) {
+            LOGOS_TRY(auto w, window(*e.over, ""));
+            LOGOS_TRY_VOID(n.set_over(w));
+        }
+        if (e.filter) {
+            LOGOS_TRY(auto f, expr(*e.filter));
+            LOGOS_TRY_VOID(n.set_filter(f));
+        }
+        if (!e.agg_order.empty()) {
+            LOGOS_TRY(auto ks, sort_keys(e.agg_order));
+            LOGOS_TRY_VOID(n.set_agg_order(ks));
+        }
+        if (e.within_group) { LOGOS_TRY_VOID(n.set_within_group(flag(true))); }
+        return {};
+    }
+
+    Expected<ir::Expr> node(const ast::Expr& e)
     {
         switch (e.kind) {
             case EK::literal: {
@@ -210,8 +289,8 @@ public:
                 return ir::Expr(n);
             }
             case EK::func: {
-                if (e.over && !in_query()) return not_held("a window function");
-                if ((e.filter || !e.agg_order.empty()) && !in_query()) return not_held("an aggregate's FILTER or ORDER BY");
+                if (e.over && !clauses()) return not_held("a window function");
+                if ((e.filter || !e.agg_order.empty()) && !clauses()) return not_held("an aggregate's FILTER or ORDER BY");
                 LOGOS_TRY(auto n, ir::Func::make(doc_));
                 LOGOS_TRY_VOID(n.set_name(e.op));
                 LOGOS_TRY(auto as, sequence_call(e) ? sequence_args(e) : list(e.args, 0));
@@ -223,7 +302,16 @@ public:
                     LOGOS_TRY_VOID(n.set_arg_names(ns));
                 }
                 if (e.variadic >= 0) { LOGOS_TRY_VOID(n.set_variadic(int32_t(e.variadic))); }
-                if (in_query()) { LOGOS_TRY_VOID(n.set_sql_syntax(flag(e.sql_syntax))); }
+                if (clauses()) { LOGOS_TRY_VOID(n.set_sql_syntax(flag(e.sql_syntax))); }
+                if (s_.l2) {
+                    if (std::ranges::any_of(e.arg_name_pos, [](ast::Pos p) { return p != 0; })) {
+                        LOGOS_TRY(auto ps, Seq<int64_t>::make(doc_, e.arg_name_pos.size()));
+                        for (ast::Pos p: e.arg_name_pos) { LOGOS_TRY_VOID(ps.push_back(int64_t(p))); }
+                        LOGOS_TRY_VOID(n.set_arg_name_pos(ps));
+                    }
+                    LOGOS_TRY_VOID(n.set_qual(text(e.qual)));
+                    LOGOS_TRY_VOID(clauses_of(e, n));
+                }
                 if (in_query()) {
                     // M3 Q2: the function the binder chose (none: a built-in).
                     auto it = s_.rec->nodes.find(&e);
@@ -891,6 +979,7 @@ private:
             auto bound = [&](const ast::FrameBound& b) -> Expected<ir::FrameBound> {
                 LOGOS_TRY(auto x, ir::FrameBound::make(doc_));
                 LOGOS_TRY_VOID(x.set_kind(uint8_t(b.kind)));
+                if (s_.l2 && b.pos) { LOGOS_TRY_VOID(x.set_pos(uint32_t(b.pos))); }
                 if (b.n) {
                     LOGOS_TRY(auto o, expr(*b.n));
                     LOGOS_TRY_VOID(x.set_offset(o));
@@ -905,6 +994,7 @@ private:
         if (w.exclude) { LOGOS_TRY_VOID(n.set_exclude(uint8_t(w.exclude))); }
         LOGOS_TRY_VOID(n.set_between(flag(w.between)));
         LOGOS_TRY_VOID(n.set_bare(flag(w.bare)));
+        if (s_.l2 && w.pos) { LOGOS_TRY_VOID(n.set_pos(uint32_t(w.pos))); }
         return n;
     }
 
@@ -974,6 +1064,8 @@ private:
         if (t.m1 >= 0) { LOGOS_TRY_VOID(n.set_m1(t.m1)); }
         if (t.m2 != ast::NoMod) { LOGOS_TRY_VOID(n.set_m2(t.m2)); }
         LOGOS_TRY_VOID(n.set_collation(text(t.collation)));
+        if (s_.l2 && t.pos) { LOGOS_TRY_VOID(n.set_pos(uint32_t(t.pos))); }
+        if (s_.l2 && t.coll_pos) { LOGOS_TRY_VOID(n.set_coll_pos(uint32_t(t.coll_pos))); }
         if (s_.cat) {
             if (auto u = user_type_rid(*s_.cat, t, s_.table)) {
                 LOGOS_TRY_VOID(n.set_user(u->first));
@@ -1034,10 +1126,12 @@ private:
 
     Expected<std::optional<ir::JsonFormat>> format(const ast::JsonFormat& f)
     {
-        if (!f.json && f.encoding.empty()) return std::optional<ir::JsonFormat>{};
+        if (!f.json && f.encoding.empty() && !(s_.l2 && (f.pos || f.enc_pos))) return std::optional<ir::JsonFormat>{};
         LOGOS_TRY(auto n, ir::JsonFormat::make(doc_));
         LOGOS_TRY_VOID(n.set_json(flag(f.json)));
         LOGOS_TRY_VOID(n.set_encoding(text(f.encoding)));
+        if (s_.l2 && f.pos) { LOGOS_TRY_VOID(n.set_pos(uint32_t(f.pos))); }
+        if (s_.l2 && f.enc_pos) { LOGOS_TRY_VOID(n.set_enc_pos(uint32_t(f.enc_pos))); }
         return std::optional<ir::JsonFormat>(n);
     }
 
@@ -1047,13 +1141,14 @@ private:
         LOGOS_TRY(auto n, ir::JsonBehavior::make(doc_));
         LOGOS_TRY_VOID(n.set_kind(b.kind));
         if (b.def >= 0) { LOGOS_TRY_VOID(n.set_def(int32_t(b.def))); }
+        if (s_.l2 && b.pos) { LOGOS_TRY_VOID(n.set_pos(uint32_t(b.pos))); }
         return std::optional<ir::JsonBehavior>(n);
     }
 
     Expected<ir::Expr> json(const ast::Expr& e)
     {
         if (e.query && !s_.rec) return not_held("JSON_ARRAY(subquery)");
-        if ((e.filter || e.over || !e.agg_order.empty()) && !in_query()) return not_held("a SQL/JSON aggregate");
+        if ((e.filter || e.over || !e.agg_order.empty()) && !clauses()) return not_held("a SQL/JSON aggregate");
         if (!e.json) return sql_error("XX000", "an SQL/JSON expression without its clauses");
         const auto& j = *e.json;
         LOGOS_TRY(auto n, ir::Json::make(doc_));
@@ -1079,13 +1174,17 @@ private:
         LOGOS_TRY_VOID(n.set_args(as));
         LOGOS_TRY_VOID(n.set_negated(flag(e.negated)));
         bool any_format = false;
-        for (const auto& f: j.formats) any_format = any_format || f.json || !f.encoding.empty();
+        for (const auto& f: j.formats) any_format = any_format || f.json || !f.encoding.empty() || (s_.l2 && (f.pos || f.enc_pos));
+        // L2: the formats as parsed, one an argument or none (IS JSON's).
+        any_format = any_format || (s_.l2 && j.formats.size() != e.args.size());
         if (any_format) {
-            LOGOS_TRY(auto fs, Seq<ir::JsonFormat>::make(doc_, j.formats.size()));
+            LOGOS_TRY(auto fs, Seq<ir::JsonFormat>::make(doc_, std::max<size_t>(1, j.formats.size())));
             for (const auto& f: j.formats) {
                 LOGOS_TRY(auto x, ir::JsonFormat::make(doc_));
                 LOGOS_TRY_VOID(x.set_json(flag(f.json)));
                 LOGOS_TRY_VOID(x.set_encoding(text(f.encoding)));
+                if (s_.l2 && f.pos) { LOGOS_TRY_VOID(x.set_pos(uint32_t(f.pos))); }
+                if (s_.l2 && f.enc_pos) { LOGOS_TRY_VOID(x.set_enc_pos(uint32_t(f.enc_pos))); }
                 LOGOS_TRY_VOID(fs.push_back(x));
             }
             LOGOS_TRY_VOID(n.set_formats(fs));
@@ -1098,6 +1197,7 @@ private:
             LOGOS_TRY(auto t, type(j.ret));
             LOGOS_TRY_VOID(n.set_returning(t));
         }
+        if (s_.l2 && j.ret_pos) { LOGOS_TRY_VOID(n.set_ret_pos(uint32_t(j.ret_pos))); }
         LOGOS_TRY(auto rf, format(j.ret_format));
         LOGOS_TRY_VOID(n.set_ret_format(rf));
         if (!j.names.empty()) {
@@ -1206,6 +1306,9 @@ public:
                 if (auto ns = n.arg_names()) {
                     for (uint64_t i = 0; i < ns->size(); i++) e->arg_names.emplace_back((*ns)[i].text());
                     e->arg_name_pos.assign(e->arg_names.size(), 0);
+                    if (auto ps = n.arg_name_pos()) {
+                        for (uint64_t i = 0; i < ps->size() && i < e->arg_name_pos.size(); i++) e->arg_name_pos[i] = ast::Pos((*ps)[i]);
+                    }
                 }
                 if (auto v = n.variadic()) e->variadic = *v;
                 e->sql_syntax = n.sql_syntax().has_value();
@@ -1213,6 +1316,7 @@ public:
                 if (auto f = n.filter()) { LOGOS_TRY(e->filter, expr(*f)); }
                 if (auto ks = n.agg_order()) { LOGOS_TRY(e->agg_order, sort_keys(*ks)); }
                 e->within_group = n.within_group().has_value();
+                if (auto q = n.qual()) e->qual = std::string(*q);
                 return {};
             },
             [&](const ir::Case& n) -> Expected<void> {
@@ -1232,6 +1336,7 @@ public:
             [&](const ir::Cast& n) -> Expected<void> {
                 e->kind = EK::cast;
                 e->type = type(n.ty(), s_.cat);
+                e->op_pos = n.op_pos().value_or(0);
                 return push(*e, n.arg());
             },
             [&](const ir::Is& n) -> Expected<void> {
@@ -1305,6 +1410,7 @@ public:
             [&](const ir::Field& n) -> Expected<void> {
                 e->kind = EK::field;
                 e->text = std::string(n.name());
+                e->star = n.star().value_or(0) > 0;   // L2's (x).* (an L3 query's targets read theirs before)
                 return push(*e, n.arg());
             },
             [&](const ir::Collate& n) -> Expected<void> {
@@ -1336,7 +1442,31 @@ public:
                 return {};
             },
             [&](const ir::SubLink& n) -> Expected<void> { return sublink(*e, n); },
+            // B1 (docs/sql-binder-writ-design.md): L2's own forms.
+            [&](const ir::ColName& n) -> Expected<void> {
+                e->kind = EK::column;
+                e->qual = std::string(n.qual().value_or(""));
+                e->text = std::string(n.name());
+                e->star = n.star().has_value();
+                return {};
+            },
+            [&](const ir::ParamRef& n) -> Expected<void> {
+                e->kind = EK::param;
+                e->param = n.n();
+                return {};
+            },
+            [&](const ir::DefaultExpr&) -> Expected<void> {
+                e->kind = EK::default_;
+                return {};
+            },
         }));
+        // B1: an L2 node's position and parentheses (keys 40 and 41 of every expression's
+        // item; a stored tree has neither).
+        if (s_.l2) {
+            const auto m = x.idl_map();
+            if (auto p = logos::idl::Wire<std::optional<uint32_t>>::read(m.get(40), m.holder())) e->pos = *p;
+            if (!m.get(41).is_null()) e->parens = true;
+        }
         return e;
     }
 
@@ -1520,6 +1650,7 @@ private:
             auto bound = [&](const std::optional<ir::FrameBound>& b, ast::FrameBound& out) -> Expected<void> {
                 if (!b) return {};
                 out.kind = ast::BoundKind(b->kind());
+                out.pos = b->pos().value_or(0);
                 if (auto o = b->offset()) { LOGOS_TRY(out.n, expr(*o)); }
                 return {};
             };
@@ -1529,6 +1660,7 @@ private:
         d->exclude = char(w.exclude().value_or(0));
         d->between = w.between().has_value();
         d->bare = w.bare().has_value();
+        d->pos = w.pos().value_or(0);
         return d;
     }
 
@@ -1762,6 +1894,8 @@ private:
         if (auto m = t.m1()) r.m1 = *m;
         if (auto m = t.m2()) r.m2 = *m;
         if (auto c = t.collation()) r.collation = std::string(*c);
+        r.pos = t.pos().value_or(0);
+        r.coll_pos = t.coll_pos().value_or(0);
         return r;
     }
 
@@ -1771,6 +1905,8 @@ private:
         if (!f) return r;
         r.json = f->json().has_value();
         if (auto x = f->encoding()) r.encoding = std::string(*x);
+        r.pos = f->pos().value_or(0);
+        r.enc_pos = f->enc_pos().value_or(0);
         return r;
     }
 
@@ -1780,6 +1916,7 @@ private:
         if (!b) return r;
         r.kind = std::string(b->kind());
         if (auto d = b->def()) r.def = *d;
+        r.pos = b->pos().value_or(0);
         return r;
     }
 
@@ -1807,6 +1944,7 @@ private:
             j->returning = true;
             j->ret = type(*t, s_.cat);
         }
+        j->ret_pos = n.ret_pos().value_or(0);
         j->ret_format = format(n.ret_format());
         if (auto ns = n.names()) {
             for (uint64_t i = 0; i < ns->size(); i++) j->names.emplace_back((*ns)[i].text());
@@ -1842,6 +1980,24 @@ Expected<Tree> of(const ast::Expr& e, const Scope& s)
     LOGOS_TRY(auto root, w.expr(e));
     doc.set_root(root.idl_map().to_anyval());
     return Tree(std::move(doc));
+}
+
+Expected<Tree> l2_of(const ast::Expr& e)
+{
+    LOGOS_TRY(auto doc, lw::WritCtr::make(256));
+    Scope s;
+    s.l2 = true;
+    Writer w(doc, s);
+    LOGOS_TRY(auto root, w.expr(e));
+    doc.set_root(root.idl_map().to_anyval());
+    return Tree(std::move(doc));
+}
+
+Expected<ast::ExprP> l2_to_ast(const ir::Expr& e)
+{
+    Scope s;
+    s.l2 = true;
+    return Reader(s).expr(e);
 }
 
 Expected<ast::ExprP> to_ast(const ir::Expr& e, const Scope& s)

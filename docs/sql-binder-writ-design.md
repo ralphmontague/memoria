@@ -1,6 +1,6 @@
 # The binder reads Writ (M4)
 
-Status: draft 2026-12-23, decided under the standing instruction (B0 built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
+Status: draft 2026-12-23, decided under the standing instruction (B0, B1 built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
 (section 3): `sql_lower` becomes the normaliser (Writ to Writ), the binder reads L2 and
 writes L3, and `ast.hpp` is removed. The decisions below were made under the standing
 instruction to choose by the recommendations; nothing is built yet.
@@ -56,8 +56,10 @@ object's tree goes through a third (L3) and back. M4's exit: one tree per parse,
   deleted (sql-stored-queries-design.md Q10 said so). The printers read the filled fields.
 - **D5. Order: expressions, queries, DML, DDL by family, then the session API.** Each step
   leaves the suite green, viewdiff and pgdiff as they were, and the golden snapshots
-  unchanged. Between the steps an adapter turns L2 into `ast::` for what has not moved:
-  `l3.cpp`'s reader already does it for stored trees.
+  unchanged. A family moves at both ends in one stage (the normaliser writes it, the
+  binder reads it), so no adapter costs a prepare in between; B1's law proves the items
+  before the first switch. A family not yet moved keeps its `ast::` nodes, holding the
+  moved families' trees as views (an `ast::Query`'s WHERE an `ir::Expr` after B2).
 - **D6. Costs.** A statement's parse and bind is the path of short statements (msqld's
   OLTP clients). A probe is added before anything moves (B0); every step states its
   instructions before and after. Budget: a step may cost at most 3 % of a short
@@ -69,8 +71,8 @@ object's tree goes through a third (L3) and back. M4's exit: one tree per parse,
 | Stage | What | Done when |
 |---|---|---|
 | B0 | **A prepare probe** (built 2026-12-23, below). `sql_bench` gets probes that count `Database::prepare` alone (parse, lower, bind, plan) of a point SELECT, an INSERT of values, an UPDATE by key, a join of three tables and a 40-column CREATE TABLE. | the probes' counts in this document |
-| B1 | **The normaliser writes L2 for expressions.** `sql_lower`'s `expr()` builds `ir::Expr` nodes (D1, D2); `l3.cpp`'s reader turns them into `ast::Expr` for the binder. The items get `pos`. | every expression goes through L2; the reader is the only maker of `ast::Expr`; B0's counts |
-| B2 | **The binder reads expressions from L2.** `Binder::expr` and the functions it calls take `ir::Expr` views; resolutions go into the tree's fields; the printers read them. The expression adapter and `Resolution` for expressions go. | no `ast::Expr` in `lib/analyze/expressions.cpp`, `functions.cpp`, `json.cpp`, `coercion.cpp` |
+| B1 | **L2's items for expressions, and a law.** The unresolved forms (`ColName`, a parameter by number, ...) and every field `ast::Expr` holds that L3 lacks (positions, `parens`, ...) become items of `l3.logos`; `l3.cpp` writes an `ast::Expr` as L2 (no binder, no catalog) and reads it back. The law: every expression of every statement of the regression inputs reads back as itself, positions included. No statement's path changes. | the law green over the pgdiff inputs; the items cover every `EK` |
+| B2 | **Expressions in L2, both ends at once.** `sql_lower` writes L2 expressions into the statement's document; the binder's expression functions (`expressions.cpp`, `functions.cpp`, `json.cpp`, `coercion.cpp`, ...) read the views; resolutions go into the tree; the printers read them. Until B3 the AST's queries and statements hold their expressions as `ir::Expr` views. No adapter: one (L2 written, then `ast::Expr` made of it) would cost a short statement's prepare about a tenth (B0's `sql_lower` share) against D6's 3 %. | no `ast::Expr`; `Resolution` gone for expressions; B0's counts |
 | B3 | **Queries.** `ir::Query` from the normaliser; `from.cpp`, `queries.cpp` read it. `rewrite` passes over queries (views' references) work on L3 copies (A4: copy and share). | no `ast::Query`; views and functions' bodies stored as the binder leaves them, without `l3.cpp`'s writer |
 | B4 | **DML.** INSERT, UPDATE, DELETE, MERGE, COPY get L3 items; the session's handlers read them. | no `ast::` in `lib/session/dml.cpp`, `copy.cpp` |
 | B5 | **DDL by family**, a commit each: tables and constraints, indexes, types and domains, functions and triggers, roles and grants, the rest. | no `ast::` in `lib/session/`, `lib/storage/` |
@@ -101,6 +103,37 @@ Where `prepare-point`'s 149.7 K go (callgrind, `--toggle-collect=*q_run*`):
 So the second tree is a tenth of a short statement's prepare, and M4's budget (D6, 3 %) is
 a third of what removing it saves. `set_key`'s text keys are not M4's (they belong to
 `BExpr`, which M5 replaces) but are the largest single item.
+
+**B1 as built (2026-12-23).** `lib/ir/l3.logos` holds L2's forms beside L3's: `ColName`
+(0x1E: a column by its name, its qualifier as written, `x.*`), `ParamRef` (0x1F: `$n`) and
+`DefaultExpr` (0x23), variants of `Expr`; every expression item has `pos` (key 40) and
+`parens` (41), the other positions are fields of their items (a cast's `op_pos`, a type's
+`pos` and `coll_pos`, a window's and a frame bound's `pos`, the SQL/JSON clauses' `ret_pos`,
+a format's `pos` and `enc_pos`, a behavior's `pos`), a call has `arg_name_pos` and `qual`
+(AT TIME ZONE's `pg_catalog.timezone`, for its errors), a `Field` with `star` 1 is
+`(x).*`. Codes stay unique within the IR (A4, the law of d97b69792). `Scope::l2` puts
+`l3.cpp`'s writer and reader in L2's mode: `l3::l2_of(ast::Expr)` writes the expression as
+parsed (no catalog, no binder's record), `l3::l2_to_ast` reads it back; the reader reads the
+keys 40 and 41 only in that mode, so stored trees' reads cost what they did.
+
+The law (`tests/unit/sql_l2_test.cpp`, `[l2]`): every expression of every statement of
+the pgdiff inputs that `parse_sql` takes, 30 699 of 182 files, written as L2 and read back,
+is itself field by field, positions included; 30 490 do, the other 209 have a subquery
+(B3's: their queries' own expressions are checked). Two things are outside B1's items:
+- `Expr::src`, a stored expression's text (S6c): L1's, a span of the statement's text;
+  B2 gives the statement's document its text and the root a span.
+- UPDATE's targets, which the parse writes as calls of `"\x01array_set"`,
+  `"\x01field_set"`, `"\x01multiassign"` and `"\x01set_error"` (C++'s `\x` takes every
+  hex digit: the first two names begin with the characters 0x1A and 0x1F; the engine
+  compares the same literals) and whose subscripts have no base (`subscript_spec`): B4
+  gives them items; the law checks their operands.
+
+No statement's path changes. The prepare probes against d97b69792 (scripts/perf-probe.sh
+on `build/release`, medians of 5): insert 43.50 → 43.52 K, update 69.70 → 69.71 K, point
+147.54 → 147.53 K, join3 646.1 → 646.6 K (+0.08 %), ddl 825.0 → 825.2 K, view 273.3 →
+274.3 K (+0.34 %). Callgrind places view's difference in glibc's `_int_malloc` and
+`malloc_consolidate`, with the same calls of `malloc`: the heap's layout, not the
+writer's or the reader's code.
 
 **What does not change in M4.** `BExpr` and `Plan` stay the binder's output (M5 puts L4
 between the binder and the row engine); the catalog's format number stays 2 unless a stage
