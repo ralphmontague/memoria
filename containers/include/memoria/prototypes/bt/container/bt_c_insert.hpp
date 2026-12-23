@@ -163,6 +163,11 @@ struct MEMORIA_PART(bt::Access::write) InsertPart {
     // Updates the entry at the iterator in substream SubstreamPath of stream
     // 0; makes room when the new entry does not fit
     // (ctr_make_room_for_entry()).
+    //
+    // A substream with no columns in the branch nodes (a Map's or a Vector's
+    // values) changes nothing in them: ctr_update_path() is left out, unless
+    // a leaf was split. The path is copied either way
+    // (ctr_try_update_stream_entry()).
     template <typename SubstreamPath, typename Entry>
     Expected<BlockIteratorStatePtr> ctr_update_entry2(this MyType& self, BlockIteratorStatePtr&& iter,
         const Entry& entry)
@@ -183,7 +188,17 @@ struct MEMORIA_PART(bt::Access::write) InsertPart {
 
         iter->iter_reset_caches();
 
-        LOGOS_TRY_VOID(self.ctr_update_path(path, 0));
+        constexpr bool in_branches = [] {
+            using Paths = typename Ctx::layout::Paths;
+            constexpr auto range = Paths::template leaf_range<SubstreamPath>;
+            for (int l = range.start; l < range.end; l++) {
+                if (Paths::table.leafs[static_cast<size_t>(l)].columns) return true;
+            }
+            return false;
+        }();
+        if (in_branches || !status0) {
+            LOGOS_TRY_VOID(self.ctr_update_path(path, 0));
+        }
         iter->iter_prefix_source("an insert or update of an entry");
 
         return std::move(iter);
