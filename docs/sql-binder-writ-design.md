@@ -1,6 +1,6 @@
 # The binder reads Writ (M4)
 
-Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2 built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
+Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
 (section 3): `sql_lower` becomes the normaliser (Writ to Writ), the binder reads L2 and
 writes L3, and `ast.hpp` is removed. The decisions below were made under the standing
 instruction to choose by the recommendations; nothing is built yet.
@@ -197,6 +197,26 @@ What still reads `ast::Query` directly: its makers (the parse, `sql_lower`, l3's
 the DDL and DML rewrites), which B3d and B3e change. Prepare probes against B3a1: point 152.50 →
 152.53 K, update 70.47 → 70.50 K, view 277.62 → 277.62 K, join3 648.53 → 648.56 K, insert
 42.87 → 42.88 K.
+
+**B3b as built (2026-12-23).** `l3.logos` holds L2's query forms beside L3's: a `Query`'s
+`items` (L2's targets as written; L3's are `targets`, named) and its place; an `Item` (an
+expression and its alias, or `*` and `q.*` with the relation's name, at its place); a
+`RelName` range (a relation by its name as written, schema, ONLY, alias, column aliases,
+its place and its name's end: a table's, a view's, a WITH query's and a catalog relation's
+alike, the binder tells them apart); a function in FROM by its name (`FuncRange`'s
+`schema_name`, LATERAL, its places; its `cols` empty, the binder's); the places of a WITH
+query, a subquery's range and a join. The new fields are optional and the new schemas
+L2's: the catalog's format does not change. l3's writer and reader take a query in L2
+(`Scope::l2`; `l3::l2_of(QueryRef)`, `l3::l2_query_ast`), and an expression's subquery,
+`ARRAY(query)` and `JSON_ARRAY(query)` with it. Two parts are not held yet (0A000): a
+data-modifying WITH query (B4's, as the plan has it) and JSON_TABLE (B3d's: the parse's
+queries must all be L2 then). The law (`sql l2: B3b`) writes each of the regression
+inputs' 11487 statement queries and reads it back as itself, positions included: 11445,
+the rest 32 data-modifying WITH queries and 10 JSON_TABLEs; B1's law now sees the
+expressions with a subquery too (30698 of 30699). Prepare probes, on the Logos snapshot
+of the varint fix (the same build before the step: point 152.44, update 70.45, view
+277.50, join3 647.73, insert 42.84 K): point 152.02 K, update 70.38 K, view 277.21 K,
+join3 649.33 K, insert 42.77 K.
 
 **B3a1 as built (2026-12-23).** `include/memoria/sql/query_ref.hpp`: `QueryRef`,
 `RangeRef` (a FROM item), `ItemRef` (a target as written), `CteRef`, `SortRef`, over the

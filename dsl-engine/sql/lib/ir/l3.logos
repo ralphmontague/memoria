@@ -172,12 +172,23 @@ pub schema Query : code(0x0003000000000040) {
     grouping_sets: Option<WSeq<WRef<GroupingSet>>> = 14, having: Option<WRef<Expr>> = 15,
     windows: Option<WSeq<WRef<WindowDef>>> = 16, order_by: Option<WSeq<WRef<SortKey>>> = 17,
     limit: Option<WRef<Expr>> = 18, offset: Option<WRef<Expr>> = 19, with_ties: Option<u8> = 20,
-    locking: Option<u8> = 21
+    locking: Option<u8> = 21,
+    // M4 B3b: L2's, a SELECT's targets as written (L3's are `targets`, named); the query's
+    // place.
+    items: Option<WSeq<WRef<Item>>> = 22,
+    pos: Option<u32> = 40
+}
+// M4 B3b: an L2 target as written: its expression and alias (none: the binder names it),
+// or `*`, `q.*` (star; star_qual the relation's name, schema.table a qualified one's) at
+// its place.
+pub schema Item : code(0x000300000000004E) {
+    expr: Option<WRef<Expr>> = 1, alias: Option<&str> = 2, star: Option<u8> = 3, star_qual: Option<&str> = 4,
+    pos: Option<u32> = 40
 }
 // An output column: its expression and its name (the binder's: its alias, else
 // FigureColname's).
 pub schema Target : code(0x0003000000000041) { expr: WRef<Expr> = 1, name: &str = 2 }
-pub schema Cte : code(0x0003000000000042) { name: &str = 1, cols: Option<WSeq<WRef<Name>>> = 2, query: WRef<Query> = 3 }
+pub schema Cte : code(0x0003000000000042) { name: &str = 1, cols: Option<WSeq<WRef<Name>>> = 2, query: WRef<Query> = 3, pos: Option<u32> = 40 }
 // One of GROUP BY's grouping sets: its expressions by their numbers in group_by.
 pub schema GroupingSet : code(0x0003000000000043) { items: WSeq<WRef<Ordinal>> = 1 }
 pub schema Ordinal : code(0x0003000000000044) { n: i32 = 1 }
@@ -195,19 +206,24 @@ pub schema SysRange : code(0x0003000000000046) {
 }
 pub schema QueryRange : code(0x0003000000000047) {
     query: WRef<Query> = 1, alias: Option<&str> = 2, col_aliases: Option<WSeq<WRef<Name>>> = 3, lateral: Option<u8> = 4,
-    cols: Option<WSeq<WRef<Name>>> = 5
+    cols: Option<WSeq<WRef<Name>>> = 5, pos: Option<u32> = 40
 }
 // A join: ast::JoinKind's number; ON, USING or NATURAL; its alias.
 pub schema JoinRange : code(0x0003000000000048) {
     kind: u8 = 1, lhs: WRef<Range> = 2, rhs: WRef<Range> = 3, on: Option<WRef<Expr>> = 4,
     using_cols: Option<WSeq<WRef<Name>>> = 5, natural: Option<u8> = 6, alias: Option<&str> = 7,
-    col_aliases: Option<WSeq<WRef<Name>>> = 8, cols: Option<WSeq<WRef<Name>>> = 9
+    col_aliases: Option<WSeq<WRef<Name>>> = 8, cols: Option<WSeq<WRef<Name>>> = 9, pos: Option<u32> = 40
 }
 // A function in FROM: its call, its columns' names (the binder's), a column definition
 // list, WITH ORDINALITY.
 pub schema FuncRange : code(0x0003000000000049) {
     call: WRef<Func> = 1, alias: Option<&str> = 2, col_aliases: Option<WSeq<WRef<Name>>> = 3,
-    cols: WSeq<WRef<Name>> = 4, col_defs: Option<WSeq<WRef<ColDefName>>> = 5, ordinality: Option<u8> = 6
+    cols: WSeq<WRef<Name>> = 4, col_defs: Option<WSeq<WRef<ColDefName>>> = 5, ordinality: Option<u8> = 6,
+    // M4 B3b: L2's: the schema written (the call's name is the function's alone), LATERAL,
+    // the places of the range, of its name's end and of its column definition list (its
+    // `cols` empty: the binder's).
+    schema_name: Option<&str> = 7, lateral: Option<u8> = 8,
+    pos: Option<u32> = 40, name_end: Option<u32> = 42, col_defs_pos: Option<u32> = 43
 }
 pub schema ColDefName : code(0x000300000000004A) { name: &str = 1, ty: WRef<TypeRef> = 2 }
 // A WITH query of this level or one above, by its name.
@@ -220,8 +236,15 @@ pub schema PolicyDef : code(0x000300000000004C) { qual: Option<WRef<Expr>> = 1, 
 // M3 Q5: an SQL-standard function body (RETURN e: the query SELECT e), its statements'
 // trees.
 pub schema FuncBody : code(0x000300000000004D) { stmts: WSeq<WRef<Query>> = 1 }
+// M4 B3b: an L2 relation by its name as written (a table's, a view's, a WITH query's, a
+// catalog relation's: the binder tells them apart); ONLY; its place and its name's end.
+pub schema RelName : code(0x000300000000004F) {
+    schema_name: Option<&str> = 1, name: &str = 2, alias: Option<&str> = 3, col_aliases: Option<WSeq<WRef<Name>>> = 4,
+    only: Option<u8> = 5, pos: Option<u32> = 40, name_end: Option<u32> = 42
+}
 pub schema enum Range {
     Rel(RelRange), Sys(SysRange), Sub(QueryRange), Join(JoinRange), Fn(FuncRange), Cte(CteRange),
+    Named(RelName),
 }
 
 // An index's definition (S3): its keys (a column by attnum, or an expression), its

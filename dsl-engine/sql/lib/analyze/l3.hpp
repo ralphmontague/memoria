@@ -96,11 +96,16 @@ private:
 // reference).
 Expected<Tree> of(ExprRef e, const Scope& s);
 
-// M4 B1: e as L2 (Scope::l2): what the normaliser will write. Errors: a subquery (0A000,
-// L2's queries are B3's).
+// M4 B1: e as L2 (Scope::l2): what the normaliser will write; B3b: its subqueries as L2
+// queries. Errors: a part L2 does not hold yet (0A000: a data-modifying WITH query, B4's;
+// JSON_TABLE).
 Expected<Tree> l2_of(ExprRef e);
 // The AST of an L2 tree, positions and parentheses included.
 Expected<ExprH> l2_to_ast(const ir::Expr& e);
+// M4 B3b: a query as L2 (a document whose root is a Query: names as written, targets as
+// written, places), and the AST of one. Errors: l2_of(ExprRef)'s.
+Expected<logos::writ::WritCtr> l2_of(QueryRef q);
+Expected<ast::QueryP> l2_query_ast(const logos::writ::WritCtr& doc);
 
 // The AST of a tree, its columns by their names now. Positions are none (0).
 Expected<ExprH> to_ast(const ir::Expr& e, const Scope& s);
