@@ -143,7 +143,7 @@ TEST_CASE("G13: a wait ends when the hold goes; lock_timeout; a deadlock", "[sql
     CHECK(one(db, "SELECT count(*) FROM pg_locks WHERE NOT granted AND objid = 20 AND waitstart IS NOT NULL") == "1");
     CHECK(one(db, "SELECT count(*) FROM pg_stat_activity WHERE wait_event = 'advisory'") == "1");
     exec(db, "SELECT pg_advisory_unlock(20)");
-    waiter.join();
+    CHECK(waiter.join());
     CHECK(got == "t|t");
 
     exec(db, "SELECT pg_advisory_lock(21)");
@@ -161,7 +161,7 @@ TEST_CASE("G13: a wait ends when the hold goes; lock_timeout; a deadlock", "[sql
     fibers::this_fiber::sleep_for(std::chrono::milliseconds(20));
     CHECK(state_of(other, "SELECT pg_advisory_lock(21)") == "40P01");
     exec(other, "SELECT pg_advisory_unlock(22)");
-    a.join();
+    CHECK(a.join());
     CHECK(first == "none");
 }
 

@@ -1584,7 +1584,7 @@ private:
 
         // The runs after `local_start`, cut off the tail.
         std::vector<SymbolsRunT> rest;
-        if (local_start == 0) {
+        if (local_start == SeqSizeT{0}) {
             rest = std::move(edit.runs);
             edit.runs.clear();
         }

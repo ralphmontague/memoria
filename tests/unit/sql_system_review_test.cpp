@@ -82,6 +82,7 @@ TEST_CASE("X-R10: a statement on a small stack: its end, not MaxStackDepth, boun
     // 8 MiB fails with 54001 here, and the engine's 2 MiB budget gives way to
     // the stack's end.
     std::string deep, chain, small;
+    bool joined = false;
     std::thread t([&] {
         fibers::Scheduler scheduler;
         fibers::fiber f(fibers::attributes{"small stack", 1u << 20}, [&] {
@@ -91,9 +92,10 @@ TEST_CASE("X-R10: a statement on a small stack: its end, not MaxStackDepth, boun
             chain = run(*db, "SELECT 1" + repeat(" + 1", 20000));
             small = run(*db, "SELECT " + repeat("(", FitsSmall) + "1" + repeat(")", FitsSmall));
         });
-        f.join();
+        joined = bool(f.join());   // checked here, not on this thread
     });
     t.join();
+    CHECK(joined);
     CHECK(deep == "error 54001");
     CHECK(chain == "error 54001");
     CHECK(small == "1");

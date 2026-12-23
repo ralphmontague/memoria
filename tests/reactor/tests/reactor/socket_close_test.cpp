@@ -54,7 +54,7 @@ auto server_socket_close_wakes_accept_test = register_test_in_suite<FnTest<TestS
     }
     bool woke = *done;
     if (woke) {
-        acceptor.join();
+        assert_equals(true, bool(acceptor.join()), "the acceptor's fiber ended with an error");
     }
     else {
         acceptor.detach();    // lost: nothing will wake it

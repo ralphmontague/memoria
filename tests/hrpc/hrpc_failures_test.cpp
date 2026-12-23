@@ -831,7 +831,7 @@ TEST_CASE( "M-R6: a second RETURN leaves the call's open input channel to the se
     }
     CHECK(ended);
     if (ended) {
-        reader.join();
+        CHECK(reader.join());
     }
     else {
         reader.detach();    // lost: nothing will wake it

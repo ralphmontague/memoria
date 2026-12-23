@@ -286,7 +286,7 @@ TEST_CASE("sql sequences: S1 across threads and fibers", "[sql][sequences][oltp]
                 }
             });
         }
-        for (auto& x: fs) x.join();
+        for (auto& x: fs) CHECK(x.join());
         CHECK(one(db, "SELECT count(*) FROM k") == N / 2 * (K / 10));
         CHECK(all.size() == size_t(N / 2 * (K / 10)));
         CHECK(one(db, "SELECT count(*) FROM k WHERE id IN (SELECT id FROM k)") == N / 2 * (K / 10));
@@ -329,8 +329,8 @@ TEST_CASE("sql sequences: a sequence's writer waited for (OLTP, fibers)", "[sql]
             got = one(s, "SELECT nextval('h')");
             order.push_back("got");
         });
-        holder.join();
-        waiter.join();
+        CHECK(holder.join());
+        CHECK(waiter.join());
         CHECK(order == std::vector<std::string>{"took", "end", "got"});
         CHECK(got == (commit ? took + 1 : took));
     }
@@ -351,8 +351,8 @@ TEST_CASE("sql sequences: a sequence's writer waited for (OLTP, fibers)", "[sql]
         CHECK(state_of(s, "SELECT nextval('h')") == "55P03");
         order.push_back("timed out");
     });
-    again.join();
-    timed.join();
+    CHECK(again.join());
+    CHECK(timed.join());
     CHECK(one(db, "SELECT nextval('h')") == 5);   // 2, 3 committed; 4 given again, then 5 rolled back
 }
 

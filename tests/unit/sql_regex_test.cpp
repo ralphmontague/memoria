@@ -401,9 +401,9 @@ TEST_CASE("Two regex matches of one thread's fibers each see their own interrupt
         while (std::chrono::steady_clock::now() < end) fibers::this_fiber::yield();
         a.interrupt()->request();
     });
-    canceller.join();
-    fa.join();
-    fb.join();
+    CHECK(canceller.join());
+    CHECK(fa.join());
+    CHECK(fb.join());
     REQUIRE(ra);
     REQUIRE_FALSE(*ra);
     CHECK(sqlstate(ra->error()) == "57014");
@@ -449,8 +449,8 @@ TEST_CASE("A regex match suspended in its yield keeps its text and regex (P-R1)"
             fibers::this_fiber::yield();
         }
     });
-    fa.join();
-    fb.join();
+    CHECK(fa.join());
+    CHECK(fb.join());
     INFO(error);
     CHECK(error.empty());
     CHECK(got == std::vector<std::string>{"f", "t"});

@@ -162,6 +162,9 @@ public:
     RowEstimate(int64_t v = 1) noexcept: v_(v) {}
     RowEstimate(const RowEstimate& o) noexcept: v_(o.get()) {}
     RowEstimate& operator=(const RowEstimate& o) noexcept { set(o.get()); return *this; }
+    // Both: a non-const object's `= n` would be ambiguous between the const one (better
+    // in the argument) and the copy assignment (better in the object).
+    RowEstimate& operator=(int64_t v) noexcept { set(v); return *this; }
     const RowEstimate& operator=(int64_t v) const noexcept { set(v); return *this; }
     operator int64_t() const noexcept { return get(); }
     int64_t get() const noexcept { return v_.load(std::memory_order_relaxed); }

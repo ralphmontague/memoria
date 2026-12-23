@@ -34,6 +34,7 @@
 #include <mutex>
 #include <cmath>
 #include <cstdio>
+#include <iostream>
 #include <format>
 
 namespace memoria::msqld {
@@ -597,7 +598,7 @@ void Session::end_home()
                 slot->stop = true;
             }
             slot->cv.notify_all();
-            slot->fiber.join();
+            if (auto j = slot->fiber.join(); !j) std::cerr << "msqld: a session's fiber on CPU " << cpu << " ended with " << to_string(j.error()) << "\n";
             slot.reset();
         });
     }

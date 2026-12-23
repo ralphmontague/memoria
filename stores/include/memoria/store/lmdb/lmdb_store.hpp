@@ -71,11 +71,6 @@ class LMDBStore:
     template <typename> friend class LMDBStoreWritableSnapshot;
     template <typename> friend class LMDBStoreSnapshotBase;
 
-    friend SharedPtr<ILMDBStore<ApiProfileT>> open_lmdb_store(U8StringView);
-    friend SharedPtr<ILMDBStore<ApiProfileT>> open_lmdb_store_readonly(U8StringView);
-    friend SharedPtr<ILMDBStore<ApiProfileT>> inspect_lmdb_store(U8StringView);
-    friend SharedPtr<ILMDBStore<ApiProfileT>> create_lmdb_store(U8StringView, uint64_t);
-
     Superblock* superblock_{};
 
     U8String file_name_;
@@ -87,6 +82,14 @@ class LMDBStore:
     mutable std::recursive_mutex store_mutex_;
     WeakPtr<LMDBStoreWritableSnapshot<Profile>> active_writer_;
 public:
+    // A new store, initialized (create_lmdb_store's; init_store is not public).
+    static SharedPtr<LMDBStore> create(U8StringView file_name, uint64_t file_size_mb)
+    {
+        auto ptr = MakeShared<LMDBStore>(U8String(file_name), file_size_mb);
+        ptr->init_store();
+        return ptr;
+    }
+
     // create store
     LMDBStore(U8String file_name, uint64_t file_size_mb):
         file_name_(file_name)

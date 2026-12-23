@@ -400,7 +400,7 @@ int serve()
     closing = true;
     (void)listener->close();
     if (auto wake = ClientSocket::create(IPAddress(127, 0, 0, 1), bound); wake) (void)wake->close();
-    acceptor.join();
+    if (auto j = acceptor.join(); !j) std::cerr << "msqld: the acceptor ended with " << to_string(j.error()) << "\n";
     server.stop();
     // A statement cancelled ends with its FATAL; one that does not (a client
     // not reading its rows) is cut.

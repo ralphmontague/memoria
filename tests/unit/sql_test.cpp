@@ -1517,7 +1517,7 @@ TEST_CASE("sql: sessions in fibers, group commit on an OLTP store (P4)", "[sql][
             last = n;
             fibers::this_fiber::yield();
         }
-        for (auto& f: fs) f.join();
+        for (auto& f: fs) CHECK(f.join());
         CHECK(errors.empty());
         CHECK(rows(db, "SELECT count(*), count(DISTINCT c) FROM g") == std::vector<std::string>{std::format("{}|{}", F * N, F)});
     }
@@ -1568,8 +1568,8 @@ TEST_CASE("sql: a long statement lets its thread's other sessions run (P6)", "[s
                 fibers::this_fiber::yield();
             }
         });
-        l.join();
-        q.join();
+        CHECK(l.join());
+        CHECK(q.join());
         INFO(error);
         CHECK(error.empty());
         return short_before;
@@ -1634,8 +1634,8 @@ TEST_CASE("sql: a long write is interrupted and yields (P-R4)", "[sql][oltp]")
             fibers::this_fiber::yield();
         }
     });
-    l.join();
-    q.join();
+    CHECK(l.join());
+    CHECK(q.join());
     INFO(error);
     CHECK(error.empty());
     CHECK(short_before == 5);

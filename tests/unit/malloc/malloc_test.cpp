@@ -379,19 +379,22 @@ TEST_CASE("calloc, reallocarray and huge requests fail with ENOMEM on both paths
     };
 
     auto probe = [](Result& r) {
+        // volatile: sizes the compiler does not see, so it neither folds the calls nor
+        // warns that they are too large (they are, on purpose).
+        volatile size_t half = SIZE_MAX / 2, max = SIZE_MAX, quarter = SIZE_MAX / 4, past = size_t{PTRDIFF_MAX} + 1;
         errno = 0;
-        r.calloc_null = std::calloc(SIZE_MAX / 2, 3) == nullptr;
+        r.calloc_null = std::calloc(half, 3) == nullptr;
         r.calloc_errno = errno;
-        r.calloc_max_null = std::calloc(SIZE_MAX, SIZE_MAX) == nullptr;
+        r.calloc_max_null = std::calloc(max, max) == nullptr;
 
         void* block = std::malloc(64);
         errno = 0;
-        r.reallocarray_null = ::reallocarray(block, SIZE_MAX / 4, 8) == nullptr;
+        r.reallocarray_null = ::reallocarray(block, quarter, 8) == nullptr;
         r.reallocarray_errno = errno;
         std::free(block);   // reallocarray left it as it was
 
         errno = 0;
-        r.huge_null = std::malloc(size_t{PTRDIFF_MAX} + 1) == nullptr;
+        r.huge_null = std::malloc(past) == nullptr;
         r.huge_errno = errno;
 
         // volatile: the compiler may not assume operator new's argument.

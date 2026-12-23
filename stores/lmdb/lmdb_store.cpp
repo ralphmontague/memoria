@@ -71,11 +71,7 @@ SharedPtr<ILMDBStore<ApiProfileT>> inspect_lmdb_store(U8StringView path)
 
 SharedPtr<ILMDBStore<ApiProfileT>> create_lmdb_store(U8StringView path, uint64_t store_size_mb)
 {
-    auto ptr = MakeShared<LMDBStore<Profile>>(path, store_size_mb);
-
-    ptr->init_store();
-
-    return ptr;
+    return LMDBStore<Profile>::create(path, store_size_mb);
 }
 
 bool is_lmdb_store(U8StringView path) {

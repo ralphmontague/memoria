@@ -313,7 +313,7 @@ TEST_CASE("corrupt: a leaf's content changed without its parents", "[proto][corr
     end[3] += 3;
     // The positions of 3 elements of "kns" from the structure stream on.
     auto e = f.seek(f.size() / 2 + 3)->iter_leaf_positions();
-    f.ctr().leaf_dispatcher().dispatch(path.leaf().as_mutable(), typename bt::LeafWCommonPart<TestFLCtx<CowProfile>>::RemoveSpaceFn(), start, e);
+    REQUIRE(is_success(f.ctr().leaf_dispatcher().dispatch(path.leaf().as_mutable(), typename bt::LeafWCommonPart<TestFLCtx<CowProfile>>::RemoveSpaceFn(), start, e)));
     auto msgs = problems_of(f);
     CHECK(!msgs.empty());
 }
@@ -441,7 +441,7 @@ TEST_CASE("corrupt: a branch with fewer elements than its parent says: the desce
     auto from = ii->iter_leaf_positions();
     auto to = f.seek(f.size() / 2 + 3)->iter_leaf_positions();
     REQUIRE(to[3] == from[3] + 3);
-    f.ctr().leaf_dispatcher().dispatch(path.leaf().as_mutable(), typename bt::LeafWCommonPart<TestFLCtx<CowProfile>>::RemoveSpaceFn(), from, to);
+    REQUIRE(is_success(f.ctr().leaf_dispatcher().dispatch(path.leaf().as_mutable(), typename bt::LeafWCommonPart<TestFLCtx<CowProfile>>::RemoveSpaceFn(), from, to)));
     const size_t idx = f.ctr().ctr_get_child_idx(path[1], path.leaf()->id());
     auto entry = f.ctr().ctr_get_node_max_keys(path.leaf());
     REQUIRE(value_or_throw(f.ctr().ctr_update_branch_node(path[1], idx, entry)) == PkdUpdateStatus::SUCCESS);
@@ -462,7 +462,7 @@ TEST_CASE("corrupt: a leaf whose data streams and structure stream disagree", "[
     auto to = from;
     REQUIRE(f.ctr().ctr_get_leaf_sizes(path.leaf())[0] > from[0]);
     to[0] += 1;
-    f.ctr().leaf_dispatcher().dispatch(path.leaf().as_mutable(), typename bt::LeafWCommonPart<TestFLCtx<CowProfile>>::RemoveSpaceFn(), from, to);
+    REQUIRE(is_success(f.ctr().leaf_dispatcher().dispatch(path.leaf().as_mutable(), typename bt::LeafWCommonPart<TestFLCtx<CowProfile>>::RemoveSpaceFn(), from, to)));
     CHECK(mentions(problems_of(f), "Leaf streams sizes check failed"));
 }
 

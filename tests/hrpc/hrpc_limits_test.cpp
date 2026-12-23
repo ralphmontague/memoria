@@ -252,7 +252,7 @@ TEST_CASE( "Calls in flight: handlers that wait for channel data sent after late
         });
     }
     for (auto& p: pushers) {
-        p.join();
+        CHECK(p.join());
     }
     for (int i = 0; i < CALLS; i++) {
         auto rs = require_value(calls[i]->wait());
@@ -533,7 +533,7 @@ TEST_CASE( "TCP: a peer that never reads fails the writer after the write timeou
     CHECK(took >= 250ms);
     CHECK(took < 5s);
 
-    loop.join();
+    CHECK(loop.join());
     REQUIRE(!loop_result);
     CHECK(has_error_code(loop_result.error(), ErrorCode::IO));
     CHECK(session->is_closed());
@@ -647,7 +647,7 @@ TEST_CASE( "TCP: a peer that reads slowly is not timed out" ) {
     CHECK(took > 300ms);
 
     require_value(session->close());
-    loop.join();
+    CHECK(loop.join());
     CHECK(loop_result);
     require_value(peer.join());
 }

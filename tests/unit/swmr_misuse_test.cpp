@@ -3570,8 +3570,8 @@ TEST_CASE("begin(branch) waiting for another fiber's writer", "[store][swmr]")
             fibers::this_fiber::yield();
         }
         ::memoria::store::internal::commit(w, ConsistencyPoint::NO);
-        f3.join();
-        f2.join();
+        CHECK(f3.join());
+        CHECK(f2.join());
         INFO(res3 << " / " << res2);
         CHECK(res3 == "accepted");
         CHECK(res2 == "accepted");

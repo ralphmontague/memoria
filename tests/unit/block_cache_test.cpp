@@ -768,8 +768,8 @@ TEST_CASE("block cache: wait_writes() waits out write-backs in flight", "[cache]
     while (!done) {
         fibers::this_fiber::yield();
     }
-    writer.join();
-    trimmer.join();
+    CHECK(writer.join());
+    CHECK(trimmer.join());
     CHECK(waited > 0);
     REQUIRE(cache.flush());
     CHECK(cache.writes_in_flight() == 0);
@@ -836,7 +836,7 @@ TEST_CASE("block cache: a failed write after a hold and its release is listed", 
     REQUIRE(cache.writes_in_flight() == 1);
     cache.hold(8 * B, true);
     cache.hold(8 * B, false);
-    flusher.join();
+    CHECK(flusher.join());
     CHECK(cache.dirty_count() == 1);
     // Out of the way: discarded.
     cache.discard(8 * B);
@@ -873,9 +873,9 @@ TEST_CASE("block cache: create() over a block inserted while it waited", "[cache
     while (done < 3) {
         fibers::this_fiber::yield();
     }
-    flusher.join();
-    creator.join();
-    reader.join();
+    CHECK(flusher.join());
+    CHECK(creator.join());
+    CHECK(reader.join());
     CHECK(cache.resident_bytes() == 2 * B);
     auto got = cache.get(0, 2 * B);
     REQUIRE(got);
@@ -916,8 +916,8 @@ TEST_CASE("block cache: a prefetch batch of another fiber", "[cache]")
         b_done = true;
         b_done_while_open = batch_open;
     });
-    a.join();
-    b.join();
+    CHECK(a.join());
+    CHECK(b.join());
     CHECK(b_done_while_open);
     while (cache.prefetches_in_flight()) {
         fibers::this_fiber::yield();
@@ -953,8 +953,8 @@ TEST_CASE("block cache: clear() and a call that came in meanwhile", "[cache]")
             auto pin = cache.get(2 * BLOCKS * B, B);
             got_failed = !pin;
         });
-        c.join();
-        g.join();
+        CHECK(c.join());
+        CHECK(g.join());
         CHECK(cleared);
         CHECK(got_failed);
         CHECK(cache.resident_bytes() == 0);
@@ -992,8 +992,8 @@ TEST_CASE("block cache: a refused prefetched block create() replaced", "[cache]"
         while (done < 2) {
             fibers::this_fiber::yield();
         }
-        creator.join();
-        getter.join();
+        CHECK(creator.join());
+        CHECK(getter.join());
         while (cache.prefetches_in_flight()) {
             fibers::this_fiber::yield();
         }
