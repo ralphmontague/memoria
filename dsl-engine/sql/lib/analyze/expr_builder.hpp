@@ -23,6 +23,8 @@
 
 #include <memoria/sql/ast.hpp>
 
+#include "../ir/l2_write.hpp"
+
 #include <span>
 #include <string_view>
 #include <vector>
@@ -64,9 +66,10 @@ public:
     static ExprH held(ExprRef e);
 
 private:
-    ExprRef keep(ast::ExprP e);
+    ExprRef keep(ast::Expr&& e);
     static std::vector<ExprH> operands(std::span<const ExprRef> args);
 
+    L2Writer w_;   // B2c3a: the builder's document
     std::vector<ExprH> made_;
 };
 

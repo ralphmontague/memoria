@@ -589,3 +589,39 @@ TEST_CASE("sql l2: B2c2c, a question mark parameter numbered in its item", "[sql
     CHECK(q.items[2].expr->param() == 2);
     CHECK(q.where->args()[1].param() == 3);
 }
+
+// B2c3a: ExprBuilder makes through the one L2 writer: an L2 item over L2 operands (its own
+// or the statement's), an AST node over an AST operand; its copies keep their operands.
+TEST_CASE("sql l2: B2c3a, the binder's expressions as L2 items", "[sql][l2]")
+{
+    ExprBuilder b;
+    const ExprRef one = b.literal(ast::Lit::integer, "1", 7);
+    const ExprRef col = b.column("t", "a", 9);
+    REQUIRE(one.is_l2());
+    REQUIRE(col.is_l2());
+    const ExprRef sum = b.binary("+", col, one, 8);
+    REQUIRE(sum.is_l2());
+    CHECK(sum.op() == "+");
+    CHECK(sum.pos() == 8);
+    CHECK(sum.args()[0] == col);
+    CHECK(sum.args()[1] == one);
+    auto parsed = parse_sql("SELECT x * 2 FROM t");
+    REQUIRE(parsed);
+    const ExprRef stmt = *(*parsed)[0]->query->items[0].expr;
+    REQUIRE(stmt.is_l2());
+    const ExprRef cast = b.cast(stmt, ast::TypeName{.name = "numeric"}, 3);
+    REQUIRE(cast.is_l2());   // over the statement's item
+    CHECK(cast.args()[0] == stmt);
+    CHECK(cast.type().name == "numeric");
+    const ExprRef again = b.with_args(sum, std::array{one, col});
+    REQUIRE(again.is_l2());
+    CHECK(again.op() == "+");
+    CHECK(again.args()[0] == one);
+    CHECK(!(again == sum));
+    auto ast_node = std::make_shared<ast::Expr>();
+    ast_node->kind = EK::column;
+    ast_node->text = "z";
+    const ExprRef over_ast = b.unary("-", ExprRef(ast_node), 1);
+    CHECK(!over_ast.is_l2());
+    CHECK(over_ast.args()[0].id() == ast_node.get());
+}

@@ -25,7 +25,7 @@
 #include "sql_parser.hpp"
 
 #include "../ir/tom_read.hpp"
-#include "../ir/l3_ir.hpp"
+#include "../ir/l2_write.hpp"
 
 #include <algorithm>
 #include <cassert>
@@ -117,7 +117,7 @@ public:
         std::ranges::stable_sort(qparams_, {}, [](const auto& p) { return p->pos(); });
         int n = 1;
         for (auto& p: qparams_) {
-            if (p->is_l2()) l2_put(p->l2_map().own(), 1, int32_t(n++));   // ParamRef's n, written 0
+            if (p->is_l2()) L2Writer::put(p->l2_map().own(), 1, int32_t(n++));   // ParamRef's n, written 0
             else p.ast()->param = n++;
         }
         return r;
@@ -702,263 +702,29 @@ private:
     // document made; off (ON CONFLICT's, B4) for a clause's.
     struct L2Scope {
         Lower& l;
-        bool was;
+        bool was, fresh = false;
         std::shared_ptr<lw::WritCtr> doc;
-        L2Scope(Lower& lo, bool on): l(lo), was(lo.l2_), doc(lo.doc_)
+        L2Scope(Lower& lo, bool on): l(lo), was(lo.l2_)
         {
             on = on && lower_writes_l2.load(std::memory_order_relaxed);
             if (on && !l.l2_) {
-                auto d = lw::WritCtr::make(1024);
-                if (d) l.doc_ = std::make_shared<lw::WritCtr>(std::move(*d));
-                else on = false;
+                doc = l.w_.exchange(L2Writer::fresh());
+                fresh = true;
             }
             l.l2_ = on;
         }
         ~L2Scope()
         {
             l.l2_ = was;
-            l.doc_ = std::move(doc);
+            if (fresh) l.w_.exchange(std::move(doc));
         }
     };
 
-    template <typename T>
-    static bool l2_put(lw::TinyMapView m, uint8_t k, const T& v) noexcept
-    {
-        auto a = logos::idl::Wire<T>::make(m.holder(), v);
-        if (!a) return false;
-        if (a->is_null()) {
-            m.remove(k);
-            return true;
-        }
-        return bool(m.put(k, *a));
-    }
-    static std::optional<uint8_t> l2_flag(bool b) noexcept { return b ? std::optional<uint8_t>(1) : std::nullopt; }
-    static std::optional<std::string_view> l2_text(std::string_view s) noexcept
-    {
-        return s.empty() ? std::nullopt : std::optional<std::string_view>(s);
-    }
-
     ExprH finish(Expr&& e)
     {
-        if (l2_) {
-            if (auto m = l2_write(e)) return ExprH::l2(doc_, ExprRef::of_l2(m->borrow()));
-        }
+        if (l2_) return w_.finish(std::move(e));
         return std::make_shared<Expr>(std::move(e));
     }
-
-#define L2_TRY(x) \
-    if (!(x)) return std::nullopt
-#define L2_LET(v, x)                     \
-    auto v##_r = (x);                    \
-    if (!v##_r) return std::nullopt;     \
-    auto v = std::move(*v##_r)
-
-    // e as an L2 item (l3.cpp's Writer's L2 form, the laws hold the two alike), its
-    // operands L2 items already; none when L2 does not hold it.
-    std::optional<lw::TinyMapView> l2_write(const Expr& e)
-    {
-        if (e.query || e.over || e.json || !e.agg_order.empty() || e.within_group) return std::nullopt;
-        for (const auto& a: e.args) {
-            if (a && !a->is_l2()) return std::nullopt;
-        }
-        if ((e.else_ && !e.else_->is_l2()) || (e.filter && !e.filter->is_l2())) return std::nullopt;
-        auto m = l2_item(e);
-        if (!m) return std::nullopt;
-        if (e.pos) { L2_TRY(l2_put(*m, 40, std::optional<uint32_t>(uint32_t(e.pos)))); }
-        if (e.parens && e.kind != EK::subscript) { L2_TRY(l2_put(*m, 41, std::optional<uint8_t>(1))); }
-        return m;
-    }
-
-    static lw::AnyVal l2_av(const ExprH& h) noexcept { return h->l2_map().to_anyval(); }
-
-    // Operand i, present (L2 holds no expression without its operand).
-    bool l2_arg(lw::TinyMapView& m, uint8_t k, const Expr& e, size_t i) noexcept
-    {
-        if (i >= e.args.size() || !e.args[i]) return false;
-        return bool(m.put(k, l2_av(e.args[i])));
-    }
-    bool l2_opt(lw::TinyMapView& m, uint8_t k, const ExprH& x) noexcept
-    {
-        if (!x) return true;
-        return bool(m.put(k, l2_av(x)));
-    }
-    bool l2_list(lw::TinyMapView& m, uint8_t k, const std::vector<ExprH>& xs, size_t from) noexcept
-    {
-        auto a = doc_->make_array(std::max<size_t>(1, xs.size() - std::min(from, xs.size())));
-        if (!a) return false;
-        for (size_t i = from; i < xs.size(); i++) {
-            if (!xs[i] || !a->push_back(l2_av(xs[i]))) return false;
-        }
-        return bool(m.put(k, a->to_anyval()));
-    }
-
-    std::optional<lw::TinyMapView> l2_item(const Expr& e)
-    {
-        lw::WritCtr& d = *doc_;
-        switch (e.kind) {
-            case EK::literal: {
-                L2_LET(n, l2w::Lit::make(d));
-                L2_TRY(n.set_kind(uint8_t(e.lit)));
-                L2_TRY(n.set_text(l2_text(e.text)));
-                return n.idl_map_;
-            }
-            case EK::column: {
-                L2_LET(n, l2w::ColName::make(d));
-                L2_TRY(n.set_qual(l2_text(e.qual)));
-                L2_TRY(n.set_name(e.text));
-                L2_TRY(n.set_star(l2_flag(e.star)));
-                return n.idl_map_;
-            }
-            case EK::param: {
-                L2_LET(n, l2w::ParamRef::make(d));
-                L2_TRY(n.set_n(int32_t(e.param)));
-                return n.idl_map_;
-            }
-            case EK::default_: {
-                L2_LET(n, l2w::DefaultExpr::make(d));
-                return n.idl_map_;
-            }
-            case EK::unary: {
-                L2_LET(n, l2w::Unary::make(d));
-                L2_TRY(n.set_op(e.op));
-                L2_TRY(l2_arg(n.idl_map_, 2, e, 0));
-                return n.idl_map_;
-            }
-            case EK::binary: {
-                L2_LET(n, l2w::Binary::make(d));
-                L2_TRY(n.set_op(e.op));
-                L2_TRY(l2_arg(n.idl_map_, 2, e, 0));
-                L2_TRY(l2_arg(n.idl_map_, 3, e, 1));
-                return n.idl_map_;
-            }
-            case EK::func: {
-                // UPDATE's targets ("\x01array_set", ...: a control character first): B4's.
-                if (!e.op.empty() && uint8_t(e.op[0]) < 0x20) return std::nullopt;
-                L2_LET(n, l2w::Func::make(d));
-                L2_TRY(n.set_name(e.op));
-                L2_TRY(l2_list(n.idl_map_, 2, e.args, 0));
-                L2_TRY(n.set_distinct(l2_flag(e.distinct)));
-                L2_TRY(n.set_star(l2_flag(e.star)));
-                if (!e.arg_names.empty()) {
-                    L2_LET(ns, logos::idl::Seq<l2w::Name>::make(d, e.arg_names.size()));
-                    for (const auto& x: e.arg_names) {
-                        L2_LET(nm, l2w::Name::make(d));
-                        L2_TRY(nm.set_text(x));
-                        L2_TRY(ns.push_back(nm));
-                    }
-                    L2_TRY(n.set_arg_names(ns));
-                }
-                if (e.variadic >= 0) { L2_TRY(n.set_variadic(int32_t(e.variadic))); }
-                L2_TRY(n.set_sql_syntax(l2_flag(e.sql_syntax)));
-                if (std::ranges::any_of(e.arg_name_pos, [](Pos p) { return p != 0; })) {
-                    L2_LET(ps, logos::idl::Seq<int64_t>::make(d, e.arg_name_pos.size()));
-                    for (Pos p: e.arg_name_pos) { L2_TRY(ps.push_back(int64_t(p))); }
-                    L2_TRY(n.set_arg_name_pos(ps));
-                }
-                L2_TRY(n.set_qual(l2_text(e.qual)));
-                L2_TRY(l2_opt(n.idl_map_, 9, e.filter));
-                return n.idl_map_;
-            }
-            case EK::case_: {
-                L2_LET(n, l2w::Case::make(d));
-                if (!e.args.empty()) { L2_TRY(l2_opt(n.idl_map_, 1, e.args[0])); }
-                L2_TRY(l2_list(n.idl_map_, 2, e.args, 1));
-                L2_TRY(l2_opt(n.idl_map_, 3, e.else_));
-                return n.idl_map_;
-            }
-            case EK::cast: {
-                L2_LET(n, l2w::Cast::make(d));
-                L2_TRY(l2_arg(n.idl_map_, 1, e, 0));
-                L2_LET(t, l2w::TypeRef::make(d));
-                L2_TRY(t.set_name(e.type.name));
-                if (e.type.m1 >= 0) { L2_TRY(t.set_m1(e.type.m1)); }
-                if (e.type.m2 != NoMod) { L2_TRY(t.set_m2(e.type.m2)); }
-                L2_TRY(t.set_collation(l2_text(e.type.collation)));
-                if (e.type.pos) { L2_TRY(t.set_pos(uint32_t(e.type.pos))); }
-                if (e.type.coll_pos) { L2_TRY(t.set_coll_pos(uint32_t(e.type.coll_pos))); }
-                L2_TRY(n.set_ty(t));
-                if (e.op_pos) { L2_TRY(n.set_op_pos(uint32_t(e.op_pos))); }
-                return n.idl_map_;
-            }
-            case EK::is: {
-                L2_LET(n, l2w::Is::make(d));
-                L2_TRY(l2_arg(n.idl_map_, 1, e, 0));
-                L2_TRY(n.set_what(e.op));
-                if (e.args.size() > 1) { L2_TRY(l2_opt(n.idl_map_, 3, e.args[1])); }
-                L2_TRY(n.set_negated(l2_flag(e.negated)));
-                return n.idl_map_;
-            }
-            case EK::between: {
-                L2_LET(n, l2w::Between::make(d));
-                L2_TRY(l2_arg(n.idl_map_, 1, e, 0));
-                L2_TRY(l2_arg(n.idl_map_, 2, e, 1));
-                L2_TRY(l2_arg(n.idl_map_, 3, e, 2));
-                L2_TRY(n.set_negated(l2_flag(e.negated)));
-                L2_TRY(n.set_symmetric(l2_flag(e.symmetric)));
-                return n.idl_map_;
-            }
-            case EK::in_list: {
-                L2_LET(n, l2w::InList::make(d));
-                L2_TRY(l2_arg(n.idl_map_, 1, e, 0));
-                L2_TRY(l2_list(n.idl_map_, 2, e.args, 1));
-                L2_TRY(n.set_negated(l2_flag(e.negated)));
-                return n.idl_map_;
-            }
-            case EK::like: {
-                L2_LET(n, l2w::Like::make(d));
-                L2_TRY(n.set_op(e.op));
-                L2_TRY(l2_arg(n.idl_map_, 2, e, 0));
-                L2_TRY(l2_arg(n.idl_map_, 3, e, 1));
-                if (e.args.size() > 2) { L2_TRY(l2_opt(n.idl_map_, 4, e.args[2])); }
-                L2_TRY(n.set_negated(l2_flag(e.negated)));
-                return n.idl_map_;
-            }
-            case EK::row: {
-                L2_LET(n, l2w::Row::make(d));
-                L2_TRY(l2_list(n.idl_map_, 1, e.args, 0));
-                L2_TRY(n.set_bare(l2_flag(e.parens && e.args.size() > 1)));
-                return n.idl_map_;
-            }
-            case EK::array: {
-                L2_LET(n, l2w::Array::make(d));
-                L2_TRY(l2_list(n.idl_map_, 1, e.args, 0));
-                return n.idl_map_;
-            }
-            case EK::subscript: {
-                L2_LET(n, l2w::Subscript::make(d));
-                L2_TRY(l2_arg(n.idl_map_, 1, e, 0));
-                if (e.args.size() > 1) { L2_TRY(l2_opt(n.idl_map_, 2, e.args[1])); }
-                if (e.args.size() > 2) { L2_TRY(l2_opt(n.idl_map_, 3, e.args[2])); }
-                L2_TRY(n.set_slice(l2_flag(e.star)));
-                L2_TRY(n.set_parens(l2_flag(e.parens)));
-                return n.idl_map_;
-            }
-            case EK::any_array: {
-                L2_LET(n, l2w::AnyArray::make(d));
-                L2_TRY(n.set_op(e.op));
-                L2_TRY(l2_arg(n.idl_map_, 2, e, 0));
-                L2_TRY(l2_arg(n.idl_map_, 3, e, 1));
-                L2_TRY(n.set_all(l2_flag(e.text == "all")));
-                return n.idl_map_;
-            }
-            case EK::field: {
-                L2_LET(n, l2w::Field::make(d));
-                L2_TRY(l2_arg(n.idl_map_, 1, e, 0));
-                L2_TRY(n.set_name(e.text));
-                if (e.star) { L2_TRY(n.set_star(uint32_t(1))); }
-                return n.idl_map_;
-            }
-            case EK::collate: {
-                L2_LET(n, l2w::Collate::make(d));
-                L2_TRY(l2_arg(n.idl_map_, 1, e, 0));
-                L2_TRY(n.set_name(e.text));
-                return n.idl_map_;
-            }
-            default: return std::nullopt;   // a query's, SQL/JSON's: B3's
-        }
-    }
-#undef L2_TRY
-#undef L2_LET
 
     Node literal(Lit lit, Pos p, std::string text)
     {
@@ -1175,7 +941,7 @@ private:
                 const std::string t = "-" + std::string(x->text());
                 if (x->is_l2()) {   // the item not yet an operand: its text and place rewritten
                     auto m = x->l2_map().own();
-                    if (l2_put(m, 2, std::optional<std::string_view>(t)) && l2_put(m, 40, std::optional<uint32_t>(uint32_t(p)))) return x;
+                    if (L2Writer::put(m, 2, std::optional<std::string_view>(t)) && L2Writer::put(m, 40, std::optional<uint32_t>(uint32_t(p)))) return x;
                 }
                 x.ast()->text = t;
                 x.ast()->pos = p;
@@ -1311,7 +1077,7 @@ private:
             if (xs.size() == 1) {
                 if (xs[0]->is_l2()) {   // the item not yet an operand: its `parens` written
                     const uint8_t k = xs[0]->kind() == EK::subscript ? 5 : 41;
-                    if (l2_put(xs[0]->l2_map().own(), k, std::optional<uint8_t>(1))) return xs[0];
+                    if (L2Writer::put(xs[0]->l2_map().own(), k, std::optional<uint8_t>(1))) return xs[0];
                 }
                 xs[0].ast()->parens = true;
                 return xs[0].ast();
@@ -4527,7 +4293,7 @@ private:
     std::string_view orig_;
     std::vector<ExprH> qparams_;
     bool l2_ = false;
-    std::shared_ptr<lw::WritCtr> doc_;   // the statement's, its L2 items'
+    L2Writer w_;   // the statement's document, its L2 items'
 };
 
 // The token after `offset` (PostgreSQL names the token where the parse failed,

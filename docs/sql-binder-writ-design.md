@@ -1,6 +1,6 @@
 # The binder reads Writ (M4)
 
-Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
+Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
 (section 3): `sql_lower` becomes the normaliser (Writ to Writ), the binder reads L2 and
 writes L3, and `ast.hpp` is removed. The decisions below were made under the standing
 instruction to choose by the recommendations; nothing is built yet.
@@ -79,8 +79,11 @@ object's tree goes through a third (L3) and back. M4's exit: one tree per parse,
 | B2c2a | **ExprRef reads an L2 node.** `ExprRef::of_l2(map)`: its accessors read the item's fields (a branch on the half), `Args` an item's fixed operands and its sequence's. Law: every corpus expression L2 holds as ExprRef reads it, written by `l2_of` and read as an L2 node, gives its AST's accessors. | the law over the corpus |
 | B2c2b | **The statement's expressions as L2.** The parse's AST is written as L2 into the statement's document once it is whole; an `ExprH` holds an L2 node; the bridges (`ast()`, the conversion to `ExprP`; `get()` removed) turn it into an AST handle, made of its ExprRef, for the code that changes it or keeps an `ExprP`. What an L2 node does not hold (a query, a window, an aggregate's ORDER BY, SQL/JSON) stays in the AST. | the suite; the cost stated |
 | B2c2c | **`sql_lower` writes L2**, not the AST it converts: the cost of B2c2b's second pass goes. | B0's counts within D6 |
-| B2c3 | **The other makers move**, a commit each: `ExprBuilder` (the binder's document, operands copied), the stored trees' reader (`l3.cpp`), PL/pgSQL, datalog, the session's handlers. | no `ast::Expr` made anywhere |
-| B2c4 | **`ast::Expr` goes**, and `ExprRef`'s other half; resolutions go into the tree, the printers read them. | B2's row above |
+| B2c3a | **One L2 writer** (`lib/ir/l2_write.hpp`, sql-ir: headers only): `sql_lower`'s node writer, a document and the finish of a node (an L2 item over L2 operands, else an AST node). `ExprBuilder` makes through it, into the binder's document; operands kept as they are. | the suite; the laws; the cost stated |
+| B2c3b | **The session's and the definitions' makers**: `dml.cpp`'s rewrites, `sequence.cpp`, `partitions.cpp`, `types.cpp`, `table_def.cpp`, `queries.cpp`'s, `databases.cpp`'s; an edit of a tree (`ast_edit.cpp`: a rename, a qualifier dropped, a clone) makes a new one: no tree changed through `ast()`. | the suite |
+| B2c3c | **The stored trees' reader** (`l3.cpp`'s `Reader`, `to_ast`, `l2_to_ast`) makes L2 items: a view's, a default's, a policy's expression read into the reader's document. After B2c3b: the catalog's trees are every session's, and a bridge's AST made of a shared L2 node (a write to `ExprH`'s mutable members) would race; with no tree changed through `ast()` and no `ExprP` kept, the bridges go first (decided 2026-12-23). | B1's and M3's laws |
+| B2c3d | **datalog and PL/pgSQL** make L2. | their suites; no `ast::Expr` made of a form L2 holds |
+| B2c4 | **`ast::Expr` goes**, and `ExprRef`'s other half; resolutions go into the tree, the printers read them. After B3: an `ast::Expr` holds a query, a window, an aggregate's ORDER BY and SQL/JSON until L2 holds them (decided 2026-12-23). | B2's row above |
 
  `ir::Query` from the normaliser; `from.cpp`, `queries.cpp` read it. `rewrite` passes over queries (views' references) work on L3 copies (A4: copy and share). | no `ast::Query`; views and functions' bodies stored as the binder leaves them, without `l3.cpp`'s writer |
 | B4 | **DML.** INSERT, UPDATE, DELETE, MERGE, COPY get L3 items; the session's handlers read them. | no `ast::` in `lib/session/dml.cpp`, `copy.cpp` |
@@ -171,6 +174,19 @@ subscripts. `ExprBuilder::held` gives an AST container (a query's item) a node w
 owning it, until B3. The binder's maps (`multi_subs_`, the record's) key by `id()`. Left:
 `domain_check_over` (a DDL helper, B5's). The prepare probes do not move (point 147.53 K,
 update 69.70 K, view 274.15 K, join3 646.45 K, insert 43.52 K).
+
+**B2c3a as built (2026-12-23).** `lib/ir/l2_write.hpp` holds `L2Writer`, sql_lower's
+writer moved: a document (made at the first item, or a statement's given by `exchange`),
+`finish(ast::Expr&&)` (an L2 item over L2 operands, else an AST node), `put` for the writes
+into an item not yet an operand, and `node_value` (an `ExprRef`'s node as an `ast::Expr` by
+value, its operands the handles they are). `ExprBuilder` makes every node through its own
+writer: a literal, a column, a call over L2 operands are L2 items of the builder's
+document; an operand may be the statement's item (the statement outlives the binder, the
+contract the builder's AST nodes had); a node over an AST operand, a SQL/JSON constructor,
+a subquery, a call with clauses stay ASTs. Its copies (`with_args`, `with_type`,
+`with_call`, `copy`) start from `node_value`. Prepare probes against B2c2c: point 151.86 →
+151.73 K, update 69.83 → 69.91 K, view 277.07 → 276.81 K, join3 648.30 → 647.76 K, insert
+42.54 → 42.52 K (the probes' statements make few nodes in the binder).
 
 **B2c2c as built (2026-12-23).** `sql_lower` writes a SELECT's, INSERT's, UPDATE's and
 DELETE's expressions as L2 items of the statement's document (one a statement, `L2Scope`),

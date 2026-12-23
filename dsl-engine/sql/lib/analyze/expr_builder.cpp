@@ -29,14 +29,10 @@ ExprH ExprBuilder::held(ExprRef e)
     return ast::ExprP(ast::ExprP{}, const_cast<ast::Expr*>(&e.ast()));   // aliasing, owning nothing
 }
 
-// A copy of e's node (an L2 node's made as an AST), its operands to be set.
-static ast::ExprP node_of(ExprRef e) { return e.is_l2() ? make_ast(e) : std::make_shared<ast::Expr>(e.ast()); }
-
-ExprRef ExprBuilder::keep(ast::ExprP e)
+ExprRef ExprBuilder::keep(ast::Expr&& e)
 {
-    const ast::Expr& r = *e;
-    made_.push_back(std::move(e));
-    return ExprRef(r);
+    made_.push_back(w_.finish(std::move(e)));   // B2c3a: an L2 item of the builder's document, or an AST node
+    return *made_.back();
 }
 
 std::vector<ExprH> ExprBuilder::operands(std::span<const ExprRef> args)
@@ -49,148 +45,148 @@ std::vector<ExprH> ExprBuilder::operands(std::span<const ExprRef> args)
 
 ExprRef ExprBuilder::literal(ast::Lit k, std::string_view text, ast::Pos pos)
 {
-    auto e = std::make_shared<ast::Expr>();
-    e->kind = EK::literal;
-    e->lit = k;
-    e->text = std::string(text);
-    e->pos = pos;
+    ast::Expr e;
+    e.kind = EK::literal;
+    e.lit = k;
+    e.text = std::string(text);
+    e.pos = pos;
     return keep(std::move(e));
 }
 
 ExprRef ExprBuilder::column(std::string_view qual, std::string_view name, ast::Pos pos)
 {
-    auto e = std::make_shared<ast::Expr>();
-    e->kind = EK::column;
-    e->qual = std::string(qual);
-    e->text = std::string(name);
-    e->pos = pos;
+    ast::Expr e;
+    e.kind = EK::column;
+    e.qual = std::string(qual);
+    e.text = std::string(name);
+    e.pos = pos;
     return keep(std::move(e));
 }
 
 ExprRef ExprBuilder::unary(std::string_view op, ExprRef x, ast::Pos pos)
 {
-    auto e = std::make_shared<ast::Expr>();
-    e->kind = EK::unary;
-    e->op = std::string(op);
-    e->pos = pos;
-    e->args = {held(x)};
+    ast::Expr e;
+    e.kind = EK::unary;
+    e.op = std::string(op);
+    e.pos = pos;
+    e.args = {held(x)};
     return keep(std::move(e));
 }
 
 ExprRef ExprBuilder::binary(std::string_view op, ExprRef l, ExprRef r, ast::Pos pos)
 {
-    auto e = std::make_shared<ast::Expr>();
-    e->kind = EK::binary;
-    e->op = std::string(op);
-    e->pos = pos;
-    e->args = {held(l), held(r)};
+    ast::Expr e;
+    e.kind = EK::binary;
+    e.op = std::string(op);
+    e.pos = pos;
+    e.args = {held(l), held(r)};
     return keep(std::move(e));
 }
 
 ExprRef ExprBuilder::cast(ExprRef x, const ast::TypeName& t, ast::Pos pos)
 {
-    auto e = std::make_shared<ast::Expr>();
-    e->kind = EK::cast;
-    e->pos = pos;
-    e->type = t;
-    e->args = {held(x)};
+    ast::Expr e;
+    e.kind = EK::cast;
+    e.pos = pos;
+    e.type = t;
+    e.args = {held(x)};
     return keep(std::move(e));
 }
 
 ExprRef ExprBuilder::field(ExprRef x, std::string_view name, ast::Pos pos)
 {
-    auto e = std::make_shared<ast::Expr>();
-    e->kind = EK::field;
-    e->text = std::string(name);
-    e->pos = pos;
-    e->args = {held(x)};
+    ast::Expr e;
+    e.kind = EK::field;
+    e.text = std::string(name);
+    e.pos = pos;
+    e.args = {held(x)};
     return keep(std::move(e));
 }
 
 ExprRef ExprBuilder::call(std::string_view name, std::span<const ExprRef> args, ast::Pos pos)
 {
-    auto e = std::make_shared<ast::Expr>();
-    e->kind = EK::func;
-    e->op = std::string(name);
-    e->pos = pos;
-    e->args = operands(args);
+    ast::Expr e;
+    e.kind = EK::func;
+    e.op = std::string(name);
+    e.pos = pos;
+    e.args = operands(args);
     return keep(std::move(e));
 }
 
 ExprRef ExprBuilder::call(std::string_view name, std::span<const ExprRef> args, ast::Pos pos, std::span<const std::string> names,
                           std::span<const ast::Pos> name_pos, int variadic)
 {
-    auto e = std::make_shared<ast::Expr>();
-    e->kind = EK::func;
-    e->op = std::string(name);
-    e->pos = pos;
-    e->args = operands(args);
-    e->arg_names.assign(names.begin(), names.end());
-    e->arg_name_pos.assign(name_pos.begin(), name_pos.end());
-    e->variadic = variadic;
+    ast::Expr e;
+    e.kind = EK::func;
+    e.op = std::string(name);
+    e.pos = pos;
+    e.args = operands(args);
+    e.arg_names.assign(names.begin(), names.end());
+    e.arg_name_pos.assign(name_pos.begin(), name_pos.end());
+    e.variadic = variadic;
     return keep(std::move(e));
 }
 
 ExprRef ExprBuilder::json(std::span<const ExprRef> args, const ast::JsonClause& j, ast::Pos pos)
 {
-    auto e = std::make_shared<ast::Expr>();
-    e->kind = EK::json_ctor;
-    e->pos = pos;
-    e->args = operands(args);
-    e->json = std::make_shared<ast::JsonClause>(j);
+    ast::Expr e;
+    e.kind = EK::json_ctor;
+    e.pos = pos;
+    e.args = operands(args);
+    e.json = std::make_shared<ast::JsonClause>(j);
     return keep(std::move(e));
 }
 
 ExprRef ExprBuilder::subquery(const ast::QueryP& q, ast::Pos pos)
 {
-    auto e = std::make_shared<ast::Expr>();
-    e->kind = EK::subquery;
-    e->pos = pos;
-    e->query = q;
+    ast::Expr e;
+    e.kind = EK::subquery;
+    e.pos = pos;
+    e.query = q;
     return keep(std::move(e));
 }
 
 ExprRef ExprBuilder::with_args(ExprRef e, std::span<const ExprRef> args)
 {
-    auto c = node_of(e);
-    c->args = operands(args);
+    ast::Expr c = node_value(e);
+    c.args = operands(args);
     return keep(std::move(c));
 }
 
 ExprRef ExprBuilder::with_type(ExprRef e, const ast::TypeName& t)
 {
-    auto c = node_of(e);
-    c->type = t;
+    ast::Expr c = node_value(e);
+    c.type = t;
     return keep(std::move(c));
 }
 
 ExprRef ExprBuilder::with_call(ExprRef e, std::string_view name, std::span<const ExprRef> args, std::string_view text)
 {
-    auto c = node_of(e);
-    c->op = std::string(name);
-    c->args = operands(args);
-    c->arg_names.clear();
-    c->variadic = -1;
-    if (!text.empty()) c->text = std::string(text);
+    ast::Expr c = node_value(e);
+    c.op = std::string(name);
+    c.args = operands(args);
+    c.arg_names.clear();
+    c.variadic = -1;
+    if (!text.empty()) c.text = std::string(text);
     return keep(std::move(c));
 }
 
 ExprRef ExprBuilder::call_with_clauses(ExprRef e, std::string_view name, std::span<const ExprRef> args, ast::Pos pos)
 {
-    auto c = std::make_shared<ast::Expr>();
-    c->kind = EK::func;
-    c->op = std::string(name);
-    c->pos = pos;
-    c->args = operands(args);
-    c->agg_order = e.agg_order();
-    c->filter = held(e.filter());
-    c->over = e.over();
+    ast::Expr c;
+    c.kind = EK::func;
+    c.op = std::string(name);
+    c.pos = pos;
+    c.args = operands(args);
+    c.agg_order = e.agg_order();
+    c.filter = held(e.filter());
+    c.over = e.over();
     return keep(std::move(c));
 }
 
 ExprRef ExprBuilder::copy(ExprRef e)
 {
-    return keep(node_of(e));
+    return keep(node_value(e));
 }
 
 }   // namespace memoria::sql
