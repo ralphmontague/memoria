@@ -99,10 +99,10 @@ Expected<Tree> of(ExprRef e, const Scope& s);
 // L2's queries are B3's).
 Expected<Tree> l2_of(ExprRef e);
 // The AST of an L2 tree, positions and parentheses included.
-Expected<ast::ExprP> l2_to_ast(const ir::Expr& e);
+Expected<ExprH> l2_to_ast(const ir::Expr& e);
 
 // The AST of a tree, its columns by their names now. Positions are none (0).
-Expected<ast::ExprP> to_ast(const ir::Expr& e, const Scope& s);
+Expected<ExprH> to_ast(const ir::Expr& e, const Scope& s);
 
 // M3 Q2 (docs/sql-stored-queries-design.md, Q-D2): a query as a tree (a document whose
 // root is a Query), its names by s.rec, the record of the binder's binding of it, and

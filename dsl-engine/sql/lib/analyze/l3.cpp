@@ -15,6 +15,7 @@
 #include "l3.hpp"
 #include "analyze.hpp"
 #include "../front/front.hpp"
+#include "../ir/l2_write.hpp"
 
 #include <memoria/sql/parser.hpp>
 #include <memoria/sql/collation.hpp>
@@ -1226,10 +1227,13 @@ public:
     static ast::TypeName type_name(const ir::TypeRef& t, const Catalog* c) { return type(t, c); }
     explicit Reader(const Scope& s): s_(s) {}
 
-    Expected<ast::ExprP> expr(const ir::Expr& x)
+    // M4 B2c3c: an L2 item of the reader's document where L2 holds the node (its
+    // operands the reader's too: the document is the tree's alone), else an AST node.
+    Expected<ExprH> expr(const ir::Expr& x)
     {
         if (!x) return sql_error("XX000", "an L3 tree holds a node of no expression's schema");
-        auto e = std::make_shared<ast::Expr>();
+        ast::Expr ev;
+        ast::Expr* const e = &ev;
         LOGOS_TRY_VOID(x.visit(overloaded{
             [&](const ir::Lit& n) -> Expected<void> {
                 e->kind = EK::literal;
@@ -1431,16 +1435,16 @@ public:
                 return {};
             },
             [&](const ir::ArgRef& n) -> Expected<void> {
-                auto p = std::make_shared<ast::Expr>();
-                p->kind = EK::param;
-                p->param = n.n() + 1;
+                ast::Expr p;
+                p.kind = EK::param;
+                p.param = n.n() + 1;
                 if (auto f = n.field()) {
                     e->kind = EK::field;
                     e->text = std::string(*f);
-                    e->args.push_back(std::move(p));
+                    e->args.push_back(w_.finish(std::move(p)));
                     return {};
                 }
-                *e = std::move(*p);
+                *e = std::move(p);
                 return {};
             },
             [&](const ir::SubLink& n) -> Expected<void> { return sublink(*e, n); },
@@ -1469,7 +1473,7 @@ public:
             if (auto p = logos::idl::Wire<std::optional<uint32_t>>::read(m.get(40), m.holder())) e->pos = *p;
             if (!m.get(41).is_null()) e->parens = true;
         }
-        return e;
+        return w_.finish(std::move(ev));
     }
 
     // ---- M3 Q2: a query's tree into an AST, its names as they are in the catalog now.
@@ -1962,6 +1966,7 @@ private:
     }
 
     const Scope& s_;
+    L2Writer w_;   // B2c3c: the tree's document
 };
 
 
@@ -1987,14 +1992,14 @@ Expected<Tree> l2_of(ExprRef e)
     return Tree(std::move(doc));
 }
 
-Expected<ast::ExprP> l2_to_ast(const ir::Expr& e)
+Expected<ExprH> l2_to_ast(const ir::Expr& e)
 {
     Scope s;
     s.l2 = true;
     return Reader(s).expr(e);
 }
 
-Expected<ast::ExprP> to_ast(const ir::Expr& e, const Scope& s)
+Expected<ExprH> to_ast(const ir::Expr& e, const Scope& s)
 {
     return Reader(s).expr(e);
 }
@@ -2121,14 +2126,16 @@ std::optional<std::string_view> src_of(ExprRef e) noexcept
     return std::string_view(*e.src());
 }
 
-// S6c: the AST a tree made, with the source its definition keeps.
-ast::ExprP with_src(ast::ExprP e, const std::optional<std::string_view>& src)
+// S6c: the tree a definition's tree made, with the source the definition keeps: its root
+// an AST node (an L2 node has no source; its operands stay the reader's), the reader's
+// own (the catalog does not have it yet).
+ExprH with_src(const ExprH& e, const std::optional<std::string_view>& src)
 {
-    if (e && src) e->src = std::make_shared<const std::string>(*src);
-    return e;
+    if (!e || !src) return e;
+    ast::ExprP r = e->is_l2() ? make_ast(*e, e.doc()) : std::make_shared<ast::Expr>(e->ast());
+    r->src = std::make_shared<const std::string>(*src);
+    return r;
 }
-
-ast::ExprP with_src(const ExprH& e, const std::optional<std::string_view>& src) { return with_src(e.ast(), src); }
 
 }   // namespace
 

@@ -1,6 +1,6 @@
 # The binder reads Writ (M4)
 
-Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
+Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
 (section 3): `sql_lower` becomes the normaliser (Writ to Writ), the binder reads L2 and
 writes L3, and `ast.hpp` is removed. The decisions below were made under the standing
 instruction to choose by the recommendations; nothing is built yet.
@@ -174,6 +174,18 @@ subscripts. `ExprBuilder::held` gives an AST container (a query's item) a node w
 owning it, until B3. The binder's maps (`multi_subs_`, the record's) key by `id()`. Left:
 `domain_check_over` (a DDL helper, B5's). The prepare probes do not move (point 147.53 K,
 update 69.70 K, view 274.15 K, join3 646.45 K, insert 43.52 K).
+
+**B2c3c as built (2026-12-23).** `l3.cpp`'s `Reader` makes each node by value and
+finishes it through its own `L2Writer`: a stored tree's expressions (a view's query, a
+default, a check, an index's keys, a policy's, a function body's) are L2 items of one
+document per read, the tree's alone (no operand of another document, so nothing to copy),
+where L2 holds the node; a subquery, a whole-row or outer column (`Var`), SQL/JSON stay
+AST nodes over L2 operands. `to_ast` and `l2_to_ast` give `ExprH`. `with_src` makes the
+root an AST node of its own (an L2 node has no source; its operands stay the reader's)
+instead of writing into the read node. A catalog's trees are then read by every session
+as L2 through `ExprRef` only (B2c3b: no `ast()` of them). A test holds the one document.
+Prepare probes against B2c3b: point 152.05 → 151.38 K, update 70.02 → 69.85 K, view
+277.25 → 276.92 K, join3 647.47 → 645.94 K, insert 42.71 → 42.55 K.
 
 **B2c3b as built (2026-12-23).** No tree is changed through `ast()`, and no `ExprP` is
 kept of an expression: `ExprH`'s implicit `const ast::ExprP&` is deleted, its message

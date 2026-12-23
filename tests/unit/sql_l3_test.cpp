@@ -148,6 +148,12 @@ TEST_CASE("sql l3: L3, a tree names columns by attnum", "[sql][l3]")
     REQUIRE(back);
     CHECK(expr_sql_text(**back) == expr_sql_text(*parse("ss || aa::text")));
     CHECK(l3::equal(before, tree("ss || aa::text", s)));
+    // M4 B2c3c: read as L2 items of one document, the tree's alone.
+    REQUIRE((*back)->is_l2());
+    CHECK((*back)->args()[0].is_l2());
+    CHECK((*back)->args()[1].is_l2());
+    CHECK((*back)->args()[1].args()[0].is_l2());
+    CHECK((*back)->args()[0].l2_map().holder() == (*back)->args()[1].args()[0].l2_map().holder());
 }
 
 TEST_CASE("sql l3: a domain's VALUE is attnum 0", "[sql][l3]")

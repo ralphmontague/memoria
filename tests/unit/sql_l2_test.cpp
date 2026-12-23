@@ -291,7 +291,7 @@ TEST_CASE("sql l2: B1, every expression of the regression inputs reads back from
                     return;
                 }
                 Diff d;
-                if (!d.expr(&e.ast(), back->get())) {
+                if (!d.expr(&e.ast(), back->ast().get())) {
                     broken.try_emplace(std::format("{} (a root of kind {}, {})", d.where, int(e.kind()), e.op()), f.path().filename().string() + ": " + st);
                     return;
                 }
@@ -331,8 +331,8 @@ TEST_CASE("sql l2: B1, L2's own forms", "[sql][l2]")
         REQUIRE(back);
         Diff d;
         INFO(d.where);
-        CHECK(d.expr(&e, back->get()));
-        CHECK((*back)->pos == e.pos);
+        CHECK(d.expr(&e, back->ast().get()));
+        CHECK((*back)->pos() == e.pos);
     };
     roots.stmt(s);
     CHECK(n == 3);
