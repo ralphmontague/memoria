@@ -25,6 +25,7 @@
 #include <logos/idl/runtime.hpp>
 #include <logos/writ/view.hpp>
 #include <memoria/sql/statement.hpp>
+#include <memoria/sql/kinds.hpp>
 #include <format>
 #include <memory>
 #include <optional>
@@ -35,6 +36,26 @@
 #include <vector>
 
 namespace memoria::sql::ast {
+
+// M4 B6e1: kinds.hpp's, named here too until B6e4.
+using sql::Pos;
+using sql::NoMod;
+using sql::TypeName;
+using sql::EK;
+using sql::Lit;
+using sql::BoundKind;
+using sql::FrameMode;
+using sql::JoinKind;
+using sql::SetOp;
+using sql::TrigInsert;
+using sql::TrigDelete;
+using sql::TrigUpdate;
+using sql::TrigTruncate;
+using sql::LikeDefaults;
+using sql::LikeConstraints;
+using sql::LikeIndexes;
+using sql::LikeIdentity;
+using sql::LikeGenerated;
 
 struct Expr;
 struct JsonClause;
@@ -49,59 +70,6 @@ using QueryP = std::shared_ptr<const Query>;
 using TableRefP = std::shared_ptr<const TableRef>;
 using QueryM = std::shared_ptr<Query>;
 using TableRefM = std::shared_ptr<TableRef>;
-
-// A position in the statement's text: a byte offset.
-using Pos = uint32_t;
-
-// A type modifier not given (a scale may be negative: numeric(5, -2)).
-inline constexpr int32_t NoMod = INT32_MIN;
-
-struct TypeName {
-    std::string name;   // lower case, words joined by one space ("double precision")
-    int32_t m1{-1};       // -1: none
-    int32_t m2{NoMod};
-    Pos pos{};          // where it is written (0: unknown)
-    // G15: a column's, a domain's COLLATE (its name as written; empty: none).
-    std::string collation;
-    Pos coll_pos{};
-};
-
-enum class EK: uint8_t {
-    literal,      // lit, text
-    column,       // qual (may be empty), name
-    param,        // param ($1 or ?)
-    unary,        // op ("-", "+", "not"), args[0]
-    binary,       // op ("+", "||", "=", "and", ...), args[0..1]
-    func,         // name, args, distinct, star (count(*))
-    case_,        // args[0] the operand or null; whens: args[1..] pairs (when, then); else_
-    cast,         // args[0], type
-    is,           // args[0]; what: "null", "true", "false", "unknown", "distinct" (args[1]); negated
-    between,      // args[0..2]; negated; symmetric
-    in_list,      // args[0], args[1..]; negated
-    in_query,     // args[0], query; negated; a quantified comparison: op (=, <, ...), text "any" or "all"
-    like,         // args[0..1] (args[2] the escape); negated; op "like" or "ilike"
-    exists,       // query
-    subquery,     // query: a scalar subquery
-    row,          // args: a row value, (a, b, ...) or ROW(...), compared or listed
-    // docs/sql-pg-compat-design.md
-    array,        // ARRAY[args...], or ARRAY(query)
-    subscript,    // args[0][args[1]]; star: a slice args[0][args[1]:args[2]] (a bound null: open)
-    any_array,    // args[0] op ANY | ALL (args[1], an array): op, text "any" or "all"
-    field,        // args[0]'s field text: (expr).name (P2)
-    collate,      // args[0] COLLATE text (a collation's name; its schema's dropped)
-    default_,     // DEFAULT: an INSERT's VALUES item or an UPDATE's SET value, the column's default
-    // SQL/JSON (J4.1): a constructor, json: its clauses, json->form (json, json_scalar,
-    // json_serialize, json_object, json_array, json_objectagg, json_arrayagg; J4.2's
-    // json_exists, json_value, json_query; format_json
-    // the binder's own: args[0] as FORMAT JSON makes it); args its values (json_object's,
-    // json_objectagg's keys and values alternating), query JSON_ARRAY(query)'s;
-    // agg_order, filter, over the aggregates'
-    json_ctor,
-    // args[0] IS [NOT] JSON [json->form: value | scalar | array | object] [WITH UNIQUE KEYS]; negated
-    is_json,
-};
-
-enum class Lit: uint8_t { null, integer, decimal, string, boolean, bitstr /* PB3: bit_in's input, b0101 or x1F */ };
 
 }   // namespace memoria::sql::ast
 
@@ -282,7 +250,6 @@ public:
     // S6c, B2c4b: a stored expression's root's text as written (an L2 item's key 46).
     std::optional<std::string_view> src() const noexcept;
 
-
 private:
     uint64_t code() const noexcept { return m_.schema_type_code(); }
     static ExprRef at(l2::Map m, uint8_t k) noexcept { return of_l2(l2::child(m, k)); }
@@ -290,7 +257,6 @@ private:
 
     l2::Map m_{};
 };
-
 
 // M4 B2c1: an expression as the AST's containers hold it (a query's WHERE, a select
 // item, a column's DEFAULT, ...): its owner and its ExprRef. `->` and `*` read it as an
@@ -379,15 +345,12 @@ struct OrderItem {
 
 // A window frame's bound: UNBOUNDED PRECEDING, n PRECEDING, CURRENT ROW, n
 // FOLLOWING, UNBOUNDED FOLLOWING.
-enum class BoundKind: uint8_t { unbounded_preceding, preceding, current, following, unbounded_following };
 
 struct FrameBound {
     BoundKind kind{BoundKind::current};
     ExprH n;
     uint32_t pos{};   // H-R6: the bound's (gram.y's frame_bound location, its errors')
 };
-
-enum class FrameMode: uint8_t { none, rows, range, groups };
 
 // OVER (PARTITION BY ... ORDER BY ... frame).
 struct WindowDef {
@@ -641,7 +604,6 @@ inline std::optional<std::string_view> ExprRef::src() const noexcept
     return l2::str(m_, 46);
 }
 
-
 // An ast::Expr of what an ExprRef reads (an L2 node's: B2c2b's bridges): the node alone,
 // its operands the L2 nodes they are (their identity kept: the binder's record holds
 // them by it), `doc` keeping their document.
@@ -710,8 +672,29 @@ inline ExprH ExprH::with_src(std::string_view s) const
 
 }   // namespace memoria::sql
 
+#include <memoria/sql/defs.hpp>   // (B6e1: after ExprH)
+
 namespace memoria::sql::ast {
 
+// M4 B6e1: defs.hpp's, named here too until B6e4.
+using sql::SeqOpt;
+using sql::DbOpt;
+using sql::ColumnDef;
+using sql::PrivSpec;
+using sql::RoleOpt;
+using sql::CursorDef;
+using sql::FetchDef;
+using sql::TableLike;
+using sql::CheckDef;
+using sql::PartKeyDef;
+using sql::PartSpecDef;
+using sql::PartBoundDef;
+using sql::FkDef;
+using sql::FnArgDef;
+using sql::FnDef;
+using sql::TriggerDef;
+using sql::PolicyDef;
+using sql::FnRef;
 
 // SQL/JSON's FORMAT JSON [ENCODING e] (J4.1); `json` false: none given.
 struct JsonFormat {
@@ -755,8 +738,6 @@ struct SelectItem {
     std::string star_qual;   // a relation's name or alias; schema.table for a qualified one
     Pos pos{};               // a star's (its errors')
 };
-
-enum class JoinKind: uint8_t { inner, cross, left, right, full };
 
 // JSON_TABLE (J4.3): its columns, a tree by NESTED PATH.
 struct JsonTableCol {
@@ -821,7 +802,6 @@ struct TableRef {
     Pos col_defs_pos{};
 };
 
-
 struct Cte {
     std::string name;
     std::vector<std::string> cols;
@@ -833,8 +813,6 @@ struct Cte {
     // M4 B2c4c: a nested one read from L2 (an error, the binder's): its statement not held.
     bool modifies{};
 };
-
-enum class SetOp: uint8_t { none, union_, intersect, except };
 
 struct Query {
     // A select block, or VALUES, or a set operation of two queries.
@@ -867,69 +845,7 @@ struct Query {
     Pos pos{};
 };
 
-// A sequence's options as written (docs/sql-sequences-design.md, SQ1): CREATE
-// SEQUENCE's and ALTER SEQUENCE's, each in the order given; PostgreSQL's
-// DefElem list. `name` lower-cased: as, increment, minvalue, maxvalue, start,
-// cache, cycle, owned_by, restart; sequence_name (an identity's, SQ3).
-struct SeqOpt {
-    std::string name;
-    bool no{};                       // NO MINVALUE | MAXVALUE | CYCLE
-    bool has_value{};                // a number given (RESTART without one: none)
-    std::string value;               // its text, signed ("-5", "1.5")
-    TypeName type;                   // AS's
-    std::vector<std::string> names;  // OWNED BY's; SEQUENCE NAME's (SQ3: an identity's), its schema first when given
-    Pos pos{};
-};
-
-// A CREATE DATABASE option (docs/msqld-databases-design.md, D3), gram.y's
-// createdb_opt_item: `name` lower-cased ("connection_limit" for CONNECTION
-// LIMIT); its value's kind: 's' a string, 'n' a number, 'w' a word, 'd'
-// DEFAULT, 'b' TRUE | FALSE ("true", "false"), 0 none.
-struct DbOpt {
-    std::string name;
-    std::string value;
-    char kind{};
-    Pos pos{};
-};
-
-struct ColumnDef {
-    std::string name;
-    TypeName type;
-    bool options_only{};   // P1b: a partition's column options (no type: the parent's)
-    bool not_null{};
-    std::string nn_name;   // CONSTRAINT name NOT NULL: its name (empty: the default)
-    bool primary{};
-    bool unique{};
-    ExprH default_;
-    // SQ3: GENERATED ALWAYS ('a') | BY DEFAULT ('d') AS IDENTITY, its sequence's options.
-    char identity{};
-    std::vector<SeqOpt> identity_opts;
-    // G4: GENERATED ALWAYS AS (expr) STORED ('s') | VIRTUAL ('v', PostgreSQL 18's default).
-    ExprH generated;
-    char gen_kind{};
-};
-
 using SK = sql::SK;   // M4 B6a: memoria/sql/statement.hpp's, until B6e
-
-// G7: a role's option (CREATE / ALTER ROLE's, GRANT role WITH's): its word lower
-// case ("superuser", "password", "connection", "valid", "in", "role", "user",
-// "admin", "sysid", "inherit", ...; GRANT's "admin", "inherit", "set"), its value
-// (a string's, a number's; GRANT's "option", "true", "false" or a word), `null`
-// PASSWORD NULL's, the roles of IN ROLE, ROLE, ADMIN.
-// G7b: a privilege of GRANT and REVOKE: its word ("select", ...; "all"), its columns.
-struct PrivSpec {
-    std::string word;
-    std::vector<std::string> cols;
-    Pos pos{};
-};
-
-struct RoleOpt {
-    std::string word;
-    std::string value;
-    bool null{};
-    std::vector<std::string> roles;
-    Pos pos{};
-};
 
 // G6: a MERGE's WHEN clause. `match`: 'm' MATCHED, 's' NOT MATCHED BY SOURCE,
 // 't' NOT MATCHED [BY TARGET]; `action`: 'u' UPDATE SET sets, 'd' DELETE,
@@ -946,182 +862,6 @@ struct MergeWhen {
     std::vector<ExprH> values;
     bool default_values{};
     char overriding{};
-    Pos pos{};
-};
-
-// DECLARE's options (docs/sql-session-messages-design.md, S3).
-struct CursorDef {
-    bool binary{};
-    bool hold{};          // WITH HOLD
-    int8_t scroll{};      // 1 SCROLL, -1 NO SCROLL, 0 neither
-};
-
-// FETCH's or MOVE's direction: `dir` one of next, prior, first, last, absolute,
-// relative, forward, backward; `count` its count (forward's and backward's,
-// absolute's and relative's position); `all` FORWARD ALL / BACKWARD ALL.
-struct FetchDef {
-    std::string dir{"forward"};
-    int64_t count{1};
-    bool all{};
-    bool move{};
-};
-
-// A CHECK constraint: its name (empty: chosen by the table, PostgreSQL's).
-// CREATE TABLE's LIKE source (F79): its columns go before columns[at].
-struct TableLike {
-    std::string schema, name;
-    size_t at{};
-    Pos pos{};                 // the source's name
-    uint32_t including{};      // LikeDefaults | LikeConstraints | LikeIndexes | LikeIdentity
-    std::string bad_option;    // a word not of PostgreSQL's options
-    Pos bad_pos{};             // its position
-};
-inline constexpr uint32_t LikeDefaults = 1, LikeConstraints = 2, LikeIndexes = 4, LikeIdentity = 8, LikeGenerated = 16;
-
-struct CheckDef {
-    std::string name;
-    ExprH expr;
-    bool not_valid{};   // P1c1: a partition's SQL's NOT VALID (PostgreSQL's CREATE TABLE ignores it)
-};
-
-// P1b (docs/sql-fts-extensions-design.md): PARTITION BY's key, a column or an
-// expression, its COLLATE and operator class as written.
-struct PartKeyDef {
-    std::string col;          // empty: `expr`
-    ExprH expr;
-    std::string collation;    // COLLATE's (qualified as written: "schema.name")
-    std::string opclass;
-    Pos pos{};
-};
-struct PartSpecDef {
-    std::string strategy;     // as written, lowered (range, list, hash; another: 42P17 at bind)
-    Pos pos{};
-    std::vector<PartKeyDef> keys;
-};
-// A partition's FOR VALUES: 'l' IN (values), 'r' FROM (lower) TO (upper),
-// 'h' WITH (MODULUS m, REMAINDER r), 'd' DEFAULT.
-struct PartBoundDef {
-    char kind{};
-    Pos pos{};
-    std::vector<ExprH> values, lower, upper;
-    // (name, (value, its position)) as written; the value -2: signed, -3: no
-    // integer constant (hash_text[i] its text), the position then the value's.
-    std::vector<std::pair<std::string, std::pair<int64_t, Pos>>> hash;
-    std::vector<std::string> hash_text;
-};
-
-// FK1 (docs/sql-foreign-keys-design.md): a foreign key as written.
-struct FkDef {
-    std::string name;                     // empty: the default (<table>_<cols>_fkey)
-    std::vector<std::string> cols;        // the referencing columns (a column's REFERENCES: it)
-    std::string schema, table;            // the referenced table
-    std::vector<std::string> parent_cols; // empty: its primary key
-    char match{'s'};                      // 's' SIMPLE, 'f' FULL, 'p' PARTIAL
-    // PostgreSQL's confdeltype and confupdtype: 'a' NO ACTION, 'r' RESTRICT,
-    // 'c' CASCADE, 'n' SET NULL, 'd' SET DEFAULT.
-    char on_delete{'a'}, on_update{'a'};
-    std::vector<std::string> delete_set_cols;   // ON DELETE SET NULL | SET DEFAULT (cols)
-    bool update_set_cols{};                     // ON UPDATE SET ... (cols): refused
-    bool deferrable{}, deferred{};
-    bool not_deferrable{};                      // NOT DEFERRABLE written
-    bool not_valid{};                           // ALTER TABLE ADD ... NOT VALID
-    bool not_enforced{};                        // NOT ENFORCED (PostgreSQL 18): never checked
-    // ALTER CONSTRAINT: the attributes given (the others kept).
-    bool alter_deferrability{}, alter_enforceability{};
-    Pos pos{};
-};
-
-// A function's argument (docs/sql-functions-design.md): its mode ('i' IN, 'o'
-// OUT, 'b' INOUT, 'v' VARIADIC), name (empty: none), type, DEFAULT.
-struct FnArgDef {
-    char mode{'i'};
-    bool mode_given{};         // IN, OUT, INOUT, VARIADIC written
-    std::string name;
-    TypeName type;
-    std::string type_schema;   // a schema-qualified type's (a table's row type)
-    ExprH def;
-    std::string def_text;      // the DEFAULT as written
-    Pos pos{};
-    Pos type_pos{};
-};
-
-// CREATE FUNCTION | PROCEDURE's definition; ALTER FUNCTION's options.
-struct FnDef {
-    char kind{'f'};                       // 'f' function, 'p' procedure
-    std::vector<FnArgDef> args;
-    bool has_returns{};
-    bool setof{};
-    bool returns_table{};                 // RETURNS TABLE (cols): `table` its columns
-    TypeName ret;
-    std::string ret_schema;               // a schema-qualified result type's
-    std::vector<FnArgDef> table;
-    std::string language;                 // lower case; empty: not given
-    std::vector<std::string> as;          // AS 'body' | AS 'file', 'symbol'
-    Pos body_pos{};                       // the AS string's position
-    ExprH return_expr;                    // RETURN expr (an SQL-standard body)
-    std::string return_text;
-    std::vector<std::shared_ptr<struct Stmt>> atomic;   // BEGIN ATOMIC ... END
-    bool has_atomic{};
-    char volatility{};                    // 'i', 's', 'v'; 0: not given
-    std::optional<bool> strict, definer, leakproof;
-    std::string parallel;                 // "safe", "restricted", "unsafe"; empty: not given
-    std::optional<double> cost, rows;
-    // SET name = value | FROM CURRENT (value "\x01current"); RESET name | ALL (value nullopt)
-    std::vector<std::pair<std::string, std::optional<std::string>>> set;
-    bool window{};
-    std::string support;
-    std::string atomic_text;              // BEGIN ATOMIC's statements as written
-    Pos return_pos{}, atomic_pos{};       // RETURN's expression's, BEGIN ATOMIC's statements' start
-    std::set<std::string> seen;           // the options' kinds given (lowering's)
-    std::map<std::string, Pos> opt_pos;   // each option kind's first place (its errors')
-    Pos ret_pos{};                        // RETURNS' type's
-    bool redundant{};                     // an option given twice (42601 conflicting or redundant options)
-    Pos redundant_pos{};
-    Pos pos{};
-};
-
-// F5: CREATE TRIGGER as written.
-inline constexpr uint8_t TrigInsert = 1, TrigDelete = 2, TrigUpdate = 4, TrigTruncate = 8;
-struct TriggerDef {
-    std::string name;
-    char timing{'b'};                     // 'b' BEFORE, 'a' AFTER, 'i' INSTEAD OF
-    uint8_t events{};                     // TrigInsert | ...
-    std::vector<std::string> update_cols; // UPDATE OF
-    bool row{};                           // FOR EACH ROW (else STATEMENT)
-    ExprH when;                           // WHEN (cond)
-    std::string when_text;                // its text as written
-    std::string fn_schema, fn_name;       // EXECUTE FUNCTION's
-    std::vector<std::string> args;        // its arguments as strings
-    bool constraint{};                    // CONSTRAINT TRIGGER (refused)
-    bool referencing{};                   // REFERENCING (refused)
-    struct Ref {
-        bool old{};                       // OLD (else NEW)
-        bool table{};                     // TABLE (else ROW)
-        std::string name;
-    };
-    std::vector<Ref> refs;                // REFERENCING's items
-    bool from{};                          // FROM table (refused)
-    bool attrs{};                         // DEFERRABLE etc. given
-    Pos pos{}, when_pos{}, referencing_pos{};
-};
-
-// G16: CREATE / ALTER POLICY's parts (as written; an ALTER's absent ones unchanged).
-struct PolicyDef {
-    std::string name;
-    std::optional<bool> permissive;       // AS PERMISSIVE | RESTRICTIVE
-    char cmd{'*'};                        // FOR: '*' ALL, 'r' SELECT, 'a' INSERT, 'w' UPDATE, 'd' DELETE (pg_policy's polcmd)
-    std::optional<std::vector<std::string>> roles;   // TO's (role_spec's form)
-    ExprH using_, check;                  // USING (...), WITH CHECK (...)
-    std::string using_text, check_text;   // their texts as written
-    Pos using_pos{}, check_pos{}, as_pos{};
-    std::string as_word;                  // AS's word as written
-};
-
-// A function named by DROP or ALTER: its name, and its arguments' types when given.
-struct FnRef {
-    std::string schema, name;
-    bool has_args{};
-    std::vector<FnArgDef> args;
     Pos pos{};
 };
 

@@ -1,6 +1,6 @@
 # The binder reads Writ (M4)
 
-Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e, B3f1, B3f2, B2c4a, B2c4b, B2c4c1, B2c4c2, B2c4d, B4a, B4b, B4c, B4d, B4e, B5a, B5b, B5c, B5d, B5e1, B5e2, B5f, B5g1, B5g2, B5g3, B6a, B6b, B6c, B6d built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
+Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e, B3f1, B3f2, B2c4a, B2c4b, B2c4c1, B2c4c2, B2c4d, B4a, B4b, B4c, B4d, B4e, B5a, B5b, B5c, B5d, B5e1, B5e2, B5f, B5g1, B5g2, B5g3, B6a, B6b, B6c, B6d, B6e1 built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
 (section 3): `sql_lower` becomes the normaliser (Writ to Writ), the binder reads L2 and
 writes L3, and `ast.hpp` is removed. The decisions below were made under the standing
 instruction to choose by the recommendations; nothing is built yet.
@@ -126,7 +126,11 @@ object's tree goes through a third (L3) and back. M4's exit: one tree per parse,
 | B6b | **The families' fields leave `ast::Stmt`**: the parse fills a draft (`ast::Draft`, the fields as they were), its seal makes the statement (kind, text, place, truncated names, its query, its item, its statements: `more`, `inner`, `atomic`); `alter_unsealed` and `seal_alter` work on a draft. Decided: the draft is the parse's and the writer's input, not a statement: nothing past the seal names it. | `ast::Stmt` of those fields alone; the suite; D6 |
 | B6c | **Queries in the items**: SELECT (and VALUES, TABLE) a `SelectStmt` item; a view's, a table's AS, EXPLAIN's, DECLARE's, COPY's query in its item; `Stmt::query` goes. | no `QueryH` in `ast::Stmt` |
 | B6d | **A statement's statements in its item**: ALTER TABLE's other actions, CREATE SCHEMA's elements, BEGIN ATOMIC's, EXPLAIN's and PREPARE's inner statement as items of the one document. | `more`, `inner`, `atomic` gone |
-| B6e | **The parse writes L2** (with B2c4e): no draft, no `ast::Query`, no `ast::Expr`; `ast.hpp` deleted, `sql::Stmt` the kind, text, place and item. | `ast.hpp` gone; one tree per parse; D6 |
+| B6e | **The parse writes L2** (with B2c4e; planned 2026-12-24 as B6e1-B6e4, the parse's nodes the writer's input in `lib/ir` as B2c4e decided, not a second tree): no draft, no `ast::Query`, no `ast::Expr`; `ast.hpp` deleted, `sql::Stmt` the kind, text, place and item. | `ast.hpp` gone; one tree per parse; D6 |
+| B6e1 | **The readers' values out of `ast.hpp`** (planned 2026-12-24): `memoria/sql/kinds.hpp` (a place, a type's name, the expressions', literals', joins', set operations' and frames' kinds, a trigger's events, LIKE's options) and `memoria/sql/defs.hpp` (what a reader returns by value: a column's, a check's, a key's, a partition's, a sequence's, a role's, a privilege's, a function's, a trigger's, a policy's definition, a cursor's, a FETCH's), in `sql::`; the `ast::` names aliases until B6e4. | `ast.hpp` the AST's alone; the suite |
+| B6e2 | **The engine's makers write L2**: `dml.cpp`'s rewritten statements and queries, `ExprBuilder`'s nodes, `l3.cpp`'s, `json.cpp`'s and `partitions.cpp`'s made queries are written by a deep writer (as `written` is) and read as items; the binder's AST copies (`query_ast`: `View::query`, `cte_main`, B3e's rewrites) become documents. | no reader made over an AST outside `lib/front` and `lib/ir`; D6 |
+| B6e3 | **The readers lose their AST halves** (`ExprRef`'s node, `QueryRef`'s, `RangeRef`'s, `CteRef`'s, `DmlRef`'s draft); `ast::Expr`, `Query`, `TableRef`, `Cte` and `Draft` move to `lib/ir` as the writer's input, the parse's alone. | readers of L2 alone; D6 |
+| B6e4 | **`ast.hpp` deleted**: the aliases go, `sql::Stmt` (kind, text, place, item) in `statement.hpp`. | `ast.hpp` gone |
 
 **B0 as built (2026-12-23).** `sql_bench`'s probes `prepare-point`, `prepare-insert`,
 `prepare-update`, `prepare-join3`, `prepare-view` and `prepare-ddl` count 1000 calls of
@@ -608,6 +612,18 @@ read them. `run_ddl` splits an ALTER TABLE into its actions itself and runs each
 are its item's). msqld reads a PREPARE's statement's kind with `sql::inner_of`. The law is
 a `static_assert` that a statement holds no statements; a reader test covers each family.
 Probes (D6): insert 44.26, point 125.38, join3 513.73, ddl 820.58 M.
+
+**B6e1 as built (2026-12-24).** `memoria/sql/kinds.hpp` (sql-ir, standalone): `Pos`,
+`NoMod`, `TypeName`, `EK`, `Lit`, `BoundKind`, `FrameMode`, `JoinKind`, `SetOp`, the trigger
+event and LIKE option flags. `memoria/sql/defs.hpp` (sql-ir): `SeqOpt`, `DbOpt`, `ColumnDef`,
+`PrivSpec`, `RoleOpt`, `CursorDef`, `FetchDef`, `TableLike`, `CheckDef`, `PartKeyDef`,
+`PartSpecDef`, `PartBoundDef`, `FkDef`, `FnArgDef`, `FnDef`, `TriggerDef`, `PolicyDef`,
+`FnRef`, all in `sql::`. `ast.hpp` names each with a using-declaration until B6e4 and
+includes `defs.hpp` after `ExprH`: the definitions hold expression handles, and the
+handles move out of `ast.hpp` with the readers in B6e3. `ast.hpp` keeps the AST (the
+expression, query, range, WITH query, select item, JSON clause and JSON_TABLE nodes, a
+window, a sort key, MERGE's WHEN, ON CONFLICT, the draft), the readers of an expression and
+the statement. A move only: no code changed, no probe.
 
 **B5g3 as built (2026-12-24).** `l3.logos`: `AlterStmt` (0x7A, exported), an ALTER TABLE's
 action with B5g2's parts (`ColumnSpec`, `KeySpec`, `CheckSpec`, `FkSpec`, `BoundSpec`,
