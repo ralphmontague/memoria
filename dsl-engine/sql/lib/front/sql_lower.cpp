@@ -3345,9 +3345,10 @@ private:
             }
             if (code_of(get(n, T::QUERY)) == T::DEFAULT_VALUES) {
                 // One row of no values: every column its default.
-                s->query = std::make_shared<Query>();
-                s->query->is_values = true;
-                s->query->values.emplace_back();
+                auto q = std::make_shared<Query>();
+                q->is_values = true;
+                q->values.emplace_back();
+                s->query = std::move(q);
             }
             else {
                 s->query = query(get(n, T::QUERY));

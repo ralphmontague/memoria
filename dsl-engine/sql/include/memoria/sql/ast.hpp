@@ -1267,6 +1267,14 @@ struct OnConflict {
     ExprH where;
 };
 
+}   // namespace memoria::sql::ast
+
+// query_ref.hpp: the readings of a query (ExprRef's query(), over(), agg_order() are its),
+// QueryH (Stmt::query's).
+#include <memoria/sql/query_ref.hpp>
+
+namespace memoria::sql::ast {
+
 struct Stmt {
     SK kind{};
     Pos pos{};
@@ -1274,7 +1282,7 @@ struct Stmt {
     // Its names longer than 63 bytes, truncated (PostgreSQL's NAMEDATALEN):
     // their notices' messages, given at each run.
     std::vector<std::string> truncated;
-    QueryP query;                  // select, create view, insert's source, create table ... as
+    QueryH query;                  // select, create view, insert's source, create table ... as (B3d2: an AST or an L2 query)
     std::string schema;            // name's schema (empty: by the search path)
     std::string name;              // table, index or view
     std::string table_schema;      // create index's table's schema
@@ -1424,5 +1432,3 @@ struct Stmt {
 using StmtP = std::shared_ptr<Stmt>;
 
 }
-
-#include <memoria/sql/query_ref.hpp>

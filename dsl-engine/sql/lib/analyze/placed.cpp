@@ -67,8 +67,8 @@ Error placed_in_source(Error err, StoreAccess& st, ExprRef stored, RowRef row, C
     // written (`checked`) only when it binds to what the stored expression does.
     auto placed_in = [&](const std::string& source, bool checked) -> std::optional<uint32_t> {
         auto stmts = parse_sql(std::string(Head) + source);
-        if (!stmts || stmts->size() != 1 || !(*stmts)[0]->query || (*stmts)[0]->query->items.size() != 1) return std::nullopt;
-        const ExprRef x = *(*stmts)[0]->query->items[0].expr;
+        if (!stmts || stmts->size() != 1 || !(*stmts)[0]->query || (*stmts)[0]->query->items().size() != 1) return std::nullopt;
+        const ExprRef x = (*stmts)[0]->query->items()[0].expr();
         TextPool pool;
         std::vector<SqlType> pts;
         Binder b(st, pool, pts);

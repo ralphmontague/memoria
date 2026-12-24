@@ -52,7 +52,7 @@ ExprH parse(const std::string& e)
     auto stmts = parse_sql("SELECT " + e + " FROM t");
     REQUIRE(stmts);
     REQUIRE(stmts->size() == 1);
-    auto q = stmts->at(0)->query;
+    auto q = stmts->at(0)->query.ast();
     REQUIRE(q);
     REQUIRE(q->items.size() == 1);
     return q->items[0].expr;

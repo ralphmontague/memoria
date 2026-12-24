@@ -265,8 +265,8 @@ Expected<void> bind(Prepared& p)
     if (s.kind == SK::select && std::ranges::any_of(QueryRef(s.query).with(), [](const CteRef c) { return bool(c.dml()); })) {
         // G6: data-modifying CTEs: the query bound without its WITH, which the
         // statement's CTEs give.
-        LOGOS_TRY_VOID(prepare_ctes(p, s.query->with, s.query->recursive));
-        p.cte_main = std::make_shared<ast::Query>(*s.query);
+        LOGOS_TRY_VOID(prepare_ctes(p, s.query.ast()->with, s.query->recursive()));   // G6's: the AST's until B4
+        p.cte_main = std::make_shared<ast::Query>(*s.query.ast());
         p.cte_main->with.clear();
         Binder b(st, p.plan_pool, p.param_types);
         b.outer_ctes(*p.ctes, p.ctes_visible);
@@ -1979,7 +1979,7 @@ Expected<void> run_insert(Prepared& p, Ctx& ctx)
         if (!r && col_at(k)) return Unexpected(with_position(std::move(r.error()), col_at(k)));
         return r;
     };
-    const Query& q = *s.query;
+    const QueryRef q = *s.query;
     Returner ret;
     // H-R1: a MERGE's INSERT: the query's last columns its source's, for RETURNING.
     const size_t pass = s.merge_pass;
@@ -2007,13 +2007,13 @@ Expected<void> run_insert(Prepared& p, Ctx& ctx)
     // The rows: a VALUES list is bound against the columns' types, a query
     // is converted by assignment.
     std::vector<std::vector<BExprP>> value_rows;
-    const bool plain_values = q.is_values && q.order.empty() && !q.limit && !q.offset && q.with.empty();
+    const bool plain_values = q.is_values() && q.order().empty() && !q.limit() && !q.offset() && q.with().empty();
     // Without a column list: the first N columns, N the rows' width
     // (PostgreSQL's; more than the table has is an error below).
     if (s.cols.empty()) {
         size_t width = target.size();
-        if (plain_values && !q.values.empty()) {
-            width = q.values[0].size();
+        if (plain_values && !q.values().empty()) {
+            width = q.values()[0].size();
         }
         else if (!plain_values) {
             if (!plan) { LOGOS_TRY(plan, b.bind_query(q)); }
@@ -2035,12 +2035,12 @@ Expected<void> run_insert(Prepared& p, Ctx& ctx)
         }
     }
     if (plain_values) {
-        for (const auto& row: q.values) {
-            if (row.size() != q.values[0].size()) {
+        for (const Exprs row: q.values()) {
+            if (row.size() != q.values()[0].size()) {
                 return sql_error("42601", "VALUES lists must all be the same length");
             }
             if (row.size() > target.size()) {   // at the first one more (transformInsertRow's)
-                return sql_error_at("42601", "INSERT has more expressions than target columns", uint32_t(row[target.size()]->pos()));
+                return sql_error_at("42601", "INSERT has more expressions than target columns", uint32_t(row[target.size()].pos()));
             }
             if (row.size() < target.size()) {
                 return sql_error_at("42601", "INSERT has more target columns than expressions", col_at(row.size()));
@@ -2048,7 +2048,7 @@ Expected<void> run_insert(Prepared& p, Ctx& ctx)
             std::vector<BExprP> r;
             for (size_t i = 0; i < row.size(); i++) {
                 const auto& col = t->cols[size_t(target[i])];
-                if (row[i]->kind() == ast::EK::default_) {
+                if (row[i].kind() == ast::EK::default_) {
                     LOGOS_TRY(auto e, column_default(b, col));
                     r.push_back(e);
                     continue;
@@ -2060,7 +2060,7 @@ Expected<void> run_insert(Prepared& p, Ctx& ctx)
                     r.push_back(e);
                     continue;
                 }
-                LOGOS_TRY(auto e, b.bind_scalar(*row[i]));
+                LOGOS_TRY(auto e, b.bind_scalar(row[i]));
                 if (i < s.col_subs.size() && !s.col_subs[i].empty()) {   // G12: t(a[i])
                     LOGOS_TRY(e, b.bind_array_assignment(col.type, e, s.col_subs[i], col.name,
                                                          partial_of[i] >= 0 ? r[size_t(partial_of[i])] : nullptr));
@@ -2070,9 +2070,9 @@ Expected<void> run_insert(Prepared& p, Ctx& ctx)
                 }
                 else {
                     LOGOS_TRY(e, b.coerce_assign(e, col.type, col.name));
-                    if (row[i]->kind() == ast::EK::literal && row[i]->lit() == ast::Lit::string && col.domain_elem) {
+                    if (row[i].kind() == ast::EK::literal && row[i].lit() == ast::Lit::string && col.domain_elem) {
                         // H-R3: an array of a domain's literal: array_in's domain_in at the parse.
-                        LOGOS_TRY_VOID(b.literal_domain_check(e, col.domain_elem, true, row[i]->pos()));
+                        LOGOS_TRY_VOID(b.literal_domain_check(e, col.domain_elem, true, row[i].pos()));
                     }
                 }
                 r.push_back(e);
@@ -2339,7 +2339,7 @@ Expected<void> run_insert(Prepared& p, Ctx& ctx)
                 auto v = eval(*r[j], RowRef{}, ctx);
                 if (!v) [[unlikely]] {
                     // S6a: a DEFAULT item's error, its column's default's.
-                    if (ri < q.values.size() && j < q.values[ri].size() && j < target.size() && q.values[ri][j]->kind() == ast::EK::default_) {
+                    if (ri < q.values().size() && j < q.values()[ri].size() && j < target.size() && q.values()[ri][j].kind() == ast::EK::default_) {
                         return Unexpected(default_error(std::move(v.error()), *t, t->cols[size_t(target[j])], ctx));
                     }
                     return Unexpected(std::move(v.error()));

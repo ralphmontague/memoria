@@ -22,6 +22,7 @@
 
 #include <memoria/core/error.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <string_view>
 #include <vector>
@@ -43,7 +44,7 @@ inline bool writes_in_with(const ast::Stmt& s)
         for (const auto& c: with) if (c.dml) return true;
         return false;
     };
-    return dml(s.with) || (s.query && dml(s.query->with));
+    return dml(s.with) || (s.query && std::ranges::any_of(s.query->with(), [](const CteRef c) { return bool(c.dml()); }));
 }
 
 }

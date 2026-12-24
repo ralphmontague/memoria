@@ -1641,11 +1641,11 @@ Expected<void> run_rename(Prepared& p, [[maybe_unused]] Ctx& ctx)
                 LOGOS_TRY(auto r, expr_relation_renamed(*text, schema, from, s.target));
                 if (!r) continue;
                 LOGOS_TRY(auto stmts, parse_sql("SELECT " + *r));
-                if (stmts.size() != 1 || !stmts[0]->query || stmts[0]->query->items.size() != 1) {
+                if (stmts.size() != 1 || !stmts[0]->query || stmts[0]->query->items().size() != 1) {
                     return sql_error("XX000", std::format("policy {}: its expression renamed is not one: {}", pol.name, *r));
                 }
                 *text = *r;
-                *expr = stmts[0]->query->items[0].expr;
+                *expr = stmts[0]->query.ast()->items[0].expr;
                 any = true;
             }
             if (any) changed.emplace_back(rel_key(t->schema, t->name), std::move(n));
@@ -2064,7 +2064,7 @@ Expected<void> run_create_view(Prepared& p, [[maybe_unused]] Ctx& ctx)
     v.name = s.name;
     v.schema = schema;
     v.cols = s.cols;
-    v.query = s.query;
+    v.query = s.query.ast();   // the view's AST (its rewrites, B3e's)
     v.sql = s.text;
     {
         // M3 Q3: its query's tree (none: one the tree does not hold, kept as its text).
@@ -2078,7 +2078,7 @@ Expected<void> run_create_view(Prepared& p, [[maybe_unused]] Ctx& ctx)
     if (!vt.star_text.empty() && !v.def) {   // M3 Q8: one with a tree prints its columns
         LOGOS_TRY(v.sql, view_text_rewritten(s.text, uint32_t(s.pos), vt, {}));
         LOGOS_TRY(auto vs, parse_sql(v.sql));
-        v.query = vs.at(0)->query;
+        v.query = vs.at(0)->query.ast();
     }
     if (std::ranges::any_of(vopts, [](const auto& o) { return o.first == "check_option"; })) {
         if (const char* why = view_not_updatable(st, v, true)) {

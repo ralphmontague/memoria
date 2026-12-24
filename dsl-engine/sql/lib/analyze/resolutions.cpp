@@ -349,7 +349,7 @@ Expected<void> Binder::query_round_trip(QueryRef q, const Resolutions& rec, cons
     b3.collect_relations = collect_relations;
     Resolutions rec3;
     b3.resolutions = &rec3;
-    const ast::Query& q3 = *(*stmts)[0]->query;
+    const QueryRef q3 = *(*stmts)[0]->query;
     auto p3 = b3.query(q3, nullptr, nullptr);
     if (!p3) return sql_error("XX000", std::format("M3 Q2b: the query's text does not bind: {}: {}", *text, sql_message(p3.error())));
     l3::Scope sc3;

@@ -131,7 +131,7 @@ Expected<PolicyExprs> policy_ast(const logos::writ::WritCtr& doc, const Scope& s
 // its binding, as a tree (a document whose root is a FuncBody), the objects they name by
 // `cat`; and the queries of one, their names in s.cat now. RETURN e is the query SELECT e.
 struct BodyStatement {
-    const ast::Query* query{};
+    QueryRef query;
     const Resolutions* rec{};
 };
 Expected<logos::writ::WritCtr> func_body_of(std::span<const BodyStatement> stmts, const Catalog& cat);

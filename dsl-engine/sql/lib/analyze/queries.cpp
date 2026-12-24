@@ -1451,9 +1451,9 @@ bool inlined_immutable(StoreAccess& st, const Function& f, int depth)
     }
     auto stmts = parse_sql(f.body_kind == 'r' ? "SELECT " + f.body : f.body);
     if (!stmts || stmts->size() != 1 || (*stmts)[0]->kind != SK::select || !(*stmts)[0]->query) return false;
-    const ast::Query& q = *(*stmts)[0]->query;
-    if (q.op != ast::SetOp::none || q.is_values || q.items.size() != 1 || !q.items[0].expr || !q.from.empty() || q.where || !q.group.empty()
-        || q.having || !q.order.empty() || q.limit || q.offset || q.distinct || !q.with.empty()) {
+    const QueryRef q = *(*stmts)[0]->query;
+    if (q.op() != ast::SetOp::none || q.is_values() || q.items().size() != 1 || !q.items()[0].expr() || !q.from().empty() || q.where() ||
+        !q.group().empty() || q.having() || !q.order().empty() || q.limit() || q.offset() || q.distinct() || !q.with().empty()) {
         return false;
     }
     Table t;
@@ -1468,7 +1468,7 @@ bool inlined_immutable(StoreAccess& st, const Function& f, int depth)
     }
     TextPool pool;
     Binder b(st, pool, params);
-    auto x = b.bind_over_table(*q.items[0].expr, t, "");
+    auto x = b.bind_over_table(q.items()[0].expr(), t, "");
     return x && immutable_in(**x, &st, depth + 1);
 }
 }   // namespace binder_impl

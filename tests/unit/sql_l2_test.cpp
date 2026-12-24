@@ -137,7 +137,7 @@ struct Roots {
     }
     void stmt(const ast::Stmt& s)
     {
-        if (s.query) query(*s.query);
+        if (s.query) query(*s.query.ast());
         expr(s.call);
         for (const auto& c: s.columns) {
             expr(c.default_);
@@ -516,7 +516,7 @@ TEST_CASE("sql l2: B2a, ExprRef's identity", "[sql][l2]")
     static_assert(addressable<const ast::Expr*>);
     auto parsed = parse_sql("SELECT a + 1");
     REQUIRE(parsed);
-    const ast::Expr& e = (*parsed)[0]->query->items[0].expr->ast();
+    const ast::Expr& e = (*parsed)[0]->query.ast()->items[0].expr->ast();
     const ExprRef r = e, r2 = e;
     CHECK(r.id() == &e);
     CHECK(r == r2);
@@ -535,7 +535,7 @@ TEST_CASE("sql l2: B2b, the binder's expressions", "[sql][l2]")
     AstParse ast_parse;
     auto parsed = parse_sql("SELECT count(DISTINCT a) FILTER (WHERE b) FROM t");
     REQUIRE(parsed);
-    const ExprRef e = *(*parsed)[0]->query->items[0].expr;
+    const ExprRef e = (*parsed)[0]->query->items()[0].expr();
     ExprBuilder made;
     const ExprRef a = ExprRef(e).args()[0];
     const ExprRef c = made.with_call(e, "count", std::array{a});
@@ -784,7 +784,7 @@ TEST_CASE("sql l2: B3b, L2's query forms", "[sql][l2]")
     auto parsed = parse_sql(sql);
     REQUIRE(parsed);
     REQUIRE(parsed->size() == 1);
-    const ast::Query& q = *(*parsed)[0]->query;
+    const ast::Query& q = *(*parsed)[0]->query.ast();
     auto doc = l3::l2_of(QueryRef(q));
     REQUIRE(doc);
     auto n = l3::ir::Query::view(doc->root_object());
@@ -977,7 +977,7 @@ TEST_CASE("sql l2: B2c2c, a question mark parameter numbered in its item", "[sql
 {
     auto parsed = parse_sql("SELECT ? + 1, $3, ? FROM t WHERE a = ?");
     REQUIRE(parsed);
-    const ast::Query& q = *(*parsed)[0]->query;
+    const ast::Query& q = *(*parsed)[0]->query.ast();
     const ExprRef sum = *q.items[0].expr;
     REQUIRE(sum.is_l2());
     CHECK(sum.args()[0].kind() == EK::param);
@@ -1004,7 +1004,7 @@ TEST_CASE("sql l2: B2c3a, the binder's expressions as L2 items", "[sql][l2]")
     CHECK(sum.args()[1] == one);
     auto parsed = parse_sql("SELECT x * 2 FROM t");
     REQUIRE(parsed);
-    const ExprRef stmt = *(*parsed)[0]->query->items[0].expr;
+    const ExprRef stmt = (*parsed)[0]->query->items()[0].expr();
     REQUIRE(stmt.is_l2());
     const ExprRef cast = b.cast(stmt, ast::TypeName{.name = "numeric"}, 3);
     REQUIRE(cast.is_l2());   // over the statement's item
@@ -1036,7 +1036,7 @@ TEST_CASE("sql l2: B2c3b, an edit makes a new tree", "[sql][l2]")
 {
     auto parsed = parse_sql("SELECT f(a, b + 1, c) FROM t");
     REQUIRE(parsed);
-    const ExprH& e = (*parsed)[0]->query->items[0].expr;
+    const ExprH& e = (*parsed)[0]->query.ast()->items[0].expr;
     REQUIRE(e->is_l2());
     const std::string before = expr_sql_text(*e);
     const ExprH r = renamed_column(e, "b", "z");
@@ -1053,7 +1053,7 @@ TEST_CASE("sql l2: B2c3b, an edit makes a new tree", "[sql][l2]")
     CHECK(expr_sql_text(*q) == "f(\"t.x\", (b + 1), c)");
     auto qualified = parse_sql("SELECT t.a + t.b FROM t");
     REQUIRE(qualified);
-    const ExprH& qe = (*qualified)[0]->query->items[0].expr;
+    const ExprH& qe = (*qualified)[0]->query.ast()->items[0].expr;
     CHECK(expr_sql_text(*unqualified(qe)) == "(a + b)");
     CHECK(expr_sql_text(*qe) == "(t.a + t.b)");
 }
@@ -1089,7 +1089,7 @@ TEST_CASE("sql l2: B2c3d, an item keeps its operands' documents", "[sql][l2]")
     CHECK(sum->args()[1].text() == "1");
     auto parsed = parse_sql("SELECT y FROM t");
     REQUIRE(parsed);
-    const ExprRef y = *(*parsed)[0]->query->items[0].expr;
+    const ExprRef y = (*parsed)[0]->query->items()[0].expr();
     REQUIRE(y.is_l2());
     ast::Expr neg;
     neg.kind = EK::unary;
@@ -1118,7 +1118,7 @@ TEST_CASE("sql l2: B3a, QueryRef reads a query as its AST", "[sql][l2]")
         "SELECT DISTINCT ON (a) t.*, a AS x FROM s.t AS u(a, b) JOIN v USING (k), f(1, y => 2) WITH ORDINALITY "
         "WHERE a > 1 GROUP BY a HAVING count(*) > 0 ORDER BY 2 DESC NULLS LAST LIMIT 3 OFFSET 4");
     REQUIRE(parsed);
-    const ast::Query& a = *(*parsed)[0]->query;
+    const ast::Query& a = *(*parsed)[0]->query.ast();
     const QueryRef q = a;
     CHECK(q.id() == &a);
     CHECK(q.recursive());

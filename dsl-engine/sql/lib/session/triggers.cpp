@@ -758,7 +758,7 @@ Expected<std::shared_ptr<const logos::writ::WritCtr>> body_tree(Engine& e, const
             if (sqlstate(r.error()) == "XX000") return Unexpected(std::move(r.error()));
             return Tree{};
         }
-        stmts.push_back({p.stmt->query.get(), &recs[i]});
+        stmts.push_back({*p.stmt->query, &recs[i]});
     }
     auto doc = l3::func_body_of(stmts, st.catalog().cat());
     if (!doc) {
@@ -1784,8 +1784,8 @@ Expected<void> drop_function(Prepared& p, Ctx& ctx)
                 for (const auto* a: g->call_args()) {
                     if (a->def_sql.empty() || uses) continue;
                     auto stmts = parse_sql("SELECT " + a->def_sql);
-                    if (!stmts || stmts->size() != 1 || !(*stmts)[0]->query || (*stmts)[0]->query->items.empty()) continue;
-                    const ExprRef x = *(*stmts)[0]->query->items[0].expr;
+                    if (!stmts || stmts->size() != 1 || !(*stmts)[0]->query || (*stmts)[0]->query->items().empty()) continue;
+                    const ExprRef x = (*stmts)[0]->query->items()[0].expr();
                     uses = calls([&](Binder& b) { (void)b.bind_scalar(x); });
                 }
                 if (uses) deps.push_back({g->oid, fn_object(*g), std::to_string(g->oid), 'f', {}});

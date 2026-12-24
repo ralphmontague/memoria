@@ -690,4 +690,59 @@ inline ast::Expr node_value(ExprRef r, const std::shared_ptr<const void>& doc)
     return e;
 }
 
+// ---- M4 B3d2: a statement's query (Stmt::query), as ExprH is an expression: an AST (a
+// maker's) or an L2 query with what keeps its document. Read as a QueryRef (`*`, `->`);
+// `ast()` the bridge for the makers (an L2 query's AST made once, by query_ast, and held
+// beside it: never one another thread reads).
+class QueryH {
+public:
+    QueryH() = default;
+    QueryH(std::nullptr_t) noexcept {}
+    QueryH(ast::QueryP q) noexcept: p_(std::move(q)), r_(p_) {}   // implicit: a maker's query
+    static QueryH l2(std::shared_ptr<const void> doc, QueryRef q) noexcept
+    {
+        QueryH h;
+        h.doc_ = std::move(doc);
+        h.r_ = q;
+        return h;
+    }
+    QueryH& operator=(ast::QueryP q) noexcept
+    {
+        p_ = std::move(q);
+        r_ = QueryRef(p_);
+        doc_.reset();
+        return *this;
+    }
+    QueryH& operator=(std::nullptr_t) noexcept
+    {
+        p_.reset();
+        r_ = QueryRef();
+        doc_.reset();
+        return *this;
+    }
+
+    explicit operator bool() const noexcept { return bool(r_); }
+    const QueryRef& operator*() const noexcept { return r_; }
+    const QueryRef* operator->() const noexcept { return std::addressof(r_); }
+    operator QueryRef() const noexcept { return r_; }
+    QueryRef ref() const noexcept { return r_; }
+    // An L2 query's document (none: an AST's).
+    const std::shared_ptr<const void>& doc() const noexcept { return doc_; }
+
+    // The query's reading stays the L2 one (its nodes' identities, what a binder's record
+    // keys): the AST made is a copy beside it, its expressions the same handles.
+    const ast::QueryP& ast() const
+    {
+        if (!p_ && r_.is_l2()) [[unlikely]] p_ = query_ast(r_, doc_);
+        return p_;
+    }
+    operator const ast::QueryP&() const = delete("B3d2: read a statement's query as a QueryRef (*, ->); ast() only for a maker");
+    const ast::Query* get() const = delete("B3d2: a QueryH is an L2 query or an AST: ->id() for its identity, ast() for an AST");
+
+private:
+    mutable ast::QueryP p_;
+    QueryRef r_;
+    std::shared_ptr<const void> doc_;
+};
+
 }   // namespace memoria::sql

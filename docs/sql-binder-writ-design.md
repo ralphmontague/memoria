@@ -1,6 +1,6 @@
 # The binder reads Writ (M4)
 
-Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1 built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
+Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2 built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
 (section 3): `sql_lower` becomes the normaliser (Writ to Writ), the binder reads L2 and
 writes L3, and `ast.hpp` is removed. The decisions below were made under the standing
 instruction to choose by the recommendations; nothing is built yet.
@@ -262,6 +262,21 @@ the pointer, not a reference into it). B3b's law reads each query a second way,
 `query_ast` of its L2 reading: 11445 alike. Prepare probes against the key change: point
 125.06 → 125.18 K, update 70.27 → 70.27 K, view 216.95 → 217.28 K, join3 505.37 → 506.28 K,
 insert 42.67 → 42.66 K.
+
+**B3d2 as built (2026-12-23).** `QueryH` (query_ref.hpp; ast.hpp includes the file before
+`Stmt`) is `Stmt::query`: an AST query (a maker's: implicit from a `QueryP`) or an L2
+query with what keeps its document (`QueryH::l2`); `*` and `->` a `QueryRef`, `ast()` the
+bridge (an L2 query's AST made once by `query_ast` and held beside it: `*` stays the L2
+reading, the identities a binder's record keys); the implicit
+`QueryP` and `get()` are deleted with a message. The readers of a statement's query read
+it as a `QueryRef`: a reparsed expression's (`SELECT <expr>`: a default, a trigger's WHEN,
+a policy's, a cast's type), INSERT's VALUES rows, a function's inlinable body, the
+data-modifying WITH queries' check. What keeps an AST takes `ast()`: a view's and a
+materialized view's query (`View::query`, `mv_query`; B3e's rewrites read them), the
+data-modifying WITH queries (B4's), a renamed policy's expression handle. A function
+body's statements (`l3::BodyStatement`) hold a `QueryRef`. Prepare probes against B3d1:
+point 125.18 → 124.61 K, update 70.27 → 70.33 K, view 217.28 → 215.91 K, join3 506.28 →
+507.20 K, insert 42.66 → 42.69 K.
 
 **B3a1 as built (2026-12-23).** `include/memoria/sql/query_ref.hpp`: `QueryRef`,
 `RangeRef` (a FROM item), `ItemRef` (a target as written), `CteRef`, `SortRef`, over the

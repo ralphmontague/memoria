@@ -1146,7 +1146,7 @@ Expected<void> Storage::Impl::load()
                     return make_error(ErrorCode::CORRUPT_DATA, "materialized view {}: its query is not one query: {}", o.name, o.mvquery);
                 }
                 t->mv_sql = o.mvquery;
-                t->mv_query = mq[0]->query;
+                t->mv_query = mq[0]->query.ast();
                 t->populated = !o.mvnodata;
                 if (o.mvdef) {   // M3 Q3b: its query made from the tree once all is loaded
                     LOGOS_TRY(auto d, storage_impl::copy_def(o.mvdef));
@@ -1219,7 +1219,7 @@ Expected<void> Storage::Impl::load()
             v.name = o.name;
             v.schema = o.schema;
             v.cols = s.cols;
-            v.query = s.query;
+            v.query = s.query.ast();
             v.sql = o.sql;
             v.options = s.reloptions;   // H-R5
             for (auto& [n, val]: v.options) if (val.empty()) val = "true";

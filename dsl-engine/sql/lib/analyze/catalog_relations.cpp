@@ -3722,8 +3722,8 @@ std::string trigger_def(const StoreAccess& st, const Table& t, const Trigger& tr
     if (!tr.when.empty()) {
         std::string w = tr.when;
         if (auto stmts = parse_sql("SELECT " + tr.when); stmts && stmts->size() == 1 && (*stmts)[0]->query
-            && (*stmts)[0]->query->items.size() == 1 && (*stmts)[0]->query->items[0].expr) {
-            w = expr_sql(*(*stmts)[0]->query->items[0].expr);
+            && (*stmts)[0]->query->items().size() == 1 && (*stmts)[0]->query->items()[0].expr()) {
+            w = expr_sql((*stmts)[0]->query->items()[0].expr());
             if (pretty && w.size() >= 2 && w.front() == '(' && w.back() == ')') {
                 // The outer pair only when it encloses the whole.
                 int depth = 0;
