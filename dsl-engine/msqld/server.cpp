@@ -39,7 +39,7 @@
 
 namespace memoria::msqld {
 
-using sql::ast::SK;
+using sql::SK;
 
 namespace {
 
@@ -437,7 +437,7 @@ private:
     // here and checks it (the session ends on this thread).
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
     // A Query's statements parsed when its thread was chosen.
-    std::optional<std::vector<sql::ast::StmtP>> parsed_;
+    std::optional<std::vector<sql::StmtP>> parsed_;
     Expected<bool> message(const pgwire::Frame& f);
     bool runs_here(const pgwire::Frame& f);
     // `fn` on the database's thread, this fiber waiting; here when it is that
@@ -1635,7 +1635,7 @@ Expected<void> Session::simple_query(std::string_view text)
     err_offset_ = 0;
     entry.set_client_query(std::string(text));   // pg_stat_activity's (Q-R26)
     auto run = [&]() -> Expected<void> {
-        std::vector<sql::ast::StmtP> stmts;
+        std::vector<sql::StmtP> stmts;
         if (parsed_) stmts = std::move(*std::exchange(parsed_, std::nullopt));   // runs_here()'s
         else {
             LOGOS_TRY(auto p, sql::parse_sql(text));

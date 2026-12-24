@@ -1,6 +1,6 @@
 # The binder reads Writ (M4)
 
-Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e, B3f1, B3f2, B2c4a, B2c4b, B2c4c1, B2c4c2, B2c4d, B4a, B4b, B4c, B4d, B4e, B5a, B5b, B5c, B5d, B5e1, B5e2, B5f, B5g1, B5g2, B5g3 built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
+Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e, B3f1, B3f2, B2c4a, B2c4b, B2c4c1, B2c4c2, B2c4d, B4a, B4b, B4c, B4d, B4e, B5a, B5b, B5c, B5d, B5e1, B5e2, B5f, B5g1, B5g2, B5g3, B6a built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
 (section 3): `sql_lower` becomes the normaliser (Writ to Writ), the binder reads L2 and
 writes L3, and `ast.hpp` is removed. The decisions below were made under the standing
 instruction to choose by the recommendations; nothing is built yet.
@@ -121,7 +121,12 @@ object's tree goes through a third (L3) and back. M4's exit: one tree per parse,
 | B5g1 | **Views**: CREATE VIEW, a `ViewStmt` item (its query the Stmt's until B6), `ViewRef`. | as B5a's |
 | B5g2 | **Tables**: CREATE TABLE (AS, PARTITION OF, LIKE, MATERIALIZED VIEW), a `TableStmt` item, `CreateTableRef`; its parts' forms ALTER TABLE shares. | as B5a's |
 | B5g3 | **ALTER TABLE** (its actions, ATTACH / DETACH PARTITION): an `AlterStmt` item, `AlterRef`. `ast::Stmt`'s fields stay the parse's scratch until B6 (each family's seal reads them). | as B5a's |
-| B6 | **The session API.** msqld and msql ask a prepared statement what they need (its kind, its parameters' types, its result's columns, whether it is a transaction's statement) instead of reading `ast::`. `ast.hpp` is deleted. | `ast.hpp` gone; one tree per parse |
+| B6 | **The session API.** msqld and msql ask a prepared statement what they need (its kind, its parameters' types, its result's columns, whether it is a transaction's statement) instead of reading `ast::`. `ast.hpp` is deleted. Planned 2026-12-24 as B6a-B6e: | `ast.hpp` gone; one tree per parse |
+| B6a | **A statement's kind out of `ast::`**: `SK` and `StmtH` in `memoria/sql/statement.hpp` (`sql::SK`; `ast::SK` an alias until B6e); msqld names `sql::SK`. | no `ast::` in msqld |
+| B6b | **The families' fields leave `ast::Stmt`**: the parse fills a draft (`front::Draft`, the fields as they were), its seal makes the statement (kind, text, place, truncated names, its query, its item, its statements: `more`, `inner`, `atomic`); `alter_unsealed` and `seal_alter` work on a draft. Decided: the draft is the parse's and the writer's input (`lib/ir/stmt_draft.hpp`), not a statement: nothing past the seal names it. | `ast::Stmt` of those fields alone; the suite; D6 |
+| B6c | **Queries in the items**: SELECT (and VALUES, TABLE) a `SelectStmt` item; a view's, a table's AS, EXPLAIN's, DECLARE's, COPY's query in its item; `Stmt::query` goes. | no `QueryH` in `ast::Stmt` |
+| B6d | **A statement's statements in its item**: ALTER TABLE's other actions, CREATE SCHEMA's elements, BEGIN ATOMIC's, EXPLAIN's and PREPARE's inner statement as items of the one document. | `more`, `inner`, `atomic` gone |
+| B6e | **The parse writes L2** (with B2c4e): no draft, no `ast::Query`, no `ast::Expr`; `ast.hpp` deleted, `sql::Stmt` the kind, text, place and item. | `ast.hpp` gone; one tree per parse; D6 |
 
 **B0 as built (2026-12-23).** `sql_bench`'s probes `prepare-point`, `prepare-insert`,
 `prepare-update`, `prepare-join3`, `prepare-view` and `prepare-ddl` count 1000 calls of
@@ -552,6 +557,10 @@ M, copy-from-binary 548.05 → 547.35 M; prepare insert 43.56 → 43.73 K, updat
 70.03 K, point 124.43 → 124.86 K, join3 508.76 → 510.14 K: all in glibc's `_int_malloc`
 (callgrind, prepare-point: +360 instructions a prepare, no code of the parse's or the
 binder's changed), `ast::Stmt` 16 bytes smaller (no `copy`) and the heap's bins other.
+
+**B6a as built (2026-12-24).** `SK` moved to `memoria/sql/statement.hpp` (sql-ir), with
+`sql::StmtP`; `ast::SK` is an alias of it until B6e. msqld names `sql::SK` and
+`sql::StmtP`: no `ast::` left in it.
 
 **B5g3 as built (2026-12-24).** `l3.logos`: `AlterStmt` (0x7A, exported), an ALTER TABLE's
 action with B5g2's parts (`ColumnSpec`, `KeySpec`, `CheckSpec`, `FkSpec`, `BoundSpec`,
