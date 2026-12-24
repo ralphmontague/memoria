@@ -57,7 +57,7 @@ struct CopyOptions {
 inline constexpr int CopyHeaderMatch = -1;
 
 // ProcessCopyOptions, its checks and errors (a misplaced option's at its position).
-Expected<CopyOptions> copy_options(const ast::CopyDef& c, bool from);
+Expected<CopyOptions> copy_options(CopyRef c, bool from);
 
 // COPY FROM's reader (copyfromparse.c): lines from a stream of chunks, a
 // line's fields in the text or CSV format.

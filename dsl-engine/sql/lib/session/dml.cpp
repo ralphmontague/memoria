@@ -62,29 +62,29 @@ Expected<void> bind_copy(Prepared& p)
 {
     auto& st = *p.engine->st;
     const Stmt& s = *p.stmt;
-    const CopyDef& c = *s.copy;
-    const bool from = c.from;
+    const CopyRef c(s);   // B4e
+    const bool from = c.from();
     const char* hint = "Anyone can COPY to stdout or from stdin. psql's \\copy command also works for anyone.";
-    if (c.program && c.stdio) {
+    if (c.program() && c.stdio()) {
         auto e = sql_error("42601", "STDIN/STDOUT not allowed with PROGRAM");
-        if (!c.program_stdio_pos) return e;
-        return Unexpected(with_position(std::move(e.error()), uint32_t(*c.program_stdio_pos)));
+        if (!c.program_stdio_pos()) return e;
+        return Unexpected(with_position(std::move(e.error()), uint32_t(*c.program_stdio_pos())));
     }
-    if (!from && s.where) {
+    if (!from && c.where()) {
         return Unexpected(with_position(std::move(sql_error_detail_hint("42601", "WHERE clause not allowed with COPY TO", "",
                                                                          "Try the COPY (SELECT ... WHERE ...) TO variant.").error()),
-                                        uint32_t(c.where_pos)));
+                                        uint32_t(c.where_pos())));
     }
-    if (c.program) {
+    if (c.program()) {
         return sql_error_fields("42501", "permission denied to COPY to or from an external program",
                                 "Only roles with privileges of the \"pg_execute_server_program\" role may COPY to or from an external program.",
                                 hint, "");
     }
     // CL7: a file's COPY: the engine's files allowed (a server's are not),
     // then a superuser's or the predefined role's member's (DoCopy's).
-    const bool file_role = c.stdio || !st.catalog().has_roles()
+    const bool file_role = c.stdio() || !st.catalog().has_roles()
         || has_privs_of(st, current_who(*p.engine), from ? PgReadServerFiles : PgWriteServerFiles);
-    if (!c.stdio && (!p.engine->server_files || !file_role)) {
+    if (!c.stdio() && (!p.engine->server_files || !file_role)) {
         return from ? sql_error_fields("42501", "permission denied to COPY from a file",
                                        "Only roles with privileges of the \"pg_read_server_files\" role may COPY from a file.", hint, "")
                     : sql_error_fields("42501", "permission denied to COPY to a file",
@@ -92,22 +92,23 @@ Expected<void> bind_copy(Prepared& p)
     }
     std::shared_ptr<Table> t;
     std::string rel_name;
-    if (!s.name.empty()) {
-        const auto key = st.catalog().resolve(s.schema, s.name);
+    const std::string schema(c.schema()), name(c.name());
+    if (!name.empty()) {
+        const auto key = st.catalog().resolve(schema, name);
         t = st.catalog().table(key);
         if (!t && !st.catalog().view(key)) {
-            return sql_error("42P01", std::format("relation \"{}\" does not exist", SessionCatalog::shown(s.schema, s.name)));
+            return sql_error("42P01", std::format("relation \"{}\" does not exist", SessionCatalog::shown(schema, name)));
         }
         if (t && t->matview() && from) {   // G11
-            return sql_error("42809", std::format("cannot copy to materialized view \"{}\"", s.name));
+            return sql_error("42809", std::format("cannot copy to materialized view \"{}\"", name));
         }
         if (!t) {
             if (from) {
-                return sql_error_detail_hint("42809", std::format("cannot copy to view \"{}\"", s.name), "",
+                return sql_error_detail_hint("42809", std::format("cannot copy to view \"{}\"", name), "",
                                              "To enable copying to a view, provide an INSTEAD OF INSERT trigger.");
             }
             LOGOS_TRY(p.copy_opts, copy_options(c, from));
-            return sql_error_detail_hint("42809", std::format("cannot copy from view \"{}\"", s.name), "",
+            return sql_error_detail_hint("42809", std::format("cannot copy from view \"{}\"", name), "",
                                          "Try the COPY (SELECT ...) TO variant.");
         }
     }
@@ -117,12 +118,12 @@ Expected<void> bind_copy(Prepared& p)
     // CopyGetAttnums: the columns named, or all.
     p.copy_names.clear();
     if (t) {
-        if (s.cols.empty()) {
+        if (c.cols().empty()) {
             for (const auto& col: t->cols) {
                 if (!col.generated) p.copy_names.push_back(col.name);   // G4: not a generated column's
             }
         }
-        for (const auto& name: s.cols) {
+        for (const std::string name: c.cols()) {
             if (t->find(name) < 0) {
                 return sql_error("42703", std::format("column \"{}\" of relation \"{}\" does not exist", name, rel_name.empty() ? t->name : rel_name));
             }
@@ -168,7 +169,7 @@ Expected<void> bind_copy(Prepared& p)
     if (t) {
         std::string q = "SELECT ";
         for (size_t i = 0; i < p.copy_names.size(); i++) q += (i ? ", " : "") + sql_ident(p.copy_names[i]);
-        q += " FROM " + (s.schema.empty() ? std::string() : sql_ident(s.schema) + ".") + sql_ident(s.name);
+        q += " FROM " + (schema.empty() ? std::string() : sql_ident(schema) + ".") + sql_ident(name);
         LOGOS_TRY(auto stmts, parse_sql(q));
         inner->stmt = stmts[0];
         inner->text = q;
@@ -1335,7 +1336,7 @@ std::string_view file_access_state(int err) noexcept
 
 Expected<void> open_copy_file(Prepared& p, bool from, std::shared_ptr<CopyFile>& file)
 {
-    const std::string& name = p.stmt->copy->file;
+    const std::string name(CopyRef(*p.stmt).file());
     if (!from && !name.starts_with('/')) return sql_error("42602", "relative path not allowed for COPY to file");
     file = std::make_shared<CopyFile>();
     const mode_t old = from ? 0 : ::umask(S_IWGRP | S_IWOTH);
@@ -1388,9 +1389,9 @@ Expected<void> open_copy_file(Prepared& p, bool from, std::shared_ptr<CopyFile>&
 Expected<void> run_copy_from(Prepared& p, Ctx& ctx)
 {
     auto& st = *p.engine->st;
-    const Stmt& s = *p.stmt;
+    const CopyRef s(*p.stmt);   // B4e
     std::shared_ptr<CopyFile> file;
-    if (!s.copy->stdio) {
+    if (!s.stdio()) {
         LOGOS_TRY_VOID(open_copy_file(p, true, file));
     }
     // The file's stream is this run's only.
@@ -1411,9 +1412,9 @@ Expected<void> run_copy_from(Prepared& p, Ctx& ctx)
         StackSuspend suspend;
         return p.copy_io.in();
     };
-    auto t = st.catalog().table(st.catalog().resolve(s.schema, s.name));
+    auto t = st.catalog().table(st.catalog().resolve(std::string(s.schema()), std::string(s.name())));
     std::shared_ptr<TargetView> tv;
-    if (!t) return sql_error("42P01", std::format("relation \"{}\" does not exist", SessionCatalog::shown(s.schema, s.name)));
+    if (!t) return sql_error("42P01", std::format("relation \"{}\" does not exist", SessionCatalog::shown(std::string(s.schema()), std::string(s.name()))));
     const auto& o = p.copy_opts;
     // FREEZE (copyfrom.c): rows no other transaction could have seen, so only
     // into a table created or truncated in the current subtransaction. The
@@ -1496,14 +1497,14 @@ Expected<void> run_copy_from(Prepared& p, Ctx& ctx)
         }
     }
     BExprP where;
-    if (s.where) {
+    if (const ExprH w = s.where()) {
         // transformExpr's EXPR_KIND_COPY_WHERE (Q-R21: a subquery ran).
-        if (ExprRef q = first_subquery(*s.where)) {
+        if (ExprRef q = first_subquery(*w)) {
             return sql_error_at("0A000", "cannot use subquery in COPY FROM WHERE condition", uint32_t(q.pos()));
         }
-        LOGOS_TRY(where, b.bind_over_table(*s.where, *t, "", nullptr, "COPY FROM WHERE conditions"));
+        LOGOS_TRY(where, b.bind_over_table(*w, *t, "", nullptr, "COPY FROM WHERE conditions"));
         if (where->type.id != TypeId::boolean) {
-            return sql_error_at("42804", std::format("argument of WHERE must be type boolean, not type {}", type_name(where->type)), leftmost_pos(*s.where));
+            return sql_error_at("42804", std::format("argument of WHERE must be type boolean, not type {}", type_name(where->type)), leftmost_pos(*w));
         }
     }
     std::vector<bool> force_notnull(n, o.force_notnull_all), force_null(n, o.force_null_all);
@@ -1901,7 +1902,7 @@ StmtP written(StmtP s)
     r->kind = s->kind;
     r->pos = s->pos;
     r->text = std::move(s->text);
-    r->dml = DmlH{m->idl_map().borrow(), w.document()};
+    r->item = StmtH{m->idl_map().borrow(), w.document()};
     return r;
 }
 
@@ -1909,7 +1910,7 @@ Expected<void> run_insert(Prepared& p, Ctx& ctx)
 {
     auto& st = *p.engine->st;
     const DmlRef s(*p.stmt);
-    if (!s.with().empty()) { LOGOS_TRY_VOID(prepare_ctes(p, ctes_of(s.with()), s.with_recursive(), p.stmt->dml.doc)); }   // G6
+    if (!s.with().empty()) { LOGOS_TRY_VOID(prepare_ctes(p, ctes_of(s.with()), s.with_recursive(), p.stmt->item.doc)); }   // G6
     const auto key = st.catalog().resolve(s.schema(), s.name());
     auto t = st.catalog().table(key);
     bool instead = false;   // F5: a view's, its INSTEAD OF triggers' rows
@@ -2929,7 +2930,7 @@ Expected<void> run_update_delete(Prepared& p, Ctx& ctx)
 {
     auto& st = *p.engine->st;
     const DmlRef ps(*p.stmt);
-    if (!ps.with().empty()) { LOGOS_TRY_VOID(prepare_ctes(p, ctes_of(ps.with()), ps.with_recursive(), p.stmt->dml.doc)); }   // G6
+    if (!ps.with().empty()) { LOGOS_TRY_VOID(prepare_ctes(p, ctes_of(ps.with()), ps.with_recursive(), p.stmt->item.doc)); }   // G6
     const auto key = st.catalog().resolve(ps.schema(), ps.name());
     auto t = st.catalog().table(key);
     Binder b(st, p.plan_pool, p.param_types);
@@ -3572,7 +3573,7 @@ Expected<void> run_merge(Prepared& p, Ctx& ctx)
     p.merge_join.dml = p.stmt;
     p.merge_join.pos = at;
     p.merge_with.push_back(CteRef(p.merge_join));
-    LOGOS_TRY_VOID(prepare_ctes(p, p.merge_with, s.with_recursive(), p.stmt->dml.doc));
+    LOGOS_TRY_VOID(prepare_ctes(p, p.merge_with, s.with_recursive(), p.stmt->item.doc));
     p.cte_writes = false;
     for (const CteRef c: s.with()) p.cte_writes |= bool(c.stmt());
 

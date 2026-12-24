@@ -166,6 +166,11 @@ struct Roots {
     std::vector<ast::TableRefP> kept_ranges;
     void stmt(const ast::Stmt& s)
     {
+        if (s.kind == ast::SK::copy) {   // B4e: an L2 item
+            expr(CopyRef(s).where().ref());
+            if (s.inner) stmt(*s.inner);
+            return;
+        }
         if (s.kind == ast::SK::insert || s.kind == ast::SK::update || s.kind == ast::SK::delete_ || s.kind == ast::SK::merge) {
             dml(s);
             for (const auto& m: s.more) {
@@ -1367,7 +1372,7 @@ TEST_CASE("sql l2: B4b, every DML statement of the regression inputs reads back 
                 if (!s || !(s->kind == ast::SK::insert || s->kind == ast::SK::update || s->kind == ast::SK::delete_ || s->kind == ast::SK::merge)) continue;
                 stmts++;
                 // B4d: the parse's statement is an L2 item, its AST's DML fields none.
-                if (!s->dml || !DmlRef(*s).is_l2() || !s->name.empty() || s->where || !s->returning.empty() || !s->with.empty()) {
+                if (!s->item || !DmlRef(*s).is_l2() || !s->name.empty() || s->where || !s->returning.empty() || !s->with.empty()) {
                     broken.try_emplace("held as an AST", f.path().filename().string() + ": " + st);
                     continue;
                 }
@@ -1462,4 +1467,64 @@ TEST_CASE("sql l2: B4b, L2's DML forms", "[sql][l2]")
     REQUIRE(upd);
     CHECK(!other.dml(*(*parsed)[1], DmlRef::of_l2(upd->idl_map().borrow())));
     CHECK(other.where.find("read as kind") != std::string::npos);
+}
+
+// B4e: COPY is an L2 item (lib/ir/l3.logos's Copy), the parse's always; CopyRef reads it,
+// its options through CopyOptRef (views: the deleted operator&'s messages say so).
+static_assert(!Addressable<CopyRef>);
+static_assert(!Addressable<CopyOptRef>);
+
+TEST_CASE("sql l2: B4e, COPY an L2 item", "[sql][l2]")
+{
+    auto parsed = parse_sql("COPY s.t (a, b) FROM STDIN WITH (FORMAT csv, FORCE_NULL (a, b), HEADER) WHERE a > 1;\n"
+                            "COPY (SELECT 1) TO PROGRAM 'cat' WITH CSV DELIMITER ';';\n"
+                            "COPY t TO '/tmp/x' (FORCE_QUOTE *, freeze 1)");
+    if (!parsed) FAIL(sql_message(parsed.error()));
+    REQUIRE(parsed->size() == 3);
+    const ast::Stmt& s0 = *(*parsed)[0];
+    REQUIRE(s0.item);
+    CHECK(s0.item.m.schema_type_code() == ir::l3::Copy::idl_code);
+    const CopyRef a(s0);
+    CHECK(a.from());
+    CHECK(a.stdio());
+    CHECK(!a.program());
+    CHECK(a.schema() == "s");
+    CHECK(a.name() == "t");
+    CHECK(a.cols().strings() == std::vector<std::string>{"a", "b"});
+    REQUIRE(a.where());
+    CHECK(a.where()->kind() == ast::EK::binary);
+    CHECK(a.where_pos() == ast::Pos(s0.text.find("WHERE")));
+    CHECK(!a.program_stdio_pos());
+    CHECK(!a.inner());
+    REQUIRE(a.opts().size() == 3);
+    CHECK(a.opts()[0].name() == "format");
+    CHECK(a.opts()[0].arg() == CopyArg::word);
+    CHECK(a.opts()[0].value() == "csv");
+    CHECK(a.opts()[1].name() == "force_null");
+    CHECK(a.opts()[1].arg() == CopyArg::list);
+    CHECK(a.opts()[1].list().strings() == std::vector<std::string>{"a", "b"});
+    CHECK(a.opts()[2].arg() == CopyArg::none);
+    CHECK(a.opts()[2].pos() == ast::Pos(s0.text.find("HEADER")));
+
+    const ast::Stmt& s1 = *(*parsed)[1];
+    const CopyRef b(s1);
+    CHECK(!b.from());
+    CHECK(b.program());
+    CHECK(b.file() == "cat");
+    CHECK(b.name().empty());
+    REQUIRE(b.inner());
+    CHECK(b.inner()->kind == ast::SK::select);
+    REQUIRE(b.program_stdio_pos());
+    REQUIRE(b.opts().size() == 2);
+    CHECK(b.opts()[0].name() == "format");
+    CHECK(b.opts()[0].arg() == CopyArg::string);
+    CHECK(b.opts()[1].name() == "delimiter");
+    CHECK(b.opts()[1].value() == ";");
+
+    const CopyRef c(*(*parsed)[2]);
+    CHECK(c.file() == "/tmp/x");
+    REQUIRE(c.opts().size() == 2);
+    CHECK(c.opts()[0].arg() == CopyArg::star);
+    CHECK(c.opts()[1].arg() == CopyArg::number);
+    CHECK(c.opts()[1].value() == "1");
 }

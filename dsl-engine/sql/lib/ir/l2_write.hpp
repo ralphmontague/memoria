@@ -624,9 +624,9 @@ public:
             if (modifies) {
                 L2_TRY(x.set_modifies(uint8_t(1)));
                 if (stmts && c.dml) {
-                    if (c.dml->dml) {   // B4d: written already: taken when of this document, else copied
-                        if (borrows_ || c.dml->dml.m.holder() == d.holder()) {
-                            L2_TRY(x.idl_map_.put(5, c.dml->dml.m.to_anyval()));
+                    if (c.dml->item) {   // B4d: written already: taken when of this document, else copied
+                        if (borrows_ || c.dml->item.m.holder() == d.holder()) {
+                            L2_TRY(x.idl_map_.put(5, c.dml->item.m.to_anyval()));
                         }
                         else {
                             L2_LET(st, dml(*dml_value(DmlRef(*c.dml))));
@@ -761,7 +761,7 @@ public:
     // copied, a writer's input of its reading.)
     std::optional<l2w::Dml> dml(const ast::Stmt& s)
     {
-        if (s.dml) return dml(*dml_value(DmlRef(s)));
+        if (s.item) return dml(*dml_value(DmlRef(s)));
         logos::writ::WritCtr& d = doc_->ctr;
         auto common = [&](auto& x) -> std::optional<bool> {
             // B4d: the target in the statement's item

@@ -336,6 +336,21 @@ pub schema Merge : code(0x0003000000000058) {
     whens: WSeq<WRef<MergeWhen>> = 18, pos: Option<u32> = 40
 }
 pub schema enum Dml { Ins(Insert), Upd(Update), Del(Delete), Mrg(Merge) }
+// M4 B4e: COPY as written (the parse's alone; CopyRef reads it). Its relation's name (3),
+// schema (20) and columns (4), or its statement (the ast::Stmt's `inner` until B6); WHERE
+// (17) and its place (25); FROM (26; else TO), PROGRAM (27), STDIN / STDOUT (28; else the
+// file 29), the place of PROGRAM's STDIN / STDOUT error (30), the options (31); its place
+// (40). An option: its name, its argument's kind (CopyArg: 0 none, 1 a word, 2 a string,
+// 3 a number's text, 4 *, 5 a list), its value, its list's names, its place.
+pub schema CopyOption : code(0x000300000000005B) {
+    name: &str = 1, arg: u8 = 2, value: Option<&str> = 3, list: Option<WSeq<WRef<Name>>> = 4, pos: Option<u32> = 40
+}
+pub schema Copy : code(0x000300000000005A) {
+    name: Option<&str> = 3, cols: Option<WSeq<WRef<Name>>> = 4, cond: Option<WRef<Expr>> = 17,
+    schema_name: Option<&str> = 20, cond_pos: Option<u32> = 25, is_from: Option<u8> = 26, program: Option<u8> = 27,
+    stdio: Option<u8> = 28, file: Option<&str> = 29, stdio_pos: Option<u32> = 30,
+    options: Option<WSeq<WRef<CopyOption>>> = 31, pos: Option<u32> = 40
+}
 
 // An index's definition (S3): its keys (a column by attnum, or an expression), its
 // INCLUDE columns, its predicate, its method's and keys' options, its storage parameters.
@@ -457,3 +472,4 @@ export Query;
 export Range;
 export PolicyDef;
 export FuncBody;
+export Copy;

@@ -91,7 +91,7 @@ constexpr std::array<StmtHandler, SkCount> make_handlers()
         return run_dml(p, ctx);
     }, .ddl = false});
     set({SK::copy}, {.control = [](Prepared& p) -> Expected<bool> {
-        if (p.stmt->copy->from) return false;
+        if (CopyRef(*p.stmt).from()) return false;
         LOGOS_TRY_VOID(run_copy_to(p));
         return true;
     }, .run = run_copy_from, .ddl = false});

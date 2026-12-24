@@ -605,7 +605,7 @@ Expected<void> run_copy_to(Prepared& p)
         LOGOS_TRY_VOID(rebind(p));
     }
     std::shared_ptr<CopyFile> file;
-    if (!p.stmt->copy->stdio) {
+    if (!CopyRef(*p.stmt).stdio()) {
         LOGOS_TRY_VOID(open_copy_file(p, false, file));
     }
     struct Unset {
@@ -859,7 +859,7 @@ bool temp_only(const Storage& st, const Stmt& s, bool writes_sequences)
         case SK::alter_table: case SK::rename: case SK::alter_sequence:
             return temp_rel(s.schema, s.name);
         case SK::copy:
-            return s.copy && s.copy->from && temp_rel(s.schema, s.name);
+            return CopyRef(s).from() && temp_rel(std::string(CopyRef(s).schema()), std::string(CopyRef(s).name()));
         case SK::create_index:
             return temp_rel(s.table_schema, s.table);
         case SK::create_table: case SK::create_view: case SK::create_sequence:

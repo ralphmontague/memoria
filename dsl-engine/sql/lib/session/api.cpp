@@ -996,8 +996,8 @@ void Statement::copy_streams(CopyStreams s) { p_->copy_io = std::move(s); }
 CopyDir Statement::copy_direction() const
 {
     const Stmt& s = *p_->stmt;
-    if (s.kind != SK::copy || !s.copy->stdio) return CopyDir::none;
-    return s.copy->from ? CopyDir::in : CopyDir::out;
+    if (s.kind != SK::copy || !CopyRef(s).stdio()) return CopyDir::none;
+    return CopyRef(s).from() ? CopyDir::in : CopyDir::out;
 }
 
 bool Statement::copy_binary() const { return p_->copy_opts.format == CopyFormat::binary; }

@@ -1052,27 +1052,6 @@ struct MergeWhen {
     Pos pos{};
 };
 
-// A COPY option, PostgreSQL's DefElem: its name lower-cased (the old syntax's as
-// gram.y names it: format, delimiter, force_quote, ...), its argument.
-struct CopyOpt {
-    enum class Arg: uint8_t { none, word, string, number, star, list };
-    std::string name;
-    Arg arg{};
-    std::string value;               // a word (lower-cased), a string, a number's text
-    std::vector<std::string> list;   // a column list, or a parenthesized list's words
-    Pos pos{};
-};
-
-struct CopyDef {
-    bool from{};
-    bool program{};
-    bool stdio{};                    // STDIN | STDOUT, else `file` (or the program)
-    std::string file;
-    std::optional<Pos> program_stdio_pos;   // gram.y's "STDIN/STDOUT not allowed with PROGRAM" (@5, @8)
-    Pos where_pos{};
-    std::vector<CopyOpt> opts;
-};
-
 // DECLARE's options (docs/sql-session-messages-design.md, S3).
 struct CursorDef {
     bool binary{};
@@ -1270,9 +1249,9 @@ struct OnConflict {
 #include <memoria/sql/query_ref.hpp>
 
 namespace memoria::sql {
-// M4 B4d: a DML statement's L2 item (lib/ir/l3.logos's Insert, Update, Delete, Merge) and
-// what keeps its document; DmlRef reads it (dml_ref.hpp).
-struct DmlH {
+// M4 B4d: a statement's L2 item (lib/ir/l3.logos's Insert, Update, Delete, Merge; B4e,
+// Copy) and what keeps its document; DmlRef and CopyRef read it (dml_ref.hpp).
+struct StmtH {
     l2::Map m;
     std::shared_ptr<const void> doc;
     explicit operator bool() const noexcept { return !m.is_null(); }
@@ -1412,7 +1391,6 @@ struct Stmt {
     std::shared_ptr<Stmt> inner;         // PREPARE's statement
     std::vector<TypeName> types;         // PREPARE's parameters' types
     std::vector<ExprH> args;             // EXECUTE's parameters
-    std::shared_ptr<CopyDef> copy;       // COPY's
     std::vector<DbOpt> db_opts;   // CREATE DATABASE's
     std::vector<SeqOpt> seq;      // CREATE | ALTER SEQUENCE's options; ALTER COLUMN's identity options (SET, RESTART)
     ExprH default_;               // ALTER COLUMN c SET DEFAULT's (alter_op "default"; none: DROP DEFAULT)
@@ -1431,8 +1409,8 @@ struct Stmt {
     bool with_recursive{};
     std::vector<MergeWhen> merge_whens;
     // M4 B4d: INSERT's, UPDATE's, DELETE's, MERGE's L2 item (the parse's, a maker's): the
-    // DML fields above are then none (DmlRef reads it).
-    DmlH dml;
+    // DML fields above are then none (DmlRef reads it). B4e: COPY's (CopyRef), always.
+    StmtH item;
     std::vector<RoleOpt> role_opts;      // G7
     std::vector<PrivSpec> privs;         // G7b: GRANT's, REVOKE's
     bool grant_option{};

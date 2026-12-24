@@ -745,10 +745,10 @@ private:
         if (!s) return;
         seal(s->inner);
         for (const auto& m: s->more) seal(m);
-        if (!(s->kind == SK::insert || s->kind == SK::update || s->kind == SK::delete_ || s->kind == SK::merge) || s->dml) return;
+        if (!(s->kind == SK::insert || s->kind == SK::update || s->kind == SK::delete_ || s->kind == SK::merge) || s->item) return;
         auto m = w_.dml(*s);
         if (!m) return;
-        s->dml = DmlH{m->idl_map().borrow(), w_.document()};
+        s->item = StmtH{m->idl_map().borrow(), w_.document()};
         s->schema.clear();
         s->name.clear();
         s->name_pos = {};
@@ -1867,62 +1867,79 @@ private:
     }
 
     // COPY (docs/sql-copy-design.md): gram.y's CopyStmt, its options as DefElems.
+    // M4 B4e: COPY written as an L2 item of the statement's document (lib/ir/l3.logos's
+    // Copy, CopyRef's), held as Stmt::item; its statement (COPY (query) TO) the Stmt's
+    // `inner` (B6's).
     StmtP copy_stmt(AnyVal n)
     {
         auto s = make(SK::copy, n);
-        auto c = std::make_shared<CopyDef>();
-        c->from = lower(text_of(get(n, T::OP))) == "from";
-        c->program = has(n, T::KIND);
+        struct Opt {
+            std::string name;
+            CopyArg arg{};
+            std::string value;
+            std::vector<std::string> list;
+            Pos pos{};
+        };
+        std::vector<Opt> opts;
+        const bool from = lower(text_of(get(n, T::OP))) == "from";
+        const bool program = has(n, T::KIND);
+        std::string file;
+        bool stdio = false;
         const AnyVal target = get(n, T::VALUE);
-        if (code_of(target) == T::LIT_STR) c->file = str_value(target);
-        else c->stdio = true;
+        if (code_of(target) == T::LIT_STR) file = str_value(target);
+        else stdio = true;
+        std::string schema, name;
+        std::vector<std::string> cols;
+        ExprH where;
+        Pos where_pos{};
+        std::optional<Pos> stdio_pos;
         if (has(n, T::QUERY)) {
             s->inner = stmt(get(n, T::QUERY));
             // The query form's error is at its TO (gram.y's @5); the table form's has none
             // (@8, copy_delimiter, empty).
             Pos at = end_of(get(n, T::QUERY), s->pos);
             while (at < src_.size() && (std::isspace(static_cast<unsigned char>(src_[at])) || src_[at] == ')')) at++;
-            c->program_stdio_pos = at;
+            stdio_pos = at;
         }
         else {
-            std::tie(s->schema, s->name) = qname(get(n, T::NAME));
-            for (AnyVal x: items_of(get(n, T::COLS))) s->cols.push_back(ident(x));
+            std::tie(schema, name) = qname(get(n, T::NAME));
+            for (AnyVal x: items_of(get(n, T::COLS))) cols.push_back(ident(x));
             if (has(n, T::WHERE)) {
-                c->where_pos = pos(get(n, T::WHERE));
-                s->where = expr(get(get(n, T::WHERE), T::VALUE));
+                where_pos = pos(get(n, T::WHERE));
+                where = expr(get(get(n, T::WHERE), T::VALUE));
             }
         }
         // A name or keyword: a quoted one as written (Q-R21: its quotes were kept).
         auto word = [&](AnyVal v) { return ident(v); };
-        auto arg = [&](CopyOpt& o, AnyVal v) {
+        auto arg = [&](Opt& o, AnyVal v) {
             if (v.is_null()) return;
             if (code_of(v) == T::LIT_STR) {
-                o.arg = CopyOpt::Arg::string;
+                o.arg = CopyArg::string;
                 o.value = str_value(v);
             }
             else if (code_of(v) == T::LIST && has(v, T::VALUE)) {   // a signed number
-                o.arg = CopyOpt::Arg::number;
+                o.arg = CopyArg::number;
                 o.value = (has(v, T::OP) ? "-" : "") + std::string(text_of(get(v, T::VALUE)));
             }
             else if (code_of(v) == T::LIST) {
-                o.arg = CopyOpt::Arg::list;
+                o.arg = CopyArg::list;
                 for (AnyVal x: items_of(v)) o.list.push_back(code_of(x) == T::LIT_STR ? str_value(x) : word(x));
             }
             else if (text_of(v) == "*") {
-                o.arg = CopyOpt::Arg::star;
+                o.arg = CopyArg::star;
             }
             else {
-                o.arg = CopyOpt::Arg::word;
+                o.arg = CopyArg::word;
                 o.value = word(v);
             }
         };
         auto old = [&](AnyVal o) {
-            CopyOpt x;
+            Opt x;
             x.pos = pos(o);
             const auto w = lower(text_of(get(o, T::OP)));
             if (w == "binary" || w == "csv" || w == "json") {
                 x.name = "format";
-                x.arg = CopyOpt::Arg::string;
+                x.arg = CopyArg::string;
                 x.value = w;
             }
             else if (w == "delimiters") {
@@ -1935,18 +1952,18 @@ private:
                 x.name = k == "quote" ? "force_quote" : k == "not" ? "force_not_null" : "force_null";
                 const AnyVal v = get(o, T::VALUE);
                 if (code_of(v) == T::LIST) {
-                    x.arg = CopyOpt::Arg::list;
+                    x.arg = CopyArg::list;
                     for (AnyVal i: items_of(v)) x.list.push_back(ident(i));
                 }
                 else {
-                    x.arg = CopyOpt::Arg::star;
+                    x.arg = CopyArg::star;
                 }
             }
             else {
                 x.name = w;
                 arg(x, get(o, T::VALUE));
             }
-            c->opts.push_back(std::move(x));
+            opts.push_back(std::move(x));
         };
         if (has(n, T::FORMAT)) old(get(n, T::FORMAT));
         if (has(n, T::TAIL)) old(get(n, T::TAIL));
@@ -1955,13 +1972,61 @@ private:
                 old(o);
                 continue;
             }
-            CopyOpt x;
+            Opt x;
             x.pos = pos(o);
             x.name = word(get(o, T::NAME));
             arg(x, get(o, T::VALUE));
-            c->opts.push_back(std::move(x));
+            opts.push_back(std::move(x));
         }
-        s->copy = std::move(c);
+#define COPY_TRY(x) \
+    if (!(x)) return std::nullopt
+#define COPY_LET(v, x)                   \
+    auto v##_r = (x);                    \
+    if (!v##_r) return std::nullopt;     \
+    auto v = std::move(*v##_r)
+        auto write = [&]() -> std::optional<l2w::Copy> {
+            lw::WritCtr& d = w_.document()->ctr;
+            COPY_LET(c, l2w::Copy::make(d));
+            if (from) { COPY_TRY(c.set_is_from(uint8_t(1))); }
+            if (program) { COPY_TRY(c.set_program(uint8_t(1))); }
+            if (stdio) { COPY_TRY(c.set_stdio(uint8_t(1))); }
+            else { COPY_TRY(c.set_file(std::string_view(file))); }
+            if (stdio_pos) { COPY_TRY(c.set_stdio_pos(uint32_t(*stdio_pos))); }
+            if (!name.empty()) { COPY_TRY(c.set_name(std::string_view(name))); }
+            if (!schema.empty()) { COPY_TRY(c.set_schema_name(std::string_view(schema))); }
+            if (!cols.empty()) {
+                COPY_LET(ns, w_.names(cols));
+                COPY_TRY(c.set_cols(ns));
+            }
+            if (where) {
+                COPY_LET(e, w_.operand(where));
+                COPY_TRY(c.idl_map_.put(17, e));
+                COPY_TRY(c.set_cond_pos(uint32_t(where_pos)));
+            }
+            if (!opts.empty()) {
+                COPY_LET(os, logos::idl::Seq<l2w::CopyOption>::make(d, opts.size()));
+                for (const Opt& o: opts) {
+                    COPY_LET(x, l2w::CopyOption::make(d));
+                    COPY_TRY(x.set_name(std::string_view(o.name)));
+                    COPY_TRY(x.set_arg(uint8_t(o.arg)));
+                    if (!o.value.empty()) { COPY_TRY(x.set_value(std::string_view(o.value))); }
+                    if (!o.list.empty()) {
+                        COPY_LET(ns, w_.names(o.list));
+                        COPY_TRY(x.set_list(ns));
+                    }
+                    if (o.pos) { COPY_TRY(x.set_pos(uint32_t(o.pos))); }
+                    COPY_TRY(os.push_back(x));
+                }
+                COPY_TRY(c.set_options(os));
+            }
+            if (s->pos) { COPY_TRY(c.set_pos(uint32_t(s->pos))); }
+            return c;
+        };
+#undef COPY_TRY
+#undef COPY_LET
+        auto c = write();
+        if (!c) std::terminate();   // out of memory
+        s->item = StmtH{c->idl_map_.borrow(), w_.document()};
         return s;
     }
 

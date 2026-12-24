@@ -156,7 +156,7 @@ public:
     // implicit: a statement's (B4d: its L2 item when it has one)
     DmlRef(const ast::Stmt& s) noexcept
     {
-        if (s.dml) [[likely]] m_ = s.dml.m;
+        if (s.item) [[likely]] m_ = s.item.m;
         else s_ = &s;
     }
     static DmlRef of_l2(l2::Map m) noexcept
@@ -243,6 +243,95 @@ inline DmlRef CteRef::stmt() const noexcept
 // owning nothing.
 inline std::shared_ptr<ast::Stmt> dml_value(DmlRef s, const std::shared_ptr<const void>& doc = nullptr);
 
+// M4 B4e: a COPY option as written, PostgreSQL's DefElem (lib/ir/l3.logos's CopyOption):
+// its name lower-cased (the old syntax's as gram.y names it: format, delimiter,
+// force_quote, ...), its argument's kind, its value (a word lower-cased, a string, a
+// number's text), its list (a column list, a parenthesized list's words), its place.
+enum class CopyArg: uint8_t { none, word, string, number, star, list };
+
+class CopyOptRef {
+public:
+    explicit CopyOptRef(l2::Map m) noexcept: m_(m) {}
+    void operator&() const = delete("a CopyOptRef is read, not kept");
+    TextRef name() const noexcept { return l2::str(m_, 1); }
+    CopyArg arg() const noexcept { return CopyArg(l2::num<uint8_t>(m_, 2, 0)); }
+    TextRef value() const noexcept { return l2::str(m_, 3); }
+    NameRefs list() const noexcept { return NameRefs(l2::seq(m_, 4)); }
+    ast::Pos pos() const noexcept { return l2::num<uint32_t>(m_, 40, 0); }
+
+private:
+    l2::Map m_;
+};
+
+class CopyOpts {
+public:
+    class iterator {
+    public:
+        using value_type = CopyOptRef;
+        using difference_type = std::ptrdiff_t;
+        iterator() = default;
+        iterator(logos::writ::ArrayRef a, size_t i) noexcept: a_(a), i_(i) {}
+        CopyOptRef operator*() const noexcept { return CopyOptRef(l2::at(a_, i_)); }
+        iterator& operator++() noexcept
+        {
+            ++i_;
+            return *this;
+        }
+        iterator operator++(int) noexcept
+        {
+            auto r = *this;
+            ++i_;
+            return r;
+        }
+        friend bool operator==(const iterator& a, const iterator& b) noexcept { return a.i_ == b.i_; }
+
+    private:
+        logos::writ::ArrayRef a_{};
+        size_t i_{};
+    };
+    explicit CopyOpts(logos::writ::ArrayRef a) noexcept: a_(a) {}
+    size_t size() const noexcept { return size_t(a_.size()); }
+    bool empty() const noexcept { return size() == 0; }
+    CopyOptRef operator[](size_t i) const noexcept { return CopyOptRef(l2::at(a_, i)); }
+    iterator begin() const noexcept { return iterator(a_, 0); }
+    iterator end() const noexcept { return iterator(a_, size()); }
+
+private:
+    logos::writ::ArrayRef a_{};
+};
+
+// M4 B4e: a COPY statement's reading: its L2 item (lib/ir/l3.logos's Copy), the parse's
+// always. Its statement (COPY (query) TO) is the ast::Stmt's `inner` until B6.
+class CopyRef {
+public:
+    CopyRef(const ast::Stmt& s) noexcept: m_(s.item.m), inner_(s.inner.get()) {}
+    void operator&() const = delete("a CopyRef is read, not kept");
+    // FROM (else TO), PROGRAM, STDIN / STDOUT (else the file, or the program).
+    bool from() const noexcept { return l2::has(m_, 26); }
+    bool program() const noexcept { return l2::has(m_, 27); }
+    bool stdio() const noexcept { return l2::has(m_, 28); }
+    TextRef file() const noexcept { return l2::str(m_, 29); }
+    // gram.y's "STDIN/STDOUT not allowed with PROGRAM" place (@5, @8): none for the table form.
+    std::optional<ast::Pos> program_stdio_pos() const noexcept
+    {
+        if (!l2::has(m_, 30)) return std::nullopt;
+        return ast::Pos(l2::num<uint32_t>(m_, 30, 0));
+    }
+    // The table form: its relation (empty for the statement's form), columns, WHERE.
+    TextRef schema() const noexcept { return l2::str(m_, 20); }
+    TextRef name() const noexcept { return l2::str(m_, 3); }
+    NameRefs cols() const noexcept { return NameRefs(l2::seq(m_, 4)); }
+    ExprH where() const noexcept { return l2::held(m_, 17); }
+    ast::Pos where_pos() const noexcept { return l2::num<uint32_t>(m_, 25, 0); }
+    CopyOpts opts() const noexcept { return CopyOpts(l2::seq(m_, 31)); }
+    // The statement's form: its statement.
+    const ast::Stmt* inner() const noexcept { return inner_; }
+
+private:
+    l2::Map m_;
+    const ast::Stmt* inner_;
+};
+
 // B4d: the statement of an L2 DML item of `doc` (a data-modifying WITH query's); an AST
 // one's writer's input.
 inline std::shared_ptr<ast::Stmt> dml_stmt(DmlRef d, std::shared_ptr<const void> doc)
@@ -251,7 +340,7 @@ inline std::shared_ptr<ast::Stmt> dml_stmt(DmlRef d, std::shared_ptr<const void>
     auto r = std::make_shared<ast::Stmt>();
     r->kind = d.kind();
     r->pos = d.pos();
-    r->dml = DmlH{d.l2_map(), std::move(doc)};
+    r->item = StmtH{d.l2_map(), std::move(doc)};
     return r;
 }
 

@@ -1,6 +1,6 @@
 # The binder reads Writ (M4)
 
-Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e, B3f1, B3f2, B2c4a, B2c4b, B2c4c1, B2c4c2, B2c4d, B4a, B4b, B4c, B4d built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
+Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e, B3f1, B3f2, B2c4a, B2c4b, B2c4c1, B2c4c2, B2c4d, B4a, B4b, B4c, B4d, B4e built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
 (section 3): `sql_lower` becomes the normaliser (Writ to Writ), the binder reads L2 and
 writes L3, and `ast.hpp` is removed. The decisions below were made under the standing
 instruction to choose by the recommendations; nothing is built yet.
@@ -103,11 +103,12 @@ object's tree goes through a third (L3) and back. M4's exit: one tree per parse,
 | B3e | **The makers of queries** make new trees (copy and share): the views' rewrite, the hidden columns of UPDATE ... FROM and DELETE ... USING, MERGE's join, the data-modifying CTEs' rewrite, the binder's `\x01` items. | no `ast::Query` changed in place |
 | B3f1 | **l3's L2 writer goes**: `l2_of` (the laws') writes with sql-ir's `L2Writer`, deep (an AST node written, an L2 one of another document copied); `l3.cpp`'s writer writes L3 alone. | the laws, B2c2a's over every expression |
 | B3f2 | **Stored as the binder leaves them**: a stored view's and function body's query read as an L2 query (`View::query` a `QueryH`), not an `ast::Query`; written L3 from the L2 tree with its resolutions (the writer reads `QueryRef`, B3a2). | M3's laws; no `ast::Query` held by the catalog |
-| B4 | **DML.** INSERT, UPDATE, DELETE, MERGE, COPY get L3 items; the session's handlers read them. | no `ast::` in `lib/session/dml.cpp`, `copy.cpp` |
+| B4 | **DML.** INSERT, UPDATE, DELETE, MERGE, COPY get L3 items; the session's handlers read them. | no DML or COPY statement read in `lib/session/` but through `DmlRef` and `CopyRef`; no `ast::` in `copy.cpp` (restated 2026-12-24: what `dml.cpp`'s makers build, `ast::Expr`, `ast::Query`, `ast::SelectItem`, `ast::TableRef`, is the writer's input, B2c4e's with B6) |
 | B4a | **`DmlRef`, a DML statement's reading** over the AST (B3a's way): INSERT's, UPDATE's, DELETE's and MERGE's target, columns, source, SET items, FROM, WHERE, ON CONFLICT, RETURNING, MERGE's WHEN clauses; `CteRef::dml()`. The binder and `dml.cpp` read it. | no DML field of `ast::Stmt` read in `lib/session/dml.cpp` but by `DmlRef` |
 | B4b | **L2's DML forms** (`l3.logos`: `Insert`, `Update`, `Delete`, `Merge`, a SET item, ON CONFLICT, a WHEN clause; a `Cte`'s data-modifying statement), `L2Writer`'s; `DmlRef` reads them (B4a's family, both halves), and their law: every DML statement of the corpus, written and read as L2, reads as its AST through `DmlRef`. | the law green |
 | B4c | **The makers read `DmlRef`**: what `dml.cpp` copies or rewrites (a view's ON CONFLICT, UPDATE ... FROM, MERGE's passes) is a writer's input made of its reading (`dml_value` and its parts); WITH's list the binder keeps is its readings (`CteRef`s). | no `DmlRef::ast()` in `lib/session/` |
 | B4d | **The parse writes DML as L2**, a statement's data-modifying WITH query included (`Stmt` holds a `DmlH`); a maker's statement written by a deep writer; a SELECT's data-modifying WITH queries L2's too. | no DML statement held as an AST |
+| B4e | **COPY an L2 item** (`Copy`, `CopyOption`), the parse's; `CopyRef` reads it; `CopyDef` and `CopyOpt` leave `ast.hpp`. Its statement (COPY (query) TO) is the `Stmt`'s until B6. | no `ast::` in `copy.cpp`; no COPY field of `ast::Stmt` |
 | B5 | **DDL by family**, a commit each: tables and constraints, indexes, types and domains, functions and triggers, roles and grants, the rest. | no `ast::` in `lib/session/`, `lib/storage/` |
 | B6 | **The session API.** msqld and msql ask a prepared statement what they need (its kind, its parameters' types, its result's columns, whether it is a transaction's statement) instead of reading `ast::`. `ast.hpp` is deleted. | `ast.hpp` gone; one tree per parse |
 
@@ -515,6 +516,31 @@ change), update 68.76 → 69.89 K (+1.6 %; B0 +0.3 %), point 127.18 → 124.43 K
 225.18 → 223.20 K, join3 511.03 → 508.84 K, ddl 740.76 → 740.06 K. Execution probes with
 the pool's change (100000 rows): numeric 359.13 → 359.22 M, group 189.85 → 189.95 M,
 insert 1136.40 → 1136.50 M, point 121.6 → 119.3 K.
+
+**B4e as built (2026-12-24).** `l3.logos`: `Copy` (0x5A: the relation's name 3, schema
+20 and columns 4; WHERE 17 and its place 25; FROM 26, PROGRAM 27, STDIN / STDOUT 28, the
+file 29, the place of PROGRAM's STDIN / STDOUT error 30, the options 31; its place 40) and
+`CopyOption` (0x5B: name, argument's kind, value, list, place), `export Copy` (logosc
+emits what an export reaches). The parse writes COPY's item directly (`copy_stmt`: its
+options gathered, then written into the statement's document; its WHERE the expression's
+item), held as `Stmt::item`; `DmlH` is `StmtH`, `Stmt::dml` is `Stmt::item`, one item
+for a statement whatever its kind. `CopyRef` reads it (`from`, `program`, `stdio`,
+`file`, `program_stdio_pos`, `schema`, `name`, `cols`, `where`, `where_pos`, `opts`,
+`inner`), `CopyOptRef` an option (`CopyArg` its argument's kind) through `CopyOpts`.
+`ast::CopyDef`, `ast::CopyOpt` and `Stmt::copy` are gone; `copy_options` takes a
+`CopyRef`; `bind_copy`, `open_copy_file`, `run_copy_from`, `Statement::copy_direction`, the COPY
+handler and `temp_only` read it. COPY (query) TO's statement is the `Stmt`'s `inner`
+(sealed as any statement) until B6 makes a statement an item. The test walker reads COPY
+through `CopyRef` (B1's law: 30742 expressions, COPY's WHERE among them, 30698 before); a
+test reads the forms. B4's criterion is restated: no DML or COPY statement read in
+`lib/session/` but through `DmlRef` and `CopyRef`; the makers' inputs are B2c4e's.
+`copy_options` compares an option's name as a string, as before: as a `string_view` it
+cost `CopyReader::split` (the same unit) its inlined compare, copy-from +0.5 %. Probes
+against B4d's build: copy-from 695.04 → 695.85 M (100000 rows), copy-to 363.56 → 363.58
+M, copy-from-binary 548.05 → 547.35 M; prepare insert 43.56 → 43.73 K, update 69.89 →
+70.03 K, point 124.43 → 124.86 K, join3 508.76 → 510.14 K: all in glibc's `_int_malloc`
+(callgrind, prepare-point: +360 instructions a prepare, no code of the parse's or the
+binder's changed), `ast::Stmt` 16 bytes smaller (no `copy`) and the heap's bins other.
 
 **B3a1 as built (2026-12-23).** `include/memoria/sql/query_ref.hpp`: `QueryRef`,
 `RangeRef` (a FROM item), `ItemRef` (a target as written), `CteRef`, `SortRef`, over the

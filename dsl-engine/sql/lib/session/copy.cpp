@@ -26,61 +26,57 @@
 
 namespace memoria::sql {
 
-using ast::CopyDef;
-using ast::CopyOpt;
-using ast::Pos;
-
 namespace {
 
-using Arg = CopyOpt::Arg;
+using Arg = CopyArg;
 
 bool ieq(std::string_view a, const char* b)
 {
     return a.size() == std::strlen(b) && ::strncasecmp(a.data(), b, a.size()) == 0;
 }
 
-Unexpected at(Unexpected e, Pos pos)
+Unexpected at(Unexpected e, uint32_t pos)
 {
     return Unexpected(with_position(std::move(e.error()), uint32_t(pos)));
 }
 
 // defGetString
-Expected<std::string> get_string(const CopyOpt& o)
+Expected<std::string> get_string(CopyOptRef o)
 {
-    switch (o.arg) {
-        case Arg::none: return sql_error("42601", std::format("{} requires a parameter", o.name));
+    switch (o.arg()) {
+        case Arg::none: return sql_error("42601", std::format("{} requires a parameter", o.name()));
         case Arg::star: return std::string("*");
         case Arg::list: {
             std::string r;
-            for (const auto& x: o.list) {
+            for (const TextRef x: o.list()) {
                 if (!r.empty()) r += '.';
                 r += x;
             }
             return r;
         }
-        default: return o.value;
+        default: return std::string(o.value());
     }
 }
 
-bool is_integer(const CopyOpt& o)
+bool is_integer(CopyOptRef o)
 {
-    if (o.arg != Arg::number) return false;
+    if (o.arg() != Arg::number) return false;
     int32_t v{};
-    auto [p, ec] = std::from_chars(o.value.data(), o.value.data() + o.value.size(), v);
-    return ec == std::errc{} && p == o.value.data() + o.value.size();
+    auto [p, ec] = std::from_chars(o.value().data(), o.value().data() + o.value().size(), v);
+    return ec == std::errc{} && p == o.value().data() + o.value().size();
 }
 
-int32_t int_of(const CopyOpt& o)
+int32_t int_of(CopyOptRef o)
 {
     int32_t v{};
-    std::from_chars(o.value.data(), o.value.data() + o.value.size(), v);
+    std::from_chars(o.value().data(), o.value().data() + o.value().size(), v);
     return v;
 }
 
 // defGetBoolean
-Expected<bool> get_bool(const CopyOpt& o)
+Expected<bool> get_bool(CopyOptRef o)
 {
-    if (o.arg == Arg::none) return true;
+    if (o.arg() == Arg::none) return true;
     if (is_integer(o)) {
         if (int_of(o) == 0) return false;
         if (int_of(o) == 1) return true;
@@ -90,13 +86,13 @@ Expected<bool> get_bool(const CopyOpt& o)
         if (ieq(s, "true") || ieq(s, "on")) return true;
         if (ieq(s, "false") || ieq(s, "off")) return false;
     }
-    return sql_error("42601", std::format("{} requires a Boolean value", o.name));
+    return sql_error("42601", std::format("{} requires a Boolean value", o.name()));
 }
 
 // defGetCopyHeaderOption
-Expected<int> get_header(const CopyOpt& o, bool from)
+Expected<int> get_header(CopyOptRef o, bool from)
 {
-    if (o.arg == Arg::none) return 1;
+    if (o.arg() == Arg::none) return 1;
     int v = 0;
     if (is_integer(o)) {
         v = int_of(o);
@@ -117,36 +113,38 @@ Expected<int> get_header(const CopyOpt& o, bool from)
         auto [p, ec] = std::from_chars(t.data(), t.data() + t.size(), v);
         if (t.empty() || ec != std::errc{} || p != t.data() + t.size()) {
             return sql_error("42601", std::format("{} requires a Boolean value, an integer value greater than or equal to zero, "
-                                                  "or the string \"match\"", o.name));
+                                                  "or the string \"match\"", o.name()));
         }
     }
-    if (v < 0) return sql_error("22023", std::format("a negative integer value cannot be specified for {}", o.name));
+    if (v < 0) return sql_error("22023", std::format("a negative integer value cannot be specified for {}", o.name()));
     if (!from && v > 1) return sql_error("0A000", "cannot use multi-line header in COPY TO");
     return v;
 }
 
-Expected<std::vector<std::string>> column_list(const CopyOpt& o, bool& all)
+Expected<std::vector<std::string>> column_list(CopyOptRef o, bool& all)
 {
-    if (o.arg == Arg::star) {
+    if (o.arg() == Arg::star) {
         all = true;
         return std::vector<std::string>{};
     }
-    if (o.arg == Arg::list) return o.list;
-    return at(sql_error("22023", std::format("argument to option \"{}\" must be a list of column names", o.name)), o.pos);
+    if (o.arg() == Arg::list) return o.list().strings();
+    return at(sql_error("22023", std::format("argument to option \"{}\" must be a list of column names", o.name())), o.pos());
 }
 
 }
 
-Expected<CopyOptions> copy_options(const CopyDef& c, bool from)
+Expected<CopyOptions> copy_options(CopyRef c, bool from)
 {
     CopyOptions r;
     bool format_given = false, freeze_given = false, header_given = false, on_error_given = false, verbosity_given = false,
          reject_given = false, array_given = false, encoding_given = false;
     std::optional<std::string> delim, null_print, quote, escape;
     bool fq = false, fnn = false, fn = false;
-    for (const auto& o: c.opts) {
-        auto conflict = [&] { return at(sql_error("42601", "conflicting or redundant options"), o.pos); };
-        const auto& n = o.name;
+    for (const CopyOptRef o: c.opts()) {
+        auto conflict = [&] { return at(sql_error("42601", "conflicting or redundant options"), o.pos()); };
+        // A string, as before B4e: string_view compares here cost CopyReader::split its
+        // inlined compare (GCC's inlining in this unit; copy-from +0.5 %).
+        const std::string n(o.name());
         if (n == "format") {
             LOGOS_TRY(auto f, get_string(o));
             if (format_given) return conflict();
@@ -155,7 +153,7 @@ Expected<CopyOptions> copy_options(const CopyDef& c, bool from)
             else if (f == "csv") r.format = CopyFormat::csv;
             else if (f == "binary") r.format = CopyFormat::binary;
             else if (f == "json") r.format = CopyFormat::json;
-            else return at(sql_error("22023", std::format("COPY format \"{}\" not recognized", f)), o.pos);
+            else return at(sql_error("22023", std::format("COPY format \"{}\" not recognized", f)), o.pos());
         }
         else if (n == "freeze") {
             if (freeze_given) return conflict();
@@ -217,7 +215,7 @@ Expected<CopyOptions> copy_options(const CopyDef& c, bool from)
                     k == "euccn" || k == "latin9" || k == "win866") {
                     return sql_error("0A000", std::format("COPY ENCODING \"{}\" is not supported: the engine is UTF-8 only", e));
                 }
-                return at(sql_error("22023", std::format("argument to option \"{}\" must be a valid encoding name", n)), o.pos);
+                return at(sql_error("22023", std::format("argument to option \"{}\" must be a valid encoding name", n)), o.pos());
             }
         }
         else if (n == "force_array") {
@@ -229,11 +227,11 @@ Expected<CopyOptions> copy_options(const CopyDef& c, bool from)
             if (on_error_given) return conflict();
             on_error_given = true;
             LOGOS_TRY(auto s, get_string(o));
-            if (!from) return at(sql_error("22023", "COPY ON_ERROR cannot be used with COPY TO"), o.pos);
+            if (!from) return at(sql_error("22023", "COPY ON_ERROR cannot be used with COPY TO"), o.pos());
             if (ieq(s, "stop")) r.on_error = CopyOnError::stop;
             else if (ieq(s, "ignore")) r.on_error = CopyOnError::ignore;
             else if (ieq(s, "set_null")) r.on_error = CopyOnError::set_null;
-            else return at(sql_error("22023", std::format("COPY ON_ERROR \"{}\" not recognized", s)), o.pos);
+            else return at(sql_error("22023", std::format("COPY ON_ERROR \"{}\" not recognized", s)), o.pos());
         }
         else if (n == "log_verbosity") {
             if (verbosity_given) return conflict();
@@ -242,29 +240,29 @@ Expected<CopyOptions> copy_options(const CopyDef& c, bool from)
             if (ieq(s, "silent")) r.log_verbosity = CopyVerbosity::silent;
             else if (ieq(s, "default")) r.log_verbosity = CopyVerbosity::default_;
             else if (ieq(s, "verbose")) r.log_verbosity = CopyVerbosity::verbose;
-            else return at(sql_error("22023", std::format("COPY LOG_VERBOSITY \"{}\" not recognized", s)), o.pos);
+            else return at(sql_error("22023", std::format("COPY LOG_VERBOSITY \"{}\" not recognized", s)), o.pos());
         }
         else if (n == "reject_limit") {
             if (reject_given) return conflict();
             reject_given = true;
             // defGetCopyRejectLimitOption: a string as int8in reads it.
-            if (o.arg == Arg::none) return sql_error("42601", std::format("{} requires a numeric value", n));
-            if (o.arg != Arg::number && o.arg != Arg::string) {
+            if (o.arg() == Arg::none) return sql_error("42601", std::format("{} requires a numeric value", n));
+            if (o.arg() != Arg::number && o.arg() != Arg::string) {
                 return sql_error("42601", std::format("{} requires a numeric value", n));
             }
             int64_t v{};
-            auto [p, ec] = std::from_chars(o.value.data(), o.value.data() + o.value.size(), v);
-            if (ec != std::errc{} || p != o.value.data() + o.value.size()) {
-                if (o.arg == Arg::string) {
-                    return sql_error("22P02", std::format("invalid input syntax for type bigint: \"{}\"", o.value));
+            auto [p, ec] = std::from_chars(o.value().data(), o.value().data() + o.value().size(), v);
+            if (ec != std::errc{} || p != o.value().data() + o.value().size()) {
+                if (o.arg() == Arg::string) {
+                    return sql_error("22P02", std::format("invalid input syntax for type bigint: \"{}\"", o.value()));
                 }
-                return sql_error("22003", std::format("value \"{}\" is out of range for type bigint", o.value));
+                return sql_error("22003", std::format("value \"{}\" is out of range for type bigint", o.value()));
             }
             if (v <= 0) return sql_error("22023", std::format("REJECT_LIMIT ({}) must be greater than zero", v));
             r.reject_limit = v;
         }
         else {
-            return at(sql_error("42601", std::format("option \"{}\" not recognized", n)), o.pos);
+            return at(sql_error("42601", std::format("option \"{}\" not recognized", n)), o.pos());
         }
     }
 
