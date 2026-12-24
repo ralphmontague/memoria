@@ -1290,8 +1290,9 @@ private:
     {
         if (e.query() && !s_.rec && !s_.l2) return not_held("JSON_ARRAY(subquery)");
         if ((e.filter() || e.over() || !e.agg_order().empty()) && !clauses()) return not_held("a SQL/JSON aggregate");
-        if (!e.json()) return sql_error("XX000", "an SQL/JSON expression without its clauses");
-        const auto& j = *e.json();
+        const auto jp = e.json();
+        if (!jp) return sql_error("XX000", "an SQL/JSON expression without its clauses");
+        const auto& j = *jp;
         LOGOS_TRY(auto n, ir::Json::make(doc_));
         if (e.query()) {
             LOGOS_TRY(auto q, query(e.query()));

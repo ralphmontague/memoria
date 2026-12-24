@@ -399,6 +399,7 @@ TEST_CASE("sql l2: B1, every expression of the regression inputs reads back from
 
 // B3b: every query of the regression inputs, written as L2 (l3::l2_of) and read back
 // (l3::l2_query_ast), is itself: its names, targets and ranges as written, its places.
+// B3d1: so is query_ast of its reading as an L2 item.
 TEST_CASE("sql l2: B3b, every query of the regression inputs reads back from L2 as itself", "[sql][l2]")
 {
     AstParse ast_parse;
@@ -433,6 +434,15 @@ TEST_CASE("sql l2: B3b, every query of the regression inputs reads back from L2 
                 Diff d;
                 if (!d.query(&q.ast(), back->get())) {
                     broken.try_emplace(d.where, f.path().filename().string() + ": " + st);
+                    return;
+                }
+                // B3d1: the AST query_ast makes of the L2 reading is the query too.
+                auto n = ir::l3::Query::view(doc->root_object());
+                REQUIRE(n);
+                const ast::QueryP via = query_ast(QueryRef::of_l2(n->idl_map_.borrow()));
+                Diff dv;
+                if (!dv.query(&q.ast(), via.get())) {
+                    broken.try_emplace("query_ast: " + dv.where, f.path().filename().string() + ": " + st);
                     return;
                 }
                 round++;

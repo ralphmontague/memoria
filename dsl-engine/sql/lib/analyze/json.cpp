@@ -425,7 +425,8 @@ Expected<BExprP> Binder::json_returning(BExprP v, const ast::JsonClause& j)
 
 Expected<BExprP> Binder::json_ctor(ExprRef e, Scope& s)
 {
-    const auto& j = *e.json();
+    const auto jp = e.json();
+    const auto& j = *jp;
     const std::string& form = j.form;
     if (form == "json_exists" || form == "json_value" || form == "json_query") return json_func(e, s);
     if (form == "format_json") {
@@ -884,7 +885,8 @@ Expected<PlanP> Binder::json_table(RangeRef t, Scope& fs)
 Expected<BExprP> Binder::json_func(ExprRef e, Scope& s, const JsonColumnCtx* col)
 {
     using B = JsonExprSpec::B;
-    const auto& j = *e.json();
+    const auto jp = e.json();
+    const auto& j = *jp;
     const std::string& form = j.form;
     auto op = form == "json_exists" ? JsonExprSpec::Op::exists
               : form == "json_value" ? JsonExprSpec::Op::value
@@ -1117,7 +1119,7 @@ Expected<BExprP> Binder::is_json(ExprRef e, Scope& s)
     if (t != TypeId::text && t != TypeId::json && t != TypeId::jsonb) {
         return sql_error_at("42804", std::format("cannot use type {} in IS JSON predicate", tname(v->type)), e.args()[0].pos());
     }
-    const auto& k = e.json()->form;
+    const std::string k = e.json()->form;
     const int64_t kind = k == "scalar" ? 1 : k == "array" ? 2 : k == "object" ? 3 : 0;
     auto r = json_call_expr(JsonFn::is_json, SqlType{TypeId::boolean},
                             {v, constant(Value::of_int(TypeId::int4, kind), SqlType{TypeId::int4}), bool_const(e.json()->unique == 1)});

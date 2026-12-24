@@ -1,6 +1,6 @@
 # The binder reads Writ (M4)
 
-Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
+Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1 built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
 (section 3): `sql_lower` becomes the normaliser (Writ to Writ), the binder reads L2 and
 writes L3, and `ast.hpp` is removed. The decisions below were made under the standing
 instruction to choose by the recommendations; nothing is built yet.
@@ -88,7 +88,10 @@ object's tree goes through a third (L3) and back. M4's exit: one tree per parse,
 | B3a | **`QueryRef`, the binder's reading of a query** (as B2a's `ExprRef`): a query's, a FROM item's (`RangeRef`), a target's, a WITH query's and a window's fields as accessors of `ast::Query`'s names, over an AST node; `from.cpp`, `queries.cpp`, the printers and the walkers read through them. No behaviour changes. In two: B3a1 the binder (built), B3a2 the printers and the walkers (built) (`ruleutils`, `query_sql`, l3's writer, the record's check, dml's and the databases' walks). | the suite; B0's counts |
 | B3b | **L2's query forms** (`l3.logos`): what L2 needs beyond L3's `Query`: a relation by its name (`RelName`: schema, name, alias, column aliases, ONLY, place), a target as written (an alias or none, `*` and `q.*` with their places), a function in FROM by its name, a WITH query's DML (none: the AST's until B4), places on a query and its items. `l3::l2_of` writes a query, its law (B1's) reads each of the corpus's queries back as itself. | the law; the catalog's format unchanged (L2 is never stored) |
 | B3c | **`QueryRef` reads an L2 query item**, and `ExprRef` an L2 `SubLink`, an aggregate's ORDER BY and an OVER (they hold their query or window as L2). | B2c2a's law, over queries |
-| B3d | **The parse writes L2 queries** (`sql_lower` through `L2Writer`): a statement's queries and every expression with a subquery or a window are L2 items; `ast::Query` made only by what B3e moves. | the suite; B0's counts within D6 |
+| B3d | **The parse writes L2 queries** (`sql_lower` through `L2Writer`): a statement's queries and every expression with a subquery or a window are L2 items; `ast::Query` made only by what B3e moves. B2c2's order again (decided 2026-12-23): | the suite; B0's counts within D6 |
+| B3d1 | **An AST of any QueryRef** (`query_ast`, sql-ir's, query_ref.hpp): a query's parts made AST, its expressions the L2 handles they are (`ExprH::l2`), as `node_value` is of an expression; `node_value` of an L2 `SubLink`, a call with an OVER or an ORDER BY fills them by it. | B3b's law over `query_ast` of the L2 reading |
+| B3d2 | **`QueryH`**: `Stmt::query` (the parse's root query; the AST's own query fields stay `QueryP`: only makers make them, and a maker takes an L2 query in by `query_ast`) holds an AST or an L2 query with what keeps its document, as `ExprH`; `*`/`->` a `QueryRef`, `ast()` the bridge (made once by `query_ast`, for the makers). Every reader goes through `QueryRef`. | the suite; probes unchanged |
+| B3d3 | **The parse writes them**: the L2 query writer moves to sql-ir (`L2Writer`, l3's L2 path its user), `sql_lower` writes a statement's queries and its expressions' subqueries as L2 items; JSON_TABLE gets its L2 form. | the suite; B3b's law without JSON_TABLE's exception; D6 |
 | B3e | **The makers of queries** make new trees (copy and share): the views' rewrite, the hidden columns of UPDATE ... FROM and DELETE ... USING, MERGE's join, the data-modifying CTEs' rewrite, the binder's `\x01` items. | no `ast::Query` changed in place |
 | B3f | **Stored as the binder leaves them**: a view's and a function body's query written from the L2 tree with its resolutions filled (`RelName` → `RelRange`, `ColName` → `Var`, a call's `fn_rid`), not by `l3.cpp`'s writer from an AST; the writer of queries goes. | M3's laws; no `ast::Query` |
 | B4 | **DML.** INSERT, UPDATE, DELETE, MERGE, COPY get L3 items; the session's handlers read them. | no `ast::` in `lib/session/dml.cpp`, `copy.cpp` |
@@ -247,6 +250,18 @@ instructions to `std::format`: `rel_key` (the catalog's "schema/name", 16 a prep
 `std::to_chars`' digits; the keys are the same text. Prepare probes: point 152.76 → 125.06
 K, update 70.43 → 70.27 K, view 279.02 → 216.95 K, join3 647.88 → 505.37 K, insert 42.84 →
 42.67 K: against B0, −15.3%, +0.8%, −20.6%, −21.8%, −1.9%.
+
+**B3d1 as built (2026-12-23).** `query_ast(QueryRef, doc)` (query_ref.hpp, sql-ir's) makes
+the AST of an L2 query: its parts AST (`range_ast`, `exprs_ast`, `sorts_ast`, a window's
+`WindowRef::def(doc)`), its expressions the handles they are (`operand_of`: an L2 node's
+`ExprH::l2` over `doc`); an AST query's is itself, owning nothing. `node_value` of an L2
+node fills its query, OVER, ORDER BY and SQL/JSON clauses by it (declared in ast.hpp,
+defined in query_ref.hpp). `ExprRef::json()` reads an L2 `Json` item (as l3's Reader
+makes its clauses) and returns the pointer (an L2 item's clauses are made: a caller holds
+the pointer, not a reference into it). B3b's law reads each query a second way,
+`query_ast` of its L2 reading: 11445 alike. Prepare probes against the key change: point
+125.06 → 125.18 K, update 70.27 → 70.27 K, view 216.95 → 217.28 K, join3 505.37 → 506.28 K,
+insert 42.67 → 42.66 K.
 
 **B3a1 as built (2026-12-23).** `include/memoria/sql/query_ref.hpp`: `QueryRef`,
 `RangeRef` (a FROM item), `ItemRef` (a target as written), `CteRef`, `SortRef`, over the

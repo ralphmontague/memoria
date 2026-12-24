@@ -442,8 +442,9 @@ private:
     // SQL/JSON's constructors, query functions and IS JSON, as the grammar has them.
     Expected<std::string> json(ExprRef e)
     {
-        if (!e.json()) return sql_error("XX000", "an SQL/JSON expression without its clause");
-        const JsonClause& j = *e.json();
+        const auto jp = e.json();
+        if (!jp) return sql_error("XX000", "an SQL/JSON expression without its clause");
+        const JsonClause& j = *jp;
         auto upper = [](std::string w) {
             for (auto& c: w) c = char(std::toupper(uint8_t(c)));
             return w;

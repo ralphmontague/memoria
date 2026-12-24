@@ -169,8 +169,9 @@ public:
     ast::Pos pos() const noexcept { return w_ ? w_->pos : l2::num<uint32_t>(m_, l2::Pos, 0); }
 
     // The window as an ast::WindowDef (the binder's resolution makes new ones of it): an
-    // L2 item's expressions borrowed (the statement's document outlives it).
-    ast::WindowDef def() const;
+    // L2 item's expressions the handles they are, `doc` keeping them (none: borrowed, the
+    // statement's document outlives it).
+    ast::WindowDef def(const std::shared_ptr<const void>& doc = nullptr) const;
     bool is_l2() const noexcept { return !w_ && !m_.is_null(); }
     const ast::WindowDef& ast() const noexcept { return *w_; }
 
@@ -488,22 +489,164 @@ inline Exprs WindowRef::partition() const noexcept
     return w_ ? Exprs(w_->partition) : Exprs(std::initializer_list<l2::Map>{}, l2::seq(m_, 3));
 }
 
-inline ast::WindowDef WindowRef::def() const
+inline ast::WindowDef WindowRef::def(const std::shared_ptr<const void>& doc) const
 {
     if (w_) [[likely]] return *w_;
     ast::WindowDef d;
-    for (ExprRef x: partition()) d.partition.push_back(borrowed(x));
-    for (const SortRef o: order()) d.order.push_back(ast::OrderItem{borrowed(o.expr()), o.desc(), o.nulls()});
+    for (ExprRef x: partition()) d.partition.push_back(operand_of(x, doc));
+    for (const SortRef o: order()) d.order.push_back(ast::OrderItem{operand_of(o.expr(), doc), o.desc(), o.nulls()});
     d.mode = mode();
     const Bound s = start(), e = end();
-    d.start = ast::FrameBound{s.kind, borrowed(s.n), s.pos};
-    d.end = ast::FrameBound{e.kind, borrowed(e.n), e.pos};
+    d.start = ast::FrameBound{s.kind, operand_of(s.n, doc), s.pos};
+    d.end = ast::FrameBound{e.kind, operand_of(e.n, doc), e.pos};
     d.exclude = exclude();
     d.between = between();
     d.ref = std::string(ref());
     d.bare = bare();
     d.pos = pos();
     return d;
+}
+
+// ---- M4 B3d1: the AST of what a QueryRef reads (an L2 item's: for the makers, the
+// bridges), as node_value is of an expression: its parts made AST, its expressions the
+// handles they are (an L2 node's ExprH::l2 over `doc`; none: borrowed, another keeps the
+// document). An AST query's is itself, owning nothing.
+inline ast::QueryP query_ast(QueryRef q, const std::shared_ptr<const void>& doc = nullptr);
+
+inline std::vector<ExprH> exprs_ast(Exprs xs, const std::shared_ptr<const void>& doc)
+{
+    std::vector<ExprH> r;
+    r.reserve(xs.size());
+    for (ExprRef x: xs) r.push_back(operand_of(x, doc));
+    return r;
+}
+
+inline std::vector<ast::OrderItem> sorts_ast(Sorts xs, const std::shared_ptr<const void>& doc)
+{
+    std::vector<ast::OrderItem> r;
+    r.reserve(xs.size());
+    for (const SortRef o: xs) r.push_back(ast::OrderItem{operand_of(o.expr(), doc), o.desc(), o.nulls()});
+    return r;
+}
+
+inline ast::TableRefP range_ast(RangeRef t, const std::shared_ptr<const void>& doc)
+{
+    if (!t) return nullptr;
+    if (!t.is_l2()) return ast::TableRefP(ast::TableRefP{}, const_cast<ast::TableRef*>(&t.ast()));   // aliasing, owning nothing
+    auto r = std::make_shared<ast::TableRef>();
+    r->kind = t.kind();
+    r->pos = t.pos();
+    r->name_end = t.name_end();
+    r->schema = t.schema();
+    r->name = t.name();
+    r->alias = t.alias();
+    r->col_aliases = t.col_aliases().strings();
+    if (t.query()) r->query = query_ast(t.query(), doc);
+    r->join = t.join();
+    r->left = range_ast(t.left(), doc);
+    r->right = range_ast(t.right(), doc);
+    r->on = operand_of(t.on(), doc);
+    r->using_cols = t.using_cols().strings();
+    r->natural = t.natural();
+    r->lateral = t.lateral();
+    r->args = exprs_ast(t.args(), doc);
+    r->arg_names = t.arg_names().strings();
+    r->arg_name_pos = t.arg_name_pos();
+    r->variadic = t.variadic();
+    r->ordinality = t.ordinality();
+    r->only = t.only();
+    r->jtable = t.jtable();
+    r->col_defs = t.col_defs();
+    r->has_col_defs = t.has_col_defs();
+    r->col_defs_pos = t.col_defs_pos();
+    return r;
+}
+
+inline ast::QueryP query_ast(QueryRef q, const std::shared_ptr<const void>& doc)
+{
+    if (!q) return nullptr;
+    if (!q.is_l2()) return ast::QueryP(ast::QueryP{}, const_cast<ast::Query*>(&q.ast()));   // aliasing, owning nothing
+    auto r = std::make_shared<ast::Query>();
+    r->op = q.op();
+    r->all = q.all();
+    r->left = query_ast(q.left(), doc);
+    r->right = query_ast(q.right(), doc);
+    r->is_values = q.is_values();
+    for (const Exprs row: q.values()) r->values.push_back(exprs_ast(row, doc));
+    r->distinct = q.distinct();
+    r->distinct_on = exprs_ast(q.distinct_on(), doc);
+    for (const ItemRef it: q.items()) r->items.push_back(ast::SelectItem{operand_of(it.expr(), doc), it.alias(), it.star(), it.star_qual(), it.pos()});
+    for (const RangeRef t: q.from()) r->from.push_back(range_ast(t, doc));
+    r->where = operand_of(q.where(), doc);
+    r->group = exprs_ast(q.group(), doc);
+    r->grouping_sets = q.grouping_sets();
+    r->having = operand_of(q.having(), doc);
+    for (const WindowRef w: q.windows()) r->windows.emplace_back(std::string(w.name()), std::make_shared<ast::WindowDef>(w.def(doc)));
+    r->order = sorts_ast(q.order(), doc);
+    r->limit = operand_of(q.limit(), doc);
+    r->offset = operand_of(q.offset(), doc);
+    r->with_ties = q.with_ties();
+    for (const CteRef c: q.with()) r->with.push_back(ast::Cte{std::string(c.name()), c.cols().strings(), query_ast(c.query(), doc), c.dml(), c.pos()});
+    r->recursive = q.recursive();
+    r->locking = q.locking();
+    r->pos = q.pos();
+    return r;
+}
+
+// An L2 JsonFormat's, JsonBehavior's reading.
+inline ast::JsonFormat json_format_of_l2(l2::Map f)
+{
+    ast::JsonFormat r;
+    if (f.is_null()) return r;
+    r.json = l2::has(f, 1);
+    r.encoding = std::string(l2::str(f, 2));
+    r.pos = l2::num<uint32_t>(f, l2::Pos, 0);
+    r.enc_pos = l2::num<uint32_t>(f, 43, 0);
+    return r;
+}
+inline ast::JsonClause::Behavior json_behavior_of_l2(l2::Map b)
+{
+    ast::JsonClause::Behavior r;
+    if (b.is_null()) return r;
+    r.kind = std::string(l2::str(b, 1));
+    r.def = l2::num<int32_t>(b, 2, -1);
+    r.pos = l2::num<uint32_t>(b, l2::Pos, 0);
+    return r;
+}
+
+inline std::shared_ptr<ast::JsonClause> ExprRef::json() const
+{
+    if (e_) [[likely]] return e_->json;
+    if (code() != l2::code::Json) return nullptr;
+    // As l3.cpp's Reader makes it (B1's law holds the two alike).
+    auto j = std::make_shared<ast::JsonClause>();
+    j->form = std::string(l2::str(m_, 2));
+    if (l2::has(m_, 5)) {
+        const auto fs = l2::seq(m_, 5);
+        for (uint64_t i = 0; i < fs.size(); i++) j->formats.push_back(json_format_of_l2(l2::at(fs, i)));
+    }
+    else {
+        j->formats.assign(l2::seq(m_, 3).size(), ast::JsonFormat{});
+    }
+    j->format = json_format_of_l2(l2::opt_child(m_, 6));
+    j->absent = int8_t(l2::num<int32_t>(m_, 7, -1));
+    j->unique = int8_t(l2::num<int32_t>(m_, 8, -1));
+    if (l2::has(m_, 9)) {
+        j->returning = true;
+        j->ret = type_name_of_l2(l2::child(m_, 9));
+    }
+    j->ret_pos = l2::num<uint32_t>(m_, 43, 0);
+    j->ret_format = json_format_of_l2(l2::opt_child(m_, 10));
+    if (l2::has(m_, 11)) {
+        const auto ns = l2::seq(m_, 11);
+        for (uint64_t i = 0; i < ns.size(); i++) j->names.emplace_back(l2::str(l2::at(ns, i), 1));
+    }
+    j->wrapper = int8_t(l2::num<int32_t>(m_, 12, -1));
+    j->quotes = int8_t(l2::num<int32_t>(m_, 13, -1));
+    j->on_empty = json_behavior_of_l2(l2::opt_child(m_, 14));
+    j->on_error = json_behavior_of_l2(l2::opt_child(m_, 15));
+    j->column = std::string(l2::str(m_, 16));
+    return j;
 }
 
 // ExprRef's parts that are these (ast.hpp declares them).
@@ -533,6 +676,18 @@ inline Sorts ExprRef::agg_order() const noexcept
         case l2::code::Json: return Sorts(l2::seq(m_, 18));
         default: return Sorts();
     }
+}
+
+// node_value (ast.hpp declares it): an L2 node's query, OVER and ORDER BY made AST too.
+inline ast::Expr node_value(ExprRef r, const std::shared_ptr<const void>& doc)
+{
+    if (!r.is_l2()) return r.ast();
+    ast::Expr e = node_value_plain(r, doc);
+    if (const QueryRef q = r.query()) e.query = query_ast(q, doc);
+    if (const WindowRef w = r.over()) e.over = std::make_shared<ast::WindowDef>(w.def(doc));
+    e.agg_order = sorts_ast(r.agg_order(), doc);
+    e.json = r.json();
+    return e;
 }
 
 }   // namespace memoria::sql

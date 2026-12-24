@@ -260,7 +260,9 @@ public:
     bool sql_syntax() const noexcept;
     WindowRef over() const noexcept;
     ExprRef filter() const noexcept;
-    const std::shared_ptr<ast::JsonClause>& json() const noexcept;
+    // An AST node's clauses, or those an L2 Json item holds (made: hold the pointer, not a
+    // reference into it).
+    std::shared_ptr<ast::JsonClause> json() const;
     Sorts agg_order() const noexcept;
     bool within_group() const noexcept;
     std::vector<std::string> arg_names() const;
@@ -605,11 +607,6 @@ inline ExprRef ExprRef::filter() const noexcept
     if (e_) [[likely]] return ExprRef(e_->filter);
     return code() == l2::code::Func ? opt(m_, 9) : ExprRef();
 }
-inline const std::shared_ptr<ast::JsonClause>& ExprRef::json() const noexcept
-{
-    static const std::shared_ptr<ast::JsonClause> none;
-    return e_ ? e_->json : none;
-}
 inline bool ExprRef::within_group() const noexcept { return e_ ? e_->within_group : code() == l2::code::Func && l2::has(m_, 12); }
 inline std::vector<std::string> ExprRef::arg_names() const
 {
@@ -670,10 +667,12 @@ inline ExprH ExprH::operand(ExprRef c) const
 
 // e's node as an ast::Expr by value, its operands the handles they are (an L2 item's read
 // by its ExprRef: B2c3a's copies, ExprBuilder's with_* and copy), `doc` keeping an L2
-// node's operands (none: another keeps them, the binder's statement).
-inline ast::Expr node_value(ExprRef r, const std::shared_ptr<const void>& doc = nullptr)
+// node's operands (none: another keeps them, the binder's statement). B3d1: an L2 node's
+// query, OVER and ORDER BY made AST (query_ref.hpp's query_ast), their expressions the
+// handles they are.
+inline ast::Expr node_value(ExprRef r, const std::shared_ptr<const void>& doc = nullptr);
+inline ast::Expr node_value_plain(ExprRef r, const std::shared_ptr<const void>& doc)
 {
-    if (!r.is_l2()) return r.ast();
     ast::Expr e;
     e.kind = r.kind();
     e.pos = r.pos();
