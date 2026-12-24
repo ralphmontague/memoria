@@ -290,10 +290,12 @@ Expected<void> create_type(Prepared& p)
 {
     auto& st = *p.engine->st;
     const Stmt& s = *p.stmt;
-    LOGOS_TRY(uint64_t schema, creation_schema(st, s, false));
-    if (st.catalog().user_type_in(schema, s.name) || st.catalog().table(rel_key(schema, s.name)) || st.catalog().view(rel_key(schema, s.name))
-        || type_of_name(s.name, -1, -1)) {
-        return sql_error("42710", std::format("type \"{}\" already exists", s.name));
+    const TypeDefRef d(s);   // B5d
+    const auto d_columns = d.columns();
+    LOGOS_TRY(uint64_t schema, creation_schema(st, d, false));
+    if (st.catalog().user_type_in(schema, d.name()) || st.catalog().table(rel_key(schema, d.name())) || st.catalog().view(rel_key(schema, d.name()))
+        || type_of_name(d.name(), -1, -1)) {
+        return sql_error("42710", std::format("type \"{}\" already exists", d.name()));
     }
     LOGOS_TRY(auto u, user_type_of(s, &st.catalog()));
     u->schema = schema;
@@ -304,7 +306,7 @@ Expected<void> create_type(Prepared& p)
     if (u->kind == 'd') { LOGOS_TRY_VOID(check_domain(st, *u)); }
     if (u->kind == 'r') {
         // G14: subtype_diff names a function (subtype, subtype) (findRangeSubtypeDiffFunction).
-        for (const auto& c: s.columns) {
+        for (const auto& c: d_columns) {
             if (c.name != "subtype_diff") continue;
             std::string_view fs, fn = c.type.name;
             if (const auto dot = fn.rfind('.'); dot != std::string_view::npos) {
@@ -342,8 +344,8 @@ Expected<void> create_type(Prepared& p)
         // G14: its multirange's name (makeMultirangeTypeName's when not given), free.
         const bool given = !u->mr_name.empty();
         if (!given) {
-            const auto at = s.name.find("range");
-            u->mr_name = at == std::string::npos ? s.name + "_multirange" : s.name.substr(0, at) + "multi" + s.name.substr(at);
+            const auto at = d.name().find("range");
+            u->mr_name = at == std::string::npos ? std::string(d.name()) + "_multirange" : std::string(d.name().substr(0, at)) + "multi" + std::string(d.name().substr(at));
         }
         u->mr_schema = schema;
         if (!u->mr_schema_name.empty()) {
@@ -351,7 +353,7 @@ Expected<void> create_type(Prepared& p)
             if (!mo) return sql_error("3F000", std::format("schema \"{}\" does not exist", u->mr_schema_name));
             u->mr_schema = *mo;
         }
-        if (u->mr_name == s.name || st.catalog().user_type_in(u->mr_schema, u->mr_name) || st.catalog().table(rel_key(u->mr_schema, u->mr_name))
+        if (u->mr_name == d.name() || st.catalog().user_type_in(u->mr_schema, u->mr_name) || st.catalog().table(rel_key(u->mr_schema, u->mr_name))
             || st.catalog().view(rel_key(u->mr_schema, u->mr_name)) || type_of_name(u->mr_name, -1, -1)) {
             const auto t = type_of_name(u->mr_name, -1, -1);
             // A built-in's name as PostgreSQL's catalog has it (int: int4).
@@ -372,7 +374,7 @@ Expected<void> create_type(Prepared& p)
             }
             if (given) return sql_error("42710", std::format("type \"{}\" already exists", shown));
             return sql_error_detail_hint("42710", std::format("type \"{}\" already exists", shown),
-                                         std::format("Failed while creating a multirange type for type \"{}\".", s.name),
+                                         std::format("Failed while creating a multirange type for type \"{}\".", d.name()),
                                          "You can manually specify a multirange type name using the \"multirange_type_name\" attribute.");
         }
     }
@@ -383,55 +385,57 @@ Expected<void> alter_type(Prepared& p)
 {
     auto& st = *p.engine->st;
     const Stmt& s = *p.stmt;
-    auto old = st.catalog().user_type_named(s.schema, s.name);
+    const TypeDefRef d(s);   // B5d
+    const std::vector<std::string> d_values = d.values().strings();
+    auto old = st.catalog().user_type_named(d.schema(), d.name());
     if (!old) {
-        if (!s.schema.empty() && !st.catalog().schema_oid(s.schema)) return sql_error("3F000", std::format("schema \"{}\" does not exist", s.schema));
-        return sql_error("42704", std::format("type \"{}\" does not exist", SessionCatalog::shown(s.schema, s.name)));
+        if (!d.schema().empty() && !st.catalog().schema_oid(d.schema())) return sql_error("3F000", std::format("schema \"{}\" does not exist", d.schema()));
+        return sql_error("42704", std::format("type \"{}\" does not exist", SessionCatalog::shown(d.schema(), d.name())));
     }
-    if (s.alter_op.ends_with("_attribute")) {   // H-R3
+    if (d.alter_op().ends_with("_attribute")) {   // H-R3
         // PostgreSQL's: the type's relation looked up (an enum, a domain have none).
         if (old->kind != 'c') return sql_error("42P01", std::format("relation \"{}\" does not exist", old->name));
         return alter_composite(p, old, s);
     }
-    if ((s.object_kind == "domain") != (old->kind == 'd')) {
+    if ((d.object_kind() == "domain") != (old->kind == 'd')) {
         if (old->kind == 'd') return sql_error("42809", std::format("\"{}\" is a domain", old->name));
         return sql_error("42809", std::format("{} is not a domain", old->name));
     }
     auto u = std::make_shared<UserType>(*old);
     if (old->kind == 'd') {
         // G3b: ALTER DOMAIN.
-        if (s.alter_op == "drop_constraint" && s.if_exists
-            && std::ranges::none_of(old->checks, [&](const UserType::Check& c) { return c.name == s.target; })) {
-            notice(p, "00000", std::format("constraint \"{}\" of domain \"{}\" does not exist, skipping", s.target, old->name));
+        if (d.alter_op() == "drop_constraint" && d.if_exists()
+            && std::ranges::none_of(old->checks, [&](const UserType::Check& c) { return c.name == d.target(); })) {
+            notice(p, "00000", std::format("constraint \"{}\" of domain \"{}\" does not exist, skipping", d.target(), old->name));
             return {};
         }
         LOGOS_TRY_VOID(apply_alter_type(*u, s));
-        if (s.alter_op == "add" || s.alter_op == "set_default") { LOGOS_TRY_VOID(check_domain(st, *u)); }
-        if (s.alter_op == "set_not_null" && !old->not_null) { LOGOS_TRY_VOID(domain_rows(p, *u, nullptr)); }
-        if ((s.alter_op == "add" && !s.not_valid) || s.alter_op == "validate") {
-            const auto& c = s.alter_op == "add" ? u->checks.back()
-                                                : *std::ranges::find_if(u->checks, [&](const UserType::Check& x) { return x.name == s.target; });
+        if (d.alter_op() == "add" || d.alter_op() == "set_default") { LOGOS_TRY_VOID(check_domain(st, *u)); }
+        if (d.alter_op() == "set_not_null" && !old->not_null) { LOGOS_TRY_VOID(domain_rows(p, *u, nullptr)); }
+        if ((d.alter_op() == "add" && !d.not_valid()) || d.alter_op() == "validate") {
+            const auto& c = d.alter_op() == "add" ? u->checks.back()
+                                                : *std::ranges::find_if(u->checks, [&](const UserType::Check& x) { return x.name == d.target(); });
             LOGOS_TRY_VOID(domain_rows(p, *u, c.expr));
         }
         return st.redefine_type(std::move(u));
     }
-    if (s.alter_op == "add_value" && s.if_not_exists && u->labels.end() != std::ranges::find_if(u->labels, [&](const auto& x) {
-            return x.second == s.values.at(0);
+    if (d.alter_op() == "add_value" && d.if_not_exists() && u->labels.end() != std::ranges::find_if(u->labels, [&](const auto& x) {
+            return x.second == d_values.at(0);
         })) {
-        notice(p, "42710", std::format("enum label \"{}\" already exists, skipping", s.values.at(0)));
+        notice(p, "42710", std::format("enum label \"{}\" already exists, skipping", d_values.at(0)));
         return {};
     }
     LOGOS_TRY_VOID(apply_alter_type(*u, s));
-    if (s.alter_op == "add_value") {   // H-R3
-        if (!u->fresh) u->pending.insert(s.values.at(0));
+    if (d.alter_op() == "add_value") {   // H-R3
+        if (!u->fresh) u->pending.insert(d_values.at(0));
         st.enums_pending = true;
     }
-    if (s.alter_op != "rename_value") return st.redefine_type(std::move(u));
+    if (d.alter_op() != "rename_value") return st.redefine_type(std::move(u));
     // The labels are in the values (enum.hpp): the tables with a column that
     // holds the type (its array, a composite of it: H-R3) rewritten, the
     // label's key kept.
-    const auto label = std::ranges::find_if(old->labels, [&](const auto& x) { return x.second == s.values.at(0); });
-    const std::string from = enum_value(label->first, label->second), to = enum_value(label->first, s.target);
+    const auto label = std::ranges::find_if(old->labels, [&](const auto& x) { return x.second == d_values.at(0); });
+    const std::string from = enum_value(label->first, label->second), to = enum_value(label->first, d.target());
     return rewrite_typed(st, TypeId::enum_, old->mod, [&](Value& v, TextPool& pool) {
         if (v.s == from) v.s = pool.keep(to);
     }, [&] { return st.redefine_type(std::move(u)); });
@@ -455,6 +459,7 @@ std::string composite_sql(const Storage& st, const UserType& u)
 // NULL, a dropped one is gone).
 Expected<void> alter_composite(Prepared& p, const std::shared_ptr<const UserType>& old, const Stmt& s)
 {
+    const TypeDefRef d(s);   // B5d
     auto& st = *p.engine->st;
     auto u = std::make_shared<UserType>(*old);
     std::vector<std::string> skipped;
@@ -463,7 +468,7 @@ Expected<void> alter_composite(Prepared& p, const std::shared_ptr<const UserType
     for (const auto& n: skipped) notice(p, "00000", std::format("column \"{}\" of relation \"{}\" does not exist, skipping", n, old->name));
     std::vector<const Stmt*> cmds{&s};
     for (const auto& m: s.more) cmds.push_back(m.get());
-    if (std::ranges::any_of(cmds, [](const Stmt* c) { return c->alter_op == "type_attribute"; })) {
+    if (std::ranges::any_of(cmds, [](const Stmt* c) { return TypeDefRef(*c).alter_op() == "type_attribute"; })) {
         // find_composite_type_dependencies: a column that holds the type.
         std::vector<TypeDependent> deps;
         type_dependents(st, *old, deps);
@@ -492,18 +497,19 @@ Expected<void> alter_composite(Prepared& p, const std::shared_ptr<const UserType
         names.push_back(old->attrs[i].name);
         origin.push_back(int(i));
     }
-    for (const Stmt* c: cmds) {
-        auto at = std::ranges::find(names, c->column);
-        if (c->alter_op == "add_attribute") {
-            names.push_back(c->column);
+    for (const Stmt* cs: cmds) {
+        const TypeDefRef c(*cs);   // B5d
+        auto at = std::ranges::find(names, c.column());
+        if (c.alter_op() == "add_attribute") {
+            names.emplace_back(c.column());
             origin.push_back(-1);
         }
-        else if (c->alter_op == "drop_attribute" && at != names.end()) {
+        else if (c.alter_op() == "drop_attribute" && at != names.end()) {
             origin.erase(origin.begin() + (at - names.begin()));
             names.erase(at);
         }
-        else if (c->alter_op == "rename_attribute" && at != names.end()) {
-            *at = c->target;
+        else if (c.alter_op() == "rename_attribute" && at != names.end()) {
+            *at = c.target();
         }
     }
     bool same = origin.size() == old->attrs.size();
@@ -526,20 +532,21 @@ Expected<void> drop_types(Prepared& p, Ctx& ctx)
 {
     auto& st = *p.engine->st;
     const Stmt& s = *p.stmt;
-    const bool domains = s.object_kind == "domain";
+    const TypeDefRef d(s);   // B5d
+    const bool domains = d.object_kind() == "domain";
     std::vector<std::shared_ptr<const UserType>> drop;
-    for (size_t i = 0; i < s.names.size(); i++) {
-        auto u = st.catalog().user_type_named(s.schemas[i], s.names[i]);
+    for (size_t i = 0; i < d.names().size(); i++) {
+        auto u = st.catalog().user_type_named(d.schemas()[i], d.names()[i]);
         if (!u) {
-            const auto [what, code] = drop_missing(st, domains ? "type" : "type", s.schemas[i], s.names[i], "42704");
-            if (s.if_exists) {
+            const auto [what, code] = drop_missing(st, domains ? "type" : "type", d.schemas()[i], d.names()[i], "42704");
+            if (d.if_exists()) {
                 notice(p, "00000", std::format("{}, skipping", what));
                 continue;
             }
             return sql_error(code, what);
         }
-        if (u->kind == 'r' && s.names[i] != u->name) {   // G14: a range's multirange
-            return sql_error_detail_hint("2BP01", std::format("cannot drop type {} because type {} requires it", s.names[i], u->name), "",
+        if (u->kind == 'r' && d.names()[i] != u->name) {   // G14: a range's multirange
+            return sql_error_detail_hint("2BP01", std::format("cannot drop type {} because type {} requires it", d.names()[i], u->name), "",
                                          std::format("You can drop type {} instead.", u->name));
         }
         if (domains && u->kind != 'd') return sql_error("42809", std::format("\"{}\" is not a domain", u->name));
@@ -556,7 +563,7 @@ Expected<void> drop_types(Prepared& p, Ctx& ctx)
             if (!dropped) lines.push_back(d.line);
         }
         if (lines.empty()) continue;
-        if (!s.cascade) {
+        if (!d.cascade()) {
             std::string detail;
             for (const auto& l: lines) detail += (detail.empty() ? "" : "\n") + l;
             return sql_error_detail_hint("2BP01", std::format("cannot drop type {} because other objects depend on it", u->name),

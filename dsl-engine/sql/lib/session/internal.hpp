@@ -1368,6 +1368,10 @@ inline Expected<uint64_t> creation_schema(Storage& st, NamedRef s, bool temp, bo
 {
     return creation_schema(st, CreationName{std::string(s.schema()), std::string(s.name()), s.name_pos()}, temp, implied);
 }
+inline Expected<uint64_t> creation_schema(Storage& st, TypeDefRef s, bool temp, bool implied = false)   // B5d
+{
+    return creation_schema(st, CreationName{std::string(s.schema()), std::string(s.name()), s.name_pos()}, temp, implied);
+}
 void keep_on_commit(Storage& st, const Stmt& s, const Table& t);
 // ---- partitions.cpp
 

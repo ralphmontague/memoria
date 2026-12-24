@@ -305,11 +305,15 @@ Expected<void> ownership_checks(Prepared& p)
             return rel(s.schema, s.name);
         case SK::create_index:
             return rel(s.table_schema, s.table);
-        case SK::drop_type:
-            for (size_t i = 0; i < s.names.size(); i++) { LOGOS_TRY_VOID(type(i < s.schemas.size() ? s.schemas[i] : std::string(), s.names[i], true)); }
+        case SK::drop_type: {   // B5d
+            const TypeDefRef d(s);
+            for (size_t i = 0; i < d.names().size(); i++) {
+                LOGOS_TRY_VOID(type(i < d.schemas().size() ? std::string(d.schemas()[i]) : std::string(), std::string(d.names()[i]), true));
+            }
             return {};
-        case SK::alter_type:
-            return type(s.schema, s.name);
+        }
+        case SK::alter_type:   // B5d
+            return type(std::string(TypeDefRef(s).schema()), std::string(TypeDefRef(s).name()));
         case SK::drop_schema:   // B5b
             for (const std::string& n: NamedRef(s).names().strings()) {
                 if (auto o = st.catalog().schema_oid(n)) { LOGOS_TRY_VOID(must_own(e, *o, "schema", n)); }
@@ -386,9 +390,10 @@ Expected<void> run_role_stmt(Prepared& p, Ctx& ctx)
                                              "Only roles with the SUPERUSER attribute may alter settings globally.", "");
             }
             uint32_t oid = 0;
-            if (!p.stmt->inner->target.empty()) {
-                auto o = database_oid_named(e, p.stmt->inner->target);
-                if (!o) return sql_error("3D000", std::format("database \"{}\" does not exist", p.stmt->inner->target));
+            // CL5: IN DATABASE's, the SET's (an L2 item since B5a).
+            if (const std::string db(UtilRef(*p.stmt->inner).target()); !db.empty()) {
+                auto o = database_oid_named(e, db);
+                if (!o) return sql_error("3D000", std::format("database \"{}\" does not exist", db));
                 oid = *o;
             }
             auto old = st.catalog().db_attrs(oid);
@@ -1619,11 +1624,12 @@ Expected<void> creation_checks(Prepared& p)
             for (const auto& fk: s.fkeys) { LOGOS_TRY_VOID(references(fk)); }
             return {};
         }
-        case SK::create_type: case SK::create_function: {
-            LOGOS_TRY_VOID(in_schema(s.schema, 0));
-            if (s.kind == SK::create_type && s.object_kind == "range") {
+        case SK::create_type: {   // B5d
+            const TypeDefRef d(s);
+            LOGOS_TRY_VOID(in_schema(std::string(d.schema()), 0));
+            if (d.object_kind() == "range") {
                 // G14: its multirange's schema too.
-                for (const auto& c: s.columns) {
+                for (const auto& c: d.columns()) {
                     const auto dot = c.type.name.rfind('.');
                     if (c.name == "multirange_type_name" && dot != std::string::npos) {
                         LOGOS_TRY_VOID(in_schema(c.type.name.substr(0, dot), 0));
@@ -1632,6 +1638,8 @@ Expected<void> creation_checks(Prepared& p)
             }
             return {};
         }
+        case SK::create_function:
+            return in_schema(s.schema, 0);
         case SK::create_schema:
             if (has(db_rid(st.catalog().database_oid()), 'd', priv::create)) return {};
             return sql_error("42501", std::format("permission denied for database {}", database_name(st)));

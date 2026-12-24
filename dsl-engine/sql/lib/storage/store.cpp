@@ -917,7 +917,7 @@ Expected<void> Storage::Impl::load()
             return u;
         };
         std::shared_ptr<UserType> u;
-        if (o.def && stmts[0]->object_kind == "domain") {
+        if (o.def && TypeDefRef(*stmts[0]).object_kind() == "domain") {   // B5d
             // S4 (docs/sql-stored-expressions-design.md): a domain by its definition.
             u = std::make_shared<UserType>();
             u->name = o.name;

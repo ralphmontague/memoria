@@ -493,9 +493,9 @@ std::string command_tag(const Stmt& s, int64_t changes, int64_t rows, bool was_a
         case SK::create_sequence: return "CREATE SEQUENCE";
         case SK::alter_sequence: return "ALTER SEQUENCE";
         case SK::drop_sequence: return "DROP SEQUENCE";
-        case SK::create_type: return s.object_kind == "domain" ? "CREATE DOMAIN" : "CREATE TYPE";
-        case SK::alter_type: return s.object_kind == "domain" ? "ALTER DOMAIN" : "ALTER TYPE";
-        case SK::drop_type: return s.object_kind == "domain" ? "DROP DOMAIN" : "DROP TYPE";
+        case SK::create_type: return TypeDefRef(s).object_kind() == "domain" ? "CREATE DOMAIN" : "CREATE TYPE";
+        case SK::alter_type: return TypeDefRef(s).object_kind() == "domain" ? "ALTER DOMAIN" : "ALTER TYPE";
+        case SK::drop_type: return TypeDefRef(s).object_kind() == "domain" ? "DROP DOMAIN" : "DROP TYPE";
         case SK::create_function: return s.fn && s.fn->kind == 'p' ? "CREATE PROCEDURE" : "CREATE FUNCTION";
         case SK::create_trigger: return "CREATE TRIGGER";
         case SK::drop_trigger: return "DROP TRIGGER";

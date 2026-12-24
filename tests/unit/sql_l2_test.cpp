@@ -1817,3 +1817,105 @@ TEST_CASE("sql l2: B5c, GrantRef reads a role's and a grant's statement", "[sql]
     CHECK(dr.if_exists());
     CHECK(dr.names().size() == 2);
 }
+
+// B5d: a type's or a domain's statement is a TypeDef item (lib/ir/l3.logos); TypeDefRef reads it.
+static_assert(!Addressable<TypeDefRef>);
+
+TEST_CASE("sql l2: B5d, every type and domain statement of the regression inputs a TypeDef item", "[sql][l2]")
+{
+    static_assert(l2::code::TypeDef == ir::l3::TypeDef::idl_code, "TypeDefRef's L2 code is lib/ir/l3.logos's");
+    size_t stmts = 0, columns = 0, checks = 0;
+    std::map<std::string, size_t> kinds;
+    std::map<std::string, std::string> broken;
+    std::function<void(const ast::Stmt&, const std::string&)> check = [&](const ast::Stmt& s, const std::string& where) {
+        for (const auto& m: s.more) {
+            if (m) check(*m, where);   // ALTER TYPE's further commands
+        }
+        if (!is_type_def(s.kind)) return;
+        stmts++;
+        if (!s.item || s.item.m.schema_type_code() != l2::code::TypeDef) {
+            broken.try_emplace("not an item", where);
+            return;
+        }
+        const TypeDefRef d(s);
+        kinds[std::string(d.object_kind())]++;
+        columns += d.columns().size();
+        checks += d.checks().size();
+        if (!s.name.empty() || !s.names.empty() || !s.values.empty() || !s.columns.empty() || !s.checks.empty()
+            || !s.object_kind.empty() || !s.alter_op.empty() || !s.column.empty()) {
+            broken.try_emplace("AST fields kept", where);
+        }
+    };
+    for (const auto& f: std::filesystem::directory_iterator(MEMORIA_PGDIFF_INPUTS)) {
+        if (f.path().extension() != ".sql") continue;
+        std::ifstream in(f.path());
+        std::stringstream ss;
+        ss << in.rdbuf();
+        for (const auto& st: sql_corpus::statements(ss.str())) {
+            auto parsed = parse_sql(st);
+            if (!parsed) continue;
+            for (const auto& s: *parsed) {
+                if (s) check(*s, f.path().filename().string() + ": " + st);
+            }
+        }
+    }
+    std::string bad;
+    for (const auto& [why, st]: broken) bad += "\n  " + why + ": " + st.substr(0, 200);
+    INFO("broken:" << bad);
+    CHECK(broken.empty());
+    CHECK(stmts > 300);
+    CHECK(columns > 100);
+    CHECK(checks > 20);
+    WARN("sql l2 B5d: " << stmts << " type and domain statements (" << kinds.size() << " object kinds, " << columns << " columns, "
+                        << checks << " checks), every one a TypeDef item");
+}
+
+TEST_CASE("sql l2: B5d, TypeDefRef reads a type's and a domain's statement", "[sql][l2]")
+{
+    auto parsed = parse_sql("CREATE TYPE s.mood AS ENUM ('sad', 'ok');\n"
+                            "CREATE TYPE pt AS (x float8, y numeric(10, 2) COLLATE \"C\");\n"
+                            "CREATE DOMAIN pos AS int NOT NULL DEFAULT 1 CONSTRAINT p CHECK (VALUE > 0);\n"
+                            "ALTER TYPE pt ADD ATTRIBUTE z int, DROP ATTRIBUTE IF EXISTS x;\n"
+                            "ALTER DOMAIN pos ADD CONSTRAINT q CHECK (VALUE < 9) NOT VALID;\n"
+                            "DROP DOMAIN IF EXISTS pos, s.d CASCADE");
+    if (!parsed) FAIL(sql_message(parsed.error()));
+    REQUIRE(parsed->size() == 6);
+    const TypeDefRef e(*(*parsed)[0]);
+    CHECK(e.schema() == "s");
+    CHECK(e.name() == "mood");
+    CHECK(e.object_kind() == "enum");
+    CHECK(e.values().strings() == std::vector<std::string>{"sad", "ok"});
+    const TypeDefRef c(*(*parsed)[1]);
+    const auto cs = c.columns();
+    REQUIRE(cs.size() == 2);
+    CHECK(cs[1].name == "y");
+    CHECK(cs[1].type.m1 == 10);
+    CHECK(cs[1].type.m2 == 2);
+    CHECK(cs[1].type.collation == "C");
+    const TypeDefRef d(*(*parsed)[2]);
+    CHECK(d.object_kind() == "domain");
+    const auto dc = d.columns();
+    REQUIRE(dc.size() == 1);
+    CHECK(dc[0].not_null);
+    REQUIRE(dc[0].default_);
+    CHECK(dc[0].default_.ref().kind() == ast::EK::literal);
+    const auto ck = d.checks();
+    REQUIRE(ck.size() == 1);
+    CHECK(ck[0].name == "p");
+    REQUIRE(ck[0].expr);
+    CHECK(ck[0].expr.ref().kind() == ast::EK::binary);
+    const ast::Stmt& at = *(*parsed)[3];
+    CHECK(TypeDefRef(at).alter_op() == "add_attribute");
+    CHECK(TypeDefRef(at).column() == "z");
+    REQUIRE(at.more.size() == 1);
+    CHECK(TypeDefRef(*at.more[0]).alter_op() == "drop_attribute");
+    CHECK(TypeDefRef(*at.more[0]).if_exists());
+    const TypeDefRef ad(*(*parsed)[4]);
+    CHECK(ad.alter_op() == "add");
+    CHECK(ad.not_valid());
+    CHECK(ad.checks().at(0).name == "q");
+    const TypeDefRef dd(*(*parsed)[5]);
+    CHECK(dd.names().strings() == std::vector<std::string>{"pos", "d"});
+    CHECK(dd.if_exists());
+    CHECK(dd.cascade());
+}

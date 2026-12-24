@@ -1298,15 +1298,19 @@ Expected<void> apply_alter(Table& t, const Stmt& s, const TypeScope* scope)
 
 Expected<std::shared_ptr<UserType>> user_type_of(const Stmt& s, const TypeScope* scope)
 {
+    const TypeDefRef d(s);   // B5d
+    const std::vector<std::string> d_values = d.values().strings();
+    const auto d_columns = d.columns();
+    const auto d_checks = d.checks();
     auto u = std::make_shared<UserType>();
-    u->name = s.name;
+    u->name = d.name();
     u->sql = s.text;
-    if (s.object_kind == "domain") {
+    if (d.object_kind() == "domain") {
         // G3b: a domain over a type (a domain's: its base, its checks too).
         u->kind = 'd';
-        const auto& c = s.columns.at(0);
+        const auto& c = d_columns.at(0);
         auto base = type_named(c.type, scope);
-        if (!base) return Unexpected(repositioned(std::move(base.error()), s.type_pos));
+        if (!base) return Unexpected(repositioned(std::move(base.error()), d.type_pos()));
         if (base->id == TypeId::record || (base->id == TypeId::array && base->elem == TypeId::record) || is_reg(base->id)) {
             return sql_error("42804", std::format("\"{}\" is not a valid base type for a domain", type_name(*base)));
         }
@@ -1317,7 +1321,7 @@ Expected<std::shared_ptr<UserType>> user_type_of(const Stmt& s, const TypeScope*
         u->not_null = c.not_null;
         u->default_ = c.default_;
         if (!u->default_ && parent) u->default_ = parent->default_;   // DefineDomain's: the base domain's
-        for (const auto& d: s.checks) {
+        for (const auto& d: d_checks) {
             const auto name = domain_check_name(*u, d.name);
             if (std::ranges::any_of(u->checks, [&](const UserType::Check& x) { return x.name == name; })) {
                 return sql_error("42710", std::format("constraint \"{}\" for domain \"{}\" already exists", name, u->name));
@@ -1326,12 +1330,12 @@ Expected<std::shared_ptr<UserType>> user_type_of(const Stmt& s, const TypeScope*
         }
         return u;
     }
-    if (s.object_kind == "range") {
+    if (d.object_kind() == "range") {
         // G14: DefineRange's attributes.
         u->kind = 'r';
         bool has_subtype = false;
         std::string range_coll;
-        for (const auto& c: s.columns) {
+        for (const auto& c: d_columns) {
             const std::string& o = c.name;
             if (o == "subtype") {
                 if (has_subtype) return sql_error("42601", "conflicting or redundant options");
@@ -1379,10 +1383,10 @@ Expected<std::shared_ptr<UserType>> user_type_of(const Stmt& s, const TypeScope*
         }
         return u;
     }
-    if (s.object_kind == "composite") {
+    if (d.object_kind() == "composite") {
         // G3c: its attributes' types (a domain's: its base, the domain kept).
         u->kind = 'c';
-        for (const auto& c: s.columns) {
+        for (const auto& c: d_columns) {
             if (std::ranges::any_of(u->attrs, [&](const RecordField& f) { return f.name == c.name; })) {
                 return sql_error("42701", std::format("column \"{}\" specified more than once", c.name));
             }
@@ -1397,7 +1401,7 @@ Expected<std::shared_ptr<UserType>> user_type_of(const Stmt& s, const TypeScope*
     }
     u->kind = 'e';
     int64_t key = 0;
-    for (const auto& l: s.values) {
+    for (const auto& l: d_values) {
         LOGOS_TRY_VOID(enum_label_ok(l));
         for (const auto& [k, x]: u->labels) {
             if (x == l) return sql_error("42710", std::format("enum label \"{}\" used more than once", l));
@@ -1411,20 +1415,24 @@ Expected<std::shared_ptr<UserType>> user_type_of(const Stmt& s, const TypeScope*
 
 Expected<void> apply_alter_type(UserType& u, const Stmt& s, const TypeScope* scope, std::vector<std::string>* skipped)
 {
+    const TypeDefRef d(s);   // B5d
+    const std::vector<std::string> d_values = d.values().strings();
+    const auto d_columns = d.columns();
+    const auto d_checks = d.checks();
     if (u.kind == 'c') {
         // H-R3: AlterTableCmds of a composite (ATExecAddColumn, ATExecDropColumn,
         // ATExecAlterColumnType, renameatt): PostgreSQL's words.
-        auto apply = [&](const Stmt& c) -> Expected<void> {
-            auto at = std::ranges::find_if(u.attrs, [&](const RecordField& f) { return f.name == c.column; });
+        auto apply = [&](TypeDefRef c) -> Expected<void> {
+            auto at = std::ranges::find_if(u.attrs, [&](const RecordField& f) { return f.name == c.column(); });
             const size_t i = size_t(at - u.attrs.begin());
-            auto missing = [&] { return sql_error("42703", std::format("column \"{}\" of relation \"{}\" does not exist", c.column, u.name)); };
-            if (c.alter_op == "add_attribute" || c.alter_op == "type_attribute") {
-                const bool add = c.alter_op == "add_attribute";
+            auto missing = [&] { return sql_error("42703", std::format("column \"{}\" of relation \"{}\" does not exist", c.column(), u.name)); };
+            if (c.alter_op() == "add_attribute" || c.alter_op() == "type_attribute") {
+                const bool add = c.alter_op() == "add_attribute";
                 if (add && at != u.attrs.end()) {
-                    return sql_error("42701", std::format("column \"{}\" of relation \"{}\" already exists", c.column, u.name));
+                    return sql_error("42701", std::format("column \"{}\" of relation \"{}\" already exists", c.column(), u.name));
                 }
                 if (!add && at == u.attrs.end()) return missing();
-                const auto& def = c.columns.at(0);
+                const auto def = c.columns().at(0);
                 auto t = type_named(unplaced(def.type), scope);
                 if (!t) return Unexpected(std::move(t.error()));
                 LOGOS_TRY_VOID(storable(def.name, *t));
@@ -1443,22 +1451,22 @@ Expected<void> apply_alter_type(UserType& u, const Stmt& s, const TypeScope* sco
                 }
                 return {};
             }
-            if (c.alter_op == "drop_attribute") {
+            if (c.alter_op() == "drop_attribute") {
                 if (at == u.attrs.end()) {
-                    if (!c.if_exists) return missing();
-                    if (skipped) skipped->push_back(c.column);
+                    if (!c.if_exists()) return missing();
+                    if (skipped) skipped->push_back(c.column());
                     return {};
                 }
                 u.attrs.erase(at);
                 if (i < u.attr_domains.size()) u.attr_domains.erase(u.attr_domains.begin() + ptrdiff_t(i));
                 return {};
             }
-            if (c.alter_op == "rename_attribute") {
-                if (at == u.attrs.end()) return sql_error("42703", std::format("column \"{}\" does not exist", c.column));
-                if (std::ranges::any_of(u.attrs, [&](const RecordField& f) { return f.name == c.target; })) {
-                    return sql_error("42701", std::format("column \"{}\" of relation \"{}\" already exists", c.target, u.name));
+            if (c.alter_op() == "rename_attribute") {
+                if (at == u.attrs.end()) return sql_error("42703", std::format("column \"{}\" does not exist", c.column()));
+                if (std::ranges::any_of(u.attrs, [&](const RecordField& f) { return f.name == c.target(); })) {
+                    return sql_error("42701", std::format("column \"{}\" of relation \"{}\" already exists", c.target(), u.name));
                 }
-                at->name = c.target;
+                at->name = c.target();
                 return {};
             }
             return sql_error("42809", std::format("\"{}\" is a composite type", u.name));
@@ -1470,39 +1478,39 @@ Expected<void> apply_alter_type(UserType& u, const Stmt& s, const TypeScope* sco
         u.sql += ";\n" + s.text;
         return {};
     }
-    if (s.alter_op.ends_with("_attribute")) return sql_error("42809", std::format("\"{}\" is not a composite type", u.name));
+    if (d.alter_op().ends_with("_attribute")) return sql_error("42809", std::format("\"{}\" is not a composite type", u.name));
     if (u.kind == 'd') {
         // G3b: ALTER DOMAIN (the rows checked by the statement's run).
         auto at = [&](const std::string& n) {
             return std::ranges::find_if(u.checks, [&](const UserType::Check& c) { return c.name == n; });
         };
-        if (s.alter_op == "set_default") u.default_ = s.columns.at(0).default_;
-        else if (s.alter_op == "drop_default") u.default_ = nullptr;
-        else if (s.alter_op == "set_not_null") u.not_null = true;
-        else if (s.alter_op == "drop_not_null") u.not_null = false;
-        else if (s.alter_op == "add") {
-            const auto name = domain_check_name(u, s.checks.at(0).name);
+        if (d.alter_op() == "set_default") u.default_ = d_columns.at(0).default_;
+        else if (d.alter_op() == "drop_default") u.default_ = nullptr;
+        else if (d.alter_op() == "set_not_null") u.not_null = true;
+        else if (d.alter_op() == "drop_not_null") u.not_null = false;
+        else if (d.alter_op() == "add") {
+            const auto name = domain_check_name(u, d_checks.at(0).name);
             if (at(name) != u.checks.end()) {
                 return sql_error("42710", std::format("constraint \"{}\" for domain \"{}\" already exists", name, u.name));
             }
-            u.checks.push_back(UserType::Check{name, s.checks[0].expr, !s.not_valid});
+            u.checks.push_back(UserType::Check{name, d_checks[0].expr, !d.not_valid()});
         }
-        else if (s.alter_op == "drop_constraint" || s.alter_op == "validate" || s.alter_op == "rename_constraint") {
-            auto c = at(s.target);
+        else if (d.alter_op() == "drop_constraint" || d.alter_op() == "validate" || d.alter_op() == "rename_constraint") {
+            auto c = at(d.target());
             if (c == u.checks.end()) {
-                if (s.alter_op == "drop_constraint" && s.if_exists) return {};   // the run's notice
-                if (s.alter_op == "rename_constraint") {   // RenameConstraint's words (H-R3)
-                    return sql_error("42704", std::format("constraint \"{}\" for domain {} does not exist", s.target, u.name));
+                if (d.alter_op() == "drop_constraint" && d.if_exists()) return {};   // the run's notice
+                if (d.alter_op() == "rename_constraint") {   // RenameConstraint's words (H-R3)
+                    return sql_error("42704", std::format("constraint \"{}\" for domain {} does not exist", d.target(), u.name));
                 }
-                return sql_error("42704", std::format("constraint \"{}\" of domain \"{}\" does not exist", s.target, u.name));
+                return sql_error("42704", std::format("constraint \"{}\" of domain \"{}\" does not exist", d.target(), u.name));
             }
-            if (s.alter_op == "drop_constraint") u.checks.erase(c);
-            else if (s.alter_op == "validate") c->validated = true;
+            if (d.alter_op() == "drop_constraint") u.checks.erase(c);
+            else if (d.alter_op() == "validate") c->validated = true;
             else {
-                if (at(s.values.at(0)) != u.checks.end()) {
-                    return sql_error("42710", std::format("constraint \"{}\" for domain {} already exists", s.values[0], u.name));
+                if (at(d_values.at(0)) != u.checks.end()) {
+                    return sql_error("42710", std::format("constraint \"{}\" for domain {} already exists", d_values[0], u.name));
                 }
-                c->name = s.values[0];
+                c->name = d_values[0];
             }
         }
         u.sql += ";\n" + s.text;
@@ -1511,18 +1519,18 @@ Expected<void> apply_alter_type(UserType& u, const Stmt& s, const TypeScope* sco
     auto at = [&](const std::string& l) {
         return std::ranges::find_if(u.labels, [&](const auto& x) { return x.second == l; });
     };
-    const std::string& v = s.values.at(0);
-    if (s.alter_op == "add_value") {
+    const std::string& v = d_values.at(0);
+    if (d.alter_op() == "add_value") {
         LOGOS_TRY_VOID(enum_label_ok(v));
         if (at(v) != u.labels.end()) {
-            if (s.if_not_exists) return {};   // the run's notice
+            if (d.if_not_exists()) return {};   // the run's notice
             return sql_error("42710", std::format("enum label \"{}\" already exists", v));
         }
         auto pos = u.labels.end();
-        if (!s.column.empty()) {
-            auto n = at(s.target);
-            if (n == u.labels.end()) return sql_error("22023", std::format("\"{}\" is not an existing enum label", s.target));
-            pos = s.column == "before" ? n : n + 1;
+        if (!d.column().empty()) {
+            auto n = at(d.target());
+            if (n == u.labels.end()) return sql_error("22023", std::format("\"{}\" is not an existing enum label", d.target()));
+            pos = d.column() == "before" ? n : n + 1;
         }
         std::optional<int64_t> lo, hi;
         if (pos != u.labels.begin()) lo = (pos - 1)->first;
@@ -1534,15 +1542,15 @@ Expected<void> apply_alter_type(UserType& u, const Stmt& s, const TypeScope* sco
         }
         u.labels.insert(pos, std::pair<int64_t, std::string>{*key, v});
     }
-    else if (s.alter_op == "rename_value") {
+    else if (d.alter_op() == "rename_value") {
         auto from = at(v);
         if (from == u.labels.end()) return sql_error("22023", std::format("\"{}\" is not an existing enum label", v));
-        if (at(s.target) != u.labels.end()) return sql_error("42710", std::format("enum label \"{}\" already exists", s.target));
-        LOGOS_TRY_VOID(enum_label_ok(s.target));
-        from->second = s.target;
+        if (at(d.target()) != u.labels.end()) return sql_error("42710", std::format("enum label \"{}\" already exists", d.target()));
+        LOGOS_TRY_VOID(enum_label_ok(d.target()));
+        from->second = d.target();
     }
     else {
-        return sql_error("0A000", std::format("ALTER TYPE ... {} is not supported", s.alter_op));
+        return sql_error("0A000", std::format("ALTER TYPE ... {} is not supported", d.alter_op()));
     }
     u.sql += ";\n" + s.text;
     return {};

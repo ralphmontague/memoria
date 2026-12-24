@@ -408,6 +408,9 @@ def main():
     rs = q(pg, "SELECT d.datname, CASE WHEN s.setrole = 0 THEN '-' ELSE pg_get_userbyid(s.setrole) END, s.setconfig::text"
                " FROM pg_db_role_setting s JOIN pg_database d ON d.oid = s.setdatabase ORDER BY 2")
     check(rs == [["erins", "-", "{work_mem=7MB,search_path=s0}"], ["erins", "alice", "{search_path=s1}"]], "pg_db_role_setting: %s" % rs)
+    # ALTER ROLE ALL IN DATABASE: the database named (M4 B5a moved it into the SET's L2 item).
+    e = error_of(pg, "ALTER ROLE ALL IN DATABASE nosuch SET work_mem = '1MB'")
+    check(e.get("C") == "3D000" and e.get("M") == 'database "nosuch" does not exist', "ALTER ROLE ALL IN DATABASE: %s" % e)
     # CONNECTION LIMIT: a superuser not counted.
     q(er, "ALTER DATABASE erins CONNECTION LIMIT 1")
     x = connect(s.port, "erins", "alice")

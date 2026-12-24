@@ -24,7 +24,8 @@ namespace memoria::sql {
 
 namespace l2 {
 namespace code {
-inline constexpr uint64_t Utility = 0x300000000005Cull, Named = 0x300000000005Dull, Grant = 0x3000000000060ull;
+inline constexpr uint64_t Utility = 0x300000000005Cull, Named = 0x300000000005Dull, Grant = 0x3000000000060ull,
+                          TypeDef = 0x3000000000067ull;
 }
 }   // namespace l2
 
@@ -124,6 +125,26 @@ constexpr bool is_named(ast::SK k) noexcept
     }
 }
 
+namespace l2 {
+// A sequence's options as written (lib/ir/l3.logos's SeqOption): a sequence's, an identity's.
+inline std::vector<ast::SeqOpt> seq_opts_value(logos::writ::ArrayRef a)
+{
+    std::vector<ast::SeqOpt> r(size_t(a.size()));
+    for (size_t i = 0; i < r.size(); i++) {
+        const Map o = at(a, i);
+        auto& x = r[i];
+        x.name = std::string(str(o, 1));
+        x.no = has(o, 2);
+        x.has_value = has(o, 3);
+        x.value = std::string(str(o, 3));
+        if (has(o, 4)) x.type = type_value(child(o, 4));
+        x.names = NameRefs(seq(o, 5)).strings();
+        x.pos = num<uint32_t>(o, 40, 0);
+    }
+    return r;
+}
+}   // namespace l2
+
 // M4 B5b: a statement on objects by name (lib/ir/l3.logos's Named): CREATE / DROP SCHEMA,
 // sequences, databases, DROP TABLE / VIEW / INDEX, RENAME, ALTER ... OWNER, REFRESH,
 // collations, extensions, text search, ALTER VIEW's options. Its accessors are the
@@ -187,20 +208,7 @@ public:
     std::vector<ast::SeqOpt> seq() const
     {
         assert(m_.schema_type_code() == l2::code::Named && "a NamedRef reads a Named item");
-        const auto a = l2::seq(m_, 26);
-        std::vector<ast::SeqOpt> r(size_t(a.size()));
-        for (size_t i = 0; i < r.size(); i++) {
-            const l2::Map o = l2::at(a, i);
-            auto& x = r[i];
-            x.name = std::string(l2::str(o, 1));
-            x.no = l2::has(o, 2);
-            x.has_value = l2::has(o, 3);
-            x.value = std::string(l2::str(o, 3));
-            if (l2::has(o, 4)) x.type = l2::type_value(l2::child(o, 4));
-            x.names = NameRefs(l2::seq(o, 5)).strings();
-            x.pos = l2::num<uint32_t>(o, 40, 0);
-        }
-        return r;
+        return l2::seq_opts_value(l2::seq(m_, 26));
     }
     std::vector<ast::DbOpt> db_opts() const
     {
@@ -234,7 +242,8 @@ constexpr bool is_grant(ast::SK k) noexcept
 namespace l2 {
 // A function's signature as written (lib/ir/l3.logos's FnSig): DROP FUNCTION's, GRANT's,
 // COMMENT's; an argument's DEFAULT an expression of the item's document.
-inline ast::FnRef fn_ref_value(Map f)
+// `doc` the item's document, which an argument's DEFAULT then keeps.
+inline ast::FnRef fn_ref_value(Map f, const std::shared_ptr<const void>& doc)
 {
     ast::FnRef r;
     r.schema = std::string(str(f, 1));
@@ -250,7 +259,7 @@ inline ast::FnRef fn_ref_value(Map f)
         x.name = std::string(str(a, 3));
         if (has(a, 4)) x.type = type_value(child(a, 4));
         x.type_schema = std::string(str(a, 5));
-        x.def = held(a, 6);
+        x.def = ExprH::l2(doc, held(a, 6).ref());
         x.def_text = std::string(str(a, 7));
         x.type_pos = num<uint32_t>(a, 8, 0);
         x.pos = num<uint32_t>(a, 40, 0);
@@ -258,11 +267,11 @@ inline ast::FnRef fn_ref_value(Map f)
     r.pos = num<uint32_t>(f, 40, 0);
     return r;
 }
-inline std::vector<ast::FnRef> fn_refs_value(logos::writ::ArrayRef fs)
+inline std::vector<ast::FnRef> fn_refs_value(logos::writ::ArrayRef fs, const std::shared_ptr<const void>& doc)
 {
     std::vector<ast::FnRef> r;
     r.reserve(size_t(fs.size()));
-    for (size_t i = 0; i < size_t(fs.size()); i++) r.push_back(fn_ref_value(at(fs, i)));
+    for (size_t i = 0; i < size_t(fs.size()); i++) r.push_back(fn_ref_value(at(fs, i), doc));
     return r;
 }
 }   // namespace l2
@@ -273,7 +282,7 @@ inline std::vector<ast::FnRef> fn_refs_value(logos::writ::ArrayRef fs)
 // ast::Stmt fields they replace; lists of small structs come by value: keep them in a local.
 class GrantRef {
 public:
-    GrantRef(const ast::Stmt& s) noexcept: m_(s.item.m) {}   // implicit: a statement's reading
+    GrantRef(const ast::Stmt& s) noexcept: m_(s.item.m), doc_(&s.item.doc) {}   // implicit: a statement's reading
     void operator&() const = delete("a GrantRef is read, not kept");
 
     TextRef name() const noexcept { return l2::str(m_, 1); }
@@ -310,10 +319,97 @@ public:
         }
         return r;
     }
-    std::vector<ast::FnRef> fn_refs() const { assert(m_.schema_type_code() == l2::code::Grant && "a GrantRef reads a Grant item"); return l2::fn_refs_value(l2::seq(m_, 14)); }
+    std::vector<ast::FnRef> fn_refs() const { assert(m_.schema_type_code() == l2::code::Grant && "a GrantRef reads a Grant item"); return l2::fn_refs_value(l2::seq(m_, 14), *doc_); }
 
 private:
     l2::Map m_;
+    const std::shared_ptr<const void>* doc_;   // the statement's item's: its expressions keep it
+};
+
+// M4 B5d: the kinds of statement a TypeDef item holds.
+constexpr bool is_type_def(ast::SK k) noexcept
+{
+    return k == ast::SK::create_type || k == ast::SK::alter_type || k == ast::SK::drop_type;
+}
+
+namespace l2 {
+// A column's definition as written (ColumnSpec): a composite type's attribute, a domain's
+// base (its type and constraints), B5g's table column; its expressions the document's.
+// `doc` the item's document, which the expressions then keep (a type, a table keeps them
+// past the statement).
+inline ast::ColumnDef column_value(Map c, const std::shared_ptr<const void>& doc)
+{
+    ast::ColumnDef r;
+    r.name = std::string(str(c, 1));
+    if (has(c, 2)) r.type = type_value(child(c, 2));
+    r.options_only = has(c, 3);
+    r.not_null = has(c, 4);
+    r.nn_name = std::string(str(c, 5));
+    r.primary = has(c, 6);
+    r.unique = has(c, 7);
+    r.default_ = ExprH::l2(doc, held(c, 8).ref());
+    r.identity = char(num<uint8_t>(c, 9, 0));
+    r.identity_opts = seq_opts_value(seq(c, 10));
+    r.generated = ExprH::l2(doc, held(c, 11).ref());
+    r.gen_kind = char(num<uint8_t>(c, 12, 0));
+    return r;
+}
+inline std::vector<ast::ColumnDef> columns_value(logos::writ::ArrayRef a, const std::shared_ptr<const void>& doc)
+{
+    std::vector<ast::ColumnDef> r;
+    r.reserve(size_t(a.size()));
+    for (size_t i = 0; i < size_t(a.size()); i++) r.push_back(column_value(at(a, i), doc));
+    return r;
+}
+inline std::vector<ast::CheckDef> checks_value(logos::writ::ArrayRef a, const std::shared_ptr<const void>& doc)
+{
+    std::vector<ast::CheckDef> r(size_t(a.size()));
+    for (size_t i = 0; i < r.size(); i++) {
+        const Map c = at(a, i);
+        r[i] = ast::CheckDef{std::string(str(c, 1)), ExprH::l2(doc, held(c, 2).ref()), has(c, 3)};
+    }
+    return r;
+}
+}   // namespace l2
+
+// M4 B5d: types and domains (lib/ir/l3.logos's TypeDef): CREATE / ALTER / DROP TYPE and
+// DOMAIN. The accessors are the ast::Stmt fields they replace; lists of small structs come
+// by value: keep them in a local.
+class TypeDefRef {
+public:
+    TypeDefRef(const ast::Stmt& s) noexcept: m_(s.item.m), doc_(&s.item.doc) {}   // implicit: a statement's reading
+    void operator&() const = delete("a TypeDefRef is read, not kept");
+
+    TextRef name() const noexcept { return l2::str(m_, 1); }
+    TextRef schema() const noexcept { return l2::str(m_, 2); }
+    ast::Pos name_pos() const noexcept { return l2::num<uint32_t>(m_, 3, 0); }
+    TextRef object_kind() const noexcept { return l2::str(m_, 4); }
+    NameRefs values() const noexcept { return NameRefs(l2::seq(m_, 5)); }
+    std::vector<ast::ColumnDef> columns() const
+    {
+        assert(m_.schema_type_code() == l2::code::TypeDef && "a TypeDefRef reads a TypeDef item");
+        return l2::columns_value(l2::seq(m_, 6), *doc_);
+    }
+    std::vector<ast::CheckDef> checks() const
+    {
+        assert(m_.schema_type_code() == l2::code::TypeDef && "a TypeDefRef reads a TypeDef item");
+        return l2::checks_value(l2::seq(m_, 7), *doc_);
+    }
+    ast::Pos type_pos() const noexcept { return l2::num<uint32_t>(m_, 8, 0); }
+    TextRef alter_op() const noexcept { return l2::str(m_, 9); }
+    bool cascade() const noexcept { return l2::has(m_, 10); }
+    bool if_exists() const noexcept { return l2::has(m_, 11); }
+    bool if_not_exists() const noexcept { return l2::has(m_, 12); }
+    bool not_valid() const noexcept { return l2::has(m_, 13); }
+    TextRef target() const noexcept { return l2::str(m_, 14); }
+    TextRef column() const noexcept { return l2::str(m_, 15); }
+    NameRefs names() const noexcept { return NameRefs(l2::seq(m_, 16)); }
+    NameRefs schemas() const noexcept { return NameRefs(l2::seq(m_, 17)); }
+    bool concurrently() const noexcept { return l2::has(m_, 18); }
+
+private:
+    l2::Map m_;
+    const std::shared_ptr<const void>* doc_;   // the statement's item's: its expressions keep it
 };
 
 }   // namespace memoria::sql

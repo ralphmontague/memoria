@@ -410,6 +410,24 @@ pub schema Grant : code(0x0003000000000060) {
     grant_option: Option<u8> = 11, role_opts: Option<WSeq<WRef<RoleOption>>> = 12,
     privs: Option<WSeq<WRef<Privilege>>> = 13, fn_refs: Option<WSeq<WRef<FnSig>>> = 14, pos: Option<u32> = 40
 }
+// M4 B5d: types and domains (TypeDefRef reads it): CREATE / ALTER / DROP TYPE and DOMAIN.
+// A column's definition and a CHECK as their own forms (a composite type's attributes, a
+// domain's constraints; B5g's tables too).
+pub schema ColumnSpec : code(0x0003000000000065) {
+    name: Option<&str> = 1, ty: Option<WRef<TypeRef>> = 2, options_only: Option<u8> = 3, not_null: Option<u8> = 4,
+    nn_name: Option<&str> = 5, primary: Option<u8> = 6, unique: Option<u8> = 7, dflt: Option<WRef<Expr>> = 8,
+    identity: Option<u8> = 9, identity_opts: Option<WSeq<WRef<SeqOption>>> = 10, generated: Option<WRef<Expr>> = 11,
+    gen_kind: Option<u8> = 12, pos: Option<u32> = 40
+}
+pub schema CheckSpec : code(0x0003000000000066) { name: Option<&str> = 1, expr: Option<WRef<Expr>> = 2, not_valid: Option<u8> = 3 }
+pub schema TypeDef : code(0x0003000000000067) {
+    name: Option<&str> = 1, schema_name: Option<&str> = 2, name_pos: Option<u32> = 3, object_kind: Option<&str> = 4,
+    values: Option<WSeq<WRef<Name>>> = 5, columns: Option<WSeq<WRef<ColumnSpec>>> = 6,
+    checks: Option<WSeq<WRef<CheckSpec>>> = 7, type_pos: Option<u32> = 8, alter_op: Option<&str> = 9,
+    cascade: Option<u8> = 10, if_exists: Option<u8> = 11, if_not_exists: Option<u8> = 12, not_valid: Option<u8> = 13,
+    target: Option<&str> = 14, column: Option<&str> = 15, names: Option<WSeq<WRef<Name>>> = 16,
+    schemas: Option<WSeq<WRef<Name>>> = 17, concurrently: Option<u8> = 18, pos: Option<u32> = 40
+}
 
 // An index's definition (S3): its keys (a column by attnum, or an expression), its
 // INCLUDE columns, its predicate, its method's and keys' options, its storage parameters.
@@ -535,3 +553,4 @@ export Copy;
 export Utility;
 export Named;
 export Grant;
+export TypeDef;
