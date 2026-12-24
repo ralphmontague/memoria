@@ -1269,6 +1269,16 @@ struct OnConflict {
 // QueryH (Stmt::query's).
 #include <memoria/sql/query_ref.hpp>
 
+namespace memoria::sql {
+// M4 B4d: a DML statement's L2 item (lib/ir/l3.logos's Insert, Update, Delete, Merge) and
+// what keeps its document; DmlRef reads it (dml_ref.hpp).
+struct DmlH {
+    l2::Map m;
+    std::shared_ptr<const void> doc;
+    explicit operator bool() const noexcept { return !m.is_null(); }
+};
+}   // namespace memoria::sql
+
 namespace memoria::sql::ast {
 
 struct Stmt {
@@ -1420,6 +1430,9 @@ struct Stmt {
     std::vector<Cte> with;
     bool with_recursive{};
     std::vector<MergeWhen> merge_whens;
+    // M4 B4d: INSERT's, UPDATE's, DELETE's, MERGE's L2 item (the parse's, a maker's): the
+    // DML fields above are then none (DmlRef reads it).
+    DmlH dml;
     std::vector<RoleOpt> role_opts;      // G7
     std::vector<PrivSpec> privs;         // G7b: GRANT's, REVOKE's
     bool grant_option{};

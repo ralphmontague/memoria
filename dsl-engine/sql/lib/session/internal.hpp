@@ -591,7 +591,7 @@ Expected<void> fk_check_deferred(Storage& st, FkDeferred& d, Ctx& ctx, const std
 
 Expected<void> run_insert(Prepared& p, Ctx& ctx);
 void describe_dml(Prepared& p);
-Expected<void> prepare_ctes(Prepared& p, std::vector<CteRef> with, bool recursive);
+Expected<void> prepare_ctes(Prepared& p, std::vector<CteRef> with, bool recursive, const std::shared_ptr<const void>& doc);
 Expected<void> run_dml(Prepared& p, Ctx& ctx);
 // H-R1: while a statement runs, its rows' record (Engine::stmt_rows) is
 // the engine's; the one before it back at its end.
@@ -1288,7 +1288,7 @@ Expected<void> check_any(Engine& e, uint64_t rid, char kind, uint32_t privs, std
 Expected<std::vector<BExprP>> bind_exec_args(Prepared& p, const Stmt& s, std::string_view name, Prepared& target);
 Expected<void> bind(Prepared& p);
 void describe_dml(Prepared& p);
-Expected<void> prepare_ctes(Prepared& p, std::vector<CteRef> with, bool recursive);
+Expected<void> prepare_ctes(Prepared& p, std::vector<CteRef> with, bool recursive, const std::shared_ptr<const void>& doc);
 
 Expected<void> run_fn_statement(Prepared& p, std::span<const Value> args, Ctx& outer, size_t max_rows, std::vector<Value>* one);
 Expected<void> run_maintenance(Prepared& p);

@@ -36,11 +36,9 @@ Expected<std::vector<ast::StmtP>> parse_sql(std::string_view source);
 // though its kind is select.
 inline bool writes_in_with(const ast::Stmt& s)
 {
-    auto dml = [](const std::vector<ast::Cte>& with) {
-        for (const auto& c: with) if (c.dml) return true;
-        return false;
-    };
-    return dml(s.with) || (s.query && std::ranges::any_of(s.query->with(), [](const CteRef c) { return bool(c.dml()); }));
+    auto dml = [](Ctes with) { return std::ranges::any_of(with, [](const CteRef c) { return c.modifies(); }); };
+    const bool is_dml = s.kind == ast::SK::insert || s.kind == ast::SK::update || s.kind == ast::SK::delete_ || s.kind == ast::SK::merge;
+    return (is_dml && dml(DmlRef(s).with())) || (s.query && dml(s.query->with()));
 }
 
 }

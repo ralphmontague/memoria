@@ -18,6 +18,7 @@
 #pragma once
 
 #include <deque>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -31,12 +32,13 @@ class TextPool {
 public:
     std::string_view keep(std::string s)
     {
+        if (!texts_) [[unlikely]] texts_.emplace();
         n_++;
-        return std::string_view(texts_.emplace_back(std::move(s)));
+        return std::string_view(texts_->emplace_back(std::move(s)));
     }
     void clear() noexcept
     {
-        texts_.clear();
+        if (texts_) texts_->clear();
         n_ = 0;
     }
     size_t size() const noexcept { return n_; }
@@ -48,13 +50,16 @@ public:
     void release(size_t m) noexcept
     {
         while (n_ > m) {
-            texts_.pop_back();
+            texts_->pop_back();
             n_--;
         }
     }
 
 private:
-    std::deque<std::string> texts_;
+    // Made by the first keep: a deque allocates when made (libstdc++: its map and a
+    // node, about 650 instructions with their release), and most statements' pools,
+    // a prepared one's, keep nothing (B4d).
+    std::optional<std::deque<std::string>> texts_;
     size_t n_{};
 };
 };

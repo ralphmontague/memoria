@@ -110,6 +110,7 @@ public:
             {
                 L2Scope l2on(*this, true);   // B2c4a: every statement's expressions L2, a document each
                 r.push_back(stmt(s));
+                seal(r.back());   // B4d
             }
             tls_truncations = nullptr;
             if (r.back()) r.back()->truncated = std::move(tr.messages);
@@ -734,6 +735,41 @@ private:
     };
 
     ExprH finish(Expr&& e) { return w_.finish(std::move(e)); }   // B2c4c2: an L2 item always
+
+    // M4 B4d: a DML statement written as an L2 item of the statement's document (its
+    // expressions and source items of it already; its WITH's statements written in it), its
+    // AST's DML fields then none; PREPARE's statement too. One L2 does not hold (a column
+    // definition list of a subquery: the binder's syntax error) keeps its AST.
+    void seal(const StmtP& s)
+    {
+        if (!s) return;
+        seal(s->inner);
+        for (const auto& m: s->more) seal(m);
+        if (!(s->kind == SK::insert || s->kind == SK::update || s->kind == SK::delete_ || s->kind == SK::merge) || s->dml) return;
+        auto m = w_.dml(*s);
+        if (!m) return;
+        s->dml = DmlH{m->idl_map().borrow(), w_.document()};
+        s->schema.clear();
+        s->name.clear();
+        s->name_pos = {};
+        s->alias.clear();
+        s->only = false;
+        s->cols.clear();
+        s->col_pos.clear();
+        s->col_fields.clear();
+        s->col_subs.clear();
+        s->query = nullptr;
+        s->overriding = 0;
+        s->sets.clear();
+        s->set_pos.clear();
+        s->from.clear();
+        s->where = ExprH();
+        s->on_conflict.reset();
+        s->returning.clear();
+        s->merge_whens.clear();
+        s->with.clear();
+        s->with_recursive = false;
+    }
 
     // B3d3: a statement's query as an L2 item of the statement's document (L2 on and
     // holding it: its expressions items already), else its AST.

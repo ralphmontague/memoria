@@ -561,18 +561,16 @@ public:
     }
 
     // A query as written (B3b's form): its expressions the items they are (a deep
-    // writer's: an AST one written); none when L2 does not hold it (a data-modifying WITH
-    // query, JSON_TABLE: B3d3b's).
-    // B2c4c: a data-modifying WITH query: none at the top (`top`: a statement's query, its
-    // statement the AST's until B4), a mark nested (an error, the binder's).
+    // writer's: an AST one written); none when L2 does not hold it.
+    // A data-modifying WITH query: B4d, its statement at the top (`top`: a statement's
+    // query); B2c4c, a mark nested (an error, the binder's).
     std::optional<l2w::Query> query(const ast::Query& q, bool top = false)
     {
         logos::writ::WritCtr& d = doc_->ctr;
         L2_LET(n, l2w::Query::make(d));
         if (q.pos) { L2_TRY(n.set_pos(uint32_t(q.pos))); }
         if (!q.with.empty()) {
-            if (top && std::ranges::any_of(q.with, [](const ast::Cte& c) { return c.dml || c.modifies; })) return std::nullopt;
-            L2_LET(cs, ctes(q.with, false));
+            L2_LET(cs, ctes(q.with, top));   // B4d: a statement's query's data-modifying WITH queries' statements
             L2_TRY(n.set_ctes(cs));
         }
         if (q.recursive) { L2_TRY(n.set_recursive(uint8_t(1))); }
@@ -626,8 +624,19 @@ public:
             if (modifies) {
                 L2_TRY(x.set_modifies(uint8_t(1)));
                 if (stmts && c.dml) {
-                    L2_LET(st, dml(*c.dml));
-                    L2_TRY(x.set_stmt(st));
+                    if (c.dml->dml) {   // B4d: written already: taken when of this document, else copied
+                        if (borrows_ || c.dml->dml.m.holder() == d.holder()) {
+                            L2_TRY(x.idl_map_.put(5, c.dml->dml.m.to_anyval()));
+                        }
+                        else {
+                            L2_LET(st, dml(*dml_value(DmlRef(*c.dml))));
+                            L2_TRY(x.set_stmt(st));
+                        }
+                    }
+                    else {
+                        L2_LET(st, dml(*c.dml));
+                        L2_TRY(x.set_stmt(st));
+                    }
                 }
             }
             else {
@@ -748,23 +757,24 @@ public:
         return x;
     }
 
-    // A DML statement as written; none for another kind.
+    // A DML statement as written; none for another kind. (B4d: one written already is
+    // copied, a writer's input of its reading.)
     std::optional<l2w::Dml> dml(const ast::Stmt& s)
     {
+        if (s.dml) return dml(*dml_value(DmlRef(s)));
         logos::writ::WritCtr& d = doc_->ctr;
-        L2_LET(t, l2w::RelName::make(d));
-        if (!s.schema.empty()) { L2_TRY(t.set_schema_name(std::string_view(s.schema))); }
-        L2_TRY(t.set_name(s.name));
-        if (!s.alias.empty()) { L2_TRY(t.set_alias(std::string_view(s.alias))); }
-        if (s.only) { L2_TRY(t.set_only(uint8_t(1))); }
-        if (s.name_pos) { L2_TRY(t.set_pos(uint32_t(s.name_pos))); }
         auto common = [&](auto& x) -> std::optional<bool> {
+            // B4d: the target in the statement's item
+            if (!s.schema.empty()) { L2_TRY(x.set_schema_name(std::string_view(s.schema))); }
+            L2_TRY(x.set_name(s.name));
+            if (!s.alias.empty()) { L2_TRY(x.set_alias(std::string_view(s.alias))); }
+            if (s.only) { L2_TRY(x.set_only(uint8_t(1))); }
+            if (s.name_pos) { L2_TRY(x.set_name_pos(uint32_t(s.name_pos))); }
             if (!s.with.empty()) {
                 L2_LET(cs, ctes(s.with, true));
                 L2_TRY(x.set_ctes(cs));
             }
             if (s.with_recursive) { L2_TRY(x.set_recursive(uint8_t(1))); }
-            L2_TRY(x.set_target(t));
             if (!s.returning.empty()) {
                 L2_LET(is, items(s.returning));
                 L2_TRY(x.set_returning(is));

@@ -852,7 +852,10 @@ bool temp_only(const Storage& st, const Stmt& s, bool writes_sequences)
         return s.temp || s.schema == "pg_temp" || (!s.schema.empty() && st.catalog().temp() && s.schema == st.catalog().temp()->name);
     };
     switch (s.kind) {
-        case SK::insert: case SK::update: case SK::delete_: case SK::merge:
+        case SK::insert: case SK::update: case SK::delete_: case SK::merge: {
+            const DmlRef d(s);
+            return temp_rel(std::string(d.schema()), std::string(d.name()));
+        }
         case SK::alter_table: case SK::rename: case SK::alter_sequence:
             return temp_rel(s.schema, s.name);
         case SK::copy:

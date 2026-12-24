@@ -131,11 +131,48 @@ struct Roots {
         expr(q.offset);
         for (const auto& c: q.with) {
             if (c.query) query(*c.query);
-            if (c.dml && top) stmt(*c.dml);   // B2c4c: a nested one's statement is L2's mark (B4's)
+            if (c.dml && top) stmt(*c.dml);   // B2c4c: a nested one's statement is L2's mark
         }
     }
+    // B4d: a DML statement's parts, through its reading (the parse's are L2 items).
+    void dml(DmlRef d)
+    {
+        if (d.query()) {
+            kept.push_back(query_ast(d.query(), nullptr));
+            query(*kept.back());
+        }
+        // An assignment's subscripts (t(a[i])) are the statement's target: their bounds
+        // are expressions.
+        for (const Exprs r: d.col_subs()) {
+            for (ExprRef x: r) {
+                if (x) exprs(x.args());
+            }
+        }
+        for (const SetRef x: d.sets()) expr(x.expr().ref());
+        for (const RangeRef t: d.from()) {
+            kept_ranges.push_back(range_ast(t, nullptr));
+            table(*kept_ranges.back());
+        }
+        expr(d.where().ref());
+        for (const ItemRef i: d.returning()) expr(i.expr());
+        for (const CteRef c: d.with()) {
+            if (c.query()) {
+                kept.push_back(query_ast(c.query(), nullptr));
+                query(*kept.back());
+            }
+            if (const DmlRef x = c.stmt()) dml(x);
+        }
+    }
+    std::vector<ast::TableRefP> kept_ranges;
     void stmt(const ast::Stmt& s)
     {
+        if (s.kind == ast::SK::insert || s.kind == ast::SK::update || s.kind == ast::SK::delete_ || s.kind == ast::SK::merge) {
+            dml(s);
+            for (const auto& m: s.more) {
+                if (m) stmt(*m);
+            }
+            return;
+        }
         if (s.query) query(*s.query.ast());
         expr(s.call);
         for (const auto& c: s.columns) {
@@ -749,12 +786,13 @@ TEST_CASE("sql l2: B1, L2's own forms", "[sql][l2]")
     roots.stmt(s);
     CHECK(n == 3);
     // DEFAULT an item of its own; a column by its name, not by attnum.
-    auto t = l3::l2_of(*s.sets[0].second);
+    const DmlRef u(s);   // B4d: an L2 statement
+    auto t = l3::l2_of(*u.sets()[0].expr());
     REQUIRE(t);
     const l3::ir::Expr d = t->root();
     CHECK(d.get_if<l3::ir::DefaultExpr>());
-    REQUIRE(s.where);
-    auto w = l3::l2_of(*s.where);
+    REQUIRE(u.where());
+    auto w = l3::l2_of(*u.where());
     REQUIRE(w);
     const l3::ir::Expr root = w->root();
     auto is = root.get_if<l3::ir::Is>();
@@ -1227,13 +1265,14 @@ static_assert(!std::is_constructible_v<ExprRef, const ast::Expr&>);
 static_assert(!std::is_convertible_v<const ast::Expr&, ExprRef>);
 
 // B4a: the session reads a DML statement through DmlRef and its family, views as
-// QueryRef's (the deleted operator&'s messages say so).
+// QueryRef's (the deleted operator&'s messages say so). B4d: the parse's statement read is
+// an L2 item.
 static_assert(!Addressable<DmlRef>);
 static_assert(!Addressable<ConflictRef>);
 static_assert(!Addressable<WhenRef>);
 static_assert(!Addressable<SetRef>);
 
-TEST_CASE("sql l2: B4a, DmlRef reads a DML statement as its AST", "[sql][l2]")
+TEST_CASE("sql l2: B4a, DmlRef reads a DML statement", "[sql][l2]")
 {
     auto parsed = parse_sql(
         "WITH w AS (SELECT 1) INSERT INTO s.t AS x (a, b.f, c[1]) OVERRIDING USER VALUE VALUES (1, 2, 3) "
@@ -1301,10 +1340,11 @@ TEST_CASE("sql l2: B4a, DmlRef reads a DML statement as its AST", "[sql][l2]")
 }
 
 // B4b: every DML statement of the regression inputs, written as L2 (L2Writer::dml, deep)
-// and read as an L2 item (DmlRef::of_l2), reads as its AST: its target, columns, SET
+// and read as an L2 item (DmlRef::of_l2), reads as itself: its target, columns, SET
 // items, FROM, WHERE, ON CONFLICT, RETURNING, WHEN clauses and WITH (a data-modifying
 // query's statement too), their places; every expression node an L2 item's. B4c: so does
-// the writer's input dml_value makes of the L2 reading.
+// the writer's input dml_value makes of the L2 reading. B4d: the parse's statement is an
+// L2 item (its AST's DML fields none), the law's copy a deep writer's of it.
 TEST_CASE("sql l2: B4b, every DML statement of the regression inputs reads back from L2 as itself", "[sql][l2]")
 {
     static_assert(l2::code::Insert == ir::l3::Insert::idl_code && l2::code::Update == ir::l3::Update::idl_code &&
@@ -1326,6 +1366,11 @@ TEST_CASE("sql l2: B4b, every DML statement of the regression inputs reads back 
             for (const auto& s: *parsed) {
                 if (!s || !(s->kind == ast::SK::insert || s->kind == ast::SK::update || s->kind == ast::SK::delete_ || s->kind == ast::SK::merge)) continue;
                 stmts++;
+                // B4d: the parse's statement is an L2 item, its AST's DML fields none.
+                if (!s->dml || !DmlRef(*s).is_l2() || !s->name.empty() || s->where || !s->returning.empty() || !s->with.empty()) {
+                    broken.try_emplace("held as an AST", f.path().filename().string() + ": " + st);
+                    continue;
+                }
                 auto w = L2Writer::deep(L2Writer::fresh(256));
                 REQUIRE(w.document());
                 auto m = w.dml(*s);

@@ -1,6 +1,6 @@
 # The binder reads Writ (M4)
 
-Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e, B3f1, B3f2, B2c4a, B2c4b, B2c4c1, B2c4c2, B2c4d, B4a, B4b, B4c built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
+Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e, B3f1, B3f2, B2c4a, B2c4b, B2c4c1, B2c4c2, B2c4d, B4a, B4b, B4c, B4d built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
 (section 3): `sql_lower` becomes the normaliser (Writ to Writ), the binder reads L2 and
 writes L3, and `ast.hpp` is removed. The decisions below were made under the standing
 instruction to choose by the recommendations; nothing is built yet.
@@ -488,6 +488,33 @@ No `ast()` of the DML readings is left in `lib/session/`. The B4b law also reads
 update 68.74 → 68.76 K, point 126.76 → 127.18 K (+0.3 %) and view 224.56 → 225.18 K
 (+0.3 %): no code of theirs changed (the binder's object code moved); within D6's
 budget (−13.8 % and −17.6 % against B0).
+
+**B4d as built (2026-12-24).** The parse writes a DML statement as an L2 item of the
+statement's document (`Lower::seal`, after the statement is made: its expressions and
+source are items of that document already, a WITH query's statement is written in it),
+held as `Stmt::dml` (a `DmlH`: the item and what keeps its document); the AST's DML fields
+are then none, and `DmlRef` reads the item. PREPARE's statement is sealed too. A statement
+L2 does not hold keeps its AST (none in the corpus: the B4b law now also checks that each
+of its 3265 parsed statements is an L2 item with no AST fields). The target is in the
+statement's item (keys 3 and 20-23: name, schema, alias, ONLY, place), not a `RelName` of
+its own: an item fewer per statement. `L2Writer::query` writes a statement's query's
+data-modifying WITH queries with their statements (B2c4c's nullopt is gone), and
+`query_ast` makes a WITH query's statement too (`cte_value`). `dml_stmt` makes the
+statement of an L2 WITH query's item; `prepare_ctes` takes the document that keeps it
+(a SELECT's query's, a DML statement's). A maker's statement (a view's ON CONFLICT, UPDATE
+... FROM's, MERGE's passes) is written by a deep writer (`written`: a document of its own,
+borrowed operands copied). What read the DML fields directly reads `DmlRef`: COPY's
+RETURNING check, `temp_only`, the trigger cycle's relations, `writes_in_with`. The test
+walker (`Roots`) reads DML statements through `DmlRef`. Criterion: no DML statement the
+parse makes is held as an AST (the makers' input still is, until B6). Writing the item
+costs the parse about 1.0 K instructions per INSERT (it builds the AST first; the parse
+writing L2 directly is B6's), paid for by `TextPool`: its deque is made by the first
+`keep` (a libstdc++ deque allocates when made; a prepared statement's pool keeps
+nothing). Prepare probes against B4c: insert 44.04 → 43.58 K (45.08 K before the pool's
+change), update 68.76 → 69.89 K (+1.6 %; B0 +0.3 %), point 127.18 → 124.43 K, view
+225.18 → 223.20 K, join3 511.03 → 508.84 K, ddl 740.76 → 740.06 K. Execution probes with
+the pool's change (100000 rows): numeric 359.13 → 359.22 M, group 189.85 → 189.95 M,
+insert 1136.40 → 1136.50 M, point 121.6 → 119.3 K.
 
 **B3a1 as built (2026-12-23).** `include/memoria/sql/query_ref.hpp`: `QueryRef`,
 `RangeRef` (a FROM item), `ItemRef` (a target as written), `CteRef`, `SortRef`, over the

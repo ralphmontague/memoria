@@ -525,6 +525,8 @@ inline ast::WindowDef WindowRef::def(const std::shared_ptr<const void>& doc) con
 // handles they are (an L2 node's ExprH::l2 over `doc`; none: borrowed, another keeps the
 // document). An AST query's is itself, owning nothing.
 inline ast::QueryP query_ast(QueryRef q, const std::shared_ptr<const void>& doc = nullptr);
+// dml_ref.hpp's: a WITH query's (its data-modifying statement's too).
+inline ast::Cte cte_value(CteRef c, const std::shared_ptr<const void>& doc);
 
 inline std::vector<ExprH> exprs_ast(Exprs xs, const std::shared_ptr<const void>& doc)
 {
@@ -599,7 +601,7 @@ inline ast::QueryP query_ast(QueryRef q, const std::shared_ptr<const void>& doc)
     r->limit = operand_of(q.limit(), doc);
     r->offset = operand_of(q.offset(), doc);
     r->with_ties = q.with_ties();
-    for (const CteRef c: q.with()) r->with.push_back(ast::Cte{std::string(c.name()), c.cols().strings(), query_ast(c.query(), doc), c.dml(), c.pos(), c.modifies()});
+    for (const CteRef c: q.with()) r->with.push_back(cte_value(c, doc));   // B4d: a data-modifying one's statement too
     r->recursive = q.recursive();
     r->locking = q.locking();
     r->pos = q.pos();

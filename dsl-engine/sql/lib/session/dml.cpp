@@ -175,7 +175,7 @@ Expected<void> bind_copy(Prepared& p)
     }
     else {
         const SK k = s.inner->kind;
-        if ((k == SK::insert || k == SK::update || k == SK::delete_ || k == SK::merge) && s.inner->returning.empty()) {
+        if ((k == SK::insert || k == SK::update || k == SK::delete_ || k == SK::merge) && DmlRef(*s.inner).returning().empty()) {
             return sql_error("0A000", "COPY query must have a RETURNING clause");
         }
         if (k != SK::select && k != SK::insert && k != SK::update && k != SK::delete_ && k != SK::merge) {
@@ -265,8 +265,8 @@ Expected<void> bind(Prepared& p)
     if (s.kind == SK::select && std::ranges::any_of(QueryRef(s.query).with(), [](const CteRef c) { return c.modifies(); })) {
         // G6: data-modifying CTEs: the query bound without its WITH, which the
         // statement's CTEs give.
-        LOGOS_TRY_VOID(prepare_ctes(p, ctes_of(s.query->with()), s.query->recursive()));
-        p.cte_main = std::make_shared<ast::Query>(*s.query.ast());
+        LOGOS_TRY_VOID(prepare_ctes(p, ctes_of(s.query->with()), s.query->recursive(), s.query.doc()));
+        p.cte_main = std::make_shared<ast::Query>(*query_ast(*s.query, s.query.doc()));   // its copy, WITH cleared
         p.cte_main->with.clear();
         Binder b(st, p.plan_pool, p.param_types);
         b.outer_ctes(*p.ctes, p.ctes_visible);
@@ -415,7 +415,8 @@ void describe_dml(Prepared& p)
 // G6: the statement's top-level WITH. A data-modifying CTE's statement
 // prepared and described (bound as it would run: its RETURNING's columns),
 // each seeing the CTEs before it; their work tables' IDs negative.
-Expected<void> prepare_ctes(Prepared& p, std::vector<CteRef> with, bool recursive)
+// `doc` keeps an L2 statement's document (its WITH queries' statements are of it).
+Expected<void> prepare_ctes(Prepared& p, std::vector<CteRef> with, bool recursive, const std::shared_ptr<const void>& doc)
 {
     p.ctes.reset();
     p.cte_stmts.clear();
@@ -447,7 +448,7 @@ Expected<void> prepare_ctes(Prepared& p, std::vector<CteRef> with, bool recursiv
         p.cte_writes = true;
         auto np = std::make_shared<Prepared>();
         np->engine = p.engine;
-        np->stmt = with[i].dml() ? with[i].dml() : dml_value(stmt);   // an L2 statement's: its writer's input (B4d)
+        np->stmt = with[i].dml() ? with[i].dml() : dml_stmt(stmt, doc);
         np->text = p.text;
         np->declared = p.param_types;
         np->param_types = p.param_types;
@@ -1888,11 +1889,27 @@ Expected<std::shared_ptr<Table>> instead_target(Storage& st, std::string_view ke
     return std::shared_ptr<Table>();
 }
 
+// M4 B4d: a statement a maker made (a writer's input) written by a deep writer: a document
+// of its own, its borrowed operands copied; kept as it is when L2 does not hold it.
+StmtP written(StmtP s)
+{
+    auto w = L2Writer::deep(L2Writer::fresh(1024));
+    if (!w.document()) std::terminate();   // out of memory
+    auto m = w.dml(*s);
+    if (!m) return s;
+    auto r = std::make_shared<Stmt>();
+    r->kind = s->kind;
+    r->pos = s->pos;
+    r->text = std::move(s->text);
+    r->dml = DmlH{m->idl_map().borrow(), w.document()};
+    return r;
+}
+
 Expected<void> run_insert(Prepared& p, Ctx& ctx)
 {
     auto& st = *p.engine->st;
     const DmlRef s(*p.stmt);
-    if (!s.with().empty()) { LOGOS_TRY_VOID(prepare_ctes(p, ctes_of(s.with()), s.with_recursive())); }   // G6
+    if (!s.with().empty()) { LOGOS_TRY_VOID(prepare_ctes(p, ctes_of(s.with()), s.with_recursive(), p.stmt->dml.doc)); }   // G6
     const auto key = st.catalog().resolve(s.schema(), s.name());
     auto t = st.catalog().table(key);
     bool instead = false;   // F5: a view's, its INSTEAD OF triggers' rows
@@ -1936,6 +1953,7 @@ Expected<void> run_insert(Prepared& p, Ctx& ctx)
         conflict_stmt = dml_value(s);
         conflict_stmt->on_conflict = std::move(oc);
         if (conflict_stmt->alias.empty()) conflict_stmt->alias = shape.name;
+        conflict_stmt = written(std::move(conflict_stmt));
     }
     const DmlRef cs = conflict_stmt ? DmlRef(*conflict_stmt) : s;   // ON CONFLICT's
     if (t->matview()) return no_matview_change(*t);   // G11
@@ -2903,7 +2921,7 @@ Expected<std::unique_ptr<FromJoin>> plan_from(Binder& b, DmlRef s, const Table& 
         c.type = j->join->types[j->key.size() + i];
         j->bound->cols.push_back(std::move(c));
     }
-    j->stmt = std::move(r);
+    j->stmt = written(std::move(r));
     return j;
 }
 
@@ -2911,7 +2929,7 @@ Expected<void> run_update_delete(Prepared& p, Ctx& ctx)
 {
     auto& st = *p.engine->st;
     const DmlRef ps(*p.stmt);
-    if (!ps.with().empty()) { LOGOS_TRY_VOID(prepare_ctes(p, ctes_of(ps.with()), ps.with_recursive())); }   // G6
+    if (!ps.with().empty()) { LOGOS_TRY_VOID(prepare_ctes(p, ctes_of(ps.with()), ps.with_recursive(), p.stmt->dml.doc)); }   // G6
     const auto key = st.catalog().resolve(ps.schema(), ps.name());
     auto t = st.catalog().table(key);
     Binder b(st, p.plan_pool, p.param_types);
@@ -3554,7 +3572,7 @@ Expected<void> run_merge(Prepared& p, Ctx& ctx)
     p.merge_join.dml = p.stmt;
     p.merge_join.pos = at;
     p.merge_with.push_back(CteRef(p.merge_join));
-    LOGOS_TRY_VOID(prepare_ctes(p, p.merge_with, s.with_recursive()));
+    LOGOS_TRY_VOID(prepare_ctes(p, p.merge_with, s.with_recursive(), p.stmt->dml.doc));
     p.cte_writes = false;
     for (const CteRef c: s.with()) p.cte_writes |= bool(c.stmt());
 
@@ -3793,7 +3811,7 @@ Expected<void> run_merge(Prepared& p, Ctx& ctx)
             }
             auto np = std::make_shared<Prepared>();
             np->engine = p.engine;
-            np->stmt = ns;
+            np->stmt = written(std::move(ns));
             np->text = p.text;
             np->declared = p.param_types;
             np->param_types = p.param_types;

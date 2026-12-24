@@ -116,7 +116,6 @@ public:
     ExprH where() const noexcept { return c_ ? c_->where : l2::held(m_, 7); }
     // Whether it names its arbiter (a column list, a constraint) or updates.
     bool infers() const noexcept { return update() || !cols().empty() || !constraint().empty(); }
-    const ast::OnConflict& ast() const noexcept { return *c_; }
 
 private:
     explicit ConflictRef(l2::Map m) noexcept: m_(m) {}
@@ -141,7 +140,6 @@ public:
     char overriding() const noexcept { return w_ ? w_->overriding : char(l2::num<uint8_t>(m_, 10, 0)); }
     ast::Pos pos() const noexcept { return w_ ? w_->pos : l2::num<uint32_t>(m_, l2::Pos, 0); }
     const void* id() const noexcept { return w_ ? static_cast<const void*>(w_) : static_cast<const void*>(m_.ptr()); }
-    const ast::MergeWhen& ast() const noexcept { return *w_; }
 
 private:
     explicit WhenRef(l2::Map m) noexcept: m_(m) {}
@@ -155,7 +153,12 @@ using Whens = RefList<ast::MergeWhen, WhenRef>;
 class DmlRef {
 public:
     DmlRef() = default;
-    DmlRef(const ast::Stmt& s) noexcept: s_(&s) {}   // implicit: what has not moved passes an ast::Stmt
+    // implicit: a statement's (B4d: its L2 item when it has one)
+    DmlRef(const ast::Stmt& s) noexcept
+    {
+        if (s.dml) [[likely]] m_ = s.dml.m;
+        else s_ = &s;
+    }
     static DmlRef of_l2(l2::Map m) noexcept
     {
         DmlRef r;
@@ -178,11 +181,12 @@ public:
     }
     ast::Pos pos() const noexcept { return s_ ? s_->pos : l2::num<uint32_t>(m_, l2::Pos, 0); }
     // The target: its schema (empty: by the search path), name, place, alias.
-    TextRef schema() const noexcept { return s_ ? TextRef(s_->schema) : TextRef(l2::str(target(), 1)); }
-    TextRef name() const noexcept { return s_ ? TextRef(s_->name) : TextRef(l2::str(target(), 2)); }
-    ast::Pos name_pos() const noexcept { return s_ ? s_->name_pos : l2::num<uint32_t>(target(), l2::Pos, 0); }
-    TextRef alias() const noexcept { return s_ ? TextRef(s_->alias) : TextRef(l2::str(target(), 3)); }
-    bool only() const noexcept { return s_ ? s_->only : l2::has(target(), 5); }
+    // (B4d: in the statement's item, keys 3 and 20-23.)
+    TextRef schema() const noexcept { return s_ ? TextRef(s_->schema) : TextRef(l2::str(m_, 20)); }
+    TextRef name() const noexcept { return s_ ? TextRef(s_->name) : TextRef(l2::str(m_, 3)); }
+    ast::Pos name_pos() const noexcept { return s_ ? s_->name_pos : l2::num<uint32_t>(m_, 23, 0); }
+    TextRef alias() const noexcept { return s_ ? TextRef(s_->alias) : TextRef(l2::str(m_, 21)); }
+    bool only() const noexcept { return s_ ? s_->only : l2::has(m_, 22); }
     // INSERT's columns: their names, places, field paths (t(c.f)), subscripts (t(a[i])).
     NameRefs cols() const noexcept { return s_ ? NameRefs(s_->cols) : NameRefs(l2::seq(m_, 4)); }
     Positions col_pos() const noexcept { return s_ ? Positions(s_->col_pos) : Positions(l2::seq(m_, 5)); }
@@ -218,11 +222,7 @@ public:
     size_t merge_pass() const noexcept { return s_ ? s_->merge_pass : size_t(l2::num<uint32_t>(m_, 12, 0)); }
     TextRef merge_pass_qual() const noexcept { return s_ ? TextRef(s_->merge_pass_qual) : TextRef(l2::str(m_, 13)); }
 
-    // B4a–B4c's way to what is copied or rewritten (an AST statement's alone, until B4d).
-    const ast::Stmt& ast() const noexcept { return *s_; }
-
 private:
-    l2::Map target() const noexcept { return l2::child(m_, 3); }
 
     const ast::Stmt* s_{};
     l2::Map m_{};
@@ -242,6 +242,18 @@ inline DmlRef CteRef::stmt() const noexcept
 // keeps its document); an AST statement's queries, ranges and WITH statements aliased,
 // owning nothing.
 inline std::shared_ptr<ast::Stmt> dml_value(DmlRef s, const std::shared_ptr<const void>& doc = nullptr);
+
+// B4d: the statement of an L2 DML item of `doc` (a data-modifying WITH query's); an AST
+// one's writer's input.
+inline std::shared_ptr<ast::Stmt> dml_stmt(DmlRef d, std::shared_ptr<const void> doc)
+{
+    if (!d.is_l2()) return dml_value(d);
+    auto r = std::make_shared<ast::Stmt>();
+    r->kind = d.kind();
+    r->pos = d.pos();
+    r->dml = DmlH{d.l2_map(), std::move(doc)};
+    return r;
+}
 
 // A WITH list's readings, as the binder keeps them (Binder::StmtCtes).
 inline std::vector<CteRef> ctes_of(Ctes cs)

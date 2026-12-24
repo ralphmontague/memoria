@@ -285,8 +285,8 @@ pub schema enum Range {
 
 // M4 B4b: L2's DML statements as written (ast::Stmt's INSERT, UPDATE, DELETE, MERGE).
 // One numbering for the four (DmlRef reads a key whatever the kind): WITH (1, 2), the
-// target (3: its schema, name, alias, ONLY, place), INSERT's columns, their places, field
-// paths and subscripts (4-7), OVERRIDING (8), its source (9), ON CONFLICT (10), RETURNING
+// target's name (3; B4d: its schema, alias, ONLY and place 20-23, in the statement's item,
+// no item of their own), INSERT's columns, their places, field paths and subscripts (4-7), OVERRIDING (8), its source (9), ON CONFLICT (10), RETURNING
 // (11), a MERGE pass's source columns and their qualifier (12, 13), SET items and their
 // names' places (14, 15), FROM / USING (16), WHERE / ON (17), WHEN clauses (18), a MERGE
 // pass's mark (19); the statement's place (40). Places are parallel sequences, as written.
@@ -309,25 +309,29 @@ pub schema MergeWhen : code(0x0003000000000059) {
     pos: Option<u32> = 40
 }
 pub schema Insert : code(0x0003000000000055) {
-    ctes: Option<WSeq<WRef<Cte>>> = 1, recursive: Option<u8> = 2, target: WRef<RelName> = 3,
+    ctes: Option<WSeq<WRef<Cte>>> = 1, recursive: Option<u8> = 2, name: &str = 3, schema_name: Option<&str> = 20,
+    alias: Option<&str> = 21, only: Option<u8> = 22, name_pos: Option<u32> = 23,
     cols: Option<WSeq<WRef<Name>>> = 4, col_pos: Option<WSeq<i64>> = 5, col_fields: Option<WSeq<WRef<Names>>> = 6,
     col_subs: Option<WSeq<WRef<Row>>> = 7, overriding: Option<u8> = 8, source: Option<WRef<Query>> = 9,
     conflict: Option<WRef<OnConflict>> = 10, returning: Option<WSeq<WRef<Item>>> = 11, pass: Option<u32> = 12,
     pass_qual: Option<&str> = 13, pos: Option<u32> = 40
 }
 pub schema Update : code(0x0003000000000056) {
-    ctes: Option<WSeq<WRef<Cte>>> = 1, recursive: Option<u8> = 2, target: WRef<RelName> = 3,
+    ctes: Option<WSeq<WRef<Cte>>> = 1, recursive: Option<u8> = 2, name: &str = 3, schema_name: Option<&str> = 20,
+    alias: Option<&str> = 21, only: Option<u8> = 22, name_pos: Option<u32> = 23,
     returning: Option<WSeq<WRef<Item>>> = 11, sets: Option<WSeq<WRef<SetItem>>> = 14, set_pos: Option<WSeq<i64>> = 15,
     ranges: Option<WSeq<WRef<Range>>> = 16, cond: Option<WRef<Expr>> = 17, merge_action: Option<u8> = 19,
     pos: Option<u32> = 40
 }
 pub schema Delete : code(0x0003000000000057) {
-    ctes: Option<WSeq<WRef<Cte>>> = 1, recursive: Option<u8> = 2, target: WRef<RelName> = 3,
+    ctes: Option<WSeq<WRef<Cte>>> = 1, recursive: Option<u8> = 2, name: &str = 3, schema_name: Option<&str> = 20,
+    alias: Option<&str> = 21, only: Option<u8> = 22, name_pos: Option<u32> = 23,
     returning: Option<WSeq<WRef<Item>>> = 11, ranges: Option<WSeq<WRef<Range>>> = 16, cond: Option<WRef<Expr>> = 17,
     merge_action: Option<u8> = 19, pos: Option<u32> = 40
 }
 pub schema Merge : code(0x0003000000000058) {
-    ctes: Option<WSeq<WRef<Cte>>> = 1, recursive: Option<u8> = 2, target: WRef<RelName> = 3,
+    ctes: Option<WSeq<WRef<Cte>>> = 1, recursive: Option<u8> = 2, name: &str = 3, schema_name: Option<&str> = 20,
+    alias: Option<&str> = 21, only: Option<u8> = 22, name_pos: Option<u32> = 23,
     returning: Option<WSeq<WRef<Item>>> = 11, ranges: Option<WSeq<WRef<Range>>> = 16, cond: Option<WRef<Expr>> = 17,
     whens: WSeq<WRef<MergeWhen>> = 18, pos: Option<u32> = 40
 }

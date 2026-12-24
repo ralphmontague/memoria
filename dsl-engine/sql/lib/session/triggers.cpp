@@ -1113,8 +1113,14 @@ Expected<std::vector<uint64_t>> body_refs(Storage& st, const Function& f)
         LOGOS_TRY(auto stmts, fn_statements(f, shift));
         for (const auto& s: stmts) {
             if (!s) continue;
-            if (s->kind == SK::insert || s->kind == SK::update || s->kind == SK::delete_ || s->kind == SK::merge) rel(s->schema, s->name);
-            if (s->query) {
+            if (s->kind == SK::insert || s->kind == SK::update || s->kind == SK::delete_ || s->kind == SK::merge) {
+                const DmlRef d(*s);
+                rel(std::string(d.schema()), std::string(d.name()));
+                if (d.query()) {
+                    for (const auto& [sc, n]: query_relations(d.query())) rel(sc, n);
+                }
+            }
+            else if (s->query) {
                 for (const auto& [sc, n]: query_relations(*s->query)) rel(sc, n);
             }
         }
