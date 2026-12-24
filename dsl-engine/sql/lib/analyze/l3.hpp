@@ -63,8 +63,9 @@ struct Scope {
     const Resolutions* rec{};
     // M3 Q6: where the reader records each object it reads by RID (null: nowhere).
     std::vector<struct Ref>* refs{};
-    // M4 B1 (docs/sql-binder-writ-design.md): the writer writes L2, the expression as
-    // parsed: names, parameters by number, positions; nothing resolved.
+    // M4 B1 (docs/sql-binder-writ-design.md): the reader reads L2, the expression as
+    // parsed: names, parameters by number, positions; nothing resolved (B3f1: L2's writer is
+    // sql-ir's L2Writer).
     bool l2{};
 };
 
@@ -96,9 +97,9 @@ private:
 // reference).
 Expected<Tree> of(ExprRef e, const Scope& s);
 
-// M4 B1: e as L2 (Scope::l2): what the normaliser will write; B3b: its subqueries as L2
-// queries. Errors: a part L2 does not hold yet (0A000: a data-modifying WITH query, B4's;
-// JSON_TABLE).
+// M4 B1: e as L2, written by sql-ir's L2Writer, deep (B3f1): an AST node written, an L2
+// one copied; the tree's document its own. Errors: a part L2 does not hold yet (0A000: a
+// data-modifying WITH query, an UPDATE's target: B4's).
 Expected<Tree> l2_of(ExprRef e);
 // The AST of an L2 tree, positions and parentheses included.
 Expected<ExprH> l2_to_ast(const ir::Expr& e);

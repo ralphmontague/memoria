@@ -57,8 +57,8 @@ public:
     L2Writer() = default;
     // One that takes borrowed operands (ExprBuilder's: the statement outlives it).
     explicit L2Writer(bool borrows) noexcept: borrows_(borrows) {}
-    // One that writes an AST operand as an item of its document (l3::l2_of's: a tree
-    // parsed as an AST written as L2).
+    // One that writes an AST operand as an item of its document, and copies an L2 one of
+    // another document (l3::l2_of's: its document the tree's alone).
     static L2Writer deep(DocP d)
     {
         L2Writer w;
@@ -153,8 +153,15 @@ public:
     {
         if (!h) return std::nullopt;
         if (h->is_l2()) {
-            if (!fits(h)) return std::nullopt;
-            return h->l2_map().to_anyval();
+            if (!deep_) {
+                if (!fits(h)) return std::nullopt;
+                return h->l2_map().to_anyval();
+            }
+            if (borrows_ || h->l2_map().holder() == doc_->ctr.holder()) return h->l2_map().to_anyval();
+            // A deep writer's document holds its every item: one of another document copied.
+            auto m = write(node_value(*h, nullptr));
+            if (!m) return std::nullopt;
+            return m->to_anyval();
         }
         if (!deep_) return std::nullopt;
         auto m = write(*h.ast());

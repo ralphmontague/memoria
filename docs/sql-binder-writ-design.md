@@ -1,6 +1,6 @@
 # The binder reads Writ (M4)
 
-Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
+Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e, B3f1 built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
 (section 3): `sql_lower` becomes the normaliser (Writ to Writ), the binder reads L2 and
 writes L3, and `ast.hpp` is removed. The decisions below were made under the standing
 instruction to choose by the recommendations; nothing is built yet.
@@ -95,7 +95,8 @@ object's tree goes through a third (L3) and back. M4's exit: one tree per parse,
 | B3d3b | The other statements' queries (CREATE VIEW, CREATE TABLE ... AS, DECLARE, EXPLAIN) written L2. | the suite; D6 |
 | B3d4 | **JSON_TABLE's L2 form** (`JsonTableRange`, `JsonTableCol`; a column's function a `Json` with its holes, the row's item and PASSING's values). `sql_lower` writing L2 queries directly, no AST query made, is B6's (decided 2026-12-23: the L2 write stays either way, only the AST's making goes; `ast.hpp`'s removal makes the parse write L2 anyway). | the suite; B3b's law without JSON_TABLE's exception; D6 |
 | B3e | **The makers of queries** make new trees (copy and share): the views' rewrite, the hidden columns of UPDATE ... FROM and DELETE ... USING, MERGE's join, the data-modifying CTEs' rewrite, the binder's `\x01` items. | no `ast::Query` changed in place |
-| B3f | **Stored as the binder leaves them**: a view's and a function body's query written from the L2 tree with its resolutions filled (`RelName` → `RelRange`, `ColName` → `Var`, a call's `fn_rid`), not by `l3.cpp`'s writer from an AST; the writer of queries goes. | M3's laws; no `ast::Query` |
+| B3f1 | **l3's L2 writer goes**: `l2_of` (the laws') writes with sql-ir's `L2Writer`, deep (an AST node written, an L2 one of another document copied); `l3.cpp`'s writer writes L3 alone. | the laws, B2c2a's over every expression |
+| B3f2 | **Stored as the binder leaves them**: a stored view's and function body's query read as an L2 query (`View::query` a `QueryH`), not an `ast::Query`; written L3 from the L2 tree with its resolutions (the writer reads `QueryRef`, B3a2). | M3's laws; no `ast::Query` held by the catalog |
 | B4 | **DML.** INSERT, UPDATE, DELETE, MERGE, COPY get L3 items; the session's handlers read them. | no `ast::` in `lib/session/dml.cpp`, `copy.cpp` |
 | B5 | **DDL by family**, a commit each: tables and constraints, indexes, types and domains, functions and triggers, roles and grants, the rest. | no `ast::` in `lib/session/`, `lib/storage/` |
 | B6 | **The session API.** msqld and msql ask a prepared statement what they need (its kind, its parameters' types, its result's columns, whether it is a transaction's statement) instead of reading `ast::`. `ast.hpp` is deleted. | `ast.hpp` gone; one tree per parse |
@@ -337,6 +338,14 @@ one a test's) changed a held tree: a held query changed in place is a compile er
 (the law "B3e, a held query is not changed in place" holds it with static_asserts). The
 binder's `\x01` items are expressions, made by `ExprBuilder` (B2c3a's). Probes unchanged
 (point 128.59 K, update 69.66 K, view 224.93 K, join3 517.84 K, insert 44.36 K).
+
+**B3f1 as built (2026-12-23).** `l3::l2_of(ExprRef)` and `l2_of(QueryRef)` write with
+`L2Writer::deep`: an AST node written, an L2 operand of another document copied
+(`node_value` of it, written), so the tree's document is its own. `l3.cpp`'s Writer lost its
+L2 path (`l2_node`, `clauses_of`, `l2_items`, `l2_range`, the `s_.l2` places): −245
+lines; `Scope::l2` is the reader's. B2c2a's law covers the expressions with a query, a
+window or SQL/JSON clauses (it skipped 487): 30698 of 30699 read alike, the one left an
+UPDATE's target (B4's). The prepare path is not touched (no probe).
 
 **B3a1 as built (2026-12-23).** `include/memoria/sql/query_ref.hpp`: `QueryRef`,
 `RangeRef` (a FROM item), `ItemRef` (a target as written), `CteRef`, `SortRef`, over the

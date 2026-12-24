@@ -778,10 +778,7 @@ TEST_CASE("sql l2: B2c2a, ExprRef reads an L2 node as its AST", "[sql][l2]")
             Roots roots;
             roots.on = [&](ExprRef e) {
                 exprs++;
-                if (!plain(e)) {
-                    not_plain++;
-                    return;
-                }
+                if (!plain(e)) not_plain++;   // B3f1: read alike too (a query, a window, SQL/JSON)
                 auto t = l3::l2_of(e);
                 if (!t) return;   // B1's law counts these
                 const ir::l3::Expr root = t->root();
@@ -800,7 +797,8 @@ TEST_CASE("sql l2: B2c2a, ExprRef reads an L2 node as its AST", "[sql][l2]")
     for (const auto& [what, where]: broken) UNSCOPED_INFO(what << "\n    " << where.substr(0, 400));
     CHECK(broken.empty());
     CHECK(alike > 10000);
-    WARN(std::format("sql l2 B2c2a: {} expressions, {} read alike, {} hold what an L2 node does not (B3)", exprs, alike, not_plain));
+    WARN(std::format("sql l2 B2c2a: {} expressions, {} read alike, {} of them with a query, a window or SQL/JSON clauses", exprs, alike,
+                     not_plain));
 }
 
 // B3b: the forms L2 holds for a query: a relation by its name (schema, ONLY, alias,
