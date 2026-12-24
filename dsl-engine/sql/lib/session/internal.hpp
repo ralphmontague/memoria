@@ -32,6 +32,7 @@
 #include "../types/settings.hpp"
 #include <memoria/sql/datetime.hpp>
 #include <memoria/sql/parser.hpp>
+#include "../ir/ast.hpp"   // B6e3b: the AST, the writer's input
 #include <memoria/sql/dense_key.hpp>
 #include <bit>
 #include <cctype>

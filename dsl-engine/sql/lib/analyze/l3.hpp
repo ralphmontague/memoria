@@ -27,7 +27,7 @@
 
 #include "../ir/l3_ir.hpp"
 
-#include <memoria/sql/ast.hpp>
+#include "../ir/ast.hpp"   // B6e3b: the AST, the writer's input (memoria/sql/ast.hpp with it)
 #include <memoria/sql/query_ref.hpp>
 #include <memoria/sql/errors.hpp>
 

@@ -36,6 +36,11 @@
 #include <utility>
 #include <vector>
 
+namespace memoria::sql::ast {
+struct Expr;   // lib/ir/ast.hpp's: the writer's input
+struct Stmt;
+}   // namespace memoria::sql::ast
+
 namespace memoria::sql {
 
 // A sequence's options as written (docs/sql-sequences-design.md, SQ1): CREATE
@@ -273,6 +278,111 @@ struct FnRef {
     bool has_args{};
     std::vector<FnArgDef> args;
     Pos pos{};
+};
+
+
+// ---- M4 B6e3b: the values of a query's parts the readers return (WindowRef::def,
+// ExprRef::json, RangeRef::jtable, RangeRef::col_defs), the writer's input's parts too.
+
+struct OrderItem {
+    ExprH expr;
+    bool desc{};
+    int nulls{};   // 0 default, 1 first, 2 last
+};
+
+// A window frame's bound: UNBOUNDED PRECEDING, n PRECEDING, CURRENT ROW, n
+// FOLLOWING, UNBOUNDED FOLLOWING.
+
+struct FrameBound {
+    BoundKind kind{BoundKind::current};
+    ExprH n;
+    uint32_t pos{};   // H-R6: the bound's (gram.y's frame_bound location, its errors')
+};
+
+// OVER (PARTITION BY ... ORDER BY ... frame).
+struct WindowDef {
+    std::vector<ExprH> partition;
+    std::vector<OrderItem> order;
+    FrameMode mode{FrameMode::none};
+    FrameBound start{BoundKind::unbounded_preceding, nullptr};
+    FrameBound end{BoundKind::current, nullptr};
+    // G8: EXCLUDE: 0 NO OTHERS, 'c' CURRENT ROW, 'g' GROUP, 't' TIES.
+    char exclude{};
+    bool between{};   // H-R6: BETWEEN start AND end (gram.y's checks differ)
+    // G8: a named window's: OVER (ref ...) copies it, OVER ref (bare) is it.
+    std::string ref;
+    bool bare{};
+    Pos pos{};   // PostgreSQL's location: OVER's '(', a bare name's, a WINDOW entry's name
+};
+
+struct JsonFormat {
+    bool json{};
+    std::string encoding;   // lower case; empty: none
+    Pos pos{};
+    Pos enc_pos{};          // the encoding's name's
+};
+
+// A SQL/JSON constructor's or IS JSON's clauses (EK::json_ctor, EK::is_json).
+struct JsonClause {
+    std::string form;
+    std::vector<JsonFormat> formats;    // a format per argument (Expr::args; a key's none)
+    JsonFormat format;                  // JSON()'s, JSON_SERIALIZE's, JSON_ARRAY(query)'s
+    int8_t absent{-1};                  // -1 not given, 0 NULL ON NULL, 1 ABSENT ON NULL
+    int8_t unique{-1};                  // -1 not given, 0 WITHOUT, 1 WITH UNIQUE [KEYS]
+    bool returning{};
+    TypeName ret;
+    Pos ret_pos{};
+    JsonFormat ret_format;
+    // J4.2, json_exists, json_value, json_query: args[0] the context item, args[1] the
+    // path, then PASSING's values (`names` theirs), then the behaviors' DEFAULTs.
+    std::vector<std::string> names;
+    int8_t wrapper{-1};   // -1 not given, 0 WITHOUT, 1 WITH [UNCONDITIONAL], 2 WITH CONDITIONAL
+    int8_t quotes{-1};    // -1 not given, 0 KEEP, 1 OMIT
+    struct Behavior {
+        std::string kind;   // empty: not given; error, null, true, false, unknown, empty_array, empty_object, default
+        int def = -1;       // DEFAULT's expression: its index in Expr::args
+        Pos pos{};
+    };
+    Behavior on_empty, on_error;
+    // JSON_TABLE's column (J4.3): its name, for the messages; args[0] and PASSING's
+    // values none (the row's item, the table's).
+    std::string column;
+};
+
+// JSON_TABLE (J4.3): its columns, a tree by NESTED PATH.
+struct JsonTableCol {
+    enum class K: uint8_t { ordinality, value, exists, nested } kind{};
+    std::string name;    // the column's; NESTED's: its path's name (empty: none)
+    Pos pos{};           // the name's
+    // value, exists: JSON_VALUE (FORMAT JSON's, a wrapper's or quotes' JSON_QUERY),
+    // JSON_EXISTS of the row's item (args[0] none) by the column's path. B2c4c2: a
+    // writer's input (its holes no L2 operand; L2Writer::json_table_cols writes it), its
+    // operands L2 nodes.
+    std::shared_ptr<const ast::Expr> fn;
+    // B2c4d: the call as L2 reads it (an L2 range's: its holes null operands); fn none.
+    ExprH call;
+    std::string path;    // NESTED's
+    Pos path_pos{};
+    std::vector<JsonTableCol> cols;   // NESTED's
+};
+
+struct JsonTable {
+    ExprH context;
+    JsonFormat format;
+    ExprH path;                 // a string literal (gram.y checks it)
+    std::string path_name;
+    Pos name_pos{};
+    std::vector<std::string> names;    // PASSING's
+    std::vector<ExprH> passing;
+    std::vector<JsonFormat> formats;   // PASSING's
+    JsonClause::Behavior on_error;
+    std::vector<JsonTableCol> cols;
+};
+
+// PB1 (docs/sql-pgboss-design.md): a column definition list's column, AS t (c type, ...).
+struct RangeColDef {
+    std::string name;
+    TypeName type;
 };
 
 }   // namespace memoria::sql

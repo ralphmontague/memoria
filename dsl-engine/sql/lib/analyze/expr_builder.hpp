@@ -21,7 +21,7 @@
 
 #pragma once
 
-#include <memoria/sql/ast.hpp>
+#include "../ir/ast.hpp"   // B6e3b: the AST, the writer's input (memoria/sql/ast.hpp with it)
 
 #include "../ir/l2_write.hpp"
 

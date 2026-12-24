@@ -972,48 +972,5 @@ private:
 };
 
 
-// B5g3: an ALTER TABLE action with its fields read from its item, the item dropped: for the
-// code that changes an action (a constraint's name chosen); L2Writer's seal_alter writes
-// it again. Its expressions keep the item's document.
-inline ast::Draft alter_unsealed(const ast::Stmt& s)
-{
-    const AlterRef a(s);
-    ast::Draft r;
-    static_cast<ast::Stmt&>(r) = s;
-    r.item = {};
-    r.name = a.name();
-    r.schema = a.schema();
-    r.if_exists = a.if_exists();
-    r.only = a.only();
-    r.matview = a.matview();
-    r.alter_op = a.alter_op();
-    r.alter_text = a.alter_text();
-    r.part_child_schema = a.part_child_schema();
-    r.part_child = a.part_child();
-    r.part_bound = a.part_bound();
-    r.part_detach = a.part_detach();
-    r.column_if = a.column_if();
-    r.columns = a.columns();
-    r.unique_keys = a.unique_keys();
-    r.key_names = a.key_names();
-    r.key_includes = a.key_includes();
-    r.checks = a.checks();
-    r.has_pk = a.has_pk();
-    r.fkeys = a.fkeys();
-    r.constraint_text = a.constraint_text();
-    r.not_valid = a.not_valid();
-    r.column = a.column();
-    r.cascade = a.cascade();
-    r.target = a.target();
-    r.reloptions = a.reloptions();
-    r.reloptions_pos = a.reloptions_pos();
-    r.column_pos = a.column_pos();
-    r.type_pos = a.type_pos();
-    r.using_expr = a.using_expr();
-    r.default_ = a.default_();
-    r.identity = a.identity();
-    r.seq = a.seq();
-    return r;
-}
 
 }   // namespace memoria::sql

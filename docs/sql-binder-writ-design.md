@@ -1,6 +1,6 @@
 # The binder reads Writ (M4)
 
-Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e, B3f1, B3f2, B2c4a, B2c4b, B2c4c1, B2c4c2, B2c4d, B4a, B4b, B4c, B4d, B4e, B5a, B5b, B5c, B5d, B5e1, B5e2, B5f, B5g1, B5g2, B5g3, B6a, B6b, B6c, B6d, B6e1, B6e2, B6e3a built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
+Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e, B3f1, B3f2, B2c4a, B2c4b, B2c4c1, B2c4c2, B2c4d, B4a, B4b, B4c, B4d, B4e, B5a, B5b, B5c, B5d, B5e1, B5e2, B5f, B5g1, B5g2, B5g3, B6a, B6b, B6c, B6d, B6e1, B6e2, B6e3a, B6e3b built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
 (section 3): `sql_lower` becomes the normaliser (Writ to Writ), the binder reads L2 and
 writes L3, and `ast.hpp` is removed. The decisions below were made under the standing
 instruction to choose by the recommendations; nothing is built yet.
@@ -659,6 +659,19 @@ the L2 walker of the regression inputs enters a query by its reading (`QueryRef`
 the AST `query_ast` makes of it; B3a's test reads a query's L2 item; `HasAst<QueryH>` is
 false. Probes (D6): insert 44.18, point 125.47, join3 511.62, ddl 820.35, update 70.45,
 view 224.79 M.
+
+**B6e3b as built (2026-12-24).** `lib/ir/ast.hpp` holds the AST: `ast::Expr`,
+`SelectItem`, `TableRef`, `Cte`, `Query`, `MergeWhen`, `OnConflict` and `Draft` (and
+`QueryP`, `TableRefP`, `ExprP`), and the bridges that make one of what a reader reads
+(`node_value`, `query_ast`, `range_ast`, `sorts_ast`, `item_value`, `conflict_value`,
+`when_value`, `cte_value`, `dml_value`, `alter_unsealed`). The values the readers return
+moved to `defs.hpp` as B6e1's did (`OrderItem`, `FrameBound`, `WindowDef`, `JsonFormat`,
+`JsonClause`, `JsonTableCol`, `JsonTable`, `RangeColDef`), a FROM item's kind to
+`kinds.hpp` (`RangeKind`; `ast::TableRef::K` names it). The public headers define no AST
+node: `ast::Expr` and `ast::Draft` are declared only (a JSON_TABLE column's function, the
+parse's, is the writer's input by pointer; `DmlRef`'s deleted constructor names a draft).
+lib's headers that named `memoria/sql/ast.hpp` include `lib/ir/ast.hpp`; msqld, msql, the
+C API and datascope build with the public headers alone.
 
 **B5g3 as built (2026-12-24).** `l3.logos`: `AlterStmt` (0x7A, exported), an ALTER TABLE's
 action with B5g2's parts (`ColumnSpec`, `KeySpec`, `CheckSpec`, `FkSpec`, `BoundSpec`,

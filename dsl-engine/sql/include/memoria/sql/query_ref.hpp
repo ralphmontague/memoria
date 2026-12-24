@@ -18,9 +18,9 @@
 // ast::Query's, TableRef's, SelectItem's, Cte's, OrderItem's and WindowDef's fields as
 // accessors of the same names, borrowing (the statement, or the document, outlives them).
 // Lists read as RefList (an element by its Ref), NameRefs (TextRefs) and ExprRef::Args.
-// B3c: each holds an AST node or an L2 item (`of_l2`, lib/ir/l3.logos's Query, Item,
-// RelName, ...): its accessors read the item's fields. What L2 does not hold before B4 (a
-// WITH query's DML, JSON_TABLE) an L2 item reads as none; `ast()` is the AST's alone.
+// B6e3a: each reads an L2 item (`of_l2`, lib/ir/l3.logos's Query, Item, RelName, ...)
+// only; the AST (lib/ir/ast.hpp) is the writer's input, and its bridges make one of what
+// a reader reads.
 // Included by ast.hpp at its end (ExprRef's query(), over() and agg_order() are these).
 #pragma once
 
@@ -237,14 +237,14 @@ public:
     friend bool operator==(RangeRef a, RangeRef b) noexcept { return a.id() == b.id(); }
     bool is_l2() const noexcept { return !m_.is_null(); }
 
-    ast::TableRef::K kind() const noexcept
+    RangeKind kind() const noexcept
     {
         switch (code()) {
-            case l2::code::QueryRange: return ast::TableRef::K::subquery;
-            case l2::code::JoinRange: return ast::TableRef::K::join;
+            case l2::code::QueryRange: return RangeKind::subquery;
+            case l2::code::JoinRange: return RangeKind::join;
             case l2::code::FuncRange:
-            case l2::code::JsonTableRange: return ast::TableRef::K::function;
-            default: return ast::TableRef::K::table;
+            case l2::code::JsonTableRange: return RangeKind::function;
+            default: return RangeKind::table;
         }
     }
     ast::Pos pos() const noexcept { return l2::num<uint32_t>(m_, l2::Pos, 0); }
@@ -309,7 +309,7 @@ public:
     // AST node, its holes put back). Hold the pointer.
     bool has_jtable() const noexcept { return code() == l2::code::JsonTableRange; }
     std::shared_ptr<ast::JsonTable> jtable(const std::shared_ptr<const void>& doc = nullptr) const;
-    std::vector<ast::TableRef::ColDef> col_defs() const;
+    std::vector<RangeColDef> col_defs() const;
     bool has_col_defs() const noexcept { return code() == l2::code::FuncRange && l2::has(m_, 5); }
     ast::Pos col_defs_pos() const noexcept { return (code() == l2::code::FuncRange ? l2::num<uint32_t>(m_, 43, 0) : 0); }
 
@@ -419,14 +419,14 @@ inline ast::TypeName type_name_of_l2(l2::Map t)
     return r;
 }
 
-inline std::vector<ast::TableRef::ColDef> RangeRef::col_defs() const
+inline std::vector<RangeColDef> RangeRef::col_defs() const
 {
-    std::vector<ast::TableRef::ColDef> r;
+    std::vector<RangeColDef> r;
     if (code() != l2::code::FuncRange) return r;
     const auto ds = l2::seq(m_, 5);
     for (uint64_t i = 0; i < ds.size(); i++) {
         const l2::Map d = l2::at(ds, i);
-        r.push_back(ast::TableRef::ColDef{std::string(l2::str(d, 1)), type_name_of_l2(l2::child(d, 2))});
+        r.push_back(RangeColDef{std::string(l2::str(d, 1)), type_name_of_l2(l2::child(d, 2))});
     }
     return r;
 }
@@ -466,14 +466,6 @@ inline ast::WindowDef WindowRef::def(const std::shared_ptr<const void>& doc) con
     return d;
 }
 
-// ---- M4 B3d1: the AST of what a QueryRef reads (an L2 item's: for the makers, the
-// bridges), as node_value is of an expression: its parts made AST, its expressions the
-// handles they are (an L2 node's ExprH::l2 over `doc`; none: borrowed, another keeps the
-// document). An AST query's is itself, owning nothing.
-inline ast::QueryP query_ast(QueryRef q, const std::shared_ptr<const void>& doc = nullptr);
-// dml_ref.hpp's: a WITH query's (its data-modifying statement's too).
-inline ast::Cte cte_value(CteRef c, const std::shared_ptr<const void>& doc);
-
 inline std::vector<ExprH> exprs_ast(Exprs xs, const std::shared_ptr<const void>& doc)
 {
     std::vector<ExprH> r;
@@ -482,75 +474,6 @@ inline std::vector<ExprH> exprs_ast(Exprs xs, const std::shared_ptr<const void>&
     return r;
 }
 
-inline std::vector<ast::OrderItem> sorts_ast(Sorts xs, const std::shared_ptr<const void>& doc)
-{
-    std::vector<ast::OrderItem> r;
-    r.reserve(xs.size());
-    for (const SortRef o: xs) r.push_back(ast::OrderItem{operand_of(o.expr(), doc), o.desc(), o.nulls()});
-    return r;
-}
-
-inline ast::TableRefP range_ast(RangeRef t, const std::shared_ptr<const void>& doc)
-{
-    if (!t) return nullptr;
-    auto r = std::make_shared<ast::TableRef>();
-    r->kind = t.kind();
-    r->pos = t.pos();
-    r->name_end = t.name_end();
-    r->schema = t.schema();
-    r->name = t.name();
-    r->alias = t.alias();
-    r->col_aliases = t.col_aliases().strings();
-    if (t.query()) r->query = query_ast(t.query(), doc);
-    r->join = t.join();
-    r->left = range_ast(t.left(), doc);
-    r->right = range_ast(t.right(), doc);
-    r->on = operand_of(t.on(), doc);
-    r->using_cols = t.using_cols().strings();
-    r->natural = t.natural();
-    r->lateral = t.lateral();
-    r->args = exprs_ast(t.args(), doc);
-    r->arg_names = t.arg_names().strings();
-    r->arg_name_pos = t.arg_name_pos();
-    r->variadic = t.variadic();
-    r->ordinality = t.ordinality();
-    r->only = t.only();
-    r->jtable = t.jtable(doc);
-    r->col_defs = t.col_defs();
-    r->has_col_defs = t.has_col_defs();
-    r->col_defs_pos = t.col_defs_pos();
-    return r;
-}
-
-inline ast::QueryP query_ast(QueryRef q, const std::shared_ptr<const void>& doc)
-{
-    if (!q) return nullptr;
-    auto r = std::make_shared<ast::Query>();
-    r->op = q.op();
-    r->all = q.all();
-    r->left = query_ast(q.left(), doc);
-    r->right = query_ast(q.right(), doc);
-    r->is_values = q.is_values();
-    for (const Exprs row: q.values()) r->values.push_back(exprs_ast(row, doc));
-    r->distinct = q.distinct();
-    r->distinct_on = exprs_ast(q.distinct_on(), doc);
-    for (const ItemRef it: q.items()) r->items.push_back(ast::SelectItem{operand_of(it.expr(), doc), it.alias(), it.star(), it.star_qual(), it.pos()});
-    for (const RangeRef t: q.from()) r->from.push_back(range_ast(t, doc));
-    r->where = operand_of(q.where(), doc);
-    r->group = exprs_ast(q.group(), doc);
-    r->grouping_sets = q.grouping_sets();
-    r->having = operand_of(q.having(), doc);
-    for (const WindowRef w: q.windows()) r->windows.emplace_back(std::string(w.name()), std::make_shared<ast::WindowDef>(w.def(doc)));
-    r->order = sorts_ast(q.order(), doc);
-    r->limit = operand_of(q.limit(), doc);
-    r->offset = operand_of(q.offset(), doc);
-    r->with_ties = q.with_ties();
-    for (const CteRef c: q.with()) r->with.push_back(cte_value(c, doc));   // B4d: a data-modifying one's statement too
-    r->recursive = q.recursive();
-    r->locking = q.locking();
-    r->pos = q.pos();
-    return r;
-}
 
 // An L2 JsonFormat's, JsonBehavior's reading.
 inline ast::JsonFormat json_format_of_l2(l2::Map f)
@@ -633,21 +556,9 @@ inline Sorts ExprRef::agg_order() const noexcept
     }
 }
 
-// node_value (ast.hpp declares it): an L2 node's query, OVER and ORDER BY made AST too.
-inline ast::Expr node_value(ExprRef r, const std::shared_ptr<const void>& doc)
-{
-    ast::Expr e = node_value_plain(r, doc);
-    if (const QueryRef q = r.query()) e.query = query_ast(q, doc);
-    if (const WindowRef w = r.over()) e.over = std::make_shared<ast::WindowDef>(w.def(doc));
-    e.agg_order = sorts_ast(r.agg_order(), doc);
-    e.json = r.json();
-    return e;
-}
-
-// ---- M4 B3d2: a statement's query (Stmt::query), as ExprH is an expression: an AST (a
-// maker's) or an L2 query with what keeps its document. Read as a QueryRef (`*`, `->`);
-// `ast()` the bridge for the makers (an L2 query's AST made once, by query_ast, and held
-// beside it: never one another thread reads).
+// ---- M4 B3d2: a statement's query, as ExprH is an expression: an L2 query and what keeps
+// its document (B6e3a: nothing else). Read as a QueryRef (`*`, `->`); a maker makes an AST
+// of it with query_ast (lib/ir/ast.hpp).
 class QueryH {
 public:
     QueryH() = default;
@@ -674,7 +585,7 @@ public:
     // Its query's document (none: a query of a document another keeps).
     const std::shared_ptr<const void>& doc() const noexcept { return doc_; }
 
-    const ast::Query* get() const = delete("B3d2: ->id() for a QueryH's identity");
+    const void* get() const = delete("B3d2: ->id() for a QueryH's identity");
 
 private:
     QueryRef r_;

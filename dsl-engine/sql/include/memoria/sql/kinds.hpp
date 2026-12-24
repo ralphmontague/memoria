@@ -86,6 +86,8 @@ enum class BoundKind: uint8_t { unbounded_preceding, preceding, current, followi
 enum class FrameMode: uint8_t { none, rows, range, groups };
 
 enum class JoinKind: uint8_t { inner, cross, left, right, full };
+// A FROM item's kind (B6e3b: ast::TableRef::K).
+enum class RangeKind: uint8_t { table, subquery, join, function };
 
 enum class SetOp: uint8_t { none, union_, intersect, except };
 

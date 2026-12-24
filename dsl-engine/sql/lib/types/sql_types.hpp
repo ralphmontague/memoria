@@ -22,7 +22,7 @@
 #include "ts_objects.hpp"
 
 #include <memoria/sql/acl.hpp>
-#include <memoria/sql/ast.hpp>
+#include "../ir/ast.hpp"   // B6e3b: the AST, the writer's input (memoria/sql/ast.hpp with it)
 #include <memoria/sql/collation.hpp>
 #include <memoria/sql/errors.hpp>
 #include <memoria/sql/record.hpp>

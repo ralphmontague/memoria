@@ -17,8 +17,9 @@
 // CONFLICT), WhenRef (a MERGE's WHEN clause), SetRef (a SET item): ast::Stmt's,
 // OnConflict's, MergeWhen's fields as accessors of the same names, borrowing (the
 // statement outlives them). An expression reads as an ExprH (a maker builds on it); a
-// list as RefList, NameRefs, Exprs, ExprRows or Positions. `ast()` is the way to what is
-// copied or rewritten (MERGE's passes, a view's ON CONFLICT), until B4d.
+// list as RefList, NameRefs, Exprs, ExprRows or Positions. B6e3a: L2 items only; what is
+// copied or rewritten (MERGE's passes, a view's ON CONFLICT) is made AST by dml_value
+// (lib/ir/ast.hpp) and written again.
 // Included by ast.hpp at its end (after ast::Stmt).
 #pragma once
 
@@ -228,12 +229,6 @@ inline DmlRef CteRef::stmt() const noexcept
     return l2::has(m_, 5) ? DmlRef::of_l2(l2::child(m_, 5)) : DmlRef();
 }
 
-// ---- M4 B4c: the writer's input a DML statement's reading makes (the makers': a
-// statement copied or rewritten), as query_ast is of a query: its parts made AST, its
-// expressions the handles they are (an L2 node's over `doc`; none: borrowed, the statement
-// keeps its document); an AST statement's queries, ranges and WITH statements aliased,
-// owning nothing.
-inline std::shared_ptr<ast::Draft> dml_value(DmlRef s, const std::shared_ptr<const void>& doc = nullptr);
 
 // M4 B4e: a COPY option as written, PostgreSQL's DefElem (lib/ir/l3.logos's CopyOption):
 // its name lower-cased (the old syntax's as gram.y names it: format, delimiter,
@@ -353,11 +348,10 @@ private:
     l2::Map m_;
 };
 
-// B4d: the statement of an L2 DML item of `doc` (a data-modifying WITH query's); an AST
-// one's writer's input.
+// B4d: the statement of an L2 DML item of `doc` (a data-modifying WITH query's).
 inline std::shared_ptr<ast::Stmt> dml_stmt(DmlRef d, std::shared_ptr<const void> doc)
 {
-    if (!d.is_l2()) return dml_value(d);
+    if (!d) return nullptr;
     auto r = std::make_shared<ast::Stmt>();
     r->kind = d.kind();
     r->pos = d.pos();
@@ -374,10 +368,6 @@ inline std::vector<CteRef> ctes_of(Ctes cs)
     return r;
 }
 
-inline ast::SelectItem item_value(ItemRef it, const std::shared_ptr<const void>& doc = nullptr)
-{
-    return ast::SelectItem{operand_of(it.expr(), doc), it.alias(), it.star(), it.star_qual(), it.pos()};
-}
 
 inline std::vector<ast::Pos> positions_value(Positions ps)
 {
@@ -398,78 +388,8 @@ inline std::vector<std::pair<std::string, ExprH>> sets_value(SetRefs xs, const s
     return r;
 }
 
-inline std::shared_ptr<ast::OnConflict> conflict_value(ConflictRef c, const std::shared_ptr<const void>& doc = nullptr)
-{
-    if (!c) return nullptr;
-    auto r = std::make_shared<ast::OnConflict>();
-    r->cols = c.cols().strings();
-    r->exprs = exprs_ast(c.exprs(), doc);
-    r->index_where = c.index_where();
-    r->constraint = c.constraint();
-    r->update = c.update();
-    r->sets = sets_value(c.sets(), doc);
-    r->where = c.where();
-    return r;
-}
 
-inline ast::MergeWhen when_value(WhenRef w, const std::shared_ptr<const void>& doc = nullptr)
-{
-    ast::MergeWhen r;
-    r.match = w.match();
-    r.cond = w.cond();
-    r.action = w.action();
-    r.sets = sets_value(w.sets(), doc);
-    r.set_pos = positions_value(w.set_pos());
-    r.cols = w.cols().strings();
-    r.col_pos = positions_value(w.col_pos());
-    r.values = exprs_ast(w.values(), doc);
-    r.default_values = w.default_values();
-    r.overriding = w.overriding();
-    r.pos = w.pos();
-    return r;
-}
 
-inline ast::Cte cte_value(CteRef c, const std::shared_ptr<const void>& doc = nullptr)
-{
-    ast::Cte r;
-    r.name = c.name();
-    r.cols = c.cols().strings();
-    if (c.query()) r.query = query_ast(c.query(), doc);
-    if (const DmlRef d = c.stmt()) r.dml = dml_value(d, doc);
-    r.modifies = c.modifies() && !r.dml;
-    r.pos = c.pos();
-    return r;
-}
 
-inline std::shared_ptr<ast::Draft> dml_value(DmlRef s, const std::shared_ptr<const void>& doc)
-{
-    auto r = std::make_shared<ast::Draft>();
-    r->kind = s.kind();
-    r->pos = s.pos();
-    r->schema = s.schema();
-    r->name = s.name();
-    r->name_pos = s.name_pos();
-    r->alias = s.alias();
-    r->only = s.only();
-    r->cols = s.cols().strings();
-    r->col_pos = positions_value(s.col_pos());
-    for (const NameRefs f: s.col_fields()) r->col_fields.push_back(f.strings());
-    for (const Exprs sub: s.col_subs()) r->col_subs.push_back(exprs_ast(sub, doc));
-    if (s.query()) r->query = QueryH::l2(doc, s.query());   // B6e3: a draft's query is L2's
-    r->overriding = s.overriding();
-    r->sets = sets_value(s.sets(), doc);
-    r->set_pos = positions_value(s.set_pos());
-    for (const RangeRef t: s.from()) r->from.push_back(range_ast(t, doc));
-    r->where = s.where();
-    r->on_conflict = conflict_value(s.on_conflict(), doc);
-    for (const ItemRef it: s.returning()) r->returning.push_back(item_value(it, doc));
-    for (const WhenRef w: s.merge_whens()) r->merge_whens.push_back(when_value(w, doc));
-    for (const CteRef c: s.with()) r->with.push_back(cte_value(c, doc));
-    r->with_recursive = s.with_recursive();
-    r->merge_action = s.merge_action();
-    r->merge_pass = s.merge_pass();
-    r->merge_pass_qual = s.merge_pass_qual();
-    return r;
-}
 
 }   // namespace memoria::sql

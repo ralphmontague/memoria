@@ -24,7 +24,7 @@
 // (`deep()`: l3::l2_of's, the laws') writes an AST operand as an item too.
 #pragma once
 
-#include <memoria/sql/ast.hpp>
+#include "ast.hpp"   // B6e3b: the AST, the writer's input (memoria/sql/ast.hpp with it)
 
 #include "l3_ir.hpp"
 
