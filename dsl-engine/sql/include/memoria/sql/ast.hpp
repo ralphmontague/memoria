@@ -159,11 +159,9 @@ inline logos::writ::ArrayRef seq(Map m, uint8_t k) noexcept { return logos::writ
 
 // M4 B2a (docs/sql-binder-writ-design.md, "B2's reading interface"): the binder's
 // reading of an expression. ExprRef has ast::Expr's fields as accessors of the same
-// names; it borrows (the statement, or the document, outlives it). It holds an ast::Expr
-// (made implicitly of one) or, from B2c2, an L2 node (`of_l2`): its accessors read the
-// item's fields, args() its operands in ast::Expr's order. An L2 node holds no query,
-// window, ORDER BY, SQL/JSON clause or stored source (its maker keeps those trees in the
-// AST until B3): their accessors give none.
+// names; it borrows (the statement, or the document, outlives it). B2c4d: it reads an L2
+// node (`of_l2`) only: its accessors read the item's fields, args() its operands in
+// ast::Expr's order (a writer's input's: ast::Expr, L2Writer's).
 // query_ref.hpp's (included at this file's end): what ExprRef's query(), over() and
 // agg_order() are.
 class QueryRef;
@@ -176,8 +174,8 @@ using Sorts = RefList<ast::OrderItem, SortRef>;
 class ExprRef {
 public:
     ExprRef() = default;
-    ExprRef(const ast::Expr& e) noexcept: e_(&e) {}   // implicit: what has not moved passes an ast::Expr
-    ExprRef(const ast::ExprP& e) noexcept: e_(e.get()) {}
+    // B2c4d: an L2 node's reading only (a writer's input is no expression).
+    ExprRef(const ast::Expr&) = delete("B2c4d: an ExprRef reads an L2 node: finish an ast::Expr with a writer (L2Writer::finish, make_node)");
     static ExprRef of_l2(l2::Map m) noexcept
     {
         ExprRef r;
@@ -185,15 +183,15 @@ public:
         return r;
     }
 
-    explicit operator bool() const noexcept { return e_ != nullptr || !m_.is_null(); }
+    explicit operator bool() const noexcept { return !m_.is_null(); }
     // A handle's address is not the expression's identity (a map keyed by &e would key
     // by the handle): id() is.
     void operator&() const = delete("an ExprRef's identity is id(), not its address");
     // Identity: the binder's maps of expressions key by it.
-    const void* id() const noexcept { return e_ ? static_cast<const void*>(e_) : static_cast<const void*>(m_.ptr()); }
+    const void* id() const noexcept { return m_.ptr(); }
     friend bool operator==(ExprRef a, ExprRef b) noexcept { return a.id() == b.id(); }
     // Whether it is an L2 node (no ast()).
-    bool is_l2() const noexcept { return !e_ && !m_.is_null(); }
+    bool is_l2() const noexcept { return !m_.is_null(); }
     l2::Map l2_map() const noexcept { return m_; }
 
     // An absent operand (a CASE without an operand, an open slice's bound) is a null one.
@@ -224,10 +222,13 @@ public:
             size_t i_{};
         };
 
+        // An AST container's list (a query's GROUP BY, a VALUES row, ...), its items L2 nodes.
         explicit Args(const std::vector<ExprH>& v) noexcept: v_(&v) {}
         // An L2 node's: up to three fixed operands (a null map an absent one), then a
-        // sequence's.
-        Args(std::initializer_list<l2::Map> fixed, logos::writ::ArrayRef tail = {}) noexcept: tail_(tail)
+        // sequence's; B2c4d: `holes`, ascending, the places in the sequence of operands it
+        // does not hold (a JSON_TABLE column's call's: null ones).
+        Args(std::initializer_list<l2::Map> fixed, logos::writ::ArrayRef tail = {}, logos::writ::ArrayRef holes = {}) noexcept
+            : tail_(tail), holes_(holes)
         {
             for (l2::Map m: fixed) fixed_[nfixed_++] = m;
         }
@@ -244,6 +245,7 @@ public:
         l2::Map fixed_[3]{};
         uint8_t nfixed_{};
         logos::writ::ArrayRef tail_{};
+        logos::writ::ArrayRef holes_{};
     };
 
     ast::EK kind() const noexcept;
@@ -279,15 +281,12 @@ public:
     // S6c, B2c4b: a stored expression's root's text as written (an L2 item's key 46).
     std::optional<std::string_view> src() const noexcept;
 
-    // B2a's and B2b's way to what has not moved; gone in B2c4.
-    const ast::Expr& ast() const noexcept;
 
 private:
     uint64_t code() const noexcept { return m_.schema_type_code(); }
     static ExprRef at(l2::Map m, uint8_t k) noexcept { return of_l2(l2::child(m, k)); }
     static ExprRef opt(l2::Map m, uint8_t k) noexcept { return l2::has(m, k) ? at(m, k) : ExprRef(); }
 
-    const ast::Expr* e_{};
     l2::Map m_{};
 };
 
@@ -346,12 +345,22 @@ private:
 };
 
 // ExprRef::Args' members that need ExprH complete.
-inline size_t ExprRef::Args::size() const noexcept { return v_ ? v_->size() : nfixed_ + tail_.size(); }
+inline size_t ExprRef::Args::size() const noexcept { return v_ ? v_->size() : nfixed_ + tail_.size() + holes_.size(); }
 inline ExprRef ExprRef::Args::operator[](size_t i) const noexcept
 {
-    if (v_) [[likely]] return (*v_)[i].ref();
+    if (v_) return (*v_)[i].ref();
     if (i < nfixed_) return fixed_[i].is_null() ? ExprRef() : of_l2(fixed_[i]);
-    return of_l2(l2::Map(tail_.get(i - nfixed_), tail_.holder()));
+    size_t k = i - nfixed_;
+    if (holes_.size()) [[unlikely]] {
+        size_t before = 0;
+        for (uint64_t h = 0; h < holes_.size(); h++) {
+            const auto at = size_t(logos::idl::Wire<int64_t>::read(holes_.get(h), holes_.holder()));
+            if (at == k) return ExprRef();
+            if (at < k) before++;
+        }
+        k -= before;
+    }
+    return of_l2(l2::Map(tail_.get(k), tail_.holder()));
 }
 
 }   // namespace memoria::sql
@@ -444,7 +453,6 @@ inline ast::EK ExprRef::kind() const noexcept
 {
     using EK = ast::EK;
     namespace c = l2::code;
-    if (e_) [[likely]] return e_->kind;
     switch (code()) {
         case c::Lit: return EK::literal;
         case c::Unary: return EK::unary;
@@ -476,21 +484,18 @@ inline ast::EK ExprRef::kind() const noexcept
         default: return EK::literal;   // L3's own (Var, OutputRef, ...): not L2's
     }
 }
-inline ast::Pos ExprRef::pos() const noexcept { return e_ ? e_->pos : l2::num<uint32_t>(m_, l2::Pos, 0); }
+inline ast::Pos ExprRef::pos() const noexcept { return l2::num<uint32_t>(m_, l2::Pos, 0); }
 inline ast::Pos ExprRef::op_pos() const noexcept
 {
-    if (e_) [[likely]] return e_->op_pos;
     return code() == l2::code::Cast ? l2::num<uint32_t>(m_, l2::OpPos, 0) : 0;
 }
 inline ast::Lit ExprRef::lit() const noexcept
 {
-    if (e_) [[likely]] return e_->lit;
     return code() == l2::code::Lit ? ast::Lit(l2::num<uint8_t>(m_, 1, 0)) : ast::Lit{};
 }
 inline TextRef ExprRef::text() const noexcept
 {
     namespace c = l2::code;
-    if (e_) [[likely]] return std::string_view(e_->text);
     switch (code()) {
         case c::Lit: case c::Field: case c::Collate: case c::ColName: return l2::str(m_, 2);
         case c::AnyArray: return std::string_view(l2::has(m_, 4) ? "all" : "any");
@@ -501,7 +506,6 @@ inline TextRef ExprRef::text() const noexcept
 }
 inline TextRef ExprRef::qual() const noexcept
 {
-    if (e_) [[likely]] return std::string_view(e_->qual);
     switch (code()) {
         case l2::code::ColName: return l2::str(m_, 1);
         case l2::code::Func: return l2::str(m_, 45);
@@ -511,7 +515,6 @@ inline TextRef ExprRef::qual() const noexcept
 inline TextRef ExprRef::op() const noexcept
 {
     namespace c = l2::code;
-    if (e_) [[likely]] return std::string_view(e_->op);
     switch (code()) {
         case c::Unary: case c::Binary: case c::Func: case c::Like: case c::AnyArray: return l2::str(m_, 1);
         case c::Is: return l2::str(m_, 2);
@@ -523,7 +526,6 @@ inline ExprRef::Args ExprRef::args() const noexcept
 {
     namespace c = l2::code;
     using l2::child;
-    if (e_) [[likely]] return Args(e_->args);
     const l2::Map m = m_;
     auto opt = [&](uint8_t k) { return l2::has(m, k) ? child(m, k) : l2::Map(); };
     switch (code()) {
@@ -541,19 +543,17 @@ inline ExprRef::Args ExprRef::args() const noexcept
             if (l2::has(m, 6)) return l2::has(m, 4) ? Args({opt(2), opt(3)}) : Args({opt(2)});   // an assignment's
             if (l2::has(m, 3) || l2::has(m, 4)) return Args({child(m, 1), opt(2), opt(3)});
             return Args({child(m, 1), opt(2)});
-        case c::Json: return Args(std::initializer_list<l2::Map>{}, l2::seq(m, 3));
+        case c::Json: return Args(std::initializer_list<l2::Map>{}, l2::seq(m, 3), l2::seq(m, 21));   // B2c4d: its holes
         case c::SubLink: return l2::has(m, 2) ? Args({child(m, 2)}) : Args(std::initializer_list<l2::Map>{});
         default: return Args(std::initializer_list<l2::Map>{});
     }
 }
 inline ExprRef ExprRef::else_() const noexcept
 {
-    if (e_) [[likely]] return ExprRef(e_->else_);
     return code() == l2::code::Case ? opt(m_, 3) : ExprRef();
 }
 inline ast::TypeName ExprRef::type() const
 {
-    if (e_) [[likely]] return e_->type;
     ast::TypeName r;
     if (code() != l2::code::Cast) return r;
     const l2::Map t = l2::child(m_, 2);
@@ -567,14 +567,12 @@ inline ast::TypeName ExprRef::type() const
 }
 inline int ExprRef::param() const noexcept
 {
-    if (e_) [[likely]] return e_->param;
     return code() == l2::code::ParamRef ? l2::num<int32_t>(m_, 1, 0) : 0;
 }
-inline bool ExprRef::distinct() const noexcept { return e_ ? e_->distinct : code() == l2::code::Func && l2::has(m_, 3); }
+inline bool ExprRef::distinct() const noexcept { return code() == l2::code::Func && l2::has(m_, 3); }
 inline bool ExprRef::star() const noexcept
 {
     namespace c = l2::code;
-    if (e_) [[likely]] return e_->star;
     switch (code()) {
         case c::Func: return l2::has(m_, 4);
         case c::ColName: return l2::has(m_, 3);
@@ -586,7 +584,6 @@ inline bool ExprRef::star() const noexcept
 inline bool ExprRef::negated() const noexcept
 {
     namespace c = l2::code;
-    if (e_) [[likely]] return e_->negated;
     switch (code()) {
         case c::Is: case c::Between: case c::Json: return l2::has(m_, 4);
         case c::InList: return l2::has(m_, 3);
@@ -594,27 +591,24 @@ inline bool ExprRef::negated() const noexcept
         default: return false;
     }
 }
-inline bool ExprRef::symmetric() const noexcept { return e_ ? e_->symmetric : code() == l2::code::Between && l2::has(m_, 5); }
-inline bool ExprRef::spec() const noexcept { return e_ ? e_->spec : code() == l2::code::Subscript && l2::has(m_, 6); }
+inline bool ExprRef::symmetric() const noexcept { return code() == l2::code::Between && l2::has(m_, 5); }
+inline bool ExprRef::spec() const noexcept { return code() == l2::code::Subscript && l2::has(m_, 6); }
 inline bool ExprRef::parens() const noexcept
 {
-    if (e_) [[likely]] return e_->parens;
     switch (code()) {
         case l2::code::Subscript: return l2::has(m_, 5);
         case l2::code::Row: return l2::has(m_, 2) || l2::has(m_, l2::Parens);
         default: return l2::has(m_, l2::Parens);
     }
 }
-inline bool ExprRef::sql_syntax() const noexcept { return e_ ? e_->sql_syntax : code() == l2::code::Func && l2::has(m_, 11); }
+inline bool ExprRef::sql_syntax() const noexcept { return code() == l2::code::Func && l2::has(m_, 11); }
 inline ExprRef ExprRef::filter() const noexcept
 {
-    if (e_) [[likely]] return ExprRef(e_->filter);
     return code() == l2::code::Func ? opt(m_, 9) : ExprRef();
 }
-inline bool ExprRef::within_group() const noexcept { return e_ ? e_->within_group : code() == l2::code::Func && l2::has(m_, 12); }
+inline bool ExprRef::within_group() const noexcept { return code() == l2::code::Func && l2::has(m_, 12); }
 inline std::vector<std::string> ExprRef::arg_names() const
 {
-    if (e_) [[likely]] return e_->arg_names;
     std::vector<std::string> r;
     if (code() != l2::code::Func || !l2::has(m_, 5)) return r;
     const auto ns = l2::seq(m_, 5);
@@ -623,7 +617,6 @@ inline std::vector<std::string> ExprRef::arg_names() const
 }
 inline std::vector<ast::Pos> ExprRef::arg_name_pos() const
 {
-    if (e_) [[likely]] return e_->arg_name_pos;
     std::vector<ast::Pos> r;
     if (code() != l2::code::Func || !l2::has(m_, 5)) return r;
     r.assign(l2::seq(m_, 5).size(), 0);
@@ -633,19 +626,14 @@ inline std::vector<ast::Pos> ExprRef::arg_name_pos() const
 }
 inline int ExprRef::variadic() const noexcept
 {
-    if (e_) [[likely]] return e_->variadic;
     return code() == l2::code::Func ? l2::num<int32_t>(m_, 6, -1) : -1;
 }
 inline std::optional<std::string_view> ExprRef::src() const noexcept
 {
-    if (e_) [[likely]] {
-        if (!e_->src) return std::nullopt;
-        return std::string_view(*e_->src);
-    }
     if (!l2::has(m_, 46)) return std::nullopt;
     return l2::str(m_, 46);
 }
-inline const ast::Expr& ExprRef::ast() const noexcept { return *e_; }
+
 
 // An ast::Expr of what an ExprRef reads (an L2 node's: B2c2b's bridges): the node alone,
 // its operands the L2 nodes they are (their identity kept: the binder's record holds
@@ -773,6 +761,8 @@ struct JsonTableCol {
     // writer's input (its holes no L2 operand; L2Writer::json_table_cols writes it), its
     // operands L2 nodes.
     std::shared_ptr<const Expr> fn;
+    // B2c4d: the call as L2 reads it (an L2 range's: its holes null operands); fn none.
+    ExprH call;
     std::string path;    // NESTED's
     Pos path_pos{};
     std::vector<JsonTableCol> cols;   // NESTED's

@@ -365,7 +365,8 @@ struct Diff {
             if (x.kind != y.kind || x.name != y.name || x.pos != y.pos || x.path != y.path || x.path_pos != y.path_pos) {
                 return fail("JSON_TABLE: a column");
             }
-            if (!expr(x.fn ? ExprRef(*x.fn) : ExprRef(), y.fn ? ExprRef(*y.fn) : ExprRef()) || !jcols(x.cols, y.cols)) return false;
+            if (bool(x.fn) != bool(y.fn)) return fail("JSON_TABLE: a column's call, a writer's input on one side");
+            if (!expr(x.call, y.call) || !jcols(x.cols, y.cols)) return false;
         }
         return true;
     }

@@ -1,6 +1,6 @@
 # The binder reads Writ (M4)
 
-Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e, B3f1, B3f2, B2c4a, B2c4b, B2c4c1, B2c4c2 built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
+Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e, B3f1, B3f2, B2c4a, B2c4b, B2c4c1, B2c4c2, B2c4d built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
 (section 3): `sql_lower` becomes the normaliser (Writ to Writ), the binder reads L2 and
 writes L3, and `ast.hpp` is removed. The decisions below were made under the standing
 instruction to choose by the recommendations; nothing is built yet.
@@ -425,6 +425,17 @@ arguments) and ON CONFLICT's keys are read as `ExprRef`s. Prepare probes against
 point 129.05 → 126.92 K (−1.7 %), update 69.94 → 68.87 K, view 227.79 → 226.41 K, join3
 519.50 → 512.45 K, insert 44.54 → 44.08 K, ddl 750.51 → 741.47 K; against B0 −14.0 %,
 −1.2 %, −17.2 %, −20.7 %, +1.3 %, −10.2 %.
+
+**B2c4d as built (2026-12-24).** `ExprRef` reads an L2 node only: its `ast::Expr` pointer,
+the constructors of one (deleted with a message) and `ast()` are gone, and every accessor
+lost its AST branch. `Args` keeps its container form (an AST query's GROUP BY, a VALUES
+row: their items L2 nodes) and gained holes: a `Json` item's key 21, read as null operands
+in their places, so a JSON_TABLE column's call reads as L2 (`JsonTableCol::call`, which
+`RangeRef::jtable` fills; the parse's AST query's, a data-modifying WITH query's
+statement's, is written into a document of its own, `L2Writer::finish_column_call`).
+`node_value` reads L2 alone; `l3::l2_of(ExprRef)` copies. Prepare probes against B2c4c2:
+point 126.92 → 126.81 K, update 68.87 → 68.73 K, view 226.41 → 224.56 K (−0.8 %), join3
+512.45 → 511.60 K, insert 44.08 → 44.01 K, ddl 741.47 → 741.39 K.
 
 **B3a1 as built (2026-12-23).** `include/memoria/sql/query_ref.hpp`: `QueryRef`,
 `RangeRef` (a FROM item), `ItemRef` (a target as written), `CteRef`, `SortRef`, over the

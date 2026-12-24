@@ -92,6 +92,17 @@ public:
         return ExprH::l2(doc_, ExprRef::of_l2(m->borrow()));
     }
 
+    // B2c4d: a JSON_TABLE column's call (a writer's input, its holes null operands) as an
+    // item of the document (made if none yet).
+    ExprH finish_column_call(const ast::Expr& e)
+    {
+        if (!doc_) doc_ = fresh();
+        if (!doc_) std::terminate();
+        auto m = json(e, true);
+        if (!m || !placed(*m, e)) std::terminate();   // out of memory
+        return ExprH::l2(doc_, ExprRef::of_l2(m->borrow()));
+    }
+
     template <typename T>
     static bool put(logos::writ::TinyMapView m, uint8_t k, const T& v) noexcept
     {
@@ -683,9 +694,10 @@ public:
             L2_LET(x, l2w::JsonTableCol::make(d));
             L2_TRY(x.set_kind(uint8_t(c.kind)));
             if (!c.name.empty()) { L2_TRY(x.set_name(std::string_view(c.name))); }
-            if (c.fn) {   // a writer's input: its holes no L2 operand
-                L2_LET(f, json(*c.fn, true));
-                L2_TRY(placed(f, *c.fn));
+            if (c.fn || c.call) {   // a writer's input (its holes no L2 operand), or an L2 one's copy
+                const ast::Expr v = c.fn ? *c.fn : node_value(*c.call, nullptr);
+                L2_LET(f, json(v, true));
+                L2_TRY(placed(f, v));
                 L2_TRY(x.idl_map_.put(3, f.to_anyval()));
             }
             if (!c.path.empty()) { L2_TRY(x.set_path(std::string_view(c.path))); }

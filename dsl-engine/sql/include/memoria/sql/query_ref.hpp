@@ -621,7 +621,6 @@ inline ast::JsonClause::Behavior json_behavior_of_l2(l2::Map b)
 
 inline std::shared_ptr<ast::JsonClause> ExprRef::json() const
 {
-    if (e_) [[likely]] return e_->json;
     if (code() != l2::code::Json) return nullptr;
     // As l3.cpp's Reader makes it (B1's law holds the two alike).
     auto j = std::make_shared<ast::JsonClause>();
@@ -657,7 +656,6 @@ inline std::shared_ptr<ast::JsonClause> ExprRef::json() const
 // ExprRef's parts that are these (ast.hpp declares them).
 inline QueryRef ExprRef::query() const noexcept
 {
-    if (e_) [[likely]] return e_->query;
     switch (code()) {
         case l2::code::SubLink: return QueryRef::of_l2(l2::child(m_, 6));
         case l2::code::Json: return l2::has(m_, 17) ? QueryRef::of_l2(l2::child(m_, 17)) : QueryRef();
@@ -666,7 +664,6 @@ inline QueryRef ExprRef::query() const noexcept
 }
 inline WindowRef ExprRef::over() const noexcept
 {
-    if (e_) [[likely]] return e_->over ? WindowRef(*e_->over) : WindowRef();
     switch (code()) {
         case l2::code::Func: return l2::has(m_, 8) ? WindowRef::of_l2(l2::child(m_, 8)) : WindowRef();
         case l2::code::Json: return l2::has(m_, 20) ? WindowRef::of_l2(l2::child(m_, 20)) : WindowRef();
@@ -675,7 +672,6 @@ inline WindowRef ExprRef::over() const noexcept
 }
 inline Sorts ExprRef::agg_order() const noexcept
 {
-    if (e_) [[likely]] return Sorts(e_->agg_order);
     switch (code()) {
         case l2::code::Func: return Sorts(l2::seq(m_, 10));
         case l2::code::Json: return Sorts(l2::seq(m_, 18));
@@ -686,7 +682,6 @@ inline Sorts ExprRef::agg_order() const noexcept
 // node_value (ast.hpp declares it): an L2 node's query, OVER and ORDER BY made AST too.
 inline ast::Expr node_value(ExprRef r, const std::shared_ptr<const void>& doc)
 {
-    if (!r.is_l2()) return r.ast();
     ast::Expr e = node_value_plain(r, doc);
     if (const QueryRef q = r.query()) e.query = query_ast(q, doc);
     if (const WindowRef w = r.over()) e.over = std::make_shared<ast::WindowDef>(w.def(doc));
@@ -762,14 +757,7 @@ inline std::vector<ast::JsonTableCol> json_table_cols_of_l2(logos::writ::ArrayRe
         col.name = std::string(l2::str(c, 2));
         col.pos = l2::num<uint32_t>(c, l2::Pos, 0);
         if (l2::has(c, 3)) {
-            const l2::Map f = l2::child(c, 3);
-            ast::Expr x = node_value(ExprRef::of_l2(f), doc);
-            const auto hs = l2::seq(f, 21);
-            for (uint64_t h = 0; h < hs.size(); h++) {
-                const auto at = size_t(logos::idl::Wire<int64_t>::read(hs.get(h), hs.holder()));
-                x.args.insert(x.args.begin() + std::ptrdiff_t(std::min(at, x.args.size())), ExprH());
-            }
-            col.fn = std::make_shared<ast::Expr>(std::move(x));
+            col.call = ExprH::l2(doc, ExprRef::of_l2(l2::child(c, 3)));   // B2c4d: its holes ExprRef's null operands
         }
         col.path = std::string(l2::str(c, 4));
         col.path_pos = l2::num<uint32_t>(c, 43, 0);

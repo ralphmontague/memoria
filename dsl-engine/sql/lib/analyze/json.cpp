@@ -850,7 +850,10 @@ Expected<PlanP> Binder::json_table(RangeRef t, Scope& fs)
                 types.push_back(SqlType{TypeId::int4});
                 continue;
             }
-            LOGOS_TRY(auto x, json_func(*c.fn, fs, &cctx));
+            // B2c4d: an L2 range's call, or the parse's (an AST query's: a data-modifying WITH
+            // query's statement, B4's) written into a document of its own.
+            const ExprH call = c.call ? c.call : L2Writer().finish_column_call(*c.fn);
+            LOGOS_TRY(auto x, json_func(call, fs, &cctx));
             types.push_back(x->type);
             spec->cols.push_back(std::move(x));
         }

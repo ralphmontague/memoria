@@ -2017,11 +2017,11 @@ Expected<Tree> of(ExprRef e, const Scope& s)
 
 Expected<Tree> l2_of(ExprRef e)
 {
-    // B3f1: sql-ir's writer, deep (an AST node written, an L2 one copied).
+    // B3f1: sql-ir's writer, deep (the tree copied into a document of its own).
     auto w = L2Writer::deep(L2Writer::fresh(256));
     if (!w.document()) return sql_error("53200", "l2_of: no document");
-    auto m = e.is_l2() ? w.write(node_value(e, nullptr)) : w.write(e.ast());
-    if (!m) return sql_error("0A000", "not held by L2 (an UPDATE's target)");
+    auto m = w.write(node_value(e, nullptr));
+    if (!m) return sql_error("53200", "l2_of: out of memory");
     lw::WritCtr doc = std::move(w.document()->ctr);
     doc.set_root(m->to_anyval());
     return Tree(std::move(doc));
