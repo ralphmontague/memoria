@@ -351,6 +351,22 @@ pub schema Copy : code(0x000300000000005A) {
     stdio: Option<u8> = 28, file: Option<&str> = 29, stdio_pos: Option<u32> = 30,
     options: Option<WSeq<WRef<CopyOption>>> = 31, pos: Option<u32> = 40
 }
+// M4 B5a: a session's small statement as written (UtilRef reads it): transaction control,
+// savepoints, SET / RESET / SHOW, SET TRANSACTION, SET CONSTRAINTS, DISCARD, CHECKPOINT,
+// LISTEN / UNLISTEN / NOTIFY, DECLARE / FETCH / MOVE / CLOSE, PREPARE / EXECUTE /
+// DEALLOCATE, EXPLAIN, CALL, TRUNCATE, LOCK, ANALYZE / VACUUM / REINDEX. The ast::Stmt's
+// fields of the same names (its kind's comment says what each is); a cursor's options,
+// FETCH's direction. A query and PREPARE's statement are the Stmt's until B6.
+pub schema Utility : code(0x000300000000005C) {
+    name: Option<&str> = 1, names: Option<WSeq<WRef<Name>>> = 2, schemas: Option<WSeq<WRef<Name>>> = 3,
+    values: Option<WSeq<WRef<Name>>> = 4, object_kind: Option<&str> = 5, target: Option<&str> = 6,
+    alter_op: Option<&str> = 7, local: Option<u8> = 8, or_replace: Option<u8> = 9, concurrently: Option<u8> = 10,
+    cascade: Option<u8> = 11, restart_identity: Option<u8> = 12, only_names: Option<WSeq<i64>> = 13,
+    reloptions_pos: Option<u32> = 14, types: Option<WSeq<WRef<TypeRef>>> = 15, args: Option<WSeq<WRef<Expr>>> = 16,
+    call: Option<WRef<Expr>> = 17, exec_name: Option<&str> = 18, cursor_binary: Option<u8> = 19,
+    cursor_hold: Option<u8> = 20, cursor_scroll: Option<i32> = 21, fetch_dir: Option<&str> = 22,
+    fetch_count: Option<i64> = 23, fetch_all: Option<u8> = 24, fetch_move: Option<u8> = 25, pos: Option<u32> = 40
+}
 
 // An index's definition (S3): its keys (a column by attnum, or an expression), its
 // INCLUDE columns, its predicate, its method's and keys' options, its storage parameters.
@@ -473,3 +489,4 @@ export Range;
 export PolicyDef;
 export FuncBody;
 export Copy;
+export Utility;

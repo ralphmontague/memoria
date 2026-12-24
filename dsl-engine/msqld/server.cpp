@@ -1668,7 +1668,7 @@ Expected<void> Session::simple_query(std::string_view text)
                 } end{*db_, block};
                 for (const auto& s: stmts) {
                     if (s->kind == SK::deallocate) {
-                        LOGOS_TRY(auto tag, deallocate(s->name));
+                        LOGOS_TRY(auto tag, deallocate(std::string(sql::UtilRef(*s).name())));
                         pgwire::command_complete(out_, tag);
                         continue;
                     }
@@ -1695,7 +1695,7 @@ Expected<void> Session::simple_query(std::string_view text)
                 if (db_->transaction_status() == 'E') {
                     return sql_failure("25P02", "current transaction is aborted, commands ignored until end of transaction block");
                 }
-                LOGOS_TRY(auto tag, deallocate(s->name));
+                LOGOS_TRY(auto tag, deallocate(std::string(sql::UtilRef(*s).name())));
                 pgwire::command_complete(out_, tag);
                 continue;
             }
@@ -1754,7 +1754,7 @@ Expected<void> Session::parse(std::string_view body)
     p->empty = stmts.empty();
     if (!p->empty) {
         p->kind = stmts[0]->kind;
-        p->target = stmts[0]->name;
+        p->target = sql::is_utility(p->kind) ? std::string(sql::UtilRef(*stmts[0]).name()) : stmts[0]->name;   // DEALLOCATE's (M4 B5a)
         if (!lock_free(p->kind)) {
             LOGOS_TRY_VOID(enter());
         }

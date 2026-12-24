@@ -514,7 +514,7 @@ std::string command_tag(const Stmt& s, int64_t changes, int64_t rows, bool was_a
         }
         case SK::commit:
             // PREPARE TRANSACTION never prepares (none here): rolled back.
-            if (s.object_kind == "prepare") return "ROLLBACK";
+            if (UtilRef(s).object_kind() == "prepare") return "ROLLBACK";
             return was_aborted ? "ROLLBACK" : "COMMIT";
         case SK::rollback: return "ROLLBACK";
         case SK::savepoint: return "SAVEPOINT";
@@ -525,7 +525,7 @@ std::string command_tag(const Stmt& s, int64_t changes, int64_t rows, bool was_a
         case SK::alter_table: return s.matview ? "ALTER MATERIALIZED VIEW" : "ALTER TABLE";
         case SK::create_schema: return "CREATE SCHEMA";
         case SK::drop_schema: return "DROP SCHEMA";
-        case SK::set: return s.values.empty() && s.text.size() >= 5 && (s.text[0] == 'r' || s.text[0] == 'R') ? "RESET" : "SET";
+        case SK::set: return UtilRef(s).values().empty() && s.text.size() >= 5 && (s.text[0] == 'r' || s.text[0] == 'R') ? "RESET" : "SET";
         case SK::checkpoint: return "CHECKPOINT";
         case SK::create_database: return "CREATE DATABASE";
         case SK::drop_database: return "DROP DATABASE";
@@ -535,18 +535,18 @@ std::string command_tag(const Stmt& s, int64_t changes, int64_t rows, bool was_a
         case SK::notify: return "NOTIFY";
         case SK::copy: return std::format("COPY {}", changes);
         case SK::discard: {
-            std::string w = s.object_kind;
+            std::string w(UtilRef(s).object_kind());
             for (char& c: w) c = char(std::toupper(uint8_t(c)));
             return "DISCARD " + w;
         }
-        case SK::deallocate: return s.name.empty() ? "DEALLOCATE ALL" : "DEALLOCATE";
+        case SK::deallocate: return UtilRef(s).name().empty() ? "DEALLOCATE ALL" : "DEALLOCATE";
         case SK::prepare: return "PREPARE";
         case SK::execute: return "EXECUTE";
         case SK::declare_cursor: return "DECLARE CURSOR";
-        case SK::fetch: return std::format("{} {}", s.fetch.move ? "MOVE" : "FETCH", s.fetch.move ? changes : rows);
-        case SK::close_cursor: return s.name.empty() ? "CLOSE CURSOR ALL" : "CLOSE CURSOR";
+        case SK::fetch: return std::format("{} {}", UtilRef(s).fetch().move ? "MOVE" : "FETCH", UtilRef(s).fetch().move ? changes : rows);
+        case SK::close_cursor: return UtilRef(s).name().empty() ? "CLOSE CURSOR ALL" : "CLOSE CURSOR";
         case SK::maintenance: {
-            std::string w = s.object_kind;
+            std::string w(UtilRef(s).object_kind());
             for (char& c: w) c = char(std::toupper(uint8_t(c)));
             return w;
         }

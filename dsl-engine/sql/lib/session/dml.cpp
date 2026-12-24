@@ -210,17 +210,17 @@ Expected<void> bind_copy(Prepared& p)
 // EXECUTE name(args)'s arguments (EXPLAIN EXECUTE's, CREATE TABLE AS
 // EXECUTE's): bound as the target's parameters' types, PostgreSQL's
 // assignment coercion; in p's plan pool and parameters.
-Expected<std::vector<BExprP>> bind_exec_args(Prepared& p, const Stmt& s, std::string_view name, Prepared& target)
+Expected<std::vector<BExprP>> bind_exec_args(Prepared& p, Exprs args, std::string_view name, Prepared& target)
 {
     describe_dml(target);
-    if (s.args.size() != target.param_types.size()) {
+    if (args.size() != target.param_types.size()) {
         return sql_error_detail("42601", std::format("wrong number of parameters for prepared statement \"{}\"", name),
-                                std::format("Expected {} parameters but got {}.", target.param_types.size(), s.args.size()));
+                                std::format("Expected {} parameters but got {}.", target.param_types.size(), args.size()));
     }
     Binder b(*p.engine->st, p.plan_pool, p.param_types);
     std::vector<BExprP> out;
-    for (size_t i = 0; i < s.args.size(); i++) {
-        LOGOS_TRY(auto e, b.bind_scalar(*s.args[i]));
+    for (size_t i = 0; i < args.size(); i++) {
+        LOGOS_TRY(auto e, b.bind_scalar(args[i]));
         const SqlType to = target.param_types[i];
         if (to.id != TypeId::unknown && !(e->type == to)) {
             auto c = b.coerce_assign(e, to, "");
@@ -300,8 +300,9 @@ Expected<void> bind(Prepared& p)
     else if (s.kind == SK::execute) {
         // Its statement's columns; its arguments bound as the statement's
         // parameters' types, PostgreSQL's assignment coercion.
-        LOGOS_TRY(auto target, find_prepared(*p.engine, s.name));
-        LOGOS_TRY(p.exec_args, bind_exec_args(p, s, s.name, *target));
+        const UtilRef u(s);   // B5a
+        LOGOS_TRY(auto target, find_prepared(*p.engine, std::string(u.name())));
+        LOGOS_TRY(p.exec_args, bind_exec_args(p, u.args(), u.name(), *target));
         p.exec_target = std::move(target);
         p.names = p.exec_target->names;
         p.types = p.exec_target->types;
@@ -309,27 +310,28 @@ Expected<void> bind(Prepared& p)
     else if (s.kind == SK::copy) {
         LOGOS_TRY_VOID(bind_copy(p));
     }
-    else if (s.kind == SK::fetch && !s.fetch.move) {
+    else if (s.kind == SK::fetch && !UtilRef(s).fetch().move) {
         // Its cursor's columns (a protocol's Describe): the cursor must be there.
-        LOGOS_TRY(Cursor* c, find_cursor(*p.engine, s.name));
+        LOGOS_TRY(Cursor* c, find_cursor(*p.engine, std::string(UtilRef(s).name())));
         p.names = c->names;
         p.types = c->types;
     }
     else if (s.kind == SK::explain) {
-        for (const auto& o: s.values) {
+        const UtilRef u(s);   // B5a
+        for (const TextRef o: u.values()) {
             if (o.starts_with("format=") && o != "format=text") {
                 return sql_error("0A000", std::format("EXPLAIN (FORMAT {}) is not supported: the engine's plan is text", o.substr(7)));
             }
         }
         // The plan's lines as the rows of a VALUES.
         PlanP q;
-        if (!s.exec_name.empty()) {
+        if (!u.exec_name().empty()) {
             // G13: EXPLAIN EXECUTE: the prepared statement's plan, its arguments checked.
-            LOGOS_TRY(auto target, find_prepared(*p.engine, s.exec_name));
-            LOGOS_TRY(auto args, bind_exec_args(p, s, s.exec_name, *target));
+            LOGOS_TRY(auto target, find_prepared(*p.engine, std::string(u.exec_name())));
+            LOGOS_TRY(auto args, bind_exec_args(p, u.args(), u.exec_name(), *target));
             (void)args;
             if (!target->plan || target->stmt->kind != SK::select) {
-                return sql_error("0A000", std::format("EXPLAIN EXECUTE of prepared statement \"{}\": it is not a query", s.exec_name));
+                return sql_error("0A000", std::format("EXPLAIN EXECUTE of prepared statement \"{}\": it is not a query", u.exec_name()));
             }
             if (target->version != st.version()) {
                 LOGOS_TRY_VOID(rebind(*target));
@@ -362,12 +364,13 @@ Expected<void> bind(Prepared& p)
         p.param_types = p.declared;
     }
     else if (s.kind == SK::show) {
-        LOGOS_TRY(std::string text, show_setting(*p.engine, s.name));
+        const std::string name(UtilRef(s).name());   // B5a
+        LOGOS_TRY(std::string text, show_setting(*p.engine, name));
         auto v = std::make_shared<Plan>();
         v->kind = PK::values;
         v->types = {SqlType{TypeId::text}};
-        const ParamDef* def = find_param(s.name);
-        v->names = {def ? std::string(def->name) : s.name};
+        const ParamDef* def = find_param(name);
+        v->names = {def ? std::string(def->name) : name};
         auto c = std::make_shared<BExpr>();
         c->kind = BK::constant;
         c->type = SqlType{TypeId::text};
@@ -402,7 +405,7 @@ void describe_dml(Prepared& p)
     if (p.stmt->kind == SK::call) {
         // A procedure's OUT arguments: its result's columns, known before it runs.
         Binder b(*p.engine->st, p.plan_pool, p.param_types);
-        if (auto c = b.bind_call(*p.stmt->call)) call_shape(*(*c)->ufn, p.names, p.types);
+        if (auto c = b.bind_call(*UtilRef(*p.stmt).call())) call_shape(*(*c)->ufn, p.names, p.types);
         p.plan_pool.clear();
         return;
     }

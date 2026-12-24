@@ -736,6 +736,8 @@ private:
 
     ExprH finish(Expr&& e) { return w_.finish(std::move(e)); }   // B2c4c2: an L2 item always
 
+    // M4 B5a: a session's small statement (is_utility's kinds) written as a Utility item, its
+    // AST's fields of that form then none (UtilRef reads it).
     // M4 B4d: a DML statement written as an L2 item of the statement's document (its
     // expressions and source items of it already; its WITH's statements written in it), its
     // AST's DML fields then none; PREPARE's statement too. One L2 does not hold (a column
@@ -745,7 +747,30 @@ private:
         if (!s) return;
         seal(s->inner);
         for (const auto& m: s->more) seal(m);
-        if (!(s->kind == SK::insert || s->kind == SK::update || s->kind == SK::delete_ || s->kind == SK::merge) || s->item) return;
+        if (s->item) return;
+        if (is_utility(s->kind)) {   // B5a
+            auto u = w_.utility(*s);
+            if (!u) std::terminate();   // out of memory
+            s->item = StmtH{u->idl_map_.borrow(), w_.document()};
+            s->name.clear();
+            s->names.clear();
+            s->schemas.clear();
+            s->values.clear();
+            s->object_kind.clear();
+            s->target.clear();
+            s->alter_op.clear();
+            s->local = s->or_replace = s->concurrently = s->cascade = s->restart_identity = false;
+            s->only_names.clear();
+            s->reloptions_pos = {};
+            s->types.clear();
+            s->args.clear();
+            s->call = ExprH();
+            s->exec_name.clear();
+            s->cursor = {};
+            s->fetch = {};
+            return;
+        }
+        if (!(s->kind == SK::insert || s->kind == SK::update || s->kind == SK::delete_ || s->kind == SK::merge)) return;
         auto m = w_.dml(*s);
         if (!m) return;
         s->item = StmtH{m->idl_map().borrow(), w_.document()};

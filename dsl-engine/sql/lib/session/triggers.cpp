@@ -2445,9 +2445,9 @@ Expected<void> run_call(Prepared& p, Ctx& ctx)
 {
     p.described = true;   // the run binds what describe_dml would
     auto& st = *p.engine->st;
-    const Stmt& s = *p.stmt;
+    const UtilRef s(*p.stmt);   // B5a
     Binder b(st, p.plan_pool, p.param_types);
-    LOGOS_TRY(auto c, b.bind_call(*s.call));
+    LOGOS_TRY(auto c, b.bind_call(*s.call()));
     // F6: a procedure may COMMIT when the CALL is outside a transaction block,
     // the client's or a nonatomic procedure's (PostgreSQL's ExecuteCallStmt).
     auto& e = *p.engine;
@@ -2487,7 +2487,7 @@ Expected<void> run_call(Prepared& p, Ctx& ctx)
 Expected<void> set_constraints(Prepared& p)
 {
     auto& st = *p.engine->st;
-    const Stmt& s = *p.stmt;
+    const UtilRef s(*p.stmt);   // B5a
     // FK3: PostgreSQL's AfterTriggerSetState.
     // At the top level only (WarnNoTransactionBlock): a function's
     // is its statement's transaction's (K-R2).
@@ -2496,33 +2496,33 @@ Expected<void> set_constraints(Prepared& p)
         return {};
     }
     auto& d = p.engine->fk_defer;
-    const bool later = s.target == "deferred";
+    const bool later = s.target() == "deferred";
     std::vector<uint64_t> named;
-    if (s.object_kind == "all") {
+    if (s.object_kind() == "all") {
         d.all = later;
         d.modes.clear();
     }
     else {
         // A name: every foreign key of it in its schema, or in the search
         // path's schemas; one not deferrable, or a key's or a check's, 55000.
-        for (size_t i = 0; i < s.names.size(); i++) {
+        for (size_t i = 0; i < s.names().size(); i++) {
             bool found = false;
             for (const auto& t: st.catalog().contents().tables) {
                 const auto schema = st.catalog().schema_name(t->schema);
                 const bool on_path = SessionCatalog::is_temp_schema(schema) || std::ranges::find(st.catalog().search_path(), schema) != st.catalog().search_path().end()
                                   || (schema == "pg_catalog");
-                if (!s.schemas[i].empty() ? schema != s.schemas[i] : !on_path) continue;
+                if (!s.schemas()[i].empty() ? schema != s.schemas()[i] : !on_path) continue;
                 for (const auto& fk: t->fkeys) {
-                    if (fk.name != s.names[i]) continue;
-                    if (!fk.deferrable) return sql_error("55000", std::format("constraint \"{}\" is not deferrable", s.names[i]));
+                    if (fk.name != s.names()[i]) continue;
+                    if (!fk.deferrable) return sql_error("55000", std::format("constraint \"{}\" is not deferrable", s.names()[i]));
                     named.push_back(fk.oid);
                     found = true;
                 }
-                const bool other = std::ranges::any_of(t->checks, [&](const Table::Check& c) { return c.name == s.names[i]; })
-                                || std::ranges::any_of(t->uniques, [&](const UniqueKey& u) { return u.name == s.names[i]; });
-                if (other) return sql_error("55000", std::format("constraint \"{}\" is not deferrable", s.names[i]));
+                const bool other = std::ranges::any_of(t->checks, [&](const Table::Check& c) { return c.name == s.names()[i]; })
+                                || std::ranges::any_of(t->uniques, [&](const UniqueKey& u) { return u.name == s.names()[i]; });
+                if (other) return sql_error("55000", std::format("constraint \"{}\" is not deferrable", s.names()[i]));
             }
-            if (!found) return sql_error("42704", std::format("constraint \"{}\" does not exist", s.names[i]));
+            if (!found) return sql_error("42704", std::format("constraint \"{}\" does not exist", s.names()[i]));
         }
         for (uint64_t oid: named) d.modes[oid] = later;
     }
@@ -2532,7 +2532,7 @@ Expected<void> set_constraints(Prepared& p)
     EngineSession session(*p.engine);
     ctx.session = &session;
     return fk_check_deferred(st, d, ctx, [&](const ForeignKey& fk) {
-        return s.object_kind == "all" || std::ranges::find(named, fk.oid) != named.end();
+        return s.object_kind() == "all" || std::ranges::find(named, fk.oid) != named.end();
     });
 }
 }   // namespace session_impl

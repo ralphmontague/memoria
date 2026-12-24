@@ -89,9 +89,9 @@ Expected<std::shared_ptr<FnBody>> make_fn_body(Engine& e, const Function& f, boo
             return sql_error_fields("0A000", std::format("{} is not allowed in a non-volatile function", statement_word(*s)), "", "",
                                     std::format("SQL function \"{}\" statement {}", f.name, stmt_no));
         }
-        if (s->kind == SK::call && s->call && s->call->kind() == ast::EK::func) {
+        if (s->kind == SK::call && UtilRef(*s).call() && UtilRef(*s).call()->kind() == ast::EK::func) {
             // functions.c's check: a CALL's OUT arguments have nowhere to go.
-            auto [sc, n] = std::pair{std::string(), s->call->op()};
+            auto [sc, n] = std::pair{std::string(), std::string(UtilRef(*s).call()->op())};
             if (auto dot = n.rfind('.'); dot != std::string::npos) sc = n.substr(0, dot), n = n.substr(dot + 1);
             std::vector<uint64_t> schemas;
             if (!sc.empty()) {
@@ -169,9 +169,10 @@ Expected<void> run_fn_statement(Prepared& p, std::span<const Value> args, Ctx& o
         if (s.kind == SK::set) {
             // A function's SET: the session's (SET LOCAL outside a transaction
             // block: until the outer statement's end, its implicit transaction's).
-            if (s.values.empty() && lower_ascii(s.name) == "all") return reset_all(e, false);
-            remember_session_set(e, s.name, s.local);
-            return set_setting(e, s.name, s.values);
+            const UtilRef u(s);   // B5a
+            if (u.values().empty() && lower_ascii(std::string(u.name())) == "all") return reset_all(e, false);
+            remember_session_set(e, std::string(u.name()), u.local());
+            return set_setting(e, std::string(u.name()), u.values().strings());
         }
         if (s.kind == SK::select || s.kind == SK::show) {
             if (!p.plan || p.version != st.version() || s.kind == SK::show) {
@@ -257,7 +258,7 @@ Expected<std::shared_ptr<NestedStmt>> nested_prepare_in(Engine& e, std::string_v
         case SK::discard: case SK::listen: case SK::unlisten:
             return sql_error("0A000", std::format("{} is not supported in PL/pgSQL", statement_word(*s)));
         case SK::maintenance:   // PB5: ANALYZE and REINDEX run (REINDEX's own checks: CONCURRENTLY's 25001)
-            if (s->object_kind == "vacuum") return sql_error("0A000", std::format("{} is not supported in PL/pgSQL", statement_word(*s)));
+            if (UtilRef(*s).object_kind() == "vacuum") return sql_error("0A000", std::format("{} is not supported in PL/pgSQL", statement_word(*s)));
             break;
         default: break;
     }
@@ -337,7 +338,7 @@ Expected<std::pair<FunctionP, ExprRef>> nested_callee_in(Engine& e, NestedStmt& 
 {
     auto& n = static_cast<NestedImpl&>(ns);
     Prepared& p = *n.p;
-    if (p.stmt->kind != SK::call || !p.stmt->call) return std::pair<FunctionP, ExprRef>{};
+    if (p.stmt->kind != SK::call || !UtilRef(*p.stmt).call()) return std::pair<FunctionP, ExprRef>{};
     auto& st = *e.st;
     const ParamScope* saved = st.catalog().param_scope;
     st.catalog().param_scope = scope;
@@ -349,8 +350,9 @@ Expected<std::pair<FunctionP, ExprRef>> nested_callee_in(Engine& e, NestedStmt& 
     std::vector<SqlType> ts(types.begin(), types.end());
     TextPool pool;
     Binder b(st, pool, ts);
-    LOGOS_TRY(auto c, b.bind_call(*p.stmt->call));
-    return std::pair<FunctionP, ExprRef>{c->ufn, *p.stmt->call};   // B2c4c2: CALL's, the statement keeps it
+    const ExprH call = UtilRef(*p.stmt).call();   // B5a
+    LOGOS_TRY(auto c, b.bind_call(*call));
+    return std::pair<FunctionP, ExprRef>{c->ufn, *call};   // B2c4c2: CALL's, the statement keeps it
 }
 
 // The function's statements run; the last one's rows in its Prepared.

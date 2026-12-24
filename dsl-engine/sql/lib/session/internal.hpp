@@ -1285,7 +1285,7 @@ Expected<void> check_shape(Prepared& p);
 
 Expected<void> check_perms(Engine& e, const std::vector<PermNeed>& needs, bool rls_first = true);
 Expected<void> check_any(Engine& e, uint64_t rid, char kind, uint32_t privs, std::string_view what, std::string_view name);
-Expected<std::vector<BExprP>> bind_exec_args(Prepared& p, const Stmt& s, std::string_view name, Prepared& target);
+Expected<std::vector<BExprP>> bind_exec_args(Prepared& p, Exprs args, std::string_view name, Prepared& target);
 Expected<void> bind(Prepared& p);
 void describe_dml(Prepared& p);
 Expected<void> prepare_ctes(Prepared& p, std::vector<CteRef> with, bool recursive, const std::shared_ptr<const void>& doc);
@@ -1710,7 +1710,7 @@ std::vector<std::pair<uint32_t, std::string>> acl_dependents(Engine& e, uint64_t
 std::vector<std::pair<std::string, uint32_t>> server_databases(const Engine& e);
 std::optional<uint32_t> database_oid_named(const Engine& e, std::string_view name);
 std::string database_name_of_oid(const Engine& e, uint32_t oid);
-Expected<void> change_config(const Engine& e, std::vector<std::string>& cfg, const Stmt& set);
+Expected<void> change_config(const Engine& e, std::vector<std::string>& cfg, UtilRef set);
 Expected<void> acl_new_owner(Storage& st, uint64_t rid, uint64_t from, uint64_t to);
 Expected<void> drop_owned_privileges(Storage& st, uint64_t role);
 Expected<void> run_role_stmt(Prepared& p, Ctx& ctx);
@@ -1754,7 +1754,7 @@ Expected<void> run_ddl(Prepared& p, Ctx& ctx);
 std::vector<std::pair<std::string, uint32_t>> server_databases(const Engine& e);
 std::optional<uint32_t> database_oid_named(const Engine& e, std::string_view name);
 std::string database_name_of_oid(const Engine& e, uint32_t oid);
-Expected<void> change_config(const Engine& e, std::vector<std::string>& cfg, const Stmt& set);
+Expected<void> change_config(const Engine& e, std::vector<std::string>& cfg, UtilRef set);
 Expected<void> database_statement(Prepared& p);
 // ---- execute.cpp
 

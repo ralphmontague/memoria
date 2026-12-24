@@ -49,7 +49,7 @@ ORDER = ['sql-ir', 'sql-types', 'sql-front', 'sql-catalog', 'sql-exec', 'sql-ana
 # one below, and its public headers.
 MODULES = [
     ('sql-ir', ['lib/ir/*', 'include/memoria/sql/ast.hpp', 'include/memoria/sql/query_ref.hpp',
-                'include/memoria/sql/dml_ref.hpp']),
+                'include/memoria/sql/dml_ref.hpp', 'include/memoria/sql/stmt_ref.hpp']),
     ('sql-front', ['lib/front/*', 'include/memoria/sql/parser.hpp', 'include/memoria/sql/datalog.hpp',
                    'include/memoria/sql/datalog_state.hpp', 'gen/datalog_parser*', 'gen/sql_parser*']),
     ('sql-catalog', ['lib/catalog/*']),

@@ -552,11 +552,11 @@ inline ExprRef ExprRef::else_() const noexcept
 {
     return code() == l2::code::Case ? opt(m_, 3) : ExprRef();
 }
-inline ast::TypeName ExprRef::type() const
+// A TypeRef item's type name (a cast's, B5a: PREPARE's parameters').
+namespace l2 {
+inline ast::TypeName type_value(Map t)
 {
     ast::TypeName r;
-    if (code() != l2::code::Cast) return r;
-    const l2::Map t = l2::child(m_, 2);
     r.name = std::string(l2::str(t, 1));
     r.m1 = l2::num<int32_t>(t, 2, -1);
     r.m2 = l2::num<int32_t>(t, 3, ast::NoMod);
@@ -564,6 +564,12 @@ inline ast::TypeName ExprRef::type() const
     r.pos = l2::num<uint32_t>(t, 40, 0);
     r.coll_pos = l2::num<uint32_t>(t, 43, 0);
     return r;
+}
+}   // namespace l2
+inline ast::TypeName ExprRef::type() const
+{
+    if (code() != l2::code::Cast) return ast::TypeName{};
+    return l2::type_value(l2::child(m_, 2));
 }
 inline int ExprRef::param() const noexcept
 {
@@ -1420,5 +1426,6 @@ using StmtP = std::shared_ptr<Stmt>;
 
 }
 
-// dml_ref.hpp: the reading of a DML statement (M4 B4a).
+// dml_ref.hpp: the reading of a DML statement (M4 B4a); stmt_ref.hpp, of the others (B5).
 #include <memoria/sql/dml_ref.hpp>
+#include <memoria/sql/stmt_ref.hpp>

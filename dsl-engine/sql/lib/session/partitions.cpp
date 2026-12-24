@@ -1831,7 +1831,7 @@ Expected<void> create_table_as(Prepared& p, Ctx& ctx)
     if (!s.exec_name.empty()) {
         LOGOS_TRY(target, find_prepared(*p.engine, s.exec_name));
         if (target->stmt->kind != SK::select) return sql_error("42809", "prepared statement is not a SELECT");
-        LOGOS_TRY(exec_args, bind_exec_args(p, s, s.exec_name, *target));
+        LOGOS_TRY(exec_args, bind_exec_args(p, Exprs(s.args), s.exec_name, *target));
         if (target->version != st.version()) {
             LOGOS_TRY_VOID(rebind(*target));
         }
@@ -1965,31 +1965,31 @@ Expected<void> lock_table(Prepared& p)
 {
     auto& e = *p.engine;
     auto& st = *e.st;
-    const Stmt& s = *p.stmt;
+    const UtilRef s(*p.stmt);   // B5a
     // A function's statement runs in its caller's transaction (RequireTransactionBlock's isTopLevel).
     if (e.fn_depth == 0 && !st.in_block()) return sql_error("25P01", "LOCK TABLE can only be used in transaction blocks");
-    const std::string& mode = s.alter_op;
+    const std::string& mode = s.alter_op();
     // PostgreSQL 17's LockTableAclCheck: UPDATE, DELETE, TRUNCATE, MAINTAIN
     // any mode; SELECT ACCESS SHARE; INSERT up to ROW EXCLUSIVE.
     uint32_t privs = priv::update | priv::delete_ | priv::truncate | priv::maintain;
     if (mode == "access share") privs |= priv::select;
     if (mode == "access share" || mode == "row share" || mode == "row exclusive") privs |= priv::insert;
-    for (size_t i = 0; i < s.names.size(); i++) {
-        if (!s.schemas[i].empty() && !st.catalog().schema_oid(s.schemas[i])) {
-            return sql_error("3F000", std::format("schema \"{}\" does not exist", s.schemas[i]));
+    for (size_t i = 0; i < s.names().size(); i++) {
+        if (!s.schemas()[i].empty() && !st.catalog().schema_oid(s.schemas()[i])) {
+            return sql_error("3F000", std::format("schema \"{}\" does not exist", s.schemas()[i]));
         }
-        LOGOS_TRY_VOID(schema_usage(e, s.schemas[i]));
-        const auto key = st.catalog().resolve(s.schemas[i], s.names[i]);
-        if (key.empty()) return sql_error("42P01", std::format("relation \"{}\" does not exist", SessionCatalog::shown(s.schemas[i], s.names[i])));
+        LOGOS_TRY_VOID(schema_usage(e, s.schemas()[i]));
+        const auto key = st.catalog().resolve(s.schemas()[i], s.names()[i]);
+        if (key.empty()) return sql_error("42P01", std::format("relation \"{}\" does not exist", SessionCatalog::shown(s.schemas()[i], s.names()[i])));
         uint64_t oid = 0;
         if (auto t = st.catalog().table(key); t && !t->matview()) oid = t->oid;
         else if (const View* v = st.catalog().view(key)) oid = v->oid;
         else {
             const char* what = t ? "materialized views" : st.catalog().sequence(key) ? "sequences" : "this relation kind";
-            return sql_error_detail("42809", std::format("cannot lock relation \"{}\"", s.names[i]),
+            return sql_error_detail("42809", std::format("cannot lock relation \"{}\"", s.names()[i]),
                                     std::format("This operation is not supported for {}.", what));
         }
-        LOGOS_TRY_VOID(check_any(e, oid, 'r', privs, st.catalog().view(key) ? "view" : "table", s.names[i]));
+        LOGOS_TRY_VOID(check_any(e, oid, 'r', privs, st.catalog().view(key) ? "view" : "table", s.names()[i]));
     }
     return {};
 }

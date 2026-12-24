@@ -233,11 +233,11 @@ void settle_producer(Prepared& p, Cursor*& fetched)
     const Stmt& s = *p.stmt;
     Cursor* c = q.cursor;
     if (c) {
-        if (s.kind == SK::fetch && s.name == c->name) {
+        if (s.kind == SK::fetch && UtilRef(s).name() == c->name) {
             fetched = c;
             return;
         }
-        const bool ends = (s.kind == SK::close_cursor && (s.name.empty() || s.name == c->name)) ||
+        const bool ends = (s.kind == SK::close_cursor && (UtilRef(s).name().empty() || UtilRef(s).name() == c->name)) ||
                           s.kind == SK::rollback || (s.kind == SK::commit && !c->hold);
         if (ends) {
             stop_producer(q);
@@ -245,7 +245,7 @@ void settle_producer(Prepared& p, Cursor*& fetched)
         }
     }
     drain_producer(q);
-    if (s.kind == SK::fetch) fetched = lazy_cursor(e, s.name);
+    if (s.kind == SK::fetch) fetched = lazy_cursor(e, std::string(UtilRef(s).name()));
 }
 
 // A COMMIT's WITH HOLD cursors whose producer failed (drained before it,
@@ -291,7 +291,7 @@ Expected<void> fetch_lazy(Prepared& p, Cursor& c)
     if (st.in_transaction()) e.txn_queried = true;
     const int64_t limit = work_mem_bytes(e);
     auto r = [&]() -> Expected<void> {
-        const int64_t need = cursor_needs(c, s.fetch);
+        const int64_t need = cursor_needs(c, UtilRef(s).fetch());
         while (c.base + int64_t(c.rows.size()) < need) {
             LOGOS_TRY(bool more, producer_next(q));
             if (!more) {
@@ -332,7 +332,7 @@ Expected<void> execute_prepared(Prepared& p)
     Cursor* fetched = nullptr;
     std::optional<Error> commit_error;
     if (e.lazy && e.lazy != &p) settle_producer(p, fetched);
-    else if (p.stmt->kind == SK::fetch) fetched = lazy_cursor(e, p.stmt->name);
+    else if (p.stmt->kind == SK::fetch) fetched = lazy_cursor(e, std::string(UtilRef(*p.stmt).name()));
     hold_cursor_errors(p, commit_error);
     auto& me = session_of(e);
     const int64_t start = wall_clock_tstz();
@@ -395,7 +395,7 @@ Expected<void> execute_run(Prepared& p)
     // transaction for it (K-R8).
     if (p.engine->nested_stmts == 0) p.engine->pl_txn_fresh = false;
     if (st.aborted()) {
-        if (kind == SK::commit && (p.stmt->object_kind.empty() || p.stmt->object_kind == "prepare")) {
+        if (kind == SK::commit && (UtilRef(*p.stmt).object_kind().empty() || UtilRef(*p.stmt).object_kind() == "prepare")) {
             // PostgreSQL's: COMMIT of an aborted transaction rolls back
             end_transaction_modes(*p.engine, true);
             LOGOS_TRY_VOID(st.rollback());
@@ -438,19 +438,19 @@ Expected<void> execute_run(Prepared& p)
 // DECLARE: its query's rows now, kept by the session (S3).
 Expected<void> declare_cursor(Prepared& p, Ctx& ctx)
 {
-    const Stmt& s = *p.stmt;
+    const UtilRef s(*p.stmt);   // B5a
     auto& e = *p.engine;
     // PostgreSQL's order (PerformCursorOpen): the transaction block, the name.
-    if (!s.cursor.hold && !e.st->in_transaction()) {
+    if (!s.cursor().hold && !e.st->in_transaction()) {
         return sql_error("25P01", "DECLARE CURSOR can only be used in transaction blocks");
     }
-    if (e.cursors && e.cursors->by_name.contains(s.name)) {
-        return sql_error("42P03", std::format("cursor \"{}\" already exists", s.name));
+    if (e.cursors && e.cursors->by_name.contains(s.name())) {
+        return sql_error("42P03", std::format("cursor \"{}\" already exists", s.name()));
     }
-    if (s.cursor.binary) return sql_error("0A000", "binary cursors are not supported (a protocol's binary results are its Bind's formats)");
+    if (s.cursor().binary) return sql_error("0A000", "binary cursors are not supported (a protocol's binary results are its Bind's formats)");
     auto c = std::make_unique<Cursor>();
-    c->name = s.name;
-    c->statement = s.text;
+    c->name = s.name();
+    c->statement = p.stmt->text;
     c->names = p.plan->names;
     c->types = p.plan->types;
     c->rows = Rows(p.plan->types);
@@ -461,10 +461,10 @@ Expected<void> declare_cursor(Prepared& p, Ctx& ctx)
     q->engine = &e;
     auto qs = std::make_shared<Stmt>();
     qs->kind = SK::select;
-    qs->query = s.query;
-    qs->text = s.text;
+    qs->query = p.stmt->query;
+    qs->text = p.stmt->text;
     q->stmt = std::move(qs);
-    q->text = s.text;
+    q->text = p.stmt->text;
     q->declared = p.param_types;
     LOGOS_TRY_VOID(bind(*q));
     for (const auto& v: p.params) q->params.push_back(own(v, q->param_pool));
@@ -473,8 +473,8 @@ Expected<void> declare_cursor(Prepared& p, Ctx& ctx)
     q->cursor = c.get();
     c->source = q;
     e.pending = std::move(q);
-    c->hold = s.cursor.hold;
-    c->scroll = s.cursor.scroll >= 0;
+    c->hold = s.cursor().hold;
+    c->scroll = s.cursor().scroll >= 0;
     c->in_txn = e.st->in_transaction();
     (void)ctx;
     c->created = int64_t(std::chrono::duration_cast<std::chrono::microseconds>(
@@ -482,17 +482,17 @@ Expected<void> declare_cursor(Prepared& p, Ctx& ctx)
                  UNIX_EPOCH_DAYS * USECS_PER_DAY;   // a timestamptz, as now()
     if (!e.cursors) e.cursors = std::make_shared<Cursors>();
     c->seq = e.cursors->next_seq++;
-    e.cursors->by_name.emplace(s.name, std::move(c));
+    e.cursors->by_name.emplace(s.name(), std::move(c));
     return {};
 }
 
 // FETCH: the rows of the move as its result; MOVE: their count.
 Expected<void> fetch_cursor(Prepared& p)
 {
-    const Stmt& s = *p.stmt;
-    LOGOS_TRY(Cursor* c, find_cursor(*p.engine, s.name));
-    LOGOS_TRY(auto rows, cursor_fetch(*c, s.fetch));
-    if (s.fetch.move) {
+    const UtilRef s(*p.stmt);   // B5a
+    LOGOS_TRY(Cursor* c, find_cursor(*p.engine, s.name()));
+    LOGOS_TRY(auto rows, cursor_fetch(*c, s.fetch()));
+    if (s.fetch().move) {
         p.changes = int64_t(rows.size());
         return {};
     }
@@ -571,16 +571,16 @@ Expected<void> rebind(Prepared& p)
 
 Expected<void> prepare_named(Prepared& p)
 {
-    const Stmt& s = *p.stmt;
+    const UtilRef s(*p.stmt);   // B5a
     auto& e = *p.engine;
-    if (e.prepared && e.prepared->by_name.contains(s.name)) {
-        return sql_error("42P05", std::format("prepared statement \"{}\" already exists", s.name));
+    if (e.prepared && e.prepared->by_name.contains(s.name())) {
+        return sql_error("42P05", std::format("prepared statement \"{}\" already exists", s.name()));
     }
     auto t = std::make_shared<Prepared>();
     t->engine = p.engine;
-    t->stmt = s.inner;
-    t->text = s.text;
-    for (const auto& n: s.types) {
+    t->stmt = p.stmt->inner;
+    t->text = p.stmt->text;
+    for (const auto& n: s.types().values()) {
         LOGOS_TRY(auto type, type_named(n, &p.engine->st->catalog()));
         t->declared.push_back(type);
     }
@@ -588,7 +588,7 @@ Expected<void> prepare_named(Prepared& p)
     LOGOS_TRY_VOID(rebind(*t));
     describe_dml(*t);   // a DML statement's RETURNING fixed now, as PostgreSQL's resultDesc (Q-R38)
     if (!e.prepared) e.prepared = std::make_shared<NamedStatements>();
-    e.prepared->by_name.emplace(s.name, NamedStatement{std::move(t), true});
+    e.prepared->by_name.emplace(s.name(), NamedStatement{std::move(t), true});
     return {};
 }
 
@@ -740,7 +740,7 @@ Expected<void> run_copy_to(Prepared& p)
 Expected<void> execute_named(Prepared& p)
 {
     auto& st = *p.engine->st;
-    LOGOS_TRY(auto target, find_prepared(*p.engine, p.stmt->name));
+    LOGOS_TRY(auto target, find_prepared(*p.engine, UtilRef(*p.stmt).name()));
     if (p.exec_target != target || p.version != st.version()) {
         LOGOS_TRY_VOID(bind(p));
         LOGOS_TRY_VOID(settle_params(p));
@@ -864,7 +864,15 @@ bool temp_only(const Storage& st, const Stmt& s, bool writes_sequences)
             return temp_rel(s.table_schema, s.table);
         case SK::create_table: case SK::create_view: case SK::create_sequence:
             return own_schema();
-        case SK::truncate: case SK::drop_table: case SK::drop_view: case SK::drop_sequence: case SK::drop_index: {
+        case SK::truncate: {   // B5a
+            const UtilRef u(s);
+            if (u.names().empty()) return false;
+            for (size_t i = 0; i < u.names().size(); i++) {
+                if (!temp_rel(i < u.schemas().size() ? std::string(u.schemas()[i]) : std::string(), std::string(u.names()[i]))) return false;
+            }
+            return true;
+        }
+        case SK::drop_table: case SK::drop_view: case SK::drop_sequence: case SK::drop_index: {
             if (s.names.empty()) return false;
             for (size_t i = 0; i < s.names.size(); i++) {
                 if (!temp_rel(i < s.schemas.size() ? s.schemas[i] : std::string(), s.names[i])) return false;
@@ -972,7 +980,7 @@ Expected<void> set_transaction_snapshot(Prepared& p)
         return sql_error("0A000", "a snapshot-importing transaction must have isolation level SERIALIZABLE or REPEATABLE READ");
     }
     LOGOS_TRY(auto ro, show_setting(e, "transaction_read_only"));
-    LOGOS_TRY_VOID(st.import_snapshot(p.stmt->target, iso == "serializable", ro == "on"));
+    LOGOS_TRY_VOID(st.import_snapshot(std::string(UtilRef(*p.stmt).target()), iso == "serializable", ro == "on"));
     // The transaction's snapshot is set: its modes are fixed (FirstSnapshotSet).
     if (st.in_transaction()) e.txn_queried = true;
     return {};
@@ -981,97 +989,97 @@ Expected<void> set_transaction_snapshot(Prepared& p)
 Expected<void> run_maintenance(Prepared& p)
 {
     auto& st = *p.engine->st;
-    const Stmt& s = *p.stmt;
+    const UtilRef s(*p.stmt);   // B5a
     // CL8: PostgreSQL 17's MAINTAIN (the table's, its owner's, or
     // pg_maintain's): VACUUM and ANALYZE skip a table without it (a
     // WARNING), REINDEX fails; REINDEX SCHEMA the schema's owner's or
     // pg_maintain's.
-    const bool reindex = s.object_kind == "reindex";
+    const bool reindex = s.object_kind() == "reindex";
     const bool checks = st.catalog().has_roles();
     if (reindex) {
         // PB5 (docs/sql-pgboss-design.md): ExecReindex's checks; nothing
         // is rebuilt (an index is its table's always).
-        if (!s.values.empty()) {
-            const auto& b = s.values[0];
+        if (!s.values().empty()) {
+            const auto& b = s.values()[0];
             const auto eq = b.find('=');
             if (eq != std::string::npos) {
-                return sql_error_at("42601", std::format("{} requires a Boolean value", b.substr(1, eq - 1)), s.reloptions_pos);
+                return sql_error_at("42601", std::format("{} requires a Boolean value", b.substr(1, eq - 1)), s.reloptions_pos());
             }
-            return sql_error_at("42601", std::format("unrecognized REINDEX option \"{}\"", b.substr(1)), s.reloptions_pos);
+            return sql_error_at("42601", std::format("unrecognized REINDEX option \"{}\"", b.substr(1)), s.reloptions_pos());
         }
         auto top_level = [&](std::string_view what) -> Expected<void> {   // PreventInTransactionBlock
             if (st.in_block()) return sql_error("25001", std::format("{} cannot run inside a transaction block", what));
             if (p.engine->fn_depth > 0) return sql_error("25001", std::format("{} cannot be executed from a function or procedure", what));
             return {};
         };
-        if (s.concurrently) { LOGOS_TRY_VOID(top_level("REINDEX CONCURRENTLY")); }
-        if (s.target == "schema" || s.target == "database" || s.target == "system") {
-            std::string word = s.target;
+        if (s.concurrently()) { LOGOS_TRY_VOID(top_level("REINDEX CONCURRENTLY")); }
+        if (s.target() == "schema" || s.target() == "database" || s.target() == "system") {
+            std::string word = s.target();
             for (auto& ch: word) ch = char(std::toupper(uint8_t(ch)));
             LOGOS_TRY_VOID(top_level("REINDEX " + word));
         }
-        if (s.target == "system" && s.concurrently) return sql_error("0A000", "cannot reindex system catalogs concurrently");
-        if ((s.target == "database" || s.target == "system") && !s.name.empty() && s.name != database_name(st)) {
+        if (s.target() == "system" && s.concurrently()) return sql_error("0A000", "cannot reindex system catalogs concurrently");
+        if ((s.target() == "database" || s.target() == "system") && !s.name().empty() && s.name() != database_name(st)) {
             return sql_error("0A000", "can only reindex the currently open database");
         }
-        if (s.target == "schema" && !st.catalog().schema_oid(s.name)) {
-            return sql_error("3F000", std::format("schema \"{}\" does not exist", s.name));
+        if (s.target() == "schema" && !st.catalog().schema_oid(s.name())) {
+            return sql_error("3F000", std::format("schema \"{}\" does not exist", s.name()));
         }
-        if (s.target == "schema" && s.concurrently && (s.name == "pg_catalog" || s.name == "information_schema")) {
+        if (s.target() == "schema" && s.concurrently() && (s.name() == "pg_catalog" || s.name() == "information_schema")) {
             notice(p, "01000", "cannot reindex system catalogs concurrently, skipping all", {}, "WARNING");
             return {};
         }
     }
-    const char* none_msg = s.concurrently ? "table \"{}\" has no indexes that can be reindexed concurrently"
+    const char* none_msg = s.concurrently() ? "table \"{}\" has no indexes that can be reindexed concurrently"
                                           : "table \"{}\" has no indexes to reindex";
-    if (reindex && s.target == "schema" && checks) {
-        auto o = st.catalog().schema_oid(s.name);
-        if (!o) return sql_error("3F000", std::format("schema \"{}\" does not exist", s.name));
+    if (reindex && s.target() == "schema" && checks) {
+        auto o = st.catalog().schema_oid(s.name());
+        if (!o) return sql_error("3F000", std::format("schema \"{}\" does not exist", s.name()));
         if (!has_privs_of(st, current_who(*p.engine), PgMaintain)) {
-            LOGOS_TRY_VOID(must_own(*p.engine, *o, "schema", s.name));
+            LOGOS_TRY_VOID(must_own(*p.engine, *o, "schema", s.name()));
         }
     }
-    for (size_t i = 0; i < s.names.size(); i++) {
+    for (size_t i = 0; i < s.names().size(); i++) {
         // H-R15: a qualified name's schema USAGE first (RangeVarGetRelidExtended's
         // LookupExplicitNamespace): pg_maintain's MAINTAIN reached a schema it
         // can not use.
-        LOGOS_TRY_VOID(schema_usage(*p.engine, s.schemas[i]));
-        const auto key = st.catalog().resolve(s.schemas[i], s.names[i]);
-        if (key.empty() && reindex && s.target == "index") {
+        LOGOS_TRY_VOID(schema_usage(*p.engine, s.schemas()[i]));
+        const auto key = st.catalog().resolve(s.schemas()[i], s.names()[i]);
+        if (key.empty() && reindex && s.target() == "index") {
             // PB5: a key's index (a PRIMARY KEY's, a UNIQUE constraint's).
-            if (auto [kt, ku] = key_index_named(st, s.schemas[i], s.names[i]); ku) {
+            if (auto [kt, ku] = key_index_named(st, s.schemas()[i], s.names()[i]); ku) {
                 if (checks) {
-                    LOGOS_TRY_VOID(check_any(*p.engine, kt->oid, 'r', priv::maintain, "index", s.names[i]));
+                    LOGOS_TRY_VOID(check_any(*p.engine, kt->oid, 'r', priv::maintain, "index", s.names()[i]));
                 }
                 continue;
             }
         }
         if (key.empty()) {
-            return sql_error("42P01", std::format("relation \"{}\" does not exist", SessionCatalog::shown(s.schemas[i], s.names[i])));
+            return sql_error("42P01", std::format("relation \"{}\" does not exist", SessionCatalog::shown(s.schemas()[i], s.names()[i])));
         }
         auto t = st.catalog().table(key);
-        if (reindex && (s.target == "index" || s.target == "table")) {
+        if (reindex && (s.target() == "index" || s.target() == "table")) {
             // N-R8: the lookup callbacks' kinds (RangeVarCallbackForReindexIndex, ReindexTable's).
             const bool index = !t && std::ranges::any_of(st.catalog().contents().indexes, [&](const Index* ix) { return rel_key(ix->schema, ix->name) == key; });
-            if (s.target == "index" && !index && !st.catalog().external(key)) {
-                return sql_error("42809", std::format("\"{}\" is not an index", s.names[i]));
+            if (s.target() == "index" && !index && !st.catalog().external(key)) {
+                return sql_error("42809", std::format("\"{}\" is not an index", s.names()[i]));
             }
-            if (s.target == "table" && !t && (index || st.catalog().view(key))) {
-                return sql_error("42809", std::format("\"{}\" is not a table or materialized view", s.names[i]));
+            if (s.target() == "table" && !t && (index || st.catalog().view(key))) {
+                return sql_error("42809", std::format("\"{}\" is not a table or materialized view", s.names()[i]));
             }
         }
-        if (reindex && s.concurrently && !t && st.catalog().external(key)) {   // a catalog's relation
+        if (reindex && s.concurrently() && !t && st.catalog().external(key)) {   // a catalog's relation
             return sql_error("0A000", "cannot reindex system catalogs concurrently");
         }
         if (!checks) {
-            if (reindex && s.target == "table" && t
+            if (reindex && s.target() == "table" && t
                 && std::ranges::none_of(st.catalog().contents().indexes, [&](const Index* ix) { return ix->table == key; })) {
                 notice(p, "00000", std::vformat(none_msg, std::make_format_args(t->name)));
             }
             continue;
         }
         const char* what = "table";
-        if (!t && reindex && s.target == "index") {
+        if (!t && reindex && s.target() == "index") {
             for (const Index* ix: st.catalog().contents().indexes) {
                 if (rel_key(ix->schema, ix->name) == key) {
                     t = st.catalog().table(ix->table);
@@ -1081,16 +1089,16 @@ Expected<void> run_maintenance(Prepared& p)
             }
         }
         if (!t) continue;
-        auto ok = check_any(*p.engine, t->oid, 'r', priv::maintain, what, s.names[i]);
+        auto ok = check_any(*p.engine, t->oid, 'r', priv::maintain, what, s.names()[i]);
         if (ok) {
-            if (reindex && s.target == "table"
+            if (reindex && s.target() == "table"
                 && std::ranges::none_of(st.catalog().contents().indexes, [&](const Index* ix) { return ix->table == key; })) {
                 notice(p, "00000", std::vformat(none_msg, std::make_format_args(t->name)));
             }
             continue;
         }
         if (reindex) return ok;
-        notice(p, "42501", std::format("permission denied to {} \"{}\", skipping it", s.object_kind, s.names[i]), {}, "WARNING");
+        notice(p, "42501", std::format("permission denied to {} \"{}\", skipping it", s.object_kind(), s.names()[i]), {}, "WARNING");
     }
     return {};
 }
@@ -1099,7 +1107,7 @@ Expected<void> run_maintenance(Prepared& p)
 Expected<void> control_begin(Prepared& p)
 {
     [[maybe_unused]] auto& st = *p.engine->st;
-    [[maybe_unused]] const Stmt& s = *p.stmt;
+    [[maybe_unused]] const UtilRef s(*p.stmt);   // B5a
     if (st.in_transaction()) {
         notice(p, "25001", "there is already a transaction in progress", {}, "WARNING");
         return {};
@@ -1107,11 +1115,11 @@ Expected<void> control_begin(Prepared& p)
     end_transaction_modes(*p.engine);
     LOGOS_TRY_VOID(st.begin());
     p.engine->txn_settings = p.engine->settings;
-    LOGOS_TRY_VOID(set_transaction_modes(*p.engine, s.values));
+    LOGOS_TRY_VOID(set_transaction_modes(*p.engine, s.values().strings()));
     // CC7 (docs/msqld-concurrency-design.md): READ WRITE said is a
     // writer's transaction, the branch's writer taken now (one
     // snapshot, the head's); a plain BEGIN takes it at its first write.
-    if (std::ranges::contains(s.values, std::string_view("transaction_read_only=off"))) {
+    if (std::ranges::contains(s.values(), std::string_view("transaction_read_only=off"))) {
         set_writer_timeouts(*p.engine);
         auto w = st.begin_statement(true);
         if (!w) {
@@ -1128,14 +1136,14 @@ Expected<void> control_begin(Prepared& p)
 Expected<void> control_set_transaction(Prepared& p)
 {
     [[maybe_unused]] auto& st = *p.engine->st;
-    [[maybe_unused]] const Stmt& s = *p.stmt;
-    if (s.object_kind == "snapshot") return set_transaction_snapshot(p);
-    if (s.or_replace) {
+    [[maybe_unused]] const UtilRef s(*p.stmt);   // B5a
+    if (s.object_kind() == "snapshot") return set_transaction_snapshot(p);
+    if (s.or_replace()) {
         // SET SESSION CHARACTERISTICS AS TRANSACTION: the defaults.
-        for (const auto& m: s.values) {
+        for (const auto& m: s.values()) {
             const auto eq = m.find('=');
             if (m.starts_with("transaction_deferrable")) continue;
-            LOGOS_TRY_VOID(set_setting(*p.engine, "default_" + m.substr(0, eq), {m.substr(eq + 1)}));
+            LOGOS_TRY_VOID(set_setting(*p.engine, "default_" + std::string(m.substr(0, eq)), {std::string(m.substr(eq + 1))}));
         }
         return {};
     }
@@ -1143,14 +1151,14 @@ Expected<void> control_set_transaction(Prepared& p)
         notice(p, "25P01", "SET TRANSACTION can only be used in transaction blocks", {}, "WARNING");
         return {};
     }
-    return set_transaction_modes(*p.engine, s.values);
+    return set_transaction_modes(*p.engine, s.values().strings());
 }
 
 // CHECKPOINT: before the statement's start.
 Expected<void> control_checkpoint(Prepared& p)
 {
     [[maybe_unused]] auto& st = *p.engine->st;
-    [[maybe_unused]] const Stmt& s = *p.stmt;
+    [[maybe_unused]] const UtilRef s(*p.stmt);   // B5a
     // CL7: a superuser's or pg_checkpoint's member's (ExecCheckpoint's).
     if (st.catalog().has_roles() && !has_privs_of(st, current_who(*p.engine), PgCheckpoint)) {
         return sql_error_detail_hint("42501", "permission denied to execute CHECKPOINT command",
@@ -1167,20 +1175,20 @@ Expected<void> control_checkpoint(Prepared& p)
 Expected<void> control_commit(Prepared& p)
 {
     [[maybe_unused]] auto& st = *p.engine->st;
-    [[maybe_unused]] const Stmt& s = *p.stmt;
-    if (s.kind == SK::commit && (s.object_kind == "commit" || s.object_kind == "rollback")) {
+    [[maybe_unused]] const UtilRef s(*p.stmt);   // B5a
+    if (p.stmt->kind == SK::commit && (s.object_kind() == "commit" || s.object_kind() == "rollback")) {
         // COMMIT PREPARED, ROLLBACK PREPARED: no transaction is prepared here.
         if (st.in_transaction()) {
             return sql_error("25001", std::format("{} PREPARED cannot run inside a transaction block",
-                                                  s.object_kind == "commit" ? "COMMIT" : "ROLLBACK"));
+                                                  s.object_kind() == "commit" ? "COMMIT" : "ROLLBACK"));
         }
-        return sql_error("42704", std::format("prepared transaction with identifier \"{}\" does not exist", s.target));
+        return sql_error("42704", std::format("prepared transaction with identifier \"{}\" does not exist", s.target()));
     }
     if (!st.in_transaction()) {
         notice(p, "25P01", "there is no transaction in progress", {}, "WARNING");
         return {};
     }
-    if (s.kind == SK::commit && s.object_kind == "prepare") {
+    if (p.stmt->kind == SK::commit && s.object_kind() == "prepare") {
         // PREPARE TRANSACTION (PostgreSQL's with max_prepared_transactions
         // = 0): refused, its transaction rolled back. A transaction of
         // temporary objects first (XACT_FLAGS_ACCESSEDTEMPNAMESPACE).
@@ -1202,7 +1210,7 @@ Expected<void> control_commit(Prepared& p)
         return err;
     }
     {
-        if (s.kind == SK::commit) {
+        if (p.stmt->kind == SK::commit) {
             // FK3: the deferred checks, then ON COMMIT's actions.
             Ctx ctx{&st, p.run_pool, p.params, {}, {}, {}};
             EngineSession session(*p.engine);
@@ -1218,11 +1226,11 @@ Expected<void> control_commit(Prepared& p)
                 return a;
             }
         }
-        end_transaction_modes(*p.engine, s.kind == SK::rollback);
-        auto r = s.kind == SK::commit ? st.commit() : st.rollback();
-        if (s.kind == SK::rollback || !r) forget_rolled_back(st);
-        notify_at_end(*p.engine, s.kind == SK::commit && r);
-        if (p.engine->cursors) cursors_at_end(*p.engine->cursors, r && s.kind == SK::commit);
+        end_transaction_modes(*p.engine, p.stmt->kind == SK::rollback);
+        auto r = p.stmt->kind == SK::commit ? st.commit() : st.rollback();
+        if (p.stmt->kind == SK::rollback || !r) forget_rolled_back(st);
+        notify_at_end(*p.engine, p.stmt->kind == SK::commit && r);
+        if (p.engine->cursors) cursors_at_end(*p.engine->cursors, r && p.stmt->kind == SK::commit);
         if (r) checkpoint_at_end(p);
         return r;
     }
@@ -1232,13 +1240,13 @@ Expected<void> control_commit(Prepared& p)
 Expected<void> control_close_cursor(Prepared& p)
 {
     [[maybe_unused]] auto& st = *p.engine->st;
-    [[maybe_unused]] const Stmt& s = *p.stmt;
-    if (s.name.empty()) {
+    [[maybe_unused]] const UtilRef s(*p.stmt);   // B5a
+    if (s.name().empty()) {
         if (p.engine->cursors) p.engine->cursors->by_name.clear();
         return {};
     }
-    if (!p.engine->cursors || !p.engine->cursors->by_name.erase(s.name)) {
-        return sql_error("34000", std::format("cursor \"{}\" does not exist", s.name));
+    if (!p.engine->cursors || !p.engine->cursors->by_name.erase(s.name())) {
+        return sql_error("34000", std::format("cursor \"{}\" does not exist", s.name()));
     }
     return {};
 }
@@ -1247,14 +1255,14 @@ Expected<void> control_close_cursor(Prepared& p)
 Expected<void> control_notify(Prepared& p)
 {
     [[maybe_unused]] auto& st = *p.engine->st;
-    [[maybe_unused]] const Stmt& s = *p.stmt;
-    if (s.kind == SK::notify) {
-        LOGOS_TRY_VOID(queue_notify(*p.engine, s.name, s.values.empty() ? std::string_view{} : std::string_view(s.values[0])));
+    [[maybe_unused]] const UtilRef s(*p.stmt);   // B5a
+    if (p.stmt->kind == SK::notify) {
+        LOGOS_TRY_VOID(queue_notify(*p.engine, s.name(), s.values().empty() ? std::string_view{} : std::string_view(s.values()[0])));
         if (!st.in_transaction()) notify_at_end(*p.engine, true);
         return {};
     }
     session_of(*p.engine);
-    p.engine->listens.emplace_back(s.kind == SK::listen ? 'l' : 'u', s.name);
+    p.engine->listens.emplace_back(p.stmt->kind == SK::listen ? 'l' : 'u', s.name());
     if (!st.in_transaction()) notify_at_end(*p.engine, true);
     return {};
 }
@@ -1263,53 +1271,53 @@ Expected<void> control_notify(Prepared& p)
 Expected<void> control_set(Prepared& p)
 {
     [[maybe_unused]] auto& st = *p.engine->st;
-    [[maybe_unused]] const Stmt& s = *p.stmt;
+    [[maybe_unused]] const UtilRef s(*p.stmt);   // B5a
     Engine& e = *p.engine;
-    const bool path = lower_ascii(s.name) == "search_path";
-    const ParamDef* def = path ? nullptr : find_param(s.name);
+    const bool path = lower_ascii(s.name()) == "search_path";
+    const ParamDef* def = path ? nullptr : find_param(s.name());
     const std::string key = def ? lower_ascii(def->name) : std::string();
-    if (s.local && !in_local_scope(e)) {
+    if (s.local() && !in_local_scope(e)) {
         // PostgreSQL's: until the transaction's end; outside one, nothing
         // (Q-R27: a session beside another's transaction took that one's).
         notice(p, "25P01", "SET LOCAL can only be used in transaction blocks", {}, "WARNING");
         return {};
     }
-    if (s.local && e.implicit_warn) notice(p, "25P01", "SET LOCAL can only be used in transaction blocks", {}, "WARNING");
-    if (s.values.empty() && lower_ascii(s.name) == "all") {
+    if (s.local() && e.implicit_warn) notice(p, "25P01", "SET LOCAL can only be used in transaction blocks", {}, "WARNING");
+    if (s.values().empty() && lower_ascii(s.name()) == "all") {
         // RESET ALL: every setting the session set, its user and the
         // transaction's modes apart (PostgreSQL's).
         return reset_all(e, false);
     }
-    if (key == "temp_buffers" && !s.values.empty() && st.session_store_made()) {
+    if (key == "temp_buffers" && !s.values().empty() && st.session_store_made()) {
         // PostgreSQL's check_temp_buffers: the session store's cache is set when it is made.
-        return sql_error_detail_hint("22023", std::format("invalid value for parameter \"temp_buffers\": {}", s.values[0]),
+        return sql_error_detail_hint("22023", std::format("invalid value for parameter \"temp_buffers\": {}", s.values()[0]),
                                      "\"temp_buffers\" cannot be changed after any temporary tables have been accessed in the session.", "");
     }
-    remember_session_set(e, s.name, s.local);
-    if (key == "application_name" && s.values.size() == 1) {
+    remember_session_set(e, s.name(), s.local());
+    if (key == "application_name" && s.values().size() == 1) {
         // The cut's NOTICE, PostgreSQL's truncate_identifier.
-        const auto clean = clean_application_name(s.values[0]);
+        const auto clean = clean_application_name(s.values()[0]);
         std::string full;
-        for (char c: s.values[0]) {
+        for (char c: s.values()[0]) {
             const auto b = uint8_t(c);
             full += b < 32 || b > 126 ? std::format("\\x{:02x}", b) : std::string(1, c);
         }
         if (full.size() > 63) notice(p, "42622", std::format("identifier \"{}\" will be truncated to \"{}\"", full, clean));
     }
-    return set_setting(e, s.name, s.values);
+    return set_setting(e, std::string(s.name()), s.values().strings());
 }
 
 // DEALLOCATE: before the statement's start.
 Expected<void> control_deallocate(Prepared& p)
 {
     [[maybe_unused]] auto& st = *p.engine->st;
-    [[maybe_unused]] const Stmt& s = *p.stmt;
-    if (s.name.empty()) {
+    [[maybe_unused]] const UtilRef s(*p.stmt);   // B5a
+    if (s.name().empty()) {
         if (p.engine->prepared) p.engine->prepared->by_name.clear();
         return {};
     }
-    if (!p.engine->prepared || !p.engine->prepared->by_name.erase(s.name)) {
-        return sql_error("26000", std::format("prepared statement \"{}\" does not exist", s.name));
+    if (!p.engine->prepared || !p.engine->prepared->by_name.erase(s.name())) {
+        return sql_error("26000", std::format("prepared statement \"{}\" does not exist", s.name()));
     }
     return {};
 }

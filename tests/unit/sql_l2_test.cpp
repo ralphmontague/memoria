@@ -179,7 +179,10 @@ struct Roots {
             return;
         }
         if (s.query) query(*s.query.ast());
-        expr(s.call);
+        if (is_utility(s.kind)) {   // B5a: CALL's, EXECUTE's, EXPLAIN EXECUTE's
+            expr(UtilRef(s).call());
+            exprs(UtilRef(s).args());
+        }
         for (const auto& c: s.columns) {
             expr(c.default_);
             expr(c.generated);
@@ -1527,4 +1530,97 @@ TEST_CASE("sql l2: B4e, COPY an L2 item", "[sql][l2]")
     CHECK(c.opts()[0].arg() == CopyArg::star);
     CHECK(c.opts()[1].arg() == CopyArg::number);
     CHECK(c.opts()[1].value() == "1");
+}
+
+// B5a: a session's small statement is a Utility item (lib/ir/l3.logos), the parse's always,
+// its AST's fields of that form none; UtilRef reads it.
+static_assert(!Addressable<UtilRef>);
+
+TEST_CASE("sql l2: B5a, every small statement of the regression inputs a Utility item", "[sql][l2]")
+{
+    static_assert(l2::code::Utility == ir::l3::Utility::idl_code, "UtilRef's L2 code is lib/ir/l3.logos's");
+    size_t stmts = 0;
+    std::map<int, size_t> kinds;
+    std::map<std::string, std::string> broken;
+    for (const auto& f: std::filesystem::directory_iterator(MEMORIA_PGDIFF_INPUTS)) {
+        if (f.path().extension() != ".sql") continue;
+        std::ifstream in(f.path());
+        std::stringstream ss;
+        ss << in.rdbuf();
+        for (const auto& st: sql_corpus::statements(ss.str())) {
+            auto parsed = parse_sql(st);
+            if (!parsed) continue;
+            for (const auto& s: *parsed) {
+                if (!s || !is_utility(s->kind)) continue;
+                stmts++;
+                kinds[int(s->kind)]++;
+                if (!s->item || s->item.m.schema_type_code() != l2::code::Utility) {
+                    broken.try_emplace("not an item", f.path().filename().string() + ": " + st);
+                    continue;
+                }
+                if (!s->name.empty() || !s->names.empty() || !s->values.empty() || !s->object_kind.empty() || !s->target.empty()
+                    || !s->args.empty() || s->call || !s->types.empty() || !s->exec_name.empty()) {
+                    broken.try_emplace("AST fields kept", f.path().filename().string() + ": " + st);
+                }
+            }
+        }
+    }
+    std::string bad;
+    for (const auto& [why, st]: broken) bad += "\n  " + why + ": " + st.substr(0, 200);
+    INFO("broken:" << bad);
+    CHECK(broken.empty());
+    CHECK(stmts > 1000);
+    CHECK(kinds.size() >= 20);
+    WARN("sql l2 B5a: " << stmts << " small statements of " << kinds.size() << " kinds, every one a Utility item");
+}
+
+TEST_CASE("sql l2: B5a, UtilRef reads a small statement", "[sql][l2]")
+{
+    auto parsed = parse_sql("SET LOCAL search_path TO a, b;\n"
+                            "PREPARE q(int, text) AS SELECT $1, $2;\n"
+                            "EXECUTE q(1, 'x');\n"
+                            "DECLARE c BINARY SCROLL CURSOR WITH HOLD FOR SELECT 1;\n"
+                            "MOVE BACKWARD 3 IN c;\n"
+                            "TRUNCATE ONLY s.t, u RESTART IDENTITY CASCADE;\n"
+                            "CALL p(1);\n"
+                            "SAVEPOINT sp");
+    if (!parsed) FAIL(sql_message(parsed.error()));
+    REQUIRE(parsed->size() == 8);
+    const UtilRef set(*(*parsed)[0]);
+    CHECK(set.name() == "search_path");
+    CHECK(set.local());
+    CHECK(set.values().strings() == std::vector<std::string>{"a", "b"});
+    const ast::Stmt& ps = *(*parsed)[1];
+    const UtilRef prep(ps);
+    CHECK(prep.name() == "q");
+    REQUIRE(prep.types().size() == 2);
+    CHECK(prep.types()[0].name == "int");
+    CHECK(prep.types()[1].name == "text");
+    REQUIRE(ps.inner);
+    CHECK(ps.inner->kind == ast::SK::select);
+    const UtilRef ex(*(*parsed)[2]);
+    CHECK(ex.name() == "q");
+    REQUIRE(ex.args().size() == 2);
+    CHECK(ex.args()[0].kind() == ast::EK::literal);
+    const UtilRef dc(*(*parsed)[3]);
+    CHECK(dc.name() == "c");
+    CHECK(dc.cursor().binary);
+    CHECK(dc.cursor().hold);
+    CHECK(dc.cursor().scroll == 1);
+    const UtilRef mv(*(*parsed)[4]);
+    CHECK(mv.name() == "c");
+    CHECK(mv.fetch().move);
+    CHECK(mv.fetch().dir == "backward");
+    CHECK(mv.fetch().count == 3);
+    const UtilRef tr(*(*parsed)[5]);
+    CHECK(tr.names().strings() == std::vector<std::string>{"t", "u"});
+    CHECK(tr.schemas().strings() == std::vector<std::string>{"s", ""});
+    CHECK(tr.only_names().at_or_none(0) != 0);
+    CHECK(tr.only_names().at_or_none(1) == 0);
+    CHECK(tr.restart_identity());
+    CHECK(tr.cascade());
+    const UtilRef call(*(*parsed)[6]);
+    REQUIRE(call.call());
+    CHECK(call.call()->kind() == ast::EK::func);
+    CHECK(UtilRef(*(*parsed)[7]).name() == "sp");
 }

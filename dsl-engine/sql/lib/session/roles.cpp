@@ -421,10 +421,10 @@ Expected<void> run_role_stmt(Prepared& p, Ctx& ctx)
         }
         if (s.alter_op == "set") {
             if (!may_admin() && r.oid != me.rid) return sql_error_detail_hint("42501", "permission denied to alter role", admin_detail, "");
-            const Stmt& set = *s.inner;
-            if (!set.target.empty()) {   // CL5: IN DATABASE: pg_db_role_setting's (database, role) row
-                auto o = database_oid_named(e, set.target);
-                if (!o) return sql_error("3D000", std::format("database \"{}\" does not exist", set.target));
+            const UtilRef set(*s.inner);   // B5a
+            if (!set.target().empty()) {   // CL5: IN DATABASE: pg_db_role_setting's (database, role) row
+                auto o = database_oid_named(e, std::string(set.target()));
+                if (!o) return sql_error("3D000", std::format("database \"{}\" does not exist", set.target()));
                 auto old = st.catalog().db_attrs(*o);
                 DbAttrs a = old ? *old : DbAttrs{.datoid = *o};
                 auto& cfg = a.role_config[r.oid];

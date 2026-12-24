@@ -757,6 +757,64 @@ public:
         return x;
     }
 
+    // M4 B5a: a session's small statement as written (is_utility's kinds): the AST's fields
+    // of the Utility form, those it has.
+    std::optional<l2w::Utility> utility(const ast::Stmt& s)
+    {
+        logos::writ::WritCtr& d = doc_->ctr;
+        L2_LET(x, l2w::Utility::make(d));
+        auto strs = [&](const std::vector<std::string>& xs, auto set) -> bool {
+            if (xs.empty()) return true;
+            auto ns = names(xs);
+            return ns && bool((x.*set)(*ns));
+        };
+        if (!s.name.empty()) { L2_TRY(x.set_name(std::string_view(s.name))); }
+        L2_TRY(strs(s.names, &l2w::Utility::set_names));
+        L2_TRY(strs(s.schemas, &l2w::Utility::set_schemas));
+        L2_TRY(strs(s.values, &l2w::Utility::set_values));
+        if (!s.object_kind.empty()) { L2_TRY(x.set_object_kind(std::string_view(s.object_kind))); }
+        if (!s.target.empty()) { L2_TRY(x.set_target(std::string_view(s.target))); }
+        if (!s.alter_op.empty()) { L2_TRY(x.set_alter_op(std::string_view(s.alter_op))); }
+        if (s.local) { L2_TRY(x.set_local(uint8_t(1))); }
+        if (s.or_replace) { L2_TRY(x.set_or_replace(uint8_t(1))); }
+        if (s.concurrently) { L2_TRY(x.set_concurrently(uint8_t(1))); }
+        if (s.cascade) { L2_TRY(x.set_cascade(uint8_t(1))); }
+        if (s.restart_identity) { L2_TRY(x.set_restart_identity(uint8_t(1))); }
+        if (!s.only_names.empty()) {
+            L2_LET(os, logos::idl::Seq<int64_t>::make(d, s.only_names.size()));
+            for (uint8_t o: s.only_names) { L2_TRY(os.push_back(int64_t(o))); }
+            L2_TRY(x.set_only_names(os));
+        }
+        if (s.reloptions_pos) { L2_TRY(x.set_reloptions_pos(uint32_t(s.reloptions_pos))); }
+        if (!s.types.empty()) {
+            L2_LET(ts, logos::idl::Seq<l2w::TypeRef>::make(d, s.types.size()));
+            for (const auto& t: s.types) {
+                L2_LET(r, type(t));
+                L2_TRY(ts.push_back(r));
+            }
+            L2_TRY(x.set_types(ts));
+        }
+        if (!s.args.empty()) { L2_TRY(list(x.idl_map_, 16, s.args, 0)); }
+        if (s.call) {
+            L2_LET(c, operand(s.call));
+            L2_TRY(x.idl_map_.put(17, c));
+        }
+        if (!s.exec_name.empty()) { L2_TRY(x.set_exec_name(std::string_view(s.exec_name))); }
+        if (s.kind == ast::SK::declare_cursor) {
+            if (s.cursor.binary) { L2_TRY(x.set_cursor_binary(uint8_t(1))); }
+            if (s.cursor.hold) { L2_TRY(x.set_cursor_hold(uint8_t(1))); }
+            if (s.cursor.scroll) { L2_TRY(x.set_cursor_scroll(int32_t(s.cursor.scroll))); }
+        }
+        if (s.kind == ast::SK::fetch) {
+            L2_TRY(x.set_fetch_dir(std::string_view(s.fetch.dir)));
+            L2_TRY(x.set_fetch_count(s.fetch.count));
+            if (s.fetch.all) { L2_TRY(x.set_fetch_all(uint8_t(1))); }
+            if (s.fetch.move) { L2_TRY(x.set_fetch_move(uint8_t(1))); }
+        }
+        if (s.pos) { L2_TRY(x.set_pos(uint32_t(s.pos))); }
+        return x;
+    }
+
     // A DML statement as written; none for another kind. (B4d: one written already is
     // copied, a writer's input of its reading.)
     std::optional<l2w::Dml> dml(const ast::Stmt& s)

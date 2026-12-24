@@ -153,26 +153,26 @@ Expected<void> schema_elements_run(Prepared& p, Ctx& ctx, const std::string& sch
 Expected<void> run_set_transaction(Prepared& p, [[maybe_unused]] Ctx& ctx)
 {
     [[maybe_unused]] auto& st = *p.engine->st;
-    [[maybe_unused]] const Stmt& s = *p.stmt;
-    if (s.object_kind == "snapshot") return set_transaction_snapshot(p);
+    [[maybe_unused]] const UtilRef s(*p.stmt);   // B5a
+    if (s.object_kind() == "snapshot") return set_transaction_snapshot(p);
     // K-R2: a function's (run_ddl took it as nothing). Its caller's
     // query has run: the transaction's first snapshot is taken
     // (check_transaction_isolation's, _deferrable's, _read_only's).
-    if (s.or_replace) {
-        for (const auto& m: s.values) {
+    if (s.or_replace()) {
+        for (const auto& m: s.values()) {
             const auto eq = m.find('=');
             if (m.starts_with("transaction_deferrable")) continue;
-            LOGOS_TRY_VOID(set_setting(*p.engine, "default_" + m.substr(0, eq), {m.substr(eq + 1)}));
+            LOGOS_TRY_VOID(set_setting(*p.engine, "default_" + std::string(m.substr(0, eq)), {std::string(m.substr(eq + 1))}));
         }
         return {};
     }
     if (st.in_transaction()) {
         p.engine->txn_queried = true;
-        return set_transaction_modes(*p.engine, s.values);
+        return set_transaction_modes(*p.engine, s.values().strings());
     }
     // A procedure's transaction its COMMIT began, no query in it yet.
     if (p.engine->pl_txn_fresh) return {};
-    for (const auto& m: s.values) {
+    for (const auto& m: s.values()) {
         const auto eq = m.find('=');
         const auto key = m.substr(0, eq), value = m.substr(eq + 1);
         LOGOS_TRY(auto now, show_setting(*p.engine, key));
@@ -212,10 +212,10 @@ Expected<void> run_do_block(Prepared& p, [[maybe_unused]] Ctx& ctx)
 Expected<void> run_discard(Prepared& p, [[maybe_unused]] Ctx& ctx)
 {
     [[maybe_unused]] auto& st = *p.engine->st;
-    [[maybe_unused]] const Stmt& s = *p.stmt;
+    [[maybe_unused]] const UtilRef s(*p.stmt);   // B5a
     // PostgreSQL's DISCARD ALL: CLOSE ALL, DEALLOCATE ALL, RESET ALL,
     // DISCARD TEMP; PLANS and SEQUENCES: nothing kept to discard.
-    if (s.object_kind == "all") {
+    if (s.object_kind() == "all") {
         if (st.in_transaction()) return sql_error("25001", "DISCARD ALL cannot run inside a transaction block");
         if (p.engine->cursors) p.engine->cursors->by_name.clear();
         if (p.engine->prepared) p.engine->prepared->by_name.clear();
@@ -224,8 +224,8 @@ Expected<void> run_discard(Prepared& p, [[maybe_unused]] Ctx& ctx)
         LOGOS_TRY_VOID(reset_all(*p.engine, true));
     }
     // ALL and SEQUENCES: the session's currval and lastval (SQ1).
-    if (s.object_kind == "all" || s.object_kind == "sequences") st.forget_sequences();
-    if (s.object_kind == "all" || s.object_kind == "temp") return discard_temp(st);
+    if (s.object_kind() == "all" || s.object_kind() == "sequences") st.forget_sequences();
+    if (s.object_kind() == "all" || s.object_kind() == "temp") return discard_temp(st);
     return {};
 }
 
@@ -1089,18 +1089,18 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
 Expected<void> run_truncate(Prepared& p, [[maybe_unused]] Ctx& ctx)
 {
     [[maybe_unused]] auto& st = *p.engine->st;
-    [[maybe_unused]] const Stmt& s = *p.stmt;
+    [[maybe_unused]] const UtilRef s(*p.stmt);   // B5a
     std::vector<std::shared_ptr<Table>> ts;
-    for (size_t i = 0; i < s.names.size(); i++) {
-        const auto key = st.catalog().resolve(s.schemas[i], s.names[i]);
+    for (size_t i = 0; i < s.names().size(); i++) {
+        const auto key = st.catalog().resolve(s.schemas()[i], s.names()[i]);
         auto t = st.catalog().table(key);
-        bool only = i < s.only_names.size() && s.only_names[i];
+        bool only = i < s.only_names().size() && s.only_names()[i];
         if (only) {
             // An earlier name's partitions: this one already (ExecuteTruncate's relids).
             uint64_t self = t ? t->oid : 0;
             for (size_t j = 0; j < i && self; j++) {
-                if (j < s.only_names.size() && s.only_names[j]) continue;
-                const auto ek = st.catalog().resolve(s.schemas[j], s.names[j]);
+                if (j < s.only_names().size() && s.only_names()[j]) continue;
+                const auto ek = st.catalog().resolve(s.schemas()[j], s.names()[j]);
                 uint64_t eo = 0;
                 if (auto et = st.catalog().table(ek)) eo = et->oid;
                 auto tree = eo ? partition_tree(st, eo) : Expected<std::shared_ptr<const PartTree>>(nullptr);
@@ -1116,11 +1116,11 @@ Expected<void> run_truncate(Prepared& p, [[maybe_unused]] Ctx& ctx)
         }
         if (!t) {
             // A view's or a catalog's (Q-R38: "does not exist").
-            if (!key.empty() && st.catalog().external(key)) return catalog_write_denied(*p.engine, s.names[i]);
-            if (!key.empty()) return sql_error("42809", std::format("\"{}\" is not a table", s.names[i]));
-            return sql_error("42P01", std::format("relation \"{}\" does not exist", SessionCatalog::shown(s.schemas[i], s.names[i])));
+            if (!key.empty() && st.catalog().external(key)) return catalog_write_denied(*p.engine, s.names()[i]);
+            if (!key.empty()) return sql_error("42809", std::format("\"{}\" is not a table", s.names()[i]));
+            return sql_error("42P01", std::format("relation \"{}\" does not exist", SessionCatalog::shown(s.schemas()[i], s.names()[i])));
         }
-        if (t->matview()) return sql_error("42809", std::format("\"{}\" is not a table", s.names[i]));   // G11
+        if (t->matview()) return sql_error("42809", std::format("\"{}\" is not a table", s.names()[i]));   // G11
         LOGOS_TRY_VOID(check_any(*p.engine, t->oid, 'r', priv::truncate, "table", t->name));   // G7b2
         LOGOS_TRY_VOID(not_in_use(p, *t, "TRUNCATE"));
         ts.push_back(t);
@@ -1133,7 +1133,7 @@ Expected<void> run_truncate(Prepared& p, [[maybe_unused]] Ctx& ctx)
         std::ranges::sort(refs, {}, [](const auto& r) { return r.first->oid; });
         for (const auto& [child, fk]: refs) {
             if (std::ranges::any_of(ts, [&](const auto& x) { return x->oid == child->oid; })) continue;
-            if (!s.cascade) {
+            if (!s.cascade()) {
                 return sql_error_detail_hint("0A000", "cannot truncate a table referenced in a foreign key constraint",
                                              std::format("Table \"{}\" references \"{}\".", child->name, ts[i]->name),
                                              std::format("Truncate table \"{}\" at the same time, or use TRUNCATE ... CASCADE.", child->name));
@@ -1173,7 +1173,7 @@ Expected<void> run_truncate(Prepared& p, [[maybe_unused]] Ctx& ctx)
     }
     // RESTART IDENTITY: the tables' sequences at their start, rolled
     // back with the transaction (PostgreSQL's new relfilenode, T1).
-    if (s.restart_identity) {
+    if (s.restart_identity()) {
         for (const auto& q: st.catalog().contents().sequences) {
             if (std::ranges::none_of(ts, [&](const auto& t) { return t->oid == q->owner; })) continue;
             LOGOS_TRY_VOID(st.setval(*q, q->start, false, false));
@@ -2179,29 +2179,29 @@ std::string database_name_of_oid(const Engine& e, uint32_t oid)
 // ALTER ROLE / ALTER DATABASE ... SET / RESET (CL5: shared): a list of
 // "name=value" changed by `set` (a SET statement: no values a RESET; RESET
 // ALL; FROM CURRENT the session's value).
-Expected<void> change_config(const Engine& e, std::vector<std::string>& cfg, const Stmt& set)
+Expected<void> change_config(const Engine& e, std::vector<std::string>& cfg, UtilRef set)
 {
-    const std::string key = lower_ascii(set.name);
+    const std::string key = lower_ascii(std::string(set.name()));
     auto drop = [&](std::string_view k) {
         std::erase_if(cfg, [&](const std::string& c) { return c.substr(0, c.find('=')) == k; });
     };
-    if (key == "all" && set.values.empty()) {
+    if (key == "all" && set.values().empty()) {
         cfg.clear();
         return {};
     }
     const ParamDef* d = find_param(key);
     if (!d && key.find('.') == std::string::npos && key != "search_path") {
-        return sql_error("42704", std::format("unrecognized configuration parameter \"{}\"", set.name));
+        return sql_error("42704", std::format("unrecognized configuration parameter \"{}\"", set.name()));
     }
     const std::string k = d ? lower_ascii(d->name) : key;
     drop(k);
     std::string v;
-    if (set.local) {   // FROM CURRENT
+    if (set.local()) {   // FROM CURRENT
         LOGOS_TRY(v, show_setting(e, k));
     }
     else {
-        if (set.values.empty()) return {};
-        for (const auto& x: set.values) v += (v.empty() ? "" : ", ") + x;
+        if (set.values().empty()) return {};
+        for (const TextRef x: set.values()) v += (v.empty() ? "" : ", ") + x;
     }
     if (d) { LOGOS_TRY(v, check_setting(*d, v, e.st ? &e.st->catalog().ts() : nullptr)); }
     cfg.push_back(k + "=" + v);

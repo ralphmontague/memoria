@@ -1,6 +1,6 @@
 # The binder reads Writ (M4)
 
-Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e, B3f1, B3f2, B2c4a, B2c4b, B2c4c1, B2c4c2, B2c4d, B4a, B4b, B4c, B4d, B4e built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
+Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e, B3f1, B3f2, B2c4a, B2c4b, B2c4c1, B2c4c2, B2c4d, B4a, B4b, B4c, B4d, B4e, B5a built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
 (section 3): `sql_lower` becomes the normaliser (Writ to Writ), the binder reads L2 and
 writes L3, and `ast.hpp` is removed. The decisions below were made under the standing
 instruction to choose by the recommendations; nothing is built yet.
@@ -110,6 +110,13 @@ object's tree goes through a third (L3) and back. M4's exit: one tree per parse,
 | B4d | **The parse writes DML as L2**, a statement's data-modifying WITH query included (`Stmt` holds a `DmlH`); a maker's statement written by a deep writer; a SELECT's data-modifying WITH queries L2's too. | no DML statement held as an AST |
 | B4e | **COPY an L2 item** (`Copy`, `CopyOption`), the parse's; `CopyRef` reads it; `CopyDef` and `CopyOpt` leave `ast.hpp`. Its statement (COPY (query) TO) is the `Stmt`'s until B6. | no `ast::` in `copy.cpp`; no COPY field of `ast::Stmt` |
 | B5 | **DDL by family**, a commit each: tables and constraints, indexes, types and domains, functions and triggers, roles and grants, the rest. | no `ast::` in `lib/session/`, `lib/storage/` |
+| B5a | **A session's small statements** (transaction control, savepoints, SET / RESET / SHOW, SET TRANSACTION, SET CONSTRAINTS, DISCARD, CHECKPOINT, LISTEN / UNLISTEN / NOTIFY, DECLARE / FETCH / MOVE / CLOSE, PREPARE / EXECUTE / DEALLOCATE, EXPLAIN, CALL, TRUNCATE, LOCK, ANALYZE / VACUUM / REINDEX): a `Utility` item, `UtilRef`. Decided 2026-12-24: a family's form has its own numbering (a TinyObjectMap holds keys 0-51, fewer than the statements' fields), its reader the AST's field names; the parse seals a statement as B4d's (the AST made, written, its fields cleared; B6 writes L2 directly). | the family's statements L2 items (a law over the corpus); their fields read through `UtilRef` |
+| B5b | **Objects by name**: schemas, sequences, databases, DROP of every kind, RENAME, ALTER ... OWNER, COMMENT ON, REFRESH, collations, extensions, text search. | as B5a's |
+| B5c | **Roles and grants**: CREATE / ALTER / DROP ROLE, GRANT, REVOKE, ALTER DEFAULT PRIVILEGES, REASSIGN / DROP OWNED. | as B5a's |
+| B5d | **Types and domains**: CREATE / ALTER / DROP TYPE and DOMAIN. | as B5a's |
+| B5e | **Functions, triggers, policies**: CREATE / ALTER / DROP FUNCTION and PROCEDURE, DO, triggers, policies. | as B5a's |
+| B5f | **Indexes**: CREATE INDEX, ALTER INDEX. | as B5a's |
+| B5g | **Tables and constraints**: CREATE TABLE (AS, partitions, LIKE), ALTER TABLE, CREATE VIEW and MATERIALIZED VIEW; the fields no family uses leave `ast::Stmt`. | B5's |
 | B6 | **The session API.** msqld and msql ask a prepared statement what they need (its kind, its parameters' types, its result's columns, whether it is a transaction's statement) instead of reading `ast::`. `ast.hpp` is deleted. | `ast.hpp` gone; one tree per parse |
 
 **B0 as built (2026-12-23).** `sql_bench`'s probes `prepare-point`, `prepare-insert`,
@@ -541,6 +548,27 @@ M, copy-from-binary 548.05 → 547.35 M; prepare insert 43.56 → 43.73 K, updat
 70.03 K, point 124.43 → 124.86 K, join3 508.76 → 510.14 K: all in glibc's `_int_malloc`
 (callgrind, prepare-point: +360 instructions a prepare, no code of the parse's or the
 binder's changed), `ast::Stmt` 16 bytes smaller (no `copy`) and the heap's bins other.
+
+**B5a as built (2026-12-24).** `l3.logos`: `Utility` (0x5C, exported): the AST's fields
+of the small statements (name, names, schemas, values, object_kind, target, alter_op,
+LOCAL, OR REPLACE, CONCURRENTLY, CASCADE, RESTART IDENTITY, TRUNCATE's ONLY flags, the
+reloptions' place, PREPARE's types as `TypeRef`s, EXECUTE's and CALL's expressions,
+EXPLAIN EXECUTE's name, a cursor's options, FETCH's direction). `stmt_ref.hpp` (sql-ir,
+included after `dml_ref.hpp`): `is_utility`, `UtilRef` (accessors of the fields' names;
+`cursor()` and `fetch()` the AST's small structs by value), `TypeRefs`;
+`l2::type_value` a `TypeRef`'s type name (a cast's too). `L2Writer::utility` writes the
+form; `Lower::seal` writes every such statement (PREPARE's included, `inner` sealed
+first) and clears its fields. The handlers (`control_*`, `prepare_named`,
+`execute_named`, `declare_cursor`, `fetch_cursor`, `fetch_lazy`, `run_maintenance`,
+`set_constraints`, `run_set_transaction`, `run_discard`, `run_truncate`, `lock_table`,
+`run_call`), `bind`'s EXECUTE, FETCH, EXPLAIN, SHOW and CALL, `bind_exec_args` (takes
+the arguments, `Exprs`), `change_config` (a SET's `UtilRef`), SQL functions' SET and
+CALL, the command tags, `temp_only`'s TRUNCATE, the savepoint handlers, and msqld's
+DEALLOCATE read `UtilRef`. A query (EXPLAIN's, DECLARE's) and PREPARE's statement stay
+the `Stmt`'s until B6. The readers were found by renaming the fields (a build, not
+kept). The law: 2997 small statements of the corpus, 26 kinds, each a Utility item with
+its AST fields none; a test reads the forms. Prepare probes unchanged (insert 43.73 K,
+update 70.04 K, point 124.80 K, view 222.56 K, join3 509.89 K, ddl 739.38 K).
 
 **B3a1 as built (2026-12-23).** `include/memoria/sql/query_ref.hpp`: `QueryRef`,
 `RangeRef` (a FROM item), `ItemRef` (a target as written), `CteRef`, `SortRef`, over the

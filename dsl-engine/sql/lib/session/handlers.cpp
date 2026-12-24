@@ -51,15 +51,15 @@ constexpr std::array<StmtHandler, SkCount> make_handlers()
     set({SK::begin}, {.control = ends<control_begin>});
     set({SK::commit, SK::rollback}, {.control = ends<control_commit>});
     set({SK::savepoint}, {.control = [](Prepared& p) -> Expected<bool> {
-        LOGOS_TRY_VOID(engine_savepoint(*p.engine, p.stmt->name, false));
+        LOGOS_TRY_VOID(engine_savepoint(*p.engine, std::string(UtilRef(*p.stmt).name()), false));
         return true;
     }});
     set({SK::rollback_to}, {.control = [](Prepared& p) -> Expected<bool> {
-        LOGOS_TRY_VOID(engine_rollback_to(*p.engine, p.stmt->name, false));
+        LOGOS_TRY_VOID(engine_rollback_to(*p.engine, std::string(UtilRef(*p.stmt).name()), false));
         return true;
     }});
     set({SK::release}, {.control = [](Prepared& p) -> Expected<bool> {
-        LOGOS_TRY_VOID(engine_release(*p.engine, p.stmt->name, false));
+        LOGOS_TRY_VOID(engine_release(*p.engine, std::string(UtilRef(*p.stmt).name()), false));
         return true;
     }});
     set({SK::checkpoint}, {.control = ends<control_checkpoint>});
