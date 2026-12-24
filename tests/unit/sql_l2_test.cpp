@@ -1919,3 +1919,107 @@ TEST_CASE("sql l2: B5d, TypeDefRef reads a type's and a domain's statement", "[s
     CHECK(dd.if_exists());
     CHECK(dd.cascade());
 }
+
+// B5e1: a trigger's, a policy's, a COMMENT's statement is an Attached item; AttachedRef reads it.
+static_assert(!Addressable<AttachedRef>);
+
+TEST_CASE("sql l2: B5e1, every trigger, policy and COMMENT statement of the regression inputs an Attached item", "[sql][l2]")
+{
+    static_assert(l2::code::Attached == ir::l3::Attached::idl_code, "AttachedRef's L2 code is lib/ir/l3.logos's");
+    size_t stmts = 0, whens = 0;
+    std::map<int, size_t> kinds;
+    std::map<std::string, std::string> broken;
+    std::function<void(const ast::Stmt&, const std::string&)> check = [&](const ast::Stmt& s, const std::string& where) {
+        for (const auto& m: s.more) {
+            if (m) check(*m, where);   // CREATE SCHEMA's CREATE TRIGGER
+        }
+        if (!is_attached(s.kind)) return;
+        stmts++;
+        kinds[int(s.kind)]++;
+        if (!s.item || s.item.m.schema_type_code() != l2::code::Attached) {
+            broken.try_emplace("not an item", where);
+            return;
+        }
+        const AttachedRef a(s);
+        if (s.kind == ast::SK::create_trigger && (!a.has_trig() || a.trig().fn_name.empty())) broken.try_emplace("no trigger", where);
+        if (s.kind == ast::SK::create_trigger && a.trig().when) whens++;
+        if (s.kind == ast::SK::policy && !a.has_policy()) broken.try_emplace("no policy", where);
+        if (!s.name.empty() || !s.names.empty() || !s.values.empty() || s.trig || s.policy || !s.fn_refs.empty() || !s.object_kind.empty()) {
+            broken.try_emplace("AST fields kept", where);
+        }
+    };
+    for (const auto& f: std::filesystem::directory_iterator(MEMORIA_PGDIFF_INPUTS)) {
+        if (f.path().extension() != ".sql") continue;
+        std::ifstream in(f.path());
+        std::stringstream ss;
+        ss << in.rdbuf();
+        for (const auto& st: sql_corpus::statements(ss.str())) {
+            auto parsed = parse_sql(st);
+            if (!parsed) continue;
+            for (const auto& s: *parsed) {
+                if (s) check(*s, f.path().filename().string() + ": " + st);
+            }
+        }
+    }
+    std::string bad;
+    for (const auto& [why, st]: broken) bad += "\n  " + why + ": " + st.substr(0, 200);
+    INFO("broken:" << bad);
+    CHECK(broken.empty());
+    CHECK(stmts > 300);
+    CHECK(kinds.size() == 5);
+    CHECK(whens > 5);
+    WARN("sql l2 B5e1: " << stmts << " trigger, policy and COMMENT statements (" << whens << " WHENs), every one an Attached item");
+}
+
+TEST_CASE("sql l2: B5e1, AttachedRef reads a trigger's, a policy's and a COMMENT's statement", "[sql][l2]")
+{
+    auto parsed = parse_sql("CREATE OR REPLACE TRIGGER tr BEFORE INSERT OR UPDATE OF a, b ON s.t FOR EACH ROW WHEN (NEW.a > 0) "
+                            "EXECUTE FUNCTION s.f('x', 2);\n"
+                            "CREATE POLICY p ON t AS RESTRICTIVE FOR SELECT TO r, PUBLIC USING (a = current_user) WITH CHECK (true);\n"
+                            "DROP POLICY IF EXISTS p ON t CASCADE;\n"
+                            "COMMENT ON FUNCTION s.f(int) IS 'hello';\n"
+                            "ALTER TRIGGER tr ON t RENAME TO tr2");
+    if (!parsed) FAIL(sql_message(parsed.error()));
+    REQUIRE(parsed->size() == 5);
+    const AttachedRef tr(*(*parsed)[0]);
+    CHECK(tr.or_replace());
+    CHECK(tr.schema() == "s");
+    CHECK(tr.name() == "t");
+    const auto d = tr.trig();
+    CHECK(d.name == "tr");
+    CHECK(d.timing == 'b');
+    CHECK(d.row);
+    CHECK(d.update_cols == std::vector<std::string>{"a", "b"});
+    REQUIRE(d.when);
+    CHECK(d.when.ref().kind() == ast::EK::binary);
+    CHECK(d.when_text == "NEW.a > 0");
+    CHECK(d.fn_schema == "s");
+    CHECK(d.fn_name == "f");
+    CHECK(d.args == std::vector<std::string>{"x", "2"});
+    const AttachedRef po(*(*parsed)[1]);
+    CHECK(po.alter_op() == "create");
+    const auto pd = po.policy();
+    CHECK(pd.name == "p");
+    CHECK(pd.permissive == std::optional<bool>(false));
+    CHECK(pd.cmd == 'r');
+    REQUIRE(pd.roles);
+    CHECK(pd.roles->size() == 2);
+    REQUIRE(pd.using_);
+    REQUIRE(pd.check);
+    const AttachedRef dp(*(*parsed)[2]);
+    CHECK(dp.alter_op() == "drop");
+    CHECK(dp.if_exists());
+    CHECK(dp.cascade());
+    CHECK(!dp.policy().roles);
+    const AttachedRef cm(*(*parsed)[3]);
+    CHECK(cm.object_kind() == "function");
+    CHECK(cm.values().strings() == std::vector<std::string>{"hello"});
+    const auto fs = cm.fn_refs();
+    REQUIRE(fs.size() == 1);
+    CHECK(fs[0].name == "f");
+    REQUIRE(fs[0].args.size() == 1);
+    CHECK(fs[0].args[0].type.name == "int");
+    const AttachedRef at(*(*parsed)[4]);
+    CHECK(at.column() == "tr");
+    CHECK(at.target() == "tr2");
+}

@@ -1101,6 +1101,110 @@ public:
         return x;
     }
 
+    // M4 B5e1: a trigger's, a policy's or a COMMENT's statement as written (is_attached's).
+    std::optional<l2w::Attached> attached(const ast::Stmt& s)
+    {
+        logos::writ::WritCtr& d = doc_->ctr;
+        L2_LET(x, l2w::Attached::make(d));
+        auto put_expr = [&](auto& m, uint8_t k, const ExprH& e) -> bool {
+            if (!e) return true;
+            auto v = operand(e);
+            return v && bool(m.idl_map_.put(k, *v));
+        };
+        if (!s.name.empty()) { L2_TRY(x.set_name(std::string_view(s.name))); }
+        if (!s.schema.empty()) { L2_TRY(x.set_schema_name(std::string_view(s.schema))); }
+        if (s.name_pos) { L2_TRY(x.set_name_pos(uint32_t(s.name_pos))); }
+        if (s.or_replace) { L2_TRY(x.set_or_replace(uint8_t(1))); }
+        if (s.cascade) { L2_TRY(x.set_cascade(uint8_t(1))); }
+        if (!s.column.empty()) { L2_TRY(x.set_column(std::string_view(s.column))); }
+        if (s.if_exists) { L2_TRY(x.set_if_exists(uint8_t(1))); }
+        if (!s.target.empty()) { L2_TRY(x.set_target(std::string_view(s.target))); }
+        if (!s.alter_op.empty()) { L2_TRY(x.set_alter_op(std::string_view(s.alter_op))); }
+        if (!s.object_kind.empty()) { L2_TRY(x.set_object_kind(std::string_view(s.object_kind))); }
+        if (!s.names.empty()) {
+            L2_LET(ns, names(s.names));
+            L2_TRY(x.set_names(ns));
+        }
+        if (!s.table.empty()) { L2_TRY(x.set_table(std::string_view(s.table))); }
+        if (!s.table_schema.empty()) { L2_TRY(x.set_table_schema(std::string_view(s.table_schema))); }
+        if (!s.values.empty()) {
+            L2_LET(ns, names(s.values));
+            L2_TRY(x.set_values(ns));
+        }
+        if (!s.fn_refs.empty()) {
+            L2_LET(fs, logos::idl::Seq<l2w::FnSig>::make(d, s.fn_refs.size()));
+            for (const auto& f: s.fn_refs) {
+                L2_LET(y, fn_sig(f));
+                L2_TRY(fs.push_back(y));
+            }
+            L2_TRY(x.set_fn_refs(fs));
+        }
+        if (s.trig) {
+            const ast::TriggerDef& t = *s.trig;
+            L2_LET(y, l2w::TriggerSpec::make(d));
+            if (!t.name.empty()) { L2_TRY(y.set_name(std::string_view(t.name))); }
+            if (t.timing != 'b') { L2_TRY(y.set_timing(uint8_t(t.timing))); }
+            if (t.events) { L2_TRY(y.set_events(uint8_t(t.events))); }
+            if (!t.update_cols.empty()) {
+                L2_LET(ns, names(t.update_cols));
+                L2_TRY(y.set_update_cols(ns));
+            }
+            if (t.row) { L2_TRY(y.set_for_row(uint8_t(1))); }
+            L2_TRY(put_expr(y, 6, t.when));
+            if (!t.when_text.empty()) { L2_TRY(y.set_when_text(std::string_view(t.when_text))); }
+            if (!t.fn_schema.empty()) { L2_TRY(y.set_fn_schema(std::string_view(t.fn_schema))); }
+            if (!t.fn_name.empty()) { L2_TRY(y.set_fn_name(std::string_view(t.fn_name))); }
+            if (!t.args.empty()) {
+                L2_LET(ns, names(t.args));
+                L2_TRY(y.set_args(ns));
+            }
+            if (t.constraint) { L2_TRY(y.set_is_constraint(uint8_t(1))); }
+            if (t.referencing) { L2_TRY(y.set_referencing(uint8_t(1))); }
+            if (!t.refs.empty()) {
+                L2_LET(rs, logos::idl::Seq<l2w::TrigTable>::make(d, t.refs.size()));
+                for (const auto& r: t.refs) {
+                    L2_LET(z, l2w::TrigTable::make(d));
+                    if (r.old) { L2_TRY(z.set_is_old(uint8_t(1))); }
+                    if (r.table) { L2_TRY(z.set_is_table(uint8_t(1))); }
+                    L2_TRY(z.set_name(r.name));
+                    L2_TRY(rs.push_back(z));
+                }
+                L2_TRY(y.set_refs(rs));
+            }
+            if (t.from) { L2_TRY(y.set_from_table(uint8_t(1))); }
+            if (t.attrs) { L2_TRY(y.set_attrs(uint8_t(1))); }
+            if (t.when_pos) { L2_TRY(y.set_when_pos(uint32_t(t.when_pos))); }
+            if (t.referencing_pos) { L2_TRY(y.set_referencing_pos(uint32_t(t.referencing_pos))); }
+            if (t.pos) { L2_TRY(y.set_pos(uint32_t(t.pos))); }
+            L2_TRY(x.set_trig(y));
+        }
+        if (s.policy) {
+            const ast::PolicyDef& t = *s.policy;
+            L2_LET(y, l2w::PolicySpec::make(d));
+            if (!t.name.empty()) { L2_TRY(y.set_name(std::string_view(t.name))); }
+            if (t.permissive) { L2_TRY(y.set_permissive(uint8_t(*t.permissive ? 1 : 0))); }
+            if (t.cmd != '*') { L2_TRY(y.set_cmd(uint8_t(t.cmd))); }
+            if (t.roles) {
+                L2_TRY(y.set_has_roles(uint8_t(1)));
+                if (!t.roles->empty()) {
+                    L2_LET(ns, names(*t.roles));
+                    L2_TRY(y.set_roles(ns));
+                }
+            }
+            L2_TRY(put_expr(y, 6, t.using_));
+            L2_TRY(put_expr(y, 7, t.check));
+            if (!t.using_text.empty()) { L2_TRY(y.set_using_text(std::string_view(t.using_text))); }
+            if (!t.check_text.empty()) { L2_TRY(y.set_check_text(std::string_view(t.check_text))); }
+            if (t.using_pos) { L2_TRY(y.set_using_pos(uint32_t(t.using_pos))); }
+            if (t.check_pos) { L2_TRY(y.set_check_pos(uint32_t(t.check_pos))); }
+            if (t.as_pos) { L2_TRY(y.set_as_pos(uint32_t(t.as_pos))); }
+            if (!t.as_word.empty()) { L2_TRY(y.set_as_word(std::string_view(t.as_word))); }
+            L2_TRY(x.set_policy(y));
+        }
+        if (s.pos) { L2_TRY(x.set_pos(uint32_t(s.pos))); }
+        return x;
+    }
+
     // A DML statement as written; none for another kind. (B4d: one written already is
     // copied, a writer's input of its reading.)
     std::optional<l2w::Dml> dml(const ast::Stmt& s)

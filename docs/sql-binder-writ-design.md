@@ -1,6 +1,6 @@
 # The binder reads Writ (M4)
 
-Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e, B3f1, B3f2, B2c4a, B2c4b, B2c4c1, B2c4c2, B2c4d, B4a, B4b, B4c, B4d, B4e, B5a, B5b, B5c, B5d built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
+Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e, B3f1, B3f2, B2c4a, B2c4b, B2c4c1, B2c4c2, B2c4d, B4a, B4b, B4c, B4d, B4e, B5a, B5b, B5c, B5d, B5e1 built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
 (section 3): `sql_lower` becomes the normaliser (Writ to Writ), the binder reads L2 and
 writes L3, and `ast.hpp` is removed. The decisions below were made under the standing
 instruction to choose by the recommendations; nothing is built yet.
@@ -114,7 +114,9 @@ object's tree goes through a third (L3) and back. M4's exit: one tree per parse,
 | B5b | **Objects by name**: schemas, sequences, databases, DROP TABLE / VIEW / INDEX, RENAME, ALTER ... OWNER, REFRESH, collations, extensions, text search, ALTER VIEW / INDEX options: a `Named` item, `NamedRef`. (COMMENT ON names functions by signature: B5e's.) | as B5a's |
 | B5c | **Roles and grants**: CREATE / ALTER / DROP ROLE, GRANT, REVOKE, ALTER DEFAULT PRIVILEGES, REASSIGN / DROP OWNED: a `Grant` item, `GrantRef`; a function's signature a `FnSig` (B5e's too). | as B5a's |
 | B5d | **Types and domains**: CREATE / ALTER / DROP TYPE and DOMAIN: a `TypeDef` item, `TypeDefRef`; a column's definition a `ColumnSpec`, a CHECK a `CheckSpec` (B5g's too). | as B5a's |
-| B5e | **Functions, triggers, policies**: CREATE / ALTER / DROP FUNCTION and PROCEDURE, DO, triggers, policies, COMMENT ON. | as B5a's |
+| B5e | **Functions, triggers, policies**: CREATE / ALTER / DROP FUNCTION and PROCEDURE, DO, triggers, policies, COMMENT ON. Two commits: | as B5a's |
+| B5e1 | Triggers, policies, COMMENT ON: an `Attached` item, `AttachedRef`; a trigger's definition a `TriggerSpec`, a policy's a `PolicySpec`. | as B5a's |
+| B5e2 | CREATE / ALTER / DROP FUNCTION and PROCEDURE, DO: a function's definition (`FnDef`: arguments, result, body, options; BEGIN ATOMIC's statements) as L2. | as B5a's |
 | B5f | **Indexes**: CREATE INDEX, ALTER INDEX. | as B5a's |
 | B5g | **Tables and constraints**: CREATE TABLE (AS, partitions, LIKE), ALTER TABLE, CREATE VIEW and MATERIALIZED VIEW; the fields no family uses leave `ast::Stmt`. | B5's |
 | B6 | **The session API.** msqld and msql ask a prepared statement what they need (its kind, its parameters' types, its result's columns, whether it is a transaction's statement) instead of reading `ast::`. `ast.hpp` is deleted. | `ast.hpp` gone; one tree per parse |
@@ -548,6 +550,19 @@ M, copy-from-binary 548.05 → 547.35 M; prepare insert 43.56 → 43.73 K, updat
 70.03 K, point 124.43 → 124.86 K, join3 508.76 → 510.14 K: all in glibc's `_int_malloc`
 (callgrind, prepare-point: +360 instructions a prepare, no code of the parse's or the
 binder's changed), `ast::Stmt` 16 bytes smaller (no `copy`) and the heap's bins other.
+
+**B5e1 as built (2026-12-24).** `l3.logos`: `Attached` (0x68, exported) with
+`TriggerSpec` (0x69; WHEN as an expression and as written; `TrigTable` 0x6A a
+REFERENCING item) and `PolicySpec` (0x6B; USING and WITH CHECK as expressions and as
+written; `has_roles` tells TO given from none). Field names avoid Logos words (`for_row`,
+`when_cond`, `is_constraint`, `from_table`, `using_expr`, `check_expr`, `is_old`). COMMENT
+ON's functions are `FnSig`s. `AttachedRef::trig()` and `policy()` read the definitions into
+the AST's structs by value, their expressions given the item's document. Converted:
+`create_trigger`, `drop_trigger`, `alter_trigger`, `trigger_table`, `run_policy`,
+`run_comment`, the catalog's reload of a policy and a trigger (sql-storage), the ownership
+and creation checks, the command tags. The law: 719 statements (27 WHENs), each an
+Attached item; a test reads the forms. Prepare probes unchanged (insert 43.58 K, point
+123.79 K, join3 510.75 K, ddl 738.98 K).
 
 **B5d as built (2026-12-24).** `l3.logos`: `TypeDef` (0x67, exported) with `ColumnSpec`
 (0x65: a column's type as a `TypeRef`, its constraints, DEFAULT and generation

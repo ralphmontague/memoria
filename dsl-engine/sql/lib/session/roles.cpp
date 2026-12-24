@@ -301,7 +301,9 @@ Expected<void> ownership_checks(Prepared& p)
         }
         case SK::rename: case SK::alter_sequence:   // B5b
             return rel(std::string(NamedRef(s).schema()), std::string(NamedRef(s).name()));
-        case SK::alter_table: case SK::drop_trigger: case SK::alter_trigger:
+        case SK::drop_trigger: case SK::alter_trigger:   // B5e1
+            return rel(std::string(AttachedRef(s).schema()), std::string(AttachedRef(s).name()));
+        case SK::alter_table:
             return rel(s.schema, s.name);
         case SK::create_index:
             return rel(s.table_schema, s.table);
@@ -1643,14 +1645,15 @@ Expected<void> creation_checks(Prepared& p)
         case SK::create_schema:
             if (has(db_rid(st.catalog().database_oid()), 'd', priv::create)) return {};
             return sql_error("42501", std::format("permission denied for database {}", database_name(st)));
-        case SK::create_trigger: {
-            const auto key = st.catalog().resolve(s.schema, s.name);
+        case SK::create_trigger: {   // B5e1
+            const AttachedRef a(s);
+            const auto key = st.catalog().resolve(a.schema(), a.name());
             uint64_t rid = 0;
             std::string what = "table";
             if (auto t = st.catalog().table(key)) rid = t->oid;
             else if (auto v = st.catalog().view(key)) rid = v->oid, what = "view";
             if (!rid || has(rid, 'r', priv::trigger)) return {};
-            return sql_error("42501", std::format("permission denied for {} {}", what, s.name));
+            return sql_error("42501", std::format("permission denied for {} {}", what, a.name()));
         }
         case SK::alter_table:
             for (const auto& fk: s.fkeys) { LOGOS_TRY_VOID(references(fk)); }

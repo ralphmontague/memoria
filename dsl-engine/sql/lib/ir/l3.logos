@@ -428,6 +428,31 @@ pub schema TypeDef : code(0x0003000000000067) {
     target: Option<&str> = 14, column: Option<&str> = 15, names: Option<WSeq<WRef<Name>>> = 16,
     schemas: Option<WSeq<WRef<Name>>> = 17, concurrently: Option<u8> = 18, pos: Option<u32> = 40
 }
+// M4 B5e1: an object attached to a relation or another object (AttachedRef reads it):
+// CREATE / DROP / ALTER TRIGGER, CREATE / ALTER / DROP POLICY, COMMENT ON. A trigger's
+// definition and a policy's as their own forms.
+pub schema TrigTable : code(0x000300000000006A) { is_old: Option<u8> = 1, is_table: Option<u8> = 2, name: &str = 3 }
+pub schema TriggerSpec : code(0x0003000000000069) {
+    name: Option<&str> = 1, timing: Option<u8> = 2, events: Option<u8> = 3, update_cols: Option<WSeq<WRef<Name>>> = 4,
+    for_row: Option<u8> = 5, when_cond: Option<WRef<Expr>> = 6, when_text: Option<&str> = 7, fn_schema: Option<&str> = 8,
+    fn_name: Option<&str> = 9, args: Option<WSeq<WRef<Name>>> = 10, is_constraint: Option<u8> = 11,
+    referencing: Option<u8> = 12, refs: Option<WSeq<WRef<TrigTable>>> = 13, from_table: Option<u8> = 14,
+    attrs: Option<u8> = 15, when_pos: Option<u32> = 16, referencing_pos: Option<u32> = 17, pos: Option<u32> = 40
+}
+pub schema PolicySpec : code(0x000300000000006B) {
+    name: Option<&str> = 1, permissive: Option<u8> = 2, cmd: Option<u8> = 3, roles: Option<WSeq<WRef<Name>>> = 4,
+    has_roles: Option<u8> = 5, using_expr: Option<WRef<Expr>> = 6, check_expr: Option<WRef<Expr>> = 7,
+    using_text: Option<&str> = 8, check_text: Option<&str> = 9, using_pos: Option<u32> = 10, check_pos: Option<u32> = 11,
+    as_pos: Option<u32> = 12, as_word: Option<&str> = 13
+}
+pub schema Attached : code(0x0003000000000068) {
+    name: Option<&str> = 1, schema_name: Option<&str> = 2, name_pos: Option<u32> = 3, or_replace: Option<u8> = 4,
+    cascade: Option<u8> = 5, column: Option<&str> = 6, if_exists: Option<u8> = 7, target: Option<&str> = 8,
+    alter_op: Option<&str> = 9, object_kind: Option<&str> = 10, names: Option<WSeq<WRef<Name>>> = 11,
+    table: Option<&str> = 12, table_schema: Option<&str> = 13, values: Option<WSeq<WRef<Name>>> = 14,
+    fn_refs: Option<WSeq<WRef<FnSig>>> = 15, trig: Option<WRef<TriggerSpec>> = 16, policy: Option<WRef<PolicySpec>> = 17,
+    pos: Option<u32> = 40
+}
 
 // An index's definition (S3): its keys (a column by attnum, or an expression), its
 // INCLUDE columns, its predicate, its method's and keys' options, its storage parameters.
@@ -554,3 +579,4 @@ export Utility;
 export Named;
 export Grant;
 export TypeDef;
+export Attached;

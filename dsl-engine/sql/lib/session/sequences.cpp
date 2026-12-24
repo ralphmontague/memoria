@@ -467,8 +467,10 @@ std::string command_tag(const Stmt& s, int64_t changes, int64_t rows, bool was_a
             for (auto& ch: k) ch = char(std::toupper(uint8_t(ch)));
             return (NamedRef(s).alter_op() == "drop" ? "DROP TEXT SEARCH " : NamedRef(s).alter_op() == "create" ? "CREATE TEXT SEARCH " : "ALTER TEXT SEARCH ") + k;
         }
-        case SK::policy:   // G16
-            return s.alter_op == "drop" ? "DROP POLICY" : s.alter_op == "create" ? "CREATE POLICY" : "ALTER POLICY";
+        case SK::policy: {   // G16; B5e1
+            const AttachedRef a(s);
+            return a.alter_op() == "drop" ? "DROP POLICY" : a.alter_op() == "create" ? "CREATE POLICY" : "ALTER POLICY";
+        }
         case SK::alter_view_opts: return NamedRef(s).object_kind() == "index" ? "ALTER INDEX" : "ALTER VIEW";
         case SK::lock_table: return "LOCK TABLE";
         case SK::extension:

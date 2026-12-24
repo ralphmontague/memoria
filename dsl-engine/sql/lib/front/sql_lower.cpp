@@ -771,6 +771,27 @@ private:
             s->fetch = {};
             return;
         }
+        if (is_attached(s->kind)) {   // B5e1
+            auto u = w_.attached(*s);
+            if (!u) std::terminate();   // out of memory
+            s->item = StmtH{u->idl_map_.borrow(), w_.document()};
+            s->name.clear();
+            s->schema.clear();
+            s->name_pos = {};
+            s->or_replace = s->cascade = s->if_exists = false;
+            s->column.clear();
+            s->target.clear();
+            s->alter_op.clear();
+            s->object_kind.clear();
+            s->names.clear();
+            s->table.clear();
+            s->table_schema.clear();
+            s->values.clear();
+            s->fn_refs.clear();
+            s->trig.reset();
+            s->policy.reset();
+            return;
+        }
         if (is_type_def(s->kind)) {   // B5d
             auto u = w_.type_def(*s);
             if (!u) std::terminate();   // out of memory

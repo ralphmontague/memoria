@@ -25,7 +25,7 @@ namespace memoria::sql {
 namespace l2 {
 namespace code {
 inline constexpr uint64_t Utility = 0x300000000005Cull, Named = 0x300000000005Dull, Grant = 0x3000000000060ull,
-                          TypeDef = 0x3000000000067ull;
+                          TypeDef = 0x3000000000067ull, Attached = 0x3000000000068ull;
 }
 }   // namespace l2
 
@@ -406,6 +406,96 @@ public:
     NameRefs names() const noexcept { return NameRefs(l2::seq(m_, 16)); }
     NameRefs schemas() const noexcept { return NameRefs(l2::seq(m_, 17)); }
     bool concurrently() const noexcept { return l2::has(m_, 18); }
+
+private:
+    l2::Map m_;
+    const std::shared_ptr<const void>* doc_;   // the statement's item's: its expressions keep it
+};
+
+// M4 B5e1: the kinds of statement an Attached item holds.
+constexpr bool is_attached(ast::SK k) noexcept
+{
+    using enum ast::SK;
+    return k == create_trigger || k == drop_trigger || k == alter_trigger || k == policy || k == comment_on;
+}
+
+// M4 B5e1: triggers, policies, COMMENT ON (lib/ir/l3.logos's Attached). The accessors are
+// the ast::Stmt fields they replace; a trigger's and a policy's definitions come by value
+// (their expressions keep the item's document): keep them in a local.
+class AttachedRef {
+public:
+    AttachedRef(const ast::Stmt& s) noexcept: m_(s.item.m), doc_(&s.item.doc) {}   // implicit: a statement's reading
+    void operator&() const = delete("an AttachedRef is read, not kept");
+
+    TextRef name() const noexcept { return l2::str(m_, 1); }
+    TextRef schema() const noexcept { return l2::str(m_, 2); }
+    ast::Pos name_pos() const noexcept { return l2::num<uint32_t>(m_, 3, 0); }
+    bool or_replace() const noexcept { return l2::has(m_, 4); }
+    bool cascade() const noexcept { return l2::has(m_, 5); }
+    TextRef column() const noexcept { return l2::str(m_, 6); }
+    bool if_exists() const noexcept { return l2::has(m_, 7); }
+    TextRef target() const noexcept { return l2::str(m_, 8); }
+    TextRef alter_op() const noexcept { return l2::str(m_, 9); }
+    TextRef object_kind() const noexcept { return l2::str(m_, 10); }
+    NameRefs names() const noexcept { return NameRefs(l2::seq(m_, 11)); }
+    TextRef table() const noexcept { return l2::str(m_, 12); }
+    TextRef table_schema() const noexcept { return l2::str(m_, 13); }
+    NameRefs values() const noexcept { return NameRefs(l2::seq(m_, 14)); }
+    std::vector<ast::FnRef> fn_refs() const
+    {
+        assert(m_.schema_type_code() == l2::code::Attached && "an AttachedRef reads an Attached item");
+        return l2::fn_refs_value(l2::seq(m_, 15), *doc_);
+    }
+    bool has_trig() const noexcept { return l2::has(m_, 16); }
+    ast::TriggerDef trig() const
+    {
+        assert(m_.schema_type_code() == l2::code::Attached && "an AttachedRef reads an Attached item");
+        const l2::Map t = l2::child(m_, 16);
+        ast::TriggerDef r;
+        r.name = std::string(l2::str(t, 1));
+        r.timing = char(l2::num<uint8_t>(t, 2, uint8_t('b')));
+        r.events = l2::num<uint8_t>(t, 3, 0);
+        r.update_cols = NameRefs(l2::seq(t, 4)).strings();
+        r.row = l2::has(t, 5);
+        r.when = ExprH::l2(*doc_, l2::held(t, 6).ref());
+        r.when_text = std::string(l2::str(t, 7));
+        r.fn_schema = std::string(l2::str(t, 8));
+        r.fn_name = std::string(l2::str(t, 9));
+        r.args = NameRefs(l2::seq(t, 10)).strings();
+        r.constraint = l2::has(t, 11);
+        r.referencing = l2::has(t, 12);
+        const auto rs = l2::seq(t, 13);
+        for (size_t i = 0; i < size_t(rs.size()); i++) {
+            const l2::Map x = l2::at(rs, i);
+            r.refs.push_back(ast::TriggerDef::Ref{l2::has(x, 1), l2::has(x, 2), std::string(l2::str(x, 3))});
+        }
+        r.from = l2::has(t, 14);
+        r.attrs = l2::has(t, 15);
+        r.when_pos = l2::num<uint32_t>(t, 16, 0);
+        r.referencing_pos = l2::num<uint32_t>(t, 17, 0);
+        r.pos = l2::num<uint32_t>(t, 40, 0);
+        return r;
+    }
+    bool has_policy() const noexcept { return l2::has(m_, 17); }
+    ast::PolicyDef policy() const
+    {
+        assert(m_.schema_type_code() == l2::code::Attached && "an AttachedRef reads an Attached item");
+        const l2::Map t = l2::child(m_, 17);
+        ast::PolicyDef r;
+        r.name = std::string(l2::str(t, 1));
+        if (l2::has(t, 2)) r.permissive = l2::num<uint8_t>(t, 2, 0) != 0;
+        r.cmd = char(l2::num<uint8_t>(t, 3, uint8_t('*')));
+        if (l2::has(t, 5)) r.roles = NameRefs(l2::seq(t, 4)).strings();
+        r.using_ = ExprH::l2(*doc_, l2::held(t, 6).ref());
+        r.check = ExprH::l2(*doc_, l2::held(t, 7).ref());
+        r.using_text = std::string(l2::str(t, 8));
+        r.check_text = std::string(l2::str(t, 9));
+        r.using_pos = l2::num<uint32_t>(t, 10, 0);
+        r.check_pos = l2::num<uint32_t>(t, 11, 0);
+        r.as_pos = l2::num<uint32_t>(t, 12, 0);
+        r.as_word = std::string(l2::str(t, 13));
+        return r;
+    }
 
 private:
     l2::Map m_;

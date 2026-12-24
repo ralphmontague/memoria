@@ -486,9 +486,11 @@ Expected<void> run_comment(Prepared& p)
     auto& e = *p.engine;
     auto& st = *e.st;
     const Stmt& s = *p.stmt;
+    const AttachedRef a(s);   // B5e1
+    const auto a_fn_refs = a.fn_refs();
     std::optional<std::string> text;
-    if (!s.values.empty()) text = s.values[0];
-    const std::string& k = s.object_kind;
+    if (!a.values().empty()) text = a.values()[0];
+    const std::string& k = a.object_kind();
     auto relation = [&](const std::string& schema, const std::string& name) -> std::pair<uint64_t, char> {
         const auto key = st.catalog().resolve(schema, name);
         if (key.empty()) return {0, 0};
@@ -499,22 +501,22 @@ Expected<void> run_comment(Prepared& p)
         return {0, 0};
     };
     if (k == "table" || k == "view" || k == "sequence" || k == "index" || k == "materialized view") {
-        const auto [rid, rk] = relation(s.schema, s.name);
-        const std::string shown = SessionCatalog::shown(s.schema, s.name);
+        const auto [rid, rk] = relation(a.schema(), a.name());
+        const std::string shown = SessionCatalog::shown(a.schema(), a.name());
         if (!rid) return sql_error("42P01", std::format("relation \"{}\" does not exist", shown));
         const char want = k == "table" ? 't' : k == "view" ? 'v' : k == "sequence" ? 'S' : k == "materialized view" ? 'm' : 'i';
-        if (rk != want) return sql_error("42809", std::format("\"{}\" is not a{} {}", s.name, k == "index" ? "n" : "", k));
-        if (rk != 'i') { LOGOS_TRY_VOID(must_own(e, rid, k, s.name)); }
+        if (rk != want) return sql_error("42809", std::format("\"{}\" is not a{} {}", a.name(), k == "index" ? "n" : "", k));
+        if (rk != 'i') { LOGOS_TRY_VOID(must_own(e, rid, k, a.name())); }
         return st.set_comment(rid, 'o', {}, std::move(text));
     }
     if (k == "column") {
         // [schema.]relation.column
-        if (s.names.size() < 2 || s.names.size() > 3) {
+        if (a.names().size() < 2 || a.names().size() > 3) {
             return sql_error("42601", "column name must be qualified");
         }
-        const std::string schema = s.names.size() == 3 ? s.names[0] : std::string();
-        const std::string& rel = s.names[s.names.size() - 2];
-        const std::string& col = s.names.back();
+        const std::string schema = a.names().size() == 3 ? a.names()[0] : std::string();
+        const std::string& rel = a.names()[a.names().size() - 2];
+        const std::string& col = a.names().back();
         const auto [rid, rk] = relation(schema, rel);
         if (!rid || rk == 'i' || rk == 'S') {
             if (!rid) return sql_error("42P01", std::format("relation \"{}\" does not exist", SessionCatalog::shown(schema, rel)));
@@ -540,15 +542,15 @@ Expected<void> run_comment(Prepared& p)
     }
     if (k == "collation") {
         // G15: a user collation's (the built-ins' are the bootstrap superuser's).
-        auto c = st.catalog().user_collation_named(s.schema, s.name);
-        if (!c) return sql_error("42704", std::format("collation \"{}\" for encoding \"UTF8\" does not exist", SessionCatalog::shown(s.schema, s.name)));
+        auto c = st.catalog().user_collation_named(a.schema(), a.name());
+        if (!c) return sql_error("42704", std::format("collation \"{}\" for encoding \"UTF8\" does not exist", SessionCatalog::shown(a.schema(), a.name())));
         LOGOS_TRY_VOID(must_own(e, c->oid, "collation", c->name));
         return st.set_comment(c->oid, 'o', {}, std::move(text));
     }
     if (k.starts_with("text search ")) {
         // FTS3: the database's objects (the built-ins' descriptions are pg_catalog's).
         const char kind = k.ends_with("parser") ? 'p' : k.ends_with("template") ? 't' : k.ends_with("dictionary") ? 'd' : 'c';
-        LOGOS_TRY(auto o, ts_named(st, kind, s.schema, s.name));
+        LOGOS_TRY(auto o, ts_named(st, kind, a.schema(), a.name()));
         if (o->builtin()) return sql_error("0A000", std::format("the built-in {} {} cannot be changed", k, o->name));
         if (kind == 'd' || kind == 'c') {
             LOGOS_TRY_VOID(must_own(e, o->rid, k, o->name));
@@ -559,88 +561,88 @@ Expected<void> run_comment(Prepared& p)
         return st.set_comment(o->rid, 'o', {}, std::move(text));
     }
     if (k == "extension") {   // docs/sql-pg-dump-design.md
-        auto x = st.catalog().extension(s.name);
-        if (!x) return sql_error("42704", std::format("extension \"{}\" does not exist", s.name));
+        auto x = st.catalog().extension(a.name());
+        if (!x) return sql_error("42704", std::format("extension \"{}\" does not exist", a.name()));
         LOGOS_TRY_VOID(must_own(e, x->oid, "extension", x->name));
         return st.set_comment(x->oid, 'o', {}, std::move(text));
     }
     if (k == "schema") {
-        auto o = st.catalog().schema_oid(s.name);
-        if (!o) return sql_error("3F000", std::format("schema \"{}\" does not exist", s.name));
-        LOGOS_TRY_VOID(must_own(e, *o, "schema", s.name));
+        auto o = st.catalog().schema_oid(a.name());
+        if (!o) return sql_error("3F000", std::format("schema \"{}\" does not exist", a.name()));
+        LOGOS_TRY_VOID(must_own(e, *o, "schema", a.name()));
         return st.set_comment(*o, 'o', {}, std::move(text));
     }
     if (k == "type" || k == "domain") {
-        auto u = st.catalog().user_type_named(s.schema, s.name);
-        if (!u) return sql_error("42704", std::format("type \"{}\" does not exist", SessionCatalog::shown(s.schema, s.name)));
+        auto u = st.catalog().user_type_named(a.schema(), a.name());
+        if (!u) return sql_error("42704", std::format("type \"{}\" does not exist", SessionCatalog::shown(a.schema(), a.name())));
         if (k == "domain" && u->kind != 'd') return sql_error("42809", std::format("\"{}\" is not a domain", u->shown));
         LOGOS_TRY_VOID(must_own(e, u->oid, u->kind == 'd' ? "domain" : "type", u->shown));
         return st.set_comment(u->oid, 'o', {}, std::move(text));
     }
     if (k == "function" || k == "procedure" || k == "routine") {
         std::string missing;
-        LOGOS_TRY(auto f, find_function(st, s.fn_refs[0], k, missing));
+        LOGOS_TRY(auto f, find_function(st, a_fn_refs[0], k, missing));
         if (!f) return sql_error("42883", missing);
         LOGOS_TRY_VOID(must_own(e, f->oid, f->kind == 'p' ? "procedure" : "function", f->name));
         return st.set_comment(f->oid, 'o', {}, std::move(text));
     }
     if (k == "constraint") {
-        if (s.alter_op == "domain") {
-            auto u = st.catalog().user_type_named(s.table_schema, s.table);
-            if (!u || u->kind != 'd') return sql_error("42704", std::format("type \"{}\" does not exist", SessionCatalog::shown(s.table_schema, s.table)));
-            if (std::ranges::none_of(u->checks, [&](const auto& c) { return c.name == s.name; })) {
-                return sql_error("42704", std::format("constraint \"{}\" for domain {} does not exist", s.name, u->shown));
+        if (a.alter_op() == "domain") {
+            auto u = st.catalog().user_type_named(a.table_schema(), a.table());
+            if (!u || u->kind != 'd') return sql_error("42704", std::format("type \"{}\" does not exist", SessionCatalog::shown(a.table_schema(), a.table())));
+            if (std::ranges::none_of(u->checks, [&](const auto& c) { return c.name == a.name(); })) {
+                return sql_error("42704", std::format("constraint \"{}\" for domain {} does not exist", a.name(), u->shown));
             }
             LOGOS_TRY_VOID(must_own(e, u->oid, "domain", u->shown));
-            return st.set_comment(u->oid, 'k', s.name, std::move(text));
+            return st.set_comment(u->oid, 'k', a.name(), std::move(text));
         }
-        auto t = st.catalog().table(st.catalog().resolve(s.table_schema, s.table));
-        if (!t) return sql_error("42P01", std::format("relation \"{}\" does not exist", SessionCatalog::shown(s.table_schema, s.table)));
+        auto t = st.catalog().table(st.catalog().resolve(a.table_schema(), a.table()));
+        if (!t) return sql_error("42P01", std::format("relation \"{}\" does not exist", SessionCatalog::shown(a.table_schema(), a.table())));
         LOGOS_TRY_VOID(must_own(e, t->oid, "table", t->name));
         for (const auto& fk: t->fkeys) {
-            if (fk.name == s.name) return st.set_comment(fk.oid, 'o', {}, std::move(text));
+            if (fk.name == a.name()) return st.set_comment(fk.oid, 'o', {}, std::move(text));
         }
-        const bool there = std::ranges::any_of(t->checks, [&](const auto& c) { return c.name == s.name; })
-                           || std::ranges::any_of(t->uniques, [&](const auto& u) { return u.name == s.name && !st.catalog().index(rel_key(t->schema, u.name)); });
-        if (!there) return sql_error("42704", std::format("constraint \"{}\" for table \"{}\" does not exist", s.name, t->name));
-        return st.set_comment(t->oid, 'k', s.name, std::move(text));
+        const bool there = std::ranges::any_of(t->checks, [&](const auto& c) { return c.name == a.name(); })
+                           || std::ranges::any_of(t->uniques, [&](const auto& u) { return u.name == a.name() && !st.catalog().index(rel_key(t->schema, u.name)); });
+        if (!there) return sql_error("42704", std::format("constraint \"{}\" for table \"{}\" does not exist", a.name(), t->name));
+        return st.set_comment(t->oid, 'k', a.name(), std::move(text));
     }
     if (k == "trigger") {
-        auto t = st.catalog().table(st.catalog().resolve(s.table_schema, s.table));
-        if (!t) return sql_error("42P01", std::format("relation \"{}\" does not exist", SessionCatalog::shown(s.table_schema, s.table)));
+        auto t = st.catalog().table(st.catalog().resolve(a.table_schema(), a.table()));
+        if (!t) return sql_error("42P01", std::format("relation \"{}\" does not exist", SessionCatalog::shown(a.table_schema(), a.table())));
         for (const auto& tr: t->triggers) {
-            if (tr.name != s.name) continue;
+            if (tr.name != a.name()) continue;
             LOGOS_TRY_VOID(must_own(e, t->oid, "table", t->name));
             return st.set_comment(tr.oid, 'o', {}, std::move(text));
         }
-        return sql_error("42704", std::format("trigger \"{}\" for table \"{}\" does not exist", s.name, t->name));
+        return sql_error("42704", std::format("trigger \"{}\" for table \"{}\" does not exist", a.name(), t->name));
     }
     if (k == "policy") {   // G16
-        auto t = st.catalog().table(st.catalog().resolve(s.table_schema, s.table));
-        if (!t) return sql_error("42P01", std::format("relation \"{}\" does not exist", SessionCatalog::shown(s.table_schema, s.table)));
+        auto t = st.catalog().table(st.catalog().resolve(a.table_schema(), a.table()));
+        if (!t) return sql_error("42P01", std::format("relation \"{}\" does not exist", SessionCatalog::shown(a.table_schema(), a.table())));
         for (const auto& pol: t->policies) {
-            if (pol.name != s.name) continue;
+            if (pol.name != a.name()) continue;
             LOGOS_TRY_VOID(must_own(e, t->oid, "table", t->name));
             return st.set_comment(pol.oid, 'o', {}, std::move(text));
         }
-        return sql_error("42704", std::format("policy \"{}\" for table \"{}\" does not exist", s.name, t->name));
+        return sql_error("42704", std::format("policy \"{}\" for table \"{}\" does not exist", a.name(), t->name));
     }
     if (k == "role") {
-        auto r = st.catalog().role(s.name);
-        if (!r) return sql_error("42704", std::format("role \"{}\" does not exist", s.name));
+        auto r = st.catalog().role(a.name());
+        if (!r) return sql_error("42704", std::format("role \"{}\" does not exist", a.name()));
         const Who me = current_who(e);
         if (!me.super && !has_privs_of(st, me, r->oid)) {
-            return sql_error("42501", std::format("must have admin option on role \"{}\"", s.name));
+            return sql_error("42501", std::format("must have admin option on role \"{}\"", a.name()));
         }
         return st.set_comment(r->oid, 'o', {}, std::move(text));
     }
     if (k == "database") {
-        if (s.name != database_name(st)) {   // H-R7: CommentObject's WARNING, nothing done
-            notice(p, "3D000", std::format("database \"{}\" does not exist", s.name), {}, "WARNING");
+        if (a.name() != database_name(st)) {   // H-R7: CommentObject's WARNING, nothing done
+            notice(p, "3D000", std::format("database \"{}\" does not exist", a.name()), {}, "WARNING");
             return {};
         }
         constexpr uint64_t DatabaseRid = 1;   // the database's object (lib/storage's DatabaseOid)
-        LOGOS_TRY_VOID(must_own(e, db_rid(st.catalog().database_oid()), "database", s.name));
+        LOGOS_TRY_VOID(must_own(e, db_rid(st.catalog().database_oid()), "database", a.name()));
         return st.set_comment(DatabaseRid, 'o', {}, std::move(text));
     }
     return sql_error("0A000", std::format("COMMENT ON {} is not supported", k));

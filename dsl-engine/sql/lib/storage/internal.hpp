@@ -3605,8 +3605,8 @@ struct Storage::Impl {
         pol.roles.assign(o.trig.begin() + 3, o.trig.end());
         pol.refs.assign(o.refs.begin() + 2, o.refs.end());
         LOGOS_TRY(auto stmts, parse_sql(o.sql));
-        if (stmts.size() != 1 || stmts[0]->kind != ast::SK::policy || !stmts[0]->policy) return bad();
-        const auto& d = *stmts[0]->policy;
+        if (stmts.size() != 1 || stmts[0]->kind != ast::SK::policy || !AttachedRef(*stmts[0]).has_policy()) return bad();
+        const ast::PolicyDef d = AttachedRef(*stmts[0]).policy();   // M4 B5e1
         pol.using_ = d.using_text;
         pol.check = d.check_text;
         pol.using_expr = d.using_;
@@ -3665,18 +3665,19 @@ struct Storage::Impl {
             if (t && column_at(*t, tr.update_cols.back()) < 0) return bad();
         }
         LOGOS_TRY(auto stmts, parse_sql(o.sql));
-        if (stmts.size() != 1 || stmts[0]->kind != ast::SK::create_trigger || !stmts[0]->trig) return bad();
-        tr.when = stmts[0]->trig->when_text;
+        if (stmts.size() != 1 || stmts[0]->kind != ast::SK::create_trigger || !AttachedRef(*stmts[0]).has_trig()) return bad();
+        const ast::TriggerDef td = AttachedRef(*stmts[0]).trig();   // M4 B5e1
+        tr.when = td.when_text;
         if (o.def && t) {
             // S5: WHEN by its tree, over the columns' names now.
             auto e = l3::ir::Expr::view(o.def.root_object());
             if (!e) return bad();
             LOGOS_TRY(tr.when, l3::when_text(*e, *t, &wcat()));
         }
-        tr.args = stmts[0]->trig->args;
+        tr.args = td.args;
         if (o.refs.size() == 2) {
             // FTS2: a built-in trigger function's, by its name.
-            tr.builtin = builtin_trigger_function(stmts[0]->trig->fn_schema, stmts[0]->trig->fn_name);
+            tr.builtin = builtin_trigger_function(td.fn_schema, td.fn_name);
             if (!tr.builtin) return bad();
         }
         auto& trs = t ? t->triggers : view->triggers;

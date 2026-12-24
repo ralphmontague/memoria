@@ -1958,21 +1958,22 @@ bool when_column(std::string_view text, std::string_view rec, std::string_view c
 // The table a trigger statement names: 42P01, or a relation that has none.
 Expected<std::shared_ptr<const Table>> trigger_table(Storage& st, const Stmt& s, std::string& key)
 {
-    key = st.catalog().resolve(s.schema, s.name);
-    const auto shown = SessionCatalog::shown(s.schema, s.name);
+    const AttachedRef a(s);   // B5e1
+    key = st.catalog().resolve(a.schema(), a.name());
+    const auto shown = SessionCatalog::shown(a.schema(), a.name());
     if (auto t = key.empty() ? nullptr : st.catalog().table(key)) return std::shared_ptr<const Table>(t);
     if (!key.empty() && st.catalog().view(key)) {
         // CreateTriggerFiringOn's checks of a view's.
         if (s.kind == SK::create_trigger) {
-            const auto& d = *s.trig;
+            const auto d = AttachedRef(s).trig();   // B5e1
             if (d.timing != 'i' && d.row) {
-                return sql_error_detail("42809", std::format("\"{}\" is a view", s.name), "Views cannot have row-level BEFORE or AFTER triggers.");
+                return sql_error_detail("42809", std::format("\"{}\" is a view", a.name()), "Views cannot have row-level BEFORE or AFTER triggers.");
             }
             if (d.events & ast::TrigTruncate) {
-                return sql_error_detail("42809", std::format("\"{}\" is a view", s.name), "Views cannot have TRUNCATE triggers.");
+                return sql_error_detail("42809", std::format("\"{}\" is a view", a.name()), "Views cannot have TRUNCATE triggers.");
             }
             if (d.referencing) {
-                return sql_error_detail("42809", std::format("\"{}\" is a view", s.name), "Triggers on views cannot have transition tables.");
+                return sql_error_detail("42809", std::format("\"{}\" is a view", a.name()), "Triggers on views cannot have transition tables.");
             }
             if (d.timing == 'i') {
                 if (!d.row) return sql_error("0A000", "INSTEAD OF triggers must be FOR EACH ROW");
@@ -1984,10 +1985,10 @@ Expected<std::shared_ptr<const Table>> trigger_table(Storage& st, const Stmt& s,
         return std::shared_ptr<const Table>(v);
     }
     if (!key.empty() && st.catalog().external(key)) {
-        return sql_error("42501", std::format("permission denied: \"{}\" is a system catalog", s.name));
+        return sql_error("42501", std::format("permission denied: \"{}\" is a system catalog", a.name()));
     }
     if (!key.empty()) {
-        return sql_error_detail("42809", std::format("relation \"{}\" cannot have triggers", s.name), "This operation is not supported for this kind of relation.");
+        return sql_error_detail("42809", std::format("relation \"{}\" cannot have triggers", a.name()), "This operation is not supported for this kind of relation.");
     }
     return sql_error("42P01", std::format("relation \"{}\" does not exist", shown));
 }
@@ -2111,7 +2112,8 @@ Expected<void> create_trigger(Prepared& p)
 {
     auto& st = *p.engine->st;
     const Stmt& s = *p.stmt;
-    const ast::TriggerDef& d = *s.trig;
+    const AttachedRef a(s);   // B5e1
+    const ast::TriggerDef d = a.trig();
     if (d.constraint) return sql_error("0A000", "constraint triggers are not supported yet (docs/sql-functions-design.md, F5)");
     if (d.from || d.attrs) return sql_error("42601", "FROM and DEFERRABLE are allowed for constraint triggers only");
     std::string key;
@@ -2232,7 +2234,7 @@ Expected<void> create_trigger(Prepared& p)
     const std::string sql = trigger_def(st, *t, tr);
     const Trigger made = tr;
     if (auto old = std::ranges::find(t->triggers, d.name, &Trigger::name); old != t->triggers.end()) {
-        if (!s.or_replace) return sql_error("42710", std::format("trigger \"{}\" for relation \"{}\" already exists", d.name, t->name));
+        if (!a.or_replace()) return sql_error("42710", std::format("trigger \"{}\" for relation \"{}\" already exists", d.name, t->name));
         if (!old->parent.empty()) {   // P1c3: a clone
             return sql_error("42710", std::format("trigger \"{}\" for relation \"{}\" is an internal or a child trigger", d.name, t->name));
         }
@@ -2245,7 +2247,7 @@ Expected<void> create_trigger(Prepared& p)
     if (t->part_spec && made.row && made.timing != 'i') {
         LOGOS_TRY(auto parts, partition_keys_of(st, *t));
         for (const auto& pk: parts) {
-            LOGOS_TRY_VOID(clone_trigger(st, made, pk, s.or_replace));
+            LOGOS_TRY_VOID(clone_trigger(st, made, pk, a.or_replace()));
         }
     }
     return {};
@@ -2255,56 +2257,58 @@ Expected<void> drop_trigger(Prepared& p)
 {
     auto& st = *p.engine->st;
     const Stmt& s = *p.stmt;
+    const AttachedRef a(s);   // B5e1
     std::string key;
     auto t = trigger_table(st, s, key);
     if (!t) {
-        if (s.if_exists && key.empty()) {
-            notice(p, "00000", std::format("relation \"{}\" does not exist, skipping", SessionCatalog::shown(s.schema, s.name)));
+        if (a.if_exists() && key.empty()) {
+            notice(p, "00000", std::format("relation \"{}\" does not exist, skipping", SessionCatalog::shown(a.schema(), a.name())));
             return {};
         }
         return Unexpected(std::move(t.error()));
     }
     LOGOS_TRY_VOID(not_in_use(p, **t, "DROP TRIGGER"));
-    if (std::ranges::find((*t)->triggers, s.column, &Trigger::name) == (*t)->triggers.end()) {
-        if (s.if_exists) {
-            notice(p, "00000", std::format("trigger \"{}\" for relation \"{}\" does not exist, skipping", s.column, s.name));
+    if (std::ranges::find((*t)->triggers, a.column(), &Trigger::name) == (*t)->triggers.end()) {
+        if (a.if_exists()) {
+            notice(p, "00000", std::format("trigger \"{}\" for relation \"{}\" does not exist, skipping", a.column(), a.name()));
             return {};
         }
-        return sql_error("42704", std::format("trigger \"{}\" for table \"{}\" does not exist", s.column, (*t)->name));
+        return sql_error("42704", std::format("trigger \"{}\" for table \"{}\" does not exist", a.column(), (*t)->name));
     }
     // P1c3: a clone of its parent's: 2BP01 (its PARTITION dependency); a parent's: its clones too.
-    const auto& tr = *std::ranges::find((*t)->triggers, s.column, &Trigger::name);
+    const auto& tr = *std::ranges::find((*t)->triggers, a.column(), &Trigger::name);
     if (!tr.parent.empty()) {
         auto pt = st.catalog().table_of_rid((*t)->part_parent);
         const std::string pn = pt ? pt->name : std::string();
-        return sql_error_detail_hint("2BP01", std::format("cannot drop trigger {} on table {} because trigger {} on table {} requires it", s.column, (*t)->name, tr.parent, pn), "",
+        return sql_error_detail_hint("2BP01", std::format("cannot drop trigger {} on table {} because trigger {} on table {} requires it", a.column(), (*t)->name, tr.parent, pn), "",
                               std::format("You can drop trigger {} on table {} instead.", tr.parent, pn));
     }
-    if ((*t)->part_spec) { LOGOS_TRY_VOID(drop_trigger_clones(st, **t, s.column)); }
-    return st.drop_trigger(key, s.column);
+    if ((*t)->part_spec) { LOGOS_TRY_VOID(drop_trigger_clones(st, **t, a.column())); }
+    return st.drop_trigger(key, a.column());
 }
 
 Expected<void> alter_trigger(Prepared& p)
 {
     auto& st = *p.engine->st;
     const Stmt& s = *p.stmt;
+    const AttachedRef a(s);   // B5e1
     std::string key;
     LOGOS_TRY(auto t, trigger_table(st, s, key));
     LOGOS_TRY_VOID(not_in_use(p, *t, "ALTER TRIGGER"));
-    auto it = std::ranges::find(t->triggers, s.column, &Trigger::name);
-    if (it == t->triggers.end()) return sql_error("42704", std::format("trigger \"{}\" for table \"{}\" does not exist", s.column, t->name));
-    if (std::ranges::find(t->triggers, s.target, &Trigger::name) != t->triggers.end()) {
-        return sql_error("42710", std::format("trigger \"{}\" for relation \"{}\" already exists", s.target, t->name));
+    auto it = std::ranges::find(t->triggers, a.column(), &Trigger::name);
+    if (it == t->triggers.end()) return sql_error("42704", std::format("trigger \"{}\" for table \"{}\" does not exist", a.column(), t->name));
+    if (std::ranges::find(t->triggers, a.target(), &Trigger::name) != t->triggers.end()) {
+        return sql_error("42710", std::format("trigger \"{}\" for relation \"{}\" already exists", a.target(), t->name));
     }
     if (!it->parent.empty()) {   // P1c3: a clone's name its parent's
         auto pt = st.catalog().table_of_rid(t->part_parent);
-        return sql_error_detail_hint("0A000", std::format("cannot rename trigger \"{}\" on table \"{}\"", s.column, t->name), "",
+        return sql_error_detail_hint("0A000", std::format("cannot rename trigger \"{}\" on table \"{}\"", a.column(), t->name), "",
                               std::format("Rename the trigger on the partitioned table \"{}\" instead.", pt ? pt->name : std::string()));
     }
     Trigger tr = *it;
-    tr.name = s.target;
-    LOGOS_TRY_VOID(st.replace_trigger(key, s.column, tr, trigger_def(st, *t, tr)));
-    if (t->part_spec) { LOGOS_TRY_VOID(rename_trigger_clones(st, *st.catalog().table(key), s.column, s.target)); }   // P1c3
+    tr.name = a.target();
+    LOGOS_TRY_VOID(st.replace_trigger(key, a.column(), tr, trigger_def(st, *t, tr)));
+    if (t->part_spec) { LOGOS_TRY_VOID(rename_trigger_clones(st, *st.catalog().table(key), a.column(), a.target())); }   // P1c3
     return {};
 }
 

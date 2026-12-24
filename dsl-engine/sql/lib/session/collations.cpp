@@ -351,28 +351,29 @@ Expected<void> run_policy(Prepared& p)
     auto& e = *p.engine;
     auto& st = *e.st;
     const Stmt& s = *p.stmt;
-    const auto& d = *s.policy;
-    const auto key = st.catalog().resolve(s.schema, s.name);
-    const auto shown = SessionCatalog::shown(s.schema, s.name);
+    const AttachedRef a(s);   // B5e1
+    const ast::PolicyDef d = a.policy();
+    const auto key = st.catalog().resolve(a.schema(), a.name());
+    const auto shown = SessionCatalog::shown(a.schema(), a.name());
     auto t = key.empty() ? nullptr : st.catalog().table(key);
     if (!t) {
         if (!key.empty() && (st.catalog().view(key) || st.catalog().sequence(key) || st.catalog().index(key))) {
-            return sql_error("42809", std::format("\"{}\" is not a table", s.name));
+            return sql_error("42809", std::format("\"{}\" is not a table", a.name()));
         }
-        if (s.alter_op == "drop" && s.if_exists) {
+        if (a.alter_op() == "drop" && a.if_exists()) {
             notice(p, "00000", std::format("relation \"{}\" does not exist, skipping", shown));
             return {};
         }
         return sql_error("42P01", std::format("relation \"{}\" does not exist", shown));
     }
-    if (t->matview()) return sql_error("42809", std::format("\"{}\" is not a table", s.name));
-    LOGOS_TRY_VOID(must_own(e, t->oid, s.alter_op == "drop" ? "relation" : "table", t->name));   // DROP's: RemoveObjects'
+    if (t->matview()) return sql_error("42809", std::format("\"{}\" is not a table", a.name()));
+    LOGOS_TRY_VOID(must_own(e, t->oid, a.alter_op() == "drop" ? "relation" : "table", t->name));   // DROP's: RemoveObjects'
     const auto found = std::ranges::find(t->policies, d.name, &Policy::name);
     const bool exists = found != t->policies.end();
     auto missing = [&] { return sql_error("42704", std::format("policy \"{}\" for table \"{}\" does not exist", d.name, t->name)); };
-    if (s.alter_op == "drop") {
+    if (a.alter_op() == "drop") {
         if (!exists) {
-            if (s.if_exists) {
+            if (a.if_exists()) {
                 notice(p, "00000", std::format("policy \"{}\" for relation \"{}\" does not exist, skipping", d.name, t->name));
                 return {};
             }
@@ -380,17 +381,17 @@ Expected<void> run_policy(Prepared& p)
         }
         return st.drop_policy(key, d.name);
     }
-    if (s.alter_op == "rename") {
+    if (a.alter_op() == "rename") {
         if (!exists) return missing();
-        if (std::ranges::find(t->policies, s.target, &Policy::name) != t->policies.end()) {
-            return sql_error("42710", std::format("policy \"{}\" for table \"{}\" already exists", s.target, t->name));
+        if (std::ranges::find(t->policies, a.target(), &Policy::name) != t->policies.end()) {
+            return sql_error("42710", std::format("policy \"{}\" for table \"{}\" already exists", a.target(), t->name));
         }
         Policy pol = *found;
-        pol.name = s.target;
+        pol.name = a.target();
         return st.replace_policy(key, d.name, pol, policy_sql(pol));
     }
     Policy pol;
-    if (s.alter_op == "create") {
+    if (a.alter_op() == "create") {
         if (exists) return sql_error("42710", std::format("policy \"{}\" for table \"{}\" already exists", d.name, t->name));
         pol.name = d.name;
         pol.cmd = d.cmd;
@@ -404,7 +405,7 @@ Expected<void> run_policy(Prepared& p)
         if (pol.cmd == 'a' && d.using_) return sql_error("42601", "only WITH CHECK expression allowed for INSERT");
         if ((pol.cmd == 'r' || pol.cmd == 'd') && d.check) return sql_error("42601", "only USING expression allowed for SELECT, DELETE");
     }
-    if (d.roles || s.alter_op == "create") {
+    if (d.roles || a.alter_op() == "create") {
         // TO's roles (none: PUBLIC); PUBLIC with others: PUBLIC alone (a warning).
         pol.roles.clear();
         const std::vector<std::string> specs = d.roles ? *d.roles : std::vector<std::string>{"\x01public"};
@@ -496,7 +497,7 @@ Expected<void> run_policy(Prepared& p)
         }
     }
     auto sql = policy_sql(pol);
-    if (s.alter_op == "create") return st.create_policy(key, std::move(pol), std::move(sql));
+    if (a.alter_op() == "create") return st.create_policy(key, std::move(pol), std::move(sql));
     return st.replace_policy(key, d.name, std::move(pol), std::move(sql));
 }
 
