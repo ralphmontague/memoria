@@ -75,10 +75,7 @@ struct Roots {
     // The queries under an expression: their expressions are roots of their own.
     void inner(ExprRef e)
     {
-        if (e.query()) {   // an L2 one's AST made (B3d3: the parse's subqueries are L2 items)
-            kept.push_back(query_ast(e.query(), nullptr));
-            query(*kept.back());
-        }
+        if (e.query()) query(e.query());   // B3d3: the parse's subqueries are L2 items
         for (ExprRef a: e.args()) {
             if (a) inner(a);
         }
@@ -100,23 +97,30 @@ struct Roots {
     }
     void table(const ast::TableRef& t)
     {
-        if (t.query) query(*t.query);
+        if (t.query) walk(*t.query, QueryRef());
         if (t.left) table(*t.left);
         if (t.right) table(*t.right);
         expr(t.on);
         exprs(t.args);
     }
-    void query(const ast::Query& q)
+    // B6e3: a query read as L2, walked over its AST made (kept: the roots' nodes').
+    void query(QueryRef r)
     {
-        if (on_query && depth == 0) on_query(QueryRef(q));
+        if (on_query && depth == 0) on_query(r);
+        kept.push_back(query_ast(r, nullptr));
+        walk(*kept.back(), r);
+    }
+    // `r`: the query's L2 reading (none: a part of one, its WITH statements not walked).
+    void walk(const ast::Query& q, QueryRef r)
+    {
         const bool top = depth == 0;
         depth++;
         struct Out {
             int& d;
             ~Out() { d--; }
         } out{depth};
-        if (q.left) query(*q.left);
-        if (q.right) query(*q.right);
+        if (q.left) walk(*q.left, QueryRef());
+        if (q.right) walk(*q.right, QueryRef());
         for (const auto& r: q.values) exprs(r);
         exprs(q.distinct_on);
         items(q.items);
@@ -130,17 +134,18 @@ struct Roots {
         expr(q.limit);
         expr(q.offset);
         for (const auto& c: q.with) {
-            if (c.query) query(*c.query);
-            if (c.dml && top) dml(DmlRef(*c.dml));   // B2c4c: a nested one's statement is L2's mark (B6b: a draft)
+            if (c.query) walk(*c.query, QueryRef());
+        }
+        if (top && r) {   // B2c4c: a nested one's statement is L2's mark
+            for (const CteRef c: r.with()) {
+                if (const DmlRef x = c.stmt()) dml(x);
+            }
         }
     }
     // B4d: a DML statement's parts, through its reading (the parse's are L2 items).
     void dml(DmlRef d)
     {
-        if (d.query()) {
-            kept.push_back(query_ast(d.query(), nullptr));
-            query(*kept.back());
-        }
+        if (d.query()) query(d.query());
         // An assignment's subscripts (t(a[i])) are the statement's target: their bounds
         // are expressions.
         for (const Exprs r: d.col_subs()) {
@@ -156,10 +161,7 @@ struct Roots {
         expr(d.where().ref());
         for (const ItemRef i: d.returning()) expr(i.expr());
         for (const CteRef c: d.with()) {
-            if (c.query()) {
-                kept.push_back(query_ast(c.query(), nullptr));
-                query(*kept.back());
-            }
+            if (c.query()) query(c.query());
             if (const DmlRef x = c.stmt()) dml(x);
         }
     }
@@ -178,7 +180,7 @@ struct Roots {
             }
             return;
         }
-        if (const QueryH q = statement_query(s)) query(*q.ast());
+        if (const QueryH q = statement_query(s)) query(*q);
         if (is_utility(s.kind)) {   // B5a: CALL's, EXECUTE's, EXPLAIN EXECUTE's
             expr(UtilRef(s).call());
             exprs(UtilRef(s).args());
@@ -774,8 +776,9 @@ TEST_CASE("sql l2: B3b, every query of the regression inputs reads back from L2 
                     broken.try_emplace("read: " + sql_message(back.error()), f.path().filename().string() + ": " + st);
                     return;
                 }
+                const ast::QueryP qa = query_ast(q);   // B6e3: the query read as L2, its AST made
                 Diff d;
-                if (!d.query(&q.ast(), back->get())) {
+                if (!d.query(qa.get(), back->get())) {
                     broken.try_emplace(d.where, f.path().filename().string() + ": " + st);
                     return;
                 }
@@ -784,7 +787,7 @@ TEST_CASE("sql l2: B3b, every query of the regression inputs reads back from L2 
                 REQUIRE(n);
                 const ast::QueryP via = query_ast(QueryRef::of_l2(n->idl_map_.borrow()));
                 Diff dv;
-                if (!dv.query(&q.ast(), via.get())) {
+                if (!dv.query(qa.get(), via.get())) {
                     broken.try_emplace("query_ast: " + dv.where, f.path().filename().string() + ": " + st);
                     return;
                 }
@@ -963,8 +966,9 @@ TEST_CASE("sql l2: B3b, L2's query forms", "[sql][l2]")
     REQUIRE(parsed);
     REQUIRE(parsed->size() == 1);
     const QueryH q_h = statement_query(*(*parsed)[0]);
-    const ast::Query& q = *q_h.ast();
-    auto doc = l3::l2_of(QueryRef(q));
+    const ast::QueryP q_a = query_ast(*q_h);   // B6e3: its AST made of the L2 reading
+    const ast::Query& q = *q_a;
+    auto doc = l3::l2_of(*q_h);
     REQUIRE(doc);
     auto n = l3::ir::Query::view(doc->root_object());
     REQUIRE(n);
@@ -1101,12 +1105,15 @@ TEST_CASE("sql l2: B3c, QueryRef reads an L2 query as its AST", "[sql][l2]")
 // the AST parse (B2c4c2): B1's and B3b's laws read every one back from its copy.
 // B3e: a query and a FROM item held are immutable; a maker changes its own (QueryM,
 // TableRefM) or a copy.
+template <typename H>
+concept HasAst = requires(const H& h) { h.ast(); };   // B6e3: a query's handle reads L2 only
+
 TEST_CASE("sql l2: B3e, a held query is not changed in place", "[sql][l2]")
 {
     static_assert(!std::is_assignable_v<decltype((std::declval<const ast::QueryP&>()->locking)), bool>);
     static_assert(!std::is_assignable_v<decltype((std::declval<const ast::TableRefP&>()->lateral)), bool>);
     static_assert(std::is_assignable_v<decltype((std::declval<const ast::QueryM&>()->locking)), bool>);
-    static_assert(std::is_same_v<std::remove_cvref_t<decltype(std::declval<const QueryH&>().ast())>, ast::QueryP>);
+    static_assert(!HasAst<QueryH>);   // B6e3: a QueryH is L2's: query_ast makes an AST of it
     static_assert(std::is_convertible_v<ast::QueryM, ast::QueryP> && !std::is_convertible_v<ast::QueryP, ast::QueryM>);
     SUCCEED();
 }
@@ -1117,7 +1124,8 @@ TEST_CASE("sql l2: B2c2c, a question mark parameter numbered in its item", "[sql
     auto parsed = parse_sql("SELECT ? + 1, $3, ? FROM t WHERE a = ?");
     REQUIRE(parsed);
     const QueryH q_h = statement_query(*(*parsed)[0]);
-    const ast::Query& q = *q_h.ast();
+    const ast::QueryP q_a = query_ast(*q_h);
+    const ast::Query& q = *q_a;
     const ExprRef sum = *q.items[0].expr;
     REQUIRE(sum.is_l2());
     CHECK(sum.args()[0].kind() == EK::param);
@@ -1170,7 +1178,7 @@ TEST_CASE("sql l2: B2c3b, an edit makes a new tree", "[sql][l2]")
 {
     auto parsed = parse_sql("SELECT f(a, b + 1, c) FROM t");
     REQUIRE(parsed);
-    const ExprH e = statement_query(*(*parsed)[0]).ast()->items[0].expr;
+    const ExprH e = ExprH::l2((*parsed)[0]->item.doc, statement_query(*(*parsed)[0])->items()[0].expr());
     REQUIRE(e->is_l2());
     const std::string before = expr_sql_text(*e);
     const ExprH r = renamed_column(e, "b", "z");
@@ -1187,7 +1195,7 @@ TEST_CASE("sql l2: B2c3b, an edit makes a new tree", "[sql][l2]")
     CHECK(expr_sql_text(*q) == "f(\"t.x\", (b + 1), c)");
     auto qualified = parse_sql("SELECT t.a + t.b FROM t");
     REQUIRE(qualified);
-    const ExprH qe = statement_query(*(*qualified)[0]).ast()->items[0].expr;
+    const ExprH qe = ExprH::l2((*qualified)[0]->item.doc, statement_query(*(*qualified)[0])->items()[0].expr());
     CHECK(expr_sql_text(*unqualified(qe)) == "(a + b)");
     CHECK(expr_sql_text(*qe) == "(t.a + t.b)");
 }
@@ -1251,7 +1259,7 @@ static_assert(!Addressable<ItemRef>);
 static_assert(!Addressable<CteRef>);
 static_assert(!Addressable<SortRef>);
 
-TEST_CASE("sql l2: B3a, QueryRef reads a query as its AST", "[sql][l2]")
+TEST_CASE("sql l2: B3a, QueryRef reads a query's L2 item", "[sql][l2]")
 {
     auto parsed = parse_sql(
         "WITH RECURSIVE w(n) AS (SELECT 1) "
@@ -1259,15 +1267,15 @@ TEST_CASE("sql l2: B3a, QueryRef reads a query as its AST", "[sql][l2]")
         "WHERE a > 1 GROUP BY a HAVING count(*) > 0 ORDER BY 2 DESC NULLS LAST LIMIT 3 OFFSET 4");
     REQUIRE(parsed);
     const QueryH a_h = statement_query(*(*parsed)[0]);
-    const ast::Query& a = *a_h.ast();
-    const QueryRef q = a;
-    CHECK(q.id() == &a);
+    const QueryRef q = *a_h;
+    REQUIRE(q.is_l2());
+    // B6e3: the AST query_ast makes of it holds its expressions' handles.
+    const ast::QueryP a_p = query_ast(q);
+    const ast::Query& a = *a_p;
     CHECK(q.recursive());
     REQUIRE(q.with().size() == 1);
     CHECK(q.with()[0].name() == "w");
     CHECK(q.with()[0].cols().strings() == std::vector<std::string>{"n"});
-    CHECK(q.with()[0].query().id() == a.with[0].query.get());
-    CHECK(q.with()[0].id() == &a.with[0]);
     REQUIRE(q.distinct_on().size() == 1);
     CHECK(q.distinct_on()[0].id() == a.distinct_on[0]->id());
     REQUIRE(q.items().size() == 2);
@@ -1275,10 +1283,8 @@ TEST_CASE("sql l2: B3a, QueryRef reads a query as its AST", "[sql][l2]")
     CHECK(q.items()[0].star_qual() == "t");
     CHECK(q.items()[1].alias() == "x");
     CHECK(q.items()[1].expr().id() == a.items[1].expr->id());
-    CHECK(q.items()[1].id() == &a.items[1]);
     REQUIRE(q.from().size() == 2);
     const RangeRef j = q.from()[0];
-    CHECK(j.id() == a.from[0].get());
     CHECK(j.kind() == ast::TableRef::K::join);
     CHECK(j.using_cols().strings() == std::vector<std::string>{"k"});
     const RangeRef u = j.left();
@@ -1429,10 +1435,14 @@ TEST_CASE("sql l2: B4b, every DML statement of the regression inputs reads back 
                     broken.try_emplace(d.where, f.path().filename().string() + ": " + st);
                     continue;
                 }
-                // B4c: the writer's input made of the L2 reading (a maker's) is the statement too.
+                // B4c: the writer's input made of the L2 reading (a maker's) is the statement too
+                // (B6e3: written again, a draft is not read).
                 const auto v = dml_value(b);
+                auto w2 = L2Writer::deep(L2Writer::fresh(256));
+                REQUIRE(w2.document());
+                auto m2 = w2.dml(*v);
                 Alike dv;
-                if (!dv.dml(*s, *v)) {
+                if (!m2 || !dv.dml(*s, DmlRef::of_l2(m2->idl_map().borrow()))) {
                     broken.try_emplace("dml_value: " + dv.where, f.path().filename().string() + ": " + st);
                     continue;
                 }

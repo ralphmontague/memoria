@@ -136,9 +136,9 @@ inline logos::writ::ArrayRef seq(Map m, uint8_t k) noexcept { return logos::writ
 class QueryRef;
 class WindowRef;
 class SortRef;
-template <typename V, typename R>
+template <typename R>
 class RefList;
-using Sorts = RefList<ast::OrderItem, SortRef>;
+using Sorts = RefList<SortRef>;
 
 class ExprRef {
 public:

@@ -61,11 +61,10 @@ private:
 // clause's).
 class SetRef {
 public:
-    SetRef(const std::pair<std::string, ExprH>& s) noexcept: s_(&s) {}
     static SetRef of_l2(l2::Map m) noexcept { return SetRef(m); }
     void operator&() const = delete("a SetRef is read, not kept");
-    TextRef name() const noexcept { return s_ ? TextRef(s_->first) : TextRef(l2::str(m_, 1)); }
-    ExprH expr() const noexcept { return s_ ? s_->second : l2::held(m_, 2); }
+    TextRef name() const noexcept { return TextRef(l2::str(m_, 1)); }
+    ExprH expr() const noexcept { return l2::held(m_, 2); }
     // `const auto [name, e] = set`: as the pair it replaced.
     template <size_t I>
     auto get() const noexcept
@@ -76,10 +75,9 @@ public:
 
 private:
     explicit SetRef(l2::Map m) noexcept: m_(m) {}
-    const std::pair<std::string, ExprH>* s_{};
     l2::Map m_{};
 };
-using SetRefs = RefList<std::pair<std::string, ExprH>, SetRef>;
+using SetRefs = RefList<SetRef>;
 }   // namespace memoria::sql
 
 template <>
@@ -95,58 +93,54 @@ struct std::tuple_element<1, memoria::sql::SetRef> {
 
 namespace memoria::sql {
 
-using Items = RefList<ast::SelectItem, ItemRef>;
-using Ctes = RefList<ast::Cte, CteRef>;
-using NameLists = RefList<std::vector<std::string>, NameRefs>;
+using Items = RefList<ItemRef>;
+using Ctes = RefList<CteRef>;
+using NameLists = RefList<NameRefs>;
 
 class ConflictRef {
 public:
     ConflictRef() = default;
-    ConflictRef(const ast::OnConflict* c) noexcept: c_(c) {}
     static ConflictRef of_l2(l2::Map m) noexcept { return ConflictRef(m); }
-    explicit operator bool() const noexcept { return c_ != nullptr || !m_.is_null(); }
+    explicit operator bool() const noexcept { return !m_.is_null(); }
     void operator&() const = delete("a ConflictRef is read, not kept");
-    NameRefs cols() const noexcept { return c_ ? NameRefs(c_->cols) : NameRefs(l2::seq(m_, 1)); }
+    NameRefs cols() const noexcept { return NameRefs(l2::seq(m_, 1)); }
     // A key's expression (its `cols` entry empty) or none.
-    Exprs exprs() const noexcept { return c_ ? Exprs(c_->exprs) : Exprs(std::initializer_list<l2::Map>{}, l2::seq(m_, 2), l2::seq(m_, 8)); }
-    ExprH index_where() const noexcept { return c_ ? c_->index_where : l2::held(m_, 3); }
-    TextRef constraint() const noexcept { return c_ ? TextRef(c_->constraint) : TextRef(l2::str(m_, 4)); }
-    bool update() const noexcept { return c_ ? c_->update : l2::has(m_, 5); }
-    SetRefs sets() const noexcept { return c_ ? SetRefs(c_->sets) : SetRefs(l2::seq(m_, 6)); }
-    ExprH where() const noexcept { return c_ ? c_->where : l2::held(m_, 7); }
+    Exprs exprs() const noexcept { return Exprs(std::initializer_list<l2::Map>{}, l2::seq(m_, 2), l2::seq(m_, 8)); }
+    ExprH index_where() const noexcept { return l2::held(m_, 3); }
+    TextRef constraint() const noexcept { return TextRef(l2::str(m_, 4)); }
+    bool update() const noexcept { return l2::has(m_, 5); }
+    SetRefs sets() const noexcept { return SetRefs(l2::seq(m_, 6)); }
+    ExprH where() const noexcept { return l2::held(m_, 7); }
     // Whether it names its arbiter (a column list, a constraint) or updates.
     bool infers() const noexcept { return update() || !cols().empty() || !constraint().empty(); }
 
 private:
     explicit ConflictRef(l2::Map m) noexcept: m_(m) {}
-    const ast::OnConflict* c_{};
     l2::Map m_{};
 };
 
 class WhenRef {
 public:
-    WhenRef(const ast::MergeWhen& w) noexcept: w_(&w) {}
     static WhenRef of_l2(l2::Map m) noexcept { return WhenRef(m); }
     void operator&() const = delete("a WhenRef's identity is id(), not its address");
-    char match() const noexcept { return w_ ? w_->match : char(l2::num<uint8_t>(m_, 1, 0)); }
-    ExprH cond() const noexcept { return w_ ? w_->cond : l2::held(m_, 2); }
-    char action() const noexcept { return w_ ? w_->action : char(l2::num<uint8_t>(m_, 3, 0)); }
-    SetRefs sets() const noexcept { return w_ ? SetRefs(w_->sets) : SetRefs(l2::seq(m_, 4)); }
-    Positions set_pos() const noexcept { return w_ ? Positions(w_->set_pos) : Positions(l2::seq(m_, 5)); }
-    NameRefs cols() const noexcept { return w_ ? NameRefs(w_->cols) : NameRefs(l2::seq(m_, 6)); }
-    Positions col_pos() const noexcept { return w_ ? Positions(w_->col_pos) : Positions(l2::seq(m_, 7)); }
-    Exprs values() const noexcept { return w_ ? Exprs(w_->values) : Exprs(std::initializer_list<l2::Map>{}, l2::seq(m_, 8)); }
-    bool default_values() const noexcept { return w_ ? w_->default_values : l2::has(m_, 9); }
-    char overriding() const noexcept { return w_ ? w_->overriding : char(l2::num<uint8_t>(m_, 10, 0)); }
-    ast::Pos pos() const noexcept { return w_ ? w_->pos : l2::num<uint32_t>(m_, l2::Pos, 0); }
-    const void* id() const noexcept { return w_ ? static_cast<const void*>(w_) : static_cast<const void*>(m_.ptr()); }
+    char match() const noexcept { return char(l2::num<uint8_t>(m_, 1, 0)); }
+    ExprH cond() const noexcept { return l2::held(m_, 2); }
+    char action() const noexcept { return char(l2::num<uint8_t>(m_, 3, 0)); }
+    SetRefs sets() const noexcept { return SetRefs(l2::seq(m_, 4)); }
+    Positions set_pos() const noexcept { return Positions(l2::seq(m_, 5)); }
+    NameRefs cols() const noexcept { return NameRefs(l2::seq(m_, 6)); }
+    Positions col_pos() const noexcept { return Positions(l2::seq(m_, 7)); }
+    Exprs values() const noexcept { return Exprs(std::initializer_list<l2::Map>{}, l2::seq(m_, 8)); }
+    bool default_values() const noexcept { return l2::has(m_, 9); }
+    char overriding() const noexcept { return char(l2::num<uint8_t>(m_, 10, 0)); }
+    ast::Pos pos() const noexcept { return l2::num<uint32_t>(m_, l2::Pos, 0); }
+    const void* id() const noexcept { return static_cast<const void*>(m_.ptr()); }
 
 private:
     explicit WhenRef(l2::Map m) noexcept: m_(m) {}
-    const ast::MergeWhen* w_{};
     l2::Map m_{};
 };
-using Whens = RefList<ast::MergeWhen, WhenRef>;
+using Whens = RefList<WhenRef>;
 
 // B4b: an AST statement, or an L2 one (lib/ir/l3.logos's Insert, Update, Delete, Merge:
 // one numbering of their keys).
@@ -160,25 +154,20 @@ public:
         assert((s.item || !(s.kind == ast::SK::insert || s.kind == ast::SK::update || s.kind == ast::SK::delete_ || s.kind == ast::SK::merge))
                && "a DML statement without its item: a draft's reading takes the draft");
     }
-    // implicit: a draft's (B6b: a maker's statement before it is written, the writer's input)
-    DmlRef(const ast::Draft& s) noexcept
-    {
-        if (s.item) m_ = s.item.m;
-        else s_ = &s;
-    }
+    // B6e3: a draft is the writer's input, not read: write it, read its item.
+    DmlRef(const ast::Draft&) = delete("B6e3: a draft is the writer's input: write it (L2Writer) and read its item");
     static DmlRef of_l2(l2::Map m) noexcept
     {
         DmlRef r;
         r.m_ = m;
         return r;
     }
-    explicit operator bool() const noexcept { return s_ != nullptr || !m_.is_null(); }
+    explicit operator bool() const noexcept { return !m_.is_null(); }
     void operator&() const = delete("a DmlRef is read, not kept: hold the statement");
-    bool is_l2() const noexcept { return !s_ && !m_.is_null(); }
+    bool is_l2() const noexcept { return !m_.is_null(); }
     l2::Map l2_map() const noexcept { return m_; }
     ast::SK kind() const noexcept
     {
-        if (s_) [[likely]] return s_->kind;
         switch (m_.schema_type_code()) {
             case l2::code::Insert: return ast::SK::insert;
             case l2::code::Update: return ast::SK::update;
@@ -186,52 +175,49 @@ public:
             default: return ast::SK::merge;
         }
     }
-    ast::Pos pos() const noexcept { return s_ ? s_->pos : l2::num<uint32_t>(m_, l2::Pos, 0); }
+    ast::Pos pos() const noexcept { return l2::num<uint32_t>(m_, l2::Pos, 0); }
     // The target: its schema (empty: by the search path), name, place, alias.
     // (B4d: in the statement's item, keys 3 and 20-23.)
-    TextRef schema() const noexcept { return s_ ? TextRef(s_->schema) : TextRef(l2::str(m_, 20)); }
-    TextRef name() const noexcept { return s_ ? TextRef(s_->name) : TextRef(l2::str(m_, 3)); }
-    ast::Pos name_pos() const noexcept { return s_ ? s_->name_pos : l2::num<uint32_t>(m_, 23, 0); }
-    TextRef alias() const noexcept { return s_ ? TextRef(s_->alias) : TextRef(l2::str(m_, 21)); }
-    bool only() const noexcept { return s_ ? s_->only : l2::has(m_, 22); }
+    TextRef schema() const noexcept { return TextRef(l2::str(m_, 20)); }
+    TextRef name() const noexcept { return TextRef(l2::str(m_, 3)); }
+    ast::Pos name_pos() const noexcept { return l2::num<uint32_t>(m_, 23, 0); }
+    TextRef alias() const noexcept { return TextRef(l2::str(m_, 21)); }
+    bool only() const noexcept { return l2::has(m_, 22); }
     // INSERT's columns: their names, places, field paths (t(c.f)), subscripts (t(a[i])).
-    NameRefs cols() const noexcept { return s_ ? NameRefs(s_->cols) : NameRefs(l2::seq(m_, 4)); }
-    Positions col_pos() const noexcept { return s_ ? Positions(s_->col_pos) : Positions(l2::seq(m_, 5)); }
-    NameLists col_fields() const noexcept { return s_ ? NameLists(s_->col_fields) : NameLists(l2::seq(m_, 6)); }
-    ExprRows col_subs() const noexcept { return s_ ? ExprRows(s_->col_subs) : ExprRows(l2::seq(m_, 7)); }
+    NameRefs cols() const noexcept { return NameRefs(l2::seq(m_, 4)); }
+    Positions col_pos() const noexcept { return Positions(l2::seq(m_, 5)); }
+    NameLists col_fields() const noexcept { return NameLists(l2::seq(m_, 6)); }
+    ExprRows col_subs() const noexcept { return ExprRows(l2::seq(m_, 7)); }
     // INSERT's source.
     QueryRef query() const noexcept
     {
-        if (s_) [[likely]] return s_->query ? *s_->query : QueryRef();
         return l2::has(m_, 9) ? QueryRef::of_l2(l2::child(m_, 9)) : QueryRef();
     }
-    char overriding() const noexcept { return s_ ? s_->overriding : char(l2::num<uint8_t>(m_, 8, 0)); }
+    char overriding() const noexcept { return char(l2::num<uint8_t>(m_, 8, 0)); }
     // UPDATE's SET items and their names' places.
-    SetRefs sets() const noexcept { return s_ ? SetRefs(s_->sets) : SetRefs(l2::seq(m_, 14)); }
-    Positions set_pos() const noexcept { return s_ ? Positions(s_->set_pos) : Positions(l2::seq(m_, 15)); }
+    SetRefs sets() const noexcept { return SetRefs(l2::seq(m_, 14)); }
+    Positions set_pos() const noexcept { return Positions(l2::seq(m_, 15)); }
     // UPDATE's FROM, DELETE's USING; MERGE's USING.
-    Ranges from() const noexcept { return s_ ? Ranges(s_->from) : Ranges(l2::seq(m_, 16)); }
+    Ranges from() const noexcept { return Ranges(l2::seq(m_, 16)); }
     // WHERE; MERGE's ON.
-    ExprH where() const noexcept { return s_ ? s_->where : l2::held(m_, 17); }
+    ExprH where() const noexcept { return l2::held(m_, 17); }
     ConflictRef on_conflict() const noexcept
     {
-        if (s_) [[likely]] return ConflictRef(s_->on_conflict.get());
         return l2::has(m_, 10) ? ConflictRef::of_l2(l2::child(m_, 10)) : ConflictRef();
     }
-    Items returning() const noexcept { return s_ ? Items(s_->returning) : Items(l2::seq(m_, 11)); }
-    Whens merge_whens() const noexcept { return s_ ? Whens(s_->merge_whens) : Whens(l2::seq(m_, 18)); }
-    Ctes with() const noexcept { return s_ ? Ctes(s_->with) : Ctes(l2::seq(m_, 1)); }
-    bool with_recursive() const noexcept { return s_ ? s_->with_recursive : l2::has(m_, 2); }
+    Items returning() const noexcept { return Items(l2::seq(m_, 11)); }
+    Whens merge_whens() const noexcept { return Whens(l2::seq(m_, 18)); }
+    Ctes with() const noexcept { return Ctes(l2::seq(m_, 1)); }
+    bool with_recursive() const noexcept { return l2::has(m_, 2); }
     // A MERGE's pass (run_merge's statements): an UPDATE's or DELETE's rows' policies are
     // errors; an INSERT's query's last `merge_pass` columns its source's, read by
     // RETURNING as `merge_pass_qual`.
-    bool merge_action() const noexcept { return s_ ? s_->merge_action : l2::has(m_, 19); }
-    size_t merge_pass() const noexcept { return s_ ? s_->merge_pass : size_t(l2::num<uint32_t>(m_, 12, 0)); }
-    TextRef merge_pass_qual() const noexcept { return s_ ? TextRef(s_->merge_pass_qual) : TextRef(l2::str(m_, 13)); }
+    bool merge_action() const noexcept { return l2::has(m_, 19); }
+    size_t merge_pass() const noexcept { return size_t(l2::num<uint32_t>(m_, 12, 0)); }
+    TextRef merge_pass_qual() const noexcept { return TextRef(l2::str(m_, 13)); }
 
 private:
 
-    const ast::Draft* s_{};
     l2::Map m_{};
 };
 
@@ -239,7 +225,6 @@ private:
 // L2 one's; none for a query.
 inline DmlRef CteRef::stmt() const noexcept
 {
-    if (c_) [[likely]] return c_->dml ? DmlRef(*c_->dml) : DmlRef();
     return l2::has(m_, 5) ? DmlRef::of_l2(l2::child(m_, 5)) : DmlRef();
 }
 
@@ -450,8 +435,7 @@ inline ast::Cte cte_value(CteRef c, const std::shared_ptr<const void>& doc = nul
     r.name = c.name();
     r.cols = c.cols().strings();
     if (c.query()) r.query = query_ast(c.query(), doc);
-    if (c.dml()) r.dml = c.dml();
-    else if (const DmlRef d = c.stmt()) r.dml = dml_value(d, doc);
+    if (const DmlRef d = c.stmt()) r.dml = dml_value(d, doc);
     r.modifies = c.modifies() && !r.dml;
     r.pos = c.pos();
     return r;
@@ -471,7 +455,7 @@ inline std::shared_ptr<ast::Draft> dml_value(DmlRef s, const std::shared_ptr<con
     r->col_pos = positions_value(s.col_pos());
     for (const NameRefs f: s.col_fields()) r->col_fields.push_back(f.strings());
     for (const Exprs sub: s.col_subs()) r->col_subs.push_back(exprs_ast(sub, doc));
-    if (s.query()) r->query = query_ast(s.query(), doc);
+    if (s.query()) r->query = QueryH::l2(doc, s.query());   // B6e3: a draft's query is L2's
     r->overriding = s.overriding();
     r->sets = sets_value(s.sets(), doc);
     r->set_pos = positions_value(s.set_pos());

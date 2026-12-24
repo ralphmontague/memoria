@@ -2040,8 +2040,9 @@ Expected<lw::WritCtr> l2_of(QueryRef q)
     // an L2 operand of another document is not kept).
     auto w = L2Writer::deep(L2Writer::fresh());
     if (!w.document()) return sql_error("53200", "l2_of: no document");
-    const ast::QueryP made = q.is_l2() ? query_ast(q, nullptr) : nullptr;
-    auto n = w.query(made ? *made : q.ast(), true);
+    const ast::QueryP made = query_ast(q, nullptr);
+    if (!made) return sql_error("XX000", "l2_of: no query");
+    auto n = w.query(*made, true);
     if (!n) return sql_error("0A000", "not held by L2 (a data-modifying WITH query)");
     lw::WritCtr doc = std::move(w.document()->ctr);
     doc.set_root(n->idl_map_.to_anyval());

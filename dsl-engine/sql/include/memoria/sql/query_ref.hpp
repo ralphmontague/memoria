@@ -51,17 +51,17 @@ struct L2Element<TextRef> {   // a Name
     static TextRef of(l2::Map m) noexcept { return l2::str(m, 1); }
 };
 template <>
-struct L2Element<RefList<std::string, TextRef>> {   // a Names item: its names at key 1 (B4)
-    static RefList<std::string, TextRef> of(l2::Map m) noexcept;
+struct L2Element<RefList<TextRef>> {   // a Names item: its names at key 1 (B4)
+    static RefList<TextRef> of(l2::Map m) noexcept;
 };
 template <>
 struct L2Element<ExprRef::Args> {   // a Row
     static ExprRef::Args of(l2::Map m) noexcept { return ExprRef::Args(std::initializer_list<l2::Map>{}, l2::seq(m, 1)); }
 };
 
-// A list of a query's parts read as R (each made of its element): a vector's, or an L2
-// sequence's.
-template <typename V, typename R>
+// A list of a query's parts read as R (each made of its element): an L2 sequence's
+// (B6e3: L2's alone).
+template <typename R>
 class RefList {
 public:
     class iterator {
@@ -69,8 +69,8 @@ public:
         using value_type = R;
         using difference_type = std::ptrdiff_t;
         iterator() = default;
-        iterator(const std::vector<V>* v, logos::writ::ArrayRef a, size_t i) noexcept: v_(v), a_(a), i_(i) {}
-        R operator*() const noexcept { return v_ ? R((*v_)[i_]) : L2Element<R>::of(l2::at(a_, i_)); }
+        iterator(logos::writ::ArrayRef a, size_t i) noexcept: a_(a), i_(i) {}
+        R operator*() const noexcept { return L2Element<R>::of(l2::at(a_, i_)); }
         iterator& operator++() noexcept
         {
             ++i_;
@@ -85,26 +85,23 @@ public:
         friend bool operator==(const iterator& a, const iterator& b) noexcept { return a.i_ == b.i_; }
 
     private:
-        const std::vector<V>* v_{};   // the vector's, not the list's: a list is often a temporary
         logos::writ::ArrayRef a_{};
         size_t i_{};
     };
 
     RefList() = default;
-    explicit RefList(const std::vector<V>& v) noexcept: v_(&v) {}
     explicit RefList(logos::writ::ArrayRef a) noexcept: a_(a) {}
-    size_t size() const noexcept { return v_ ? v_->size() : size_t(a_.size()); }
+    size_t size() const noexcept { return size_t(a_.size()); }
     bool empty() const noexcept { return size() == 0; }
-    R operator[](size_t i) const noexcept { return v_ ? R((*v_)[i]) : L2Element<R>::of(l2::at(a_, i)); }
+    R operator[](size_t i) const noexcept { return L2Element<R>::of(l2::at(a_, i)); }
     R front() const noexcept { return (*this)[0]; }
     R back() const noexcept { return (*this)[size() - 1]; }
-    iterator begin() const noexcept { return iterator(v_, a_, 0); }
-    iterator end() const noexcept { return iterator(v_, a_, size()); }
+    iterator begin() const noexcept { return iterator(a_, 0); }
+    iterator end() const noexcept { return iterator(a_, size()); }
     // As the vector it reads (a copy), for what keeps one.
     std::vector<std::string> strings() const
-        requires std::same_as<V, std::string>
+        requires std::same_as<R, TextRef>
     {
-        if (v_) return *v_;
         std::vector<std::string> r;
         r.reserve(size());
         for (TextRef t: *this) r.emplace_back(t);
@@ -112,11 +109,10 @@ public:
     }
 
 private:
-    const std::vector<V>* v_{};
     logos::writ::ArrayRef a_{};
 };
 
-using NameRefs = RefList<std::string, TextRef>;
+using NameRefs = RefList<TextRef>;
 inline NameRefs L2Element<NameRefs>::of(l2::Map m) noexcept { return NameRefs(l2::seq(m, 1)); }
 using Exprs = ExprRef::Args;
 
@@ -125,17 +121,14 @@ class DmlRef;   // dml_ref.hpp's
 
 class SortRef {
 public:
-    SortRef(const ast::OrderItem& o) noexcept: o_(&o) {}
     static SortRef of_l2(l2::Map m) noexcept { return SortRef(m); }
     void operator&() const = delete("a SortRef is read, not kept: its identity is its expr()'s");
-    ExprRef expr() const noexcept { return o_ ? ExprRef(o_->expr) : ExprRef::of_l2(l2::child(m_, 1)); }
-    bool desc() const noexcept { return o_ ? o_->desc : l2::has(m_, 2); }
-    int nulls() const noexcept { return o_ ? o_->nulls : l2::num<uint8_t>(m_, 3, 0); }
-    const ast::OrderItem& ast() const noexcept { return *o_; }
+    ExprRef expr() const noexcept { return ExprRef::of_l2(l2::child(m_, 1)); }
+    bool desc() const noexcept { return l2::has(m_, 2); }
+    int nulls() const noexcept { return l2::num<uint8_t>(m_, 3, 0); }
 
 private:
     explicit SortRef(l2::Map m) noexcept: m_(m) {}
-    const ast::OrderItem* o_{};
     l2::Map m_{};
 };
 
@@ -143,9 +136,6 @@ private:
 class WindowRef {
 public:
     WindowRef() = default;
-    WindowRef(const ast::WindowDef& w) noexcept: w_(&w) {}
-    WindowRef(const std::shared_ptr<ast::WindowDef>& w) noexcept: w_(w.get()) {}
-    WindowRef(const std::pair<std::string, std::shared_ptr<ast::WindowDef>>& w) noexcept: w_(w.second.get()), name_(&w.first) {}
     static WindowRef of_l2(l2::Map m) noexcept
     {
         WindowRef r;
@@ -153,7 +143,7 @@ public:
         return r;
     }
 
-    explicit operator bool() const noexcept { return w_ != nullptr || !m_.is_null(); }
+    explicit operator bool() const noexcept { return !m_.is_null(); }
     void operator&() const = delete("a WindowRef is read, not kept");
 
     // A frame's bound, read.
@@ -163,32 +153,27 @@ public:
         ast::Pos pos{};
     };
 
-    TextRef name() const noexcept { return w_ ? TextRef(name_ ? std::string_view(*name_) : std::string_view()) : TextRef(l2::str(m_, 1)); }
+    TextRef name() const noexcept { return TextRef(l2::str(m_, 1)); }
     Exprs partition() const noexcept;
-    Sorts order() const noexcept { return w_ ? Sorts(w_->order) : Sorts(l2::seq(m_, 4)); }
-    ast::FrameMode mode() const noexcept { return w_ ? w_->mode : ast::FrameMode(l2::num<uint8_t>(m_, 5, 0)); }
+    Sorts order() const noexcept { return Sorts(l2::seq(m_, 4)); }
+    ast::FrameMode mode() const noexcept { return ast::FrameMode(l2::num<uint8_t>(m_, 5, 0)); }
     Bound start() const noexcept { return bound(true); }
     Bound end() const noexcept { return bound(false); }
-    char exclude() const noexcept { return w_ ? w_->exclude : char(l2::num<uint8_t>(m_, 8, 0)); }
-    bool between() const noexcept { return w_ ? w_->between : l2::has(m_, 9); }
-    TextRef ref() const noexcept { return w_ ? TextRef(w_->ref) : TextRef(l2::str(m_, 2)); }
-    bool bare() const noexcept { return w_ ? w_->bare : l2::has(m_, 10); }
-    ast::Pos pos() const noexcept { return w_ ? w_->pos : l2::num<uint32_t>(m_, l2::Pos, 0); }
+    char exclude() const noexcept { return char(l2::num<uint8_t>(m_, 8, 0)); }
+    bool between() const noexcept { return l2::has(m_, 9); }
+    TextRef ref() const noexcept { return TextRef(l2::str(m_, 2)); }
+    bool bare() const noexcept { return l2::has(m_, 10); }
+    ast::Pos pos() const noexcept { return l2::num<uint32_t>(m_, l2::Pos, 0); }
 
     // The window as an ast::WindowDef (the binder's resolution makes new ones of it): an
     // L2 item's expressions the handles they are, `doc` keeping them (none: borrowed, the
     // statement's document outlives it).
     ast::WindowDef def(const std::shared_ptr<const void>& doc = nullptr) const;
-    bool is_l2() const noexcept { return !w_ && !m_.is_null(); }
-    const ast::WindowDef& ast() const noexcept { return *w_; }
+    bool is_l2() const noexcept { return !m_.is_null(); }
 
 private:
     Bound bound(bool start) const noexcept
     {
-        if (w_) {
-            const ast::FrameBound& b = start ? w_->start : w_->end;
-            return Bound{b.kind, ExprRef(b.n), b.pos};
-        }
         const uint8_t k = start ? 6 : 7;
         if (!l2::has(m_, k)) return Bound{start ? ast::BoundKind::unbounded_preceding : ast::BoundKind::current, ExprRef(), 0};
         const l2::Map b = l2::child(m_, k);
@@ -196,65 +181,49 @@ private:
                      l2::num<uint32_t>(b, l2::Pos, 0)};
     }
 
-    const ast::WindowDef* w_{};
-    const std::string* name_{};
     l2::Map m_{};
 };
-using Windows = RefList<std::pair<std::string, std::shared_ptr<ast::WindowDef>>, WindowRef>;
+using Windows = RefList<WindowRef>;
 
 class ItemRef {
 public:
-    ItemRef(const ast::SelectItem& i) noexcept: i_(&i) {}
     static ItemRef of_l2(l2::Map m) noexcept { return ItemRef(m); }
     void operator&() const = delete("an ItemRef's identity is id(), not its address");
-    ExprRef expr() const noexcept { return i_ ? ExprRef(i_->expr) : (l2::has(m_, 1) ? ExprRef::of_l2(l2::child(m_, 1)) : ExprRef()); }
-    TextRef alias() const noexcept { return i_ ? TextRef(i_->alias) : TextRef(l2::str(m_, 2)); }
-    bool star() const noexcept { return i_ ? i_->star : l2::has(m_, 3); }
-    TextRef star_qual() const noexcept { return i_ ? TextRef(i_->star_qual) : TextRef(l2::str(m_, 4)); }
-    ast::Pos pos() const noexcept { return i_ ? i_->pos : l2::num<uint32_t>(m_, l2::Pos, 0); }
+    ExprRef expr() const noexcept { return (l2::has(m_, 1) ? ExprRef::of_l2(l2::child(m_, 1)) : ExprRef()); }
+    TextRef alias() const noexcept { return TextRef(l2::str(m_, 2)); }
+    bool star() const noexcept { return l2::has(m_, 3); }
+    TextRef star_qual() const noexcept { return TextRef(l2::str(m_, 4)); }
+    ast::Pos pos() const noexcept { return l2::num<uint32_t>(m_, l2::Pos, 0); }
     // Identity: the binder's record keys a star by it.
-    const void* id() const noexcept { return i_ ? static_cast<const void*>(i_) : static_cast<const void*>(m_.ptr()); }
-    const ast::SelectItem& ast() const noexcept { return *i_; }
+    const void* id() const noexcept { return static_cast<const void*>(m_.ptr()); }
 
 private:
     explicit ItemRef(l2::Map m) noexcept: m_(m) {}
-    const ast::SelectItem* i_{};
     l2::Map m_{};
 };
 
 class CteRef {
 public:
-    CteRef(const ast::Cte& c) noexcept: c_(&c) {}
     static CteRef of_l2(l2::Map m) noexcept { return CteRef(m); }
     void operator&() const = delete("a CteRef's identity is id(), not its address");
-    TextRef name() const noexcept { return c_ ? TextRef(c_->name) : TextRef(l2::str(m_, 1)); }
-    NameRefs cols() const noexcept { return c_ ? NameRefs(c_->cols) : NameRefs(l2::seq(m_, 2)); }
+    TextRef name() const noexcept { return TextRef(l2::str(m_, 1)); }
+    NameRefs cols() const noexcept { return NameRefs(l2::seq(m_, 2)); }
     QueryRef query() const noexcept;
-    // G6's: the AST's until B4 (an L2 WITH query has none).
-    const std::shared_ptr<ast::Draft>& dml() const noexcept
-    {
-        static const std::shared_ptr<ast::Draft> none;
-        return c_ ? c_->dml : none;
-    }
     // B4b: its statement read as DML (dml_ref.hpp's); none for a query.
     DmlRef stmt() const noexcept;
     // A data-modifying WITH query: the AST's statement, or L2's mark of a nested one (B2c4c).
-    bool modifies() const noexcept { return c_ ? (c_->dml || c_->modifies) : l2::has(m_, 4); }
-    ast::Pos pos() const noexcept { return c_ ? c_->pos : l2::num<uint32_t>(m_, l2::Pos, 0); }
-    const void* id() const noexcept { return c_ ? static_cast<const void*>(c_) : static_cast<const void*>(m_.ptr()); }
-    const ast::Cte& ast() const noexcept { return *c_; }
+    bool modifies() const noexcept { return l2::has(m_, 4); }
+    ast::Pos pos() const noexcept { return l2::num<uint32_t>(m_, l2::Pos, 0); }
+    const void* id() const noexcept { return static_cast<const void*>(m_.ptr()); }
 
 private:
     explicit CteRef(l2::Map m) noexcept: m_(m) {}
-    const ast::Cte* c_{};
     l2::Map m_{};
 };
 
 class RangeRef {
 public:
     RangeRef() = default;
-    RangeRef(const ast::TableRef& t) noexcept: t_(&t) {}
-    RangeRef(const ast::TableRefP& t) noexcept: t_(t.get()) {}
     static RangeRef of_l2(l2::Map m) noexcept
     {
         RangeRef r;
@@ -262,15 +231,14 @@ public:
         return r;
     }
 
-    explicit operator bool() const noexcept { return t_ != nullptr || !m_.is_null(); }
+    explicit operator bool() const noexcept { return !m_.is_null(); }
     void operator&() const = delete("a RangeRef's identity is id(), not its address");
-    const void* id() const noexcept { return t_ ? static_cast<const void*>(t_) : static_cast<const void*>(m_.ptr()); }
+    const void* id() const noexcept { return static_cast<const void*>(m_.ptr()); }
     friend bool operator==(RangeRef a, RangeRef b) noexcept { return a.id() == b.id(); }
-    bool is_l2() const noexcept { return !t_ && !m_.is_null(); }
+    bool is_l2() const noexcept { return !m_.is_null(); }
 
     ast::TableRef::K kind() const noexcept
     {
-        if (t_) [[likely]] return t_->kind;
         switch (code()) {
             case l2::code::QueryRange: return ast::TableRef::K::subquery;
             case l2::code::JoinRange: return ast::TableRef::K::join;
@@ -279,11 +247,10 @@ public:
             default: return ast::TableRef::K::table;
         }
     }
-    ast::Pos pos() const noexcept { return t_ ? t_->pos : l2::num<uint32_t>(m_, l2::Pos, 0); }
-    ast::Pos name_end() const noexcept { return t_ ? t_->name_end : l2::num<uint32_t>(m_, 42, 0); }
+    ast::Pos pos() const noexcept { return l2::num<uint32_t>(m_, l2::Pos, 0); }
+    ast::Pos name_end() const noexcept { return l2::num<uint32_t>(m_, 42, 0); }
     TextRef schema() const noexcept
     {
-        if (t_) [[likely]] return std::string_view(t_->schema);
         switch (code()) {
             case l2::code::RelName: return l2::str(m_, 1);
             case l2::code::FuncRange: return l2::str(m_, 7);
@@ -292,7 +259,6 @@ public:
     }
     TextRef name() const noexcept
     {
-        if (t_) [[likely]] return std::string_view(t_->name);
         switch (code()) {
             case l2::code::RelName: return l2::str(m_, 2);
             case l2::code::FuncRange: return l2::str(l2::child(m_, 1), 1);
@@ -300,26 +266,23 @@ public:
             default: return std::string_view();
         }
     }
-    TextRef alias() const noexcept { return t_ ? TextRef(t_->alias) : TextRef(l2::str(m_, alias_key())); }
-    NameRefs col_aliases() const noexcept { return t_ ? NameRefs(t_->col_aliases) : NameRefs(l2::seq(m_, alias_key() + 1)); }
+    TextRef alias() const noexcept { return TextRef(l2::str(m_, alias_key())); }
+    NameRefs col_aliases() const noexcept { return NameRefs(l2::seq(m_, alias_key() + 1)); }
     QueryRef query() const noexcept;
-    ast::JoinKind join() const noexcept { return t_ ? t_->join : ast::JoinKind(code() == l2::code::JoinRange ? l2::num<uint8_t>(m_, 1, 0) : 0); }
-    RangeRef left() const noexcept { return t_ ? RangeRef(t_->left) : join_side(2); }
-    RangeRef right() const noexcept { return t_ ? RangeRef(t_->right) : join_side(3); }
+    ast::JoinKind join() const noexcept { return ast::JoinKind(code() == l2::code::JoinRange ? l2::num<uint8_t>(m_, 1, 0) : 0); }
+    RangeRef left() const noexcept { return join_side(2); }
+    RangeRef right() const noexcept { return join_side(3); }
     ExprRef on() const noexcept
     {
-        if (t_) [[likely]] return t_->on;
         return code() == l2::code::JoinRange && l2::has(m_, 4) ? ExprRef::of_l2(l2::child(m_, 4)) : ExprRef();
     }
     NameRefs using_cols() const noexcept
     {
-        if (t_) [[likely]] return NameRefs(t_->using_cols);
         return code() == l2::code::JoinRange ? NameRefs(l2::seq(m_, 5)) : NameRefs();
     }
-    bool natural() const noexcept { return t_ ? t_->natural : code() == l2::code::JoinRange && l2::has(m_, 6); }
+    bool natural() const noexcept { return code() == l2::code::JoinRange && l2::has(m_, 6); }
     bool lateral() const noexcept
     {
-        if (t_) [[likely]] return t_->lateral;
         switch (code()) {
             case l2::code::QueryRange: return l2::has(m_, 4);
             case l2::code::FuncRange: return l2::has(m_, 8);
@@ -328,33 +291,28 @@ public:
     }
     ExprRef::Args args() const noexcept
     {
-        if (t_) [[likely]] return ExprRef::Args(t_->args);
         return ExprRef::Args(std::initializer_list<l2::Map>{}, code() == l2::code::FuncRange ? l2::seq(l2::child(m_, 1), 2) : logos::writ::ArrayRef());
     }
     NameRefs arg_names() const noexcept
     {
-        if (t_) [[likely]] return NameRefs(t_->arg_names);
         return code() == l2::code::FuncRange ? NameRefs(l2::seq(l2::child(m_, 1), 5)) : NameRefs();
     }
     std::vector<ast::Pos> arg_name_pos() const;
     int variadic() const noexcept
     {
-        if (t_) [[likely]] return t_->variadic;
         return code() == l2::code::FuncRange ? l2::num<int32_t>(l2::child(m_, 1), 6, -1) : -1;
     }
-    bool ordinality() const noexcept { return t_ ? t_->ordinality : code() == l2::code::FuncRange && l2::has(m_, 6); }
-    bool only() const noexcept { return t_ ? t_->only : code() == l2::code::RelName && l2::has(m_, 5); }
+    bool ordinality() const noexcept { return code() == l2::code::FuncRange && l2::has(m_, 6); }
+    bool only() const noexcept { return code() == l2::code::RelName && l2::has(m_, 5); }
     // JSON_TABLE's (J4.3): an AST range's, or one made of an L2 JsonTableRange (B3d4; its
     // expressions the items they are, `doc` keeping their document; a column's function an
     // AST node, its holes put back). Hold the pointer.
-    bool has_jtable() const noexcept { return t_ ? bool(t_->jtable) : code() == l2::code::JsonTableRange; }
+    bool has_jtable() const noexcept { return code() == l2::code::JsonTableRange; }
     std::shared_ptr<ast::JsonTable> jtable(const std::shared_ptr<const void>& doc = nullptr) const;
     std::vector<ast::TableRef::ColDef> col_defs() const;
-    bool has_col_defs() const noexcept { return t_ ? t_->has_col_defs : code() == l2::code::FuncRange && l2::has(m_, 5); }
-    ast::Pos col_defs_pos() const noexcept { return t_ ? t_->col_defs_pos : (code() == l2::code::FuncRange ? l2::num<uint32_t>(m_, 43, 0) : 0); }
+    bool has_col_defs() const noexcept { return code() == l2::code::FuncRange && l2::has(m_, 5); }
+    ast::Pos col_defs_pos() const noexcept { return (code() == l2::code::FuncRange ? l2::num<uint32_t>(m_, 43, 0) : 0); }
 
-    // B3a–B3d's way to what has not moved (an AST range's alone).
-    const ast::TableRef& ast() const noexcept { return *t_; }
 
 private:
     uint64_t code() const noexcept { return m_.schema_type_code(); }
@@ -370,17 +328,14 @@ private:
     }
     RangeRef join_side(uint8_t k) const noexcept { return code() == l2::code::JoinRange ? of_l2(l2::child(m_, k)) : RangeRef(); }
 
-    const ast::TableRef* t_{};
     l2::Map m_{};
 };
-using Ranges = RefList<ast::TableRefP, RangeRef>;
-using ExprRows = RefList<std::vector<ExprH>, ExprRef::Args>;
+using Ranges = RefList<RangeRef>;
+using ExprRows = RefList<ExprRef::Args>;
 
 class QueryRef {
 public:
     QueryRef() = default;
-    QueryRef(const ast::Query& q) noexcept: q_(&q) {}   // implicit: what has not moved passes an ast::Query
-    QueryRef(const ast::QueryP& q) noexcept: q_(q.get()) {}
     static QueryRef of_l2(l2::Map m) noexcept
     {
         QueryRef r;
@@ -388,65 +343,59 @@ public:
         return r;
     }
 
-    explicit operator bool() const noexcept { return q_ != nullptr || !m_.is_null(); }
+    explicit operator bool() const noexcept { return !m_.is_null(); }
     void operator&() const = delete("a QueryRef's identity is id(), not its address");
     // Identity: the binder's record keys a query's outputs by it.
-    const void* id() const noexcept { return q_ ? static_cast<const void*>(q_) : static_cast<const void*>(m_.ptr()); }
+    const void* id() const noexcept { return static_cast<const void*>(m_.ptr()); }
     friend bool operator==(QueryRef a, QueryRef b) noexcept { return a.id() == b.id(); }
-    bool is_l2() const noexcept { return !q_ && !m_.is_null(); }
+    bool is_l2() const noexcept { return !m_.is_null(); }
     l2::Map l2_map() const noexcept { return m_; }
 
-    ast::SetOp op() const noexcept { return q_ ? q_->op : ast::SetOp(l2::num<uint8_t>(m_, 3, 0)); }
-    bool all() const noexcept { return q_ ? q_->all : l2::has(m_, 4); }
-    QueryRef left() const noexcept { return q_ ? QueryRef(q_->left) : opt(5); }
-    QueryRef right() const noexcept { return q_ ? QueryRef(q_->right) : opt(6); }
-    bool is_values() const noexcept { return q_ ? q_->is_values : l2::has(m_, 7); }
-    ExprRows values() const noexcept { return q_ ? ExprRows(q_->values) : ExprRows(l2::seq(m_, 7)); }
-    bool distinct() const noexcept { return q_ ? q_->distinct : l2::has(m_, 8); }
-    Exprs distinct_on() const noexcept { return q_ ? Exprs(q_->distinct_on) : Exprs(std::initializer_list<l2::Map>{}, l2::seq(m_, 9)); }
-    RefList<ast::SelectItem, ItemRef> items() const noexcept
+    ast::SetOp op() const noexcept { return ast::SetOp(l2::num<uint8_t>(m_, 3, 0)); }
+    bool all() const noexcept { return l2::has(m_, 4); }
+    QueryRef left() const noexcept { return opt(5); }
+    QueryRef right() const noexcept { return opt(6); }
+    bool is_values() const noexcept { return l2::has(m_, 7); }
+    ExprRows values() const noexcept { return ExprRows(l2::seq(m_, 7)); }
+    bool distinct() const noexcept { return l2::has(m_, 8); }
+    Exprs distinct_on() const noexcept { return Exprs(std::initializer_list<l2::Map>{}, l2::seq(m_, 9)); }
+    RefList<ItemRef> items() const noexcept
     {
-        return q_ ? RefList<ast::SelectItem, ItemRef>(q_->items) : RefList<ast::SelectItem, ItemRef>(l2::seq(m_, 22));
+        return RefList<ItemRef>(l2::seq(m_, 22));
     }
-    Ranges from() const noexcept { return q_ ? Ranges(q_->from) : Ranges(l2::seq(m_, 11)); }
-    ExprRef where() const noexcept { return q_ ? ExprRef(q_->where) : expr(12); }
-    Exprs group() const noexcept { return q_ ? Exprs(q_->group) : Exprs(std::initializer_list<l2::Map>{}, l2::seq(m_, 13)); }
+    Ranges from() const noexcept { return Ranges(l2::seq(m_, 11)); }
+    ExprRef where() const noexcept { return expr(12); }
+    Exprs group() const noexcept { return Exprs(std::initializer_list<l2::Map>{}, l2::seq(m_, 13)); }
     // GROUP BY's sets of its expressions' indexes (empty: a plain GROUP BY).
     std::vector<std::vector<int>> grouping_sets() const;
-    bool has_grouping_sets() const noexcept { return q_ ? !q_->grouping_sets.empty() : l2::has(m_, 14); }
-    ExprRef having() const noexcept { return q_ ? ExprRef(q_->having) : expr(15); }
-    Windows windows() const noexcept { return q_ ? Windows(q_->windows) : Windows(l2::seq(m_, 16)); }
-    Sorts order() const noexcept { return q_ ? Sorts(q_->order) : Sorts(l2::seq(m_, 17)); }
-    ExprRef limit() const noexcept { return q_ ? ExprRef(q_->limit) : expr(18); }
-    ExprRef offset() const noexcept { return q_ ? ExprRef(q_->offset) : expr(19); }
-    bool with_ties() const noexcept { return q_ ? q_->with_ties : l2::has(m_, 20); }
-    RefList<ast::Cte, CteRef> with() const noexcept { return q_ ? RefList<ast::Cte, CteRef>(q_->with) : RefList<ast::Cte, CteRef>(l2::seq(m_, 1)); }
-    bool recursive() const noexcept { return q_ ? q_->recursive : l2::has(m_, 2); }
-    bool locking() const noexcept { return q_ ? q_->locking : l2::has(m_, 21); }
-    ast::Pos pos() const noexcept { return q_ ? q_->pos : l2::num<uint32_t>(m_, l2::Pos, 0); }
+    bool has_grouping_sets() const noexcept { return l2::has(m_, 14); }
+    ExprRef having() const noexcept { return expr(15); }
+    Windows windows() const noexcept { return Windows(l2::seq(m_, 16)); }
+    Sorts order() const noexcept { return Sorts(l2::seq(m_, 17)); }
+    ExprRef limit() const noexcept { return expr(18); }
+    ExprRef offset() const noexcept { return expr(19); }
+    bool with_ties() const noexcept { return l2::has(m_, 20); }
+    RefList<CteRef> with() const noexcept { return RefList<CteRef>(l2::seq(m_, 1)); }
+    bool recursive() const noexcept { return l2::has(m_, 2); }
+    bool locking() const noexcept { return l2::has(m_, 21); }
+    ast::Pos pos() const noexcept { return l2::num<uint32_t>(m_, l2::Pos, 0); }
 
-    // B3a–B3d's way to what has not moved (a query kept, copied or rewritten): an AST
-    // query's alone.
-    const ast::Query& ast() const noexcept { return *q_; }
 
 private:
     QueryRef opt(uint8_t k) const noexcept { return l2::has(m_, k) ? of_l2(l2::child(m_, k)) : QueryRef(); }
     ExprRef expr(uint8_t k) const noexcept { return l2::has(m_, k) ? ExprRef::of_l2(l2::child(m_, k)) : ExprRef(); }
 
-    const ast::Query* q_{};
     l2::Map m_{};
 };
 
-inline QueryRef CteRef::query() const noexcept { return c_ ? QueryRef(c_->query) : QueryRef::of_l2(l2::child(m_, 3)); }
+inline QueryRef CteRef::query() const noexcept { return QueryRef::of_l2(l2::child(m_, 3)); }
 inline QueryRef RangeRef::query() const noexcept
 {
-    if (t_) [[likely]] return t_->query;
     return code() == l2::code::QueryRange ? QueryRef::of_l2(l2::child(m_, 1)) : QueryRef();
 }
 
 inline std::vector<ast::Pos> RangeRef::arg_name_pos() const
 {
-    if (t_) [[likely]] return t_->arg_name_pos;
     std::vector<ast::Pos> r;
     if (code() != l2::code::FuncRange) return r;
     const l2::Map f = l2::child(m_, 1);
@@ -472,7 +421,6 @@ inline ast::TypeName type_name_of_l2(l2::Map t)
 
 inline std::vector<ast::TableRef::ColDef> RangeRef::col_defs() const
 {
-    if (t_) [[likely]] return t_->col_defs;
     std::vector<ast::TableRef::ColDef> r;
     if (code() != l2::code::FuncRange) return r;
     const auto ds = l2::seq(m_, 5);
@@ -485,7 +433,6 @@ inline std::vector<ast::TableRef::ColDef> RangeRef::col_defs() const
 
 inline std::vector<std::vector<int>> QueryRef::grouping_sets() const
 {
-    if (q_) [[likely]] return q_->grouping_sets;
     std::vector<std::vector<int>> r;
     const auto gs = l2::seq(m_, 14);
     for (uint64_t i = 0; i < gs.size(); i++) {
@@ -499,12 +446,11 @@ inline std::vector<std::vector<int>> QueryRef::grouping_sets() const
 
 inline Exprs WindowRef::partition() const noexcept
 {
-    return w_ ? Exprs(w_->partition) : Exprs(std::initializer_list<l2::Map>{}, l2::seq(m_, 3));
+    return Exprs(std::initializer_list<l2::Map>{}, l2::seq(m_, 3));
 }
 
 inline ast::WindowDef WindowRef::def(const std::shared_ptr<const void>& doc) const
 {
-    if (w_) [[likely]] return *w_;
     ast::WindowDef d;
     for (ExprRef x: partition()) d.partition.push_back(operand_of(x, doc));
     for (const SortRef o: order()) d.order.push_back(ast::OrderItem{operand_of(o.expr(), doc), o.desc(), o.nulls()});
@@ -547,7 +493,6 @@ inline std::vector<ast::OrderItem> sorts_ast(Sorts xs, const std::shared_ptr<con
 inline ast::TableRefP range_ast(RangeRef t, const std::shared_ptr<const void>& doc)
 {
     if (!t) return nullptr;
-    if (!t.is_l2()) return ast::TableRefP(ast::TableRefP{}, const_cast<ast::TableRef*>(&t.ast()));   // aliasing, owning nothing
     auto r = std::make_shared<ast::TableRef>();
     r->kind = t.kind();
     r->pos = t.pos();
@@ -580,7 +525,6 @@ inline ast::TableRefP range_ast(RangeRef t, const std::shared_ptr<const void>& d
 inline ast::QueryP query_ast(QueryRef q, const std::shared_ptr<const void>& doc)
 {
     if (!q) return nullptr;
-    if (!q.is_l2()) return ast::QueryP(ast::QueryP{}, const_cast<ast::Query*>(&q.ast()));   // aliasing, owning nothing
     auto r = std::make_shared<ast::Query>();
     r->op = q.op();
     r->all = q.all();
@@ -708,7 +652,6 @@ class QueryH {
 public:
     QueryH() = default;
     QueryH(std::nullptr_t) noexcept {}
-    QueryH(ast::QueryP q) noexcept: p_(std::move(q)), r_(p_) {}   // implicit: a maker's query
     static QueryH l2(std::shared_ptr<const void> doc, QueryRef q) noexcept
     {
         QueryH h;
@@ -716,16 +659,8 @@ public:
         h.r_ = q;
         return h;
     }
-    QueryH& operator=(ast::QueryP q) noexcept
-    {
-        p_ = std::move(q);
-        r_ = QueryRef(p_);
-        doc_.reset();
-        return *this;
-    }
     QueryH& operator=(std::nullptr_t) noexcept
     {
-        p_.reset();
         r_ = QueryRef();
         doc_.reset();
         return *this;
@@ -736,21 +671,12 @@ public:
     const QueryRef* operator->() const noexcept { return std::addressof(r_); }
     operator QueryRef() const noexcept { return r_; }
     QueryRef ref() const noexcept { return r_; }
-    // An L2 query's document (none: an AST's).
+    // Its query's document (none: a query of a document another keeps).
     const std::shared_ptr<const void>& doc() const noexcept { return doc_; }
 
-    // The query's reading stays the L2 one (its nodes' identities, what a binder's record
-    // keys): the AST made is a copy beside it, its expressions the same handles.
-    const ast::QueryP& ast() const
-    {
-        if (!p_ && r_.is_l2()) [[unlikely]] p_ = query_ast(r_, doc_);
-        return p_;
-    }
-    operator const ast::QueryP&() const = delete("B3d2: read a statement's query as a QueryRef (*, ->); ast() only for a maker");
-    const ast::Query* get() const = delete("B3d2: a QueryH is an L2 query or an AST: ->id() for its identity, ast() for an AST");
+    const ast::Query* get() const = delete("B3d2: ->id() for a QueryH's identity");
 
 private:
-    mutable ast::QueryP p_;
     QueryRef r_;
     std::shared_ptr<const void> doc_;
 };
@@ -779,7 +705,6 @@ inline std::vector<ast::JsonTableCol> json_table_cols_of_l2(logos::writ::ArrayRe
 
 inline std::shared_ptr<ast::JsonTable> RangeRef::jtable(const std::shared_ptr<const void>& doc) const
 {
-    if (t_) [[likely]] return t_->jtable;
     if (code() != l2::code::JsonTableRange) return nullptr;
     auto jt = std::make_shared<ast::JsonTable>();
     jt->context = operand_of(ExprRef::of_l2(l2::child(m_, 1)), doc);

@@ -1690,7 +1690,8 @@ Expected<void> run_rename(Prepared& p, [[maybe_unused]] Ctx& ctx)
                     return sql_error("XX000", std::format("policy {}: its expression renamed is not one: {}", pol.name, *r));
                 }
                 *text = *r;
-                *expr = statement_query(*stmts[0]).ast()->items[0].expr;
+                const QueryH sq = statement_query(*stmts[0]);   // B6e3: its item's, the parse's document kept
+                *expr = ExprH::l2(stmts[0]->item.doc, sq->items()[0].expr());
                 any = true;
             }
             if (any) changed.emplace_back(rel_key(t->schema, t->name), std::move(n));

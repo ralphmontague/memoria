@@ -457,7 +457,7 @@ Expected<void> prepare_ctes(Prepared& p, std::vector<CteRef> with, bool recursiv
         auto np = std::make_shared<Prepared>();
         np->engine = p.engine;
         // B6b: a parse's draft written (a MERGE's join, a draft of an item, is skipped above)
-        np->stmt = with[i].dml() ? written(with[i].dml()) : dml_stmt(stmt, doc);
+        np->stmt = dml_stmt(stmt, doc);
         np->text = p.text;
         np->declared = p.param_types;
         np->param_types = p.param_types;
@@ -3807,7 +3807,6 @@ Expected<void> run_merge(Prepared& p, Ctx& ctx)
                     }
                     if (ns->cols.empty()) ns->cols.clear();
                 }
-                ns->query = sel;
                 if (ns->cols.empty() && !sel->items.empty()) return sql_error("XX000", "MERGE: no columns");
                 LOGOS_TRY(ns->returning, returning(w, true));
                 if (!ns->returning.empty()) {
@@ -3820,6 +3819,8 @@ Expected<void> run_merge(Prepared& p, Ctx& ctx)
                     ns->merge_pass = scols.size();
                     ns->merge_pass_qual = sq;
                 }
+                ns->query = written_query(*sel);   // B6e3: a draft's query is L2's (sel complete)
+                if (!ns->query) return sql_error("XX000", "MERGE: an action's query is not held by L2");
             }
             else {
                 ns->kind = w.action() == 'u' ? SK::update : SK::delete_;

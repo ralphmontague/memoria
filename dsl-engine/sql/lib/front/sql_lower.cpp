@@ -840,13 +840,17 @@ private:
         s->item = StmtH{m->idl_map().borrow(), w_.document()};
     }
 
-    // B3d3: a statement's query as an L2 item of the statement's document (L2 on and
-    // holding it: its expressions items already), else its AST.
+    // B3d3: a statement's query as an L2 item of the statement's document (its
+    // expressions items already). B6e3: a query L2 does not hold is the lowering's error
+    // (a draft's query is L2's).
     QueryH stmt_query(QueryP q)
     {
-        if (!q || !l2_ || !w_.document()) return q;
-        if (auto m = w_.query(*q, true)) return QueryH::l2(w_.document(), QueryRef::of_l2(m->idl_map_.borrow()));
-        return q;
+        if (!q) return {};
+        if (l2_ && w_.document()) {
+            if (auto m = w_.query(*q, true)) return QueryH::l2(w_.document(), QueryRef::of_l2(m->idl_map_.borrow()));
+        }
+        lowering_error("XX000", "the statement's query's L2 form could not be written", q->pos);
+        return {};
     }
     // B3d3b: a statement's query (EXPLAIN's, CREATE VIEW's, CREATE TABLE ... AS's,
     // DECLARE's), written as an L2 item.
@@ -4019,7 +4023,7 @@ private:
                     SelectItem it;
                     it.expr = expr(get(x, T::VALUE));
                     q->items.push_back(std::move(it));
-                    r->query = std::move(q);
+                    r->query = stmt_query(std::move(q));
                     f.atomic.push_back(std::move(r));
                     continue;
                 }

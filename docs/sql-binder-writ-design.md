@@ -1,6 +1,6 @@
 # The binder reads Writ (M4)
 
-Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e, B3f1, B3f2, B2c4a, B2c4b, B2c4c1, B2c4c2, B2c4d, B4a, B4b, B4c, B4d, B4e, B5a, B5b, B5c, B5d, B5e1, B5e2, B5f, B5g1, B5g2, B5g3, B6a, B6b, B6c, B6d, B6e1, B6e2 built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
+Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e, B3f1, B3f2, B2c4a, B2c4b, B2c4c1, B2c4c2, B2c4d, B4a, B4b, B4c, B4d, B4e, B5a, B5b, B5c, B5d, B5e1, B5e2, B5f, B5g1, B5g2, B5g3, B6a, B6b, B6c, B6d, B6e1, B6e2, B6e3a built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
 (section 3): `sql_lower` becomes the normaliser (Writ to Writ), the binder reads L2 and
 writes L3, and `ast.hpp` is removed. The decisions below were made under the standing
 instruction to choose by the recommendations; nothing is built yet.
@@ -130,6 +130,8 @@ object's tree goes through a third (L3) and back. M4's exit: one tree per parse,
 | B6e1 | **The readers' values out of `ast.hpp`** (planned 2026-12-24): `memoria/sql/kinds.hpp` (a place, a type's name, the expressions', literals', joins', set operations' and frames' kinds, a trigger's events, LIKE's options) and `memoria/sql/defs.hpp` (what a reader returns by value: a column's, a check's, a key's, a partition's, a sequence's, a role's, a privilege's, a function's, a trigger's, a policy's definition, a cursor's, a FETCH's), in `sql::`; the `ast::` names aliases until B6e4. | `ast.hpp` the AST's alone; the suite |
 | B6e2 | **The engine's makers write L2**: `dml.cpp`'s rewritten statements and queries, `ExprBuilder`'s nodes, `l3.cpp`'s, `json.cpp`'s and `partitions.cpp`'s made queries are written by a deep writer (as `written` is) and read as items; the binder's AST copies (`query_ast`: `View::query`, `cte_main`, B3e's rewrites) become documents. | no reader made over an AST outside `lib/front` and `lib/ir`; D6 |
 | B6e3 | **The readers lose their AST halves** (`ExprRef`'s node, `QueryRef`'s, `RangeRef`'s, `CteRef`'s, `DmlRef`'s draft); `ast::Expr`, `Query`, `TableRef`, `Cte` and `Draft` move to `lib/ir` as the writer's input, the parse's alone. | readers of L2 alone; D6 |
+| B6e3a | **The readers L2's alone** (planned 2026-12-24): `QueryRef`, `RangeRef`, `CteRef`, `ItemRef`, `SortRef`, `WindowRef`, `SetRef`, `ConflictRef`, `WhenRef` and `RefList` read an L2 item only; `DmlRef` of a draft deleted (a draft is written, its item read); `QueryH` holds an L2 query only (`ast()` gone: `query_ast` makes an AST of one). | no reader over an AST; D6 |
+| B6e3b | **The AST the writer's input in `lib/ir`**: `ast::Expr`, `Query`, `TableRef`, `Cte`, `Draft` and the bridges (`query_ast`, `range_ast`, `dml_value`, ...) out of the public headers. | the public headers name no AST node |
 | B6e4 | **`ast.hpp` deleted**: the aliases go, `sql::Stmt` (kind, text, place, item) in `statement.hpp`. | `ast.hpp` gone |
 
 **B0 as built (2026-12-23).** `sql_bench`'s probes `prepare-point`, `prepare-insert`,
@@ -642,6 +644,21 @@ own AST halves but the drafts' queries (`Draft::query`, the writer's input: B6e3
 (D6): insert 44.21, point 125.28, join3 513.56, ddl 820.69, update 70.44, view 224.92 M;
 the paths changed (UPDATE ... FROM, MERGE, data-modifying WITH, printing a definition) have
 no probe and now write their made queries once more.
+
+**B6e3a as built (2026-12-24).** The readers of a query and of a DML statement read an L2
+item only: their AST pointers, their constructors over AST nodes and their `ast()` are gone,
+and `RefList<R>` reads an L2 sequence alone (its element type no longer names an AST
+node). `DmlRef(const Draft&)` is deleted with a message (a draft is the writer's input:
+write it, read its item); the writer takes a written draft's item as `DmlRef::of_l2`.
+`QueryH` holds an L2 query and its document, nothing else: a draft's query is L2's (the
+parse writes it in the statement's document and a query it cannot write is the lowering's
+error XX000; `dml_value` borrows its reading's; MERGE's INSERT actions write their made
+query, complete, with `written_query`), and `query_ast` makes an AST of one for a maker.
+`CteRef::dml()` is gone (a data-modifying WITH query's statement is `stmt()`, L2's). Tests:
+the L2 walker of the regression inputs enters a query by its reading (`QueryRef`) and walks
+the AST `query_ast` makes of it; B3a's test reads a query's L2 item; `HasAst<QueryH>` is
+false. Probes (D6): insert 44.18, point 125.47, join3 511.62, ddl 820.35, update 70.45,
+view 224.79 M.
 
 **B5g3 as built (2026-12-24).** `l3.logos`: `AlterStmt` (0x7A, exported), an ALTER TABLE's
 action with B5g2's parts (`ColumnSpec`, `KeySpec`, `CheckSpec`, `FkSpec`, `BoundSpec`,

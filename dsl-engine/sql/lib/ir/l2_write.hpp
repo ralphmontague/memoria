@@ -629,7 +629,7 @@ public:
                             L2_TRY(x.idl_map_.put(5, c.dml->item.m.to_anyval()));
                         }
                         else {
-                            L2_LET(st, dml(*dml_value(DmlRef(*c.dml))));
+                            L2_LET(st, dml(*dml_value(DmlRef::of_l2(c.dml->item.m))));
                             L2_TRY(x.set_stmt(st));
                         }
                     }
@@ -765,7 +765,7 @@ public:
     {
         const QueryRef r = *h;
         if (r.is_l2() && (borrows_ || r.l2_map().holder() == doc_->ctr.holder())) return r.l2_map().to_anyval();
-        const ast::QueryP q = r.is_l2() ? query_ast(r, nullptr) : h.ast();
+        const ast::QueryP q = query_ast(r, nullptr);
         if (!q) return std::nullopt;
         L2_LET(sq, query(*q));
         return sq.idl_map_.to_anyval();
@@ -1794,7 +1794,7 @@ public:
     }
     std::optional<l2w::Dml> dml(const ast::Draft& s)
     {
-        if (s.item) return dml(*dml_value(DmlRef(s)));
+        if (s.item) return dml(*dml_value(DmlRef::of_l2(s.item.m)));
         logos::writ::WritCtr& d = doc_->ctr;
         auto common = [&](auto& x) -> std::optional<bool> {
             // B4d: the target in the statement's item

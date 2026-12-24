@@ -52,10 +52,10 @@ ExprH parse(const std::string& e)
     auto stmts = parse_sql("SELECT " + e + " FROM t");
     REQUIRE(stmts);
     REQUIRE(stmts->size() == 1);
-    auto q = statement_query(*stmts->at(0)).ast();
+    const QueryH q = statement_query(*stmts->at(0));   // B6e3: its item's, the parse's document kept
     REQUIRE(q);
-    REQUIRE(q->items.size() == 1);
-    return q->items[0].expr;
+    REQUIRE(q->items().size() == 1);
+    return ExprH::l2(stmts->at(0)->item.doc, q->items()[0].expr());
 }
 
 l3::Tree tree(const std::string& e, const l3::Scope& s)
