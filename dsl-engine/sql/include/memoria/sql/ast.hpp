@@ -40,8 +40,12 @@ struct WindowDef;
 struct Query;
 struct TableRef;
 using ExprP = std::shared_ptr<Expr>;   // a maker's node; the AST holds it as an ExprH (M4 B2c1)
-using QueryP = std::shared_ptr<Query>;
-using TableRefP = std::shared_ptr<TableRef>;
+// M4 B3e: a query and a FROM item held are immutable (a maker makes a new tree: copy and
+// share); a maker's own, while it makes it, is a QueryM, a TableRefM.
+using QueryP = std::shared_ptr<const Query>;
+using TableRefP = std::shared_ptr<const TableRef>;
+using QueryM = std::shared_ptr<Query>;
+using TableRefM = std::shared_ptr<TableRef>;
 
 // A position in the statement's text: a byte offset.
 using Pos = uint32_t;

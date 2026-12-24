@@ -1,6 +1,6 @@
 # The binder reads Writ (M4)
 
-Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4 built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
+Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
 (section 3): `sql_lower` becomes the normaliser (Writ to Writ), the binder reads L2 and
 writes L3, and `ast.hpp` is removed. The decisions below were made under the standing
 instruction to choose by the recommendations; nothing is built yet.
@@ -326,6 +326,17 @@ L2. The writer's setters of an absent value (a flag false, a text empty) are not
 each removed a key it did not have. Prepare probes against B3d3b: point 129.46 → 128.59
 K, update 69.98 → 69.66 K, view 226.22 → 224.89 K, join3 519.63 → 517.77 K, insert 44.59
 → 44.35 K; against B0 −12.9%, −0.1%, −17.7%, −19.9%, +1.9%.
+
+**B3e as built (2026-12-23).** The makers already copied before they changed (the DML
+rewrites' `make_shared<ast::Query>(*q)`, G6's main query, MERGE's and UPDATE ... FROM's
+made queries, JSON_ARRAY(query)'s); the types now say so. `ast::QueryP` and
+`ast::TableRefP` hold a `const` tree; a maker's own, while it makes it, is an
+`ast::QueryM`, `ast::TableRefM` (the parse's `query`, `select`, `query_expr`, `table`,
+`json_table` return one). With the change only the parse's query lowering (13 places,
+one a test's) changed a held tree: a held query changed in place is a compile error
+(the law "B3e, a held query is not changed in place" holds it with static_asserts). The
+binder's `\x01` items are expressions, made by `ExprBuilder` (B2c3a's). Probes unchanged
+(point 128.59 K, update 69.66 K, view 224.93 K, join3 517.84 K, insert 44.36 K).
 
 **B3a1 as built (2026-12-23).** `include/memoria/sql/query_ref.hpp`: `QueryRef`,
 `RangeRef` (a FROM item), `ItemRef` (a target as written), `CteRef`, `SortRef`, over the

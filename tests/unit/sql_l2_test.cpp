@@ -890,9 +890,10 @@ TEST_CASE("sql l2: B3b, L2's query forms", "[sql][l2]")
     INFO(d.where);
     CHECK(d.query(&q, back->get()));
     // A target's place moved: the comparison says so.
-    (*back)->items[1].pos++;
+    auto moved_q = std::make_shared<ast::Query>(**back);   // B3e: a held query is immutable: a copy changed
+    moved_q->items[1].pos++;
     Diff moved;
-    CHECK(!moved.query(&q, back->get()));
+    CHECK(!moved.query(&q, moved_q.get()));
     CHECK(moved.where == "a target: alias, star or place");
 }
 
@@ -1012,6 +1013,18 @@ TEST_CASE("sql l2: B2c2c, the parse's L2 expressions read as its ASTs", "[sql][l
     CHECK(l2_queries > 5000);
     WARN(std::format("sql l2 B2c2c: {} statements, {} roots, {} nodes, {} of them L2 items; {} queries L2", stmts, roots, nodes, l2_nodes,
                      l2_queries));
+}
+
+// B3e: a query and a FROM item held are immutable; a maker changes its own (QueryM,
+// TableRefM) or a copy.
+TEST_CASE("sql l2: B3e, a held query is not changed in place", "[sql][l2]")
+{
+    static_assert(!std::is_assignable_v<decltype((std::declval<const ast::QueryP&>()->locking)), bool>);
+    static_assert(!std::is_assignable_v<decltype((std::declval<const ast::TableRefP&>()->lateral)), bool>);
+    static_assert(std::is_assignable_v<decltype((std::declval<const ast::QueryM&>()->locking)), bool>);
+    static_assert(std::is_same_v<std::remove_cvref_t<decltype(std::declval<const QueryH&>().ast())>, ast::QueryP>);
+    static_assert(std::is_convertible_v<ast::QueryM, ast::QueryP> && !std::is_convertible_v<ast::QueryP, ast::QueryM>);
+    SUCCEED();
 }
 
 // B2c2c: `?` numbered at the script's end by its place, written into its L2 item.

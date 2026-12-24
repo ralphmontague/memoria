@@ -1200,7 +1200,7 @@ private:
 
     // JSON_EXISTS, JSON_VALUE, JSON_QUERY (J4.2).
     // JSON_TABLE (J4.3): a FROM's function json_table, gram.y's checks.
-    TableRefP json_table(AnyVal n)
+    TableRefM json_table(AnyVal n)
     {
         auto t = std::make_shared<TableRef>();
         t->pos = pos(n);
@@ -1581,7 +1581,7 @@ private:
 
     // ---- queries
 
-    QueryP query(AnyVal n)
+    QueryM query(AnyVal n)   // B3e: a maker's own
     {
         // X-R10: a chain of 20000 UNIONs recursed here, unchecked, past the stack.
         if (too_deep || stack_too_deep()) [[unlikely]] {
@@ -1628,7 +1628,7 @@ private:
         return r;
     }
 
-    QueryP query_expr(AnyVal n)
+    QueryM query_expr(AnyVal n)
     {
         auto q = query(get(n, T::BODY));
         AnyVal with = get(n, T::WITH);
@@ -1672,7 +1672,7 @@ private:
         return q;
     }
 
-    QueryP select(AnyVal n)
+    QueryM select(AnyVal n)
     {
         auto q = std::make_shared<Query>();
         q->pos = pos(n);
@@ -1737,7 +1737,7 @@ private:
         }
     }
 
-    TableRefP table(AnyVal n)
+    TableRefM table(AnyVal n)
     {
         auto t = std::make_shared<TableRef>();
         t->pos = pos(n);
