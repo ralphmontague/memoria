@@ -963,7 +963,7 @@ Expected<PlanP> Binder::query(QueryRef q, Scope* parent, std::vector<BExprP>* co
     const size_t env_size = cte_env_.size();
     std::vector<std::unique_ptr<CteDef>> defs;
     for (const auto& c: q.with()) {
-        if (c.dml()) {
+        if (c.modifies()) {
             cte_env_.resize(env_size);
             return sql_error_at("0A000", "WITH clause containing a data-modifying statement must be at the top level", uint32_t(c.pos()));
         }

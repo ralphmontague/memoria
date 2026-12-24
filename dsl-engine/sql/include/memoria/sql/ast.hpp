@@ -857,6 +857,8 @@ struct Cte {
     // UPDATE, DELETE; `query` none): its RETURNING's rows.
     std::shared_ptr<struct Stmt> dml;
     Pos pos{};
+    // M4 B2c4c: a nested one read from L2 (an error, the binder's): its statement not held.
+    bool modifies{};
 };
 
 enum class SetOp: uint8_t { none, union_, intersect, except };

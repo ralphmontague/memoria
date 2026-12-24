@@ -1819,7 +1819,7 @@ Expected<void> create_table_as(Prepared& p, Ctx& ctx)
     Binder b(st, pool, pts);
     if (s.matview) {
         for (const CteRef c: s.query->with()) {
-            if (c.dml()) return sql_error("0A000", "materialized views must not use data-modifying statements in WITH");
+            if (c.modifies()) return sql_error("0A000", "materialized views must not use data-modifying statements in WITH");
         }
         b.check_populated = !s.no_data;
     }

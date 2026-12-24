@@ -559,7 +559,9 @@ public:
     // A query as written (B3b's form): its expressions the items they are (a deep
     // writer's: an AST one written); none when L2 does not hold it (a data-modifying WITH
     // query, JSON_TABLE: B3d3b's).
-    std::optional<l2w::Query> query(const ast::Query& q)
+    // B2c4c: a data-modifying WITH query: none at the top (`top`: a statement's query, its
+    // statement the AST's until B4), a mark nested (an error, the binder's).
+    std::optional<l2w::Query> query(const ast::Query& q, bool top = false)
     {
         logos::writ::WritCtr& d = doc_->ctr;
         L2_LET(n, l2w::Query::make(d));
@@ -567,15 +569,22 @@ public:
         if (!q.with.empty()) {
             L2_LET(cs, logos::idl::Seq<l2w::Cte>::make(d, q.with.size()));
             for (const auto& c: q.with) {
-                if (c.dml || !c.query) return std::nullopt;
+                const bool modifies = c.dml || c.modifies;
+                if (modifies && top) return std::nullopt;
+                if (!modifies && !c.query) return std::nullopt;
                 L2_LET(x, l2w::Cte::make(d));
                 L2_TRY(x.set_name(c.name));
                 if (!c.cols.empty()) {
                     L2_LET(ns, names(c.cols));
                     L2_TRY(x.set_cols(ns));
                 }
-                L2_LET(cq, query(*c.query));
-                L2_TRY(x.set_query(cq));
+                if (modifies) {
+                    L2_TRY(x.set_modifies(uint8_t(1)));
+                }
+                else {
+                    L2_LET(cq, query(*c.query));
+                    L2_TRY(x.set_query(cq));
+                }
                 if (c.pos) { L2_TRY(x.set_pos(uint32_t(c.pos))); }
                 L2_TRY(cs.push_back(x));
             }

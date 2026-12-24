@@ -230,6 +230,8 @@ public:
         static const std::shared_ptr<ast::Stmt> none;
         return c_ ? c_->dml : none;
     }
+    // A data-modifying WITH query: the AST's statement, or L2's mark of a nested one (B2c4c).
+    bool modifies() const noexcept { return c_ ? (c_->dml || c_->modifies) : l2::has(m_, 4); }
     ast::Pos pos() const noexcept { return c_ ? c_->pos : l2::num<uint32_t>(m_, l2::Pos, 0); }
     const void* id() const noexcept { return c_ ? static_cast<const void*>(c_) : static_cast<const void*>(m_.ptr()); }
     const ast::Cte& ast() const noexcept { return *c_; }
@@ -589,7 +591,7 @@ inline ast::QueryP query_ast(QueryRef q, const std::shared_ptr<const void>& doc)
     r->limit = operand_of(q.limit(), doc);
     r->offset = operand_of(q.offset(), doc);
     r->with_ties = q.with_ties();
-    for (const CteRef c: q.with()) r->with.push_back(ast::Cte{std::string(c.name()), c.cols().strings(), query_ast(c.query(), doc), c.dml(), c.pos()});
+    for (const CteRef c: q.with()) r->with.push_back(ast::Cte{std::string(c.name()), c.cols().strings(), query_ast(c.query(), doc), c.dml(), c.pos(), c.modifies()});
     r->recursive = q.recursive();
     r->locking = q.locking();
     r->pos = q.pos();

@@ -194,7 +194,9 @@ pub schema Item : code(0x000300000000004E) {
 // An output column: its expression and its name (the binder's: its alias, else
 // FigureColname's).
 pub schema Target : code(0x0003000000000041) { expr: WRef<Expr> = 1, name: &str = 2 }
-pub schema Cte : code(0x0003000000000042) { name: &str = 1, cols: Option<WSeq<WRef<Name>>> = 2, query: WRef<Query> = 3, pos: Option<u32> = 40 }
+// M4 B2c4c: a data-modifying WITH query nested in another query (an error, the binder's
+// 0A000) holds no query: `modifies` marks it, its statement not held (B4's).
+pub schema Cte : code(0x0003000000000042) { name: &str = 1, cols: Option<WSeq<WRef<Name>>> = 2, query: Option<WRef<Query>> = 3, modifies: Option<u8> = 4, pos: Option<u32> = 40 }
 // One of GROUP BY's grouping sets: its expressions by their numbers in group_by.
 pub schema GroupingSet : code(0x0003000000000043) { items: WSeq<WRef<Ordinal>> = 1 }
 pub schema Ordinal : code(0x0003000000000044) { n: i32 = 1 }

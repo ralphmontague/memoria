@@ -115,6 +115,7 @@ struct Roots {
     void query(const ast::Query& q)
     {
         if (on_query && depth == 0) on_query(QueryRef(q));
+        const bool top = depth == 0;
         depth++;
         struct Out {
             int& d;
@@ -136,7 +137,7 @@ struct Roots {
         expr(q.offset);
         for (const auto& c: q.with) {
             if (c.query) query(*c.query);
-            if (c.dml) stmt(*c.dml);
+            if (c.dml && top) stmt(*c.dml);   // B2c4c: a nested one's statement is L2's mark (B4's)
         }
     }
     void stmt(const ast::Stmt& s)
@@ -340,8 +341,11 @@ struct Diff {
         for (size_t i = 0; i < a->with.size(); i++) {
             const auto& x = a->with[i];
             const auto& y = b->with[i];
-            if (x.name != y.name || x.pos != y.pos || bool(x.dml) != bool(y.dml)) return fail("a WITH query's name or place");
-            if (!names(x.cols, y.cols, "a WITH query") || !query(x.query.get(), y.query.get())) return false;
+            const bool xm = x.dml || x.modifies, ym = y.dml || y.modifies;
+            if (x.name != y.name || x.pos != y.pos || xm != ym) return fail("a WITH query's name or place");
+            if (!names(x.cols, y.cols, "a WITH query")) return false;
+            if (xm) continue;   // B2c4c: a nested data-modifying one, L2's mark (its statement B4's)
+            if (!query(x.query.get(), y.query.get())) return false;
         }
         return query(a->left.get(), b->left.get()) && query(a->right.get(), b->right.get()) && exprs(a->distinct_on, b->distinct_on, "DISTINCT ON") &&
                expr(a->where.ast().get(), b->where.ast().get()) && exprs(a->group, b->group, "GROUP BY") && expr(a->having.ast().get(), b->having.ast().get()) &&
@@ -739,8 +743,10 @@ struct Alike {
         const auto ca = a.with(), cb = b.with();
         if (ca.size() != cb.size()) return fail("WITH's length");
         for (size_t i = 0; i < ca.size(); i++) {
-            if (ca[i].name() != cb[i].name() || ca[i].pos() != cb[i].pos() || bool(ca[i].dml()) != bool(cb[i].dml())) return fail("a WITH query");
-            if (!names(ca[i].cols(), cb[i].cols(), "a WITH query") || !query(ca[i].query(), cb[i].query())) return false;
+            if (ca[i].name() != cb[i].name() || ca[i].pos() != cb[i].pos() || ca[i].modifies() != cb[i].modifies()) return fail("a WITH query");
+            if (!names(ca[i].cols(), cb[i].cols(), "a WITH query")) return false;
+            if (ca[i].modifies()) continue;   // B2c4c: a nested one, L2's mark
+            if (!query(ca[i].query(), cb[i].query())) return false;
         }
         return query(a.left(), b.left()) && query(a.right(), b.right()) && exprs(a.distinct_on(), b.distinct_on(), "DISTINCT ON") &&
                expr(a.where(), b.where()) && exprs(a.group(), b.group(), "GROUP BY") && expr(a.having(), b.having()) &&

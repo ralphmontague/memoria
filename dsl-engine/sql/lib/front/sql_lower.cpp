@@ -750,7 +750,7 @@ private:
     QueryH stmt_query(QueryP q)
     {
         if (!q || !l2_ || !w_.document()) return q;
-        if (auto m = w_.query(*q)) return QueryH::l2(w_.document(), QueryRef::of_l2(m->idl_map_.borrow()));
+        if (auto m = w_.query(*q, true)) return QueryH::l2(w_.document(), QueryRef::of_l2(m->idl_map_.borrow()));
         return q;
     }
     // B3d3b: a statement's query (EXPLAIN's, CREATE VIEW's, CREATE TABLE ... AS's,

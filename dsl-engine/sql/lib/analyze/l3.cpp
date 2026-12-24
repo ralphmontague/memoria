@@ -447,7 +447,7 @@ public:
         if (!q.with().empty()) {
             LOGOS_TRY(auto cs, Seq<ir::Cte>::make(doc_, q.with().size()));
             for (const auto& c: q.with()) {
-                if (c.dml() || !c.query()) return not_held("a data-modifying WITH query");
+                if (c.modifies() || !c.query()) return not_held("a data-modifying WITH query");
                 LOGOS_TRY(auto x, ir::Cte::make(doc_));
                 LOGOS_TRY_VOID(x.set_name(c.name()));
                 if (!c.cols().empty()) {
@@ -1426,10 +1426,17 @@ public:
                 x.name = std::string(c.name());
                 if (auto ns = c.cols()) x.cols = strings(*ns);
                 x.pos = c.pos().value_or(0);
+                if (c.modifies()) {   // B2c4c: a nested data-modifying one, L2's mark
+                    x.modifies = true;
+                    q->with.push_back(std::move(x));
+                    continue;
+                }
+                const auto cq = c.query();
+                if (!cq) return sql_error("XX000", "a WITH query's query is missing");
                 // A recursive query's CTE sees itself.
-                std::vector<std::string> cols = x.cols.empty() ? outputs_of(c.query()) : x.cols;
+                std::vector<std::string> cols = x.cols.empty() ? outputs_of(*cq) : x.cols;
                 if (q->recursive) ctes_.emplace_back(x.name, cols);
-                LOGOS_TRY(x.query, query(c.query()));
+                LOGOS_TRY(x.query, query(*cq));
                 if (!q->recursive) ctes_.emplace_back(x.name, std::move(cols));
                 q->with.push_back(std::move(x));
             }
@@ -2029,7 +2036,7 @@ Expected<lw::WritCtr> l2_of(QueryRef q)
     auto w = L2Writer::deep(L2Writer::fresh());
     if (!w.document()) return sql_error("53200", "l2_of: no document");
     const ast::QueryP made = q.is_l2() ? query_ast(q, nullptr) : nullptr;
-    auto n = w.query(made ? *made : q.ast());
+    auto n = w.query(made ? *made : q.ast(), true);
     if (!n) return sql_error("0A000", "not held by L2 (a data-modifying WITH query)");
     lw::WritCtr doc = std::move(w.document()->ctr);
     doc.set_root(n->idl_map_.to_anyval());

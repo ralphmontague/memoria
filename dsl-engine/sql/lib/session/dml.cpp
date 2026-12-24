@@ -262,7 +262,7 @@ Expected<void> bind(Prepared& p)
     p.perms.clear();
     p.snapshots.clear();
     const Stmt& s = *p.stmt;
-    if (s.kind == SK::select && std::ranges::any_of(QueryRef(s.query).with(), [](const CteRef c) { return bool(c.dml()); })) {
+    if (s.kind == SK::select && std::ranges::any_of(QueryRef(s.query).with(), [](const CteRef c) { return c.modifies(); })) {
         // G6: data-modifying CTEs: the query bound without its WITH, which the
         // statement's CTEs give.
         LOGOS_TRY_VOID(prepare_ctes(p, s.query.ast()->with, s.query->recursive()));   // G6's: the AST's until B4

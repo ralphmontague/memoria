@@ -86,7 +86,7 @@ public:
             r += q.recursive() ? "WITH RECURSIVE " : "WITH ";
             for (size_t i = 0; i < q.with().size(); i++) {
                 const CteRef c = q.with()[i];
-                if (c.dml() || !c.query()) return not_printed("a data-modifying WITH query");
+                if (c.modifies() || !c.query()) return not_printed("a data-modifying WITH query");
                 if (i) r += ", ";
                 r += ident(c.name());
                 if (!c.cols().empty()) r += "(" + names(c.cols()) + ")";

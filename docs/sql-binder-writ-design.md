@@ -1,6 +1,6 @@
 # The binder reads Writ (M4)
 
-Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e, B3f1, B3f2, B2c4a, B2c4b built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
+Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e, B3f1, B3f2, B2c4a, B2c4b, B2c4c1 built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
 (section 3): `sql_lower` becomes the normaliser (Writ to Writ), the binder reads L2 and
 writes L3, and `ast.hpp` is removed. The decisions below were made under the standing
 instruction to choose by the recommendations; nothing is built yet.
@@ -86,7 +86,8 @@ object's tree goes through a third (L3) and back. M4's exit: one tree per parse,
 | B2c4 | **`ast::Expr` goes**, and `ExprRef`'s other half; resolutions go into the tree, the printers read them. After B3: an `ast::Expr` holds a query, a window, an aggregate's ORDER BY and SQL/JSON until L2 holds them (decided 2026-12-23). | B2's row above |
 | B2c4a | **Every statement's expressions L2**: the parse's L2 scope is the script's, a document a statement (DDL's, CALL's, SET's, ON CONFLICT's, PL/pgSQL's statements too). | the suites as before; `prepare-ddl` stated |
 | B2c4b | **The parse's AST edits go**: a stored expression's text (`src`, L2's key 46), a row's operands split, a field assignment, a position moved: written into the L2 item or made of handles, not `ExprH::ast()`'s copy. | no `.ast()` in `sql_lower.cpp` on an L2 node (the AST's while `lower_writes_l2` can be off, B2c4f's) |
-| B2c4c | **`ExprH` an L2 node's handle**, after B4d: its AST half goes (`ExprH(ExprP)`, `ast()`, `made_ast`, `make_ast`, `held()`'s aliasing); `lower_writes_l2` and the law that compared the two lowerings go; a writer's failure is out of memory (it terminates); an operand of a document the writer does not keep is copied. The laws compare `ExprRef`s. | no `shared_ptr<ast::Expr>` |
+| B2c4c1 | **A nested data-modifying WITH query L2's**: a `Cte` item's mark (`modifies`, key 4; no query, its statement not held), read as `CteRef::modifies()`; the binder's 0A000 from it. A statement's own WITH with one stays the AST's (`L2Writer::query`'s `top`), B4's. | every expression of the corpus an L2 item (B1's, B2c2c's laws) |
+| B2c4c2 | **`ExprH` an L2 node's handle**: its AST half goes (`ExprH(ExprP)`, `ast()`, `made_ast`, `make_ast`, `held()`'s aliasing); `lower_writes_l2` and the law that compared the two lowerings go; a writer's failure is out of memory (it terminates); an operand of a document the writer does not keep is copied. The laws compare `ExprRef`s. | no `shared_ptr<ast::Expr>` |
 | B2c4d | **`ExprRef` an L2 node's reading**: its AST branches go from every accessor. | the probes stated |
 | B2c4e | **`ast::Expr` goes**: what is left of it is the writers' input on the stack (the parse's `Node`, `ExprBuilder`'s, `make_node`'s); it moves to sql-ir as `L2Writer`'s, with B6. | no `ast::Expr` |
 
@@ -106,7 +107,7 @@ object's tree goes through a third (L3) and back. M4's exit: one tree per parse,
 | B4a | **`DmlRef`, a DML statement's reading** over the AST (B3a's way): INSERT's, UPDATE's, DELETE's and MERGE's target, columns, source, SET items, FROM, WHERE, ON CONFLICT, RETURNING, MERGE's WHEN clauses; `CteRef::dml()`. The binder and `dml.cpp` read it. | no DML field of `ast::Stmt` read in `lib/session/dml.cpp` but by `DmlRef` |
 | B4b | **L2's DML forms** (`l3.logos`: `Insert`, `Update`, `Delete`, `Merge`, a SET item, ON CONFLICT, a WHEN clause; a `Cte`'s data-modifying statement), `L2Writer`'s, and their law: every DML statement of the corpus reads back as itself. | the law green |
 | B4c | **`DmlRef` reads L2.** | the law over `DmlRef` |
-| B4d | **The parse writes DML as L2**, a data-modifying WITH query included (`Stmt` holds a `DmlH`); B2c4c follows. | no expression L2 does not hold (B1's law) |
+| B4d | **The parse writes DML as L2**, a statement's data-modifying WITH query included (`Stmt` holds a `DmlH`). | no DML statement held as an AST |
 | B5 | **DDL by family**, a commit each: tables and constraints, indexes, types and domains, functions and triggers, roles and grants, the rest. | no `ast::` in `lib/session/`, `lib/storage/` |
 | B6 | **The session API.** msqld and msql ask a prepared statement what they need (its kind, its parameters' types, its result's columns, whether it is a transaction's statement) instead of reading `ast::`. `ast.hpp` is deleted. | `ast.hpp` gone; one tree per parse |
 
@@ -389,13 +390,23 @@ side member on `ExprH` (tried first) cost every probe 0.6–1.0 % (ExprH copied 
 the key costs nothing. `prepare-ddl` 777.30 → 750.51 K (−3.4 %); point 129.05 K, update
 69.94 K, view 227.79 K, join3 519.50 K, insert 44.54 K (+0.3–0.45 %, a build's spread).
 
-**B2c4's order changed (decided 2026-12-23).** The builder, the stored trees' reader and
-the session's handlers write L2 already (B2c3a–B2c3d): what they hold of `ast::Expr` is a
-writer's input on the stack. The AST half of `ExprH` is left as the writers' fallback for
+**B2c4's order (decided 2026-12-23/24).** The builder, the stored trees' reader and the
+session's handlers write L2 already (B2c3a–B2c3d): what they hold of `ast::Expr` is a
+writer's input on the stack. The AST half of `ExprH` was left as the writers' fallback for
 one form: an expression holding a query with a data-modifying WITH query
 (`SELECT (WITH d AS (DELETE ... RETURNING id) SELECT count(*) FROM d)`, B1's one
-expression not held), which waits for L2's DML forms. So B4a–B4d come next, then
-B2c4c–B2c4e.
+expression not held). PostgreSQL refuses it (0A000, "must be at the top level"), and the
+binder needs only that it is one and where: L2 marks it (B2c4c1) rather than waiting for
+L2's DML forms (B4). So B2c4c–B2c4e come before B4, as planned.
+
+**B2c4c1 as built (2026-12-24).** `l3.logos`' `Cte`: `query` optional, `modifies`
+(key 4). `L2Writer::query(q, top)`: a data-modifying one nested is a mark; at the top (a
+statement's query: `stmt_query`, `l2_of(QueryRef)`) none, the query left the AST's.
+`ast::Cte::modifies` holds a mark read back; `CteRef::modifies()` is what every reader
+asks (the binder's 0A000, ruleutils', query_sql's, the materialized view's 0A000, G6's
+checks). The laws: B1 30698 of 30698 expressions read back, B2c2c's 62285 of 62285 nodes
+L2 items, B3b's 29 not held the statements' own data-modifying WITH queries (B4's). The
+prepare path writes one more key on the rare form; no probe.
 
 **B3a1 as built (2026-12-23).** `include/memoria/sql/query_ref.hpp`: `QueryRef`,
 `RangeRef` (a FROM item), `ItemRef` (a target as written), `CteRef`, `SortRef`, over the

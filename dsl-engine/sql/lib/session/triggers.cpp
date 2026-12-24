@@ -738,7 +738,7 @@ Expected<std::shared_ptr<const logos::writ::WritCtr>> body_tree(Engine& e, const
     for (const auto& pp: body->stmts) {
         const Stmt& s = *pp->stmt;
         if (s.kind != SK::select || !s.query) return Tree{};
-        if (std::ranges::any_of(QueryRef(s.query).with(), [](const CteRef c) { return bool(c.dml()); })) return Tree{};
+        if (std::ranges::any_of(QueryRef(s.query).with(), [](const CteRef c) { return c.modifies(); })) return Tree{};
     }
     const ParamScope* saved = st.catalog().param_scope;
     st.catalog().param_scope = &body->scope;

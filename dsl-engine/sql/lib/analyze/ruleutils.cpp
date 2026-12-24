@@ -434,7 +434,7 @@ private:
         put(" ");
         const char* sep = q.recursive() ? "WITH RECURSIVE " : "WITH ";
         for (const auto& c: q.with()) {
-            if (c.dml() || !c.query()) return not_printed("a data-modifying WITH query");
+            if (c.modifies() || !c.query()) return not_printed("a data-modifying WITH query");
             put(sep);
             put(quote_ident(c.name()));
             if (!c.cols().empty()) {
