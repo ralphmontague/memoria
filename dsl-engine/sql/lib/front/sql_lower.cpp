@@ -771,6 +771,25 @@ private:
             s->fetch = {};
             return;
         }
+        if (is_routine(s->kind)) {   // B5e2: BEGIN ATOMIC's statements the Stmt's, sealed
+            if (s->fn) {
+                s->atomic = std::move(s->fn->atomic);
+                for (const auto& x: s->atomic) seal(x);
+            }
+            auto u = w_.routine(*s);
+            if (!u) std::terminate();   // out of memory
+            s->item = StmtH{u->idl_map_.borrow(), w_.document()};
+            s->name.clear();
+            s->schema.clear();
+            s->name_pos = {};
+            s->or_replace = s->if_exists = s->cascade = false;
+            s->fn_refs.clear();
+            s->object_kind.clear();
+            s->alter_op.clear();
+            s->target.clear();
+            s->fn.reset();
+            return;
+        }
         if (is_attached(s->kind)) {   // B5e1
             auto u = w_.attached(*s);
             if (!u) std::terminate();   // out of memory

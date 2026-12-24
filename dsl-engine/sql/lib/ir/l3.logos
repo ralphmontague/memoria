@@ -453,6 +453,28 @@ pub schema Attached : code(0x0003000000000068) {
     fn_refs: Option<WSeq<WRef<FnSig>>> = 15, trig: Option<WRef<TriggerSpec>> = 16, policy: Option<WRef<PolicySpec>> = 17,
     pos: Option<u32> = 40
 }
+// M4 B5e2: functions and procedures (RoutineRef reads it): CREATE / ALTER / DROP FUNCTION,
+// PROCEDURE, ROUTINE; DO. A function's definition as its own form (cost and rows as
+// written numbers' text); BEGIN ATOMIC's statements are the Stmt's (`atomic`) until B6.
+pub schema FnSetting : code(0x000300000000006E) { name: &str = 1, value: Option<&str> = 2 }
+pub schema FnSpec : code(0x000300000000006D) {
+    kind: Option<u8> = 1, args: Option<WSeq<WRef<FnArg>>> = 2, has_returns: Option<u8> = 3, setof: Option<u8> = 4,
+    returns_table: Option<u8> = 5, ret: Option<WRef<TypeRef>> = 6, ret_schema: Option<&str> = 7,
+    table_cols: Option<WSeq<WRef<FnArg>>> = 8, language: Option<&str> = 9, body: Option<WSeq<WRef<Name>>> = 10,
+    body_pos: Option<u32> = 11, return_expr: Option<WRef<Expr>> = 12, return_text: Option<&str> = 13,
+    has_atomic: Option<u8> = 14, volatility: Option<u8> = 15, strict: Option<u8> = 16, definer: Option<u8> = 17,
+    leakproof: Option<u8> = 18, parallel: Option<&str> = 19, cost: Option<&str> = 20, rows: Option<&str> = 21,
+    settings: Option<WSeq<WRef<FnSetting>>> = 22, window: Option<u8> = 23, support: Option<&str> = 24,
+    atomic_text: Option<&str> = 25, return_pos: Option<u32> = 26, atomic_pos: Option<u32> = 27,
+    opt_names: Option<WSeq<WRef<Name>>> = 28, opt_pos: Option<WSeq<i64>> = 29, ret_pos: Option<u32> = 30,
+    redundant: Option<u8> = 31, redundant_pos: Option<u32> = 32, pos: Option<u32> = 40
+}
+pub schema Routine : code(0x000300000000006C) {
+    name: Option<&str> = 1, schema_name: Option<&str> = 2, name_pos: Option<u32> = 3, or_replace: Option<u8> = 4,
+    fn_refs: Option<WSeq<WRef<FnSig>>> = 5, object_kind: Option<&str> = 6, alter_op: Option<&str> = 7,
+    target: Option<&str> = 8, if_exists: Option<u8> = 9, cascade: Option<u8> = 10, fn_def: Option<WRef<FnSpec>> = 11,
+    pos: Option<u32> = 40
+}
 
 // An index's definition (S3): its keys (a column by attnum, or an expression), its
 // INCLUDE columns, its predicate, its method's and keys' options, its storage parameters.
@@ -580,3 +602,4 @@ export Named;
 export Grant;
 export TypeDef;
 export Attached;
+export Routine;

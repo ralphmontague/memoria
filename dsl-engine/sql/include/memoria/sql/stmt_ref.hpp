@@ -20,12 +20,14 @@
 
 #include <memoria/sql/dml_ref.hpp>
 
+#include <charconv>
+
 namespace memoria::sql {
 
 namespace l2 {
 namespace code {
 inline constexpr uint64_t Utility = 0x300000000005Cull, Named = 0x300000000005Dull, Grant = 0x3000000000060ull,
-                          TypeDef = 0x3000000000067ull, Attached = 0x3000000000068ull;
+                          TypeDef = 0x3000000000067ull, Attached = 0x3000000000068ull, Routine = 0x300000000006Cull;
 }
 }   // namespace l2
 
@@ -240,20 +242,13 @@ constexpr bool is_grant(ast::SK k) noexcept
 }
 
 namespace l2 {
-// A function's signature as written (lib/ir/l3.logos's FnSig): DROP FUNCTION's, GRANT's,
-// COMMENT's; an argument's DEFAULT an expression of the item's document.
-// `doc` the item's document, which an argument's DEFAULT then keeps.
-inline ast::FnRef fn_ref_value(Map f, const std::shared_ptr<const void>& doc)
+// A function's arguments as written (FnArg's): a signature's, a definition's.
+inline std::vector<ast::FnArgDef> fn_args_value(logos::writ::ArrayRef as, const std::shared_ptr<const void>& doc)
 {
-    ast::FnRef r;
-    r.schema = std::string(str(f, 1));
-    r.name = std::string(str(f, 2));
-    r.has_args = has(f, 3);
-    const auto as = seq(f, 4);
-    r.args.resize(size_t(as.size()));
-    for (size_t i = 0; i < r.args.size(); i++) {
+    std::vector<ast::FnArgDef> r(size_t(as.size()));
+    for (size_t i = 0; i < r.size(); i++) {
         const Map a = at(as, i);
-        auto& x = r.args[i];
+        auto& x = r[i];
         x.mode = char(num<uint8_t>(a, 1, uint8_t('i')));
         x.mode_given = has(a, 2);
         x.name = std::string(str(a, 3));
@@ -264,6 +259,18 @@ inline ast::FnRef fn_ref_value(Map f, const std::shared_ptr<const void>& doc)
         x.type_pos = num<uint32_t>(a, 8, 0);
         x.pos = num<uint32_t>(a, 40, 0);
     }
+    return r;
+}
+// A function's signature as written (lib/ir/l3.logos's FnSig): DROP FUNCTION's, GRANT's,
+// COMMENT's; an argument's DEFAULT an expression of the item's document.
+// `doc` the item's document, which an argument's DEFAULT then keeps.
+inline ast::FnRef fn_ref_value(Map f, const std::shared_ptr<const void>& doc)
+{
+    ast::FnRef r;
+    r.schema = std::string(str(f, 1));
+    r.name = std::string(str(f, 2));
+    r.has_args = has(f, 3);
+    r.args = fn_args_value(seq(f, 4), doc);
     r.pos = num<uint32_t>(f, 40, 0);
     return r;
 }
@@ -500,6 +507,101 @@ public:
 private:
     l2::Map m_;
     const std::shared_ptr<const void>* doc_;   // the statement's item's: its expressions keep it
+};
+
+// M4 B5e2: the kinds of statement a Routine item holds.
+constexpr bool is_routine(ast::SK k) noexcept
+{
+    using enum ast::SK;
+    return k == create_function || k == alter_function || k == drop_function || k == do_block;
+}
+
+// M4 B5e2: functions and procedures (lib/ir/l3.logos's Routine): CREATE / ALTER / DROP
+// FUNCTION, PROCEDURE, ROUTINE; DO. The accessors are the ast::Stmt fields they replace;
+// `fn()` the definition (CREATE's, ALTER's options, DO's) by value, its expressions keeping
+// the item's document and its BEGIN ATOMIC statements the Stmt's: keep it in a local.
+class RoutineRef {
+public:
+    RoutineRef(const ast::Stmt& s) noexcept: m_(s.item.m), doc_(&s.item.doc), atomic_(&s.atomic) {}   // implicit: a statement's reading
+    void operator&() const = delete("a RoutineRef is read, not kept");
+
+    TextRef name() const noexcept { return l2::str(m_, 1); }
+    TextRef schema() const noexcept { return l2::str(m_, 2); }
+    ast::Pos name_pos() const noexcept { return l2::num<uint32_t>(m_, 3, 0); }
+    bool or_replace() const noexcept { return l2::has(m_, 4); }
+    std::vector<ast::FnRef> fn_refs() const
+    {
+        assert(m_.schema_type_code() == l2::code::Routine && "a RoutineRef reads a Routine item");
+        return l2::fn_refs_value(l2::seq(m_, 5), *doc_);
+    }
+    TextRef object_kind() const noexcept { return l2::str(m_, 6); }
+    TextRef alter_op() const noexcept { return l2::str(m_, 7); }
+    TextRef target() const noexcept { return l2::str(m_, 8); }
+    bool if_exists() const noexcept { return l2::has(m_, 9); }
+    bool cascade() const noexcept { return l2::has(m_, 10); }
+    bool has_fn() const noexcept { return l2::has(m_, 11); }
+    // The definition's kind ('f', 'p'), its procedure-ness the command tag's.
+    char fn_kind() const noexcept { return has_fn() ? char(l2::num<uint8_t>(l2::child(m_, 11), 1, uint8_t('f'))) : 'f'; }
+    ast::FnDef fn() const
+    {
+        assert(m_.schema_type_code() == l2::code::Routine && "a RoutineRef reads a Routine item");
+        const l2::Map f = l2::child(m_, 11);
+        ast::FnDef r;
+        if (!has_fn()) return r;
+        auto opt_bool = [&](uint8_t k) { return l2::has(f, k) ? std::optional<bool>(l2::num<uint8_t>(f, k, 0) != 0) : std::nullopt; };
+        auto opt_num = [&](uint8_t k) -> std::optional<double> {
+            if (!l2::has(f, k)) return std::nullopt;
+            const std::string_view t = l2::str(f, k);
+            double v = 0;
+            std::from_chars(t.data(), t.data() + t.size(), v);
+            return v;
+        };
+        r.kind = char(l2::num<uint8_t>(f, 1, uint8_t('f')));
+        r.args = l2::fn_args_value(l2::seq(f, 2), *doc_);
+        r.has_returns = l2::has(f, 3);
+        r.setof = l2::has(f, 4);
+        r.returns_table = l2::has(f, 5);
+        if (l2::has(f, 6)) r.ret = l2::type_value(l2::child(f, 6));
+        r.ret_schema = std::string(l2::str(f, 7));
+        r.table = l2::fn_args_value(l2::seq(f, 8), *doc_);
+        r.language = std::string(l2::str(f, 9));
+        r.as = NameRefs(l2::seq(f, 10)).strings();
+        r.body_pos = l2::num<uint32_t>(f, 11, 0);
+        r.return_expr = ExprH::l2(*doc_, l2::held(f, 12).ref());
+        r.return_text = std::string(l2::str(f, 13));
+        r.atomic = *atomic_;
+        r.has_atomic = l2::has(f, 14);
+        r.volatility = char(l2::num<uint8_t>(f, 15, 0));
+        r.strict = opt_bool(16);
+        r.definer = opt_bool(17);
+        r.leakproof = opt_bool(18);
+        r.parallel = std::string(l2::str(f, 19));
+        r.cost = opt_num(20);
+        r.rows = opt_num(21);
+        const auto ss = l2::seq(f, 22);
+        for (size_t i = 0; i < size_t(ss.size()); i++) {
+            const l2::Map x = l2::at(ss, i);
+            r.set.emplace_back(std::string(l2::str(x, 1)), l2::has(x, 2) ? std::optional<std::string>(l2::str(x, 2)) : std::nullopt);
+        }
+        r.window = l2::has(f, 23);
+        r.support = std::string(l2::str(f, 24));
+        r.atomic_text = std::string(l2::str(f, 25));
+        r.return_pos = l2::num<uint32_t>(f, 26, 0);
+        r.atomic_pos = l2::num<uint32_t>(f, 27, 0);
+        const NameRefs on(l2::seq(f, 28));
+        const Positions op(l2::seq(f, 29));
+        for (size_t i = 0; i < on.size(); i++) r.opt_pos.emplace(std::string(on[i]), ast::Pos(op[i]));
+        r.ret_pos = l2::num<uint32_t>(f, 30, 0);
+        r.redundant = l2::has(f, 31);
+        r.redundant_pos = l2::num<uint32_t>(f, 32, 0);
+        r.pos = l2::num<uint32_t>(f, 40, 0);
+        return r;
+    }
+
+private:
+    l2::Map m_;
+    const std::shared_ptr<const void>* doc_;   // the statement's item's: its expressions keep it
+    const std::vector<std::shared_ptr<ast::Stmt>>* atomic_;
 };
 
 }   // namespace memoria::sql

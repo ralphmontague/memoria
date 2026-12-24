@@ -1362,9 +1362,15 @@ struct CreationName {
 Expected<uint64_t> creation_schema(Storage& st, const CreationName& s, bool temp, bool implied = false);
 inline Expected<uint64_t> creation_schema(Storage& st, const Stmt& s, bool temp, bool implied = false)
 {
+    // M4 B5: a statement held as an L2 item has its name there: its reader's overload.
+    assert(!s.item && "creation_schema of an L2 item: pass its reader (NamedRef, TypeDefRef, RoutineRef)");
     return creation_schema(st, CreationName{s.schema, s.name, s.name_pos, s.on_commit}, temp, implied);
 }
 inline Expected<uint64_t> creation_schema(Storage& st, NamedRef s, bool temp, bool implied = false)   // B5b
+{
+    return creation_schema(st, CreationName{std::string(s.schema()), std::string(s.name()), s.name_pos()}, temp, implied);
+}
+inline Expected<uint64_t> creation_schema(Storage& st, RoutineRef s, bool temp, bool implied = false)   // B5e2
 {
     return creation_schema(st, CreationName{std::string(s.schema()), std::string(s.name()), s.name_pos()}, temp, implied);
 }

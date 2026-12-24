@@ -1003,6 +1003,33 @@ public:
         return x;
     }
 
+    // A function's arguments as written (FnArg's): a signature's, a definition's.
+    std::optional<logos::idl::Seq<l2w::FnArg>> fn_args(const std::vector<ast::FnArgDef>& xs)
+    {
+        logos::writ::WritCtr& d = doc_->ctr;
+        L2_LET(as, logos::idl::Seq<l2w::FnArg>::make(d, std::max<size_t>(1, xs.size())));
+        for (const auto& a: xs) {
+            L2_LET(y, l2w::FnArg::make(d));
+            if (a.mode != 'i') { L2_TRY(y.set_mode(uint8_t(a.mode))); }
+            if (a.mode_given) { L2_TRY(y.set_mode_given(uint8_t(1))); }
+            if (!a.name.empty()) { L2_TRY(y.set_name(std::string_view(a.name))); }
+            if (!a.type.name.empty()) {
+                L2_LET(t, type(a.type));
+                L2_TRY(y.set_ty(t));
+            }
+            if (!a.type_schema.empty()) { L2_TRY(y.set_type_schema(std::string_view(a.type_schema))); }
+            if (a.def) {
+                L2_LET(c, operand(a.def));
+                L2_TRY(y.idl_map_.put(6, c));
+            }
+            if (!a.def_text.empty()) { L2_TRY(y.set_def_text(std::string_view(a.def_text))); }
+            if (a.type_pos) { L2_TRY(y.set_type_pos(uint32_t(a.type_pos))); }
+            if (a.pos) { L2_TRY(y.set_pos(uint32_t(a.pos))); }
+            L2_TRY(as.push_back(y));
+        }
+        return as;
+    }
+
     // A function's signature as written (FnSig): B5c's GRANT, B5e's.
     std::optional<l2w::FnSig> fn_sig(const ast::FnRef& f)
     {
@@ -1012,26 +1039,7 @@ public:
         L2_TRY(x.set_name(f.name));
         if (f.has_args) { L2_TRY(x.set_has_args(uint8_t(1))); }
         if (!f.args.empty()) {
-            L2_LET(as, logos::idl::Seq<l2w::FnArg>::make(d, f.args.size()));
-            for (const auto& a: f.args) {
-                L2_LET(y, l2w::FnArg::make(d));
-                if (a.mode != 'i') { L2_TRY(y.set_mode(uint8_t(a.mode))); }
-                if (a.mode_given) { L2_TRY(y.set_mode_given(uint8_t(1))); }
-                if (!a.name.empty()) { L2_TRY(y.set_name(std::string_view(a.name))); }
-                if (!a.type.name.empty()) {
-                    L2_LET(t, type(a.type));
-                    L2_TRY(y.set_ty(t));
-                }
-                if (!a.type_schema.empty()) { L2_TRY(y.set_type_schema(std::string_view(a.type_schema))); }
-                if (a.def) {
-                    L2_LET(c, operand(a.def));
-                    L2_TRY(y.idl_map_.put(6, c));
-                }
-                if (!a.def_text.empty()) { L2_TRY(y.set_def_text(std::string_view(a.def_text))); }
-                if (a.type_pos) { L2_TRY(y.set_type_pos(uint32_t(a.type_pos))); }
-                if (a.pos) { L2_TRY(y.set_pos(uint32_t(a.pos))); }
-                L2_TRY(as.push_back(y));
-            }
+            L2_LET(as, fn_args(f.args));
             L2_TRY(x.set_args(as));
         }
         if (f.pos) { L2_TRY(x.set_pos(uint32_t(f.pos))); }
@@ -1096,6 +1104,105 @@ public:
                 L2_TRY(fs.push_back(y));
             }
             L2_TRY(x.set_fn_refs(fs));
+        }
+        if (s.pos) { L2_TRY(x.set_pos(uint32_t(s.pos))); }
+        return x;
+    }
+
+    // M4 B5e2: a function's or a procedure's statement as written (is_routine's); BEGIN
+    // ATOMIC's statements not (the Stmt's `atomic`).
+    std::optional<l2w::Routine> routine(const ast::Stmt& s)
+    {
+        logos::writ::WritCtr& d = doc_->ctr;
+        L2_LET(x, l2w::Routine::make(d));
+        if (!s.name.empty()) { L2_TRY(x.set_name(std::string_view(s.name))); }
+        if (!s.schema.empty()) { L2_TRY(x.set_schema_name(std::string_view(s.schema))); }
+        if (s.name_pos) { L2_TRY(x.set_name_pos(uint32_t(s.name_pos))); }
+        if (s.or_replace) { L2_TRY(x.set_or_replace(uint8_t(1))); }
+        if (!s.fn_refs.empty()) {
+            L2_LET(fs, logos::idl::Seq<l2w::FnSig>::make(d, s.fn_refs.size()));
+            for (const auto& f: s.fn_refs) {
+                L2_LET(y, fn_sig(f));
+                L2_TRY(fs.push_back(y));
+            }
+            L2_TRY(x.set_fn_refs(fs));
+        }
+        if (!s.object_kind.empty()) { L2_TRY(x.set_object_kind(std::string_view(s.object_kind))); }
+        if (!s.alter_op.empty()) { L2_TRY(x.set_alter_op(std::string_view(s.alter_op))); }
+        if (!s.target.empty()) { L2_TRY(x.set_target(std::string_view(s.target))); }
+        if (s.if_exists) { L2_TRY(x.set_if_exists(uint8_t(1))); }
+        if (s.cascade) { L2_TRY(x.set_cascade(uint8_t(1))); }
+        if (s.fn) {
+            const ast::FnDef& f = *s.fn;
+            L2_LET(y, l2w::FnSpec::make(d));
+            auto num_text = [](double v) { return std::format("{}", v); };
+            if (f.kind != 'f') { L2_TRY(y.set_kind(uint8_t(f.kind))); }
+            if (!f.args.empty()) {
+                L2_LET(as, fn_args(f.args));
+                L2_TRY(y.set_args(as));
+            }
+            if (f.has_returns) { L2_TRY(y.set_has_returns(uint8_t(1))); }
+            if (f.setof) { L2_TRY(y.set_setof(uint8_t(1))); }
+            if (f.returns_table) { L2_TRY(y.set_returns_table(uint8_t(1))); }
+            if (!f.ret.name.empty()) {
+                L2_LET(t, type(f.ret));
+                L2_TRY(y.set_ret(t));
+            }
+            if (!f.ret_schema.empty()) { L2_TRY(y.set_ret_schema(std::string_view(f.ret_schema))); }
+            if (!f.table.empty()) {
+                L2_LET(as, fn_args(f.table));
+                L2_TRY(y.set_table_cols(as));
+            }
+            if (!f.language.empty()) { L2_TRY(y.set_language(std::string_view(f.language))); }
+            if (!f.as.empty()) {
+                L2_LET(ns, names(f.as));
+                L2_TRY(y.set_body(ns));
+            }
+            if (f.body_pos) { L2_TRY(y.set_body_pos(uint32_t(f.body_pos))); }
+            if (f.return_expr) {
+                L2_LET(v, operand(f.return_expr));
+                L2_TRY(y.idl_map_.put(12, v));
+            }
+            if (!f.return_text.empty()) { L2_TRY(y.set_return_text(std::string_view(f.return_text))); }
+            if (f.has_atomic) { L2_TRY(y.set_has_atomic(uint8_t(1))); }
+            if (f.volatility) { L2_TRY(y.set_volatility(uint8_t(f.volatility))); }
+            if (f.strict) { L2_TRY(y.set_strict(uint8_t(*f.strict ? 1 : 0))); }
+            if (f.definer) { L2_TRY(y.set_definer(uint8_t(*f.definer ? 1 : 0))); }
+            if (f.leakproof) { L2_TRY(y.set_leakproof(uint8_t(*f.leakproof ? 1 : 0))); }
+            if (!f.parallel.empty()) { L2_TRY(y.set_parallel(std::string_view(f.parallel))); }
+            if (f.cost) { L2_TRY(y.set_cost(std::string_view(num_text(*f.cost)))); }
+            if (f.rows) { L2_TRY(y.set_rows(std::string_view(num_text(*f.rows)))); }
+            if (!f.set.empty()) {
+                L2_LET(ss, logos::idl::Seq<l2w::FnSetting>::make(d, f.set.size()));
+                for (const auto& [n, v]: f.set) {
+                    L2_LET(z, l2w::FnSetting::make(d));
+                    L2_TRY(z.set_name(n));
+                    if (v) { L2_TRY(z.set_value(std::string_view(*v))); }
+                    L2_TRY(ss.push_back(z));
+                }
+                L2_TRY(y.set_settings(ss));
+            }
+            if (f.window) { L2_TRY(y.set_window(uint8_t(1))); }
+            if (!f.support.empty()) { L2_TRY(y.set_support(std::string_view(f.support))); }
+            if (!f.atomic_text.empty()) { L2_TRY(y.set_atomic_text(std::string_view(f.atomic_text))); }
+            if (f.return_pos) { L2_TRY(y.set_return_pos(uint32_t(f.return_pos))); }
+            if (f.atomic_pos) { L2_TRY(y.set_atomic_pos(uint32_t(f.atomic_pos))); }
+            if (!f.opt_pos.empty()) {
+                std::vector<std::string> on;
+                L2_LET(op, logos::idl::Seq<int64_t>::make(d, f.opt_pos.size()));
+                for (const auto& [k, v]: f.opt_pos) {
+                    on.push_back(k);
+                    L2_TRY(op.push_back(int64_t(v)));
+                }
+                L2_LET(ns, names(on));
+                L2_TRY(y.set_opt_names(ns));
+                L2_TRY(y.set_opt_pos(op));
+            }
+            if (f.ret_pos) { L2_TRY(y.set_ret_pos(uint32_t(f.ret_pos))); }
+            if (f.redundant) { L2_TRY(y.set_redundant(uint8_t(1))); }
+            if (f.redundant_pos) { L2_TRY(y.set_redundant_pos(uint32_t(f.redundant_pos))); }
+            if (f.pos) { L2_TRY(y.set_pos(uint32_t(f.pos))); }
+            L2_TRY(x.set_fn_def(y));
         }
         if (s.pos) { L2_TRY(x.set_pos(uint32_t(s.pos))); }
         return x;

@@ -1381,6 +1381,9 @@ struct Stmt {
     // G2: an ALTER TABLE's actions after its first, each a statement of its
     // own; the action's text in the table's SQL (empty: `text`).
     std::vector<std::shared_ptr<Stmt>> more;
+    // M4 B5e2: a function's BEGIN ATOMIC statements (its definition's, the Routine item's,
+    // has them; RoutineRef::fn() reads them from here until B6).
+    std::vector<std::shared_ptr<Stmt>> atomic;
     std::string alter_text;
     std::string constraint_text;   // ADD CONSTRAINT's constraint as written (G2)
     bool not_valid{};              // ADD CONSTRAINT ... NOT VALID (a CHECK's, G2)

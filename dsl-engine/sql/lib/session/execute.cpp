@@ -945,12 +945,12 @@ std::string write_word(const Stmt& s)
         case SK::create_type: return TypeDefRef(s).object_kind() == "domain" ? "CREATE DOMAIN" : "CREATE TYPE";
         case SK::alter_type: return TypeDefRef(s).object_kind() == "domain" ? "ALTER DOMAIN" : "ALTER TYPE";
         case SK::drop_type: return TypeDefRef(s).object_kind() == "domain" ? "DROP DOMAIN" : "DROP TYPE";
-        case SK::create_function: return s.fn && s.fn->kind == 'p' ? "CREATE PROCEDURE" : "CREATE FUNCTION";
+        case SK::create_function: return RoutineRef(s).fn_kind() == 'p' ? "CREATE PROCEDURE" : "CREATE FUNCTION";
         case SK::create_trigger: return "CREATE TRIGGER";
         case SK::drop_trigger: return "DROP TRIGGER";
         case SK::alter_trigger: return "ALTER TRIGGER";
-        case SK::drop_function: return s.object_kind == "procedure" ? "DROP PROCEDURE" : s.object_kind == "routine" ? "DROP ROUTINE" : "DROP FUNCTION";
-        case SK::alter_function: return s.object_kind == "procedure" ? "ALTER PROCEDURE" : s.object_kind == "routine" ? "ALTER ROUTINE" : "ALTER FUNCTION";
+        case SK::drop_function: return RoutineRef(s).object_kind() == "procedure" ? "DROP PROCEDURE" : RoutineRef(s).object_kind() == "routine" ? "DROP ROUTINE" : "DROP FUNCTION";
+        case SK::alter_function: return RoutineRef(s).object_kind() == "procedure" ? "ALTER PROCEDURE" : RoutineRef(s).object_kind() == "routine" ? "ALTER ROUTINE" : "ALTER FUNCTION";
         case SK::rename: return NamedRef(s).object_kind() == "materialized view" ? "ALTER MATERIALIZED VIEW" : "ALTER TABLE";
         default: return s.matview ? "ALTER MATERIALIZED VIEW" : "ALTER TABLE";
     }

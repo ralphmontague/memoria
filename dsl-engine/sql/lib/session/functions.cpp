@@ -42,8 +42,8 @@ Expected<std::vector<StmtP>> fn_statements(const Function& f, int& shift)
         static constexpr std::string_view head = "CREATE FUNCTION f() RETURNS int BEGIN ATOMIC";
         shift = int(head.size());
         LOGOS_TRY(auto ss, parse_sql(std::string(head) + f.body + "END"));
-        if (ss.size() != 1 || !ss[0]->fn) return sql_error("XX000", std::format("function {}: its body is not BEGIN ATOMIC", f.name));
-        return ss[0]->fn->atomic;
+        if (ss.size() != 1 || !RoutineRef(*ss[0]).fn().has_atomic) return sql_error("XX000", std::format("function {}: its body is not BEGIN ATOMIC", f.name));
+        return ss[0]->atomic;   // B5e2
     }
     return parse_sql(f.body);
 }

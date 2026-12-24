@@ -220,9 +220,10 @@ Expected<std::pair<SqlType, uint64_t>> function_arg_type(const TypeName& t, cons
 
 Expected<std::shared_ptr<Function>> function_of_def(const Stmt& s, const RowTypeLookup& rows, const TypeScope* scope)
 {
-    const FnDef& d = *s.fn;
+    const RoutineRef r(s);   // B5e2
+    const FnDef d = RoutineRef(s).fn();   // B5e2
     auto f = std::make_shared<Function>();
-    f->name = s.name;
+    f->name = r.name();
     f->kind = d.kind;
 
     if (d.redundant) return sql_error_at("42601", "conflicting or redundant options", uint32_t(d.redundant_pos));
@@ -697,7 +698,7 @@ std::string function_sqlbody(const Function& f)
 Expected<std::shared_ptr<Function>> function_of_sql(std::string_view sql, const RowTypeLookup& rows, const TypeScope* scope)
 {
     LOGOS_TRY(auto stmts, parse_sql(sql));
-    if (stmts.size() != 1 || stmts[0]->kind != SK::create_function || !stmts[0]->fn) {
+    if (stmts.size() != 1 || stmts[0]->kind != SK::create_function || !RoutineRef(*stmts[0]).has_fn()) {
         return make_error(ErrorCode::CORRUPT_DATA, "a function's catalog object is not one CREATE FUNCTION: {}", sql);
     }
     auto f = function_of_def(*stmts[0], rows, scope);

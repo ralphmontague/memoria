@@ -1640,8 +1640,8 @@ Expected<void> creation_checks(Prepared& p)
             }
             return {};
         }
-        case SK::create_function:
-            return in_schema(s.schema, 0);
+        case SK::create_function:   // B5e2
+            return in_schema(std::string(RoutineRef(s).schema()), 0);
         case SK::create_schema:
             if (has(db_rid(st.catalog().database_oid()), 'd', priv::create)) return {};
             return sql_error("42501", std::format("permission denied for database {}", database_name(st)));
@@ -1833,9 +1833,9 @@ Expected<std::optional<bool>> session_has_privilege(Engine& e, const Session::Pr
             if (q.oid) rid = st.catalog().rid_of_pg_oid(*q.oid);
             else {
                 auto stmts = parse_sql("DROP ROUTINE " + q.name);
-                if (stmts && stmts->size() == 1 && !(*stmts)[0]->fn_refs.empty()) {
+                if (stmts && stmts->size() == 1 && (*stmts)[0]->kind == SK::drop_function && !RoutineRef(*(*stmts)[0]).fn_refs().empty()) {
                     std::string missing;
-                    auto f = find_function(st, (*stmts)[0]->fn_refs[0], "routine", missing);
+                    auto f = find_function(st, RoutineRef(*(*stmts)[0]).fn_refs()[0], "routine", missing);   // B5e2
                     if (f && *f) rid = (*f)->oid;
                 }
             }

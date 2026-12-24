@@ -2023,3 +2023,115 @@ TEST_CASE("sql l2: B5e1, AttachedRef reads a trigger's, a policy's and a COMMENT
     CHECK(at.column() == "tr");
     CHECK(at.target() == "tr2");
 }
+
+// B5e2: a function's or a procedure's statement is a Routine item; RoutineRef reads it.
+static_assert(!Addressable<RoutineRef>);
+
+TEST_CASE("sql l2: B5e2, every function, procedure and DO statement of the regression inputs a Routine item", "[sql][l2]")
+{
+    static_assert(l2::code::Routine == ir::l3::Routine::idl_code, "RoutineRef's L2 code is lib/ir/l3.logos's");
+    size_t stmts = 0, atomic = 0, defaults = 0;
+    std::map<int, size_t> kinds;
+    std::map<std::string, std::string> broken;
+    std::function<void(const ast::Stmt&, const std::string&)> check = [&](const ast::Stmt& s, const std::string& where) {
+        if (!is_routine(s.kind)) return;
+        stmts++;
+        kinds[int(s.kind)]++;
+        if (!s.item || s.item.m.schema_type_code() != l2::code::Routine) {
+            broken.try_emplace("not an item", where);
+            return;
+        }
+        const RoutineRef r(s);
+        if ((s.kind == ast::SK::create_function || s.kind == ast::SK::do_block) && !r.has_fn()) broken.try_emplace("no definition", where);
+        const auto d = r.fn();
+        if (d.has_atomic) {
+            atomic++;
+            for (const auto& x: d.atomic) {
+                // BEGIN ATOMIC's DML sealed as the parse's others (B4d).
+                if (x && (x->kind == ast::SK::insert || x->kind == ast::SK::update || x->kind == ast::SK::delete_) && !x->item) {
+                    broken.try_emplace("an atomic statement not sealed", where);
+                }
+            }
+        }
+        for (const auto& a: d.args) defaults += a.def ? 1 : 0;
+        if (!s.name.empty() || s.fn || !s.fn_refs.empty() || !s.object_kind.empty() || !s.alter_op.empty()) {
+            broken.try_emplace("AST fields kept", where);
+        }
+    };
+    for (const auto& f: std::filesystem::directory_iterator(MEMORIA_PGDIFF_INPUTS)) {
+        if (f.path().extension() != ".sql") continue;
+        std::ifstream in(f.path());
+        std::stringstream ss;
+        ss << in.rdbuf();
+        for (const auto& st: sql_corpus::statements(ss.str())) {
+            auto parsed = parse_sql(st);
+            if (!parsed) continue;
+            for (const auto& s: *parsed) {
+                if (s) check(*s, f.path().filename().string() + ": " + st);
+            }
+        }
+    }
+    std::string bad;
+    for (const auto& [why, st]: broken) bad += "\n  " + why + ": " + st.substr(0, 200);
+    INFO("broken:" << bad);
+    CHECK(broken.empty());
+    CHECK(stmts > 1000);
+    CHECK(kinds.size() == 4);
+    CHECK(atomic >= 1);
+    CHECK(defaults > 5);
+    WARN("sql l2 B5e2: " << stmts << " function, procedure and DO statements (" << atomic << " BEGIN ATOMIC, " << defaults
+                         << " DEFAULTs), every one a Routine item");
+}
+
+TEST_CASE("sql l2: B5e2, RoutineRef reads a function's and a procedure's statement", "[sql][l2]")
+{
+    auto parsed = parse_sql("CREATE OR REPLACE FUNCTION s.f(a int, OUT b text, c int DEFAULT 2 + 3) RETURNS SETOF record "
+                            "LANGUAGE sql STABLE STRICT COST 2.5 ROWS 10 SET search_path = a, b SET work_mem FROM CURRENT AS 'SELECT 1';\n"
+                            "CREATE PROCEDURE p() BEGIN ATOMIC INSERT INTO t VALUES (1); SELECT 2; END;\n"
+                            "ALTER FUNCTION f(int) RENAME TO g;\n"
+                            "DROP PROCEDURE IF EXISTS p, q(int) CASCADE;\n"
+                            "DO $$ BEGIN NULL; END $$");
+    if (!parsed) FAIL(sql_message(parsed.error()));
+    REQUIRE(parsed->size() == 5);
+    const RoutineRef f(*(*parsed)[0]);
+    CHECK(f.or_replace());
+    CHECK(f.schema() == "s");
+    CHECK(f.name() == "f");
+    CHECK(f.fn_kind() == 'f');
+    const auto d = f.fn();
+    REQUIRE(d.args.size() == 3);
+    CHECK(d.args[1].mode == 'o');
+    REQUIRE(d.args[2].def);
+    CHECK(d.args[2].def.ref().kind() == ast::EK::binary);
+    CHECK(d.setof);
+    CHECK(d.ret.name == "record");
+    CHECK(d.language == "sql");
+    CHECK(d.volatility == 's');
+    CHECK(d.strict == std::optional<bool>(true));
+    CHECK(d.cost == std::optional<double>(2.5));
+    CHECK(d.rows == std::optional<double>(10));
+    REQUIRE(d.set.size() == 2);
+    CHECK(d.set[1].second == std::optional<std::string>("\x01current"));   // the lowering's marker, as it spells it
+    CHECK(d.as == std::vector<std::string>{"SELECT 1"});
+    const ast::Stmt& ps = *(*parsed)[1];
+    CHECK(RoutineRef(ps).fn_kind() == 'p');
+    const auto pd = RoutineRef(ps).fn();
+    CHECK(pd.has_atomic);
+    REQUIRE(pd.atomic.size() == 2);
+    CHECK(pd.atomic[0]->kind == ast::SK::insert);
+    CHECK(pd.atomic[0]->item);
+    const RoutineRef a(*(*parsed)[2]);
+    CHECK(a.alter_op() == "rename");
+    CHECK(a.target() == "g");
+    REQUIRE(a.fn_refs().size() == 1);
+    const RoutineRef dp(*(*parsed)[3]);
+    CHECK(dp.object_kind() == "procedure");
+    CHECK(dp.if_exists());
+    CHECK(dp.cascade());
+    const auto rs = dp.fn_refs();
+    REQUIRE(rs.size() == 2);
+    CHECK(!rs[0].has_args);
+    CHECK(rs[1].has_args);
+    const RoutineRef db(*(*parsed)[4]);
+    CHECK(db.fn().language == "plpgsql");
+}

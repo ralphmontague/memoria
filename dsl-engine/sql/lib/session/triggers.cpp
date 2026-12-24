@@ -638,7 +638,7 @@ bool check_bodies(const Engine& e)
 // past the quote and the doubled quotes of an AS string.
 uint32_t body_offset(const Stmt& create, const Function& f, int shift, uint32_t off)
 {
-    const ast::FnDef& d = *create.fn;
+    const ast::FnDef d = RoutineRef(create).fn();   // B5e2
     const uint32_t at = off >= uint32_t(shift) ? off - uint32_t(shift) : 0;
     if (f.body_kind == 'r') return uint32_t(d.return_pos) + at;
     if (f.body_kind == 'a') return uint32_t(d.atomic_pos) + at;
@@ -1467,7 +1467,8 @@ Expected<void> create_function(Prepared& p)
 {
     auto& st = *p.engine->st;
     const Stmt& s = *p.stmt;
-    LOGOS_TRY(uint64_t schema, creation_schema(st, s, false));
+    const RoutineRef r(s);   // B5e2
+    LOGOS_TRY(uint64_t schema, creation_schema(st, r, false));
     LOGOS_TRY(auto f, function_of_def(s, row_types(st), &st.catalog()));
     f->schema = schema;
     if (f->language == "plpgsql") {
@@ -1491,7 +1492,7 @@ Expected<void> create_function(Prepared& p)
     const std::string shown_name = SessionCatalog::is_temp_schema(st.catalog().schema_name(schema)) ? st.catalog().schema_name(schema) + "." + f->name : f->name;
     const std::string drop_hint = std::format("Use DROP {} {}({}) first.", old && old->kind == 'p' ? "PROCEDURE" : "FUNCTION", shown_name, drop_args);
     if (old) {
-        if (!s.or_replace) {
+        if (!r.or_replace()) {
             return sql_error("42723", std::format("{} \"{}\" already exists with same argument types", what, f->name));
         }
         LOGOS_TRY_VOID(must_own(*p.engine, old->oid, old->kind == 'p' ? "procedure" : "function", old->name));   // G7
@@ -1591,21 +1592,23 @@ Expected<void> drop_function(Prepared& p, Ctx& ctx)
 {
     auto& st = *p.engine->st;
     const Stmt& s = *p.stmt;
+    const RoutineRef rt(s);   // B5e2
+    const auto rt_fn_refs = rt.fn_refs();
     std::vector<FunctionP> fns;
-    for (const auto& r: s.fn_refs) {
+    for (const auto& r: rt_fn_refs) {
         LOGOS_TRY_VOID(schema_usage(*p.engine, r.schema));   // H-R5
-        if (s.if_exists && !r.schema.empty() && !st.catalog().schema_oid(r.schema)) {
+        if (rt.if_exists() && !r.schema.empty() && !st.catalog().schema_oid(r.schema)) {
             // X1: pg_temp of a session with no temporary schema too (PostgreSQL's).
             notice(p, "00000", std::format("schema \"{}\" does not exist, skipping", r.schema));
             continue;
         }
         std::string missing;
-        LOGOS_TRY(auto f, find_function(st, r, s.object_kind, missing));
+        LOGOS_TRY(auto f, find_function(st, r, rt.object_kind(), missing));
         if (!f) {
-            if (s.if_exists) {
+            if (rt.if_exists()) {
                 // IF EXISTS: "function f(integer) does not exist, skipping".
                 if (missing.starts_with("could not find a ")) {
-                    missing = std::format("{} {}() does not exist", s.object_kind, r.schema.empty() ? r.name : r.schema + "." + r.name);
+                    missing = std::format("{} {}() does not exist", rt.object_kind(), r.schema.empty() ? r.name : r.schema + "." + r.name);
                 }
                 else {
                     // does_not_exist_skipping's: the types as written
@@ -1634,17 +1637,17 @@ Expected<void> drop_function(Prepared& p, Ctx& ctx)
                         if (a.mode == 'o') continue;
                         args += (args.empty() ? "" : ",") + written(a);
                     }
-                    missing = std::format("{} {}({}) does not exist", s.object_kind, r.schema.empty() ? r.name : r.schema + "." + r.name, args);
+                    missing = std::format("{} {}({}) does not exist", rt.object_kind(), r.schema.empty() ? r.name : r.schema + "." + r.name, args);
                 }
                 notice(p, "00000", missing + ", skipping");
                 continue;
             }
             return sql_error("42883", missing);
         }
-        if (s.object_kind == "function" && f->kind == 'p') {
+        if (rt.object_kind() == "function" && f->kind == 'p') {
             return sql_error("42809", std::format("{}({}) is not a function", f->name, function_args_text(*f, false, false, false)));
         }
-        if (s.object_kind == "procedure" && f->kind != 'p') {
+        if (rt.object_kind() == "procedure" && f->kind != 'p') {
             return sql_error("42809", std::format("{}({}) is not a procedure", f->name, function_args_text(*f, false, false, false)));
         }
         // G7; H-R5: its schema's owner may drop it too (RemoveObjects').
@@ -1674,7 +1677,7 @@ Expected<void> drop_function(Prepared& p, Ctx& ctx)
                 why += std::format("{}trigger {} on {} depends on {}", why.empty() ? "" : "\n", n, rel, fn_object_shown(st, *f));
                 trs.emplace_back(std::move(k), std::move(n), std::move(rel));
             }
-            if (!trs.empty() && !s.cascade) {
+            if (!trs.empty() && !rt.cascade()) {
                 return sql_error_detail_hint("2BP01", std::format("cannot drop {} because other objects depend on it", fn_object_shown(st, *f)), why,
                                              "Use DROP ... CASCADE to drop the dependent objects too.");
             }
@@ -1827,7 +1830,7 @@ Expected<void> drop_function(Prepared& p, Ctx& ctx)
                 }
             }
             std::ranges::stable_sort(deps, {}, &Dep::rid);
-            if (!deps.empty() && !s.cascade) {
+            if (!deps.empty() && !rt.cascade()) {
                 std::string why;
                 for (const auto& d: deps) why += std::format("{}{} depends on {}", why.empty() ? "" : "\n", d.line, fn_object_shown(st, *f));
                 return sql_error_detail_hint("2BP01", std::format("cannot drop {} because other objects depend on it", fn_object_shown(st, *f)), why,
@@ -1879,7 +1882,7 @@ Expected<void> drop_function(Prepared& p, Ctx& ctx)
                                                                    : std::format("ALTER TABLE {} DROP CONSTRAINT {}", table, sql_ident(d.what))));
             }
         }
-        LOGOS_TRY_VOID(drop_dependent_functions(p, {f->oid}, s.cascade, fn_object(*f), dropped, fn_object(*f)));
+        LOGOS_TRY_VOID(drop_dependent_functions(p, {f->oid}, rt.cascade(), fn_object(*f), dropped, fn_object(*f)));
         LOGOS_TRY_VOID(st.drop_function(f->oid));
         p.engine->fn_bodies.erase(f->oid);
     }
@@ -2341,17 +2344,19 @@ Expected<void> alter_function(Prepared& p)
 {
     auto& st = *p.engine->st;
     const Stmt& s = *p.stmt;
+    const RoutineRef r(s);   // B5e2
+    const auto r_fn_refs = r.fn_refs();
     std::string missing;
-    LOGOS_TRY_VOID(schema_usage(*p.engine, s.fn_refs[0].schema));   // H-R5
-    LOGOS_TRY(auto old, find_function(st, s.fn_refs[0], s.object_kind, missing));
+    LOGOS_TRY_VOID(schema_usage(*p.engine, r_fn_refs[0].schema));   // H-R5
+    LOGOS_TRY(auto old, find_function(st, r_fn_refs[0], r.object_kind(), missing));
     if (!old) return sql_error("42883", missing);
-    if (s.object_kind == "function" && old->kind == 'p') {
+    if (r.object_kind() == "function" && old->kind == 'p') {
         return sql_error("42809", std::format("{}({}) is not a function", old->name, function_args_text(*old, false, false, false)));
     }
-    if (s.object_kind == "procedure" && old->kind != 'p') {
+    if (r.object_kind() == "procedure" && old->kind != 'p') {
         return sql_error("42809", std::format("{}({}) is not a procedure", old->name, function_args_text(*old, false, false, false)));
     }
-    if (s.alter_op != "owner") {
+    if (r.alter_op() != "owner") {
         LOGOS_TRY_VOID(must_own(*p.engine, old->oid, old->kind == 'p' ? "procedure" : "function", old->name));   // G7
     }
     auto f = std::make_shared<Function>(*old);
@@ -2365,29 +2370,29 @@ Expected<void> alter_function(Prepared& p)
         }
         return false;
     };
-    if (s.alter_op == "rename") {
-        if (s.target == f->name || taken(f->schema, s.target)) {   // N-R9: its own name too (IsThereFunctionInNamespace)
-            return sql_error("42723", std::format("{} {}({}) already exists in schema \"{}\"", what, s.target,
+    if (r.alter_op() == "rename") {
+        if (r.target() == f->name || taken(f->schema, r.target())) {   // N-R9: its own name too (IsThereFunctionInNamespace)
+            return sql_error("42723", std::format("{} {}({}) already exists in schema \"{}\"", what, r.target(),
                                                   function_args_text(*f, false, false, false), st.catalog().schema_name(f->schema)));
         }
-        f->name = s.target;
+        f->name = r.target();
     }
-    else if (s.alter_op == "schema") {
-        auto oid = st.catalog().schema_oid(s.target);
-        if (!oid) return sql_error("3F000", std::format("schema \"{}\" does not exist", s.target));
+    else if (r.alter_op() == "schema") {
+        auto oid = st.catalog().schema_oid(r.target());
+        if (!oid) return sql_error("3F000", std::format("schema \"{}\" does not exist", r.target()));
         // X1: into or out of the temporary schema: the function's store would change.
         if (SessionCatalog::is_temp_schema(st.catalog().schema_name(*oid)) != SessionCatalog::is_temp_id(f->oid)) {
             return sql_error("0A000", "cannot move objects into or out of temporary schemas");   // N-R9: CheckSetNamespace's
         }
         if (taken(*oid, f->name)) {
             return sql_error("42723", std::format("{} {}({}) already exists in schema \"{}\"", what, f->name,
-                                                  function_args_text(*f, false, false, false), s.target));
+                                                  function_args_text(*f, false, false, false), r.target()));
         }
         f->schema = *oid;
     }
-    else if (s.alter_op == "owner") {
+    else if (r.alter_op() == "owner") {
         // G7: the new owner a role the user may become.
-        LOGOS_TRY(auto to, role_of_spec(*p.engine, s.target));
+        LOGOS_TRY(auto to, role_of_spec(*p.engine, r.target()));
         if (st.catalog().owner_of(old->oid) == to.first) return {};
         LOGOS_TRY_VOID(must_own(*p.engine, old->oid, old->kind == 'p' ? "procedure" : "function", old->name));
         const Who me = current_who(*p.engine);
@@ -2395,7 +2400,7 @@ Expected<void> alter_function(Prepared& p)
         return st.set_owner(old->oid, to.first);
     }
     else {
-        const ast::FnDef& d = *s.fn;
+        const ast::FnDef d = RoutineRef(s).fn();   // B5e2
         if (d.redundant) return sql_error_at("42601", "conflicting or redundant options", uint32_t(d.redundant_pos));
         if (f->kind == 'p') {
             std::optional<ast::Pos> bad;

@@ -201,13 +201,14 @@ Expected<void> run_do_block(Prepared& p, [[maybe_unused]] Ctx& ctx)
 {
     [[maybe_unused]] auto& st = *p.engine->st;
     [[maybe_unused]] const Stmt& s = *p.stmt;
-    if (s.fn->language == "sql") return sql_error("0A000", "language \"sql\" does not support inline code execution");
-    if (s.fn->language != "plpgsql") return sql_error("42704", std::format("language \"{}\" does not exist", s.fn->language));
+    const ast::FnDef fd = RoutineRef(s).fn();   // B5e2
+    if (fd.language == "sql") return sql_error("0A000", "language \"sql\" does not support inline code execution");
+    if (fd.language != "plpgsql") return sql_error("42704", std::format("language \"{}\" does not exist", fd.language));
     {
         Function f;
         f.name = "inline_code_block";
         f.language = "plpgsql";
-        f.body = s.fn->as.empty() ? std::string() : s.fn->as[0];
+        f.body = fd.as.empty() ? std::string() : fd.as[0];
         LOGOS_TRY_VOID(compile_pl(*p.engine, s, f, &p.notices));
         auto& e = *p.engine;
         NonAtomic na(e, !st.in_transaction() && !e.implicit_block && (e.fn_depth == 0 || e.pl_nonatomic));
