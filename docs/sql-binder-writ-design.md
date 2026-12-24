@@ -1,6 +1,6 @@
 # The binder reads Writ (M4)
 
-Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
+Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
 (section 3): `sql_lower` becomes the normaliser (Writ to Writ), the binder reads L2 and
 writes L3, and `ast.hpp` is removed. The decisions below were made under the standing
 instruction to choose by the recommendations; nothing is built yet.
@@ -92,7 +92,8 @@ object's tree goes through a third (L3) and back. M4's exit: one tree per parse,
 | B3d1 | **An AST of any QueryRef** (`query_ast`, sql-ir's, query_ref.hpp): a query's parts made AST, its expressions the L2 handles they are (`ExprH::l2`), as `node_value` is of an expression; `node_value` of an L2 `SubLink`, a call with an OVER or an ORDER BY fills them by it. | B3b's law over `query_ast` of the L2 reading |
 | B3d2 | **`QueryH`**: `Stmt::query` (the parse's root query; the AST's own query fields stay `QueryP`: only makers make them, and a maker takes an L2 query in by `query_ast`) holds an AST or an L2 query with what keeps its document, as `ExprH`; `*`/`->` a `QueryRef`, `ast()` the bridge (made once by `query_ast`, for the makers). Every reader goes through `QueryRef`. | the suite; probes unchanged |
 | B3d3a | **The parse writes them**: the L2 query writer in sql-ir (`L2Writer::query`, its ranges, items, windows, sort keys; the expressions with a query, an OVER, an ORDER BY, SQL/JSON clauses L2 items); `sql_lower` writes a SELECT's and an INSERT's query as an L2 item (`QueryH::l2`), and their expressions' subqueries. l3's L2 path stays the laws' second writer until B3f. | the suite; the parse's L2 queries read as its ASTs; D6 |
-| B3d3b | The other statements' queries (CREATE VIEW, CREATE TABLE ... AS, DECLARE, EXPLAIN) written L2; JSON_TABLE gets its L2 form. | the suite; B3b's law without JSON_TABLE's exception; D6 |
+| B3d3b | The other statements' queries (CREATE VIEW, CREATE TABLE ... AS, DECLARE, EXPLAIN) written L2. | the suite; D6 |
+| B3d4 | **JSON_TABLE's L2 form** (its columns' functions written without the placeholders of the row's item and PASSING's values) and **`sql_lower` writes L2 queries directly**: no AST query made, B3d3's second pass gone (B2c2c's order, decided 2026-12-23). | the suite; B3b's law without JSON_TABLE's exception; B0's counts within D6 |
 | B3e | **The makers of queries** make new trees (copy and share): the views' rewrite, the hidden columns of UPDATE ... FROM and DELETE ... USING, MERGE's join, the data-modifying CTEs' rewrite, the binder's `\x01` items. | no `ast::Query` changed in place |
 | B3f | **Stored as the binder leaves them**: a view's and a function body's query written from the L2 tree with its resolutions filled (`RelName` → `RelRange`, `ColName` → `Var`, a call's `fn_rid`), not by `l3.cpp`'s writer from an AST; the writer of queries goes. | M3's laws; no `ast::Query` |
 | B4 | **DML.** INSERT, UPDATE, DELETE, MERGE, COPY get L3 items; the session's handlers read them. | no `ast::` in `lib/session/dml.cpp`, `copy.cpp` |
@@ -297,7 +298,18 @@ alike. Prepare probes against B3d2: point 124.61 → 128.79 K (+3.4%), update 70
 69.97 K, view 215.91 → 222.19 K (+2.9%), join3 507.20 → 519.41 K (+2.4%), insert 42.69 →
 44.58 K (+4.4%): the parse makes the AST query, then writes it. Against B0 −12.7%, +0.4%,
 −18.7%, −19.6%, +2.5%, inside D6. The parse writing L2 directly (no AST query made) is
-B3d3b's to weigh.
+B3d4's.
+
+**B3d3b as built (2026-12-23).** `sql_lower`'s `l2_query` lowers EXPLAIN's, CREATE VIEW's,
+CREATE TABLE ... AS's (a materialized view's too) and DECLARE's query with L2 on and
+writes it as an item. A view binds and writes its statement's L2 query (its record's
+keys the L2 nodes'); `View::query` is the AST copy (`QueryH::ast()`) the expansion
+binds. B2c2c's law: 11370 statements' queries L2, alike; 60334 of 62286 expression nodes
+L2. JSON_TABLE's L2 form moved to B3d4: its columns' functions hold placeholders an L2
+`Json` cannot (an argument is an item), so it needs a form of its own. Prepare probes
+against B3d3a: point 128.79 → 129.46 K, update 69.97 → 69.98 K, view 222.19 → 226.22 K,
+join3 519.41 → 519.63 K, insert 44.58 → 44.59 K; against B0 −12.3%, +0.4%, −17.3%,
+−19.6%, +2.5%.
 
 **B3a1 as built (2026-12-23).** `include/memoria/sql/query_ref.hpp`: `QueryRef`,
 `RangeRef` (a FROM item), `ItemRef` (a target as written), `CteRef`, `SortRef`, over the

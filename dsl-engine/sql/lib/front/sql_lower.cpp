@@ -734,6 +734,13 @@ private:
         if (auto m = w_.query(*q)) return QueryH::l2(w_.document(), QueryRef::of_l2(m->idl_map_.borrow()));
         return q;
     }
+    // B3d3b: a statement's query lowered with L2 on (EXPLAIN's, CREATE VIEW's, CREATE TABLE
+    // ... AS's, DECLARE's), written as an L2 item.
+    QueryH l2_query(AnyVal n)
+    {
+        L2Scope on(*this, true);
+        return stmt_query(query(n));
+    }
 
     Node literal(Lit lit, Pos p, std::string text)
     {
@@ -2137,7 +2144,7 @@ private:
                 if (has(n, T::ARGS)) s->args = exprs(get(n, T::ARGS));
             }
             else {
-                s->query = query(get(n, T::QUERY));
+                s->query = l2_query(get(n, T::QUERY));
             }
             return s;
         }
@@ -2303,7 +2310,7 @@ private:
                 s->query_at = uint32_t(qt.data() - src_.data());
                 s->query_end = uint32_t(s->query_at + qt.size());
             }
-            s->query = query(get(n, T::QUERY));
+            s->query = l2_query(get(n, T::QUERY));
             return s;
         }
         case T::ALTER_VIEW_OPTS: {   // H-R5
@@ -2700,7 +2707,7 @@ private:
             s->if_not_exists = has(n, T::IF_EXISTS);
             s->names = names(get(n, T::COLS));
             rel_options(*s, get(n, T::WITH));
-            s->query = query(get(n, T::QUERY));
+            s->query = l2_query(get(n, T::QUERY));
             s->no_data = has(n, T::OP) && lower(text_of(get(get(n, T::OP), T::VALUE))) == "no";
             return s;
         }
@@ -3254,7 +3261,7 @@ private:
                 else if (w == "no") s->cursor.scroll = -1;
             }
             if (has(n, T::OP)) s->cursor.hold = lower(text_of(get(get(n, T::OP), T::OP))) == "with";
-            s->query = query(get(n, T::QUERY));
+            s->query = l2_query(get(n, T::QUERY));
             return s;
         }
         case T::FETCH_CURSOR: {
@@ -4205,7 +4212,7 @@ private:
                 if (has(body, T::ARGS)) s->args = exprs(get(body, T::ARGS));
             }
             else {
-                s->query = query(get(body, T::QUERY));
+                s->query = l2_query(get(body, T::QUERY));
             }
             s->no_data = has(body, T::VALUE) && lower(text_of(get(get(body, T::VALUE), T::VALUE))) == "no";
             return s;
