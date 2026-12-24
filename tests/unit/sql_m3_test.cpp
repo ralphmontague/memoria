@@ -113,50 +113,51 @@ TEST_CASE("sql m3: Q1, the record's entries", "[sql][m3]")
     };
     Binder::check_resolutions = true;
     int seen = 0;
-    Binder::resolutions_seen = [&](const ast::Query& q, const Binder::Resolutions& rec, const Catalog&) {
+    // B3d3: the query a QueryRef (the parse's an L2 one), the record's keys its nodes' id()s.
+    Binder::resolutions_seen = [&](QueryRef q, const Binder::Resolutions& rec, const Catalog&) {
         auto get = [&](const void* n) -> const Binder::Resolution* {
             auto it = rec.nodes.find(n);
             return it == rec.nodes.end() ? nullptr : &it->second;
         };
-        if (q.items.size() == 3 && q.from.size() == 1 && q.from[0]->name == "t") {
+        if (q.items().size() == 3 && q.from().size() == 1 && q.from()[0].name() == "t") {
             seen++;
-            const ast::TableRef* tr = q.from[0].get();
+            const void* tr = q.from()[0].id();
             auto rt = get(tr);
             check(rt && rt->kind == K::relation && rt->rid != 0, "FROM t: its RID");
-            auto tb = get(q.items[0].expr->id());
-            check(tb && tb->kind == K::column && tb->col == 1 && tb->level == &q && tb->range == tr, "t.b: t's column 1");
-            const ast::Query& sq = q.items[1].expr->query().ast();
-            const ExprRef eq = *sq.where;
+            auto tb = get(q.items()[0].expr().id());
+            check(tb && tb->kind == K::column && tb->col == 1 && tb->level == q.id() && tb->range == tr, "t.b: t's column 1");
+            const QueryRef sq = q.items()[1].expr().query();
+            const ExprRef eq = sq.where();
             auto ua = get(eq.args()[0].id());
-            check(ua && ua->kind == K::column && ua->col == 0 && ua->level == &sq && ua->range == sq.from[0].get(), "u.a: u's column 0");
+            check(ua && ua->kind == K::column && ua->col == 0 && ua->level == sq.id() && ua->range == sq.from()[0].id(), "u.a: u's column 0");
             auto ta = get(eq.args()[1].id());
-            check(ta && ta->kind == K::column && ta->col == 0 && ta->level == &q && ta->range == tr, "t.a: the outer level's t's column 0");
-            auto c = get(sq.items[0].expr->id());
-            check(c && c->col == 1 && c->level == &sq, "c: u's column 1");
-            auto f = get(q.items[2].expr->id());
+            check(ta && ta->kind == K::column && ta->col == 0 && ta->level == q.id() && ta->range == tr, "t.a: the outer level's t's column 0");
+            auto c = get(sq.items()[0].expr().id());
+            check(c && c->col == 1 && c->level == sq.id(), "c: u's column 1");
+            auto f = get(q.items()[2].expr().id());
             check(f && f->kind == K::function && f->rid != 0, "f(b): f's RID");
-            auto b = get(q.items[2].expr->args()[0].id());
+            auto b = get(q.items()[2].expr().args()[0].id());
             check(b && b->col == 1 && b->range == tr, "f's argument b: t's column 1");
-            auto o = get(q.order[0].expr->id());
-            check(o && o->kind == K::output && o->col == 0 && o->level == &q, "ORDER BY b: the output column 0");
+            auto o = get(q.order()[0].expr().id());
+            check(o && o->kind == K::output && o->col == 0 && o->level == q.id(), "ORDER BY b: the output column 0");
         }
-        if (q.items.size() == 1 && q.items[0].star && q.from.size() == 1 && q.from[0]->kind == ast::TableRef::K::join) {
+        if (q.items().size() == 1 && q.items()[0].star() && q.from().size() == 1 && q.from()[0].kind() == ast::TableRef::K::join) {
             seen++;
-            const ast::TableRef* j = q.from[0].get();
-            auto it = rec.stars.find(&q.items[0]);
+            const RangeRef j = q.from()[0];
+            auto it = rec.stars.find(q.items()[0].id());
             check(it != rec.stars.end() && it->second.size() == 3, "*: three columns");
             if (it != rec.stars.end() && it->second.size() == 3) {
                 const auto& v = it->second;
-                check(v[0].range == j && v[0].col == 0, "*: USING's a, the join's");
-                check(v[1].range == j->left.get() && v[1].col == 1, "*: t.b");
-                check(v[2].range == j->right.get() && v[2].col == 1, "*: u.c");
+                check(v[0].range == j.id() && v[0].col == 0, "*: USING's a, the join's");
+                check(v[1].range == j.left().id() && v[1].col == 1, "*: t.b");
+                check(v[2].range == j.right().id() && v[2].col == 1, "*: u.c");
             }
-            check(get(j->left.get()) && get(j->right.get()), "the join's tables");
+            check(get(j.left().id()) && get(j.right().id()), "the join's tables");
         }
-        if (q.items.size() == 1 && !q.items[0].star && q.from.size() == 1 && q.from[0]->name == "u") {
+        if (q.items().size() == 1 && !q.items()[0].star() && q.from().size() == 1 && q.from()[0].name() == "u") {
             seen++;
-            auto w = get(q.items[0].expr->id());
-            check(w && w->kind == K::column && w->col == -1 && w->range == q.from[0].get(), "u: its whole row");
+            auto w = get(q.items()[0].expr().id());
+            check(w && w->kind == K::column && w->col == -1 && w->range == q.from()[0].id(), "u: its whole row");
         }
     };
     auto r1 = db->exec("SELECT t.b, (SELECT c FROM u WHERE u.a = t.a), f(b) FROM t ORDER BY b");
@@ -209,8 +210,8 @@ TEST_CASE("sql m3: Q2, a query's tree", "[sql][m3]")
     };
     int seen = 0;
     Binder::check_resolutions = true;
-    Binder::resolutions_seen = [&](const ast::Query& q, const Resolutions& rec, const Catalog& cat) {
-        if (!(q.items.size() == 3 && q.from.size() == 1 && q.from[0]->name == "t")) return;
+    Binder::resolutions_seen = [&](QueryRef q, const Resolutions& rec, const Catalog& cat) {
+        if (!(q.items().size() == 3 && q.from().size() == 1 && q.from()[0].name() == "t")) return;
         seen++;
         l3::Scope sc;
         sc.cat = &cat;

@@ -726,6 +726,15 @@ private:
         return std::make_shared<Expr>(std::move(e));
     }
 
+    // B3d3: a statement's query as an L2 item of the statement's document (L2 on and
+    // holding it: its expressions items already), else its AST.
+    QueryH stmt_query(QueryP q)
+    {
+        if (!q || !l2_ || !w_.document()) return q;
+        if (auto m = w_.query(*q)) return QueryH::l2(w_.document(), QueryRef::of_l2(m->idl_map_.borrow()));
+        return q;
+    }
+
     Node literal(Lit lit, Pos p, std::string text)
     {
         auto e = node(EK::literal, p);
@@ -3348,10 +3357,10 @@ private:
                 auto q = std::make_shared<Query>();
                 q->is_values = true;
                 q->values.emplace_back();
-                s->query = std::move(q);
+                s->query = stmt_query(std::move(q));
             }
             else {
-                s->query = query(get(n, T::QUERY));
+                s->query = stmt_query(query(get(n, T::QUERY)));
             }
             if (has(n, T::CONFLICT)) s->on_conflict = on_conflict(get(n, T::CONFLICT));
             s->returning = select_items(get(n, T::RETURNING));
@@ -3494,7 +3503,7 @@ private:
         default: {
             L2Scope l2on(*this, true);
             auto s = make(SK::select, n);
-            s->query = query(n);
+            s->query = stmt_query(query(n));
             return s;
         }
         }

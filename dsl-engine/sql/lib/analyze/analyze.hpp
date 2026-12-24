@@ -389,7 +389,7 @@ public:
     // its record: each name of it the binder resolved is in it (XX000 if not).
     static inline std::atomic<bool> check_resolutions{false};
     // Tests: each record checked, with its query (one thread's statements).
-    static inline std::function<void(const ast::Query&, const Resolutions&, const Catalog&)> resolutions_seen;
+    static inline std::function<void(QueryRef, const Resolutions&, const Catalog&)> resolutions_seen;
     // Tests (Q2's law, Q-L1): each such query also written as its L3 tree, read back and
     // bound by another binder to the same plan (XX000 if not). One the tree does not
     // hold (0A000) is given to `round_trip_skipped`; the others counted.

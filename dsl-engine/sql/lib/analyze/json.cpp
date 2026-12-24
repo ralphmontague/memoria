@@ -606,7 +606,7 @@ Expected<BExprP> Binder::json_ctor(ExprRef e, Scope& s)
         auto from = std::make_shared<ast::TableRef>();
         from->kind = ast::TableRef::K::subquery;
         from->pos = e.pos();
-        from->query = e.ast().query;   // a SQL/JSON constructor is an AST node (B3c)
+        from->query = query_ast(e.query(), nullptr);   // B3d3: an L2 one's made (the statement keeps its items)
         from->alias = "q";
         from->col_aliases = {"a"};
         auto sel = std::make_shared<ast::Query>();
@@ -614,6 +614,13 @@ Expected<BExprP> Binder::json_ctor(ExprRef e, Scope& s)
         sel->items.push_back(ast::SelectItem{ExprBuilder::held(agg), "", false, ""});
         sel->from.push_back(from);
         const ExprRef co_args[] = {made_.subquery(sel, e.pos()), made_.literal(ast::Lit::string, "[]", 0)};
+        // The record's entries the query's bound above (B3d3: the made query's an AST copy of
+        // an L2 one, its levels not the tree's): the made nodes' none.
+        struct Unrecorded {
+            Resolutions*& r;
+            Resolutions* was;
+            ~Unrecorded() { r = was; }
+        } unrecorded{resolutions, std::exchange(resolutions, nullptr)};
         return expr(made_.call("coalesce", co_args, e.pos()), s);
     }
     return sql_error("0A000", std::format("{} is not supported", form));

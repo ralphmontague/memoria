@@ -1127,7 +1127,7 @@ Expected<PlanP> Binder::bind_query_checked(QueryRef q)
     if (auto m = resolutions_missing(q, rec, [&](const std::string& n) { return user_named(n); }); !m.empty()) {
         return sql_error("XX000", std::format("M3 Q1: the binder's record misses {}", m));
     }
-    if (resolutions_seen) resolutions_seen(q.ast(), rec, st_.catalog().cat());
+    if (resolutions_seen) resolutions_seen(q, rec, st_.catalog().cat());
     LOGOS_TRY_VOID(query_round_trip(q, rec, **p));
     return p;
 }

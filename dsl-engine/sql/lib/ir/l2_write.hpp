@@ -15,11 +15,13 @@
 // M4 B2c3a (docs/sql-binder-writ-design.md): the one writer of L2 expressions, the parse's
 // (sql_lower) and the binder's (ExprBuilder). A node made as an ast::Expr by value is
 // finished as an L2 item of the writer's document when L2 holds its form and its operands
-// are L2 items, else as an AST node over them. The items are l3.cpp's Writer's L2 form
-// (the laws hold the two alike). An operand may be an item of another document: reads
-// follow pointers, and the writer's document keeps the operand's (B2c3d: its handle's
-// `doc()`); a borrowed operand (no `doc()`: the binder's statement, which outlives the
-// binder) only for a writer made to borrow (ExprBuilder's).
+// are L2 items, else as an AST node over them. An operand may be an item of another
+// document: reads follow pointers, and the writer's document keeps the operand's (B2c3d:
+// its handle's `doc()`); a borrowed operand (no `doc()`: the binder's statement, which
+// outlives the binder) only for a writer made to borrow (ExprBuilder's).
+// B3d3: L2's queries too (`query`: a statement's, a subquery's, a range's), and the
+// expressions that hold one or a window, an ORDER BY, SQL/JSON clauses. A deep writer
+// (`deep()`: l3::l2_of's, the laws') writes an AST operand as an item too.
 #pragma once
 
 #include <memoria/sql/ast.hpp>
@@ -55,6 +57,15 @@ public:
     L2Writer() = default;
     // One that takes borrowed operands (ExprBuilder's: the statement outlives it).
     explicit L2Writer(bool borrows) noexcept: borrows_(borrows) {}
+    // One that writes an AST operand as an item of its document (l3::l2_of's: a tree
+    // parsed as an AST written as L2).
+    static L2Writer deep(DocP d)
+    {
+        L2Writer w;
+        w.doc_ = std::move(d);
+        w.deep_ = true;
+        return w;
+    }
 
     // The document's (made at the first item; none when L2 is off for the writer).
     const DocP& document() const noexcept { return doc_; }
@@ -106,11 +117,12 @@ public:
     // operands L2 items already; none when L2 does not hold it.
     std::optional<logos::writ::TinyMapView> write(const ast::Expr& e)
     {
-        if (e.query || e.over || e.json || !e.agg_order.empty() || e.within_group) return std::nullopt;
-        for (const auto& a: e.args) {
-            if (!fits(a)) return std::nullopt;
+        if (!deep_) {   // an operand L2 does not hold: none written
+            for (const auto& a: e.args) {
+                if (!fits(a)) return std::nullopt;
+            }
+            if (!fits(e.else_) || !fits(e.filter)) return std::nullopt;
         }
-        if (!fits(e.else_) || !fits(e.filter)) return std::nullopt;
         auto m = item(e);
         if (!m) return std::nullopt;
         if (e.pos) { L2_TRY(put(*m, 40, std::optional<uint32_t>(uint32_t(e.pos)))); }
@@ -130,25 +142,40 @@ public:
         return true;
     }
 
-    static logos::writ::AnyVal av(const ExprH& h) noexcept { return h->l2_map().to_anyval(); }
+    // An operand's item: an L2 one it may take, or (a deep writer's) an AST one written.
+    std::optional<logos::writ::AnyVal> operand(const ExprH& h)
+    {
+        if (!h) return std::nullopt;
+        if (h->is_l2()) {
+            if (!fits(h)) return std::nullopt;
+            return h->l2_map().to_anyval();
+        }
+        if (!deep_) return std::nullopt;
+        auto m = write(*h.ast());
+        if (!m) return std::nullopt;
+        return m->to_anyval();
+    }
 
     // Operand i, present (L2 holds no expression without its operand).
-    bool arg(logos::writ::TinyMapView& m, uint8_t k, const ast::Expr& e, size_t i) noexcept
+    bool arg(logos::writ::TinyMapView& m, uint8_t k, const ast::Expr& e, size_t i)
     {
         if (i >= e.args.size() || !e.args[i]) return false;
-        return bool(m.put(k, av(e.args[i])));
+        auto v = operand(e.args[i]);
+        return v && bool(m.put(k, *v));
     }
-    bool opt(logos::writ::TinyMapView& m, uint8_t k, const ExprH& x) noexcept
+    bool opt(logos::writ::TinyMapView& m, uint8_t k, const ExprH& x)
     {
         if (!x) return true;
-        return bool(m.put(k, av(x)));
+        auto v = operand(x);
+        return v && bool(m.put(k, *v));
     }
-    bool list(logos::writ::TinyMapView& m, uint8_t k, const std::vector<ExprH>& xs, size_t from) noexcept
+    bool list(logos::writ::TinyMapView& m, uint8_t k, const std::vector<ExprH>& xs, size_t from)
     {
         auto a = doc_->ctr.make_array(std::max<size_t>(1, xs.size() - std::min(from, xs.size())));
         if (!a) return false;
         for (size_t i = from; i < xs.size(); i++) {
-            if (!xs[i] || !a->push_back(av(xs[i]))) return false;
+            auto v = operand(xs[i]);
+            if (!v || !a->push_back(*v)) return false;
         }
         return bool(m.put(k, a->to_anyval()));
     }
@@ -218,6 +245,15 @@ public:
                 }
                 L2_TRY(n.set_qual(text(e.qual)));
                 L2_TRY(opt(n.idl_map_, 9, e.filter));
+                if (e.over) {
+                    L2_LET(w, window(*e.over, {}));
+                    L2_TRY(n.set_over(w));
+                }
+                if (!e.agg_order.empty()) {
+                    L2_LET(ks, sort_keys(e.agg_order));
+                    L2_TRY(n.set_agg_order(ks));
+                }
+                L2_TRY(n.set_within_group(flag(e.within_group)));
                 return n.idl_map_;
             }
             case ast::EK::case_: {
@@ -230,13 +266,7 @@ public:
             case ast::EK::cast: {
                 L2_LET(n, l2w::Cast::make(d));
                 L2_TRY(arg(n.idl_map_, 1, e, 0));
-                L2_LET(t, l2w::TypeRef::make(d));
-                L2_TRY(t.set_name(e.type.name));
-                if (e.type.m1 >= 0) { L2_TRY(t.set_m1(e.type.m1)); }
-                if (e.type.m2 != ast::NoMod) { L2_TRY(t.set_m2(e.type.m2)); }
-                L2_TRY(t.set_collation(text(e.type.collation)));
-                if (e.type.pos) { L2_TRY(t.set_pos(uint32_t(e.type.pos))); }
-                if (e.type.coll_pos) { L2_TRY(t.set_coll_pos(uint32_t(e.type.coll_pos))); }
+                L2_LET(t, type(e.type));
                 L2_TRY(n.set_ty(t));
                 if (e.op_pos) { L2_TRY(n.set_op_pos(uint32_t(e.op_pos))); }
                 return n.idl_map_;
@@ -281,6 +311,7 @@ public:
                 return n.idl_map_;
             }
             case ast::EK::array: {
+                if (e.query) return sublink(e, 4);
                 L2_LET(n, l2w::Array::make(d));
                 L2_TRY(list(n.idl_map_, 1, e.args, 0));
                 return n.idl_map_;
@@ -315,8 +346,399 @@ public:
                 L2_TRY(n.set_name(e.text));
                 return n.idl_map_;
             }
-            default: return std::nullopt;   // a query's, SQL/JSON's: B3's
+            case ast::EK::exists: return sublink(e, 1);
+            case ast::EK::subquery: return sublink(e, 2);
+            case ast::EK::in_query: return sublink(e, 3);
+            case ast::EK::json_ctor:
+            case ast::EK::is_json: return json(e);
         }
+        return std::nullopt;
+    }
+
+    // ---- B3d3: the forms with a query, a window, a sort, SQL/JSON clauses; the queries.
+
+    std::optional<l2w::TypeRef> type(const ast::TypeName& ty)
+    {
+        L2_LET(t, l2w::TypeRef::make(doc_->ctr));
+        L2_TRY(t.set_name(ty.name));
+        if (ty.m1 >= 0) { L2_TRY(t.set_m1(ty.m1)); }
+        if (ty.m2 != ast::NoMod) { L2_TRY(t.set_m2(ty.m2)); }
+        L2_TRY(t.set_collation(text(ty.collation)));
+        if (ty.pos) { L2_TRY(t.set_pos(uint32_t(ty.pos))); }
+        if (ty.coll_pos) { L2_TRY(t.set_coll_pos(uint32_t(ty.coll_pos))); }
+        return t;
+    }
+
+    std::optional<logos::idl::Seq<l2w::Name>> names(const std::vector<std::string>& xs)
+    {
+        L2_LET(r, logos::idl::Seq<l2w::Name>::make(doc_->ctr, std::max<size_t>(1, xs.size())));
+        for (const auto& x: xs) {
+            L2_LET(n, l2w::Name::make(doc_->ctr));
+            L2_TRY(n.set_text(x));
+            L2_TRY(r.push_back(n));
+        }
+        return r;
+    }
+
+    // A subquery: kind 1 EXISTS, 2 a scalar one, 3 lhs op ANY | ALL | IN, 4 ARRAY(query).
+    std::optional<logos::writ::TinyMapView> sublink(const ast::Expr& e, uint8_t kind)
+    {
+        if (!e.query) return std::nullopt;
+        L2_LET(n, l2w::SubLink::make(doc_->ctr));
+        L2_TRY(n.set_kind(kind));
+        if (kind == 3) {
+            L2_TRY(arg(n.idl_map_, 2, e, 0));
+            L2_TRY(n.set_op(text(e.op)));
+            L2_TRY(n.set_quant(text(e.text)));
+        }
+        L2_TRY(n.set_negated(flag(e.negated)));
+        L2_LET(q, query(*e.query));
+        L2_TRY(n.set_query(q));
+        return n.idl_map_;
+    }
+
+    std::optional<logos::idl::Seq<l2w::SortKey>> sort_keys(const std::vector<ast::OrderItem>& xs)
+    {
+        L2_LET(r, logos::idl::Seq<l2w::SortKey>::make(doc_->ctr, std::max<size_t>(1, xs.size())));
+        for (const auto& o: xs) {
+            L2_LET(k, l2w::SortKey::make(doc_->ctr));
+            if (!o.expr) return std::nullopt;
+            L2_TRY(opt(k.idl_map_, 1, o.expr));
+            L2_TRY(k.set_desc(flag(o.desc)));
+            if (o.nulls) { L2_TRY(k.set_nulls(uint8_t(o.nulls))); }
+            L2_TRY(r.push_back(k));
+        }
+        return r;
+    }
+
+    // A window: an OVER's (no name) or a WINDOW clause's entry.
+    std::optional<l2w::WindowDef> window(const ast::WindowDef& w, std::string_view name)
+    {
+        logos::writ::WritCtr& d = doc_->ctr;
+        L2_LET(n, l2w::WindowDef::make(d));
+        L2_TRY(n.set_name(text(name)));
+        L2_TRY(n.set_base(text(w.ref)));
+        if (!w.partition.empty()) { L2_TRY(list(n.idl_map_, 3, w.partition, 0)); }
+        if (!w.order.empty()) {
+            L2_LET(ks, sort_keys(w.order));
+            L2_TRY(n.set_order_by(ks));
+        }
+        if (w.mode != ast::FrameMode::none) {
+            L2_TRY(n.set_mode(uint8_t(w.mode)));
+            auto bound = [&](const ast::FrameBound& b) -> std::optional<l2w::FrameBound> {
+                L2_LET(x, l2w::FrameBound::make(d));
+                L2_TRY(x.set_kind(uint8_t(b.kind)));
+                if (b.pos) { L2_TRY(x.set_pos(uint32_t(b.pos))); }
+                L2_TRY(opt(x.idl_map_, 2, b.n));
+                return x;
+            };
+            L2_LET(st, bound(w.start));
+            L2_LET(en, bound(w.end));
+            L2_TRY(n.set_start(st));
+            L2_TRY(n.set_end(en));
+        }
+        if (w.exclude) { L2_TRY(n.set_exclude(uint8_t(w.exclude))); }
+        L2_TRY(n.set_between(flag(w.between)));
+        L2_TRY(n.set_bare(flag(w.bare)));
+        if (w.pos) { L2_TRY(n.set_pos(uint32_t(w.pos))); }
+        return n;
+    }
+
+    std::optional<std::optional<l2w::JsonFormat>> json_format(const ast::JsonFormat& f)
+    {
+        if (!f.json && f.encoding.empty() && !f.pos && !f.enc_pos) return std::optional<l2w::JsonFormat>{};
+        L2_LET(n, l2w::JsonFormat::make(doc_->ctr));
+        L2_TRY(n.set_json(flag(f.json)));
+        L2_TRY(n.set_encoding(text(f.encoding)));
+        if (f.pos) { L2_TRY(n.set_pos(uint32_t(f.pos))); }
+        if (f.enc_pos) { L2_TRY(n.set_enc_pos(uint32_t(f.enc_pos))); }
+        return std::optional<l2w::JsonFormat>(n);
+    }
+
+    std::optional<std::optional<l2w::JsonBehavior>> json_behavior(const ast::JsonClause::Behavior& b)
+    {
+        if (b.kind.empty()) return std::optional<l2w::JsonBehavior>{};
+        L2_LET(n, l2w::JsonBehavior::make(doc_->ctr));
+        L2_TRY(n.set_kind(b.kind));
+        if (b.def >= 0) { L2_TRY(n.set_def(int32_t(b.def))); }
+        if (b.pos) { L2_TRY(n.set_pos(uint32_t(b.pos))); }
+        return std::optional<l2w::JsonBehavior>(n);
+    }
+
+    // A SQL/JSON constructor or IS JSON, its clauses as parsed (ExprRef::json() reads them).
+    std::optional<logos::writ::TinyMapView> json(const ast::Expr& e)
+    {
+        if (!e.json) return std::nullopt;
+        const ast::JsonClause& j = *e.json;
+        logos::writ::WritCtr& d = doc_->ctr;
+        L2_LET(n, l2w::Json::make(d));
+        if (e.query) {
+            L2_LET(q, query(*e.query));
+            L2_TRY(n.set_query(q));
+        }
+        if (!e.agg_order.empty()) {
+            L2_LET(ks, sort_keys(e.agg_order));
+            L2_TRY(n.set_agg_order(ks));
+        }
+        L2_TRY(opt(n.idl_map_, 19, e.filter));
+        if (e.over) {
+            L2_LET(w, window(*e.over, {}));
+            L2_TRY(n.set_over(w));
+        }
+        L2_TRY(n.set_is_json(flag(e.kind == ast::EK::is_json)));
+        L2_TRY(n.set_form(j.form));
+        L2_TRY(list(n.idl_map_, 3, e.args, 0));
+        L2_TRY(n.set_negated(flag(e.negated)));
+        // The formats as parsed: one an argument, or none (IS JSON's).
+        bool any_format = j.formats.size() != e.args.size();
+        for (const auto& f: j.formats) any_format = any_format || f.json || !f.encoding.empty() || f.pos || f.enc_pos;
+        if (any_format) {
+            L2_LET(fs, logos::idl::Seq<l2w::JsonFormat>::make(d, std::max<size_t>(1, j.formats.size())));
+            for (const auto& f: j.formats) {
+                L2_LET(x, l2w::JsonFormat::make(d));
+                L2_TRY(x.set_json(flag(f.json)));
+                L2_TRY(x.set_encoding(text(f.encoding)));
+                if (f.pos) { L2_TRY(x.set_pos(uint32_t(f.pos))); }
+                if (f.enc_pos) { L2_TRY(x.set_enc_pos(uint32_t(f.enc_pos))); }
+                L2_TRY(fs.push_back(x));
+            }
+            L2_TRY(n.set_formats(fs));
+        }
+        L2_LET(f, json_format(j.format));
+        L2_TRY(n.set_format(f));
+        if (j.absent >= 0) { L2_TRY(n.set_absent(int32_t(j.absent))); }
+        if (j.unique >= 0) { L2_TRY(n.set_unique(int32_t(j.unique))); }
+        if (j.returning) {
+            L2_LET(t, type(j.ret));
+            L2_TRY(n.set_returning(t));
+        }
+        if (j.ret_pos) { L2_TRY(n.set_ret_pos(uint32_t(j.ret_pos))); }
+        L2_LET(rf, json_format(j.ret_format));
+        L2_TRY(n.set_ret_format(rf));
+        if (!j.names.empty()) {
+            L2_LET(ns, names(j.names));
+            L2_TRY(n.set_names(ns));
+        }
+        if (j.wrapper >= 0) { L2_TRY(n.set_wrapper(int32_t(j.wrapper))); }
+        if (j.quotes >= 0) { L2_TRY(n.set_quotes(int32_t(j.quotes))); }
+        L2_LET(oe, json_behavior(j.on_empty));
+        L2_TRY(n.set_on_empty(oe));
+        L2_LET(oerr, json_behavior(j.on_error));
+        L2_TRY(n.set_on_error(oerr));
+        L2_TRY(n.set_column(text(j.column)));
+        return n.idl_map_;
+    }
+
+    // A query as written (B3b's form): its expressions the items they are (a deep
+    // writer's: an AST one written); none when L2 does not hold it (a data-modifying WITH
+    // query, JSON_TABLE: B3d3b's).
+    std::optional<l2w::Query> query(const ast::Query& q)
+    {
+        logos::writ::WritCtr& d = doc_->ctr;
+        L2_LET(n, l2w::Query::make(d));
+        if (q.pos) { L2_TRY(n.set_pos(uint32_t(q.pos))); }
+        if (!q.with.empty()) {
+            L2_LET(cs, logos::idl::Seq<l2w::Cte>::make(d, q.with.size()));
+            for (const auto& c: q.with) {
+                if (c.dml || !c.query) return std::nullopt;
+                L2_LET(x, l2w::Cte::make(d));
+                L2_TRY(x.set_name(c.name));
+                if (!c.cols.empty()) {
+                    L2_LET(ns, names(c.cols));
+                    L2_TRY(x.set_cols(ns));
+                }
+                L2_LET(cq, query(*c.query));
+                L2_TRY(x.set_query(cq));
+                if (c.pos) { L2_TRY(x.set_pos(uint32_t(c.pos))); }
+                L2_TRY(cs.push_back(x));
+            }
+            L2_TRY(n.set_ctes(cs));
+        }
+        L2_TRY(n.set_recursive(flag(q.recursive)));
+        if (q.op != ast::SetOp::none) {
+            if (!q.left || !q.right) return std::nullopt;
+            L2_TRY(n.set_setop(uint8_t(q.op)));
+            L2_TRY(n.set_all(flag(q.all)));
+            L2_LET(l, query(*q.left));
+            L2_LET(r, query(*q.right));
+            L2_TRY(n.set_lhs(l));
+            L2_TRY(n.set_rhs(r));
+        }
+        else if (q.is_values) {
+            L2_LET(rows, logos::idl::Seq<l2w::Row>::make(d, std::max<size_t>(1, q.values.size())));
+            for (const auto& row: q.values) {
+                L2_LET(r, l2w::Row::make(d));
+                L2_TRY(list(r.idl_map_, 1, row, 0));
+                L2_TRY(rows.push_back(r));
+            }
+            L2_TRY(n.set_rows(rows));
+        }
+        else {
+            L2_TRY(select(q, n));
+        }
+        if (!q.order.empty()) {
+            L2_LET(ks, sort_keys(q.order));
+            L2_TRY(n.set_order_by(ks));
+        }
+        L2_TRY(opt(n.idl_map_, 18, q.limit));
+        L2_TRY(opt(n.idl_map_, 19, q.offset));
+        L2_TRY(n.set_with_ties(flag(q.with_ties)));
+        L2_TRY(n.set_locking(flag(q.locking)));
+        return n;
+    }
+
+    // (an optional, as L2_TRY takes it: none when L2 does not hold the query)
+    std::optional<bool> select(const ast::Query& q, l2w::Query& n)
+    {
+        logos::writ::WritCtr& d = doc_->ctr;
+        L2_TRY(n.set_distinct(flag(q.distinct)));
+        if (!q.distinct_on.empty()) { L2_TRY(list(n.idl_map_, 9, q.distinct_on, 0)); }
+        if (!q.items.empty()) {
+            L2_LET(is, logos::idl::Seq<l2w::Item>::make(d, q.items.size()));
+            for (const auto& it: q.items) {
+                L2_LET(x, l2w::Item::make(d));
+                L2_TRY(opt(x.idl_map_, 1, it.expr));
+                L2_TRY(x.set_alias(text(it.alias)));
+                L2_TRY(x.set_star(flag(it.star)));
+                L2_TRY(x.set_star_qual(text(it.star_qual)));
+                if (it.pos) { L2_TRY(x.set_pos(uint32_t(it.pos))); }
+                L2_TRY(is.push_back(x));
+            }
+            L2_TRY(n.set_items(is));
+        }
+        if (!q.from.empty()) {
+            L2_LET(rs, logos::idl::Seq<l2w::Range>::make(d, q.from.size()));
+            for (const auto& t: q.from) {
+                if (!t) return std::nullopt;
+                L2_LET(r, range(*t));
+                L2_TRY(rs.push_back(r));
+            }
+            L2_TRY(n.set_ranges(rs));
+        }
+        L2_TRY(opt(n.idl_map_, 12, q.where));
+        if (!q.group.empty()) { L2_TRY(list(n.idl_map_, 13, q.group, 0)); }   // as parsed: none merged (L3's)
+        if (!q.grouping_sets.empty()) {
+            L2_LET(gs, logos::idl::Seq<l2w::GroupingSet>::make(d, q.grouping_sets.size()));
+            for (const auto& set: q.grouping_sets) {
+                L2_LET(g, l2w::GroupingSet::make(d));
+                L2_LET(is, logos::idl::Seq<l2w::Ordinal>::make(d, std::max<size_t>(1, set.size())));
+                for (int i: set) {
+                    if (i < 0 || size_t(i) >= q.group.size()) return std::nullopt;
+                    L2_LET(o, l2w::Ordinal::make(d));
+                    L2_TRY(o.set_n(int32_t(i)));
+                    L2_TRY(is.push_back(o));
+                }
+                L2_TRY(g.set_items(is));
+                L2_TRY(gs.push_back(g));
+            }
+            L2_TRY(n.set_grouping_sets(gs));
+        }
+        L2_TRY(opt(n.idl_map_, 15, q.having));
+        if (!q.windows.empty()) {
+            L2_LET(ws, logos::idl::Seq<l2w::WindowDef>::make(d, q.windows.size()));
+            for (const auto& [name, w]: q.windows) {
+                if (!w) return std::nullopt;
+                L2_LET(x, window(*w, name));
+                L2_TRY(ws.push_back(x));
+            }
+            L2_TRY(n.set_windows(ws));
+        }
+        return true;
+    }
+
+    // A range as written: a relation by its name (RelName: the binder tells a table, a
+    // view, a WITH query apart), a subquery, a join, a function.
+    std::optional<l2w::Range> range(const ast::TableRef& t)
+    {
+        logos::writ::WritCtr& d = doc_->ctr;
+        auto aliases = [&](auto& x) -> std::optional<bool> {
+            L2_TRY(x.set_alias(text(t.alias)));
+            if (!t.col_aliases.empty()) {
+                L2_LET(ns, names(t.col_aliases));
+                L2_TRY(x.set_col_aliases(ns));
+            }
+            if (t.pos) { L2_TRY(x.set_pos(uint32_t(t.pos))); }
+            return true;
+        };
+        // A column definition list of a table, a subquery, a join: the binder's syntax error
+        // (PB1), an AST's (L2 holds a function's alone).
+        if (t.has_col_defs && t.kind != ast::TableRef::K::function) return std::nullopt;
+        switch (t.kind) {
+            case ast::TableRef::K::table: {
+                L2_LET(x, l2w::RelName::make(d));
+                L2_TRY(x.set_schema_name(text(t.schema)));
+                L2_TRY(x.set_name(t.name));
+                L2_TRY(aliases(x));
+                L2_TRY(x.set_only(flag(t.only)));
+                if (t.name_end) { L2_TRY(x.set_name_end(uint32_t(t.name_end))); }
+                return l2w::Range(x);
+            }
+            case ast::TableRef::K::subquery: {
+                if (!t.query) return std::nullopt;
+                L2_LET(x, l2w::QueryRange::make(d));
+                L2_LET(sq, query(*t.query));
+                L2_TRY(x.set_query(sq));
+                L2_TRY(aliases(x));
+                L2_TRY(x.set_lateral(flag(t.lateral)));
+                return l2w::Range(x);
+            }
+            case ast::TableRef::K::join: {
+                if (!t.left || !t.right) return std::nullopt;
+                L2_LET(x, l2w::JoinRange::make(d));
+                L2_TRY(x.set_kind(uint8_t(t.join)));
+                L2_LET(l, range(*t.left));
+                L2_LET(r, range(*t.right));
+                L2_TRY(x.set_lhs(l));
+                L2_TRY(x.set_rhs(r));
+                L2_TRY(opt(x.idl_map_, 4, t.on));
+                if (!t.using_cols.empty()) {
+                    L2_LET(us, names(t.using_cols));
+                    L2_TRY(x.set_using_cols(us));
+                }
+                L2_TRY(x.set_natural(flag(t.natural)));
+                L2_TRY(aliases(x));
+                return l2w::Range(x);
+            }
+            case ast::TableRef::K::function: {
+                if (t.jtable) return std::nullopt;   // JSON_TABLE: B3d3b's
+                L2_LET(f, l2w::Func::make(d));
+                L2_TRY(f.set_name(t.name));
+                L2_TRY(list(f.idl_map_, 2, t.args, 0));
+                if (!t.arg_names.empty()) {
+                    L2_LET(ns, names(t.arg_names));
+                    L2_TRY(f.set_arg_names(ns));
+                }
+                if (std::ranges::any_of(t.arg_name_pos, [](ast::Pos p) { return p != 0; })) {
+                    L2_LET(ps, logos::idl::Seq<int64_t>::make(d, t.arg_name_pos.size()));
+                    for (ast::Pos p: t.arg_name_pos) { L2_TRY(ps.push_back(int64_t(p))); }
+                    L2_TRY(f.set_arg_name_pos(ps));
+                }
+                if (t.variadic >= 0) { L2_TRY(f.set_variadic(int32_t(t.variadic))); }
+                L2_LET(x, l2w::FuncRange::make(d));
+                L2_TRY(x.set_call(f));
+                L2_TRY(x.set_schema_name(text(t.schema)));
+                L2_TRY(aliases(x));
+                L2_LET(cs, logos::idl::Seq<l2w::Name>::make(d, 1));
+                L2_TRY(x.set_cols(cs));
+                if (t.has_col_defs) {
+                    L2_LET(ds, logos::idl::Seq<l2w::ColDefName>::make(d, std::max<size_t>(1, t.col_defs.size())));
+                    for (const auto& cd: t.col_defs) {
+                        L2_LET(c, l2w::ColDefName::make(d));
+                        L2_TRY(c.set_name(cd.name));
+                        L2_LET(ty, type(cd.type));
+                        L2_TRY(c.set_ty(ty));
+                        L2_TRY(ds.push_back(c));
+                    }
+                    L2_TRY(x.set_col_defs(ds));
+                }
+                L2_TRY(x.set_ordinality(flag(t.ordinality)));
+                L2_TRY(x.set_lateral(flag(t.lateral)));
+                if (t.name_end) { L2_TRY(x.set_name_end(uint32_t(t.name_end))); }
+                if (t.col_defs_pos) { L2_TRY(x.set_col_defs_pos(uint32_t(t.col_defs_pos))); }
+                return l2w::Range(x);
+            }
+        }
+        return std::nullopt;
     }
 #undef L2_TRY
 #undef L2_LET
@@ -324,6 +746,7 @@ public:
 private:
     DocP doc_;
     bool borrows_ = false;
+    bool deep_ = false;
 };
 
 // B2c3d: a node a maker makes alone (an edit's, a definition's): an L2 item of a small

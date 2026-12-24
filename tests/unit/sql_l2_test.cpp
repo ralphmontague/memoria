@@ -81,13 +81,17 @@ struct Roots {
     // The queries under an expression: their expressions are roots of their own.
     void inner(ExprRef e)
     {
-        if (e.query()) query(e.query().ast());
+        if (e.query()) {   // an L2 one's AST made (B3d3: the parse's subqueries are L2 items)
+            kept.push_back(query_ast(e.query(), nullptr));
+            query(*kept.back());
+        }
         for (ExprRef a: e.args()) {
             if (a) inner(a);
         }
         if (e.else_()) inner(e.else_());
         if (e.filter()) inner(e.filter());
     }
+    std::vector<ast::QueryP> kept;   // the ASTs made of L2 queries, the roots' nodes'
     void exprs(const auto& xs)
     {
         for (size_t i = 0; i < xs.size(); i++) expr(xs[i]);
@@ -923,7 +927,7 @@ TEST_CASE("sql l2: B3c, QueryRef reads an L2 query as its AST", "[sql][l2]")
 // expressions read as the AST parse's, accessor by accessor.
 TEST_CASE("sql l2: B2c2c, the parse's L2 expressions read as its ASTs", "[sql][l2]")
 {
-    size_t stmts = 0, roots = 0, nodes = 0, l2_nodes = 0;
+    size_t stmts = 0, roots = 0, nodes = 0, l2_nodes = 0, l2_queries = 0;
     std::map<std::string, std::string> broken;
     for (const auto& f: std::filesystem::directory_iterator(MEMORIA_PGDIFF_INPUTS)) {
         if (f.path().extension() != ".sql") continue;
@@ -964,12 +968,23 @@ TEST_CASE("sql l2: B2c2c, the parse's L2 expressions read as its ASTs", "[sql][l
                 nodes += d.nodes;
                 l2_nodes += d.l2_nodes;
             }
+            // B3d3: a statement's query the parse writes as L2 reads as the AST parse's.
+            for (size_t i = 0; i < a->size() && i < b->size(); i++) {
+                if (!(*a)[i] || !(*b)[i] || !(*b)[i]->query || !(*b)[i]->query->is_l2()) continue;
+                l2_queries++;
+                Diff d;
+                if (!(*a)[i]->query || !d.query((*a)[i]->query.ast().get(), query_ast(*(*b)[i]->query, (*b)[i]->query.doc()).get())) {
+                    broken.try_emplace("the L2 query: " + d.where, where);
+                }
+            }
         }
     }
     for (const auto& [what, where]: broken) UNSCOPED_INFO(what << "\n    " << where.substr(0, 400));
     CHECK(broken.empty());
     CHECK(l2_nodes > 10000);
-    WARN(std::format("sql l2 B2c2c: {} statements, {} roots, {} nodes, {} of them L2 items", stmts, roots, nodes, l2_nodes));
+    CHECK(l2_queries > 5000);
+    WARN(std::format("sql l2 B2c2c: {} statements, {} roots, {} nodes, {} of them L2 items; {} queries L2", stmts, roots, nodes, l2_nodes,
+                     l2_queries));
 }
 
 // B2c2c: `?` numbered at the script's end by its place, written into its L2 item.
