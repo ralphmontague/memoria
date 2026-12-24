@@ -1,6 +1,6 @@
 # The binder reads Writ (M4)
 
-Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e, B3f1, B3f2, B2c4a, B2c4b, B2c4c1 built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
+Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e, B3f1, B3f2, B2c4a, B2c4b, B2c4c1, B2c4c2 built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
 (section 3): `sql_lower` becomes the normaliser (Writ to Writ), the binder reads L2 and
 writes L3, and `ast.hpp` is removed. The decisions below were made under the standing
 instruction to choose by the recommendations; nothing is built yet.
@@ -407,6 +407,24 @@ asks (the binder's 0A000, ruleutils', query_sql's, the materialized view's 0A000
 checks). The laws: B1 30698 of 30698 expressions read back, B2c2c's 62285 of 62285 nodes
 L2 items, B3b's 29 not held the statements' own data-modifying WITH queries (B4's). The
 prepare path writes one more key on the rare form; no probe.
+
+**B2c4c2 as built (2026-12-24).** `ExprH` is an L2 node's handle: a node and what keeps
+its document (16 bytes less); `ExprH(ExprP)`, `ast()` and the implicit AST are deleted
+with messages, `made_ast` and `make_ast` are gone. `L2Writer::finish` never makes an AST: a
+write's failure is out of memory and terminates (an assertion says so in a debug build);
+an operand of a document the writer does not keep is copied into its own (`fits` false:
+a deep writer's every foreign one, another's of a document none keeps). Two forms L2 did
+not hold got items: an assignment's subscript (`SET a[i] = v`: `Subscript`'s `arg`
+optional, `spec`, key 6; `ExprRef::spec()`), and an UPDATE target's call's text
+(`"\x01field_set"`'s field, ...: `Func`'s `text`, key 47). A JSON_TABLE column's call is a
+writer's input (`shared_ptr<const ast::Expr>`: its holes are no operand). The parse's AST
+mode (`lower_writes_l2`) is gone, and with it B2c2c's law that read the parse's L2 trees
+as the AST parse's: B1's and B3b's laws read every expression and query back from its
+copy, `Diff` comparing expressions by `Alike` (`ExprRef`s). CALL's call (PL/pgSQL's OUT
+arguments) and ON CONFLICT's keys are read as `ExprRef`s. Prepare probes against B2c4b:
+point 129.05 → 126.92 K (−1.7 %), update 69.94 → 68.87 K, view 227.79 → 226.41 K, join3
+519.50 → 512.45 K, insert 44.54 → 44.08 K, ddl 750.51 → 741.47 K; against B0 −14.0 %,
+−1.2 %, −17.2 %, −20.7 %, +1.3 %, −10.2 %.
 
 **B3a1 as built (2026-12-23).** `include/memoria/sql/query_ref.hpp`: `QueryRef`,
 `RangeRef` (a FROM item), `ItemRef` (a target as written), `CteRef`, `SortRef`, over the

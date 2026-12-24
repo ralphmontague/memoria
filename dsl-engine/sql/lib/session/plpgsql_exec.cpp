@@ -2011,33 +2011,35 @@ struct Exec {
                 }
             }
             const ParamScope sc = scope();
-            auto callee = ready ? session.nested_callee(*c.stmt, &sc, ts) : Expected<std::pair<FunctionP, const ast::Expr*>>{};
+            auto callee = ready ? session.nested_callee(*c.stmt, &sc, ts) : Expected<std::pair<FunctionP, ExprRef>>{};
             if (ready && callee && callee->first && callee->second) {
                 const sql::Function& f = *callee->first;
-                const ast::Expr& call = *callee->second;
+                const ExprRef call = callee->second;
                 const auto params = f.call_args();
                 // The call's argument of each parameter: positional ones first, then by name.
-                std::vector<const ast::Expr*> given(params.size(), nullptr);
-                for (size_t i = 0; i < call.args.size(); i++) {
-                    const std::string name = i < call.arg_names.size() ? call.arg_names[i] : std::string();
+                std::vector<ExprRef> given(params.size());
+                const auto args = call.args();
+                const auto arg_names = call.arg_names();
+                for (size_t i = 0; i < args.size(); i++) {
+                    const std::string name = i < arg_names.size() ? arg_names[i] : std::string();
                     if (name.empty()) {
-                        if (i < given.size()) given[i] = call.args[i].ast().get();
+                        if (i < given.size()) given[i] = args[i];
                         continue;
                     }
                     for (size_t k = 0; k < params.size(); k++) {
-                        if (params[k]->name == name) given[k] = call.args[i].ast().get();
+                        if (params[k]->name == name) given[k] = args[i];
                     }
                 }
                 size_t col = 0;
                 for (size_t k = 0; k < params.size(); k++) {
                     const char m = params[k]->mode;
                     if (m != 'o' && m != 'b') continue;
-                    const ast::Expr* a = given[k];
+                    const ExprRef a = given[k];
                     int var = -1;
-                    if (a && a->kind == ast::EK::column) var = find(a->qual, a->text);
-                    else if (a && a->kind == ast::EK::param && a->param >= 1 && size_t(a->param) <= vars.size()) var = a->param - 1;
-                    if (var < 0 && a && a->kind == ast::EK::column && !a->qual.empty() && is_field(Name{a->qual, a->text})) {
-                        fields.emplace_back(Name{a->qual, a->text}, col++);
+                    if (a && a.kind() == ast::EK::column) var = find(a.qual(), a.text());
+                    else if (a && a.kind() == ast::EK::param && a.param() >= 1 && size_t(a.param()) <= vars.size()) var = a.param() - 1;
+                    if (var < 0 && a && a.kind() == ast::EK::column && !a.qual().empty() && is_field(Name{a.qual(), a.text()})) {
+                        fields.emplace_back(Name{a.qual(), a.text()}, col++);
                         continue;
                     }
                     if (var < 0) {

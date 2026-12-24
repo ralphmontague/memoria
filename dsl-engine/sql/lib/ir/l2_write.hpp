@@ -78,15 +78,18 @@ public:
         return d ? std::make_shared<L2Doc>(L2Doc{std::move(*d), {}}) : nullptr;
     }
 
-    // e finished: an L2 item when L2 holds it, its operands items (a document made if
-    // none yet); else an AST node.
+    // e finished: an L2 item of the document (made if none yet), its operands items. B2c4c2:
+    // L2 holds every expression; a write's failure is out of memory (docs/error-model.md).
     ExprH finish(ast::Expr&& e)
     {
         if (!doc_) doc_ = fresh();
-        if (doc_) {
-            if (auto m = write(e)) return ExprH::l2(doc_, ExprRef::of_l2(m->borrow()));
+        if (!doc_) std::terminate();
+        auto m = write(e);
+        if (!m) [[unlikely]] {
+            assert(false && "L2 holds every expression: a write fails only out of memory");
+            std::terminate();
         }
-        return std::make_shared<ast::Expr>(std::move(e));
+        return ExprH::l2(doc_, ExprRef::of_l2(m->borrow()));
     }
 
     template <typename T>
@@ -117,12 +120,6 @@ public:
     // operands L2 items already; none when L2 does not hold it.
     std::optional<logos::writ::TinyMapView> write(const ast::Expr& e)
     {
-        if (!deep_) {   // an operand L2 does not hold: none written
-            for (const auto& a: e.args) {
-                if (!fits(a)) return std::nullopt;
-            }
-            if (!fits(e.else_) || !fits(e.filter)) return std::nullopt;
-        }
         auto m = item(e);
         if (!m) return std::nullopt;
         L2_TRY(placed(*m, e));
@@ -137,35 +134,24 @@ public:
         return true;
     }
 
-    // An operand an item may take: an L2 item of this document, of another it keeps, or
-    // borrowed (a borrowing writer's).
+    // An operand an item may take as it is: an item of this document, of another it keeps
+    // (not a deep writer's), or borrowed (a borrowing writer's).
     bool fits(const ExprH& a)
     {
         if (!a) return true;
-        if (!a->is_l2()) return false;
         if (borrows_ || a->l2_map().holder() == doc_->ctr.holder()) return true;   // a borrowing writer's: the statement keeps them
-        if (!a.doc()) return false;
+        if (deep_ || !a.doc()) return false;
         doc_->keep(a.doc());
         return true;
     }
 
-    // An operand's item: an L2 one it may take, or (a deep writer's) an AST one written.
+    // An operand's item: one it may take, else (B2c4c2) a copy of it in the document (a deep
+    // writer's every item; another's of a document none keeps).
     std::optional<logos::writ::AnyVal> operand(const ExprH& h)
     {
         if (!h) return std::nullopt;
-        if (h->is_l2()) {
-            if (!deep_) {
-                if (!fits(h)) return std::nullopt;
-                return h->l2_map().to_anyval();
-            }
-            if (borrows_ || h->l2_map().holder() == doc_->ctr.holder()) return h->l2_map().to_anyval();
-            // A deep writer's document holds its every item: one of another document copied.
-            auto m = write(node_value(*h, nullptr));
-            if (!m) return std::nullopt;
-            return m->to_anyval();
-        }
-        if (!deep_) return std::nullopt;
-        auto m = write(*h.ast());
+        if (fits(h)) return h->l2_map().to_anyval();
+        auto m = write(node_value(*h, nullptr));
         if (!m) return std::nullopt;
         return m->to_anyval();
     }
@@ -234,9 +220,9 @@ public:
                 return n.idl_map_;
             }
             case ast::EK::func: {
-                // UPDATE's targets ("\x01array_set", ...: a control character first): B4's.
-                if (!e.op.empty() && uint8_t(e.op[0]) < 0x20) return std::nullopt;
                 L2_LET(n, l2w::Func::make(d));
+                // B2c4c2: an UPDATE target's call ("\x01field_set", ...): its text.
+                if (!e.text.empty()) { L2_TRY(n.set_text(std::string_view(e.text))); }
                 L2_TRY(n.set_name(e.op));
                 L2_TRY(list(n.idl_map_, 2, e.args, 0));
                 if (e.distinct) { L2_TRY(n.set_distinct(uint8_t(1))); }
@@ -332,9 +318,16 @@ public:
             }
             case ast::EK::subscript: {
                 L2_LET(n, l2w::Subscript::make(d));
-                L2_TRY(arg(n.idl_map_, 1, e, 0));
-                if (e.args.size() > 1) { L2_TRY(opt(n.idl_map_, 2, e.args[1])); }
-                if (e.args.size() > 2) { L2_TRY(opt(n.idl_map_, 3, e.args[2])); }
+                if (e.spec) {   // B2c4c2: an assignment's, no base
+                    if (!e.args.empty()) { L2_TRY(opt(n.idl_map_, 2, e.args[0])); }
+                    if (e.args.size() > 1) { L2_TRY(opt(n.idl_map_, 3, e.args[1])); }
+                    L2_TRY(n.set_spec(uint8_t(1)));
+                }
+                else {
+                    L2_TRY(arg(n.idl_map_, 1, e, 0));
+                    if (e.args.size() > 1) { L2_TRY(opt(n.idl_map_, 2, e.args[1])); }
+                    if (e.args.size() > 2) { L2_TRY(opt(n.idl_map_, 3, e.args[2])); }
+                }
                 if (e.star) { L2_TRY(n.set_slice(uint8_t(1))); }
                 if (e.parens) { L2_TRY(n.set_parens(uint8_t(1))); }
                 return n.idl_map_;
@@ -690,11 +683,9 @@ public:
             L2_LET(x, l2w::JsonTableCol::make(d));
             L2_TRY(x.set_kind(uint8_t(c.kind)));
             if (!c.name.empty()) { L2_TRY(x.set_name(std::string_view(c.name))); }
-            if (c.fn) {
-                // An AST node: its holes no L2 operand.
-                if (c.fn->is_l2()) return std::nullopt;
-                L2_LET(f, json(*c.fn.ast(), true));
-                L2_TRY(placed(f, *c.fn.ast()));
+            if (c.fn) {   // a writer's input: its holes no L2 operand
+                L2_LET(f, json(*c.fn, true));
+                L2_TRY(placed(f, *c.fn));
                 L2_TRY(x.idl_map_.put(3, f.to_anyval()));
             }
             if (!c.path.empty()) { L2_TRY(x.set_path(std::string_view(c.path))); }

@@ -17,7 +17,9 @@
 
 #pragma once
 
+#include <cassert>
 #include <cstddef>
+#include <exception>
 #include <initializer_list>
 #include <cstdint>
 #include <logos/idl/runtime.hpp>
@@ -260,6 +262,8 @@ public:
     bool star() const noexcept;
     bool negated() const noexcept;
     bool symmetric() const noexcept;
+    // B2c4c2: an assignment's subscript (SET a[i] = v): no base, its operands {lo[, hi]}.
+    bool spec() const noexcept;
     bool parens() const noexcept;
     bool sql_syntax() const noexcept;
     WindowRef over() const noexcept;
@@ -298,24 +302,18 @@ class ExprH {
 public:
     ExprH() = default;
     ExprH(std::nullptr_t) noexcept {}
-    ExprH(ast::ExprP e) noexcept: p_(std::move(e)), r_(p_) {}   // implicit: a maker's node
+    // B2c4c2: an expression is an L2 node; a maker finishes it with a writer.
+    ExprH(ast::ExprP) = delete("B2c4c2: an expression is an L2 node: finish it with a writer (L2Writer::finish, make_node)");
     static ExprH l2(std::shared_ptr<const void> doc, ExprRef node) noexcept
     {
+        assert((!node || node.is_l2()) && "B2c4c2: an ExprH holds an L2 node");
         ExprH h;
         h.doc_ = std::move(doc);
         h.r_ = node;
         return h;
     }
-    ExprH& operator=(ast::ExprP e) noexcept
-    {
-        p_ = std::move(e);
-        r_ = ExprRef(p_);
-        doc_.reset();
-        return *this;
-    }
     ExprH& operator=(std::nullptr_t) noexcept
     {
-        p_.reset();
         r_ = ExprRef();
         doc_.reset();
         return *this;
@@ -326,34 +324,25 @@ public:
     const ExprRef* operator->() const noexcept { return std::addressof(r_); }
     operator ExprRef() const noexcept { return r_; }
     ExprRef ref() const noexcept { return r_; }
-    // An L2 node's document (none: an AST node, or a node of a document another keeps).
+    // Its node's document (none: a node of a document another keeps).
     const std::shared_ptr<const void>& doc() const noexcept { return doc_; }
     // Its operand c (an L2 node's: of its document).
     ExprH operand(ExprRef c) const;
 
     // S6c (docs/sql-stored-expressions-design.md), B2c4b: a stored expression's text as
-    // written. with_src: an L2 item's written in place (its maker's own: the parse's, the
-    // stored trees' reader's), an AST node's copied.
+    // written. with_src: written into the item in place (its maker's own: the parse's, the
+    // stored trees' reader's).
     std::optional<std::string_view> src() const noexcept { return r_.src(); }
     ExprH with_src(std::string_view s) const;
 
-    // B2c1–B2c3: the node as an AST, for its makers (a node the statement owns; gone in
-    // B2c4). An L2 node is made an AST in place: never one another thread reads.
-    const ast::ExprP& ast() const
-    {
-        if (r_.is_l2()) [[unlikely]] made_ast();
-        return p_;
-    }
-    // B2c3b: no implicit AST (an L2 node made an AST in place, a catalog's tree changed).
-    operator const ast::ExprP&() const = delete("B2c3b: read an ExprH as an ExprRef; an edit makes a new tree (rewrite, lib/front/front.hpp); ast() only for a node the statement owns");
-    const ast::Expr* get() const = delete("B2c2b: an ExprH is an L2 node or an AST: id() for its identity, ast() for an AST");
+    // B2c4c2: no AST of it (an edit makes a new tree: rewrite, lib/front/front.hpp).
+    const ast::ExprP& ast() const = delete("B2c4c2: an ExprH is an L2 node: read it as an ExprRef; an edit makes a new tree (rewrite, lib/front/front.hpp)");
+    operator const ast::ExprP&() const = delete("B2c4c2: an ExprH is an L2 node: read it as an ExprRef");
+    const ast::Expr* get() const = delete("B2c2b: id() for an ExprH's identity");
 
 private:
-    void made_ast() const;
-
-    mutable ast::ExprP p_;
-    mutable ExprRef r_;
-    mutable std::shared_ptr<const void> doc_;
+    ExprRef r_;
+    std::shared_ptr<const void> doc_;
 };
 
 // ExprRef::Args' members that need ExprH complete.
@@ -423,6 +412,7 @@ struct Expr {
     bool star{};
     bool negated{};
     bool symmetric{};
+    bool spec{};   // B2c4c2: an assignment's subscript (subscript_spec's): args {lo[, hi]}, no base
     bool parens{};       // written in parentheses: (a[i])[j] is two subscripts, not a[i][j] (G12)
     // A call written in SQL's own syntax: EXTRACT(f FROM x), SUBSTRING(s FROM a FOR b),
     // POSITION(a IN s), OVERLAY(...), TRIM(...), x AT TIME ZONE z, COLLATION FOR (x)
@@ -505,6 +495,7 @@ inline TextRef ExprRef::text() const noexcept
         case c::Lit: case c::Field: case c::Collate: case c::ColName: return l2::str(m_, 2);
         case c::AnyArray: return std::string_view(l2::has(m_, 4) ? "all" : "any");
         case c::SubLink: return l2::str(m_, 4);
+        case c::Func: return l2::str(m_, 47);   // B2c4c2: an UPDATE target's call's
         default: return std::string_view();
     }
 }
@@ -547,6 +538,7 @@ inline ExprRef::Args ExprRef::args() const noexcept
         case c::Like: return l2::has(m, 4) ? Args({child(m, 2), child(m, 3), child(m, 4)}) : Args({child(m, 2), child(m, 3)});
         case c::Row: case c::Array: return Args(std::initializer_list<l2::Map>{}, l2::seq(m, 1));
         case c::Subscript:
+            if (l2::has(m, 6)) return l2::has(m, 4) ? Args({opt(2), opt(3)}) : Args({opt(2)});   // an assignment's
             if (l2::has(m, 3) || l2::has(m, 4)) return Args({child(m, 1), opt(2), opt(3)});
             return Args({child(m, 1), opt(2)});
         case c::Json: return Args(std::initializer_list<l2::Map>{}, l2::seq(m, 3));
@@ -603,6 +595,7 @@ inline bool ExprRef::negated() const noexcept
     }
 }
 inline bool ExprRef::symmetric() const noexcept { return e_ ? e_->symmetric : code() == l2::code::Between && l2::has(m_, 5); }
+inline bool ExprRef::spec() const noexcept { return e_ ? e_->spec : code() == l2::code::Subscript && l2::has(m_, 6); }
 inline bool ExprRef::parens() const noexcept
 {
     if (e_) [[likely]] return e_->parens;
@@ -660,8 +653,11 @@ inline const ast::Expr& ExprRef::ast() const noexcept { return *e_; }
 inline ExprH operand_of(ExprRef a, const std::shared_ptr<const void>& doc)
 {
     if (!a) return nullptr;
-    if (a.is_l2()) return ExprH::l2(doc, a);
-    return ast::ExprP(ast::ExprP{}, const_cast<ast::Expr*>(&a.ast()));   // aliasing, owning nothing
+    if (!a.is_l2()) [[unlikely]] {   // B2c4c2: a writer's input is no operand
+        assert(false && "an operand is an L2 node");
+        std::terminate();
+    }
+    return ExprH::l2(doc, a);
 }
 
 // A handle of what an ExprRef reads, owning nothing (its owner outlives it).
@@ -670,14 +666,7 @@ inline ExprH borrowed(ExprRef a) { return operand_of(a, nullptr); }
 inline ExprH ExprH::operand(ExprRef c) const
 {
     if (!c) return nullptr;
-    if (r_.is_l2()) return l2(doc_, c);
-    // An AST node's: the handle it holds (its owner).
-    for (const auto& a: p_->args) {
-        if (a->id() == c.id()) return a;
-    }
-    if (p_->else_->id() == c.id()) return p_->else_;
-    if (p_->filter->id() == c.id()) return p_->filter;
-    return ast::ExprP(ast::ExprP{}, const_cast<ast::Expr*>(&c.ast()));   // aliasing, owning nothing
+    return l2(doc_, c);
 }
 
 // e's node as an ast::Expr by value, its operands the handles they are (an L2 item's read
@@ -704,6 +693,7 @@ inline ast::Expr node_value_plain(ExprRef r, const std::shared_ptr<const void>& 
     e.star = r.star();
     e.negated = r.negated();
     e.symmetric = r.symmetric();
+    e.spec = r.spec();
     e.parens = r.parens();
     e.sql_syntax = r.sql_syntax();
     e.filter = operand_of(r.filter(), doc);
@@ -714,29 +704,13 @@ inline ast::Expr node_value_plain(ExprRef r, const std::shared_ptr<const void>& 
     return e;
 }
 
-inline ast::ExprP make_ast(ExprRef r, const std::shared_ptr<const void>& doc = nullptr)
-{
-    if (!r) return nullptr;
-    return std::make_shared<ast::Expr>(node_value(r, doc));
-}
-
 inline ExprH ExprH::with_src(std::string_view s) const
 {
     if (!r_) return *this;
-    if (r_.is_l2()) {
-        auto m = r_.l2_map().own();
-        auto a = logos::idl::Wire<std::optional<std::string_view>>::make(m.holder(), std::optional<std::string_view>(s));
-        if (a && m.put(46, *a)) return *this;
-    }
-    auto c = std::make_shared<ast::Expr>(ast() ? *ast() : ast::Expr{});
-    c->src = std::make_shared<const std::string>(s);
-    return c;
-}
-
-inline void ExprH::made_ast() const
-{
-    p_ = make_ast(r_, doc_);
-    r_ = ExprRef(p_);
+    auto m = r_.l2_map().own();
+    auto a = logos::idl::Wire<std::optional<std::string_view>>::make(m.holder(), std::optional<std::string_view>(s));
+    if (!a || !m.put(46, *a)) std::terminate();   // out of memory (docs/error-model.md)
+    return *this;
 }
 
 }   // namespace memoria::sql
@@ -795,8 +769,10 @@ struct JsonTableCol {
     std::string name;    // the column's; NESTED's: its path's name (empty: none)
     Pos pos{};           // the name's
     // value, exists: JSON_VALUE (FORMAT JSON's, a wrapper's or quotes' JSON_QUERY),
-    // JSON_EXISTS of the row's item (args[0] none) by the column's path.
-    ExprH fn;
+    // JSON_EXISTS of the row's item (args[0] none) by the column's path. B2c4c2: a
+    // writer's input (its holes no L2 operand; L2Writer::json_table_cols writes it), its
+    // operands L2 nodes.
+    std::shared_ptr<const Expr> fn;
     std::string path;    // NESTED's
     Pos path_pos{};
     std::vector<JsonTableCol> cols;   // NESTED's

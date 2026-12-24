@@ -802,7 +802,7 @@ Expected<std::vector<std::vector<Value>>> call_user_function_rows(Engine& e, con
 Expected<std::shared_ptr<NestedStmt>> nested_prepare_in(Engine& e, std::string_view sql);
 Expected<NestedResult> nested_run_in(Engine& e, NestedStmt& s, const ParamScope* scope, std::span<const SqlType> types,
                                      std::span<const Value> params, Ctx& ctx, size_t max_rows);
-Expected<std::pair<FunctionP, const ast::Expr*>> nested_callee_in(Engine& e, NestedStmt& s, const ParamScope* scope,
+Expected<std::pair<FunctionP, ExprRef>> nested_callee_in(Engine& e, NestedStmt& s, const ParamScope* scope,
                                                                   std::span<const SqlType> types);
 
 Expected<std::optional<bool>> session_has_privilege(Engine& e, const Session::PrivAsk& q);
@@ -946,7 +946,7 @@ public:
         if (auto it = m.find(ca); it != m.end()) r.check_asserts = it->second != "off";
         return r;
     }
-    Expected<std::pair<FunctionP, const ast::Expr*>> nested_callee(NestedStmt& s, const ParamScope* scope, std::span<const SqlType> types) override
+    Expected<std::pair<FunctionP, ExprRef>> nested_callee(NestedStmt& s, const ParamScope* scope, std::span<const SqlType> types) override
     {
         return nested_callee_in(e_, s, scope, types);
     }
@@ -1539,7 +1539,7 @@ Expected<void> run_fn_statement(Prepared& p, std::span<const Value> args, Ctx& o
 Expected<std::shared_ptr<NestedStmt>> nested_prepare_in(Engine& e, std::string_view sql);
 Expected<NestedResult> nested_run_in(Engine& e, NestedStmt& ns, const ParamScope* scope, std::span<const SqlType> types,
                                      std::span<const Value> params, Ctx& ctx, size_t max_rows);
-Expected<std::pair<FunctionP, const ast::Expr*>> nested_callee_in(Engine& e, NestedStmt& ns, const ParamScope* scope,
+Expected<std::pair<FunctionP, ExprRef>> nested_callee_in(Engine& e, NestedStmt& ns, const ParamScope* scope,
                                                                   std::span<const SqlType> types);
 Expected<std::pair<std::shared_ptr<FnBody>, Prepared*>> run_fn_body(Engine& e, const Function& f, std::span<const Value> args,
                                                                     Ctx& ctx, bool first_row);

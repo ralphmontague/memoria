@@ -48,7 +48,11 @@ pub schema Func : code(0x0003000000000005) {
     pos: Option<u32> = 40, parens: Option<u8> = 41,
     // B1: a named argument's name's position, one an argument (0: positional); a schema
     // the call's errors name (AT TIME ZONE's pg_catalog.timezone).
-    arg_name_pos: Option<WSeq<i64>> = 44, qual: Option<&str> = 45, src: Option<&str> = 46
+    arg_name_pos: Option<WSeq<i64>> = 44, qual: Option<&str> = 45, src: Option<&str> = 46,
+    // M4 B2c4c2: an UPDATE target's call (its name a control character first:
+    // "\x01field_set" its field, "\x01multiassign" its column of the row, "\x01set_error"
+    // its message): its text.
+    text: Option<&str> = 47
 }
 pub schema Name : code(0x0003000000000006) { text: &str = 1 }
 // CASE [operand] WHEN w THEN t ... [ELSE e]: `whens` the pairs, w then t.
@@ -88,9 +92,11 @@ pub schema Row : code(0x000300000000000E) { items: WSeq<WRef<Expr>> = 1, bare: O
 pub schema Array : code(0x000300000000000F) { items: WSeq<WRef<Expr>> = 1, pos: Option<u32> = 40, parens: Option<u8> = 41, src: Option<&str> = 46 }
 // arg[lo] or, a slice, arg[lo:hi] (a bound absent: open); `parens`: written in
 // parentheses, (a[i])[j] two subscripts.
+// M4 B2c4c2: an assignment's subscript (SET a[i] = v, UPDATE's target) has no base
+// (`spec`; its operands lo and hi).
 pub schema Subscript : code(0x0003000000000010) {
-    arg: WRef<Expr> = 1, lo: Option<WRef<Expr>> = 2, hi: Option<WRef<Expr>> = 3, slice: Option<u8> = 4,
-    parens: Option<u8> = 5,
+    arg: Option<WRef<Expr>> = 1, lo: Option<WRef<Expr>> = 2, hi: Option<WRef<Expr>> = 3, slice: Option<u8> = 4,
+    parens: Option<u8> = 5, spec: Option<u8> = 6,
     pos: Option<u32> = 40, src: Option<&str> = 46
 }
 // lhs op ANY | ALL (rhs, an array).

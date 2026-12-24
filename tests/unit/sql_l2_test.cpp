@@ -44,12 +44,6 @@ using EK = ast::EK;
 
 // ---- every expression of a statement (its roots: a subexpression is its root's)
 
-// M4 B2c2c: the parse as ASTs (lower_writes_l2 off), for the laws that read them so.
-struct AstParse {
-    AstParse() { lower_writes_l2 = false; }
-    ~AstParse() { lower_writes_l2 = true; }
-};
-
 struct Roots {
     std::function<void(ExprRef)> on;
     // B3b: a statement's queries not inside another query (an expression's subquery is
@@ -178,423 +172,6 @@ struct Roots {
 
 // ---- an expression against another, field by field (Expr::src aside: a stored
 // expression's text, L1's)
-
-struct Diff {
-    std::string where;
-
-    bool fail(std::string what)
-    {
-        if (where.empty()) where = std::move(what);
-        return false;
-    }
-    bool type(const ast::TypeName& a, const ast::TypeName& b, const char* w)
-    {
-        if (a.name != b.name || a.m1 != b.m1 || a.m2 != b.m2 || a.collation != b.collation) return fail(std::format("{}: the type", w));
-        if (a.pos != b.pos || a.coll_pos != b.coll_pos) return fail(std::format("{}: the type's positions", w));
-        return true;
-    }
-    bool format(const ast::JsonFormat& a, const ast::JsonFormat& b)
-    {
-        if (a.json != b.json || a.encoding != b.encoding || a.pos != b.pos || a.enc_pos != b.enc_pos) return fail("a JSON format");
-        return true;
-    }
-    bool behavior(const ast::JsonClause::Behavior& a, const ast::JsonClause::Behavior& b)
-    {
-        if (a.kind != b.kind || a.def != b.def || a.pos != b.pos) return fail("a JSON behavior");
-        return true;
-    }
-    // B3d4: JSON_TABLE's parts.
-    bool jcols(const std::vector<ast::JsonTableCol>& a, const std::vector<ast::JsonTableCol>& b)
-    {
-        if (a.size() != b.size()) return fail("JSON_TABLE: the columns' number");
-        for (size_t i = 0; i < a.size(); i++) {
-            const auto &x = a[i], &y = b[i];
-            if (x.kind != y.kind || x.name != y.name || x.pos != y.pos || x.path != y.path || x.path_pos != y.path_pos) {
-                return fail("JSON_TABLE: a column");
-            }
-            if (!expr(x.fn.ast().get(), y.fn.ast().get()) || !jcols(x.cols, y.cols)) return false;
-        }
-        return true;
-    }
-    bool jtable(const ast::JsonTable* a, const ast::JsonTable* b)
-    {
-        if (!a || !b) return a == b || fail("JSON_TABLE on one side");
-        if (a->path_name != b->path_name || a->name_pos != b->name_pos || a->names != b->names) return fail("JSON_TABLE: its path's name or PASSING's");
-        if (!format(a->format, b->format) || !behavior(a->on_error, b->on_error)) return false;
-        if (a->formats.size() != b->formats.size() || a->passing.size() != b->passing.size()) return fail("JSON_TABLE: PASSING");
-        for (size_t i = 0; i < a->formats.size(); i++) {
-            if (!format(a->formats[i], b->formats[i])) return false;
-        }
-        for (size_t i = 0; i < a->passing.size(); i++) {
-            if (!expr(a->passing[i].ast().get(), b->passing[i].ast().get())) return false;
-        }
-        return expr(a->context.ast().get(), b->context.ast().get()) && expr(a->path.ast().get(), b->path.ast().get()) && jcols(a->cols, b->cols);
-    }
-    bool json(const ast::JsonClause* a, const ast::JsonClause* b)
-    {
-        if (!a || !b) return a == b || fail("the JSON clauses");
-        if (a->form != b->form || a->absent != b->absent || a->unique != b->unique || a->returning != b->returning ||
-            a->names != b->names || a->wrapper != b->wrapper || a->quotes != b->quotes || a->column != b->column) {
-            return fail("the JSON clauses");
-        }
-        if (a->formats.size() != b->formats.size()) return fail("the JSON formats' number");
-        for (size_t i = 0; i < a->formats.size(); i++) {
-            if (!format(a->formats[i], b->formats[i])) return false;
-        }
-        if (a->ret_pos != b->ret_pos) return fail("RETURNING's position");
-        return format(a->format, b->format) && format(a->ret_format, b->ret_format) && type(a->ret, b->ret, "RETURNING") &&
-               behavior(a->on_empty, b->on_empty) && behavior(a->on_error, b->on_error);
-    }
-    bool order(const std::vector<ast::OrderItem>& a, const std::vector<ast::OrderItem>& b)
-    {
-        if (a.size() != b.size()) return fail("an ORDER BY's length");
-        for (size_t i = 0; i < a.size(); i++) {
-            if (a[i].desc != b[i].desc || a[i].nulls != b[i].nulls) return fail("a sort key");
-            if (!expr(a[i].expr.ast().get(), b[i].expr.ast().get())) return false;
-        }
-        return true;
-    }
-    bool bound(const ast::FrameBound& a, const ast::FrameBound& b)
-    {
-        if (a.kind != b.kind || a.pos != b.pos) return fail("a frame bound");
-        return expr(a.n.ast().get(), b.n.ast().get());
-    }
-    bool window(const ast::WindowDef* a, const ast::WindowDef* b)
-    {
-        if (!a || !b) return a == b || fail("OVER");
-        if (a->mode != b->mode || a->exclude != b->exclude || a->between != b->between || a->ref != b->ref || a->bare != b->bare) {
-            return fail("a window");
-        }
-        if (a->pos != b->pos) return fail("a window's position");
-        if (a->partition.size() != b->partition.size()) return fail("PARTITION BY's length");
-        for (size_t i = 0; i < a->partition.size(); i++) {
-            if (!expr(a->partition[i].ast().get(), b->partition[i].ast().get())) return false;
-        }
-        if (!order(a->order, b->order)) return false;
-        if (a->mode == ast::FrameMode::none) return true;
-        return bound(a->start, b->start) && bound(a->end, b->end);
-    }
-    bool names(const std::vector<std::string>& a, const std::vector<std::string>& b, std::string_view what)
-    {
-        return a == b || fail(std::format("{}: names", what));
-    }
-    bool exprs(const std::vector<ExprH>& a, const std::vector<ExprH>& b, std::string_view what)
-    {
-        if (a.size() != b.size()) return fail(std::format("{}: {} expressions read as {}", what, a.size(), b.size()));
-        for (size_t i = 0; i < a.size(); i++) {
-            if (!expr(a[i].ast().get(), b[i].ast().get())) return false;
-        }
-        return true;
-    }
-    bool table(const ast::TableRef* a, const ast::TableRef* b)
-    {
-        if (!a || !b) return a == b || fail("a range present on one side");
-        const std::string k = std::format("range {} \"{}\"", int(a->kind), a->name);
-        if (a->kind != b->kind) return fail(std::format("{}: read as kind {}", k, int(b->kind)));
-        if (a->pos != b->pos || a->name_end != b->name_end || a->col_defs_pos != b->col_defs_pos) return fail(std::format("{}: a place", k));
-        if (a->schema != b->schema || a->name != b->name || a->alias != b->alias) return fail(std::format("{}: schema, name or alias", k));
-        if (!names(a->col_aliases, b->col_aliases, k) || !names(a->using_cols, b->using_cols, k) || !names(a->arg_names, b->arg_names, k)) return false;
-        if (a->join != b->join || a->natural != b->natural || a->lateral != b->lateral || a->ordinality != b->ordinality || a->only != b->only ||
-            a->variadic != b->variadic || a->has_col_defs != b->has_col_defs) {
-            return fail(std::format("{}: a flag", k));
-        }
-        if (!a->arg_names.empty() && a->arg_name_pos != b->arg_name_pos) return fail(std::format("{}: arg_name_pos", k));
-        if (a->col_defs.size() != b->col_defs.size()) return fail(std::format("{}: the column definitions' number", k));
-        for (size_t i = 0; i < a->col_defs.size(); i++) {
-            if (a->col_defs[i].name != b->col_defs[i].name) return fail(std::format("{}: a column definition's name", k));
-            if (!type(a->col_defs[i].type, b->col_defs[i].type, "a column definition")) return false;
-        }
-        if (!jtable(a->jtable.get(), b->jtable.get())) return false;
-        return exprs(a->args, b->args, k) && expr(a->on.ast().get(), b->on.ast().get()) && query(a->query.get(), b->query.get()) &&
-               table(a->left.get(), b->left.get()) && table(a->right.get(), b->right.get());
-    }
-    bool query(const ast::Query* a, const ast::Query* b)
-    {
-        if (!a || !b) return a == b || fail("a query present on one side");
-        if (a->pos != b->pos) return fail(std::format("a query: pos {} read as {}", a->pos, b->pos));
-        if (a->op != b->op || a->all != b->all || a->is_values != b->is_values || a->distinct != b->distinct || a->with_ties != b->with_ties ||
-            a->recursive != b->recursive || a->locking != b->locking) {
-            return fail("a query: a flag");
-        }
-        if (a->values.size() != b->values.size()) return fail("VALUES: its rows' number");
-        for (size_t i = 0; i < a->values.size(); i++) {
-            if (!exprs(a->values[i], b->values[i], "a VALUES row")) return false;
-        }
-        if (a->items.size() != b->items.size()) return fail(std::format("a query: {} targets read as {}", a->items.size(), b->items.size()));
-        for (size_t i = 0; i < a->items.size(); i++) {
-            const auto& x = a->items[i];
-            const auto& y = b->items[i];
-            if (x.alias != y.alias || x.star != y.star || x.star_qual != y.star_qual || x.pos != y.pos) return fail("a target: alias, star or place");
-            if (!expr(x.expr.ast().get(), y.expr.ast().get())) return false;
-        }
-        if (a->from.size() != b->from.size()) return fail("FROM's length");
-        for (size_t i = 0; i < a->from.size(); i++) {
-            if (!table(a->from[i].get(), b->from[i].get())) return false;
-        }
-        if (a->grouping_sets != b->grouping_sets) return fail("the grouping sets");
-        if (a->windows.size() != b->windows.size()) return fail("WINDOW's length");
-        for (size_t i = 0; i < a->windows.size(); i++) {
-            if (a->windows[i].first != b->windows[i].first) return fail("a WINDOW's name");
-            if (!window(a->windows[i].second.get(), b->windows[i].second.get())) return false;
-        }
-        if (a->with.size() != b->with.size()) return fail("WITH's length");
-        for (size_t i = 0; i < a->with.size(); i++) {
-            const auto& x = a->with[i];
-            const auto& y = b->with[i];
-            const bool xm = x.dml || x.modifies, ym = y.dml || y.modifies;
-            if (x.name != y.name || x.pos != y.pos || xm != ym) return fail("a WITH query's name or place");
-            if (!names(x.cols, y.cols, "a WITH query")) return false;
-            if (xm) continue;   // B2c4c: a nested data-modifying one, L2's mark (its statement B4's)
-            if (!query(x.query.get(), y.query.get())) return false;
-        }
-        return query(a->left.get(), b->left.get()) && query(a->right.get(), b->right.get()) && exprs(a->distinct_on, b->distinct_on, "DISTINCT ON") &&
-               expr(a->where.ast().get(), b->where.ast().get()) && exprs(a->group, b->group, "GROUP BY") && expr(a->having.ast().get(), b->having.ast().get()) &&
-               order(a->order, b->order) && expr(a->limit.ast().get(), b->limit.ast().get()) && expr(a->offset.ast().get(), b->offset.ast().get());
-    }
-    bool expr(const ast::Expr* a, const ast::Expr* b)
-    {
-        if (!a || !b) return a == b || fail("an operand present on one side");
-        const std::string k = std::format("kind {}", int(a->kind));
-        if (a->kind != b->kind) return fail(std::format("{}: read as kind {}", k, int(b->kind)));
-        if (a->pos != b->pos) return fail(std::format("{}: pos {} read as {}", k, a->pos, b->pos));
-        if (a->op_pos != b->op_pos) return fail(std::format("{}: op_pos", k));
-        if (a->parens != b->parens) return fail(std::format("{}: parens", k));
-        if (a->kind == EK::literal && a->lit != b->lit) return fail(std::format("{}: lit", k));
-        if (a->text != b->text || a->qual != b->qual || a->op != b->op) return fail(std::format("{}: text, qual or op", k));
-        if (a->param != b->param || a->distinct != b->distinct || a->star != b->star || a->negated != b->negated ||
-            a->symmetric != b->symmetric || a->sql_syntax != b->sql_syntax || a->within_group != b->within_group || a->variadic != b->variadic) {
-            return fail(std::format("{}: a flag", k));
-        }
-        if (a->arg_names != b->arg_names) return fail(std::format("{}: arg_names", k));
-        if (!a->arg_names.empty() && a->arg_name_pos != b->arg_name_pos) return fail(std::format("{}: arg_name_pos", k));
-        if (a->kind == EK::cast && !type(a->type, b->type, "a cast")) return false;
-        if (a->args.size() != b->args.size()) return fail(std::format("{}: {} operands read as {}", k, a->args.size(), b->args.size()));
-        for (size_t i = 0; i < a->args.size(); i++) {
-            if (!expr(a->args[i].ast().get(), b->args[i].ast().get())) return false;
-        }
-        return expr(a->else_.ast().get(), b->else_.ast().get()) && expr(a->filter.ast().get(), b->filter.ast().get()) && window(a->over.get(), b->over.get()) &&
-               order(a->agg_order, b->agg_order) && json(a->json.get(), b->json.get()) && query(a->query.get(), b->query.get());
-    }
-};
-
-}   // namespace
-
-TEST_CASE("sql l2: B1, every expression of the regression inputs reads back from L2 as itself", "[sql][l2]")
-{
-    AstParse ast_parse;
-    size_t files = 0, exprs = 0, round = 0;
-    std::map<std::string, size_t> skipped;      // not held (a subquery): how often
-    std::map<std::string, std::string> broken;  // the difference: the first statement of it
-    for (const auto& f: std::filesystem::directory_iterator(MEMORIA_PGDIFF_INPUTS)) {
-        if (f.path().extension() != ".sql") continue;
-        files++;
-        std::ifstream in(f.path());
-        std::stringstream ss;
-        ss << in.rdbuf();
-        for (const auto& st: sql_corpus::statements(ss.str())) {
-            auto parsed = parse_sql(st);
-            if (!parsed) continue;
-            Roots roots;
-            roots.on = [&](ExprRef e) {
-                exprs++;
-                auto t = l3::l2_of(e);
-                if (!t) {
-                    if (sqlstate(t.error()) == "0A000") {
-                        skipped[sql_message(t.error())]++;
-                        return;
-                    }
-                    broken.try_emplace(std::format("written (kind {}, {}): {}", int(e.kind()), e.op(), sql_message(t.error())), f.path().filename().string() + ": " + st);
-                    return;
-                }
-                auto back = l3::l2_to_ast(t->root());
-                if (!back) {
-                    broken.try_emplace("read: " + sql_message(back.error()), f.path().filename().string() + ": " + st);
-                    return;
-                }
-                Diff d;
-                if (!d.expr(&e.ast(), back->ast().get())) {
-                    broken.try_emplace(std::format("{} (a root of kind {}, {})", d.where, int(e.kind()), e.op()), f.path().filename().string() + ": " + st);
-                    return;
-                }
-                round++;
-            };
-            for (const auto& s: *parsed) {
-                if (s) roots.stmt(*s);
-            }
-        }
-    }
-    std::string skips;
-    for (const auto& [what, n]: skipped) skips += std::format("\n  {} x {}", n, what);
-    for (const auto& [what, where]: broken) UNSCOPED_INFO(what << "\n    " << where.substr(0, 400));
-    CHECK(broken.empty());
-    CHECK(files > 100);
-    CHECK(round > 10000);
-    WARN(std::format("sql l2 B1: {} files, {} expressions, {} read back as themselves; not held:{}", files, exprs, round, skips));
-}
-
-// B3b: every query of the regression inputs, written as L2 (l3::l2_of) and read back
-// (l3::l2_query_ast), is itself: its names, targets and ranges as written, its places.
-// B3d1: so is query_ast of its reading as an L2 item.
-TEST_CASE("sql l2: B3b, every query of the regression inputs reads back from L2 as itself", "[sql][l2]")
-{
-    AstParse ast_parse;
-    size_t queries = 0, round = 0;
-    std::map<std::string, size_t> skipped;
-    std::map<std::string, std::string> broken;
-    for (const auto& f: std::filesystem::directory_iterator(MEMORIA_PGDIFF_INPUTS)) {
-        if (f.path().extension() != ".sql") continue;
-        std::ifstream in(f.path());
-        std::stringstream ss;
-        ss << in.rdbuf();
-        for (const auto& st: sql_corpus::statements(ss.str())) {
-            auto parsed = parse_sql(st);
-            if (!parsed) continue;
-            Roots roots;
-            roots.on_query = [&](QueryRef q) {
-                queries++;
-                auto doc = l3::l2_of(q);
-                if (!doc) {
-                    if (sqlstate(doc.error()) == "0A000") {
-                        skipped[sql_message(doc.error())]++;
-                        return;
-                    }
-                    broken.try_emplace("written: " + sql_message(doc.error()), f.path().filename().string() + ": " + st);
-                    return;
-                }
-                auto back = l3::l2_query_ast(*doc);
-                if (!back) {
-                    broken.try_emplace("read: " + sql_message(back.error()), f.path().filename().string() + ": " + st);
-                    return;
-                }
-                Diff d;
-                if (!d.query(&q.ast(), back->get())) {
-                    broken.try_emplace(d.where, f.path().filename().string() + ": " + st);
-                    return;
-                }
-                // B3d1: the AST query_ast makes of the L2 reading is the query too.
-                auto n = ir::l3::Query::view(doc->root_object());
-                REQUIRE(n);
-                const ast::QueryP via = query_ast(QueryRef::of_l2(n->idl_map_.borrow()));
-                Diff dv;
-                if (!dv.query(&q.ast(), via.get())) {
-                    broken.try_emplace("query_ast: " + dv.where, f.path().filename().string() + ": " + st);
-                    return;
-                }
-                round++;
-            };
-            for (const auto& s: *parsed) {
-                if (s) roots.stmt(*s);
-            }
-        }
-    }
-    std::string skips;
-    for (const auto& [what, n]: skipped) skips += std::format("\n  {} x {}", n, what);
-    for (const auto& [what, where]: broken) UNSCOPED_INFO(what << "\n    " << where.substr(0, 400));
-    CHECK(broken.empty());
-    CHECK(round > 5000);
-    WARN(std::format("sql l2 B3b: {} queries, {} read back as themselves; not held:{}", queries, round, skips));
-}
-
-// The forms L2 holds and L3 does not: a column by its name, x.*, a parameter by number,
-// DEFAULT, positions and parentheses.
-TEST_CASE("sql l2: B1, L2's own forms", "[sql][l2]")
-{
-    AstParse ast_parse;
-    auto parsed = parse_sql("UPDATE t SET a = DEFAULT, b = (s.t.c + $2) * (r).* WHERE x.* IS NOT NULL");
-    REQUIRE(parsed);
-    REQUIRE(parsed->size() == 1);
-    const ast::Stmt& s = *(*parsed)[0];
-    size_t n = 0;
-    Roots roots;
-    roots.on = [&](ExprRef r) {
-        const ast::Expr& e = r.ast();
-        n++;
-        auto t = l3::l2_of(e);
-        REQUIRE(t);
-        auto back = l3::l2_to_ast(t->root());
-        REQUIRE(back);
-        Diff d;
-        INFO(d.where);
-        CHECK(d.expr(&e, back->ast().get()));
-        CHECK((*back)->pos() == e.pos);
-    };
-    roots.stmt(s);
-    CHECK(n == 3);
-    // DEFAULT an item of its own; a column by its name, not by attnum.
-    auto t = l3::l2_of(*s.sets[0].second);
-    REQUIRE(t);
-    const l3::ir::Expr d = t->root();
-    CHECK(d.get_if<l3::ir::DefaultExpr>());
-    REQUIRE(s.where);
-    auto w = l3::l2_of(*s.where);
-    REQUIRE(w);
-    const l3::ir::Expr root = w->root();
-    auto is = root.get_if<l3::ir::Is>();
-    REQUIRE(is);
-    const l3::ir::Expr arg = is->arg();
-    auto c = arg.get_if<l3::ir::ColName>();
-    REQUIRE(c);
-    CHECK(c->name() == "x");
-    CHECK(c->star());
-}
-
-// B2a (docs/sql-binder-writ-design.md): an ExprRef is the binder's reading of an
-// expression; its address is refused (the binder's maps key by id(), the expression's
-// identity, not by the handle's place: "an ExprRef's identity is id(), not its address").
-template <typename T>
-concept addressable = requires(const T r) { &r; };
-
-TEST_CASE("sql l2: B2a, ExprRef's identity", "[sql][l2]")
-{
-    AstParse ast_parse;
-    static_assert(!addressable<ExprRef>);
-    static_assert(addressable<const ast::Expr*>);
-    auto parsed = parse_sql("SELECT a + 1");
-    REQUIRE(parsed);
-    const ast::Expr& e = (*parsed)[0]->query.ast()->items[0].expr->ast();
-    const ExprRef r = e, r2 = e;
-    CHECK(r.id() == &e);
-    CHECK(r == r2);
-    CHECK(r.args()[0].text() == "a");
-    CHECK(r.args()[1].id() == e.args[1].ast().get());
-    size_t n = 0;
-    for (ExprRef a: r.args()) n += a ? 1 : 0;
-    CHECK(n == 2);
-    CHECK_FALSE(ExprRef{});
-}
-
-// B2b: what the binder makes. A call made again keeps its DISTINCT, clauses and position
-// and drops names; its operands are the statement's own nodes.
-TEST_CASE("sql l2: B2b, the binder's expressions", "[sql][l2]")
-{
-    AstParse ast_parse;
-    auto parsed = parse_sql("SELECT count(DISTINCT a) FILTER (WHERE b) FROM t");
-    REQUIRE(parsed);
-    const ExprRef e = (*parsed)[0]->query->items()[0].expr();
-    ExprBuilder made;
-    const ExprRef a = ExprRef(e).args()[0];
-    const ExprRef c = made.with_call(e, "count", std::array{a});
-    CHECK(c.op() == "count");
-    CHECK(c.distinct());
-    CHECK(c.filter() == ExprRef(e).filter());
-    CHECK(c.pos() == e.pos());
-    CHECK(c.arg_names().empty());
-    CHECK(c.args()[0] == a);
-    const ExprRef b = made.binary("=", a, made.literal(ast::Lit::integer, "1", 7), 5);
-    CHECK(b.kind() == ast::EK::binary);
-    CHECK(b.args()[0] == a);
-    CHECK(b.args()[1].text() == "1");
-    CHECK(b.pos() == 5);
-    // held: the AST's containers hold it, owning nothing.
-    CHECK(ExprBuilder::held(a).ast().use_count() == 0);
-    CHECK(ExprBuilder::held(a).ast().get() == a.id());
-}
-
-// B2c2a: ExprRef's two halves read alike. Every expression of the regression inputs that
-// L2 holds as ExprRef reads it (no query, window, ORDER BY of an aggregate, SQL/JSON
-// clause: B3's), written as L2 (l3::l2_of) and read as an L2 node, gives what its AST
-// gives, accessor by accessor, its operands' too.
-namespace {
 
 // What an L2 node read by ExprRef holds.
 bool plain(ExprRef e)
@@ -754,11 +331,404 @@ struct Alike {
     }
 };
 
+
+struct Diff {
+    std::string where;
+
+    bool fail(std::string what)
+    {
+        if (where.empty()) where = std::move(what);
+        return false;
+    }
+    bool type(const ast::TypeName& a, const ast::TypeName& b, const char* w)
+    {
+        if (a.name != b.name || a.m1 != b.m1 || a.m2 != b.m2 || a.collation != b.collation) return fail(std::format("{}: the type", w));
+        if (a.pos != b.pos || a.coll_pos != b.coll_pos) return fail(std::format("{}: the type's positions", w));
+        return true;
+    }
+    bool format(const ast::JsonFormat& a, const ast::JsonFormat& b)
+    {
+        if (a.json != b.json || a.encoding != b.encoding || a.pos != b.pos || a.enc_pos != b.enc_pos) return fail("a JSON format");
+        return true;
+    }
+    bool behavior(const ast::JsonClause::Behavior& a, const ast::JsonClause::Behavior& b)
+    {
+        if (a.kind != b.kind || a.def != b.def || a.pos != b.pos) return fail("a JSON behavior");
+        return true;
+    }
+    // B3d4: JSON_TABLE's parts.
+    bool jcols(const std::vector<ast::JsonTableCol>& a, const std::vector<ast::JsonTableCol>& b)
+    {
+        if (a.size() != b.size()) return fail("JSON_TABLE: the columns' number");
+        for (size_t i = 0; i < a.size(); i++) {
+            const auto &x = a[i], &y = b[i];
+            if (x.kind != y.kind || x.name != y.name || x.pos != y.pos || x.path != y.path || x.path_pos != y.path_pos) {
+                return fail("JSON_TABLE: a column");
+            }
+            if (!expr(x.fn ? ExprRef(*x.fn) : ExprRef(), y.fn ? ExprRef(*y.fn) : ExprRef()) || !jcols(x.cols, y.cols)) return false;
+        }
+        return true;
+    }
+    bool jtable(const ast::JsonTable* a, const ast::JsonTable* b)
+    {
+        if (!a || !b) return a == b || fail("JSON_TABLE on one side");
+        if (a->path_name != b->path_name || a->name_pos != b->name_pos || a->names != b->names) return fail("JSON_TABLE: its path's name or PASSING's");
+        if (!format(a->format, b->format) || !behavior(a->on_error, b->on_error)) return false;
+        if (a->formats.size() != b->formats.size() || a->passing.size() != b->passing.size()) return fail("JSON_TABLE: PASSING");
+        for (size_t i = 0; i < a->formats.size(); i++) {
+            if (!format(a->formats[i], b->formats[i])) return false;
+        }
+        for (size_t i = 0; i < a->passing.size(); i++) {
+            if (!expr(a->passing[i], b->passing[i])) return false;
+        }
+        return expr(a->context, b->context) && expr(a->path, b->path) && jcols(a->cols, b->cols);
+    }
+    bool json(const ast::JsonClause* a, const ast::JsonClause* b)
+    {
+        if (!a || !b) return a == b || fail("the JSON clauses");
+        if (a->form != b->form || a->absent != b->absent || a->unique != b->unique || a->returning != b->returning ||
+            a->names != b->names || a->wrapper != b->wrapper || a->quotes != b->quotes || a->column != b->column) {
+            return fail("the JSON clauses");
+        }
+        if (a->formats.size() != b->formats.size()) return fail("the JSON formats' number");
+        for (size_t i = 0; i < a->formats.size(); i++) {
+            if (!format(a->formats[i], b->formats[i])) return false;
+        }
+        if (a->ret_pos != b->ret_pos) return fail("RETURNING's position");
+        return format(a->format, b->format) && format(a->ret_format, b->ret_format) && type(a->ret, b->ret, "RETURNING") &&
+               behavior(a->on_empty, b->on_empty) && behavior(a->on_error, b->on_error);
+    }
+    bool order(const std::vector<ast::OrderItem>& a, const std::vector<ast::OrderItem>& b)
+    {
+        if (a.size() != b.size()) return fail("an ORDER BY's length");
+        for (size_t i = 0; i < a.size(); i++) {
+            if (a[i].desc != b[i].desc || a[i].nulls != b[i].nulls) return fail("a sort key");
+            if (!expr(a[i].expr, b[i].expr)) return false;
+        }
+        return true;
+    }
+    bool bound(const ast::FrameBound& a, const ast::FrameBound& b)
+    {
+        if (a.kind != b.kind || a.pos != b.pos) return fail("a frame bound");
+        return expr(a.n, b.n);
+    }
+    bool window(const ast::WindowDef* a, const ast::WindowDef* b)
+    {
+        if (!a || !b) return a == b || fail("OVER");
+        if (a->mode != b->mode || a->exclude != b->exclude || a->between != b->between || a->ref != b->ref || a->bare != b->bare) {
+            return fail("a window");
+        }
+        if (a->pos != b->pos) return fail("a window's position");
+        if (a->partition.size() != b->partition.size()) return fail("PARTITION BY's length");
+        for (size_t i = 0; i < a->partition.size(); i++) {
+            if (!expr(a->partition[i], b->partition[i])) return false;
+        }
+        if (!order(a->order, b->order)) return false;
+        if (a->mode == ast::FrameMode::none) return true;
+        return bound(a->start, b->start) && bound(a->end, b->end);
+    }
+    bool names(const std::vector<std::string>& a, const std::vector<std::string>& b, std::string_view what)
+    {
+        return a == b || fail(std::format("{}: names", what));
+    }
+    bool exprs(const std::vector<ExprH>& a, const std::vector<ExprH>& b, std::string_view what)
+    {
+        if (a.size() != b.size()) return fail(std::format("{}: {} expressions read as {}", what, a.size(), b.size()));
+        for (size_t i = 0; i < a.size(); i++) {
+            if (!expr(a[i], b[i])) return false;
+        }
+        return true;
+    }
+    bool table(const ast::TableRef* a, const ast::TableRef* b)
+    {
+        if (!a || !b) return a == b || fail("a range present on one side");
+        const std::string k = std::format("range {} \"{}\"", int(a->kind), a->name);
+        if (a->kind != b->kind) return fail(std::format("{}: read as kind {}", k, int(b->kind)));
+        if (a->pos != b->pos || a->name_end != b->name_end || a->col_defs_pos != b->col_defs_pos) return fail(std::format("{}: a place", k));
+        if (a->schema != b->schema || a->name != b->name || a->alias != b->alias) return fail(std::format("{}: schema, name or alias", k));
+        if (!names(a->col_aliases, b->col_aliases, k) || !names(a->using_cols, b->using_cols, k) || !names(a->arg_names, b->arg_names, k)) return false;
+        if (a->join != b->join || a->natural != b->natural || a->lateral != b->lateral || a->ordinality != b->ordinality || a->only != b->only ||
+            a->variadic != b->variadic || a->has_col_defs != b->has_col_defs) {
+            return fail(std::format("{}: a flag", k));
+        }
+        if (!a->arg_names.empty() && a->arg_name_pos != b->arg_name_pos) return fail(std::format("{}: arg_name_pos", k));
+        if (a->col_defs.size() != b->col_defs.size()) return fail(std::format("{}: the column definitions' number", k));
+        for (size_t i = 0; i < a->col_defs.size(); i++) {
+            if (a->col_defs[i].name != b->col_defs[i].name) return fail(std::format("{}: a column definition's name", k));
+            if (!type(a->col_defs[i].type, b->col_defs[i].type, "a column definition")) return false;
+        }
+        if (!jtable(a->jtable.get(), b->jtable.get())) return false;
+        return exprs(a->args, b->args, k) && expr(a->on, b->on) && query(a->query.get(), b->query.get()) &&
+               table(a->left.get(), b->left.get()) && table(a->right.get(), b->right.get());
+    }
+    bool query(const ast::Query* a, const ast::Query* b)
+    {
+        if (!a || !b) return a == b || fail("a query present on one side");
+        if (a->pos != b->pos) return fail(std::format("a query: pos {} read as {}", a->pos, b->pos));
+        if (a->op != b->op || a->all != b->all || a->is_values != b->is_values || a->distinct != b->distinct || a->with_ties != b->with_ties ||
+            a->recursive != b->recursive || a->locking != b->locking) {
+            return fail("a query: a flag");
+        }
+        if (a->values.size() != b->values.size()) return fail("VALUES: its rows' number");
+        for (size_t i = 0; i < a->values.size(); i++) {
+            if (!exprs(a->values[i], b->values[i], "a VALUES row")) return false;
+        }
+        if (a->items.size() != b->items.size()) return fail(std::format("a query: {} targets read as {}", a->items.size(), b->items.size()));
+        for (size_t i = 0; i < a->items.size(); i++) {
+            const auto& x = a->items[i];
+            const auto& y = b->items[i];
+            if (x.alias != y.alias || x.star != y.star || x.star_qual != y.star_qual || x.pos != y.pos) return fail("a target: alias, star or place");
+            if (!expr(x.expr, y.expr)) return false;
+        }
+        if (a->from.size() != b->from.size()) return fail("FROM's length");
+        for (size_t i = 0; i < a->from.size(); i++) {
+            if (!table(a->from[i].get(), b->from[i].get())) return false;
+        }
+        if (a->grouping_sets != b->grouping_sets) return fail("the grouping sets");
+        if (a->windows.size() != b->windows.size()) return fail("WINDOW's length");
+        for (size_t i = 0; i < a->windows.size(); i++) {
+            if (a->windows[i].first != b->windows[i].first) return fail("a WINDOW's name");
+            if (!window(a->windows[i].second.get(), b->windows[i].second.get())) return false;
+        }
+        if (a->with.size() != b->with.size()) return fail("WITH's length");
+        for (size_t i = 0; i < a->with.size(); i++) {
+            const auto& x = a->with[i];
+            const auto& y = b->with[i];
+            const bool xm = x.dml || x.modifies, ym = y.dml || y.modifies;
+            if (x.name != y.name || x.pos != y.pos || xm != ym) return fail("a WITH query's name or place");
+            if (!names(x.cols, y.cols, "a WITH query")) return false;
+            if (xm) continue;   // B2c4c: a nested data-modifying one, L2's mark (its statement B4's)
+            if (!query(x.query.get(), y.query.get())) return false;
+        }
+        return query(a->left.get(), b->left.get()) && query(a->right.get(), b->right.get()) && exprs(a->distinct_on, b->distinct_on, "DISTINCT ON") &&
+               expr(a->where, b->where) && exprs(a->group, b->group, "GROUP BY") && expr(a->having, b->having) &&
+               order(a->order, b->order) && expr(a->limit, b->limit) && expr(a->offset, b->offset);
+    }
+    // B2c4c2: an expression is an L2 node, compared by Alike, accessor by accessor.
+    bool expr(ExprRef a, ExprRef b)
+    {
+        Alike x;
+        x.l2_only = false;   // a JSON_TABLE column's call: a writer's input
+        if (!x.expr(a, b)) return fail(x.where);
+        return true;
+    }
+};
+
 }   // namespace
+
+TEST_CASE("sql l2: B1, every expression of the regression inputs reads back from L2 as itself", "[sql][l2]")
+{
+    size_t files = 0, exprs = 0, round = 0;
+    std::map<std::string, size_t> skipped;      // not held (a subquery): how often
+    std::map<std::string, std::string> broken;  // the difference: the first statement of it
+    for (const auto& f: std::filesystem::directory_iterator(MEMORIA_PGDIFF_INPUTS)) {
+        if (f.path().extension() != ".sql") continue;
+        files++;
+        std::ifstream in(f.path());
+        std::stringstream ss;
+        ss << in.rdbuf();
+        for (const auto& st: sql_corpus::statements(ss.str())) {
+            auto parsed = parse_sql(st);
+            if (!parsed) continue;
+            Roots roots;
+            roots.on = [&](ExprRef e) {
+                exprs++;
+                auto t = l3::l2_of(e);
+                if (!t) {
+                    if (sqlstate(t.error()) == "0A000") {
+                        skipped[sql_message(t.error())]++;
+                        return;
+                    }
+                    broken.try_emplace(std::format("written (kind {}, {}): {}", int(e.kind()), e.op(), sql_message(t.error())), f.path().filename().string() + ": " + st);
+                    return;
+                }
+                auto back = l3::l2_to_ast(t->root());
+                if (!back) {
+                    broken.try_emplace("read: " + sql_message(back.error()), f.path().filename().string() + ": " + st);
+                    return;
+                }
+                Diff d;
+                if (!d.expr(e, *back)) {
+                    broken.try_emplace(std::format("{} (a root of kind {}, {})", d.where, int(e.kind()), e.op()), f.path().filename().string() + ": " + st);
+                    return;
+                }
+                round++;
+            };
+            for (const auto& s: *parsed) {
+                if (s) roots.stmt(*s);
+            }
+        }
+    }
+    std::string skips;
+    for (const auto& [what, n]: skipped) skips += std::format("\n  {} x {}", n, what);
+    for (const auto& [what, where]: broken) UNSCOPED_INFO(what << "\n    " << where.substr(0, 400));
+    CHECK(broken.empty());
+    CHECK(files > 100);
+    CHECK(round > 10000);
+    WARN(std::format("sql l2 B1: {} files, {} expressions, {} read back as themselves; not held:{}", files, exprs, round, skips));
+}
+
+// B3b: every query of the regression inputs, written as L2 (l3::l2_of) and read back
+// (l3::l2_query_ast), is itself: its names, targets and ranges as written, its places.
+// B3d1: so is query_ast of its reading as an L2 item.
+TEST_CASE("sql l2: B3b, every query of the regression inputs reads back from L2 as itself", "[sql][l2]")
+{
+    size_t queries = 0, round = 0;
+    std::map<std::string, size_t> skipped;
+    std::map<std::string, std::string> broken;
+    for (const auto& f: std::filesystem::directory_iterator(MEMORIA_PGDIFF_INPUTS)) {
+        if (f.path().extension() != ".sql") continue;
+        std::ifstream in(f.path());
+        std::stringstream ss;
+        ss << in.rdbuf();
+        for (const auto& st: sql_corpus::statements(ss.str())) {
+            auto parsed = parse_sql(st);
+            if (!parsed) continue;
+            Roots roots;
+            roots.on_query = [&](QueryRef q) {
+                queries++;
+                auto doc = l3::l2_of(q);
+                if (!doc) {
+                    if (sqlstate(doc.error()) == "0A000") {
+                        skipped[sql_message(doc.error())]++;
+                        return;
+                    }
+                    broken.try_emplace("written: " + sql_message(doc.error()), f.path().filename().string() + ": " + st);
+                    return;
+                }
+                auto back = l3::l2_query_ast(*doc);
+                if (!back) {
+                    broken.try_emplace("read: " + sql_message(back.error()), f.path().filename().string() + ": " + st);
+                    return;
+                }
+                Diff d;
+                if (!d.query(&q.ast(), back->get())) {
+                    broken.try_emplace(d.where, f.path().filename().string() + ": " + st);
+                    return;
+                }
+                // B3d1: the AST query_ast makes of the L2 reading is the query too.
+                auto n = ir::l3::Query::view(doc->root_object());
+                REQUIRE(n);
+                const ast::QueryP via = query_ast(QueryRef::of_l2(n->idl_map_.borrow()));
+                Diff dv;
+                if (!dv.query(&q.ast(), via.get())) {
+                    broken.try_emplace("query_ast: " + dv.where, f.path().filename().string() + ": " + st);
+                    return;
+                }
+                round++;
+            };
+            for (const auto& s: *parsed) {
+                if (s) roots.stmt(*s);
+            }
+        }
+    }
+    std::string skips;
+    for (const auto& [what, n]: skipped) skips += std::format("\n  {} x {}", n, what);
+    for (const auto& [what, where]: broken) UNSCOPED_INFO(what << "\n    " << where.substr(0, 400));
+    CHECK(broken.empty());
+    CHECK(round > 5000);
+    WARN(std::format("sql l2 B3b: {} queries, {} read back as themselves; not held:{}", queries, round, skips));
+}
+
+// The forms L2 holds and L3 does not: a column by its name, x.*, a parameter by number,
+// DEFAULT, positions and parentheses.
+TEST_CASE("sql l2: B1, L2's own forms", "[sql][l2]")
+{
+    auto parsed = parse_sql("UPDATE t SET a = DEFAULT, b = (s.t.c + $2) * (r).* WHERE x.* IS NOT NULL");
+    REQUIRE(parsed);
+    REQUIRE(parsed->size() == 1);
+    const ast::Stmt& s = *(*parsed)[0];
+    size_t n = 0;
+    Roots roots;
+    roots.on = [&](ExprRef e) {
+        n++;
+        auto t = l3::l2_of(e);
+        REQUIRE(t);
+        auto back = l3::l2_to_ast(t->root());
+        REQUIRE(back);
+        Diff d;
+        INFO(d.where);
+        CHECK(d.expr(e, *back));
+        CHECK((*back)->pos() == e.pos());
+    };
+    roots.stmt(s);
+    CHECK(n == 3);
+    // DEFAULT an item of its own; a column by its name, not by attnum.
+    auto t = l3::l2_of(*s.sets[0].second);
+    REQUIRE(t);
+    const l3::ir::Expr d = t->root();
+    CHECK(d.get_if<l3::ir::DefaultExpr>());
+    REQUIRE(s.where);
+    auto w = l3::l2_of(*s.where);
+    REQUIRE(w);
+    const l3::ir::Expr root = w->root();
+    auto is = root.get_if<l3::ir::Is>();
+    REQUIRE(is);
+    const l3::ir::Expr arg = is->arg();
+    auto c = arg.get_if<l3::ir::ColName>();
+    REQUIRE(c);
+    CHECK(c->name() == "x");
+    CHECK(c->star());
+}
+
+// B2a (docs/sql-binder-writ-design.md): an ExprRef is the binder's reading of an
+// expression; its address is refused (the binder's maps key by id(), the expression's
+// identity, not by the handle's place: "an ExprRef's identity is id(), not its address").
+template <typename T>
+concept addressable = requires(const T r) { &r; };
+
+TEST_CASE("sql l2: B2a, ExprRef's identity", "[sql][l2]")
+{
+    static_assert(!addressable<ExprRef>);
+    static_assert(addressable<const ast::Expr*>);
+    auto parsed = parse_sql("SELECT a + 1");
+    REQUIRE(parsed);
+    const ExprRef r = (*parsed)[0]->query->items()[0].expr(), r2 = (*parsed)[0]->query->items()[0].expr();
+    CHECK(r.is_l2());
+    CHECK(r.id() == r2.id());
+    CHECK(r == r2);
+    CHECK(r.args()[0].text() == "a");
+    CHECK(r.args()[1].id() == r2.args()[1].id());
+    CHECK(r.args()[1].id() != r.id());
+    size_t n = 0;
+    for (ExprRef a: r.args()) n += a ? 1 : 0;
+    CHECK(n == 2);
+    CHECK_FALSE(ExprRef{});
+}
+
+// B2b: what the binder makes. A call made again keeps its DISTINCT, clauses and position
+// and drops names; its operands are the statement's own nodes.
+TEST_CASE("sql l2: B2b, the binder's expressions", "[sql][l2]")
+{
+    auto parsed = parse_sql("SELECT count(DISTINCT a) FILTER (WHERE b) FROM t");
+    REQUIRE(parsed);
+    const ExprRef e = (*parsed)[0]->query->items()[0].expr();
+    ExprBuilder made;
+    const ExprRef a = ExprRef(e).args()[0];
+    const ExprRef c = made.with_call(e, "count", std::array{a});
+    CHECK(c.op() == "count");
+    CHECK(c.distinct());
+    CHECK(c.filter() == ExprRef(e).filter());
+    CHECK(c.pos() == e.pos());
+    CHECK(c.arg_names().empty());
+    CHECK(c.args()[0] == a);
+    const ExprRef b = made.binary("=", a, made.literal(ast::Lit::integer, "1", 7), 5);
+    CHECK(b.kind() == ast::EK::binary);
+    CHECK(b.args()[0] == a);
+    CHECK(b.args()[1].text() == "1");
+    CHECK(b.pos() == 5);
+    // held: the AST's containers hold it, owning nothing.
+    CHECK(!ExprBuilder::held(a).doc());
+    CHECK(ExprBuilder::held(a)->id() == a.id());
+}
+
+// B2c2a: ExprRef's two halves read alike. Every expression of the regression inputs that
+// L2 holds as ExprRef reads it (no query, window, ORDER BY of an aggregate, SQL/JSON
+// clause: B3's), written as L2 (l3::l2_of) and read as an L2 node, gives what its AST
+// gives, accessor by accessor, its operands' too.
 
 TEST_CASE("sql l2: B2c2a, ExprRef reads an L2 node as its AST", "[sql][l2]")
 {
-    AstParse ast_parse;
     static_assert(l2::code::Lit == ir::l3::Lit::idl_code && l2::code::Unary == ir::l3::Unary::idl_code &&
                   l2::code::Binary == ir::l3::Binary::idl_code && l2::code::Func == ir::l3::Func::idl_code &&
                   l2::code::Case == ir::l3::Case::idl_code && l2::code::Cast == ir::l3::Cast::idl_code &&
@@ -812,7 +782,6 @@ TEST_CASE("sql l2: B2c2a, ExprRef reads an L2 node as its AST", "[sql][l2]")
 // name, places; the law's comparison sees a place moved.
 TEST_CASE("sql l2: B3b, L2's query forms", "[sql][l2]")
 {
-    AstParse ast_parse;
     const std::string_view sql =
         "SELECT u.*, a AS x, * FROM ONLY s.t AS u (c) JOIN s.f(1) WITH ORDINALITY AS g ON true "
         "WHERE EXISTS (SELECT 1)";
@@ -907,7 +876,6 @@ TEST_CASE("sql l2: B3b, L2's query forms", "[sql][l2]")
 // subqueries, OVERs and ORDER BYs too; every node read an L2 item's.
 TEST_CASE("sql l2: B3c, QueryRef reads an L2 query as its AST", "[sql][l2]")
 {
-    AstParse ast_parse;
     static_assert(l2::code::Query == ir::l3::Query::idl_code && l2::code::Item == ir::l3::Item::idl_code &&
                   l2::code::Cte == ir::l3::Cte::idl_code && l2::code::SortKey == ir::l3::SortKey::idl_code &&
                   l2::code::WindowDef == ir::l3::WindowDef::idl_code && l2::code::FrameBound == ir::l3::FrameBound::idl_code &&
@@ -954,71 +922,8 @@ TEST_CASE("sql l2: B3c, QueryRef reads an L2 query as its AST", "[sql][l2]")
     WARN(std::format("sql l2 B3c: {} queries, {} read alike ({} expression nodes, every one an L2 item's)", queries, alike, nodes));
 }
 
-// B2c2c: the parse writes a SELECT's, INSERT's, UPDATE's and DELETE's expressions as L2
-// (an AST node where L2 does not hold it, over L2 operands): every corpus statement's
-// expressions read as the AST parse's, accessor by accessor.
-TEST_CASE("sql l2: B2c2c, the parse's L2 expressions read as its ASTs", "[sql][l2]")
-{
-    size_t stmts = 0, roots = 0, nodes = 0, l2_nodes = 0, l2_queries = 0;
-    std::map<std::string, std::string> broken;
-    for (const auto& f: std::filesystem::directory_iterator(MEMORIA_PGDIFF_INPUTS)) {
-        if (f.path().extension() != ".sql") continue;
-        std::ifstream in(f.path());
-        std::stringstream ss;
-        ss << in.rdbuf();
-        for (const auto& st: sql_corpus::statements(ss.str())) {
-            const std::string where = f.path().filename().string() + ": " + st;
-            lower_writes_l2 = false;
-            auto a = parse_sql(st);
-            lower_writes_l2 = true;
-            auto b = parse_sql(st);
-            if (bool(a) != bool(b)) {
-                broken.try_emplace("the parse's result", where);
-                continue;
-            }
-            if (!a) continue;
-            stmts++;
-            std::vector<ExprRef> ra, rb;
-            Roots wa, wb;
-            wa.on = [&](ExprRef e) { ra.push_back(e); };
-            wb.on = [&](ExprRef e) { rb.push_back(e); };
-            for (const auto& s: *a) {
-                if (s) wa.stmt(*s);
-            }
-            for (const auto& s: *b) {
-                if (s) wb.stmt(*s);
-            }
-            if (ra.size() != rb.size()) {
-                broken.try_emplace("the roots' number", where);
-                continue;
-            }
-            for (size_t i = 0; i < ra.size(); i++) {
-                Alike d;
-                d.l2_only = false;
-                roots++;
-                if (!d.expr(ra[i], rb[i])) broken.try_emplace(d.where, where);
-                nodes += d.nodes;
-                l2_nodes += d.l2_nodes;
-            }
-            // B3d3: a statement's query the parse writes as L2 reads as the AST parse's.
-            for (size_t i = 0; i < a->size() && i < b->size(); i++) {
-                if (!(*a)[i] || !(*b)[i] || !(*b)[i]->query || !(*b)[i]->query->is_l2()) continue;
-                l2_queries++;
-                Diff d;
-                if (!(*a)[i]->query || !d.query((*a)[i]->query.ast().get(), query_ast(*(*b)[i]->query, (*b)[i]->query.doc()).get())) {
-                    broken.try_emplace("the L2 query: " + d.where, where);
-                }
-            }
-        }
-    }
-    for (const auto& [what, where]: broken) UNSCOPED_INFO(what << "\n    " << where.substr(0, 400));
-    CHECK(broken.empty());
-    CHECK(l2_nodes > 10000);
-    CHECK(l2_queries > 5000);
-    WARN(std::format("sql l2 B2c2c: {} statements, {} roots, {} nodes, {} of them L2 items; {} queries L2", stmts, roots, nodes, l2_nodes,
-                     l2_queries));
-}
-
+// B2c2c's law that read the parse's L2 expressions and queries as the AST parse's went with
+// the AST parse (B2c4c2): B1's and B3b's laws read every one back from its copy.
 // B3e: a query and a FROM item held are immutable; a maker changes its own (QueryM,
 // TableRefM) or a copy.
 TEST_CASE("sql l2: B3e, a held query is not changed in place", "[sql][l2]")
@@ -1074,12 +979,6 @@ TEST_CASE("sql l2: B2c3a, the binder's expressions as L2 items", "[sql][l2]")
     CHECK(again.op() == "+");
     CHECK(again.args()[0] == one);
     CHECK(!(again == sum));
-    auto ast_node = std::make_shared<ast::Expr>();
-    ast_node->kind = EK::column;
-    ast_node->text = "z";
-    const ExprRef over_ast = b.unary("-", ExprRef(ast_node), 1);
-    CHECK(!over_ast.is_l2());
-    CHECK(over_ast.args()[0].id() == ast_node.get());
 }
 
 // B2c3b: an ExprH is read, not changed: no implicit AST of it, no pointer to one (the
@@ -1154,9 +1053,15 @@ TEST_CASE("sql l2: B2c3d, an item keeps its operands' documents", "[sql][l2]")
     neg.kind = EK::unary;
     neg.op = "-";
     neg.args = {borrowed(y)};
-    CHECK(!make_node(ast::Expr(neg))->is_l2());   // borrowed: not kept, so not taken
+    // B2c4c2: borrowed, not kept: copied into the node's document.
+    const ExprH copied = make_node(ast::Expr(neg));
+    REQUIRE(copied->is_l2());
+    CHECK(copied->args()[0].text() == "y");
+    CHECK(copied->args()[0].id() != y.id());
     L2Writer borrowing(true);
-    CHECK(borrowing.finish(std::move(neg))->is_l2());
+    const ExprH taken = borrowing.finish(std::move(neg));
+    REQUIRE(taken->is_l2());
+    CHECK(taken->args()[0].id() == y.id());
 }
 
 // B3a: the binder reads a query through QueryRef and its family; a reference is a view,

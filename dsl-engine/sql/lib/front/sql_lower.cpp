@@ -37,8 +37,6 @@
 
 namespace memoria::sql {
 
-std::atomic<bool> lower_writes_l2{true};
-
 using namespace ast;
 
 namespace {
@@ -120,8 +118,7 @@ public:
         std::ranges::stable_sort(qparams_, {}, [](const auto& p) { return p->pos(); });
         int n = 1;
         for (auto& p: qparams_) {
-            if (p->is_l2()) L2Writer::put(p->l2_map().own(), 1, int32_t(n++));   // ParamRef's n, written 0
-            else p.ast()->param = n++;
+            if (!L2Writer::put(p->l2_map().own(), 1, int32_t(n++))) std::terminate();   // ParamRef's n, written 0; out of memory
         }
         return r;
     }
@@ -705,8 +702,7 @@ private:
     // own, no other's operand yet).
     static void set_pos(const ExprH& x, Pos p)
     {
-        if (x->is_l2() && L2Writer::put(x->l2_map().own(), 40, std::optional<uint32_t>(uint32_t(p)))) return;
-        x.ast()->pos = p;
+        if (!L2Writer::put(x->l2_map().own(), 40, std::optional<uint32_t>(uint32_t(p)))) std::terminate();   // out of memory
     }
 
     // B2c4b: a column named, as an operand.
@@ -717,15 +713,13 @@ private:
         return c;
     }
 
-    // L2 on for a statement's expressions, its document made (B2c4a: every statement's;
-    // off only when lower_writes_l2 is, the laws' AST to compare).
+    // L2 on for a statement's expressions, its document made (B2c4a: every statement's).
     struct L2Scope {
         Lower& l;
         bool was, fresh = false;
         L2Writer::DocP doc;
         L2Scope(Lower& lo, bool on): l(lo), was(lo.l2_)
         {
-            on = on && lower_writes_l2.load(std::memory_order_relaxed);
             if (on && !l.l2_) {
                 doc = l.w_.exchange(L2Writer::fresh());
                 fresh = true;
@@ -739,11 +733,7 @@ private:
         }
     };
 
-    ExprH finish(Expr&& e)
-    {
-        if (l2_) return w_.finish(std::move(e));
-        return std::make_shared<Expr>(std::move(e));
-    }
+    ExprH finish(Expr&& e) { return w_.finish(std::move(e)); }   // B2c4c2: an L2 item always
 
     // B3d3: a statement's query as an L2 item of the statement's document (L2 on and
     // holding it: its expressions items already), else its AST.
@@ -795,6 +785,7 @@ private:
     ExprH subscript_spec(AnyVal n)
     {
         auto e = node(EK::subscript, pos(n));
+        e->spec = true;   // B2c4c2: no base
         e->args.push_back(opt_expr(get(n, T::LHS)));
         if (has(n, T::OP)) {
             e->star = true;
@@ -970,12 +961,10 @@ private:
             if (op == "-" && x->kind() == EK::literal && (x->lit() == Lit::integer || x->lit() == Lit::decimal) &&
                 x->text()[0] != '-') {
                 const std::string t = "-" + std::string(x->text());
-                if (x->is_l2()) {   // the item not yet an operand: its text and place rewritten
-                    auto m = x->l2_map().own();
-                    if (L2Writer::put(m, 2, std::optional<std::string_view>(t)) && L2Writer::put(m, 40, std::optional<uint32_t>(uint32_t(p)))) return x;
-                }
-                x.ast()->text = t;
-                x.ast()->pos = p;
+                // The item not yet an operand: its text and place rewritten.
+                auto m = x->l2_map().own();
+                if (!L2Writer::put(m, 2, std::optional<std::string_view>(t))) std::terminate();   // out of memory
+                set_pos(x, p);
                 return x;
             }
             auto e = node(EK::unary, p);
@@ -1106,12 +1095,10 @@ private:
         case T::PAREN: {
             auto xs = exprs(get(n, T::ITEMS));
             if (xs.size() == 1) {
-                if (xs[0]->is_l2()) {   // the item not yet an operand: its `parens` written
-                    const uint8_t k = xs[0]->kind() == EK::subscript ? 5 : 41;
-                    if (L2Writer::put(xs[0]->l2_map().own(), k, std::optional<uint8_t>(1))) return xs[0];
-                }
-                xs[0].ast()->parens = true;
-                return xs[0].ast();
+                // The item not yet an operand: its `parens` written.
+                const uint8_t k = xs[0]->kind() == EK::subscript ? 5 : 41;
+                if (!L2Writer::put(xs[0]->l2_map().own(), k, std::optional<uint8_t>(1))) std::terminate();   // out of memory
+                return xs[0];
             }
             auto e = node(EK::row, xs[0]->pos());
             e->args = std::move(xs);
@@ -1308,7 +1295,7 @@ private:
             if (has(c, T::QUOTES)) j->quotes = lower(text_of(get(get(c, T::QUOTES), T::VALUE))) == "omit" ? 1 : 0;
             json_behaviors(get(c, T::LHS), *e, *j);
             e->json = std::move(j);
-            col.fn = std::move(e);
+            col.fn = e.ast();   // B2c4c2: a writer's input, its holes no operand
             r.push_back(std::move(col));
         }
         return r;
@@ -1507,7 +1494,7 @@ private:
             }
             else {
                 auto q = node(EK::subquery, in->pos());
-                q->query = in->is_l2() ? query_ast(in->query(), in.doc()) : in.ast()->query;   // an L2 one made AST, written again
+                q->query = query_ast(in->query(), in.doc());   // made AST, written again
                 s = q;
             }
             auto e = func("position", p, {std::move(s), in.operand(in->args()[0])});   // as the tail's: (s, a)

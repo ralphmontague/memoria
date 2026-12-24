@@ -718,7 +718,7 @@ public:
         return sql_error("0A000", "nested statements need a session");
     }
     // A nested CALL's procedure, bound and not run; its call.
-    virtual Expected<std::pair<FunctionP, const ast::Expr*>> nested_callee(NestedStmt& s, const ParamScope* scope, std::span<const SqlType> types)
+    virtual Expected<std::pair<FunctionP, ExprRef>> nested_callee(NestedStmt& s, const ParamScope* scope, std::span<const SqlType> types)
     {
         (void)s; (void)scope; (void)types;
         return sql_error("0A000", "nested statements need a session");

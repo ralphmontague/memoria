@@ -24,9 +24,7 @@ using EK = ast::EK;
 
 ExprH ExprBuilder::held(ExprRef e)
 {
-    if (!e) return nullptr;
-    if (e.is_l2()) return ExprH::l2(nullptr, e);   // the statement's document keeps it
-    return ast::ExprP(ast::ExprP{}, const_cast<ast::Expr*>(&e.ast()));   // aliasing, owning nothing
+    return operand_of(e, nullptr);   // the statement's document keeps it
 }
 
 ExprRef ExprBuilder::keep(ast::Expr&& e)
@@ -179,14 +177,9 @@ ExprRef ExprBuilder::call_with_clauses(ExprRef e, std::string_view name, std::sp
     c.pos = pos;
     c.args = operands(args);
     c.filter = held(e.filter());
-    if (!e.is_l2()) {
-        c.agg_order = e.ast().agg_order;
-        c.over = e.ast().over;
-    }
-    else {   // B3c: an L2 call's clauses, its expressions held
-        for (const SortRef o: e.agg_order()) c.agg_order.push_back(ast::OrderItem{held(o.expr()), o.desc(), o.nulls()});
-        if (const WindowRef w = e.over()) c.over = std::make_shared<ast::WindowDef>(w.def());
-    }
+    // B3c: an L2 call's clauses, its expressions held.
+    for (const SortRef o: e.agg_order()) c.agg_order.push_back(ast::OrderItem{held(o.expr()), o.desc(), o.nulls()});
+    if (const WindowRef w = e.over()) c.over = std::make_shared<ast::WindowDef>(w.def());
     return keep(std::move(c));
 }
 

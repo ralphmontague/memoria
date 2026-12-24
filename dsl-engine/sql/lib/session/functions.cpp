@@ -332,12 +332,12 @@ Expected<NestedResult> nested_run_in(Engine& e, NestedStmt& ns, const ParamScope
     return r;
 }
 
-Expected<std::pair<FunctionP, const ast::Expr*>> nested_callee_in(Engine& e, NestedStmt& ns, const ParamScope* scope,
+Expected<std::pair<FunctionP, ExprRef>> nested_callee_in(Engine& e, NestedStmt& ns, const ParamScope* scope,
                                                                   std::span<const SqlType> types)
 {
     auto& n = static_cast<NestedImpl&>(ns);
     Prepared& p = *n.p;
-    if (p.stmt->kind != SK::call || !p.stmt->call) return std::pair<FunctionP, const ast::Expr*>{};
+    if (p.stmt->kind != SK::call || !p.stmt->call) return std::pair<FunctionP, ExprRef>{};
     auto& st = *e.st;
     const ParamScope* saved = st.catalog().param_scope;
     st.catalog().param_scope = scope;
@@ -350,7 +350,7 @@ Expected<std::pair<FunctionP, const ast::Expr*>> nested_callee_in(Engine& e, Nes
     TextPool pool;
     Binder b(st, pool, ts);
     LOGOS_TRY(auto c, b.bind_call(*p.stmt->call));
-    return std::pair<FunctionP, const ast::Expr*>{c->ufn, p.stmt->call.ast().get()};   // CALL's: the AST's
+    return std::pair<FunctionP, ExprRef>{c->ufn, *p.stmt->call};   // B2c4c2: CALL's, the statement keeps it
 }
 
 // The function's statements run; the last one's rows in its Prepared.

@@ -1247,6 +1247,7 @@ public:
                 if (auto ks = n.agg_order()) { LOGOS_TRY(e->agg_order, sort_keys(*ks)); }
                 e->within_group = n.within_group().has_value();
                 if (auto q = n.qual()) e->qual = std::string(*q);
+                if (auto t = n.text()) e->text = std::string(*t);   // B2c4c2: an UPDATE target's call's
                 return {};
             },
             [&](const ir::Case& n) -> Expected<void> {
@@ -1313,7 +1314,11 @@ public:
             },
             [&](const ir::Subscript& n) -> Expected<void> {
                 e->kind = EK::subscript;
-                LOGOS_TRY_VOID(push(*e, n.arg()));
+                if (n.spec()) e->spec = true;   // B2c4c2: an assignment's, no base
+                else if (auto a = n.arg()) {
+                    LOGOS_TRY_VOID(push(*e, *a));
+                }
+                else return sql_error("XX000", "a subscript's base is missing");
                 e->star = n.slice().has_value();
                 e->parens = n.parens().has_value();
                 if (auto lo = n.lo()) {

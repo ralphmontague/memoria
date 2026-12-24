@@ -809,17 +809,17 @@ Expected<void> insert_on_conflict(Prepared& p, Ctx& ctx, Binder& b, Table& t, co
         std::vector<l3::Tree> exprs;   // the expressions' trees over the table (D5)
         const l3::Scope scope{&t};
         for (size_t k = 0; k < oc.cols.size(); k++) {
-            const ast::Expr* x = k < oc.exprs.size() ? oc.exprs[k].ast().get() : nullptr;   // ON CONFLICT's: the AST's (B4)
-            if (x && x->kind == ast::EK::column && x->qual.empty()) {
-                const int i = t.find(x->text);
-                if (i < 0) return sql_error_at("42703", std::format("column \"{}\" does not exist", x->text), x->pos);
+            const ExprRef x = k < oc.exprs.size() ? ExprRef(oc.exprs[k]) : ExprRef();
+            if (x && x.kind() == ast::EK::column && x.qual().empty()) {
+                const int i = t.find(x.text());
+                if (i < 0) return sql_error_at("42703", std::format("column \"{}\" does not exist", x.text()), x.pos());
                 cols.push_back(i);
                 continue;
             }
             if (x) {
-                LOGOS_TRY(auto bx, b.bind_index_part(*x, t, false, true, x->pos));
+                LOGOS_TRY(auto bx, b.bind_index_part(x, t, false, true, x.pos()));
                 (void)bx;
-                LOGOS_TRY(auto tx, l3::of(*x, scope));
+                LOGOS_TRY(auto tx, l3::of(x, scope));
                 exprs.push_back(std::move(tx));
                 continue;
             }
@@ -3586,12 +3586,12 @@ Expected<void> run_merge(Prepared& p, Ctx& ctx)
             else when = present(need_s, sq, "\x01sp", false);
             ExprH cond;
             if (w.cond) {
-                auto f = std::make_shared<ast::Expr>();
-                f->kind = ast::EK::func;
-                f->pos = w.cond->pos();
-                f->op = "\x01merge_when";
-                f->args = {w.cond};
-                cond = std::move(f);
+                ast::Expr f;
+                f.kind = ast::EK::func;
+                f.pos = w.cond->pos();
+                f.op = "\x01merge_when";
+                f.args = {w.cond};
+                cond = make_node(std::move(f));
             }
             when = and_(when, cond, at);
             if (!when) when = lit(ast::Lit::boolean, "true", at);
