@@ -1428,3 +1428,6 @@ struct Stmt {
 using StmtP = std::shared_ptr<Stmt>;
 
 }
+
+// dml_ref.hpp: the reading of a DML statement (M4 B4a).
+#include <memoria/sql/dml_ref.hpp>

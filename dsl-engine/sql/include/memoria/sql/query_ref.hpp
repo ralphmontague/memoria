@@ -51,6 +51,10 @@ struct L2Element<TextRef> {   // a Name
     static TextRef of(l2::Map m) noexcept { return l2::str(m, 1); }
 };
 template <>
+struct L2Element<RefList<std::string, TextRef>> {   // a Names item: its names at key 1 (B4)
+    static RefList<std::string, TextRef> of(l2::Map m) noexcept;
+};
+template <>
 struct L2Element<ExprRef::Args> {   // a Row
     static ExprRef::Args of(l2::Map m) noexcept { return ExprRef::Args(std::initializer_list<l2::Map>{}, l2::seq(m, 1)); }
 };
@@ -113,6 +117,7 @@ private:
 };
 
 using NameRefs = RefList<std::string, TextRef>;
+inline NameRefs L2Element<NameRefs>::of(l2::Map m) noexcept { return NameRefs(l2::seq(m, 1)); }
 using Exprs = ExprRef::Args;
 
 class QueryRef;

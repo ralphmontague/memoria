@@ -1176,7 +1176,7 @@ Expected<BExprP> Binder::array_assignment(BExprP a, BExprP v, std::span<const Ex
     return call(slice ? Fn::array_set_slice : Fn::array_set, a->type, std::move(args));
 }
 
-Expected<BExprP> Binder::bind_array_assignment(SqlType type, BExprP v, std::span<const ExprH> subs, const std::string& col,
+Expected<BExprP> Binder::bind_array_assignment(SqlType type, BExprP v, Exprs subs, const std::string& col,
                                                BExprP base)
 {
     Scope s;
@@ -1227,7 +1227,7 @@ Expected<BExprP> Binder::bind_over_tables(ExprRef e, const Table& t, const std::
     return expr(e, s);
 }
 
-Expected<Binder::Returning> Binder::bind_returning(std::span<const SelectItem> items, const Table& t, const std::string& alias)
+Expected<Binder::Returning> Binder::bind_returning(Items items, const Table& t, const std::string& alias)
 {
     Scope s;
     s.no_aggs = "RETURNING";
@@ -1245,11 +1245,11 @@ Expected<Binder::Returning> Binder::bind_returning(std::span<const SelectItem> i
         s.rels.push_back(std::move(x));
     }
     Returning r;
-    for (const auto& it: items) {
-        if (it.star) {
-            if (!it.star_qual.empty() && !qual_matches(s.rels[0], it.star_qual)) {
-                return it.pos && !view_depth_ ? Unexpected(with_position(std::move(missing_rte(it.star_qual, s).error()), uint32_t(it.pos)))
-                                                  : missing_rte(it.star_qual, s);
+    for (const ItemRef it: items) {
+        if (it.star()) {
+            if (!it.star_qual().empty() && !qual_matches(s.rels[0], it.star_qual())) {
+                return it.pos() && !view_depth_ ? Unexpected(with_position(std::move(missing_rte(it.star_qual(), s).error()), uint32_t(it.pos())))
+                                                  : missing_rte(it.star_qual(), s);
             }
             const Rel& tr = s.rels[0];
             for (size_t c = 0; c < tr.cols.size(); c++) {
@@ -1269,8 +1269,8 @@ Expected<Binder::Returning> Binder::bind_returning(std::span<const SelectItem> i
             }
             continue;
         }
-        LOGOS_TRY(auto e, expr(*it.expr, s));
-        r.names.push_back(it.alias.empty() ? col_name(*e, *it.expr) : it.alias);
+        LOGOS_TRY(auto e, expr(it.expr(), s));
+        r.names.push_back(it.alias().empty() ? col_name(*e, it.expr()) : std::string(it.alias()));
         r.types.push_back(e->type.id == TypeId::unknown ? SqlType{TypeId::text} : e->type);
         if (e->type.id == TypeId::unknown) {
             LOGOS_TRY(e, coerce(e, SqlType{TypeId::text}));
@@ -1348,7 +1348,7 @@ Expected<BExprP> Binder::domain_checked(BExprP v, const UserType& d, int mode)
     return c;
 }
 
-Expected<BExprP> Binder::bind_field_assignment(SqlType type, BExprP base, const std::vector<std::string>& path, size_t k, BExprP value,
+Expected<BExprP> Binder::bind_field_assignment(SqlType type, BExprP base, NameRefs path, size_t k, BExprP value,
                                                const std::string& col)
 {
     if (!base) base = constant(Value::null_of(type.id), type);

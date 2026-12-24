@@ -1126,3 +1126,82 @@ TEST_CASE("sql l2: B3a, QueryRef reads a query as its AST", "[sql][l2]")
     CHECK(q.limit().id() == a.limit->id());
     CHECK(q.offset().id() == a.offset->id());
 }
+
+// B2c4d: an ExprRef reads an L2 node only: an ast::Expr is a writer's input, not read
+// (the deleted constructor's message says to finish it with a writer).
+static_assert(!std::is_constructible_v<ExprRef, const ast::Expr&>);
+static_assert(!std::is_convertible_v<const ast::Expr&, ExprRef>);
+
+// B4a: the session reads a DML statement through DmlRef and its family, views as
+// QueryRef's (the deleted operator&'s messages say so).
+static_assert(!Addressable<DmlRef>);
+static_assert(!Addressable<ConflictRef>);
+static_assert(!Addressable<WhenRef>);
+static_assert(!Addressable<SetRef>);
+
+TEST_CASE("sql l2: B4a, DmlRef reads a DML statement as its AST", "[sql][l2]")
+{
+    auto parsed = parse_sql(
+        "WITH w AS (SELECT 1) INSERT INTO s.t AS x (a, b.f, c[1]) OVERRIDING USER VALUE VALUES (1, 2, 3) "
+        "ON CONFLICT (a) WHERE a > 0 DO UPDATE SET b = excluded.b WHERE x.a < 9 RETURNING a, *;"
+        "UPDATE ONLY t SET a = 1, b = DEFAULT FROM u WHERE t.k = u.k;"
+        "MERGE INTO t USING u ON t.k = u.k WHEN MATCHED AND u.d THEN DELETE "
+        "WHEN NOT MATCHED THEN INSERT (k, v) VALUES (u.k, DEFAULT)");
+    REQUIRE(parsed);
+    REQUIRE(parsed->size() == 3);
+    const DmlRef ins(*(*parsed)[0]);
+    CHECK(ins.kind() == ast::SK::insert);
+    CHECK(ins.schema() == "s");
+    CHECK(ins.name() == "t");
+    CHECK(ins.alias() == "x");
+    CHECK(ins.name_pos() > 0);
+    CHECK(ins.cols().strings() == std::vector<std::string>{"a", "b", "c"});
+    REQUIRE(ins.col_pos().size() == 3);
+    CHECK(ins.col_pos().at_or_none(3) == 0);
+    CHECK(ins.col_fields()[1].strings() == std::vector<std::string>{"f"});
+    CHECK(ins.col_subs()[2].size() == 1);
+    CHECK(ins.overriding() == 'u');
+    CHECK(ins.query().is_values());
+    CHECK(ins.with().size() == 1);
+    CHECK(ins.with()[0].name() == "w");
+    const ConflictRef oc = ins.on_conflict();
+    REQUIRE(oc);
+    CHECK(oc.cols().strings() == std::vector<std::string>{"a"});
+    CHECK(oc.index_where());
+    CHECK(oc.update());
+    CHECK(oc.infers());
+    REQUIRE(oc.sets().size() == 1);
+    const auto [n, e] = oc.sets()[0];
+    CHECK(n == "b");
+    CHECK(e->kind() == ast::EK::column);
+    CHECK(e->qual() == "excluded");
+    CHECK(oc.where());
+    REQUIRE(ins.returning().size() == 2);
+    CHECK(ins.returning()[1].star());
+
+    const DmlRef upd(*(*parsed)[1]);
+    CHECK(upd.kind() == ast::SK::update);
+    CHECK(upd.only());
+    CHECK(!upd.on_conflict());
+    REQUIRE(upd.sets().size() == 2);
+    CHECK(upd.sets()[1].name() == "b");
+    CHECK(upd.sets()[1].expr()->kind() == ast::EK::default_);
+    CHECK(upd.set_pos().size() == 2);
+    REQUIRE(upd.from().size() == 1);
+    CHECK(upd.from()[0].name() == "u");
+    CHECK(upd.where()->kind() == ast::EK::binary);
+
+    const DmlRef mrg(*(*parsed)[2]);
+    CHECK(mrg.kind() == ast::SK::merge);
+    REQUIRE(mrg.merge_whens().size() == 2);
+    const WhenRef d = mrg.merge_whens()[0], i = mrg.merge_whens()[1];
+    CHECK(d.match() == 'm');
+    CHECK(d.action() == 'd');
+    CHECK(d.cond());
+    CHECK(i.match() == 't');
+    CHECK(i.action() == 'i');
+    CHECK(i.cols().strings() == std::vector<std::string>{"k", "v"});
+    REQUIRE(i.values().size() == 2);
+    CHECK(i.values()[1].kind() == ast::EK::default_);
+    CHECK(mrg.where());
+}

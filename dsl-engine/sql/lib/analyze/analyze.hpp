@@ -404,7 +404,7 @@ public:
     void bind_as(uint64_t role) { perm_as_.push_back(role); }
     // An expression over no tables (a DEFAULT, VALUES of an INSERT).
     // G12: INSERT's t(a[i]...): `v` assigned at the subscripts to a NULL of `type` (array_set).
-    Expected<BExprP> bind_array_assignment(SqlType type, BExprP v, std::span<const ExprH> subs, const std::string& col,
+    Expected<BExprP> bind_array_assignment(SqlType type, BExprP v, Exprs subs, const std::string& col,
                                            BExprP base = nullptr);
     Expected<BExprP> bind_scalar(ExprRef e, const char* what = "VALUES");
     // G7b2 (docs/sql-pg-gaps-design.md, R4): the privileges the statement
@@ -444,7 +444,7 @@ public:
         std::vector<std::string> names;
         std::vector<SqlType> types;
     };
-    Expected<Returning> bind_returning(std::span<const ast::SelectItem> items, const Table& t, const std::string& alias);
+    Expected<Returning> bind_returning(Items items, const Table& t, const std::string& alias);
     // H-R1: a second relation RETURNING reads after the target's columns (a
     // MERGE's INSERT: the source's).
     struct ExtraRel {
@@ -508,7 +508,7 @@ public:
     // (A domain's scalar literal is CoerceToDomain's, at the run: no position.)
     // H-R3: INSERT's t(c.f.g): a value of `type` (the column's) with its
     // field path assigned `value`, the rest NULL (`base` NULL).
-    Expected<BExprP> bind_field_assignment(SqlType type, BExprP base, const std::vector<std::string>& path, size_t k, BExprP value,
+    Expected<BExprP> bind_field_assignment(SqlType type, BExprP base, NameRefs path, size_t k, BExprP value,
                                            const std::string& col);
     Expected<void> literal_domain_check(const BExprP& v, uint64_t domain, bool elements, ast::Pos pos);
     // The expression converted to a column's type, PostgreSQL's assignment.

@@ -1,6 +1,6 @@
 # The binder reads Writ (M4)
 
-Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e, B3f1, B3f2, B2c4a, B2c4b, B2c4c1, B2c4c2, B2c4d built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
+Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e, B3f1, B3f2, B2c4a, B2c4b, B2c4c1, B2c4c2, B2c4d, B4a built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
 (section 3): `sql_lower` becomes the normaliser (Writ to Writ), the binder reads L2 and
 writes L3, and `ast.hpp` is removed. The decisions below were made under the standing
 instruction to choose by the recommendations; nothing is built yet.
@@ -436,6 +436,22 @@ statement's, is written into a document of its own, `L2Writer::finish_column_cal
 `node_value` reads L2 alone; `l3::l2_of(ExprRef)` copies. Prepare probes against B2c4c2:
 point 126.92 → 126.81 K, update 68.87 → 68.73 K, view 226.41 → 224.56 K (−0.8 %), join3
 512.45 → 511.60 K, insert 44.08 → 44.01 K, ddl 741.47 → 741.39 K.
+
+**B4a as built (2026-12-24).** `include/memoria/sql/dml_ref.hpp` (sql-ir's, included at
+`ast.hpp`'s end): `DmlRef` (INSERT, UPDATE, DELETE, MERGE: kind, place, target's schema,
+name, place, alias and ONLY; INSERT's columns, their places, field paths and subscripts,
+source and OVERRIDING; SET items and their places; FROM; WHERE; ON CONFLICT; RETURNING;
+MERGE's WHEN clauses; WITH; a MERGE pass's marks), `ConflictRef`, `WhenRef`, `SetRef`
+(read as the pair it replaced: `const auto [name, e] = set`) and `Positions`; an
+expression reads as an `ExprH` (a maker builds on it). `dml.cpp`'s handlers read the
+statement through it, and the binder's DML entry points take readings
+(`bind_returning(Items)`, `bind_array_assignment(Exprs)`, `bind_field_assignment(NameRefs)`).
+What is copied or rewritten reads `ast()`: a view's ON CONFLICT, UPDATE ... FROM's
+statement (`plan_from`), MERGE's passes, and WITH's list the binder keeps
+(`Binder::StmtCtes`); they are B4d's (the makers write L2) and B4c's. COPY's WHERE is
+B4's last step. A test reads the three statements' parts; static assertions hold the
+deleted members. Prepare probes: unchanged (insert 44.01 → 43.99 K, update 68.73 →
+68.72 K).
 
 **B3a1 as built (2026-12-23).** `include/memoria/sql/query_ref.hpp`: `QueryRef`,
 `RangeRef` (a FROM item), `ItemRef` (a target as written), `CteRef`, `SortRef`, over the
