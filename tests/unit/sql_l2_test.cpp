@@ -168,12 +168,12 @@ struct Roots {
     {
         if (s.kind == ast::SK::copy) {   // B4e: an L2 item
             expr(CopyRef(s).where().ref());
-            if (s.inner) stmt(*s.inner);
+            for (const auto& m: statements_of(s)) stmt(*m);   // B6d: its statement
             return;
         }
         if (s.kind == ast::SK::insert || s.kind == ast::SK::update || s.kind == ast::SK::delete_ || s.kind == ast::SK::merge) {
             dml(s);
-            for (const auto& m: s.more) {
+            for (const auto& m: statements_of(s)) {   // B6d
                 if (m) stmt(*m);
             }
             return;
@@ -242,7 +242,7 @@ struct Roots {
             }
         }
         // (B6b: every family's fields its item's, read above)
-        for (const auto& m: s.more) {
+        for (const auto& m: is_routine(s.kind) ? std::vector<ast::StmtP>{} : statements_of(s)) {   // B6d (a routine's: fn().atomic above)
             if (m) stmt(*m);
         }
     }
@@ -1541,7 +1541,7 @@ TEST_CASE("sql l2: B4e, COPY an L2 item", "[sql][l2]")
     CHECK(a.where()->kind() == ast::EK::binary);
     CHECK(a.where_pos() == ast::Pos(s0.text.find("WHERE")));
     CHECK(!a.program_stdio_pos());
-    CHECK(!a.inner());
+    CHECK(!inner_of(s0));
     REQUIRE(a.opts().size() == 3);
     CHECK(a.opts()[0].name() == "format");
     CHECK(a.opts()[0].arg() == CopyArg::word);
@@ -1558,8 +1558,8 @@ TEST_CASE("sql l2: B4e, COPY an L2 item", "[sql][l2]")
     CHECK(b.program());
     CHECK(b.file() == "cat");
     CHECK(b.name().empty());
-    REQUIRE(b.inner());
-    CHECK(b.inner()->kind == ast::SK::select);
+    REQUIRE(inner_of(s1));
+    CHECK(inner_of(s1)->kind == ast::SK::select);   // B6d: the item's
     REQUIRE(b.program_stdio_pos());
     REQUIRE(b.opts().size() == 2);
     CHECK(b.opts()[0].name() == "format");
@@ -1635,8 +1635,8 @@ TEST_CASE("sql l2: B5a, UtilRef reads a small statement", "[sql][l2]")
     REQUIRE(prep.types().size() == 2);
     CHECK(prep.types()[0].name == "int");
     CHECK(prep.types()[1].name == "text");
-    REQUIRE(ps.inner);
-    CHECK(ps.inner->kind == ast::SK::select);
+    REQUIRE(inner_of(ps));
+    CHECK(inner_of(ps)->kind == ast::SK::select);
     const UtilRef ex(*(*parsed)[2]);
     CHECK(ex.name() == "q");
     REQUIRE(ex.args().size() == 2);
@@ -1674,7 +1674,7 @@ TEST_CASE("sql l2: B5b, every statement on objects by name of the regression inp
     std::map<int, size_t> kinds;
     std::map<std::string, std::string> broken;
     std::function<void(const ast::Stmt&, const std::string&)> check = [&](const ast::Stmt& s, const std::string& where) {
-        for (const auto& m: s.more) {
+        for (const auto& m: statements_of(s)) {   // B6d
             if (m) check(*m, where);   // CREATE SCHEMA's elements
         }
         if (!is_named(s.kind)) return;
@@ -1767,10 +1767,7 @@ TEST_CASE("sql l2: B5c, every role and grant statement of the regression inputs 
     std::map<int, size_t> kinds;
     std::map<std::string, std::string> broken;
     std::function<void(const ast::Stmt&, const std::string&)> check = [&](const ast::Stmt& s, const std::string& where) {
-        for (const auto& m: s.more) {
-            if (m) check(*m, where);   // CREATE SCHEMA's GRANT
-        }
-        if (s.inner) check(*s.inner, where);   // ALTER DEFAULT PRIVILEGES' GRANT
+        for (const auto& m: statements_of(s)) check(*m, where);   // B6d: CREATE SCHEMA's elements, ALTER DEFAULT PRIVILEGES' GRANT
         if (!is_grant(s.kind)) return;
         stmts++;
         kinds[int(s.kind)]++;
@@ -1842,8 +1839,8 @@ TEST_CASE("sql l2: B5c, GrantRef reads a role's and a grant's statement", "[sql]
     const ast::Stmt& dp = *(*parsed)[4];
     CHECK(GrantRef(dp).names().strings() == std::vector<std::string>{"a"});
     CHECK(GrantRef(dp).schemas().strings() == std::vector<std::string>{"s"});
-    REQUIRE(dp.inner);
-    CHECK(GrantRef(*dp.inner).object_kind() == "tables");
+    REQUIRE(inner_of(dp));
+    CHECK(GrantRef(*inner_of(dp)).object_kind() == "tables");
     const GrantRef dr(*(*parsed)[5]);
     CHECK(dr.if_exists());
     CHECK(dr.names().size() == 2);
@@ -1859,7 +1856,7 @@ TEST_CASE("sql l2: B5d, every type and domain statement of the regression inputs
     std::map<std::string, size_t> kinds;
     std::map<std::string, std::string> broken;
     std::function<void(const ast::Stmt&, const std::string&)> check = [&](const ast::Stmt& s, const std::string& where) {
-        for (const auto& m: s.more) {
+        for (const auto& m: statements_of(s)) {   // B6d
             if (m) check(*m, where);   // ALTER TYPE's further commands
         }
         if (!is_type_def(s.kind)) return;
@@ -1934,9 +1931,10 @@ TEST_CASE("sql l2: B5d, TypeDefRef reads a type's and a domain's statement", "[s
     const ast::Stmt& at = *(*parsed)[3];
     CHECK(TypeDefRef(at).alter_op() == "add_attribute");
     CHECK(TypeDefRef(at).column() == "z");
-    REQUIRE(at.more.size() == 1);
-    CHECK(TypeDefRef(*at.more[0]).alter_op() == "drop_attribute");
-    CHECK(TypeDefRef(*at.more[0]).if_exists());
+    const auto at_more = statements_of(at);   // B6d
+    REQUIRE(at_more.size() == 1);
+    CHECK(TypeDefRef(*at_more[0]).alter_op() == "drop_attribute");
+    CHECK(TypeDefRef(*at_more[0]).if_exists());
     const TypeDefRef ad(*(*parsed)[4]);
     CHECK(ad.alter_op() == "add");
     CHECK(ad.not_valid());
@@ -1957,7 +1955,7 @@ TEST_CASE("sql l2: B5e1, every trigger, policy and COMMENT statement of the regr
     std::map<int, size_t> kinds;
     std::map<std::string, std::string> broken;
     std::function<void(const ast::Stmt&, const std::string&)> check = [&](const ast::Stmt& s, const std::string& where) {
-        for (const auto& m: s.more) {
+        for (const auto& m: statements_of(s)) {   // B6d
             if (m) check(*m, where);   // CREATE SCHEMA's CREATE TRIGGER
         }
         if (!is_attached(s.kind)) return;
@@ -2166,7 +2164,7 @@ TEST_CASE("sql l2: B5f, every CREATE INDEX of the regression inputs an IndexStmt
     size_t stmts = 0, exprs = 0, partial = 0;
     std::map<std::string, std::string> broken;
     std::function<void(const ast::Stmt&, const std::string&)> check = [&](const ast::Stmt& s, const std::string& where) {
-        for (const auto& m: s.more) {
+        for (const auto& m: statements_of(s)) {   // B6d
             if (m) check(*m, where);   // CREATE SCHEMA's CREATE INDEX
         }
         if (s.kind != ast::SK::create_index) return;
@@ -2250,7 +2248,7 @@ TEST_CASE("sql l2: B5g1, every CREATE VIEW of the regression inputs a ViewStmt i
     std::map<std::string, std::string> broken;
     std::function<void(const ast::Stmt&, const std::string&, std::string_view)> check = [&](const ast::Stmt& s, const std::string& where,
                                                                                             std::string_view text) {
-        for (const auto& m: s.more) {
+        for (const auto& m: statements_of(s)) {   // B6d
             if (m) check(*m, where, {});   // CREATE SCHEMA's CREATE VIEW
         }
         if (s.kind != ast::SK::create_view) return;
@@ -2316,7 +2314,7 @@ TEST_CASE("sql l2: B5g2, every CREATE TABLE of the regression inputs a TableStmt
     size_t stmts = 0, columns = 0, keys = 0, fkeys = 0, checks = 0, likes = 0, partitions = 0, partitioned = 0, as = 0;
     std::map<std::string, std::string> broken;
     std::function<void(const ast::Stmt&, const std::string&)> check = [&](const ast::Stmt& s, const std::string& where) {
-        for (const auto& m: s.more) {
+        for (const auto& m: statements_of(s)) {   // B6d
             if (m) check(*m, where);   // CREATE SCHEMA's CREATE TABLE
         }
         if (s.kind != ast::SK::create_table) return;
@@ -2466,7 +2464,7 @@ TEST_CASE("sql l2: B5g3, every ALTER TABLE action of the regression inputs an Al
     std::map<std::string, size_t> ops;
     std::map<std::string, std::string> broken;
     std::function<void(const ast::Stmt&, const std::string&)> check = [&](const ast::Stmt& s, const std::string& where) {
-        for (const auto& m: s.more) {
+        for (const auto& m: statements_of(s)) {   // B6d
             if (m) check(*m, where);   // the other actions, CREATE SCHEMA's
         }
         if (s.kind != ast::SK::alter_table) return;
@@ -2478,7 +2476,7 @@ TEST_CASE("sql l2: B5g3, every ALTER TABLE action of the regression inputs an Al
         const AlterRef a(s);
         ops[std::string(a.alter_op())]++;
         if (a.alter_op().empty() || a.name().empty()) broken.try_emplace("no action or table", where);
-        if (!s.more.empty()) {
+        if (!statements_of(s).empty()) {
             several++;
             if (a.alter_text().empty()) broken.try_emplace("several actions, no text of each", where);
         }
@@ -2524,7 +2522,8 @@ TEST_CASE("sql l2: B5g3, AlterRef reads ALTER TABLE's actions", "[sql][l2]")
     if (!parsed) FAIL(sql_message(parsed.error()));
     REQUIRE(parsed->size() == 4);
     const auto& head = *(*parsed)[0];
-    REQUIRE(head.more.size() == 7);
+    const auto head_more = statements_of(head);   // B6d
+    REQUIRE(head_more.size() == 7);
     const AlterRef add(head);
     CHECK(add.name() == "t");
     CHECK(add.schema() == "s");
@@ -2536,35 +2535,35 @@ TEST_CASE("sql l2: B5g3, AlterRef reads ALTER TABLE's actions", "[sql][l2]")
     CHECK(add.columns()[0].default_);
     CHECK(add.checks().size() == 1);
     CHECK(add.alter_text().starts_with("ALTER TABLE s.t ADD COLUMN"));
-    const AlterRef ty(*head.more[0]);
+    const AlterRef ty(*head_more[0]);
     CHECK(ty.alter_op() == "type");
     CHECK(ty.column() == "d");
     CHECK(ty.using_expr());
     CHECK(ty.type_pos() > 0);
     CHECK(ty.column_pos() > 0);
     CHECK(ty.name() == "t");
-    const AlterRef df(*head.more[1]);
+    const AlterRef df(*head_more[1]);
     CHECK(df.alter_op() == "default");
     CHECK(df.default_());
-    const AlterRef uk(*head.more[2]);
+    const AlterRef uk(*head_more[2]);
     CHECK(uk.alter_op() == "add_constraint");
     CHECK(uk.unique_keys() == std::vector<std::vector<std::string>>{{"a"}});
     CHECK(uk.key_names() == std::vector<std::string>{"k"});
     CHECK(uk.key_includes() == std::vector<std::vector<std::string>>{{"b"}});
     CHECK(uk.constraint_text() == "UNIQUE (a) INCLUDE (b)");
-    const AlterRef fk(*head.more[3]);
+    const AlterRef fk(*head_more[3]);
     REQUIRE(fk.fkeys().size() == 1);
     CHECK(fk.fkeys()[0].table == "p");
     CHECK(fk.fkeys()[0].not_valid);   // (the key's attribute, as the parse reads it)
-    const AlterRef dc(*head.more[4]);
+    const AlterRef dc(*head_more[4]);
     CHECK(dc.alter_op() == "drop_constraint");
     CHECK(dc.column() == "g");
     CHECK(dc.cascade());
-    const AlterRef id(*head.more[5]);
+    const AlterRef id(*head_more[5]);
     CHECK(id.alter_op() == "identity_add");
     CHECK(id.identity() == 'a');
     CHECK(id.seq().size() == 1);
-    const AlterRef ro(*head.more[6]);
+    const AlterRef ro(*head_more[6]);
     CHECK(ro.alter_op() == "set_reloptions");
     CHECK(ro.reloptions() == std::vector<std::pair<std::string, std::string>>{{"fillfactor", "50"}});
 
@@ -2585,7 +2584,7 @@ TEST_CASE("sql l2: B5g3, AlterRef reads ALTER TABLE's actions", "[sql][l2]")
     CHECK(mv.target() == "b");
 
     // An action changed by the engine: its fields out, written again.
-    ast::Draft u = alter_unsealed(*head.more[2]);
+    ast::Draft u = alter_unsealed(*head_more[2]);
     CHECK(!u.item);
     CHECK(u.key_names == std::vector<std::string>{"k"});
     u.key_names = {"k2"};
@@ -2603,13 +2602,7 @@ TEST_CASE("sql l2: B6c, every statement's query its item's", "[sql][l2]")
     std::map<int, size_t> kinds;
     std::map<std::string, std::string> broken;
     std::function<void(const ast::Stmt&, const std::string&)> check = [&](const ast::Stmt& s, const std::string& where) {
-        for (const auto& m: s.more) {
-            if (m) check(*m, where);
-        }
-        for (const auto& m: s.atomic) {
-            if (m) check(*m, where);
-        }
-        if (s.inner) check(*s.inner, where);
+        for (const auto& m: statements_of(s)) check(*m, where);   // B6d: more, atomic, inner
         const QueryH q = statement_query(s);
         if (s.kind == ast::SK::select) {
             if (!s.item || s.item.m.schema_type_code() != l2::code::SelectStmt) broken.try_emplace("a SELECT not a SelectStmt item", where);
@@ -2665,4 +2658,52 @@ TEST_CASE("sql l2: B6c, a statement's query read from its item", "[sql][l2]")
     auto bad = parse_sql("SELECT * FROM (SELECT 1) AS t(a int)");
     REQUIRE_FALSE(bad);
     CHECK(sql_message(bad.error()) == "syntax error at or near \"int\"");
+}
+
+// M4 B6d: a statement's statements are its item's (Statement at key 41), read by
+// statements_of / inner_of; a statement holds no statements of its own.
+template <typename S>
+concept HasStatements = requires(const S& s) { s.more; s.inner; s.atomic; };
+static_assert(!HasStatements<ast::Stmt>, "a statement's statements are its item's (B6d)");
+static_assert(HasStatements<ast::Draft>);
+
+TEST_CASE("sql l2: B6d, a statement's statements read from its item", "[sql][l2]")
+{
+    static_assert(l2::code::Statement == ir::l3::Statement::idl_code, "statements_of's L2 code is lib/ir/l3.logos's");
+    auto parsed = parse_sql("ALTER TABLE t ADD COLUMN a int, DROP COLUMN b;"
+                            "CREATE SCHEMA s CREATE TABLE x (a int) CREATE VIEW v AS SELECT 1;"
+                            "PREPARE q AS SELECT 2;"
+                            "COPY (SELECT 3) TO STDOUT;"
+                            "CREATE FUNCTION f() RETURNS int BEGIN ATOMIC SELECT 4; SELECT 5; END;"
+                            "ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO r;"
+                            "CREATE TABLE y (a int)");
+    if (!parsed) FAIL(sql_message(parsed.error()));
+    REQUIRE(parsed->size() == 7);
+    const auto& p = *parsed;
+    const auto alter = statements_of(*p[0]);
+    REQUIRE(alter.size() == 1);
+    CHECK(alter[0]->kind == ast::SK::alter_table);
+    CHECK(AlterRef(*alter[0]).column() == "b");   // DROP COLUMN b
+    CHECK(alter[0]->item.doc == p[0]->item.doc);   // one document
+    const auto elems = statements_of(*p[1]);
+    REQUIRE(elems.size() == 2);
+    CHECK(elems[0]->kind == ast::SK::create_table);
+    CHECK(CreateTableRef(*elems[0]).name() == "x");
+    CHECK(elems[1]->kind == ast::SK::create_view);
+    CHECK(statement_query(*elems[1])->items()[0].expr().text() == "1");
+    const auto prep = inner_of(*p[2]);
+    REQUIRE(prep);
+    CHECK(prep->kind == ast::SK::select);
+    CHECK(statement_query(*prep)->items()[0].expr().text() == "2");
+    const auto copy = inner_of(*p[3]);
+    REQUIRE(copy);
+    CHECK(statement_query(*copy)->items()[0].expr().text() == "3");
+    const auto fn = RoutineRef(*p[4]).fn();
+    REQUIRE(fn.atomic.size() == 2);
+    CHECK(statement_query(*fn.atomic[1])->items()[0].expr().text() == "5");
+    const auto dp = inner_of(*p[5]);
+    REQUIRE(dp);
+    CHECK(GrantRef(*dp).object_kind() == "tables");
+    CHECK(statements_of(*p[6]).empty());
+    CHECK(!inner_of(*p[6]));
 }

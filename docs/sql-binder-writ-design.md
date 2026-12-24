@@ -1,6 +1,6 @@
 # The binder reads Writ (M4)
 
-Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e, B3f1, B3f2, B2c4a, B2c4b, B2c4c1, B2c4c2, B2c4d, B4a, B4b, B4c, B4d, B4e, B5a, B5b, B5c, B5d, B5e1, B5e2, B5f, B5g1, B5g2, B5g3, B6a, B6b, B6c built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
+Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e, B3f1, B3f2, B2c4a, B2c4b, B2c4c1, B2c4c2, B2c4d, B4a, B4b, B4c, B4d, B4e, B5a, B5b, B5c, B5d, B5e1, B5e2, B5f, B5g1, B5g2, B5g3, B6a, B6b, B6c, B6d built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
 (section 3): `sql_lower` becomes the normaliser (Writ to Writ), the binder reads L2 and
 writes L3, and `ast.hpp` is removed. The decisions below were made under the standing
 instruction to choose by the recommendations; nothing is built yet.
@@ -593,6 +593,21 @@ parse's syntax error, as gram.y's (`alias()`); the binder's check stays for an L
 Law: 9199 statements' queries of 5 kinds, every one its item's (the corpus had none left
 an AST). Probes (D6): insert 44.35, point 125.30 (+0.6 M: the SELECT's item), join3 513.86,
 ddl 819.92 M.
+
+**B6d as built (2026-12-24).** `l3.logos`: `Statement` (0x7C, exported: a kind, its text,
+its item, its place) and `StmtItem`, a schema enum of the families' forms; a `stmts` key (41)
+in `AlterStmt`, `TypeDef`, `Named`, `Grant`, `Utility`, `Copy` and `Routine`. `more`,
+`inner` and `atomic` are the draft's; `Lower::seal` writes them, sealed first, as the item's
+statements (`L2Writer::statements`, through `done()`; COPY's item, the parse's, gets its
+statement written in it afterwards). `statements_of(const Stmt&)` (dml_ref.hpp) makes each
+statement at the call, its item of the parent's document; `inner_of` takes the first.
+`RoutineRef::fn().atomic`, CREATE SCHEMA's elements, ALTER TABLE's and ALTER TYPE's actions,
+PREPARE's, COPY's, ALTER ROLE / DATABASE ... SET's and ALTER DEFAULT PRIVILEGES' statement
+read them. `run_ddl` splits an ALTER TABLE into its actions itself and runs each through
+`run_ddl_action` (the first is the statement: a copy can no longer drop its actions, which
+are its item's). msqld reads a PREPARE's statement's kind with `sql::inner_of`. The law is
+a `static_assert` that a statement holds no statements; a reader test covers each family.
+Probes (D6): insert 44.26, point 125.38, join3 513.73, ddl 820.58 M.
 
 **B5g3 as built (2026-12-24).** `l3.logos`: `AlterStmt` (0x7A, exported), an ALTER TABLE's
 action with B5g2's parts (`ColumnSpec`, `KeySpec`, `CheckSpec`, `FkSpec`, `BoundSpec`,

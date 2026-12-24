@@ -578,7 +578,7 @@ Expected<void> prepare_named(Prepared& p)
     }
     auto t = std::make_shared<Prepared>();
     t->engine = p.engine;
-    t->stmt = p.stmt->inner;
+    t->stmt = inner_of(*p.stmt);   // B6d: the item's
     t->text = p.stmt->text;
     for (const auto& n: s.types().values()) {
         LOGOS_TRY(auto type, type_named(n, &p.engine->st->catalog()));
@@ -623,7 +623,7 @@ Expected<void> run_copy_to(Prepared& p)
     if (t.version != st.version()) {
         LOGOS_TRY_VOID(rebind(t));
     }
-    LOGOS_TRY_VOID(check_perms(*p.engine, t.perms, bool(p.stmt->inner)));   // G7b2: its query's (G16: a table's RLS after)
+    LOGOS_TRY_VOID(check_perms(*p.engine, t.perms, bool(inner_of(*p.stmt))));   // G7b2: its query's (G16: a table's RLS after)
     t.params.clear();
 
     const auto& o = p.copy_opts;

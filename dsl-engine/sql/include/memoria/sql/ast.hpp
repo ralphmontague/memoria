@@ -1157,9 +1157,9 @@ struct StmtH {
 
 namespace memoria::sql::ast {
 
-// M4 B6b: a parsed statement: its kind, text, place, its item (the families' fields and,
-// B6c, its query, read by their readers: stmt_ref.hpp, dml_ref.hpp) and its statements
-// until B6d. The parse fills a Draft (below) and seals it into one.
+// M4 B6b: a parsed statement: its kind, text, place, truncated names' notices and its item
+// (the families' fields, B6c its query, B6d its statements, read by their readers:
+// stmt_ref.hpp, dml_ref.hpp). The parse fills a Draft (below) and seals it into one.
 struct Stmt {
     SK kind{};
     Pos pos{};
@@ -1167,13 +1167,6 @@ struct Stmt {
     // Its names longer than 63 bytes, truncated (PostgreSQL's NAMEDATALEN):
     // their notices' messages, given at each run.
     std::vector<std::string> truncated;
-    // G2: an ALTER TABLE's actions after its first, each a statement of its
-    // own; the action's text in the table's SQL (empty: `text`).
-    std::vector<std::shared_ptr<Stmt>> more;
-    // M4 B5e2: a function's BEGIN ATOMIC statements (its definition's, the Routine item's,
-    // has them; RoutineRef::fn() reads them from here until B6).
-    std::vector<std::shared_ptr<Stmt>> atomic;
-    std::shared_ptr<Stmt> inner;         // PREPARE's statement
     // Its item (B4d-B5g3): its family's form, the parse's or a maker's, read by its reader.
     StmtH item;
 };
@@ -1184,6 +1177,14 @@ using StmtP = std::shared_ptr<Stmt>;
 // fields (the writers' input); its seal makes the statement (ast.hpp's Stmt), the fields in
 // its item. Nothing past the seal names a draft.
 struct Draft: Stmt {
+    // A statement's statements (B6d: the item's at its seal, statements_of() and inner_of()
+    // read them): G2's ALTER TABLE actions after its first, each a statement of its own (the
+    // action's text in the table's SQL; empty: `text`), ALTER TYPE's, CREATE SCHEMA's
+    // elements; a function's BEGIN ATOMIC statements (B5e2); PREPARE's, COPY's, ALTER ROLE /
+    // DATABASE ... SET's, ALTER DEFAULT PRIVILEGES' statement.
+    std::vector<std::shared_ptr<Stmt>> more;
+    std::vector<std::shared_ptr<Stmt>> atomic;
+    std::shared_ptr<Stmt> inner;
     // select, create view, insert's source, create table ... as, explain's, declare's (B3d2:
     // an AST or an L2 query; B6c: the item's, statement_query() reads it)
     QueryH query;

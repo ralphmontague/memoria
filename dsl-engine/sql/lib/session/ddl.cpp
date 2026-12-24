@@ -95,7 +95,8 @@ int alter_pass(const Stmt& s)
 Expected<void> schema_elements_run(Prepared& p, Ctx& ctx, const std::string& schema)
 {
     const StmtP whole = p.stmt;
-    if (whole->more.empty()) return {};
+    const auto elements = statements_of(*whole);   // B6d: the item's
+    if (elements.empty()) return {};
     auto& st = *p.engine->st;
     std::vector<StmtP> by_kind[7];
     auto place = [&](std::string& at, bool temp) -> Expected<void> {
@@ -106,8 +107,7 @@ Expected<void> schema_elements_run(Prepared& p, Ctx& ctx, const std::string& sch
         if (temp) return sql_error("42P16", "cannot create temporary relation in non-temporary schema");
         return {};
     };
-    for (const auto& e: whole->more) {
-        auto x = std::make_shared<Stmt>(*e);
+    for (const auto& x: elements) {   // (each made by statements_of: its own)
         switch (x->kind) {
             case SK::create_sequence: {
                 // B5b: an L2 item, its schema checked only; the search path below has the
@@ -2179,26 +2179,35 @@ Expected<void> run_create_view(Prepared& p, [[maybe_unused]] Ctx& ctx)
     return st.create_view(std::move(v));
 }
 
+namespace {
+Expected<void> run_ddl_action(Prepared& p, Ctx& ctx);
+}
+
 Expected<void> run_ddl(Prepared& p, Ctx& ctx)
 {
-    if (p.stmt->kind == SK::alter_table && !p.stmt->more.empty()) {
-        // G2: an ALTER TABLE's actions, each as a statement of its own (the
-        // statement's error undoes them all), by PostgreSQL's passes.
-        const StmtP whole = p.stmt;
-        auto first = std::make_shared<Stmt>(*whole);
-        first->more.clear();
-        std::vector<StmtP> actions{first};
-        actions.insert(actions.end(), whole->more.begin(), whole->more.end());
-        std::ranges::stable_sort(actions, {}, [](const StmtP& a) { return alter_pass(*a); });
-        Expected<void> r;
-        for (const auto& a: actions) {
-            p.stmt = a;
-            r = run_ddl(p, ctx);
-            if (!r) break;
-        }
-        p.stmt = whole;
-        return r;
+    if (p.stmt->kind != SK::alter_table) return run_ddl_action(p, ctx);
+    auto more = statements_of(*p.stmt);   // B6d: the item's
+    if (more.empty()) return run_ddl_action(p, ctx);
+    // G2: an ALTER TABLE's actions, each as a statement of its own (the statement's error
+    // undoes them all), by PostgreSQL's passes; the first the statement (its item's
+    // statements read here alone).
+    const StmtP whole = p.stmt;
+    std::vector<StmtP> actions{whole};
+    actions.insert(actions.end(), more.begin(), more.end());
+    std::ranges::stable_sort(actions, {}, [](const StmtP& a) { return alter_pass(*a); });
+    Expected<void> r;
+    for (const auto& a: actions) {
+        p.stmt = a;
+        r = run_ddl_action(p, ctx);
+        if (!r) break;
     }
+    p.stmt = whole;
+    return r;
+}
+
+namespace {
+Expected<void> run_ddl_action(Prepared& p, Ctx& ctx)
+{
     const Stmt& s = *p.stmt;
     LOGOS_TRY_VOID(ownership_checks(p));   // G7
     LOGOS_TRY_VOID(creation_checks(p));    // G7b2
@@ -2206,6 +2215,7 @@ Expected<void> run_ddl(Prepared& p, Ctx& ctx)
     const StmtHandler& h = stmt_handler(s.kind);
     return h.ddl && h.run ? h.run(p, ctx) : Expected<void>{};
 }
+}   // namespace
 
 // CL5: the server's databases (their names and OIDs; no branches), else this one.
 std::vector<std::pair<std::string, uint32_t>> server_databases(const Engine& e)
@@ -2447,7 +2457,7 @@ Expected<void> database_statement(Prepared& p)
         LOGOS_TRY_VOID(must_own_database(e, st, *target, s.name()));
         DbAttrs a = attrs_of(st, *target);
         if (s.alter_op() == "set") {
-            LOGOS_TRY_VOID(change_config(e, a.config, *p.stmt->inner));
+            LOGOS_TRY_VOID(change_config(e, a.config, *inner_of(*p.stmt)));
         }
         else {
             std::set<std::string> seen;

@@ -1508,7 +1508,7 @@ Expected<void> apply_alter_type(UserType& u, const Stmt& s, const TypeScope* sco
             return sql_error("42809", std::format("\"{}\" is a composite type", u.name));
         };
         LOGOS_TRY_VOID(apply(s));
-        for (const auto& m: s.more) {
+        for (const auto& m: statements_of(s)) {   // B6d: the item's
             LOGOS_TRY_VOID(apply(*m));
         }
         u.sql += ";\n" + s.text;

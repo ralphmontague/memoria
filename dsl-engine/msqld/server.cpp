@@ -2055,8 +2055,8 @@ std::shared_ptr<Session::Prep> Session::find_statement(const std::string& name)
     // PREPARE's: its statement's kind from its text (PREPARE name AS statement).
     auto p = std::make_shared<Prep>();
     p->text = st->text();
-    if (auto stmts = sql::parse_sql(p->text); stmts && stmts->size() == 1 && (*stmts)[0]->inner) {
-        p->kind = (*stmts)[0]->inner->kind;
+    if (auto stmts = sql::parse_sql(p->text); stmts && stmts->size() == 1 && (*stmts)[0]->kind == sql::SK::prepare) {
+        if (const auto in = sql::inner_of(*(*stmts)[0])) p->kind = in->kind;   // M4 B6d: the item's
     }
     for (size_t i = 0; i < st->param_count(); i++) p->declared.push_back(0);
     p->st = std::move(*st);

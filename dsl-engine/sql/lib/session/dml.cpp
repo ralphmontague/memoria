@@ -175,14 +175,15 @@ Expected<void> bind_copy(Prepared& p)
         inner->text = q;
     }
     else {
-        const SK k = s.inner->kind;
-        if ((k == SK::insert || k == SK::update || k == SK::delete_ || k == SK::merge) && DmlRef(*s.inner).returning().empty()) {
+        const StmtP in = inner_of(s);   // B6d: the item's
+        const SK k = in->kind;
+        if ((k == SK::insert || k == SK::update || k == SK::delete_ || k == SK::merge) && DmlRef(*in).returning().empty()) {
             return sql_error("0A000", "COPY query must have a RETURNING clause");
         }
         if (k != SK::select && k != SK::insert && k != SK::update && k != SK::delete_ && k != SK::merge) {
             return sql_error("0A000", "COPY query must not be a utility command");
         }
-        inner->stmt = s.inner;
+        inner->stmt = in;
         inner->text = p.text;
     }
     LOGOS_TRY_VOID(rebind(*inner));

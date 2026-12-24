@@ -93,7 +93,7 @@ private:
 // LISTEN / UNLISTEN / NOTIFY, DECLARE / FETCH / MOVE / CLOSE, PREPARE / EXECUTE /
 // DEALLOCATE, EXPLAIN, CALL, TRUNCATE, LOCK, ANALYZE / VACUUM / REINDEX. Its accessors are
 // the ast::Stmt fields they replace (SK's comments say what each is for a kind); its
-// query and PREPARE's statement are the Stmt's (`query`, `inner`) until B6.
+// query and PREPARE's statement are the item's (statement_query, B6c; inner_of, B6d).
 class UtilRef {
 public:
     UtilRef(const ast::Stmt& s) noexcept: m_(s.item.m) {}   // implicit: a statement's reading
@@ -174,7 +174,7 @@ inline std::vector<ast::SeqOpt> seq_opts_value(logos::writ::ArrayRef a)
 // sequences, databases, DROP TABLE / VIEW / INDEX, RENAME, ALTER ... OWNER, REFRESH,
 // collations, extensions, text search, ALTER VIEW's options. Its accessors are the
 // ast::Stmt fields they replace; a list of small structs (options) is read as their values.
-// CREATE SCHEMA's elements and ALTER DATABASE's SET stay the Stmt's (`more`, `inner`).
+// CREATE SCHEMA's elements and ALTER DATABASE's SET are the item's statements (B6d).
 class NamedRef {
 public:
     NamedRef(const ast::Stmt& s) noexcept: m_(s.item.m) {}   // implicit: a statement's reading
@@ -307,7 +307,7 @@ inline std::vector<ast::FnRef> fn_refs_value(logos::writ::ArrayRef fs, const std
 }   // namespace l2
 
 // M4 B5c: roles and grants (lib/ir/l3.logos's Grant): CREATE / ALTER / DROP ROLE, GRANT and
-// REVOKE of roles and privileges, ALTER DEFAULT PRIVILEGES (its GRANT the Stmt's `inner`),
+// REVOKE of roles and privileges, ALTER DEFAULT PRIVILEGES (its GRANT the item's, inner_of),
 // REASSIGN / DROP OWNED; ALTER ROLE ... SET's SET the `inner` too. The accessors are the
 // ast::Stmt fields they replace; lists of small structs come by value: keep them in a local.
 class GrantRef {
@@ -542,10 +542,10 @@ constexpr bool is_routine(ast::SK k) noexcept
 // M4 B5e2: functions and procedures (lib/ir/l3.logos's Routine): CREATE / ALTER / DROP
 // FUNCTION, PROCEDURE, ROUTINE; DO. The accessors are the ast::Stmt fields they replace;
 // `fn()` the definition (CREATE's, ALTER's options, DO's) by value, its expressions keeping
-// the item's document and its BEGIN ATOMIC statements the Stmt's: keep it in a local.
+// the item's document and its BEGIN ATOMIC statements the item's (B6d): keep it in a local.
 class RoutineRef {
 public:
-    RoutineRef(const ast::Stmt& s) noexcept: m_(s.item.m), doc_(&s.item.doc), atomic_(&s.atomic) {}   // implicit: a statement's reading
+    RoutineRef(const ast::Stmt& s) noexcept: m_(s.item.m), doc_(&s.item.doc), s_(&s) {}   // implicit: a statement's reading
     void operator&() const = delete("a RoutineRef is read, not kept");
 
     TextRef name() const noexcept { return l2::str(m_, 1); }
@@ -592,7 +592,7 @@ public:
         r.body_pos = l2::num<uint32_t>(f, 11, 0);
         r.return_expr = ExprH::l2(*doc_, l2::held(f, 12).ref());
         r.return_text = std::string(l2::str(f, 13));
-        r.atomic = *atomic_;
+        r.atomic = statements_of(*s_);
         r.has_atomic = l2::has(f, 14);
         r.volatility = char(l2::num<uint8_t>(f, 15, 0));
         r.strict = opt_bool(16);
@@ -624,7 +624,7 @@ public:
 private:
     l2::Map m_;
     const std::shared_ptr<const void>* doc_;   // the statement's item's: its expressions keep it
-    const std::vector<std::shared_ptr<ast::Stmt>>* atomic_;
+    const ast::Stmt* s_;
 };
 
 namespace l2 {
@@ -704,7 +704,7 @@ private:
     const std::shared_ptr<const void>* doc_;   // the statement's item's: its expressions keep it
 };
 
-// M4 B5g1: CREATE VIEW (lib/ir/l3.logos's ViewStmt); its query the Stmt's (`query`).
+// M4 B5g1: CREATE VIEW (lib/ir/l3.logos's ViewStmt); its query the item's (statement_query).
 class ViewRef {
 public:
     ViewRef(const ast::Stmt& s) noexcept: m_(s.item.m) {}   // implicit: a statement's reading
@@ -834,7 +834,7 @@ inline std::vector<std::string> key_names_value(logos::writ::ArrayRef a)
 }   // namespace l2
 
 // M4 B5g2: CREATE TABLE, its AS, PARTITION OF and MATERIALIZED VIEW forms (lib/ir/l3.logos's
-// TableStmt); its query the Stmt's (`query`). The accessors are the ast::Stmt fields they
+// TableStmt); its query the item's (statement_query). The accessors are the ast::Stmt fields they
 // replace; lists come by value (expressions keeping the item's document): keep them in a
 // local.
 class CreateTableRef {
@@ -921,9 +921,9 @@ private:
 };
 
 // M4 B5g3: an ALTER TABLE's action (lib/ir/l3.logos's AlterStmt); several actions an ALTER
-// TABLE each, the first's `more` the rest. The accessors are the ast::Stmt fields they
-// replace; lists come by value (expressions keeping the item's document): keep them in a
-// local.
+// TABLE each, the first's statements (statements_of, B6d) the rest. The accessors are the
+// ast::Stmt fields they replace; lists come by value (expressions keeping the item's
+// document): keep them in a local.
 class AlterRef {
 public:
     AlterRef(const ast::Stmt& s) noexcept: m_(s.item.m), doc_(&s.item.doc) {}   // implicit: a statement's reading

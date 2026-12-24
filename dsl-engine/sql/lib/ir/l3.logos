@@ -337,7 +337,7 @@ pub schema Merge : code(0x0003000000000058) {
 }
 pub schema enum Dml { Ins(Insert), Upd(Update), Del(Delete), Mrg(Merge) }
 // M4 B4e: COPY as written (the parse's alone; CopyRef reads it). Its relation's name (3),
-// schema (20) and columns (4), or its statement (the ast::Stmt's `inner` until B6); WHERE
+// schema (20) and columns (4), or its statement (`stmts`, B6d); WHERE
 // (17) and its place (25); FROM (26; else TO), PROGRAM (27), STDIN / STDOUT (28; else the
 // file 29), the place of PROGRAM's STDIN / STDOUT error (30), the options (31); its place
 // (40). An option: its name, its argument's kind (CopyArg: 0 none, 1 a word, 2 a string,
@@ -349,15 +349,15 @@ pub schema Copy : code(0x000300000000005A) {
     name: Option<&str> = 3, cols: Option<WSeq<WRef<Name>>> = 4, cond: Option<WRef<Expr>> = 17,
     schema_name: Option<&str> = 20, cond_pos: Option<u32> = 25, is_from: Option<u8> = 26, program: Option<u8> = 27,
     stdio: Option<u8> = 28, file: Option<&str> = 29, stdio_pos: Option<u32> = 30,
-    options: Option<WSeq<WRef<CopyOption>>> = 31, pos: Option<u32> = 40
+    options: Option<WSeq<WRef<CopyOption>>> = 31, stmts: Option<WSeq<WRef<Statement>>> = 41, pos: Option<u32> = 40
 }
 // M4 B5a: a session's small statement as written (UtilRef reads it): transaction control,
 // savepoints, SET / RESET / SHOW, SET TRANSACTION, SET CONSTRAINTS, DISCARD, CHECKPOINT,
 // LISTEN / UNLISTEN / NOTIFY, DECLARE / FETCH / MOVE / CLOSE, PREPARE / EXECUTE /
 // DEALLOCATE, EXPLAIN, CALL, TRUNCATE, LOCK, ANALYZE / VACUUM / REINDEX. The ast::Stmt's
 // fields of the same names (its kind's comment says what each is); a cursor's options,
-// FETCH's direction; EXPLAIN's and DECLARE's query (B6c). PREPARE's statement is the
-// Stmt's until B6d.
+// FETCH's direction; EXPLAIN's and DECLARE's query (B6c); PREPARE's statement (`stmts`,
+// B6d).
 pub schema Utility : code(0x000300000000005C) {
     name: Option<&str> = 1, names: Option<WSeq<WRef<Name>>> = 2, schemas: Option<WSeq<WRef<Name>>> = 3,
     values: Option<WSeq<WRef<Name>>> = 4, object_kind: Option<&str> = 5, target: Option<&str> = 6,
@@ -367,13 +367,13 @@ pub schema Utility : code(0x000300000000005C) {
     call: Option<WRef<Expr>> = 17, exec_name: Option<&str> = 18, cursor_binary: Option<u8> = 19,
     cursor_hold: Option<u8> = 20, cursor_scroll: Option<i32> = 21, fetch_dir: Option<&str> = 22,
     fetch_count: Option<i64> = 23, fetch_all: Option<u8> = 24, fetch_move: Option<u8> = 25, query: Option<WRef<Query>> = 26,
-    pos: Option<u32> = 40
+    stmts: Option<WSeq<WRef<Statement>>> = 41, pos: Option<u32> = 40
 }
 // M4 B5b: a statement on objects by name (NamedRef reads it): CREATE / DROP SCHEMA,
 // sequences, databases, DROP TABLE / VIEW / INDEX, RENAME, ALTER ... OWNER, REFRESH,
 // collations, extensions, text search, ALTER VIEW's options. The ast::Stmt's fields of the
 // same names; a sequence's options, a database's; reloptions as Params. CREATE SCHEMA's
-// elements and ALTER DATABASE's SET are the Stmt's (`more`, `inner`) until B6.
+// elements and ALTER DATABASE's SET are its statements (`stmts`, B6d).
 pub schema SeqOption : code(0x000300000000005E) {
     name: &str = 1, no: Option<u8> = 2, value: Option<&str> = 3, ty: Option<WRef<TypeRef>> = 4,
     names: Option<WSeq<WRef<Name>>> = 5, pos: Option<u32> = 40
@@ -387,7 +387,8 @@ pub schema Named : code(0x000300000000005D) {
     table: Option<&str> = 16, cols: Option<WSeq<WRef<Name>>> = 17, reloptions: Option<WSeq<WRef<Param>>> = 18,
     reloptions_pos: Option<u32> = 19, option_pos: Option<WSeq<i64>> = 20, option_kinds: Option<WSeq<i64>> = 21,
     temp: Option<u8> = 22, no_data: Option<u8> = 23, part_child_schema: Option<&str> = 24, part_child: Option<&str> = 25,
-    seq: Option<WSeq<WRef<SeqOption>>> = 26, db_opts: Option<WSeq<WRef<DbOption>>> = 27, pos: Option<u32> = 40
+    seq: Option<WSeq<WRef<SeqOption>>> = 26, db_opts: Option<WSeq<WRef<DbOption>>> = 27,
+    stmts: Option<WSeq<WRef<Statement>>> = 41, pos: Option<u32> = 40
 }
 // M4 B5c: roles and grants (GrantRef reads it): CREATE / ALTER / DROP ROLE, GRANT and
 // REVOKE of roles and privileges, ALTER DEFAULT PRIVILEGES, REASSIGN / DROP OWNED. A role's
@@ -410,7 +411,8 @@ pub schema Grant : code(0x0003000000000060) {
     schemas: Option<WSeq<WRef<Name>>> = 4, values: Option<WSeq<WRef<Name>>> = 5, target: Option<&str> = 6,
     alter_op: Option<&str> = 7, cascade: Option<u8> = 8, object_kind: Option<&str> = 9, if_exists: Option<u8> = 10,
     grant_option: Option<u8> = 11, role_opts: Option<WSeq<WRef<RoleOption>>> = 12,
-    privs: Option<WSeq<WRef<Privilege>>> = 13, fn_refs: Option<WSeq<WRef<FnSig>>> = 14, pos: Option<u32> = 40
+    privs: Option<WSeq<WRef<Privilege>>> = 13, fn_refs: Option<WSeq<WRef<FnSig>>> = 14,
+    stmts: Option<WSeq<WRef<Statement>>> = 41, pos: Option<u32> = 40
 }
 // M4 B5d: types and domains (TypeDefRef reads it): CREATE / ALTER / DROP TYPE and DOMAIN.
 // A column's definition and a CHECK as their own forms (a composite type's attributes, a
@@ -428,7 +430,8 @@ pub schema TypeDef : code(0x0003000000000067) {
     checks: Option<WSeq<WRef<CheckSpec>>> = 7, type_pos: Option<u32> = 8, alter_op: Option<&str> = 9,
     cascade: Option<u8> = 10, if_exists: Option<u8> = 11, if_not_exists: Option<u8> = 12, not_valid: Option<u8> = 13,
     target: Option<&str> = 14, column: Option<&str> = 15, names: Option<WSeq<WRef<Name>>> = 16,
-    schemas: Option<WSeq<WRef<Name>>> = 17, concurrently: Option<u8> = 18, pos: Option<u32> = 40
+    schemas: Option<WSeq<WRef<Name>>> = 17, concurrently: Option<u8> = 18,
+    stmts: Option<WSeq<WRef<Statement>>> = 41, pos: Option<u32> = 40
 }
 // M4 B5e1: an object attached to a relation or another object (AttachedRef reads it):
 // CREATE / DROP / ALTER TRIGGER, CREATE / ALTER / DROP POLICY, COMMENT ON. A trigger's
@@ -457,7 +460,7 @@ pub schema Attached : code(0x0003000000000068) {
 }
 // M4 B5e2: functions and procedures (RoutineRef reads it): CREATE / ALTER / DROP FUNCTION,
 // PROCEDURE, ROUTINE; DO. A function's definition as its own form (cost and rows as
-// written numbers' text); BEGIN ATOMIC's statements are the Stmt's (`atomic`) until B6.
+// written numbers' text); BEGIN ATOMIC's statements are the Routine's (`stmts`, B6d).
 pub schema FnSetting : code(0x000300000000006E) { name: &str = 1, value: Option<&str> = 2 }
 pub schema FnSpec : code(0x000300000000006D) {
     kind: Option<u8> = 1, args: Option<WSeq<WRef<FnArg>>> = 2, has_returns: Option<u8> = 3, setof: Option<u8> = 4,
@@ -475,7 +478,7 @@ pub schema Routine : code(0x000300000000006C) {
     name: Option<&str> = 1, schema_name: Option<&str> = 2, name_pos: Option<u32> = 3, or_replace: Option<u8> = 4,
     fn_refs: Option<WSeq<WRef<FnSig>>> = 5, object_kind: Option<&str> = 6, alter_op: Option<&str> = 7,
     target: Option<&str> = 8, if_exists: Option<u8> = 9, cascade: Option<u8> = 10, fn_def: Option<WRef<FnSpec>> = 11,
-    pos: Option<u32> = 40
+    stmts: Option<WSeq<WRef<Statement>>> = 41, pos: Option<u32> = 40
 }
 // M4 B5f: CREATE INDEX (IndexRef reads it). Its keys' expressions by key: `exprs` the
 // ones given, `expr_at` their keys (another key a column of `cols`), `key_count` the keys;
@@ -537,8 +540,20 @@ pub schema TableStmt : code(0x0003000000000079) {
 }
 // M4 B6c: a SELECT (VALUES, TABLE) statement: its query.
 pub schema SelectStmt : code(0x000300000000007B) { query: WRef<Query> = 1, pos: Option<u32> = 40 }
+// M4 B6d: a statement within a statement, its item's `stmts` (41): ALTER TABLE's and ALTER
+// TYPE's actions after the first, CREATE SCHEMA's elements, BEGIN ATOMIC's statements,
+// PREPARE's, COPY's, ALTER ROLE / DATABASE ... SET's and ALTER DEFAULT PRIVILEGES' statement.
+// Its kind (ast::SK), its text (an action's in the table's SQL; empty: the statement's), its
+// item (none: a kind without a form), its place.
+pub schema enum StmtItem {
+    Sel(SelectStmt), Ins(Insert), Upd(Update), Del(Delete), Mrg(Merge), Cpy(Copy), Utl(Utility), Nmd(Named),
+    Grt(Grant), Typ(TypeDef), Att(Attached), Rtn(Routine), Idx(IndexStmt), Viw(ViewStmt), Tbl(TableStmt), Alt(AlterStmt)
+}
+pub schema Statement : code(0x000300000000007C) {
+    kind: u8 = 1, text: Option<&str> = 2, item: Option<WRef<StmtItem>> = 3, pos: Option<u32> = 40
+}
 // M4 B5g3: an ALTER TABLE's action (AlterRef reads it); several actions an ALTER TABLE each,
-// the first's `more` the rest (B6 moves them). Its parts B5g2's.
+// the first's statements (`stmts`, B6d) the rest. Its parts B5g2's.
 pub schema AlterStmt : code(0x000300000000007A) {
     name: Option<&str> = 1, schema_name: Option<&str> = 2, if_exists: Option<u8> = 3, only: Option<u8> = 4,
     matview: Option<u8> = 5, alter_op: Option<&str> = 6, alter_text: Option<&str> = 7, part_child_schema: Option<&str> = 8,
@@ -548,7 +563,8 @@ pub schema AlterStmt : code(0x000300000000007A) {
     constraint_text: Option<&str> = 18, not_valid: Option<u8> = 19, column: Option<&str> = 20, cascade: Option<u8> = 21,
     target: Option<&str> = 22, reloptions: Option<WSeq<WRef<Param>>> = 23, reloptions_pos: Option<u32> = 24,
     column_pos: Option<u32> = 25, type_pos: Option<u32> = 26, using_expr: Option<WRef<Expr>> = 27, dflt: Option<WRef<Expr>> = 28,
-    identity: Option<u8> = 29, seq: Option<WSeq<WRef<SeqOption>>> = 30, pos: Option<u32> = 40
+    identity: Option<u8> = 29, seq: Option<WSeq<WRef<SeqOption>>> = 30,
+    stmts: Option<WSeq<WRef<Statement>>> = 41, pos: Option<u32> = 40
 }
 
 // An index's definition (S3): its keys (a column by attnum, or an expression), its
@@ -682,4 +698,5 @@ export IndexStmt;
 export ViewStmt;
 export TableStmt;
 export SelectStmt;
+export Statement;
 export AlterStmt;

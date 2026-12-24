@@ -1412,6 +1412,39 @@ public:
         return x;
     }
 
+    // M4 B6d: a statement's statements (its draft's `inner`, `more`, `atomic`, in that
+    // order: none has two of them), sealed, their items of this document, at its item's key
+    // 41 (lib/ir/l3.logos's Statement).
+    std::optional<bool> statements(logos::writ::TinyMapView& m, const ast::Draft& s)
+    {
+        std::vector<const ast::Stmt*> xs;
+        if (s.inner) xs.push_back(s.inner.get());
+        for (const auto& x: s.more) {
+            if (x) xs.push_back(x.get());
+        }
+        for (const auto& x: s.atomic) {
+            if (x) xs.push_back(x.get());
+        }
+        if (xs.empty()) return true;
+        logos::writ::WritCtr& d = doc_->ctr;
+        L2_LET(seq, logos::idl::Seq<l2w::Statement>::make(d, xs.size()));
+        for (const ast::Stmt* x: xs) {
+            L2_LET(n, l2w::Statement::make(d));
+            L2_TRY(n.set_kind(uint8_t(x->kind)));
+            if (!x->text.empty()) { L2_TRY(n.set_text(std::string_view(x->text))); }
+            if (x->item) {
+                if (x->item.m.holder() != d.holder()) return std::nullopt;   // (a sealed one's: this document's)
+                L2_TRY(n.idl_map_.put(3, x->item.m.to_anyval()));
+            }
+            if (x->pos) { L2_TRY(n.set_pos(uint32_t(x->pos))); }
+            L2_TRY(seq.push_back(n));
+        }
+        auto a = logos::idl::Wire<std::optional<logos::idl::Seq<l2w::Statement>>>::make(m.holder(), seq);
+        if (!a) return std::nullopt;
+        L2_TRY(m.put(41, *a));
+        return true;
+    }
+
     // M4 B6c: a SELECT (VALUES, TABLE) as written: its query.
     std::optional<l2w::SelectStmt> select_stmt(const ast::Draft& s)
     {

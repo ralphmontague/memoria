@@ -467,7 +467,8 @@ Expected<void> alter_composite(Prepared& p, const std::shared_ptr<const UserType
     u->sql = composite_sql(st, *u);
     for (const auto& n: skipped) notice(p, "00000", std::format("column \"{}\" of relation \"{}\" does not exist, skipping", n, old->name));
     std::vector<const Stmt*> cmds{&s};
-    for (const auto& m: s.more) cmds.push_back(m.get());
+    const auto more = statements_of(s);   // B6d: the item's
+    for (const auto& m: more) cmds.push_back(m.get());
     if (std::ranges::any_of(cmds, [](const Stmt* c) { return TypeDefRef(*c).alter_op() == "type_attribute"; })) {
         // find_composite_type_dependencies: a column that holds the type.
         std::vector<TypeDependent> deps;

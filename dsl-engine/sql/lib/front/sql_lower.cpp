@@ -751,7 +751,11 @@ private:
         const DraftP s(p, static_cast<Draft*>(p.get()));
         s->inner = seal(s->inner);
         for (auto& m: s->more) m = seal(m);
-        if (!s->item) seal_item(s);   // (COPY's is the parse's: B4e)
+        if (!s->item) seal_item(s);
+        else if (s->inner) {   // COPY's item the parse's (B4e): its statement written in it (B6d)
+            auto m = s->item.m.own();
+            if (!w_.statements(m, *s)) unwritten(*s);
+        }
         return std::make_shared<Stmt>(std::move(static_cast<Stmt&>(*s)));
     }
 
@@ -762,43 +766,44 @@ private:
         lowering_error("XX000", "the statement's L2 form could not be written", s.pos);
     }
 
+    // B6d: an item written: the statement's statements in it, then the statement's.
+    void done(Draft& s, logos::writ::TinyMapView& m)
+    {
+        if (!w_.statements(m, s)) return unwritten(s);
+        s.item = StmtH{m.borrow(), w_.document()};
+    }
+
     void seal_item(const DraftP& s)
     {
         if (s->kind == SK::select) {   // B6c
             auto u = w_.select_stmt(*s);
             if (!u) return unwritten(*s);   // (none in the corpus: B6c's law)
-            s->item = StmtH{u->idl_map_.borrow(), w_.document()};
-            return;
+            return done(*s, u->idl_map_);
         }
         if (is_utility(s->kind)) {   // B5a
             auto u = w_.utility(*s);
             if (!u) return unwritten(*s);
-            s->item = StmtH{u->idl_map_.borrow(), w_.document()};
-            return;
+            return done(*s, u->idl_map_);
         }
         if (s->kind == SK::alter_table) {   // B5g3: its `more` sealed above, each its own
             auto u = w_.alter_stmt(*s);
             if (!u) return unwritten(*s);
-            s->item = StmtH{u->idl_map_.borrow(), w_.document()};
-            return;
+            return done(*s, u->idl_map_);
         }
         if (s->kind == SK::create_table) {   // B5g2: its query stays (B6)
             auto u = w_.table_stmt(*s);
             if (!u) return unwritten(*s);
-            s->item = StmtH{u->idl_map_.borrow(), w_.document()};
-            return;
+            return done(*s, u->idl_map_);
         }
         if (s->kind == SK::create_view) {   // B5g1: its query stays (B6)
             auto u = w_.view_stmt(*s);
             if (!u) return unwritten(*s);
-            s->item = StmtH{u->idl_map_.borrow(), w_.document()};
-            return;
+            return done(*s, u->idl_map_);
         }
         if (s->kind == SK::create_index) {   // B5f
             auto u = w_.index_stmt(*s);
             if (!u) return unwritten(*s);
-            s->item = StmtH{u->idl_map_.borrow(), w_.document()};
-            return;
+            return done(*s, u->idl_map_);
         }
         if (is_routine(s->kind)) {   // B5e2: BEGIN ATOMIC's statements the Stmt's, sealed
             if (s->fn) {
@@ -807,32 +812,27 @@ private:
             }
             auto u = w_.routine(*s);
             if (!u) return unwritten(*s);
-            s->item = StmtH{u->idl_map_.borrow(), w_.document()};
-            return;
+            return done(*s, u->idl_map_);
         }
         if (is_attached(s->kind)) {   // B5e1
             auto u = w_.attached(*s);
             if (!u) return unwritten(*s);
-            s->item = StmtH{u->idl_map_.borrow(), w_.document()};
-            return;
+            return done(*s, u->idl_map_);
         }
         if (is_type_def(s->kind)) {   // B5d
             auto u = w_.type_def(*s);
             if (!u) return unwritten(*s);
-            s->item = StmtH{u->idl_map_.borrow(), w_.document()};
-            return;
+            return done(*s, u->idl_map_);
         }
         if (is_grant(s->kind)) {   // B5c
             auto u = w_.grant(*s);
             if (!u) return unwritten(*s);
-            s->item = StmtH{u->idl_map_.borrow(), w_.document()};
-            return;
+            return done(*s, u->idl_map_);
         }
         if (is_named(s->kind)) {   // B5b
             auto u = w_.named(*s);
             if (!u) return unwritten(*s);
-            s->item = StmtH{u->idl_map_.borrow(), w_.document()};
-            return;
+            return done(*s, u->idl_map_);
         }
         if (!(s->kind == SK::insert || s->kind == SK::update || s->kind == SK::delete_ || s->kind == SK::merge)) return;
         auto m = w_.dml(*s);

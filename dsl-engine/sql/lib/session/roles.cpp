@@ -393,14 +393,14 @@ Expected<void> run_role_stmt(Prepared& p, Ctx& ctx)
             }
             uint32_t oid = 0;
             // CL5: IN DATABASE's, the SET's (an L2 item since B5a).
-            if (const std::string db(UtilRef(*p.stmt->inner).target()); !db.empty()) {
+            if (const std::string db(UtilRef(*inner_of(*p.stmt)).target()); !db.empty()) {
                 auto o = database_oid_named(e, db);
                 if (!o) return sql_error("3D000", std::format("database \"{}\" does not exist", db));
                 oid = *o;
             }
             auto old = st.catalog().db_attrs(oid);
             DbAttrs a = old ? *old : DbAttrs{.datoid = oid};
-            LOGOS_TRY_VOID(change_config(e, a.config, *p.stmt->inner));
+            LOGOS_TRY_VOID(change_config(e, a.config, *inner_of(*p.stmt)));
             return st.set_db_attrs(std::move(a));
         }
         LOGOS_TRY(auto x, role_of_spec(e, s.name()));
@@ -435,7 +435,7 @@ Expected<void> run_role_stmt(Prepared& p, Ctx& ctx)
         }
         if (s.alter_op() == "set") {
             if (!may_admin() && r.oid != me.rid) return sql_error_detail_hint("42501", "permission denied to alter role", admin_detail, "");
-            const UtilRef set(*p.stmt->inner);   // B5a
+            const UtilRef set(*inner_of(*p.stmt));   // B5a
             if (!set.target().empty()) {   // CL5: IN DATABASE: pg_db_role_setting's (database, role) row
                 auto o = database_oid_named(e, std::string(set.target()));
                 if (!o) return sql_error("3D000", std::format("database \"{}\" does not exist", set.target()));
@@ -1249,8 +1249,9 @@ Expected<void> run_default_privs(Prepared& p)
     auto& e = *p.engine;
     auto& st = *e.st;
     const GrantRef s(*p.stmt);   // B5c
-    const GrantRef g(*p.stmt->inner);   // B5c
-    const ast::SK g_kind = p.stmt->inner->kind;
+    const StmtP inner = inner_of(*p.stmt);   // B6d: the item's
+    const GrantRef g(*inner);   // B5c
+    const ast::SK g_kind = inner->kind;
     const bool grant = g_kind == SK::grant_priv;
     const Who me = current_who(e);
     std::vector<uint64_t> roles;

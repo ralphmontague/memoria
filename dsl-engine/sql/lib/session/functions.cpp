@@ -43,7 +43,7 @@ Expected<std::vector<StmtP>> fn_statements(const Function& f, int& shift)
         shift = int(head.size());
         LOGOS_TRY(auto ss, parse_sql(std::string(head) + f.body + "END"));
         if (ss.size() != 1 || !RoutineRef(*ss[0]).fn().has_atomic) return sql_error("XX000", std::format("function {}: its body is not BEGIN ATOMIC", f.name));
-        return ss[0]->atomic;   // B5e2
+        return statements_of(*ss[0]);   // B5e2, B6d: the item's
     }
     return parse_sql(f.body);
 }

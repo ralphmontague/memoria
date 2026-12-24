@@ -307,11 +307,43 @@ private:
     logos::writ::ArrayRef a_{};
 };
 
+namespace l2::code {
+inline constexpr uint64_t Statement = 0x300000000007Cull;
+}
+
+// M4 B6d: a statement's statements, its item's (lib/ir/l3.logos's Statement at key 41):
+// ALTER TABLE's and ALTER TYPE's actions after the first, CREATE SCHEMA's elements, BEGIN
+// ATOMIC's statements; PREPARE's, COPY's, ALTER ROLE / DATABASE ... SET's and ALTER
+// DEFAULT PRIVILEGES' statement (inner_of). Each made at the call, its item of the
+// statement's document (kept with it).
+inline std::vector<std::shared_ptr<ast::Stmt>> statements_of(const ast::Stmt& s)
+{
+    std::vector<std::shared_ptr<ast::Stmt>> r;
+    if (!s.item || !l2::has(s.item.m, 41)) return r;
+    const logos::writ::ArrayRef xs = l2::seq(s.item.m, 41);
+    r.reserve(xs.size());
+    for (uint64_t i = 0; i < xs.size(); i++) {
+        const l2::Map x = l2::at(xs, i);
+        auto st = std::make_shared<ast::Stmt>();
+        st->kind = ast::SK(l2::num<uint8_t>(x, 1, 0));
+        st->text = std::string(l2::str(x, 2));
+        st->pos = l2::num<uint32_t>(x, l2::Pos, 0);
+        if (l2::has(x, 3)) st->item = StmtH{l2::child(x, 3), s.item.doc};
+        r.push_back(std::move(st));
+    }
+    return r;
+}
+inline std::shared_ptr<ast::Stmt> inner_of(const ast::Stmt& s)
+{
+    auto xs = statements_of(s);
+    return xs.empty() ? nullptr : std::move(xs.front());
+}
+
 // M4 B4e: a COPY statement's reading: its L2 item (lib/ir/l3.logos's Copy), the parse's
-// always. Its statement (COPY (query) TO) is the ast::Stmt's `inner` until B6.
+// always. Its statement (COPY (query) TO) is the item's (inner_of, B6d).
 class CopyRef {
 public:
-    CopyRef(const ast::Stmt& s) noexcept: m_(s.item.m), inner_(s.inner.get()) {}
+    CopyRef(const ast::Stmt& s) noexcept: m_(s.item.m) {}
     void operator&() const = delete("a CopyRef is read, not kept");
     // FROM (else TO), PROGRAM, STDIN / STDOUT (else the file, or the program).
     bool from() const noexcept { return l2::has(m_, 26); }
@@ -331,12 +363,9 @@ public:
     ExprH where() const noexcept { return l2::held(m_, 17); }
     ast::Pos where_pos() const noexcept { return l2::num<uint32_t>(m_, 25, 0); }
     CopyOpts opts() const noexcept { return CopyOpts(l2::seq(m_, 31)); }
-    // The statement's form: its statement.
-    const ast::Stmt* inner() const noexcept { return inner_; }
 
 private:
     l2::Map m_;
-    const ast::Stmt* inner_;
 };
 
 // B4d: the statement of an L2 DML item of `doc` (a data-modifying WITH query's); an AST
