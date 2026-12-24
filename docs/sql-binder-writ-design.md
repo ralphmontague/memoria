@@ -86,10 +86,9 @@ object's tree goes through a third (L3) and back. M4's exit: one tree per parse,
 | B2c4 | **`ast::Expr` goes**, and `ExprRef`'s other half; resolutions go into the tree, the printers read them. After B3: an `ast::Expr` holds a query, a window, an aggregate's ORDER BY and SQL/JSON until L2 holds them (decided 2026-12-23). | B2's row above |
 | B2c4a | **Every statement's expressions L2**: the parse's L2 scope is the script's, a document a statement (DDL's, CALL's, SET's, ON CONFLICT's, PL/pgSQL's statements too). | the suites as before; `prepare-ddl` stated |
 | B2c4b | **The parse's AST edits go**: a stored expression's text (`src`, L2's key 46), a row's operands split, a field assignment, a position moved: written into the L2 item or made of handles, not `ExprH::ast()`'s copy. | no `.ast()` in `sql_lower.cpp` on an L2 node (the AST's while `lower_writes_l2` can be off, B2c4f's) |
-| B2c4c | **`ExprBuilder` writes L2**: the binder's made nodes items of a document the binder owns. | no `ast::Expr` made in `lib/analyze/` but by the readers |
-| B2c4d | **The stored trees' reader reads to L2**: `l3.cpp`'s Reader writes L2 items (sql-ir's writer), not `ast::Expr`; `query_ast` and `node_value` go with it where only it used them. | the laws |
-| B2c4e | **The session's handlers and datalog write L2** (DML's rewrites, partitions, sequences, table definitions, types). | no `ast::Expr` made |
-| B2c4f | **`ast::Expr` goes**, `ExprRef`'s AST half and `ExprH`'s. | no `ast::Expr` |
+| B2c4c | **`ExprH` an L2 node's handle**, after B4d: its AST half goes (`ExprH(ExprP)`, `ast()`, `made_ast`, `make_ast`, `held()`'s aliasing); `lower_writes_l2` and the law that compared the two lowerings go; a writer's failure is out of memory (it terminates); an operand of a document the writer does not keep is copied. The laws compare `ExprRef`s. | no `shared_ptr<ast::Expr>` |
+| B2c4d | **`ExprRef` an L2 node's reading**: its AST branches go from every accessor. | the probes stated |
+| B2c4e | **`ast::Expr` goes**: what is left of it is the writers' input on the stack (the parse's `Node`, `ExprBuilder`'s, `make_node`'s); it moves to sql-ir as `L2Writer`'s, with B6. | no `ast::Expr` |
 
 | B3a | **`QueryRef`, the binder's reading of a query** (as B2a's `ExprRef`): a query's, a FROM item's (`RangeRef`), a target's, a WITH query's and a window's fields as accessors of `ast::Query`'s names, over an AST node; `from.cpp`, `queries.cpp`, the printers and the walkers read through them. No behaviour changes. In two: B3a1 the binder (built), B3a2 the printers and the walkers (built) (`ruleutils`, `query_sql`, l3's writer, the record's check, dml's and the databases' walks). | the suite; B0's counts |
 | B3b | **L2's query forms** (`l3.logos`): what L2 needs beyond L3's `Query`: a relation by its name (`RelName`: schema, name, alias, column aliases, ONLY, place), a target as written (an alias or none, `*` and `q.*` with their places), a function in FROM by its name, a WITH query's DML (none: the AST's until B4), places on a query and its items. `l3::l2_of` writes a query, its law (B1's) reads each of the corpus's queries back as itself. | the law; the catalog's format unchanged (L2 is never stored) |
@@ -104,6 +103,10 @@ object's tree goes through a third (L3) and back. M4's exit: one tree per parse,
 | B3f1 | **l3's L2 writer goes**: `l2_of` (the laws') writes with sql-ir's `L2Writer`, deep (an AST node written, an L2 one of another document copied); `l3.cpp`'s writer writes L3 alone. | the laws, B2c2a's over every expression |
 | B3f2 | **Stored as the binder leaves them**: a stored view's and function body's query read as an L2 query (`View::query` a `QueryH`), not an `ast::Query`; written L3 from the L2 tree with its resolutions (the writer reads `QueryRef`, B3a2). | M3's laws; no `ast::Query` held by the catalog |
 | B4 | **DML.** INSERT, UPDATE, DELETE, MERGE, COPY get L3 items; the session's handlers read them. | no `ast::` in `lib/session/dml.cpp`, `copy.cpp` |
+| B4a | **`DmlRef`, a DML statement's reading** over the AST (B3a's way): INSERT's, UPDATE's, DELETE's and MERGE's target, columns, source, SET items, FROM, WHERE, ON CONFLICT, RETURNING, MERGE's WHEN clauses; `CteRef::dml()`. The binder and `dml.cpp` read it. | no DML field of `ast::Stmt` read in `lib/session/dml.cpp` but by `DmlRef` |
+| B4b | **L2's DML forms** (`l3.logos`: `Insert`, `Update`, `Delete`, `Merge`, a SET item, ON CONFLICT, a WHEN clause; a `Cte`'s data-modifying statement), `L2Writer`'s, and their law: every DML statement of the corpus reads back as itself. | the law green |
+| B4c | **`DmlRef` reads L2.** | the law over `DmlRef` |
+| B4d | **The parse writes DML as L2**, a data-modifying WITH query included (`Stmt` holds a `DmlH`); B2c4c follows. | no expression L2 does not hold (B1's law) |
 | B5 | **DDL by family**, a commit each: tables and constraints, indexes, types and domains, functions and triggers, roles and grants, the rest. | no `ast::` in `lib/session/`, `lib/storage/` |
 | B6 | **The session API.** msqld and msql ask a prepared statement what they need (its kind, its parameters' types, its result's columns, whether it is a transaction's statement) instead of reading `ast::`. `ast.hpp` is deleted. | `ast.hpp` gone; one tree per parse |
 
@@ -385,6 +388,14 @@ finished item's position in place; POSITION(a IN (subquery)) makes its query AST
 side member on `ExprH` (tried first) cost every probe 0.6–1.0 % (ExprH copied wider);
 the key costs nothing. `prepare-ddl` 777.30 → 750.51 K (−3.4 %); point 129.05 K, update
 69.94 K, view 227.79 K, join3 519.50 K, insert 44.54 K (+0.3–0.45 %, a build's spread).
+
+**B2c4's order changed (decided 2026-12-23).** The builder, the stored trees' reader and
+the session's handlers write L2 already (B2c3a–B2c3d): what they hold of `ast::Expr` is a
+writer's input on the stack. The AST half of `ExprH` is left as the writers' fallback for
+one form: an expression holding a query with a data-modifying WITH query
+(`SELECT (WITH d AS (DELETE ... RETURNING id) SELECT count(*) FROM d)`, B1's one
+expression not held), which waits for L2's DML forms. So B4a–B4d come next, then
+B2c4c–B2c4e.
 
 **B3a1 as built (2026-12-23).** `include/memoria/sql/query_ref.hpp`: `QueryRef`,
 `RangeRef` (a FROM item), `ItemRef` (a target as written), `CteRef`, `SortRef`, over the
