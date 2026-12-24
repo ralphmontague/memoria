@@ -1721,3 +1721,99 @@ TEST_CASE("sql l2: B5b, NamedRef reads a statement on objects by name", "[sql][l
     CHECK(o.object_kind() == "table");
     CHECK(o.target() == "bob");
 }
+
+// B5c: a role's or a grant's statement is a Grant item (lib/ir/l3.logos); GrantRef reads it.
+static_assert(!Addressable<GrantRef>);
+
+TEST_CASE("sql l2: B5c, every role and grant statement of the regression inputs a Grant item", "[sql][l2]")
+{
+    static_assert(l2::code::Grant == ir::l3::Grant::idl_code, "GrantRef's L2 code is lib/ir/l3.logos's");
+    size_t stmts = 0;
+    std::map<int, size_t> kinds;
+    std::map<std::string, std::string> broken;
+    std::function<void(const ast::Stmt&, const std::string&)> check = [&](const ast::Stmt& s, const std::string& where) {
+        for (const auto& m: s.more) {
+            if (m) check(*m, where);   // CREATE SCHEMA's GRANT
+        }
+        if (s.inner) check(*s.inner, where);   // ALTER DEFAULT PRIVILEGES' GRANT
+        if (!is_grant(s.kind)) return;
+        stmts++;
+        kinds[int(s.kind)]++;
+        if (!s.item || s.item.m.schema_type_code() != l2::code::Grant) {
+            broken.try_emplace("not an item", where);
+            return;
+        }
+        if (!s.name.empty() || !s.names.empty() || !s.values.empty() || !s.target.empty() || !s.role_opts.empty()
+            || !s.privs.empty() || !s.fn_refs.empty() || s.grant_option) {
+            broken.try_emplace("AST fields kept", where);
+        }
+    };
+    for (const auto& f: std::filesystem::directory_iterator(MEMORIA_PGDIFF_INPUTS)) {
+        if (f.path().extension() != ".sql") continue;
+        std::ifstream in(f.path());
+        std::stringstream ss;
+        ss << in.rdbuf();
+        for (const auto& st: sql_corpus::statements(ss.str())) {
+            auto parsed = parse_sql(st);
+            if (!parsed) continue;
+            for (const auto& s: *parsed) {
+                if (s) check(*s, f.path().filename().string() + ": " + st);
+            }
+        }
+    }
+    std::string bad;
+    for (const auto& [why, st]: broken) bad += "\n  " + why + ": " + st.substr(0, 200);
+    INFO("broken:" << bad);
+    CHECK(broken.empty());
+    CHECK(stmts > 500);
+    CHECK(kinds.size() == 10);
+    WARN("sql l2 B5c: " << stmts << " role and grant statements of " << kinds.size() << " kinds, every one a Grant item");
+}
+
+TEST_CASE("sql l2: B5c, GrantRef reads a role's and a grant's statement", "[sql][l2]")
+{
+    auto parsed = parse_sql("CREATE ROLE r LOGIN PASSWORD 'x' IN ROLE a, b;\n"
+                            "GRANT SELECT (c1, c2), UPDATE ON s.t, u TO r, PUBLIC WITH GRANT OPTION;\n"
+                            "REVOKE GRANT OPTION FOR EXECUTE ON FUNCTION s.f(int, VARIADIC text[]) FROM r CASCADE;\n"
+                            "GRANT a TO r WITH ADMIN OPTION GRANTED BY b;\n"
+                            "ALTER DEFAULT PRIVILEGES FOR ROLE a IN SCHEMA s GRANT INSERT ON TABLES TO r;\n"
+                            "DROP ROLE IF EXISTS r, q");
+    if (!parsed) FAIL(sql_message(parsed.error()));
+    REQUIRE(parsed->size() == 6);
+    const GrantRef cr(*(*parsed)[0]);
+    CHECK(cr.name() == "r");
+    CHECK(cr.object_kind() == "role");
+    const auto ro = cr.role_opts();
+    REQUIRE(ro.size() == 3);
+    CHECK(ro[1].value == "x");
+    CHECK(ro[2].roles == std::vector<std::string>{"a", "b"});
+    const GrantRef g(*(*parsed)[1]);
+    const auto ps = g.privs();
+    REQUIRE(ps.size() == 2);
+    CHECK(ps[0].cols == std::vector<std::string>{"c1", "c2"});
+    CHECK(g.names().strings() == std::vector<std::string>{"t", "u"});
+    CHECK(g.schemas().strings() == std::vector<std::string>{"s", ""});
+    CHECK(g.values().size() == 2);
+    CHECK(g.grant_option());
+    const GrantRef rv(*(*parsed)[2]);
+    CHECK(rv.alter_op() == "grant option");
+    CHECK(rv.cascade());
+    const auto fs = rv.fn_refs();
+    REQUIRE(fs.size() == 1);
+    CHECK(fs[0].schema == "s");
+    CHECK(fs[0].name == "f");
+    REQUIRE(fs[0].args.size() == 2);
+    CHECK(fs[0].args[1].mode == 'v');
+    CHECK(fs[0].args[1].type.name == "text[]");
+    const GrantRef gr(*(*parsed)[3]);
+    CHECK(gr.names().strings() == std::vector<std::string>{"a"});
+    CHECK(gr.target() == "b");
+    const ast::Stmt& dp = *(*parsed)[4];
+    CHECK(GrantRef(dp).names().strings() == std::vector<std::string>{"a"});
+    CHECK(GrantRef(dp).schemas().strings() == std::vector<std::string>{"s"});
+    REQUIRE(dp.inner);
+    CHECK(GrantRef(*dp.inner).object_kind() == "tables");
+    const GrantRef dr(*(*parsed)[5]);
+    CHECK(dr.if_exists());
+    CHECK(dr.names().size() == 2);
+}

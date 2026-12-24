@@ -24,7 +24,7 @@ namespace memoria::sql {
 
 namespace l2 {
 namespace code {
-inline constexpr uint64_t Utility = 0x300000000005Cull, Named = 0x300000000005Dull;
+inline constexpr uint64_t Utility = 0x300000000005Cull, Named = 0x300000000005Dull, Grant = 0x3000000000060ull;
 }
 }   // namespace l2
 
@@ -153,6 +153,7 @@ public:
     NameRefs cols() const noexcept { return NameRefs(l2::seq(m_, 17)); }
     std::vector<std::pair<std::string, std::string>> reloptions() const
     {
+        assert(m_.schema_type_code() == l2::code::Named && "a NamedRef reads a Named item");
         const auto a = l2::seq(m_, 18);
         std::vector<std::pair<std::string, std::string>> r;
         r.reserve(size_t(a.size()));
@@ -165,6 +166,7 @@ public:
     ast::Pos reloptions_pos() const noexcept { return l2::num<uint32_t>(m_, 19, 0); }
     std::vector<ast::Pos> option_pos() const
     {
+        assert(m_.schema_type_code() == l2::code::Named && "a NamedRef reads a Named item");
         const Positions ps(l2::seq(m_, 20));
         std::vector<ast::Pos> r(ps.size());
         for (size_t i = 0; i < r.size(); i++) r[i] = ps[i];
@@ -172,6 +174,7 @@ public:
     }
     std::vector<char> option_kinds() const
     {
+        assert(m_.schema_type_code() == l2::code::Named && "a NamedRef reads a Named item");
         const Positions ps(l2::seq(m_, 21));
         std::vector<char> r(ps.size());
         for (size_t i = 0; i < r.size(); i++) r[i] = char(ps[i]);
@@ -183,6 +186,7 @@ public:
     TextRef part_child() const noexcept { return l2::str(m_, 25); }
     std::vector<ast::SeqOpt> seq() const
     {
+        assert(m_.schema_type_code() == l2::code::Named && "a NamedRef reads a Named item");
         const auto a = l2::seq(m_, 26);
         std::vector<ast::SeqOpt> r(size_t(a.size()));
         for (size_t i = 0; i < r.size(); i++) {
@@ -200,6 +204,7 @@ public:
     }
     std::vector<ast::DbOpt> db_opts() const
     {
+        assert(m_.schema_type_code() == l2::code::Named && "a NamedRef reads a Named item");
         const auto a = l2::seq(m_, 27);
         std::vector<ast::DbOpt> r(size_t(a.size()));
         for (size_t i = 0; i < r.size(); i++) {
@@ -209,6 +214,103 @@ public:
         }
         return r;
     }
+
+private:
+    l2::Map m_;
+};
+
+// M4 B5c: the kinds of statement a Grant item holds.
+constexpr bool is_grant(ast::SK k) noexcept
+{
+    using enum ast::SK;
+    switch (k) {
+        case create_role: case alter_role: case drop_role: case grant_role: case revoke_role: case reassign_owned:
+        case drop_owned: case grant_priv: case revoke_priv: case alter_default_privs:
+            return true;
+        default: return false;
+    }
+}
+
+namespace l2 {
+// A function's signature as written (lib/ir/l3.logos's FnSig): DROP FUNCTION's, GRANT's,
+// COMMENT's; an argument's DEFAULT an expression of the item's document.
+inline ast::FnRef fn_ref_value(Map f)
+{
+    ast::FnRef r;
+    r.schema = std::string(str(f, 1));
+    r.name = std::string(str(f, 2));
+    r.has_args = has(f, 3);
+    const auto as = seq(f, 4);
+    r.args.resize(size_t(as.size()));
+    for (size_t i = 0; i < r.args.size(); i++) {
+        const Map a = at(as, i);
+        auto& x = r.args[i];
+        x.mode = char(num<uint8_t>(a, 1, uint8_t('i')));
+        x.mode_given = has(a, 2);
+        x.name = std::string(str(a, 3));
+        if (has(a, 4)) x.type = type_value(child(a, 4));
+        x.type_schema = std::string(str(a, 5));
+        x.def = held(a, 6);
+        x.def_text = std::string(str(a, 7));
+        x.type_pos = num<uint32_t>(a, 8, 0);
+        x.pos = num<uint32_t>(a, 40, 0);
+    }
+    r.pos = num<uint32_t>(f, 40, 0);
+    return r;
+}
+inline std::vector<ast::FnRef> fn_refs_value(logos::writ::ArrayRef fs)
+{
+    std::vector<ast::FnRef> r;
+    r.reserve(size_t(fs.size()));
+    for (size_t i = 0; i < size_t(fs.size()); i++) r.push_back(fn_ref_value(at(fs, i)));
+    return r;
+}
+}   // namespace l2
+
+// M4 B5c: roles and grants (lib/ir/l3.logos's Grant): CREATE / ALTER / DROP ROLE, GRANT and
+// REVOKE of roles and privileges, ALTER DEFAULT PRIVILEGES (its GRANT the Stmt's `inner`),
+// REASSIGN / DROP OWNED; ALTER ROLE ... SET's SET the `inner` too. The accessors are the
+// ast::Stmt fields they replace; lists of small structs come by value: keep them in a local.
+class GrantRef {
+public:
+    GrantRef(const ast::Stmt& s) noexcept: m_(s.item.m) {}   // implicit: a statement's reading
+    void operator&() const = delete("a GrantRef is read, not kept");
+
+    TextRef name() const noexcept { return l2::str(m_, 1); }
+    ast::Pos name_pos() const noexcept { return l2::num<uint32_t>(m_, 2, 0); }
+    NameRefs names() const noexcept { return NameRefs(l2::seq(m_, 3)); }
+    NameRefs schemas() const noexcept { return NameRefs(l2::seq(m_, 4)); }
+    NameRefs values() const noexcept { return NameRefs(l2::seq(m_, 5)); }
+    TextRef target() const noexcept { return l2::str(m_, 6); }
+    TextRef alter_op() const noexcept { return l2::str(m_, 7); }
+    bool cascade() const noexcept { return l2::has(m_, 8); }
+    TextRef object_kind() const noexcept { return l2::str(m_, 9); }
+    bool if_exists() const noexcept { return l2::has(m_, 10); }
+    bool grant_option() const noexcept { return l2::has(m_, 11); }
+    std::vector<ast::RoleOpt> role_opts() const
+    {
+        assert(m_.schema_type_code() == l2::code::Grant && "a GrantRef reads a Grant item");
+        const auto a = l2::seq(m_, 12);
+        std::vector<ast::RoleOpt> r(size_t(a.size()));
+        for (size_t i = 0; i < r.size(); i++) {
+            const l2::Map o = l2::at(a, i);
+            r[i] = ast::RoleOpt{std::string(l2::str(o, 1)), std::string(l2::str(o, 2)), l2::has(o, 3),
+                                NameRefs(l2::seq(o, 4)).strings(), l2::num<uint32_t>(o, 40, 0)};
+        }
+        return r;
+    }
+    std::vector<ast::PrivSpec> privs() const
+    {
+        assert(m_.schema_type_code() == l2::code::Grant && "a GrantRef reads a Grant item");
+        const auto a = l2::seq(m_, 13);
+        std::vector<ast::PrivSpec> r(size_t(a.size()));
+        for (size_t i = 0; i < r.size(); i++) {
+            const l2::Map o = l2::at(a, i);
+            r[i] = ast::PrivSpec{std::string(l2::str(o, 1)), NameRefs(l2::seq(o, 2)).strings(), l2::num<uint32_t>(o, 40, 0)};
+        }
+        return r;
+    }
+    std::vector<ast::FnRef> fn_refs() const { assert(m_.schema_type_code() == l2::code::Grant && "a GrantRef reads a Grant item"); return l2::fn_refs_value(l2::seq(m_, 14)); }
 
 private:
     l2::Map m_;

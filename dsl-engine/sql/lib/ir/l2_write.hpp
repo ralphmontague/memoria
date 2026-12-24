@@ -905,6 +905,104 @@ public:
         return x;
     }
 
+    // A function's signature as written (FnSig): B5c's GRANT, B5e's.
+    std::optional<l2w::FnSig> fn_sig(const ast::FnRef& f)
+    {
+        logos::writ::WritCtr& d = doc_->ctr;
+        L2_LET(x, l2w::FnSig::make(d));
+        if (!f.schema.empty()) { L2_TRY(x.set_schema_name(std::string_view(f.schema))); }
+        L2_TRY(x.set_name(f.name));
+        if (f.has_args) { L2_TRY(x.set_has_args(uint8_t(1))); }
+        if (!f.args.empty()) {
+            L2_LET(as, logos::idl::Seq<l2w::FnArg>::make(d, f.args.size()));
+            for (const auto& a: f.args) {
+                L2_LET(y, l2w::FnArg::make(d));
+                if (a.mode != 'i') { L2_TRY(y.set_mode(uint8_t(a.mode))); }
+                if (a.mode_given) { L2_TRY(y.set_mode_given(uint8_t(1))); }
+                if (!a.name.empty()) { L2_TRY(y.set_name(std::string_view(a.name))); }
+                if (!a.type.name.empty()) {
+                    L2_LET(t, type(a.type));
+                    L2_TRY(y.set_ty(t));
+                }
+                if (!a.type_schema.empty()) { L2_TRY(y.set_type_schema(std::string_view(a.type_schema))); }
+                if (a.def) {
+                    L2_LET(c, operand(a.def));
+                    L2_TRY(y.idl_map_.put(6, c));
+                }
+                if (!a.def_text.empty()) { L2_TRY(y.set_def_text(std::string_view(a.def_text))); }
+                if (a.type_pos) { L2_TRY(y.set_type_pos(uint32_t(a.type_pos))); }
+                if (a.pos) { L2_TRY(y.set_pos(uint32_t(a.pos))); }
+                L2_TRY(as.push_back(y));
+            }
+            L2_TRY(x.set_args(as));
+        }
+        if (f.pos) { L2_TRY(x.set_pos(uint32_t(f.pos))); }
+        return x;
+    }
+
+    // M4 B5c: a role's or a grant's statement as written (is_grant's kinds).
+    std::optional<l2w::Grant> grant(const ast::Stmt& s)
+    {
+        logos::writ::WritCtr& d = doc_->ctr;
+        L2_LET(x, l2w::Grant::make(d));
+        auto strs = [&](const std::vector<std::string>& xs, auto set) -> bool {
+            if (xs.empty()) return true;
+            auto ns = names(xs);
+            return ns && bool((x.*set)(*ns));
+        };
+        if (!s.name.empty()) { L2_TRY(x.set_name(std::string_view(s.name))); }
+        if (s.name_pos) { L2_TRY(x.set_name_pos(uint32_t(s.name_pos))); }
+        L2_TRY(strs(s.names, &l2w::Grant::set_names));
+        L2_TRY(strs(s.schemas, &l2w::Grant::set_schemas));
+        L2_TRY(strs(s.values, &l2w::Grant::set_values));
+        if (!s.target.empty()) { L2_TRY(x.set_target(std::string_view(s.target))); }
+        if (!s.alter_op.empty()) { L2_TRY(x.set_alter_op(std::string_view(s.alter_op))); }
+        if (s.cascade) { L2_TRY(x.set_cascade(uint8_t(1))); }
+        if (!s.object_kind.empty()) { L2_TRY(x.set_object_kind(std::string_view(s.object_kind))); }
+        if (s.if_exists) { L2_TRY(x.set_if_exists(uint8_t(1))); }
+        if (s.grant_option) { L2_TRY(x.set_grant_option(uint8_t(1))); }
+        if (!s.role_opts.empty()) {
+            L2_LET(os, logos::idl::Seq<l2w::RoleOption>::make(d, s.role_opts.size()));
+            for (const auto& o: s.role_opts) {
+                L2_LET(y, l2w::RoleOption::make(d));
+                L2_TRY(y.set_word(o.word));
+                if (!o.value.empty()) { L2_TRY(y.set_value(std::string_view(o.value))); }
+                if (o.null) { L2_TRY(y.set_is_null(uint8_t(1))); }
+                if (!o.roles.empty()) {
+                    L2_LET(ns, names(o.roles));
+                    L2_TRY(y.set_roles(ns));
+                }
+                if (o.pos) { L2_TRY(y.set_pos(uint32_t(o.pos))); }
+                L2_TRY(os.push_back(y));
+            }
+            L2_TRY(x.set_role_opts(os));
+        }
+        if (!s.privs.empty()) {
+            L2_LET(ps, logos::idl::Seq<l2w::Privilege>::make(d, s.privs.size()));
+            for (const auto& o: s.privs) {
+                L2_LET(y, l2w::Privilege::make(d));
+                L2_TRY(y.set_word(o.word));
+                if (!o.cols.empty()) {
+                    L2_LET(ns, names(o.cols));
+                    L2_TRY(y.set_cols(ns));
+                }
+                if (o.pos) { L2_TRY(y.set_pos(uint32_t(o.pos))); }
+                L2_TRY(ps.push_back(y));
+            }
+            L2_TRY(x.set_privs(ps));
+        }
+        if (!s.fn_refs.empty()) {
+            L2_LET(fs, logos::idl::Seq<l2w::FnSig>::make(d, s.fn_refs.size()));
+            for (const auto& f: s.fn_refs) {
+                L2_LET(y, fn_sig(f));
+                L2_TRY(fs.push_back(y));
+            }
+            L2_TRY(x.set_fn_refs(fs));
+        }
+        if (s.pos) { L2_TRY(x.set_pos(uint32_t(s.pos))); }
+        return x;
+    }
+
     // A DML statement as written; none for another kind. (B4d: one written already is
     // copied, a writer's input of its reading.)
     std::optional<l2w::Dml> dml(const ast::Stmt& s)

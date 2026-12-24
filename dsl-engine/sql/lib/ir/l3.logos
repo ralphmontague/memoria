@@ -387,6 +387,29 @@ pub schema Named : code(0x000300000000005D) {
     temp: Option<u8> = 22, no_data: Option<u8> = 23, part_child_schema: Option<&str> = 24, part_child: Option<&str> = 25,
     seq: Option<WSeq<WRef<SeqOption>>> = 26, db_opts: Option<WSeq<WRef<DbOption>>> = 27, pos: Option<u32> = 40
 }
+// M4 B5c: roles and grants (GrantRef reads it): CREATE / ALTER / DROP ROLE, GRANT and
+// REVOKE of roles and privileges, ALTER DEFAULT PRIVILEGES, REASSIGN / DROP OWNED. A role's
+// option, a privilege, a function's signature (FnSig, B5e's too) as their own forms.
+pub schema RoleOption : code(0x0003000000000061) {
+    word: &str = 1, value: Option<&str> = 2, is_null: Option<u8> = 3, roles: Option<WSeq<WRef<Name>>> = 4, pos: Option<u32> = 40
+}
+pub schema Privilege : code(0x0003000000000062) { word: &str = 1, cols: Option<WSeq<WRef<Name>>> = 2, pos: Option<u32> = 40 }
+pub schema FnArg : code(0x0003000000000064) {
+    mode: Option<u8> = 1, mode_given: Option<u8> = 2, name: Option<&str> = 3, ty: Option<WRef<TypeRef>> = 4,
+    type_schema: Option<&str> = 5, def: Option<WRef<Expr>> = 6, def_text: Option<&str> = 7, type_pos: Option<u32> = 8,
+    pos: Option<u32> = 40
+}
+pub schema FnSig : code(0x0003000000000063) {
+    schema_name: Option<&str> = 1, name: &str = 2, has_args: Option<u8> = 3, args: Option<WSeq<WRef<FnArg>>> = 4,
+    pos: Option<u32> = 40
+}
+pub schema Grant : code(0x0003000000000060) {
+    name: Option<&str> = 1, name_pos: Option<u32> = 2, names: Option<WSeq<WRef<Name>>> = 3,
+    schemas: Option<WSeq<WRef<Name>>> = 4, values: Option<WSeq<WRef<Name>>> = 5, target: Option<&str> = 6,
+    alter_op: Option<&str> = 7, cascade: Option<u8> = 8, object_kind: Option<&str> = 9, if_exists: Option<u8> = 10,
+    grant_option: Option<u8> = 11, role_opts: Option<WSeq<WRef<RoleOption>>> = 12,
+    privs: Option<WSeq<WRef<Privilege>>> = 13, fn_refs: Option<WSeq<WRef<FnSig>>> = 14, pos: Option<u32> = 40
+}
 
 // An index's definition (S3): its keys (a column by attnum, or an expression), its
 // INCLUDE columns, its predicate, its method's and keys' options, its storage parameters.
@@ -511,3 +534,4 @@ export FuncBody;
 export Copy;
 export Utility;
 export Named;
+export Grant;

@@ -771,6 +771,24 @@ private:
             s->fetch = {};
             return;
         }
+        if (is_grant(s->kind)) {   // B5c
+            auto u = w_.grant(*s);
+            if (!u) std::terminate();   // out of memory
+            s->item = StmtH{u->idl_map_.borrow(), w_.document()};
+            s->name.clear();
+            s->name_pos = {};
+            s->names.clear();
+            s->schemas.clear();
+            s->values.clear();
+            s->target.clear();
+            s->alter_op.clear();
+            s->cascade = s->if_exists = s->grant_option = false;
+            s->object_kind.clear();
+            s->role_opts.clear();
+            s->privs.clear();
+            s->fn_refs.clear();
+            return;
+        }
         if (is_named(s->kind)) {   // B5b
             auto u = w_.named(*s);
             if (!u) std::terminate();   // out of memory

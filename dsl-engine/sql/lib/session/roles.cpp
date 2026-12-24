@@ -323,21 +323,22 @@ Expected<void> run_role_stmt(Prepared& p, Ctx& ctx)
 {
     auto& e = *p.engine;
     auto& st = *e.st;
-    const Stmt& s = *p.stmt;
+    const GrantRef s(*p.stmt);   // B5c (ALTER ... OWNER: a Named item, read by its case)
+    const auto s_role_opts = is_grant(p.stmt->kind) ? s.role_opts() : std::vector<ast::RoleOpt>{};
     const Who me = current_who(e);
     auto createrole = [&] { return me.super || (me.role && me.role->createrole); };
     auto spec_name = [&](const std::string& x) { return x == "\x01current_user" ? current_user_of(e) : x == "\x01session_user" ? session_user_of(e) : x == "\x01public" ? std::string("public") : x; };
-    switch (s.kind) {
+    switch (p.stmt->kind) {
     case SK::create_role: {
         if (!createrole()) {
             return sql_error_detail_hint("42501", "permission denied to create role", "Only roles with the CREATEROLE attribute may create roles.", "");
         }
-        LOGOS_TRY_VOID(role_name_ok(s.name, s.name_pos));
-        if (st.catalog().role(s.name) || s.name == bootstrap_name(e)) return sql_error("42710", std::format("role \"{}\" already exists", s.name));
+        LOGOS_TRY_VOID(role_name_ok(s.name(), s.name_pos()));
+        if (st.catalog().role(s.name()) || s.name() == bootstrap_name(e)) return sql_error("42710", std::format("role \"{}\" already exists", s.name()));
         Role r;
-        r.name = s.name;
-        r.login = s.object_kind == "user";
-        LOGOS_TRY(auto c, apply_role_opts(r, s.role_opts, true));
+        r.name = s.name();
+        r.login = s.object_kind() == "user";
+        LOGOS_TRY(auto c, apply_role_opts(r, s_role_opts, true));
         if (!me.super) {
             auto denied = [](std::string_view a) {
                 return sql_error_detail_hint("42501", "permission denied to create role",
@@ -371,7 +372,7 @@ Expected<void> run_role_stmt(Prepared& p, Ctx& ctx)
                                              std::format("Only roles with the ADMIN option on role \"{}\" may grant this role.", of->name), "");
             }
             Role g = *of;
-            LOGOS_TRY_VOID(add_member(p, g, rid, s.name, me.rid, -1, -1, -1));
+            LOGOS_TRY_VOID(add_member(p, g, rid, s.name(), me.rid, -1, -1, -1));
             LOGOS_TRY_VOID(st.replace_role(std::move(g)));
         }
         return {};
@@ -379,33 +380,33 @@ Expected<void> run_role_stmt(Prepared& p, Ctx& ctx)
     case SK::alter_role: {
         // CL5: ALTER ROLE ALL [IN DATABASE d] SET: every role's settings (of
         // d: ALTER DATABASE d SET's), a superuser's.
-        if (s.name.empty()) {
+        if (s.name().empty()) {
             if (!me.super) {
                 return sql_error_detail_hint("42501", "permission denied to alter setting",
                                              "Only roles with the SUPERUSER attribute may alter settings globally.", "");
             }
             uint32_t oid = 0;
-            if (!s.inner->target.empty()) {
-                auto o = database_oid_named(e, s.inner->target);
-                if (!o) return sql_error("3D000", std::format("database \"{}\" does not exist", s.inner->target));
+            if (!p.stmt->inner->target.empty()) {
+                auto o = database_oid_named(e, p.stmt->inner->target);
+                if (!o) return sql_error("3D000", std::format("database \"{}\" does not exist", p.stmt->inner->target));
                 oid = *o;
             }
             auto old = st.catalog().db_attrs(oid);
             DbAttrs a = old ? *old : DbAttrs{.datoid = oid};
-            LOGOS_TRY_VOID(change_config(e, a.config, *s.inner));
+            LOGOS_TRY_VOID(change_config(e, a.config, *p.stmt->inner));
             return st.set_db_attrs(std::move(a));
         }
-        LOGOS_TRY(auto x, role_of_spec(e, s.name));
+        LOGOS_TRY(auto x, role_of_spec(e, s.name()));
         if (is_predef_rid(x.first)) {   // CL7: check_rolespec_name's; RenameRole's its own DETAIL (H-R15)
             return sql_error_detail_hint("42939", std::format("role name \"{}\" is reserved", x.second),
-                                         s.alter_op == "rename" ? "Role names starting with \"pg_\" are reserved." : "Cannot alter reserved roles.", "");
+                                         s.alter_op() == "rename" ? "Role names starting with \"pg_\" are reserved." : "Cannot alter reserved roles.", "");
         }
         auto old = st.catalog().role_by_rid(x.first);
         if (!old) return sql_error("0A000", std::format("the bootstrap superuser \"{}\" cannot be altered here", x.second));
         Role r = *old;
         const auto admin_detail = std::format("Only roles with the CREATEROLE attribute and the ADMIN option on role \"{}\" may alter this role.", r.name);
         auto may_admin = [&] { return me.super || (createrole() && admin_of(st, me, r.oid)); };
-        if (s.alter_op == "rename") {
+        if (s.alter_op() == "rename") {
             if (r.name == session_user_of(e)) return sql_error("0A000", "session user cannot be renamed");
             if (r.name == current_user_of(e)) return sql_error("0A000", "current user cannot be renamed");
             if (r.super && !me.super) {
@@ -416,18 +417,18 @@ Expected<void> run_role_stmt(Prepared& p, Ctx& ctx)
                 return sql_error_detail_hint("42501", "permission denied to rename role",
                                              std::format("Only roles with the CREATEROLE attribute and the ADMIN option on role \"{}\" may rename this role.", r.name), "");
             }
-            LOGOS_TRY_VOID(role_name_ok(s.target));
-            if (st.catalog().role(s.target) || s.target == bootstrap_name(e)) return sql_error("42710", std::format("role \"{}\" already exists", s.target));
-            r.name = s.target;
+            LOGOS_TRY_VOID(role_name_ok(s.target()));
+            if (st.catalog().role(s.target()) || s.target() == bootstrap_name(e)) return sql_error("42710", std::format("role \"{}\" already exists", s.target()));
+            r.name = s.target();
             return st.replace_role(std::move(r));
         }
         if (r.super && !me.super) {
             return sql_error_detail_hint("42501", "permission denied to alter role",
                                          "Only roles with the SUPERUSER attribute may alter roles with the SUPERUSER attribute.", "");
         }
-        if (s.alter_op == "set") {
+        if (s.alter_op() == "set") {
             if (!may_admin() && r.oid != me.rid) return sql_error_detail_hint("42501", "permission denied to alter role", admin_detail, "");
-            const UtilRef set(*s.inner);   // B5a
+            const UtilRef set(*p.stmt->inner);   // B5a
             if (!set.target().empty()) {   // CL5: IN DATABASE: pg_db_role_setting's (database, role) row
                 auto o = database_oid_named(e, std::string(set.target()));
                 if (!o) return sql_error("3D000", std::format("database \"{}\" does not exist", set.target()));
@@ -442,7 +443,7 @@ Expected<void> run_role_stmt(Prepared& p, Ctx& ctx)
             return st.replace_role(std::move(r));
         }
         Role before = r;
-        LOGOS_TRY(auto c, apply_role_opts(r, s.role_opts, false));
+        LOGOS_TRY(auto c, apply_role_opts(r, s_role_opts, false));
         (void)c;
         if (!me.super) {
             auto denied = [](std::string_view a) {
@@ -475,14 +476,14 @@ Expected<void> run_role_stmt(Prepared& p, Ctx& ctx)
             return sql_error_detail_hint("42501", "permission denied to drop role",
                                          "Only roles with the CREATEROLE attribute and the ADMIN option on the target roles may drop roles.", "");
         }
-        for (const auto& spec: s.names) {
+        for (const auto& spec: s.names()) {
             const auto name = spec_name(spec);
             auto r = st.catalog().role(name);
             if (!r) {
                 if (name == bootstrap_name(e)) {
                     return sql_error("55006", name == current_user_of(e) ? "current user cannot be dropped" : "session user cannot be dropped");
                 }
-                if (s.if_exists) {
+                if (s.if_exists()) {
                     notice(p, "00000", std::format("role \"{}\" does not exist, skipping", name));
                     continue;
                 }
@@ -556,18 +557,18 @@ Expected<void> run_role_stmt(Prepared& p, Ctx& ctx)
     }
     case SK::grant_role: case SK::revoke_role: {
         uint64_t grantor = me.rid;
-        if (!s.target.empty()) {
-            LOGOS_TRY(auto g, role_of_spec(e, s.target));
+        if (!s.target().empty()) {
+            LOGOS_TRY(auto g, role_of_spec(e, s.target()));
             grantor = g.first;
         }
         int admin = -1, inherit = -1, set = -1;
-        for (const auto& o: s.role_opts) {
+        for (const auto& o: s_role_opts) {
             const int v = o.value == "option" || o.value == "true" || o.value == "on" || o.value == "yes" ? 1
                         : o.value == "false" || o.value == "off" || o.value == "no" ? 0 : -2;
             if (v == -2) return sql_error_at("42601", std::format("unrecognized role option \"{}\"", o.value), uint32_t(o.pos));
             (o.word == "admin" ? admin : o.word == "inherit" ? inherit : set) = v;
         }
-        for (const auto& rn: s.names) {
+        for (const auto& rn: s.names()) {
             auto r0 = st.catalog().role(rn);
             if (!r0) {
                 if (rn == bootstrap_name(e)) return sql_error("0A000", "the bootstrap superuser has no members here");
@@ -575,12 +576,12 @@ Expected<void> run_role_stmt(Prepared& p, Ctx& ctx)
             }
             Role r = *r0;
             if (!admin_of(st, me, r.oid)) {
-                return sql_error_detail_hint("42501", std::format("permission denied to {} role \"{}\"", s.kind == SK::grant_role ? "grant" : "revoke", r.name),
-                                             std::format("Only roles with the ADMIN option on role \"{}\" may {} this role.", r.name, s.kind == SK::grant_role ? "grant" : "revoke"), "");
+                return sql_error_detail_hint("42501", std::format("permission denied to {} role \"{}\"", p.stmt->kind == SK::grant_role ? "grant" : "revoke", r.name),
+                                             std::format("Only roles with the ADMIN option on role \"{}\" may {} this role.", r.name, p.stmt->kind == SK::grant_role ? "grant" : "revoke"), "");
             }
-            for (const auto& gs: s.values) {
+            for (const auto& gs: s.values()) {
                 LOGOS_TRY(auto g, role_of_spec(e, gs));
-                if (s.kind == SK::grant_role) {
+                if (p.stmt->kind == SK::grant_role) {
                     LOGOS_TRY_VOID(no_member_circle(e, r, g.first, g.second));
                     LOGOS_TRY_VOID(add_member(p, r, g.first, g.second, grantor, admin, inherit, set));
                     continue;
@@ -591,8 +592,8 @@ Expected<void> run_role_stmt(Prepared& p, Ctx& ctx)
                                                    g.second, r.name, role_name_of(e, grantor)), {}, "WARNING");
                     continue;
                 }
-                if (s.alter_op == "inherit") it->inherit = false;
-                else if (s.alter_op == "set") it->set = false;
+                if (s.alter_op() == "inherit") it->inherit = false;
+                else if (s.alter_op() == "set") it->set = false;
                 else {
                     // H-R5: PostgreSQL's plan_recursive_revoke: a grant losing its
                     // ADMIN option takes the grants its member made while the
@@ -612,13 +613,13 @@ Expected<void> run_role_stmt(Prepared& p, Ctx& ctx)
                         }
                         for (size_t k = 0; k < r.members.size(); k++) {
                             if (r.members[k].grantor == m && act[k] != del) {
-                                if (!s.cascade) return sql_error_detail_hint("2BP01", "dependent privileges exist", "", "Use CASCADE to revoke them too.");
+                                if (!s.cascade()) return sql_error_detail_hint("2BP01", "dependent privileges exist", "", "Use CASCADE to revoke them too.");
                                 LOGOS_TRY_VOID(self(k, false));
                             }
                         }
                         return {};
                     };
-                    LOGOS_TRY_VOID(plan(size_t(it - r.members.begin()), s.alter_op == "admin"));
+                    LOGOS_TRY_VOID(plan(size_t(it - r.members.begin()), s.alter_op() == "admin"));
                     std::vector<Role::Member> kept;
                     for (size_t k = 0; k < r.members.size(); k++) {
                         if (act[k] == del) continue;
@@ -722,12 +723,12 @@ Expected<void> run_role_stmt(Prepared& p, Ctx& ctx)
     }
     case SK::reassign_owned: case SK::drop_owned: {
         std::vector<std::pair<uint64_t, std::string>> olds;
-        for (const auto& spec: s.names) {
+        for (const auto& spec: s.names()) {
             LOGOS_TRY(auto x, role_of_spec(e, spec));
             if (!has_privs_of(st, me, x.first)) {
-                return sql_error_detail_hint("42501", std::format("permission denied to {} objects", s.kind == SK::drop_owned ? "drop" : "reassign"),
+                return sql_error_detail_hint("42501", std::format("permission denied to {} objects", p.stmt->kind == SK::drop_owned ? "drop" : "reassign"),
                                              std::format("Only roles with privileges of role \"{}\" may {} objects owned by it.", x.second,
-                                                         s.kind == SK::drop_owned ? "drop" : "reassign"), "");
+                                                         p.stmt->kind == SK::drop_owned ? "drop" : "reassign"), "");
             }
             // The bootstrap superuser's and (H-R15) the predefined roles' are
             // pinned (shdepReassignOwned, shdepDropOwned): DROP OWNED BY
@@ -735,12 +736,12 @@ Expected<void> run_role_stmt(Prepared& p, Ctx& ctx)
             // kind among them.
             if (!x.first || is_predef_rid(x.first)) {
                 return sql_error("2BP01", std::format("cannot {} objects owned by role {} because they are required by the database system",
-                                                      s.kind == SK::drop_owned ? "drop" : "reassign ownership of", x.second));
+                                                      p.stmt->kind == SK::drop_owned ? "drop" : "reassign ownership of", x.second));
             }
             olds.push_back(x);
         }
-        if (s.kind == SK::reassign_owned) {
-            LOGOS_TRY(auto to, role_of_spec(e, s.target));
+        if (p.stmt->kind == SK::reassign_owned) {
+            LOGOS_TRY(auto to, role_of_spec(e, s.target()));
             if (!has_privs_of(st, me, to.first)) {
                 return sql_error_detail_hint("42501", "permission denied to reassign objects",
                                              std::format("Only roles with privileges of role \"{}\" may reassign objects to it.", to.second), "");
@@ -762,7 +763,7 @@ Expected<void> run_role_stmt(Prepared& p, Ctx& ctx)
         // first, schemas last).
         std::vector<std::string> sql;
         auto c = st.catalog().contents();
-        const std::string how = s.cascade ? " CASCADE" : "";
+        const std::string how = s.cascade() ? " CASCADE" : "";
         auto owned = [&](uint64_t rid) {
             return std::ranges::any_of(olds, [&](const auto& o) { return st.catalog().owner_of(rid) == o.first; });
         };
@@ -903,12 +904,13 @@ Expected<std::vector<PrivObject>> priv_objects(Prepared& p)
 {
     auto& e = *p.engine;
     auto& st = *e.st;
-    const Stmt& s = *p.stmt;
+    const GrantRef s(*p.stmt);   // B5c
+    const auto s_fn_refs = s.fn_refs();
     std::vector<PrivObject> r;
-    const std::string& k = s.object_kind;
-    auto schema_of = [&](size_t i) { return i < s.schemas.size() ? s.schemas[i] : std::string(); };
+    const std::string& k = s.object_kind();
+    auto schema_of = [&](size_t i) { return i < s.schemas().size() ? s.schemas()[i] : std::string(); };
     if (k.starts_with("all ")) {
-        for (const auto& n: s.names) {
+        for (const auto& n: s.names()) {
             auto o = st.catalog().schema_oid(n);
             if (!o) return sql_error("3F000", std::format("schema \"{}\" does not exist", n));
             auto c = st.catalog().contents();
@@ -942,7 +944,7 @@ Expected<std::vector<PrivObject>> priv_objects(Prepared& p)
         return r;
     }
     if (k == "function" || k == "procedure" || k == "routine") {
-        for (const auto& ref: s.fn_refs) {
+        for (const auto& ref: s_fn_refs) {
             std::string missing;
             LOGOS_TRY_VOID(schema_usage(e, ref.schema));   // H-R5
             LOGOS_TRY(auto f, find_function(st, ref, k, missing));
@@ -953,8 +955,8 @@ Expected<std::vector<PrivObject>> priv_objects(Prepared& p)
         }
         return r;
     }
-    for (size_t i = 0; i < s.names.size(); i++) {
-        const auto& n = s.names[i];
+    for (size_t i = 0; i < s.names().size(); i++) {
+        const auto& n = s.names()[i];
         if (k == "schema") {
             auto o = st.catalog().schema_oid(n);
             if (!o) return sql_error("3F000", std::format("schema \"{}\" does not exist", n));
@@ -1055,19 +1057,20 @@ Expected<void> run_grant(Prepared& p)
 {
     auto& e = *p.engine;
     auto& st = *e.st;
-    const Stmt& s = *p.stmt;
-    const bool grant = s.kind == SK::grant_priv;
+    const GrantRef s(*p.stmt);   // B5c
+    const auto s_privs = s.privs();
+    const bool grant = p.stmt->kind == SK::grant_priv;
     const Who me = current_who(e);
     // H-R5: GRANTED BY (PostgreSQL 19's select_best_grantor): a role whose
     // privileges the user has, the grantor whether it has grant options or not.
     std::optional<std::pair<uint64_t, std::string>> granted_by;
-    if (!s.target.empty()) {
-        LOGOS_TRY(auto g, role_of_spec(e, s.target));
+    if (!s.target().empty()) {
+        LOGOS_TRY(auto g, role_of_spec(e, s.target()));
         if (!has_privs_of(st, me, g.first)) return sql_error("42501", std::format("must inherit privileges of role \"{}\"", g.second));
         granted_by = g;
     }
     std::vector<uint64_t> grantees;
-    for (const auto& g: s.values) {
+    for (const auto& g: s.values()) {
         if (g == "\x01public") {
             grantees.push_back(AclPublic);
             continue;
@@ -1077,13 +1080,13 @@ Expected<void> run_grant(Prepared& p)
     }
     LOGOS_TRY(auto objs, priv_objects(p));
     // The privileges: the object's (ALL its every one), the columns'.
-    const bool all = s.privs.size() == 1 && s.privs[0].word == "all" && s.privs[0].cols.empty();
+    const bool all = s_privs.size() == 1 && s_privs[0].word == "all" && s_privs[0].cols.empty();
     for (const auto& o: objs) {
         const uint32_t all_rights = acl_all_rights(o.kind);
         uint32_t privs = 0;
         std::map<int16_t, uint32_t> cols;
         bool dropped = false;   // a sequence's privileges ON TABLE has that it has not
-        for (const auto& x: s.privs) {
+        for (const auto& x: s_privs) {
             uint32_t b = x.word == "all" ? (x.cols.empty() ? all_rights : acl_all_rights('c')) : priv_of_word(x.word);
             if (!b) return sql_error("42601", std::format("unrecognized privilege type \"{}\"", x.word));
             if (!x.cols.empty()) {
@@ -1105,7 +1108,7 @@ Expected<void> run_grant(Prepared& p)
                 continue;
             }
             if (b & ~all_rights) {
-                if (o.kind == 's' && s.object_kind == "table") {
+                if (o.kind == 's' && s.object_kind() == "table") {
                     b &= all_rights;
                     dropped = true;
                 }
@@ -1192,14 +1195,14 @@ Expected<void> run_grant(Prepared& p)
             }
             return got;
         };
-        const bool option_only = s.alter_op == "grant option";
+        const bool option_only = s.alter_op() == "grant option";
         bool changed = false;
         if (privs || cols.empty()) {
             const uint32_t want = warn_partial(privs);
             for (uint64_t g: grantees) {
                 if (grant) {
-                    if (s.grant_option && g == AclPublic) return sql_error("0LP01", "grant options can only be granted to roles");
-                    acl_add(acl, g, grantor, want, s.grant_option);
+                    if (s.grant_option() && g == AclPublic) return sql_error("0LP01", "grant options can only be granted to roles");
+                    acl_add(acl, g, grantor, want, s.grant_option());
                 }
                 else {
                     uint32_t had = 0;
@@ -1207,7 +1210,7 @@ Expected<void> run_grant(Prepared& p)
                         if (x.grantee == g && x.grantor == grantor) had = x.grants;
                     }
                     acl_del(acl, g, grantor, want, option_only);
-                    LOGOS_TRY_VOID(revoke_dependents(acl, g, had & want, owner, s.cascade, st));
+                    LOGOS_TRY_VOID(revoke_dependents(acl, g, had & want, owner, s.cascade(), st));
                 }
             }
             na.obj = acl;
@@ -1223,7 +1226,7 @@ Expected<void> run_grant(Prepared& p)
             const uint32_t want = warn_partial(b);
             auto& items = na.cols[at];
             for (uint64_t g: grantees) {
-                if (grant) acl_add(items, g, grantor, want, s.grant_option);
+                if (grant) acl_add(items, g, grantor, want, s.grant_option());
                 else acl_del(items, g, grantor, want, option_only);
             }
             changed = true;
@@ -1238,26 +1241,27 @@ Expected<void> run_default_privs(Prepared& p)
 {
     auto& e = *p.engine;
     auto& st = *e.st;
-    const Stmt& s = *p.stmt;
-    const Stmt& g = *s.inner;
-    const bool grant = g.kind == SK::grant_priv;
+    const GrantRef s(*p.stmt);   // B5c
+    const GrantRef g(*p.stmt->inner);   // B5c
+    const ast::SK g_kind = p.stmt->inner->kind;
+    const bool grant = g_kind == SK::grant_priv;
     const Who me = current_who(e);
     std::vector<uint64_t> roles;
-    if (s.names.empty()) roles.push_back(me.rid);
-    for (const auto& n: s.names) {
+    if (s.names().empty()) roles.push_back(me.rid);
+    for (const auto& n: s.names()) {
         LOGOS_TRY(auto r, role_of_spec(e, n));
         // H-R5: ExecAlterDefaultPrivilegesStmt's (has_privs_of_role).
         if (!has_privs_of(st, me, r.first)) return sql_error("42501", "permission denied to change default privileges");
         roles.push_back(r.first);
     }
-    const std::string& k = g.object_kind;
+    const std::string& k = g.object_kind();
     const char dk = k == "tables" ? 'r' : k == "sequences" ? 'S' : k == "types" ? 'T' : k == "schemas" ? 'n' : 'f';
     const char ak = dk == 'S' ? 's' : dk;
-    if (dk == 'n' && !s.schemas.empty()) {
+    if (dk == 'n' && !s.schemas().empty()) {
         return sql_error("0LP01", "cannot use IN SCHEMA clause when using GRANT/REVOKE ON SCHEMAS");
     }
     std::vector<uint64_t> schemas;
-    for (const auto& n: s.schemas) {
+    for (const auto& n: s.schemas()) {
         auto o = st.catalog().schema_oid(n);
         if (!o) return sql_error("3F000", std::format("schema \"{}\" does not exist", n));
         schemas.push_back(*o);
@@ -1265,7 +1269,7 @@ Expected<void> run_default_privs(Prepared& p)
     if (schemas.empty()) schemas.push_back(0);
     const uint32_t all_rights = acl_all_rights(ak);
     uint32_t privs = 0;
-    for (const auto& x: g.privs) {
+    for (const auto& x: g.privs()) {
         const uint32_t b = x.word == "all" ? all_rights : priv_of_word(x.word);
         if (!b) return sql_error("42601", std::format("unrecognized privilege type \"{}\"", x.word));
         if (b & ~all_rights) {
@@ -1274,7 +1278,7 @@ Expected<void> run_default_privs(Prepared& p)
         privs |= b;
     }
     std::vector<uint64_t> grantees;
-    for (const auto& n: g.values) {
+    for (const auto& n: g.values()) {
         if (n == "\x01public") {
             grantees.push_back(AclPublic);
             continue;
@@ -1292,8 +1296,8 @@ Expected<void> run_default_privs(Prepared& p)
             auto it = std::ranges::find_if(d, [&](const DefaultAcl& x) { return x.role == role && x.schema == sch && x.kind == dk; });
             std::vector<AclItem> acl = it != d.end() ? it->items : sch ? std::vector<AclItem>{} : acl_default(ak, role);
             for (uint64_t gr: grantees) {
-                if (grant) acl_add(acl, gr, role, privs, g.grant_option);
-                else acl_del(acl, gr, role, privs, g.alter_op == "grant option");
+                if (grant) acl_add(acl, gr, role, privs, g.grant_option());
+                else acl_del(acl, gr, role, privs, g.alter_op() == "grant option");
             }
             const bool none = sch ? acl.empty() : sorted(acl) == sorted(acl_default(ak, role));
             // H-R5: SetDefaultACL keeps it sorted (aclitemsort: grantee, grantor, rights by OID; PUBLIC's 0).
