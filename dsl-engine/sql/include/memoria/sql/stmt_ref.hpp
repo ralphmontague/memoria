@@ -28,7 +28,8 @@ namespace l2 {
 namespace code {
 inline constexpr uint64_t Utility = 0x300000000005Cull, Named = 0x300000000005Dull, Grant = 0x3000000000060ull,
                           TypeDef = 0x3000000000067ull, Attached = 0x3000000000068ull, Routine = 0x300000000006Cull,
-                          IndexStmt = 0x300000000006Full, ViewStmt = 0x3000000000071ull, TableStmt = 0x3000000000079ull;
+                          IndexStmt = 0x300000000006Full, ViewStmt = 0x3000000000071ull, TableStmt = 0x3000000000079ull,
+                          AlterStmt = 0x300000000007Aull;
 }
 }   // namespace l2
 
@@ -795,6 +796,22 @@ inline std::shared_ptr<ast::PartBoundDef> part_bound_value(Map b, const std::sha
 }
 }   // namespace l2
 
+namespace l2 {
+// B5g2, B5g3: a list of KeySpecs' columns (k 2) or INCLUDEs (k 3), their names.
+inline std::vector<std::vector<std::string>> key_lists_value(logos::writ::ArrayRef a, uint8_t k)
+{
+    std::vector<std::vector<std::string>> r(size_t(a.size()));
+    for (size_t i = 0; i < r.size(); i++) r[i] = NameRefs(seq(at(a, i), k)).strings();
+    return r;
+}
+inline std::vector<std::string> key_names_value(logos::writ::ArrayRef a)
+{
+    std::vector<std::string> r;
+    for (size_t i = 0; i < size_t(a.size()); i++) r.emplace_back(str(at(a, i), 1));
+    return r;
+}
+}   // namespace l2
+
 // M4 B5g2: CREATE TABLE, its AS, PARTITION OF and MATERIALIZED VIEW forms (lib/ir/l3.logos's
 // TableStmt); its query the Stmt's (`query`). The accessors are the ast::Stmt fields they
 // replace; lists come by value (expressions keeping the item's document): keep them in a
@@ -881,5 +898,99 @@ private:
     l2::Map m_;
     const std::shared_ptr<const void>* doc_;   // the statement's item's: its expressions keep it
 };
+
+// M4 B5g3: an ALTER TABLE's action (lib/ir/l3.logos's AlterStmt); several actions an ALTER
+// TABLE each, the first's `more` the rest. The accessors are the ast::Stmt fields they
+// replace; lists come by value (expressions keeping the item's document): keep them in a
+// local.
+class AlterRef {
+public:
+    AlterRef(const ast::Stmt& s) noexcept: m_(s.item.m), doc_(&s.item.doc) {}   // implicit: a statement's reading
+    void operator&() const = delete("an AlterRef is read, not kept");
+
+    TextRef name() const noexcept { return l2::str(m_, 1); }
+    TextRef schema() const noexcept { return l2::str(m_, 2); }
+    bool if_exists() const noexcept { return l2::has(m_, 3); }
+    bool only() const noexcept { return l2::has(m_, 4); }
+    bool matview() const noexcept { return l2::has(m_, 5); }
+    TextRef alter_op() const noexcept { return l2::str(m_, 6); }
+    TextRef alter_text() const noexcept { return l2::str(m_, 7); }
+    TextRef part_child_schema() const noexcept { return l2::str(m_, 8); }
+    TextRef part_child() const noexcept { return l2::str(m_, 9); }
+    std::shared_ptr<ast::PartBoundDef> part_bound() const
+    {
+        return l2::has(m_, 10) ? l2::part_bound_value(l2::child(m_, 10), *doc_) : nullptr;
+    }
+    TextRef part_detach() const noexcept { return l2::str(m_, 11); }
+    bool column_if() const noexcept { return l2::has(m_, 12); }
+    std::vector<ast::ColumnDef> columns() const { mine(); return l2::columns_value(l2::seq(m_, 13), *doc_); }
+    std::vector<std::vector<std::string>> unique_keys() const { mine(); return l2::key_lists_value(l2::seq(m_, 14), 2); }
+    std::vector<std::string> key_names() const { mine(); return l2::key_names_value(l2::seq(m_, 14)); }
+    std::vector<std::vector<std::string>> key_includes() const { mine(); return l2::key_lists_value(l2::seq(m_, 14), 3); }
+    std::vector<ast::CheckDef> checks() const { mine(); return l2::checks_value(l2::seq(m_, 15), *doc_); }
+    bool has_pk() const noexcept { return l2::has(m_, 16); }
+    std::vector<ast::FkDef> fkeys() const { mine(); return l2::fks_value(l2::seq(m_, 17)); }
+    TextRef constraint_text() const noexcept { return l2::str(m_, 18); }
+    bool not_valid() const noexcept { return l2::has(m_, 19); }
+    TextRef column() const noexcept { return l2::str(m_, 20); }
+    bool cascade() const noexcept { return l2::has(m_, 21); }
+    TextRef target() const noexcept { return l2::str(m_, 22); }
+    std::vector<std::pair<std::string, std::string>> reloptions() const { mine(); return l2::params_value(l2::seq(m_, 23)); }
+    ast::Pos reloptions_pos() const noexcept { return l2::num<uint32_t>(m_, 24, 0); }
+    ast::Pos column_pos() const noexcept { return l2::num<uint32_t>(m_, 25, 0); }
+    ast::Pos type_pos() const noexcept { return l2::num<uint32_t>(m_, 26, 0); }
+    ExprH using_expr() const { return ExprH::l2(*doc_, l2::held(m_, 27).ref()); }
+    ExprH default_() const { return ExprH::l2(*doc_, l2::held(m_, 28).ref()); }
+    char identity() const noexcept { return char(l2::num<uint8_t>(m_, 29, 0)); }
+    std::vector<ast::SeqOpt> seq() const { mine(); return l2::seq_opts_value(l2::seq(m_, 30)); }
+
+private:
+    void mine() const noexcept { assert(m_.schema_type_code() == l2::code::AlterStmt && "an AlterRef reads an AlterStmt item"); }
+    l2::Map m_;
+    const std::shared_ptr<const void>* doc_;   // the statement's item's: its expressions keep it
+};
+
+// B5g3: an ALTER TABLE action with its fields read from its item, the item dropped: for the
+// code that changes an action (a constraint's name chosen); L2Writer's seal_alter writes
+// it again. Its expressions keep the item's document.
+inline ast::Stmt alter_unsealed(const ast::Stmt& s)
+{
+    const AlterRef a(s);
+    ast::Stmt r = s;
+    r.item = {};
+    r.name = a.name();
+    r.schema = a.schema();
+    r.if_exists = a.if_exists();
+    r.only = a.only();
+    r.matview = a.matview();
+    r.alter_op = a.alter_op();
+    r.alter_text = a.alter_text();
+    r.part_child_schema = a.part_child_schema();
+    r.part_child = a.part_child();
+    r.part_bound = a.part_bound();
+    r.part_detach = a.part_detach();
+    r.column_if = a.column_if();
+    r.columns = a.columns();
+    r.unique_keys = a.unique_keys();
+    r.key_names = a.key_names();
+    r.key_includes = a.key_includes();
+    r.checks = a.checks();
+    r.has_pk = a.has_pk();
+    r.fkeys = a.fkeys();
+    r.constraint_text = a.constraint_text();
+    r.not_valid = a.not_valid();
+    r.column = a.column();
+    r.cascade = a.cascade();
+    r.target = a.target();
+    r.reloptions = a.reloptions();
+    r.reloptions_pos = a.reloptions_pos();
+    r.column_pos = a.column_pos();
+    r.type_pos = a.type_pos();
+    r.using_expr = a.using_expr();
+    r.default_ = a.default_();
+    r.identity = a.identity();
+    r.seq = a.seq();
+    return r;
+}
 
 }   // namespace memoria::sql

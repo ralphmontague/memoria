@@ -856,8 +856,8 @@ bool temp_only(const Storage& st, const Stmt& s, bool writes_sequences)
             const DmlRef d(s);
             return temp_rel(std::string(d.schema()), std::string(d.name()));
         }
-        case SK::alter_table:
-            return temp_rel(s.schema, s.name);
+        case SK::alter_table:   // B5g3
+            return temp_rel(std::string(AlterRef(s).schema()), std::string(AlterRef(s).name()));
         case SK::rename: case SK::alter_sequence:   // B5b
             return temp_rel(std::string(NamedRef(s).schema()), std::string(NamedRef(s).name()));
         case SK::copy:
@@ -955,7 +955,8 @@ std::string write_word(const Stmt& s)
         case SK::drop_function: return RoutineRef(s).object_kind() == "procedure" ? "DROP PROCEDURE" : RoutineRef(s).object_kind() == "routine" ? "DROP ROUTINE" : "DROP FUNCTION";
         case SK::alter_function: return RoutineRef(s).object_kind() == "procedure" ? "ALTER PROCEDURE" : RoutineRef(s).object_kind() == "routine" ? "ALTER ROUTINE" : "ALTER FUNCTION";
         case SK::rename: return NamedRef(s).object_kind() == "materialized view" ? "ALTER MATERIALIZED VIEW" : "ALTER TABLE";
-        default: return s.matview ? "ALTER MATERIALIZED VIEW" : "ALTER TABLE";
+        case SK::alter_table: return AlterRef(s).matview() ? "ALTER MATERIALIZED VIEW" : "ALTER TABLE";   // B5g3
+        default: return "ALTER TABLE";
     }
 }
 

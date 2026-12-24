@@ -303,8 +303,8 @@ Expected<void> ownership_checks(Prepared& p)
             return rel(std::string(NamedRef(s).schema()), std::string(NamedRef(s).name()));
         case SK::drop_trigger: case SK::alter_trigger:   // B5e1
             return rel(std::string(AttachedRef(s).schema()), std::string(AttachedRef(s).name()));
-        case SK::alter_table:
-            return rel(s.schema, s.name);
+        case SK::alter_table:   // B5g3
+            return rel(std::string(AlterRef(s).schema()), std::string(AlterRef(s).name()));
         case SK::create_index:   // B5f
             return rel(std::string(IndexRef(s).table_schema()), std::string(IndexRef(s).table()));
         case SK::drop_type: {   // B5d
@@ -1664,8 +1664,8 @@ Expected<void> creation_checks(Prepared& p)
             if (!rid || has(rid, 'r', priv::trigger)) return {};
             return sql_error("42501", std::format("permission denied for {} {}", what, a.name()));
         }
-        case SK::alter_table:
-            for (const auto& fk: s.fkeys) { LOGOS_TRY_VOID(references(fk)); }
+        case SK::alter_table:   // B5g3
+            for (const auto& fk: AlterRef(s).fkeys()) { LOGOS_TRY_VOID(references(fk)); }
             return {};
         default: return {};
     }

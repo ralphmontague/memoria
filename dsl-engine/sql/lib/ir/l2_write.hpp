@@ -1206,6 +1206,92 @@ public:
         return x;
     }
 
+    // M4 B5g3: an ALTER TABLE's action as written (its `more`, the other actions, not).
+    std::optional<l2w::AlterStmt> alter_stmt(const ast::Stmt& s)
+    {
+        logos::writ::WritCtr& d = doc_->ctr;
+        L2_LET(x, l2w::AlterStmt::make(d));
+        auto flag = [&](bool b, auto set) -> bool { return !b || bool((x.*set)(uint8_t(1))); };
+        auto text = [&](const std::string& v, auto set) -> bool { return v.empty() || bool((x.*set)(std::string_view(v))); };
+        auto at = [&](ast::Pos v, auto set) -> bool { return !v || bool((x.*set)(uint32_t(v))); };
+        L2_TRY(text(s.name, &l2w::AlterStmt::set_name));
+        L2_TRY(text(s.schema, &l2w::AlterStmt::set_schema_name));
+        L2_TRY(flag(s.if_exists, &l2w::AlterStmt::set_if_exists));
+        L2_TRY(flag(s.only, &l2w::AlterStmt::set_only));
+        L2_TRY(flag(s.matview, &l2w::AlterStmt::set_matview));
+        L2_TRY(text(s.alter_op, &l2w::AlterStmt::set_alter_op));
+        L2_TRY(text(s.alter_text, &l2w::AlterStmt::set_alter_text));
+        L2_TRY(text(s.part_child_schema, &l2w::AlterStmt::set_part_child_schema));
+        L2_TRY(text(s.part_child, &l2w::AlterStmt::set_part_child));
+        if (s.part_bound) {
+            L2_LET(y, bound_spec(*s.part_bound));
+            L2_TRY(x.set_part_bound(y));
+        }
+        L2_TRY(text(s.part_detach, &l2w::AlterStmt::set_part_detach));
+        L2_TRY(flag(s.column_if, &l2w::AlterStmt::set_column_if));
+        if (!s.columns.empty()) {
+            L2_LET(cs, logos::idl::Seq<l2w::ColumnSpec>::make(d, s.columns.size()));
+            for (const auto& c: s.columns) {
+                L2_LET(y, column(c));
+                L2_TRY(cs.push_back(y));
+            }
+            L2_TRY(x.set_columns(cs));
+        }
+        if (!s.unique_keys.empty()) {
+            L2_LET(ks, logos::idl::Seq<l2w::KeySpec>::make(d, s.unique_keys.size()));
+            for (size_t k = 0; k < s.unique_keys.size(); k++) {
+                L2_LET(y, key_spec(k < s.key_names.size() ? s.key_names[k] : std::string(), s.unique_keys[k],
+                                   k < s.key_includes.size() ? &s.key_includes[k] : nullptr));
+                L2_TRY(ks.push_back(y));
+            }
+            L2_TRY(x.set_unique_keys(ks));
+        }
+        if (!s.checks.empty()) {
+            L2_LET(cs, logos::idl::Seq<l2w::CheckSpec>::make(d, s.checks.size()));
+            for (const auto& c: s.checks) {
+                L2_LET(y, check(c));
+                L2_TRY(cs.push_back(y));
+            }
+            L2_TRY(x.set_checks(cs));
+        }
+        L2_TRY(flag(s.has_pk, &l2w::AlterStmt::set_has_pk));
+        if (!s.fkeys.empty()) {
+            L2_LET(fs, logos::idl::Seq<l2w::FkSpec>::make(d, s.fkeys.size()));
+            for (const auto& f: s.fkeys) {
+                L2_LET(y, fk_spec(f));
+                L2_TRY(fs.push_back(y));
+            }
+            L2_TRY(x.set_fkeys(fs));
+        }
+        L2_TRY(text(s.constraint_text, &l2w::AlterStmt::set_constraint_text));
+        L2_TRY(flag(s.not_valid, &l2w::AlterStmt::set_not_valid));
+        L2_TRY(text(s.column, &l2w::AlterStmt::set_column));
+        L2_TRY(flag(s.cascade, &l2w::AlterStmt::set_cascade));
+        L2_TRY(text(s.target, &l2w::AlterStmt::set_target));
+        if (!s.reloptions.empty()) {
+            L2_LET(ps, logos::idl::Seq<l2w::Param>::make(d, s.reloptions.size()));
+            for (const auto& [k, v]: s.reloptions) {
+                L2_LET(o, l2w::Param::make(d));
+                L2_TRY(o.set_name(k));
+                L2_TRY(o.set_value(v));
+                L2_TRY(ps.push_back(o));
+            }
+            L2_TRY(x.set_reloptions(ps));
+        }
+        L2_TRY(at(s.reloptions_pos, &l2w::AlterStmt::set_reloptions_pos));
+        L2_TRY(at(s.column_pos, &l2w::AlterStmt::set_column_pos));
+        L2_TRY(at(s.type_pos, &l2w::AlterStmt::set_type_pos));
+        L2_TRY(opt(x.idl_map_, 27, s.using_expr));
+        L2_TRY(opt(x.idl_map_, 28, s.default_));
+        if (s.identity) { L2_TRY(x.set_identity(uint8_t(s.identity))); }
+        if (!s.seq.empty()) {
+            L2_LET(os, seq_opts(s.seq));
+            L2_TRY(x.set_seq(os));
+        }
+        L2_TRY(at(s.pos, &l2w::AlterStmt::set_pos));
+        return x;
+    }
+
     // M4 B5g2: CREATE TABLE as written (its AS, PARTITION OF, MATERIALIZED VIEW forms), its
     // query not (the Stmt's).
     std::optional<l2w::TableStmt> table_stmt(const ast::Stmt& s)
@@ -1982,6 +2068,47 @@ inline ExprH make_node(ast::Expr&& e)
     L2Writer w;
     w.exchange(L2Writer::fresh(256));
     return w.finish(std::move(e));
+}
+
+// M4 B5g3: an ALTER TABLE action's AST fields, its item made (the parse's seal, seal_alter).
+inline void clear_alter_fields(ast::Stmt& s)
+{
+    s.name.clear();
+    s.schema.clear();
+    s.if_exists = s.only = s.matview = s.column_if = s.has_pk = s.not_valid = s.cascade = false;
+    s.alter_op.clear();
+    s.alter_text.clear();
+    s.part_child_schema.clear();
+    s.part_child.clear();
+    s.part_bound = nullptr;
+    s.part_detach.clear();
+    s.columns.clear();
+    s.unique_keys.clear();
+    s.key_names.clear();
+    s.key_includes.clear();
+    s.checks.clear();
+    s.fkeys.clear();
+    s.constraint_text.clear();
+    s.column.clear();
+    s.target.clear();
+    s.reloptions.clear();
+    s.reloptions_pos = s.column_pos = s.type_pos = {};
+    s.using_expr = nullptr;
+    s.default_ = nullptr;
+    s.identity = {};
+    s.seq.clear();
+}
+
+// M4 B5g3: an ALTER TABLE action made or changed by the engine (alter_unsealed's) written
+// as its item, in a document of its own.
+inline void seal_alter(ast::Stmt& s)
+{
+    L2Writer w;
+    w.exchange(L2Writer::fresh(512));
+    auto u = w.alter_stmt(s);
+    if (!u) std::terminate();   // out of memory
+    s.item = StmtH{u->idl_map_.borrow(), w.document()};
+    clear_alter_fields(s);
 }
 
 }   // namespace memoria::sql

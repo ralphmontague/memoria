@@ -214,6 +214,21 @@ struct Roots {
             exprs(IndexRef(s).index_exprs());
             expr(IndexRef(s).where());
         }
+        if (s.kind == ast::SK::alter_table) {   // B5g3
+            const AlterRef a(s);
+            for (const auto& c: a.columns()) {
+                expr(c.default_);
+                expr(c.generated);
+            }
+            for (const auto& c: a.checks()) expr(c.expr);
+            expr(a.using_expr());
+            expr(a.default_());
+            if (const auto b = a.part_bound()) {
+                exprs(b->values);
+                exprs(b->lower);
+                exprs(b->upper);
+            }
+        }
         if (s.kind == ast::SK::create_table) {   // B5g2
             const CreateTableRef t(s);
             for (const auto& c: t.columns()) {
@@ -2485,4 +2500,148 @@ TEST_CASE("sql l2: B5g2, CreateTableRef reads a CREATE TABLE", "[sql][l2]")
     const CreateTableRef e(*(*parsed)[5]);
     CHECK(e.exec_name() == "pq");
     CHECK(e.args().size() == 2);
+}
+
+// B5g3: an ALTER TABLE action is an AlterStmt item (several: the first's `more` the rest);
+// AlterRef reads it.
+static_assert(!Addressable<AlterRef>);
+
+TEST_CASE("sql l2: B5g3, every ALTER TABLE action of the regression inputs an AlterStmt item", "[sql][l2]")
+{
+    static_assert(l2::code::AlterStmt == ir::l3::AlterStmt::idl_code, "AlterRef's L2 code is lib/ir/l3.logos's");
+    size_t actions = 0, several = 0;
+    std::map<std::string, size_t> ops;
+    std::map<std::string, std::string> broken;
+    std::function<void(const ast::Stmt&, const std::string&)> check = [&](const ast::Stmt& s, const std::string& where) {
+        for (const auto& m: s.more) {
+            if (m) check(*m, where);   // the other actions, CREATE SCHEMA's
+        }
+        if (s.kind != ast::SK::alter_table) return;
+        actions++;
+        if (!s.item || s.item.m.schema_type_code() != l2::code::AlterStmt) {
+            broken.try_emplace("not an item", where);
+            return;
+        }
+        const AlterRef a(s);
+        ops[std::string(a.alter_op())]++;
+        if (a.alter_op().empty() || a.name().empty()) broken.try_emplace("no action or table", where);
+        if (!s.more.empty()) {
+            several++;
+            if (a.alter_text().empty()) broken.try_emplace("several actions, no text of each", where);
+        }
+        if (a.unique_keys().size() != a.key_names().size()) broken.try_emplace("keys and names not parallel", where);
+        if ((a.alter_op() == "type") != (a.columns().size() == 1 && !a.column().empty() && a.alter_op() == "type")) {
+            broken.try_emplace("ALTER COLUMN TYPE without its column", where);
+        }
+        if (!s.name.empty() || !s.alter_op.empty() || !s.column.empty() || !s.columns.empty() || !s.checks.empty() || !s.fkeys.empty()
+            || s.default_ || s.using_expr || s.part_bound || !s.target.empty()) {
+            broken.try_emplace("AST fields kept", where);
+        }
+    };
+    for (const auto& f: std::filesystem::directory_iterator(MEMORIA_PGDIFF_INPUTS)) {
+        if (f.path().extension() != ".sql") continue;
+        std::ifstream in(f.path());
+        std::stringstream ss;
+        ss << in.rdbuf();
+        for (const auto& st: sql_corpus::statements(ss.str())) {
+            auto parsed = parse_sql(st);
+            if (!parsed) continue;
+            for (const auto& s: *parsed) {
+                if (s) check(*s, f.path().filename().string() + ": " + st);
+            }
+        }
+    }
+    std::string bad;
+    for (const auto& [why, st]: broken) bad += "\n  " + why + ": " + st.substr(0, 200);
+    INFO("broken:" << bad);
+    CHECK(broken.empty());
+    CHECK(actions > 1000);
+    CHECK(ops.size() > 20);
+    std::string kinds;
+    for (const auto& [k, n]: ops) kinds += std::format(" {}:{}", k, n);
+    WARN("sql l2 B5g3: " << actions << " ALTER TABLE actions (" << several << " heads of several), every one an AlterStmt item;" << kinds);
+}
+
+TEST_CASE("sql l2: B5g3, AlterRef reads ALTER TABLE's actions", "[sql][l2]")
+{
+    auto parsed = parse_sql("ALTER TABLE IF EXISTS ONLY s.t ADD COLUMN IF NOT EXISTS c int DEFAULT 1 CHECK (c > 0), "
+                            "ALTER COLUMN d TYPE bigint USING d::bigint, ALTER COLUMN e SET DEFAULT 2, "
+                            "ADD CONSTRAINT k UNIQUE (a) INCLUDE (b), ADD CONSTRAINT f FOREIGN KEY (a) REFERENCES p NOT VALID, "
+                            "DROP CONSTRAINT g CASCADE, ALTER COLUMN h ADD GENERATED ALWAYS AS IDENTITY (START WITH 5), "
+                            "SET (fillfactor = 50);\n"
+                            "ALTER TABLE p ATTACH PARTITION q FOR VALUES IN (1, 2);\n"
+                            "ALTER TABLE p DETACH PARTITION q CONCURRENTLY;\n"
+                            "ALTER MATERIALIZED VIEW m RENAME COLUMN a TO b");
+    if (!parsed) FAIL(sql_message(parsed.error()));
+    REQUIRE(parsed->size() == 4);
+    const auto& head = *(*parsed)[0];
+    REQUIRE(head.more.size() == 7);
+    const AlterRef add(head);
+    CHECK(add.name() == "t");
+    CHECK(add.schema() == "s");
+    CHECK(add.if_exists());
+    CHECK(add.only());
+    CHECK(add.alter_op() == "add");
+    CHECK(add.column_if());
+    REQUIRE(add.columns().size() == 1);
+    CHECK(add.columns()[0].default_);
+    CHECK(add.checks().size() == 1);
+    CHECK(add.alter_text().starts_with("ALTER TABLE s.t ADD COLUMN"));
+    const AlterRef ty(*head.more[0]);
+    CHECK(ty.alter_op() == "type");
+    CHECK(ty.column() == "d");
+    CHECK(ty.using_expr());
+    CHECK(ty.type_pos() > 0);
+    CHECK(ty.column_pos() > 0);
+    CHECK(ty.name() == "t");
+    const AlterRef df(*head.more[1]);
+    CHECK(df.alter_op() == "default");
+    CHECK(df.default_());
+    const AlterRef uk(*head.more[2]);
+    CHECK(uk.alter_op() == "add_constraint");
+    CHECK(uk.unique_keys() == std::vector<std::vector<std::string>>{{"a"}});
+    CHECK(uk.key_names() == std::vector<std::string>{"k"});
+    CHECK(uk.key_includes() == std::vector<std::vector<std::string>>{{"b"}});
+    CHECK(uk.constraint_text() == "UNIQUE (a) INCLUDE (b)");
+    const AlterRef fk(*head.more[3]);
+    REQUIRE(fk.fkeys().size() == 1);
+    CHECK(fk.fkeys()[0].table == "p");
+    CHECK(fk.fkeys()[0].not_valid);   // (the key's attribute, as the parse reads it)
+    const AlterRef dc(*head.more[4]);
+    CHECK(dc.alter_op() == "drop_constraint");
+    CHECK(dc.column() == "g");
+    CHECK(dc.cascade());
+    const AlterRef id(*head.more[5]);
+    CHECK(id.alter_op() == "identity_add");
+    CHECK(id.identity() == 'a');
+    CHECK(id.seq().size() == 1);
+    const AlterRef ro(*head.more[6]);
+    CHECK(ro.alter_op() == "set_reloptions");
+    CHECK(ro.reloptions() == std::vector<std::pair<std::string, std::string>>{{"fillfactor", "50"}});
+
+    const AlterRef at(*(*parsed)[1]);
+    CHECK(at.alter_op() == "attach");
+    CHECK(at.part_child() == "q");
+    const auto b = at.part_bound();
+    REQUIRE(b);
+    CHECK(b->kind == 'l');
+    CHECK(b->values.size() == 2);
+    const AlterRef de(*(*parsed)[2]);
+    CHECK(de.alter_op() == "detach");
+    CHECK(de.part_detach() == "concurrently");
+    const AlterRef mv(*(*parsed)[3]);
+    CHECK(mv.matview());
+    CHECK(mv.alter_op() == "rename");
+    CHECK(mv.column() == "a");
+    CHECK(mv.target() == "b");
+
+    // An action changed by the engine: its fields out, written again.
+    ast::Stmt u = alter_unsealed(*head.more[2]);
+    CHECK(!u.item);
+    CHECK(u.key_names == std::vector<std::string>{"k"});
+    u.key_names = {"k2"};
+    seal_alter(u);
+    CHECK(AlterRef(u).key_names() == std::vector<std::string>{"k2"});
+    CHECK(AlterRef(u).key_includes() == std::vector<std::vector<std::string>>{{"b"}});
+    CHECK(u.key_names.empty());
 }

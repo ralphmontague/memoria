@@ -1282,11 +1282,12 @@ Expected<void> relink_keys(Storage& st, const Table& t, const std::string& befor
 // ATT_PARTITIONED_TABLE).
 Expected<std::shared_ptr<const Table>> partition_command_target(Storage& st, const std::string& key, const Stmt& s)
 {
+    const AlterRef ar(s);   // B5g3
     auto t = st.catalog().table(key);
     if (t && t->part_spec) return std::shared_ptr<const Table>(t);
     const char* kind = !t ? "views" : t->matview() ? "materialized views" : "tables";
-    return sql_error_detail("42809", std::format("ALTER action {} PARTITION cannot be performed on relation \"{}\"", s.alter_op == "attach" ? "ATTACH" : "DETACH",
-                                                 t ? t->name : s.name),
+    return sql_error_detail("42809", std::format("ALTER action {} PARTITION cannot be performed on relation \"{}\"", ar.alter_op() == "attach" ? "ATTACH" : "DETACH",
+                                                 t ? t->name : ar.name()),
                             std::format("This operation is not supported for {}.", kind));
 }
 
@@ -1297,18 +1298,20 @@ Expected<void> attach_partition(Prepared& p, Ctx& ctx, const std::string& pkey)
 {
     auto& st = storage_of(*ctx.st);
     const Stmt& s = *p.stmt;
+    const AlterRef ar(s);   // B5g3
+    const auto ar_part_bound = ar.part_bound();
     LOGOS_TRY(auto parent, partition_command_target(st, pkey, s));
     LOGOS_TRY_VOID(must_own(*p.engine, parent->oid, "table", parent->name));
-    const auto ckey = st.catalog().resolve(s.part_child_schema, s.part_child);
+    const auto ckey = st.catalog().resolve(ar.part_child_schema(), ar.part_child());
     auto child = ckey.empty() ? nullptr : st.catalog().table(ckey);
     // N-R6: ATTACH of a view, a materialized view (ATSimplePermissions' words).
     auto not_attachable = [&](const std::string& name, const char* kind) {
-        return sql_error_detail("42809", std::format("ALTER action {} PARTITION cannot be performed on relation \"{}\"", s.alter_op == "attach" ? "ATTACH" : "DETACH", name),
+        return sql_error_detail("42809", std::format("ALTER action {} PARTITION cannot be performed on relation \"{}\"", ar.alter_op() == "attach" ? "ATTACH" : "DETACH", name),
                                 std::format("This operation is not supported for {}.", kind));
     };
     if (!child) {
-        if (!ckey.empty() && st.catalog().view(ckey)) return not_attachable(s.part_child, "views");
-        return sql_error("42P01", std::format("relation \"{}\" does not exist", SessionCatalog::shown(s.part_child_schema, s.part_child)));
+        if (!ckey.empty() && st.catalog().view(ckey)) return not_attachable(ar.part_child(), "views");
+        return sql_error("42P01", std::format("relation \"{}\" does not exist", SessionCatalog::shown(ar.part_child_schema(), ar.part_child())));
     }
     if (child->matview()) return not_attachable(child->name, "materialized views");
     LOGOS_TRY_VOID(must_own(*p.engine, child->oid, "table", child->name));
@@ -1357,7 +1360,7 @@ Expected<void> attach_partition(Prepared& p, Ctx& ctx, const std::string& pkey)
     LOGOS_TRY(auto tree, partition_tree(st, parent->oid));
     if (!tree) return sql_error("XX000", "a partitioned table without its tree");
     const PartNode& node = *tree->nodes.at(parent->oid);
-    LOGOS_TRY(const std::string bound_sql, partition_bound_checked(st, ctx, *tree, node, *s.part_bound, child->name));
+    LOGOS_TRY(const std::string bound_sql, partition_bound_checked(st, ctx, *tree, node, *ar_part_bound, child->name));
     // MergeAttributesIntoExisting
     for (const auto& pc: parent->cols) {
         const int ci = child->find(pc.name);
@@ -1461,7 +1464,7 @@ Expected<void> attach_partition(Prepared& p, Ctx& ctx, const std::string& pkey)
         }));
         if (bad) return sql_error("23514", std::format("partition constraint of relation \"{}\" is violated by some row", lf->name));
     }
-    if (s.part_bound->kind != 'd' && node.def >= 0) {
+    if (ar_part_bound->kind != 'd' && node.def >= 0) {
         const std::string dname = child_name(st, node.children[size_t(node.def)]);
         auto def = st.catalog().table(node.children[size_t(node.def)].key);
         bool bad = false;
@@ -1490,18 +1493,19 @@ Expected<void> detach_partition(Prepared& p, Ctx& ctx, const std::string& pkey)
 {
     auto& st = storage_of(*ctx.st);
     const Stmt& s = *p.stmt;
+    const AlterRef ar(s);   // B5g3
     LOGOS_TRY(auto parent, partition_command_target(st, pkey, s));
     LOGOS_TRY_VOID(must_own(*p.engine, parent->oid, "table", parent->name));
-    const auto ckey = st.catalog().resolve(s.part_child_schema, s.part_child);
+    const auto ckey = st.catalog().resolve(ar.part_child_schema(), ar.part_child());
     auto child = ckey.empty() ? nullptr : st.catalog().table(ckey);
-    if (!child) return sql_error("42P01", std::format("relation \"{}\" does not exist", SessionCatalog::shown(s.part_child_schema, s.part_child)));
+    if (!child) return sql_error("42P01", std::format("relation \"{}\" does not exist", SessionCatalog::shown(ar.part_child_schema(), ar.part_child())));
     if (child->part_parent != parent->oid) {
         return sql_error("42P01", std::format("relation \"{}\" is not a partition of relation \"{}\"", child->name, parent->name));
     }
-    if (s.part_detach == "finalize") {
+    if (ar.part_detach() == "finalize") {
         return sql_error_detail("55000", std::format("cannot complete detaching partition \"{}\"", child->name), "There's no pending concurrent detach.");
     }
-    if (s.part_detach == "concurrently") {
+    if (ar.part_detach() == "concurrently") {
         if (st.in_transaction() || p.engine->implicit_block) {
             return sql_error("25001", "ALTER TABLE ... DETACH CONCURRENTLY cannot run inside a transaction block");
         }
@@ -1550,6 +1554,12 @@ Expected<void> alter_partition(Prepared& p, const std::string& key, Ctx& ctx)
 {
     auto& st = *p.engine->st;
     const Stmt& s = *p.stmt;
+    const AlterRef ar(s);   // B5g3
+    const auto ar_default_ = ar.default_();
+    const auto ar_unique_keys = ar.unique_keys();
+    const auto ar_checks = ar.checks();
+    const auto ar_key_names = ar.key_names();
+    const auto ar_fkeys = ar.fkeys();
     auto pv = st.catalog().table(key);
     const std::string name = pv->name;
     const uint64_t oid = pv->oid;
@@ -1605,17 +1615,17 @@ Expected<void> alter_partition(Prepared& p, const std::string& key, Ctx& ctx)
         }
         return {};
     };
-    const bool own_check = std::ranges::find(checks, s.column, &ast::CheckDef::name) != checks.end();
-    const bool inh_check = std::ranges::find(inherited, s.column, &ast::CheckDef::name) != inherited.end();
-    const std::string& o = s.alter_op;
+    const bool own_check = std::ranges::find(checks, ar.column(), &ast::CheckDef::name) != checks.end();
+    const bool inh_check = std::ranges::find(inherited, ar.column(), &ast::CheckDef::name) != inherited.end();
+    const std::string& o = ar.alter_op();
     if (o == "default") {
-        LOGOS_TRY(const size_t i, column(s.column));
+        LOGOS_TRY(const size_t i, column(ar.column()));
         const auto& col = root->cols[i];
         if (col.identity || col.generated) {
-            return sql_error("42601", std::format("column \"{}\" of relation \"{}\" is {} column", s.column, name,
+            return sql_error("42601", std::format("column \"{}\" of relation \"{}\" is {} column", ar.column(), name,
                                                   col.identity ? "an identity" : "a generated"));
         }
-        ExprH d = s.default_;
+        ExprH d = ar_default_;
         if (d) {
             std::vector<SqlType> pts;
             Binder b(st, p.plan_pool, pts);
@@ -1632,7 +1642,7 @@ Expected<void> alter_partition(Prepared& p, const std::string& key, Ctx& ctx)
         own_col(i).default_ = d;
     }
     else if (o == "set_not_null") {
-        LOGOS_TRY(const size_t i, column(s.column));
+        LOGOS_TRY(const size_t i, column(ar.column()));
         auto& c = own_col(i);
         if (!c.not_null) {
             bool null = false;
@@ -1643,34 +1653,35 @@ Expected<void> alter_partition(Prepared& p, const std::string& key, Ctx& ctx)
                 return !null;
             }));
             if (null) {
-                return sql_error("23502", std::format("column \"{}\" of relation \"{}\" contains null values", s.column,
+                return sql_error("23502", std::format("column \"{}\" of relation \"{}\" contains null values", ar.column(),
                                                       row_relation(st, *pv, failing, ctx)));
             }
             c.not_null = true;
         }
     }
     else if (o == "drop_not_null") {
-        LOGOS_TRY(const size_t i, column(s.column));
-        if (parent_nn(i)) return sql_error("42P16", std::format("column \"{}\" is marked NOT NULL in parent table", s.column));
+        LOGOS_TRY(const size_t i, column(ar.column()));
+        if (parent_nn(i)) return sql_error("42P16", std::format("column \"{}\" is marked NOT NULL in parent table", ar.column()));
         own_col(i).not_null = false;
     }
-    else if (o == "add_constraint" && !s.unique_keys.empty()) {
+    else if (o == "add_constraint" && !ar_unique_keys.empty()) {
         // P1c2b: its own key (ATExecAddIndexConstraint of a partition): named
         // as a table's, its rows checked; a partitioned partition's in its
         // partitions (ONLY: none, invalid).
-        if (s.unique_keys.size() != 1 || !s.checks.empty()) return sql_error("42601", "ADD CONSTRAINT adds one constraint");
-        const bool pk = s.has_pk;
+        if (ar_unique_keys.size() != 1 || !ar_checks.empty()) return sql_error("42601", "ADD CONSTRAINT adds one constraint");
+        const bool pk = ar.has_pk();
         std::vector<int> kcols;
         PartKeySql d{{}, {}, pk};
         ColNames joined;
-        for (const auto& c: s.unique_keys[0]) {
+        for (const auto& c: ar_unique_keys[0]) {
             const int i = root->find(c);
             if (i < 0) return sql_error("42703", std::format("column \"{}\" named in key does not exist", c));
             kcols.push_back(i);
             d.cols.push_back(root->cols[size_t(i)].name);
             joined.add(d.cols.back());
         }
-        if (const auto* inc = key_include(s, 0)) {   // PB4
+        const auto ar_key_includes = ar.key_includes();   // (kept: key_include points into it)
+        if (const auto* inc = key_include(ar_key_includes, 0)) {   // PB4
             for (const auto& c: *inc) {
                 const int i = root->find(c);
                 if (i < 0) return sql_error("42703", std::format("column \"{}\" named in key does not exist", c));
@@ -1681,7 +1692,7 @@ Expected<void> alter_partition(Prepared& p, const std::string& key, Ctx& ctx)
         if (pk && std::ranges::any_of(pv->uniques, [](const UniqueKey& u) { return !u.index && u.primary; })) {
             return sql_error("42P16", std::format("multiple primary keys for table \"{}\" are not allowed", name));
         }
-        d.name = s.key_names.empty() ? std::string() : s.key_names[0];
+        d.name = ar_key_names.empty() ? std::string() : ar_key_names[0];
         if (!d.name.empty() && name_taken(st, pv->schema, d.name)) return sql_error("42P07", std::format("relation \"{}\" already exists", d.name));
         if (d.name.empty()) {
             d.name = choose_name(name, pk ? std::string_view{} : std::string_view(joined), pk ? "pkey" : "key",
@@ -1711,17 +1722,17 @@ Expected<void> alter_partition(Prepared& p, const std::string& key, Ctx& ctx)
         if (!pv->part_spec) return {};
         LOGOS_TRY(auto parts, partition_keys_of(st, *pv));
         bool valid = parts.empty();
-        if (!s.only && !parts.empty()) { LOGOS_TRY(valid, key_partitions(st, *st.catalog().table(key), d.name)); }
+        if (!ar.only() && !parts.empty()) { LOGOS_TRY(valid, key_partitions(st, *st.catalog().table(key), d.name)); }
         if (!valid) { LOGOS_TRY_VOID(st.set_key_tree(key, d.name, {}, false, true)); }
         return {};
     }
-    else if (o == "add_constraint" && !s.fkeys.empty()) {
+    else if (o == "add_constraint" && !ar_fkeys.empty()) {
         // P1c4a: a partition's own foreign key (a partitioned one's cloned below).
-        return create_fkeys(st, key, s.fkeys, true, ctx, s.only);
+        return create_fkeys(st, key, ar_fkeys, true, ctx, ar.only());
     }
     else if (o == "add_constraint") {
-        if (s.checks.empty()) return sql_error("0A000", "this form of ADD CONSTRAINT is not supported on a partition");
-        const auto& k = s.checks[0];
+        if (ar_checks.empty()) return sql_error("0A000", "this form of ADD CONSTRAINT is not supported on a partition");
+        const auto& k = ar_checks[0];
         if (expr_has_subquery(*k.expr)) return sql_error("0A000", "cannot use subquery in check constraint");
         Table names = *root;
         names.checks.clear();
@@ -1731,29 +1742,29 @@ Expected<void> alter_partition(Prepared& p, const std::string& key, Ctx& ctx)
         if (std::ranges::any_of(names.checks, [&](const Table::Check& c) { return c.name == cname; })) {
             return sql_error("42710", std::format("constraint \"{}\" for relation \"{}\" already exists", cname, name));
         }
-        if (!s.not_valid) { LOGOS_TRY_VOID(check_failing(*k.expr, cname)); }
+        if (!ar.not_valid()) { LOGOS_TRY_VOID(check_failing(*k.expr, cname)); }
         else {
             std::vector<SqlType> pts;
             Binder b(st, p.plan_pool, pts);
             LOGOS_TRY_VOID(b.bind_check_over(*k.expr, *root));
         }
-        checks.push_back(ast::CheckDef{cname, k.expr, s.not_valid});
+        checks.push_back(ast::CheckDef{cname, k.expr, ar.not_valid()});
     }
     else if ((o == "drop_constraint" || o == "validate_constraint" || o == "rename_constraint" || o == "alter_constraint"
               || o == "alter_constraint_inherit")
-             && std::ranges::find(pv->fkeys, s.column, &ForeignKey::name) != pv->fkeys.end()) {
+             && std::ranges::find(pv->fkeys, ar.column(), &ForeignKey::name) != pv->fkeys.end()) {
         return alter_constraint(p, key, ctx);   // P1c4a: a partition's foreign keys (its own, its clones)
     }
     else if (o == "drop_constraint" || o == "validate_constraint" || o == "rename_constraint") {
         // A NOT NULL of its own: <partition>_<column>_not_null.
         int nn = -1;
         for (size_t i = 0; i < root->cols.size(); i++) {
-            if (s.column == std::format("{}_{}_not_null", name, root->cols[i].name)) nn = int(i);
+            if (ar.column() == std::format("{}_{}_not_null", name, root->cols[i].name)) nn = int(i);
         }
-        const UniqueKey* uk = key_of_name(*pv, s.column);
+        const UniqueKey* uk = key_of_name(*pv, ar.column());
         if (nn >= 0 && o == "drop_constraint") {
             if (parent_nn(size_t(nn))) {
-                return sql_error("42P16", std::format("cannot drop inherited constraint \"{}\" of relation \"{}\"", s.column, name));
+                return sql_error("42P16", std::format("cannot drop inherited constraint \"{}\" of relation \"{}\"", ar.column(), name));
             }
             own_col(size_t(nn)).not_null = false;
         }
@@ -1763,29 +1774,29 @@ Expected<void> alter_partition(Prepared& p, const std::string& key, Ctx& ctx)
             if (o == "validate_constraint") return {};
             if (!uk->parent.empty()) {
                 return sql_error("42P16", o == "drop_constraint"
-                                              ? std::format("cannot drop inherited constraint \"{}\" of relation \"{}\"", s.column, name)
-                                              : std::format("cannot rename inherited constraint \"{}\"", s.column));
+                                              ? std::format("cannot drop inherited constraint \"{}\" of relation \"{}\"", ar.column(), name)
+                                              : std::format("cannot rename inherited constraint \"{}\"", ar.column()));
             }
             auto keys = partition_keys_sql(*pv);
-            const std::string before = s.column;
+            const std::string before = ar.column();
             if (o == "drop_constraint") {
                 LOGOS_TRY_VOID(not_in_use(p, *pv, "ALTER TABLE"));
                 if (pv->part_spec) { LOGOS_TRY_VOID(drop_attached_keys(st, *pv, before)); }
                 std::erase_if(keys, [&](const PartKeySql& d) { return d.name == before; });
                 return set_partition_own(st, *st.catalog().table(key), cols, checks, &keys);
             }
-            if (name_taken(st, pv->schema, s.target)) return sql_error("42P07", std::format("relation \"{}\" already exists", s.target));
+            if (name_taken(st, pv->schema, ar.target())) return sql_error("42P07", std::format("relation \"{}\" already exists", ar.target()));
             for (auto& d: keys) {
-                if (d.name == before) d.name = s.target;
+                if (d.name == before) d.name = ar.target();
             }
             const bool made_inh = uk->made_inh, invalid = uk->invalid;
             LOGOS_TRY_VOID(set_partition_own(st, *st.catalog().table(key), cols, checks, &keys));
-            LOGOS_TRY_VOID(st.set_key_tree(key, s.target, {}, made_inh, invalid));
-            if (pv->part_spec) { LOGOS_TRY_VOID(relink_keys(st, *st.catalog().table(key), before, s.target)); }
+            LOGOS_TRY_VOID(st.set_key_tree(key, ar.target(), {}, made_inh, invalid));
+            if (pv->part_spec) { LOGOS_TRY_VOID(relink_keys(st, *st.catalog().table(key), before, ar.target())); }
             return {};
         }
         else if (own_check) {
-            auto it = std::ranges::find(checks, s.column, &ast::CheckDef::name);
+            auto it = std::ranges::find(checks, ar.column(), &ast::CheckDef::name);
             if (o == "drop_constraint") checks.erase(it);
             else if (o == "validate_constraint") {
                 if (!it->not_valid) return {};
@@ -1793,25 +1804,25 @@ Expected<void> alter_partition(Prepared& p, const std::string& key, Ctx& ctx)
                 it->not_valid = false;
             }
             else {
-                const bool taken = std::ranges::any_of(checks, [&](const ast::CheckDef& c) { return c.name == s.target; })
-                                || std::ranges::any_of(inherited, [&](const ast::CheckDef& c) { return c.name == s.target; });
-                if (taken) return sql_error("42710", std::format("constraint \"{}\" for relation \"{}\" already exists", s.target, name));
-                it->name = s.target;
+                const bool taken = std::ranges::any_of(checks, [&](const ast::CheckDef& c) { return c.name == ar.target(); })
+                                || std::ranges::any_of(inherited, [&](const ast::CheckDef& c) { return c.name == ar.target(); });
+                if (taken) return sql_error("42710", std::format("constraint \"{}\" for relation \"{}\" already exists", ar.target(), name));
+                it->name = ar.target();
             }
         }
         else if (inh_check) {
             if (o == "validate_constraint") return {};
             return sql_error("42P16", o == "drop_constraint"
-                                          ? std::format("cannot drop inherited constraint \"{}\" of relation \"{}\"", s.column, name)
-                                          : std::format("cannot rename inherited constraint \"{}\"", s.column));
+                                          ? std::format("cannot drop inherited constraint \"{}\" of relation \"{}\"", ar.column(), name)
+                                          : std::format("cannot rename inherited constraint \"{}\"", ar.column()));
         }
-        else if (o == "drop_constraint" && s.column_if) {
-            notice(p, "00000", std::format("constraint \"{}\" of relation \"{}\" does not exist, skipping", s.column, name), {}, "NOTICE");
+        else if (o == "drop_constraint" && ar.column_if()) {
+            notice(p, "00000", std::format("constraint \"{}\" of relation \"{}\" does not exist, skipping", ar.column(), name), {}, "NOTICE");
             return {};
         }
         else {
-            return sql_error("42704", o == "rename_constraint" ? std::format("constraint \"{}\" for table \"{}\" does not exist", s.column, name)
-                                                               : std::format("constraint \"{}\" of relation \"{}\" does not exist", s.column, name));
+            return sql_error("42704", o == "rename_constraint" ? std::format("constraint \"{}\" for table \"{}\" does not exist", ar.column(), name)
+                                                               : std::format("constraint \"{}\" of relation \"{}\" does not exist", ar.column(), name));
         }
     }
     else {

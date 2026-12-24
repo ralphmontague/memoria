@@ -1354,6 +1354,7 @@ Expected<void> add_partitioned_key(Prepared& p, const std::string& key, std::sha
 {
     auto& st = *p.engine->st;
     const Stmt& s = *p.stmt;
+    const AlterRef ar(s);   // B5g3
     auto t = st.catalog().table(key);
     const UniqueKey u = *key_of_name(*nt, name);
     LOGOS_TRY(auto parts, partition_keys_of(st, *t));
@@ -1361,7 +1362,7 @@ Expected<void> add_partitioned_key(Prepared& p, const std::string& key, std::sha
         for (int c: u.cols) {
             if (t->cols[size_t(c)].not_null) continue;
             const std::string col = t->cols[size_t(c)].name;
-            if (s.only) {
+            if (ar.only()) {
                 for (const auto& k: parts) {
                     auto pt = st.catalog().table(k);
                     const int pc = pt ? pt->find(col) : -1;
@@ -1389,7 +1390,7 @@ Expected<void> add_partitioned_key(Prepared& p, const std::string& key, std::sha
     }
     (void)ctx;
     LOGOS_TRY_VOID(st.redefine(key, nt));
-    if (s.only) {
+    if (ar.only()) {
         if (!parts.empty()) { LOGOS_TRY_VOID(st.set_key_tree(key, name, u.parent, u.made_inh, true)); }
         return {};
     }
@@ -1406,8 +1407,11 @@ Expected<void> add_table_constraint(Prepared& p, const std::string& key, Ctx& ct
 {
     auto& st = *p.engine->st;
     const Stmt& s = *p.stmt;
+    const AlterRef ar(s);   // B5g3
     auto t = st.catalog().table(key);
-    auto a = std::make_shared<Stmt>(s);
+    // B5g3: its fields to change (the key's or the check's name, its text), then its item
+    // written again (seal_alter).
+    auto a = std::make_shared<Stmt>(alter_unsealed(s));
     std::string name;
     if (!a->unique_keys.empty()) {
         if (a->unique_keys.size() != 1 || !a->checks.empty()) return sql_error("42601", "ADD CONSTRAINT adds one constraint");
@@ -1447,17 +1451,19 @@ Expected<void> add_table_constraint(Prepared& p, const std::string& key, Ctx& ct
             t = st.catalog().table(key);
         }
     }
-    a->alter_text = std::format("ALTER TABLE {} ADD CONSTRAINT {} {}{}", sql_ident(t->name), sql_ident(name), s.constraint_text,
-                                s.not_valid ? " NOT VALID" : "");
+    a->alter_text = std::format("ALTER TABLE {} ADD CONSTRAINT {} {}{}", sql_ident(t->name), sql_ident(name), ar.constraint_text(),
+                                ar.not_valid() ? " NOT VALID" : "");
+    const bool adds_key = !a->unique_keys.empty(), adds_pk = a->has_pk;
+    seal_alter(*a);
     auto nt = std::make_shared<Table>(*t);
     LOGOS_TRY_VOID(apply_alter(*nt, *a, &st.catalog()));
     unqualify_checks(*nt);
-    if (!a->unique_keys.empty() && t->part_spec) {   // P1b: the partition keys' columns in the key
-        const auto& u = a->has_pk ? nt->uniques.front() : nt->uniques.back();
+    if (adds_key && t->part_spec) {   // P1b: the partition keys' columns in the key
+        const auto& u = adds_pk ? nt->uniques.front() : nt->uniques.back();
         LOGOS_TRY_VOID(check_part_unique(st, *nt, nullptr, u.cols, u.primary ? "PRIMARY KEY" : "UNIQUE"));
     }
-    if (a->unique_keys.empty()) {
-        if (!s.not_valid) { LOGOS_TRY_VOID(check_rows(st, *nt, nt->checks.size() - 1, ctx)); }
+    if (!adds_key) {
+        if (!ar.not_valid()) { LOGOS_TRY_VOID(check_rows(st, *nt, nt->checks.size() - 1, ctx)); }
         return st.redefine(key, nt);
     }
     // The key's rows: no two rows have one key (PostgreSQL's index build, its
@@ -1489,31 +1495,33 @@ Expected<void> add_table_constraint(Prepared& p, const std::string& key, Ctx& ct
 // columns are bound again (PostgreSQL's ATPrepAlterColumnType, phase 1).
 Expected<BExprP> type_conversion(const Table& t, const Table& nt, const Stmt& s, Binder& b)
 {
-    const auto i = size_t(t.find(s.column));
+    const AlterRef ar(s);   // B5g3
+    const auto ar_using_expr = ar.using_expr();
+    const auto i = size_t(t.find(ar.column()));
     const SqlType to = nt.cols[i].type;
     const auto tn = type_name(to);
-    auto src = s.using_expr;
+    auto src = ar_using_expr;
     if (!src) {
         ast::Expr c;
         c.kind = ast::EK::column;
-        c.text = s.column;
+        c.text = ar.column();
         src = make_node(std::move(c));
     }
     LOGOS_TRY(auto e, b.bind_over_table(*src, t, ""));
-    auto conv = b.coerce_assign(e, to, s.column);
+    auto conv = b.coerce_assign(e, to, ar.column());
     if (!conv) {
         if (sqlstate(conv.error()) != "42804") return std::unexpected(std::move(conv.error()));
-        if (s.using_expr) {
+        if (ar_using_expr) {
             return sql_error_detail_hint("42804", std::format("result of USING clause for column \"{}\" cannot be cast automatically to type {}",
-                                                              s.column, tn), {}, "You might need to add an explicit cast.");
+                                                              ar.column(), tn), {}, "You might need to add an explicit cast.");
         }
-        return sql_error_detail_hint("42804", std::format("column \"{}\" cannot be cast automatically to type {}", s.column, tn), {},
-                                     std::format("You might need to specify \"USING {}::{}\".", sql_ident(s.column), tn));
+        return sql_error_detail_hint("42804", std::format("column \"{}\" cannot be cast automatically to type {}", ar.column(), tn), {},
+                                     std::format("You might need to specify \"USING {}::{}\".", sql_ident(ar.column()), tn));
     }
     if (const auto& d = nt.cols[i].default_) {
         LOGOS_TRY(auto de, b.bind_scalar(*d));
-        if (!b.coerce_assign(de, to, s.column, true)) {
-            return sql_error("42804", std::format("default for column \"{}\" cannot be cast automatically to type {}", s.column, tn));
+        if (!b.coerce_assign(de, to, ar.column(), true)) {
+            return sql_error("42804", std::format("default for column \"{}\" cannot be cast automatically to type {}", ar.column(), tn));
         }
     }
     return std::move(*conv);
@@ -1522,7 +1530,8 @@ Expected<BExprP> type_conversion(const Table& t, const Table& nt, const Stmt& s,
 Expected<Rows> alter_column_type(Storage& st, const Table& t, const Table& nt, const Stmt& s, const Rows& rows, const BExprP& conv,
                                  const Binder::Checks& checks, Ctx& ctx)
 {
-    const auto i = size_t(t.find(s.column));
+    const AlterRef ar(s);   // B5g3
+    const auto i = size_t(t.find(ar.column()));
     const SqlType to = nt.cols[i].type;
     // Its foreign keys' columns still comparable (PostgreSQL's ATPostAlterTypeCleanup
     // makes them again).
@@ -1593,21 +1602,22 @@ Expected<void> drop_table_key(Prepared& p, const std::string& key, Ctx& ctx)
 {
     auto& st = *p.engine->st;
     const Stmt& s = *p.stmt;
+    const AlterRef ar(s);   // B5g3
     auto t = st.catalog().table(key);
     std::vector<std::pair<std::string, std::string>> gone;   // (table key, fk)
     std::vector<std::pair<uint64_t, std::string>> deps;      // (fk's OID, its line)
     for (const auto& [child, fk]: st.catalog().referencing(t->oid)) {
         LOGOS_TRY(auto tg, fk_target(st, *child, *fk));
-        if (!tg.key || tg.key->name != s.column) continue;
-        deps.emplace_back(fk->oid, std::format("constraint {} on table {} depends on index {}", fk->name, child->name, s.column));
+        if (!tg.key || tg.key->name != ar.column()) continue;
+        deps.emplace_back(fk->oid, std::format("constraint {} on table {} depends on index {}", fk->name, child->name, ar.column()));
         gone.emplace_back(rel_key(child->schema, child->name), fk->name);
     }
     std::ranges::sort(deps);
-    if (!deps.empty() && !s.cascade) {
+    if (!deps.empty() && !ar.cascade()) {
         std::string detail;
         for (const auto& [o, d]: deps) detail += (detail.empty() ? "" : "\n") + d;
         return sql_error_detail_hint("2BP01", std::format("cannot drop constraint {} on table {} because other objects depend on it",
-                                                          s.column, t->name),
+                                                          ar.column(), t->name),
                                      detail, "Use DROP ... CASCADE to drop the dependent objects too.");
     }
     std::vector<std::string> named;
@@ -1632,26 +1642,30 @@ Expected<void> alter_constraint(Prepared& p, const std::string& key, Ctx& ctx)
 {
     auto& st = *p.engine->st;
     const Stmt& s = *p.stmt;
+    const AlterRef ar(s);   // B5g3
+    const auto ar_unique_keys = ar.unique_keys();
+    const auto ar_checks = ar.checks();
+    const auto ar_fkeys = ar.fkeys();
     auto t = st.catalog().table(key);
-    if (s.alter_op == "add_constraint") {
-        if (!s.unique_keys.empty() || !s.checks.empty()) return add_table_constraint(p, key, ctx);
-        return create_fkeys(st, key, s.fkeys, true, ctx, s.only);
+    if (ar.alter_op() == "add_constraint") {
+        if (!ar_unique_keys.empty() || !ar_checks.empty()) return add_table_constraint(p, key, ctx);
+        return create_fkeys(st, key, ar_fkeys, true, ctx, ar.only());
     }
-    if (s.alter_op == "rename_constraint") {
+    if (ar.alter_op() == "rename_constraint") {
         // H-R2: a key's index is renamed with it: its new name a relation's.
-        if (std::ranges::any_of(t->uniques, [&](const UniqueKey& u) { return u.name == s.column; }) && name_taken(st, t->schema, s.target)) {
-            return sql_error("42P07", std::format("relation \"{}\" already exists", s.target));
+        if (std::ranges::any_of(t->uniques, [&](const UniqueKey& u) { return u.name == ar.column(); }) && name_taken(st, t->schema, ar.target())) {
+            return sql_error("42P07", std::format("relation \"{}\" already exists", ar.target()));
         }
-        if (auto f = std::ranges::find(t->fkeys, s.column, &ForeignKey::name); f != t->fkeys.end()) {
-            if (std::ranges::any_of(t->checks, [&](const Table::Check& x) { return x.name == s.target; })
-                || std::ranges::any_of(t->uniques, [&](const UniqueKey& x) { return x.name == s.target; })
-                || std::ranges::any_of(t->fkeys, [&](const ForeignKey& x) { return x.name == s.target; })
-                || std::ranges::any_of(t->cols, [&](const Column& x) { return x.nn_name == s.target; })) {
-                return sql_error("42710", std::format("constraint \"{}\" for relation \"{}\" already exists", s.target, t->name));
+        if (auto f = std::ranges::find(t->fkeys, ar.column(), &ForeignKey::name); f != t->fkeys.end()) {
+            if (std::ranges::any_of(t->checks, [&](const Table::Check& x) { return x.name == ar.target(); })
+                || std::ranges::any_of(t->uniques, [&](const UniqueKey& x) { return x.name == ar.target(); })
+                || std::ranges::any_of(t->fkeys, [&](const ForeignKey& x) { return x.name == ar.target(); })
+                || std::ranges::any_of(t->cols, [&](const Column& x) { return x.nn_name == ar.target(); })) {
+                return sql_error("42710", std::format("constraint \"{}\" for relation \"{}\" already exists", ar.target(), t->name));
             }
             ForeignKey nf = *f;
-            nf.name = s.target;
-            LOGOS_TRY_VOID(st.drop_fkey(key, s.column));
+            nf.name = ar.target();
+            LOGOS_TRY_VOID(st.drop_fkey(key, ar.column()));
             LOGOS_TRY_VOID(st.create_fkey(key, std::move(nf)));
             // P1c4a: its clones keep their names, linked to the new one
             // (PostgreSQL's by OID; a foreign key's rename does not recurse).
@@ -1661,21 +1675,21 @@ Expected<void> alter_constraint(Prepared& p, const std::string& key, Ctx& ctx)
                     auto c = st.catalog().table(pk);
                     if (!c) continue;
                     for (const auto& g: std::vector<ForeignKey>(c->fkeys)) {
-                        if (g.parent_fk == s.column) { LOGOS_TRY_VOID(st.set_fkey_links(pk, g.name, s.target, g.ref_parts)); }
+                        if (g.parent_fk == ar.column()) { LOGOS_TRY_VOID(st.set_fkey_links(pk, g.name, ar.target(), g.ref_parts)); }
                     }
                 }
             }
             return {};
         }
-        const UniqueKey* rk = key_of_name(*t, s.column);
+        const UniqueKey* rk = key_of_name(*t, ar.column());
         const bool made_inh = rk && rk->made_inh, invalid = rk && rk->invalid;
-        LOGOS_TRY_VOID(alter_by_text(st, *t, std::format("ALTER TABLE {} RENAME CONSTRAINT {} TO {}", sql_ident(t->name), sql_ident(s.column),
-                                                         sql_ident(s.target))));
-        if (rk && (made_inh || invalid)) { LOGOS_TRY_VOID(st.set_key_tree(key, s.target, {}, made_inh, invalid)); }   // P1c2b
-        if (rk && t->part_spec) { LOGOS_TRY_VOID(relink_keys(st, *st.catalog().table(key), s.column, s.target)); }
+        LOGOS_TRY_VOID(alter_by_text(st, *t, std::format("ALTER TABLE {} RENAME CONSTRAINT {} TO {}", sql_ident(t->name), sql_ident(ar.column()),
+                                                         sql_ident(ar.target()))));
+        if (rk && (made_inh || invalid)) { LOGOS_TRY_VOID(st.set_key_tree(key, ar.target(), {}, made_inh, invalid)); }   // P1c2b
+        if (rk && t->part_spec) { LOGOS_TRY_VOID(relink_keys(st, *st.catalog().table(key), ar.column(), ar.target())); }
         return {};
     }
-    const auto fk = std::ranges::find(t->fkeys, s.column, &ForeignKey::name);
+    const auto fk = std::ranges::find(t->fkeys, ar.column(), &ForeignKey::name);
     // P1c4: a constraint derived from another (a partition's clone, a
     // referenced partition's): ALTER CONSTRAINT refused (ATExecAlterConstraint),
     // DROP CONSTRAINT too (an inherited one).
@@ -1683,11 +1697,11 @@ Expected<void> alter_constraint(Prepared& p, const std::string& key, Ctx& ctx)
         const ForeignKey* owner = nullptr;
         for (const auto& f: t->fkeys) {
             for (const auto& [rid, n]: f.ref_parts) {
-                if (n == s.column && fk == t->fkeys.end()) owner = &f;
+                if (n == ar.column() && fk == t->fkeys.end()) owner = &f;
             }
         }
         const bool clone = fk != t->fkeys.end() && !fk->parent_fk.empty() && t->partition();
-        if ((owner || clone) && s.alter_op == "alter_constraint" && !s.fkeys.at(0).alter_enforceability) {
+        if ((owner || clone) && ar.alter_op() == "alter_constraint" && !ar_fkeys.at(0).alter_enforceability) {
             // The topmost: the owner, or up the clones' parents.
             std::string top = owner ? owner->name : fk->parent_fk, table = t->name;
             if (!owner) {
@@ -1699,55 +1713,55 @@ Expected<void> alter_constraint(Prepared& p, const std::string& key, Ctx& ctx)
                     at = st.catalog().table_of_rid(at->part_parent);
                 }
             }
-            return sql_error_detail_hint("55000", std::format("cannot alter constraint \"{}\" on relation \"{}\"", s.column, t->name),
-                                         std::format("Constraint \"{}\" is derived from constraint \"{}\" of relation \"{}\".", s.column, top, table),
+            return sql_error_detail_hint("55000", std::format("cannot alter constraint \"{}\" on relation \"{}\"", ar.column(), t->name),
+                                         std::format("Constraint \"{}\" is derived from constraint \"{}\" of relation \"{}\".", ar.column(), top, table),
                                          "You may alter the constraint it derives from instead.");
         }
-        if (owner && s.alter_op == "drop_constraint") {
-            return sql_error("42P16", std::format("cannot drop inherited constraint \"{}\" of relation \"{}\"", s.column, t->name));
+        if (owner && ar.alter_op() == "drop_constraint") {
+            return sql_error("42P16", std::format("cannot drop inherited constraint \"{}\" of relation \"{}\"", ar.column(), t->name));
         }
     }
-    const bool other = std::ranges::any_of(t->checks, [&](const Table::Check& x) { return x.name == s.column; })
-                    || std::ranges::any_of(t->uniques, [&](const UniqueKey& x) { return x.name == s.column && !st.catalog().index(rel_key(t->schema, x.name)); });
+    const bool other = std::ranges::any_of(t->checks, [&](const Table::Check& x) { return x.name == ar.column(); })
+                    || std::ranges::any_of(t->uniques, [&](const UniqueKey& x) { return x.name == ar.column() && !st.catalog().index(rel_key(t->schema, x.name)); });
     if (fk == t->fkeys.end()) {
-        if (other && s.alter_op == "validate_constraint") {
+        if (other && ar.alter_op() == "validate_constraint") {
             // G2: a CHECK added NOT VALID: its rows checked now.
-            const auto c = std::ranges::find(t->checks, s.column, &Table::Check::name);
+            const auto c = std::ranges::find(t->checks, ar.column(), &Table::Check::name);
             if (c == t->checks.end() || c->validated) return {};   // a key: always valid
             LOGOS_TRY_VOID(check_rows(st, *t, size_t(c - t->checks.begin()), ctx));
-            return alter_by_text(st, *t, std::format("ALTER TABLE {} VALIDATE CONSTRAINT {}", sql_ident(t->name), sql_ident(s.column)));
+            return alter_by_text(st, *t, std::format("ALTER TABLE {} VALIDATE CONSTRAINT {}", sql_ident(t->name), sql_ident(ar.column())));
         }
-        if (other && s.alter_op == "alter_constraint_inherit") {
-            return sql_error("42809", std::format("constraint \"{}\" of relation \"{}\" is not a not-null constraint", s.column, t->name));
+        if (other && ar.alter_op() == "alter_constraint_inherit") {
+            return sql_error("42809", std::format("constraint \"{}\" of relation \"{}\" is not a not-null constraint", ar.column(), t->name));
         }
-        if (other && s.alter_op == "alter_constraint" && s.fkeys.at(0).alter_deferrability) {
-            return sql_error("42809", std::format("constraint \"{}\" of relation \"{}\" is not a foreign key constraint", s.column, t->name));
+        if (other && ar.alter_op() == "alter_constraint" && ar_fkeys.at(0).alter_deferrability) {
+            return sql_error("42809", std::format("constraint \"{}\" of relation \"{}\" is not a foreign key constraint", ar.column(), t->name));
         }
-        if (other && s.alter_op == "alter_constraint" && s.fkeys.at(0).alter_enforceability) {
-            const bool check = std::ranges::any_of(t->checks, [&](const Table::Check& x) { return x.name == s.column; });
+        if (other && ar.alter_op() == "alter_constraint" && ar_fkeys.at(0).alter_enforceability) {
+            const bool check = std::ranges::any_of(t->checks, [&](const Table::Check& x) { return x.name == ar.column(); });
             if (check) return sql_error("0A000", "ALTER CONSTRAINT ... [NOT] ENFORCED of a check constraint is not supported yet");
-            return sql_error_detail_hint("42809", std::format("cannot alter enforceability of constraint \"{}\" of relation \"{}\"", s.column, t->name),
+            return sql_error_detail_hint("42809", std::format("cannot alter enforceability of constraint \"{}\" of relation \"{}\"", ar.column(), t->name),
                                          "", "Only foreign key and check constraints can change enforceability.");
         }
-        if (other && s.alter_op == "alter_constraint") return {};
-        if (other && s.alter_op == "drop_constraint" && std::ranges::any_of(t->checks, [&](const Table::Check& x) { return x.name == s.column; })) {
+        if (other && ar.alter_op() == "alter_constraint") return {};
+        if (other && ar.alter_op() == "drop_constraint" && std::ranges::any_of(t->checks, [&](const Table::Check& x) { return x.name == ar.column(); })) {
             LOGOS_TRY_VOID(not_in_use(p, *t, "ALTER TABLE"));
             // K-R5: a CHECK's (P1c1: this subcommand's text: the statement's
             // ran all of its DROPs at the first, the second's then missing).
-            return alter_by_text(st, *t, std::format("ALTER TABLE {} DROP CONSTRAINT {}", sql_ident(t->name), sql_ident(s.column)));
+            return alter_by_text(st, *t, std::format("ALTER TABLE {} DROP CONSTRAINT {}", sql_ident(t->name), sql_ident(ar.column())));
         }
-        if (other && s.alter_op == "drop_constraint") {
+        if (other && ar.alter_op() == "drop_constraint") {
             LOGOS_TRY_VOID(not_in_use(p, *t, "ALTER TABLE"));
-            if (t->part_spec) { LOGOS_TRY_VOID(drop_attached_keys(st, *t, s.column)); }   // P1c2b
+            if (t->part_spec) { LOGOS_TRY_VOID(drop_attached_keys(st, *t, ar.column())); }   // P1c2b
             return drop_table_key(p, key, ctx);
         }
-        if (s.column_if) {
-            notice(p, "00000", std::format("constraint \"{}\" of relation \"{}\" does not exist, skipping", s.column, t->name));
+        if (ar.column_if()) {
+            notice(p, "00000", std::format("constraint \"{}\" of relation \"{}\" does not exist, skipping", ar.column(), t->name));
             return {};
         }
-        return sql_error("42704", std::format("constraint \"{}\" of relation \"{}\" does not exist", s.column, t->name));
+        return sql_error("42704", std::format("constraint \"{}\" of relation \"{}\" does not exist", ar.column(), t->name));
     }
-    if (s.alter_op == "drop_constraint") {
+    if (ar.alter_op() == "drop_constraint") {
         // The referenced table is altered too (its triggers, PostgreSQL's).
         if (auto parent = st.catalog().table_of_rid(fk->parent)) {
             LOGOS_TRY_VOID(not_in_use(p, *parent, "ALTER TABLE"));
@@ -1755,7 +1769,7 @@ Expected<void> alter_constraint(Prepared& p, const std::string& key, Ctx& ctx)
         // P1c4a: a clone is its parent's (ATExecDropConstraint's); a
         // partitioned table's drops its clones.
         if (!fk->parent_fk.empty() && t->partition()) {
-            return sql_error("42P16", std::format("cannot drop inherited constraint \"{}\" of relation \"{}\"", s.column, t->name));
+            return sql_error("42P16", std::format("cannot drop inherited constraint \"{}\" of relation \"{}\"", ar.column(), t->name));
         }
         // Its clones' tables too (ATExecDropConstraint's recursion: CheckTableNotInUse of each).
         std::function<Expected<void>(const Table&, const std::string&)> free = [&](const Table& x, const std::string& n) -> Expected<void> {
@@ -1772,18 +1786,18 @@ Expected<void> alter_constraint(Prepared& p, const std::string& key, Ctx& ctx)
             }
             return {};
         };
-        LOGOS_TRY_VOID(free(*t, s.column));
-        LOGOS_TRY_VOID(fkey_clones_dropped(st, *t, s.column));
-        return st.drop_fkey(key, s.column);
+        LOGOS_TRY_VOID(free(*t, ar.column()));
+        LOGOS_TRY_VOID(fkey_clones_dropped(st, *t, ar.column()));
+        return st.drop_fkey(key, ar.column());
     }
-    if (s.alter_op == "alter_constraint_inherit") {
-        return sql_error("42809", std::format("constraint \"{}\" of relation \"{}\" is not a not-null constraint", s.column, t->name));
+    if (ar.alter_op() == "alter_constraint_inherit") {
+        return sql_error("42809", std::format("constraint \"{}\" of relation \"{}\" is not a not-null constraint", ar.column(), t->name));
     }
-    if (s.alter_op == "alter_constraint") {
+    if (ar.alter_op() == "alter_constraint") {
         // FK3: the attributes given (PostgreSQL's ATExecAlterConstraint), the
         // object made again (as VALIDATE's). ENFORCED again checks the rows
         // (the key then valid); NOT ENFORCED makes it not valid.
-        const FkDef& d = s.fkeys.at(0);
+        const FkDef& d = ar_fkeys.at(0);
         ForeignKey v = *fk;
         if (d.alter_deferrability) {
             v.deferrable = d.deferrable;
@@ -1796,7 +1810,7 @@ Expected<void> alter_constraint(Prepared& p, const std::string& key, Ctx& ctx)
         if (v.deferrable == fk->deferrable && v.deferred == fk->deferred && v.enforced == fk->enforced) return {};
         // P1c4a: its clones too (ATExecAlterConstraint's recursion); ENFORCED
         // checks each leaf's rows.
-        return fk_tree_alter(st, key, s.column, [&](const Table& tbl, ForeignKey& x) -> Expected<void> {
+        return fk_tree_alter(st, key, ar.column(), [&](const Table& tbl, ForeignKey& x) -> Expected<void> {
             const bool check = v.enforced && !x.enforced;
             x.deferrable = v.deferrable;
             x.deferred = v.deferred;
@@ -1810,7 +1824,7 @@ Expected<void> alter_constraint(Prepared& p, const std::string& key, Ctx& ctx)
     // table's clones too, each leaf's rows).
     if (!fk->enforced) return sql_error("55000", "cannot validate NOT ENFORCED constraint");
     if (fk->validated) return {};
-    return fk_tree_alter(st, key, s.column, [&](const Table& tbl, ForeignKey& x) -> Expected<void> {
+    return fk_tree_alter(st, key, ar.column(), [&](const Table& tbl, ForeignKey& x) -> Expected<void> {
         if (x.validated) return {};
         LOGOS_TRY_VOID(fk_rows_checked(st, tbl, x, ctx));
         x.validated = true;

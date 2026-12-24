@@ -2320,22 +2320,23 @@ Expected<void> enable_trigger(Prepared& p, const std::string& key)
 {
     auto& st = *p.engine->st;
     const Stmt& s = *p.stmt;
+    const AlterRef ar(s);   // B5g3
     auto t = st.catalog().table(key);
-    if (!s.column.empty() && std::ranges::find(t->triggers, s.column, &Trigger::name) == t->triggers.end()) {
-        return sql_error("42704", std::format("trigger \"{}\" for table \"{}\" does not exist", s.column, t->name));
+    if (!ar.column().empty() && std::ranges::find(t->triggers, ar.column(), &Trigger::name) == t->triggers.end()) {
+        return sql_error("42704", std::format("trigger \"{}\" for table \"{}\" does not exist", ar.column(), t->name));
     }
     std::vector<Trigger> todo;
     for (const auto& tr: t->triggers) {
-        if (s.column.empty() || tr.name == s.column) todo.push_back(tr);
+        if (ar.column().empty() || tr.name == ar.column()) todo.push_back(tr);
     }
     for (auto& tr: todo) {
         const std::string name = tr.name;
-        if (tr.enabled != s.target[0]) {
-            tr.enabled = s.target[0];
+        if (tr.enabled != ar.target()[0]) {
+            tr.enabled = ar.target()[0];
             LOGOS_TRY_VOID(st.replace_trigger(key, name, tr, trigger_def(st, *st.catalog().table(key), tr)));
         }
         // P1c3: a row trigger's clones too (not under ONLY), changed or not here.
-        if (t->part_spec && tr.row && !s.only) { LOGOS_TRY_VOID(enable_trigger_clones(st, *st.catalog().table(key), name, s.target[0])); }
+        if (t->part_spec && tr.row && !ar.only()) { LOGOS_TRY_VOID(enable_trigger_clones(st, *st.catalog().table(key), name, ar.target()[0])); }
     }
     return {};
 }

@@ -72,16 +72,17 @@ static bool names_identifier(std::string_view text, std::string_view name)
 // AlterTablePass): the actions of one statement run pass by pass, in the
 // statement's order within a pass (`SET NOT NULL, DROP NOT NULL` leaves the
 // column NOT NULL: DROP's pass is first).
-int alter_pass(const Stmt& a)
+int alter_pass(const Stmt& s)
 {
-    const auto& op = a.alter_op;
+    const AlterRef a(s);   // B5g3
+    const std::string_view op = a.alter_op();
     if (op == "drop" || op == "drop_not_null" || op == "drop_constraint" || op == "drop_expression" || op == "identity_drop") return 0;
     if (op == "type") return 1;
     if (op == "add") return 2;
     if (op == "set_expression") return 3;
     if (op == "set_not_null") return 7;
-    if (op == "add_constraint") return a.unique_keys.empty() ? 10 : 8;
-    if (op == "default") return a.default_ ? 10 : 0;   // DROP DEFAULT's: AT_PASS_DROP
+    if (op == "add_constraint") return a.unique_keys().empty() ? 10 : 8;
+    if (op == "default") return a.default_() ? 10 : 0;   // DROP DEFAULT's: AT_PASS_DROP
     if (op == "set_default" || op == "drop_default" || op == "identity_add") return 10;
     return 11;
 }
@@ -130,6 +131,7 @@ Expected<void> schema_elements_run(Prepared& p, Ctx& ctx, const std::string& sch
                     a->schema = at;
                     a->name = std::string(xt.name());
                     a->fkeys = {d};
+                    seal_alter(*a);   // B5g3
                     by_kind[6].push_back(a);
                 }
                 by_kind[1].push_back(x);
@@ -448,125 +450,131 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
 {
     [[maybe_unused]] auto& st = *p.engine->st;
     [[maybe_unused]] const Stmt& s = *p.stmt;
-    const auto key = st.catalog().resolve(s.schema, s.name);
-    const auto shown = SessionCatalog::shown(s.schema, s.name);
-    if (s.alter_op == "attach" || s.alter_op == "detach") {   // P1d (E3)
+    const AlterRef ar(s);   // B5g3
+    const auto ar_reloptions = ar.reloptions();
+    const auto ar_checks = ar.checks();
+    const auto ar_columns = ar.columns();
+    const auto ar_seq = ar.seq();
+    const auto ar_fkeys = ar.fkeys();
+    const auto key = st.catalog().resolve(ar.schema(), ar.name());
+    const auto shown = SessionCatalog::shown(ar.schema(), ar.name());
+    if (ar.alter_op() == "attach" || ar.alter_op() == "detach") {   // P1d (E3)
         if (const Index* ix = key.empty() ? nullptr : st.catalog().index(key)) {
             // P1c2a: an index (transformPartitionCmd, ATSimplePermissions).
             auto it = st.catalog().table(ix->table);
             const bool parted = it && it->part_spec;
-            if (s.alter_op == "attach" && parted) return sql_error("42P16", std::format("\"{}\" is not a partitioned table", ix->name));
+            if (ar.alter_op() == "attach" && parted) return sql_error("42P16", std::format("\"{}\" is not a partitioned table", ix->name));
             return sql_error_detail("42809", std::format("ALTER action {} PARTITION cannot be performed on relation \"{}\"",
-                                                         s.alter_op == "attach" ? "ATTACH" : "DETACH", ix->name),
+                                                         ar.alter_op() == "attach" ? "ATTACH" : "DETACH", ix->name),
                                     parted ? "This operation is not supported for partitioned indexes." : "This operation is not supported for indexes.");
         }
         if (key.empty() || (!st.catalog().table(key) && !st.catalog().view(key))) {
-            if (s.if_exists) {
-                notice(p, "00000", std::format("relation \"{}\" does not exist, skipping", s.name), {}, "NOTICE");
+            if (ar.if_exists()) {
+                notice(p, "00000", std::format("relation \"{}\" does not exist, skipping", ar.name()), {}, "NOTICE");
                 return {};
             }
             return sql_error("42P01", std::format("relation \"{}\" does not exist", shown));
         }
-        return s.alter_op == "attach" ? attach_partition(p, ctx, key) : detach_partition(p, ctx, key);
+        return ar.alter_op() == "attach" ? attach_partition(p, ctx, key) : detach_partition(p, ctx, key);
     }
     auto t = st.catalog().table(key);
-    if (t && t->partition() && !s.matview && s.alter_op != "enable_trigger") {   // (P1c3: a partition's triggers its own)
+    if (t && t->partition() && !ar.matview() && ar.alter_op() != "enable_trigger") {   // (P1c3: a partition's triggers its own)
         // P1b: a partition's columns are its parent's (ATPrepCmd's checks).
-        const std::string& o = s.alter_op;
+        const std::string& o = ar.alter_op();
         if (o == "add") return sql_error("42P16", "cannot add column to a partition");
-        if (o == "drop") return sql_error("42P16", std::format("cannot drop inherited column \"{}\"", s.column));
-        if (o == "type") return sql_error_at("42P16", std::format("cannot alter inherited column \"{}\"", s.column), uint32_t(s.column_pos));   // N-R6: at it
-        if (o == "rename") return sql_error("42P16", std::format("cannot rename inherited column \"{}\"", s.column));
+        if (o == "drop") return sql_error("42P16", std::format("cannot drop inherited column \"{}\"", ar.column()));
+        if (o == "type") return sql_error_at("42P16", std::format("cannot alter inherited column \"{}\"", ar.column()), uint32_t(ar.column_pos()));   // N-R6: at it
+        if (o == "rename") return sql_error("42P16", std::format("cannot rename inherited column \"{}\"", ar.column()));
         return alter_partition(p, key, ctx);   // P1c1
     }
     if (!t) {
         if (!key.empty()) return sql_error("42809", std::format("\"{}\" is not a table", shown));
-        if (s.if_exists) {
+        if (ar.if_exists()) {
             notice(p, "00000", std::format("relation \"{}\" does not exist, skipping", shown));
             return {};
         }
         return sql_error("42P01", std::format("relation \"{}\" does not exist", shown));
     }
-    if (s.matview && !t->matview()) return sql_error("42809", std::format("\"{}\" is not a materialized view", shown));
+    if (ar.matview() && !t->matview()) return sql_error("42809", std::format("\"{}\" is not a materialized view", shown));
     LOGOS_TRY_VOID(not_in_use(p, *t, "ALTER TABLE"));
-    if (s.alter_op == "set_statistics") {   // H-R7: no statistics kept; the column checked
+    if (ar.alter_op() == "set_statistics") {   // H-R7: no statistics kept; the column checked
         LOGOS_TRY_VOID(must_own(*p.engine, t->oid, t->matview() ? "materialized view" : "table", t->name));
-        if (t->find(s.column) < 0) {
-            return sql_error("42703", std::format("column \"{}\" of relation \"{}\" does not exist", s.column, t->name));
+        if (t->find(ar.column()) < 0) {
+            return sql_error("42703", std::format("column \"{}\" of relation \"{}\" does not exist", ar.column(), t->name));
         }
         return {};
     }
-    if (t->matview() && s.alter_op != "rename") {   // G11: its columns are its query's (ATSimplePermissions')
-        const std::string& o = s.alter_op;
+    if (t->matview() && ar.alter_op() != "rename") {   // G11: its columns are its query's (ATSimplePermissions')
+        const std::string& o = ar.alter_op();
         const std::string action = o == "add" ? "ADD COLUMN" : o == "drop" ? "DROP COLUMN" : o == "type" ? "ALTER COLUMN ... SET DATA TYPE"
             : o == "default" ? "ALTER COLUMN ... SET DEFAULT" : o == "add_constraint" ? "ADD CONSTRAINT"
             : o == "drop_constraint" ? "DROP CONSTRAINT" : o == "enable_trigger" ? "ENABLE TRIGGER"
-            : o == "row_security" ? (s.target == "enable" ? "ENABLE ROW SECURITY" : s.target == "disable" ? "DISABLE ROW SECURITY"
-                                     : s.target == "force" ? "FORCE ROW SECURITY" : "NO FORCE ROW SECURITY")
+            : o == "row_security" ? (ar.target() == "enable" ? "ENABLE ROW SECURITY" : ar.target() == "disable" ? "DISABLE ROW SECURITY"
+                                     : ar.target() == "force" ? "FORCE ROW SECURITY" : "NO FORCE ROW SECURITY")
             : o == "identity_add" ? "ALTER COLUMN ... ADD IDENTITY" : o == "set_expression" ? "ALTER COLUMN ... SET EXPRESSION"
             : "ALTER TABLE";
         return sql_error_detail("42809", std::format("ALTER action {} cannot be performed on relation \"{}\"", action, t->name),
                                 "This operation is not supported for materialized views.");
     }
-    if (s.alter_op == "enable_trigger") return enable_trigger(p, key);
-    if (s.alter_op == "set_reloptions" || s.alter_op == "reset_reloptions") {
+    if (ar.alter_op() == "enable_trigger") return enable_trigger(p, key);
+    if (ar.alter_op() == "set_reloptions" || ar.alter_op() == "reset_reloptions") {
         // SET | RESET (storage parameters): checked as CREATE TABLE's
         // WITH; kept (pg_class.reloptions, H-R7), they change nothing here.
-        auto opts = s.reloptions;
-        if (t->part_spec && s.alter_op == "set_reloptions") {   // P1b
+        auto opts = ar_reloptions;
+        if (t->part_spec && ar.alter_op() == "set_reloptions") {   // P1b
             return sql_error_detail_hint("42809", "cannot specify storage parameters for a partitioned table", "",
                                          "Specify storage parameters for its leaf partitions instead.");
         }
-        LOGOS_TRY_VOID(check_reloptions(opts, 't', s.alter_op == "reset_reloptions"));
+        LOGOS_TRY_VOID(check_reloptions(opts, 't', ar.alter_op() == "reset_reloptions"));
         auto nt = std::make_shared<Table>(*t);
         LOGOS_TRY_VOID(apply_alter(*nt, s, &st.catalog()));
         return st.redefine(key, nt);
     }
-    if (s.alter_op == "row_security") {   // G16
+    if (ar.alter_op() == "row_security") {   // G16
         auto nt = std::make_shared<Table>(*t);
         LOGOS_TRY_VOID(apply_alter(*nt, s, &st.catalog()));
         return st.redefine(key, nt);
     }
-    if (s.alter_op == "add_constraint" || s.alter_op == "drop_constraint" || s.alter_op == "validate_constraint"
-        || s.alter_op == "rename_constraint" || s.alter_op == "alter_constraint" || s.alter_op == "alter_constraint_inherit") {
-        if (s.alter_op == "add_constraint" && s.only && t->part_spec && !s.checks.empty()) {
+    if (ar.alter_op() == "add_constraint" || ar.alter_op() == "drop_constraint" || ar.alter_op() == "validate_constraint"
+        || ar.alter_op() == "rename_constraint" || ar.alter_op() == "alter_constraint" || ar.alter_op() == "alter_constraint_inherit") {
+        if (ar.alter_op() == "add_constraint" && ar.only() && t->part_spec && !ar_checks.empty()) {
             // N-R6: a CHECK of only a partitioned table with partitions (AddRelationNewConstraints').
             LOGOS_TRY(auto parts, partition_keys_of(st, *t));
             if (!parts.empty()) return sql_error("42P16", "constraint must be added to child tables too");
         }
         return alter_constraint(p, key, ctx);
     }
-    if (s.alter_op == "add" && s.column_if && t->find(s.columns.at(0).name) >= 0) {
-        notice(p, "42701", std::format("column \"{}\" of relation \"{}\" already exists, skipping", s.columns.at(0).name, t->name));
+    if (ar.alter_op() == "add" && ar.column_if() && t->find(ar_columns.at(0).name) >= 0) {
+        notice(p, "42701", std::format("column \"{}\" of relation \"{}\" already exists, skipping", ar_columns.at(0).name, t->name));
         return {};
     }
-    if ((s.alter_op == "drop" || s.alter_op == "type") && t->find(s.column) >= 0) {
+    if ((ar.alter_op() == "drop" || ar.alter_op() == "type") && t->find(ar.column()) >= 0) {
         // P1b: a column of a partition key (any level's).
-        LOGOS_TRY(auto name, partition_key_user(st, *t, s.column));
+        LOGOS_TRY(auto name, partition_key_user(st, *t, ar.column()));
         if (!name.empty()) {
-            if (s.alter_op == "drop") {
-                return sql_error("42P16", std::format("cannot drop column \"{}\" because it is part of the partition key of relation \"{}\"", s.column, name));
+            if (ar.alter_op() == "drop") {
+                return sql_error("42P16", std::format("cannot drop column \"{}\" because it is part of the partition key of relation \"{}\"", ar.column(), name));
             }
-            return sql_error_at("42P16", std::format("cannot alter column \"{}\" because it is part of the partition key of relation \"{}\"", s.column, name),
-                                uint32_t(s.column_pos));
+            return sql_error_at("42P16", std::format("cannot alter column \"{}\" because it is part of the partition key of relation \"{}\"", ar.column(), name),
+                                uint32_t(ar.column_pos()));
         }
     }
-    if (s.only && t->part_spec) {
+    if (ar.only() && t->part_spec) {
         // N-R6: ALTER TABLE ONLY of a partitioned table with partitions
         // (ATPrepCmd's and its executors' refusals: the tree's columns are one).
         LOGOS_TRY(auto parts, partition_keys_of(st, *t));
         if (!parts.empty()) {
-            const std::string& o = s.alter_op;
+            const std::string& o = ar.alter_op();
             const char* only_hint = "Do not specify the ONLY keyword.";
             if (o == "add") return sql_error("42P16", "column must be added to child tables too");
-            if (o == "drop" && t->find(s.column) >= 0) {
+            if (o == "drop" && t->find(ar.column()) >= 0) {
                 return sql_error_detail_hint("42P16", "cannot drop column from only the partitioned table when partitions exist", "", only_hint);
             }
-            if (o == "type" && t->find(s.column) >= 0) {
-                return sql_error("42P16", std::format("type of inherited column \"{}\" must be changed in child tables too", s.column));
+            if (o == "type" && t->find(ar.column()) >= 0) {
+                return sql_error("42P16", std::format("type of inherited column \"{}\" must be changed in child tables too", ar.column()));
             }
-            if (o == "rename" && t->find(s.column) >= 0) {
-                return sql_error("42P16", std::format("inherited column \"{}\" must be renamed in child tables too", s.column));
+            if (o == "rename" && t->find(ar.column()) >= 0) {
+                return sql_error("42P16", std::format("inherited column \"{}\" must be renamed in child tables too", ar.column()));
             }
             if (o == "identity_add") return sql_error_detail_hint("42P16", "cannot add identity to a column of only the partitioned table", "", only_hint);
             if (o == "identity_set") return sql_error_detail_hint("42P16", "cannot change identity column of only the partitioned table", "", only_hint);
@@ -574,33 +582,33 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
             if (o == "drop_expression") return sql_error("42P16", "ALTER TABLE / DROP EXPRESSION must be applied to child tables too");
         }
     }
-    if (s.alter_op == "drop" && s.column_if && t->find(s.column) < 0) {
-        notice(p, "00000", std::format("column \"{}\" of relation \"{}\" does not exist, skipping", s.column, t->name));
+    if (ar.alter_op() == "drop" && ar.column_if() && t->find(ar.column()) < 0) {
+        notice(p, "00000", std::format("column \"{}\" of relation \"{}\" does not exist, skipping", ar.column(), t->name));
         return {};
     }
-    if (s.alter_op == "identity_drop" && s.column_if && t->find(s.column) >= 0 && !t->cols[size_t(t->find(s.column))].identity) {
-        notice(p, "00000", std::format("column \"{}\" of relation \"{}\" is not an identity column, skipping", s.column, t->name));
+    if (ar.alter_op() == "identity_drop" && ar.column_if() && t->find(ar.column()) >= 0 && !t->cols[size_t(t->find(ar.column()))].identity) {
+        notice(p, "00000", std::format("column \"{}\" of relation \"{}\" is not an identity column, skipping", ar.column(), t->name));
         return {};
     }
     // F5: a column of a trigger's UPDATE OF or WHEN: its triggers
     // depend on it (2BP01, dropped with CASCADE).
-    if (s.alter_op == "drop" && t->find(s.column) >= 0) {
-        const int16_t attnum = attnum_of(*t, size_t(t->find(s.column)));
+    if (ar.alter_op() == "drop" && t->find(ar.column()) >= 0) {
+        const int16_t attnum = attnum_of(*t, size_t(t->find(ar.column())));
         std::vector<std::pair<uint64_t, std::string>> deps;   // (trigger's OID, name)
         for (const auto& tr: t->triggers) {
             const bool used = std::ranges::find(tr.update_cols, attnum) != tr.update_cols.end()
-                           || when_column(tr.when, "new", s.column) || when_column(tr.when, "old", s.column);
+                           || when_column(tr.when, "new", ar.column()) || when_column(tr.when, "old", ar.column());
             if (used) deps.emplace_back(tr.oid, tr.name);
         }
         std::ranges::sort(deps);
-        if (!deps.empty() && !s.cascade) {
+        if (!deps.empty() && !ar.cascade()) {
             std::string detail;
             for (const auto& [o, n]: deps) {
                 detail += (detail.empty() ? "" : "\n")
-                        + std::format("trigger {} on table {} depends on column {} of table {}", n, t->name, s.column, t->name);
+                        + std::format("trigger {} on table {} depends on column {} of table {}", n, t->name, ar.column(), t->name);
             }
             return sql_error_detail_hint("2BP01", std::format("cannot drop column {} of table {} because other objects depend on it",
-                                                              s.column, t->name),
+                                                              ar.column(), t->name),
                                          detail, "Use DROP ... CASCADE to drop the dependent objects too.");
         }
         std::vector<std::string> dropped;
@@ -614,8 +622,8 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
     // FK1: a column dropped drops its table's foreign keys of it
     // (PostgreSQL's automatic dependency), and those of other tables
     // that reference it with CASCADE only.
-    if (s.alter_op == "drop" && t->find(s.column) >= 0) {
-        const int16_t attnum = attnum_of(*t, size_t(t->find(s.column)));
+    if (ar.alter_op() == "drop" && t->find(ar.column()) >= 0) {
+        const int16_t attnum = attnum_of(*t, size_t(t->find(ar.column())));
         std::vector<std::pair<std::string, std::string>> gone;   // (table key, fk)
         std::vector<std::pair<uint64_t, std::string>> deps;      // (fk's OID, its line)
         for (const auto& [child, fk]: st.catalog().referencing(t->oid)) {
@@ -625,13 +633,13 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
             gone.emplace_back(rel_key(child->schema, child->name), fk->name);
         }
         std::ranges::sort(deps);
-        if (!deps.empty() && !s.cascade) {
+        if (!deps.empty() && !ar.cascade()) {
             std::string detail;
             for (const auto& [o, d]: deps) {
-                detail += (detail.empty() ? "" : "\n") + std::format("{} depends on column {} of table {}", d, s.column, t->name);
+                detail += (detail.empty() ? "" : "\n") + std::format("{} depends on column {} of table {}", d, ar.column(), t->name);
             }
             return sql_error_detail_hint("2BP01", std::format("cannot drop column {} of table {} because other objects depend on it",
-                                                              s.column, t->name),
+                                                              ar.column(), t->name),
                                          detail, "Use DROP ... CASCADE to drop the dependent objects too.");
         }
         {
@@ -653,9 +661,9 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
     // P1c1: the partitions' own options of a column dropped, their
     // CHECKs reading it (dropped with it); a default set or dropped is
     // every partition's (ATSimpleRecursion).
-    if (t->part_spec && t->find(s.column) >= 0 && (s.alter_op == "drop" || s.alter_op == "default")) {
-        const std::string col = t->cols[size_t(t->find(s.column))].name;
-        const bool drop = s.alter_op == "drop";
+    if (t->part_spec && t->find(ar.column()) >= 0 && (ar.alter_op() == "drop" || ar.alter_op() == "default")) {
+        const std::string col = t->cols[size_t(t->find(ar.column()))].name;
+        const bool drop = ar.alter_op() == "drop";
         LOGOS_TRY_VOID(each_partition_own(st, t->oid, [&](const Table&, std::vector<ast::ColumnDef>& cols, std::vector<ast::CheckDef>& checks,
                                                           std::vector<PartKeySql>& keys) -> Expected<void> {
             for (auto& c: cols) {
@@ -675,15 +683,15 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
     LOGOS_TRY_VOID(apply_alter(*nt, s, &st.catalog()));
     // SQ2: a serial column's sequence, a default's link; a dropped
     // column's sequences and links.
-    if (s.alter_op == "add" && nt->cols.back().identity) {
+    if (ar.alter_op() == "add" && nt->cols.back().identity) {
         auto& col = nt->cols.back();
-        LOGOS_TRY(auto key, make_serial_sequence(st, t->schema, t->name, col.name, col.type.id, nullptr, s.columns.at(0).identity_opts));
+        LOGOS_TRY(auto key, make_serial_sequence(st, t->schema, t->name, col.name, col.type.id, nullptr, ar_columns.at(0).identity_opts));
         col.default_ = serial_default(st, *st.catalog().sequence(key));
         LOGOS_TRY_VOID(st.relink_sequence(key, t->oid, col.attnum, {}, true));
     }
-    else if (s.alter_op == "add") {
+    else if (ar.alter_op() == "add") {
         auto& col = nt->cols.back();
-        if (const auto type = serial_type(s.columns.at(0).type.name)) {
+        if (const auto type = serial_type(ar_columns.at(0).type.name)) {
             LOGOS_TRY(auto key, make_serial_sequence(st, t->schema, t->name, col.name, *type, nullptr));
             col.default_ = serial_default(st, *st.catalog().sequence(key));
             LOGOS_TRY_VOID(st.relink_sequence(key, t->oid, col.attnum, {{t->oid, col.attnum}}));
@@ -692,13 +700,13 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
             LOGOS_TRY_VOID(link_default(st, t->oid, col.attnum, col.default_));
         }
     }
-    else if (s.alter_op == "drop") {
-        const int16_t attnum = attnum_of(*t, size_t(t->find(s.column)));
+    else if (ar.alter_op() == "drop") {
+        const int16_t attnum = attnum_of(*t, size_t(t->find(ar.column())));
         LOGOS_TRY_VOID(drop_owned(st, t->oid, attnum));
         LOGOS_TRY_VOID(unlink_defaults(st, t->oid, attnum));
     }
-    else if (s.alter_op == "default") {
-        const int i = t->find(s.column);
+    else if (ar.alter_op() == "default") {
+        const int i = t->find(ar.column());
         const int16_t attnum = attnum_of(*t, size_t(i));
         const auto& col = nt->cols[size_t(i)];
         if (col.default_) {
@@ -717,37 +725,37 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
         LOGOS_TRY_VOID(link_default(st, t->oid, attnum, col.default_));
         return st.redefine(key, nt);
     }
-    else if (s.alter_op.starts_with("identity_")) {
+    else if (ar.alter_op().starts_with("identity_")) {
         // SQ3: the column's sequence made, changed or dropped.
-        const int i = t->find(s.column);
+        const int i = t->find(ar.column());
         const int16_t attnum = attnum_of(*t, size_t(i));
         auto& col = nt->cols[size_t(i)];
-        if (s.alter_op == "identity_add") {
-            LOGOS_TRY(auto qk, make_serial_sequence(st, t->schema, t->name, col.name, col.type.id, nullptr, s.seq));
+        if (ar.alter_op() == "identity_add") {
+            LOGOS_TRY(auto qk, make_serial_sequence(st, t->schema, t->name, col.name, col.type.id, nullptr, ar_seq));
             col.default_ = serial_default(st, *st.catalog().sequence(qk));
             LOGOS_TRY_VOID(st.relink_sequence(qk, t->oid, attnum, {}, true));
         }
         else if (auto q = identity_sequence(st, t->oid, attnum)) {
-            if (s.alter_op == "identity_drop") {
+            if (ar.alter_op() == "identity_drop") {
                 LOGOS_TRY_VOID(st.drop_sequence(seq_key(*q)));
             }
-            else if (!s.seq.empty()) {
-                LOGOS_TRY_VOID(change_sequence(st, seq_key(*q), *q, s.seq));
+            else if (!ar_seq.empty()) {
+                LOGOS_TRY_VOID(change_sequence(st, seq_key(*q), *q, ar_seq));
             }
         }
         return st.redefine(key, nt);
     }
-    else if (s.alter_op == "drop_expression") {
+    else if (ar.alter_op() == "drop_expression") {
         // G4: the values kept, no longer computed.
-        if (!t->cols[size_t(t->find(s.column))].generated) {
-            notice(p, "00000", std::format("column \"{}\" of relation \"{}\" is not a generated column, skipping", s.column, t->name));
+        if (!t->cols[size_t(t->find(ar.column()))].generated) {
+            notice(p, "00000", std::format("column \"{}\" of relation \"{}\" is not a generated column, skipping", ar.column(), t->name));
             return {};
         }
         return st.redefine(key, nt);
     }
-    else if (s.alter_op == "set_not_null" || s.alter_op == "drop_not_null") {
+    else if (ar.alter_op() == "set_not_null" || ar.alter_op() == "drop_not_null") {
         // G2: SET reads the column's values; no row is written.
-        const auto i = size_t(t->find(s.column));
+        const auto i = size_t(t->find(ar.column()));
         if (t->cols[i].not_null == nt->cols[i].not_null) return {};
         if (nt->cols[i].not_null) {
             std::vector<uint8_t> used(t->cols.size(), uint8_t(0));
@@ -761,9 +769,9 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
                 return !null;
             }, t->part_spec ? nullptr : &used));
             if (null) {
-                return about(sql_error("23502", std::format("column \"{}\" of relation \"{}\" contains null values", s.column,
+                return about(sql_error("23502", std::format("column \"{}\" of relation \"{}\" contains null values", ar.column(),
                                                             row_relation(st, *t, failing, ctx))),
-                             rel_object(&st, *t, s.column));
+                             rel_object(&st, *t, ar.column()));
             }
         }
         return st.redefine(key, nt);
@@ -774,7 +782,7 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
     // (Q-R7: was a match of the name in their SQL, literals and
     // other tables' columns too, and a regex of the name).
     std::vector<std::pair<std::string, std::optional<ViewShape>>> readers;
-    if (s.alter_op != "add") {
+    if (ar.alter_op() != "add") {
         // P1b: a partition follows its table: its own readers are the column's.
         std::vector<std::string> todo{key};
         while (!todo.empty()) {
@@ -805,29 +813,29 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
         auto vt = vv ? nullptr : st.catalog().table(views[0]);
         struct { std::string name; } vn{vv ? vv->name : vt->name};
         const auto* v = &vn;
-        if (s.alter_op == "rename") {
+        if (ar.alter_op() == "rename") {
             return sql_error("0A000", std::format("cannot rename column {} of table {}: view {} reads it",
-                                                  s.column, t->name, v->name));
+                                                  ar.column(), t->name, v->name));
         }
-        if (s.alter_op == "type") {
+        if (ar.alter_op() == "type") {
             return sql_error_detail("0A000", "cannot alter type of a column used by a view or rule",
-                                    std::format("rule _RETURN on view {} depends on column \"{}\".", v->name, s.column));
+                                    std::format("rule _RETURN on view {} depends on column \"{}\".", v->name, ar.column()));
         }
-        if (!s.cascade) {
+        if (!ar.cascade()) {
             // DETAIL: the readers of the column, then theirs (reportDependentObjects').
             std::vector<std::tuple<std::string, uint64_t, std::string>> firsts;
             for (const auto& vk: views) {
                 uint64_t oid = 0;
                 if (const auto* x = st.catalog().view(vk)) oid = x->oid;
                 else if (auto y = st.catalog().table(vk)) oid = y->oid;
-                firsts.emplace_back(vk, oid, std::format("{} depends on column {} of table {}", described(st, vk), s.column, t->name));
+                firsts.emplace_back(vk, oid, std::format("{} depends on column {} of table {}", described(st, vk), ar.column(), t->name));
             }
             std::ranges::sort(firsts, {}, [](const auto& f) { return std::get<1>(f); });
             LOGOS_TRY(auto lines, readers_depth_first(st, std::move(firsts), {key}));
             std::string detail;
             for (const auto& l: lines) detail += (detail.empty() ? "" : "\n") + std::get<2>(l);
             return sql_error_detail_hint("2BP01", std::format("cannot drop column {} of table {} because other objects depend on it",
-                                                              s.column, t->name),
+                                                              ar.column(), t->name),
                                          detail, "Use DROP ... CASCADE to drop the dependent objects too.");
         }
         std::vector<std::string> dropped;
@@ -838,14 +846,14 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
     // A policy reading the column in a subquery: refused, as a view's reading it is (its
     // text would keep the old name and every read of the table fail; PostgreSQL follows
     // it by attnum, M3's trees will).
-    if (s.alter_op == "rename") {
+    if (ar.alter_op() == "rename") {
         for (const auto& pol: t->policies) {
             if (pol.def) continue;   // M3 Q4: followed by its tree
-            const bool u = pol.using_expr && holds_query(*pol.using_expr) && names_identifier(pol.using_, s.column);
-            const bool c = pol.check_expr && holds_query(*pol.check_expr) && names_identifier(pol.check, s.column);
+            const bool u = pol.using_expr && holds_query(*pol.using_expr) && names_identifier(pol.using_, ar.column());
+            const bool c = pol.check_expr && holds_query(*pol.check_expr) && names_identifier(pol.check, ar.column());
             if (u || c) {
                 return sql_error("0A000", std::format("cannot rename column {} of table {}: policy {} reads it in a subquery",
-                                                      s.column, t->name, pol.name));
+                                                      ar.column(), t->name, pol.name));
             }
         }
     }
@@ -856,8 +864,8 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
     // M3 Q5, Q6: the SQL-standard bodies whose trees read the column (PostgreSQL's
     // prosqlbody dependency on it): ALTER COLUMN TYPE refused; DROP COLUMN refused, with
     // CASCADE the functions dropped (their trees would name a column of no attnum).
-    if ((s.alter_op == "type" || s.alter_op == "drop") && t->find(s.column) >= 0) {
-        const int32_t attnum = attnum_of(*t, size_t(t->find(s.column)));
+    if ((ar.alter_op() == "type" || ar.alter_op() == "drop") && t->find(ar.column()) >= 0) {
+        const int32_t attnum = attnum_of(*t, size_t(t->find(ar.column())));
         std::vector<std::pair<uint64_t, std::string>> fns;   // (RID, "function f(integer)")
         for (const auto& [oid, f]: st.catalog().cat().functions) {
             if (!f->def || std::ranges::find(f->refs, t->oid) == f->refs.end()) continue;
@@ -865,14 +873,14 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
             if (std::ranges::find(refs, l3::Ref{t->oid, attnum}) == refs.end()) continue;
             fns.emplace_back(oid, std::format("{} {}({})", f->kind == 'p' ? "procedure" : "function", f->name, function_args_text(*f, false, false, false)));
         }
-        if (!fns.empty() && s.alter_op == "type") {
+        if (!fns.empty() && ar.alter_op() == "type") {
             return sql_error_detail("0A000", "cannot alter type of a column used by function or procedure",
-                                    std::format("{} depends on column \"{}\"", fns[0].second, s.column));
+                                    std::format("{} depends on column \"{}\"", fns[0].second, ar.column()));
         }
-        if (!fns.empty() && !s.cascade) {
+        if (!fns.empty() && !ar.cascade()) {
             std::string detail;
-            for (const auto& [o, d]: fns) detail += (detail.empty() ? "" : "\n") + std::format("{} depends on column {} of table {}", d, s.column, t->name);
-            return sql_error_detail_hint("2BP01", std::format("cannot drop column {} of table {} because other objects depend on it", s.column, t->name),
+            for (const auto& [o, d]: fns) detail += (detail.empty() ? "" : "\n") + std::format("{} depends on column {} of table {}", d, ar.column(), t->name);
+            return sql_error_detail_hint("2BP01", std::format("cannot drop column {} of table {} because other objects depend on it", ar.column(), t->name),
                                          detail, "Use DROP ... CASCADE to drop the dependent objects too.");
         }
         std::vector<std::string> named;
@@ -883,7 +891,7 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
         }
         cascade_notice(p, named);
     }
-    if (s.alter_op == "type") { LOGOS_TRY(conv, type_conversion(*t, *nt, s, b)); }
+    if (ar.alter_op() == "type") { LOGOS_TRY(conv, type_conversion(*t, *nt, s, b)); }
     for (size_t i = 0; i < nt->cols.size(); i++) {   // G4: PostgreSQL's checks of the expressions
         if (!nt->cols[i].generated) continue;
         auto g = b.bind_generated(*nt, i, true);
@@ -894,7 +902,7 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
     if (!bound_checks) return Unexpected(placeless(std::move(bound_checks.error())));
     auto checks = std::move(*bound_checks);
     unqualify_checks(*nt);
-    if (s.alter_op == "rename") {
+    if (ar.alter_op() == "rename") {
         // H-R2: the views reading the column read it by its new name
         // (PostgreSQL's views keep attnums), their columns' names kept.
         for (const auto& [vk, shape]: readers) {
@@ -907,14 +915,14 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
                 if (ms.size() != 1 || !ms[0]->query) continue;
                 Binder::ViewText vt;
                 vt.table_oid = st.catalog().pg_oid(t->oid);
-                vt.col = s.column;
+                vt.col = ar.column();
                 TextPool vpool;
                 std::vector<SqlType> vpts;
                 Binder vb(st, vpool, vpts);
                 vb.view_text = &vt;
                 vb.check_populated = false;
                 if (!vb.bind_query(*ms[0]->query) || vt.col_refs.empty()) continue;
-                LOGOS_TRY(auto sql, view_text_rewritten(mt->mv_sql, uint32_t(ms[0]->pos), vt, s.target));
+                LOGOS_TRY(auto sql, view_text_rewritten(mt->mv_sql, uint32_t(ms[0]->pos), vt, ar.target()));
                 LOGOS_TRY_VOID(st.set_matview_sql(vk, std::move(sql)));
                 continue;
             }
@@ -923,13 +931,13 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
             if (vs.size() != 1 || !vs[0]->query) continue;
             Binder::ViewText vt;
             vt.table_oid = st.catalog().pg_oid(t->oid);
-            vt.col = s.column;
+            vt.col = ar.column();
             TextPool vpool;
             std::vector<SqlType> vpts;
             Binder vb(st, vpool, vpts);
             vb.view_text = &vt;
             if (!vb.bind_query(*vs[0]->query) || vt.col_refs.empty()) continue;
-            LOGOS_TRY(auto sql, view_text_rewritten(v->sql, uint32_t(vs[0]->pos), vt, s.target));
+            LOGOS_TRY(auto sql, view_text_rewritten(v->sql, uint32_t(vs[0]->pos), vt, ar.target()));
             View nv;
             nv.name = v->name;
             nv.schema = v->schema;
@@ -943,7 +951,7 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
             // tree is not made while their keys name the old column.
             std::vector<std::string> subs;
             for (const auto& v: st.catalog().contents().tables) {
-                if (!v->partition() || !v->part_spec || !part_spec_reads(*v->part_spec, s.column)) continue;
+                if (!v->partition() || !v->part_spec || !part_spec_reads(*v->part_spec, ar.column())) continue;
                 uint64_t up = v->part_parent;
                 for (int d = 0; d < 1000 && up && up != t->oid; d++) {
                     auto pv = st.catalog().table_of_rid(up);
@@ -953,7 +961,7 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
             }
             for (const auto& sk: subs) {
                 auto v = st.catalog().table(sk);
-                auto spec = renamed_part_spec(*v->part_spec, s.column, s.target);
+                auto spec = renamed_part_spec(*v->part_spec, ar.column(), ar.target());
                 auto vp = st.catalog().table_of_rid(v->part_parent);
                 if (!vp) return sql_error("XX000", std::format("partition \"{}\": no parent", v->name));
                 std::string sql = partition_sql(*v, st.catalog().schema_name(v->schema), *vp, st.catalog().schema_name(vp->schema), nullptr,
@@ -964,11 +972,11 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
             LOGOS_TRY_VOID(each_partition_own(st, t->oid, [&](const Table&, std::vector<ast::ColumnDef>& cols,
                                                               std::vector<ast::CheckDef>& checks, std::vector<PartKeySql>& keys) -> Expected<void> {
                 for (auto& c: cols) {
-                    if (c.name == s.column) c.name = s.target;
+                    if (c.name == ar.column()) c.name = ar.target();
                 }
-                for (auto& k: keys) std::ranges::replace(k.cols, s.column, s.target);   // P1c2b
+                for (auto& k: keys) std::ranges::replace(k.cols, ar.column(), ar.target());   // P1c2b
                 for (auto& c: checks) {
-                    if (reads_column(*c.expr, s.column)) c.expr = renamed_column(c.expr, s.column, s.target);
+                    if (reads_column(*c.expr, ar.column())) c.expr = renamed_column(c.expr, ar.column(), ar.target());
                 }
                 return {};
             }));
@@ -978,16 +986,16 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
         // every read of the table then failing).
         for (const auto& pol: t->policies) {
             if (pol.def) continue;   // M3 Q4: read again from its tree (reread_views, below)
-            const bool u = pol.using_expr && reads_column(*pol.using_expr, s.column);
-            const bool c = pol.check_expr && reads_column(*pol.check_expr, s.column);
+            const bool u = pol.using_expr && reads_column(*pol.using_expr, ar.column());
+            const bool c = pol.check_expr && reads_column(*pol.check_expr, ar.column());
             if (!u && !c) continue;
             Policy n = pol;
             if (u) {
-                n.using_expr = renamed_column(pol.using_expr, s.column, s.target);
+                n.using_expr = renamed_column(pol.using_expr, ar.column(), ar.target());
                 n.using_ = expr_sql_text(*n.using_expr);
             }
             if (c) {
-                n.check_expr = renamed_column(pol.check_expr, s.column, s.target);
+                n.check_expr = renamed_column(pol.check_expr, ar.column(), ar.target());
                 n.check = expr_sql_text(*n.check_expr);
             }
             const std::string name = n.name;
@@ -1020,7 +1028,7 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
     }
     LOGOS_TRY(auto all, st.read(*t));
     const auto& rows = all.first;
-    if (s.alter_op == "set_expression") {
+    if (ar.alter_op() == "set_expression") {
         // G4: the rows' values computed again (check_row's), their checks.
         Rows out(types_of(*nt));
         Row r(nt->cols.size());
@@ -1033,14 +1041,14 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
         LOGOS_TRY_VOID(st.rebuild(key, nt, out.size(), [&](size_t i, Row& row) { out.decode(i, row); }, all.second));
         return check_readers();
     }
-    if (s.alter_op == "type") {
+    if (ar.alter_op() == "type") {
         LOGOS_TRY(auto out, alter_column_type(st, *t, *nt, s, rows, conv, checks, ctx));
         // An index's expression's error has no place in this statement (H-R2).
         auto rb = st.rebuild(key, nt, out.size(), [&](size_t i, Row& row) { out.decode(i, row); }, all.second);
         if (!rb) return Unexpected(placeless(std::move(rb.error())));
         return check_readers();
     }
-    if (s.alter_op == "add") {
+    if (ar.alter_op() == "add") {
         const auto& col = nt->cols.back();
         BExprP def;
         if (col.default_) {
@@ -1053,7 +1061,7 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
         }
         if (!def && (rows.size() == 0 || !col.not_null) && checks.empty()) {
             LOGOS_TRY_VOID(st.redefine(key, nt));   // the rows read the new column as NULL
-            return create_fkeys(st, key, s.fkeys, true, ctx);   // FK1: ADD COLUMN ... REFERENCES
+            return create_fkeys(st, key, ar_fkeys, true, ctx);   // FK1: ADD COLUMN ... REFERENCES
         }
         // The rows with the column's value: evaluated a row at a time.
         Rows out(types_of(*nt));
@@ -1074,7 +1082,7 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
             (void)k;
         }
         LOGOS_TRY_VOID(st.rebuild(key, nt, out.size(), [&](size_t i, Row& row) { out.decode(i, row); }, all.second));
-        return create_fkeys(st, key, s.fkeys, true, ctx, s.only);
+        return create_fkeys(st, key, ar_fkeys, true, ctx, ar.only());
     }
     // DROP: the rows without the column (G4: and the generated columns CASCADE dropped).
     std::vector<bool> kept(t->cols.size());
@@ -1085,24 +1093,24 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
         // (RESTRICT refuses, CASCADE drops them); they were left naming it.
         const std::string tn = shown_rel(st, key, t->name);
         for (const auto& pol: t->policies) {
-            if ((pol.using_expr && reads_column(*pol.using_expr, s.column)) || (pol.check_expr && reads_column(*pol.check_expr, s.column))) {
+            if ((pol.using_expr && reads_column(*pol.using_expr, ar.column())) || (pol.check_expr && reads_column(*pol.check_expr, ar.column()))) {
                 pols.push_back(pol.name);
             }
         }
-        if (!pols.empty() && !s.cascade) {
+        if (!pols.empty() && !ar.cascade()) {
             std::string detail;
             for (const auto& n: pols) {
-                detail += (detail.empty() ? "" : "\n") + std::format("policy {} on table {} depends on column {} of table {}", n, tn, s.column, tn);
+                detail += (detail.empty() ? "" : "\n") + std::format("policy {} on table {} depends on column {} of table {}", n, tn, ar.column(), tn);
             }
             return sql_error_detail_hint("2BP01", std::format("cannot drop column {} of table {} because other objects depend on it",
-                                                              s.column, tn),
+                                                              ar.column(), tn),
                                          detail, "Use DROP ... CASCADE to drop the dependent objects too.");
         }
         for (const auto& n: pols) cascaded.push_back(std::format("policy {} on table {}", n, tn));
     }
     for (size_t c = t->cols.size(); c-- > 0;) {   // the last first (H-R4: reportDependentObjects')
         kept[c] = nt->find(t->cols[c].name) >= 0;
-        if (!kept[c] && t->cols[c].name != s.column) cascaded.push_back(std::format("column {} of table {}", t->cols[c].name, t->name));
+        if (!kept[c] && t->cols[c].name != ar.column()) cascaded.push_back(std::format("column {} of table {}", t->cols[c].name, t->name));
     }
     cascade_notice(p, cascaded);
     Row r(t->cols.size());

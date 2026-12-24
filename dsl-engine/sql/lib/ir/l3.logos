@@ -532,6 +532,19 @@ pub schema TableStmt : code(0x0003000000000079) {
     checks: Option<WSeq<WRef<CheckSpec>>> = 25, has_pk: Option<u8> = 26, multiple_pk: Option<u8> = 27,
     multiple_pk_pos: Option<u32> = 28, pos: Option<u32> = 40
 }
+// M4 B5g3: an ALTER TABLE's action (AlterRef reads it); several actions an ALTER TABLE each,
+// the first's `more` the rest (B6 moves them). Its parts B5g2's.
+pub schema AlterStmt : code(0x000300000000007A) {
+    name: Option<&str> = 1, schema_name: Option<&str> = 2, if_exists: Option<u8> = 3, only: Option<u8> = 4,
+    matview: Option<u8> = 5, alter_op: Option<&str> = 6, alter_text: Option<&str> = 7, part_child_schema: Option<&str> = 8,
+    part_child: Option<&str> = 9, part_bound: Option<WRef<BoundSpec>> = 10, part_detach: Option<&str> = 11,
+    column_if: Option<u8> = 12, columns: Option<WSeq<WRef<ColumnSpec>>> = 13, unique_keys: Option<WSeq<WRef<KeySpec>>> = 14,
+    checks: Option<WSeq<WRef<CheckSpec>>> = 15, has_pk: Option<u8> = 16, fkeys: Option<WSeq<WRef<FkSpec>>> = 17,
+    constraint_text: Option<&str> = 18, not_valid: Option<u8> = 19, column: Option<&str> = 20, cascade: Option<u8> = 21,
+    target: Option<&str> = 22, reloptions: Option<WSeq<WRef<Param>>> = 23, reloptions_pos: Option<u32> = 24,
+    column_pos: Option<u32> = 25, type_pos: Option<u32> = 26, using_expr: Option<WRef<Expr>> = 27, dflt: Option<WRef<Expr>> = 28,
+    identity: Option<u8> = 29, seq: Option<WSeq<WRef<SeqOption>>> = 30, pos: Option<u32> = 40
+}
 
 // An index's definition (S3): its keys (a column by attnum, or an expression), its
 // INCLUDE columns, its predicate, its method's and keys' options, its storage parameters.
@@ -663,3 +676,4 @@ export Routine;
 export IndexStmt;
 export ViewStmt;
 export TableStmt;
+export AlterStmt;

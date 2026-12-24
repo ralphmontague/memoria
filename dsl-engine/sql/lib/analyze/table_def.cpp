@@ -436,6 +436,7 @@ Expected<void> pattern_opclass_ok(std::string_view opclass, SqlType type)
 
 const std::vector<std::string>* key_include(const Stmt& s, size_t k)
 {
+    assert(!s.item && "key_include of an L2 item: pass its reader's key_includes()");   // B5g3
     return k < s.key_includes.size() && !s.key_includes[k].empty() ? &s.key_includes[k] : nullptr;
 }
 const std::vector<std::string>* key_include(const std::vector<std::vector<std::string>>& includes, size_t k)   // B5g2
@@ -542,23 +543,30 @@ Expected<std::string> partition_key_user(StoreAccess& st, const Table& t, std::s
 
 Expected<void> apply_alter_body(Table& t, const Stmt& s, const TypeScope* scope)
 {
-    if (s.alter_op == "set_reloptions" || s.alter_op == "reset_reloptions") {   // H-R7: ATExecSetRelOptions'
-        for (const auto& [n, v]: s.reloptions) {
+    const AlterRef ar(s);   // B5g3
+    const auto ar_reloptions = ar.reloptions();
+    const auto ar_columns = ar.columns();
+    const auto ar_unique_keys = ar.unique_keys();
+    const auto ar_checks = ar.checks();
+    const auto ar_key_names = ar.key_names();
+    const auto ar_default_ = ar.default_();
+    if (ar.alter_op() == "set_reloptions" || ar.alter_op() == "reset_reloptions") {   // H-R7: ATExecSetRelOptions'
+        for (const auto& [n, v]: ar_reloptions) {
             std::erase_if(t.reloptions, [&](const auto& o) { return o.first == n; });
-            if (s.alter_op == "set_reloptions" && !n.starts_with("toast.")) t.reloptions.emplace_back(n, v.empty() ? std::string("true") : v);
+            if (ar.alter_op() == "set_reloptions" && !n.starts_with("toast.")) t.reloptions.emplace_back(n, v.empty() ? std::string("true") : v);
         }
     }
-    else if (s.alter_op == "row_security") {   // G16
-        if (s.target == "enable") t.rls = true;
-        else if (s.target == "disable") t.rls = false;
-        else t.rls_force = s.target == "force";
+    else if (ar.alter_op() == "row_security") {   // G16
+        if (ar.target() == "enable") t.rls = true;
+        else if (ar.target() == "disable") t.rls = false;
+        else t.rls_force = ar.target() == "force";
     }
-    else if (s.alter_op == "add") {
-        const auto& c = s.columns.at(0);
+    else if (ar.alter_op() == "add") {
+        const auto& c = ar_columns.at(0);
         if (t.find(c.name) >= 0) {
             return sql_error("42701", std::format("column \"{}\" of relation \"{}\" already exists", c.name, t.name));
         }
-        if (!s.unique_keys.empty()) {
+        if (!ar_unique_keys.empty()) {
             return sql_error("0A000", "ADD COLUMN with PRIMARY KEY or UNIQUE is not supported: add the column, then CREATE UNIQUE INDEX");
         }
         const auto serial = serial_type(c.type.name);
@@ -590,7 +598,7 @@ Expected<void> apply_alter_body(Table& t, const Stmt& s, const TypeScope* scope)
             return std::ranges::any_of(t.checks, [&](const Table::Check& x) { return x.name == n; })
                 || std::ranges::any_of(t.uniques, [&](const UniqueKey& x) { return x.name == n; });
         };
-        for (const auto& k: s.checks) {
+        for (const auto& k: ar_checks) {
             std::string name = k.name;
             if (!name.empty() && taken(name)) {
                 return sql_error("42710", std::format("constraint \"{}\" for relation \"{}\" already exists", name, t.name));
@@ -601,36 +609,37 @@ Expected<void> apply_alter_body(Table& t, const Stmt& s, const TypeScope* scope)
             t.checks.push_back(Table::Check{name, k.expr});
         }
     }
-    else if (s.alter_op == "add_constraint") {
+    else if (ar.alter_op() == "add_constraint") {
         // G2: a key or a check of the table's own (a foreign key is an object of
         // its own); its name the statement's run chose, written in the text.
-        if (!s.checks.empty()) {
-            const auto& k = s.checks[0];
+        if (!ar_checks.empty()) {
+            const auto& k = ar_checks[0];
             std::string name = k.name;
             if (!name.empty() && constraint_named(t, name)) {
                 return sql_error("42710", std::format("constraint \"{}\" for relation \"{}\" already exists", name, t.name));
             }
             if (name.empty()) name = check_name(t, t.name, *k.expr);
-            t.checks.push_back(Table::Check{name, k.expr, !s.not_valid});
+            t.checks.push_back(Table::Check{name, k.expr, !ar.not_valid()});
         }
-        if (!s.unique_keys.empty()) {
-            const bool pk = s.has_pk;
+        if (!ar_unique_keys.empty()) {
+            const auto ar_key_includes = ar.key_includes();   // (kept: key_include points into it)
+            const bool pk = ar.has_pk();
             if (pk && !t.uniques.empty() && t.uniques[0].primary) {
                 return sql_error("42P16", std::format("multiple primary keys for table \"{}\" are not allowed", t.name));
             }
-            LOGOS_TRY(auto u, table_key(t, t.name, s.unique_keys[0], pk, s.key_names.empty() ? std::string() : s.key_names[0],
-                                        [](const std::string&) { return false; }, key_include(s, 0)));
+            LOGOS_TRY(auto u, table_key(t, t.name, ar_unique_keys[0], pk, ar_key_names.empty() ? std::string() : ar_key_names[0],
+                                        [](const std::string&) { return false; }, key_include(ar_key_includes, 0)));
             if (pk) t.uniques.insert(t.uniques.begin(), std::move(u));   // the primary key first
             else t.uniques.push_back(std::move(u));
         }
     }
-    else if (s.alter_op == "validate_constraint") {
+    else if (ar.alter_op() == "validate_constraint") {
         // G2: a CHECK's (its rows checked by the statement's run).
         for (auto& c: t.checks) {
-            if (c.name == s.column) c.validated = true;
+            if (c.name == ar.column()) c.validated = true;
         }
     }
-    else if (s.alter_op == "rename_constraint") {
+    else if (ar.alter_op() == "rename_constraint") {
         // H-R2: a check's, a key's, a NOT NULL's (a foreign key: its object's, run's).
         auto named = [&](const std::string& n) {
             return std::ranges::any_of(t.checks, [&](const Table::Check& x) { return x.name == n; })
@@ -638,36 +647,36 @@ Expected<void> apply_alter_body(Table& t, const Stmt& s, const TypeScope* scope)
                 || std::ranges::any_of(t.fkeys, [&](const ForeignKey& x) { return x.name == n; })
                 || std::ranges::any_of(t.cols, [&](const Column& x) { return x.nn_name == n; });
         };
-        if (!named(s.column)) return sql_error("42704", std::format("constraint \"{}\" for table \"{}\" does not exist", s.column, t.name));
-        if (named(s.target)) return sql_error("42710", std::format("constraint \"{}\" for relation \"{}\" already exists", s.target, t.name));
-        for (auto& c: t.checks) if (c.name == s.column) c.name = s.target;
-        for (auto& u: t.uniques) if (u.name == s.column) u.name = s.target;
-        for (auto& c: t.cols) if (c.nn_name == s.column) c.nn_name = s.target;
+        if (!named(ar.column())) return sql_error("42704", std::format("constraint \"{}\" for table \"{}\" does not exist", ar.column(), t.name));
+        if (named(ar.target())) return sql_error("42710", std::format("constraint \"{}\" for relation \"{}\" already exists", ar.target(), t.name));
+        for (auto& c: t.checks) if (c.name == ar.column()) c.name = ar.target();
+        for (auto& u: t.uniques) if (u.name == ar.column()) u.name = ar.target();
+        for (auto& c: t.cols) if (c.nn_name == ar.column()) c.nn_name = ar.target();
     }
-    else if (s.alter_op == "drop_constraint") {
+    else if (ar.alter_op() == "drop_constraint") {
         // A CHECK's (K-R5), a key's (G2); a foreign key is an object of its own.
-        auto n = std::erase_if(t.checks, [&](const Table::Check& c) { return c.name == s.column; });
-        n += std::erase_if(t.uniques, [&](const UniqueKey& u) { return u.name == s.column; });
-        if (n == 0) return sql_error("42704", std::format("constraint \"{}\" of relation \"{}\" does not exist", s.column, t.name));
+        auto n = std::erase_if(t.checks, [&](const Table::Check& c) { return c.name == ar.column(); });
+        n += std::erase_if(t.uniques, [&](const UniqueKey& u) { return u.name == ar.column(); });
+        if (n == 0) return sql_error("42704", std::format("constraint \"{}\" of relation \"{}\" does not exist", ar.column(), t.name));
     }
-    else if (s.alter_op == "drop") {
-        const int i = t.find(s.column);
+    else if (ar.alter_op() == "drop") {
+        const int i = t.find(ar.column());
         if (i < 0) {
-            return sql_error("42703", std::format("column \"{}\" of relation \"{}\" does not exist", s.column, t.name));
+            return sql_error("42703", std::format("column \"{}\" of relation \"{}\" does not exist", ar.column(), t.name));
         }
         // G4: the generated columns reading it: 2BP01, with CASCADE dropped too.
         // H-R4: every one in the DETAIL, the last first (reportDependentObjects').
         std::vector<int> gone{i};
         std::string detail;
         for (size_t g = t.cols.size(); g-- > 0;) {
-            if (int(g) == i || !t.cols[g].generated || !reads_column(*t.cols[g].generated, s.column)) continue;
+            if (int(g) == i || !t.cols[g].generated || !reads_column(*t.cols[g].generated, ar.column())) continue;
             detail += (detail.empty() ? "" : "\n")
-                    + std::format("column {} of table {} depends on column {} of table {}", t.cols[g].name, t.name, s.column, t.name);
+                    + std::format("column {} of table {} depends on column {} of table {}", t.cols[g].name, t.name, ar.column(), t.name);
             gone.push_back(int(g));
         }
-        if (!s.cascade && gone.size() > 1) {
+        if (!ar.cascade() && gone.size() > 1) {
             return sql_error_detail_hint("2BP01", std::format("cannot drop column {} of table {} because other objects depend on it",
-                                                              s.column, t.name),
+                                                              ar.column(), t.name),
                                          detail, "Use DROP ... CASCADE to drop the dependent objects too.");
         }
         std::ranges::sort(gone, std::greater<>());
@@ -690,46 +699,46 @@ Expected<void> apply_alter_body(Table& t, const Stmt& s, const TypeScope* scope)
             std::erase_if(t.checks, [&](const Table::Check& c) { return reads_column(*c.expr, name); });
         }
     }
-    else if (s.alter_op == "drop_expression" || s.alter_op == "set_expression") {
+    else if (ar.alter_op() == "drop_expression" || ar.alter_op() == "set_expression") {
         // G4: ATExecDropExpression, ATExecSetExpression.
-        const int i = t.find(s.column);
+        const int i = t.find(ar.column());
         if (i < 0) {
-            return sql_error("42703", std::format("column \"{}\" of relation \"{}\" does not exist", s.column, t.name));
+            return sql_error("42703", std::format("column \"{}\" of relation \"{}\" does not exist", ar.column(), t.name));
         }
         auto& col = t.cols[size_t(i)];
         if (!col.generated) {
-            if (s.alter_op == "drop_expression" && s.if_exists) return {};   // the run's notice
-            return sql_error(s.alter_op == "drop_expression" ? "55000" : "42611",
-                             std::format("column \"{}\" of relation \"{}\" is not a generated column", s.column, t.name));
+            if (ar.alter_op() == "drop_expression" && ar.if_exists()) return {};   // the run's notice
+            return sql_error(ar.alter_op() == "drop_expression" ? "55000" : "42611",
+                             std::format("column \"{}\" of relation \"{}\" is not a generated column", ar.column(), t.name));
         }
-        if (s.alter_op == "drop_expression") {
+        if (ar.alter_op() == "drop_expression") {
             if (col.gen_kind == 'v') {
                 return sql_error_detail("0A000", "ALTER TABLE / DROP EXPRESSION is not supported for virtual generated columns",
-                                        std::format("Column \"{}\" of relation \"{}\" is a virtual generated column.", s.column, t.name));
+                                        std::format("Column \"{}\" of relation \"{}\" is a virtual generated column.", ar.column(), t.name));
             }
             col.generated = nullptr;
             col.gen_kind = 0;
         }
         else {
-            col.generated = s.default_;
+            col.generated = ar_default_;
             col.gen_seq = next_gen_seq(t);
         }
     }
-    else if (s.alter_op == "type") {
+    else if (ar.alter_op() == "type") {
         // G2: the column's type (its rows converted by the statement's run).
-        const int i = t.find(s.column);
+        const int i = t.find(ar.column());
         if (i < 0) {
-            return sql_error("42703", std::format("column \"{}\" of relation \"{}\" does not exist", s.column, t.name));
+            return sql_error("42703", std::format("column \"{}\" of relation \"{}\" does not exist", ar.column(), t.name));
         }
-        auto named = type_named(s.columns.at(0).type, scope);
+        auto named = type_named(ar_columns.at(0).type, scope);
         if (!named) {
             // H-R10: a COLLATE clause's error at the clause (type_named places it).
-            const auto& ct = s.columns.at(0).type;
+            const auto& ct = ar_columns.at(0).type;
             if (ct.coll_pos && to_string(named.error()).find("collation") != std::string::npos) return Unexpected(std::move(named.error()));
-            return Unexpected(repositioned(std::move(named.error()), s.type_pos));
+            return Unexpected(repositioned(std::move(named.error()), ar.type_pos()));
         }
         const SqlType type = *named;
-        LOGOS_TRY_VOID(storable(s.column, type));
+        LOGOS_TRY_VOID(storable(ar.column(), type));
         auto& col = t.cols[size_t(i)];
         if (col.identity && !is_identity_type(type.id)) {
             return sql_error("22023", "identity column type must be smallint, integer, or bigint");
@@ -738,54 +747,54 @@ Expected<void> apply_alter_body(Table& t, const Stmt& s, const TypeScope* scope)
         // dependency recorded first, `gen_seq`).
         const Column* user = nullptr;
         for (const auto& g: t.cols) {
-            if (g.generated && &g != &col && reads_column(*g.generated, s.column) && (!user || g.gen_seq < user->gen_seq)) user = &g;
+            if (g.generated && &g != &col && reads_column(*g.generated, ar.column()) && (!user || g.gen_seq < user->gen_seq)) user = &g;
         }
         if (user) {
             return sql_error_detail("0A000", "cannot alter type of a column used by a generated column",
-                                    std::format("Column \"{}\" is used by generated column \"{}\".", s.column, user->name));
+                                    std::format("Column \"{}\" is used by generated column \"{}\".", ar.column(), user->name));
         }
         if (col.generated) col.gen_seq = next_gen_seq(t);   // its expression's dependencies recorded again
         col.type = type;
-        column_domain(col, s.columns.at(0).type, scope);
+        column_domain(col, ar_columns.at(0).type, scope);
         for (const auto& u: t.uniques) {
             if (std::ranges::find(u.cols, i) != u.cols.end()) { LOGOS_TRY_VOID(keyable(t, u.cols)); }
         }
     }
-    else if (s.alter_op == "set_not_null" || s.alter_op == "drop_not_null") {
+    else if (ar.alter_op() == "set_not_null" || ar.alter_op() == "drop_not_null") {
         // G2: the column's NOT NULL (its rows checked by the statement's run).
-        const int i = t.find(s.column);
+        const int i = t.find(ar.column());
         if (i < 0) {
-            return sql_error("42703", std::format("column \"{}\" of relation \"{}\" does not exist", s.column, t.name));
+            return sql_error("42703", std::format("column \"{}\" of relation \"{}\" does not exist", ar.column(), t.name));
         }
         auto& col = t.cols[size_t(i)];
-        if (s.alter_op == "drop_not_null") {
+        if (ar.alter_op() == "drop_not_null") {
             for (const auto& u: t.uniques) {
                 if (u.primary && std::ranges::find(u.cols, i) != u.cols.end()) {
-                    return sql_error("42P16", std::format("column \"{}\" is in a primary key", s.column));
+                    return sql_error("42P16", std::format("column \"{}\" is in a primary key", ar.column()));
                 }
             }
             if (col.identity) {
-                return sql_error("42P16", std::format("column \"{}\" of relation \"{}\" is an identity column", s.column, t.name));
+                return sql_error("42P16", std::format("column \"{}\" of relation \"{}\" is an identity column", ar.column(), t.name));
             }
         }
-        col.not_null = s.alter_op == "set_not_null";
+        col.not_null = ar.alter_op() == "set_not_null";
     }
-    else if (s.alter_op == "default") {
-        const int i = t.find(s.column);
+    else if (ar.alter_op() == "default") {
+        const int i = t.find(ar.column());
         if (i < 0) {
-            return sql_error("42703", std::format("column \"{}\" of relation \"{}\" does not exist", s.column, t.name));
+            return sql_error("42703", std::format("column \"{}\" of relation \"{}\" does not exist", ar.column(), t.name));
         }
         if (t.cols[size_t(i)].identity) {
-            return sql_error_detail_hint("42601", std::format("column \"{}\" of relation \"{}\" is an identity column", s.column, t.name), "",
-                                         s.default_ ? "" : "Use ALTER TABLE ... ALTER COLUMN ... DROP IDENTITY instead.");
+            return sql_error_detail_hint("42601", std::format("column \"{}\" of relation \"{}\" is an identity column", ar.column(), t.name), "",
+                                         ar_default_ ? "" : "Use ALTER TABLE ... ALTER COLUMN ... DROP IDENTITY instead.");
         }
         if (t.cols[size_t(i)].generated) {
-            return sql_error_detail_hint("42601", std::format("column \"{}\" of relation \"{}\" is a generated column", s.column, t.name), "",
-                                         s.default_ ? "Use ALTER TABLE ... ALTER COLUMN ... SET EXPRESSION instead."
+            return sql_error_detail_hint("42601", std::format("column \"{}\" of relation \"{}\" is a generated column", ar.column(), t.name), "",
+                                         ar_default_ ? "Use ALTER TABLE ... ALTER COLUMN ... SET EXPRESSION instead."
                                                     : "Use ALTER TABLE ... ALTER COLUMN ... DROP EXPRESSION instead.");
         }
         auto& col = t.cols[size_t(i)];
-        col.default_ = default_of(s.default_);
+        col.default_ = default_of(ar_default_);
         col.domain_default = false;
         if (!col.default_ && col.domain && scope) {
             // G3b: the domain's default again.
@@ -795,15 +804,15 @@ Expected<void> apply_alter_body(Table& t, const Stmt& s, const TypeScope* scope)
             }
         }
     }
-    else if (s.alter_op.starts_with("identity_")) {
+    else if (ar.alter_op().starts_with("identity_")) {
         // SQ3: the column's kind; its sequence is the caller's (the
         // statement's run), its default the sequence's.
-        const int i = t.find(s.column);
+        const int i = t.find(ar.column());
         if (i < 0) {
-            return sql_error("42703", std::format("column \"{}\" of relation \"{}\" does not exist", s.column, t.name));
+            return sql_error("42703", std::format("column \"{}\" of relation \"{}\" does not exist", ar.column(), t.name));
         }
         auto& col = t.cols[size_t(i)];
-        if (s.alter_op == "identity_add") {
+        if (ar.alter_op() == "identity_add") {
             if (!is_identity_type(col.type.id)) return sql_error("22023", "identity column type must be smallint, integer, or bigint");
             if (!col.not_null) {
                 return sql_error("55000", std::format("column \"{}\" of relation \"{}\" must be declared NOT NULL before identity can be added",
@@ -811,38 +820,38 @@ Expected<void> apply_alter_body(Table& t, const Stmt& s, const TypeScope* scope)
             }
             if (col.identity) return sql_error("55000", std::format("column \"{}\" of relation \"{}\" is already an identity column", col.name, t.name));
             if (col.default_) return sql_error("55000", std::format("column \"{}\" of relation \"{}\" already has a default value", col.name, t.name));
-            col.identity = s.identity;
+            col.identity = ar.identity();
         }
         else {
             if (!col.identity) return sql_error("55000", std::format("column \"{}\" of relation \"{}\" is not an identity column", col.name, t.name));
-            if (s.alter_op == "identity_drop") {
+            if (ar.alter_op() == "identity_drop") {
                 col.identity = 0;
                 col.default_ = nullptr;
             }
-            else if (s.identity) {
-                col.identity = s.identity;
+            else if (ar.identity()) {
+                col.identity = ar.identity();
             }
         }
     }
     else {
-        const int i = t.find(s.column);
+        const int i = t.find(ar.column());
         if (i < 0) {
-            return sql_error("42703", std::format("column \"{}\" does not exist", s.column));
+            return sql_error("42703", std::format("column \"{}\" does not exist", ar.column()));
         }
-        if (t.find(s.target) >= 0) {
-            return sql_error("42701", std::format("column \"{}\" of relation \"{}\" already exists", s.target, t.name));
+        if (t.find(ar.target()) >= 0) {
+            return sql_error("42701", std::format("column \"{}\" of relation \"{}\" already exists", ar.target(), t.name));
         }
-        t.cols[size_t(i)].name = s.target;
-        if (t.part_spec) t.part_spec = renamed_part_spec(*t.part_spec, s.column, s.target);   // P1b
+        t.cols[size_t(i)].name = ar.target();
+        if (t.part_spec) t.part_spec = renamed_part_spec(*t.part_spec, ar.column(), ar.target());   // P1b
         // M4 B2c3b: new trees (a tree is not changed: the table this one replaces keeps its own).
         for (auto& c: t.checks) {
-            if (reads_column(*c.expr, s.column)) c.expr = renamed_column(c.expr, s.column, s.target);
+            if (reads_column(*c.expr, ar.column())) c.expr = renamed_column(c.expr, ar.column(), ar.target());
         }
         for (auto& c: t.cols) {   // G4: the generated columns' expressions
-            if (c.generated && reads_column(*c.generated, s.column)) c.generated = renamed_column(c.generated, s.column, s.target);
+            if (c.generated && reads_column(*c.generated, ar.column())) c.generated = renamed_column(c.generated, ar.column(), ar.target());
         }
     }
-    t.sql += ";\n" + (s.alter_text.empty() ? s.text : s.alter_text);
+    t.sql += ";\n" + (ar.alter_text().empty() ? s.text : ar.alter_text());
     return {};
 }
 
@@ -1317,8 +1326,9 @@ std::chrono::milliseconds timeout_of(std::string_view t)
 
 Expected<void> apply_alter(Table& t, const Stmt& s, const TypeScope* scope)
 {
+    const AlterRef ar(s);   // B5g3
     LOGOS_TRY_VOID(apply_alter_body(t, s, scope));
-    name_not_nulls(t, s.name);
+    name_not_nulls(t, ar.name());
     LOGOS_TRY_VOID(l3::check_table(t));
     return {};
 }

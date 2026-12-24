@@ -771,6 +771,13 @@ private:
             s->fetch = {};
             return;
         }
+        if (s->kind == SK::alter_table) {   // B5g3: its `more` sealed above, each its own
+            auto u = w_.alter_stmt(*s);
+            if (!u) std::terminate();   // out of memory
+            s->item = StmtH{u->idl_map_.borrow(), w_.document()};
+            clear_alter_fields(*s);
+            return;
+        }
         if (s->kind == SK::create_table) {   // B5g2: its query stays (B6)
             auto u = w_.table_stmt(*s);
             if (!u) std::terminate();   // out of memory

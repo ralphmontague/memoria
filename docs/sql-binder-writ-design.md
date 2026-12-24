@@ -1,6 +1,6 @@
 # The binder reads Writ (M4)
 
-Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e, B3f1, B3f2, B2c4a, B2c4b, B2c4c1, B2c4c2, B2c4d, B4a, B4b, B4c, B4d, B4e, B5a, B5b, B5c, B5d, B5e1, B5e2, B5f, B5g1, B5g2 built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
+Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e, B3f1, B3f2, B2c4a, B2c4b, B2c4c1, B2c4c2, B2c4d, B4a, B4b, B4c, B4d, B4e, B5a, B5b, B5c, B5d, B5e1, B5e2, B5f, B5g1, B5g2, B5g3 built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
 (section 3): `sql_lower` becomes the normaliser (Writ to Writ), the binder reads L2 and
 writes L3, and `ast.hpp` is removed. The decisions below were made under the standing
 instruction to choose by the recommendations; nothing is built yet.
@@ -120,7 +120,7 @@ object's tree goes through a third (L3) and back. M4's exit: one tree per parse,
 | B5f | **Indexes**: CREATE INDEX (ALTER INDEX's options and ATTACH are B5b's): an `IndexStmt` item, `IndexRef`. | as B5a's |
 | B5g1 | **Views**: CREATE VIEW, a `ViewStmt` item (its query the Stmt's until B6), `ViewRef`. | as B5a's |
 | B5g2 | **Tables**: CREATE TABLE (AS, PARTITION OF, LIKE, MATERIALIZED VIEW), a `TableStmt` item, `CreateTableRef`; its parts' forms ALTER TABLE shares. | as B5a's |
-| B5g3 | **ALTER TABLE** (its actions, ATTACH / DETACH PARTITION); the fields no family uses leave `ast::Stmt`. | B5's |
+| B5g3 | **ALTER TABLE** (its actions, ATTACH / DETACH PARTITION): an `AlterStmt` item, `AlterRef`. `ast::Stmt`'s fields stay the parse's scratch until B6 (each family's seal reads them). | as B5a's |
 | B6 | **The session API.** msqld and msql ask a prepared statement what they need (its kind, its parameters' types, its result's columns, whether it is a transaction's statement) instead of reading `ast::`. `ast.hpp` is deleted. | `ast.hpp` gone; one tree per parse |
 
 **B0 as built (2026-12-23).** `sql_bench`'s probes `prepare-point`, `prepare-insert`,
@@ -552,6 +552,25 @@ M, copy-from-binary 548.05 → 547.35 M; prepare insert 43.56 → 43.73 K, updat
 70.03 K, point 124.43 → 124.86 K, join3 508.76 → 510.14 K: all in glibc's `_int_malloc`
 (callgrind, prepare-point: +360 instructions a prepare, no code of the parse's or the
 binder's changed), `ast::Stmt` 16 bytes smaller (no `copy`) and the heap's bins other.
+
+**B5g3 as built (2026-12-24).** `l3.logos`: `AlterStmt` (0x7A, exported), an ALTER TABLE's
+action with B5g2's parts (`ColumnSpec`, `KeySpec`, `CheckSpec`, `FkSpec`, `BoundSpec`,
+`SeqOption`); several actions stay an ALTER TABLE each, the first's `more` the rest (B6).
+`AlterRef`. Code that changes an action reads it out and writes it again:
+`alter_unsealed` (its fields from its item) and `seal_alter` (`l2_write.hpp`: a document
+of its own, the fields cleared as the parse's seal clears them, `clear_alter_fields`):
+ADD CONSTRAINT's chosen name and text, CREATE SCHEMA's foreign keys as ALTER TABLE ADDs.
+Converted: `run_alter_table`, `apply_alter_body` (the catalog's replay of a table's ALTER
+TABLEs too), `alter_pass`, ATTACH / DETACH PARTITION, `alter_partition`,
+`partition_command_target`, `enable_trigger`, `add_table_constraint`,
+`add_partitioned_key`, `type_conversion`, `alter_column_type`, `drop_table_key`,
+`alter_constraint`, the ownership and privilege checks, `temp_only`, command tags.
+`key_include` of a statement asserts it holds no item (a dangling pointer into a list
+read by value was the hazard: its callers keep the list). `ast::Stmt`'s fields stay:
+the parse writes them and each family's seal reads them, until B6 has it write L2. The
+law: 1082 actions (41 heads of several; 25 kinds), each an AlterStmt item; a test reads
+each kind and changes one. Probes unchanged (insert 43.60 K, point 123.76 K, join3
+508.74 K, ddl 820.63 K).
 
 **B5g2 as built (2026-12-24).** `l3.logos`: `TableStmt` (0x79, exported) with the parts
 ALTER TABLE will share: `KeySpec` (a unique key or a dropped duplicate's name, columns,

@@ -526,7 +526,7 @@ std::string command_tag(const Stmt& s, int64_t changes, int64_t rows, bool was_a
         case SK::release: return "RELEASE";
         case SK::truncate: return "TRUNCATE TABLE";
         case SK::rename: return "ALTER " + kind_word();
-        case SK::alter_table: return s.matview ? "ALTER MATERIALIZED VIEW" : "ALTER TABLE";
+        case SK::alter_table: return AlterRef(s).matview() ? "ALTER MATERIALIZED VIEW" : "ALTER TABLE";   // B5g3
         case SK::create_schema: return "CREATE SCHEMA";
         case SK::drop_schema: return "DROP SCHEMA";
         case SK::set: return UtilRef(s).values().empty() && s.text.size() >= 5 && (s.text[0] == 'r' || s.text[0] == 'R') ? "RESET" : "SET";
