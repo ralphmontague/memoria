@@ -100,8 +100,8 @@ constexpr std::array<StmtHandler, SkCount> make_handlers()
     // (the cluster's) run as statements, their writes committed at their end;
     // RENAME and SET TABLESPACE are the server's alone.
     set({SK::create_database, SK::drop_database, SK::alter_database}, {.control = [](Prepared& p) -> Expected<bool> {
-        const Stmt& s = *p.stmt;
-        if (s.kind != SK::alter_database || (s.alter_op != "rename" && s.alter_op != "tablespace")) return false;
+        const NamedRef s(*p.stmt);   // B5b
+        if (p.stmt->kind != SK::alter_database || (s.alter_op() != "rename" && s.alter_op() != "tablespace")) return false;
         LOGOS_TRY_VOID(database_statement(p));
         return true;
     }, .run = no_ctx<database_statement>, .ddl = false});

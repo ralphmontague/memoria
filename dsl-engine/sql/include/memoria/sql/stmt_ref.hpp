@@ -24,7 +24,7 @@ namespace memoria::sql {
 
 namespace l2 {
 namespace code {
-inline constexpr uint64_t Utility = 0x300000000005Cull;
+inline constexpr uint64_t Utility = 0x300000000005Cull, Named = 0x300000000005Dull;
 }
 }   // namespace l2
 
@@ -103,6 +103,110 @@ public:
         r.count = l2::num<int64_t>(m_, 23, 1);
         r.all = l2::has(m_, 24);
         r.move = l2::has(m_, 25);
+        return r;
+    }
+
+private:
+    l2::Map m_;
+};
+
+// M4 B5b: the kinds of statement a Named item holds.
+constexpr bool is_named(ast::SK k) noexcept
+{
+    using enum ast::SK;
+    switch (k) {
+        case create_schema: case drop_schema: case create_sequence: case alter_sequence: case drop_sequence:
+        case create_database: case drop_database: case alter_database: case drop_table: case drop_view: case drop_index:
+        case rename: case alter_owner: case refresh_matview: case collation: case extension: case text_search:
+        case alter_view_opts:
+            return true;
+        default: return false;
+    }
+}
+
+// M4 B5b: a statement on objects by name (lib/ir/l3.logos's Named): CREATE / DROP SCHEMA,
+// sequences, databases, DROP TABLE / VIEW / INDEX, RENAME, ALTER ... OWNER, REFRESH,
+// collations, extensions, text search, ALTER VIEW's options. Its accessors are the
+// ast::Stmt fields they replace; a list of small structs (options) is read as their values.
+// CREATE SCHEMA's elements and ALTER DATABASE's SET stay the Stmt's (`more`, `inner`).
+class NamedRef {
+public:
+    NamedRef(const ast::Stmt& s) noexcept: m_(s.item.m) {}   // implicit: a statement's reading
+    void operator&() const = delete("a NamedRef is read, not kept");
+
+    TextRef name() const noexcept { return l2::str(m_, 1); }
+    TextRef schema() const noexcept { return l2::str(m_, 2); }
+    ast::Pos name_pos() const noexcept { return l2::num<uint32_t>(m_, 3, 0); }
+    NameRefs names() const noexcept { return NameRefs(l2::seq(m_, 4)); }
+    NameRefs schemas() const noexcept { return NameRefs(l2::seq(m_, 5)); }
+    bool if_exists() const noexcept { return l2::has(m_, 6); }
+    bool if_not_exists() const noexcept { return l2::has(m_, 7); }
+    bool cascade() const noexcept { return l2::has(m_, 8); }
+    bool concurrently() const noexcept { return l2::has(m_, 9); }
+    bool matview() const noexcept { return l2::has(m_, 10); }
+    TextRef object_kind() const noexcept { return l2::str(m_, 11); }
+    TextRef target() const noexcept { return l2::str(m_, 12); }
+    TextRef alter_op() const noexcept { return l2::str(m_, 13); }
+    NameRefs values() const noexcept { return NameRefs(l2::seq(m_, 14)); }
+    TextRef table_schema() const noexcept { return l2::str(m_, 15); }
+    TextRef table() const noexcept { return l2::str(m_, 16); }
+    NameRefs cols() const noexcept { return NameRefs(l2::seq(m_, 17)); }
+    std::vector<std::pair<std::string, std::string>> reloptions() const
+    {
+        const auto a = l2::seq(m_, 18);
+        std::vector<std::pair<std::string, std::string>> r;
+        r.reserve(size_t(a.size()));
+        for (size_t i = 0; i < size_t(a.size()); i++) {
+            const l2::Map p = l2::at(a, i);
+            r.emplace_back(std::string(l2::str(p, 1)), std::string(l2::str(p, 2)));
+        }
+        return r;
+    }
+    ast::Pos reloptions_pos() const noexcept { return l2::num<uint32_t>(m_, 19, 0); }
+    std::vector<ast::Pos> option_pos() const
+    {
+        const Positions ps(l2::seq(m_, 20));
+        std::vector<ast::Pos> r(ps.size());
+        for (size_t i = 0; i < r.size(); i++) r[i] = ps[i];
+        return r;
+    }
+    std::vector<char> option_kinds() const
+    {
+        const Positions ps(l2::seq(m_, 21));
+        std::vector<char> r(ps.size());
+        for (size_t i = 0; i < r.size(); i++) r[i] = char(ps[i]);
+        return r;
+    }
+    bool temp() const noexcept { return l2::has(m_, 22); }
+    bool no_data() const noexcept { return l2::has(m_, 23); }
+    TextRef part_child_schema() const noexcept { return l2::str(m_, 24); }
+    TextRef part_child() const noexcept { return l2::str(m_, 25); }
+    std::vector<ast::SeqOpt> seq() const
+    {
+        const auto a = l2::seq(m_, 26);
+        std::vector<ast::SeqOpt> r(size_t(a.size()));
+        for (size_t i = 0; i < r.size(); i++) {
+            const l2::Map o = l2::at(a, i);
+            auto& x = r[i];
+            x.name = std::string(l2::str(o, 1));
+            x.no = l2::has(o, 2);
+            x.has_value = l2::has(o, 3);
+            x.value = std::string(l2::str(o, 3));
+            if (l2::has(o, 4)) x.type = l2::type_value(l2::child(o, 4));
+            x.names = NameRefs(l2::seq(o, 5)).strings();
+            x.pos = l2::num<uint32_t>(o, 40, 0);
+        }
+        return r;
+    }
+    std::vector<ast::DbOpt> db_opts() const
+    {
+        const auto a = l2::seq(m_, 27);
+        std::vector<ast::DbOpt> r(size_t(a.size()));
+        for (size_t i = 0; i < r.size(); i++) {
+            const l2::Map o = l2::at(a, i);
+            r[i] = ast::DbOpt{std::string(l2::str(o, 1)), std::string(l2::str(o, 2)), char(l2::num<uint8_t>(o, 3, 0)),
+                              l2::num<uint32_t>(o, 40, 0)};
+        }
         return r;
     }
 

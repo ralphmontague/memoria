@@ -1258,7 +1258,7 @@ Expected<void> Storage::Impl::load()
             if (stmts.size() != 1 || stmts[0]->kind != ast::SK::create_sequence || o.containers.size() != 1) {
                 return make_error(ErrorCode::CORRUPT_DATA, "a sequence's catalog object is not one CREATE SEQUENCE: {}", o.sql);
             }
-            LOGOS_TRY(auto def, sequence_of(stmts[0]->seq, nullptr, std::nullopt, nullptr));
+            LOGOS_TRY(auto def, sequence_of(NamedRef(*stmts[0]).seq(), nullptr, std::nullopt, nullptr));   // B5b
             auto q = std::make_shared<Sequence>(std::move(def));
             q->name = o.name;   // the document's: a rename does not rewrite the SQL
             q->schema = o.schema;

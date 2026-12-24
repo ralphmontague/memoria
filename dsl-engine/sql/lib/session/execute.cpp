@@ -848,22 +848,26 @@ bool temp_only(const Storage& st, const Stmt& s, bool writes_sequences)
         auto t = st.catalog().table(key);
         return !t || t->triggers.empty();
     };
-    auto own_schema = [&] {
-        return s.temp || s.schema == "pg_temp" || (!s.schema.empty() && st.catalog().temp() && s.schema == st.catalog().temp()->name);
+    auto own_schema = [&](std::string_view schema, bool temp) {
+        return temp || schema == "pg_temp" || (!schema.empty() && st.catalog().temp() && schema == st.catalog().temp()->name);
     };
     switch (s.kind) {
         case SK::insert: case SK::update: case SK::delete_: case SK::merge: {
             const DmlRef d(s);
             return temp_rel(std::string(d.schema()), std::string(d.name()));
         }
-        case SK::alter_table: case SK::rename: case SK::alter_sequence:
+        case SK::alter_table:
             return temp_rel(s.schema, s.name);
+        case SK::rename: case SK::alter_sequence:   // B5b
+            return temp_rel(std::string(NamedRef(s).schema()), std::string(NamedRef(s).name()));
         case SK::copy:
             return CopyRef(s).from() && temp_rel(std::string(CopyRef(s).schema()), std::string(CopyRef(s).name()));
         case SK::create_index:
             return temp_rel(s.table_schema, s.table);
-        case SK::create_table: case SK::create_view: case SK::create_sequence:
-            return own_schema();
+        case SK::create_table: case SK::create_view:
+            return own_schema(s.schema, s.temp);
+        case SK::create_sequence:   // B5b
+            return own_schema(NamedRef(s).schema(), NamedRef(s).temp());
         case SK::truncate: {   // B5a
             const UtilRef u(s);
             if (u.names().empty()) return false;
@@ -872,10 +876,11 @@ bool temp_only(const Storage& st, const Stmt& s, bool writes_sequences)
             }
             return true;
         }
-        case SK::drop_table: case SK::drop_view: case SK::drop_sequence: case SK::drop_index: {
-            if (s.names.empty()) return false;
-            for (size_t i = 0; i < s.names.size(); i++) {
-                if (!temp_rel(i < s.schemas.size() ? s.schemas[i] : std::string(), s.names[i])) return false;
+        case SK::drop_table: case SK::drop_view: case SK::drop_sequence: case SK::drop_index: {   // B5b
+            const NamedRef d(s);
+            if (d.names().empty()) return false;
+            for (size_t i = 0; i < d.names().size(); i++) {
+                if (!temp_rel(i < d.schemas().size() ? std::string(d.schemas()[i]) : std::string(), std::string(d.names()[i]))) return false;
             }
             return true;
         }
@@ -904,26 +909,26 @@ std::string write_word(const Stmt& s)
         case SK::alter_default_privs: return "ALTER DEFAULT PRIVILEGES";
         case SK::comment_on: return "COMMENT";
         case SK::collation:
-            return s.alter_op == "drop" ? "DROP COLLATION" : s.alter_op == "refresh_db" ? "ALTER DATABASE"
-                 : s.alter_op == "create" || s.alter_op == "from" ? "CREATE COLLATION" : "ALTER COLLATION";
+            return NamedRef(s).alter_op() == "drop" ? "DROP COLLATION" : NamedRef(s).alter_op() == "refresh_db" ? "ALTER DATABASE"
+                 : NamedRef(s).alter_op() == "create" || NamedRef(s).alter_op() == "from" ? "CREATE COLLATION" : "ALTER COLLATION";
         case SK::text_search: {   // FTS3
-            std::string k = s.object_kind;
+            std::string k(NamedRef(s).object_kind());
             for (auto& ch: k) ch = char(std::toupper(uint8_t(ch)));
-            return (s.alter_op == "drop" ? "DROP TEXT SEARCH " : s.alter_op == "create" ? "CREATE TEXT SEARCH " : "ALTER TEXT SEARCH ") + k;
+            return (NamedRef(s).alter_op() == "drop" ? "DROP TEXT SEARCH " : NamedRef(s).alter_op() == "create" ? "CREATE TEXT SEARCH " : "ALTER TEXT SEARCH ") + k;
         }
         case SK::policy:   // G16
             return s.alter_op == "drop" ? "DROP POLICY" : s.alter_op == "create" ? "CREATE POLICY" : "ALTER POLICY";
-        case SK::alter_view_opts: return s.object_kind == "index" ? "ALTER INDEX" : "ALTER VIEW";
+        case SK::alter_view_opts: return NamedRef(s).object_kind() == "index" ? "ALTER INDEX" : "ALTER VIEW";
         case SK::lock_table: return "LOCK TABLE";
         case SK::extension:
-            return s.alter_op == "drop" ? "DROP EXTENSION" : s.alter_op == "create" ? "CREATE EXTENSION" : "ALTER EXTENSION";
+            return NamedRef(s).alter_op() == "drop" ? "DROP EXTENSION" : NamedRef(s).alter_op() == "create" ? "CREATE EXTENSION" : "ALTER EXTENSION";
         case SK::alter_owner: {
-            std::string w = "ALTER " + s.object_kind;
+            std::string w = "ALTER " + std::string(NamedRef(s).object_kind());
             for (auto& ch: w) ch = char(std::toupper(uint8_t(ch)));
             return w;
         }
         case SK::create_table: return s.matview ? "CREATE MATERIALIZED VIEW" : s.query || !s.exec_name.empty() ? "CREATE TABLE AS" : "CREATE TABLE";
-        case SK::drop_table: return s.matview ? "DROP MATERIALIZED VIEW" : "DROP TABLE";
+        case SK::drop_table: return NamedRef(s).matview() ? "DROP MATERIALIZED VIEW" : "DROP TABLE";
         case SK::refresh_matview: return "REFRESH MATERIALIZED VIEW";
         case SK::create_index: return "CREATE INDEX";
         case SK::drop_index: return "DROP INDEX";
@@ -944,7 +949,7 @@ std::string write_word(const Stmt& s)
         case SK::alter_trigger: return "ALTER TRIGGER";
         case SK::drop_function: return s.object_kind == "procedure" ? "DROP PROCEDURE" : s.object_kind == "routine" ? "DROP ROUTINE" : "DROP FUNCTION";
         case SK::alter_function: return s.object_kind == "procedure" ? "ALTER PROCEDURE" : s.object_kind == "routine" ? "ALTER ROUTINE" : "ALTER FUNCTION";
-        case SK::rename: return s.object_kind == "materialized view" ? "ALTER MATERIALIZED VIEW" : "ALTER TABLE";
+        case SK::rename: return NamedRef(s).object_kind() == "materialized view" ? "ALTER MATERIALIZED VIEW" : "ALTER TABLE";
         default: return s.matview ? "ALTER MATERIALIZED VIEW" : "ALTER TABLE";
     }
 }
@@ -1442,7 +1447,7 @@ Expected<void> execute_statement(Prepared& p)
 
     // CL5: ALTER DATABASE's attributes and settings write the catalog (the
     // cluster's) as a role's statement does; its other forms are the server's.
-    const bool db_attrs = s.kind == SK::alter_database && (s.alter_op == "set" || s.alter_op == "options");
+    const bool db_attrs = s.kind == SK::alter_database && (NamedRef(s).alter_op() == "set" || NamedRef(s).alter_op() == "options");   // B5b
     // CC4: a locking SELECT in a transaction block is its first write: the
     // branch's writer taken, the head read from here on. No row is locked.
     const bool locks = p.locks_rows && st.in_transaction() && !transaction_read_only(*p.engine);

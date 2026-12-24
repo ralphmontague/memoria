@@ -3923,7 +3923,8 @@ Expected<void> run_dml(Prepared& p, Ctx& ctx)
 
 // The schema a CREATE makes its relation in (docs/sql-temp-tables-design.md):
 // a temporary one's is the session's temporary schema, made on the first.
-Expected<uint64_t> creation_schema(Storage& st, const Stmt& s, bool temp, bool implied)
+// B5b: of the name as written (a Stmt's, a NamedRef's: the overloads in internal.hpp).
+Expected<uint64_t> creation_schema(Storage& st, const CreationName& s, bool temp, bool implied)
 {
     const bool own = s.schema == "pg_temp" || (!s.schema.empty() && st.catalog().temp() && s.schema == st.catalog().temp()->name);
     if (st.catalog().other_temp(s.schema)) {

@@ -292,10 +292,16 @@ Expected<void> ownership_checks(Prepared& p)
         return {};
     };
     switch (s.kind) {
-        case SK::drop_table: case SK::drop_view: case SK::drop_index: case SK::drop_sequence:
-            for (size_t i = 0; i < s.names.size(); i++) { LOGOS_TRY_VOID(rel(i < s.schemas.size() ? s.schemas[i] : std::string(), s.names[i], true)); }
+        case SK::drop_table: case SK::drop_view: case SK::drop_index: case SK::drop_sequence: {   // B5b
+            const NamedRef d(s);
+            for (size_t i = 0; i < d.names().size(); i++) {
+                LOGOS_TRY_VOID(rel(i < d.schemas().size() ? std::string(d.schemas()[i]) : std::string(), std::string(d.names()[i]), true));
+            }
             return {};
-        case SK::alter_table: case SK::rename: case SK::alter_sequence: case SK::drop_trigger: case SK::alter_trigger:
+        }
+        case SK::rename: case SK::alter_sequence:   // B5b
+            return rel(std::string(NamedRef(s).schema()), std::string(NamedRef(s).name()));
+        case SK::alter_table: case SK::drop_trigger: case SK::alter_trigger:
             return rel(s.schema, s.name);
         case SK::create_index:
             return rel(s.table_schema, s.table);
@@ -304,8 +310,8 @@ Expected<void> ownership_checks(Prepared& p)
             return {};
         case SK::alter_type:
             return type(s.schema, s.name);
-        case SK::drop_schema:
-            for (const auto& n: s.names) {
+        case SK::drop_schema:   // B5b
+            for (const std::string& n: NamedRef(s).names().strings()) {
                 if (auto o = st.catalog().schema_oid(n)) { LOGOS_TRY_VOID(must_own(e, *o, "schema", n)); }
             }
             return {};
@@ -627,64 +633,65 @@ Expected<void> run_role_stmt(Prepared& p, Ctx& ctx)
         return {};
     }
     case SK::alter_owner: {
-        LOGOS_TRY(auto to, role_of_spec(e, s.target));
+        const NamedRef n(*p.stmt);   // B5b
+        LOGOS_TRY(auto to, role_of_spec(e, n.target()));
         uint64_t rid = 0;
-        std::string what = s.object_kind, shown = s.name;
+        std::string what = n.object_kind(), shown = n.name();
         std::vector<uint64_t> also;   // a table's sequences
-        if (s.object_kind == "schema") {
-            auto o = st.catalog().schema_oid(s.name);
-            if (!o) return sql_error("3F000", std::format("schema \"{}\" does not exist", s.name));
+        if (n.object_kind() == "schema") {
+            auto o = st.catalog().schema_oid(n.name());
+            if (!o) return sql_error("3F000", std::format("schema \"{}\" does not exist", n.name()));
             rid = *o;
         }
-        else if (s.object_kind == "text search dictionary" || s.object_kind == "text search configuration") {
+        else if (n.object_kind() == "text search dictionary" || n.object_kind() == "text search configuration") {
             // FTS3: the database's (a built-in's owner is the bootstrap superuser).
-            LOGOS_TRY(auto o, ts_named(st, s.object_kind.ends_with("dictionary") ? 'd' : 'c', s.schema, s.name));
-            if (o->builtin()) return sql_error("0A000", std::format("the built-in {} {} cannot be changed", s.object_kind, o->name));
+            LOGOS_TRY(auto o, ts_named(st, n.object_kind().ends_with("dictionary") ? 'd' : 'c', n.schema(), n.name()));
+            if (o->builtin()) return sql_error("0A000", std::format("the built-in {} {} cannot be changed", n.object_kind(), o->name));
             rid = o->rid;
             shown = o->name;
         }
-        else if (s.object_kind == "type" || s.object_kind == "domain") {
-            auto u = st.catalog().user_type_named(s.schema, s.name);
-            if (!u) return sql_error("42704", std::format("type \"{}\" does not exist", SessionCatalog::shown(s.schema, s.name)));
-            if (u->kind == 'r' && s.name != u->name) {   // G14: a range's multirange
-                return sql_error_detail_hint("42809", std::format("cannot alter multirange type {}", s.name), "",
+        else if (n.object_kind() == "type" || n.object_kind() == "domain") {
+            auto u = st.catalog().user_type_named(n.schema(), n.name());
+            if (!u) return sql_error("42704", std::format("type \"{}\" does not exist", SessionCatalog::shown(n.schema(), n.name())));
+            if (u->kind == 'r' && n.name() != u->name) {   // G14: a range's multirange
+                return sql_error_detail_hint("42809", std::format("cannot alter multirange type {}", n.name()), "",
                                              std::format("You can alter type {}, which will alter the multirange type as well.", u->name));
             }
             rid = u->oid;
             what = u->kind == 'd' ? "domain" : "type";
             shown = u->shown;
         }
-        else if (s.object_kind == "database") {
+        else if (n.object_kind() == "database") {
             // CL5 (AlterDatabaseOwner): the owner's (or a superuser's), who may
             // SET ROLE the new owner and has CREATEDB; the cluster's attributes.
-            auto o = database_oid_named(e, s.name);
-            if (!o) return sql_error("3D000", std::format("database \"{}\" does not exist", s.name));
+            auto o = database_oid_named(e, n.name());
+            if (!o) return sql_error("3D000", std::format("database \"{}\" does not exist", n.name()));
             const uint64_t drid = db_rid(*o);
             const uint64_t from = st.catalog().owner_of(drid);
             if (from == to.first) return {};
             if (!me.super) {
-                if (!member_of(st, me.rid, from, 'u')) return sql_error("42501", std::format("must be owner of database {}", s.name));
+                if (!member_of(st, me.rid, from, 'u')) return sql_error("42501", std::format("must be owner of database {}", n.name()));
                 if (!can_set_role(st, me, to.first)) return sql_error("42501", std::format("must be able to SET ROLE \"{}\"", to.second));
                 if (!me.role || !me.role->createdb) return sql_error("42501", "permission denied to change owner of database");
             }
             LOGOS_TRY_VOID(st.set_owner(drid, to.first));
             return acl_new_owner(st, drid, from, to.first);
         }
-        else if (s.object_kind == "collation") {
+        else if (n.object_kind() == "collation") {
             // G15: a user collation (the built-ins' owner is the bootstrap superuser's).
-            auto c = st.catalog().user_collation_named(s.schema, s.name);
+            auto c = st.catalog().user_collation_named(n.schema(), n.name());
             if (!c) {
-                return sql_error("42704", std::format("collation \"{}\" for encoding \"UTF8\" does not exist", SessionCatalog::shown(s.schema, s.name)));
+                return sql_error("42704", std::format("collation \"{}\" for encoding \"UTF8\" does not exist", SessionCatalog::shown(n.schema(), n.name())));
             }
             rid = c->oid;
         }
         else {
-            const auto key = st.catalog().resolve(s.schema, s.name);
+            const auto key = st.catalog().resolve(n.schema(), n.name());
             if (auto t = key.empty() ? nullptr : st.catalog().table(key)) {
                 rid = t->oid;
                 what = t->matview() ? "materialized view" : "table";
-                if (s.object_kind == "materialized view" && !t->matview()) {
-                    return sql_error("42809", std::format("\"{}\" is not a materialized view", s.name));
+                if (n.object_kind() == "materialized view" && !t->matview()) {
+                    return sql_error("42809", std::format("\"{}\" is not a materialized view", n.name()));
                 }
                 for (const auto& q: st.catalog().contents().sequences) {
                     if (q->owner == t->oid) also.push_back(q->oid);
@@ -692,12 +699,12 @@ Expected<void> run_role_stmt(Prepared& p, Ctx& ctx)
             }
             else if (auto v = key.empty() ? nullptr : st.catalog().view(key)) rid = v->oid, what = "view";
             else if (auto q = key.empty() ? nullptr : st.catalog().sequence(key)) rid = q->oid, what = "sequence";
-            else if (s.if_exists) {
-                notice(p, "00000", std::format("relation \"{}\" does not exist, skipping", SessionCatalog::shown(s.schema, s.name)));
+            else if (n.if_exists()) {
+                notice(p, "00000", std::format("relation \"{}\" does not exist, skipping", SessionCatalog::shown(n.schema(), n.name())));
                 return {};
             }
             else {
-                return sql_error("42P01", std::format("relation \"{}\" does not exist", SessionCatalog::shown(s.schema, s.name)));
+                return sql_error("42P01", std::format("relation \"{}\" does not exist", SessionCatalog::shown(n.schema(), n.name())));
             }
         }
         if (st.catalog().owner_of(rid) == to.first) return {};
@@ -1566,8 +1573,9 @@ Expected<void> creation_checks(Prepared& p)
     auto has = [&](uint64_t rid, char kind, uint32_t privs) {
         return bool(acl_mask(st, obj_acl(st, rid, kind), me, st.catalog().owner_of(rid), acl_all_rights(kind), kind).first & privs);
     };
+    const bool temp = s.kind == SK::create_sequence ? NamedRef(s).temp() : s.temp;   // B5b
     auto in_schema = [&](const std::string& schema, ast::Pos at) -> Expected<void> {
-        if (s.temp || SessionCatalog::is_temp_schema(schema)) {
+        if (temp || SessionCatalog::is_temp_schema(schema)) {
             if (has(db_rid(st.catalog().database_oid()), 'd', priv::temp)) return {};
             return sql_error("42501", std::format("permission denied to create temporary tables in database \"{}\"", database_name(st)));
         }
@@ -1596,7 +1604,9 @@ Expected<void> creation_checks(Prepared& p)
         return check_need(st, me, n);
     };
     switch (s.kind) {
-        case SK::create_table: case SK::create_view: case SK::create_sequence: {
+        case SK::create_sequence:   // B5b
+            return in_schema(std::string(NamedRef(s).schema()), 0);
+        case SK::create_table: case SK::create_view: {
             if (s.kind == SK::create_view && s.or_replace && !st.catalog().resolve(s.schema, s.name).empty()) return {};
             // H-R5: a position for CREATE TABLE's only (transformCreateStmt's
             // callback); CREATE VIEW, SEQUENCE and TABLE AS check it without one.

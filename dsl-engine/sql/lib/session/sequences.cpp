@@ -437,7 +437,7 @@ Expected<void> drop_relations(Storage& st, const std::vector<std::string>& keys,
 std::string command_tag(const Stmt& s, int64_t changes, int64_t rows, bool was_aborted)
 {
     auto kind_word = [&]() -> std::string {
-        const std::string& k = s.object_kind;
+        const std::string k(NamedRef(s).object_kind());   // RENAME's (B5b)
         return k == "view" ? "VIEW" : k == "index" ? "INDEX" : k == "sequence" ? "SEQUENCE" : k == "materialized view" ? "MATERIALIZED VIEW" : "TABLE";
     };
     switch (s.kind) {
@@ -460,21 +460,21 @@ std::string command_tag(const Stmt& s, int64_t changes, int64_t rows, bool was_a
         case SK::alter_default_privs: return "ALTER DEFAULT PRIVILEGES";
         case SK::comment_on: return "COMMENT";
         case SK::collation:
-            return s.alter_op == "drop" ? "DROP COLLATION" : s.alter_op == "refresh_db" ? "ALTER DATABASE"
-                 : s.alter_op == "create" || s.alter_op == "from" ? "CREATE COLLATION" : "ALTER COLLATION";
+            return NamedRef(s).alter_op() == "drop" ? "DROP COLLATION" : NamedRef(s).alter_op() == "refresh_db" ? "ALTER DATABASE"
+                 : NamedRef(s).alter_op() == "create" || NamedRef(s).alter_op() == "from" ? "CREATE COLLATION" : "ALTER COLLATION";
         case SK::text_search: {   // FTS3
-            std::string k = s.object_kind;
+            std::string k(NamedRef(s).object_kind());
             for (auto& ch: k) ch = char(std::toupper(uint8_t(ch)));
-            return (s.alter_op == "drop" ? "DROP TEXT SEARCH " : s.alter_op == "create" ? "CREATE TEXT SEARCH " : "ALTER TEXT SEARCH ") + k;
+            return (NamedRef(s).alter_op() == "drop" ? "DROP TEXT SEARCH " : NamedRef(s).alter_op() == "create" ? "CREATE TEXT SEARCH " : "ALTER TEXT SEARCH ") + k;
         }
         case SK::policy:   // G16
             return s.alter_op == "drop" ? "DROP POLICY" : s.alter_op == "create" ? "CREATE POLICY" : "ALTER POLICY";
-        case SK::alter_view_opts: return s.object_kind == "index" ? "ALTER INDEX" : "ALTER VIEW";
+        case SK::alter_view_opts: return NamedRef(s).object_kind() == "index" ? "ALTER INDEX" : "ALTER VIEW";
         case SK::lock_table: return "LOCK TABLE";
         case SK::extension:
-            return s.alter_op == "drop" ? "DROP EXTENSION" : s.alter_op == "create" ? "CREATE EXTENSION" : "ALTER EXTENSION";
+            return NamedRef(s).alter_op() == "drop" ? "DROP EXTENSION" : NamedRef(s).alter_op() == "create" ? "CREATE EXTENSION" : "ALTER EXTENSION";
         case SK::alter_owner: {
-            std::string w = "ALTER " + s.object_kind;
+            std::string w = "ALTER " + std::string(NamedRef(s).object_kind());
             for (auto& ch: w) ch = char(std::toupper(uint8_t(ch)));
             return w;
         }
@@ -484,7 +484,7 @@ std::string command_tag(const Stmt& s, int64_t changes, int64_t rows, bool was_a
             // runs it: its tag the query's count).
             if (s.no_data && s.exec_name.empty()) return "CREATE TABLE AS";
             return s.query || !s.exec_name.empty() ? std::format("SELECT {}", changes) : "CREATE TABLE";
-        case SK::drop_table: return s.matview ? "DROP MATERIALIZED VIEW" : "DROP TABLE";
+        case SK::drop_table: return NamedRef(s).matview() ? "DROP MATERIALIZED VIEW" : "DROP TABLE";
         case SK::refresh_matview: return "REFRESH MATERIALIZED VIEW";
         case SK::create_index: return "CREATE INDEX";
         case SK::drop_index: return "DROP INDEX";

@@ -737,7 +737,8 @@ private:
     ExprH finish(Expr&& e) { return w_.finish(std::move(e)); }   // B2c4c2: an L2 item always
 
     // M4 B5a: a session's small statement (is_utility's kinds) written as a Utility item, its
-    // AST's fields of that form then none (UtilRef reads it).
+    // AST's fields of that form then none (UtilRef reads it); B5b, one on objects by name
+    // (is_named's) as a Named item (NamedRef).
     // M4 B4d: a DML statement written as an L2 item of the statement's document (its
     // expressions and source items of it already; its WITH's statements written in it), its
     // AST's DML fields then none; PREPARE's statement too. One L2 does not hold (a column
@@ -768,6 +769,33 @@ private:
             s->exec_name.clear();
             s->cursor = {};
             s->fetch = {};
+            return;
+        }
+        if (is_named(s->kind)) {   // B5b
+            auto u = w_.named(*s);
+            if (!u) std::terminate();   // out of memory
+            s->item = StmtH{u->idl_map_.borrow(), w_.document()};
+            s->name.clear();
+            s->schema.clear();
+            s->name_pos = {};
+            s->names.clear();
+            s->schemas.clear();
+            s->if_exists = s->if_not_exists = s->cascade = s->concurrently = s->matview = s->temp = s->no_data = false;
+            s->object_kind.clear();
+            s->target.clear();
+            s->alter_op.clear();
+            s->values.clear();
+            s->table_schema.clear();
+            s->table.clear();
+            s->cols.clear();
+            s->reloptions.clear();
+            s->reloptions_pos = {};
+            s->option_pos.clear();
+            s->option_kinds.clear();
+            s->part_child_schema.clear();
+            s->part_child.clear();
+            s->seq.clear();
+            s->db_opts.clear();
             return;
         }
         if (!(s->kind == SK::insert || s->kind == SK::update || s->kind == SK::delete_ || s->kind == SK::merge)) return;

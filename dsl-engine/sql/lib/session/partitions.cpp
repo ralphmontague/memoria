@@ -1997,18 +1997,18 @@ Expected<void> lock_table(Prepared& p)
 Expected<void> refresh_matview(Prepared& p, Ctx& ctx)
 {
     auto& st = storage_of(*ctx.st);
-    const Stmt& s = *p.stmt;
-    LOGOS_TRY_VOID(schema_usage(*p.engine, s.schema));   // H-R15: as VACUUM's, before the name
-    const auto key = st.catalog().resolve(s.schema, s.name);
+    const NamedRef s(*p.stmt);   // B5b
+    LOGOS_TRY_VOID(schema_usage(*p.engine, s.schema()));   // H-R15: as VACUUM's, before the name
+    const auto key = st.catalog().resolve(s.schema(), s.name());
     auto t = st.catalog().table(key);
-    if (key.empty()) return sql_error("42P01", std::format("relation \"{}\" does not exist", SessionCatalog::shown(s.schema, s.name)));
+    if (key.empty()) return sql_error("42P01", std::format("relation \"{}\" does not exist", SessionCatalog::shown(s.schema(), s.name())));
     // H-R7: RefreshMatViewByOid's: a view or another relation is not one.
-    if (!t || !t->matview()) return sql_error("42809", std::format("\"{}\" is not a {}materialized view", s.name, t ? "" : "table or "));
-    if (s.concurrently && s.no_data) {
+    if (!t || !t->matview()) return sql_error("42809", std::format("\"{}\" is not a {}materialized view", s.name(), t ? "" : "table or "));
+    if (s.concurrently() && s.no_data()) {
         return sql_error("42601", "REFRESH options CONCURRENTLY and WITH NO DATA cannot be used together");
     }
     LOGOS_TRY_VOID(check_any(*p.engine, t->oid, 'r', priv::maintain, "materialized view", t->name));   // PostgreSQL 17's MAINTAIN
-    if (s.concurrently) {
+    if (s.concurrently()) {
         if (!t->populated) return sql_error("0A000", "CONCURRENTLY cannot be used when the materialized view is not populated");
         bool keyed = false;
         for (const Index* ix: st.catalog().contents().indexes) {
@@ -2025,7 +2025,7 @@ Expected<void> refresh_matview(Prepared& p, Ctx& ctx)
     std::vector<SqlType> types;
     for (const auto& c: t->cols) types.push_back(c.type);
     Rows rows(types);
-    if (!s.no_data) {
+    if (!s.no_data()) {
         TextPool pool;
         std::vector<SqlType> pts;
         Binder b(st, pool, pts);
@@ -2049,7 +2049,7 @@ Expected<void> refresh_matview(Prepared& p, Ctx& ctx)
     if (rows.size() > 0) {
         LOGOS_TRY_VOID(st.append_rows(*t, rows.size(), [&](size_t i, Row& r) { rows.decode(i, r); }));
     }
-    return st.set_populated(key, !s.no_data);
+    return st.set_populated(key, !s.no_data());
 }
 
 // Relations dropped (DROP TABLE | VIEW | INDEX, DROP SCHEMA): RESTRICT

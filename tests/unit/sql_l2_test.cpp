@@ -1624,3 +1624,100 @@ TEST_CASE("sql l2: B5a, UtilRef reads a small statement", "[sql][l2]")
     CHECK(call.call()->kind() == ast::EK::func);
     CHECK(UtilRef(*(*parsed)[7]).name() == "sp");
 }
+
+// B5b: a statement on objects by name is a Named item (lib/ir/l3.logos); NamedRef reads it.
+static_assert(!Addressable<NamedRef>);
+
+TEST_CASE("sql l2: B5b, every statement on objects by name of the regression inputs a Named item", "[sql][l2]")
+{
+    static_assert(l2::code::Named == ir::l3::Named::idl_code, "NamedRef's L2 code is lib/ir/l3.logos's");
+    size_t stmts = 0;
+    std::map<int, size_t> kinds;
+    std::map<std::string, std::string> broken;
+    std::function<void(const ast::Stmt&, const std::string&)> check = [&](const ast::Stmt& s, const std::string& where) {
+        for (const auto& m: s.more) {
+            if (m) check(*m, where);   // CREATE SCHEMA's elements
+        }
+        if (!is_named(s.kind)) return;
+        stmts++;
+        kinds[int(s.kind)]++;
+        if (!s.item || s.item.m.schema_type_code() != l2::code::Named) {
+            broken.try_emplace("not an item", where);
+            return;
+        }
+        if (!s.name.empty() || !s.schema.empty() || !s.names.empty() || !s.values.empty() || !s.object_kind.empty()
+            || !s.target.empty() || !s.alter_op.empty() || !s.reloptions.empty() || !s.seq.empty() || !s.db_opts.empty()) {
+            broken.try_emplace("AST fields kept", where);
+        }
+    };
+    for (const auto& f: std::filesystem::directory_iterator(MEMORIA_PGDIFF_INPUTS)) {
+        if (f.path().extension() != ".sql") continue;
+        std::ifstream in(f.path());
+        std::stringstream ss;
+        ss << in.rdbuf();
+        for (const auto& st: sql_corpus::statements(ss.str())) {
+            auto parsed = parse_sql(st);
+            if (!parsed) continue;
+            for (const auto& s: *parsed) {
+                if (s) check(*s, f.path().filename().string() + ": " + st);
+            }
+        }
+    }
+    std::string bad;
+    for (const auto& [why, st]: broken) bad += "\n  " + why + ": " + st.substr(0, 200);
+    INFO("broken:" << bad);
+    CHECK(broken.empty());
+    CHECK(stmts > 1000);
+    CHECK(kinds.size() >= 15);
+    WARN("sql l2 B5b: " << stmts << " statements on objects by name of " << kinds.size() << " kinds, every one a Named item");
+}
+
+TEST_CASE("sql l2: B5b, NamedRef reads a statement on objects by name", "[sql][l2]")
+{
+    auto parsed = parse_sql("CREATE TEMP SEQUENCE IF NOT EXISTS s.q AS int INCREMENT BY -2 NO MAXVALUE OWNED BY t.c;\n"
+                            "DROP TABLE IF EXISTS a, s.b CASCADE;\n"
+                            "ALTER SEQUENCE q RENAME TO r;\n"
+                            "CREATE DATABASE d WITH OWNER = bob CONNECTION LIMIT = 5;\n"
+                            "ALTER INDEX s.i SET (fillfactor = 70);\n"
+                            "CREATE COLLATION c (provider = icu, locale = 'und-u-ks-level2', deterministic = false);\n"
+                            "ALTER TABLE t OWNER TO bob");
+    if (!parsed) FAIL(sql_message(parsed.error()));
+    REQUIRE(parsed->size() == 7);
+    const NamedRef q(*(*parsed)[0]);
+    CHECK(q.schema() == "s");
+    CHECK(q.name() == "q");
+    CHECK(q.temp());
+    CHECK(q.if_not_exists());
+    const auto seq = q.seq();
+    REQUIRE(seq.size() == 4);
+    CHECK(seq[0].name == "as");
+    CHECK(seq[0].type.name == "int");   // as written
+    CHECK(seq[1].value == "-2");
+    CHECK(seq[2].no);
+    CHECK(seq[3].names == std::vector<std::string>{"t", "c"});
+    const NamedRef d(*(*parsed)[1]);
+    CHECK(d.names().strings() == std::vector<std::string>{"a", "b"});
+    CHECK(d.schemas().strings() == std::vector<std::string>{"", "s"});
+    CHECK(d.if_exists());
+    CHECK(d.cascade());
+    const NamedRef r(*(*parsed)[2]);
+    CHECK(r.name() == "q");
+    CHECK(r.target() == "r");
+    const NamedRef db(*(*parsed)[3]);
+    CHECK(db.name() == "d");
+    const auto opts = db.db_opts();
+    REQUIRE(opts.size() == 2);
+    CHECK(opts[0].name == "owner");
+    CHECK(opts[0].value == "bob");
+    CHECK(opts[1].value == "5");
+    const NamedRef ix(*(*parsed)[4]);
+    CHECK(ix.object_kind() == "index");
+    CHECK(ix.alter_op() == "set");
+    CHECK(ix.reloptions() == std::vector<std::pair<std::string, std::string>>{{"fillfactor", "70"}});
+    const NamedRef c(*(*parsed)[5]);
+    CHECK(collation_of_stmt(c).provider == 'i');
+    CHECK(!collation_of_stmt(c).deterministic);
+    const NamedRef o(*(*parsed)[6]);
+    CHECK(o.object_kind() == "table");
+    CHECK(o.target() == "bob");
+}

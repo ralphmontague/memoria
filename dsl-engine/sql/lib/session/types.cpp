@@ -637,21 +637,22 @@ Expected<void> drop_types(Prepared& p, Ctx& ctx)
 Expected<void> create_sequence(Prepared& p)
 {
     auto& st = *p.engine->st;
-    const Stmt& s = *p.stmt;
-    LOGOS_TRY(uint64_t schema, creation_schema(st, s, s.temp));
-    if (name_taken(st, schema, s.name)) {
-        if (s.if_not_exists) {
-            notice(p, "42P07", std::format("relation \"{}\" already exists, skipping", s.name));
+    const NamedRef s(*p.stmt);   // B5b
+    const auto s_seq = s.seq();
+    LOGOS_TRY(uint64_t schema, creation_schema(st, s, s.temp()));
+    if (name_taken(st, schema, s.name())) {
+        if (s.if_not_exists()) {
+            notice(p, "42P07", std::format("relation \"{}\" already exists, skipping", s.name()));
             return {};
         }
-        return sql_error("42P07", std::format("relation \"{}\" already exists", s.name));
+        return sql_error("42P07", std::format("relation \"{}\" already exists", s.name()));
     }
-    LOGOS_TRY(auto def, sequence_of(s.seq, nullptr, std::nullopt, nullptr));
+    LOGOS_TRY(auto def, sequence_of(s_seq, nullptr, std::nullopt, nullptr));
     auto q = std::make_shared<Sequence>(std::move(def));
-    q->name = s.name;
+    q->name = s.name();
     q->schema = schema;
     q->sql = sequence_sql(*q, st.catalog().schema_name(schema));
-    for (const auto& o: s.seq) {
+    for (const auto& o: s_seq) {
         if (o.name != "owned_by") continue;
         LOGOS_TRY(auto owner, owned_by_of(st, o, schema));
         q->owner = owner.first;
@@ -681,11 +682,12 @@ Expected<void> change_sequence(Storage& st, const std::string& key, const Sequen
 Expected<void> alter_sequence(Prepared& p)
 {
     auto& st = *p.engine->st;
-    const Stmt& s = *p.stmt;
-    const auto key = st.catalog().resolve(s.schema, s.name);
-    const auto shown = SessionCatalog::shown(s.schema, s.name);
+    const NamedRef s(*p.stmt);   // B5b
+    const auto s_seq = s.seq();
+    const auto key = st.catalog().resolve(s.schema(), s.name());
+    const auto shown = SessionCatalog::shown(s.schema(), s.name());
     if (key.empty()) {
-        if (s.if_exists) {
+        if (s.if_exists()) {
             notice(p, "00000", std::format("relation \"{}\" does not exist, skipping", shown));
             return {};
         }
@@ -693,7 +695,7 @@ Expected<void> alter_sequence(Prepared& p)
     }
     auto old = st.catalog().sequence(key);
     if (!old) return sql_error("42809", std::format("\"{}\" is not a sequence", shown));
-    for (const auto& o: s.seq) {
+    for (const auto& o: s_seq) {
         if (o.name != "owned_by") continue;
         if (old->identity) {
             // SQ3: PostgreSQL's process_owned_by.
@@ -705,7 +707,7 @@ Expected<void> alter_sequence(Prepared& p)
         LOGOS_TRY_VOID(st.relink_sequence(key, owner.first, owner.second, old->defaults));
         old = st.catalog().sequence(key);
     }
-    return change_sequence(st, key, *old, s.seq);
+    return change_sequence(st, key, *old, s_seq);
 }
 
 // A foreign key's column not in its table: a system column's own error

@@ -40,7 +40,7 @@ inline constexpr uint32_t PlpgsqlExtOid = 13584;
 
 // The description a canonical CREATE COLLATION gives (not checked: the
 // catalog's).
-CollationDesc collation_of_stmt(const ast::Stmt& s);
+CollationDesc collation_of_stmt(NamedRef s);   // CREATE COLLATION's (M4 B5b)
 
 // SS6d (docs/session-store-design.md 7.3.4): rows by number (0, 1, ...) in a
 // heap table of the session's results store, whose writer is never

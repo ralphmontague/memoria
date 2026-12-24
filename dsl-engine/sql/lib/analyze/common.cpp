@@ -18,11 +18,11 @@
 
 namespace memoria::sql {
 
-CollationDesc collation_of_stmt(const ast::Stmt& s)
+CollationDesc collation_of_stmt(NamedRef s)
 {
     CollationDesc d;
     d.provider = 'c';
-    for (const auto& [k, v]: s.reloptions) {
+    for (const auto& [k, v]: s.reloptions()) {
         if (k == "provider") d.provider = v == "icu" ? 'i' : v == "builtin" ? 'b' : 'c';
         else if (k == "locale" || k == "lc_collate") d.locale = v;
         else if (k == "deterministic") d.deterministic = v == "true";

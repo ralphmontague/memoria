@@ -1754,7 +1754,7 @@ Expected<void> Session::parse(std::string_view body)
     p->empty = stmts.empty();
     if (!p->empty) {
         p->kind = stmts[0]->kind;
-        p->target = sql::is_utility(p->kind) ? std::string(sql::UtilRef(*stmts[0]).name()) : stmts[0]->name;   // DEALLOCATE's (M4 B5a)
+        p->target = p->kind == SK::deallocate ? std::string(sql::UtilRef(*stmts[0]).name()) : std::string();   // DEALLOCATE's (M4 B5a)
         if (!lock_free(p->kind)) {
             LOGOS_TRY_VOID(enter());
         }

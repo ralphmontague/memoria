@@ -148,27 +148,26 @@ Expected<void> ts_must_change(Engine& e, const tsearch::Object& o)
     return {};
 }
 
-// A definition's value as PostgreSQL's DefElem has it (defGetString's text).
-std::string ts_def_text(const Stmt& s, size_t i) { return s.reloptions[i].second; }
-
 Expected<void> run_text_search(Prepared& p)
 {
     auto& e = *p.engine;
     auto& st = *e.st;
-    const Stmt& s = *p.stmt;
-    const char kind = ts_kind_char(s.object_kind);
+    const NamedRef s(*p.stmt);   // B5b
+    const auto s_reloptions = s.reloptions();
+    const auto s_option_kinds = s.option_kinds();
+    const char kind = ts_kind_char(s.object_kind());
     const std::string what(tsearch::kind_words(kind));
-    const std::string& op = s.alter_op;
+    const std::string& op = s.alter_op();
 
     if (op == "drop") {
         // RemoveObjects: each name; a built-in is the system's; the database's
         // objects that use one dropped with it under CASCADE (pg_depend's
         // normal dependencies), refused without.
-        for (size_t i = 0; i < s.names.size(); i++) {
-            const auto& schema = s.schemas[i];
-            const auto& name = s.names[i];
+        for (size_t i = 0; i < s.names().size(); i++) {
+            const auto& schema = s.schemas()[i];
+            const auto& name = s.names()[i];
             if (!schema.empty() && schema != "pg_catalog" && !st.catalog().schema_oid(schema)) {
-                if (s.if_exists) {
+                if (s.if_exists()) {
                     notice(p, "00000", std::format("schema \"{}\" does not exist, skipping", schema));
                     continue;
                 }
@@ -176,7 +175,7 @@ Expected<void> run_text_search(Prepared& p)
             }
             auto oid = st.catalog().ts().oid_of(kind, schema, name);
             if (!oid) {
-                if (s.if_exists) {
+                if (s.if_exists()) {
                     notice(p, "00000", std::format("{} \"{}\" does not exist, skipping", what, ts_shown(schema, name)));
                     continue;
                 }
@@ -203,7 +202,7 @@ Expected<void> run_text_search(Prepared& p)
             for (const auto& u: users) {
                 for (auto& d: ts_literal_dependents(st, *u)) lits.push_back(std::move(d));
             }
-            if (!users.empty() && !s.cascade) {
+            if (!users.empty() && !s.cascade()) {
                 std::string detail;
                 for (const auto& u: users) {
                     const auto& on = (u->kind == 'c' && kind == 't') ? std::string("text search dictionary") : what;
@@ -226,7 +225,7 @@ Expected<void> run_text_search(Prepared& p)
             if (!lits.empty()) {
                 std::string detail;
                 for (const auto& [r, l]: lits) detail += (detail.empty() ? "" : "\n") + l;
-                if (!s.cascade) {
+                if (!s.cascade()) {
                     return sql_error_detail_hint("2BP01", std::format("cannot drop {} because other objects depend on it", ts_desc(st, *o)),
                                                  detail, "Use DROP ... CASCADE to drop the dependent objects too.");
                 }
@@ -273,14 +272,14 @@ Expected<void> run_text_search(Prepared& p)
                            {"lexize", "internal, internal, internal, internal", "internal",
                             {"dsimple_lexize", "dsynonym_lexize", "dispell_lexize", "thesaurus_lexize", "dsnowball_lexize"}, &tmpl->lexize, true}};
             }
-            for (size_t i = 0; i < s.reloptions.size(); i++) {
-                const auto& [k, v] = s.reloptions[i];
+            for (size_t i = 0; i < s_reloptions.size(); i++) {
+                const auto& [k, v] = s_reloptions[i];
                 auto m = std::ranges::find_if(methods, [&](const Method& x) { return x.param == k; });
                 if (m == methods.end()) {
                     return sql_error("42601", std::format("{} parameter \"{}\" not recognized", what, k));
                 }
                 std::string fn = v;
-                if (const auto dot = fn.find('.'); dot != std::string::npos && s.option_kinds[i] == 'q') {
+                if (const auto dot = fn.find('.'); dot != std::string::npos && s_option_kinds[i] == 'q') {
                     if (fn.substr(0, dot) != "pg_catalog") return sql_error("42883", std::format("function {}({}) does not exist", fn, m->args));
                     fn = fn.substr(dot + 1);
                 }
@@ -300,8 +299,8 @@ Expected<void> run_text_search(Prepared& p)
         else if (kind == 'd') {
             auto d = std::make_shared<tsearch::Dict>();
             std::vector<tsearch::DefOption> opts;
-            for (size_t i = 0; i < s.reloptions.size(); i++) {
-                const auto& [k, v] = s.reloptions[i];
+            for (size_t i = 0; i < s_reloptions.size(); i++) {
+                const auto& [k, v] = s_reloptions[i];
                 if (k == "template") {
                     const auto parts = name_parts(v);
                     std::string tsch = parts.size() == 2 ? parts[0] : std::string();
@@ -309,7 +308,7 @@ Expected<void> run_text_search(Prepared& p)
                     d->tmpl = t->oid;
                     continue;
                 }
-                opts.push_back({k, v, s.option_kinds[i]});
+                opts.push_back({k, v, s_option_kinds[i]});
             }
             if (!d->tmpl) return sql_error("42P17", "text search template is required");
             TextPool pool;
@@ -323,8 +322,8 @@ Expected<void> run_text_search(Prepared& p)
         else {
             auto c = std::make_shared<tsearch::Config>();
             std::shared_ptr<const tsearch::Config> source;
-            for (size_t i = 0; i < s.reloptions.size(); i++) {
-                const auto& [k, v] = s.reloptions[i];
+            for (size_t i = 0; i < s_reloptions.size(); i++) {
+                const auto& [k, v] = s_reloptions[i];
                 const auto parts = name_parts(v);
                 std::string osch = parts.size() == 2 ? parts[0] : std::string();
                 if (k == "parser") {
@@ -347,7 +346,7 @@ Expected<void> run_text_search(Prepared& p)
             if (!c->parser) return sql_error("42P17", "text search parser is required");
             made = c;
         }
-        if (st.catalog().ts_object(kind, schema, s.name) || (schema == PgCatalogOid && tsearch::builtin_oid(kind, {}, s.name))) {
+        if (st.catalog().ts_object(kind, schema, s.name()) || (schema == PgCatalogOid && tsearch::builtin_oid(kind, {}, s.name()))) {
             // The catalog's unique index on (name, namespace), PostgreSQL's: its
             // insert after the definition's checks (verify_dictoptions's first).
             static constexpr std::string_view idx[] = {"pg_ts_parser_prsname_index", "pg_ts_template_tmplname_index",
@@ -355,24 +354,24 @@ Expected<void> run_text_search(Prepared& p)
             static constexpr std::string_view col[] = {"prs", "tmpl", "dict", "cfg"};
             const size_t k = kind == 'p' ? 0 : kind == 't' ? 1 : kind == 'd' ? 2 : 3;
             return sql_error_detail("23505", std::format("duplicate key value violates unique constraint \"{}\"", idx[k]),
-                                    std::format("Key ({}name, {}namespace)=({}, {}) already exists.", col[k], col[k], s.name, st.catalog().pg_oid(schema)));
+                                    std::format("Key ({}name, {}namespace)=({}, {}) already exists.", col[k], col[k], s.name(), st.catalog().pg_oid(schema)));
         }
         made->kind = kind;
-        made->name = s.name;
+        made->name = s.name();
         made->schema = schema;
         return st.put_ts_object(std::move(made));
     }
 
     // ALTER.
-    LOGOS_TRY(auto o, ts_named(st, kind, s.schema, s.name));
+    LOGOS_TRY(auto o, ts_named(st, kind, s.schema(), s.name()));
     if (op == "rename" || op == "schema") {
         LOGOS_TRY_VOID(ts_must_change(e, *o));
         uint64_t to_schema = o->schema;
         std::string to_name = o->name;
-        if (op == "rename") to_name = s.target;
+        if (op == "rename") to_name = s.target();
         else {
-            auto so = st.catalog().schema_oid(s.target);
-            if (!so) return sql_error("3F000", std::format("schema \"{}\" does not exist", s.target));
+            auto so = st.catalog().schema_oid(s.target());
+            if (!so) return sql_error("3F000", std::format("schema \"{}\" does not exist", s.target()));
             to_schema = *so;
         }
         if (op == "schema" && to_schema == o->schema) {
@@ -407,10 +406,10 @@ Expected<void> run_text_search(Prepared& p)
         auto d = std::make_shared<tsearch::Dict>(static_cast<const tsearch::Dict&>(*o));
         std::vector<tsearch::DefOption> opts;
         for (const auto& [k, v, kd]: d->options) opts.push_back({k, v, kd});
-        for (size_t i = 0; i < s.reloptions.size(); i++) {
-            const auto& [k, v] = s.reloptions[i];
+        for (size_t i = 0; i < s_reloptions.size(); i++) {
+            const auto& [k, v] = s_reloptions[i];
             std::erase_if(opts, [&](const auto& x) { return x.name == k; });
-            if (s.option_kinds[i]) opts.push_back({k, v, s.option_kinds[i]});
+            if (s_option_kinds[i]) opts.push_back({k, v, s_option_kinds[i]});
         }
         TextPool pool;
         const std::vector<Value> none;
@@ -429,7 +428,7 @@ Expected<void> run_text_search(Prepared& p)
     // getTokenTypes: the parser's token types named, each once.
     struct Tok { int id; std::string name; };
     std::vector<Tok> toks;
-    for (const auto& n: s.cols) {
+    for (const auto& n: s.cols()) {
         if (std::ranges::any_of(toks, [&](const Tok& t) { return t.name == n; })) continue;
         const auto& all = tsearch::default_token_types();
         auto it = std::ranges::find_if(all, [&](const tsearch::TokenType& t) { return t.alias == n; });
@@ -441,7 +440,7 @@ Expected<void> run_text_search(Prepared& p)
         for (const auto& t: toks) {
             auto it = entry(t.id);
             if (it == c->map.end()) {
-                if (!s.if_exists) return sql_error("42704", std::format("mapping for token type \"{}\" does not exist", t.name));
+                if (!s.if_exists()) return sql_error("42704", std::format("mapping for token type \"{}\" does not exist", t.name));
                 notice(p, "00000", std::format("mapping for token type \"{}\" does not exist, skipping", t.name));
                 continue;
             }
@@ -450,12 +449,12 @@ Expected<void> run_text_search(Prepared& p)
         return st.put_ts_object(std::move(c));
     }
     std::vector<uint32_t> dicts;
-    for (size_t i = 0; i < s.names.size(); i++) {
-        LOGOS_TRY(auto d, ts_named(st, 'd', s.schemas[i], s.names[i]));
+    for (size_t i = 0; i < s.names().size(); i++) {
+        LOGOS_TRY(auto d, ts_named(st, 'd', s.schemas()[i], s.names()[i]));
         dicts.push_back(d->oid);
     }
     if (op == "replace") {
-        LOGOS_TRY(auto old, ts_named(st, 'd', s.table_schema, s.table));
+        LOGOS_TRY(auto old, ts_named(st, 'd', s.table_schema(), s.table()));
         for (auto& m: c->map) {
             if (!toks.empty() && std::ranges::none_of(toks, [&](const Tok& t) { return t.id == m.token; })) continue;
             for (auto& d: m.dicts) {

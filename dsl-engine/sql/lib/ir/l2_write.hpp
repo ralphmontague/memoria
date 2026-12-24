@@ -815,6 +815,96 @@ public:
         return x;
     }
 
+    // M4 B5b: a statement on objects by name as written (is_named's kinds): the AST's fields
+    // of the Named form, those it has.
+    std::optional<l2w::Named> named(const ast::Stmt& s)
+    {
+        logos::writ::WritCtr& d = doc_->ctr;
+        L2_LET(x, l2w::Named::make(d));
+        auto strs = [&](const std::vector<std::string>& xs, auto set) -> bool {
+            if (xs.empty()) return true;
+            auto ns = names(xs);
+            return ns && bool((x.*set)(*ns));
+        };
+        auto nums = [&](const auto& xs, auto set) -> bool {
+            if (xs.empty()) return true;
+            auto r = logos::idl::Seq<int64_t>::make(d, xs.size());
+            if (!r) return false;
+            for (auto v: xs) {
+                if (!r->push_back(int64_t(v))) return false;
+            }
+            return bool((x.*set)(*r));
+        };
+        if (!s.name.empty()) { L2_TRY(x.set_name(std::string_view(s.name))); }
+        if (!s.schema.empty()) { L2_TRY(x.set_schema_name(std::string_view(s.schema))); }
+        if (s.name_pos) { L2_TRY(x.set_name_pos(uint32_t(s.name_pos))); }
+        L2_TRY(strs(s.names, &l2w::Named::set_names));
+        L2_TRY(strs(s.schemas, &l2w::Named::set_schemas));
+        if (s.if_exists) { L2_TRY(x.set_if_exists(uint8_t(1))); }
+        if (s.if_not_exists) { L2_TRY(x.set_if_not_exists(uint8_t(1))); }
+        if (s.cascade) { L2_TRY(x.set_cascade(uint8_t(1))); }
+        if (s.concurrently) { L2_TRY(x.set_concurrently(uint8_t(1))); }
+        if (s.matview) { L2_TRY(x.set_matview(uint8_t(1))); }
+        if (!s.object_kind.empty()) { L2_TRY(x.set_object_kind(std::string_view(s.object_kind))); }
+        if (!s.target.empty()) { L2_TRY(x.set_target(std::string_view(s.target))); }
+        if (!s.alter_op.empty()) { L2_TRY(x.set_alter_op(std::string_view(s.alter_op))); }
+        L2_TRY(strs(s.values, &l2w::Named::set_values));
+        if (!s.table_schema.empty()) { L2_TRY(x.set_table_schema(std::string_view(s.table_schema))); }
+        if (!s.table.empty()) { L2_TRY(x.set_table(std::string_view(s.table))); }
+        L2_TRY(strs(s.cols, &l2w::Named::set_cols));
+        if (!s.reloptions.empty()) {
+            L2_LET(ps, logos::idl::Seq<l2w::Param>::make(d, s.reloptions.size()));
+            for (const auto& [k, v]: s.reloptions) {
+                L2_LET(o, l2w::Param::make(d));
+                L2_TRY(o.set_name(k));
+                L2_TRY(o.set_value(v));
+                L2_TRY(ps.push_back(o));
+            }
+            L2_TRY(x.set_reloptions(ps));
+        }
+        if (s.reloptions_pos) { L2_TRY(x.set_reloptions_pos(uint32_t(s.reloptions_pos))); }
+        L2_TRY(nums(s.option_pos, &l2w::Named::set_option_pos));
+        L2_TRY(nums(s.option_kinds, &l2w::Named::set_option_kinds));
+        if (s.temp) { L2_TRY(x.set_temp(uint8_t(1))); }
+        if (s.no_data) { L2_TRY(x.set_no_data(uint8_t(1))); }
+        if (!s.part_child_schema.empty()) { L2_TRY(x.set_part_child_schema(std::string_view(s.part_child_schema))); }
+        if (!s.part_child.empty()) { L2_TRY(x.set_part_child(std::string_view(s.part_child))); }
+        if (!s.seq.empty()) {
+            L2_LET(os, logos::idl::Seq<l2w::SeqOption>::make(d, s.seq.size()));
+            for (const auto& o: s.seq) {
+                L2_LET(y, l2w::SeqOption::make(d));
+                L2_TRY(y.set_name(o.name));
+                if (o.no) { L2_TRY(y.set_no(uint8_t(1))); }
+                if (o.has_value) { L2_TRY(y.set_value(std::string_view(o.value))); }
+                if (!o.type.name.empty()) {
+                    L2_LET(t, type(o.type));
+                    L2_TRY(y.set_ty(t));
+                }
+                if (!o.names.empty()) {
+                    L2_LET(ns, names(o.names));
+                    L2_TRY(y.set_names(ns));
+                }
+                if (o.pos) { L2_TRY(y.set_pos(uint32_t(o.pos))); }
+                L2_TRY(os.push_back(y));
+            }
+            L2_TRY(x.set_seq(os));
+        }
+        if (!s.db_opts.empty()) {
+            L2_LET(os, logos::idl::Seq<l2w::DbOption>::make(d, s.db_opts.size()));
+            for (const auto& o: s.db_opts) {
+                L2_LET(y, l2w::DbOption::make(d));
+                L2_TRY(y.set_name(o.name));
+                if (!o.value.empty()) { L2_TRY(y.set_value(std::string_view(o.value))); }
+                if (o.kind) { L2_TRY(y.set_kind(uint8_t(o.kind))); }
+                if (o.pos) { L2_TRY(y.set_pos(uint32_t(o.pos))); }
+                L2_TRY(os.push_back(y));
+            }
+            L2_TRY(x.set_db_opts(os));
+        }
+        if (s.pos) { L2_TRY(x.set_pos(uint32_t(s.pos))); }
+        return x;
+    }
+
     // A DML statement as written; none for another kind. (B4d: one written already is
     // copied, a writer's input of its reading.)
     std::optional<l2w::Dml> dml(const ast::Stmt& s)

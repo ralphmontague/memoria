@@ -367,6 +367,26 @@ pub schema Utility : code(0x000300000000005C) {
     cursor_hold: Option<u8> = 20, cursor_scroll: Option<i32> = 21, fetch_dir: Option<&str> = 22,
     fetch_count: Option<i64> = 23, fetch_all: Option<u8> = 24, fetch_move: Option<u8> = 25, pos: Option<u32> = 40
 }
+// M4 B5b: a statement on objects by name (NamedRef reads it): CREATE / DROP SCHEMA,
+// sequences, databases, DROP TABLE / VIEW / INDEX, RENAME, ALTER ... OWNER, REFRESH,
+// collations, extensions, text search, ALTER VIEW's options. The ast::Stmt's fields of the
+// same names; a sequence's options, a database's; reloptions as Params. CREATE SCHEMA's
+// elements and ALTER DATABASE's SET are the Stmt's (`more`, `inner`) until B6.
+pub schema SeqOption : code(0x000300000000005E) {
+    name: &str = 1, no: Option<u8> = 2, value: Option<&str> = 3, ty: Option<WRef<TypeRef>> = 4,
+    names: Option<WSeq<WRef<Name>>> = 5, pos: Option<u32> = 40
+}
+pub schema DbOption : code(0x000300000000005F) { name: &str = 1, value: Option<&str> = 2, kind: Option<u8> = 3, pos: Option<u32> = 40 }
+pub schema Named : code(0x000300000000005D) {
+    name: Option<&str> = 1, schema_name: Option<&str> = 2, name_pos: Option<u32> = 3, names: Option<WSeq<WRef<Name>>> = 4,
+    schemas: Option<WSeq<WRef<Name>>> = 5, if_exists: Option<u8> = 6, if_not_exists: Option<u8> = 7, cascade: Option<u8> = 8,
+    concurrently: Option<u8> = 9, matview: Option<u8> = 10, object_kind: Option<&str> = 11, target: Option<&str> = 12,
+    alter_op: Option<&str> = 13, values: Option<WSeq<WRef<Name>>> = 14, table_schema: Option<&str> = 15,
+    table: Option<&str> = 16, cols: Option<WSeq<WRef<Name>>> = 17, reloptions: Option<WSeq<WRef<Param>>> = 18,
+    reloptions_pos: Option<u32> = 19, option_pos: Option<WSeq<i64>> = 20, option_kinds: Option<WSeq<i64>> = 21,
+    temp: Option<u8> = 22, no_data: Option<u8> = 23, part_child_schema: Option<&str> = 24, part_child: Option<&str> = 25,
+    seq: Option<WSeq<WRef<SeqOption>>> = 26, db_opts: Option<WSeq<WRef<DbOption>>> = 27, pos: Option<u32> = 40
+}
 
 // An index's definition (S3): its keys (a column by attnum, or an expression), its
 // INCLUDE columns, its predicate, its method's and keys' options, its storage parameters.
@@ -490,3 +510,4 @@ export PolicyDef;
 export FuncBody;
 export Copy;
 export Utility;
+export Named;

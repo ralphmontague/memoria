@@ -1,6 +1,6 @@
 # The binder reads Writ (M4)
 
-Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e, B3f1, B3f2, B2c4a, B2c4b, B2c4c1, B2c4c2, B2c4d, B4a, B4b, B4c, B4d, B4e, B5a built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
+Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e, B3f1, B3f2, B2c4a, B2c4b, B2c4c1, B2c4c2, B2c4d, B4a, B4b, B4c, B4d, B4e, B5a, B5b built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
 (section 3): `sql_lower` becomes the normaliser (Writ to Writ), the binder reads L2 and
 writes L3, and `ast.hpp` is removed. The decisions below were made under the standing
 instruction to choose by the recommendations; nothing is built yet.
@@ -111,10 +111,10 @@ object's tree goes through a third (L3) and back. M4's exit: one tree per parse,
 | B4e | **COPY an L2 item** (`Copy`, `CopyOption`), the parse's; `CopyRef` reads it; `CopyDef` and `CopyOpt` leave `ast.hpp`. Its statement (COPY (query) TO) is the `Stmt`'s until B6. | no `ast::` in `copy.cpp`; no COPY field of `ast::Stmt` |
 | B5 | **DDL by family**, a commit each: tables and constraints, indexes, types and domains, functions and triggers, roles and grants, the rest. | no `ast::` in `lib/session/`, `lib/storage/` |
 | B5a | **A session's small statements** (transaction control, savepoints, SET / RESET / SHOW, SET TRANSACTION, SET CONSTRAINTS, DISCARD, CHECKPOINT, LISTEN / UNLISTEN / NOTIFY, DECLARE / FETCH / MOVE / CLOSE, PREPARE / EXECUTE / DEALLOCATE, EXPLAIN, CALL, TRUNCATE, LOCK, ANALYZE / VACUUM / REINDEX): a `Utility` item, `UtilRef`. Decided 2026-12-24: a family's form has its own numbering (a TinyObjectMap holds keys 0-51, fewer than the statements' fields), its reader the AST's field names; the parse seals a statement as B4d's (the AST made, written, its fields cleared; B6 writes L2 directly). | the family's statements L2 items (a law over the corpus); their fields read through `UtilRef` |
-| B5b | **Objects by name**: schemas, sequences, databases, DROP of every kind, RENAME, ALTER ... OWNER, COMMENT ON, REFRESH, collations, extensions, text search. | as B5a's |
+| B5b | **Objects by name**: schemas, sequences, databases, DROP TABLE / VIEW / INDEX, RENAME, ALTER ... OWNER, REFRESH, collations, extensions, text search, ALTER VIEW / INDEX options: a `Named` item, `NamedRef`. (COMMENT ON names functions by signature: B5e's.) | as B5a's |
 | B5c | **Roles and grants**: CREATE / ALTER / DROP ROLE, GRANT, REVOKE, ALTER DEFAULT PRIVILEGES, REASSIGN / DROP OWNED. | as B5a's |
 | B5d | **Types and domains**: CREATE / ALTER / DROP TYPE and DOMAIN. | as B5a's |
-| B5e | **Functions, triggers, policies**: CREATE / ALTER / DROP FUNCTION and PROCEDURE, DO, triggers, policies. | as B5a's |
+| B5e | **Functions, triggers, policies**: CREATE / ALTER / DROP FUNCTION and PROCEDURE, DO, triggers, policies, COMMENT ON. | as B5a's |
 | B5f | **Indexes**: CREATE INDEX, ALTER INDEX. | as B5a's |
 | B5g | **Tables and constraints**: CREATE TABLE (AS, partitions, LIKE), ALTER TABLE, CREATE VIEW and MATERIALIZED VIEW; the fields no family uses leave `ast::Stmt`. | B5's |
 | B6 | **The session API.** msqld and msql ask a prepared statement what they need (its kind, its parameters' types, its result's columns, whether it is a transaction's statement) instead of reading `ast::`. `ast.hpp` is deleted. | `ast.hpp` gone; one tree per parse |
@@ -548,6 +548,25 @@ M, copy-from-binary 548.05 → 547.35 M; prepare insert 43.56 → 43.73 K, updat
 70.03 K, point 124.43 → 124.86 K, join3 508.76 → 510.14 K: all in glibc's `_int_malloc`
 (callgrind, prepare-point: +360 instructions a prepare, no code of the parse's or the
 binder's changed), `ast::Stmt` 16 bytes smaller (no `copy`) and the heap's bins other.
+
+**B5b as built (2026-12-24).** `l3.logos`: `Named` (0x5D, exported) with `SeqOption`
+(0x5E, a sequence's option: its `AS` type a `TypeRef`, OWNED BY's names) and `DbOption`
+(0x5F); reloptions are `Param`s, their kinds and places sequences of numbers.
+`NamedRef` (stmt_ref.hpp) reads the fields by the AST's names; a list of small structs
+(`seq()`, `db_opts()`, `reloptions()`, `option_kinds()`, `option_pos()`) is returned by
+value, so a handler keeps it in a local (`s_reloptions`): an element of the temporary
+bound by reference dangled (`const auto& [k, v] = s.reloptions()[i]`, found by the text
+search tests). `L2Writer::named`; `Lower::seal` writes every `is_named` statement, CREATE
+SCHEMA's elements too. Converted: the family's handlers; `alter_index_options`,
+`attach_index`, `attach_key`; `creation_schema` (takes the name as written, a
+`CreationName`, with overloads for a `Stmt` and a `NamedRef`); `ownership_checks`,
+`creation_checks`, ALTER ... OWNER in `run_role_stmt`; `temp_only`, `write_word`,
+`command_tag`, ALTER DATABASE's attributes; `collation_of_stmt` (sql-analyze) and the
+catalog's reload of a sequence and a collation from their SQL (sql-storage). CREATE
+SCHEMA's sequence is only checked for its schema: the search path its elements run under
+has the new schema first. msqld keeps a statement's name for DEALLOCATE only. The law:
+1458 statements of 15 kinds, each a Named item; a test reads the forms. Prepare probes
+unchanged (insert 43.57 K, point 124.16 K, join3 510.46 K, ddl 739.42 K).
 
 **B5a as built (2026-12-24).** `l3.logos`: `Utility` (0x5C, exported): the AST's fields
 of the small statements (name, names, schemas, values, object_kind, target, alter_op,

@@ -108,7 +108,14 @@ Expected<void> schema_elements_run(Prepared& p, Ctx& ctx, const std::string& sch
     for (const auto& e: whole->more) {
         auto x = std::make_shared<Stmt>(*e);
         switch (x->kind) {
-            case SK::create_sequence: { LOGOS_TRY_VOID(place(x->schema, x->temp)); by_kind[0].push_back(x); break; }
+            case SK::create_sequence: {
+                // B5b: an L2 item, its schema checked only; the search path below has the
+                // new schema first, where it is made.
+                std::string at(NamedRef(*x).schema());
+                LOGOS_TRY_VOID(place(at, NamedRef(*x).temp()));
+                by_kind[0].push_back(x);
+                break;
+            }
             case SK::create_table: {
                 LOGOS_TRY_VOID(place(x->schema, x->temp));
                 // Its foreign keys out, each an ALTER TABLE ADD of its own.
@@ -1186,17 +1193,17 @@ Expected<void> run_truncate(Prepared& p, [[maybe_unused]] Ctx& ctx)
 Expected<void> run_drop_relation(Prepared& p, [[maybe_unused]] Ctx& ctx)
 {
     [[maybe_unused]] auto& st = *p.engine->st;
-    [[maybe_unused]] const Stmt& s = *p.stmt;
+    [[maybe_unused]] const NamedRef s(*p.stmt);   // B5b
     // The relations named, each of the statement's kind (a name not
     // there skipped under IF EXISTS).
-    const char* kind = s.kind == SK::drop_table ? (s.matview ? "materialized view" : "table") : s.kind == SK::drop_view ? "view" : "index";
-    if (s.concurrently) {   // P1c2a: DROP INDEX CONCURRENTLY (the plain drop here)
+    const char* kind = p.stmt->kind == SK::drop_table ? (s.matview() ? "materialized view" : "table") : p.stmt->kind == SK::drop_view ? "view" : "index";
+    if (s.concurrently()) {   // P1c2a: DROP INDEX CONCURRENTLY (the plain drop here)
         if (st.in_transaction() || p.engine->implicit_block) {
             return sql_error("25001", "DROP INDEX CONCURRENTLY cannot run inside a transaction block");
         }
-        if (s.names.size() != 1) return sql_error("0A000", "DROP INDEX CONCURRENTLY does not support dropping multiple objects");
-        if (s.cascade) return sql_error("0A000", "DROP INDEX CONCURRENTLY does not support CASCADE");
-        const auto key = st.catalog().resolve(s.schemas[0], s.names[0]);
+        if (s.names().size() != 1) return sql_error("0A000", "DROP INDEX CONCURRENTLY does not support dropping multiple objects");
+        if (s.cascade()) return sql_error("0A000", "DROP INDEX CONCURRENTLY does not support CASCADE");
+        const auto key = st.catalog().resolve(s.schemas()[0], s.names()[0]);
         if (const Index* ix = key.empty() ? nullptr : st.catalog().index(key)) {
             // (a temporary one's not concurrently: RemoveRelations)
             if (auto it = st.catalog().table(ix->table); it && it->part_spec && !SessionCatalog::is_temp_schema(st.catalog().schema_name(it->schema))) {
@@ -1205,16 +1212,16 @@ Expected<void> run_drop_relation(Prepared& p, [[maybe_unused]] Ctx& ctx)
         }
     }
     std::vector<std::string> keys;
-    for (size_t i = 0; i < s.names.size(); i++) {
-        const auto key = st.catalog().resolve(s.schemas[i], s.names[i]);
+    for (size_t i = 0; i < s.names().size(); i++) {
+        const auto key = st.catalog().resolve(s.schemas()[i], s.names()[i]);
         auto dt = st.catalog().table(key);
         const View* pv = st.catalog().view(key);
-        const bool of_kind = s.kind == SK::drop_table ? (dt && dt->matview() == s.matview)   // G11
-                           : s.kind == SK::drop_view ? bool(pv) : bool(st.catalog().index(key));
-        const auto shown = SessionCatalog::shown(s.schemas[i], s.names[i]);
-        if (key.empty() && s.kind == SK::drop_index) {
+        const bool of_kind = p.stmt->kind == SK::drop_table ? (dt && dt->matview() == s.matview())   // G11
+                           : p.stmt->kind == SK::drop_view ? bool(pv) : bool(st.catalog().index(key));
+        const auto shown = SessionCatalog::shown(s.schemas()[i], s.names()[i]);
+        if (key.empty() && p.stmt->kind == SK::drop_index) {
             // P1c2b: a key's index: its constraint's (an attached one's: its parent's).
-            if (auto [t, u] = key_index_named(st, s.schemas[i], s.names[i]); u) {
+            if (auto [t, u] = key_index_named(st, s.schemas()[i], s.names()[i]); u) {
                 if (!u->parent.empty()) {
                     return sql_error_detail_hint("2BP01", std::format("cannot drop index {} because index {} requires it", u->name, u->parent), "",
                                                  std::format("You can drop index {} instead.", u->parent));
@@ -1225,20 +1232,20 @@ Expected<void> run_drop_relation(Prepared& p, [[maybe_unused]] Ctx& ctx)
             }
         }
         if (key.empty()) {
-            const auto [what, code] = drop_missing(st, kind, s.schemas[i], s.names[i], s.kind == SK::drop_index ? "42704" : "42P01");
-            if (s.if_exists) {
+            const auto [what, code] = drop_missing(st, kind, s.schemas()[i], s.names()[i], p.stmt->kind == SK::drop_index ? "42704" : "42P01");
+            if (s.if_exists()) {
                 notice(p, "00000", std::format("{}, skipping", what));
                 continue;
             }
             return sql_error(code, what);
         }
         if (!of_kind) {
-            return sql_error_detail_hint("42809", std::format("\"{}\" is not a{} {}", shown, s.kind == SK::drop_index ? "n" : "", kind),
+            return sql_error_detail_hint("42809", std::format("\"{}\" is not a{} {}", shown, p.stmt->kind == SK::drop_index ? "n" : "", kind),
                                          "", drop_hint(st, key));
         }
         if (std::find(keys.begin(), keys.end(), key) == keys.end()) keys.push_back(key);
     }
-    if (s.kind == SK::drop_index) {
+    if (p.stmt->kind == SK::drop_index) {
         // P1c2a: an index attached to another goes with that one only.
         std::unordered_set<uint64_t> named;
         for (const auto& key: keys) {
@@ -1254,9 +1261,9 @@ Expected<void> run_drop_relation(Prepared& p, [[maybe_unused]] Ctx& ctx)
         }
     }
     std::map<std::string, std::string> part_via;   // P1b: a partition added: the relation named
-    if (s.kind == SK::drop_table) {
+    if (p.stmt->kind == SK::drop_table) {
         for (const auto& key: keys) {
-            if (auto t = st.catalog().table(key)) { LOGOS_TRY_VOID(not_in_use(p, *t, s.matview ? "DROP MATERIALIZED VIEW" : "DROP TABLE")); }
+            if (auto t = st.catalog().table(key)) { LOGOS_TRY_VOID(not_in_use(p, *t, s.matview() ? "DROP MATERIALIZED VIEW" : "DROP TABLE")); }
         }
         // P1b: a partitioned relation's partitions go with it; a
         // partition's rows with it (its root's not dropped).
@@ -1289,10 +1296,10 @@ Expected<void> run_drop_relation(Prepared& p, [[maybe_unused]] Ctx& ctx)
             else if (const auto* v = st.catalog().view(key)) rid = v->oid, name = v->name;
             if (!rid) continue;
             const std::string what = std::format("{} {}", kind, name);
-            LOGOS_TRY_VOID(drop_dependent_functions(p, {rid}, s.cascade, what, fdropped, what));
+            LOGOS_TRY_VOID(drop_dependent_functions(p, {rid}, s.cascade(), what, fdropped, what));
         }
     }
-    LOGOS_TRY_VOID(drop_relations(st, keys, s.cascade, kind, &dropped, false, &part_via));
+    LOGOS_TRY_VOID(drop_relations(st, keys, s.cascade(), kind, &dropped, false, &part_via));
     dropped.insert(dropped.end(), fdropped.begin(), fdropped.end());
     LOGOS_TRY_VOID(drop_orphan_functions(p, dropped));
     cascade_notice(p, dropped);
@@ -1303,14 +1310,14 @@ Expected<void> run_drop_relation(Prepared& p, [[maybe_unused]] Ctx& ctx)
 Expected<void> run_drop_sequence(Prepared& p, [[maybe_unused]] Ctx& ctx)
 {
     [[maybe_unused]] auto& st = *p.engine->st;
-    [[maybe_unused]] const Stmt& s = *p.stmt;
+    [[maybe_unused]] const NamedRef s(*p.stmt);   // B5b
     std::vector<std::string> keys;
-    for (size_t i = 0; i < s.names.size(); i++) {
-        const auto key = st.catalog().resolve(s.schemas[i], s.names[i]);
-        const auto shown = SessionCatalog::shown(s.schemas[i], s.names[i]);
+    for (size_t i = 0; i < s.names().size(); i++) {
+        const auto key = st.catalog().resolve(s.schemas()[i], s.names()[i]);
+        const auto shown = SessionCatalog::shown(s.schemas()[i], s.names()[i]);
         if (key.empty()) {
-            const auto [what, code] = drop_missing(st, "sequence", s.schemas[i], s.names[i], "42P01");
-            if (s.if_exists) {
+            const auto [what, code] = drop_missing(st, "sequence", s.schemas()[i], s.names()[i], "42P01");
+            if (s.if_exists()) {
                 notice(p, "00000", std::format("{}, skipping", what));
                 continue;
             }
@@ -1325,9 +1332,9 @@ Expected<void> run_drop_sequence(Prepared& p, [[maybe_unused]] Ctx& ctx)
     for (const auto& key: keys) {
         auto q = st.catalog().sequence(key);
         const std::string what = "sequence " + q->name;
-        LOGOS_TRY_VOID(drop_dependent_functions(p, {q->oid}, s.cascade, what, fdropped, what));
+        LOGOS_TRY_VOID(drop_dependent_functions(p, {q->oid}, s.cascade(), what, fdropped, what));
     }
-    LOGOS_TRY_VOID(drop_relations(st, keys, s.cascade, "sequence", &dropped));
+    LOGOS_TRY_VOID(drop_relations(st, keys, s.cascade(), "sequence", &dropped));
     dropped.insert(dropped.end(), fdropped.begin(), fdropped.end());
     cascade_notice(p, dropped);
     return {};
@@ -1337,13 +1344,13 @@ Expected<void> run_drop_sequence(Prepared& p, [[maybe_unused]] Ctx& ctx)
 Expected<void> run_create_schema(Prepared& p, [[maybe_unused]] Ctx& ctx)
 {
     [[maybe_unused]] auto& st = *p.engine->st;
-    [[maybe_unused]] const Stmt& s = *p.stmt;
+    [[maybe_unused]] const NamedRef s(*p.stmt);   // B5b
     // H-R5: AUTHORIZATION's role owns it (CreateSchemaCommand: the
     // user must be able to SET ROLE it; no name: the role's).
     std::optional<std::pair<uint64_t, std::string>> auth;
-    std::string sname = s.name;
-    if (!s.target.empty()) {
-        LOGOS_TRY(auto to, role_of_spec(*p.engine, s.target));
+    std::string sname = s.name();
+    if (!s.target().empty()) {
+        LOGOS_TRY(auto to, role_of_spec(*p.engine, s.target()));
         if (!can_set_role(st, current_who(*p.engine), to.first)) {
             return sql_error("42501", std::format("must be able to SET ROLE \"{}\"", to.second));
         }
@@ -1352,7 +1359,7 @@ Expected<void> run_create_schema(Prepared& p, [[maybe_unused]] Ctx& ctx)
     }
     if (auth) {
         if (st.catalog().schema_oid(sname)) {
-            if (s.if_not_exists) {
+            if (s.if_not_exists()) {
                 notice(p, "42P06", std::format("schema \"{}\" already exists, skipping", sname));
                 return {};
             }
@@ -1371,30 +1378,30 @@ Expected<void> run_create_schema(Prepared& p, [[maybe_unused]] Ctx& ctx)
         }
         return schema_elements_run(p, ctx, sname);
     }
-    if (st.catalog().schema_oid(s.name)) {
-        if (s.if_not_exists) {
-            notice(p, "42P06", std::format("schema \"{}\" already exists, skipping", s.name));
+    if (st.catalog().schema_oid(s.name())) {
+        if (s.if_not_exists()) {
+            notice(p, "42P06", std::format("schema \"{}\" already exists, skipping", s.name()));
             return {};
         }
-        return sql_error("42P06", std::format("schema \"{}\" already exists", s.name));
+        return sql_error("42P06", std::format("schema \"{}\" already exists", s.name()));
     }
-    if (s.name.starts_with("pg_")) {
-        return sql_error_detail("42939", std::format("unacceptable schema name \"{}\"", s.name),
+    if (s.name().starts_with("pg_")) {
+        return sql_error_detail("42939", std::format("unacceptable schema name \"{}\"", s.name()),
                                 "The prefix \"pg_\" is reserved for system schemas.");
     }
-    LOGOS_TRY_VOID(st.create_schema(s.name));
-    return schema_elements_run(p, ctx, s.name);
+    LOGOS_TRY_VOID(st.create_schema(s.name()));
+    return schema_elements_run(p, ctx, s.name());
 }
 
 // DROP SCHEMA (run_ddl's).
 Expected<void> run_drop_schema(Prepared& p, [[maybe_unused]] Ctx& ctx)
 {
     [[maybe_unused]] auto& st = *p.engine->st;
-    [[maybe_unused]] const Stmt& s = *p.stmt;
-    for (const auto& name: s.names) {
+    [[maybe_unused]] const NamedRef s(*p.stmt);   // B5b
+    for (const auto& name: s.names()) {
         const auto oid = st.catalog().schema_oid(name);
         if (!oid) {
-            if (s.if_exists) {
+            if (s.if_exists()) {
                 notice(p, "00000", std::format("schema \"{}\" does not exist, skipping", name));
                 continue;
             }
@@ -1408,7 +1415,7 @@ Expected<void> run_drop_schema(Prepared& p, [[maybe_unused]] Ctx& ctx)
         for (auto& x: st.catalog().extensions()) {
             if (x->schema == *oid) exts.push_back(std::move(x));
         }
-        if (!exts.empty() && !s.cascade) {
+        if (!exts.empty() && !s.cascade()) {
             std::string detail;
             for (const auto& x: exts) detail += std::format("{}extension {} depends on schema {}", detail.empty() ? "" : "\n", x->name, name);
             return sql_error_detail_hint("2BP01", std::format("cannot drop schema {} because other objects depend on it", name), detail,
@@ -1440,7 +1447,7 @@ Expected<void> run_drop_schema(Prepared& p, [[maybe_unused]] Ctx& ctx)
                     }
                     add(o);
                 }
-                if (!s.cascade) {
+                if (!s.cascade()) {
                     std::string detail;
                     for (const auto& o: tso) {
                         detail += std::format("{}{} depends on schema {}", detail.empty() ? "" : "\n", ts_desc(st, *o), name);
@@ -1476,7 +1483,7 @@ Expected<void> run_drop_schema(Prepared& p, [[maybe_unused]] Ctx& ctx)
         for (auto& u: st.catalog().user_types()) {
             if (u->schema == *oid) types.push_back(std::move(u));
         }
-        if ((!rels.empty() || !fns.empty() || !types.empty()) && !s.cascade) {
+        if ((!rels.empty() || !fns.empty() || !types.empty()) && !s.cascade()) {
             // reportDependentObjects' DETAIL (K-R3).
             LOGOS_TRY(auto objs, schema_dependents(st, name, rels, fns, types));
             std::string detail;
@@ -1583,40 +1590,40 @@ Expected<void> run_drop_schema(Prepared& p, [[maybe_unused]] Ctx& ctx)
 Expected<void> run_rename(Prepared& p, [[maybe_unused]] Ctx& ctx)
 {
     [[maybe_unused]] auto& st = *p.engine->st;
-    [[maybe_unused]] const Stmt& s = *p.stmt;
-    if (s.object_kind == "type" || s.object_kind == "domain") {
+    [[maybe_unused]] const NamedRef s(*p.stmt);   // B5b
+    if (s.object_kind() == "type" || s.object_kind() == "domain") {
         // G3: a type's name is in its tables' SQL (not built yet).
-        if (!st.catalog().user_type_named(s.schema, s.name)) {
-            return sql_error("42704", std::format("type \"{}\" does not exist", SessionCatalog::shown(s.schema, s.name)));
+        if (!st.catalog().user_type_named(s.schema(), s.name())) {
+            return sql_error("42704", std::format("type \"{}\" does not exist", SessionCatalog::shown(s.schema(), s.name())));
         }
-        return sql_error("0A000", std::format("ALTER {} ... RENAME TO is not supported yet", s.object_kind == "type" ? "TYPE" : "DOMAIN"));
+        return sql_error("0A000", std::format("ALTER {} ... RENAME TO is not supported yet", s.object_kind() == "type" ? "TYPE" : "DOMAIN"));
     }
     // PostgreSQL's: ALTER TABLE and ALTER INDEX rename any relation,
     // ALTER VIEW only a view.
-    const auto key = st.catalog().resolve(s.schema, s.name);
-    const auto shown = SessionCatalog::shown(s.schema, s.name);
+    const auto key = st.catalog().resolve(s.schema(), s.name());
+    const auto shown = SessionCatalog::shown(s.schema(), s.name());
     if (key.empty()) {
-        if (s.if_exists) {
+        if (s.if_exists()) {
             notice(p, "00000", std::format("relation \"{}\" does not exist, skipping", shown));
             return {};
         }
         return sql_error("42P01", std::format("relation \"{}\" does not exist", shown));
     }
-    if (s.object_kind == "view" && !st.catalog().view(key)) {
+    if (s.object_kind() == "view" && !st.catalog().view(key)) {
         return sql_error("42809", std::format("\"{}\" is not a view", shown));
     }
-    if (s.object_kind == "materialized view") {   // G11
+    if (s.object_kind() == "materialized view") {   // G11
         auto mt = st.catalog().table(key);
         if (!mt || !mt->matview()) return sql_error("42809", std::format("\"{}\" is not a materialized view", shown));
     }
-    if (s.object_kind == "sequence" && !st.catalog().sequence(key)) {
+    if (s.object_kind() == "sequence" && !st.catalog().sequence(key)) {
         return sql_error("42809", std::format("\"{}\" is not a sequence", shown));
     }
     if (st.catalog().external(key)) {
         return sql_error("42809", std::format("\"{}\" is not a table", shown));
     }
-    if (name_taken(st, key_schema(key), s.target)) {
-        return sql_error("42P07", std::format("relation \"{}\" already exists", s.target));
+    if (name_taken(st, key_schema(key), s.target())) {
+        return sql_error("42P07", std::format("relation \"{}\" already exists", s.target()));
     }
     uint64_t rid = 0;
     std::string from;
@@ -1624,7 +1631,7 @@ Expected<void> run_rename(Prepared& p, [[maybe_unused]] Ctx& ctx)
     else if (const auto* v = st.catalog().view(key)) rid = v->oid, from = v->name;
     else if (auto q = st.catalog().sequence(key)) rid = q->oid, from = q->name;
     const std::string schema = st.catalog().schema_name(key_schema(key));
-    LOGOS_TRY_VOID(st.rename(key, s.target));
+    LOGOS_TRY_VOID(st.rename(key, s.target()));
     if (rid == 0) return {};
     // The policies reading it (its table's own, other tables' by their refs) name it
     // anew, as its views do (Storage::rename): they named the old name, every read of
@@ -1638,7 +1645,7 @@ Expected<void> run_rename(Prepared& p, [[maybe_unused]] Ctx& ctx)
             bool any = false;
             for (auto [text, expr]: {std::pair{&n.using_, &n.using_expr}, std::pair{&n.check, &n.check_expr}}) {
                 if (text->empty()) continue;
-                LOGOS_TRY(auto r, expr_relation_renamed(*text, schema, from, s.target));
+                LOGOS_TRY(auto r, expr_relation_renamed(*text, schema, from, s.target()));
                 if (!r) continue;
                 LOGOS_TRY(auto stmts, parse_sql("SELECT " + *r));
                 if (stmts.size() != 1 || !stmts[0]->query || stmts[0]->query->items().size() != 1) {
@@ -2273,11 +2280,12 @@ bool may_create_db(const Who& me) { return me.super || (me.role && me.role->crea
 // (Storage::db_attrs; without a cluster this database's own).
 Expected<void> database_statement(Prepared& p)
 {
-    const Stmt& s = *p.stmt;
+    const NamedRef s(*p.stmt);   // B5b
+    const auto s_db_opts = s.db_opts();
     auto& e = *p.engine;
     Storage& st = *e.st;
-    const char* what = s.kind == SK::create_database ? "CREATE DATABASE" : s.kind == SK::drop_database ? "DROP DATABASE" : "ALTER DATABASE";
-    const bool attrs_only = s.kind == SK::alter_database && (s.alter_op == "set" || s.alter_op == "options");
+    const char* what = p.stmt->kind == SK::create_database ? "CREATE DATABASE" : p.stmt->kind == SK::drop_database ? "DROP DATABASE" : "ALTER DATABASE";
+    const bool attrs_only = p.stmt->kind == SK::alter_database && (s.alter_op() == "set" || s.alter_op() == "options");
     if (!attrs_only && (st.in_transaction() || e.implicit_block)) {
         return sql_error("25001", std::format("{} cannot run inside a transaction block", what));
     }
@@ -2287,10 +2295,10 @@ Expected<void> database_statement(Prepared& p)
     std::string locale;               // L1: its LOCALE, LC_CTYPE or BUILTIN_LOCALE ("C", "C.UTF-8"; empty: none)
     DbAttrs made;                     // CREATE DATABASE's attributes
     std::optional<uint64_t> owner;    // its OWNER
-    if (s.kind == SK::create_database) {
+    if (p.stmt->kind == SK::create_database) {
         if (roles && !may_create_db(me)) return sql_error("42501", "permission denied to create database");
         std::set<std::string> seen;
-        for (const auto& o: s.db_opts) {
+        for (const auto& o: s_db_opts) {
             auto bad = [&] { return sql_error_at("22023", std::format("invalid value for option \"{}\"", o.name), o.pos); };
             if (!seen.insert(o.name).second) {
                 return sql_error_at("42601", "conflicting or redundant options", o.pos);
@@ -2358,8 +2366,8 @@ Expected<void> database_statement(Prepared& p)
             }
         }
     }
-    else if (s.kind == SK::drop_database) {
-        for (const auto& w: s.values) {
+    else if (p.stmt->kind == SK::drop_database) {
+        for (const auto& w: s.values()) {
             if (w != "force") return sql_error("42601", std::format("unrecognized DROP DATABASE option \"{}\"", w));
         }
     }
@@ -2371,26 +2379,26 @@ Expected<void> database_statement(Prepared& p)
                                      "Start msqld with --data DIR.");
     };
     // The server's statements (CREATE, DROP, RENAME): none without it.
-    if (!attrs_only && !(s.kind == SK::alter_database && s.alter_op == "tablespace")) {
-        if (!hooks || !(s.kind == SK::create_database ? bool(hooks->create_database)
-                        : s.kind == SK::drop_database ? bool(hooks->drop_database) : bool(hooks->rename_database))) {
+    if (!attrs_only && !(p.stmt->kind == SK::alter_database && s.alter_op() == "tablespace")) {
+        if (!hooks || !(p.stmt->kind == SK::create_database ? bool(hooks->create_database)
+                        : p.stmt->kind == SK::drop_database ? bool(hooks->drop_database) : bool(hooks->rename_database))) {
             return none();
         }
     }
     // The database named (ALTER, DROP): its OID (RENAME's and DROP's unknown
     // name the server's to refuse).
     std::optional<uint32_t> target;
-    if (s.kind != SK::create_database) target = database_oid_named(e, s.name);
-    if ((attrs_only || s.alter_op == "tablespace") && !target) return sql_error("3D000", std::format("database \"{}\" does not exist", s.name));
+    if (p.stmt->kind != SK::create_database) target = database_oid_named(e, s.name());
+    if ((attrs_only || s.alter_op() == "tablespace") && !target) return sql_error("3D000", std::format("database \"{}\" does not exist", s.name()));
     if (attrs_only) {
-        LOGOS_TRY_VOID(must_own_database(e, st, *target, s.name));
+        LOGOS_TRY_VOID(must_own_database(e, st, *target, s.name()));
         DbAttrs a = attrs_of(st, *target);
-        if (s.alter_op == "set") {
-            LOGOS_TRY_VOID(change_config(e, a.config, *s.inner));
+        if (s.alter_op() == "set") {
+            LOGOS_TRY_VOID(change_config(e, a.config, *p.stmt->inner));
         }
         else {
             std::set<std::string> seen;
-            for (const auto& o: s.db_opts) {
+            for (const auto& o: s_db_opts) {
                 if (!seen.insert(o.name).second) return sql_error_at("42601", "conflicting or redundant options", o.pos);
                 LOGOS_TRY(bool attr, attr_option(o, a));
                 if (!attr) return sql_error_at("42601", std::format("option \"{}\" not recognized", o.name), o.pos);
@@ -2401,19 +2409,19 @@ Expected<void> database_statement(Prepared& p)
         }
         return st.set_db_attrs(std::move(a));
     }
-    if (s.kind == SK::alter_database && s.alter_op == "tablespace") {
-        LOGOS_TRY_VOID(must_own_database(e, st, *target, s.name));
-        if (s.target != "pg_default") return sql_error("42704", std::format("tablespace \"{}\" does not exist", s.target));
+    if (p.stmt->kind == SK::alter_database && s.alter_op() == "tablespace") {
+        LOGOS_TRY_VOID(must_own_database(e, st, *target, s.name()));
+        if (s.target() != "pg_default") return sql_error("42704", std::format("tablespace \"{}\" does not exist", s.target()));
         return {};
     }
     StackSuspend suspend;   // the server's work may wait for other threads
-    switch (s.kind) {
+    switch (p.stmt->kind) {
         case SK::create_database: {
             if (!hooks || !hooks->create_database) return none();
-            LOGOS_TRY_VOID(hooks->create_database(pid, s.name, templ, locale));
+            LOGOS_TRY_VOID(hooks->create_database(pid, s.name(), templ, locale));
             // CL5: its attributes, every one written (an earlier database's of
             // its OID replaced); its owner the creator unless OWNER.
-            auto oid = database_oid_named(e, s.name);
+            auto oid = database_oid_named(e, s.name());
             if (!oid) return {};
             made.datoid = *oid;
             made.owner = owner.value_or(me.rid);
@@ -2422,13 +2430,13 @@ Expected<void> database_statement(Prepared& p)
         case SK::drop_database: {
             if (!hooks || !hooks->drop_database) return none();
             if (target) {
-                LOGOS_TRY_VOID(must_own_database(e, st, *target, s.name));
+                LOGOS_TRY_VOID(must_own_database(e, st, *target, s.name()));
                 if (attrs_of(st, *target).istemplate) return sql_error("55000", "cannot drop a template database");
             }
-            LOGOS_TRY(bool was, hooks->drop_database(pid, s.name, !s.values.empty()));
+            LOGOS_TRY(bool was, hooks->drop_database(pid, s.name(), !s.values().empty()));
             if (!was) {
-                if (!s.if_exists) return sql_error("3D000", std::format("database \"{}\" does not exist", s.name));
-                notice(p, "00000", std::format("database \"{}\" does not exist, skipping", s.name));
+                if (!s.if_exists()) return sql_error("3D000", std::format("database \"{}\" does not exist", s.name()));
+                notice(p, "00000", std::format("database \"{}\" does not exist, skipping", s.name()));
                 return {};
             }
             if (target) return st.set_db_attrs(DbAttrs{.datoid = *target});
@@ -2436,10 +2444,10 @@ Expected<void> database_statement(Prepared& p)
         }
         default:
             // RENAME: the owner's with CREATEDB (RenameDatabase).
-            if (target) { LOGOS_TRY_VOID(must_own_database(e, st, *target, s.name)); }
+            if (target) { LOGOS_TRY_VOID(must_own_database(e, st, *target, s.name())); }
             if (roles && !may_create_db(me)) return sql_error("42501", "permission denied to rename database");
             if (!hooks || !hooks->rename_database) return none();
-            return hooks->rename_database(pid, s.name, s.target);
+            return hooks->rename_database(pid, s.name(), s.target());
     }
 }
 }   // namespace session_impl

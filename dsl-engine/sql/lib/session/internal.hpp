@@ -1352,7 +1352,22 @@ ExprH is(std::string what, bool negated, ExprH a, ExprH b, ast::Pos pos);
 }   // namespace merge_ast
 
 Expected<void> run_dml(Prepared& p, Ctx& ctx);
-Expected<uint64_t> creation_schema(Storage& st, const Stmt& s, bool temp, bool implied = false);
+// The schema a statement creates its object in (its name as written: schema, name, the
+// name's place, ON COMMIT).
+struct CreationName {
+    std::string schema, name;
+    ast::Pos name_pos{};
+    char on_commit{};
+};
+Expected<uint64_t> creation_schema(Storage& st, const CreationName& s, bool temp, bool implied = false);
+inline Expected<uint64_t> creation_schema(Storage& st, const Stmt& s, bool temp, bool implied = false)
+{
+    return creation_schema(st, CreationName{s.schema, s.name, s.name_pos, s.on_commit}, temp, implied);
+}
+inline Expected<uint64_t> creation_schema(Storage& st, NamedRef s, bool temp, bool implied = false)   // B5b
+{
+    return creation_schema(st, CreationName{std::string(s.schema()), std::string(s.name()), s.name_pos()}, temp, implied);
+}
 void keep_on_commit(Storage& st, const Stmt& s, const Table& t);
 // ---- partitions.cpp
 
