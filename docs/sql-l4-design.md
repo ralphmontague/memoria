@@ -1,6 +1,6 @@
 # L4: the logical algebra between the binder and the engines (M5)
 
-Status: draft 2026-12-24, decided under the standing instruction (nothing built). Stage M5 of
+Status: draft 2026-12-24, decided under the standing instruction; Q1, Q2 decided by the user the same day (nothing built). Stage M5 of
 [sql-architecture-design.md](sql-architecture-design.md): "L4 between the binder and the row
 engine. Planning moves out of the binder into `sql-core`; the row engine plans L4 into its
 `Plan`. Datalog's front end lowers to the same L4." Exit: SQL and Datalog meet at L4; the binder
@@ -154,7 +154,7 @@ A query's run is unchanged: the `Plan` is the same (law L3).
 
 | step | what | exit |
 |---|---|---|
-| P0 | **Measures.** The share of planning in a prepare (callgrind of the six probes: `from_clause`, `bind_query`); a Writ document's cost per prepare (M0's numbers). | numbers here |
+| P0 | **Measures** (done 2026-12-24: section 4). The share of planning in a prepare (`perf record` of the six probes, the user's choice over callgrind: `from_clause`, `bind_query`); a Writ document's cost per prepare (M0's numbers). | numbers here |
 | P1 | **L4's schema, verifier, printer** in sql-ir and a new `lib/core/` (OBJECT library, sql-core in the module list). A law suite on hand-made documents. | `sql.ir.fresh`; the verifier's tests |
 | P2 | **`lift` and `lower`, mechanical**: every `PK` kind lifted to L4 with its decisions kept (an annotated `Get`, an ordered `Join`), `BExpr` lifted to L4 scalars and lowered back. | L3a over the regression inputs |
 | P3 | **Planning moves**: `from_clause`'s choices become the row planner's, and `lift_logical` drops them. UPDATE and DELETE's target read goes through it too. | L3b; the binder calls no `choose_*` |
@@ -167,10 +167,42 @@ P4 and P5 are the bulk (the binder's expressions and pipeline, about 12k lines).
 first because they build the schema and the planner against the plans that exist, and the law
 checks them before the binder changes.
 
-## 4. Open questions
+## 4. P0, measured (2026-12-24)
 
-- **Q1.** `EXPLAIN` of L4 (a `FORMAT L4` option, or a function) for users, or for the tests
-  alone. Proposed: the tests alone until a user asks.
-- **Q2.** A prepared statement keeps its L4 document (for a replan when the estimates change,
-  for EXPLAIN), or only the `Plan`. Proposed: only the `Plan` in M5. Keeping the document costs
-  memory per statement, and nothing replans yet.
+Method: `perf record -e instructions:u -c 20000 --call-graph dwarf` around `sql_bench`'s
+`q_run`, controlled like `scripts/perf-probe.sh` (1000 prepares, `build/release`), then
+`perf report --children --no-inline`. Shares are of `Database::prepare`'s inclusive count.
+INSERT, UPDATE and DDL bind at execution, so their prepare is the parse alone.
+
+| share of a prepare | insert | point | update | join3 | view | ddl |
+|---|---|---|---|---|---|---|
+| parse (`parse_sql`) | 96 | 52 | 98 | 45 | 56 | 100 |
+| PEG parse | 42 | 20 | 39 | 18 | 22 | 48 |
+| lowering (L1 to L2, its writing included) | 28 | 21 | 33 | 20 | 23 | 26 |
+| `check_nesting` | 5 | 5 | 6 | 3 | 5 | 9 |
+| binding (`bind_query`) | | 45 | | 57 | 41 | |
+| `from_clause`, names and expressions included | | 36 | | 50 | 53 | |
+| planning proper (`from_clause`'s own code, `choose_index`, `column_ranges`, its lambdas) | | ~8 | | ~16 | ~6 | |
+| `operator new` | 5 | 10 | 3 | 12 | 13 | 2 |
+
+What it says for M5:
+- **Planning proper is small**: 6–16% of a prepare. Moving it to the row engine's planner
+  moves that code and does not add to it.
+- **M5's new cost is the L4 document**: written by the binder, read by the planner. The nearest
+  measure is L2's writing in the lowering: about 6–7% of point's prepare (`L2Writer::query`,
+  `finish`, `TinyObjectMap::put`, `make_pooled_doc`), for a tree with names and strings. An L4
+  document holds positions and ids, and its strings only in literals, so it should cost less.
+  This is still close to L7's 5%.
+- **So L7 holds with a condition**: the step that makes the binder write L4 (P4) is measured
+  first on point and join3. If writing L4 costs more than the `Plan` and `BExpr` allocations it
+  replaces (`operator new` is 10–13% of these prepares), the budget is revisited with numbers
+  before going on.
+- **The parse is the larger half of a prepare** (45–100%). It is not M5's work. A plan cache
+  keyed by the text would remove it for repeated statements, and would be a separate decision.
+
+## 5. Questions decided
+
+- **Q1 (decided 2026-12-24 by the user, as proposed).** `EXPLAIN` of L4 is for the tests alone
+  until a user asks; no `FORMAT L4` option, no function.
+- **Q2 (decided 2026-12-24 by the user, as proposed).** A prepared statement keeps only its
+  `Plan` in M5, not its L4 document; keeping it comes with a replan.
