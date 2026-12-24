@@ -14,13 +14,9 @@
 143   # (the view's row type: its function not made)
 400   # ALTER VIEW ... ALTER COLUMN SET DEFAULT not built
 403   # (a view column's default)
-477   # \d+: the view's definition as the engine keeps it (pg_get_viewdef's form)
 478   # information_schema.views.view_definition: the engine's form
-492   # \d+: the view's definition, the engine's form
 493   # information_schema.views.view_definition: the engine's form
-501   # \d+: the view's definition, the engine's form
 502   # information_schema.views.view_definition: the engine's form
-511   # \d+: the view's definition, the engine's form
 512   # information_schema.views.view_definition: the engine's form
 520   # information_schema.views.view_definition: the engine's form
 578   # a qual's order: PostgreSQL calls the cheaper function first (its COST), the engine the view's qual first

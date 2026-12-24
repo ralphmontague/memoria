@@ -118,6 +118,8 @@ Expected<ExprH> to_ast(const ir::Expr& e, const Scope& s);
 // record does not hold (XX000).
 Expected<logos::writ::WritCtr> query_of(QueryRef q, const Scope& s);
 Expected<ast::QueryP> query_ast(const logos::writ::WritCtr& doc, const Scope& s);
+// M4 B3f2: the reading as an L2 query (a view's, a materialized view's, in the catalog).
+Expected<QueryH> query_l2(const logos::writ::WritCtr& doc, const Scope& s);
 
 // M3 Q4: a policy's expressions (either null: none) over s.table as a tree (a document
 // whose root is a PolicyDef), their subqueries' names by s.rec; and the expressions of

@@ -2064,7 +2064,7 @@ Expected<void> run_create_view(Prepared& p, [[maybe_unused]] Ctx& ctx)
     v.name = s.name;
     v.schema = schema;
     v.cols = s.cols;
-    v.query = s.query.ast();   // the view's AST (its rewrites, B3e's)
+    v.query = s.query;   // B3f2: its L2 query, the statement's document kept
     v.sql = s.text;
     {
         // M3 Q3: its query's tree (none: one the tree does not hold, kept as its text).
@@ -2078,7 +2078,7 @@ Expected<void> run_create_view(Prepared& p, [[maybe_unused]] Ctx& ctx)
     if (!vt.star_text.empty() && !v.def) {   // M3 Q8: one with a tree prints its columns
         LOGOS_TRY(v.sql, view_text_rewritten(s.text, uint32_t(s.pos), vt, {}));
         LOGOS_TRY(auto vs, parse_sql(v.sql));
-        v.query = vs.at(0)->query.ast();
+        v.query = vs.at(0)->query;
     }
     if (std::ranges::any_of(vopts, [](const auto& o) { return o.first == "check_option"; })) {
         if (const char* why = view_not_updatable(st, v, true)) {

@@ -1830,7 +1830,7 @@ Expected<void> Binder::push_target(Scope& s, const Table& t, const std::string& 
     std::vector<BExprP> qs(tv->levels.size());
     for (size_t l = tv->levels.size(); l-- > 0;) {
         const ViewLevel& lv = tv->levels[l];
-        const ast::Query& q = *lv.view->query;
+        const QueryRef q = *lv.view->query;
         if (level_used_) {
             rel.used = std::make_shared<std::vector<uint8_t>>(rel.cols.size(), uint8_t(0));
             (*level_used_)[l] = rel.used;
@@ -1845,8 +1845,8 @@ Expected<void> Binder::push_target(Scope& s, const Table& t, const std::string& 
         view_depth_++;
         perm_as_.push_back(lv.view->security_invoker() ? AsInvoker : st_.catalog().owner_of(lv.view->oid));
         auto bound = [&]() -> Expected<void> {
-            for (const auto& it: q.items) {
-                if (!it.expr) {   // '*': the relation's columns
+            for (const ItemRef it: q.items()) {
+                if (!it.expr()) {   // '*': the relation's columns
                     const Rel& in = ls.rels[0];
                     for (size_t c = 0; c < in.cols.size(); c++) {
                         in.mark(c);
@@ -1855,12 +1855,12 @@ Expected<void> Binder::push_target(Scope& s, const Table& t, const std::string& 
                     }
                     continue;
                 }
-                LOGOS_TRY(auto e, expr(*it.expr, ls));
+                LOGOS_TRY(auto e, expr(it.expr(), ls));
                 if (e->type.id == TypeId::unknown) { LOGOS_TRY(e, coerce(e, SqlType{TypeId::text})); }
                 next.types.push_back(e->type);
                 next.exprs.push_back(std::move(e));
             }
-            if (q.where && quals) { LOGOS_TRY(qs[l], expr(*q.where, ls)); }
+            if (q.where() && quals) { LOGOS_TRY(qs[l], expr(q.where(), ls)); }
             return {};
         }();
         perm_as_.pop_back();
@@ -1911,27 +1911,27 @@ Expected<std::vector<std::shared_ptr<std::vector<uint8_t>>>> Binder::target_view
 // view_query_is_auto_updatable, view_col_is_auto_updatable).
 const char* Binder::view_level(const View& v, bool check_cols, ViewLevel& out)
 {
-    const ast::Query& q = *v.query;
+    const QueryRef q = *v.query;
     out.view = &v;
-    if (q.distinct || !q.distinct_on.empty()) return "Views containing DISTINCT are not automatically updatable.";
-    if (!q.group.empty() || !q.grouping_sets.empty()) return "Views containing GROUP BY are not automatically updatable.";
-    if (q.having) return "Views containing HAVING are not automatically updatable.";
-    if (q.op != SetOp::none) return "Views containing UNION, INTERSECT, or EXCEPT are not automatically updatable.";
-    if (!q.with.empty()) return "Views containing WITH are not automatically updatable.";
-    if (q.limit || q.offset) return "Views containing LIMIT or OFFSET are not automatically updatable.";
+    if (q.distinct() || !q.distinct_on().empty()) return "Views containing DISTINCT are not automatically updatable.";
+    if (!q.group().empty() || q.has_grouping_sets()) return "Views containing GROUP BY are not automatically updatable.";
+    if (q.having()) return "Views containing HAVING are not automatically updatable.";
+    if (q.op() != SetOp::none) return "Views containing UNION, INTERSECT, or EXCEPT are not automatically updatable.";
+    if (!q.with().empty()) return "Views containing WITH are not automatically updatable.";
+    if (q.limit() || q.offset()) return "Views containing LIMIT or OFFSET are not automatically updatable.";
     constexpr const char* not_single = "Views that do not select from a single table or view are not automatically updatable.";
     // The relation it reads.
     std::shared_ptr<const Table> rt;
-    if (!q.is_values && q.from.size() == 1 && q.from[0]->kind == ast::TableRef::K::table) {
-        const auto& f = *q.from[0];
-        out.key = st_.catalog().resolve(f.schema, f.name);
+    if (!q.is_values() && q.from().size() == 1 && q.from()[0].kind() == ast::TableRef::K::table) {
+        const RangeRef f = q.from()[0];
+        out.key = st_.catalog().resolve(f.schema(), f.name());
         if (auto t = st_.catalog().table(out.key); t && !t->matview()) rt = t;
         else if (st_.catalog().view(out.key)) {
             auto vt = view_table(st_, out.key);
             if (vt) rt = *vt;
         }
-        out.ref = f.alias.empty() ? f.name : f.alias;
-        if (f.alias.empty() && rt) out.ref_schema = st_.catalog().schema_name(rt->schema);
+        out.ref = std::string(f.alias().empty() ? f.name() : f.alias());
+        if (f.alias().empty() && rt) out.ref_schema = st_.catalog().schema_name(rt->schema);
     }
     // Its aggregates, window functions, set-returning functions: its items
     // bound over the relation (over none, read from the text).
@@ -1945,7 +1945,7 @@ const char* Binder::view_level(const View& v, bool check_cols, ViewLevel& out)
         ls.wins = &wins;
         ls.srfs = &srfs;
         ls.has_grouping = &grouping;
-        ls.named_windows = Windows(q.windows);
+        ls.named_windows = q.windows();
         Rel r;
         r.alias = out.ref;
         r.schema = out.ref_schema;
@@ -1956,8 +1956,8 @@ const char* Binder::view_level(const View& v, bool check_cols, ViewLevel& out)
         r.hidden.assign(r.cols.size(), false);
         ls.width = int(r.cols.size());
         ls.rels.push_back(std::move(r));
-        for (const auto& it: q.items) {
-            if (it.expr) (void)expr(*it.expr, ls);
+        for (const ItemRef it: q.items()) {
+            if (it.expr()) (void)expr(it.expr(), ls);
         }
     }
     else {
@@ -1969,8 +1969,8 @@ const char* Binder::view_level(const View& v, bool check_cols, ViewLevel& out)
             }
             if (e.else_()) self(self, e.else_());
         };
-        for (const auto& it: q.items) {
-            if (it.expr) walk(walk, *it.expr);
+        for (const ItemRef it: q.items()) {
+            if (it.expr()) walk(walk, it.expr());
         }
     }
     if (!aggs.empty()) return "Views that return aggregate functions are not automatically updatable.";
@@ -1990,13 +1990,14 @@ const char* Binder::view_level(const View& v, bool check_cols, ViewLevel& out)
         out.why.push_back(src >= 0 ? nullptr : why);
         any = any || src >= 0;
     };
-    for (size_t i = 0; i < q.items.size(); i++) {
-        const ExprRef e = *q.items[i].expr;
+    const auto items = q.items();
+    for (size_t i = 0; i < items.size(); i++) {
+        const ExprRef e = items[i].expr();
         if (!e) {   // '*' (a view's text keeps it): the relation's columns
             for (size_t c = 0; c < rt->cols.size(); c++) add(rt->cols[c].name, int(c), nullptr);
             continue;
         }
-        std::string name = !q.items[i].alias.empty() ? q.items[i].alias : e.kind() == EK::column ? std::string(e.text()) : std::string("?column?");
+        std::string name = !items[i].alias().empty() ? std::string(items[i].alias()) : e.kind() == EK::column ? std::string(e.text()) : std::string("?column?");
         int src = -1;
         const char* why = "View columns that are not columns of their base relation are not updatable.";
         if (e && e.kind() == EK::column) {

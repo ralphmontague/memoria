@@ -2064,6 +2064,18 @@ Expected<ast::QueryP> query_ast(const lw::WritCtr& doc, const Scope& s)
     return Reader(s).query(*q);
 }
 
+Expected<QueryH> query_l2(const lw::WritCtr& doc, const Scope& s)
+{
+    LOGOS_TRY(auto a, query_ast(doc, s));
+    // B3f2: the reading made L2 (a document of its own: the deep writer copies the reader's
+    // items), as the parse's query is.
+    auto w = L2Writer::deep(L2Writer::fresh());
+    if (!w.document()) return sql_error("53200", "a stored query's L2 document");
+    auto n = w.query(*a);
+    if (!n) return sql_error("XX000", "a stored query's reading is not held by L2");
+    return QueryH::l2(w.document(), QueryRef::of_l2(n->idl_map_.borrow()));
+}
+
 Expected<lw::WritCtr> policy_of(ExprRef using_, ExprRef check, const Scope& s)
 {
     if (!s.table) return sql_error("XX000", "a policy's tree is written over its table");

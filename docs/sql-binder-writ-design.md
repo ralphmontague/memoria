@@ -1,6 +1,6 @@
 # The binder reads Writ (M4)
 
-Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e, B3f1 built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
+Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e, B3f1, B3f2 built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
 (section 3): `sql_lower` becomes the normaliser (Writ to Writ), the binder reads L2 and
 writes L3, and `ast.hpp` is removed. The decisions below were made under the standing
 instruction to choose by the recommendations; nothing is built yet.
@@ -346,6 +346,18 @@ L2 path (`l2_node`, `clauses_of`, `l2_items`, `l2_range`, the `s_.l2` places): �
 lines; `Scope::l2` is the reader's. B2c2a's law covers the expressions with a query, a
 window or SQL/JSON clauses (it skipped 487): 30698 of 30699 read alike, the one left an
 UPDATE's target (B4's). The prepare path is not touched (no probe).
+
+**B3f2 as built (2026-12-23).** `View::query` and `Table::mv_query` are `QueryH`s: a view
+created or re-parsed holds its statement's L2 query (the statement's document kept); one
+loaded from its stored tree holds `l3::query_l2(def)`, the reading made L2 by the deep
+writer (a document of its own; at the load, not at a prepare). The catalog's queries are
+every session's: nothing calls `ast()` on them (it fills a member), their readers read a
+`QueryRef` (`push_target`'s levels, `view_level`'s updatability checks, the binds). The
+stored tree is written from the L2 query with the binder's record by `l3.cpp`'s writer
+(it reads a `QueryRef` since B3a2). Prepare probes against B3e: point 128.59 → 128.93 K,
+update 69.66 → 69.89 K, view 224.93 → 227.81 K (+1.3%: the view's query bound as L2),
+join3 517.84 → 518.64 K, insert 44.36 → 44.54 K; against B0 −12.6%, +0.3%, −16.7%,
+−19.8%, +2.4%.
 
 **B3a1 as built (2026-12-23).** `include/memoria/sql/query_ref.hpp`: `QueryRef`,
 `RangeRef` (a FROM item), `ItemRef` (a target as written), `CteRef`, `SortRef`, over the

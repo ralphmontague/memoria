@@ -1146,7 +1146,7 @@ Expected<void> Storage::Impl::load()
                     return make_error(ErrorCode::CORRUPT_DATA, "materialized view {}: its query is not one query: {}", o.name, o.mvquery);
                 }
                 t->mv_sql = o.mvquery;
-                t->mv_query = mq[0]->query.ast();
+                t->mv_query = mq[0]->query;
                 t->populated = !o.mvnodata;
                 if (o.mvdef) {   // M3 Q3b: its query made from the tree once all is loaded
                     LOGOS_TRY(auto d, storage_impl::copy_def(o.mvdef));
@@ -1219,7 +1219,7 @@ Expected<void> Storage::Impl::load()
             v.name = o.name;
             v.schema = o.schema;
             v.cols = s.cols;
-            v.query = s.query.ast();
+            v.query = s.query;
             v.sql = o.sql;
             v.options = s.reloptions;   // H-R5
             for (auto& [n, val]: v.options) if (val.empty()) val = "true";
@@ -1344,12 +1344,12 @@ Expected<void> Storage::Impl::load()
         // Q5: each with the text its tree prints (what a reread compares).
         for (auto& [k, v]: wcat().views) {
             if (!v.def) continue;
-            LOGOS_TRY(v.query, l3::query_ast(*v.def, sc));
+            LOGOS_TRY(v.query, l3::query_l2(*v.def, sc));
             LOGOS_TRY(v.def_text, query_sql(*v.query));
         }
         for (auto& [k, t]: wcat().tables) {
             if (t->mv_def) {
-                LOGOS_TRY(t->mv_query, l3::query_ast(*t->mv_def, sc));
+                LOGOS_TRY(t->mv_query, l3::query_l2(*t->mv_def, sc));
                 LOGOS_TRY(t->mv_def_text, query_sql(*t->mv_query));
             }
             for (auto& pol: t->policies) {   // Q4

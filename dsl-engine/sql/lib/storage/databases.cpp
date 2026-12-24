@@ -516,7 +516,7 @@ Expected<void> reread_views(Storage::Impl& m)
         LOGOS_TRY(auto bytes, Storage::Impl::encode(o));
         LOGOS_TRY_VOID(m.obj_update(v.oid, bytes));
         v.sql = std::move(sql);
-        v.query = again[0]->query.ast();
+        v.query = again[0]->query;
     }
     // Q3b: the materialized views'.
     for (auto& [key, tp]: c.tables) {
@@ -539,7 +539,7 @@ Expected<void> reread_views(Storage::Impl& m)
         LOGOS_TRY_VOID(m.obj_update(tp->oid, bytes));
         auto nt = std::make_shared<Table>(*tp);
         nt->mv_sql = std::move(sql);
-        nt->mv_query = again[0]->query.ast();
+        nt->mv_query = again[0]->query;
         nt->mv_def_text = std::move(text);
         tp = std::move(nt);
     }
@@ -771,7 +771,7 @@ Expected<void> Storage::create_table(std::shared_ptr<Table> t)
         })); }
         LOGOS_TRY(auto stmts, parse_sql(sql));
         t->mv_sql = o.mvquery = sql;
-        t->mv_query = stmts[0]->query.ast();
+        t->mv_query = stmts[0]->query;
         if (t->mv_def) {   // M3 Q3b
             LOGOS_TRY(o.mvdef, storage_impl::copy_def(*t->mv_def));
             LOGOS_TRY(t->mv_def_text, printed_query(*t->mv_def, m.cat()));
@@ -2153,7 +2153,7 @@ Expected<void> Storage::rename(std::string_view key, std::string_view to)
             LOGOS_TRY(auto stmts, parse_sql(sql));
             auto nt = std::make_shared<Table>(*mt->second);
             nt->mv_sql = sql;
-            nt->mv_query = stmts[0]->query.ast();
+            nt->mv_query = stmts[0]->query;
             mt->second = std::move(nt);
             continue;
         }
@@ -2167,7 +2167,7 @@ Expected<void> Storage::rename(std::string_view key, std::string_view to)
         LOGOS_TRY_VOID(m.obj_update(v.oid, vb));
         LOGOS_TRY(auto stmts, parse_sql(sql));
         v.sql = sql;
-        v.query = stmts[0]->query.ast();
+        v.query = stmts[0]->query;
     }
     LOGOS_TRY_VOID(storage_impl::reread_dependents(m, before));   // S4b
     catalog_->version++;
@@ -2203,7 +2203,7 @@ Expected<void> Storage::create_view(View v)
         for (uint64_t r: rels) o.refs.push_back(r);
         LOGOS_TRY(auto stmts, parse_sql(sql));
         v.sql = o.sql = sql;
-        v.query = stmts[0]->query.ast();
+        v.query = stmts[0]->query;
         LOGOS_TRY(o.def, storage_impl::copy_def(*v.def));
         LOGOS_TRY(v.oid, m.add_object(o));
         m.wcat().views.emplace(rel_key(v.schema, v.name), std::move(v));
@@ -2223,7 +2223,7 @@ Expected<void> Storage::create_view(View v)
     }));
     LOGOS_TRY(auto stmts, parse_sql(sql));
     v.sql = o.sql = sql;
-    v.query = stmts[0]->query.ast();
+    v.query = stmts[0]->query;
     if (v.def) {   // M3 Q3
         LOGOS_TRY(o.def, storage_impl::copy_def(*v.def));
         LOGOS_TRY(v.def_text, printed_query(*v.def, m.cat()));
@@ -2299,7 +2299,7 @@ Expected<void> Storage::set_matview_sql(std::string_view key, std::string sql)
     LOGOS_TRY_VOID(m.obj_update(oid, mb));
     auto nt = std::make_shared<Table>(*mt->second);
     nt->mv_sql = std::move(sql);
-    nt->mv_query = stmts[0]->query.ast();
+    nt->mv_query = stmts[0]->query;
     mt->second = std::move(nt);
     return {};
 }
@@ -2348,7 +2348,7 @@ Expected<void> Storage::replace_view(std::string_view key, View v)
     View& w = it->second;
     w.cols = std::move(v.cols);
     w.sql = sql;
-    w.query = stmts[0]->query.ast();
+    w.query = stmts[0]->query;
     w.options = std::move(v.options);   // H-R5
     w.def = std::move(v.def);
     w.def_text.clear();

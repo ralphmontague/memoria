@@ -291,7 +291,7 @@ struct Table {
     // G11 (docs/sql-pg-gaps-design.md): a materialized view's query, its
     // relations qualified (empty: a table), parsed; populated (relispopulated).
     std::string mv_sql;
-    ast::QueryP mv_query;
+    QueryH mv_query;   // M4 B3f2: an L2 query (its readers read a QueryRef: never made an AST, the catalog's every session's)
     // M3 Q3b: a materialized view's query as an L3 tree (View::def's); null: none.
     std::shared_ptr<const logos::writ::WritCtr> mv_def;
     std::string mv_def_text;   // M3 Q5: View::def_text's
@@ -492,7 +492,7 @@ struct View {
     std::string name;
     uint64_t schema{};               // its schema's OID
     std::vector<std::string> cols;
-    ast::QueryP query;
+    QueryH query;   // M4 B3f2: an L2 query, as mv_query
     std::string sql;                 // its relations qualified by their schemas (T-c3)
     uint64_t oid{};                  // its object in the catalog (T7)
     // M3 Q3 (docs/sql-stored-queries-design.md): its query as an L3 tree, the objects
