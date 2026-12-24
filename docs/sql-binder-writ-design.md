@@ -1,6 +1,6 @@
 # The binder reads Writ (M4)
 
-Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e, B3f1, B3f2, B2c4a built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
+Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e, B3f1, B3f2, B2c4a, B2c4b built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
 (section 3): `sql_lower` becomes the normaliser (Writ to Writ), the binder reads L2 and
 writes L3, and `ast.hpp` is removed. The decisions below were made under the standing
 instruction to choose by the recommendations; nothing is built yet.
@@ -85,7 +85,7 @@ object's tree goes through a third (L3) and back. M4's exit: one tree per parse,
 | B2c3d | **The makers left** make L2: the session's (DML's rewrites, MERGE's), the definitions' (`nextval` defaults, a domain's NOT NULL, a partition's NULL default), an edit's new nodes; a writer's document keeps its operands' documents. (datalog has its own IR and PL/pgSQL's expressions come from the parser, L2 already: neither makes an `ast::Expr`; checked 2026-12-23.) | the suite; no `make_shared<ast::Expr>` of a form L2 holds |
 | B2c4 | **`ast::Expr` goes**, and `ExprRef`'s other half; resolutions go into the tree, the printers read them. After B3: an `ast::Expr` holds a query, a window, an aggregate's ORDER BY and SQL/JSON until L2 holds them (decided 2026-12-23). | B2's row above |
 | B2c4a | **Every statement's expressions L2**: the parse's L2 scope is the script's, a document a statement (DDL's, CALL's, SET's, ON CONFLICT's, PL/pgSQL's statements too). | the suites as before; `prepare-ddl` stated |
-| B2c4b | **The parse's AST edits go**: a stored expression's text (`src`), `?`'s number, a row's operands split, a field assignment: written into the L2 item, not `ExprH::ast()`'s copy. | no `.ast()` in `sql_lower.cpp` |
+| B2c4b | **The parse's AST edits go**: a stored expression's text (`src`, L2's key 46), a row's operands split, a field assignment, a position moved: written into the L2 item or made of handles, not `ExprH::ast()`'s copy. | no `.ast()` in `sql_lower.cpp` on an L2 node (the AST's while `lower_writes_l2` can be off, B2c4f's) |
 | B2c4c | **`ExprBuilder` writes L2**: the binder's made nodes items of a document the binder owns. | no `ast::Expr` made in `lib/analyze/` but by the readers |
 | B2c4d | **The stored trees' reader reads to L2**: `l3.cpp`'s Reader writes L2 items (sql-ir's writer), not `ast::Expr`; `query_ast` and `node_value` go with it where only it used them. | the laws |
 | B2c4e | **The session's handlers and datalog write L2** (DML's rewrites, partitions, sequences, table definitions, types). | no `ast::Expr` made |
@@ -373,6 +373,18 @@ before. `prepare-ddl` (a 40-column CREATE TABLE) 744.73 → 777.30 K (+4.4%; B0 
 −5.8%): half of it `stored()`'s `ExprH::ast()` (the root copied to set its `src`),
 B2c4b's. The other probes do not move (point 128.68 K, update 69.65 K, view 227.04 K,
 join3 517.36 K, insert 44.34 K).
+
+**B2c4b as built (2026-12-23).** A stored expression's text is L2's: key 46 (`src`) of
+every L2 expression schema, `ExprRef::src()` reads it, `ExprH::with_src` writes it into
+the item (its maker's own) or copies an AST node; `L2Writer` writes an AST node's. The
+parse's edits are made of handles: `group_cols` takes a row's operands by
+`ExprH::operand`, `field_assignment` and SET's array and field assignments, an index's
+and ON CONFLICT's COLLATE keys take `ExprH`s (`column()` names one), `set_pos` writes a
+finished item's position in place; POSITION(a IN (subquery)) makes its query AST
+(`query_ast`) to write it again, a rare form. `placed_in_source` takes the handle. A
+side member on `ExprH` (tried first) cost every probe 0.6–1.0 % (ExprH copied wider);
+the key costs nothing. `prepare-ddl` 777.30 → 750.51 K (−3.4 %); point 129.05 K, update
+69.94 K, view 227.79 K, join3 519.50 K, insert 44.54 K (+0.3–0.45 %, a build's spread).
 
 **B3a1 as built (2026-12-23).** `include/memoria/sql/query_ref.hpp`: `QueryRef`,
 `RangeRef` (a FROM item), `ItemRef` (a target as written), `CteRef`, `SortRef`, over the

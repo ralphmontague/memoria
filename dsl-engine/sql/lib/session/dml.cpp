@@ -1159,7 +1159,7 @@ Expected<ExprH> target_default(Binder&, const Column& col)
 [[gnu::noinline, gnu::cold]] Error default_error(Error e, const Table& t, const Column& col, Ctx& ctx)
 {
     if (!col.default_ || !ctx.st) return e;
-    return placed_in_source(std::move(e), *ctx.st, *col.default_, RowRef{}, ctx,
+    return placed_in_source(std::move(e), *ctx.st, col.default_, RowRef{}, ctx,
                             std::format("default value of column \"{}\" of relation \"{}\"", col.name, t.name),
                             [&](Binder& b, ExprRef x) -> Expected<BExprP> {
                                 LOGOS_TRY(auto d, b.bind_scalar(x));

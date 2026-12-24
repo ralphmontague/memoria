@@ -133,6 +133,7 @@ public:
     {
         if (e.pos && !put(m, 40, std::optional<uint32_t>(uint32_t(e.pos)))) return false;
         if (e.parens && e.kind != ast::EK::subscript && !put(m, 41, std::optional<uint8_t>(1))) return false;
+        if (e.src && !put(m, 46, std::optional<std::string_view>(*e.src))) return false;   // B2c4b
         return true;
     }
 

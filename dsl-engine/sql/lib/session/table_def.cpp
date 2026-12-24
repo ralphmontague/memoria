@@ -227,7 +227,7 @@ Expected<void> partition_constraint_row(const Table& t, const Row& row, Ctx& ctx
 {
     auto c = std::ranges::find_if(t.checks, [&](const auto& x) { return x.name == name; });
     if (c == t.checks.end() || !c->expr) return e;
-    return placed_in_source(std::move(e), *ctx.st, *c->expr, row, ctx,
+    return placed_in_source(std::move(e), *ctx.st, c->expr, row, ctx,
                             std::format("check constraint \"{}\" of relation \"{}\"", name, t.name),
                             [&](Binder& b, ExprRef x) { return b.bind_table_check(t, x); });
 }
@@ -235,7 +235,7 @@ Expected<void> partition_constraint_row(const Table& t, const Row& row, Ctx& ctx
 [[gnu::noinline, gnu::cold]] static Error generated_error(Error e, const Table& t, size_t col, const Row& row, Ctx& ctx)
 {
     if (col >= t.cols.size() || !t.cols[col].generated) return e;
-    return placed_in_source(std::move(e), *ctx.st, *t.cols[col].generated, row, ctx,
+    return placed_in_source(std::move(e), *ctx.st, t.cols[col].generated, row, ctx,
                             std::format("generation expression of column \"{}\" of relation \"{}\"", t.cols[col].name, t.name),
                             [&](Binder& b, ExprRef x) {
                                 return b.bind_over_base(x, t, "", nullptr, "column generation expressions");

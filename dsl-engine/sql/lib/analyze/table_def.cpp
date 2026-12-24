@@ -901,7 +901,7 @@ Expected<bool> index_keys(StoreAccess& st, const Table& t, const Index& ix, cons
     Ctx ctx{&st, pool, no_params, {}, {}, {}};
     ctx.session = st.calls_session;   // its user functions' calls (none: 0A000 at one)
     // S6a: an expression's error placed in its source, the index in CONTEXT.
-    auto placed = [&](Error e, ExprRef x, bool pred) -> Unexpected {
+    auto placed = [&](Error e, const ExprH& x, bool pred) -> Unexpected {
         if (!x) return Unexpected(std::move(e));
         return Unexpected(placed_in_source(std::move(e), st, x, row, ctx,
                                            std::format("{} of index \"{}\"", pred ? "predicate" : "expression", ix.name),
@@ -916,7 +916,7 @@ Expected<bool> index_keys(StoreAccess& st, const Table& t, const Index& ix, cons
     for (size_t i = 0; i < ix.cols.size(); i++) {
         if (b.keys[i]) {
             auto v = eval(*b.keys[i], row, ctx);
-            if (!v) [[unlikely]] return placed(std::move(v.error()), i < ix.exprs.size() ? ExprRef(ix.exprs[i]) : ExprRef(), false);
+            if (!v) [[unlikely]] return placed(std::move(v.error()), i < ix.exprs.size() ? ix.exprs[i] : ExprH(), false);
             vals[i] = std::move(*v);
         }
         else {

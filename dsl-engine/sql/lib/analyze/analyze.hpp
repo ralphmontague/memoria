@@ -346,7 +346,7 @@ struct Resolutions {
 // error's path only: nothing on the expression's own path changes. An error already
 // placed, or one the source does not raise again, keeps its place and gains the context.
 class Binder;
-Error placed_in_source(Error err, StoreAccess& st, ExprRef stored, RowRef row, Ctx& ctx, std::string_view context,
+Error placed_in_source(Error err, StoreAccess& st, const ExprH& stored, RowRef row, Ctx& ctx, std::string_view context,
                        const std::function<Expected<BExprP> (Binder&, ExprRef)>& bind);
 // S6b2: a domain CHECK's error placed (the constraint of the domain or of one it is over;
 // `type` the value's), CONTEXT naming the domain holding it; Fn::domain_check's and a

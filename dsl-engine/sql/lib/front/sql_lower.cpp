@@ -164,8 +164,8 @@ private:
         auto e = expr(n);
         std::vector<int> r;
         if (e->kind() == EK::row) {
-            for (auto& a: e.ast()->args) {
-                q.group.push_back(std::move(a));
+            for (ExprRef a: e->args()) {
+                q.group.push_back(e.operand(a));
                 r.push_back(int(q.group.size() - 1));
             }
             return r;
@@ -291,8 +291,8 @@ private:
     ExprH stored(AnyVal n)
     {
         auto e = expr(n);
-        if (e) e.ast()->src = std::make_shared<const std::string>(text(n));   // a DDL's: an AST node, the statement's own
-        return e;
+        if (!e) return e;
+        return e.with_src(text(n));   // B2c4b: the handle's, the node L2
     }
 
     bool is_cmp_node(AnyVal n) const
@@ -701,6 +701,22 @@ private:
         return n;
     }
 
+    // B2c4b: a finished node's position rewritten (an L2 item in place: the statement's
+    // own, no other's operand yet).
+    static void set_pos(const ExprH& x, Pos p)
+    {
+        if (x->is_l2() && L2Writer::put(x->l2_map().own(), 40, std::optional<uint32_t>(uint32_t(p)))) return;
+        x.ast()->pos = p;
+    }
+
+    // B2c4b: a column named, as an operand.
+    ExprH column(std::string name, Pos p)
+    {
+        auto c = node(EK::column, p);
+        c->text = std::move(name);
+        return c;
+    }
+
     // L2 on for a statement's expressions, its document made (B2c4a: every statement's;
     // off only when lower_writes_l2 is, the laws' AST to compare).
     struct L2Scope {
@@ -761,7 +777,7 @@ private:
     // G12: an assignment's subscript ([i] or [lo:hi]): EK::subscript of its bounds.
     // H-R3: `base` with its field path[k] assigned `value` (the binder's
     // "\x01field_set"); a deeper path's: (base).path[k] with the rest assigned.
-    ExprP field_assignment(ExprP base, const std::vector<std::string>& path, size_t k, ExprP value, Pos at)
+    ExprH field_assignment(ExprH base, const std::vector<std::string>& path, size_t k, ExprH value, Pos at)
     {
         auto e = node(EK::func, at);
         e->op = "\x01field_set";
@@ -770,10 +786,10 @@ private:
             auto sel = node(EK::field, at);
             sel->text = path[k];
             sel->args = {base};
-            value = field_assignment(sel.ast(), path, k + 1, std::move(value), at);
+            value = field_assignment(ExprH(sel), path, k + 1, std::move(value), at);
         }
         e->args = {std::move(base), std::move(value)};
-        return e.ast();
+        return e;
     }
 
     ExprH subscript_spec(AnyVal n)
@@ -1484,17 +1500,17 @@ private:
             // read as a's IN list (or IN query). gram.y's position(b_expr IN b_expr) has
             // no other reading, and no function position takes one argument: s is the
             // list's one item (a scalar subquery).
-            ExprP in = args[0].ast();   // the statement's own node
+            const ExprH in = args[0];   // the statement's own node
             ExprH s;
-            if (in->kind == EK::in_list) {
-                s = in->args[1];
+            if (in->kind() == EK::in_list) {
+                s = in.operand(in->args()[1]);
             }
             else {
-                auto q = node(EK::subquery, in->pos).ast();
-                q->query = in->query;
-                s = std::move(q);
+                auto q = node(EK::subquery, in->pos());
+                q->query = in->is_l2() ? query_ast(in->query(), in.doc()) : in.ast()->query;   // an L2 one made AST, written again
+                s = q;
             }
-            auto e = func("position", p, {std::move(s), std::move(in->args[0])});   // as the tail's: (s, a)
+            auto e = func("position", p, {std::move(s), in.operand(in->args()[0])});   // as the tail's: (s, a)
             e->sql_syntax = true;
             return e;
         }
@@ -2229,13 +2245,8 @@ private:
                 // G10: an expression's key: its `cols` entry empty.
                 if (has(c, T::RHS)) {
                     // G15: a key's COLLATE: the column's or the expression's under it.
-                    ExprP base;
-                    if (has(c, T::VALUE)) base = expr(get(c, T::VALUE)).ast();
-                    else {
-                        base = node(EK::column, pos(get(c, T::NAME))).ast();
-                        base->text = ident(get(c, T::NAME));
-                    }
-                    auto e = node(EK::collate, base->pos);   // PostgreSQL's error points at the key
+                    ExprH base = has(c, T::VALUE) ? expr(get(c, T::VALUE)) : column(ident(get(c, T::NAME)), pos(get(c, T::NAME)));
+                    auto e = node(EK::collate, base->pos());   // PostgreSQL's error points at the key
                     e->args.push_back(std::move(base));
                     e->text = collation_text(get(get(c, T::RHS), T::NAME));
                     s->cols.emplace_back();
@@ -3338,7 +3349,7 @@ private:
                     s->col_subs.resize(s->cols.size());
                     for (AnyVal sub: items_of(get(c, T::ARGS))) {
                         s->col_subs.back().push_back(subscript_spec(sub));
-                        s->col_subs.back().back().ast()->pos = pos(get(c, T::NAME));   // the assignment's errors at the column
+                        set_pos(s->col_subs.back().back(), pos(get(c, T::NAME)));   // the assignment's errors at the column
                     }
                 }
                 else {
@@ -3542,12 +3553,12 @@ private:
                 };
                 if (value->kind() == EK::row && !(cols.size() == 1 && !row_explicit(get(i, T::VALUE)))) {
                     if (value->args().size() != cols.size()) {
-                        value.ast()->pos = pos(get(i, T::VALUE));
+                        set_pos(value, pos(get(i, T::VALUE)));
                         fail("number of columns does not match number of values");
                         continue;
                     }
                     for (size_t k = 0; k < cols.size(); k++) {
-                        r.emplace_back(cols[k], value.ast()->args[k]);
+                        r.emplace_back(cols[k], value.operand(value->args()[k]));
                         set_pos_.push_back(at[k]);
                     }
                 }
@@ -3579,16 +3590,11 @@ private:
                 auto prev = std::ranges::find_if(r, [&](const auto& x) { return x.first == name; });
                 auto e = node(EK::func, pos(get(i, T::NAME)));
                 e->op = "\x01array_set";
-                ExprP base;
-                if (prev != r.end()) base = prev->second.ast();
-                else {
-                    base = node(EK::column, pos(get(i, T::NAME))).ast();
-                    base->text = name;
-                }
+                ExprH base = prev != r.end() ? prev->second : column(name, pos(get(i, T::NAME)));
                 e->args = {base, value};
                 for (AnyVal sub: items_of(get(i, T::ARGS))) {
                     e->args.push_back(subscript_spec(sub));
-                    e->args.back().ast()->pos = pos(get(i, T::NAME));   // the assignment's errors at the column
+                    set_pos(e->args.back(), pos(get(i, T::NAME)));   // the assignment's errors at the column
                 }
                 if (prev != r.end()) prev->second = e;
                 else r.emplace_back(std::move(name), e);
@@ -3601,15 +3607,10 @@ private:
                 auto prev = std::ranges::find_if(r, [&](const auto& x) {
                     return x.first == name && x.second->kind() == EK::func && x.second->op() == "\x01field_set";
                 });
-                ExprP base;
-                if (prev != r.end()) base = prev->second.ast();
-                else {
-                    base = node(EK::column, pos(get(i, T::NAME))).ast();
-                    base->text = name;
-                }
+                ExprH base = prev != r.end() ? prev->second : column(name, pos(get(i, T::NAME)));
                 std::vector<std::string> path;
                 for (AnyVal f: items_of(get(i, T::TARGET))) path.push_back(ident(f));
-                auto e = field_assignment(base, path, 0, value.ast(), pos(get(i, T::NAME)));
+                auto e = field_assignment(base, path, 0, value, pos(get(i, T::NAME)));
                 if (prev != r.end()) {
                     prev->second = e;
                     continue;
@@ -3628,17 +3629,14 @@ private:
         AnyVal t = get(n, T::TARGET);
         if (code_of(t) == T::CONFLICT_COLS) {
             for (AnyVal k: items_of(get(t, T::COLS))) {
-                ExprP x;
-                if (has(k, T::VALUE)) x = expr(get(k, T::VALUE)).ast();
+                ExprH x;
+                if (has(k, T::VALUE)) x = expr(get(k, T::VALUE));
                 if (has(k, T::RHS)) {   // COLLATE: the key's expression under it
-                    ExprP base = x;
-                    if (!base) {
-                        base = node(EK::column, pos(get(k, T::NAME))).ast();
-                        base->text = ident(get(k, T::NAME));
-                    }
-                    x = node(EK::collate, base->pos).ast();
-                    x->args.push_back(std::move(base));
-                    x->text = collation_text(get(get(k, T::RHS), T::NAME));
+                    ExprH base = x ? x : column(ident(get(k, T::NAME)), pos(get(k, T::NAME)));
+                    auto cx = node(EK::collate, base->pos());
+                    cx->args.push_back(std::move(base));
+                    cx->text = collation_text(get(get(k, T::RHS), T::NAME));
+                    x = cx;
                 }
                 c->cols.push_back(x ? std::string() : ident(get(k, T::NAME)));
                 c->exprs.push_back(std::move(x));

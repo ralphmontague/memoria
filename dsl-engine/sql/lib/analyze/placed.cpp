@@ -58,7 +58,7 @@ void failing_path(const BExpr& n, RowRef row, Ctx& ctx, std::vector<const BExpr*
 
 }   // namespace
 
-Error placed_in_source(Error err, StoreAccess& st, ExprRef stored, RowRef row, Ctx& ctx, std::string_view context,
+Error placed_in_source(Error err, StoreAccess& st, const ExprH& stored, RowRef row, Ctx& ctx, std::string_view context,
                        const std::function<Expected<BExprP> (Binder&, ExprRef)>& bind)
 {
     auto contexted = [&](Error e) { return context.empty() ? std::move(e) : with_context(std::move(e), context); };
@@ -93,9 +93,10 @@ Error placed_in_source(Error err, StoreAccess& st, ExprRef stored, RowRef row, C
         if (!pos) return std::nullopt;
         return pos;
     };
-    if (stored.src()) {
-        if (auto pos = placed_in(*stored.src(), true)) {
-            return contexted(with_query(with_position(std::move(err), *pos), *stored.src(), int(Head.size())));
+    if (const auto src = stored.src()) {
+        const std::string text(*src);
+        if (auto pos = placed_in(text, true)) {
+            return contexted(with_query(with_position(std::move(err), *pos), text, int(Head.size())));
         }
     }
     const std::string source = expr_sql_text(stored);
@@ -127,7 +128,7 @@ Error placed_domain_check(Error err, StoreAccess& st, uint64_t domain, std::stri
     vc.type = type;
     pt.cols.push_back(vc);
     const Value one[1] = {v};
-    return placed_in_source(std::move(err), st, *k->expr, RowRef(one), ctx,
+    return placed_in_source(std::move(err), st, k->expr, RowRef(one), ctx,
                             std::format("check constraint \"{}\" of domain \"{}\"", k->name, holder->name),
                             [&](Binder& b, ExprRef x) { return b.bind_check_over(x, pt); });
 }
@@ -147,7 +148,7 @@ Error partition_key_error(Error err, const PartTree& tree, const PartNode& node,
     auto root = ctx.st->catalog().table_of_rid(tree.root->oid);
     if (!root) return err;
     auto rel = ctx.st->catalog().table_of_rid(node.oid);
-    return placed_in_source(std::move(err), *ctx.st, *node.keys[k].expr, row, ctx,
+    return placed_in_source(std::move(err), *ctx.st, node.keys[k].expr, row, ctx,
                             std::format("partition key expression of relation \"{}\"", rel ? rel->name : node.key),
                             [&](Binder& b, ExprRef x) { return b.bind_over_table(x, *root, root->name, nullptr, "PARTITION BY"); });
 }

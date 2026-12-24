@@ -2175,22 +2175,15 @@ uint64_t hash(const Tree& t) noexcept
 
 namespace {
 
-// S6c: a stored expression's source as written, as its definition keeps it.
-std::optional<std::string_view> src_of(ExprRef e) noexcept
-{
-    if (!e.src()) return std::nullopt;
-    return std::string_view(*e.src());
-}
+// S6c: a stored expression's source as written, as its definition keeps it (B2c4b: its
+// handle's).
+std::optional<std::string_view> src_of(const ExprH& e) noexcept { return e.src(); }
 
-// S6c: the tree a definition's tree made, with the source the definition keeps: its root
-// an AST node (an L2 node has no source; its operands stay the reader's), the reader's
-// own (the catalog does not have it yet).
+// S6c: the tree a definition's tree made, with the source the definition keeps.
 ExprH with_src(const ExprH& e, const std::optional<std::string_view>& src)
 {
     if (!e || !src) return e;
-    ast::ExprP r = e->is_l2() ? make_ast(*e, e.doc()) : std::make_shared<ast::Expr>(e->ast());
-    r->src = std::make_shared<const std::string>(*src);
-    return r;
+    return e.with_src(*src);
 }
 
 }   // namespace
@@ -2222,7 +2215,7 @@ Expected<lw::WritCtr> index_def(const Index& ix, const Table& t, const Catalog* 
         if (e) {
             LOGOS_TRY(auto x, w.expr(e));
             LOGOS_TRY_VOID(k.set_expr(x));
-            LOGOS_TRY_VOID(k.set_src(src_of(e)));
+            LOGOS_TRY_VOID(k.set_src(src_of(ix.exprs[i])));
         }
         else {
             LOGOS_TRY(auto a, col(ix.cols[i]));
@@ -2250,7 +2243,7 @@ Expected<lw::WritCtr> index_def(const Index& ix, const Table& t, const Catalog* 
     if (ix.where) {
         LOGOS_TRY(auto x, w.expr(*ix.where));
         LOGOS_TRY_VOID(d.set_predicate(x));
-        LOGOS_TRY_VOID(d.set_predicate_src(src_of(*ix.where)));
+        LOGOS_TRY_VOID(d.set_predicate_src(src_of(ix.where)));
     }
     LOGOS_TRY_VOID(d.set_unique(flag(ix.unique)));
     if (ix.gin) {
@@ -2457,7 +2450,7 @@ Expected<std::vector<int>> positions(const Table& t, const Seq<ir::ColRef>& xs, 
 
 Expected<lw::WritCtr> table_def(const Table& t, const Catalog& c, bool sources)
 {
-    auto src = [&](ExprRef e) { return sources ? src_of(e) : std::nullopt; };
+    auto src = [&](const ExprH& e) { return sources ? src_of(e) : std::nullopt; };
     LOGOS_TRY(auto doc, lw::WritCtr::make(1024));
     const Scope s{&t, false, false, &c};
     Writer w(doc, s);
@@ -2477,7 +2470,7 @@ Expected<lw::WritCtr> table_def(const Table& t, const Catalog& c, bool sources)
         if (col.default_ && !col.domain_default) {
             LOGOS_TRY(auto e, w.expr(*col.default_));
             LOGOS_TRY_VOID(x.set_default(e));
-            LOGOS_TRY_VOID(x.set_default_src(src(*col.default_)));
+            LOGOS_TRY_VOID(x.set_default_src(src(col.default_)));
         }
         if (col.identity) { LOGOS_TRY_VOID(x.set_identity(uint8_t(col.identity))); }
         if (col.domain) { LOGOS_TRY_VOID(x.set_domain(col.domain)); }
@@ -2485,7 +2478,7 @@ Expected<lw::WritCtr> table_def(const Table& t, const Catalog& c, bool sources)
         if (col.generated) {
             LOGOS_TRY(auto e, w.expr(*col.generated));
             LOGOS_TRY_VOID(x.set_generated(e));
-            LOGOS_TRY_VOID(x.set_gen_src(src(*col.generated)));
+            LOGOS_TRY_VOID(x.set_gen_src(src(col.generated)));
         }
         if (col.gen_kind) { LOGOS_TRY_VOID(x.set_gen_kind(uint8_t(col.gen_kind))); }
         if (col.gen_seq) { LOGOS_TRY_VOID(x.set_gen_seq(col.gen_seq)); }
@@ -2506,7 +2499,7 @@ Expected<lw::WritCtr> table_def(const Table& t, const Catalog& c, bool sources)
         LOGOS_TRY_VOID(x.set_not_valid(flag(!k.validated)));
         LOGOS_TRY_VOID(x.set_not_local(flag(!k.local)));
         if (k.inherited) { LOGOS_TRY_VOID(x.set_inherited(int32_t(k.inherited))); }
-        LOGOS_TRY_VOID(x.set_src(src(*k.expr)));
+        LOGOS_TRY_VOID(x.set_src(src(k.expr)));
         LOGOS_TRY_VOID(checks->push_back(x));
     }
     LOGOS_TRY_VOID(d.set_checks(checks));
@@ -2552,7 +2545,7 @@ Expected<lw::WritCtr> table_def(const Table& t, const Catalog& c, bool sources)
             if (k.expr) {
                 LOGOS_TRY(auto e, w.expr(*k.expr));
                 LOGOS_TRY_VOID(x.set_expr(e));
-                LOGOS_TRY_VOID(x.set_src(src(*k.expr)));
+                LOGOS_TRY_VOID(x.set_src(src(k.expr)));
             }
             else {
                 const int pos = t.find(k.col);
@@ -2951,7 +2944,7 @@ std::string table_def_diff(const lw::Object& a, const lw::Object& b)
 
 Expected<lw::WritCtr> domain_def(const UserType& u, const Catalog& c, bool sources)
 {
-    auto src = [&](ExprRef e) { return sources ? src_of(e) : std::nullopt; };
+    auto src = [&](const ExprH& e) { return sources ? src_of(e) : std::nullopt; };
     if (u.kind != 'd') return sql_error("XX000", std::format("type {}: not a domain", u.name));
     LOGOS_TRY(auto doc, lw::WritCtr::make(256));
     const Scope s{nullptr, true, false, &c};
@@ -2966,7 +2959,7 @@ Expected<lw::WritCtr> domain_def(const UserType& u, const Catalog& c, bool sourc
     if (u.default_) {
         LOGOS_TRY(auto e, w.expr(*u.default_));
         LOGOS_TRY_VOID(d.set_default(e));
-        LOGOS_TRY_VOID(d.set_default_src(src(*u.default_)));
+        LOGOS_TRY_VOID(d.set_default_src(src(u.default_)));
     }
     LOGOS_TRY(auto checks, opt_seq<ir::CheckDef>(doc, u.checks.size()));
     for (const auto& k: u.checks) {
@@ -2976,7 +2969,7 @@ Expected<lw::WritCtr> domain_def(const UserType& u, const Catalog& c, bool sourc
         LOGOS_TRY(auto e, w.expr(*k.expr));
         LOGOS_TRY_VOID(x.set_expr(e));
         LOGOS_TRY_VOID(x.set_not_valid(flag(!k.validated)));
-        LOGOS_TRY_VOID(x.set_src(src(*k.expr)));
+        LOGOS_TRY_VOID(x.set_src(src(k.expr)));
         LOGOS_TRY_VOID(checks->push_back(x));
     }
     LOGOS_TRY_VOID(d.set_checks(checks));

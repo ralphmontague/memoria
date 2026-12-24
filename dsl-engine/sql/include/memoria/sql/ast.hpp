@@ -272,7 +272,8 @@ public:
     std::vector<std::string> arg_names() const;
     std::vector<ast::Pos> arg_name_pos() const;
     int variadic() const noexcept;
-    const std::shared_ptr<const std::string>& src() const noexcept;
+    // S6c, B2c4b: a stored expression's root's text as written (an L2 item's key 46).
+    std::optional<std::string_view> src() const noexcept;
 
     // B2a's and B2b's way to what has not moved; gone in B2c4.
     const ast::Expr& ast() const noexcept;
@@ -329,6 +330,12 @@ public:
     const std::shared_ptr<const void>& doc() const noexcept { return doc_; }
     // Its operand c (an L2 node's: of its document).
     ExprH operand(ExprRef c) const;
+
+    // S6c (docs/sql-stored-expressions-design.md), B2c4b: a stored expression's text as
+    // written. with_src: an L2 item's written in place (its maker's own: the parse's, the
+    // stored trees' reader's), an AST node's copied.
+    std::optional<std::string_view> src() const noexcept { return r_.src(); }
+    ExprH with_src(std::string_view s) const;
 
     // B2c1–B2c3: the node as an AST, for its makers (a node the statement owns; gone in
     // B2c4). An L2 node is made an AST in place: never one another thread reads.
@@ -636,10 +643,14 @@ inline int ExprRef::variadic() const noexcept
     if (e_) [[likely]] return e_->variadic;
     return code() == l2::code::Func ? l2::num<int32_t>(m_, 6, -1) : -1;
 }
-inline const std::shared_ptr<const std::string>& ExprRef::src() const noexcept
+inline std::optional<std::string_view> ExprRef::src() const noexcept
 {
-    static const std::shared_ptr<const std::string> none;
-    return e_ ? e_->src : none;
+    if (e_) [[likely]] {
+        if (!e_->src) return std::nullopt;
+        return std::string_view(*e_->src);
+    }
+    if (!l2::has(m_, 46)) return std::nullopt;
+    return l2::str(m_, 46);
 }
 inline const ast::Expr& ExprRef::ast() const noexcept { return *e_; }
 
@@ -707,6 +718,19 @@ inline ast::ExprP make_ast(ExprRef r, const std::shared_ptr<const void>& doc = n
 {
     if (!r) return nullptr;
     return std::make_shared<ast::Expr>(node_value(r, doc));
+}
+
+inline ExprH ExprH::with_src(std::string_view s) const
+{
+    if (!r_) return *this;
+    if (r_.is_l2()) {
+        auto m = r_.l2_map().own();
+        auto a = logos::idl::Wire<std::optional<std::string_view>>::make(m.holder(), std::optional<std::string_view>(s));
+        if (a && m.put(46, *a)) return *this;
+    }
+    auto c = std::make_shared<ast::Expr>(ast() ? *ast() : ast::Expr{});
+    c->src = std::make_shared<const std::string>(s);
+    return c;
 }
 
 inline void ExprH::made_ast() const
