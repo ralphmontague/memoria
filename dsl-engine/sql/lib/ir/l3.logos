@@ -496,6 +496,42 @@ pub schema ViewStmt : code(0x0003000000000071) {
     temp: Option<u8> = 5, cols: Option<WSeq<WRef<Name>>> = 6, reloptions: Option<WSeq<WRef<Param>>> = 7,
     reloptions_pos: Option<u32> = 8, query_at: Option<u32> = 9, query_end: Option<u32> = 10, pos: Option<u32> = 40
 }
+// M4 B5g2: CREATE TABLE, its AS, PARTITION OF and MATERIALIZED VIEW forms (CreateTableRef reads
+// it); its query the Stmt's until B6. A unique key (and a key a duplicate dropped) a
+// KeySpec; LIKE, a foreign key, PARTITION BY and FOR VALUES their forms, which ALTER TABLE
+// (B5g3) shares.
+pub schema KeySpec : code(0x0003000000000072) { name: Option<&str> = 1, cols: Option<WSeq<WRef<Name>>> = 2, include: Option<WSeq<WRef<Name>>> = 3 }
+pub schema LikeSpec : code(0x0003000000000073) {
+    schema_name: Option<&str> = 1, name: Option<&str> = 2, at: Option<u32> = 3, including: Option<u32> = 4,
+    bad_option: Option<&str> = 5, bad_pos: Option<u32> = 6, pos: Option<u32> = 40
+}
+pub schema FkSpec : code(0x0003000000000074) {
+    name: Option<&str> = 1, cols: Option<WSeq<WRef<Name>>> = 2, schema_name: Option<&str> = 3, table: Option<&str> = 4,
+    parent_cols: Option<WSeq<WRef<Name>>> = 5, match_kind: Option<u8> = 6, on_delete: Option<u8> = 7, on_update: Option<u8> = 8,
+    delete_set_cols: Option<WSeq<WRef<Name>>> = 9, update_set_cols: Option<u8> = 10, deferrable: Option<u8> = 11,
+    deferred: Option<u8> = 12, not_deferrable: Option<u8> = 13, not_valid: Option<u8> = 14, not_enforced: Option<u8> = 15,
+    alter_deferrability: Option<u8> = 16, alter_enforceability: Option<u8> = 17, pos: Option<u32> = 40
+}
+pub schema PartKeySpec : code(0x0003000000000075) {
+    col: Option<&str> = 1, expr: Option<WRef<Expr>> = 2, collation: Option<&str> = 3, opclass: Option<&str> = 4, pos: Option<u32> = 40
+}
+pub schema PartBySpec : code(0x0003000000000076) { strategy: Option<&str> = 1, keys: Option<WSeq<WRef<PartKeySpec>>> = 2, pos: Option<u32> = 40 }
+pub schema HashItem : code(0x0003000000000077) { name: Option<&str> = 1, value: Option<i64> = 2, at: Option<u32> = 3, text: Option<&str> = 4 }
+pub schema BoundSpec : code(0x0003000000000078) {
+    kind: Option<u8> = 1, vals: Option<WSeq<WRef<Expr>>> = 2, lo: Option<WSeq<WRef<Expr>>> = 3, hi: Option<WSeq<WRef<Expr>>> = 4,
+    hash: Option<WSeq<WRef<HashItem>>> = 5, pos: Option<u32> = 40
+}
+pub schema TableStmt : code(0x0003000000000079) {
+    name: Option<&str> = 1, schema_name: Option<&str> = 2, name_pos: Option<u32> = 3, if_not_exists: Option<u8> = 4,
+    temp: Option<u8> = 5, unlogged: Option<u8> = 6, on_commit: Option<u8> = 7, reloptions: Option<WSeq<WRef<Param>>> = 8,
+    reloptions_pos: Option<u32> = 9, names: Option<WSeq<WRef<Name>>> = 10, exec_name: Option<&str> = 11,
+    args: Option<WSeq<WRef<Expr>>> = 12, no_data: Option<u8> = 13, matview: Option<u8> = 14, part_spec: Option<WRef<PartBySpec>> = 15,
+    part_parent_schema: Option<&str> = 16, part_parent: Option<&str> = 17, part_parent_pos: Option<u32> = 18,
+    part_bound: Option<WRef<BoundSpec>> = 19, columns: Option<WSeq<WRef<ColumnSpec>>> = 20, likes: Option<WSeq<WRef<LikeSpec>>> = 21,
+    unique_keys: Option<WSeq<WRef<KeySpec>>> = 22, dup_keys: Option<WSeq<WRef<KeySpec>>> = 23, fkeys: Option<WSeq<WRef<FkSpec>>> = 24,
+    checks: Option<WSeq<WRef<CheckSpec>>> = 25, has_pk: Option<u8> = 26, multiple_pk: Option<u8> = 27,
+    multiple_pk_pos: Option<u32> = 28, pos: Option<u32> = 40
+}
 
 // An index's definition (S3): its keys (a column by attnum, or an expression), its
 // INCLUDE columns, its predicate, its method's and keys' options, its storage parameters.
@@ -626,3 +662,4 @@ export Attached;
 export Routine;
 export IndexStmt;
 export ViewStmt;
+export TableStmt;

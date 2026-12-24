@@ -1,6 +1,6 @@
 # The binder reads Writ (M4)
 
-Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e, B3f1, B3f2, B2c4a, B2c4b, B2c4c1, B2c4c2, B2c4d, B4a, B4b, B4c, B4d, B4e, B5a, B5b, B5c, B5d, B5e1, B5e2, B5f, B5g1 built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
+Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e, B3f1, B3f2, B2c4a, B2c4b, B2c4c1, B2c4c2, B2c4d, B4a, B4b, B4c, B4d, B4e, B5a, B5b, B5c, B5d, B5e1, B5e2, B5f, B5g1, B5g2 built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
 (section 3): `sql_lower` becomes the normaliser (Writ to Writ), the binder reads L2 and
 writes L3, and `ast.hpp` is removed. The decisions below were made under the standing
 instruction to choose by the recommendations; nothing is built yet.
@@ -119,7 +119,8 @@ object's tree goes through a third (L3) and back. M4's exit: one tree per parse,
 | B5e2 | CREATE / ALTER / DROP FUNCTION and PROCEDURE, DO: a `Routine` item, `RoutineRef`; a function's definition a `FnSpec` (BEGIN ATOMIC's statements the `Stmt`'s `atomic` until B6). | as B5a's |
 | B5f | **Indexes**: CREATE INDEX (ALTER INDEX's options and ATTACH are B5b's): an `IndexStmt` item, `IndexRef`. | as B5a's |
 | B5g1 | **Views**: CREATE VIEW, a `ViewStmt` item (its query the Stmt's until B6), `ViewRef`. | as B5a's |
-| B5g2 | **Tables and constraints**: CREATE TABLE (AS, partitions, LIKE), ALTER TABLE, MATERIALIZED VIEW; the fields no family uses leave `ast::Stmt`. | B5's |
+| B5g2 | **Tables**: CREATE TABLE (AS, PARTITION OF, LIKE, MATERIALIZED VIEW), a `TableStmt` item, `CreateTableRef`; its parts' forms ALTER TABLE shares. | as B5a's |
+| B5g3 | **ALTER TABLE** (its actions, ATTACH / DETACH PARTITION); the fields no family uses leave `ast::Stmt`. | B5's |
 | B6 | **The session API.** msqld and msql ask a prepared statement what they need (its kind, its parameters' types, its result's columns, whether it is a transaction's statement) instead of reading `ast::`. `ast.hpp` is deleted. | `ast.hpp` gone; one tree per parse |
 
 **B0 as built (2026-12-23).** `sql_bench`'s probes `prepare-point`, `prepare-insert`,
@@ -551,6 +552,30 @@ M, copy-from-binary 548.05 → 547.35 M; prepare insert 43.56 → 43.73 K, updat
 70.03 K, point 124.43 → 124.86 K, join3 508.76 → 510.14 K: all in glibc's `_int_malloc`
 (callgrind, prepare-point: +360 instructions a prepare, no code of the parse's or the
 binder's changed), `ast::Stmt` 16 bytes smaller (no `copy`) and the heap's bins other.
+
+**B5g2 as built (2026-12-24).** `l3.logos`: `TableStmt` (0x79, exported) with the parts
+ALTER TABLE will share: `KeySpec` (a unique key or a dropped duplicate's name, columns,
+INCLUDE), `LikeSpec`, `FkSpec`, `PartBySpec` and `PartKeySpec` (PARTITION BY), `BoundSpec`
+and `HashItem` (FOR VALUES); the stored forms `PartSpec`, `PartKey` and `PartBound` are
+L3's, hence the names. Columns and CHECKs are B5d's `ColumnSpec` and `CheckSpec`. The
+reader is `CreateTableRef` (`TableRef` is a FROM range's); `l2::fk_value`,
+`part_spec_value`, `part_bound_value`, `like_value`, `exprs_value` read the parts, the
+`L2Writer` methods of the same names write them. Converted: `run_create_table`,
+`table_of`, `partition_table_of`, `expand_like` (its statement reparsed: the caller reads
+the rest from the one written; two primary keys refused before it, without a place),
+`create_partition`, `create_table_as`, `keep_on_commit` and `creation_schema` (their
+overloads), the catalog's reload of a table and a partition (its bound read once) and its
+redefinitions (`has_part_bound`), `legacy_keys_of` (a partition's statement kept by its
+table), CREATE SCHEMA's table: its foreign keys still ALTER TABLE ADDs after, the CREATE
+told by `Prepared::fkeys_later` (its item is not rewritten), the privilege and schema
+checks, command tags. B5g1 missed `creation_checks`' TEMP for a view (a TEMP VIEW refused
+for want of a schema's CREATE): it reads each family's TEMP now, with a test in
+`sql_cluster_test.cpp`. The law: 2122 CREATE TABLE (2775 columns, 381 keys, 236 foreign
+keys, 53 LIKEs, 344 partitioned, 556 partitions, 95 AS), each a TableStmt item; a test
+reads every part. Probes: insert 43.58 K, point 123.74 K, join3 508.87 K unchanged; ddl
+(a 40-column CREATE TABLE prepared) 738.87 K to 819.99 K, within B0's 825.3 K: the item's
+writing, about 1.6 K instructions a column (its `TypeRef` 835), while the AST's building
+(`Lower::column`, 18.5 % of it) stays until B6 has the parse write L2.
 
 **B5g1 as built (2026-12-24).** `l3.logos`: `ViewStmt` (0x71, exported): CREATE VIEW's
 name, OR REPLACE, TEMP, columns, options (WITH CHECK OPTION's among them) and its query's

@@ -1584,7 +1584,11 @@ Expected<void> creation_checks(Prepared& p)
     auto has = [&](uint64_t rid, char kind, uint32_t privs) {
         return bool(acl_mask(st, obj_acl(st, rid, kind), me, st.catalog().owner_of(rid), acl_all_rights(kind), kind).first & privs);
     };
-    const bool temp = s.kind == SK::create_sequence ? NamedRef(s).temp() : s.temp;   // B5b
+    // B5b, B5g1, B5g2: TEMP the item's.
+    const bool temp = s.kind == SK::create_sequence ? NamedRef(s).temp()
+                      : s.kind == SK::create_view   ? ViewRef(s).temp()
+                      : s.kind == SK::create_table  ? CreateTableRef(s).temp()
+                                                    : s.temp;
     auto in_schema = [&](const std::string& schema, ast::Pos at) -> Expected<void> {
         if (temp || SessionCatalog::is_temp_schema(schema)) {
             if (has(db_rid(st.catalog().database_oid()), 'd', priv::temp)) return {};
@@ -1622,12 +1626,13 @@ Expected<void> creation_checks(Prepared& p)
             if (v.or_replace() && !st.catalog().resolve(v.schema(), v.name()).empty()) return {};
             return in_schema(std::string(v.schema()), 0);
         }
-        case SK::create_table: {
+        case SK::create_table: {   // B5g2
             // H-R5: a position for CREATE TABLE's only (transformCreateStmt's
             // callback); CREATE VIEW, SEQUENCE and TABLE AS check it without one.
-            const bool at = s.kind == SK::create_table && !s.query && s.exec_name.empty();
-            LOGOS_TRY_VOID(in_schema(s.schema, at ? s.name_pos : 0));
-            for (const auto& fk: s.fkeys) { LOGOS_TRY_VOID(references(fk)); }
+            const CreateTableRef t(s);
+            const bool at = !s.query && t.exec_name().empty();
+            LOGOS_TRY_VOID(in_schema(std::string(t.schema()), at ? t.name_pos() : 0));
+            for (const auto& fk: t.fkeys()) { LOGOS_TRY_VOID(references(fk)); }
             return {};
         }
         case SK::create_type: {   // B5d

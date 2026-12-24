@@ -282,6 +282,9 @@ struct Prepared {
 
     // Bound
     bool describing{};          // a DML statement bound to describe it, not run
+    // M4 B5g2: CREATE SCHEMA's CREATE TABLE: its foreign keys made after, by the ALTER
+    // TABLEs that follow (run_create_table makes none).
+    bool fkeys_later{};
     // M3 Q5: the record a SELECT's binding writes (Binder::resolutions); null: none.
     Resolutions* resolutions{};
     bool described{true};       // its parameters' types and columns known (a DML statement's: on demand)
@@ -1363,7 +1366,7 @@ Expected<uint64_t> creation_schema(Storage& st, const CreationName& s, bool temp
 inline Expected<uint64_t> creation_schema(Storage& st, const Stmt& s, bool temp, bool implied = false)
 {
     // M4 B5: a statement held as an L2 item has its name there: its reader's overload.
-    assert(!s.item && "creation_schema of an L2 item: pass its reader (NamedRef, TypeDefRef, RoutineRef, ViewRef)");
+    assert(!s.item && "creation_schema of an L2 item: pass its reader (NamedRef, TypeDefRef, RoutineRef, ViewRef, CreateTableRef)");
     return creation_schema(st, CreationName{s.schema, s.name, s.name_pos, s.on_commit}, temp, implied);
 }
 inline Expected<uint64_t> creation_schema(Storage& st, NamedRef s, bool temp, bool implied = false)   // B5b
@@ -1378,11 +1381,15 @@ inline Expected<uint64_t> creation_schema(Storage& st, TypeDefRef s, bool temp, 
 {
     return creation_schema(st, CreationName{std::string(s.schema()), std::string(s.name()), s.name_pos()}, temp, implied);
 }
+inline Expected<uint64_t> creation_schema(Storage& st, CreateTableRef s, bool temp, bool implied = false)   // B5g2
+{
+    return creation_schema(st, CreationName{std::string(s.schema()), std::string(s.name()), s.name_pos(), s.on_commit()}, temp, implied);
+}
 inline Expected<uint64_t> creation_schema(Storage& st, ViewRef s, bool temp, bool implied = false)   // B5g1
 {
     return creation_schema(st, CreationName{std::string(s.schema()), std::string(s.name()), s.name_pos()}, temp, implied);
 }
-void keep_on_commit(Storage& st, const Stmt& s, const Table& t);
+void keep_on_commit(Storage& st, CreateTableRef s, const Table& t);   // B5g2
 // ---- partitions.cpp
 
 // CREATE TABLE ... AS: a table of the query's columns (unknown types as text),

@@ -699,6 +699,13 @@ TEST_CASE("CL8: MAINTAIN of VACUUM, ANALYZE, REINDEX; pg_has_role WITH ADMIN OPT
         CHECK(state_of(db, "REINDEX SCHEMA rs") == (std::string_view(r) == "keeper" ? "42501" : "none"));
     }
     exec(db, "RESET ROLE");
+    // B5g1, B5g2: a TEMP view or table needs the database's TEMP, not a schema's CREATE.
+    exec(db, "SET ROLE nobody");
+    CHECK(state_of(db, "CREATE TEMP VIEW b5_tv AS SELECT 1") == "none");
+    CHECK(state_of(db, "CREATE TEMP TABLE b5_tt (a int)") == "none");
+    CHECK(state_of(db, "CREATE VIEW rs.b5_v AS SELECT 1") == "42501");
+    CHECK(state_of(db, "CREATE TABLE rs.b5_t (a int)") == "42501");
+    exec(db, "RESET ROLE");
     // A relation named through a schema: the schema's USAGE first
     // (PostgreSQL's lookup), pg_read_all_data's includes it.
     exec(db, "CREATE TABLE rs.x (a int)");

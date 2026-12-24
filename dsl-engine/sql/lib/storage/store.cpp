@@ -1029,10 +1029,13 @@ Expected<void> Storage::Impl::load()
         }
         static const ast::Stmt no_stmt{};
         const auto& s = marked || def_bound ? no_stmt : *stmts[0];
+        // M4 B5g2: a table's CREATE TABLE an L2 item: its bound and columns read once.
+        const bool s_table = s.item && s.item.m.schema_type_code() == l2::code::TableStmt;
+        const auto s_bound = s_table ? CreateTableRef(s).part_bound() : nullptr;
         if (o.kind == "table") {
             scope.schema = o.schema;
             std::shared_ptr<Table> parent;
-            if (s.part_bound || def_bound) {
+            if (s_bound || def_bound) {
                 // P1e: a partition: its parent's columns, CHECKs (its parent first).
                 if (o.refs.size() < 3) return make_error(ErrorCode::CORRUPT_DATA, "partition {}: no parent", o.name);
                 for (const auto& [k, x]: wcat().tables) {
@@ -1043,7 +1046,7 @@ Expected<void> Storage::Impl::load()
             // The table its SQL makes: its CREATE TABLE, its ALTER TABLEs replayed.
             auto replay = [&]() -> Expected<std::shared_ptr<Table>> {
                 std::shared_ptr<Table> t;
-                if (s.part_bound) {
+                if (s_bound) {
                     LOGOS_TRY(t, partition_table_of(*parent, stmts[0], &scope));
                     if (!o.pkeys) { LOGOS_TRY_VOID(partition_legacy_keys(*parent, *t)); }   // P1c2b: one made before
                     for (uint64_t a: o.colorder) t->col_order.push_back(int16_t(a));   // E4
@@ -1062,7 +1065,7 @@ Expected<void> Storage::Impl::load()
                 t->name = o.name;   // the document's: a rename does not rewrite the SQL
                 t->schema = o.schema;
                 t->oid = oid;
-                if (o.pkeys || !s.part_bound) t->sql = o.sql;   // (P1c2b: a partition made before, its SQL naming its keys)
+                if (o.pkeys || !s_bound) t->sql = o.sql;   // (P1c2b: a partition made before, its SQL naming its keys)
                 apply_keytree(*t, o.keytree);   // P1c2b
                 return t;
             };
@@ -1090,19 +1093,19 @@ Expected<void> Storage::Impl::load()
                     };
                     t->sql = ddl_impl::partition_sql(*t, schema_named(t->schema), *parent, schema_named(parent->schema), nullptr, nullptr, &*def_bound);
                     LOGOS_TRY(auto ps, parse_sql(t->sql));
-                    if (ps.size() != 1 || !ps[0]->part_bound) {
+                    if (ps.size() != 1 || ps[0]->kind != ast::SK::create_table || !CreateTableRef(*ps[0]).part_bound()) {
                         return make_error(ErrorCode::CORRUPT_DATA, "partition {}: the SQL of its definition does not parse: {}", o.name, t->sql);
                     }
-                    t->part_bound = ps[0]->part_bound;
+                    t->part_bound = CreateTableRef(*ps[0]).part_bound();
                     t->part_stmt = ps[0];
                 }
-                else if (s.part_bound) {
+                else if (s_bound) {
                     t->part_parent = parent->oid;
-                    t->part_bound = s.part_bound;
+                    t->part_bound = s_bound;
                     t->part_stmt = stmts[0];
                     for (uint64_t a: o.colorder) t->col_order.push_back(int16_t(a));   // E4: its columns already in it
                     // S4d: written before it: its own options its SQL's.
-                    for (const auto& cd: s.columns) {
+                    for (const auto& cd: CreateTableRef(s).columns()) {
                         const int c = t->find(cd.name);
                         if (c < 0) continue;
                         if (cd.not_null) t->cols[size_t(c)].own_nn = true;

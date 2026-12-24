@@ -28,7 +28,7 @@ namespace l2 {
 namespace code {
 inline constexpr uint64_t Utility = 0x300000000005Cull, Named = 0x300000000005Dull, Grant = 0x3000000000060ull,
                           TypeDef = 0x3000000000067ull, Attached = 0x3000000000068ull, Routine = 0x300000000006Cull,
-                          IndexStmt = 0x300000000006Full, ViewStmt = 0x3000000000071ull;
+                          IndexStmt = 0x300000000006Full, ViewStmt = 0x3000000000071ull, TableStmt = 0x3000000000079ull;
 }
 }   // namespace l2
 
@@ -706,6 +706,180 @@ public:
 
 private:
     l2::Map m_;
+};
+
+namespace l2 {
+// M4 B5g2: a table's parts as written (KeySpec, LikeSpec, FkSpec, PartBySpec, BoundSpec),
+// which CREATE TABLE and ALTER TABLE share; their expressions keep `doc`.
+inline std::vector<ExprH> exprs_value(logos::writ::ArrayRef a, const std::shared_ptr<const void>& doc)
+{
+    std::vector<ExprH> r(size_t(a.size()));
+    for (size_t i = 0; i < r.size(); i++) r[i] = ExprH::l2(doc, ExprRef::of_l2(at(a, i)));
+    return r;
+}
+inline ast::TableLike like_value(Map l)
+{
+    ast::TableLike r;
+    r.schema = std::string(str(l, 1));
+    r.name = std::string(str(l, 2));
+    r.at = num<uint32_t>(l, 3, 0);
+    r.including = num<uint32_t>(l, 4, 0);
+    r.bad_option = std::string(str(l, 5));
+    r.bad_pos = num<uint32_t>(l, 6, 0);
+    r.pos = num<uint32_t>(l, 40, 0);
+    return r;
+}
+inline ast::FkDef fk_value(Map f)
+{
+    ast::FkDef r;
+    r.name = std::string(str(f, 1));
+    r.cols = NameRefs(seq(f, 2)).strings();
+    r.schema = std::string(str(f, 3));
+    r.table = std::string(str(f, 4));
+    r.parent_cols = NameRefs(seq(f, 5)).strings();
+    r.match = char(num<uint8_t>(f, 6, 's'));
+    r.on_delete = char(num<uint8_t>(f, 7, 'a'));
+    r.on_update = char(num<uint8_t>(f, 8, 'a'));
+    r.delete_set_cols = NameRefs(seq(f, 9)).strings();
+    r.update_set_cols = has(f, 10);
+    r.deferrable = has(f, 11);
+    r.deferred = has(f, 12);
+    r.not_deferrable = has(f, 13);
+    r.not_valid = has(f, 14);
+    r.not_enforced = has(f, 15);
+    r.alter_deferrability = has(f, 16);
+    r.alter_enforceability = has(f, 17);
+    r.pos = num<uint32_t>(f, 40, 0);
+    return r;
+}
+inline std::vector<ast::FkDef> fks_value(logos::writ::ArrayRef a)
+{
+    std::vector<ast::FkDef> r;
+    r.reserve(size_t(a.size()));
+    for (size_t i = 0; i < size_t(a.size()); i++) r.push_back(fk_value(at(a, i)));
+    return r;
+}
+inline std::shared_ptr<ast::PartSpecDef> part_spec_value(Map p, const std::shared_ptr<const void>& doc)
+{
+    auto r = std::make_shared<ast::PartSpecDef>();
+    r->strategy = std::string(str(p, 1));
+    r->pos = num<uint32_t>(p, 40, 0);
+    const auto ks = seq(p, 2);
+    for (size_t i = 0; i < size_t(ks.size()); i++) {
+        const Map k = at(ks, i);
+        ast::PartKeyDef d;
+        d.col = std::string(str(k, 1));
+        d.expr = ExprH::l2(doc, held(k, 2).ref());
+        d.collation = std::string(str(k, 3));
+        d.opclass = std::string(str(k, 4));
+        d.pos = num<uint32_t>(k, 40, 0);
+        r->keys.push_back(std::move(d));
+    }
+    return r;
+}
+inline std::shared_ptr<ast::PartBoundDef> part_bound_value(Map b, const std::shared_ptr<const void>& doc)
+{
+    auto r = std::make_shared<ast::PartBoundDef>();
+    r->kind = char(num<uint8_t>(b, 1, 0));
+    r->pos = num<uint32_t>(b, 40, 0);
+    r->values = exprs_value(seq(b, 2), doc);
+    r->lower = exprs_value(seq(b, 3), doc);
+    r->upper = exprs_value(seq(b, 4), doc);
+    const auto hs = seq(b, 5);
+    for (size_t i = 0; i < size_t(hs.size()); i++) {
+        const Map h = at(hs, i);
+        r->hash.emplace_back(std::string(str(h, 1)), std::make_pair(num<int64_t>(h, 2, 0), ast::Pos(num<uint32_t>(h, 3, 0))));
+        r->hash_text.emplace_back(str(h, 4));
+    }
+    return r;
+}
+}   // namespace l2
+
+// M4 B5g2: CREATE TABLE, its AS, PARTITION OF and MATERIALIZED VIEW forms (lib/ir/l3.logos's
+// TableStmt); its query the Stmt's (`query`). The accessors are the ast::Stmt fields they
+// replace; lists come by value (expressions keeping the item's document): keep them in a
+// local.
+class CreateTableRef {
+public:
+    CreateTableRef(const ast::Stmt& s) noexcept: m_(s.item.m), doc_(&s.item.doc) {}   // implicit: a statement's reading
+    void operator&() const = delete("a CreateTableRef is read, not kept");
+
+    TextRef name() const noexcept { return l2::str(m_, 1); }
+    TextRef schema() const noexcept { return l2::str(m_, 2); }
+    ast::Pos name_pos() const noexcept { return l2::num<uint32_t>(m_, 3, 0); }
+    bool if_not_exists() const noexcept { return l2::has(m_, 4); }
+    bool temp() const noexcept { return l2::has(m_, 5); }
+    bool unlogged() const noexcept { return l2::has(m_, 6); }
+    char on_commit() const noexcept { return char(l2::num<uint8_t>(m_, 7, 0)); }
+    std::vector<std::pair<std::string, std::string>> reloptions() const { mine(); return l2::params_value(l2::seq(m_, 8)); }
+    ast::Pos reloptions_pos() const noexcept { return l2::num<uint32_t>(m_, 9, 0); }
+    std::vector<std::string> names() const { return NameRefs(l2::seq(m_, 10)).strings(); }
+    TextRef exec_name() const noexcept { return l2::str(m_, 11); }
+    std::vector<ExprH> args() const { mine(); return l2::exprs_value(l2::seq(m_, 12), *doc_); }
+    bool no_data() const noexcept { return l2::has(m_, 13); }
+    bool matview() const noexcept { return l2::has(m_, 14); }
+    std::shared_ptr<ast::PartSpecDef> part_spec() const
+    {
+        return l2::has(m_, 15) ? l2::part_spec_value(l2::child(m_, 15), *doc_) : nullptr;
+    }
+    bool has_part_bound() const noexcept { return l2::has(m_, 19); }   // PARTITION OF
+    TextRef part_parent_schema() const noexcept { return l2::str(m_, 16); }
+    TextRef part_parent() const noexcept { return l2::str(m_, 17); }
+    ast::Pos part_parent_pos() const noexcept { return l2::num<uint32_t>(m_, 18, 0); }
+    std::shared_ptr<ast::PartBoundDef> part_bound() const
+    {
+        return l2::has(m_, 19) ? l2::part_bound_value(l2::child(m_, 19), *doc_) : nullptr;
+    }
+    std::vector<ast::ColumnDef> columns() const { mine(); return l2::columns_value(l2::seq(m_, 20), *doc_); }
+    std::vector<ast::TableLike> likes() const
+    {
+        mine();
+        const auto a = l2::seq(m_, 21);
+        std::vector<ast::TableLike> r;
+        for (size_t i = 0; i < size_t(a.size()); i++) r.push_back(l2::like_value(l2::at(a, i)));
+        return r;
+    }
+    // The unique keys (the primary key first when has_pk), their names (empty: the
+    // default) and INCLUDE columns (empty: none), parallel.
+    std::vector<std::vector<std::string>> unique_keys() const { return key_part(22, 2); }
+    std::vector<std::string> key_names() const
+    {
+        mine();
+        const auto a = l2::seq(m_, 22);
+        std::vector<std::string> r;
+        for (size_t i = 0; i < size_t(a.size()); i++) r.emplace_back(l2::str(l2::at(a, i), 1));
+        return r;
+    }
+    std::vector<std::vector<std::string>> key_includes() const { return key_part(22, 3); }
+    std::vector<std::pair<std::string, std::vector<std::string>>> dup_keys() const
+    {
+        mine();
+        const auto a = l2::seq(m_, 23);
+        std::vector<std::pair<std::string, std::vector<std::string>>> r;
+        for (size_t i = 0; i < size_t(a.size()); i++) {
+            r.emplace_back(std::string(l2::str(l2::at(a, i), 1)), NameRefs(l2::seq(l2::at(a, i), 2)).strings());
+        }
+        return r;
+    }
+    std::vector<std::vector<std::string>> dup_key_includes() const { return key_part(23, 3); }
+    std::vector<ast::FkDef> fkeys() const { mine(); return l2::fks_value(l2::seq(m_, 24)); }
+    std::vector<ast::CheckDef> checks() const { mine(); return l2::checks_value(l2::seq(m_, 25), *doc_); }
+    bool has_pk() const noexcept { return l2::has(m_, 26); }
+    bool multiple_pk() const noexcept { return l2::has(m_, 27); }
+    ast::Pos multiple_pk_pos() const noexcept { return l2::num<uint32_t>(m_, 28, 0); }
+
+private:
+    void mine() const noexcept { assert(m_.schema_type_code() == l2::code::TableStmt && "a CreateTableRef reads a TableStmt item"); }
+    std::vector<std::vector<std::string>> key_part(uint8_t list, uint8_t k) const
+    {
+        mine();
+        const auto a = l2::seq(m_, list);
+        std::vector<std::vector<std::string>> r(size_t(a.size()));
+        for (size_t i = 0; i < r.size(); i++) r[i] = NameRefs(l2::seq(l2::at(a, i), k)).strings();
+        return r;
+    }
+    l2::Map m_;
+    const std::shared_ptr<const void>* doc_;   // the statement's item's: its expressions keep it
 };
 
 }   // namespace memoria::sql

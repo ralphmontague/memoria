@@ -771,6 +771,38 @@ private:
             s->fetch = {};
             return;
         }
+        if (s->kind == SK::create_table) {   // B5g2: its query stays (B6)
+            auto u = w_.table_stmt(*s);
+            if (!u) std::terminate();   // out of memory
+            s->item = StmtH{u->idl_map_.borrow(), w_.document()};
+            s->name.clear();
+            s->schema.clear();
+            s->name_pos = {};
+            s->if_not_exists = s->temp = s->unlogged = s->no_data = s->matview = false;
+            s->has_pk = s->multiple_pk = false;
+            s->multiple_pk_pos = {};
+            s->on_commit = {};
+            s->reloptions.clear();
+            s->reloptions_pos = {};
+            s->names.clear();
+            s->exec_name.clear();
+            s->args.clear();
+            s->part_spec = nullptr;
+            s->part_parent_schema.clear();
+            s->part_parent.clear();
+            s->part_parent_pos = {};
+            s->part_bound = nullptr;
+            s->columns.clear();
+            s->likes.clear();
+            s->unique_keys.clear();
+            s->key_names.clear();
+            s->key_includes.clear();
+            s->dup_keys.clear();
+            s->dup_key_includes.clear();
+            s->fkeys.clear();
+            s->checks.clear();
+            return;
+        }
         if (s->kind == SK::create_view) {   // B5g1: its query stays (B6)
             auto u = w_.view_stmt(*s);
             if (!u) std::terminate();   // out of memory

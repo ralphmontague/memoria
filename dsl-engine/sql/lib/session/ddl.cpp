@@ -117,18 +117,21 @@ Expected<void> schema_elements_run(Prepared& p, Ctx& ctx, const std::string& sch
                 break;
             }
             case SK::create_table: {
-                LOGOS_TRY_VOID(place(x->schema, x->temp));
-                // Its foreign keys out, each an ALTER TABLE ADD of its own.
-                for (const auto& d: x->fkeys) {
+                // B5g2: an L2 item, its schema checked only (as a sequence's); its foreign
+                // keys out, each an ALTER TABLE ADD of its own, run_create_table told to
+                // make none (fkeys_later).
+                const CreateTableRef xt(*x);
+                std::string at(xt.schema());
+                LOGOS_TRY_VOID(place(at, xt.temp()));
+                for (const auto& d: xt.fkeys()) {
                     auto a = std::make_shared<Stmt>();
                     a->kind = SK::alter_table;
                     a->alter_op = "add_constraint";
-                    a->schema = x->schema;
-                    a->name = x->name;
+                    a->schema = at;
+                    a->name = std::string(xt.name());
                     a->fkeys = {d};
                     by_kind[6].push_back(a);
                 }
-                x->fkeys.clear();
                 by_kind[1].push_back(x);
                 break;
             }
@@ -157,7 +160,9 @@ Expected<void> schema_elements_run(Prepared& p, Ctx& ctx, const std::string& sch
     for (const auto& group: by_kind) {
         for (const auto& x: group) {
             p.stmt = x;
+            p.fkeys_later = x->kind == SK::create_table;
             r = run_ddl(p, ctx);
+            p.fkeys_later = false;
             if (!r) break;
         }
         if (!r) break;
@@ -253,8 +258,11 @@ Expected<void> run_create_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
 {
     [[maybe_unused]] auto& st = *p.engine->st;
     [[maybe_unused]] const Stmt& s = *p.stmt;
+    const CreateTableRef ts(s);   // B5g2
+    const auto ts_reloptions = ts.reloptions();
+    const auto ts_likes = ts.likes();
     {
-        auto opts = s.reloptions;   // G10: checked; kept as pg_class's (H-R7), they change nothing here
+        auto opts = ts_reloptions;   // G10: checked; kept as pg_class's (H-R7), they change nothing here
         // H-R7: oids (transformCreateStmt's interpretOidsOption): false
         // dropped, true refused.
         for (auto it = opts.begin(); it != opts.end();) {
@@ -269,27 +277,31 @@ Expected<void> run_create_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
             }
             it = opts.erase(it);
         }
-        if (s.part_spec && !opts.empty()) {   // P1b: partitioned_table_reloptions
+        if (ts.part_spec() && !opts.empty()) {   // P1b: partitioned_table_reloptions
             return sql_error_detail_hint("42809", "cannot specify storage parameters for a partitioned table", "",
                                          "Specify storage parameters for its leaf partitions instead.");
         }
         LOGOS_TRY_VOID(check_reloptions(opts, 't'));
     }
-    LOGOS_TRY(uint64_t schema, creation_schema(st, s, s.temp));
-    if (name_taken(st, schema, s.name)) {
-        if (s.if_not_exists) {
-            notice(p, "42P07", std::format("relation \"{}\" already exists, skipping", s.name));
-            if (s.query || !s.exec_name.empty()) p.tag_override = s.matview ? "CREATE MATERIALIZED VIEW" : "CREATE TABLE AS";   // PostgreSQL's tag of one skipped
+    LOGOS_TRY(uint64_t schema, creation_schema(st, ts, ts.temp()));
+    if (name_taken(st, schema, ts.name())) {
+        if (ts.if_not_exists()) {
+            notice(p, "42P07", std::format("relation \"{}\" already exists, skipping", ts.name()));
+            if (s.query || !ts.exec_name().empty()) p.tag_override = ts.matview() ? "CREATE MATERIALIZED VIEW" : "CREATE TABLE AS";   // PostgreSQL's tag of one skipped
             return {};
         }
-        return sql_error("42P07", std::format("relation \"{}\" already exists", s.name));
+        return sql_error("42P07", std::format("relation \"{}\" already exists", ts.name()));
     }
-    if (s.query || !s.exec_name.empty()) return create_table_as(p, ctx);
-    if (s.part_bound) return create_partition(p, ctx, schema);   // P1b
+    if (s.query || !ts.exec_name().empty()) return create_table_as(p, ctx);
+    if (ts.part_bound()) return create_partition(p, ctx, schema);   // P1b
     StmtP expanded;
-    if (!s.likes.empty()) {
+    if (!ts_likes.empty()) {
         LOGOS_TRY(expanded, expand_like(st, s));
-        expanded->multiple_pk_pos = {};   // a position in the text written out (PostgreSQL: none)
+        // B5g2: two primary keys refused here: the second's place is in the text written
+        // out (PostgreSQL: none).
+        if (ts.multiple_pk() || CreateTableRef(*expanded).multiple_pk()) {
+            return sql_error("42P16", std::format("multiple primary keys for table \"{}\" are not allowed", ts.name()));
+        }
     }
     {
         // A NULL default is dropped (default_of), PostgreSQL's after its
@@ -297,7 +309,7 @@ Expected<void> run_create_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
         TextPool pool;
         std::vector<SqlType> pts;
         Binder b(st, pool, pts);
-        for (const auto& c: (expanded ? *expanded : s).columns) {
+        for (const auto& c: CreateTableRef(expanded ? *expanded : s).columns()) {
             if (!c.default_ || default_of(c.default_)) continue;
             LOGOS_TRY(SqlType type, type_named(c.type, &st.catalog()));
             type = unmodified(type);
@@ -312,7 +324,7 @@ Expected<void> run_create_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
     // numbers an unnamed key's (t_a_key1); the name here is made from
     // the table's SQL again at each load, so it is refused.
     for (const auto& u: t->uniques) {
-        if (u.name == s.name || name_taken(st, schema, u.name)) {
+        if (u.name == ts.name() || name_taken(st, schema, u.name)) {
             return sql_error("42P07", std::format("relation \"{}\" already exists", u.name));
         }
     }
@@ -320,15 +332,15 @@ Expected<void> run_create_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
     // by the columns once the table is made (SQ2).
     std::vector<std::pair<size_t, std::string>> serials;
     {
-        const auto& src = expanded ? *expanded : s;
-        for (size_t i = 0; i < src.columns.size(); i++) {
+        const auto src_columns = CreateTableRef(expanded ? *expanded : s).columns();   // B5g2
+        for (size_t i = 0; i < src_columns.size(); i++) {
             // An identity column's (SQ3): of its type, its options.
             const bool identity = t->cols[i].identity;
-            const auto type = identity ? std::optional<TypeId>(t->cols[i].type.id) : serial_type(src.columns[i].type.name);
+            const auto type = identity ? std::optional<TypeId>(t->cols[i].type.id) : serial_type(src_columns[i].type.name);
             if (!type) continue;
             LOGOS_TRY(auto key, make_serial_sequence(st, schema, t->name, t->cols[i].name, *type, [&](const std::string& n) {
                 return n == t->name || std::ranges::any_of(t->uniques, [&](const UniqueKey& u) { return u.name == n; });
-            }, src.columns[i].identity_opts));
+            }, src_columns[i].identity_opts));
             t->cols[i].default_ = serial_default(st, *st.catalog().sequence(key));
             serials.emplace_back(i, std::move(key));
         }
@@ -344,7 +356,7 @@ Expected<void> run_create_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
     (void)checks;
     unqualify_checks(*t);
     if (t->part_spec) {   // P1b
-        if (s.unlogged) return sql_error("0A000", "partitioned tables cannot be unlogged");
+        if (ts.unlogged()) return sql_error("0A000", "partitioned tables cannot be unlogged");
         LOGOS_TRY_VOID(check_part_spec(st, *t, *t->part_spec));
         for (const auto& u: t->uniques) {
             LOGOS_TRY_VOID(check_part_unique(st, *t, t->part_spec.get(), u.cols, u.primary ? "PRIMARY KEY" : "UNIQUE"));
@@ -367,7 +379,9 @@ Expected<void> run_create_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
     p.engine->created_in[t->oid] = p.engine->current_sub();
     keep_on_commit(st, s, *t);
     // FK1: its foreign keys, the table made (one may reference it).
-    LOGOS_TRY_VOID(create_fkeys(st, rel_key(t->schema, t->name), s.fkeys, false, ctx));
+    if (!p.fkeys_later) {   // B5g2: CREATE SCHEMA's adds them after, by ALTER TABLE
+        LOGOS_TRY_VOID(create_fkeys(st, rel_key(t->schema, t->name), ts.fkeys(), false, ctx));
+    }
     for (const auto& c: t->cols) {
         if (!c.default_) continue;
         if (expr_has_subquery(*c.default_)) return sql_error("0A000", "cannot use subquery in DEFAULT expression");
@@ -379,7 +393,7 @@ Expected<void> run_create_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
     }
     // LIKE ... INCLUDING INDEXES: the tables' other indexes too, named as
     // CREATE INDEX names them (Q-R25: only the keys were copied).
-    for (const auto& l: s.likes) {
+    for (const auto& l: ts_likes) {
         if (!(l.including & ast::LikeIndexes)) continue;
         const auto src_key = st.catalog().resolve(l.schema, l.name);
         auto src = st.catalog().table(src_key);

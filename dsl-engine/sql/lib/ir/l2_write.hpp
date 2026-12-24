@@ -1109,6 +1109,203 @@ public:
         return x;
     }
 
+    // M4 B5g2: a table's parts as written, which CREATE TABLE and ALTER TABLE share.
+    std::optional<l2w::KeySpec> key_spec(const std::string& name, const std::vector<std::string>& cols, const std::vector<std::string>* include)
+    {
+        L2_LET(x, l2w::KeySpec::make(doc_->ctr));
+        if (!name.empty()) { L2_TRY(x.set_name(std::string_view(name))); }
+        L2_LET(cs, names(cols));
+        L2_TRY(x.set_cols(cs));
+        if (include && !include->empty()) {
+            L2_LET(is, names(*include));
+            L2_TRY(x.set_include(is));
+        }
+        return x;
+    }
+    std::optional<l2w::LikeSpec> like_spec(const ast::TableLike& l)
+    {
+        L2_LET(x, l2w::LikeSpec::make(doc_->ctr));
+        if (!l.schema.empty()) { L2_TRY(x.set_schema_name(std::string_view(l.schema))); }
+        if (!l.name.empty()) { L2_TRY(x.set_name(std::string_view(l.name))); }
+        if (l.at) { L2_TRY(x.set_at(uint32_t(l.at))); }
+        if (l.including) { L2_TRY(x.set_including(l.including)); }
+        if (!l.bad_option.empty()) { L2_TRY(x.set_bad_option(std::string_view(l.bad_option))); }
+        if (l.bad_pos) { L2_TRY(x.set_bad_pos(uint32_t(l.bad_pos))); }
+        if (l.pos) { L2_TRY(x.set_pos(uint32_t(l.pos))); }
+        return x;
+    }
+    std::optional<l2w::FkSpec> fk_spec(const ast::FkDef& f)
+    {
+        L2_LET(x, l2w::FkSpec::make(doc_->ctr));
+        auto strs = [&](const std::vector<std::string>& xs, auto set) -> bool {
+            if (xs.empty()) return true;
+            auto ns = names(xs);
+            return ns && bool((x.*set)(*ns));
+        };
+        auto flag = [&](bool b, auto set) -> bool { return !b || bool((x.*set)(uint8_t(1))); };
+        if (!f.name.empty()) { L2_TRY(x.set_name(std::string_view(f.name))); }
+        L2_TRY(strs(f.cols, &l2w::FkSpec::set_cols));
+        if (!f.schema.empty()) { L2_TRY(x.set_schema_name(std::string_view(f.schema))); }
+        if (!f.table.empty()) { L2_TRY(x.set_table(std::string_view(f.table))); }
+        L2_TRY(strs(f.parent_cols, &l2w::FkSpec::set_parent_cols));
+        L2_TRY(x.set_match_kind(uint8_t(f.match)));
+        L2_TRY(x.set_on_delete(uint8_t(f.on_delete)));
+        L2_TRY(x.set_on_update(uint8_t(f.on_update)));
+        L2_TRY(strs(f.delete_set_cols, &l2w::FkSpec::set_delete_set_cols));
+        L2_TRY(flag(f.update_set_cols, &l2w::FkSpec::set_update_set_cols));
+        L2_TRY(flag(f.deferrable, &l2w::FkSpec::set_deferrable));
+        L2_TRY(flag(f.deferred, &l2w::FkSpec::set_deferred));
+        L2_TRY(flag(f.not_deferrable, &l2w::FkSpec::set_not_deferrable));
+        L2_TRY(flag(f.not_valid, &l2w::FkSpec::set_not_valid));
+        L2_TRY(flag(f.not_enforced, &l2w::FkSpec::set_not_enforced));
+        L2_TRY(flag(f.alter_deferrability, &l2w::FkSpec::set_alter_deferrability));
+        L2_TRY(flag(f.alter_enforceability, &l2w::FkSpec::set_alter_enforceability));
+        if (f.pos) { L2_TRY(x.set_pos(uint32_t(f.pos))); }
+        return x;
+    }
+    std::optional<l2w::PartBySpec> part_by_spec(const ast::PartSpecDef& p)
+    {
+        logos::writ::WritCtr& d = doc_->ctr;
+        L2_LET(x, l2w::PartBySpec::make(d));
+        if (!p.strategy.empty()) { L2_TRY(x.set_strategy(std::string_view(p.strategy))); }
+        if (p.pos) { L2_TRY(x.set_pos(uint32_t(p.pos))); }
+        L2_LET(ks, logos::idl::Seq<l2w::PartKeySpec>::make(d, std::max<size_t>(1, p.keys.size())));
+        for (const auto& k: p.keys) {
+            L2_LET(y, l2w::PartKeySpec::make(d));
+            if (!k.col.empty()) { L2_TRY(y.set_col(std::string_view(k.col))); }
+            L2_TRY(opt(y.idl_map_, 2, k.expr));
+            if (!k.collation.empty()) { L2_TRY(y.set_collation(std::string_view(k.collation))); }
+            if (!k.opclass.empty()) { L2_TRY(y.set_opclass(std::string_view(k.opclass))); }
+            if (k.pos) { L2_TRY(y.set_pos(uint32_t(k.pos))); }
+            L2_TRY(ks.push_back(y));
+        }
+        L2_TRY(x.set_keys(ks));
+        return x;
+    }
+    std::optional<l2w::BoundSpec> bound_spec(const ast::PartBoundDef& b)
+    {
+        logos::writ::WritCtr& d = doc_->ctr;
+        L2_LET(x, l2w::BoundSpec::make(d));
+        L2_TRY(x.set_kind(uint8_t(b.kind)));
+        if (b.pos) { L2_TRY(x.set_pos(uint32_t(b.pos))); }
+        if (!b.values.empty()) { L2_TRY(list(x.idl_map_, 2, b.values, 0)); }
+        if (!b.lower.empty()) { L2_TRY(list(x.idl_map_, 3, b.lower, 0)); }
+        if (!b.upper.empty()) { L2_TRY(list(x.idl_map_, 4, b.upper, 0)); }
+        if (!b.hash.empty()) {
+            L2_LET(hs, logos::idl::Seq<l2w::HashItem>::make(d, b.hash.size()));
+            for (size_t i = 0; i < b.hash.size(); i++) {
+                L2_LET(y, l2w::HashItem::make(d));
+                L2_TRY(y.set_name(std::string_view(b.hash[i].first)));
+                L2_TRY(y.set_value(b.hash[i].second.first));
+                if (b.hash[i].second.second) { L2_TRY(y.set_at(uint32_t(b.hash[i].second.second))); }
+                if (i < b.hash_text.size()) { L2_TRY(y.set_text(std::string_view(b.hash_text[i]))); }
+                L2_TRY(hs.push_back(y));
+            }
+            L2_TRY(x.set_hash(hs));
+        }
+        return x;
+    }
+
+    // M4 B5g2: CREATE TABLE as written (its AS, PARTITION OF, MATERIALIZED VIEW forms), its
+    // query not (the Stmt's).
+    std::optional<l2w::TableStmt> table_stmt(const ast::Stmt& s)
+    {
+        logos::writ::WritCtr& d = doc_->ctr;
+        L2_LET(x, l2w::TableStmt::make(d));
+        auto flag = [&](bool b, auto set) -> bool { return !b || bool((x.*set)(uint8_t(1))); };
+        if (!s.name.empty()) { L2_TRY(x.set_name(std::string_view(s.name))); }
+        if (!s.schema.empty()) { L2_TRY(x.set_schema_name(std::string_view(s.schema))); }
+        if (s.name_pos) { L2_TRY(x.set_name_pos(uint32_t(s.name_pos))); }
+        L2_TRY(flag(s.if_not_exists, &l2w::TableStmt::set_if_not_exists));
+        L2_TRY(flag(s.temp, &l2w::TableStmt::set_temp));
+        L2_TRY(flag(s.unlogged, &l2w::TableStmt::set_unlogged));
+        if (s.on_commit) { L2_TRY(x.set_on_commit(uint8_t(s.on_commit))); }
+        if (!s.reloptions.empty()) {
+            L2_LET(ps, logos::idl::Seq<l2w::Param>::make(d, s.reloptions.size()));
+            for (const auto& [k, v]: s.reloptions) {
+                L2_LET(o, l2w::Param::make(d));
+                L2_TRY(o.set_name(k));
+                L2_TRY(o.set_value(v));
+                L2_TRY(ps.push_back(o));
+            }
+            L2_TRY(x.set_reloptions(ps));
+        }
+        if (s.reloptions_pos) { L2_TRY(x.set_reloptions_pos(uint32_t(s.reloptions_pos))); }
+        if (!s.names.empty()) {
+            L2_LET(ns, names(s.names));
+            L2_TRY(x.set_names(ns));
+        }
+        if (!s.exec_name.empty()) { L2_TRY(x.set_exec_name(std::string_view(s.exec_name))); }
+        if (!s.args.empty()) { L2_TRY(list(x.idl_map_, 12, s.args, 0)); }
+        L2_TRY(flag(s.no_data, &l2w::TableStmt::set_no_data));
+        L2_TRY(flag(s.matview, &l2w::TableStmt::set_matview));
+        if (s.part_spec) {
+            L2_LET(y, part_by_spec(*s.part_spec));
+            L2_TRY(x.set_part_spec(y));
+        }
+        if (!s.part_parent_schema.empty()) { L2_TRY(x.set_part_parent_schema(std::string_view(s.part_parent_schema))); }
+        if (!s.part_parent.empty()) { L2_TRY(x.set_part_parent(std::string_view(s.part_parent))); }
+        if (s.part_parent_pos) { L2_TRY(x.set_part_parent_pos(uint32_t(s.part_parent_pos))); }
+        if (s.part_bound) {
+            L2_LET(y, bound_spec(*s.part_bound));
+            L2_TRY(x.set_part_bound(y));
+        }
+        if (!s.columns.empty()) {
+            L2_LET(cs, logos::idl::Seq<l2w::ColumnSpec>::make(d, s.columns.size()));
+            for (const auto& c: s.columns) {
+                L2_LET(y, column(c));
+                L2_TRY(cs.push_back(y));
+            }
+            L2_TRY(x.set_columns(cs));
+        }
+        if (!s.likes.empty()) {
+            L2_LET(ls, logos::idl::Seq<l2w::LikeSpec>::make(d, s.likes.size()));
+            for (const auto& l: s.likes) {
+                L2_LET(y, like_spec(l));
+                L2_TRY(ls.push_back(y));
+            }
+            L2_TRY(x.set_likes(ls));
+        }
+        if (!s.unique_keys.empty()) {
+            L2_LET(ks, logos::idl::Seq<l2w::KeySpec>::make(d, s.unique_keys.size()));
+            for (size_t k = 0; k < s.unique_keys.size(); k++) {
+                L2_LET(y, key_spec(k < s.key_names.size() ? s.key_names[k] : std::string(), s.unique_keys[k],
+                                   k < s.key_includes.size() ? &s.key_includes[k] : nullptr));
+                L2_TRY(ks.push_back(y));
+            }
+            L2_TRY(x.set_unique_keys(ks));
+        }
+        if (!s.dup_keys.empty()) {
+            L2_LET(ks, logos::idl::Seq<l2w::KeySpec>::make(d, s.dup_keys.size()));
+            for (size_t k = 0; k < s.dup_keys.size(); k++) {
+                L2_LET(y, key_spec(s.dup_keys[k].first, s.dup_keys[k].second, k < s.dup_key_includes.size() ? &s.dup_key_includes[k] : nullptr));
+                L2_TRY(ks.push_back(y));
+            }
+            L2_TRY(x.set_dup_keys(ks));
+        }
+        if (!s.fkeys.empty()) {
+            L2_LET(fs, logos::idl::Seq<l2w::FkSpec>::make(d, s.fkeys.size()));
+            for (const auto& f: s.fkeys) {
+                L2_LET(y, fk_spec(f));
+                L2_TRY(fs.push_back(y));
+            }
+            L2_TRY(x.set_fkeys(fs));
+        }
+        if (!s.checks.empty()) {
+            L2_LET(cs, logos::idl::Seq<l2w::CheckSpec>::make(d, s.checks.size()));
+            for (const auto& c: s.checks) {
+                L2_LET(y, check(c));
+                L2_TRY(cs.push_back(y));
+            }
+            L2_TRY(x.set_checks(cs));
+        }
+        L2_TRY(flag(s.has_pk, &l2w::TableStmt::set_has_pk));
+        L2_TRY(flag(s.multiple_pk, &l2w::TableStmt::set_multiple_pk));
+        if (s.multiple_pk_pos) { L2_TRY(x.set_multiple_pk_pos(uint32_t(s.multiple_pk_pos))); }
+        if (s.pos) { L2_TRY(x.set_pos(uint32_t(s.pos))); }
+        return x;
+    }
+
     // M4 B5g1: CREATE VIEW as written, its query not (the Stmt's).
     std::optional<l2w::ViewStmt> view_stmt(const ast::Stmt& s)
     {

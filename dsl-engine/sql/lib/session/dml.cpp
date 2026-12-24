@@ -3954,11 +3954,11 @@ Expected<uint64_t> creation_schema(Storage& st, const CreationName& s, bool temp
 }
 
 // A temporary table's ON COMMIT action kept by the session's schema.
-void keep_on_commit(Storage& st, const Stmt& s, const Table& t)
+void keep_on_commit(Storage& st, CreateTableRef s, const Table& t)
 {
-    if (s.on_commit != 'd' && s.on_commit != 'x') return;
+    if (s.on_commit() != 'd' && s.on_commit() != 'x') return;
     st.catalog().temp()->on_commit[rel_key(t.schema, t.name)] =
-        TempSchema::Action{s.on_commit == 'd' ? TempSchema::OnCommit::delete_rows : TempSchema::OnCommit::drop, t.oid};
+        TempSchema::Action{s.on_commit() == 'd' ? TempSchema::OnCommit::delete_rows : TempSchema::OnCommit::drop, t.oid};
 }
 }   // namespace session_impl
 

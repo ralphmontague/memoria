@@ -257,6 +257,14 @@ std::string part_spec_sql(const ast::PartSpecDef& spec)
 // load reads again) does not depend on the source.
 Expected<StmtP> expand_like(StoreAccess& st, const Stmt& s)
 {
+    const CreateTableRef ts(s);   // B5g2
+    const auto ts_columns = ts.columns();
+    const auto ts_likes = ts.likes();
+    const auto ts_unique_keys = ts.unique_keys();
+    const auto ts_key_names = ts.key_names();
+    const auto ts_key_includes = ts.key_includes();
+    const auto ts_checks = ts.checks();
+    const auto ts_part_spec = ts.part_spec();
     std::vector<std::string> elems;
     // An identity column's clause (SQ3): its options written again.
     auto identity_text = [](char kind, const std::string& opts) {
@@ -317,42 +325,38 @@ Expected<StmtP> expand_like(StoreAccess& st, const Stmt& s)
         }
         return {};
     };
-    for (size_t i = 0; i <= s.columns.size(); i++) {
-        for (const auto& l: s.likes) {
+    for (size_t i = 0; i <= ts_columns.size(); i++) {
+        for (const auto& l: ts_likes) {
             if (l.at == i) {
                 LOGOS_TRY_VOID(like(l));
             }
         }
-        if (i < s.columns.size()) {
-            LOGOS_TRY_VOID(own(s.columns[i]));
+        if (i < ts_columns.size()) {
+            LOGOS_TRY_VOID(own(ts_columns[i]));
         }
     }
-    for (size_t k = 0; k < s.unique_keys.size(); k++) {
+    for (size_t k = 0; k < ts_unique_keys.size(); k++) {
         std::string cols;
-        for (const auto& c: s.unique_keys[k]) cols += (cols.empty() ? "" : ", ") + sql_ident(c);
-        const std::string name = k < s.key_names.size() && !s.key_names[k].empty() ? "CONSTRAINT " + sql_ident(s.key_names[k]) + " " : "";
-        elems.push_back(std::format("{}{} ({}){}", name, s.has_pk && k == 0 ? "PRIMARY KEY" : "UNIQUE", cols,
-                                    key_include(s, k) ? include_sql(*key_include(s, k)) : std::string()));
+        for (const auto& c: ts_unique_keys[k]) cols += (cols.empty() ? "" : ", ") + sql_ident(c);
+        const std::string name = k < ts_key_names.size() && !ts_key_names[k].empty() ? "CONSTRAINT " + sql_ident(ts_key_names[k]) + " " : "";
+        elems.push_back(std::format("{}{} ({}){}", name, ts.has_pk() && k == 0 ? "PRIMARY KEY" : "UNIQUE", cols,
+                                    key_include(ts_key_includes, k) ? include_sql(*key_include(ts_key_includes, k)) : std::string()));
     }
-    for (const auto& c: s.checks) {
+    for (const auto& c: ts_checks) {
         elems.push_back(std::format("{}CHECK ({})", c.name.empty() ? "" : "CONSTRAINT " + sql_ident(c.name) + " ", expr_text(*c.expr)));
     }
-    std::string sql = "CREATE TABLE " + sql_ident(s.name) + " (";
+    std::string sql = "CREATE TABLE " + sql_ident(ts.name()) + " (";
     for (size_t i = 0; i < elems.size(); i++) sql += (i ? ", " : "") + elems[i];
     sql += ")";
-    if (s.part_spec) sql += part_spec_sql(*s.part_spec);   // P1c2a: (LIKE t) PARTITION BY ...
+    if (ts_part_spec) sql += part_spec_sql(*ts_part_spec);   // P1c2a: (LIKE t) PARTITION BY ...
     LOGOS_TRY(auto parsed, parse_sql(sql));
     if (parsed.size() != 1 || parsed[0]->kind != SK::create_table) {
         return sql_error("XX000", std::format("CREATE TABLE ... LIKE written out wrongly: {}", sql));
     }
+    // B5g2: an L2 item; its caller reads the rest (schema, TEMP, ON COMMIT, two primary
+    // keys) from the statement written.
     auto r = parsed[0];
     r->text = sql;
-    r->schema = s.schema;
-    r->temp = s.temp;
-    r->on_commit = s.on_commit;
-    r->if_not_exists = s.if_not_exists;
-    r->name_pos = s.name_pos;
-    r->multiple_pk = r->multiple_pk || s.multiple_pk;
     return r;
 }
 
@@ -433,6 +437,10 @@ Expected<void> pattern_opclass_ok(std::string_view opclass, SqlType type)
 const std::vector<std::string>* key_include(const Stmt& s, size_t k)
 {
     return k < s.key_includes.size() && !s.key_includes[k].empty() ? &s.key_includes[k] : nullptr;
+}
+const std::vector<std::string>* key_include(const std::vector<std::vector<std::string>>& includes, size_t k)   // B5g2
+{
+    return k < includes.size() && !includes[k].empty() ? &includes[k] : nullptr;
 }
 
 }   // namespace ddl_impl
@@ -1015,19 +1023,27 @@ std::string include_sql(const Table& t, const std::vector<int>& cols)
 
 Expected<std::shared_ptr<Table>> table_of(const Stmt& s, const TypeScope* scope)
 {
-    if (s.columns.size() > MaxColumns) {
+    const CreateTableRef ts(s);   // B5g2
+    const auto ts_columns = ts.columns();
+    const auto ts_part_spec = ts.part_spec();
+    const auto ts_reloptions = ts.reloptions();
+    const auto ts_unique_keys = ts.unique_keys();
+    const auto ts_key_names = ts.key_names();
+    const auto ts_key_includes = ts.key_includes();
+    const auto ts_checks = ts.checks();
+    if (ts_columns.size() > MaxColumns) {
         return sql_error("54011", std::format("tables can have at most {} columns", MaxColumns));
     }
     auto t = std::make_shared<Table>();
-    t->name = s.name;
+    t->name = ts.name();
     t->sql = s.text;
-    t->unlogged = s.unlogged;   // H-R8
-    t->part_spec = s.part_spec;   // P1b
-    for (const auto& [n, v]: s.reloptions) {   // H-R7 (WITH (oids = false) not kept)
+    t->unlogged = ts.unlogged();   // H-R8
+    t->part_spec = ts_part_spec;   // P1b
+    for (const auto& [n, v]: ts_reloptions) {   // H-R7 (WITH (oids = false) not kept)
         // toast.*: its TOAST table's (none here), not the table's.
         if (n != "oids" && !n.starts_with("toast.")) t->reloptions.emplace_back(n, v.empty() ? std::string("true") : v);
     }
-    for (const auto& c: s.columns) {
+    for (const auto& c: ts_columns) {
         if (t->find(c.name) >= 0) {
             return sql_error("42701", std::format("column \"{}\" specified more than once", c.name));
         }
@@ -1035,7 +1051,7 @@ Expected<std::shared_ptr<Table>> table_of(const Stmt& s, const TypeScope* scope)
         // the CREATE makes (a load: the sequence's link, SQ2).
         const auto serial = serial_type(c.type.name);
         if (serial && c.default_) {
-            return sql_error("42601", std::format("multiple default values specified for column \"{}\" of table \"{}\"", c.name, s.name));
+            return sql_error("42601", std::format("multiple default values specified for column \"{}\" of table \"{}\"", c.name, ts.name()));
         }
         LOGOS_TRY(auto type, serial ? Expected<SqlType>(SqlType{*serial}) : type_named(c.type, scope));
         LOGOS_TRY_VOID(storable(c.name, type));
@@ -1046,31 +1062,31 @@ Expected<std::shared_ptr<Table>> table_of(const Stmt& s, const TypeScope* scope)
         if (c.not_null && !c.nn_name.empty()) col.nn_name = c.nn_name;   // E3: CONSTRAINT name NOT NULL
         col.default_ = default_of(c.default_);
         column_domain(col, c.type, scope);
-        LOGOS_TRY_VOID(identity_column(col, c, s.name, bool(serial)));
+        LOGOS_TRY_VOID(identity_column(col, c, ts.name(), bool(serial)));
         if (col.generated) col.gen_seq = uint32_t(t->cols.size() + 1);
         t->cols.push_back(std::move(col));
     }
-    if (s.multiple_pk) {
-        const auto m = std::format("multiple primary keys for table \"{}\" are not allowed", s.name);
-        return s.multiple_pk_pos ? sql_error_at("42P16", m, s.multiple_pk_pos) : sql_error("42P16", m);
+    if (ts.multiple_pk()) {
+        const auto m = std::format("multiple primary keys for table \"{}\" are not allowed", ts.name());
+        return ts.multiple_pk_pos() ? sql_error_at("42P16", m, ts.multiple_pk_pos()) : sql_error("42P16", m);
     }
-    for (size_t k = 0; k < s.unique_keys.size(); k++) {
+    for (size_t k = 0; k < ts_unique_keys.size(); k++) {
         // Named past the table's own keys' names (from its SQL alone: the
         // same at each load).
-        LOGOS_TRY(auto u, table_key(*t, s.name, s.unique_keys[k], s.has_pk && k == 0,
-                                    k < s.key_names.size() ? s.key_names[k] : std::string(), [](const std::string&) { return false; },
-                                    key_include(s, k)));
+        LOGOS_TRY(auto u, table_key(*t, ts.name(), ts_unique_keys[k], ts.has_pk() && k == 0,
+                                    k < ts_key_names.size() ? ts_key_names[k] : std::string(), [](const std::string&) { return false; },
+                                    key_include(ts_key_includes, k)));
         t->uniques.push_back(std::move(u));
     }
     // CHECK constraints: an unnamed one is <table>_<column>_check when it
     // reads one column, else <table>_check, numbered when taken (PostgreSQL's
     // ChooseConstraintName).
-    for (const auto& c: s.checks) {
+    for (const auto& c: ts_checks) {
         std::string name = c.name;
         if (!name.empty() && constraint_named(*t, name)) {
-            return sql_error("42710", std::format("constraint \"{}\" for relation \"{}\" already exists", name, s.name));
+            return sql_error("42710", std::format("constraint \"{}\" for relation \"{}\" already exists", name, ts.name()));
         }
-        if (name.empty()) name = check_name(*t, s.name, *c.expr);
+        if (name.empty()) name = check_name(*t, ts.name(), *c.expr);
         t->checks.push_back(Table::Check{name, c.expr});
     }
     number_columns(*t);
@@ -1085,15 +1101,26 @@ Expected<std::shared_ptr<Table>> table_of(const Stmt& s, const TypeScope* scope)
 Expected<std::shared_ptr<Table>> partition_table_of(const Table& parent, const std::shared_ptr<const Stmt>& sp, const TypeScope*, const Table* old)
 {
     const Stmt& s = *sp;
+    const CreateTableRef ts(s);   // B5g2
+    const auto ts_part_spec = ts.part_spec();
+    const auto ts_part_bound = ts.part_bound();
+    const auto ts_reloptions = ts.reloptions();
+    const auto ts_columns = ts.columns();
+    const auto ts_unique_keys = ts.unique_keys();
+    const auto ts_dup_keys = ts.dup_keys();
+    const auto ts_key_names = ts.key_names();
+    const auto ts_key_includes = ts.key_includes();
+    const auto ts_dup_key_includes = ts.dup_key_includes();
+    const auto ts_checks = ts.checks();
     auto t = std::make_shared<Table>();
-    t->name = s.name;
+    t->name = ts.name();
     t->sql = s.text;
-    t->unlogged = s.unlogged;
-    t->part_spec = s.part_spec;
-    t->part_bound = s.part_bound;
+    t->unlogged = ts.unlogged();
+    t->part_spec = ts_part_spec;
+    t->part_bound = ts_part_bound;
     t->part_parent = parent.oid;
     t->part_stmt = sp;
-    for (const auto& [n, v]: s.reloptions) {
+    for (const auto& [n, v]: ts_reloptions) {
         if (n != "oids" && !n.starts_with("toast.")) t->reloptions.emplace_back(n, v.empty() ? std::string("true") : v);
     }
     t->cols = parent.cols;
@@ -1102,7 +1129,7 @@ Expected<std::shared_ptr<Table>> partition_table_of(const Table& parent, const s
         if (c.not_null && c.nn_name.empty()) c.nn_name = std::format("{}_{}_not_null", parent.name, c.name);
         c.own_nn = c.own_default = false;   // (S4d: its parent's own options, inherited, not its)
     }
-    for (const auto& cd: s.columns) {
+    for (const auto& cd: ts_columns) {
         // (One not the parent's: a column the parent's ALTER renamed, its
         // partitions' SQL rewritten next: each_partition_own. S4d: the column of
         // its attnum in the table before, its own options then the table's.)
@@ -1115,7 +1142,7 @@ Expected<std::shared_ptr<Table>> partition_table_of(const Table& parent, const s
         auto& col = t->cols[size_t(c)];
         if (cd.not_null) {
             col.not_null = true;
-            col.nn_name = cd.nn_name.empty() ? std::format("{}_{}_not_null", s.name, cd.name) : cd.nn_name;
+            col.nn_name = cd.nn_name.empty() ? std::format("{}_{}_not_null", ts.name(), cd.name) : cd.nn_name;
             col.own_nn = true;
         }
         if (cd.default_) {
@@ -1128,13 +1155,13 @@ Expected<std::shared_ptr<Table>> partition_table_of(const Table& parent, const s
     // P1c2b: its keys, its SQL's (each named; those attached to its parent's
     // linked by the catalog object). A column its parent's ALTER renamed (its
     // SQL rewritten next): the key of the name `old` has, by attnum.
-    if (s.multiple_pk) return sql_error("42P16", std::format("multiple primary keys for table \"{}\" are not allowed", s.name));
-    for (size_t k = 0; k < s.unique_keys.size() + s.dup_keys.size(); k++) {
-        const bool dup = k >= s.unique_keys.size();   // (a key of another's columns: its own)
-        const auto& kcols = dup ? s.dup_keys[k - s.unique_keys.size()].second : s.unique_keys[k];
+    if (ts.multiple_pk()) return sql_error("42P16", std::format("multiple primary keys for table \"{}\" are not allowed", ts.name()));
+    for (size_t k = 0; k < ts_unique_keys.size() + ts_dup_keys.size(); k++) {
+        const bool dup = k >= ts_unique_keys.size();   // (a key of another's columns: its own)
+        const auto& kcols = dup ? ts_dup_keys[k - ts_unique_keys.size()].second : ts_unique_keys[k];
         UniqueKey u;
-        u.name = dup ? s.dup_keys[k - s.unique_keys.size()].first : k < s.key_names.size() ? s.key_names[k] : std::string();
-        u.primary = s.has_pk && k == 0;
+        u.name = dup ? ts_dup_keys[k - ts_unique_keys.size()].first : k < ts_key_names.size() ? ts_key_names[k] : std::string();
+        u.primary = ts.has_pk() && k == 0;
         bool by_old = false;
         for (const auto& n: kcols) {
             const int c = t->find(n);
@@ -1161,8 +1188,8 @@ Expected<std::shared_ptr<Table>> partition_table_of(const Table& parent, const s
         (void)by_old;
         {
             // PB4: its INCLUDE columns; a renamed one by the old key's attnums.
-            const size_t dk = k - s.unique_keys.size();
-            const auto* inc = !dup ? key_include(s, k) : dk < s.dup_key_includes.size() && !s.dup_key_includes[dk].empty() ? &s.dup_key_includes[dk] : nullptr;
+            const size_t dk = k - ts_unique_keys.size();
+            const auto* inc = !dup ? key_include(ts_key_includes, k) : dk < ts_dup_key_includes.size() && !ts_dup_key_includes[dk].empty() ? &ts_dup_key_includes[dk] : nullptr;
             if (inc) {
                 for (size_t j = 0; j < inc->size(); j++) {
                     const int c = t->find((*inc)[j]);
@@ -1186,14 +1213,14 @@ Expected<std::shared_ptr<Table>> partition_table_of(const Table& parent, const s
             ColNames joined;
             for (int c: u.cols) joined.add(t->cols[size_t(c)].name);
             for (int c: u.include) joined.add(t->cols[size_t(c)].name);
-            u.name = object_name(s.name, u.primary ? std::string_view{} : std::string_view(joined), u.primary ? "pkey" : "key");
+            u.name = object_name(ts.name(), u.primary ? std::string_view{} : std::string_view(joined), u.primary ? "pkey" : "key");
         }
         if (u.primary) {
             for (int c: u.cols) {
                 auto& col = t->cols[size_t(c)];
                 if (col.not_null) continue;
                 col.not_null = true;
-                col.nn_name = std::format("{}_{}_not_null", s.name, col.name);
+                col.nn_name = std::format("{}_{}_not_null", ts.name(), col.name);
             }
         }
         t->uniques.push_back(std::move(u));
@@ -1204,7 +1231,7 @@ Expected<std::shared_ptr<Table>> partition_table_of(const Table& parent, const s
         k.inherited = 1;
         t->checks.push_back(std::move(k));
     }
-    for (const auto& c: s.checks) {
+    for (const auto& c: ts_checks) {
         if (auto it = std::ranges::find(t->checks, c.name, &Table::Check::name); it != t->checks.end()) {
             it->local = true;   // merged (MergeWithExistingConstraint)
             continue;
@@ -1594,13 +1621,14 @@ Expected<void> legacy_keys_of(const Table& parent, Table& t)
         k.primary = u.primary;
         ColNames joined;
         for (int c: u.cols) joined.add(t.cols[size_t(c)].name);
-        k.name = object_name(t.part_stmt ? t.part_stmt->name : t.name, u.primary ? std::string_view{} : std::string_view(joined), u.primary ? "pkey" : "key");
+        k.name = object_name(t.part_stmt ? std::string(CreateTableRef(*t.part_stmt).name()) : t.name, u.primary ? std::string_view{} : std::string_view(joined), u.primary ? "pkey" : "key");
         k.parent = u.name;
         k.made_inh = true;
         t.uniques.push_back(std::move(k));
     }
     if (!t.part_stmt) return {};
-    LOGOS_TRY(t.sql, partition_sql_own(t.sql, partition_own_sql(t.part_stmt->columns, t.part_stmt->checks, partition_keys_sql(t))));
+    const CreateTableRef ps(*t.part_stmt);   // B5g2
+    LOGOS_TRY(t.sql, partition_sql_own(t.sql, partition_own_sql(ps.columns(), ps.checks(), partition_keys_sql(t))));
     return {};
 }
 

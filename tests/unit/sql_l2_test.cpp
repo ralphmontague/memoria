@@ -214,6 +214,23 @@ struct Roots {
             exprs(IndexRef(s).index_exprs());
             expr(IndexRef(s).where());
         }
+        if (s.kind == ast::SK::create_table) {   // B5g2
+            const CreateTableRef t(s);
+            for (const auto& c: t.columns()) {
+                expr(c.default_);
+                expr(c.generated);
+            }
+            for (const auto& c: t.checks()) expr(c.expr);
+            exprs(t.args());
+            if (const auto ps = t.part_spec()) {
+                for (const auto& k: ps->keys) expr(k.expr);
+            }
+            if (const auto b = t.part_bound()) {
+                exprs(b->values);
+                exprs(b->lower);
+                exprs(b->upper);
+            }
+        }
         // An assignment's subscripts (SET a[i] = ...) are the statement's target, B4's
         // item: their bounds are expressions.
         for (const auto& r: s.col_subs) {
@@ -2315,4 +2332,157 @@ TEST_CASE("sql l2: B5g1, ViewRef reads a CREATE VIEW", "[sql][l2]")
     CHECK(sql.substr(v.query_at(), v.query_end() - v.query_at()) == "SELECT 1, 2");
     CHECK(v.name_pos() > 0);
     REQUIRE((*parsed)[0]->query);
+}
+
+// B5g2: CREATE TABLE (AS, PARTITION OF, MATERIALIZED VIEW) is a TableStmt item (its query the
+// Stmt's until B6); CreateTableRef reads it.
+static_assert(!Addressable<CreateTableRef>);
+
+TEST_CASE("sql l2: B5g2, every CREATE TABLE of the regression inputs a TableStmt item", "[sql][l2]")
+{
+    static_assert(l2::code::TableStmt == ir::l3::TableStmt::idl_code, "CreateTableRef's L2 code is lib/ir/l3.logos's");
+    size_t stmts = 0, columns = 0, keys = 0, fkeys = 0, checks = 0, likes = 0, partitions = 0, partitioned = 0, as = 0;
+    std::map<std::string, std::string> broken;
+    std::function<void(const ast::Stmt&, const std::string&)> check = [&](const ast::Stmt& s, const std::string& where) {
+        for (const auto& m: s.more) {
+            if (m) check(*m, where);   // CREATE SCHEMA's CREATE TABLE
+        }
+        if (s.kind != ast::SK::create_table) return;
+        stmts++;
+        if (!s.item || s.item.m.schema_type_code() != l2::code::TableStmt) {
+            broken.try_emplace("not an item", where);
+            return;
+        }
+        const CreateTableRef t(s);
+        const auto cs = t.columns();
+        columns += cs.size();
+        keys += t.unique_keys().size();
+        fkeys += t.fkeys().size();
+        checks += t.checks().size();
+        likes += t.likes().size();
+        partitioned += t.part_spec() ? 1 : 0;
+        as += s.query || !t.exec_name().empty() ? 1 : 0;
+        if (const auto b = t.part_bound()) {
+            partitions++;
+            if (!t.has_part_bound() || t.part_parent().empty()) broken.try_emplace("a bound without its parent", where);
+            if (b->kind == 'h' && b->hash.size() != b->hash_text.size()) broken.try_emplace("a hash bound's texts", where);
+        }
+        if (t.unique_keys().size() != t.key_names().size() || t.unique_keys().size() != t.key_includes().size()) {
+            broken.try_emplace("keys, names and INCLUDEs not parallel", where);
+        }
+        for (const auto& c: cs) {
+            if (c.name.empty()) broken.try_emplace("a column without its name", where);
+        }
+        if (!s.name.empty() || !s.schema.empty() || !s.columns.empty() || !s.unique_keys.empty() || !s.fkeys.empty() || !s.checks.empty()
+            || !s.likes.empty() || s.part_spec || s.part_bound || s.temp || s.matview || !s.reloptions.empty()) {
+            broken.try_emplace("AST fields kept", where);
+        }
+    };
+    for (const auto& f: std::filesystem::directory_iterator(MEMORIA_PGDIFF_INPUTS)) {
+        if (f.path().extension() != ".sql") continue;
+        std::ifstream in(f.path());
+        std::stringstream ss;
+        ss << in.rdbuf();
+        for (const auto& st: sql_corpus::statements(ss.str())) {
+            auto parsed = parse_sql(st);
+            if (!parsed) continue;
+            for (const auto& s: *parsed) {
+                if (s) check(*s, f.path().filename().string() + ": " + st);
+            }
+        }
+    }
+    std::string bad;
+    for (const auto& [why, st]: broken) bad += "\n  " + why + ": " + st.substr(0, 200);
+    INFO("broken:" << bad);
+    CHECK(broken.empty());
+    CHECK(stmts > 1000);
+    CHECK(fkeys > 20);
+    CHECK(likes > 5);
+    CHECK(partitions > 50);
+    CHECK(as > 20);
+    WARN("sql l2 B5g2: " << stmts << " CREATE TABLE (" << columns << " columns, " << keys << " keys, " << fkeys << " foreign keys, " << checks
+                         << " checks, " << likes << " LIKEs, " << partitioned << " partitioned, " << partitions << " partitions, " << as
+                         << " AS), every one a TableStmt item");
+}
+
+TEST_CASE("sql l2: B5g2, CreateTableRef reads a CREATE TABLE", "[sql][l2]")
+{
+    auto parsed = parse_sql("CREATE TEMP TABLE IF NOT EXISTS s.t (a int PRIMARY KEY, b text DEFAULT 'x' NOT NULL, "
+                            "c int REFERENCES p (id) ON DELETE CASCADE DEFERRABLE, LIKE l INCLUDING DEFAULTS, "
+                            "CONSTRAINT u UNIQUE (b) INCLUDE (c), CHECK (a > 0)) PARTITION BY RANGE (a, lower(b)) "
+                            "WITH (fillfactor = 70) ON COMMIT DELETE ROWS;\n"
+                            "CREATE TABLE q PARTITION OF t FOR VALUES FROM (1, MINVALUE) TO (10, MAXVALUE);\n"
+                            "CREATE TABLE h PARTITION OF t FOR VALUES WITH (MODULUS 4, REMAINDER 1);\n"
+                            "CREATE UNLOGGED TABLE x (k, v) AS SELECT 1, 2 WITH NO DATA;\n"
+                            "CREATE MATERIALIZED VIEW m AS SELECT 1;\n"
+                            "CREATE TABLE e AS EXECUTE pq(1, 'a')");
+    if (!parsed) FAIL(sql_message(parsed.error()));
+    REQUIRE(parsed->size() == 6);
+    const CreateTableRef t(*(*parsed)[0]);
+    CHECK(t.name() == "t");
+    CHECK(t.schema() == "s");
+    CHECK(t.temp());
+    CHECK(t.if_not_exists());
+    CHECK(t.on_commit() == 'd');
+    CHECK(t.name_pos() > 0);
+    const auto cs = t.columns();
+    REQUIRE(cs.size() == 3);
+    CHECK(cs[0].primary);
+    CHECK(cs[1].not_null);
+    REQUIRE(cs[1].default_);
+    CHECK(t.has_pk());
+    CHECK(t.unique_keys() == std::vector<std::vector<std::string>>{{"a"}, {"b"}});
+    CHECK(t.key_names() == std::vector<std::string>{"", "u"});
+    CHECK(t.key_includes() == std::vector<std::vector<std::string>>{{}, {"c"}});
+    const auto fs = t.fkeys();
+    REQUIRE(fs.size() == 1);
+    CHECK(fs[0].cols == std::vector<std::string>{"c"});
+    CHECK(fs[0].table == "p");
+    CHECK(fs[0].parent_cols == std::vector<std::string>{"id"});
+    CHECK(fs[0].on_delete == 'c');
+    CHECK(fs[0].on_update == 'a');
+    CHECK(fs[0].match == 's');
+    CHECK(fs[0].deferrable);
+    const auto ls = t.likes();
+    REQUIRE(ls.size() == 1);
+    CHECK(ls[0].name == "l");
+    CHECK(ls[0].at == 3);
+    CHECK(ls[0].including == ast::LikeDefaults);
+    REQUIRE(t.checks().size() == 1);
+    CHECK(t.checks()[0].expr);
+    const auto ps = t.part_spec();
+    REQUIRE(ps);
+    CHECK(ps->strategy == "range");
+    REQUIRE(ps->keys.size() == 2);
+    CHECK(ps->keys[0].col == "a");
+    CHECK(ps->keys[1].expr);
+    CHECK(t.reloptions() == std::vector<std::pair<std::string, std::string>>{{"fillfactor", "70"}});
+    CHECK(!t.has_part_bound());
+
+    const CreateTableRef q(*(*parsed)[1]);
+    CHECK(q.part_parent() == "t");
+    CHECK(q.part_parent_pos() > 0);
+    const auto qb = q.part_bound();
+    REQUIRE(qb);
+    CHECK(qb->kind == 'r');
+    CHECK(qb->lower.size() == 2);
+    CHECK(qb->upper.size() == 2);
+
+    const auto hb = CreateTableRef(*(*parsed)[2]).part_bound();
+    REQUIRE(hb);
+    CHECK(hb->kind == 'h');
+    REQUIRE(hb->hash.size() == 2);
+    CHECK(hb->hash[0].first == "modulus");
+    CHECK(hb->hash[0].second.first == 4);
+    CHECK(hb->hash_text == std::vector<std::string>{"4", "1"});
+
+    const CreateTableRef x(*(*parsed)[3]);
+    CHECK(x.unlogged());
+    CHECK(x.no_data());
+    CHECK(x.names() == std::vector<std::string>{"k", "v"});
+    CHECK((*parsed)[3]->query);
+    CHECK(CreateTableRef(*(*parsed)[4]).matview());
+    const CreateTableRef e(*(*parsed)[5]);
+    CHECK(e.exec_name() == "pq");
+    CHECK(e.args().size() == 2);
 }
