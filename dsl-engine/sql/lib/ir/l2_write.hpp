@@ -1109,6 +1109,96 @@ public:
         return x;
     }
 
+    // M4 B5f: CREATE INDEX as written.
+    std::optional<l2w::IndexStmt> index_stmt(const ast::Stmt& s)
+    {
+        logos::writ::WritCtr& d = doc_->ctr;
+        L2_LET(x, l2w::IndexStmt::make(d));
+        auto nums = [&](const auto& xs, auto set) -> bool {
+            if (xs.empty()) return true;
+            auto r = logos::idl::Seq<int64_t>::make(d, xs.size());
+            if (!r) return false;
+            for (auto v: xs) {
+                if (!r->push_back(int64_t(v))) return false;
+            }
+            return bool((x.*set)(*r));
+        };
+        auto params = [&](const std::vector<std::pair<std::string, std::string>>& ps) -> std::optional<logos::idl::Seq<l2w::Param>> {
+            L2_LET(r, logos::idl::Seq<l2w::Param>::make(d, std::max<size_t>(1, ps.size())));
+            for (const auto& [k, v]: ps) {
+                L2_LET(o, l2w::Param::make(d));
+                L2_TRY(o.set_name(k));
+                L2_TRY(o.set_value(v));
+                L2_TRY(r.push_back(o));
+            }
+            return r;
+        };
+        if (!s.name.empty()) { L2_TRY(x.set_name(std::string_view(s.name))); }
+        if (!s.table_schema.empty()) { L2_TRY(x.set_table_schema(std::string_view(s.table_schema))); }
+        if (!s.table.empty()) { L2_TRY(x.set_table(std::string_view(s.table))); }
+        if (!s.cols.empty()) {
+            L2_LET(ns, names(s.cols));
+            L2_TRY(x.set_cols(ns));
+        }
+        if (!s.opclasses.empty()) {
+            L2_LET(ns, names(s.opclasses));
+            L2_TRY(x.set_opclasses(ns));
+        }
+        if (!s.opclass_params.empty()) {
+            L2_LET(ls, logos::idl::Seq<l2w::ParamList>::make(d, s.opclass_params.size()));
+            for (const auto& ps: s.opclass_params) {
+                L2_LET(y, l2w::ParamList::make(d));
+                if (!ps.empty()) {
+                    L2_LET(r, params(ps));
+                    L2_TRY(y.set_params(r));
+                }
+                L2_TRY(ls.push_back(y));
+            }
+            L2_TRY(x.set_opclass_params(ls));
+        }
+        if (!s.index_exprs.empty()) {
+            std::vector<int64_t> at;
+            std::vector<ExprH> given;
+            for (size_t i = 0; i < s.index_exprs.size(); i++) {
+                if (s.index_exprs[i]) {
+                    at.push_back(int64_t(i));
+                    given.push_back(s.index_exprs[i]);
+                }
+            }
+            if (!at.empty()) {
+                L2_TRY(list(x.idl_map_, 7, given, 0));
+                L2_TRY(nums(at, &l2w::IndexStmt::set_expr_at));
+            }
+            L2_TRY(x.set_key_count(uint32_t(s.index_exprs.size())));
+        }
+        L2_TRY(nums(s.index_options, &l2w::IndexStmt::set_index_options));
+        L2_TRY(nums(s.index_pos, &l2w::IndexStmt::set_index_pos));
+        L2_TRY(nums(s.index_order_written, &l2w::IndexStmt::set_order_written));
+        if (!s.index_include.empty()) {
+            L2_LET(ns, names(s.index_include));
+            L2_TRY(x.set_include(ns));
+        }
+        L2_TRY(nums(s.index_include_pos, &l2w::IndexStmt::set_include_pos));
+        L2_TRY(nums(s.index_include_bad, &l2w::IndexStmt::set_include_bad));
+        if (s.nulls_not_distinct) { L2_TRY(x.set_nulls_not_distinct(uint8_t(1))); }
+        if (!s.object_kind.empty()) { L2_TRY(x.set_object_kind(std::string_view(s.object_kind))); }
+        if (s.only) { L2_TRY(x.set_only(uint8_t(1))); }
+        if (s.unique) { L2_TRY(x.set_unique(uint8_t(1))); }
+        if (s.where) {
+            L2_LET(v, operand(s.where));
+            L2_TRY(x.idl_map_.put(19, v));
+        }
+        if (s.concurrently) { L2_TRY(x.set_concurrently(uint8_t(1))); }
+        if (s.if_not_exists) { L2_TRY(x.set_if_not_exists(uint8_t(1))); }
+        if (!s.reloptions.empty()) {
+            L2_LET(r, params(s.reloptions));
+            L2_TRY(x.set_reloptions(r));
+        }
+        if (s.reloptions_pos) { L2_TRY(x.set_reloptions_pos(uint32_t(s.reloptions_pos))); }
+        if (s.pos) { L2_TRY(x.set_pos(uint32_t(s.pos))); }
+        return x;
+    }
+
     // M4 B5e2: a function's or a procedure's statement as written (is_routine's); BEGIN
     // ATOMIC's statements not (the Stmt's `atomic`).
     std::optional<l2w::Routine> routine(const ast::Stmt& s)

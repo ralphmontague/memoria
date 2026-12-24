@@ -27,7 +27,8 @@ namespace memoria::sql {
 namespace l2 {
 namespace code {
 inline constexpr uint64_t Utility = 0x300000000005Cull, Named = 0x300000000005Dull, Grant = 0x3000000000060ull,
-                          TypeDef = 0x3000000000067ull, Attached = 0x3000000000068ull, Routine = 0x300000000006Cull;
+                          TypeDef = 0x3000000000067ull, Attached = 0x3000000000068ull, Routine = 0x300000000006Cull,
+                          IndexStmt = 0x300000000006Full;
 }
 }   // namespace l2
 
@@ -602,6 +603,83 @@ private:
     l2::Map m_;
     const std::shared_ptr<const void>* doc_;   // the statement's item's: its expressions keep it
     const std::vector<std::shared_ptr<ast::Stmt>>* atomic_;
+};
+
+namespace l2 {
+// A list of (name, value) as written (Param's): reloptions, an operator class's parameters.
+inline std::vector<std::pair<std::string, std::string>> params_value(logos::writ::ArrayRef a)
+{
+    std::vector<std::pair<std::string, std::string>> r;
+    r.reserve(size_t(a.size()));
+    for (size_t i = 0; i < size_t(a.size()); i++) {
+        const Map p = at(a, i);
+        r.emplace_back(std::string(str(p, 1)), std::string(str(p, 2)));
+    }
+    return r;
+}
+template <typename T>
+std::vector<T> nums_value(logos::writ::ArrayRef a)
+{
+    const Positions ps(a);
+    std::vector<T> r(ps.size());
+    for (size_t i = 0; i < r.size(); i++) r[i] = T(ps[i]);
+    return r;
+}
+}   // namespace l2
+
+// M4 B5f: CREATE INDEX (lib/ir/l3.logos's IndexStmt). The accessors are the ast::Stmt
+// fields they replace; lists come by value (expressions keeping the item's document):
+// keep them in a local.
+class IndexRef {
+public:
+    IndexRef(const ast::Stmt& s) noexcept: m_(s.item.m), doc_(&s.item.doc) {}   // implicit: a statement's reading
+    void operator&() const = delete("an IndexRef is read, not kept");
+
+    TextRef name() const noexcept { return l2::str(m_, 1); }
+    TextRef table_schema() const noexcept { return l2::str(m_, 2); }
+    TextRef table() const noexcept { return l2::str(m_, 3); }
+    NameRefs cols() const noexcept { return NameRefs(l2::seq(m_, 4)); }
+    NameRefs opclasses() const noexcept { return NameRefs(l2::seq(m_, 5)); }
+    std::vector<std::vector<std::pair<std::string, std::string>>> opclass_params() const
+    {
+        mine();
+        const auto a = l2::seq(m_, 6);
+        std::vector<std::vector<std::pair<std::string, std::string>>> r(size_t(a.size()));
+        for (size_t i = 0; i < r.size(); i++) r[i] = l2::params_value(l2::seq(l2::at(a, i), 1));
+        return r;
+    }
+    // A key's expression, or none (the key the column of `cols`), by key.
+    std::vector<ExprH> index_exprs() const
+    {
+        mine();
+        std::vector<ExprH> r(l2::num<uint32_t>(m_, 24, 0));
+        const auto es = l2::seq(m_, 7);
+        const Positions at(l2::seq(m_, 8));
+        for (size_t i = 0; i < at.size() && i < size_t(es.size()); i++) {
+            r.at(size_t(at[i])) = ExprH::l2(*doc_, ExprRef::of_l2(l2::at(es, i)));
+        }
+        return r;
+    }
+    std::vector<int16_t> index_options() const { mine(); return l2::nums_value<int16_t>(l2::seq(m_, 9)); }
+    std::vector<ast::Pos> index_pos() const { mine(); return l2::nums_value<ast::Pos>(l2::seq(m_, 10)); }
+    std::vector<uint8_t> index_order_written() const { mine(); return l2::nums_value<uint8_t>(l2::seq(m_, 11)); }
+    std::vector<std::string> index_include() const { return NameRefs(l2::seq(m_, 12)).strings(); }
+    std::vector<ast::Pos> index_include_pos() const { mine(); return l2::nums_value<ast::Pos>(l2::seq(m_, 13)); }
+    std::vector<uint8_t> index_include_bad() const { mine(); return l2::nums_value<uint8_t>(l2::seq(m_, 14)); }
+    bool nulls_not_distinct() const noexcept { return l2::has(m_, 15); }
+    TextRef object_kind() const noexcept { return l2::str(m_, 16); }
+    bool only() const noexcept { return l2::has(m_, 17); }
+    bool unique() const noexcept { return l2::has(m_, 18); }
+    ExprH where() const { return ExprH::l2(*doc_, l2::held(m_, 19).ref()); }
+    bool concurrently() const noexcept { return l2::has(m_, 20); }
+    bool if_not_exists() const noexcept { return l2::has(m_, 21); }
+    std::vector<std::pair<std::string, std::string>> reloptions() const { mine(); return l2::params_value(l2::seq(m_, 22)); }
+    ast::Pos reloptions_pos() const noexcept { return l2::num<uint32_t>(m_, 23, 0); }
+
+private:
+    void mine() const noexcept { assert(m_.schema_type_code() == l2::code::IndexStmt && "an IndexRef reads an IndexStmt item"); }
+    l2::Map m_;
+    const std::shared_ptr<const void>* doc_;   // the statement's item's: its expressions keep it
 };
 
 }   // namespace memoria::sql

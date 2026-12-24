@@ -188,7 +188,32 @@ struct Roots {
             expr(c.generated);
         }
         for (const auto& c: s.checks) expr(c.expr);
-        exprs(s.index_exprs);
+        // B5d-B5f: the families' expressions, read through their readers.
+        if (is_type_def(s.kind)) {
+            for (const auto& c: TypeDefRef(s).columns()) {
+                expr(c.default_);
+                expr(c.generated);
+            }
+            for (const auto& c: TypeDefRef(s).checks()) expr(c.expr);
+        }
+        if (s.kind == ast::SK::create_trigger) expr(AttachedRef(s).trig().when);
+        if (s.kind == ast::SK::policy) {
+            const auto d = AttachedRef(s).policy();
+            expr(d.using_);
+            expr(d.check);
+        }
+        if (is_routine(s.kind) && RoutineRef(s).has_fn()) {
+            const auto d = RoutineRef(s).fn();
+            for (const auto& a: d.args) expr(a.def);
+            expr(d.return_expr);
+            for (const auto& x: d.atomic) {
+                if (x) stmt(*x);
+            }
+        }
+        if (s.kind == ast::SK::create_index) {
+            exprs(IndexRef(s).index_exprs());
+            expr(IndexRef(s).where());
+        }
         // An assignment's subscripts (SET a[i] = ...) are the statement's target, B4's
         // item: their bounds are expressions.
         for (const auto& r: s.col_subs) {
@@ -2134,4 +2159,91 @@ TEST_CASE("sql l2: B5e2, RoutineRef reads a function's and a procedure's stateme
     CHECK(rs[1].has_args);
     const RoutineRef db(*(*parsed)[4]);
     CHECK(db.fn().language == "plpgsql");
+}
+
+// B5f: CREATE INDEX is an IndexStmt item; IndexRef reads it.
+static_assert(!Addressable<IndexRef>);
+
+TEST_CASE("sql l2: B5f, every CREATE INDEX of the regression inputs an IndexStmt item", "[sql][l2]")
+{
+    static_assert(l2::code::IndexStmt == ir::l3::IndexStmt::idl_code, "IndexRef's L2 code is lib/ir/l3.logos's");
+    size_t stmts = 0, exprs = 0, partial = 0;
+    std::map<std::string, std::string> broken;
+    std::function<void(const ast::Stmt&, const std::string&)> check = [&](const ast::Stmt& s, const std::string& where) {
+        for (const auto& m: s.more) {
+            if (m) check(*m, where);   // CREATE SCHEMA's CREATE INDEX
+        }
+        if (s.kind != ast::SK::create_index) return;
+        stmts++;
+        if (!s.item || s.item.m.schema_type_code() != l2::code::IndexStmt) {
+            broken.try_emplace("not an item", where);
+            return;
+        }
+        const IndexRef ix(s);
+        const auto es = ix.index_exprs();
+        for (const auto& e: es) exprs += e ? 1 : 0;
+        partial += ix.where() ? 1 : 0;
+        if (!es.empty() && es.size() != ix.index_pos().size()) broken.try_emplace("keys and places differ", where);
+        if (!s.name.empty() || !s.table.empty() || !s.cols.empty() || !s.index_exprs.empty() || s.where || !s.opclasses.empty()) {
+            broken.try_emplace("AST fields kept", where);
+        }
+    };
+    for (const auto& f: std::filesystem::directory_iterator(MEMORIA_PGDIFF_INPUTS)) {
+        if (f.path().extension() != ".sql") continue;
+        std::ifstream in(f.path());
+        std::stringstream ss;
+        ss << in.rdbuf();
+        for (const auto& st: sql_corpus::statements(ss.str())) {
+            auto parsed = parse_sql(st);
+            if (!parsed) continue;
+            for (const auto& s: *parsed) {
+                if (s) check(*s, f.path().filename().string() + ": " + st);
+            }
+        }
+    }
+    std::string bad;
+    for (const auto& [why, st]: broken) bad += "\n  " + why + ": " + st.substr(0, 200);
+    INFO("broken:" << bad);
+    CHECK(broken.empty());
+    CHECK(stmts > 300);
+    CHECK(exprs > 20);
+    CHECK(partial > 10);
+    WARN("sql l2 B5f: " << stmts << " CREATE INDEX (" << exprs << " key expressions, " << partial << " partial), every one an IndexStmt item");
+}
+
+TEST_CASE("sql l2: B5f, IndexRef reads a CREATE INDEX", "[sql][l2]")
+{
+    auto parsed = parse_sql("CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS i ON ONLY s.t USING btree (a DESC NULLS FIRST, lower(b), "
+                            "c text_pattern_ops) INCLUDE (d) NULLS NOT DISTINCT WITH (fillfactor = 70) WHERE a > 0;\n"
+                            "CREATE INDEX g ON t USING gist (x gist_trgm_ops(siglen = 32))");
+    if (!parsed) FAIL(sql_message(parsed.error()));
+    REQUIRE(parsed->size() == 2);
+    const IndexRef ix(*(*parsed)[0]);
+    CHECK(ix.name() == "i");
+    CHECK(ix.table_schema() == "s");
+    CHECK(ix.table() == "t");
+    CHECK(ix.unique());
+    CHECK(ix.concurrently());
+    CHECK(ix.if_not_exists());
+    CHECK(ix.only());
+    CHECK(ix.nulls_not_distinct());
+    CHECK(ix.object_kind() == "btree");
+    const auto es = ix.index_exprs();
+    REQUIRE(es.size() == 3);
+    CHECK(!es[0]);
+    REQUIRE(es[1]);
+    CHECK(es[1].ref().kind() == ast::EK::func);
+    CHECK(!es[2]);
+    CHECK(ix.cols().strings().at(0) == "a");
+    CHECK(ix.opclasses().strings() == std::vector<std::string>{"", "", "text_pattern_ops"});
+    CHECK(ix.index_options().at(0) == 3);   // DESC, NULLS FIRST
+    CHECK(ix.index_include() == std::vector<std::string>{"d"});
+    CHECK(ix.reloptions() == std::vector<std::pair<std::string, std::string>>{{"fillfactor", "70"}});
+    REQUIRE(ix.where());
+    CHECK(ix.where().ref().kind() == ast::EK::binary);
+    const IndexRef g(*(*parsed)[1]);
+    CHECK(g.object_kind() == "gist");
+    const auto ps = g.opclass_params();
+    REQUIRE(ps.size() == 1);
+    CHECK(ps[0] == std::vector<std::pair<std::string, std::string>>{{"siglen", "32"}});
 }

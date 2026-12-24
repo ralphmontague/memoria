@@ -475,6 +475,20 @@ pub schema Routine : code(0x000300000000006C) {
     target: Option<&str> = 8, if_exists: Option<u8> = 9, cascade: Option<u8> = 10, fn_def: Option<WRef<FnSpec>> = 11,
     pos: Option<u32> = 40
 }
+// M4 B5f: CREATE INDEX (IndexRef reads it). Its keys' expressions by key: `exprs` the
+// ones given, `expr_at` their keys (another key a column of `cols`), `key_count` the keys;
+// an operator class's parameters a ParamList each.
+pub schema ParamList : code(0x0003000000000070) { params: Option<WSeq<WRef<Param>>> = 1 }
+pub schema IndexStmt : code(0x000300000000006F) {
+    name: Option<&str> = 1, table_schema: Option<&str> = 2, table: Option<&str> = 3, cols: Option<WSeq<WRef<Name>>> = 4,
+    opclasses: Option<WSeq<WRef<Name>>> = 5, opclass_params: Option<WSeq<WRef<ParamList>>> = 6,
+    exprs: Option<WSeq<WRef<Expr>>> = 7, expr_at: Option<WSeq<i64>> = 8, index_options: Option<WSeq<i64>> = 9,
+    index_pos: Option<WSeq<i64>> = 10, order_written: Option<WSeq<i64>> = 11, include: Option<WSeq<WRef<Name>>> = 12,
+    include_pos: Option<WSeq<i64>> = 13, include_bad: Option<WSeq<i64>> = 14, nulls_not_distinct: Option<u8> = 15,
+    object_kind: Option<&str> = 16, only: Option<u8> = 17, unique: Option<u8> = 18, where_cond: Option<WRef<Expr>> = 19,
+    concurrently: Option<u8> = 20, if_not_exists: Option<u8> = 21, reloptions: Option<WSeq<WRef<Param>>> = 22,
+    reloptions_pos: Option<u32> = 23, key_count: Option<u32> = 24, pos: Option<u32> = 40
+}
 
 // An index's definition (S3): its keys (a column by attnum, or an expression), its
 // INCLUDE columns, its predicate, its method's and keys' options, its storage parameters.
@@ -603,3 +617,4 @@ export Grant;
 export TypeDef;
 export Attached;
 export Routine;
+export IndexStmt;

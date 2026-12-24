@@ -1,6 +1,6 @@
 # The binder reads Writ (M4)
 
-Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e, B3f1, B3f2, B2c4a, B2c4b, B2c4c1, B2c4c2, B2c4d, B4a, B4b, B4c, B4d, B4e, B5a, B5b, B5c, B5d, B5e1, B5e2 built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
+Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e, B3f1, B3f2, B2c4a, B2c4b, B2c4c1, B2c4c2, B2c4d, B4a, B4b, B4c, B4d, B4e, B5a, B5b, B5c, B5d, B5e1, B5e2, B5f built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
 (section 3): `sql_lower` becomes the normaliser (Writ to Writ), the binder reads L2 and
 writes L3, and `ast.hpp` is removed. The decisions below were made under the standing
 instruction to choose by the recommendations; nothing is built yet.
@@ -117,7 +117,7 @@ object's tree goes through a third (L3) and back. M4's exit: one tree per parse,
 | B5e | **Functions, triggers, policies**: CREATE / ALTER / DROP FUNCTION and PROCEDURE, DO, triggers, policies, COMMENT ON. Two commits: | as B5a's |
 | B5e1 | Triggers, policies, COMMENT ON: an `Attached` item, `AttachedRef`; a trigger's definition a `TriggerSpec`, a policy's a `PolicySpec`. | as B5a's |
 | B5e2 | CREATE / ALTER / DROP FUNCTION and PROCEDURE, DO: a `Routine` item, `RoutineRef`; a function's definition a `FnSpec` (BEGIN ATOMIC's statements the `Stmt`'s `atomic` until B6). | as B5a's |
-| B5f | **Indexes**: CREATE INDEX, ALTER INDEX. | as B5a's |
+| B5f | **Indexes**: CREATE INDEX (ALTER INDEX's options and ATTACH are B5b's): an `IndexStmt` item, `IndexRef`. | as B5a's |
 | B5g | **Tables and constraints**: CREATE TABLE (AS, partitions, LIKE), ALTER TABLE, CREATE VIEW and MATERIALIZED VIEW; the fields no family uses leave `ast::Stmt`. | B5's |
 | B6 | **The session API.** msqld and msql ask a prepared statement what they need (its kind, its parameters' types, its result's columns, whether it is a transaction's statement) instead of reading `ast::`. `ast.hpp` is deleted. | `ast.hpp` gone; one tree per parse |
 
@@ -550,6 +550,18 @@ M, copy-from-binary 548.05 → 547.35 M; prepare insert 43.56 → 43.73 K, updat
 70.03 K, point 124.43 → 124.86 K, join3 508.76 → 510.14 K: all in glibc's `_int_malloc`
 (callgrind, prepare-point: +360 instructions a prepare, no code of the parse's or the
 binder's changed), `ast::Stmt` 16 bytes smaller (no `copy`) and the heap's bins other.
+
+**B5f as built (2026-12-24).** `l3.logos`: `IndexStmt` (0x6F, exported; `IndexDef` is
+the stored index's name already) with `ParamList` (0x70, an operator class's parameters).
+A key's expression or none, by key: the given expressions in `exprs`, their keys in
+`expr_at`, the keys' count in `key_count`; `IndexRef::index_exprs()` rebuilds the vector
+with nones. `l2::params_value` and `l2::nums_value` read lists of parameters and numbers.
+Converted: `run_create_index`, the catalog's reload of an index (its expressions and
+predicate keep the item's document), CREATE SCHEMA's index (its table's schema checked; the
+search path finds it), the ownership check, `temp_only`. The test walker reads the B5d-B5f
+families' expressions through their readers. The law: 411 CREATE INDEX (103 key
+expressions, 33 partial), each an IndexStmt item; a test reads the forms. Prepare probes
+unchanged (insert 43.58 K, point 124.79 K, join3 509.26 K, ddl 738.87 K).
 
 **B5e2 as built (2026-12-24).** `l3.logos`: `Routine` (0x6C, exported) with `FnSpec`
 (0x6D: the arguments and RETURNS TABLE's columns as `FnArg`s, the result as a `TypeRef`,

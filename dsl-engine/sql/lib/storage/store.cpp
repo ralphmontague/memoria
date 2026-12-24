@@ -1167,11 +1167,16 @@ Expected<void> Storage::Impl::load()
             wcat().tables.emplace(rel_key(t->schema, t->name), t);
         }
         else if (o.kind == "index") {
+            // M4 B5f: CREATE INDEX an L2 item.
+            const IndexRef ir(s);
+            const std::vector<std::string> ir_cols = ir.cols().strings(), ir_opclasses = ir.opclasses().strings();
+            const auto ir_exprs = ir.index_exprs();
+            const auto ir_opclass_params = ir.opclass_params();
             Index ix;
             ix.oid = oid;
             ix.name = o.name;
             ix.schema = o.schema;
-            ix.unique = s.unique;
+            ix.unique = ir.unique();
             ix.sql = o.sql;
             // Its table by OID: the last of its references.
             auto t = wcat().tables.end();
@@ -1180,33 +1185,33 @@ Expected<void> Storage::Impl::load()
             }
             if (t == wcat().tables.end()) return false;   // P1e: a partition's, loaded later
             ix.table = t->first;
-            for (size_t i = 0; i < s.cols.size(); i++) {
-                const bool expr = i < s.index_exprs.size() && s.index_exprs[i];
-                ix.cols.push_back(expr ? -1 : t->second->find(s.cols[i]));
-                ix.exprs.push_back(expr ? s.index_exprs[i] : nullptr);
+            for (size_t i = 0; i < ir_cols.size(); i++) {
+                const bool expr = i < ir_exprs.size() && ir_exprs[i];
+                ix.cols.push_back(expr ? -1 : t->second->find(ir_cols[i]));
+                ix.exprs.push_back(expr ? ir_exprs[i] : nullptr);
             }
-            ix.nulls_not_distinct = s.nulls_not_distinct && ix.unique;   // H-R7
-            for (const auto& n: s.index_include) {   // PB4
+            ix.nulls_not_distinct = ir.nulls_not_distinct() && ix.unique;   // H-R7
+            for (const auto& n: ir.index_include()) {   // PB4
                 const int c = t->second->find(n);
                 if (c < 0) return make_error(ErrorCode::CORRUPT_DATA, "index {}: its INCLUDE column {} is not its table's", o.name, n);
                 ix.include.push_back(c);
             }
             if (!ix.derived()) ix.exprs.clear();
-            ix.options = s.index_options;
+            ix.options = ir.index_options();
             if (std::ranges::all_of(ix.options, [](int16_t o) { return o == 0; })) ix.options.clear();
-            ix.where = s.where;
+            ix.where = ir.where();
             LOGOS_TRY_VOID(l3::check_index(*t->second, ix));
-            ix.reloptions = s.reloptions;
+            ix.reloptions = ir.reloptions();
             ix.ctr = o.containers.empty() ? 0 : o.containers[0];
             ix.parent = o.ixparent;   // P1c2a
             ix.valid = !o.ixinvalid;
             // R2, FTS4: a gist index is built as GIN (CREATE INDEX refuses another).
-            ix.gin = s.object_kind == "gin" || s.object_kind == "gist";
-            ix.gist = s.object_kind == "gist";
-            if (ix.gin && !s.opclasses.empty()) ix.opclass = s.opclasses[0];
-            if (ix.gin && !s.opclass_params.empty()) ix.opclass_params = s.opclass_params[0];
-            if (!ix.gin && std::ranges::any_of(s.opclasses, [](const std::string& c) { return !c.empty(); })) {
-                ix.opclasses = s.opclasses;   // H-R7
+            ix.gin = ir.object_kind() == "gin" || ir.object_kind() == "gist";
+            ix.gist = ir.object_kind() == "gist";
+            if (ix.gin && !ir_opclasses.empty()) ix.opclass = ir_opclasses[0];
+            if (ix.gin && !ir_opclass_params.empty()) ix.opclass_params = ir_opclass_params[0];
+            if (!ix.gin && std::ranges::any_of(ir_opclasses, [](const std::string& c) { return !c.empty(); })) {
+                ix.opclasses = ir_opclasses;   // H-R7
             }
             if (ix.unique && !ix.derived()) {
                 t->second->uniques.push_back(UniqueKey{ix.name, ix.cols, ix.ctr, false, true, {}, false, false, ix.include});

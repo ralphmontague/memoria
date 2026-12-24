@@ -133,7 +133,13 @@ Expected<void> schema_elements_run(Prepared& p, Ctx& ctx, const std::string& sch
                 break;
             }
             case SK::create_view: { LOGOS_TRY_VOID(place(x->schema, x->temp)); by_kind[2].push_back(x); break; }
-            case SK::create_index: { LOGOS_TRY_VOID(place(x->table_schema, false)); by_kind[3].push_back(x); break; }
+            case SK::create_index: {
+                // B5f: as a sequence's (its table found by the search path, the new schema first).
+                std::string at(IndexRef(*x).table_schema());
+                LOGOS_TRY_VOID(place(at, false));
+                by_kind[3].push_back(x);
+                break;
+            }
             case SK::create_trigger: { LOGOS_TRY_VOID(place(x->schema, false)); by_kind[4].push_back(x); break; }
             default: by_kind[5].push_back(x); break;
         }
@@ -1672,31 +1678,44 @@ Expected<void> run_create_index(Prepared& p, [[maybe_unused]] Ctx& ctx)
 {
     [[maybe_unused]] auto& st = *p.engine->st;
     [[maybe_unused]] const Stmt& s = *p.stmt;
-    if (s.concurrently && (st.in_transaction() || p.engine->implicit_block)) {
+    const IndexRef ir(s);   // B5f
+    const std::vector<std::string> ir_cols = ir.cols().strings();
+    const std::vector<std::string> ir_opclasses = ir.opclasses().strings();
+    const auto ir_opclass_params = ir.opclass_params();
+    const auto ir_index_exprs = ir.index_exprs();
+    const auto ir_index_options = ir.index_options();
+    const auto ir_index_pos = ir.index_pos();
+    const auto ir_index_order_written = ir.index_order_written();
+    const auto ir_index_include = ir.index_include();
+    const auto ir_index_include_pos = ir.index_include_pos();
+    const auto ir_index_include_bad = ir.index_include_bad();
+    const auto ir_reloptions = ir.reloptions();
+    const auto ir_where = ir.where();
+    if (ir.concurrently() && (st.in_transaction() || p.engine->implicit_block)) {
         return sql_error("25001", "CREATE INDEX CONCURRENTLY cannot run inside a transaction block");
     }
-    const auto tkey = st.catalog().resolve(s.table_schema, s.table);
+    const auto tkey = st.catalog().resolve(ir.table_schema(), ir.table());
     auto t = st.catalog().table(tkey);
     if (!t) {
-        return sql_error("42P01", std::format("relation \"{}\" does not exist", SessionCatalog::shown(s.table_schema, s.table)));
+        return sql_error("42P01", std::format("relation \"{}\" does not exist", SessionCatalog::shown(ir.table_schema(), ir.table())));
     }
-    if (s.concurrently && t->part_spec) {   // P1c2a
+    if (ir.concurrently() && t->part_spec) {   // P1c2a
         return sql_error("0A000", std::format("cannot create index on partitioned table \"{}\" concurrently", t->name));
     }
     LOGOS_TRY_VOID(not_in_use(p, *t, "CREATE INDEX"));
     Index ix;
     ix.table = tkey;
-    ix.unique = s.unique;
-    if (s.cols.size() > MaxIndexColumns) {
+    ix.unique = ir.unique();
+    if (ir_cols.size() > MaxIndexColumns) {
         return sql_error("54011", std::format("cannot use more than {} columns in an index", MaxIndexColumns));
     }
     // G10: a column, or an expression's key (its column -1); the
     // options, the predicate, the storage parameters.
     std::vector<std::string> key_names;
     std::vector<SqlType> key_types;   // FTS4: a GIN index's key's
-    for (size_t k = 0; k < s.cols.size(); k++) {
-        ExprH e = k < s.index_exprs.size() ? s.index_exprs[k] : ExprH();
-        std::string col_name = s.cols[k];
+    for (size_t k = 0; k < ir_cols.size(); k++) {
+        ExprH e = k < ir_index_exprs.size() ? ir_index_exprs[k] : ExprH();
+        std::string col_name = ir_cols[k];
         // H-R7: an expression that is a column of the table is that
         // column's key (PostgreSQL's ComputeIndexAttrs: a Var).
         if (e && e->kind() == ast::EK::column && !e->star() && (e->qual().empty() || e->qual() == t->name)) {
@@ -1707,16 +1726,16 @@ Expected<void> run_create_index(Prepared& p, [[maybe_unused]] Ctx& ctx)
             TextPool bp;
             std::vector<SqlType> pts;
             Binder b(st, bp, pts);
-            LOGOS_TRY(auto x, b.bind_index_part(*e, *t, false, true, k < s.index_pos.size() ? s.index_pos[k] : ast::Pos{}));
+            LOGOS_TRY(auto x, b.bind_index_part(*e, *t, false, true, k < ir_index_pos.size() ? ir_index_pos[k] : ast::Pos{}));
             if (x->type.id == TypeId::json || x->type.id == TypeId::jsonpath) {
                 return sql_error_detail_hint("42704", std::format("data type {} has no default operator class for access method \"btree\"",
                                                                   type_name(x->type)), {},
                                              "You must specify an operator class for the index or define a default operator class for the data type.");
             }
-            if (s.unique) {
+            if (ir.unique()) {
                 LOGOS_TRY_VOID(deterministic_key("expr", x->type));
             }
-            LOGOS_TRY_VOID(pattern_opclass_ok(k < s.opclasses.size() ? s.opclasses[k] : std::string(), x->type));
+            LOGOS_TRY_VOID(pattern_opclass_ok(k < ir_opclasses.size() ? ir_opclasses[k] : std::string(), x->type));
             key_types.push_back(x->type);
             ix.cols.push_back(-1);
             ix.exprs.push_back(e);
@@ -1728,14 +1747,14 @@ Expected<void> run_create_index(Prepared& p, [[maybe_unused]] Ctx& ctx)
         const int i = t->find(c);
         if (i < 0) {   // H-R7: at the column's place
             auto m = std::format("column \"{}\" does not exist", c);
-            if (k < s.index_pos.size() && s.index_pos[k]) return sql_error_at("42703", std::move(m), s.index_pos[k]);
+            if (k < ir_index_pos.size() && ir_index_pos[k]) return sql_error_at("42703", std::move(m), ir_index_pos[k]);
             return sql_error("42703", std::move(m));
         }
         if (t->cols[size_t(i)].gen_kind == 'v') return sql_error("0A000", "indexes on virtual generated columns are not supported");   // H-R4
-        if (s.unique) {
+        if (ir.unique()) {
             LOGOS_TRY_VOID(deterministic_key(c, t->cols[size_t(i)].type));
         }
-        LOGOS_TRY_VOID(pattern_opclass_ok(k < s.opclasses.size() ? s.opclasses[k] : std::string(), t->cols[size_t(i)].type));
+        LOGOS_TRY_VOID(pattern_opclass_ok(k < ir_opclasses.size() ? ir_opclasses[k] : std::string(), t->cols[size_t(i)].type));
         key_types.push_back(t->cols[size_t(i)].type);
         ix.cols.push_back(i);
         ix.exprs.push_back(nullptr);
@@ -1743,10 +1762,10 @@ Expected<void> run_create_index(Prepared& p, [[maybe_unused]] Ctx& ctx)
     }
     // PB4: INCLUDE's columns (any type: not in the index's order), in its
     // name (ChooseIndexColumnNames'); with the keys at most 32.
-    for (size_t k = 0; k < s.index_include.size(); k++) {
-        const auto& c = s.index_include[k];
-        const uint8_t bad = k < s.index_include_bad.size() ? s.index_include_bad[k] : 0;
-        const ast::Pos at = k < s.index_include_pos.size() ? s.index_include_pos[k] : ast::Pos{};
+    for (size_t k = 0; k < ir_index_include.size(); k++) {
+        const auto& c = ir_index_include[k];
+        const uint8_t bad = k < ir_index_include_bad.size() ? ir_index_include_bad[k] : 0;
+        const ast::Pos at = k < ir_index_include_pos.size() ? ir_index_include_pos[k] : ast::Pos{};
         if (bad == 1) return sql_error_at("0A000", "expressions are not supported in included columns", at);
         const int i = t->find(c);
         if (i < 0) return sql_error_at("42703", std::format("column \"{}\" does not exist", c), at);
@@ -1761,23 +1780,23 @@ Expected<void> run_create_index(Prepared& p, [[maybe_unused]] Ctx& ctx)
     if (ix.cols.size() + ix.include.size() > MaxIndexColumns) {
         return sql_error("54011", std::format("cannot use more than {} columns in an index", MaxIndexColumns));
     }
-    if (s.unique && t->part_spec) {   // P1b
+    if (ir.unique() && t->part_spec) {   // P1b
         LOGOS_TRY_VOID(check_part_unique(st, *t, nullptr, ix.cols, "UNIQUE"));
     }
-    if (s.where) {
+    if (ir_where) {
         TextPool bp;
         std::vector<SqlType> pts;
         Binder b(st, bp, pts);
-        LOGOS_TRY(auto x, b.bind_index_part(*s.where, *t, true, true));
+        LOGOS_TRY(auto x, b.bind_index_part(*ir_where, *t, true, true));
         (void)x;
-        ix.where = s.where;
+        ix.where = ir_where;
     }
-    ix.nulls_not_distinct = s.nulls_not_distinct && s.unique;
+    ix.nulls_not_distinct = ir.nulls_not_distinct() && ir.unique();
     if (!ix.derived()) ix.exprs.clear();
     LOGOS_TRY_VOID(l3::check_index(*t, ix));
-    ix.options = s.index_options;
+    ix.options = ir_index_options;
     if (std::ranges::all_of(ix.options, [](int16_t o) { return o == 0; })) ix.options.clear();
-    ix.reloptions = s.reloptions;
+    ix.reloptions = ir_reloptions;
     // R2 (docs/sql-fts-extensions-design.md): USING gist (col gist_trgm_ops) is
     // built as gin_trgm_ops's inverted index (the same rows; ordered
     // distances <-> sort). Another gist opclass: gist's refusal below.
@@ -1785,27 +1804,27 @@ Expected<void> run_create_index(Prepared& p, [[maybe_unused]] Ctx& ctx)
     // FTS4: a gist index of a tsvector (tsquery) column, tsvector_ops (tsquery_ops)
     // its default, built as GIN too.
     const bool ts_column = key_types.size() == 1 && (key_types[0].id == TypeId::tsvector || key_types[0].id == TypeId::tsquery);
-    const bool trgm_gist = s.object_kind == "gist" && ((s.opclasses.size() == 1 && !s.opclasses[0].empty()) || ts_column);
-    const bool gin = s.object_kind == "gin" || trgm_gist;
-    if (!gin && std::ranges::any_of(s.opclasses, [](const std::string& o) { return !o.empty(); })) {
+    const bool trgm_gist = ir.object_kind() == "gist" && ((ir_opclasses.size() == 1 && !ir_opclasses[0].empty()) || ts_column);
+    const bool gin = ir.object_kind() == "gin" || trgm_gist;
+    if (!gin && std::ranges::any_of(ir_opclasses, [](const std::string& o) { return !o.empty(); })) {
         // N-R1: a btree or hash index's operator classes are the method's.
-        if (s.object_kind.empty() || s.object_kind == "btree" || s.object_kind == "hash") {
-            const bool h = s.object_kind == "hash";
-            for (const auto& o: s.opclasses) {
+        if (ir.object_kind().empty() || ir.object_kind() == "btree" || ir.object_kind() == "hash") {
+            const bool h = ir.object_kind() == "hash";
+            for (const auto& o: ir_opclasses) {
                 if (!o.empty() && !btree_hash_opclass(h, o)) {
                     return sql_error("42704", std::format("operator class \"{}\" does not exist for access method \"{}\"", o, h ? "hash" : "btree"));
                 }
             }
         }
-        ix.opclasses = s.opclasses;   // H-R7: kept, shown
+        ix.opclasses = ir_opclasses;   // H-R7: kept, shown
     }
     LOGOS_TRY_VOID(check_reloptions(ix.reloptions, gin ? 'g' : 'i'));
     // R2: an operator class's parameters: gist_trgm_ops's siglen, (FTS4) gist
     // tsvector_ops's, no other's; in order, as parseLocalRelOptions reads them.
-    for (size_t k = 0; k < s.opclass_params.size(); k++) {
-        const auto& ps = s.opclass_params[k];
+    for (size_t k = 0; k < ir_opclass_params.size(); k++) {
+        const auto& ps = ir_opclass_params[k];
         if (ps.empty()) continue;
-        const std::string& written = k < s.opclasses.size() ? s.opclasses[k] : std::string();
+        const std::string& written = k < ir_opclasses.size() ? ir_opclasses[k] : std::string();
         const std::string oc = written.substr(written.rfind('.') == std::string::npos ? 0 : written.rfind('.') + 1);
         if (!(trgm_gist && (oc == "gist_trgm_ops" || oc == "tsvector_ops"))) {
             // N-R1: generate_opclass_name under the build's restricted search
@@ -1832,9 +1851,9 @@ Expected<void> run_create_index(Prepared& p, [[maybe_unused]] Ctx& ctx)
             }
         }
     }
-    if (!ix.include.empty() && (s.object_kind == "gin" || s.object_kind == "hash" || s.object_kind == "brin")) {
+    if (!ix.include.empty() && (ir.object_kind() == "gin" || ir.object_kind() == "hash" || ir.object_kind() == "brin")) {
         // PB4: btree's, gist's and spgist's only (amcaninclude).
-        return sql_error("0A000", std::format("access method \"{}\" does not support included columns", s.object_kind));
+        return sql_error("0A000", std::format("access method \"{}\" does not support included columns", ir.object_kind()));
     }
     if (gin) {
         const char* am = trgm_gist ? "gist" : "gin";
@@ -1844,7 +1863,7 @@ Expected<void> run_create_index(Prepared& p, [[maybe_unused]] Ctx& ctx)
         if (ix.cols.size() != 1) {
             // PostgreSQL's order: each key's operator class first.
             for (size_t k = 0; k < key_types.size(); k++) {
-                const std::string ock = k < s.opclasses.size() ? s.opclasses[k] : std::string();
+                const std::string ock = k < ir_opclasses.size() ? ir_opclasses[k] : std::string();
                 if (ock.empty() && !gin_opclass("", key_types[k].id)) {
                     return sql_error_detail_hint("42704", std::format("data type {} has no default operator class for access method \"{}\"",
                                                                       type_name(key_types[k]), am), {},
@@ -1855,18 +1874,18 @@ Expected<void> run_create_index(Prepared& p, [[maybe_unused]] Ctx& ctx)
         }
         // N-R4: ComputeIndexAttrs: a method without ordering refuses ASC / DESC
         // and NULLS FIRST / LAST, at the key.
-        for (size_t k = 0; k < s.index_order_written.size(); k++) {
-            if (!s.index_order_written[k]) continue;
-            const ast::Pos at = k < s.index_pos.size() ? s.index_pos[k] : ast::Pos{};
+        for (size_t k = 0; k < ir_index_order_written.size(); k++) {
+            if (!ir_index_order_written[k]) continue;
+            const ast::Pos at = k < ir_index_pos.size() ? ir_index_pos[k] : ast::Pos{};
             return sql_error_at("0A000", std::format("access method \"{}\" does not support {} options", am,
-                                                     s.index_order_written[k] & 1 ? "ASC/DESC" : "NULLS FIRST/LAST"), at);
+                                                     ir_index_order_written[k] & 1 ? "ASC/DESC" : "NULLS FIRST/LAST"), at);
         }
         // FTS4: on an expression (to_tsvector('english', body)), not with a predicate.
         if (ix.where || ix.nulls_not_distinct) {
             return sql_error("0A000", std::format("a {} index with a predicate is not supported", am));
         }
         struct { SqlType type; } col{key_types.at(0)};
-        const std::string written = s.opclasses.empty() ? std::string{} : s.opclasses[0];
+        const std::string written = ir_opclasses.empty() ? std::string{} : ir_opclasses[0];
         // N-R1: ResolveOpClass by name: qualified, its schema's (pg_catalog's
         // or pg_trgm's extension's); bare, the search path's.
         std::string oc = written;
@@ -1916,7 +1935,7 @@ Expected<void> run_create_index(Prepared& p, [[maybe_unused]] Ctx& ctx)
         // An expression's index keeps its operator class written (its type is the
         // expression's: index_sql writes it, a load reads it).
         if (ix.derived() && ix.opclass.empty()) ix.opclass = std::string(gin_opclass_name(*c));
-        if (!s.opclass_params.empty()) ix.opclass_params = s.opclass_params[0];
+        if (!ir_opclass_params.empty()) ix.opclass_params = ir_opclass_params[0];
     }
     else {
         std::vector<int> plain;
@@ -1925,17 +1944,17 @@ Expected<void> run_create_index(Prepared& p, [[maybe_unused]] Ctx& ctx)
         }
         LOGOS_TRY_VOID(keyable(*t, plain));
     }
-    if (!s.object_kind.empty() && s.object_kind != "btree" && s.object_kind != "hash" && !gin) {
+    if (!ir.object_kind().empty() && ir.object_kind() != "btree" && ir.object_kind() != "hash" && !gin) {
         // The engine's indexes are ordered B+trees: hash's is one too.
-        const auto& m = s.object_kind;
+        const auto& m = ir.object_kind();
         if (m == "gist" || m == "spgist" || m == "brin") {
             return sql_error("0A000", std::format("access method \"{}\" is not supported", m));
         }
         return sql_error("42704", std::format("access method \"{}\" does not exist", m));
     }
-    ix.name = s.name.empty() ? index_name(*t, key_names, st) : s.name;
+    ix.name = ir.name().empty() ? index_name(*t, key_names, st) : ir.name();
     if (name_taken(st, t->schema, ix.name)) {
-        if (s.if_not_exists) {
+        if (ir.if_not_exists()) {
             notice(p, "42P07", std::format("relation \"{}\" already exists, skipping", ix.name));
             return {};
         }
@@ -1944,8 +1963,8 @@ Expected<void> run_create_index(Prepared& p, [[maybe_unused]] Ctx& ctx)
     ix.sql = s.text;
     // A GIN key's class named with its schema (public.gin_trgm_ops) is stored
     // resolved: the loader reads the class from this SQL.
-    const bool qualified_class = ix.gin && !s.opclasses.empty() && s.opclasses[0] != ix.opclass;
-    if (s.name.empty() || ix.derived() || !ix.options.empty() || !ix.reloptions.empty() || qualified_class) {
+    const bool qualified_class = ix.gin && !ir_opclasses.empty() && ir_opclasses[0] != ix.opclass;
+    if (ir.name().empty() || ix.derived() || !ix.options.empty() || !ix.reloptions.empty() || qualified_class) {
         // The catalog's SQL names the index (G10: and its parts, as made again).
         ix.sql = index_sql(ix, *t, st.catalog().schema_name(t->schema));
     }
@@ -1978,10 +1997,10 @@ Expected<void> run_create_index(Prepared& p, [[maybe_unused]] Ctx& ctx)
         // partitions' (DefineIndex); ON ONLY: none, invalid when the
         // table has partitions.
         LOGOS_TRY(auto parts, partition_keys_of(st, *t));
-        ix.valid = !(s.only && !parts.empty());
+        ix.valid = !(ir.only() && !parts.empty());
         const auto key = rel_key(t->schema, ix.name);
         LOGOS_TRY_VOID(st.create_index(std::move(ix)));
-        if (s.only) return {};
+        if (ir.only()) return {};
         return index_partitions(st, *t, key);
     }
     return st.create_index(std::move(ix));

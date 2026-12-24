@@ -305,8 +305,8 @@ Expected<void> ownership_checks(Prepared& p)
             return rel(std::string(AttachedRef(s).schema()), std::string(AttachedRef(s).name()));
         case SK::alter_table:
             return rel(s.schema, s.name);
-        case SK::create_index:
-            return rel(s.table_schema, s.table);
+        case SK::create_index:   // B5f
+            return rel(std::string(IndexRef(s).table_schema()), std::string(IndexRef(s).table()));
         case SK::drop_type: {   // B5d
             const TypeDefRef d(s);
             for (size_t i = 0; i < d.names().size(); i++) {

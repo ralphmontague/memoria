@@ -771,6 +771,30 @@ private:
             s->fetch = {};
             return;
         }
+        if (s->kind == SK::create_index) {   // B5f
+            auto u = w_.index_stmt(*s);
+            if (!u) std::terminate();   // out of memory
+            s->item = StmtH{u->idl_map_.borrow(), w_.document()};
+            s->name.clear();
+            s->table_schema.clear();
+            s->table.clear();
+            s->cols.clear();
+            s->opclasses.clear();
+            s->opclass_params.clear();
+            s->index_exprs.clear();
+            s->index_options.clear();
+            s->index_pos.clear();
+            s->index_order_written.clear();
+            s->index_include.clear();
+            s->index_include_pos.clear();
+            s->index_include_bad.clear();
+            s->nulls_not_distinct = s->only = s->unique = s->concurrently = s->if_not_exists = false;
+            s->object_kind.clear();
+            s->where = nullptr;
+            s->reloptions.clear();
+            s->reloptions_pos = {};
+            return;
+        }
         if (is_routine(s->kind)) {   // B5e2: BEGIN ATOMIC's statements the Stmt's, sealed
             if (s->fn) {
                 s->atomic = std::move(s->fn->atomic);

@@ -862,8 +862,8 @@ bool temp_only(const Storage& st, const Stmt& s, bool writes_sequences)
             return temp_rel(std::string(NamedRef(s).schema()), std::string(NamedRef(s).name()));
         case SK::copy:
             return CopyRef(s).from() && temp_rel(std::string(CopyRef(s).schema()), std::string(CopyRef(s).name()));
-        case SK::create_index:
-            return temp_rel(s.table_schema, s.table);
+        case SK::create_index:   // B5f
+            return temp_rel(std::string(IndexRef(s).table_schema()), std::string(IndexRef(s).table()));
         case SK::create_table: case SK::create_view:
             return own_schema(s.schema, s.temp);
         case SK::create_sequence:   // B5b
