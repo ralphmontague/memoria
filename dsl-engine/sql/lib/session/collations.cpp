@@ -114,7 +114,8 @@ std::string coll_literal(std::string_view v)
 Expected<std::string> view_sql_with(Storage& st, const View& v, const std::vector<std::pair<std::string, std::string>>& opts)
 {
     LOGOS_TRY(auto parsed, parse_sql(v.sql));
-    const uint32_t at = parsed.at(0)->query_at, end = parsed.at(0)->query_end;
+    const ViewRef pv(*parsed.at(0));   // B5g1
+    const uint32_t at = pv.query_at(), end = pv.query_end();
     std::string sql = "CREATE VIEW " + sql_ident(st.catalog().schema_name(v.schema)) + "." + sql_ident(v.name);
     if (!v.cols.empty()) {
         sql += " (";

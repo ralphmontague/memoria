@@ -2247,3 +2247,72 @@ TEST_CASE("sql l2: B5f, IndexRef reads a CREATE INDEX", "[sql][l2]")
     REQUIRE(ps.size() == 1);
     CHECK(ps[0] == std::vector<std::pair<std::string, std::string>>{{"siglen", "32"}});
 }
+
+// B5g1: CREATE VIEW is a ViewStmt item (its query the Stmt's until B6); ViewRef reads it.
+static_assert(!Addressable<ViewRef>);
+
+TEST_CASE("sql l2: B5g1, every CREATE VIEW of the regression inputs a ViewStmt item", "[sql][l2]")
+{
+    static_assert(l2::code::ViewStmt == ir::l3::ViewStmt::idl_code, "ViewRef's L2 code is lib/ir/l3.logos's");
+    size_t stmts = 0, options = 0;
+    std::map<std::string, std::string> broken;
+    std::function<void(const ast::Stmt&, const std::string&, std::string_view)> check = [&](const ast::Stmt& s, const std::string& where,
+                                                                                            std::string_view text) {
+        for (const auto& m: s.more) {
+            if (m) check(*m, where, {});   // CREATE SCHEMA's CREATE VIEW
+        }
+        if (s.kind != ast::SK::create_view) return;
+        stmts++;
+        if (!s.item || s.item.m.schema_type_code() != l2::code::ViewStmt) {
+            broken.try_emplace("not an item", where);
+            return;
+        }
+        const ViewRef v(s);
+        options += v.reloptions().empty() ? 0 : 1;
+        if (v.name().empty() || !s.query) broken.try_emplace("no name or query", where);
+        if (!text.empty() && !(v.query_at() < v.query_end() && v.query_end() <= text.size())) {
+            broken.try_emplace("its query's offsets outside its text", where);
+        }
+        if (!s.name.empty() || !s.schema.empty() || !s.cols.empty() || s.or_replace || s.temp || !s.reloptions.empty()) {
+            broken.try_emplace("AST fields kept", where);
+        }
+    };
+    for (const auto& f: std::filesystem::directory_iterator(MEMORIA_PGDIFF_INPUTS)) {
+        if (f.path().extension() != ".sql") continue;
+        std::ifstream in(f.path());
+        std::stringstream ss;
+        ss << in.rdbuf();
+        for (const auto& st: sql_corpus::statements(ss.str())) {
+            auto parsed = parse_sql(st);
+            if (!parsed) continue;
+            for (const auto& s: *parsed) {
+                if (s) check(*s, f.path().filename().string() + ": " + st, parsed->size() == 1 ? std::string_view(st) : std::string_view());
+            }
+        }
+    }
+    std::string bad;
+    for (const auto& [why, st]: broken) bad += "\n  " + why + ": " + st.substr(0, 200);
+    INFO("broken:" << bad);
+    CHECK(broken.empty());
+    CHECK(stmts > 200);
+    CHECK(options > 5);
+    WARN("sql l2 B5g1: " << stmts << " CREATE VIEW (" << options << " with options), every one a ViewStmt item");
+}
+
+TEST_CASE("sql l2: B5g1, ViewRef reads a CREATE VIEW", "[sql][l2]")
+{
+    const std::string sql = "CREATE OR REPLACE TEMP VIEW s.v (a, b) WITH (security_barrier) AS SELECT 1, 2 WITH LOCAL CHECK OPTION";
+    auto parsed = parse_sql(sql);
+    if (!parsed) FAIL(sql_message(parsed.error()));
+    REQUIRE(parsed->size() == 1);
+    const ViewRef v(*(*parsed)[0]);
+    CHECK(v.name() == "v");
+    CHECK(v.schema() == "s");
+    CHECK(v.or_replace());
+    CHECK(v.temp());
+    CHECK(v.cols() == std::vector<std::string>{"a", "b"});
+    CHECK(v.reloptions() == std::vector<std::pair<std::string, std::string>>{{"security_barrier", ""}, {"check_option", "local"}});
+    CHECK(sql.substr(v.query_at(), v.query_end() - v.query_at()) == "SELECT 1, 2");
+    CHECK(v.name_pos() > 0);
+    REQUIRE((*parsed)[0]->query);
+}

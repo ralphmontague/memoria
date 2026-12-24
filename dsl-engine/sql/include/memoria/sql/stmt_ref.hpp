@@ -28,7 +28,7 @@ namespace l2 {
 namespace code {
 inline constexpr uint64_t Utility = 0x300000000005Cull, Named = 0x300000000005Dull, Grant = 0x3000000000060ull,
                           TypeDef = 0x3000000000067ull, Attached = 0x3000000000068ull, Routine = 0x300000000006Cull,
-                          IndexStmt = 0x300000000006Full;
+                          IndexStmt = 0x300000000006Full, ViewStmt = 0x3000000000071ull;
 }
 }   // namespace l2
 
@@ -680,6 +680,32 @@ private:
     void mine() const noexcept { assert(m_.schema_type_code() == l2::code::IndexStmt && "an IndexRef reads an IndexStmt item"); }
     l2::Map m_;
     const std::shared_ptr<const void>* doc_;   // the statement's item's: its expressions keep it
+};
+
+// M4 B5g1: CREATE VIEW (lib/ir/l3.logos's ViewStmt); its query the Stmt's (`query`).
+class ViewRef {
+public:
+    ViewRef(const ast::Stmt& s) noexcept: m_(s.item.m) {}   // implicit: a statement's reading
+    void operator&() const = delete("a ViewRef is read, not kept");
+
+    TextRef name() const noexcept { return l2::str(m_, 1); }
+    TextRef schema() const noexcept { return l2::str(m_, 2); }
+    ast::Pos name_pos() const noexcept { return l2::num<uint32_t>(m_, 3, 0); }
+    bool or_replace() const noexcept { return l2::has(m_, 4); }
+    bool temp() const noexcept { return l2::has(m_, 5); }
+    std::vector<std::string> cols() const { return NameRefs(l2::seq(m_, 6)).strings(); }
+    std::vector<std::pair<std::string, std::string>> reloptions() const
+    {
+        assert(m_.schema_type_code() == l2::code::ViewStmt && "a ViewRef reads a ViewStmt item");
+        return l2::params_value(l2::seq(m_, 7));
+    }
+    ast::Pos reloptions_pos() const noexcept { return l2::num<uint32_t>(m_, 8, 0); }
+    // The query's offsets in the statement's text (H-R5, P1a).
+    uint32_t query_at() const noexcept { return l2::num<uint32_t>(m_, 9, 0); }
+    uint32_t query_end() const noexcept { return l2::num<uint32_t>(m_, 10, 0); }
+
+private:
+    l2::Map m_;
 };
 
 }   // namespace memoria::sql

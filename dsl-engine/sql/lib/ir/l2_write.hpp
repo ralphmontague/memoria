@@ -1109,6 +1109,37 @@ public:
         return x;
     }
 
+    // M4 B5g1: CREATE VIEW as written, its query not (the Stmt's).
+    std::optional<l2w::ViewStmt> view_stmt(const ast::Stmt& s)
+    {
+        logos::writ::WritCtr& d = doc_->ctr;
+        L2_LET(x, l2w::ViewStmt::make(d));
+        if (!s.name.empty()) { L2_TRY(x.set_name(std::string_view(s.name))); }
+        if (!s.schema.empty()) { L2_TRY(x.set_schema_name(std::string_view(s.schema))); }
+        if (s.name_pos) { L2_TRY(x.set_name_pos(uint32_t(s.name_pos))); }
+        if (s.or_replace) { L2_TRY(x.set_or_replace(uint8_t(1))); }
+        if (s.temp) { L2_TRY(x.set_temp(uint8_t(1))); }
+        if (!s.cols.empty()) {
+            L2_LET(ns, names(s.cols));
+            L2_TRY(x.set_cols(ns));
+        }
+        if (!s.reloptions.empty()) {
+            L2_LET(ps, logos::idl::Seq<l2w::Param>::make(d, s.reloptions.size()));
+            for (const auto& [k, v]: s.reloptions) {
+                L2_LET(o, l2w::Param::make(d));
+                L2_TRY(o.set_name(k));
+                L2_TRY(o.set_value(v));
+                L2_TRY(ps.push_back(o));
+            }
+            L2_TRY(x.set_reloptions(ps));
+        }
+        if (s.reloptions_pos) { L2_TRY(x.set_reloptions_pos(uint32_t(s.reloptions_pos))); }
+        if (s.query_at) { L2_TRY(x.set_query_at(s.query_at)); }
+        if (s.query_end) { L2_TRY(x.set_query_end(s.query_end)); }
+        if (s.pos) { L2_TRY(x.set_pos(uint32_t(s.pos))); }
+        return x;
+    }
+
     // M4 B5f: CREATE INDEX as written.
     std::optional<l2w::IndexStmt> index_stmt(const ast::Stmt& s)
     {

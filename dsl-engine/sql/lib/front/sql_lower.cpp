@@ -771,6 +771,20 @@ private:
             s->fetch = {};
             return;
         }
+        if (s->kind == SK::create_view) {   // B5g1: its query stays (B6)
+            auto u = w_.view_stmt(*s);
+            if (!u) std::terminate();   // out of memory
+            s->item = StmtH{u->idl_map_.borrow(), w_.document()};
+            s->name.clear();
+            s->schema.clear();
+            s->name_pos = {};
+            s->or_replace = s->temp = false;
+            s->cols.clear();
+            s->reloptions.clear();
+            s->reloptions_pos = {};
+            s->query_at = s->query_end = 0;
+            return;
+        }
         if (s->kind == SK::create_index) {   // B5f
             auto u = w_.index_stmt(*s);
             if (!u) std::terminate();   // out of memory

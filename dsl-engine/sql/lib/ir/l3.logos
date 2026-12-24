@@ -489,6 +489,13 @@ pub schema IndexStmt : code(0x000300000000006F) {
     concurrently: Option<u8> = 20, if_not_exists: Option<u8> = 21, reloptions: Option<WSeq<WRef<Param>>> = 22,
     reloptions_pos: Option<u32> = 23, key_count: Option<u32> = 24, pos: Option<u32> = 40
 }
+// M4 B5g1: CREATE VIEW (ViewRef reads it); its query the Stmt's until B6, its text's
+// offsets kept (a stored view's SQL with its query reprinted).
+pub schema ViewStmt : code(0x0003000000000071) {
+    name: Option<&str> = 1, schema_name: Option<&str> = 2, name_pos: Option<u32> = 3, or_replace: Option<u8> = 4,
+    temp: Option<u8> = 5, cols: Option<WSeq<WRef<Name>>> = 6, reloptions: Option<WSeq<WRef<Param>>> = 7,
+    reloptions_pos: Option<u32> = 8, query_at: Option<u32> = 9, query_end: Option<u32> = 10, pos: Option<u32> = 40
+}
 
 // An index's definition (S3): its keys (a column by attnum, or an expression), its
 // INCLUDE columns, its predicate, its method's and keys' options, its storage parameters.
@@ -618,3 +625,4 @@ export TypeDef;
 export Attached;
 export Routine;
 export IndexStmt;
+export ViewStmt;

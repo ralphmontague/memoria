@@ -132,7 +132,12 @@ Expected<void> schema_elements_run(Prepared& p, Ctx& ctx, const std::string& sch
                 by_kind[1].push_back(x);
                 break;
             }
-            case SK::create_view: { LOGOS_TRY_VOID(place(x->schema, x->temp)); by_kind[2].push_back(x); break; }
+            case SK::create_view: {   // B5g1: as a sequence's
+                std::string at(ViewRef(*x).schema());
+                LOGOS_TRY_VOID(place(at, ViewRef(*x).temp()));
+                by_kind[2].push_back(x);
+                break;
+            }
             case SK::create_index: {
                 // B5f: as a sequence's (its table found by the search path, the new schema first).
                 std::string at(IndexRef(*x).table_schema());
@@ -2011,13 +2016,15 @@ Expected<void> run_create_view(Prepared& p, [[maybe_unused]] Ctx& ctx)
 {
     [[maybe_unused]] auto& st = *p.engine->st;
     [[maybe_unused]] const Stmt& s = *p.stmt;
+    const ViewRef vr(s);   // B5g1
+    const std::vector<std::string> vr_cols = vr.cols();
     // A view reading a temporary relation is temporary (PostgreSQL's, with a NOTICE).
-    bool temp = s.temp;
+    bool temp = vr.temp();
     if (!temp) {
         LOGOS_TRY(auto read, st.temp_relation_read(s.text));
         if (read) {
             temp = true;
-            notice(p, "00000", std::format("view \"{}\" will be a temporary view", s.name),
+            notice(p, "00000", std::format("view \"{}\" will be a temporary view", std::string_view(vr.name())),
                    std::format("It depends on temporary {} {}.", read->first, read->second));
         }
     }
@@ -2025,14 +2032,14 @@ Expected<void> run_create_view(Prepared& p, [[maybe_unused]] Ctx& ctx)
     std::string key;
     const View* old = nullptr;
     auto place = [&]() -> Expected<void> {
-        LOGOS_TRY(schema, creation_schema(st, s, temp, temp && !s.temp));
-        key = rel_key(schema, s.name);
-        old = s.or_replace ? st.catalog().view(key) : nullptr;
-        if (!old && name_taken(st, schema, s.name)) {
-            if (s.or_replace && (st.catalog().table(key) || st.catalog().index(key))) {
-                return sql_error("42809", std::format("\"{}\" is not a view", s.name));
+        LOGOS_TRY(schema, creation_schema(st, vr, temp, temp && !vr.temp()));
+        key = rel_key(schema, vr.name());
+        old = vr.or_replace() ? st.catalog().view(key) : nullptr;
+        if (!old && name_taken(st, schema, vr.name())) {
+            if (vr.or_replace() && (st.catalog().table(key) || st.catalog().index(key))) {
+                return sql_error("42809", std::format("\"{}\" is not a view", vr.name()));
             }
-            return sql_error("42P07", std::format("relation \"{}\" already exists", s.name));
+            return sql_error("42P07", std::format("relation \"{}\" already exists", vr.name()));
         }
         return {};
     };
@@ -2058,20 +2065,20 @@ Expected<void> run_create_view(Prepared& p, [[maybe_unused]] Ctx& ctx)
         // X1: one calling a temporary function is temporary too.
         const Function& tf = *b.temp_function;
         temp = true;
-        notice(p, "00000", std::format("view \"{}\" will be a temporary view", s.name),
+        notice(p, "00000", std::format("view \"{}\" will be a temporary view", std::string_view(vr.name())),
                std::format("It depends on temporary {} {}.{}({}).", tf.kind == 'p' ? "procedure" : "function",
                            st.catalog().schema_name(tf.schema), tf.name, function_args_text(tf, false, false, false)));
         LOGOS_TRY_VOID(place());
     }
-    if (s.cols.size() > plan->names.size()) {
+    if (vr_cols.size() > plan->names.size()) {
         return sql_error("42601", "CREATE VIEW specifies more column names than columns");
     }
     // A view's columns are a relation's: their names distinct (Q-R37;
     // CheckAttributeNamesTypes').
     for (size_t i = 0; i < plan->names.size(); i++) {
-        const std::string& ni = i < s.cols.size() ? s.cols[i] : plan->names[i];
+        const std::string& ni = i < vr_cols.size() ? vr_cols[i] : plan->names[i];
         for (size_t j = 0; j < i; j++) {
-            if ((j < s.cols.size() ? s.cols[j] : plan->names[j]) == ni) {
+            if ((j < vr_cols.size() ? vr_cols[j] : plan->names[j]) == ni) {
                 return sql_error("42701", std::format("column \"{}\" specified more than once", ni));
             }
         }
@@ -2080,17 +2087,17 @@ Expected<void> run_create_view(Prepared& p, [[maybe_unused]] Ctx& ctx)
     for (size_t i = 0; i < plan->types.size(); i++) {
         const SqlType t = plan->types[i];
         if (t.id == TypeId::record || (t.id == TypeId::array && t.elem == TypeId::record)) {
-            LOGOS_TRY_VOID(storable(i < s.cols.size() ? s.cols[i] : plan->names[i], t));
+            LOGOS_TRY_VOID(storable(i < vr_cols.size() ? vr_cols[i] : plan->names[i], t));
         }
     }
     // H-R5: its options (view_reloptions); P1a: WITH CHECK OPTION needs
     // an automatically updatable view (DefineView: the updatability
     // first, then the values).
-    auto vopts = s.reloptions;
+    auto vopts = vr.reloptions();
     View v;
-    v.name = s.name;
+    v.name = std::string(vr.name());
     v.schema = schema;
-    v.cols = s.cols;
+    v.cols = vr_cols;
     v.query = s.query;   // B3f2: its L2 query, the statement's document kept
     v.sql = s.text;
     {
@@ -2130,7 +2137,7 @@ Expected<void> run_create_view(Prepared& p, [[maybe_unused]] Ctx& ctx)
             for (size_t i = 0; i < cols.size() && i < n.size(); i++) n[i] = cols[i];
             return n;
         };
-        const auto on = names_of(*oplan, old->cols), nn = names_of(*plan, s.cols);
+        const auto on = names_of(*oplan, old->cols), nn = names_of(*plan, vr_cols);
         if (nn.size() < on.size()) return sql_error("42P16", "cannot drop columns from view");
         for (size_t i = 0; i < on.size(); i++) {
             if (on[i] != nn[i]) {

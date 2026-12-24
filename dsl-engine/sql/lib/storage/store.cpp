@@ -1223,10 +1223,11 @@ Expected<void> Storage::Impl::load()
             v.oid = oid;
             v.name = o.name;
             v.schema = o.schema;
-            v.cols = s.cols;
+            if (s.kind != ast::SK::create_view) return make_error(ErrorCode::CORRUPT_DATA, "view {}: its SQL is not CREATE VIEW", o.name);
+            v.cols = ViewRef(s).cols();   // B5g1
             v.query = s.query;
             v.sql = o.sql;
-            v.options = s.reloptions;   // H-R5
+            v.options = ViewRef(s).reloptions();   // H-R5
             for (auto& [n, val]: v.options) if (val.empty()) val = "true";
             if (o.def) {   // M3 Q3: its query made from the tree once all is loaded
                 LOGOS_TRY(auto d, storage_impl::copy_def(o.def));

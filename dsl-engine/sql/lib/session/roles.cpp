@@ -1617,8 +1617,12 @@ Expected<void> creation_checks(Prepared& p)
     switch (s.kind) {
         case SK::create_sequence:   // B5b
             return in_schema(std::string(NamedRef(s).schema()), 0);
-        case SK::create_table: case SK::create_view: {
-            if (s.kind == SK::create_view && s.or_replace && !st.catalog().resolve(s.schema, s.name).empty()) return {};
+        case SK::create_view: {   // B5g1
+            const ViewRef v(s);
+            if (v.or_replace() && !st.catalog().resolve(v.schema(), v.name()).empty()) return {};
+            return in_schema(std::string(v.schema()), 0);
+        }
+        case SK::create_table: {
             // H-R5: a position for CREATE TABLE's only (transformCreateStmt's
             // callback); CREATE VIEW, SEQUENCE and TABLE AS check it without one.
             const bool at = s.kind == SK::create_table && !s.query && s.exec_name.empty();

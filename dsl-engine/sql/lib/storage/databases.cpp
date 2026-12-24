@@ -434,7 +434,11 @@ Expected<std::string> with_query_text(const std::string& sql, const std::string&
 {
     LOGOS_TRY(auto parsed, parse_sql(sql));
     if (parsed.size() != 1) return sql_error("XX000", std::format("{}: its SQL is not one statement", what));
-    const uint32_t at = parsed[0]->query_at, end = parsed[0]->query_end;
+    // B5g1: a view's offsets its item's; a materialized view keeps none (0, 0: the text
+    // alone, as before).
+    const bool view = parsed[0]->kind == ast::SK::create_view;
+    const uint32_t at = view ? ViewRef(*parsed[0]).query_at() : 0;
+    const uint32_t end = view ? ViewRef(*parsed[0]).query_end() : 0;
     std::string r = sql.substr(0, at) + text + (end > at && end < sql.size() ? sql.substr(end) : std::string());
     LOGOS_TRY(auto again, parse_sql(r));
     if (again.size() != 1 || !again[0]->query) return sql_error("XX000", std::format("{}: its printed SQL does not parse: {}", what, r));

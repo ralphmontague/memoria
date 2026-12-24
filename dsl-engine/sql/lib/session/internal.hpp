@@ -1363,7 +1363,7 @@ Expected<uint64_t> creation_schema(Storage& st, const CreationName& s, bool temp
 inline Expected<uint64_t> creation_schema(Storage& st, const Stmt& s, bool temp, bool implied = false)
 {
     // M4 B5: a statement held as an L2 item has its name there: its reader's overload.
-    assert(!s.item && "creation_schema of an L2 item: pass its reader (NamedRef, TypeDefRef, RoutineRef)");
+    assert(!s.item && "creation_schema of an L2 item: pass its reader (NamedRef, TypeDefRef, RoutineRef, ViewRef)");
     return creation_schema(st, CreationName{s.schema, s.name, s.name_pos, s.on_commit}, temp, implied);
 }
 inline Expected<uint64_t> creation_schema(Storage& st, NamedRef s, bool temp, bool implied = false)   // B5b
@@ -1375,6 +1375,10 @@ inline Expected<uint64_t> creation_schema(Storage& st, RoutineRef s, bool temp, 
     return creation_schema(st, CreationName{std::string(s.schema()), std::string(s.name()), s.name_pos()}, temp, implied);
 }
 inline Expected<uint64_t> creation_schema(Storage& st, TypeDefRef s, bool temp, bool implied = false)   // B5d
+{
+    return creation_schema(st, CreationName{std::string(s.schema()), std::string(s.name()), s.name_pos()}, temp, implied);
+}
+inline Expected<uint64_t> creation_schema(Storage& st, ViewRef s, bool temp, bool implied = false)   // B5g1
 {
     return creation_schema(st, CreationName{std::string(s.schema()), std::string(s.name()), s.name_pos()}, temp, implied);
 }
