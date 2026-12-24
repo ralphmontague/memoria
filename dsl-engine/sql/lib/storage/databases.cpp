@@ -425,7 +425,7 @@ Expected<std::string> printed_query(const lw::WritCtr& def, const Catalog& c)
 {
     l3::Scope sc;
     sc.cat = &c;
-    LOGOS_TRY(auto q, l3::query_ast(def, sc));
+    LOGOS_TRY(auto q, l3::query_l2(def, sc));   // B6e2
     return query_sql(*q);
 }
 
@@ -494,7 +494,7 @@ Expected<std::string> printed_body(char body_kind, const lw::WritCtr& def, const
 {
     l3::Scope sc;
     sc.cat = &c;
-    LOGOS_TRY(auto qs, l3::func_body_ast(def, sc));
+    LOGOS_TRY(auto qs, l3::func_body_l2(def, sc));   // B6e2
     return body_sql(body_kind, qs);
 }
 
@@ -507,7 +507,7 @@ Expected<void> reread_views(Storage::Impl& m)
     // last read (a name it uses renamed); the others keep their users' text.
     for (auto& [key, v]: c.views) {
         if (!v.def) continue;
-        LOGOS_TRY(auto q, l3::query_ast(*v.def, sc));
+        LOGOS_TRY(auto q, l3::query_l2(*v.def, sc));   // B6e2
         LOGOS_TRY(auto text, query_sql(*q));
         if (text == v.def_text) continue;
         v.def_text = text;
@@ -525,7 +525,7 @@ Expected<void> reread_views(Storage::Impl& m)
     // Q3b: the materialized views'.
     for (auto& [key, tp]: c.tables) {
         if (!tp->mv_def) continue;
-        LOGOS_TRY(auto q, l3::query_ast(*tp->mv_def, sc));
+        LOGOS_TRY(auto q, l3::query_l2(*tp->mv_def, sc));   // B6e2
         LOGOS_TRY(auto text, query_sql(*q));
         if (text == tp->mv_def_text) continue;
         LOGOS_TRY(auto sql, with_query_text(tp->mv_sql, text, std::format("materialized view {}", tp->name)));

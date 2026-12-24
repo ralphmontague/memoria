@@ -2177,4 +2177,17 @@ inline ast::StmtP seal_alter(const ast::Draft& d)
     return r;
 }
 
+// M4 B6e2: a maker's query (its AST the writer's input) written in a document of its own
+// (a deep writer's: its operands copied) and read as an L2 query, as the parse's is; none
+// when L2 does not hold it. The handle keeps the document: keep it as long as what was
+// bound of it (a plan).
+inline QueryH written_query(const ast::Query& q)
+{
+    auto w = L2Writer::deep(L2Writer::fresh());
+    if (!w.document()) return {};
+    auto n = w.query(q);
+    if (!n) return {};
+    return QueryH::l2(w.document(), QueryRef::of_l2(n->idl_map_.borrow()));
+}
+
 }   // namespace memoria::sql

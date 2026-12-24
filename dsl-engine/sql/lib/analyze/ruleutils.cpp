@@ -1715,7 +1715,7 @@ std::optional<std::string> ruled(StoreAccess& st, const logos::writ::WritCtr& de
 {
     l3::Scope sc;
     sc.cat = &st.catalog().cat();
-    auto q = l3::query_ast(def, sc);
+    auto q = l3::query_l2(def, sc);   // B6e2
     if (!q) return std::nullopt;
     TextPool pool;
     std::vector<SqlType> pts;
@@ -1726,7 +1726,7 @@ std::optional<std::string> ruled(StoreAccess& st, const logos::writ::WritCtr& de
     if (!b.bind_query(**q)) return std::nullopt;
     // The relation's columns' names: its query's, those its column list gives over them.
     std::vector<std::string> shown;
-    if (auto it = rec.outputs.find(q->get()); it != rec.outputs.end()) shown = it->second;
+    if (auto it = rec.outputs.find((*q)->id()); it != rec.outputs.end()) shown = it->second;
     for (size_t i = 0; i < names.size() && i < shown.size(); i++) shown[i] = names[i];
     RuleOptions o;
     o.paren = pretty;
@@ -1748,7 +1748,7 @@ std::optional<std::string> ruled_function_sqlbody(StoreAccess& st, const Functio
     if (!f.def || (f.body_kind != 'r' && f.body_kind != 'a')) return std::nullopt;
     l3::Scope sc;
     sc.cat = &st.catalog().cat();
-    auto qs = l3::func_body_ast(*f.def, sc);
+    auto qs = l3::func_body_l2(*f.def, sc);   // B6e2
     if (!qs) return std::nullopt;
     // Bound as the function's body is: its arguments in scope by name and number.
     ParamScope scope;
@@ -1784,8 +1784,8 @@ std::optional<std::string> ruled_function_sqlbody(StoreAccess& st, const Functio
         if (!b.bind_query(*q)) return std::nullopt;
         if (f.body_kind == 'r') {
             // RETURN expr: its one query's one target.
-            if (q->items.size() != 1 || !q->items[0].expr || !q->from.empty()) return std::nullopt;
-            auto e = ruleutils_expr(*q->items[0].expr, rec, o);
+            if (q->items().size() != 1 || !q->items()[0].expr() || !q->from().empty()) return std::nullopt;
+            auto e = ruleutils_expr(q->items()[0].expr(), rec, o);
             if (!e) return std::nullopt;
             return "RETURN " + *e;
         }

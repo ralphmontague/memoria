@@ -306,7 +306,7 @@ Expected<void> Binder::query_round_trip(QueryRef q, const Resolutions& rec, cons
         }
         return sql_error("XX000", std::format("M3 Q2: the query's tree: {}", sql_message(doc.error())));
     }
-    auto back = l3::query_ast(*doc, sc);
+    auto back = l3::query_l2(*doc, sc);   // B6e2
     if (!back) return sql_error("XX000", std::format("M3 Q2: the query's tree read back: {}", sql_message(back.error())));
     std::vector<SqlType> params = params_;
     Binder b(st_, pool_, params);

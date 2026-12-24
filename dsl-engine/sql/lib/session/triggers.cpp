@@ -769,7 +769,7 @@ Expected<std::shared_ptr<const logos::writ::WritCtr>> body_tree(Engine& e, const
         // The law: the body printed from the tree parses as as many queries.
         l3::Scope sc;
         sc.cat = &st.catalog().cat();
-        LOGOS_TRY(auto back, l3::func_body_ast(*doc, sc));
+        LOGOS_TRY(auto back, l3::func_body_l2(*doc, sc));   // B6e2
         LOGOS_TRY(auto text, body_sql(f.body_kind, back));
         Function g = f;
         g.body = text;

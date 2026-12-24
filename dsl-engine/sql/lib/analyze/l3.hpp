@@ -139,6 +139,8 @@ struct BodyStatement {
 };
 Expected<logos::writ::WritCtr> func_body_of(std::span<const BodyStatement> stmts, const Catalog& cat);
 Expected<std::vector<ast::QueryP>> func_body_ast(const logos::writ::WritCtr& doc, const Scope& s);
+// M4 B6e2: its queries read as L2 (each a document of its own, as query_l2's).
+Expected<std::vector<QueryH>> func_body_l2(const logos::writ::WritCtr& doc, const Scope& s);
 // M3 Q6: the objects a definition's tree names (a query's, a policy's over `table`, a
 // body's), sorted, each once. Errors: a tree that does not read back.
 enum class DefKind { query, policy, body };

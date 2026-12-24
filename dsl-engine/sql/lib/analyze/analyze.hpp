@@ -967,7 +967,7 @@ Expected<std::string> query_expr_sql(ExprRef e);
 // M3 Q5: an SQL-standard function body's text (Function::body) from its queries: RETURN's
 // ('r') the expression of its one query's one target, BEGIN ATOMIC's ('a') each query
 // followed by ";".
-Expected<std::string> body_sql(char body_kind, const std::vector<ast::QueryP>& stmts);
+Expected<std::string> body_sql(char body_kind, const std::vector<QueryH>& stmts);
 
 // M3 Q7: a query's text in PostgreSQL's ruleutils layout (pg_get_viewdef's, pg_dump's),
 // from its AST (a tree read back) and the record of its binding (`rec`: its names' ranges,

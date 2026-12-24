@@ -355,11 +355,12 @@ struct Prepared {
     std::vector<std::unique_ptr<Rows>> snapshot_rows;
     std::unique_ptr<Engine::StmtRows> stmt_rows;
     std::vector<PermNeed> perms;   // G7b2: its query's privileges, checked at each run
-    std::shared_ptr<ast::Query> cte_main;
+    QueryH cte_main;   // B6e2: written, read as L2 (its plan's)
     bool cte_writes{};
     // G6: a MERGE's WITH and its join's CTE; its join's rows.
     std::vector<CteRef> merge_with;
-    ast::Cte merge_join;   // its join's CTE (merge_with's last)
+    std::shared_ptr<const void> merge_join_doc;   // its join's CTE's (merge_with's last; B6e2: an L2 item)
+    QueryH merge_join_query;   // B6e2: its join's query, written (its plan's)
     Rows merge_rows;
 };
 

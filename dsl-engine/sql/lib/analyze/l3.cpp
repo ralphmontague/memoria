@@ -2081,11 +2081,21 @@ Expected<QueryH> query_l2(const lw::WritCtr& doc, const Scope& s)
     LOGOS_TRY(auto a, query_ast(doc, s));
     // B3f2: the reading made L2 (a document of its own: the deep writer copies the reader's
     // items), as the parse's query is.
-    auto w = L2Writer::deep(L2Writer::fresh());
-    if (!w.document()) return sql_error("53200", "a stored query's L2 document");
-    auto n = w.query(*a);
-    if (!n) return sql_error("XX000", "a stored query's reading is not held by L2");
-    return QueryH::l2(w.document(), QueryRef::of_l2(n->idl_map_.borrow()));
+    QueryH h = written_query(*a);
+    if (!h) return sql_error("XX000", "a stored query's reading is not held by L2");
+    return h;
+}
+
+Expected<std::vector<QueryH>> func_body_l2(const lw::WritCtr& doc, const Scope& s)
+{
+    LOGOS_TRY(auto qs, func_body_ast(doc, s));
+    std::vector<QueryH> r;
+    for (const auto& q: qs) {
+        QueryH h = q ? written_query(*q) : QueryH();
+        if (!h) return sql_error("XX000", "a stored function body's reading is not held by L2");
+        r.push_back(std::move(h));
+    }
+    return r;
 }
 
 Expected<lw::WritCtr> policy_of(ExprRef using_, ExprRef check, const Scope& s)

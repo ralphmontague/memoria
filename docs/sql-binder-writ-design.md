@@ -1,6 +1,6 @@
 # The binder reads Writ (M4)
 
-Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e, B3f1, B3f2, B2c4a, B2c4b, B2c4c1, B2c4c2, B2c4d, B4a, B4b, B4c, B4d, B4e, B5a, B5b, B5c, B5d, B5e1, B5e2, B5f, B5g1, B5g2, B5g3, B6a, B6b, B6c, B6d, B6e1 built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
+Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e, B3f1, B3f2, B2c4a, B2c4b, B2c4c1, B2c4c2, B2c4d, B4a, B4b, B4c, B4d, B4e, B5a, B5b, B5c, B5d, B5e1, B5e2, B5f, B5g1, B5g2, B5g3, B6a, B6b, B6c, B6d, B6e1, B6e2 built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
 (section 3): `sql_lower` becomes the normaliser (Writ to Writ), the binder reads L2 and
 writes L3, and `ast.hpp` is removed. The decisions below were made under the standing
 instruction to choose by the recommendations; nothing is built yet.
@@ -624,6 +624,24 @@ handles move out of `ast.hpp` with the readers in B6e3. `ast.hpp` keeps the AST 
 expression, query, range, WITH query, select item, JSON clause and JSON_TABLE nodes, a
 window, a sort key, MERGE's WHEN, ON CONFLICT, the draft), the readers of an expression and
 the statement. A move only: no code changed, no probe.
+
+**B6e2 as built (2026-12-24).** `written_query(const ast::Query&)` (l2_write.hpp): a
+maker's query, its AST the writer's input, written by a deep writer in a document of its
+own and read as an L2 query (`QueryH`, which keeps the document; `l3::query_l2` is it over a
+stored tree's reading). What read an AST through a reader now reads that: the G6 main query
+without its WITH (`Prepared::cte_main` a `QueryH`), UPDATE / DELETE ... FROM's column
+lists and its join J (`FromJoin::join_query`, kept with J's plan), MERGE's join
+(`Prepared::merge_join_query`), the H-R1 rewriter's subqueries (read as L2 to ask whether
+they read the FROM), a view's, a materialized view's and a function body's printing and
+the Q2 round trip (`query_l2`, `l3::func_body_l2`; `body_sql` takes `QueryH`s). MERGE's
+join CTE is an L2 `Cte` item of a small document (a borrowing writer's: its statement the
+MERGE's item), not an `ast::Cte`. A probe deleting every reader's AST constructor
+(`QueryRef`, `RangeRef`, `CteRef`, `ItemRef`, `SortRef`, `WindowRef`, `ConflictRef`,
+`WhenRef`, `QueryH`'s) finds no use outside `lib/front`, `lib/ir` and the readers'
+own AST halves but the drafts' queries (`Draft::query`, the writer's input: B6e3). Probes
+(D6): insert 44.21, point 125.28, join3 513.56, ddl 820.69, update 70.44, view 224.92 M;
+the paths changed (UPDATE ... FROM, MERGE, data-modifying WITH, printing a definition) have
+no probe and now write their made queries once more.
 
 **B5g3 as built (2026-12-24).** `l3.logos`: `AlterStmt` (0x7A, exported), an ALTER TABLE's
 action with B5g2's parts (`ColumnSpec`, `KeySpec`, `CheckSpec`, `FkSpec`, `BoundSpec`,

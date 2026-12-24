@@ -269,8 +269,10 @@ Expected<void> bind(Prepared& p)
         // G6: data-modifying CTEs: the query bound without its WITH, which the
         // statement's CTEs give.
         LOGOS_TRY_VOID(prepare_ctes(p, ctes_of(sq->with()), sq->recursive(), sq.doc()));
-        p.cte_main = std::make_shared<ast::Query>(*query_ast(*sq, sq.doc()));   // its copy, WITH cleared
-        p.cte_main->with.clear();
+        auto main = std::make_shared<ast::Query>(*query_ast(*sq, sq.doc()));   // its copy, WITH cleared
+        main->with.clear();
+        p.cte_main = written_query(*main);   // B6e2: read as L2, kept with the plan
+        if (!p.cte_main) return sql_error("XX000", "a query without its WITH is not held by L2");
         Binder b(st, p.plan_pool, p.param_types);
         b.outer_ctes(*p.ctes, p.ctes_visible);
         LOGOS_TRY(p.plan, b.bind_query(*p.cte_main));
@@ -2712,10 +2714,13 @@ struct Hider {
     Expected<ast::QueryP> query(const ast::QueryP& q)
     {
         if (!q) return q;
-        LOGOS_TRY(bool reads, reads_from_query(q, *fp));
+        // B6e2: the AST (a node's query, this rewriter's input and output) read as L2.
+        const QueryH lq = written_query(*q);
+        if (!lq) return sql_error("XX000", "a rewritten query is not held by L2");
+        LOGOS_TRY(bool reads, reads_from_query(*lq, *fp));
         if (!reads) return q;
         // H-R1: the names the query defines are its own inside it.
-        const auto sh = shadowed(*fp, *q);
+        const auto sh = shadowed(*fp, *lq);
         struct Swap {
             const FromScope*& p;
             const FromScope* saved;
@@ -2744,6 +2749,7 @@ struct FromJoin {
     std::shared_ptr<Table> bound;   // the target with the hidden columns after its own
     std::vector<int> key;           // the target's columns that tell its rows apart
     PlanP join;                     // J
+    QueryH join_query;              // J's query (B6e2: a made one, written)
     // J's rows, the first of each key: the key, the hidden values (their
     // strings owned here, not by the run's batches); by the key's hash.
     Rows found;
@@ -2832,7 +2838,9 @@ Expected<std::unique_ptr<FromJoin>> plan_from(Binder& b, DmlRef s, const Table& 
         star.star_qual = q;
         sel->items.push_back(star);
         for (const RangeRef r: s.from()) sel->from.push_back(range_ast(r, nullptr));
-        LOGOS_TRY(auto plan, b.bind_query(*sel));
+        const QueryH lsel = written_query(*sel);   // B6e2
+        if (!lsel) return sql_error("XX000", "a made query is not held by L2");
+        LOGOS_TRY(auto plan, b.bind_query(*lsel));
         return plan->names;
     };
     LOGOS_TRY(auto all, columns({}));
@@ -2920,7 +2928,9 @@ Expected<std::unique_ptr<FromJoin>> plan_from(Binder& b, DmlRef s, const Table& 
     q->from.push_back(target);
     for (const RangeRef fr: s.from()) q->from.push_back(range_ast(fr, nullptr));
     q->where = s.where();
-    LOGOS_TRY(j->join, b.bind_query(*q));
+    j->join_query = written_query(*q);   // B6e2: read as L2, kept with J's plan
+    if (!j->join_query) return sql_error("XX000", "a made query is not held by L2");
+    LOGOS_TRY(j->join, b.bind_query(*j->join_query));
 
     j->bound = std::make_shared<Table>(t);
     for (size_t i = 0; i < h.sources.size(); i++) {
@@ -3575,12 +3585,20 @@ Expected<void> run_merge(Prepared& p, Ctx& ctx)
     }
     // The statement's CTEs, then J's.
     p.merge_with = ctes_of(s.with());
-    p.merge_join = ast::Cte{};
-    p.merge_join.name = "\x01merge";
-    p.merge_join.dml = std::make_shared<Draft>();   // B6b: a draft of the statement's item only
-    static_cast<Stmt&>(*p.merge_join.dml) = *p.stmt;
-    p.merge_join.pos = at;
-    p.merge_with.push_back(CteRef(p.merge_join));
+    {
+        // B6e2: J's CTE an L2 item of a document of its own, its statement the MERGE's item
+        // (borrowed: p.stmt keeps it).
+        L2Writer w(true);
+        w.exchange(L2Writer::fresh(256));
+        if (!w.document()) return sql_error("53200", "out of memory for MERGE's join");
+        auto x = l2w::Cte::make(w.document()->ctr);
+        if (!x || !x->set_name(std::string_view("\x01merge")) || !x->set_modifies(uint8_t(1)) ||
+            !x->idl_map_.put(5, p.stmt->item.m.to_anyval()) || !x->set_pos(std::optional<uint32_t>(uint32_t(at)))) {
+            return sql_error("53200", "out of memory for MERGE's join");
+        }
+        p.merge_join_doc = w.document();
+        p.merge_with.push_back(CteRef::of_l2(x->idl_map_.borrow()));
+    }
     LOGOS_TRY_VOID(prepare_ctes(p, p.merge_with, s.with_recursive(), p.stmt->item.doc));
     p.cte_writes = false;
     for (const CteRef c: s.with()) p.cte_writes |= bool(c.stmt());
@@ -3678,7 +3696,9 @@ Expected<void> run_merge(Prepared& p, Ctx& ctx)
     {
         Binder b(st, p.plan_pool, p.param_types);
         b.outer_ctes(defs, jn);
-        LOGOS_TRY(jplan, b.bind_query(*q));
+        p.merge_join_query = written_query(*q);   // B6e2: read as L2, kept with the plan
+        if (!p.merge_join_query) return sql_error("XX000", "a made query is not held by L2");
+        LOGOS_TRY(jplan, b.bind_query(*p.merge_join_query));
         // G7b2: the source's privileges (the target's: its actions' statements').
         std::erase_if(b.perms, [&](const PermNeed& n) { return n.rid == t->oid && !n.as; });
         LOGOS_TRY_VOID(check_perms(*p.engine, b.perms));
