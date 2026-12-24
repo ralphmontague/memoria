@@ -3040,10 +3040,10 @@ std::string domain_def_diff(const lw::Object& a, const lw::Object& b)
 Expected<Tree> when_tree(std::string_view when, const Table& t, const Catalog* c)
 {
     LOGOS_TRY(auto stmts, parse_sql("SELECT " + std::string(when)));
-    if (stmts.size() != 1 || !stmts[0]->query || stmts[0]->query->items().size() != 1 || !stmts[0]->query->items()[0].expr()) {
+    if (stmts.size() != 1 || !statement_query(*stmts[0]) || statement_query(*stmts[0])->items().size() != 1 || !statement_query(*stmts[0])->items()[0].expr()) {
         return sql_error("XX000", std::format("a trigger's WHEN is not one expression: {}", when));
     }
-    return of(stmts[0]->query->items()[0].expr(), Scope{&t, false, true, c});
+    return of(statement_query(*stmts[0])->items()[0].expr(), Scope{&t, false, true, c});
 }
 
 Expected<std::string> when_text(const ir::Expr& e, const Table& t, const Catalog* c)

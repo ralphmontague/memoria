@@ -461,7 +461,7 @@ Expected<void> declare_cursor(Prepared& p, Ctx& ctx)
     q->engine = &e;
     auto qs = std::make_shared<Stmt>();
     qs->kind = SK::select;
-    qs->query = p.stmt->query;
+    qs->item = p.stmt->item;   // B6c: the DECLARE's, its query read by statement_query()
     qs->text = p.stmt->text;
     q->stmt = std::move(qs);
     q->text = p.stmt->text;
@@ -932,7 +932,7 @@ std::string write_word(const Stmt& s)
             return w;
         }
         case SK::create_table:   // B5g2
-            return CreateTableRef(s).matview() ? "CREATE MATERIALIZED VIEW" : s.query || !CreateTableRef(s).exec_name().empty() ? "CREATE TABLE AS" : "CREATE TABLE";
+            return CreateTableRef(s).matview() ? "CREATE MATERIALIZED VIEW" : statement_query(s) || !CreateTableRef(s).exec_name().empty() ? "CREATE TABLE AS" : "CREATE TABLE";
         case SK::drop_table: return NamedRef(s).matview() ? "DROP MATERIALIZED VIEW" : "DROP TABLE";
         case SK::refresh_matview: return "REFRESH MATERIALIZED VIEW";
         case SK::create_index: return "CREATE INDEX";
@@ -1414,8 +1414,8 @@ Expected<void> execute_statement(Prepared& p)
             return sql_error("25006", std::format("cannot execute {} in a read-only transaction", write_word(s)));
         }
     }
-    if (s.kind == SK::select && s.query && st.in_transaction()
-        && std::ranges::any_of(QueryRef(s.query).with(), [](const CteRef c) { return c.modifies(); })) {
+    if (s.kind == SK::select && statement_query(s) && st.in_transaction()
+        && std::ranges::any_of(QueryRef(statement_query(s)).with(), [](const CteRef c) { return c.modifies(); })) {
         // G6: a SELECT's data-modifying CTEs (ExecCheckXactReadOnly: the statement's word).
         auto ro = p.engine->settings.find("transaction_read_only");
         if (ro != p.engine->settings.end() && ro->second == "on") {

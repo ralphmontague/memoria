@@ -29,9 +29,30 @@ namespace code {
 inline constexpr uint64_t Utility = 0x300000000005Cull, Named = 0x300000000005Dull, Grant = 0x3000000000060ull,
                           TypeDef = 0x3000000000067ull, Attached = 0x3000000000068ull, Routine = 0x300000000006Cull,
                           IndexStmt = 0x300000000006Full, ViewStmt = 0x3000000000071ull, TableStmt = 0x3000000000079ull,
-                          AlterStmt = 0x300000000007Aull;
+                          AlterStmt = 0x300000000007Aull, SelectStmt = 0x300000000007Bull;
 }
 }   // namespace l2
+
+// M4 B6c: a statement's query, its item's: a SELECT's (SelectStmt), EXPLAIN's and DECLARE's
+// (Utility), a view's (ViewStmt), CREATE TABLE ... AS's and a materialized view's
+// (TableStmt); none for another (an INSERT's source is DmlRef::query()). Read by the item's
+// kind, not the statement's: a cursor's query statement (execute.cpp) is a SELECT with its
+// DECLARE's item. A handle by value: its ast() made at each call, keep it in a local.
+inline QueryH statement_query(const ast::Stmt& s) noexcept
+{
+    if (!s.item) return {};
+    const l2::Map m = s.item.m;
+    uint8_t k = 0;
+    switch (m.schema_type_code()) {
+        case l2::code::SelectStmt: k = 1; break;
+        case l2::code::Utility: k = 26; break;
+        case l2::code::ViewStmt: k = 11; break;
+        case l2::code::TableStmt: k = 29; break;
+        default: return {};
+    }
+    if (!l2::has(m, k)) return {};
+    return QueryH::l2(s.item.doc, QueryRef::of_l2(l2::child(m, k)));
+}
 
 // M4 B5a: the kinds of statement a Utility item holds.
 constexpr bool is_utility(ast::SK k) noexcept

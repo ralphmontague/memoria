@@ -759,6 +759,18 @@ public:
 
     // M4 B5a: a session's small statement as written (is_utility's kinds): the AST's fields
     // of the Utility form, those it has.
+    // A statement's query's item: an L2 query of this document taken as it is (a borrowing
+    // writer's too); another copied, an AST one written (B4d's, B6c's).
+    std::optional<logos::writ::AnyVal> stmt_query(const QueryH& h)
+    {
+        const QueryRef r = *h;
+        if (r.is_l2() && (borrows_ || r.l2_map().holder() == doc_->ctr.holder())) return r.l2_map().to_anyval();
+        const ast::QueryP q = r.is_l2() ? query_ast(r, nullptr) : h.ast();
+        if (!q) return std::nullopt;
+        L2_LET(sq, query(*q));
+        return sq.idl_map_.to_anyval();
+    }
+
     std::optional<l2w::Utility> utility(const ast::Draft& s)
     {
         logos::writ::WritCtr& d = doc_->ctr;
@@ -810,6 +822,10 @@ public:
             L2_TRY(x.set_fetch_count(s.fetch.count));
             if (s.fetch.all) { L2_TRY(x.set_fetch_all(uint8_t(1))); }
             if (s.fetch.move) { L2_TRY(x.set_fetch_move(uint8_t(1))); }
+        }
+        if (s.query) {   // B6c: EXPLAIN's, DECLARE's
+            L2_LET(q, stmt_query(s.query));
+            L2_TRY(x.idl_map_.put(26, q));
         }
         if (s.pos) { L2_TRY(x.set_pos(uint32_t(s.pos))); }
         return x;
@@ -1388,6 +1404,21 @@ public:
         L2_TRY(flag(s.has_pk, &l2w::TableStmt::set_has_pk));
         L2_TRY(flag(s.multiple_pk, &l2w::TableStmt::set_multiple_pk));
         if (s.multiple_pk_pos) { L2_TRY(x.set_multiple_pk_pos(uint32_t(s.multiple_pk_pos))); }
+        if (s.query) {   // B6c: AS's, a materialized view's
+            L2_LET(q, stmt_query(s.query));
+            L2_TRY(x.idl_map_.put(29, q));
+        }
+        if (s.pos) { L2_TRY(x.set_pos(uint32_t(s.pos))); }
+        return x;
+    }
+
+    // M4 B6c: a SELECT (VALUES, TABLE) as written: its query.
+    std::optional<l2w::SelectStmt> select_stmt(const ast::Draft& s)
+    {
+        if (!s.query) return std::nullopt;
+        L2_LET(x, l2w::SelectStmt::make(doc_->ctr));
+        L2_LET(q, stmt_query(s.query));
+        L2_TRY(x.idl_map_.put(1, q));
         if (s.pos) { L2_TRY(x.set_pos(uint32_t(s.pos))); }
         return x;
     }
@@ -1419,6 +1450,10 @@ public:
         if (s.reloptions_pos) { L2_TRY(x.set_reloptions_pos(uint32_t(s.reloptions_pos))); }
         if (s.query_at) { L2_TRY(x.set_query_at(s.query_at)); }
         if (s.query_end) { L2_TRY(x.set_query_end(s.query_end)); }
+        if (s.query) {   // B6c
+            L2_LET(q, stmt_query(s.query));
+            L2_TRY(x.idl_map_.put(11, q));
+        }
         if (s.pos) { L2_TRY(x.set_pos(uint32_t(s.pos))); }
         return x;
     }
@@ -1799,17 +1834,8 @@ public:
                 }
                 if (s.overriding) { L2_TRY(x.set_overriding(uint8_t(s.overriding))); }
                 if (s.query) {
-                    // An L2 query of this document taken as it is (a borrowing writer's
-                    // too); another copied, an AST one written.
-                    const QueryRef r = *s.query;
-                    if (r.is_l2() && (borrows_ || r.l2_map().holder() == d.holder())) {
-                        L2_TRY(x.idl_map_.put(9, r.l2_map().to_anyval()));
-                    }
-                    else {
-                        const ast::QueryP q = r.is_l2() ? query_ast(r, nullptr) : s.query.ast();
-                        L2_LET(sq, query(*q));
-                        L2_TRY(x.set_source(sq));
-                    }
+                    L2_LET(sq, stmt_query(s.query));
+                    L2_TRY(x.idl_map_.put(9, sq));
                 }
                 if (s.on_conflict) {
                     L2_LET(c, conflict(*s.on_conflict));

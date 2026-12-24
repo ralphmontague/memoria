@@ -486,7 +486,7 @@ std::string command_tag(const Stmt& s, int64_t changes, int64_t rows, bool was_a
             // G13: WITH NO DATA; H-R8: an EXECUTE's is "SELECT 0" (ExecCreateTableAs
             // runs it: its tag the query's count).
             if (t.no_data() && t.exec_name().empty()) return "CREATE TABLE AS";
-            return s.query || !t.exec_name().empty() ? std::format("SELECT {}", changes) : "CREATE TABLE";
+            return statement_query(s) || !t.exec_name().empty() ? std::format("SELECT {}", changes) : "CREATE TABLE";
         }
         case SK::drop_table: return NamedRef(s).matview() ? "DROP MATERIALIZED VIEW" : "DROP TABLE";
         case SK::refresh_matview: return "REFRESH MATERIALIZED VIEW";

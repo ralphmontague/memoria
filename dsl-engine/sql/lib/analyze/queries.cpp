@@ -1450,8 +1450,8 @@ bool inlined_immutable(StoreAccess& st, const Function& f, int depth)
         return false;
     }
     auto stmts = parse_sql(f.body_kind == 'r' ? "SELECT " + f.body : f.body);
-    if (!stmts || stmts->size() != 1 || (*stmts)[0]->kind != SK::select || !(*stmts)[0]->query) return false;
-    const QueryRef q = *(*stmts)[0]->query;
+    if (!stmts || stmts->size() != 1 || (*stmts)[0]->kind != SK::select || !statement_query(*(*stmts)[0])) return false;
+    const QueryRef q = *statement_query(*(*stmts)[0]);
     if (q.op() != ast::SetOp::none || q.is_values() || q.items().size() != 1 || !q.items()[0].expr() || !q.from().empty() || q.where() ||
         !q.group().empty() || q.having() || !q.order().empty() || q.limit() || q.offset() || q.distinct() || !q.with().empty()) {
         return false;

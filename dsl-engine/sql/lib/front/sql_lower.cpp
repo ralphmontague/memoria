@@ -755,35 +755,48 @@ private:
         return std::make_shared<Stmt>(std::move(static_cast<Stmt&>(*s)));
     }
 
+    // B6b, B6c: a statement L2 does not hold (its query one L2 does not, or the writer out
+    // of memory): an error, never a statement without its item.
+    void unwritten(const Draft& s) const
+    {
+        lowering_error("XX000", "the statement's L2 form could not be written", s.pos);
+    }
+
     void seal_item(const DraftP& s)
     {
+        if (s->kind == SK::select) {   // B6c
+            auto u = w_.select_stmt(*s);
+            if (!u) return unwritten(*s);   // (none in the corpus: B6c's law)
+            s->item = StmtH{u->idl_map_.borrow(), w_.document()};
+            return;
+        }
         if (is_utility(s->kind)) {   // B5a
             auto u = w_.utility(*s);
-            if (!u) std::terminate();   // out of memory
+            if (!u) return unwritten(*s);
             s->item = StmtH{u->idl_map_.borrow(), w_.document()};
             return;
         }
         if (s->kind == SK::alter_table) {   // B5g3: its `more` sealed above, each its own
             auto u = w_.alter_stmt(*s);
-            if (!u) std::terminate();   // out of memory
+            if (!u) return unwritten(*s);
             s->item = StmtH{u->idl_map_.borrow(), w_.document()};
             return;
         }
         if (s->kind == SK::create_table) {   // B5g2: its query stays (B6)
             auto u = w_.table_stmt(*s);
-            if (!u) std::terminate();   // out of memory
+            if (!u) return unwritten(*s);
             s->item = StmtH{u->idl_map_.borrow(), w_.document()};
             return;
         }
         if (s->kind == SK::create_view) {   // B5g1: its query stays (B6)
             auto u = w_.view_stmt(*s);
-            if (!u) std::terminate();   // out of memory
+            if (!u) return unwritten(*s);
             s->item = StmtH{u->idl_map_.borrow(), w_.document()};
             return;
         }
         if (s->kind == SK::create_index) {   // B5f
             auto u = w_.index_stmt(*s);
-            if (!u) std::terminate();   // out of memory
+            if (!u) return unwritten(*s);
             s->item = StmtH{u->idl_map_.borrow(), w_.document()};
             return;
         }
@@ -793,42 +806,38 @@ private:
                 for (auto& x: s->atomic) x = seal(x);
             }
             auto u = w_.routine(*s);
-            if (!u) std::terminate();   // out of memory
+            if (!u) return unwritten(*s);
             s->item = StmtH{u->idl_map_.borrow(), w_.document()};
             return;
         }
         if (is_attached(s->kind)) {   // B5e1
             auto u = w_.attached(*s);
-            if (!u) std::terminate();   // out of memory
+            if (!u) return unwritten(*s);
             s->item = StmtH{u->idl_map_.borrow(), w_.document()};
             return;
         }
         if (is_type_def(s->kind)) {   // B5d
             auto u = w_.type_def(*s);
-            if (!u) std::terminate();   // out of memory
+            if (!u) return unwritten(*s);
             s->item = StmtH{u->idl_map_.borrow(), w_.document()};
             return;
         }
         if (is_grant(s->kind)) {   // B5c
             auto u = w_.grant(*s);
-            if (!u) std::terminate();   // out of memory
+            if (!u) return unwritten(*s);
             s->item = StmtH{u->idl_map_.borrow(), w_.document()};
             return;
         }
         if (is_named(s->kind)) {   // B5b
             auto u = w_.named(*s);
-            if (!u) std::terminate();   // out of memory
+            if (!u) return unwritten(*s);
             s->item = StmtH{u->idl_map_.borrow(), w_.document()};
             return;
         }
         if (!(s->kind == SK::insert || s->kind == SK::update || s->kind == SK::delete_ || s->kind == SK::merge)) return;
         auto m = w_.dml(*s);
-        if (!m) {   // B6b: none in the corpus (B4b's law)
-            lowering_error("XX000", "the statement's L2 form could not be written", s->pos);
-            return;
-        }
+        if (!m) return unwritten(*s);   // B6b: none in the corpus (B4b's law)
         s->item = StmtH{m->idl_map().borrow(), w_.document()};
-        s->query = nullptr;   // (the statement's: its source is the item's)
     }
 
     // B3d3: a statement's query as an L2 item of the statement's document (L2 on and
@@ -1831,6 +1840,12 @@ private:
                     d.type.coll_pos = pos(get(c, T::RHS));
                 }
                 t.col_defs.push_back(std::move(d));
+            }
+            // PB1 (B6c: the parse's, L2 holds no such range): gram.y's alias_clause of a
+            // table or a subquery takes names only; a function's takes definitions.
+            if (t.kind != TableRef::K::function && !t.col_defs.empty()) {
+                const auto& d = t.col_defs[0].type;
+                lowering_error("42601", std::format("syntax error at or near \"{}\"", d.name.substr(0, d.name.find(' '))), d.pos);
             }
         }
     }

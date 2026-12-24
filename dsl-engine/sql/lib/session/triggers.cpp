@@ -737,8 +737,8 @@ Expected<std::shared_ptr<const logos::writ::WritCtr>> body_tree(Engine& e, const
     auto body = std::move(*made);
     for (const auto& pp: body->stmts) {
         const Stmt& s = *pp->stmt;
-        if (s.kind != SK::select || !s.query) return Tree{};
-        if (std::ranges::any_of(QueryRef(s.query).with(), [](const CteRef c) { return c.modifies(); })) return Tree{};
+        if (s.kind != SK::select || !statement_query(s)) return Tree{};
+        if (std::ranges::any_of(QueryRef(statement_query(s)).with(), [](const CteRef c) { return c.modifies(); })) return Tree{};
     }
     const ParamScope* saved = st.catalog().param_scope;
     st.catalog().param_scope = &body->scope;
@@ -758,7 +758,7 @@ Expected<std::shared_ptr<const logos::writ::WritCtr>> body_tree(Engine& e, const
             if (sqlstate(r.error()) == "XX000") return Unexpected(std::move(r.error()));
             return Tree{};
         }
-        stmts.push_back({*p.stmt->query, &recs[i]});
+        stmts.push_back({*statement_query(*p.stmt), &recs[i]});
     }
     auto doc = l3::func_body_of(stmts, st.catalog().cat());
     if (!doc) {
@@ -1120,8 +1120,8 @@ Expected<std::vector<uint64_t>> body_refs(Storage& st, const Function& f)
                     for (const auto& [sc, n]: query_relations(d.query())) rel(sc, n);
                 }
             }
-            else if (s->query) {
-                for (const auto& [sc, n]: query_relations(*s->query)) rel(sc, n);
+            else if (statement_query(*s)) {
+                for (const auto& [sc, n]: query_relations(*statement_query(*s))) rel(sc, n);
             }
         }
     }
@@ -1793,8 +1793,8 @@ Expected<void> drop_function(Prepared& p, Ctx& ctx)
                 for (const auto* a: g->call_args()) {
                     if (a->def_sql.empty() || uses) continue;
                     auto stmts = parse_sql("SELECT " + a->def_sql);
-                    if (!stmts || stmts->size() != 1 || !(*stmts)[0]->query || (*stmts)[0]->query->items().empty()) continue;
-                    const ExprRef x = (*stmts)[0]->query->items()[0].expr();
+                    if (!stmts || stmts->size() != 1 || !statement_query(*(*stmts)[0]) || statement_query(*(*stmts)[0])->items().empty()) continue;
+                    const ExprRef x = statement_query(*(*stmts)[0])->items()[0].expr();
                     uses = calls([&](Binder& b) { (void)b.bind_scalar(x); });
                 }
                 if (uses) deps.push_back({g->oid, fn_object(*g), std::to_string(g->oid), 'f', {}});

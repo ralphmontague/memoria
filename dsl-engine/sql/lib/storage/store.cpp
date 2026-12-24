@@ -1145,11 +1145,11 @@ Expected<void> Storage::Impl::load()
             }
             if (!o.mvquery.empty()) {   // G11
                 LOGOS_TRY(auto mq, parse_sql(o.mvquery));
-                if (mq.size() != 1 || !mq[0]->query) {
+                if (mq.size() != 1 || !statement_query(*mq[0])) {
                     return make_error(ErrorCode::CORRUPT_DATA, "materialized view {}: its query is not one query: {}", o.name, o.mvquery);
                 }
                 t->mv_sql = o.mvquery;
-                t->mv_query = mq[0]->query;
+                t->mv_query = statement_query(*mq[0]);
                 t->populated = !o.mvnodata;
                 if (o.mvdef) {   // M3 Q3b: its query made from the tree once all is loaded
                     LOGOS_TRY(auto d, storage_impl::copy_def(o.mvdef));
@@ -1228,7 +1228,7 @@ Expected<void> Storage::Impl::load()
             v.schema = o.schema;
             if (s.kind != ast::SK::create_view) return make_error(ErrorCode::CORRUPT_DATA, "view {}: its SQL is not CREATE VIEW", o.name);
             v.cols = ViewRef(s).cols();   // B5g1
-            v.query = s.query;
+            v.query = statement_query(s);
             v.sql = o.sql;
             v.options = ViewRef(s).reloptions();   // H-R5
             for (auto& [n, val]: v.options) if (val.empty()) val = "true";

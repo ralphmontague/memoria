@@ -927,12 +927,12 @@ struct Exec {
         }
         // The type's name parsed as a cast's.
         LOGOS_TRY(auto stmts, parse_sql("SELECT NULL::" + t));
-        if (stmts.size() != 1 || !stmts[0]->query || stmts[0]->query->items().empty() || !stmts[0]->query->items()[0].expr()
-            || stmts[0]->query->items()[0].expr().kind() != ast::EK::cast) {
+        if (stmts.size() != 1 || !statement_query(*stmts[0]) || statement_query(*stmts[0])->items().empty() || !statement_query(*stmts[0])->items()[0].expr()
+            || statement_query(*stmts[0])->items()[0].expr().kind() != ast::EK::cast) {
             return sql_error("42704", std::format("type \"{}\" does not exist", t));
         }
-        if (domain) *domain = domain_named(stmts[0]->query->items()[0].expr().type(), &st.catalog());
-        LOGOS_TRY(auto r, function_arg_type(stmts[0]->query->items()[0].expr().type(), [this](std::string_view schema, std::string_view name) -> std::optional<RowTypeRef> {
+        if (domain) *domain = domain_named(statement_query(*stmts[0])->items()[0].expr().type(), &st.catalog());
+        LOGOS_TRY(auto r, function_arg_type(statement_query(*stmts[0])->items()[0].expr().type(), [this](std::string_view schema, std::string_view name) -> std::optional<RowTypeRef> {
             const auto key = st.catalog().resolve(schema, name);
             if (key.empty()) return std::nullopt;
             auto tab = st.catalog().table(key);

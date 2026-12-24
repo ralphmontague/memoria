@@ -337,7 +337,7 @@ Expected<void> Binder::query_round_trip(QueryRef q, const Resolutions& rec, cons
         return sql_error("XX000", std::format("M3 Q2b: the query's text: {}", sql_message(text.error())));
     }
     auto stmts = parse_sql(*text);
-    if (!stmts || stmts->size() != 1 || !(*stmts)[0]->query) {
+    if (!stmts || stmts->size() != 1 || !statement_query(*(*stmts)[0])) {
         return sql_error("XX000", std::format("M3 Q2b: the query's text does not parse: {}: {}", *text,
                                               stmts ? std::string("not one query") : sql_message(stmts.error())));
     }
@@ -349,7 +349,7 @@ Expected<void> Binder::query_round_trip(QueryRef q, const Resolutions& rec, cons
     b3.collect_relations = collect_relations;
     Resolutions rec3;
     b3.resolutions = &rec3;
-    const QueryRef q3 = *(*stmts)[0]->query;
+    const QueryRef q3 = *statement_query(*(*stmts)[0]);
     auto p3 = b3.query(q3, nullptr, nullptr);
     if (!p3) return sql_error("XX000", std::format("M3 Q2b: the query's text does not bind: {}: {}", *text, sql_message(p3.error())));
     l3::Scope sc3;

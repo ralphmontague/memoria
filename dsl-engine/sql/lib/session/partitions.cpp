@@ -1842,7 +1842,7 @@ Expected<void> create_table_as(Prepared& p, Ctx& ctx)
     std::vector<SqlType> pts;
     Binder b(st, pool, pts);
     if (ts.matview()) {
-        for (const CteRef c: s.query->with()) {
+        for (const CteRef c: statement_query(s)->with()) {
             if (c.modifies()) return sql_error("0A000", "materialized views must not use data-modifying statements in WITH");
         }
         b.check_populated = !ts.no_data();
@@ -1866,14 +1866,14 @@ Expected<void> create_table_as(Prepared& p, Ctx& ctx)
     else {
         Resolutions rec;   // M3 Q3b: a materialized view's query's names, for its tree
         if (ts.matview()) b.resolutions = &rec;
-        LOGOS_TRY(plan, b.bind_query(*s.query));
+        LOGOS_TRY(plan, b.bind_query(*statement_query(s)));
         b.resolutions = nullptr;
         LOGOS_TRY_VOID(check_perms(*p.engine, b.perms));   // G7b2
         if (ts.matview()) {
             l3::Scope sc;
             sc.cat = &st.catalog().cat();
             sc.rec = &rec;
-            auto doc = l3::query_of(*s.query, sc);
+            auto doc = l3::query_of(*statement_query(s), sc);
             if (doc) mv_def = std::make_shared<const logos::writ::WritCtr>(std::move(*doc));
             else if (sqlstate(doc.error()) != "0A000") return Unexpected(std::move(doc.error()));
         }
@@ -1883,7 +1883,7 @@ Expected<void> create_table_as(Prepared& p, Ctx& ctx)
     }
     if (ts.matview()) {   // G11: transformCreateTableAsStmt's checks
         if (!pts.empty()) return sql_error("0A000", "materialized views may not be defined using bound parameters");
-        for (const auto& [schema, name]: query_relations(*s.query)) {
+        for (const auto& [schema, name]: query_relations(*statement_query(s))) {
             const auto key = st.catalog().resolve(schema, name);
             if (key.empty()) continue;
             uint64_t oid = 0;

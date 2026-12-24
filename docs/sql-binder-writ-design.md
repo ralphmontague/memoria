@@ -1,6 +1,6 @@
 # The binder reads Writ (M4)
 
-Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e, B3f1, B3f2, B2c4a, B2c4b, B2c4c1, B2c4c2, B2c4d, B4a, B4b, B4c, B4d, B4e, B5a, B5b, B5c, B5d, B5e1, B5e2, B5f, B5g1, B5g2, B5g3, B6a, B6b built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
+Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e, B3f1, B3f2, B2c4a, B2c4b, B2c4c1, B2c4c2, B2c4d, B4a, B4b, B4c, B4d, B4e, B5a, B5b, B5c, B5d, B5e1, B5e2, B5f, B5g1, B5g2, B5g3, B6a, B6b, B6c built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
 (section 3): `sql_lower` becomes the normaliser (Writ to Writ), the binder reads L2 and
 writes L3, and `ast.hpp` is removed. The decisions below were made under the standing
 instruction to choose by the recommendations; nothing is built yet.
@@ -577,6 +577,22 @@ SELECT's query is written when the query is prepared (`prepare_ctes`). The unit 
 CREATE SCHEMA's CREATE TRIGGER read its schema from the AST, none since B5e1: it reads the
 item's. Probes (D6): insert 44.21, point 124.68, join3 513.66, ddl 820.63 M (B0: 43.5,
 147.6, 646.3, 825.3): a statement is smaller, copied for less.
+
+**B6c as built (2026-12-24).** `l3.logos`: `SelectStmt` (0x7B, exported: a SELECT's,
+VALUES', TABLE's query) and a `query` key in `Utility` (26: EXPLAIN's, DECLARE's),
+`ViewStmt` (11) and `TableStmt` (29: AS, a materialized view's). `Stmt::query` is the
+draft's; `statement_query(const Stmt&)` (stmt_ref.hpp) reads the item's as a `QueryH` of
+the item's document, by the item's kind, not the statement's: a cursor's query statement
+(execute.cpp) is a SELECT holding its DECLARE's item. An INSERT's source stays
+`DmlRef::query()`. The handle is by value (its `ast()` made at each call: kept in a local
+where held). `L2Writer::stmt_query` takes a query of the document as it is, copies another
+(B4d's, now shared by the DML writer). A statement whose item cannot be written, a query L2
+does not hold among them, is the parse's XX000 (`unwritten`), not a terminate. The one
+query L2 did not hold, a table's or a subquery's column definition list (PB1), is now the
+parse's syntax error, as gram.y's (`alias()`); the binder's check stays for an L2 range.
+Law: 9199 statements' queries of 5 kinds, every one its item's (the corpus had none left
+an AST). Probes (D6): insert 44.35, point 125.30 (+0.6 M: the SELECT's item), join3 513.86,
+ddl 819.92 M.
 
 **B5g3 as built (2026-12-24).** `l3.logos`: `AlterStmt` (0x7A, exported), an ALTER TABLE's
 action with B5g2's parts (`ColumnSpec`, `KeySpec`, `CheckSpec`, `FkSpec`, `BoundSpec`,

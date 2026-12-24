@@ -1629,7 +1629,7 @@ Expected<void> creation_checks(Prepared& p)
             // H-R5: a position for CREATE TABLE's only (transformCreateStmt's
             // callback); CREATE VIEW, SEQUENCE and TABLE AS check it without one.
             const CreateTableRef t(s);
-            const bool at = !s.query && t.exec_name().empty();
+            const bool at = !statement_query(s) && t.exec_name().empty();
             LOGOS_TRY_VOID(in_schema(std::string(t.schema()), at ? t.name_pos() : 0));
             for (const auto& fk: t.fkeys()) { LOGOS_TRY_VOID(references(fk)); }
             return {};

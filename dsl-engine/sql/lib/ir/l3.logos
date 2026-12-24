@@ -356,7 +356,8 @@ pub schema Copy : code(0x000300000000005A) {
 // LISTEN / UNLISTEN / NOTIFY, DECLARE / FETCH / MOVE / CLOSE, PREPARE / EXECUTE /
 // DEALLOCATE, EXPLAIN, CALL, TRUNCATE, LOCK, ANALYZE / VACUUM / REINDEX. The ast::Stmt's
 // fields of the same names (its kind's comment says what each is); a cursor's options,
-// FETCH's direction. A query and PREPARE's statement are the Stmt's until B6.
+// FETCH's direction; EXPLAIN's and DECLARE's query (B6c). PREPARE's statement is the
+// Stmt's until B6d.
 pub schema Utility : code(0x000300000000005C) {
     name: Option<&str> = 1, names: Option<WSeq<WRef<Name>>> = 2, schemas: Option<WSeq<WRef<Name>>> = 3,
     values: Option<WSeq<WRef<Name>>> = 4, object_kind: Option<&str> = 5, target: Option<&str> = 6,
@@ -365,7 +366,8 @@ pub schema Utility : code(0x000300000000005C) {
     reloptions_pos: Option<u32> = 14, types: Option<WSeq<WRef<TypeRef>>> = 15, args: Option<WSeq<WRef<Expr>>> = 16,
     call: Option<WRef<Expr>> = 17, exec_name: Option<&str> = 18, cursor_binary: Option<u8> = 19,
     cursor_hold: Option<u8> = 20, cursor_scroll: Option<i32> = 21, fetch_dir: Option<&str> = 22,
-    fetch_count: Option<i64> = 23, fetch_all: Option<u8> = 24, fetch_move: Option<u8> = 25, pos: Option<u32> = 40
+    fetch_count: Option<i64> = 23, fetch_all: Option<u8> = 24, fetch_move: Option<u8> = 25, query: Option<WRef<Query>> = 26,
+    pos: Option<u32> = 40
 }
 // M4 B5b: a statement on objects by name (NamedRef reads it): CREATE / DROP SCHEMA,
 // sequences, databases, DROP TABLE / VIEW / INDEX, RENAME, ALTER ... OWNER, REFRESH,
@@ -489,15 +491,16 @@ pub schema IndexStmt : code(0x000300000000006F) {
     concurrently: Option<u8> = 20, if_not_exists: Option<u8> = 21, reloptions: Option<WSeq<WRef<Param>>> = 22,
     reloptions_pos: Option<u32> = 23, key_count: Option<u32> = 24, pos: Option<u32> = 40
 }
-// M4 B5g1: CREATE VIEW (ViewRef reads it); its query the Stmt's until B6, its text's
-// offsets kept (a stored view's SQL with its query reprinted).
+// M4 B5g1: CREATE VIEW (ViewRef reads it); its query (B6c), its text's offsets kept (a
+// stored view's SQL with its query reprinted).
 pub schema ViewStmt : code(0x0003000000000071) {
     name: Option<&str> = 1, schema_name: Option<&str> = 2, name_pos: Option<u32> = 3, or_replace: Option<u8> = 4,
     temp: Option<u8> = 5, cols: Option<WSeq<WRef<Name>>> = 6, reloptions: Option<WSeq<WRef<Param>>> = 7,
-    reloptions_pos: Option<u32> = 8, query_at: Option<u32> = 9, query_end: Option<u32> = 10, pos: Option<u32> = 40
+    reloptions_pos: Option<u32> = 8, query_at: Option<u32> = 9, query_end: Option<u32> = 10, query: Option<WRef<Query>> = 11,
+    pos: Option<u32> = 40
 }
 // M4 B5g2: CREATE TABLE, its AS, PARTITION OF and MATERIALIZED VIEW forms (CreateTableRef reads
-// it); its query the Stmt's until B6. A unique key (and a key a duplicate dropped) a
+// it); its query (AS, B6c). A unique key (and a key a duplicate dropped) a
 // KeySpec; LIKE, a foreign key, PARTITION BY and FOR VALUES their forms, which ALTER TABLE
 // (B5g3) shares.
 pub schema KeySpec : code(0x0003000000000072) { name: Option<&str> = 1, cols: Option<WSeq<WRef<Name>>> = 2, include: Option<WSeq<WRef<Name>>> = 3 }
@@ -530,8 +533,10 @@ pub schema TableStmt : code(0x0003000000000079) {
     part_bound: Option<WRef<BoundSpec>> = 19, columns: Option<WSeq<WRef<ColumnSpec>>> = 20, likes: Option<WSeq<WRef<LikeSpec>>> = 21,
     unique_keys: Option<WSeq<WRef<KeySpec>>> = 22, dup_keys: Option<WSeq<WRef<KeySpec>>> = 23, fkeys: Option<WSeq<WRef<FkSpec>>> = 24,
     checks: Option<WSeq<WRef<CheckSpec>>> = 25, has_pk: Option<u8> = 26, multiple_pk: Option<u8> = 27,
-    multiple_pk_pos: Option<u32> = 28, pos: Option<u32> = 40
+    multiple_pk_pos: Option<u32> = 28, query: Option<WRef<Query>> = 29, pos: Option<u32> = 40
 }
+// M4 B6c: a SELECT (VALUES, TABLE) statement: its query.
+pub schema SelectStmt : code(0x000300000000007B) { query: WRef<Query> = 1, pos: Option<u32> = 40 }
 // M4 B5g3: an ALTER TABLE's action (AlterRef reads it); several actions an ALTER TABLE each,
 // the first's `more` the rest (B6 moves them). Its parts B5g2's.
 pub schema AlterStmt : code(0x000300000000007A) {
@@ -676,4 +681,5 @@ export Routine;
 export IndexStmt;
 export ViewStmt;
 export TableStmt;
+export SelectStmt;
 export AlterStmt;

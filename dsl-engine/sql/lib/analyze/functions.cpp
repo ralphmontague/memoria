@@ -535,12 +535,12 @@ Expected<BExprP> Binder::user_func(ExprRef e, Scope& s, bool proc_call, Error* b
         else {
             // Its DEFAULT, as written at CREATE.
             LOGOS_TRY(auto stmts, parse_sql("SELECT " + ins[j]->def_sql));
-            if (stmts.size() != 1 || !stmts[0]->query || stmts[0]->query->items().empty()) {
+            if (stmts.size() != 1 || !statement_query(*stmts[0]) || statement_query(*stmts[0])->items().empty()) {
                 return sql_error("XX000", std::format("function {}: its default {} is not an expression", f.name, ins[j]->def_sql));
             }
             Scope ds;
             ds.no_aggs = "DEFAULT expressions";
-            LOGOS_TRY(a, expr(stmts[0]->query->items()[0].expr(), ds));
+            LOGOS_TRY(a, expr(statement_query(*stmts[0])->items()[0].expr(), ds));
         }
         if (!same_type(a->type, ins[j]->type)) {
             LOGOS_TRY(a, coerce(a, ins[j]->type));
@@ -1830,8 +1830,8 @@ Expected<BExprP> Binder::builtin_func(ExprRef e, Scope& s)
         const std::string tn(args[1]->val.s);
         auto stmts = parse_sql(std::format("SELECT NULL::{}", tn));
         ExprRef cast;
-        if (stmts && stmts->size() == 1 && (*stmts)[0]->query && (*stmts)[0]->query->items().size() == 1) {
-            const ExprRef x = (*stmts)[0]->query->items()[0].expr();
+        if (stmts && stmts->size() == 1 && statement_query(*(*stmts)[0]) && statement_query(*(*stmts)[0])->items().size() == 1) {
+            const ExprRef x = statement_query(*(*stmts)[0])->items()[0].expr();
             if (x && x.kind() == EK::cast) cast = x;
         }
         if (!cast) return sql_error("42601", std::format("invalid type name \"{}\"", tn));

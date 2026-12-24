@@ -178,7 +178,7 @@ struct Roots {
             }
             return;
         }
-        if (s.query) query(*s.query.ast());
+        if (const QueryH q = statement_query(s)) query(*q.ast());
         if (is_utility(s.kind)) {   // B5a: CALL's, EXECUTE's, EXPLAIN EXECUTE's
             expr(UtilRef(s).call());
             exprs(UtilRef(s).args());
@@ -857,7 +857,7 @@ TEST_CASE("sql l2: B2a, ExprRef's identity", "[sql][l2]")
     static_assert(addressable<const ast::Expr*>);
     auto parsed = parse_sql("SELECT a + 1");
     REQUIRE(parsed);
-    const ExprRef r = (*parsed)[0]->query->items()[0].expr(), r2 = (*parsed)[0]->query->items()[0].expr();
+    const ExprRef r = statement_query(*(*parsed)[0])->items()[0].expr(), r2 = statement_query(*(*parsed)[0])->items()[0].expr();
     CHECK(r.is_l2());
     CHECK(r.id() == r2.id());
     CHECK(r == r2);
@@ -876,7 +876,7 @@ TEST_CASE("sql l2: B2b, the binder's expressions", "[sql][l2]")
 {
     auto parsed = parse_sql("SELECT count(DISTINCT a) FILTER (WHERE b) FROM t");
     REQUIRE(parsed);
-    const ExprRef e = (*parsed)[0]->query->items()[0].expr();
+    const ExprRef e = statement_query(*(*parsed)[0])->items()[0].expr();
     ExprBuilder made;
     const ExprRef a = ExprRef(e).args()[0];
     const ExprRef c = made.with_call(e, "count", std::array{a});
@@ -962,7 +962,8 @@ TEST_CASE("sql l2: B3b, L2's query forms", "[sql][l2]")
     auto parsed = parse_sql(sql);
     REQUIRE(parsed);
     REQUIRE(parsed->size() == 1);
-    const ast::Query& q = *(*parsed)[0]->query.ast();
+    const QueryH q_h = statement_query(*(*parsed)[0]);
+    const ast::Query& q = *q_h.ast();
     auto doc = l3::l2_of(QueryRef(q));
     REQUIRE(doc);
     auto n = l3::ir::Query::view(doc->root_object());
@@ -1029,7 +1030,7 @@ TEST_CASE("sql l2: B3b, L2's query forms", "[sql][l2]")
     auto other = parse_sql("SELECT u.*, a AS y, * FROM ONLY s.t AS u (c) JOIN s.f(1) WITH ORDINALITY AS g ON true WHERE EXISTS (SELECT 1)");
     REQUIRE(other);
     Alike al;
-    CHECK(!al.query((*other)[0]->query, lq));
+    CHECK(!al.query(statement_query(*(*other)[0]), lq));
 
     auto back = l3::l2_query_ast(*doc);
     REQUIRE(back);
@@ -1115,7 +1116,8 @@ TEST_CASE("sql l2: B2c2c, a question mark parameter numbered in its item", "[sql
 {
     auto parsed = parse_sql("SELECT ? + 1, $3, ? FROM t WHERE a = ?");
     REQUIRE(parsed);
-    const ast::Query& q = *(*parsed)[0]->query.ast();
+    const QueryH q_h = statement_query(*(*parsed)[0]);
+    const ast::Query& q = *q_h.ast();
     const ExprRef sum = *q.items[0].expr;
     REQUIRE(sum.is_l2());
     CHECK(sum.args()[0].kind() == EK::param);
@@ -1142,7 +1144,7 @@ TEST_CASE("sql l2: B2c3a, the binder's expressions as L2 items", "[sql][l2]")
     CHECK(sum.args()[1] == one);
     auto parsed = parse_sql("SELECT x * 2 FROM t");
     REQUIRE(parsed);
-    const ExprRef stmt = (*parsed)[0]->query->items()[0].expr();
+    const ExprRef stmt = statement_query(*(*parsed)[0])->items()[0].expr();
     REQUIRE(stmt.is_l2());
     const ExprRef cast = b.cast(stmt, ast::TypeName{.name = "numeric"}, 3);
     REQUIRE(cast.is_l2());   // over the statement's item
@@ -1168,7 +1170,7 @@ TEST_CASE("sql l2: B2c3b, an edit makes a new tree", "[sql][l2]")
 {
     auto parsed = parse_sql("SELECT f(a, b + 1, c) FROM t");
     REQUIRE(parsed);
-    const ExprH& e = (*parsed)[0]->query.ast()->items[0].expr;
+    const ExprH e = statement_query(*(*parsed)[0]).ast()->items[0].expr;
     REQUIRE(e->is_l2());
     const std::string before = expr_sql_text(*e);
     const ExprH r = renamed_column(e, "b", "z");
@@ -1185,7 +1187,7 @@ TEST_CASE("sql l2: B2c3b, an edit makes a new tree", "[sql][l2]")
     CHECK(expr_sql_text(*q) == "f(\"t.x\", (b + 1), c)");
     auto qualified = parse_sql("SELECT t.a + t.b FROM t");
     REQUIRE(qualified);
-    const ExprH& qe = (*qualified)[0]->query.ast()->items[0].expr;
+    const ExprH qe = statement_query(*(*qualified)[0]).ast()->items[0].expr;
     CHECK(expr_sql_text(*unqualified(qe)) == "(a + b)");
     CHECK(expr_sql_text(*qe) == "(t.a + t.b)");
 }
@@ -1221,7 +1223,7 @@ TEST_CASE("sql l2: B2c3d, an item keeps its operands' documents", "[sql][l2]")
     CHECK(sum->args()[1].text() == "1");
     auto parsed = parse_sql("SELECT y FROM t");
     REQUIRE(parsed);
-    const ExprRef y = (*parsed)[0]->query->items()[0].expr();
+    const ExprRef y = statement_query(*(*parsed)[0])->items()[0].expr();
     REQUIRE(y.is_l2());
     ast::Expr neg;
     neg.kind = EK::unary;
@@ -1256,7 +1258,8 @@ TEST_CASE("sql l2: B3a, QueryRef reads a query as its AST", "[sql][l2]")
         "SELECT DISTINCT ON (a) t.*, a AS x FROM s.t AS u(a, b) JOIN v USING (k), f(1, y => 2) WITH ORDINALITY "
         "WHERE a > 1 GROUP BY a HAVING count(*) > 0 ORDER BY 2 DESC NULLS LAST LIMIT 3 OFFSET 4");
     REQUIRE(parsed);
-    const ast::Query& a = *(*parsed)[0]->query.ast();
+    const QueryH a_h = statement_query(*(*parsed)[0]);
+    const ast::Query& a = *a_h.ast();
     const QueryRef q = a;
     CHECK(q.id() == &a);
     CHECK(q.recursive());
@@ -2258,7 +2261,7 @@ TEST_CASE("sql l2: B5g1, every CREATE VIEW of the regression inputs a ViewStmt i
         }
         const ViewRef v(s);
         options += v.reloptions().empty() ? 0 : 1;
-        if (v.name().empty() || !s.query) broken.try_emplace("no name or query", where);
+        if (v.name().empty() || !statement_query(s)) broken.try_emplace("no name or query", where);
         if (!text.empty() && !(v.query_at() < v.query_end() && v.query_end() <= text.size())) {
             broken.try_emplace("its query's offsets outside its text", where);
         }
@@ -2300,7 +2303,7 @@ TEST_CASE("sql l2: B5g1, ViewRef reads a CREATE VIEW", "[sql][l2]")
     CHECK(v.reloptions() == std::vector<std::pair<std::string, std::string>>{{"security_barrier", ""}, {"check_option", "local"}});
     CHECK(sql.substr(v.query_at(), v.query_end() - v.query_at()) == "SELECT 1, 2");
     CHECK(v.name_pos() > 0);
-    REQUIRE((*parsed)[0]->query);
+    REQUIRE(statement_query(*(*parsed)[0]));
 }
 
 // B5g2: CREATE TABLE (AS, PARTITION OF, MATERIALIZED VIEW) is a TableStmt item (its query the
@@ -2330,7 +2333,7 @@ TEST_CASE("sql l2: B5g2, every CREATE TABLE of the regression inputs a TableStmt
         checks += t.checks().size();
         likes += t.likes().size();
         partitioned += t.part_spec() ? 1 : 0;
-        as += s.query || !t.exec_name().empty() ? 1 : 0;
+        as += statement_query(s) || !t.exec_name().empty() ? 1 : 0;
         if (const auto b = t.part_bound()) {
             partitions++;
             if (!t.has_part_bound() || t.part_parent().empty()) broken.try_emplace("a bound without its parent", where);
@@ -2445,7 +2448,7 @@ TEST_CASE("sql l2: B5g2, CreateTableRef reads a CREATE TABLE", "[sql][l2]")
     CHECK(x.unlogged());
     CHECK(x.no_data());
     CHECK(x.names() == std::vector<std::string>{"k", "v"});
-    CHECK((*parsed)[3]->query);
+    CHECK(statement_query(*(*parsed)[3]));
     CHECK(CreateTableRef(*(*parsed)[4]).matview());
     const CreateTableRef e(*(*parsed)[5]);
     CHECK(e.exec_name() == "pq");
@@ -2589,4 +2592,77 @@ TEST_CASE("sql l2: B5g3, AlterRef reads ALTER TABLE's actions", "[sql][l2]")
     const ast::StmtP sealed = seal_alter(u);
     CHECK(AlterRef(*sealed).key_names() == std::vector<std::string>{"k2"});
     CHECK(AlterRef(*sealed).key_includes() == std::vector<std::vector<std::string>>{{"b"}});
+}
+
+// M4 B6c: a statement's query is its item's. Every SELECT of the regression inputs is a
+// SelectStmt item; every EXPLAIN / DECLARE of a query, CREATE VIEW and CREATE TABLE ... AS
+// (a materialized view's) holds its query in its item; statement_query() reads it as L2.
+TEST_CASE("sql l2: B6c, every statement's query its item's", "[sql][l2]")
+{
+    size_t stmts = 0;
+    std::map<int, size_t> kinds;
+    std::map<std::string, std::string> broken;
+    std::function<void(const ast::Stmt&, const std::string&)> check = [&](const ast::Stmt& s, const std::string& where) {
+        for (const auto& m: s.more) {
+            if (m) check(*m, where);
+        }
+        for (const auto& m: s.atomic) {
+            if (m) check(*m, where);
+        }
+        if (s.inner) check(*s.inner, where);
+        const QueryH q = statement_query(s);
+        if (s.kind == ast::SK::select) {
+            if (!s.item || s.item.m.schema_type_code() != l2::code::SelectStmt) broken.try_emplace("a SELECT not a SelectStmt item", where);
+            if (!q) broken.try_emplace("a SELECT without its query", where);
+        }
+        if ((s.kind == ast::SK::create_view || s.kind == ast::SK::declare_cursor) && !q) broken.try_emplace("no query", where);
+        if (!q) return;
+        stmts++;
+        kinds[int(s.kind)]++;
+        if (!q->is_l2() || q.doc() != s.item.doc) broken.try_emplace("not the item's L2 query", where);
+    };
+    for (const auto& f: std::filesystem::directory_iterator(MEMORIA_PGDIFF_INPUTS)) {
+        if (f.path().extension() != ".sql") continue;
+        std::ifstream in(f.path());
+        std::stringstream ss;
+        ss << in.rdbuf();
+        for (const auto& st: sql_corpus::statements(ss.str())) {
+            auto parsed = parse_sql(st);
+            if (!parsed) continue;
+            for (const auto& s: *parsed) {
+                if (s) check(*s, f.path().filename().string() + ": " + st);
+            }
+        }
+    }
+    std::string bad;
+    for (const auto& [why, st]: broken) bad += "\n  " + why + ": " + st.substr(0, 200);
+    INFO("broken:" << bad);
+    CHECK(broken.empty());
+    CHECK(stmts > 8000);
+    CHECK(kinds.size() >= 5);   // select, explain, declare, create view, create table
+    WARN("sql l2 B6c: " << stmts << " statements' queries of " << kinds.size() << " kinds, every one its item's");
+}
+
+TEST_CASE("sql l2: B6c, a statement's query read from its item", "[sql][l2]")
+{
+    auto parsed = parse_sql("SELECT 1 AS a; EXPLAIN SELECT 2; DECLARE c CURSOR FOR SELECT 3; CREATE VIEW v AS SELECT 4; "
+                            "CREATE TABLE t AS SELECT 5; CREATE TABLE u (a int); INSERT INTO u SELECT 6");
+    REQUIRE(parsed);
+    REQUIRE(parsed->size() == 7);
+    const auto item = [&](size_t i) { return statement_query(*(*parsed)[i])->items()[0].expr().text(); };
+    CHECK((*parsed)[0]->item.m.schema_type_code() == l2::code::SelectStmt);
+    CHECK(statement_query(*(*parsed)[0])->items()[0].alias() == "a");
+    for (size_t i = 0; i < 5; i++) CHECK(item(i) == std::to_string(i + 1));
+    CHECK(!statement_query(*(*parsed)[5]));   // no query
+    CHECK(!statement_query(*(*parsed)[6]));   // an INSERT's source is DmlRef's
+    CHECK(DmlRef(*(*parsed)[6]).query());
+    // A cursor's query statement: a SELECT with its DECLARE's item (execute.cpp).
+    ast::Stmt cs;
+    cs.kind = ast::SK::select;
+    cs.item = (*parsed)[2]->item;
+    CHECK(statement_query(cs)->items()[0].expr().text() == "3");
+    // The subquery's column definition list: the parse's syntax error (PB1).
+    auto bad = parse_sql("SELECT * FROM (SELECT 1) AS t(a int)");
+    REQUIRE_FALSE(bad);
+    CHECK(sql_message(bad.error()) == "syntax error at or near \"int\"");
 }

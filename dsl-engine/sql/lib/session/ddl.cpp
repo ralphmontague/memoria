@@ -293,12 +293,12 @@ Expected<void> run_create_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
     if (name_taken(st, schema, ts.name())) {
         if (ts.if_not_exists()) {
             notice(p, "42P07", std::format("relation \"{}\" already exists, skipping", ts.name()));
-            if (s.query || !ts.exec_name().empty()) p.tag_override = ts.matview() ? "CREATE MATERIALIZED VIEW" : "CREATE TABLE AS";   // PostgreSQL's tag of one skipped
+            if (statement_query(s) || !ts.exec_name().empty()) p.tag_override = ts.matview() ? "CREATE MATERIALIZED VIEW" : "CREATE TABLE AS";   // PostgreSQL's tag of one skipped
             return {};
         }
         return sql_error("42P07", std::format("relation \"{}\" already exists", ts.name()));
     }
-    if (s.query || !ts.exec_name().empty()) return create_table_as(p, ctx);
+    if (statement_query(s) || !ts.exec_name().empty()) return create_table_as(p, ctx);
     if (ts.part_bound()) return create_partition(p, ctx, schema);   // P1b
     StmtP expanded;
     if (!ts_likes.empty()) {
@@ -916,7 +916,7 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
                 auto mt = st.catalog().table(vk);
                 if (!mt || !mt->matview() || mt->mv_def) continue;   // M3 Q3b: one with a tree read again from it
                 LOGOS_TRY(auto ms, parse_sql(mt->mv_sql));
-                if (ms.size() != 1 || !ms[0]->query) continue;
+                if (ms.size() != 1 || !statement_query(*ms[0])) continue;
                 Binder::ViewText vt;
                 vt.table_oid = st.catalog().pg_oid(t->oid);
                 vt.col = ar.column();
@@ -925,14 +925,14 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
                 Binder vb(st, vpool, vpts);
                 vb.view_text = &vt;
                 vb.check_populated = false;
-                if (!vb.bind_query(*ms[0]->query) || vt.col_refs.empty()) continue;
+                if (!vb.bind_query(*statement_query(*ms[0])) || vt.col_refs.empty()) continue;
                 LOGOS_TRY(auto sql, view_text_rewritten(mt->mv_sql, uint32_t(ms[0]->pos), vt, ar.target()));
                 LOGOS_TRY_VOID(st.set_matview_sql(vk, std::move(sql)));
                 continue;
             }
             if (v->def) continue;   // M3 Q3: read again from its tree (below)
             LOGOS_TRY(auto vs, parse_sql(v->sql));
-            if (vs.size() != 1 || !vs[0]->query) continue;
+            if (vs.size() != 1 || !statement_query(*vs[0])) continue;
             Binder::ViewText vt;
             vt.table_oid = st.catalog().pg_oid(t->oid);
             vt.col = ar.column();
@@ -940,7 +940,7 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
             std::vector<SqlType> vpts;
             Binder vb(st, vpool, vpts);
             vb.view_text = &vt;
-            if (!vb.bind_query(*vs[0]->query) || vt.col_refs.empty()) continue;
+            if (!vb.bind_query(*statement_query(*vs[0])) || vt.col_refs.empty()) continue;
             LOGOS_TRY(auto sql, view_text_rewritten(v->sql, uint32_t(vs[0]->pos), vt, ar.target()));
             View nv;
             nv.name = v->name;
@@ -1686,11 +1686,11 @@ Expected<void> run_rename(Prepared& p, [[maybe_unused]] Ctx& ctx)
                 LOGOS_TRY(auto r, expr_relation_renamed(*text, schema, from, s.target()));
                 if (!r) continue;
                 LOGOS_TRY(auto stmts, parse_sql("SELECT " + *r));
-                if (stmts.size() != 1 || !stmts[0]->query || stmts[0]->query->items().size() != 1) {
+                if (stmts.size() != 1 || !statement_query(*stmts[0]) || statement_query(*stmts[0])->items().size() != 1) {
                     return sql_error("XX000", std::format("policy {}: its expression renamed is not one: {}", pol.name, *r));
                 }
                 *text = *r;
-                *expr = stmts[0]->query.ast()->items[0].expr;
+                *expr = statement_query(*stmts[0]).ast()->items[0].expr;
                 any = true;
             }
             if (any) changed.emplace_back(rel_key(t->schema, t->name), std::move(n));
@@ -2076,7 +2076,7 @@ Expected<void> run_create_view(Prepared& p, [[maybe_unused]] Ctx& ctx)
     b.rls_off = true;   // G16: a view's definition reads no policy (applied when it is read)
     b.check_populated = false;   // H-R7: checked when the view is read
     // H-R1: PostgreSQL's DefineView check (before the query's analysis's).
-    if (std::ranges::any_of(QueryRef(s.query).with(), [](const CteRef c) { return c.modifies(); })) {
+    if (std::ranges::any_of(QueryRef(statement_query(s)).with(), [](const CteRef c) { return c.modifies(); })) {
         return sql_error("0A000", "views must not contain data-modifying statements in WITH");
     }
     Binder::ViewText vt;   // H-R2: its '*' items expanded now
@@ -2084,7 +2084,7 @@ Expected<void> run_create_view(Prepared& p, [[maybe_unused]] Ctx& ctx)
     b.view_text = &vt;
     Resolutions rec;   // M3 Q3: what its query names, for its tree
     b.resolutions = &rec;
-    LOGOS_TRY(auto plan, b.bind_query(*s.query));
+    LOGOS_TRY(auto plan, b.bind_query(*statement_query(s)));
     b.view_text = nullptr;
     b.resolutions = nullptr;
     if (!temp && b.temp_function) {
@@ -2124,21 +2124,21 @@ Expected<void> run_create_view(Prepared& p, [[maybe_unused]] Ctx& ctx)
     v.name = std::string(vr.name());
     v.schema = schema;
     v.cols = vr_cols;
-    v.query = s.query;   // B3f2: its L2 query, the statement's document kept
+    v.query = statement_query(s);   // B3f2: its L2 query, the statement's document kept
     v.sql = s.text;
     {
         // M3 Q3: its query's tree (none: one the tree does not hold, kept as its text).
         l3::Scope sc;
         sc.cat = &st.catalog().cat();
         sc.rec = &rec;
-        auto doc = l3::query_of(*s.query, sc);
+        auto doc = l3::query_of(*statement_query(s), sc);
         if (doc) v.def = std::make_shared<const logos::writ::WritCtr>(std::move(*doc));
         else if (sqlstate(doc.error()) != "0A000") return Unexpected(std::move(doc.error()));
     }
     if (!vt.star_text.empty() && !v.def) {   // M3 Q8: one with a tree prints its columns
         LOGOS_TRY(v.sql, view_text_rewritten(s.text, uint32_t(s.pos), vt, {}));
         LOGOS_TRY(auto vs, parse_sql(v.sql));
-        v.query = vs.at(0)->query;
+        v.query = statement_query(*vs.at(0));
     }
     if (std::ranges::any_of(vopts, [](const auto& o) { return o.first == "check_option"; })) {
         if (const char* why = view_not_updatable(st, v, true)) {

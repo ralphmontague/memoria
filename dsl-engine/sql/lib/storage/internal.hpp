@@ -4143,13 +4143,13 @@ template <typename Fn>
 Expected<std::string> rewrite_view_refs(const std::string& sql, Fn&& fn)
 {
     LOGOS_TRY(auto stmts, parse_sql(sql));
-    if (stmts.size() != 1 || !stmts[0]->query) {
+    if (stmts.size() != 1 || !statement_query(*stmts[0])) {
         return make_error(ErrorCode::CORRUPT_DATA, "a view's SQL is not one CREATE VIEW: {}", sql);
     }
     const auto& st = *stmts[0];
     std::vector<RangeRef> refs;
     std::vector<std::string> ctes;
-    table_refs_of(st.query, refs, ctes);
+    table_refs_of(statement_query(st), refs, ctes);
     std::vector<std::tuple<size_t, size_t, std::string>> at;
     for (const RangeRef r: refs) {
         if (r.schema().empty() && std::ranges::find(ctes, r.name()) != ctes.end()) {

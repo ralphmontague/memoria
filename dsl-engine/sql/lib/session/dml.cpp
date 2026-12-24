@@ -263,11 +263,12 @@ Expected<void> bind(Prepared& p)
     p.perms.clear();
     p.snapshots.clear();
     const Stmt& s = *p.stmt;
-    if (s.kind == SK::select && std::ranges::any_of(QueryRef(s.query).with(), [](const CteRef c) { return c.modifies(); })) {
+    const QueryH sq = statement_query(s);   // B6c: the item's (SELECT's, DECLARE's, EXPLAIN's)
+    if (s.kind == SK::select && std::ranges::any_of(QueryRef(sq).with(), [](const CteRef c) { return c.modifies(); })) {
         // G6: data-modifying CTEs: the query bound without its WITH, which the
         // statement's CTEs give.
-        LOGOS_TRY_VOID(prepare_ctes(p, ctes_of(s.query->with()), s.query->recursive(), s.query.doc()));
-        p.cte_main = std::make_shared<ast::Query>(*query_ast(*s.query, s.query.doc()));   // its copy, WITH cleared
+        LOGOS_TRY_VOID(prepare_ctes(p, ctes_of(sq->with()), sq->recursive(), sq.doc()));
+        p.cte_main = std::make_shared<ast::Query>(*query_ast(*sq, sq.doc()));   // its copy, WITH cleared
         p.cte_main->with.clear();
         Binder b(st, p.plan_pool, p.param_types);
         b.outer_ctes(*p.ctes, p.ctes_visible);
@@ -282,7 +283,7 @@ Expected<void> bind(Prepared& p)
     else if (s.kind == SK::select) {
         Binder b(st, p.plan_pool, p.param_types);
         b.resolutions = p.resolutions;
-        LOGOS_TRY(p.plan, b.bind_query(*s.query));
+        LOGOS_TRY(p.plan, b.bind_query(*sq));
         p.names = p.plan->names;
         p.types = p.plan->types;
         p.writes_sequences = b.writes_sequences;
@@ -292,7 +293,7 @@ Expected<void> bind(Prepared& p)
     else if (s.kind == SK::declare_cursor) {
         // Its query, run when it runs; it returns no rows itself.
         Binder b(st, p.plan_pool, p.param_types);
-        LOGOS_TRY(p.plan, b.bind_query(*s.query));
+        LOGOS_TRY(p.plan, b.bind_query(*sq));
         p.writes_sequences = b.writes_sequences;
         p.locks_rows = b.locks_rows;
         p.perms = std::move(b.perms);
@@ -344,7 +345,7 @@ Expected<void> bind(Prepared& p)
             // H-R7: an unpopulated materialized view is the executor's error
             // (ExecCheckRelationsScannable): EXPLAIN's plan has none.
             b.check_populated = false;
-            LOGOS_TRY(q, b.bind_query(*s.query));
+            LOGOS_TRY(q, b.bind_query(*sq));
             p.perms = std::move(b.perms);
         }
         auto v = std::make_shared<Plan>();

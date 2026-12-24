@@ -1157,9 +1157,9 @@ struct StmtH {
 
 namespace memoria::sql::ast {
 
-// M4 B6b: a parsed statement: its kind, text, place, its item (the families' fields, read
-// by their readers: stmt_ref.hpp, dml_ref.hpp), its query and its statements until B6c,
-// B6d. The parse fills a Draft (below) and seals it into one.
+// M4 B6b: a parsed statement: its kind, text, place, its item (the families' fields and,
+// B6c, its query, read by their readers: stmt_ref.hpp, dml_ref.hpp) and its statements
+// until B6d. The parse fills a Draft (below) and seals it into one.
 struct Stmt {
     SK kind{};
     Pos pos{};
@@ -1167,7 +1167,6 @@ struct Stmt {
     // Its names longer than 63 bytes, truncated (PostgreSQL's NAMEDATALEN):
     // their notices' messages, given at each run.
     std::vector<std::string> truncated;
-    QueryH query;                  // select, create view, insert's source, create table ... as (B3d2: an AST or an L2 query)
     // G2: an ALTER TABLE's actions after its first, each a statement of its
     // own; the action's text in the table's SQL (empty: `text`).
     std::vector<std::shared_ptr<Stmt>> more;
@@ -1185,6 +1184,9 @@ using StmtP = std::shared_ptr<Stmt>;
 // fields (the writers' input); its seal makes the statement (ast.hpp's Stmt), the fields in
 // its item. Nothing past the seal names a draft.
 struct Draft: Stmt {
+    // select, create view, insert's source, create table ... as, explain's, declare's (B3d2:
+    // an AST or an L2 query; B6c: the item's, statement_query() reads it)
+    QueryH query;
     std::string schema;            // name's schema (empty: by the search path)
     std::string name;              // table, index or view
     std::string table_schema;      // create index's table's schema
