@@ -77,7 +77,7 @@ std::string scram_secret(std::string_view password)
     return std::format("SCRAM-SHA-256${}:{}${}:{}", Iterations, b64(salt), b64(stored), b64(server));
 }
 
-Expected<void> role_name_ok(std::string_view name, ast::Pos at = 0)
+Expected<void> role_name_ok(std::string_view name, Pos at = 0)
 {
     if (name == "public" || name == "none") {
         auto m = std::format("role name \"{}\" is reserved", name);
@@ -96,10 +96,10 @@ struct RoleChange {
     std::set<std::string> given;   // the attributes' words given ("superuser", "password", ...)
 };
 
-Expected<RoleChange> apply_role_opts(Role& r, const std::vector<ast::RoleOpt>& opts, bool create)
+Expected<RoleChange> apply_role_opts(Role& r, const std::vector<RoleOpt>& opts, bool create)
 {
     RoleChange c;
-    auto once = [&](const std::string& w, ast::Pos pos) -> Expected<void> {
+    auto once = [&](const std::string& w, Pos pos) -> Expected<void> {
         if (!c.given.insert(w).second) return sql_error_at("42601", "conflicting or redundant options", uint32_t(pos));
         return {};
     };
@@ -330,7 +330,7 @@ Expected<void> run_role_stmt(Prepared& p, Ctx& ctx)
     auto& e = *p.engine;
     auto& st = *e.st;
     const GrantRef s(*p.stmt);   // B5c (ALTER ... OWNER: a Named item, read by its case)
-    const auto s_role_opts = is_grant(p.stmt->kind) ? s.role_opts() : std::vector<ast::RoleOpt>{};
+    const auto s_role_opts = is_grant(p.stmt->kind) ? s.role_opts() : std::vector<RoleOpt>{};
     const Who me = current_who(e);
     auto createrole = [&] { return me.super || (me.role && me.role->createrole); };
     auto spec_name = [&](const std::string& x) { return x == "\x01current_user" ? current_user_of(e) : x == "\x01session_user" ? session_user_of(e) : x == "\x01public" ? std::string("public") : x; };
@@ -1251,7 +1251,7 @@ Expected<void> run_default_privs(Prepared& p)
     const GrantRef s(*p.stmt);   // B5c
     const StmtP inner = inner_of(*p.stmt);   // B6d: the item's
     const GrantRef g(*inner);   // B5c
-    const ast::SK g_kind = inner->kind;
+    const SK g_kind = inner->kind;
     const bool grant = g_kind == SK::grant_priv;
     const Who me = current_who(e);
     std::vector<uint64_t> roles;
@@ -1589,7 +1589,7 @@ Expected<void> creation_checks(Prepared& p)
     const bool temp = s.kind == SK::create_sequence ? NamedRef(s).temp()
                       : s.kind == SK::create_view   ? ViewRef(s).temp()
                       : s.kind == SK::create_table  && CreateTableRef(s).temp();
-    auto in_schema = [&](const std::string& schema, ast::Pos at) -> Expected<void> {
+    auto in_schema = [&](const std::string& schema, Pos at) -> Expected<void> {
         if (temp || SessionCatalog::is_temp_schema(schema)) {
             if (has(db_rid(st.catalog().database_oid()), 'd', priv::temp)) return {};
             return sql_error("42501", std::format("permission denied to create temporary tables in database \"{}\"", database_name(st)));
@@ -1600,7 +1600,7 @@ Expected<void> creation_checks(Prepared& p)
         auto m = std::format("permission denied for schema {}", st.catalog().schema_name(*rid));
         return at ? sql_error_at("42501", std::move(m), uint32_t(at)) : sql_error("42501", std::move(m));
     };
-    auto references = [&](const ast::FkDef& fk) -> Expected<void> {
+    auto references = [&](const FkDef& fk) -> Expected<void> {
         auto t = st.catalog().table(st.catalog().resolve(fk.schema, fk.table));
         if (!t) return {};
         PermNeed n;

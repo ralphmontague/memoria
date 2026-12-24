@@ -62,8 +62,8 @@ namespace memoria::sql {
 namespace binder_impl {}
 using namespace binder_impl;
 Expected<uint16_t> collation_named(std::string_view name, const TypeScope* scope);
-Expected<SqlType> type_named(const ast::TypeName& t, const TypeScope* scope);
-std::shared_ptr<const UserType> domain_named(const ast::TypeName& t, const TypeScope* scope);
+Expected<SqlType> type_named(const TypeName& t, const TypeScope* scope);
+std::shared_ptr<const UserType> domain_named(const TypeName& t, const TypeScope* scope);
 
 using namespace ast;
 
@@ -221,7 +221,7 @@ struct CollState {
 CollState coll_state(const BExpr& e);
 void coll_merge(CollState& ctx, CollState st);
 bool derive_coll(BExpr& e);
-Expected<void> key_collation_ok(const BExpr& e, ast::Pos at);
+Expected<void> key_collation_ok(const BExpr& e, Pos at);
 BExprP call(Fn fn, SqlType t, std::vector<BExprP> args);
 BExprP range_call_expr(int32_t f, SqlType t, std::vector<BExprP> args);
 bool ranged(SqlType t) noexcept;
@@ -268,7 +268,7 @@ std::optional<AggFn> sql_agg_of(std::string_view name);
 // of it. `upto`: the names visible (a WINDOW entry: the ones before it).
 namespace binder_impl {
 
-Expected<ast::WindowDef> resolved_window(WindowRef d, Windows named, size_t upto, bool in_clause);
+Expected<WindowDef> resolved_window(WindowRef d, Windows named, size_t upto, bool in_clause);
 bool has_column_ref(const BExpr& e);
 // ---- from.cpp
 
@@ -295,7 +295,7 @@ bool immutable_in(const BExpr& e, StoreAccess* inline_st, int depth);
 BExprP bool_and(BExprP a, BExprP b);
 // ---- json.cpp
 
-ast::Pos leftmost_pos(ExprRef x);
+Pos leftmost_pos(ExprRef x);
 namespace binder_impl {
 
 bool has_column_ref(const BExpr& e);

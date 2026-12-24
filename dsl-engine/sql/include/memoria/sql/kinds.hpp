@@ -12,14 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// M4 B6a (docs/sql-binder-writ-design.md): a parsed statement as its users name it, its
-// kind and its handle, apart from the AST (ast::SK and ast::StmtP are these until B6e
-// deletes ast.hpp).
-
 // M4 B6e1 (docs/sql-binder-writ-design.md): what the readers' values are made of, apart
 // from the AST: a place in a statement's text, a type's name as written, the kinds of an
 // expression, a literal, a join, a set operation, a window frame and its bounds, a
-// trigger's events, CREATE TABLE LIKE's options. `ast::` names them too until B6e4.
+// trigger's events, CREATE TABLE LIKE's options.
 
 #pragma once
 

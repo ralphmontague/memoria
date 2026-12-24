@@ -624,7 +624,7 @@ struct StmtRowsScope {
 Expected<StmtRowsScope> run_cte_stmts(Prepared& p, Ctx& ctx);
 
 // F5 (docs/sql-functions-design.md 7): a statement's firing of a table's
-// triggers for one event (ast::TrigInsert, ...); `set_cols` an UPDATE's SET
+// triggers for one event (TrigInsert, ...); `set_cols` an UPDATE's SET
 // columns (UPDATE OF's).
 struct TriggerFire {
     Prepared& p;
@@ -718,7 +718,7 @@ struct PartFire {
     PartFire(Prepared& p, Ctx& ctx, const Table& t, std::vector<int> set_cols = {});
     // The leaves' fires of the events `evs` (ast::Trig* bits).
     Expected<void> init(uint8_t evs);
-    static int slot(uint8_t ev) { return ev == ast::TrigInsert ? 0 : ev == ast::TrigUpdate ? 1 : 2; }
+    static int slot(uint8_t ev) { return ev == TrigInsert ? 0 : ev == TrigUpdate ? 1 : 2; }
     bool any(char timing, uint8_t ev) const { return has[timing == 'a'][slot(ev)]; }
     uint64_t leaf_of_tag(uint32_t tag) const { return tag && tag <= tree->leaves.size() ? tree->leaves[tag - 1] : 0; }
     // BEFORE ROW of the leaf (`nw` t's row, changed as the triggers change
@@ -905,7 +905,7 @@ public:
         e_.cursors->by_name.emplace(name, std::move(c));
         return {};
     }
-    Expected<size_t> cursor_fetch(const std::string& name, const ast::FetchDef& f, Rows* out, std::vector<std::string>* names) override
+    Expected<size_t> cursor_fetch(const std::string& name, const FetchDef& f, Rows* out, std::vector<std::string>* names) override
     {
         LOGOS_TRY(Cursor* c, find_cursor(e_, name));
         if (names) *names = c->names;
@@ -1352,9 +1352,9 @@ Expected<bool> reads_from(ExprRef e, const FromScope& f, bool top);
 Expected<void> run_update_delete(Prepared& p, Ctx& ctx);
 namespace merge_ast {
 
-ExprH lit(ast::Lit k, std::string text, ast::Pos pos);
-ExprH binary(std::string op, ExprH a, ExprH b, ast::Pos pos);
-ExprH is(std::string what, bool negated, ExprH a, ExprH b, ast::Pos pos);
+ExprH lit(Lit k, std::string text, Pos pos);
+ExprH binary(std::string op, ExprH a, ExprH b, Pos pos);
+ExprH is(std::string what, bool negated, ExprH a, ExprH b, Pos pos);
 }   // namespace merge_ast
 
 Expected<void> run_dml(Prepared& p, Ctx& ctx);
@@ -1362,7 +1362,7 @@ Expected<void> run_dml(Prepared& p, Ctx& ctx);
 // name's place, ON COMMIT).
 struct CreationName {
     std::string schema, name;
-    ast::Pos name_pos{};
+    Pos name_pos{};
     char on_commit{};
 };
 Expected<uint64_t> creation_schema(Storage& st, const CreationName& s, bool temp, bool implied = false);
@@ -1396,15 +1396,15 @@ void keep_on_commit(Storage& st, CreateTableRef s, const Table& t);   // B5g2
 
 Expected<void> must_own(Engine& e, uint64_t rid, std::string_view what, std::string_view name);
 bool btree_hash_opclass(bool hash, std::string_view name);
-Expected<void> check_part_spec(Storage& st, const Table& t, const ast::PartSpecDef& spec);
-Expected<void> check_part_unique(Storage& st, const Table& t, const ast::PartSpecDef* spec, const std::vector<int>& cols, const char* what);
+Expected<void> check_part_spec(Storage& st, const Table& t, const PartSpecDef& spec);
+Expected<void> check_part_unique(Storage& st, const Table& t, const PartSpecDef* spec, const std::vector<int>& cols, const char* what);
 
 // CREATE TABLE name PARTITION OF parent FOR VALUES ... (PostgreSQL's
 // DefineRelation for a partition, transformPartitionBound,
 // check_new_partition_bound, check_default_partition_contents).
 void notice(Prepared& p, std::string_view state, std::string message, std::string detail, const char* severity);
 Expected<void> each_partition_own(Storage& st, uint64_t root,
-                                  const std::function<Expected<void>(const Table&, std::vector<ast::ColumnDef>&, std::vector<ast::CheckDef>&,
+                                  const std::function<Expected<void>(const Table&, std::vector<ColumnDef>&, std::vector<CheckDef>&,
                                                                      std::vector<PartKeySql>&)>& fn);
 Index index_cols_as(Index ix, const Table& from, const Table& to);
 std::string index_key_label(ExprRef e0);
@@ -1433,7 +1433,7 @@ Expected<void> alter_constraint(Prepared& p, const std::string& key, Ctx& ctx);
 Expected<void> fk_rows_checked(Storage& st, const Table& t, const ForeignKey& fk, Ctx& ctx);   // P1c4a
 Expected<void> fk_tree_alter(Storage& st, const std::string& key, const std::string& name,
                              const std::function<Expected<void>(const Table&, ForeignKey&)>& change);   // P1c4a
-Expected<void> create_fkeys(Storage& st, const std::string& key, const std::vector<ast::FkDef>& defs, bool check_rows, Ctx& ctx, bool only = false);
+Expected<void> create_fkeys(Storage& st, const std::string& key, const std::vector<FkDef>& defs, bool check_rows, Ctx& ctx, bool only = false);
 Expected<void> partition_trigger_clones_dropped(Storage& st, const std::string& ckey);
 std::vector<std::string> key_col_names(const Table& t, const UniqueKey& u);
 const UniqueKey* key_of_name(const Table& t, std::string_view name);
@@ -1485,7 +1485,7 @@ void in_reader_order(std::vector<std::pair<uint64_t, std::string>>& lines, const
 
 Expected<std::string> make_serial_sequence(Storage& st, uint64_t schema, const std::string& table, const std::string& column,
                                            TypeId type, const std::function<bool (const std::string&)>& also,
-                                           std::span<const ast::SeqOpt> opts = {});
+                                           std::span<const SeqOpt> opts = {});
 ExprH serial_default(const Storage& st, const Sequence& q);
 std::string seq_key(const Sequence& q);
 Expected<void> unlink_defaults(Storage& st, uint64_t toid, std::optional<int16_t> attnum);
@@ -1507,7 +1507,7 @@ Expected<void> reset_all(Engine& e, bool user);
 std::pair<std::string, const char*> drop_missing(const Storage& st, const char* kind, std::string_view schema,
                                                  std::string_view name, const char* code);
 std::string drop_hint(const Storage& st, const std::string& key);
-Expected<std::pair<uint64_t, int16_t>> owned_by_of(const Storage& st, const ast::SeqOpt& o, uint64_t seq_schema);
+Expected<std::pair<uint64_t, int16_t>> owned_by_of(const Storage& st, const SeqOpt& o, uint64_t seq_schema);
 // ---- types.cpp
 
 // ---- user types (docs/sql-pg-gaps-design.md, G3)
@@ -1538,9 +1538,9 @@ Expected<void> alter_type(Prepared& p);
 Expected<void> alter_composite(Prepared& p, const std::shared_ptr<const UserType>& old, const Stmt& s);
 Expected<void> drop_types(Prepared& p, Ctx& ctx);
 Expected<void> create_sequence(Prepared& p);
-Expected<void> change_sequence(Storage& st, const std::string& key, const Sequence& old, std::span<const ast::SeqOpt> opts);
+Expected<void> change_sequence(Storage& st, const std::string& key, const Sequence& old, std::span<const SeqOpt> opts);
 Expected<void> alter_sequence(Prepared& p);
-Expected<void> create_fkeys(Storage& st, const std::string& key, const std::vector<ast::FkDef>& defs, bool check_rows, Ctx& ctx, bool only);
+Expected<void> create_fkeys(Storage& st, const std::string& key, const std::vector<FkDef>& defs, bool check_rows, Ctx& ctx, bool only);
 Expected<void> fk_clone_into(Storage& st, const ForeignKey& pfk, const std::string& ckey, bool check_rows, Ctx& ctx);
 Expected<void> fk_ref_parts_refreshed(Storage& st);
 Expected<void> fk_partition_removable(Storage& st, const Table& part, Ctx& ctx);
@@ -1690,7 +1690,7 @@ Expected<std::vector<std::vector<Value>>> call_user_function_rows(Engine& e, con
 // PostgreSQL's CONTEXT.
 Expected<void> sql_result_check(const Function& f, bool rows, std::vector<SqlType> out);
 Expected<void> sql_result_check(const Function& f, bool rows, std::vector<SqlType> out);
-Expected<FunctionP> find_function(Storage& st, const ast::FnRef& r, std::string_view kind, std::string& missing);
+Expected<FunctionP> find_function(Storage& st, const FnRef& r, std::string_view kind, std::string& missing);
 std::string fn_object(const Function& f);
 std::string fn_object_shown(Storage& st, const Function& f);
 Expected<std::vector<std::pair<std::string, std::string>>> schema_dependents(Storage& st, const std::string& schema,

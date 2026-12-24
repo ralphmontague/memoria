@@ -26,14 +26,14 @@ namespace memoria::sql {
 
 namespace {
 
-std::string join_name(ast::JoinKind k)
+std::string join_name(JoinKind k)
 {
     switch (k) {
-        case ast::JoinKind::inner: return "Inner";
-        case ast::JoinKind::cross: return "Cross";
-        case ast::JoinKind::left: return "Left";
-        case ast::JoinKind::right: return "Right";
-        case ast::JoinKind::full: return "Full";
+        case JoinKind::inner: return "Inner";
+        case JoinKind::cross: return "Cross";
+        case JoinKind::left: return "Left";
+        case JoinKind::right: return "Right";
+        case JoinKind::full: return "Full";
     }
     return "?";
 }
@@ -103,7 +103,7 @@ std::string line(const Plan& p)
         case PK::limit: return "Limit";
         case PK::distinct: return p.exprs.empty() ? "Distinct" : std::format("Distinct On ({} keys)", p.exprs.size());
         case PK::setop: {
-            const char* op = p.setop == ast::SetOp::union_ ? "Union" : p.setop == ast::SetOp::intersect ? "Intersect" : "Except";
+            const char* op = p.setop == SetOp::union_ ? "Union" : p.setop == SetOp::intersect ? "Intersect" : "Except";
             return std::format("{}{}", op, p.all ? " All" : "");
         }
         case PK::recursive: return std::format("Recursive Union{}", p.all ? " All" : "");
@@ -115,8 +115,8 @@ std::string line(const Plan& p)
         case PK::window: return std::format("Window ({} functions)", p.wins.size());
         case PK::project_set: return "ProjectSet";
         case PK::external: return external_line(p);
-        case PK::bind_join: return p.join == ast::JoinKind::left ? "Bind Left Join (per row)" : "Bind Join (per row)";
-        case PK::lateral: return std::format("Lateral{} (per row)", p.join == ast::JoinKind::left ? " Left" : "");
+        case PK::bind_join: return p.join == JoinKind::left ? "Bind Left Join (per row)" : "Bind Join (per row)";
+        case PK::lateral: return std::format("Lateral{} (per row)", p.join == JoinKind::left ? " Left" : "");
     }
     return "?";
 }

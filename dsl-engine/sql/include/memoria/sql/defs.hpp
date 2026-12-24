@@ -12,17 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// M4 B6a (docs/sql-binder-writ-design.md): a parsed statement as its users name it, its
-// kind and its handle, apart from the AST (ast::SK and ast::StmtP are these until B6e
-// deletes ast.hpp).
-
 // M4 B6e1 (docs/sql-binder-writ-design.md): the definitions a statement's reader returns by
 // value (stmt_ref.hpp): a column's, a check's, a partition key's and bound's, a foreign
 // key's, a sequence's and a database's options, a role's option, a privilege, a cursor's
 // options, FETCH's direction, LIKE, a function's definition, arguments and name, a
 // trigger's, a policy's. Their expressions are handles (ExprH) keeping the item's
-// document. ast.hpp includes it after ExprH (standalone once B6e3 has moved the readers
-// out); `ast::` names them too until B6e4.
+// document. B6e3b: also a query's parts' values (a window, a sort key, SQL/JSON's clauses,
+// JSON_TABLE, a column definition list's column). expr_ref.hpp includes it after ExprH:
+// include expr_ref.hpp or a reader's header, not this one alone.
 
 #pragma once
 
@@ -36,9 +33,10 @@
 #include <utility>
 #include <vector>
 
+#include <memoria/sql/statement.hpp>
+
 namespace memoria::sql::ast {
 struct Expr;   // lib/ir/ast.hpp's: the writer's input
-struct Stmt;
 }   // namespace memoria::sql::ast
 
 namespace memoria::sql {
@@ -217,7 +215,7 @@ struct FnDef {
     Pos body_pos{};                       // the AS string's position
     ExprH return_expr;                    // RETURN expr (an SQL-standard body)
     std::string return_text;
-    std::vector<std::shared_ptr<ast::Stmt>> atomic;   // BEGIN ATOMIC ... END
+    std::vector<std::shared_ptr<Stmt>> atomic;   // BEGIN ATOMIC ... END
     bool has_atomic{};
     char volatility{};                    // 'i', 's', 'v'; 0: not given
     std::optional<bool> strict, definer, leakproof;

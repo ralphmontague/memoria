@@ -46,7 +46,7 @@ bool btree_hash_opclass(bool hash, std::string_view name)
     return std::ranges::find(known, name) != known.end();
 }
 
-Expected<void> check_part_spec(Storage& st, const Table& t, const ast::PartSpecDef& spec)
+Expected<void> check_part_spec(Storage& st, const Table& t, const PartSpecDef& spec)
 {
     if (spec.strategy != "list" && spec.strategy != "range" && spec.strategy != "hash") {
         return sql_error_at("22023", std::format("unrecognized partitioning strategy \"{}\"", spec.strategy), uint32_t(spec.pos));
@@ -95,7 +95,7 @@ Expected<void> check_part_spec(Storage& st, const Table& t, const ast::PartSpecD
             }
             if (!immutable_after_planning(st, *e)) return sql_error("42P17", "functions in partition key expression must be marked IMMUTABLE");
             auto refs = [](this auto& self, ExprRef x) -> bool {
-                if (x.kind() == ast::EK::column) return true;
+                if (x.kind() == EK::column) return true;
                 for (const auto& a: x.args()) {
                     if (a && self(a)) return true;
                 }
@@ -132,9 +132,9 @@ Expected<void> check_part_spec(Storage& st, const Table& t, const ast::PartSpecD
 // A unique key of a partitioned table includes each level's partition key
 // (PostgreSQL's DefineIndex, each partitioned table of the tree in turn): its
 // columns `cols` of the root table's row; `what` UNIQUE, PRIMARY KEY.
-Expected<void> check_part_unique(Storage& st, const Table& t, const ast::PartSpecDef* spec, const std::vector<int>& cols, const char* what)
+Expected<void> check_part_unique(Storage& st, const Table& t, const PartSpecDef* spec, const std::vector<int>& cols, const char* what)
 {
-    auto check = [&](const std::string& name, const ast::PartSpecDef& sp) -> Expected<void> {
+    auto check = [&](const std::string& name, const PartSpecDef& sp) -> Expected<void> {
         for (const auto& k: sp.keys) {
             if (k.col.empty()) {
                 return sql_error_detail("0A000", std::format("unsupported {} constraint with partition key definition", what),
@@ -156,7 +156,7 @@ Expected<void> check_part_unique(Storage& st, const Table& t, const ast::PartSpe
     for (size_t i = 0; i < order.size(); i++) {
         const PartNode& n = *order[i];
         std::string name = t.name;
-        std::shared_ptr<const ast::PartSpecDef> sp = t.part_spec;
+        std::shared_ptr<const PartSpecDef> sp = t.part_spec;
         if (auto v = st.catalog().table(n.key)) {
             name = v->name;
             sp = v->part_spec;
@@ -218,7 +218,7 @@ std::string child_name(Storage& st, const PartChild& c)
 // P1c1: a partition's own options and CHECKs made `cols` and `checks`
 // (P1c2b: its keys `keys`; none given: its own).
 // S4d: its SQL from its table (partition_sql), `own` in place of its own options.
-Expected<void> set_partition_own(Storage& st, const Table& v, const std::vector<ast::ColumnDef>& cols, const std::vector<ast::CheckDef>& checks,
+Expected<void> set_partition_own(Storage& st, const Table& v, const std::vector<ColumnDef>& cols, const std::vector<CheckDef>& checks,
                                  const std::vector<PartKeySql>* keys = nullptr)
 {
     auto parent = st.catalog().table_of_rid(v.part_parent);
@@ -241,7 +241,7 @@ Expected<void> set_partition_keys(Storage& st, const Table& v, const std::vector
 // `fn` (it changes them; a NOTICE or an error its own), the parents first
 // (P1c2b: its keys too, by its columns' names).
 Expected<void> each_partition_own(Storage& st, uint64_t root,
-                                  const std::function<Expected<void>(const Table&, std::vector<ast::ColumnDef>&, std::vector<ast::CheckDef>&,
+                                  const std::function<Expected<void>(const Table&, std::vector<ColumnDef>&, std::vector<CheckDef>&,
                                                                      std::vector<PartKeySql>&)>& fn)
 {
     std::vector<uint64_t> level{root};
@@ -289,9 +289,9 @@ Index index_cols_as(Index ix, const Table& from, const Table& to)
 std::string index_key_label(ExprRef e0)
 {
     ExprRef e = e0;
-    if (e.kind() == ast::EK::collate && !e.args().empty() && e.args()[0]) e = e.args()[0];
-    if (e.kind() == ast::EK::column && e.qual().empty() && !e.star()) return e.text();
-    return e.kind() == ast::EK::func ? e.op() : std::string("expr");
+    if (e.kind() == EK::collate && !e.args().empty() && e.args()[0]) e = e.args()[0];
+    if (e.kind() == EK::column && e.qual().empty() && !e.star()) return e.text();
+    return e.kind() == EK::func ? e.op() : std::string("expr");
 }
 
 // P1c2a: an index of `t` made like `ix` (its parent `ix.parent`), named
@@ -495,7 +495,7 @@ void index_subtree(Storage& st, const std::string& key, std::vector<std::string>
 // P1b, P1d (E3): a new partition `cname`'s bound `bd` under `node`
 // (transformPartitionBound, check_new_partition_bound); its SQL: FOR VALUES
 // ... | DEFAULT, its values literals.
-Expected<std::string> partition_bound_checked(Storage& st, Ctx& ctx, const PartTree& tree, const PartNode& node, const ast::PartBoundDef& bd,
+Expected<std::string> partition_bound_checked(Storage& st, Ctx& ctx, const PartTree& tree, const PartNode& node, const PartBoundDef& bd,
                                               const std::string& cname)
 {
     // The bound's values (transformPartitionBound).
@@ -553,13 +553,13 @@ Expected<std::string> partition_bound_checked(Storage& st, Ctx& ctx, const PartT
         Binder b(st, pool, pts);
         auto value = [&](ExprRef e, size_t i, bool range) -> Expected<PartDatum> {
             PartDatum d;
-            if (range && e.kind() == ast::EK::column && e.qual().empty() && (e.text() == "minvalue" || e.text() == "maxvalue")) {
+            if (range && e.kind() == EK::column && e.qual().empty() && (e.text() == "minvalue" || e.text() == "maxvalue")) {
                 d.kind = e.text() == "minvalue" ? 'n' : 'x';
                 return d;
             }
             // transformPartitionBoundValue: a column reference, a subquery at its place.
             auto column = [](this auto& self, ExprRef x) -> ExprRef {
-                if (x.kind() == ast::EK::column) return x;
+                if (x.kind() == EK::column) return x;
                 for (const auto& a: x.args()) {
                     if (a) {
                         if (auto c = self(a)) return c;
@@ -801,7 +801,7 @@ Expected<void> create_partition(Prepared& p, Ctx& ctx, uint64_t schema)
     const auto ts_fkeys = ts.fkeys();
     const auto& bd = *ts_part_bound;
     const auto pkey = st.catalog().resolve(ts.part_parent_schema(), ts.part_parent());
-    std::shared_ptr<const ast::PartSpecDef> pspec;
+    std::shared_ptr<const PartSpecDef> pspec;
     uint64_t poid = 0;
     std::string pname = ts.part_parent();
     std::shared_ptr<Table> parent = pkey.empty() ? nullptr : st.catalog().table(pkey);
@@ -854,8 +854,8 @@ Expected<void> create_partition(Prepared& p, Ctx& ctx, uint64_t schema)
     // P1c1: its columns' options (the parent's columns'; COLLATE ignored, as
     // MergeAttributes does) and CHECKs (one of an inherited one's name and
     // expression merged into it, another 42710).
-    std::vector<ast::ColumnDef> own_cols;
-    std::vector<ast::CheckDef> own_checks;
+    std::vector<ColumnDef> own_cols;
+    std::vector<CheckDef> own_checks;
     {
         std::vector<SqlType> pts;
         Binder b(st, p.plan_pool, pts);
@@ -874,15 +874,15 @@ Expected<void> create_partition(Prepared& p, Ctx& ctx, uint64_t schema)
                 LOGOS_TRY_VOID(b.coerce_assign(e, col.type, col.name));
             }
             if (!c.not_null && !c.default_) continue;
-            ast::ColumnDef o;
+            ColumnDef o;
             o.name = root->cols[size_t(ci)].name;
             o.options_only = true;
             o.not_null = c.not_null;
             o.default_ = c.default_;
             own_cols.push_back(std::move(o));
         }
-        std::vector<ast::CheckDef> inherited;
-        for (const auto& c: parent->checks) inherited.push_back(ast::CheckDef{c.name, c.expr, !c.validated});
+        std::vector<CheckDef> inherited;
+        for (const auto& c: parent->checks) inherited.push_back(CheckDef{c.name, c.expr, !c.validated});
         Table names = *root;   // the names taken: its inherited and own CHECKs'
         names.checks.clear();
         for (const auto& c: inherited) names.checks.push_back(Table::Check{c.name, c.expr});
@@ -891,18 +891,18 @@ Expected<void> create_partition(Prepared& p, Ctx& ctx, uint64_t schema)
             LOGOS_TRY_VOID(b.bind_check_over(*c.expr, *root));
             std::string name = c.name;
             if (name.empty()) name = check_name(names, ts.name(), *c.expr);
-            if (auto it = std::ranges::find(inherited, name, &ast::CheckDef::name); it != inherited.end()) {
+            if (auto it = std::ranges::find(inherited, name, &CheckDef::name); it != inherited.end()) {
                 if (!l3::same(*it->expr, *c.expr, l3::Scope{root.get()})) {
                     return sql_error("42710", std::format("constraint \"{}\" for relation \"{}\" already exists", name, ts.name()));
                 }
                 notice(p, "00000", std::format("merging constraint \"{}\" with inherited definition", name), {}, "NOTICE");
                 continue;
             }
-            if (std::ranges::find(own_checks, name, &ast::CheckDef::name) != own_checks.end()) {
+            if (std::ranges::find(own_checks, name, &CheckDef::name) != own_checks.end()) {
                 return sql_error("42710", std::format("constraint \"{}\" for relation \"{}\" already exists", name, ts.name()));
             }
             names.checks.push_back(Table::Check{name, c.expr});
-            own_checks.push_back(ast::CheckDef{name, c.expr});
+            own_checks.push_back(CheckDef{name, c.expr});
         }
     }
     LOGOS_TRY(const std::string bound_sql, partition_bound_checked(st, ctx, *tree, node, bd, ts.name()));
@@ -936,7 +936,7 @@ Expected<void> create_partition(Prepared& p, Ctx& ctx, uint64_t schema)
         d.name = k < ts_key_names.size() ? ts_key_names[k] : std::string();
         auto taken = [&](const std::string& n) {
             return n == ts.name() || name_taken(st, schema, n) || std::ranges::any_of(own_keys, [&](const PartKeySql& x) { return x.name == n; })
-                || std::ranges::any_of(own_checks, [&](const ast::CheckDef& x) { return x.name == n; });
+                || std::ranges::any_of(own_checks, [&](const CheckDef& x) { return x.name == n; });
         };
         if (d.name.empty()) d.name = choose_name(ts.name(), d.primary ? std::string_view{} : std::string_view(joined), d.primary ? "pkey" : "key", taken);
         else if (taken(d.name)) return sql_error("42P07", std::format("relation \"{}\" already exists", d.name));
@@ -1393,10 +1393,10 @@ Expected<void> attach_partition(Prepared& p, Ctx& ctx, const std::string& pkey)
     // (none: an attached table's defaults are its own, a write through the
     // parent its).
     ast::Expr null_v;
-    null_v.kind = ast::EK::literal;
-    null_v.lit = ast::Lit::null;
+    null_v.kind = EK::literal;
+    null_v.lit = Lit::null;
     const ExprH null_lit = make_node(std::move(null_v));
-    std::vector<ast::ColumnDef> own_cols;
+    std::vector<ColumnDef> own_cols;
     for (const auto& c: child->cols) {
         const bool own_default = c.default_ && !c.generated && !c.domain_default;
         const auto& pc = parent->cols[size_t(parent->find(c.name))];
@@ -1405,7 +1405,7 @@ Expected<void> attach_partition(Prepared& p, Ctx& ctx, const std::string& pkey)
         // name: MergeConstraintsIntoExisting; conislocal, coninhcount 1).
         const bool own_nn = c.not_null;
         if (!own_nn && !own_default && !parents) continue;
-        ast::ColumnDef o;
+        ColumnDef o;
         o.name = c.name;
         o.options_only = true;
         o.not_null = own_nn;
@@ -1414,10 +1414,10 @@ Expected<void> attach_partition(Prepared& p, Ctx& ctx, const std::string& pkey)
         else if (parents) o.default_ = null_lit;
         own_cols.push_back(std::move(o));
     }
-    std::vector<ast::CheckDef> own_checks;
+    std::vector<CheckDef> own_checks;
     for (const auto& k: child->checks) {   // the parent's merged into them (not local)
         if (!std::ranges::any_of(parent->checks, [&](const Table::Check& x) { return x.name == k.name; })) {
-            own_checks.push_back(ast::CheckDef{k.name, k.expr, !k.validated});
+            own_checks.push_back(CheckDef{k.name, k.expr, !k.validated});
         }
     }
     std::string sql = std::format("CREATE {}TABLE {}.{} PARTITION OF {}.{} ", child->unlogged ? "UNLOGGED " : "", sql_ident(st.catalog().schema_name(child->schema)),
@@ -1568,8 +1568,8 @@ Expected<void> alter_partition(Prepared& p, const std::string& key, Ctx& ctx)
     if (!parent) return sql_error("XX000", "a partition without its parent");
     const auto root = pv;   // (its columns: the root's)
     auto [cols, checks] = partition_own_of(*pv);   // S4d
-    std::vector<ast::CheckDef> inherited;
-    for (const auto& c: parent->checks) inherited.push_back(ast::CheckDef{c.name, c.expr, !c.validated});
+    std::vector<CheckDef> inherited;
+    for (const auto& c: parent->checks) inherited.push_back(CheckDef{c.name, c.expr, !c.validated});
     auto parent_nn = [&](size_t i) {   // (E4: by name: the partition may be of another order)
         const int c = parent->find(root->cols[i].name);
         return c >= 0 && parent->cols[size_t(c)].not_null;
@@ -1587,11 +1587,11 @@ Expected<void> alter_partition(Prepared& p, const std::string& key, Ctx& ctx)
         if (i < 0) return sql_error("42703", std::format("column \"{}\" of relation \"{}\" does not exist", c, name));
         return size_t(i);
     };
-    auto own_col = [&](size_t i) -> ast::ColumnDef& {
+    auto own_col = [&](size_t i) -> ColumnDef& {
         for (auto& c: cols) {
             if (c.name == root->cols[i].name) return c;
         }
-        ast::ColumnDef c;
+        ColumnDef c;
         c.name = root->cols[i].name;
         c.options_only = true;
         cols.push_back(std::move(c));
@@ -1615,8 +1615,8 @@ Expected<void> alter_partition(Prepared& p, const std::string& key, Ctx& ctx)
         }
         return {};
     };
-    const bool own_check = std::ranges::find(checks, ar.column(), &ast::CheckDef::name) != checks.end();
-    const bool inh_check = std::ranges::find(inherited, ar.column(), &ast::CheckDef::name) != inherited.end();
+    const bool own_check = std::ranges::find(checks, ar.column(), &CheckDef::name) != checks.end();
+    const bool inh_check = std::ranges::find(inherited, ar.column(), &CheckDef::name) != inherited.end();
     const std::string& o = ar.alter_op();
     if (o == "default") {
         LOGOS_TRY(const size_t i, column(ar.column()));
@@ -1634,8 +1634,8 @@ Expected<void> alter_partition(Prepared& p, const std::string& key, Ctx& ctx)
         }
         else {   // DROP DEFAULT: none, the inherited one too
             ast::Expr n;
-            n.kind = ast::EK::literal;
-            n.lit = ast::Lit::null;
+            n.kind = EK::literal;
+            n.lit = Lit::null;
             n.text = "NULL";
             d = make_node(std::move(n));
         }
@@ -1748,7 +1748,7 @@ Expected<void> alter_partition(Prepared& p, const std::string& key, Ctx& ctx)
             Binder b(st, p.plan_pool, pts);
             LOGOS_TRY_VOID(b.bind_check_over(*k.expr, *root));
         }
-        checks.push_back(ast::CheckDef{cname, k.expr, ar.not_valid()});
+        checks.push_back(CheckDef{cname, k.expr, ar.not_valid()});
     }
     else if ((o == "drop_constraint" || o == "validate_constraint" || o == "rename_constraint" || o == "alter_constraint"
               || o == "alter_constraint_inherit")
@@ -1796,7 +1796,7 @@ Expected<void> alter_partition(Prepared& p, const std::string& key, Ctx& ctx)
             return {};
         }
         else if (own_check) {
-            auto it = std::ranges::find(checks, ar.column(), &ast::CheckDef::name);
+            auto it = std::ranges::find(checks, ar.column(), &CheckDef::name);
             if (o == "drop_constraint") checks.erase(it);
             else if (o == "validate_constraint") {
                 if (!it->not_valid) return {};
@@ -1804,8 +1804,8 @@ Expected<void> alter_partition(Prepared& p, const std::string& key, Ctx& ctx)
                 it->not_valid = false;
             }
             else {
-                const bool taken = std::ranges::any_of(checks, [&](const ast::CheckDef& c) { return c.name == ar.target(); })
-                                || std::ranges::any_of(inherited, [&](const ast::CheckDef& c) { return c.name == ar.target(); });
+                const bool taken = std::ranges::any_of(checks, [&](const CheckDef& c) { return c.name == ar.target(); })
+                                || std::ranges::any_of(inherited, [&](const CheckDef& c) { return c.name == ar.target(); });
                 if (taken) return sql_error("42710", std::format("constraint \"{}\" for relation \"{}\" already exists", ar.target(), name));
                 it->name = ar.target();
             }

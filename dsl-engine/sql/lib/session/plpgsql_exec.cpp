@@ -37,6 +37,7 @@ namespace memoria::sql {
 namespace {
 
 using namespace plpgsql;
+using Stmt = plpgsql::Stmt;   // B6e4: a PL/pgSQL statement here (sql::Stmt, a SQL one, named so)
 
 struct CondName {
     const char* name;
@@ -928,7 +929,7 @@ struct Exec {
         // The type's name parsed as a cast's.
         LOGOS_TRY(auto stmts, parse_sql("SELECT NULL::" + t));
         if (stmts.size() != 1 || !statement_query(*stmts[0]) || statement_query(*stmts[0])->items().empty() || !statement_query(*stmts[0])->items()[0].expr()
-            || statement_query(*stmts[0])->items()[0].expr().kind() != ast::EK::cast) {
+            || statement_query(*stmts[0])->items()[0].expr().kind() != EK::cast) {
             return sql_error("42704", std::format("type \"{}\" does not exist", t));
         }
         if (domain) *domain = domain_named(statement_query(*stmts[0])->items()[0].expr().type(), &st.catalog());
@@ -1680,7 +1681,7 @@ struct Exec {
                 session.cursor_pin(name, true);
                 labels.push_back(s.label);
                 struct Pop { std::vector<std::string>& l; ~Pop() { l.pop_back(); } } pop{labels};
-                const ast::FetchDef next{"next", 1, false, false};
+                const FetchDef next{"next", 1, false, false};
                 bool any = false;
                 while (true) {
                     Rows got;
@@ -1950,7 +1951,7 @@ struct Exec {
             case Kind::fetch:
             case Kind::move: {
                 LOGOS_TRY(auto name, cursor_name(s));
-                ast::FetchDef f{s.direction, 1, s.count_all, s.kind == Kind::move};
+                FetchDef f{s.direction, 1, s.count_all, s.kind == Kind::move};
                 if (!s.count.empty()) {
                     LOGOS_TRY(auto v, value(s.count));
                     if (v.null) return sql_error("22004", "FETCH count cannot be null");   // (PostgreSQL's: a null count is 0)
@@ -2036,9 +2037,9 @@ struct Exec {
                     if (m != 'o' && m != 'b') continue;
                     const ExprRef a = given[k];
                     int var = -1;
-                    if (a && a.kind() == ast::EK::column) var = find(a.qual(), a.text());
-                    else if (a && a.kind() == ast::EK::param && a.param() >= 1 && size_t(a.param()) <= vars.size()) var = a.param() - 1;
-                    if (var < 0 && a && a.kind() == ast::EK::column && !a.qual().empty() && is_field(Name{a.qual(), a.text()})) {
+                    if (a && a.kind() == EK::column) var = find(a.qual(), a.text());
+                    else if (a && a.kind() == EK::param && a.param() >= 1 && size_t(a.param()) <= vars.size()) var = a.param() - 1;
+                    if (var < 0 && a && a.kind() == EK::column && !a.qual().empty() && is_field(Name{a.qual(), a.text()})) {
                         fields.emplace_back(Name{a.qual(), a.text()}, col++);
                         continue;
                     }

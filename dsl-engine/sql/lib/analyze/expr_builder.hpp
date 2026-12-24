@@ -33,31 +33,31 @@ namespace memoria::sql {
 
 class ExprBuilder {
 public:
-    ExprRef literal(ast::Lit k, std::string_view text, ast::Pos pos);
-    ExprRef column(std::string_view qual, std::string_view name, ast::Pos pos);
-    ExprRef unary(std::string_view op, ExprRef x, ast::Pos pos);
-    ExprRef binary(std::string_view op, ExprRef l, ExprRef r, ast::Pos pos);
-    ExprRef cast(ExprRef x, const ast::TypeName& t, ast::Pos pos);
-    ExprRef field(ExprRef x, std::string_view name, ast::Pos pos);
-    ExprRef call(std::string_view name, std::span<const ExprRef> args, ast::Pos pos);
+    ExprRef literal(Lit k, std::string_view text, Pos pos);
+    ExprRef column(std::string_view qual, std::string_view name, Pos pos);
+    ExprRef unary(std::string_view op, ExprRef x, Pos pos);
+    ExprRef binary(std::string_view op, ExprRef l, ExprRef r, Pos pos);
+    ExprRef cast(ExprRef x, const TypeName& t, Pos pos);
+    ExprRef field(ExprRef x, std::string_view name, Pos pos);
+    ExprRef call(std::string_view name, std::span<const ExprRef> args, Pos pos);
     // A call with named arguments (a FROM function's; "" a positional one) and its
     // VARIADIC argument's index (-1 none).
-    ExprRef call(std::string_view name, std::span<const ExprRef> args, ast::Pos pos, std::span<const std::string> names,
-                 std::span<const ast::Pos> name_pos, int variadic);
+    ExprRef call(std::string_view name, std::span<const ExprRef> args, Pos pos, std::span<const std::string> names,
+                 std::span<const Pos> name_pos, int variadic);
     // A SQL/JSON constructor of its clauses (form, formats, ...).
-    ExprRef json(std::span<const ExprRef> args, const ast::JsonClause& j, ast::Pos pos);
+    ExprRef json(std::span<const ExprRef> args, const JsonClause& j, Pos pos);
     // A scalar subquery (its query the AST's until B3).
-    ExprRef subquery(const ast::QueryP& q, ast::Pos pos);
+    ExprRef subquery(const ast::QueryP& q, Pos pos);
 
     // e again with other operands: its kind, position, flags and clauses kept.
     ExprRef with_args(ExprRef e, std::span<const ExprRef> args);
     // A cast e again, to another type.
-    ExprRef with_type(ExprRef e, const ast::TypeName& t);
+    ExprRef with_type(ExprRef e, const TypeName& t);
     // A call e again under another name, of other arguments, none named, none VARIADIC;
     // its DISTINCT, clauses and position kept. `text`, given: an internal call's operand.
     ExprRef with_call(ExprRef e, std::string_view name, std::span<const ExprRef> args, std::string_view text = {});
     // A call of e's OVER, FILTER and ORDER BY (e a SQL/JSON aggregate).
-    ExprRef call_with_clauses(ExprRef e, std::string_view name, std::span<const ExprRef> args, ast::Pos pos);
+    ExprRef call_with_clauses(ExprRef e, std::string_view name, std::span<const ExprRef> args, Pos pos);
     // e again, a node of its own.
     ExprRef copy(ExprRef e);
 

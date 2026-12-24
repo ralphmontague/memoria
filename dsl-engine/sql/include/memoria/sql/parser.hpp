@@ -18,7 +18,7 @@
 
 #pragma once
 
-#include <memoria/sql/ast.hpp>
+#include <memoria/sql/stmt_ref.hpp>   // a statement and its readers
 
 #include <memoria/core/error.hpp>
 
@@ -29,15 +29,15 @@
 
 namespace memoria::sql {
 
-Expected<std::vector<ast::StmtP>> parse_sql(std::string_view source);
+Expected<std::vector<StmtP>> parse_sql(std::string_view source);
 
 // A statement with a data-modifying CTE in its top-level WITH (PostgreSQL's
 // only place for one): WITH x AS (UPDATE ... RETURNING ...) SELECT ... writes
 // though its kind is select.
-inline bool writes_in_with(const ast::Stmt& s)
+inline bool writes_in_with(const Stmt& s)
 {
     auto dml = [](Ctes with) { return std::ranges::any_of(with, [](const CteRef c) { return c.modifies(); }); };
-    const bool is_dml = s.kind == ast::SK::insert || s.kind == ast::SK::update || s.kind == ast::SK::delete_ || s.kind == ast::SK::merge;
+    const bool is_dml = s.kind == SK::insert || s.kind == SK::update || s.kind == SK::delete_ || s.kind == SK::merge;
     return (is_dml && dml(DmlRef(s).with())) || (statement_query(s) && dml(statement_query(s)->with()));
 }
 

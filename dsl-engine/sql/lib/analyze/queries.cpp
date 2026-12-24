@@ -582,7 +582,7 @@ Expected<PlanP> Binder::select(QueryRef q, Scope* parent, std::vector<BExprP>* c
                 }
                 auto u = std::make_shared<Plan>();
                 u->kind = PK::setop;
-                u->setop = ast::SetOp::union_;
+                u->setop = SetOp::union_;
                 u->all = true;
                 u->in = all;
                 u->in2 = pr;
@@ -1376,7 +1376,7 @@ Expected<BExprP> Binder::bind_field_assignment(SqlType type, BExprP base, NameRe
     return call(Fn::record_set, type, {base, at, v});
 }
 
-Expected<void> Binder::literal_domain_check(const BExprP& v, uint64_t domain, bool elements, ast::Pos pos)
+Expected<void> Binder::literal_domain_check(const BExprP& v, uint64_t domain, bool elements, Pos pos)
 {
     if (!v || v->kind != BK::constant) return {};
     auto d = st_.catalog().user_type_by_rid(domain);
@@ -1452,7 +1452,7 @@ bool inlined_immutable(StoreAccess& st, const Function& f, int depth)
     auto stmts = parse_sql(f.body_kind == 'r' ? "SELECT " + f.body : f.body);
     if (!stmts || stmts->size() != 1 || (*stmts)[0]->kind != SK::select || !statement_query(*(*stmts)[0])) return false;
     const QueryRef q = *statement_query(*(*stmts)[0]);
-    if (q.op() != ast::SetOp::none || q.is_values() || q.items().size() != 1 || !q.items()[0].expr() || !q.from().empty() || q.where() ||
+    if (q.op() != SetOp::none || q.is_values() || q.items().size() != 1 || !q.items()[0].expr() || !q.from().empty() || q.where() ||
         !q.group().empty() || q.having() || !q.order().empty() || q.limit() || q.offset() || q.distinct() || !q.with().empty()) {
         return false;
     }
@@ -1537,9 +1537,9 @@ Expected<BExprP> Binder::bind_generated(const Table& t, size_t col, bool validat
         // A generated column read: PostgreSQL's 42P17, at the reference.
         // H-R4: a system column other than tableoid too (cookDefault's).
         std::string bad, sys;
-        ast::Pos bad_pos{}, sys_pos{};
+        Pos bad_pos{}, sys_pos{};
         auto walk = [&](this auto& self, ExprRef x) -> void {
-            if (x.kind() == ast::EK::column && bad.empty()) {
+            if (x.kind() == EK::column && bad.empty()) {
                 const int i = t.find(x.text());
                 if (i >= 0 && t.cols[size_t(i)].generated) {
                     bad = x.text();
@@ -1600,10 +1600,10 @@ Expected<BExprP> Binder::bind_generated(const Table& t, size_t col, bool validat
         };
         find(*e);
         if (user) {
-            ast::Pos at{};
+            Pos at{};
             auto where = [&](this auto& self, ExprRef x) -> void {
                 if (at) return;
-                if (x.kind() == ast::EK::func && user->ufn && x.op() == user->ufn->name) {
+                if (x.kind() == EK::func && user->ufn && x.op() == user->ufn->name) {
                     at = x.pos();
                     return;
                 }
@@ -1623,7 +1623,7 @@ Expected<BExprP> Binder::bind_generated(const Table& t, size_t col, bool validat
     return coerce_assign(e, c.type, c.name);
 }
 
-Expected<BExprP> Binder::bind_index_part(ExprRef e, const Table& t, bool predicate, bool validate, ast::Pos at)
+Expected<BExprP> Binder::bind_index_part(ExprRef e, const Table& t, bool predicate, bool validate, Pos at)
 {
     const char* what = predicate ? "index predicate" : "index expression";
     if (validate) {
@@ -2056,9 +2056,9 @@ int updatable_events(StoreAccess& st, std::string_view key, bool include_trigger
     if (include_triggers) {
         for (const auto& tr: v->triggers) {
             if (tr.timing != 'i') continue;
-            if (tr.events & ast::TrigInsert) events |= 8;
-            if (tr.events & ast::TrigUpdate) events |= 4;
-            if (tr.events & ast::TrigDelete) events |= 16;
+            if (tr.events & TrigInsert) events |= 8;
+            if (tr.events & TrigUpdate) events |= 4;
+            if (tr.events & TrigDelete) events |= 16;
         }
         if (events == all) return events;
     }
@@ -2109,7 +2109,7 @@ Expected<std::shared_ptr<TargetView>> target_view_of(StoreAccess& st, std::strin
         cur = st.catalog().view(next);
         // A view below with INSTEAD OF triggers of the event: they write
         // (PostgreSQL's rewriter stops at it).
-        const uint8_t ev = cmd == 'i' ? ast::TrigInsert : cmd == 'u' ? ast::TrigUpdate : ast::TrigDelete;
+        const uint8_t ev = cmd == 'i' ? TrigInsert : cmd == 'u' ? TrigUpdate : TrigDelete;
         if (std::ranges::any_of(cur->triggers, [&](const Trigger& tr) { return tr.timing == 'i' && (tr.events & ev); })) {
             LOGOS_TRY(auto vt, view_table(st, next));
             tv->table = std::move(vt);
@@ -2149,10 +2149,10 @@ ExprH domain_check_over(const ExprH& check, const std::string& col)
         // NOT NULL: col IS NOT NULL.
         L2Writer w;
         ast::Expr c;
-        c.kind = ast::EK::column;
+        c.kind = EK::column;
         c.text = col;
         ast::Expr e;
-        e.kind = ast::EK::is;
+        e.kind = EK::is;
         e.op = "null";
         e.negated = true;
         e.args = {w.finish(std::move(c))};

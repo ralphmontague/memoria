@@ -805,7 +805,7 @@ Expected<void> Storage::Impl::load()
     for (auto& [oid, o]: objs) {
         if (o.kind != "collation") continue;
         LOGOS_TRY(auto stmts, parse_sql(o.sql));
-        if (stmts.size() != 1 || stmts[0]->kind != ast::SK::collation) {
+        if (stmts.size() != 1 || stmts[0]->kind != SK::collation) {
             return make_error(ErrorCode::CORRUPT_DATA, "a collation's catalog object is not a CREATE COLLATION: {}", o.sql);
         }
         auto uc = std::make_shared<UserCollation>();
@@ -902,14 +902,14 @@ Expected<void> Storage::Impl::load()
     }
     auto load_type = [&](uint64_t oid, const ObjDoc& o) -> Expected<void> {
         LOGOS_TRY(auto stmts, parse_sql(o.sql));
-        if (stmts.empty() || stmts[0]->kind != ast::SK::create_type) {
+        if (stmts.empty() || stmts[0]->kind != SK::create_type) {
             return make_error(ErrorCode::CORRUPT_DATA, "a type's catalog object is not a CREATE TYPE: {}", o.sql);
         }
         scope.schema = o.schema;
         auto replay = [&]() -> Expected<std::shared_ptr<UserType>> {
             LOGOS_TRY(auto u, user_type_of(*stmts[0], &scope));
             for (size_t i = 1; i < stmts.size(); i++) {
-                if (stmts[i]->kind != ast::SK::alter_type) {
+                if (stmts[i]->kind != SK::alter_type) {
                     return make_error(ErrorCode::CORRUPT_DATA, "type {}: not an ALTER TYPE in its SQL: {}", o.name, stmts[i]->text);
                 }
                 LOGOS_TRY_VOID(apply_alter_type(*u, *stmts[i], &scope));
@@ -1019,7 +1019,7 @@ Expected<void> Storage::Impl::load()
         }
         // S4d: a partition whose definition keeps its bound: its definition, no SQL.
         const auto def_bound = o.kind == "table" && o.def ? l3::partition_bound_text(o.def.root_object()) : std::nullopt;
-        std::vector<ast::StmtP> stmts;
+        std::vector<StmtP> stmts;
         if (!marked && !def_bound) {
             LOGOS_TRY(stmts, parse_sql(o.sql));
             // A table's (format 1): its CREATE TABLE and the ALTER TABLEs since (T-h).
@@ -1027,7 +1027,7 @@ Expected<void> Storage::Impl::load()
                 return make_error(ErrorCode::CORRUPT_DATA, "a catalog object's SQL is not one statement: {}", o.sql);
             }
         }
-        static const ast::Stmt no_stmt{};
+        static const Stmt no_stmt{};
         const auto& s = marked || def_bound ? no_stmt : *stmts[0];
         // M4 B5g2: a table's CREATE TABLE an L2 item: its bound and columns read once.
         const bool s_table = s.item && s.item.m.schema_type_code() == l2::code::TableStmt;
@@ -1056,7 +1056,7 @@ Expected<void> Storage::Impl::load()
                     LOGOS_TRY(t, table_of(s, &scope));
                 }
                 for (size_t i = 1; i < stmts.size(); i++) {
-                    if (stmts[i]->kind != ast::SK::alter_table) {
+                    if (stmts[i]->kind != SK::alter_table) {
                         return make_error(ErrorCode::CORRUPT_DATA, "table {}: not an ALTER TABLE in its SQL: {}", o.name, stmts[i]->text);
                     }
                     LOGOS_TRY_VOID(apply_alter(*t, *stmts[i], &scope));
@@ -1093,7 +1093,7 @@ Expected<void> Storage::Impl::load()
                     };
                     t->sql = ddl_impl::partition_sql(*t, schema_named(t->schema), *parent, schema_named(parent->schema), nullptr, nullptr, &*def_bound);
                     LOGOS_TRY(auto ps, parse_sql(t->sql));
-                    if (ps.size() != 1 || ps[0]->kind != ast::SK::create_table || !CreateTableRef(*ps[0]).part_bound()) {
+                    if (ps.size() != 1 || ps[0]->kind != SK::create_table || !CreateTableRef(*ps[0]).part_bound()) {
                         return make_error(ErrorCode::CORRUPT_DATA, "partition {}: the SQL of its definition does not parse: {}", o.name, t->sql);
                     }
                     t->part_bound = CreateTableRef(*ps[0]).part_bound();
@@ -1226,7 +1226,7 @@ Expected<void> Storage::Impl::load()
             v.oid = oid;
             v.name = o.name;
             v.schema = o.schema;
-            if (s.kind != ast::SK::create_view) return make_error(ErrorCode::CORRUPT_DATA, "view {}: its SQL is not CREATE VIEW", o.name);
+            if (s.kind != SK::create_view) return make_error(ErrorCode::CORRUPT_DATA, "view {}: its SQL is not CREATE VIEW", o.name);
             v.cols = ViewRef(s).cols();   // B5g1
             v.query = statement_query(s);
             v.sql = o.sql;
@@ -1264,7 +1264,7 @@ Expected<void> Storage::Impl::load()
         if (o.kind == "sequence") {
             // Its CREATE SEQUENCE, every option written (sequence_sql).
             LOGOS_TRY(auto stmts, parse_sql(o.sql));
-            if (stmts.size() != 1 || stmts[0]->kind != ast::SK::create_sequence || o.containers.size() != 1) {
+            if (stmts.size() != 1 || stmts[0]->kind != SK::create_sequence || o.containers.size() != 1) {
                 return make_error(ErrorCode::CORRUPT_DATA, "a sequence's catalog object is not one CREATE SEQUENCE: {}", o.sql);
             }
             LOGOS_TRY(auto def, sequence_of(NamedRef(*stmts[0]).seq(), nullptr, std::nullopt, nullptr));   // B5b

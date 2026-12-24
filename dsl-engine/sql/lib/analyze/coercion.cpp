@@ -332,7 +332,7 @@ Expected<BExprP> Binder::coerce_assign(BExprP e, SqlType to, const std::string& 
     return c;
 }
 
-Expected<BExprP> Binder::boolean(BExprP e, std::string_view ctx, ast::Pos pos)
+Expected<BExprP> Binder::boolean(BExprP e, std::string_view ctx, Pos pos)
 {
     if (e->type.id == TypeId::boolean) {
         return e;
@@ -341,7 +341,7 @@ Expected<BExprP> Binder::boolean(BExprP e, std::string_view ctx, ast::Pos pos)
         return coerce(e, SqlType{TypeId::boolean});
     }
     auto msg = std::format("argument of {} must be type boolean, not type {}", ctx, tname(e->type));
-    if (pos != ~ast::Pos{0}) return sql_error_at("42804", std::move(msg), pos);
+    if (pos != ~Pos{0}) return sql_error_at("42804", std::move(msg), pos);
     return sql_error("42804", std::move(msg));
 }
 

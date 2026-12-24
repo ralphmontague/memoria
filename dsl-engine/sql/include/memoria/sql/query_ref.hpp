@@ -21,10 +21,10 @@
 // B6e3a: each reads an L2 item (`of_l2`, lib/ir/l3.logos's Query, Item, RelName, ...)
 // only; the AST (lib/ir/ast.hpp) is the writer's input, and its bridges make one of what
 // a reader reads.
-// Included by ast.hpp at its end (ExprRef's query(), over() and agg_order() are these).
+// Included by expr_ref.hpp at its end (ExprRef's query(), over() and agg_order() are these).
 #pragma once
 
-#include <memoria/sql/ast.hpp>
+#include <memoria/sql/expr_ref.hpp>
 
 namespace memoria::sql {
 
@@ -148,36 +148,36 @@ public:
 
     // A frame's bound, read.
     struct Bound {
-        ast::BoundKind kind{ast::BoundKind::current};
+        BoundKind kind{BoundKind::current};
         ExprRef n;
-        ast::Pos pos{};
+        Pos pos{};
     };
 
     TextRef name() const noexcept { return TextRef(l2::str(m_, 1)); }
     Exprs partition() const noexcept;
     Sorts order() const noexcept { return Sorts(l2::seq(m_, 4)); }
-    ast::FrameMode mode() const noexcept { return ast::FrameMode(l2::num<uint8_t>(m_, 5, 0)); }
+    FrameMode mode() const noexcept { return FrameMode(l2::num<uint8_t>(m_, 5, 0)); }
     Bound start() const noexcept { return bound(true); }
     Bound end() const noexcept { return bound(false); }
     char exclude() const noexcept { return char(l2::num<uint8_t>(m_, 8, 0)); }
     bool between() const noexcept { return l2::has(m_, 9); }
     TextRef ref() const noexcept { return TextRef(l2::str(m_, 2)); }
     bool bare() const noexcept { return l2::has(m_, 10); }
-    ast::Pos pos() const noexcept { return l2::num<uint32_t>(m_, l2::Pos, 0); }
+    Pos pos() const noexcept { return l2::num<uint32_t>(m_, l2::Pos, 0); }
 
-    // The window as an ast::WindowDef (the binder's resolution makes new ones of it): an
+    // The window as an WindowDef (the binder's resolution makes new ones of it): an
     // L2 item's expressions the handles they are, `doc` keeping them (none: borrowed, the
     // statement's document outlives it).
-    ast::WindowDef def(const std::shared_ptr<const void>& doc = nullptr) const;
+    WindowDef def(const std::shared_ptr<const void>& doc = nullptr) const;
     bool is_l2() const noexcept { return !m_.is_null(); }
 
 private:
     Bound bound(bool start) const noexcept
     {
         const uint8_t k = start ? 6 : 7;
-        if (!l2::has(m_, k)) return Bound{start ? ast::BoundKind::unbounded_preceding : ast::BoundKind::current, ExprRef(), 0};
+        if (!l2::has(m_, k)) return Bound{start ? BoundKind::unbounded_preceding : BoundKind::current, ExprRef(), 0};
         const l2::Map b = l2::child(m_, k);
-        return Bound{ast::BoundKind(l2::num<uint8_t>(b, 1, 0)), l2::has(b, 2) ? ExprRef::of_l2(l2::child(b, 2)) : ExprRef(),
+        return Bound{BoundKind(l2::num<uint8_t>(b, 1, 0)), l2::has(b, 2) ? ExprRef::of_l2(l2::child(b, 2)) : ExprRef(),
                      l2::num<uint32_t>(b, l2::Pos, 0)};
     }
 
@@ -193,7 +193,7 @@ public:
     TextRef alias() const noexcept { return TextRef(l2::str(m_, 2)); }
     bool star() const noexcept { return l2::has(m_, 3); }
     TextRef star_qual() const noexcept { return TextRef(l2::str(m_, 4)); }
-    ast::Pos pos() const noexcept { return l2::num<uint32_t>(m_, l2::Pos, 0); }
+    Pos pos() const noexcept { return l2::num<uint32_t>(m_, l2::Pos, 0); }
     // Identity: the binder's record keys a star by it.
     const void* id() const noexcept { return static_cast<const void*>(m_.ptr()); }
 
@@ -213,7 +213,7 @@ public:
     DmlRef stmt() const noexcept;
     // A data-modifying WITH query: the AST's statement, or L2's mark of a nested one (B2c4c).
     bool modifies() const noexcept { return l2::has(m_, 4); }
-    ast::Pos pos() const noexcept { return l2::num<uint32_t>(m_, l2::Pos, 0); }
+    Pos pos() const noexcept { return l2::num<uint32_t>(m_, l2::Pos, 0); }
     const void* id() const noexcept { return static_cast<const void*>(m_.ptr()); }
 
 private:
@@ -247,8 +247,8 @@ public:
             default: return RangeKind::table;
         }
     }
-    ast::Pos pos() const noexcept { return l2::num<uint32_t>(m_, l2::Pos, 0); }
-    ast::Pos name_end() const noexcept { return l2::num<uint32_t>(m_, 42, 0); }
+    Pos pos() const noexcept { return l2::num<uint32_t>(m_, l2::Pos, 0); }
+    Pos name_end() const noexcept { return l2::num<uint32_t>(m_, 42, 0); }
     TextRef schema() const noexcept
     {
         switch (code()) {
@@ -269,7 +269,7 @@ public:
     TextRef alias() const noexcept { return TextRef(l2::str(m_, alias_key())); }
     NameRefs col_aliases() const noexcept { return NameRefs(l2::seq(m_, alias_key() + 1)); }
     QueryRef query() const noexcept;
-    ast::JoinKind join() const noexcept { return ast::JoinKind(code() == l2::code::JoinRange ? l2::num<uint8_t>(m_, 1, 0) : 0); }
+    JoinKind join() const noexcept { return JoinKind(code() == l2::code::JoinRange ? l2::num<uint8_t>(m_, 1, 0) : 0); }
     RangeRef left() const noexcept { return join_side(2); }
     RangeRef right() const noexcept { return join_side(3); }
     ExprRef on() const noexcept
@@ -297,7 +297,7 @@ public:
     {
         return code() == l2::code::FuncRange ? NameRefs(l2::seq(l2::child(m_, 1), 5)) : NameRefs();
     }
-    std::vector<ast::Pos> arg_name_pos() const;
+    std::vector<Pos> arg_name_pos() const;
     int variadic() const noexcept
     {
         return code() == l2::code::FuncRange ? l2::num<int32_t>(l2::child(m_, 1), 6, -1) : -1;
@@ -308,10 +308,10 @@ public:
     // expressions the items they are, `doc` keeping their document; a column's function an
     // AST node, its holes put back). Hold the pointer.
     bool has_jtable() const noexcept { return code() == l2::code::JsonTableRange; }
-    std::shared_ptr<ast::JsonTable> jtable(const std::shared_ptr<const void>& doc = nullptr) const;
+    std::shared_ptr<JsonTable> jtable(const std::shared_ptr<const void>& doc = nullptr) const;
     std::vector<RangeColDef> col_defs() const;
     bool has_col_defs() const noexcept { return code() == l2::code::FuncRange && l2::has(m_, 5); }
-    ast::Pos col_defs_pos() const noexcept { return (code() == l2::code::FuncRange ? l2::num<uint32_t>(m_, 43, 0) : 0); }
+    Pos col_defs_pos() const noexcept { return (code() == l2::code::FuncRange ? l2::num<uint32_t>(m_, 43, 0) : 0); }
 
 
 private:
@@ -351,7 +351,7 @@ public:
     bool is_l2() const noexcept { return !m_.is_null(); }
     l2::Map l2_map() const noexcept { return m_; }
 
-    ast::SetOp op() const noexcept { return ast::SetOp(l2::num<uint8_t>(m_, 3, 0)); }
+    SetOp op() const noexcept { return SetOp(l2::num<uint8_t>(m_, 3, 0)); }
     bool all() const noexcept { return l2::has(m_, 4); }
     QueryRef left() const noexcept { return opt(5); }
     QueryRef right() const noexcept { return opt(6); }
@@ -378,7 +378,7 @@ public:
     RefList<CteRef> with() const noexcept { return RefList<CteRef>(l2::seq(m_, 1)); }
     bool recursive() const noexcept { return l2::has(m_, 2); }
     bool locking() const noexcept { return l2::has(m_, 21); }
-    ast::Pos pos() const noexcept { return l2::num<uint32_t>(m_, l2::Pos, 0); }
+    Pos pos() const noexcept { return l2::num<uint32_t>(m_, l2::Pos, 0); }
 
 
 private:
@@ -394,25 +394,25 @@ inline QueryRef RangeRef::query() const noexcept
     return code() == l2::code::QueryRange ? QueryRef::of_l2(l2::child(m_, 1)) : QueryRef();
 }
 
-inline std::vector<ast::Pos> RangeRef::arg_name_pos() const
+inline std::vector<Pos> RangeRef::arg_name_pos() const
 {
-    std::vector<ast::Pos> r;
+    std::vector<Pos> r;
     if (code() != l2::code::FuncRange) return r;
     const l2::Map f = l2::child(m_, 1);
     if (!l2::has(f, 5)) return r;
     r.assign(l2::seq(f, 5).size(), 0);
     const auto ps = l2::seq(f, 44);
-    for (uint64_t i = 0; i < ps.size() && i < r.size(); i++) r[i] = ast::Pos(logos::idl::Wire<int64_t>::read(ps.get(i), ps.holder()));
+    for (uint64_t i = 0; i < ps.size() && i < r.size(); i++) r[i] = Pos(logos::idl::Wire<int64_t>::read(ps.get(i), ps.holder()));
     return r;
 }
 
-// An L2 TypeRef's ast::TypeName (its name as written).
-inline ast::TypeName type_name_of_l2(l2::Map t)
+// An L2 TypeRef's TypeName (its name as written).
+inline TypeName type_name_of_l2(l2::Map t)
 {
-    ast::TypeName r;
+    TypeName r;
     r.name = std::string(l2::str(t, 1));
     r.m1 = l2::num<int32_t>(t, 2, -1);
-    r.m2 = l2::num<int32_t>(t, 3, ast::NoMod);
+    r.m2 = l2::num<int32_t>(t, 3, NoMod);
     r.collation = std::string(l2::str(t, 4));
     r.pos = l2::num<uint32_t>(t, 40, 0);
     r.coll_pos = l2::num<uint32_t>(t, 43, 0);
@@ -449,15 +449,15 @@ inline Exprs WindowRef::partition() const noexcept
     return Exprs(std::initializer_list<l2::Map>{}, l2::seq(m_, 3));
 }
 
-inline ast::WindowDef WindowRef::def(const std::shared_ptr<const void>& doc) const
+inline WindowDef WindowRef::def(const std::shared_ptr<const void>& doc) const
 {
-    ast::WindowDef d;
+    WindowDef d;
     for (ExprRef x: partition()) d.partition.push_back(operand_of(x, doc));
-    for (const SortRef o: order()) d.order.push_back(ast::OrderItem{operand_of(o.expr(), doc), o.desc(), o.nulls()});
+    for (const SortRef o: order()) d.order.push_back(OrderItem{operand_of(o.expr(), doc), o.desc(), o.nulls()});
     d.mode = mode();
     const Bound s = start(), e = end();
-    d.start = ast::FrameBound{s.kind, operand_of(s.n, doc), s.pos};
-    d.end = ast::FrameBound{e.kind, operand_of(e.n, doc), e.pos};
+    d.start = FrameBound{s.kind, operand_of(s.n, doc), s.pos};
+    d.end = FrameBound{e.kind, operand_of(e.n, doc), e.pos};
     d.exclude = exclude();
     d.between = between();
     d.ref = std::string(ref());
@@ -476,9 +476,9 @@ inline std::vector<ExprH> exprs_ast(Exprs xs, const std::shared_ptr<const void>&
 
 
 // An L2 JsonFormat's, JsonBehavior's reading.
-inline ast::JsonFormat json_format_of_l2(l2::Map f)
+inline JsonFormat json_format_of_l2(l2::Map f)
 {
-    ast::JsonFormat r;
+    JsonFormat r;
     if (f.is_null()) return r;
     r.json = l2::has(f, 1);
     r.encoding = std::string(l2::str(f, 2));
@@ -486,9 +486,9 @@ inline ast::JsonFormat json_format_of_l2(l2::Map f)
     r.enc_pos = l2::num<uint32_t>(f, 43, 0);
     return r;
 }
-inline ast::JsonClause::Behavior json_behavior_of_l2(l2::Map b)
+inline JsonClause::Behavior json_behavior_of_l2(l2::Map b)
 {
-    ast::JsonClause::Behavior r;
+    JsonClause::Behavior r;
     if (b.is_null()) return r;
     r.kind = std::string(l2::str(b, 1));
     r.def = l2::num<int32_t>(b, 2, -1);
@@ -496,18 +496,18 @@ inline ast::JsonClause::Behavior json_behavior_of_l2(l2::Map b)
     return r;
 }
 
-inline std::shared_ptr<ast::JsonClause> ExprRef::json() const
+inline std::shared_ptr<JsonClause> ExprRef::json() const
 {
     if (code() != l2::code::Json) return nullptr;
     // As l3.cpp's Reader makes it (B1's law holds the two alike).
-    auto j = std::make_shared<ast::JsonClause>();
+    auto j = std::make_shared<JsonClause>();
     j->form = std::string(l2::str(m_, 2));
     if (l2::has(m_, 5)) {
         const auto fs = l2::seq(m_, 5);
         for (uint64_t i = 0; i < fs.size(); i++) j->formats.push_back(json_format_of_l2(l2::at(fs, i)));
     }
     else {
-        j->formats.assign(l2::seq(m_, 3).size() + l2::seq(m_, 21).size(), ast::JsonFormat{});   // B3d4: the holes' too
+        j->formats.assign(l2::seq(m_, 3).size() + l2::seq(m_, 21).size(), JsonFormat{});   // B3d4: the holes' too
     }
     j->format = json_format_of_l2(l2::opt_child(m_, 6));
     j->absent = int8_t(l2::num<int32_t>(m_, 7, -1));
@@ -530,7 +530,7 @@ inline std::shared_ptr<ast::JsonClause> ExprRef::json() const
     return j;
 }
 
-// ExprRef's parts that are these (ast.hpp declares them).
+// ExprRef's parts that are these (expr_ref.hpp declares them).
 inline QueryRef ExprRef::query() const noexcept
 {
     switch (code()) {
@@ -594,13 +594,13 @@ private:
 
 // ---- M4 B3d4: JSON_TABLE of an L2 range.
 
-inline std::vector<ast::JsonTableCol> json_table_cols_of_l2(logos::writ::ArrayRef cs, const std::shared_ptr<const void>& doc)
+inline std::vector<JsonTableCol> json_table_cols_of_l2(logos::writ::ArrayRef cs, const std::shared_ptr<const void>& doc)
 {
-    std::vector<ast::JsonTableCol> r;
+    std::vector<JsonTableCol> r;
     for (uint64_t i = 0; i < cs.size(); i++) {
         const l2::Map c = l2::at(cs, i);
-        ast::JsonTableCol col;
-        col.kind = ast::JsonTableCol::K(l2::num<uint8_t>(c, 1, 0));
+        JsonTableCol col;
+        col.kind = JsonTableCol::K(l2::num<uint8_t>(c, 1, 0));
         col.name = std::string(l2::str(c, 2));
         col.pos = l2::num<uint32_t>(c, l2::Pos, 0);
         if (l2::has(c, 3)) {
@@ -614,10 +614,10 @@ inline std::vector<ast::JsonTableCol> json_table_cols_of_l2(logos::writ::ArrayRe
     return r;
 }
 
-inline std::shared_ptr<ast::JsonTable> RangeRef::jtable(const std::shared_ptr<const void>& doc) const
+inline std::shared_ptr<JsonTable> RangeRef::jtable(const std::shared_ptr<const void>& doc) const
 {
     if (code() != l2::code::JsonTableRange) return nullptr;
-    auto jt = std::make_shared<ast::JsonTable>();
+    auto jt = std::make_shared<JsonTable>();
     jt->context = operand_of(ExprRef::of_l2(l2::child(m_, 1)), doc);
     jt->format = json_format_of_l2(l2::opt_child(m_, 2));
     jt->path = operand_of(ExprRef::of_l2(l2::child(m_, 3)), doc);

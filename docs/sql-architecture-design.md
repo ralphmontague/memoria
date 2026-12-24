@@ -1,7 +1,8 @@
 # Memoria SQL: modules, and Writ as the basis of the internal structures
 
-Status: draft, 2026-12-21. Extends docs/sql-engine-design.md (sections 2, 5, 6.7, 8); nothing in it
-is built yet.
+Status: draft, 2026-12-21. Extends docs/sql-engine-design.md (sections 2, 5, 6.7, 8). M4 built
+2026-12-24 (docs/sql-binder-writ-design.md: `ast::` is left only as the writer's input,
+`lib/ir/ast.hpp`, as its B2c4e decided); the other stages' state is in their documents.
 
 The SQL engine has the functionality it set out to have (PostgreSQL's SQL, msqld, extensions,
 branches, the cluster). It is now one library of 109k lines, built as one engine. Several engines

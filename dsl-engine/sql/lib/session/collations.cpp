@@ -353,7 +353,7 @@ Expected<void> run_policy(Prepared& p)
     auto& st = *e.st;
     const Stmt& s = *p.stmt;
     const AttachedRef a(s);   // B5e1
-    const ast::PolicyDef d = a.policy();
+    const PolicyDef d = a.policy();
     const auto key = st.catalog().resolve(a.schema(), a.name());
     const auto shown = SessionCatalog::shown(a.schema(), a.name());
     auto t = key.empty() ? nullptr : st.catalog().table(key);

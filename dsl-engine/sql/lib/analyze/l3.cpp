@@ -32,7 +32,6 @@ namespace memoria::sql::l3 {
 namespace lw = logos::writ;
 using logos::idl::overloaded;
 using logos::idl::Seq;
-using ast::EK;
 
 ir::Expr Tree::root() const noexcept
 {
@@ -108,7 +107,7 @@ std::optional<std::string> relation_text(const Catalog& c, uint64_t rid)
     return std::nullopt;
 }
 
-std::optional<std::pair<uint64_t, uint8_t>> user_type_rid(const Catalog& c, const ast::TypeName& tn, const Table* t)
+std::optional<std::pair<uint64_t, uint8_t>> user_type_rid(const Catalog& c, const TypeName& tn, const Table* t)
 {
     std::string_view name = tn.name;
     uint8_t dims = 0;
@@ -116,7 +115,7 @@ std::optional<std::pair<uint64_t, uint8_t>> user_type_rid(const Catalog& c, cons
         name.remove_suffix(2);
         dims++;
     }
-    ast::TypeName base;
+    TypeName base;
     base.name = std::string(name);
     if (type_named(base, nullptr)) return std::nullopt;   // a built-in's
     std::string_view schema;
@@ -181,7 +180,7 @@ std::optional<std::string> function_text(const Catalog& c, uint64_t rid)
 
 class Writer {
 public:
-    Expected<ir::TypeRef> type_ref(const ast::TypeName& t) { return type(t); }
+    Expected<ir::TypeRef> type_ref(const TypeName& t) { return type(t); }
     Writer(lw::WritCtr& doc, const Scope& s): doc_(doc), s_(s) {}
 
     // B1: an expression (L2's: sql-ir's L2Writer, B3f1).
@@ -275,7 +274,7 @@ public:
             case EK::cast: {
                 LOGOS_TRY(auto n, ir::Cast::make(doc_));
                 const ExprRef x = e.args().empty() ? ExprRef() : e.args()[0];
-                if (s_.cat && x && x.kind() == EK::literal && x.lit() == ast::Lit::string && e.type().name == "regclass") {
+                if (s_.cat && x && x.kind() == EK::literal && x.lit() == Lit::string && e.type().name == "regclass") {
                     // S4b: 'name'::regclass, the relation by its RID.
                     LOGOS_TRY(auto l, ir::Lit::make(doc_));
                     LOGOS_TRY_VOID(l.set_kind(uint8_t(x.lit())));
@@ -461,7 +460,7 @@ public:
             LOGOS_TRY_VOID(n.set_ctes(cs));
         }
         LOGOS_TRY_VOID(n.set_recursive(flag(q.recursive())));
-        if (q.op() != ast::SetOp::none) {
+        if (q.op() != SetOp::none) {
             if (!q.left() || !q.right()) return sql_error("XX000", "an L3 set operation's side is missing");
             LOGOS_TRY_VOID(n.set_setop(uint8_t(q.op())));
             LOGOS_TRY_VOID(n.set_all(flag(q.all())));
@@ -907,7 +906,7 @@ private:
             LOGOS_TRY(auto ks, sort_keys(w.order()));
             LOGOS_TRY_VOID(n.set_order_by(ks));
         }
-        if (w.mode() != ast::FrameMode::none) {
+        if (w.mode() != FrameMode::none) {
             LOGOS_TRY_VOID(n.set_mode(uint8_t(w.mode())));
             auto bound = [&](const WindowRef::Bound& b) -> Expected<ir::FrameBound> {
                 LOGOS_TRY(auto x, ir::FrameBound::make(doc_));
@@ -940,7 +939,7 @@ private:
     // relation by RID, as 's'::regclass's (followed by a rename, a dependency).
     bool sequence_call(ExprRef e) const
     {
-        if (!s_.rec || !s_.cat || e.args().empty() || !e.args()[0] || e.args()[0].kind() != EK::literal || e.args()[0].lit() != ast::Lit::string) return false;
+        if (!s_.rec || !s_.cat || e.args().empty() || !e.args()[0] || e.args()[0].kind() != EK::literal || e.args()[0].lit() != Lit::string) return false;
         std::string op(e.op());
         for (auto& c: op) c = char(std::tolower(uint8_t(c)));
         if (op.starts_with("pg_catalog.")) op = op.substr(11);
@@ -990,7 +989,7 @@ private:
         return r;
     }
 
-    Expected<ir::TypeRef> type(const ast::TypeName& t)
+    Expected<ir::TypeRef> type(const TypeName& t)
     {
         LOGOS_TRY(auto n, ir::TypeRef::make(doc_));
         // A user type's: by its RID, its name the catalog's (as the reader gives it), not
@@ -1000,7 +999,7 @@ private:
         std::optional<std::string> shown = u ? user_type_text(*s_.cat, u->first, u->second) : std::nullopt;
         LOGOS_TRY_VOID(n.set_name(shown ? std::string_view(*shown) : std::string_view(t.name)));
         if (t.m1 >= 0) { LOGOS_TRY_VOID(n.set_m1(t.m1)); }
-        if (t.m2 != ast::NoMod) { LOGOS_TRY_VOID(n.set_m2(t.m2)); }
+        if (t.m2 != NoMod) { LOGOS_TRY_VOID(n.set_m2(t.m2)); }
         LOGOS_TRY_VOID(n.set_collation(text(t.collation)));
         if (u) {
             LOGOS_TRY_VOID(n.set_user(u->first));
@@ -1058,7 +1057,7 @@ private:
         return sql_error("42703", std::format("column \"{}\" does not exist", e.text()));
     }
 
-    Expected<std::optional<ir::JsonFormat>> format(const ast::JsonFormat& f)
+    Expected<std::optional<ir::JsonFormat>> format(const JsonFormat& f)
     {
         if (!f.json && f.encoding.empty()) return std::optional<ir::JsonFormat>{};
         LOGOS_TRY(auto n, ir::JsonFormat::make(doc_));
@@ -1067,7 +1066,7 @@ private:
         return std::optional<ir::JsonFormat>(n);
     }
 
-    Expected<std::optional<ir::JsonBehavior>> behavior(const ast::JsonClause::Behavior& b)
+    Expected<std::optional<ir::JsonBehavior>> behavior(const JsonClause::Behavior& b)
     {
         if (b.kind.empty()) return std::optional<ir::JsonBehavior>{};
         LOGOS_TRY(auto n, ir::JsonBehavior::make(doc_));
@@ -1148,7 +1147,7 @@ private:
 // The reader: a tree into an AST.
 class Reader {
 public:
-    static ast::TypeName type_name(const ir::TypeRef& t, const Catalog* c) { return type(t, c); }
+    static TypeName type_name(const ir::TypeRef& t, const Catalog* c) { return type(t, c); }
     explicit Reader(const Scope& s): s_(s) {}
 
     // M4 B2c3c: an L2 item of the reader's document where L2 holds the node (its
@@ -1161,7 +1160,7 @@ public:
         LOGOS_TRY_VOID(x.visit(overloaded{
             [&](const ir::Lit& n) -> Expected<void> {
                 e->kind = EK::literal;
-                e->lit = ast::Lit(n.kind());
+                e->lit = Lit(n.kind());
                 if (auto t = n.text()) e->text = std::string(*t);
                 if (auto rid = n.rel()) note(*rid);
                 if (auto rid = n.rel(); rid && s_.cat) {
@@ -1237,7 +1236,7 @@ public:
                     for (uint64_t i = 0; i < ns->size(); i++) e->arg_names.emplace_back((*ns)[i].text());
                     e->arg_name_pos.assign(e->arg_names.size(), 0);
                     if (auto ps = n.arg_name_pos()) {
-                        for (uint64_t i = 0; i < ps->size() && i < e->arg_name_pos.size(); i++) e->arg_name_pos[i] = ast::Pos((*ps)[i]);
+                        for (uint64_t i = 0; i < ps->size() && i < e->arg_name_pos.size(); i++) e->arg_name_pos[i] = Pos((*ps)[i]);
                     }
                 }
                 if (auto v = n.variadic()) e->variadic = *v;
@@ -1447,7 +1446,7 @@ public:
             }
         }
         if (auto op = n.setop()) {
-            q->op = ast::SetOp(*op);
+            q->op = SetOp(*op);
             q->all = n.all().has_value();
             auto l = n.lhs();
             auto r = n.rhs();
@@ -1582,12 +1581,12 @@ private:
         return r;
     }
 
-    Expected<std::vector<ast::OrderItem>> sort_keys(const Seq<ir::SortKey>& ks)
+    Expected<std::vector<OrderItem>> sort_keys(const Seq<ir::SortKey>& ks)
     {
-        std::vector<ast::OrderItem> r;
+        std::vector<OrderItem> r;
         for (uint64_t i = 0; i < ks.size(); i++) {
             const ir::SortKey k = ks[i];
-            ast::OrderItem o;
+            OrderItem o;
             LOGOS_TRY(o.expr, expr(k.expr()));
             o.desc = k.desc().has_value();
             o.nulls = k.nulls().value_or(0);
@@ -1596,17 +1595,17 @@ private:
         return r;
     }
 
-    Expected<std::shared_ptr<ast::WindowDef>> window(const ir::WindowDef& w)
+    Expected<std::shared_ptr<WindowDef>> window(const ir::WindowDef& w)
     {
-        auto d = std::make_shared<ast::WindowDef>();
+        auto d = std::make_shared<WindowDef>();
         d->ref = std::string(w.base().value_or(""));
         if (auto xs = w.partition()) { LOGOS_TRY(d->partition, exprs(*xs)); }
         if (auto ks = w.order_by()) { LOGOS_TRY(d->order, sort_keys(*ks)); }
         if (auto m = w.mode()) {
-            d->mode = ast::FrameMode(*m);
-            auto bound = [&](const std::optional<ir::FrameBound>& b, ast::FrameBound& out) -> Expected<void> {
+            d->mode = FrameMode(*m);
+            auto bound = [&](const std::optional<ir::FrameBound>& b, FrameBound& out) -> Expected<void> {
                 if (!b) return {};
-                out.kind = ast::BoundKind(b->kind());
+                out.kind = BoundKind(b->kind());
                 out.pos = b->pos().value_or(0);
                 if (auto o = b->offset()) { LOGOS_TRY(out.n, expr(*o)); }
                 return {};
@@ -1713,7 +1712,7 @@ private:
             },
             [&](const ir::JoinRange& n) -> Expected<void> {
                 t->kind = ast::TableRef::K::join;
-                t->join = ast::JoinKind(n.kind());
+                t->join = JoinKind(n.kind());
                 LOGOS_TRY(t->left, range(n.lhs()));
                 LOGOS_TRY(t->right, range(n.rhs()));
                 if (auto on = n.on()) { LOGOS_TRY(t->on, expr(*on)); }
@@ -1804,7 +1803,7 @@ private:
             },
             [&](const ir::JoinRange& n) -> Expected<void> {
                 t->kind = ast::TableRef::K::join;
-                t->join = ast::JoinKind(n.kind());
+                t->join = JoinKind(n.kind());
                 LOGOS_TRY(t->left, l2_range(n.lhs()));
                 LOGOS_TRY(t->right, l2_range(n.rhs()));
                 if (auto on = n.on()) { LOGOS_TRY(t->on, expr(*on)); }
@@ -1825,7 +1824,7 @@ private:
                     t->arg_names = strings(*ns);
                     t->arg_name_pos.assign(t->arg_names.size(), 0);
                     if (auto ps = f.arg_name_pos()) {
-                        for (uint64_t i = 0; i < ps->size() && i < t->arg_name_pos.size(); i++) t->arg_name_pos[i] = ast::Pos((*ps)[i]);
+                        for (uint64_t i = 0; i < ps->size() && i < t->arg_name_pos.size(); i++) t->arg_name_pos[i] = Pos((*ps)[i]);
                     }
                 }
                 if (auto v = f.variadic()) t->variadic = *v;
@@ -1925,9 +1924,9 @@ private:
         return {};
     }
 
-    static ast::TypeName type(const ir::TypeRef& t, const Catalog* c)
+    static TypeName type(const ir::TypeRef& t, const Catalog* c)
     {
-        ast::TypeName r;
+        TypeName r;
         r.name = std::string(t.name());
         if (auto rid = t.user(); rid && c) {
             if (auto x = user_type_text(*c, *rid, t.dims().value_or(0))) r.name = std::move(*x);   // S4b: its name now
@@ -1940,9 +1939,9 @@ private:
         return r;
     }
 
-    static ast::JsonFormat format(const std::optional<ir::JsonFormat>& f)
+    static JsonFormat format(const std::optional<ir::JsonFormat>& f)
     {
-        ast::JsonFormat r;
+        JsonFormat r;
         if (!f) return r;
         r.json = f->json().has_value();
         if (auto x = f->encoding()) r.encoding = std::string(*x);
@@ -1951,9 +1950,9 @@ private:
         return r;
     }
 
-    static ast::JsonClause::Behavior behavior(const std::optional<ir::JsonBehavior>& b)
+    static JsonClause::Behavior behavior(const std::optional<ir::JsonBehavior>& b)
     {
-        ast::JsonClause::Behavior r;
+        JsonClause::Behavior r;
         if (!b) return r;
         r.kind = std::string(b->kind());
         if (auto d = b->def()) r.def = *d;
@@ -1970,13 +1969,13 @@ private:
         if (auto ks = n.agg_order()) { LOGOS_TRY(e.agg_order, sort_keys(*ks)); }
         if (auto f = n.filter()) { LOGOS_TRY(e.filter, expr(*f)); }
         if (auto w = n.over()) { LOGOS_TRY(e.over, window(*w)); }
-        auto j = std::make_shared<ast::JsonClause>();
+        auto j = std::make_shared<JsonClause>();
         j->form = std::string(n.form());
         if (auto fs = n.formats()) {
             for (uint64_t i = 0; i < fs->size(); i++) j->formats.push_back(format((*fs)[i]));
         }
         else {
-            j->formats.assign(e.args.size(), ast::JsonFormat{});   // none written: none given, one an argument (the parse's)
+            j->formats.assign(e.args.size(), JsonFormat{});   // none written: none given, one an argument (the parse's)
         }
         j->format = format(n.format());
         if (auto x = n.absent()) j->absent = int8_t(*x);
@@ -2593,12 +2592,12 @@ Expected<lw::WritCtr> table_def(const Table& t, const Catalog& c, bool sources)
                 LOGOS_TRY(auto x, ir::PartDatum::make(doc));
                 char kind = 'v';
                 std::string text;
-                if (e->kind() == ast::EK::column && e->qual().empty() && (e->text() == "minvalue" || e->text() == "maxvalue")) {
+                if (e->kind() == EK::column && e->qual().empty() && (e->text() == "minvalue" || e->text() == "maxvalue")) {
                     kind = e->text() == "minvalue" ? 'n' : 'x';
                 }
-                else if (e->kind() == ast::EK::literal && e->lit() == ast::Lit::null) kind = '0';
-                else if (e->kind() == ast::EK::literal) text = e->text();
-                else if (e->kind() == ast::EK::unary && e->op() == "-" && e->args().size() == 1 && e->args()[0].kind() == ast::EK::literal) {
+                else if (e->kind() == EK::literal && e->lit() == Lit::null) kind = '0';
+                else if (e->kind() == EK::literal) text = e->text();
+                else if (e->kind() == EK::unary && e->op() == "-" && e->args().size() == 1 && e->args()[0].kind() == EK::literal) {
                     text = "-" + std::string(e->args()[0].text());
                 }
                 else {
@@ -2773,12 +2772,12 @@ Expected<void> table_from_def(const lw::Object& def, const Catalog& c, Table& t)
     }
     t.part_spec = nullptr;
     if (auto p = d->part()) {
-        auto ps = std::make_shared<ast::PartSpecDef>();
+        auto ps = std::make_shared<PartSpecDef>();
         ps->strategy = p->strategy();
         const auto keys = p->keys();
         for (uint64_t i = 0; i < keys.size(); i++) {
             const ir::PartKey x = keys[i];
-            ast::PartKeyDef k;
+            PartKeyDef k;
             if (auto e = x.expr()) {
                 LOGOS_TRY(k.expr, to_ast(*e, s));
                 k.expr = with_src(k.expr, x.src());

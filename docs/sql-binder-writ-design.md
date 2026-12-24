@@ -1,6 +1,6 @@
 # The binder reads Writ (M4)
 
-Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e, B3f1, B3f2, B2c4a, B2c4b, B2c4c1, B2c4c2, B2c4d, B4a, B4b, B4c, B4d, B4e, B5a, B5b, B5c, B5d, B5e1, B5e2, B5f, B5g1, B5g2, B5g3, B6a, B6b, B6c, B6d, B6e1, B6e2, B6e3a, B6e3b built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
+Status: built 2026-12-24 (drafted 2026-12-23), decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e, B3f1, B3f2, B2c4a, B2c4b, B2c4c1, B2c4c2, B2c4d, B4a, B4b, B4c, B4d, B4e, B5a, B5b, B5c, B5d, B5e1, B5e2, B5f, B5g1, B5g2, B5g3, B6a, B6b, B6c, B6d, B6e1, B6e2, B6e3a, B6e3b, B6e4 built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
 (section 3): `sql_lower` becomes the normaliser (Writ to Writ), the binder reads L2 and
 writes L3, and `ast.hpp` is removed. The decisions below were made under the standing
 instruction to choose by the recommendations; nothing is built yet.
@@ -672,6 +672,18 @@ node: `ast::Expr` and `ast::Draft` are declared only (a JSON_TABLE column's func
 parse's, is the writer's input by pointer; `DmlRef`'s deleted constructor names a draft).
 lib's headers that named `memoria/sql/ast.hpp` include `lib/ir/ast.hpp`; msqld, msql, the
 C API and datascope build with the public headers alone.
+
+**B6e4 as built (2026-12-24).** `memoria/sql/ast.hpp` is deleted. `expr_ref.hpp` holds
+the reading of an expression (`TextRef`, `l2`, `ExprRef`, `ExprH`; it includes `defs.hpp`
+and `query_ref.hpp` at its end), `statement.hpp` the statement (`Stmt`: kind, place,
+text, truncated names' notices, `StmtH` item; `StmtP`). The `ast::` aliases of
+`kinds.hpp`'s, `defs.hpp`'s and `statement.hpp`'s names are gone (their uses name
+`sql::`'s); `ast::` is the writer's input alone (`lib/ir/ast.hpp`, nested in `sql::`, so
+its nodes name the values unqualified). `parser.hpp` includes `stmt_ref.hpp`;
+`scripts/sql-modules.py` lists `expr_ref.hpp` in sql-ir. PL/pgSQL's executor, which uses
+`plpgsql::`, names its own `Stmt` (`sql::Stmt` is a SQL statement). A test fails the build
+if `memoria/sql/ast.hpp` comes back. Probes (D6, M4's end): insert 44.18, point 125.46,
+join3 511.67, ddl 820.35, update 70.47, view 224.81 M (B0: 43.5, 147.6, 646.3, 825.3).
 
 **B5g3 as built (2026-12-24).** `l3.logos`: `AlterStmt` (0x7A, exported), an ALTER TABLE's
 action with B5g2's parts (`ColumnSpec`, `KeySpec`, `CheckSpec`, `FkSpec`, `BoundSpec`,

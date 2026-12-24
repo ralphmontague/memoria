@@ -48,7 +48,7 @@ ORDER = ['sql-ir', 'sql-types', 'sql-front', 'sql-catalog', 'sql-exec', 'sql-ana
 # docs/sql-catalog-split-design.md), its header lib/<dir>/<name>.hpp including the
 # one below, and its public headers.
 MODULES = [
-    ('sql-ir', ['lib/ir/*', 'include/memoria/sql/ast.hpp', 'include/memoria/sql/query_ref.hpp',
+    ('sql-ir', ['lib/ir/*', 'include/memoria/sql/expr_ref.hpp', 'include/memoria/sql/query_ref.hpp',
                 'include/memoria/sql/dml_ref.hpp', 'include/memoria/sql/stmt_ref.hpp',
                 'include/memoria/sql/statement.hpp', 'include/memoria/sql/kinds.hpp',
                 'include/memoria/sql/defs.hpp']),

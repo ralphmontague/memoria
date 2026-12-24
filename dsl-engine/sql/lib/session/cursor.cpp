@@ -30,7 +30,7 @@ Unexpected backward_refused()
 
 }
 
-int64_t cursor_needs(const Cursor& c, const ast::FetchDef& f)
+int64_t cursor_needs(const Cursor& c, const FetchDef& f)
 {
     auto ahead = [&](int64_t k) { return k > INT64_MAX - c.pos ? INT64_MAX : c.pos + k; };
     const auto& d = f.dir;
@@ -47,7 +47,7 @@ int64_t cursor_needs(const Cursor& c, const ast::FetchDef& f)
     return c.pos;   // prior: back
 }
 
-Expected<std::vector<size_t>> cursor_fetch(Cursor& c, const ast::FetchDef& f)
+Expected<std::vector<size_t>> cursor_fetch(Cursor& c, const FetchDef& f)
 {
     const int64_t n = c.base + int64_t(c.rows.size());
     std::vector<size_t> out;

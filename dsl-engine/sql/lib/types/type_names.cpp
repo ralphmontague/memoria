@@ -18,11 +18,11 @@
 
 namespace memoria::sql {
 
-Expected<SqlType> type_named(const ast::TypeName& t, const TypeScope* scope)
+Expected<SqlType> type_named(const TypeName& t, const TypeScope* scope)
 {
     if (!t.collation.empty()) {
         // G15: COLLATE of a column's or a domain's type.
-        ast::TypeName bare = t;
+        TypeName bare = t;
         bare.collation.clear();
         LOGOS_TRY(auto ty, type_named(bare, scope));
         auto at = [&](Expected<SqlType> r) -> Expected<SqlType> {
@@ -66,12 +66,12 @@ Expected<SqlType> type_named(const ast::TypeName& t, const TypeScope* scope)
             return sql_error("22023", std::format("NUMERIC precision {} must be between 1 and {}", t.m1,
                                                   Numeric::MAX_PRECISION));
         }
-        if (t.m2 != ast::NoMod && (t.m2 < Numeric::MIN_SCALE || t.m2 > Numeric::MAX_SCALE)) {
+        if (t.m2 != NoMod && (t.m2 < Numeric::MIN_SCALE || t.m2 > Numeric::MAX_SCALE)) {
             return sql_error("22023", std::format("NUMERIC scale {} must be between {} and {}", t.m2,
                                                   Numeric::MIN_SCALE, Numeric::MAX_SCALE));
         }
     }
-    if (is_bitstring(base) && t.m1 != -1 && t.m1 != ast::NoMod) {
+    if (is_bitstring(base) && t.m1 != -1 && t.m1 != NoMod) {
         // anybit_typmodin's (MaxAttrSize * BITS_PER_BYTE).
         const char* name = base == TypeId::bit ? "bit" : "varbit";
         if (t.m1 < 1) return sql_error("22023", std::format("length for type {} must be at least 1", name));
@@ -88,7 +88,7 @@ Expected<SqlType> type_named(const ast::TypeName& t, const TypeScope* scope)
     return *type;
 }
 
-std::shared_ptr<const UserType> domain_named(const ast::TypeName& t, const TypeScope* scope)
+std::shared_ptr<const UserType> domain_named(const TypeName& t, const TypeScope* scope)
 {
     if (!scope || t.name.ends_with("[]") || type_of_name(t.name, t.m1, t.m2)) return nullptr;
     std::string_view n = t.name, schema;

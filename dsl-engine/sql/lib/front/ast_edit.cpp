@@ -24,7 +24,7 @@ namespace memoria::sql {
 
 bool reads_column(ExprRef e, std::string_view col)
 {
-    if (e.kind() == ast::EK::column && e.text() == col) return true;
+    if (e.kind() == EK::column && e.text() == col) return true;
     for (const auto& a: e.args()) {
         if (a && reads_column(a, col)) return true;
     }
@@ -60,7 +60,7 @@ ExprH rewrite(const ExprH& e, std::function_ref<std::optional<ExprH>(const ExprH
 ExprH renamed_column(const ExprH& e, std::string_view from, std::string_view to)
 {
     return rewrite(e, [&](const ExprH& x) -> std::optional<ExprH> {
-        if (x->kind() != ast::EK::column || x->text() != from) return std::nullopt;
+        if (x->kind() != EK::column || x->text() != from) return std::nullopt;
         ast::Expr v = node_value(*x, x.doc());
         v.text = std::string(to);
         return make_node(std::move(v));
@@ -70,7 +70,7 @@ ExprH renamed_column(const ExprH& e, std::string_view from, std::string_view to)
 ExprH unqualified(const ExprH& e)
 {
     return rewrite(e, [](const ExprH& x) -> std::optional<ExprH> {
-        if (x->kind() != ast::EK::column || x->qual().empty()) return std::nullopt;
+        if (x->kind() != EK::column || x->qual().empty()) return std::nullopt;
         ast::Expr v = node_value(*x, x.doc());
         v.qual.clear();
         return make_node(std::move(v));

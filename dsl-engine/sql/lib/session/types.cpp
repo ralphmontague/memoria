@@ -672,7 +672,7 @@ Expected<void> create_sequence(Prepared& p)
 // ALTER SEQUENCE: the definition (transactional), RESTART the state (not).
 // ALTER SEQUENCE's options (OWNED BY aside) and RESTART applied to a
 // sequence; an identity column's ALTER COLUMN SET option | RESTART (SQ3).
-Expected<void> change_sequence(Storage& st, const std::string& key, const Sequence& old, std::span<const ast::SeqOpt> opts)
+Expected<void> change_sequence(Storage& st, const std::string& key, const Sequence& old, std::span<const SeqOpt> opts)
 {
     LOGOS_TRY(auto now, st.sequence_value(old));
     std::optional<int64_t> restart;
@@ -731,7 +731,7 @@ Unexpected fk_missing_column(const std::string& c)
 // ALTER TABLE ADD's): the parent resolved, its key found, the types
 // compared; `check_rows`: the table's rows checked (ALTER TABLE ADD without
 // NOT VALID).
-Expected<void> create_fkeys(Storage& st, const std::string& key, const std::vector<ast::FkDef>& defs, bool check_rows, Ctx& ctx, bool only)
+Expected<void> create_fkeys(Storage& st, const std::string& key, const std::vector<FkDef>& defs, bool check_rows, Ctx& ctx, bool only)
 {
     for (const auto& d: defs) {
         auto t = st.catalog().table(key);
@@ -1438,9 +1438,9 @@ Expected<void> add_table_constraint(Prepared& p, const std::string& key, Ctx& ct
             // P1c1: a partition's CHECK of the name: merged into the new one
             // when of its expression (MergeWithExistingConstraint), else 42710.
             const ExprRef added = *a->checks[0].expr;
-            LOGOS_TRY_VOID(each_partition_own(st, t->oid, [&](const Table& v, std::vector<ast::ColumnDef>&,
-                                                              std::vector<ast::CheckDef>& checks, std::vector<PartKeySql>&) -> Expected<void> {
-                auto it = std::ranges::find(checks, name, &ast::CheckDef::name);
+            LOGOS_TRY_VOID(each_partition_own(st, t->oid, [&](const Table& v, std::vector<ColumnDef>&,
+                                                              std::vector<CheckDef>& checks, std::vector<PartKeySql>&) -> Expected<void> {
+                auto it = std::ranges::find(checks, name, &CheckDef::name);
                 if (it == checks.end()) return {};
                 if (!l3::same(*it->expr, added, l3::Scope{&v})) {
                     return sql_error("42710", std::format("constraint \"{}\" for relation \"{}\" already exists", name, v.name));
@@ -1504,7 +1504,7 @@ Expected<BExprP> type_conversion(const Table& t, const Table& nt, const Stmt& s,
     auto src = ar_using_expr;
     if (!src) {
         ast::Expr c;
-        c.kind = ast::EK::column;
+        c.kind = EK::column;
         c.text = ar.column();
         src = make_node(std::move(c));
     }

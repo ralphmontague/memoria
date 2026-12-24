@@ -1061,7 +1061,7 @@ bool is_lateral_unit(const PlanP& p)
 }
 
 // A LATERAL unit joined to `in` (null: alone), its frame's values remapped to in's row.
-PlanP lateral_join(const PlanP& unit, PlanP in, const std::vector<int>& map, ast::JoinKind join)
+PlanP lateral_join(const PlanP& unit, PlanP in, const std::vector<int>& map, JoinKind join)
 {
     if (!in) {
         in = std::make_shared<Plan>();

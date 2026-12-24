@@ -132,14 +132,14 @@ protected:
     ~TypeScope() = default;
 };
 
-Expected<SqlType> type_named(const ast::TypeName& t, const TypeScope* scope = nullptr);
+Expected<SqlType> type_named(const TypeName& t, const TypeScope* scope = nullptr);
 
 // G15: a collation by its name ("schema.name" qualified; pg_catalog's the
 // built-ins, a user one's by the scope); 42704 when there is none.
 Expected<uint16_t> collation_named(std::string_view name, const TypeScope* scope = nullptr);
 
 // G3b: the domain a type's name names (not an array's), or null.
-std::shared_ptr<const UserType> domain_named(const ast::TypeName& t, const TypeScope* scope);
+std::shared_ptr<const UserType> domain_named(const TypeName& t, const TypeScope* scope);
 
 // PostgreSQL's check_stack_depth (Q-R9: a query of 1000 nested parentheses,
 // or 20000 `1+`, overflowed a server fiber's stack and killed the server).
@@ -288,7 +288,7 @@ struct UserType {
     // A domain's (G3b): its base type (a domain's base: that domain's base,
     // `parent` that domain's RID), NOT NULL, default, checks over VALUE.
     SqlType base;
-    ast::TypeName base_name;         // as written (a domain's: that domain's name)
+    TypeName base_name;         // as written (a domain's: that domain's name)
     uint64_t parent{};
     bool not_null{};
     ExprH default_;

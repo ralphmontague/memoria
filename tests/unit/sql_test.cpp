@@ -147,7 +147,7 @@ TEST_CASE("sql: the parser takes scripts and names the place of an error", "[sql
     REQUIRE(s);
     REQUIRE(s->size() == 3);
     CHECK((*s)[1]->text == "SELECT a FROM t WHERE a > 1");
-    CHECK((*s)[2]->kind == ast::SK::insert);
+    CHECK((*s)[2]->kind == SK::insert);
 
     auto e = parse_sql("SELECT a FROM WHERE");
     REQUIRE_FALSE(e);

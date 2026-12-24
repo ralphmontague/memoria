@@ -139,10 +139,10 @@ inline Storage* storage_of(StoreAccess* a) noexcept { return static_cast<Storage
 // cursor moved: PostgreSQL's for each direction; 55000 for a move backward of
 // a NO SCROLL cursor. The cursor's rows up to what it reaches are taken
 // (cursor_needs()), or all of them.
-Expected<std::vector<size_t>> cursor_fetch(Cursor& c, const ast::FetchDef& f);
+Expected<std::vector<size_t>> cursor_fetch(Cursor& c, const FetchDef& f);
 
 // The last position a FETCH (or MOVE) reaches: INT64_MAX for the end.
-int64_t cursor_needs(const Cursor& c, const ast::FetchDef& f);
+int64_t cursor_needs(const Cursor& c, const FetchDef& f);
 
 // The end of a transaction for the session's cursors: WITHOUT HOLD ones closed;
 // at a rollback, the WITH HOLD ones declared in it too.

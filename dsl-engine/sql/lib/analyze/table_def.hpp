@@ -24,8 +24,6 @@
 
 namespace memoria::sql {
 
-using ast::Stmt;
-using ast::StmtP;
 using ast::Draft;
 
 namespace ddl_impl {
@@ -53,7 +51,7 @@ void unqualify_checks(Table& t);
 constexpr size_t MaxIndexColumns = 32;
 ExprH default_of(const ExprH& e);
 std::string type_sql(const StoreAccess& st, SqlType t, uint64_t domain);
-std::string part_spec_sql(const ast::PartSpecDef& spec);
+std::string part_spec_sql(const PartSpecDef& spec);
 Expected<StmtP> expand_like(StoreAccess& st, const Stmt& s);
 namespace ddl_impl {
 
@@ -147,8 +145,8 @@ Expected<std::shared_ptr<Table>> partition_table_of(const Table& parent, const s
 ColMap col_map(const PartTree& tree, uint64_t from, uint64_t to);
 const Row& rel_row(const PartTree& tree, uint64_t from, uint64_t to, const Row& row, Row& scratch);
 
-std::shared_ptr<const ast::PartSpecDef> renamed_part_spec(const ast::PartSpecDef& spec, std::string_view from, const std::string& to);
-bool part_spec_reads(const ast::PartSpecDef& spec, std::string_view col);
+std::shared_ptr<const PartSpecDef> renamed_part_spec(const PartSpecDef& spec, std::string_view from, const std::string& to);
+bool part_spec_reads(const PartSpecDef& spec, std::string_view col);
 Expected<std::string> partition_key_user(StoreAccess& st, const Table& t, std::string_view col);
 ExprH domain_check_over(const ExprH& check, const std::string& col);
 std::chrono::milliseconds timeout_of(std::string_view t);
@@ -164,12 +162,12 @@ std::string collate_sql(SqlType t);
 // A CHECK's or a DEFAULT's expression as text (catalog_relations.cpp).
 std::string expr_text(ExprRef e);
 // A type's name with no position: its errors are placed by the statement.
-ast::TypeName unplaced(ast::TypeName t);
+TypeName unplaced(TypeName t);
 // A partition's own SQL (its columns, checks and keys after its parent's) and its keys' (P1c1, P1c2b).
 
 namespace ddl_impl {
 Expected<void> legacy_keys_of(const Table& parent, Table& t);
-std::string partition_own_sql(const std::vector<ast::ColumnDef>& cols, const std::vector<ast::CheckDef>& checks, const std::vector<PartKeySql>& keys);
+std::string partition_own_sql(const std::vector<ColumnDef>& cols, const std::vector<CheckDef>& checks, const std::vector<PartKeySql>& keys);
 Expected<std::string> partition_sql_own(const std::string& sql, const std::string& own);
 std::vector<PartKeySql> partition_keys_sql(const Table& v);
 std::string column_names(const Table& t, const std::vector<int>& cols);

@@ -40,7 +40,7 @@ namespace {
 Expected<PartDatum> datum_of(ExprRef e, const SqlType& type, TextPool& pool)
 {
     PartDatum d;
-    if (e.kind() == ast::EK::column && e.qual().empty()) {
+    if (e.kind() == EK::column && e.qual().empty()) {
         if (e.text() == "minvalue") {
             d.kind = 'n';
             return d;
@@ -51,14 +51,14 @@ Expected<PartDatum> datum_of(ExprRef e, const SqlType& type, TextPool& pool)
         }
     }
     std::string text;
-    if (e.kind() == ast::EK::literal) {
-        if (e.lit() == ast::Lit::null) {
+    if (e.kind() == EK::literal) {
+        if (e.lit() == Lit::null) {
             d.null = true;
             return d;
         }
         text = e.text();
     }
-    else if (e.kind() == ast::EK::unary && e.op() == "-" && e.args().size() == 1 && e.args()[0].kind() == ast::EK::literal) {
+    else if (e.kind() == EK::unary && e.op() == "-" && e.args().size() == 1 && e.args()[0].kind() == EK::literal) {
         text = "-" + e.args()[0].text();
     }
     else {
@@ -79,7 +79,7 @@ struct Builder {
     std::shared_ptr<PartTree> tree = std::make_shared<PartTree>();
     std::vector<SqlType> pts;
 
-    Expected<std::shared_ptr<PartNode>> node(uint64_t oid, const std::string& key, const ast::PartSpecDef& spec)
+    Expected<std::shared_ptr<PartNode>> node(uint64_t oid, const std::string& key, const PartSpecDef& spec)
     {
         auto n = std::make_shared<PartNode>();
         n->oid = oid;
@@ -371,7 +371,7 @@ std::string partition_key_text(const PartNode& n)
         if (k.expr) {
             // pg_get_partkeydef: a call as it is, another expression in parentheses.
             const auto t = expr_sql_text(*k.expr);
-            r += k.expr->kind() == ast::EK::func ? t : "(" + t + ")";
+            r += k.expr->kind() == EK::func ? t : "(" + t + ")";
         }
         else {
             r += quote_ident_text(k.name);

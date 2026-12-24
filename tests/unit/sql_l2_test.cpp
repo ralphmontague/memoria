@@ -40,7 +40,7 @@
 namespace {
 
 using namespace memoria::sql;
-using EK = ast::EK;
+using EK = EK;
 
 // ---- every expression of a statement (its roots: a subexpression is its root's)
 
@@ -91,7 +91,7 @@ struct Roots {
     {
         for (const auto& i: xs) expr(i.expr);
     }
-    void order(const std::vector<ast::OrderItem>& xs)
+    void order(const std::vector<OrderItem>& xs)
     {
         for (const auto& o: xs) expr(o.expr);
     }
@@ -166,14 +166,14 @@ struct Roots {
         }
     }
     std::vector<ast::TableRefP> kept_ranges;
-    void stmt(const ast::Stmt& s)
+    void stmt(const Stmt& s)
     {
-        if (s.kind == ast::SK::copy) {   // B4e: an L2 item
+        if (s.kind == SK::copy) {   // B4e: an L2 item
             expr(CopyRef(s).where().ref());
             for (const auto& m: statements_of(s)) stmt(*m);   // B6d: its statement
             return;
         }
-        if (s.kind == ast::SK::insert || s.kind == ast::SK::update || s.kind == ast::SK::delete_ || s.kind == ast::SK::merge) {
+        if (s.kind == SK::insert || s.kind == SK::update || s.kind == SK::delete_ || s.kind == SK::merge) {
             dml(s);
             for (const auto& m: statements_of(s)) {   // B6d
                 if (m) stmt(*m);
@@ -193,8 +193,8 @@ struct Roots {
             }
             for (const auto& c: TypeDefRef(s).checks()) expr(c.expr);
         }
-        if (s.kind == ast::SK::create_trigger) expr(AttachedRef(s).trig().when);
-        if (s.kind == ast::SK::policy) {
+        if (s.kind == SK::create_trigger) expr(AttachedRef(s).trig().when);
+        if (s.kind == SK::policy) {
             const auto d = AttachedRef(s).policy();
             expr(d.using_);
             expr(d.check);
@@ -207,11 +207,11 @@ struct Roots {
                 if (x) stmt(*x);
             }
         }
-        if (s.kind == ast::SK::create_index) {
+        if (s.kind == SK::create_index) {
             exprs(IndexRef(s).index_exprs());
             expr(IndexRef(s).where());
         }
-        if (s.kind == ast::SK::alter_table) {   // B5g3
+        if (s.kind == SK::alter_table) {   // B5g3
             const AlterRef a(s);
             for (const auto& c: a.columns()) {
                 expr(c.default_);
@@ -226,7 +226,7 @@ struct Roots {
                 exprs(b->upper);
             }
         }
-        if (s.kind == ast::SK::create_table) {   // B5g2
+        if (s.kind == SK::create_table) {   // B5g2
             const CreateTableRef t(s);
             for (const auto& c: t.columns()) {
                 expr(c.default_);
@@ -244,7 +244,7 @@ struct Roots {
             }
         }
         // (B6b: every family's fields its item's, read above)
-        for (const auto& m: is_routine(s.kind) ? std::vector<ast::StmtP>{} : statements_of(s)) {   // B6d (a routine's: fn().atomic above)
+        for (const auto& m: is_routine(s.kind) ? std::vector<StmtP>{} : statements_of(s)) {   // B6d (a routine's: fn().atomic above)
             if (m) stmt(*m);
         }
     }
@@ -514,24 +514,24 @@ struct Diff {
         if (where.empty()) where = std::move(what);
         return false;
     }
-    bool type(const ast::TypeName& a, const ast::TypeName& b, const char* w)
+    bool type(const TypeName& a, const TypeName& b, const char* w)
     {
         if (a.name != b.name || a.m1 != b.m1 || a.m2 != b.m2 || a.collation != b.collation) return fail(std::format("{}: the type", w));
         if (a.pos != b.pos || a.coll_pos != b.coll_pos) return fail(std::format("{}: the type's positions", w));
         return true;
     }
-    bool format(const ast::JsonFormat& a, const ast::JsonFormat& b)
+    bool format(const JsonFormat& a, const JsonFormat& b)
     {
         if (a.json != b.json || a.encoding != b.encoding || a.pos != b.pos || a.enc_pos != b.enc_pos) return fail("a JSON format");
         return true;
     }
-    bool behavior(const ast::JsonClause::Behavior& a, const ast::JsonClause::Behavior& b)
+    bool behavior(const JsonClause::Behavior& a, const JsonClause::Behavior& b)
     {
         if (a.kind != b.kind || a.def != b.def || a.pos != b.pos) return fail("a JSON behavior");
         return true;
     }
     // B3d4: JSON_TABLE's parts.
-    bool jcols(const std::vector<ast::JsonTableCol>& a, const std::vector<ast::JsonTableCol>& b)
+    bool jcols(const std::vector<JsonTableCol>& a, const std::vector<JsonTableCol>& b)
     {
         if (a.size() != b.size()) return fail("JSON_TABLE: the columns' number");
         for (size_t i = 0; i < a.size(); i++) {
@@ -544,7 +544,7 @@ struct Diff {
         }
         return true;
     }
-    bool jtable(const ast::JsonTable* a, const ast::JsonTable* b)
+    bool jtable(const JsonTable* a, const JsonTable* b)
     {
         if (!a || !b) return a == b || fail("JSON_TABLE on one side");
         if (a->path_name != b->path_name || a->name_pos != b->name_pos || a->names != b->names) return fail("JSON_TABLE: its path's name or PASSING's");
@@ -558,7 +558,7 @@ struct Diff {
         }
         return expr(a->context, b->context) && expr(a->path, b->path) && jcols(a->cols, b->cols);
     }
-    bool json(const ast::JsonClause* a, const ast::JsonClause* b)
+    bool json(const JsonClause* a, const JsonClause* b)
     {
         if (!a || !b) return a == b || fail("the JSON clauses");
         if (a->form != b->form || a->absent != b->absent || a->unique != b->unique || a->returning != b->returning ||
@@ -573,7 +573,7 @@ struct Diff {
         return format(a->format, b->format) && format(a->ret_format, b->ret_format) && type(a->ret, b->ret, "RETURNING") &&
                behavior(a->on_empty, b->on_empty) && behavior(a->on_error, b->on_error);
     }
-    bool order(const std::vector<ast::OrderItem>& a, const std::vector<ast::OrderItem>& b)
+    bool order(const std::vector<OrderItem>& a, const std::vector<OrderItem>& b)
     {
         if (a.size() != b.size()) return fail("an ORDER BY's length");
         for (size_t i = 0; i < a.size(); i++) {
@@ -582,12 +582,12 @@ struct Diff {
         }
         return true;
     }
-    bool bound(const ast::FrameBound& a, const ast::FrameBound& b)
+    bool bound(const FrameBound& a, const FrameBound& b)
     {
         if (a.kind != b.kind || a.pos != b.pos) return fail("a frame bound");
         return expr(a.n, b.n);
     }
-    bool window(const ast::WindowDef* a, const ast::WindowDef* b)
+    bool window(const WindowDef* a, const WindowDef* b)
     {
         if (!a || !b) return a == b || fail("OVER");
         if (a->mode != b->mode || a->exclude != b->exclude || a->between != b->between || a->ref != b->ref || a->bare != b->bare) {
@@ -599,7 +599,7 @@ struct Diff {
             if (!expr(a->partition[i], b->partition[i])) return false;
         }
         if (!order(a->order, b->order)) return false;
-        if (a->mode == ast::FrameMode::none) return true;
+        if (a->mode == FrameMode::none) return true;
         return bound(a->start, b->start) && bound(a->end, b->end);
     }
     bool names(const std::vector<std::string>& a, const std::vector<std::string>& b, std::string_view what)
@@ -813,7 +813,7 @@ TEST_CASE("sql l2: B1, L2's own forms", "[sql][l2]")
     auto parsed = parse_sql("UPDATE t SET a = DEFAULT, b = (s.t.c + $2) * (r).* WHERE x.* IS NOT NULL");
     REQUIRE(parsed);
     REQUIRE(parsed->size() == 1);
-    const ast::Stmt& s = *(*parsed)[0];
+    const Stmt& s = *(*parsed)[0];
     size_t n = 0;
     Roots roots;
     roots.on = [&](ExprRef e) {
@@ -889,8 +889,8 @@ TEST_CASE("sql l2: B2b, the binder's expressions", "[sql][l2]")
     CHECK(c.pos() == e.pos());
     CHECK(c.arg_names().empty());
     CHECK(c.args()[0] == a);
-    const ExprRef b = made.binary("=", a, made.literal(ast::Lit::integer, "1", 7), 5);
-    CHECK(b.kind() == ast::EK::binary);
+    const ExprRef b = made.binary("=", a, made.literal(Lit::integer, "1", 7), 5);
+    CHECK(b.kind() == EK::binary);
     CHECK(b.args()[0] == a);
     CHECK(b.args()[1].text() == "1");
     CHECK(b.pos() == 5);
@@ -1140,7 +1140,7 @@ TEST_CASE("sql l2: B2c2c, a question mark parameter numbered in its item", "[sql
 TEST_CASE("sql l2: B2c3a, the binder's expressions as L2 items", "[sql][l2]")
 {
     ExprBuilder b;
-    const ExprRef one = b.literal(ast::Lit::integer, "1", 7);
+    const ExprRef one = b.literal(Lit::integer, "1", 7);
     const ExprRef col = b.column("t", "a", 9);
     REQUIRE(one.is_l2());
     REQUIRE(col.is_l2());
@@ -1154,7 +1154,7 @@ TEST_CASE("sql l2: B2c3a, the binder's expressions as L2 items", "[sql][l2]")
     REQUIRE(parsed);
     const ExprRef stmt = statement_query(*(*parsed)[0])->items()[0].expr();
     REQUIRE(stmt.is_l2());
-    const ExprRef cast = b.cast(stmt, ast::TypeName{.name = "numeric"}, 3);
+    const ExprRef cast = b.cast(stmt, TypeName{.name = "numeric"}, 3);
     REQUIRE(cast.is_l2());   // over the statement's item
     CHECK(cast.args()[0] == stmt);
     CHECK(cast.type().name == "numeric");
@@ -1213,7 +1213,7 @@ TEST_CASE("sql l2: B2c3d, an item keeps its operands' documents", "[sql][l2]")
         const ExprH a = make_node(std::move(c));
         ast::Expr one;
         one.kind = EK::literal;
-        one.lit = ast::Lit::integer;
+        one.lit = Lit::integer;
         one.text = "1";
         const ExprH b = make_node(std::move(one));
         REQUIRE(a->is_l2());
@@ -1333,7 +1333,7 @@ TEST_CASE("sql l2: B4a, DmlRef reads a DML statement", "[sql][l2]")
     REQUIRE(parsed);
     REQUIRE(parsed->size() == 3);
     const DmlRef ins(*(*parsed)[0]);
-    CHECK(ins.kind() == ast::SK::insert);
+    CHECK(ins.kind() == SK::insert);
     CHECK(ins.schema() == "s");
     CHECK(ins.name() == "t");
     CHECK(ins.alias() == "x");
@@ -1356,26 +1356,26 @@ TEST_CASE("sql l2: B4a, DmlRef reads a DML statement", "[sql][l2]")
     REQUIRE(oc.sets().size() == 1);
     const auto [n, e] = oc.sets()[0];
     CHECK(n == "b");
-    CHECK(e->kind() == ast::EK::column);
+    CHECK(e->kind() == EK::column);
     CHECK(e->qual() == "excluded");
     CHECK(oc.where());
     REQUIRE(ins.returning().size() == 2);
     CHECK(ins.returning()[1].star());
 
     const DmlRef upd(*(*parsed)[1]);
-    CHECK(upd.kind() == ast::SK::update);
+    CHECK(upd.kind() == SK::update);
     CHECK(upd.only());
     CHECK(!upd.on_conflict());
     REQUIRE(upd.sets().size() == 2);
     CHECK(upd.sets()[1].name() == "b");
-    CHECK(upd.sets()[1].expr()->kind() == ast::EK::default_);
+    CHECK(upd.sets()[1].expr()->kind() == EK::default_);
     CHECK(upd.set_pos().size() == 2);
     REQUIRE(upd.from().size() == 1);
     CHECK(upd.from()[0].name() == "u");
-    CHECK(upd.where()->kind() == ast::EK::binary);
+    CHECK(upd.where()->kind() == EK::binary);
 
     const DmlRef mrg(*(*parsed)[2]);
-    CHECK(mrg.kind() == ast::SK::merge);
+    CHECK(mrg.kind() == SK::merge);
     REQUIRE(mrg.merge_whens().size() == 2);
     const WhenRef d = mrg.merge_whens()[0], i = mrg.merge_whens()[1];
     CHECK(d.match() == 'm');
@@ -1385,7 +1385,7 @@ TEST_CASE("sql l2: B4a, DmlRef reads a DML statement", "[sql][l2]")
     CHECK(i.action() == 'i');
     CHECK(i.cols().strings() == std::vector<std::string>{"k", "v"});
     REQUIRE(i.values().size() == 2);
-    CHECK(i.values()[1].kind() == ast::EK::default_);
+    CHECK(i.values()[1].kind() == EK::default_);
     CHECK(mrg.where());
 }
 
@@ -1414,7 +1414,7 @@ TEST_CASE("sql l2: B4b, every DML statement of the regression inputs reads back 
             auto parsed = parse_sql(st);
             if (!parsed) continue;
             for (const auto& s: *parsed) {
-                if (!s || !(s->kind == ast::SK::insert || s->kind == ast::SK::update || s->kind == ast::SK::delete_ || s->kind == ast::SK::merge)) continue;
+                if (!s || !(s->kind == SK::insert || s->kind == SK::update || s->kind == SK::delete_ || s->kind == SK::merge)) continue;
                 stmts++;
                 // B4d: the parse's statement is an L2 item, its AST's DML fields none.
                 if (!s->item || !DmlRef(*s).is_l2()) {
@@ -1457,7 +1457,7 @@ TEST_CASE("sql l2: B4b, every DML statement of the regression inputs reads back 
     CHECK(round > 3000);
     WARN(std::format("sql l2 B4b: {} DML statements, {} read back as themselves ({} INSERT, {} UPDATE, {} DELETE, {} MERGE; {} expression nodes, "
                      "every one an L2 item's)",
-                     stmts, round, kinds[int(ast::SK::insert)], kinds[int(ast::SK::update)], kinds[int(ast::SK::delete_)], kinds[int(ast::SK::merge)],
+                     stmts, round, kinds[int(SK::insert)], kinds[int(SK::update)], kinds[int(SK::delete_)], kinds[int(SK::merge)],
                      nodes));
 }
 
@@ -1478,20 +1478,20 @@ TEST_CASE("sql l2: B4b, L2's DML forms", "[sql][l2]")
     REQUIRE(ins);
     const DmlRef i = DmlRef::of_l2(ins->idl_map().borrow());
     REQUIRE(i.is_l2());
-    CHECK(i.kind() == ast::SK::insert);
+    CHECK(i.kind() == SK::insert);
     CHECK(i.cols().strings() == std::vector<std::string>{"a", "b"});
     REQUIRE(i.with().size() == 1);
     const DmlRef del = i.with()[0].stmt();
     REQUIRE(del);
     CHECK(del.is_l2());
-    CHECK(del.kind() == ast::SK::delete_);
+    CHECK(del.kind() == SK::delete_);
     CHECK(del.name() == "u");
     CHECK(del.returning()[0].star());
     const ConflictRef oc = i.on_conflict();
     REQUIRE(oc);
     REQUIRE(oc.exprs().size() == 3);
     CHECK(!oc.exprs()[0]);
-    CHECK(oc.exprs()[1].kind() == ast::EK::func);
+    CHECK(oc.exprs()[1].kind() == EK::func);
     CHECK(!oc.exprs()[2]);
     const auto [n, e] = oc.sets()[0];
     CHECK(n == "b");
@@ -1502,7 +1502,7 @@ TEST_CASE("sql l2: B4b, L2's DML forms", "[sql][l2]")
     auto mrg = w.dml(*(*parsed)[1]);
     REQUIRE(mrg);
     const DmlRef m = DmlRef::of_l2(mrg->idl_map().borrow());
-    CHECK(m.kind() == ast::SK::merge);
+    CHECK(m.kind() == SK::merge);
     REQUIRE(m.merge_whens().size() == 2);
     CHECK(m.merge_whens()[0].action() == 'u');
     CHECK(m.merge_whens()[0].sets()[0].name() == "v");
@@ -1527,8 +1527,16 @@ static_assert(!Addressable<CopyOptRef>);
 // draft's (the parse's, a maker's), gone at its seal.
 template <typename S>
 concept HasFamilyFields = requires(const S& s) { s.name; s.schema; s.cols; s.where; s.columns; s.alter_op; };
-static_assert(!HasFamilyFields<ast::Stmt>, "a statement's families' fields are in its item (B6b)");
+static_assert(!HasFamilyFields<Stmt>, "a statement's families' fields are in its item (B6b)");
 static_assert(HasFamilyFields<ast::Draft>);
+
+// B6e4: ast.hpp is gone; a statement (kind, text, place, item) is statement.hpp's, the AST
+// lib/ir/ast.hpp's, the writer's input.
+#if __has_include(<memoria/sql/ast.hpp>)
+#error "B6e4: memoria/sql/ast.hpp is removed"
+#endif
+static_assert(std::is_same_v<StmtP, std::shared_ptr<memoria::sql::Stmt>>);
+static_assert(std::is_base_of_v<memoria::sql::Stmt, ast::Draft>);
 
 TEST_CASE("sql l2: B4e, COPY an L2 item", "[sql][l2]")
 {
@@ -1537,7 +1545,7 @@ TEST_CASE("sql l2: B4e, COPY an L2 item", "[sql][l2]")
                             "COPY t TO '/tmp/x' (FORCE_QUOTE *, freeze 1)");
     if (!parsed) FAIL(sql_message(parsed.error()));
     REQUIRE(parsed->size() == 3);
-    const ast::Stmt& s0 = *(*parsed)[0];
+    const Stmt& s0 = *(*parsed)[0];
     REQUIRE(s0.item);
     CHECK(s0.item.m.schema_type_code() == ir::l3::Copy::idl_code);
     const CopyRef a(s0);
@@ -1548,8 +1556,8 @@ TEST_CASE("sql l2: B4e, COPY an L2 item", "[sql][l2]")
     CHECK(a.name() == "t");
     CHECK(a.cols().strings() == std::vector<std::string>{"a", "b"});
     REQUIRE(a.where());
-    CHECK(a.where()->kind() == ast::EK::binary);
-    CHECK(a.where_pos() == ast::Pos(s0.text.find("WHERE")));
+    CHECK(a.where()->kind() == EK::binary);
+    CHECK(a.where_pos() == Pos(s0.text.find("WHERE")));
     CHECK(!a.program_stdio_pos());
     CHECK(!inner_of(s0));
     REQUIRE(a.opts().size() == 3);
@@ -1560,16 +1568,16 @@ TEST_CASE("sql l2: B4e, COPY an L2 item", "[sql][l2]")
     CHECK(a.opts()[1].arg() == CopyArg::list);
     CHECK(a.opts()[1].list().strings() == std::vector<std::string>{"a", "b"});
     CHECK(a.opts()[2].arg() == CopyArg::none);
-    CHECK(a.opts()[2].pos() == ast::Pos(s0.text.find("HEADER")));
+    CHECK(a.opts()[2].pos() == Pos(s0.text.find("HEADER")));
 
-    const ast::Stmt& s1 = *(*parsed)[1];
+    const Stmt& s1 = *(*parsed)[1];
     const CopyRef b(s1);
     CHECK(!b.from());
     CHECK(b.program());
     CHECK(b.file() == "cat");
     CHECK(b.name().empty());
     REQUIRE(inner_of(s1));
-    CHECK(inner_of(s1)->kind == ast::SK::select);   // B6d: the item's
+    CHECK(inner_of(s1)->kind == SK::select);   // B6d: the item's
     REQUIRE(b.program_stdio_pos());
     REQUIRE(b.opts().size() == 2);
     CHECK(b.opts()[0].name() == "format");
@@ -1639,18 +1647,18 @@ TEST_CASE("sql l2: B5a, UtilRef reads a small statement", "[sql][l2]")
     CHECK(set.name() == "search_path");
     CHECK(set.local());
     CHECK(set.values().strings() == std::vector<std::string>{"a", "b"});
-    const ast::Stmt& ps = *(*parsed)[1];
+    const Stmt& ps = *(*parsed)[1];
     const UtilRef prep(ps);
     CHECK(prep.name() == "q");
     REQUIRE(prep.types().size() == 2);
     CHECK(prep.types()[0].name == "int");
     CHECK(prep.types()[1].name == "text");
     REQUIRE(inner_of(ps));
-    CHECK(inner_of(ps)->kind == ast::SK::select);
+    CHECK(inner_of(ps)->kind == SK::select);
     const UtilRef ex(*(*parsed)[2]);
     CHECK(ex.name() == "q");
     REQUIRE(ex.args().size() == 2);
-    CHECK(ex.args()[0].kind() == ast::EK::literal);
+    CHECK(ex.args()[0].kind() == EK::literal);
     const UtilRef dc(*(*parsed)[3]);
     CHECK(dc.name() == "c");
     CHECK(dc.cursor().binary);
@@ -1670,7 +1678,7 @@ TEST_CASE("sql l2: B5a, UtilRef reads a small statement", "[sql][l2]")
     CHECK(tr.cascade());
     const UtilRef call(*(*parsed)[6]);
     REQUIRE(call.call());
-    CHECK(call.call()->kind() == ast::EK::func);
+    CHECK(call.call()->kind() == EK::func);
     CHECK(UtilRef(*(*parsed)[7]).name() == "sp");
 }
 
@@ -1683,7 +1691,7 @@ TEST_CASE("sql l2: B5b, every statement on objects by name of the regression inp
     size_t stmts = 0;
     std::map<int, size_t> kinds;
     std::map<std::string, std::string> broken;
-    std::function<void(const ast::Stmt&, const std::string&)> check = [&](const ast::Stmt& s, const std::string& where) {
+    std::function<void(const Stmt&, const std::string&)> check = [&](const Stmt& s, const std::string& where) {
         for (const auto& m: statements_of(s)) {   // B6d
             if (m) check(*m, where);   // CREATE SCHEMA's elements
         }
@@ -1776,7 +1784,7 @@ TEST_CASE("sql l2: B5c, every role and grant statement of the regression inputs 
     size_t stmts = 0;
     std::map<int, size_t> kinds;
     std::map<std::string, std::string> broken;
-    std::function<void(const ast::Stmt&, const std::string&)> check = [&](const ast::Stmt& s, const std::string& where) {
+    std::function<void(const Stmt&, const std::string&)> check = [&](const Stmt& s, const std::string& where) {
         for (const auto& m: statements_of(s)) check(*m, where);   // B6d: CREATE SCHEMA's elements, ALTER DEFAULT PRIVILEGES' GRANT
         if (!is_grant(s.kind)) return;
         stmts++;
@@ -1846,7 +1854,7 @@ TEST_CASE("sql l2: B5c, GrantRef reads a role's and a grant's statement", "[sql]
     const GrantRef gr(*(*parsed)[3]);
     CHECK(gr.names().strings() == std::vector<std::string>{"a"});
     CHECK(gr.target() == "b");
-    const ast::Stmt& dp = *(*parsed)[4];
+    const Stmt& dp = *(*parsed)[4];
     CHECK(GrantRef(dp).names().strings() == std::vector<std::string>{"a"});
     CHECK(GrantRef(dp).schemas().strings() == std::vector<std::string>{"s"});
     REQUIRE(inner_of(dp));
@@ -1865,7 +1873,7 @@ TEST_CASE("sql l2: B5d, every type and domain statement of the regression inputs
     size_t stmts = 0, columns = 0, checks = 0;
     std::map<std::string, size_t> kinds;
     std::map<std::string, std::string> broken;
-    std::function<void(const ast::Stmt&, const std::string&)> check = [&](const ast::Stmt& s, const std::string& where) {
+    std::function<void(const Stmt&, const std::string&)> check = [&](const Stmt& s, const std::string& where) {
         for (const auto& m: statements_of(s)) {   // B6d
             if (m) check(*m, where);   // ALTER TYPE's further commands
         }
@@ -1932,13 +1940,13 @@ TEST_CASE("sql l2: B5d, TypeDefRef reads a type's and a domain's statement", "[s
     REQUIRE(dc.size() == 1);
     CHECK(dc[0].not_null);
     REQUIRE(dc[0].default_);
-    CHECK(dc[0].default_.ref().kind() == ast::EK::literal);
+    CHECK(dc[0].default_.ref().kind() == EK::literal);
     const auto ck = d.checks();
     REQUIRE(ck.size() == 1);
     CHECK(ck[0].name == "p");
     REQUIRE(ck[0].expr);
-    CHECK(ck[0].expr.ref().kind() == ast::EK::binary);
-    const ast::Stmt& at = *(*parsed)[3];
+    CHECK(ck[0].expr.ref().kind() == EK::binary);
+    const Stmt& at = *(*parsed)[3];
     CHECK(TypeDefRef(at).alter_op() == "add_attribute");
     CHECK(TypeDefRef(at).column() == "z");
     const auto at_more = statements_of(at);   // B6d
@@ -1964,7 +1972,7 @@ TEST_CASE("sql l2: B5e1, every trigger, policy and COMMENT statement of the regr
     size_t stmts = 0, whens = 0;
     std::map<int, size_t> kinds;
     std::map<std::string, std::string> broken;
-    std::function<void(const ast::Stmt&, const std::string&)> check = [&](const ast::Stmt& s, const std::string& where) {
+    std::function<void(const Stmt&, const std::string&)> check = [&](const Stmt& s, const std::string& where) {
         for (const auto& m: statements_of(s)) {   // B6d
             if (m) check(*m, where);   // CREATE SCHEMA's CREATE TRIGGER
         }
@@ -1976,9 +1984,9 @@ TEST_CASE("sql l2: B5e1, every trigger, policy and COMMENT statement of the regr
             return;
         }
         const AttachedRef a(s);
-        if (s.kind == ast::SK::create_trigger && (!a.has_trig() || a.trig().fn_name.empty())) broken.try_emplace("no trigger", where);
-        if (s.kind == ast::SK::create_trigger && a.trig().when) whens++;
-        if (s.kind == ast::SK::policy && !a.has_policy()) broken.try_emplace("no policy", where);
+        if (s.kind == SK::create_trigger && (!a.has_trig() || a.trig().fn_name.empty())) broken.try_emplace("no trigger", where);
+        if (s.kind == SK::create_trigger && a.trig().when) whens++;
+        if (s.kind == SK::policy && !a.has_policy()) broken.try_emplace("no policy", where);
     };
     for (const auto& f: std::filesystem::directory_iterator(MEMORIA_PGDIFF_INPUTS)) {
         if (f.path().extension() != ".sql") continue;
@@ -2023,7 +2031,7 @@ TEST_CASE("sql l2: B5e1, AttachedRef reads a trigger's, a policy's and a COMMENT
     CHECK(d.row);
     CHECK(d.update_cols == std::vector<std::string>{"a", "b"});
     REQUIRE(d.when);
-    CHECK(d.when.ref().kind() == ast::EK::binary);
+    CHECK(d.when.ref().kind() == EK::binary);
     CHECK(d.when_text == "NEW.a > 0");
     CHECK(d.fn_schema == "s");
     CHECK(d.fn_name == "f");
@@ -2065,7 +2073,7 @@ TEST_CASE("sql l2: B5e2, every function, procedure and DO statement of the regre
     size_t stmts = 0, atomic = 0, defaults = 0;
     std::map<int, size_t> kinds;
     std::map<std::string, std::string> broken;
-    std::function<void(const ast::Stmt&, const std::string&)> check = [&](const ast::Stmt& s, const std::string& where) {
+    std::function<void(const Stmt&, const std::string&)> check = [&](const Stmt& s, const std::string& where) {
         if (!is_routine(s.kind)) return;
         stmts++;
         kinds[int(s.kind)]++;
@@ -2074,13 +2082,13 @@ TEST_CASE("sql l2: B5e2, every function, procedure and DO statement of the regre
             return;
         }
         const RoutineRef r(s);
-        if ((s.kind == ast::SK::create_function || s.kind == ast::SK::do_block) && !r.has_fn()) broken.try_emplace("no definition", where);
+        if ((s.kind == SK::create_function || s.kind == SK::do_block) && !r.has_fn()) broken.try_emplace("no definition", where);
         const auto d = r.fn();
         if (d.has_atomic) {
             atomic++;
             for (const auto& x: d.atomic) {
                 // BEGIN ATOMIC's DML sealed as the parse's others (B4d).
-                if (x && (x->kind == ast::SK::insert || x->kind == ast::SK::update || x->kind == ast::SK::delete_) && !x->item) {
+                if (x && (x->kind == SK::insert || x->kind == SK::update || x->kind == SK::delete_) && !x->item) {
                     broken.try_emplace("an atomic statement not sealed", where);
                 }
             }
@@ -2131,7 +2139,7 @@ TEST_CASE("sql l2: B5e2, RoutineRef reads a function's and a procedure's stateme
     REQUIRE(d.args.size() == 3);
     CHECK(d.args[1].mode == 'o');
     REQUIRE(d.args[2].def);
-    CHECK(d.args[2].def.ref().kind() == ast::EK::binary);
+    CHECK(d.args[2].def.ref().kind() == EK::binary);
     CHECK(d.setof);
     CHECK(d.ret.name == "record");
     CHECK(d.language == "sql");
@@ -2142,12 +2150,12 @@ TEST_CASE("sql l2: B5e2, RoutineRef reads a function's and a procedure's stateme
     REQUIRE(d.set.size() == 2);
     CHECK(d.set[1].second == std::optional<std::string>("\x01current"));   // the lowering's marker, as it spells it
     CHECK(d.as == std::vector<std::string>{"SELECT 1"});
-    const ast::Stmt& ps = *(*parsed)[1];
+    const Stmt& ps = *(*parsed)[1];
     CHECK(RoutineRef(ps).fn_kind() == 'p');
     const auto pd = RoutineRef(ps).fn();
     CHECK(pd.has_atomic);
     REQUIRE(pd.atomic.size() == 2);
-    CHECK(pd.atomic[0]->kind == ast::SK::insert);
+    CHECK(pd.atomic[0]->kind == SK::insert);
     CHECK(pd.atomic[0]->item);
     const RoutineRef a(*(*parsed)[2]);
     CHECK(a.alter_op() == "rename");
@@ -2173,11 +2181,11 @@ TEST_CASE("sql l2: B5f, every CREATE INDEX of the regression inputs an IndexStmt
     static_assert(l2::code::IndexStmt == ir::l3::IndexStmt::idl_code, "IndexRef's L2 code is lib/ir/l3.logos's");
     size_t stmts = 0, exprs = 0, partial = 0;
     std::map<std::string, std::string> broken;
-    std::function<void(const ast::Stmt&, const std::string&)> check = [&](const ast::Stmt& s, const std::string& where) {
+    std::function<void(const Stmt&, const std::string&)> check = [&](const Stmt& s, const std::string& where) {
         for (const auto& m: statements_of(s)) {   // B6d
             if (m) check(*m, where);   // CREATE SCHEMA's CREATE INDEX
         }
-        if (s.kind != ast::SK::create_index) return;
+        if (s.kind != SK::create_index) return;
         stmts++;
         if (!s.item || s.item.m.schema_type_code() != l2::code::IndexStmt) {
             broken.try_emplace("not an item", where);
@@ -2232,7 +2240,7 @@ TEST_CASE("sql l2: B5f, IndexRef reads a CREATE INDEX", "[sql][l2]")
     REQUIRE(es.size() == 3);
     CHECK(!es[0]);
     REQUIRE(es[1]);
-    CHECK(es[1].ref().kind() == ast::EK::func);
+    CHECK(es[1].ref().kind() == EK::func);
     CHECK(!es[2]);
     CHECK(ix.cols().strings().at(0) == "a");
     CHECK(ix.opclasses().strings() == std::vector<std::string>{"", "", "text_pattern_ops"});
@@ -2240,7 +2248,7 @@ TEST_CASE("sql l2: B5f, IndexRef reads a CREATE INDEX", "[sql][l2]")
     CHECK(ix.index_include() == std::vector<std::string>{"d"});
     CHECK(ix.reloptions() == std::vector<std::pair<std::string, std::string>>{{"fillfactor", "70"}});
     REQUIRE(ix.where());
-    CHECK(ix.where().ref().kind() == ast::EK::binary);
+    CHECK(ix.where().ref().kind() == EK::binary);
     const IndexRef g(*(*parsed)[1]);
     CHECK(g.object_kind() == "gist");
     const auto ps = g.opclass_params();
@@ -2256,12 +2264,12 @@ TEST_CASE("sql l2: B5g1, every CREATE VIEW of the regression inputs a ViewStmt i
     static_assert(l2::code::ViewStmt == ir::l3::ViewStmt::idl_code, "ViewRef's L2 code is lib/ir/l3.logos's");
     size_t stmts = 0, options = 0;
     std::map<std::string, std::string> broken;
-    std::function<void(const ast::Stmt&, const std::string&, std::string_view)> check = [&](const ast::Stmt& s, const std::string& where,
+    std::function<void(const Stmt&, const std::string&, std::string_view)> check = [&](const Stmt& s, const std::string& where,
                                                                                             std::string_view text) {
         for (const auto& m: statements_of(s)) {   // B6d
             if (m) check(*m, where, {});   // CREATE SCHEMA's CREATE VIEW
         }
-        if (s.kind != ast::SK::create_view) return;
+        if (s.kind != SK::create_view) return;
         stmts++;
         if (!s.item || s.item.m.schema_type_code() != l2::code::ViewStmt) {
             broken.try_emplace("not an item", where);
@@ -2323,11 +2331,11 @@ TEST_CASE("sql l2: B5g2, every CREATE TABLE of the regression inputs a TableStmt
     static_assert(l2::code::TableStmt == ir::l3::TableStmt::idl_code, "CreateTableRef's L2 code is lib/ir/l3.logos's");
     size_t stmts = 0, columns = 0, keys = 0, fkeys = 0, checks = 0, likes = 0, partitions = 0, partitioned = 0, as = 0;
     std::map<std::string, std::string> broken;
-    std::function<void(const ast::Stmt&, const std::string&)> check = [&](const ast::Stmt& s, const std::string& where) {
+    std::function<void(const Stmt&, const std::string&)> check = [&](const Stmt& s, const std::string& where) {
         for (const auto& m: statements_of(s)) {   // B6d
             if (m) check(*m, where);   // CREATE SCHEMA's CREATE TABLE
         }
-        if (s.kind != ast::SK::create_table) return;
+        if (s.kind != SK::create_table) return;
         stmts++;
         if (!s.item || s.item.m.schema_type_code() != l2::code::TableStmt) {
             broken.try_emplace("not an item", where);
@@ -2423,7 +2431,7 @@ TEST_CASE("sql l2: B5g2, CreateTableRef reads a CREATE TABLE", "[sql][l2]")
     REQUIRE(ls.size() == 1);
     CHECK(ls[0].name == "l");
     CHECK(ls[0].at == 3);
-    CHECK(ls[0].including == ast::LikeDefaults);
+    CHECK(ls[0].including == LikeDefaults);
     REQUIRE(t.checks().size() == 1);
     CHECK(t.checks()[0].expr);
     const auto ps = t.part_spec();
@@ -2473,11 +2481,11 @@ TEST_CASE("sql l2: B5g3, every ALTER TABLE action of the regression inputs an Al
     size_t actions = 0, several = 0;
     std::map<std::string, size_t> ops;
     std::map<std::string, std::string> broken;
-    std::function<void(const ast::Stmt&, const std::string&)> check = [&](const ast::Stmt& s, const std::string& where) {
+    std::function<void(const Stmt&, const std::string&)> check = [&](const Stmt& s, const std::string& where) {
         for (const auto& m: statements_of(s)) {   // B6d
             if (m) check(*m, where);   // the other actions, CREATE SCHEMA's
         }
-        if (s.kind != ast::SK::alter_table) return;
+        if (s.kind != SK::alter_table) return;
         actions++;
         if (!s.item || s.item.m.schema_type_code() != l2::code::AlterStmt) {
             broken.try_emplace("not an item", where);
@@ -2598,7 +2606,7 @@ TEST_CASE("sql l2: B5g3, AlterRef reads ALTER TABLE's actions", "[sql][l2]")
     CHECK(!u.item);
     CHECK(u.key_names == std::vector<std::string>{"k"});
     u.key_names = {"k2"};
-    const ast::StmtP sealed = seal_alter(u);
+    const StmtP sealed = seal_alter(u);
     CHECK(AlterRef(*sealed).key_names() == std::vector<std::string>{"k2"});
     CHECK(AlterRef(*sealed).key_includes() == std::vector<std::vector<std::string>>{{"b"}});
 }
@@ -2611,14 +2619,14 @@ TEST_CASE("sql l2: B6c, every statement's query its item's", "[sql][l2]")
     size_t stmts = 0;
     std::map<int, size_t> kinds;
     std::map<std::string, std::string> broken;
-    std::function<void(const ast::Stmt&, const std::string&)> check = [&](const ast::Stmt& s, const std::string& where) {
+    std::function<void(const Stmt&, const std::string&)> check = [&](const Stmt& s, const std::string& where) {
         for (const auto& m: statements_of(s)) check(*m, where);   // B6d: more, atomic, inner
         const QueryH q = statement_query(s);
-        if (s.kind == ast::SK::select) {
+        if (s.kind == SK::select) {
             if (!s.item || s.item.m.schema_type_code() != l2::code::SelectStmt) broken.try_emplace("a SELECT not a SelectStmt item", where);
             if (!q) broken.try_emplace("a SELECT without its query", where);
         }
-        if ((s.kind == ast::SK::create_view || s.kind == ast::SK::declare_cursor) && !q) broken.try_emplace("no query", where);
+        if ((s.kind == SK::create_view || s.kind == SK::declare_cursor) && !q) broken.try_emplace("no query", where);
         if (!q) return;
         stmts++;
         kinds[int(s.kind)]++;
@@ -2660,8 +2668,8 @@ TEST_CASE("sql l2: B6c, a statement's query read from its item", "[sql][l2]")
     CHECK(!statement_query(*(*parsed)[6]));   // an INSERT's source is DmlRef's
     CHECK(DmlRef(*(*parsed)[6]).query());
     // A cursor's query statement: a SELECT with its DECLARE's item (execute.cpp).
-    ast::Stmt cs;
-    cs.kind = ast::SK::select;
+    Stmt cs;
+    cs.kind = SK::select;
     cs.item = (*parsed)[2]->item;
     CHECK(statement_query(cs)->items()[0].expr().text() == "3");
     // The subquery's column definition list: the parse's syntax error (PB1).
@@ -2674,7 +2682,7 @@ TEST_CASE("sql l2: B6c, a statement's query read from its item", "[sql][l2]")
 // statements_of / inner_of; a statement holds no statements of its own.
 template <typename S>
 concept HasStatements = requires(const S& s) { s.more; s.inner; s.atomic; };
-static_assert(!HasStatements<ast::Stmt>, "a statement's statements are its item's (B6d)");
+static_assert(!HasStatements<Stmt>, "a statement's statements are its item's (B6d)");
 static_assert(HasStatements<ast::Draft>);
 
 TEST_CASE("sql l2: B6d, a statement's statements read from its item", "[sql][l2]")
@@ -2692,18 +2700,18 @@ TEST_CASE("sql l2: B6d, a statement's statements read from its item", "[sql][l2]
     const auto& p = *parsed;
     const auto alter = statements_of(*p[0]);
     REQUIRE(alter.size() == 1);
-    CHECK(alter[0]->kind == ast::SK::alter_table);
+    CHECK(alter[0]->kind == SK::alter_table);
     CHECK(AlterRef(*alter[0]).column() == "b");   // DROP COLUMN b
     CHECK(alter[0]->item.doc == p[0]->item.doc);   // one document
     const auto elems = statements_of(*p[1]);
     REQUIRE(elems.size() == 2);
-    CHECK(elems[0]->kind == ast::SK::create_table);
+    CHECK(elems[0]->kind == SK::create_table);
     CHECK(CreateTableRef(*elems[0]).name() == "x");
-    CHECK(elems[1]->kind == ast::SK::create_view);
+    CHECK(elems[1]->kind == SK::create_view);
     CHECK(statement_query(*elems[1])->items()[0].expr().text() == "1");
     const auto prep = inner_of(*p[2]);
     REQUIRE(prep);
-    CHECK(prep->kind == ast::SK::select);
+    CHECK(prep->kind == SK::select);
     CHECK(statement_query(*prep)->items()[0].expr().text() == "2");
     const auto copy = inner_of(*p[3]);
     REQUIRE(copy);

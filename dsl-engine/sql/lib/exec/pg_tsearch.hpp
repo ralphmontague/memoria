@@ -64,7 +64,7 @@ Expected<std::vector<std::vector<Value>>> srf_rows(Srf f, std::span<const Value>
 // one after another (parsetext into one ParsedText, make_tsvector).
 Expected<uint32_t> trigger_config(std::string_view name, const Objects* objs);
 
-// FTS3: a dictionary's option as written: its value's kind (ast::Stmt's
+// FTS3: a dictionary's option as written: its value's kind (Stmt's
 // option_kinds: 's', 'n', 'q', 'i', 'f', 'k'; a DefElem's String, Integer,
 // Float node).
 struct DefOption {

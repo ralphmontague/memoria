@@ -28,7 +28,7 @@ bool TriggerFire::applies(const Trigger& tr, char timing, bool row) const
     if (!tr.fires(replica) || tr.timing != timing || tr.row != row || !(tr.events & ev)) return false;
     if (row && t.part_spec) return false;   // P1c3: its leaves' clones fire (PartFire)
     // UPDATE OF: SET names one of its columns (PostgreSQL's modifiedCols).
-    if (ev == ast::TrigUpdate && !tr.update_cols.empty()) {
+    if (ev == TrigUpdate && !tr.update_cols.empty()) {
         for (int16_t a: tr.update_cols) {
             const int c = column_at(t, a);
             if (c >= 0 && std::ranges::find(set_cols, c) != set_cols.end()) return true;
@@ -138,7 +138,7 @@ Expected<std::optional<Value>> TriggerFire::call(const Trigger& tr, bool row, co
         // on NEW (nothing returned: the row as changed).
         if (!row) return sql_error("XX000", "tsvector_update_trigger: must be fired for row");
         if (tr.timing != 'b') return sql_error("XX000", "tsvector_update_trigger: must be fired BEFORE event");
-        if (!(ev & (ast::TrigInsert | ast::TrigUpdate)) || !row_new) {
+        if (!(ev & (TrigInsert | TrigUpdate)) || !row_new) {
             return sql_error("XX000", "tsvector_update_trigger: must be fired for INSERT or UPDATE");
         }
         LOGOS_TRY_VOID(tsvector_update(tr, *row_new));
@@ -193,7 +193,7 @@ Expected<void> TriggerFire::tsvector_update(const Trigger& tr, Row& nw)
     else {
         LOGOS_TRY(cfg, tsearch::trigger_config(tr.args[1], ctx.st ? &ctx.st->catalog().ts() : nullptr));
     }
-    bool update_needed = ev == ast::TrigInsert;
+    bool update_needed = ev == TrigInsert;
     std::vector<std::string_view> texts;
     for (size_t i = 2; i < tr.args.size(); i++) {
         const int c = column(tr.args[i]);
@@ -309,10 +309,10 @@ Expected<void> PartFire::init(uint8_t evs)
                 }
             }
         }
-        for (uint8_t ev: {uint8_t(ast::TrigInsert), uint8_t(ast::TrigUpdate), uint8_t(ast::TrigDelete)}) {
+        for (uint8_t ev: {uint8_t(TrigInsert), uint8_t(TrigUpdate), uint8_t(TrigDelete)}) {
             if (!(evs & ev)) continue;
             std::vector<int> cols;
-            if (ev == ast::TrigUpdate) {
+            if (ev == TrigUpdate) {
                 for (int c: set_cols) {
                     const int lc = column_at(*lf.table, attnum_of(t, size_t(c)));
                     if (lc >= 0) cols.push_back(lc);
@@ -321,7 +321,7 @@ Expected<void> PartFire::init(uint8_t evs)
             auto f = std::make_unique<TriggerFire>(p, ctx, *lf.table, ev, std::move(cols));
             has[0][slot(ev)] |= f->any('b', true);
             has[1][slot(ev)] |= f->any('a', true);
-            if (ev == ast::TrigInsert) {
+            if (ev == TrigInsert) {
                 // ExecBRInsertTriggers: a clone's row out of its leaf 0A000.
                 const Table* lt = lf.table.get();
                 Leaf* lp = &lf;   // (an unordered_map's node: it stays)
@@ -355,7 +355,7 @@ Expected<bool> PartFire::before_row(uint64_t leaf, uint8_t ev, const Row* old, R
     Leaf& lf = *&it->second;
     TriggerFire& f = *lf.fires[slot(ev)];
     auto keep_keys = [&](const Row& r) {
-        if (ev != ast::TrigInsert || lf.key_expr) return;
+        if (ev != TrigInsert || lf.key_expr) return;
         lf.key_vals.resize(lf.key_cols.size());
         for (size_t i = 0; i < lf.key_cols.size(); i++) {
             const size_t c = size_t(lf.key_cols[i]);
@@ -394,7 +394,7 @@ bool PartFire::keys_kept(uint64_t leaf, const Row& nw) const
 
 Expected<void> PartFire::after_inserted(const Rows& rows, const std::vector<uint32_t>& tags)
 {
-    if (!any('a', ast::TrigInsert) || tags.size() != rows.size()) return {};
+    if (!any('a', TrigInsert) || tags.size() != rows.size()) return {};
     // The WHENs of every row first (queued), then the triggers; the rows
     // read from the statement's, not kept again.
     Row r(t.cols.size()), lr;
@@ -515,7 +515,7 @@ void TriggerFireFree::operator()(TriggerFire* f) const
 
 ActionFire action_fire(Prepared& p, Ctx& ctx, const Table& t, bool update, std::vector<int> set_cols)
 {
-    return ActionFire(new TriggerFire(p, ctx, t, update ? ast::TrigUpdate : ast::TrigDelete, std::move(set_cols)));
+    return ActionFire(new TriggerFire(p, ctx, t, update ? TrigUpdate : TrigDelete, std::move(set_cols)));
 }
 
 bool action_fire_rows(const TriggerFire& f, char timing)
@@ -638,7 +638,7 @@ bool check_bodies(const Engine& e)
 // past the quote and the doubled quotes of an AS string.
 uint32_t body_offset(const Stmt& create, const Function& f, int shift, uint32_t off)
 {
-    const ast::FnDef d = RoutineRef(create).fn();   // B5e2
+    const FnDef d = RoutineRef(create).fn();   // B5e2
     const uint32_t at = off >= uint32_t(shift) ? off - uint32_t(shift) : 0;
     if (f.body_kind == 'r') return uint32_t(d.return_pos) + at;
     if (f.body_kind == 'a') return uint32_t(d.atomic_pos) + at;
@@ -845,7 +845,7 @@ RowTypeLookup row_types(Storage& st)
 
 // A function named by DROP or ALTER: its definition; nullptr when none (and
 // `missing` its message).
-Expected<FunctionP> find_function(Storage& st, const ast::FnRef& r, std::string_view kind, std::string& missing)
+Expected<FunctionP> find_function(Storage& st, const FnRef& r, std::string_view kind, std::string& missing)
 {
     std::vector<uint64_t> schemas;
     if (!r.schema.empty()) {
@@ -894,7 +894,7 @@ Expected<FunctionP> find_function(Storage& st, const ast::FnRef& r, std::string_
             LOGOS_TRY(auto t, function_arg_type(a.type, row_types(st), &st.catalog()));
             w.type = t.first;
             w.rowtype = t.second;
-            ast::TypeName q = a.type;
+            TypeName q = a.type;
             if (!a.type_schema.empty()) q.name = a.type_schema + "." + q.name;
             if (auto d = domain_named(q, &st.catalog())) w.domain = d->oid;
         }
@@ -1614,7 +1614,7 @@ Expected<void> drop_function(Prepared& p, Ctx& ctx)
                     // does_not_exist_skipping's: the types as written
                     // (TypeNameListToString: the grammar's SQL types are
                     // pg_catalog's, K-R4).
-                    auto written = [](const ast::FnArgDef& a) {
+                    auto written = [](const FnArgDef& a) {
                         static const std::map<std::string, std::string, std::less<>> sys{
                             {"int", "int4"}, {"integer", "int4"}, {"smallint", "int2"}, {"bigint", "int8"},
                             {"real", "float4"}, {"float", "float8"}, {"double precision", "float8"},
@@ -1716,7 +1716,7 @@ Expected<void> drop_function(Prepared& p, Ctx& ctx)
                     auto v = st.catalog().table(node->key);
                     const auto& sp = v ? v->part_spec : t->part_spec;
                     if (!sp) continue;
-                    const bool uses = std::ranges::any_of(sp->keys, [&](const ast::PartKeyDef& k) {
+                    const bool uses = std::ranges::any_of(sp->keys, [&](const PartKeyDef& k) {
                         return k.expr && calls([&](Binder& b) { (void)b.bind_over_table(*k.expr, *t, t->name); });
                     });
                     if (uses) deps.push_back({o, described(st, node->key), node->key, 't', {}});
@@ -1972,7 +1972,7 @@ Expected<std::shared_ptr<const Table>> trigger_table(Storage& st, const Stmt& s,
             if (d.timing != 'i' && d.row) {
                 return sql_error_detail("42809", std::format("\"{}\" is a view", a.name()), "Views cannot have row-level BEFORE or AFTER triggers.");
             }
-            if (d.events & ast::TrigTruncate) {
+            if (d.events & TrigTruncate) {
                 return sql_error_detail("42809", std::format("\"{}\" is a view", a.name()), "Views cannot have TRUNCATE triggers.");
             }
             if (d.referencing) {
@@ -2116,7 +2116,7 @@ Expected<void> create_trigger(Prepared& p)
     auto& st = *p.engine->st;
     const Stmt& s = *p.stmt;
     const AttachedRef a(s);   // B5e1
-    const ast::TriggerDef d = a.trig();
+    const TriggerDef d = a.trig();
     if (d.constraint) return sql_error("0A000", "constraint triggers are not supported yet (docs/sql-functions-design.md, F5)");
     if (d.from || d.attrs) return sql_error("42601", "FROM and DEFERRABLE are allowed for constraint triggers only");
     std::string key;
@@ -2138,11 +2138,11 @@ Expected<void> create_trigger(Prepared& p)
             if (!r.table) return sql_error("0A000", "ROW variable naming in the REFERENCING clause is not supported");
             if (d.row && t->partition()) return sql_error("0A000", "ROW triggers with transition tables are not supported on partitions");   // P1c3
             if (d.timing != 'a') return sql_error("42P17", "transition table name can only be specified for an AFTER trigger");
-            if (d.events & ast::TrigTruncate) return sql_error("0A000", "TRUNCATE triggers with transition tables are not supported");
+            if (d.events & TrigTruncate) return sql_error("0A000", "TRUNCATE triggers with transition tables are not supported");
             if (!one) return sql_error("0A000", "transition tables cannot be specified for triggers with more than one event");
             if (!d.update_cols.empty()) return sql_error("0A000", "transition tables cannot be specified for triggers with column lists");
             if (r.old) {
-                if (!(d.events & (ast::TrigDelete | ast::TrigUpdate))) {
+                if (!(d.events & (TrigDelete | TrigUpdate))) {
                     return sql_error("42P17", "OLD TABLE can only be specified for a DELETE or UPDATE trigger");
                 }
                 if (old_seen) return sql_error("42P17", "OLD TABLE cannot be specified multiple times");
@@ -2150,7 +2150,7 @@ Expected<void> create_trigger(Prepared& p)
                 old_name = r.name;
             }
             else {
-                if (!(d.events & (ast::TrigInsert | ast::TrigUpdate))) {
+                if (!(d.events & (TrigInsert | TrigUpdate))) {
                     return sql_error("42P17", "NEW TABLE can only be specified for an INSERT or UPDATE trigger");
                 }
                 if (new_seen) return sql_error("42P17", "NEW TABLE cannot be specified multiple times");
@@ -2163,7 +2163,7 @@ Expected<void> create_trigger(Prepared& p)
         }
         return sql_error_at("0A000", "transition tables (REFERENCING) are not supported yet (docs/sql-functions-design.md, F5)", d.referencing_pos);
     }
-    if ((d.events & ast::TrigTruncate) && d.row) return sql_error("0A000", "TRUNCATE FOR EACH ROW triggers are not supported");
+    if ((d.events & TrigTruncate) && d.row) return sql_error("0A000", "TRUNCATE FOR EACH ROW triggers are not supported");
     // CreateTriggerFiringOn's checks of WHEN.
     if (d.when) {
         constexpr size_t none = std::string_view::npos;
@@ -2172,8 +2172,8 @@ Expected<void> create_trigger(Prepared& p)
         if (!d.row && (n != none || o != none)) {
             return sql_error_at("42P17", "statement trigger's WHEN condition cannot reference column values", at(std::min(n, o)));
         }
-        if ((d.events & ast::TrigInsert) && o != none) return sql_error_at("42P17", "INSERT trigger's WHEN condition cannot reference OLD values", at(o));
-        if ((d.events & ast::TrigDelete) && n != none) return sql_error_at("42P17", "DELETE trigger's WHEN condition cannot reference NEW values", at(n));
+        if ((d.events & TrigInsert) && o != none) return sql_error_at("42P17", "INSERT trigger's WHEN condition cannot reference OLD values", at(o));
+        if ((d.events & TrigDelete) && n != none) return sql_error_at("42P17", "DELETE trigger's WHEN condition cannot reference NEW values", at(n));
         // NEW's system columns in a BEFORE trigger's (not yet set).
         if (d.timing == 'b' && n != none && (when_column(d.when_text, "new", "tableoid") || when_column(d.when_text, "new", "ctid")
                                               || when_column(d.when_text, "new", "xmin") || when_column(d.when_text, "new", "xmax"))) {
@@ -2184,7 +2184,7 @@ Expected<void> create_trigger(Prepared& p)
     if (d.when) {
         bool sub = false;
         std::function<void (ExprRef)> walk = [&](ExprRef e) {
-            if (e.kind() == ast::EK::subquery || e.kind() == ast::EK::exists || e.kind() == ast::EK::in_query) sub = true;
+            if (e.kind() == EK::subquery || e.kind() == EK::exists || e.kind() == EK::in_query) sub = true;
             for (const auto& a: e.args()) {
                 if (a) walk(a);
             }
@@ -2194,7 +2194,7 @@ Expected<void> create_trigger(Prepared& p)
         if (sub) return sql_error_at("0A000", "cannot use subquery in trigger WHEN condition", d.when_pos);
     }
     // The function: of no arguments, returning trigger.
-    ast::FnRef r;
+    FnRef r;
     r.schema = d.fn_schema;
     r.name = d.fn_name;
     r.has_args = true;
@@ -2401,10 +2401,10 @@ Expected<void> alter_function(Prepared& p)
         return st.set_owner(old->oid, to.first);
     }
     else {
-        const ast::FnDef d = RoutineRef(s).fn();   // B5e2
+        const FnDef d = RoutineRef(s).fn();   // B5e2
         if (d.redundant) return sql_error_at("42601", "conflicting or redundant options", uint32_t(d.redundant_pos));
         if (f->kind == 'p') {
-            std::optional<ast::Pos> bad;
+            std::optional<Pos> bad;
             for (const char* k: {"volatility", "strict", "leakproof", "parallel", "cost", "rows", "window", "support"}) {
                 if (auto it = d.opt_pos.find(k); it != d.opt_pos.end() && (!bad || it->second < *bad)) bad = it->second;
             }

@@ -436,7 +436,7 @@ Expected<std::string> with_query_text(const std::string& sql, const std::string&
     if (parsed.size() != 1) return sql_error("XX000", std::format("{}: its SQL is not one statement", what));
     // B5g1: a view's offsets its item's; a materialized view keeps none (0, 0: the text
     // alone, as before).
-    const bool view = parsed[0]->kind == ast::SK::create_view;
+    const bool view = parsed[0]->kind == SK::create_view;
     const uint32_t at = view ? ViewRef(*parsed[0]).query_at() : 0;
     const uint32_t end = view ? ViewRef(*parsed[0]).query_end() : 0;
     std::string r = sql.substr(0, at) + text + (end > at && end < sql.size() ? sql.substr(end) : std::string());
@@ -880,7 +880,7 @@ std::string index_key_names(const Index& ix, const Table& t)
         // PostgreSQL's pg_get_indexdef_columns(..., pretty): a call bare,
         // another expression in parentheses, its own dropped (H-R7).
         const auto x = expr_sql_pretty(e);
-        r += e.kind() == ast::EK::func ? x : "(" + x + ")";
+        r += e.kind() == EK::func ? x : "(" + x + ")";
     }
     return r;
 }
@@ -889,7 +889,7 @@ namespace storage_impl {
 // The columns an expression reads (unqualified, as an index's: its table's).
 void columns_read(ExprRef e, std::vector<std::string>& r)
 {
-    if (e.kind() == ast::EK::column) r.push_back(e.text());
+    if (e.kind() == EK::column) r.push_back(e.text());
     for (const auto& a: e.args()) {
         if (a) columns_read(a, r);
     }
@@ -900,7 +900,7 @@ void columns_read(ExprRef e, std::vector<std::string>& r)
 ExprH renamed_copy(const ExprH& e, const std::vector<std::pair<std::string, std::string>>& names)
 {
     return rewrite(e, [&](const ExprH& x) -> std::optional<ExprH> {
-        if (x->kind() != ast::EK::column) return std::nullopt;
+        if (x->kind() != EK::column) return std::nullopt;
         for (const auto& [from, to]: names) {
             if (x->text() == from) return renamed_column(x, from, to);
         }
@@ -1267,7 +1267,7 @@ Expected<void> Storage::rebuild(std::string_view key, std::shared_ptr<Table> nt,
                 auto x = m.wcat().tables.at(xk);
                 auto parent = catalog().table_of_rid(x->part_parent);
                 LOGOS_TRY(auto stmts, parse_sql(x->sql));
-                if (stmts.size() != 1 || !(stmts[0]->kind == ast::SK::create_table && CreateTableRef(*stmts[0]).has_part_bound())) return sql_error("XX000", std::format("partition \"{}\": its SQL does not parse", x->name));
+                if (stmts.size() != 1 || !(stmts[0]->kind == SK::create_table && CreateTableRef(*stmts[0]).has_part_bound())) return sql_error("XX000", std::format("partition \"{}\": its SQL does not parse", x->name));
                 LOGOS_TRY(auto nx, partition_table_of(*parent, stmts[0], nullptr, x.get()));
                 Impl::keep_partition_state(*nx, *x);
                 if (nx->part_spec) {
@@ -2246,7 +2246,7 @@ Expected<void> Storage::set_partition_sql(std::string_view key, std::string sql)
         return sql_error("42P01", std::format("relation \"{}\" does not exist", key));
     }
     LOGOS_TRY(auto stmts, parse_sql(sql));
-    if (stmts.size() != 1 || !(stmts[0]->kind == ast::SK::create_table && CreateTableRef(*stmts[0]).has_part_bound())) return sql_error("XX000", "a partition's SQL does not parse");
+    if (stmts.size() != 1 || !(stmts[0]->kind == SK::create_table && CreateTableRef(*stmts[0]).has_part_bound())) return sql_error("XX000", "a partition's SQL does not parse");
     std::shared_ptr<Table> parent;
     for (const auto& [k, x]: m.wcat().tables) {
         if (x->oid == it->second->part_parent) parent = x;
@@ -2278,7 +2278,7 @@ Expected<void> Storage::refresh_partitions(uint64_t oid)
         auto old = m.wcat().tables.at(k);
         // S4d: its SQL from its table (its own options with the names now), not the text it had.
         LOGOS_TRY(auto stmts, parse_sql(ddl_impl::partition_sql(*old, schema_named(old->schema), *parent, schema_named(parent->schema))));
-        if (stmts.size() != 1 || !(stmts[0]->kind == ast::SK::create_table && CreateTableRef(*stmts[0]).has_part_bound())) return sql_error("XX000", std::format("partition \"{}\": its SQL does not parse", old->name));
+        if (stmts.size() != 1 || !(stmts[0]->kind == SK::create_table && CreateTableRef(*stmts[0]).has_part_bound())) return sql_error("XX000", std::format("partition \"{}\": its SQL does not parse", old->name));
         LOGOS_TRY(auto nt, partition_table_of(*parent, stmts[0], nullptr, old.get()));
         Impl::keep_partition_state(*nt, *old);
         LOGOS_TRY_VOID(redefine(k, std::move(nt)));

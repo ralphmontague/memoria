@@ -21,7 +21,7 @@
 
 #pragma once
 
-#include <memoria/sql/ast.hpp>
+#include <memoria/sql/stmt_ref.hpp>   // the readers (the bridges read them)
 
 namespace memoria::sql::ast {
 
@@ -188,7 +188,7 @@ struct OnConflict {
 };
 
 // M4 B6b (docs/sql-binder-writ-design.md): a statement as the parse fills it, its families'
-// fields (the writers' input); its seal makes the statement (ast.hpp's Stmt), the fields in
+// fields (the writers' input); its seal makes the statement (statement.hpp's Stmt), the fields in
 // its item. Nothing past the seal names a draft.
 struct Draft: Stmt {
     // A statement's statements (B6d: the item's at its seal, statements_of() and inner_of()
@@ -392,11 +392,11 @@ inline ast::QueryP query_ast(QueryRef q, const std::shared_ptr<const void>& doc 
 inline ast::Cte cte_value(CteRef c, const std::shared_ptr<const void>& doc);
 
 
-inline std::vector<ast::OrderItem> sorts_ast(Sorts xs, const std::shared_ptr<const void>& doc)
+inline std::vector<OrderItem> sorts_ast(Sorts xs, const std::shared_ptr<const void>& doc)
 {
-    std::vector<ast::OrderItem> r;
+    std::vector<OrderItem> r;
     r.reserve(xs.size());
-    for (const SortRef o: xs) r.push_back(ast::OrderItem{operand_of(o.expr(), doc), o.desc(), o.nulls()});
+    for (const SortRef o: xs) r.push_back(OrderItem{operand_of(o.expr(), doc), o.desc(), o.nulls()});
     return r;
 }
 
@@ -450,7 +450,7 @@ inline ast::QueryP query_ast(QueryRef q, const std::shared_ptr<const void>& doc)
     r->group = exprs_ast(q.group(), doc);
     r->grouping_sets = q.grouping_sets();
     r->having = operand_of(q.having(), doc);
-    for (const WindowRef w: q.windows()) r->windows.emplace_back(std::string(w.name()), std::make_shared<ast::WindowDef>(w.def(doc)));
+    for (const WindowRef w: q.windows()) r->windows.emplace_back(std::string(w.name()), std::make_shared<WindowDef>(w.def(doc)));
     r->order = sorts_ast(q.order(), doc);
     r->limit = operand_of(q.limit(), doc);
     r->offset = operand_of(q.offset(), doc);
@@ -466,7 +466,7 @@ inline ast::Expr node_value(ExprRef r, const std::shared_ptr<const void>& doc)
 {
     ast::Expr e = node_value_plain(r, doc);
     if (const QueryRef q = r.query()) e.query = query_ast(q, doc);
-    if (const WindowRef w = r.over()) e.over = std::make_shared<ast::WindowDef>(w.def(doc));
+    if (const WindowRef w = r.over()) e.over = std::make_shared<WindowDef>(w.def(doc));
     e.agg_order = sorts_ast(r.agg_order(), doc);
     e.json = r.json();
     return e;
@@ -561,11 +561,11 @@ inline std::shared_ptr<ast::Draft> dml_value(DmlRef s, const std::shared_ptr<con
 // B5g3: an ALTER TABLE action with its fields read from its item, the item dropped: for the
 // code that changes an action (a constraint's name chosen); L2Writer's seal_alter writes
 // it again. Its expressions keep the item's document.
-inline ast::Draft alter_unsealed(const ast::Stmt& s)
+inline ast::Draft alter_unsealed(const Stmt& s)
 {
     const AlterRef a(s);
     ast::Draft r;
-    static_cast<ast::Stmt&>(r) = s;
+    static_cast<Stmt&>(r) = s;
     r.item = {};
     r.name = a.name();
     r.schema = a.schema();

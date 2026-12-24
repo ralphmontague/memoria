@@ -30,11 +30,11 @@ namespace session_impl {
 // `opts`: an identity column's options (SQ3; its SEQUENCE NAME the name).
 Expected<std::string> make_serial_sequence(Storage& st, uint64_t schema, const std::string& table, const std::string& column,
                                            TypeId type, const std::function<bool (const std::string&)>& also,
-                                           std::span<const ast::SeqOpt> opts)
+                                           std::span<const SeqOpt> opts)
 {
-    std::vector<ast::SeqOpt> all(1);
+    std::vector<SeqOpt> all(1);
     all[0].name = "as";
-    all[0].type = ast::TypeName{std::string(sequence_type_name(type))};
+    all[0].type = TypeName{std::string(sequence_type_name(type))};
     std::string name;
     for (const auto& o: opts) {
         if (o.name == "owned_by") {
@@ -82,16 +82,16 @@ ExprH serial_default(const Storage& st, const Sequence& q)
 // nextval('name'::regclass), a literal name; null for another default.
 std::shared_ptr<const Sequence> default_sequence(const Storage& st, ExprRef e)
 {
-    if (!e || e.kind() != ast::EK::func || e.op() != "nextval" || e.args().size() != 1 || !e.qual().empty()) return nullptr;
+    if (!e || e.kind() != EK::func || e.op() != "nextval" || e.args().size() != 1 || !e.qual().empty()) return nullptr;
     ExprRef a = e.args()[0];
     // 'name' or 'name'::regclass: bound when the default is made. A text
     // ('name'::text) is looked up at each call: no dependency (PostgreSQL's;
     // S-R12: DROP SEQUENCE of it was refused).
-    if (a && a.kind() == ast::EK::cast) {
+    if (a && a.kind() == EK::cast) {
         if (a.type().name != "regclass" || a.args().empty()) return nullptr;
         a = a.args()[0];
     }
-    if (!a || a.kind() != ast::EK::literal || a.lit() != ast::Lit::string) return nullptr;
+    if (!a || a.kind() != EK::literal || a.lit() != Lit::string) return nullptr;
     const auto parts = name_parts(a.text());
     if (parts.empty() || parts.size() > 2) return nullptr;
     const auto key = parts.size() == 2 ? st.catalog().resolve(parts[0], parts[1]) : st.catalog().resolve({}, parts[0]);
@@ -717,7 +717,7 @@ std::string drop_hint(const Storage& st, const std::string& key)
 // CREATE SEQUENCE (docs/sql-sequences-design.md, SQ1).
 // OWNED BY table.column | NONE: the column's table RID and attnum (0: NONE),
 // PostgreSQL's process_owned_by checks.
-Expected<std::pair<uint64_t, int16_t>> owned_by_of(const Storage& st, const ast::SeqOpt& o, uint64_t seq_schema)
+Expected<std::pair<uint64_t, int16_t>> owned_by_of(const Storage& st, const SeqOpt& o, uint64_t seq_schema)
 {
     if (o.names.size() == 1 && o.names[0] == "none") return std::pair<uint64_t, int16_t>{0, 0};
     if (o.names.size() < 2 || o.names.size() > 3) {

@@ -270,7 +270,7 @@ using RowTypeLookup = std::function<std::optional<RowTypeRef> (std::string_view 
 
 // functions.cpp: CREATE FUNCTION's definition checked (PostgreSQL's errors);
 // its canonical CREATE (`schema_name` empty: unqualified); one made from it.
-Expected<std::shared_ptr<Function>> function_of_def(const ast::Stmt& create, const RowTypeLookup& rows,
+Expected<std::shared_ptr<Function>> function_of_def(const Stmt& create, const RowTypeLookup& rows,
                                                    const TypeScope* scope = nullptr);
 
 // A PL/pgSQL body parsed into `f.pl` (its syntax errors placed in the body).
@@ -310,7 +310,7 @@ std::string function_definition(const Function& f, std::string_view schema_name,
 std::string function_sqlbody(const Function& f);
 
 // An argument's type in DROP | ALTER FUNCTION's list: the type, a row type's table.
-Expected<std::pair<SqlType, uint64_t>> function_arg_type(const ast::TypeName& t, const RowTypeLookup& rows,
+Expected<std::pair<SqlType, uint64_t>> function_arg_type(const TypeName& t, const RowTypeLookup& rows,
                                                          const TypeScope* scope = nullptr);
 
 bool implicit_cast(SqlType from, SqlType to) noexcept;
@@ -405,7 +405,7 @@ enum class WinFn: uint8_t {
 };
 
 struct WinBound {
-    ast::BoundKind kind{ast::BoundKind::current};
+    BoundKind kind{BoundKind::current};
     BExprP n;   // preceding, following: an offset (rows)
 };
 
@@ -416,10 +416,10 @@ struct WinSpec {
     std::vector<BExprP> partition;
     std::vector<BExprP> order;
     std::vector<bool> desc, nulls_first;
-    ast::FrameMode mode{ast::FrameMode::none};
-    WinBound start{ast::BoundKind::unbounded_preceding, nullptr};
-    WinBound end{ast::BoundKind::current, nullptr};
-    char exclude{};   // G8: 0, 'c' CURRENT ROW, 'g' GROUP, 't' TIES (ast::WindowDef's)
+    FrameMode mode{FrameMode::none};
+    WinBound start{BoundKind::unbounded_preceding, nullptr};
+    WinBound end{BoundKind::current, nullptr};
+    char exclude{};   // G8: 0, 'c' CURRENT ROW, 'g' GROUP, 't' TIES (WindowDef's)
     SqlType type;
 };
 
@@ -539,8 +539,8 @@ struct Plan {
     std::vector<AggSpec> aggs;
     std::vector<bool> desc;
     std::vector<bool> nulls_first;
-    ast::JoinKind join{};
-    ast::SetOp setop{};
+    JoinKind join{};
+    SetOp setop{};
     bool all{};
     BExprP limit, offset;
     bool with_ties{};   // limit: the rows tied with the last given on `exprs` too (X-R4)
@@ -755,7 +755,7 @@ public:
         (void)name; (void)r; (void)scroll; (void)statement;
         return sql_error("0A000", "cursors need a session");
     }
-    virtual Expected<size_t> cursor_fetch(const std::string& name, const ast::FetchDef& f, Rows* out, std::vector<std::string>* names)
+    virtual Expected<size_t> cursor_fetch(const std::string& name, const FetchDef& f, Rows* out, std::vector<std::string>* names)
     {
         (void)name; (void)f; (void)out; (void)names;
         return sql_error("0A000", "cursors need a session");

@@ -140,7 +140,7 @@ public:
     static bool placed(logos::writ::TinyMapView m, const ast::Expr& e)
     {
         if (e.pos && !put(m, 40, std::optional<uint32_t>(uint32_t(e.pos)))) return false;
-        if (e.parens && e.kind != ast::EK::subscript && !put(m, 41, std::optional<uint8_t>(1))) return false;
+        if (e.parens && e.kind != EK::subscript && !put(m, 41, std::optional<uint8_t>(1))) return false;
         if (e.src && !put(m, 46, std::optional<std::string_view>(*e.src))) return false;   // B2c4b
         return true;
     }
@@ -195,42 +195,42 @@ public:
     {
         logos::writ::WritCtr& d = doc_->ctr;
         switch (e.kind) {
-            case ast::EK::literal: {
+            case EK::literal: {
                 L2_LET(n, l2w::Lit::make(d));
                 L2_TRY(n.set_kind(uint8_t(e.lit)));
                 if (!e.text.empty()) { L2_TRY(n.set_text(std::string_view(e.text))); }
                 return n.idl_map_;
             }
-            case ast::EK::column: {
+            case EK::column: {
                 L2_LET(n, l2w::ColName::make(d));
                 if (!e.qual.empty()) { L2_TRY(n.set_qual(std::string_view(e.qual))); }
                 L2_TRY(n.set_name(e.text));
                 if (e.star) { L2_TRY(n.set_star(uint8_t(1))); }
                 return n.idl_map_;
             }
-            case ast::EK::param: {
+            case EK::param: {
                 L2_LET(n, l2w::ParamRef::make(d));
                 L2_TRY(n.set_n(int32_t(e.param)));
                 return n.idl_map_;
             }
-            case ast::EK::default_: {
+            case EK::default_: {
                 L2_LET(n, l2w::DefaultExpr::make(d));
                 return n.idl_map_;
             }
-            case ast::EK::unary: {
+            case EK::unary: {
                 L2_LET(n, l2w::Unary::make(d));
                 L2_TRY(n.set_op(e.op));
                 L2_TRY(arg(n.idl_map_, 2, e, 0));
                 return n.idl_map_;
             }
-            case ast::EK::binary: {
+            case EK::binary: {
                 L2_LET(n, l2w::Binary::make(d));
                 L2_TRY(n.set_op(e.op));
                 L2_TRY(arg(n.idl_map_, 2, e, 0));
                 L2_TRY(arg(n.idl_map_, 3, e, 1));
                 return n.idl_map_;
             }
-            case ast::EK::func: {
+            case EK::func: {
                 L2_LET(n, l2w::Func::make(d));
                 // B2c4c2: an UPDATE target's call ("\x01field_set", ...): its text.
                 if (!e.text.empty()) { L2_TRY(n.set_text(std::string_view(e.text))); }
@@ -249,9 +249,9 @@ public:
                 }
                 if (e.variadic >= 0) { L2_TRY(n.set_variadic(int32_t(e.variadic))); }
                 if (e.sql_syntax) { L2_TRY(n.set_sql_syntax(uint8_t(1))); }
-                if (std::ranges::any_of(e.arg_name_pos, [](ast::Pos p) { return p != 0; })) {
+                if (std::ranges::any_of(e.arg_name_pos, [](Pos p) { return p != 0; })) {
                     L2_LET(ps, logos::idl::Seq<int64_t>::make(d, e.arg_name_pos.size()));
-                    for (ast::Pos p: e.arg_name_pos) { L2_TRY(ps.push_back(int64_t(p))); }
+                    for (Pos p: e.arg_name_pos) { L2_TRY(ps.push_back(int64_t(p))); }
                     L2_TRY(n.set_arg_name_pos(ps));
                 }
                 if (!e.qual.empty()) { L2_TRY(n.set_qual(std::string_view(e.qual))); }
@@ -267,14 +267,14 @@ public:
                 if (e.within_group) { L2_TRY(n.set_within_group(uint8_t(1))); }
                 return n.idl_map_;
             }
-            case ast::EK::case_: {
+            case EK::case_: {
                 L2_LET(n, l2w::Case::make(d));
                 if (!e.args.empty()) { L2_TRY(opt(n.idl_map_, 1, e.args[0])); }
                 L2_TRY(list(n.idl_map_, 2, e.args, 1));
                 L2_TRY(opt(n.idl_map_, 3, e.else_));
                 return n.idl_map_;
             }
-            case ast::EK::cast: {
+            case EK::cast: {
                 L2_LET(n, l2w::Cast::make(d));
                 L2_TRY(arg(n.idl_map_, 1, e, 0));
                 L2_LET(t, type(e.type));
@@ -282,7 +282,7 @@ public:
                 if (e.op_pos) { L2_TRY(n.set_op_pos(uint32_t(e.op_pos))); }
                 return n.idl_map_;
             }
-            case ast::EK::is: {
+            case EK::is: {
                 L2_LET(n, l2w::Is::make(d));
                 L2_TRY(arg(n.idl_map_, 1, e, 0));
                 L2_TRY(n.set_what(e.op));
@@ -290,7 +290,7 @@ public:
                 if (e.negated) { L2_TRY(n.set_negated(uint8_t(1))); }
                 return n.idl_map_;
             }
-            case ast::EK::between: {
+            case EK::between: {
                 L2_LET(n, l2w::Between::make(d));
                 L2_TRY(arg(n.idl_map_, 1, e, 0));
                 L2_TRY(arg(n.idl_map_, 2, e, 1));
@@ -299,14 +299,14 @@ public:
                 if (e.symmetric) { L2_TRY(n.set_symmetric(uint8_t(1))); }
                 return n.idl_map_;
             }
-            case ast::EK::in_list: {
+            case EK::in_list: {
                 L2_LET(n, l2w::InList::make(d));
                 L2_TRY(arg(n.idl_map_, 1, e, 0));
                 L2_TRY(list(n.idl_map_, 2, e.args, 1));
                 if (e.negated) { L2_TRY(n.set_negated(uint8_t(1))); }
                 return n.idl_map_;
             }
-            case ast::EK::like: {
+            case EK::like: {
                 L2_LET(n, l2w::Like::make(d));
                 L2_TRY(n.set_op(e.op));
                 L2_TRY(arg(n.idl_map_, 2, e, 0));
@@ -315,19 +315,19 @@ public:
                 if (e.negated) { L2_TRY(n.set_negated(uint8_t(1))); }
                 return n.idl_map_;
             }
-            case ast::EK::row: {
+            case EK::row: {
                 L2_LET(n, l2w::Row::make(d));
                 L2_TRY(list(n.idl_map_, 1, e.args, 0));
                 if (e.parens && e.args.size() > 1) { L2_TRY(n.set_bare(uint8_t(1))); }
                 return n.idl_map_;
             }
-            case ast::EK::array: {
+            case EK::array: {
                 if (e.query) return sublink(e, 4);
                 L2_LET(n, l2w::Array::make(d));
                 L2_TRY(list(n.idl_map_, 1, e.args, 0));
                 return n.idl_map_;
             }
-            case ast::EK::subscript: {
+            case EK::subscript: {
                 L2_LET(n, l2w::Subscript::make(d));
                 if (e.spec) {   // B2c4c2: an assignment's, no base
                     if (!e.args.empty()) { L2_TRY(opt(n.idl_map_, 2, e.args[0])); }
@@ -343,7 +343,7 @@ public:
                 if (e.parens) { L2_TRY(n.set_parens(uint8_t(1))); }
                 return n.idl_map_;
             }
-            case ast::EK::any_array: {
+            case EK::any_array: {
                 L2_LET(n, l2w::AnyArray::make(d));
                 L2_TRY(n.set_op(e.op));
                 L2_TRY(arg(n.idl_map_, 2, e, 0));
@@ -351,36 +351,36 @@ public:
                 if (e.text == "all") { L2_TRY(n.set_all(uint8_t(1))); }
                 return n.idl_map_;
             }
-            case ast::EK::field: {
+            case EK::field: {
                 L2_LET(n, l2w::Field::make(d));
                 L2_TRY(arg(n.idl_map_, 1, e, 0));
                 L2_TRY(n.set_name(e.text));
                 if (e.star) { L2_TRY(n.set_star(uint32_t(1))); }
                 return n.idl_map_;
             }
-            case ast::EK::collate: {
+            case EK::collate: {
                 L2_LET(n, l2w::Collate::make(d));
                 L2_TRY(arg(n.idl_map_, 1, e, 0));
                 L2_TRY(n.set_name(e.text));
                 return n.idl_map_;
             }
-            case ast::EK::exists: return sublink(e, 1);
-            case ast::EK::subquery: return sublink(e, 2);
-            case ast::EK::in_query: return sublink(e, 3);
-            case ast::EK::json_ctor:
-            case ast::EK::is_json: return json(e);
+            case EK::exists: return sublink(e, 1);
+            case EK::subquery: return sublink(e, 2);
+            case EK::in_query: return sublink(e, 3);
+            case EK::json_ctor:
+            case EK::is_json: return json(e);
         }
         return std::nullopt;
     }
 
     // ---- B3d3: the forms with a query, a window, a sort, SQL/JSON clauses; the queries.
 
-    std::optional<l2w::TypeRef> type(const ast::TypeName& ty)
+    std::optional<l2w::TypeRef> type(const TypeName& ty)
     {
         L2_LET(t, l2w::TypeRef::make(doc_->ctr));
         L2_TRY(t.set_name(ty.name));
         if (ty.m1 >= 0) { L2_TRY(t.set_m1(ty.m1)); }
-        if (ty.m2 != ast::NoMod) { L2_TRY(t.set_m2(ty.m2)); }
+        if (ty.m2 != NoMod) { L2_TRY(t.set_m2(ty.m2)); }
         if (!ty.collation.empty()) { L2_TRY(t.set_collation(std::string_view(ty.collation))); }
         if (ty.pos) { L2_TRY(t.set_pos(uint32_t(ty.pos))); }
         if (ty.coll_pos) { L2_TRY(t.set_coll_pos(uint32_t(ty.coll_pos))); }
@@ -415,7 +415,7 @@ public:
         return n.idl_map_;
     }
 
-    std::optional<logos::idl::Seq<l2w::SortKey>> sort_keys(const std::vector<ast::OrderItem>& xs)
+    std::optional<logos::idl::Seq<l2w::SortKey>> sort_keys(const std::vector<OrderItem>& xs)
     {
         L2_LET(r, logos::idl::Seq<l2w::SortKey>::make(doc_->ctr, std::max<size_t>(1, xs.size())));
         for (const auto& o: xs) {
@@ -430,7 +430,7 @@ public:
     }
 
     // A window: an OVER's (no name) or a WINDOW clause's entry.
-    std::optional<l2w::WindowDef> window(const ast::WindowDef& w, std::string_view name)
+    std::optional<l2w::WindowDef> window(const WindowDef& w, std::string_view name)
     {
         logos::writ::WritCtr& d = doc_->ctr;
         L2_LET(n, l2w::WindowDef::make(d));
@@ -441,9 +441,9 @@ public:
             L2_LET(ks, sort_keys(w.order));
             L2_TRY(n.set_order_by(ks));
         }
-        if (w.mode != ast::FrameMode::none) {
+        if (w.mode != FrameMode::none) {
             L2_TRY(n.set_mode(uint8_t(w.mode)));
-            auto bound = [&](const ast::FrameBound& b) -> std::optional<l2w::FrameBound> {
+            auto bound = [&](const FrameBound& b) -> std::optional<l2w::FrameBound> {
                 L2_LET(x, l2w::FrameBound::make(d));
                 L2_TRY(x.set_kind(uint8_t(b.kind)));
                 if (b.pos) { L2_TRY(x.set_pos(uint32_t(b.pos))); }
@@ -462,7 +462,7 @@ public:
         return n;
     }
 
-    std::optional<std::optional<l2w::JsonFormat>> json_format(const ast::JsonFormat& f)
+    std::optional<std::optional<l2w::JsonFormat>> json_format(const JsonFormat& f)
     {
         if (!f.json && f.encoding.empty() && !f.pos && !f.enc_pos) return std::optional<l2w::JsonFormat>{};
         L2_LET(n, l2w::JsonFormat::make(doc_->ctr));
@@ -473,7 +473,7 @@ public:
         return std::optional<l2w::JsonFormat>(n);
     }
 
-    std::optional<std::optional<l2w::JsonBehavior>> json_behavior(const ast::JsonClause::Behavior& b)
+    std::optional<std::optional<l2w::JsonBehavior>> json_behavior(const JsonClause::Behavior& b)
     {
         if (b.kind.empty()) return std::optional<l2w::JsonBehavior>{};
         L2_LET(n, l2w::JsonBehavior::make(doc_->ctr));
@@ -488,7 +488,7 @@ public:
     std::optional<logos::writ::TinyMapView> json(const ast::Expr& e, bool holes = false)
     {
         if (!e.json) return std::nullopt;
-        const ast::JsonClause& j = *e.json;
+        const JsonClause& j = *e.json;
         logos::writ::WritCtr& d = doc_->ctr;
         L2_LET(n, l2w::Json::make(d));
         if (e.query) {
@@ -504,7 +504,7 @@ public:
             L2_LET(w, window(*e.over, {}));
             L2_TRY(n.set_over(w));
         }
-        if (e.kind == ast::EK::is_json) { L2_TRY(n.set_is_json(uint8_t(1))); }
+        if (e.kind == EK::is_json) { L2_TRY(n.set_is_json(uint8_t(1))); }
         L2_TRY(n.set_form(j.form));
         if (holes) {
             std::vector<ExprH> given;
@@ -574,7 +574,7 @@ public:
             L2_TRY(n.set_ctes(cs));
         }
         if (q.recursive) { L2_TRY(n.set_recursive(uint8_t(1))); }
-        if (q.op != ast::SetOp::none) {
+        if (q.op != SetOp::none) {
             if (!q.left || !q.right) return std::nullopt;
             L2_TRY(n.set_setop(uint8_t(q.op)));
             if (q.all) { L2_TRY(n.set_all(uint8_t(1))); }
@@ -678,10 +678,10 @@ public:
 
     // ---- B4b: the DML statements.
 
-    std::optional<logos::idl::Seq<int64_t>> positions(const std::vector<ast::Pos>& ps)
+    std::optional<logos::idl::Seq<int64_t>> positions(const std::vector<Pos>& ps)
     {
         L2_LET(r, logos::idl::Seq<int64_t>::make(doc_->ctr, std::max<size_t>(1, ps.size())));
-        for (ast::Pos p: ps) { L2_TRY(r.push_back(int64_t(p))); }
+        for (Pos p: ps) { L2_TRY(r.push_back(int64_t(p))); }
         return r;
     }
 
@@ -812,12 +812,12 @@ public:
             L2_TRY(x.idl_map_.put(17, c));
         }
         if (!s.exec_name.empty()) { L2_TRY(x.set_exec_name(std::string_view(s.exec_name))); }
-        if (s.kind == ast::SK::declare_cursor) {
+        if (s.kind == SK::declare_cursor) {
             if (s.cursor.binary) { L2_TRY(x.set_cursor_binary(uint8_t(1))); }
             if (s.cursor.hold) { L2_TRY(x.set_cursor_hold(uint8_t(1))); }
             if (s.cursor.scroll) { L2_TRY(x.set_cursor_scroll(int32_t(s.cursor.scroll))); }
         }
-        if (s.kind == ast::SK::fetch) {
+        if (s.kind == SK::fetch) {
             L2_TRY(x.set_fetch_dir(std::string_view(s.fetch.dir)));
             L2_TRY(x.set_fetch_count(s.fetch.count));
             if (s.fetch.all) { L2_TRY(x.set_fetch_all(uint8_t(1))); }
@@ -832,7 +832,7 @@ public:
     }
 
     // A sequence's options as written (SeqOption's).
-    std::optional<logos::idl::Seq<l2w::SeqOption>> seq_opts(const std::vector<ast::SeqOpt>& xs)
+    std::optional<logos::idl::Seq<l2w::SeqOption>> seq_opts(const std::vector<SeqOpt>& xs)
     {
         logos::writ::WritCtr& d = doc_->ctr;
         L2_LET(os, logos::idl::Seq<l2w::SeqOption>::make(d, std::max<size_t>(1, xs.size())));
@@ -856,7 +856,7 @@ public:
     }
 
     // A column's definition as written (ColumnSpec): B5d's, B5g's.
-    std::optional<l2w::ColumnSpec> column(const ast::ColumnDef& c)
+    std::optional<l2w::ColumnSpec> column(const ColumnDef& c)
     {
         logos::writ::WritCtr& d = doc_->ctr;
         L2_LET(x, l2w::ColumnSpec::make(d));
@@ -887,7 +887,7 @@ public:
         return x;
     }
 
-    std::optional<l2w::CheckSpec> check(const ast::CheckDef& c)
+    std::optional<l2w::CheckSpec> check(const CheckDef& c)
     {
         L2_LET(x, l2w::CheckSpec::make(doc_->ctr));
         if (!c.name.empty()) { L2_TRY(x.set_name(std::string_view(c.name))); }
@@ -1020,7 +1020,7 @@ public:
     }
 
     // A function's arguments as written (FnArg's): a signature's, a definition's.
-    std::optional<logos::idl::Seq<l2w::FnArg>> fn_args(const std::vector<ast::FnArgDef>& xs)
+    std::optional<logos::idl::Seq<l2w::FnArg>> fn_args(const std::vector<FnArgDef>& xs)
     {
         logos::writ::WritCtr& d = doc_->ctr;
         L2_LET(as, logos::idl::Seq<l2w::FnArg>::make(d, std::max<size_t>(1, xs.size())));
@@ -1047,7 +1047,7 @@ public:
     }
 
     // A function's signature as written (FnSig): B5c's GRANT, B5e's.
-    std::optional<l2w::FnSig> fn_sig(const ast::FnRef& f)
+    std::optional<l2w::FnSig> fn_sig(const FnRef& f)
     {
         logos::writ::WritCtr& d = doc_->ctr;
         L2_LET(x, l2w::FnSig::make(d));
@@ -1138,7 +1138,7 @@ public:
         }
         return x;
     }
-    std::optional<l2w::LikeSpec> like_spec(const ast::TableLike& l)
+    std::optional<l2w::LikeSpec> like_spec(const TableLike& l)
     {
         L2_LET(x, l2w::LikeSpec::make(doc_->ctr));
         if (!l.schema.empty()) { L2_TRY(x.set_schema_name(std::string_view(l.schema))); }
@@ -1150,7 +1150,7 @@ public:
         if (l.pos) { L2_TRY(x.set_pos(uint32_t(l.pos))); }
         return x;
     }
-    std::optional<l2w::FkSpec> fk_spec(const ast::FkDef& f)
+    std::optional<l2w::FkSpec> fk_spec(const FkDef& f)
     {
         L2_LET(x, l2w::FkSpec::make(doc_->ctr));
         auto strs = [&](const std::vector<std::string>& xs, auto set) -> bool {
@@ -1179,7 +1179,7 @@ public:
         if (f.pos) { L2_TRY(x.set_pos(uint32_t(f.pos))); }
         return x;
     }
-    std::optional<l2w::PartBySpec> part_by_spec(const ast::PartSpecDef& p)
+    std::optional<l2w::PartBySpec> part_by_spec(const PartSpecDef& p)
     {
         logos::writ::WritCtr& d = doc_->ctr;
         L2_LET(x, l2w::PartBySpec::make(d));
@@ -1198,7 +1198,7 @@ public:
         L2_TRY(x.set_keys(ks));
         return x;
     }
-    std::optional<l2w::BoundSpec> bound_spec(const ast::PartBoundDef& b)
+    std::optional<l2w::BoundSpec> bound_spec(const PartBoundDef& b)
     {
         logos::writ::WritCtr& d = doc_->ctr;
         L2_LET(x, l2w::BoundSpec::make(d));
@@ -1229,7 +1229,7 @@ public:
         L2_LET(x, l2w::AlterStmt::make(d));
         auto flag = [&](bool b, auto set) -> bool { return !b || bool((x.*set)(uint8_t(1))); };
         auto text = [&](const std::string& v, auto set) -> bool { return v.empty() || bool((x.*set)(std::string_view(v))); };
-        auto at = [&](ast::Pos v, auto set) -> bool { return !v || bool((x.*set)(uint32_t(v))); };
+        auto at = [&](Pos v, auto set) -> bool { return !v || bool((x.*set)(uint32_t(v))); };
         L2_TRY(text(s.name, &l2w::AlterStmt::set_name));
         L2_TRY(text(s.schema, &l2w::AlterStmt::set_schema_name));
         L2_TRY(flag(s.if_exists, &l2w::AlterStmt::set_if_exists));
@@ -1417,7 +1417,7 @@ public:
     // 41 (lib/ir/l3.logos's Statement).
     std::optional<bool> statements(logos::writ::TinyMapView& m, const ast::Draft& s)
     {
-        std::vector<const ast::Stmt*> xs;
+        std::vector<const Stmt*> xs;
         if (s.inner) xs.push_back(s.inner.get());
         for (const auto& x: s.more) {
             if (x) xs.push_back(x.get());
@@ -1428,7 +1428,7 @@ public:
         if (xs.empty()) return true;
         logos::writ::WritCtr& d = doc_->ctr;
         L2_LET(seq, logos::idl::Seq<l2w::Statement>::make(d, xs.size()));
-        for (const ast::Stmt* x: xs) {
+        for (const Stmt* x: xs) {
             L2_LET(n, l2w::Statement::make(d));
             L2_TRY(n.set_kind(uint8_t(x->kind)));
             if (!x->text.empty()) { L2_TRY(n.set_text(std::string_view(x->text))); }
@@ -1605,7 +1605,7 @@ public:
         if (s.if_exists) { L2_TRY(x.set_if_exists(uint8_t(1))); }
         if (s.cascade) { L2_TRY(x.set_cascade(uint8_t(1))); }
         if (s.fn) {
-            const ast::FnDef& f = *s.fn;
+            const FnDef& f = *s.fn;
             L2_LET(y, l2w::FnSpec::make(d));
             auto num_text = [](double v) { return std::format("{}", v); };
             if (f.kind != 'f') { L2_TRY(y.set_kind(uint8_t(f.kind))); }
@@ -1719,7 +1719,7 @@ public:
             L2_TRY(x.set_fn_refs(fs));
         }
         if (s.trig) {
-            const ast::TriggerDef& t = *s.trig;
+            const TriggerDef& t = *s.trig;
             L2_LET(y, l2w::TriggerSpec::make(d));
             if (!t.name.empty()) { L2_TRY(y.set_name(std::string_view(t.name))); }
             if (t.timing != 'b') { L2_TRY(y.set_timing(uint8_t(t.timing))); }
@@ -1758,7 +1758,7 @@ public:
             L2_TRY(x.set_trig(y));
         }
         if (s.policy) {
-            const ast::PolicyDef& t = *s.policy;
+            const PolicyDef& t = *s.policy;
             L2_LET(y, l2w::PolicySpec::make(d));
             if (!t.name.empty()) { L2_TRY(y.set_name(std::string_view(t.name))); }
             if (t.permissive) { L2_TRY(y.set_permissive(uint8_t(*t.permissive ? 1 : 0))); }
@@ -1787,7 +1787,7 @@ public:
     // A DML statement as written; none for another kind. (B4d: one written already is
     // copied, a writer's input of its reading.)
     // B6b: a statement's item copied (a writer's input of its reading).
-    std::optional<l2w::Dml> dml(const ast::Stmt& s)
+    std::optional<l2w::Dml> dml(const Stmt& s)
     {
         if (!s.item) return std::nullopt;   // (not a DML statement: none has no item)
         return dml(*dml_value(DmlRef(s)));
@@ -1823,7 +1823,7 @@ public:
             L2_TRY(opt(x.idl_map_, 17, s.where));
             return true;
         };
-        auto sets = [&](auto& x, const std::vector<std::pair<std::string, ExprH>>& xs, const std::vector<ast::Pos>& ps) -> std::optional<bool> {
+        auto sets = [&](auto& x, const std::vector<std::pair<std::string, ExprH>>& xs, const std::vector<Pos>& ps) -> std::optional<bool> {
             if (!xs.empty()) {
                 L2_LET(ss, set_items(xs));
                 L2_TRY(x.set_sets(ss));
@@ -1835,7 +1835,7 @@ public:
             return true;
         };
         switch (s.kind) {
-            case ast::SK::insert: {
+            case SK::insert: {
                 L2_LET(x, l2w::Insert::make(d));
                 L2_TRY(common(x));
                 if (!s.cols.empty()) {
@@ -1878,7 +1878,7 @@ public:
                 if (!s.merge_pass_qual.empty()) { L2_TRY(x.set_pass_qual(std::string_view(s.merge_pass_qual))); }
                 return l2w::Dml(x);
             }
-            case ast::SK::update: {
+            case SK::update: {
                 L2_LET(x, l2w::Update::make(d));
                 L2_TRY(common(x));
                 L2_TRY(sets(x, s.sets, s.set_pos));
@@ -1886,14 +1886,14 @@ public:
                 if (s.merge_action) { L2_TRY(x.set_merge_action(uint8_t(1))); }
                 return l2w::Dml(x);
             }
-            case ast::SK::delete_: {
+            case SK::delete_: {
                 L2_LET(x, l2w::Delete::make(d));
                 L2_TRY(common(x));
                 L2_TRY(from_where(x));
                 if (s.merge_action) { L2_TRY(x.set_merge_action(uint8_t(1))); }
                 return l2w::Dml(x);
             }
-            case ast::SK::merge: {
+            case SK::merge: {
                 L2_LET(x, l2w::Merge::make(d));
                 L2_TRY(common(x));
                 L2_TRY(from_where(x));
@@ -1954,7 +1954,7 @@ public:
         return true;
     }
 
-    std::optional<logos::idl::Seq<l2w::JsonTableCol>> json_table_cols(const std::vector<ast::JsonTableCol>& cs)
+    std::optional<logos::idl::Seq<l2w::JsonTableCol>> json_table_cols(const std::vector<JsonTableCol>& cs)
     {
         logos::writ::WritCtr& d = doc_->ctr;
         L2_LET(r, logos::idl::Seq<l2w::JsonTableCol>::make(d, std::max<size_t>(1, cs.size())));
@@ -1969,7 +1969,7 @@ public:
                 L2_TRY(x.idl_map_.put(3, f.to_anyval()));
             }
             if (!c.path.empty()) { L2_TRY(x.set_path(std::string_view(c.path))); }
-            if (c.kind == ast::JsonTableCol::K::nested) {
+            if (c.kind == JsonTableCol::K::nested) {
                 L2_LET(sub, json_table_cols(c.cols));
                 L2_TRY(x.set_cols(sub));
             }
@@ -1980,11 +1980,11 @@ public:
         return r;
     }
 
-    // JSON_TABLE as written (ast::JsonTable).
+    // JSON_TABLE as written (JsonTable).
     std::optional<l2w::Range> json_table(const ast::TableRef& t)
     {
         logos::writ::WritCtr& d = doc_->ctr;
-        const ast::JsonTable& jt = *t.jtable;
+        const JsonTable& jt = *t.jtable;
         if (!jt.context || !jt.path) return std::nullopt;
         L2_LET(x, l2w::JsonTableRange::make(d));
         L2_TRY(opt(x.idl_map_, 1, jt.context));
@@ -2085,9 +2085,9 @@ public:
                     L2_LET(ns, names(t.arg_names));
                     L2_TRY(f.set_arg_names(ns));
                 }
-                if (std::ranges::any_of(t.arg_name_pos, [](ast::Pos p) { return p != 0; })) {
+                if (std::ranges::any_of(t.arg_name_pos, [](Pos p) { return p != 0; })) {
                     L2_LET(ps, logos::idl::Seq<int64_t>::make(d, t.arg_name_pos.size()));
-                    for (ast::Pos p: t.arg_name_pos) { L2_TRY(ps.push_back(int64_t(p))); }
+                    for (Pos p: t.arg_name_pos) { L2_TRY(ps.push_back(int64_t(p))); }
                     L2_TRY(f.set_arg_name_pos(ps));
                 }
                 if (t.variadic >= 0) { L2_TRY(f.set_variadic(int32_t(t.variadic))); }
@@ -2166,13 +2166,13 @@ inline void clear_alter_fields(ast::Draft& s)
 
 // M4 B5g3: an ALTER TABLE action made or changed by the engine (alter_unsealed's) written
 // as its item, in a document of its own.
-inline ast::StmtP seal_alter(const ast::Draft& d)
+inline StmtP seal_alter(const ast::Draft& d)
 {
     L2Writer w;
     w.exchange(L2Writer::fresh(512));
     auto u = w.alter_stmt(d);
     if (!u) std::terminate();   // out of memory
-    auto r = std::make_shared<ast::Stmt>(static_cast<const ast::Stmt&>(d));
+    auto r = std::make_shared<Stmt>(static_cast<const Stmt&>(d));
     r->item = StmtH{u->idl_map_.borrow(), w.document()};
     return r;
 }

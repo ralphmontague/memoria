@@ -352,7 +352,7 @@ namespace binder_impl {
 
 // An input's ENCODING: PostgreSQL converts the bytea from it (pg_convert_from);
 // UTF16 and UTF32 are no server encodings (Q-R24: they were taken as UTF8).
-Expected<void> json_source_encoding(const ast::JsonFormat& f)
+Expected<void> json_source_encoding(const JsonFormat& f)
 {
     if (f.encoding.size() == 5 && (strcasecmp(f.encoding.c_str(), "utf16") == 0 || strcasecmp(f.encoding.c_str(), "utf32") == 0)) {
         return Unexpected(unplaced(sql_error("22023", std::format("invalid source encoding name \"UTF{}\"", f.encoding.substr(3))).error()));
@@ -361,7 +361,7 @@ Expected<void> json_source_encoding(const ast::JsonFormat& f)
 }
 
 // PostgreSQL's json_encoding: utf8, utf16, utf32 (gram.y's check).
-Expected<void> json_encoding_check(const ast::JsonFormat& f)
+Expected<void> json_encoding_check(const JsonFormat& f)
 {
     if (!f.encoding.empty() && f.encoding != "utf8" && f.encoding != "utf16" && f.encoding != "utf32") {
         return sql_error_at("22023", std::format("unrecognized JSON encoding: {}", f.encoding), f.enc_pos);
@@ -375,7 +375,7 @@ BExprP bool_const(bool b)
 }
 }   // namespace binder_impl
 
-Expected<BExprP> Binder::json_formatted(BExprP v, const ast::JsonFormat& f, bool implicit, uint32_t pos)
+Expected<BExprP> Binder::json_formatted(BExprP v, const JsonFormat& f, bool implicit, uint32_t pos)
 {
     if (is_unknown(v)) {
         LOGOS_TRY(v, coerce(v, SqlType{TypeId::text}));
@@ -401,7 +401,7 @@ Expected<BExprP> Binder::json_formatted(BExprP v, const ast::JsonFormat& f, bool
     return json_call_expr(JsonFn::parse, SqlType{TypeId::json}, {v, bool_const(false)});
 }
 
-Expected<BExprP> Binder::json_returning(BExprP v, const ast::JsonClause& j)
+Expected<BExprP> Binder::json_returning(BExprP v, const JsonClause& j)
 {
     if (!j.returning) return v;
     LOGOS_TRY(auto t, type_named(j.ret, &st_.catalog()));
@@ -562,7 +562,7 @@ Expected<BExprP> Binder::json_ctor(ExprRef e, Scope& s)
         std::vector<ExprRef> call_args;
         if (pairs) call_args.push_back(e.args()[0]);
         {
-            ast::JsonClause fj;
+            JsonClause fj;
             fj.form = "format_json";
             fj.formats.push_back(j.formats[vi]);
             const ExprRef v = e.args()[vi];
@@ -599,7 +599,7 @@ Expected<BExprP> Binder::json_ctor(ExprRef e, Scope& s)
             if (p->types.size() != 1) return sql_error_at("42601", "subquery must return only one column", e.pos());
         }
         const ExprRef col = made_.column("q", "a", e.pos());
-        ast::JsonClause aj = j;
+        JsonClause aj = j;
         aj.form = "json_arrayagg";
         aj.formats = {j.format};
         const ExprRef agg = made_.json(std::array{col}, aj, e.pos());
@@ -613,7 +613,7 @@ Expected<BExprP> Binder::json_ctor(ExprRef e, Scope& s)
         sel->pos = e.pos();
         sel->items.push_back(ast::SelectItem{ExprBuilder::held(agg), "", false, ""});
         sel->from.push_back(from);
-        const ExprRef co_args[] = {made_.subquery(sel, e.pos()), made_.literal(ast::Lit::string, "[]", 0)};
+        const ExprRef co_args[] = {made_.subquery(sel, e.pos()), made_.literal(Lit::string, "[]", 0)};
         // The record's entries the query's bound above (B3d3: the made query's an AST copy of
         // an L2 one, its levels not the tree's): the made nodes' none.
         struct Unrecorded {
@@ -627,9 +627,9 @@ Expected<BExprP> Binder::json_ctor(ExprRef e, Scope& s)
 }
 
 // An expression's leftmost position (PostgreSQL's exprLocation of an operator's).
-ast::Pos leftmost_pos(ExprRef x)
+Pos leftmost_pos(ExprRef x)
 {
-    ast::Pos p = x.pos();
+    Pos p = x.pos();
     for (const auto& a: x.args()) {
         if (a && a.pos() && a.pos() < p) p = std::min(p, leftmost_pos(a));
     }
@@ -672,7 +672,7 @@ bool has_column_ref(const BExpr& e)
 
 // A SQL/JSON function's context item: jsonb (a string's text parsed, json's cast;
 // transformJsonValueExpr's).
-Expected<BExprP> Binder::json_context(ExprRef x, const ast::JsonFormat& f, Scope& s)
+Expected<BExprP> Binder::json_context(ExprRef x, const JsonFormat& f, Scope& s)
 {
     LOGOS_TRY(auto v, expr(x, s));
     if (is_unknown(v)) {
@@ -703,7 +703,7 @@ Expected<BExprP> Binder::json_context(ExprRef x, const ast::JsonFormat& f, Scope
 // PB1: a cast's type: a type, else a table's or a view's row type (its
 // pg_type row's OIDs and name: null::t, ROW(...)::t; a column of one is not
 // had: its table's changes are not followed).
-Expected<SqlType> Binder::cast_type_named(const ast::TypeName& tn)
+Expected<SqlType> Binder::cast_type_named(const TypeName& tn)
 {
     auto t = type_named(tn, &st_.catalog());
     if (t || sqlstate(t.error()) != "42704" || !tn.collation.empty() || tn.name.ends_with("[]")) return t;
@@ -778,14 +778,14 @@ Expected<PlanP> Binder::json_table(RangeRef t, Scope& fs)
                                             .error(),
                                         jt.on_error.pos));
     }
-    if (jt.path->kind() != EK::literal || jt.path->lit() != ast::Lit::string) {
+    if (jt.path->kind() != EK::literal || jt.path->lit() != Lit::string) {
         return sql_error_at("0A000", "only string constants are supported in JSON_TABLE path specification", leftmost_pos(*jt.path));
     }
     // The names of the columns and the paths: distinct (CheckDuplicateColumnOrPathNames).
     std::vector<std::string> seen{jt.path_name.empty() ? std::string("json_table_path_0") : jt.path_name};
-    std::function<Expected<void>(const std::vector<ast::JsonTableCol>&)> check = [&](const std::vector<ast::JsonTableCol>& cols) -> Expected<void> {
+    std::function<Expected<void>(const std::vector<JsonTableCol>&)> check = [&](const std::vector<JsonTableCol>& cols) -> Expected<void> {
         for (const auto& c: cols) {
-            if (c.kind == ast::JsonTableCol::K::nested && c.name.empty()) {
+            if (c.kind == JsonTableCol::K::nested && c.name.empty()) {
                 LOGOS_TRY_VOID(check(c.cols));
                 continue;
             }
@@ -793,7 +793,7 @@ Expected<PlanP> Binder::json_table(RangeRef t, Scope& fs)
                 return sql_error_at("42712", std::format("duplicate JSON_TABLE column or path name: {}", c.name), c.pos);
             }
             seen.push_back(c.name);
-            if (c.kind == ast::JsonTableCol::K::nested) {
+            if (c.kind == JsonTableCol::K::nested) {
                 LOGOS_TRY_VOID(check(c.cols));
             }
         }
@@ -829,21 +829,21 @@ Expected<PlanP> Binder::json_table(RangeRef t, Scope& fs)
     spec->error_on_error = jt.on_error.kind == "error";
     std::vector<std::string> names;
     std::vector<SqlType> types;
-    auto path_of = [&](const std::string& text, ast::Pos pos) -> Expected<Value> {
+    auto path_of = [&](const std::string& text, Pos pos) -> Expected<Value> {
         auto v = cast(Value::of_text(TypeId::text, pool_.keep(text)), SqlType{TypeId::jsonpath}, pool_);
         if (!v) return Unexpected(with_position(std::move(v.error()), pos));
         return *v;
     };
-    std::function<Expected<std::shared_ptr<const JsonTablePlan>>(const std::vector<ast::JsonTableCol>&, const std::string&, ast::Pos)> level =
-        [&](const std::vector<ast::JsonTableCol>& cols, const std::string& path, ast::Pos ppos) -> Expected<std::shared_ptr<const JsonTablePlan>> {
+    std::function<Expected<std::shared_ptr<const JsonTablePlan>>(const std::vector<JsonTableCol>&, const std::string&, Pos)> level =
+        [&](const std::vector<JsonTableCol>& cols, const std::string& path, Pos ppos) -> Expected<std::shared_ptr<const JsonTablePlan>> {
         auto scan = std::make_shared<JsonTablePlan>();
         LOGOS_TRY(scan->path, path_of(path, ppos));
         bool ordinality = false;
         for (const auto& c: cols) {
-            if (c.kind == ast::JsonTableCol::K::nested) continue;
+            if (c.kind == JsonTableCol::K::nested) continue;
             scan->cols.push_back(spec->cols.size());
             names.push_back(c.name);
-            if (c.kind == ast::JsonTableCol::K::ordinality) {
+            if (c.kind == JsonTableCol::K::ordinality) {
                 if (ordinality) return sql_error_at("42601", "only one FOR ORDINALITY column is allowed", c.pos);
                 ordinality = true;
                 spec->cols.push_back(nullptr);
@@ -859,7 +859,7 @@ Expected<PlanP> Binder::json_table(RangeRef t, Scope& fs)
         }
         std::shared_ptr<const JsonTablePlan> child;
         for (const auto& c: cols) {
-            if (c.kind != ast::JsonTableCol::K::nested) continue;
+            if (c.kind != JsonTableCol::K::nested) continue;
             LOGOS_TRY(auto n, level(c.cols, c.path, c.path_pos));
             if (!child) child = n;
             else {
@@ -915,7 +915,7 @@ Expected<BExprP> Binder::json_func(ExprRef e, Scope& s, const JsonColumnCtx* col
     const bool column = !j.column.empty();
     const std::string fname = form == "json_exists" ? "JSON_EXISTS" : form == "json_value" ? "JSON_VALUE" : "JSON_QUERY";
     // The behaviors each function allows (transformJsonFuncExpr's checks).
-    auto check = [&](const ast::JsonClause::Behavior& b, std::string_view clause) -> Expected<void> {
+    auto check = [&](const JsonClause::Behavior& b, std::string_view clause) -> Expected<void> {
         if (b.kind.empty()) return {};
         std::string_view allowed;
         bool ok = true;
@@ -1041,7 +1041,7 @@ Expected<BExprP> Binder::json_func(ExprRef e, Scope& s, const JsonColumnCtx* col
     spec->on_empty = kind_of_b(j.on_empty.kind, B::null_);
     spec->on_error = kind_of_b(j.on_error.kind, op == JsonExprSpec::Op::exists ? B::false_ : B::null_);
     // A DEFAULT: of no column, coerced to RETURNING's type (jsonb's when taken).
-    auto deflt = [&](const ast::JsonClause::Behavior& b, bool& as_json) -> Expected<BExprP> {
+    auto deflt = [&](const JsonClause::Behavior& b, bool& as_json) -> Expected<BExprP> {
         if (b.def < 0) return BExprP{};
         const auto& ae = e.args()[size_t(b.def)];
         const auto leftmost = [](ExprRef x) { return leftmost_pos(x); };

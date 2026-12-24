@@ -209,8 +209,8 @@ constexpr size_t MaxColumns = 1600;
 ExprH default_of(const ExprH& e)
 {
     ExprRef x = e ? ExprRef(e) : ExprRef();
-    while (x && x.kind() == ast::EK::cast && !x.args().empty()) x = x.args()[0];
-    if (x && x.kind() == ast::EK::literal && x.lit() == ast::Lit::null) return nullptr;
+    while (x && x.kind() == EK::cast && !x.args().empty()) x = x.args()[0];
+    if (x && x.kind() == EK::literal && x.lit() == Lit::null) return nullptr;
     return e;
 }
 
@@ -239,7 +239,7 @@ std::string type_sql(const StoreAccess& st, SqlType t, uint64_t domain)
 }
 
 // PARTITION BY's text as the catalog keeps it.
-std::string part_spec_sql(const ast::PartSpecDef& spec)
+std::string part_spec_sql(const PartSpecDef& spec)
 {
     std::string r = " PARTITION BY " + spec.strategy + " (";
     for (size_t i = 0; i < spec.keys.size(); i++) {
@@ -270,7 +270,7 @@ Expected<StmtP> expand_like(StoreAccess& st, const Stmt& s)
     auto identity_text = [](char kind, const std::string& opts) {
         return std::format(" GENERATED {} AS IDENTITY{}", kind == 'a' ? "ALWAYS" : "BY DEFAULT", opts.empty() ? "" : " (" + opts + ")");
     };
-    auto own = [&](const ast::ColumnDef& c) -> Expected<void> {
+    auto own = [&](const ColumnDef& c) -> Expected<void> {
         LOGOS_TRY(auto type, type_named(c.type, &st.catalog()));
         std::string opts;
         for (const auto& o: c.identity_opts) opts += (opts.empty() ? "" : " ") + seq_opt_text(o);
@@ -279,7 +279,7 @@ Expected<StmtP> expand_like(StoreAccess& st, const Stmt& s)
                                     c.identity ? identity_text(c.identity, opts) : ""));
         return {};
     };
-    auto like = [&](const ast::TableLike& l) -> Expected<void> {
+    auto like = [&](const TableLike& l) -> Expected<void> {
         if (!l.bad_option.empty()) {
             return sql_error_at("42601", std::format("syntax error at or near \"{}\"", l.bad_option), l.bad_pos);
         }
@@ -294,26 +294,26 @@ Expected<StmtP> expand_like(StoreAccess& st, const Stmt& s)
             // An identity column: its kind and its sequence's options with
             // INCLUDING IDENTITY (a new sequence), its default never (SQ3).
             std::string identity;
-            if (c.identity && (l.including & ast::LikeIdentity)) {
+            if (c.identity && (l.including & LikeIdentity)) {
                 for (const auto& q: st.catalog().contents().sequences) {
                     if (q->identity && q->owner == t->oid && q->owner_col == attnum_of(*t, i)) identity = identity_text(c.identity, sequence_options(*q));
                 }
             }
             // H-R4: a domain's column its domain; INCLUDING GENERATED its expression.
             std::string generated;
-            if (c.generated && (l.including & ast::LikeGenerated)) {
+            if (c.generated && (l.including & LikeGenerated)) {
                 generated = std::format(" GENERATED ALWAYS AS ({}) {}", expr_text(*c.generated), c.gen_kind == 'v' ? "VIRTUAL" : "STORED");
             }
             const std::string type = c.domain || c.domain_elem ? type_sql(st, c.type, c.domain ? c.domain : c.domain_elem)
                                                                : type_name(c.type) + collate_sql(c.type);
             elems.push_back(std::format("{} {}{}{}{}{}", sql_ident(c.name), type, c.not_null ? " NOT NULL" : "",
-                                        (l.including & ast::LikeDefaults) && c.default_ && !c.identity ? " DEFAULT " + expr_text(*c.default_) : "",
+                                        (l.including & LikeDefaults) && c.default_ && !c.identity ? " DEFAULT " + expr_text(*c.default_) : "",
                                         identity, generated));
         }
-        if (l.including & ast::LikeConstraints) {
+        if (l.including & LikeConstraints) {
             for (const auto& c: t->checks) elems.push_back(std::format("CONSTRAINT {} CHECK ({})", sql_ident(c.name), expr_text(*c.expr)));
         }
-        if (l.including & ast::LikeIndexes) {
+        if (l.including & LikeIndexes) {
             for (const auto& u: t->uniques) {
                 // A CREATE UNIQUE INDEX's is copied as an index, named as
                 // CREATE INDEX names it (Q-R30: a UNIQUE constraint, t_b_key).
@@ -368,7 +368,7 @@ bool is_identity_type(TypeId id) noexcept
     return id == TypeId::int2 || id == TypeId::int4 || id == TypeId::int8;
 }
 
-Expected<void> identity_column(Column& col, const ast::ColumnDef& c, std::string_view table, bool serial)
+Expected<void> identity_column(Column& col, const ColumnDef& c, std::string_view table, bool serial)
 {
     if (c.generated) {
         if (serial) {
@@ -405,7 +405,7 @@ std::string check_name(const Table& t, std::string_view table, ExprRef e)
 {
     std::vector<std::string> cols;
     auto walk = [&](this auto& self, ExprRef x) -> void {
-        if (x.kind() == ast::EK::column && t.find(x.text()) >= 0 && std::find(cols.begin(), cols.end(), x.text()) == cols.end()) {
+        if (x.kind() == EK::column && t.find(x.text()) >= 0 && std::find(cols.begin(), cols.end(), x.text()) == cols.end()) {
             cols.push_back(x.text());
         }
         for (const auto& a: x.args()) {
@@ -446,7 +446,7 @@ const std::vector<std::string>* key_include(const std::vector<std::vector<std::s
 }   // namespace ddl_impl
 
 // G3b: a column of a domain keeps its RID; with no default of its own, the domain's.
-void column_domain(Column& col, const ast::TypeName& tn, const TypeScope* scope)
+void column_domain(Column& col, const TypeName& tn, const TypeScope* scope)
 {
     if (col.domain_default) {
         col.default_ = nullptr;
@@ -457,7 +457,7 @@ void column_domain(Column& col, const ast::TypeName& tn, const TypeScope* scope)
     auto d = domain_named(tn, scope);
     if (!d && tn.name.ends_with("[]")) {
         // H-R3: an array of a domain: its elements the domain's (no default).
-        ast::TypeName et = tn;
+        TypeName et = tn;
         while (et.name.ends_with("[]")) et.name.resize(et.name.size() - 2);
         if (auto e = domain_named(et, scope)) col.domain_elem = e->oid;
         return;
@@ -499,9 +499,9 @@ namespace ddl_impl {
 }   // namespace ddl_impl
 
 // P1b: a PARTITION BY's keys with a column renamed (a copy).
-std::shared_ptr<const ast::PartSpecDef> renamed_part_spec(const ast::PartSpecDef& spec, std::string_view from, const std::string& to)
+std::shared_ptr<const PartSpecDef> renamed_part_spec(const PartSpecDef& spec, std::string_view from, const std::string& to)
 {
-    auto r = std::make_shared<ast::PartSpecDef>(spec);
+    auto r = std::make_shared<PartSpecDef>(spec);
     for (auto& k: r->keys) {
         if (k.col == from) k.col = to;
         if (k.expr && reads_column(*k.expr, from)) k.expr = renamed_column(k.expr, from, to);
@@ -510,9 +510,9 @@ std::shared_ptr<const ast::PartSpecDef> renamed_part_spec(const ast::PartSpecDef
 }
 
 // P1b: whether a PARTITION BY's keys read the column.
-bool part_spec_reads(const ast::PartSpecDef& spec, std::string_view col)
+bool part_spec_reads(const PartSpecDef& spec, std::string_view col)
 {
-    return std::ranges::any_of(spec.keys, [&](const ast::PartKeyDef& k) { return k.col == col || (k.expr && reads_column(*k.expr, col)); });
+    return std::ranges::any_of(spec.keys, [&](const PartKeyDef& k) { return k.col == col || (k.expr && reads_column(*k.expr, col)); });
 }
 
 // P1b: the partitioned table (the root or a partition) whose key reads the
@@ -526,7 +526,7 @@ Expected<std::string> partition_key_user(StoreAccess& st, const Table& t, std::s
     std::vector<const PartNode*> order{tree->root.get()};
     for (size_t i = 0; i < order.size(); i++) {
         const PartNode& n = *order[i];
-        std::shared_ptr<const ast::PartSpecDef> sp = t.part_spec;
+        std::shared_ptr<const PartSpecDef> sp = t.part_spec;
         std::string name = t.name;
         if (auto v = st.catalog().table(n.key)) {
             sp = v->part_spec;
@@ -1645,7 +1645,7 @@ Expected<void> legacy_keys_of(const Table& parent, Table& t)
 
 // PostgreSQL's DefineRange and DefineCompositeType look a type up with no parse
 // state: an unknown one's error has no position.
-ast::TypeName unplaced(ast::TypeName t)
+TypeName unplaced(TypeName t)
 {
     t.pos = 0;
     return t;
@@ -1656,7 +1656,7 @@ namespace ddl_impl {
 
 // P1c1: a partition's own columns' options and CHECKs as its SQL writes them
 // ("(...) " before FOR VALUES; empty: none).
-std::string partition_own_sql(const std::vector<ast::ColumnDef>& cols, const std::vector<ast::CheckDef>& checks,
+std::string partition_own_sql(const std::vector<ColumnDef>& cols, const std::vector<CheckDef>& checks,
                               const std::vector<PartKeySql>& keys)
 {
     std::string r;
@@ -1687,7 +1687,7 @@ PartitionOwn partition_own_of(const Table& t)
     PartitionOwn r;
     for (const auto& c: t.cols) {
         if (!c.own_nn && !c.own_default) continue;
-        ast::ColumnDef o;
+        ColumnDef o;
         o.name = c.name;
         o.options_only = true;
         if (c.own_nn) {
@@ -1698,8 +1698,8 @@ PartitionOwn partition_own_of(const Table& t)
             if (c.default_) o.default_ = c.default_;
             else {   // DEFAULT NULL: the parent's overridden
                 ast::Expr d;
-                d.kind = ast::EK::literal;
-                d.lit = ast::Lit::null;
+                d.kind = EK::literal;
+                d.lit = Lit::null;
                 d.text = "NULL";
                 o.default_ = make_node(std::move(d));
             }
@@ -1707,7 +1707,7 @@ PartitionOwn partition_own_of(const Table& t)
         r.cols.push_back(std::move(o));
     }
     for (const auto& k: t.checks) {
-        if (k.local) r.checks.push_back(ast::CheckDef{k.name, k.expr, !k.validated});
+        if (k.local) r.checks.push_back(CheckDef{k.name, k.expr, !k.validated});
     }
     return r;
 }
@@ -1717,15 +1717,15 @@ namespace {
 // A bound's value as create_partition writes it: a literal quoted, MINVALUE, MAXVALUE, NULL.
 std::string bound_value_sql(ExprRef e)
 {
-    if (e.kind() == ast::EK::column && e.qual().empty() && (e.text() == "minvalue" || e.text() == "maxvalue")) {
+    if (e.kind() == EK::column && e.qual().empty() && (e.text() == "minvalue" || e.text() == "maxvalue")) {
         return e.text() == "minvalue" ? "MINVALUE" : "MAXVALUE";
     }
     std::string text;
-    if (e.kind() == ast::EK::literal) {
-        if (e.lit() == ast::Lit::null) return "NULL";
+    if (e.kind() == EK::literal) {
+        if (e.lit() == Lit::null) return "NULL";
         text = e.text();
     }
-    else if (e.kind() == ast::EK::unary && e.op() == "-" && e.args().size() == 1 && e.args()[0].kind() == ast::EK::literal) {
+    else if (e.kind() == EK::unary && e.op() == "-" && e.args().size() == 1 && e.args()[0].kind() == EK::literal) {
         text = "-" + e.args()[0].text();
     }
     else {
@@ -1741,7 +1741,7 @@ std::string bound_value_sql(ExprRef e)
 
 }   // namespace
 
-std::string partition_bound_sql(const ast::PartBoundDef& b)
+std::string partition_bound_sql(const PartBoundDef& b)
 {
     auto list = [](const std::vector<ExprH>& es) {
         std::string r;
@@ -1764,7 +1764,7 @@ std::string partition_bound_sql(const ast::PartBoundDef& b)
 }
 
 std::string partition_sql(const Table& t, std::string_view schema, const Table& parent, std::string_view parent_schema,
-                          const std::string* own, const ast::PartSpecDef* spec, const std::string* bound)
+                          const std::string* own, const PartSpecDef* spec, const std::string* bound)
 {
     std::string r = std::format("CREATE {}TABLE {}.{} PARTITION OF {}.{} ", t.unlogged ? "UNLOGGED " : "", sql_ident(schema), sql_ident(t.name),
                                 sql_ident(parent_schema), sql_ident(parent.name));

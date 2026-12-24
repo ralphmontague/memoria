@@ -128,7 +128,7 @@ public:
             rs.tag = st->tag();
             keep_notices(*st);
             const auto kind = s->kind;
-            if (kind == sql::ast::SK::commit || kind == sql::ast::SK::rollback) failed_ = false;
+            if (kind == sql::SK::commit || kind == sql::SK::rollback) failed_ = false;
             on_caller([&] { out(std::move(rs)); });
         }
         return std::nullopt;

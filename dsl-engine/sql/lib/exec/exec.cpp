@@ -900,11 +900,10 @@ Expected<Value> frame_offset(const WinBound& b, Ctx& ctx, bool start, bool range
 Expected<void> window_values(const WinSpec& ws, const Rows& kv, std::span<const uint32_t> idx, Ctx& ctx,
                              std::vector<Value>& out)
 {
-    using ast::BoundKind;
     const size_t np = ws.partition.size(), no = ws.order.size();
     const size_t a0 = np + no;   // the arguments' first column
     Value off_start, off_end;
-    const bool range = ws.mode == ast::FrameMode::range;
+    const bool range = ws.mode == FrameMode::range;
     const TypeId key = range && !ws.order.empty() ? ws.order[0]->type.id : TypeId::unknown;
     if (ws.start.n) {
         LOGOS_TRY(off_start, frame_offset(ws.start, ctx, true, range, key));
@@ -1002,7 +1001,7 @@ Expected<void> window_values(const WinSpec& ws, const Rows& kv, std::span<const 
             return a;
         };
         auto frame = [&](size_t pos) -> Expected<std::pair<size_t, size_t>> {
-            if (ws.mode == ast::FrameMode::none) {
+            if (ws.mode == FrameMode::none) {
                 return std::pair<size_t, size_t>{0, no ? ge[pos] : m};
             }
             auto bound = [&](const WinBound& b, const Value& n, bool end) -> Expected<size_t> {
@@ -1010,16 +1009,16 @@ Expected<void> window_values(const WinSpec& ws, const Rows& kv, std::span<const 
                     case BoundKind::unbounded_preceding: return size_t(0);
                     case BoundKind::unbounded_following: return m;
                     case BoundKind::current:
-                        if (ws.mode == ast::FrameMode::rows) return pos + (end ? 1 : 0);
+                        if (ws.mode == FrameMode::rows) return pos + (end ? 1 : 0);
                         return size_t(end ? ge[pos] : gs[pos]);
                     case BoundKind::preceding:
                     case BoundKind::following: {
                         const int sign = b.kind == BoundKind::preceding ? -1 : 1;
-                        if (ws.mode == ast::FrameMode::rows) {
+                        if (ws.mode == FrameMode::rows) {
                             const __int128 t = __int128(pos) + sign * __int128(n.i) + (end ? 1 : 0);
                             return size_t(t < 0 ? 0 : t > __int128(m) ? m : size_t(t));
                         }
-                        if (ws.mode == ast::FrameMode::groups) {
+                        if (ws.mode == FrameMode::groups) {
                             const __int128 g = __int128(gno[pos]) + sign * __int128(n.i) + (end ? 1 : 0);
                             return group_start(g < 0 ? -1 : g > __int128(ngroups) ? int64_t(ngroups) : int64_t(g));
                         }
@@ -1034,7 +1033,7 @@ Expected<void> window_values(const WinSpec& ws, const Rows& kv, std::span<const 
         };
 
         const bool running = ws.fn == WinFn::aggregate && !ws.exclude &&
-                             (ws.mode == ast::FrameMode::none || ws.start.kind == BoundKind::unbounded_preceding);
+                             (ws.mode == FrameMode::none || ws.start.kind == BoundKind::unbounded_preceding);
         // G8: the frame's rows but the excluded ones (EXCLUDE CURRENT ROW: the
         // row; GROUP: its peers; TIES: its peers but itself), in order: up to
         // two spans and the row between them.
@@ -1398,8 +1397,8 @@ static Expected<bool> run_block_nested_loop(const Plan& p, Ctx& ctx, const Sink&
                                             const std::function<Expected<bool> (const Sink&)>& left_in)
 {
     const size_t lw = p.in->types.size(), rw = p.in2->types.size();
-    const bool keep_left = p.join == ast::JoinKind::left || p.join == ast::JoinKind::full;
-    const bool keep_right = p.join == ast::JoinKind::right || p.join == ast::JoinKind::full;
+    const bool keep_left = p.join == JoinKind::left || p.join == JoinKind::full;
+    const bool keep_right = p.join == JoinKind::right || p.join == JoinKind::full;
     LOGOS_TRY_VOID(inner.flush());
     const RowCodec rcodec(p.in2->types);
     std::vector<bool> matched(keep_right ? inner_rows : 0);
@@ -1507,8 +1506,8 @@ static Expected<bool> run_hash_join(const Plan& p, Ctx& ctx, const Sink& sink,
             extra.push_back(p.exprs2[j]);
         }
     }
-    const bool keep_left = p.join == ast::JoinKind::left || p.join == ast::JoinKind::full;
-    const bool keep_right = p.join == ast::JoinKind::right || p.join == ast::JoinKind::full;
+    const bool keep_left = p.join == JoinKind::left || p.join == JoinKind::full;
+    const bool keep_right = p.join == JoinKind::right || p.join == JoinKind::full;
 
     constexpr size_t PARTS = 32;
     constexpr int MAX_DEPTH = 4;
@@ -1810,7 +1809,7 @@ static Expected<bool> run_setop(const Plan& p, Ctx& ctx, const Sink& sink,
     constexpr size_t PARTS = 32;
     constexpr int MAX_DEPTH = 6;
     const bool can_spill = ctx.work_mem > 0 && depth < MAX_DEPTH;
-    const bool intersect = p.setop == ast::SetOp::intersect;
+    const bool intersect = p.setop == SetOp::intersect;
     const RowCodec codec(p.types);
     std::string bytes;
     std::vector<std::optional<SpillFile>> rparts, lparts;
@@ -2388,7 +2387,6 @@ static std::vector<BExprP> common_partition(const Plan& p)
 // only (computed as the rows stream, nothing of the partition kept).
 static bool window_streams(const WinSpec& ws, Ctx& ctx, int64_t& lag_by)
 {
-    using ast::BoundKind;
     switch (ws.fn) {
         case WinFn::row_number:
         case WinFn::rank:
@@ -2406,7 +2404,7 @@ static bool window_streams(const WinSpec& ws, Ctx& ctx, int64_t& lag_by)
         }
         case WinFn::aggregate:
             if (ws.exclude || ws.start.kind != BoundKind::unbounded_preceding) return false;
-            if (ws.mode == ast::FrameMode::none) return !ws.order.empty();
+            if (ws.mode == FrameMode::none) return !ws.order.empty();
             return ws.end.kind == BoundKind::current;
         default:
             return false;
@@ -2438,7 +2436,7 @@ static Expected<bool> window_stage(const Plan& p, Ctx& ctx, size_t k, ExternalSo
     const std::vector<SqlType> key_types(types.begin() + ptrdiff_t(bw), types.end());
     int64_t lag_by = 1;
     const bool streams = window_streams(ws, ctx, lag_by);
-    const bool peers = ws.fn == WinFn::aggregate && ws.mode != ast::FrameMode::rows;
+    const bool peers = ws.fn == WinFn::aggregate && ws.mode != FrameMode::rows;
 
     // The last row's keys, owned (the sort's rows live during their call only).
     const RowCodec kcodec(key_types);
@@ -2986,7 +2984,7 @@ Expected<bool> run(const Plan& p, Ctx& ctx, const Sink& sink)
         }
 
         case PK::setop: {
-            if (p.setop == ast::SetOp::union_) {
+            if (p.setop == SetOp::union_) {
                 if (p.all) {
                     LOGOS_TRY(bool m, run(*p.in, ctx, sink));
                     if (!m) return false;
@@ -3655,7 +3653,7 @@ Expected<bool> run(const Plan& p, Ctx& ctx, const Sink& sink)
                 ctx.corr.pop_back();
                 LOGOS_TRY(bool more, std::move(st));
                 if (!more) return false;
-                if (!any && p.join == ast::JoinKind::left) {
+                if (!any && p.join == JoinKind::left) {
                     for (size_t i = w; i < out.size(); i++) out[i] = Value::null_of(p.types[i].id);
                     return sink(out);
                 }
@@ -3684,7 +3682,7 @@ Expected<bool> run(const Plan& p, Ctx& ctx, const Sink& sink)
                 LOGOS_TRY(bool more, p.in2->kind == PK::scan ? run_index_scan(*p.in2, l, ctx, inner)
                                                               : run_external(*p.in2, l, ctx, inner));
                 if (!more) return false;
-                if (!any && p.join == ast::JoinKind::left) {
+                if (!any && p.join == JoinKind::left) {
                     for (size_t i = w; i < out.size(); i++) out[i] = Value::null_of(p.types[i].id);
                     return sink(out);
                 }

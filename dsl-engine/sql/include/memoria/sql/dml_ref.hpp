@@ -14,16 +14,16 @@
 
 // M4 B4a (docs/sql-binder-writ-design.md): the session's reading of a DML statement, as
 // B3a's QueryRef is of a query. DmlRef (INSERT, UPDATE, DELETE, MERGE), ConflictRef (ON
-// CONFLICT), WhenRef (a MERGE's WHEN clause), SetRef (a SET item): ast::Stmt's,
+// CONFLICT), WhenRef (a MERGE's WHEN clause), SetRef (a SET item): Stmt's,
 // OnConflict's, MergeWhen's fields as accessors of the same names, borrowing (the
 // statement outlives them). An expression reads as an ExprH (a maker builds on it); a
 // list as RefList, NameRefs, Exprs, ExprRows or Positions. B6e3a: L2 items only; what is
 // copied or rewritten (MERGE's passes, a view's ON CONFLICT) is made AST by dml_value
 // (lib/ir/ast.hpp) and written again.
-// Included by ast.hpp at its end (after ast::Stmt).
 #pragma once
 
 #include <memoria/sql/query_ref.hpp>
+#include <memoria/sql/statement.hpp>
 
 namespace memoria::sql {
 
@@ -42,19 +42,19 @@ inline ExprH held(Map m, uint8_t k) noexcept { return has(m, k) ? operand_of(Exp
 class Positions {
 public:
     Positions() = default;
-    explicit Positions(const std::vector<ast::Pos>& v) noexcept: v_(&v) {}
+    explicit Positions(const std::vector<Pos>& v) noexcept: v_(&v) {}
     explicit Positions(logos::writ::ArrayRef a) noexcept: a_(a) {}
     size_t size() const noexcept { return v_ ? v_->size() : size_t(a_.size()); }
     bool empty() const noexcept { return size() == 0; }
-    ast::Pos operator[](size_t i) const noexcept
+    Pos operator[](size_t i) const noexcept
     {
-        return v_ ? (*v_)[i] : ast::Pos(logos::idl::Wire<int64_t>::read(a_.get(i), a_.holder()));
+        return v_ ? (*v_)[i] : Pos(logos::idl::Wire<int64_t>::read(a_.get(i), a_.holder()));
     }
     // A place, 0 past the list's end (an item's place when it has one).
-    ast::Pos at_or_none(size_t i) const noexcept { return i < size() ? (*this)[i] : ast::Pos{}; }
+    Pos at_or_none(size_t i) const noexcept { return i < size() ? (*this)[i] : Pos{}; }
 
 private:
-    const std::vector<ast::Pos>* v_{};
+    const std::vector<Pos>* v_{};
     logos::writ::ArrayRef a_{};
 };
 
@@ -134,7 +134,7 @@ public:
     Exprs values() const noexcept { return Exprs(std::initializer_list<l2::Map>{}, l2::seq(m_, 8)); }
     bool default_values() const noexcept { return l2::has(m_, 9); }
     char overriding() const noexcept { return char(l2::num<uint8_t>(m_, 10, 0)); }
-    ast::Pos pos() const noexcept { return l2::num<uint32_t>(m_, l2::Pos, 0); }
+    Pos pos() const noexcept { return l2::num<uint32_t>(m_, l2::Pos, 0); }
     const void* id() const noexcept { return static_cast<const void*>(m_.ptr()); }
 
 private:
@@ -150,9 +150,9 @@ public:
     DmlRef() = default;
     // implicit: a statement's, its L2 item (B6b: every DML statement has one; the parse's
     // seal and the makers' writers make it)
-    DmlRef(const ast::Stmt& s) noexcept: m_(s.item.m)
+    DmlRef(const Stmt& s) noexcept: m_(s.item.m)
     {
-        assert((s.item || !(s.kind == ast::SK::insert || s.kind == ast::SK::update || s.kind == ast::SK::delete_ || s.kind == ast::SK::merge))
+        assert((s.item || !(s.kind == SK::insert || s.kind == SK::update || s.kind == SK::delete_ || s.kind == SK::merge))
                && "a DML statement without its item: a draft's reading takes the draft");
     }
     // B6e3: a draft is the writer's input, not read: write it, read its item.
@@ -167,21 +167,21 @@ public:
     void operator&() const = delete("a DmlRef is read, not kept: hold the statement");
     bool is_l2() const noexcept { return !m_.is_null(); }
     l2::Map l2_map() const noexcept { return m_; }
-    ast::SK kind() const noexcept
+    SK kind() const noexcept
     {
         switch (m_.schema_type_code()) {
-            case l2::code::Insert: return ast::SK::insert;
-            case l2::code::Update: return ast::SK::update;
-            case l2::code::Delete: return ast::SK::delete_;
-            default: return ast::SK::merge;
+            case l2::code::Insert: return SK::insert;
+            case l2::code::Update: return SK::update;
+            case l2::code::Delete: return SK::delete_;
+            default: return SK::merge;
         }
     }
-    ast::Pos pos() const noexcept { return l2::num<uint32_t>(m_, l2::Pos, 0); }
+    Pos pos() const noexcept { return l2::num<uint32_t>(m_, l2::Pos, 0); }
     // The target: its schema (empty: by the search path), name, place, alias.
     // (B4d: in the statement's item, keys 3 and 20-23.)
     TextRef schema() const noexcept { return TextRef(l2::str(m_, 20)); }
     TextRef name() const noexcept { return TextRef(l2::str(m_, 3)); }
-    ast::Pos name_pos() const noexcept { return l2::num<uint32_t>(m_, 23, 0); }
+    Pos name_pos() const noexcept { return l2::num<uint32_t>(m_, 23, 0); }
     TextRef alias() const noexcept { return TextRef(l2::str(m_, 21)); }
     bool only() const noexcept { return l2::has(m_, 22); }
     // INSERT's columns: their names, places, field paths (t(c.f)), subscripts (t(a[i])).
@@ -244,7 +244,7 @@ public:
     CopyArg arg() const noexcept { return CopyArg(l2::num<uint8_t>(m_, 2, 0)); }
     TextRef value() const noexcept { return l2::str(m_, 3); }
     NameRefs list() const noexcept { return NameRefs(l2::seq(m_, 4)); }
-    ast::Pos pos() const noexcept { return l2::num<uint32_t>(m_, 40, 0); }
+    Pos pos() const noexcept { return l2::num<uint32_t>(m_, 40, 0); }
 
 private:
     l2::Map m_;
@@ -296,16 +296,16 @@ inline constexpr uint64_t Statement = 0x300000000007Cull;
 // ATOMIC's statements; PREPARE's, COPY's, ALTER ROLE / DATABASE ... SET's and ALTER
 // DEFAULT PRIVILEGES' statement (inner_of). Each made at the call, its item of the
 // statement's document (kept with it).
-inline std::vector<std::shared_ptr<ast::Stmt>> statements_of(const ast::Stmt& s)
+inline std::vector<std::shared_ptr<Stmt>> statements_of(const Stmt& s)
 {
-    std::vector<std::shared_ptr<ast::Stmt>> r;
+    std::vector<std::shared_ptr<Stmt>> r;
     if (!s.item || !l2::has(s.item.m, 41)) return r;
     const logos::writ::ArrayRef xs = l2::seq(s.item.m, 41);
     r.reserve(xs.size());
     for (uint64_t i = 0; i < xs.size(); i++) {
         const l2::Map x = l2::at(xs, i);
-        auto st = std::make_shared<ast::Stmt>();
-        st->kind = ast::SK(l2::num<uint8_t>(x, 1, 0));
+        auto st = std::make_shared<Stmt>();
+        st->kind = SK(l2::num<uint8_t>(x, 1, 0));
         st->text = std::string(l2::str(x, 2));
         st->pos = l2::num<uint32_t>(x, l2::Pos, 0);
         if (l2::has(x, 3)) st->item = StmtH{l2::child(x, 3), s.item.doc};
@@ -313,7 +313,7 @@ inline std::vector<std::shared_ptr<ast::Stmt>> statements_of(const ast::Stmt& s)
     }
     return r;
 }
-inline std::shared_ptr<ast::Stmt> inner_of(const ast::Stmt& s)
+inline std::shared_ptr<Stmt> inner_of(const Stmt& s)
 {
     auto xs = statements_of(s);
     return xs.empty() ? nullptr : std::move(xs.front());
@@ -323,7 +323,7 @@ inline std::shared_ptr<ast::Stmt> inner_of(const ast::Stmt& s)
 // always. Its statement (COPY (query) TO) is the item's (inner_of, B6d).
 class CopyRef {
 public:
-    CopyRef(const ast::Stmt& s) noexcept: m_(s.item.m) {}
+    CopyRef(const Stmt& s) noexcept: m_(s.item.m) {}
     void operator&() const = delete("a CopyRef is read, not kept");
     // FROM (else TO), PROGRAM, STDIN / STDOUT (else the file, or the program).
     bool from() const noexcept { return l2::has(m_, 26); }
@@ -331,17 +331,17 @@ public:
     bool stdio() const noexcept { return l2::has(m_, 28); }
     TextRef file() const noexcept { return l2::str(m_, 29); }
     // gram.y's "STDIN/STDOUT not allowed with PROGRAM" place (@5, @8): none for the table form.
-    std::optional<ast::Pos> program_stdio_pos() const noexcept
+    std::optional<Pos> program_stdio_pos() const noexcept
     {
         if (!l2::has(m_, 30)) return std::nullopt;
-        return ast::Pos(l2::num<uint32_t>(m_, 30, 0));
+        return Pos(l2::num<uint32_t>(m_, 30, 0));
     }
     // The table form: its relation (empty for the statement's form), columns, WHERE.
     TextRef schema() const noexcept { return l2::str(m_, 20); }
     TextRef name() const noexcept { return l2::str(m_, 3); }
     NameRefs cols() const noexcept { return NameRefs(l2::seq(m_, 4)); }
     ExprH where() const noexcept { return l2::held(m_, 17); }
-    ast::Pos where_pos() const noexcept { return l2::num<uint32_t>(m_, 25, 0); }
+    Pos where_pos() const noexcept { return l2::num<uint32_t>(m_, 25, 0); }
     CopyOpts opts() const noexcept { return CopyOpts(l2::seq(m_, 31)); }
 
 private:
@@ -349,10 +349,10 @@ private:
 };
 
 // B4d: the statement of an L2 DML item of `doc` (a data-modifying WITH query's).
-inline std::shared_ptr<ast::Stmt> dml_stmt(DmlRef d, std::shared_ptr<const void> doc)
+inline std::shared_ptr<Stmt> dml_stmt(DmlRef d, std::shared_ptr<const void> doc)
 {
     if (!d) return nullptr;
-    auto r = std::make_shared<ast::Stmt>();
+    auto r = std::make_shared<Stmt>();
     r->kind = d.kind();
     r->pos = d.pos();
     r->item = StmtH{d.l2_map(), std::move(doc)};
@@ -369,9 +369,9 @@ inline std::vector<CteRef> ctes_of(Ctes cs)
 }
 
 
-inline std::vector<ast::Pos> positions_value(Positions ps)
+inline std::vector<Pos> positions_value(Positions ps)
 {
-    std::vector<ast::Pos> r(ps.size());
+    std::vector<Pos> r(ps.size());
     for (size_t i = 0; i < ps.size(); i++) r[i] = ps[i];
     return r;
 }

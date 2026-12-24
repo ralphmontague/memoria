@@ -12,10 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// A parsed statement (Stmt: its kind, text, place, L2 item) and the readings of an
-// expression (ExprRef, ExprH); the readers of queries, DML and the other statements
-// (query_ref.hpp, dml_ref.hpp, stmt_ref.hpp) are included at the end. B6e3b: the AST's
-// nodes, the writer's input, are lib/ir/ast.hpp's (until B6e4 removes this header).
+// M4 B6e4 (docs/sql-binder-writ-design.md): the reading of an expression: ExprRef (an L2
+// node's accessors), ExprH (one with what keeps its document), TextRef (its names and
+// texts), l2 (an L2 item's keys and fields). The readers of queries (query_ref.hpp, included
+// at the end: ExprRef's query(), over() and agg_order() are theirs), of DML (dml_ref.hpp)
+// and of the other statements (stmt_ref.hpp) build on it.
 
 #pragma once
 
@@ -26,7 +27,6 @@
 #include <cstdint>
 #include <logos/idl/runtime.hpp>
 #include <logos/writ/view.hpp>
-#include <memoria/sql/statement.hpp>
 #include <memoria/sql/kinds.hpp>
 #include <format>
 #include <memory>
@@ -38,32 +38,10 @@
 #include <vector>
 
 namespace memoria::sql::ast {
-
-// M4 B6e1: kinds.hpp's, named here too until B6e4.
-using sql::Pos;
-using sql::NoMod;
-using sql::TypeName;
-using sql::EK;
-using sql::Lit;
-using sql::BoundKind;
-using sql::FrameMode;
-using sql::JoinKind;
-using sql::SetOp;
-using sql::TrigInsert;
-using sql::TrigDelete;
-using sql::TrigUpdate;
-using sql::TrigTruncate;
-using sql::LikeDefaults;
-using sql::LikeConstraints;
-using sql::LikeIndexes;
-using sql::LikeIdentity;
-using sql::LikeGenerated;
-
-// B6e3b: the AST's nodes are the writer's input, lib/ir/ast.hpp's; the readers' values
-// (memoria/sql/defs.hpp's) name a node only by a pointer.
+// The AST's nodes are the writer's input (lib/ir/ast.hpp, B6e3b); the readers' values
+// (defs.hpp's) name a node only by a pointer.
 struct Expr;
 struct Draft;
-
 }   // namespace memoria::sql::ast
 
 namespace memoria::sql {
@@ -211,17 +189,17 @@ public:
         logos::writ::ArrayRef holes_{};
     };
 
-    ast::EK kind() const noexcept;
-    ast::Pos pos() const noexcept;
-    ast::Pos op_pos() const noexcept;
-    ast::Lit lit() const noexcept;
+    EK kind() const noexcept;
+    Pos pos() const noexcept;
+    Pos op_pos() const noexcept;
+    Lit lit() const noexcept;
     TextRef text() const noexcept;
     TextRef qual() const noexcept;
     TextRef op() const noexcept;
     Args args() const noexcept;
     ExprRef else_() const noexcept;
     QueryRef query() const noexcept;
-    ast::TypeName type() const;
+    TypeName type() const;
     int param() const noexcept;
     bool distinct() const noexcept;
     bool star() const noexcept;
@@ -239,7 +217,7 @@ public:
     Sorts agg_order() const noexcept;
     bool within_group() const noexcept;
     std::vector<std::string> arg_names() const;
-    std::vector<ast::Pos> arg_name_pos() const;
+    std::vector<Pos> arg_name_pos() const;
     int variadic() const noexcept;
     // S6c, B2c4b: a stored expression's root's text as written (an L2 item's key 46).
     std::optional<std::string_view> src() const noexcept;
@@ -335,9 +313,9 @@ namespace memoria::sql {
 // ExprRef's accessors, ast::Expr complete: an ast::Expr's field, or the L2 item's
 // (lib/analyze/l3.cpp's Reader makes the same ast::Expr of it: the law of B2c2a,
 // sql_l2_test.cpp).
-inline ast::EK ExprRef::kind() const noexcept
+inline EK ExprRef::kind() const noexcept
 {
-    using EK = ast::EK;
+    using EK = EK;
     namespace c = l2::code;
     switch (code()) {
         case c::Lit: return EK::literal;
@@ -370,14 +348,14 @@ inline ast::EK ExprRef::kind() const noexcept
         default: return EK::literal;   // L3's own (Var, OutputRef, ...): not L2's
     }
 }
-inline ast::Pos ExprRef::pos() const noexcept { return l2::num<uint32_t>(m_, l2::Pos, 0); }
-inline ast::Pos ExprRef::op_pos() const noexcept
+inline Pos ExprRef::pos() const noexcept { return l2::num<uint32_t>(m_, l2::Pos, 0); }
+inline Pos ExprRef::op_pos() const noexcept
 {
     return code() == l2::code::Cast ? l2::num<uint32_t>(m_, l2::OpPos, 0) : 0;
 }
-inline ast::Lit ExprRef::lit() const noexcept
+inline Lit ExprRef::lit() const noexcept
 {
-    return code() == l2::code::Lit ? ast::Lit(l2::num<uint8_t>(m_, 1, 0)) : ast::Lit{};
+    return code() == l2::code::Lit ? Lit(l2::num<uint8_t>(m_, 1, 0)) : Lit{};
 }
 inline TextRef ExprRef::text() const noexcept
 {
@@ -440,21 +418,21 @@ inline ExprRef ExprRef::else_() const noexcept
 }
 // A TypeRef item's type name (a cast's, B5a: PREPARE's parameters').
 namespace l2 {
-inline ast::TypeName type_value(Map t)
+inline TypeName type_value(Map t)
 {
-    ast::TypeName r;
+    TypeName r;
     r.name = std::string(l2::str(t, 1));
     r.m1 = l2::num<int32_t>(t, 2, -1);
-    r.m2 = l2::num<int32_t>(t, 3, ast::NoMod);
+    r.m2 = l2::num<int32_t>(t, 3, NoMod);
     r.collation = std::string(l2::str(t, 4));
     r.pos = l2::num<uint32_t>(t, 40, 0);
     r.coll_pos = l2::num<uint32_t>(t, 43, 0);
     return r;
 }
 }   // namespace l2
-inline ast::TypeName ExprRef::type() const
+inline TypeName ExprRef::type() const
 {
-    if (code() != l2::code::Cast) return ast::TypeName{};
+    if (code() != l2::code::Cast) return TypeName{};
     return l2::type_value(l2::child(m_, 2));
 }
 inline int ExprRef::param() const noexcept
@@ -507,13 +485,13 @@ inline std::vector<std::string> ExprRef::arg_names() const
     for (uint64_t i = 0; i < ns.size(); i++) r.emplace_back(l2::str(l2::Map(ns.get(i), ns.holder()), 1));
     return r;
 }
-inline std::vector<ast::Pos> ExprRef::arg_name_pos() const
+inline std::vector<Pos> ExprRef::arg_name_pos() const
 {
-    std::vector<ast::Pos> r;
+    std::vector<Pos> r;
     if (code() != l2::code::Func || !l2::has(m_, 5)) return r;
     r.assign(l2::seq(m_, 5).size(), 0);
     const auto ps = l2::seq(m_, 44);
-    for (uint64_t i = 0; i < ps.size() && i < r.size(); i++) r[i] = ast::Pos(logos::idl::Wire<int64_t>::read(ps.get(i), ps.holder()));
+    for (uint64_t i = 0; i < ps.size() && i < r.size(); i++) r[i] = Pos(logos::idl::Wire<int64_t>::read(ps.get(i), ps.holder()));
     return r;
 }
 inline int ExprRef::variadic() const noexcept
@@ -561,78 +539,6 @@ inline ExprH ExprH::with_src(std::string_view s) const
 }   // namespace memoria::sql
 
 #include <memoria/sql/defs.hpp>   // (B6e1: after ExprH)
-
-namespace memoria::sql::ast {
-
-// M4 B6e1: defs.hpp's, named here too until B6e4.
-using sql::SeqOpt;
-using sql::DbOpt;
-using sql::ColumnDef;
-using sql::PrivSpec;
-using sql::RoleOpt;
-using sql::CursorDef;
-using sql::FetchDef;
-using sql::TableLike;
-using sql::CheckDef;
-using sql::PartKeyDef;
-using sql::PartSpecDef;
-using sql::PartBoundDef;
-using sql::FkDef;
-using sql::FnArgDef;
-using sql::FnDef;
-using sql::TriggerDef;
-using sql::PolicyDef;
-using sql::FnRef;
-using sql::OrderItem;
-using sql::FrameBound;
-using sql::WindowDef;
-using sql::JsonFormat;
-using sql::JsonClause;
-using sql::JsonTableCol;
-using sql::JsonTable;
-using sql::RangeKind;
-
-// SQL/JSON's FORMAT JSON [ENCODING e] (J4.1); `json` false: none given.
-
-using SK = sql::SK;   // M4 B6a: memoria/sql/statement.hpp's, until B6e
-
-}   // namespace memoria::sql::ast
-
 // query_ref.hpp: the readings of a query (ExprRef's query(), over(), agg_order() are its),
-// QueryH (Stmt::query's).
+// QueryH (a statement's query's).
 #include <memoria/sql/query_ref.hpp>
-
-namespace memoria::sql {
-// M4 B4d: a statement's L2 item (lib/ir/l3.logos's Insert, Update, Delete, Merge; B4e,
-// Copy) and what keeps its document; DmlRef and CopyRef read it (dml_ref.hpp).
-struct StmtH {
-    l2::Map m;
-    std::shared_ptr<const void> doc;
-    explicit operator bool() const noexcept { return !m.is_null(); }
-};
-}   // namespace memoria::sql
-
-namespace memoria::sql::ast {
-
-// M4 B6b: a parsed statement: its kind, text, place, truncated names' notices and its item
-// (the families' fields, B6c its query, B6d its statements, read by their readers:
-// stmt_ref.hpp, dml_ref.hpp). The parse fills a Draft (below) and seals it into one.
-struct Stmt {
-    SK kind{};
-    Pos pos{};
-    std::string text;              // the statement's own text
-    // Its names longer than 63 bytes, truncated (PostgreSQL's NAMEDATALEN):
-    // their notices' messages, given at each run.
-    std::vector<std::string> truncated;
-    // Its item (B4d-B5g3): its family's form, the parse's or a maker's, read by its reader.
-    StmtH item;
-};
-
-using StmtP = std::shared_ptr<Stmt>;
-
-
-}
-
-// dml_ref.hpp: the reading of a DML statement (M4 B4a); stmt_ref.hpp, of the others (B5).
-#include <memoria/sql/dml_ref.hpp>
-#include <memoria/sql/stmt_ref.hpp>

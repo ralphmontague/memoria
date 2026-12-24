@@ -337,7 +337,7 @@ Expected<BExprP> Binder::expr_body(ExprRef e, Scope& s)
                         for (ExprRef a: x.args()) as.push_back(typed(a));
                         return made_.with_args(x, as);
                     }
-                    if (x.kind() != EK::literal || x.lit() != ast::Lit::string) return x;
+                    if (x.kind() != EK::literal || x.lit() != Lit::string) return x;
                     any = true;
                     return made_.cast(x, et, x.pos());
                 };
@@ -1055,7 +1055,7 @@ Expected<void> Binder::agg_type(AggSpec& spec, std::string_view name)
 }
 namespace binder_impl {
 
-Expected<ast::WindowDef> resolved_window(WindowRef d, Windows named, size_t upto, bool in_clause)
+Expected<WindowDef> resolved_window(WindowRef d, Windows named, size_t upto, bool in_clause)
 {
     if (d.ref().empty()) return d.def();
     WindowRef base;
@@ -1076,12 +1076,12 @@ Expected<ast::WindowDef> resolved_window(WindowRef d, Windows named, size_t upto
     if (!d.order().empty() && !b.order.empty()) {
         return sql_error_at("42P20", std::format("cannot override ORDER BY clause of window \"{}\"", d.ref()), d.pos());
     }
-    if (b.mode != ast::FrameMode::none) {
+    if (b.mode != FrameMode::none) {
         auto m = std::format("cannot copy window \"{}\" because it has a frame clause", d.ref());
-        if (in_clause || !d.order().empty() || d.mode() != ast::FrameMode::none) return sql_error_at("42P20", std::move(m), d.pos());
+        if (in_clause || !d.order().empty() || d.mode() != FrameMode::none) return sql_error_at("42P20", std::move(m), d.pos());
         return Unexpected(with_position(std::move(sql_error_detail_hint("42P20", std::move(m), "", "Omit the parentheses in this OVER clause.").error()), d.pos()));
     }
-    ast::WindowDef r = d.def();
+    WindowDef r = d.def();
     r.ref.clear();
     r.partition = b.partition;
     if (r.order.empty()) r.order = b.order;
@@ -1090,12 +1090,12 @@ Expected<ast::WindowDef> resolved_window(WindowRef d, Windows named, size_t upto
 
 // H-R6: the first column reference's position (parse_clause.c's
 // locate_var_of_level).
-ast::Pos first_column_pos(ExprRef x)
+Pos first_column_pos(ExprRef x)
 {
     if (x.kind() == EK::column) return x.pos();
     for (const auto& a: x.args()) {
         if (!a) continue;
-        if (const ast::Pos p = first_column_pos(a)) return p;
+        if (const Pos p = first_column_pos(a)) return p;
     }
     return 0;
 }
@@ -1150,7 +1150,7 @@ Expected<BExprP> Binder::window(ExprRef e, Scope& s)
         return sql_error("0A000", "FILTER is not implemented for non-aggregate window functions");
     }
 
-    LOGOS_TRY(const ast::WindowDef over_def, resolved_window(e.over(), s.named_windows, SIZE_MAX, false));
+    LOGOS_TRY(const WindowDef over_def, resolved_window(e.over(), s.named_windows, SIZE_MAX, false));
     if (s.windows_used) {   // the named windows it reads: its own, their bases
         const Windows nw = s.named_windows;
         for (std::string_view ref = e.over().ref(); !ref.empty();) {
@@ -1161,7 +1161,7 @@ Expected<BExprP> Binder::window(ExprRef e, Scope& s)
             ref = nw[at].ref();
         }
     }
-    const ast::WindowDef* over = &over_def;
+    const WindowDef* over = &over_def;
     struct InWin {
         bool& f;
         explicit InWin(bool& x): f(x) { f = true; }
@@ -1191,10 +1191,9 @@ Expected<BExprP> Binder::window(ExprRef e, Scope& s)
     }
     w.mode = over->mode;
     w.exclude = over->exclude;
-    using ast::BoundKind;
     // H-R6: gram.y's checks of the frame's bounds (at the bound's position: a
     // single bound's, BETWEEN's end's), before the clause's transformation.
-    if (w.mode != ast::FrameMode::none) {
+    if (w.mode != FrameMode::none) {
         const bool between = over->between;
         if (over->start.kind == BoundKind::unbounded_following) {
             return sql_error_at("42P20", "frame start cannot be UNBOUNDED FOLLOWING", over->start.pos);
@@ -1215,14 +1214,14 @@ Expected<BExprP> Binder::window(ExprRef e, Scope& s)
             }
         }
     }
-    if (w.mode == ast::FrameMode::groups && w.order.empty()) {
+    if (w.mode == FrameMode::groups && w.order.empty()) {
         return sql_error_at("42P20", "GROUPS mode requires an ORDER BY clause", over->pos);
     }
-    const char* construct = w.mode == ast::FrameMode::rows ? "ROWS" : w.mode == ast::FrameMode::range ? "RANGE" : "GROUPS";
-    auto offset = [&](const ast::FrameBound& fb, WinBound& wb) -> Expected<void> {
+    const char* construct = w.mode == FrameMode::rows ? "ROWS" : w.mode == FrameMode::range ? "RANGE" : "GROUPS";
+    auto offset = [&](const FrameBound& fb, WinBound& wb) -> Expected<void> {
         wb.kind = fb.kind;
         if (fb.n) {
-            if (w.mode == ast::FrameMode::range && w.order.size() != 1) {
+            if (w.mode == FrameMode::range && w.order.size() != 1) {
                 return sql_error_at("42P20", "RANGE with offset PRECEDING/FOLLOWING requires exactly one ORDER BY column", over->pos);
             }
             Scope none;
@@ -1243,7 +1242,7 @@ Expected<BExprP> Binder::window(ExprRef e, Scope& s)
         }
         return {};
     };
-    if (w.mode != ast::FrameMode::none) {
+    if (w.mode != FrameMode::none) {
         LOGOS_TRY_VOID(offset(over->start, w.start));
         LOGOS_TRY_VOID(offset(over->end, w.end));
     }
@@ -1251,7 +1250,7 @@ Expected<BExprP> Binder::window(ExprRef e, Scope& s)
         WinBound* wb = bi ? &w.end : &w.start;
         if (!wb->n) continue;
         const ExprRef ax = bi ? over->end.n : over->start.n;
-        if (w.mode == ast::FrameMode::range) {
+        if (w.mode == FrameMode::range) {
             const TypeId ot = w.order[0]->type.id;
             const bool temporal = ot == TypeId::date || ot == TypeId::time || ot == TypeId::timestamp
                                   || ot == TypeId::timestamptz || ot == TypeId::interval;

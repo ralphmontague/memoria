@@ -593,12 +593,12 @@ thread_local bool pretty_paren = false;
 
 bool bool_op(ExprRef e)
 {
-    return (e.kind() == ast::EK::binary && (e.op() == "and" || e.op() == "or")) || (e.kind() == ast::EK::unary && e.op() == "not");
+    return (e.kind() == EK::binary && (e.op() == "and" || e.op() == "or")) || (e.kind() == EK::unary && e.op() == "not");
 }
 
 int arith_prio(ExprRef e)   // 1 + -, 2 * / %, 0 another
 {
-    if (e.kind() != ast::EK::binary) return 0;
+    if (e.kind() != EK::binary) return 0;
     if (e.op() == "+" || e.op() == "-") return 1;
     if (e.op() == "*" || e.op() == "/" || e.op() == "%") return 2;
     return 0;
@@ -607,7 +607,6 @@ int arith_prio(ExprRef e)   // 1 + -, 2 * / %, 0 another
 // isSimpleNode(c, parent): no parentheses needed around `c` as `parent`'s argument.
 bool simple_under(ExprRef c, ExprRef parent, bool left)
 {
-    using ast::EK;
     switch (c.kind()) {
         case EK::column: case EK::literal: case EK::param: case EK::func: case EK::case_: case EK::row: case EK::array:
         case EK::subscript: case EK::cast:
@@ -651,7 +650,6 @@ std::string expr_sql_paren_pretty(ExprRef e)
 
 std::string expr_sql(ExprRef e)
 {
-    using ast::EK;
     auto list = [](const auto& xs, size_t from = 0) {
         std::string r;
         for (size_t i = from; i < xs.size(); i++) {
@@ -660,34 +658,34 @@ std::string expr_sql(ExprRef e)
         }
         return r;
     };
-    auto type_text = [](const ast::TypeName& t) {
+    auto type_text = [](const TypeName& t) {
         std::string r = t.name;
-        if (t.m1 >= 0) r += std::format("({}{})", t.m1, t.m2 != ast::NoMod ? std::format(",{}", t.m2) : "");
+        if (t.m1 >= 0) r += std::format("({}{})", t.m1, t.m2 != NoMod ? std::format(",{}", t.m2) : "");
         return r;
     };
     switch (e.kind()) {
         case EK::default_: return "DEFAULT";
         case EK::literal:
             switch (e.lit()) {
-                case ast::Lit::null: return "NULL";
-                case ast::Lit::string: {
+                case Lit::null: return "NULL";
+                case Lit::string: {
                     std::string r = "'";
                     for (char c: e.text()) r += c == '\'' ? std::string("''") : std::string(1, c);
                     return r + "'";
                 }
-                case ast::Lit::boolean: return e.text() == "t" || e.text() == "true" || e.text() == "TRUE" ? "true" : "false";
-                case ast::Lit::bitstr: {
+                case Lit::boolean: return e.text() == "t" || e.text() == "true" || e.text() == "TRUE" ? "true" : "false";
+                case Lit::bitstr: {
                     // PB3: ruleutils' '0101'::"bit".
                     auto image = varbit::input(e.text(), false, -1);
                     return "'" + (image ? varbit::output(*image) : e.text()) + "'::\"bit\"";
                 }
-                case ast::Lit::integer:
-                case ast::Lit::decimal: {
+                case Lit::integer:
+                case Lit::decimal: {
                     // PostgreSQL's: a negative constant, or one past int4 that is
                     // bigint, shown as text of its type.
                     const bool neg = e.text().starts_with('-');
                     const std::string digits(neg ? e.text().substr(1) : std::string_view(e.text()));
-                    const std::string type = e.lit() == ast::Lit::decimal ? std::string("numeric") : integer_literal_type(digits);
+                    const std::string type = e.lit() == Lit::decimal ? std::string("numeric") : integer_literal_type(digits);
                     return neg || type == "bigint" ? "'" + e.text() + "'::" + type : e.text();
                 }
                 default: return e.text();
@@ -699,10 +697,10 @@ std::string expr_sql(ExprRef e)
         case EK::unary:
             if (pretty_paren && e.op() == "not") return "NOT " + paren_arg(e.args()[0], e, true);
             if (e.op() == "not") return "(NOT " + expr_sql(e.args()[0]) + ")";
-            if (e.op() == "-" && e.args()[0].kind() == EK::literal && (e.args()[0].lit() == ast::Lit::integer || e.args()[0].lit() == ast::Lit::decimal)) {
+            if (e.op() == "-" && e.args()[0].kind() == EK::literal && (e.args()[0].lit() == Lit::integer || e.args()[0].lit() == Lit::decimal)) {
                 // PostgreSQL's: a negative constant, as its type's text.
                 const auto& a = e.args()[0];
-                return "'-" + a.text() + "'::" + (a.lit() == ast::Lit::decimal ? std::string("numeric") : integer_literal_type(a.text()));
+                return "'-" + a.text() + "'::" + (a.lit() == Lit::decimal ? std::string("numeric") : integer_literal_type(a.text()));
             }
             return "(" + e.op() + expr_sql(e.args()[0]) + ")";
         case EK::binary: {
@@ -1014,10 +1012,10 @@ std::vector<IndexRow> index_rows(StoreAccess& st, const SessionCatalog::Contents
                 row.types.push_back(t->cols[size_t(col)].type);
                 continue;
             }
-            if (e.kind() == ast::EK::collate) {
+            if (e.kind() == EK::collate) {
                 // G15: a key under a collation: PostgreSQL's column (or expression) and indcollation.
                 const ExprRef in = e.args()[0];
-                const bool column = in.kind() == ast::EK::column && in.qual().empty() && t->find(in.text()) >= 0;
+                const bool column = in.kind() == EK::column && in.qual().empty() && t->find(in.text()) >= 0;
                 const auto xi = expr_sql(in);
                 const auto coll = " COLLATE " + (collation_named(e.text(), &st.catalog()) ? collation_shown(*collation_named(e.text(), &st.catalog())) : sql_ident(e.text()));
                 if (column) {
@@ -1028,9 +1026,9 @@ std::vector<IndexRow> index_rows(StoreAccess& st, const SessionCatalog::Contents
                     row.types.push_back(t->cols[c].type);
                     continue;
                 }
-                row.cols.push_back(in.kind() == ast::EK::func ? std::string(in.op()) : "expr");
+                row.cols.push_back(in.kind() == EK::func ? std::string(in.op()) : "expr");
                 row.attnums.push_back(0);
-                row.keys.push_back((in.kind() == ast::EK::func ? xi : "(" + xi + ")") + coll);
+                row.keys.push_back((in.kind() == EK::func ? xi : "(" + xi + ")") + coll);
                 row.key_text.resize(k);
                 row.key_text.push_back(xi);
                 row.exprs += (row.exprs.empty() ? "" : ", ") + xi;
@@ -1039,10 +1037,10 @@ std::vector<IndexRow> index_rows(StoreAccess& st, const SessionCatalog::Contents
                 continue;
             }
             // PostgreSQL's: attnum 0; the column named by FigureIndexColname.
-            row.cols.push_back(e.kind() == ast::EK::func ? e.op() : "expr");
+            row.cols.push_back(e.kind() == EK::func ? e.op() : "expr");
             row.attnums.push_back(0);
             const auto x = expr_sql(e);
-            row.keys.push_back(e.kind() == ast::EK::func ? x : "(" + x + ")");
+            row.keys.push_back(e.kind() == EK::func ? x : "(" + x + ")");
             row.key_text.resize(k);
             row.key_text.push_back(x);
             row.exprs += (row.exprs.empty() ? "" : ", ") + x;
@@ -1151,7 +1149,7 @@ struct ConstraintRow {
 // is the column's type's ('x'::character varying), the rest expr_sql's.
 std::string default_sql(ExprRef e, SqlType type)
 {
-    if (e.kind() == ast::EK::literal && e.lit() == ast::Lit::string) {
+    if (e.kind() == EK::literal && e.lit() == Lit::string) {
         SqlType t = type;
         t = unmodified(t);
         // PB3: bit without its length is "bit" (format_type's: bare bit is bit(1)).
@@ -2506,10 +2504,10 @@ Expected<void> attach_catalog_relations(StoreAccess& st, const AttachRelation& a
                 }
                 // (TRIGGER_TYPE_INSTEAD 64.)
                 int64_t type = (tr.row ? 1 : 0) | (tr.timing == 'b' ? 2 : 0) | (tr.timing == 'i' ? 64 : 0);
-                if (tr.events & ast::TrigInsert) type |= 4;
-                if (tr.events & ast::TrigDelete) type |= 8;
-                if (tr.events & ast::TrigUpdate) type |= 16;
-                if (tr.events & ast::TrigTruncate) type |= 32;
+                if (tr.events & TrigInsert) type |= 4;
+                if (tr.events & TrigDelete) type |= 8;
+                if (tr.events & TrigUpdate) type |= 16;
+                if (tr.events & TrigTruncate) type |= 32;
                 std::vector<int64_t> attr(tr.update_cols.begin(), tr.update_cols.end());
                 std::string args;
                 for (const auto& a: tr.args) args += a + "\\000";
@@ -3496,9 +3494,9 @@ Expected<void> attach_catalog_relations(StoreAccess& st, const AttachRelation& a
             bool tu = false, td = false, ti = false;
             for (const auto& tr: v->triggers) {
                 if (tr.timing != 'i') continue;
-                tu = tu || (tr.events & ast::TrigUpdate);
-                td = td || (tr.events & ast::TrigDelete);
-                ti = ti || (tr.events & ast::TrigInsert);
+                tu = tu || (tr.events & TrigUpdate);
+                td = td || (tr.events & TrigDelete);
+                ti = ti || (tr.events & TrigInsert);
             }
             r.push_back({database_name(st), schema_text(c, v->schema), v->name, ruled_view_definition(st, *v).value_or(view_definition(*v)), check, yes((ev & 20) == 20),
                          yes(ev & 8), yes(tu), yes(td), yes(ti)});
@@ -3706,16 +3704,16 @@ std::string trigger_def(const StoreAccess& st, const Table& t, const Trigger& tr
         r += w;
         first = false;
     };
-    if (tr.events & ast::TrigInsert) ev("INSERT");
-    if (tr.events & ast::TrigDelete) ev("DELETE");
-    if (tr.events & ast::TrigUpdate) {
+    if (tr.events & TrigInsert) ev("INSERT");
+    if (tr.events & TrigDelete) ev("DELETE");
+    if (tr.events & TrigUpdate) {
         ev("UPDATE");
         for (size_t i = 0; i < tr.update_cols.size(); i++) {
             const int c = column_at(t, tr.update_cols[i]);
             r += (i ? ", " : " OF ") + (c >= 0 ? sql_ident(t.cols[size_t(c)].name) : std::string("?"));
         }
     }
-    if (tr.events & ast::TrigTruncate) ev("TRUNCATE");
+    if (tr.events & TrigTruncate) ev("TRUNCATE");
     const bool visible = st.catalog().resolve("", t.name) == rel_key(t.schema, t.name);
     r += " ON " + (pretty && visible ? std::string() : sql_ident(st.catalog().schema_name(t.schema)) + ".") + sql_ident(t.name);
     r += tr.row ? " FOR EACH ROW" : " FOR EACH STATEMENT";

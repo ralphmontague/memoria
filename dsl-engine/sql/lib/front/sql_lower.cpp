@@ -3036,7 +3036,7 @@ private:
                 t->referencing = true;
                 t->referencing_pos = pos(get(n, T::WITH));
                 for (AnyVal r: items_of(get(n, T::WITH))) {
-                    t->refs.push_back(ast::TriggerDef::Ref{lower(text_of(get(r, T::OP))) == "old",
+                    t->refs.push_back(TriggerDef::Ref{lower(text_of(get(r, T::OP))) == "old",
                                                            lower(text_of(get(r, T::VALUE))) == "table", ident(get(r, T::NAME))});
                 }
             }

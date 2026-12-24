@@ -46,7 +46,7 @@ std::pair<int64_t, int64_t> type_range(TypeId t) noexcept
 }
 
 // PostgreSQL's defGetInt64: an option's number as int8in reads it.
-Expected<int64_t> int64_of(const ast::SeqOpt& o)
+Expected<int64_t> int64_of(const SeqOpt& o)
 {
     int64_t v = 0;
     const auto& t = o.value;
@@ -62,15 +62,15 @@ Expected<int64_t> int64_of(const ast::SeqOpt& o)
 
 }
 
-Expected<Sequence> sequence_of(std::span<const ast::SeqOpt> opts, const Sequence* base,
+Expected<Sequence> sequence_of(std::span<const SeqOpt> opts, const Sequence* base,
                                std::optional<int64_t> current, std::optional<int64_t>* restart)
 {
     const bool init = base == nullptr;
     Sequence s = base ? *base : Sequence{};
-    const ast::SeqOpt *as = nullptr, *increment = nullptr, *maxv = nullptr, *minv = nullptr, *start = nullptr,
+    const SeqOpt *as = nullptr, *increment = nullptr, *maxv = nullptr, *minv = nullptr, *start = nullptr,
                       *restart_opt = nullptr, *cache = nullptr, *cycle = nullptr;
     for (const auto& o: opts) {
-        const ast::SeqOpt** slot = nullptr;
+        const SeqOpt** slot = nullptr;
         if (o.name == "as") slot = &as;
         else if (o.name == "increment") slot = &increment;
         else if (o.name == "maxvalue") slot = &maxv;
@@ -180,15 +180,15 @@ ExprH nextval_default(std::string_view shown)
 {
     L2Writer w;   // B2c3d: the three nodes one document's
     ast::Expr lit;
-    lit.kind = ast::EK::literal;
-    lit.lit = ast::Lit::string;
+    lit.kind = EK::literal;
+    lit.lit = Lit::string;
     lit.text = std::string(shown);
     ast::Expr cast;
-    cast.kind = ast::EK::cast;
-    cast.type = ast::TypeName{"regclass"};
+    cast.kind = EK::cast;
+    cast.type = TypeName{"regclass"};
     cast.args.push_back(w.finish(std::move(lit)));
     ast::Expr call;
-    call.kind = ast::EK::func;
+    call.kind = EK::func;
     call.op = "nextval";
     call.args.push_back(w.finish(std::move(cast)));
     return w.finish(std::move(call));
@@ -214,7 +214,7 @@ std::string sequence_options(const Sequence& s)
                        s.start, s.cache, s.cycle ? "CYCLE" : "NO CYCLE");
 }
 
-std::string seq_opt_text(const ast::SeqOpt& o)
+std::string seq_opt_text(const SeqOpt& o)
 {
     if (o.name == "sequence_name") {
         std::string r = "SEQUENCE NAME ";

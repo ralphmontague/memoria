@@ -175,7 +175,7 @@ bool derive_coll(BExpr& e)
 
 // G15: a sort's or a group's key of an indeterminate collation fails where
 // it is written (PostgreSQL's TargetEntry case of assign_collations_walker).
-Expected<void> key_collation_ok(const BExpr& e, ast::Pos at)
+Expected<void> key_collation_ok(const BExpr& e, Pos at)
 {
     if (e.coll_how != CollConflict && e.type.coll == CollIndeterminate && collatable(e.type)) {
         // A column of a conflict below (UNION ALL's): PostgreSQL's comparison fails where it runs.
@@ -186,7 +186,7 @@ Expected<void> key_collation_ok(const BExpr& e, ast::Pos at)
     auto err = sql_error_detail_hint("42P21", std::format("collation mismatch between implicit collations \"{}\" and \"{}\"",
                                                           collation_desc(e.coll_a).name, collation_desc(e.coll_b).name),
                                      "", "You can choose the collation by applying the COLLATE clause to one or both expressions.");
-    if (e.coll_pos2) at = ast::Pos(e.coll_pos2);   // the second collation's (PostgreSQL's location2)
+    if (e.coll_pos2) at = Pos(e.coll_pos2);   // the second collation's (PostgreSQL's location2)
     if (at) return Unexpected(with_position(std::move(err.error()), uint32_t(at)));
     return err;
 }
@@ -423,7 +423,7 @@ std::string col_name(const BExpr& e, ExprRef a)
             if (e.kind == BK::call && e.fn == Fn::domain_check) {
                 // A domain's: its name as written, unqualified (G3b). type() is a value:
                 // kept, so that n does not view a destroyed one.
-                const ast::TypeName ty = a.type();
+                const TypeName ty = a.type();
                 std::string_view n = ty.name;
                 if (const auto dot = n.rfind('.'); dot != std::string_view::npos) n.remove_prefix(dot + 1);
                 if (a.args()[0].kind() != EK::case_ && a.args()[0].kind() != EK::cast) {
@@ -465,7 +465,7 @@ std::string col_name(const BExpr& e, ExprRef a)
                         if (t == TypeId::multirange && e.type.mod < BuiltinRanges) return range_desc(e.type.mod).mr_name;
                         if (t == TypeId::record && !record_shape_name(e.type.mod)) return "record";
                         // A user type's: its name as written, unqualified (G3a, G3c).
-                        const ast::TypeName ty = a.type();   // a value: kept while n views it
+                        const TypeName ty = a.type();   // a value: kept while n views it
                         std::string_view n = ty.name;
                         while (n.ends_with("[]")) n.remove_suffix(2);
                         if (const auto dot = n.rfind('.'); dot != std::string_view::npos) n.remove_prefix(dot + 1);

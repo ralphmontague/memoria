@@ -3605,8 +3605,8 @@ struct Storage::Impl {
         pol.roles.assign(o.trig.begin() + 3, o.trig.end());
         pol.refs.assign(o.refs.begin() + 2, o.refs.end());
         LOGOS_TRY(auto stmts, parse_sql(o.sql));
-        if (stmts.size() != 1 || stmts[0]->kind != ast::SK::policy || !AttachedRef(*stmts[0]).has_policy()) return bad();
-        const ast::PolicyDef d = AttachedRef(*stmts[0]).policy();   // M4 B5e1
+        if (stmts.size() != 1 || stmts[0]->kind != SK::policy || !AttachedRef(*stmts[0]).has_policy()) return bad();
+        const PolicyDef d = AttachedRef(*stmts[0]).policy();   // M4 B5e1
         pol.using_ = d.using_text;
         pol.check = d.check_text;
         pol.using_expr = d.using_;
@@ -3665,8 +3665,8 @@ struct Storage::Impl {
             if (t && column_at(*t, tr.update_cols.back()) < 0) return bad();
         }
         LOGOS_TRY(auto stmts, parse_sql(o.sql));
-        if (stmts.size() != 1 || stmts[0]->kind != ast::SK::create_trigger || !AttachedRef(*stmts[0]).has_trig()) return bad();
-        const ast::TriggerDef td = AttachedRef(*stmts[0]).trig();   // M4 B5e1
+        if (stmts.size() != 1 || stmts[0]->kind != SK::create_trigger || !AttachedRef(*stmts[0]).has_trig()) return bad();
+        const TriggerDef td = AttachedRef(*stmts[0]).trig();   // M4 B5e1
         tr.when = td.when_text;
         if (o.def && t) {
             // S5: WHEN by its tree, over the columns' names now.

@@ -12,14 +12,19 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// M4 B6a (docs/sql-binder-writ-design.md): a parsed statement as its users name it, its
-// kind and its handle, apart from the AST (ast::SK and ast::StmtP are these until B6e
-// deletes ast.hpp).
+// M4 B6a, B6e4 (docs/sql-binder-writ-design.md): a parsed statement as its users name it:
+// its kind, its text, its place and its L2 item, the families' readers' (stmt_ref.hpp,
+// dml_ref.hpp); its handle.
 
 #pragma once
 
+#include <logos/writ/view.hpp>
+#include <memoria/sql/kinds.hpp>
+
 #include <cstdint>
 #include <memory>
+#include <string>
+#include <vector>
 
 namespace memoria::sql {
 
@@ -136,10 +141,30 @@ enum class SK: uint8_t {
     text_search,   // FTS3: CREATE / ALTER / DROP TEXT SEARCH ... (object_kind the object's, alter_op the command)
 };
 
-namespace ast {
-struct Stmt;
-}
+// M4 B4d: a statement's L2 item (lib/ir/l3.logos's StmtItem: a SelectStmt, an Insert, ...,
+// a Utility) and what keeps its document; its family's reader reads it.
+struct StmtH {
+    logos::writ::TinyMapRef m;
+    std::shared_ptr<const void> doc;
+    explicit operator bool() const noexcept { return !m.is_null(); }
+};
+
+// M4 B6b: a parsed statement: its kind, text, place, truncated names' notices and its item
+// (the families' fields, B6c its query, B6d its statements, read by their readers:
+// stmt_ref.hpp, dml_ref.hpp). The parse fills a draft (lib/ir/ast.hpp's) and seals it
+// into one.
+struct Stmt {
+    SK kind{};
+    Pos pos{};
+    std::string text;   // the statement's own text
+    // Its names longer than 63 bytes, truncated (PostgreSQL's NAMEDATALEN): their notices'
+    // messages, given at each run.
+    std::vector<std::string> truncated;
+    // Its item (B4d-B5g3): its family's form, the parse's or a maker's, read by its reader.
+    StmtH item;
+};
+
 // A parsed statement (parse_sql's).
-using StmtP = std::shared_ptr<ast::Stmt>;
+using StmtP = std::shared_ptr<Stmt>;
 
 }   // namespace memoria::sql

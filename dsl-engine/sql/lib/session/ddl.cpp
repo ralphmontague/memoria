@@ -223,7 +223,7 @@ Expected<void> run_do_block(Prepared& p, [[maybe_unused]] Ctx& ctx)
 {
     [[maybe_unused]] auto& st = *p.engine->st;
     [[maybe_unused]] const Stmt& s = *p.stmt;
-    const ast::FnDef fd = RoutineRef(s).fn();   // B5e2
+    const FnDef fd = RoutineRef(s).fn();   // B5e2
     if (fd.language == "sql") return sql_error("0A000", "language \"sql\" does not support inline code execution");
     if (fd.language != "plpgsql") return sql_error("42704", std::format("language \"{}\" does not exist", fd.language));
     {
@@ -400,7 +400,7 @@ Expected<void> run_create_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
     // LIKE ... INCLUDING INDEXES: the tables' other indexes too, named as
     // CREATE INDEX names them (Q-R25: only the keys were copied).
     for (const auto& l: ts_likes) {
-        if (!(l.including & ast::LikeIndexes)) continue;
+        if (!(l.including & LikeIndexes)) continue;
         const auto src_key = st.catalog().resolve(l.schema, l.name);
         auto src = st.catalog().table(src_key);
         if (!src) continue;
@@ -668,14 +668,14 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
     if (t->part_spec && t->find(ar.column()) >= 0 && (ar.alter_op() == "drop" || ar.alter_op() == "default")) {
         const std::string col = t->cols[size_t(t->find(ar.column()))].name;
         const bool drop = ar.alter_op() == "drop";
-        LOGOS_TRY_VOID(each_partition_own(st, t->oid, [&](const Table&, std::vector<ast::ColumnDef>& cols, std::vector<ast::CheckDef>& checks,
+        LOGOS_TRY_VOID(each_partition_own(st, t->oid, [&](const Table&, std::vector<ColumnDef>& cols, std::vector<CheckDef>& checks,
                                                           std::vector<PartKeySql>& keys) -> Expected<void> {
             for (auto& c: cols) {
                 if (c.name == col) c.default_ = nullptr;
             }
             if (drop) {
-                std::erase_if(cols, [&](const ast::ColumnDef& c) { return c.name == col; });
-                std::erase_if(checks, [&](const ast::CheckDef& c) { return reads_column(*c.expr, col); });
+                std::erase_if(cols, [&](const ColumnDef& c) { return c.name == col; });
+                std::erase_if(checks, [&](const CheckDef& c) { return reads_column(*c.expr, col); });
                 // P1c2b: its keys of the column (their indexes dropped with it).
                 std::erase_if(keys, [&](const PartKeySql& k) { return std::ranges::contains(k.cols, col); });
             }
@@ -973,8 +973,8 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
                 LOGOS_TRY_VOID(st.set_partition_sql(sk, std::move(sql)));
             }
             // P1c1: the partitions' own options and CHECKs.
-            LOGOS_TRY_VOID(each_partition_own(st, t->oid, [&](const Table&, std::vector<ast::ColumnDef>& cols,
-                                                              std::vector<ast::CheckDef>& checks, std::vector<PartKeySql>& keys) -> Expected<void> {
+            LOGOS_TRY_VOID(each_partition_own(st, t->oid, [&](const Table&, std::vector<ColumnDef>& cols,
+                                                              std::vector<CheckDef>& checks, std::vector<PartKeySql>& keys) -> Expected<void> {
                 for (auto& c: cols) {
                     if (c.name == ar.column()) c.name = ar.target();
                 }
@@ -1205,7 +1205,7 @@ Expected<void> run_truncate(Prepared& p, [[maybe_unused]] Ctx& ctx)
         }
     }
     for (auto& t: fired) {
-        TriggerFire fire(p, ctx, *t, ast::TrigTruncate);
+        TriggerFire fire(p, ctx, *t, TrigTruncate);
         LOGOS_TRY_VOID(fire.statement('b'));
     }
     for (auto& t: ts) {
@@ -1213,7 +1213,7 @@ Expected<void> run_truncate(Prepared& p, [[maybe_unused]] Ctx& ctx)
         p.engine->truncated_in[t->oid] = p.engine->current_sub();
     }
     for (auto& t: fired) {
-        TriggerFire fire(p, ctx, *t, ast::TrigTruncate);
+        TriggerFire fire(p, ctx, *t, TrigTruncate);
         LOGOS_TRY_VOID(fire.statement('a'));
     }
     // RESTART IDENTITY: the tables' sequences at their start, rolled
@@ -1750,7 +1750,7 @@ Expected<void> run_create_index(Prepared& p, [[maybe_unused]] Ctx& ctx)
         std::string col_name = ir_cols[k];
         // H-R7: an expression that is a column of the table is that
         // column's key (PostgreSQL's ComputeIndexAttrs: a Var).
-        if (e && e->kind() == ast::EK::column && !e->star() && (e->qual().empty() || e->qual() == t->name)) {
+        if (e && e->kind() == EK::column && !e->star() && (e->qual().empty() || e->qual() == t->name)) {
             col_name = e->text();
             e = nullptr;
         }
@@ -1758,7 +1758,7 @@ Expected<void> run_create_index(Prepared& p, [[maybe_unused]] Ctx& ctx)
             TextPool bp;
             std::vector<SqlType> pts;
             Binder b(st, bp, pts);
-            LOGOS_TRY(auto x, b.bind_index_part(*e, *t, false, true, k < ir_index_pos.size() ? ir_index_pos[k] : ast::Pos{}));
+            LOGOS_TRY(auto x, b.bind_index_part(*e, *t, false, true, k < ir_index_pos.size() ? ir_index_pos[k] : Pos{}));
             if (x->type.id == TypeId::json || x->type.id == TypeId::jsonpath) {
                 return sql_error_detail_hint("42704", std::format("data type {} has no default operator class for access method \"btree\"",
                                                                   type_name(x->type)), {},
@@ -1797,7 +1797,7 @@ Expected<void> run_create_index(Prepared& p, [[maybe_unused]] Ctx& ctx)
     for (size_t k = 0; k < ir_index_include.size(); k++) {
         const auto& c = ir_index_include[k];
         const uint8_t bad = k < ir_index_include_bad.size() ? ir_index_include_bad[k] : 0;
-        const ast::Pos at = k < ir_index_include_pos.size() ? ir_index_include_pos[k] : ast::Pos{};
+        const Pos at = k < ir_index_include_pos.size() ? ir_index_include_pos[k] : Pos{};
         if (bad == 1) return sql_error_at("0A000", "expressions are not supported in included columns", at);
         const int i = t->find(c);
         if (i < 0) return sql_error_at("42703", std::format("column \"{}\" does not exist", c), at);
@@ -1908,7 +1908,7 @@ Expected<void> run_create_index(Prepared& p, [[maybe_unused]] Ctx& ctx)
         // and NULLS FIRST / LAST, at the key.
         for (size_t k = 0; k < ir_index_order_written.size(); k++) {
             if (!ir_index_order_written[k]) continue;
-            const ast::Pos at = k < ir_index_pos.size() ? ir_index_pos[k] : ast::Pos{};
+            const Pos at = k < ir_index_pos.size() ? ir_index_pos[k] : Pos{};
             return sql_error_at("0A000", std::format("access method \"{}\" does not support {} options", am,
                                                      ir_index_order_written[k] & 1 ? "ASC/DESC" : "NULLS FIRST/LAST"), at);
         }
@@ -2296,7 +2296,7 @@ std::optional<bool> bool_word(std::string v)
 
 // CREATE and ALTER DATABASE's options of the attributes (CONNECTION LIMIT,
 // ALLOW_CONNECTIONS, IS_TEMPLATE) into `a`; false: not one of them.
-Expected<bool> attr_option(const ast::DbOpt& o, DbAttrs& a)
+Expected<bool> attr_option(const DbOpt& o, DbAttrs& a)
 {
     const bool dflt = o.kind == 'd';
     auto bad = [&] { return sql_error_at("22023", std::format("invalid value for option \"{}\"", o.name), o.pos); };

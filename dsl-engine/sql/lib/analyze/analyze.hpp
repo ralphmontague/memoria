@@ -96,11 +96,11 @@ Expected<std::pair<std::string, SqlType>> index_key_expr(StoreAccess& st, const 
 // G10: an expression's text as pg_get_expr's (catalog_relations.cpp).
 std::string expr_sql_text(ExprRef e);
 
-Expected<std::shared_ptr<UserType>> user_type_of(const ast::Stmt& create, const TypeScope* scope);
+Expected<std::shared_ptr<UserType>> user_type_of(const Stmt& create, const TypeScope* scope);
 
 // `scope`: the types an ADD / ALTER ATTRIBUTE names (H-R3); `skipped`: DROP
 // ATTRIBUTE IF EXISTS's missing names.
-Expected<void> apply_alter_type(UserType& u, const ast::Stmt& s, const TypeScope* scope = nullptr,
+Expected<void> apply_alter_type(UserType& u, const Stmt& s, const TypeScope* scope = nullptr,
                                 std::vector<std::string>* skipped = nullptr);
 
 // G7b2: a privilege a statement needs: of a relation ('r' a table or view,
@@ -136,7 +136,7 @@ std::optional<TypeId> serial_type(std::string_view name) noexcept;
 // set to its value (the start's when none is given), checked against the new
 // bounds; `current`: the state's last_value, checked when the bounds change
 // (PostgreSQL's "RESTART value (n) cannot be less than MINVALUE (m)").
-Expected<Sequence> sequence_of(std::span<const ast::SeqOpt> opts, const Sequence* base,
+Expected<Sequence> sequence_of(std::span<const SeqOpt> opts, const Sequence* base,
                                std::optional<int64_t> current, std::optional<int64_t>* restart);
 
 // The definition's CREATE SEQUENCE in `schema`, every option written: the
@@ -147,7 +147,7 @@ std::string sequence_sql(const Sequence& s, std::string_view schema);
 std::string sequence_options(const Sequence& s);
 
 // An option as written again (an identity column's in an expanded LIKE, SQ3).
-std::string seq_opt_text(const ast::SeqOpt& o);
+std::string seq_opt_text(const SeqOpt& o);
 
 // A sequence's type's name as PostgreSQL's pg_sequences shows it (smallint, ...).
 std::string_view sequence_type_name(TypeId t) noexcept;
@@ -210,7 +210,7 @@ std::vector<std::pair<uint32_t, BExprP>> column_equalities(const BExprP& pred);
 std::vector<uint32_t> fn_signature_oids(StoreAccess& st, const Function& f);
 
 // An expression's leftmost position (PostgreSQL's exprLocation of an operator's).
-ast::Pos leftmost_pos(ExprRef x);
+Pos leftmost_pos(ExprRef x);
 
 // a AND b, boolean (G16: a predicate before another).
 BExprP bool_and(BExprP a, BExprP b);
@@ -497,7 +497,7 @@ public:
     // the table's row; `validate`: PostgreSQL's checks of it (no subquery,
     // immutable).
     // `at`: the place of its errors (PostgreSQL's: the key's; a predicate's none).
-    Expected<BExprP> bind_index_part(ExprRef e, const Table& t, bool predicate, bool validate, ast::Pos at = {});
+    Expected<BExprP> bind_index_part(ExprRef e, const Table& t, bool predicate, bool validate, Pos at = {});
     // G3b: a value of a domain's base type, the domain's constraints checked
     // (Fn::domain_check; its base domains' too).
     // `mode` (H-R3): 0 the value; 1 an array's elements, the array the result;
@@ -510,7 +510,7 @@ public:
     // field path assigned `value`, the rest NULL (`base` NULL).
     Expected<BExprP> bind_field_assignment(SqlType type, BExprP base, NameRefs path, size_t k, BExprP value,
                                            const std::string& col);
-    Expected<void> literal_domain_check(const BExprP& v, uint64_t domain, bool elements, ast::Pos pos);
+    Expected<void> literal_domain_check(const BExprP& v, uint64_t domain, bool elements, Pos pos);
     // The expression converted to a column's type, PostgreSQL's assignment.
     // `is_default`: a column's DEFAULT checked where it is declared: "default
     // expression" in the message, and a typed constant not converted (its value
@@ -618,12 +618,12 @@ private:
     Expected<BExprP> rls_qual(const Table& t, const Policy& pol, bool check, const std::string& alias);
     Expected<BExprP> policy_boolean(BExprP b);
     // The string literals' positions (each kept, so that its address is not another's).
-    std::unordered_map<const BExpr*, std::pair<BExprP, ast::Pos>> literal_pos_;
+    std::unordered_map<const BExpr*, std::pair<BExprP, Pos>> literal_pos_;
     // M3 Q7: while a record is kept, each BExpr's node (the BExpr held: its address not
     // reused), for coerce to record the type a node is coerced to.
     std::unordered_map<const BExpr*, std::pair<const void*, BExprP>> rec_src_;
     Expected<PlanP> cte_plan(CteDef& c);
-    Expected<BExprP> resolve(std::string_view qual, std::string_view name, Scope& s, ast::Pos pos);
+    Expected<BExprP> resolve(std::string_view qual, std::string_view name, Scope& s, Pos pos);
     Resolution last_res_{};   // resolve's (M3 Q1), while `resolutions` is set
     void resolved(const void* node, const Resolution& r)
     {
@@ -690,18 +690,18 @@ private:
         std::vector<BExprP> passing;
     };
     Expected<BExprP> json_func(ExprRef e, Scope& s, const JsonColumnCtx* col = nullptr);
-    Expected<BExprP> json_context(ExprRef x, const ast::JsonFormat& f, Scope& s);
+    Expected<BExprP> json_context(ExprRef x, const JsonFormat& f, Scope& s);
     Expected<PlanP> json_table(RangeRef t, Scope& fs);
     // PB1 (docs/sql-pgboss-design.md): a FROM function's column definition
     // list's fields; a function returning record specialized to them.
     Expected<std::vector<RecordField>> col_def_fields(RangeRef t);
-    Expected<SqlType> cast_type_named(const ast::TypeName& tn);
+    Expected<SqlType> cast_type_named(const TypeName& tn);
     Expected<FunctionP> col_defs_applied(RangeRef t, const FunctionP& f, std::span<const RecordField> defs);
     // transformJsonValueExpr's (isarg false, no target type): a value with FORMAT JSON
     // (`f`) as json; `implicit`: the format the default's (JSON(), JSON_SERIALIZE's).
-    Expected<BExprP> json_formatted(BExprP v, const ast::JsonFormat& f, bool implicit, uint32_t pos);
+    Expected<BExprP> json_formatted(BExprP v, const JsonFormat& f, bool implicit, uint32_t pos);
     // coerceJsonFuncExpr: a constructor's JSON as RETURNING's type.
-    Expected<BExprP> json_returning(BExprP v, const ast::JsonClause& j);
+    Expected<BExprP> json_returning(BExprP v, const JsonClause& j);
     Expected<BExprP> array_expr(ExprRef e, Scope& s);
     Expected<BExprP> subscript_one(BExprP a, ExprRef e, Scope& s);
     Expected<bool> subscripts_as_series(std::vector<BExprP>& args);
@@ -711,7 +711,7 @@ private:
     Expected<BExprP> coerce(BExprP e, SqlType to);
     Expected<BExprP> coerce_body(BExprP e, SqlType to);
     // `pos`: where the operand is (its error's position); ~0: none.
-    Expected<BExprP> boolean(BExprP e, std::string_view ctx, ast::Pos pos = ~ast::Pos{0});
+    Expected<BExprP> boolean(BExprP e, std::string_view ctx, Pos pos = ~Pos{0});
     // pos: the elements' positions, an error's (Q-R23: PostgreSQL's at the
     // element its common type fails).
     Expected<std::vector<BExprP>> unify(std::vector<BExprP> es, std::string_view ctx, std::span<const uint32_t> pos = {});
@@ -747,7 +747,7 @@ bool pg_builtin_function_named(std::string_view name) noexcept;
 ExprH domain_check_over(const ExprH& check, const std::string& col);
 
 // The declared table of a CREATE TABLE.
-Expected<std::shared_ptr<Table>> table_of(const ast::Stmt& s, const TypeScope* scope);
+Expected<std::shared_ptr<Table>> table_of(const Stmt& s, const TypeScope* scope);
 
 // P1e: a partition's table from its parent's and its SQL (CREATE TABLE ... PARTITION OF).
 // P1c2b: a partition's key as its SQL writes it.
@@ -763,23 +763,23 @@ std::string include_sql(const Table& t, const std::vector<int>& cols);
 
 std::string include_sql(const std::vector<std::string>& names);
 
-Expected<std::shared_ptr<Table>> partition_table_of(const Table& parent, const std::shared_ptr<const ast::Stmt>& s, const TypeScope* scope,
+Expected<std::shared_ptr<Table>> partition_table_of(const Table& parent, const std::shared_ptr<const Stmt>& s, const TypeScope* scope,
                                                      const Table* old = nullptr);
 
 namespace ddl_impl {
 // S4d: a partition's own column options and CHECKs (local), from its table.
 struct PartitionOwn {
-    std::vector<ast::ColumnDef> cols;
-    std::vector<ast::CheckDef> checks;
+    std::vector<ColumnDef> cols;
+    std::vector<CheckDef> checks;
 };
 PartitionOwn partition_own_of(const Table& t);
 // S4d: a partition's bound as its SQL writes it (FOR VALUES ... | DEFAULT).
-std::string partition_bound_sql(const ast::PartBoundDef& b);
+std::string partition_bound_sql(const PartBoundDef& b);
 // S4d: a partition's SQL from its table, with the names now: "CREATE [UNLOGGED ]TABLE s.c
 // PARTITION OF s.p [(own) ]FOR VALUES ...[ PARTITION BY ...]"; `own`, `spec`, `bound`
 // given in place of its table's.
 std::string partition_sql(const Table& t, std::string_view schema, const Table& parent, std::string_view parent_schema,
-                          const std::string* own = nullptr, const ast::PartSpecDef* spec = nullptr, const std::string* bound = nullptr);
+                          const std::string* own = nullptr, const PartSpecDef* spec = nullptr, const std::string* bound = nullptr);
 }   // namespace ddl_impl
 
 // P1c2b: a partition of a store made before P1c2b (its keys its parent's,
@@ -798,7 +798,7 @@ ExprRef first_subquery(ExprRef e);
 // An ALTER TABLE's change of a table's definition (T-h): applied when it runs
 // and when the catalog is read (a table's SQL is its CREATE TABLE and the
 // ALTERs since, applied in turn). The SQL is appended to t.sql.
-Expected<void> apply_alter(Table& t, const ast::Stmt& s, const TypeScope* scope);
+Expected<void> apply_alter(Table& t, const Stmt& s, const TypeScope* scope);
 
 // H-R2: the NOT NULL constraints' names (Column::nn_name): a column NOT NULL
 // (or a primary key's) without one gets PostgreSQL's <table>_<column>_not_null

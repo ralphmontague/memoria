@@ -216,7 +216,7 @@ struct Trigger {
     // 2 tsvector_update_trigger_column (no function object; named by CREATE's text).
     uint8_t builtin{};
     char timing{'b'};                  // 'b' BEFORE, 'a' AFTER
-    uint8_t events{};                  // ast::TrigInsert | TrigDelete | TrigUpdate | TrigTruncate
+    uint8_t events{};                  // TrigInsert | TrigDelete | TrigUpdate | TrigTruncate
     bool row{};                        // FOR EACH ROW
     std::vector<int16_t> update_cols;  // UPDATE OF's columns by attnum
     std::string when;                  // WHEN's condition as written; empty: none
@@ -303,14 +303,14 @@ struct Table {
     // P1e: a partitioned table (the root or a partition with PARTITION BY) has
     // no containers: its rows are its leaves'; a row of it is read and
     // written by a RID tagged with its leaf (part_rid).
-    std::shared_ptr<const ast::PartSpecDef> part_spec;
+    std::shared_ptr<const PartSpecDef> part_spec;
     // P1e: a partition: its parent's RID, its bound, its SQL (CREATE TABLE ...
     // PARTITION OF, its own column options and CHECKs). Its columns are the
     // root's, its CHECKs its parent's and its own, its unique keys its
     // parent's (its own containers).
     uint64_t part_parent{};
-    std::shared_ptr<const ast::PartBoundDef> part_bound;
-    std::shared_ptr<const ast::Stmt> part_stmt;
+    std::shared_ptr<const PartBoundDef> part_bound;
+    std::shared_ptr<const Stmt> part_stmt;
     // E4: a partition of its own column order (an attached table's): its
     // columns' attnums (its root's: a column's identity in the tree) in its
     // order; empty: its parent's order (apply_col_order).
