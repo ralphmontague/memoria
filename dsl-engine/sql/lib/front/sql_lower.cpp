@@ -109,8 +109,7 @@ public:
             tls_truncations = &tr;
             {
                 L2Scope l2on(*this, true);   // B2c4a: every statement's expressions L2, a document each
-                r.push_back(stmt(s));
-                seal(r.back());   // B4d
+                r.push_back(seal(stmt(s)));   // B4d, B6b
             }
             tls_truncations = nullptr;
             if (r.back()) r.back()->truncated = std::move(tr.messages);
@@ -743,240 +742,93 @@ private:
     // expressions and source items of it already; its WITH's statements written in it), its
     // AST's DML fields then none; PREPARE's statement too. One L2 does not hold (a column
     // definition list of a subquery: the binder's syntax error) keeps its AST.
-    void seal(const StmtP& s)
+    // M4 B6b: a statement made: its draft's item written, the statement (kind, text, place,
+    // item, its query and statements) made from it; the draft goes.
+    StmtP seal(const StmtP& p)
     {
-        if (!s) return;
-        seal(s->inner);
-        for (const auto& m: s->more) seal(m);
-        if (s->item) return;
+        if (!p) return p;
+        // Every statement the parse makes is a draft (make()).
+        const DraftP s(p, static_cast<Draft*>(p.get()));
+        s->inner = seal(s->inner);
+        for (auto& m: s->more) m = seal(m);
+        if (!s->item) seal_item(s);   // (COPY's is the parse's: B4e)
+        return std::make_shared<Stmt>(std::move(static_cast<Stmt&>(*s)));
+    }
+
+    void seal_item(const DraftP& s)
+    {
         if (is_utility(s->kind)) {   // B5a
             auto u = w_.utility(*s);
             if (!u) std::terminate();   // out of memory
             s->item = StmtH{u->idl_map_.borrow(), w_.document()};
-            s->name.clear();
-            s->names.clear();
-            s->schemas.clear();
-            s->values.clear();
-            s->object_kind.clear();
-            s->target.clear();
-            s->alter_op.clear();
-            s->local = s->or_replace = s->concurrently = s->cascade = s->restart_identity = false;
-            s->only_names.clear();
-            s->reloptions_pos = {};
-            s->types.clear();
-            s->args.clear();
-            s->call = ExprH();
-            s->exec_name.clear();
-            s->cursor = {};
-            s->fetch = {};
             return;
         }
         if (s->kind == SK::alter_table) {   // B5g3: its `more` sealed above, each its own
             auto u = w_.alter_stmt(*s);
             if (!u) std::terminate();   // out of memory
             s->item = StmtH{u->idl_map_.borrow(), w_.document()};
-            clear_alter_fields(*s);
             return;
         }
         if (s->kind == SK::create_table) {   // B5g2: its query stays (B6)
             auto u = w_.table_stmt(*s);
             if (!u) std::terminate();   // out of memory
             s->item = StmtH{u->idl_map_.borrow(), w_.document()};
-            s->name.clear();
-            s->schema.clear();
-            s->name_pos = {};
-            s->if_not_exists = s->temp = s->unlogged = s->no_data = s->matview = false;
-            s->has_pk = s->multiple_pk = false;
-            s->multiple_pk_pos = {};
-            s->on_commit = {};
-            s->reloptions.clear();
-            s->reloptions_pos = {};
-            s->names.clear();
-            s->exec_name.clear();
-            s->args.clear();
-            s->part_spec = nullptr;
-            s->part_parent_schema.clear();
-            s->part_parent.clear();
-            s->part_parent_pos = {};
-            s->part_bound = nullptr;
-            s->columns.clear();
-            s->likes.clear();
-            s->unique_keys.clear();
-            s->key_names.clear();
-            s->key_includes.clear();
-            s->dup_keys.clear();
-            s->dup_key_includes.clear();
-            s->fkeys.clear();
-            s->checks.clear();
             return;
         }
         if (s->kind == SK::create_view) {   // B5g1: its query stays (B6)
             auto u = w_.view_stmt(*s);
             if (!u) std::terminate();   // out of memory
             s->item = StmtH{u->idl_map_.borrow(), w_.document()};
-            s->name.clear();
-            s->schema.clear();
-            s->name_pos = {};
-            s->or_replace = s->temp = false;
-            s->cols.clear();
-            s->reloptions.clear();
-            s->reloptions_pos = {};
-            s->query_at = s->query_end = 0;
             return;
         }
         if (s->kind == SK::create_index) {   // B5f
             auto u = w_.index_stmt(*s);
             if (!u) std::terminate();   // out of memory
             s->item = StmtH{u->idl_map_.borrow(), w_.document()};
-            s->name.clear();
-            s->table_schema.clear();
-            s->table.clear();
-            s->cols.clear();
-            s->opclasses.clear();
-            s->opclass_params.clear();
-            s->index_exprs.clear();
-            s->index_options.clear();
-            s->index_pos.clear();
-            s->index_order_written.clear();
-            s->index_include.clear();
-            s->index_include_pos.clear();
-            s->index_include_bad.clear();
-            s->nulls_not_distinct = s->only = s->unique = s->concurrently = s->if_not_exists = false;
-            s->object_kind.clear();
-            s->where = nullptr;
-            s->reloptions.clear();
-            s->reloptions_pos = {};
             return;
         }
         if (is_routine(s->kind)) {   // B5e2: BEGIN ATOMIC's statements the Stmt's, sealed
             if (s->fn) {
                 s->atomic = std::move(s->fn->atomic);
-                for (const auto& x: s->atomic) seal(x);
+                for (auto& x: s->atomic) x = seal(x);
             }
             auto u = w_.routine(*s);
             if (!u) std::terminate();   // out of memory
             s->item = StmtH{u->idl_map_.borrow(), w_.document()};
-            s->name.clear();
-            s->schema.clear();
-            s->name_pos = {};
-            s->or_replace = s->if_exists = s->cascade = false;
-            s->fn_refs.clear();
-            s->object_kind.clear();
-            s->alter_op.clear();
-            s->target.clear();
-            s->fn.reset();
             return;
         }
         if (is_attached(s->kind)) {   // B5e1
             auto u = w_.attached(*s);
             if (!u) std::terminate();   // out of memory
             s->item = StmtH{u->idl_map_.borrow(), w_.document()};
-            s->name.clear();
-            s->schema.clear();
-            s->name_pos = {};
-            s->or_replace = s->cascade = s->if_exists = false;
-            s->column.clear();
-            s->target.clear();
-            s->alter_op.clear();
-            s->object_kind.clear();
-            s->names.clear();
-            s->table.clear();
-            s->table_schema.clear();
-            s->values.clear();
-            s->fn_refs.clear();
-            s->trig.reset();
-            s->policy.reset();
             return;
         }
         if (is_type_def(s->kind)) {   // B5d
             auto u = w_.type_def(*s);
             if (!u) std::terminate();   // out of memory
             s->item = StmtH{u->idl_map_.borrow(), w_.document()};
-            s->name.clear();
-            s->schema.clear();
-            s->name_pos = {};
-            s->object_kind.clear();
-            s->values.clear();
-            s->columns.clear();
-            s->checks.clear();
-            s->type_pos = {};
-            s->alter_op.clear();
-            s->cascade = s->if_exists = s->if_not_exists = s->not_valid = s->concurrently = false;
-            s->target.clear();
-            s->column.clear();
-            s->names.clear();
-            s->schemas.clear();
             return;
         }
         if (is_grant(s->kind)) {   // B5c
             auto u = w_.grant(*s);
             if (!u) std::terminate();   // out of memory
             s->item = StmtH{u->idl_map_.borrow(), w_.document()};
-            s->name.clear();
-            s->name_pos = {};
-            s->names.clear();
-            s->schemas.clear();
-            s->values.clear();
-            s->target.clear();
-            s->alter_op.clear();
-            s->cascade = s->if_exists = s->grant_option = false;
-            s->object_kind.clear();
-            s->role_opts.clear();
-            s->privs.clear();
-            s->fn_refs.clear();
             return;
         }
         if (is_named(s->kind)) {   // B5b
             auto u = w_.named(*s);
             if (!u) std::terminate();   // out of memory
             s->item = StmtH{u->idl_map_.borrow(), w_.document()};
-            s->name.clear();
-            s->schema.clear();
-            s->name_pos = {};
-            s->names.clear();
-            s->schemas.clear();
-            s->if_exists = s->if_not_exists = s->cascade = s->concurrently = s->matview = s->temp = s->no_data = false;
-            s->object_kind.clear();
-            s->target.clear();
-            s->alter_op.clear();
-            s->values.clear();
-            s->table_schema.clear();
-            s->table.clear();
-            s->cols.clear();
-            s->reloptions.clear();
-            s->reloptions_pos = {};
-            s->option_pos.clear();
-            s->option_kinds.clear();
-            s->part_child_schema.clear();
-            s->part_child.clear();
-            s->seq.clear();
-            s->db_opts.clear();
             return;
         }
         if (!(s->kind == SK::insert || s->kind == SK::update || s->kind == SK::delete_ || s->kind == SK::merge)) return;
         auto m = w_.dml(*s);
-        if (!m) return;
+        if (!m) {   // B6b: none in the corpus (B4b's law)
+            lowering_error("XX000", "the statement's L2 form could not be written", s->pos);
+            return;
+        }
         s->item = StmtH{m->idl_map().borrow(), w_.document()};
-        s->schema.clear();
-        s->name.clear();
-        s->name_pos = {};
-        s->alias.clear();
-        s->only = false;
-        s->cols.clear();
-        s->col_pos.clear();
-        s->col_fields.clear();
-        s->col_subs.clear();
-        s->query = nullptr;
-        s->overriding = 0;
-        s->sets.clear();
-        s->set_pos.clear();
-        s->from.clear();
-        s->where = ExprH();
-        s->on_conflict.reset();
-        s->returning.clear();
-        s->merge_whens.clear();
-        s->with.clear();
-        s->with_recursive = false;
+        s->query = nullptr;   // (the statement's: its source is the item's)
     }
 
     // B3d3: a statement's query as an L2 item of the statement's document (L2 on and
@@ -1047,7 +899,7 @@ private:
 
     // G10: WITH (storage parameters): (name, value as PostgreSQL's
     // reloptions show it: a string's value, a number's text, a word lowercased).
-    void rel_options(Stmt& s, AnyVal list)
+    void rel_options(Draft& s, AnyVal list)
     {
         if (list.is_null()) return;
         s.reloptions_pos = pos(list);
@@ -1867,7 +1719,7 @@ private:
             const AnyVal body = get(c, T::QUERY);
             const auto k = code_of(body);
             Cte x{ident(get(c, T::NAME)), names(get(c, T::COLS)), nullptr, nullptr, pos(c)};
-            if (k == T::INSERT || k == T::UPDATE || k == T::DELETE || k == T::MERGE) x.dml = stmt(body);
+            if (k == T::INSERT || k == T::UPDATE || k == T::DELETE || k == T::MERGE) x.dml = std::static_pointer_cast<Draft>(stmt(body));   // (a draft: make()'s)
             else x.query = query(body);
             r.push_back(std::move(x));
         }
@@ -2044,7 +1896,7 @@ private:
         return {std::string{}, ident(n)};
     }
 
-    void qnames(AnyVal list, Stmt& s)
+    void qnames(AnyVal list, Draft& s)
     {
         for (AnyVal i: items_of(list)) {
             auto [sch, nm] = qname(i);
@@ -2078,7 +1930,7 @@ private:
     // M4 B4e: COPY written as an L2 item of the statement's document (lib/ir/l3.logos's
     // Copy, CopyRef's), held as Stmt::item; its statement (COPY (query) TO) the Stmt's
     // `inner` (B6's).
-    StmtP copy_stmt(AnyVal n)
+    DraftP copy_stmt(AnyVal n)
     {
         auto s = make(SK::copy, n);
         struct Opt {
@@ -2239,9 +2091,9 @@ private:
     }
 
     // An ALTER TABLE's action (T-h; G2: one of several).
-    void alter_action(Stmt& st, AnyVal a)
+    void alter_action(Draft& st, AnyVal a)
     {
-        Stmt* s = &st;
+        Draft* s = &st;
         switch (code_of(a)) {
             case T::ALTER_PARTITION: {
                 // P1d (E3): ATTACH PARTITION name FOR VALUES ... | DETACH PARTITION name [CONCURRENTLY | FINALIZE].
@@ -2431,16 +2283,16 @@ private:
         }
     }
 
-    StmtP make(SK kind, AnyVal n)
+    DraftP make(SK kind, AnyVal n)
     {
-        auto s = std::make_shared<Stmt>();
+        auto s = std::make_shared<Draft>();
         s->kind = kind;
         s->pos = pos(n);
         s->text = std::string(text(n));
         return s;
     }
 
-    StmtP stmt(AnyVal n)
+    DraftP stmt(AnyVal n)
     {
         switch (code_of(n)) {
         case T::EXPLAIN: {
@@ -2578,7 +2430,7 @@ private:
                     }
                     if (has(o, T::WITH)) {
                         // R2: its parameters, as reloptions are lowered.
-                        Stmt params;
+                        Draft params;
                         rel_options(params, get(o, T::WITH));
                         s->opclass_params.resize(s->opclasses.size() + 1);
                         s->opclass_params.back() = std::move(params.reloptions);
@@ -2755,7 +2607,7 @@ private:
         }
         case T::ALTER_TYPE_ATTR: {
             // H-R3: the first command the statement's, the rest in `more`.
-            std::shared_ptr<Stmt> first;
+            DraftP first;
             if (has(n, T::OP)) {   // RENAME ATTRIBUTE
                 auto s = make(SK::alter_type, n);
                 s->name_pos = pos(get(n, T::NAME));
@@ -3377,8 +3229,9 @@ private:
                 }
                 if (has(n, T::VALUE)) {
                     s->alter_op = "set";
-                    s->inner = stmt(get(n, T::VALUE));
-                    if (!s->inner->target.empty()) lowering_error("42601", "syntax error at or near \"IN\"", pos(get(n, T::VALUE)));
+                    auto inner = stmt(get(n, T::VALUE));
+                    if (!inner->target.empty()) lowering_error("42601", "syntax error at or near \"IN\"", pos(get(n, T::VALUE)));
+                    s->inner = std::move(inner);
                     return s;
                 }
                 s->alter_op = "options";
@@ -4473,7 +4326,7 @@ private:
         return c;
     }
 
-    StmtP create_table(AnyVal n)
+    DraftP create_table(AnyVal n)
     {
         auto s = make(SK::create_table, n);
         std::tie(s->schema, s->name) = qname(get(n, T::NAME));

@@ -1587,8 +1587,7 @@ Expected<void> creation_checks(Prepared& p)
     // B5b, B5g1, B5g2: TEMP the item's.
     const bool temp = s.kind == SK::create_sequence ? NamedRef(s).temp()
                       : s.kind == SK::create_view   ? ViewRef(s).temp()
-                      : s.kind == SK::create_table  ? CreateTableRef(s).temp()
-                                                    : s.temp;
+                      : s.kind == SK::create_table  && CreateTableRef(s).temp();
     auto in_schema = [&](const std::string& schema, ast::Pos at) -> Expected<void> {
         if (temp || SessionCatalog::is_temp_schema(schema)) {
             if (has(db_rid(st.catalog().database_oid()), 'd', priv::temp)) return {};

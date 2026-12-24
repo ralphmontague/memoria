@@ -950,13 +950,15 @@ private:
     const std::shared_ptr<const void>* doc_;   // the statement's item's: its expressions keep it
 };
 
+
 // B5g3: an ALTER TABLE action with its fields read from its item, the item dropped: for the
 // code that changes an action (a constraint's name chosen); L2Writer's seal_alter writes
 // it again. Its expressions keep the item's document.
-inline ast::Stmt alter_unsealed(const ast::Stmt& s)
+inline ast::Draft alter_unsealed(const ast::Stmt& s)
 {
     const AlterRef a(s);
-    ast::Stmt r = s;
+    ast::Draft r;
+    static_cast<ast::Stmt&>(r) = s;
     r.item = {};
     r.name = a.name();
     r.schema = a.schema();

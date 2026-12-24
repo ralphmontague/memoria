@@ -153,10 +153,17 @@ using Whens = RefList<ast::MergeWhen, WhenRef>;
 class DmlRef {
 public:
     DmlRef() = default;
-    // implicit: a statement's (B4d: its L2 item when it has one)
-    DmlRef(const ast::Stmt& s) noexcept
+    // implicit: a statement's, its L2 item (B6b: every DML statement has one; the parse's
+    // seal and the makers' writers make it)
+    DmlRef(const ast::Stmt& s) noexcept: m_(s.item.m)
     {
-        if (s.item) [[likely]] m_ = s.item.m;
+        assert((s.item || !(s.kind == ast::SK::insert || s.kind == ast::SK::update || s.kind == ast::SK::delete_ || s.kind == ast::SK::merge))
+               && "a DML statement without its item: a draft's reading takes the draft");
+    }
+    // implicit: a draft's (B6b: a maker's statement before it is written, the writer's input)
+    DmlRef(const ast::Draft& s) noexcept
+    {
+        if (s.item) m_ = s.item.m;
         else s_ = &s;
     }
     static DmlRef of_l2(l2::Map m) noexcept
@@ -224,7 +231,7 @@ public:
 
 private:
 
-    const ast::Stmt* s_{};
+    const ast::Draft* s_{};
     l2::Map m_{};
 };
 
@@ -241,7 +248,7 @@ inline DmlRef CteRef::stmt() const noexcept
 // expressions the handles they are (an L2 node's over `doc`; none: borrowed, the statement
 // keeps its document); an AST statement's queries, ranges and WITH statements aliased,
 // owning nothing.
-inline std::shared_ptr<ast::Stmt> dml_value(DmlRef s, const std::shared_ptr<const void>& doc = nullptr);
+inline std::shared_ptr<ast::Draft> dml_value(DmlRef s, const std::shared_ptr<const void>& doc = nullptr);
 
 // M4 B4e: a COPY option as written, PostgreSQL's DefElem (lib/ir/l3.logos's CopyOption):
 // its name lower-cased (the old syntax's as gram.y names it: format, delimiter,
@@ -421,9 +428,9 @@ inline ast::Cte cte_value(CteRef c, const std::shared_ptr<const void>& doc = nul
     return r;
 }
 
-inline std::shared_ptr<ast::Stmt> dml_value(DmlRef s, const std::shared_ptr<const void>& doc)
+inline std::shared_ptr<ast::Draft> dml_value(DmlRef s, const std::shared_ptr<const void>& doc)
 {
-    auto r = std::make_shared<ast::Stmt>();
+    auto r = std::make_shared<ast::Draft>();
     r->kind = s.kind();
     r->pos = s.pos();
     r->schema = s.schema();

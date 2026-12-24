@@ -434,9 +434,8 @@ Expected<void> pattern_opclass_ok(std::string_view opclass, SqlType type)
     return sql_error("0A000", std::format("nondeterministic collations are not supported for operator class \"{}\"", opclass));
 }
 
-const std::vector<std::string>* key_include(const Stmt& s, size_t k)
+const std::vector<std::string>* key_include(const Draft& s, size_t k)   // (a draft's: B6b)
 {
-    assert(!s.item && "key_include of an L2 item: pass its reader's key_includes()");   // B5g3
     return k < s.key_includes.size() && !s.key_includes[k].empty() ? &s.key_includes[k] : nullptr;
 }
 const std::vector<std::string>* key_include(const std::vector<std::vector<std::string>>& includes, size_t k)   // B5g2

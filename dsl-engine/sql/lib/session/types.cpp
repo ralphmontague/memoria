@@ -1411,7 +1411,7 @@ Expected<void> add_table_constraint(Prepared& p, const std::string& key, Ctx& ct
     auto t = st.catalog().table(key);
     // B5g3: its fields to change (the key's or the check's name, its text), then its item
     // written again (seal_alter).
-    auto a = std::make_shared<Stmt>(alter_unsealed(s));
+    auto a = std::make_shared<Draft>(alter_unsealed(s));
     std::string name;
     if (!a->unique_keys.empty()) {
         if (a->unique_keys.size() != 1 || !a->checks.empty()) return sql_error("42601", "ADD CONSTRAINT adds one constraint");
@@ -1454,9 +1454,9 @@ Expected<void> add_table_constraint(Prepared& p, const std::string& key, Ctx& ct
     a->alter_text = std::format("ALTER TABLE {} ADD CONSTRAINT {} {}{}", sql_ident(t->name), sql_ident(name), ar.constraint_text(),
                                 ar.not_valid() ? " NOT VALID" : "");
     const bool adds_key = !a->unique_keys.empty(), adds_pk = a->has_pk;
-    seal_alter(*a);
+    const StmtP sealed = seal_alter(*a);
     auto nt = std::make_shared<Table>(*t);
-    LOGOS_TRY_VOID(apply_alter(*nt, *a, &st.catalog()));
+    LOGOS_TRY_VOID(apply_alter(*nt, *sealed, &st.catalog()));
     unqualify_checks(*nt);
     if (adds_key && t->part_spec) {   // P1b: the partition keys' columns in the key
         const auto& u = adds_pk ? nt->uniques.front() : nt->uniques.back();

@@ -828,7 +828,7 @@ struct Cte {
     QueryP query;
     // G6 (docs/sql-pg-gaps-design.md): a data-modifying statement's (INSERT,
     // UPDATE, DELETE; `query` none): its RETURNING's rows.
-    std::shared_ptr<struct Stmt> dml;
+    std::shared_ptr<struct Draft> dml;   // (B6b: a draft, the writer's input)
     Pos pos{};
     // M4 B2c4c: a nested one read from L2 (an error, the binder's): its statement not held.
     bool modifies{};
@@ -1157,6 +1157,9 @@ struct StmtH {
 
 namespace memoria::sql::ast {
 
+// M4 B6b: a parsed statement: its kind, text, place, its item (the families' fields, read
+// by their readers: stmt_ref.hpp, dml_ref.hpp), its query and its statements until B6c,
+// B6d. The parse fills a Draft (below) and seals it into one.
 struct Stmt {
     SK kind{};
     Pos pos{};
@@ -1165,6 +1168,23 @@ struct Stmt {
     // their notices' messages, given at each run.
     std::vector<std::string> truncated;
     QueryH query;                  // select, create view, insert's source, create table ... as (B3d2: an AST or an L2 query)
+    // G2: an ALTER TABLE's actions after its first, each a statement of its
+    // own; the action's text in the table's SQL (empty: `text`).
+    std::vector<std::shared_ptr<Stmt>> more;
+    // M4 B5e2: a function's BEGIN ATOMIC statements (its definition's, the Routine item's,
+    // has them; RoutineRef::fn() reads them from here until B6).
+    std::vector<std::shared_ptr<Stmt>> atomic;
+    std::shared_ptr<Stmt> inner;         // PREPARE's statement
+    // Its item (B4d-B5g3): its family's form, the parse's or a maker's, read by its reader.
+    StmtH item;
+};
+
+using StmtP = std::shared_ptr<Stmt>;
+
+// M4 B6b (docs/sql-binder-writ-design.md): a statement as the parse fills it, its families'
+// fields (the writers' input); its seal makes the statement (ast.hpp's Stmt), the fields in
+// its item. Nothing past the seal names a draft.
+struct Draft: Stmt {
     std::string schema;            // name's schema (empty: by the search path)
     std::string name;              // table, index or view
     std::string table_schema;      // create index's table's schema
@@ -1269,12 +1289,6 @@ struct Stmt {
     std::string exec_name;
     std::vector<std::pair<std::string, ExprH>> sets;
     std::vector<Pos> set_pos;            // UPDATE's SET items' names' positions
-    // G2: an ALTER TABLE's actions after its first, each a statement of its
-    // own; the action's text in the table's SQL (empty: `text`).
-    std::vector<std::shared_ptr<Stmt>> more;
-    // M4 B5e2: a function's BEGIN ATOMIC statements (its definition's, the Routine item's,
-    // has them; RoutineRef::fn() reads them from here until B6).
-    std::vector<std::shared_ptr<Stmt>> atomic;
     std::string alter_text;
     std::string constraint_text;   // ADD CONSTRAINT's constraint as written (G2)
     bool not_valid{};              // ADD CONSTRAINT ... NOT VALID (a CHECK's, G2)
@@ -1288,7 +1302,6 @@ struct Stmt {
     std::vector<SelectItem> returning;   // INSERT's, UPDATE's, DELETE's
     CursorDef cursor;                    // DECLARE's
     FetchDef fetch;                      // FETCH's, MOVE's
-    std::shared_ptr<Stmt> inner;         // PREPARE's statement
     std::vector<TypeName> types;         // PREPARE's parameters' types
     std::vector<ExprH> args;             // EXECUTE's parameters
     std::vector<DbOpt> db_opts;   // CREATE DATABASE's
@@ -1308,15 +1321,11 @@ struct Stmt {
     std::vector<Cte> with;
     bool with_recursive{};
     std::vector<MergeWhen> merge_whens;
-    // M4 B4d: INSERT's, UPDATE's, DELETE's, MERGE's L2 item (the parse's, a maker's): the
-    // DML fields above are then none (DmlRef reads it). B4e: COPY's (CopyRef), always.
-    StmtH item;
     std::vector<RoleOpt> role_opts;      // G7
     std::vector<PrivSpec> privs;         // G7b: GRANT's, REVOKE's
     bool grant_option{};
 };
-
-using StmtP = std::shared_ptr<Stmt>;
+using DraftP = std::shared_ptr<Draft>;
 
 }
 

@@ -750,4 +750,8 @@ TEST_CASE("sql pg compat: CREATE SCHEMA's elements", "[sql][pgcompat][schema]")
     CHECK(s2 == "0A000");
     CHECK(has(m2, "CREATE SCHEMA IF NOT EXISTS cannot include schema elements"));
     CHECK(error_of(db, "CREATE SCHEMA se4 DROP TRIGGER x ON y").first == "42601");
+    // M4 B6b: a trigger's table in another schema: 42P15 too (its schema the item's).
+    auto [s5, m5] = error_of(db, "CREATE SCHEMA se5 CREATE TRIGGER tr BEFORE INSERT ON public.x FOR EACH ROW EXECUTE FUNCTION f()");
+    CHECK(s5 == "42P15");
+    CHECK(has(m5, "CREATE specifies a schema (public) different from the one being created (se5)"));
 }

@@ -125,14 +125,13 @@ Expected<void> schema_elements_run(Prepared& p, Ctx& ctx, const std::string& sch
                 std::string at(xt.schema());
                 LOGOS_TRY_VOID(place(at, xt.temp()));
                 for (const auto& d: xt.fkeys()) {
-                    auto a = std::make_shared<Stmt>();
+                    auto a = std::make_shared<Draft>();
                     a->kind = SK::alter_table;
                     a->alter_op = "add_constraint";
                     a->schema = at;
                     a->name = std::string(xt.name());
                     a->fkeys = {d};
-                    seal_alter(*a);   // B5g3
-                    by_kind[6].push_back(a);
+                    by_kind[6].push_back(seal_alter(*a));   // B5g3
                 }
                 by_kind[1].push_back(x);
                 break;
@@ -150,7 +149,12 @@ Expected<void> schema_elements_run(Prepared& p, Ctx& ctx, const std::string& sch
                 by_kind[3].push_back(x);
                 break;
             }
-            case SK::create_trigger: { LOGOS_TRY_VOID(place(x->schema, false)); by_kind[4].push_back(x); break; }
+            case SK::create_trigger: {   // B6b: the item's (B5e1 read the AST's, none since)
+                std::string at(AttachedRef(*x).schema());
+                LOGOS_TRY_VOID(place(at, false));
+                by_kind[4].push_back(x);
+                break;
+            }
             default: by_kind[5].push_back(x); break;
         }
     }

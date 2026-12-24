@@ -231,9 +231,9 @@ public:
     NameRefs cols() const noexcept { return c_ ? NameRefs(c_->cols) : NameRefs(l2::seq(m_, 2)); }
     QueryRef query() const noexcept;
     // G6's: the AST's until B4 (an L2 WITH query has none).
-    const std::shared_ptr<ast::Stmt>& dml() const noexcept
+    const std::shared_ptr<ast::Draft>& dml() const noexcept
     {
-        static const std::shared_ptr<ast::Stmt> none;
+        static const std::shared_ptr<ast::Draft> none;
         return c_ ? c_->dml : none;
     }
     // B4b: its statement read as DML (dml_ref.hpp's); none for a query.

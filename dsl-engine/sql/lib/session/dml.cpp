@@ -452,7 +452,8 @@ Expected<void> prepare_ctes(Prepared& p, std::vector<CteRef> with, bool recursiv
         p.cte_writes = true;
         auto np = std::make_shared<Prepared>();
         np->engine = p.engine;
-        np->stmt = with[i].dml() ? with[i].dml() : dml_stmt(stmt, doc);
+        // B6b: a parse's draft written (a MERGE's join, a draft of an item, is skipped above)
+        np->stmt = with[i].dml() ? written(with[i].dml()) : dml_stmt(stmt, doc);
         np->text = p.text;
         np->declared = p.param_types;
         np->param_types = p.param_types;
@@ -1894,13 +1895,14 @@ Expected<std::shared_ptr<Table>> instead_target(Storage& st, std::string_view ke
 }
 
 // M4 B4d: a statement a maker made (a writer's input) written by a deep writer: a document
-// of its own, its borrowed operands copied; kept as it is when L2 does not hold it.
-StmtP written(StmtP s)
+// of its own, its borrowed operands copied. B6b: L2 holds every statement a maker makes (a
+// statement without its item is not read): one it does not is a programming error.
+StmtP written(DraftP s)
 {
     auto w = L2Writer::deep(L2Writer::fresh(1024));
     if (!w.document()) std::terminate();   // out of memory
     auto m = w.dml(*s);
-    if (!m) return s;
+    if (!m) std::terminate();   // (see above)
     auto r = std::make_shared<Stmt>();
     r->kind = s->kind;
     r->pos = s->pos;
@@ -1954,10 +1956,10 @@ Expected<void> run_insert(Prepared& p, Ctx& ctx)
             conflict_set_cols.push_back(i);
             n = t->cols[size_t(m[0])].name;
         }
-        conflict_stmt = dml_value(s);
-        conflict_stmt->on_conflict = std::move(oc);
-        if (conflict_stmt->alias.empty()) conflict_stmt->alias = shape.name;
-        conflict_stmt = written(std::move(conflict_stmt));
+        auto d = dml_value(s);
+        d->on_conflict = std::move(oc);
+        if (d->alias.empty()) d->alias = shape.name;
+        conflict_stmt = written(std::move(d));
     }
     const DmlRef cs = conflict_stmt ? DmlRef(*conflict_stmt) : s;   // ON CONFLICT's
     if (t->matview()) return no_matview_change(*t);   // G11
@@ -3573,7 +3575,8 @@ Expected<void> run_merge(Prepared& p, Ctx& ctx)
     p.merge_with = ctes_of(s.with());
     p.merge_join = ast::Cte{};
     p.merge_join.name = "\x01merge";
-    p.merge_join.dml = p.stmt;
+    p.merge_join.dml = std::make_shared<Draft>();   // B6b: a draft of the statement's item only
+    static_cast<Stmt&>(*p.merge_join.dml) = *p.stmt;
     p.merge_join.pos = at;
     p.merge_with.push_back(CteRef(p.merge_join));
     LOGOS_TRY_VOID(prepare_ctes(p, p.merge_with, s.with_recursive(), p.stmt->item.doc));
@@ -3749,7 +3752,7 @@ Expected<void> run_merge(Prepared& p, Ctx& ctx)
         for (size_t k = 0; k < s.merge_whens().size(); k++) {
             const WhenRef w = s.merge_whens()[k];
             if (w.action() == 'n' || (w.action() == 'i') != (pass == 1)) continue;
-            auto ns = std::make_shared<ast::Stmt>();
+            auto ns = std::make_shared<ast::Draft>();
             ns->pos = at;
             ns->schema = s.schema();
             ns->name = s.name();

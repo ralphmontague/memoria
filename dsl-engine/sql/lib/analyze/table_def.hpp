@@ -26,6 +26,7 @@ namespace memoria::sql {
 
 using ast::Stmt;
 using ast::StmtP;
+using ast::Draft;
 
 namespace ddl_impl {
 
@@ -82,7 +83,7 @@ std::string include_sql(const std::vector<std::string>& names);
 std::string include_sql(const Table& t, const std::vector<int>& cols);
 namespace ddl_impl {
 
-const std::vector<std::string>* key_include(const Stmt& s, size_t k);
+const std::vector<std::string>* key_include(const Draft& s, size_t k);
 const std::vector<std::string>* key_include(const std::vector<std::vector<std::string>>& includes, size_t k);   // B5g2
 template <typename Taken>
 Expected<UniqueKey> table_key(Table& t, std::string_view table, const std::vector<std::string>& cols, bool pk,

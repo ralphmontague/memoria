@@ -759,7 +759,7 @@ public:
 
     // M4 B5a: a session's small statement as written (is_utility's kinds): the AST's fields
     // of the Utility form, those it has.
-    std::optional<l2w::Utility> utility(const ast::Stmt& s)
+    std::optional<l2w::Utility> utility(const ast::Draft& s)
     {
         logos::writ::WritCtr& d = doc_->ctr;
         L2_LET(x, l2w::Utility::make(d));
@@ -884,7 +884,7 @@ public:
     }
 
     // M4 B5d: a type's or a domain's statement as written (is_type_def's kinds).
-    std::optional<l2w::TypeDef> type_def(const ast::Stmt& s)
+    std::optional<l2w::TypeDef> type_def(const ast::Draft& s)
     {
         logos::writ::WritCtr& d = doc_->ctr;
         L2_LET(x, l2w::TypeDef::make(d));
@@ -931,7 +931,7 @@ public:
 
     // M4 B5b: a statement on objects by name as written (is_named's kinds): the AST's fields
     // of the Named form, those it has.
-    std::optional<l2w::Named> named(const ast::Stmt& s)
+    std::optional<l2w::Named> named(const ast::Draft& s)
     {
         logos::writ::WritCtr& d = doc_->ctr;
         L2_LET(x, l2w::Named::make(d));
@@ -1047,7 +1047,7 @@ public:
     }
 
     // M4 B5c: a role's or a grant's statement as written (is_grant's kinds).
-    std::optional<l2w::Grant> grant(const ast::Stmt& s)
+    std::optional<l2w::Grant> grant(const ast::Draft& s)
     {
         logos::writ::WritCtr& d = doc_->ctr;
         L2_LET(x, l2w::Grant::make(d));
@@ -1207,7 +1207,7 @@ public:
     }
 
     // M4 B5g3: an ALTER TABLE's action as written (its `more`, the other actions, not).
-    std::optional<l2w::AlterStmt> alter_stmt(const ast::Stmt& s)
+    std::optional<l2w::AlterStmt> alter_stmt(const ast::Draft& s)
     {
         logos::writ::WritCtr& d = doc_->ctr;
         L2_LET(x, l2w::AlterStmt::make(d));
@@ -1294,7 +1294,7 @@ public:
 
     // M4 B5g2: CREATE TABLE as written (its AS, PARTITION OF, MATERIALIZED VIEW forms), its
     // query not (the Stmt's).
-    std::optional<l2w::TableStmt> table_stmt(const ast::Stmt& s)
+    std::optional<l2w::TableStmt> table_stmt(const ast::Draft& s)
     {
         logos::writ::WritCtr& d = doc_->ctr;
         L2_LET(x, l2w::TableStmt::make(d));
@@ -1393,7 +1393,7 @@ public:
     }
 
     // M4 B5g1: CREATE VIEW as written, its query not (the Stmt's).
-    std::optional<l2w::ViewStmt> view_stmt(const ast::Stmt& s)
+    std::optional<l2w::ViewStmt> view_stmt(const ast::Draft& s)
     {
         logos::writ::WritCtr& d = doc_->ctr;
         L2_LET(x, l2w::ViewStmt::make(d));
@@ -1424,7 +1424,7 @@ public:
     }
 
     // M4 B5f: CREATE INDEX as written.
-    std::optional<l2w::IndexStmt> index_stmt(const ast::Stmt& s)
+    std::optional<l2w::IndexStmt> index_stmt(const ast::Draft& s)
     {
         logos::writ::WritCtr& d = doc_->ctr;
         L2_LET(x, l2w::IndexStmt::make(d));
@@ -1515,7 +1515,7 @@ public:
 
     // M4 B5e2: a function's or a procedure's statement as written (is_routine's); BEGIN
     // ATOMIC's statements not (the Stmt's `atomic`).
-    std::optional<l2w::Routine> routine(const ast::Stmt& s)
+    std::optional<l2w::Routine> routine(const ast::Draft& s)
     {
         logos::writ::WritCtr& d = doc_->ctr;
         L2_LET(x, l2w::Routine::make(d));
@@ -1613,7 +1613,7 @@ public:
     }
 
     // M4 B5e1: a trigger's, a policy's or a COMMENT's statement as written (is_attached's).
-    std::optional<l2w::Attached> attached(const ast::Stmt& s)
+    std::optional<l2w::Attached> attached(const ast::Draft& s)
     {
         logos::writ::WritCtr& d = doc_->ctr;
         L2_LET(x, l2w::Attached::make(d));
@@ -1718,7 +1718,13 @@ public:
 
     // A DML statement as written; none for another kind. (B4d: one written already is
     // copied, a writer's input of its reading.)
+    // B6b: a statement's item copied (a writer's input of its reading).
     std::optional<l2w::Dml> dml(const ast::Stmt& s)
+    {
+        if (!s.item) return std::nullopt;   // (not a DML statement: none has no item)
+        return dml(*dml_value(DmlRef(s)));
+    }
+    std::optional<l2w::Dml> dml(const ast::Draft& s)
     {
         if (s.item) return dml(*dml_value(DmlRef(s)));
         logos::writ::WritCtr& d = doc_->ctr;
@@ -2071,7 +2077,7 @@ inline ExprH make_node(ast::Expr&& e)
 }
 
 // M4 B5g3: an ALTER TABLE action's AST fields, its item made (the parse's seal, seal_alter).
-inline void clear_alter_fields(ast::Stmt& s)
+inline void clear_alter_fields(ast::Draft& s)
 {
     s.name.clear();
     s.schema.clear();
@@ -2101,14 +2107,15 @@ inline void clear_alter_fields(ast::Stmt& s)
 
 // M4 B5g3: an ALTER TABLE action made or changed by the engine (alter_unsealed's) written
 // as its item, in a document of its own.
-inline void seal_alter(ast::Stmt& s)
+inline ast::StmtP seal_alter(const ast::Draft& d)
 {
     L2Writer w;
     w.exchange(L2Writer::fresh(512));
-    auto u = w.alter_stmt(s);
+    auto u = w.alter_stmt(d);
     if (!u) std::terminate();   // out of memory
-    s.item = StmtH{u->idl_map_.borrow(), w.document()};
-    clear_alter_fields(s);
+    auto r = std::make_shared<ast::Stmt>(static_cast<const ast::Stmt&>(d));
+    r->item = StmtH{u->idl_map_.borrow(), w.document()};
+    return r;
 }
 
 }   // namespace memoria::sql

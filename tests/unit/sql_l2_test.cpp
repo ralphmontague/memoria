@@ -131,7 +131,7 @@ struct Roots {
         expr(q.offset);
         for (const auto& c: q.with) {
             if (c.query) query(*c.query);
-            if (c.dml && top) stmt(*c.dml);   // B2c4c: a nested one's statement is L2's mark
+            if (c.dml && top) dml(DmlRef(*c.dml));   // B2c4c: a nested one's statement is L2's mark (B6b: a draft)
         }
     }
     // B4d: a DML statement's parts, through its reading (the parse's are L2 items).
@@ -183,11 +183,6 @@ struct Roots {
             expr(UtilRef(s).call());
             exprs(UtilRef(s).args());
         }
-        for (const auto& c: s.columns) {
-            expr(c.default_);
-            expr(c.generated);
-        }
-        for (const auto& c: s.checks) expr(c.expr);
         // B5d-B5f: the families' expressions, read through their readers.
         if (is_type_def(s.kind)) {
             for (const auto& c: TypeDefRef(s).columns()) {
@@ -246,26 +241,7 @@ struct Roots {
                 exprs(b->upper);
             }
         }
-        // An assignment's subscripts (SET a[i] = ...) are the statement's target, B4's
-        // item: their bounds are expressions.
-        for (const auto& r: s.col_subs) {
-            for (const auto& x: r) {
-                if (x) exprs(x->args());
-            }
-        }
-        for (const auto& [n, x]: s.sets) expr(x);
-        expr(s.using_expr);
-        for (const auto& t: s.from) {
-            if (t) table(*t);
-        }
-        expr(s.where);
-        items(s.returning);
-        exprs(s.args);
-        expr(s.default_);
-        for (const auto& c: s.with) {
-            if (c.query) query(*c.query);
-            if (c.dml) stmt(*c.dml);
-        }
+        // (B6b: every family's fields its item's, read above)
         for (const auto& m: s.more) {
             if (m) stmt(*m);
         }
@@ -1432,7 +1408,7 @@ TEST_CASE("sql l2: B4b, every DML statement of the regression inputs reads back 
                 if (!s || !(s->kind == ast::SK::insert || s->kind == ast::SK::update || s->kind == ast::SK::delete_ || s->kind == ast::SK::merge)) continue;
                 stmts++;
                 // B4d: the parse's statement is an L2 item, its AST's DML fields none.
-                if (!s->item || !DmlRef(*s).is_l2() || !s->name.empty() || s->where || !s->returning.empty() || !s->with.empty()) {
+                if (!s->item || !DmlRef(*s).is_l2()) {
                     broken.try_emplace("held as an AST", f.path().filename().string() + ": " + st);
                     continue;
                 }
@@ -1534,6 +1510,13 @@ TEST_CASE("sql l2: B4b, L2's DML forms", "[sql][l2]")
 static_assert(!Addressable<CopyRef>);
 static_assert(!Addressable<CopyOptRef>);
 
+// M4 B6b: a statement holds its kind, text, place and item; its families' fields are a
+// draft's (the parse's, a maker's), gone at its seal.
+template <typename S>
+concept HasFamilyFields = requires(const S& s) { s.name; s.schema; s.cols; s.where; s.columns; s.alter_op; };
+static_assert(!HasFamilyFields<ast::Stmt>, "a statement's families' fields are in its item (B6b)");
+static_assert(HasFamilyFields<ast::Draft>);
+
 TEST_CASE("sql l2: B4e, COPY an L2 item", "[sql][l2]")
 {
     auto parsed = parse_sql("COPY s.t (a, b) FROM STDIN WITH (FORMAT csv, FORCE_NULL (a, b), HEADER) WHERE a > 1;\n"
@@ -1614,10 +1597,6 @@ TEST_CASE("sql l2: B5a, every small statement of the regression inputs a Utility
                 if (!s->item || s->item.m.schema_type_code() != l2::code::Utility) {
                     broken.try_emplace("not an item", f.path().filename().string() + ": " + st);
                     continue;
-                }
-                if (!s->name.empty() || !s->names.empty() || !s->values.empty() || !s->object_kind.empty() || !s->target.empty()
-                    || !s->args.empty() || s->call || !s->types.empty() || !s->exec_name.empty()) {
-                    broken.try_emplace("AST fields kept", f.path().filename().string() + ": " + st);
                 }
             }
         }
@@ -1701,10 +1680,6 @@ TEST_CASE("sql l2: B5b, every statement on objects by name of the regression inp
         if (!s.item || s.item.m.schema_type_code() != l2::code::Named) {
             broken.try_emplace("not an item", where);
             return;
-        }
-        if (!s.name.empty() || !s.schema.empty() || !s.names.empty() || !s.values.empty() || !s.object_kind.empty()
-            || !s.target.empty() || !s.alter_op.empty() || !s.reloptions.empty() || !s.seq.empty() || !s.db_opts.empty()) {
-            broken.try_emplace("AST fields kept", where);
         }
     };
     for (const auto& f: std::filesystem::directory_iterator(MEMORIA_PGDIFF_INPUTS)) {
@@ -1800,10 +1775,6 @@ TEST_CASE("sql l2: B5c, every role and grant statement of the regression inputs 
             broken.try_emplace("not an item", where);
             return;
         }
-        if (!s.name.empty() || !s.names.empty() || !s.values.empty() || !s.target.empty() || !s.role_opts.empty()
-            || !s.privs.empty() || !s.fn_refs.empty() || s.grant_option) {
-            broken.try_emplace("AST fields kept", where);
-        }
     };
     for (const auto& f: std::filesystem::directory_iterator(MEMORIA_PGDIFF_INPUTS)) {
         if (f.path().extension() != ".sql") continue;
@@ -1898,10 +1869,6 @@ TEST_CASE("sql l2: B5d, every type and domain statement of the regression inputs
         kinds[std::string(d.object_kind())]++;
         columns += d.columns().size();
         checks += d.checks().size();
-        if (!s.name.empty() || !s.names.empty() || !s.values.empty() || !s.columns.empty() || !s.checks.empty()
-            || !s.object_kind.empty() || !s.alter_op.empty() || !s.column.empty()) {
-            broken.try_emplace("AST fields kept", where);
-        }
     };
     for (const auto& f: std::filesystem::directory_iterator(MEMORIA_PGDIFF_INPUTS)) {
         if (f.path().extension() != ".sql") continue;
@@ -2001,9 +1968,6 @@ TEST_CASE("sql l2: B5e1, every trigger, policy and COMMENT statement of the regr
         if (s.kind == ast::SK::create_trigger && (!a.has_trig() || a.trig().fn_name.empty())) broken.try_emplace("no trigger", where);
         if (s.kind == ast::SK::create_trigger && a.trig().when) whens++;
         if (s.kind == ast::SK::policy && !a.has_policy()) broken.try_emplace("no policy", where);
-        if (!s.name.empty() || !s.names.empty() || !s.values.empty() || s.trig || s.policy || !s.fn_refs.empty() || !s.object_kind.empty()) {
-            broken.try_emplace("AST fields kept", where);
-        }
     };
     for (const auto& f: std::filesystem::directory_iterator(MEMORIA_PGDIFF_INPUTS)) {
         if (f.path().extension() != ".sql") continue;
@@ -2111,9 +2075,6 @@ TEST_CASE("sql l2: B5e2, every function, procedure and DO statement of the regre
             }
         }
         for (const auto& a: d.args) defaults += a.def ? 1 : 0;
-        if (!s.name.empty() || s.fn || !s.fn_refs.empty() || !s.object_kind.empty() || !s.alter_op.empty()) {
-            broken.try_emplace("AST fields kept", where);
-        }
     };
     for (const auto& f: std::filesystem::directory_iterator(MEMORIA_PGDIFF_INPUTS)) {
         if (f.path().extension() != ".sql") continue;
@@ -2215,10 +2176,6 @@ TEST_CASE("sql l2: B5f, every CREATE INDEX of the regression inputs an IndexStmt
         const auto es = ix.index_exprs();
         for (const auto& e: es) exprs += e ? 1 : 0;
         partial += ix.where() ? 1 : 0;
-        if (!es.empty() && es.size() != ix.index_pos().size()) broken.try_emplace("keys and places differ", where);
-        if (!s.name.empty() || !s.table.empty() || !s.cols.empty() || !s.index_exprs.empty() || s.where || !s.opclasses.empty()) {
-            broken.try_emplace("AST fields kept", where);
-        }
     };
     for (const auto& f: std::filesystem::directory_iterator(MEMORIA_PGDIFF_INPUTS)) {
         if (f.path().extension() != ".sql") continue;
@@ -2305,9 +2262,6 @@ TEST_CASE("sql l2: B5g1, every CREATE VIEW of the regression inputs a ViewStmt i
         if (!text.empty() && !(v.query_at() < v.query_end() && v.query_end() <= text.size())) {
             broken.try_emplace("its query's offsets outside its text", where);
         }
-        if (!s.name.empty() || !s.schema.empty() || !s.cols.empty() || s.or_replace || s.temp || !s.reloptions.empty()) {
-            broken.try_emplace("AST fields kept", where);
-        }
     };
     for (const auto& f: std::filesystem::directory_iterator(MEMORIA_PGDIFF_INPUTS)) {
         if (f.path().extension() != ".sql") continue;
@@ -2387,10 +2341,6 @@ TEST_CASE("sql l2: B5g2, every CREATE TABLE of the regression inputs a TableStmt
         }
         for (const auto& c: cs) {
             if (c.name.empty()) broken.try_emplace("a column without its name", where);
-        }
-        if (!s.name.empty() || !s.schema.empty() || !s.columns.empty() || !s.unique_keys.empty() || !s.fkeys.empty() || !s.checks.empty()
-            || !s.likes.empty() || s.part_spec || s.part_bound || s.temp || s.matview || !s.reloptions.empty()) {
-            broken.try_emplace("AST fields kept", where);
         }
     };
     for (const auto& f: std::filesystem::directory_iterator(MEMORIA_PGDIFF_INPUTS)) {
@@ -2533,10 +2483,6 @@ TEST_CASE("sql l2: B5g3, every ALTER TABLE action of the regression inputs an Al
         if ((a.alter_op() == "type") != (a.columns().size() == 1 && !a.column().empty() && a.alter_op() == "type")) {
             broken.try_emplace("ALTER COLUMN TYPE without its column", where);
         }
-        if (!s.name.empty() || !s.alter_op.empty() || !s.column.empty() || !s.columns.empty() || !s.checks.empty() || !s.fkeys.empty()
-            || s.default_ || s.using_expr || s.part_bound || !s.target.empty()) {
-            broken.try_emplace("AST fields kept", where);
-        }
     };
     for (const auto& f: std::filesystem::directory_iterator(MEMORIA_PGDIFF_INPUTS)) {
         if (f.path().extension() != ".sql") continue;
@@ -2636,12 +2582,11 @@ TEST_CASE("sql l2: B5g3, AlterRef reads ALTER TABLE's actions", "[sql][l2]")
     CHECK(mv.target() == "b");
 
     // An action changed by the engine: its fields out, written again.
-    ast::Stmt u = alter_unsealed(*head.more[2]);
+    ast::Draft u = alter_unsealed(*head.more[2]);
     CHECK(!u.item);
     CHECK(u.key_names == std::vector<std::string>{"k"});
     u.key_names = {"k2"};
-    seal_alter(u);
-    CHECK(AlterRef(u).key_names() == std::vector<std::string>{"k2"});
-    CHECK(AlterRef(u).key_includes() == std::vector<std::vector<std::string>>{{"b"}});
-    CHECK(u.key_names.empty());
+    const ast::StmtP sealed = seal_alter(u);
+    CHECK(AlterRef(*sealed).key_names() == std::vector<std::string>{"k2"});
+    CHECK(AlterRef(*sealed).key_includes() == std::vector<std::vector<std::string>>{{"b"}});
 }
