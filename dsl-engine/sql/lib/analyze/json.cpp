@@ -770,7 +770,8 @@ Expected<FunctionP> Binder::col_defs_applied(RangeRef t, const FunctionP& f, std
 
 Expected<PlanP> Binder::json_table(RangeRef t, Scope& fs)
 {
-    const auto& jt = *t.jtable();
+    const auto jtp = t.jtable();   // B3d4: an L2 range's made: held
+    const auto& jt = *jtp;
     if (!jt.on_error.kind.empty() && jt.on_error.kind != "error" && jt.on_error.kind != "empty_array") {
         return Unexpected(with_position(sql_error_detail_hint("42601", "invalid ON ERROR behavior",
                                                               "Only EMPTY [ ARRAY ] or ERROR is allowed in the top-level ON ERROR clause.", "")

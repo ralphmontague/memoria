@@ -347,7 +347,7 @@ Expected<PlanP> Binder::relation_body(RangeRef t, Scope& s)
             for (size_t i = 0; i < args.size(); i++) r += (i ? ", " : "") + tname(args[i]->type);
             return r;
         };
-        if (t.jtable()) {
+        if (t.has_jtable()) {
             LOGOS_TRY(plan, json_table(t, fs));
             if (alias.empty()) alias = "json_table";
             if (t.col_aliases().size() > plan->types.size()) {

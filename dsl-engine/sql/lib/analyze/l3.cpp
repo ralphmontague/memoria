@@ -879,7 +879,7 @@ private:
                 return ir::Range(x);
             }
             case ast::TableRef::K::function: {
-                if (t.jtable()) return not_held("JSON_TABLE");
+                if (t.has_jtable()) return not_held("JSON_TABLE");
                 LOGOS_TRY(auto f, ir::Func::make(doc_));
                 const Resolution* fr = resolution(t.id());
                 const bool by_rid = fr && fr->kind == Resolution::K::function && fr->rid;
@@ -969,7 +969,7 @@ private:
                 return ir::Range(x);
             }
             case ast::TableRef::K::function: {
-                if (t.jtable()) return not_held("JSON_TABLE");
+                if (t.has_jtable()) return not_held("JSON_TABLE");
                 LOGOS_TRY(auto f, ir::Func::make(doc_));
                 LOGOS_TRY_VOID(f.set_name(t.name()));
                 LOGOS_TRY(auto as, list(t.args(), 0));
@@ -1964,6 +1964,7 @@ private:
                 return {};
             },
             [&](const ir::RelName&) -> Expected<void> { return sql_error("XX000", "an L3 query holds an L2 range"); },
+            [&](const ir::JsonTableRange&) -> Expected<void> { return sql_error("XX000", "an L3 query holds an L2 range"); },
             [&](const ir::CteRange& n) -> Expected<void> {
                 t->kind = ast::TableRef::K::table;
                 t->name = std::string(n.name());
@@ -2043,6 +2044,15 @@ private:
                 t->lateral = n.lateral().has_value();
                 t->name_end = n.name_end().value_or(0);
                 t->col_defs_pos = n.col_defs_pos().value_or(0);
+                return {};
+            },
+            [&](const ir::JsonTableRange& n) -> Expected<void> {
+                // B3d4: JSON_TABLE, its expressions the items of the document read (its
+                // reader's caller keeps it: the laws').
+                t->kind = ast::TableRef::K::function;
+                t->name = "json_table";
+                aliases(n);
+                t->jtable = RangeRef::of_l2(n.idl_map_.borrow()).jtable();
                 return {};
             },
             [&](const auto&) -> Expected<void> { return sql_error("XX000", "an L2 query holds an L3 range"); },
@@ -2228,9 +2238,16 @@ Expected<ExprH> l2_to_ast(const ir::Expr& e)
 
 Expected<lw::WritCtr> l2_of(QueryRef q)
 {
-    Scope s;
-    s.l2 = true;
-    return query_of(q, s);
+    // B3d4: sql-ir's writer (the parse's), deep: an AST query's every node written (the laws';
+    // an L2 operand of another document is not kept).
+    if (q.is_l2()) return sql_error("XX000", "l2_of: an L2 query is L2 already");
+    auto w = L2Writer::deep(L2Writer::fresh());
+    if (!w.document()) return sql_error("53200", "l2_of: no document");
+    auto n = w.query(q.ast());
+    if (!n) return sql_error("0A000", "not held by L2 (a data-modifying WITH query)");
+    lw::WritCtr doc = std::move(w.document()->ctr);
+    doc.set_root(n->idl_map_.to_anyval());
+    return doc;
 }
 
 Expected<ast::QueryP> l2_query_ast(const lw::WritCtr& doc)

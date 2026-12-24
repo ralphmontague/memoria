@@ -34,7 +34,8 @@ inline constexpr uint64_t Name = 0x3000000000006ull, TypeRef = 0x3000000000009ul
                           WindowDef = 0x300000000001cull, FrameBound = 0x300000000001dull, Query = 0x3000000000040ull,
                           Cte = 0x3000000000042ull, GroupingSet = 0x3000000000043ull, QueryRange = 0x3000000000047ull,
                           JoinRange = 0x3000000000048ull, FuncRange = 0x3000000000049ull, ColDefName = 0x300000000004aull,
-                          Item = 0x300000000004eull, RelName = 0x300000000004full;
+                          Item = 0x300000000004eull, RelName = 0x300000000004full, JsonTableCol = 0x3000000000050ull,
+                          JsonTableRange = 0x3000000000051ull;
 }
 inline Map at(logos::writ::ArrayRef a, uint64_t i) noexcept { return Map(a.get(i), a.holder()); }
 inline Map opt_child(Map m, uint8_t k) noexcept { return has(m, k) ? child(m, k) : Map(); }
@@ -263,7 +264,8 @@ public:
         switch (code()) {
             case l2::code::QueryRange: return ast::TableRef::K::subquery;
             case l2::code::JoinRange: return ast::TableRef::K::join;
-            case l2::code::FuncRange: return ast::TableRef::K::function;
+            case l2::code::FuncRange:
+            case l2::code::JsonTableRange: return ast::TableRef::K::function;
             default: return ast::TableRef::K::table;
         }
     }
@@ -284,6 +286,7 @@ public:
         switch (code()) {
             case l2::code::RelName: return l2::str(m_, 2);
             case l2::code::FuncRange: return l2::str(l2::child(m_, 1), 1);
+            case l2::code::JsonTableRange: return std::string_view("json_table");
             default: return std::string_view();
         }
     }
@@ -331,12 +334,11 @@ public:
     }
     bool ordinality() const noexcept { return t_ ? t_->ordinality : code() == l2::code::FuncRange && l2::has(m_, 6); }
     bool only() const noexcept { return t_ ? t_->only : code() == l2::code::RelName && l2::has(m_, 5); }
-    // The AST's (J4.3; L2's from B3d).
-    const std::shared_ptr<ast::JsonTable>& jtable() const noexcept
-    {
-        static const std::shared_ptr<ast::JsonTable> none;
-        return t_ ? t_->jtable : none;
-    }
+    // JSON_TABLE's (J4.3): an AST range's, or one made of an L2 JsonTableRange (B3d4; its
+    // expressions the items they are, `doc` keeping their document; a column's function an
+    // AST node, its holes put back). Hold the pointer.
+    bool has_jtable() const noexcept { return t_ ? bool(t_->jtable) : code() == l2::code::JsonTableRange; }
+    std::shared_ptr<ast::JsonTable> jtable(const std::shared_ptr<const void>& doc = nullptr) const;
     std::vector<ast::TableRef::ColDef> col_defs() const;
     bool has_col_defs() const noexcept { return t_ ? t_->has_col_defs : code() == l2::code::FuncRange && l2::has(m_, 5); }
     ast::Pos col_defs_pos() const noexcept { return t_ ? t_->col_defs_pos : (code() == l2::code::FuncRange ? l2::num<uint32_t>(m_, 43, 0) : 0); }
@@ -352,6 +354,7 @@ private:
         switch (code()) {
             case l2::code::RelName: return 3;
             case l2::code::JoinRange: return 7;
+            case l2::code::JsonTableRange: return 10;
             default: return 2;   // QueryRange, FuncRange
         }
     }
@@ -555,7 +558,7 @@ inline ast::TableRefP range_ast(RangeRef t, const std::shared_ptr<const void>& d
     r->variadic = t.variadic();
     r->ordinality = t.ordinality();
     r->only = t.only();
-    r->jtable = t.jtable();
+    r->jtable = t.jtable(doc);
     r->col_defs = t.col_defs();
     r->has_col_defs = t.has_col_defs();
     r->col_defs_pos = t.col_defs_pos();
@@ -626,7 +629,7 @@ inline std::shared_ptr<ast::JsonClause> ExprRef::json() const
         for (uint64_t i = 0; i < fs.size(); i++) j->formats.push_back(json_format_of_l2(l2::at(fs, i)));
     }
     else {
-        j->formats.assign(l2::seq(m_, 3).size(), ast::JsonFormat{});
+        j->formats.assign(l2::seq(m_, 3).size() + l2::seq(m_, 21).size(), ast::JsonFormat{});   // B3d4: the holes' too
     }
     j->format = json_format_of_l2(l2::opt_child(m_, 6));
     j->absent = int8_t(l2::num<int32_t>(m_, 7, -1));
@@ -744,5 +747,54 @@ private:
     QueryRef r_;
     std::shared_ptr<const void> doc_;
 };
+
+// ---- M4 B3d4: JSON_TABLE of an L2 range.
+
+inline std::vector<ast::JsonTableCol> json_table_cols_of_l2(logos::writ::ArrayRef cs, const std::shared_ptr<const void>& doc)
+{
+    std::vector<ast::JsonTableCol> r;
+    for (uint64_t i = 0; i < cs.size(); i++) {
+        const l2::Map c = l2::at(cs, i);
+        ast::JsonTableCol col;
+        col.kind = ast::JsonTableCol::K(l2::num<uint8_t>(c, 1, 0));
+        col.name = std::string(l2::str(c, 2));
+        col.pos = l2::num<uint32_t>(c, l2::Pos, 0);
+        if (l2::has(c, 3)) {
+            const l2::Map f = l2::child(c, 3);
+            ast::Expr x = node_value(ExprRef::of_l2(f), doc);
+            const auto hs = l2::seq(f, 21);
+            for (uint64_t h = 0; h < hs.size(); h++) {
+                const auto at = size_t(logos::idl::Wire<int64_t>::read(hs.get(h), hs.holder()));
+                x.args.insert(x.args.begin() + std::ptrdiff_t(std::min(at, x.args.size())), ExprH());
+            }
+            col.fn = std::make_shared<ast::Expr>(std::move(x));
+        }
+        col.path = std::string(l2::str(c, 4));
+        col.path_pos = l2::num<uint32_t>(c, 43, 0);
+        if (l2::has(c, 5)) col.cols = json_table_cols_of_l2(l2::seq(c, 5), doc);
+        r.push_back(std::move(col));
+    }
+    return r;
+}
+
+inline std::shared_ptr<ast::JsonTable> RangeRef::jtable(const std::shared_ptr<const void>& doc) const
+{
+    if (t_) [[likely]] return t_->jtable;
+    if (code() != l2::code::JsonTableRange) return nullptr;
+    auto jt = std::make_shared<ast::JsonTable>();
+    jt->context = operand_of(ExprRef::of_l2(l2::child(m_, 1)), doc);
+    jt->format = json_format_of_l2(l2::opt_child(m_, 2));
+    jt->path = operand_of(ExprRef::of_l2(l2::child(m_, 3)), doc);
+    jt->path_name = std::string(l2::str(m_, 4));
+    jt->name_pos = l2::num<uint32_t>(m_, 43, 0);
+    jt->names = NameRefs(l2::seq(m_, 5)).strings();
+    const auto ps = l2::seq(m_, 6);
+    for (uint64_t i = 0; i < ps.size(); i++) jt->passing.push_back(operand_of(ExprRef::of_l2(l2::at(ps, i)), doc));
+    const auto fs = l2::seq(m_, 7);
+    for (uint64_t i = 0; i < fs.size(); i++) jt->formats.push_back(json_format_of_l2(l2::at(fs, i)));
+    jt->on_error = json_behavior_of_l2(l2::opt_child(m_, 8));
+    jt->cols = json_table_cols_of_l2(l2::seq(m_, 9), doc);
+    return jt;
+}
 
 }   // namespace memoria::sql

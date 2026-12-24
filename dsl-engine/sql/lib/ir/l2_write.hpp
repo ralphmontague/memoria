@@ -125,9 +125,15 @@ public:
         }
         auto m = item(e);
         if (!m) return std::nullopt;
-        if (e.pos) { L2_TRY(put(*m, 40, std::optional<uint32_t>(uint32_t(e.pos)))); }
-        if (e.parens && e.kind != ast::EK::subscript) { L2_TRY(put(*m, 41, std::optional<uint8_t>(1))); }
+        L2_TRY(placed(*m, e));
         return m;
+    }
+    // An item's place and parentheses (keys 40, 41).
+    static bool placed(logos::writ::TinyMapView m, const ast::Expr& e)
+    {
+        if (e.pos && !put(m, 40, std::optional<uint32_t>(uint32_t(e.pos)))) return false;
+        if (e.parens && e.kind != ast::EK::subscript && !put(m, 41, std::optional<uint8_t>(1))) return false;
+        return true;
     }
 
     // An operand an item may take: an L2 item of this document, of another it keeps, or
@@ -187,14 +193,14 @@ public:
             case ast::EK::literal: {
                 L2_LET(n, l2w::Lit::make(d));
                 L2_TRY(n.set_kind(uint8_t(e.lit)));
-                L2_TRY(n.set_text(text(e.text)));
+                if (!e.text.empty()) { L2_TRY(n.set_text(std::string_view(e.text))); }
                 return n.idl_map_;
             }
             case ast::EK::column: {
                 L2_LET(n, l2w::ColName::make(d));
-                L2_TRY(n.set_qual(text(e.qual)));
+                if (!e.qual.empty()) { L2_TRY(n.set_qual(std::string_view(e.qual))); }
                 L2_TRY(n.set_name(e.text));
-                L2_TRY(n.set_star(flag(e.star)));
+                if (e.star) { L2_TRY(n.set_star(uint8_t(1))); }
                 return n.idl_map_;
             }
             case ast::EK::param: {
@@ -225,8 +231,8 @@ public:
                 L2_LET(n, l2w::Func::make(d));
                 L2_TRY(n.set_name(e.op));
                 L2_TRY(list(n.idl_map_, 2, e.args, 0));
-                L2_TRY(n.set_distinct(flag(e.distinct)));
-                L2_TRY(n.set_star(flag(e.star)));
+                if (e.distinct) { L2_TRY(n.set_distinct(uint8_t(1))); }
+                if (e.star) { L2_TRY(n.set_star(uint8_t(1))); }
                 if (!e.arg_names.empty()) {
                     L2_LET(ns, logos::idl::Seq<l2w::Name>::make(d, e.arg_names.size()));
                     for (const auto& x: e.arg_names) {
@@ -237,13 +243,13 @@ public:
                     L2_TRY(n.set_arg_names(ns));
                 }
                 if (e.variadic >= 0) { L2_TRY(n.set_variadic(int32_t(e.variadic))); }
-                L2_TRY(n.set_sql_syntax(flag(e.sql_syntax)));
+                if (e.sql_syntax) { L2_TRY(n.set_sql_syntax(uint8_t(1))); }
                 if (std::ranges::any_of(e.arg_name_pos, [](ast::Pos p) { return p != 0; })) {
                     L2_LET(ps, logos::idl::Seq<int64_t>::make(d, e.arg_name_pos.size()));
                     for (ast::Pos p: e.arg_name_pos) { L2_TRY(ps.push_back(int64_t(p))); }
                     L2_TRY(n.set_arg_name_pos(ps));
                 }
-                L2_TRY(n.set_qual(text(e.qual)));
+                if (!e.qual.empty()) { L2_TRY(n.set_qual(std::string_view(e.qual))); }
                 L2_TRY(opt(n.idl_map_, 9, e.filter));
                 if (e.over) {
                     L2_LET(w, window(*e.over, {}));
@@ -253,7 +259,7 @@ public:
                     L2_LET(ks, sort_keys(e.agg_order));
                     L2_TRY(n.set_agg_order(ks));
                 }
-                L2_TRY(n.set_within_group(flag(e.within_group)));
+                if (e.within_group) { L2_TRY(n.set_within_group(uint8_t(1))); }
                 return n.idl_map_;
             }
             case ast::EK::case_: {
@@ -276,7 +282,7 @@ public:
                 L2_TRY(arg(n.idl_map_, 1, e, 0));
                 L2_TRY(n.set_what(e.op));
                 if (e.args.size() > 1) { L2_TRY(opt(n.idl_map_, 3, e.args[1])); }
-                L2_TRY(n.set_negated(flag(e.negated)));
+                if (e.negated) { L2_TRY(n.set_negated(uint8_t(1))); }
                 return n.idl_map_;
             }
             case ast::EK::between: {
@@ -284,15 +290,15 @@ public:
                 L2_TRY(arg(n.idl_map_, 1, e, 0));
                 L2_TRY(arg(n.idl_map_, 2, e, 1));
                 L2_TRY(arg(n.idl_map_, 3, e, 2));
-                L2_TRY(n.set_negated(flag(e.negated)));
-                L2_TRY(n.set_symmetric(flag(e.symmetric)));
+                if (e.negated) { L2_TRY(n.set_negated(uint8_t(1))); }
+                if (e.symmetric) { L2_TRY(n.set_symmetric(uint8_t(1))); }
                 return n.idl_map_;
             }
             case ast::EK::in_list: {
                 L2_LET(n, l2w::InList::make(d));
                 L2_TRY(arg(n.idl_map_, 1, e, 0));
                 L2_TRY(list(n.idl_map_, 2, e.args, 1));
-                L2_TRY(n.set_negated(flag(e.negated)));
+                if (e.negated) { L2_TRY(n.set_negated(uint8_t(1))); }
                 return n.idl_map_;
             }
             case ast::EK::like: {
@@ -301,13 +307,13 @@ public:
                 L2_TRY(arg(n.idl_map_, 2, e, 0));
                 L2_TRY(arg(n.idl_map_, 3, e, 1));
                 if (e.args.size() > 2) { L2_TRY(opt(n.idl_map_, 4, e.args[2])); }
-                L2_TRY(n.set_negated(flag(e.negated)));
+                if (e.negated) { L2_TRY(n.set_negated(uint8_t(1))); }
                 return n.idl_map_;
             }
             case ast::EK::row: {
                 L2_LET(n, l2w::Row::make(d));
                 L2_TRY(list(n.idl_map_, 1, e.args, 0));
-                L2_TRY(n.set_bare(flag(e.parens && e.args.size() > 1)));
+                if (e.parens && e.args.size() > 1) { L2_TRY(n.set_bare(uint8_t(1))); }
                 return n.idl_map_;
             }
             case ast::EK::array: {
@@ -321,8 +327,8 @@ public:
                 L2_TRY(arg(n.idl_map_, 1, e, 0));
                 if (e.args.size() > 1) { L2_TRY(opt(n.idl_map_, 2, e.args[1])); }
                 if (e.args.size() > 2) { L2_TRY(opt(n.idl_map_, 3, e.args[2])); }
-                L2_TRY(n.set_slice(flag(e.star)));
-                L2_TRY(n.set_parens(flag(e.parens)));
+                if (e.star) { L2_TRY(n.set_slice(uint8_t(1))); }
+                if (e.parens) { L2_TRY(n.set_parens(uint8_t(1))); }
                 return n.idl_map_;
             }
             case ast::EK::any_array: {
@@ -330,7 +336,7 @@ public:
                 L2_TRY(n.set_op(e.op));
                 L2_TRY(arg(n.idl_map_, 2, e, 0));
                 L2_TRY(arg(n.idl_map_, 3, e, 1));
-                L2_TRY(n.set_all(flag(e.text == "all")));
+                if (e.text == "all") { L2_TRY(n.set_all(uint8_t(1))); }
                 return n.idl_map_;
             }
             case ast::EK::field: {
@@ -363,7 +369,7 @@ public:
         L2_TRY(t.set_name(ty.name));
         if (ty.m1 >= 0) { L2_TRY(t.set_m1(ty.m1)); }
         if (ty.m2 != ast::NoMod) { L2_TRY(t.set_m2(ty.m2)); }
-        L2_TRY(t.set_collation(text(ty.collation)));
+        if (!ty.collation.empty()) { L2_TRY(t.set_collation(std::string_view(ty.collation))); }
         if (ty.pos) { L2_TRY(t.set_pos(uint32_t(ty.pos))); }
         if (ty.coll_pos) { L2_TRY(t.set_coll_pos(uint32_t(ty.coll_pos))); }
         return t;
@@ -388,10 +394,10 @@ public:
         L2_TRY(n.set_kind(kind));
         if (kind == 3) {
             L2_TRY(arg(n.idl_map_, 2, e, 0));
-            L2_TRY(n.set_op(text(e.op)));
-            L2_TRY(n.set_quant(text(e.text)));
+            if (!e.op.empty()) { L2_TRY(n.set_op(std::string_view(e.op))); }
+            if (!e.text.empty()) { L2_TRY(n.set_quant(std::string_view(e.text))); }
         }
-        L2_TRY(n.set_negated(flag(e.negated)));
+        if (e.negated) { L2_TRY(n.set_negated(uint8_t(1))); }
         L2_LET(q, query(*e.query));
         L2_TRY(n.set_query(q));
         return n.idl_map_;
@@ -404,7 +410,7 @@ public:
             L2_LET(k, l2w::SortKey::make(doc_->ctr));
             if (!o.expr) return std::nullopt;
             L2_TRY(opt(k.idl_map_, 1, o.expr));
-            L2_TRY(k.set_desc(flag(o.desc)));
+            if (o.desc) { L2_TRY(k.set_desc(uint8_t(1))); }
             if (o.nulls) { L2_TRY(k.set_nulls(uint8_t(o.nulls))); }
             L2_TRY(r.push_back(k));
         }
@@ -416,8 +422,8 @@ public:
     {
         logos::writ::WritCtr& d = doc_->ctr;
         L2_LET(n, l2w::WindowDef::make(d));
-        L2_TRY(n.set_name(text(name)));
-        L2_TRY(n.set_base(text(w.ref)));
+        if (!name.empty()) { L2_TRY(n.set_name(std::string_view(name))); }
+        if (!w.ref.empty()) { L2_TRY(n.set_base(std::string_view(w.ref))); }
         if (!w.partition.empty()) { L2_TRY(list(n.idl_map_, 3, w.partition, 0)); }
         if (!w.order.empty()) {
             L2_LET(ks, sort_keys(w.order));
@@ -438,8 +444,8 @@ public:
             L2_TRY(n.set_end(en));
         }
         if (w.exclude) { L2_TRY(n.set_exclude(uint8_t(w.exclude))); }
-        L2_TRY(n.set_between(flag(w.between)));
-        L2_TRY(n.set_bare(flag(w.bare)));
+        if (w.between) { L2_TRY(n.set_between(uint8_t(1))); }
+        if (w.bare) { L2_TRY(n.set_bare(uint8_t(1))); }
         if (w.pos) { L2_TRY(n.set_pos(uint32_t(w.pos))); }
         return n;
     }
@@ -448,8 +454,8 @@ public:
     {
         if (!f.json && f.encoding.empty() && !f.pos && !f.enc_pos) return std::optional<l2w::JsonFormat>{};
         L2_LET(n, l2w::JsonFormat::make(doc_->ctr));
-        L2_TRY(n.set_json(flag(f.json)));
-        L2_TRY(n.set_encoding(text(f.encoding)));
+        if (f.json) { L2_TRY(n.set_json(uint8_t(1))); }
+        if (!f.encoding.empty()) { L2_TRY(n.set_encoding(std::string_view(f.encoding))); }
         if (f.pos) { L2_TRY(n.set_pos(uint32_t(f.pos))); }
         if (f.enc_pos) { L2_TRY(n.set_enc_pos(uint32_t(f.enc_pos))); }
         return std::optional<l2w::JsonFormat>(n);
@@ -465,8 +471,9 @@ public:
         return std::optional<l2w::JsonBehavior>(n);
     }
 
-    // A SQL/JSON constructor or IS JSON, its clauses as parsed (ExprRef::json() reads them).
-    std::optional<logos::writ::TinyMapView> json(const ast::Expr& e)
+    // A SQL/JSON constructor or IS JSON, its clauses as parsed (ExprRef::json() reads them);
+    // `holes`: a JSON_TABLE column's function, its absent operands' places written (B3d4).
+    std::optional<logos::writ::TinyMapView> json(const ast::Expr& e, bool holes = false)
     {
         if (!e.json) return std::nullopt;
         const ast::JsonClause& j = *e.json;
@@ -485,10 +492,22 @@ public:
             L2_LET(w, window(*e.over, {}));
             L2_TRY(n.set_over(w));
         }
-        L2_TRY(n.set_is_json(flag(e.kind == ast::EK::is_json)));
+        if (e.kind == ast::EK::is_json) { L2_TRY(n.set_is_json(uint8_t(1))); }
         L2_TRY(n.set_form(j.form));
-        L2_TRY(list(n.idl_map_, 3, e.args, 0));
-        L2_TRY(n.set_negated(flag(e.negated)));
+        if (holes) {
+            std::vector<ExprH> given;
+            L2_LET(hs, logos::idl::Seq<int64_t>::make(d, std::max<size_t>(1, e.args.size())));
+            for (size_t i = 0; i < e.args.size(); i++) {
+                if (e.args[i]) given.push_back(e.args[i]);
+                else { L2_TRY(hs.push_back(int64_t(i))); }
+            }
+            L2_TRY(list(n.idl_map_, 3, given, 0));
+            L2_TRY(n.set_holes(hs));
+        }
+        else {
+            L2_TRY(list(n.idl_map_, 3, e.args, 0));
+        }
+        if (e.negated) { L2_TRY(n.set_negated(uint8_t(1))); }
         // The formats as parsed: one an argument, or none (IS JSON's).
         bool any_format = j.formats.size() != e.args.size();
         for (const auto& f: j.formats) any_format = any_format || f.json || !f.encoding.empty() || f.pos || f.enc_pos;
@@ -496,8 +515,8 @@ public:
             L2_LET(fs, logos::idl::Seq<l2w::JsonFormat>::make(d, std::max<size_t>(1, j.formats.size())));
             for (const auto& f: j.formats) {
                 L2_LET(x, l2w::JsonFormat::make(d));
-                L2_TRY(x.set_json(flag(f.json)));
-                L2_TRY(x.set_encoding(text(f.encoding)));
+                if (f.json) { L2_TRY(x.set_json(uint8_t(1))); }
+                if (!f.encoding.empty()) { L2_TRY(x.set_encoding(std::string_view(f.encoding))); }
                 if (f.pos) { L2_TRY(x.set_pos(uint32_t(f.pos))); }
                 if (f.enc_pos) { L2_TRY(x.set_enc_pos(uint32_t(f.enc_pos))); }
                 L2_TRY(fs.push_back(x));
@@ -525,7 +544,7 @@ public:
         L2_TRY(n.set_on_empty(oe));
         L2_LET(oerr, json_behavior(j.on_error));
         L2_TRY(n.set_on_error(oerr));
-        L2_TRY(n.set_column(text(j.column)));
+        if (!j.column.empty()) { L2_TRY(n.set_column(std::string_view(j.column))); }
         return n.idl_map_;
     }
 
@@ -554,11 +573,11 @@ public:
             }
             L2_TRY(n.set_ctes(cs));
         }
-        L2_TRY(n.set_recursive(flag(q.recursive)));
+        if (q.recursive) { L2_TRY(n.set_recursive(uint8_t(1))); }
         if (q.op != ast::SetOp::none) {
             if (!q.left || !q.right) return std::nullopt;
             L2_TRY(n.set_setop(uint8_t(q.op)));
-            L2_TRY(n.set_all(flag(q.all)));
+            if (q.all) { L2_TRY(n.set_all(uint8_t(1))); }
             L2_LET(l, query(*q.left));
             L2_LET(r, query(*q.right));
             L2_TRY(n.set_lhs(l));
@@ -582,8 +601,8 @@ public:
         }
         L2_TRY(opt(n.idl_map_, 18, q.limit));
         L2_TRY(opt(n.idl_map_, 19, q.offset));
-        L2_TRY(n.set_with_ties(flag(q.with_ties)));
-        L2_TRY(n.set_locking(flag(q.locking)));
+        if (q.with_ties) { L2_TRY(n.set_with_ties(uint8_t(1))); }
+        if (q.locking) { L2_TRY(n.set_locking(uint8_t(1))); }
         return n;
     }
 
@@ -591,16 +610,16 @@ public:
     std::optional<bool> select(const ast::Query& q, l2w::Query& n)
     {
         logos::writ::WritCtr& d = doc_->ctr;
-        L2_TRY(n.set_distinct(flag(q.distinct)));
+        if (q.distinct) { L2_TRY(n.set_distinct(uint8_t(1))); }
         if (!q.distinct_on.empty()) { L2_TRY(list(n.idl_map_, 9, q.distinct_on, 0)); }
         if (!q.items.empty()) {
             L2_LET(is, logos::idl::Seq<l2w::Item>::make(d, q.items.size()));
             for (const auto& it: q.items) {
                 L2_LET(x, l2w::Item::make(d));
                 L2_TRY(opt(x.idl_map_, 1, it.expr));
-                L2_TRY(x.set_alias(text(it.alias)));
-                L2_TRY(x.set_star(flag(it.star)));
-                L2_TRY(x.set_star_qual(text(it.star_qual)));
+                if (!it.alias.empty()) { L2_TRY(x.set_alias(std::string_view(it.alias))); }
+                if (it.star) { L2_TRY(x.set_star(uint8_t(1))); }
+                if (!it.star_qual.empty()) { L2_TRY(x.set_star_qual(std::string_view(it.star_qual))); }
                 if (it.pos) { L2_TRY(x.set_pos(uint32_t(it.pos))); }
                 L2_TRY(is.push_back(x));
             }
@@ -646,13 +665,83 @@ public:
         return true;
     }
 
+    std::optional<logos::idl::Seq<l2w::JsonTableCol>> json_table_cols(const std::vector<ast::JsonTableCol>& cs)
+    {
+        logos::writ::WritCtr& d = doc_->ctr;
+        L2_LET(r, logos::idl::Seq<l2w::JsonTableCol>::make(d, std::max<size_t>(1, cs.size())));
+        for (const auto& c: cs) {
+            L2_LET(x, l2w::JsonTableCol::make(d));
+            L2_TRY(x.set_kind(uint8_t(c.kind)));
+            if (!c.name.empty()) { L2_TRY(x.set_name(std::string_view(c.name))); }
+            if (c.fn) {
+                // An AST node: its holes no L2 operand.
+                if (c.fn->is_l2()) return std::nullopt;
+                L2_LET(f, json(*c.fn.ast(), true));
+                L2_TRY(placed(f, *c.fn.ast()));
+                L2_TRY(x.idl_map_.put(3, f.to_anyval()));
+            }
+            if (!c.path.empty()) { L2_TRY(x.set_path(std::string_view(c.path))); }
+            if (c.kind == ast::JsonTableCol::K::nested) {
+                L2_LET(sub, json_table_cols(c.cols));
+                L2_TRY(x.set_cols(sub));
+            }
+            if (c.pos) { L2_TRY(x.set_pos(uint32_t(c.pos))); }
+            if (c.path_pos) { L2_TRY(x.set_path_pos(uint32_t(c.path_pos))); }
+            L2_TRY(r.push_back(x));
+        }
+        return r;
+    }
+
+    // JSON_TABLE as written (ast::JsonTable).
+    std::optional<l2w::Range> json_table(const ast::TableRef& t)
+    {
+        logos::writ::WritCtr& d = doc_->ctr;
+        const ast::JsonTable& jt = *t.jtable;
+        if (!jt.context || !jt.path) return std::nullopt;
+        L2_LET(x, l2w::JsonTableRange::make(d));
+        L2_TRY(opt(x.idl_map_, 1, jt.context));
+        L2_LET(f, json_format(jt.format));
+        L2_TRY(x.set_format(f));
+        L2_TRY(opt(x.idl_map_, 3, jt.path));
+        if (!jt.path_name.empty()) { L2_TRY(x.set_path_name(std::string_view(jt.path_name))); }
+        if (!jt.names.empty()) {
+            L2_LET(ns, names(jt.names));
+            L2_TRY(x.set_names(ns));
+        }
+        if (!jt.passing.empty()) { L2_TRY(list(x.idl_map_, 6, jt.passing, 0)); }
+        if (!jt.formats.empty()) {
+            L2_LET(fs, logos::idl::Seq<l2w::JsonFormat>::make(d, jt.formats.size()));
+            for (const auto& jf: jt.formats) {
+                L2_LET(y, l2w::JsonFormat::make(d));
+                if (jf.json) { L2_TRY(y.set_json(uint8_t(1))); }
+                if (!jf.encoding.empty()) { L2_TRY(y.set_encoding(std::string_view(jf.encoding))); }
+                if (jf.pos) { L2_TRY(y.set_pos(uint32_t(jf.pos))); }
+                if (jf.enc_pos) { L2_TRY(y.set_enc_pos(uint32_t(jf.enc_pos))); }
+                L2_TRY(fs.push_back(y));
+            }
+            L2_TRY(x.set_formats(fs));
+        }
+        L2_LET(oe, json_behavior(jt.on_error));
+        L2_TRY(x.set_on_error(oe));
+        L2_LET(cs, json_table_cols(jt.cols));
+        L2_TRY(x.set_cols(cs));
+        if (!t.alias.empty()) { L2_TRY(x.set_alias(std::string_view(t.alias))); }
+        if (!t.col_aliases.empty()) {
+            L2_LET(ns, names(t.col_aliases));
+            L2_TRY(x.set_col_aliases(ns));
+        }
+        if (t.pos) { L2_TRY(x.set_pos(uint32_t(t.pos))); }
+        if (jt.name_pos) { L2_TRY(x.set_name_pos(uint32_t(jt.name_pos))); }
+        return l2w::Range(x);
+    }
+
     // A range as written: a relation by its name (RelName: the binder tells a table, a
     // view, a WITH query apart), a subquery, a join, a function.
     std::optional<l2w::Range> range(const ast::TableRef& t)
     {
         logos::writ::WritCtr& d = doc_->ctr;
         auto aliases = [&](auto& x) -> std::optional<bool> {
-            L2_TRY(x.set_alias(text(t.alias)));
+            if (!t.alias.empty()) { L2_TRY(x.set_alias(std::string_view(t.alias))); }
             if (!t.col_aliases.empty()) {
                 L2_LET(ns, names(t.col_aliases));
                 L2_TRY(x.set_col_aliases(ns));
@@ -666,10 +755,10 @@ public:
         switch (t.kind) {
             case ast::TableRef::K::table: {
                 L2_LET(x, l2w::RelName::make(d));
-                L2_TRY(x.set_schema_name(text(t.schema)));
+                if (!t.schema.empty()) { L2_TRY(x.set_schema_name(std::string_view(t.schema))); }
                 L2_TRY(x.set_name(t.name));
                 L2_TRY(aliases(x));
-                L2_TRY(x.set_only(flag(t.only)));
+                if (t.only) { L2_TRY(x.set_only(uint8_t(1))); }
                 if (t.name_end) { L2_TRY(x.set_name_end(uint32_t(t.name_end))); }
                 return l2w::Range(x);
             }
@@ -679,7 +768,7 @@ public:
                 L2_LET(sq, query(*t.query));
                 L2_TRY(x.set_query(sq));
                 L2_TRY(aliases(x));
-                L2_TRY(x.set_lateral(flag(t.lateral)));
+                if (t.lateral) { L2_TRY(x.set_lateral(uint8_t(1))); }
                 return l2w::Range(x);
             }
             case ast::TableRef::K::join: {
@@ -695,12 +784,12 @@ public:
                     L2_LET(us, names(t.using_cols));
                     L2_TRY(x.set_using_cols(us));
                 }
-                L2_TRY(x.set_natural(flag(t.natural)));
+                if (t.natural) { L2_TRY(x.set_natural(uint8_t(1))); }
                 L2_TRY(aliases(x));
                 return l2w::Range(x);
             }
             case ast::TableRef::K::function: {
-                if (t.jtable) return std::nullopt;   // JSON_TABLE: B3d3b's
+                if (t.jtable) return json_table(t);
                 L2_LET(f, l2w::Func::make(d));
                 L2_TRY(f.set_name(t.name));
                 L2_TRY(list(f.idl_map_, 2, t.args, 0));
@@ -716,7 +805,7 @@ public:
                 if (t.variadic >= 0) { L2_TRY(f.set_variadic(int32_t(t.variadic))); }
                 L2_LET(x, l2w::FuncRange::make(d));
                 L2_TRY(x.set_call(f));
-                L2_TRY(x.set_schema_name(text(t.schema)));
+                if (!t.schema.empty()) { L2_TRY(x.set_schema_name(std::string_view(t.schema))); }
                 L2_TRY(aliases(x));
                 L2_LET(cs, logos::idl::Seq<l2w::Name>::make(d, 1));
                 L2_TRY(x.set_cols(cs));
@@ -731,8 +820,8 @@ public:
                     }
                     L2_TRY(x.set_col_defs(ds));
                 }
-                L2_TRY(x.set_ordinality(flag(t.ordinality)));
-                L2_TRY(x.set_lateral(flag(t.lateral)));
+                if (t.ordinality) { L2_TRY(x.set_ordinality(uint8_t(1))); }
+                if (t.lateral) { L2_TRY(x.set_lateral(uint8_t(1))); }
                 if (t.name_end) { L2_TRY(x.set_name_end(uint32_t(t.name_end))); }
                 if (t.col_defs_pos) { L2_TRY(x.set_col_defs_pos(uint32_t(t.col_defs_pos))); }
                 return l2w::Range(x);

@@ -803,7 +803,7 @@ private:
                 return alias_of(t, true);
             }
             case TableRef::K::function: {
-                if (t.jtable()) return not_printed("JSON_TABLE");
+                if (t.has_jtable()) return not_printed("JSON_TABLE");
                 if (t.lateral() || std::ranges::any_of(t.args(), [&](ExprRef a) { return a && reads_level(a); })) put("LATERAL ");
                 put(function_name(t.schema().empty() ? t.name() : t.schema() + "." + t.name()) + "(");
                 for (size_t i = 0; i < t.args().size(); i++) {

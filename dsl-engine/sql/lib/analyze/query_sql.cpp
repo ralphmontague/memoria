@@ -725,7 +725,7 @@ private:
                 return j;
             }
             case TableRef::K::function: {
-                if (t.jtable()) return not_printed("JSON_TABLE");
+                if (t.has_jtable()) return not_printed("JSON_TABLE");
                 std::string r = t.lateral() ? "LATERAL " : "";
                 r += (t.schema().empty() ? std::string() : ident(t.schema()) + ".") + ident(t.name()) + "(";
                 for (size_t i = 0; i < t.args().size(); i++) {

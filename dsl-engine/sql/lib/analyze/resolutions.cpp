@@ -100,14 +100,14 @@ struct LawWalk {
                 expr(t.on());
                 break;
             case TableRef::K::function:
-                if (!t.jtable() && !rec.nodes.contains(t.id())
+                if (!t.has_jtable() && !rec.nodes.contains(t.id())
                     && user_fn(t.schema().empty() || t.schema() == "pg_catalog" ? std::string(t.name()) : std::format("{}.{}", t.schema(), t.name()))) {
                     miss(std::format("function {}", t.name()), t.pos());
                 }
                 for (ExprRef a: t.args()) expr(a);
-                if (t.jtable()) {
-                    expr(t.jtable()->context);
-                    for (const auto& p: t.jtable()->passing) expr(p);
+                if (const auto jt = t.jtable()) {
+                    expr(jt->context);
+                    for (const auto& p: jt->passing) expr(p);
                 }
                 break;
         }

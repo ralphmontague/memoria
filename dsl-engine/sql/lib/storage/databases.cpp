@@ -1848,11 +1848,11 @@ void table_refs_of_ref(RangeRef t, std::vector<RangeRef>& out, std::vector<std::
     for (ExprRef a: t.args()) {   // a function's arguments (Q-R37)
         if (a) table_refs_of_expr(a, out, ctes);
     }
-    if (t.jtable()) {
-        for (const ExprRef x: {*t.jtable()->context, *t.jtable()->path}) {
+    if (const auto jt = t.jtable()) {
+        for (const ExprRef x: {*jt->context, *jt->path}) {
             if (x) table_refs_of_expr(x, out, ctes);
         }
-        for (const auto& x: t.jtable()->passing) {
+        for (const auto& x: jt->passing) {
             if (x) table_refs_of_expr(*x, out, ctes);
         }
     }

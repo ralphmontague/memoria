@@ -202,6 +202,33 @@ struct Diff {
         if (a.kind != b.kind || a.def != b.def || a.pos != b.pos) return fail("a JSON behavior");
         return true;
     }
+    // B3d4: JSON_TABLE's parts.
+    bool jcols(const std::vector<ast::JsonTableCol>& a, const std::vector<ast::JsonTableCol>& b)
+    {
+        if (a.size() != b.size()) return fail("JSON_TABLE: the columns' number");
+        for (size_t i = 0; i < a.size(); i++) {
+            const auto &x = a[i], &y = b[i];
+            if (x.kind != y.kind || x.name != y.name || x.pos != y.pos || x.path != y.path || x.path_pos != y.path_pos) {
+                return fail("JSON_TABLE: a column");
+            }
+            if (!expr(x.fn.ast().get(), y.fn.ast().get()) || !jcols(x.cols, y.cols)) return false;
+        }
+        return true;
+    }
+    bool jtable(const ast::JsonTable* a, const ast::JsonTable* b)
+    {
+        if (!a || !b) return a == b || fail("JSON_TABLE on one side");
+        if (a->path_name != b->path_name || a->name_pos != b->name_pos || a->names != b->names) return fail("JSON_TABLE: its path's name or PASSING's");
+        if (!format(a->format, b->format) || !behavior(a->on_error, b->on_error)) return false;
+        if (a->formats.size() != b->formats.size() || a->passing.size() != b->passing.size()) return fail("JSON_TABLE: PASSING");
+        for (size_t i = 0; i < a->formats.size(); i++) {
+            if (!format(a->formats[i], b->formats[i])) return false;
+        }
+        for (size_t i = 0; i < a->passing.size(); i++) {
+            if (!expr(a->passing[i].ast().get(), b->passing[i].ast().get())) return false;
+        }
+        return expr(a->context.ast().get(), b->context.ast().get()) && expr(a->path.ast().get(), b->path.ast().get()) && jcols(a->cols, b->cols);
+    }
     bool json(const ast::JsonClause* a, const ast::JsonClause* b)
     {
         if (!a || !b) return a == b || fail("the JSON clauses");
@@ -276,7 +303,7 @@ struct Diff {
             if (a->col_defs[i].name != b->col_defs[i].name) return fail(std::format("{}: a column definition's name", k));
             if (!type(a->col_defs[i].type, b->col_defs[i].type, "a column definition")) return false;
         }
-        if (bool(a->jtable) || bool(b->jtable)) return fail(std::format("{}: JSON_TABLE", k));
+        if (!jtable(a->jtable.get(), b->jtable.get())) return false;
         return exprs(a->args, b->args, k) && expr(a->on.ast().get(), b->on.ast().get()) && query(a->query.get(), b->query.get()) &&
                table(a->left.get(), b->left.get()) && table(a->right.get(), b->right.get());
     }

@@ -111,6 +111,10 @@ pub schema Json : code(0x0003000000000014) {
     // FILTER and OVER.
     query: Option<WRef<Query>> = 17, agg_order: Option<WSeq<WRef<SortKey>>> = 18, filter: Option<WRef<Expr>> = 19,
     over: Option<WRef<WindowDef>> = 20,
+    // M4 B3d4: the operands' places no item holds (a JSON_TABLE column's function: the
+    // row's item, PASSING's values), their indexes among all the operands; `args` the rest
+    // in order.
+    holes: Option<WSeq<i64>> = 21,
     pos: Option<u32> = 40, parens: Option<u8> = 41, ret_pos: Option<u32> = 43
 }
 // FORMAT JSON [ENCODING e]; `json` absent: none given.
@@ -242,9 +246,26 @@ pub schema RelName : code(0x000300000000004F) {
     schema_name: Option<&str> = 1, name: &str = 2, alias: Option<&str> = 3, col_aliases: Option<WSeq<WRef<Name>>> = 4,
     only: Option<u8> = 5, pos: Option<u32> = 40, name_end: Option<u32> = 42
 }
+// M4 B3d4: L2's JSON_TABLE as written (ast::JsonTable): its context item and FORMAT, its
+// path and the path's name, PASSING's names, values and formats, ON ERROR, its columns;
+// its alias; its place and its path name's.
+pub schema JsonTableRange : code(0x0003000000000051) {
+    context: WRef<Expr> = 1, format: Option<WRef<JsonFormat>> = 2, path: WRef<Expr> = 3, path_name: Option<&str> = 4,
+    names: Option<WSeq<WRef<Name>>> = 5, passing: Option<WSeq<WRef<Expr>>> = 6, formats: Option<WSeq<WRef<JsonFormat>>> = 7,
+    on_error: Option<WRef<JsonBehavior>> = 8, cols: WSeq<WRef<JsonTableCol>> = 9,
+    alias: Option<&str> = 10, col_aliases: Option<WSeq<WRef<Name>>> = 11,
+    pos: Option<u32> = 40, name_pos: Option<u32> = 43
+}
+// A JSON_TABLE column: ast::JsonTableCol's kind's number; its name and place; a value's or
+// an EXISTS's function (its holes the row's item and PASSING's values); NESTED's path, its
+// place and its columns.
+pub schema JsonTableCol : code(0x0003000000000050) {
+    kind: u8 = 1, name: Option<&str> = 2, func: Option<WRef<Json>> = 3, path: Option<&str> = 4,
+    cols: Option<WSeq<WRef<JsonTableCol>>> = 5, pos: Option<u32> = 40, path_pos: Option<u32> = 43
+}
 pub schema enum Range {
     Rel(RelRange), Sys(SysRange), Sub(QueryRange), Join(JoinRange), Fn(FuncRange), Cte(CteRange),
-    Named(RelName),
+    Named(RelName), JsonTable(JsonTableRange),
 }
 
 // An index's definition (S3): its keys (a column by attnum, or an expression), its
