@@ -322,12 +322,106 @@ struct Alike {
         for (size_t i = 0; i < ca.size(); i++) {
             if (ca[i].name() != cb[i].name() || ca[i].pos() != cb[i].pos() || ca[i].modifies() != cb[i].modifies()) return fail("a WITH query");
             if (!names(ca[i].cols(), cb[i].cols(), "a WITH query")) return false;
-            if (ca[i].modifies()) continue;   // B2c4c: a nested one, L2's mark
+            if (ca[i].modifies()) {   // B2c4c: a query's, L2's mark; B4b: a DML statement's, its statement
+                if (!dml(ca[i].stmt(), cb[i].stmt())) return false;
+                continue;
+            }
             if (!query(ca[i].query(), cb[i].query())) return false;
         }
         return query(a.left(), b.left()) && query(a.right(), b.right()) && exprs(a.distinct_on(), b.distinct_on(), "DISTINCT ON") &&
                expr(a.where(), b.where()) && exprs(a.group(), b.group(), "GROUP BY") && expr(a.having(), b.having()) &&
                sorts(a.order(), b.order(), "ORDER BY") && expr(a.limit(), b.limit()) && expr(a.offset(), b.offset());
+    }
+    bool positions(Positions a, Positions b, std::string_view what)
+    {
+        if (a.size() != b.size()) return fail(std::format("{}: {} places read as {}", what, a.size(), b.size()));
+        for (size_t i = 0; i < a.size(); i++) {
+            if (a[i] != b[i]) return fail(std::format("{}: a place", what));
+        }
+        return true;
+    }
+    bool sets(SetRefs a, SetRefs b, std::string_view what)
+    {
+        if (a.size() != b.size()) return fail(std::format("{}: {} SET items read as {}", what, a.size(), b.size()));
+        for (size_t i = 0; i < a.size(); i++) {
+            if (a[i].name() != b[i].name()) return fail(std::format("{}: a SET item's name", what));
+            if (!expr(a[i].expr().ref(), b[i].expr().ref())) return false;
+        }
+        return true;
+    }
+    // B4b: a DML statement's two readings.
+    bool dml(DmlRef a, DmlRef b)
+    {
+        if (bool(a) != bool(b)) return fail("a statement's presence");
+        if (!a) return true;
+        const std::string k = std::format("statement {} \"{}\"", int(a.kind()), a.name());
+        if (a.kind() != b.kind()) return fail(std::format("{}: read as kind {}", k, int(b.kind())));
+        if (a.pos() != b.pos() || a.name_pos() != b.name_pos()) return fail(k + ": a place");
+        if (a.schema() != b.schema() || a.name() != b.name() || a.alias() != b.alias() || a.only() != b.only()) {
+            return fail(k + ": its target");
+        }
+        if (a.overriding() != b.overriding() || a.with_recursive() != b.with_recursive() || a.merge_action() != b.merge_action() ||
+            a.merge_pass() != b.merge_pass() || a.merge_pass_qual() != b.merge_pass_qual()) {
+            return fail(k + ": a flag");
+        }
+        if (!names(a.cols(), b.cols(), k) || !positions(a.col_pos(), b.col_pos(), k + ": columns")) return false;
+        const auto fa = a.col_fields(), fb = b.col_fields();
+        if (fa.size() != fb.size()) return fail(k + ": the field paths' number");
+        for (size_t i = 0; i < fa.size(); i++) {
+            if (!names(fa[i], fb[i], k + ": a field path")) return false;
+        }
+        const ExprRows sa = a.col_subs(), sb = b.col_subs();
+        if (sa.size() != sb.size()) return fail(k + ": the subscripts' number");
+        for (size_t i = 0; i < sa.size(); i++) {
+            if (!exprs(sa[i], sb[i], k + ": a column's subscripts")) return false;
+        }
+        if (!query(a.query(), b.query()) || !sets(a.sets(), b.sets(), k) || !positions(a.set_pos(), b.set_pos(), k + ": SET")) return false;
+        const Ranges ra = a.from(), rb = b.from();
+        if (ra.size() != rb.size()) return fail(k + ": FROM's length");
+        for (size_t i = 0; i < ra.size(); i++) {
+            if (!range(ra[i], rb[i])) return false;
+        }
+        if (!expr(a.where().ref(), b.where().ref())) return false;
+        const ConflictRef oa = a.on_conflict(), ob = b.on_conflict();
+        if (bool(oa) != bool(ob)) return fail(k + ": ON CONFLICT's presence");
+        if (oa) {
+            if (oa.constraint() != ob.constraint() || oa.update() != ob.update()) return fail(k + ": ON CONFLICT");
+            if (!names(oa.cols(), ob.cols(), k + ": ON CONFLICT") || !exprs(oa.exprs(), ob.exprs(), k + ": ON CONFLICT's keys") ||
+                !expr(oa.index_where().ref(), ob.index_where().ref()) || !sets(oa.sets(), ob.sets(), k + ": DO UPDATE") ||
+                !expr(oa.where().ref(), ob.where().ref())) {
+                return false;
+            }
+        }
+        const auto ia = a.returning(), ib = b.returning();
+        if (ia.size() != ib.size()) return fail(k + ": RETURNING's length");
+        for (size_t i = 0; i < ia.size(); i++) {
+            if (ia[i].alias() != ib[i].alias() || ia[i].star() != ib[i].star() || ia[i].star_qual() != ib[i].star_qual() || ia[i].pos() != ib[i].pos()) {
+                return fail(k + ": a RETURNING item");
+            }
+            if (!expr(ia[i].expr(), ib[i].expr())) return false;
+        }
+        const Whens wa = a.merge_whens(), wb = b.merge_whens();
+        if (wa.size() != wb.size()) return fail(k + ": WHEN's number");
+        for (size_t i = 0; i < wa.size(); i++) {
+            const WhenRef x = wa[i], y = wb[i];
+            if (x.match() != y.match() || x.action() != y.action() || x.default_values() != y.default_values() || x.overriding() != y.overriding() ||
+                x.pos() != y.pos()) {
+                return fail(k + ": a WHEN clause");
+            }
+            if (!expr(x.cond().ref(), y.cond().ref()) || !sets(x.sets(), y.sets(), k + ": WHEN") || !positions(x.set_pos(), y.set_pos(), k + ": WHEN") ||
+                !names(x.cols(), y.cols(), k + ": WHEN") || !positions(x.col_pos(), y.col_pos(), k + ": WHEN") ||
+                !exprs(x.values(), y.values(), k + ": WHEN's values")) {
+                return false;
+            }
+        }
+        const auto ca = a.with(), cb = b.with();
+        if (ca.size() != cb.size()) return fail(k + ": WITH's length");
+        for (size_t i = 0; i < ca.size(); i++) {
+            if (ca[i].name() != cb[i].name() || ca[i].pos() != cb[i].pos() || ca[i].modifies() != cb[i].modifies()) return fail(k + ": a WITH query");
+            if (!names(ca[i].cols(), cb[i].cols(), k + ": a WITH query")) return false;
+            if (!(ca[i].modifies() ? dml(ca[i].stmt(), cb[i].stmt()) : query(ca[i].query(), cb[i].query()))) return false;
+        }
+        return true;
     }
 };
 
@@ -1204,4 +1298,115 @@ TEST_CASE("sql l2: B4a, DmlRef reads a DML statement as its AST", "[sql][l2]")
     REQUIRE(i.values().size() == 2);
     CHECK(i.values()[1].kind() == ast::EK::default_);
     CHECK(mrg.where());
+}
+
+// B4b: every DML statement of the regression inputs, written as L2 (L2Writer::dml, deep)
+// and read as an L2 item (DmlRef::of_l2), reads as its AST: its target, columns, SET
+// items, FROM, WHERE, ON CONFLICT, RETURNING, WHEN clauses and WITH (a data-modifying
+// query's statement too), their places; every expression node an L2 item's.
+TEST_CASE("sql l2: B4b, every DML statement of the regression inputs reads back from L2 as itself", "[sql][l2]")
+{
+    static_assert(l2::code::Insert == ir::l3::Insert::idl_code && l2::code::Update == ir::l3::Update::idl_code &&
+                  l2::code::Delete == ir::l3::Delete::idl_code && l2::code::Merge == ir::l3::Merge::idl_code &&
+                  l2::code::MergeWhen == ir::l3::MergeWhen::idl_code && l2::code::OnConflict == ir::l3::OnConflict::idl_code &&
+                  l2::code::SetItem == ir::l3::SetItem::idl_code && l2::code::Names == ir::l3::Names::idl_code,
+                  "DmlRef's L2 codes are lib/ir/l3.logos's");
+    size_t stmts = 0, round = 0, nodes = 0;
+    std::map<int, size_t> kinds;
+    std::map<std::string, std::string> broken;
+    for (const auto& f: std::filesystem::directory_iterator(MEMORIA_PGDIFF_INPUTS)) {
+        if (f.path().extension() != ".sql") continue;
+        std::ifstream in(f.path());
+        std::stringstream ss;
+        ss << in.rdbuf();
+        for (const auto& st: sql_corpus::statements(ss.str())) {
+            auto parsed = parse_sql(st);
+            if (!parsed) continue;
+            for (const auto& s: *parsed) {
+                if (!s || !(s->kind == ast::SK::insert || s->kind == ast::SK::update || s->kind == ast::SK::delete_ || s->kind == ast::SK::merge)) continue;
+                stmts++;
+                auto w = L2Writer::deep(L2Writer::fresh(256));
+                REQUIRE(w.document());
+                auto m = w.dml(*s);
+                if (!m) {
+                    broken.try_emplace("not written", f.path().filename().string() + ": " + st);
+                    continue;
+                }
+                const DmlRef b = DmlRef::of_l2(m->idl_map().borrow());
+                CHECK(b.is_l2());
+                Alike d;
+                if (!d.dml(*s, b)) {
+                    broken.try_emplace(d.where, f.path().filename().string() + ": " + st);
+                    continue;
+                }
+                kinds[int(s->kind)]++;
+                nodes += d.nodes;
+                round++;
+            }
+        }
+    }
+    for (const auto& [what, where]: broken) UNSCOPED_INFO(what << "\n    " << where.substr(0, 400));
+    CHECK(broken.empty());
+    CHECK(round > 3000);
+    WARN(std::format("sql l2 B4b: {} DML statements, {} read back as themselves ({} INSERT, {} UPDATE, {} DELETE, {} MERGE; {} expression nodes, "
+                     "every one an L2 item's)",
+                     stmts, round, kinds[int(ast::SK::insert)], kinds[int(ast::SK::update)], kinds[int(ast::SK::delete_)], kinds[int(ast::SK::merge)],
+                     nodes));
+}
+
+// B4b: L2's DML forms read directly: ON CONFLICT's keys (a column's none, `holes`), a SET
+// item as a pair, a WHEN clause, a data-modifying WITH query's statement; a difference is
+// told.
+TEST_CASE("sql l2: B4b, L2's DML forms", "[sql][l2]")
+{
+    auto parsed = parse_sql(
+        "WITH d AS (DELETE FROM u WHERE k < 0 RETURNING *) INSERT INTO t (a, b) SELECT k, v FROM d "
+        "ON CONFLICT (a, lower(b), c) DO UPDATE SET b = excluded.b;"
+        "MERGE INTO t USING u ON t.k = u.k WHEN MATCHED THEN UPDATE SET v = u.v WHEN NOT MATCHED BY SOURCE THEN DELETE;"
+        "UPDATE t SET a = 2");
+    REQUIRE(parsed);
+    REQUIRE(parsed->size() == 3);
+    auto w = L2Writer::deep(L2Writer::fresh(256));
+    auto ins = w.dml(*(*parsed)[0]);
+    REQUIRE(ins);
+    const DmlRef i = DmlRef::of_l2(ins->idl_map().borrow());
+    REQUIRE(i.is_l2());
+    CHECK(i.kind() == ast::SK::insert);
+    CHECK(i.cols().strings() == std::vector<std::string>{"a", "b"});
+    REQUIRE(i.with().size() == 1);
+    const DmlRef del = i.with()[0].stmt();
+    REQUIRE(del);
+    CHECK(del.is_l2());
+    CHECK(del.kind() == ast::SK::delete_);
+    CHECK(del.name() == "u");
+    CHECK(del.returning()[0].star());
+    const ConflictRef oc = i.on_conflict();
+    REQUIRE(oc);
+    REQUIRE(oc.exprs().size() == 3);
+    CHECK(!oc.exprs()[0]);
+    CHECK(oc.exprs()[1].kind() == ast::EK::func);
+    CHECK(!oc.exprs()[2]);
+    const auto [n, e] = oc.sets()[0];
+    CHECK(n == "b");
+    CHECK(e->qual() == "excluded");
+    CHECK(e->is_l2());
+    CHECK(!e.doc());   // borrowed: the statement's document keeps it
+
+    auto mrg = w.dml(*(*parsed)[1]);
+    REQUIRE(mrg);
+    const DmlRef m = DmlRef::of_l2(mrg->idl_map().borrow());
+    CHECK(m.kind() == ast::SK::merge);
+    REQUIRE(m.merge_whens().size() == 2);
+    CHECK(m.merge_whens()[0].action() == 'u');
+    CHECK(m.merge_whens()[0].sets()[0].name() == "v");
+    CHECK(m.merge_whens()[1].match() == 's');
+    CHECK(m.from()[0].name() == "u");
+
+    Alike same;
+    CHECK(same.dml(*(*parsed)[0], i));
+    Alike other;
+    auto upd = w.dml(*(*parsed)[2]);
+    REQUIRE(upd);
+    CHECK(!other.dml(*(*parsed)[1], DmlRef::of_l2(upd->idl_map().borrow())));
+    CHECK(other.where.find("read as kind") != std::string::npos);
 }

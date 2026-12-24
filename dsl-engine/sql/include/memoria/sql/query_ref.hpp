@@ -121,6 +121,7 @@ inline NameRefs L2Element<NameRefs>::of(l2::Map m) noexcept { return NameRefs(l2
 using Exprs = ExprRef::Args;
 
 class QueryRef;
+class DmlRef;   // dml_ref.hpp's
 
 class SortRef {
 public:
@@ -235,6 +236,8 @@ public:
         static const std::shared_ptr<ast::Stmt> none;
         return c_ ? c_->dml : none;
     }
+    // B4b: its statement read as DML (dml_ref.hpp's); none for a query.
+    DmlRef stmt() const noexcept;
     // A data-modifying WITH query: the AST's statement, or L2's mark of a nested one (B2c4c).
     bool modifies() const noexcept { return c_ ? (c_->dml || c_->modifies) : l2::has(m_, 4); }
     ast::Pos pos() const noexcept { return c_ ? c_->pos : l2::num<uint32_t>(m_, l2::Pos, 0); }

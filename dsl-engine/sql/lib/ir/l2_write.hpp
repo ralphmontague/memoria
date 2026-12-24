@@ -571,27 +571,8 @@ public:
         L2_LET(n, l2w::Query::make(d));
         if (q.pos) { L2_TRY(n.set_pos(uint32_t(q.pos))); }
         if (!q.with.empty()) {
-            L2_LET(cs, logos::idl::Seq<l2w::Cte>::make(d, q.with.size()));
-            for (const auto& c: q.with) {
-                const bool modifies = c.dml || c.modifies;
-                if (modifies && top) return std::nullopt;
-                if (!modifies && !c.query) return std::nullopt;
-                L2_LET(x, l2w::Cte::make(d));
-                L2_TRY(x.set_name(c.name));
-                if (!c.cols.empty()) {
-                    L2_LET(ns, names(c.cols));
-                    L2_TRY(x.set_cols(ns));
-                }
-                if (modifies) {
-                    L2_TRY(x.set_modifies(uint8_t(1)));
-                }
-                else {
-                    L2_LET(cq, query(*c.query));
-                    L2_TRY(x.set_query(cq));
-                }
-                if (c.pos) { L2_TRY(x.set_pos(uint32_t(c.pos))); }
-                L2_TRY(cs.push_back(x));
-            }
+            if (top && std::ranges::any_of(q.with, [](const ast::Cte& c) { return c.dml || c.modifies; })) return std::nullopt;
+            L2_LET(cs, ctes(q.with, false));
             L2_TRY(n.set_ctes(cs));
         }
         if (q.recursive) { L2_TRY(n.set_recursive(uint8_t(1))); }
@@ -627,6 +608,273 @@ public:
         return n;
     }
 
+    // A WITH list. A data-modifying query (B4b): its statement and the mark when `stmts`
+    // (a DML statement's WITH), the mark alone otherwise (a query's: the binder's error).
+    std::optional<logos::idl::Seq<l2w::Cte>> ctes(const std::vector<ast::Cte>& with, bool stmts)
+    {
+        logos::writ::WritCtr& d = doc_->ctr;
+        L2_LET(cs, logos::idl::Seq<l2w::Cte>::make(d, std::max<size_t>(1, with.size())));
+        for (const auto& c: with) {
+            const bool modifies = c.dml || c.modifies;
+            if (!modifies && !c.query) return std::nullopt;
+            L2_LET(x, l2w::Cte::make(d));
+            L2_TRY(x.set_name(c.name));
+            if (!c.cols.empty()) {
+                L2_LET(ns, names(c.cols));
+                L2_TRY(x.set_cols(ns));
+            }
+            if (modifies) {
+                L2_TRY(x.set_modifies(uint8_t(1)));
+                if (stmts && c.dml) {
+                    L2_LET(st, dml(*c.dml));
+                    L2_TRY(x.set_stmt(st));
+                }
+            }
+            else {
+                L2_LET(cq, query(*c.query));
+                L2_TRY(x.set_query(cq));
+            }
+            if (c.pos) { L2_TRY(x.set_pos(uint32_t(c.pos))); }
+            L2_TRY(cs.push_back(x));
+        }
+        return cs;
+    }
+
+    std::optional<logos::idl::Seq<l2w::Item>> items(const std::vector<ast::SelectItem>& xs)
+    {
+        logos::writ::WritCtr& d = doc_->ctr;
+        L2_LET(is, logos::idl::Seq<l2w::Item>::make(d, std::max<size_t>(1, xs.size())));
+        for (const auto& it: xs) {
+            L2_LET(x, l2w::Item::make(d));
+            L2_TRY(opt(x.idl_map_, 1, it.expr));
+            if (!it.alias.empty()) { L2_TRY(x.set_alias(std::string_view(it.alias))); }
+            if (it.star) { L2_TRY(x.set_star(uint8_t(1))); }
+            if (!it.star_qual.empty()) { L2_TRY(x.set_star_qual(std::string_view(it.star_qual))); }
+            if (it.pos) { L2_TRY(x.set_pos(uint32_t(it.pos))); }
+            L2_TRY(is.push_back(x));
+        }
+        return is;
+    }
+
+    std::optional<logos::idl::Seq<l2w::Range>> ranges(const std::vector<ast::TableRefP>& xs)
+    {
+        L2_LET(rs, logos::idl::Seq<l2w::Range>::make(doc_->ctr, std::max<size_t>(1, xs.size())));
+        for (const auto& t: xs) {
+            if (!t) return std::nullopt;
+            L2_LET(r, range(*t));
+            L2_TRY(rs.push_back(r));
+        }
+        return rs;
+    }
+
+    // ---- B4b: the DML statements.
+
+    std::optional<logos::idl::Seq<int64_t>> positions(const std::vector<ast::Pos>& ps)
+    {
+        L2_LET(r, logos::idl::Seq<int64_t>::make(doc_->ctr, std::max<size_t>(1, ps.size())));
+        for (ast::Pos p: ps) { L2_TRY(r.push_back(int64_t(p))); }
+        return r;
+    }
+
+    std::optional<logos::idl::Seq<l2w::SetItem>> set_items(const std::vector<std::pair<std::string, ExprH>>& xs)
+    {
+        logos::writ::WritCtr& d = doc_->ctr;
+        L2_LET(r, logos::idl::Seq<l2w::SetItem>::make(d, std::max<size_t>(1, xs.size())));
+        for (const auto& [name, e]: xs) {
+            L2_LET(x, l2w::SetItem::make(d));
+            L2_TRY(x.set_name(name));
+            L2_TRY(opt(x.idl_map_, 2, e));
+            L2_TRY(r.push_back(x));
+        }
+        return r;
+    }
+
+    std::optional<l2w::OnConflict> conflict(const ast::OnConflict& c)
+    {
+        L2_LET(x, l2w::OnConflict::make(doc_->ctr));
+        if (!c.cols.empty()) {
+            L2_LET(ns, names(c.cols));
+            L2_TRY(x.set_cols(ns));
+        }
+        if (!c.exprs.empty()) {
+            // The keys' expressions, some none (a column's): the present ones, the places of
+            // the others (`holes`: ExprRef::Args reads them as none in their places).
+            std::vector<ExprH> given;
+            L2_LET(hs, logos::idl::Seq<int64_t>::make(doc_->ctr, c.exprs.size()));
+            for (size_t i = 0; i < c.exprs.size(); i++) {
+                if (c.exprs[i]) given.push_back(c.exprs[i]);
+                else { L2_TRY(hs.push_back(int64_t(i))); }
+            }
+            if (!given.empty()) { L2_TRY(list(x.idl_map_, 2, given, 0)); }
+            if (given.size() != c.exprs.size()) { L2_TRY(x.set_holes(hs)); }
+        }
+        L2_TRY(opt(x.idl_map_, 3, c.index_where));
+        if (!c.constraint.empty()) { L2_TRY(x.set_constraint(std::string_view(c.constraint))); }
+        if (c.update) { L2_TRY(x.set_update(uint8_t(1))); }
+        if (!c.sets.empty()) {
+            L2_LET(ss, set_items(c.sets));
+            L2_TRY(x.set_sets(ss));
+        }
+        L2_TRY(opt(x.idl_map_, 7, c.where));
+        return x;
+    }
+
+    std::optional<l2w::MergeWhen> when(const ast::MergeWhen& w)
+    {
+        L2_LET(x, l2w::MergeWhen::make(doc_->ctr));
+        L2_TRY(x.set_matched(uint8_t(w.match)));
+        L2_TRY(opt(x.idl_map_, 2, w.cond));
+        L2_TRY(x.set_action(uint8_t(w.action)));
+        if (!w.sets.empty()) {
+            L2_LET(ss, set_items(w.sets));
+            L2_TRY(x.set_sets(ss));
+        }
+        if (!w.set_pos.empty()) {
+            L2_LET(ps, positions(w.set_pos));
+            L2_TRY(x.set_set_pos(ps));
+        }
+        if (!w.cols.empty()) {
+            L2_LET(ns, names(w.cols));
+            L2_TRY(x.set_cols(ns));
+        }
+        if (!w.col_pos.empty()) {
+            L2_LET(ps, positions(w.col_pos));
+            L2_TRY(x.set_col_pos(ps));
+        }
+        if (!w.values.empty()) { L2_TRY(list(x.idl_map_, 8, w.values, 0)); }
+        if (w.default_values) { L2_TRY(x.set_default_values(uint8_t(1))); }
+        if (w.overriding) { L2_TRY(x.set_overriding(uint8_t(w.overriding))); }
+        if (w.pos) { L2_TRY(x.set_pos(uint32_t(w.pos))); }
+        return x;
+    }
+
+    // A DML statement as written; none for another kind.
+    std::optional<l2w::Dml> dml(const ast::Stmt& s)
+    {
+        logos::writ::WritCtr& d = doc_->ctr;
+        L2_LET(t, l2w::RelName::make(d));
+        if (!s.schema.empty()) { L2_TRY(t.set_schema_name(std::string_view(s.schema))); }
+        L2_TRY(t.set_name(s.name));
+        if (!s.alias.empty()) { L2_TRY(t.set_alias(std::string_view(s.alias))); }
+        if (s.only) { L2_TRY(t.set_only(uint8_t(1))); }
+        if (s.name_pos) { L2_TRY(t.set_pos(uint32_t(s.name_pos))); }
+        auto common = [&](auto& x) -> std::optional<bool> {
+            if (!s.with.empty()) {
+                L2_LET(cs, ctes(s.with, true));
+                L2_TRY(x.set_ctes(cs));
+            }
+            if (s.with_recursive) { L2_TRY(x.set_recursive(uint8_t(1))); }
+            L2_TRY(x.set_target(t));
+            if (!s.returning.empty()) {
+                L2_LET(is, items(s.returning));
+                L2_TRY(x.set_returning(is));
+            }
+            if (s.pos) { L2_TRY(x.set_pos(uint32_t(s.pos))); }
+            return true;
+        };
+        auto from_where = [&](auto& x) -> std::optional<bool> {
+            if (!s.from.empty()) {
+                L2_LET(rs, ranges(s.from));
+                L2_TRY(x.set_ranges(rs));
+            }
+            L2_TRY(opt(x.idl_map_, 17, s.where));
+            return true;
+        };
+        auto sets = [&](auto& x, const std::vector<std::pair<std::string, ExprH>>& xs, const std::vector<ast::Pos>& ps) -> std::optional<bool> {
+            if (!xs.empty()) {
+                L2_LET(ss, set_items(xs));
+                L2_TRY(x.set_sets(ss));
+            }
+            if (!ps.empty()) {
+                L2_LET(p, positions(ps));
+                L2_TRY(x.set_set_pos(p));
+            }
+            return true;
+        };
+        switch (s.kind) {
+            case ast::SK::insert: {
+                L2_LET(x, l2w::Insert::make(d));
+                L2_TRY(common(x));
+                if (!s.cols.empty()) {
+                    L2_LET(ns, names(s.cols));
+                    L2_TRY(x.set_cols(ns));
+                }
+                if (!s.col_pos.empty()) {
+                    L2_LET(ps, positions(s.col_pos));
+                    L2_TRY(x.set_col_pos(ps));
+                }
+                if (!s.col_fields.empty()) {
+                    L2_LET(fs, logos::idl::Seq<l2w::Names>::make(d, s.col_fields.size()));
+                    for (const auto& f: s.col_fields) {
+                        L2_LET(n, l2w::Names::make(d));
+                        L2_LET(ns, names(f));
+                        L2_TRY(n.set_names(ns));
+                        L2_TRY(fs.push_back(n));
+                    }
+                    L2_TRY(x.set_col_fields(fs));
+                }
+                if (!s.col_subs.empty()) {
+                    L2_LET(rs, logos::idl::Seq<l2w::Row>::make(d, s.col_subs.size()));
+                    for (const auto& sub: s.col_subs) {
+                        L2_LET(r, l2w::Row::make(d));
+                        L2_TRY(list(r.idl_map_, 1, sub, 0));
+                        L2_TRY(rs.push_back(r));
+                    }
+                    L2_TRY(x.set_col_subs(rs));
+                }
+                if (s.overriding) { L2_TRY(x.set_overriding(uint8_t(s.overriding))); }
+                if (s.query) {
+                    // An L2 query of this document taken as it is (a borrowing writer's
+                    // too); another copied, an AST one written.
+                    const QueryRef r = *s.query;
+                    if (r.is_l2() && (borrows_ || r.l2_map().holder() == d.holder())) {
+                        L2_TRY(x.idl_map_.put(9, r.l2_map().to_anyval()));
+                    }
+                    else {
+                        const ast::QueryP q = r.is_l2() ? query_ast(r, nullptr) : s.query.ast();
+                        L2_LET(sq, query(*q));
+                        L2_TRY(x.set_source(sq));
+                    }
+                }
+                if (s.on_conflict) {
+                    L2_LET(c, conflict(*s.on_conflict));
+                    L2_TRY(x.set_conflict(c));
+                }
+                if (s.merge_pass) { L2_TRY(x.set_pass(uint32_t(s.merge_pass))); }
+                if (!s.merge_pass_qual.empty()) { L2_TRY(x.set_pass_qual(std::string_view(s.merge_pass_qual))); }
+                return l2w::Dml(x);
+            }
+            case ast::SK::update: {
+                L2_LET(x, l2w::Update::make(d));
+                L2_TRY(common(x));
+                L2_TRY(sets(x, s.sets, s.set_pos));
+                L2_TRY(from_where(x));
+                if (s.merge_action) { L2_TRY(x.set_merge_action(uint8_t(1))); }
+                return l2w::Dml(x);
+            }
+            case ast::SK::delete_: {
+                L2_LET(x, l2w::Delete::make(d));
+                L2_TRY(common(x));
+                L2_TRY(from_where(x));
+                if (s.merge_action) { L2_TRY(x.set_merge_action(uint8_t(1))); }
+                return l2w::Dml(x);
+            }
+            case ast::SK::merge: {
+                L2_LET(x, l2w::Merge::make(d));
+                L2_TRY(common(x));
+                L2_TRY(from_where(x));
+                L2_LET(ws, logos::idl::Seq<l2w::MergeWhen>::make(d, std::max<size_t>(1, s.merge_whens.size())));
+                for (const auto& w: s.merge_whens) {
+                    L2_LET(n, when(w));
+                    L2_TRY(ws.push_back(n));
+                }
+                L2_TRY(x.set_whens(ws));
+                return l2w::Dml(x);
+            }
+            default: return std::nullopt;
+        }
+    }
+
     // (an optional, as L2_TRY takes it: none when L2 does not hold the query)
     std::optional<bool> select(const ast::Query& q, l2w::Query& n)
     {
@@ -634,25 +882,11 @@ public:
         if (q.distinct) { L2_TRY(n.set_distinct(uint8_t(1))); }
         if (!q.distinct_on.empty()) { L2_TRY(list(n.idl_map_, 9, q.distinct_on, 0)); }
         if (!q.items.empty()) {
-            L2_LET(is, logos::idl::Seq<l2w::Item>::make(d, q.items.size()));
-            for (const auto& it: q.items) {
-                L2_LET(x, l2w::Item::make(d));
-                L2_TRY(opt(x.idl_map_, 1, it.expr));
-                if (!it.alias.empty()) { L2_TRY(x.set_alias(std::string_view(it.alias))); }
-                if (it.star) { L2_TRY(x.set_star(uint8_t(1))); }
-                if (!it.star_qual.empty()) { L2_TRY(x.set_star_qual(std::string_view(it.star_qual))); }
-                if (it.pos) { L2_TRY(x.set_pos(uint32_t(it.pos))); }
-                L2_TRY(is.push_back(x));
-            }
+            L2_LET(is, items(q.items));
             L2_TRY(n.set_items(is));
         }
         if (!q.from.empty()) {
-            L2_LET(rs, logos::idl::Seq<l2w::Range>::make(d, q.from.size()));
-            for (const auto& t: q.from) {
-                if (!t) return std::nullopt;
-                L2_LET(r, range(*t));
-                L2_TRY(rs.push_back(r));
-            }
+            L2_LET(rs, ranges(q.from));
             L2_TRY(n.set_ranges(rs));
         }
         L2_TRY(opt(n.idl_map_, 12, q.where));
