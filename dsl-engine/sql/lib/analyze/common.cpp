@@ -45,25 +45,25 @@ void Binder::outer_ctes(const StmtCtes& c, size_t visible)
 {
     // The statement's own binding (not one of its CTEs'): its reads of the
     // tables they write are of the snapshot before them.
-    if (visible == c.with->size() && !c.written.empty()) snap_keys_ = &c.written;
-    for (size_t i = 0; i < visible && i < c.with->size(); i++) {
-        const auto& x = (*c.with)[i];
+    if (visible == c.with.size() && !c.written.empty()) snap_keys_ = &c.written;
+    for (size_t i = 0; i < visible && i < c.with.size(); i++) {
+        const CteRef x = c.with[i];
         auto d = std::make_shared<CteDef>();
-        d->name = x.name;
-        d->cols = x.cols;
+        d->name = x.name();
+        d->cols = x.cols().strings();
         d->recursive = c.recursive;
         d->env = cte_env_;
-        if (x.dml) {
+        if (x.modifies()) {
             const auto& m = c.dml.at(i);
             d->dml = true;
             d->returning = m.returning;
             d->work_id = m.id;
             d->work_types = m.types;
             d->work_names = m.names;
-            for (size_t k = 0; k < x.cols.size() && k < d->work_names.size(); k++) d->work_names[k] = x.cols[k];
+            for (size_t k = 0; k < d->cols.size() && k < d->work_names.size(); k++) d->work_names[k] = d->cols[k];
         }
         else {
-            d->q = x.query;
+            d->q = x.query();
         }
         cte_env_.push_back(d.get());
         outer_defs_.push_back(std::move(d));

@@ -546,7 +546,7 @@ Expected<void> sql_call_result_check(const Function& f, const FnBody& body, cons
     bool rows = false;
     if (last) {
         const SK k = last->stmt->kind;
-        rows = k == SK::select || ((k == SK::insert || k == SK::update || k == SK::delete_ || k == SK::merge) && !last->stmt->returning.empty());
+        rows = k == SK::select || ((k == SK::insert || k == SK::update || k == SK::delete_ || k == SK::merge) && !DmlRef(*last->stmt).returning().empty());
         if (rows) out = last->types;
     }
     for (auto& t: out) {
@@ -711,7 +711,7 @@ Expected<void> check_sql_body(Engine& e, const Function& f, const Stmt& create)
             p.describing = false;
             p.plan_pool.clear();
             if (!r) return placed(std::move(r.error()));
-            rows = !p.stmt->returning.empty();
+            rows = !DmlRef(*p.stmt).returning().empty();
             out = rows ? p.types : std::vector<SqlType>{};
         }
         else {

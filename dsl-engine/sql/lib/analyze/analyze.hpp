@@ -543,7 +543,7 @@ public:
     // G6 (docs/sql-pg-gaps-design.md): a statement's top-level WITH whose
     // data-modifying CTEs run before it: their rows a work table each.
     struct StmtCtes {
-        const std::vector<ast::Cte>* with{};
+        std::vector<CteRef> with;   // B4c: the readings (an L2 statement's, an AST one's, a MERGE's join)
         bool recursive{};
         struct Dml {
             int id{};                        // its work table's (negative); 0: a query's CTE

@@ -1,6 +1,6 @@
 # The binder reads Writ (M4)
 
-Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e, B3f1, B3f2, B2c4a, B2c4b, B2c4c1, B2c4c2, B2c4d, B4a, B4b built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
+Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e, B3f1, B3f2, B2c4a, B2c4b, B2c4c1, B2c4c2, B2c4d, B4a, B4b, B4c built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
 (section 3): `sql_lower` becomes the normaliser (Writ to Writ), the binder reads L2 and
 writes L3, and `ast.hpp` is removed. The decisions below were made under the standing
 instruction to choose by the recommendations; nothing is built yet.
@@ -106,8 +106,8 @@ object's tree goes through a third (L3) and back. M4's exit: one tree per parse,
 | B4 | **DML.** INSERT, UPDATE, DELETE, MERGE, COPY get L3 items; the session's handlers read them. | no `ast::` in `lib/session/dml.cpp`, `copy.cpp` |
 | B4a | **`DmlRef`, a DML statement's reading** over the AST (B3a's way): INSERT's, UPDATE's, DELETE's and MERGE's target, columns, source, SET items, FROM, WHERE, ON CONFLICT, RETURNING, MERGE's WHEN clauses; `CteRef::dml()`. The binder and `dml.cpp` read it. | no DML field of `ast::Stmt` read in `lib/session/dml.cpp` but by `DmlRef` |
 | B4b | **L2's DML forms** (`l3.logos`: `Insert`, `Update`, `Delete`, `Merge`, a SET item, ON CONFLICT, a WHEN clause; a `Cte`'s data-modifying statement), `L2Writer`'s; `DmlRef` reads them (B4a's family, both halves), and their law: every DML statement of the corpus, written and read as L2, reads as its AST through `DmlRef`. | the law green |
-| B4c | **The makers write L2**: what `dml.cpp` copies or rewrites (a view's ON CONFLICT, UPDATE ... FROM, MERGE's passes) is a writer's input made of a `DmlRef` (`dml_value`) and written as an L2 statement; WITH's list the binder keeps is read as `Ctes`. | no `DmlRef::ast()` in `lib/session/` |
-| B4d | **The parse writes DML as L2**, a statement's data-modifying WITH query included (`Stmt` holds a `DmlH`). | no DML statement held as an AST |
+| B4c | **The makers read `DmlRef`**: what `dml.cpp` copies or rewrites (a view's ON CONFLICT, UPDATE ... FROM, MERGE's passes) is a writer's input made of its reading (`dml_value` and its parts); WITH's list the binder keeps is its readings (`CteRef`s). | no `DmlRef::ast()` in `lib/session/` |
+| B4d | **The parse writes DML as L2**, a statement's data-modifying WITH query included (`Stmt` holds a `DmlH`); a maker's statement written by a deep writer; a SELECT's data-modifying WITH queries L2's too. | no DML statement held as an AST |
 | B5 | **DDL by family**, a commit each: tables and constraints, indexes, types and domains, functions and triggers, roles and grants, the rest. | no `ast::` in `lib/session/`, `lib/storage/` |
 | B6 | **The session API.** msqld and msql ask a prepared statement what they need (its kind, its parameters' types, its result's columns, whether it is a transaction's statement) instead of reading `ast::`. `ast.hpp` is deleted. | `ast.hpp` gone; one tree per parse |
 
@@ -472,6 +472,22 @@ read as their ASTs (`Alike::dml`: every part, place and expression node, 14822 o
 L2 item's); a test reads the forms directly. B4c is now the makers (the reading of L2 was
 B4b's). Prepare probes: insert 43.99 → 44.06 K (+0.2 %: `where()` and the SET items'
 values copy a handle), update 68.72 → 68.74 K, the others unchanged.
+
+**B4c as built (2026-12-24).** `dml_ref.hpp`: `dml_value` (a statement's reading made a
+writer's input, as `query_ast` is of a query: an AST statement's queries, ranges and WITH
+statements aliased, owning nothing; an L2 one's expressions borrowed), `item_value`,
+`sets_value`, `positions_value`, `conflict_value`, `when_value`, `cte_value`, `ctes_of`.
+`dml.cpp`'s makers build of them: a view's ON CONFLICT (`conflict_value`, `dml_value`),
+UPDATE ... FROM (`dml_value`, `range_ast`, `item_value`), MERGE's passes (`item_value`,
+`sets_value`, the source by `range_ast`). `Binder::StmtCtes::with` is the readings
+(`std::vector<CteRef>`); `prepare_ctes` takes them, a data-modifying query's statement by
+`CteRef::stmt()` (an L2 one's made a writer's input, B4d's); MERGE's join CTE is the
+statement's (`Prepared::merge_join`). Triggers read RETURNING's presence through `DmlRef`.
+No `ast()` of the DML readings is left in `lib/session/`. The B4b law also reads
+`dml_value` of every L2 reading as the statement. Prepare probes: insert 44.06 → 44.04 K,
+update 68.74 → 68.76 K, point 126.76 → 127.18 K (+0.3 %) and view 224.56 → 225.18 K
+(+0.3 %): no code of theirs changed (the binder's object code moved); within D6's
+budget (−13.8 % and −17.6 % against B0).
 
 **B3a1 as built (2026-12-23).** `include/memoria/sql/query_ref.hpp`: `QueryRef`,
 `RangeRef` (a FROM item), `ItemRef` (a target as written), `CteRef`, `SortRef`, over the

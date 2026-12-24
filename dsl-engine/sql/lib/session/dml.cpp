@@ -265,7 +265,7 @@ Expected<void> bind(Prepared& p)
     if (s.kind == SK::select && std::ranges::any_of(QueryRef(s.query).with(), [](const CteRef c) { return c.modifies(); })) {
         // G6: data-modifying CTEs: the query bound without its WITH, which the
         // statement's CTEs give.
-        LOGOS_TRY_VOID(prepare_ctes(p, s.query.ast()->with, s.query->recursive()));   // G6's: the AST's until B4
+        LOGOS_TRY_VOID(prepare_ctes(p, ctes_of(s.query->with()), s.query->recursive()));
         p.cte_main = std::make_shared<ast::Query>(*s.query.ast());
         p.cte_main->with.clear();
         Binder b(st, p.plan_pool, p.param_types);
@@ -415,7 +415,7 @@ void describe_dml(Prepared& p)
 // G6: the statement's top-level WITH. A data-modifying CTE's statement
 // prepared and described (bound as it would run: its RETURNING's columns),
 // each seeing the CTEs before it; their work tables' IDs negative.
-Expected<void> prepare_ctes(Prepared& p, const std::vector<ast::Cte>& with, bool recursive)
+Expected<void> prepare_ctes(Prepared& p, std::vector<CteRef> with, bool recursive)
 {
     p.ctes.reset();
     p.cte_stmts.clear();
@@ -423,17 +423,16 @@ Expected<void> prepare_ctes(Prepared& p, const std::vector<ast::Cte>& with, bool
     if (with.empty()) return {};
     for (size_t i = 0; i < with.size(); i++) {
         for (size_t j = 0; j < i; j++) {
-            if (with[j].name == with[i].name) {
-                return sql_error_at("42712", std::format("WITH query name \"{}\" specified more than once", with[i].name), uint32_t(with[i].pos));
+            if (with[j].name() == with[i].name()) {
+                return sql_error_at("42712", std::format("WITH query name \"{}\" specified more than once", with[i].name()), uint32_t(with[i].pos()));
             }
         }
     }
     auto c = std::make_shared<Binder::StmtCtes>();
-    c->with = &with;
+    c->with = with;
     c->recursive = recursive;
-    for (const auto& x: with) {
-        if (x.dml && !x.name.starts_with('\x01')) {
-            const DmlRef d(*x.dml);
+    for (const CteRef x: with) {
+        if (const DmlRef d = x.stmt(); d && !x.name().starts_with('\x01')) {
             auto k = p.engine->st->catalog().resolve(d.schema(), d.name());
             if (!k.empty()) c->written.insert(std::move(k));
         }
@@ -443,11 +442,12 @@ Expected<void> prepare_ctes(Prepared& p, const std::vector<ast::Cte>& with, bool
     p.ctes_visible = with.size();
     p.cte_stmts.resize(with.size());
     for (size_t i = 0; i < with.size(); i++) {
-        if (!with[i].dml || with[i].name.starts_with('\x01')) continue;   // a MERGE's join (run_merge)
+        const DmlRef stmt = with[i].stmt();
+        if (!stmt || with[i].name().starts_with('\x01')) continue;   // a MERGE's join (run_merge)
         p.cte_writes = true;
         auto np = std::make_shared<Prepared>();
         np->engine = p.engine;
-        np->stmt = with[i].dml;
+        np->stmt = with[i].dml() ? with[i].dml() : dml_value(stmt);   // an L2 statement's: its writer's input (B4d)
         np->text = p.text;
         np->declared = p.param_types;
         np->param_types = p.param_types;
@@ -475,7 +475,7 @@ Expected<void> prepare_ctes(Prepared& p, const std::vector<ast::Cte>& with, bool
         }
         auto& d = c->dml[i];
         d.id = -1 - int(i);
-        d.returning = !DmlRef(*with[i].dml).returning().empty();
+        d.returning = !stmt.returning().empty();
         d.types = np->types;
         d.names = np->names;
         np->declared = p.param_types;
@@ -1892,7 +1892,7 @@ Expected<void> run_insert(Prepared& p, Ctx& ctx)
 {
     auto& st = *p.engine->st;
     const DmlRef s(*p.stmt);
-    if (!s.with().empty()) { LOGOS_TRY_VOID(prepare_ctes(p, s.ast().with, s.with_recursive())); }   // G6: the binder keeps the AST's list (B4c)
+    if (!s.with().empty()) { LOGOS_TRY_VOID(prepare_ctes(p, ctes_of(s.with()), s.with_recursive())); }   // G6
     const auto key = st.catalog().resolve(s.schema(), s.name());
     auto t = st.catalog().table(key);
     bool instead = false;   // F5: a view's, its INSTEAD OF triggers' rows
@@ -1916,7 +1916,7 @@ Expected<void> run_insert(Prepared& p, Ctx& ctx)
     std::shared_ptr<Stmt> conflict_stmt;
     std::vector<int> conflict_set_cols;   // the view's columns SET
     if (tv && s.on_conflict()) {
-        auto oc = std::make_shared<ast::OnConflict>(s.on_conflict().ast());   // rewritten: the AST's (B4d)
+        auto oc = conflict_value(s.on_conflict());   // rewritten: a writer's input
         if (oc->index_where || std::ranges::any_of(oc->exprs, [](const auto& e) { return bool(e); })) {
             return sql_error("0A000", "ON CONFLICT with index expressions or a predicate on a view is not supported");
         }
@@ -1933,7 +1933,7 @@ Expected<void> run_insert(Prepared& p, Ctx& ctx)
             conflict_set_cols.push_back(i);
             n = t->cols[size_t(m[0])].name;
         }
-        conflict_stmt = std::make_shared<Stmt>(s.ast());
+        conflict_stmt = dml_value(s);
         conflict_stmt->on_conflict = std::move(oc);
         if (conflict_stmt->alias.empty()) conflict_stmt->alias = shape.name;
     }
@@ -2805,7 +2805,7 @@ Expected<std::unique_ptr<FromJoin>> plan_from(Binder& b, DmlRef s, const Table& 
         star.star = true;
         star.star_qual = q;
         sel->items.push_back(star);
-        sel->from = s.ast().from;   // a query made of it: the AST's (B4d)
+        for (const RangeRef r: s.from()) sel->from.push_back(range_ast(r, nullptr));
         LOGOS_TRY(auto plan, b.bind_query(*sel));
         return plan->names;
     };
@@ -2813,7 +2813,7 @@ Expected<std::unique_ptr<FromJoin>> plan_from(Binder& b, DmlRef s, const Table& 
     f.cols.insert(all.begin(), all.end());
 
     auto j = std::make_unique<FromJoin>();
-    auto r = std::make_shared<ast::Stmt>(s.ast());   // rewritten: the AST's (B4d)
+    auto r = dml_value(s);   // rewritten: a writer's input
     r->from.clear();
     Hider h{&f, {}, {}};
     // WHERE: the conjuncts of the target alone.
@@ -2831,7 +2831,7 @@ Expected<std::unique_ptr<FromJoin>> plan_from(Binder& b, DmlRef s, const Table& 
     std::vector<ast::SelectItem> ret;
     for (const auto& item: s.returning()) {
         if (!item.star()) {
-            ast::SelectItem c = item.ast();
+            ast::SelectItem c = item_value(item);
             if (c.alias.empty() && c.expr->kind() == ast::EK::column) c.alias = c.expr->text();
             LOGOS_TRY(c.expr, h.expr(c.expr, true));
             ret.push_back(std::move(c));
@@ -2892,7 +2892,7 @@ Expected<std::unique_ptr<FromJoin>> plan_from(Binder& b, DmlRef s, const Table& 
     target->alias = s.alias();
     target->only = s.only();   // P1b
     q->from.push_back(target);
-    q->from.insert(q->from.end(), s.ast().from.begin(), s.ast().from.end());
+    for (const RangeRef fr: s.from()) q->from.push_back(range_ast(fr, nullptr));
     q->where = s.where();
     LOGOS_TRY(j->join, b.bind_query(*q));
 
@@ -2911,7 +2911,7 @@ Expected<void> run_update_delete(Prepared& p, Ctx& ctx)
 {
     auto& st = *p.engine->st;
     const DmlRef ps(*p.stmt);
-    if (!ps.with().empty()) { LOGOS_TRY_VOID(prepare_ctes(p, ps.ast().with, ps.with_recursive())); }   // G6: the binder keeps the AST's list (B4c)
+    if (!ps.with().empty()) { LOGOS_TRY_VOID(prepare_ctes(p, ctes_of(ps.with()), ps.with_recursive())); }   // G6
     const auto key = st.catalog().resolve(ps.schema(), ps.name());
     auto t = st.catalog().table(key);
     Binder b(st, p.plan_pool, p.param_types);
@@ -3548,17 +3548,15 @@ Expected<void> run_merge(Prepared& p, Ctx& ctx)
         need_s |= w.match() == 's';
     }
     // The statement's CTEs, then J's.
-    p.merge_with = s.ast().with;   // the binder keeps the AST's list (B4c)
-    {
-        ast::Cte j;
-        j.name = "\x01merge";
-        j.dml = p.stmt;
-        j.pos = at;
-        p.merge_with.push_back(std::move(j));
-    }
+    p.merge_with = ctes_of(s.with());
+    p.merge_join = ast::Cte{};
+    p.merge_join.name = "\x01merge";
+    p.merge_join.dml = p.stmt;
+    p.merge_join.pos = at;
+    p.merge_with.push_back(CteRef(p.merge_join));
     LOGOS_TRY_VOID(prepare_ctes(p, p.merge_with, s.with_recursive()));
     p.cte_writes = false;
-    for (const CteRef c: s.with()) p.cte_writes |= bool(c.dml());
+    for (const CteRef c: s.with()) p.cte_writes |= bool(c.stmt());
 
     bool unique = false;
     const auto ident = row_identity(*t, &unique);
@@ -3641,7 +3639,8 @@ Expected<void> run_merge(Prepared& p, Ctx& ctx)
     join->kind = ast::TableRef::K::join;
     join->pos = at;
     join->left = need_t ? wrap(target, self, "\x01tp") : ast::TableRefP(target);
-    join->right = need_s ? wrap(s.ast().from[0], sq, "\x01sp") : s.ast().from[0];
+    const ast::TableRefP source = range_ast(s.from()[0], nullptr);
+    join->right = need_s ? wrap(source, sq, "\x01sp") : source;
     join->join = need_t && need_s ? ast::JoinKind::full : need_t ? ast::JoinKind::right : need_s ? ast::JoinKind::left : ast::JoinKind::inner;
     join->on = s.where();
     q->from.push_back(join);
@@ -3697,7 +3696,7 @@ Expected<void> run_merge(Prepared& p, Ctx& ctx)
         std::vector<ast::SelectItem> r;
         for (const ItemRef it: s.returning()) {
             if (!it.star()) {
-                ast::SelectItem c = it.ast();   // rewritten: the AST's (B4d)
+                ast::SelectItem c = item_value(it);
                 if (c.alias.empty() && c.expr->kind() == ast::EK::column) c.alias = c.expr->text();
                 if (c.alias.empty() && c.expr->kind() == ast::EK::func && c.expr->op() == "merge_action") c.alias = "merge_action";
                 c.expr = with_action(c.expr, word);
@@ -3756,7 +3755,7 @@ Expected<void> run_merge(Prepared& p, Ctx& ctx)
                         if (w.values()[i].kind() == ast::EK::default_) continue;
                         ns->cols.push_back(cols[i]);
                         ast::SelectItem it;
-                        it.expr = w.ast().values[i];   // a statement made of it: the AST's (B4d)
+                        it.expr = borrowed(w.values()[i]);
                         sel->items.push_back(std::move(it));
                     }
                     if (ns->cols.empty()) ns->cols.clear();
@@ -3779,8 +3778,8 @@ Expected<void> run_merge(Prepared& p, Ctx& ctx)
                 ns->kind = w.action() == 'u' ? SK::update : SK::delete_;
                 ns->merge_action = true;
                 if (w.action() == 'u') {
-                    ns->sets = w.ast().sets;   // a statement made of it: the AST's (B4d)
-                    ns->set_pos = w.ast().set_pos;
+                    ns->sets = sets_value(w.sets());
+                    ns->set_pos = positions_value(w.set_pos());
                 }
                 ns->from.push_back(source_of(k));
                 ExprH where;

@@ -1303,7 +1303,8 @@ TEST_CASE("sql l2: B4a, DmlRef reads a DML statement as its AST", "[sql][l2]")
 // B4b: every DML statement of the regression inputs, written as L2 (L2Writer::dml, deep)
 // and read as an L2 item (DmlRef::of_l2), reads as its AST: its target, columns, SET
 // items, FROM, WHERE, ON CONFLICT, RETURNING, WHEN clauses and WITH (a data-modifying
-// query's statement too), their places; every expression node an L2 item's.
+// query's statement too), their places; every expression node an L2 item's. B4c: so does
+// the writer's input dml_value makes of the L2 reading.
 TEST_CASE("sql l2: B4b, every DML statement of the regression inputs reads back from L2 as itself", "[sql][l2]")
 {
     static_assert(l2::code::Insert == ir::l3::Insert::idl_code && l2::code::Update == ir::l3::Update::idl_code &&
@@ -1337,6 +1338,13 @@ TEST_CASE("sql l2: B4b, every DML statement of the regression inputs reads back 
                 Alike d;
                 if (!d.dml(*s, b)) {
                     broken.try_emplace(d.where, f.path().filename().string() + ": " + st);
+                    continue;
+                }
+                // B4c: the writer's input made of the L2 reading (a maker's) is the statement too.
+                const auto v = dml_value(b);
+                Alike dv;
+                if (!dv.dml(*s, *v)) {
+                    broken.try_emplace("dml_value: " + dv.where, f.path().filename().string() + ": " + st);
                     continue;
                 }
                 kinds[int(s->kind)]++;
