@@ -1,6 +1,6 @@
 # The binder reads Writ (M4)
 
-Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e, B3f1, B3f2 built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
+Status: draft 2026-12-23, decided under the standing instruction (B0, B1, B2a, B2b, B2c1, B2c2a, B2c2b, B2c2c, B2c3a, B2c3b, B2c3c, B2c3d, B3a1, B3a2, B3b, B3c, B3d1, B3d2, B3d3a, B3d3b, B3d4, B3e, B3f1, B3f2, B2c4a built). Stage M4 of [sql-architecture-design.md](sql-architecture-design.md)
 (section 3): `sql_lower` becomes the normaliser (Writ to Writ), the binder reads L2 and
 writes L3, and `ast.hpp` is removed. The decisions below were made under the standing
 instruction to choose by the recommendations; nothing is built yet.
@@ -84,6 +84,12 @@ object's tree goes through a third (L3) and back. M4's exit: one tree per parse,
 | B2c3c | **The stored trees' reader** (`l3.cpp`'s `Reader`, `to_ast`, `l2_to_ast`) makes L2 items: a view's, a default's, a policy's expression read into the reader's document. After B2c3b: the catalog's trees are every session's, and a bridge's AST made of a shared L2 node (a write to `ExprH`'s mutable members) would race; with no tree changed through `ast()` and no `ExprP` kept, the bridges go first (decided 2026-12-23). | B1's and M3's laws |
 | B2c3d | **The makers left** make L2: the session's (DML's rewrites, MERGE's), the definitions' (`nextval` defaults, a domain's NOT NULL, a partition's NULL default), an edit's new nodes; a writer's document keeps its operands' documents. (datalog has its own IR and PL/pgSQL's expressions come from the parser, L2 already: neither makes an `ast::Expr`; checked 2026-12-23.) | the suite; no `make_shared<ast::Expr>` of a form L2 holds |
 | B2c4 | **`ast::Expr` goes**, and `ExprRef`'s other half; resolutions go into the tree, the printers read them. After B3: an `ast::Expr` holds a query, a window, an aggregate's ORDER BY and SQL/JSON until L2 holds them (decided 2026-12-23). | B2's row above |
+| B2c4a | **Every statement's expressions L2**: the parse's L2 scope is the script's, a document a statement (DDL's, CALL's, SET's, ON CONFLICT's, PL/pgSQL's statements too). | the suites as before; `prepare-ddl` stated |
+| B2c4b | **The parse's AST edits go**: a stored expression's text (`src`), `?`'s number, a row's operands split, a field assignment: written into the L2 item, not `ExprH::ast()`'s copy. | no `.ast()` in `sql_lower.cpp` |
+| B2c4c | **`ExprBuilder` writes L2**: the binder's made nodes items of a document the binder owns. | no `ast::Expr` made in `lib/analyze/` but by the readers |
+| B2c4d | **The stored trees' reader reads to L2**: `l3.cpp`'s Reader writes L2 items (sql-ir's writer), not `ast::Expr`; `query_ast` and `node_value` go with it where only it used them. | the laws |
+| B2c4e | **The session's handlers and datalog write L2** (DML's rewrites, partitions, sequences, table definitions, types). | no `ast::Expr` made |
+| B2c4f | **`ast::Expr` goes**, `ExprRef`'s AST half and `ExprH`'s. | no `ast::Expr` |
 
 | B3a | **`QueryRef`, the binder's reading of a query** (as B2a's `ExprRef`): a query's, a FROM item's (`RangeRef`), a target's, a WITH query's and a window's fields as accessors of `ast::Query`'s names, over an AST node; `from.cpp`, `queries.cpp`, the printers and the walkers read through them. No behaviour changes. In two: B3a1 the binder (built), B3a2 the printers and the walkers (built) (`ruleutils`, `query_sql`, l3's writer, the record's check, dml's and the databases' walks). | the suite; B0's counts |
 | B3b | **L2's query forms** (`l3.logos`): what L2 needs beyond L3's `Query`: a relation by its name (`RelName`: schema, name, alias, column aliases, ONLY, place), a target as written (an alias or none, `*` and `q.*` with their places), a function in FROM by its name, a WITH query's DML (none: the AST's until B4), places on a query and its items. `l3::l2_of` writes a query, its law (B1's) reads each of the corpus's queries back as itself. | the law; the catalog's format unchanged (L2 is never stored) |
@@ -358,6 +364,15 @@ stored tree is written from the L2 query with the binder's record by `l3.cpp`'s 
 update 69.66 → 69.89 K, view 224.93 → 227.81 K (+1.3%: the view's query bound as L2),
 join3 517.84 → 518.64 K, insert 44.36 → 44.54 K; against B0 −12.6%, +0.3%, −16.7%,
 −19.8%, +2.4%.
+
+**B2c4a as built (2026-12-23).** `Lower::script` opens the L2 scope for each statement
+(a document each); the scopes of INSERT, UPDATE, DELETE, SELECT and `l2_query` went, and
+ON CONFLICT's AST scope with them. Nothing else changed: the readers took `ExprRef`
+already (B2a–B2c3), and the pgdiff suites differ from PostgreSQL in the same units as
+before. `prepare-ddl` (a 40-column CREATE TABLE) 744.73 → 777.30 K (+4.4%; B0 825.3 K,
+−5.8%): half of it `stored()`'s `ExprH::ast()` (the root copied to set its `src`),
+B2c4b's. The other probes do not move (point 128.68 K, update 69.65 K, view 227.04 K,
+join3 517.36 K, insert 44.34 K).
 
 **B3a1 as built (2026-12-23).** `include/memoria/sql/query_ref.hpp`: `QueryRef`,
 `RangeRef` (a FROM item), `ItemRef` (a target as written), `CteRef`, `SortRef`, over the

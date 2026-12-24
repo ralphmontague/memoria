@@ -109,7 +109,10 @@ public:
         for (AnyVal s: items_of(root)) {
             Truncations tr;
             tls_truncations = &tr;
-            r.push_back(stmt(s));
+            {
+                L2Scope l2on(*this, true);   // B2c4a: every statement's expressions L2, a document each
+                r.push_back(stmt(s));
+            }
             tls_truncations = nullptr;
             if (r.back()) r.back()->truncated = std::move(tr.messages);
         }
@@ -698,8 +701,8 @@ private:
         return n;
     }
 
-    // L2 on for a statement's expressions (a SELECT's, INSERT's, UPDATE's, DELETE's), its
-    // document made; off (ON CONFLICT's, B4) for a clause's.
+    // L2 on for a statement's expressions, its document made (B2c4a: every statement's;
+    // off only when lower_writes_l2 is, the laws' AST to compare).
     struct L2Scope {
         Lower& l;
         bool was, fresh = false;
@@ -734,13 +737,9 @@ private:
         if (auto m = w_.query(*q)) return QueryH::l2(w_.document(), QueryRef::of_l2(m->idl_map_.borrow()));
         return q;
     }
-    // B3d3b: a statement's query lowered with L2 on (EXPLAIN's, CREATE VIEW's, CREATE TABLE
-    // ... AS's, DECLARE's), written as an L2 item.
-    QueryH l2_query(AnyVal n)
-    {
-        L2Scope on(*this, true);
-        return stmt_query(query(n));
-    }
+    // B3d3b: a statement's query (EXPLAIN's, CREATE VIEW's, CREATE TABLE ... AS's,
+    // DECLARE's), written as an L2 item.
+    QueryH l2_query(AnyVal n) { return stmt_query(query(n)); }
 
     Node literal(Lit lit, Pos p, std::string text)
     {
@@ -3323,7 +3322,6 @@ private:
             return s;
         }
         case T::INSERT: {
-            L2Scope l2on(*this, true);
             auto s = make(SK::insert, n);
             std::tie(s->schema, s->name) = qname(get(n, T::NAME));
             s->name_pos = pos(get(n, T::NAME));
@@ -3374,7 +3372,6 @@ private:
             return s;
         }
         case T::UPDATE: {
-            L2Scope l2on(*this, true);
             auto s = make(SK::update, n);
             s->only = has(n, T::KIND);   // P1b
             std::tie(s->schema, s->name) = qname(get(n, T::NAME));
@@ -3388,7 +3385,6 @@ private:
             return s;
         }
         case T::DELETE: {
-            L2Scope l2on(*this, true);
             auto s = make(SK::delete_, n);
             s->only = has(n, T::KIND);   // P1b
             std::tie(s->schema, s->name) = qname(get(n, T::NAME));
@@ -3508,7 +3504,6 @@ private:
             return s;
         }
         default: {
-            L2Scope l2on(*this, true);
             auto s = make(SK::select, n);
             s->query = stmt_query(query(n));
             return s;
@@ -3629,7 +3624,6 @@ private:
 
     std::shared_ptr<OnConflict> on_conflict(AnyVal n)
     {
-        L2Scope l2off(*this, false);   // ON CONFLICT's: the AST's (B4)
         auto c = std::make_shared<OnConflict>();
         AnyVal t = get(n, T::TARGET);
         if (code_of(t) == T::CONFLICT_COLS) {
