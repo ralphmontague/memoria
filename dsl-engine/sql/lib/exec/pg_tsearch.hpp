@@ -4,6 +4,7 @@
 // without the varlena header (TSVectorData, TSQueryData from `size` on).
 #pragma once
 
+#include "../core/signatures.hpp"
 #include "exec.hpp"
 #include "../types/tsearch_types.hpp"
 #include "gin.hpp"
@@ -16,47 +17,13 @@
 
 namespace memoria::sql::tsearch {
 
-// A function of PostgreSQL's over tsvector and tsquery (Fn::ts_fn, args[0]
-// the signature's index): `args` its arguments after the index.
-struct Signature {
-    std::string_view name;
-    // The arguments' kinds: v tsvector, q tsquery, t text, c "char", T text[],
-    // C "char"[], f float4[], i int4, s cstring (text), g regconfig, d
-    // regdictionary, j json, J jsonb; the result's the same and b boolean,
-    // r float4.
-    std::string_view args;
-    char result;
-};
-std::span<const Signature> signatures();
-SqlType kind_type(char kind);
-// The signatures of `name` (none: not one of them).
-std::vector<int> signatures_of(std::string_view name);
 // Fn::ts_fn: the signature's function of its arguments, none NULL.
 Expected<Value> call(int sig, std::span<const Value> args, Ctx& ctx);
 
-// FTS4: pg_proc's provolatile 'i' (an index expression's, a generated
-// column's): not the forms that read default_text_search_config (no
-// regconfig first), get_current_ts_config, ts_rewrite by a query.
-bool immutable(int sig) noexcept;
-
-// The operators: a binary operator's signature of these argument types
-// (-1: none), !! the unary's.
-// FTS2: ts_match_tt (text @@ text) or ts_match_tq (text @@ tsquery).
-int match_text_signature(bool text_text);
-int operator_signature(std::string_view op, TypeId a, TypeId b);
-
-// unnest(tsvector): its rows (lexeme text, positions int2[], weights text[]).
-std::vector<RecordField> unnest_columns();
+// unnest(tsvector)'s rows (unnest_columns).
 Expected<std::vector<std::vector<Value>>> unnest_rows(const Value& v, Ctx& ctx);
 
-// FTS2: the set-returning functions of text search (unnest(tsvector) is
-// FTS1's): ts_parse, ts_token_type, ts_debug, ts_stat.
-enum class Srf: uint8_t { unnest, parse, token_type, debug, stat };
-std::optional<Srf> srf_of(std::string_view name) noexcept;
-// The arguments' types (to coerce to) of the given ones; nullopt: none fits.
-std::optional<std::vector<SqlType>> srf_args(Srf f, std::span<const SqlType> given);
-std::vector<RecordField> srf_columns(Srf f);
-// Its rows (an argument NULL: none).
+// A set-returning function's rows (an argument NULL: none).
 Expected<std::vector<std::vector<Value>>> srf_rows(Srf f, std::span<const Value> args, Ctx& ctx);
 
 // FTS2: tsvector_update_trigger's: the configuration named by a qualified

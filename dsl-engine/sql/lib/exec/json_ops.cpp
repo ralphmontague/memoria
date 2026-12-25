@@ -1741,12 +1741,6 @@ struct Populate {
 
 }
 
-namespace {
-constexpr std::string_view json_record_names[] = {"json_to_record", "jsonb_to_record", "json_to_recordset", "jsonb_to_recordset",
-                                                  "json_populate_record", "jsonb_populate_record", "json_populate_recordset",
-                                                  "jsonb_populate_recordset"};
-}
-
 std::vector<RecordField> record_value_fields(std::span<const Value> values, int32_t shape)
 {
     const auto sf = record_shape_fields(shape);
@@ -1773,19 +1767,6 @@ Expected<void> row_shape_matched(std::span<const RecordField> got, std::span<con
                                             i + 1, type_name(unmodified(want[i].type))));
     }
     return {};
-}
-
-int json_record_fn(std::string_view name) noexcept
-{
-    for (int i = 0; i < 8; i++) {
-        if (json_record_names[i] == name) return i;
-    }
-    return -1;
-}
-
-std::string_view json_record_fn_name(int code) noexcept
-{
-    return code >= 0 && code < 8 ? json_record_names[code] : std::string_view();
 }
 
 Expected<std::vector<std::vector<Value>>> json_populate(const Value& json, std::span<const RecordField> fields, const std::vector<Value>* base,
@@ -1829,46 +1810,6 @@ Expected<std::vector<std::vector<Value>>> json_populate(const Value& json, std::
         rows.push_back(std::move(row));
     }
     return rows;
-}
-
-std::optional<std::pair<JsonSrf, bool>> json_srf_of(std::string_view name) noexcept
-{
-    if (name == "jsonb_path_query" || name == "jsonb_path_query_tz") return std::pair{JsonSrf::path_query, true};
-    static constexpr JsonSrf all[] = {JsonSrf::each, JsonSrf::each_text, JsonSrf::object_keys, JsonSrf::array_elements,
-                                      JsonSrf::array_elements_text};
-    for (const JsonSrf f: all) {
-        if (name == json_srf_name(f, TypeId::json)) return std::pair{f, false};
-        if (name == json_srf_name(f, TypeId::jsonb)) return std::pair{f, true};
-    }
-    return std::nullopt;
-}
-
-std::vector<RecordField> json_srf_columns(JsonSrf fn, SqlType jt)
-{
-    const SqlType text{TypeId::text};
-    switch (fn) {
-        case JsonSrf::each: return {{"key", text}, {"value", jt}};
-        case JsonSrf::each_text: return {{"key", text}, {"value", text}};
-        case JsonSrf::object_keys: return {{std::string(json_srf_name(fn, jt.id)), text}};
-        case JsonSrf::array_elements: return {{"value", jt}};
-        case JsonSrf::array_elements_text: return {{"value", text}};
-        case JsonSrf::path_query: return {{"jsonb_path_query", jt}};
-    }
-    return {};
-}
-
-std::string_view json_srf_name(JsonSrf fn, TypeId t) noexcept
-{
-    const bool b = t == TypeId::jsonb;
-    switch (fn) {
-        case JsonSrf::each: return b ? "jsonb_each" : "json_each";
-        case JsonSrf::each_text: return b ? "jsonb_each_text" : "json_each_text";
-        case JsonSrf::object_keys: return b ? "jsonb_object_keys" : "json_object_keys";
-        case JsonSrf::array_elements: return b ? "jsonb_array_elements" : "json_array_elements";
-        case JsonSrf::array_elements_text: return b ? "jsonb_array_elements_text" : "json_array_elements_text";
-        case JsonSrf::path_query: return "jsonb_path_query";
-    }
-    return "";
 }
 
 }

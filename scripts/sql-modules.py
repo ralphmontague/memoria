@@ -54,10 +54,10 @@ MODULES = [
                 'include/memoria/sql/defs.hpp']),
     ('sql-front', ['lib/front/*', 'include/memoria/sql/parser.hpp', 'include/memoria/sql/datalog.hpp',
                    'include/memoria/sql/datalog_state.hpp', 'gen/datalog_parser*', 'gen/sql_parser*']),
-    ('sql-catalog', ['lib/catalog/*']),
+    ('sql-catalog', ['lib/catalog/*', 'include/memoria/sql/functions.hpp']),
     # L4's verifier, printer and rewrites (docs/sql-l4-design.md, M5).
     ('sql-core', ['lib/core/*']),
-    ('sql-exec', ['lib/exec/*', 'include/memoria/sql/functions.hpp']),
+    ('sql-exec', ['lib/exec/*']),
     # The catalog's texts and trees that bind expressions (an index's, a view's,
     # a partition bound's) and a table from its DDL, until the catalog keeps
     # them resolved (M3); sql-exec calls them through AnalyzeOps (2.5 of

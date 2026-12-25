@@ -656,7 +656,7 @@ private:
     // PB3: bit strings' operators and functions (none: not theirs).
     Expected<SExpr> bit_binop(std::string_view op, SExpr a, SExpr b);
     Expected<SExpr> bit_func(const std::string& name, std::vector<SExpr>& args);
-    // Their functions (lib/exec/pg_tsearch.hpp's signatures); nullptr: none of `name`'s fits.
+    // Their functions (core/signatures.hpp); nullptr: none of `name`'s fits.
     Expected<SExpr> ts_func(const std::string& name, std::vector<SExpr>& args);
     // FTS2: a text search SRF's (tsearch::Srf) arguments coerced, or 42883.
     Expected<void> ts_srf_args(uint8_t f, std::string_view name, std::vector<SExpr>& args);

@@ -15,6 +15,7 @@
 // The binder (docs/sql-architecture-design.md, M1): keys, remapping and slots; coercion.
 
 #include "internal.hpp"
+#include "../types/tsearch_types.hpp"
 
 namespace memoria::sql {
 

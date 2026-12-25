@@ -1,0 +1,103 @@
+// Copyright 2026 Ralph Montague
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Text search's functions (Fn::ts_fn): TS(name, arguments' kinds, result's kind, PostgreSQL's
+// function). A signature's index is its place here: L4's (args[0] of the call), so a new one
+// goes to the end of the list only while no document is kept. sql-core takes the signatures
+// (signatures.cpp), the row engine the functions too (exec/pg_tsearch.cpp).
+
+TS("length", "v", 'i', tsvector_length)
+TS("strip", "v", 'v', tsvector_strip)
+TS("setweight", "vc", 'v', tsvector_setweight)
+TS("setweight", "vcT", 'v', tsvector_setweight_by_filter)
+TS("tsvector_concat", "vv", 'v', tsvector_concat)
+TS("ts_delete", "vt", 'v', tsvector_delete_str)
+TS("ts_delete", "vT", 'v', tsvector_delete_arr)
+TS("tsvector_to_array", "v", 'T', tsvector_to_array)
+TS("array_to_tsvector", "T", 'v', array_to_tsvector)
+TS("ts_filter", "vC", 'v', tsvector_filter)
+TS("ts_match_vq", "vq", 'b', ts_match_vq)
+TS("ts_match_qv", "qv", 'b', ts_match_qv)
+TS("tsvector_lt", "vv", 'b', tsvector_lt)
+TS("tsvector_le", "vv", 'b', tsvector_le)
+TS("tsvector_eq", "vv", 'b', tsvector_eq)
+TS("tsvector_ne", "vv", 'b', tsvector_ne)
+TS("tsvector_ge", "vv", 'b', tsvector_ge)
+TS("tsvector_gt", "vv", 'b', tsvector_gt)
+TS("tsvector_cmp", "vv", 'i', tsvector_cmp)
+TS("tsquery_lt", "qq", 'b', tsquery_lt)
+TS("tsquery_le", "qq", 'b', tsquery_le)
+TS("tsquery_eq", "qq", 'b', tsquery_eq)
+TS("tsquery_ne", "qq", 'b', tsquery_ne)
+TS("tsquery_ge", "qq", 'b', tsquery_ge)
+TS("tsquery_gt", "qq", 'b', tsquery_gt)
+TS("tsquery_cmp", "qq", 'i', tsquery_cmp)
+TS("tsquery_and", "qq", 'q', tsquery_and)
+TS("tsquery_or", "qq", 'q', tsquery_or)
+TS("tsquery_phrase", "qq", 'q', tsquery_phrase)
+TS("tsquery_phrase", "qqi", 'q', tsquery_phrase_distance)
+TS("tsquery_not", "q", 'q', tsquery_not)
+TS("tsq_mcontains", "qq", 'b', tsq_mcontains)
+TS("tsq_mcontained", "qq", 'b', tsq_mcontained)
+TS("numnode", "q", 'i', tsquery_numnode)
+TS("querytree", "q", 't', tsquerytree)
+TS("ts_rewrite", "qqq", 'q', tsquery_rewrite)
+TS("ts_rewrite", "qt", 'q', nullptr)
+TS("ts_rank", "fvqi", 'r', ts_rank_wttf)
+TS("ts_rank", "fvq", 'r', ts_rank_wtt)
+TS("ts_rank", "vqi", 'r', ts_rank_ttf)
+TS("ts_rank", "vq", 'r', ts_rank_tt)
+TS("ts_rank_cd", "fvqi", 'r', ts_rankcd_wttf)
+TS("ts_rank_cd", "fvq", 'r', ts_rankcd_wtt)
+TS("ts_rank_cd", "vqi", 'r', ts_rankcd_ttf)
+TS("ts_rank_cd", "vq", 'r', ts_rankcd_tt)
+TS("tsvectorin", "s", 'v', tsvectorin)
+TS("tsvectorout", "v", 's', tsvectorout)
+TS("tsqueryin", "s", 'q', tsqueryin)
+TS("tsqueryout", "q", 's', tsqueryout)
+// FTS2: the parser's and the dictionaries' (to_tsany.c, ts_parse.c, dict.c, wparser.c)
+TS("ts_match_tt", "tt", 'b', ts_match_tt)
+TS("ts_match_tq", "tq", 'b', ts_match_tq)
+TS("to_tsvector", "t", 'v', to_tsvector)
+TS("to_tsvector", "gt", 'v', to_tsvector_byid)
+TS("to_tsvector", "j", 'v', json_string_to_tsvector)
+TS("to_tsvector", "gj", 'v', json_string_to_tsvector_byid)
+TS("to_tsvector", "J", 'v', jsonb_string_to_tsvector)
+TS("to_tsvector", "gJ", 'v', jsonb_string_to_tsvector_byid)
+TS("json_to_tsvector", "jJ", 'v', json_to_tsvector)
+TS("json_to_tsvector", "gjJ", 'v', json_to_tsvector_byid)
+TS("jsonb_to_tsvector", "JJ", 'v', jsonb_to_tsvector)
+TS("jsonb_to_tsvector", "gJJ", 'v', jsonb_to_tsvector_byid)
+TS("ts_headline", "tq", 't', ts_headline)
+TS("ts_headline", "tqt", 't', ts_headline_opt)
+TS("ts_headline", "gtq", 't', ts_headline_byid)
+TS("ts_headline", "gtqt", 't', ts_headline_byid_opt)
+TS("ts_headline", "jq", 'j', ts_headline_json)
+TS("ts_headline", "jqt", 'j', ts_headline_json_opt)
+TS("ts_headline", "gjq", 'j', ts_headline_json_byid)
+TS("ts_headline", "gjqt", 'j', ts_headline_json_byid_opt)
+TS("ts_headline", "Jq", 'J', ts_headline_jsonb)
+TS("ts_headline", "Jqt", 'J', ts_headline_jsonb_opt)
+TS("ts_headline", "gJq", 'J', ts_headline_jsonb_byid)
+TS("ts_headline", "gJqt", 'J', ts_headline_jsonb_byid_opt)
+TS("to_tsquery", "t", 'q', to_tsquery)
+TS("to_tsquery", "gt", 'q', to_tsquery_byid)
+TS("plainto_tsquery", "t", 'q', plainto_tsquery)
+TS("plainto_tsquery", "gt", 'q', plainto_tsquery_byid)
+TS("phraseto_tsquery", "t", 'q', phraseto_tsquery)
+TS("phraseto_tsquery", "gt", 'q', phraseto_tsquery_byid)
+TS("websearch_to_tsquery", "t", 'q', websearch_to_tsquery)
+TS("websearch_to_tsquery", "gt", 'q', websearch_to_tsquery_byid)
+TS("ts_lexize", "dt", 'T', ts_lexize)
+TS("get_current_ts_config", "", 'g', get_current_ts_config)

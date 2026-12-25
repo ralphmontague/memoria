@@ -4530,11 +4530,6 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
 
 namespace memoria::sql {
 
-std::vector<RecordField> options_table_columns()
-{
-    return {{"option_name", SqlType{TypeId::text}}, {"option_value", SqlType{TypeId::text}}};
-}
-
 std::vector<std::vector<Value>> options_table_rows(const Value& opts, TextPool& pool)
 {
     std::vector<std::vector<Value>> rows;
@@ -4552,12 +4547,6 @@ std::vector<std::vector<Value>> options_table_rows(const Value& opts, TextPool& 
                         Value::of_text(TypeId::text, pool.keep(std::string(s.substr(eq + 1))))});
     }
     return rows;
-}
-
-std::vector<RecordField> aclexplode_columns()
-{
-    return {{"grantor", SqlType{TypeId::oid}}, {"grantee", SqlType{TypeId::oid}}, {"privilege_type", SqlType{TypeId::text}},
-            {"is_grantable", SqlType{TypeId::boolean}}};
 }
 
 Expected<std::vector<std::vector<Value>>> aclexplode_rows(const Value& acl, Ctx& ctx)

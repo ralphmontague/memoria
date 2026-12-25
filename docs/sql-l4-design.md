@@ -661,19 +661,18 @@ aliases of `BExprP` and `PlanP` and the row engine's makers (`relation.cpp`) are
 
 ### S4c and P7: the way
 
-What the binder still takes of sql-exec (by symbols, 2026-12-25):
+What the binder took of sql-exec (by symbols and types, 2026-12-25), a step a row:
 
-| what | where it goes |
-|---|---|
-| the vocabulary: `Fn`, `BK`, `PK`, `AggFn`, `WinFn`, `SrfKind`, `AggSpecT`, `WinSpecT`, `SrfCallT`, `JsonExprSpec`, `External` | sql-core: what an L4 document's numbers mean is L4's |
-| signatures: text search's, JSON's, `aclexplode`'s and the option table's columns, `varbit::result_type`, `implicit_cast`, `preferred_type`, `json_record_fn` | sql-types |
-| a function's metadata: `specialize`, `function_sqlbody`, `anonymous_record` | sql-catalog |
-| `StoreAccess`, `make_external`, `scan_pattern_of` | sql-catalog |
-| `eval` (constants folded in `queries`, `placed`, `table_def`), `reg_in` | an interface of sql-core the row engine fills, as `AnalyzeOps` the other way |
-| `BExprP` and `PlanP` in what the binder returns | the binder returns L4 (a document and its environment); the session compiles it |
-| `row_planner`, `l4_row` | sql-exec, which goes above sql-analyze |
+| | what | where it goes |
+|---|---|---|
+| 1, built | the vocabulary: `Fn`, `BK`, `PK`, `AggFn`, `WinFn`, `SrfKind`, `AggSpecT`, `WinSpecT`, `SrfCallT`, `JsonExprSpec` | sql-core (`core/vocab.hpp`): what an L4 document's numbers mean is L4's |
+| 2, built | the signatures of text search, JSON's sets, bit strings, `aclexplode`; the implicit casts | sql-core (`core/signatures.hpp`). Text search's list is `core/tsearch_signatures.inc`: sql-core takes its signatures, the row engine its functions too, so an index means one function in both |
+| 3, built | a user function's definition, the registry of C++ functions; `make_external`, `scan_pattern_of` | sql-catalog (`catalog/functions.hpp`) |
+| 4 | `eval` (constants checked or folded in `queries`, `placed`, `table_def`), `reg_in` | an interface of sql-core the row engine fills, as `AnalyzeOps` the other way |
+| 5 | `BExprP` and `PlanP` in what the binder returns | the binder returns L4 (a document and its environment); the session compiles it |
+| 6 | `row_planner`, `l4_row` | sql-exec, which goes above sql-analyze |
 
-A step a row, each with `ctest -R sql.modules` and the suites; the order changes last.
+Each with `ctest -R sql.modules` and the suites; the order changes last.
 
 ## 5. Questions decided
 

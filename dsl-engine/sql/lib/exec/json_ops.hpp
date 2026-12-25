@@ -21,6 +21,8 @@
 #include <memoria/sql/record.hpp>
 #include <memoria/sql/value.hpp>
 
+#include "../core/signatures.hpp"
+#include "../core/vocab.hpp"
 #include "../types/jsonpath.hpp"
 
 #include <optional>
@@ -120,7 +122,6 @@ Expected<Value> json_call(JsonFn fn, std::span<const Value> args, SqlType result
 // The set-returning functions' rows: json(b)_each(_text), json(b)_object_keys,
 // json(b)_array_elements(_text), jsonb_path_query(target, path, vars, silent) (J3.2).
 // A row is its values (one, or key and value).
-enum class JsonSrf: uint8_t { each, each_text, object_keys, array_elements, array_elements_text, path_query };
 Expected<std::vector<std::vector<Value>>> json_rows(JsonSrf fn, std::span<const Value> args, TextPool& pool,
                                                    const JsonEnv& env = {});
 
@@ -138,18 +139,5 @@ Expected<void> row_shape_matched(std::span<const RecordField> got, std::span<con
 // PB1: a record of no type's fields as its value has them (a column of
 // ROW(...)s of several shapes): the static shape's where they agree, else f1, f2, ...
 std::vector<RecordField> record_value_fields(std::span<const Value> values, int32_t shape);
-
-// PB1: json_to_record 0, jsonb_ +1, _recordset +2, json_populate_ +4; -1: another name.
-int json_record_fn(std::string_view name) noexcept;
-std::string_view json_record_fn_name(int code) noexcept;
-
-// PostgreSQL's name of the function a JsonSrf is for the type (errors).
-std::string_view json_srf_name(JsonSrf fn, TypeId t) noexcept;
-
-// The set-returning function of a name, and whether it is jsonb's.
-std::optional<std::pair<JsonSrf, bool>> json_srf_of(std::string_view name) noexcept;
-
-// Its rows' columns, PostgreSQL's names (a function of one column: its own name).
-std::vector<RecordField> json_srf_columns(JsonSrf fn, SqlType jt);
 
 }

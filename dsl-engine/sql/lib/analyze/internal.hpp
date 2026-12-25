@@ -37,8 +37,7 @@
 #include "row_planner.hpp"
 #include <memoria/sql/functions.hpp>
 #include "../exec/gin.hpp"
-#include "../exec/pg_tsearch.hpp"
-#include "../exec/pg_varbit.hpp"
+#include "../core/signatures.hpp"
 #include <charconv>
 #include <memoria/sql/parser.hpp>
 #include <memoria/sql/record.hpp>

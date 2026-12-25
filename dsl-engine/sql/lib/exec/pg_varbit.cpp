@@ -204,16 +204,6 @@ Expected<std::string> recv_port(std::string_view bytes, bool varying, int32_t ty
     return out;
 }
 
-SqlType result_type(Op op) noexcept
-{
-    switch (op) {
-        case Op::cat: return SqlType{TypeId::varbit};
-        case Op::bit_count: return SqlType{TypeId::int8};
-        case Op::length: case Op::octet_length: case Op::position: case Op::get_bit: case Op::cmp: return SqlType{TypeId::int4};
-        default: return SqlType{TypeId::bit};
-    }
-}
-
 Expected<Value> call(Op op, std::span<const Value> args, Ctx& ctx)
 {
     const SqlType rt = result_type(op);

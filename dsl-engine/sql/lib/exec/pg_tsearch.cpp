@@ -49,109 +49,10 @@ struct Entry {
 };
 
 const Entry Entries[] = {
-    {{"length", "v", 'i'}, tsvector_length},
-    {{"strip", "v", 'v'}, tsvector_strip},
-    {{"setweight", "vc", 'v'}, tsvector_setweight},
-    {{"setweight", "vcT", 'v'}, tsvector_setweight_by_filter},
-    {{"tsvector_concat", "vv", 'v'}, tsvector_concat},
-    {{"ts_delete", "vt", 'v'}, tsvector_delete_str},
-    {{"ts_delete", "vT", 'v'}, tsvector_delete_arr},
-    {{"tsvector_to_array", "v", 'T'}, tsvector_to_array},
-    {{"array_to_tsvector", "T", 'v'}, array_to_tsvector},
-    {{"ts_filter", "vC", 'v'}, tsvector_filter},
-    {{"ts_match_vq", "vq", 'b'}, ts_match_vq},
-    {{"ts_match_qv", "qv", 'b'}, ts_match_qv},
-    {{"tsvector_lt", "vv", 'b'}, tsvector_lt},
-    {{"tsvector_le", "vv", 'b'}, tsvector_le},
-    {{"tsvector_eq", "vv", 'b'}, tsvector_eq},
-    {{"tsvector_ne", "vv", 'b'}, tsvector_ne},
-    {{"tsvector_ge", "vv", 'b'}, tsvector_ge},
-    {{"tsvector_gt", "vv", 'b'}, tsvector_gt},
-    {{"tsvector_cmp", "vv", 'i'}, tsvector_cmp},
-    {{"tsquery_lt", "qq", 'b'}, tsquery_lt},
-    {{"tsquery_le", "qq", 'b'}, tsquery_le},
-    {{"tsquery_eq", "qq", 'b'}, tsquery_eq},
-    {{"tsquery_ne", "qq", 'b'}, tsquery_ne},
-    {{"tsquery_ge", "qq", 'b'}, tsquery_ge},
-    {{"tsquery_gt", "qq", 'b'}, tsquery_gt},
-    {{"tsquery_cmp", "qq", 'i'}, tsquery_cmp},
-    {{"tsquery_and", "qq", 'q'}, tsquery_and},
-    {{"tsquery_or", "qq", 'q'}, tsquery_or},
-    {{"tsquery_phrase", "qq", 'q'}, tsquery_phrase},
-    {{"tsquery_phrase", "qqi", 'q'}, tsquery_phrase_distance},
-    {{"tsquery_not", "q", 'q'}, tsquery_not},
-    {{"tsq_mcontains", "qq", 'b'}, tsq_mcontains},
-    {{"tsq_mcontained", "qq", 'b'}, tsq_mcontained},
-    {{"numnode", "q", 'i'}, tsquery_numnode},
-    {{"querytree", "q", 't'}, tsquerytree},
-    {{"ts_rewrite", "qqq", 'q'}, tsquery_rewrite},
-    {{"ts_rewrite", "qt", 'q'}, nullptr},
-    {{"ts_rank", "fvqi", 'r'}, ts_rank_wttf},
-    {{"ts_rank", "fvq", 'r'}, ts_rank_wtt},
-    {{"ts_rank", "vqi", 'r'}, ts_rank_ttf},
-    {{"ts_rank", "vq", 'r'}, ts_rank_tt},
-    {{"ts_rank_cd", "fvqi", 'r'}, ts_rankcd_wttf},
-    {{"ts_rank_cd", "fvq", 'r'}, ts_rankcd_wtt},
-    {{"ts_rank_cd", "vqi", 'r'}, ts_rankcd_ttf},
-    {{"ts_rank_cd", "vq", 'r'}, ts_rankcd_tt},
-    {{"tsvectorin", "s", 'v'}, tsvectorin},
-    {{"tsvectorout", "v", 's'}, tsvectorout},
-    {{"tsqueryin", "s", 'q'}, tsqueryin},
-    {{"tsqueryout", "q", 's'}, tsqueryout},
-    // FTS2: the parser's and the dictionaries' (to_tsany.c, ts_parse.c, dict.c, wparser.c)
-    {{"ts_match_tt", "tt", 'b'}, ts_match_tt},
-    {{"ts_match_tq", "tq", 'b'}, ts_match_tq},
-    {{"to_tsvector", "t", 'v'}, to_tsvector},
-    {{"to_tsvector", "gt", 'v'}, to_tsvector_byid},
-    {{"to_tsvector", "j", 'v'}, json_string_to_tsvector},
-    {{"to_tsvector", "gj", 'v'}, json_string_to_tsvector_byid},
-    {{"to_tsvector", "J", 'v'}, jsonb_string_to_tsvector},
-    {{"to_tsvector", "gJ", 'v'}, jsonb_string_to_tsvector_byid},
-    {{"json_to_tsvector", "jJ", 'v'}, json_to_tsvector},
-    {{"json_to_tsvector", "gjJ", 'v'}, json_to_tsvector_byid},
-    {{"jsonb_to_tsvector", "JJ", 'v'}, jsonb_to_tsvector},
-    {{"jsonb_to_tsvector", "gJJ", 'v'}, jsonb_to_tsvector_byid},
-    {{"ts_headline", "tq", 't'}, ts_headline},
-    {{"ts_headline", "tqt", 't'}, ts_headline_opt},
-    {{"ts_headline", "gtq", 't'}, ts_headline_byid},
-    {{"ts_headline", "gtqt", 't'}, ts_headline_byid_opt},
-    {{"ts_headline", "jq", 'j'}, ts_headline_json},
-    {{"ts_headline", "jqt", 'j'}, ts_headline_json_opt},
-    {{"ts_headline", "gjq", 'j'}, ts_headline_json_byid},
-    {{"ts_headline", "gjqt", 'j'}, ts_headline_json_byid_opt},
-    {{"ts_headline", "Jq", 'J'}, ts_headline_jsonb},
-    {{"ts_headline", "Jqt", 'J'}, ts_headline_jsonb_opt},
-    {{"ts_headline", "gJq", 'J'}, ts_headline_jsonb_byid},
-    {{"ts_headline", "gJqt", 'J'}, ts_headline_jsonb_byid_opt},
-    {{"to_tsquery", "t", 'q'}, to_tsquery},
-    {{"to_tsquery", "gt", 'q'}, to_tsquery_byid},
-    {{"plainto_tsquery", "t", 'q'}, plainto_tsquery},
-    {{"plainto_tsquery", "gt", 'q'}, plainto_tsquery_byid},
-    {{"phraseto_tsquery", "t", 'q'}, phraseto_tsquery},
-    {{"phraseto_tsquery", "gt", 'q'}, phraseto_tsquery_byid},
-    {{"websearch_to_tsquery", "t", 'q'}, websearch_to_tsquery},
-    {{"websearch_to_tsquery", "gt", 'q'}, websearch_to_tsquery_byid},
-    {{"ts_lexize", "dt", 'T'}, ts_lexize},
-    {{"get_current_ts_config", "", 'g'}, get_current_ts_config},
+#define TS(name, args, result, fn) {{name, args, result}, fn},
+#include "../core/tsearch_signatures.inc"
+#undef TS
 };
-
-const std::vector<Signature>& all_signatures()
-{
-    static const std::vector<Signature> r = [] {
-        std::vector<Signature> v;
-        for (const auto& e: Entries) v.push_back(e.sig);
-        return v;
-    }();
-    return r;
-}
-
-int index_of(std::string_view name, std::string_view args)
-{
-    for (size_t i = 0; i < std::size(Entries); i++) {
-        if (Entries[i].sig.name == name && Entries[i].sig.args == args) return int(i);
-    }
-    return -1;
-}
 
 Unexpected error_of(const pp::Report& r)
 {
@@ -525,78 +426,6 @@ uint64_t hash_bytes(std::string_view s) noexcept
 
 }
 
-std::span<const Signature> signatures() { return all_signatures(); }
-
-SqlType kind_type(char kind)
-{
-    switch (kind) {
-        case 'v': return SqlType{TypeId::tsvector};
-        case 'q': return SqlType{TypeId::tsquery};
-        case 't': case 's': return SqlType{TypeId::text};
-        case 'c': return SqlType{TypeId::char_};
-        case 'T': return SqlType::array_of(SqlType{TypeId::text});
-        case 'C': return SqlType::array_of(SqlType{TypeId::char_});
-        case 'f': return SqlType::array_of(SqlType{TypeId::float4});
-        case 'i': return SqlType{TypeId::int4};
-        case 'b': return SqlType{TypeId::boolean};
-        case 'r': return SqlType{TypeId::float4};
-        case 'g': return SqlType{TypeId::regconfig};
-        case 'd': return SqlType{TypeId::regdictionary};
-        case 'j': return SqlType{TypeId::json};
-        case 'J': return SqlType{TypeId::jsonb};
-        default: return SqlType{TypeId::unknown};
-    }
-}
-
-std::vector<int> signatures_of(std::string_view name)
-{
-    std::vector<int> r;
-    for (size_t i = 0; i < std::size(Entries); i++) {
-        if (Entries[i].sig.name == name) r.push_back(int(i));
-    }
-    return r;
-}
-
-bool immutable(int sig) noexcept
-{
-    const auto sigs = signatures();
-    if (sig < 0 || size_t(sig) >= sigs.size()) return false;
-    const Signature& s = sigs[size_t(sig)];
-    const std::string_view n = s.name;
-    if (n == "ts_match_tt" || n == "ts_match_tq" || n == "get_current_ts_config") return false;
-    if (n == "ts_rewrite" && s.args == "qt") return false;
-    const bool configured = !s.args.empty() && s.args[0] == 'g';
-    if (!configured && (n == "to_tsvector" || n == "to_tsquery" || n == "plainto_tsquery" || n == "phraseto_tsquery"
-                        || n == "websearch_to_tsquery" || n == "ts_headline" || n == "json_to_tsvector" || n == "jsonb_to_tsvector")) {
-        return false;
-    }
-    return true;
-}
-
-int match_text_signature(bool text_text)
-{
-    return text_text ? index_of("ts_match_tt", "tt") : index_of("ts_match_tq", "tq");
-}
-
-int operator_signature(std::string_view op, TypeId a, TypeId b)
-{
-    const bool va = a == TypeId::tsvector, qa = a == TypeId::tsquery, vb = b == TypeId::tsvector, qb = b == TypeId::tsquery;
-    if (op == "@@" || op == "@@@") {
-        if (va && qb) return index_of("ts_match_vq", "vq");
-        if (qa && vb) return index_of("ts_match_qv", "qv");
-        return -1;
-    }
-    if (op == "||" && va && vb) return index_of("tsvector_concat", "vv");
-    if (op == "!!" && qa && b == TypeId::unknown) return index_of("tsquery_not", "q");
-    if (!qa || !qb) return -1;
-    if (op == "||") return index_of("tsquery_or", "qq");
-    if (op == "&&") return index_of("tsquery_and", "qq");
-    if (op == "<->") return index_of("tsquery_phrase", "qq");
-    if (op == "@>") return index_of("tsq_mcontains", "qq");
-    if (op == "<@") return index_of("tsq_mcontained", "qq");
-    return -1;
-}
-
 Expected<std::string> vector_in_port(std::string_view text) { return io(tsvectorin, text, true, false); }
 Expected<std::string> vector_out_port(std::string_view image) { return io(tsvectorout, image, false, true); }
 Expected<std::string> query_in_port(std::string_view text) { return io(tsqueryin, text, true, false); }
@@ -795,13 +624,6 @@ Expected<Value> call(int sig, std::span<const Value> args, Ctx& ctx)
         &ctx));
     put_notices(notices, ctx);
     return out;
-}
-
-std::vector<RecordField> unnest_columns()
-{
-    return {{"lexeme", SqlType{TypeId::text}},
-            {"positions", SqlType::array_of(SqlType{TypeId::int2})},
-            {"weights", SqlType::array_of(SqlType{TypeId::text})}};
 }
 
 Expected<std::vector<std::vector<Value>>> unnest_rows(const Value& v, Ctx& ctx)
@@ -1087,78 +909,6 @@ Expected<std::vector<std::vector<Value>>> stat_rows(std::string_view sql, const 
     return rows;
 }
 
-bool oid_like(TypeId t) noexcept
-{
-    return t == TypeId::oid || t == TypeId::int2 || t == TypeId::int4 || t == TypeId::int8 || is_reg(t);
-}
-
-bool text_like(TypeId t) noexcept
-{
-    return t == TypeId::text || t == TypeId::varchar || t == TypeId::bpchar || t == TypeId::name || t == TypeId::unknown;
-}
-
-}
-
-std::optional<Srf> srf_of(std::string_view name) noexcept
-{
-    if (name == "ts_parse") return Srf::parse;
-    if (name == "ts_token_type") return Srf::token_type;
-    if (name == "ts_debug") return Srf::debug;
-    if (name == "ts_stat") return Srf::stat;
-    return std::nullopt;
-}
-
-std::optional<std::vector<SqlType>> srf_args(Srf f, std::span<const SqlType> given)
-{
-    const SqlType text{TypeId::text}, oid{TypeId::oid};
-    auto parser_type = [&](const SqlType& t) -> std::optional<SqlType> {
-        if (oid_like(t.id)) return oid;
-        if (text_like(t.id)) return text;
-        return std::nullopt;
-    };
-    switch (f) {
-        case Srf::token_type:
-            if (given.size() != 1) return std::nullopt;
-            if (auto p = parser_type(given[0])) return std::vector<SqlType>{*p};
-            return std::nullopt;
-        case Srf::parse:
-            if (given.size() != 2 || !text_like(given[1].id)) return std::nullopt;
-            if (auto p = parser_type(given[0])) return std::vector<SqlType>{*p, text};
-            return std::nullopt;
-        case Srf::debug:
-            if (given.size() == 1 && text_like(given[0].id)) return std::vector<SqlType>{text};
-            if (given.size() == 2 && (given[0].id == TypeId::regconfig || oid_like(given[0].id) || given[0].id == TypeId::unknown)
-                && text_like(given[1].id)) {
-                return std::vector<SqlType>{SqlType{TypeId::regconfig}, text};
-            }
-            return std::nullopt;
-        case Srf::stat:
-            if (given.empty() || given.size() > 2) return std::nullopt;
-            for (const auto& t: given) {
-                if (!text_like(t.id)) return std::nullopt;
-            }
-            return std::vector<SqlType>(given.size(), text);
-        case Srf::unnest:
-            if (given.size() == 1 && given[0].id == TypeId::tsvector) return std::vector<SqlType>{given[0]};
-            return std::nullopt;
-    }
-    return std::nullopt;
-}
-
-std::vector<RecordField> srf_columns(Srf f)
-{
-    const SqlType text{TypeId::text}, int4{TypeId::int4};
-    switch (f) {
-        case Srf::unnest: return unnest_columns();
-        case Srf::parse: return {{"tokid", int4}, {"token", text}};
-        case Srf::token_type: return {{"tokid", int4}, {"alias", text}, {"description", text}};
-        case Srf::debug:
-            return {{"alias", text}, {"description", text}, {"token", text},
-                    {"dictionaries", SqlType::array_of(SqlType{TypeId::regdictionary})}, {"dictionary", SqlType{TypeId::regdictionary}},
-                    {"lexemes", SqlType::array_of(text)}};
-        case Srf::stat: return {{"word", text}, {"ndoc", int4}, {"nentry", int4}};
-    }
-    return {};
 }
 
 Expected<std::vector<std::vector<Value>>> srf_rows(Srf f, std::span<const Value> args, Ctx& ctx)

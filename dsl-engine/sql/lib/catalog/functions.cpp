@@ -16,7 +16,7 @@
 // CREATE FUNCTION's checks (PostgreSQL's functioncmds.c, pg_proc.c), the
 // catalog's canonical text, the calls' resolution (parse_func.c, simplified).
 
-#include "exec.hpp"
+#include "functions.hpp"
 
 #include <memoria/sql/functions.hpp>
 #include "../front/plpgsql.hpp"
@@ -866,53 +866,9 @@ std::string function_args_text(const Function& f, bool with_names, bool with_def
     return r;
 }
 
-// PostgreSQL's implicit casts (pg_cast's castcontext 'i'), and the binary
-// coercions among the string types.
-bool implicit_cast(SqlType from, SqlType to) noexcept
-{
-    const TypeId a = from.id, b = to.id;
-    if (a == TypeId::unknown) return true;
-    if (a == b) {
-        if (a == TypeId::array) return from.elem == to.elem;
-        if (a == TypeId::record) return to.mod < 0 || from.mod == to.mod || from.mod < 0;
-        return true;
-    }
-    auto rank = [](TypeId t) {
-        switch (t) {
-            case TypeId::int2: return 1;
-            case TypeId::int4: return 2;
-            case TypeId::int8: return 3;
-            case TypeId::numeric: return 4;
-            case TypeId::float4: return 5;
-            case TypeId::float8: return 6;
-            default: return 0;
-        }
-    };
-    if (rank(a) && rank(b)) return rank(a) < rank(b);
-    auto str = [](TypeId t) { return t == TypeId::text || t == TypeId::varchar || t == TypeId::bpchar || t == TypeId::name; };
-    if (str(a) && str(b)) return true;
-    if (a == TypeId::char_ && b == TypeId::text) return true;   // G9: "char" to text
-    if (is_bitstring(a) && is_bitstring(b)) return true;        // PB3: bit <-> varbit (pg_cast's 'i')
-    if (a == TypeId::date) return b == TypeId::timestamp || b == TypeId::timestamptz;
-    if (a == TypeId::timestamp) return b == TypeId::timestamptz;
-    if (a == TypeId::time) return b == TypeId::interval;
-    if ((a == TypeId::int2 || a == TypeId::int4 || a == TypeId::int8) && (b == TypeId::oid || is_reg(b))) return true;
-    if (a == TypeId::oid && is_reg(b)) return true;
-    if (is_reg(a) && b == TypeId::oid) return true;
-    return false;
-}
-
-// PostgreSQL's preferred types of the categories (float8 numeric's, text string's).
-bool preferred_type(TypeId t) noexcept
-{
-    return t == TypeId::float8 || t == TypeId::text || t == TypeId::timestamptz || t == TypeId::interval || t == TypeId::oid
-        || t == TypeId::boolean;
-}
-
-
 bool anonymous_record(const Function& f) noexcept
 {
     return f.ret.id == TypeId::record && f.cols.empty() && !f.ret_rowtype && !f.trigger && !record_shape_name(f.ret.mod);
 }
 
-}
+}   // namespace memoria::sql
