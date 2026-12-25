@@ -1,6 +1,6 @@
 # L4: the logical algebra between the binder and the engines (M5)
 
-Status: draft 2026-12-24, decided under the standing instruction; Q1, Q2 decided by the user the same day (nothing built). Stage M5 of
+Status: draft 2026-12-24, decided under the standing instruction; Q1, Q2 decided by the user the same day. P0 measured, P1, P2 and P3 built the same day. Stage M5 of
 [sql-architecture-design.md](sql-architecture-design.md): "L4 between the binder and the row
 engine. Planning moves out of the binder into `sql-core`; the row engine plans L4 into its
 `Plan`. Datalog's front end lowers to the same L4." Exit: SQL and Datalog meet at L4; the binder
@@ -155,9 +155,9 @@ A query's run is unchanged: the `Plan` is the same (law L3).
 | step | what | exit |
 |---|---|---|
 | P0 | **Measures** (done 2026-12-24: section 4). The share of planning in a prepare (`perf record` of the six probes, the user's choice over callgrind: `from_clause`, `bind_query`); a Writ document's cost per prepare (M0's numbers). | numbers here |
-| P1 | **L4's schema, verifier, printer** in sql-ir and a new `lib/core/` (OBJECT library, sql-core in the module list). A law suite on hand-made documents. | `sql.ir.fresh`; the verifier's tests |
-| P2 | **`lift` and `lower`, mechanical**: every `PK` kind lifted to L4 with its decisions kept (an annotated `Get`, an ordered `Join`), `BExpr` lifted to L4 scalars and lowered back. | L3a over the regression inputs |
-| P3 | **Planning moves**: `from_clause`'s choices become the row planner's, and `lift_logical` drops them. UPDATE and DELETE's target read goes through it too. | L3b; the binder calls no `choose_*` |
+| P1 | **L4's schema, verifier, printer** (built 2026-12-24: below) in sql-ir and a new `lib/core/` (OBJECT library, sql-core in the module list). A law suite on hand-made documents. | `sql.ir.fresh`; the verifier's tests |
+| P2 | **`lift` and `lower`, mechanical** (built 2026-12-24: below): every `PK` kind lifted to L4 with its decisions kept (an annotated `Get`, an ordered `Join`), `BExpr` lifted to L4 scalars and lowered back. | L3a over the regression inputs |
+| P3 | **Planning moves** (built 2026-12-24: below): `from_clause`'s choices become the row planner's, and `lift_logical` drops them. UPDATE and DELETE's target read goes through it too. | L3b; the binder calls no `choose_*` |
 | P4 | **The binder makes L4**, a part at a time: FROM and WHERE (blocks), then SELECT's pipeline (Reduce, Window, TopK, Result), set operations, CTEs and `LetRec`, subqueries (`Apply`, `Sub`), set-returning functions, DML's reads. `lift` is deleted when nothing calls it. | L3c per part; D6 within L7 |
 | P5 | **Scalars**: the binder writes L4 scalars, and the row engine compiles them to `BExpr`. The binder builds no `BExpr`. | the binder includes no `exec.hpp` |
 | P6 | **Datalog lowers to L4** (L5); `compile_rule` deleted. | the Datalog suites; mdatalog's outputs unchanged |
@@ -166,6 +166,97 @@ A query's run is unchanged: the `Plan` is the same (law L3).
 P4 and P5 are the bulk (the binder's expressions and pipeline, about 12k lines). P1 to P3 come
 first because they build the schema and the planner against the plans that exist, and the law
 checks them before the binder changes.
+
+### P1 as built (2026-12-24)
+
+`lib/ir/l4.logos` (category `0x0004`), its views `lib/ir/l4_ir.hpp` (`sql-ir-update`,
+`sql.ir.fresh`); `lib/core/` the module `sql-core` (`MemoriaSqlCore`), between sql-catalog
+and sql-exec in `scripts/sql-modules.py`'s ORDER; `tests/unit/sql_l4_test.cpp` the verifier's
+rules on hand-made documents, each with its message, and the printer's text.
+
+What the schema settles that L1 left open, each to keep P2's lift and lower mechanical:
+- **A document's environment.** L4 is transient (Q2), so what it names outside itself is the
+  engine's, by index: a literal's value (`Lit(v)`), a table, a function, an external relation,
+  JSON's resolved specifications, the planner's GIN and partition reads. Values are not
+  encoded into the document (no cost of their texts, as P0 asked). The verifier and the printer
+  need none of them; the printer names them by the caller's functions.
+- **Types** are a `SqlType` packed in an `i64`; `identity` drops the collation, which is not a
+  column's type (SqlType's `==`).
+- **`Map(input, scalars)`** is the general projection: its columns are its scalars. A plain
+  projection is a `Map` of `Col`s; there is no separate `Project`.
+- **`Join(kind, inputs)`** holds the outer joins too: `kind` left, right or full takes two inputs
+  in order, inner and cross n. No separate `OuterJoin`.
+- **`Distinct(input, on)`** stands apart from `Reduce`: DISTINCT ON keeps each group's first row,
+  every column, which a `Reduce` does not express.
+- **`TopK`** is ORDER BY with OFFSET and LIMIT; `presorted` says its input is in its keys'
+  order already (a LIMIT alone; its keys WITH TIES').
+- **`SetOp(op, all, inputs)`** keeps SQL's set operations as the row engine runs them. The
+  Z-set forms (`Union`, `Negate`, `Threshold`) come with the engine that needs them (DBSP, M6),
+  as a core rewrite; encoding them now and matching them back costs and gains nothing in M5.
+- **`LetRec(bindings, body)`**: a `Binding(work, merge, init, step)` read by `Get(work)`; no
+  body: the one binding's rows (WITH RECURSIVE's recursive union).
+- **Scalars** keep the run-time details a `BExpr` has (a built-in function's number, an index,
+  NOT, a flag, the collation's details, the canonical text and a column's name) in optional
+  fields, so that lowering gives back the same `BExpr`. `Slot` is the binder's place-holder of
+  an aggregate, a window function or a set-returning function.
+
+### P2 as built (2026-12-24)
+
+`lib/exec/l4_row.{hpp,cpp}`: `RowEnv` (a document's environment as the row engine holds it),
+`lift(Plan) → L4`, `lower(L4) → Plan`, `plan_diff` (every field of every node and expression;
+an object by its identity, a value by its bytes), `verify_l4`, `l4_text`. A lift that meets a
+field its L4 node does not keep fails, naming it ("L4 lift: a scan node's pred, which L4 does
+not keep"), so a field is not lost in silence.
+
+The law L3a is `Binder::check_l4` (tests): each plan `bind_query` makes is lifted, verified and
+lowered back, and `plan_diff` is empty; `tests/unit/sql_m5_test.cpp` runs the regression inputs
+(182 files, 23 487 statements) under it: 47 315 plans, all held. Nearly every plan is made by
+`bind_query`; UPDATE and DELETE's target read is the session's (P3).
+
+What the corpus taught the schema: a call keeps a value besides its arguments and scalars
+(a domain check's domain and its constraints' texts: `Call.v`, `Call.items`), and a domain
+check's CHECKs are over a row of its value alone (`Call.scoped`, which the verifier scopes).
+The verifier's type rules held as written: a relation that keeps its input's columns has their
+types, a collation aside.
+
+Cost: none; the law is off outside the tests (probes 44.19 / 125.51 / 511.68 / 820.19 /
+70.47 / 224.88 M, M4's end within 0.05%).
+
+### P3 as built (2026-12-24)
+
+`lib/analyze/row_planner.{hpp,cpp}`, the row engine's planner, has no binder in it. Its inputs
+are plans and predicates:
+- `plan_block(st, units, conjuncts, width)` plans an inner join block. It covers what
+  `from_clause` did after binding: each unit's access path (B-tree, GIN, a partitioned table's
+  leaves, an external relation's pattern), the greedy order with bind joins and hash joins,
+  each conjunct's place, LATERAL units, and the canonical column order.
+- `plan_outer_join(st, kind, l, r, cond, lo, mid, width)` covers what `from_item` did for a
+  join of two inputs in order: hash keys, and a LEFT join by an index or by partitions.
+- `plan_target_read(st, t, where)` is UPDATE and DELETE's target read, which the session
+  calls.
+- `choose_index`, `choose_part_read`, `gin_read`, `table_rows`, `column_ranges` and
+  `column_equalities` moved there with them.
+
+The binder binds the FROM items and calls these two functions; it calls no `choose_*`.
+`l4_row` moved to `lib/analyze` beside the planner, because lowering an unplanned join plans
+it (`RowEnv::st`). The planner moves to the row engine at P7.
+
+The schema gained the unplanned join:
+- `Join.unplanned`, with `preds` for a block's conjuncts and `pair` for an inner join inside
+  an outer one;
+- an `Apply` without input, which is a block's LATERAL unit, its frame over the block's row.
+  The verifier scopes that frame.
+
+L3b is `Binder::bind_query_l4`. While a query binds, a thread-local `BlockLog` records each
+block and each outer join as given to the planner, keyed by the plan it became. `lift(p, env,
+log)` lifts those nodes unplanned, so their decisions are forgotten, and `lower` plans them
+again. Over the regression inputs: 47 315 plans, 47 309 of them planned again, all held.
+`plan_diff` compares the planner's GIN and partition reads by their contents, since they are
+made anew. It compares an expression's key with its subqueries' plan addresses left out
+(`set_key`'s `s0x...`), since the subqueries themselves are compared under `.sub`.
+
+Cost: probes 44.18 / 125.45 / 513.70 / 820.53 / 70.46 / 224.94 M. join3 is +0.4%, the rest
+are unchanged.
 
 ## 4. P0, measured (2026-12-24)
 

@@ -17,6 +17,7 @@
 // get_partition_for_tuple), the texts PostgreSQL shows of a key and a bound.
 
 #include "analyze.hpp"
+#include "row_planner.hpp"
 
 #include <memoria/sql/dense_key.hpp>
 #include <memoria/sql/parser.hpp>
@@ -564,108 +565,6 @@ std::optional<std::string> partition_constraint_text(StoreAccess& st, const Part
     return and_of(qs);
 }
 
-// P1e E2 (docs/sql-fts-extensions-design.md): a partitioned table's read.
-
-namespace {
-
-}   // namespace
-
-int64_t table_rows(StoreAccess& st, const Table& t)
-{
-    if (!t.part_spec) return std::max<int64_t>(1, t.size_hint - 1);
-    auto tree = partition_tree(st, t.oid);
-    if (!tree || !*tree) return 1;
-    auto sp = (*tree)->spans.find(t.oid);
-    if (sp == (*tree)->spans.end()) return 1;
-    int64_t n = 0;
-    for (uint32_t i = sp->second.first; i < sp->second.second; i++) {
-        auto r = (*tree)->rels.find((*tree)->leaves[i]);
-        if (r != (*tree)->rels.end() && r->second.table) n += std::max<int64_t>(0, r->second.table->size_hint - 1);
-    }
-    return std::max<int64_t>(1, n);
-}
-
-std::shared_ptr<const PartRead> choose_part_read(StoreAccess& st, const Table& t, const std::vector<std::pair<uint32_t, BExprP>>& eqs,
-                                                 size_t need_from, const std::vector<ColumnBound>& ranges)
-{
-    auto tree = partition_tree(st, t.oid);
-    if (!tree || !*tree) return nullptr;
-    auto r = std::make_shared<PartRead>();
-    r->tree = *tree;
-    auto nd = r->tree->nodes.find(t.oid);
-    auto sp = r->tree->spans.find(t.oid);
-    if (nd == r->tree->nodes.end() || sp == r->tree->spans.end() || sp->second.first >= sp->second.second) return nullptr;
-    r->node = nd->second;
-    r->first = sp->second.first;
-    // E4: the conjuncts' columns are t's, the keys' the root's.
-    const auto ord = r->tree->orders.find(t.oid);
-    auto root_col = [&](uint32_t c) -> uint32_t {
-        if (ord == r->tree->orders.end()) return c;
-        return c < ord->second.size() && ord->second[c] >= 0 ? uint32_t(ord->second[c]) : UINT32_MAX;
-    };
-    // The keys' plain columns of the subtree.
-    std::vector<uint8_t> key_cols(std::max(t.cols.size(), r->tree->root_cols), 0);
-    std::function<void (const PartNode&)> keys_of = [&](const PartNode& n) {
-        for (const auto& k: n.keys) {
-            if (k.col >= 0 && size_t(k.col) < key_cols.size()) key_cols[size_t(k.col)] = 1;
-        }
-        for (const auto& ch: n.children) {
-            if (ch.sub) keys_of(*ch.sub);
-        }
-    };
-    keys_of(*r->node);
-    bool prunes_joined = false;
-    for (size_t i = 0; i < eqs.size(); i++) {
-        const uint32_t c = root_col(eqs[i].first);
-        if (c >= key_cols.size() || !key_cols[c]) continue;
-        r->eqs.emplace_back(c, eqs[i].second);
-        prunes_joined = prunes_joined || i >= need_from;
-    }
-    for (const auto& b: ranges) {
-        const uint32_t c = root_col(uint32_t(b.col));
-        if (c >= key_cols.size() || !key_cols[c]) continue;
-        r->ranges.push_back(b);
-        r->ranges.back().col = decltype(b.col)(c);
-        prunes_joined = true;   // a nested loop's ranges are of the outer row's values
-    }
-    bool all_joined = true;
-    int64_t est = 0;
-    for (uint32_t i = sp->second.first; i < sp->second.second; i++) {
-        auto rel = r->tree->rels.find(r->tree->leaves[i]);
-        if (rel == r->tree->rels.end() || !rel->second.table) return nullptr;
-        PartLeafRead lf;
-        lf.tag = i + 1;
-        lf.table = rel->second.table;
-        const auto m = r->tree->orders.empty() ? ColMap{} : col_map(*r->tree, lf.table->oid, t.oid);
-        if (m.same()) [[likely]] lf.ix = choose_index(st, *lf.table, eqs, need_from, ranges);
-        else {
-            // E4: the conjuncts' columns as the leaf's (m.at: t's column's position in the leaf).
-            std::vector<std::pair<uint32_t, BExprP>> leqs;
-            for (const auto& [c, e]: eqs) leqs.emplace_back(c < m.at.size() && m.at[c] >= 0 ? uint32_t(m.at[c]) : UINT32_MAX, e);
-            std::vector<ColumnBound> lranges = ranges;
-            for (auto& b: lranges) b.col = decltype(b.col)(size_t(b.col) < m.at.size() && m.at[size_t(b.col)] >= 0 ? m.at[size_t(b.col)] : -1);
-            std::erase_if(lranges, [](const ColumnBound& b) { return int64_t(b.col) < 0 || b.col == decltype(b.col)(-1); });
-            lf.ix = choose_index(st, *lf.table, leqs, need_from, lranges);
-        }
-        // choose_index's need_from: an equality of eqs[need_from..] among its columns.
-        all_joined = all_joined && lf.ix.ctr && (eqs.size() > need_from || lf.ix.lo || lf.ix.hi || !lf.ix.in_items.empty());
-        r->indexed = r->indexed || lf.ix.ctr;
-        est += lf.ix.ctr ? lf.ix.est : std::max<int64_t>(1, lf.table->size_hint - 1);
-        r->leaves.push_back(std::move(lf));
-    }
-    if (!r->indexed && r->eqs.empty() && r->ranges.empty()) return nullptr;
-    // All of the root level's key columns equal to values: its children's share.
-    bool exact = !r->node->keys.empty();
-    for (const auto& k: r->node->keys) {
-        exact = exact && k.col >= 0 && std::ranges::any_of(r->eqs, [&](const auto& e) { return e.first == uint32_t(k.col); });
-    }
-    if (exact) est = std::max<int64_t>(1, est / int64_t(std::max<size_t>(1, r->node->children.size())));
-    else if (!r->ranges.empty()) est = std::max<int64_t>(1, est / 3);
-    r->est = est;
-    r->joined = all_joined || prunes_joined;
-    r->ix_joined = all_joined;
-    return r;
-}
 
 Expected<std::vector<std::vector<Value>>> partition_srf_rows(int which, uint32_t rel, Ctx& ctx)
 {

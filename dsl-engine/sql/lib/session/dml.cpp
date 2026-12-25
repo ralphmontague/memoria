@@ -15,6 +15,7 @@
 // The session (docs/sql-architecture-design.md, M1): nested statements of functions, parameters, INSERT, UPDATE, DELETE, MERGE, COPY FROM.
 
 #include "internal.hpp"
+#include "../analyze/row_planner.hpp"
 #include "../ir/l2_write.hpp"
 #include "../analyze/l3.hpp"
 
@@ -3152,8 +3153,9 @@ Expected<void> run_update_delete(Prepared& p, Ctx& ctx)
     IndexRead by_index;
     std::shared_ptr<const PartRead> by_part;
     if (where && !keep_whole) {
-        if (t->part_spec) by_part = choose_part_read(st, *t, column_equalities(where), SIZE_MAX, column_ranges(where));
-        else by_index = choose_index(st, *t, column_equalities(where), SIZE_MAX, column_ranges(where));
+        auto tr = plan_target_read(st, *t, where);   // M5 P3: the row engine's planner
+        by_index = std::move(tr.by_index);
+        by_part = std::move(tr.by_part);
     }
     std::pair<Rows, std::vector<int64_t>> table{Rows(types_of(*t)), {}};
     if (by_part) {

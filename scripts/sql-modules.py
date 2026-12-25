@@ -40,7 +40,7 @@ import sys
 from collections import defaultdict
 
 # The modules, lowest first (A5, with sql-exec below sql-analyze until M5).
-ORDER = ['sql-ir', 'sql-types', 'sql-front', 'sql-catalog', 'sql-exec', 'sql-analyze',
+ORDER = ['sql-ir', 'sql-types', 'sql-front', 'sql-catalog', 'sql-core', 'sql-exec', 'sql-analyze',
          'engine-datalog', 'sql-storage', 'sql-session']
 
 # A file's module: the first pattern that matches its path, relative to SQL_DIR
@@ -55,6 +55,8 @@ MODULES = [
     ('sql-front', ['lib/front/*', 'include/memoria/sql/parser.hpp', 'include/memoria/sql/datalog.hpp',
                    'include/memoria/sql/datalog_state.hpp', 'gen/datalog_parser*', 'gen/sql_parser*']),
     ('sql-catalog', ['lib/catalog/*']),
+    # L4's verifier, printer and rewrites (docs/sql-l4-design.md, M5).
+    ('sql-core', ['lib/core/*']),
     ('sql-exec', ['lib/exec/*', 'include/memoria/sql/functions.hpp']),
     # The catalog's texts and trees that bind expressions (an index's, a view's,
     # a partition bound's) and a table from its DDL, until the catalog keeps

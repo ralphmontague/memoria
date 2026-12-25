@@ -1109,8 +1109,8 @@ Expected<PlanP> Binder::query(QueryRef q, Scope* parent, std::vector<BExprP>* co
 
 Expected<PlanP> Binder::bind_query(QueryRef q)
 {
-    if (check_resolutions.load(std::memory_order_relaxed)) [[unlikely]] return bind_query_checked(q);
-    return query(q, nullptr, nullptr);
+    if (check_l4.load(std::memory_order_relaxed)) [[unlikely]] return bind_query_l4(q);
+    return check_resolutions.load(std::memory_order_relaxed) ? bind_query_checked(q) : query(q, nullptr, nullptr);
 }
 
 // M3 Q1's law (tests): the query bound with a record (the caller's, a CREATE VIEW's,

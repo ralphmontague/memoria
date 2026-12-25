@@ -1,0 +1,114 @@
+// Copyright 2026 Ralph Montague
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// The row engine's planner (docs/sql-l4-design.md, P3): an inner join block's access paths
+// and join order, an outer join's method, a DML target's read. No binder: its inputs are
+// plans and predicates. In sql-analyze until the binder makes L4 (P4); then the row engine's
+// (P7), with partition_tree, which it reads.
+
+#pragma once
+
+#include "../exec/exec.hpp"
+
+#include <functional>
+#include <map>
+#include <memory>
+#include <vector>
+
+namespace memoria::sql {
+
+struct Unit {
+    PlanP plan;
+    int lo{}, hi{};   // its slots in the FROM's row
+};
+
+// A LATERAL unit of a block (a lateral node without its input; its frame's values over the
+// block's row), and that unit joined to `in` (null: alone), its frame's values remapped to
+// in's row.
+bool is_lateral_unit(const PlanP& p);
+PlanP lateral_join(const PlanP& unit, PlanP in, const std::vector<int>& map, JoinKind join);
+
+// A predicate's conjuncts (its ANDs flattened).
+void conjuncts_of(const BExprP& e, std::vector<BExprP>& out);
+
+// Whether a value of `val`'s type keys an index of a `col` column alike: the
+// same type, or integers.
+bool key_compatible(SqlType col, SqlType val);
+
+// The index of `t` whose leading columns the (column, value) equalities bind
+// with the fewest rows estimated (a unique key bound whole: 1); with
+// `need_from` < eqs.size(), one of eqs[need_from..] must be among them.
+IndexRead choose_index(StoreAccess& st, const Table& t, const std::vector<std::pair<uint32_t, BExprP>>& eqs, size_t need_from,
+                       const std::vector<ColumnBound>& ranges = {});
+
+// The conjuncts `column < value` (<=, >, >=) and `column IN (values)` of a
+// predicate over a table's row, the values over no column, as ColumnBounds.
+// `values_ok(slots)`: whether a bound over those slots is taken (by default,
+// one over none: a constant or a parameter).
+std::vector<ColumnBound> column_ranges(const BExprP& pred,
+                                       const std::function<bool (const std::vector<int>&)>& values_ok = {});
+
+// The conjuncts `column = value` of a predicate over a table's row, the value
+// over no column.
+std::vector<std::pair<uint32_t, BExprP>> column_equalities(const BExprP& pred);
+
+// The read of the partitioned `t` by conjuncts (choose_index's arguments);
+// none when no leaf has an index they serve and none prunes.
+std::shared_ptr<const PartRead> choose_part_read(StoreAccess& st, const Table& t, const std::vector<std::pair<uint32_t, BExprP>>& eqs,
+                                                 size_t need_from, const std::vector<ColumnBound>& ranges);
+
+// A table's rows, estimated: a partitioned table's its leaves'.
+int64_t table_rows(StoreAccess& st, const Table& t);
+
+// An inner join block: its units (the FROM's items, flattened; their slots [lo, hi) of the
+// canonical row, which they tile), its conjuncts over the canonical row of `width` columns.
+// Each unit's access path (an index, GIN, a partitioned table's leaves, an external
+// relation's pattern), the join order (greedy; a bind join or a hash join a step), each
+// conjunct placed where its units are joined; the result's columns in the canonical order.
+Expected<PlanP> plan_block(StoreAccess& st, std::vector<Unit> units, std::vector<BExprP> conjuncts, int width);
+
+// A join of two inputs in their order (an outer join, or an inner join inside one): `cond`
+// over the canonical row, its sides' slots [lo, mid) and [mid, width). Its hash keys (the
+// equalities between the sides), the rest its predicate; a LEFT join of a table read by an
+// index or by its partitions per left row when that is cheaper.
+PlanP plan_outer_join(StoreAccess& st, JoinKind kind, PlanP lp, PlanP rp, BExprP cond, int lo, int mid, int width);
+
+// An UPDATE's or a DELETE's target read by WHERE (C5): the index its equalities and ranges
+// bind, or a partitioned table's leaves.
+struct TargetRead {
+    IndexRead by_index;
+    std::shared_ptr<const PartRead> by_part;
+};
+TargetRead plan_target_read(StoreAccess& st, const Table& t, const BExprP& where);
+
+// Tests (M5's law L3b): the blocks and joins planned on this thread, their inputs as given,
+// by the plan each became; null: none kept.
+struct BlockLog {
+    struct Block {
+        std::vector<Unit> units;
+        std::vector<BExprP> conjuncts;
+        int width{};
+    };
+    struct Pair {
+        JoinKind kind{};
+        PlanP lp, rp;
+        BExprP cond;
+        int lo{}, mid{}, width{};
+    };
+    std::map<const Plan*, Block> blocks;
+    std::map<const Plan*, Pair> pairs;
+};
+extern thread_local BlockLog* block_log;
+
+}   // namespace memoria::sql

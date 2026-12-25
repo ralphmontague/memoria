@@ -33,6 +33,7 @@
 #pragma once
 
 #include "analyze.hpp"
+#include "row_planner.hpp"
 #include <memoria/sql/functions.hpp>
 #include "../exec/gin.hpp"
 #include "../exec/pg_tsearch.hpp"
@@ -143,10 +144,6 @@ struct Binder::Scope {
     std::vector<SrfCall>* srfs{};   // the select list's set-returning functions (P3)
 };
 
-struct Unit {
-    PlanP plan;
-    int lo{}, hi{};   // its slots in the FROM's row
-};
 namespace binder_impl {
 
 // A set of a FROM's units, any number of them (Q-R31: a uint64_t, a 65th unit

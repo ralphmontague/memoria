@@ -183,27 +183,6 @@ inline size_t row_args(const BExpr& e) noexcept
 // SQL's aggregates by name (count(*) is count's).
 std::optional<AggFn> sql_agg_of(std::string_view name);
 
-// Whether a value of `val`'s type keys an index of a `col` column alike: the
-// same type, or integers.
-bool key_compatible(SqlType col, SqlType val);
-
-// The index of `t` whose leading columns the (column, value) equalities bind
-// with the fewest rows estimated (a unique key bound whole: 1); with
-// `need_from` < eqs.size(), one of eqs[need_from..] must be among them.
-IndexRead choose_index(StoreAccess& st, const Table& t, const std::vector<std::pair<uint32_t, BExprP>>& eqs, size_t need_from,
-                       const std::vector<ColumnBound>& ranges = {});
-
-// The conjuncts `column < value` (<=, >, >=) and `column IN (values)` of a
-// predicate over a table's row, the values over no column, as ColumnBounds.
-// `values_ok(slots)`: whether a bound over those slots is taken (by default,
-// one over none: a constant or a parameter).
-std::vector<ColumnBound> column_ranges(const BExprP& pred,
-                                       const std::function<bool (const std::vector<int>&)>& values_ok = {});
-
-// The conjuncts `column = value` of a predicate over a table's row, the value
-// over no column.
-std::vector<std::pair<uint32_t, BExprP>> column_equalities(const BExprP& pred);
-
 // G17: a user function's signature as regprocedure has it, its input
 // arguments' type OIDs (IN, INOUT, VARIADIC; a procedure's OUT not, as
 // PostgreSQL 19's); a domain's own OID.
@@ -267,14 +246,6 @@ void apply_col_order(Table& t);
 // E4: `t`'s columns put in the order `old`'s have (by name, a column renamed
 // by attnum), `t.col_order` set.
 void keep_col_order(Table& t, const Table& old);
-
-// The read of the partitioned `t` by conjuncts (choose_index's arguments);
-// none when no leaf has an index they serve and none prunes.
-std::shared_ptr<const PartRead> choose_part_read(StoreAccess& st, const Table& t, const std::vector<std::pair<uint32_t, BExprP>>& eqs,
-                                                 size_t need_from, const std::vector<ColumnBound>& ranges);
-
-// A table's rows, estimated: a partitioned table's its leaves'.
-int64_t table_rows(StoreAccess& st, const Table& t);
 
 // The tree of the partitioned table or partition `oid` belongs to (its
 // root's); none when it is neither.
@@ -398,6 +369,13 @@ public:
     static inline std::function<void(std::string_view)> round_trip_skipped;
     static inline std::atomic<size_t> round_trips{0};
     Expected<void> query_round_trip(QueryRef q, const Resolutions& rec, const Plan& p);
+    // Tests (M5's law L3a, docs/sql-l4-design.md): each plan bind_query makes lifted to L4,
+    // verified and lowered back is the same plan, field by field (XX000 "M5 L3a: ..." if not).
+    // L3b (P3): and lifted unplanned (the planner's blocks and joins as they were given to
+    // it), lowered (planned again), the same plan ("M5 L3b: ...").
+    static inline std::atomic<bool> check_l4{false};
+    static inline std::atomic<size_t> l4_checked{0}, l4_replanned{0};
+    Expected<PlanP> bind_query_l4(QueryRef q);
     Expected<PlanP> bind_query_checked(QueryRef q);
     // H-R7: the relations and functions bound from here checked as `role`'s
     // (REFRESH MATERIALIZED VIEW's query: its owner's, as a view's).

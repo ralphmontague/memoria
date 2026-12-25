@@ -1,0 +1,286 @@
+// L4, the logical algebra between the binder and the engines (docs/sql-l4-design.md, M5).
+// A document is a DAG by ids: a relation names its inputs, a scalar its arguments, and a node
+// two parents name is one node. Codes in their own category, CAT_L4 = 0x0004 << 48.
+//
+// A relation's columns are positions: `types` their types (a SqlType packed in an i64:
+// id | elem << 8 | coll << 16 | mod << 32), `names` their names where the result needs them.
+// A scalar's `Col(i)` is its input's column i (a join's: the inputs' columns side by side).
+//
+// L4 is transient (Q2): a document lives for one statement's planning. What it names
+// outside itself is in its environment, by index (`Env`, lib/plan): a literal's value, a
+// table, a function, an external relation, the resolved objects of JSON and of the planner's
+// access paths. The verifier and the printer (lib/core) need none of them.
+//
+// P2 (the mechanical lift): a relation keeps the binder's decisions in optional fields (an
+// access path on `Get`, hash keys and `bind` on `Join`); the planner fills them, and from P3
+// the binder does not.
+#![no_main]
+package memoria.sql.ir.l4;
+use logos.lang.writ.container;
+use logos.lang.writ.anyval;
+use logos.lang.writ.wmap;
+use logos.lang.writ.objdata;
+use logos.lang.slice;
+use logos.lang.ptr;
+use logos.lang.option;
+use logos.lang.result;
+use logos.mem.writ.el_ir;
+
+// ---- Scalars. Every scalar: its type (1); the run-time details of its collation (30:
+// how | set << 8 | coll << 16 | coll_a << 32 | coll_b << 48; 31: its positions, pos | pos2
+// << 32); its canonical text (32: equal texts, equal scalars) and a column's name for
+// messages (33); its place in the statement (40). Keys 20-23 are the details a scalar's
+// kind may use: a built-in function's number (`func`), an index, NOT, a flag.
+
+// An input's column.
+pub schema Col : code(0x0004000000000001) {
+    ty: i64 = 1, i: u32 = 2,
+    func: Option<u32> = 20, index: Option<i32> = 21, neg: Option<u8> = 22, flag: Option<u8> = 23,
+    coll: Option<u64> = 30, cpos: Option<u64> = 31, key: Option<&str> = 32, name: Option<&str> = 33, pos: Option<u32> = 40
+}
+// A column of an `Apply`'s outer row (depth 1 the innermost; absent: 1).
+pub schema Outer : code(0x0004000000000002) {
+    ty: i64 = 1, i: u32 = 2, depth: Option<u8> = 3,
+    func: Option<u32> = 20, index: Option<i32> = 21, neg: Option<u8> = 22, flag: Option<u8> = 23,
+    coll: Option<u64> = 30, cpos: Option<u64> = 31, key: Option<&str> = 32, name: Option<&str> = 33, pos: Option<u32> = 40
+}
+// A constant: its value, the environment's value `v`.
+pub schema Lit : code(0x0004000000000003) {
+    ty: i64 = 1, v: u32 = 2,
+    func: Option<u32> = 20, index: Option<i32> = 21, neg: Option<u8> = 22, flag: Option<u8> = 23,
+    coll: Option<u64> = 30, cpos: Option<u64> = 31, key: Option<&str> = 32, name: Option<&str> = 33, pos: Option<u32> = 40
+}
+// A statement's parameter, 0-based.
+pub schema Param : code(0x0004000000000004) {
+    ty: i64 = 1, n: u32 = 2,
+    func: Option<u32> = 20, index: Option<i32> = 21, neg: Option<u8> = 22, flag: Option<u8> = 23,
+    coll: Option<u64> = 30, cpos: Option<u64> = 31, key: Option<&str> = 32, name: Option<&str> = 33, pos: Option<u32> = 40
+}
+// A call: a built-in function (`func`), a user function (the environment's function `ufn`),
+// or a Datalog functor (`dl`); a value the function takes besides its arguments (the
+// environment's value `v`) and scalars it keeps besides them (`items`: a domain check's
+// constraints' texts, S6b2). `scoped`: the arguments after the first are over a row of the
+// first alone (a domain's CHECKs over VALUE: Col(0)).
+pub schema Call : code(0x0004000000000005) {
+    ty: i64 = 1, args: WSeq<WRef<Scalar>> = 2, ufn: Option<u32> = 3, dl: Option<u8> = 4, v: Option<u32> = 5,
+    items: Option<WSeq<WRef<Scalar>>> = 6, scoped: Option<u8> = 7,
+    func: Option<u32> = 20, index: Option<i32> = 21, neg: Option<u8> = 22, flag: Option<u8> = 23,
+    coll: Option<u64> = 30, cpos: Option<u64> = 31, key: Option<&str> = 32, name: Option<&str> = 33, pos: Option<u32> = 40
+}
+// CASE: `args` [operand,] then the WHEN/THEN pairs (flag: an operand); ELSE.
+pub schema Case : code(0x0004000000000006) {
+    ty: i64 = 1, args: WSeq<WRef<Scalar>> = 2, otherwise: Option<WRef<Scalar>> = 3,
+    func: Option<u32> = 20, index: Option<i32> = 21, neg: Option<u8> = 22, flag: Option<u8> = 23,
+    coll: Option<u64> = 30, cpos: Option<u64> = 31, key: Option<&str> = 32, name: Option<&str> = 33, pos: Option<u32> = 40
+}
+// `arg` as `ty`.
+pub schema Cast : code(0x0004000000000007) {
+    ty: i64 = 1, arg: WRef<Scalar> = 2,
+    func: Option<u32> = 20, index: Option<i32> = 21, neg: Option<u8> = 22, flag: Option<u8> = 23,
+    coll: Option<u64> = 30, cpos: Option<u64> = 31, key: Option<&str> = 32, name: Option<&str> = 33, pos: Option<u32> = 40
+}
+// A test of its arguments (`op`): 1 IS NULL, 2 IS TRUE / FALSE (flag: TRUE), 3 IS DISTINCT
+// FROM, 4 IN (a list), 5 LIKE (flag: ILIKE), 6 op ANY / ALL (an array; NOT: ALL; func the
+// operator, index the match's flags). NOT: negated.
+pub schema Test : code(0x0004000000000008) {
+    ty: i64 = 1, op: u8 = 2, args: WSeq<WRef<Scalar>> = 3,
+    func: Option<u32> = 20, index: Option<i32> = 21, neg: Option<u8> = 22, flag: Option<u8> = 23,
+    coll: Option<u64> = 30, cpos: Option<u64> = 31, key: Option<&str> = 32, name: Option<&str> = 33, pos: Option<u32> = 40
+}
+// A subquery not made an `Apply` (`op`): 1 EXISTS, 2 a scalar, 3 IN (`lhs` the value, `items`
+// a row value's), 4 ARRAY(...). `corr`: the values of its correlation frame, over this row.
+pub schema Sub : code(0x0004000000000009) {
+    ty: i64 = 1, op: u8 = 2, rel: WRef<Rel> = 3, corr: Option<WSeq<WRef<Scalar>>> = 4,
+    lhs: Option<WRef<Scalar>> = 5, items: Option<WSeq<WRef<Scalar>>> = 6,
+    func: Option<u32> = 20, index: Option<i32> = 21, neg: Option<u8> = 22, flag: Option<u8> = 23,
+    coll: Option<u64> = 30, cpos: Option<u64> = 31, key: Option<&str> = 32, name: Option<&str> = 33, pos: Option<u32> = 40
+}
+// The binder's place-holder (`of`): 1 an aggregate, 2 a window function, 3 a set-returning
+// function of the query being bound, `index` its number. None is left in a planned query.
+pub schema Slot : code(0x000400000000000a) {
+    ty: i64 = 1, of: u8 = 2,
+    func: Option<u32> = 20, index: Option<i32> = 21, neg: Option<u8> = 22, flag: Option<u8> = 23,
+    coll: Option<u64> = 30, cpos: Option<u64> = 31, key: Option<&str> = 32, name: Option<&str> = 33, pos: Option<u32> = 40
+}
+// JSON_EXISTS, JSON_VALUE, JSON_QUERY: `args` the context item, the path, PASSING's values;
+// ON EMPTY's DEFAULT (`lhs`) and ON ERROR's (`otherwise`); the rest, the environment's `spec`.
+pub schema JsonExpr : code(0x000400000000000b) {
+    ty: i64 = 1, args: WSeq<WRef<Scalar>> = 2, lhs: Option<WRef<Scalar>> = 3, otherwise: Option<WRef<Scalar>> = 4,
+    spec: u32 = 5,
+    func: Option<u32> = 20, index: Option<i32> = 21, neg: Option<u8> = 22, flag: Option<u8> = 23,
+    coll: Option<u64> = 30, cpos: Option<u64> = 31, key: Option<&str> = 32, name: Option<&str> = 33, pos: Option<u32> = 40
+}
+
+pub schema enum Scalar {
+    Col(Col), Outer(Outer), Lit(Lit), Param(Param), Call(Call), Case(Case), Cast(Cast), Test(Test),
+    Sub(Sub), Slot(Slot), JsonExpr(JsonExpr),
+}
+
+// An aggregate of a `Reduce` (a window's too): its function's number, its arguments
+// (`arg2` string_agg's delimiter), DISTINCT, its ORDER BY (`desc`, `nulls_first` a byte a
+// key), FILTER, its result's type, json_agg's flags, the arguments before to_json (`raw`),
+// a Datalog extremum's witnesses, an ordered-set aggregate's direct arguments.
+pub schema Agg : code(0x0004000000000020) {
+    func: u8 = 1, ty: i64 = 2, distinct: Option<u8> = 3, arg: Option<WRef<Scalar>> = 4, arg2: Option<WRef<Scalar>> = 5,
+    order: Option<WSeq<WRef<Scalar>>> = 6, desc: Option<&[u8]> = 7, nulls_first: Option<&[u8]> = 8,
+    filter: Option<WRef<Scalar>> = 9, json_flags: Option<u8> = 10, raw: Option<WRef<Scalar>> = 11,
+    raw2: Option<WRef<Scalar>> = 12, witnesses: Option<WSeq<WRef<Scalar>>> = 13, direct: Option<WSeq<WRef<Scalar>>> = 14
+}
+// A window function of a `Window`: its number, arguments, aggregate, PARTITION BY, ORDER BY,
+// its frame (mode, bounds' kinds and offsets, EXCLUDE), its result's type.
+pub schema WinSpec : code(0x0004000000000021) {
+    func: u8 = 1, ty: i64 = 2, args: Option<WSeq<WRef<Scalar>>> = 3, agg: Option<WRef<Agg>> = 4,
+    partition: Option<WSeq<WRef<Scalar>>> = 5, order: Option<WSeq<WRef<Scalar>>> = 6,
+    desc: Option<&[u8]> = 7, nulls_first: Option<&[u8]> = 8, mode: Option<u8> = 9,
+    start: Option<u8> = 10, start_n: Option<WRef<Scalar>> = 11, end: Option<u8> = 12, end_n: Option<WRef<Scalar>> = 13,
+    exclude: Option<u8> = 14
+}
+// A set-returning function of a `FlatMap`: its kind's number and its details (SrfCall's).
+pub schema Srf : code(0x0004000000000022) {
+    kind: u8 = 1, ty: i64 = 2, args: Option<WSeq<WRef<Scalar>>> = 3, tsrf: Option<u8> = 4, jsrf: Option<u8> = 5,
+    jrec: Option<u8> = 6, shape: Option<i32> = 7, bshape: Option<i32> = 8, col: Option<i32> = 9,
+    jtable: Option<u32> = 10, ufn: Option<u32> = 11
+}
+// A row of `Values`.
+pub schema Row : code(0x0004000000000023) { items: WSeq<WRef<Scalar>> = 1 }
+// A binding of a `LetRec`: its id (`work`, as a `Get` reads it), its merge (0 set, 1 bag; 2 lattice, refused by the
+// verifier), its first rows and its step (which reads the binding by `Get(work)`).
+pub schema Binding : code(0x0004000000000024) {
+    work: i32 = 1, merge: u8 = 2, init: WRef<Rel> = 3, step: WRef<Rel> = 4
+}
+
+// ---- Relations. Every relation: its columns' types (1), names (2), origins (3: a table's
+// RID << 16 | attnum a column), the columns whose collation is explicit (4, a byte each),
+// the columns read of a table (5, a byte each; absent: all); its place (40).
+
+// VALUES: its rows (`unit`: one row of no columns, a FROM-less query's).
+pub schema Values : code(0x0004000000000040) {
+    types: WSeq<i64> = 1, names: Option<WSeq<&str>> = 2, origins: Option<WSeq<i64>> = 3, cexp: Option<&[u8]> = 4,
+    used: Option<&[u8]> = 5, pos: Option<u32> = 40,
+    rows: Option<WSeq<WRef<Row>>> = 10, unit: Option<u8> = 11
+}
+// A source's rows: a table (the environment's `table`), an external relation (`ext`), a
+// binding of a `LetRec` or a statement's snapshot (`work`). P2's access path: an index
+// (its container), its leading columns bound (`bind_cols`) to `keys`, a range of the next
+// (`lo`, `hi`, `strict`: 1 lo's, 2 hi's) or its values (`in_items`); GIN's read, a
+// partitioned table's (the environment's `gin`, `part`); an external's access pattern.
+pub schema Get : code(0x0004000000000041) {
+    types: WSeq<i64> = 1, names: Option<WSeq<&str>> = 2, origins: Option<WSeq<i64>> = 3, cexp: Option<&[u8]> = 4,
+    used: Option<&[u8]> = 5, pos: Option<u32> = 40,
+    table: Option<u32> = 10, ext: Option<u32> = 11, work: Option<i32> = 12,
+    index: Option<u64> = 13, bind_cols: Option<WSeq<i64>> = 14, keys: Option<WSeq<WRef<Scalar>>> = 15,
+    lo: Option<WRef<Scalar>> = 16, hi: Option<WRef<Scalar>> = 17, strict: Option<u8> = 18,
+    in_items: Option<WSeq<WRef<Scalar>>> = 19, gin: Option<u32> = 20, part: Option<u32> = 21, pattern: Option<i32> = 22
+}
+pub schema Filter : code(0x0004000000000042) {
+    types: WSeq<i64> = 1, names: Option<WSeq<&str>> = 2, origins: Option<WSeq<i64>> = 3, cexp: Option<&[u8]> = 4,
+    used: Option<&[u8]> = 5, pos: Option<u32> = 40,
+    input: WRef<Rel> = 10, pred: WRef<Scalar> = 11
+}
+// Its columns are its scalars, over its input's row (a projection: `Col`s).
+pub schema Map : code(0x0004000000000043) {
+    types: WSeq<i64> = 1, names: Option<WSeq<&str>> = 2, origins: Option<WSeq<i64>> = 3, cexp: Option<&[u8]> = 4,
+    used: Option<&[u8]> = 5, pos: Option<u32> = 40,
+    input: WRef<Rel> = 10, scalars: WSeq<WRef<Scalar>> = 11
+}
+// A join (`kind`: JoinKind's inner 0, cross 1, left 2, right 3, full 4) over its inputs'
+// columns side by side.
+//
+// `unplanned` (P3): its order and method are the planner's. Inner or cross, a block: n
+// inputs (any number; a LATERAL one an `Apply` without input, its frame over the block's
+// row), their conjuncts `preds`, placed by the planner. An outer join, or (`pair`) an inner
+// join inside one: two inputs in order, its ON `pred`.
+//
+// Planned (the lift's, P2): two inputs in order, `pred` checked on the joined row; hash keys
+// of the left and the right input; `bind`: the right input read per left row (an index's or
+// an external's, its keys over the left row).
+pub schema Join : code(0x0004000000000044) {
+    types: WSeq<i64> = 1, names: Option<WSeq<&str>> = 2, origins: Option<WSeq<i64>> = 3, cexp: Option<&[u8]> = 4,
+    used: Option<&[u8]> = 5, pos: Option<u32> = 40,
+    inputs: WSeq<WRef<Rel>> = 10, kind: u8 = 11, pred: Option<WRef<Scalar>> = 12,
+    lkeys: Option<WSeq<WRef<Scalar>>> = 13, rkeys: Option<WSeq<WRef<Scalar>>> = 14, bind: Option<u8> = 15,
+    preds: Option<WSeq<WRef<Scalar>>> = 16, unplanned: Option<u8> = 17, pair: Option<u8> = 18
+}
+// GROUP BY: its columns `keys` then `aggs`. `count_rows`: count(*)s of a table's whole read.
+pub schema Reduce : code(0x0004000000000045) {
+    types: WSeq<i64> = 1, names: Option<WSeq<&str>> = 2, origins: Option<WSeq<i64>> = 3, cexp: Option<&[u8]> = 4,
+    used: Option<&[u8]> = 5, pos: Option<u32> = 40,
+    input: WRef<Rel> = 10, keys: Option<WSeq<WRef<Scalar>>> = 11, aggs: Option<WSeq<WRef<Agg>>> = 12,
+    count_rows: Option<u8> = 13
+}
+// DISTINCT: the rows unequal on all columns; DISTINCT ON: on `keys`, the first of each in the
+// input's order (`on`: the leading columns they are).
+pub schema Distinct : code(0x0004000000000046) {
+    types: WSeq<i64> = 1, names: Option<WSeq<&str>> = 2, origins: Option<WSeq<i64>> = 3, cexp: Option<&[u8]> = 4,
+    used: Option<&[u8]> = 5, pos: Option<u32> = 40,
+    input: WRef<Rel> = 10, on: Option<u32> = 11, keys: Option<WSeq<WRef<Scalar>>> = 12
+}
+// ORDER BY `keys` (`desc`, `nulls_first` a byte a key), then OFFSET and LIMIT (WITH TIES: the
+// rows equal on `keys` to the last). `presorted`: the input is in `keys`' order already (a
+// LIMIT over a sort or none; its keys then WITH TIES').
+pub schema TopK : code(0x0004000000000047) {
+    types: WSeq<i64> = 1, names: Option<WSeq<&str>> = 2, origins: Option<WSeq<i64>> = 3, cexp: Option<&[u8]> = 4,
+    used: Option<&[u8]> = 5, pos: Option<u32> = 40,
+    input: WRef<Rel> = 10, keys: Option<WSeq<WRef<Scalar>>> = 11, desc: Option<&[u8]> = 12, nulls_first: Option<&[u8]> = 13,
+    limit: Option<WRef<Scalar>> = 14, offset: Option<WRef<Scalar>> = 15, ties: Option<u8> = 16, presorted: Option<u8> = 17
+}
+// Its input's columns, then a column a window function.
+pub schema Window : code(0x0004000000000048) {
+    types: WSeq<i64> = 1, names: Option<WSeq<&str>> = 2, origins: Option<WSeq<i64>> = 3, cexp: Option<&[u8]> = 4,
+    used: Option<&[u8]> = 5, pos: Option<u32> = 40,
+    input: WRef<Rel> = 10, specs: WSeq<WRef<WinSpec>> = 11
+}
+// Its input's columns, then a column a set-returning function, their rows side by side per
+// input row (the shorter padded with NULL); or (`range`) a row per value from range[0] to
+// range[1] by range[2] (`series`: SQL's generate_series, `to` included; `unnest`: an array's
+// elements, range[0]).
+pub schema FlatMap : code(0x0004000000000049) {
+    types: WSeq<i64> = 1, names: Option<WSeq<&str>> = 2, origins: Option<WSeq<i64>> = 3, cexp: Option<&[u8]> = 4,
+    used: Option<&[u8]> = 5, pos: Option<u32> = 40,
+    input: WRef<Rel> = 10, srfs: Option<WSeq<WRef<Srf>>> = 11, range: Option<WSeq<WRef<Scalar>>> = 12,
+    series: Option<u8> = 13, unnest: Option<u8> = 14
+}
+// UNION, INTERSECT, EXCEPT (`op`: SetOp's 1, 2, 3), ALL, of two inputs.
+pub schema SetOp : code(0x000400000000004a) {
+    types: WSeq<i64> = 1, names: Option<WSeq<&str>> = 2, origins: Option<WSeq<i64>> = 3, cexp: Option<&[u8]> = 4,
+    used: Option<&[u8]> = 5, pos: Option<u32> = 40,
+    inputs: WSeq<WRef<Rel>> = 10, op: u8 = 11, all: Option<u8> = 12
+}
+// A fixpoint: `bindings` to their merge's least fixpoint, then `body` (absent: the one
+// binding's rows; WITH RECURSIVE's recursive union).
+pub schema LetRec : code(0x000400000000004b) {
+    types: WSeq<i64> = 1, names: Option<WSeq<&str>> = 2, origins: Option<WSeq<i64>> = 3, cexp: Option<&[u8]> = 4,
+    used: Option<&[u8]> = 5, pos: Option<u32> = 40,
+    bindings: WSeq<WRef<Binding>> = 10, body: Option<WRef<Rel>> = 11
+}
+// `inner` read per row of `input`, the row its correlation frame (`corr`: the frame's values,
+// over the row; absent: the row), its rows appended (`kind` JoinKind's inner or left: no rows,
+// NULLs); `pred` over the joined row. LATERAL. No input: a LATERAL input of an unplanned
+// `Join` block, `corr` over the block's row, its columns `inner`'s.
+pub schema Apply : code(0x000400000000004c) {
+    types: WSeq<i64> = 1, names: Option<WSeq<&str>> = 2, origins: Option<WSeq<i64>> = 3, cexp: Option<&[u8]> = 4,
+    used: Option<&[u8]> = 5, pos: Option<u32> = 40,
+    input: Option<WRef<Rel>> = 10, inner: WRef<Rel> = 11, kind: u8 = 12, corr: Option<WSeq<WRef<Scalar>>> = 13,
+    pred: Option<WRef<Scalar>> = 14
+}
+
+pub schema enum Rel {
+    Values(Values), Get(Get), Filter(Filter), Map(Map), Join(Join), Reduce(Reduce), Distinct(Distinct),
+    TopK(TopK), Window(Window), FlatMap(FlatMap), SetOp(SetOp), LetRec(LetRec), Apply(Apply),
+}
+
+// A statement's query: its relation, then the envelope (A7, principle 5): the result's
+// ORDER BY, OFFSET, LIMIT, WITH TIES, FOR UPDATE / SHARE (`locking`: its strength).
+pub schema Result : code(0x0004000000000060) {
+    body: WRef<Rel> = 1, keys: Option<WSeq<WRef<Scalar>>> = 2, desc: Option<&[u8]> = 3, nulls_first: Option<&[u8]> = 4,
+    limit: Option<WRef<Scalar>> = 5, offset: Option<WRef<Scalar>> = 6, ties: Option<u8> = 7, locking: Option<u8> = 8
+}
+
+export Scalar;
+export Rel;
+export Result;
+export Agg;
+export WinSpec;
+export Srf;
+export Row;
+export Binding;
