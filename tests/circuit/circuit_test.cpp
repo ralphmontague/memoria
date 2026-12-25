@@ -23,6 +23,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <format>
 #include <map>
 #include <random>
@@ -260,6 +261,32 @@ std::string some_rule(Random& r)
     if (!ranged.empty()) {
         numbers.push_back(ranged);
     }
+    // Aggregates over the relations before the head, some of groups the rule gives.
+    for (size_t i = r.one_in(3) ? 1 + r.below(2) : 0; i > 0; i--) {
+        const auto& [name, kinds] = RELS[r.below(head)];
+        const std::string own = std::format("k{}", i), text = std::format("l{}", i);
+        std::string l = name + "(", target;
+        for (size_t c = 0; c < kinds.size(); c++) {
+            const bool free = r.one_in(2);
+            const std::string a = free ? (kinds[c] == 'n' ? own : text) : r.one_in(3) ? "_" : value(kinds[c]);
+            if (free && target.empty()) {
+                target = a;
+            }
+            l += (c ? ", " : "") + a;
+        }
+        l += ")";
+        if (target == own && r.one_in(2)) {
+            l += std::format(", {} {} {}", own, r.one_in(2) ? "<" : "!=", value('n'));
+        }
+        if (target == own && r.one_in(4)) {
+            l += std::format(", !u({})", own);
+        }
+        const std::string v = std::format("a{}", i);
+        const char* const fns[] = {"sum", "min", "max", "count"};
+        const std::string fn = fns[target == own ? r.below(4) : target == text ? 1 + r.below(3) : 3];
+        body.push_back(std::format("{} = {} {}: {{ {} }}", v, fn, fn == "count" ? "" : r.one_in(4) && target == own ? own + " * 2 " : target + " ", l));
+        (target == text && fn != "count" ? symbols : numbers).push_back(v);
+    }
     std::string s = RELS[head].first + "(";
     for (size_t c = 0; c < RELS[head].second.size(); c++) {
         const std::string v = value(RELS[head].second[c]);
@@ -394,6 +421,41 @@ TEST_CASE("an event costs what it meets, whatever the rules and their shapes (C4
     CHECK(many <= 2 * few);
 }
 
+TEST_CASE("a change of a group costs the same in a small group and in a large one (C4)", "[circuit]")
+{
+    const std::string decls = ".decl owes(x: number, v: number)\n.decl who(x: number)\n"
+                              ".decl r(x: number, n: number, s: number, a: number, b: number)\n.decl flag(x: number, r: number)\n";
+    auto rows = [&](int size, int rules) {
+        Subject c(decls);
+        c.rule("r(x, n, s, a, b) :- who(x), n = count : { owes(x, _) }, s = sum v : { owes(x, v) }, "
+               "a = min v : { owes(x, v) }, b = max v : { owes(x, v) }.", 1);
+        // Rules that differ in constants, the aggregate's too, ask one relation of groups.
+        for (int i = 0; i < rules; i++) {
+            c.rule(std::format("flag(x, {}) :- who(x), n = count : {{ owes(x, v), v < {} }}, n > {}.", i, i % 100, i), 1);
+        }
+        c.fact("who(1).", 1);
+        c.fact("who(2).", 1);
+        for (int v = 0; v < size; v++) {
+            const Word row[] = {flow::word_of_int(1), flow::word_of_int(v + 100)};
+            must(c->change(0, row, 1));
+        }
+        c.step();
+        c.fact("owes(1, 7).", 1);
+        c.step();
+        CHECK(c.rows(2).contains(std::format("1\t{}\t{}\t7\t{}", size + 1, int64_t(size) * (size - 1) / 2 + 100 * int64_t(size) + 7,
+                                             size + 99)));
+        CHECK(c.rows(2).contains("2\t0\t0\t0\t0") == false);        // no least of nothing
+        const auto in = c->stats().rows;
+        c.fact("owes(1, 7).", -1);
+        c.step();
+        return std::pair(std::max(in, c->stats().rows), c->sizes().patterns);
+    };
+    const auto small = rows(10, 10), large = rows(20'000, 10), many = rows(10, 1'000);
+    INFO(small.first << " rows, a large group " << large.first << ", many rules " << many.first);
+    CHECK(large.first <= small.first + 20);
+    CHECK(many.second == small.second);
+}
+
 TEST_CASE("what the circuit does not take is refused where it is", "[circuit]")
 {
     Subject c(DECLS);
@@ -401,7 +463,6 @@ TEST_CASE("what the circuit does not take is refused where it is", "[circuit]")
         const auto r = c.try_rule(rule, weight);
         return r ? std::string("taken") : std::string(r.error().message());
     };
-    CHECK(message("u(x) :- e(x, _), x = count : { s(_, _) }.") == "9:22: the circuit does not have an aggregate yet");
     CHECK(message("u(autoinc()) :- e(_, _).").contains("autoinc() gives another value each time"));
     CHECK(message("u(x) :- e(x, y), y = 1 + range(1, 3).").contains("range(...) gives several values"));
     CHECK(message("u(x) :- e(x, _).", -1) == "9:1: there is no such rule to take away");
@@ -433,6 +494,82 @@ TEST_CASE("a failing call gives no match, and the step goes on", "[circuit]")
     CHECK(c.rows(5) == Lines{"12\t12"});
     CHECK(c.rows(3).empty());
     CHECK(c.rows(6).empty());
+}
+
+TEST_CASE("extremes of texts are by their text, witnesses from the same row", "[circuit]")
+{
+    Subject c(".decl s(x: number, t: symbol)\n.decl r(t: symbol, x: number)\n.decl q(t: symbol, x: number)\n");
+    c.rule("r(t, x) :- t = max v : { s(x, v) }.", 1);
+    c.rule("q(t, x) :- t = min v : { s(x, v) }.", 1);
+    for (const char* f: {"s(1, \"m\").", "s(2, \"z\").", "s(3, \"a\").", "s(4, \"b\").", "s(5, \"a\").", "s(6, \"z\")."}) {
+        c.fact(f, 1);
+    }
+    c.step();
+    CHECK(c.rows(1) == Lines{"z\t6"});
+    CHECK(c.rows(2) == Lines{"a\t3"});
+    c.fact("s(6, \"z\").", -1);
+    c.fact("s(3, \"a\").", -1);
+    c.step();
+    CHECK(c.rows(1) == Lines{"z\t2"});
+    CHECK(c.rows(2) == Lines{"a\t5"});
+    c.fact("s(2, \"z\").", -1);
+    c.fact("s(5, \"a\").", -1);
+    c.step();
+    CHECK(c.rows(1) == Lines{"m\t1"});
+    CHECK(c.rows(2) == Lines{"b\t4"});
+}
+
+TEST_CASE("sums and means of floats are exact, and the same whatever came and went", "[circuit]")
+{
+    const std::string decls = ".decl f(g: number, i: number, x: float)\n.decl r(g: number, s: float, m: float, n: number)\n";
+    const std::string rule = "r(g, s, m, n) :- f(g, _, _), s = sum x : { f(g, _, x) }, m = mean x : { f(g, _, x) }, "
+                             "n = count : { f(g, _, _) }.";
+    Subject c(decls);
+    c.rule(rule, 1);
+    std::mt19937_64 rnd(5);
+    const double some[] = {1e308, -1e308, 1.7e308, 5e-324, -2.2250738585072014e-308, 0.1, -0.1, 1e16, 1, -1, 3.5, 1e-300, 0};
+    std::map<std::pair<int, int>, double> there;
+    for (int step = 0; step < 300; step++) {
+        for (int k = 0; k < 3; k++) {
+            const std::pair<int, int> at{int(rnd() % 4), int(rnd() % 12)};
+            const auto old = there.find(at);
+            const double v = old != there.end() ? old->second : some[rnd() % std::size(some)];
+            const Word row[] = {flow::word_of_int(at.first), flow::word_of_int(at.second), flow::word_of_real(v)};
+            must(c->change(0, row, old != there.end() ? -1 : 1));
+            old != there.end() ? void(there.erase(old)) : void(there.emplace(at, v));
+        }
+        c.step();
+        std::map<int, std::vector<double>> groups;
+        for (const auto& [at, v]: there) {
+            groups[at.first].push_back(v);
+        }
+        size_t seen = 0;
+        c->rows(1, [&](auto row) {
+            seen++;
+            const auto& g = groups.at(int(flow::int_of_word(row[0])));
+            __float128 sum = 0;         // 113 bits do not hold 1e308 + 5e-324: only the likes are summed so
+            bool wide = false;
+            for (const double v: g) {
+                wide = wide || (v != 0 && (std::abs(v) > 1e300 || std::abs(v) < 1e-290));
+                sum += v;
+            }
+            CHECK(flow::int_of_word(row[3]) == int64_t(g.size()));
+            if (!wide) {
+                CHECK(flow::real_of_word(row[1]) == double(sum));
+                CHECK(flow::real_of_word(row[2]) == double(sum) / double(g.size()));
+            }
+            // From the facts alone: the same bits.
+            Subject fresh(decls);
+            fresh.rule(rule, 1);
+            for (const double v: g) {
+                const Word f[] = {row[0], flow::word_of_int(int64_t(rnd() >> 1)), flow::word_of_real(v)};
+                must(fresh->change(0, f, 1));
+            }
+            fresh.step();
+            fresh->rows(1, [&](auto again) { CHECK(std::ranges::equal(row, again)); });
+        });
+        REQUIRE(seen == groups.size());
+    }
 }
 
 TEST_CASE("symbols and records that no table holds are freed", "[circuit]")

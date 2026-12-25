@@ -8,6 +8,7 @@ namespace memoria::flow::ir {
     struct Join;
     struct Select;
     struct Distinct;
+    struct Extreme;
     struct Node;
 }  // namespace memoria::flow::ir
 
@@ -128,6 +129,31 @@ struct Distinct {
 }  // namespace memoria::flow::ir
 
 namespace memoria::flow::ir {
+/// The schema `memoria.flow.ir.Extreme`.
+struct Extreme {
+    static constexpr uint64_t idl_code = 0x5000000000006ull;
+    static constexpr uint64_t idl_required = 0xeull;
+    ::logos::writ::TinyMapView idl_map_;
+    /// A fresh document of this schema in `doc`, every field absent.
+    static ::logos::expected<::memoria::flow::ir::Extreme> make(::logos::writ::WritCtr& doc) noexcept;
+    /// `o` read as this schema: none unless a tiny map of its code holding every required field.
+    static std::optional<::memoria::flow::ir::Extreme> view(const ::logos::writ::Object& o) noexcept;
+    /// This view borrowed: no ref on the document, which must outlive it.
+    struct Ref;
+    Ref idl_borrow() const noexcept;
+    /// `columns: u32` (key 1, required).
+    uint32_t columns() const noexcept;
+    ::logos::expected<void> set_columns(const uint32_t& v) noexcept;
+    /// `key: u32` (key 2, required).
+    uint32_t key() const noexcept;
+    ::logos::expected<void> set_key(const uint32_t& v) noexcept;
+    /// `last: bool` (key 3, required).
+    bool last() const noexcept;
+    ::logos::expected<void> set_last(const bool& v) noexcept;
+};
+}  // namespace memoria::flow::ir
+
+namespace memoria::flow::ir {
 /// The schema enum `memoria.flow.ir.Node`: one of its variants' documents, told by the document's code.
 struct Node {
     static constexpr uint64_t idl_category = 0x5000000000000ull;
@@ -138,8 +164,9 @@ struct Node {
         Join = 0x5000000000003ull,   ///< `Join(memoria.flow.ir.Join)`
         Select = 0x5000000000004ull,   ///< `Select(memoria.flow.ir.Select)`
         Distinct = 0x5000000000005ull,   ///< `Distinct(memoria.flow.ir.Distinct)`
+        Extreme = 0x5000000000006ull,   ///< `Extreme(memoria.flow.ir.Extreme)`
     };
-    std::variant<std::monostate, ::memoria::flow::ir::Sort, ::memoria::flow::ir::Merge, ::memoria::flow::ir::Join, ::memoria::flow::ir::Select, ::memoria::flow::ir::Distinct> idl_v_;
+    std::variant<std::monostate, ::memoria::flow::ir::Sort, ::memoria::flow::ir::Merge, ::memoria::flow::ir::Join, ::memoria::flow::ir::Select, ::memoria::flow::ir::Distinct, ::memoria::flow::ir::Extreme> idl_v_;
     /// No variant: what a document of none of the variants' codes reads as.
     Node() noexcept = default;
     Node(::memoria::flow::ir::Sort v) noexcept : idl_v_(std::in_place_index<1>, std::move(v)) {}
@@ -147,6 +174,7 @@ struct Node {
     Node(::memoria::flow::ir::Join v) noexcept : idl_v_(std::in_place_index<3>, std::move(v)) {}
     Node(::memoria::flow::ir::Select v) noexcept : idl_v_(std::in_place_index<4>, std::move(v)) {}
     Node(::memoria::flow::ir::Distinct v) noexcept : idl_v_(std::in_place_index<5>, std::move(v)) {}
+    Node(::memoria::flow::ir::Extreme v) noexcept : idl_v_(std::in_place_index<6>, std::move(v)) {}
     /// Whether a variant is held.
     explicit operator bool() const noexcept { return idl_v_.index() != 0; }
     /// The variant held; none when none is.
@@ -168,12 +196,14 @@ struct Node {
         static_assert(std::is_invocable_v<F&, const ::memoria::flow::ir::Join&>, "Node::visit: no handler for the variant `Join` (memoria.flow.ir.Join)");
         static_assert(std::is_invocable_v<F&, const ::memoria::flow::ir::Select&>, "Node::visit: no handler for the variant `Select` (memoria.flow.ir.Select)");
         static_assert(std::is_invocable_v<F&, const ::memoria::flow::ir::Distinct&>, "Node::visit: no handler for the variant `Distinct` (memoria.flow.ir.Distinct)");
+        static_assert(std::is_invocable_v<F&, const ::memoria::flow::ir::Extreme&>, "Node::visit: no handler for the variant `Extreme` (memoria.flow.ir.Extreme)");
         switch (idl_v_.index()) {
         case 1: return f(*std::get_if<1>(&idl_v_));
         case 2: return f(*std::get_if<2>(&idl_v_));
         case 3: return f(*std::get_if<3>(&idl_v_));
         case 4: return f(*std::get_if<4>(&idl_v_));
         case 5: return f(*std::get_if<5>(&idl_v_));
+        case 6: return f(*std::get_if<6>(&idl_v_));
         default: ::logos::idl::detail::empty_visit();
         }
     }
@@ -308,11 +338,37 @@ struct Distinct::Ref {
 }  // namespace memoria::flow::ir
 
 namespace memoria::flow::ir {
+/// The schema `memoria.flow.ir.Extreme` borrowed (LOGOS_IDL_BORROWED_VIEWS): its getters, no ref on the
+/// document (which must outlive the view); a child it reads is borrowed too.
+struct Extreme::Ref {
+    static constexpr uint64_t idl_code = 0x5000000000006ull;
+    static constexpr uint64_t idl_required = 0xeull;
+    ::logos::writ::TinyMapRef idl_map_;
+    /// `o` read as this schema: none unless a tiny map of its code holding every required field.
+    static std::optional<Ref> view(const ::logos::writ::Object& o) noexcept;
+    /// Whether a document is viewed (a default-constructed one is the null ref).
+    explicit operator bool() const noexcept { return !idl_map_.is_null(); }
+    /// The viewed node's identity: its address in the document (null for the null ref).
+    const void* id() const noexcept { return idl_map_.ptr(); }
+    /// The same node.
+    friend bool operator==(const Ref& a, const Ref& b) noexcept { return a.id() == b.id(); }
+    /// The owning view (a ref on the document).
+    ::memoria::flow::ir::Extreme idl_own() const noexcept;
+    /// `columns: u32` (key 1), borrowed.
+    ::logos::idl::WireRef<uint32_t>::type columns() const noexcept;
+    /// `key: u32` (key 2), borrowed.
+    ::logos::idl::WireRef<uint32_t>::type key() const noexcept;
+    /// `last: bool` (key 3), borrowed.
+    ::logos::idl::WireRef<bool>::type last() const noexcept;
+};
+}  // namespace memoria::flow::ir
+
+namespace memoria::flow::ir {
 /// The schema enum `memoria.flow.ir.Node` borrowed (LOGOS_IDL_BORROWED_VIEWS): one of its variants' borrowed
 /// views, no ref on the document (which must outlive it).
 struct Node::Ref {
     static constexpr uint64_t idl_category = 0x5000000000000ull;
-    std::variant<std::monostate, ::memoria::flow::ir::Sort::Ref, ::memoria::flow::ir::Merge::Ref, ::memoria::flow::ir::Join::Ref, ::memoria::flow::ir::Select::Ref, ::memoria::flow::ir::Distinct::Ref> idl_v_;
+    std::variant<std::monostate, ::memoria::flow::ir::Sort::Ref, ::memoria::flow::ir::Merge::Ref, ::memoria::flow::ir::Join::Ref, ::memoria::flow::ir::Select::Ref, ::memoria::flow::ir::Distinct::Ref, ::memoria::flow::ir::Extreme::Ref> idl_v_;
     /// No variant.
     Ref() noexcept = default;
     Ref(::memoria::flow::ir::Sort::Ref v) noexcept : idl_v_(std::in_place_index<1>, v) {}
@@ -320,6 +376,7 @@ struct Node::Ref {
     Ref(::memoria::flow::ir::Join::Ref v) noexcept : idl_v_(std::in_place_index<3>, v) {}
     Ref(::memoria::flow::ir::Select::Ref v) noexcept : idl_v_(std::in_place_index<4>, v) {}
     Ref(::memoria::flow::ir::Distinct::Ref v) noexcept : idl_v_(std::in_place_index<5>, v) {}
+    Ref(::memoria::flow::ir::Extreme::Ref v) noexcept : idl_v_(std::in_place_index<6>, v) {}
     /// Whether a variant is held.
     explicit operator bool() const noexcept { return idl_v_.index() != 0; }
     /// The variant held; none when none is.
@@ -347,12 +404,14 @@ struct Node::Ref {
         static_assert(std::is_invocable_v<F&, const ::memoria::flow::ir::Join::Ref&>, "Node::Ref::visit: no handler for the variant `Join` (memoria.flow.ir.Join)");
         static_assert(std::is_invocable_v<F&, const ::memoria::flow::ir::Select::Ref&>, "Node::Ref::visit: no handler for the variant `Select` (memoria.flow.ir.Select)");
         static_assert(std::is_invocable_v<F&, const ::memoria::flow::ir::Distinct::Ref&>, "Node::Ref::visit: no handler for the variant `Distinct` (memoria.flow.ir.Distinct)");
+        static_assert(std::is_invocable_v<F&, const ::memoria::flow::ir::Extreme::Ref&>, "Node::Ref::visit: no handler for the variant `Extreme` (memoria.flow.ir.Extreme)");
         switch (idl_v_.index()) {
         case 1: return f(*std::get_if<1>(&idl_v_));
         case 2: return f(*std::get_if<2>(&idl_v_));
         case 3: return f(*std::get_if<3>(&idl_v_));
         case 4: return f(*std::get_if<4>(&idl_v_));
         case 5: return f(*std::get_if<5>(&idl_v_));
+        case 6: return f(*std::get_if<6>(&idl_v_));
         default: ::logos::idl::detail::empty_visit();
         }
     }
@@ -557,6 +616,51 @@ inline auto ::memoria::flow::ir::Distinct::Ref::columns() const noexcept -> ::lo
 inline auto ::memoria::flow::ir::Distinct::set_columns(const uint32_t& v) noexcept -> ::logos::expected<void> {
     return ::logos::idl::set_field<uint32_t>(idl_map_, 1, v);
 }
+inline auto ::memoria::flow::ir::Extreme::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::flow::ir::Extreme> {
+    LOGOS_TRY(auto m, doc.make_tiny_map_view(3));
+    m.set_schema_type_code(idl_code);
+    return ::memoria::flow::ir::Extreme{std::move(m)};
+}
+inline auto ::memoria::flow::ir::Extreme::view(const ::logos::writ::Object& o) noexcept -> std::optional<::memoria::flow::ir::Extreme> {
+    auto m = o.try_tiny_map();
+    if (!m || m->schema_type_code() != idl_code || (m->bitmap() & idl_required) != idl_required) return std::nullopt;
+    return ::memoria::flow::ir::Extreme{*m};
+}
+inline auto ::memoria::flow::ir::Extreme::idl_borrow() const noexcept -> ::memoria::flow::ir::Extreme::Ref { return ::memoria::flow::ir::Extreme::Ref{idl_map_.borrow()}; }
+inline auto ::memoria::flow::ir::Extreme::Ref::idl_own() const noexcept -> ::memoria::flow::ir::Extreme { return ::memoria::flow::ir::Extreme{idl_map_.own()}; }
+inline auto ::memoria::flow::ir::Extreme::Ref::view(const ::logos::writ::Object& o) noexcept -> std::optional<::memoria::flow::ir::Extreme::Ref> {
+    if (!o.is_tiny_map()) return std::nullopt;
+    auto m = o.as_tiny_map_ref();
+    if (m.schema_type_code() != idl_code || (m.bitmap() & idl_required) != idl_required) return std::nullopt;
+    return ::memoria::flow::ir::Extreme::Ref{m};
+}
+inline auto ::memoria::flow::ir::Extreme::columns() const noexcept -> uint32_t {
+    return ::logos::idl::Wire<uint32_t>::read(idl_map_.at(1), idl_map_.holder());
+}
+inline auto ::memoria::flow::ir::Extreme::Ref::columns() const noexcept -> ::logos::idl::WireRef<uint32_t>::type {
+    return ::logos::idl::WireRef<uint32_t>::read(idl_map_.at(1), idl_map_.holder());
+}
+inline auto ::memoria::flow::ir::Extreme::set_columns(const uint32_t& v) noexcept -> ::logos::expected<void> {
+    return ::logos::idl::set_field<uint32_t>(idl_map_, 1, v);
+}
+inline auto ::memoria::flow::ir::Extreme::key() const noexcept -> uint32_t {
+    return ::logos::idl::Wire<uint32_t>::read(idl_map_.at(2), idl_map_.holder());
+}
+inline auto ::memoria::flow::ir::Extreme::Ref::key() const noexcept -> ::logos::idl::WireRef<uint32_t>::type {
+    return ::logos::idl::WireRef<uint32_t>::read(idl_map_.at(2), idl_map_.holder());
+}
+inline auto ::memoria::flow::ir::Extreme::set_key(const uint32_t& v) noexcept -> ::logos::expected<void> {
+    return ::logos::idl::set_field<uint32_t>(idl_map_, 2, v);
+}
+inline auto ::memoria::flow::ir::Extreme::last() const noexcept -> bool {
+    return ::logos::idl::Wire<bool>::read(idl_map_.at(3), idl_map_.holder());
+}
+inline auto ::memoria::flow::ir::Extreme::Ref::last() const noexcept -> ::logos::idl::WireRef<bool>::type {
+    return ::logos::idl::WireRef<bool>::read(idl_map_.at(3), idl_map_.holder());
+}
+inline auto ::memoria::flow::ir::Extreme::set_last(const bool& v) noexcept -> ::logos::expected<void> {
+    return ::logos::idl::set_field<bool>(idl_map_, 3, v);
+}
 inline auto ::memoria::flow::ir::Node::kind() const noexcept -> std::optional<Kind> {
     switch (idl_v_.index()) {
         case 1: return Kind::Sort;
@@ -564,6 +668,7 @@ inline auto ::memoria::flow::ir::Node::kind() const noexcept -> std::optional<Ki
         case 3: return Kind::Join;
         case 4: return Kind::Select;
         case 5: return Kind::Distinct;
+        case 6: return Kind::Extreme;
         default: return std::nullopt;
     }
 }
@@ -574,6 +679,7 @@ inline auto ::memoria::flow::ir::Node::idl_map() const noexcept -> ::logos::writ
         case 3: return std::get_if<3>(&idl_v_)->idl_map_;
         case 4: return std::get_if<4>(&idl_v_)->idl_map_;
         case 5: return std::get_if<5>(&idl_v_)->idl_map_;
+        case 6: return std::get_if<6>(&idl_v_)->idl_map_;
         default: return {};
     }
 }
@@ -585,6 +691,7 @@ inline auto ::memoria::flow::ir::Node::idl_read(const ::logos::writ::TinyMapView
         case 0x5000000000003ull: return ::memoria::flow::ir::Node{::memoria::flow::ir::Join{m}};
         case 0x5000000000004ull: return ::memoria::flow::ir::Node{::memoria::flow::ir::Select{m}};
         case 0x5000000000005ull: return ::memoria::flow::ir::Node{::memoria::flow::ir::Distinct{m}};
+        case 0x5000000000006ull: return ::memoria::flow::ir::Node{::memoria::flow::ir::Extreme{m}};
         default: return ::memoria::flow::ir::Node{};
     }
 }
@@ -597,6 +704,7 @@ inline auto ::memoria::flow::ir::Node::view(const ::logos::writ::Object& o) noex
         case 0x5000000000003ull: if (auto v = ::memoria::flow::ir::Join::view(o)) return ::memoria::flow::ir::Node{std::move(*v)}; return std::nullopt;
         case 0x5000000000004ull: if (auto v = ::memoria::flow::ir::Select::view(o)) return ::memoria::flow::ir::Node{std::move(*v)}; return std::nullopt;
         case 0x5000000000005ull: if (auto v = ::memoria::flow::ir::Distinct::view(o)) return ::memoria::flow::ir::Node{std::move(*v)}; return std::nullopt;
+        case 0x5000000000006ull: if (auto v = ::memoria::flow::ir::Extreme::view(o)) return ::memoria::flow::ir::Node{std::move(*v)}; return std::nullopt;
         default: return std::nullopt;
     }
 }
@@ -607,6 +715,7 @@ inline auto ::memoria::flow::ir::Node::idl_borrow() const noexcept -> ::memoria:
         case 3: return ::memoria::flow::ir::Node::Ref{std::get_if<3>(&idl_v_)->idl_borrow()};
         case 4: return ::memoria::flow::ir::Node::Ref{std::get_if<4>(&idl_v_)->idl_borrow()};
         case 5: return ::memoria::flow::ir::Node::Ref{std::get_if<5>(&idl_v_)->idl_borrow()};
+        case 6: return ::memoria::flow::ir::Node::Ref{std::get_if<6>(&idl_v_)->idl_borrow()};
         default: return ::memoria::flow::ir::Node::Ref{};
     }
 }
@@ -617,6 +726,7 @@ inline auto ::memoria::flow::ir::Node::Ref::idl_own() const noexcept -> ::memori
         case 3: return ::memoria::flow::ir::Node{std::get_if<3>(&idl_v_)->idl_own()};
         case 4: return ::memoria::flow::ir::Node{std::get_if<4>(&idl_v_)->idl_own()};
         case 5: return ::memoria::flow::ir::Node{std::get_if<5>(&idl_v_)->idl_own()};
+        case 6: return ::memoria::flow::ir::Node{std::get_if<6>(&idl_v_)->idl_own()};
         default: return ::memoria::flow::ir::Node{};
     }
 }
@@ -627,6 +737,7 @@ inline auto ::memoria::flow::ir::Node::Ref::kind() const noexcept -> std::option
         case 3: return Kind::Join;
         case 4: return Kind::Select;
         case 5: return Kind::Distinct;
+        case 6: return Kind::Extreme;
         default: return std::nullopt;
     }
 }
@@ -637,6 +748,7 @@ inline auto ::memoria::flow::ir::Node::Ref::idl_map() const noexcept -> ::logos:
         case 3: return std::get_if<3>(&idl_v_)->idl_map_;
         case 4: return std::get_if<4>(&idl_v_)->idl_map_;
         case 5: return std::get_if<5>(&idl_v_)->idl_map_;
+        case 6: return std::get_if<6>(&idl_v_)->idl_map_;
         default: return {};
     }
 }
@@ -648,6 +760,7 @@ inline auto ::memoria::flow::ir::Node::Ref::idl_read(const ::logos::writ::TinyMa
         case 0x5000000000003ull: return ::memoria::flow::ir::Node::Ref{::memoria::flow::ir::Join::Ref{m}};
         case 0x5000000000004ull: return ::memoria::flow::ir::Node::Ref{::memoria::flow::ir::Select::Ref{m}};
         case 0x5000000000005ull: return ::memoria::flow::ir::Node::Ref{::memoria::flow::ir::Distinct::Ref{m}};
+        case 0x5000000000006ull: return ::memoria::flow::ir::Node::Ref{::memoria::flow::ir::Extreme::Ref{m}};
         default: return ::memoria::flow::ir::Node::Ref{};
     }
 }
@@ -659,6 +772,7 @@ inline auto ::memoria::flow::ir::Node::Ref::view(const ::logos::writ::Object& o)
         case 0x5000000000003ull: if (auto v = ::memoria::flow::ir::Join::Ref::view(o)) return ::memoria::flow::ir::Node::Ref{*v}; return std::nullopt;
         case 0x5000000000004ull: if (auto v = ::memoria::flow::ir::Select::Ref::view(o)) return ::memoria::flow::ir::Node::Ref{*v}; return std::nullopt;
         case 0x5000000000005ull: if (auto v = ::memoria::flow::ir::Distinct::Ref::view(o)) return ::memoria::flow::ir::Node::Ref{*v}; return std::nullopt;
+        case 0x5000000000006ull: if (auto v = ::memoria::flow::ir::Extreme::Ref::view(o)) return ::memoria::flow::ir::Node::Ref{*v}; return std::nullopt;
         default: return std::nullopt;
     }
 }

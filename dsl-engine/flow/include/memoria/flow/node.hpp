@@ -49,6 +49,7 @@ struct SelectOp {
 Expected<lw::WritCtr> describe_sort(size_t columns);
 Expected<lw::WritCtr> describe_merge(size_t columns);
 Expected<lw::WritCtr> describe_distinct(size_t columns);
+Expected<lw::WritCtr> describe_extreme(size_t columns, size_t key, bool last);
 Expected<lw::WritCtr> describe_join(size_t left, size_t right, size_t key, std::span<const uint32_t> out);
 Expected<lw::WritCtr> describe_select(size_t columns, std::span<const Word> consts, std::span<const SelectOp> code,
                                       std::optional<uint32_t> keep, std::span<const uint32_t> out);

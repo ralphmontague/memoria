@@ -134,6 +134,16 @@ Expected<lw::WritCtr> describe_distinct(size_t columns)
     return image_of(doc, d);
 }
 
+Expected<lw::WritCtr> describe_extreme(size_t columns, size_t key, bool last)
+{
+    LOGOS_TRY(auto doc, lw::WritCtr::make());
+    LOGOS_TRY(auto d, ir::Extreme::make(doc));
+    LOGOS_TRY_VOID(d.set_columns(uint32_t(columns)));
+    LOGOS_TRY_VOID(d.set_key(uint32_t(key)));
+    LOGOS_TRY_VOID(d.set_last(last));
+    return image_of(doc, d);
+}
+
 Expected<lw::WritCtr> describe_join(size_t left, size_t right, size_t key, std::span<const uint32_t> out)
 {
     LOGOS_TRY(auto doc, lw::WritCtr::make());
@@ -190,6 +200,15 @@ Expected<std::unique_ptr<Node>> make_node(std::span<const uint8_t> description)
     if (auto d = ir::Distinct::view(root)) {
         return columns_ok(d->columns()) ? Expected<std::unique_ptr<Node>>(make_distinct(d->columns()))
                                         : refuse("Distinct", "too many columns");
+    }
+    if (auto d = ir::Extreme::view(root)) {
+        if (!columns_ok(d->columns())) {
+            return refuse("Extreme", "too many columns");
+        }
+        if (d->key() > d->columns()) {
+            return refuse("Extreme", "a group of more columns than the rows have");
+        }
+        return make_extreme(d->columns(), d->key(), d->last());
     }
     if (auto d = ir::Join::view(root)) {
         const size_t left = d->left(), right = d->right(), key = d->key();

@@ -93,8 +93,22 @@ struct Circuit::Impl {
         Rows change;                    // of the counts, in this step
         Rows delta;                     // of the set, in the last step
         std::vector<size_t> readings, keyless, absences;
+        std::vector<size_t> asked_by;   // aggregates, whose groups they are
+        std::optional<size_t> found_for, values_of;     // the aggregate whose rows, whose values they are
         size_t rank{};
         bool queued{}, reported{};
+    };
+
+    // An aggregate (section 5). The groups asked for, a set; the rows found for them, which
+    // are counted and kept nowhere but in `table`; the values, a set that the rules match.
+    struct Agg {
+        std::shared_ptr<const Aggregate> is;
+        ee::Rule rule;                  // with the relations' ids
+        size_t asked, found, values;
+        Arrangement table;              // (group, part) of a Total, or the rows found
+        Rows change;                    // of the rows found, in this step
+        Rows touched;                   // the groups asked for, or no more, since the last turn
+        NodePtr before, there, parts, extreme;
     };
 
     struct Pat {
@@ -169,6 +183,8 @@ struct Circuit::Impl {
     std::unordered_map<std::string, Edge> edges;    // (pattern, b, constants)
     uint64_t last_b{};
     std::unordered_map<std::string, size_t> cut_of; // the relations that absences ask
+    std::unordered_map<std::string, size_t> agg_of;
+    std::vector<Agg> aggs;
     std::vector<size_t> new_edges;                  // patterns that have some in this step
 
     std::vector<Arrangement> tokens_;               // by width: b, values
@@ -178,7 +194,7 @@ struct Circuit::Impl {
     std::optional<Arrangement> kids_;               // b, pattern
 
     std::set<std::pair<size_t, size_t>> queue;      // (rank, relation)
-    std::optional<size_t> done_rank;                // relations up to it are complete
+    std::optional<size_t> done_rank;                // of the last turn: relations up to it are as they should be
     bool ranks_old{};
     bool ok{true};
     std::vector<size_t> reported;
@@ -443,7 +459,7 @@ struct Circuit::Impl {
     {
         const size_t n = is.kinds.size();
         names.push_back(is.name);
-        rels.push_back(Rel{std::move(is), {}, table(n), Rows(pool, n), Rows(pool, n), {}, {}, {}, rels.size(), false, false});
+        rels.push_back(Rel{std::move(is), {}, table(n), Rows(pool, n), Rows(pool, n), {}, {}, {}, {}, {}, {}, rels.size(), false, false});
         rels.back().orders.push_back(Order{range(0, n), table(n), {}});
         uses.resize(rels.size());
         return rels.size() - 1;
@@ -477,10 +493,63 @@ struct Circuit::Impl {
         return id;
     }
 
+    // Counts that a relation's rules read another.
+    void count_use(size_t relation, size_t read, int weight)
+    {
+        auto& reads = uses[relation];
+        uint64_t& n = reads[read];
+        n = uint64_t(int64_t(n) + weight);
+        if (n == 0) {
+            reads.erase(read);
+        }
+        ranks_old = ranks_old || (weight > 0 && rels[read].rank >= rels[relation].rank);
+    }
+
+    size_t relation_of(const PlanStep& s, const Agg& a) const { return s.pattern.kind == Pattern::head ? a.asked : a.values; }
+
+    // The aggregate, its rule changed as often as those that ask it.
+    Expected<size_t> aggregate(const std::shared_ptr<const Aggregate>& a, int weight)
+    {
+        auto [it, fresh] = agg_of.emplace(a->text, aggs.size());
+        const size_t id = it->second;
+        if (fresh) {
+            static constexpr std::string_view NAMES[] = {"count", "sum", "mean", "min", "max"};
+            const std::string name = std::format("{} {}", NAMES[size_t(a->fn)], id);
+            const size_t g = a->group.size();
+            Relation asked{name + " asked", a->group}, found{name + " found", a->group}, values{name, a->group};
+            if (a->target) {
+                found.kinds.push_back(*a->target);
+            }
+            values.kinds.push_back(a->result());
+            for (Relation* r: {&found, &values}) {
+                r->kinds.insert(r->kinds.end(), a->witnesses.begin(), a->witnesses.end());
+            }
+            const size_t columns = found.kinds.size(), k = add_relation(std::move(asked)), m = add_relation(std::move(found)),
+                         v = add_relation(std::move(values));
+            ee::Rule rule = a->rule;
+            rule.body[0].atom.rel_id = int(k);
+            rule.head.rel_id = int(m);
+            aggs.push_back(Agg{a, std::move(rule), k, m, v, table(a->adds() ? g + 1 : columns), Rows(pool, columns),
+                               Rows(pool, g), {}, {}, {}, {}});
+            rels[k].asked_by.push_back(id);
+            rels[m].found_for = id;
+            rels[v].values_of = id;
+        }
+        const ee::Rule rule = aggs[id].rule;
+        LOGOS_TRY_VOID(change_rule(rule, weight));
+        count_use(aggs[id].values, aggs[id].asked, weight);
+        count_use(aggs[id].values, aggs[id].found, weight);
+        return id;
+    }
+
     Expected<void> change_rule(const ee::Rule& rule, int weight)
     {
         LOGOS_TRY(auto steps, plan(rule, symbols));
         for (auto& s: steps) {
+            if (s.aggregate) {
+                const auto known = agg_of.find(s.aggregate->text);
+                s.pattern.relation = known == agg_of.end() ? rels.size() : relation_of(s, aggs[known->second]);
+            }
             if (s.cut) {
                 const auto known = cut_of.find(s.cut->text());
                 s.pattern.relation = s.cut->whole() ? s.cut->relation : known != cut_of.end() ? known->second : rels.size();
@@ -492,6 +561,12 @@ struct Circuit::Impl {
         for (auto& s: steps) {
             if (s.cut) {
                 LOGOS_TRY(s.pattern.relation, cut(*s.cut, weight));
+            }
+            if (s.aggregate && s.aside) {
+                LOGOS_TRY_VOID(aggregate(s.aggregate, weight));
+            }
+            if (s.aggregate) {
+                s.pattern.relation = relation_of(s, aggs[agg_of.at(s.aggregate->text)]);
             }
         }
         return change_steps(steps, size_t(rule.head.rel_id), weight);
@@ -507,7 +582,7 @@ struct Circuit::Impl {
             if (e == edges.end()) {
                 return make_error(ErrorCode::NOT_FOUND, "{}:{}: there is no such rule to take away", loc.line, loc.column);
             }
-            b = e->second.to;
+            b = s.aside ? b : e->second.to;
         }
         return {};
     }
@@ -550,13 +625,13 @@ struct Circuit::Impl {
                 }
             }
             if (s.pattern.reads()) {
-                auto& reads = uses[relation];
-                uint64_t& n = reads[s.pattern.relation];
-                n = uint64_t(int64_t(n) + weight);
-                if (n == 0) {
-                    reads.erase(s.pattern.relation);
-                }
-                ranks_old = ranks_old || (weight > 0 && rels[s.pattern.relation].rank >= rels[relation].rank);
+                count_use(relation, s.pattern.relation, weight);
+            }
+            if (s.aside) {
+                // Who asks for a group is no use of its relation: a group's value depends on the
+                // aggregate's body alone. So groups asked for late in a step give the
+                // aggregate another turn, and rules of many strata share it.
+                continue;
             }
             b = to;
         }
@@ -927,12 +1002,157 @@ struct Circuit::Impl {
         return {};
     }
 
+    // The values of the groups that a step touched, the old ones taken back.
+    Expected<void> reduce(Agg& a, Rel& values)
+    {
+        const size_t g = a.is->group.size(), n = values.is.kinds.size();
+        const Rows change = std::exchange(a.change, Rows(pool, a.change.columns()));
+        const Rel& asked = rels[a.asked];
+        Rows touched = std::exchange(a.touched, Rows(pool, g));
+        std::vector<Word> row(a.table.columns()), group(g);
+        bool any = false;
+        for (const auto& f: change.frames()) {
+            const BatchView v = f.view();
+            for (size_t i = 0; i < v.rows(); i++) {
+                bool same = any;
+                for (size_t c = 0; c < g; c++) {
+                    same = same && group[c] == v.column(c)[i];
+                    group[c] = v.column(c)[i];
+                }
+                any = true;
+                if (!same) {
+                    LOGOS_TRY_VOID(touched.append(group, 1));
+                }
+            }
+        }
+        LOGOS_TRY(touched, run.sort(std::move(touched)));
+        touched.once();
+        LOGOS_TRY(auto old, run.join(a.before, touched, values.orders[0].rows, g, range(g, g + n)));
+        old.negate();
+        values.change.take(std::move(old));
+
+        if (a.is->adds()) {
+            Rows parts(pool, g + 1);
+            for (const auto& f: change.frames()) {
+                const BatchView v = f.view();
+                for (size_t i = 0; i < v.rows(); i++) {
+                    for (size_t c = 0; c < g; c++) {
+                        row[c] = v.column(c)[i];
+                    }
+                    Expected<void> r;
+                    Total::parts(*a.is, a.is->target ? v.column(g)[i] : 0, v.weights()[i], [&](Word part, int64_t w) {
+                        row[g] = part;
+                        if (r) {
+                            r = parts.append(row, w);
+                        }
+                    });
+                    LOGOS_TRY_VOID(std::move(r));
+                }
+            }
+            LOGOS_TRY(auto sorted, run.sort(std::move(parts)));
+            LOGOS_TRY_VOID(add_to(a.table, sorted));
+        }
+        else {
+            LOGOS_TRY_VOID(add_to(a.table, change));
+        }
+
+        LOGOS_TRY(auto met, run.join(a.there, touched, asked.orders[0].rows, g, range(0, g)));
+        LOGOS_TRY(const auto there, run.sort(std::move(met)));
+        if (there.empty()) {
+            return {};
+        }
+        if (!a.is->adds() && a.is->target != ee::Kind::symbol) {
+            LOGOS_TRY(auto best, run.extreme(a.extreme, there, a.table, g, a.is->fn == AggFn::max));
+            values.change.take(std::move(best));
+            return {};
+        }
+        LOGOS_TRY(auto all, run.join(a.parts, there, a.table, g, range(g, g + a.table.columns())));
+        LOGOS_TRY(const auto rows, run.sort(std::move(all)));
+        return a.is->adds() ? totals(a, there, rows, values) : by_text(a, rows, values);
+    }
+
+    // The groups' values from their parts, both in the groups' order.
+    Expected<void> totals(const Agg& a, const Rows& groups, const Rows& parts, Rel& values)
+    {
+        const size_t g = a.is->group.size();
+        std::vector<Word> row(g + 1);
+        Total total;
+        size_t frame = 0, at = 0;
+        for (const auto& f: groups.frames()) {
+            for (size_t i = 0; i < f.rows(); i++) {
+                total.clear();
+                for (size_t c = 0; c < g; c++) {
+                    row[c] = f.view().column(c)[i];
+                }
+                for (; frame < parts.frames().size(); frame++, at = 0) {
+                    const BatchView v = parts.frames()[frame].view();
+                    bool same = true;
+                    for (; at < v.rows(); at++) {
+                        for (size_t c = 0; same && c < g; c++) {
+                            same = v.column(c)[at] == row[c];
+                        }
+                        if (!same) {
+                            break;
+                        }
+                        total.add(v.column(g)[at], v.weights()[at]);
+                    }
+                    if (!same) {
+                        break;
+                    }
+                }
+                if (const auto value = total.value(*a.is)) {
+                    row[g] = *value;
+                    LOGOS_TRY_VOID(values.change.append(row, 1));
+                }
+            }
+        }
+        return {};
+    }
+
+    // The least or the greatest text of each group: a word's order is not its text's, so
+    // the group is read whole.
+    Expected<void> by_text(const Agg& a, const Rows& rows, Rel& values)
+    {
+        const size_t g = a.is->group.size(), n = rows.columns();
+        std::vector<Word> best, row(n);
+        for (const auto& f: rows.frames()) {
+            const BatchView v = f.view();
+            for (size_t i = 0; i < v.rows(); i++) {
+                for (size_t c = 0; c < n; c++) {
+                    row[c] = v.column(c)[i];
+                }
+                if (best.empty() || !std::equal(best.begin(), best.begin() + ptrdiff_t(g), row.begin())) {
+                    if (!best.empty()) {
+                        LOGOS_TRY_VOID(values.change.append(best, 1));
+                    }
+                    best = row;
+                    continue;
+                }
+                const int d = symbols.text(row[g]).compare(symbols.text(best[g]));
+                if (a.is->fn == AggFn::max ? d >= 0 : d < 0) {
+                    best = row;
+                }
+            }
+        }
+        return best.empty() ? Expected<void>{} : values.change.append(best, 1);
+    }
+
     // A relation's turn: all that derives it is done.
     Expected<void> take(size_t relation)
     {
         Rel& r = rels[relation];
         const size_t n = r.is.kinds.size();
         stats.relations++;
+        if (r.found_for) {
+            Agg& a = aggs[*r.found_for];
+            LOGOS_TRY(a.change, run.sort(std::exchange(r.change, Rows(pool, n))));
+            wake(a.values);
+            done_rank = r.rank;
+            return {};
+        }
+        if (r.values_of) {
+            LOGOS_TRY_VOID(reduce(aggs[*r.values_of], r));
+        }
         Rows delta(pool, n);
         if (!r.change.empty()) {
             LOGOS_TRY(auto change, run.sort(std::exchange(r.change, Rows(pool, n))));
@@ -1000,6 +1220,16 @@ struct Circuit::Impl {
         for (const size_t i: r.readings) {
             LOGOS_TRY_VOID(take_held(readings[i]));
         }
+        if (!delta.empty()) {
+            for (const size_t i: r.asked_by) {
+                Agg& a = aggs[i];
+                for (const auto& f: delta.frames()) {
+                    LOGOS_TRY_VOID(a.touched.append(f.view(), 0, f.rows()));
+                }
+                a.touched.once();       // a group that came and went is touched all the same
+                wake(a.values);
+            }
+        }
         r.delta = std::move(delta);
         r.reported = true;
         reported.push_back(relation);
@@ -1028,6 +1258,9 @@ struct Circuit::Impl {
         }
         for (const auto& r: rels) {
             table(r.counts, 0);
+        }
+        for (const auto& a: aggs) {
+            table(a.table, 0);
         }
         if (now < left_ + rows / 8) {
             sweep_at = left_ + rows / 8;
@@ -1199,6 +1432,9 @@ TableSizes Circuit::sizes() const
     }
     for (size_t r = 0; r < impl_->rels.size(); r++) {
         s.facts += size(r);
+    }
+    for (const auto& a: impl_->aggs) {
+        s.groups += present(a.table);
     }
     return s;
 }

@@ -98,6 +98,13 @@ public:
             }
         }
     }
+    // Every weight 1.
+    void once() noexcept
+    {
+        for (auto& f: frames_) {
+            std::fill_n(f.frame().weights(), f.rows(), 1);
+        }
+    }
     // The other's rows too.
     void take(Rows&& o)
     {
@@ -212,6 +219,19 @@ public:
             out.take(std::move(r));
         }
         return out;
+    }
+
+    // Each group's first or last row.
+    Expected<Rows> extreme(NodePtr& n, const Rows& groups, const flow::Arrangement& rows, size_t key, bool last)
+    {
+        if (!n) {
+            LOGOS_TRY_VOID(describe(n, flow::describe_extreme(rows.columns(), key, last)));
+        }
+        LOGOS_TRY_VOID(push(*n, 0, groups));
+        for (const auto& run: rows.runs()) {
+            LOGOS_TRY_VOID(n->push(1, run.rows));
+        }
+        return drive(*n);
     }
 
     Expected<Rows> select(NodePtr& n, const Rows& in)

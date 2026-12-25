@@ -51,7 +51,7 @@ struct StepStats {
 
 // The sizes of the tables of section 3 of the design.
 struct TableSizes {
-    uint64_t patterns{}, edges{}, kids{}, tokens{}, waiting{}, facts{};
+    uint64_t patterns{}, edges{}, kids{}, tokens{}, waiting{}, facts{}, groups{};
     bool operator==(const TableSizes&) const = default;
 };
 

@@ -407,6 +407,52 @@ TEST_CASE("distinct: the rows that enter or leave the set of those counted (B2, 
     }
 }
 
+TEST_CASE("extreme: each group's first and last row (B2, B3)", "[flow]")
+{
+    std::mt19937_64 rnd(9);
+    Stranger stranger;
+    for (const auto& kinds: SHAPES) {
+        for (size_t key = 0; key <= kinds.size(); key++) {
+            for (size_t n: {0, 1, 60, 3000}) {
+                // Some rows are taken away again, whole groups too.
+                Rows rows = some_rows(rnd, n, kinds);
+                for (auto& [r, w]: rows) {
+                    w = 1;
+                }
+                for (size_t i = 0; i < n; i++) {
+                    if (rnd() % 3 == 0) {
+                        rows.emplace_back(rows[i].first, -1);
+                    }
+                }
+                const auto group = [&](const auto& r) { return std::vector<Word>(r.begin(), r.begin() + ptrdiff_t(key)); };
+                Bag groups;
+                for (const auto& [r, w]: rows) {
+                    groups[group(r)] = 1;
+                }
+                groups[std::vector<Word>(key, 7)] = 1;
+                std::map<std::vector<Word>, std::vector<Word>> first, last;
+                for (const auto& [r, w]: bag(rows)) {
+                    if (w > 0) {
+                        first.emplace(group(r), r);
+                        last[group(r)] = r;
+                    }
+                }
+                Inputs in;
+                in.push_back({});
+                in[0].push_back(batch(key, rows_of(groups)));
+                in.push_back(cut(rnd, rows, kinds.size(), 4, true));
+                for (const bool at_end: {false, true}) {
+                    Bag want;
+                    for (const auto& [g, r]: at_end ? last : first) {
+                        want[r] = 1;
+                    }
+                    CHECK(run(stranger, must(describe_extreme(kinds.size(), key, at_end)), in, kinds.size()) == rows_of(want));
+                }
+            }
+        }
+    }
+}
+
 TEST_CASE("join: the pairs equal in the key (B2, B3)", "[flow]")
 {
     std::mt19937_64 rnd(4);

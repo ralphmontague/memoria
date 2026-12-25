@@ -99,6 +99,7 @@ std::unique_ptr<Node> make_sort(size_t columns);
 std::unique_ptr<Node> make_merge(size_t columns);
 std::unique_ptr<Node> make_join(size_t left, size_t right, size_t key, std::vector<uint32_t> out);
 std::unique_ptr<Node> make_distinct(size_t columns);
+std::unique_ptr<Node> make_extreme(size_t columns, size_t key, bool last);
 std::unique_ptr<Node> make_select(size_t columns, std::vector<Word> consts, std::vector<SelectOp> code,
                                   std::optional<uint32_t> keep, std::vector<uint32_t> out);
 

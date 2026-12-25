@@ -38,8 +38,14 @@ pub schema Select : code(0x0005000000000004) {
 // sorted batches whose weights sum.
 pub schema Distinct : code(0x0005000000000005) { columns: u32 = 1 }
 
+// For each group (port 0, sorted batches of `key` columns, each group once) its first row, or
+// its last, among the rows (port 1, sorted batches whose weights sum) that begin with it and
+// are there more than 0 times. Weight 1; nothing for a group without rows.
+pub schema Extreme : code(0x0005000000000006) { columns: u32 = 1, key: u32 = 2, last: bool = 3 }
+
 pub schema enum Node : category(0x0005000000000000) {
-    Sort(Sort), Merge(Merge), Join(Join), Select(Select), Distinct(Distinct)
+    Sort(Sort), Merge(Merge), Join(Join), Select(Select), Distinct(Distinct),
+    Extreme(Extreme)
 }
 
 export Node;

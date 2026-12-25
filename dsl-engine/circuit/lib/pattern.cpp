@@ -19,6 +19,8 @@
 
 #include <algorithm>
 #include <format>
+#include <map>
+#include <set>
 #include <optional>
 
 namespace memoria::circuit {
@@ -84,25 +86,43 @@ public:
 
     Expected<std::vector<PlanStep>> run()
     {
-        // An expression as an argument is a variable of its own, computed when it can be.
+        // An aggregate, and an expression as an argument, is a variable of its own, computed when
+        // it can be.
         for (const Literal& l: rule_.body) {
-            LOGOS_TRY_VOID(no_aggregate(l));
-            body_.push_back(l);
-            if (l.kind != LitKind::constraint) {
-                for (size_t c = 0; c < l.atom.args.size(); c++) {
-                    if (l.atom.args[c]->op == ExprOp::functor) {
-                        Literal let = lifted(l.atom.args[c]);
-                        body_.back().atom.args[c] = let.cond->args[0];
-                        body_.insert(body_.end() - 1, std::move(let));
+            Literal own = l;
+            if (l.kind == LitKind::constraint) {
+                const Expr& e = *l.cond;
+                if (e.op == ExprOp::functor && e.name == "=") {
+                    const size_t side = e.args[0]->op == ExprOp::aggregate ? 0 : 1;
+                    const auto& v = e.args[1 - side];
+                    if (e.args[side]->op == ExprOp::aggregate && (v->op == ExprOp::var || v->op == ExprOp::unnamed)) {
+                        value_of(e.args[side], v);
+                        continue;
+                    }
+                }
+                own.cond = without_aggregates(l.cond);
+            }
+            else {
+                for (auto& a: own.atom.args) {
+                    a = without_aggregates(a);
+                    if (a->op == ExprOp::functor) {
+                        Literal let = lifted(a);
+                        a = let.cond->args[0];
+                        body_.push_back({std::move(let), nullptr, {}});
                     }
                 }
             }
+            body_.push_back({std::move(own), nullptr, {}});
         }
         done_.resize(body_.size());
         for (size_t n = 0; n < body_.size(); n++) {
             const size_t i = next();
             done_[i] = 1;
-            const Literal& l = body_[i];
+            if (body_[i].aggregate) {
+                LOGOS_TRY_VOID(aggregate(body_[i]));
+                continue;
+            }
+            const Literal& l = body_[i].literal;
             if (l.kind == LitKind::constraint) {
                 LOGOS_TRY_VOID(constraint(*l.cond));
                 continue;
@@ -127,43 +147,92 @@ public:
 private:
     const Rule& rule_;
     flow::Symbols& symbols_;
-    std::vector<Literal> body_;
+    struct Part {
+        Literal literal;
+        ee::ExprPtr aggregate;                     // in place of a literal: its values, a
+        std::vector<ee::ExprPtr> values;           // variable or `_` each
+    };
+    std::vector<Part> body_;
     std::vector<std::optional<uint32_t>> place_;   // a variable's place in the token
     uint32_t width_{};
     std::vector<uint8_t> done_;
     std::vector<PlanStep> steps_;
 
-    static Expected<void> no_aggregate(const Expr& e)
+    ee::ExprPtr variable(const Expr& e)
     {
-        if (e.op == ExprOp::aggregate) {
-            return unsupported(e.loc, "an aggregate");
+        auto v = std::make_shared<Expr>();
+        v->op = ExprOp::var;
+        v->loc = e.loc;
+        v->name = e.name;
+        v->kind = e.kind;
+        v->var = int(place_.size());
+        place_.emplace_back();
+        return v;
+    }
+
+    void value_of(const ee::ExprPtr& aggregate, ee::ExprPtr v)
+    {
+        Part p{{}, aggregate, {std::move(v)}};
+        for (const int w: aggregate->witnesses) {
+            auto x = std::make_shared<Expr>();
+            x->loc = aggregate->loc;
+            // `Y = min Z + Y : {..}`: outside, Y is the aggregate's value.
+            x->op = p.values[0]->op == ExprOp::var && p.values[0]->var == w ? ExprOp::unnamed : ExprOp::var;
+            x->var = w;
+            p.values.push_back(std::move(x));
+        }
+        body_.push_back(std::move(p));
+    }
+
+    // The expression with a variable in place of each aggregate.
+    ee::ExprPtr without_aggregates(const ee::ExprPtr& e)
+    {
+        if (e->op == ExprOp::aggregate) {
+            auto v = variable(*e);
+            value_of(e, v);
+            return v;
+        }
+        auto own = std::make_shared<Expr>(*e);
+        for (auto& a: own->args) {
+            a = without_aggregates(a);
+        }
+        return own;
+    }
+
+    static void variables(const Expr& e, std::set<int>& out)
+    {
+        if (e.op == ExprOp::var) {
+            out.insert(e.var);
         }
         for (const auto& a: e.args) {
-            LOGOS_TRY_VOID(no_aggregate(*a));
+            variables(*a, out);
         }
-        return {};
+        for (const auto& l: e.body) {
+            for (const auto& a: l.atom.args) {
+                variables(*a, out);
+            }
+            if (l.cond) {
+                variables(*l.cond, out);
+            }
+        }
     }
-    static Expected<void> no_aggregate(const Literal& l)
+
+    // Whether the variables of the rule that the aggregate reads are bound.
+    bool ready(const Expr& aggregate) const
     {
-        if (l.cond) {
-            return no_aggregate(*l.cond);
-        }
-        for (const auto& a: l.atom.args) {
-            LOGOS_TRY_VOID(no_aggregate(*a));
-        }
-        return {};
+        std::set<int> all;
+        variables(aggregate, all);
+        return std::ranges::all_of(all, [&](int v) {
+            return std::ranges::find(aggregate.locals, v) != aggregate.locals.end() || place_[size_t(v)];
+        });
     }
+
+    Expected<void> aggregate(const Part& part);
 
     // `v = e`, v a new variable.
     Literal lifted(const ee::ExprPtr& e)
     {
-        auto v = std::make_shared<Expr>();
-        v->op = ExprOp::var;
-        v->loc = e->loc;
-        v->name = e->name;
-        v->kind = e->kind;
-        v->var = int(place_.size());
-        place_.emplace_back();
+        auto v = variable(*e);
         auto eq = std::make_shared<Expr>();
         eq->op = ExprOp::functor;
         eq->loc = e->loc;
@@ -239,14 +308,22 @@ private:
     }
 
     // Section 6: what can be decided at once, else the match with the most columns known, as
-    // written among equals.
+    // written among equals, else an aggregate.
     size_t next() const
     {
         size_t best = body_.size();
         int most = -1;
+        bool last = false;                  // `best` is an aggregate
         for (size_t i = 0; i < body_.size(); i++) {
-            const Literal& l = body_[i];
+            const Literal& l = body_[i].literal;
             if (done_[i]) {
+                continue;
+            }
+            if (body_[i].aggregate) {
+                if (most < 0 && (best == body_.size() || !last) && ready(*body_[i].aggregate)) {
+                    best = i;               // after all the matches: the fewest groups are asked for
+                    last = true;
+                }
                 continue;
             }
             int known = 0;
@@ -268,7 +345,7 @@ private:
                 best = i;
             }
         }
-        return best;
+        return best < body_.size() ? best : size_t(std::ranges::find(done_, 0) - done_.begin());
     }
 
     Expected<Word> constant(const Expr& e)
@@ -455,6 +532,227 @@ private:
         return CODE + uint32_t(s.pattern.code.size()) - 1;
     }
 };
+
+// An aggregate as a rule of its own (section 5): its variables renumbered in the order they are
+// met, the rule's among them and the constants made its group.
+class Apart {
+public:
+    explicit Apart(const Expr& e): e_(e) {}
+
+    struct Asked {               // a column of the group: the rule's variable, or a constant
+        int var;
+        const Expr* constant;
+    };
+
+    std::shared_ptr<Aggregate> run()
+    {
+        auto a = std::make_shared<Aggregate>();
+        a->fn = e_.name == "count" ? AggFn::count : e_.name == "sum" ? AggFn::sum : e_.name == "mean" ? AggFn::mean
+              : e_.name == "min" ? AggFn::min : AggFn::max;
+        text_ = e_.name + " ";
+        locals_ = {e_.locals.begin(), e_.locals.end()};
+        Rule& r = a->rule;
+        ee::ExprPtr target;
+        if (a->fn != AggFn::count) {
+            target = copy(*e_.args.at(0));
+            a->target = target->kind;
+        }
+        r.body = copy(e_.body);
+        std::vector<ee::ExprPtr> witnesses;
+        for (const int w: e_.witnesses) {
+            const auto& x = own(w, find_kind(w));
+            text_ += std::format("w{} ", x->var);
+            a->witnesses.push_back(x->kind);
+            witnesses.push_back(x);
+        }
+        r.loc = r.head.loc = e_.loc;
+        r.head.args = group_;
+        for (const auto& g: group_) {
+            a->group.push_back(g->kind);
+            text_ += std::format("g{}.{} ", g->var, int(g->kind));
+        }
+        if (target) {
+            r.head.args.push_back(target);
+        }
+        r.head.args.insert(r.head.args.end(), witnesses.begin(), witnesses.end());
+        Literal asked;
+        asked.kind = LitKind::atom;
+        asked.atom.loc = e_.loc;
+        asked.atom.args = group_;
+        r.body.insert(r.body.begin(), std::move(asked));
+        r.vars = next_;
+        a->text = std::move(text_);
+        return a;
+    }
+
+    std::vector<Asked> asked;
+
+private:
+    const Expr& e_;
+    std::set<int> locals_;
+    std::map<int, ee::ExprPtr> own_;
+    std::vector<ee::ExprPtr> group_;
+    int next_{};
+    std::string text_;
+
+    ee::ExprPtr fresh(Kind kind, ee::Loc loc)
+    {
+        auto v = std::make_shared<Expr>();
+        v->op = ExprOp::var;
+        v->loc = loc;
+        v->kind = kind;
+        v->var = next_++;
+        return v;
+    }
+
+    const ee::ExprPtr& own(int var, Kind kind)
+    {
+        auto [it, added] = own_.emplace(var, nullptr);
+        if (added) {
+            it->second = fresh(kind, e_.loc);
+            if (!locals_.contains(var)) {
+                group_.push_back(it->second);
+                asked.push_back({var, nullptr});
+            }
+        }
+        return it->second;
+    }
+
+    Kind find_kind(int var) const
+    {
+        const auto it = own_.find(var);
+        return it == own_.end() ? Kind::number : it->second->kind;
+    }
+
+    ee::ExprPtr copy(const Expr& e)
+    {
+        if (e.op == ExprOp::var) {
+            const auto& v = own(e.var, e.kind);
+            text_ += std::format("v{}.{} ", v->var, int(v->kind));
+            return v;
+        }
+        if (e.op == ExprOp::constant) {
+            auto v = fresh(e.kind, e.loc);
+            group_.push_back(v);
+            asked.push_back({-1, &e});
+            text_ += std::format("v{}.{} ", v->var, int(v->kind));
+            return v;
+        }
+        auto x = std::make_shared<Expr>(e);
+        text_ += std::format("{} {}.{}(", e.op == ExprOp::unnamed ? "_" : e.name, int(e.op), int(e.kind));
+        for (auto& a: x->args) {
+            a = copy(*a);
+        }
+        if (e.op == ExprOp::aggregate) {
+            x->body = copy(e.body);
+            x->locals.clear();
+            for (const int l: e.locals) {
+                if (const auto it = own_.find(l); it != own_.end()) {
+                    x->locals.push_back(it->second->var);
+                }
+            }
+            x->witnesses.clear();
+            for (const int w: e.witnesses) {
+                x->witnesses.push_back(own_.at(w)->var);
+                text_ += std::format("w{} ", own_.at(w)->var);
+            }
+        }
+        text_ += ") ";
+        return x;
+    }
+
+    std::vector<Literal> copy(const std::vector<Literal>& body)
+    {
+        std::vector<Literal> out;
+        for (const Literal& l: body) {
+            Literal x = l;
+            if (l.kind == LitKind::constraint) {
+                x.cond = copy(*l.cond);
+                text_ += ", ";
+            }
+            else {
+                text_ += std::format("{} {}(", int(l.kind), l.atom.rel_id);
+                for (auto& a: x.atom.args) {
+                    a = copy(*a);
+                }
+                text_ += "), ";
+            }
+            out.push_back(std::move(x));
+        }
+        return out;
+    }
+};
+
+Expected<void> Planner::aggregate(const Part& part)
+{
+    const Expr& e = *part.aggregate;
+    if (!ready(e)) {
+        return make_error(ErrorCode::INVALID_ARGUMENT, "{}:{}: no condition of the rule binds the variables that the aggregate reads",
+                          e.loc.line, e.loc.column);
+    }
+    Apart apart(e);
+    const auto a = apart.run();
+    // What its own rule has that the circuit does not is said before anything is changed.
+    LOGOS_TRY(auto own, plan(a->rule, symbols_));
+    (void)own;
+
+    PlanStep ask, value;
+    ask.pattern.kind = Pattern::head;
+    value.pattern.kind = Pattern::match;
+    ask.aggregate = value.aggregate = a;
+    ask.aside = true;
+    for (PlanStep* s: {&ask, &value}) {
+        s->pattern.width = width_;
+        std::map<uint32_t, uint32_t> seen;
+        for (uint32_t c = 0; c < apart.asked.size(); c++) {
+            const auto& g = apart.asked[c];
+            if (g.constant) {
+                s->pattern.columns.push_back({Column::constant, uint32_t(s->consts.size())});
+                LOGOS_TRY(const Word w, constant(*g.constant));
+                s->consts.push_back(w);
+                continue;
+            }
+            const uint32_t at = *place_[size_t(g.var)];
+            const auto [earlier, first] = seen.emplace(at, c);
+            if (first || s == &ask) {
+                s->pattern.columns.push_back({Column::key, at});
+            }
+            else {
+                s->pattern.columns.push_back({Column::same, earlier->second});
+            }
+        }
+        s->pattern.consts = s->consts.size();
+    }
+    std::vector<int> fresh;
+    const size_t group = apart.asked.size();
+    for (uint32_t i = 0; i < part.values.size(); i++) {
+        const Expr& v = *part.values[i];
+        // A witness that something binds already is not asked for.
+        if (v.op == ExprOp::unnamed || (i > 0 && (place_[size_t(v.var)] || std::ranges::find(fresh, v.var) != fresh.end()))) {
+            value.pattern.columns.push_back({Column::any});
+            continue;
+        }
+        if (const auto at = place_[size_t(v.var)]) {
+            std::optional<uint32_t> earlier;
+            for (uint32_t c = 0; c < group; c++) {
+                if (value.pattern.columns[c].kind == Column::key && value.pattern.columns[c].at == *at) {
+                    earlier = c;
+                }
+            }
+            value.pattern.columns.push_back(earlier ? Column{Column::same, *earlier} : Column{Column::key, *at});
+            continue;
+        }
+        value.pattern.columns.push_back({Column::fresh, width_ + uint32_t(fresh.size())});
+        fresh.push_back(v.var);
+    }
+    value.pattern.fresh = fresh.size();
+    steps_.push_back(std::move(ask));
+    steps_.push_back(std::move(value));
+    for (const int v: fresh) {
+        place_[size_t(v)] = width_++;
+    }
+    return {};
+}
 
 }
 

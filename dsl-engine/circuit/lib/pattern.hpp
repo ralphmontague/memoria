@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include "aggregate.hpp"
 #include "functions.hpp"
 
 #include <memoria/ee/ir.hpp>
@@ -25,6 +26,7 @@
 #include <memoria/core/error.hpp>
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -77,6 +79,10 @@ struct PlanStep {
     Pattern pattern;                      // an absence's relation is its cut's, once it is known
     std::vector<Word> consts;
     std::optional<Cut> cut;               // an absence's
+    // An aggregate is two steps, whose relations are the aggregate's, once they are known: a head
+    // that asks for the token's group, and a match of the group's value.
+    std::shared_ptr<const Aggregate> aggregate;
+    bool aside{};                         // the steps after go on from the token before this one
 };
 
 // The rule's steps, the head's last. `file`: the text's name in errors.

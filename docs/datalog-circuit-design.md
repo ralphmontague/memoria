@@ -1,6 +1,6 @@
 # The circuit: a network of rules kept as rows
 
-**Status:** K2a to K2c built 2026-12-25, the rest a draft. Step K2 of [datalog-reasoning-design.md](datalog-reasoning-design.md)
+**Status:** K2a to K2d built 2026-12-25, the rest a draft. Step K2 of [datalog-reasoning-design.md](datalog-reasoning-design.md)
 (D1, D2, D6), in detail; K3 follows from it almost for free. Below it is
 [flow-design.md](flow-design.md): batches, nodes, arrangements.
 
@@ -121,18 +121,40 @@ would meet before they meet them, and the less is taken. RETE has the second way
 
 ## 5. Aggregates
 
-`c = count : { body }` is a relation of its own: its groups (the variables shared with the rule)
-and its value, derived by a rule from the body and reduced. A rule with an aggregate becomes two:
-one that matches the group's row, and for `count` and `sum` one for the absence of it, with 0.
+`c = count : { takes(x, d), d != "aspirin" }` is a value for each *group*: the rule's variables that
+the aggregate reads, and its constants. Three relations stand behind it, the same three for all rules
+whose aggregates differ in constants alone:
 
-A group that a step touches is reduced again from its rows if the value cannot be taken away
-(min, max; a float's sum, in the values' order, D6); count and an integer's sum add the change.
+| Relation | Rows | From |
+|---|---|---|
+| asked | the groups, (x, "aspirin") | a head in the middle of each rule that asks |
+| found | a group, the target's value, witnesses; as often as the body holds | the rule `found(g.., v) :- asked(g..), body` |
+| values | a group, its value | found, reduced |
+
+The rule goes on by matching `values`. So only groups that are asked for are computed; a body that
+could not run alone (`m < n`, `n` the rule's) needs nothing special; a `count` or a `sum` of nothing is
+0 since the group is there; and aggregates within aggregates are rules within rules.
+
+**Reducing** costs the rows that changed, not the group:
+- `count`, `sum` and `mean` are totals whose parts add up: rows (group, part) whose weights are the
+  number of rows and the 32-bit digits of the sum in a fixed point with every double's place
+  (`lib/aggregate.hpp`). A sum of floats is exact, so it does not depend on the order or on what
+  came and went. The rows found are not kept.
+- `min` and `max` keep the rows found, sorted; `Extreme` finds a group's first or last row that is
+  there. Of equal ones the witnesses are the least for `min` and the greatest for `max`.
+- `min` and `max` of texts read the group: a symbol's number has no order of its text's.
+
+**Asking is no dependency.** A group's value depends on the body alone, not on who asks. If `asked` were
+ordered after the rules that ask, an aggregate that rules of two strata share would close a circle that
+the program does not have. So `asked` has no place in the order, and an aggregate can have several
+turns in a step: a group is there before any token waits for it, and leaves after the last, so what
+was derived with other groups does not change.
 
 ## 6. The order of a body
 
 The next literal is one that can be decided at once (a test, a let, an absence whose variables are
 bound), else the match with the most columns known, constants and bound variables; among
-equals, as written. It depends on the rule's shape only, so equal prefixes stay equal and are
+equals, as written. Aggregates come last: the fewest groups are asked for. It depends on the rule's shape only, so equal prefixes stay equal and are
 shared. Sizes come in when a shape is planned again (D2), which K3 brings.
 
 ## 7. What it costs, and why it is not weaker than RETE
@@ -167,7 +189,7 @@ L1 to L4 of the main design. On random programs and random steps of facts and ru
 - **K2b.** Built. Absences.
 - **K2c.** Built. Functors that need texts, lets; the corpus: `tests/circuit/corpus.txt` says for each of
   its programs that it is equal, or what it needs that is not there yet.
-- **K2d.** Aggregates.
+- **K2d.** Built. Aggregates.
 - **K2e.** The choice between the two ways for patterns with a key.
 
 **K2a's costs** (`rules_bench N circuit SHAPES`, build/release, 2026-12-25: instructions of a step that
