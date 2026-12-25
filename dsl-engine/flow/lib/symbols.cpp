@@ -83,7 +83,9 @@ void Symbols::mark(std::span<const Word> symbols)
 {
     marks_.resize((texts_.size() + 63) / 64);
     for (const Word w: symbols) {
-        marks_[w / 64] |= uint64_t{1} << w % 64;
+        if (w < texts_.size()) {
+            marks_[w / 64] |= uint64_t{1} << w % 64;
+        }
     }
 }
 

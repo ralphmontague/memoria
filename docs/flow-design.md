@@ -116,7 +116,8 @@ which columns are symbols does the marking.
 
 Laws: **B5**, an arrangement is the sum of its changes, its runs sorted, those with numbers
 unchanged, their count bounded; **B6**, equal texts have one number, and a sweep frees what is not
-marked and nothing else.
+marked and nothing else. A mark of a word that is no symbol's number is passed over, so an owner
+that does not know a column's kind marks all of them and keeps a little too much.
 
 ## 7. Costs
 

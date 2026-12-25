@@ -18,6 +18,7 @@
 
 #pragma once
 
+#include <memoria/circuit/records.hpp>
 #include <memoria/ee/ir.hpp>
 #include <memoria/flow/batch.hpp>
 #include <memoria/flow/symbols.hpp>
@@ -63,7 +64,10 @@ public:
 
     // The symbols of the facts and of the rules' constants. A cell: flow's word of the value,
     // a symbol's its number here, an unsigned's the number itself.
+    // A symbol that no table holds is good until the end of the next step.
     flow::Symbols& symbols() noexcept;
+    // The records, likewise.
+    Records& records() noexcept;
 
     // A rule for the next step: +1 adds it, -1 takes it away. `rule` is analysed (ee), its
     // relations' ids those given to the constructor. One rule may be added more than once, and

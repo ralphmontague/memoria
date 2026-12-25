@@ -1,0 +1,144 @@
+access1: equal
+access2: not taken: a recursion, which the circuit does not have yet: In <- In
+access3: not taken: a recursion, which the circuit does not have yet: In <- In
+adt-binary-constraint: equal
+adt-enum: not taken: records in the facts of DayBeforeInTheWeek
+aggregates: not taken: 23:22: the circuit does not have an aggregate yet
+aggregates2: not taken: 18:9: the circuit does not have an aggregate yet
+aggregates3: not taken: 17:19: the circuit does not have an aggregate yet
+aggregates4: not taken: 23:26: the circuit does not have an aggregate yet
+aggregates5: not taken: 23:34: the circuit does not have an aggregate yet
+aggregates6: not taken: 25:13: the circuit does not have an aggregate yet
+aggregates7: not taken: 14:34: the circuit does not have an aggregate yet
+aggregates_complex: not taken: 15:22: the circuit does not have an aggregate yet
+aggregates_nested: not taken: 40:13: the circuit does not have an aggregate yet
+aggregates_non_materialised: not taken: 20:38: the circuit does not have an aggregate yet
+aliases: equal
+arithm: equal
+average: not taken: 20:9: the circuit does not have an aggregate yet
+bad_regex: equal
+binop: equal
+cat: equal
+choice_advisor: not taken: advisor is choice-domain
+choice_colourable: not taken: node_colour is choice-domain
+choice_highest_mark: not taken: highest_mark is choice-domain
+choice_total_order: not taken: list is choice-domain
+comp-override1: equal
+comp-override2: equal
+comp-override3: equal
+comparator_indirect: equal
+components: not taken: a recursion, which the circuit does not have yet: SocialNet.reachable <- SocialNet.reachable
+components1: equal
+components2: equal
+components3: not taken: a recursion, which the circuit does not have yet: c.path <- c.path
+components_generic: not taken: a recursion, which the circuit does not have yet: StreetMap.G.edge <- StreetMap.G.edge
+contains: equal
+count: not taken: 36:24: the circuit does not have an aggregate yet
+count_sccs1: not taken: 39:18: the circuit does not have an aggregate yet
+counter: not taken: 19:3: autoinc() gives another value each time: a step could not find the rows made with it again, to take them back
+cprog1: not taken: a recursion, which the circuit does not have yet: loop <- loop
+cprog2: not taken: a recursion, which the circuit does not have yet: loop <- loop
+cprog3: not taken: a recursion, which the circuit does not have yet: loop <- loop
+cprog4: not taken: a recursion, which the circuit does not have yet: loop <- loop
+cprog5: not taken: a recursion, which the circuit does not have yet: loop <- loop
+cproject: equal
+empty_relations: equal
+empty_relations2: equal
+eqrel_inc: not taken: a recursion, which the circuit does not have yet: e <- e
+eqrel_mod: not taken: a recursion, which the circuit does not have yet: num <- num
+eqrel_reachable: not taken: a recursion, which the circuit does not have yet: edge <- edge
+existential: not taken: a recursion, which the circuit does not have yet: f <- f
+facts: equal
+facts2: equal
+float_equality: not taken: a recursion, which the circuit does not have yet: A <- A
+float_operations: equal
+functor_arity: equal
+grammar: not taken: a recursion, which the circuit does not have yet: a <- a
+hex: equal
+independent_body1: equal
+independent_body2: not taken: 35:21: the circuit does not have an aggregate yet
+index: not taken: a recursion, which the circuit does not have yet: R <- R
+indexed_inequalities: not taken: a recursion, which the circuit does not have yet: rel_1 <- rel_1
+indirect_negation: equal
+inline_functors: equal
+inline_negation1: equal
+inline_negation2: equal
+inline_nqueens: not taken: a recursion, which the circuit does not have yet: up_to_size <- up_to_size
+inline_records: equal
+inline_underscore: equal
+inline_unification: not taken: a recursion, which the circuit does not have yet: b <- b
+issue2160: not taken: 4:9: the circuit does not have an aggregate yet
+issue2532: equal
+list: not taken: a recursion, which the circuit does not have yet: check <- check
+magic_2sat: not taken: a recursion, which the circuit does not have yet: Impl <- Impl
+magic_aggregates: not taken: 24:22: the circuit does not have an aggregate yet
+magic_bindings: equal
+magic_centroids: not taken: 33:24: the circuit does not have an aggregate yet
+magic_circuit_sat: not taken: a recursion, which the circuit does not have yet: conf <- conf
+magic_components: not taken: a recursion, which the circuit does not have yet: SocialNet.reachable <- SocialNet.reachable
+magic_cprog1: not taken: a recursion, which the circuit does not have yet: loop <- loop
+magic_dfa: not taken: a recursion, which the circuit does not have yet: Available_Expressions.gen_kill_union.out <- Available_Expressions.gen_kill_union.out
+magic_dominance: not taken: 92:41: the circuit does not have an aggregate yet
+magic_factoring: not taken: a recursion, which the circuit does not have yet: gen <- gen
+magic_goal: not taken: a recursion, which the circuit does not have yet: a <- a
+magic_infbinding: not taken: a recursion, which the circuit does not have yet: gen <- gen
+magic_lrg_attr_id: not taken: a recursion, which the circuit does not have yet: rel <- rel
+magic_movies: equal
+magic_names1: not taken: a recursion, which the circuit does not have yet: m0_Reachable_ff <- m0_Reachable_ff
+magic_negignored: not taken: 18:19: autoinc() gives another value each time: a step could not find the rows made with it again, to take them back
+magic_neglabel: not taken: a recursion, which the circuit does not have yet: A <- B <- A
+magic_perfect_numbers: not taken: 29:27: the circuit does not have an aggregate yet
+magic_posignored: equal
+magic_poslabel: not taken: a recursion, which the circuit does not have yet: A <- B <- A
+magic_records4: equal
+magic_strategies: not taken: a recursion, which the circuit does not have yet: A.link <- A.link
+magic_string_substr: equal
+magic_turing1: not taken: a recursion, which the circuit does not have yet: Tape <- Tape
+match: equal
+match2: equal
+match3: equal
+match4: equal
+match5: equal
+max: not taken: 19:13: the circuit does not have an aggregate yet
+minmax: not taken: a recursion, which the circuit does not have yet: equal <- equal
+minmaxnum: equal
+mrtc: not taken: a recursion, which the circuit does not have yet: pqs <- pqs
+mul: not taken: a recursion, which the circuit does not have yet: mul <- mul
+multiple_heads: equal
+multiple_inequalities: equal
+mutrecursion: not taken: a recursion, which the circuit does not have yet: p <- q <- p
+neg1: not taken: a recursion, which the circuit does not have yet: Y <- Y
+neg2: not taken: a recursion, which the circuit does not have yet: Y <- Y
+neg3: not taken: a recursion, which the circuit does not have yet: Y <- Y
+neg4: not taken: a recursion, which the circuit does not have yet: Y <- Y
+neg5: not taken: a recursion, which the circuit does not have yet: Y <- Y
+neg6: equal
+number_constants: equal
+numeric_binary_constraint_op: equal
+numeric_conversions: not taken: a recursion, which the circuit does not have yet: Numbers <- Numbers
+ordinals: equal
+plus: equal
+range: not taken: a recursion, which the circuit does not have yet: inclusive_inclusive <- inclusive_inclusive
+rangeop: equal
+rec_lists: not taken: a recursion, which the circuit does not have yet: s <- s
+rec_lists2: equal
+rec_underscore: equal
+recursion: not taken: a recursion, which the circuit does not have yet: p <- p
+relop: equal
+rmut: not taken: a recursion, which the circuit does not have yet: A <- A
+rmut2: not taken: a recursion, which the circuit does not have yet: A <- A
+set_ops: equal
+set_ops_output: equal
+simple: equal
+singleton: equal
+subsumption: not taken: a recursion, which the circuit does not have yet: normalized <- normalized
+subtype: equal
+subtype2: not taken: a recursion, which the circuit does not have yet: R_A <- R_A
+sum-aggregate: not taken: 14:15: the circuit does not have an aggregate yet
+sum-aggregate2: not taken: 19:22: the circuit does not have an aggregate yet
+symbol_operations: equal
+term: not taken: a recursion, which the circuit does not have yet: equal <- equalParam <- equal
+unpacking: not taken: a recursion, which the circuit does not have yet: b <- b
+unsigned_operations: equal
+unused_constraints: not taken: a recursion, which the circuit does not have yet: c <- c
+x9: not taken: a recursion, which the circuit does not have yet: Y <- Y

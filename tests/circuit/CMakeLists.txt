@@ -18,3 +18,11 @@ add_executable(memoria_circuit_tests circuit_test.cpp)
 target_link_libraries(memoria_circuit_tests PRIVATE MemoriaCircuit MemoriaSql Catch2::Catch2WithMain)
 include(Catch)
 catch_discover_tests(memoria_circuit_tests TEST_PREFIX "circuit." PROPERTIES LABELS "circuit")
+
+# Soufflé's corpus on the circuit: corpus.txt says which programs it takes.
+find_program(CIRCUIT_PYTHON python3)
+if(CIRCUIT_PYTHON)
+  add_test(NAME circuit.corpus
+           COMMAND ${CIRCUIT_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/corpus.py --mdatalog $<TARGET_FILE:mdatalog>)
+  set_tests_properties(circuit.corpus PROPERTIES LABELS circuit TIMEOUT 300)
+endif()

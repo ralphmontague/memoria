@@ -38,9 +38,12 @@ public:
     std::string_view text(Word symbol) const noexcept { return texts_[size_t(symbol)].text; }
     // The numbers in use.
     size_t size() const noexcept { return size_; }
+    // All numbers given are below it.
+    size_t numbers() const noexcept { return texts_.size(); }
 
     // A sweep, between steps: `mark` every column of symbols there is, and what else holds
-    // one; then `sweep` frees the numbers not marked. How many it freed.
+    // one (a word that is no number is passed over); then `sweep` frees the numbers not
+    // marked. How many it freed.
     void mark(std::span<const Word> symbols);
     size_t sweep();
     // Whether as many were added since the last sweep as it had left: a sweep then costs a

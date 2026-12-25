@@ -196,6 +196,41 @@ std::string some_rule(Random& r)
         }
         body.push_back(l + ")");
     }
+    std::string ranged;
+    // Computed values: some fail for some matches, some are bound by a condition too.
+    for (size_t i = r.one_in(2) ? 1 + r.below(2) : 0; i > 0; i--) {
+        std::vector<std::string> ns, ss;
+        for (const auto& v: bound) {
+            (v[0] >= 'x' ? ns : ss).push_back(v);
+        }
+        const auto n = [&] { return ns.empty() || r.one_in(4) ? constant(r, 'n') : ns[r.below(ns.size())]; };
+        const auto s = [&] { return ss.empty() || r.one_in(4) ? constant(r, 's') : ss[r.below(ss.size())]; };
+        const std::string number[] = {
+            std::format("{} / {}", n(), n()), std::format("{} % {}", n(), n()), std::format("{} - {}", n(), n()),
+            std::format("strlen({})", s()), std::format("to_number({})", s()), std::format("max({}, {}, {})", n(), n(), n()),
+            std::format("range({}, {})", constant(r, 'n'), constant(r, 'n')), std::format("{} band {}", n(), n()), n()};
+        const std::string text[] = {std::format("cat({}, {})", s(), s()), std::format("to_string({})", n()),
+                                    std::format("substr({}, {}, 1)", s(), n()), std::format("{} + {}", s(), s()), s()};
+        const bool is_text = r.one_in(3);
+        std::string v = is_text ? variable('s') : variable('n');
+        const std::string e = is_text ? text[r.below(std::size(text))] : number[r.below(std::size(number))];
+        if (e.starts_with("range")) {
+            v = std::format("r{}", i);      // the engine takes it for a variable that nothing else binds
+        }
+        if (e.contains(v)) {
+            continue;               // `x = x + 1` binds nothing
+        }
+        if (v[0] == 'r') {
+            ranged = v;
+        }
+        else {
+            bound.insert(v);
+        }
+        body.insert(body.begin() + ptrdiff_t(r.below(body.size() + 1)), r.one_in(2) ? v + " = " + e : e + " = " + v);
+    }
+    if (r.one_in(6) && !bound.empty() && bound.begin()->front() == 'p') {
+        body.push_back(r.one_in(2) ? "match(\"[a-b]*\", p)" : "contains(\"a\", p)");
+    }
     std::vector<std::string> numbers, symbols;
     for (const auto& v: bound) {
         (v[0] >= 'x' ? numbers : symbols).push_back(v);
@@ -212,19 +247,23 @@ std::string some_rule(Random& r)
                                 : std::format("{} {} {}", left, ops[r.below(6)], value('n')));
     }
     if (!symbols.empty() && r.one_in(4)) {
-        body.push_back(symbols[r.below(symbols.size())] + (r.one_in(2) ? " != " : " = ") + value('s'));
+        body.push_back(symbols[r.below(symbols.size())] + (r.one_in(3) ? " < " : r.one_in(2) ? " != " : " = ") + value('s'));
     }
     for (size_t i = r.one_in(2) ? 1 + r.below(2) : 0; i > 0; i--) {
         const auto& [name, kinds] = RELS[r.below(head)];
         std::string l = "!" + name + "(";
         for (size_t c = 0; c < kinds.size(); c++) {
-            l += (c ? ", " : "") + (r.one_in(4) ? "_" : value(kinds[c]));
+            l += (c ? ", " : "") + (r.one_in(4) ? "_" : value(kinds[c]) + (kinds[c] == 'n' && r.one_in(6) ? " + 1" : ""));
         }
         body.insert(body.begin() + ptrdiff_t(r.below(body.size() + 1)), l + ")");
     }
+    if (!ranged.empty()) {
+        numbers.push_back(ranged);
+    }
     std::string s = RELS[head].first + "(";
     for (size_t c = 0; c < RELS[head].second.size(); c++) {
-        s += (c ? ", " : "") + value(RELS[head].second[c]);
+        const std::string v = value(RELS[head].second[c]);
+        s += (c ? ", " : "") + (!r.one_in(5) ? v : RELS[head].second[c] == 'n' ? v + " * 3" : "cat(" + v + ", \"!\")");
     }
     s += ") :- ";
     for (size_t i = 0; i < body.size(); i++) {
@@ -362,7 +401,9 @@ TEST_CASE("what the circuit does not take is refused where it is", "[circuit]")
         const auto r = c.try_rule(rule, weight);
         return r ? std::string("taken") : std::string(r.error().message());
     };
-    CHECK(message("u(x) :- e(x, y), y = x / 2.").ends_with("the circuit does not have '/' of a number yet"));
+    CHECK(message("u(x) :- e(x, _), x = count : { s(_, _) }.") == "9:22: the circuit does not have an aggregate yet");
+    CHECK(message("u(autoinc()) :- e(_, _).").contains("autoinc() gives another value each time"));
+    CHECK(message("u(x) :- e(x, y), y = 1 + range(1, 3).").contains("range(...) gives several values"));
     CHECK(message("u(x) :- e(x, _).", -1) == "9:1: there is no such rule to take away");
     c.rule("d1(x, z) :- d1(x, y), e(y, z).", 1);
     const auto r = c->step();
@@ -374,4 +415,44 @@ TEST_CASE("what the circuit does not take is refused where it is", "[circuit]")
     c.fact("e(1, 2).", 1);
     c.step();
     CHECK(c.rows(4) == Lines{"1\t2"});
+}
+
+TEST_CASE("a failing call gives no match, and the step goes on", "[circuit]")
+{
+    Subject c(DECLS);
+    c.rule("d1(x, 10 / x) :- u(x).", 1);
+    c.rule("d2(t, to_number(t)) :- s(_, t).", 1);
+    c.rule("d0(range(1, x, 0), \"r\") :- u(x).", 1);
+    c.rule("d3(x, x, t) :- s(x, t), !match(\"(\", t).", 1);
+    c.fact("u(0).", 1);
+    c.fact("u(5).", 1);
+    c.fact("s(1, \"12\").", 1);
+    c.fact("s(1, \"twelve\").", 1);
+    c.step();
+    CHECK(c.rows(4) == Lines{"5\t2"});
+    CHECK(c.rows(5) == Lines{"12\t12"});
+    CHECK(c.rows(3).empty());
+    CHECK(c.rows(6).empty());
+}
+
+TEST_CASE("symbols and records that no table holds are freed", "[circuit]")
+{
+    Subject c(".decl in(x: number)\n.decl out(t: symbol, r: number)\n");
+    c.rule("out(cat(\"value \", to_string(x)), strlen(to_string(x))) :- in(x).", 1);
+    size_t most = 0;
+    for (int i = 0; i < 20'000; i += 10) {
+        for (int k = 0; k < 10; k++) {
+            const Word now[] = {flow::word_of_int(i + k)}, old[] = {flow::word_of_int(i + k - 10)};
+            must(c->change(0, now, 1));
+            if (i) {
+                must(c->change(0, old, -1));
+            }
+            const circuit::Records::Field f[] = {{ee::Kind::number, now[0]}};
+            c->records().intern(f);
+        }
+        c.step();
+        most = std::max(most, c->symbols().size() + c->records().size());
+        REQUIRE(c.rows(1).contains(std::format("value {}\t{}", i, std::to_string(i).size())));
+    }
+    CHECK(most < 5'000);
 }

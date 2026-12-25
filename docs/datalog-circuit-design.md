@@ -1,6 +1,6 @@
 # The circuit: a network of rules kept as rows
 
-**Status:** K2a and K2b built 2026-12-25, the rest a draft. Step K2 of [datalog-reasoning-design.md](datalog-reasoning-design.md)
+**Status:** K2a to K2c built 2026-12-25, the rest a draft. Step K2 of [datalog-reasoning-design.md](datalog-reasoning-design.md)
 (D1, D2, D6), in detail; K3 follows from it almost for free. Below it is
 [flow-design.md](flow-design.md): batches, nodes, arrangements.
 
@@ -47,6 +47,18 @@ pattern: (new, constant). There are at most a few for each relation, whatever th
 | test | goes to b' if a condition on its values and the edge's constants holds |
 | let | goes to b' with one more value, computed |
 | head | gives a row of the head's relation; the edge's b' is the rule's number |
+
+**Expressions.** A let or a test whose operations all work on words is a `Select`, a node like the
+others. One that needs the texts or the records (`cat`, `match`, `[a, b]`), or can fail (`x / y`,
+`to_number(t)`), runs in the engine, row by row (`lib/functions.hpp`). A call that fails gives no
+match, as in Soufflé, and so does a `range` whose step leads nowhere: one rule's data never stops
+a step. An expression as an argument is a let of a variable of its own; a head's come last,
+so rules that differ in them alone share their bodies. `x = y` makes two names of one value and
+is no pattern. `autoinc()` is refused for good: a step takes rows back by computing them again.
+
+A record is a number for its list of fields (`Records`), as a symbol is one for its text. Both are
+freed when no table holds them: once as many came as a sweep had left, and an eighth of the
+tables' rows, so that sweeps cost a constant for each that comes.
 
 A token holds every variable bound so far, dead ones too, so a prefix is shared by rules whose
 later conditions differ, as in RETE.
@@ -153,7 +165,8 @@ L1 to L4 of the main design. On random programs and random steps of facts and ru
 - **K2a.** Built, but for C3's test. Patterns from rules (`ee`'s analysed program), the tables, matches, tests of words, heads,
   counts; rules in and out. C1 to C4 without negation. `rules_bench` with the circuit.
 - **K2b.** Built. Absences.
-- **K2c.** Functors that need texts, lets; the corpus.
+- **K2c.** Built. Functors that need texts, lets; the corpus: `tests/circuit/corpus.txt` says for each of
+  its programs that it is equal, or what it needs that is not there yet.
 - **K2d.** Aggregates.
 - **K2e.** The choice between the two ways for patterns with a key.
 

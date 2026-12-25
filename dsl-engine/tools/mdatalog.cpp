@@ -17,7 +17,11 @@
 // 5.1) as `souffle` does:
 //
 //   mdatalog program.dl [-F facts-dir] [-D output-dir | -D- | --expect dir] [--stats] [--fold rules]
+//   mdatalog program.dl [-F facts-dir] --circuit-check seed
 //
+// --circuit-check: the program on the circuit of rules (docs/datalog-circuit-design.md), its rules
+// and facts in steps, some taken back and given again, against the engine's relations. Prints
+// "equal", or what the circuit does not have yet.
 // --fold: rules that differ in constants run as one from so many on (DatalogOptions).
 //
 // .input relations are read from the facts directory, .output relations written
@@ -26,6 +30,7 @@
 // tests/datalog), and .printsize relations with <dir>/<program>.out, Soufflé's standard
 // output, when it is there. Errors go to stderr, exit code 1.
 
+#include <memoria/circuit/circuit.hpp>
 #include <memoria/sql/datalog_engine.hpp>
 #include <memoria/sql/datalog.hpp>
 
@@ -34,6 +39,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <random>
 #include <sstream>
 #include <string>
 
@@ -266,13 +272,154 @@ int dbsp_check(const std::string& text, const std::string& file, const std::stri
     return 0;
 }
 
+// A circuit's value as text, as DatalogEngine::field_text has it: a record by its type.
+std::string circuit_text(circuit::Circuit& c, const ee::Program& p, const std::string& type, ee::Kind kind, circuit::Word w,
+                         bool nested = false)
+{
+    auto fields = [&](const std::string& record, size_t from) {
+        const auto& fs = p.records.at(record);
+        std::string s;
+        for (size_t i = from; i < fs.size(); i++) {
+            const auto f = c.records().field(w, i);
+            s += (i > from ? ", " : "") + (f ? circuit_text(c, p, fs[i].record, f->kind, f->word, true) : "?");
+        }
+        return s;
+    };
+    const int64_t n = flow::int_of_word(w);
+    if (const auto a = p.adts.find(type); a != p.adts.end()) {
+        if (p.is_enum(type)) return "$" + a->second.at(size_t(n));
+        const auto tag = c.records().field(w, 0);
+        const std::string b = "$" + a->second.at(size_t(flow::int_of_word(tag->word)));
+        return p.records.at(b).size() == 1 ? b : b + "(" + fields(b, 1) + ")";
+    }
+    if (p.records.contains(type)) return n == 0 ? "nil" : "[" + fields(type, 0) + "]";
+    switch (kind) {
+        case ee::Kind::number: return std::to_string(n);
+        case ee::Kind::float_: {
+            char s[64];
+            std::snprintf(s, sizeof(s), "%.17g", flow::real_of_word(w));
+            return s;
+        }
+        case ee::Kind::symbol: {
+            const auto t = c.symbols().text(w);
+            if (!nested) return std::string(t);
+            std::string s = "\"";
+            for (const char ch: t) {
+                if (ch == '"' || ch == '\\') s += '\\';
+                s += ch;
+            }
+            return s + '"';
+        }
+        default: return std::to_string(w);
+    }
+}
+
+int circuit_check(const std::string& text, const std::string& file, const std::string& facts, uint64_t seed)
+{
+    auto fail = [](const Error& e) { std::cerr << to_string(e) << "\n"; return 1; };
+    // A program that does not have a part yet is taken out by its first message.
+    auto without = [&](const Error& e) { std::cout << "not taken: " << e.message() << "\n"; return 0; };
+    auto reference = make_engine(text, file);
+    if (!reference) return fail(reference.error());
+    if (auto r = reference->load_inputs(facts); !r) return fail(r.error());
+    const auto& p = reference->program();
+    std::vector<circuit::Relation> rels;
+    for (const auto& r: p.rels) {
+        if (!r.choice.empty()) {
+            std::cout << "not taken: " << r.name << " is choice-domain\n";
+            return 0;
+        }
+        rels.push_back({r.name, {}});
+        for (const auto& a: r.attrs) rels.back().kinds.push_back(a.kind);
+    }
+    circuit::Circuit c(rels);
+
+    // The inputs, before the engine derives more.
+    struct Change {
+        const ee::Rule* rule{};
+        size_t rel{};
+        std::vector<circuit::Word> row;
+    };
+    std::vector<Change> changes;
+    for (size_t r = 0; r < p.rels.size(); r++) {
+        const auto& attrs = p.rels[r].attrs;
+        const bool records = std::ranges::any_of(attrs, [](const ee::Attr& a) { return !a.record.empty(); });
+        for (const auto& t: reference->tuples(p.rels[r].name)) {
+            if (records) {
+                std::cout << "not taken: records in the facts of " << p.rels[r].name << "\n";
+                return 0;
+            }
+            Change ch{nullptr, r, {}};
+            for (size_t i = 0; i < t.size(); i++) {
+                ch.row.push_back(attrs[i].kind == ee::Kind::symbol ? c.symbols().intern(t[i].s)
+                               : attrs[i].kind == ee::Kind::float_ ? flow::word_of_real(t[i].f)
+                               : attrs[i].kind == ee::Kind::number ? flow::word_of_int(t[i].i) : circuit::Word(t[i].i));
+            }
+            changes.push_back(std::move(ch));
+        }
+    }
+    const size_t inputs = changes.size();
+    for (const auto& r: p.rules) changes.push_back({&r, 0, {}});
+    auto change = [&](const Change& ch, int weight) {
+        return ch.rule ? c.change_rule(*ch.rule, weight) : c.change(ch.rel, ch.row, weight);
+    };
+
+    if (auto r = reference->run(); !r) return fail(r.error());
+
+    // In: each in one of three steps; out: a part of those that are in; and in again.
+    std::mt19937_64 rnd(seed);
+    std::vector<int> there(changes.size());
+    for (int step = 0; step < 5; step++) {
+        for (size_t i = 0; i < changes.size(); i++) {
+            const bool in = !there[i] && (step >= 2 || rnd() % 3 == 0), out = there[i] && step < 4 && rnd() % 5 == 0;
+            // Rules first of all, for what the circuit does not have to come up at once.
+            const bool first = step == 0 && i >= inputs;
+            if (first || in || out) {
+                if (auto r = change(changes[i], out ? -1 : 1); !r) return without(r.error());
+                there[i] = !out;
+            }
+        }
+        if (auto r = c.step(); !r) return error_code(r.error()) == ErrorCode::UNSUPPORTED ? without(r.error()) : fail(r.error());
+    }
+    int bad = 0;
+    for (size_t r = 0; r < p.rels.size(); r++) {
+        const auto& rel = p.rels[r];
+        std::vector<std::string> want, got;
+        for (const auto& t: reference->tuples(rel.name)) {
+            std::string l;
+            for (size_t i = 0; i < t.size(); i++) l += (i ? "\t" : "") + reference->field_text(rel.name, i, t[i]);
+            want.push_back(std::move(l));
+        }
+        c.rows(r, [&](auto row) {
+            std::string l;
+            for (size_t i = 0; i < row.size(); i++) {
+                l += (i ? "\t" : "") + circuit_text(c, p, rel.attrs[i].record, rel.attrs[i].kind, row[i]);
+            }
+            got.push_back(std::move(l));
+        });
+        std::ranges::sort(want);
+        std::ranges::sort(got);
+        if (want != got) {
+            bad++;
+            std::vector<std::string> extra, missing;
+            std::ranges::set_difference(got, want, std::back_inserter(extra));
+            std::ranges::set_difference(want, got, std::back_inserter(missing));
+            std::cerr << rel.name << ": " << got.size() << " rows in the circuit, " << want.size() << " in the engine\n";
+            for (size_t i = 0; i < extra.size() && i < 5; i++) std::cerr << "  extra   " << extra[i] << "\n";
+            for (size_t i = 0; i < missing.size() && i < 5; i++) std::cerr << "  missing " << missing[i] << "\n";
+        }
+    }
+    std::cout << (bad ? "differs\n" : "equal\n");
+    return bad ? 1 : 0;
+}
+
 }
 
 int main(int argc, char** argv)
 {
     std::string file, facts = ".", out = ".", expect;
     bool stats = false;
-    int64_t dbsp_seed = -1;
+    int64_t dbsp_seed = -1, circuit_seed = -1;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         if (a == "-F" && i + 1 < argc) facts = argv[++i];
@@ -283,6 +430,7 @@ int main(int argc, char** argv)
         else if (a == "--expect" && i + 1 < argc) expect = argv[++i];
         else if (a == "--fold" && i + 1 < argc) options.fold_from = std::stoull(argv[++i]);
         else if (a == "--dbsp-check" && i + 1 < argc) dbsp_seed = std::stoll(argv[++i]);
+        else if (a == "--circuit-check" && i + 1 < argc) circuit_seed = std::stoll(argv[++i]);
         else if (!a.empty() && a[0] != '-') file = a;
         else {
             std::cerr << "usage: mdatalog program.dl [-F facts-dir] [-D output-dir | -D-] [--stats] [--expect dir] [--dbsp-check seed] [--fold rules]\n";
@@ -301,6 +449,9 @@ int main(int argc, char** argv)
     std::stringstream ss;
     ss << in.rdbuf();
     const std::string text = ss.str();
+    if (circuit_seed >= 0) {
+        return circuit_check(text, file, facts, uint64_t(circuit_seed));
+    }
     if (dbsp_seed >= 0) {
         return dbsp_check(text, file, facts, uint64_t(dbsp_seed));
     }

@@ -16,6 +16,8 @@
 
 #pragma once
 
+#include "functions.hpp"
+
 #include <memoria/ee/ir.hpp>
 #include <memoria/flow/node.hpp>
 #include <memoria/flow/symbols.hpp>
@@ -44,14 +46,15 @@ struct Column {
 };
 
 struct Pattern {
-    enum Kind: uint8_t { match, absent, test, head };
+    enum Kind: uint8_t { match, absent, test, let, head };
     Kind kind{};
     size_t width{};                       // the values of the token that comes
     size_t consts{};                      // the constants of an edge
     size_t relation{};                    // of a match, an absence, a head
     std::vector<Column> columns;          // a match's, for each of the relation's; the others': key or constant
-    std::vector<flow::SelectOp> code;     // a test's: registers b', the token's values, the constants, then its own
-    size_t fresh{};                       // the values a match adds
+    std::vector<Call> code;               // a test's, a let's: registers b', the token's values, the constants, then its own
+    uint32_t result{};                    // the register of what it tests, of the value it adds
+    size_t fresh{};                       // the values a match, a let adds
 
     bool reads() const noexcept { return kind == match || kind == absent; }
     size_t key_columns() const noexcept;

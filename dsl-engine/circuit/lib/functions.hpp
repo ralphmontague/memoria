@@ -1,0 +1,85 @@
+// Copyright 2026 Ralph Montague
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// The functions of the rules' expressions (docs/datalog-circuit-design.md, 2). What works on
+// words alone becomes a node of the dataflow; the rest needs the texts and the records, or can
+// fail, and runs here, in the engine.
+
+#pragma once
+
+#include "rows.hpp"
+
+#include <memoria/circuit/records.hpp>
+#include <memoria/ee/values.hpp>
+#include <memoria/flow/symbols.hpp>
+
+#include <map>
+#include <optional>
+#include <regex>
+#include <string>
+#include <vector>
+
+namespace memoria::circuit {
+
+enum class Fn: uint8_t {
+    eq, ne, lt, le, gt, ge,
+    add, sub, mul, div, mod, pow, min, max, neg,
+    band, bor, bxor, bshl, bshr, bshru, bnot,
+    land, lor, lxor, lnot,
+    cat, strlen, substr, ord, to_number, to_string, to_unsigned, to_float,
+    match, contains, yes, no, not_,
+    pack, field,
+    range,          // several values; the last of a let's
+};
+
+std::optional<Fn> function_of(std::string_view name) noexcept;
+
+// A call: its arguments' registers, their kinds, its value's.
+struct Call {
+    Fn fn;
+    ee::Kind result;
+    std::vector<uint32_t> args;
+    std::vector<ee::Kind> kinds;
+};
+
+// What the functions read, and make new ones in.
+struct World {
+    flow::Symbols symbols;
+    Records records;
+    std::map<std::string, std::optional<std::regex>, std::less<>> regexes;
+
+    const std::regex* regex(std::string_view pattern);
+};
+
+// The calls as a Select's code, if all of them are its operations.
+std::optional<std::vector<flow::SelectOp>> as_select(std::span<const Call> code);
+
+// Rows of `columns` columns through the code: registers are the columns, then a call each. A row
+// goes on unless a call fails (a division by 0, a text that is no number, a field of nil: such a
+// match gives nothing) or `keep` is 0; for `range` as often as it has values.
+class Function {
+public:
+    Function(size_t columns, std::vector<Call> code, std::optional<uint32_t> keep, std::vector<uint32_t> out);
+
+    Expected<Rows> run(const Rows& in, World& world, Pool& pool);
+
+private:
+    size_t columns_;
+    std::vector<Call> code_;
+    std::optional<uint32_t> keep_;
+    std::vector<uint32_t> out_;
+    std::vector<Word> registers_, row_, args_;
+};
+
+}

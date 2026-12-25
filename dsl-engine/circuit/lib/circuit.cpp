@@ -114,7 +114,8 @@ struct Circuit::Impl {
         NodePtr met, met_net;           // what a join by the key gave: to (pattern, b, constants, values)
         NodePtr facts, facts_net, facts_tokens, held_net, held_facts, held_out;       // without a key
         NodePtr edge_tokens, edge_facts, edge_out;                                    // an edge that comes or goes
-        NodePtr token_net, token_out;   // a test, a head
+        NodePtr token_net, token_out;   // a test, a let, a head
+        std::optional<Function> function;               // in place of token_out, where words do not do
         Rows passing;                   // an absence's tokens (pattern, b, values): on, unless a fact is there
         NodePtr pass_net, pass_edges;
     };
@@ -156,7 +157,9 @@ struct Circuit::Impl {
 
     Pool pool;
     Runner run;
-    flow::Symbols symbols;
+    World world;
+    flow::Symbols& symbols{world.symbols};
+    size_t sweep_at{};                              // no sweep below so many symbols and records
     std::vector<std::string> names;
     std::vector<Rel> rels;
     std::vector<std::map<size_t, uint64_t>> uses;   // for each relation: those its rules read, and how many times
@@ -250,9 +253,21 @@ struct Circuit::Impl {
         if (!p.reads()) {
             // From the net: b', the values, the constants.
             const size_t columns = 1 + w + m;
-            if (p.kind == Pattern::test) {
-                LOGOS_TRY_VOID(Runner::describe(t.token_out, flow::describe_select(columns, {}, p.code,
-                                                uint32_t(columns + p.code.size() - 1), range(0, 1 + w))));
+            if (p.kind != Pattern::head) {
+                Places out = range(0, 1 + w);
+                std::optional<uint32_t> keep;
+                if (p.kind == Pattern::let) {
+                    out.push_back(p.result);
+                }
+                else {
+                    keep = p.result;
+                }
+                if (const auto ops = as_select(p.code)) {
+                    LOGOS_TRY_VOID(Runner::describe(t.token_out, flow::describe_select(columns, {}, *ops, keep, out)));
+                }
+                else {
+                    t.function.emplace(columns, p.code, keep, std::move(out));
+                }
                 return id;
             }
             Places out;
@@ -732,15 +747,15 @@ struct Circuit::Impl {
         return {};
     }
 
-    // What a test or a head makes of (b', values, constants).
+    // What a test, a let or a head makes of (b', values, constants).
     Expected<void> decide(Pat& p, Rows rows)
     {
         if (rows.empty()) {
             return {};
         }
-        LOGOS_TRY(auto r, run.select(p.token_out, rows));
-        if (p.is.kind == Pattern::test) {
-            fresh_tokens(p.is.width).take(std::move(r));
+        LOGOS_TRY(auto r, p.function ? p.function->run(rows, world, pool) : run.select(p.token_out, rows));
+        if (p.is.kind != Pattern::head) {
+            fresh_tokens(p.is.width + p.is.fresh).take(std::move(r));
         }
         else if (!r.empty()) {
             rels[p.is.relation].change.take(std::move(r));
@@ -991,6 +1006,58 @@ struct Circuit::Impl {
         return settle();
     }
 
+    // Frees the symbols and the records that no table holds, once as many came as were left
+    // before, and an eighth of the tables' rows: a constant for each that came.
+    void sweep()
+    {
+        const size_t now = symbols.size() + world.records.size();
+        if (now < sweep_at || !(symbols.sweep_due() || world.records.sweep_due())) {
+            return;
+        }
+        std::vector<std::pair<const Arrangement*, size_t>> tables;     // and the first column of values
+        size_t rows = 0;
+        auto table = [&](const Arrangement& a, size_t from) {
+            tables.emplace_back(&a, from);
+            rows += a.rows();
+        };
+        for (const auto& a: tokens_) {
+            table(a, 1);
+        }
+        for (const auto& a: net_) {
+            table(a, 2);
+        }
+        for (const auto& r: rels) {
+            table(r.counts, 0);
+        }
+        if (now < left_ + rows / 8) {
+            sweep_at = left_ + rows / 8;
+            return;
+        }
+        // Whatever the column's kind is: the words of numbers are far from the symbols', and the
+        // other way round, so what is kept by mistake is little.
+        auto mark = [&](BatchView v, size_t from) {
+            for (size_t c = from; c < v.columns(); c++) {
+                symbols.mark({v.column(c), v.rows()});
+                world.records.mark({v.column(c), v.rows()}, symbols);
+            }
+        };
+        for (const auto& [a, from]: tables) {
+            for (const auto& r: a->runs()) {
+                mark(r.rows, from);
+            }
+        }
+        for (const auto& r: rels) {
+            for (const auto& f: r.delta.frames()) {
+                mark(f.view(), 0);
+            }
+        }
+        world.records.sweep();
+        symbols.sweep();
+        left_ = symbols.size() + world.records.size();
+        sweep_at = 0;
+    }
+    size_t left_{};
+
     Expected<void> step()
     {
         if (!ok) {
@@ -1014,6 +1081,7 @@ struct Circuit::Impl {
             LOGOS_TRY_VOID(take(r));
         }
         stats.rows = run.rows;
+        sweep();
         ok = true;
         return {};
     }
@@ -1025,6 +1093,7 @@ Circuit& Circuit::operator=(Circuit&&) noexcept = default;
 Circuit::~Circuit() noexcept = default;
 
 flow::Symbols& Circuit::symbols() noexcept { return impl_->symbols; }
+Records& Circuit::records() noexcept { return impl_->world.records; }
 const StepStats& Circuit::stats() const noexcept { return impl_->stats; }
 Expected<void> Circuit::step() { return impl_->step(); }
 
