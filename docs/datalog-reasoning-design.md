@@ -503,18 +503,20 @@ Deem, Logos's Datalog, has the same operational model or one close to it, and an
 | data | what the program meets | large |
 | what matters most | the optimisation of the whole program, down to an FPGA's firmware | scale |
 
-So the model is shared: steps, phases, weights, what a reaction may see, the laws. The
-implementation is not, and neither engine is to become the other. This one moves to Logos later
-as an engine of its own **(user)**; its name comes later, some variation on Deem. What follows
-for it from its side of the table:
+The environments differ so much that the execution models may differ too, and **a program is not
+promised to run on both** **(user)**: this is not Java. What is alike is alike because the same
+idea is good in both places. Where the DBMS or the scale asks for another rule, this engine takes
+it, and no law of section 5 is about Deem. Neither engine is to become the other. This one moves
+to Logos later as an engine of its own **(user)**; its name comes later, some variation on Deem.
+What follows for it from its side of the table:
 - **The interpreter comes first**, and works on batches, so that its cost is paid once a batch. The
   JIT is for shapes that are used much; K0 measured what compiling each rule costs. Nothing
   waits for a compilation.
 - **No optimisation may need the whole program.** What Deem finds by looking at all of it, this
   engine must find in the part a change touches, or leave.
 - **A meeting point, not planned**: a small part of a program that has stopped changing could be
-  compiled by Deem and stand in the graph as one node, on an FPGA too. The contract of a node (D11)
-  is enough for it.
+  written again in Deem, compiled, and stand in the graph as one node, on an FPGA too. The
+  contract of a node (D11) is enough for it.
 
 Deem's ADRs record intentions; its design will change too, and they are not a specification
 **(user)**. They were read for ideas, and these are in use here:
@@ -546,8 +548,7 @@ of actions, a clock, a place for batches.
 - what is stored or passed (shapes, graphs, batches, `sys` rows, the record of steps) are Writ
   schemas declared as Logos items, as `lib/ir`'s are;
 - the tests are programs, recorded steps and expected rows, which another implementation can run;
-- where Deem and this engine come to the same thing, they give it one name; neither waits for the
-  other.
+- these are for moving this engine, not for running its programs on Deem.
 
 ## 5. Laws
 
