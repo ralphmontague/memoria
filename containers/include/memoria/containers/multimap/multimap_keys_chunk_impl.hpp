@@ -25,6 +25,8 @@
 #include <memoria/prototypes/bt/rides/standard.hpp>
 #include <memoria/containers/multimap/multimap_values_chunk_impl.hpp>
 
+#include <optional>
+
 namespace memoria {
 
 
@@ -363,6 +365,25 @@ public:
         StructureChunkPtr first_value = ss_chunk->select_fw(1, 0, SeqOpType::EQ);
         ptr->configure(*first_value, 0, span_size);
         return ptr;
+    }
+
+    // Where the values of key `idx` of the leaf start in it, and how many
+    // they are, when they all lie in it: when the next key does (the last
+    // entry's may go on in the next leaf). Leaf reads only.
+    struct LeafValues {
+        size_t start;
+        size_t size;
+    };
+
+    std::optional<LeafValues> values_in_leaf(size_t idx) const
+    {
+        auto ss = syms_struct();
+        const auto [key_sel, next_sel] = ss.select_fw_eq_pair(idx, 0);
+        const size_t key_ss = key_sel.idx, next_ss = next_sel.idx;
+        if (next_ss >= size_t(ss.size())) {
+            return std::nullopt;
+        }
+        return LeafValues{key_ss - idx, next_ss - key_ss - 1};
     }
 
 protected:

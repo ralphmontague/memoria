@@ -2558,22 +2558,10 @@ struct Storage::Impl {
         return buf;
     }
 
-    // A row under its key, replacing one there; in parts of 64 KB.
+    // A row under its key, replacing one there.
     static void clustered_put(ICtrApi<Clustered, P>& c, int64_t key, std::span<const uint8_t> bytes)
     {
-        constexpr size_t Part = 64 * 1024;
-        size_t done = 0;
-        c.upsert(key, [&](auto& buff) {
-            if (done == 0) {
-                buff.symbols().append_run(0, 1);
-                buff.keys().append(key);
-            }
-            const size_t n = std::min(Part, bytes.size() - done);
-            buff.symbols().append_run(1, n);
-            buff.values().append(Span<const uint8_t>(bytes.data() + done, n));
-            done += n;
-            return done >= bytes.size();
-        });
+        c.upsert(key, Span<const uint8_t>(bytes.data(), bytes.size()));
     }
 
     // A clustered table's row as bytes: without its key, the entry's (T1);

@@ -32,6 +32,7 @@ using Model = rm::MultimapModel<uint64_t, uint64_t>;
 //   app(n, seed)          append_entries: n keys, 1 to 8 apart, with values
 //   ins(pos, n, seed)     insert_entries before key number pos (prepend_entries for 0), keys in the gap
 //   up(key, nvals, seed)  upsert(key, nvals values)
+//   ov(n, seed)           upsert(key number n, as many values as it has)
 //   rk(key)               remove(key)
 //   ra(from, to)          remove_all(from, to): the keys in [from, to)
 //   rp(from, to)          remove_keys(from, to): the keys number from to to, by position
@@ -159,7 +160,8 @@ public:
                 return Op("cyc");
             case Phase::churn:
             case Phase::tail:
-                if (r < 35) return Op("up", {aimed_key(rng), values_count(rng), ds});
+                if (r < 25) return Op("up", {aimed_key(rng), values_count(rng), ds});
+                if (r < 35) return Op("ov", {aimed_key_number(rng), ds});
                 if (r < 60) return Op("rk", {aimed_key(rng)});
                 if (r < 70) {
                     uint64_t k1 = aimed_key(rng), k2 = aimed_key(rng);
@@ -256,6 +258,17 @@ public:
             bool updated = ctr->upsert(k, Span<const DTTViewType<UBigInt>>(views.data(), views.size()));
             trace.expect_eq(updated, m.upsert(k, vals), "upsert's result");
             size_t p = m.find(k).pos;
+            touched = {p ? p - 1 : 0, p, p + 1};
+        }
+        else if (op.kind == "ov") {
+            if (m.size() == 0) return;
+            const size_t p = std::min<size_t>(op.arg(0), m.size() - 1);
+            const uint64_t k = m.keys[p];
+            Rng data(op.arg(1));
+            auto vals = values(data, m.values_window(p).size);
+            std::vector<DTTViewType<UBigInt>> views(vals.begin(), vals.end());
+            bool updated = ctr->upsert(k, Span<const DTTViewType<UBigInt>>(views.data(), views.size()));
+            trace.expect_eq(updated, m.upsert(k, vals), "upsert's result");
             touched = {p ? p - 1 : 0, p, p + 1};
         }
         else if (op.kind == "rk") {

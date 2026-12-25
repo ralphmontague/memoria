@@ -27,6 +27,7 @@
 
 #include <functional>
 #include <map>
+#include <random>
 #include <ranges>
 #include <string>
 #include <vector>
@@ -621,4 +622,77 @@ TEST_CASE("multimap: writes between leaves' keys", "[ctr-multimap]")
         CHECK(entries_of(mm) == entries_of(model));
         snp.abort(make_error(ErrorCode::CONFLICT, "rolled back"));
     }));
+}
+
+// upsert(key, values) of as many values as the key has writes them over the old ones
+// (docs/packed-performance.md, 5.25): the entries are those upsert(key, producer) leaves,
+// and a snapshot committed before keeps its own.
+TEST_CASE("multimap: values written over the old ones are upsert()'s, and an older snapshot's stay", "[ctr-multimap]")
+{
+    using NModel = std::map<uint64_t, std::vector<uint64_t>>;
+    auto entries = [](const auto& mm) {
+        NModel m;
+        for (auto ii = mm->seek_key(0); !ii->is_after_end(); ii = ii->next()) {
+            auto& run = m[ii->current_key()];
+            for (auto vv = ii->values_chunk(); !vv->is_after_end(); vv = vv->next_chunk()) {
+                const auto values = vv->values();
+                for (size_t c = 0; c < values.size(); c++) run.push_back(values[c]);
+            }
+        }
+        return m;
+    };
+
+    auto store = create_memory_store();
+    NModel model;
+    std::mt19937_64 rng(5);
+    // Runs of none, a few, and more than a leaf's; every leaf's last entry with them.
+    for (uint64_t k = 0; k < 2000; k++) {
+        model[3 * k].resize(k == 700 ? 9000 : rng() % 9, k);
+    }
+    const auto id = value_or_throw(store->write([&](auto& snp) {
+        snp.set_as_master();
+        auto over = create(snp, NMap(), ctr_id(30));
+        auto put  = create(snp, NMap(), ctr_id(31));
+        for (const auto& [k, run]: model) {
+            over->append_entry(k, Span<const uint64_t>(run.data(), run.size()));
+            put->append_entry(k, Span<const uint64_t>(run.data(), run.size()));
+        }
+        return snp.snapshot_id();
+    }));
+
+    const NModel before = model;
+    auto old = store->find(id);
+    value_or_throw(store->write([&](auto& snp) {
+        snp.set_as_master();
+        auto over = find<NMap>(snp, ctr_id(30));
+        auto put  = find<NMap>(snp, ctr_id(31));
+        for (auto& [k, run]: model) {
+            for (auto& v: run) v = rng();
+            const Span<const uint64_t> values(run.data(), run.size());
+            REQUIRE(over->upsert(k, values));
+            REQUIRE(put->upsert(k, [&](auto& buf) {
+                buf.symbols().append_run(0, 1);
+                buf.keys().append(k);
+                if (values.size() > 0) {
+                    buf.symbols().append_run(1, values.size());
+                    buf.values().append(values);
+                }
+                return true;
+            }));
+        }
+        CHECK(entries(over) == model);
+        CHECK(entries(put) == model);
+        // One value more, one less, a key that is not there: the entry put as before.
+        std::vector<uint64_t> more = model[30], less = model[33];
+        more.push_back(1);
+        if (!less.empty()) less.pop_back();
+        CHECK(over->upsert(30, Span<const uint64_t>(more.data(), more.size())));
+        CHECK(over->upsert(33, Span<const uint64_t>(less.data(), less.size())));
+        CHECK_FALSE(over->upsert(31, Span<const uint64_t>(more.data(), more.size())));
+        NModel changed = model;
+        changed[30] = changed[31] = more;
+        changed[33] = less;
+        CHECK(entries(over) == changed);
+    }));
+    CHECK(entries(find<NMap>(old, ctr_id(30))) == before);
 }

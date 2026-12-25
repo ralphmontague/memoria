@@ -1123,6 +1123,43 @@ rows for `update`, 100 000 for the inserts):
 to 1 819, at the end 1 085 to 994, 16 symbols in the middle 458 to 240; geo64 in the middle 527
 to 151; the others the same.
 
+### 5.25. An entry's values written over
+
+Status: built, 2026-12-25.
+
+After 5.24 an upsert of an entry that is there is still half of an UPDATE of one row: the new
+entry inserted, the old one removed, and the path to the root updated after each. When the
+new values are as many as the old ones, of a fixed-size type, and the old ones lie in the
+key's leaf, none of it is needed: the values are written over the old ones in the leaf
+(cloned with its path, as any change). The structure stream, the keys, the sums and the
+branches stay.
+
+- `Multimap::upsert(key, Span)` and `Multimap<RowId>::update(rid, row)` do so; otherwise they
+  go as before. `upsert(key, producer)` does not: its values are known only as they come.
+- The values lie in the leaf when the next key does too, which the search for the key's run
+  says. The last entry of a leaf goes as before: its values may go on in the next.
+- `upsert(key, Span)` gives a long value in parts of 64 KB, as the callers with a producer did.
+
+**Law**: the container after `upsert(key, values)` is the one after
+`upsert(key, producer of values)`: the entries, `check()`, and that a snapshot taken before
+keeps the old values.
+
+**Costs** (as 5.24's, after it):
+
+| probe | 5.24 | now | since before 5.24 |
+|---|---|---|---|
+| row-update | 467.3 | 295.1 | -44.0 % |
+| update | 10 341.2 | 1 855.3 | -86.2 % |
+| row-delete | 319.8 | 320.5 | -8.9 % |
+| insert | 1 100.1 | 1 099.9 | the same |
+
+`row-grow` makes each row longer, so it goes the way of before: 470.4, as `row-update` did after
+5.24.
+
+An SQL row is padded to 8 bytes, so a text a few characters longer often keeps the row's
+length and is written over too. The upsert is 17 % of `row-update` now, 13 of them the cloned
+path; the statement's snapshot (begin and commit) is 35 %, the bind 10 %.
+
 ## 6. Steps
 
 - P1. The benchmark and the baseline: `packed_bench` extended (section 1); profiles; the

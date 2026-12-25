@@ -135,20 +135,11 @@ public:
 
     virtual CtrSizeT size() const = 0;
 
-    bool upsert(KeyView key, Span<const ValueView> data)
-    {
-        return upsert(key, [&](CtrInputBuffer& buff) {
-            buff.symbols().append_run(0, 1);
-            buff.keys().append(key);
-
-            if (data.size() > 0) {
-                buff.symbols().append_run(1, data.size());
-                buff.values().append(data);
-            }
-
-            return true;
-        });
-    }
+    // The entry of `key` with the values `data`: what upsert() of a producer
+    // of them does. Cheaper when the key is there with as many values, of a
+    // fixed size, in its leaf: they are written over the old ones
+    // (docs/packed-performance.md, 5.25).
+    virtual bool upsert(KeyView key, Span<const ValueView> data) MEMORIA_READ_ONLY_API
 
     // returns true if the entry was updated, and false if new entry was inserted
     virtual bool upsert(KeyView key, CtrBatchInputFn<CtrInputBuffer> producer) MEMORIA_READ_ONLY_API

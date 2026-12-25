@@ -26,12 +26,14 @@
 //     rows of weight 1, a new terminal entry of weight 1;
 //   - a removal of entries adds their weights to the next entry (a row's or
 //     the terminal one);
-//   - an update inserts the new entry of the same weight after the old one,
-//     then removes the old one.
+//   - an update writes a row as long as the old one over it, in its leaf; else
+//     it inserts the new entry of the same weight after the old one, then
+//     removes the old one.
 
 #include <memoria/containers/multimap/multimap_tools.hpp>
 #include <memoria/containers/multimap/multimap_keys_chunk_impl.hpp>
 #include <memoria/containers/multimap/multimap_values_chunk_impl.hpp>
+#include <memoria/containers/multimap/multimap_overwrite.hpp>
 #include <memoria/api/multimap/rowid_multimap_api.hpp>
 #include <memoria/prototypes/bt/factory/assembly.hpp>
 #include <memoria/prototypes/bt/container/bt_api.hpp>
@@ -380,6 +382,10 @@ struct MEMORIA_PART(bt::Access::write) WPart {
             LOGOS_TRY(auto found, self.ctr_find_rid(rid));
             if (!found) {
                 return false;
+            }
+            LOGOS_TRY(bool written, multimap::ctr_overwrite_values<Value>(self, *found->entry, row));
+            if (written) {
+                return true;
             }
             LOGOS_TRY(auto jj, found->entry->iter_key_end());
             const uint64_t w = found->weight;

@@ -292,6 +292,9 @@ TEST_CASE("rowid multimap: random operations against the model, commits and reop
                     else if (k < 90) {
                         const Rid rid = live_rid();
                         Row row = make_row(rng);
+                        if (rng() % 2) {
+                            row.resize(model[rid].size(), 7);   // written over the old one
+                        }
                         REQUIRE(h->update(rid, row));
                         model[rid] = std::move(row);
                     }

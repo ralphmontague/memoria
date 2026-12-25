@@ -32,7 +32,10 @@
 
 #include <memoria/containers/multimap/multimap_keys_chunk_impl.hpp>
 #include <memoria/containers/multimap/multimap_values_chunk_impl.hpp>
+#include <memoria/containers/multimap/multimap_overwrite.hpp>
 
+#include <algorithm>
+#include <limits>
 #include <vector>
 
 namespace memoria {
@@ -195,23 +198,69 @@ public:
         producer = upsert_entry_of(key, keyed_batches(std::move(producer)));
         return self.ctr_mutate([&]() -> Expected<bool> {
             LOGOS_TRY(auto ii, self.ctr_map_find(key));
-
-            if (ii->is_found(key))
-            {
-                // The new entry first, after the old one, then the old one
-                // removed by its position, which the insertion does not
-                // move: a producer that fails leaves the old entry
-                // (ctr_insert_batch()).
-                const auto old = static_cast<uint64_t>(ii->iter_global_position(0));
-                LOGOS_TRY(auto jj, ii->iter_key_end());
-                LOGOS_TRY_VOID(self.ctr_insert_batch(std::move(jj), producer));
-                LOGOS_TRY_VOID(self.ctr_remove_positions(old, 1));
-                return true;
-            }
-
-            LOGOS_TRY_VOID(self.ctr_insert_batch(std::move(ii), producer));
-            return false;
+            const bool found = ii->is_found(key);
+            return self.ctr_put_entry(std::move(ii), found, producer);
         }, 2);
+    }
+
+    // upsert() of values at hand: written over the old ones when they fit
+    // their place (multimap_overwrite.hpp).
+    bool upsert(this MyType& self, KeyView key, Span<const ValueView> values)
+    {
+        value_or_throw(self.ctr_check_key(key));
+        self.template ctr_check_key_bytes<Key>(key);
+        return self.ctr_mutate([&]() -> Expected<bool> {
+            LOGOS_TRY(auto ii, self.ctr_map_find(key));
+            const bool found = ii->is_found(key);
+            if (found) {
+                LOGOS_TRY(bool written, multimap::ctr_overwrite_values<Value>(self, *ii, values));
+                if (written) {
+                    return true;
+                }
+            }
+            return self.ctr_put_entry(std::move(ii), found, entry_of(key, values));
+        }, 2);
+    }
+
+    // The entry's batches: the key, then its values; those of a fixed size in
+    // parts of 64 KB.
+    static CtrBatchInputFn<CtrInputBuffer> entry_of(KeyView key, Span<const ValueView> values)
+    {
+        static constexpr size_t Part = DTTIsNDFixedSize<Value> ? std::max<size_t>(1, 64 * 1024 / sizeof(ValueView))
+                                                               : std::numeric_limits<size_t>::max();
+        return [key, values, done = size_t{}, begun = false](CtrInputBuffer& buff) mutable {
+            if (!begun) {
+                begun = true;
+                buff.symbols().append_run(0, 1);
+                buff.keys().append(key);
+            }
+            const size_t n = std::min(Part, values.size() - done);
+            if (n > 0) {
+                buff.symbols().append_run(1, n);
+                buff.values().append(values.subspan(done, n));
+                done += n;
+            }
+            return done == values.size();
+        };
+    }
+
+    // An entry put at `ii`, the place its key's search found: whether the key
+    // was there. The new entry first, after the old one, then the old one
+    // removed by its position, which the insertion does not move: a producer
+    // that fails leaves the old entry (ctr_insert_batch()).
+    Expected<bool> ctr_put_entry(this MyType& self, KeysChunkImplPtrT ii, bool found, CtrBatchInputFn<CtrInputBuffer> producer)
+    {
+        if (found)
+        {
+            const auto old = static_cast<uint64_t>(ii->iter_global_position(0));
+            LOGOS_TRY(auto jj, ii->iter_key_end());
+            LOGOS_TRY_VOID(self.ctr_insert_batch(std::move(jj), producer));
+            LOGOS_TRY_VOID(self.ctr_remove_positions(old, 1));
+            return true;
+        }
+
+        LOGOS_TRY_VOID(self.ctr_insert_batch(std::move(ii), producer));
+        return false;
     }
 
 
@@ -321,6 +370,7 @@ struct WriteApi: Base {
     using KeyView   = typename Api::KeyView;
     using KeysChunkPtrT = typename Api::KeysChunkPtrT;
     using CtrInputBuffer = typename Api::CtrInputBuffer;
+    using ValueView = typename Api::ValueView;
 
     bool remove(const KeyView& key) override {
         return this->adapted().multimap::CtrWApiPart<Ctx>::remove(key);
@@ -344,6 +394,10 @@ struct WriteApi: Base {
 
     bool upsert(KeyView key, CtrBatchInputFn<CtrInputBuffer> producer) override {
         return this->adapted().multimap::CtrWApiPart<Ctx>::upsert(key, producer);
+    }
+
+    bool upsert(KeyView key, Span<const ValueView> data) override {
+        return this->adapted().multimap::CtrWApiPart<Ctx>::upsert(key, data);
     }
 
     void append_entries(CtrBatchInputFn<CtrInputBuffer> producer) override {
