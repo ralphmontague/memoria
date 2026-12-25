@@ -38,14 +38,32 @@ headers and rebuild.
 
 ## Tests
 
+**Run what the change needs, by levels**: `scripts/mt` picks the tests from what git sees as
+changed, builds only their targets, and runs them by ctest.
+
 ```
-cd build/dev && ninja && ctest -j16 --timeout 900
-ctest -L golden          # one label (`ctest --print-labels`): unit, model, proto, packed, rides, golden, ...
-ctest -R <regex>         # the change's own tests first
+scripts/mt levels             # what the change touches, and the levels' sizes
+scripts/mt run                # L0 and L1, stopping at a red level: while working
+scripts/mt run 2              # up to L2: before a commit
+scripts/mt run 3              # everything: at a stage's end, before a push
+scripts/mt run -k REGEX       # the tests named; run --failed: the last new failures
+scripts/mt run 2 --since REV  # a change that is committed already
 ```
 
-Run the change's own tests first, then the full suite before a commit. The `proto` tests
-are the slow ones.
+| Level | Tests |
+|---|---|
+| L0 | the change's own: test files changed, tests named |
+| L1 | the areas whose sources changed, and the cheap gates (modules, IRs, kb) |
+| L2 | the areas that stand on those |
+| L3 | the rest, and those of L1 and L2 longer than 20 s |
+
+The areas, their sources and tests are in [tests/levels.toml](tests/levels.toml); a new test or
+directory that no area claims fails `tests.levels`. A source no area claims touches everything.
+[tests/known-failures.txt](tests/known-failures.txt) holds the tests known to fail: a run is red for
+the others. A change of a store's format, of the toolchain or of the tests' own machinery goes
+through L3 whatever its files.
+
+ctest works as before (`ctest --print-labels`: unit, model, proto, packed, golden, ...).
 
 Tests keep their files in `TMPDIR`, which ctest sets to `MEMORIA_TEST_TMPDIR` (a CMake cache
 variable, `/dev/shm` by default: the stores' `fdatasync` and FUA writes cost no disk

@@ -1,0 +1,108 @@
+# The areas of the code and their tests, for scripts/mt (tests by levels).
+#
+# [area.NAME]
+#   src    the sources of the area: paths from the root, a directory with its `/`
+#   tests  its tests: "label:L" (a ctest label), "unit:F" (the cases of
+#          tests/unit/F_test.cpp, F may have *), or a regex of the test's name
+#   under  the areas that stand on this one: a change here may break them (L2),
+#          and what stands on them in turn
+#
+# A source goes to the area with the longest path that claims it. `mt check` (the
+# test tests.levels) finds tests and sources no area claims.
+
+# Tests longer than this (the last runs' mean, seconds) wait for L3.
+slow = 20
+
+# Sources that no test reads, or that only the gates do.
+neutral = ["docs/", "README.md", "AGENTS.md", "CLAUDE.md", "LICENSE", "LICENSE-2.0", "NOTICE", "contacts.txt", ".gitignore",
+           ".hgignore", ".mcp.json", ".clang-format", ".github/", "expand-tabs.sh", "benchmarks/", "docker/", "sandbox/",
+           "scripts/", "tests/levels.toml", "tests/known-failures.txt", "kb/"]
+
+# Cheap checks of the tree's rules: in L1 whatever changed.
+gates = ["^sql\\.modules", "^sql\\.ir\\.", "^kb\\.check$", "^tests\\.levels$", "^capi\\.exports$"]
+
+# Tests in L3 only.
+last = ["label:spike", "label:examples", "label:kb"]
+
+[area.core]
+src = ["core/", "app_init/", "tests/unit/malloc/", "tests/unit/meta_errors.cpp"]
+tests = ["label:datatypes", "^malloc\\.", "^unit\\.meta\\.", "unit:accumulator", "unit:allocator", "unit:assertion_scope",
+         "unit:child_process", "unit:construct", "unit:core_errors", "unit:cpu_owned_ptr", "unit:domain_cache",
+         "unit:error", "unit:error_adapters", "unit:meta", "unit:per_block", "unit:random_seed", "unit:sha256", "unit:sha2",
+         "unit:type_hash", "unit:type_signature", "unit:uid_text", "unit:heaps*"]
+under = ["runtime", "containers"]
+
+[area.runtime]
+src = ["runtimes/", "tests/reactor/", "tests/hrpc/", "tests/unit/fiber_device_driver.hpp"]
+tests = ["label:reactor", "label:hrpc", "^batch_ring_test$", "^reactor_", "unit:fibers", "unit:io_queue", "unit:ring_driver",
+         "unit:reactor_domains"]
+under = ["http", "stores", "msqld"]
+
+[area.http]
+src = ["runtimes/http/", "runtimes/quic/", "tests/http/"]
+tests = ["label:http"]
+under = ["msqld", "introspect"]
+
+[area.containers]
+src = ["containers/", "containers-api/", "mbt/", "tests/model/", "tests/proto/", "tests/rides/",
+       "tests/factory/", "tests/profiles/", "tests/generator/", "tests/golden/",
+       "tests/unit/writ_datatypes_static_init.cpp"]
+tests = ["label:containers", "label:packed", "label:model", "label:proto", "label:rides", "label:factory", "label:profiles",
+         "label:generator", "label:golden", "^unit\\.writ_datatypes_static_init$", "unit:batch_insert", "unit:ctr_*",
+         "unit:datatype_*", "unit:dt_laws", "unit:factory_*", "unit:failed_mutation", "unit:frame", "unit:generator",
+         "unit:memoria_review", "unit:ordered_batches", "unit:packed_*", "unit:profile_*", "unit:rides_*", "unit:ssrle_*",
+         "unit:view_borrow", "unit:writ_*"]
+under = ["stores"]
+
+[area.stores]
+src = ["stores/", "stores-api/", "tests/write_txn/", "tests/unit/test_partition.hpp", "tests/unit/read_context_pin_law.hpp"]
+tests = ["label:stores", "^write_txn\\.", "unit:block_cache", "unit:block_device", "unit:block_seal", "unit:corrupt_store",
+         "unit:cow_blockmap", "unit:eviction_tail", "unit:hot_roots", "unit:oltp_*", "unit:partition_store",
+         "unit:store_inspect", "unit:superblock_metadata", "unit:swmr_*", "unit:trim", "unit:write_txn_law"]
+under = ["introspect", "sql"]
+
+[area.introspect]
+src = ["introspect/", "tools/datascope/"]
+tests = ["^datascope\\.", "unit:introspect", "unit:datascope", "unit:block_relations", "unit:node_relations",
+         "unit:store_relations"]
+
+[area.examples]
+src = ["examples/", "spikes/"]
+tests = ["label:examples", "label:spike"]
+
+[area.kb]
+src = ["tools/kb/"]
+tests = ["label:kb"]
+
+# The SQL engine's lower modules: values, expressions, the row engine.
+[area.exec]
+src = ["dsl-engine/sql/lib/types/", "dsl-engine/sql/lib/core/", "dsl-engine/sql/lib/exec/", "dsl-engine/sql/include/",
+       "dsl-engine/tables/", "dsl-engine/include/", "dsl-engine/lib/", "tests/sql/"]
+tests = ["label:sql", "label:sql-jit", "unit:sql_array", "unit:sql_collation", "unit:sql_json", "unit:sql_numeric",
+         "unit:sql_range", "unit:sql_regex", "unit:sql_tsearch", "unit:sql_top_n", "unit:sql_work_mem",
+         "unit:sql_ordered_set", "unit:sql_dense_*", "unit:tables"]
+under = ["sql", "datalog"]
+
+[area.datalog]
+src = ["dsl-engine/ee/", "dsl-engine/sql/lib/datalog/", "dsl-engine/sql/lib/front/datalog.cpp",
+       "dsl-engine/sql/lib/front/dl_state.hpp", "dsl-engine/sql/grammars/datalog.peg", "dsl-engine/sql/lib/ir/datalog.logos",
+       "dsl-engine/sql/include/memoria/sql/datalog.hpp", "dsl-engine/sql/include/memoria/sql/datalog_engine.hpp",
+       "dsl-engine/tools/mdatalog.cpp", "tests/datalog/"]
+tests = ["label:datalog", "label:datalog-dbsp", "label:datalog-jit", "label:datalog-fold", "unit:datalog"]
+
+[area.sql]
+src = ["dsl-engine/", "tests/capi/", "tests/sql_functions/", "tests/unit/data/sql/", "tests/unit/sql_corpus.hpp",
+       "tests/unit/plan_text.hpp", "tests/unit/plan_cache_law.hpp"]
+tests = ["label:sql", "label:sql-jit", "label:capi", "label:viewdiff", "^sql_functions\\.", "^(swmr|oltp)\\.sql$", "unit:sql",
+         "unit:sql_*"]
+under = ["pg", "msqld", "introspect"]
+
+# SQL against PostgreSQL's answers.
+[area.pg]
+src = ["tests/pgdiff/", "tests/sqldiff/", "tests/viewdiff/"]
+tests = ["label:pgdiff", "label:sqldiff", "label:viewdiff"]
+
+[area.msqld]
+src = ["dsl-engine/msqld/", "dsl-engine/msql/", "dsl-engine/pgwire/", "dsl-engine/bindings/", "tests/msqld/", "tests/msql/",
+       "tests/drivers/", "tests/bindings/", "tests/values/"]
+tests = ["label:msqld", "label:msql", "label:drivers", "label:bindings", "unit:pgwire*"]

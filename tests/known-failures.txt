@@ -1,0 +1,19 @@
+# Tests known to fail, for scripts/mt: a run is red for the others only. A line is a
+# test's name, a tab, and why; one that passes again is reported, to be taken out.
+pgdiff.create_function_sql	pgdiff's 12, open
+pgdiff.distinct_aggregates	pgdiff's 12, open
+pgdiff.generated_g4	pgdiff's 12, open
+pgdiff.generated_uuid_hostile	pgdiff's 12, open
+pgdiff.identity	pgdiff's 12, open
+pgdiff.identity_review	pgdiff's 12, open
+pgdiff.plpgsql_misc	pgdiff's 12, open
+pgdiff.privs_g7b	pgdiff's 12, open
+pgdiff.psql_describe	pgdiff's 12, open
+pgdiff.regress_indexing	pgdiff's 12, open
+pgdiff.triggers_regress	pgdiff's 12, open
+pgdiff.window_time_hostile	pgdiff's 12, open
+http.h2_limits	http's 5, open
+http.h2_continuation_flood	http's 5, open
+http.h2_hpack_bomb	http's 5, open
+http.h3_round_trips	http's 5, open
+http.h3_qpack_bomb	http's 5, open

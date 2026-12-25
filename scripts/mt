@@ -1,0 +1,445 @@
+#!/usr/bin/env python3
+# Copyright 2026 Ralph Montague
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""mt: Memoria's tests by levels: what a change needs now, and no more.
+
+ctest runs the tests; mt says which. A change is what git sees: the working tree
+against HEAD, or against a revision (--since). From it, by tests/levels.toml:
+
+  L0  the change's own tests: those whose files changed, those named with -k
+  L1  the tests of the areas whose sources changed, and the cheap gates
+  L2  the tests of the areas that stand on those
+  L3  every other test, and the slow ones of L1 and L2
+
+The levels are disjoint and together are the whole suite. A run builds only the
+targets its tests use, and is red for failures not in tests/known-failures.txt.
+
+  mt levels               the sizes of the levels, and why
+  mt run [LEVEL]          L0 up to LEVEL (default 1), stopping at a red level
+  mt run LEVEL --only     that level alone
+  mt run -k REGEX         the tests named, alone
+  mt run --failed         the last run's new failures
+  mt list LEVEL           the names of a level's tests
+  mt check                every test and source has its area (the test tests.levels)
+
+Options: --since REV, -k REGEX, -j N (default 20), --build DIR (default build/dev),
+--no-build.
+"""
+
+import argparse
+import collections
+import ctypes
+import fcntl
+import fnmatch
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import threading
+import time
+import tomllib
+import xml.etree.ElementTree as ET
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+UNIT = "tests/unit/memoria_unit_tests"
+
+
+def die(what):
+    print(f"mt: {what}", file=sys.stderr)
+    sys.exit(2)
+
+
+def out(cmd, **kw):
+    r = subprocess.run(cmd, capture_output=True, text=True, **kw)
+    if r.returncode:
+        die(f"{' '.join(cmd[:4])}: {(r.stderr or r.stdout).strip()[-500:]}")
+    return r.stdout
+
+
+class Test:
+    def __init__(self, name, command, labels, disabled):
+        self.name, self.command, self.labels, self.disabled = name, command, labels, disabled
+        self.source = None   # a unit case's file, from the root
+        self.areas = set()
+
+
+class Suite:
+    def __init__(self, build):
+        self.build = build
+        cache = open(os.path.join(build, "CMakeCache.txt")).read()
+        self.ctest = re.search(r"^CMAKE_CTEST_COMMAND:\w+=(.*)$", cache, re.M)[1]
+        self.rules = tomllib.load(open(os.path.join(ROOT, "tests/levels.toml"), "rb"))
+        self.areas = self.rules["area"]
+        for name, a in self.areas.items():
+            for u in a.get("under", []):
+                if u not in self.areas:
+                    die(f"levels.toml: area {name}: no area '{u}'")
+        self.load()
+
+    def load(self):
+        j = json.loads(out([self.ctest, "--show-only=json-v1"], cwd=self.build))
+        self.tests = {}
+        for t in j["tests"]:
+            p = {x["name"]: x["value"] for x in t.get("properties", [])}
+            self.tests[t["name"]] = Test(t["name"], t.get("command", []), p.get("LABELS", []), p.get("DISABLED", False))
+        exe = os.path.join(self.build, UNIT)
+        if os.path.exists(exe):
+            for c in json.loads(out([exe, "--list-tests", "--reporter", "json"]))["listings"]["tests"]:
+                t = self.tests.get("unit." + c["name"])
+                if t:
+                    t.source = os.path.relpath(c["source-location"]["filename"], ROOT)
+        self.cost = {}
+        try:
+            for line in open(os.path.join(self.build, "Testing/Temporary/CTestCostData.txt")):
+                if line.startswith("---"):
+                    break
+                name, _, cost = line.rstrip("\n").rsplit(" ", 2)
+                self.cost[name] = float(cost)
+        except (FileNotFoundError, ValueError):
+            pass
+        for name, a in self.areas.items():
+            for t in self.matching(a["tests"]):
+                t.areas.add(name)
+
+    def matching(self, patterns):
+        r = []
+        for p in patterns:
+            if p.startswith("label:"):
+                r += [t for t in self.tests.values() if p[6:] in t.labels]
+            elif p.startswith("unit:"):
+                g = f"tests/unit/{p[5:]}_test.cpp"
+                r += [t for t in self.tests.values() if t.source and fnmatch.fnmatchcase(t.source, g)]
+            else:
+                r += [t for t in self.tests.values() if re.search(p, t.name)]
+        return r
+
+    def area_of(self, path):
+        """The area whose path claims a source (the longest), "" for a neutral one, None for none."""
+        best, area = -1, None
+        for name, prefixes in [("", self.rules["neutral"])] + [(n, a["src"]) for n, a in self.areas.items()]:
+            for p in prefixes:
+                if (path.startswith(p) if p.endswith("/") else path == p) and len(p) > best:
+                    best, area = len(p), name
+        m = re.fullmatch(r"tests/unit/(\w+)_test\.cpp", path)
+        if m and best < len("tests/unit/"):
+            for name, a in self.areas.items():
+                if any(p.startswith("unit:") and fnmatch.fnmatchcase(m[1], p[5:]) for p in a["tests"]):
+                    return name
+        return area
+
+    def slow(self, t):
+        return self.cost.get(t.name, 0) > self.rules["slow"]
+
+
+def changed(since):
+    names = out(["git", "diff", "--name-only", "--no-renames", since], cwd=ROOT).split("\n")
+    names += out(["git", "ls-files", "--others", "--exclude-standard"], cwd=ROOT).split("\n")
+    return sorted({n for n in names if n})
+
+
+class Levels:
+    def __init__(self, suite, files, named):
+        self.suite, self.files, self.why = suite, files, []
+        tests = [t for t in suite.tests.values() if not t.disabled]
+        own = set()
+        if named:
+            own = {t.name for t in tests if re.search(named, t.name)}
+            if not own:
+                die(f"no test is named like '{named}'")
+        abspaths = [os.path.join(ROOT, f) for f in files if f.startswith(("tests/", "tools/", "examples/"))]
+        for t in tests:
+            if t.source in files:
+                own.add(t.name)
+            elif abspaths:
+                # A script or a case's directory in its command: not a directory above those.
+                for a in t.command:
+                    a = os.path.normpath(a) if a.startswith("/") else a
+                    if any(p == a or (p.startswith(a + "/") and a.count("/") >= ROOT.count("/") + 4) for p in abspaths):
+                        own.add(t.name)
+                        break
+        touched = set()
+        for f in files:
+            a = suite.area_of(f)
+            if a is None:
+                self.why.append(f"{f}: no area claims it, so it touches all")
+                touched |= set(suite.areas)
+            elif a:
+                touched.add(a)
+        above, todo = set(), list(touched)
+        while todo:
+            for u in suite.areas[todo.pop()].get("under", []):
+                if u not in touched and u not in above:
+                    above.add(u)
+                    todo.append(u)
+        self.touched, self.above = touched, above
+        gates = {t.name for t in suite.matching(suite.rules["gates"])}
+        last = {t.name for t in suite.matching(suite.rules["last"])} - gates
+        self.level = {}
+        for t in tests:
+            if t.name in own:
+                n = 0
+            elif t.name in gates:
+                n = 1
+            elif suite.slow(t):
+                n = 3
+            elif t.areas & touched:
+                n = 1
+            elif t.name in last:
+                n = 3
+            elif t.areas & above:
+                n = 2
+            else:
+                n = 3
+            self.level[t.name] = n
+
+    def names(self, n):
+        return [t for t, m in self.level.items() if m == n]
+
+
+def busy(build):
+    for p in os.listdir("/proc"):
+        if p.isdigit():
+            try:
+                comm = open(f"/proc/{p}/comm").read().strip()
+                if comm in ("ninja", "ctest") and os.path.realpath(f"/proc/{p}/cwd") == os.path.realpath(build):
+                    return f"{comm} (pid {p})"
+            except OSError:
+                pass
+    return None
+
+
+def offspring():
+    """The processes under this one, those reparented to it too (main: a subreaper)."""
+    under = collections.defaultdict(list)
+    for p in os.listdir("/proc"):
+        if p.isdigit():
+            try:
+                under[int(open(f"/proc/{p}/stat").read().rsplit(")", 1)[1].split()[1])].append(int(p))
+            except OSError:
+                pass
+    found, todo = [], [os.getpid()]
+    while todo:
+        kids = under[todo.pop()]
+        found += kids
+        todo += kids
+    return found
+
+
+def tool(cmd, cwd):
+    """A command that an interrupted mt takes along with all it started: neither a
+    build nor a test's servers, daemons of their own included, outlive it."""
+    p = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    done = threading.Event()
+
+    def reap():   # the orphans are this process's now: a test may wait for one to be gone
+        while not done.wait(0.02):
+            try:
+                while (c := os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOWAIT | os.WNOHANG)) and c.si_pid != p.pid:
+                    os.waitpid(c.si_pid, 0)
+            except ChildProcessError:
+                pass
+
+    reaper = threading.Thread(target=reap, daemon=True)
+    reaper.start()
+    try:
+        o, e = p.communicate()
+        return subprocess.CompletedProcess(cmd, p.returncode, o, e)
+    except BaseException:
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGKILL):   # INT: PostgreSQL's fast shutdown
+            for p in offspring():
+                try:
+                    os.kill(p, sig)
+                except ProcessLookupError:
+                    pass
+            time.sleep(1)
+        raise
+    finally:
+        done.set()
+        reaper.join()
+
+
+def ninja(suite, targets):
+    r = tool(["ninja"] + targets, suite.build)
+    if r.returncode:
+        errors = [l for l in r.stdout.split("\n") if re.search(r"error|FAILED|undefined reference", l, re.I)]
+        print("\n".join(x[:300] for x in errors[:40]) or r.stdout[-2000:])
+        die("the build failed; no test was run")
+
+
+def build_for(suite, names):
+    targets = set()
+    for line in out(["ninja", "-t", "targets", "all"], cwd=suite.build).split("\n"):
+        targets.add(line.rsplit(": ", 1)[0])
+    want = set()
+    for n in names:
+        for a in suite.tests[n].command:
+            for x in re.findall(re.escape(suite.build) + r"/([^\s;|=,:]+)", a):
+                if x in targets:
+                    want.add(x)
+    if want:
+        print(f"mt: building {len(want)} targets", flush=True)
+        ninja(suite, sorted(want))
+
+
+def known():
+    r = {}
+    for line in open(os.path.join(ROOT, "tests/known-failures.txt")):
+        if line.strip() and not line.startswith("#"):
+            name, _, why = line.rstrip("\n").partition("\t")
+            r[name] = why
+    return r
+
+
+def run(suite, names, jobs, title):
+    """Runs the tests; their new failures."""
+    if not names:
+        print(f"{title}: no tests")
+        return []
+    tmp = os.path.join(suite.build, "Testing", "mt")
+    os.makedirs(tmp, exist_ok=True)
+    lst, xml = os.path.join(tmp, "tests.txt"), os.path.join(tmp, "results.xml")
+    if os.path.exists(xml):
+        os.unlink(xml)
+    with open(lst, "w") as f:
+        f.write("\n".join(names) + "\n")
+    t0 = time.time()
+    r = tool([suite.ctest, "--tests-from-file", lst, "-j", str(jobs), "--timeout", "900", "--output-junit", xml,
+                "--test-output-size-failed", "20000"], suite.build)
+    if not os.path.exists(xml):
+        print(r.stdout[-2000:], r.stderr[-2000:])
+        die("ctest gave no results")
+    bad, ran, skipped, text = [], set(), [], {}
+    for c in ET.parse(xml).getroot().iter("testcase"):
+        name, st = c.get("name"), c.get("status")
+        ran.add(name)
+        if st == "fail":
+            bad.append(name)
+            text[name] = (c.findtext("system-out") or "").strip()
+        elif st != "run":
+            skipped.append(name)
+    bad += [n for n in names if n not in ran]
+    kn = known()
+    new = [n for n in bad if n not in kn]
+    print(f"{title}: {len(names)} tests in {time.time() - t0:.0f} s: "
+          + (f"{len(new)} NEW FAILURES" if new else "green")
+          + (f", {len(bad) - len(new)} known failures" if len(bad) > len(new) else "")
+          + (f", {len(skipped)} skipped" if skipped else ""), flush=True)
+    for n in new[:20]:
+        print(f"\n---- {n}\n" + "\n".join(text.get(n, "it did not run").split("\n")[-25:]))
+    for n in names:
+        if n in kn and n not in bad and n not in skipped:
+            print(f"  passes again, take it out of tests/known-failures.txt: {n}")
+    with open(os.path.join(tmp, "failed.txt"), "w") as f:
+        f.write("".join(n + "\n" for n in new))
+    return new
+
+
+def check(suite):
+    bad = []
+    known_tests = suite.rules["last"] + suite.rules["gates"]
+    placed = {t.name for t in suite.matching(known_tests)}
+    unit_built = os.path.exists(os.path.join(suite.build, UNIT))
+    for t in suite.tests.values():
+        if t.areas or t.name in placed or t.disabled:
+            continue
+        if t.name.startswith("unit.") and not (unit_built and t.source):
+            continue
+        bad.append(f"test '{t.name}' ({t.source or ', '.join(t.labels) or 'no label'}) is in no area")
+    for f in out(["git", "ls-files", "*.cpp", "*.hpp", "*.logos", "*.peg", "*.py"], cwd=ROOT).split("\n"):
+        if f and suite.area_of(f) is None and not f.startswith(("tests/", "scripts/", "cmake/", "examples/", "spikes/")):
+            bad.append(f"source '{f}' is in no area")
+    everything = set(suite.tests)
+    for n in known():
+        if n not in everything:
+            bad.append(f"known-failures.txt: no test '{n}'")
+    for name, a in suite.areas.items():
+        for p in a["src"]:
+            if not os.path.exists(os.path.join(ROOT, p)):
+                bad.append(f"area {name}: there is no {p}")
+    for b in bad[:60]:
+        print("mt check:", b)
+    print(f"mt check: {len(suite.tests)} tests, {len(suite.areas)} areas, {len(bad)} faults")
+    return 1 if bad else 0
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("op", choices=["levels", "run", "list", "check"])
+    ap.add_argument("level", nargs="?", type=int, choices=[0, 1, 2, 3])
+    ap.add_argument("--since", default="HEAD")
+    ap.add_argument("-k", dest="named")
+    ap.add_argument("--only", action="store_true")
+    ap.add_argument("--failed", action="store_true")
+    ap.add_argument("--no-build", action="store_true")
+    ap.add_argument("-j", type=int, default=20)
+    ap.add_argument("--build", default=os.path.join(ROOT, "build/dev"))
+    a = ap.parse_args()
+    a.build = os.path.realpath(a.build)
+    ctypes.CDLL(None).prctl(36, 1, 0, 0, 0)   # PR_SET_CHILD_SUBREAPER
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    suite = Suite(a.build)
+    if a.op == "check":
+        return check(suite)
+
+    def levels():
+        return Levels(suite, changed(a.since), a.named)
+
+    if a.op == "list":
+        print("\n".join(sorted(levels().names(1 if a.level is None else a.level))))
+        return 0
+    if a.op == "levels":
+        lv = levels()
+        for w in lv.why:
+            print(w)
+        print(f"{len(lv.files)} files changed; areas touched: {', '.join(sorted(lv.touched)) or 'none'}; "
+              f"above them: {', '.join(sorted(lv.above)) or 'none'}")
+        for n in range(4):
+            names = lv.names(n)
+            print(f"  L{n}  {len(names):5} tests  {sum(suite.cost.get(x, 0) for x in names):7.0f} s of processor")
+        return 0
+
+    with open(os.path.join(a.build, ".mt.lock"), "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            die("another mt runs on this build directory")
+        if who := busy(a.build):
+            die(f"{who} runs in {a.build}: wait for it")
+        if not a.no_build:
+            ninja(suite, ["build.ninja"])   # CMake again if its lists changed: new tests
+            suite.load()
+        if a.failed or (a.named and a.level is None):
+            def names():
+                if a.named:
+                    return [t.name for t in suite.tests.values() if re.search(a.named, t.name) and not t.disabled]
+                with open(os.path.join(a.build, "Testing/mt/failed.txt")) as f:
+                    return [l for l in f.read().split("\n") if l]
+            if not a.no_build:
+                build_for(suite, names())
+                suite.load()
+            return 1 if run(suite, names(), a.j, "named") else 0
+        top = 1 if a.level is None else a.level
+        for n in ([top] if a.only else range(top + 1)):
+            if not a.no_build:
+                build_for(suite, levels().names(n))
+                suite.load()   # the cases the build brought
+            if run(suite, levels().names(n), a.j, f"L{n}"):
+                return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
