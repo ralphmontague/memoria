@@ -992,6 +992,34 @@ public:
     }
 
 
+    // The rows [row_at, row_at + size) of a SUM buffer of fixed-size values
+    // written in place, and the index of their spans on: no size changes, so
+    // nothing is prepared.
+    template <typename AccessorFn>
+    void rewrite_rows(size_t row_at, size_t size, AccessorFn&& elements)
+    {
+        static_assert(DataTypeSize == PackedDataTypeSize::FIXED && Ordering == DTOrdering::SUM,
+                      "rewrite_rows() is for sums of fixed-size values");
+        MEMORIA_ASSERT(row_at + size, <=, this->size());
+
+        for (size_t column = 0; column < Columns; column++)
+        {
+            for (size_t row = 0; row < size; row++)
+            {
+                auto elem = elements(column, row);
+                auto data = DataTypeTraits<DataType>::describe_data(&elem);
+
+                for_each_dimension([&](auto dim_idx){
+                    data_->template dimension<dim_idx>(column).copy_from(
+                        row_at + row, std::get<dim_idx>(data)
+                    );
+                });
+            }
+        }
+
+        reindex_sum(row_at);
+    }
+
     template <typename AccessorFn>
     PkdUpdateStatus prepare_update(size_t row_at, size_t size, UpdateState& update_state, AccessorFn&& fn) const {
         return detail::PkdDTBufDataSizeTypeDispatcher<MyType, DataTypeSize, Ordering>::

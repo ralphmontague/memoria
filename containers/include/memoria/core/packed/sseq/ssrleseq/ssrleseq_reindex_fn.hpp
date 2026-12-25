@@ -87,8 +87,11 @@ public:
     // The code units before `from_unit` are as they were when the index was
     // built last: the rows of the blocks before the one holding `from_unit`
     // are kept, the blocks from it on are decoded. (Runs do not cross a
-    // block's boundary: a block starts with a run.)
-    void rebuild_index(Seq& seq, size_t from_unit = 0) noexcept
+    // block's boundary: a block starts with a run.) So are the code units from
+    // `to_unit` on, when it is given: the blocks after its own keep their rows
+    // too. An index of as many rows as there are blocks is written in place
+    // (docs/packed-performance.md, 5.24).
+    void rebuild_index(Seq& seq, size_t from_unit = 0, size_t to_unit = 0) noexcept
     {
         const size_t code_units = seq.data()->metadata()->code_units();
 
@@ -104,8 +107,15 @@ public:
             sizes.reserve(blocks);
             sums.reserve(blocks);
 
+            const bool in_place = seq.data()->has_index() && seq.size_index().size() == blocks;
+            // The block after the last one decoded.
+            const size_t to_block = in_place && to_unit ? div_up(to_unit, AtomsPerBlock) : blocks;
+
             size_t kept = 0;
-            if (from_unit >= AtomsPerBlock && seq.data()->has_index())
+            if (in_place) {
+                kept = from_unit / AtomsPerBlock;
+            }
+            else if (from_unit >= AtomsPerBlock && seq.data()->has_index())
             {
                 auto size_index = seq.size_index();
                 auto sum_index  = seq.sum_index();
@@ -132,7 +142,8 @@ public:
                 next_block_start_idx += AtomsPerBlock;
             };
 
-            for (auto ii = seq.iterator(kept * AtomsPerBlock); !ii.is_eos();)
+            const size_t to_atom = to_block * AtomsPerBlock;
+            for (auto ii = seq.iterator(kept * AtomsPerBlock); !ii.is_eos() && ii.idx() < to_atom;)
             {
                 auto run = ii.get();
 
@@ -162,6 +173,17 @@ public:
 
             if (block_runs) {
                 push_block();
+            }
+
+            if (in_place)
+            {
+                MEMORIA_ASSERT(kept + sizes.size(), ==, to_block);
+                seq.size_index().rewrite_rows(kept, sizes.size(), [&](size_t, size_t row){
+                    return sizes[row];
+                });
+                return seq.sum_index().rewrite_rows(kept, sums.size(), [&](size_t column, size_t row){
+                    return sums[row][column];
+                });
             }
 
             seq.data()->createIndex(sizes.size());

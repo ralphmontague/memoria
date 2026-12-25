@@ -755,23 +755,22 @@ public:
 
 
 
-    // The runs from `unit_start` on with symbols [start, end) replaced by
-    // `runs` (an insert: start == end; a remove: no runs). The code units
-    // before `unit_start`, the start of the run that holds the symbol before
-    // `start`, stay as they are: only the runs from it on are decoded, and the
-    // result is written from it (as split_to() does). From the run before the
-    // place, not from the place: what comes in or is left can join that run,
-    // an append at the end too.
+    // Symbols [start, end) replaced by `runs` (an insert: start == end; a
+    // remove: no runs). The code units before `unit_start`, the start of the
+    // run that holds the symbol before `start`, stay as they are; from the run
+    // before the place, not from the place: what comes in or is left can join
+    // that run, an append at the end too. The units from `unit_end` on stay
+    // too, when the edit met the old layout (docs/packed-performance.md,
+    // 5.24), else it is 0: `runs` go to the end.
     struct TailEdit {
         std::vector<SymbolsRunT> runs;
-        size_t unit_start;
+        size_t unit_start{};
+        size_t unit_end{};
+        size_t new_code_units{};
     };
 
     struct InsertStepUS: PkdStructUpdateStepBase<MyType> {
-        // The runs from code unit `unit_start` on; the units before it stay.
-        std::vector<SymbolsRunT> runs;
-        size_t unit_start{};
-        size_t new_code_units;
+        TailEdit edit;
         SeqSizeT size;
     };
 
@@ -791,20 +790,15 @@ public:
     {
         InsertStepUS* step = update_state.template make_new<InsertStepUS>();
 
-        step->runs = std::move(edit.runs);
-        step->unit_start = edit.unit_start;
-        step->new_code_units = RunTraits::compute_size(step->runs, edit.unit_start);
+        step->edit = std::move(edit);
         step->size = size;
 
-        size_t required_block_size = PkdStruct::compute_block_size(step->new_code_units * sizeof(CodeUnitT));
-        size_t existing_block_size = data_->block_size();
-
-        return update_state.allocator_state()->inc_allocated(existing_block_size, required_block_size);
+        return reserve_edit(step->edit, update_state);
     }
 
     size_t get_code_units_num(const UpdateState& update_state) const {
         const InsertStepUS* step = update_state.template step<InsertStepUS>();
-        return step->new_code_units;
+        return step->edit.new_code_units;
     }
 
 
@@ -812,16 +806,10 @@ public:
     {
         InsertStepUS* step = update_state.template step<InsertStepUS>();
 
-        data_->resize_block(PkdStruct::SYMBOLS, step->new_code_units * sizeof(CodeUnitT));
+        write_edit(step->edit);
+        data_->metadata()->add_size(step->size);
 
-        Span<CodeUnitT> atoms = data_->symbols_block();
-        RunTraits::write_segments_to(step->runs, atoms, step->unit_start);
-
-        Metadata* meta = data_->metadata();
-        meta->set_code_units(step->new_code_units);
-        meta->add_size(step->size);
-
-        rebuild_index(step->unit_start);
+        rebuild_index(step->edit.unit_start, step->edit.unit_end);
     }
 
 
@@ -834,15 +822,10 @@ public:
 
         InsertStepUS* step = update_state.template make_new<InsertStepUS>();
 
-        step->runs = std::move(edit.runs);
-        step->unit_start = edit.unit_start;
-        step->new_code_units = RunTraits::compute_size(step->runs, edit.unit_start);
+        step->edit = std::move(edit);
         step->size = SeqSizeT{};
 
-        size_t required_block_size = PkdStruct::compute_block_size(step->new_code_units * sizeof(CodeUnitT));
-        size_t existing_block_size = data_->block_size();
-
-        return update_state.allocator_state()->inc_allocated(existing_block_size, required_block_size);
+        return reserve_edit(step->edit, update_state);
     }
 
 
@@ -854,10 +837,7 @@ public:
 
 
     struct RemoveStepUS: PkdStructUpdateStepBase<MyType> {
-        // The runs from code unit `unit_start` on; the units before it stay.
-        std::vector<SymbolsRunT> runs;
-        size_t unit_start{};
-        size_t new_code_units;
+        TailEdit edit;
         SeqSizeT size;
     };
 
@@ -876,16 +856,10 @@ public:
 
             RemoveStepUS* step = update_state.template make_new<RemoveStepUS>();
 
-            step->runs = std::move(edit.runs);
-            step->unit_start = edit.unit_start;
-            step->new_code_units = RunTraits::compute_size(step->runs, edit.unit_start);
-
-            size_t required_block_size = PkdStruct::compute_block_size(step->new_code_units * sizeof(CodeUnitT));
-            size_t existing_block_size = data_->block_size();
-
+            step->edit = std::move(edit);
             step->size = end - start;
 
-            return update_state.allocator_state()->inc_allocated(existing_block_size, required_block_size);
+            return reserve_edit(step->edit, update_state);
         }
 
         return PkdUpdateStatus::SUCCESS;
@@ -899,15 +873,10 @@ public:
 
         if (step)
         {
-            data_->resize_block(PkdStruct::SYMBOLS, step->new_code_units * sizeof(CodeUnitT));
-
-            Span<CodeUnitT> atoms = data_->symbols_block();
-            RunTraits::write_segments_to(step->runs, atoms, step->unit_start);
-
-            meta->set_code_units(step->new_code_units);
+            write_edit(step->edit);
             meta->sub_size(step->size);
 
-            return rebuild_index(step->unit_start);
+            return rebuild_index(step->edit.unit_start, step->edit.unit_end);
         }
     }
 
@@ -1563,94 +1532,159 @@ private:
         });
     }
 
-    // edit_tail() with the new runs appended by `append_runs(vector&)`. The
-    // decoded tail is cut in place: the part before `start` stays in the
-    // vector the result is built in, only the part after it is kept aside.
-    // An insert at a leaf's end, the batch fill's case, keeps nothing aside;
-    // it made four vectors, and copied the runs twice
-    // (docs/packed-performance.md, 5.19).
+    // edit_tail() with the new runs appended by `append_runs(vector&)`, called
+    // once a try. From the run before the one that holds the symbol before
+    // `start`, as that one, cut or joined, can now merge with it; if that
+    // changed the run before, from one earlier still.
     template <typename AppendRuns>
     TailEdit edit_tail_by(SeqSizeT start, SeqSizeT end, AppendRuns&& append_runs) const
     {
-        size_t unit_start{};
-        SeqSizeT local_start = start;
+        // The run that holds a symbol: its unit, its first symbol.
+        size_t unit{};
+        SeqSizeT first{};
+        auto to_run_of = [&](SeqSizeT symbol) {
+            Location loc = find_run(symbol);
+            unit  = loc.unit_idx;
+            first = symbol - SeqSizeT{loc.local_symbol_idx};
+        };
+
         if (start) {
-            Location loc = find_run(start - SeqSizeT{1});
-            unit_start  = loc.unit_idx;
-            local_start = SeqSizeT{loc.local_symbol_idx} + SeqSizeT{1};
-        }
-
-        TailEdit edit{iterator(unit_start).as_vector(), unit_start};
-
-        // The runs after `local_start`, cut off the tail.
-        std::vector<SymbolsRunT> rest;
-        if (local_start == SeqSizeT{0}) {
-            rest = std::move(edit.runs);
-            edit.runs.clear();
-        }
-        else if (auto res = find_in_syms(to_const_span(edit.runs), local_start); res.run_idx < edit.runs.size())
-        {
-            auto s_res = edit.runs[res.run_idx].split(res.local_offset);
-            rest.reserve(edit.runs.size() - res.run_idx + 1);
-            append_all(rest, s_res.right.span());
-            append_all(rest, to_const_span(edit.runs).subspan(res.run_idx + 1));
-            edit.runs.resize(res.run_idx);
-            append_all(edit.runs, s_res.left.span());
-        }
-
-        append_runs(edit.runs);
-
-        if (end > start) {
-            std::vector<SymbolsRunT> removed;
-            std::vector<SymbolsRunT> right;
-            split_buffer(to_const_span(rest), removed, right, end - start);
-            append_all(edit.runs, to_const_span(right));
-        }
-        else {
-            append_all(edit.runs, to_const_span(rest));
-        }
-
-        compactify_runs(edit.runs);
-        return edit;
-    }
-
-    void split_buffer(
-            std::vector<SymbolsRunT>& left,
-            std::vector<SymbolsRunT>& right,
-            SeqSizeT pos) const
-    {
-        std::vector<SymbolsRunT> runs = iterator().as_vector();
-        return split_buffer(to_span(runs), left, right, pos);
-    }
-
-    void split_buffer(
-            Span<const SymbolsRunT> runs,
-            std::vector<SymbolsRunT>& left,
-            std::vector<SymbolsRunT>& right,
-            SeqSizeT pos) const
-    {
-        auto res = find_in_syms(runs, pos);
-
-        if (res.run_idx < runs.size())
-        {
-            auto s_res = runs[res.run_idx].split(res.local_offset);
-
-            append_all(left, runs.subspan(0, res.run_idx));
-            append_all(left, s_res.left.span());
-
-            append_all(right, s_res.right.span());
-
-            if (res.run_idx + 1 < runs.size()) {
-                append_all(right, runs.subspan(res.run_idx + 1));
+            to_run_of(start - SeqSizeT{1});
+            if (unit) {
+                to_run_of(first - SeqSizeT{1});
             }
         }
-        else {
-            for (size_t c = 0; c < runs.size(); c++) {
-                left.push_back(runs[c]);
+
+        while (true)
+        {
+            TailEdit edit;
+            edit.unit_start = unit;
+            if (edit_from(edit, start - first, end - first, append_runs) || !unit) {
+                return edit;
             }
+            to_run_of(first - SeqSizeT{1});
         }
     }
 
+    // `edit` from its `unit_start` on: `keep` symbols kept, the new runs, those
+    // from `keep` to `skip` left out, the rest, ended where the new layout
+    // meets the old one (docs/packed-performance.md, 5.24). Whether the first
+    // run is as it was: if not, it may merge with the one before it.
+    template <typename AppendRuns>
+    bool edit_from(TailEdit& edit, SeqSizeT keep, SeqSizeT skip, AppendRuns&& append_runs) const
+    {
+        std::vector<SymbolsRunT>& runs = edit.runs;
+
+        // compactify_runs()'s step; whether `run` joined the last one.
+        auto join = [&](const SymbolsRunT& run) {
+            if (runs.empty() || !runs.back().merge(run)) {
+                runs.push_back(run);
+                return false;
+            }
+            while (runs.size() > 1 && runs[runs.size() - 2].merge(runs.back())) {
+                runs.pop_back();
+            }
+            return true;
+        };
+
+        // The run at hand, none at the end; `at`: the symbols before it.
+        auto ii = iterator(edit.unit_start);
+        SeqSizeT at{};
+        SymbolsRunT run;
+        auto read = [&]() {
+            run = SymbolsRunT{};
+            while (!ii.is_eos()) {
+                run = ii.get();
+                if (run || !run.is_padding()) {
+                    break;
+                }
+                ii.next(run.run_length());
+                run = SymbolsRunT{};
+            }
+        };
+        auto advance = [&]() {
+            at += run.full_run_length();
+            ii.next();
+            read();
+        };
+
+        read();
+        const SymbolsRunT first = run;
+
+        for (; run && at + SeqSizeT{run.full_run_length()} <= keep; advance()) {
+            join(run);
+        }
+        if (at < keep) {
+            auto parts = run.split(static_cast<RunSizeT>(keep - at));
+            for (const SymbolsRunT& part: parts.left.span()) {
+                join(part);
+            }
+        }
+
+        append_runs(runs);
+        compactify_runs(runs);
+        while (!runs.empty() && !runs.back()) {
+            runs.pop_back();
+        }
+
+        while (run && at + SeqSizeT{run.full_run_length()} <= skip) {
+            advance();
+        }
+        if (at < skip) {
+            auto parts = run.split(static_cast<RunSizeT>(skip - at));
+            for (const SymbolsRunT& part: parts.right.span()) {
+                join(part);
+            }
+            advance();
+        }
+
+        // The runs after the edit. `laid`: the unit after the runs laid out,
+        // from the first that did not join on: neighbours are as they were.
+        bool joining = true;
+        size_t laid{};
+        for (; run; advance())
+        {
+            if (!joining) {
+                runs.push_back(run);
+                laid = RunTraits::compute_size(Span<const SymbolsRunT>(&run, 1), laid);
+            }
+            else if (!join(run)) {
+                joining = false;
+                laid = RunTraits::compute_size(to_const_span(runs), edit.unit_start);
+            }
+
+            // Its end where it was, so itself (a run's units are its own).
+            if (!joining && laid == ii.idx() + run.size_in_units()) {
+                edit.unit_end = laid;
+                edit.new_code_units = data_->metadata()->code_units();
+                return !runs.empty() && runs.front() == first;
+            }
+        }
+
+        edit.new_code_units = joining ? RunTraits::compute_size(to_const_span(runs), edit.unit_start) : laid;
+        return !runs.empty() && runs.front() == first;
+    }
+
+    PkdUpdateStatus reserve_edit(const TailEdit& edit, UpdateState& update_state) const
+    {
+        size_t required_block_size = PkdStruct::compute_block_size(edit.new_code_units * sizeof(CodeUnitT));
+        size_t existing_block_size = data_->block_size();
+
+        return update_state.allocator_state()->inc_allocated(existing_block_size, required_block_size);
+    }
+
+    void write_edit(const TailEdit& edit)
+    {
+        data_->resize_block(PkdStruct::SYMBOLS, edit.new_code_units * sizeof(CodeUnitT));
+
+        Span<CodeUnitT> atoms = data_->symbols_block();
+        if (edit.unit_end) {
+            atoms = atoms.first(edit.unit_end);
+        }
+        RunTraits::write_segments_to(to_const_span(edit.runs), atoms, edit.unit_start);
+
+        data_->metadata()->set_code_units(edit.new_code_units);
+    }
 
     MMA_PKD_OOM_SAFE
     void do_reindex(
@@ -1663,38 +1697,15 @@ private:
     }
 
     // The indexes from the code units as they are (their number is right);
-    // the units before `from_unit` have not changed since the last one.
+    // the units before `from_unit`, and from `to_unit` on (0: none), have not
+    // changed since the last one.
     MMA_PKD_OOM_SAFE
-    void rebuild_index(size_t from_unit = 0)
+    void rebuild_index(size_t from_unit = 0, size_t to_unit = 0)
     {
         ssrleseq::ReindexFn<MyType> reindex_fn;
-        return reindex_fn.rebuild_index(*this, from_unit);
+        return reindex_fn.rebuild_index(*this, from_unit, to_unit);
     }
 
-
-    struct FindInSymsResult {
-        size_t run_idx;
-        RunSizeT local_offset;
-        SeqSizeT offset;
-    };
-
-    FindInSymsResult find_in_syms(Span<const SymbolsRunT> runs, SeqSizeT pos) const
-    {
-        SeqSizeT offset{};
-        size_t c;
-        for (c = 0; c < runs.size(); c++)
-        {
-            SeqSizeT len = runs[c].full_run_length();
-            if (pos < offset + len) {
-                break;
-            }
-            else {
-                offset += len;
-            }
-        }
-
-        return FindInSymsResult{c, (RunSizeT)(pos - offset), offset};
-    }
 
     Iterator do_access(SeqSizeT pos, RunSizeT& offset) const
     {

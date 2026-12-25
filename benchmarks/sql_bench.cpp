@@ -521,6 +521,39 @@ int main(int argc, char** argv)
         db->set_plan_cache(32);
         fmt::print("{:<10} {:8.1f} ns/prepare\n", name, best / PREPARES);
     }
+    // One row a statement by its key, 1000 statements over the table, each a commit
+    // (docs/packed-performance.md, 5.24, 5.25): a value of the same length, a longer one (by
+    // more than a row's padding to 8 bytes), the row taken out.
+    const std::pair<std::string, std::string> rows_by_key[] = {
+        {"row-update", "UPDATE a SET v = v + 1 WHERE id = $1"},
+        {"row-grow", "UPDATE a SET s = s || 'nine more ' WHERE id = $1"},
+        {"row-delete", "DELETE FROM a WHERE id = $1"},
+    };
+    for (const auto& [name, sql]: rows_by_key) {
+        if (name != only) continue;
+        auto st = db->prepare(sql);
+        if (!st) {
+            fmt::print(stderr, "{}: {}\n", name, to_string(st.error()));
+            return 1;
+        }
+        auto each = [&](int64_t from, int64_t times) {
+            int64_t changed = 0;
+            for (int64_t i = 0; i < times; i++) {
+                st->reset();
+                check(st->bind(1, Value::of_int(TypeId::int4, 1 + (from + i * 7919) % int64_t(n))));
+                (void)q_run(*st);
+                changed += st->changes();
+            }
+            return changed;
+        };
+        (void)each(int64_t(n / 2), 10);
+        PerfControl perf;
+        perf.enable();
+        const int64_t changed = each(0, 1000);
+        perf.disable();
+        fmt::print("{} {} changed\n", name, changed);
+        return 0;
+    }
     std::string source;
     size_t at = 0;
     size_t sunk = 0;

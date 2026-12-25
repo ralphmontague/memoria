@@ -1069,6 +1069,60 @@ to 240 K: 0.4 instructions a value (79.5 → 79.2). The rest of the probe is unc
 the next leaf's path is the child's fetch from the store (`ctr_get_node_child_into`, 40 K)
 and the iterator's path copy (33 K).
 
+### 5.24. An SSRLE edit in the middle ends where the layouts meet
+
+Status: built, 2026-12-25.
+
+An UPDATE of one row by its key (`sql_bench row-update`) is an upsert of a multimap's entry:
+the new one inserted after the old, the old removed. 58 % of the statement's instructions
+are the upsert and 42 % its two edits of the leaf's structure stream: each decodes the runs
+from the place to the leaf's end, compacts them, writes them again and rebuilds the index
+from the place's block (5.1 - 5.3), whatever little has changed.
+
+**The layout is greedy**: a run goes at the next code unit, or at the next segment (64 bytes)
+when it does not fit the rest of this one. So where a run lies says where all runs after it
+lie. If a run after the edit comes to lie where it lay, the units from there on are the same,
+and the edit is over. A segment's padding takes up a small shift, and an edit that changes no
+unit count meets at once.
+
+`edit_tail_by(start, end, append_runs)`:
+
+1. The edit begins at the run before the one that holds the symbol before `start`. That one is
+   cut at `start`; the new runs are appended and compacted; the runs up to `end` are passed
+   over, the rest of the one `end` cuts is joined. If the first run came out changed, the
+   edit begins again one run earlier (seldom).
+2. Each run after them is joined by a merge while merges succeed. From the first that does
+   not merge the runs are as they were: neighbours that did not merge before do not now, so
+   none is tried.
+3. The runs are laid out as they come. At the first unmerged run whose unit is its old one the
+   edit ends: `unit_end` is the unit after it, the sequence's units are as many as before.
+
+The commit writes the units `[unit_start, unit_end)`; the index's rows are made again for
+the blocks they lie in, in place when the index has as many rows as before.
+
+The run before is new here. An edit began at the run it cut, which could then merge with the
+one before it and was not tried: such a pair stayed until an edit further left compacted the
+whole tail. An edit that stops early would leave it for good, so it is not made.
+
+**Laws**: the units are those of the whole sequence compacted and laid out from its start, the
+symbols the model's, the index what `check()` counts. A cut leaf (`split_to`) may hold
+neighbours that merge; they stay so until an edit reaches them.
+
+**Costs** (`scripts/perf-probe.sh`, M instructions; 1000 one-row statements for `row-*`, 50 000
+rows for `update`, 100 000 for the inserts):
+
+| probe | before | after | |
+|---|---|---|---|
+| row-update | 527.5 | 467.3 | -11.4 % |
+| row-delete | 351.7 | 319.8 | -9.1 % |
+| update | 13 398.8 | 10 341.2 | -22.8 % |
+| insert | 1 099.5 | 1 100.1 | +0.1 % |
+| plain-insert | 375.5 | 378.0 | +0.7 % |
+
+`packed_bench`, ns an edit: `ssrle<4>` fill 10 871 to 3 024; `ssrle<2>` geo1 in the middle 6 754
+to 1 819, at the end 1 085 to 994, 16 symbols in the middle 458 to 240; geo64 in the middle 527
+to 151; the others the same.
+
 ## 6. Steps
 
 - P1. The benchmark and the baseline: `packed_bench` extended (section 1); profiles; the
