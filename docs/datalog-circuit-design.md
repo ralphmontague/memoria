@@ -1,0 +1,159 @@
+# The circuit: a network of rules kept as rows
+
+**Status:** draft, 2026-12-25. Step K2 of [datalog-reasoning-design.md](datalog-reasoning-design.md)
+(D1, D2, D6), in detail; K3 follows from it almost for free. Below it is
+[flow-design.md](flow-design.md): batches, nodes, arrangements.
+
+## 1. The idea
+
+D2 made rules rows of their shape's parameter table, and left the shapes themselves as code: a
+chain of nodes each. K0a measured what that leaves: a step pays about 2,300 instructions for
+every shape there is. Here **the whole network is rows**. What is code is a *pattern*, the way one
+literal is read, and there are few of them however many rules and shapes there are.
+
+RETE's parts and their places:
+
+| RETE | Here |
+|---|---|
+| a beta node: a prefix of conditions, constants included | a number, `b` |
+| the network's edges | rows of `net`: (pattern, b, constants, b') |
+| a token: a partial match at a node | a row (b, the variables' values) |
+| a beta memory | the rows of one `b` in the arrangement of tokens |
+| an alpha memory | the facts of a relation arranged by a pattern's columns |
+
+So rules added or removed, of a known shape or a new one, are changes of `net`; and one join
+finds the partial matches of *all* rules that wait for a fact.
+
+## 2. Patterns
+
+A rule's body is put in an order (section 6) and its literals become patterns. A pattern says for
+each column of the relation what it is:
+
+| Column | |
+|---|---|
+| **key** | equal to a variable bound before: its place in the token |
+| **constant** | equal to a constant of the rule: its place among the edge's constants |
+| **new** | binds a variable: the token grows by it |
+| **same** | equal to an earlier column of this literal |
+| **any** | `_` |
+
+`takes(x, "aspirin")` as a first literal and `takes(y, "codeine")` in another rule are one
+pattern: (new, constant). There are at most a few for each relation, whatever the rules.
+
+| Kind | What a token at `b` does |
+|---|---|
+| match | meets the facts equal in the key and the constants; each gives a token at b' |
+| absent | goes to b' if there is no such fact |
+| test | goes to b' if a condition on its values and the edge's constants holds |
+| let | goes to b' with one more value, computed |
+| head | gives a row of the head's relation; the edge's b' is the rule's number |
+
+A token holds every variable bound so far, dead ones too, so a prefix is shared by rules whose
+later conditions differ, as in RETE.
+
+## 3. State
+
+All of it is arrangements of words; `n` is a number of columns, so tables of one kind but other
+widths are apart.
+
+| Table | Rows | Read by |
+|---|---|---|
+| facts of R, for each order asked for | key, constants, the rest | tokens that come |
+| counts of R (derived) | the row; its weight the number of derivations | what makes R a set |
+| tokens | b, values | a new edge from b; `sys`; explanations |
+| waiting, for each (R, key columns, width) | key, pattern, b, the other values | facts that come |
+| net | pattern, b, constants, b' | matches found by the key |
+| net by constants | pattern, constants, b, b' | facts for patterns without a key |
+| kids | b, pattern | tokens that come |
+
+A token is stored once in `tokens` and once in `waiting` for each *pattern* among its node's
+children, not for each child: a thousand rules that continue one prefix with `takes(x, c)` and other
+constants make it wait once.
+
+## 4. A step
+
+Relations are taken in the order of their strata, and only those that have changes, from a queue.
+
+**Rules first.** An edge (p, b, c, b') that comes or goes: the tokens at b (from `tokens`) meet the
+facts by the key and c; the results are changes of tokens at b'. A prefix's first pattern is a
+change of `kids`, and its tokens go to `waiting`. This uses the state before the step.
+
+**Then each relation R**, when all that derives it is done:
+1. Its changes of counts give its changes as a set, ΔR: a row whose count leaves or reaches 0.
+2. For each `waiting` of R that has rows: ΔR ⋈ waiting by the key, then ⋈ net by (pattern, b,
+   constants): changes of tokens. `waiting` is as it was before the step.
+3. ΔR goes into R's arrangements.
+4. The changes of tokens that wait for R, held until now, meet the new R by the key, then net.
+   They go into `waiting`. New ones that wait for R again (a relation read twice) follow, until
+   there are none.
+
+**A match is counted once**: old tokens with the changed facts, changed tokens with the new
+facts, `T·ΔR + ΔT·R'`; the edges before both, `T·Δnet·R`. The sum is `T'·net'·R' − T·net·R`. No order
+among the tokens is needed, only that a relation is complete before it is read. The rows of one
+`waiting` may be of any depth of any rules, for that reason.
+
+A changed token goes through `kids` to its patterns: a test, a let and a head at once, a match and
+an absence when their relation is complete.
+
+**Absent**: `T·net − T·net·D`, D the set of the relation's rows cut to the key's and constants' columns,
+kept by counts. Where a fact is there the two cancel.
+
+**The other way round.** By the key first, a fact meets the tokens of its `x`, and the edges sort out
+the constants: the work is the partial matches about `x`, not the rules that name the constant.
+Without a key that is every token of the pattern, so the edges come first then: (pattern,
+constants) → b → its tokens. Between them the counts decide: both ways say how many rows they
+would meet before they meet them, and the less is taken. RETE has the second way alone.
+
+## 5. Aggregates
+
+`c = count : { body }` is a relation of its own: its groups (the variables shared with the rule)
+and its value, derived by a rule from the body and reduced. A rule with an aggregate becomes two:
+one that matches the group's row, and for `count` and `sum` one for the absence of it, with 0.
+
+A group that a step touches is reduced again from its rows if the value cannot be taken away
+(min, max; a float's sum, in the values' order, D6); count and an integer's sum add the change.
+
+## 6. The order of a body
+
+The next literal is one that can be decided at once (a test, a let, an absence whose variables are
+bound), else the match with the most columns known, constants and bound variables; among
+equals, as written. It depends on the rule's shape only, so equal prefixes stay equal and are
+shared. Sizes come in when a shape is planned again (D2), which K3 brings.
+
+## 7. What it costs, and why it is not weaker than RETE
+
+- An event looks into each `waiting` and each arrangement of its relation: a number that depends
+  on the patterns, not on rules or shapes. The rest of its work is partial matches of its `x`, or
+  edges of its constant, whichever are fewer.
+- RETE's right activation visits every node under the constant's alpha memory, with unlinking
+  those whose left memory is not empty. That is the second way of section 4, and the cost here is
+  never more, to the logarithm of the runs.
+- RETE's left activation visits every child of the node. Here a token meets the facts of its `x`,
+  or its children, whichever are fewer.
+- Tokens are as many as RETE's, and stored a second time for each pattern that waits. This is
+  the price of finding them by the key across all rules.
+
+## 8. Laws, and how they are tested
+
+L1 to L4 of the main design. On random programs and random steps of facts and rules:
+- **C1.** After each step every relation, and every table of section 3, equals those of a new
+  circuit made from the program and the facts of that moment (L1, L7).
+- **C2.** A step and its reverse give the same tables back (L2).
+- **C3.** The rows put out by a match are as many as the new partial matches, counted by a plain
+  evaluation of the prefix (L3).
+- **C4.** An event among 1,000 shapes of 1,000 rules costs at most twice what it does among one of
+  ten (L4), in rows met and in instructions.
+- The corpus's programs without recursion give what Soufflé gives.
+
+## 9. Steps
+
+- **K2a.** Patterns from rules (`ee`'s analysed program), the tables, matches, tests of words, heads,
+  counts; rules in and out. C1 to C4 without negation. `rules_bench` with the circuit.
+- **K2b.** Absences.
+- **K2c.** Functors that need texts, lets; the corpus.
+- **K2d.** Aggregates.
+- **K2e.** The choice between the two ways for patterns with a key.
+
+The library is `dsl-engine/circuit` (`memoria::circuit`), on `flow` and `ee`, without the SQL engine.
+Recursion is K4; until then `DatalogEngine` runs as now, and a program the circuit does not take is
+refused with the place of the first rule that needs what is missing.

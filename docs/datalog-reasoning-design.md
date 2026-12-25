@@ -631,7 +631,8 @@ Each leaves the suite green, brings its part of `sys`, and states its costs.
    Built 2026-12-25 ([flow-design.md](flow-design.md)), `dsl-engine/flow`, apart from the DBMS and
    from Datalog. The graph's description comes with K2, the first to need it.
 3. **K2. The circuit without recursion**: shapes, memories, sharing, unlinking, negation,
-   aggregates. L1 to L4.
+   aggregates. L1 to L4. In detail: [datalog-circuit-design.md](datalog-circuit-design.md). It goes
+   further than D2: the network itself is rows, so a step does not pay for each shape either.
 4. **K3. A changing program**: rules in and out, strata, the checks before a rule. L7.
 5. **K4. Recursion.** `DatalogEngine::step` moves to the circuit; counting, continuation and
    recomputation are removed.
