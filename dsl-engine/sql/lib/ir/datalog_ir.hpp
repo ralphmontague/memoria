@@ -1107,8 +1107,9 @@ struct Item {
     explicit operator bool() const noexcept { return idl_v_.index() != 0; }
     /// The variant held; none when none is.
     std::optional<Kind> kind() const noexcept;
-    /// The variant held, if it is `T`.
-    template <typename T> const T* get_if() const noexcept { return std::get_if<T>(&idl_v_); }
+    /// The variant held, if it is `T`: a pointer into this sum, so not on a temporary one.
+    template <typename T> const T* get_if() const& noexcept { return std::get_if<T>(&idl_v_); }
+    template <typename T> const T* get_if() const&& = delete;  // get_if points into the sum: keep the sum in a variable
     /// The held variant's document (null when none is).
     ::logos::writ::TinyMapView idl_map() const noexcept;
     /// `o` read as the variant its code names, by that schema's `view`; none otherwise.
@@ -1162,8 +1163,9 @@ struct Qual {
     explicit operator bool() const noexcept { return idl_v_.index() != 0; }
     /// The variant held; none when none is.
     std::optional<Kind> kind() const noexcept;
-    /// The variant held, if it is `T`.
-    template <typename T> const T* get_if() const noexcept { return std::get_if<T>(&idl_v_); }
+    /// The variant held, if it is `T`: a pointer into this sum, so not on a temporary one.
+    template <typename T> const T* get_if() const& noexcept { return std::get_if<T>(&idl_v_); }
+    template <typename T> const T* get_if() const&& = delete;  // get_if points into the sum: keep the sum in a variable
     /// The held variant's document (null when none is).
     ::logos::writ::TinyMapView idl_map() const noexcept;
     /// `o` read as the variant its code names, by that schema's `view`; none otherwise.
@@ -1205,8 +1207,9 @@ struct TypeParts {
     explicit operator bool() const noexcept { return idl_v_.index() != 0; }
     /// The variant held; none when none is.
     std::optional<Kind> kind() const noexcept;
-    /// The variant held, if it is `T`.
-    template <typename T> const T* get_if() const noexcept { return std::get_if<T>(&idl_v_); }
+    /// The variant held, if it is `T`: a pointer into this sum, so not on a temporary one.
+    template <typename T> const T* get_if() const& noexcept { return std::get_if<T>(&idl_v_); }
+    template <typename T> const T* get_if() const&& = delete;  // get_if points into the sum: keep the sum in a variable
     /// The held variant's document (null when none is).
     ::logos::writ::TinyMapView idl_map() const noexcept;
     /// `o` read as the variant its code names, by that schema's `view`; none otherwise.
@@ -1248,8 +1251,9 @@ struct TypeBody {
     explicit operator bool() const noexcept { return idl_v_.index() != 0; }
     /// The variant held; none when none is.
     std::optional<Kind> kind() const noexcept;
-    /// The variant held, if it is `T`.
-    template <typename T> const T* get_if() const noexcept { return std::get_if<T>(&idl_v_); }
+    /// The variant held, if it is `T`: a pointer into this sum, so not on a temporary one.
+    template <typename T> const T* get_if() const& noexcept { return std::get_if<T>(&idl_v_); }
+    template <typename T> const T* get_if() const&& = delete;  // get_if points into the sum: keep the sum in a variable
     /// The held variant's document (null when none is).
     ::logos::writ::TinyMapView idl_map() const noexcept;
     /// `o` read as the variant its code names, by that schema's `view`; none otherwise.
@@ -1299,8 +1303,9 @@ struct Term {
     explicit operator bool() const noexcept { return idl_v_.index() != 0; }
     /// The variant held; none when none is.
     std::optional<Kind> kind() const noexcept;
-    /// The variant held, if it is `T`.
-    template <typename T> const T* get_if() const noexcept { return std::get_if<T>(&idl_v_); }
+    /// The variant held, if it is `T`: a pointer into this sum, so not on a temporary one.
+    template <typename T> const T* get_if() const& noexcept { return std::get_if<T>(&idl_v_); }
+    template <typename T> const T* get_if() const&& = delete;  // get_if points into the sum: keep the sum in a variable
     /// The held variant's document (null when none is).
     ::logos::writ::TinyMapView idl_map() const noexcept;
     /// `o` read as the variant its code names, by that schema's `view`; none otherwise.
@@ -1356,8 +1361,9 @@ struct Literal {
     explicit operator bool() const noexcept { return idl_v_.index() != 0; }
     /// The variant held; none when none is.
     std::optional<Kind> kind() const noexcept;
-    /// The variant held, if it is `T`.
-    template <typename T> const T* get_if() const noexcept { return std::get_if<T>(&idl_v_); }
+    /// The variant held, if it is `T`: a pointer into this sum, so not on a temporary one.
+    template <typename T> const T* get_if() const& noexcept { return std::get_if<T>(&idl_v_); }
+    template <typename T> const T* get_if() const&& = delete;  // get_if points into the sum: keep the sum in a variable
     /// The held variant's document (null when none is).
     ::logos::writ::TinyMapView idl_map() const noexcept;
     /// `o` read as the variant its code names, by that schema's `view`; none otherwise.
@@ -1427,8 +1433,9 @@ struct Expr {
     explicit operator bool() const noexcept { return idl_v_.index() != 0; }
     /// The variant held; none when none is.
     std::optional<Kind> kind() const noexcept;
-    /// The variant held, if it is `T`.
-    template <typename T> const T* get_if() const noexcept { return std::get_if<T>(&idl_v_); }
+    /// The variant held, if it is `T`: a pointer into this sum, so not on a temporary one.
+    template <typename T> const T* get_if() const& noexcept { return std::get_if<T>(&idl_v_); }
+    template <typename T> const T* get_if() const&& = delete;  // get_if points into the sum: keep the sum in a variable
     /// The held variant's document (null when none is).
     ::logos::writ::TinyMapView idl_map() const noexcept;
     /// `o` read as the variant its code names, by that schema's `view`; none otherwise.
@@ -1492,8 +1499,9 @@ struct AggBody {
     explicit operator bool() const noexcept { return idl_v_.index() != 0; }
     /// The variant held; none when none is.
     std::optional<Kind> kind() const noexcept;
-    /// The variant held, if it is `T`.
-    template <typename T> const T* get_if() const noexcept { return std::get_if<T>(&idl_v_); }
+    /// The variant held, if it is `T`: a pointer into this sum, so not on a temporary one.
+    template <typename T> const T* get_if() const& noexcept { return std::get_if<T>(&idl_v_); }
+    template <typename T> const T* get_if() const&& = delete;  // get_if points into the sum: keep the sum in a variable
     /// The held variant's document (null when none is).
     ::logos::writ::TinyMapView idl_map() const noexcept;
     /// `o` read as the variant its code names, by that schema's `view`; none otherwise.
@@ -2619,8 +2627,10 @@ struct Item::Ref {
     explicit operator bool() const noexcept { return idl_v_.index() != 0; }
     /// The variant held; none when none is.
     std::optional<Kind> kind() const noexcept;
-    /// The variant held, if it is `T` (a variant's `::Ref`).
-    template <typename T> const T* get_if() const noexcept { return std::get_if<T>(&idl_v_); }
+    /// The variant held, if it is `T` (a variant's `::Ref`): a pointer into this sum, so not
+    /// on a temporary one.
+    template <typename T> const T* get_if() const& noexcept { return std::get_if<T>(&idl_v_); }
+    template <typename T> const T* get_if() const&& = delete;  // get_if points into the sum: keep the sum in a variable
     /// The held variant's document (null when none is).
     ::logos::writ::TinyMapRef idl_map() const noexcept;
     /// The held node's identity: its address in the document (null when none is held).
@@ -2672,8 +2682,10 @@ struct Qual::Ref {
     explicit operator bool() const noexcept { return idl_v_.index() != 0; }
     /// The variant held; none when none is.
     std::optional<Kind> kind() const noexcept;
-    /// The variant held, if it is `T` (a variant's `::Ref`).
-    template <typename T> const T* get_if() const noexcept { return std::get_if<T>(&idl_v_); }
+    /// The variant held, if it is `T` (a variant's `::Ref`): a pointer into this sum, so not
+    /// on a temporary one.
+    template <typename T> const T* get_if() const& noexcept { return std::get_if<T>(&idl_v_); }
+    template <typename T> const T* get_if() const&& = delete;  // get_if points into the sum: keep the sum in a variable
     /// The held variant's document (null when none is).
     ::logos::writ::TinyMapRef idl_map() const noexcept;
     /// The held node's identity: its address in the document (null when none is held).
@@ -2713,8 +2725,10 @@ struct TypeParts::Ref {
     explicit operator bool() const noexcept { return idl_v_.index() != 0; }
     /// The variant held; none when none is.
     std::optional<Kind> kind() const noexcept;
-    /// The variant held, if it is `T` (a variant's `::Ref`).
-    template <typename T> const T* get_if() const noexcept { return std::get_if<T>(&idl_v_); }
+    /// The variant held, if it is `T` (a variant's `::Ref`): a pointer into this sum, so not
+    /// on a temporary one.
+    template <typename T> const T* get_if() const& noexcept { return std::get_if<T>(&idl_v_); }
+    template <typename T> const T* get_if() const&& = delete;  // get_if points into the sum: keep the sum in a variable
     /// The held variant's document (null when none is).
     ::logos::writ::TinyMapRef idl_map() const noexcept;
     /// The held node's identity: its address in the document (null when none is held).
@@ -2754,8 +2768,10 @@ struct TypeBody::Ref {
     explicit operator bool() const noexcept { return idl_v_.index() != 0; }
     /// The variant held; none when none is.
     std::optional<Kind> kind() const noexcept;
-    /// The variant held, if it is `T` (a variant's `::Ref`).
-    template <typename T> const T* get_if() const noexcept { return std::get_if<T>(&idl_v_); }
+    /// The variant held, if it is `T` (a variant's `::Ref`): a pointer into this sum, so not
+    /// on a temporary one.
+    template <typename T> const T* get_if() const& noexcept { return std::get_if<T>(&idl_v_); }
+    template <typename T> const T* get_if() const&& = delete;  // get_if points into the sum: keep the sum in a variable
     /// The held variant's document (null when none is).
     ::logos::writ::TinyMapRef idl_map() const noexcept;
     /// The held node's identity: its address in the document (null when none is held).
@@ -2799,8 +2815,10 @@ struct Term::Ref {
     explicit operator bool() const noexcept { return idl_v_.index() != 0; }
     /// The variant held; none when none is.
     std::optional<Kind> kind() const noexcept;
-    /// The variant held, if it is `T` (a variant's `::Ref`).
-    template <typename T> const T* get_if() const noexcept { return std::get_if<T>(&idl_v_); }
+    /// The variant held, if it is `T` (a variant's `::Ref`): a pointer into this sum, so not
+    /// on a temporary one.
+    template <typename T> const T* get_if() const& noexcept { return std::get_if<T>(&idl_v_); }
+    template <typename T> const T* get_if() const&& = delete;  // get_if points into the sum: keep the sum in a variable
     /// The held variant's document (null when none is).
     ::logos::writ::TinyMapRef idl_map() const noexcept;
     /// The held node's identity: its address in the document (null when none is held).
@@ -2851,8 +2869,10 @@ struct Literal::Ref {
     explicit operator bool() const noexcept { return idl_v_.index() != 0; }
     /// The variant held; none when none is.
     std::optional<Kind> kind() const noexcept;
-    /// The variant held, if it is `T` (a variant's `::Ref`).
-    template <typename T> const T* get_if() const noexcept { return std::get_if<T>(&idl_v_); }
+    /// The variant held, if it is `T` (a variant's `::Ref`): a pointer into this sum, so not
+    /// on a temporary one.
+    template <typename T> const T* get_if() const& noexcept { return std::get_if<T>(&idl_v_); }
+    template <typename T> const T* get_if() const&& = delete;  // get_if points into the sum: keep the sum in a variable
     /// The held variant's document (null when none is).
     ::logos::writ::TinyMapRef idl_map() const noexcept;
     /// The held node's identity: its address in the document (null when none is held).
@@ -2909,8 +2929,10 @@ struct Expr::Ref {
     explicit operator bool() const noexcept { return idl_v_.index() != 0; }
     /// The variant held; none when none is.
     std::optional<Kind> kind() const noexcept;
-    /// The variant held, if it is `T` (a variant's `::Ref`).
-    template <typename T> const T* get_if() const noexcept { return std::get_if<T>(&idl_v_); }
+    /// The variant held, if it is `T` (a variant's `::Ref`): a pointer into this sum, so not
+    /// on a temporary one.
+    template <typename T> const T* get_if() const& noexcept { return std::get_if<T>(&idl_v_); }
+    template <typename T> const T* get_if() const&& = delete;  // get_if points into the sum: keep the sum in a variable
     /// The held variant's document (null when none is).
     ::logos::writ::TinyMapRef idl_map() const noexcept;
     /// The held node's identity: its address in the document (null when none is held).
@@ -2972,8 +2994,10 @@ struct AggBody::Ref {
     explicit operator bool() const noexcept { return idl_v_.index() != 0; }
     /// The variant held; none when none is.
     std::optional<Kind> kind() const noexcept;
-    /// The variant held, if it is `T` (a variant's `::Ref`).
-    template <typename T> const T* get_if() const noexcept { return std::get_if<T>(&idl_v_); }
+    /// The variant held, if it is `T` (a variant's `::Ref`): a pointer into this sum, so not
+    /// on a temporary one.
+    template <typename T> const T* get_if() const& noexcept { return std::get_if<T>(&idl_v_); }
+    template <typename T> const T* get_if() const&& = delete;  // get_if points into the sum: keep the sum in a variable
     /// The held variant's document (null when none is).
     ::logos::writ::TinyMapRef idl_map() const noexcept;
     /// The held node's identity: its address in the document (null when none is held).

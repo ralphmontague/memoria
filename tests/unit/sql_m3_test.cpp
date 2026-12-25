@@ -245,7 +245,9 @@ TEST_CASE("sql m3: Q2, a query's tree", "[sql][m3]")
         auto fc = e2.get_if<ir::Func>();
         check(fc && fc->fn_rid().has_value(), "f(b): f's RID");
         auto rs = root->ranges();
-        check(rs && rs->size() == 1 && (*rs)[0].get_if<ir::RelRange>(), "FROM t: a RelRange");
+        check(rs && rs->size() == 1, "FROM t: one range");
+        const auto range = (*rs)[0];   // get_if refers into the sum
+        check(range.get_if<ir::RelRange>(), "FROM t: a RelRange");
         // Read back: the AST names t.b and the outer t.a by their names now.
         auto back = l3::query_ast(*doc, sc);
         check(back && (*back)->items.size() == 3 && (*back)->items[0].expr->qual() == "public.t" && (*back)->items[0].expr->text() == "b",
