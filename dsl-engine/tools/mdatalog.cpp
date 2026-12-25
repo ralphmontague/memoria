@@ -16,7 +16,9 @@
 // mdatalog: runs a Datalog program (Soufflé's syntax, docs/sql-engine-design.md,
 // 5.1) as `souffle` does:
 //
-//   mdatalog program.dl [-F facts-dir] [-D output-dir | -D- | --expect dir] [--stats]
+//   mdatalog program.dl [-F facts-dir] [-D output-dir | -D- | --expect dir] [--stats] [--fold rules]
+//
+// --fold: rules that differ in constants run as one from so many on (DatalogOptions).
 //
 // .input relations are read from the facts directory, .output relations written
 // into the output directory (-D-: to stdout). --expect compares every output
@@ -38,6 +40,8 @@
 using namespace memoria;
 
 namespace {
+
+sql::DatalogOptions options;   // --fold
 
 // The relations a rule reads negated: such a relation is often the bound of a
 // generator (`gen(x+1) :- gen(x), !lim(x).`), and without its facts the
@@ -75,7 +79,7 @@ Expected<sql::DatalogEngine> make_engine(const std::string& text, const std::str
         std::erase_if(program.rules, [&](const ee::Rule& r) { return fr.contains(r.head.rel); });
     }
     LOGOS_TRY(auto analysed, ee::analyse(std::move(program)));
-    return sql::DatalogEngine(std::move(analysed));
+    return sql::DatalogEngine(std::move(analysed), options);
 }
 
 // The law of the incremental mode on a program (docs/sql-engine-design.md, 8.2,
@@ -277,15 +281,16 @@ int main(int argc, char** argv)
         else if (a.rfind("-D", 0) == 0 && a.size() > 2) out = a.substr(2);
         else if (a == "--stats") stats = true;
         else if (a == "--expect" && i + 1 < argc) expect = argv[++i];
+        else if (a == "--fold" && i + 1 < argc) options.fold_from = std::stoull(argv[++i]);
         else if (a == "--dbsp-check" && i + 1 < argc) dbsp_seed = std::stoll(argv[++i]);
         else if (!a.empty() && a[0] != '-') file = a;
         else {
-            std::cerr << "usage: mdatalog program.dl [-F facts-dir] [-D output-dir | -D-] [--stats] [--expect dir] [--dbsp-check seed]\n";
+            std::cerr << "usage: mdatalog program.dl [-F facts-dir] [-D output-dir | -D-] [--stats] [--expect dir] [--dbsp-check seed] [--fold rules]\n";
             return 2;
         }
     }
     if (file.empty()) {
-        std::cerr << "usage: mdatalog program.dl [-F facts-dir] [-D output-dir | -D-] [--stats] [--expect dir] [--dbsp-check seed]\n";
+        std::cerr << "usage: mdatalog program.dl [-F facts-dir] [-D output-dir | -D-] [--stats] [--expect dir] [--dbsp-check seed] [--fold rules]\n";
         return 2;
     }
     std::ifstream in(file);
@@ -310,7 +315,7 @@ int main(int argc, char** argv)
         std::cerr << to_string(analysed.error()) << "\n";
         return 1;
     }
-    sql::DatalogEngine interp(std::move(*analysed));
+    sql::DatalogEngine interp(std::move(*analysed), options);
     if (auto r = interp.load_inputs(facts); !r) {
         std::cerr << to_string(r.error()) << "\n";
         return 1;
@@ -396,7 +401,8 @@ int main(int argc, char** argv)
     }
     if (stats) {
         std::cerr << "iterations " << interp.stats().iterations << ", derived " << interp.stats().derived
-                  << ", compiled " << interp.stats().compiled << "\n";
+                  << ", compiled " << interp.stats().compiled << ", rules folded " << interp.stats().folded
+                  << " into " << interp.stats().shapes << "\n";
     }
     return 0;
 }

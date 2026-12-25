@@ -25,6 +25,8 @@
 
 #include <memoria/sql/errors.hpp>
 
+#include <memoria/ee/shapes.hpp>
+#include <memoria/sql/datalog.hpp>
 #include <memoria/sql/datalog_engine.hpp>
 
 #include <algorithm>
@@ -57,6 +59,8 @@ SqlType type_of(Kind k) noexcept
 
 struct DatalogEngine::Impl {
     Analysed a;
+    Shapes shapes;
+    TextPool rule_texts;   // the strings of rule_changes, until a step is made
     std::vector<std::unique_ptr<Relation>> rels;
     TextPool consts;      // the program's constants' strings
     TextPool run_pool;    // a rule's run's strings
@@ -79,14 +83,93 @@ struct DatalogEngine::Impl {
     bool cont{};
 
 
-    explicit Impl(Analysed an): a(std::move(an))
+    Impl(Analysed an, const DatalogOptions& options): a(std::move(an))
     {
+        std::vector<ParamRow> rows;
+        shapes = fold_shapes(a, options.fold_from, rows);
+        stats.shapes = shapes.rel_of.size();
+        stats.folded = shapes.rules;
         for (const auto& r: a.program.rels) {
             std::vector<SqlType> types;
             for (const auto& at: r.attrs) types.push_back(type_of(at.kind));
             rels.push_back(std::make_unique<Relation>(types));
         }
         for (auto& r: rels) env.relations.push_back(r.get());
+        Row t;
+        for (auto& row: rows) {
+            if (!constants(row.values, t, a.program.file)) break;
+            if (auto r = insert(row.rel, t); !r) {
+                error(row.loc, to_string(r.error()));
+                break;
+            }
+            row.values.clear();
+        }
+    }
+
+    // Constants' values, their strings views into them. False: compile_error.
+    bool constants(const std::vector<ExprPtr>& xs, Row& t, const std::string& file)
+    {
+        t.resize(xs.size());
+        for (size_t i = 0; i < xs.size(); i++) {
+            const Expr& x = *xs[i];
+            if (x.kind == Kind::symbol) {
+                t[i] = Value::of_text(TypeId::text, x.text);
+            }
+            else if (auto v = dl_parse(type_of(x.kind).id, x.text)) {
+                t[i] = *v;
+            }
+            else {
+                if (compile_error.empty()) {
+                    compile_error = std::format("{}:{}:{}: '{}' is not a {}", file, x.loc.line, x.loc.column, x.text, to_string(x.kind));
+                }
+                return false;
+            }
+        }
+        return true;
+    }
+
+    Expected<std::vector<DatalogChange>> rule_changes(std::string_view text, int weight)
+    {
+        const std::string file = "<rule>";
+        LOGOS_TRY(auto more, parse_datalog(text, file));
+        if (!more.rels.empty() || !more.records.empty()) {
+            return make_error(ErrorCode::INVALID_ARGUMENT, "{}: only rules and facts can be added, not declarations", file);
+        }
+        std::vector<DatalogChange> out;
+        for (Rule& r: more.rules) {
+            LOGOS_TRY_VOID(check_rule(p(), r, file));
+            std::vector<ExprPtr> values;
+            int rel = r.head.rel_id;
+            if (r.body.empty()) {
+                values = r.head.args;
+                for (const auto& x: values) {
+                    if (x->op != ExprOp::constant) {
+                        return make_error(ErrorCode::INVALID_ARGUMENT, "{}:{}:{}: a fact added in a step has constants only", file,
+                                          r.loc.line, r.loc.column);
+                    }
+                }
+            }
+            else {
+                auto it = shapes.rel_of.find(shape_key(r, values));
+                if (it == shapes.rel_of.end()) {
+                    return make_error(ErrorCode::INVALID_ARGUMENT,
+                                      "{}:{}:{}: the program has no folded rules of this rule's shape: rules that differ from it "
+                                      "only in constants (DatalogOptions::fold_from)", file, r.loc.line, r.loc.column);
+                }
+                rel = it->second;
+            }
+            Row t;
+            if (!constants(values, t, file)) {
+                std::string e;
+                e.swap(compile_error);
+                return make_error(ErrorCode::INVALID_ARGUMENT, "{}", e);
+            }
+            for (auto& v: t) {
+                if (v.type == TypeId::text) v.s = rule_texts.keep(std::string(v.s));
+            }
+            out.push_back(DatalogChange{p().rels[size_t(rel)].name, std::vector<Value>(t.begin(), t.end()), weight});
+        }
+        return out;
     }
 
     const Program& p() const noexcept { return a.program; }
@@ -698,7 +781,7 @@ struct DatalogEngine::Impl {
 
         // The outputs, then the new state.
         std::vector<DatalogDelta> out;
-        for (size_t r = 0; r < rels.size(); r++) {
+        for (size_t r = 0; r < size_t(shapes.first_rel); r++) {   // the rules' changes are not the program's
             const Relation& rel = *rels[r];
             rel.each_change([&](uint32_t row, int w) {
                 DatalogDelta d;
@@ -720,6 +803,7 @@ struct DatalogEngine::Impl {
             for (const auto& fn: it->second) fn(d);
         }
         stats.steps++;
+        rule_texts.clear();
         return out;
     }
 
@@ -991,7 +1075,9 @@ struct DatalogEngine::Impl {
     }
 };
 
-DatalogEngine::DatalogEngine(Analysed program): impl_(std::make_unique<Impl>(std::move(program))) {}
+DatalogEngine::DatalogEngine(Analysed program, const DatalogOptions& options)
+    : impl_(std::make_unique<Impl>(std::move(program), options))
+{}
 DatalogEngine::~DatalogEngine() = default;
 DatalogEngine::DatalogEngine(DatalogEngine&&) noexcept = default;
 DatalogEngine& DatalogEngine::operator=(DatalogEngine&&) noexcept = default;
@@ -1191,6 +1277,11 @@ Expected<void> DatalogEngine::write_outputs(const std::string& dir, std::ostream
 Expected<std::vector<DatalogDelta>> DatalogEngine::step(std::span<const DatalogChange> changes)
 {
     return impl_->step(changes);
+}
+
+Expected<std::vector<DatalogChange>> DatalogEngine::rule_changes(std::string_view rules, int weight)
+{
+    return impl_->rule_changes(rules, weight);
 }
 
 void DatalogEngine::subscribe(std::string_view rel, std::function<void(const DatalogDelta&)> fn)

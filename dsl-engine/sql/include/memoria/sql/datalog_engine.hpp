@@ -43,6 +43,16 @@ struct DatalogStats {
     uint64_t steps{};        // incremental steps (8.2)
     uint64_t continued{};    // recursive strata continued semi-naively in a step
     uint64_t recomputed{};   // strata recomputed in a step
+    uint64_t shapes{};       // the shapes folded (docs/datalog-reasoning-design.md, D2)
+    uint64_t folded{};       // the program's rules folded into them
+};
+
+struct DatalogOptions {
+    // Rules that differ only in constants become one rule and a relation of their
+    // constants when there are at least so many of them; 0: never. 1 folds every
+    // shape: a rule of any shape the program has can then come and go by a step
+    // (rule_changes).
+    size_t fold_from{16};
 };
 
 // A change of an input relation (8.2, I1): +1 inserts the tuple, -1 deletes it.
@@ -66,11 +76,13 @@ SqlType type_of(ee::Kind k) noexcept;
 
 class DatalogEngine {
 public:
-    explicit DatalogEngine(ee::Analysed program);
+    explicit DatalogEngine(ee::Analysed program, const DatalogOptions& options = {});
     ~DatalogEngine();
     DatalogEngine(DatalogEngine&&) noexcept;
     DatalogEngine& operator=(DatalogEngine&&) noexcept;
 
+    // The program as it runs: folded rules are one, their constants the rows of
+    // relations named `$shape<n>`, the last of its relations.
     const ee::Program& program() const noexcept;
 
     // A tuple of the relation to start from (a .input's), before run(); its
@@ -94,6 +106,12 @@ public:
     // in, every relation's changes out (and to the subscribers).
     // `batch(D + changes) == step(batch(D), changes)` for every relation.
     Expected<std::vector<DatalogDelta>> step(std::span<const DatalogChange> changes);
+    // Rules (and facts) as changes for step: +1 adds them, -1 takes them away, with
+    // the other changes of that step. A rule has a shape the program folded
+    // (DatalogOptions::fold_from); it is what it says, so one that is there
+    // already is not added again, and one -1 takes it away. Their strings are
+    // valid until the next step is made.
+    Expected<std::vector<DatalogChange>> rule_changes(std::string_view rules, int weight);
     void subscribe(std::string_view rel, std::function<void(const DatalogDelta&)> fn);
 
     // A relation's tuples; strings valid until the next step.

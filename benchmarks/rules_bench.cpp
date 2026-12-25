@@ -19,11 +19,11 @@
 //
 // of one of SHAPES shapes (the relations of its body, 2 to 4 literals); the
 // constants are drawn so that a constant of a relation is named by about MEETS
-// rules, whatever N is. `table` is the same rules as rows of a parameter
-// relation a shape, read by one rule a shape: what "rules are data" gives with
-// the engine as it is.
+// rules, whatever N is. `rules` is the engine's default, which folds them into
+// their shapes; `unfolded` runs each by itself; `table` is the same rules
+// written by hand as rows of a parameter relation a shape.
 //
-//   rules_bench RULES [rules|table] [SHAPES=1] [MEETS=10] [EVENTS=200]
+//   rules_bench RULES [rules|unfolded|table] [SHAPES=1] [MEETS=10] [EVENTS=200]
 //
 // The instructions are the thread's own in user space (perf_event_open).
 
@@ -180,11 +180,12 @@ sql::Value sym(std::string_view s) { return sql::Value::of_text(sql::TypeId::tex
 int main(int argc, char** argv)
 {
     if (argc < 2) {
-        fmt::print(stderr, "usage: rules_bench RULES [rules|table] [SHAPES=1] [MEETS=10] [EVENTS=200]\n");
+        fmt::print(stderr, "usage: rules_bench RULES [rules|unfolded|table] [SHAPES=1] [MEETS=10] [EVENTS=200]\n");
         return 1;
     }
     const int n = std::atoi(argv[1]);
-    const bool table = argc > 2 && std::string_view(argv[2]) == "table";
+    const std::string_view mode = argc > 2 ? argv[2] : "rules";
+    const bool table = mode == "table";
     const int nshapes = std::min(n, argc > 3 ? std::atoi(argv[3]) : 1);
     const int meets = argc > 4 ? std::atoi(argv[4]) : 10;
     const int events = argc > 5 ? std::atoi(argv[5]) : 200;
@@ -218,7 +219,7 @@ int main(int argc, char** argv)
         if (uses[size_t(r)]) used.push_back(r);
     }
 
-    fmt::print("{} rules as {}, {} shapes, an event meets about {}\n", n, table ? "a table" : "rules", nshapes, meets);
+    fmt::print("{} rules as {}, {} shapes, an event meets about {}\n", n, mode, nshapes, meets);
     Counter counter;
     std::string text = declarations(shapes, table);
     if (!table) text += rule_text(shapes, rules);
@@ -231,7 +232,9 @@ int main(int argc, char** argv)
     an.done("analyse");
 
     Stage load{counter};
-    sql::DatalogEngine en(std::move(analysed));
+    sql::DatalogOptions options;
+    if (mode == "unfolded") options.fold_from = 0;
+    sql::DatalogEngine en(std::move(analysed), options);
     if (table) {
         for (int i = 0; i < n; i++) {
             const Rule& r = rules[size_t(i)];
@@ -301,6 +304,26 @@ int main(int argc, char** argv)
         if (!before.empty()) step(before, x, -1);
     }
     const size_t steps = cost.size();
+    if (en.stats().folded == uint64_t(n)) {
+        // A rule comes and goes: its text read, and the step.
+        std::vector<uint64_t> read, rule_step;
+        for (int e = 0; e < 100; e++) {
+            Rule r = rules[size_t(rng.below(n))];
+            const std::string rule = rule_text(shapes, {r});   // "r0": another rule than the set's
+            for (int w: {1, -1}) {
+                const uint64_t i0 = counter.now();
+                const auto ch = must(en.rule_changes(rule, w));
+                const uint64_t i1 = counter.now();
+                must(en.step(ch));
+                rule_step.push_back(counter.now() - i1);
+                read.push_back(i1 - i0);
+            }
+        }
+        std::sort(read.begin(), read.end());
+        std::sort(rule_step.begin(), rule_step.end());
+        fmt::print("  a rule in or out: median {} instr to read it, {} the step\n", read[read.size() / 2],
+                   rule_step[rule_step.size() / 2]);
+    }
     std::sort(cost.begin(), cost.end());
     fmt::print("  a step: median {} instr, 90% {}, {:.1f} us; {} steps, {} rows out, rss {} MB\n", cost[steps / 2],
                cost[steps * 9 / 10], secs * 1e6 / double(steps), steps, out, rss_mb());

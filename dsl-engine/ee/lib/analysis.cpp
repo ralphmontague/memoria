@@ -123,7 +123,7 @@ void for_each_atom(std::vector<Literal>& body, const std::function<void(Atom&, L
 
 class RuleChecker {
 public:
-    RuleChecker(Program& p, Rule& r): p_(p), r_(r) {}
+    RuleChecker(const Program& p, Rule& r, const std::string& file): p_(p), r_(r), file_(file) {}
 
     std::optional<std::string> run()
     {
@@ -143,7 +143,7 @@ public:
 private:
     std::string err(Loc l, const std::string& what) const
     {
-        return std::format("{}:{}:{}: {}", p_.file, l.line, l.column, what);
+        return std::format("{}:{}:{}: {}", file_, l.line, l.column, what);
     }
 
     void number_vars()
@@ -834,8 +834,9 @@ private:
         return check_scope(r_.body, {}, head_, r_.loc);
     }
 
-    Program& p_;
+    const Program& p_;
     Rule& r_;
+    const std::string& file_;
     std::vector<std::optional<Kind>> kinds_;
     std::vector<ExprPtr> head_;
     bool changed_{};
@@ -858,6 +859,14 @@ bool is_functor(std::string_view name) noexcept
     return functors().contains(name);
 }
 
+Expected<void> check_rule(const Program& program, Rule& rule, const std::string& file)
+{
+    if (auto e = RuleChecker(program, rule, file).run()) {
+        return make_error(ErrorCode::INVALID_ARGUMENT, "{}", *e);
+    }
+    return {};
+}
+
 Expected<Analysed> analyse(Program program)
 {
     for (auto& rel: program.rels) {
@@ -869,7 +878,7 @@ Expected<Analysed> analyse(Program program)
         }
     }
     for (auto& rule: program.rules) {
-        if (auto e = RuleChecker(program, rule).run()) {
+        if (auto e = RuleChecker(program, rule, program.file).run()) {
             return make_error(ErrorCode::INVALID_ARGUMENT, "{}", *e);
         }
     }

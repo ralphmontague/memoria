@@ -41,6 +41,10 @@ struct Analysed {
 
 Expected<Analysed> analyse(Program program);
 
+// One more rule of an analysed program, not added to it: its names resolved and
+// typed, its variables checked. `file` is its text's name in errors.
+Expected<void> check_rule(const Program& program, Rule& rule, const std::string& file);
+
 // The functors the analysis knows, by name.
 bool is_functor(std::string_view name) noexcept;
 

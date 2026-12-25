@@ -547,3 +547,120 @@ t($S("x)y")).
     REQUIRE(ta);
     CHECK(tree.field_text("t", 0, (*ta)[0]) == adt);
 }
+
+// docs/datalog-reasoning-design.md, D2: rules folded into their shapes.
+namespace {
+
+sql::DatalogEngine folded(std::string_view source, size_t from = 1)
+{
+    auto p = sql::parse_datalog(source, "t.dl");
+    REQUIRE(p);
+    auto a = ee::analyse(std::move(*p));
+    if (!a) FAIL(to_string(a.error()));
+    sql::DatalogEngine in(std::move(*a), {.fold_from = from});
+    auto r = in.run();
+    if (!r) FAIL(to_string(r.error()));
+    return in;
+}
+
+const std::string TAKES = ".decl takes(x: symbol, d: symbol)\n.decl risk(x: symbol, r: symbol)\n"
+                          "takes(\"ann\", \"aspirin\"). takes(\"ann\", \"warfarin\"). takes(\"bob\", \"codeine\").\n";
+const std::string BLEEDING = "risk(x, \"bleeding\") :- takes(x, \"aspirin\"), takes(x, \"warfarin\").\n";
+const std::string SEDATION = "risk(y, \"sedation\") :- takes(y, \"codeine\"), takes(y, \"diazepam\").\n";
+
+}
+
+TEST_CASE("datalog shapes: rules that differ in constants are one", "[datalog][shapes]")
+{
+    auto in = folded(TAKES + BLEEDING + SEDATION);
+    CHECK(in.stats().shapes == 1);
+    CHECK(in.stats().folded == 2);
+    CHECK(in.size("$shape0") == 2);
+    CHECK(in.lines("risk") == Lines{"ann\tbleeding"});
+    // From so many rules on, and never.
+    CHECK(folded(TAKES + BLEEDING + SEDATION, 2).stats().shapes == 1);
+    CHECK(folded(TAKES + BLEEDING + SEDATION, 3).stats().shapes == 0);
+    CHECK(folded(TAKES + BLEEDING + SEDATION, 0).stats().shapes == 0);
+    CHECK(folded(TAKES + BLEEDING + SEDATION, 3).lines("risk") == Lines{"ann\tbleeding"});
+}
+
+TEST_CASE("datalog shapes: what is a shape's own", "[datalog][shapes]")
+{
+    const std::string d = ".decl n(x: number, s: symbol)\n.decl f(x: float)\n.decl o(x: number)\n.decl g(x: float)\n"
+                          "n(1, \"ab\"). n(5, \"b\"). n(9, \"ac\"). f(1.5). f(-2.5).\n";
+    // A comparison's constant is a parameter; a pattern, an aggregate's constant, a float zero are not.
+    CHECK(folded(d + "o(x) :- n(x, _), x > 4.\no(x) :- n(x, _), x > 8.\n").stats().shapes == 1);
+    CHECK(folded(d + "o(x) :- n(x, _), x > 4.\no(x) :- n(x, _), x >= 8.\n").stats().shapes == 2);
+    // The patterns are the shape's: these rules have no parameter and stay as they are.
+    auto m = folded(d + "o(x) :- n(x, s), match(\"a.*\", s).\no(x) :- n(x, s), match(\"b\", s).\n");
+    CHECK(m.stats().shapes == 0);
+    CHECK(m.lines("o") == Lines{"1", "5", "9"});
+    auto c = folded(d + "o(c + 10) :- c = count : { n(x, _), x > 4 }.\no(c + 20) :- c = count : { n(x, _), x > 8 }.\n");
+    CHECK(c.stats().shapes == 2);
+    CHECK(c.lines("o") == Lines{"12", "21"});
+    auto z = folded(d + "g(x * 2.0) :- f(x), x > 0.0.\ng(x * 3.0) :- f(x), x > -0.0.\ng(x * 4.0) :- f(x), x > 0.0.\n");
+    CHECK(z.stats().shapes == 2);
+    CHECK(z.stats().folded == 3);
+    CHECK(z.lines("g") == Lines{"3", "4.5", "6"});
+}
+
+TEST_CASE("datalog shapes: rules come and go by a step", "[datalog][shapes]")
+{
+    auto in = folded(TAKES + BLEEDING);
+    using Deltas = std::vector<std::tuple<std::string, std::string, int>>;
+    auto step = [&](std::string_view rules, int w) {
+        auto ch = in.rule_changes(rules, w);
+        if (!ch) FAIL(to_string(ch.error()));
+        auto d = in.step(*ch);
+        REQUIRE(d);
+        Deltas out;
+        for (const auto& x: *d) out.emplace_back(x.rel, std::string(x.tuple[0].s) + " " + std::string(x.tuple[1].s), x.weight);
+        return out;
+    };
+    CHECK(step(SEDATION, 1).empty());   // the rules' own relation is not among the changes
+    CHECK(step("takes(\"bob\", \"diazepam\").", 1) == Deltas{{"takes", "bob diazepam", 1}, {"risk", "bob sedation", 1}});
+    CHECK(step(BLEEDING, -1) == Deltas{{"risk", "ann bleeding", -1}});
+    // A rule is what it says: its variables' names do not matter, a second one is the same.
+    CHECK(step("risk(p, \"bleeding\") :- takes(p, \"aspirin\"), takes(p, \"warfarin\").", 1) == Deltas{{"risk", "ann bleeding", 1}});
+    CHECK(step(BLEEDING, 1).empty());
+    CHECK(step(BLEEDING, -1) == Deltas{{"risk", "ann bleeding", -1}});
+    // A rule and the fact it needs in one step.
+    CHECK(step("risk(x, \"sleep\") :- takes(x, \"aspirin\"), takes(x, \"tea\").\ntakes(\"ann\", \"tea\").", 1)
+          == Deltas{{"takes", "ann tea", 1}, {"risk", "ann sleep", 1}});
+    CHECK(in.lines("risk") == Lines{"ann\tsleep", "bob\tsedation"});
+}
+
+TEST_CASE("datalog shapes: a rule of a recursion comes and goes", "[datalog][shapes]")
+{
+    // Reaching along edges of a kind the rules name.
+    auto in = folded(".decl e(x: number, k: symbol, y: number)\n.decl r(x: number, y: number)\n"
+                     "e(1, \"road\", 2). e(2, \"rail\", 3). e(3, \"road\", 4). e(4, \"road\", 1).\n"
+                     "r(x, y) :- e(x, \"road\", y).\nr(x, z) :- r(x, y), e(y, \"road\", z).\n");
+    CHECK(in.lines("r") == Lines{"1\t2", "3\t1", "3\t2", "3\t4", "4\t1", "4\t2"});
+    auto add = in.rule_changes("r(x, z) :- r(x, y), e(y, \"rail\", z).", 1);
+    REQUIRE(add);
+    REQUIRE(in.step(*add));
+    CHECK(in.size("r") == 12);   // from 1, 3 and 4 everywhere
+    auto del = in.rule_changes("r(x, z) :- r(x, y), e(y, \"rail\", z).", -1);
+    REQUIRE(del);
+    REQUIRE(in.step(*del));
+    CHECK(in.lines("r") == Lines{"1\t2", "3\t1", "3\t2", "3\t4", "4\t1", "4\t2"});
+}
+
+TEST_CASE("datalog shapes: a rule that cannot be added says why", "[datalog][shapes]")
+{
+    auto in = folded(TAKES + BLEEDING);
+    auto why = [&](std::string_view rule) {
+        auto r = in.rule_changes(rule, 1);
+        return r ? std::string() : to_string(r.error());
+    };
+    CHECK_THAT(why("risk(x, \"a\") :- takes(x, \"b\")."), ContainsSubstring("<rule>:1:1: the program has no folded rules of this rule's shape"));
+    CHECK_THAT(why("risk(x, \"a\") :- takse(x, \"b\")."), ContainsSubstring("<rule>:1:17: relation 'takse' is not declared"));
+    CHECK_THAT(why("risk(x, y) :- takes(x, \"b\")."), ContainsSubstring("variable y in the head is not grounded"));
+    CHECK_THAT(why("risk(x, 1) :- takes(x, \"b\")."), ContainsSubstring("1 is a number, not a symbol"));
+    CHECK_THAT(why("risk(x \"a\")."), ContainsSubstring("syntax error"));
+    CHECK_THAT(why(".decl z(x: number)\n"), ContainsSubstring("only rules and facts can be added"));
+    // Nothing of it stays.
+    CHECK(in.lines("risk") == Lines{"ann\tbleeding"});
+    REQUIRE(in.step({}));
+}

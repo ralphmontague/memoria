@@ -30,6 +30,14 @@ foreach(dir ${MEMORIA_DATALOG_CASES})
   # The incremental mode's law on the program (docs/sql-engine-design.md, 8.2, I5).
   add_test(NAME datalog-dbsp.souffle.${name} COMMAND mdatalog ${dir}/${name}.dl -F ${facts} --dbsp-check 1)
   set_tests_properties(datalog-dbsp.souffle.${name} PROPERTIES LABELS datalog-dbsp TIMEOUT 300)
+  # Every rule folded into its shape (docs/datalog-reasoning-design.md, D2): the same
+  # relations, in batch and in steps.
+  add_test(NAME datalog-fold.souffle.${name}
+           COMMAND mdatalog ${dir}/${name}.dl -F ${facts} --expect ${dir} --fold 1)
+  add_test(NAME datalog-fold-dbsp.souffle.${name}
+           COMMAND mdatalog ${dir}/${name}.dl -F ${facts} --dbsp-check 1 --fold 1)
+  set_tests_properties(datalog-fold.souffle.${name} datalog-fold-dbsp.souffle.${name}
+                       PROPERTIES LABELS datalog-fold TIMEOUT 300)
   if(MEMORIA_SQL_JIT)
     # The same program with every rule compiled (docs/sql-engine-design.md, 9.1, J6).
     add_test(NAME datalog-jit.souffle.${name}

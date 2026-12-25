@@ -506,8 +506,20 @@ Deem, Logos's Datalog, has the same operational model or one close to it, and an
 The environments differ so much that the execution models may differ too, and **a program is not
 promised to run on both** **(user)**: this is not Java. What is alike is alike because the same
 idea is good in both places. Where the DBMS or the scale asks for another rule, this engine takes
-it, and no law of section 5 is about Deem. Neither engine is to become the other. This one moves
-to Logos later as an engine of its own **(user)**; its name comes later, some variation on Deem.
+it, and no law of section 5 is about Deem. The portability of programs is not a goal now.
+
+**The code is another matter** **(user)**. All of Memoria is to be rewritten in Logos, and *then*
+Deem's engine and this one, in Logos too, will use a common code base. What it asks of the code
+written now: the parts that know nothing of a DBMS (shapes, batches, the graph and its nodes, the
+circuit) stay apart from those that do (tables, transactions, rights, sessions), as `ee` and `sql`
+are apart, and meet at the boundary named below. This engine's name comes later, some variation
+on Deem.
+
+**The syntax** here is classical Datalog, in Soufflé's dialect, and stays so. Deem's own has grown
+heavy, and the user may bring it back to classical Datalog too. What this engine adds (phases,
+events, channels, time) is therefore written as directives and declarations beside the rules, in
+Soufflé's manner, and a rule stays `head :- body.`
+
 What follows for it from its side of the table:
 - **The interpreter comes first**, and works on batches, so that its cost is paid once a batch. The
   JIT is for shapes that are used much; K0 measured what compiling each rule costs. Nothing
@@ -549,12 +561,11 @@ grain, what is seen when. Sets of rules over them can then stand between a progr
 environment, and a program adapts itself to the one it finds, instead of an engine promising to
 be like another. It is reflection turned outwards (D13), and needs no more of the engine.
 
-**To make the move possible:**
+**For the rewriting:**
 - the meaning is defined by this document and its laws, not by what the C++ does;
 - what is stored or passed (shapes, graphs, batches, `sys` rows, the record of steps) are Writ
   schemas declared as Logos items, as `lib/ir`'s are;
-- the tests are programs, recorded steps and expected rows, which another implementation can run;
-- these are for moving this engine, not for running its programs on Deem.
+- the tests are programs, recorded steps and expected rows, which the rewritten engine can run.
 
 ## 5. Laws
 
@@ -594,10 +605,27 @@ Each leaves the suite green, brings its part of `sys`, and states its costs.
    meets), and today's engine at 1k, 10k, 100k and 1M rules: load, memory, a step.
    Done 2026-12-25 (section 2).
 
-   **K0a. Shapes on today's engine** (D2; the order agreed with the user, 2026-12-25). Rules of one
-   shape become one rule and a parameter relation; a rule of a known shape goes in and out by a
-   step. Needed by K2 in any case, and checked by the tests there are. The matching inside stays
-   today's until K2.
+   **K0a. Shapes on today's engine** (D2; the order agreed with the user). Built 2026-12-25:
+   `ee/shapes.hpp`, a pass over the analysed program that knows nothing of the engine;
+   `DatalogOptions::fold_from` (16 rules of a shape by default);
+   `DatalogEngine::rule_changes`, rules and facts as changes for `step`. The corpus runs with
+   every shape folded too (`ctest -L datalog-fold`), in batch and in steps.
+
+   | Rules, shapes | A step before | A step folded | A rule in or out: read, step |
+   |---|---|---|---|
+   | 1,000, 1 | 2,634,171 | 22,781 | 81,650, 49,087 |
+   | 10,000, 1 | 26,424,899 | 23,896 | 81,816, 13,123 |
+   | 100,000, 1 | 301,010,472 | 23,533 | 82,005, 9,933 |
+   | 1,000,000, 1 | not run | 24,039 | 82,156, 9,474 |
+   | 10,000, 10 | 11,165,599 | 43,299 | 110,863, 45,522 |
+   | 10,000, 100 | 12,488,074 | 257,701 | 111,351, 182,834 |
+   | 10,000, 600 | not run | 1,359,865 | 111,320, 825,684 |
+
+   Left for the next steps: a step still pays for each shape there is (K2); a new shape needs the
+   engine made again (K3); a program read as one text keeps its trees while it is read, 5 KB a
+   rule (rules given to `rule_changes` in parts do not); the matching inside is TREAT's (K2); a
+   shape keeps its literals in the order written, so the same body in another order is another
+   shape.
 2. **K1. Batches and the graph.** Arrangements, the symbol table; the nodes' contract, ports and
    chunks; the operators on the processor and in the stranger (L5), with their laws.
 3. **K2. The circuit without recursion**: shapes, memories, sharing, unlinking, negation,
