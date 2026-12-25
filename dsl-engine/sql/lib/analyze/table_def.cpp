@@ -1003,7 +1003,7 @@ Expected<std::pair<std::string, SqlType>> index_key_expr(StoreAccess& st, const 
 {
     LOGOS_TRY(const BoundIndex* b, bound_index(st, t, ix));
     if (b->keys.empty() || !b->keys[0]) return make_error(ErrorCode::INVALID_ARGUMENT, "index {}: no expression", ix.name);
-    return std::pair<std::string, SqlType>{b->keys[0]->key, b->keys[0]->type};
+    return std::pair<std::string, SqlType>{b->keys[0]->get_key(), b->keys[0]->get_type()};
 }
 
 // A CHECK reads only its table's columns: their qualifiers (the table's

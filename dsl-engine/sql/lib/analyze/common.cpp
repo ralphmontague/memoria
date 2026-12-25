@@ -74,15 +74,15 @@ namespace binder_impl {
 BExprP mk(BK k, SqlType t)
 {
     auto e = std::make_shared<BExpr>();
-    e->kind = k;
-    e->type = t;
+    e->set_kind(k);
+    e->set_type(t);
     return e;
 }
 
 BExprP constant(Value v, SqlType t)
 {
     auto e = mk(BK::constant, t);
-    e->val = v;
+    e->set_val(v);
     set_key(*e);
     return e;
 }
@@ -90,21 +90,21 @@ BExprP constant(Value v, SqlType t)
 BExprP colref(int slot, SqlType t, std::string name)
 {
     auto e = mk(BK::column, t);
-    e->index = slot;
-    e->name = std::move(name);
+    e->set_index(slot);
+    e->set_name(std::move(name));
     set_key(*e);
     return e;
 }
 
 CollState coll_state(const BExpr& e)
 {
-    switch (e.coll_how) {
-        case CollExplicit: return {e.type.coll, CollExplicit, 0, e.coll_pos, 0};
-        case CollConflict: return {e.coll_a, CollConflict, e.coll_b, e.coll_pos, e.coll_pos2};
-        case CollClash: return {e.coll_a, CollClash, e.coll_b, e.coll_pos, e.coll_pos2};
+    switch (e.get_coll_how()) {
+        case CollExplicit: return {e.get_type().coll, CollExplicit, 0, e.get_coll_pos(), 0};
+        case CollConflict: return {e.get_coll_a(), CollConflict, e.get_coll_b(), e.get_coll_pos(), e.get_coll_pos2()};
+        case CollClash: return {e.get_coll_a(), CollClash, e.get_coll_b(), e.get_coll_pos(), e.get_coll_pos2()};
         default: break;
     }
-    if (collatable(e.type) && e.type.id != TypeId::unknown) return {e.type.coll, CollImplicit, 0, e.coll_pos, 0};
+    if (collatable(e.get_type()) && e.get_type().id != TypeId::unknown) return {e.get_type().coll, CollImplicit, 0, e.get_coll_pos(), 0};
     return {};
 }
 
@@ -134,59 +134,58 @@ void coll_merge(CollState& ctx, CollState st)
 // The node's collations from its inputs (a leaf's are its type's); true: changed.
 bool derive_coll(BExpr& e)
 {
-    if (e.coll_set) return false;
-    switch (e.kind) {
+    if (e.get_coll_set()) return false;
+    switch (e.get_kind()) {
         case BK::constant: case BK::column: case BK::outer: case BK::param: case BK::agg: case BK::window:
         case BK::srf: case BK::exists: case BK::scalar_sub: case BK::array_sub: case BK::dl:
             return false;
         default: break;
     }
     CollState loc;
-    for (const auto& a: e.args) {
+    for (const auto& a: e.get_args()) {
         if (a) coll_merge(loc, coll_state(*a));
     }
-    if (e.lhs) coll_merge(loc, coll_state(*e.lhs));
+    if (e.get_lhs()) coll_merge(loc, coll_state(*e.get_lhs()));
     // A row value's items (in_sub's) are compared each with its own column: not merged.
-    if (e.else_) coll_merge(loc, coll_state(*e.else_));
-    const auto before = std::tuple(e.coll, e.type.coll, e.coll_how, e.coll_a, e.coll_b);
-    e.coll = loc.how == CollConflict ? CollIndeterminate : loc.coll;
-    e.coll_a = e.coll_b = 0;
-    e.coll_how = 0;
+    if (e.get_else()) coll_merge(loc, coll_state(*e.get_else()));
+    const auto before = std::tuple(e.get_coll(), e.get_type().coll, e.get_coll_how(), e.get_coll_a(), e.get_coll_b());
+    e.set_coll(loc.how == CollConflict ? CollIndeterminate : loc.coll);
+    e.set_coll_ab(0, 0);
+    e.set_coll_how(0);
     if (loc.how == CollClash || loc.how == CollConflict) {
-        e.coll_a = loc.coll;
-        e.coll_b = loc.coll2;
-        e.coll_pos = loc.pos;
-        e.coll_pos2 = loc.pos2;
+        e.set_coll_ab(loc.coll, loc.coll2);
+        e.set_coll_pos(loc.pos);
+        e.set_coll_pos2(loc.pos2);
     }
     else if (loc.how == CollExplicit) {
-        e.coll_pos = loc.pos;
+        e.set_coll_pos(loc.pos);
     }
-    if (collatable(e.type)) {
+    if (collatable(e.get_type())) {
         if (loc.how != 0) {
-            e.type.coll = loc.how == CollConflict ? CollIndeterminate : loc.coll;
-            e.coll_how = loc.how == CollImplicit ? 0 : loc.how;
+            e.set_type_coll(loc.how == CollConflict ? CollIndeterminate : loc.coll);
+            e.set_coll_how(loc.how == CollImplicit ? 0 : loc.how);
         }
     }
     else if (loc.how == CollClash) {
-        e.coll_how = CollClash;
+        e.set_coll_how(CollClash);
     }
-    return before != std::tuple(e.coll, e.type.coll, e.coll_how, e.coll_a, e.coll_b);
+    return before != std::tuple(e.get_coll(), e.get_type().coll, e.get_coll_how(), e.get_coll_a(), e.get_coll_b());
 }
 
 // G15: a sort's or a group's key of an indeterminate collation fails where
 // it is written (PostgreSQL's TargetEntry case of assign_collations_walker).
 Expected<void> key_collation_ok(const BExpr& e, Pos at)
 {
-    if (e.coll_how != CollConflict && e.type.coll == CollIndeterminate && collatable(e.type)) {
+    if (e.get_coll_how() != CollConflict && e.get_type().coll == CollIndeterminate && collatable(e.get_type())) {
         // A column of a conflict below (UNION ALL's): PostgreSQL's comparison fails where it runs.
         return sql_error_detail_hint("42P22", "could not determine which collation to use for string comparison", "",
                                      "Use the COLLATE clause to set the collation explicitly.");
     }
-    if (e.coll_how != CollConflict) return {};
+    if (e.get_coll_how() != CollConflict) return {};
     auto err = sql_error_detail_hint("42P21", std::format("collation mismatch between implicit collations \"{}\" and \"{}\"",
-                                                          collation_desc(e.coll_a).name, collation_desc(e.coll_b).name),
+                                                          collation_desc(e.get_coll_a()).name, collation_desc(e.get_coll_b()).name),
                                      "", "You can choose the collation by applying the COLLATE clause to one or both expressions.");
-    if (e.coll_pos2) at = Pos(e.coll_pos2);   // the second collation's (PostgreSQL's location2)
+    if (e.get_coll_pos2()) at = Pos(e.get_coll_pos2());   // the second collation's (PostgreSQL's location2)
     if (at) return Unexpected(with_position(std::move(err.error()), uint32_t(at)));
     return err;
 }
@@ -194,8 +193,8 @@ Expected<void> key_collation_ok(const BExpr& e, Pos at)
 BExprP call(Fn fn, SqlType t, std::vector<BExprP> args)
 {
     auto e = mk(BK::call, t);
-    e->fn = fn;
-    e->args = std::move(args);
+    e->set_fn(fn);
+    e->set_args(std::move(args));
     derive_coll(*e);
     set_key(*e);
     return e;
@@ -266,7 +265,7 @@ Unexpected no_operator(std::string_view op, SqlType a, SqlType b)
 Unexpected no_function_for(std::string_view n, const std::vector<BExprP>& as)
 {
     std::string sig;
-    for (const auto& a: as) sig += (sig.empty() ? "" : ", ") + tname(a->type);
+    for (const auto& a: as) sig += (sig.empty() ? "" : ", ") + tname(a->get_type());
     return sql_error_detail_hint("42883", std::format("function {}({}) does not exist", n, sig),
                                  "No function of that name accepts the given argument types.",
                                  "You might need to add explicit type casts.");
@@ -312,7 +311,7 @@ Expected<void> needs_order(SqlType t)
 
 bool is_unknown(const BExprP& e)
 {
-    return e->type.id == TypeId::unknown;
+    return e->get_type().id == TypeId::unknown;
 }
 
 // The type an arithmetic operator works in.
@@ -372,11 +371,11 @@ std::optional<TypeId> compare_type(TypeId a, TypeId b)
 std::optional<TypeId> timestamp_series(const std::vector<BExprP>& args)
 {
     if (args.size() != 3) return std::nullopt;
-    const TypeId s = args[2]->type.id;
+    const TypeId s = args[2]->get_type().id;
     if (s != TypeId::interval && s != TypeId::unknown) return std::nullopt;
     bool any = false, all_ts = true;
     for (size_t i = 0; i < 2; i++) {
-        const TypeId t = args[i]->type.id;
+        const TypeId t = args[i]->get_type().id;
         if (t == TypeId::unknown) continue;
         if (t != TypeId::date && t != TypeId::timestamp && t != TypeId::timestamptz) return std::nullopt;
         any = true;
@@ -420,14 +419,14 @@ std::string col_name(const BExpr& e, ExprRef a)
                     if (inner != "?column?") return inner;
                 }
             }
-            if (e.kind == BK::call && e.fn == Fn::domain_check) {
+            if (e.get_kind() == BK::call && e.get_fn() == Fn::domain_check) {
                 // A domain's: its name as written, unqualified (G3b). type() is a value:
                 // kept, so that n does not view a destroyed one.
                 const TypeName ty = a.type();
                 std::string_view n = ty.name;
                 if (const auto dot = n.rfind('.'); dot != std::string_view::npos) n.remove_prefix(dot + 1);
                 if (a.args()[0].kind() != EK::case_ && a.args()[0].kind() != EK::cast) {
-                    auto inner = col_name(*e.args[0], a.args()[0]);
+                    auto inner = col_name(*e.get_args()[0], a.args()[0]);
                     if (inner != "?column?") return inner;
                 }
                 return std::string(n);
@@ -438,8 +437,8 @@ std::string col_name(const BExpr& e, ExprRef a)
                 if (inner != "?column?") return inner;
             }
             {
-                if (e.type.is_vector()) return e.type.elem == TypeId::int2 ? "int2vector" : "oidvector";
-                const TypeId t = e.type.id == TypeId::array ? e.type.elem : e.type.id;
+                if (e.get_type().is_vector()) return e.get_type().elem == TypeId::int2 ? "int2vector" : "oidvector";
+                const TypeId t = e.get_type().id == TypeId::array ? e.get_type().elem : e.get_type().id;
                 switch (t) {
                     case TypeId::int2: return "int2";
                     case TypeId::int4: return "int4";
@@ -461,9 +460,9 @@ std::string col_name(const BExpr& e, ExprRef a)
                     case TypeId::enum_: case TypeId::record: {
                         // G14: a built-in range's name (a user range's is quoted
                         // as format_type's, its column name is not).
-                        if (t == TypeId::range && e.type.mod < BuiltinRanges) return range_desc(e.type.mod).name;
-                        if (t == TypeId::multirange && e.type.mod < BuiltinRanges) return range_desc(e.type.mod).mr_name;
-                        if (t == TypeId::record && !record_shape_name(e.type.mod)) return "record";
+                        if (t == TypeId::range && e.get_type().mod < BuiltinRanges) return range_desc(e.get_type().mod).name;
+                        if (t == TypeId::multirange && e.get_type().mod < BuiltinRanges) return range_desc(e.get_type().mod).mr_name;
+                        if (t == TypeId::record && !record_shape_name(e.get_type().mod)) return "record";
                         // A user type's: its name as written, unqualified (G3a, G3c).
                         const TypeName ty = a.type();   // a value: kept while n views it
                         std::string_view n = ty.name;
@@ -478,14 +477,14 @@ std::string col_name(const BExpr& e, ExprRef a)
         case EK::subscript:
             // A subscript's column is its operand's (an array's; a jsonb's, the
             // operand after the JsonFn's code).
-            if (e.kind == BK::call && e.fn == Fn::json_fn) return col_name(*e.args[1], a.args()[0]);
-            if (e.kind == BK::call && (e.fn == Fn::subscript || e.fn == Fn::array_slice) && !e.args.empty()) {
+            if (e.get_kind() == BK::call && e.get_fn() == Fn::json_fn) return col_name(*e.get_args()[1], a.args()[0]);
+            if (e.get_kind() == BK::call && (e.get_fn() == Fn::subscript || e.get_fn() == Fn::array_slice) && !e.get_args().empty()) {
                 // G12: a[i][j] is one call; its operand the innermost subscript's.
                 ExprRef x = a.args()[0];
                 while (x.kind() == EK::subscript && !x.args().empty()) x = x.args()[0];
-                return col_name(*e.args[0], x);
+                return col_name(*e.get_args()[0], x);
             }
-            return e.args.empty() ? std::string("?column?") : col_name(*e.args[0], a.args()[0]);
+            return e.get_args().empty() ? std::string("?column?") : col_name(*e.get_args()[0], a.args()[0]);
         case EK::case_: {
             // PostgreSQL's FigureColname: its ELSE's name when that is strong (a
             // column's, a function's, a row's, ...), else "case" (Q-R28).
@@ -500,9 +499,9 @@ std::string col_name(const BExpr& e, ExprRef a)
                         return col_name(e, x);
                     case EK::subquery: {
                         // Its query's column, whatever it is ("?column?" too).
-                        const BExpr* b = x == a.else_() ? e.else_.get() : nullptr;
-                        while (b && b->kind == BK::cast && !b->args.empty()) b = b->args[0].get();
-                        return b && b->sub && !b->sub->names.empty() ? b->sub->names[0] : std::string("?column?");
+                        const BExpr* b = x == a.else_() ? e.get_else().get() : nullptr;
+                        while (b && b->get_kind() == BK::cast && !b->get_args().empty()) b = b->get_args()[0].get();
+                        return b && b->get_sub() && !b->get_sub()->names.empty() ? b->get_sub()->names[0] : std::string("?column?");
                     }
                     case EK::json_ctor:
                         if (x.json()->form != "format_json") return col_name(e, x);
@@ -515,7 +514,7 @@ std::string col_name(const BExpr& e, ExprRef a)
         case EK::exists: return "exists";
         case EK::subquery:
             // PostgreSQL's: a scalar subquery's column is its query's.
-            if (e.sub && !e.sub->names.empty() && e.sub->names[0].find('?') == std::string::npos) return e.sub->names[0];
+            if (e.get_sub() && !e.get_sub()->names.empty() && e.get_sub()->names[0].find('?') == std::string::npos) return e.get_sub()->names[0];
             return "?column?";
         default: return "?column?";
     }
@@ -523,17 +522,17 @@ std::string col_name(const BExpr& e, ExprRef a)
 
 bool contains_agg(const BExpr& e)
 {
-    if (e.kind == BK::agg) {
+    if (e.get_kind() == BK::agg) {
         return true;
     }
-    for (const auto& a: e.args) {
+    for (const auto& a: e.get_args()) {
         if (a && contains_agg(*a)) return true;
     }
-    if (e.lhs && contains_agg(*e.lhs)) return true;
-    for (const auto& a: e.items) {
+    if (e.get_lhs() && contains_agg(*e.get_lhs())) return true;
+    for (const auto& a: e.get_items()) {
         if (contains_agg(*a)) return true;
     }
-    if (e.else_ && contains_agg(*e.else_)) return true;
+    if (e.get_else() && contains_agg(*e.get_else())) return true;
     return false;
 }
 }   // namespace binder_impl

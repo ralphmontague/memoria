@@ -54,10 +54,10 @@ Expected<BExprP> Binder::ts_binop(std::string_view op, BExprP a, BExprP b)
     // configuration's). An unknown left side of a tsquery or of a string is
     // text (the string category's preference), as an unknown right side of
     // a string.
-    auto stringish = [](const BExprP& e) { return is_string(e->type.id) || is_unknown(e); };
-    if (match && stringish(a) && (b->type.id == TypeId::tsquery || stringish(b))) {
+    auto stringish = [](const BExprP& e) { return is_string(e->get_type().id) || is_unknown(e); };
+    if (match && stringish(a) && (b->get_type().id == TypeId::tsquery || stringish(b))) {
         LOGOS_TRY(a, coerce(a, SqlType{TypeId::text}));
-        const bool tt = b->type.id != TypeId::tsquery;
+        const bool tt = b->get_type().id != TypeId::tsquery;
         if (tt) {
             LOGOS_TRY(b, coerce(b, SqlType{TypeId::text}));
         }
@@ -65,16 +65,16 @@ Expected<BExprP> Binder::ts_binop(std::string_view op, BExprP a, BExprP b)
     }
     // An unknown side: the other side's candidates' type.
     auto other = [&](TypeId known) { return !match ? known : known == TypeId::tsvector ? TypeId::tsquery : TypeId::tsvector; };
-    if (is_unknown(a) && is_ts(b->type.id)) {
-        LOGOS_TRY(a, coerce(a, SqlType{other(b->type.id)}));
+    if (is_unknown(a) && is_ts(b->get_type().id)) {
+        LOGOS_TRY(a, coerce(a, SqlType{other(b->get_type().id)}));
     }
-    else if (is_unknown(b) && is_ts(a->type.id)) {
-        LOGOS_TRY(b, coerce(b, SqlType{other(a->type.id)}));
+    else if (is_unknown(b) && is_ts(a->get_type().id)) {
+        LOGOS_TRY(b, coerce(b, SqlType{other(a->get_type().id)}));
     }
-    const int sig = tsearch::operator_signature(op, a->type.id, b->type.id);
+    const int sig = tsearch::operator_signature(op, a->get_type().id, b->get_type().id);
     if (sig < 0) {
-        if (op == "||" && (is_string(a->type.id) || is_string(b->type.id))) return BExprP{};   // anynonarray || text
-        return no_operator(op, a->type, b->type);
+        if (op == "||" && (is_string(a->get_type().id) || is_string(b->get_type().id))) return BExprP{};   // anynonarray || text
+        return no_operator(op, a->get_type(), b->get_type());
     }
     return ts_call_expr(sig, {a, b});
 }
@@ -89,29 +89,29 @@ Expected<BExprP> Binder::bit_binop(std::string_view op, BExprP a, BExprP b)
     const bool shift = op == "<<" || op == ">>";
     if (!(cmp || logic || shift || op == "||")) return BExprP{};
     if (shift) {
-        if (!is_bitstring(a->type.id)) return BExprP{};
+        if (!is_bitstring(a->get_type().id)) return BExprP{};
         if (is_unknown(b)) {
             LOGOS_TRY(b, coerce(b, SqlType{TypeId::int4}));
         }
-        if (!is_integer(b->type.id)) return no_operator(op, a->type, b->type);
+        if (!is_integer(b->get_type().id)) return no_operator(op, a->get_type(), b->get_type());
         LOGOS_TRY(b, coerce(b, SqlType{TypeId::int4}));
         return bit_call_expr(op == "<<" ? varbit::Op::shl : varbit::Op::shr, {a, b});
     }
     // The other side: a bit string, or unknown (its input of the known side's type).
     auto side = [&](BExprP& x, const BExprP& other) -> Expected<bool> {
-        if (is_bitstring(x->type.id)) return true;
+        if (is_bitstring(x->get_type().id)) return true;
         if (!is_unknown(x)) return false;
-        LOGOS_TRY(x, coerce(x, SqlType{op == "||" ? TypeId::varbit : logic ? TypeId::bit : other->type.id}));
+        LOGOS_TRY(x, coerce(x, SqlType{op == "||" ? TypeId::varbit : logic ? TypeId::bit : other->get_type().id}));
         return true;
     };
     LOGOS_TRY(bool ok_a, side(a, b));
     LOGOS_TRY(bool ok_b, side(b, a));
     if (!ok_a || !ok_b) {
         if (op == "||") return BExprP{};   // anynonarray || text
-        return no_operator(op, a->type, b->type);
+        return no_operator(op, a->get_type(), b->get_type());
     }
     if (op == "||") return bit_call_expr(varbit::Op::cat, {a, b});
-    if (cmp && a->type.id != b->type.id) {
+    if (cmp && a->get_type().id != b->get_type().id) {
         // varbit's operator, the bit side by the implicit cast.
         LOGOS_TRY(a, coerce(a, SqlType{TypeId::varbit}));
         LOGOS_TRY(b, coerce(b, SqlType{TypeId::varbit}));
@@ -130,10 +130,10 @@ Expected<BExprP> Binder::bit_func(const std::string& name, std::vector<BExprP>& 
         if (is_unknown(args[i])) {
             LOGOS_TRY(args[i], coerce(args[i], SqlType{TypeId::bit}));
         }
-        return is_bitstring(args[i]->type.id);
+        return is_bitstring(args[i]->get_type().id);
     };
     auto int4 = [&](size_t i) -> Expected<bool> {
-        if (is_unknown(args[i]) || is_integer(args[i]->type.id)) {
+        if (is_unknown(args[i]) || is_integer(args[i]->get_type().id)) {
             LOGOS_TRY(args[i], coerce(args[i], SqlType{TypeId::int4}));
             return true;
         }
@@ -164,11 +164,11 @@ Expected<BExprP> Binder::bit_func(const std::string& name, std::vector<BExprP>& 
 Expected<void> Binder::ts_srf_args(uint8_t f, std::string_view name, std::vector<BExprP>& args)
 {
     std::vector<SqlType> given;
-    for (const auto& a: args) given.push_back(is_unknown(a) ? SqlType{TypeId::unknown} : a->type);
+    for (const auto& a: args) given.push_back(is_unknown(a) ? SqlType{TypeId::unknown} : a->get_type());
     const auto want = tsearch::srf_args(tsearch::Srf(f), given);
     if (!want) {
         std::string r = std::string(name) + "(";
-        for (size_t i = 0; i < args.size(); i++) r += (i ? ", " : "") + tname(args[i]->type);
+        for (size_t i = 0; i < args.size(); i++) r += (i ? ", " : "") + tname(args[i]->get_type());
         return missing_function(r + ")", name, args.size());
     }
     for (size_t i = 0; i < args.size(); i++) {
@@ -206,7 +206,7 @@ Expected<BExprP> Binder::ts_func(const std::string& name, std::vector<BExprP>& a
         for (size_t i = 0; i < args.size() && ok; i++) {
             if (is_unknown(args[i])) continue;
             const SqlType kt = tsearch::kind_type(sig.args[i]);
-            const SqlType at = args[i]->type;
+            const SqlType at = args[i]->get_type();
             if (at.id == kt.id && (kt.id != TypeId::array || at.elem == kt.elem)) {
                 exact++;
                 continue;
@@ -219,7 +219,7 @@ Expected<BExprP> Binder::ts_func(const std::string& name, std::vector<BExprP>& a
     if (best < 0) {
         if (shared) return BExprP{};
         std::string r = name + "(";
-        for (size_t i = 0; i < args.size(); i++) r += (i ? ", " : "") + tname(args[i]->type);
+        for (size_t i = 0; i < args.size(); i++) r += (i ? ", " : "") + tname(args[i]->get_type());
         return missing_function(r + ")", name, args.size());
     }
     const auto& sig = tsearch::signatures()[size_t(best)];
@@ -231,26 +231,26 @@ Expected<BExprP> Binder::ts_func(const std::string& name, std::vector<BExprP>& a
 
 Expected<BExprP> Binder::json_binop(std::string_view op, BExprP a, BExprP b)
 {
-    const TypeId ta = a->type.id, tb = b->type.id;
+    const TypeId ta = a->get_type().id, tb = b->get_type().id;
     const SqlType text{TypeId::text}, jsonb{TypeId::jsonb};
     const SqlType texts = SqlType::array_of(text);
-    auto text_like = [](const BExprP& e) { return is_string(e->type.id) || is_unknown(e); };
-    auto int_like = [](const BExprP& e) { return e->type.id == TypeId::int2 || e->type.id == TypeId::int4; };
+    auto text_like = [](const BExprP& e) { return is_string(e->get_type().id) || is_unknown(e); };
+    auto int_like = [](const BExprP& e) { return e->get_type().id == TypeId::int2 || e->get_type().id == TypeId::int4; };
     auto text_array = [](const BExprP& e) {
-        return is_unknown(e) || (e->type.id == TypeId::array && (is_string(e->type.elem) || e->type.elem == TypeId::unknown));
+        return is_unknown(e) || (e->get_type().id == TypeId::array && (is_string(e->get_type().elem) || e->get_type().elem == TypeId::unknown));
     };
-    auto jsonb_like = [](const BExprP& e) { return e->type.id == TypeId::jsonb || is_unknown(e); };
+    auto jsonb_like = [](const BExprP& e) { return e->get_type().id == TypeId::jsonb || is_unknown(e); };
     if (is_json_type(ta) && (op == "->" || op == "->>")) {
         const bool t = op == "->>";
         if (int_like(b)) {
             LOGOS_TRY(b, coerce(b, SqlType{TypeId::int4}));
             const JsonFn f = t ? JsonFn::element_text : JsonFn::element;
-            return json_call_expr(f, json_result(f, a->type), {a, b});
+            return json_call_expr(f, json_result(f, a->get_type()), {a, b});
         }
         if (text_like(b)) {
             LOGOS_TRY(b, coerce(b, text));
             const JsonFn f = t ? JsonFn::field_text : JsonFn::field;
-            return json_call_expr(f, json_result(f, a->type), {a, b});
+            return json_call_expr(f, json_result(f, a->get_type()), {a, b});
         }
         return BExprP{};
     }
@@ -258,7 +258,7 @@ Expected<BExprP> Binder::json_binop(std::string_view op, BExprP a, BExprP b)
         if (!text_array(b)) return BExprP{};
         LOGOS_TRY(b, coerce(b, texts));
         const JsonFn f = op == "#>>" ? JsonFn::path_text : JsonFn::path;
-        return json_call_expr(f, json_result(f, a->type), {a, b});
+        return json_call_expr(f, json_result(f, a->get_type()), {a, b});
     }
     // unknown @? (unknown | jsonpath) and unknown @@ jsonpath: jsonb's, the
     // only candidates (Q-R24; unknown @@ unknown is PostgreSQL's text search).
@@ -271,7 +271,7 @@ Expected<BExprP> Binder::json_binop(std::string_view op, BExprP a, BExprP b)
     // to json (Q-R23: "invalid input syntax for type json" of the literal).
     static constexpr std::string_view jsonb_only[] = {"?", "?|", "?&", "@>", "<@", "-", "#-", "@?", "@@"};
     if ((ta == TypeId::json || tb == TypeId::json) && std::ranges::find(jsonb_only, op) != std::end(jsonb_only)) {
-        return no_operator(op, a->type, b->type);
+        return no_operator(op, a->get_type(), b->get_type());
     }
     if (ta != TypeId::jsonb && tb != TypeId::jsonb) return BExprP{};
     if (op == "@>" || op == "<@") {
@@ -294,7 +294,7 @@ Expected<BExprP> Binder::json_binop(std::string_view op, BExprP a, BExprP b)
     }
     if (op == "@?" || op == "@@") {
         // jsonb_path_exists_opr, jsonb_path_match_opr: no vars, silent.
-        if (!(is_unknown(b) || b->type.id == TypeId::jsonpath)) return BExprP{};
+        if (!(is_unknown(b) || b->get_type().id == TypeId::jsonpath)) return BExprP{};
         LOGOS_TRY(b, coerce(b, SqlType{TypeId::jsonpath}));
         return json_call_expr(op == "@?" ? JsonFn::path_exists : JsonFn::path_match, SqlType{TypeId::boolean}, {a, b});
     }
@@ -331,20 +331,20 @@ Expected<BExprP> Binder::json_value_arg(BExprP e)
     if (is_unknown(e)) {
         LOGOS_TRY(e, coerce(e, SqlType{TypeId::text}));
     }
-    const int32_t mod = e->type.mod;
+    const int32_t mod = e->get_type().mod;
     return json_call_expr(JsonFn::to_json, SqlType{TypeId::json},
                           {e, constant(Value::of_int(TypeId::int4, mod), SqlType{TypeId::int4})});
 }
 
 Expected<BExprP> Binder::json_key_arg(BExprP e)
 {
-    const TypeId t = e->type.id;
+    const TypeId t = e->get_type().id;
     if (t == TypeId::array || t == TypeId::record || t == TypeId::json || t == TypeId::jsonb) {
         return sql_error("22023", "key value must be scalar, not array, composite, or json");
     }
     if (is_unknown(e) || t == TypeId::text) return coerce(e, SqlType{TypeId::text});
     auto c = mk(BK::cast, SqlType{TypeId::text});
-    c->args.push_back(e);
+    c->set_args({e});
     set_key(*c);
     return c;
 }
@@ -380,7 +380,7 @@ Expected<BExprP> Binder::json_formatted(BExprP v, const JsonFormat& f, bool impl
     if (is_unknown(v)) {
         LOGOS_TRY(v, coerce(v, SqlType{TypeId::text}));
     }
-    const TypeId t = v->type.id;
+    const TypeId t = v->get_type().id;
     if (f.json) {
         LOGOS_TRY_VOID(json_encoding_check(f));
         if (!f.encoding.empty() && t != TypeId::bytea) {
@@ -405,22 +405,22 @@ Expected<BExprP> Binder::json_returning(BExprP v, const JsonClause& j)
 {
     if (!j.returning) return v;
     LOGOS_TRY(auto t, type_named(j.ret, &st_.catalog()));
-    if (t.id == v->type.id && (t.mod < 0 || t.mod == v->type.mod)) return v;
+    if (t.id == v->get_type().id && (t.mod < 0 || t.mod == v->get_type().mod)) return v;
     if (t.id == TypeId::bytea) {
         // convert_to(text, 'UTF8')
         auto c = mk(BK::cast, SqlType{TypeId::text});
-        c->args.push_back(v);
+        c->set_args({v});
         set_key(*c);
         return json_call_expr(JsonFn::to_bytes, t, {c});
     }
     if (t.id == TypeId::json || t.id == TypeId::jsonb || is_string(t.id)) {
         auto c = mk(BK::cast, t);
-        c->flag = is_string(t.id);   // an assignment's: a length past varchar(n)'s an error
-        c->args.push_back(v);
+        c->set_flag(is_string(t.id));   // an assignment's: a length past varchar(n)'s an error
+        c->set_args({v});
         set_key(*c);
         return c;
     }
-    return sql_error_at("42846", std::format("cannot cast type {} to {}", tname(v->type), type_name(SqlType{t.id})), j.ret_pos);
+    return sql_error_at("42846", std::format("cannot cast type {} to {}", tname(v->get_type()), type_name(SqlType{t.id})), j.ret_pos);
 }
 
 Expected<BExprP> Binder::json_ctor(ExprRef e, Scope& s)
@@ -463,7 +463,7 @@ Expected<BExprP> Binder::json_ctor(ExprRef e, Scope& s)
     auto out_type = [&](const std::vector<BExprP>& xs) {
         if (ret) return ret->id == TypeId::jsonb ? TypeId::jsonb : TypeId::json;
         for (const auto& x: xs) {
-            if (x->type.id == TypeId::jsonb) return TypeId::jsonb;
+            if (x->get_type().id == TypeId::jsonb) return TypeId::jsonb;
         }
         return TypeId::json;
     };
@@ -473,7 +473,7 @@ Expected<BExprP> Binder::json_ctor(ExprRef e, Scope& s)
         if (is_unknown(v)) {
             LOGOS_TRY(v, coerce(v, SqlType{TypeId::text}));
         }
-        const TypeId t = v->type.id;
+        const TypeId t = v->get_type().id;
         const auto& f = j.format;
         LOGOS_TRY_VOID(json_encoding_check(f));
         if (j.unique == 1) {
@@ -481,7 +481,7 @@ Expected<BExprP> Binder::json_ctor(ExprRef e, Scope& s)
             else if (!f.encoding.empty()) {
                 return sql_error_at("0A000", "cannot use JSON FORMAT ENCODING clause for non-bytea input types", f.pos);
             }
-            if (!is_string(v->type.id) && v->type.id != TypeId::text) {
+            if (!is_string(v->get_type().id) && v->get_type().id != TypeId::text) {
                 return sql_error_at("42804", "cannot use non-string types with WITH UNIQUE KEYS clause", e.pos());
             }
             return json_call_expr(JsonFn::parse, SqlType{TypeId::json}, {v, bool_const(true)});
@@ -493,13 +493,13 @@ Expected<BExprP> Binder::json_ctor(ExprRef e, Scope& s)
         if (t == TypeId::json) return v;
         if (t == TypeId::jsonb) {
             auto c = mk(BK::cast, SqlType{TypeId::json});
-            c->args.push_back(v);
+            c->set_args({v});
             set_key(*c);
             return c;
         }
         if (t == TypeId::bytea) v = json_call_expr(JsonFn::from_bytes, SqlType{TypeId::text}, {v});
         else if (!is_string(t)) {
-            return sql_error_at("42846", std::format("cannot cast type {} to json", tname(v->type)), e.args()[0].pos());
+            return sql_error_at("42846", std::format("cannot cast type {} to json", tname(v->get_type())), e.args()[0].pos());
         }
         return json_call_expr(JsonFn::parse, SqlType{TypeId::json}, {v, bool_const(false)});
     }
@@ -518,7 +518,7 @@ Expected<BExprP> Binder::json_ctor(ExprRef e, Scope& s)
         LOGOS_TRY(auto v, expr(e.args()[0], s));
         LOGOS_TRY(v, json_formatted(v, j.format, true, e.args()[0].pos()));
         auto c = mk(BK::cast, SqlType{TypeId::text});
-        c->args.push_back(v);
+        c->set_args({v});
         set_key(*c);
         BExprP r = c;
         if (!ret) return r;
@@ -639,17 +639,17 @@ namespace binder_impl {
 
 bool has_subplan_or_agg(const BExpr& e)
 {
-    switch (e.kind) {
+    switch (e.get_kind()) {
         case BK::exists: case BK::scalar_sub: case BK::in_sub: case BK::array_sub: case BK::agg: case BK::window: case BK::srf:
             return true;
         default: break;
     }
-    for (const auto& a: e.args) {
+    for (const auto& a: e.get_args()) {
         if (a && has_subplan_or_agg(*a)) return true;
     }
-    if (e.lhs && has_subplan_or_agg(*e.lhs)) return true;
-    if (e.else_ && has_subplan_or_agg(*e.else_)) return true;
-    for (const auto& a: e.items) {
+    if (e.get_lhs() && has_subplan_or_agg(*e.get_lhs())) return true;
+    if (e.get_else() && has_subplan_or_agg(*e.get_else())) return true;
+    for (const auto& a: e.get_items()) {
         if (a && has_subplan_or_agg(*a)) return true;
     }
     return false;
@@ -657,13 +657,13 @@ bool has_subplan_or_agg(const BExpr& e)
 
 bool has_column_ref(const BExpr& e)
 {
-    if (e.kind == BK::column || e.kind == BK::outer) return true;
+    if (e.get_kind() == BK::column || e.get_kind() == BK::outer) return true;
     for (size_t i = 0; i < row_args(e); i++) {
-        if (e.args[i] && has_column_ref(*e.args[i])) return true;
+        if (e.get_args()[i] && has_column_ref(*e.get_args()[i])) return true;
     }
-    if (e.lhs && has_column_ref(*e.lhs)) return true;
-    if (e.else_ && has_column_ref(*e.else_)) return true;
-    for (const auto& a: e.items) {
+    if (e.get_lhs() && has_column_ref(*e.get_lhs())) return true;
+    if (e.get_else() && has_column_ref(*e.get_else())) return true;
+    for (const auto& a: e.get_items()) {
         if (a && has_column_ref(*a)) return true;
     }
     return false;
@@ -680,18 +680,18 @@ Expected<BExprP> Binder::json_context(ExprRef x, const JsonFormat& f, Scope& s)
     }
     if (f.json) {
         LOGOS_TRY_VOID(json_encoding_check(f));
-        if (!f.encoding.empty() && v->type.id != TypeId::bytea) {
+        if (!f.encoding.empty() && v->get_type().id != TypeId::bytea) {
             return sql_error_at("42804", "JSON ENCODING clause is only allowed for bytea input type", f.pos);
         }
         LOGOS_TRY_VOID(json_source_encoding(f));
     }
-    if (v->type.id == TypeId::bytea && f.json) v = json_call_expr(JsonFn::from_bytes, SqlType{TypeId::text}, {v});
-    if (v->type.id != TypeId::jsonb) {
-        if (v->type.id != TypeId::json && !is_string(v->type.id)) {
-            return sql_error_at("42846", std::format("cannot cast type {} to jsonb", tname(v->type)), x.pos());
+    if (v->get_type().id == TypeId::bytea && f.json) v = json_call_expr(JsonFn::from_bytes, SqlType{TypeId::text}, {v});
+    if (v->get_type().id != TypeId::jsonb) {
+        if (v->get_type().id != TypeId::json && !is_string(v->get_type().id)) {
+            return sql_error_at("42846", std::format("cannot cast type {} to jsonb", tname(v->get_type())), x.pos());
         }
         auto c = mk(BK::cast, SqlType{TypeId::jsonb});
-        c->args.push_back(v);
+        c->set_args({v});
         set_key(*c);
         v = c;
     }
@@ -806,7 +806,7 @@ Expected<PlanP> Binder::json_table(RangeRef t, Scope& fs)
     JsonColumnCtx cctx;
     {
         auto c0 = mk(BK::column, SqlType{TypeId::jsonb});
-        c0->index = 0;
+        c0->set_index(0);
         set_key(*c0);
         cctx.item = c0;
     }
@@ -819,8 +819,8 @@ Expected<PlanP> Binder::json_table(RangeRef t, Scope& fs)
             LOGOS_TRY(v, json_formatted(v, jt.formats[i], false, jt.passing[i]->pos()));
         }
         args.push_back(v);
-        auto ci = mk(BK::column, v->type);
-        ci->index = int(i + 1);
+        auto ci = mk(BK::column, v->get_type());
+        ci->set_index(int(i + 1));
         set_key(*ci);
         cctx.passing.push_back(ci);
     }
@@ -854,7 +854,7 @@ Expected<PlanP> Binder::json_table(RangeRef t, Scope& fs)
             // query's statement, B4's) written into a document of its own.
             const ExprH call = c.call ? c.call : L2Writer().finish_column_call(*c.fn);
             LOGOS_TRY(auto x, json_func(call, fs, &cctx));
-            types.push_back(x->type);
+            types.push_back(x->get_type());
             spec->cols.push_back(std::move(x));
         }
         std::shared_ptr<const JsonTablePlan> child;
@@ -996,13 +996,13 @@ Expected<BExprP> Binder::json_func(ExprRef e, Scope& s, const JsonColumnCtx* col
         if (is_unknown(p)) {
             LOGOS_TRY(p, coerce(p, SqlType{TypeId::jsonpath}));
         }
-        else if (p->type.id != TypeId::jsonpath) {
-            if (!is_string(p->type.id)) {
-                return sql_error_at("42804", std::format("JSON path expression must be of type jsonpath, not of type {}", tname(p->type)),
+        else if (p->get_type().id != TypeId::jsonpath) {
+            if (!is_string(p->get_type().id)) {
+                return sql_error_at("42804", std::format("JSON path expression must be of type jsonpath, not of type {}", tname(p->get_type())),
                                     e.args()[1].pos());
             }
             auto c = mk(BK::cast, SqlType{TypeId::jsonpath});
-            c->args.push_back(p);
+            c->set_args({p});
             set_key(*c);
             p = c;
         }
@@ -1050,7 +1050,7 @@ Expected<BExprP> Binder::json_func(ExprRef e, Scope& s, const JsonColumnCtx* col
                                 leftmost(ae));
         }
         LOGOS_TRY(auto d, expr(ae, s));
-        if (d->kind == BK::srf) return sql_error_at("42804", "DEFAULT expression must not return a set", leftmost(ae));
+        if (d->get_kind() == BK::srf) return sql_error_at("42804", "DEFAULT expression must not return a set", leftmost(ae));
         if (has_subplan_or_agg(*d)) {
             return sql_error_at("42804", "can only specify a constant, non-aggregate function, or operator expression for DEFAULT",
                                 leftmost(ae));
@@ -1058,40 +1058,40 @@ Expected<BExprP> Binder::json_func(ExprRef e, Scope& s, const JsonColumnCtx* col
         // PostgreSQL's: a Const, a FuncExpr or an OpExpr; a column, a parameter
         // or an ARRAY[...] alone is none (Q-R24).
         // (a cast of a non-constant is PostgreSQL's CoerceViaIO or RelabelType: neither)
-        if (d->kind == BK::column || d->kind == BK::outer || d->kind == BK::param || ae.kind() == EK::array
-            || (d->kind == BK::cast && has_column_ref(*d))) {
+        if (d->get_kind() == BK::column || d->get_kind() == BK::outer || d->get_kind() == BK::param || ae.kind() == EK::array
+            || (d->get_kind() == BK::cast && has_column_ref(*d))) {
             return sql_error_at("42804", "can only specify a constant, non-aggregate function, or operator expression for DEFAULT",
                                 leftmost(ae));
         }
         if (has_column_ref(*d)) return sql_error_at("42804", "DEFAULT expression must not contain column references", leftmost(ae));
-        if (d->type.id == TypeId::jsonb && ret.id != TypeId::jsonb) {
+        if (d->get_type().id == TypeId::jsonb && ret.id != TypeId::jsonb) {
             as_json = true;
             return d;
         }
         if (is_unknown(d)) return coerce_assign(d, ret, "");
-        if (d->type.id == ret.id && (ret.mod < 0 || d->type.mod == ret.mod)) return d;
-        const bool castable = is_string(ret.id) || is_string(d->type.id) || (is_numeric_category(d->type.id) && is_numeric_category(ret.id))
-                              || datetime_castable(d->type.id, ret.id)
+        if (d->get_type().id == ret.id && (ret.mod < 0 || d->get_type().mod == ret.mod)) return d;
+        const bool castable = is_string(ret.id) || is_string(d->get_type().id) || (is_numeric_category(d->get_type().id) && is_numeric_category(ret.id))
+                              || datetime_castable(d->get_type().id, ret.id)
                               // json, jsonb: from each other and from strings (no cast from a number; Q-R24)
-                              || ((ret.id == TypeId::json || ret.id == TypeId::jsonb) && (d->type.id == TypeId::json || d->type.id == TypeId::jsonb))
+                              || ((ret.id == TypeId::json || ret.id == TypeId::jsonb) && (d->get_type().id == TypeId::json || d->get_type().id == TypeId::jsonb))
                               // int4 and boolean: explicit casts, as the behavior's (Q-R24)
-                              || (d->type.id == TypeId::int4 && ret.id == TypeId::boolean)
-                              || (d->type.id == TypeId::boolean && ret.id == TypeId::int4);
+                              || (d->get_type().id == TypeId::int4 && ret.id == TypeId::boolean)
+                              || (d->get_type().id == TypeId::boolean && ret.id == TypeId::int4);
         if (!castable) {
             return Unexpected(with_position(
-                sql_error_detail_hint("42846", std::format("cannot cast behavior expression of type {} to {}", tname(d->type), type_name(SqlType{ret.id})),
+                sql_error_detail_hint("42846", std::format("cannot cast behavior expression of type {} to {}", tname(d->get_type()), type_name(SqlType{ret.id})),
                                       "", std::format("You will need to explicitly cast the expression to type {}.", type_name(SqlType{ret.id})))
                     .error(),
                 ae.pos()));
         }
-        if (d->kind == BK::constant) {
-            auto v = cast(d->val, ret, pool_, is_string(ret.id));
+        if (d->get_kind() == BK::constant) {
+            auto v = cast(d->get_val(), ret, pool_, is_string(ret.id));
             if (!v) return Unexpected(unplaced(std::move(v.error())));
             return constant(*v, ret);
         }
         auto c = mk(BK::cast, ret);
-        c->flag = is_string(ret.id);
-        c->args.push_back(d);
+        c->set_flag(is_string(ret.id));
+        c->set_args({d});
         set_key(*c);
         return c;
     };
@@ -1102,10 +1102,10 @@ Expected<BExprP> Binder::json_func(ExprRef e, Scope& s, const JsonColumnCtx* col
     for (const auto& n: spec->names) spec->key += ":" + n;
     spec->key += ":" + spec->column;
     auto r = mk(BK::json_expr, ret);
-    r->args = std::move(args);
-    r->lhs = on_empty_def;
-    r->else_ = on_error_def;
-    r->jspec = spec;
+    r->set_args(std::move(args));
+    r->set_lhs(on_empty_def);
+    r->set_else(on_error_def);
+    r->set_jspec(spec);
     set_key(*r);
     return r;
 }
@@ -1114,21 +1114,21 @@ Expected<BExprP> Binder::is_json(ExprRef e, Scope& s)
 {
     // transformJsonIsPredicate: text (a string's, bytea's as UTF8), json, jsonb.
     LOGOS_TRY(auto v, expr(e.args()[0], s));
-    if (is_unknown(v) || (is_string(v->type.id) && v->type.id != TypeId::text)) {
+    if (is_unknown(v) || (is_string(v->get_type().id) && v->get_type().id != TypeId::text)) {
         LOGOS_TRY(v, coerce(v, SqlType{TypeId::text}));
-        if (v->type.id != TypeId::text) {
+        if (v->get_type().id != TypeId::text) {
             auto c = mk(BK::cast, SqlType{TypeId::text});
-            c->args.push_back(v);
+            c->set_args({v});
             set_key(*c);
             v = c;
         }
     }
-    else if (v->type.id == TypeId::bytea) {
+    else if (v->get_type().id == TypeId::bytea) {
         v = json_call_expr(JsonFn::from_bytes, SqlType{TypeId::text}, {v});
     }
-    const TypeId t = v->type.id;
+    const TypeId t = v->get_type().id;
     if (t != TypeId::text && t != TypeId::json && t != TypeId::jsonb) {
-        return sql_error_at("42804", std::format("cannot use type {} in IS JSON predicate", tname(v->type)), e.args()[0].pos());
+        return sql_error_at("42804", std::format("cannot use type {} in IS JSON predicate", tname(v->get_type())), e.args()[0].pos());
     }
     const std::string k = e.json()->form;
     const int64_t kind = k == "scalar" ? 1 : k == "array" ? 2 : k == "object" ? 3 : 0;
@@ -1142,7 +1142,7 @@ Expected<std::vector<BExprP>> Binder::json_path_args(const std::string& name, st
 {
     auto nofn = [&](bool count) {
         std::string r = name + "(";
-        for (size_t i = 0; i < args.size(); i++) r += (i ? ", " : "") + tname(args[i]->type);
+        for (size_t i = 0; i < args.size(); i++) r += (i ? ", " : "") + tname(args[i]->get_type());
         if (count) {
             return sql_error_detail_hint("42883", std::format("function {}) does not exist", r),
                                          "No function of that name accepts the given number of arguments.", "");
@@ -1154,7 +1154,7 @@ Expected<std::vector<BExprP>> Binder::json_path_args(const std::string& name, st
     if (args.size() < 2 || args.size() > 4) return nofn(true);
     const TypeId want[] = {TypeId::jsonb, TypeId::jsonpath, TypeId::jsonb, TypeId::boolean};
     for (size_t i = 0; i < args.size(); i++) {
-        if (!is_unknown(args[i]) && args[i]->type.id != want[i]) return nofn(false);
+        if (!is_unknown(args[i]) && args[i]->get_type().id != want[i]) return nofn(false);
     }
     for (size_t i = 0; i < args.size(); i++) {
         LOGOS_TRY(args[i], coerce(args[i], SqlType{want[i]}));
@@ -1179,7 +1179,7 @@ Expected<BExprP> Binder::json_func(const std::string& name, std::vector<BExprP>&
         const std::string_view base = json_name ? std::string_view(name).substr(b ? 5 : 4) : std::string_view();
         auto none = [&](bool count) {
             std::string r = name + "(";
-            for (size_t i = 0; i < args.size(); i++) r += (i ? ", " : "") + tname(args[i]->type);
+            for (size_t i = 0; i < args.size(); i++) r += (i ? ", " : "") + tname(args[i]->get_type());
             if (count) {
                 return sql_error_detail_hint("42883", std::format("function {}) does not exist", r),
                                              "No function of that name accepts the given number of arguments.", "");
@@ -1188,24 +1188,24 @@ Expected<BExprP> Binder::json_func(const std::string& name, std::vector<BExprP>&
                                          "No function of that name accepts the given argument types.",
                                          "You might need to add explicit type casts.");
         };
-        auto mod_of = [&](const BExprP& e) { return constant(Value::of_int(TypeId::int4, e->type.mod), SqlType{TypeId::int4}); };
+        auto mod_of = [&](const BExprP& e) { return constant(Value::of_int(TypeId::int4, e->get_type().mod), SqlType{TypeId::int4}); };
         if (name == "to_json" || name == "to_jsonb") {
             found = true;
             if (args.size() != 1) return none(true);
             LOGOS_TRY(auto v, json_value_arg(args[0]));
-            return json_call_expr(JsonFn::to_json, rt, {v->args[1], v->args[2]});
+            return json_call_expr(JsonFn::to_json, rt, {v->get_args()[1], v->get_args()[2]});
         }
         if (name == "json_populate_record" || name == "jsonb_populate_record") {
             // PB1: a record of the base's type (its fields' keys).
             found = true;
             if (args.size() != 2) return none(true);
             if (is_unknown(args[0])) return sql_error("42804", "could not determine polymorphic type because input has type unknown");
-            if (args[0]->type.id != TypeId::record) return sql_error("22023", std::format("first argument of {} must be a row type", name));
-            if (record_shape_fields(args[0]->type.mod).empty()) return no_row_type(name);
+            if (args[0]->get_type().id != TypeId::record) return sql_error("22023", std::format("first argument of {} must be a row type", name));
+            if (record_shape_fields(args[0]->get_type().mod).empty()) return no_row_type(name);
             const SqlType jt{b ? TypeId::jsonb : TypeId::json};
-            if (!(is_unknown(args[1]) || args[1]->type.id == jt.id)) return none(false);
+            if (!(is_unknown(args[1]) || args[1]->get_type().id == jt.id)) return none(false);
             LOGOS_TRY(args[1], coerce(args[1], jt));
-            return json_call_expr(JsonFn::populate_record, args[0]->type, {args[0], args[1]});
+            return json_call_expr(JsonFn::populate_record, args[0]->get_type(), {args[0], args[1]});
         }
         if (name == "json_to_record" || name == "jsonb_to_record" || name == "json_to_recordset" || name == "jsonb_to_recordset") {
             // PB1: a record of no known shape (a FROM's column definition list says it).
@@ -1216,10 +1216,10 @@ Expected<BExprP> Binder::json_func(const std::string& name, std::vector<BExprP>&
             found = true;
             if (args.empty() || args.size() > 2) return none(true);
             const TypeId want = name == "row_to_json" ? TypeId::record : TypeId::array;
-            if (args[0]->type.id != want) return none(false);
+            if (args[0]->get_type().id != want) return none(false);
             BExprP pretty = constant(Value::of_bool(false), SqlType{TypeId::boolean});
             if (args.size() == 2) {
-                if (!(is_unknown(args[1]) || args[1]->type.id == TypeId::boolean)) return none(false);
+                if (!(is_unknown(args[1]) || args[1]->get_type().id == TypeId::boolean)) return none(false);
                 LOGOS_TRY(pretty, coerce(args[1], SqlType{TypeId::boolean}));
             }
             return json_call_expr(JsonFn::row_to_json, SqlType{TypeId::json}, {args[0], mod_of(args[0]), pretty});
@@ -1248,7 +1248,7 @@ Expected<BExprP> Binder::json_func(const std::string& name, std::vector<BExprP>&
             found = true;
             if (args.empty() || args.size() > 2) return none(true);
             for (auto& a: args) {
-                if (!(is_unknown(a) || (a->type.id == TypeId::array && is_string(a->type.elem)))) return none(false);
+                if (!(is_unknown(a) || (a->get_type().id == TypeId::array && is_string(a->get_type().elem)))) return none(false);
                 LOGOS_TRY(a, coerce(a, SqlType::array_of(SqlType{TypeId::text})));
             }
             return json_call_expr(JsonFn::object, rt, args);
@@ -1310,7 +1310,7 @@ Expected<BExprP> Binder::json_func(const std::string& name, std::vector<BExprP>&
     // PostgreSQL 19's: DETAIL tells a wrong count from wrong types.
     auto nofn_of = [&](bool count) {
         std::string r = name + "(";
-        for (size_t i = 0; i < args.size(); i++) r += (i ? ", " : "") + tname(args[i]->type);
+        for (size_t i = 0; i < args.size(); i++) r += (i ? ", " : "") + tname(args[i]->get_type());
         if (count) {
             return sql_error_detail_hint("42883", std::format("function {}) does not exist", r),
                                          "No function of that name accepts the given number of arguments.", "");
@@ -1327,7 +1327,7 @@ Expected<BExprP> Binder::json_func(const std::string& name, std::vector<BExprP>&
     std::string_view req = f->req;
     if (fn == JsonFn::delete_key) {
         // PostgreSQL's overloads: an integer an index, a text[] keys, texts VARIADIC.
-        if (args.size() == 2 && (args[1]->type.id == TypeId::int2 || args[1]->type.id == TypeId::int4)) {
+        if (args.size() == 2 && (args[1]->get_type().id == TypeId::int2 || args[1]->get_type().id == TypeId::int4)) {
             fn = JsonFn::delete_index;
             req = "i";
         }
@@ -1340,11 +1340,11 @@ Expected<BExprP> Binder::json_func(const std::string& name, std::vector<BExprP>&
     if (variadic ? args.size() < 2 : (args.size() < 1 + req.size() || args.size() > 1 + req.size() + f->opt.size())) {
         return nofn_of(true);
     }
-    if (!is_unknown(args[0]) && args[0]->type.id != jt.id) return nofn();
+    if (!is_unknown(args[0]) && args[0]->get_type().id != jt.id) return nofn();
     LOGOS_TRY(args[0], coerce(args[0], jt));
     std::vector<BExprP> xs{args[0]};
     auto arg = [&](char k, BExprP e) -> Expected<BExprP> {
-        const TypeId t = e->type.id;
+        const TypeId t = e->get_type().id;
         const bool u = is_unknown(e);
         switch (k) {
             case 't':
@@ -1354,7 +1354,7 @@ Expected<BExprP> Binder::json_func(const std::string& name, std::vector<BExprP>&
                 if (!(t == TypeId::int2 || t == TypeId::int4 || u)) return nofn();
                 return coerce(e, SqlType{TypeId::int4});
             case 'a':
-                if (!(u || (t == TypeId::array && is_string(e->type.elem)))) return nofn();
+                if (!(u || (t == TypeId::array && is_string(e->get_type().elem)))) return nofn();
                 return coerce(e, SqlType::array_of(text));
             case 'j':
                 if (!(u || t == TypeId::jsonb)) return nofn();

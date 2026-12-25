@@ -64,6 +64,11 @@ if(SQL_MODULES_PYTHON)
   # Matched against the whole output; the exit status is 1.
   set_tests_properties(sql.modules.message PROPERTIES TIMEOUT 60 LABELS "unit;sql"
       PASS_REGULAR_EXPRESSION "lib/types/uses_exec.cpp:3: includes lib/exec/exec_fn.hpp: sql-types may not use sql-exec\nlib/types/uses_exec.cpp: uses exec_fn\\(\\), defined in sql-exec: sql-types may not use sql-exec\n")
+  # The binder names no field of a scalar, only its functions (docs/sql-l4-design.md, S1):
+  # its files compiled, no code made, with the fields private.
+  add_test(NAME sql.binder.fields
+      COMMAND ${PROJECT_SOURCE_DIR}/scripts/sql-binder-fields.sh ${PROJECT_BINARY_DIR})
+  set_tests_properties(sql.binder.fields PROPERTIES TIMEOUT 600 PROCESSORS 8 LABELS "unit;sql")
 endif()
 
 # The sql-ir views kept in the tree are what their schemas generate (docs/sql-ir-design.md).

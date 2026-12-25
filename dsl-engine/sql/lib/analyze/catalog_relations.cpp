@@ -1033,7 +1033,7 @@ std::vector<IndexRow> index_rows(StoreAccess& st, const SessionCatalog::Contents
                 row.key_text.push_back(xi);
                 row.exprs += (row.exprs.empty() ? "" : ", ") + xi;
                 auto b = binder.bind_index_part(e, *t, false, false);
-                row.types.push_back(b ? (*b)->type : SqlType{TypeId::text});
+                row.types.push_back(b ? (*b)->get_type() : SqlType{TypeId::text});
                 continue;
             }
             // PostgreSQL's: attnum 0; the column named by FigureIndexColname.
@@ -1045,7 +1045,7 @@ std::vector<IndexRow> index_rows(StoreAccess& st, const SessionCatalog::Contents
             row.key_text.push_back(x);
             row.exprs += (row.exprs.empty() ? "" : ", ") + x;
             auto b = binder.bind_index_part(e, *t, false, false);
-            row.types.push_back(b ? (*b)->type : SqlType{TypeId::text});
+            row.types.push_back(b ? (*b)->get_type() : SqlType{TypeId::text});
         }
         for (int col: ix->include) {   // PB4
             row.inc_cols.push_back(t->cols[size_t(col)].name);

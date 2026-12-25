@@ -30,7 +30,7 @@ Expected<BExprP> Binder::resolve(std::string_view qual, std::string_view name, S
                 st_.catalog().param_scope = nullptr;
                 auto col = resolve(qual, name, s, pos);
                 st_.catalog().param_scope = ps;
-                if (col && (*col)->kind != BK::param) {
+                if (col && (*col)->get_kind() != BK::param) {
                     const std::string shown = qual.empty() ? std::string(name) : std::format("{}.{}", qual, name);
                     return sql_error_detail("42702", std::format("column reference \"{}\" is ambiguous", shown),
                                             "It could refer to either a PL/pgSQL variable or a table column.");
@@ -40,7 +40,7 @@ Expected<BExprP> Binder::resolve(std::string_view qual, std::string_view name, S
             if (params_.size() <= i) params_.resize(i + 1);
             if (params_[i].id == TypeId::unknown) params_[i] = f->second;
             auto p = mk(BK::param, params_[i]);
-            p->index = int(i);
+            p->set_index(int(i));
             set_key(*p);
             if (resolutions) [[unlikely]] last_res_ = Resolution{.kind = Resolution::K::param, .col = int(i)};
             return p;
@@ -148,16 +148,15 @@ Expected<BExprP> Binder::resolve(std::string_view qual, std::string_view name, S
             auto test = mk(BK::is_null, SqlType{TypeId::boolean});
             if (!rel.not_null.empty()) {
                 const int c = rel.not_null[0];
-                test->args.push_back(colref(rel.offset + c, rel.types[size_t(c)], rel.alias + "." + rel.cols[size_t(c)]));
+                test->set_args({colref(rel.offset + c, rel.types[size_t(c)], rel.alias + "." + rel.cols[size_t(c)])});
             }
             else {
-                test->args.push_back(rec);
+                test->set_args({rec});
             }
             set_key(*test);
             auto c = mk(BK::case_, rt);
-            c->args.push_back(test);
-            c->args.push_back(constant(Value::null_of(TypeId::record), rt));
-            c->else_ = rec;
+            c->set_args({test, constant(Value::null_of(TypeId::record), rt)});
+            c->set_else(rec);
             set_key(*c);
             return c;
         }
@@ -167,18 +166,18 @@ Expected<BExprP> Binder::resolve(std::string_view qual, std::string_view name, S
         if (!r) {
             return r;
         }
-        if ((*r)->kind == BK::param) return r;   // a function's parameter: no row's
+        if ((*r)->get_kind() == BK::param) return r;   // a function's parameter: no row's
         auto& corr = *s.corr;
         size_t idx = 0;
         for (; idx < corr.size(); idx++) {
-            if (corr[idx]->key == (*r)->key) break;
+            if (corr[idx]->get_key() == (*r)->get_key()) break;
         }
         if (idx == corr.size()) {
             corr.push_back(*r);
         }
-        auto o = mk(BK::outer, (*r)->type);
-        o->index = int(idx);
-        o->name = (*r)->name;
+        auto o = mk(BK::outer, (*r)->get_type());
+        o->set_index(int(idx));
+        o->set_name((*r)->get_name());
         set_key(*o);
         return o;
     }
@@ -189,7 +188,7 @@ Expected<BExprP> Binder::resolve(std::string_view qual, std::string_view name, S
             if (params_.size() <= i) params_.resize(i + 1);
             if (params_[i].id == TypeId::unknown) params_[i] = f->second;
             auto p = mk(BK::param, params_[i]);
-            p->index = int(i);
+            p->set_index(int(i));
             set_key(*p);
             if (resolutions) [[unlikely]] last_res_ = Resolution{.kind = Resolution::K::param, .col = int(i)};
             return p;
@@ -201,15 +200,15 @@ Expected<BExprP> Binder::resolve(std::string_view qual, std::string_view name, S
                 if (params_.size() <= i) params_.resize(i + 1);
                 if (params_[i].id == TypeId::unknown) params_[i] = f->second;
                 auto p = mk(BK::param, params_[i]);
-                p->index = int(i);
+                p->set_index(int(i));
                 set_key(*p);
-                const auto fields = record_shape_fields(p->type.mod);
+                const auto fields = record_shape_fields(p->get_type().mod);
                 for (size_t j = 0; j < fields.size(); j++) {
                     if (fields[j].name == name) {
                         if (resolutions) [[unlikely]] last_res_ = Resolution{.kind = Resolution::K::param, .col = int(i), .rid = j + 1};   // its field j
                         auto r = call(Fn::record_field, fields[j].type,
                                       {p, constant(Value::of_int(TypeId::int4, int64_t(j)), SqlType{TypeId::int4})});
-                        r->name = std::string(name);
+                        r->set_name(std::string(name));
                         return r;
                     }
                 }
@@ -282,11 +281,11 @@ Expected<ExprRef> Binder::row_stars(ExprRef row, Scope& s)
             continue;
         }
         LOGOS_TRY(auto x, expr(a, s));
-        if (x->type.id != TypeId::record || x->type.mod < 0) {
+        if (x->get_type().id != TypeId::record || x->get_type().mod < 0) {
             args.push_back(a);
             continue;
         }
-        for (const auto& f: record_shape_fields(x->type.mod)) args.push_back(made_.field(made_.copy(a), f.name, a.pos()));
+        for (const auto& f: record_shape_fields(x->get_type().mod)) args.push_back(made_.field(made_.copy(a), f.name, a.pos()));
     }
     return made_.with_args(row, args);
 }
@@ -296,7 +295,7 @@ Expected<BExprP> Binder::column(ExprRef e, Scope& s)
     // x.*: x's whole row (a FROM item's, a record variable's).
     if (e.star()) {
         auto r = resolve("", e.text(), s, e.pos());
-        if (r && (*r)->type.id != TypeId::record && !(*r)->name.empty() && (*r)->kind == BK::column) {
+        if (r && (*r)->get_type().id != TypeId::record && !(*r)->get_name().empty() && (*r)->get_kind() == BK::column) {
             return missing_rte(e.text(), s);
         }
         if (!r && sqlstate(r.error()) == "42703") return missing_rte(e.text(), s);

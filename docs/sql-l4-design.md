@@ -483,12 +483,14 @@ apart):
 - The session takes scalars through the public `bind_*` functions and makes about ten
   `BExpr`s of its own (`dml.cpp`, `plpgsql_exec.cpp`): a column of a row, a constant.
 
-**The interface.** `lib/analyze/scalar.hpp`: `SExpr`, a handle to a node (copied freely, may
-be null, equal by identity), and `SNode`, what `operator->` gives: a method a field
-(`type()`, `set_type(t)`, `args()`, `set_args(v)`), `clone()`, and the makers `mk`, `constant`,
-`colref`, `call`. The binder names no field of `BExpr`. The same for relations: `RExpr`, and a
-maker a node (`filter`, `project`, `aggregate`, ...) taking everything the node holds, where
-the binder now fills a `Plan`'s fields after making it (56 places, 37 of them in `from.cpp`).
+**The interface.** A scalar's functions, a field each: `get_type()`, `set_type(t)`,
+`get_args()`, `set_args(v)`, ..., with `clone(e)` and the makers `mk`, `constant`, `colref`,
+`call`. The binder names no field. In S1 they are `BExpr`'s own functions and the handle stays
+`BExprP`: a handle type of its own would have to be converted wherever a `Plan`, an `AggSpec`,
+a `WinSpec` or an `SrfCall` holds one. The handle becomes `SExpr`, over an L4 node, in S3, with
+the same functions. The same for relations: `RExpr`, and a maker a node (`filter`, `project`,
+`aggregate`, ...) taking everything the node holds, where the binder now fills a `Plan`'s
+fields after making it (56 places, 37 of them in `from.cpp`).
 
 **The representation behind it** is `BExpr` and `Plan` first, then the L4 document. The
 interface has no virtual call and the switch is at build time (`MEMORIA_SQL_BIND_L4`), so
@@ -500,9 +502,9 @@ above. With `BExpr` behind the interface they are the identity; with L4 they are
 
 | step | what | exit |
 |---|---|---|
-| S1 | `SExpr` over `BExpr`; the binder's scalars through it | the suites; probes within noise; no field of `BExpr` named in `lib/analyze` outside `scalar.hpp`, the planner and `l4_row` (a check in `sql.modules`) |
-| S2 | `RExpr` over `Plan`, a maker a node; `compile` at the boundary | the same, for `Plan` |
-| S3 | L4 behind the interface; both builds give the same plans over the regression inputs (L3c) | L3c; the suites on both; the cost on today's Writ, against the estimate |
+| S1 | The binder's scalars through functions (built 2026-12-25: below) | the suites; probes within noise; no field of `BExpr` named in `lib/analyze` outside the planner and `l4_row` (`sql.binder.fields`) |
+| S2 | Relations: a maker a node; `compile` at the boundary | the same, for `Plan` |
+| S3 | `SExpr` and `RExpr`, L4 behind the interface; both builds give the same plans over the regression inputs (L3c) | L3c; the suites on both; the cost on today's Writ, against the estimate |
 | S4 | the fixed-layout record (Logos); L4 the only representation; `lift`, L3a and L3b's bridge deleted | the common budget: 5% of the base of 2026-12-25; the binder includes no `exec.hpp` |
 
 S1 and S2 change no cost and do not need the new Writ record. S3 can be built before it and is
@@ -515,6 +517,27 @@ What S3 has to settle, seen now:
   the makers take the arguments complete, and a change is `set_args`.
 - **The document's life.** An `SExpr` lives as long as its binder's document. What outlives
   the binder (a partition key's `bound`, a table's checks, a prepared statement) is compiled.
+- **A volatile call's key** holds its own address ("#..."), to be the node's id too.
+
+### S1 as built (2026-12-25)
+
+`BExpr` has the functions; the binder's 1 344 uses of its fields go through them. Arguments
+are set whole (`set_args`), never grown, as an L4 sequence is written once; `remap`, `regroup`,
+`resrf` and `rewin` build a node's new children and set them.
+
+`scripts/sql-binder-fields.sh BUILD_DIR [FILE...]` (`ctest -R sql.binder.fields`) compiles the
+binder's files with the fields private (`MEMORIA_SQL_PRIVATE_FIELDS`), no code made, and lists
+each field still named as FILE:LINE:COL. The same list drove the change. The planner and L4's
+lowering, the row engine's own, read the fields.
+
+Probes (base, S1; M): insert 43.02, 43.02; point 115.29, 115.52; join3 476.46, 477.42; ddl
+812.41, 812.58; update 69.23, 69.23; view 203.59, 204.31. At most +0.4%.
+
+The full suite: the known failures alone (the 12 of pgdiff with the same differing units as
+the commit before S1, built apart), and `sql.ir.fresh` until Logos's LLVM 22 build
+(`logosc` does not start without libMLIR 20). `pgdiff.spills_hostile` passes or fails by time:
+one join gives 97 M rows, near psql's 300 s limit on a loaded machine; its instructions are the
+same before and after S1 (18.02 and 18.01 G on a part of it).
 
 ## 5. Questions decided
 

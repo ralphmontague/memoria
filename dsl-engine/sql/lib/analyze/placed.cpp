@@ -34,24 +34,24 @@ void failing_path(const BExpr& n, RowRef row, Ctx& ctx, std::vector<const BExpr*
     path.push_back(&n);
     if (path.size() > 256) return;
     auto fails = [&](const BExprP& x) { return x && !eval(*x, row, ctx); };
-    if (n.kind == BK::case_) {
-        if (n.flag) return;   // CASE x WHEN ...: the CASE itself
-        for (size_t i = 0; i + 1 < n.args.size(); i += 2) {
-            auto c = eval(*n.args[i], row, ctx);
-            if (!c) return failing_path(*n.args[i], row, ctx, path);
+    if (n.get_kind() == BK::case_) {
+        if (n.get_flag()) return;   // CASE x WHEN ...: the CASE itself
+        for (size_t i = 0; i + 1 < n.get_args().size(); i += 2) {
+            auto c = eval(*n.get_args()[i], row, ctx);
+            if (!c) return failing_path(*n.get_args()[i], row, ctx, path);
             if (!c->null && c->b) {
-                if (fails(n.args[i + 1])) failing_path(*n.args[i + 1], row, ctx, path);
+                if (fails(n.get_args()[i + 1])) failing_path(*n.get_args()[i + 1], row, ctx, path);
                 return;
             }
         }
-        if (fails(n.else_)) failing_path(*n.else_, row, ctx, path);
+        if (fails(n.get_else())) failing_path(*n.get_else(), row, ctx, path);
         return;
     }
-    if (n.kind == BK::exists || n.kind == BK::scalar_sub || n.kind == BK::in_sub || n.kind == BK::array_sub ||
-        n.kind == BK::json_expr) {
+    if (n.get_kind() == BK::exists || n.get_kind() == BK::scalar_sub || n.get_kind() == BK::in_sub || n.get_kind() == BK::array_sub ||
+        n.get_kind() == BK::json_expr) {
         return;   // a subquery's, a JSON expression's ON ERROR: the node itself
     }
-    for (const auto& a: n.args) {
+    for (const auto& a: n.get_args()) {
         if (fails(a)) return failing_path(*a, row, ctx, path);
     }
 }
@@ -79,7 +79,7 @@ Error placed_in_source(Error err, StoreAccess& st, const ExprH& stored, RowRef r
         if (checked) {
             Binder sb(st, pool, pts);
             auto same = bind(sb, stored);
-            if (!same || !*same || (*same)->key.empty() || (*same)->key != (**bound).key) return std::nullopt;
+            if (!same || !*same || (*same)->get_key().empty() || (*same)->get_key() != (**bound).get_key()) return std::nullopt;
         }
         // The same error again, from the source's tree: else its place is not this one's.
         auto again = eval(**bound, row, ctx);
@@ -136,9 +136,9 @@ Error placed_domain_check(Error err, StoreAccess& st, uint64_t domain, std::stri
 // S6b2: Fn::domain_check's check `i` (its domain's RID in its `val`) of the value `v`.
 Error domain_check_error(Error err, const BExpr& call, size_t i, const Value& v, Ctx& ctx)
 {
-    if (!ctx.st || i == 0 || i > call.items.size() || call.args.empty() || call.val.type != TypeId::int8 || call.val.null) return err;
-    const SqlType type = call.index ? call.args[0]->type.element() : call.args[0]->type;
-    return placed_domain_check(std::move(err), *ctx.st, uint64_t(call.val.i), call.items[i - 1]->val.s, type, v, ctx);
+    if (!ctx.st || i == 0 || i > call.get_items().size() || call.get_args().empty() || call.get_val().type != TypeId::int8 || call.get_val().null) return err;
+    const SqlType type = call.get_index() ? call.get_args()[0]->get_type().element() : call.get_args()[0]->get_type();
+    return placed_domain_check(std::move(err), *ctx.st, uint64_t(call.get_val().i), call.get_items()[i - 1]->get_val().s, type, v, ctx);
 }
 
 // S6b2: a partition key's expression `k` of `node`, bound over the root table's row.

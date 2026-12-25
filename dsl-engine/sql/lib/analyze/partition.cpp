@@ -100,7 +100,7 @@ struct Builder {
                 pk.expr = k.expr;
                 Binder b(st, *pool, pts);
                 LOGOS_TRY(pk.bound, b.bind_over_table(*k.expr, *root, root->name, nullptr, "PARTITION BY"));
-                pk.type = pk.bound->type;
+                pk.type = pk.bound->get_type();
             }
             if (!pk.collation.empty()) {
                 // pg_get_partkeydef: a collation not the key's own, its name quoted.

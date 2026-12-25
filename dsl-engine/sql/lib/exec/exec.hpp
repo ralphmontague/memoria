@@ -318,6 +318,64 @@ bool implicit_cast(SqlType from, SqlType to) noexcept;
 bool preferred_type(TypeId t) noexcept;
 
 struct BExpr {
+    // The binder's interface (docs/sql-l4-design.md, "P4 and P5: the way", S1): lib/analyze
+    // names no field of a scalar but goes through these, so that an L4 node can stand behind
+    // the same names (S3). The row engine reads the fields.
+    BK get_kind() const noexcept { return kind; }
+    const SqlType& get_type() const noexcept { return type; }
+    const Value& get_val() const noexcept { return val; }
+    int get_index() const noexcept { return index; }
+    Fn get_fn() const noexcept { return fn; }
+    DlFn get_dl() const noexcept { return dl; }
+    bool get_negated() const noexcept { return negated; }
+    bool get_flag() const noexcept { return flag; }
+    uint8_t get_coll_how() const noexcept { return coll_how; }
+    bool get_coll_set() const noexcept { return coll_set; }
+    uint16_t get_coll() const noexcept { return coll; }
+    uint16_t get_coll_a() const noexcept { return coll_a; }
+    uint16_t get_coll_b() const noexcept { return coll_b; }
+    uint32_t get_coll_pos() const noexcept { return coll_pos; }
+    uint32_t get_coll_pos2() const noexcept { return coll_pos2; }
+    const std::vector<BExprP>& get_args() const noexcept { return args; }
+    const BExprP& get_else() const noexcept { return else_; }
+    const BExprP& get_lhs() const noexcept { return lhs; }
+    const std::vector<BExprP>& get_items() const noexcept { return items; }
+    const PlanP& get_sub() const noexcept { return sub; }
+    const std::string& get_key() const noexcept { return key; }
+    const std::string& get_name() const noexcept { return name; }
+    const std::shared_ptr<const JsonExprSpec>& get_jspec() const noexcept { return jspec; }
+    const FunctionP& get_ufn() const noexcept { return ufn; }
+
+    void set_kind(BK x) noexcept { kind = x; }
+    void set_type(const SqlType& x) noexcept { type = x; }
+    void set_type_coll(uint16_t x) noexcept { type.coll = x; }
+    void set_val(const Value& x) noexcept { val = x; }
+    void set_index(int x) noexcept { index = x; }
+    void set_fn(Fn x) noexcept { fn = x; }
+    void set_negated(bool x) noexcept { negated = x; }
+    void set_flag(bool x) noexcept { flag = x; }
+    void set_coll_how(uint8_t x) noexcept { coll_how = x; }
+    void set_coll_set(bool x) noexcept { coll_set = x; }
+    void set_coll(uint16_t x) noexcept { coll = x; }
+    void set_coll_ab(uint16_t a, uint16_t b) noexcept { coll_a = a; coll_b = b; }
+    void set_coll_pos(uint32_t x) noexcept { coll_pos = x; }
+    void set_coll_pos2(uint32_t x) noexcept { coll_pos2 = x; }
+    // The arguments, all of them: a node's do not grow (an L4 sequence is written once).
+    void set_args(std::vector<BExprP> x) noexcept { args = std::move(x); }
+    void set_arg(size_t i, BExprP x) noexcept { args[i] = std::move(x); }
+    void set_else(BExprP x) noexcept { else_ = std::move(x); }
+    void set_lhs(BExprP x) noexcept { lhs = std::move(x); }
+    void set_items(std::vector<BExprP> x) noexcept { items = std::move(x); }
+    void set_sub(PlanP x) noexcept { sub = std::move(x); }
+    void set_key(std::string x) noexcept { key = std::move(x); }
+    void set_name(std::string x) noexcept { name = std::move(x); }
+    void set_jspec(std::shared_ptr<const JsonExprSpec> x) noexcept { jspec = std::move(x); }
+    void set_ufn(FunctionP x) noexcept { ufn = std::move(x); }
+
+    // Given (scripts/sql-binder-fields.sh), a field named outside the row engine is an error.
+#ifdef MEMORIA_SQL_PRIVATE_FIELDS
+private:
+#endif
     BK kind{};
     SqlType type{};
     Value val;
@@ -347,6 +405,9 @@ struct BExpr {
     std::shared_ptr<const JsonExprSpec> jspec;   // BK::json_expr's
     FunctionP ufn;       // Fn::user's function
 };
+
+// A node of its own, equal to `e` (to be changed).
+inline BExprP clone(const BExprP& e) { return std::make_shared<BExpr>(*e); }
 
 enum class AggFn: uint8_t {
     count_star, count, sum, avg, min, max,

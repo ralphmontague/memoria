@@ -24,9 +24,9 @@ Expected<BExprP> Binder::binop(std::string_view op, BExprP a, BExprP b)
 {
     // N-R1: the operands' types as written, unknown included (PostgreSQL's
     // "operator does not exist: text % unknown").
-    const SqlType a0 = a->type, b0 = b->type;
+    const SqlType a0 = a->get_type(), b0 = b->get_type();
     {
-        const auto textual = [](const BExprP& x) { return is_unknown(x) || is_string(x->type.id); };
+        const auto textual = [](const BExprP& x) { return is_unknown(x) || is_string(x->get_type().id); };
         if (textual(a) && textual(b)) {
             if (const auto fo = trgm_operator(op)) {
                 const Fn f = *fo;
@@ -39,12 +39,12 @@ Expected<BExprP> Binder::binop(std::string_view op, BExprP a, BExprP b)
             }
         }
     }
-    if (is_ts(a->type.id) || is_ts(b->type.id)
-        || ((op == "@@" || op == "@@@") && (is_string(a->type.id) || is_unknown(a)) && (is_string(b->type.id) || is_unknown(b)))) {
+    if (is_ts(a->get_type().id) || is_ts(b->get_type().id)
+        || ((op == "@@" || op == "@@@") && (is_string(a->get_type().id) || is_unknown(a)) && (is_string(b->get_type().id) || is_unknown(b)))) {
         LOGOS_TRY(auto r, ts_binop(op, a, b));
         if (r) return r;
     }
-    if (is_bitstring(a->type.id) || is_bitstring(b->type.id)) [[unlikely]] {
+    if (is_bitstring(a->get_type().id) || is_bitstring(b->get_type().id)) [[unlikely]] {
         LOGOS_TRY(auto r, bit_binop(op, a, b));
         if (r) return r;
     }
@@ -53,27 +53,27 @@ Expected<BExprP> Binder::binop(std::string_view op, BExprP a, BExprP b)
         LOGOS_TRY(b, boolean(b, op == "and" ? "AND" : "OR"));
         return call(op == "and" ? Fn::and_ : Fn::or_, SqlType{TypeId::boolean}, {a, b});
     }
-    if (a->type.id == TypeId::json || a->type.id == TypeId::jsonb || b->type.id == TypeId::json || b->type.id == TypeId::jsonb
+    if (a->get_type().id == TypeId::json || a->get_type().id == TypeId::jsonb || b->get_type().id == TypeId::json || b->get_type().id == TypeId::jsonb
         || ((op == "@?" || op == "@@") && is_unknown(a))) {
         LOGOS_TRY(auto r, json_binop(op, a, b));
         if (r) return r;
     }
-    if (ranged(a->type) || ranged(b->type) || op == "-|-" || op == "&<" || op == "&>") return range_binop(op, a, b);
-    if (a->type.id == TypeId::array || b->type.id == TypeId::array || op == "@>" || op == "<@" || op == "&&") {
+    if (ranged(a->get_type()) || ranged(b->get_type()) || op == "-|-" || op == "&<" || op == "&>") return range_binop(op, a, b);
+    if (a->get_type().id == TypeId::array || b->get_type().id == TypeId::array || op == "@>" || op == "<@" || op == "&&") {
         return array_binop(op, a, b);
     }
-    if (op == "||" && (a->type.id == TypeId::bytea || b->type.id == TypeId::bytea)
-        && (a->type.id == TypeId::bytea || is_unknown(a)) && (b->type.id == TypeId::bytea || is_unknown(b))) {
+    if (op == "||" && (a->get_type().id == TypeId::bytea || b->get_type().id == TypeId::bytea)
+        && (a->get_type().id == TypeId::bytea || is_unknown(a)) && (b->get_type().id == TypeId::bytea || is_unknown(b))) {
         LOGOS_TRY(a, coerce(a, SqlType{TypeId::bytea}));
         LOGOS_TRY(b, coerce(b, SqlType{TypeId::bytea}));
         return call(Fn::bytea_concat, SqlType{TypeId::bytea}, {a, b});
     }
     if (op == "~" || op == "~*" || op == "!~" || op == "!~*") {
         // POSIX regular expressions' matches (docs 6.6): text ~ text.
-        if (!(is_string(a->type.id) || is_unknown(a)) || !(is_string(b->type.id) || is_unknown(b))) {
-            return no_operator(op, a->type, b->type);
+        if (!(is_string(a->get_type().id) || is_unknown(a)) || !(is_string(b->get_type().id) || is_unknown(b))) {
+            return no_operator(op, a->get_type(), b->get_type());
         }
-        const auto width = a->type.id == TypeId::bpchar ? a->type.mod : -1;
+        const auto width = a->get_type().id == TypeId::bpchar ? a->get_type().mod : -1;
         LOGOS_TRY(a, coerce(a, SqlType{TypeId::text}));
         LOGOS_TRY(b, coerce(b, SqlType{TypeId::text}));
         // bpcharregexeq's: a char(n) with its padding (Q-R22).
@@ -83,24 +83,24 @@ Expected<BExprP> Binder::binop(std::string_view op, BExprP a, BExprP b)
         return m;
     }
     if (op == "||") {
-        const bool sa = is_string(a->type.id) || is_unknown(a);
-        const bool sb = is_string(b->type.id) || is_unknown(b);
+        const bool sa = is_string(a->get_type().id) || is_unknown(a);
+        const bool sb = is_string(b->get_type().id) || is_unknown(b);
         if (!sa && !sb) {
-            return no_operator(op, a->type, b->type);
+            return no_operator(op, a->get_type(), b->get_type());
         }
         // anynonarray || text: the other side's text.
         auto text = [&](BExprP e) -> Expected<BExprP> {
-            if (e->type.id == TypeId::text) return e;
+            if (e->get_type().id == TypeId::text) return e;
             if (is_unknown(e)) return coerce(e, SqlType{TypeId::text});
             // H-R10: a string type's collation kept (textcat over varchar's
             // RelabelType: varchar COLLATE "x" || text COLLATE "C" conflicts).
-            if (is_string(e->type.id)) {
+            if (is_string(e->get_type().id)) {
                 SqlType t{TypeId::text};
-                t.coll = e->type.coll;
+                t.coll = e->get_type().coll;
                 return coerce(e, t);
             }
             auto c = mk(BK::cast, SqlType{TypeId::text});
-            c->args.push_back(e);
+            c->set_args({e});
             set_key(*c);
             return c;
         };
@@ -112,7 +112,7 @@ Expected<BExprP> Binder::binop(std::string_view op, BExprP a, BExprP b)
     // timestamp + unknown: the unknown an interval (no timestamp + timestamp);
     // date + unknown and time + unknown: not unique, as PostgreSQL's.
     if (op == "+" && is_unknown(a) != is_unknown(b)) {
-        const TypeId known = is_unknown(a) ? b->type.id : a->type.id;
+        const TypeId known = is_unknown(a) ? b->get_type().id : a->get_type().id;
         if (known == TypeId::timestamp || known == TypeId::timestamptz) {
             if (is_unknown(a)) {
                 LOGOS_TRY(a, coerce(a, SqlType{TypeId::interval}));
@@ -122,13 +122,13 @@ Expected<BExprP> Binder::binop(std::string_view op, BExprP a, BExprP b)
             }
         }
         else if (known == TypeId::date || known == TypeId::time) {
-            return sql_error("42725", std::format("operator is not unique: {} + {}", tname(a->type), tname(b->type)));
+            return sql_error("42725", std::format("operator is not unique: {} + {}", tname(a->get_type()), tname(b->get_type())));
         }
     }
 
-    if ((unordered(a->type) || unordered(b->type)) &&
+    if ((unordered(a->get_type()) || unordered(b->get_type())) &&
         (op == "=" || op == "<>" || op == "<" || op == "<=" || op == ">" || op == ">=")) {
-        return no_operator(op, a->type, b->type);
+        return no_operator(op, a->get_type(), b->get_type());
     }
 
     // An unknown takes the other side's type.
@@ -143,21 +143,21 @@ Expected<BExprP> Binder::binop(std::string_view op, BExprP a, BExprP b)
         }
     }
     else if (is_unknown(a)) {
-        LOGOS_TRY(a, coerce(a, b->type.id == TypeId::bpchar ? SqlType{TypeId::bpchar} : unmodified(b->type)));
+        LOGOS_TRY(a, coerce(a, b->get_type().id == TypeId::bpchar ? SqlType{TypeId::bpchar} : unmodified(b->get_type())));
     }
     else if (is_unknown(b)) {
-        LOGOS_TRY(b, coerce(b, a->type.id == TypeId::bpchar ? SqlType{TypeId::bpchar} : unmodified(a->type)));
+        LOGOS_TRY(b, coerce(b, a->get_type().id == TypeId::bpchar ? SqlType{TypeId::bpchar} : unmodified(a->get_type())));
     }
 
     static const std::pair<std::string_view, Fn> cmps[] = {
         {"=", Fn::eq}, {"<>", Fn::ne}, {"<", Fn::lt}, {"<=", Fn::le}, {">", Fn::gt}, {">=", Fn::ge}};
     for (auto [name, fn]: cmps) {
         if (op == name) {
-            if (a->type.id == TypeId::record && b->type.id == TypeId::record && a->type.mod >= 0 && b->type.mod >= 0) {
+            if (a->get_type().id == TypeId::record && b->get_type().id == TypeId::record && a->get_type().mod >= 0 && b->get_type().mod >= 0) {
                 // record_eq's and record_cmp's checks, made where both shapes
                 // are known (Q-R28: a whole row and a ROW() of other shapes compared).
-                const auto fa = record_shape_fields(a->type.mod);
-                const auto fb = record_shape_fields(b->type.mod);
+                const auto fa = record_shape_fields(a->get_type().mod);
+                const auto fb = record_shape_fields(b->get_type().mod);
                 if (fa.size() != fb.size()) {
                     return sql_error("42804", "cannot compare record types with different numbers of columns");
                 }
@@ -168,18 +168,18 @@ Expected<BExprP> Binder::binop(std::string_view op, BExprP a, BExprP b)
                     }
                 }
             }
-            if (a->type.id == TypeId::enum_ || b->type.id == TypeId::enum_) {
+            if (a->get_type().id == TypeId::enum_ || b->get_type().id == TypeId::enum_) {
                 // G3a: an enum's comparison is with its own type's values only (enum_eq, ...).
-                if (a->type.id != b->type.id || enum_desc(a->type.mod).oid != enum_desc(b->type.mod).oid) {
-                    return no_operator(op, a->type, b->type);
+                if (a->get_type().id != b->get_type().id || enum_desc(a->get_type().mod).oid != enum_desc(b->get_type().mod).oid) {
+                    return no_operator(op, a->get_type(), b->get_type());
                 }
                 return call(fn, SqlType{TypeId::boolean}, {a, b});
             }
-            auto t = compare_type(a->type.id, b->type.id);
+            auto t = compare_type(a->get_type().id, b->get_type().id);
             if (!t) {
-                return no_operator(op, a->type, b->type);
+                return no_operator(op, a->get_type(), b->get_type());
             }
-            if (*t == TypeId::bpchar && a->type.id == b->type.id) {
+            if (*t == TypeId::bpchar && a->get_type().id == b->get_type().id) {
                 // char(n) = char(m): their own comparison, pads ignored.
                 return call(fn, SqlType{TypeId::boolean}, {a, b});
             }
@@ -191,14 +191,14 @@ Expected<BExprP> Binder::binop(std::string_view op, BExprP a, BExprP b)
 
     // Dates, times, timestamps and intervals (R5): PostgreSQL's operators.
     if (op == "+" || op == "-" || op == "*" || op == "/") {
-        const TypeId ta = a->type.id, tb = b->type.id;
+        const TypeId ta = a->get_type().id, tb = b->get_type().id;
         const bool ia = ta == TypeId::interval, ib = tb == TypeId::interval;
         if (ia || ib || is_datetime(ta) || is_datetime(tb)) {
             auto two = [&](Fn fn, TypeId rt, BExprP x, BExprP y) -> Expected<BExprP> {
                 return call(fn, SqlType{rt}, {std::move(x), std::move(y)});
             };
             auto ts_of = [&](BExprP x) -> Expected<BExprP> {
-                if (x->type.id == TypeId::date) return coerce(x, SqlType{TypeId::timestamp});
+                if (x->get_type().id == TypeId::date) return coerce(x, SqlType{TypeId::timestamp});
                 return x;
             };
             auto stamp = [](TypeId t) { return t == TypeId::date || t == TypeId::timestamp || t == TypeId::timestamptz; };
@@ -214,12 +214,12 @@ Expected<BExprP> Binder::binop(std::string_view op, BExprP a, BExprP b)
                 }
                 if (stamp(ta) && ib) {
                     LOGOS_TRY(auto x, ts_of(a));
-                    const TypeId rt = x->type.id;
+                    const TypeId rt = x->get_type().id;
                     return two(Fn::ts_pl_iv, rt, x, b);
                 }
                 if (stamp(tb) && ia) {
                     LOGOS_TRY(auto x, ts_of(b));
-                    const TypeId rt = x->type.id;
+                    const TypeId rt = x->get_type().id;
                     return two(Fn::ts_pl_iv, rt, x, a);
                 }
                 if (ta == TypeId::date && tb == TypeId::time) return two(Fn::date_pl_time, TypeId::timestamp, a, b);
@@ -236,7 +236,7 @@ Expected<BExprP> Binder::binop(std::string_view op, BExprP a, BExprP b)
                 }
                 if (stamp(ta) && ib) {
                     LOGOS_TRY(auto x, ts_of(a));
-                    const TypeId rt = x->type.id;
+                    const TypeId rt = x->get_type().id;
                     return two(Fn::ts_mi_iv, rt, x, b);
                 }
                 if (auto c = datetime_common(ta, tb)) {
@@ -262,7 +262,7 @@ Expected<BExprP> Binder::binop(std::string_view op, BExprP a, BExprP b)
                 LOGOS_TRY(b, coerce(b, SqlType{TypeId::float8}));
                 return two(Fn::iv_div, TypeId::interval, a, b);
             }
-            return no_operator(op, a->type, b->type);
+            return no_operator(op, a->get_type(), b->get_type());
         }
     }
 
@@ -271,23 +271,23 @@ Expected<BExprP> Binder::binop(std::string_view op, BExprP a, BExprP b)
         // shift's count an int4, the result the left side's type.
         const bool shift = op == "<<" || op == ">>";
         if (is_unknown(a)) {
-            LOGOS_TRY(a, coerce(a, SqlType{shift || !is_integer(b->type.id) ? TypeId::int4 : b->type.id}));
+            LOGOS_TRY(a, coerce(a, SqlType{shift || !is_integer(b->get_type().id) ? TypeId::int4 : b->get_type().id}));
         }
         if (is_unknown(b)) {
-            LOGOS_TRY(b, coerce(b, SqlType{shift || !is_integer(a->type.id) ? TypeId::int4 : a->type.id}));
+            LOGOS_TRY(b, coerce(b, SqlType{shift || !is_integer(a->get_type().id) ? TypeId::int4 : a->get_type().id}));
         }
-        if (!is_integer(a->type.id) || !is_integer(b->type.id)) {
-            return no_operator(op, a->type, b->type);
+        if (!is_integer(a->get_type().id) || !is_integer(b->get_type().id)) {
+            return no_operator(op, a->get_type(), b->get_type());
         }
         if (shift) {
             // int4's count only: int8 does not cast to it implicitly (Q-R34).
-            if (b->type.id == TypeId::int8) return no_operator(op, a->type, b->type);
+            if (b->get_type().id == TypeId::int8) return no_operator(op, a->get_type(), b->get_type());
             LOGOS_TRY(b, coerce(b, SqlType{TypeId::int4}));
-            const SqlType ta = a->type;
+            const SqlType ta = a->get_type();
             return call(op == "<<" ? Fn::bit_shl : Fn::bit_shr, ta, {a, b});
         }
-        const SqlType t{a->type.id == TypeId::int8 || b->type.id == TypeId::int8 ? TypeId::int8
-                        : a->type.id == TypeId::int4 || b->type.id == TypeId::int4 ? TypeId::int4 : TypeId::int2};
+        const SqlType t{a->get_type().id == TypeId::int8 || b->get_type().id == TypeId::int8 ? TypeId::int8
+                        : a->get_type().id == TypeId::int4 || b->get_type().id == TypeId::int4 ? TypeId::int4 : TypeId::int2};
         LOGOS_TRY(a, coerce(a, t));
         LOGOS_TRY(b, coerce(b, t));
         return call(op == "&" ? Fn::bit_and : op == "|" ? Fn::bit_or : Fn::bit_xor, t, {a, b});
@@ -297,7 +297,7 @@ Expected<BExprP> Binder::binop(std::string_view op, BExprP a, BExprP b)
         {"+", Fn::add}, {"-", Fn::sub}, {"*", Fn::mul}, {"/", Fn::div}, {"%", Fn::mod}, {"^", Fn::pow}};
     for (auto [name, fn]: ariths) {
         if (op == name) {
-            auto t = arith_type(a->type.id, b->type.id);
+            auto t = arith_type(a->get_type().id, b->get_type().id);
             if (!t) {
                 return no_operator(op, a0, b0);
             }

@@ -93,8 +93,8 @@ Expected<BExprP> Binder::bind_policy_expr(ExprRef e, const Table& t)
 Expected<BExprP> Binder::policy_boolean(BExprP b)
 {
     if (is_unknown(b)) { LOGOS_TRY(b, coerce(b, SqlType{TypeId::boolean})); }
-    if (b->type.id != TypeId::boolean) {
-        return sql_error("42804", std::format("argument of POLICY must be type boolean, not type {}", type_name(b->type)));
+    if (b->get_type().id != TypeId::boolean) {
+        return sql_error("42804", std::format("argument of POLICY must be type boolean, not type {}", type_name(b->get_type())));
     }
     return b;
 }

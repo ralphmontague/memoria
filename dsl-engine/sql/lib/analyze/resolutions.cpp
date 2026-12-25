@@ -177,31 +177,31 @@ void fp_expr(const BExpr* e, std::string& out)
         out += "_";
         return;
     }
-    out += std::format("(k{} f{} d{} i{} n{} g{} c{}.{} ", int(e->kind), int(e->fn), int(e->dl), e->index, int(e->negated), int(e->flag),
-                       int(e->coll_how), e->coll);
-    fp_type(e->type, out);
-    if (e->kind == BK::constant) {
-        auto t = format(e->val);
+    out += std::format("(k{} f{} d{} i{} n{} g{} c{}.{} ", int(e->get_kind()), int(e->get_fn()), int(e->get_dl()), e->get_index(), int(e->get_negated()), int(e->get_flag()),
+                       int(e->get_coll_how()), e->get_coll());
+    fp_type(e->get_type(), out);
+    if (e->get_kind() == BK::constant) {
+        auto t = format(e->get_val());
         out += t ? "'" + *t + "'" : std::string("null");
     }
-    if (e->ufn) out += std::format(" u{}", e->ufn->oid);
-    if (e->jspec) out += " j" + e->jspec->key;
-    for (const auto& a: e->args) fp_expr(a.get(), out);
-    if (e->else_) {
+    if (e->get_ufn()) out += std::format(" u{}", e->get_ufn()->oid);
+    if (e->get_jspec()) out += " j" + e->get_jspec()->key;
+    for (const auto& a: e->get_args()) fp_expr(a.get(), out);
+    if (e->get_else()) {
         out += " e";
-        fp_expr(e->else_.get(), out);
+        fp_expr(e->get_else().get(), out);
     }
-    if (e->lhs) {
+    if (e->get_lhs()) {
         out += " l";
-        fp_expr(e->lhs.get(), out);
+        fp_expr(e->get_lhs().get(), out);
     }
-    for (const auto& a: e->items) {
+    for (const auto& a: e->get_items()) {
         out += " i";
         fp_expr(a.get(), out);
     }
-    if (e->sub) {
+    if (e->get_sub()) {
         out += " s";
-        fp_plan(e->sub.get(), out);
+        fp_plan(e->get_sub().get(), out);
     }
     out += ")";
 }

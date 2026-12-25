@@ -175,7 +175,7 @@ enum CollHow: uint8_t { CollFromType = 0, CollImplicit = 1, CollConflict = 2, Co
 // slots, so a walker over the query's columns stops before them.
 inline size_t row_args(const BExpr& e) noexcept
 {
-    return e.kind == BK::call && e.fn == Fn::domain_check && !e.args.empty() ? 1 : e.args.size();
+    return e.get_kind() == BK::call && e.get_fn() == Fn::domain_check && !e.get_args().empty() ? 1 : e.get_args().size();
 }
 
    // _strict: NULL values skipped; _unique: keys
