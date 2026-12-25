@@ -71,8 +71,10 @@ Pieces to build on: L4 with a rule's body as one block (M5); the column batches 
   atomic write and an ordered map; a computation that need not outlive its process needs no
   store at all.
 
-- **R7. The execution is reflexive** **(user)**. Rules can react to the state of the computation
-  they are part of (D13).
+- **R7. The engine applies to itself, at a low cost** **(user)**. Rules can react to the state of
+  the computation they are part of (D13). This is one of the key requirements. At first it is
+  enough to begin: the engine has the foundations and gives a part of it. What to add and what to
+  make faster is decided later, by what practice shows **(user)**.
 
 ## 4. Design
 
@@ -374,6 +376,21 @@ What makes a language of it, and not only a view that follows its tables:
 
 ### D13. Phases and reflection
 
+**The foundations**, which the engine has from the start, because they cannot be added later
+without making it again:
+1. *One mechanism.* What a computation says of itself is rows with weights on ports of the same
+   graph, arranged, joined and kept up to date as any others. There is no second path for it.
+2. *Paid for by the reader.* A node puts out what it did only where a rule or a query reads it, and
+   a step's cost for it follows what changed, not what there is (R1).
+3. *Phases*, so that what is finished can be read in the same step.
+4. *Rules are data*, so that a reaction can change them.
+5. *A step's inputs are recorded*, the physical ones among them.
+6. *A recursion can stop between rounds* and keep what it stopped at.
+
+**The rest of this section is direction, not a specification**: which `sys` relations, which
+budgets and controls, how hypotheses are chosen. K5 builds the least that lets a rule react to its
+own computation; the rest follows from use.
+
 **Phases.** A program may name phases in an order, say `sense`, `think`, `act`, and place its rules
 in them. A step runs them in turn. **A change of the state made in one phase is seen from the next
 one on** **(user: from the next step, or even the next stratum)**; a change made in the last, from
@@ -443,9 +460,10 @@ that reflect on everything pay for everything.
 ### D14. The environment, and the move to Logos
 
 The same principles hold for Deem, Logos's Datalog, and this engine is to move to Logos later
-**(user)**. What Deem's ADRs decided and is taken here:
+**(user)**. Deem's ADRs record intentions; its design will change too, and they are not a
+specification **(user)**. They were read for ideas, and these are in use here:
 
-| Deem | Here |
+| Deem's intention | Here |
 |---|---|
 | epoch: a batch of changes run to the end (0013, 5) | step |
 | effects only from the committed output, feedback by the next epoch (0013, 7; 0033, D7) | D12; the user's decision adds the next phase |
@@ -472,8 +490,8 @@ of actions, a clock, a place for batches.
 - what is stored or passed (shapes, graphs, batches, `sys` rows, the record of steps) are Writ
   schemas declared as Logos items, as `lib/ir`'s are;
 - the tests are programs, recorded steps and expected rows, which another implementation can run;
-- names are shared with Deem where the thing is the same, and agreed with the Logos session
-  before K5.
+- where Deem and this engine come to the same thing, they give it one name; neither waits for the
+  other.
 
 ## 5. Laws
 
@@ -518,8 +536,10 @@ Each leaves the suite green, brings its part of `sys`, and states its costs.
 4. **K3. A changing program**: rules in and out, strata, the checks before a rule. L7.
 5. **K4. Recursion.** `DatalogEngine::step` moves to the circuit; counting, continuation and
    recomputation are removed.
-6. **K5. Events, actions, time, phases, reflection** (D12, D13), with sources and sinks in memory.
-   Budgets, tails and controls too. L9, L10.
+6. **K5. Events, actions, time, phases** (D12), with sources and sinks in memory, **and the first
+   of reflection** (D13): firings, rows, rounds and unanswered events of a finished phase as `sys`
+   relations; a budget of rounds with its tail. L9, L10. What reading them costs is stated in
+   instructions.
 7. **K6. Questions and explanations**: demand, why, why not, limits with diagnoses. L6. The MCP
    server.
 8. **K7. Overlays and replays.** L8.
