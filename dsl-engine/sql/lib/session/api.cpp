@@ -743,21 +743,72 @@ Expected<void> Database::attach(std::string name, std::shared_ptr<const tables::
     return {};
 }
 
+namespace {
+
+// `s` bound against the catalog committed now: the session's plan of it, or a new one.
+Expected<std::shared_ptr<Prepared>> prepare_parsed(Engine& e, const StmtP& s, std::string_view text, std::span<const SqlType> declared)
+{
+    LOGOS_TRY_VOID(e.st->refresh());
+    const auto fresh = [&]() -> Expected<std::shared_ptr<Prepared>> {
+        auto p = std::make_shared<Prepared>();
+        p->engine = &e;
+        p->stmt = s;
+        p->text = std::string(text);
+        p->declared.assign(declared.begin(), declared.end());
+        LOGOS_TRY_VOID(bind(*p));
+        return p;
+    };
+    if (auto p = e.plans->take(s, declared, e.st->version(), e.settings)) {
+        p->text = text;
+        if (PlanCache::on_lend) [[unlikely]] {
+            LOGOS_TRY(auto again, fresh());
+            PlanCache::on_lend(*p, *again);
+        }
+        return p;
+    }
+    LOGOS_TRY(auto p, fresh());
+    return e.plans->keep(std::move(p), e.settings);
+}
+
+}   // namespace
+
+Expected<std::vector<StmtP>> Database::parse(std::string_view sql)
+{
+    return e_->plans->parse(sql);
+}
+
+void Database::set_plan_cache(size_t texts)
+{
+    e_->plans->limit(texts);
+}
+
+uint64_t Database::plans_reused() const noexcept
+{
+    return e_->plans->lent();
+}
+
+Expected<Statement> Database::prepare(const StmtP& s, std::span<const SqlType> declared, std::string_view source)
+{
+    // A script's later statement: its places and its ?'s numbers are the script's.
+    if (source.empty() && s->pos != 0) return prepare(s->text, declared);
+    StackAnchor anchor;   // the recursions' depth is measured from here (Q-R9)
+    auto p = prepare_parsed(*e_, s, source.empty() ? std::string_view(s->text) : source, declared);
+    if (!p) {
+        if (e_->st->in_transaction()) e_->st->abort();   // as below
+        return std::unexpected(std::move(p.error()));
+    }
+    return Statement(std::move(*p), e_);
+}
+
 Expected<Statement> Database::prepare(std::string_view sql, std::span<const SqlType> declared)
 {
     StackAnchor anchor;   // the recursions' depth is measured from here (Q-R9)
     auto r = [&]() -> Expected<Statement> {
-        LOGOS_TRY(auto stmts, parse_sql(sql));
+        LOGOS_TRY(auto stmts, e_->plans->parse(sql));
         if (stmts.size() != 1) {
             return sql_error("42601", stmts.empty() ? "an empty statement" : "cannot prepare more than one statement");
         }
-        LOGOS_TRY_VOID(e_->st->refresh());   // bound against the catalog committed now
-        auto p = std::make_shared<Prepared>();
-        p->engine = e_.get();
-        p->stmt = stmts[0];
-        p->text = std::string(sql);
-        p->declared.assign(declared.begin(), declared.end());
-        LOGOS_TRY_VOID(bind(*p));
+        LOGOS_TRY(auto p, prepare_parsed(*e_, stmts[0], sql, declared));
         return Statement(std::move(p), e_);
     }();
     // PostgreSQL's: an error in a transaction, a statement's parse or bind's
@@ -769,7 +820,7 @@ Expected<Statement> Database::prepare(std::string_view sql, std::span<const SqlT
 Expected<void> Database::exec(std::string_view sql)
 {
     StackAnchor anchor;   // the recursions' depth is measured from here (Q-R9)
-    auto parsed = parse_sql(sql);
+    auto parsed = e_->plans->parse(sql);
     if (!parsed) {
         fail_transaction();
         return std::unexpected(std::move(parsed.error()));
@@ -779,20 +830,13 @@ Expected<void> Database::exec(std::string_view sql)
         // Bound against the catalog committed now, as prepare()'s (a session
         // made before another's DDL bound against the catalog it began with:
         // 42P01 for a table made since).
-        if (auto rf = e_->st->refresh(); !rf) {
-            fail_transaction();
-            return std::unexpected(std::move(rf.error()));
-        }
-        auto p = std::make_shared<Prepared>();
-        p->engine = e_.get();
-        p->stmt = s;
-        p->text = s->text;
-        if (auto b = bind(*p); !b) {
+        auto p = prepare_parsed(*e_, s, s->text, {});
+        if (!p) {
             // As prepare(): an error in a transaction aborts it.
             if (e_->st->in_transaction()) e_->st->abort();
-            return b;
+            return std::unexpected(std::move(p.error()));
         }
-        Statement st(std::move(p), e_);
+        Statement st(std::move(*p), e_);
         if (auto r = st.require_no_params(); !r) {
             fail_transaction();
             return r;

@@ -361,6 +361,11 @@ CustomParams& customs()
 
 }
 
+bool clients_own_param(std::string_view name) noexcept
+{
+    return name.contains('.') && std::ranges::none_of(Params, [&](const ParamDef& p) { return iequal(p.name, name); });
+}
+
 const ParamDef* find_param(std::string_view name)
 {
     for (const auto& p: Params) {

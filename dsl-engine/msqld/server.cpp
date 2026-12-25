@@ -838,7 +838,7 @@ bool Session::runs_here(const pgwire::Frame& f)
             pgwire::Reader rd(f.body);
             auto text = rd.str();
             if (!rd.done() || !check_text(text)) return true;   // its error, here
-            auto stmts = sql::parse_sql(text);
+            auto stmts = db_->parse(text);
             if (!stmts) return true;                              // its error, here
             if (stmts->size() > 1) return false;                  // an implicit transaction
             if (stmts->size() == 1 && !reads((*stmts)[0]->kind)) return false;
@@ -1638,7 +1638,7 @@ Expected<void> Session::simple_query(std::string_view text)
         std::vector<sql::StmtP> stmts;
         if (parsed_) stmts = std::move(*std::exchange(parsed_, std::nullopt));   // runs_here()'s
         else {
-            LOGOS_TRY(auto p, sql::parse_sql(text));
+            LOGOS_TRY(auto p, db_->parse(text));
             stmts = std::move(p);
         }
         if (stmts.empty()) {
@@ -1674,7 +1674,7 @@ Expected<void> Session::simple_query(std::string_view text)
                     }
                     auto before = db_->reported();
                     err_offset_ = s->pos;
-                    LOGOS_TRY(auto st, db_->prepare(s->text));
+                    LOGOS_TRY(auto st, db_->prepare(s));
                     LOGOS_TRY_VOID(st.require_no_params());
                     if (st.returns_rows()) row_description(st, {});
                     LOGOS_TRY_VOID(stream_rows(st, {}).transform([](int64_t) {}));
@@ -1709,7 +1709,7 @@ Expected<void> Session::simple_query(std::string_view text)
             }
             auto before = kind == SK::set || kind == SK::discard ? std::optional(db_->reported()) : std::nullopt;
             err_offset_ = s->pos;
-            LOGOS_TRY(auto st, db_->prepare(s->text));
+            LOGOS_TRY(auto st, db_->prepare(s));
             LOGOS_TRY_VOID(st.require_no_params());
             LOGOS_TRY_VOID(copy_start(st));
             const bool rows = st.returns_rows();
@@ -1743,10 +1743,13 @@ Expected<void> Session::parse(std::string_view body)
         return sql_failure("42P05", std::format("prepared statement \"{}\" already exists", m->name));
     }
     LOGOS_TRY_VOID(check_text(m->query));
+    // The unnamed statement ends before the new one is prepared (PostgreSQL's
+    // drop_unnamed_stmt), its kept plan free for it.
+    if (m->name.empty()) preps_.erase("");
     parse_text_ = std::move(m->query);
     err_text_ = parse_text_;
     err_offset_ = 0;
-    LOGOS_TRY(auto stmts, sql::parse_sql(parse_text_));
+    LOGOS_TRY(auto stmts, db_->parse(parse_text_));
     if (stmts.size() > 1) return sql_failure("42601", "cannot insert multiple commands into a prepared statement");
     auto p = std::make_shared<Prep>();
     p->text = parse_text_;
@@ -1762,7 +1765,7 @@ Expected<void> Session::parse(std::string_view body)
         // declared type. A type the engine does not have is inferred, as 0.
         std::vector<sql::SqlType> declared;
         for (uint32_t o: p->declared) declared.push_back(sql::type_of_oid(o).value_or(sql::SqlType{sql::TypeId::unknown}));
-        LOGOS_TRY(auto st, db_->prepare(parse_text_, declared));
+        LOGOS_TRY(auto st, db_->prepare(stmts[0], declared, parse_text_));
         st.fix_result_shape();   // its client holds its description (Q-R16)
         p->st = std::move(st);
         // A named one is EXECUTE's too.

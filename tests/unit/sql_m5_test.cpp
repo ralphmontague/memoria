@@ -16,6 +16,7 @@
 
 #include "../../dsl-engine/sql/lib/analyze/analyze.hpp"
 #include "../../dsl-engine/sql/lib/datalog/dl_l4.hpp"
+#include "plan_cache_law.hpp"
 #include "plan_text.hpp"
 #include "sql_corpus.hpp"
 
@@ -53,6 +54,8 @@ constexpr size_t Shards = 8;
 // With MEMORIA_SQL_PLANS=PREFIX each plan is written to PREFIX.<shard>, for
 // scripts/sql-plans-diff.py to compare with another build's. The files are dealt to the
 // shards, a test each, to run at once.
+// PC1 (docs/sql-plan-cache-design.md) with it, as a run of the corpus is minutes: each SELECT
+// that ran is prepared again until the session's kept plan is lent, and compared.
 TEMPLATE_TEST_CASE_SIG("sql m5: L3, every query of the regression inputs is well-formed L4, its copy the same plan", "[sql][m5]",
                        ((size_t Shard), Shard), 0, 1, 2, 3, 4, 5, 6, 7)
 {
@@ -71,6 +74,8 @@ TEMPLATE_TEST_CASE_SIG("sql m5: L3, every query of the regression inputs is well
         REQUIRE(plans);
         Binder::plan_seen = [&](const Plan& p) { plans << "== " << at << PlanText::of(p) << "\n"; };
     }
+    const bool dump = plans.is_open();   // the statements' plans, once each
+    PlanCacheLaw kept;
     Binder::l4_checked = 0;
     // The largest first, each to the next shard: about as much for each.
     std::vector<std::pair<uintmax_t, std::filesystem::path>> inputs;
@@ -94,7 +99,10 @@ TEMPLATE_TEST_CASE_SIG("sql m5: L3, every query of the regression inputs is well
             run++;
             at = std::format("{} {}: {}", path.filename().string(), run, st.substr(0, st.find('\n')));
             auto r = db->exec(st);
-            if (r) continue;
+            if (r) {
+                if (!dump) kept.repeat(*db, st);
+                continue;
+            }
             const std::string m = sql_message(r.error());
             if (const size_t at = m.find("M5 L3"); at != std::string::npos) {
                 const std::string first = m.substr(at, m.find('\n', at) - at);
@@ -105,6 +113,9 @@ TEMPLATE_TEST_CASE_SIG("sql m5: L3, every query of the regression inputs is well
     for (const auto& [what, where]: broken) UNSCOPED_INFO(what << "\n    " << where);
     CHECK(broken.empty());
     CHECK(Binder::l4_checked > 1000);
+    for (const auto& [what, where]: kept.broken) UNSCOPED_INFO("PC1, " << what << ": " << where);
+    CHECK(kept.broken.empty());
+    if (!dump) CHECK(kept.lent > 100);
     WARN(std::format("sql m5 L3: {} files, {} statements, {} queries; {} kinds broken", files, run, size_t(Binder::l4_checked), broken.size()));
 }
 

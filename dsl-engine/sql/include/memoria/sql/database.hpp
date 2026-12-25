@@ -65,6 +65,9 @@ namespace memoria::sql {
 struct Prepared;
 class Database;
 
+struct Stmt;
+using StmtP = std::shared_ptr<Stmt>;   // a parsed statement (statement.hpp)
+
 // kb-anchor: sql.database.statement
 class Statement {
 public:
@@ -247,6 +250,18 @@ public:
     // types, $1 first (a protocol's Parse; unknown: inferred from the
     // statement, as when none is given); a parameter's value is cast to it.
     Expected<Statement> prepare(std::string_view sql, std::span<const SqlType> declared = {});
+
+    // parse_sql(), and prepare() of what it gave without a second parse
+    // (docs/sql-plan-cache-design.md). `source`: the text `s` is the only statement of;
+    // empty: `s` is one of a script, prepared as its own text would be.
+    Expected<std::vector<StmtP>> parse(std::string_view sql);
+    Expected<Statement> prepare(const StmtP& s, std::span<const SqlType> declared = {}, std::string_view source = {});
+
+    // The session keeps the parse and the plan of at most `texts` statements it saw twice
+    // (32 when not set; 0: none).
+    void set_plan_cache(size_t texts);
+    // The statements that ran a kept plan.
+    uint64_t plans_reused() const noexcept;
 
     // Every statement of the script, in order; stops at the first error.
     Expected<void> exec(std::string_view sql);

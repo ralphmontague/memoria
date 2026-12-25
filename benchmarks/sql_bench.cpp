@@ -44,6 +44,7 @@
 #include <vector>
 
 #include <fcntl.h>
+#include <malloc.h>
 #include <unistd.h>
 
 using namespace memoria;
@@ -474,6 +475,8 @@ int main(int argc, char** argv)
     };
     // B0: prepares, 1000 each (`prepare-...`): a point SELECT, an INSERT of values,
     // an UPDATE by key, a join of three tables, a view's expansion, a wide CREATE TABLE.
+    // Each cold, the session's plan cache off; `re` before the name: with it, the text seen
+    // before (docs/sql-plan-cache-design.md).
     const std::string ddl = wide_ddl();
     const std::pair<std::string, std::string> prepares[] = {
         {"prepare-point", "SELECT s FROM a WHERE id = $1"},
@@ -484,14 +487,28 @@ int main(int argc, char** argv)
         {"prepare-ddl", ddl},
     };
     constexpr int PREPARES = 1000;
+    // The bytes a session's kept plan of each text holds (malloc's, over 32 texts).
+    if (only == "plan-memory") {
+        for (const auto& [name, sql]: prepares) {
+            Database s = db->session();
+            q_run_prepare(s, sql, 1);
+            const size_t before = mallinfo2().uordblks;
+            for (int i = 0; i < 32; i++) q_run_prepare(s, sql + std::string(size_t(i + 1), ' '), 3);
+            fmt::print("{:<16} {:8} bytes\n", name, (mallinfo2().uordblks - before) / 32);
+        }
+        return 0;
+    }
     for (const auto& [name, sql]: prepares) {
-        if (!only.empty() && name != only) continue;
+        const bool again = only == "re" + name;
+        if (!only.empty() && name != only && !again) continue;
+        db->set_plan_cache(again ? 32 : 0);
+        if (again) q_run_prepare(*db, sql, 3);
         if (!only.empty()) {
             PerfControl perf;
             perf.enable();
             q_run_prepare(*db, sql, PREPARES);
             perf.disable();
-            fmt::print("{} {} prepares\n", name, PREPARES);
+            fmt::print("{} {} prepares\n", only, PREPARES);
             return 0;
         }
         double best = 1e300;
@@ -501,6 +518,7 @@ int main(int argc, char** argv)
             const auto t1 = std::chrono::steady_clock::now();
             best = std::min(best, std::chrono::duration<double, std::nano>(t1 - t0).count());
         }
+        db->set_plan_cache(32);
         fmt::print("{:<10} {:8.1f} ns/prepare\n", name, best / PREPARES);
     }
     std::string source;

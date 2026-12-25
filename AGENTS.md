@@ -126,6 +126,7 @@ A change that makes an entry stale (K4) reviews and stamps it in the same commit
 | extensions, pg_trgm, full text search, partitions | [docs/sql-fts-extensions-design.md](docs/sql-fts-extensions-design.md) (draft: CREATE EXTENSION turns a built-in on; pg_trgm and FTS ported from PostgreSQL 19; PARTITION BY a no-op) |
 | pg-boss on msqld | [docs/sql-pgboss-design.md](docs/sql-pgboss-design.md) (draft: column definition lists, json_to_record, sha224, bit types, INCLUDE, REINDEX, pg_stat views; pg-boss end to end) |
 | pg_dump on msqld | [docs/sql-pg-dump-design.md](docs/sql-pg-dump-design.md) (built: pg_dump 17+, pg_restore, pg_dumpall; int2vector and oidvector; a public type qualified off the search path) |
+| the cost of a prepare | [docs/sql-plan-cache-design.md](docs/sql-plan-cache-design.md) (C1, C2 built: one parse a Query, a session's plans kept by text and lent; then the binder's keys and rereads) |
 | a sort under a LIMIT | [docs/sql-top-n.md](docs/sql-top-n.md) (top-N: LIMIT + OFFSET rows kept) |
 | foreign keys | [docs/sql-foreign-keys-design.md](docs/sql-foreign-keys-design.md) (FK1 built: checks at the statement's end, objects by RID and attnum) |
 | user functions | [docs/sql-functions-design.md](docs/sql-functions-design.md) (F1 built: SQL functions and procedures, CALL; F2: PL/pgSQL and DO; F3: C++ functions linked into msqld, `MEMORIA_SQL_FUNCTION`; F4: EXCEPTION blocks, savepoints on OLTP by an undo log; F5: triggers, INSTEAD OF on views; F6: PL/pgSQL cursors, COMMIT/ROLLBACK in procedures; F7: polymorphic types, VARIADIC) |

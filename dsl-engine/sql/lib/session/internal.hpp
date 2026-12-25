@@ -25,6 +25,7 @@
 #include <memoria/sql/json.hpp>
 #include <memoria/sql/binary_codec.hpp>
 #include "session.hpp"
+#include "plan_cache.hpp"
 #include "../front/plpgsql.hpp"
 #include "../exec/pg_tsearch.hpp"
 #include "../exec/gin.hpp"
@@ -247,6 +248,8 @@ public:
     bool& server_files{core->server_files};
     bool& closed{core->closed};
     std::shared_ptr<const Database::ServerHooks>& domains{core->domains};
+    // Last: ends before what its plans were made of.
+    std::shared_ptr<PlanCache> plans = std::make_shared<PlanCache>();
 };
 
 // SS6c (docs/session-store-design.md 7.3.2): a query's rows made by a fiber

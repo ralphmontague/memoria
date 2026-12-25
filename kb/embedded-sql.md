@@ -3,7 +3,7 @@
   id: "embedded-sql",
   title: "SQL inside a process, with PostgreSQL's dialect and wire protocol",
   status: "works",
-  reviewed: "2026-12-22",
+  reviewed: "2026-12-25",
 
   problem: "Query and change tables with SQL from inside a program, as with SQLite, in PostgreSQL's dialect, and reach the same database from other processes with PostgreSQL's drivers.",
   forces: ["SQL in the process, no server to run", "PostgreSQL's dialect, types and errors", "the same program embedded and against a server", "Memoria containers read as tables", "Datalog and incremental queries over the same engine"],
@@ -44,14 +44,14 @@
   ],
 
   anchors: {
-    "sql.database.api": "5bc08b7b679d5b66",
+    "sql.database.api": "33cf2e46387999a7",
     "sql.database.statement": "5544eedfd4eca57b",
     "sql.storage.end_statement": "4ff6087f9388c6d9",
     "sql.storage.savepoint": "76dc42dad4e0f901",
     "sql.capi.header": "3ad269fd241f5fc1",
     "docs.msql.transaction_lock": "db6db0127c876bc4"
   },
-  stamped_at: "af73989f8",
+  stamped_at: "1191b9bf7",
   docs: ["docs/sql-engine-design.md", "docs/sql-tables-design.md", "docs/msql-design.md", "docs/sql-capi-design.md", "docs/sql-pg-compat-design.md", "docs/session-store-design.md"],
   examples: ["kb/examples/embedded-sql/orders.cpp"],
   related: ["versioned-kv", "store-introspection"]
