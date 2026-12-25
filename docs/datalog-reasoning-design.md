@@ -543,6 +543,12 @@ database. Rights are its roles': which relations a program reads, which channels
 may change its rules. All of it stands behind one narrow boundary: a source of changes, a sink
 of actions, a clock, a place for batches.
 
+**Environments described by rules** (an idea of the user's, 2026-12-25; a direction). What an
+environment has and how it behaves can be facts, `sys.env`: phases, channels, budgets, a clock's
+grain, what is seen when. Sets of rules over them can then stand between a program and its
+environment, and a program adapts itself to the one it finds, instead of an engine promising to
+be like another. It is reflection turned outwards (D13), and needs no more of the engine.
+
 **To make the move possible:**
 - the meaning is defined by this document and its laws, not by what the C++ does;
 - what is stored or passed (shapes, graphs, batches, `sys` rows, the record of steps) are Writ
@@ -586,6 +592,12 @@ Each leaves the suite green, brings its part of `sys`, and states its costs.
 
 1. **K0. Measures.** A generator of rule sets (rules, shapes, relations, how many rules an event
    meets), and today's engine at 1k, 10k, 100k and 1M rules: load, memory, a step.
+   Done 2026-12-25 (section 2).
+
+   **K0a. Shapes on today's engine** (D2; the order agreed with the user, 2026-12-25). Rules of one
+   shape become one rule and a parameter relation; a rule of a known shape goes in and out by a
+   step. Needed by K2 in any case, and checked by the tests there are. The matching inside stays
+   today's until K2.
 2. **K1. Batches and the graph.** Arrangements, the symbol table; the nodes' contract, ports and
    chunks; the operators on the processor and in the stranger (L5), with their laws.
 3. **K2. The circuit without recursion**: shapes, memories, sharing, unlinking, negation,
