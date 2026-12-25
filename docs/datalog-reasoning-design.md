@@ -71,6 +71,9 @@ Pieces to build on: L4 with a rule's body as one block (M5); the column batches 
   atomic write and an ordered map; a computation that need not outlive its process needs no
   store at all.
 
+- **R7. The execution is reflexive** **(user)**. Rules can react to the state of the computation
+  they are part of (D13).
+
 ## 4. Design
 
 ### D1. RETE's network is a DBSP circuit
@@ -242,8 +245,7 @@ Datalog, by SQL and over MCP, as `datascope`'s are:
 | steps | a step's changes, rounds, firings (rule, match, weight), work done by each node |
 | findings | D3's checks, contradictions, limits reached, errors with their places |
 
-**Only finished steps are visible.** A rule may read them, so a model can write rules about its
-own reasoning; it cannot depend on the trace of the step it runs in.
+**Only what is finished is visible**: earlier steps, and the finished phases of this one (D13).
 
 **Why.** A tree of rules and facts for a row: the matches are found from the row back through
 the memories. In a recursion a row is explained by rows of earlier rounds, so the tree ends. Each
@@ -254,7 +256,8 @@ which condition failed. The memories hold this; without them (D8) it is computed
 
 **Limits are diagnoses.** A bound on rounds, rows and time per step. A step past one is undone,
 and the error names the rules that kept firing, the values that grew and the last rounds'
-examples. A contradiction, a rule whose head is `false`, is a finding with both sides'
+examples. A bound on rounds or rows can instead cut the recursion and let rules react (D13).
+A contradiction, a rule whose head is `false`, is a finding with both sides'
 explanations, not a failure.
 
 **Traces are replayed, not recorded.** Every firing of a large step written down would cost more
@@ -358,17 +361,63 @@ What makes a language of it, and not only a view that follows its tables:
   outlast it is derived into a state.
 - **An action** is a row a step puts into an output channel. It leaves when the step is
   committed, not before. A step undone by a limit or an error has done nothing.
-- **A rule changes the state for the next step**, not for its own: "after this, that is so" is
-  a change put out like an action, which the next step takes in. A chain of reactions is a chain
-  of steps, each of which can be looked at, bounded and replayed. Within a step nothing has
-  effects; replays (D9) and overlays (D10) rest on this, and in both, actions are shown and not
-  carried out.
+- **A rule changes the state for a later phase**, not for its own (D13): the next phase of the
+  step, or the next step. Outside the database nothing happens before the commit; replays (D9) and
+  overlays (D10) rest on this, and in both, actions are shown and not carried out.
 - **Time comes in as an event.** The engine has no clock that rules can read: a step carries its
   time, so a replay gives the same. "Within 60 seconds" is part of the language; the engine asks
   to be woken at the moment a row's end comes, and the end is a deletion in that step.
 - **Queues** that outlive the process, and channels between databases and sessions, come with
   SQL's part. The core has the two ends, a source and a sink of the graph (D11), and works with
   ones in memory until then.
+
+### D13. Phases and reflection
+
+**Phases.** A program may name phases in an order, say `sense`, `think`, `act`, and place its rules
+in them. A step runs them in turn. **A change of the state made in one phase is seen from the next
+one on** **(user: from the next step, or even the next stratum)**; a change made in the last, from
+the next step on. A program without phases has one.
+
+- *Why the author names them.* The strata the engine computes (D3) move when a rule is added. If a
+  change were seen "from the next stratum", a new rule elsewhere could change what the old ones
+  mean. Strata stay inside a phase, as the engine's own matter.
+- *What it is underneath.* A state relation has a version for each phase, `S1 = S0 + changes of
+  phase 1`, and a rule reads its phase's. The versions are ordinary relations of the circuit, so
+  steps stay incremental and one answer stays one answer. A version that differs from the one
+  before by nothing costs nothing.
+
+**Reflection.** What a finished phase did is a set of `sys` relations, and the rules of later
+phases read them as any others. No rule can see its own phase, so none depends on the trace it
+leaves; what a reflecting phase does is seen by the phase after it. A model can write:
+- *stuck*: an event no rule has answered; a goal whose rules all lack one condition;
+- *conflict*: two conclusions that exclude each other, with their rules;
+- *running away*: a recursion cut at its bound, a chain of reactions longer than it should be;
+- *surprise*: a rule that fired for the first time, or far more often than before.
+
+Soar's architecture for agents was built on the first of these: an impasse is itself an event that
+rules answer.
+
+**Two kinds of state of a computation**, and the difference is what keeps replays true:
+
+| Kind | Examples | How rules see it |
+|---|---|---|
+| logical: follows from the inputs | matches, firings, rounds, rows, contradictions, what is missing | at once, from the next phase |
+| physical: depends on the machine | time spent, memory, a queue's length, a device's load | as an event of a later step, recorded with its inputs, like the clock |
+
+**A cut recursion.** A recursion with a bound on rounds or rows stops there, and `sys` says that it
+is not complete. Both are counted at the ends of rounds, so the cut is in the same place on
+every executor. A bound on time is physical: it undoes the step.
+
+**Rules that change the program.** Rules are data (D2), so a reaction may add a rule, remove one, or
+turn a named group on and off. This is seen from the next step, never from the next phase: the
+program of a step does not change under it. The checks of D3 apply, and a refused rule comes back
+as an event with its diagnosis.
+
+**Chains.** A step made by another's changes knows its cause, so a chain has a length and a
+bound, and "why" (D9) goes back through the steps to the event it began with.
+
+**What it costs.** A `sys` relation is kept up to date only while something reads it (D7). Rules
+that reflect on everything pay for everything.
 
 ## 5. Laws
 
@@ -389,6 +438,9 @@ What makes a language of it, and not only a view that follows its tables:
 - **L7. A program's history does not matter**: after any additions and removals of rules, the
   state is that of the final program run from scratch.
 - **L8. An overlay equals the base with its assumption**, on every store and without one.
+- **L9. Reflection is deterministic.** A replay of a recorded sequence of steps gives the same
+  `sys` rows of the logical kind and the same reactions, on any executor (L5). They tell what a step
+  did, so L1, L2 and L7, which are about the state, do not speak of them.
 - **Outside check**: Soufflé on the corpus, as now.
 
 L3 and L4 are counted, not timed, so they are tests and not benchmarks. L4 runs from the first
@@ -407,7 +459,8 @@ Each leaves the suite green, brings its part of `sys`, and states its costs.
 4. **K3. A changing program**: rules in and out, strata, the checks before a rule. L7.
 5. **K4. Recursion.** `DatalogEngine::step` moves to the circuit; counting, continuation and
    recomputation are removed.
-6. **K5. Events, actions, time** (D12), with sources and sinks in memory.
+6. **K5. Events, actions, time, phases, reflection** (D12, D13), with sources and sinks in memory.
+   L9.
 7. **K6. Questions and explanations**: demand, why, why not, limits with diagnoses. L6. The MCP
    server.
 8. **K7. Overlays and replays.** L8.
@@ -443,6 +496,6 @@ Then SQL's part, with queues and channels.
   this is only K10's choice, made by the machine there is then.
 - **Q4. Real rules.** A hundred or more rules as a model writes them would settle what K0 can only
   assume: how many shapes, how long the bodies, which constants.
-- **Q5. When does a rule's change of the state take effect?** *Recommended:* in the next step (D12).
-  In production systems it takes effect at once and the result depends on the order in which
-  rules fire. Here a step has one answer, and a chain of reactions costs a step for each link.
+- **Q5. When does a rule's change of the state take effect?** Decided by the user, 2026-12-25: from
+  the next step, or even the next stratum. Phases named by the author are how this is
+  proposed (D13).
