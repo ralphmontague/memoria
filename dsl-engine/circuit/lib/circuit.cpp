@@ -92,14 +92,14 @@ struct Circuit::Impl {
         Arrangement counts;
         Rows change;                    // of the counts, in this step
         Rows delta;                     // of the set, in the last step
-        std::vector<size_t> readings, keyless;
+        std::vector<size_t> readings, keyless, absences;
         size_t rank{};
         bool queued{}, reported{};
     };
 
     struct Pat {
         Pat(const Pattern& p, Pool& pool):
-            is(p), held(pool, 2 + p.width), new_edges(pool, 2 + p.consts), new_kids(pool, 1)
+            is(p), held(pool, 2 + p.width), new_edges(pool, 2 + p.consts), new_kids(pool, 1), passing(pool, 2 + p.width)
         {}
 
         Pattern is;
@@ -115,6 +115,8 @@ struct Circuit::Impl {
         NodePtr facts, facts_net, facts_tokens, held_net, held_facts, held_out;       // without a key
         NodePtr edge_tokens, edge_facts, edge_out;                                    // an edge that comes or goes
         NodePtr token_net, token_out;   // a test, a head
+        Rows passing;                   // an absence's tokens (pattern, b, values): on, unless a fact is there
+        NodePtr pass_net, pass_edges;
     };
 
     struct Edge {
@@ -125,12 +127,8 @@ struct Circuit::Impl {
     explicit Impl(std::vector<Relation> relations): run(pool)
     {
         for (auto& r: relations) {
-            const size_t n = r.kinds.size();
-            names.push_back(r.name);
-            rels.push_back(Rel{std::move(r), {}, table(n), Rows(pool, n), Rows(pool, n), {}, {}, rels.size(), false, false});
-            rels.back().orders.push_back(Order{range(0, n), table(n), {}});
+            add_relation(std::move(r));
         }
-        uses.resize(rels.size());
         // The empty token, where every rule begins.
         const Word root[1] = {0};
         Rows r(pool, 1);
@@ -167,6 +165,7 @@ struct Circuit::Impl {
     std::unordered_map<std::string, size_t> pattern_of;
     std::unordered_map<std::string, Edge> edges;    // (pattern, b, constants)
     uint64_t last_b{};
+    std::unordered_map<std::string, size_t> cut_of; // the relations that absences ask
     std::vector<size_t> new_edges;                  // patterns that have some in this step
 
     std::vector<Arrangement> tokens_;               // by width: b, values
@@ -248,7 +247,7 @@ struct Circuit::Impl {
         const size_t id = patterns.size(), w = p.width, m = p.consts;
         patterns.push_back(std::make_unique<Pat>(p, pool));
         Pat& t = *patterns.back();
-        if (p.kind != Pattern::match) {
+        if (!p.reads()) {
             // From the net: b', the values, the constants.
             const size_t columns = 1 + w + m;
             if (p.kind == Pattern::test) {
@@ -266,6 +265,9 @@ struct Circuit::Impl {
 
         // The relation's columns by what they are, each in the relation's order.
         Rel& r = rels[p.relation];
+        if (p.kind == Pattern::absent) {
+            r.absences.push_back(id);
+        }
         Places key, constant;
         for (uint32_t c = 0; c < p.columns.size(); c++) {
             if (p.columns[c].kind == Column::key) {
@@ -422,24 +424,82 @@ struct Circuit::Impl {
         return s;
     }
 
+    size_t add_relation(Relation is)
+    {
+        const size_t n = is.kinds.size();
+        names.push_back(is.name);
+        rels.push_back(Rel{std::move(is), {}, table(n), Rows(pool, n), Rows(pool, n), {}, {}, {}, rels.size(), false, false});
+        rels.back().orders.push_back(Order{range(0, n), table(n), {}});
+        uses.resize(rels.size());
+        return rels.size() - 1;
+    }
+
+    // The relation an absence asks, and the rule that keeps it, changed as often as those that ask.
+    Expected<size_t> cut(const Cut& c, int weight)
+    {
+        if (c.whole()) {
+            return c.relation;
+        }
+        auto [it, fresh] = cut_of.emplace(c.text(), rels.size());
+        if (fresh) {
+            Relation r{names[c.relation] + " cut", {}};
+            for (size_t i = 0; i < c.columns.size(); i++) {
+                if (c.columns[i].kind == Column::fresh) {
+                    r.kinds.push_back(rels[c.relation].is.kinds[i]);
+                }
+            }
+            add_relation(std::move(r));
+        }
+        const size_t id = it->second;
+        PlanStep read, head;
+        read.pattern = Pattern{.kind = Pattern::match, .relation = c.relation, .columns = c.columns, .fresh = c.width};
+        head.pattern = Pattern{.kind = Pattern::head, .width = c.width, .relation = id};
+        for (uint32_t i = 0; i < c.width; i++) {
+            head.pattern.columns.push_back({Column::key, i});
+        }
+        const PlanStep steps[] = {std::move(read), std::move(head)};
+        LOGOS_TRY_VOID(change_steps(steps, id, weight));
+        return id;
+    }
+
     Expected<void> change_rule(const ee::Rule& rule, int weight)
     {
         LOGOS_TRY(auto steps, plan(rule, symbols));
-        std::vector<std::pair<size_t, std::string>> path;
-        uint64_t b = 0;
-        if (weight < 0) {
-            // All of it is there, or nothing is changed.
-            for (const auto& s: steps) {
-                const auto p = pattern_of.find(s.pattern.text());
-                const auto e = p == pattern_of.end() ? edges.end() : edges.find(edge_key(p->second, b, s.consts));
-                if (e == edges.end()) {
-                    return make_error(ErrorCode::NOT_FOUND, "{}:{}: there is no such rule to take away", rule.loc.line,
-                                      rule.loc.column);
-                }
-                b = e->second.to;
+        for (auto& s: steps) {
+            if (s.cut) {
+                const auto known = cut_of.find(s.cut->text());
+                s.pattern.relation = s.cut->whole() ? s.cut->relation : known != cut_of.end() ? known->second : rels.size();
             }
-            b = 0;
         }
+        if (weight < 0) {
+            LOGOS_TRY_VOID(find(steps, rule.loc));
+        }
+        for (auto& s: steps) {
+            if (s.cut) {
+                LOGOS_TRY(s.pattern.relation, cut(*s.cut, weight));
+            }
+        }
+        return change_steps(steps, size_t(rule.head.rel_id), weight);
+    }
+
+    // NOT_FOUND unless all the rule's edges are there.
+    Expected<void> find(std::span<const PlanStep> steps, ee::Loc loc)
+    {
+        uint64_t b = 0;
+        for (const auto& s: steps) {
+            const auto p = pattern_of.find(s.pattern.text());
+            const auto e = p == pattern_of.end() ? edges.end() : edges.find(edge_key(p->second, b, s.consts));
+            if (e == edges.end()) {
+                return make_error(ErrorCode::NOT_FOUND, "{}:{}: there is no such rule to take away", loc.line, loc.column);
+            }
+            b = e->second.to;
+        }
+        return {};
+    }
+
+    Expected<void> change_steps(std::span<const PlanStep> steps, size_t relation, int weight)
+    {
+        uint64_t b = 0;
         for (const auto& s: steps) {
             LOGOS_TRY(const size_t id, pattern(s.pattern));
             Pat& p = *patterns[id];
@@ -474,14 +534,14 @@ struct Circuit::Impl {
                     edges.erase(it);
                 }
             }
-            if (s.pattern.kind == Pattern::match) {
-                auto& reads = uses[size_t(rule.head.rel_id)];
+            if (s.pattern.reads()) {
+                auto& reads = uses[relation];
                 uint64_t& n = reads[s.pattern.relation];
                 n = uint64_t(int64_t(n) + weight);
                 if (n == 0) {
                     reads.erase(s.pattern.relation);
                 }
-                ranks_old = ranks_old || (weight > 0 && rels[s.pattern.relation].rank >= rels[size_t(rule.head.rel_id)].rank);
+                ranks_old = ranks_old || (weight > 0 && rels[s.pattern.relation].rank >= rels[relation].rank);
             }
             b = to;
         }
@@ -583,6 +643,29 @@ struct Circuit::Impl {
         return {};
     }
 
+    // Where a fact is there, an absence's token is taken back.
+    static void sign(const Pat& p, Rows& tokens) noexcept
+    {
+        if (p.is.kind == Pattern::absent) {
+            tokens.negate();
+        }
+    }
+
+    // The tokens of an absence whose relation is complete go on; `sign` takes some of them back.
+    Expected<void> pass(Pat& p)
+    {
+        if (p.passing.empty()) {
+            return {};
+        }
+        const size_t w = p.is.width, m = p.is.consts;
+        LOGOS_TRY(auto rows, run.sort(std::exchange(p.passing, Rows(pool, 2 + w))));
+        Places out{uint32_t(2 + w + 2 + m)};
+        add(out, range(2, 2 + w));
+        LOGOS_TRY(auto t, run.join(p.pass_net, rows, net(m), 2, out));
+        fresh_tokens(w).take(std::move(t));
+        return {};
+    }
+
     // Tokens and facts that met by the key: (pattern, b, key, others, the facts' other columns).
     Expected<void> meet(Rows met)
     {
@@ -596,6 +679,7 @@ struct Circuit::Impl {
             Places out{uint32_t(2 + m + to + 2 + m)};
             add(out, range(2 + m, 2 + m + to));
             LOGOS_TRY(auto t, run.join(p.met_net, s, net(m), 2 + m, out));
+            sign(p, t);
             fresh_tokens(to).take(std::move(t));
             return {};
         });
@@ -642,6 +726,7 @@ struct Circuit::Impl {
         LOGOS_TRY(auto met, run.join(join, s, rels[p.is.relation].orders[p.order].rows, m, out));
         if (!met.empty()) {
             LOGOS_TRY(auto t, run.select(p.held_out, met));
+            sign(p, t);
             fresh_tokens(w + p.is.fresh).take(std::move(t));
         }
         return {};
@@ -696,7 +781,7 @@ struct Circuit::Impl {
     {
         Pat& p = *patterns[id];
         const size_t w = p.is.width, m = p.is.consts;
-        if (p.is.kind != Pattern::match) {
+        if (!p.is.reads()) {
             Places out{uint32_t(2 + w + 2 + m)};
             add(out, range(2, 2 + w));
             add(out, range(2 + w + 2, 2 + w + 2 + m));
@@ -704,6 +789,14 @@ struct Circuit::Impl {
             return decide(p, std::move(rows));
         }
         const bool now = complete(p.is.relation);
+        if (p.is.kind == Pattern::absent) {
+            for (const auto& f: part.frames()) {
+                LOGOS_TRY_VOID(p.passing.append(f.view(), 0, f.rows()));
+            }
+            if (now) {
+                LOGOS_TRY_VOID(pass(p));
+            }
+        }
         if (p.is.key_columns() == 0) {
             for (const auto& f: part.frames()) {
                 LOGOS_TRY_VOID(p.held.append(f.view(), 0, f.rows()));
@@ -734,7 +827,13 @@ struct Circuit::Impl {
             LOGOS_TRY(auto rows, run.sort(std::exchange(p.new_edges, Rows(pool, 2 + m))));
             // (b, constants, b') with the tokens (b, values).
             const Places consts = range(1, 1 + m), values = range(2 + m + 1, 2 + m + 1 + w), to{uint32_t(1 + m)};
-            if (p.is.kind != Pattern::match) {
+            if (p.is.kind == Pattern::absent) {
+                Places out = to;
+                add(out, values);
+                LOGOS_TRY(auto t, run.join(p.pass_edges, rows, tokens(w), 1, out));
+                fresh_tokens(w).take(std::move(t));
+            }
+            if (!p.is.reads()) {
                 Places out = to;
                 add(out, values);
                 add(out, consts);
@@ -766,6 +865,7 @@ struct Circuit::Impl {
                 LOGOS_TRY(auto f, run.join(p.edge_facts, s, rels[g.relation].orders[g.order].rows, k, met));
                 if (!f.empty()) {
                     LOGOS_TRY(auto r, run.select(p.edge_out, f));
+                    sign(p, r);
                     fresh_tokens(w + p.is.fresh).take(std::move(r));
                 }
                 // The tokens of a first or last edge begin or cease to wait.
@@ -790,7 +890,7 @@ struct Circuit::Impl {
                         row[2 + c] = v.column(1 + c)[i];
                     }
                     LOGOS_TRY_VOID(by_b.append(row, v.weights()[i]));
-                    if (p.is.kind == Pattern::match && p.is.key_columns() == 0) {
+                    if (p.is.reads() && p.is.key_columns() == 0) {
                         std::rotate(row.begin() + 1, row.begin() + 2, row.begin() + ptrdiff_t(2 + m));
                         LOGOS_TRY_VOID(by_consts.append(row, v.weights()[i]));
                     }
@@ -872,10 +972,14 @@ struct Circuit::Impl {
             add(token, range(l + 1, l + 1 + w));
             add(token, range(2, 2 + fresh));
             LOGOS_TRY(auto t, run.join(p.facts_tokens, by_b, tokens(w), 1, token));
+            sign(p, t);
             fresh_tokens(w + fresh).take(std::move(t));
         }
         for (size_t i = 0; i < ordered.size(); i++) {
             LOGOS_TRY_VOID(add_to(r.orders[i].rows, i ? ordered[i] : delta));
+        }
+        for (const size_t id: r.absences) {
+            LOGOS_TRY_VOID(pass(*patterns[id]));
         }
         done_rank = r.rank;
         for (const size_t i: r.readings) {

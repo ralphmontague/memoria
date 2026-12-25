@@ -89,6 +89,15 @@ public:
     std::span<const flow::Batch> frames() const noexcept { return frames_; }
 
     void push(flow::Batch frame) { frames_.push_back(std::move(frame)); }
+    void negate() noexcept
+    {
+        for (auto& f: frames_) {
+            int64_t* const w = f.frame().weights();
+            for (size_t i = 0; i < f.rows(); i++) {
+                w[i] = -w[i];
+            }
+        }
+    }
     // The other's rows too.
     void take(Rows&& o)
     {

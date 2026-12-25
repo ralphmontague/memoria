@@ -1,6 +1,6 @@
 # The circuit: a network of rules kept as rows
 
-**Status:** K2a built 2026-12-25, the rest a draft. Step K2 of [datalog-reasoning-design.md](datalog-reasoning-design.md)
+**Status:** K2a and K2b built 2026-12-25, the rest a draft. Step K2 of [datalog-reasoning-design.md](datalog-reasoning-design.md)
 (D1, D2, D6), in detail; K3 follows from it almost for free. Below it is
 [flow-design.md](flow-design.md): batches, nodes, arrangements.
 
@@ -96,7 +96,10 @@ A changed token goes through `kids` to its patterns: a test, a let and a head at
 an absence when their relation is complete.
 
 **Absent**: `T·net − T·net·D`, D the set of the relation's rows cut to the key's and constants' columns,
-kept by counts. Where a fact is there the two cancel.
+kept by counts. Where a fact is there the two cancel. D is a relation of its own unless all columns
+are asked: the circuit adds the rule that keeps it, `cut(x, y) :- r(x, _, y, x)`, with the first rule
+that asks it and takes it away with the last. So an absence reads a set like a match does, and is
+stepped by the same operators with the sign turned.
 
 **The other way round.** By the key first, a fact meets the tokens of its `x`, and the edges sort out
 the constants: the work is the partial matches about `x`, not the rules that name the constant.
@@ -149,7 +152,7 @@ L1 to L4 of the main design. On random programs and random steps of facts and ru
 
 - **K2a.** Built, but for C3's test. Patterns from rules (`ee`'s analysed program), the tables, matches, tests of words, heads,
   counts; rules in and out. C1 to C4 without negation. `rules_bench` with the circuit.
-- **K2b.** Absences.
+- **K2b.** Built. Absences.
 - **K2c.** Functors that need texts, lets; the corpus.
 - **K2d.** Aggregates.
 - **K2e.** The choice between the two ways for patterns with a key.

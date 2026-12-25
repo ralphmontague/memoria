@@ -23,6 +23,7 @@
 #include <memoria/core/error.hpp>
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -43,23 +44,36 @@ struct Column {
 };
 
 struct Pattern {
-    enum Kind: uint8_t { match, test, head };
+    enum Kind: uint8_t { match, absent, test, head };
     Kind kind{};
     size_t width{};                       // the values of the token that comes
     size_t consts{};                      // the constants of an edge
-    size_t relation{};                    // of a match, of a head
-    std::vector<Column> columns;          // a match's, for each of the relation's; a head's: key or constant
+    size_t relation{};                    // of a match, an absence, a head
+    std::vector<Column> columns;          // a match's, for each of the relation's; the others': key or constant
     std::vector<flow::SelectOp> code;     // a test's: registers b', the token's values, the constants, then its own
     size_t fresh{};                       // the values a match adds
 
+    bool reads() const noexcept { return kind == match || kind == absent; }
     size_t key_columns() const noexcept;
     // Equal for equal patterns.
     std::string text() const;
 };
 
+// What an absence asks a relation: some of its columns, with those that must be equal. The
+// rows cut to them are a relation of their own (unless all are asked and none is equal),
+// which a rule keeps: cut(x, y) :- r(x, _, y, x).
+struct Cut {
+    size_t relation;
+    std::vector<Column> columns;          // of the rule's literal: fresh, same or any
+    size_t width;                         // the cut's columns
+    bool whole() const noexcept { return width == columns.size(); }
+    std::string text() const;
+};
+
 struct PlanStep {
-    Pattern pattern;
+    Pattern pattern;                      // an absence's relation is its cut's, once it is known
     std::vector<Word> consts;
+    std::optional<Cut> cut;               // an absence's
 };
 
 // The rule's steps, the head's last. `file`: the text's name in errors.

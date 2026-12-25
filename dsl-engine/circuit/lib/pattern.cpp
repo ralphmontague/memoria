@@ -61,6 +61,11 @@ std::string Pattern::text() const
     return s;
 }
 
+std::string Cut::text() const
+{
+    return Pattern{.relation = relation, .columns = columns}.text();
+}
+
 namespace {
 
 Unexpected unsupported(ee::Loc at, std::string_view what)
@@ -80,7 +85,7 @@ public:
             const size_t i = next();
             done_[i] = 1;
             const Literal& l = rule_.body[i];
-            LOGOS_TRY(auto s, l.kind == LitKind::constraint ? test(*l.cond) : match(l));
+            LOGOS_TRY(auto s, l.kind == LitKind::constraint ? test(*l.cond) : l.kind == LitKind::negation ? absent(l) : match(l));
             steps_.push_back(std::move(s));
         }
         LOGOS_TRY(auto h, head());
@@ -116,8 +121,9 @@ private:
                 continue;
             }
             int known = 0;
-            if (l.kind == LitKind::constraint) {
-                if (!bound(*l.cond)) {
+            if (l.kind != LitKind::atom) {
+                if (l.kind == LitKind::constraint ? !bound(*l.cond)
+                                                  : !std::ranges::all_of(l.atom.args, [&](const auto& a) { return bound(*a); })) {
                     if (best == rule_.body.size()) {
                         best = i;            // if nothing else is left, its error names it
                     }
@@ -150,11 +156,52 @@ private:
         return word_of(e.kind, *v);
     }
 
+    // `_` in an absence binds nothing and asks nothing: bound() takes it so.
+    Expected<PlanStep> absent(const Literal& l)
+    {
+        PlanStep s;
+        Pattern& p = s.pattern;
+        p.kind = Pattern::absent;
+        p.width = width_;
+        Cut cut{size_t(l.atom.rel_id), {}, 0};
+        std::vector<std::pair<int, uint32_t>> seen;
+        for (size_t c = 0; c < l.atom.args.size(); c++) {
+            const Expr& a = *l.atom.args[c];
+            if (a.op == ExprOp::unnamed) {
+                cut.columns.push_back({Column::any});
+                continue;
+            }
+            if (a.op == ExprOp::var) {
+                const auto earlier = std::ranges::find(seen, a.var, &std::pair<int, uint32_t>::first);
+                if (earlier != seen.end()) {
+                    cut.columns.push_back({Column::same, earlier->second});
+                    continue;
+                }
+                const auto at = place_[size_t(a.var)];
+                if (!at) {
+                    return make_error(ErrorCode::INVALID_ARGUMENT, "{}:{}: '{}' is bound by no condition before it is asked for",
+                                      a.loc.line, a.loc.column, a.name);
+                }
+                seen.emplace_back(a.var, uint32_t(c));
+                p.columns.push_back({Column::key, *at});
+            }
+            else if (a.op == ExprOp::constant) {
+                p.columns.push_back({Column::constant, uint32_t(s.consts.size())});
+                LOGOS_TRY(const Word w, constant(a));
+                s.consts.push_back(w);
+            }
+            else {
+                return unsupported(a.loc, "an expression as a condition's argument");
+            }
+            cut.columns.push_back({Column::fresh, uint32_t(cut.width++)});
+        }
+        p.consts = s.consts.size();
+        s.cut = std::move(cut);
+        return s;
+    }
+
     Expected<PlanStep> match(const Literal& l)
     {
-        if (l.kind == LitKind::negation) {
-            return unsupported(l.atom.loc, "a negation");
-        }
         PlanStep s;
         Pattern& p = s.pattern;
         p.kind = Pattern::match;

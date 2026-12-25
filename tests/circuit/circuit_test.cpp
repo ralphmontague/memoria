@@ -214,6 +214,14 @@ std::string some_rule(Random& r)
     if (!symbols.empty() && r.one_in(4)) {
         body.push_back(symbols[r.below(symbols.size())] + (r.one_in(2) ? " != " : " = ") + value('s'));
     }
+    for (size_t i = r.one_in(2) ? 1 + r.below(2) : 0; i > 0; i--) {
+        const auto& [name, kinds] = RELS[r.below(head)];
+        std::string l = "!" + name + "(";
+        for (size_t c = 0; c < kinds.size(); c++) {
+            l += (c ? ", " : "") + (r.one_in(4) ? "_" : value(kinds[c]));
+        }
+        body.insert(body.begin() + ptrdiff_t(r.below(body.size() + 1)), l + ")");
+    }
     std::string s = RELS[head].first + "(";
     for (size_t c = 0; c < RELS[head].second.size(); c++) {
         s += (c ? ", " : "") + value(RELS[head].second[c]);
@@ -354,7 +362,6 @@ TEST_CASE("what the circuit does not take is refused where it is", "[circuit]")
         const auto r = c.try_rule(rule, weight);
         return r ? std::string("taken") : std::string(r.error().message());
     };
-    CHECK(message("u(x) :- e(x, _), !s(x, _).") == "9:19: the circuit does not have a negation yet");
     CHECK(message("u(x) :- e(x, y), y = x / 2.").ends_with("the circuit does not have '/' of a number yet"));
     CHECK(message("u(x) :- e(x, _).", -1) == "9:1: there is no such rule to take away");
     c.rule("d1(x, z) :- d1(x, y), e(y, z).", 1);
