@@ -160,7 +160,7 @@ A query's run is unchanged: the `Plan` is the same (law L3).
 | P1 | **L4's schema, verifier, printer** (built 2026-12-24: below) in sql-ir and a new `lib/core/` (OBJECT library, sql-core in the module list). A law suite on hand-made documents. | `sql.ir.fresh`; the verifier's tests |
 | P2 | **`lift` and `lower`, mechanical** (built 2026-12-24: below): every `PK` kind lifted to L4 with its decisions kept (an annotated `Get`, an ordered `Join`), `BExpr` lifted to L4 scalars and lowered back. | L3a over the regression inputs |
 | P3 | **Planning moves** (built 2026-12-24: below): `from_clause`'s choices become the row planner's, and `lift_logical` drops them. UPDATE and DELETE's target read goes through it too. | L3b; the binder calls no `choose_*` |
-| P4 | **The binder makes L4** (goes on with P5, one budget: the user, 2026-12-25), a part at a time: FROM and WHERE (blocks), then SELECT's pipeline (Reduce, Window, TopK, Result), set operations, CTEs and `LetRec`, subqueries (`Apply`, `Sub`), set-returning functions, DML's reads. `lift` is deleted when nothing calls it. | L3c per part; D6 within L7 |
+| P4 | **The binder makes L4** (goes on with P5, one budget: the user, 2026-12-25; the way S1-S4 below, not this row's parts), a part at a time: FROM and WHERE (blocks), then SELECT's pipeline (Reduce, Window, TopK, Result), set operations, CTEs and `LetRec`, subqueries (`Apply`, `Sub`), set-returning functions, DML's reads. `lift` is deleted when nothing calls it. | L3c per part; D6 within L7 |
 | P5 | **Scalars**: the binder writes L4 scalars, and the row engine compiles them to `BExpr`. The binder builds no `BExpr`. | the binder includes no `exec.hpp` |
 | P6 | **Datalog lowers to L4** (L5; built 2026-12-24: below); `compile_rule` deleted. | the Datalog suites; mdatalog's outputs unchanged |
 | P7 | **The module graph**: `sql-exec` above `sql-core`; `sql.modules` checks it. | M5's exit |
@@ -462,6 +462,59 @@ What it says for M5:
   before going on.
 - **The parse is the larger half of a prepare** (45–100%). It is not M5's work. A plan cache
   keyed by the text would remove it for repeated statements, and would be a separate decision.
+
+### P4 and P5: the way (2026-12-25)
+
+One step with one budget, so one change of representation. The binder's functions pass
+`BExprP` among themselves: a part of the binder on L4 scalars and a part on `BExpr` would
+convert at each call between them. A part at a time by clause (P4's row above) does not
+work for scalars. A part at a time by *access* does.
+
+What the binder does with a scalar (counted in `lib/analyze`, the row planner and `l4_row`
+apart):
+- It reads fields about 1 200 times, `type` 764 of them, and writes about 140 times. Most
+  writes finish a node just made.
+- It copies a node 14 times to change it (`remap`, `regroup`, a retyped literal).
+- It knows a node by its address in four maps (`literal_pos_`, `rec_src_`, `origin_pos`,
+  `multi_subs_`'s values).
+- It evaluates at bind time in few places (a constant checked in `queries.cpp`; the placing
+  of a stored expression's error; a partial index's rows in `table_def.cpp`). These are the
+  row engine's work, on a compiled scalar.
+- The session takes scalars through the public `bind_*` functions and makes about ten
+  `BExpr`s of its own (`dml.cpp`, `plpgsql_exec.cpp`): a column of a row, a constant.
+
+**The interface.** `lib/analyze/scalar.hpp`: `SExpr`, a handle to a node (copied freely, may
+be null, equal by identity), and `SNode`, what `operator->` gives: a method a field
+(`type()`, `set_type(t)`, `args()`, `set_args(v)`), `clone()`, and the makers `mk`, `constant`,
+`colref`, `call`. The binder names no field of `BExpr`. The same for relations: `RExpr`, and a
+maker a node (`filter`, `project`, `aggregate`, ...) taking everything the node holds, where
+the binder now fills a `Plan`'s fields after making it (56 places, 37 of them in `from.cpp`).
+
+**The representation behind it** is `BExpr` and `Plan` first, then the L4 document. The
+interface has no virtual call and the switch is at build time (`MEMORIA_SQL_BIND_L4`), so
+that both can be built, compared and measured until one goes.
+
+**The boundary.** `compile(SExpr) → BExprP` and `compile(RExpr) → PlanP` are where the row
+engine begins: at the end of `bind_query`, in each public `bind_*`, and at the evaluations
+above. With `BExpr` behind the interface they are the identity; with L4 they are `lower`.
+
+| step | what | exit |
+|---|---|---|
+| S1 | `SExpr` over `BExpr`; the binder's scalars through it | the suites; probes within noise; no field of `BExpr` named in `lib/analyze` outside `scalar.hpp`, the planner and `l4_row` (a check in `sql.modules`) |
+| S2 | `RExpr` over `Plan`, a maker a node; `compile` at the boundary | the same, for `Plan` |
+| S3 | L4 behind the interface; both builds give the same plans over the regression inputs (L3c) | L3c; the suites on both; the cost on today's Writ, against the estimate |
+| S4 | the fixed-layout record (Logos); L4 the only representation; `lift`, L3a and L3b's bridge deleted | the common budget: 5% of the base of 2026-12-25; the binder includes no `exec.hpp` |
+
+S1 and S2 change no cost and do not need the new Writ record. S3 can be built before it and is
+off by default until S4: nobody pays for today's Writ meanwhile.
+
+What S3 has to settle, seen now:
+- **A subquery's key** holds its plan's address (`set_key`, "s0x..."). In a document it holds
+  the node's id.
+- **Growing arguments** (`args.push_back` after the node is made): a `WSeq` does not grow, so
+  the makers take the arguments complete, and a change is `set_args`.
+- **The document's life.** An `SExpr` lives as long as its binder's document. What outlives
+  the binder (a partition key's `bound`, a table's checks, a prepared statement) is compiled.
 
 ## 5. Questions decided
 
