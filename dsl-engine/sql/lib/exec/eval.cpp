@@ -1504,7 +1504,7 @@ std::vector<uint32_t> array_sort_order(const ArrayView& a, bool desc, bool nulls
 // G5: a uuid's bytes. Version 4: random (the kernel's, as pg_strong_random);
 // version 7 (RFC 9562, PostgreSQL 18's generate_uuidv7): Unix milliseconds,
 // 12 bits of the millisecond's fraction, increasing in the process (a step of
-// 245 ns at least), random.
+// 245 ns at least, the fraction's unit: two of one unit would be ordered at random), random.
 [[gnu::noinline, gnu::cold]] std::string uuid_bytes(int version, int64_t shift_us, bool shifted)
 {
     std::string b(16, '\0');
@@ -1518,7 +1518,7 @@ std::vector<uint32_t> array_sort_order(const ArrayView& a, bool desc, bool nulls
         clock_gettime(CLOCK_REALTIME, &ts);
         int64_t ns = int64_t(ts.tv_sec) * 1000000000 + ts.tv_nsec;
         for (int64_t prev = last.load(std::memory_order_relaxed);;) {
-            if (ns <= prev) ns = prev + 245;
+            if (ns < prev + 245) ns = prev + 245;
             if (last.compare_exchange_weak(prev, ns, std::memory_order_relaxed)) break;
         }
         int64_t us = ns / 1000;

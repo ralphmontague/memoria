@@ -353,6 +353,9 @@ TEST_CASE("sql uuid: keys and rows at a load", "[sql][types]")
         CHECK(rows(db, "SELECT a[1] FROM u WHERE id = ('{FFFFFFFF00004000800000000000000' || '0}')::uuid") == std::vector<std::string>{
             "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"});
         CHECK(rows(db, "SELECT count(DISTINCT r), count(*) FILTER (WHERE uuid_extract_version(r) = 4) FROM u") == std::vector<std::string>{"3|3"});
+        // uuidv7's order is its making's, however close (two within 245 ns had one time).
+        CHECK(rows(db, "SELECT count(*) FROM (SELECT uuidv7() < uuidv7() AS x FROM generate_series(1, 20000)) q WHERE NOT x")
+              == std::vector<std::string>{"0"});
         CHECK(state_of(db, "INSERT INTO u (id) VALUES ('00000000-0000-4000-8000-000000000001')") == "23505");
     });
 }
