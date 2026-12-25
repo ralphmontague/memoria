@@ -1,4 +1,4 @@
-# Datalog for reasoning: a scalable incremental engine
+# Datalog for reasoning and events: a scalable incremental engine
 
 Status: draft 2026-12-25, for the user's review; nothing built. Written after a discussion of the
 concept with the user the same day; what they decided is marked **(user)**. It is the first
@@ -8,8 +8,13 @@ incremental views, with queues and channels, are the second
 
 ## 1. What it is for
 
-Models unload their reasoning into the engine **(user)**: they write facts and rules, ask
-questions, read how a conclusion came about, correct a rule and go on. The consequences:
+An event-oriented programming language inside a DBMS, in which models build their event-oriented
+"body" (embodiment) **(user)**. Events come in, rules hold what follows from them and from what
+is known, and actions go out. A model also unloads its reasoning into it **(user)**: it writes
+facts and rules, asks questions, reads how a conclusion came about, corrects a rule and goes on.
+The body works between the model's turns, without it.
+
+The consequences:
 
 - **There are very many rules**: hundreds of thousands, millions and more **(user)**.
 - **Rules change all the time**, as facts do. A program is not a file that is compiled once.
@@ -50,10 +55,11 @@ Pieces to build on: L4 with a rule's body as one block (M5); the column batches 
 
 - **R1. A step's work depends on what changed**, not on how many rules, facts and
   conclusions there are **(user)**.
-- **R2. Not weaker than RETE** **(user)**. By default the engine does no more matching work
-  than RETE does on the same rules and events (law L3). A weakening that is faster in a special
-  case is an option its author writes, as UNION ALL is in WITH RECURSIVE. The planner never
-  takes one by itself.
+- **R2. In theory not weaker than RETE** **(user)**. The scheme does no more matching work than
+  RETE's, by the argument in D1. Being faster in practice than a RETE engine is not required
+  from the first day, and none is built or run beside this one to compare. A weakening that is
+  faster in a special case is an option its author writes, as UNION ALL is in WITH RECURSIVE. The
+  planner never takes one by itself.
 - **R3. A rule is added and removed as a fact is.**
 - **R4. The whole of a computation can be seen** **(user)**: the state, each step, why a
   conclusion holds, why another does not.
@@ -91,6 +97,21 @@ steps of many changes, where an insertion and its deletion cancel before any joi
   reaches 0. RETE's negated group of conditions is a relation defined by a rule, then negated.
 - **A relation is a set**: a derived row keeps the number of its derivations, and appears and
   disappears as that leaves and reaches 0.
+
+**Why it is not weaker than RETE.** Take a set of rules and one join order for each.
+- *What is kept.* A node's memory holds the matches of a prefix, a row for each: the same as the
+  beta memory of RETE's node there. Prefixes equal in conditions and constants are one memory,
+  as RETE's shared nodes are (D2).
+- *What a change does.* It meets the memory before it, through an index on the join's key, and
+  its results go on down the chain. These are RETE's activations, one for one. A step of
+  several changes sums them, and those that cancel are not passed on: never more, sometimes
+  fewer.
+- *Which rules wake.* Those the event's constants name, by an index, as RETE's hashed alpha
+  network finds them; and a node with an empty side is left out (Rete/UL).
+- *Where it differs.* A lookup in a memory asks each of its batches, and there are as many as the
+  logarithm of its size, where a hash table is asked once. This is the price of batches (D4).
+
+So the partial matches are as many and the lookups are the same to a logarithm.
 
 ### D2. Rules are data: shapes and parameters
 
@@ -328,23 +349,35 @@ engine; SQL's incremental views will run on them.
 it to an L4 document that names its memories; the batch engine plans that into the graph, as
 `exec/l4_row` does into the row engine's plan. The graph is a Writ document too.
 
-### D12. Later: time, queues, channels, SQL
+### D12. Events, actions, time
 
-Planned with SQL's part, and only what they need of the core is fixed here:
-- A window is part of the language and becomes deletions inside: a row's end is a change of a
-  later step.
-- A queue gives steps their changes; a channel takes a relation's. What a step puts out is
-  visible when the step is committed, and may come back as a later step's input. Within a step
-  nothing has effects, which is what makes replays and overlays possible.
+What makes a language of it, and not only a view that follows its tables:
+
+- **An event** is a row that comes in with a step. A relation is declared as a state, whose rows
+  stay until they are deleted, or as an event, whose rows are there for the one step; what must
+  outlast it is derived into a state.
+- **An action** is a row a step puts into an output channel. It leaves when the step is
+  committed, not before. A step undone by a limit or an error has done nothing.
+- **A rule changes the state for the next step**, not for its own: "after this, that is so" is
+  a change put out like an action, which the next step takes in. A chain of reactions is a chain
+  of steps, each of which can be looked at, bounded and replayed. Within a step nothing has
+  effects; replays (D9) and overlays (D10) rest on this, and in both, actions are shown and not
+  carried out.
+- **Time comes in as an event.** The engine has no clock that rules can read: a step carries its
+  time, so a replay gives the same. "Within 60 seconds" is part of the language; the engine asks
+  to be woken at the moment a row's end comes, and the end is a deletion in that step.
+- **Queues** that outlive the process, and channels between databases and sessions, come with
+  SQL's part. The core has the two ends, a source and a sink of the graph (D11), and works with
+  ones in memory until then.
 
 ## 5. Laws
 
 - **L1. Steps equal a run from scratch**, for every relation after each of many random steps.
 - **L2. A change and its reverse** restore every relation and memory, row for row.
-- **L3. Not weaker than RETE.** A plain RETE in the tests runs the same rules, in the same join
-  order, over the same events, one at a time. The engine makes no more partial matches than it,
-  and at most twice its lookups. Rules with an option of D8 are not counted; recursion, which
-  RETE does not have, is not either.
+- **L3. A match is made once.** A partial match is not made again while its facts are there. A
+  test counts the rows each node puts out and compares them with the number of new matches of
+  its prefix, which a plain query gives. That the scheme is not weaker than RETE's is D1's
+  argument, not a test.
 - **L4. Scale.** One event that meets ten rules costs at most twice as many instructions among a
   million rules as among a thousand. The same for adding and removing one rule of a known shape.
 - **L5. One answer on any executor**, any number of partitions and devices, any placement and any
@@ -356,7 +389,7 @@ Planned with SQL's part, and only what they need of the core is fixed here:
 - **L7. A program's history does not matter**: after any additions and removals of rules, the
   state is that of the final program run from scratch.
 - **L8. An overlay equals the base with its assumption**, on every store and without one.
-- **Outside checks**: Soufflé on the corpus, as now; Drools for speed.
+- **Outside check**: Soufflé on the corpus, as now.
 
 L3 and L4 are counted, not timed, so they are tests and not benchmarks. L4 runs from the first
 step that has a circuit: a property of this kind is lost by one loop over all rules.
@@ -365,9 +398,8 @@ step that has a circuit: a property of this kind is lost by one loop over all ru
 
 Each leaves the suite green, brings its part of `sys`, and states its costs.
 
-1. **K0. Measures and references.** A generator of rule sets (rules, shapes, relations, how many
-   rules an event meets); today's engine at 1k, 10k, 100k and 1M rules: load, memory, a step. The
-   RETE of L3.
+1. **K0. Measures.** A generator of rule sets (rules, shapes, relations, how many rules an event
+   meets), and today's engine at 1k, 10k, 100k and 1M rules: load, memory, a step.
 2. **K1. Batches and the graph.** Arrangements, the symbol table; the nodes' contract, ports and
    chunks; the operators on the processor and in the stranger (L5), with their laws.
 3. **K2. The circuit without recursion**: shapes, memories, sharing, unlinking, negation,
@@ -375,20 +407,22 @@ Each leaves the suite green, brings its part of `sys`, and states its costs.
 4. **K3. A changing program**: rules in and out, strata, the checks before a rule. L7.
 5. **K4. Recursion.** `DatalogEngine::step` moves to the circuit; counting, continuation and
    recomputation are removed.
-6. **K5. Questions and explanations**: demand, why, why not, limits with diagnoses. L6. The MCP
+6. **K5. Events, actions, time** (D12), with sources and sinks in memory.
+7. **K6. Questions and explanations**: demand, why, why not, limits with diagnoses. L6. The MCP
    server.
-7. **K6. Overlays and replays.** L8.
-8. **K7. State in a store.**
-9. **K8. Partitions on cores**, then **K9. an accelerator**, then several.
+8. **K7. Overlays and replays.** L8.
+9. **K8. State in a store.**
+10. **K9. Partitions on cores**, then **K10. an accelerator**, then several.
 
-Then D12 with SQL's part.
+Then SQL's part, with queues and channels.
 
 ## 7. Costs and risks
 
-- **Small rule sets may get slower.** Keeping memories costs work where facts change often and
-  rules are short, and today's engine does not keep them. `cep_bench` is measured at K2 and the
-  numbers go to the user; the option of D8 is there for such rules.
-- **Memories can be large**: a partial match for each pair of rows that join. K7 lets them leave
+- **Small rule sets may get slower** than today's engine, which keeps no memories: they cost work
+  where facts change often and rules are short. This is accepted at first (R2). `cep_bench` is
+  measured at K2 and K4 so that the cost is known, and is not a condition; the option of D8 is
+  there for such rules.
+- **Memories can be large**: a partial match for each pair of rows that join. K8 lets them leave
   memory; until then a limit stops a step that outgrows it.
 - **The contract costs something on the processor**: sealed batches and chunks where a pointer
   would do. Joining neighbours is there to take it away; K1 states what is left, in
@@ -406,6 +440,9 @@ Then D12 with SQL's part.
   *Recommended:* refused at first, with the cycle shown. The well-founded semantics, with a third
   value "undefined", can come later as a stratum's own way of running.
 - **Q3. Which accelerator first?** The contract is neutral (decided by the user, 2026-12-25), so
-  this is only K9's choice, made by the machine there is then.
+  this is only K10's choice, made by the machine there is then.
 - **Q4. Real rules.** A hundred or more rules as a model writes them would settle what K0 can only
   assume: how many shapes, how long the bodies, which constants.
+- **Q5. When does a rule's change of the state take effect?** *Recommended:* in the next step (D12).
+  In production systems it takes effect at once and the result depends on the order in which
+  rules fire. Here a step has one answer, and a chain of reactions costs a step for each link.
