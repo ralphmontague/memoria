@@ -19,8 +19,9 @@
 
 #pragma once
 
-#include "../exec/exec.hpp"
-#include "../exec/relation.hpp"
+#include "../analyze/analyze.hpp"
+#include "exec.hpp"
+#include "relation.hpp"
 
 #include <functional>
 #include <map>
@@ -29,11 +30,6 @@
 
 namespace memoria::sql {
 
-// A FROM's unit: the plan of an item (`P`: the row engine's PlanP, or the binder's RExpr).
-template <class P> struct UnitT {
-    P plan;
-    int lo{}, hi{};   // its slots in the FROM's row
-};
 using Unit = UnitT<PlanP>;
 
 // A LATERAL unit of a block (a lateral node without its input; its frame's values over the
@@ -97,15 +93,6 @@ struct TargetRead {
 TargetRead plan_target_read(StoreAccess& st, const Table& t, const BExprP& where);
 
 // ---- Datalog's rules (P6)
-
-// Which plan of a rule (docs/sql-engine-design.md, 8.2): `delta_lit` the literal read from
-// the delta (first; -1 none); a counting term's (`term`: the literals before it from the new
-// state, after it from the old; `all_old`: all from the old), a semi-naive continuation's
-// (`cont`: the others from the new state).
-struct DlMode {
-    int delta_lit{-1};
-    bool term{}, all_old{}, cont{};
-};
 
 // A literal of a rule's body, lowered from L4: its columns [lo, hi) of the block's row.
 struct DlUnit {

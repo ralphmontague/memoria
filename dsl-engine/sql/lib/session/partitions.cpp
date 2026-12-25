@@ -81,10 +81,10 @@ Expected<void> check_part_spec(Storage& st, const Table& t, const PartSpecDef& s
             auto used = std::make_shared<std::vector<uint8_t>>();
             auto bound = b.bind_over_table(*k.expr, t, t.name, used, "partition key expressions");
             if (!bound) return Unexpected(placeless(std::move(bound.error())));
-            LOGOS_TRY(auto e, compile(std::move(*bound)));
-            if (e->type.id == TypeId::record || e->type.id == TypeId::unknown) {   // CheckAttributeType's
+            const SExpr e = *bound;
+            if (e->get_type().id == TypeId::record || e->get_type().id == TypeId::unknown) {   // CheckAttributeType's
                 return sql_error("42804", std::format("partition key column {} has pseudo-type {}", size_t(&k - spec.keys.data()) + 1,
-                                                      e->type.id == TypeId::record ? "record" : "unknown"));
+                                                      e->get_type().id == TypeId::record ? "record" : "unknown"));
             }
             for (size_t i = 0; i < t.cols.size() && i < used->size(); i++) {
                 if ((*used)[i] && t.cols[i].generated) {
@@ -93,7 +93,7 @@ Expected<void> check_part_spec(Storage& st, const Table& t, const PartSpecDef& s
                                                     uint32_t(k.pos)));
                 }
             }
-            if (!immutable_after_planning(st, *e)) return sql_error("42P17", "functions in partition key expression must be marked IMMUTABLE");
+            if (!immutable_after_planning(st, e)) return sql_error("42P17", "functions in partition key expression must be marked IMMUTABLE");
             auto refs = [](this auto& self, ExprRef x) -> bool {
                 if (x.kind() == EK::column) return true;
                 for (const auto& a: x.args()) {
@@ -104,7 +104,7 @@ Expected<void> check_part_spec(Storage& st, const Table& t, const PartSpecDef& s
             if (!refs(*k.expr)) {
                 return sql_error("42P17", "cannot use constant expression as partition key");
             }
-            type = e->type;
+            type = e->get_type();
         }
         const bool hash = spec.strategy == "hash";
         const bool ok = (type.elem == TypeId::unknown || !(spec.strategy == "hash")) && type.id != TypeId::json && type.id != TypeId::jsonpath
@@ -1868,7 +1868,7 @@ Expected<void> create_table_as(Prepared& p, Ctx& ctx)
     else {
         Resolutions rec;   // M3 Q3b: a materialized view's query's names, for its tree
         if (ts.matview()) b.resolutions = &rec;
-        LOGOS_TRY(plan, b.bind_query(*statement_query(s)));
+        LOGOS_TRY(plan, compile(b.bind_query(*statement_query(s))));
         b.resolutions = nullptr;
         LOGOS_TRY_VOID(check_perms(*p.engine, b.perms));   // G7b2
         if (ts.matview()) {
@@ -2058,7 +2058,7 @@ Expected<void> refresh_matview(Prepared& p, Ctx& ctx)
         // H-R7: its query is its owner's (matview.c's SetUserIdAndSecContext):
         // a REFRESH by MAINTAIN read nothing its owner may not (was: unchecked).
         b.bind_as(st.catalog().owner_of(t->oid));
-        LOGOS_TRY(auto plan, b.bind_query(*t->mv_query));
+        LOGOS_TRY(auto plan, compile(b.bind_query(*t->mv_query)));
         LOGOS_TRY_VOID(check_perms(*p.engine, b.perms));
         if (plan->types.size() != t->cols.size()) {
             return sql_error("XX000", std::format("materialized view \"{}\": its query gives {} columns for {}", t->name,
@@ -2107,7 +2107,7 @@ std::optional<ViewShape> view_shape(Storage& st, const View& v)
     std::vector<SqlType> pts;
     Binder b(st, pool, pts);
     b.rls_off = true;   // H-R11: a reader's shape is its query's, not its tables' policies'
-    auto p = b.bind_query(*v.query);
+    auto p = compile(b.bind_query(*v.query));
     if (!p) return std::nullopt;
     ViewShape r{(*p)->names, {}};
     for (size_t i = 0; i < v.cols.size() && i < r.names.size(); i++) r.names[i] = v.cols[i];
@@ -2122,7 +2122,7 @@ std::optional<ViewShape> view_shape(Storage& st, const Table& mv)
     std::vector<SqlType> pts;
     Binder b(st, pool, pts);
     b.rls_off = true;   // H-R11: a reader's shape is its query's, not its tables' policies'
-    auto p = b.bind_query(*mv.mv_query);
+    auto p = compile(b.bind_query(*mv.mv_query));
     if (!p) return std::nullopt;
     ViewShape r;
     for (const auto& c: mv.cols) r.names.push_back(c.name);

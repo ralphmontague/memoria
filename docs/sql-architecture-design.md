@@ -594,7 +594,7 @@ functions, or the library builds with LTO.
   the module of what it depends on. Built 2026-12-21 (C1–C3):
   - partitions' trees, a table built from its DDL, and the definition texts bind
     expressions: they are `sql-analyze`'s until the catalog keeps them resolved (M3), and the
-    row engine calls them through `AnalyzeOps`;
+    row engine calls them through `AnalyzeOps` (gone 2026-12-25, M5: sql-exec is above);
   - `partition.cpp` is split into routing and hashing (`partition_rows.cpp`, `sql-exec`) and
     the trees and bounds (`sql-analyze`);
   - no use of a symbol against the graph is left; the includes are E1 and E2's.

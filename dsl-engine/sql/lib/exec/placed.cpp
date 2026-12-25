@@ -15,7 +15,7 @@
 // S6a (docs/sql-stored-expressions-design.md, D7): the errors of a stored expression
 // placed in its source, found on the error's path.
 
-#include "internal.hpp"
+#include "compile.hpp"
 
 #include <memoria/sql/errors.hpp>
 #include <memoria/sql/parser.hpp>
@@ -86,10 +86,10 @@ Error placed_in_source(Error err, StoreAccess& st, const ExprH& stored, RowRef r
         if (again || sqlstate(again.error()) != sqlstate(err)) return std::nullopt;
         std::vector<const BExpr*> path;
         failing_path(**bound, row, ctx, path);
-        const auto node_of = b.origins();
+        const auto nodes = origins(b);
         uint32_t pos = 0;
         for (auto it = path.rbegin(); it != path.rend() && !pos; ++it) {
-            if (auto p = at.find(node_of(*it)); p != at.end()) pos = p->second;
+            if (auto p = nodes.contains(*it) ? at.find(nodes.at(*it)) : at.end(); p != at.end()) pos = p->second;
         }
         if (!pos) return std::nullopt;
         return pos;

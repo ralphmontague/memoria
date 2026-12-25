@@ -35,37 +35,6 @@ namespace memoria::sql {
 class TimeZone;
 struct Notice;
 
-enum class JsonFn: uint8_t {
-    // -> ->> #> #>> of json or jsonb (the first argument's type), a key or an index
-    field, field_text, element, element_text, path, path_text,
-    // jsonb's
-    contains, contained, exists, exists_any, exists_all,
-    concat, delete_key, delete_index, delete_keys, delete_path,
-    // json's or jsonb's
-    typeof_, array_length,
-    // J2.2: jsonb_set(target, path, new, create), jsonb_set_lax(..., create, treatment)
-    // (not strict), jsonb_insert(target, path, new, after), json(b)_strip_nulls(v, in_arrays),
-    // jsonb_pretty(v)
-    set, set_lax, insert, strip_nulls, pretty,
-    // J3.2: jsonb_path_exists, _match, _query_array, _query_first (target, path, vars,
-    // silent); the operators @? and @@ the first two of (target, path)
-    path_exists, path_match, path_query_array, path_query_first,
-    // J2.3, json or jsonb by the result's type. to_json(v, mod): v's JSON (mod its
-    // type's, a record's shape); row_to_json, array_to_json(v, mod, pretty);
-    // build_object(k1, v1, ...): keys texts, values JSON texts (to_json's), not
-    // strict; build_array(v...): not strict; object(text[] [, text[]])
-    to_json, row_to_json, build_object, build_array, object,
-    // J4.1, SQL/JSON's: sql_object(absent, unique, k1, v1, ...) and sql_array(absent,
-    // v...) json_build_object_worker's and json_build_array_worker's (not strict); parse(text,
-    // unique) JSON()'s; is_json(text | json | jsonb, kind, unique) IS JSON's (kind 0 VALUE,
-    // 1 SCALAR, 2 ARRAY, 3 OBJECT); to_bytes(text) convert_to's of UTF8, from_bytes(bytea)
-    // convert_from's
-    sql_object, sql_array, parse, is_json, to_bytes, from_bytes,
-    // PB1: json[b]_populate_record(base, json) (not strict): a record of the
-    // result's shape, absent keys the base's
-    populate_record,
-};
-
 // datum_to_json: a value's JSON text, PostgreSQL's (`t` its type, a record's
 // field names its shape's). `pretty`: the top level's elements a line each.
 Expected<void> json_text_of(std::string& out, const Value& v, SqlType t, bool pretty = false);

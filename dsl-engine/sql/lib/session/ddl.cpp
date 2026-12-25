@@ -358,7 +358,7 @@ Expected<void> run_create_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
     for (size_t i = 0; i < t->cols.size(); i++) {   // G4: PostgreSQL's checks of the expressions
         if (t->cols[i].generated) { LOGOS_TRY(auto g, b.bind_generated(*t, i, true)); (void)g; }
     }
-    LOGOS_TRY(auto checks, b.bind_checks(*t));
+    LOGOS_TRY(auto checks, compile(b.bind_checks(*t)));
     (void)checks;
     unqualify_checks(*t);
     if (t->part_spec) {   // P1b
@@ -902,7 +902,7 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
         if (!g) return Unexpected(placeless(std::move(g.error())));
     }
     // A check's error has no place in this statement (its text is the CREATE's).
-    auto bound_checks = b.bind_checks(*nt);
+    auto bound_checks = compile(b.bind_checks(*nt));
     if (!bound_checks) return Unexpected(placeless(std::move(bound_checks.error())));
     auto checks = std::move(*bound_checks);
     unqualify_checks(*nt);
@@ -1760,16 +1760,16 @@ Expected<void> run_create_index(Prepared& p, [[maybe_unused]] Ctx& ctx)
             std::vector<SqlType> pts;
             Binder b(st, bp, pts);
             LOGOS_TRY(auto x, b.bind_index_part(*e, *t, false, true, k < ir_index_pos.size() ? ir_index_pos[k] : Pos{}));
-            if (x->type.id == TypeId::json || x->type.id == TypeId::jsonpath) {
+            if (x->get_type().id == TypeId::json || x->get_type().id == TypeId::jsonpath) {
                 return sql_error_detail_hint("42704", std::format("data type {} has no default operator class for access method \"btree\"",
-                                                                  type_name(x->type)), {},
+                                                                  type_name(x->get_type())), {},
                                              "You must specify an operator class for the index or define a default operator class for the data type.");
             }
             if (ir.unique()) {
-                LOGOS_TRY_VOID(deterministic_key("expr", x->type));
+                LOGOS_TRY_VOID(deterministic_key("expr", x->get_type()));
             }
-            LOGOS_TRY_VOID(pattern_opclass_ok(k < ir_opclasses.size() ? ir_opclasses[k] : std::string(), x->type));
-            key_types.push_back(x->type);
+            LOGOS_TRY_VOID(pattern_opclass_ok(k < ir_opclasses.size() ? ir_opclasses[k] : std::string(), x->get_type()));
+            key_types.push_back(x->get_type());
             ix.cols.push_back(-1);
             ix.exprs.push_back(e);
             // PostgreSQL's FigureIndexColname: a call's name, else "expr".
@@ -2086,7 +2086,7 @@ Expected<void> run_create_view(Prepared& p, [[maybe_unused]] Ctx& ctx)
     b.view_text = &vt;
     Resolutions rec;   // M3 Q3: what its query names, for its tree
     b.resolutions = &rec;
-    LOGOS_TRY(auto plan, b.bind_query(*statement_query(s)));
+    LOGOS_TRY(auto plan, compile(b.bind_query(*statement_query(s))));
     b.view_text = nullptr;
     b.resolutions = nullptr;
     if (!temp && b.temp_function) {
@@ -2159,7 +2159,7 @@ Expected<void> run_create_view(Prepared& p, [[maybe_unused]] Ctx& ctx)
         TextPool opool;
         std::vector<SqlType> opts;
         Binder ob(st, opool, opts);
-        LOGOS_TRY(auto oplan, ob.bind_query(*old->query));
+        LOGOS_TRY(auto oplan, compile(ob.bind_query(*old->query)));
         auto names_of = [](const Plan& p, const std::vector<std::string>& cols) {
             auto n = p.names;
             for (size_t i = 0; i < cols.size() && i < n.size(); i++) n[i] = cols[i];

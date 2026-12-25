@@ -352,7 +352,7 @@ Expected<std::pair<FunctionP, ExprRef>> nested_callee_in(Engine& e, NestedStmt& 
     Binder b(st, pool, ts);
     const ExprH call = UtilRef(*p.stmt).call();   // B5a
     LOGOS_TRY(auto c, b.bind_call(*call));
-    return std::pair<FunctionP, ExprRef>{c->ufn, *call};   // B2c4c2: CALL's, the statement keeps it
+    return std::pair<FunctionP, ExprRef>{c->get_ufn(), *call};   // B2c4c2: CALL's, the statement keeps it
 }
 
 // The function's statements run; the last one's rows in its Prepared.
@@ -425,7 +425,7 @@ bool sql_inlinable(const Engine& e, const Function& f)
     if (!b || b->stmts.size() != 1) return false;
     const Prepared& p = *b->stmts[0];
     if (!p.stmt || p.stmt->kind != SK::select || !p.plan || !simple_select(*p.plan) || p.plan->exprs.size() != 1) return false;
-    const BExpr& x = *p.plan->exprs[0];
+    const BExprP& x = p.plan->exprs[0];
     auto sub = [](this auto& self, const BExpr& y) -> bool {
         if (y.kind == BK::exists || y.kind == BK::scalar_sub || y.kind == BK::in_sub || y.kind == BK::array_sub || y.kind == BK::srf) return true;
         for (const auto& a: y.args) {
@@ -437,7 +437,7 @@ bool sql_inlinable(const Engine& e, const Function& f)
         }
         return false;
     };
-    if (sub(x)) return false;
+    if (sub(*x)) return false;
     if (f.volatility == 'i' && !immutable_expr(x)) return false;
     return true;
 }
@@ -451,7 +451,7 @@ bool sql_inlined_immutable(const Engine& e, const Function& f)
         return j == it->second.poly.end() ? std::shared_ptr<FnBody>{} : j->second;
     }();
     if (!b || b->stmts.size() != 1 || !b->stmts[0]->plan || b->stmts[0]->plan->exprs.size() != 1) return false;
-    return immutable_expr(*b->stmts[0]->plan->exprs[0]);
+    return immutable_expr(b->stmts[0]->plan->exprs[0]);
 }
 
 // A value of the body's result as the function's type (an assignment's cast).

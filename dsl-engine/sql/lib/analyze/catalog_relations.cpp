@@ -3797,26 +3797,4 @@ std::vector<uint32_t> fn_signature_oids(StoreAccess& st, const Function& f)
     return r;
 }
 
-// The engine's calls of them (AnalyzeOps, docs/sql-catalog-split-design.md, 2.5).
-namespace {
-const bool analyze_ops_set = (analyze_ops = AnalyzeOps{
-    .relation_ref = relation_ref,
-    .relation_ref_by_key = relation_ref_by_key,
-    .partition_tree = partition_tree,
-    .partition_key_text = partition_key_text,
-    .partition_constraint_text = partition_constraint_text,
-    .partition_srf_rows = partition_srf_rows,
-    .description_of = description_of,
-    .index_definition = index_definition,
-    .constraint_definition = constraint_definition,
-    .view_definition_of = view_definition_of,
-    .ruled_function_sqlbody = ruled_function_sqlbody,
-    .trigger_def = trigger_def,
-    .fn_signature_oids = fn_signature_oids,
-    .relation_updatable_events = relation_updatable_events,
-    .domain_check_error = domain_check_error,
-    .partition_key_error = partition_key_error,
-}, true);
-}
-
 }

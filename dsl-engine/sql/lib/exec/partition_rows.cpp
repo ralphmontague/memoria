@@ -15,7 +15,7 @@
 // // Partitions (docs/sql-fts-extensions-design.md, P1b): a row's partition (PostgreSQL's
 // get_partition_for_tuple) and the leaves a read takes, run by the engine (sql-exec).
 
-#include "exec.hpp"
+#include "compile.hpp"
 #include <memoria/sql/dense_key.hpp>
 
 namespace memoria::sql {
@@ -157,8 +157,8 @@ namespace {
 // S6b2: a partition key's error placed in its source (by sql-analyze), off the route's path.
 Error key_failed(Error err, const PartTree* tree, const PartNode& n, size_t k, const Row& row, Ctx& ctx)
 {
-    if (!tree || !analyze_ops.partition_key_error) return err;
-    return analyze_ops.partition_key_error(std::move(err), *tree, n, k, row, ctx);
+    if (!tree) return err;
+    return partition_key_error(std::move(err), *tree, n, k, row, ctx);
 }
 
 // S6b2: the route's error: the key expression that fails found by routing the row again
@@ -549,6 +549,51 @@ Expected<void> part_read_leaves(const PartRead& r, RowRef outer, Ctx& ctx, std::
         if (p.marks[i]) out.push_back(i);
     }
     return {};
+}
+
+Expected<std::vector<std::vector<Value>>> partition_srf_rows(int which, uint32_t rel, Ctx& ctx)
+{
+    StoreAccess& st = *ctx.st;
+    std::vector<std::vector<Value>> rows;
+    auto rid = st.catalog().rid_of_pg_oid(rel);
+    if (!rid) return rows;
+    LOGOS_TRY(auto tree, partition_tree(st, *rid));
+    if (!tree) return rows;
+    auto oid_of = [&](uint64_t r) {
+        auto v = reg_in(Value::of_int(TypeId::oid, int64_t(st.catalog().pg_oid(r))), TypeId::regclass, ctx);   // an OID's: no error
+        return v ? *v : Value::null_of(TypeId::regclass);
+    };
+    auto parent_of = [&](uint64_t r) -> uint64_t {
+        auto it = tree->parent.find(r);
+        return it == tree->parent.end() ? 0 : it->second.first->oid;
+    };
+    if (which == 0) {   // pg_partition_ancestors
+        for (uint64_t r = *rid; r; r = parent_of(r)) rows.push_back({oid_of(r)});
+        return rows;
+    }
+    // pg_partition_tree: find_all_inheritors' order (by level, children by OID).
+    std::vector<uint64_t> order{*rid};
+    for (size_t i = 0; i < order.size(); i++) {
+        auto nit = tree->nodes.find(order[i]);
+        if (nit == tree->nodes.end()) continue;
+        std::vector<uint64_t> kids;
+        for (const auto& c: nit->second->children) kids.push_back(c.oid);
+        std::ranges::sort(kids, {}, [&](uint64_t k) { return st.catalog().pg_oid(k); });
+        order.insert(order.end(), kids.begin(), kids.end());
+    }
+    for (uint64_t r: order) {
+        const uint64_t par = parent_of(r);
+        int level = 0;
+        if (r != *rid) {
+            for (uint64_t a = par; a; a = parent_of(a)) {
+                level++;
+                if (a == *rid) break;
+            }
+        }
+        rows.push_back({oid_of(r), par ? oid_of(par) : Value::null_of(TypeId::regclass),
+                        Value::of_bool(!tree->nodes.contains(r)), Value::of_int(TypeId::int4, level)});
+    }
+    return rows;
 }
 
 }   // namespace memoria::sql

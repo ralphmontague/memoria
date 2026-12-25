@@ -1219,7 +1219,7 @@ Expected<void> check_rows(Storage& st, const Table& t, size_t check, Ctx& ctx)
     TextPool pool;
     std::vector<SqlType> pts;
     Binder b(st, pool, pts);
-    LOGOS_TRY(auto checks, b.bind_checks(t));
+    LOGOS_TRY(auto checks, compile(b.bind_checks(t)));
     // By its name: a domain's constraints are first in `checks` (G3b).
     const auto at = std::ranges::find_if(checks, [&](const auto& x) { return x.first == t.checks.at(check).name; });
     if (at == checks.end()) return {};
@@ -1530,7 +1530,7 @@ Expected<BExprP> type_conversion(const Table& t, const Table& nt, const Stmt& s,
 }
 
 Expected<Rows> alter_column_type(Storage& st, const Table& t, const Table& nt, const Stmt& s, const Rows& rows, const BExprP& conv,
-                                 const Binder::Checks& checks, Ctx& ctx)
+                                 const RowChecks& checks, Ctx& ctx)
 {
     const AlterRef ar(s);   // B5g3
     const auto i = size_t(t.find(ar.column()));

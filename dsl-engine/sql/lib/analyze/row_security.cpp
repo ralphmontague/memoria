@@ -85,12 +85,11 @@ Expected<SExpr> Binder::rls_qual(const Table& t, const Policy& pol, bool check, 
     return policy_boolean(*r);
 }
 
-Expected<BExprP> Binder::bind_policy_expr(ExprRef e, const Table& t)
+Expected<SExpr> Binder::bind_policy_expr(ExprRef e, const Table& t)
 {
     const auto in = doc_.scope(st_);
     LOGOS_TRY(auto b, bind_over_base(e, t, "", std::make_shared<std::vector<uint8_t>>(t.cols.size(), uint8_t(0)), "policy expressions"));
-    LOGOS_TRY(b, policy_boolean(b));
-    return compile(std::move(b));
+    return policy_boolean(b);
 }
 
 Expected<SExpr> Binder::policy_boolean(SExpr b)
@@ -132,16 +131,13 @@ Expected<SExpr> Binder::rls_filter(const Table& t, std::string_view cmds, const 
     return bool_call(Fn::or_, {bool_call(Fn::not_, {rls_applies_expr(t)}), all});
 }
 
-Expected<void> Binder::rls_checks(const Table& t, char cmd, bool select, Checks& out, char using_mark)
+Expected<Binder::Checks> Binder::rls_checks(const Table& t, char cmd, bool select, char using_mark)
 {
     const auto in = doc_.scope(st_);
-    if (!t.rls) return {};
+    Checks out;
+    if (!t.rls) return out;
     auto gate = [&](SExpr x) { return bool_call(Fn::or_, {bool_call(Fn::not_, {rls_applies_expr(t)}), x}); };
-    auto put = [&](std::string name, SExpr x) -> Expected<void> {
-        LOGOS_TRY(auto e, compile(gate(std::move(x))));
-        out.emplace_back(std::move(name), std::move(e));
-        return {};
-    };
+    auto put = [&](std::string name, SExpr x) { out.emplace_back(std::move(name), gate(std::move(x))); };
     auto add = [&](char c, bool force_using) -> Expected<void> {
         SExpr perm;
         std::vector<std::pair<std::string, SExpr>> restr;
@@ -159,14 +155,14 @@ Expected<void> Binder::rls_checks(const Table& t, char cmd, bool select, Checks&
             }
         }
         const std::string mark = using_mark ? std::string{'\x03', using_mark} : std::string("\x03");
-        LOGOS_TRY_VOID(put(mark, perm ? perm : constant(Value::of_bool(false), SqlType{TypeId::boolean})));
+        put(mark, perm ? perm : constant(Value::of_bool(false), SqlType{TypeId::boolean}));
         if (!perm) return {};
-        for (auto& [n, x]: restr) { LOGOS_TRY_VOID(put(mark + n, x)); }
+        for (auto& [n, x]: restr) put(mark + n, x);
         return {};
     };
     LOGOS_TRY_VOID(add(cmd, using_mark != 0));
     if (select) { LOGOS_TRY_VOID(add('r', true)); }
-    return {};
+    return out;
 }
 }   // namespace memoria::sql
 

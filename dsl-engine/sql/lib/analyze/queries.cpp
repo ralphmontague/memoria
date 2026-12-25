@@ -1028,23 +1028,11 @@ Expected<RExpr> Binder::query(QueryRef q, Scope* parent, std::vector<SExpr>* cor
     return r;
 }
 
-Expected<PlanP> Binder::bind_query(QueryRef q)
+Expected<RExpr> Binder::bind_query(QueryRef q)
 {
     if (check_resolutions.load(std::memory_order_relaxed)) [[unlikely]] return bind_query_checked(q);
     const auto in = doc_.scope(st_);
-    LOGOS_TRY(auto r, query(q, nullptr, nullptr));
-    return compile_query(r);
-}
-
-Expected<PlanP> Binder::compile_query(const RExpr& r)
-{
-    LOGOS_TRY(auto p, compile(r));
-    if (check_l4.load(std::memory_order_relaxed)) [[unlikely]] {
-        LOGOS_TRY_VOID(r.doc()->check(r, *p));
-        l4_checked.fetch_add(1, std::memory_order_relaxed);
-        if (plan_seen) plan_seen(*p);
-    }
-    return p;
+    return query(q, nullptr, nullptr);
 }
 
 SExpr Binder::row_slot(int i, const SqlType& t)
@@ -1061,7 +1049,7 @@ SExpr Binder::value_of(const Value& v, const SqlType& t)
 
 // M3 Q1's law (tests): the query bound with a record (the caller's, a CREATE VIEW's,
 // else one of its own), then each name it resolved found in the record.
-Expected<PlanP> Binder::bind_query_checked(QueryRef q)
+Expected<RExpr> Binder::bind_query_checked(QueryRef q)
 {
     Resolutions own;
     Resolutions* const callers = resolutions;
@@ -1071,13 +1059,12 @@ Expected<PlanP> Binder::bind_query_checked(QueryRef q)
     auto bound = query(q, nullptr, nullptr);
     resolutions = callers;
     LOGOS_TRY(auto r, std::move(bound));
-    LOGOS_TRY(auto p, compile_query(r));
     if (auto m = resolutions_missing(q, rec, [&](const std::string& n) { return user_named(n); }); !m.empty()) {
         return sql_error("XX000", std::format("M3 Q1: the binder's record misses {}", m));
     }
     if (resolutions_seen) resolutions_seen(q, rec, st_.catalog().cat());
-    LOGOS_TRY_VOID(query_round_trip(q, rec, *p));
-    return p;
+    LOGOS_TRY_VOID(query_round_trip(q, rec, r));
+    return r;
 }
 
 Expected<SExpr> Binder::array_assignment(SExpr a, SExpr v, std::span<const ExprRef> subs, const std::string& col, Scope& s)
@@ -1230,7 +1217,7 @@ Expected<Binder::Returning> Binder::bind_returning(Items items, const Table& t, 
         }
         exprs.push_back(e);
     }
-    LOGOS_TRY(r.exprs, compile(std::move(exprs)));
+    r.exprs = std::move(exprs);
     (void)rel;
     return r;
 }
@@ -1340,10 +1327,7 @@ Expected<void> Binder::literal_domain_check(const SExpr& v, uint64_t domain, boo
     auto d = st_.catalog().user_type_by_rid(domain);
     if (!d) return {};
     LOGOS_TRY(auto c, domain_checked(v, *d, elements ? 1 : 0));
-    std::vector<Value> none;
-    Ctx ctx{&st_, pool_, none, {}, {}, {}};
-    LOGOS_TRY(auto x, compile(std::move(c)));
-    if (auto r = eval(*x, RowRef{}, ctx); !r) {
+    if (auto r = row_engine.value(st_, pool_, c); !r) {
         if (pos && !view_depth_) return Unexpected(with_position(std::move(r.error()), uint32_t(pos)));
         return Unexpected(std::move(r.error()));
     }
@@ -1430,66 +1414,21 @@ bool inlined_immutable(StoreAccess& st, const Function& f, int depth)
     Binder b(st, pool, params);
     auto x = b.bind_over_table(q.items()[0].expr(), t, "");
     if (!x) return false;
-    auto e = compile(std::move(*x));
-    return e && immutable_in(**e, &st, depth + 1);
+    return immutable_in(*x, &st, depth + 1);
 }
 }   // namespace binder_impl
 
-bool immutable_after_planning(StoreAccess& st, const BExpr& e, int depth)
+bool immutable_after_planning(StoreAccess& st, const SExpr& e, int depth)
 {
     return immutable_in(e, &st, depth);
 }
 
-bool immutable_expr(const BExpr& e)
-{
-    return immutable_in(e, nullptr, 0);
-}
+bool immutable_expr(const SExpr& e) { return immutable_in(e, nullptr, 0); }
 namespace binder_impl {
 
-bool immutable_in(const BExpr& e, StoreAccess* inline_st, int depth)
-{
-    if (e.get_kind() == BK::call) {
-        switch (e.get_fn()) {
-            case Fn::now_fn: case Fn::stmt_now: case Fn::random: case Fn::uuid_random: case Fn::uuidv7:
-            case Fn::array_shuffle: case Fn::array_sample: case Fn::advisory:
-            case Fn::nextval: case Fn::currval: case Fn::lastval:
-            case Fn::setval: case Fn::seq_last_value: case Fn::current_setting: case Fn::set_config: case Fn::session_fact:
-            case Fn::relation_size: case Fn::database_size: case Fn::reg_in: case Fn::to_reg: case Fn::format_type:
-            case Fn::get_userbyid: case Fn::table_is_visible: case Fn::type_is_visible: case Fn::object_visible:
-            case Fn::notify: case Fn::backend_pid: case Fn::export_snapshot: case Fn::trigger_depth: case Fn::sleep: case Fn::cancel_backend: case Fn::reload_conf:
-            case Fn::terminate_backend: case Fn::to_timestamp_fmt: case Fn::to_date_fmt: case Fn::age: case Fn::xid_age:
-                return false;
-            case Fn::user:
-                if (!e.get_ufn()) return false;
-                if (e.get_ufn()->volatility != 'i' && !(inline_st && inlined_immutable(*inline_st, *e.get_ufn(), depth))) return false;
-                break;
-            case Fn::ts_fn:   // FTS4: the forms of the session's configuration are stable
-                if (e.get_args().empty() || e.get_args()[0]->get_kind() != BK::constant || !tsearch::immutable(int(e.get_args()[0]->get_val().i))) return false;
-                break;
-            default: break;
-        }
-    }
-    if (e.get_kind() == BK::cast && !e.get_args().empty()) {
-        // A date's or a time's text in or out (the session's DateStyle, TimeZone): stable.
-        const TypeId from = e.get_args()[0]->get_type().id, to = e.get_type().id;
-        const auto dt = [](TypeId t) { return is_datetime(t) || t == TypeId::interval; };
-        if ((dt(to) && is_string(from)) || (dt(from) && is_string(to)) || (from == TypeId::timestamptz) != (to == TypeId::timestamptz)) {
-            if (dt(from) || dt(to)) return false;
-        }
-    }
-    if (e.get_kind() == BK::exists || e.get_kind() == BK::scalar_sub || e.get_kind() == BK::in_sub || e.get_kind() == BK::array_sub || e.get_kind() == BK::srf) return false;
-    for (const auto& a: e.get_args()) {
-        if (a && !immutable_in(*a, inline_st, depth)) return false;
-    }
-    if (e.get_else() && !immutable_in(*e.get_else(), inline_st, depth)) return false;
-    for (const auto& a: e.get_items()) {
-        if (a && !immutable_in(*a, inline_st, depth)) return false;
-    }
-    return true;
-}
 }   // namespace binder_impl
 
-Expected<BExprP> Binder::bind_generated(const Table& t, size_t col, bool validate)
+Expected<SExpr> Binder::bind_generated(const Table& t, size_t col, bool validate)
 {
     const auto in = doc_.scope(st_);
     const Column& c = t.cols[col];
@@ -1545,24 +1484,19 @@ Expected<BExprP> Binder::bind_generated(const Table& t, size_t col, bool validat
     LOGOS_TRY(auto e, bind_over_base(*c.generated, t, "", nullptr, "column generation expressions"));
     if (validate && c.gen_kind == 'v') {
         // H-R4: check_virtual_generated_security's: no user-defined function.
-        const BExpr* user = nullptr;
-        auto find = [&](this auto& self, const BExpr& x) -> void {
-            if (user) return;
-            if (x.get_kind() == BK::call && x.get_fn() == Fn::user) {
-                user = &x;
+        SExpr user;
+        auto find = [&](this auto& self, const SExpr& x) -> void {
+            if (!x || user) return;
+            if (x->get_kind() == BK::call && x->get_fn() == Fn::user) {
+                user = x;
                 return;
             }
-            for (const auto& a: x.get_args()) {
-                if (a) self(*a);
-            }
-            if (x.get_lhs()) self(*x.get_lhs());
-            if (x.get_else()) self(*x.get_else());
-            for (const auto& a: x.get_items()) {
-                if (a) self(*a);
-            }
+            for (const auto& a: x->get_args()) self(a);
+            self(x->get_lhs());
+            self(x->get_else());
+            for (const auto& a: x->get_items()) self(a);
         };
-        LOGOS_TRY(auto x, compile(e));
-        find(*x);
+        find(e);
         if (user) {
             Pos at{};
             auto where = [&](this auto& self, ExprRef x) -> void {
@@ -1583,15 +1517,11 @@ Expected<BExprP> Binder::bind_generated(const Table& t, size_t col, bool validat
             return err;
         }
     }
-    if (validate) {
-        LOGOS_TRY(auto x, compile(e));
-        if (!immutable_expr(*x)) return sql_error("42P17", "generation expression is not immutable");
-    }
-    LOGOS_TRY(e, coerce_assign(e, c.type, c.name));
-    return compile(std::move(e));
+    if (validate && !immutable_expr(e)) return sql_error("42P17", "generation expression is not immutable");
+    return coerce_assign(e, c.type, c.name);
 }
 
-Expected<BExprP> Binder::bind_index_part(ExprRef e, const Table& t, bool predicate, bool validate, Pos at)
+Expected<SExpr> Binder::bind_index_part(ExprRef e, const Table& t, bool predicate, bool validate, Pos at)
 {
     const auto in = doc_.scope(st_);
     const char* what = predicate ? "index predicate" : "index expression";
@@ -1604,13 +1534,12 @@ Expected<BExprP> Binder::bind_index_part(ExprRef e, const Table& t, bool predica
     if (predicate) {
         LOGOS_TRY(b, boolean(b, "WHERE", e.pos()));
     }
-    LOGOS_TRY(auto x, compile(std::move(b)));
-    if (validate && !immutable_expr(*x)) {
+    if (validate && !immutable_expr(b)) {
         auto err = sql_error("42P17", std::format("functions in {} must be marked IMMUTABLE", what));
         if (at) return Unexpected(with_position(std::move(err.error()), uint32_t(at)));
         return err;
     }
-    return x;
+    return b;
 }
 
 Expected<Binder::Checks> Binder::bind_checks(const Table& t)
@@ -1635,8 +1564,7 @@ Expected<Binder::Checks> Binder::bind_checks(const Table& t)
         v->set_index(int(i));
         set_key(*v);
         LOGOS_TRY(auto c, domain_checked(v, *d, 2));
-        LOGOS_TRY(auto e, compile(std::move(c)));
-        r.emplace_back(std::format("\x01{}\x01", d->name), e);
+        r.emplace_back(std::format("\x01{}\x01", d->name), std::move(c));
     }
     for (const auto& col: t.cols) {
         if (!col.domain) continue;
@@ -1648,10 +1576,9 @@ Expected<Binder::Checks> Binder::bind_checks(const Table& t)
         for (const auto& d: chain) {
             auto one = [&](const ExprH& check, const std::string& name) -> Expected<void> {
                 LOGOS_TRY(auto c, bind_check_over(*domain_check_over(check, col.name), t));
-                LOGOS_TRY(auto e, compile(std::move(c)));
                 // PostgreSQL's messages name the column's domain (a base domain's checks too).
                 // S6b2: the column's position after it, for its errors' places.
-                r.emplace_back(std::format("\x01{}\x01{}\x01{}", chain.back()->name, name, &col - t.cols.data()), e);
+                r.emplace_back(std::format("\x01{}\x01{}\x01{}", chain.back()->name, name, &col - t.cols.data()), std::move(c));
                 return {};
             };
             if (d->not_null) { LOGOS_TRY_VOID(one(nullptr, "")); }
@@ -1665,7 +1592,7 @@ Expected<Binder::Checks> Binder::bind_checks(const Table& t)
     return r;
 }
 
-Expected<BExprP> Binder::bind_table_check(const Table& t, ExprRef x)
+Expected<SExpr> Binder::bind_table_check(const Table& t, ExprRef x)
 {
     const auto in = doc_.scope(st_);
     if (has_subquery(x)) {
@@ -1684,8 +1611,7 @@ Expected<BExprP> Binder::bind_table_check(const Table& t, ExprRef x)
     s.width = int(rel.cols.size());
     s.rels.push_back(std::move(rel));
     LOGOS_TRY(auto e, expr(x, s));
-    LOGOS_TRY(e, boolean(e, "CHECK"));
-    return compile(std::move(e));
+    return boolean(e, "CHECK");
 }
 
 // G7b2: a relation the statement reads, as the current user (a view's: as its owner).

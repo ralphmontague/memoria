@@ -510,7 +510,7 @@ Each step leaves the suite green.
 
    **S6a, run-time errors placed: built 2026-12-22.**
    - The place is found on the error's path only (`placed_in_source`,
-     lib/analyze/placed.cpp). The source is the expression's deparse
+     lib/exec/placed.cpp). The source is the expression's deparse
      (`expr_sql_text`, `pg_get_constraintdef`'s text). It is parsed and bound
      again, with each bound node's AST position recorded (`Binder::origin_pos`),
      and the same error is raised again from that tree. The node that fails
@@ -580,7 +580,7 @@ Each step leaves the suite green.
 
      A partition key's expression is evaluated in the routing (`partition_route`,
      `partition_keys`, exec), bound over the root table's row.
-   - **exec reaches the binder by `analyze_ops`** (sql-exec is below sql-analyze), on
+   - **exec reaches the binder by `analyze_ops`** (sql-exec was below sql-analyze; since M5 it is above and calls it), on
      the error's path only, from a cold function:
      - `domain_check_error(err, st, call, i, value, ctx)`: the call keeps its
        domain's RID in its `val` (a call's `val` is unused: no new field). The

@@ -87,5 +87,7 @@ struct Names {
 // `#k=`, then named `#k`.
 std::string print(ir::Rel::Ref r, const Names& n = {});
 std::string print(ir::Result::Ref r, const Names& n = {});
+// A scalar on a line, its subqueries' relations under it.
+std::string print(ir::Scalar::Ref s, const Names& n = {});
 
 }   // namespace memoria::sql::l4

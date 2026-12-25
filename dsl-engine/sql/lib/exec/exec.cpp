@@ -19,7 +19,7 @@
 // its groups; sort, set operations and recursion materialize. Whatever is kept
 // beyond a call of a sink is kept in Writ batches (6.3): `Rows`, `RowSet`.
 
-#include "exec.hpp"
+#include "compile.hpp"
 #include "spill.hpp"
 #include "external_sort.hpp"
 #include "gin.hpp"
@@ -47,7 +47,6 @@ namespace {
 const bool poll_statement_interrupt_set = (poll_statement_interrupt = [](Ctx* c) { return c->poll_interrupt(); }, true);
 }
 
-AnalyzeOps analyze_ops{};   // set by sql-analyze (catalog_relations.cpp)
 
 namespace {
 
@@ -3452,7 +3451,7 @@ Expected<bool> run(const Plan& p, Ctx& ctx, const Sink& sink)
                             g.rows = gens[k - 1].rows;
                         }
                         else {
-                            LOGOS_TRY(auto rows, analyze_ops.partition_srf_rows(c.tsrf, uint32_t(a[0].i), ctx));
+                            LOGOS_TRY(auto rows, partition_srf_rows(c.tsrf, uint32_t(a[0].i), ctx));
                             g.rows = std::make_shared<const std::vector<std::vector<Value>>>(std::move(rows));
                         }
                         g.live = !g.rows->empty();

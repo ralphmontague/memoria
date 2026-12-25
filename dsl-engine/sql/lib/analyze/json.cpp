@@ -824,7 +824,7 @@ Expected<RExpr> Binder::json_table(RangeRef t, Scope& fs)
         set_key(*ci);
         cctx.passing.push_back(ci);
     }
-    auto spec = std::make_shared<JsonTableSpec>();
+    auto spec = std::make_shared<JsonTableSpecT<SExpr>>();
     spec->names = jt.names;
     spec->error_on_error = jt.on_error.kind == "error";
     std::vector<std::string> names;
@@ -855,8 +855,7 @@ Expected<RExpr> Binder::json_table(RangeRef t, Scope& fs)
             const ExprH call = c.call ? c.call : L2Writer().finish_column_call(*c.fn);
             LOGOS_TRY(auto x, json_func(call, fs, &cctx));
             types.push_back(x->get_type());
-            LOGOS_TRY(auto col, compile(std::move(x)));
-            spec->cols.push_back(std::move(col));
+            spec->cols.push_back(std::move(x));
         }
         std::shared_ptr<const JsonTablePlan> child;
         for (const auto& c: cols) {

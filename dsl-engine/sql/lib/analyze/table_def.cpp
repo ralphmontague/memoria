@@ -50,51 +50,6 @@ Expected<void> storable(const std::string& col, SqlType type)
 namespace ddl_impl {
 
 
-struct BoundIndex {
-    uint64_t oid{};
-    std::string sql;
-    std::vector<std::pair<std::string, SqlType>> shape;
-    TextPool pool;
-    std::vector<SqlType> params;
-    std::vector<BExprP> keys;   // none: the column's value
-    BExprP pred;
-};
-
-bool same_shape(const BoundIndex& b, const Table& t)
-{
-    if (b.shape.size() != t.cols.size()) return false;
-    for (size_t i = 0; i < t.cols.size(); i++) {
-        if (b.shape[i].first != t.cols[i].name || b.shape[i].second != t.cols[i].type) return false;
-    }
-    return true;
-}
-
-Expected<const BoundIndex*> bound_index(StoreAccess& st, const Table& t, const Index& ix)
-{
-    thread_local std::unordered_map<const Index*, std::unique_ptr<BoundIndex>> cache;
-    auto it = cache.find(&ix);
-    if (it == cache.end() || it->second->oid != ix.oid || it->second->sql != ix.sql || !same_shape(*it->second, t)) {
-        auto b = std::make_unique<BoundIndex>();
-        b->oid = ix.oid;
-        b->sql = ix.sql;
-        for (const auto& c: t.cols) b->shape.emplace_back(c.name, c.type);
-        Binder binder(st, b->pool, b->params);
-        for (size_t i = 0; i < ix.cols.size(); i++) {
-            BExprP k;
-            if (i < ix.exprs.size() && ix.exprs[i]) {
-                LOGOS_TRY(k, binder.bind_index_part(*ix.exprs[i], t, false, false));
-            }
-            b->keys.push_back(std::move(k));
-        }
-        if (ix.where) {
-            LOGOS_TRY(b->pred, binder.bind_index_part(*ix.where, t, true, false));
-        }
-        if (cache.size() >= 256) cache.clear();
-        it = cache.insert_or_assign(&ix, std::move(b)).first;
-    }
-    return it->second.get();
-}
-
 }   // namespace ddl_impl
 
 // G10: WITH (storage parameters), PostgreSQL's reloptions.c: `kind` 'i' a
@@ -909,39 +864,6 @@ std::string object_name(std::string_view name1, std::string_view name2, std::str
 
 // ---- the store's uses: index keys of a row, a foreign key's target and text, a partition's legacy keys
 
-Expected<bool> index_keys(StoreAccess& st, const Table& t, const Index& ix, const Row& row, Row& vals, TextPool& pool)
-{
-    LOGOS_TRY(const BoundIndex* bp, bound_index(st, t, ix));
-    const BoundIndex& b = *bp;
-    static const std::vector<Value> no_params;
-    Ctx ctx{&st, pool, no_params, {}, {}, {}};
-    ctx.session = st.calls_session;   // its user functions' calls (none: 0A000 at one)
-    // S6a: an expression's error placed in its source, the index in CONTEXT.
-    auto placed = [&](Error e, const ExprH& x, bool pred) -> Unexpected {
-        if (!x) return Unexpected(std::move(e));
-        return Unexpected(placed_in_source(std::move(e), st, x, row, ctx,
-                                           std::format("{} of index \"{}\"", pred ? "predicate" : "expression", ix.name),
-                                           [&](Binder& bb, ExprRef y) { return bb.bind_index_part(y, t, pred, false); }));
-    };
-    if (b.pred) {
-        auto v = eval(*b.pred, row, ctx);
-        if (!v) [[unlikely]] return placed(std::move(v.error()), ix.where, true);
-        if (v->null || !v->b) return false;
-    }
-    vals.resize(ix.cols.size());
-    for (size_t i = 0; i < ix.cols.size(); i++) {
-        if (b.keys[i]) {
-            auto v = eval(*b.keys[i], row, ctx);
-            if (!v) [[unlikely]] return placed(std::move(v.error()), i < ix.exprs.size() ? ix.exprs[i] : ExprH(), false);
-            vals[i] = std::move(*v);
-        }
-        else {
-            vals[i] = row[size_t(ix.cols[i])];
-        }
-    }
-    return true;
-}
-
 std::string fk_definition(const StoreAccess& st, const Table& child, const ForeignKey& fk, bool shown)
 {
     auto parent = fk.parent == child.oid ? nullptr : st.catalog().table_of_rid(fk.parent);
@@ -997,13 +919,6 @@ Expected<FkTarget> fk_target(const StoreAccess& st, const Table& child, const Fo
 Expected<void> partition_legacy_keys(const Table& parent, Table& t)
 {
     return legacy_keys_of(parent, t);
-}
-
-Expected<std::pair<std::string, SqlType>> index_key_expr(StoreAccess& st, const Table& t, const Index& ix)
-{
-    LOGOS_TRY(const BoundIndex* b, bound_index(st, t, ix));
-    if (b->keys.empty() || !b->keys[0]) return make_error(ErrorCode::INVALID_ARGUMENT, "index {}: no expression", ix.name);
-    return std::pair<std::string, SqlType>{b->keys[0]->get_key(), b->keys[0]->get_type()};
 }
 
 // A CHECK reads only its table's columns: their qualifiers (the table's

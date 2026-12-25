@@ -443,7 +443,7 @@ Expected<void> run_policy(Prepared& p)
         b.rls_off = true;   // recursion is the query's error (PostgreSQL's), not the DDL's
         Resolutions rec;   // M3 Q4: their subqueries' names, for the tree
         b.resolutions = &rec;
-        std::vector<BExprP> bound;
+        std::vector<SExpr> bound;
         // (Their errors have no place: PostgreSQL's policy expressions are parsed apart.)
         for (const ExprRef x: {ExprRef(pol.using_expr), ExprRef(pol.check_expr)}) {
             if (!x) continue;
@@ -477,7 +477,7 @@ Expected<void> run_policy(Prepared& p)
                         auto r = lb.bind_policy_expr(*x, *t);
                         if (!r) return sql_error("XX000", std::format("M3 Q4: policy {}'s expression read back does not bind: {}", pol.name,
                                                                       sql_message(r.error())));
-                        const std::string was = i < bound.size() ? expr_fingerprint(*bound[i]) : std::string(), now = expr_fingerprint(**r);
+                        const std::string was = i < bound.size() ? l4_text(bound[i]) : std::string(), now = l4_text(*r);
                         if (was != now) {
                             size_t at = 0;
                             while (at < was.size() && at < now.size() && was[at] == now[at]) at++;

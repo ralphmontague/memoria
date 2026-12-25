@@ -17,7 +17,6 @@
 // get_partition_for_tuple), the texts PostgreSQL shows of a key and a bound.
 
 #include "analyze.hpp"
-#include "row_planner.hpp"
 
 #include <memoria/sql/dense_key.hpp>
 #include <memoria/sql/parser.hpp>
@@ -100,8 +99,8 @@ struct Builder {
                 pk.expr = k.expr;
                 Binder b(st, *pool, pts);
                 LOGOS_TRY(auto e, b.bind_over_table(*k.expr, *root, root->name, nullptr, "PARTITION BY"));
-                LOGOS_TRY(pk.bound, compile(std::move(e)));
-                pk.type = pk.bound->get_type();
+                pk.type = e->get_type();
+                LOGOS_TRY(pk.bound, row_engine.compile(std::move(e)));
             }
             if (!pk.collation.empty()) {
                 // pg_get_partkeydef: a collation not the key's own, its name quoted.
@@ -169,7 +168,7 @@ struct Builder {
                 for (const auto& ck: v->checks) {
                     Binder b(st, *pool, pts);
                     LOGOS_TRY(auto c, b.bind_check_over(*ck.expr, *v));
-                    LOGOS_TRY(auto e, compile(std::move(c)));
+                    LOGOS_TRY(auto e, row_engine.compile(std::move(c)));
                     rel.checks.emplace_back(ck.name, std::move(e));
                 }
                 std::ranges::stable_sort(rel.checks, {}, &std::pair<std::string, std::shared_ptr<BExpr>>::first);
@@ -567,51 +566,6 @@ std::optional<std::string> partition_constraint_text(StoreAccess& st, const Part
     return and_of(qs);
 }
 
-
-Expected<std::vector<std::vector<Value>>> partition_srf_rows(int which, uint32_t rel, Ctx& ctx)
-{
-    StoreAccess& st = *ctx.st;
-    std::vector<std::vector<Value>> rows;
-    auto rid = st.catalog().rid_of_pg_oid(rel);
-    if (!rid) return rows;
-    LOGOS_TRY(auto tree, partition_tree(st, *rid));
-    if (!tree) return rows;
-    auto oid_of = [&](uint64_t r) {
-        auto v = reg_in(Value::of_int(TypeId::oid, int64_t(st.catalog().pg_oid(r))), TypeId::regclass, ctx);   // an OID's: no error
-        return v ? *v : Value::null_of(TypeId::regclass);
-    };
-    auto parent_of = [&](uint64_t r) -> uint64_t {
-        auto it = tree->parent.find(r);
-        return it == tree->parent.end() ? 0 : it->second.first->oid;
-    };
-    if (which == 0) {   // pg_partition_ancestors
-        for (uint64_t r = *rid; r; r = parent_of(r)) rows.push_back({oid_of(r)});
-        return rows;
-    }
-    // pg_partition_tree: find_all_inheritors' order (by level, children by OID).
-    std::vector<uint64_t> order{*rid};
-    for (size_t i = 0; i < order.size(); i++) {
-        auto nit = tree->nodes.find(order[i]);
-        if (nit == tree->nodes.end()) continue;
-        std::vector<uint64_t> kids;
-        for (const auto& c: nit->second->children) kids.push_back(c.oid);
-        std::ranges::sort(kids, {}, [&](uint64_t k) { return st.catalog().pg_oid(k); });
-        order.insert(order.end(), kids.begin(), kids.end());
-    }
-    for (uint64_t r: order) {
-        const uint64_t par = parent_of(r);
-        int level = 0;
-        if (r != *rid) {
-            for (uint64_t a = par; a; a = parent_of(a)) {
-                level++;
-                if (a == *rid) break;
-            }
-        }
-        rows.push_back({oid_of(r), par ? oid_of(par) : Value::null_of(TypeId::regclass),
-                        Value::of_bool(!tree->nodes.contains(r)), Value::of_int(TypeId::int4, level)});
-    }
-    return rows;
-}
 
 std::vector<RecordField> partition_tree_columns()
 {

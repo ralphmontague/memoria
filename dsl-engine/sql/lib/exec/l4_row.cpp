@@ -16,7 +16,7 @@
 
 #include "l4_row.hpp"
 
-#include "internal.hpp"
+#include "../analyze/internal.hpp"
 #include "row_planner.hpp"
 #include "../core/core.hpp"
 
@@ -80,6 +80,24 @@ private:
     const RowEnv& env_;
     std::unordered_map<const void*, PlanP> rels_;
     std::unordered_map<const void*, BExprP> scalars_;
+    std::unordered_map<const void*, std::shared_ptr<const JsonTableSpec>> jtables_;
+
+    // JSON_TABLE's plan, its columns lowered (once: its columns are a function each, of one plan).
+    Expected<std::shared_ptr<const JsonTableSpec>> json_table(const std::shared_ptr<const JsonTableSpecT<SExpr>>& t)
+    {
+        if (auto it = jtables_.find(t.get()); it != jtables_.end()) return it->second;
+        auto r = std::make_shared<JsonTableSpec>();
+        r->root = t->root;
+        r->error_on_error = t->error_on_error;
+        r->names = t->names;
+        for (const auto& c: t->cols) {
+            BExprP x;
+            if (c) { LOGOS_TRY(x, scalar(c.ref())); }
+            r->cols.push_back(std::move(x));
+        }
+        jtables_.emplace(t.get(), r);
+        return std::shared_ptr<const JsonTableSpec>(r);
+    }
 
     // ---- P6: Datalog's rules
 
@@ -512,7 +530,10 @@ private:
                         c.shape = f.shape().value_or(-1);
                         c.bshape = f.bshape().value_or(-1);
                         c.col = f.col().value_or(-1);
-                        if (auto j = f.jtable()) { LOGOS_TRY(c.jtable, object(env_.jtables, *j, "JSON_TABLE")); }
+                        if (auto j = f.jtable()) {
+                            LOGOS_TRY(auto spec, object(env_.jtables, *j, "JSON_TABLE"));
+                            LOGOS_TRY(c.jtable, json_table(spec));
+                        }
                         if (auto u = f.ufn()) { LOGOS_TRY(c.ufn, object(env_.functions, *u, "function")); }
                         q.srfs.push_back(std::move(c));
                     }
@@ -762,10 +783,15 @@ public:
             const SrfCall &sa = a->srfs[i], &sb = b->srfs[i];
             const std::string s = std::format("{}.srfs[{}]", at, i);
             if (sa.kind != sb.kind || sa.tsrf != sb.tsrf || sa.jsrf != sb.jsrf || sa.jrec != sb.jrec || sa.shape != sb.shape ||
-                sa.bshape != sb.bshape || sa.col != sb.col || sa.jtable != sb.jtable || sa.ufn != sb.ufn || !same_type(sa.type, sb.type)) {
+                sa.bshape != sb.bshape || sa.col != sb.col || !sa.jtable != !sb.jtable || sa.ufn != sb.ufn || !same_type(sa.type, sb.type)) {
                 return s;
             }
             if (!(d = exprs(sa.args, sb.args, s + ".args")).empty()) return d;
+            if (sa.jtable) {
+                const JsonTableSpec &ja = *sa.jtable, &jb = *sb.jtable;
+                if (ja.root != jb.root || ja.error_on_error != jb.error_on_error || ja.names != jb.names) return s + ".jtable";
+                if (!(d = exprs(ja.cols, jb.cols, s + ".jtable.cols")).empty()) return d;
+            }
         }
         if (!(d = plan(a->in.get(), b->in.get(), at + ".in")).empty()) return d;
         return plan(a->in2.get(), b->in2.get(), at + ".in2");
@@ -911,19 +937,6 @@ private:
 
 }   // namespace
 
-std::string RowEnv::value_text(uint32_t v) const
-{
-    if (v >= values.size()) return std::format("v{}?", v);
-    auto t = format(values[v]);
-    return t ? "'" + *t + "'" : std::string("NULL");
-}
-
-std::string RowEnv::table_name(uint32_t t) const
-{
-    if (t >= tables.size() || !tables[t]) return std::format("t{}?", t);
-    return tables[t]->name;
-}
-
 struct Lowering::Impl {
     Lowerer l;
 };
@@ -948,23 +961,6 @@ std::string plan_diff(const Plan& a, const Plan& b)
 {
     Differ d;
     return d.plan(&a, &b, "plan");
-}
-
-Expected<void> verify_l4(const lw::WritCtr& doc)
-{
-    auto r = l4ir::Result::Ref::view(doc.root_object());
-    if (!r) return sql_error("XX000", "L4: the document's root is no Result");
-    return l4::verify(*r);
-}
-
-std::string l4_text(const lw::WritCtr& doc, const RowEnv& env)
-{
-    auto r = l4ir::Result::Ref::view(doc.root_object());
-    if (!r) return "?\n";
-    l4::Names n;
-    n.value = [&](uint32_t v) { return env.value_text(v); };
-    n.table = [&](uint32_t t) { return env.table_name(t); };
-    return l4::print(*r, n);
 }
 
 }   // namespace memoria::sql

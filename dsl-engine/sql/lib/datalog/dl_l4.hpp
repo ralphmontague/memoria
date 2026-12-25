@@ -18,7 +18,7 @@
 
 #pragma once
 
-#include "../analyze/l4_row.hpp"
+#include "../exec/l4_row.hpp"
 #include "../front/dl_state.hpp"
 
 #include <memoria/ee/analysis.hpp>

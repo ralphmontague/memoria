@@ -18,7 +18,8 @@
 
 #pragma once
 
-#include "../exec/exec.hpp"
+#include "../catalog/session_calls.hpp"
+#include "../core/vocab.hpp"
 #include "bound.hpp"
 #include "expr_builder.hpp"
 #include "../ir/ast.hpp"   // B6e3b: the AST, the writer's input (memoria/sql/ast.hpp with it)
@@ -27,6 +28,16 @@
 #include <unordered_map>
 
 namespace memoria::sql {
+
+// The relations as the catalog numbers them (pg_class.oid, regclass:
+// docs/sql-pg-compat-design.md, P4): tables, views, indexes (a unique key's
+// too) and the attached relations, PostgreSQL's OIDs for its system ones.
+struct RelationRef {
+    uint64_t oid{};
+    uint64_t schema{};
+    std::string name;
+    char kind{};        // r, v, i, S
+};
 
 class Storage;
 struct TargetView;
@@ -88,8 +99,6 @@ inline std::vector<int> fk_columns(const Table& t, const ForeignKey& fk, bool pa
 
 // G10: a derived index's key of a row of its table (lib/session/table_def.cpp): false when
 // the row has no entry (its predicate not true).
-Expected<bool> index_keys(StoreAccess& st, const Table& t, const Index& ix, const Row& row, Row& vals, TextPool& pool);
-
 // FTS4: a derived index's first key expression's key (set_key's, bound over
 // the table's columns: $i its i-th) and type.
 Expected<std::pair<std::string, SqlType>> index_key_expr(StoreAccess& st, const Table& t, const Index& ix);
@@ -270,8 +279,6 @@ std::optional<std::string> partition_constraint_text(StoreAccess& st, const Part
 
 // pg_partition_ancestors (which 0: regclass rows) and pg_partition_tree (1:
 // partition_tree_columns' rows) of a relation's OID.
-Expected<std::vector<std::vector<Value>>> partition_srf_rows(int which, uint32_t rel, Ctx& ctx);
-
 std::vector<RecordField> partition_tree_columns();
 
 // M3 Q1 (docs/sql-stored-queries-design.md, Q-D1): what the binder resolved, by the
@@ -310,24 +317,6 @@ struct Resolutions {
     std::unordered_map<const void*, SqlType> coerced;
 };
 
-// S6 (docs/sql-stored-expressions-design.md, D7): `err`, an error of evaluating a stored
-// expression (`stored`, its AST) over `row`, placed in its source: the source is the
-// expression's text (expr_sql_text), parsed and bound again by `bind` with the nodes'
-// positions recorded; the node that fails while its arguments do not gives `p`, the
-// source `q`, and `context` (the object, "check constraint ...") CONTEXT. Run on the
-// error's path only: nothing on the expression's own path changes. An error already
-// placed, or one the source does not raise again, keeps its place and gains the context.
-class Binder;
-Error placed_in_source(Error err, StoreAccess& st, const ExprH& stored, RowRef row, Ctx& ctx, std::string_view context,
-                       const std::function<Expected<BExprP> (Binder&, ExprRef)>& bind);
-// S6b2: a domain CHECK's error placed (the constraint of the domain or of one it is over;
-// `type` the value's), CONTEXT naming the domain holding it; Fn::domain_check's and a
-// partition key's (AnalyzeOps).
-Error placed_domain_check(Error err, StoreAccess& st, uint64_t domain, std::string_view constraint, const SqlType& type, const Value& v,
-                          Ctx& ctx);
-Error domain_check_error(Error err, const BExpr& call, size_t i, const Value& v, Ctx& ctx);
-Error partition_key_error(Error err, const PartTree& tree, const PartNode& node, size_t k, const Row& row, Ctx& ctx);
-
 class Binder {
 public:
     Binder(StoreAccess& st, TextPool& pool, std::vector<SqlType>& params): st_(st), pool_(pool), params_(params) {}
@@ -350,15 +339,14 @@ public:
     bool trgm_on_path(uint64_t schema) const;
     void empty_tsquery_notice(const Value& v, std::string_view text, uint32_t pos);   // N-R2
 
-    // What is bound is given compiled (bound.hpp) where it is run or kept as it is: a query, a
-    // table's checks, RETURNING's list, an index's part, CALL's call. What a caller goes on
-    // with (converts to a column's type, joins to another) is a scalar, compiled by it.
-    Expected<PlanP> bind_query(QueryRef q);
+    // What is bound is L4: a handle of the binder's document, alive while the binder is. Who
+    // runs it compiles it (`compile`, below).
+    Expected<RExpr> bind_query(QueryRef q);
     // The slot `i` of a row, a value of `t`: for what is made over a row of a caller's.
     SExpr row_slot(int i, const SqlType& t);
     SExpr value_of(const Value& v, const SqlType& t);
-    // The node (origin_pos's) each expression compiled here was made of.
-    auto origins() const { return doc_.origins(); }
+    // The document its handles are of (null: nothing bound).
+    BindDoc* document() const noexcept { return doc_.get(); }
 
     // M3 Q1 (docs/sql-stored-queries-design.md, Q-D1): what the binder resolved, while
     // `resolutions` is set (Resolutions, above).
@@ -377,16 +365,15 @@ public:
     // written again: the same tree.
     static inline std::function<void(std::string_view)> round_trip_skipped;
     static inline std::atomic<size_t> round_trips{0};
-    Expected<void> query_round_trip(QueryRef q, const Resolutions& rec, const Plan& p);
+    Expected<void> query_round_trip(QueryRef q, const Resolutions& rec, const RExpr& r);
     // Tests (M5's law L3 since S4, docs/sql-l4-design.md): the L4 of each query bind_query
     // binds verifies, and a copy of it lowers to the same plan, field by field: the plan is
     // the document's and its environment's alone (XX000 "M5 L3: ..." if not).
     static inline std::atomic<bool> check_l4{false};
     static inline std::atomic<size_t> l4_checked{0};
     // Each such plan given to it (one thread's statements).
-    static inline std::function<void(const Plan&)> plan_seen;
-    Expected<PlanP> compile_query(const RExpr& r);
-    Expected<PlanP> bind_query_checked(QueryRef q);
+    static inline std::function<void(const struct Plan&)> plan_seen;
+    Expected<RExpr> bind_query_checked(QueryRef q);
     // H-R7: the relations and functions bound from here checked as `role`'s
     // (REFRESH MATERIALIZED VIEW's query: its owner's, as a view's).
     void bind_as(uint64_t role) { perm_as_.push_back(role); }
@@ -428,7 +415,7 @@ public:
     Expected<SExpr> bind_over_tables(ExprRef e, const Table& t, const std::string& alias, const std::string& alias2);
     // A RETURNING list over the table's row: its expressions, names, types.
     struct Returning {
-        std::vector<BExprP> exprs;
+        std::vector<SExpr> exprs;
         std::vector<std::string> names;
         std::vector<SqlType> types;
     };
@@ -456,36 +443,36 @@ public:
     };
     ViewText* view_text{};
     // A table's CHECK constraints over its row: (name, boolean expression).
-    using Checks = std::vector<std::pair<std::string, BExprP>>;
+    using Checks = std::vector<std::pair<std::string, SExpr>>;
     Expected<Checks> bind_checks(const Table& t);
     // One of t's CHECK constraints' expression, as bind_checks binds it.
-    Expected<BExprP> bind_table_check(const Table& t, ExprRef e);
+    Expected<SExpr> bind_table_check(const Table& t, ExprRef e);
     // S6 (docs/sql-stored-expressions-design.md, D7): each node bound here, the position
     // of the AST node it is made from (placed_in_source's).
     std::unordered_map<const void*, uint32_t>* origin_pos{};
     // G16 (docs/sql-pg-gaps-design.md): row security. The predicate of the
     // table's rows a command reads ('r' SELECT, 'w' UPDATE, 'd' DELETE; their
     // policies ANDed); null: the table has no row security. The new rows'
-    // checks of `cmd` ('a', 'w'; `select`: the SELECT policies' USING too) appended
-    // to `out` ("\x03" and the policy's name, or none: the permissive ones').
+    // checks of `cmd` ('a', 'w'; `select`: the SELECT policies' USING too), named
+    // "\x03" and the policy's name, or none: the permissive ones'.
     Expected<SExpr> rls_filter(const Table& t, std::string_view cmds, const std::string& alias);
-    Expected<void> rls_checks(const Table& t, char cmd, bool select, Checks& out, char using_mark = 0);
+    Expected<Checks> rls_checks(const Table& t, char cmd, bool select, char using_mark = 0);
     // (using_mark: an existing row's checks, the policies' USING, named
     // "\x03" mark ...: '\x04' ON CONFLICT DO UPDATE's, "new row ... (USING
     // expression)"; '\x05' MERGE's, "target row ... (USING expression)".)
     // A policy's expression over the table's row: boolean (CREATE / ALTER POLICY's check).
-    Expected<BExprP> bind_policy_expr(ExprRef e, const Table& t);
+    Expected<SExpr> bind_policy_expr(ExprRef e, const Table& t);
     // G3b: a check's expression over the table's row, boolean (a domain's).
     Expected<SExpr> bind_check_over(ExprRef e, const Table& t);
     // G4: a generated column's expression over the table's row, its value of
     // the column's type; `validate`: PostgreSQL's checks of it (no subquery,
     // no generated column, immutable).
-    Expected<BExprP> bind_generated(const Table& t, size_t col, bool validate);
+    Expected<SExpr> bind_generated(const Table& t, size_t col, bool validate);
     // G10: an index's key expression (`predicate`: its WHERE, boolean) over
     // the table's row; `validate`: PostgreSQL's checks of it (no subquery,
     // immutable).
     // `at`: the place of its errors (PostgreSQL's: the key's; a predicate's none).
-    Expected<BExprP> bind_index_part(ExprRef e, const Table& t, bool predicate, bool validate, Pos at = {});
+    Expected<SExpr> bind_index_part(ExprRef e, const Table& t, bool predicate, bool validate, Pos at = {});
     // G3b: a value of a domain's base type, the domain's constraints checked
     // (Fn::domain_check; its base domains' too).
     // `mode` (H-R3): 0 the value; 1 an array's elements, the array the result;
@@ -517,7 +504,7 @@ public:
     // them ("function similarity(text,text)"; DROP EXTENSION's dependencies).
     std::vector<std::string>* used_exts{};
     // CALL's procedure (docs/sql-functions-design.md): its call, Fn::user.
-    Expected<BExprP> bind_call(ExprRef e);
+    Expected<SExpr> bind_call(ExprRef e);
     // A user function of the name is in the catalog (schema-qualified or not).
     bool user_named(std::string_view name) const;
     bool user_before_catalog(std::string_view name) const;   // K-R4
@@ -547,7 +534,7 @@ public:
     };
     // H-R1: the statement's reads of the tables its CTEs write: each a work
     // table (its ID) of the rows the plan read before the CTEs ran.
-    std::vector<std::pair<int, PlanP>> snapshots;
+    std::vector<std::pair<int, RExpr>> snapshots;
     // The statement's CTEs before the `visible`-th visible to what is bound
     // after (an INSERT's, UPDATE's, DELETE's own parts; a data-modifying CTE's
     // statement the ones before it).
@@ -719,11 +706,11 @@ private:
 // G4, G10: an expression of immutable functions only (PostgreSQL's
 // contain_mutable_functions: no now(), random(), nextval(), a stable or
 // volatile user function, a cast that reads the session's settings).
-bool immutable_expr(const BExpr& e);
+bool immutable_expr(const SExpr& e);
 
 // P1b: PostgreSQL's contain_mutable_functions_after_planning: an SQL
 // function's call that inline_function inlines is as mutable as its body.
-bool immutable_after_planning(StoreAccess& st, const BExpr& e, int depth = 0);
+bool immutable_after_planning(StoreAccess& st, const SExpr& e, int depth = 0);
 
 // G5 (F59): PostgreSQL's 42883 of a call no function matches, its DETAIL by
 // PostgreSQL's functions of the name (lib/types/pg_builtin_procs.inc).
@@ -948,11 +935,9 @@ std::optional<std::string> view_definition_of(StoreAccess& st, uint64_t oid, boo
 // `user_fn`: whether a call's name is a user function's (its call recorded).
 std::string resolutions_missing(QueryRef q, const Binder::Resolutions& rec,
                                 const std::function<bool(const std::string&)>& user_fn);
-// Q2: a plan's fingerprint (its nodes' kinds, types, names, EXPLAIN lines; its
-// expressions' structure; subplans by theirs): equal for plans that compute the same.
-std::string plan_fingerprint(const Plan& p);
-// M3 Q4: a bound expression's (its subqueries' plans by theirs, not by their places).
-std::string expr_fingerprint(const BExpr& e);
+// Q2, M3 Q4: what is bound as L4's text (l4::print): equal for two bindings of one query.
+std::string l4_text(const RExpr& r);
+std::string l4_text(const SExpr& e);
 // M3 Q2b: a query's AST as SQL text that parses back to it (positions aside); not
 // ruleutils' layout (Q7's). 0A000 for what it does not print (JSON_TABLE, SQL/JSON,
 // a data-modifying WITH query).

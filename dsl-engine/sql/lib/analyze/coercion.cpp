@@ -19,154 +19,6 @@
 
 namespace memoria::sql {
 
-// ---- keys, remapping, slots
-
-namespace {
-// An integer's decimal digits appended (set_key's; std::format's cost several hundred
-// instructions a field, and a prepare keys every node the binder makes).
-void put_int(std::string& k, int64_t v)
-{
-    char buf[24];
-    k.append(buf, std::to_chars(buf, buf + sizeof buf, v).ptr);
-}
-}   // namespace
-
-// The node's key: its kind, type, payload, flags, collations and its operands' keys, as
-// text (equal keys, equal nodes).
-template <class N> void set_key(N& e)
-{
-    size_t n = 32;
-    for (const auto& a: e.get_args()) n += (a ? a->get_key().size() : 1) + 1;
-    if (e.get_lhs()) n += e.get_lhs()->get_key().size() + 1;
-    for (const auto& a: e.get_items()) n += a->get_key().size() + 1;
-    if (e.get_else()) n += e.get_else()->get_key().size() + 1;
-    std::string k;
-    k.reserve(n);
-    put_int(k, int(e.get_kind()));
-    k += ':';
-    put_int(k, int(e.get_type().id));
-    k += ':';
-    put_int(k, int(e.get_type().elem));
-    k += ':';
-    auto tagged = [&](char tag, int64_t v) {
-        k += tag;
-        put_int(k, v);
-    };
-    switch (e.get_kind()) {
-        case BK::constant: {
-            auto t = format(e.get_val());
-            if (t) {
-                k += '\'';
-                k += *t;
-                k += '\'';
-            }
-            else {
-                k += "null";
-            }
-            break;
-        }
-        case BK::column: tagged('$', e.get_index()); break;
-        case BK::outer: tagged('o', e.get_index()); break;
-        case BK::param: tagged('p', e.get_index()); break;
-        case BK::agg: tagged('a', e.get_index()); break;
-        case BK::window: tagged('w', e.get_index()); break;
-        case BK::srf: tagged('r', e.get_index()); break;
-        case BK::json_expr:
-            k += 'j';
-            k += e.get_jspec()->key;
-            break;
-        case BK::call: tagged('f', int(e.get_fn())); break;
-        case BK::any_array:
-            tagged('f', int(e.get_fn()));
-            tagged('m', e.get_index());
-            break;
-        case BK::exists: case BK::scalar_sub: case BK::in_sub: case BK::array_sub:
-            k += std::format("s{}", node_id(e.get_sub()));
-            break;
-        default: break;
-    }
-    if (e.get_negated()) k += '!';
-    if (e.get_flag()) k += '#';
-    put_int(k, e.get_type().mod);
-    k += '(';
-    if (e.get_coll() || e.get_type().coll) {   // G15
-        tagged('c', e.get_coll());
-        tagged('.', e.get_type().coll);
-    }
-    for (const auto& a: e.get_args()) {
-        if (a) k += a->get_key();
-        else k += '_';
-        k += ',';
-    }
-    if (e.get_lhs()) {
-        k += 'l';
-        k += e.get_lhs()->get_key();
-    }
-    for (const auto& a: e.get_items()) {
-        k += 'i';
-        k += a->get_key();
-    }
-    if (e.get_else()) {
-        k += 'e';
-        k += e.get_else()->get_key();
-    }
-    k += ')';
-    e.set_key(std::move(k));
-}
-template void set_key(BExpr&);
-template void set_key(SNode&);
-
-template <ScalarHandle E> E remap(const E& e, const std::vector<int>& map)
-{
-    if (!e) {
-        return e;
-    }
-    auto c = clone(e);
-    if (c->get_kind() == BK::column) {
-        c->set_index(map[size_t(c->get_index())]);
-    }
-    map_args(c, row_args(*c), [&](const E& a) { return remap(a, map); });
-    c->set_lhs(remap(c->get_lhs(), map));
-    if (!c->get_items().empty()) {
-        std::vector<E> items = c->get_items();
-        for (auto& a: items) a = remap(a, map);
-        c->set_items(std::move(items));
-    }
-    c->set_else(remap(c->get_else(), map));
-    set_key(*c);
-    return c;
-}
-template BExprP remap(const BExprP&, const std::vector<int>&);
-template SExpr remap(const SExpr&, const std::vector<int>&);
-
-template <class N> void slots_of(const N& e, std::vector<int>& out)
-{
-    if (e.get_kind() == BK::column) {
-        out.push_back(e.get_index());
-    }
-    for (size_t i = 0; i < row_args(e); i++) {
-        if (e.get_args()[i]) slots_of(*e.get_args()[i], out);
-    }
-    if (e.get_lhs()) slots_of(*e.get_lhs(), out);
-    for (const auto& a: e.get_items()) slots_of(*a, out);
-    if (e.get_else()) slots_of(*e.get_else(), out);
-}
-template void slots_of(const BExpr&, std::vector<int>&);
-template void slots_of(const SNode&, std::vector<int>&);
-
-template <ScalarHandle E> void conjuncts_of(const E& e, std::vector<E>& out)
-{
-    if (e->get_kind() == BK::call && e->get_fn() == Fn::and_) {
-        conjuncts_of<E>(e->get_args()[0], out);
-        conjuncts_of<E>(e->get_args()[1], out);
-    }
-    else {
-        out.push_back(e);
-    }
-}
-template void conjuncts_of(const BExprP&, std::vector<BExprP>&);
-template void conjuncts_of(const SExpr&, std::vector<SExpr>&);
-
 // ---- coercion
 
 // H-R8: an array subscript as transformContainerSubscripts' (int4 by an
@@ -227,9 +79,7 @@ Expected<SExpr> Binder::coerce_body(SExpr e, SqlType to)
             // FTS2: regconfig's and regdictionary's too.
             if ((to.id == TypeId::regclass || to.id == TypeId::regconfig || to.id == TypeId::regdictionary) && !view_depth_) {
                 if (auto it = literal_pos_.find(node_id(e)); it != literal_pos_.end()) {
-                    std::vector<Value> none;
-                    Ctx c{&st_, pool_, none, {}, {}, {}};
-                    auto v = reg_in(Value::of_text(TypeId::text, e->get_val().s), to.id, c);
+                    auto v = row_engine.reg_in(st_, pool_, e->get_val().s, to.id);
                     if (!v) return Unexpected(with_position(std::move(v.error()), it->second.second));
                 }
             }
@@ -237,9 +87,7 @@ Expected<SExpr> Binder::coerce_body(SExpr e, SqlType to)
                 // FTS4: a constant, as PostgreSQL's literal (its input function run at
                 // parse analysis): to_tsvector('english', body) an index's expression
                 // (immutable). The objects are built in.
-                std::vector<Value> none;
-                Ctx c{&st_, pool_, none, {}, {}, {}};
-                if (auto v = reg_in(Value::of_text(TypeId::text, e->get_val().s), to.id, c)) return constant(*v, to);
+                if (auto v = row_engine.reg_in(st_, pool_, e->get_val().s, to.id)) return constant(*v, to);
             }
             return call(Fn::reg_in, to, {constant(Value::of_text(TypeId::text, e->get_val().s), SqlType{TypeId::text})});
         }

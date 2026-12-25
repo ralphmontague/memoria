@@ -39,8 +39,8 @@ import subprocess
 import sys
 from collections import defaultdict
 
-# The modules, lowest first (A5, with sql-exec below sql-analyze until M5).
-ORDER = ['sql-ir', 'sql-types', 'sql-front', 'sql-catalog', 'sql-core', 'sql-exec', 'sql-analyze',
+# The modules, lowest first (A5).
+ORDER = ['sql-ir', 'sql-types', 'sql-front', 'sql-catalog', 'sql-core', 'sql-analyze', 'sql-exec',
          'engine-datalog', 'sql-storage', 'sql-session']
 
 # A file's module: the first pattern that matches its path, relative to SQL_DIR
@@ -57,12 +57,10 @@ MODULES = [
     ('sql-catalog', ['lib/catalog/*', 'include/memoria/sql/functions.hpp']),
     # L4's verifier, printer and rewrites (docs/sql-l4-design.md, M5).
     ('sql-core', ['lib/core/*']),
-    ('sql-exec', ['lib/exec/*']),
-    # The catalog's texts and trees that bind expressions (an index's, a view's,
-    # a partition bound's) and a table from its DDL, until the catalog keeps
-    # them resolved (M3); sql-exec calls them through AnalyzeOps (2.5 of
-    # docs/sql-catalog-split-design.md).
+    # The binder, and the catalog's texts and trees that bind expressions (an index's, a
+    # view's, a partition bound's). It makes L4; the row engine above compiles it.
     ('sql-analyze', ['lib/analyze/*']),
+    ('sql-exec', ['lib/exec/*']),
     ('engine-datalog', ['lib/datalog/*', 'include/memoria/sql/datalog_engine.hpp']),
     ('sql-storage', ['lib/storage/*', 'include/memoria/sql/inspect.hpp']),
     ('sql-session', ['lib/session/*', 'include/memoria/sql/database.hpp', 'include/memoria/sql/embedded.hpp',

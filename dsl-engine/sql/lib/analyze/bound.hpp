@@ -20,9 +20,9 @@
 //   SNode, RNode    what they point to (the handles themselves)
 //   SAgg, SWin, SSrf, SUnit    an aggregate, a window function, a set-returning function, a
 //                   FROM's unit over them
-//   compile(x)      the row engine's: BExprP of a scalar, PlanP of a relation, lowered, its
-//                   unplanned joins planned. What evaluates, or outlives the binder, is
-//                   compiled. A node compiled is not changed after.
+//   compile(x)      the row engine's (exec/compile.hpp): BExprP of a scalar, PlanP of a
+//                   relation, lowered, its unplanned joins planned. What evaluates, or
+//                   outlives the binder, is compiled. A node compiled is not changed after.
 //   node_id(x)      a node's identity, while its binder lives
 //
 // A tiny map does not move when it grows a field (its capacity is fixed), so a node's address
@@ -34,8 +34,7 @@
 #pragma once
 
 #include "../core/core.hpp"
-#include "l4_row.hpp"
-#include "row_planner.hpp"
+#include "row_env.hpp"
 
 #include <concepts>
 #include <iterator>
@@ -50,6 +49,7 @@ namespace memoria::sql {
 
 namespace l4ir = ::memoria::sql::ir::l4;
 
+struct BExpr;
 class BindDoc;
 class RExpr;
 class SList;
@@ -298,22 +298,28 @@ public:
     ColMarks marks(const RExpr& p) const;
     void set_marks(const RExpr& p, ColMarks m);
 
-    Expected<BExprP> compile(const SExpr& e);
-    Expected<PlanP> compile(const RExpr& p);
-    // The node a compiled expression was made of (placed_in_source's).
-    std::unordered_map<const BExpr*, const void*> origins() const;
-    bool compiled(const void* node) const { return lowering_.lowered(node); }
-    // Tests: the law of `p`, compiled of `r` (Binder::check_l4).
-    Expected<void> check(const RExpr& r, const Plan& p) const;
+    // An engine's compiled nodes of this document (none: nothing compiled).
+    struct Compiled {
+        virtual ~Compiled() = default;
+        virtual bool has(const void* node) const = 0;
+    };
+    std::unique_ptr<Compiled> compiled_by;
+    bool compiled(const void* node) const { return compiled_by && compiled_by->has(node); }
+    // The marks of the scans not compiled yet, written to their nodes (before a compile);
+    // those compiled forgotten (after it).
+    void write_marks();
+    void forget_marks();
+    // A document of its own with a deep copy of `r` its Result's body.
+    static Expected<logos::writ::WritCtr> copy_of(const RExpr& r);
+    // The printer's text (l4::print) of a node of this document.
+    std::string text(const RExpr& r) const;
+    std::string text(const SExpr& e) const;
 
 private:
     logos::writ::WritCtr doc_;
     RowEnv env_;
     std::unordered_map<const void*, uint32_t> objects_;
     std::unordered_map<const void*, std::pair<RExpr, ColMarks>> marks_;
-    Lowering lowering_;
-
-    template <class R> R with_marks(auto&& lower);
 };
 
 // While it lives, the thread's makers write to `d`.
@@ -334,15 +340,7 @@ public:
         if (!doc_) doc_ = bind_doc_shared(st);
         return BindScope(doc_.get());
     }
-    struct Origins {
-        std::unordered_map<const BExpr*, const void*> of;
-        const void* operator()(const BExpr* e) const
-        {
-            auto it = of.find(e);
-            return it == of.end() ? nullptr : it->second;
-        }
-    };
-    Origins origins() const { return doc_ ? Origins{doc_->origins()} : Origins{}; }
+    BindDoc* get() const noexcept { return doc_.get(); }
 
 private:
     std::shared_ptr<BindDoc> doc_;
@@ -353,36 +351,12 @@ inline BindScope scope_of(const SExpr& e) noexcept { return BindScope(e.doc()); 
 SExpr new_scalar(BK k, const SqlType& t);
 SExpr clone(const SExpr& e);
 
-inline Expected<BExprP> compile(const SExpr& e)
-{
-    if (!e) return BExprP{};
-    return e.doc()->compile(e);
-}
-inline Expected<PlanP> compile(const RExpr& p)
-{
-    if (!p) return PlanP{};
-    return p.doc()->compile(p);
-}
-Expected<std::vector<BExprP>> compile(const std::vector<SExpr>& es);
+inline const void* node_id(const std::shared_ptr<BExpr>& e) noexcept { return e.get(); }
 
-inline const void* node_id(const BExprP& e) noexcept { return e.get(); }
-inline const void* node_id(const PlanP& p) noexcept { return p.get(); }
+template <class E> concept ScalarHandle = std::same_as<E, SExpr> || std::same_as<E, std::shared_ptr<BExpr>>;
 
-template <class E> concept ScalarHandle = std::same_as<E, SExpr> || std::same_as<E, BExprP>;
-
-// Its first `n` arguments replaced by `f` of them (the scalar one's own: a clone).
-template <class F> void map_args(BExprP& e, size_t n, F f)
-{
-    for (size_t i = 0; i < n; i++) e->set_arg(i, f(e->get_args()[i]));
-}
-// A scalar of `like`'s representation.
-inline BExprP new_scalar_like(const BExprP&, BK k, const SqlType& t)
-{
-    auto e = std::make_shared<BExpr>();
-    e->set_kind(k);
-    e->set_type(t);
-    return e;
-}
+// Its first `n` arguments replaced by `f` of them (the scalar one's own: a clone), and a
+// scalar of `like`'s representation (the row engine's: exec/exec.hpp).
 template <class F> void map_args(SExpr& e, size_t n, F f)
 {
     if (!n) return;
@@ -399,10 +373,28 @@ inline SExpr new_scalar_like(const SExpr& e, BK k, const SqlType& t)
 // A LATERAL unit of a block (its relation joined per row of what its frame reads).
 inline bool lateral_unit(const RExpr& p) { return p && p->get_kind() == PK::lateral && !p->get_in(); }
 
+// A FROM's unit: the plan of an item (`P`: the row engine's PlanP, or the binder's RExpr).
+template <class P> struct UnitT {
+    P plan;
+    int lo{}, hi{};   // its slots in the FROM's row
+};
+
 using SAgg = AggSpecT<SExpr>;
 using SWinBound = WinBoundT<SExpr>;
 using SWin = WinSpecT<SExpr>;
 using SSrf = SrfCallT<SExpr>;
 using SUnit = UnitT<RExpr>;
+
+// What the binder asks of the row engine, a module above, which fills it before main()
+// (exec/compile.cpp): what PostgreSQL evaluates at parse analysis, and the compiled
+// expressions the catalog's partition trees keep.
+struct RowEngineOps {
+    // The text `s` read as a reg type's value (regclassin and the like).
+    Expected<Value> (*reg_in)(StoreAccess& st, TextPool& pool, std::string_view s, TypeId t){};
+    // A scalar over no row, evaluated.
+    Expected<Value> (*value)(StoreAccess& st, TextPool& pool, const SExpr& e){};
+    Expected<std::shared_ptr<BExpr>> (*compile)(const SExpr& e){};
+};
+extern RowEngineOps row_engine;
 
 }   // namespace memoria::sql

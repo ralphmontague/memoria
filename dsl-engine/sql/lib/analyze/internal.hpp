@@ -34,9 +34,7 @@
 
 #include "analyze.hpp"
 #include "relation.hpp"
-#include "row_planner.hpp"
 #include <memoria/sql/functions.hpp>
-#include "../exec/gin.hpp"
 #include "../core/signatures.hpp"
 #include <charconv>
 #include <memoria/sql/parser.hpp>
@@ -280,8 +278,8 @@ template <ScalarHandle E> E and_all(const std::vector<E>& cs);
 Unexpected missing_function(std::string_view signature, std::string_view name, size_t nargs);
 namespace binder_impl {
 
-bool immutable_in(const BExpr& e, StoreAccess* inline_st, int depth);
-bool immutable_in(const BExpr& e, StoreAccess* inline_st, int depth);
+bool inlined_immutable(StoreAccess& st, const Function& f, int depth);
+template <ScalarHandle E> bool immutable_in(const E& e, StoreAccess* inline_st, int depth);
 }   // namespace binder_impl
 
 // ---- row_security.cpp

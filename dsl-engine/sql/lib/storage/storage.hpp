@@ -17,7 +17,7 @@
 
 #pragma once
 
-#include "../analyze/analyze.hpp"
+#include "../exec/compile.hpp"
 
 namespace memoria::sql {
 

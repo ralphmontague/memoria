@@ -15,13 +15,25 @@
 // The session (docs/sql-architecture-design.md, M1): nested statements of functions, parameters, INSERT, UPDATE, DELETE, MERGE, COPY FROM.
 
 #include "internal.hpp"
-#include "../analyze/row_planner.hpp"
+#include "../exec/row_planner.hpp"
 #include "../ir/l2_write.hpp"
 #include "../analyze/l3.hpp"
 
 namespace memoria::sql {
 
 namespace session_impl {
+
+// What the binder keeps of the statement's reads of what its CTEs write, compiled.
+static Expected<std::vector<std::pair<int, PlanP>>> compiled_snapshots(const Binder& b)
+{
+    std::vector<std::pair<int, PlanP>> r;
+    for (const auto& [work, read]: b.snapshots) {
+        LOGOS_TRY(auto p, compile(read));
+        r.emplace_back(work, std::move(p));
+    }
+    return r;
+}
+
 
 // S6a: a DEFAULT's error placed (below).
 Error default_error(Error e, const Table& t, const Column& col, Ctx& ctx);
@@ -278,18 +290,18 @@ Expected<void> bind(Prepared& p)
         if (!p.cte_main) return sql_error("XX000", "a query without its WITH is not held by L2");
         Binder b(st, p.plan_pool, p.param_types);
         b.outer_ctes(*p.ctes, p.ctes_visible);
-        LOGOS_TRY(p.plan, b.bind_query(*p.cte_main));
+        LOGOS_TRY(p.plan, compile(b.bind_query(*p.cte_main)));
         p.names = p.plan->names;
         p.types = p.plan->types;
         p.writes_sequences = b.writes_sequences;
         p.locks_rows = b.locks_rows;
         p.perms = std::move(b.perms);
-        p.snapshots = std::move(b.snapshots);
+        LOGOS_TRY(p.snapshots, compiled_snapshots(b));
     }
     else if (s.kind == SK::select) {
         Binder b(st, p.plan_pool, p.param_types);
         b.resolutions = p.resolutions;
-        LOGOS_TRY(p.plan, b.bind_query(*sq));
+        LOGOS_TRY(p.plan, compile(b.bind_query(*sq)));
         p.names = p.plan->names;
         p.types = p.plan->types;
         p.writes_sequences = b.writes_sequences;
@@ -299,7 +311,7 @@ Expected<void> bind(Prepared& p)
     else if (s.kind == SK::declare_cursor) {
         // Its query, run when it runs; it returns no rows itself.
         Binder b(st, p.plan_pool, p.param_types);
-        LOGOS_TRY(p.plan, b.bind_query(*sq));
+        LOGOS_TRY(p.plan, compile(b.bind_query(*sq)));
         p.writes_sequences = b.writes_sequences;
         p.locks_rows = b.locks_rows;
         p.perms = std::move(b.perms);
@@ -351,7 +363,7 @@ Expected<void> bind(Prepared& p)
             // H-R7: an unpopulated materialized view is the executor's error
             // (ExecCheckRelationsScannable): EXPLAIN's plan has none.
             b.check_populated = false;
-            LOGOS_TRY(q, b.bind_query(*sq));
+            LOGOS_TRY(q, compile(b.bind_query(*sq)));
             p.perms = std::move(b.perms);
         }
         auto v = std::make_shared<Plan>();
@@ -412,7 +424,7 @@ void describe_dml(Prepared& p)
     if (p.stmt->kind == SK::call) {
         // A procedure's OUT arguments: its result's columns, known before it runs.
         Binder b(*p.engine->st, p.plan_pool, p.param_types);
-        if (auto c = b.bind_call(*UtilRef(*p.stmt).call())) call_shape(*(*c)->ufn, p.names, p.types);
+        if (auto c = b.bind_call(*UtilRef(*p.stmt).call())) call_shape(*(*c)->get_ufn(), p.names, p.types);
         p.plan_pool.clear();
         return;
     }
@@ -553,7 +565,7 @@ Expected<StmtRowsScope> run_cte_stmts(Prepared& p, Ctx& ctx)
 
 // A DML statement's RETURNING (docs 6.6): its rows the statement's result.
 struct Returner {
-    Binder::Returning r;
+    std::vector<BExprP> exprs;
     bool on{};
     // H-R1: a MERGE's INSERT: each row's source columns after it, in order.
     const Rows* extra{};
@@ -562,7 +574,8 @@ struct Returner {
     Expected<void> init(Prepared& p, Binder& b, const Table& t, DmlRef s)
     {
         if (s.returning().empty()) return {};
-        LOGOS_TRY(r, b.bind_returning(s.returning(), t, s.alias()));
+        LOGOS_TRY(auto r, b.bind_returning(s.returning(), t, s.alias()));
+        LOGOS_TRY(exprs, compile(r.exprs));
         on = true;
         p.names = r.names;
         p.types = r.types;
@@ -574,7 +587,7 @@ struct Returner {
     Expected<void> add(Prepared& p, RowRef row, Ctx& ctx)
     {
         if (!on) return {};
-        Row out(r.exprs.size());
+        Row out(exprs.size());
         Row cat;
         if (extra) {
             cat.assign(row.begin(), row.end());
@@ -583,8 +596,8 @@ struct Returner {
             cat.insert(cat.end(), x.begin(), x.end());
             row = RowRef(cat);
         }
-        for (size_t i = 0; i < r.exprs.size(); i++) {
-            LOGOS_TRY(out[i], eval(*r.exprs[i], row, ctx));
+        for (size_t i = 0; i < exprs.size(); i++) {
+            LOGOS_TRY(out[i], eval(*exprs[i], row, ctx));
         }
         LOGOS_TRY(uint32_t n, p.rows.append(out));
         (void)n;
@@ -767,8 +780,8 @@ bool predicate_implied(ExprRef where, ExprRef pred, const Table& t)
 // F5: a row's BEFORE INSERT triggers, its checks, then its conflict, as
 // ExecInsert's; `fi` and `fu` the INSERT's and DO UPDATE's triggers.
 Expected<void> insert_on_conflict(Prepared& p, Ctx& ctx, Binder& b, Table& t, const Rows& rows, Returner& ret,
-                                  const Binder::Checks& checks, TriggerFire& fi, TriggerFire* fu, DmlRef s,
-                                  const Binder::Checks& view_conflict, PartFire* pf)
+                                  const RowChecks& checks, TriggerFire& fi, TriggerFire* fu, DmlRef s,
+                                  const RowChecks& view_conflict, PartFire* pf)
 {
     auto& st = *p.engine->st;
     const ConflictRef oc = s.on_conflict();
@@ -776,16 +789,16 @@ Expected<void> insert_on_conflict(Prepared& p, Ctx& ctx, Binder& b, Table& t, co
     const size_t w = t.cols.size();
     // G16: DO UPDATE's existing row passes the UPDATE and SELECT policies'
     // USING (before WHERE), its new row UPDATE's checks, not INSERT's.
-    Binder::Checks conflict_checks, update_checks;
+    RowChecks conflict_checks, update_checks;
     const bool rls = oc.update() && t.rls;
     if (rls) {
-        LOGOS_TRY_VOID(b.rls_checks(t, 'w', true, conflict_checks, '\x04'));
+        LOGOS_TRY_VOID(add_checks(conflict_checks, b.rls_checks(t, 'w', true, '\x04')));
         for (const auto& c: checks) {
             if (!c.first.starts_with('\x03')) update_checks.push_back(c);
         }
-        LOGOS_TRY_VOID(b.rls_checks(t, 'w', true, update_checks));
+        LOGOS_TRY_VOID(add_checks(update_checks, b.rls_checks(t, 'w', true)));
     }
-    const Binder::Checks& new_checks = rls ? update_checks : checks;
+    const RowChecks& new_checks = rls ? update_checks : checks;
 
     std::vector<bool> arbiter(nk, false);
 
@@ -1477,7 +1490,7 @@ Expected<void> run_copy_from(Prepared& p, Ctx& ctx)
 
     Binder b(st, p.plan_pool, p.param_types);
     b.target_view = tv;
-    LOGOS_TRY(auto checks, b.bind_checks(*t));
+    LOGOS_TRY(auto checks, compile(b.bind_checks(*t)));
     if (tv) { LOGOS_TRY_VOID(view_checks(b, *tv, checks)); }
     // H-R3: a domain's (an array of one's) checks at its column's input
     // (PostgreSQL's domain_in: the error's CONTEXT the column's).
@@ -2015,7 +2028,7 @@ Expected<void> run_insert(Prepared& p, Ctx& ctx)
     const size_t pass = s.merge_pass();
     PlanP plan;
     if (pass) {
-        LOGOS_TRY(plan, b.bind_query(q));
+        LOGOS_TRY(plan, compile(b.bind_query(q)));
         Binder::ExtraRel x;
         x.alias = s.merge_pass_qual();
         for (size_t i = plan->types.size() - pass; i < plan->types.size(); i++) {
@@ -2027,12 +2040,11 @@ Expected<void> run_insert(Prepared& p, Ctx& ctx)
     b.target_read = std::make_shared<std::vector<uint8_t>>(shape.cols.size(), uint8_t(0));   // G7b2: RETURNING's
     LOGOS_TRY_VOID(ret.init(p, b, *t, s));
     auto target_read = std::exchange(b.target_read, nullptr);
-    LOGOS_TRY(auto checks, b.bind_checks(*t));
+    LOGOS_TRY(auto checks, compile(b.bind_checks(*t)));
     if (tv) { LOGOS_TRY_VOID(view_checks(b, *tv, checks)); }
     // G16: the new rows pass the INSERT policies, and the SELECT ones when RETURNING reads them.
-    LOGOS_TRY_VOID(b.rls_checks(*t, 'a', !s.returning().empty()
-                                       || (s.on_conflict() && (s.on_conflict().update() || !s.on_conflict().cols().empty() || !s.on_conflict().constraint().empty())),
-                                 checks));
+    LOGOS_TRY_VOID(add_checks(checks, b.rls_checks(*t, 'a', !s.returning().empty()
+                                       || (s.on_conflict() && (s.on_conflict().update() || !s.on_conflict().cols().empty() || !s.on_conflict().constraint().empty())))));
 
     // The rows: a VALUES list is bound against the columns' types, a query
     // is converted by assignment.
@@ -2046,7 +2058,7 @@ Expected<void> run_insert(Prepared& p, Ctx& ctx)
             width = q.values()[0].size();
         }
         else if (!plain_values) {
-            if (!plan) { LOGOS_TRY(plan, b.bind_query(q)); }
+            if (!plan) { LOGOS_TRY(plan, compile(b.bind_query(q))); }
             width = plan->types.size() - pass;
         }
         if (width < target.size()) target.resize(width);
@@ -2113,7 +2125,7 @@ Expected<void> run_insert(Prepared& p, Ctx& ctx)
     }
     else {
         if (!plan) {
-            LOGOS_TRY(plan, b.bind_query(q));
+            LOGOS_TRY(plan, compile(b.bind_query(q)));
         }
         if (plan->types.size() - pass > target.size()) {
             return sql_error("42601", "INSERT has more expressions than target columns");
@@ -2230,7 +2242,7 @@ Expected<void> run_insert(Prepared& p, Ctx& ctx)
         LOGOS_TRY_VOID(check_perms(*p.engine, b.perms));
     }
     LOGOS_TRY_VOID(settle_params(p));
-    p.snapshots = std::move(b.snapshots);   // H-R1
+    LOGOS_TRY(p.snapshots, compiled_snapshots(b));   // H-R1
     LOGOS_TRY(auto rows_scope, run_cte_stmts(p, ctx));
     (void)rows_scope;
 
@@ -2410,7 +2422,7 @@ Expected<void> run_insert(Prepared& p, Ctx& ctx)
         return fire.statement('a');
     }
     if (s.on_conflict()) {
-        Binder::Checks view_conflict;   // P1a: PostgreSQL 19's WCO_VIEW_CONFLICT_CHECK, the innermost first
+        RowChecks view_conflict;   // P1a: PostgreSQL 19's WCO_VIEW_CONFLICT_CHECK, the innermost first
         if (tv && s.on_conflict().update()) {
             LOGOS_TRY(auto qs, b.target_view_quals());
             for (size_t l = qs.size(); l-- > 0;) {
@@ -2439,11 +2451,11 @@ Expected<void> run_insert(Prepared& p, Ctx& ctx)
 // rows WHERE hits, each given to them; the rows they return the statement's.
 Expected<void> instead_update_delete(Prepared& p, Ctx& ctx, Binder& b, const Table& t, const BExprP& where,
                                      const std::vector<std::pair<int, BExprP>>& sets, Returner& ret, TriggerFire& fire,
-                                     const Binder::Checks& checks)
+                                     const RowChecks& checks)
 {
     const DmlRef s(*p.stmt);
     const View* v = p.engine->st->catalog().view(rel_key(t.schema, t.name));
-    LOGOS_TRY(auto plan, b.bind_query(*v->query));
+    LOGOS_TRY(auto plan, compile(b.bind_query(*v->query)));
     Rows all(types_of(t));
     LOGOS_TRY(bool ok, run(*plan, ctx, [&](RowRef r) -> Expected<bool> {
         LOGOS_TRY(uint32_t n, all.append(r));
@@ -2837,7 +2849,7 @@ Expected<std::unique_ptr<FromJoin>> plan_from(Binder& b, DmlRef s, const Table& 
         for (const RangeRef r: s.from()) sel->from.push_back(range_ast(r, nullptr));
         const QueryH lsel = written_query(*sel);   // B6e2
         if (!lsel) return sql_error("XX000", "a made query is not held by L2");
-        LOGOS_TRY(auto plan, b.bind_query(*lsel));
+        LOGOS_TRY(auto plan, compile(b.bind_query(*lsel)));
         return plan->names;
     };
     LOGOS_TRY(auto all, columns({}));
@@ -2927,7 +2939,7 @@ Expected<std::unique_ptr<FromJoin>> plan_from(Binder& b, DmlRef s, const Table& 
     q->where = s.where();
     j->join_query = written_query(*q);   // B6e2: read as L2, kept with J's plan
     if (!j->join_query) return sql_error("XX000", "a made query is not held by L2");
-    LOGOS_TRY(j->join, b.bind_query(*j->join_query));
+    LOGOS_TRY(j->join, compile(b.bind_query(*j->join_query)));
 
     j->bound = std::make_shared<Table>(t);
     for (size_t i = 0; i < h.sources.size(); i++) {
@@ -3062,11 +3074,11 @@ Expected<void> run_update_delete(Prepared& p, Ctx& ctx)
     Returner ret;
     LOGOS_TRY_VOID(ret.init(p, b, *bt, s));
     auto target_read = std::exchange(b.target_read, nullptr);
-    LOGOS_TRY(auto checks, b.bind_checks(*t));
+    LOGOS_TRY(auto checks, compile(b.bind_checks(*t)));
     if (tv && s.kind() == SK::update) { LOGOS_TRY_VOID(view_checks(b, *tv, checks)); }
     // P1e: an UPDATE of a leaf partition: its constraint first (ExecUpdateAct's).
     if (s.kind() == SK::update && t && t->part_parent && !t->part_spec) checks.emplace_back("\x09u", nullptr);
-    Binder::Checks merge_checks;   // G16
+    RowChecks merge_checks;   // G16
     if (!instead && t->rls) {
         // G16: the rows UPDATE or DELETE touches pass its policies' USING (and
         // the SELECT ones' when it reads the rows), before WHERE; UPDATE's new
@@ -3077,13 +3089,13 @@ Expected<void> run_update_delete(Prepared& p, Ctx& ctx)
         if (ps.merge_action()) {
             // MERGE's matched rows: its UPDATE / DELETE policies' USING an
             // error, not a filter (WCO_RLS_MERGE_UPDATE_CHECK, ..._DELETE_CHECK).
-            LOGOS_TRY_VOID(b.rls_checks(*t, cmd, false, merge_checks, '\x05'));
+            LOGOS_TRY_VOID(add_checks(merge_checks, b.rls_checks(*t, cmd, false, '\x05')));
         }
         else {
             LOGOS_TRY(auto pred, b.rls_filter(*t, reads ? std::string{cmd, 'r'} : std::string{cmd}, ""));
             if (pred) cond = cond ? bool_and(pred, cond) : pred;
         }
-        if (s.kind() == SK::update) { LOGOS_TRY_VOID(b.rls_checks(*t, 'w', reads, checks)); }
+        if (s.kind() == SK::update) { LOGOS_TRY_VOID(add_checks(checks, b.rls_checks(*t, 'w', reads))); }
     }
     LOGOS_TRY(const BExprP where, compile(std::move(cond)));
     if (p.describing) return {};
@@ -3114,7 +3126,7 @@ Expected<void> run_update_delete(Prepared& p, Ctx& ctx)
         LOGOS_TRY_VOID(check_perms(*p.engine, b.perms));
     }
     LOGOS_TRY_VOID(settle_params(p));
-    p.snapshots = std::move(b.snapshots);   // H-R1
+    LOGOS_TRY(p.snapshots, compiled_snapshots(b));   // H-R1
     LOGOS_TRY(auto rows_scope, run_cte_stmts(p, ctx));
     (void)rows_scope;
 
@@ -3694,7 +3706,7 @@ Expected<void> run_merge(Prepared& p, Ctx& ctx)
         b.outer_ctes(defs, jn);
         p.merge_join_query = written_query(*q);   // B6e2: read as L2, kept with the plan
         if (!p.merge_join_query) return sql_error("XX000", "a made query is not held by L2");
-        LOGOS_TRY(jplan, b.bind_query(*p.merge_join_query));
+        LOGOS_TRY(jplan, compile(b.bind_query(*p.merge_join_query)));
         // G7b2: the source's privileges (the target's: its actions' statements').
         std::erase_if(b.perms, [&](const PermNeed& n) { return n.rid == t->oid && !n.as; });
         LOGOS_TRY_VOID(check_perms(*p.engine, b.perms));

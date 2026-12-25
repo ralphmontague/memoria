@@ -514,6 +514,18 @@ public:
         return std::move(out_);
     }
 
+    std::string scalar_tree(ir::Scalar::Ref s)
+    {
+        out_ = scalar(s) + "\n";
+        const auto subs = std::exchange(subs_, {});
+        for (const auto& q: subs) count(q);
+        for (size_t k = 0; k < subs.size(); k++) {
+            out_ += std::format("  @{}:\n", k + 1);
+            line(subs[k], 2);
+        }
+        return std::move(out_);
+    }
+
 private:
     const Names& n_;
     std::string out_;
@@ -855,6 +867,13 @@ std::string print(ir::Result::Ref r, const Names& n)
     if (!r) return "?\n";
     Printer p(n);
     return p.result(r);
+}
+
+std::string print(ir::Scalar::Ref s, const Names& n)
+{
+    if (!s) return "?\n";
+    Printer p(n);
+    return p.scalar_tree(s);
 }
 
 }   // namespace memoria::sql::l4

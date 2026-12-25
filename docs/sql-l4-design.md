@@ -1,6 +1,6 @@
 # L4: the logical algebra between the binder and the engines (M5)
 
-Status: draft 2026-12-24, decided under the standing instruction; Q1, Q2 decided by the user the same day. P0 measured, P1, P2 and P3 built the same day; P4 measured over budget (+35% or more) alone; the user approved on 2026-12-25 a fixed-layout Writ record (Logos's work) and one budget for P4 and P5 together (an estimated +2-3%); S1, S2 and S3 of that step built 2026-12-25; the record was declined by Logos's user the same day, and the user decided to go on with L4 alone and optimise after ("After S3"); S4 goes in parts: S4a (L4 the only representation), S4b (no `lift`), S4c with P7 (the binder without `exec.hpp`); P6 built 2026-12-24. Stage M5 of
+Status: draft 2026-12-24, decided under the standing instruction; Q1, Q2 decided by the user the same day. P0 measured, P1, P2 and P3 built the same day; P4 measured over budget (+35% or more) alone; the user approved on 2026-12-25 a fixed-layout Writ record (Logos's work) and one budget for P4 and P5 together (an estimated +2-3%); S1, S2 and S3 of that step built 2026-12-25; the record was declined by Logos's user the same day, and the user decided to go on with L4 alone and optimise after ("After S3"); S4 built the same day: S4a (L4 the only representation), S4b (no `lift`), S4c with P7 (the binder without `exec.hpp`, sql-exec above sql-analyze); P6 built 2026-12-24. Stage M5 of
 [sql-architecture-design.md](sql-architecture-design.md): "L4 between the binder and the row
 engine. Planning moves out of the binder into `sql-core`; the row engine plans L4 into its
 `Plan`. Datalog's front end lowers to the same L4." Exit: SQL and Datalog meet at L4; the binder
@@ -227,7 +227,7 @@ Cost: none; the law is off outside the tests (probes 44.19 / 125.51 / 511.68 / 8
 
 ### P3 as built (2026-12-24)
 
-`lib/analyze/row_planner.{hpp,cpp}`, the row engine's planner, has no binder in it. Its inputs
+`row_planner.{hpp,cpp}` (`lib/analyze` until S4c, then `lib/exec`), the row engine's planner, has no binder in it. Its inputs
 are plans and predicates:
 - `plan_block(st, units, conjuncts, width)` plans an inner join block. It covers what
   `from_clause` did after binding: each unit's access path (B-tree, GIN, a partitioned table's
@@ -526,9 +526,9 @@ What S3 has to settle, seen now:
 are set whole (`set_args`), never grown, as an L4 sequence is written once; `remap`, `regroup`,
 `resrf` and `rewin` build a node's new children and set them.
 
-`scripts/sql-binder-fields.sh BUILD_DIR [FILE...]` (`ctest -R sql.binder.fields`) compiles the
-binder's files with the fields private (`MEMORIA_SQL_PRIVATE_FIELDS`), no code made, and lists
-each field still named as FILE:LINE:COL. The same list drove the change. The planner and L4's
+`scripts/sql-binder-fields.sh` (gone at S4c: the binder does not see the fields' definitions)
+compiled the binder's files with the fields private, no code made, and listed each field still
+named as FILE:LINE:COL. The same list drove the change. The planner and L4's
 lowering, the row engine's own, read the fields.
 
 Probes (base, S1; M): insert 43.02, 43.02; point 115.29, 115.52; join3 476.46, 477.42; ddl
@@ -668,11 +668,32 @@ What the binder took of sql-exec (by symbols and types, 2026-12-25), a step a ro
 | 1, built | the vocabulary: `Fn`, `BK`, `PK`, `AggFn`, `WinFn`, `SrfKind`, `AggSpecT`, `WinSpecT`, `SrfCallT`, `JsonExprSpec` | sql-core (`core/vocab.hpp`): what an L4 document's numbers mean is L4's |
 | 2, built | the signatures of text search, JSON's sets, bit strings, `aclexplode`; the implicit casts | sql-core (`core/signatures.hpp`). Text search's list is `core/tsearch_signatures.inc`: sql-core takes its signatures, the row engine its functions too, so an index means one function in both |
 | 3, built | a user function's definition, the registry of C++ functions; `make_external`, `scan_pattern_of` | sql-catalog (`catalog/functions.hpp`) |
-| 4 | `eval` (constants checked or folded in `queries`, `placed`, `table_def`), `reg_in` | an interface of sql-core the row engine fills, as `AnalyzeOps` the other way |
-| 5 | `BExprP` and `PlanP` in what the binder returns | the binder returns L4 (a document and its environment); the session compiles it |
-| 6 | `row_planner`, `l4_row` | sql-exec, which goes above sql-analyze |
+| 4, built | `reg_in`, the value of a constant, the compiled expressions a partition tree keeps | `RowEngineOps` (`analyze/bound.hpp`), three functions the row engine fills. What evaluates went to sql-exec: `placed.cpp`, `index_keys.cpp`, `partition_srf_rows` |
+| 5, built | `BExprP` and `PlanP` in what the binder returned | the binder returns L4 (`SExpr`, `RExpr`, handles of its document); who runs it compiles it (`exec/compile.hpp`) |
+| 6, built | `row_planner`, `l4_row` | sql-exec, above sql-analyze |
 
-Each with `ctest -R sql.modules` and the suites; the order changes last.
+**As built (2026-12-25).** The order is types, front, catalog, core, analyze, exec, datalog,
+storage, session. `lib/analyze` includes nothing of `lib/exec`; `BExpr` and `Plan` are names
+without definitions there, so `scripts/sql-binder-fields.sh` and its test, which kept the binder
+from their fields, are gone.
+- `exec/compile.hpp` is the boundary: `compile`, the law L3 (run by each `compile` of a relation
+  while `Binder::check_l4`), the errors placed in a stored expression's source.
+- What is compiled of a document is kept by it as an object of the engine's
+  (`BindDoc::Compiled`): the binder asks only whether a node was compiled.
+- `AnalyzeOps` is gone: the row engine is above the catalog's texts and calls them.
+- JSON_TABLE's columns are scalars of L4 in the environment (`JsonTableSpecT<SExpr>`), compiled
+  with the plan; they were the row engine's in it.
+- The operations both representations have (keys, remapping, collations, immutability) are
+  `analyze/scalar_ops.hpp`, instantiated by each module for its own.
+- The laws of M3 that compare two bindings (Q2, Q4) compare their L4 texts (`l4_text`), not
+  the plans' fingerprints.
+- Checked: `sql.modules` by includes and by symbols; the suite's known failures alone (18, the
+  same differing units); the probes as at S4b (point 139.33, join3 553.54, view 267.19 M).
+  The plans of the build before step 6 and after it are the same (44 172 over the regression
+  inputs; the law saw 47 315 at S4b, when it ran at each binding: a query bound and not
+  compiled, a view's text or a dependency's, is not counted now).
+- `Session`, the interface the catalog's relations and the engines call, is the catalog's
+  (`catalog/session_calls.hpp`).
 
 ## 5. Questions decided
 

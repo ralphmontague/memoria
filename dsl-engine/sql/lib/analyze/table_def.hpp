@@ -44,7 +44,6 @@ std::string choose_name(std::string_view name1, std::string_view name2, std::str
 using namespace ddl_impl;
 
 Expected<void> storable(const std::string& col, SqlType type);
-Expected<bool> index_keys(StoreAccess& st, const Table& t, const Index& ix, const Row& row, Row& vals, TextPool& pool);
 Expected<void> check_reloptions(std::vector<std::pair<std::string, std::string>>& opts, char kind, bool names_only = false);
 Expected<void> keyable(const Table& t, const std::vector<int>& cols);
 void unqualify_checks(Table& t);

@@ -67,6 +67,7 @@ namespace memoria::sql {
 }   // namespace memoria::sql
 
 #include "../analyze/table_def.hpp"
+#include "../exec/compile.hpp"
 
 namespace memoria::sql {
 
@@ -419,13 +420,13 @@ Unexpected duplicate(const Storage* st, const Table& t, const UniqueKey& u, cons
 std::string failing_row(const Row& row);
 std::optional<std::pair<std::string_view, std::string_view>> domain_of_check(std::string_view n);
 Unexpected domain_violation(std::string_view domain, std::string_view constraint);
-Expected<void> rls_check_row(const Table& t, const Row& row, const Binder::Checks& checks, Ctx& ctx, size_t from = 0);
-Expected<void> view_check_row(const Row& row, const Binder::Checks& checks, Ctx& ctx);
+Expected<void> rls_check_row(const Table& t, const Row& row, const RowChecks& checks, Ctx& ctx, size_t from = 0);
+Expected<void> view_check_row(const Row& row, const RowChecks& checks, Ctx& ctx);
 Expected<void> no_partition(const Table& t, const Row& row, const PartNode* failed, Ctx& ctx);
-Expected<void> check_row(const Table& t, Row& row, const Binder::Checks& checks, Ctx& ctx);
+Expected<void> check_row(const Table& t, Row& row, const RowChecks& checks, Ctx& ctx);
 Expected<void> view_perm_needs(Storage& st, const TargetView& tv, PermNeed top,
                                std::vector<std::shared_ptr<std::vector<uint8_t>>> reads, std::vector<PermNeed>& out);
-Expected<void> view_checks(Binder& b, const TargetView& tv, Binder::Checks& out);
+Expected<void> view_checks(Binder& b, const TargetView& tv, RowChecks& out);
 RowSet key_set(const Table& t, const UniqueKey& u);
 std::vector<SqlType> types_of(const Table& t);
 }   // namespace session_impl
@@ -1552,7 +1553,7 @@ Expected<void> check_rows(Storage& st, const Table& t, size_t check, Ctx& ctx);
 Expected<std::string> view_text_rewritten(const std::string& sql, uint32_t base, const Binder::ViewText& vt, const std::string& new_col);
 Expected<BExprP> type_conversion(const Table& t, const Table& nt, const Stmt& s, Binder& b);
 Expected<Rows> alter_column_type(Storage& st, const Table& t, const Table& nt, const Stmt& s, const Rows& rows, const BExprP& conv,
-                                 const Binder::Checks& checks, Ctx& ctx);
+                                 const RowChecks& checks, Ctx& ctx);
 Expected<void> alter_constraint(Prepared& p, const std::string& key, Ctx& ctx);
 Expected<void> fk_rows_checked(Storage& st, const Table& t, const ForeignKey& fk, Ctx& ctx);
 Expected<void> fk_tree_alter(Storage& st, const std::string& key, const std::string& name,

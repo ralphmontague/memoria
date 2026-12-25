@@ -109,7 +109,7 @@ never names a symbol defined above it, so `scripts/sql-modules.py` passes.
 |---|---|---|---|
 | `poll_statement_interrupt` | `sql-types` (regex) | `sql-exec` (`exec.cpp`) | a regex's long match polls the statement (`Ctx`) |
 | `tsearch::type_ops`, `varbit::type_ops` | `sql-types` | `sql-exec` (`pg_tsearch.cpp`, `pg_varbit.cpp`) | the ports of tsvector, tsquery and bit strings are one translation unit each with their SQL functions, which take the statement |
-| `analyze_ops` (`AnalyzeOps`) | `sql-exec` | `sql-analyze` (`catalog_relations.cpp`) | the catalog functions the row engine calls whose texts and trees bind expressions: `pg_get_indexdef`'s, `pg_get_viewdef`'s, `pg_get_triggerdef`'s, `pg_get_constraintdef`'s, a comment's, a relation's reference by OID or key, a partition tree and its texts, `pg_partition_tree`, the signature of a function, a view's updatability. They go when the catalog keeps the trees resolved (M3) or the engine is above the binder (M5) |
+| `row_engine` (`RowEngineOps`) | `sql-analyze` (`bound.hpp`) | `sql-exec` (`compile.cpp`) | what PostgreSQL evaluates at parse analysis (a reg type's literal, a domain's constant), the compiled expressions a partition tree keeps. Since 2026-12-25 (M5, S4c); `analyze_ops`, the other way, went when sql-exec came above sql-analyze |
 
 Each one is an indirect call where there was a direct one. None of them is on
 a row's path, except the ported types' compare and hash.

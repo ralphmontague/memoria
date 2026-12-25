@@ -400,9 +400,7 @@ Expected<SExpr> Binder::expr_body(ExprRef e, Scope& s)
                     if ((t->id == TypeId::regclass || t->id == TypeId::regconfig || t->id == TypeId::regdictionary) && a->get_kind() == BK::constant
                         && !a->get_val().null && !view_depth_) {
                         if (auto it = literal_pos_.find(node_id(a)); it != literal_pos_.end()) {
-                            std::vector<Value> none;
-                            Ctx c{&st_, pool_, none, {}, {}, {}};
-                            auto v = reg_in(Value::of_text(TypeId::text, a->get_val().s), t->id, c);
+                            auto v = row_engine.reg_in(st_, pool_, a->get_val().s, t->id);
                             if (!v) return Unexpected(with_position(std::move(v.error()), it->second.second));
                         }
                     }

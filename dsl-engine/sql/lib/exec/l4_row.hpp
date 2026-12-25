@@ -18,7 +18,8 @@
 
 #pragma once
 
-#include "../exec/exec.hpp"
+#include "../analyze/row_env.hpp"
+#include "exec.hpp"
 #include "row_planner.hpp"
 #include "../ir/l4_ir.hpp"
 
@@ -32,28 +33,6 @@
 
 
 namespace memoria::sql {
-
-// What an L4 document names outside itself, by index (lib/ir/l4.logos): its literals'
-// values and the resolved objects the row engine runs.
-struct RowEnv {
-    std::vector<Value> values;
-    std::vector<std::shared_ptr<Table>> tables;
-    std::vector<FunctionP> functions;
-    std::vector<std::shared_ptr<const External>> externals;
-    std::vector<std::shared_ptr<const JsonExprSpec>> jspecs;
-    std::vector<std::shared_ptr<const JsonTableSpec>> jtables;
-    std::vector<std::shared_ptr<const GinRead>> gins;
-    std::vector<std::shared_ptr<const PartRead>> parts;
-    // The store the planner reads (tables' sizes, indexes): lowering an unplanned join.
-    StoreAccess* st{};
-    // Datalog's relations (a Get's `dl`), and which plan of a rule a lowering makes (P6).
-    std::vector<Relation*> relations;
-    DlMode dl;
-
-    // The printer's names of them (l4::Names).
-    std::string value_text(uint32_t v) const;
-    std::string table_name(uint32_t t) const;
-};
 
 // Nodes of a document lowered to the row engine's, each once: a node lowered again is the same
 // plan or expression (what refers to it shares it). The document and `env` outlive it.
@@ -79,11 +58,5 @@ Expected<PlanP> lower(const logos::writ::WritCtr& doc, const RowEnv& env);
 // The first field two plans differ in, with its path ("" when none): every field of every
 // node and expression, an object by its identity, a value by its bytes.
 std::string plan_diff(const Plan& a, const Plan& b);
-
-// The document verified (l4::verify).
-Expected<void> verify_l4(const logos::writ::WritCtr& doc);
-
-// The document's text (l4::print), its environment's names.
-std::string l4_text(const logos::writ::WritCtr& doc, const RowEnv& env);
 
 }   // namespace memoria::sql

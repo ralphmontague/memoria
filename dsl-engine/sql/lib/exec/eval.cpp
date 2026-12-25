@@ -17,7 +17,7 @@
 // widths' overflow, and subqueries evaluated per frame of correlation, cached
 // by the frame's values.
 
-#include "exec.hpp"
+#include "compile.hpp"
 #include "external_sort.hpp"
 #include "../types/formatting.hpp"
 #include "pg_regex.hpp"
@@ -73,7 +73,7 @@ namespace {
 // S6b2: a domain CHECK's error placed in its source (by sql-analyze), off the value's path.
 [[gnu::noinline, gnu::cold]] Error domain_check_failed(Error err, const BExpr& call, size_t i, const Value& v, Ctx& ctx)
 {
-    return analyze_ops.domain_check_error ? analyze_ops.domain_check_error(std::move(err), call, i, v, ctx) : std::move(err);
+    return domain_check_error(std::move(err), call, i, v, ctx);
 }
 
 // G3b, H-R3: Fn::domain_check's value (S6b2: out of eval's body, its errors placed).
@@ -836,7 +836,7 @@ uint32_t find_procedure(StoreAccess& st, std::string_view schema, std::string_vi
             }
         }
         for (const auto& f: st.catalog().functions(sc, name)) {
-            if (std::ranges::equal(analyze_ops.fn_signature_oids(st, *f), args)) return st.catalog().pg_oid(f->oid);
+            if (std::ranges::equal(fn_signature_oids(st, *f), args)) return st.catalog().pg_oid(f->oid);
         }
     }
     return 0;
@@ -854,7 +854,7 @@ std::string procedure_out(uint32_t oid, StoreAccess& st)
     }
     auto f = st.catalog().function_of_pg_oid(oid);
     if (!f) return {};
-    const auto args = analyze_ops.fn_signature_oids(st, *f);
+    const auto args = fn_signature_oids(st, *f);
     std::string r = find_procedure(st, {}, f->name, args) == oid ? sql_ident(f->name)
                                                                   : sql_ident(st.catalog().schema_name(f->schema)) + "." + sql_ident(f->name);
     r += '(';
@@ -872,7 +872,7 @@ std::string reg_out(TypeId t, uint32_t oid, StoreAccess& st)
 {
     switch (t) {
         case TypeId::regclass:
-            if (const auto* found = analyze_ops.relation_ref(st, oid)) {
+            if (const auto* found = relation_ref(st, oid)) {
                 const auto& r = *found;
                 // Qualified when the search path would not find it by its name.
                 const auto schema = st.catalog().schema_name(r.schema);
@@ -947,7 +947,7 @@ Expected<Value> reg_in(const Value& v, TypeId t, Ctx& ctx)
             }
             const auto key = parts.size() == 2 ? st.catalog().resolve(parts[0], parts[1]) : st.catalog().resolve({}, parts[0]);
             if (!key.empty()) {
-                if (const auto* r = analyze_ops.relation_ref_by_key(st, key)) return made(uint32_t(r->oid));
+                if (const auto* r = relation_ref_by_key(st, key)) return made(uint32_t(r->oid));
             }
             // A unique key's index has no object of its own yet (P-d): by its
             // name in the named schema, or in the search path's order.
@@ -962,7 +962,7 @@ Expected<Value> reg_in(const Value& v, TypeId t, Ctx& ctx)
                 }
             }
             for (uint64_t sc: schemas) {
-                if (const auto* r = analyze_ops.relation_ref_by_key(st, rel_key(sc, parts.back()))) return made(uint32_t(r->oid));
+                if (const auto* r = relation_ref_by_key(st, rel_key(sc, parts.back()))) return made(uint32_t(r->oid));
             }
             return sql_error("42P01", std::format("relation \"{}\" does not exist", text));
         }
@@ -1889,7 +1889,7 @@ Expected<Value> satisfies_hash_partition(const BExpr& e, const Value& parent, Ro
     if (r.i >= m.i) return value_error("remainder for hash partition must be less than modulus");
     auto rid = ctx.st->catalog().rid_of_pg_oid(uint32_t(parent.i));
     std::shared_ptr<const PartTree> tree;
-    if (rid) { LOGOS_TRY(tree, analyze_ops.partition_tree(*ctx.st, *rid)); }
+    if (rid) { LOGOS_TRY(tree, partition_tree(*ctx.st, *rid)); }
     const PartNode* node = nullptr;
     if (tree) {
         if (auto it = tree->nodes.find(*rid); it != tree->nodes.end()) node = it->second;
@@ -2234,7 +2234,7 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
             if (o.null) return Value::null_of(e.type.id);
             auto rid = ctx.st->catalog().rid_of_pg_oid(uint32_t(o.i));
             if (!rid) return Value::null_of(e.type.id);
-            LOGOS_TRY(auto tree, analyze_ops.partition_tree(*ctx.st, *rid));
+            LOGOS_TRY(auto tree, partition_tree(*ctx.st, *rid));
             if (!tree) return Value::null_of(e.type.id);
             if (op.i == 2) return reg_in(Value::of_int(TypeId::oid, int64_t(ctx.st->catalog().pg_oid(tree->root->oid))), TypeId::regclass, ctx);
             if (op.i == 3) {   // tableoid: the row's leaf partition
@@ -2249,9 +2249,9 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
             if (op.i == 0) {
                 auto n = tree->nodes.find(*rid);
                 if (n == tree->nodes.end()) return Value::null_of(e.type.id);
-                return Value::of_text(TypeId::text, ctx.pool.keep(analyze_ops.partition_key_text(*n->second)));
+                return Value::of_text(TypeId::text, ctx.pool.keep(partition_key_text(*n->second)));
             }
-            auto t = analyze_ops.partition_constraint_text(*ctx.st, *tree, *rid);
+            auto t = partition_constraint_text(*ctx.st, *tree, *rid);
             if (!t) return Value::null_of(e.type.id);
             return Value::of_text(TypeId::text, ctx.pool.keep(*t));
         }
@@ -3241,7 +3241,7 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
             auto& st = *ctx.st;
             auto q = st.catalog().sequence_of_pg_oid(uint32_t(a.i));
             if (!q) {
-                if (const auto* r = analyze_ops.relation_ref(st, uint64_t(a.i))) {
+                if (const auto* r = relation_ref(st, uint64_t(a.i))) {
                     return sql_error("42809", std::format("\"{}\" is not a sequence", r->name));
                 }
                 return sql_error("XX000", std::format("could not open relation with OID {}", uint32_t(a.i)));
@@ -3501,19 +3501,19 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
                 }
             }
             if (which == 1) classoid = 1259;
-            auto d = analyze_ops.description_of(*ctx.st, b.i, classoid, subid, which == 2);
+            auto d = description_of(*ctx.st, b.i, classoid, subid, which == 2);
             if (!d) return Value::null_of(TypeId::text);
             return Value::of_text(TypeId::text, ctx.pool.keep(std::move(*d)));
         }
         case Fn::pg_get_indexdef: {
             if (!ctx.st) return sql_error("0A000", "no catalog here");
-            auto d = analyze_ops.index_definition(*ctx.st, uint64_t(a.i), n > 1 ? int(b.i) : 0);
+            auto d = index_definition(*ctx.st, uint64_t(a.i), n > 1 ? int(b.i) : 0);
             if (!d) return Value::null_of(TypeId::text);
             return Value::of_text(TypeId::text, ctx.pool.keep(std::move(*d)));
         }
         case Fn::get_viewdef: {
             if (!ctx.st) return sql_error("0A000", "no catalog here");
-            auto d = analyze_ops.view_definition_of(*ctx.st, uint64_t(a.i), n > 1 && !b.null && b.b);
+            auto d = view_definition_of(*ctx.st, uint64_t(a.i), n > 1 && !b.null && b.b);
             if (!d) return Value::null_of(TypeId::text);
             return Value::of_text(TypeId::text, ctx.pool.keep(std::move(*d)));
         }
@@ -3537,23 +3537,23 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
             if (!ctx.st) return sql_error("0A000", "no catalog here");
             // Visible: the first schema of the search path with a relation of
             // its name is its own (a key's index has no object a name resolves to).
-            const auto* r = analyze_ops.relation_ref(*ctx.st, uint64_t(a.i));
+            const auto* r = relation_ref(*ctx.st, uint64_t(a.i));
             if (!r) return Value::null_of(TypeId::boolean);
             for (uint64_t s: ctx.st->catalog().search_schema_oids()) {
-                if (analyze_ops.relation_ref_by_key(*ctx.st, rel_key(s, r->name))) return Value::of_bool(s == r->schema);
+                if (relation_ref_by_key(*ctx.st, rel_key(s, r->name))) return Value::of_bool(s == r->schema);
             }
             return Value::of_bool(false);
         }
         case Fn::relation_is_updatable:
         case Fn::column_is_updatable: {   // P1a: PostgreSQL's relation_is_updatable
             if (!ctx.st) return sql_error("0A000", "no catalog here");
-            const auto* r = analyze_ops.relation_ref(*ctx.st, uint64_t(a.i));
+            const auto* r = relation_ref(*ctx.st, uint64_t(a.i));
             const bool col = e.fn == Fn::column_is_updatable;
             if (!r) return col ? Value::of_bool(false) : Value::of_int(TypeId::int4, 0);
             const bool triggers = av[col ? 2 : 1].b;
-            if (!col) return Value::of_int(TypeId::int4, analyze_ops.relation_updatable_events(*ctx.st, rel_key(r->schema, r->name), triggers, nullptr));
+            if (!col) return Value::of_int(TypeId::int4, relation_updatable_events(*ctx.st, rel_key(r->schema, r->name), triggers, nullptr));
             const std::vector<int> cols{int(b.i) - 1};
-            const int ev = analyze_ops.relation_updatable_events(*ctx.st, rel_key(r->schema, r->name), triggers, &cols);
+            const int ev = relation_updatable_events(*ctx.st, rel_key(r->schema, r->name), triggers, &cols);
             return Value::of_bool((ev & (8 | 4)) == (8 | 4));
         }
         case Fn::is_other_temp_schema: {
@@ -3572,7 +3572,7 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
             const bool pretty = n > 1 && !b.null && b.b;
             for (const auto& t: ctx.st->catalog().contents().tables) {
                 for (const auto& tr: t->triggers) {
-                    if (tr.oid == *rid) return Value::of_text(TypeId::text, ctx.pool.keep(analyze_ops.trigger_def(*ctx.st, *t, tr, pretty)));
+                    if (tr.oid == *rid) return Value::of_text(TypeId::text, ctx.pool.keep(trigger_def(*ctx.st, *t, tr, pretty)));
                 }
             }
             for (const auto* v: ctx.st->catalog().contents().views) {
@@ -3582,14 +3582,14 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
                     t.name = v->name;
                     t.schema = v->schema;
                     t.oid = v->oid;
-                    return Value::of_text(TypeId::text, ctx.pool.keep(analyze_ops.trigger_def(*ctx.st, t, tr, pretty)));
+                    return Value::of_text(TypeId::text, ctx.pool.keep(trigger_def(*ctx.st, t, tr, pretty)));
                 }
             }
             return Value::null_of(TypeId::text);
         }
         case Fn::pg_get_constraintdef: {
             if (!ctx.st) return sql_error("0A000", "no catalog here");
-            auto d = analyze_ops.constraint_definition(*ctx.st, uint64_t(a.i));
+            auto d = constraint_definition(*ctx.st, uint64_t(a.i));
             if (!d) return Value::null_of(TypeId::text);
             // pretty (psql's \d): a CHECK's expression without the parentheses
             // around its whole (pg_get_constraintdef's PRETTYFLAG_PAREN).
@@ -3680,7 +3680,7 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
             if (!ctx.st) return Value::null_of(TypeId::text);
             auto f = ctx.st->catalog().function_of_pg_oid(uint32_t(a.i));
             if (!f) return Value::null_of(TypeId::text);
-            const auto body = analyze_ops.ruled_function_sqlbody(*ctx.st, *f);
+            const auto body = ruled_function_sqlbody(*ctx.st, *f);
             return Value::of_text(TypeId::text,
                                   ctx.pool.keep(function_definition(*f, ctx.st->catalog().schema_name(f->schema), body ? &*body : nullptr)));
         }
@@ -3688,7 +3688,7 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
             if (!ctx.st) return Value::null_of(TypeId::text);
             auto f = ctx.st->catalog().function_of_pg_oid(uint32_t(a.i));
             if (!f || (f->body_kind != 'r' && f->body_kind != 'a')) return Value::null_of(TypeId::text);
-            return Value::of_text(TypeId::text, ctx.pool.keep(analyze_ops.ruled_function_sqlbody(*ctx.st, *f).value_or(function_sqlbody(*f))));
+            return Value::of_text(TypeId::text, ctx.pool.keep(ruled_function_sqlbody(*ctx.st, *f).value_or(function_sqlbody(*f))));
         }
         case Fn::function_result: {
             if (ctx.st) {
@@ -4298,7 +4298,7 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
             if (a.type == TypeId::oid) {
                 // By OID, PostgreSQL's: NULL for no relation; a view has no storage,
                 // nor a key's index that is the table's own order (T-f).
-                if (const auto* found = analyze_ops.relation_ref(*ctx.st, uint64_t(a.i))) {
+                if (const auto* found = relation_ref(*ctx.st, uint64_t(a.i))) {
                     const auto& r = *found;
                     const auto key = r.kind == 'v' ? std::string() : ctx.st->catalog().resolve(ctx.st->catalog().schema_name(r.schema), r.name);
                     if (key.empty()) return Value::of_int(TypeId::int8, 0);
@@ -4581,7 +4581,7 @@ Expected<std::vector<std::vector<Value>>> aclexplode_rows(const Value& acl, Ctx&
 
 bool function_on_path(StoreAccess& st, const Function& f)
 {
-    return find_procedure(st, {}, f.name, analyze_ops.fn_signature_oids(st, f)) == st.catalog().pg_oid(f.oid);
+    return find_procedure(st, {}, f.name, fn_signature_oids(st, f)) == st.catalog().pg_oid(f.oid);
 }
 
 }  // namespace memoria::sql

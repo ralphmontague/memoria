@@ -16,7 +16,8 @@
 // binder chose them before M5 (from.cpp's from_clause and from_item), unchanged.
 
 #include "row_planner.hpp"
-#include "internal.hpp"
+#include "../analyze/internal.hpp"
+#include "gin.hpp"
 
 namespace memoria::sql {
 

@@ -183,7 +183,7 @@ bool Binder::function_writes(const Function& f, int depth) const
     return function_may_write(st_, f, depth);
 }
 
-Expected<BExprP> Binder::bind_call(ExprRef e)
+Expected<SExpr> Binder::bind_call(ExprRef e)
 {
     const auto in = doc_.scope(st_);
     Scope s;
@@ -212,7 +212,7 @@ Expected<BExprP> Binder::bind_call(ExprRef e)
                                      schema.empty() ? "There is no procedure of that name." : "", "");
     }();
     if (!r) return Unexpected(with_position(std::move(r.error()), uint32_t(e.pos())));
-    return compile(std::move(*r));
+    return std::move(*r);
 }
 
 Expected<SExpr> Binder::user_func(ExprRef e, Scope& s, bool proc_call, Error* builtin)
@@ -1635,9 +1635,7 @@ Expected<SExpr> Binder::builtin_func(ExprRef e, Scope& s)
             }
             if (a0->get_kind() == BK::constant && !a0->get_val().null && (a0->get_type().id == TypeId::unknown || is_string(a0->get_type().id))) {
                 need_literal_schema(a0);   // H-R5
-                std::vector<Value> none;
-                Ctx c{&st_, pool_, none, {}, {}, {}};
-                auto v = reg_in(Value::of_text(TypeId::text, a0->get_val().s), TypeId::regclass, c);
+                auto v = row_engine.reg_in(st_, pool_, a0->get_val().s, TypeId::regclass);
                 if (!v) {
                     if (auto it = literal_pos_.find(node_id(a0)); it != literal_pos_.end() && !view_depth_) {
                         return Unexpected(with_position(std::move(v.error()), it->second.second));

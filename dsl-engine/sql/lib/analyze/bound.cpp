@@ -431,16 +431,7 @@ SExpr clone(const SExpr& e)
     return SExpr(d, raw_of(m.borrow()));
 }
 
-Expected<std::vector<BExprP>> compile(const std::vector<SExpr>& es)
-{
-    std::vector<BExprP> r;
-    r.reserve(es.size());
-    for (const auto& e: es) {
-        LOGOS_TRY(auto x, compile(e));
-        r.push_back(std::move(x));
-    }
-    return r;
-}
+RowEngineOps row_engine;
 
 // ---- relations
 
@@ -616,7 +607,7 @@ void RExpr::set_pred(const SExpr& x) noexcept
 
 // ---- the document
 
-BindDoc::BindDoc(StoreAccess& st): doc_(must(lw::make_pooled_doc(4096))), lowering_(env_)
+BindDoc::BindDoc(StoreAccess& st): doc_(must(lw::make_pooled_doc(4096)))
 {
     env_.st = &st;
 }
@@ -642,52 +633,30 @@ void BindDoc::set_marks(const RExpr& p, ColMarks m)
     marks_.erase(p.raw());
 }
 
-// The marks of the scans not compiled yet written for what is compiled now.
-template <class R> R BindDoc::with_marks(auto&& lower)
+void BindDoc::write_marks()
 {
-    if (marks_.empty()) return lower();
     for (const auto& [id, m]: marks_) {
-        // (One lowered already: this is inside another compile, whose planner bound an
+        // (One compiled already: this is inside another compile, whose planner bound an
         // expression, a partition key's.)
-        if (!lowering_.lowered(id)) must(own<AnyRel>(m.first).set_used(std::span<const uint8_t>(*m.second)));
+        if (!compiled(id)) must(own<AnyRel>(m.first).set_used(std::span<const uint8_t>(*m.second)));
     }
-    auto r = lower();
-    std::erase_if(marks_, [&](const auto& m) { return lowering_.lowered(m.first); });
-    return r;
 }
 
-Expected<BExprP> BindDoc::compile(const SExpr& e)
+void BindDoc::forget_marks()
 {
-    return with_marks<Expected<BExprP>>([&] { return lowering_.scalar(e.ref()); });
+    std::erase_if(marks_, [&](const auto& m) { return compiled(m.first); });
 }
 
-Expected<PlanP> BindDoc::compile(const RExpr& p)
-{
-    return with_marks<Expected<PlanP>>([&] { return lowering_.rel(p.ref()); });
-}
+std::string BindDoc::text(const RExpr& r) const { return r ? l4::print(r.ref(), l4_names(env_)) : std::string(); }
+std::string BindDoc::text(const SExpr& e) const { return e ? l4::print(e.ref(), l4_names(env_)) : std::string(); }
 
-std::unordered_map<const BExpr*, const void*> BindDoc::origins() const
-{
-    std::unordered_map<const BExpr*, const void*> r;
-    lowering_.each_scalar([&](const void* id, const BExprP& e) { r.emplace(e.get(), id); });
-    return r;
-}
-
-Expected<void> BindDoc::check(const RExpr& r, const Plan& p) const
+Expected<lw::WritCtr> BindDoc::copy_of(const RExpr& r)
 {
     LOGOS_TRY(auto copy, lw::WritCtr::make(1024));
     LOGOS_TRY(auto root, l4ir::Result::make(copy));
     LOGOS_TRY_VOID(root.set_body(typed(r)));   // (another document's: its deep copy)
     copy.set_root(root.idl_map_.to_anyval());
-    if (auto v = verify_l4(copy); !v) {
-        return sql_error("XX000", std::format("M5 L3: the query's L4 does not verify: {}\n{}", sql_message(v.error()), l4_text(copy, env_)));
-    }
-    auto again = lower(copy, env_);
-    if (!again) return sql_error("XX000", std::format("M5 L3: {}\n{}", sql_message(again.error()), l4_text(copy, env_)));
-    if (auto d = plan_diff(p, **again); !d.empty()) {
-        return sql_error("XX000", std::format("M5 L3: a copy's plan differs at {}\n{}", d, l4_text(copy, env_)));
-    }
-    return {};
+    return copy;
 }
 
 // ---- the makers (relation.hpp)

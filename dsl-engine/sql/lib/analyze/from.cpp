@@ -867,8 +867,7 @@ Expected<RExpr> Binder::relation_body(RangeRef t, Scope& s)
                 const int work = -1000000 - int(snapshots.size());
                 auto w = make::worktable(work, plan->get_types(), plan->get_names(), plan->get_cols_used());
                 plan->set_cols_used(nullptr);
-                LOGOS_TRY(auto read, compile(std::move(plan)));
-                snapshots.emplace_back(work, std::move(read));
+                snapshots.emplace_back(work, std::move(plan));
                 plan = std::move(w);
             }
         }
@@ -944,25 +943,6 @@ Expected<RExpr> Binder::relation_body(RangeRef t, Scope& s)
 namespace binder_impl {
 
 
-template <ScalarHandle E> E and_all(const std::vector<E>& cs)
-{
-    E r;
-    for (const auto& c: cs) {
-        if (!r) {
-            r = c;
-            continue;
-        }
-        auto a = new_scalar_like(r, BK::call, SqlType{TypeId::boolean});
-        a->set_fn(Fn::and_);
-        a->set_args({r, c});
-        derive_coll(*a);
-        set_key(*a);
-        r = std::move(a);
-    }
-    return r;
-}
-template BExprP and_all(const std::vector<BExprP>&);
-template SExpr and_all(const std::vector<SExpr>&);
 }   // namespace binder_impl
 
 // A FROM item: units and conjuncts for the inner joins (flatten), one plan for

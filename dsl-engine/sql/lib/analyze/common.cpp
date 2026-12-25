@@ -98,20 +98,6 @@ SExpr colref(int slot, SqlType t, std::string name)
     return e;
 }
 
-template <class N> CollState coll_state(const N& e)
-{
-    switch (e.get_coll_how()) {
-        case CollExplicit: return {e.get_type().coll, CollExplicit, 0, e.get_coll_pos(), 0};
-        case CollConflict: return {e.get_coll_a(), CollConflict, e.get_coll_b(), e.get_coll_pos(), e.get_coll_pos2()};
-        case CollClash: return {e.get_coll_a(), CollClash, e.get_coll_b(), e.get_coll_pos(), e.get_coll_pos2()};
-        default: break;
-    }
-    if (collatable(e.get_type()) && e.get_type().id != TypeId::unknown) return {e.get_type().coll, CollImplicit, 0, e.get_coll_pos(), 0};
-    return {};
-}
-template CollState coll_state(const BExpr&);
-template CollState coll_state(const SNode&);
-
 void coll_merge(CollState& ctx, CollState st)
 {
     if (ctx.how == CollClash) return;
@@ -135,48 +121,6 @@ void coll_merge(CollState& ctx, CollState st)
     }
 }
 
-// The node's collations from its inputs (a leaf's are its type's); true: changed.
-template <class N> bool derive_coll(N& e)
-{
-    if (e.get_coll_set()) return false;
-    switch (e.get_kind()) {
-        case BK::constant: case BK::column: case BK::outer: case BK::param: case BK::agg: case BK::window:
-        case BK::srf: case BK::exists: case BK::scalar_sub: case BK::array_sub: case BK::dl:
-            return false;
-        default: break;
-    }
-    CollState loc;
-    for (const auto& a: e.get_args()) {
-        if (a) coll_merge(loc, coll_state(*a));
-    }
-    if (e.get_lhs()) coll_merge(loc, coll_state(*e.get_lhs()));
-    // A row value's items (in_sub's) are compared each with its own column: not merged.
-    if (e.get_else()) coll_merge(loc, coll_state(*e.get_else()));
-    const auto before = std::tuple(e.get_coll(), e.get_type().coll, e.get_coll_how(), e.get_coll_a(), e.get_coll_b());
-    e.set_coll(loc.how == CollConflict ? CollIndeterminate : loc.coll);
-    e.set_coll_ab(0, 0);
-    e.set_coll_how(0);
-    if (loc.how == CollClash || loc.how == CollConflict) {
-        e.set_coll_ab(loc.coll, loc.coll2);
-        e.set_coll_pos(loc.pos);
-        e.set_coll_pos2(loc.pos2);
-    }
-    else if (loc.how == CollExplicit) {
-        e.set_coll_pos(loc.pos);
-    }
-    if (collatable(e.get_type())) {
-        if (loc.how != 0) {
-            e.set_type_coll(loc.how == CollConflict ? CollIndeterminate : loc.coll);
-            e.set_coll_how(loc.how == CollImplicit ? 0 : loc.how);
-        }
-    }
-    else if (loc.how == CollClash) {
-        e.set_coll_how(CollClash);
-    }
-    return before != std::tuple(e.get_coll(), e.get_type().coll, e.get_coll_how(), e.get_coll_a(), e.get_coll_b());
-}
-template bool derive_coll(BExpr&);
-template bool derive_coll(SNode&);
 
 // G15: a sort's or a group's key of an indeterminate collation fails where
 // it is written (PostgreSQL's TargetEntry case of assign_collations_walker).

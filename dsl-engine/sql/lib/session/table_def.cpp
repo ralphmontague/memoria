@@ -139,7 +139,7 @@ Unexpected domain_violation(std::string_view domain, std::string_view constraint
 
 // G16: row security's checks of `checks` (PostgreSQL's WithCheckOptions:
 // before the constraints; NULL fails).
-Expected<void> rls_check_row(const Table& t, const Row& row, const Binder::Checks& checks, Ctx& ctx, size_t from)
+Expected<void> rls_check_row(const Table& t, const Row& row, const RowChecks& checks, Ctx& ctx, size_t from)
 {
     for (size_t k = from; k < checks.size(); k++) {
         const auto& [name, e] = checks[k];
@@ -158,7 +158,7 @@ Expected<void> rls_check_row(const Table& t, const Row& row, const Binder::Check
 
 // P1a: the views' WITH CHECK OPTION ("\x06" and the view's name, the
 // innermost first; PostgreSQL's WCO_VIEW_CHECK: NULL fails).
-Expected<void> view_check_row(const Row& row, const Binder::Checks& checks, Ctx& ctx)
+Expected<void> view_check_row(const Row& row, const RowChecks& checks, Ctx& ctx)
 {
     for (const auto& [name, e]: checks) {
         if (!name.starts_with('\x06')) continue;
@@ -229,7 +229,7 @@ Expected<void> partition_constraint_row(const Table& t, const Row& row, Ctx& ctx
     if (c == t.checks.end() || !c->expr) return e;
     return placed_in_source(std::move(e), *ctx.st, c->expr, row, ctx,
                             std::format("check constraint \"{}\" of relation \"{}\"", name, t.name),
-                            [&](Binder& b, ExprRef x) { return b.bind_table_check(t, x); });
+                            [&](Binder& b, ExprRef x) { return compile(b.bind_table_check(t, x)); });
 }
 
 [[gnu::noinline, gnu::cold]] static Error generated_error(Error e, const Table& t, size_t col, const Row& row, Ctx& ctx)
@@ -251,7 +251,7 @@ Expected<void> partition_constraint_row(const Table& t, const Row& row, Ctx& ctx
 // and the partition constraint's row is the root's, the leaf's NOT NULLs'
 // and CHECKs' the leaf's (a tree of one order: the row itself, no cost).
 template <bool Ordered>
-Expected<void> partition_check_row_of(const Table& t, const Row& row, const Binder::Checks& checks, Ctx& ctx, size_t at, const PartTree* tree)
+Expected<void> partition_check_row_of(const Table& t, const Row& row, const RowChecks& checks, Ctx& ctx, size_t at, const PartTree* tree)
 {
     Row in_root;
     const Row& rr = Ordered ? rel_row(*tree, t.oid, tree->root->oid, row, in_root) : row;
@@ -299,7 +299,7 @@ Expected<void> partition_check_row_of(const Table& t, const Row& row, const Bind
     return {};
 }
 
-Expected<void> partition_check_row(const Table& t, const Row& row, const Binder::Checks& checks, Ctx& ctx, size_t at)
+Expected<void> partition_check_row(const Table& t, const Row& row, const RowChecks& checks, Ctx& ctx, size_t at)
 {
     LOGOS_TRY(auto tree, partition_tree(*ctx.st, t.oid));
     if (!tree) return {};
@@ -308,7 +308,7 @@ Expected<void> partition_check_row(const Table& t, const Row& row, const Binder:
 }
 
 // G3b: the columns' domains' constraints of `checks` from `at` (S6b2: an error placed).
-[[gnu::noinline]] static Expected<void> domain_check_row(const Table& t, const Row& row, const Binder::Checks& checks, Ctx& ctx, size_t at)
+[[gnu::noinline]] static Expected<void> domain_check_row(const Table& t, const Row& row, const RowChecks& checks, Ctx& ctx, size_t at)
 {
     for (size_t k = at; k < checks.size(); k++) {
         const auto& [name, e] = checks[k];
@@ -322,7 +322,7 @@ Expected<void> partition_check_row(const Table& t, const Row& row, const Binder:
     return {};
 }
 
-Expected<void> check_row(const Table& t, Row& row, const Binder::Checks& checks, Ctx& ctx)
+Expected<void> check_row(const Table& t, Row& row, const RowChecks& checks, Ctx& ctx)
 {
     // G4: the generated columns' values (first in `checks`), in the columns' order.
     size_t at = 0;
@@ -420,7 +420,7 @@ Expected<void> view_perm_needs(Storage& st, const TargetView& tv, PermNeed top,
 // P1a: a target view's WITH CHECK OPTIONs appended to `out` (PostgreSQL's
 // rewriteTargetView: a level checked when it has the option or the level
 // above checked CASCADED; the innermost first).
-Expected<void> view_checks(Binder& b, const TargetView& tv, Binder::Checks& out)
+Expected<void> view_checks(Binder& b, const TargetView& tv, RowChecks& out)
 {
     std::vector<SExpr> qs;
     bool any = false;
@@ -429,7 +429,7 @@ Expected<void> view_checks(Binder& b, const TargetView& tv, Binder::Checks& out)
     }
     if (!any) return {};
     LOGOS_TRY(qs, b.target_view_quals());
-    Binder::Checks wcos;
+    RowChecks wcos;
     bool parent_cascaded = false;
     for (size_t l = 0; l < tv.levels.size(); l++) {
         const View& v = *tv.levels[l].view;

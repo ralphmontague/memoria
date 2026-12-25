@@ -1089,7 +1089,7 @@ Expected<void> fk_check_parent_of(Storage& st, const Table& parent, const Rows& 
                 }
             }
             auto cnew = std::make_shared<Rows>(types_of(*child));
-            LOGOS_TRY(auto checks, binder.bind_checks(*child));
+            LOGOS_TRY(auto checks, compile(binder.bind_checks(*child)));
             Rows kept(types_of(*child));   // the rows BEFORE ROW triggers let change
             std::vector<int64_t> kept_ids;
             for (size_t i = 0; i < ids.size(); i++) {

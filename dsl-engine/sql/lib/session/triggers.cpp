@@ -2457,7 +2457,7 @@ Expected<void> run_call(Prepared& p, Ctx& ctx)
     auto& st = *p.engine->st;
     const UtilRef s(*p.stmt);   // B5a
     Binder b(st, p.plan_pool, p.param_types);
-    LOGOS_TRY(auto c, b.bind_call(*s.call()));
+    LOGOS_TRY(auto c, compile(b.bind_call(*s.call())));
     // F6: a procedure may COMMIT when the CALL is outside a transaction block,
     // the client's or a nonatomic procedure's (PostgreSQL's ExecuteCallStmt).
     auto& e = *p.engine;
