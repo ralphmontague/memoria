@@ -1,8 +1,12 @@
 # Incremental queries: DBSP as a rewrite of L4 (M6, part 1)
 
-Status: draft 2026-12-25, for the user's review; nothing built. The first part of stage M6 of
-[sql-architecture-design.md](sql-architecture-design.md) (A7, principle 4); the columnar
-engine and the federator get documents of their own. It replaces I3 of
+Status: draft 2026-12-25; second in M6. The user decided the same day that Datalog comes first
+([datalog-reasoning-design.md](datalog-reasoning-design.md)) and that SQL follows, with
+streaming extensions (queues, channels). This document is to be written again then. Kept of it:
+the surface (`WITH (incremental = true)`) and the view following at each statement's end, both
+decided by the user. Superseded by the other document: D1's step run by the row engine; D3 (a
+join that keeps no state is weaker than RETE); D6 and steps N4, N5 (Datalog); Q1 and Q4. A part of
+stage M6 of [sql-architecture-design.md](sql-architecture-design.md) (A7, principle 4). It replaces I3 of
 [sql-engine-design.md](sql-engine-design.md), 8.2 (Datalog's counting, continuation and
 recomputation) and gives SQL what it does not have: a materialized view kept up to date by
 the changes of its tables. Logos's Deem did the same for its plans (its ADR 0033, built);
