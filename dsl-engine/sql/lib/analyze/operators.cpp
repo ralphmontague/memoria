@@ -20,13 +20,13 @@ namespace memoria::sql {
 
 // ---- operators
 
-Expected<BExprP> Binder::binop(std::string_view op, BExprP a, BExprP b)
+Expected<SExpr> Binder::binop(std::string_view op, SExpr a, SExpr b)
 {
     // N-R1: the operands' types as written, unknown included (PostgreSQL's
     // "operator does not exist: text % unknown").
     const SqlType a0 = a->get_type(), b0 = b->get_type();
     {
-        const auto textual = [](const BExprP& x) { return is_unknown(x) || is_string(x->get_type().id); };
+        const auto textual = [](const SExpr& x) { return is_unknown(x) || is_string(x->get_type().id); };
         if (textual(a) && textual(b)) {
             if (const auto fo = trgm_operator(op)) {
                 const Fn f = *fo;
@@ -89,7 +89,7 @@ Expected<BExprP> Binder::binop(std::string_view op, BExprP a, BExprP b)
             return no_operator(op, a->get_type(), b->get_type());
         }
         // anynonarray || text: the other side's text.
-        auto text = [&](BExprP e) -> Expected<BExprP> {
+        auto text = [&](SExpr e) -> Expected<SExpr> {
             if (e->get_type().id == TypeId::text) return e;
             if (is_unknown(e)) return coerce(e, SqlType{TypeId::text});
             // H-R10: a string type's collation kept (textcat over varchar's
@@ -194,10 +194,10 @@ Expected<BExprP> Binder::binop(std::string_view op, BExprP a, BExprP b)
         const TypeId ta = a->get_type().id, tb = b->get_type().id;
         const bool ia = ta == TypeId::interval, ib = tb == TypeId::interval;
         if (ia || ib || is_datetime(ta) || is_datetime(tb)) {
-            auto two = [&](Fn fn, TypeId rt, BExprP x, BExprP y) -> Expected<BExprP> {
+            auto two = [&](Fn fn, TypeId rt, SExpr x, SExpr y) -> Expected<SExpr> {
                 return call(fn, SqlType{rt}, {std::move(x), std::move(y)});
             };
-            auto ts_of = [&](BExprP x) -> Expected<BExprP> {
+            auto ts_of = [&](SExpr x) -> Expected<SExpr> {
                 if (x->get_type().id == TypeId::date) return coerce(x, SqlType{TypeId::timestamp});
                 return x;
             };

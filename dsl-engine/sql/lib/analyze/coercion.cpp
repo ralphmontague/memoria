@@ -32,7 +32,7 @@ void put_int(std::string& k, int64_t v)
 
 // The node's key: its kind, type, payload, flags, collations and its operands' keys, as
 // text (equal keys, equal nodes).
-void set_key(BExpr& e)
+template <class N> void set_key(N& e)
 {
     size_t n = 32;
     for (const auto& a: e.get_args()) n += (a ? a->get_key().size() : 1) + 1;
@@ -80,7 +80,7 @@ void set_key(BExpr& e)
             tagged('m', e.get_index());
             break;
         case BK::exists: case BK::scalar_sub: case BK::in_sub: case BK::array_sub:
-            k += std::format("s{}", static_cast<const void*>(e.get_sub().get()));
+            k += std::format("s{}", node_id(e.get_sub()));
             break;
         default: break;
     }
@@ -112,8 +112,12 @@ void set_key(BExpr& e)
     k += ')';
     e.set_key(std::move(k));
 }
+template void set_key(BExpr&);
+#ifdef MEMORIA_SQL_BIND_L4
+template void set_key(SNode&);
+#endif
 
-BExprP remap(const BExprP& e, const std::vector<int>& map)
+template <ScalarHandle E> E remap(const E& e, const std::vector<int>& map)
 {
     if (!e) {
         return e;
@@ -122,10 +126,10 @@ BExprP remap(const BExprP& e, const std::vector<int>& map)
     if (c->get_kind() == BK::column) {
         c->set_index(map[size_t(c->get_index())]);
     }
-    for (size_t i = 0; i < row_args(*c); i++) c->set_arg(i, remap(c->get_args()[i], map));
+    map_args(c, row_args(*c), [&](const E& a) { return remap(a, map); });
     c->set_lhs(remap(c->get_lhs(), map));
     if (!c->get_items().empty()) {
-        std::vector<BExprP> items = c->get_items();
+        std::vector<E> items = c->get_items();
         for (auto& a: items) a = remap(a, map);
         c->set_items(std::move(items));
     }
@@ -133,8 +137,12 @@ BExprP remap(const BExprP& e, const std::vector<int>& map)
     set_key(*c);
     return c;
 }
+template BExprP remap(const BExprP&, const std::vector<int>&);
+#ifdef MEMORIA_SQL_BIND_L4
+template SExpr remap(const SExpr&, const std::vector<int>&);
+#endif
 
-void slots_of(const BExpr& e, std::vector<int>& out)
+template <class N> void slots_of(const N& e, std::vector<int>& out)
 {
     if (e.get_kind() == BK::column) {
         out.push_back(e.get_index());
@@ -146,14 +154,34 @@ void slots_of(const BExpr& e, std::vector<int>& out)
     for (const auto& a: e.get_items()) slots_of(*a, out);
     if (e.get_else()) slots_of(*e.get_else(), out);
 }
+template void slots_of(const BExpr&, std::vector<int>&);
+#ifdef MEMORIA_SQL_BIND_L4
+template void slots_of(const SNode&, std::vector<int>&);
+#endif
+
+template <ScalarHandle E> void conjuncts_of(const E& e, std::vector<E>& out)
+{
+    if (e->get_kind() == BK::call && e->get_fn() == Fn::and_) {
+        conjuncts_of<E>(e->get_args()[0], out);
+        conjuncts_of<E>(e->get_args()[1], out);
+    }
+    else {
+        out.push_back(e);
+    }
+}
+template void conjuncts_of(const BExprP&, std::vector<BExprP>&);
+#ifdef MEMORIA_SQL_BIND_L4
+template void conjuncts_of(const SExpr&, std::vector<SExpr>&);
+#endif
 
 // ---- coercion
 
 // H-R8: an array subscript as transformContainerSubscripts' (int4 by an
 // assignment coercion: numeric rounded, an unknown literal read, a bigint
 // narrowed at the run).
-Expected<BExprP> Binder::subscript_int(BExprP i)
+Expected<SExpr> Binder::subscript_int(SExpr i)
 {
+    const auto in = doc_.scope(st_);
     if (is_unknown(i) || is_integer(i->get_type().id)) return coerce(i, SqlType{TypeId::int4});
     if (i->get_type().id == TypeId::numeric || i->get_type().id == TypeId::float4 || i->get_type().id == TypeId::float8) {
         return coerce_assign(i, SqlType{TypeId::int4}, std::string{});
@@ -170,23 +198,23 @@ void Binder::empty_tsquery_notice(const Value& v, std::string_view text, uint32_
     st_.catalog().bind_notices->push_back(Notice{"NOTICE", "00000", std::format("text-search query doesn't contain lexemes: \"{}\"", text), {}, {}, {}, pos ? int(pos) + 1 : 0});   // 1-based, as an error's after its run
 }
 
-Expected<BExprP> Binder::coerce(BExprP e, SqlType to)
+Expected<SExpr> Binder::coerce(SExpr e, SqlType to)
 {
     if (!resolutions) [[likely]] return coerce_body(std::move(e), to);
     // M3 Q7: the node of what is coerced records the type it is coerced to.
-    const BExpr* in = e.get();
+    const void* const in = node_id(e);
     auto r = coerce_body(std::move(e), to);
-    if (r && *r && r->get() != in) {
+    if (r && *r && node_id(*r) != in) {
         if (auto it = rec_src_.find(in); it != rec_src_.end()) {
             const void* x = it->second.first;
             resolutions->coerced[x] = (*r)->get_type();
-            rec_src_[r->get()] = {x, *r};
+            rec_src_[node_id(*r)] = {x, *r};
         }
     }
     return r;
 }
 
-Expected<BExprP> Binder::coerce_body(BExprP e, SqlType to)
+Expected<SExpr> Binder::coerce_body(SExpr e, SqlType to)
 {
     if (to.id == TypeId::unknown || (e->get_type().id == to.id && e->get_type().elem == to.elem && (to.mod < 0 || e->get_type().mod == to.mod) &&
                                      e->get_type().is_vector() == to.is_vector())) {
@@ -199,13 +227,13 @@ Expected<BExprP> Binder::coerce_body(BExprP e, SqlType to)
         if (is_reg(to.id)) {
             // A name: looked up where the statement runs (H-R5: its schema's
             // USAGE asked now, at the literal).
-            if (to.id == TypeId::regclass) need_literal_schema(*e);
+            if (to.id == TypeId::regclass) need_literal_schema(e);
             // H-R7: a name of nothing refused now, at the literal (PostgreSQL's
             // regclassin at parse analysis), wherever the literal is (a call's
             // argument's had no position).
             // FTS2: regconfig's and regdictionary's too.
             if ((to.id == TypeId::regclass || to.id == TypeId::regconfig || to.id == TypeId::regdictionary) && !view_depth_) {
-                if (auto it = literal_pos_.find(e.get()); it != literal_pos_.end()) {
+                if (auto it = literal_pos_.find(node_id(e)); it != literal_pos_.end()) {
                     std::vector<Value> none;
                     Ctx c{&st_, pool_, none, {}, {}, {}};
                     auto v = reg_in(Value::of_text(TypeId::text, e->get_val().s), to.id, c);
@@ -225,13 +253,13 @@ Expected<BExprP> Binder::coerce_body(BExprP e, SqlType to)
         auto v = parse_value(e->get_val().s, to, pool_);
         if (!v) [[unlikely]] {
             // PostgreSQL's position: the literal's (S1).
-            if (auto it = literal_pos_.find(e.get()); it != literal_pos_.end() && !view_depth_) {
+            if (auto it = literal_pos_.find(node_id(e)); it != literal_pos_.end() && !view_depth_) {
                 return Unexpected(with_position(std::move(v.error()), it->second.second));
             }
             return Unexpected(std::move(v.error()));
         }
         if (to.id == TypeId::tsquery) [[unlikely]] {
-            const auto it = literal_pos_.find(e.get());
+            const auto it = literal_pos_.find(node_id(e));
             empty_tsquery_notice(*v, e->get_val().s, it != literal_pos_.end() ? uint32_t(it->second.second) : 0);
         }
         return constant(*v, to);
@@ -272,8 +300,9 @@ Expected<BExprP> Binder::coerce_body(BExprP e, SqlType to)
     return c;
 }
 
-Expected<BExprP> Binder::coerce_assign(BExprP e, SqlType to, const std::string& col, bool is_default)
+Expected<SExpr> Binder::coerce_assign(SExpr e, SqlType to, const std::string& col, bool is_default)
 {
+    const auto in = doc_.scope(st_);
     // PostgreSQL's assignment casts of dates and times (pg_cast, 'a' and 'i'):
     // a date to a timestamp, a timestamp of either kind to the other, to a
     // date or to a time.
@@ -336,7 +365,7 @@ Expected<BExprP> Binder::coerce_assign(BExprP e, SqlType to, const std::string& 
     return c;
 }
 
-Expected<BExprP> Binder::boolean(BExprP e, std::string_view ctx, Pos pos)
+Expected<SExpr> Binder::boolean(SExpr e, std::string_view ctx, Pos pos)
 {
     if (e->get_type().id == TypeId::boolean) {
         return e;
@@ -351,7 +380,7 @@ Expected<BExprP> Binder::boolean(BExprP e, std::string_view ctx, Pos pos)
 
 // The common type of a list (CASE, COALESCE, IN, VALUES, UNION): PostgreSQL's
 // select_common_type: unknowns become the others' type, or text.
-Expected<std::vector<BExprP>> Binder::unify(std::vector<BExprP> es, std::string_view ctx, std::span<const uint32_t> pos)
+Expected<std::vector<SExpr>> Binder::unify(std::vector<SExpr> es, std::string_view ctx, std::span<const uint32_t> pos)
 {
     auto at = [&](size_t i, Unexpected u) -> Unexpected {
         if (i < pos.size() && pos[i]) return Unexpected(with_position(std::move(u.error()), pos[i]));
@@ -384,7 +413,7 @@ Expected<std::vector<BExprP>> Binder::unify(std::vector<BExprP> es, std::string_
     if (t.id == TypeId::unknown) {
         t = SqlType{TypeId::text};
     }
-    else if (t.mod >= 0 && unmodified(t).mod < 0 && std::ranges::any_of(es, [](const BExprP& e) { return is_unknown(e); })) {
+    else if (t.mod >= 0 && unmodified(t).mod < 0 && std::ranges::any_of(es, [](const SExpr& e) { return is_unknown(e); })) {
         // PostgreSQL's select_common_typmod: a typmod only when every input
         // has it, an untyped literal has none (Q-R14: `coalesce(null::
         // varchar(1), 'abc')` was 'a').

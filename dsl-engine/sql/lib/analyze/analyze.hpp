@@ -19,6 +19,7 @@
 #pragma once
 
 #include "../exec/exec.hpp"
+#include "bound.hpp"
 #include "expr_builder.hpp"
 #include "../ir/ast.hpp"   // B6e3b: the AST, the writer's input (memoria/sql/ast.hpp with it)
 #include <memoria/sql/query_ref.hpp>
@@ -173,7 +174,7 @@ enum CollHow: uint8_t { CollFromType = 0, CollImplicit = 1, CollConflict = 2, Co
 // H-R3: the arguments of `e` over its own row: a domain check's checks
 // (args[1..]) read the checked value as their column 0, not the query's
 // slots, so a walker over the query's columns stops before them.
-inline size_t row_args(const BExpr& e) noexcept
+template <class N> size_t row_args(const N& e) noexcept
 {
     return e.get_kind() == BK::call && e.get_fn() == Fn::domain_check && !e.get_args().empty() ? 1 : e.get_args().size();
 }
@@ -192,7 +193,7 @@ std::vector<uint32_t> fn_signature_oids(StoreAccess& st, const Function& f);
 Pos leftmost_pos(ExprRef x);
 
 // a AND b, boolean (G16: a predicate before another).
-BExprP bool_and(BExprP a, BExprP b);
+SExpr bool_and(SExpr a, SExpr b);
 
 // P1a (docs/sql-fts-extensions-design.md 7): an automatically updatable
 // view, PostgreSQL's view_query_is_auto_updatable, one level of it: the view
@@ -335,7 +336,7 @@ public:
     std::shared_ptr<const TargetView> target_view;
     StoreAccess& storage() noexcept { return st_; }
     // Each level's WHERE over the table's row, the statement's view's first.
-    Expected<std::vector<BExprP>> target_view_quals();
+    Expected<std::vector<SExpr>> target_view_quals();
     // The table's columns its levels read (their select lists', WHEREs').
     // P1a: the columns each level's definition reads of its relation (the
     // innermost's, the table's, last): PostgreSQL's selectedCols of the level.
@@ -349,7 +350,15 @@ public:
     bool trgm_on_path(uint64_t schema) const;
     void empty_tsquery_notice(const Value& v, std::string_view text, uint32_t pos);   // N-R2
 
+    // What is bound is given compiled (bound.hpp) where it is run or kept as it is: a query, a
+    // table's checks, RETURNING's list, an index's part, CALL's call. What a caller goes on
+    // with (converts to a column's type, joins to another) is a scalar, compiled by it.
     Expected<PlanP> bind_query(QueryRef q);
+    // The slot `i` of a row, a value of `t`: for what is made over a row of a caller's.
+    SExpr row_slot(int i, const SqlType& t);
+    SExpr value_of(const Value& v, const SqlType& t);
+    // The node (origin_pos's) each expression compiled here was made of.
+    auto origins() const { return doc_.origins(); }
 
     // M3 Q1 (docs/sql-stored-queries-design.md, Q-D1): what the binder resolved, while
     // `resolutions` is set (Resolutions, above).
@@ -375,6 +384,8 @@ public:
     // it), lowered (planned again), the same plan ("M5 L3b: ...").
     static inline std::atomic<bool> check_l4{false};
     static inline std::atomic<size_t> l4_checked{0}, l4_replanned{0};
+    // L3c: each such plan given to it (one thread's statements).
+    static inline std::function<void(const Plan&)> plan_seen;
     Expected<PlanP> bind_query_l4(QueryRef q);
     Expected<PlanP> bind_query_checked(QueryRef q);
     // H-R7: the relations and functions bound from here checked as `role`'s
@@ -382,9 +393,9 @@ public:
     void bind_as(uint64_t role) { perm_as_.push_back(role); }
     // An expression over no tables (a DEFAULT, VALUES of an INSERT).
     // G12: INSERT's t(a[i]...): `v` assigned at the subscripts to a NULL of `type` (array_set).
-    Expected<BExprP> bind_array_assignment(SqlType type, BExprP v, Exprs subs, const std::string& col,
-                                           BExprP base = nullptr);
-    Expected<BExprP> bind_scalar(ExprRef e, const char* what = "VALUES");
+    Expected<SExpr> bind_array_assignment(SqlType type, SExpr v, Exprs subs, const std::string& col,
+                                          SExpr base = nullptr);
+    Expected<SExpr> bind_scalar(ExprRef e, const char* what = "VALUES");
     // G7b2 (docs/sql-pg-gaps-design.md, R4): the privileges the statement
     // needs, as the binder finds its relations and functions; a DML
     // statement's target's columns its expressions read (null: none kept).
@@ -404,18 +415,18 @@ public:
     void need_function(const Function& f);
     void need_schema(uint64_t schema, uint32_t pos);
     // H-R5: a reg type's literal name's schema (its USAGE, at the literal).
-    void need_literal_schema(const BExpr& lit);
+    void need_literal_schema(const SExpr& lit);
     // An expression over one table's row (UPDATE's SET and WHERE, DELETE's WHERE).
     // `used`: marked with the columns e reads.
     // `clause`: its name in errors (aggregates "are not allowed in WHERE").
-    Expected<BExprP> bind_over_table(ExprRef e, const Table& t, const std::string& alias,
-                                     std::shared_ptr<std::vector<uint8_t>> used = nullptr, const char* clause = "WHERE");
+    Expected<SExpr> bind_over_table(ExprRef e, const Table& t, const std::string& alias,
+                                    std::shared_ptr<std::vector<uint8_t>> used = nullptr, const char* clause = "WHERE");
     // An expression over the table's row followed by a row of its columns named
     // `alias2` (ON CONFLICT's `excluded`, docs 6.6).
     // N-R5: over the table's own columns, not a target view's names.
-    Expected<BExprP> bind_over_base(ExprRef e, const Table& t, const std::string& alias,
-                                    std::shared_ptr<std::vector<uint8_t>> used = nullptr, const char* clause = "WHERE");
-    Expected<BExprP> bind_over_tables(ExprRef e, const Table& t, const std::string& alias, const std::string& alias2);
+    Expected<SExpr> bind_over_base(ExprRef e, const Table& t, const std::string& alias,
+                                   std::shared_ptr<std::vector<uint8_t>> used = nullptr, const char* clause = "WHERE");
+    Expected<SExpr> bind_over_tables(ExprRef e, const Table& t, const std::string& alias, const std::string& alias2);
     // A RETURNING list over the table's row: its expressions, names, types.
     struct Returning {
         std::vector<BExprP> exprs;
@@ -452,13 +463,13 @@ public:
     Expected<BExprP> bind_table_check(const Table& t, ExprRef e);
     // S6 (docs/sql-stored-expressions-design.md, D7): each node bound here, the position
     // of the AST node it is made from (placed_in_source's).
-    std::unordered_map<const BExpr*, uint32_t>* origin_pos{};
+    std::unordered_map<const void*, uint32_t>* origin_pos{};
     // G16 (docs/sql-pg-gaps-design.md): row security. The predicate of the
     // table's rows a command reads ('r' SELECT, 'w' UPDATE, 'd' DELETE; their
     // policies ANDed); null: the table has no row security. The new rows'
     // checks of `cmd` ('a', 'w'; `select`: the SELECT policies' USING too) appended
     // to `out` ("\x03" and the policy's name, or none: the permissive ones').
-    Expected<BExprP> rls_filter(const Table& t, std::string_view cmds, const std::string& alias);
+    Expected<SExpr> rls_filter(const Table& t, std::string_view cmds, const std::string& alias);
     Expected<void> rls_checks(const Table& t, char cmd, bool select, Checks& out, char using_mark = 0);
     // (using_mark: an existing row's checks, the policies' USING, named
     // "\x03" mark ...: '\x04' ON CONFLICT DO UPDATE's, "new row ... (USING
@@ -466,7 +477,7 @@ public:
     // A policy's expression over the table's row: boolean (CREATE / ALTER POLICY's check).
     Expected<BExprP> bind_policy_expr(ExprRef e, const Table& t);
     // G3b: a check's expression over the table's row, boolean (a domain's).
-    Expected<BExprP> bind_check_over(ExprRef e, const Table& t);
+    Expected<SExpr> bind_check_over(ExprRef e, const Table& t);
     // G4: a generated column's expression over the table's row, its value of
     // the column's type; `validate`: PostgreSQL's checks of it (no subquery,
     // no generated column, immutable).
@@ -480,21 +491,21 @@ public:
     // (Fn::domain_check; its base domains' too).
     // `mode` (H-R3): 0 the value; 1 an array's elements, the array the result;
     // 2 an array's elements, true the result (a column's check).
-    Expected<BExprP> domain_checked(BExprP v, const UserType& d, int mode = 0);
+    Expected<SExpr> domain_checked(SExpr v, const UserType& d, int mode = 0);
     // H-R3: a string literal's value of an array of a domain checked now
     // (PostgreSQL's array_in calls domain_in at the parse): its error at `pos`.
     // (A domain's scalar literal is CoerceToDomain's, at the run: no position.)
     // H-R3: INSERT's t(c.f.g): a value of `type` (the column's) with its
     // field path assigned `value`, the rest NULL (`base` NULL).
-    Expected<BExprP> bind_field_assignment(SqlType type, BExprP base, NameRefs path, size_t k, BExprP value,
-                                           const std::string& col);
-    Expected<void> literal_domain_check(const BExprP& v, uint64_t domain, bool elements, Pos pos);
+    Expected<SExpr> bind_field_assignment(SqlType type, SExpr base, NameRefs path, size_t k, SExpr value,
+                                          const std::string& col);
+    Expected<void> literal_domain_check(const SExpr& v, uint64_t domain, bool elements, Pos pos);
     // The expression converted to a column's type, PostgreSQL's assignment.
     // `is_default`: a column's DEFAULT checked where it is declared: "default
     // expression" in the message, and a typed constant not converted (its value
     // is the insert's business, PostgreSQL's: `smallint default 100000`).
-    Expected<BExprP> coerce_assign(BExprP e, SqlType to, const std::string& col, bool is_default = false);
-    Expected<BExprP> subscript_int(BExprP i);   // H-R8
+    Expected<SExpr> coerce_assign(SExpr e, SqlType to, const std::string& col, bool is_default = false);
+    Expected<SExpr> subscript_int(SExpr i);   // H-R8
     // nextval or setval bound: the statement writes (a sequence's state is
     // the snapshot's; docs/sql-sequences-design.md, W).
     bool writes_sequences{};
@@ -548,6 +559,7 @@ public:
     void note_target(const std::string& name, const std::string& alias, std::string key);
 
 private:
+    BindDocH doc_;   // what its expressions and relations are made in
     const std::set<std::string>* snap_keys_{};
     // H-R1: the relations of the levels being bound (PostgreSQL's range
     // tables up the parse states), for errorMissingRTE's messages: a level's
@@ -561,20 +573,20 @@ private:
     };
     std::vector<SeenRel> seen_;
     // H-R1: a multiple-column SET's sub-SELECT, bound once for its columns.
-    std::map<const void*, BExprP> multi_subs_;
+    std::map<const void*, SExpr> multi_subs_;
     ExprBuilder made_;   // B2b: the expressions the binder makes
     int depth_ = 0;
     std::vector<int> from_sub_;   // levels binding a FROM subquery that is not LATERAL
     int lateral_ = 0;             // binding a LATERAL item's body
     Unexpected missing_rte(std::string_view qual, const Scope& s) const;
-    Expected<PlanP> query(QueryRef q, Scope* parent, std::vector<BExprP>* corr);
-    Expected<PlanP> set_query(QueryRef q, Scope* parent, std::vector<BExprP>* corr);
-    Expected<PlanP> select(QueryRef q, Scope* parent, std::vector<BExprP>* corr);
-    Expected<PlanP> from_clause(QueryRef q, Scope& s);
-    Expected<PlanP> from_item(RangeRef t, Scope& s, std::vector<BExprP>& conjuncts, bool flatten,
-                              std::vector<struct Unit>* units);
-    Expected<PlanP> relation(RangeRef t, Scope& s);
-    Expected<PlanP> relation_body(RangeRef t, Scope& s);
+    Expected<RExpr> query(QueryRef q, Scope* parent, std::vector<SExpr>* corr);
+    Expected<RExpr> set_query(QueryRef q, Scope* parent, std::vector<SExpr>* corr);
+    Expected<RExpr> select(QueryRef q, Scope* parent, std::vector<SExpr>* corr);
+    Expected<RExpr> from_clause(QueryRef q, Scope& s);
+    Expected<RExpr> from_item(RangeRef t, Scope& s, std::vector<SExpr>& conjuncts, bool flatten,
+                              std::vector<SUnit>* units);
+    Expected<RExpr> relation(RangeRef t, Scope& s);
+    Expected<RExpr> relation_body(RangeRef t, Scope& s);
     int view_depth_ = 0;   // binding a view's query: its positions are its own text's
     std::vector<std::string> view_keys_;   // the views being bound, outermost first (a cycle: 42P17)
     std::vector<std::shared_ptr<std::vector<uint8_t>>>* level_used_{};   // P1a: target_view_reads'
@@ -591,17 +603,17 @@ private:
     bool view_locking_{};   // P1a: a view's query bound under FOR UPDATE | SHARE
     std::vector<uint64_t> rls_tables_;   // G16: the tables whose policies are being bound (a recursion's 42P17)
     // G16: a policy's parts: its role gate (null: PUBLIC's) and its USING (or WITH CHECK) bound.
-    BExprP rls_applies_expr(const Table& t);
-    BExprP rls_member_expr(const Policy& pol);
-    Expected<BExprP> rls_qual(const Table& t, const Policy& pol, bool check, const std::string& alias);
-    Expected<BExprP> policy_boolean(BExprP b);
+    SExpr rls_applies_expr(const Table& t);
+    SExpr rls_member_expr(const Policy& pol);
+    Expected<SExpr> rls_qual(const Table& t, const Policy& pol, bool check, const std::string& alias);
+    Expected<SExpr> policy_boolean(SExpr b);
     // The string literals' positions (each kept, so that its address is not another's).
-    std::unordered_map<const BExpr*, std::pair<BExprP, Pos>> literal_pos_;
+    std::unordered_map<const void*, std::pair<SExpr, Pos>> literal_pos_;
     // M3 Q7: while a record is kept, each BExpr's node (the BExpr held: its address not
     // reused), for coerce to record the type a node is coerced to.
-    std::unordered_map<const BExpr*, std::pair<const void*, BExprP>> rec_src_;
-    Expected<PlanP> cte_plan(CteDef& c);
-    Expected<BExprP> resolve(std::string_view qual, std::string_view name, Scope& s, Pos pos);
+    std::unordered_map<const void*, std::pair<const void*, SExpr>> rec_src_;
+    Expected<RExpr> cte_plan(CteDef& c);
+    Expected<SExpr> resolve(std::string_view qual, std::string_view name, Scope& s, Pos pos);
     Resolution last_res_{};   // resolve's (M3 Q1), while `resolutions` is set
     void resolved(const void* node, const Resolution& r)
     {
@@ -610,66 +622,66 @@ private:
     // The DML target's relation at `offset` in `s`: the table's, or (P1a) the
     // target view's columns over the table's row; `quals` its levels' WHEREs.
     Expected<void> push_target(Scope& s, const Table& t, const std::string& alias, int offset,
-                               std::shared_ptr<std::vector<uint8_t>> used, std::vector<BExprP>* quals = nullptr);
+                               std::shared_ptr<std::vector<uint8_t>> used, std::vector<SExpr>* quals = nullptr);
     // An expression; its error at its position (S1) unless an inner one gave one.
-    Expected<BExprP> expr(ExprRef e, Scope& s);
-    Expected<BExprP> expr_body(ExprRef e, Scope& s);
+    Expected<SExpr> expr(ExprRef e, Scope& s);
+    Expected<SExpr> expr_body(ExprRef e, Scope& s);
     // A ROW(...)'s x.* items as x's fields, (x).f1, (x).f2, ... (F5: ROW(OLD.*) compared).
     Expected<ExprRef> row_stars(ExprRef row, Scope& s);
-    Expected<BExprP> column(ExprRef e, Scope& s);
-    Expected<BExprP> func(ExprRef e, Scope& s);
-    Expected<BExprP> builtin_func(ExprRef e, Scope& s);
+    Expected<SExpr> column(ExprRef e, Scope& s);
+    Expected<SExpr> func(ExprRef e, Scope& s);
+    Expected<SExpr> builtin_func(ExprRef e, Scope& s);
     // A user function's call (docs/sql-functions-design.md, F1): PostgreSQL's
     // func_get_detail, simplified; `builtin` the built-in's error when one of
     // the name failed (shown when no user function is of it either).
-    Expected<BExprP> user_func(ExprRef e, Scope& s, bool proc_call, Error* builtin = nullptr);
+    Expected<SExpr> user_func(ExprRef e, Scope& s, bool proc_call, Error* builtin = nullptr);
     // A call with named or VARIADIC arguments as one with positional ones (PostgreSQL's
     // parameters' names and defaults); nullopt when it has none.
     Expected<ExprRef> named_args(ExprRef e, Scope& s);
-    Expected<BExprP> window(ExprRef e, Scope& s);
-    Expected<void> agg_type(AggSpec& spec, std::string_view name);
+    Expected<SExpr> window(ExprRef e, Scope& s);
+    Expected<void> agg_type(SAgg& spec, std::string_view name);
     // G18: an ordered-set or hypothetical-set aggregate (WITHIN GROUP), or its misuse.
-    Expected<BExprP> ordered_set_agg(ExprRef e, Scope& s);
-    Expected<BExprP> subquery(ExprRef e, Scope& s);
+    Expected<SExpr> ordered_set_agg(ExprRef e, Scope& s);
+    Expected<SExpr> subquery(ExprRef e, Scope& s);
     // `(a, b) op (SELECT x, y ...)`: e a binary comparison, the row on the left or not.
-    Expected<BExprP> row_subquery(ExprRef e, bool row_left, Scope& s);
-    Expected<BExprP> binop(std::string_view op, BExprP a, BExprP b);
+    Expected<SExpr> row_subquery(ExprRef e, bool row_left, Scope& s);
+    Expected<SExpr> binop(std::string_view op, SExpr a, SExpr b);
     // Arrays' operators, constructor, subscripts, quantified comparisons, functions.
-    Expected<BExprP> array_binop(std::string_view op, BExprP a, BExprP b);
-    Expected<BExprP> range_binop(std::string_view op, BExprP a, BExprP b);   // G14
+    Expected<SExpr> array_binop(std::string_view op, SExpr a, SExpr b);
+    Expected<SExpr> range_binop(std::string_view op, SExpr a, SExpr b);   // G14
     // G14: unnest(multirange), range_minus_multi, multirange_minus_multi as
     // unnest of an array: the array's call in args, name "unnest"; false: not one.
-    Expected<bool> range_srf(std::string& name, std::vector<BExprP>& args);
+    Expected<bool> range_srf(std::string& name, std::vector<SExpr>& args);
     // FTS1: tsvector's and tsquery's operators; nullptr when neither side is one.
-    Expected<BExprP> ts_binop(std::string_view op, BExprP a, BExprP b);
+    Expected<SExpr> ts_binop(std::string_view op, SExpr a, SExpr b);
     // PB3: bit strings' operators and functions (none: not theirs).
-    Expected<BExprP> bit_binop(std::string_view op, BExprP a, BExprP b);
-    Expected<BExprP> bit_func(const std::string& name, std::vector<BExprP>& args);
+    Expected<SExpr> bit_binop(std::string_view op, SExpr a, SExpr b);
+    Expected<SExpr> bit_func(const std::string& name, std::vector<SExpr>& args);
     // Their functions (lib/exec/pg_tsearch.hpp's signatures); nullptr: none of `name`'s fits.
-    Expected<BExprP> ts_func(const std::string& name, std::vector<BExprP>& args);
+    Expected<SExpr> ts_func(const std::string& name, std::vector<SExpr>& args);
     // FTS2: a text search SRF's (tsearch::Srf) arguments coerced, or 42883.
-    Expected<void> ts_srf_args(uint8_t f, std::string_view name, std::vector<BExprP>& args);
+    Expected<void> ts_srf_args(uint8_t f, std::string_view name, std::vector<SExpr>& args);
     // json's and jsonb's operators (J2); nullptr when `op` is not one of theirs.
-    Expected<BExprP> json_binop(std::string_view op, BExprP a, BExprP b);
-    Expected<BExprP> json_func(const std::string& name, std::vector<BExprP>& args, bool& found);
+    Expected<SExpr> json_binop(std::string_view op, SExpr a, SExpr b);
+    Expected<SExpr> json_func(const std::string& name, std::vector<SExpr>& args, bool& found);
     // jsonb_path_*'s arguments (J3.2): (target, path[, vars[, silent]]) coerced, the
     // defaults ('{}', false) added.
-    Expected<std::vector<BExprP>> json_path_args(const std::string& name, std::vector<BExprP> args);
+    Expected<std::vector<SExpr>> json_path_args(const std::string& name, std::vector<SExpr> args);
     // A value as its JSON text (to_json's), a key as its text (PostgreSQL's: a scalar's).
-    Expected<BExprP> json_value_arg(BExprP e);
-    Expected<BExprP> json_key_arg(BExprP e);
+    Expected<SExpr> json_value_arg(SExpr e);
+    Expected<SExpr> json_key_arg(SExpr e);
     // SQL/JSON's constructors and IS JSON (J4.1): parse_expr.c's transformJson*.
-    Expected<BExprP> json_ctor(ExprRef e, Scope& s);
-    Expected<BExprP> is_json(ExprRef e, Scope& s);
+    Expected<SExpr> json_ctor(ExprRef e, Scope& s);
+    Expected<SExpr> is_json(ExprRef e, Scope& s);
     // JSON_EXISTS, JSON_VALUE, JSON_QUERY (J4.2): transformJsonFuncExpr's.
     // A JSON_TABLE column's (J4.3): its item and PASSING's values bound already.
     struct JsonColumnCtx {
-        BExprP item;
-        std::vector<BExprP> passing;
+        SExpr item;
+        std::vector<SExpr> passing;
     };
-    Expected<BExprP> json_func(ExprRef e, Scope& s, const JsonColumnCtx* col = nullptr);
-    Expected<BExprP> json_context(ExprRef x, const JsonFormat& f, Scope& s);
-    Expected<PlanP> json_table(RangeRef t, Scope& fs);
+    Expected<SExpr> json_func(ExprRef e, Scope& s, const JsonColumnCtx* col = nullptr);
+    Expected<SExpr> json_context(ExprRef x, const JsonFormat& f, Scope& s);
+    Expected<RExpr> json_table(RangeRef t, Scope& fs);
     // PB1 (docs/sql-pgboss-design.md): a FROM function's column definition
     // list's fields; a function returning record specialized to them.
     Expected<std::vector<RecordField>> col_def_fields(RangeRef t);
@@ -677,25 +689,25 @@ private:
     Expected<FunctionP> col_defs_applied(RangeRef t, const FunctionP& f, std::span<const RecordField> defs);
     // transformJsonValueExpr's (isarg false, no target type): a value with FORMAT JSON
     // (`f`) as json; `implicit`: the format the default's (JSON(), JSON_SERIALIZE's).
-    Expected<BExprP> json_formatted(BExprP v, const JsonFormat& f, bool implicit, uint32_t pos);
+    Expected<SExpr> json_formatted(SExpr v, const JsonFormat& f, bool implicit, uint32_t pos);
     // coerceJsonFuncExpr: a constructor's JSON as RETURNING's type.
-    Expected<BExprP> json_returning(BExprP v, const JsonClause& j);
-    Expected<BExprP> array_expr(ExprRef e, Scope& s);
-    Expected<BExprP> subscript_one(BExprP a, ExprRef e, Scope& s);
-    Expected<bool> subscripts_as_series(std::vector<BExprP>& args);
-    Expected<BExprP> array_assignment(BExprP a, BExprP v, std::span<const ExprRef> subs, const std::string& col, Scope& s);
-    Expected<BExprP> any_all_rest(ExprRef e, BExprP x, BExprP a, Scope& s);
-    Expected<BExprP> array_func(const std::string& name, std::vector<BExprP>& args, bool& found);
-    Expected<BExprP> coerce(BExprP e, SqlType to);
-    Expected<BExprP> coerce_body(BExprP e, SqlType to);
+    Expected<SExpr> json_returning(SExpr v, const JsonClause& j);
+    Expected<SExpr> array_expr(ExprRef e, Scope& s);
+    Expected<SExpr> subscript_one(SExpr a, ExprRef e, Scope& s);
+    Expected<bool> subscripts_as_series(std::vector<SExpr>& args);
+    Expected<SExpr> array_assignment(SExpr a, SExpr v, std::span<const ExprRef> subs, const std::string& col, Scope& s);
+    Expected<SExpr> any_all_rest(ExprRef e, SExpr x, SExpr a, Scope& s);
+    Expected<SExpr> array_func(const std::string& name, std::vector<SExpr>& args, bool& found);
+    Expected<SExpr> coerce(SExpr e, SqlType to);
+    Expected<SExpr> coerce_body(SExpr e, SqlType to);
     // `pos`: where the operand is (its error's position); ~0: none.
-    Expected<BExprP> boolean(BExprP e, std::string_view ctx, Pos pos = ~Pos{0});
+    Expected<SExpr> boolean(SExpr e, std::string_view ctx, Pos pos = ~Pos{0});
     // pos: the elements' positions, an error's (Q-R23: PostgreSQL's at the
     // element its common type fails).
-    Expected<std::vector<BExprP>> unify(std::vector<BExprP> es, std::string_view ctx, std::span<const uint32_t> pos = {});
+    Expected<std::vector<SExpr>> unify(std::vector<SExpr> es, std::string_view ctx, std::span<const uint32_t> pos = {});
     // A subquery's or a CTE's columns of type unknown as text (PostgreSQL's
     // resolveTargetListUnknowns).
-    Expected<PlanP> unknowns_as_text(PlanP p);
+    Expected<RExpr> unknowns_as_text(RExpr p);
 
     StoreAccess& st_;
     TextPool& pool_;
@@ -785,14 +797,20 @@ Expected<void> apply_alter(Table& t, const Stmt& s, const TypeScope* scope);
 // until its end; each ALTER of its SQL names it as it was then).
 void name_not_nulls(Table& t, std::string_view table = {});
 
+// Over either representation of a scalar (bound.hpp): the binder's, and the row engine's
+// (its planner's).
+
 // Rebuilds the key of an expression from its parts.
-void set_key(BExpr& e);
+template <class N> void set_key(N& e);
 
 // A copy of the expression whose slots are mapped by `map` (slot -> new slot).
-BExprP remap(const BExprP& e, const std::vector<int>& map);
+template <ScalarHandle E> E remap(const E& e, const std::vector<int>& map);
 
 // The slots of the current row the expression reads.
-void slots_of(const BExpr& e, std::vector<int>& out);
+template <class N> void slots_of(const N& e, std::vector<int>& out);
+
+// A predicate's conjuncts (its ANDs flattened).
+template <ScalarHandle E> void conjuncts_of(const E& e, std::vector<E>& out);
 
 // docs/sql-functions-design.md: the names a function body's statements see
 // as its parameters (the binder's, after the columns: PostgreSQL's SQL

@@ -60,12 +60,19 @@ Expected<PlanP> Binder::bind_query_l4(QueryRef q)
     BlockLog own;
     BlockLog* const outer = block_log;
     if (!outer) block_log = &own;
-    auto p = check_resolutions.load(std::memory_order_relaxed) ? bind_query_checked(q) : query(q, nullptr, nullptr);
+    auto bound = [&]() -> Expected<PlanP> {
+        if (check_resolutions.load(std::memory_order_relaxed)) return bind_query_checked(q);
+        const auto in = doc_.scope(st_);
+        LOGOS_TRY(auto r, query(q, nullptr, nullptr));
+        return compile(std::move(r));
+    };
+    auto p = bound();
     BlockLog* const log = block_log;
     auto r = [&]() -> Expected<void> {
         if (!p) return {};
         LOGOS_TRY_VOID(law(**p, st_, nullptr, "L3a"));
         l4_checked.fetch_add(1, std::memory_order_relaxed);
+        if (plan_seen) plan_seen(**p);
         if (!log->blocks.empty() || !log->pairs.empty()) {
             LOGOS_TRY_VOID(law(**p, st_, log, "L3b"));
             l4_replanned.fetch_add(1, std::memory_order_relaxed);

@@ -29,10 +29,12 @@
 
 namespace memoria::sql {
 
-struct Unit {
-    PlanP plan;
+// A FROM's unit: the plan of an item (`P`: the row engine's PlanP, or the binder's RExpr).
+template <class P> struct UnitT {
+    P plan;
     int lo{}, hi{};   // its slots in the FROM's row
 };
+using Unit = UnitT<PlanP>;
 
 // A LATERAL unit of a block (a lateral node without its input; its frame's values over the
 // block's row), and that unit joined to `in` (null: alone), its frame's values remapped to
@@ -40,8 +42,9 @@ struct Unit {
 bool is_lateral_unit(const PlanP& p);
 PlanP lateral_join(const PlanP& unit, PlanP in, const std::vector<int>& map, JoinKind join);
 
-// A predicate's conjuncts (its ANDs flattened).
-void conjuncts_of(const BExprP& e, std::vector<BExprP>& out);
+// Whether an aggregation is its table's row count (Plan::count_rows): count(*)s alone over a
+// table read whole.
+bool counts_rows(const Plan& aggregation);
 
 // Whether a value of `val`'s type keys an index of a `col` column alike: the
 // same type, or integers.

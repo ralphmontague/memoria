@@ -237,8 +237,9 @@ Expected<void> partition_constraint_row(const Table& t, const Row& row, Ctx& ctx
     if (col >= t.cols.size() || !t.cols[col].generated) return e;
     return placed_in_source(std::move(e), *ctx.st, t.cols[col].generated, row, ctx,
                             std::format("generation expression of column \"{}\" of relation \"{}\"", t.cols[col].name, t.name),
-                            [&](Binder& b, ExprRef x) {
-                                return b.bind_over_base(x, t, "", nullptr, "column generation expressions");
+                            [&](Binder& b, ExprRef x) -> Expected<BExprP> {
+                                LOGOS_TRY(auto e, b.bind_over_base(x, t, "", nullptr, "column generation expressions"));
+                                return compile(std::move(e));
                             });
 }
 
@@ -421,7 +422,7 @@ Expected<void> view_perm_needs(Storage& st, const TargetView& tv, PermNeed top,
 // above checked CASCADED; the innermost first).
 Expected<void> view_checks(Binder& b, const TargetView& tv, Binder::Checks& out)
 {
-    std::vector<BExprP> qs;
+    std::vector<SExpr> qs;
     bool any = false;
     for (const auto& lv: tv.levels) {
         for (const auto& [n, v]: lv.view->options) any = any || n == "check_option";
@@ -441,7 +442,10 @@ Expected<void> view_checks(Binder& b, const TargetView& tv, Binder::Checks& out)
         if (parent_cascaded) has = cascaded = true;
         if (!has || !(cascaded || qs[l])) continue;
         parent_cascaded = cascaded;
-        if (qs[l]) wcos.emplace_back("\x06" + v.name, qs[l]);
+        if (qs[l]) {
+            LOGOS_TRY(auto e, compile(qs[l]));
+            wcos.emplace_back("\x06" + v.name, std::move(e));
+        }
     }
     out.insert(out.end(), wcos.rbegin(), wcos.rend());
     return {};

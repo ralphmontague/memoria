@@ -185,10 +185,11 @@ bool Binder::function_writes(const Function& f, int depth) const
 
 Expected<BExprP> Binder::bind_call(ExprRef e)
 {
+    const auto in = doc_.scope(st_);
     Scope s;
     s.no_aggs = "CALL";
     if (e.kind() != EK::func) return sql_error("42601", "syntax error: CALL needs a procedure's call");
-    auto r = [&]() -> Expected<BExprP> {
+    auto r = [&]() -> Expected<SExpr> {
         if (user_named(e.op())) return user_func(e, s, true);
         auto [schema, n] = split_fn_name(e.op());
         if (!schema.empty() && !st_.catalog().schema_oid(schema)) return sql_error("3F000", std::format("schema \"{}\" does not exist", schema));
@@ -211,10 +212,10 @@ Expected<BExprP> Binder::bind_call(ExprRef e)
                                      schema.empty() ? "There is no procedure of that name." : "", "");
     }();
     if (!r) return Unexpected(with_position(std::move(r.error()), uint32_t(e.pos())));
-    return r;
+    return compile(std::move(*r));
 }
 
-Expected<BExprP> Binder::user_func(ExprRef e, Scope& s, bool proc_call, Error* builtin)
+Expected<SExpr> Binder::user_func(ExprRef e, Scope& s, bool proc_call, Error* builtin)
 {
     auto [schema, name] = split_fn_name(e.op());
     std::vector<uint64_t> schemas;
@@ -242,7 +243,7 @@ Expected<BExprP> Binder::user_func(ExprRef e, Scope& s, bool proc_call, Error* b
     }
 
     // The arguments, bound once.
-    std::vector<BExprP> bound;
+    std::vector<SExpr> bound;
     for (const auto& a: e.args()) {
         LOGOS_TRY(auto b, expr(a, s));
         bound.push_back(b);
@@ -512,15 +513,15 @@ Expected<BExprP> Binder::user_func(ExprRef e, Scope& s, bool proc_call, Error* b
         return sql_error_detail_hint("42809", std::format("{} is a procedure", sig()), "", "To call a procedure, use CALL.");
     }
     const auto ins = f.call_args();
-    std::vector<BExprP> args;
+    std::vector<SExpr> args;
     for (size_t j = 0; j < ins.size(); j++) {
-        BExprP a;
+        SExpr a;
         if (c.expanded && j + 1 == ins.size()) {
             // VARIADIC's elements as one array (ARRAY[...] of the element type).
             const SqlType et = ins[j]->type.element();
-            std::vector<BExprP> xs;
+            std::vector<SExpr> xs;
             for (size_t i = j; i < bound.size(); i++) {
-                BExprP x = bound[i];
+                SExpr x = bound[i];
                 if (!same_type(x->get_type(), et)) {
                     LOGOS_TRY(x, coerce(x, et));
                 }
@@ -589,8 +590,8 @@ Expected<BExprP> Binder::user_func(ExprRef e, Scope& s, bool proc_call, Error* b
             return sql_error("0A000", std::format("set-returning functions are not allowed in {}", s.no_aggs));
         }
         need_function(f);   // G7b2
-        SrfCall sc;
-        sc.kind = SrfCall::Kind::user;
+        SSrf sc;
+        sc.kind = SSrf::Kind::user;
         sc.ufn = c.f;
         sc.type = rt;
         sc.args = std::move(args);
@@ -609,7 +610,7 @@ Expected<BExprP> Binder::user_func(ExprRef e, Scope& s, bool proc_call, Error* b
     r->set_args(std::move(args));
     set_key(*r);
     // Each call its own (a volatile function's two calls are two).
-    if (f.volatility == 'v') r->set_key(r->get_key() + std::format("#{}", reinterpret_cast<uintptr_t>(r.get())));
+    if (f.volatility == 'v') own_key(r);
     else r->set_key(r->get_key() + std::format("#f{}", f.oid));
     if (f.ret_domain) {
         // G3b: a result of a domain: its constraints checked.
@@ -618,7 +619,7 @@ Expected<BExprP> Binder::user_func(ExprRef e, Scope& s, bool proc_call, Error* b
     return r;
 }
 
-Expected<BExprP> Binder::func(ExprRef e, Scope& s)
+Expected<SExpr> Binder::func(ExprRef e, Scope& s)
 {
     if (e.op() == "merge_action" && e.args().empty()) {
         // G6: a MERGE's RETURNING's (run_merge replaces it by its action's word).
@@ -648,7 +649,7 @@ Expected<BExprP> Binder::func(ExprRef e, Scope& s)
 // G18 (docs/sql-pg-gaps-design.md): PostgreSQL's ordered-set aggregates
 // (percentile_cont, percentile_disc, mode) and hypothetical-set ones (rank,
 // dense_rank, percent_rank, cume_dist WITHIN GROUP).
-Expected<BExprP> Binder::ordered_set_agg(ExprRef e, Scope& s)
+Expected<SExpr> Binder::ordered_set_agg(ExprRef e, Scope& s)
 {
     const std::string_view name = e.op();
     static const std::pair<std::string_view, AggFn> fns[] = {
@@ -673,13 +674,13 @@ Expected<BExprP> Binder::ordered_set_agg(ExprRef e, Scope& s)
     if (e.star()) return sql_error_at("42601", "cannot use * with WITHIN GROUP", e.pos());
     if (!s.aggs) return sql_error("42803", std::format("aggregate functions are not allowed in {}", s.no_aggs));
     if (s.in_agg) return sql_error("42803", "aggregate function calls cannot be nested");
-    AggSpec spec;
+    SAgg spec;
     spec.fn = *fn;
     // The direct arguments and the keys are of the group's rows: bound as an
     // aggregate's argument (a direct argument's value is the group's first row's;
     // PostgreSQL's: a grouped column's or a constant).
     s.in_agg = true;
-    std::vector<BExprP> direct, keys;
+    std::vector<SExpr> direct, keys;
     std::vector<uint32_t> key_pos;
     Expected<void> bound{};
     for (const auto& a: e.args()) {
@@ -767,7 +768,7 @@ Expected<BExprP> Binder::ordered_set_agg(ExprRef e, Scope& s)
     return r;
 }
 
-Expected<BExprP> Binder::builtin_func(ExprRef e, Scope& s)
+Expected<SExpr> Binder::builtin_func(ExprRef e, Scope& s)
 {
     if (!e.arg_names().empty() || e.variadic() >= 0) {
         LOGOS_TRY(auto n, named_args(e, s));
@@ -795,7 +796,7 @@ Expected<BExprP> Binder::builtin_func(ExprRef e, Scope& s)
         if (e.args().size() > 31) return sql_error("54023", "GROUPING must have fewer than 32 arguments");
         auto r = mk(BK::call, SqlType{TypeId::int4});
         r->set_fn(Fn::grouping);
-        std::vector<BExprP> xs, at;
+        std::vector<SExpr> xs, at;
         for (const auto& a: e.args()) {
             LOGOS_TRY(auto x, expr(a, s));
             xs.push_back(std::move(x));
@@ -830,9 +831,9 @@ Expected<BExprP> Binder::builtin_func(ExprRef e, Scope& s)
         // or set-returning function (PostgreSQL's EXPR_KIND_MERGE_WHEN).
         struct Restore {
             Scope& s;
-            std::vector<SrfCall>* srfs;
-            std::vector<AggSpec>* aggs;
-            std::vector<WinSpec>* wins;
+            std::vector<SSrf>* srfs;
+            std::vector<SAgg>* aggs;
+            std::vector<SWin>* wins;
             const char* no;
             ~Restore()
             {
@@ -856,12 +857,12 @@ Expected<BExprP> Binder::builtin_func(ExprRef e, Scope& s)
         ExprRef sq = e.args()[0];
         auto it = multi_subs_.find(sq.id());
         if (it == multi_subs_.end()) {
-            std::vector<BExprP> corr;
+            std::vector<SExpr> corr;
             LOGOS_TRY(auto plan, query(sq.query(), &s, &corr));
             LOGOS_TRY(plan, unknowns_as_text(plan));
             if (plan->get_types().size() != n) return sql_error_at("42601", "number of columns does not match number of values", sq.pos());
             std::vector<RecordField> fs;
-            std::vector<BExprP> cols;
+            std::vector<SExpr> cols;
             for (size_t i = 0; i < n; i++) {
                 fs.push_back({std::format("f{}", i + 1), plan->get_types()[i]});
                 cols.push_back(colref(int(i), plan->get_types()[i]));
@@ -907,7 +908,7 @@ Expected<BExprP> Binder::builtin_func(ExprRef e, Scope& s)
         if (s.in_agg) {
             return sql_error("42803", "aggregate function calls cannot be nested");
         }
-        AggSpec spec;
+        SAgg spec;
         spec.fn = fn;
         spec.distinct = e.distinct();
         if (e.star()) {
@@ -923,11 +924,11 @@ Expected<BExprP> Binder::builtin_func(ExprRef e, Scope& s)
             }
             s.in_agg = true;
             auto a = expr(e.args()[0], s);
-            auto a2 = e.args().size() > 1 ? expr(e.args()[1], s) : Expected<BExprP>(BExprP{});
+            auto a2 = e.args().size() > 1 ? expr(e.args()[1], s) : Expected<SExpr>(SExpr{});
             s.in_agg = false;
             LOGOS_TRY(spec.arg, std::move(a));
             LOGOS_TRY(spec.arg2, std::move(a2));
-            BExprP raw = spec.arg, raw2 = spec.arg2;
+            SExpr raw = spec.arg, raw2 = spec.arg2;
             LOGOS_TRY_VOID(agg_type(spec, name));
             if (spec.distinct) {
                 // DISTINCT needs the arguments' equality and sorts by them.
@@ -1018,7 +1019,7 @@ Expected<BExprP> Binder::builtin_func(ExprRef e, Scope& s)
     if (!e.agg_order().empty()) {
         return sql_error("42809", std::format("ORDER BY specified, but {} is not an aggregate function", name));
     }
-    std::vector<BExprP> args;
+    std::vector<SExpr> args;
     for (const auto& a: e.args()) {
         LOGOS_TRY(auto b, expr(a, s));
         args.push_back(b);
@@ -1043,8 +1044,8 @@ Expected<BExprP> Binder::builtin_func(ExprRef e, Scope& s)
         if (record_shape_fields(args[0]->get_type().mod).empty()) return no_row_type(name);
         if (!(is_unknown(args[1]) || args[1]->get_type().id == jt.id)) return nofn();
         LOGOS_TRY(args[1], coerce(args[1], jt));
-        SrfCall c;
-        c.kind = SrfCall::Kind::json_record;
+        SSrf c;
+        c.kind = SSrf::Kind::json_record;
         c.jrec = uint8_t(json_record_fn(name));
         c.shape = args[0]->get_type().mod;
         c.type = args[0]->get_type();
@@ -1091,8 +1092,8 @@ Expected<BExprP> Binder::builtin_func(ExprRef e, Scope& s)
             if (!s.srfs) {
                 return sql_error("0A000", std::format("set-returning functions are not allowed in {}", s.no_aggs));
             }
-            SrfCall c;
-            c.kind = SrfCall::Kind::regexp_matches;
+            SSrf c;
+            c.kind = SSrf::Kind::regexp_matches;
             c.type = SqlType::array_of(SqlType{TypeId::text});
             c.args = std::move(args);
             auto r = mk(BK::srf, c.type);
@@ -1125,10 +1126,10 @@ Expected<BExprP> Binder::builtin_func(ExprRef e, Scope& s)
     const auto tsrf = tsearch::srf_of(name);
     if (name == "generate_series" || name == "unnest" || name == "information_schema._pg_expandarray"
         || name == "pg_partition_ancestors" || name == "pg_partition_tree" || name == "aclexplode" || name == "pg_options_to_table" || jsrf || tsrf) {
-        SrfCall c;
+        SSrf c;
         if (tsrf) {   // FTS2: ts_parse, ts_token_type, ts_debug, ts_stat: a record a row
             LOGOS_TRY_VOID(ts_srf_args(uint8_t(*tsrf), name, args));
-            c.kind = SrfCall::Kind::tsearch;
+            c.kind = SSrf::Kind::tsearch;
             c.tsrf = uint8_t(*tsrf);
             c.type = SqlType{TypeId::record, record_shape(tsearch::srf_columns(*tsrf))};
         }
@@ -1137,7 +1138,7 @@ Expected<BExprP> Binder::builtin_func(ExprRef e, Scope& s)
             const SqlType acls = SqlType::array_of(SqlType{TypeId::aclitem});
             if (!is_unknown(args[0]) && !(args[0]->get_type() == acls)) return nofn();
             LOGOS_TRY(args[0], coerce(args[0], acls));
-            c.kind = SrfCall::Kind::aclexplode;
+            c.kind = SSrf::Kind::aclexplode;
             const auto cols = aclexplode_columns();
             c.type = SqlType{TypeId::record, record_shape(cols)};
         }
@@ -1146,13 +1147,13 @@ Expected<BExprP> Binder::builtin_func(ExprRef e, Scope& s)
             const SqlType texts = SqlType::array_of(SqlType{TypeId::text});
             if (!is_unknown(args[0]) && !(args[0]->get_type() == texts)) return nofn();
             LOGOS_TRY(args[0], coerce(args[0], texts));
-            c.kind = SrfCall::Kind::aclexplode;
+            c.kind = SSrf::Kind::aclexplode;
             c.tsrf = 1;
             c.type = SqlType{TypeId::record, record_shape(options_table_columns())};
         }
         else if (jsrf && jsrf->first == JsonSrf::path_query) {
             LOGOS_TRY(args, json_path_args(name, std::move(args)));
-            c.kind = SrfCall::Kind::json;
+            c.kind = SSrf::Kind::json;
             c.jsrf = jsrf->first;
             c.type = SqlType{TypeId::jsonb};
         }
@@ -1161,7 +1162,7 @@ Expected<BExprP> Binder::builtin_func(ExprRef e, Scope& s)
             const SqlType jt{jsrf->second ? TypeId::jsonb : TypeId::json};
             if (!is_unknown(args[0]) && args[0]->get_type().id != jt.id) return nofn();
             LOGOS_TRY(args[0], coerce(args[0], jt));
-            c.kind = SrfCall::Kind::json;
+            c.kind = SSrf::Kind::json;
             c.jsrf = jsrf->first;
             const auto cols = json_srf_columns(jsrf->first, jt);
             if (cols.size() == 1) c.type = cols[0].type;
@@ -1178,7 +1179,7 @@ Expected<BExprP> Binder::builtin_func(ExprRef e, Scope& s)
                 LOGOS_TRY(args[0], coerce(args[0], SqlType{TypeId::oid}));
             }
             if (args[0]->get_type().id != TypeId::oid) return nofn();
-            c.kind = SrfCall::Kind::partition;
+            c.kind = SSrf::Kind::partition;
             c.tsrf = name == "pg_partition_tree" ? 1 : 0;
             c.type = c.tsrf ? SqlType{TypeId::record, record_shape(partition_tree_columns())} : SqlType{TypeId::regclass};
         }
@@ -1198,12 +1199,12 @@ Expected<BExprP> Binder::builtin_func(ExprRef e, Scope& s)
             for (size_t i = 0; i < args.size(); i++) {
                 LOGOS_TRY(args[i], coerce(args[i], SqlType{ts && i == 2 ? TypeId::interval : rt}));
             }
-            c.kind = SrfCall::Kind::series;
+            c.kind = SSrf::Kind::series;
             c.type = SqlType{rt};
         }
         else if (name == "unnest" && args.size() == 1 && args[0]->get_type().id == TypeId::tsvector) {
             // FTS1: a record a lexeme
-            c.kind = SrfCall::Kind::tsearch;
+            c.kind = SSrf::Kind::tsearch;
             c.type = SqlType{TypeId::record, record_shape(tsearch::unnest_columns())};
         }
         else {
@@ -1211,11 +1212,11 @@ Expected<BExprP> Binder::builtin_func(ExprRef e, Scope& s)
             SqlType et = args[0]->get_type().element();
             if (et.id == TypeId::unknown) et = SqlType{TypeId::text};
             if (name == "unnest") {
-                c.kind = SrfCall::Kind::unnest;
+                c.kind = SSrf::Kind::unnest;
                 c.type = et;
             }
             else {
-                c.kind = SrfCall::Kind::expand_array;
+                c.kind = SSrf::Kind::expand_array;
                 const RecordField fs[] = {{"x", et}, {"n", SqlType{TypeId::int4}}};
                 c.type = SqlType{TypeId::record, record_shape(fs)};
             }
@@ -1368,7 +1369,7 @@ Expected<BExprP> Binder::builtin_func(ExprRef e, Scope& s)
         LOGOS_TRY_VOID(numeric_arg(1));
         return binop("%", args[0], args[1]);
     }
-    if (std::ranges::any_of(args, [](const BExprP& x) { return is_bitstring(x->get_type().id); })) [[unlikely]] {
+    if (std::ranges::any_of(args, [](const SExpr& x) { return is_bitstring(x->get_type().id); })) [[unlikely]] {
         LOGOS_TRY(auto r, bit_func(name, args));
         if (r) return r;
     }
@@ -1488,7 +1489,7 @@ Expected<BExprP> Binder::builtin_func(ExprRef e, Scope& s)
         return call(Fn::timezone_fn, SqlType{t == TypeId::timestamp ? TypeId::timestamptz : TypeId::timestamp}, std::move(args));
     }
     // The session's facts and settings (docs/sql-pg-compat-design.md, P4).
-    auto fact = [&](SessionFact f, SqlType t) -> Expected<BExprP> {
+    auto fact = [&](SessionFact f, SqlType t) -> Expected<SExpr> {
         args.insert(args.begin(), constant(Value::of_int(TypeId::int4, int64_t(f)), SqlType{TypeId::int4}));
         return call(Fn::session_fact, t, std::move(args));
     };
@@ -1627,18 +1628,18 @@ Expected<BExprP> Binder::builtin_func(ExprRef e, Scope& s)
             // binds the statement again.
             // 'name'::regclass too (SQ3: a serial's and an identity's default,
             // nextval_default's: was looked up at each row, 12k instructions).
-            BExprP a0 = args[0];
+            SExpr a0 = args[0];
             if (a0->get_kind() == BK::call && a0->get_fn() == Fn::reg_in && a0->get_type().id == TypeId::regclass && a0->get_args().size() == 1
                 && a0->get_args()[0]->get_kind() == BK::constant) {
                 a0 = a0->get_args()[0];
             }
             if (a0->get_kind() == BK::constant && !a0->get_val().null && (a0->get_type().id == TypeId::unknown || is_string(a0->get_type().id))) {
-                need_literal_schema(*a0);   // H-R5
+                need_literal_schema(a0);   // H-R5
                 std::vector<Value> none;
                 Ctx c{&st_, pool_, none, {}, {}, {}};
                 auto v = reg_in(Value::of_text(TypeId::text, a0->get_val().s), TypeId::regclass, c);
                 if (!v) {
-                    if (auto it = literal_pos_.find(a0.get()); it != literal_pos_.end() && !view_depth_) {
+                    if (auto it = literal_pos_.find(node_id(a0)); it != literal_pos_.end() && !view_depth_) {
                         return Unexpected(with_position(std::move(v.error()), it->second.second));
                     }
                     return Unexpected(std::move(v.error()));
@@ -1699,7 +1700,7 @@ Expected<BExprP> Binder::builtin_func(ExprRef e, Scope& s)
             auto r = call(Fn::advisory, SqlType{returns_bool ? TypeId::boolean : TypeId::text}, std::move(args));
             // Volatile: each call its own (random()'s).
             auto c = clone(r);
-            c->set_key(c->get_key() + std::format("#{}", reinterpret_cast<uintptr_t>(c.get())));
+            own_key(c);
             return c;
         }
     }
@@ -1949,7 +1950,7 @@ Expected<BExprP> Binder::builtin_func(ExprRef e, Scope& s)
     }
     if ((name == "enum_first" || name == "enum_last" || name == "enum_range") && arity(1, 2)) {
         // G3a: of the argument's enum type (its value read by enum_range of two only).
-        auto no_function = [&](std::string_view n, const std::vector<BExprP>& as) -> Unexpected {
+        auto no_function = [&](std::string_view n, const std::vector<SExpr>& as) -> Unexpected {
             std::string sig;
             for (const auto& a: as) sig += (sig.empty() ? "" : ", ") + tname(a->get_type());
             return sql_error_detail_hint("42883", std::format("function {}({}) does not exist", n, sig),
@@ -2706,7 +2707,7 @@ Expected<BExprP> Binder::builtin_func(ExprRef e, Scope& s)
         // Volatile: each call its own (no two are one expression).
         auto r = call(Fn::random, SqlType{TypeId::float8}, std::move(args));
         auto c = clone(r);
-        c->set_key(c->get_key() + std::format("#{}", reinterpret_cast<uintptr_t>(c.get())));
+        own_key(c);
         return c;
     }
     if (name == "pi" && args.empty()) {
@@ -2718,7 +2719,7 @@ Expected<BExprP> Binder::builtin_func(ExprRef e, Scope& s)
         if (!args.empty()) { LOGOS_TRY(args[0], coerce(args[0], SqlType{TypeId::interval})); }
         auto r = call(name == "uuidv7" ? Fn::uuidv7 : Fn::uuid_random, SqlType{TypeId::uuid}, std::move(args));
         auto c = clone(r);
-        c->set_key(c->get_key() + std::format("#{}", reinterpret_cast<uintptr_t>(c.get())));
+        own_key(c);
         return c;
     }
     if ((name == "uuid_extract_version" || name == "uuid_extract_timestamp") && arity(1, 1)

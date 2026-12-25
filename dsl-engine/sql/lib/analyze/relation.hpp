@@ -16,10 +16,11 @@
 // a node, taking all the node holds. The binder names no field of a Plan: it reads one
 // through its functions and makes it here, so that an L4 node can stand behind them (S3).
 // The nodes a planner chooses (joins, index reads) are the row planner's.
+// Over L4 they are bound_l4.cpp's.
 
 #pragma once
 
-#include "../exec/exec.hpp"
+#include "bound.hpp"
 
 #include <memory>
 #include <string>
@@ -28,58 +29,67 @@
 namespace memoria::sql::make {
 
 // One row of no columns.
-PlanP one();
+RExpr one();
 
 // VALUES. `coll_explicit`: the columns whose collation is explicit (G15; empty: none).
-PlanP values(std::vector<std::vector<BExprP>> rows, std::vector<SqlType> types, std::vector<std::string> names,
+RExpr values(std::vector<std::vector<SExpr>> rows, std::vector<SqlType> types, std::vector<std::string> names,
              std::vector<bool> coll_explicit = {});
 
 // A table, no column marked as read; an external relation, nothing of it bound.
-PlanP scan(std::shared_ptr<Table> table);
-PlanP external(std::shared_ptr<const External> ext);
+RExpr scan(std::shared_ptr<Table> table);
+RExpr external(std::shared_ptr<const External> ext);
 
 // The rows of the work table `cte`.
-PlanP worktable(int cte, std::vector<SqlType> types, std::vector<std::string> names,
+RExpr worktable(int cte, std::vector<SqlType> types, std::vector<std::string> names,
                 std::shared_ptr<std::vector<uint8_t>> cols_used = nullptr);
 
 // generate_series(args) as FROM's; `unnest`: the elements of the array args[0].
-PlanP series(std::vector<BExprP> args, SqlType type, std::string name, bool unnest = false);
+RExpr series(std::vector<SExpr> args, SqlType type, std::string name, bool unnest = false);
 
 // `in`'s columns, then a column a set-returning function (`names` theirs).
-PlanP project_set(PlanP in, std::vector<SrfCall> srfs, std::vector<std::string> names);
+RExpr project_set(RExpr in, std::vector<SSrf> srfs, std::vector<std::string> names);
 
 // Their expressions the columns, of the expressions' types (or `types`).
-PlanP project(PlanP in, std::vector<BExprP> exprs, std::vector<std::string> names);
-PlanP project(PlanP in, std::vector<BExprP> exprs, std::vector<std::string> names, std::vector<SqlType> types);
+RExpr project(RExpr in, std::vector<SExpr> exprs, std::vector<std::string> names);
+RExpr project(RExpr in, std::vector<SExpr> exprs, std::vector<std::string> names, std::vector<SqlType> types);
 
-PlanP filter(PlanP in, BExprP pred);
+RExpr filter(RExpr in, SExpr pred);
 
 // GROUP BY `keys`: the keys, then the aggregates. count(*)s alone of a whole table are its
 // row count (Plan::count_rows).
-PlanP aggregate(PlanP in, std::vector<BExprP> keys, std::vector<AggSpec> aggs);
+RExpr aggregate(RExpr in, std::vector<SExpr> keys, std::vector<SAgg> aggs);
 
 // `in`'s columns, then a column a window function (`name` theirs).
-PlanP window(PlanP in, std::vector<WinSpec> wins, const char* name);
+RExpr window(RExpr in, std::vector<SWin> wins, const char* name);
 
-PlanP setop(SetOp op, bool all, PlanP l, PlanP r, std::vector<SqlType> types, std::vector<bool> coll_explicit = {});
+RExpr setop(SetOp op, bool all, RExpr l, RExpr r, std::vector<SqlType> types, std::vector<bool> coll_explicit = {});
 
 // WITH RECURSIVE: the anchor, and the term over the work table `cte`.
-PlanP recursive(PlanP anchor, PlanP term, bool all, int cte, std::vector<std::string> names);
+RExpr recursive(RExpr anchor, RExpr term, bool all, int cte, std::vector<std::string> names);
 
 struct SortKey {
     int col{};
     bool desc{};
     bool nulls_first{};
 };
-PlanP sort(PlanP in, const std::vector<SortKey>& keys);
+RExpr sort(RExpr in, const std::vector<SortKey>& keys);
 
 // DISTINCT; `cols`: DISTINCT ON them.
-PlanP distinct(PlanP in, const std::vector<int>& cols = {});
+RExpr distinct(RExpr in, const std::vector<int>& cols = {});
 
 // `ties`: WITH TIES on these (`with_ties`).
-PlanP limit(PlanP in, BExprP limit, BExprP offset, bool with_ties = false, std::vector<BExprP> ties = {});
+RExpr limit(RExpr in, SExpr limit, SExpr offset, bool with_ties = false, std::vector<SExpr> ties = {});
 
 // The unit of a LATERAL subquery: joined per row of what `corr`, its frame, reads.
-PlanP lateral(PlanP body, std::vector<BExprP> corr);
+RExpr lateral(RExpr body, std::vector<SExpr> corr);
+
+// Such a unit joined to `in` (null: alone), its frame's values remapped to in's row.
+RExpr lateral_join(const RExpr& unit, RExpr in, const std::vector<int>& map, JoinKind join);
+
+// An inner join block, and a join of two inputs in their order: the planner's to plan
+// (row_planner.hpp's plan_block and plan_outer_join, by their arguments), now or when the
+// query is compiled.
+Expected<RExpr> block(StoreAccess& st, std::vector<SUnit> units, std::vector<SExpr> conjuncts, int width);
+RExpr outer_join(StoreAccess& st, JoinKind kind, RExpr lp, RExpr rp, SExpr cond, int lo, int mid, int width);
 
 }   // namespace memoria::sql::make

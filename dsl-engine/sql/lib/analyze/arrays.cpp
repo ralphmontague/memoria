@@ -27,10 +27,10 @@ SqlType elem_type_of(SqlType t)
 }
 }   // namespace binder_impl
 
-Expected<BExprP> Binder::array_expr(ExprRef e, Scope& s)
+Expected<SExpr> Binder::array_expr(ExprRef e, Scope& s)
 {
     if (e.kind() == EK::array) {
-        std::vector<BExprP> xs;
+        std::vector<SExpr> xs;
         bool subarrays = false;
         for (const auto& a: e.args()) {
             LOGOS_TRY(auto x, expr(a, s));
@@ -46,10 +46,10 @@ Expected<BExprP> Binder::array_expr(ExprRef e, Scope& s)
                 }
                 if (x->get_type().id != TypeId::array && !is_unknown(x)) {
                     return sql_error("42804", std::format("ARRAY types {} and {} cannot be matched", tname(x->get_type()),
-                                                          tname(std::ranges::find_if(xs, [](const auto& y) { return y->get_type().id == TypeId::array; })->get()->get_type())));
+                                                          tname((*std::ranges::find_if(xs, [](const auto& y) { return y->get_type().id == TypeId::array; }))->get_type())));
                 }
             }
-            std::vector<BExprP> typed;
+            std::vector<SExpr> typed;
             for (auto& x: xs) {
                 if (!(x->get_type().id == TypeId::array && x->get_type().elem == TypeId::unknown)) typed.push_back(x);
             }
@@ -86,13 +86,13 @@ Expected<BExprP> Binder::array_expr(ExprRef e, Scope& s)
                 return Unexpected(unplaced(sql_error("54000", std::format("number of array dimensions ({}) exceeds the maximum allowed ({})",
                                                                           chain.size(), MaxArrayDims)).error()));
             }
-            auto index = [&](ExprRef x, int32_t open) -> Expected<BExprP> {
+            auto index = [&](ExprRef x, int32_t open) -> Expected<SExpr> {
                 if (!x) return constant(Value::of_int(TypeId::int4, open), SqlType{TypeId::int4});
                 LOGOS_TRY(auto i, expr(x, s));
                 return subscript_int(i);
             };
             const bool slice = std::ranges::any_of(chain, [](ExprRef x) { return x.star(); });
-            std::vector<BExprP> args{a};
+            std::vector<SExpr> args{a};
             for (ExprRef x: chain) {
                 if (!slice) {
                     LOGOS_TRY(auto i, index(x.args()[1], 1));
@@ -128,7 +128,7 @@ Expected<BExprP> Binder::array_expr(ExprRef e, Scope& s)
 }
 
 // A jsonb's subscript (and the errors of another type's).
-Expected<BExprP> Binder::subscript_one(BExprP a, ExprRef e, Scope& s)
+Expected<SExpr> Binder::subscript_one(SExpr a, ExprRef e, Scope& s)
 {
     {
         if (a->get_type().id == TypeId::jsonb) {
@@ -161,7 +161,7 @@ Expected<BExprP> Binder::subscript_one(BExprP a, ExprRef e, Scope& s)
     }
 }
 
-Expected<BExprP> Binder::any_all_rest(ExprRef e, BExprP x, BExprP a, Scope& s)
+Expected<SExpr> Binder::any_all_rest(ExprRef e, SExpr x, SExpr a, Scope& s)
 {
     static const std::pair<std::string_view, int> matches[] = {
         {"~", AnyMatchRegex}, {"~*", AnyMatchRegex | AnyMatchFold}, {"!~", AnyMatchRegex | AnyMatchNot},
@@ -245,7 +245,7 @@ Expected<BExprP> Binder::any_all_rest(ExprRef e, BExprP x, BExprP a, Scope& s)
     return r;
 }
 
-Expected<bool> Binder::range_srf(std::string& name, std::vector<BExprP>& args)
+Expected<bool> Binder::range_srf(std::string& name, std::vector<SExpr>& args)
 {
     if (name == "unnest" && args.size() == 1 && args[0]->get_type().id == TypeId::multirange) {
         const SqlType t = args[0]->get_type();
@@ -268,7 +268,7 @@ Expected<bool> Binder::range_srf(std::string& name, std::vector<BExprP>& args)
 }
 
 // G14: a range's or multirange's operators (range_ops.c, multirangetypes.c).
-Expected<BExprP> Binder::range_binop(std::string_view op, BExprP a, BExprP b)
+Expected<SExpr> Binder::range_binop(std::string_view op, SExpr a, SExpr b)
 {
     if (!ranged(a->get_type()) && !ranged(b->get_type())) return no_operator(op, a->get_type(), b->get_type());
     const SqlType rt = ranged(a->get_type()) ? a->get_type() : b->get_type();
@@ -279,7 +279,7 @@ Expected<BExprP> Binder::range_binop(std::string_view op, BExprP a, BExprP b)
     if (is_unknown(b) && ranged(a->get_type())) { LOGOS_TRY(b, coerce(b, a->get_type())); }
     const bool same = a->get_type() == b->get_type();
     const bool one_type = ranged(a->get_type()) && ranged(b->get_type()) && a->get_type().mod == b->get_type().mod;
-    auto pred = [&](RangePred p, BExprP x, BExprP y) {
+    auto pred = [&](RangePred p, SExpr x, SExpr y) {
         return range_call_expr(int32_t(RangeFn::range_pred) + int32_t(p), boolean, {std::move(x), std::move(y)});
     };
     static const std::pair<std::string_view, Fn> cmps[] = {
@@ -291,7 +291,7 @@ Expected<BExprP> Binder::range_binop(std::string_view op, BExprP a, BExprP b)
         }
     }
     if (op == "@>" || op == "<@") {
-        BExprP whole = op == "@>" ? a : b, part = op == "@>" ? b : a;
+        SExpr whole = op == "@>" ? a : b, part = op == "@>" ? b : a;
         if (!ranged(whole->get_type())) return no_operator(op, a->get_type(), b->get_type());
         if (ranged(part->get_type())) {
             if (whole->get_type().mod != part->get_type().mod) return no_operator(op, a->get_type(), b->get_type());
@@ -326,7 +326,7 @@ Expected<BExprP> Binder::range_binop(std::string_view op, BExprP a, BExprP b)
     return no_operator(op, a->get_type(), b->get_type());
 }
 
-Expected<BExprP> Binder::array_binop(std::string_view op, BExprP a, BExprP b)
+Expected<SExpr> Binder::array_binop(std::string_view op, SExpr a, SExpr b)
 {
     // An unknown literal beside an array is an array of its type (PostgreSQL's
     // anyarray resolution).
@@ -368,8 +368,8 @@ Expected<BExprP> Binder::array_binop(std::string_view op, BExprP a, BExprP b)
             return call(Fn::array_cat, t, {a, b});
         }
         // array || element, element || array: the element in the array's type.
-        BExprP arr = aa ? a : b;
-        BExprP el = aa ? b : a;
+        SExpr arr = aa ? a : b;
+        SExpr el = aa ? b : a;
         SqlType et = arr->get_type().element();
         if (et.id == TypeId::unknown) et = elem_type_of(el->get_type());
         if (is_unknown(el)) {
@@ -385,7 +385,7 @@ Expected<BExprP> Binder::array_binop(std::string_view op, BExprP a, BExprP b)
     return no_operator(op, a->get_type(), b->get_type());
 }
 
-Expected<BExprP> Binder::array_func(const std::string& name, std::vector<BExprP>& args, bool& found)
+Expected<SExpr> Binder::array_func(const std::string& name, std::vector<SExpr>& args, bool& found)
 {
     found = true;
     auto nofn = [&] {
@@ -490,7 +490,7 @@ Expected<BExprP> Binder::array_func(const std::string& name, std::vector<BExprP>
         // Volatile: each call its own (random()'s).
         auto r = call(name == "array_shuffle" ? Fn::array_shuffle : Fn::array_sample, args[0]->get_type(), args);
         auto c = clone(r);
-        c->set_key(c->get_key() + std::format("#{}", reinterpret_cast<uintptr_t>(c.get())));
+        own_key(c);
         return c;
     }
     if (name == "width_bucket" && args.size() == 2 && (args[1]->get_type().id == TypeId::array || is_unknown(args[1]))) {
@@ -536,7 +536,7 @@ Expected<BExprP> Binder::array_func(const std::string& name, std::vector<BExprP>
         return call(Fn::string_to_array, SqlType::array_of(SqlType{TypeId::text}), args);
     }
     found = false;
-    return BExprP{};
+    return SExpr{};
 }
 }   // namespace memoria::sql
 

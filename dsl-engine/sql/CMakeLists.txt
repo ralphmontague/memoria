@@ -89,6 +89,12 @@ foreach(dir IN LISTS MEMORIA_SQL_MODULE_DIRS)
   list(APPEND MEMORIA_SQL_MODULE_TARGETS ${_tgt})
   set(_below ${_tgt})
 endforeach()
+# What the binder makes its scalars and relations in (lib/analyze/bound.hpp; M5's S3): the row
+# engine's nodes, or L4 in the binder's document, compiled at its boundary.
+option(MEMORIA_SQL_BIND_L4 "The SQL binder makes L4 (docs/sql-l4-design.md, S3)" OFF)
+if(MEMORIA_SQL_BIND_L4)
+  target_compile_definitions(MemoriaSqlAnalyze PUBLIC MEMORIA_SQL_BIND_L4)
+endif()
 set_property(GLOBAL PROPERTY MEMORIA_SQL_MODULE_TARGETS ${MEMORIA_SQL_MODULE_TARGETS})   # sql.modules
 target_sources(MemoriaSqlTypes PRIVATE ${MEMORIA_SQL_GEN_DIR}/jsonpath_parser.cpp)
 target_sources(MemoriaSqlFront PRIVATE ${MEMORIA_SQL_GEN_DIR}/datalog_parser.cpp ${MEMORIA_SQL_GEN_DIR}/sql_parser.cpp)

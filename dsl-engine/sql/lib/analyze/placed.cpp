@@ -72,7 +72,7 @@ Error placed_in_source(Error err, StoreAccess& st, const ExprH& stored, RowRef r
         TextPool pool;
         std::vector<SqlType> pts;
         Binder b(st, pool, pts);
-        std::unordered_map<const BExpr*, uint32_t> at;
+        std::unordered_map<const void*, uint32_t> at;
         b.origin_pos = &at;
         auto bound = bind(b, x);
         if (!bound || !*bound) return std::nullopt;
@@ -86,9 +86,10 @@ Error placed_in_source(Error err, StoreAccess& st, const ExprH& stored, RowRef r
         if (again || sqlstate(again.error()) != sqlstate(err)) return std::nullopt;
         std::vector<const BExpr*> path;
         failing_path(**bound, row, ctx, path);
+        const auto node_of = b.origins();
         uint32_t pos = 0;
         for (auto it = path.rbegin(); it != path.rend() && !pos; ++it) {
-            if (auto p = at.find(*it); p != at.end()) pos = p->second;
+            if (auto p = at.find(node_of(*it)); p != at.end()) pos = p->second;
         }
         if (!pos) return std::nullopt;
         return pos;
@@ -130,7 +131,10 @@ Error placed_domain_check(Error err, StoreAccess& st, uint64_t domain, std::stri
     const Value one[1] = {v};
     return placed_in_source(std::move(err), st, k->expr, RowRef(one), ctx,
                             std::format("check constraint \"{}\" of domain \"{}\"", k->name, holder->name),
-                            [&](Binder& b, ExprRef x) { return b.bind_check_over(x, pt); });
+                            [&](Binder& b, ExprRef x) -> Expected<BExprP> {
+                                LOGOS_TRY(auto e, b.bind_check_over(x, pt));
+                                return compile(std::move(e));
+                            });
 }
 
 // S6b2: Fn::domain_check's check `i` (its domain's RID in its `val`) of the value `v`.
@@ -150,7 +154,10 @@ Error partition_key_error(Error err, const PartTree& tree, const PartNode& node,
     auto rel = ctx.st->catalog().table_of_rid(node.oid);
     return placed_in_source(std::move(err), *ctx.st, node.keys[k].expr, row, ctx,
                             std::format("partition key expression of relation \"{}\"", rel ? rel->name : node.key),
-                            [&](Binder& b, ExprRef x) { return b.bind_over_table(x, *root, root->name, nullptr, "PARTITION BY"); });
+                            [&](Binder& b, ExprRef x) -> Expected<BExprP> {
+                                LOGOS_TRY(auto e, b.bind_over_table(x, *root, root->name, nullptr, "PARTITION BY"));
+                                return compile(std::move(e));
+                            });
 }
 
 }   // namespace memoria::sql

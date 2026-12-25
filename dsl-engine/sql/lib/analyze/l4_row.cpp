@@ -24,6 +24,7 @@
 #include <format>
 #include <ranges>
 #include <set>
+#include <unordered_map>
 
 namespace memoria::sql {
 
@@ -835,10 +836,16 @@ public:
         return e;
     }
 
+    void each_scalar(const std::function<void(const void*, const BExprP&)>& f) const
+    {
+        for (const auto& [id, e]: scalars_) f(id, e);
+    }
+    bool lowered(const void* node) const { return scalars_.contains(node) || rels_.contains(node); }
+
 private:
     const RowEnv& env_;
-    std::map<const void*, PlanP> rels_;
-    std::map<const void*, BExprP> scalars_;
+    std::unordered_map<const void*, PlanP> rels_;
+    std::unordered_map<const void*, BExprP> scalars_;
 
     // ---- P6: Datalog's rules
 
@@ -1184,7 +1191,7 @@ private:
                         q.aggs.push_back(std::move(a));
                     }
                 }
-                q.count_rows = n.count_rows().value_or(0);
+                q.count_rows = n.count_rows().value_or(0) || counts_rows(q);
                 return {};
             },
             [&](const l4ir::Distinct::Ref& n) -> Expected<void> {
@@ -1680,6 +1687,17 @@ std::string RowEnv::table_name(uint32_t t) const
     if (t >= tables.size() || !tables[t]) return std::format("t{}?", t);
     return tables[t]->name;
 }
+
+struct Lowering::Impl {
+    Lowerer l;
+};
+
+Lowering::Lowering(const RowEnv& env): impl_(new Impl{Lowerer(env)}) {}
+Lowering::~Lowering() = default;
+Expected<BExprP> Lowering::scalar(l4ir::Scalar::Ref s) { return impl_->l.scalar(s); }
+Expected<PlanP> Lowering::rel(l4ir::Rel::Ref r) { return impl_->l.rel(r); }
+bool Lowering::lowered(const void* node) const { return impl_->l.lowered(node); }
+void Lowering::each_scalar(const std::function<void(const void*, const BExprP&)>& f) const { impl_->l.each_scalar(f); }
 
 struct ScalarLift::Impl {
     Lifter l;

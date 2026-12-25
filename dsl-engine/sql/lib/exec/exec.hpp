@@ -425,25 +425,27 @@ enum class AggFn: uint8_t {
 
 inline constexpr uint8_t JsonAggStrict = 1, JsonAggUnique = 2;
 
-struct AggSpec {
+// `E`: a scalar, the row engine's (BExprP) or the binder's (lib/analyze/bound.hpp's SExpr).
+template <class E> struct AggSpecT {
     AggFn fn{};
     bool distinct{};
-    BExprP arg;
-    BExprP arg2;    // string_agg's delimiter
-    std::vector<BExprP> order;   // ORDER BY in the call: the rows accumulated in its order
+    E arg;
+    E arg2;    // string_agg's delimiter
+    std::vector<E> order;   // ORDER BY in the call: the rows accumulated in its order
     std::vector<bool> desc, nulls_first;
-    BExprP filter;  // FILTER (WHERE ...): rows it is not true for are not accumulated
+    E filter;  // FILTER (WHERE ...): rows it is not true for are not accumulated
     SqlType type;   // the result's
     uint8_t json_flags{};   // json_agg, json_object_agg: JsonAggStrict, JsonAggUnique
     // json_agg, json_object_agg with DISTINCT: the arguments before to_json,
     // compared and sorted as PostgreSQL's (Q-R23: not their JSON texts).
-    BExprP raw, raw2;
+    E raw, raw2;
     // dl_min, dl_max: values of the extremum's row, output after the aggregate's.
-    std::vector<BExprP> witnesses;
+    std::vector<E> witnesses;
     // G18: an ordered-set aggregate's direct arguments (a percentile's fraction, a
     // hypothetical row's keys), their values the group's first row's.
-    std::vector<BExprP> direct;
+    std::vector<E> direct;
 };
+using AggSpec = AggSpecT<BExprP>;
 
 inline bool ordered_set(AggFn f) noexcept { return f >= AggFn::percentile_cont && f <= AggFn::hyp_cume_dist; }
 inline bool hypothetical_set(AggFn f) noexcept { return f >= AggFn::hyp_rank && f <= AggFn::hyp_cume_dist; }
@@ -465,24 +467,26 @@ enum class WinFn: uint8_t {
     lag, lead, first_value, last_value, nth_value, aggregate,
 };
 
-struct WinBound {
+template <class E> struct WinBoundT {
     BoundKind kind{BoundKind::current};
-    BExprP n;   // preceding, following: an offset (rows)
+    E n;   // preceding, following: an offset (rows)
 };
+using WinBound = WinBoundT<BExprP>;
 
-struct WinSpec {
+template <class E> struct WinSpecT {
     WinFn fn{};
-    std::vector<BExprP> args;
-    AggSpec agg;                       // fn == aggregate
-    std::vector<BExprP> partition;
-    std::vector<BExprP> order;
+    std::vector<E> args;
+    AggSpecT<E> agg;                    // fn == aggregate
+    std::vector<E> partition;
+    std::vector<E> order;
     std::vector<bool> desc, nulls_first;
     FrameMode mode{FrameMode::none};
-    WinBound start{BoundKind::unbounded_preceding, nullptr};
-    WinBound end{BoundKind::current, nullptr};
+    WinBoundT<E> start{BoundKind::unbounded_preceding, nullptr};
+    WinBoundT<E> end{BoundKind::current, nullptr};
     char exclude{};   // G8: 0, 'c' CURRENT ROW, 'g' GROUP, 't' TIES (WindowDef's)
     SqlType type;
 };
+using WinSpec = WinSpecT<BExprP>;
 
 enum class PK: uint8_t {
     one,        // one row of no columns
@@ -550,21 +554,23 @@ struct JsonTableSpec {
 // The rows of JSON_TABLE (eval.cpp): `args` its context item (jsonb) and PASSING's values.
 Expected<std::vector<std::vector<Value>>> json_table_rows(const JsonTableSpec& spec, std::span<const Value> args, Ctx& ctx);
 
-struct SrfCall {
-    enum class Kind: uint8_t {
-        series,        // generate_series(from, to[, step]) of integers or numerics
-        unnest,        // unnest(array)
-        expand_array,  // information_schema._pg_expandarray(array): records (x, n)
-        none,          // no rows (pg_partition_ancestors: no partitions here)
-        json,          // json(b)_each, _object_keys, _array_elements (J2): `jsrf`'s rows
-        regexp_matches,   // regexp_matches(string, pattern[, flags]): a text[] a match
-        aclexplode,    // aclexplode(aclitem[]) (CL7): (grantor, grantee, privilege_type, is_grantable) a privilege;
-                       // tsrf 1: pg_options_to_table(text[]) (PB5): (option_name, option_value) an option
-        user,          // a user function's rows (docs/sql-functions-design.md): `ufn`
-        tsearch,       // FTS1: unnest(tsvector), FTS2: ts_parse, ts_token_type, ts_debug, ts_stat (`tsrf`; col as json's)
-        partition,     // P1b: pg_partition_ancestors (`tsrf` 0), pg_partition_tree (1; col as json's)
-        json_record,   // PB1: json[b]_to_record[set], json[b]_populate_record[set] (`jrec`; col as json's)
-    };
+enum class SrfKind: uint8_t {
+    series,        // generate_series(from, to[, step]) of integers or numerics
+    unnest,        // unnest(array)
+    expand_array,  // information_schema._pg_expandarray(array): records (x, n)
+    none,          // no rows (pg_partition_ancestors: no partitions here)
+    json,          // json(b)_each, _object_keys, _array_elements (J2): `jsrf`'s rows
+    regexp_matches,   // regexp_matches(string, pattern[, flags]): a text[] a match
+    aclexplode,    // aclexplode(aclitem[]) (CL7): (grantor, grantee, privilege_type, is_grantable) a privilege;
+                   // tsrf 1: pg_options_to_table(text[]) (PB5): (option_name, option_value) an option
+    user,          // a user function's rows (docs/sql-functions-design.md): `ufn`
+    tsearch,       // FTS1: unnest(tsvector), FTS2: ts_parse, ts_token_type, ts_debug, ts_stat (`tsrf`; col as json's)
+    partition,     // P1b: pg_partition_ancestors (`tsrf` 0), pg_partition_tree (1; col as json's)
+    json_record,   // PB1: json[b]_to_record[set], json[b]_populate_record[set] (`jrec`; col as json's)
+};
+
+template <class E> struct SrfCallT {
+    using Kind = SrfKind;
     Kind kind{};
     uint8_t tsrf{};   // tsearch: the function (tsearch::Srf)
     JsonSrf jsrf{};
@@ -576,9 +582,10 @@ struct SrfCall {
     int col = -1;   // json: the rows' column; -1 a record of them (one column: it)
     std::shared_ptr<const JsonTableSpec> jtable;   // json: JSON_TABLE's rows (J4.3)
     FunctionP ufn;                                 // user: the function (col as json's)
-    std::vector<BExprP> args;
+    std::vector<E> args;
     SqlType type;
 };
+using SrfCall = SrfCallT<BExprP>;
 
 struct Plan {
     // The binder's interface (docs/sql-l4-design.md, S2), as BExpr's: it makes a node by
@@ -590,6 +597,13 @@ struct Plan {
     const std::vector<bool>& get_coll_explicit() const noexcept { return coll_explicit; }
     const PlanP& get_in() const noexcept { return in; }
     const PlanP& get_in2() const noexcept { return in2; }
+    std::vector<PlanP> get_inputs() const
+    {
+        std::vector<PlanP> r;
+        if (in) r.push_back(in);
+        if (in2) r.push_back(in2);
+        return r;
+    }
     const std::shared_ptr<std::vector<uint8_t>>& get_cols_used() const noexcept { return cols_used; }
     const std::vector<std::vector<BExprP>>& get_rows() const noexcept { return rows; }
     const BExprP& get_pred() const noexcept { return pred; }

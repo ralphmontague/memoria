@@ -81,7 +81,7 @@ Expected<void> check_part_spec(Storage& st, const Table& t, const PartSpecDef& s
             auto used = std::make_shared<std::vector<uint8_t>>();
             auto bound = b.bind_over_table(*k.expr, t, t.name, used, "partition key expressions");
             if (!bound) return Unexpected(placeless(std::move(bound.error())));
-            auto e = std::move(*bound);
+            LOGOS_TRY(auto e, compile(std::move(*bound)));
             if (e->type.id == TypeId::record || e->type.id == TypeId::unknown) {   // CheckAttributeType's
                 return sql_error("42804", std::format("partition key column {} has pseudo-type {}", size_t(&k - spec.keys.data()) + 1,
                                                       e->type.id == TypeId::record ? "record" : "unknown"));
@@ -582,7 +582,8 @@ Expected<std::string> partition_bound_checked(Storage& st, Ctx& ctx, const PartT
                                                          key_name(i)),
                                     uint32_t(e.pos()));
             }
-            LOGOS_TRY(d.value, eval(**c, {}, ctx));
+            LOGOS_TRY(auto cx, compile(std::move(*c)));
+            LOGOS_TRY(d.value, eval(*cx, {}, ctx));
             if (d.value.null) {
                 if (range) return sql_error("42P17", "cannot specify NULL in range bound");
                 d.null = true;
@@ -1600,7 +1601,8 @@ Expected<void> alter_partition(Prepared& p, const std::string& key, Ctx& ctx)
     auto check_failing = [&](ExprRef e, const std::string& cname) -> Expected<void> {
         std::vector<SqlType> pts;
         Binder b(st, p.plan_pool, pts);
-        LOGOS_TRY(auto be, b.bind_check_over(e, *root));
+        LOGOS_TRY(auto check, b.bind_check_over(e, *root));
+        LOGOS_TRY(auto be, compile(std::move(check)));
         bool bad = false;
         Row failing;
         LOGOS_TRY_VOID(rows([&](const Row& row) -> Expected<bool> {

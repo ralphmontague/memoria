@@ -15,6 +15,7 @@
 // M5's laws over the regression inputs (docs/sql-l4-design.md, L3).
 
 #include "../../dsl-engine/sql/lib/analyze/analyze.hpp"
+#include "../../dsl-engine/sql/lib/analyze/l4_row.hpp"
 #include "../../dsl-engine/sql/lib/datalog/dl_l4.hpp"
 #include "sql_corpus.hpp"
 
@@ -26,6 +27,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <cstdlib>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -35,10 +37,77 @@
 
 using namespace memoria::sql;
 
+namespace {
+
+// What L4's text of a plan does not show, for L3c: each expression's collation, places, key
+// and name, each relation's origins and marks, and which nodes are one (^n, the n-th met).
+struct Rest {
+    std::string out;
+    std::map<const void*, size_t> met;
+
+    bool again(const void* n)
+    {
+        auto [it, fresh] = met.try_emplace(n, met.size());
+        if (!fresh) out += std::format("^{} ", it->second);
+        return !fresh;
+    }
+    void expr(const BExprP& e)
+    {
+        if (!e || again(e.get())) return;
+        out += std::format("(k{} f{} i{} n{} g{} t{}.{}.{}.{} h{} s{} c{}.{}.{} p{}.{} '{}' \"{}\" ", int(e->kind), int(e->fn), e->index,
+                           int(e->negated), int(e->flag), int(e->type.id), int(e->type.elem), e->type.mod, e->type.coll,
+                           int(e->coll_how), int(e->coll_set), e->coll, e->coll_a, e->coll_b, e->coll_pos, e->coll_pos2, e->key, e->name);
+        for (const auto& a: e->args) expr(a);
+        expr(e->else_);
+        expr(e->lhs);
+        for (const auto& a: e->items) expr(a);
+        if (e->sub) plan(e->sub);
+        out += ")";
+    }
+    void exprs(const std::vector<BExprP>& xs)
+    {
+        out += "[";
+        for (const auto& x: xs) expr(x);
+        out += "]";
+    }
+    void agg(const AggSpec& a)
+    {
+        expr(a.arg), expr(a.arg2), exprs(a.order), expr(a.filter), expr(a.raw), expr(a.raw2), exprs(a.witnesses), exprs(a.direct);
+    }
+    void plan(const PlanP& p)
+    {
+        if (!p || again(p.get())) return;
+        out += std::format("\n{{P{} cte{} pattern{} index{} rows{} ", int(p->kind), p->cte, p->pattern, p->index, int(p->count_rows));
+        for (const auto& n: p->names) out += n + ",";
+        for (const auto& o: p->origins) out += std::format(" o{}.{}", o.table_oid, o.column);
+        for (bool b: p->coll_explicit) out += b ? 'E' : 'e';
+        if (p->cols_used) {
+            out += " used ";
+            for (uint8_t u: *p->cols_used) out += u ? '1' : '0';
+        }
+        for (const auto& r: p->rows) exprs(r);
+        for (const auto& x: {p->pred, p->limit, p->offset, p->lo, p->hi}) expr(x);
+        for (const auto* xs: {&p->exprs, &p->exprs2, &p->in_items}) exprs(*xs);
+        for (const auto& a: p->aggs) agg(a);
+        for (const auto& w: p->wins) exprs(w.args), agg(w.agg), exprs(w.partition), exprs(w.order), expr(w.start.n), expr(w.end.n);
+        for (const auto& c: p->srfs) {
+            exprs(c.args);
+            if (c.jtable) exprs(c.jtable->cols);
+        }
+        for (const auto& in: p->get_inputs()) plan(in);
+        out += "}";
+    }
+};
+
+}   // namespace
+
 // L3a: each plan the binder makes for the corpus's statements (a file in a database of its
 // own, its statements in order), lifted to L4, verified and lowered back, is the same plan.
 // L3b: lifted unplanned (the planner's blocks and joins as given to it) and lowered (planned
-// again), the same plan. A statement's own errors are the corpus's; the laws' are XX000
+// again), the same plan.
+// L3c: with MEMORIA_SQL_PLANS=FILE each plan is written there as L4's text, for
+// scripts/sql-plans-diff.py to compare a build whose binder makes L4 (MEMORIA_SQL_BIND_L4)
+// with one whose binder makes the row engine's nodes. A statement's own errors are the corpus's; the laws' are XX000
 // "M5 L3a: ...", "M5 L3b: ...".
 TEST_CASE("sql m5: L3a and L3b, every plan of the regression inputs lifted to L4 and lowered back is itself", "[sql][m5]")
 {
@@ -46,6 +115,23 @@ TEST_CASE("sql m5: L3a and L3b, every plan of the regression inputs lifted to L4
         Flag() { Binder::check_l4 = true; }
         ~Flag() { Binder::check_l4 = false; }
     } flag;
+    std::ofstream plans;
+    std::string at;   // the statement running
+    struct Seen {
+        ~Seen() { Binder::plan_seen = nullptr; }
+    } seen;
+    if (const char* to = std::getenv("MEMORIA_SQL_PLANS")) {
+        plans.open(to);
+        REQUIRE(plans);
+        Binder::plan_seen = [&](const Plan& p) {
+            RowEnv env;
+            auto doc = lift(p, env);
+            plans << "== " << at << "\n" << (doc ? l4_text(*doc, env) : sql_message(doc.error())) << "\n";
+            Rest r;
+            r.plan(PlanP(const_cast<Plan*>(&p), [](Plan*) {}));
+            plans << r.out << "\n";
+        };
+    }
     Binder::l4_checked = 0;
     Binder::l4_replanned = 0;
     size_t files = 0, run = 0;
@@ -61,6 +147,7 @@ TEST_CASE("sql m5: L3a and L3b, every plan of the regression inputs lifted to L4
         for (const auto& st: sql_corpus::statements(ss.str())) {
             if (!parse_sql(st)) continue;
             run++;
+            at = std::format("{} {}: {}", e.path().filename().string(), run, st.substr(0, st.find('\n')));
             auto r = db->exec(st);
             if (r) continue;
             const std::string m = sql_message(r.error());

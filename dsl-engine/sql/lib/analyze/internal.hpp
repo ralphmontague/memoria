@@ -94,7 +94,7 @@ struct Rel {
     // Of a table: its NOT NULL columns (a null one marks a null-extended row).
     std::vector<int> not_null;
     // P1a: a target view's: its columns' expressions over its table's row.
-    std::vector<BExprP> exprs;
+    std::vector<SExpr> exprs;
     const void* ref{};   // its FROM item's id() (M3 Q1)
 
     void mark(size_t c) const {
@@ -109,7 +109,7 @@ struct Binder::CteDef {
     QueryRef q;
     bool recursive{};
     Scope* parent{};
-    std::vector<BExprP>* corr{};
+    std::vector<SExpr>* corr{};
     std::vector<CteDef*> env;   // the CTEs visible to its body
     // While its recursive term is bound: the work table.
     int work_id{};
@@ -127,22 +127,22 @@ struct Binder::CteDef {
 struct Binder::Scope {
     Scope* parent{};
     const void* query{};   // the id() of the query whose level it is (M3 Q1: the record's levels)
-    std::vector<BExprP>* corr{};
+    std::vector<SExpr>* corr{};
     std::vector<Rel> rels;
     std::vector<std::pair<int, int>> star;   // (rel, col), the order of '*'
     int width{};
-    std::vector<AggSpec>* aggs{};
+    std::vector<SAgg>* aggs{};
     bool* has_grouping{};   // GROUPING() bound in the query's select list, HAVING, ORDER BY
     std::optional<uint32_t> grouping_pos;   // the first one's first argument
     const char* no_aggs{"WHERE"};
     bool in_agg{};
-    std::vector<WinSpec>* wins{};   // the select list's, ORDER BY's, DISTINCT ON's
+    std::vector<SWin>* wins{};   // the select list's, ORDER BY's, DISTINCT ON's
     // G8: the query's WINDOW clause (its window functions' OVER names).
     Windows named_windows;
     std::vector<uint8_t>* windows_used{};   // M3 Q1: which of them an OVER names (directly or by another's base)
     bool in_win{};
     bool in_win_def{};   // H-R6: in an OVER's PARTITION BY / ORDER BY
-    std::vector<SrfCall>* srfs{};   // the select list's set-returning functions (P3)
+    std::vector<SSrf>* srfs{};   // the select list's set-returning functions (P3)
 };
 
 namespace binder_impl {
@@ -202,9 +202,11 @@ public:
 private:
     std::vector<uint64_t> w_;
 };
-BExprP mk(BK k, SqlType t);
-BExprP constant(Value v, SqlType t);
-BExprP colref(int slot, SqlType t, std::string name = {});
+SExpr mk(BK k, SqlType t);
+// A volatile call's key: equal to no other's (its node's identity in it).
+void own_key(SExpr& e);
+SExpr constant(Value v, SqlType t);
+SExpr colref(int slot, SqlType t, std::string name = {});
 
 // G15: PostgreSQL's assign_collations_walker and merge_collation_state
 // (parse_collate.c): an expression's collation and its strength from its
@@ -216,17 +218,17 @@ struct CollState {
     uint16_t coll2{};
     uint32_t pos{}, pos2{};
 };
-CollState coll_state(const BExpr& e);
+template <class N> CollState coll_state(const N& e);
 void coll_merge(CollState& ctx, CollState st);
-bool derive_coll(BExpr& e);
-Expected<void> key_collation_ok(const BExpr& e, Pos at);
-BExprP call(Fn fn, SqlType t, std::vector<BExprP> args);
-BExprP range_call_expr(int32_t f, SqlType t, std::vector<BExprP> args);
+template <class N> bool derive_coll(N& e);
+Expected<void> key_collation_ok(const SNode& e, Pos at);
+SExpr call(Fn fn, SqlType t, std::vector<SExpr> args);
+SExpr range_call_expr(int32_t f, SqlType t, std::vector<SExpr> args);
 bool ranged(SqlType t) noexcept;
 Unexpected no_row_type(std::string_view fname);
-BExprP json_call_expr(JsonFn f, SqlType t, std::vector<BExprP> args);
-BExprP bit_call_expr(varbit::Op op, std::vector<BExprP> args);
-BExprP ts_call_expr(int sig, std::vector<BExprP> args);
+SExpr json_call_expr(JsonFn f, SqlType t, std::vector<SExpr> args);
+SExpr bit_call_expr(varbit::Op op, std::vector<SExpr> args);
+SExpr ts_call_expr(int sig, std::vector<SExpr> args);
 bool is_ts(TypeId t) noexcept;
 std::string tname(SqlType t);
 
@@ -234,25 +236,22 @@ std::string tname(SqlType t);
 constexpr std::string_view NoOperatorDetail = "No operator of that name accepts the given argument types.";
 constexpr std::string_view NoOperatorHint = "You might need to add explicit type casts.";
 Unexpected no_operator(std::string_view op, SqlType a, SqlType b);
-Unexpected no_function_for(std::string_view n, const std::vector<BExprP>& as);
+Unexpected no_function_for(std::string_view n, const std::vector<SExpr>& as);
 std::optional<SqlType> range_type_named(const StoreAccess& st, std::string_view name);
 bool unordered(SqlType t) noexcept;
 Expected<void> needs_equality(SqlType t);
 Expected<void> needs_order(SqlType t);
-bool is_unknown(const BExprP& e);
+bool is_unknown(const SExpr& e);
 std::optional<TypeId> arith_type(TypeId a, TypeId b);
 bool datetime_castable(TypeId from, TypeId to);
 std::optional<TypeId> compare_type(TypeId a, TypeId b);
-std::optional<TypeId> timestamp_series(const std::vector<BExprP>& args);
-std::string col_name(const BExpr& e, ExprRef a);
-bool contains_agg(const BExpr& e);
+std::optional<TypeId> timestamp_series(const std::vector<SExpr>& args);
+std::string col_name(const SNode& e, ExprRef a);
+bool contains_agg(const SNode& e);
 }   // namespace binder_impl
 
 // ---- coercion.cpp
 
-void set_key(BExpr& e);
-BExprP remap(const BExprP& e, const std::vector<int>& map);
-void slots_of(const BExpr& e, std::vector<int>& out);
 // ---- expressions.cpp
 
 // ---- expressions
@@ -267,14 +266,14 @@ std::optional<AggFn> sql_agg_of(std::string_view name);
 namespace binder_impl {
 
 Expected<WindowDef> resolved_window(WindowRef d, Windows named, size_t upto, bool in_clause);
-bool has_column_ref(const BExpr& e);
+bool has_column_ref(const SNode& e);
 // ---- from.cpp
 
 // The work table's reads in a plan: its tree's and its expressions' subqueries'.
-int work_reads(const Plan& p, int cte);
-int work_reads(const BExpr& e, int cte);
-int work_reads(const Plan& p, int cte);
-BExprP and_all(const std::vector<BExprP>& cs);
+int work_reads(const RNode& p, int cte);
+int work_reads(const SNode& e, int cte);
+int work_reads(const RNode& p, int cte);
+template <ScalarHandle E> E and_all(const std::vector<E>& cs);
 // ---- queries.cpp
 
 }   // namespace binder_impl
@@ -288,13 +287,13 @@ bool immutable_in(const BExpr& e, StoreAccess* inline_st, int depth);
 
 // ---- row_security.cpp
 
-BExprP bool_and(BExprP a, BExprP b);
+SExpr bool_and(SExpr a, SExpr b);
 // ---- json.cpp
 
 Pos leftmost_pos(ExprRef x);
 namespace binder_impl {
 
-bool has_column_ref(const BExpr& e);
+bool has_column_ref(const SNode& e);
 }   // namespace binder_impl
 
 }   // namespace memoria::sql

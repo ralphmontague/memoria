@@ -29,7 +29,9 @@
 
 #include <logos/writ/document.hpp>
 
+#include <functional>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -74,6 +76,24 @@ public:
     ScalarLift(logos::writ::WritCtr& doc, RowEnv& env);
     ~ScalarLift();
     Expected<ir::l4::Scalar> operator()(const BExpr& e);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+// Nodes of a document lowered to the row engine's, each once: a node lowered again is the same
+// plan or expression (what refers to it shares it). The document and `env` outlive it.
+class Lowering {
+public:
+    explicit Lowering(const RowEnv& env);
+    ~Lowering();
+    Expected<BExprP> scalar(ir::l4::Scalar::Ref s);
+    Expected<PlanP> rel(ir::l4::Rel::Ref r);
+    // Whether a node (its id) is lowered: changed after, it would not be seen.
+    bool lowered(const void* node) const;
+    // The scalars lowered: each node's id and its expression.
+    void each_scalar(const std::function<void(const void*, const BExprP&)>& f) const;
 
 private:
     struct Impl;

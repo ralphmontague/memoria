@@ -1025,12 +1025,8 @@ struct Exec {
             std::vector<SqlType> pts;
             x.dcheck_pool = std::make_shared<TextPool>();
             Binder b(st, *x.dcheck_pool, pts);
-            auto col = std::make_shared<BExpr>();
-            col->kind = BK::column;
-            col->type = x.type;
-            col->index = 0;
-            col->key = "$dom";
-            LOGOS_TRY(x.dcheck, b.domain_checked(col, *dom));
+            LOGOS_TRY(auto checked, b.domain_checked(b.row_slot(0, x.type), *dom));
+            LOGOS_TRY(x.dcheck, compile(std::move(checked)));
         }
         x.not_null = d.not_null;
         if (x.record && x.fixed) {

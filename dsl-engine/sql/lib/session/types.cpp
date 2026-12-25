@@ -266,7 +266,8 @@ Expected<void> domain_rows(Prepared& p, const UserType& u, const ExprH& check)
         TextPool pool;
         std::vector<SqlType> pts;
         Binder b(st, pool, pts);
-        LOGOS_TRY(auto e, b.bind_check_over(*domain_check_over(check, col.name), *t));
+        LOGOS_TRY(auto c, b.bind_check_over(*domain_check_over(check, col.name), *t));
+        LOGOS_TRY(auto e, compile(std::move(c)));
         bool bad = false;
         LOGOS_TRY_VOID(st.stream(*t, [&](int64_t, RowRef r) -> Expected<bool> {
             Row row(r.begin(), r.end());
@@ -1525,7 +1526,7 @@ Expected<BExprP> type_conversion(const Table& t, const Table& nt, const Stmt& s,
             return sql_error("42804", std::format("default for column \"{}\" cannot be cast automatically to type {}", ar.column(), tn));
         }
     }
-    return std::move(*conv);
+    return compile(std::move(*conv));
 }
 
 Expected<Rows> alter_column_type(Storage& st, const Table& t, const Table& nt, const Stmt& s, const Rows& rows, const BExprP& conv,

@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#ifndef MEMORIA_SQL_BIND_L4
+
 #include "relation.hpp"
 
 #include "internal.hpp"
@@ -28,7 +30,7 @@ std::shared_ptr<Plan> node(PK kind)
 }
 
 // Over `in`, its columns the node's.
-std::shared_ptr<Plan> over(PK kind, PlanP in)
+std::shared_ptr<Plan> over(PK kind, RExpr in)
 {
     auto p = node(kind);
     p->types = in->types;
@@ -39,12 +41,12 @@ std::shared_ptr<Plan> over(PK kind, PlanP in)
 
 }   // namespace
 
-PlanP one()
+RExpr one()
 {
     return node(PK::one);
 }
 
-PlanP values(std::vector<std::vector<BExprP>> rows, std::vector<SqlType> types, std::vector<std::string> names,
+RExpr values(std::vector<std::vector<SExpr>> rows, std::vector<SqlType> types, std::vector<std::string> names,
              std::vector<bool> coll_explicit)
 {
     auto p = node(PK::values);
@@ -55,7 +57,7 @@ PlanP values(std::vector<std::vector<BExprP>> rows, std::vector<SqlType> types, 
     return p;
 }
 
-PlanP scan(std::shared_ptr<Table> table)
+RExpr scan(std::shared_ptr<Table> table)
 {
     auto p = node(PK::scan);
     p->types.reserve(table->cols.size());
@@ -69,7 +71,7 @@ PlanP scan(std::shared_ptr<Table> table)
     return p;
 }
 
-PlanP external(std::shared_ptr<const External> ext)
+RExpr external(std::shared_ptr<const External> ext)
 {
     auto p = node(PK::external);
     p->pattern = scan_pattern_of(*ext);
@@ -79,7 +81,7 @@ PlanP external(std::shared_ptr<const External> ext)
     return p;
 }
 
-PlanP worktable(int cte, std::vector<SqlType> types, std::vector<std::string> names, std::shared_ptr<std::vector<uint8_t>> cols_used)
+RExpr worktable(int cte, std::vector<SqlType> types, std::vector<std::string> names, std::shared_ptr<std::vector<uint8_t>> cols_used)
 {
     auto p = node(PK::worktable);
     p->cte = cte;
@@ -89,7 +91,7 @@ PlanP worktable(int cte, std::vector<SqlType> types, std::vector<std::string> na
     return p;
 }
 
-PlanP series(std::vector<BExprP> args, SqlType type, std::string name, bool unnest)
+RExpr series(std::vector<SExpr> args, SqlType type, std::string name, bool unnest)
 {
     auto p = node(PK::range);
     p->series = true;
@@ -101,7 +103,7 @@ PlanP series(std::vector<BExprP> args, SqlType type, std::string name, bool unne
     return p;
 }
 
-PlanP project_set(PlanP in, std::vector<SrfCall> srfs, std::vector<std::string> names)
+RExpr project_set(RExpr in, std::vector<SSrf> srfs, std::vector<std::string> names)
 {
     auto p = over(PK::project_set, std::move(in));
     for (const auto& c: srfs) p->types.push_back(c.type);
@@ -110,7 +112,7 @@ PlanP project_set(PlanP in, std::vector<SrfCall> srfs, std::vector<std::string> 
     return p;
 }
 
-PlanP project(PlanP in, std::vector<BExprP> exprs, std::vector<std::string> names)
+RExpr project(RExpr in, std::vector<SExpr> exprs, std::vector<std::string> names)
 {
     std::vector<SqlType> types;
     types.reserve(exprs.size());
@@ -118,7 +120,7 @@ PlanP project(PlanP in, std::vector<BExprP> exprs, std::vector<std::string> name
     return project(std::move(in), std::move(exprs), std::move(names), std::move(types));
 }
 
-PlanP project(PlanP in, std::vector<BExprP> exprs, std::vector<std::string> names, std::vector<SqlType> types)
+RExpr project(RExpr in, std::vector<SExpr> exprs, std::vector<std::string> names, std::vector<SqlType> types)
 {
     auto p = node(PK::project);
     p->in = std::move(in);
@@ -128,14 +130,14 @@ PlanP project(PlanP in, std::vector<BExprP> exprs, std::vector<std::string> name
     return p;
 }
 
-PlanP filter(PlanP in, BExprP pred)
+RExpr filter(RExpr in, SExpr pred)
 {
     auto p = over(PK::filter, std::move(in));
     p->pred = std::move(pred);
     return p;
 }
 
-PlanP aggregate(PlanP in, std::vector<BExprP> keys, std::vector<AggSpec> aggs)
+RExpr aggregate(RExpr in, std::vector<SExpr> keys, std::vector<SAgg> aggs)
 {
     auto p = node(PK::aggregate);
     for (const auto& k: keys) {
@@ -146,15 +148,14 @@ PlanP aggregate(PlanP in, std::vector<BExprP> keys, std::vector<AggSpec> aggs)
         p->types.push_back(a.type);
         p->names.push_back("?agg?");
     }
-    p->count_rows = keys.empty() && !aggs.empty() && in->kind == PK::scan && in->table && !in->index && !in->gin && !in->part
-                    && std::ranges::all_of(aggs, [](const AggSpec& s) { return s.fn == AggFn::count_star && !s.filter; });
     p->in = std::move(in);
     p->exprs = std::move(keys);
     p->aggs = std::move(aggs);
+    p->count_rows = counts_rows(*p);
     return p;
 }
 
-PlanP window(PlanP in, std::vector<WinSpec> wins, const char* name)
+RExpr window(RExpr in, std::vector<SWin> wins, const char* name)
 {
     auto p = over(PK::window, std::move(in));
     for (const auto& w: wins) {
@@ -165,7 +166,7 @@ PlanP window(PlanP in, std::vector<WinSpec> wins, const char* name)
     return p;
 }
 
-PlanP setop(SetOp op, bool all, PlanP l, PlanP r, std::vector<SqlType> types, std::vector<bool> coll_explicit)
+RExpr setop(SetOp op, bool all, RExpr l, RExpr r, std::vector<SqlType> types, std::vector<bool> coll_explicit)
 {
     auto p = node(PK::setop);
     p->setop = op;
@@ -178,7 +179,7 @@ PlanP setop(SetOp op, bool all, PlanP l, PlanP r, std::vector<SqlType> types, st
     return p;
 }
 
-PlanP recursive(PlanP anchor, PlanP term, bool all, int cte, std::vector<std::string> names)
+RExpr recursive(RExpr anchor, RExpr term, bool all, int cte, std::vector<std::string> names)
 {
     auto p = node(PK::recursive);
     p->types = anchor->types;
@@ -190,7 +191,7 @@ PlanP recursive(PlanP anchor, PlanP term, bool all, int cte, std::vector<std::st
     return p;
 }
 
-PlanP sort(PlanP in, const std::vector<SortKey>& keys)
+RExpr sort(RExpr in, const std::vector<SortKey>& keys)
 {
     auto p = over(PK::sort, std::move(in));
     for (const auto& k: keys) {
@@ -201,14 +202,14 @@ PlanP sort(PlanP in, const std::vector<SortKey>& keys)
     return p;
 }
 
-PlanP distinct(PlanP in, const std::vector<int>& cols)
+RExpr distinct(RExpr in, const std::vector<int>& cols)
 {
     auto p = over(PK::distinct, std::move(in));
     for (int c: cols) p->exprs.push_back(colref(c, p->types[size_t(c)]));
     return p;
 }
 
-PlanP limit(PlanP in, BExprP limit, BExprP offset, bool with_ties, std::vector<BExprP> ties)
+RExpr limit(RExpr in, SExpr limit, SExpr offset, bool with_ties, std::vector<SExpr> ties)
 {
     auto p = over(PK::limit, std::move(in));
     p->limit = std::move(limit);
@@ -218,7 +219,7 @@ PlanP limit(PlanP in, BExprP limit, BExprP offset, bool with_ties, std::vector<B
     return p;
 }
 
-PlanP lateral(PlanP body, std::vector<BExprP> corr)
+RExpr lateral(RExpr body, std::vector<SExpr> corr)
 {
     auto p = node(PK::lateral);
     p->types = body->types;
@@ -229,4 +230,21 @@ PlanP lateral(PlanP body, std::vector<BExprP> corr)
     return p;
 }
 
+RExpr lateral_join(const RExpr& unit, RExpr in, const std::vector<int>& map, JoinKind join)
+{
+    return sql::lateral_join(unit, std::move(in), map, join);
+}
+
+Expected<RExpr> block(StoreAccess& st, std::vector<SUnit> units, std::vector<SExpr> conjuncts, int width)
+{
+    return plan_block(st, std::move(units), std::move(conjuncts), width);
+}
+
+RExpr outer_join(StoreAccess& st, JoinKind kind, RExpr lp, RExpr rp, SExpr cond, int lo, int mid, int width)
+{
+    return plan_outer_join(st, kind, std::move(lp), std::move(rp), std::move(cond), lo, mid, width);
+}
+
 }   // namespace memoria::sql::make
+
+#endif

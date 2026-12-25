@@ -1084,7 +1084,8 @@ Expected<void> fk_check_parent_of(Storage& st, const Table& parent, const Rows& 
                     if (!col.default_) continue;
                     LOGOS_TRY(auto e, binder.bind_scalar(*col.default_));
                     LOGOS_TRY(e, binder.coerce_assign(e, col.type, col.name));
-                    LOGOS_TRY(defaults[size_t(c)], eval(*e, RowRef{}, ctx));
+                    LOGOS_TRY(auto x, compile(std::move(e)));
+                    LOGOS_TRY(defaults[size_t(c)], eval(*x, RowRef{}, ctx));
                 }
             }
             auto cnew = std::make_shared<Rows>(types_of(*child));

@@ -22,7 +22,7 @@ namespace memoria::sql {
 namespace binder_impl {
 
 // Grouped: group expressions to their slots, aggregates after them.
-Expected<BExprP> regroup(const BExprP& e, const std::vector<BExprP>& groups, int ngroups, int gid)
+Expected<SExpr> regroup(const SExpr& e, const std::vector<SExpr>& groups, int ngroups, int gid)
 {
     if (!e) return e;
     if (e->get_kind() == BK::call && e->get_fn() == Fn::grouping) {
@@ -30,7 +30,7 @@ Expected<BExprP> regroup(const BExprP& e, const std::vector<BExprP>& groups, int
         // lacks it (PostgreSQL's); 0 for a plain GROUP BY.
         auto r = mk(BK::call, SqlType{TypeId::int4});
         r->set_fn(Fn::grouping_bits);
-        std::vector<BExprP> bits{gid >= 0 ? colref(gid, SqlType{TypeId::int8}) : constant(Value::of_int(TypeId::int8, 0), SqlType{TypeId::int8})};
+        std::vector<SExpr> bits{gid >= 0 ? colref(gid, SqlType{TypeId::int8}) : constant(Value::of_int(TypeId::int8, 0), SqlType{TypeId::int8})};
         for (size_t i = 0; i < e->get_args().size(); i++) {
             const auto& a = e->get_args()[i];
             int found = -1;
@@ -60,14 +60,15 @@ Expected<BExprP> regroup(const BExprP& e, const std::vector<BExprP>& groups, int
                                               e->get_name()));
     }
     auto c = clone(e);
+    std::vector<SExpr> args = c->get_args();
     for (size_t i = 0; i < row_args(*c); i++) {
-        LOGOS_TRY(auto x, regroup(c->get_args()[i], groups, ngroups, gid));
-        c->set_arg(i, std::move(x));
+        LOGOS_TRY(args[i], regroup(args[i], groups, ngroups, gid));
     }
+    if (!args.empty()) c->set_args(std::move(args));
     LOGOS_TRY(auto lhs, regroup(c->get_lhs(), groups, ngroups, gid));
     c->set_lhs(std::move(lhs));
     if (!c->get_items().empty()) {
-        std::vector<BExprP> items = c->get_items();
+        std::vector<SExpr> items = c->get_items();
         for (auto& a: items) {
             LOGOS_TRY(a, regroup(a, groups, ngroups, gid));
         }
@@ -80,15 +81,15 @@ Expected<BExprP> regroup(const BExprP& e, const std::vector<BExprP>& groups, int
 }
 
 // A set-returning function's call replaced by its column of the project_set node.
-BExprP resrf(const BExprP& e, int base)
+SExpr resrf(const SExpr& e, int base)
 {
     if (!e) return e;
     if (e->get_kind() == BK::srf) {
-        return colref(base + e->get_index(), e->get_type(), e->get_name());
+        return colref(base + e->get_index(), e->get_type(), std::string(e->get_name()));
     }
     auto c = clone(e);
-    auto each = [&](const std::vector<BExprP>& xs) {
-        std::vector<BExprP> r;
+    auto each = [&](const std::vector<SExpr>& xs) {
+        std::vector<SExpr> r;
         r.reserve(xs.size());
         for (const auto& x: xs) r.push_back(resrf(x, base));
         return r;
@@ -101,7 +102,7 @@ BExprP resrf(const BExprP& e, int base)
     return c;
 }
 
-bool has_srf(const BExprP& e)
+bool has_srf(const SExpr& e)
 {
     if (!e) return false;
     if (e->get_kind() == BK::srf) return true;
@@ -118,7 +119,7 @@ bool has_srf(const BExprP& e)
 // COALESCE's branches (evaluated lazily), an aggregate's or a window function's
 // arguments; and, here, another one's arguments (PostgreSQL runs those as
 // ProjectSet nodes one over another).
-Expected<void> srf_in_lazy(const BExprP& e)
+Expected<void> srf_in_lazy(const SExpr& e)
 {
     if (!e) return {};
     if (e->get_kind() == BK::case_ && has_srf(e)) {
@@ -137,8 +138,8 @@ Expected<void> srf_in_lazy(const BExprP& e)
     return srf_in_lazy(e->get_else());
 }
 
-Expected<void> check_srfs(const std::vector<BExprP>& items, const std::vector<AggSpec>& aggs, const std::vector<WinSpec>& wins,
-                          const std::vector<SrfCall>& srfs)
+Expected<void> check_srfs(const std::vector<SExpr>& items, const std::vector<SAgg>& aggs, const std::vector<SWin>& wins,
+                          const std::vector<SSrf>& srfs)
 {
     if (srfs.empty()) return {};
     for (const auto& it: items) {
@@ -167,15 +168,15 @@ Expected<void> check_srfs(const std::vector<BExprP>& items, const std::vector<Ag
 }
 
 // A window function's call replaced by its column of the window node.
-BExprP rewin(const BExprP& e, int base)
+SExpr rewin(const SExpr& e, int base)
 {
     if (!e) return e;
     if (e->get_kind() == BK::window) {
-        return colref(base + e->get_index(), e->get_type(), e->get_name());
+        return colref(base + e->get_index(), e->get_type(), std::string(e->get_name()));
     }
     auto c = clone(e);
-    auto each = [&](const std::vector<BExprP>& xs) {
-        std::vector<BExprP> r;
+    auto each = [&](const std::vector<SExpr>& xs) {
+        std::vector<SExpr> r;
         r.reserve(xs.size());
         for (const auto& x: xs) r.push_back(rewin(x, base));
         return r;
@@ -205,7 +206,7 @@ Expected<void> no_other_constant(ExprRef e, std::string_view clause)
 }
 }   // namespace binder_impl
 
-Expected<PlanP> Binder::select(QueryRef q, Scope* parent, std::vector<BExprP>* corr)
+Expected<RExpr> Binder::select(QueryRef q, Scope* parent, std::vector<SExpr>* corr)
 {
     struct Level {
         Binder& b;
@@ -224,12 +225,12 @@ Expected<PlanP> Binder::select(QueryRef q, Scope* parent, std::vector<BExprP>* c
     LOGOS_TRY(auto plan, from_clause(q, s));
 
     // The select list: '*' expanded.
-    std::vector<AggSpec> aggs;
+    std::vector<SAgg> aggs;
     s.aggs = &aggs;
     s.no_aggs = "WHERE";
     bool grouping_used = false;
     s.has_grouping = &grouping_used;
-    std::vector<WinSpec> wins;
+    std::vector<SWin> wins;
     s.wins = &wins;
     // G8: the WINDOW clause checked whole (PostgreSQL's: its entries used or not).
     const Windows named = q.windows();
@@ -244,9 +245,9 @@ Expected<PlanP> Binder::select(QueryRef q, Scope* parent, std::vector<BExprP>* c
         }
         LOGOS_TRY_VOID(resolved_window(named[i], named, i, true));
     }
-    std::vector<SrfCall> srfs;
+    std::vector<SSrf> srfs;
     s.srfs = &srfs;
-    std::vector<BExprP> items;
+    std::vector<SExpr> items;
     std::vector<std::string> names;
     std::vector<ExprRef> item_ast;
     for (const auto& it: q.items()) {
@@ -349,7 +350,7 @@ Expected<PlanP> Binder::select(QueryRef q, Scope* parent, std::vector<BExprP>* c
     }
 
     // GROUP BY: an output column's number or name, or an expression of the input.
-    std::vector<BExprP> groups;
+    std::vector<SExpr> groups;
     for (const auto& g: q.group()) {
         LOGOS_TRY_VOID(no_other_constant(g, "GROUP BY"));
         if (is_int_literal(g)) {
@@ -392,7 +393,7 @@ Expected<PlanP> Binder::select(QueryRef q, Scope* parent, std::vector<BExprP>* c
     // as PostgreSQL's check_functional_grouping allows.
     if (!groups.empty() && !q.has_grouping_sets()) {
         auto grouped_by = [&](int slot) {
-            return std::ranges::any_of(groups, [&](const BExprP& g) { return g->get_kind() == BK::column && g->get_index() == slot; });
+            return std::ranges::any_of(groups, [&](const SExpr& g) { return g->get_kind() == BK::column && g->get_index() == slot; });
         };
         for (const auto& rel: s.rels) {
             if (rel.pk.empty()) continue;
@@ -409,7 +410,7 @@ Expected<PlanP> Binder::select(QueryRef q, Scope* parent, std::vector<BExprP>* c
         }
     }
 
-    BExprP having;
+    SExpr having;
     if (q.having()) {
         s.wins = nullptr;
         s.no_aggs = "HAVING";
@@ -423,7 +424,7 @@ Expected<PlanP> Binder::select(QueryRef q, Scope* parent, std::vector<BExprP>* c
     // an expression of the input carried as a hidden column.
     struct Key {
         int col{-1};
-        BExprP e;
+        SExpr e;
         bool desc{};
         bool nulls_first{};
     };
@@ -466,7 +467,7 @@ Expected<PlanP> Binder::select(QueryRef q, Scope* parent, std::vector<BExprP>* c
     }
 
     // DISTINCT ON's expressions.
-    std::vector<BExprP> don;
+    std::vector<SExpr> don;
     for (const auto& d: q.distinct_on()) {
         LOGOS_TRY_VOID(no_other_constant(d, "DISTINCT ON"));
         if (is_int_literal(d)) {
@@ -505,7 +506,7 @@ Expected<PlanP> Binder::select(QueryRef q, Scope* parent, std::vector<BExprP>* c
     // GROUP BY expression's group.
     std::vector<int> group_of(groups.size());
     if (sets) {
-        std::vector<BExprP> once;
+        std::vector<SExpr> once;
         for (size_t g = 0; g < groups.size(); g++) {
             group_of[g] = -1;
             for (size_t h = 0; h < once.size() && group_of[g] < 0; h++) {
@@ -535,11 +536,11 @@ Expected<PlanP> Binder::select(QueryRef q, Scope* parent, std::vector<BExprP>* c
             const auto gsets = q.grouping_sets();
             if (gsets.size() > 4096) return sql_error("54001", "too many grouping sets present (maximum 4096)");
             if (ng > 62) return sql_error("54000", "too many grouping columns in grouping sets");
-            PlanP all;
+            RExpr all;
             for (const auto& set: gsets) {
                 std::vector<bool> in(groups.size());
                 for (int g: set) in[size_t(group_of[size_t(g)])] = true;
-                std::vector<BExprP> ks;
+                std::vector<SExpr> ks;
                 std::vector<int> at(groups.size(), -1);
                 int64_t bits = 0;
                 for (size_t g = 0; g < groups.size(); g++) {
@@ -553,7 +554,7 @@ Expected<PlanP> Binder::select(QueryRef q, Scope* parent, std::vector<BExprP>* c
                 }
                 const int nks = int(ks.size());
                 auto a = make::aggregate(plan, std::move(ks), aggs);
-                std::vector<BExprP> cols;
+                std::vector<SExpr> cols;
                 std::vector<std::string> names;
                 for (size_t g = 0; g < groups.size(); g++) {
                     const int src = at[g];
@@ -669,7 +670,7 @@ Expected<PlanP> Binder::select(QueryRef q, Scope* parent, std::vector<BExprP>* c
 
     // An output column per ORDER BY expression that is not one.
     const size_t visible = items.size();
-    std::vector<BExprP> all = items;
+    std::vector<SExpr> all = items;
     std::vector<std::string> all_names = names;
     for (auto& k: keys) {
         if (k.col >= 0) continue;
@@ -715,7 +716,7 @@ Expected<PlanP> Binder::select(QueryRef q, Scope* parent, std::vector<BExprP>* c
 
     plan = make::project(plan, all, all_names);
 
-    auto sort_node = [&](PlanP in) {
+    auto sort_node = [&](RExpr in) {
         std::vector<make::SortKey> ks;
         for (const auto& k: keys) ks.push_back({k.col, k.desc, k.nulls_first});
         return make::sort(std::move(in), ks);
@@ -743,13 +744,13 @@ Expected<PlanP> Binder::select(QueryRef q, Scope* parent, std::vector<BExprP>* c
     }
 
     if (q.limit() || q.offset()) {
-        std::vector<BExprP> ties;
+        std::vector<SExpr> ties;
         if (q.with_ties()) {
             if (keys.empty()) return sql_error("42601", "WITH TIES cannot be specified without ORDER BY clause");
             for (const auto& k: keys) ties.push_back(colref(k.col, plan->get_types()[size_t(k.col)]));
         }
         Scope none;
-        BExprP count, skip;
+        SExpr count, skip;
         if (q.limit()) {
             LOGOS_TRY(count, expr(q.limit(), none));
             LOGOS_TRY(count, coerce(count, SqlType{TypeId::int8}));
@@ -762,7 +763,7 @@ Expected<PlanP> Binder::select(QueryRef q, Scope* parent, std::vector<BExprP>* c
     }
 
     if (all.size() != visible) {
-        std::vector<BExprP> cols;
+        std::vector<SExpr> cols;
         for (size_t i = 0; i < visible; i++) cols.push_back(colref(int(i), plan->get_types()[i]));
         plan = make::project(plan, cols, names);
     }
@@ -772,27 +773,27 @@ Expected<PlanP> Binder::select(QueryRef q, Scope* parent, std::vector<BExprP>* c
 
 // G15: whether a query's column has an explicit collation (a COLLATE in its
 // select list, PostgreSQL's target entry's derivation).
-bool coll_explicit_of(const Plan* p, size_t i)
+bool coll_explicit_of(RExpr p, size_t i)
 {
     for (int depth = 0; p && depth < 64; depth++) {
         if (!p->get_coll_explicit().empty()) return i < p->get_coll_explicit().size() && p->get_coll_explicit()[i];
         if (p->get_kind() == PK::setop) return false;
         if (p->get_kind() == PK::project) {
             if (i >= p->get_exprs().size()) return false;
-            const auto& e = *p->get_exprs()[i];
-            if (e.get_coll_how() == CollExplicit) return true;
-            if (e.get_kind() != BK::column || e.get_index() < 0) return false;
-            i = size_t(e.get_index());
-            p = p->get_in().get();
+            const SExpr e = p->get_exprs()[i];
+            if (e->get_coll_how() == CollExplicit) return true;
+            if (e->get_kind() != BK::column || e->get_index() < 0) return false;
+            i = size_t(e->get_index());
+            p = RExpr(p->get_in());
             continue;
         }
         if (!p->get_in() || p->get_in()->get_types().size() < p->get_types().size()) return false;
-        p = p->get_in().get();   // sort, limit, distinct, filter: the same columns
+        p = RExpr(p->get_in());   // sort, limit, distinct, filter: the same columns
     }
     return false;
 }
 
-Expected<PlanP> Binder::set_query(QueryRef q, Scope* parent, std::vector<BExprP>* corr)
+Expected<RExpr> Binder::set_query(QueryRef q, Scope* parent, std::vector<SExpr>* corr)
 {
     LOGOS_TRY(auto l, query(q.left(), parent, corr));
     LOGOS_TRY(auto r, query(q.right(), parent, corr));
@@ -823,8 +824,7 @@ Expected<PlanP> Binder::set_query(QueryRef q, Scope* parent, std::vector<BExprP>
             // G15: the columns' collations, both implicit (select_common_collation;
             // UNION ALL takes a conflict, the others fail).
             CollState st;
-            const Plan* sides[2] = {l.get(), r.get()};
-            for (const Plan* sp: sides) {
+            for (const RExpr& sp: {l, r}) {
                 const auto& side = sp->get_types()[i];
                 if (!collatable(side)) continue;
                 const uint8_t how = coll_explicit_of(sp, i) ? uint8_t(CollExplicit) : uint8_t(CollImplicit);
@@ -855,8 +855,8 @@ Expected<PlanP> Binder::set_query(QueryRef q, Scope* parent, std::vector<BExprP>
         cast_l |= l->get_types()[i] != ct;
         cast_r |= r->get_types()[i] != ct;
     }
-    auto conform = [&](PlanP p) -> Expected<PlanP> {
-        std::vector<BExprP> cols;
+    auto conform = [&](RExpr p) -> Expected<RExpr> {
+        std::vector<SExpr> cols;
         for (size_t i = 0; i < types.size(); i++) {
             LOGOS_TRY(auto c, coerce(colref(int(i), p->get_types()[i]), types[i]));
             cols.push_back(c);
@@ -879,7 +879,7 @@ Expected<PlanP> Binder::set_query(QueryRef q, Scope* parent, std::vector<BExprP>
     return make::setop(q.op(), q.all(), l, r, std::move(types), std::move(explicit_cols));
 }
 
-Expected<PlanP> Binder::query(QueryRef q, Scope* parent, std::vector<BExprP>* corr)
+Expected<RExpr> Binder::query(QueryRef q, Scope* parent, std::vector<SExpr>* corr)
 {
     // A query nests through CTEs and FROM items with large frames between
     // the expressions' checks (Q-R31: a chain of 2100 CTEs overflowed).
@@ -915,7 +915,7 @@ Expected<PlanP> Binder::query(QueryRef q, Scope* parent, std::vector<BExprP>* co
         cte_env_.push_back(d.get());
         defs.push_back(std::move(d));
     }
-    auto r = [&]() -> Expected<PlanP> {
+    auto r = [&]() -> Expected<RExpr> {
         if (q.op() != SetOp::none) {
             LOGOS_TRY(auto p, set_query(q, parent, corr));
             // ORDER BY and LIMIT of a set operation: its output columns.
@@ -949,13 +949,13 @@ Expected<PlanP> Binder::query(QueryRef q, Scope* parent, std::vector<BExprP>* co
                 p = make::sort(std::move(p), ks);
             }
             if (q.limit() || q.offset()) {
-                std::vector<BExprP> ties;
+                std::vector<SExpr> ties;
                 if (q.with_ties()) {
                     if (q.order().empty()) return sql_error("42601", "WITH TIES cannot be specified without ORDER BY clause");
                     ties = p->get_exprs();   // the sort's: its columns
                 }
                 Scope none;
-                BExprP count, skip;
+                SExpr count, skip;
                 if (q.limit()) {
                     LOGOS_TRY(count, expr(q.limit(), none));
                     LOGOS_TRY(count, coerce(count, SqlType{TypeId::int8}));
@@ -970,7 +970,7 @@ Expected<PlanP> Binder::query(QueryRef q, Scope* parent, std::vector<BExprP>* co
         }
         if (q.is_values()) {
             const size_t width = q.values()[0].size();
-            std::vector<std::vector<BExprP>> rows;
+            std::vector<std::vector<SExpr>> rows;
             Scope s;
             s.parent = parent;
             s.corr = corr;
@@ -980,7 +980,7 @@ Expected<PlanP> Binder::query(QueryRef q, Scope* parent, std::vector<BExprP>* co
                 if (row.size() != width) {
                     return sql_error("42601", "VALUES lists must all be the same length");
                 }
-                std::vector<BExprP> r;
+                std::vector<SExpr> r;
                 for (const auto& e: row) {
                     LOGOS_TRY(auto b, expr(e, s));
                     r.push_back(b);
@@ -991,7 +991,7 @@ Expected<PlanP> Binder::query(QueryRef q, Scope* parent, std::vector<BExprP>* co
             std::vector<std::string> names;
             std::vector<bool> explicit_cols;
             for (size_t c = 0; c < width; c++) {
-                std::vector<BExprP> col;
+                std::vector<SExpr> col;
                 for (auto& r: rows) col.push_back(r[c]);
                 LOGOS_TRY(col, unify(std::move(col), "VALUES"));
                 for (size_t i = 0; i < rows.size(); i++) rows[i][c] = col[i];
@@ -1031,7 +1031,22 @@ Expected<PlanP> Binder::query(QueryRef q, Scope* parent, std::vector<BExprP>* co
 Expected<PlanP> Binder::bind_query(QueryRef q)
 {
     if (check_l4.load(std::memory_order_relaxed)) [[unlikely]] return bind_query_l4(q);
-    return check_resolutions.load(std::memory_order_relaxed) ? bind_query_checked(q) : query(q, nullptr, nullptr);
+    if (check_resolutions.load(std::memory_order_relaxed)) [[unlikely]] return bind_query_checked(q);
+    const auto in = doc_.scope(st_);
+    LOGOS_TRY(auto p, query(q, nullptr, nullptr));
+    return compile(std::move(p));
+}
+
+SExpr Binder::row_slot(int i, const SqlType& t)
+{
+    const auto in = doc_.scope(st_);
+    return colref(i, t);
+}
+
+SExpr Binder::value_of(const Value& v, const SqlType& t)
+{
+    const auto in = doc_.scope(st_);
+    return constant(v, t);
 }
 
 // M3 Q1's law (tests): the query bound with a record (the caller's, a CREATE VIEW's,
@@ -1042,18 +1057,20 @@ Expected<PlanP> Binder::bind_query_checked(QueryRef q)
     Resolutions* const callers = resolutions;
     Resolutions& rec = callers ? *callers : own;
     resolutions = &rec;
-    auto p = query(q, nullptr, nullptr);
+    const auto in = doc_.scope(st_);
+    auto bound = query(q, nullptr, nullptr);
     resolutions = callers;
-    if (!p) return p;
+    LOGOS_TRY(auto r, std::move(bound));
+    LOGOS_TRY(auto p, compile(std::move(r)));
     if (auto m = resolutions_missing(q, rec, [&](const std::string& n) { return user_named(n); }); !m.empty()) {
         return sql_error("XX000", std::format("M3 Q1: the binder's record misses {}", m));
     }
     if (resolutions_seen) resolutions_seen(q, rec, st_.catalog().cat());
-    LOGOS_TRY_VOID(query_round_trip(q, rec, **p));
+    LOGOS_TRY_VOID(query_round_trip(q, rec, *p));
     return p;
 }
 
-Expected<BExprP> Binder::array_assignment(BExprP a, BExprP v, std::span<const ExprRef> subs, const std::string& col, Scope& s)
+Expected<SExpr> Binder::array_assignment(SExpr a, SExpr v, std::span<const ExprRef> subs, const std::string& col, Scope& s)
 {
     if (a->get_type().id != TypeId::array) {
         return sql_error("42804", std::format("cannot subscript type {} because it does not support subscripting", tname(a->get_type())));
@@ -1074,8 +1091,8 @@ Expected<BExprP> Binder::array_assignment(BExprP a, BExprP v, std::span<const Ex
         }
         LOGOS_TRY(v, std::move(c));
     }
-    std::vector<BExprP> args{a, v};
-    auto bound = [&](ExprRef x) -> Expected<BExprP> {
+    std::vector<SExpr> args{a, v};
+    auto bound = [&](ExprRef x) -> Expected<SExpr> {
         if (!x) return constant(Value::of_int(TypeId::int8, ArrayNoBound), SqlType{TypeId::int8});
         LOGOS_TRY(auto i, expr(x, s));
         return subscript_int(i);
@@ -1097,9 +1114,10 @@ Expected<BExprP> Binder::array_assignment(BExprP a, BExprP v, std::span<const Ex
     return call(slice ? Fn::array_set_slice : Fn::array_set, a->get_type(), std::move(args));
 }
 
-Expected<BExprP> Binder::bind_array_assignment(SqlType type, BExprP v, Exprs subs, const std::string& col,
-                                               BExprP base)
+Expected<SExpr> Binder::bind_array_assignment(SqlType type, SExpr v, Exprs subs, const std::string& col,
+                                              SExpr base)
 {
+    const auto in = doc_.scope(st_);
     Scope s;
     s.no_aggs = "VALUES";
     // H-R8: t(a[1], a[2]): the earlier item's array the later's base.
@@ -1110,7 +1128,7 @@ Expected<BExprP> Binder::bind_array_assignment(SqlType type, BExprP v, Exprs sub
 
 // G12: generate_subscripts(a, d[, reverse]) as generate_series(lower, upper)
 // (reverse, a constant: (upper, lower, -1)); false: not its arguments.
-Expected<bool> Binder::subscripts_as_series(std::vector<BExprP>& args)
+Expected<bool> Binder::subscripts_as_series(std::vector<SExpr>& args)
 {
     if (args[0]->get_type().id != TypeId::array || !(is_unknown(args[1]) || is_integer(args[1]->get_type().id))) return false;
     LOGOS_TRY(args[1], coerce(args[1], SqlType{TypeId::int4}));
@@ -1129,15 +1147,17 @@ Expected<bool> Binder::subscripts_as_series(std::vector<BExprP>& args)
     return true;
 }
 
-Expected<BExprP> Binder::bind_scalar(ExprRef e, const char* what)
+Expected<SExpr> Binder::bind_scalar(ExprRef e, const char* what)
 {
+    const auto in = doc_.scope(st_);
     Scope s;
     s.no_aggs = what;
     return expr(e, s);
 }
 
-Expected<BExprP> Binder::bind_over_tables(ExprRef e, const Table& t, const std::string& alias, const std::string& alias2)
+Expected<SExpr> Binder::bind_over_tables(ExprRef e, const Table& t, const std::string& alias, const std::string& alias2)
 {
+    const auto in = doc_.scope(st_);
     Scope s;
     s.no_aggs = "ON CONFLICT DO UPDATE";
     const int n = int((target_view ? *target_view->table : t).cols.size());
@@ -1150,6 +1170,7 @@ Expected<BExprP> Binder::bind_over_tables(ExprRef e, const Table& t, const std::
 
 Expected<Binder::Returning> Binder::bind_returning(Items items, const Table& t, const std::string& alias)
 {
+    const auto in = doc_.scope(st_);
     Scope s;
     s.no_aggs = "RETURNING";
     LOGOS_TRY_VOID(push_target(s, t, alias, 0, target_read));   // G7b2
@@ -1166,6 +1187,7 @@ Expected<Binder::Returning> Binder::bind_returning(Items items, const Table& t, 
         s.rels.push_back(std::move(x));
     }
     Returning r;
+    std::vector<SExpr> exprs;
     for (const ItemRef it: items) {
         if (it.star()) {
             if (!it.star_qual().empty() && !qual_matches(s.rels[0], it.star_qual())) {
@@ -1174,7 +1196,7 @@ Expected<Binder::Returning> Binder::bind_returning(Items items, const Table& t, 
             }
             const Rel& tr = s.rels[0];
             for (size_t c = 0; c < tr.cols.size(); c++) {
-                BExprP e;
+                SExpr e;
                 if (!tr.exprs.empty()) {
                     tr.mark(c);
                     e = tr.exprs[c];
@@ -1184,7 +1206,7 @@ Expected<Binder::Returning> Binder::bind_returning(Items items, const Table& t, 
                     e->set_index(int(c));
                     set_key(*e);
                 }
-                r.exprs.push_back(e);
+                exprs.push_back(e);
                 r.names.push_back(tr.cols[c]);
                 r.types.push_back(tr.types[c]);
             }
@@ -1196,8 +1218,9 @@ Expected<Binder::Returning> Binder::bind_returning(Items items, const Table& t, 
         if (e->get_type().id == TypeId::unknown) {
             LOGOS_TRY(e, coerce(e, SqlType{TypeId::text}));
         }
-        r.exprs.push_back(e);
+        exprs.push_back(e);
     }
+    LOGOS_TRY(r.exprs, compile(std::move(exprs)));
     (void)rel;
     return r;
 }
@@ -1229,8 +1252,9 @@ bool expr_has_subquery(ExprRef e)
     return has_subquery(e);
 }
 
-Expected<BExprP> Binder::domain_checked(BExprP v, const UserType& d, int mode)
+Expected<SExpr> Binder::domain_checked(SExpr v, const UserType& d, int mode)
 {
+    const auto in = doc_.scope(st_);
     std::vector<const UserType*> chain{&d};
     std::vector<std::shared_ptr<const UserType>> keep;
     while (chain.front()->parent) {
@@ -1256,7 +1280,7 @@ Expected<BExprP> Binder::domain_checked(BExprP v, const UserType& d, int mode)
         c->set_coll(v->get_type().coll);
         c->set_coll_set(true);
     }
-    std::vector<BExprP> args{std::move(v)}, names;
+    std::vector<SExpr> args{std::move(v)}, names;
     for (const auto* x: chain) {
         c->set_flag(c->get_flag() || x->not_null);
         for (const auto& k: x->checks) {
@@ -1271,9 +1295,10 @@ Expected<BExprP> Binder::domain_checked(BExprP v, const UserType& d, int mode)
     return c;
 }
 
-Expected<BExprP> Binder::bind_field_assignment(SqlType type, BExprP base, NameRefs path, size_t k, BExprP value,
-                                               const std::string& col)
+Expected<SExpr> Binder::bind_field_assignment(SqlType type, SExpr base, NameRefs path, size_t k, SExpr value,
+                                              const std::string& col)
 {
+    const auto in = doc_.scope(st_);
     if (!base) base = constant(Value::null_of(type.id), type);
     const auto* tn = type.id == TypeId::record ? record_shape_name(type.mod) : nullptr;
     if (!tn) {
@@ -1288,7 +1313,7 @@ Expected<BExprP> Binder::bind_field_assignment(SqlType type, BExprP base, NameRe
                                               path[k], col, tn->name));
     }
     auto at = constant(Value::of_int(TypeId::int4, int64_t(i)), SqlType{TypeId::int4});
-    BExprP v;
+    SExpr v;
     if (k + 1 < path.size()) {
         auto sub = call(Fn::record_field, fields[i].type, {base, at});
         LOGOS_TRY(v, bind_field_assignment(fields[i].type, sub, path, k + 1, std::move(value), col));
@@ -1299,7 +1324,7 @@ Expected<BExprP> Binder::bind_field_assignment(SqlType type, BExprP base, NameRe
     return call(Fn::record_set, type, {base, at, v});
 }
 
-Expected<void> Binder::literal_domain_check(const BExprP& v, uint64_t domain, bool elements, Pos pos)
+Expected<void> Binder::literal_domain_check(const SExpr& v, uint64_t domain, bool elements, Pos pos)
 {
     if (!v || v->get_kind() != BK::constant) return {};
     auto d = st_.catalog().user_type_by_rid(domain);
@@ -1307,15 +1332,17 @@ Expected<void> Binder::literal_domain_check(const BExprP& v, uint64_t domain, bo
     LOGOS_TRY(auto c, domain_checked(v, *d, elements ? 1 : 0));
     std::vector<Value> none;
     Ctx ctx{&st_, pool_, none, {}, {}, {}};
-    if (auto r = eval(*c, RowRef{}, ctx); !r) {
+    LOGOS_TRY(auto x, compile(std::move(c)));
+    if (auto r = eval(*x, RowRef{}, ctx); !r) {
         if (pos && !view_depth_) return Unexpected(with_position(std::move(r.error()), uint32_t(pos)));
         return Unexpected(std::move(r.error()));
     }
     return {};
 }
 
-Expected<BExprP> Binder::bind_check_over(ExprRef x, const Table& t)
+Expected<SExpr> Binder::bind_check_over(ExprRef x, const Table& t)
 {
+    const auto in = doc_.scope(st_);
     LOGOS_TRY(auto e, bind_over_base(x, t, "", nullptr, "check constraints"));
     return boolean(e, "CHECK");
 }
@@ -1392,7 +1419,9 @@ bool inlined_immutable(StoreAccess& st, const Function& f, int depth)
     TextPool pool;
     Binder b(st, pool, params);
     auto x = b.bind_over_table(q.items()[0].expr(), t, "");
-    return x && immutable_in(**x, &st, depth + 1);
+    if (!x) return false;
+    auto e = compile(std::move(*x));
+    return e && immutable_in(**e, &st, depth + 1);
 }
 }   // namespace binder_impl
 
@@ -1452,6 +1481,7 @@ bool immutable_in(const BExpr& e, StoreAccess* inline_st, int depth)
 
 Expected<BExprP> Binder::bind_generated(const Table& t, size_t col, bool validate)
 {
+    const auto in = doc_.scope(st_);
     const Column& c = t.cols[col];
     if (validate) {
         if (ExprRef q = first_subquery(*c.generated)) {
@@ -1521,7 +1551,8 @@ Expected<BExprP> Binder::bind_generated(const Table& t, size_t col, bool validat
                 if (a) self(*a);
             }
         };
-        find(*e);
+        LOGOS_TRY(auto x, compile(e));
+        find(*x);
         if (user) {
             Pos at{};
             auto where = [&](this auto& self, ExprRef x) -> void {
@@ -1542,12 +1573,17 @@ Expected<BExprP> Binder::bind_generated(const Table& t, size_t col, bool validat
             return err;
         }
     }
-    if (validate && !immutable_expr(*e)) return sql_error("42P17", "generation expression is not immutable");
-    return coerce_assign(e, c.type, c.name);
+    if (validate) {
+        LOGOS_TRY(auto x, compile(e));
+        if (!immutable_expr(*x)) return sql_error("42P17", "generation expression is not immutable");
+    }
+    LOGOS_TRY(e, coerce_assign(e, c.type, c.name));
+    return compile(std::move(e));
 }
 
 Expected<BExprP> Binder::bind_index_part(ExprRef e, const Table& t, bool predicate, bool validate, Pos at)
 {
+    const auto in = doc_.scope(st_);
     const char* what = predicate ? "index predicate" : "index expression";
     if (validate) {
         if (ExprRef q = first_subquery(e)) {
@@ -1558,16 +1594,18 @@ Expected<BExprP> Binder::bind_index_part(ExprRef e, const Table& t, bool predica
     if (predicate) {
         LOGOS_TRY(b, boolean(b, "WHERE", e.pos()));
     }
-    if (validate && !immutable_expr(*b)) {
+    LOGOS_TRY(auto x, compile(std::move(b)));
+    if (validate && !immutable_expr(*x)) {
         auto err = sql_error("42P17", std::format("functions in {} must be marked IMMUTABLE", what));
         if (at) return Unexpected(with_position(std::move(err.error()), uint32_t(at)));
         return err;
     }
-    return b;
+    return x;
 }
 
 Expected<Binder::Checks> Binder::bind_checks(const Table& t)
 {
+    const auto in = doc_.scope(st_);
     Checks r;
     // G4: the generated columns' values first, named "\x02<column>" (check_row
     // writes them into the row; the checks then see them).
@@ -1586,7 +1624,8 @@ Expected<Binder::Checks> Binder::bind_checks(const Table& t)
         auto v = mk(BK::column, col.type);
         v->set_index(int(i));
         set_key(*v);
-        LOGOS_TRY(auto e, domain_checked(v, *d, 2));
+        LOGOS_TRY(auto c, domain_checked(v, *d, 2));
+        LOGOS_TRY(auto e, compile(std::move(c)));
         r.emplace_back(std::format("\x01{}\x01", d->name), e);
     }
     for (const auto& col: t.cols) {
@@ -1598,7 +1637,8 @@ Expected<Binder::Checks> Binder::bind_checks(const Table& t)
         // (H-R3: an array's elements: their domain's checks, by domain_check.)
         for (const auto& d: chain) {
             auto one = [&](const ExprH& check, const std::string& name) -> Expected<void> {
-                LOGOS_TRY(auto e, bind_check_over(*domain_check_over(check, col.name), t));
+                LOGOS_TRY(auto c, bind_check_over(*domain_check_over(check, col.name), t));
+                LOGOS_TRY(auto e, compile(std::move(c)));
                 // PostgreSQL's messages name the column's domain (a base domain's checks too).
                 // S6b2: the column's position after it, for its errors' places.
                 r.emplace_back(std::format("\x01{}\x01{}\x01{}", chain.back()->name, name, &col - t.cols.data()), e);
@@ -1617,6 +1657,7 @@ Expected<Binder::Checks> Binder::bind_checks(const Table& t)
 
 Expected<BExprP> Binder::bind_table_check(const Table& t, ExprRef x)
 {
+    const auto in = doc_.scope(st_);
     if (has_subquery(x)) {
         return sql_error("0A000", "cannot use subquery in check constraint");
     }
@@ -1633,7 +1674,8 @@ Expected<BExprP> Binder::bind_table_check(const Table& t, ExprRef x)
     s.width = int(rel.cols.size());
     s.rels.push_back(std::move(rel));
     LOGOS_TRY(auto e, expr(x, s));
-    return boolean(e, "CHECK");
+    LOGOS_TRY(e, boolean(e, "CHECK"));
+    return compile(std::move(e));
 }
 
 // G7b2: a relation the statement reads, as the current user (a view's: as its owner).
@@ -1674,14 +1716,14 @@ void Binder::need_schema(uint64_t schema, uint32_t pos)
     perms.push_back(std::move(n));
 }
 
-void Binder::need_literal_schema(const BExpr& lit)
+void Binder::need_literal_schema(const SExpr& lit)
 {
-    if (!st_.catalog().has_roles() || !perm_as_.empty() || lit.get_val().null) return;
-    const auto parts = name_parts(lit.get_val().s);
+    if (!st_.catalog().has_roles() || !perm_as_.empty() || lit->get_val().null) return;
+    const auto parts = name_parts(lit->get_val().s);
     if (parts.size() != 2) return;
     auto o = st_.catalog().schema_oid(parts[0]);
     if (!o) return;
-    const auto it = literal_pos_.find(&lit);
+    const auto it = literal_pos_.find(node_id(lit));
     need_schema(*o, it != literal_pos_.end() ? uint32_t(it->second.second) : 0);
 }
 
@@ -1699,9 +1741,10 @@ void Binder::need_function(const Function& f)
     perms.push_back(std::move(n));
 }
 
-Expected<BExprP> Binder::bind_over_table(ExprRef e, const Table& t, const std::string& alias,
-                                         std::shared_ptr<std::vector<uint8_t>> used, const char* clause)
+Expected<SExpr> Binder::bind_over_table(ExprRef e, const Table& t, const std::string& alias,
+                                        std::shared_ptr<std::vector<uint8_t>> used, const char* clause)
 {
+    const auto in = doc_.scope(st_);
     Scope s;
     s.no_aggs = clause;
     LOGOS_TRY_VOID(push_target(s, t, alias, 0, used ? std::move(used) : target_read));   // G7b2: the target's columns read
@@ -1711,8 +1754,8 @@ Expected<BExprP> Binder::bind_over_table(ExprRef e, const Table& t, const std::s
 // N-R5: an expression of the table itself (a generation expression, a check,
 // an index's, a policy's): over its own columns, whatever view the statement
 // writes through (bind_over_table names them as the view does).
-Expected<BExprP> Binder::bind_over_base(ExprRef e, const Table& t, const std::string& alias,
-                                        std::shared_ptr<std::vector<uint8_t>> used, const char* clause)
+Expected<SExpr> Binder::bind_over_base(ExprRef e, const Table& t, const std::string& alias,
+                                       std::shared_ptr<std::vector<uint8_t>> used, const char* clause)
 {
     auto tv = std::exchange(target_view, nullptr);
     auto r = bind_over_table(e, t, alias, std::move(used), clause);
@@ -1721,7 +1764,7 @@ Expected<BExprP> Binder::bind_over_base(ExprRef e, const Table& t, const std::st
 }
 
 Expected<void> Binder::push_target(Scope& s, const Table& t, const std::string& alias, int offset, std::shared_ptr<std::vector<uint8_t>> used,
-                                   std::vector<BExprP>* quals)
+                                   std::vector<SExpr>* quals)
 {
     const TargetView* tv = target_view.get();
     const Table& bt = tv ? *tv->table : t;
@@ -1750,7 +1793,7 @@ Expected<void> Binder::push_target(Scope& s, const Table& t, const std::string& 
     // view's relations and functions as its owner's.
     rel.alias = tv->levels.back().ref;
     rel.schema = tv->levels.back().ref_schema;
-    std::vector<BExprP> qs(tv->levels.size());
+    std::vector<SExpr> qs(tv->levels.size());
     for (size_t l = tv->levels.size(); l-- > 0;) {
         const ViewLevel& lv = tv->levels[l];
         const QueryRef q = *lv.view->query;
@@ -1810,20 +1853,22 @@ Expected<void> Binder::push_target(Scope& s, const Table& t, const std::string& 
     return {};
 }
 
-Expected<std::vector<BExprP>> Binder::target_view_quals()
+Expected<std::vector<SExpr>> Binder::target_view_quals()
 {
+    const auto in = doc_.scope(st_);
     Scope s;
-    std::vector<BExprP> qs;
+    std::vector<SExpr> qs;
     LOGOS_TRY_VOID(push_target(s, *target_view->table, "", 0, nullptr, &qs));
     return qs;
 }
 
 Expected<std::vector<std::shared_ptr<std::vector<uint8_t>>>> Binder::target_view_reads()
 {
+    const auto in = doc_.scope(st_);
     std::vector<std::shared_ptr<std::vector<uint8_t>>> r(target_view->levels.size());
     level_used_ = &r;
     Scope s;
-    std::vector<BExprP> qs;
+    std::vector<SExpr> qs;
     auto ok = push_target(s, *target_view->table, "", 0, nullptr, &qs);
     level_used_ = nullptr;
     LOGOS_TRY_VOID(std::move(ok));
@@ -1834,6 +1879,7 @@ Expected<std::vector<std::shared_ptr<std::vector<uint8_t>>>> Binder::target_view
 // view_query_is_auto_updatable, view_col_is_auto_updatable).
 const char* Binder::view_level(const View& v, bool check_cols, ViewLevel& out)
 {
+    const auto in = doc_.scope(st_);
     const QueryRef q = *v.query;
     out.view = &v;
     if (q.distinct() || !q.distinct_on().empty()) return "Views containing DISTINCT are not automatically updatable.";
@@ -1858,9 +1904,9 @@ const char* Binder::view_level(const View& v, bool check_cols, ViewLevel& out)
     }
     // Its aggregates, window functions, set-returning functions: its items
     // bound over the relation (over none, read from the text).
-    std::vector<AggSpec> aggs;
-    std::vector<WinSpec> wins;
-    std::vector<SrfCall> srfs;
+    std::vector<SAgg> aggs;
+    std::vector<SWin> wins;
+    std::vector<SSrf> srfs;
     bool grouping = false;
     if (rt) {
         Scope ls;

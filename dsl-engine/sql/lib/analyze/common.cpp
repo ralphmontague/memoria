@@ -71,15 +71,17 @@ void Binder::outer_ctes(const StmtCtes& c, size_t visible)
 }
 namespace binder_impl {
 
-BExprP mk(BK k, SqlType t)
+SExpr mk(BK k, SqlType t)
 {
-    auto e = std::make_shared<BExpr>();
-    e->set_kind(k);
-    e->set_type(t);
-    return e;
+    return new_scalar(k, t);
 }
 
-BExprP constant(Value v, SqlType t)
+void own_key(SExpr& e)
+{
+    e->set_key(std::string(e->get_key()) + std::format("#{}", reinterpret_cast<uintptr_t>(node_id(e))));
+}
+
+SExpr constant(Value v, SqlType t)
 {
     auto e = mk(BK::constant, t);
     e->set_val(v);
@@ -87,7 +89,7 @@ BExprP constant(Value v, SqlType t)
     return e;
 }
 
-BExprP colref(int slot, SqlType t, std::string name)
+SExpr colref(int slot, SqlType t, std::string name)
 {
     auto e = mk(BK::column, t);
     e->set_index(slot);
@@ -96,7 +98,7 @@ BExprP colref(int slot, SqlType t, std::string name)
     return e;
 }
 
-CollState coll_state(const BExpr& e)
+template <class N> CollState coll_state(const N& e)
 {
     switch (e.get_coll_how()) {
         case CollExplicit: return {e.get_type().coll, CollExplicit, 0, e.get_coll_pos(), 0};
@@ -107,6 +109,10 @@ CollState coll_state(const BExpr& e)
     if (collatable(e.get_type()) && e.get_type().id != TypeId::unknown) return {e.get_type().coll, CollImplicit, 0, e.get_coll_pos(), 0};
     return {};
 }
+template CollState coll_state(const BExpr&);
+#ifdef MEMORIA_SQL_BIND_L4
+template CollState coll_state(const SNode&);
+#endif
 
 void coll_merge(CollState& ctx, CollState st)
 {
@@ -132,7 +138,7 @@ void coll_merge(CollState& ctx, CollState st)
 }
 
 // The node's collations from its inputs (a leaf's are its type's); true: changed.
-bool derive_coll(BExpr& e)
+template <class N> bool derive_coll(N& e)
 {
     if (e.get_coll_set()) return false;
     switch (e.get_kind()) {
@@ -171,10 +177,14 @@ bool derive_coll(BExpr& e)
     }
     return before != std::tuple(e.get_coll(), e.get_type().coll, e.get_coll_how(), e.get_coll_a(), e.get_coll_b());
 }
+template bool derive_coll(BExpr&);
+#ifdef MEMORIA_SQL_BIND_L4
+template bool derive_coll(SNode&);
+#endif
 
 // G15: a sort's or a group's key of an indeterminate collation fails where
 // it is written (PostgreSQL's TargetEntry case of assign_collations_walker).
-Expected<void> key_collation_ok(const BExpr& e, Pos at)
+Expected<void> key_collation_ok(const SNode& e, Pos at)
 {
     if (e.get_coll_how() != CollConflict && e.get_type().coll == CollIndeterminate && collatable(e.get_type())) {
         // A column of a conflict below (UNION ALL's): PostgreSQL's comparison fails where it runs.
@@ -190,7 +200,7 @@ Expected<void> key_collation_ok(const BExpr& e, Pos at)
     return err;
 }
 
-BExprP call(Fn fn, SqlType t, std::vector<BExprP> args)
+SExpr call(Fn fn, SqlType t, std::vector<SExpr> args)
 {
     auto e = mk(BK::call, t);
     e->set_fn(fn);
@@ -201,7 +211,7 @@ BExprP call(Fn fn, SqlType t, std::vector<BExprP> args)
 }
 
 // A range's or multirange's operation `f` (G14): Fn::range_fn, the RangeFn its first argument.
-BExprP range_call_expr(int32_t f, SqlType t, std::vector<BExprP> args)
+SExpr range_call_expr(int32_t f, SqlType t, std::vector<SExpr> args)
 {
     args.insert(args.begin(), constant(Value::of_int(TypeId::int4, int64_t(f)), SqlType{TypeId::int4}));
     return call(Fn::range_fn, t, std::move(args));
@@ -224,14 +234,14 @@ Unexpected no_row_type(std::string_view fname)
                                    .error()));
 }
 
-BExprP json_call_expr(JsonFn f, SqlType t, std::vector<BExprP> args)
+SExpr json_call_expr(JsonFn f, SqlType t, std::vector<SExpr> args)
 {
     args.insert(args.begin(), constant(Value::of_int(TypeId::int4, int64_t(f)), SqlType{TypeId::int4}));
     return call(Fn::json_fn, t, std::move(args));
 }
 
 // PB3: a bit string function (Fn::bit_fn, the Op its first argument).
-BExprP bit_call_expr(varbit::Op op, std::vector<BExprP> args)
+SExpr bit_call_expr(varbit::Op op, std::vector<SExpr> args)
 {
     args.insert(args.begin(), constant(Value::of_int(TypeId::int4, int64_t(op)), SqlType{TypeId::int4}));
     return call(Fn::bit_fn, varbit::result_type(op), std::move(args));
@@ -239,7 +249,7 @@ BExprP bit_call_expr(varbit::Op op, std::vector<BExprP> args)
 
 // FTS1: tsvector's and tsquery's function `sig` (Fn::ts_fn, the signature's
 // index its first argument).
-BExprP ts_call_expr(int sig, std::vector<BExprP> args)
+SExpr ts_call_expr(int sig, std::vector<SExpr> args)
 {
     const SqlType t = tsearch::kind_type(tsearch::signatures()[size_t(sig)].result);
     args.insert(args.begin(), constant(Value::of_int(TypeId::int4, sig), SqlType{TypeId::int4}));
@@ -262,7 +272,7 @@ Unexpected no_operator(std::string_view op, SqlType a, SqlType b)
 }
 
 // PostgreSQL's function-not-found error for these arguments.
-Unexpected no_function_for(std::string_view n, const std::vector<BExprP>& as)
+Unexpected no_function_for(std::string_view n, const std::vector<SExpr>& as)
 {
     std::string sig;
     for (const auto& a: as) sig += (sig.empty() ? "" : ", ") + tname(a->get_type());
@@ -309,7 +319,7 @@ Expected<void> needs_order(SqlType t)
     return {};
 }
 
-bool is_unknown(const BExprP& e)
+bool is_unknown(const SExpr& e)
 {
     return e->get_type().id == TypeId::unknown;
 }
@@ -368,7 +378,7 @@ std::optional<TypeId> compare_type(TypeId a, TypeId b)
 // generate_series(start, stop, step) of timestamps, PostgreSQL's: of
 // timestamp when its bounds are timestamps, else of timestamptz (dates are
 // cast to it, its category's preferred type); the step an interval.
-std::optional<TypeId> timestamp_series(const std::vector<BExprP>& args)
+std::optional<TypeId> timestamp_series(const std::vector<SExpr>& args)
 {
     if (args.size() != 3) return std::nullopt;
     const TypeId s = args[2]->get_type().id;
@@ -385,7 +395,7 @@ std::optional<TypeId> timestamp_series(const std::vector<BExprP>& args)
     return all_ts ? TypeId::timestamp : TypeId::timestamptz;
 }
 
-std::string col_name(const BExpr& e, ExprRef a)
+std::string col_name(const SNode& e, ExprRef a)
 {
     switch (a.kind()) {
         case EK::column: return std::string(a.text());
@@ -499,9 +509,9 @@ std::string col_name(const BExpr& e, ExprRef a)
                         return col_name(e, x);
                     case EK::subquery: {
                         // Its query's column, whatever it is ("?column?" too).
-                        const BExpr* b = x == a.else_() ? e.get_else().get() : nullptr;
-                        while (b && b->get_kind() == BK::cast && !b->get_args().empty()) b = b->get_args()[0].get();
-                        return b && b->get_sub() && !b->get_sub()->get_names().empty() ? b->get_sub()->get_names()[0] : std::string("?column?");
+                        SExpr b = x == a.else_() ? SExpr(e.get_else()) : SExpr();
+                        while (b && b->get_kind() == BK::cast && !b->get_args().empty()) b = SExpr(b->get_args()[0]);
+                        return b && b->get_sub() && !b->get_sub()->get_names().empty() ? std::string(b->get_sub()->get_names()[0]) : std::string("?column?");
                     }
                     case EK::json_ctor:
                         if (x.json()->form != "format_json") return col_name(e, x);
@@ -514,13 +524,13 @@ std::string col_name(const BExpr& e, ExprRef a)
         case EK::exists: return "exists";
         case EK::subquery:
             // PostgreSQL's: a scalar subquery's column is its query's.
-            if (e.get_sub() && !e.get_sub()->get_names().empty() && e.get_sub()->get_names()[0].find('?') == std::string::npos) return e.get_sub()->get_names()[0];
+            if (e.get_sub() && !e.get_sub()->get_names().empty() && e.get_sub()->get_names()[0].find('?') == std::string::npos) return std::string(e.get_sub()->get_names()[0]);
             return "?column?";
         default: return "?column?";
     }
 }
 
-bool contains_agg(const BExpr& e)
+bool contains_agg(const SNode& e)
 {
     if (e.get_kind() == BK::agg) {
         return true;

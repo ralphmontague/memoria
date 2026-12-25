@@ -1061,7 +1061,8 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
             // A default's words; its value now (PostgreSQL's missing
             // value: `smallint default 100000` fails on an empty table too).
             LOGOS_TRY_VOID(b.coerce_assign(e, col.type, col.name, true));
-            LOGOS_TRY(def, b.coerce_assign(e, col.type, col.name));
+            LOGOS_TRY(e, b.coerce_assign(e, col.type, col.name));
+            LOGOS_TRY(def, compile(std::move(e)));
         }
         if (!def && (rows.size() == 0 || !col.not_null) && checks.empty()) {
             LOGOS_TRY_VOID(st.redefine(key, nt));   // the rows read the new column as NULL

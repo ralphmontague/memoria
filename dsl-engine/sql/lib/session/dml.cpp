@@ -224,20 +224,22 @@ Expected<std::vector<BExprP>> bind_exec_args(Prepared& p, Exprs args, std::strin
     for (size_t i = 0; i < args.size(); i++) {
         LOGOS_TRY(auto e, b.bind_scalar(args[i]));
         const SqlType to = target.param_types[i];
-        if (to.id != TypeId::unknown && !(e->type == to)) {
+        const SqlType from = e->get_type();
+        if (to.id != TypeId::unknown && !(from == to)) {
             auto c = b.coerce_assign(e, to, "");
             // An untyped literal's error is its text's (invalid input syntax).
             // So is a value's out of the type's range (22003; Q-R12: 42804).
-            if (!c && (e->type.id == TypeId::unknown || sqlstate(c.error()).starts_with("22"))) {
+            if (!c && (from.id == TypeId::unknown || sqlstate(c.error()).starts_with("22"))) {
                 LOGOS_TRY(e, std::move(c));
             }
             if (!c) {
                 return sql_error("42804", std::format("parameter ${} of type {} cannot be coerced to the expected type {}", i + 1,
-                                                      type_name(e->type), type_name(to)));
+                                                      type_name(from), type_name(to)));
             }
             e = *c;
         }
-        out.push_back(std::move(e));
+        LOGOS_TRY(auto x, compile(std::move(e)));
+        out.push_back(std::move(x));
     }
     return out;
 }
@@ -630,7 +632,8 @@ Expected<void> bind_conflict_update(Binder& b, const Table& t, DmlRef s,
             if (x.first == i) return sql_error("42601", std::format("multiple assignments to same column \"{}\"", name));
         }
         if (e->kind() == EK::default_) {
-            LOGOS_TRY(auto be, column_default(b, t.cols[size_t(i)]));
+            LOGOS_TRY(auto d, column_default(b, t.cols[size_t(i)]));
+            LOGOS_TRY(auto be, compile(std::move(d)));
             sets.emplace_back(i, be);
             continue;
         }
@@ -655,12 +658,14 @@ Expected<void> bind_conflict_update(Binder& b, const Table& t, DmlRef s,
             };
             se = base(e);
         }
-        LOGOS_TRY(auto be, b.bind_over_tables(*se, t, s.alias(), "excluded"));
-        LOGOS_TRY(be, b.coerce_assign(be, t.cols[size_t(i)].type, name));
+        LOGOS_TRY(auto v, b.bind_over_tables(*se, t, s.alias(), "excluded"));
+        LOGOS_TRY(v, b.coerce_assign(v, t.cols[size_t(i)].type, name));
+        LOGOS_TRY(auto be, compile(std::move(v)));
         sets.emplace_back(i, be);
     }
     if (oc.where()) {
-        LOGOS_TRY(where, b.bind_over_tables(*oc.where(), t, s.alias(), "excluded"));
+        LOGOS_TRY(auto cond, b.bind_over_tables(*oc.where(), t, s.alias(), "excluded"));
+        LOGOS_TRY(where, compile(std::move(cond)));
         if (where->type.id != TypeId::boolean) {
             return sql_error_at("42804", std::format("argument of WHERE must be type boolean, not type {}", type_name(where->type)), leftmost_pos(*oc.where()));
         }
@@ -1176,7 +1181,8 @@ Expected<ExprH> target_default(Binder&, const Column& col)
                             std::format("default value of column \"{}\" of relation \"{}\"", col.name, t.name),
                             [&](Binder& b, ExprRef x) -> Expected<BExprP> {
                                 LOGOS_TRY(auto d, b.bind_scalar(x));
-                                return b.coerce_assign(d, col.type, col.name);
+                                LOGOS_TRY(d, b.coerce_assign(d, col.type, col.name));
+                                return compile(std::move(d));
                             });
 }
 
@@ -1199,19 +1205,14 @@ Expected<ExprH> target_default(Binder&, const Column& col)
 }
 
 // DEFAULT for a column: its default, or a null of its type.
-Expected<BExprP> column_default(Binder& b, const Column& col)
+Expected<SExpr> column_default(Binder& b, const Column& col)
 {
     LOGOS_TRY(auto d, target_default(b, col));
     if (d) {
         LOGOS_TRY(auto e, b.bind_scalar(*d));
         return b.coerce_assign(e, col.type, col.name);
     }
-    auto c = std::make_shared<BExpr>();
-    c->kind = BK::constant;
-    c->type = col.type;
-    c->val = Value::null_of(col.type.id);
-    set_key(*c);
-    return c;
+    return b.value_of(Value::null_of(col.type.id), col.type);
 }
 
 // INSERT's rows after their defaults and checks (COPY FROM's too: docs/sql-copy-design.md):
@@ -1486,12 +1487,8 @@ Expected<void> run_copy_from(Prepared& p, Ctx& ctx)
         const uint64_t d = col.domain ? col.domain : col.domain_elem;
         auto u = d ? st.catalog().user_type_by_rid(d) : nullptr;
         if (!u) continue;
-        auto v = std::make_shared<BExpr>();
-        v->kind = BK::column;
-        v->index = 0;
-        v->type = col.type;
-        set_key(*v);
-        LOGOS_TRY(domain_in[i], b.domain_checked(v, *u, col.domain ? 0 : 1));
+        LOGOS_TRY(auto v, b.domain_checked(b.row_slot(0, col.type), *u, col.domain ? 0 : 1));
+        LOGOS_TRY(domain_in[i], compile(std::move(v)));
     }
     // The defaults BeginCopyFrom prepares: the columns not copied take theirs,
     // with the DEFAULT option a copied one's marker too; a copied column's is
@@ -1502,7 +1499,8 @@ Expected<void> run_copy_from(Prepared& p, Ctx& ctx)
     for (size_t i = 0; i < t->cols.size(); i++) {
         LOGOS_TRY(auto d, target_default(b, t->cols[i]));   // P1c1: a partition's
         if (d && (!copied[i] || p.copy_opts.default_print)) {
-            LOGOS_TRY(defaults[i], column_default(b, t->cols[i]));
+            LOGOS_TRY(auto e, column_default(b, t->cols[i]));
+            LOGOS_TRY(defaults[i], compile(std::move(e)));
         }
     }
     BExprP where;
@@ -1511,7 +1509,8 @@ Expected<void> run_copy_from(Prepared& p, Ctx& ctx)
         if (ExprRef q = first_subquery(*w)) {
             return sql_error_at("0A000", "cannot use subquery in COPY FROM WHERE condition", uint32_t(q.pos()));
         }
-        LOGOS_TRY(where, b.bind_over_table(*w, *t, "", nullptr, "COPY FROM WHERE conditions"));
+        LOGOS_TRY(auto cond, b.bind_over_table(*w, *t, "", nullptr, "COPY FROM WHERE conditions"));
+        LOGOS_TRY(where, compile(std::move(cond)));
         if (where->type.id != TypeId::boolean) {
             return sql_error_at("42804", std::format("argument of WHERE must be type boolean, not type {}", type_name(where->type)), leftmost_pos(*w));
         }
@@ -2005,7 +2004,7 @@ Expected<void> run_insert(Prepared& p, Ctx& ctx)
     b.note_target(s.name(), s.alias(), key);
     b.target_view = tv;
     // H-R3: a field's assignment, its errors at the target's item.
-    auto assign_fields = [&](size_t k, const Column& col, BExprP base, BExprP v) -> Expected<BExprP> {
+    auto assign_fields = [&](size_t k, const Column& col, SExpr base, SExpr v) -> Expected<SExpr> {
         auto r = b.bind_field_assignment(col.type, std::move(base), s.col_fields()[k], 0, std::move(v), col.name);
         if (!r && col_at(k)) return Unexpected(with_position(std::move(r.error()), col_at(k)));
         return r;
@@ -2076,7 +2075,7 @@ Expected<void> run_insert(Prepared& p, Ctx& ctx)
             if (row.size() < target.size()) {
                 return sql_error_at("42601", "INSERT has more target columns than expressions", col_at(row.size()));
             }
-            std::vector<BExprP> r;
+            std::vector<SExpr> r;
             for (size_t i = 0; i < row.size(); i++) {
                 const auto& col = t->cols[size_t(target[i])];
                 if (row[i].kind() == EK::default_) {
@@ -2108,7 +2107,8 @@ Expected<void> run_insert(Prepared& p, Ctx& ctx)
                 }
                 r.push_back(e);
             }
-            value_rows.push_back(std::move(r));
+            LOGOS_TRY(auto xs, compile(std::move(r)));
+            value_rows.push_back(std::move(xs));
         }
     }
     else {
@@ -2130,38 +2130,31 @@ Expected<void> run_insert(Prepared& p, Ctx& ctx)
         auto pr = std::make_shared<Plan>();
         pr->kind = PK::project;
         pr->in = plan;
+        std::vector<SExpr> exprs;
         for (size_t i = 0; i < target.size(); i++) {
-            auto c = std::make_shared<BExpr>();
-            c->kind = BK::column;
-            c->index = int(i);
-            c->type = plan->types[i];
-            set_key(*c);
+            const SExpr c = b.row_slot(int(i), plan->types[i]);
             const auto& col = t->cols[size_t(target[i])];
-            BExprP e;
+            SExpr e;
             if (i < s.col_subs().size() && !s.col_subs()[i].empty()) {   // G12: t(a[i])
                 LOGOS_TRY(e, b.bind_array_assignment(col.type, c, s.col_subs()[i], col.name,
-                                                     partial_of[i] >= 0 ? pr->exprs[size_t(partial_of[i])] : nullptr));
+                                                     partial_of[i] >= 0 ? exprs[size_t(partial_of[i])] : nullptr));
             }
             else if (has_fields(i)) {   // H-R3: t(c.f)
-                LOGOS_TRY(e, assign_fields(i, col, partial_of[i] >= 0 ? pr->exprs[size_t(partial_of[i])] : nullptr, c));
+                LOGOS_TRY(e, assign_fields(i, col, partial_of[i] >= 0 ? exprs[size_t(partial_of[i])] : nullptr, c));
             }
             else {
                 LOGOS_TRY(e, b.coerce_assign(c, col.type, col.name));
             }
-            pr->exprs.push_back(e);
+            exprs.push_back(e);
             pr->types.push_back(col.type);
             pr->names.push_back(col.name);
         }
         for (size_t j = plan->types.size() - pass; j < plan->types.size(); j++) {
-            auto c = std::make_shared<BExpr>();
-            c->kind = BK::column;
-            c->index = int(j);
-            c->type = plan->types[j];
-            set_key(*c);
-            pr->exprs.push_back(c);
+            exprs.push_back(b.row_slot(int(j), plan->types[j]));
             pr->types.push_back(plan->types[j]);
             pr->names.push_back(plan->names[j]);
         }
+        LOGOS_TRY(pr->exprs, compile(std::move(exprs)));
         plan = pr;
     }
 
@@ -2176,7 +2169,8 @@ Expected<void> run_insert(Prepared& p, Ctx& ctx)
         LOGOS_TRY(auto d, target_default(b, col));   // P1c1: a partition's
         if (d) {
             LOGOS_TRY(auto e, b.bind_scalar(*d));
-            LOGOS_TRY(defaults[i], b.coerce_assign(e, col.type, col.name));
+            LOGOS_TRY(e, b.coerce_assign(e, col.type, col.name));
+            LOGOS_TRY(defaults[i], compile(std::move(e)));
         }
     }
     if (p.describing) {
@@ -2420,7 +2414,9 @@ Expected<void> run_insert(Prepared& p, Ctx& ctx)
         if (tv && s.on_conflict().update()) {
             LOGOS_TRY(auto qs, b.target_view_quals());
             for (size_t l = qs.size(); l-- > 0;) {
-                if (qs[l]) view_conflict.emplace_back("\x07" + tv->levels[l].view->name, qs[l]);
+                if (!qs[l]) continue;
+                LOGOS_TRY(auto e, compile(qs[l]));
+                view_conflict.emplace_back("\x07" + tv->levels[l].view->name, std::move(e));
             }
         }
         LOGOS_TRY_VOID(insert_on_conflict(p, ctx, b, *t, rows, ret, checks, fire, fire_upd ? &*fire_upd : nullptr, cs, view_conflict, pf ? &*pf : nullptr));
@@ -2992,37 +2988,32 @@ Expected<void> run_update_delete(Prepared& p, Ctx& ctx)
     // with FROM, the join's need of the target is its own (below).
     if (fj) std::erase_if(b.perms, [&](const PermNeed& n) { return n.rid == t->oid && !n.as; });
     b.target_read = std::make_shared<std::vector<uint8_t>>(shape.cols.size(), uint8_t(0));
-    BExprP where;
+    SExpr cond;   // the WHERE; `where` its compiled one, below
     // The columns WHERE reads (a prefilter's, below; P1a: a view's every
     // column of its table, its own the view's columns read).
     auto where_used = std::make_shared<std::vector<uint8_t>>(t->cols.size(), uint8_t(tv ? 1 : 0));
     auto where_marks = tv ? std::make_shared<std::vector<uint8_t>>(shape.cols.size(), uint8_t(0)) : where_used;
     if (s.where()) {
-        LOGOS_TRY(where, b.bind_over_table(*s.where(), *t, s.alias(), where_marks));
-        if (where->type.id != TypeId::boolean) {
-            return sql_error_at("42804", std::format("argument of WHERE must be type boolean, not type {}", type_name(where->type)), leftmost_pos(*s.where()));
+        LOGOS_TRY(cond, b.bind_over_table(*s.where(), *t, s.alias(), where_marks));
+        if (cond->get_type().id != TypeId::boolean) {
+            return sql_error_at("42804", std::format("argument of WHERE must be type boolean, not type {}", type_name(cond->get_type())), leftmost_pos(*s.where()));
         }
     }
     if (tv) {
         // P1a: the rows of the view (its levels' WHEREs, the innermost first).
         LOGOS_TRY(auto qs, b.target_view_quals());
         for (const auto& q: qs) {
-            if (q) where = where ? bool_and(q, where) : q;
+            if (q) cond = cond ? bool_and(q, cond) : q;
         }
     }
     if (s.only() && !tv && t->part_spec) {
         // P1b: ONLY a partitioned table: its own rows, none.
-        auto c = std::make_shared<BExpr>();
-        c->kind = BK::constant;
-        c->type = SqlType{TypeId::boolean};
-        c->val = Value::of_bool(false);
-        set_key(*c);
-        where = std::move(c);
+        cond = b.value_of(Value::of_bool(false), SqlType{TypeId::boolean});
     }
     std::vector<int> set_view_cols;   // P1a: the view's columns SET
     std::vector<std::pair<int, BExprP>> sets;
     // The values first, then their columns (PostgreSQL's transformUpdateTargetList).
-    std::vector<BExprP> values(s.sets().size());
+    std::vector<SExpr> values(s.sets().size());
     for (size_t k = 0; k < s.sets().size(); k++) {
         const ExprH& e = s.sets()[k].expr();
         // (c[i] = v, c.f = v: its column first, transformAssignmentIndirection's.)
@@ -3054,7 +3045,8 @@ Expected<void> run_update_delete(Prepared& p, Ctx& ctx)
             if (x.first == i) return sql_error("42601", std::format("multiple assignments to same column \"{}\"", t->cols[size_t(i)].name));
         }
         if (e->kind() == EK::default_) {
-            LOGOS_TRY(auto be, column_default(b, t->cols[size_t(i)]));
+            LOGOS_TRY(auto d, column_default(b, t->cols[size_t(i)]));
+            LOGOS_TRY(auto be, compile(std::move(d)));
             sets.emplace_back(i, be);
             continue;
         }
@@ -3063,7 +3055,8 @@ Expected<void> run_update_delete(Prepared& p, Ctx& ctx)
         auto co = b.coerce_assign(values[k], t->cols[size_t(i)].type, name);
         // H-R1: at the value (a sub-SELECT's column's: SET (a, b) = (SELECT ...)).
         if (!co && e->pos() && e->kind() == EK::func && e->op() == "\x01multiassign") return Unexpected(with_position(std::move(co.error()), uint32_t(e->pos())));
-        LOGOS_TRY(auto be, std::move(co));
+        LOGOS_TRY(auto v, std::move(co));
+        LOGOS_TRY(auto be, compile(std::move(v)));
         sets.emplace_back(i, be);
     }
     Returner ret;
@@ -3088,10 +3081,11 @@ Expected<void> run_update_delete(Prepared& p, Ctx& ctx)
         }
         else {
             LOGOS_TRY(auto pred, b.rls_filter(*t, reads ? std::string{cmd, 'r'} : std::string{cmd}, ""));
-            if (pred) where = where ? bool_and(pred, where) : pred;
+            if (pred) cond = cond ? bool_and(pred, cond) : pred;
         }
         if (s.kind() == SK::update) { LOGOS_TRY_VOID(b.rls_checks(*t, 'w', reads, checks)); }
     }
+    LOGOS_TRY(const BExprP where, compile(std::move(cond)));
     if (p.describing) return {};
     if (st.catalog().has_roles()) {
         // G7b2: UPDATE of the columns set, DELETE; SELECT of the columns read.

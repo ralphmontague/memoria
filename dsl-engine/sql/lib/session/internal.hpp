@@ -1301,8 +1301,7 @@ Expected<void> run_maintenance(Prepared& p);
 Expected<void> set_transaction_snapshot(Prepared& p);
 Expected<StmtRowsScope> run_cte_stmts(Prepared& p, Ctx& ctx);
 
-Expected<BExprP> column_default(Binder& b, const Column& col);
-Expected<BExprP> column_default(Binder& b, const Column& col);
+Expected<SExpr> column_default(Binder& b, const Column& col);
 
 // COPY's server file (Database::allow_server_files; docs/sql-copy-design.md):
 // opened when the statement runs, as BeginCopyFrom's and BeginCopyTo's, with

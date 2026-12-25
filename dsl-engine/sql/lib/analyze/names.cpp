@@ -20,7 +20,7 @@ namespace memoria::sql {
 
 // ---- names
 
-Expected<BExprP> Binder::resolve(std::string_view qual, std::string_view name, Scope& s, Pos pos)
+Expected<SExpr> Binder::resolve(std::string_view qual, std::string_view name, Scope& s, Pos pos)
 {
     // PL/pgSQL's variable_conflict (plpgsql_post_column_ref): use_variable
     // takes the variable first; error refuses a name both (42702).
@@ -104,8 +104,8 @@ Expected<BExprP> Binder::resolve(std::string_view qual, std::string_view name, S
                 if (in) {
                     auto root = st_.catalog().table(tree->root->key);
                     if (root && root->cols.size() == rel.cols.size() && (rel.exprs.empty() || rel.exprs.size() == rel.cols.size())) {
-                        std::vector<BExprP> args{constant(Value::of_int(TypeId::oid, oid), SqlType{TypeId::oid}),
-                                                 constant(Value::of_int(TypeId::int4, 3), SqlType{TypeId::int4})};
+                        std::vector<SExpr> args{constant(Value::of_int(TypeId::oid, oid), SqlType{TypeId::oid}),
+                                                constant(Value::of_int(TypeId::int4, 3), SqlType{TypeId::int4})};
                         for (size_t c = 0; c < rel.cols.size(); c++) {
                             rel.mark(c);
                             args.push_back(rel.exprs.empty() ? colref(rel.offset + int(c), rel.types[c], rel.alias + "." + rel.cols[c]) : rel.exprs[c]);
@@ -132,7 +132,7 @@ Expected<BExprP> Binder::resolve(std::string_view qual, std::string_view name, S
                 return colref(rel.offset, rel.types[0], rel.alias + "." + rel.cols[0]);
             }
             std::vector<RecordField> fields;
-            std::vector<BExprP> xs;
+            std::vector<SExpr> xs;
             // Every column of its own, a USING copy hidden from bare names too.
             for (size_t c = 0; c < rel.cols.size(); c++) {
                 rel.mark(c);
@@ -290,7 +290,7 @@ Expected<ExprRef> Binder::row_stars(ExprRef row, Scope& s)
     return made_.with_args(row, args);
 }
 
-Expected<BExprP> Binder::column(ExprRef e, Scope& s)
+Expected<SExpr> Binder::column(ExprRef e, Scope& s)
 {
     // x.*: x's whole row (a FROM item's, a record variable's).
     if (e.star()) {

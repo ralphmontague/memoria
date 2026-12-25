@@ -36,6 +36,16 @@ PlanP filter(PlanP in, BExprP pred)
     return p;
 }
 
+BExprP column_at(int slot, SqlType t)
+{
+    auto e = std::make_shared<BExpr>();
+    e->kind = BK::column;
+    e->type = t;
+    e->index = slot;
+    set_key(*e);
+    return e;
+}
+
 }   // namespace
 
 bool is_lateral_unit(const PlanP& p)
@@ -63,15 +73,10 @@ PlanP lateral_join(const PlanP& unit, PlanP in, const std::vector<int>& map, Joi
     return j;
 }
 
-void conjuncts_of(const BExprP& e, std::vector<BExprP>& out)
+bool counts_rows(const Plan& p)
 {
-    if (e->kind == BK::call && e->fn == Fn::and_) {
-        conjuncts_of(e->args[0], out);
-        conjuncts_of(e->args[1], out);
-    }
-    else {
-        out.push_back(e);
-    }
+    return p.kind == PK::aggregate && p.exprs.empty() && !p.aggs.empty() && p.in->kind == PK::scan && p.in->table && !p.in->index && !p.in->gin
+           && !p.in->part && std::ranges::all_of(p.aggs, [](const AggSpec& s) { return s.fn == AggFn::count_star && !s.filter; });
 }
 
 bool key_compatible(SqlType col, SqlType val)
@@ -932,7 +937,7 @@ Expected<PlanP> plan_block(StoreAccess& st, std::vector<Unit> units, std::vector
             for (int i = 0; i < row_width; i++) {
                 p->types[size_t(i)] = plan->types[size_t(map[size_t(i)])];
                 p->names[size_t(i)] = plan->names[size_t(map[size_t(i)])];
-                p->exprs.push_back(colref(map[size_t(i)], p->types[size_t(i)]));
+                p->exprs.push_back(column_at(map[size_t(i)], p->types[size_t(i)]));
             }
             plan = p;
         }

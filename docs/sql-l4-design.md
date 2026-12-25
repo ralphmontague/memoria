@@ -1,6 +1,6 @@
 # L4: the logical algebra between the binder and the engines (M5)
 
-Status: draft 2026-12-24, decided under the standing instruction; Q1, Q2 decided by the user the same day. P0 measured, P1, P2 and P3 built the same day; P4 measured over budget (+35% or more) alone; the user approved on 2026-12-25 a fixed-layout Writ record (Logos's work) and one budget for P4 and P5 together (an estimated +2-3%); P6 built 2026-12-24. Stage M5 of
+Status: draft 2026-12-24, decided under the standing instruction; Q1, Q2 decided by the user the same day. P0 measured, P1, P2 and P3 built the same day; P4 measured over budget (+35% or more) alone; the user approved on 2026-12-25 a fixed-layout Writ record (Logos's work) and one budget for P4 and P5 together (an estimated +2-3%); S1, S2 and S3 of that step built 2026-12-25; the record declined by Logos's user the same day, so S4 waits for the user's decision ("After S3"); P6 built 2026-12-24. Stage M5 of
 [sql-architecture-design.md](sql-architecture-design.md): "L4 between the binder and the row
 engine. Planning moves out of the binder into `sql-core`; the row engine plans L4 into its
 `Plan`. Datalog's front end lowers to the same L4." Exit: SQL and Datalog meet at L4; the binder
@@ -149,7 +149,8 @@ A prepare gains a pass: L4 written, verified (dev only), lowered. Budget: within
 end on the probes (prepare-insert 44.18, point 125.46, join3 511.67, ddl 820.35, update 70.47,
 view 224.81 M; the base of 2026-12-25 is in "What P4 and P5 cost together"), measured at each step.
 A step over budget stops the plan until it is paid back. P4 and P5 share one budget, judged at
-P5's end on the fixed-layout Writ record (the user, 2026-12-25).
+P5's end on the fixed-layout Writ record (the user, 2026-12-25; the record was declined later that
+day: "After S3").
 A query's run is unchanged: the `Plan` is the same (law L3).
 
 ## 3. Steps
@@ -504,8 +505,8 @@ above. With `BExpr` behind the interface they are the identity; with L4 they are
 |---|---|---|
 | S1 | The binder's scalars through functions (built 2026-12-25: below) | the suites; probes within noise; no field of `BExpr` named in `lib/analyze` outside the planner and `l4_row` (`sql.binder.fields`) |
 | S2 | Relations: a maker a node (built 2026-12-25: below) | the same, for `Plan` |
-| S3 | `SExpr` and `RExpr`, L4 behind the interface, `compile` at the boundary; both builds give the same plans over the regression inputs (L3c) | L3c; the suites on both; the cost on today's Writ, against the estimate |
-| S4 | the fixed-layout record (Logos); L4 the only representation; `lift`, L3a and L3b's bridge deleted | the common budget: 5% of the base of 2026-12-25; the binder includes no `exec.hpp` |
+| S3 | `SExpr` and `RExpr`, L4 behind the interface, `compile` at the boundary (built 2026-12-25: below); both builds give the same plans over the regression inputs (L3c) | L3c; the suites on both; the cost on today's Writ, against the estimate |
+| S4 | *(stopped 2026-12-25: Logos's user declined the fixed-layout record; see "After S3")* the fixed-layout record (Logos); L4 the only representation; `lift`, L3a and L3b's bridge deleted | the common budget: 5% of the base of 2026-12-25; the binder includes no `exec.hpp` |
 
 S1 and S2 change no cost and do not need the new Writ record. S3 can be built before it and is
 off by default until S4: nobody pays for today's Writ meanwhile.
@@ -557,6 +558,81 @@ fingerprints of plans are the laws', over the row engine's plan.
 Probes (base, S2; M): insert 43.02, 42.95; point 115.29, 114.04; join3 476.46, 477.81; ddl
 812.41, 811.90; update 69.23, 69.16; view 203.59, 202.89; emp 274.82, 274.88. The suite: as
 at S1.
+
+### S3 as built (2026-12-25)
+
+`lib/analyze/bound.hpp` names what the binder makes: `SExpr`, `RExpr`, and over them `SAgg`,
+`SWin`, `SSrf`, `SUnit` (the row engine's `AggSpec`, `WinSpec`, `SrfCall` and the planner's
+`Unit`, made templates of the scalar or plan they hold). Two representations, chosen by the
+CMake option `MEMORIA_SQL_BIND_L4`, off by default:
+- **The row engine's nodes**: the names are aliases of `BExprP` and `PlanP`, `compile` is the
+  identity.
+- **L4** (`bound_l4.{hpp,cpp}`): a handle is a document and a node's address, 16 bytes. A
+  Writ tiny map has a fixed capacity and does not move, so the address is the identity
+  (`node_id`) and a field set is seen through each handle. What S3 had to settle is settled by
+  it: the keys of a volatile call and of a subquery hold `node_id`.
+
+How it works:
+- **The document** (`BindDoc`) is the binder's: made at its first use, current on the thread
+  while a public function of the binder runs (`BindScope`), shared by a binder made meanwhile
+  over the same store. A bind runs under the thread's statement lock, so fibers do not mix.
+- **A FROM block is an unplanned `Join`** (`make::block`, `make::outer_join`,
+  `make::lateral_join`). The row planner runs in `compile`, where before it ran inside the
+  binder. In the default build the same makers call the planner at once.
+- **The marks** of a scan's columns read stay beside the document until it is compiled, as
+  the binder shares and moves them.
+- **`compile`** lowers a node once; a node lowered again is the same expression. A node is not
+  changed after it (an assertion in the setters).
+- **The boundary**: what is run or kept as it is comes out compiled (`bind_query`,
+  `bind_checks`, `bind_returning`, `rls_checks`, an index's part, CALL's call); what a caller
+  goes on with (`bind_scalar`, `bind_over_table`, `coerce_assign`, ...) is an `SExpr`, which
+  it compiles. The sessions make no `BExpr` for the binder any more (`Binder::row_slot`,
+  `value_of`).
+
+**L3c holds**: 47 315 plans of the regression inputs, the two builds' the same. A plan is
+compared by its L4 text and by what that leaves out: keys, collations, places, names, marks,
+origins, and which nodes are shared.
+
+```
+MEMORIA_SQL_PLANS=a.txt build/dev/tests/unit/memoria_unit_tests "sql m5: L3a*"
+MEMORIA_SQL_PLANS=b.txt build/l4-dev/tests/unit/memoria_unit_tests "sql m5: L3a*"
+scripts/sql-plans-diff.py a.txt b.txt
+```
+
+The suites: the default build has the known failures alone. The L4 build, over the SQL,
+pgdiff, msqld and Datalog tests, has the same, the 12 of pgdiff with the same differing units.
+
+The cost (instructions, M):
+
+| probe | base | S3, default | S3, L4 | L4 to base |
+|---|---|---|---|---|
+| insert | 43.02 | 42.95 | 43.01 | |
+| point | 115.29 | 113.99 | 160.90 | **+40%** |
+| join3 | 476.46 | 477.36 | 634.94 | **+33%** |
+| ddl | 812.41 | 811.97 | 811.89 | |
+| update | 69.23 | 69.16 | 69.23 | |
+| view | 203.59 | 202.77 | 310.48 | **+53%** |
+| emp (Datalog) | 274.82 | 274.70 | 275.28 | |
+
+The estimate for today's Writ was +17, +12 and +19%. It was wrong by more than two times: it
+counted a node written once and read once by `lower`, and the binder reads its nodes many
+times as it analyses them (types, collations, keys) and drops many it makes. The profile is
+flat: no function to repair, the work is spread over the document's reads and writes and the
+allocations around them.
+
+### After S3 (2026-12-25)
+
+Logos's user declined the fixed-layout record on 2026-12-25. S4 as written (L4 the only
+representation within 5%) has no way to its budget: S3's cost is 6 to 10 times it. The
+user's decision; the ways:
+- **A. The default representation stays**, L4 a document made of it by `lift` where one is
+  wanted: another engine, an extension, EXPLAIN, the laws (option 2 above). No cost on a
+  prepare. The binder's own node types then move out of `exec.hpp`, below the row engine, for
+  S4's other aim (the binder includes no `exec.hpp`) and P7. `bound_l4` is deleted or kept as
+  the law's second build.
+- **B. L4 the only representation, with a larger budget** (about +30 to +50% of a cold
+  prepare that has a query to bind), and a plan cache by statement text to hide it for
+  repeated statements.
 
 ## 5. Questions decided
 

@@ -316,7 +316,11 @@ Expected<void> Binder::query_round_trip(QueryRef q, const Resolutions& rec, cons
     b.collect_relations = collect_relations;
     Resolutions none;
     b.resolutions = &none;
-    auto p2 = b.query(**back, nullptr, nullptr);
+    auto p2 = [&]() -> Expected<PlanP> {
+        const auto in = b.doc_.scope(st_);
+        LOGOS_TRY(auto r, b.query(**back, nullptr, nullptr));
+        return compile(std::move(r));
+    }();
     if (!p2) return sql_error("XX000", std::format("M3 Q2: the query's tree read back does not bind: {}", sql_message(p2.error())));
     const std::string a = plan_fingerprint(p), c = plan_fingerprint(**p2);
     if (a != c) {

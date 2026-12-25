@@ -99,7 +99,8 @@ struct Builder {
             else {
                 pk.expr = k.expr;
                 Binder b(st, *pool, pts);
-                LOGOS_TRY(pk.bound, b.bind_over_table(*k.expr, *root, root->name, nullptr, "PARTITION BY"));
+                LOGOS_TRY(auto e, b.bind_over_table(*k.expr, *root, root->name, nullptr, "PARTITION BY"));
+                LOGOS_TRY(pk.bound, compile(std::move(e)));
                 pk.type = pk.bound->get_type();
             }
             if (!pk.collation.empty()) {
@@ -167,7 +168,8 @@ struct Builder {
                 for (size_t i = 0; i < v->cols.size(); i++) rel.not_null[i] = v->cols[i].not_null;
                 for (const auto& ck: v->checks) {
                     Binder b(st, *pool, pts);
-                    LOGOS_TRY(auto e, b.bind_check_over(*ck.expr, *v));
+                    LOGOS_TRY(auto c, b.bind_check_over(*ck.expr, *v));
+                    LOGOS_TRY(auto e, compile(std::move(c)));
                     rel.checks.emplace_back(ck.name, std::move(e));
                 }
                 std::ranges::stable_sort(rel.checks, {}, &std::pair<std::string, std::shared_ptr<BExpr>>::first);
