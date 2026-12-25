@@ -2364,10 +2364,10 @@ static std::vector<BExprP> common_partition(const Plan& p)
     std::vector<BExprP> r;
     if (p.wins.empty()) return r;
     for (const auto& e: p.wins[0].partition) {
-        if (e->key.empty()) continue;
+        if (!e->key) continue;
         bool all = true;
         for (size_t k = 1; k < p.wins.size() && all; k++) {
-            all = std::ranges::any_of(p.wins[k].partition, [&](const BExprP& x) { return x->key == e->key; });
+            all = std::ranges::any_of(p.wins[k].partition, [&](const BExprP& x) { return same_node(*x, *e); });
         }
         if (all) r.push_back(e);
     }

@@ -78,7 +78,7 @@ SExpr mk(BK k, SqlType t)
 
 void own_key(SExpr& e)
 {
-    e->set_key(std::string(e->get_key()) + std::format("#{}", reinterpret_cast<uintptr_t>(node_id(e))));
+    e->set_key(OwnKey | e.doc()->next_own());
 }
 
 SExpr constant(Value v, SqlType t)

@@ -34,6 +34,7 @@ struct BoundIndex {
     std::vector<SqlType> params;
     std::vector<BExprP> keys;   // none: the column's value
     BExprP pred;
+    std::string first;          // keys[0] as text (key_text)
 };
 
 bool same_shape(const BoundIndex& b, const Table& t)
@@ -62,6 +63,7 @@ Expected<const BoundIndex*> bound_index(StoreAccess& st, const Table& t, const I
             }
             b->keys.push_back(std::move(k));
         }
+        if (!b->keys.empty() && b->keys[0]) b->first = key_text(*b->keys[0]);
         if (ix.where) {
             LOGOS_TRY(b->pred, compile(binder.bind_index_part(*ix.where, t, true, false)));
         }
@@ -110,7 +112,7 @@ Expected<std::pair<std::string, SqlType>> index_key_expr(StoreAccess& st, const 
 {
     LOGOS_TRY(const BoundIndex* b, bound_index(st, t, ix));
     if (b->keys.empty() || !b->keys[0]) return make_error(ErrorCode::INVALID_ARGUMENT, "index {}: no expression", ix.name);
-    return std::pair<std::string, SqlType>{b->keys[0]->get_key(), b->keys[0]->get_type()};
+    return std::pair<std::string, SqlType>{b->first, b->keys[0]->get_type()};
 }
 
 }   // namespace memoria::sql

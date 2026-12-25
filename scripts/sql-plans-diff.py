@@ -20,17 +20,14 @@
     MEMORIA_SQL_PLANS=b build/other/tests/unit/memoria_unit_tests "sql m5: L3*"
     scripts/sql-plans-diff.py a b      # each a file, or the prefix of a.0, a.1, ...
 
-A plan is every field of it (tests/unit/plan_text.hpp); a node's address in a key ("#..." of a
-volatile call, "s..." of a subquery) is numbered by its first use in the plan. Exit status 1 when a plan differs.
+A plan is every field of it (tests/unit/plan_text.hpp), its nodes' keys too: no field has an
+address (docs/sql-plan-cache-design.md, K). Exit status 1 when a plan differs.
 """
 
 import difflib
 import glob
 import os
-import re
 import sys
-
-ADDRESS = re.compile(r'(?<=#)\d{9,}|(?<=s)0x[0-9a-f]+')
 
 
 def plans(path):
@@ -45,9 +42,7 @@ def plans(path):
                 elif out:
                     out[-1][1].append(line)
     for at, lines in out:
-        seen = {}
-        text = ADDRESS.sub(lambda m: '@%d' % seen.setdefault(m[0], len(seen)), ''.join(lines))
-        yield at, text
+        yield at, ''.join(lines)
 
 
 def main():

@@ -157,3 +157,43 @@ TEST_CASE("sql m5: L5, every rule of the Datalog corpus is a well-formed L4 docu
     CHECK(programs > 100);
     WARN(std::format("sql m5 L5: {} programs, {} run, their rules verified; {} broken", programs, ran, broken.size()));
 }
+
+// K (docs/sql-plan-cache-design.md): a node's key is a hash, so equal keys are compared exactly.
+TEST_CASE("sql m5: K, two nodes of one key are one node only when their texts are", "[sql][m5]")
+{
+    auto lit = [](Value v, TypeId t) {
+        auto e = std::make_shared<BExpr>();
+        e->kind = BK::constant;
+        e->type = SqlType{t};
+        e->val = std::move(v);
+        set_key(*e);
+        return e;
+    };
+    const auto one = lit(Value::of_int(TypeId::int4, 1), TypeId::int4), again = lit(Value::of_int(TypeId::int4, 1), TypeId::int4);
+    const auto two = lit(Value::of_int(TypeId::int4, 2), TypeId::int4), wide = lit(Value::of_int(TypeId::int8, 1), TypeId::int8);
+    CHECK(one->key != 0);
+    CHECK(one->key == again->key);
+    CHECK(same_node(*one, *again));
+    CHECK(one->key != two->key);
+    CHECK(one->key != wide->key);
+    // A collision: the keys equal, the nodes not.
+    two->key = one->key;
+    CHECK(!same_node(*one, *two));
+    // Equal to no other: its key has OwnKey, a hash never.
+    CHECK((one->key & OwnKey) == 0);
+    again->key = OwnKey | 1;
+    CHECK(!same_node(*one, *again));
+}
+
+TEST_CASE("sql m5: K, a user function's call is its equal's node and no other function's", "[sql][m5]")
+{
+    auto db = Database::open();
+    REQUIRE(db);
+    REQUIRE(db->exec("CREATE TABLE t(a int); INSERT INTO t VALUES (1), (2), (3);"
+                        "CREATE FUNCTION f(int) RETURNS int LANGUAGE sql IMMUTABLE AS 'SELECT $1 % 2';"
+                        "CREATE FUNCTION g(int) RETURNS int LANGUAGE sql IMMUTABLE AS 'SELECT $1 % 3'"));
+    CHECK(db->exec("SELECT f(a), count(*) FROM t GROUP BY f(a)"));
+    auto r = db->exec("SELECT g(a), count(*) FROM t GROUP BY f(a)");
+    REQUIRE(!r);
+    CHECK(sqlstate(r.error()) == "42803");
+}

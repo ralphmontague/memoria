@@ -800,23 +800,6 @@ public:
 private:
     std::set<std::pair<const void*, const void*>> seen_;
 
-    // A key with its subqueries' plans' addresses ("s0x..."; set_key's) left out: a plan
-    // planned again has its subqueries' plans anew (they are compared under `.sub`).
-    static std::string unpointed(const std::string& k)
-    {
-        std::string r;
-        r.reserve(k.size());
-        for (size_t i = 0; i < k.size(); i++) {
-            r += k[i];
-            if (k[i] == 's' && i + 2 < k.size() && k[i + 1] == '0' && k[i + 2] == 'x') {
-                i += 3;
-                while (i < k.size() && std::isxdigit(uint8_t(k[i]))) i++;
-                i--;
-            }
-        }
-        return r;
-    }
-
     // The planner's reads, made again when a join is planned again: by their contents.
     std::string gin(const GinRead* a, const GinRead* b, const std::string& at)
     {
@@ -919,7 +902,7 @@ private:
         D(coll_b)
         D(coll_pos)
         D(coll_pos2)
-        if (a->key != b->key && unpointed(a->key) != unpointed(b->key)) return at + ".key";
+        D(key)
         D(name)
         D(jspec)
         D(ufn)

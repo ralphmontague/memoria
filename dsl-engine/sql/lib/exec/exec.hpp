@@ -72,7 +72,7 @@ struct BExpr {
     const BExprP& get_lhs() const noexcept { return lhs; }
     const std::vector<BExprP>& get_items() const noexcept { return items; }
     const PlanP& get_sub() const noexcept { return sub; }
-    const std::string& get_key() const noexcept { return key; }
+    uint64_t get_key() const noexcept { return key; }
     const std::string& get_name() const noexcept { return name; }
     const std::shared_ptr<const JsonExprSpec>& get_jspec() const noexcept { return jspec; }
     const FunctionP& get_ufn() const noexcept { return ufn; }
@@ -98,7 +98,7 @@ struct BExpr {
     void set_lhs(BExprP x) noexcept { lhs = std::move(x); }
     void set_items(std::vector<BExprP> x) noexcept { items = std::move(x); }
     void set_sub(PlanP x) noexcept { sub = std::move(x); }
-    void set_key(std::string x) noexcept { key = std::move(x); }
+    void set_key(uint64_t x) noexcept { key = x; }
     void set_name(std::string x) noexcept { name = std::move(x); }
     void set_jspec(std::shared_ptr<const JsonExprSpec> x) noexcept { jspec = std::move(x); }
     void set_ufn(FunctionP x) noexcept { ufn = std::move(x); }
@@ -127,7 +127,7 @@ struct BExpr {
     BExprP lhs;
     std::vector<BExprP> items;   // in_sub of a row value: its items (lhs empty)
     PlanP sub;
-    std::string key;     // a canonical text: equal keys, equal expressions
+    uint64_t key{};      // equal expressions, equal keys (same_node; analyze/scalar_ops.hpp)
     std::string name;    // a column's qualified name, for messages
     std::shared_ptr<const JsonExprSpec> jspec;   // BK::json_expr's
     FunctionP ufn;       // Fn::user's function

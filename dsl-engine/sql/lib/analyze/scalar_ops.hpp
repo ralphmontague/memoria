@@ -23,95 +23,152 @@
 
 namespace memoria::sql {
 
-// An integer's decimal digits appended (set_key's; std::format's cost several hundred
-// instructions a field, and a prepare keys every node the binder makes).
+// An integer's decimal digits appended (key_text's).
 inline void put_int(std::string& k, int64_t v)
 {
     char buf[24];
     k.append(buf, std::to_chars(buf, buf + sizeof buf, v).ptr);
 }
 
-// The node's key: its kind, type, payload, flags, collations and its operands' keys, as
-// text (equal keys, equal nodes).
+// A node's key (docs/sql-plan-cache-design.md, K): a hash of what its text (key_text) has but
+// for its subquery, an address; OwnKey is clear in it.
+class KeyHash {
+public:
+    void add(uint64_t x) noexcept
+    {
+        h_ = (h_ ^ x) * 0x9e3779b97f4a7c15u;
+        h_ ^= h_ >> 32;
+    }
+    void add(std::string_view s) noexcept { add(std::hash<std::string_view>()(s)); }
+    uint64_t get() const noexcept { return (h_ & ~OwnKey) | 1; }   // 0: a node without a key
+
+private:
+    uint64_t h_ = 0x2545f4914f6cdd1du;
+};
+
+// The number a node's payload adds to its key: its slot, its function.
+template <class N> std::pair<int64_t, int64_t> key_payload(const N& e)
+{
+    switch (e.get_kind()) {
+        case BK::column: case BK::outer: case BK::param: case BK::agg: case BK::window: case BK::srf: return {e.get_index(), 0};
+        case BK::call: return {int64_t(e.get_fn()), e.get_fn() == Fn::user && e.get_ufn() ? int64_t(e.get_ufn()->oid) : 0};
+        case BK::any_array: return {int64_t(e.get_fn()), e.get_index()};
+        default: return {0, 0};
+    }
+}
+
+// The node's key from its parts and its operands' keys. Equal nodes, equal keys; the other
+// way is same_node's.
 template <class N> void set_key(N& e)
 {
-    size_t n = 32;
-    for (const auto& a: e.get_args()) n += (a ? a->get_key().size() : 1) + 1;
-    if (e.get_lhs()) n += e.get_lhs()->get_key().size() + 1;
-    for (const auto& a: e.get_items()) n += a->get_key().size() + 1;
-    if (e.get_else()) n += e.get_else()->get_key().size() + 1;
-    std::string k;
-    k.reserve(n);
-    put_int(k, int(e.get_kind()));
-    k += ':';
-    put_int(k, int(e.get_type().id));
-    k += ':';
-    put_int(k, int(e.get_type().elem));
-    k += ':';
+    const SqlType t = e.get_type();
+    KeyHash h;
+    h.add(uint64_t(e.get_kind()) | uint64_t(t.id) << 8 | uint64_t(t.elem) << 24 | uint64_t(e.get_negated()) << 40
+          | uint64_t(e.get_flag()) << 41);
+    h.add(uint64_t(uint32_t(t.mod)) | uint64_t(e.get_coll()) << 32 | uint64_t(t.coll) << 48);
+    if (e.get_kind() == BK::constant) {
+        const auto s = format(e.get_val());
+        h.add(s ? 1 : 0);
+        if (s) h.add(std::string_view(*s));
+    }
+    else if (e.get_kind() == BK::json_expr) {
+        h.add(std::string_view(e.get_jspec()->key));
+    }
+    else {
+        const auto [a, b] = key_payload(e);
+        h.add(uint64_t(a));
+        if (b) h.add(uint64_t(b));
+    }
+    for (const auto& a: e.get_args()) h.add(a ? a->get_key() : 0);
+    if (const auto& l = e.get_lhs()) {
+        h.add('l');
+        h.add(l->get_key());
+    }
+    for (const auto& a: e.get_items()) {
+        h.add('i');
+        h.add(a->get_key());
+    }
+    if (const auto& x = e.get_else()) {
+        h.add('e');
+        h.add(x->get_key());
+    }
+    e.set_key(h.get());
+}
+
+template <class N> void key_text(const N& e, std::string& k)
+{
+    const SqlType t = e.get_type();
     auto tagged = [&](char tag, int64_t v) {
         k += tag;
         put_int(k, v);
     };
+    put_int(k, int(e.get_kind()));
+    tagged(':', int(t.id));
+    tagged(':', int(t.elem));
+    k += ':';
     switch (e.get_kind()) {
-        case BK::constant: {
-            auto t = format(e.get_val());
-            if (t) {
+        case BK::constant:
+            if (const auto s = format(e.get_val())) {
+                // Its length first: a text of any characters.
+                put_int(k, int64_t(s->size()));
                 k += '\'';
-                k += *t;
+                k += *s;
                 k += '\'';
             }
             else {
                 k += "null";
             }
             break;
-        }
-        case BK::column: tagged('$', e.get_index()); break;
-        case BK::outer: tagged('o', e.get_index()); break;
-        case BK::param: tagged('p', e.get_index()); break;
-        case BK::agg: tagged('a', e.get_index()); break;
-        case BK::window: tagged('w', e.get_index()); break;
-        case BK::srf: tagged('r', e.get_index()); break;
         case BK::json_expr:
             k += 'j';
             k += e.get_jspec()->key;
             break;
-        case BK::call: tagged('f', int(e.get_fn())); break;
-        case BK::any_array:
-            tagged('f', int(e.get_fn()));
-            tagged('m', e.get_index());
-            break;
         case BK::exists: case BK::scalar_sub: case BK::in_sub: case BK::array_sub:
             k += std::format("s{}", node_id(e.get_sub()));
             break;
-        default: break;
+        default: {
+            const auto [a, b] = key_payload(e);
+            tagged('$', a);
+            tagged('.', b);
+        }
     }
     if (e.get_negated()) k += '!';
     if (e.get_flag()) k += '#';
-    put_int(k, e.get_type().mod);
+    tagged('m', t.mod);
+    tagged('c', e.get_coll());   // G15
+    tagged('.', t.coll);
+    if (e.get_key() & OwnKey) tagged('@', int64_t(e.get_key() & ~OwnKey));
     k += '(';
-    if (e.get_coll() || e.get_type().coll) {   // G15
-        tagged('c', e.get_coll());
-        tagged('.', e.get_type().coll);
-    }
     for (const auto& a: e.get_args()) {
-        if (a) k += a->get_key();
+        if (a) key_text(*a, k);
         else k += '_';
         k += ',';
     }
-    if (e.get_lhs()) {
+    if (const auto& l = e.get_lhs()) {
         k += 'l';
-        k += e.get_lhs()->get_key();
+        key_text(*l, k);
     }
     for (const auto& a: e.get_items()) {
         k += 'i';
-        k += a->get_key();
+        key_text(*a, k);
     }
-    if (e.get_else()) {
+    if (const auto& x = e.get_else()) {
         k += 'e';
-        k += e.get_else()->get_key();
+        key_text(*x, k);
     }
     k += ')';
-    e.set_key(std::move(k));
+}
+
+template <class N> std::string key_text(const N& e)
+{
+    std::string k;
+    key_text(e, k);
+    return k;
+}
+
+template <class N> bool same_node(const N& a, const N& b)
+{
+    return a.get_key() == b.get_key() && (&a == &b || key_text(a) == key_text(b));
 }
 
 template <ScalarHandle E> E remap(const E& e, const std::vector<int>& map)

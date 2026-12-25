@@ -74,9 +74,9 @@ struct Col {
     /// `cpos: logos.lang.option.Option<u64>` (key 31).
     std::optional<uint64_t> cpos() const noexcept;
     ::logos::expected<void> set_cpos(const std::optional<uint64_t>& v) noexcept;
-    /// `key: logos.lang.option.Option<&str>` (key 32).
-    std::optional<std::string_view> key() const noexcept;
-    ::logos::expected<void> set_key(const std::optional<std::string_view>& v) noexcept;
+    /// `key: logos.lang.option.Option<u64>` (key 32).
+    std::optional<uint64_t> key() const noexcept;
+    ::logos::expected<void> set_key(const std::optional<uint64_t>& v) noexcept;
     /// `name: logos.lang.option.Option<&str>` (key 33).
     std::optional<std::string_view> name() const noexcept;
     ::logos::expected<void> set_name(const std::optional<std::string_view>& v) noexcept;
@@ -126,9 +126,9 @@ struct Outer {
     /// `cpos: logos.lang.option.Option<u64>` (key 31).
     std::optional<uint64_t> cpos() const noexcept;
     ::logos::expected<void> set_cpos(const std::optional<uint64_t>& v) noexcept;
-    /// `key: logos.lang.option.Option<&str>` (key 32).
-    std::optional<std::string_view> key() const noexcept;
-    ::logos::expected<void> set_key(const std::optional<std::string_view>& v) noexcept;
+    /// `key: logos.lang.option.Option<u64>` (key 32).
+    std::optional<uint64_t> key() const noexcept;
+    ::logos::expected<void> set_key(const std::optional<uint64_t>& v) noexcept;
     /// `name: logos.lang.option.Option<&str>` (key 33).
     std::optional<std::string_view> name() const noexcept;
     ::logos::expected<void> set_name(const std::optional<std::string_view>& v) noexcept;
@@ -175,9 +175,9 @@ struct Lit {
     /// `cpos: logos.lang.option.Option<u64>` (key 31).
     std::optional<uint64_t> cpos() const noexcept;
     ::logos::expected<void> set_cpos(const std::optional<uint64_t>& v) noexcept;
-    /// `key: logos.lang.option.Option<&str>` (key 32).
-    std::optional<std::string_view> key() const noexcept;
-    ::logos::expected<void> set_key(const std::optional<std::string_view>& v) noexcept;
+    /// `key: logos.lang.option.Option<u64>` (key 32).
+    std::optional<uint64_t> key() const noexcept;
+    ::logos::expected<void> set_key(const std::optional<uint64_t>& v) noexcept;
     /// `name: logos.lang.option.Option<&str>` (key 33).
     std::optional<std::string_view> name() const noexcept;
     ::logos::expected<void> set_name(const std::optional<std::string_view>& v) noexcept;
@@ -224,9 +224,9 @@ struct Param {
     /// `cpos: logos.lang.option.Option<u64>` (key 31).
     std::optional<uint64_t> cpos() const noexcept;
     ::logos::expected<void> set_cpos(const std::optional<uint64_t>& v) noexcept;
-    /// `key: logos.lang.option.Option<&str>` (key 32).
-    std::optional<std::string_view> key() const noexcept;
-    ::logos::expected<void> set_key(const std::optional<std::string_view>& v) noexcept;
+    /// `key: logos.lang.option.Option<u64>` (key 32).
+    std::optional<uint64_t> key() const noexcept;
+    ::logos::expected<void> set_key(const std::optional<uint64_t>& v) noexcept;
     /// `name: logos.lang.option.Option<&str>` (key 33).
     std::optional<std::string_view> name() const noexcept;
     ::logos::expected<void> set_name(const std::optional<std::string_view>& v) noexcept;
@@ -288,9 +288,9 @@ struct Call {
     /// `cpos: logos.lang.option.Option<u64>` (key 31).
     std::optional<uint64_t> cpos() const noexcept;
     ::logos::expected<void> set_cpos(const std::optional<uint64_t>& v) noexcept;
-    /// `key: logos.lang.option.Option<&str>` (key 32).
-    std::optional<std::string_view> key() const noexcept;
-    ::logos::expected<void> set_key(const std::optional<std::string_view>& v) noexcept;
+    /// `key: logos.lang.option.Option<u64>` (key 32).
+    std::optional<uint64_t> key() const noexcept;
+    ::logos::expected<void> set_key(const std::optional<uint64_t>& v) noexcept;
     /// `name: logos.lang.option.Option<&str>` (key 33).
     std::optional<std::string_view> name() const noexcept;
     ::logos::expected<void> set_name(const std::optional<std::string_view>& v) noexcept;
@@ -340,9 +340,9 @@ struct Case {
     /// `cpos: logos.lang.option.Option<u64>` (key 31).
     std::optional<uint64_t> cpos() const noexcept;
     ::logos::expected<void> set_cpos(const std::optional<uint64_t>& v) noexcept;
-    /// `key: logos.lang.option.Option<&str>` (key 32).
-    std::optional<std::string_view> key() const noexcept;
-    ::logos::expected<void> set_key(const std::optional<std::string_view>& v) noexcept;
+    /// `key: logos.lang.option.Option<u64>` (key 32).
+    std::optional<uint64_t> key() const noexcept;
+    ::logos::expected<void> set_key(const std::optional<uint64_t>& v) noexcept;
     /// `name: logos.lang.option.Option<&str>` (key 33).
     std::optional<std::string_view> name() const noexcept;
     ::logos::expected<void> set_name(const std::optional<std::string_view>& v) noexcept;
@@ -389,9 +389,9 @@ struct Cast {
     /// `cpos: logos.lang.option.Option<u64>` (key 31).
     std::optional<uint64_t> cpos() const noexcept;
     ::logos::expected<void> set_cpos(const std::optional<uint64_t>& v) noexcept;
-    /// `key: logos.lang.option.Option<&str>` (key 32).
-    std::optional<std::string_view> key() const noexcept;
-    ::logos::expected<void> set_key(const std::optional<std::string_view>& v) noexcept;
+    /// `key: logos.lang.option.Option<u64>` (key 32).
+    std::optional<uint64_t> key() const noexcept;
+    ::logos::expected<void> set_key(const std::optional<uint64_t>& v) noexcept;
     /// `name: logos.lang.option.Option<&str>` (key 33).
     std::optional<std::string_view> name() const noexcept;
     ::logos::expected<void> set_name(const std::optional<std::string_view>& v) noexcept;
@@ -441,9 +441,9 @@ struct Test {
     /// `cpos: logos.lang.option.Option<u64>` (key 31).
     std::optional<uint64_t> cpos() const noexcept;
     ::logos::expected<void> set_cpos(const std::optional<uint64_t>& v) noexcept;
-    /// `key: logos.lang.option.Option<&str>` (key 32).
-    std::optional<std::string_view> key() const noexcept;
-    ::logos::expected<void> set_key(const std::optional<std::string_view>& v) noexcept;
+    /// `key: logos.lang.option.Option<u64>` (key 32).
+    std::optional<uint64_t> key() const noexcept;
+    ::logos::expected<void> set_key(const std::optional<uint64_t>& v) noexcept;
     /// `name: logos.lang.option.Option<&str>` (key 33).
     std::optional<std::string_view> name() const noexcept;
     ::logos::expected<void> set_name(const std::optional<std::string_view>& v) noexcept;
@@ -502,9 +502,9 @@ struct Sub {
     /// `cpos: logos.lang.option.Option<u64>` (key 31).
     std::optional<uint64_t> cpos() const noexcept;
     ::logos::expected<void> set_cpos(const std::optional<uint64_t>& v) noexcept;
-    /// `key: logos.lang.option.Option<&str>` (key 32).
-    std::optional<std::string_view> key() const noexcept;
-    ::logos::expected<void> set_key(const std::optional<std::string_view>& v) noexcept;
+    /// `key: logos.lang.option.Option<u64>` (key 32).
+    std::optional<uint64_t> key() const noexcept;
+    ::logos::expected<void> set_key(const std::optional<uint64_t>& v) noexcept;
     /// `name: logos.lang.option.Option<&str>` (key 33).
     std::optional<std::string_view> name() const noexcept;
     ::logos::expected<void> set_name(const std::optional<std::string_view>& v) noexcept;
@@ -1394,9 +1394,9 @@ struct Slot {
     /// `cpos: logos.lang.option.Option<u64>` (key 31).
     std::optional<uint64_t> cpos() const noexcept;
     ::logos::expected<void> set_cpos(const std::optional<uint64_t>& v) noexcept;
-    /// `key: logos.lang.option.Option<&str>` (key 32).
-    std::optional<std::string_view> key() const noexcept;
-    ::logos::expected<void> set_key(const std::optional<std::string_view>& v) noexcept;
+    /// `key: logos.lang.option.Option<u64>` (key 32).
+    std::optional<uint64_t> key() const noexcept;
+    ::logos::expected<void> set_key(const std::optional<uint64_t>& v) noexcept;
     /// `name: logos.lang.option.Option<&str>` (key 33).
     std::optional<std::string_view> name() const noexcept;
     ::logos::expected<void> set_name(const std::optional<std::string_view>& v) noexcept;
@@ -1452,9 +1452,9 @@ struct JsonExpr {
     /// `cpos: logos.lang.option.Option<u64>` (key 31).
     std::optional<uint64_t> cpos() const noexcept;
     ::logos::expected<void> set_cpos(const std::optional<uint64_t>& v) noexcept;
-    /// `key: logos.lang.option.Option<&str>` (key 32).
-    std::optional<std::string_view> key() const noexcept;
-    ::logos::expected<void> set_key(const std::optional<std::string_view>& v) noexcept;
+    /// `key: logos.lang.option.Option<u64>` (key 32).
+    std::optional<uint64_t> key() const noexcept;
+    ::logos::expected<void> set_key(const std::optional<uint64_t>& v) noexcept;
     /// `name: logos.lang.option.Option<&str>` (key 33).
     std::optional<std::string_view> name() const noexcept;
     ::logos::expected<void> set_name(const std::optional<std::string_view>& v) noexcept;
@@ -1705,8 +1705,8 @@ struct Col::Ref {
     ::logos::idl::WireRef<std::optional<uint64_t>>::type coll() const noexcept;
     /// `cpos: logos.lang.option.Option<u64>` (key 31), borrowed.
     ::logos::idl::WireRef<std::optional<uint64_t>>::type cpos() const noexcept;
-    /// `key: logos.lang.option.Option<&str>` (key 32), borrowed.
-    ::logos::idl::WireRef<std::optional<std::string_view>>::type key() const noexcept;
+    /// `key: logos.lang.option.Option<u64>` (key 32), borrowed.
+    ::logos::idl::WireRef<std::optional<uint64_t>>::type key() const noexcept;
     /// `name: logos.lang.option.Option<&str>` (key 33), borrowed.
     ::logos::idl::WireRef<std::optional<std::string_view>>::type name() const noexcept;
     /// `pos: logos.lang.option.Option<u32>` (key 40), borrowed.
@@ -1749,8 +1749,8 @@ struct Outer::Ref {
     ::logos::idl::WireRef<std::optional<uint64_t>>::type coll() const noexcept;
     /// `cpos: logos.lang.option.Option<u64>` (key 31), borrowed.
     ::logos::idl::WireRef<std::optional<uint64_t>>::type cpos() const noexcept;
-    /// `key: logos.lang.option.Option<&str>` (key 32), borrowed.
-    ::logos::idl::WireRef<std::optional<std::string_view>>::type key() const noexcept;
+    /// `key: logos.lang.option.Option<u64>` (key 32), borrowed.
+    ::logos::idl::WireRef<std::optional<uint64_t>>::type key() const noexcept;
     /// `name: logos.lang.option.Option<&str>` (key 33), borrowed.
     ::logos::idl::WireRef<std::optional<std::string_view>>::type name() const noexcept;
     /// `pos: logos.lang.option.Option<u32>` (key 40), borrowed.
@@ -1791,8 +1791,8 @@ struct Lit::Ref {
     ::logos::idl::WireRef<std::optional<uint64_t>>::type coll() const noexcept;
     /// `cpos: logos.lang.option.Option<u64>` (key 31), borrowed.
     ::logos::idl::WireRef<std::optional<uint64_t>>::type cpos() const noexcept;
-    /// `key: logos.lang.option.Option<&str>` (key 32), borrowed.
-    ::logos::idl::WireRef<std::optional<std::string_view>>::type key() const noexcept;
+    /// `key: logos.lang.option.Option<u64>` (key 32), borrowed.
+    ::logos::idl::WireRef<std::optional<uint64_t>>::type key() const noexcept;
     /// `name: logos.lang.option.Option<&str>` (key 33), borrowed.
     ::logos::idl::WireRef<std::optional<std::string_view>>::type name() const noexcept;
     /// `pos: logos.lang.option.Option<u32>` (key 40), borrowed.
@@ -1833,8 +1833,8 @@ struct Param::Ref {
     ::logos::idl::WireRef<std::optional<uint64_t>>::type coll() const noexcept;
     /// `cpos: logos.lang.option.Option<u64>` (key 31), borrowed.
     ::logos::idl::WireRef<std::optional<uint64_t>>::type cpos() const noexcept;
-    /// `key: logos.lang.option.Option<&str>` (key 32), borrowed.
-    ::logos::idl::WireRef<std::optional<std::string_view>>::type key() const noexcept;
+    /// `key: logos.lang.option.Option<u64>` (key 32), borrowed.
+    ::logos::idl::WireRef<std::optional<uint64_t>>::type key() const noexcept;
     /// `name: logos.lang.option.Option<&str>` (key 33), borrowed.
     ::logos::idl::WireRef<std::optional<std::string_view>>::type name() const noexcept;
     /// `pos: logos.lang.option.Option<u32>` (key 40), borrowed.
@@ -1885,8 +1885,8 @@ struct Call::Ref {
     ::logos::idl::WireRef<std::optional<uint64_t>>::type coll() const noexcept;
     /// `cpos: logos.lang.option.Option<u64>` (key 31), borrowed.
     ::logos::idl::WireRef<std::optional<uint64_t>>::type cpos() const noexcept;
-    /// `key: logos.lang.option.Option<&str>` (key 32), borrowed.
-    ::logos::idl::WireRef<std::optional<std::string_view>>::type key() const noexcept;
+    /// `key: logos.lang.option.Option<u64>` (key 32), borrowed.
+    ::logos::idl::WireRef<std::optional<uint64_t>>::type key() const noexcept;
     /// `name: logos.lang.option.Option<&str>` (key 33), borrowed.
     ::logos::idl::WireRef<std::optional<std::string_view>>::type name() const noexcept;
     /// `pos: logos.lang.option.Option<u32>` (key 40), borrowed.
@@ -1929,8 +1929,8 @@ struct Case::Ref {
     ::logos::idl::WireRef<std::optional<uint64_t>>::type coll() const noexcept;
     /// `cpos: logos.lang.option.Option<u64>` (key 31), borrowed.
     ::logos::idl::WireRef<std::optional<uint64_t>>::type cpos() const noexcept;
-    /// `key: logos.lang.option.Option<&str>` (key 32), borrowed.
-    ::logos::idl::WireRef<std::optional<std::string_view>>::type key() const noexcept;
+    /// `key: logos.lang.option.Option<u64>` (key 32), borrowed.
+    ::logos::idl::WireRef<std::optional<uint64_t>>::type key() const noexcept;
     /// `name: logos.lang.option.Option<&str>` (key 33), borrowed.
     ::logos::idl::WireRef<std::optional<std::string_view>>::type name() const noexcept;
     /// `pos: logos.lang.option.Option<u32>` (key 40), borrowed.
@@ -1971,8 +1971,8 @@ struct Cast::Ref {
     ::logos::idl::WireRef<std::optional<uint64_t>>::type coll() const noexcept;
     /// `cpos: logos.lang.option.Option<u64>` (key 31), borrowed.
     ::logos::idl::WireRef<std::optional<uint64_t>>::type cpos() const noexcept;
-    /// `key: logos.lang.option.Option<&str>` (key 32), borrowed.
-    ::logos::idl::WireRef<std::optional<std::string_view>>::type key() const noexcept;
+    /// `key: logos.lang.option.Option<u64>` (key 32), borrowed.
+    ::logos::idl::WireRef<std::optional<uint64_t>>::type key() const noexcept;
     /// `name: logos.lang.option.Option<&str>` (key 33), borrowed.
     ::logos::idl::WireRef<std::optional<std::string_view>>::type name() const noexcept;
     /// `pos: logos.lang.option.Option<u32>` (key 40), borrowed.
@@ -2015,8 +2015,8 @@ struct Test::Ref {
     ::logos::idl::WireRef<std::optional<uint64_t>>::type coll() const noexcept;
     /// `cpos: logos.lang.option.Option<u64>` (key 31), borrowed.
     ::logos::idl::WireRef<std::optional<uint64_t>>::type cpos() const noexcept;
-    /// `key: logos.lang.option.Option<&str>` (key 32), borrowed.
-    ::logos::idl::WireRef<std::optional<std::string_view>>::type key() const noexcept;
+    /// `key: logos.lang.option.Option<u64>` (key 32), borrowed.
+    ::logos::idl::WireRef<std::optional<uint64_t>>::type key() const noexcept;
     /// `name: logos.lang.option.Option<&str>` (key 33), borrowed.
     ::logos::idl::WireRef<std::optional<std::string_view>>::type name() const noexcept;
     /// `pos: logos.lang.option.Option<u32>` (key 40), borrowed.
@@ -2065,8 +2065,8 @@ struct Sub::Ref {
     ::logos::idl::WireRef<std::optional<uint64_t>>::type coll() const noexcept;
     /// `cpos: logos.lang.option.Option<u64>` (key 31), borrowed.
     ::logos::idl::WireRef<std::optional<uint64_t>>::type cpos() const noexcept;
-    /// `key: logos.lang.option.Option<&str>` (key 32), borrowed.
-    ::logos::idl::WireRef<std::optional<std::string_view>>::type key() const noexcept;
+    /// `key: logos.lang.option.Option<u64>` (key 32), borrowed.
+    ::logos::idl::WireRef<std::optional<uint64_t>>::type key() const noexcept;
     /// `name: logos.lang.option.Option<&str>` (key 33), borrowed.
     ::logos::idl::WireRef<std::optional<std::string_view>>::type name() const noexcept;
     /// `pos: logos.lang.option.Option<u32>` (key 40), borrowed.
@@ -2837,8 +2837,8 @@ struct Slot::Ref {
     ::logos::idl::WireRef<std::optional<uint64_t>>::type coll() const noexcept;
     /// `cpos: logos.lang.option.Option<u64>` (key 31), borrowed.
     ::logos::idl::WireRef<std::optional<uint64_t>>::type cpos() const noexcept;
-    /// `key: logos.lang.option.Option<&str>` (key 32), borrowed.
-    ::logos::idl::WireRef<std::optional<std::string_view>>::type key() const noexcept;
+    /// `key: logos.lang.option.Option<u64>` (key 32), borrowed.
+    ::logos::idl::WireRef<std::optional<uint64_t>>::type key() const noexcept;
     /// `name: logos.lang.option.Option<&str>` (key 33), borrowed.
     ::logos::idl::WireRef<std::optional<std::string_view>>::type name() const noexcept;
     /// `pos: logos.lang.option.Option<u32>` (key 40), borrowed.
@@ -2885,8 +2885,8 @@ struct JsonExpr::Ref {
     ::logos::idl::WireRef<std::optional<uint64_t>>::type coll() const noexcept;
     /// `cpos: logos.lang.option.Option<u64>` (key 31), borrowed.
     ::logos::idl::WireRef<std::optional<uint64_t>>::type cpos() const noexcept;
-    /// `key: logos.lang.option.Option<&str>` (key 32), borrowed.
-    ::logos::idl::WireRef<std::optional<std::string_view>>::type key() const noexcept;
+    /// `key: logos.lang.option.Option<u64>` (key 32), borrowed.
+    ::logos::idl::WireRef<std::optional<uint64_t>>::type key() const noexcept;
     /// `name: logos.lang.option.Option<&str>` (key 33), borrowed.
     ::logos::idl::WireRef<std::optional<std::string_view>>::type name() const noexcept;
     /// `pos: logos.lang.option.Option<u32>` (key 40), borrowed.
@@ -3166,14 +3166,14 @@ inline auto ::memoria::sql::ir::l4::Col::Ref::cpos() const noexcept -> ::logos::
 inline auto ::memoria::sql::ir::l4::Col::set_cpos(const std::optional<uint64_t>& v) noexcept -> ::logos::expected<void> {
     return ::logos::idl::set_field<std::optional<uint64_t>>(idl_map_, 31, v);
 }
-inline auto ::memoria::sql::ir::l4::Col::key() const noexcept -> std::optional<std::string_view> {
-    return ::logos::idl::Wire<std::optional<std::string_view>>::read(idl_map_.at(32), idl_map_.holder());
+inline auto ::memoria::sql::ir::l4::Col::key() const noexcept -> std::optional<uint64_t> {
+    return ::logos::idl::Wire<std::optional<uint64_t>>::read(idl_map_.at(32), idl_map_.holder());
 }
-inline auto ::memoria::sql::ir::l4::Col::Ref::key() const noexcept -> ::logos::idl::WireRef<std::optional<std::string_view>>::type {
-    return ::logos::idl::WireRef<std::optional<std::string_view>>::read(idl_map_.at(32), idl_map_.holder());
+inline auto ::memoria::sql::ir::l4::Col::Ref::key() const noexcept -> ::logos::idl::WireRef<std::optional<uint64_t>>::type {
+    return ::logos::idl::WireRef<std::optional<uint64_t>>::read(idl_map_.at(32), idl_map_.holder());
 }
-inline auto ::memoria::sql::ir::l4::Col::set_key(const std::optional<std::string_view>& v) noexcept -> ::logos::expected<void> {
-    return ::logos::idl::set_field<std::optional<std::string_view>>(idl_map_, 32, v);
+inline auto ::memoria::sql::ir::l4::Col::set_key(const std::optional<uint64_t>& v) noexcept -> ::logos::expected<void> {
+    return ::logos::idl::set_field<std::optional<uint64_t>>(idl_map_, 32, v);
 }
 inline auto ::memoria::sql::ir::l4::Col::name() const noexcept -> std::optional<std::string_view> {
     return ::logos::idl::Wire<std::optional<std::string_view>>::read(idl_map_.at(33), idl_map_.holder());
@@ -3292,14 +3292,14 @@ inline auto ::memoria::sql::ir::l4::Outer::Ref::cpos() const noexcept -> ::logos
 inline auto ::memoria::sql::ir::l4::Outer::set_cpos(const std::optional<uint64_t>& v) noexcept -> ::logos::expected<void> {
     return ::logos::idl::set_field<std::optional<uint64_t>>(idl_map_, 31, v);
 }
-inline auto ::memoria::sql::ir::l4::Outer::key() const noexcept -> std::optional<std::string_view> {
-    return ::logos::idl::Wire<std::optional<std::string_view>>::read(idl_map_.at(32), idl_map_.holder());
+inline auto ::memoria::sql::ir::l4::Outer::key() const noexcept -> std::optional<uint64_t> {
+    return ::logos::idl::Wire<std::optional<uint64_t>>::read(idl_map_.at(32), idl_map_.holder());
 }
-inline auto ::memoria::sql::ir::l4::Outer::Ref::key() const noexcept -> ::logos::idl::WireRef<std::optional<std::string_view>>::type {
-    return ::logos::idl::WireRef<std::optional<std::string_view>>::read(idl_map_.at(32), idl_map_.holder());
+inline auto ::memoria::sql::ir::l4::Outer::Ref::key() const noexcept -> ::logos::idl::WireRef<std::optional<uint64_t>>::type {
+    return ::logos::idl::WireRef<std::optional<uint64_t>>::read(idl_map_.at(32), idl_map_.holder());
 }
-inline auto ::memoria::sql::ir::l4::Outer::set_key(const std::optional<std::string_view>& v) noexcept -> ::logos::expected<void> {
-    return ::logos::idl::set_field<std::optional<std::string_view>>(idl_map_, 32, v);
+inline auto ::memoria::sql::ir::l4::Outer::set_key(const std::optional<uint64_t>& v) noexcept -> ::logos::expected<void> {
+    return ::logos::idl::set_field<std::optional<uint64_t>>(idl_map_, 32, v);
 }
 inline auto ::memoria::sql::ir::l4::Outer::name() const noexcept -> std::optional<std::string_view> {
     return ::logos::idl::Wire<std::optional<std::string_view>>::read(idl_map_.at(33), idl_map_.holder());
@@ -3409,14 +3409,14 @@ inline auto ::memoria::sql::ir::l4::Lit::Ref::cpos() const noexcept -> ::logos::
 inline auto ::memoria::sql::ir::l4::Lit::set_cpos(const std::optional<uint64_t>& v) noexcept -> ::logos::expected<void> {
     return ::logos::idl::set_field<std::optional<uint64_t>>(idl_map_, 31, v);
 }
-inline auto ::memoria::sql::ir::l4::Lit::key() const noexcept -> std::optional<std::string_view> {
-    return ::logos::idl::Wire<std::optional<std::string_view>>::read(idl_map_.at(32), idl_map_.holder());
+inline auto ::memoria::sql::ir::l4::Lit::key() const noexcept -> std::optional<uint64_t> {
+    return ::logos::idl::Wire<std::optional<uint64_t>>::read(idl_map_.at(32), idl_map_.holder());
 }
-inline auto ::memoria::sql::ir::l4::Lit::Ref::key() const noexcept -> ::logos::idl::WireRef<std::optional<std::string_view>>::type {
-    return ::logos::idl::WireRef<std::optional<std::string_view>>::read(idl_map_.at(32), idl_map_.holder());
+inline auto ::memoria::sql::ir::l4::Lit::Ref::key() const noexcept -> ::logos::idl::WireRef<std::optional<uint64_t>>::type {
+    return ::logos::idl::WireRef<std::optional<uint64_t>>::read(idl_map_.at(32), idl_map_.holder());
 }
-inline auto ::memoria::sql::ir::l4::Lit::set_key(const std::optional<std::string_view>& v) noexcept -> ::logos::expected<void> {
-    return ::logos::idl::set_field<std::optional<std::string_view>>(idl_map_, 32, v);
+inline auto ::memoria::sql::ir::l4::Lit::set_key(const std::optional<uint64_t>& v) noexcept -> ::logos::expected<void> {
+    return ::logos::idl::set_field<std::optional<uint64_t>>(idl_map_, 32, v);
 }
 inline auto ::memoria::sql::ir::l4::Lit::name() const noexcept -> std::optional<std::string_view> {
     return ::logos::idl::Wire<std::optional<std::string_view>>::read(idl_map_.at(33), idl_map_.holder());
@@ -3526,14 +3526,14 @@ inline auto ::memoria::sql::ir::l4::Param::Ref::cpos() const noexcept -> ::logos
 inline auto ::memoria::sql::ir::l4::Param::set_cpos(const std::optional<uint64_t>& v) noexcept -> ::logos::expected<void> {
     return ::logos::idl::set_field<std::optional<uint64_t>>(idl_map_, 31, v);
 }
-inline auto ::memoria::sql::ir::l4::Param::key() const noexcept -> std::optional<std::string_view> {
-    return ::logos::idl::Wire<std::optional<std::string_view>>::read(idl_map_.at(32), idl_map_.holder());
+inline auto ::memoria::sql::ir::l4::Param::key() const noexcept -> std::optional<uint64_t> {
+    return ::logos::idl::Wire<std::optional<uint64_t>>::read(idl_map_.at(32), idl_map_.holder());
 }
-inline auto ::memoria::sql::ir::l4::Param::Ref::key() const noexcept -> ::logos::idl::WireRef<std::optional<std::string_view>>::type {
-    return ::logos::idl::WireRef<std::optional<std::string_view>>::read(idl_map_.at(32), idl_map_.holder());
+inline auto ::memoria::sql::ir::l4::Param::Ref::key() const noexcept -> ::logos::idl::WireRef<std::optional<uint64_t>>::type {
+    return ::logos::idl::WireRef<std::optional<uint64_t>>::read(idl_map_.at(32), idl_map_.holder());
 }
-inline auto ::memoria::sql::ir::l4::Param::set_key(const std::optional<std::string_view>& v) noexcept -> ::logos::expected<void> {
-    return ::logos::idl::set_field<std::optional<std::string_view>>(idl_map_, 32, v);
+inline auto ::memoria::sql::ir::l4::Param::set_key(const std::optional<uint64_t>& v) noexcept -> ::logos::expected<void> {
+    return ::logos::idl::set_field<std::optional<uint64_t>>(idl_map_, 32, v);
 }
 inline auto ::memoria::sql::ir::l4::Param::name() const noexcept -> std::optional<std::string_view> {
     return ::logos::idl::Wire<std::optional<std::string_view>>::read(idl_map_.at(33), idl_map_.holder());
@@ -3688,14 +3688,14 @@ inline auto ::memoria::sql::ir::l4::Call::Ref::cpos() const noexcept -> ::logos:
 inline auto ::memoria::sql::ir::l4::Call::set_cpos(const std::optional<uint64_t>& v) noexcept -> ::logos::expected<void> {
     return ::logos::idl::set_field<std::optional<uint64_t>>(idl_map_, 31, v);
 }
-inline auto ::memoria::sql::ir::l4::Call::key() const noexcept -> std::optional<std::string_view> {
-    return ::logos::idl::Wire<std::optional<std::string_view>>::read(idl_map_.at(32), idl_map_.holder());
+inline auto ::memoria::sql::ir::l4::Call::key() const noexcept -> std::optional<uint64_t> {
+    return ::logos::idl::Wire<std::optional<uint64_t>>::read(idl_map_.at(32), idl_map_.holder());
 }
-inline auto ::memoria::sql::ir::l4::Call::Ref::key() const noexcept -> ::logos::idl::WireRef<std::optional<std::string_view>>::type {
-    return ::logos::idl::WireRef<std::optional<std::string_view>>::read(idl_map_.at(32), idl_map_.holder());
+inline auto ::memoria::sql::ir::l4::Call::Ref::key() const noexcept -> ::logos::idl::WireRef<std::optional<uint64_t>>::type {
+    return ::logos::idl::WireRef<std::optional<uint64_t>>::read(idl_map_.at(32), idl_map_.holder());
 }
-inline auto ::memoria::sql::ir::l4::Call::set_key(const std::optional<std::string_view>& v) noexcept -> ::logos::expected<void> {
-    return ::logos::idl::set_field<std::optional<std::string_view>>(idl_map_, 32, v);
+inline auto ::memoria::sql::ir::l4::Call::set_key(const std::optional<uint64_t>& v) noexcept -> ::logos::expected<void> {
+    return ::logos::idl::set_field<std::optional<uint64_t>>(idl_map_, 32, v);
 }
 inline auto ::memoria::sql::ir::l4::Call::name() const noexcept -> std::optional<std::string_view> {
     return ::logos::idl::Wire<std::optional<std::string_view>>::read(idl_map_.at(33), idl_map_.holder());
@@ -3814,14 +3814,14 @@ inline auto ::memoria::sql::ir::l4::Case::Ref::cpos() const noexcept -> ::logos:
 inline auto ::memoria::sql::ir::l4::Case::set_cpos(const std::optional<uint64_t>& v) noexcept -> ::logos::expected<void> {
     return ::logos::idl::set_field<std::optional<uint64_t>>(idl_map_, 31, v);
 }
-inline auto ::memoria::sql::ir::l4::Case::key() const noexcept -> std::optional<std::string_view> {
-    return ::logos::idl::Wire<std::optional<std::string_view>>::read(idl_map_.at(32), idl_map_.holder());
+inline auto ::memoria::sql::ir::l4::Case::key() const noexcept -> std::optional<uint64_t> {
+    return ::logos::idl::Wire<std::optional<uint64_t>>::read(idl_map_.at(32), idl_map_.holder());
 }
-inline auto ::memoria::sql::ir::l4::Case::Ref::key() const noexcept -> ::logos::idl::WireRef<std::optional<std::string_view>>::type {
-    return ::logos::idl::WireRef<std::optional<std::string_view>>::read(idl_map_.at(32), idl_map_.holder());
+inline auto ::memoria::sql::ir::l4::Case::Ref::key() const noexcept -> ::logos::idl::WireRef<std::optional<uint64_t>>::type {
+    return ::logos::idl::WireRef<std::optional<uint64_t>>::read(idl_map_.at(32), idl_map_.holder());
 }
-inline auto ::memoria::sql::ir::l4::Case::set_key(const std::optional<std::string_view>& v) noexcept -> ::logos::expected<void> {
-    return ::logos::idl::set_field<std::optional<std::string_view>>(idl_map_, 32, v);
+inline auto ::memoria::sql::ir::l4::Case::set_key(const std::optional<uint64_t>& v) noexcept -> ::logos::expected<void> {
+    return ::logos::idl::set_field<std::optional<uint64_t>>(idl_map_, 32, v);
 }
 inline auto ::memoria::sql::ir::l4::Case::name() const noexcept -> std::optional<std::string_view> {
     return ::logos::idl::Wire<std::optional<std::string_view>>::read(idl_map_.at(33), idl_map_.holder());
@@ -3931,14 +3931,14 @@ inline auto ::memoria::sql::ir::l4::Cast::Ref::cpos() const noexcept -> ::logos:
 inline auto ::memoria::sql::ir::l4::Cast::set_cpos(const std::optional<uint64_t>& v) noexcept -> ::logos::expected<void> {
     return ::logos::idl::set_field<std::optional<uint64_t>>(idl_map_, 31, v);
 }
-inline auto ::memoria::sql::ir::l4::Cast::key() const noexcept -> std::optional<std::string_view> {
-    return ::logos::idl::Wire<std::optional<std::string_view>>::read(idl_map_.at(32), idl_map_.holder());
+inline auto ::memoria::sql::ir::l4::Cast::key() const noexcept -> std::optional<uint64_t> {
+    return ::logos::idl::Wire<std::optional<uint64_t>>::read(idl_map_.at(32), idl_map_.holder());
 }
-inline auto ::memoria::sql::ir::l4::Cast::Ref::key() const noexcept -> ::logos::idl::WireRef<std::optional<std::string_view>>::type {
-    return ::logos::idl::WireRef<std::optional<std::string_view>>::read(idl_map_.at(32), idl_map_.holder());
+inline auto ::memoria::sql::ir::l4::Cast::Ref::key() const noexcept -> ::logos::idl::WireRef<std::optional<uint64_t>>::type {
+    return ::logos::idl::WireRef<std::optional<uint64_t>>::read(idl_map_.at(32), idl_map_.holder());
 }
-inline auto ::memoria::sql::ir::l4::Cast::set_key(const std::optional<std::string_view>& v) noexcept -> ::logos::expected<void> {
-    return ::logos::idl::set_field<std::optional<std::string_view>>(idl_map_, 32, v);
+inline auto ::memoria::sql::ir::l4::Cast::set_key(const std::optional<uint64_t>& v) noexcept -> ::logos::expected<void> {
+    return ::logos::idl::set_field<std::optional<uint64_t>>(idl_map_, 32, v);
 }
 inline auto ::memoria::sql::ir::l4::Cast::name() const noexcept -> std::optional<std::string_view> {
     return ::logos::idl::Wire<std::optional<std::string_view>>::read(idl_map_.at(33), idl_map_.holder());
@@ -4057,14 +4057,14 @@ inline auto ::memoria::sql::ir::l4::Test::Ref::cpos() const noexcept -> ::logos:
 inline auto ::memoria::sql::ir::l4::Test::set_cpos(const std::optional<uint64_t>& v) noexcept -> ::logos::expected<void> {
     return ::logos::idl::set_field<std::optional<uint64_t>>(idl_map_, 31, v);
 }
-inline auto ::memoria::sql::ir::l4::Test::key() const noexcept -> std::optional<std::string_view> {
-    return ::logos::idl::Wire<std::optional<std::string_view>>::read(idl_map_.at(32), idl_map_.holder());
+inline auto ::memoria::sql::ir::l4::Test::key() const noexcept -> std::optional<uint64_t> {
+    return ::logos::idl::Wire<std::optional<uint64_t>>::read(idl_map_.at(32), idl_map_.holder());
 }
-inline auto ::memoria::sql::ir::l4::Test::Ref::key() const noexcept -> ::logos::idl::WireRef<std::optional<std::string_view>>::type {
-    return ::logos::idl::WireRef<std::optional<std::string_view>>::read(idl_map_.at(32), idl_map_.holder());
+inline auto ::memoria::sql::ir::l4::Test::Ref::key() const noexcept -> ::logos::idl::WireRef<std::optional<uint64_t>>::type {
+    return ::logos::idl::WireRef<std::optional<uint64_t>>::read(idl_map_.at(32), idl_map_.holder());
 }
-inline auto ::memoria::sql::ir::l4::Test::set_key(const std::optional<std::string_view>& v) noexcept -> ::logos::expected<void> {
-    return ::logos::idl::set_field<std::optional<std::string_view>>(idl_map_, 32, v);
+inline auto ::memoria::sql::ir::l4::Test::set_key(const std::optional<uint64_t>& v) noexcept -> ::logos::expected<void> {
+    return ::logos::idl::set_field<std::optional<uint64_t>>(idl_map_, 32, v);
 }
 inline auto ::memoria::sql::ir::l4::Test::name() const noexcept -> std::optional<std::string_view> {
     return ::logos::idl::Wire<std::optional<std::string_view>>::read(idl_map_.at(33), idl_map_.holder());
@@ -4210,14 +4210,14 @@ inline auto ::memoria::sql::ir::l4::Sub::Ref::cpos() const noexcept -> ::logos::
 inline auto ::memoria::sql::ir::l4::Sub::set_cpos(const std::optional<uint64_t>& v) noexcept -> ::logos::expected<void> {
     return ::logos::idl::set_field<std::optional<uint64_t>>(idl_map_, 31, v);
 }
-inline auto ::memoria::sql::ir::l4::Sub::key() const noexcept -> std::optional<std::string_view> {
-    return ::logos::idl::Wire<std::optional<std::string_view>>::read(idl_map_.at(32), idl_map_.holder());
+inline auto ::memoria::sql::ir::l4::Sub::key() const noexcept -> std::optional<uint64_t> {
+    return ::logos::idl::Wire<std::optional<uint64_t>>::read(idl_map_.at(32), idl_map_.holder());
 }
-inline auto ::memoria::sql::ir::l4::Sub::Ref::key() const noexcept -> ::logos::idl::WireRef<std::optional<std::string_view>>::type {
-    return ::logos::idl::WireRef<std::optional<std::string_view>>::read(idl_map_.at(32), idl_map_.holder());
+inline auto ::memoria::sql::ir::l4::Sub::Ref::key() const noexcept -> ::logos::idl::WireRef<std::optional<uint64_t>>::type {
+    return ::logos::idl::WireRef<std::optional<uint64_t>>::read(idl_map_.at(32), idl_map_.holder());
 }
-inline auto ::memoria::sql::ir::l4::Sub::set_key(const std::optional<std::string_view>& v) noexcept -> ::logos::expected<void> {
-    return ::logos::idl::set_field<std::optional<std::string_view>>(idl_map_, 32, v);
+inline auto ::memoria::sql::ir::l4::Sub::set_key(const std::optional<uint64_t>& v) noexcept -> ::logos::expected<void> {
+    return ::logos::idl::set_field<std::optional<uint64_t>>(idl_map_, 32, v);
 }
 inline auto ::memoria::sql::ir::l4::Sub::name() const noexcept -> std::optional<std::string_view> {
     return ::logos::idl::Wire<std::optional<std::string_view>>::read(idl_map_.at(33), idl_map_.holder());
@@ -6316,14 +6316,14 @@ inline auto ::memoria::sql::ir::l4::Slot::Ref::cpos() const noexcept -> ::logos:
 inline auto ::memoria::sql::ir::l4::Slot::set_cpos(const std::optional<uint64_t>& v) noexcept -> ::logos::expected<void> {
     return ::logos::idl::set_field<std::optional<uint64_t>>(idl_map_, 31, v);
 }
-inline auto ::memoria::sql::ir::l4::Slot::key() const noexcept -> std::optional<std::string_view> {
-    return ::logos::idl::Wire<std::optional<std::string_view>>::read(idl_map_.at(32), idl_map_.holder());
+inline auto ::memoria::sql::ir::l4::Slot::key() const noexcept -> std::optional<uint64_t> {
+    return ::logos::idl::Wire<std::optional<uint64_t>>::read(idl_map_.at(32), idl_map_.holder());
 }
-inline auto ::memoria::sql::ir::l4::Slot::Ref::key() const noexcept -> ::logos::idl::WireRef<std::optional<std::string_view>>::type {
-    return ::logos::idl::WireRef<std::optional<std::string_view>>::read(idl_map_.at(32), idl_map_.holder());
+inline auto ::memoria::sql::ir::l4::Slot::Ref::key() const noexcept -> ::logos::idl::WireRef<std::optional<uint64_t>>::type {
+    return ::logos::idl::WireRef<std::optional<uint64_t>>::read(idl_map_.at(32), idl_map_.holder());
 }
-inline auto ::memoria::sql::ir::l4::Slot::set_key(const std::optional<std::string_view>& v) noexcept -> ::logos::expected<void> {
-    return ::logos::idl::set_field<std::optional<std::string_view>>(idl_map_, 32, v);
+inline auto ::memoria::sql::ir::l4::Slot::set_key(const std::optional<uint64_t>& v) noexcept -> ::logos::expected<void> {
+    return ::logos::idl::set_field<std::optional<uint64_t>>(idl_map_, 32, v);
 }
 inline auto ::memoria::sql::ir::l4::Slot::name() const noexcept -> std::optional<std::string_view> {
     return ::logos::idl::Wire<std::optional<std::string_view>>::read(idl_map_.at(33), idl_map_.holder());
@@ -6460,14 +6460,14 @@ inline auto ::memoria::sql::ir::l4::JsonExpr::Ref::cpos() const noexcept -> ::lo
 inline auto ::memoria::sql::ir::l4::JsonExpr::set_cpos(const std::optional<uint64_t>& v) noexcept -> ::logos::expected<void> {
     return ::logos::idl::set_field<std::optional<uint64_t>>(idl_map_, 31, v);
 }
-inline auto ::memoria::sql::ir::l4::JsonExpr::key() const noexcept -> std::optional<std::string_view> {
-    return ::logos::idl::Wire<std::optional<std::string_view>>::read(idl_map_.at(32), idl_map_.holder());
+inline auto ::memoria::sql::ir::l4::JsonExpr::key() const noexcept -> std::optional<uint64_t> {
+    return ::logos::idl::Wire<std::optional<uint64_t>>::read(idl_map_.at(32), idl_map_.holder());
 }
-inline auto ::memoria::sql::ir::l4::JsonExpr::Ref::key() const noexcept -> ::logos::idl::WireRef<std::optional<std::string_view>>::type {
-    return ::logos::idl::WireRef<std::optional<std::string_view>>::read(idl_map_.at(32), idl_map_.holder());
+inline auto ::memoria::sql::ir::l4::JsonExpr::Ref::key() const noexcept -> ::logos::idl::WireRef<std::optional<uint64_t>>::type {
+    return ::logos::idl::WireRef<std::optional<uint64_t>>::read(idl_map_.at(32), idl_map_.holder());
 }
-inline auto ::memoria::sql::ir::l4::JsonExpr::set_key(const std::optional<std::string_view>& v) noexcept -> ::logos::expected<void> {
-    return ::logos::idl::set_field<std::optional<std::string_view>>(idl_map_, 32, v);
+inline auto ::memoria::sql::ir::l4::JsonExpr::set_key(const std::optional<uint64_t>& v) noexcept -> ::logos::expected<void> {
+    return ::logos::idl::set_field<std::optional<uint64_t>>(idl_map_, 32, v);
 }
 inline auto ::memoria::sql::ir::l4::JsonExpr::name() const noexcept -> std::optional<std::string_view> {
     return ::logos::idl::Wire<std::optional<std::string_view>>::read(idl_map_.at(33), idl_map_.holder());

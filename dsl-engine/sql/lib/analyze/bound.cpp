@@ -186,7 +186,7 @@ bool SExpr::get_negated() const noexcept { return as<AnyScalar>(*this).neg().val
 bool SExpr::get_flag() const noexcept { return as<AnyScalar>(*this).flag().value_or(0); }
 uint64_t SExpr::coll_bits() const noexcept { return as<AnyScalar>(*this).coll().value_or(0); }
 uint64_t SExpr::cpos_bits() const noexcept { return as<AnyScalar>(*this).cpos().value_or(0); }
-std::string_view SExpr::get_key() const noexcept { return as<AnyScalar>(*this).key().value_or(std::string_view{}); }
+uint64_t SExpr::get_key() const noexcept { return as<AnyScalar>(*this).key().value_or(0); }
 std::string_view SExpr::get_name() const noexcept { return as<AnyScalar>(*this).name().value_or(std::string_view{}); }
 
 SList SExpr::get_args() const noexcept
@@ -284,10 +284,7 @@ void SExpr::set_flag(bool x) noexcept { must(own<AnyScalar>(*this).set_flag(flag
 void SExpr::set_coll_bits(uint64_t x) noexcept { must(own<AnyScalar>(*this).set_coll(nonzero(x))); }
 void SExpr::set_cpos_bits(uint64_t x) noexcept { must(own<AnyScalar>(*this).set_cpos(nonzero(x))); }
 
-void SExpr::set_key(std::string_view x) noexcept
-{
-    must(own<AnyScalar>(*this).set_key(x.empty() ? std::nullopt : std::optional(x)));
-}
+void SExpr::set_key(uint64_t x) noexcept { must(own<AnyScalar>(*this).set_key(nonzero(x))); }
 void SExpr::set_name(std::string_view x) noexcept
 {
     must(own<AnyScalar>(*this).set_name(x.empty() ? std::nullopt : std::optional(x)));

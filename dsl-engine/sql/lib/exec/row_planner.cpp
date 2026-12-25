@@ -179,7 +179,7 @@ std::shared_ptr<const GinRead> gin_read(const BExpr& e, const std::vector<GinInd
         if (std::ranges::none_of(gins, [](const GinIndex& g) { return g.ix != nullptr; })) return nullptr;
         std::vector<int> map(size_t(*std::ranges::max_element(cs)) + 1, -1);
         for (int c: cs) map[size_t(c)] = c - lo;
-        expr_key = remap(col, map)->key;
+        expr_key = key_text(*remap(col, map));
     }
     else if (!of_table(col->index)) {
         return nullptr;

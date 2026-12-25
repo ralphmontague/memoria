@@ -382,7 +382,7 @@ struct GinIndex {
     std::string name;
     // FTS4: an index on an expression (col -1): its catalog object (the value
     // computed, index_keys'), the expression's key bound over the table's
-    // columns (set_key's, a column $i its i-th).
+    // columns (key_text's, a column $i its i-th).
     const Index* ix{};
     std::string expr_key;
 };

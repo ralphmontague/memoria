@@ -1,7 +1,8 @@
 # SQL: the cost of a prepare after L4
 
-Status: C1 and C2 built 2026-12-25, K and D to come; the order is the user's ("everything to L4, optimise later", then
-the plan below). C1 and C2 first, D and K after, each measured on its own.
+Status: built 2026-12-25 (C1, C2, K; D dropped, by its profile). The order is the user's
+("everything to L4, optimise later", then the plan below): C1 and C2 first, K and D after,
+each measured on its own.
 
 M5 made L4 the binder's only representation and accepted its price
 ([sql-l4-design.md](sql-l4-design.md), S4): a prepare costs +34% (point), +27% (join3), +42%
@@ -115,6 +116,70 @@ MiB, twice that at most when each has its second plan. An idle session of msqld 
 (docs/msqld-cache-budget-design.md), so a server of thousands of sessions may want a budget
 for them all; there is none yet.
 
-## D and K
+**A DML's bind is not kept**, and need not be: in the repeated UPDATE above, profiled through
+msqld, `Binder::bind_over_table` is 3.4 % of the instructions. A third of them are the table
+leaf's run-length sequence written again when the row is taken out and put back
+(`SSRLERunCommonTraitsBase::merge` 17 %, `compactify_runs` 8, `ssrleseq::ReindexFn` 6,
+`as_vector` 4, their own). That is where an UPDATE of one row can be made cheaper.
 
-After C2, with a profile of the cold prepare.
+## K and D
+
+The cold prepare's instructions by what they do (perf on `prepare-point` and `prepare-view`,
+2026-12-25, after C2):
+
+| | point | view |
+|---|---|---|
+| the parse | 23 % | 21 % |
+| Writ (documents, maps, sequences) | 13 % | 13 % |
+| malloc and free | 11 % | 12 % |
+| the binder's own | 8 % | 9 % |
+| L2 written | 7 % | 7 % |
+| nodes' keys (K) | 6 % | 6 % |
+| L4 nodes written | 4 % | 5 % |
+| L4 nodes read: type, kind (D) | 3 % | 4 % |
+
+So K and D are worth a tenth of a cold prepare at most, with what malloc and memcpy they
+cause. K goes first, being the larger.
+
+### K: a node's key a number (built, 2026-12-25)
+
+A node's key says which nodes are one expression: a GROUP BY item in the select list, a
+window's partition, an index's expression. It is a text made of its operands' texts, so a
+tree of depth d copies its leaves' keys d times, and L4 stores each copy.
+
+- **The key is a 64-bit hash** of what the text has: the kind, type, payload, flags,
+  collations and the operands' keys. L4's `key` is `Option<u64>`; 0 is none.
+- **Equal is still exact**: `same_node(a, b)` is equal keys, then equal texts, the text being
+  made then by the function that makes it now (`key_text`). Unequal keys, nearly all the
+  comparisons, cost one compare; a collision cannot make two expressions one.
+- **A node that equals no other** (`own_key`: random(), a volatile function's call) has the
+  key's top bit and a number of its document's, no address. Its text has that number too. A key
+  computed has the top bit clear.
+- **A subquery** is not in the hash, as its identity is an address; the text has it, so two
+  nodes over different subqueries differ as before. The keys of a plan are then the same in
+  each bind of a text.
+- **A user function** is in the hash and the text by its OID. Today its key gets the OID after
+  `set_key`, and a node remapped later loses it.
+- **An index's expression** (`GinIndex`) is matched across documents, by the text.
+
+Checked: the 44 172 plans of the regression inputs are the same but for their keys before and
+after; a plan's text has no address any more, so `scripts/sql-plans-diff.py` and PC1 compare
+it as it is.
+
+M instructions for 1000 cold prepares:
+
+| probe | text keys | numbers | |
+|---|---|---|---|
+| point | 139.79 | 132.44 | -5.3 % |
+| join3 | 553.21 | 521.99 | -5.6 % |
+| view | 266.54 | 250.29 | -6.1 % |
+
+A kept plan is 3 to 4 % smaller too (point 7.8 KB, view 13.4, join3 19.3).
+
+### D: a node's type and kind in the handle (dropped, 2026-12-25)
+
+The binder reads a node's type from its document at each `get_type()`, which looked like a
+cost of L4 worth removing by keeping it in the handle. The profile says otherwise:
+`get_type()` is 1.2 % of a point SELECT's cold prepare and 1.5 % of a view's, `get_kind()`
+0.4 and 0.5 %. Handles of one node are many, and a type set through one would have to reach the
+others. A percent does not pay for that.

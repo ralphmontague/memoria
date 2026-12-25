@@ -170,7 +170,7 @@ Expected<SExpr> Binder::resolve(std::string_view qual, std::string_view name, Sc
         auto& corr = *s.corr;
         size_t idx = 0;
         for (; idx < corr.size(); idx++) {
-            if (corr[idx]->get_key() == (*r)->get_key()) break;
+            if (same_node(*corr[idx], **r)) break;
         }
         if (idx == corr.size()) {
             corr.push_back(*r);

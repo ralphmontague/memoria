@@ -59,6 +59,10 @@ using ColMarks = std::shared_ptr<std::vector<uint8_t>>;
 // The document of the binder that runs on this thread (BindScope); the makers' (mk, call, ...).
 extern thread_local BindDoc* bind_doc;
 
+// The bit of a scalar's key that says it equals no other (own_key): the rest is its number in
+// its document.
+inline constexpr uint64_t OwnKey = uint64_t(1) << 63;
+
 // A scalar; `*e` and `e->` are the handle itself.
 class SExpr {
 public:
@@ -95,7 +99,7 @@ public:
     SExpr get_lhs() const noexcept;
     SList get_items() const noexcept;
     RExpr get_sub() const noexcept;
-    std::string_view get_key() const noexcept;
+    uint64_t get_key() const noexcept;   // 0: none (scalar_ops.hpp)
     std::string_view get_name() const noexcept;
     std::shared_ptr<const JsonExprSpec> get_jspec() const noexcept;
     FunctionP get_ufn() const noexcept;
@@ -121,7 +125,7 @@ public:
     void set_lhs(const SExpr& x) noexcept;
     void set_items(const std::vector<SExpr>& x) noexcept;
     void set_sub(const RExpr& x) noexcept;
-    void set_key(std::string_view x) noexcept;
+    void set_key(uint64_t x) noexcept;
     void set_name(std::string_view x) noexcept;
     void set_jspec(std::shared_ptr<const JsonExprSpec> x) noexcept;
     void set_ufn(FunctionP x) noexcept;
@@ -286,6 +290,8 @@ public:
         env_.values.push_back(v);
         return uint32_t(env_.values.size() - 1);
     }
+    // The number of a node equal to no other (own_key).
+    uint64_t next_own() noexcept { return ++own_; }
     // An object's index in its vector of the environment.
     template <class T> uint32_t object(std::vector<T>& v, const T& x)
     {
@@ -318,6 +324,7 @@ public:
 private:
     logos::writ::WritCtr doc_;
     RowEnv env_;
+    uint64_t own_{};
     std::unordered_map<const void*, uint32_t> objects_;
     std::unordered_map<const void*, std::pair<RExpr, ColMarks>> marks_;
 };

@@ -788,6 +788,11 @@ void name_not_nulls(Table& t, std::string_view table = {});
 
 // Rebuilds the key of an expression from its parts.
 template <class N> void set_key(N& e);
+// Whether two expressions are one: by their keys, then exactly.
+template <class N> bool same_node(const N& a, const N& b);
+// An expression as text: equal texts, equal expressions, in any document (but for a
+// subquery's address).
+template <class N> std::string key_text(const N& e);
 
 // A copy of the expression whose slots are mapped by `map` (slot -> new slot).
 template <ScalarHandle E> E remap(const E& e, const std::vector<int>& map);

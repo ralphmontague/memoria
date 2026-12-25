@@ -21,6 +21,8 @@
 namespace memoria::sql {
 
 template void set_key(BExpr&);
+template std::string key_text(const BExpr&);
+template bool same_node(const BExpr&, const BExpr&);
 template BExprP remap(const BExprP&, const std::vector<int>&);
 template void slots_of(const BExpr&, std::vector<int>&);
 template void conjuncts_of(const BExprP&, std::vector<BExprP>&);

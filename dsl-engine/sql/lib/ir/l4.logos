@@ -36,25 +36,25 @@ use logos.mem.writ.el_ir;
 pub schema Col : code(0x0004000000000001) {
     ty: i64 = 1, i: u32 = 2,
     func: Option<u32> = 20, index: Option<i32> = 21, neg: Option<u8> = 22, flag: Option<u8> = 23,
-    coll: Option<u64> = 30, cpos: Option<u64> = 31, key: Option<&str> = 32, name: Option<&str> = 33, pos: Option<u32> = 40
+    coll: Option<u64> = 30, cpos: Option<u64> = 31, key: Option<u64> = 32, name: Option<&str> = 33, pos: Option<u32> = 40
 }
 // A column of an `Apply`'s outer row (depth 1 the innermost; absent: 1).
 pub schema Outer : code(0x0004000000000002) {
     ty: i64 = 1, i: u32 = 2, depth: Option<u8> = 3,
     func: Option<u32> = 20, index: Option<i32> = 21, neg: Option<u8> = 22, flag: Option<u8> = 23,
-    coll: Option<u64> = 30, cpos: Option<u64> = 31, key: Option<&str> = 32, name: Option<&str> = 33, pos: Option<u32> = 40
+    coll: Option<u64> = 30, cpos: Option<u64> = 31, key: Option<u64> = 32, name: Option<&str> = 33, pos: Option<u32> = 40
 }
 // A constant: its value, the environment's value `v`.
 pub schema Lit : code(0x0004000000000003) {
     ty: i64 = 1, v: u32 = 2,
     func: Option<u32> = 20, index: Option<i32> = 21, neg: Option<u8> = 22, flag: Option<u8> = 23,
-    coll: Option<u64> = 30, cpos: Option<u64> = 31, key: Option<&str> = 32, name: Option<&str> = 33, pos: Option<u32> = 40
+    coll: Option<u64> = 30, cpos: Option<u64> = 31, key: Option<u64> = 32, name: Option<&str> = 33, pos: Option<u32> = 40
 }
 // A statement's parameter, 0-based.
 pub schema Param : code(0x0004000000000004) {
     ty: i64 = 1, n: u32 = 2,
     func: Option<u32> = 20, index: Option<i32> = 21, neg: Option<u8> = 22, flag: Option<u8> = 23,
-    coll: Option<u64> = 30, cpos: Option<u64> = 31, key: Option<&str> = 32, name: Option<&str> = 33, pos: Option<u32> = 40
+    coll: Option<u64> = 30, cpos: Option<u64> = 31, key: Option<u64> = 32, name: Option<&str> = 33, pos: Option<u32> = 40
 }
 // A call: a built-in function (`func`), a user function (the environment's function `ufn`),
 // or a Datalog functor (`dl`); a value the function takes besides its arguments (the
@@ -65,19 +65,19 @@ pub schema Call : code(0x0004000000000005) {
     ty: i64 = 1, args: WSeq<WRef<Scalar>> = 2, ufn: Option<u32> = 3, dl: Option<u8> = 4, v: Option<u32> = 5,
     items: Option<WSeq<WRef<Scalar>>> = 6, scoped: Option<u8> = 7,
     func: Option<u32> = 20, index: Option<i32> = 21, neg: Option<u8> = 22, flag: Option<u8> = 23,
-    coll: Option<u64> = 30, cpos: Option<u64> = 31, key: Option<&str> = 32, name: Option<&str> = 33, pos: Option<u32> = 40
+    coll: Option<u64> = 30, cpos: Option<u64> = 31, key: Option<u64> = 32, name: Option<&str> = 33, pos: Option<u32> = 40
 }
 // CASE: `args` [operand,] then the WHEN/THEN pairs (flag: an operand); ELSE.
 pub schema Case : code(0x0004000000000006) {
     ty: i64 = 1, args: WSeq<WRef<Scalar>> = 2, otherwise: Option<WRef<Scalar>> = 3,
     func: Option<u32> = 20, index: Option<i32> = 21, neg: Option<u8> = 22, flag: Option<u8> = 23,
-    coll: Option<u64> = 30, cpos: Option<u64> = 31, key: Option<&str> = 32, name: Option<&str> = 33, pos: Option<u32> = 40
+    coll: Option<u64> = 30, cpos: Option<u64> = 31, key: Option<u64> = 32, name: Option<&str> = 33, pos: Option<u32> = 40
 }
 // `arg` as `ty`.
 pub schema Cast : code(0x0004000000000007) {
     ty: i64 = 1, arg: WRef<Scalar> = 2,
     func: Option<u32> = 20, index: Option<i32> = 21, neg: Option<u8> = 22, flag: Option<u8> = 23,
-    coll: Option<u64> = 30, cpos: Option<u64> = 31, key: Option<&str> = 32, name: Option<&str> = 33, pos: Option<u32> = 40
+    coll: Option<u64> = 30, cpos: Option<u64> = 31, key: Option<u64> = 32, name: Option<&str> = 33, pos: Option<u32> = 40
 }
 // A test of its arguments (`op`): 1 IS NULL, 2 IS TRUE / FALSE (flag: TRUE), 3 IS DISTINCT
 // FROM, 4 IN (a list), 5 LIKE (flag: ILIKE), 6 op ANY / ALL (an array; NOT: ALL; func the
@@ -85,7 +85,7 @@ pub schema Cast : code(0x0004000000000007) {
 pub schema Test : code(0x0004000000000008) {
     ty: i64 = 1, op: u8 = 2, args: WSeq<WRef<Scalar>> = 3,
     func: Option<u32> = 20, index: Option<i32> = 21, neg: Option<u8> = 22, flag: Option<u8> = 23,
-    coll: Option<u64> = 30, cpos: Option<u64> = 31, key: Option<&str> = 32, name: Option<&str> = 33, pos: Option<u32> = 40
+    coll: Option<u64> = 30, cpos: Option<u64> = 31, key: Option<u64> = 32, name: Option<&str> = 33, pos: Option<u32> = 40
 }
 // A subquery not made an `Apply` (`op`): 1 EXISTS, 2 a scalar, 3 IN (`lhs` the value, `items`
 // a row value's), 4 ARRAY(...). `corr`: the values of its correlation frame, over this row.
@@ -93,14 +93,14 @@ pub schema Sub : code(0x0004000000000009) {
     ty: i64 = 1, op: u8 = 2, rel: WRef<Rel> = 3, corr: Option<WSeq<WRef<Scalar>>> = 4,
     lhs: Option<WRef<Scalar>> = 5, items: Option<WSeq<WRef<Scalar>>> = 6,
     func: Option<u32> = 20, index: Option<i32> = 21, neg: Option<u8> = 22, flag: Option<u8> = 23,
-    coll: Option<u64> = 30, cpos: Option<u64> = 31, key: Option<&str> = 32, name: Option<&str> = 33, pos: Option<u32> = 40
+    coll: Option<u64> = 30, cpos: Option<u64> = 31, key: Option<u64> = 32, name: Option<&str> = 33, pos: Option<u32> = 40
 }
 // The binder's place-holder (`of`): 1 an aggregate, 2 a window function, 3 a set-returning
 // function of the query being bound, `index` its number. None is left in a planned query.
 pub schema Slot : code(0x000400000000000a) {
     ty: i64 = 1, of: u8 = 2,
     func: Option<u32> = 20, index: Option<i32> = 21, neg: Option<u8> = 22, flag: Option<u8> = 23,
-    coll: Option<u64> = 30, cpos: Option<u64> = 31, key: Option<&str> = 32, name: Option<&str> = 33, pos: Option<u32> = 40
+    coll: Option<u64> = 30, cpos: Option<u64> = 31, key: Option<u64> = 32, name: Option<&str> = 33, pos: Option<u32> = 40
 }
 // JSON_EXISTS, JSON_VALUE, JSON_QUERY: `args` the context item, the path, PASSING's values;
 // ON EMPTY's DEFAULT (`lhs`) and ON ERROR's (`otherwise`); the rest, the environment's `spec`.
@@ -108,7 +108,7 @@ pub schema JsonExpr : code(0x000400000000000b) {
     ty: i64 = 1, args: WSeq<WRef<Scalar>> = 2, lhs: Option<WRef<Scalar>> = 3, otherwise: Option<WRef<Scalar>> = 4,
     spec: u32 = 5,
     func: Option<u32> = 20, index: Option<i32> = 21, neg: Option<u8> = 22, flag: Option<u8> = 23,
-    coll: Option<u64> = 30, cpos: Option<u64> = 31, key: Option<&str> = 32, name: Option<&str> = 33, pos: Option<u32> = 40
+    coll: Option<u64> = 30, cpos: Option<u64> = 31, key: Option<u64> = 32, name: Option<&str> = 33, pos: Option<u32> = 40
 }
 
 pub schema enum Scalar {

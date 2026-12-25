@@ -79,7 +79,7 @@ Error placed_in_source(Error err, StoreAccess& st, const ExprH& stored, RowRef r
         if (checked) {
             Binder sb(st, pool, pts);
             auto same = bind(sb, stored);
-            if (!same || !*same || (*same)->get_key().empty() || (*same)->get_key() != (**bound).get_key()) return std::nullopt;
+            if (!same || !*same || !(*same)->get_key() || !same_node(**same, **bound)) return std::nullopt;
         }
         // The same error again, from the source's tree: else its place is not this one's.
         auto again = eval(**bound, row, ctx);

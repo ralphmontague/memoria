@@ -65,21 +65,11 @@ private:
         broken.try_emplace(what, std::format("{}\n  kept  {}\n  fresh {}", at_.substr(0, 300), a.substr(from, 320), b.substr(from, 320)));
     }
 
-    // Without what a run leaves in a plan (its compiled code, an index's place) and with the
-    // objects its keys name by address numbered as they come.
+    // Without what a run leaves in a plan (its compiled code, an index's place).
     static std::string text(const Plan& p)
     {
-        static const std::regex runs(R"( (jit=\*|index_slot=\d+))"), address(R"(s0x[0-9a-f]+|#\d+)");
-        const std::string s = std::regex_replace(PlanText::of(p), runs, "");
-        std::string r;
-        std::map<std::string, size_t> met;
-        auto from = s.cbegin();
-        for (std::sregex_iterator it(s.begin(), s.end(), address), end; it != end; ++it) {
-            r.append(from, (*it)[0].first);
-            r += std::format("@{}", met.try_emplace(it->str(), met.size()).first->second);
-            from = (*it)[0].second;
-        }
-        return r.append(from, s.cend());
+        static const std::regex runs(R"( (jit=\*|index_slot=\d+))");
+        return std::regex_replace(PlanText::of(p), runs, "");
     }
 };
 

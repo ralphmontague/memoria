@@ -35,7 +35,7 @@ Expected<SExpr> regroup(const SExpr& e, const std::vector<SExpr>& groups, int ng
             const auto& a = e->get_args()[i];
             int found = -1;
             for (size_t g = 0; g < groups.size() && found < 0; g++) {
-                if (groups[g]->get_key() == a->get_key()) found = int(g);
+                if (same_node(*groups[g], *a)) found = int(g);
             }
             if (found < 0) {
                 return sql_error_at("42803", "arguments to GROUPING must be grouping expressions of the associated query level",
@@ -48,7 +48,7 @@ Expected<SExpr> regroup(const SExpr& e, const std::vector<SExpr>& groups, int ng
         return r;
     }
     for (size_t g = 0; g < groups.size(); g++) {
-        if (groups[g]->get_key() == e->get_key()) {
+        if (same_node(*groups[g], *e)) {
             return colref(int(g), e->get_type());
         }
     }
@@ -446,7 +446,7 @@ Expected<RExpr> Binder::select(QueryRef q, Scope* parent, std::vector<SExpr>* co
             for (size_t i = 0; i < names.size(); i++) {
                 if (names[i] == o.expr().text()) {
                     if (found < 0) found = int(i);
-                    else if (items[i]->get_key() != items[size_t(found)]->get_key()) count++;
+                    else if (!same_node(*items[i], *items[size_t(found)])) count++;
                 }
             }
             if (count > 0) {
@@ -510,7 +510,7 @@ Expected<RExpr> Binder::select(QueryRef q, Scope* parent, std::vector<SExpr>* co
         for (size_t g = 0; g < groups.size(); g++) {
             group_of[g] = -1;
             for (size_t h = 0; h < once.size() && group_of[g] < 0; h++) {
-                if (once[h]->get_key() == groups[g]->get_key()) group_of[g] = int(h);
+                if (same_node(*once[h], *groups[g])) group_of[g] = int(h);
             }
             if (group_of[g] < 0) {
                 group_of[g] = int(once.size());
@@ -675,7 +675,7 @@ Expected<RExpr> Binder::select(QueryRef q, Scope* parent, std::vector<SExpr>* co
     for (auto& k: keys) {
         if (k.col >= 0) continue;
         for (size_t i = 0; i < visible; i++) {
-            if (items[i]->get_key() == k.e->get_key()) {
+            if (same_node(*items[i], *k.e)) {
                 k.col = int(i);
                 break;
             }
@@ -692,7 +692,7 @@ Expected<RExpr> Binder::select(QueryRef q, Scope* parent, std::vector<SExpr>* co
     for (auto& d: don) {
         int col = -1;
         for (size_t i = 0; i < all.size(); i++) {
-            if (all[i]->get_key() == d->get_key()) {
+            if (same_node(*all[i], *d)) {
                 col = int(i);
                 break;
             }

@@ -611,7 +611,6 @@ Expected<SExpr> Binder::user_func(ExprRef e, Scope& s, bool proc_call, Error* bu
     set_key(*r);
     // Each call its own (a volatile function's two calls are two).
     if (f.volatility == 'v') own_key(r);
-    else r->set_key(r->get_key() + std::format("#f{}", f.oid));
     if (f.ret_domain) {
         // G3b: a result of a domain: its constraints checked.
         if (auto d = st_.catalog().user_type_by_rid(f.ret_domain)) return domain_checked(std::move(r), *d);
@@ -959,7 +958,7 @@ Expected<SExpr> Binder::builtin_func(ExprRef e, Scope& s)
             }
             if (auto q = needs_order(ke->get_type()); !q) return Unexpected(with_position(std::move(q.error()), uint32_t(o.expr().pos())));
             LOGOS_TRY_VOID(key_collation_ok(*ke, o.expr().pos()));   // G15
-            if (spec.distinct && !(spec.arg && ke->get_key() == (spec.raw ? spec.raw : spec.arg)->get_key())) {
+            if (spec.distinct && !(spec.arg && same_node(*ke, *(spec.raw ? spec.raw : spec.arg)))) {
                 return sql_error("42P10", "in an aggregate with DISTINCT, ORDER BY expressions must appear in argument list");
             }
             spec.order.push_back(ke);
