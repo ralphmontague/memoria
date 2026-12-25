@@ -13,8 +13,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# S1 (docs/sql-l4-design.md, "P4 and P5: the way"): the binder names no field of a scalar
-# (BExpr), only its get_ and set_ functions. Its files are compiled (no code made) with the
+# S1, S2 (docs/sql-l4-design.md, "P4 and P5: the way"): the binder names no field of a scalar
+# (BExpr) or a relation (Plan), only their get_ and set_ functions; it makes a relation by
+# lib/analyze/relation.hpp's makers. Its files are compiled (no code made) with the
 # fields private; each use left is a line: FILE:LINE:COL FIELD. Exit status 1 when there is one.
 #
 # usage: scripts/sql-binder-fields.sh BUILD_DIR [FILE.cpp ...]
@@ -27,8 +28,10 @@ python3 - "$build" "$@" <<'PY'
 import concurrent.futures, json, os, re, shlex, subprocess, sys
 
 build, only = sys.argv[1], sys.argv[2:]
-# The row engine's own: the planner and L4's lowering read the fields.
-ROW_ENGINE = {'row_planner.cpp', 'l4_row.cpp', 'l4_law.cpp'}
+# The row engine's own (the planner, L4's lowering), the makers, and the laws' fingerprints of
+# plans name the fields.
+ROW_ENGINE = {'row_planner.cpp', 'l4_row.cpp', 'l4_law.cpp', 'relation.cpp',
+              'resolutions.cpp'}
 units = {}
 for c in json.load(open(os.path.join(build, 'compile_commands.json'))):
     name = os.path.basename(c['file'])
@@ -48,7 +51,7 @@ with concurrent.futures.ThreadPoolExecutor(min(16, os.cpu_count() or 4)) as pool
     for name, (code, err) in zip(units, pool.map(check, units.values())):
         mine = 0
         for line in err.splitlines():
-            m = re.match(r"(.*?/lib/analyze/[^:]+):(\d+):(\d+): error: .*BExpr::(\w+)' is private within", line)
+            m = re.match(r"(.*?/lib/analyze/[^:]+):(\d+):(\d+): error: .*\b(?:BExpr|Plan)::(\w+)' is private within", line)
             if m:
                 mine += 1
                 uses.add((os.path.relpath(m[1]), int(m[2]), int(m[3]), m[4]))

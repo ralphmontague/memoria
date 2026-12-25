@@ -503,8 +503,8 @@ above. With `BExpr` behind the interface they are the identity; with L4 they are
 | step | what | exit |
 |---|---|---|
 | S1 | The binder's scalars through functions (built 2026-12-25: below) | the suites; probes within noise; no field of `BExpr` named in `lib/analyze` outside the planner and `l4_row` (`sql.binder.fields`) |
-| S2 | Relations: a maker a node; `compile` at the boundary | the same, for `Plan` |
-| S3 | `SExpr` and `RExpr`, L4 behind the interface; both builds give the same plans over the regression inputs (L3c) | L3c; the suites on both; the cost on today's Writ, against the estimate |
+| S2 | Relations: a maker a node (built 2026-12-25: below) | the same, for `Plan` |
+| S3 | `SExpr` and `RExpr`, L4 behind the interface, `compile` at the boundary; both builds give the same plans over the regression inputs (L3c) | L3c; the suites on both; the cost on today's Writ, against the estimate |
 | S4 | the fixed-layout record (Logos); L4 the only representation; `lift`, L3a and L3b's bridge deleted | the common budget: 5% of the base of 2026-12-25; the binder includes no `exec.hpp` |
 
 S1 and S2 change no cost and do not need the new Writ record. S3 can be built before it and is
@@ -538,6 +538,25 @@ the commit before S1, built apart), and `sql.ir.fresh` until Logos's LLVM 22 bui
 (`logosc` does not start without libMLIR 20). `pgdiff.spills_hostile` passes or fails by time:
 one join gives 97 M rows, near psql's 300 s limit on a loaded machine; its instructions are the
 same before and after S1 (18.02 and 18.01 G on a part of it).
+
+### S2 as built (2026-12-25)
+
+`lib/analyze/relation.{hpp,cpp}` (`make::`): `one`, `values`, `scan`, `external`, `worktable`,
+`series`, `project_set`, `project`, `filter`, `aggregate`, `window`, `setop`, `recursive`,
+`sort`, `distinct`, `limit`, `lateral`. The binder's 56 hand-filled nodes are calls of them
+(526 lines gone, 303 written, the makers apart), and it reads a `Plan` through `get_`
+functions. What it still changes in a node after making it, S3's to place beside the L4 node:
+- the names of its columns (a CTE's or a view's column list) and their origins;
+- `cols_used`, the marks of a scan's columns read, moved to a row security filter or a
+  snapshot's work table;
+- the ON of a LATERAL join (`set_pred`), a node of the planner's.
+
+`sql.binder.fields` checks `Plan`'s fields too. `resolutions.cpp` is out of the check: its
+fingerprints of plans are the laws', over the row engine's plan.
+
+Probes (base, S2; M): insert 43.02, 42.95; point 115.29, 114.04; join3 476.46, 477.81; ddl
+812.41, 811.90; update 69.23, 69.16; view 203.59, 202.89; emp 274.82, 274.88. The suite: as
+at S1.
 
 ## 5. Questions decided
 

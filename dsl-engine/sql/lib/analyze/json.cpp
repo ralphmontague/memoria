@@ -596,7 +596,7 @@ Expected<BExprP> Binder::json_ctor(ExprRef e, Scope& s)
         {
             std::vector<BExprP> corr;
             LOGOS_TRY(auto p, query(e.query(), &s, &corr));
-            if (p->types.size() != 1) return sql_error_at("42601", "subquery must return only one column", e.pos());
+            if (p->get_types().size() != 1) return sql_error_at("42601", "subquery must return only one column", e.pos());
         }
         const ExprRef col = made_.column("q", "a", e.pos());
         JsonClause aj = j;
@@ -874,11 +874,7 @@ Expected<PlanP> Binder::json_table(RangeRef t, Scope& fs)
         return std::shared_ptr<const JsonTablePlan>(scan);
     };
     LOGOS_TRY(spec->root, level(jt.cols, jt.path->text(), jt.path->pos()));
-    auto one = std::make_shared<Plan>();
-    one->kind = PK::one;
-    auto plan = std::make_shared<Plan>();
-    plan->kind = PK::project_set;
-    plan->in = one;
+    std::vector<SrfCall> srfs;
     for (size_t i = 0; i < spec->cols.size(); i++) {
         SrfCall c;
         c.kind = SrfCall::Kind::json;
@@ -886,11 +882,9 @@ Expected<PlanP> Binder::json_table(RangeRef t, Scope& fs)
         c.type = types[i];
         c.args = args;
         c.jtable = spec;
-        plan->srfs.push_back(std::move(c));
-        plan->types.push_back(types[i]);
-        plan->names.push_back(names[i]);
+        srfs.push_back(std::move(c));
     }
-    return plan;
+    return make::project_set(make::one(), std::move(srfs), std::move(names));
 }
 
 Expected<BExprP> Binder::json_func(ExprRef e, Scope& s, const JsonColumnCtx* col)

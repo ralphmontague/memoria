@@ -507,7 +507,7 @@ std::optional<ViewCols> view_cols(StoreAccess& st, const View& v)
     b.rls_off = true;   // G16: its columns, not its rows
     auto p = b.bind_query(*v.query);
     if (!p) return std::nullopt;
-    ViewCols r{(*p)->names, (*p)->types};
+    ViewCols r{(*p)->get_names(), (*p)->get_types()};
     for (size_t i = 0; i < v.cols.size() && i < r.names.size(); i++) r.names[i] = v.cols[i];
     return r;
 }

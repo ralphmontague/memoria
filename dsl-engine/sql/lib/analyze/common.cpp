@@ -501,7 +501,7 @@ std::string col_name(const BExpr& e, ExprRef a)
                         // Its query's column, whatever it is ("?column?" too).
                         const BExpr* b = x == a.else_() ? e.get_else().get() : nullptr;
                         while (b && b->get_kind() == BK::cast && !b->get_args().empty()) b = b->get_args()[0].get();
-                        return b && b->get_sub() && !b->get_sub()->names.empty() ? b->get_sub()->names[0] : std::string("?column?");
+                        return b && b->get_sub() && !b->get_sub()->get_names().empty() ? b->get_sub()->get_names()[0] : std::string("?column?");
                     }
                     case EK::json_ctor:
                         if (x.json()->form != "format_json") return col_name(e, x);
@@ -514,7 +514,7 @@ std::string col_name(const BExpr& e, ExprRef a)
         case EK::exists: return "exists";
         case EK::subquery:
             // PostgreSQL's: a scalar subquery's column is its query's.
-            if (e.get_sub() && !e.get_sub()->names.empty() && e.get_sub()->names[0].find('?') == std::string::npos) return e.get_sub()->names[0];
+            if (e.get_sub() && !e.get_sub()->get_names().empty() && e.get_sub()->get_names()[0].find('?') == std::string::npos) return e.get_sub()->get_names()[0];
             return "?column?";
         default: return "?column?";
     }

@@ -188,17 +188,6 @@ BExprP rewin(const BExprP& e, int base)
     return c;
 }
 
-PlanP project(PlanP in, std::vector<BExprP> exprs, std::vector<std::string> names)
-{
-    auto p = std::make_shared<Plan>();
-    p->kind = PK::project;
-    p->in = std::move(in);
-    for (const auto& e: exprs) p->types.push_back(e->get_type());
-    p->exprs = std::move(exprs);
-    p->names = std::move(names);
-    return p;
-}
-
 bool is_int_literal(ExprRef e)
 {
     return e.kind() == EK::literal && e.lit() == Lit::integer;
@@ -535,28 +524,9 @@ Expected<PlanP> Binder::select(QueryRef q, Scope* parent, std::vector<BExprP>* c
             LOGOS_TRY_VOID(needs_equality(g->get_type()));
         }
         const int ng = int(groups.size());
-        auto aggregate = [&](const std::vector<BExprP>& keys_) {
-            auto a = std::make_shared<Plan>();
-            a->kind = PK::aggregate;
-            a->in = plan;
-            a->exprs = keys_;
-            a->aggs = aggs;
-            for (const auto& g: keys_) {
-                a->types.push_back(g->get_type());
-                a->names.push_back("?group?");
-            }
-            for (const auto& ag: aggs) {
-                a->types.push_back(ag.type);
-                a->names.push_back("?agg?");
-            }
-            // count(*) of a whole table: its row count (Plan::count_rows).
-            a->count_rows = keys_.empty() && !aggs.empty() && plan->kind == PK::scan && plan->table && !plan->index && !plan->gin && !plan->part
-                            && std::ranges::all_of(aggs, [](const AggSpec& s) { return s.fn == AggFn::count_star && !s.filter; });
-            return a;
-        };
         int gid = -1;
         if (!sets) {
-            plan = aggregate(groups);
+            plan = make::aggregate(plan, groups, aggs);
         }
         else {
             // ROLLUP, CUBE, GROUPING SETS (V6): an aggregate per set, its rows laid out
@@ -581,7 +551,8 @@ Expected<PlanP> Binder::select(QueryRef q, Scope* parent, std::vector<BExprP>* c
                         bits |= int64_t(1) << g;
                     }
                 }
-                auto a = aggregate(ks);
+                const int nks = int(ks.size());
+                auto a = make::aggregate(plan, std::move(ks), aggs);
                 std::vector<BExprP> cols;
                 std::vector<std::string> names;
                 for (size_t g = 0; g < groups.size(); g++) {
@@ -592,23 +563,15 @@ Expected<PlanP> Binder::select(QueryRef q, Scope* parent, std::vector<BExprP>* c
                 cols.push_back(constant(Value::of_int(TypeId::int8, bits), SqlType{TypeId::int8}));
                 names.push_back("?gid?");
                 for (size_t i = 0; i < aggs.size(); i++) {
-                    cols.push_back(colref(int(ks.size() + i), aggs[i].type));
+                    cols.push_back(colref(nks + int(i), aggs[i].type));
                     names.push_back("?agg?");
                 }
-                auto pr = project(a, cols, names);
+                auto pr = make::project(a, std::move(cols), std::move(names));
                 if (!all) {
                     all = pr;
                     continue;
                 }
-                auto u = std::make_shared<Plan>();
-                u->kind = PK::setop;
-                u->setop = SetOp::union_;
-                u->all = true;
-                u->in = all;
-                u->in2 = pr;
-                u->types = all->types;
-                u->names = all->names;
-                all = u;
+                all = make::setop(SetOp::union_, true, all, pr, all->get_types());
             }
             plan = all;
             gid = ng;
@@ -669,7 +632,7 @@ Expected<PlanP> Binder::select(QueryRef q, Scope* parent, std::vector<BExprP>* c
             }
         }
         if (having) {
-            plan = filter(plan, having);
+            plan = make::filter(plan, having);
         }
     }
     else if (grouping_used) {
@@ -683,18 +646,8 @@ Expected<PlanP> Binder::select(QueryRef q, Scope* parent, std::vector<BExprP>* c
 
     // Window functions: a column each after the input's (6.5).
     if (!wins.empty()) {
-        const int base = int(plan->types.size());
-        auto wp = std::make_shared<Plan>();
-        wp->kind = PK::window;
-        wp->in = plan;
-        wp->types = plan->types;
-        wp->names = plan->names;
-        for (const auto& w: wins) {
-            wp->types.push_back(w.type);
-            wp->names.push_back("?window?");
-        }
-        wp->wins = std::move(wins);
-        plan = wp;
+        const int base = int(plan->get_types().size());
+        plan = make::window(std::move(plan), std::move(wins), "?window?");
         for (auto& it: items) it = rewin(it, base);
         for (auto& k: keys) {
             if (k.e) k.e = rewin(k.e, base);
@@ -708,18 +661,9 @@ Expected<PlanP> Binder::select(QueryRef q, Scope* parent, std::vector<BExprP>* c
     // Set-returning functions: a column each after the input's, their rows side
     // by side (P3); ORDER BY, DISTINCT and LIMIT apply to the rows they make.
     if (!srfs.empty()) {
-        const int base = int(plan->types.size());
-        auto ps = std::make_shared<Plan>();
-        ps->kind = PK::project_set;
-        ps->in = plan;
-        ps->types = plan->types;
-        ps->names = plan->names;
-        for (const auto& c: srfs) {
-            ps->types.push_back(c.type);
-            ps->names.push_back("?srf?");
-        }
-        ps->srfs = std::move(srfs);
-        plan = ps;
+        const int base = int(plan->get_types().size());
+        std::vector<std::string> srf_names(srfs.size(), "?srf?");
+        plan = make::project_set(std::move(plan), std::move(srfs), std::move(srf_names));
         for (auto& it: items) it = resrf(it, base);
     }
 
@@ -769,83 +713,60 @@ Expected<PlanP> Binder::select(QueryRef q, Scope* parent, std::vector<BExprP>* c
         }
     }
 
-    plan = project(plan, all, all_names);
+    plan = make::project(plan, all, all_names);
 
     auto sort_node = [&](PlanP in) {
-        auto p = std::make_shared<Plan>();
-        p->kind = PK::sort;
-        p->in = in;
-        p->types = in->types;
-        p->names = in->names;
-        for (const auto& k: keys) {
-            p->exprs.push_back(colref(k.col, in->types[size_t(k.col)]));
-            p->desc.push_back(k.desc);
-            p->nulls_first.push_back(k.nulls_first);
-        }
-        return p;
+        std::vector<make::SortKey> ks;
+        for (const auto& k: keys) ks.push_back({k.col, k.desc, k.nulls_first});
+        return make::sort(std::move(in), ks);
     };
 
     for (const auto& k: keys) {
-        LOGOS_TRY_VOID(needs_order(plan->types[size_t(k.col)]));
+        LOGOS_TRY_VOID(needs_order(plan->get_types()[size_t(k.col)]));
     }
     if (q.distinct() && don.empty()) {
-        for (const auto& t: plan->types) {
+        for (const auto& t: plan->get_types()) {
             LOGOS_TRY_VOID(needs_equality(t));
         }
-        auto d = std::make_shared<Plan>();
-        d->kind = PK::distinct;
-        d->in = plan;
-        d->types = plan->types;
-        d->names = plan->names;
-        plan = d;
+        plan = make::distinct(std::move(plan));
         if (!keys.empty()) plan = sort_node(plan);
     }
     else if (!don.empty()) {
         if (!keys.empty()) plan = sort_node(plan);
-        auto d = std::make_shared<Plan>();
-        d->kind = PK::distinct;
-        d->in = plan;
-        d->types = plan->types;
-        d->names = plan->names;
         for (int c: don_cols) {
-            LOGOS_TRY_VOID(needs_equality(plan->types[size_t(c)]));
-            d->exprs.push_back(colref(c, plan->types[size_t(c)]));
+            LOGOS_TRY_VOID(needs_equality(plan->get_types()[size_t(c)]));
         }
-        plan = d;
+        plan = make::distinct(std::move(plan), don_cols);
     }
     else if (!keys.empty()) {
         plan = sort_node(plan);
     }
 
     if (q.limit() || q.offset()) {
-        auto l = std::make_shared<Plan>();
-        l->kind = PK::limit;
-        l->in = plan;
-        l->types = plan->types;
-        l->names = plan->names;
+        std::vector<BExprP> ties;
         if (q.with_ties()) {
             if (keys.empty()) return sql_error("42601", "WITH TIES cannot be specified without ORDER BY clause");
-            l->with_ties = true;
-            for (const auto& k: keys) l->exprs.push_back(colref(k.col, plan->types[size_t(k.col)]));
+            for (const auto& k: keys) ties.push_back(colref(k.col, plan->get_types()[size_t(k.col)]));
         }
         Scope none;
+        BExprP count, skip;
         if (q.limit()) {
-            LOGOS_TRY(l->limit, expr(q.limit(), none));
-            LOGOS_TRY(l->limit, coerce(l->limit, SqlType{TypeId::int8}));
+            LOGOS_TRY(count, expr(q.limit(), none));
+            LOGOS_TRY(count, coerce(count, SqlType{TypeId::int8}));
         }
         if (q.offset()) {
-            LOGOS_TRY(l->offset, expr(q.offset(), none));
-            LOGOS_TRY(l->offset, coerce(l->offset, SqlType{TypeId::int8}));
+            LOGOS_TRY(skip, expr(q.offset(), none));
+            LOGOS_TRY(skip, coerce(skip, SqlType{TypeId::int8}));
         }
-        plan = l;
+        plan = make::limit(std::move(plan), std::move(count), std::move(skip), q.with_ties(), std::move(ties));
     }
 
     if (all.size() != visible) {
         std::vector<BExprP> cols;
-        for (size_t i = 0; i < visible; i++) cols.push_back(colref(int(i), plan->types[i]));
-        plan = project(plan, cols, names);
+        for (size_t i = 0; i < visible; i++) cols.push_back(colref(int(i), plan->get_types()[i]));
+        plan = make::project(plan, cols, names);
     }
-    if (any_origin) plan->origins = std::move(origins);
+    if (any_origin) plan->set_origins(std::move(origins));
     return plan;
 }
 
@@ -854,19 +775,19 @@ Expected<PlanP> Binder::select(QueryRef q, Scope* parent, std::vector<BExprP>* c
 bool coll_explicit_of(const Plan* p, size_t i)
 {
     for (int depth = 0; p && depth < 64; depth++) {
-        if (!p->coll_explicit.empty()) return i < p->coll_explicit.size() && p->coll_explicit[i];
-        if (p->kind == PK::setop) return false;
-        if (p->kind == PK::project) {
-            if (i >= p->exprs.size()) return false;
-            const auto& e = *p->exprs[i];
+        if (!p->get_coll_explicit().empty()) return i < p->get_coll_explicit().size() && p->get_coll_explicit()[i];
+        if (p->get_kind() == PK::setop) return false;
+        if (p->get_kind() == PK::project) {
+            if (i >= p->get_exprs().size()) return false;
+            const auto& e = *p->get_exprs()[i];
             if (e.get_coll_how() == CollExplicit) return true;
             if (e.get_kind() != BK::column || e.get_index() < 0) return false;
             i = size_t(e.get_index());
-            p = p->in.get();
+            p = p->get_in().get();
             continue;
         }
-        if (!p->in || p->in->types.size() < p->types.size()) return false;
-        p = p->in.get();   // sort, limit, distinct, filter: the same columns
+        if (!p->get_in() || p->get_in()->get_types().size() < p->get_types().size()) return false;
+        p = p->get_in().get();   // sort, limit, distinct, filter: the same columns
     }
     return false;
 }
@@ -876,17 +797,17 @@ Expected<PlanP> Binder::set_query(QueryRef q, Scope* parent, std::vector<BExprP>
     LOGOS_TRY(auto l, query(q.left(), parent, corr));
     LOGOS_TRY(auto r, query(q.right(), parent, corr));
     const char* opname = q.op() == SetOp::union_ ? "UNION" : q.op() == SetOp::intersect ? "INTERSECT" : "EXCEPT";
-    if (l->types.size() != r->types.size()) {
+    if (l->get_types().size() != r->get_types().size()) {
         return sql_error("42601", std::format("each {} query must have the same number of columns", opname));
     }
     std::vector<SqlType> types;
     std::vector<bool> explicit_cols;
     bool cast_l = false, cast_r = false;
-    for (size_t i = 0; i < l->types.size(); i++) {
-        auto t = result_common_type(l->types[i], r->types[i]);
+    for (size_t i = 0; i < l->get_types().size(); i++) {
+        auto t = result_common_type(l->get_types()[i], r->get_types()[i]);
         if (!t) {
-            return sql_error("42804", std::format("{} types {} and {} cannot be matched", opname, tname(l->types[i]),
-                                                  tname(r->types[i])));
+            return sql_error("42804", std::format("{} types {} and {} cannot be matched", opname, tname(l->get_types()[i]),
+                                                  tname(r->get_types()[i])));
         }
         // An array's elements' type kept; H-R9: an unknown side takes the
         // other's mod (a range's or multirange's type is its mod: it was lost,
@@ -894,9 +815,9 @@ Expected<PlanP> Binder::set_query(QueryRef q, Scope* parent, std::vector<BExprP>
         // (A typmod is kept only when both sides have it: varchar(3) beside ''
         // is varchar.)
         const bool rng = t->id == TypeId::range || t->id == TypeId::multirange;
-        const int32_t mod = l->types[i] == r->types[i] ? l->types[i].mod
-                          : rng && l->types[i].id == TypeId::unknown ? r->types[i].mod
-                          : rng && r->types[i].id == TypeId::unknown ? l->types[i].mod : -1;
+        const int32_t mod = l->get_types()[i] == r->get_types()[i] ? l->get_types()[i].mod
+                          : rng && l->get_types()[i].id == TypeId::unknown ? r->get_types()[i].mod
+                          : rng && r->get_types()[i].id == TypeId::unknown ? l->get_types()[i].mod : -1;
         SqlType ct{t->id, mod, t->elem};
         if (collatable(ct)) {
             // G15: the columns' collations, both implicit (select_common_collation;
@@ -904,7 +825,7 @@ Expected<PlanP> Binder::set_query(QueryRef q, Scope* parent, std::vector<BExprP>
             CollState st;
             const Plan* sides[2] = {l.get(), r.get()};
             for (const Plan* sp: sides) {
-                const auto& side = sp->types[i];
+                const auto& side = sp->get_types()[i];
                 if (!collatable(side)) continue;
                 const uint8_t how = coll_explicit_of(sp, i) ? uint8_t(CollExplicit) : uint8_t(CollImplicit);
                 coll_merge(st, {side.coll == CollIndeterminate ? uint16_t(0) : side.coll, how, 0, 0, 0});
@@ -913,9 +834,9 @@ Expected<PlanP> Binder::set_query(QueryRef q, Scope* parent, std::vector<BExprP>
                 auto err = sql_error("42P21", std::format("collation mismatch between explicit collations \"{}\" and \"{}\"",
                                                           collation_desc(st.coll).name, collation_desc(st.coll2).name));
                 // H-R10: at the right side's COLLATE (PostgreSQL's location of its column).
-                if (r->kind == PK::project && i < r->exprs.size() && r->exprs[i]->get_coll_how() == CollExplicit && r->exprs[i]->get_coll_pos()
+                if (r->get_kind() == PK::project && i < r->get_exprs().size() && r->get_exprs()[i]->get_coll_how() == CollExplicit && r->get_exprs()[i]->get_coll_pos()
                     && !view_depth_) {
-                    return Unexpected(with_position(std::move(err.error()), uint32_t(r->exprs[i]->get_coll_pos())));
+                    return Unexpected(with_position(std::move(err.error()), uint32_t(r->get_exprs()[i]->get_coll_pos())));
                 }
                 return err;
             }
@@ -927,20 +848,20 @@ Expected<PlanP> Binder::set_query(QueryRef q, Scope* parent, std::vector<BExprP>
                                              "", "You can choose the collation by applying the COLLATE clause to one or both expressions.");
             }
             ct.coll = st.how == CollExplicit ? st.coll
-                    : st.how == CollConflict || l->types[i].coll == CollIndeterminate || r->types[i].coll == CollIndeterminate
+                    : st.how == CollConflict || l->get_types()[i].coll == CollIndeterminate || r->get_types()[i].coll == CollIndeterminate
                     ? CollIndeterminate : st.coll;
         }
         types.push_back(ct);
-        cast_l |= l->types[i] != ct;
-        cast_r |= r->types[i] != ct;
+        cast_l |= l->get_types()[i] != ct;
+        cast_r |= r->get_types()[i] != ct;
     }
     auto conform = [&](PlanP p) -> Expected<PlanP> {
         std::vector<BExprP> cols;
         for (size_t i = 0; i < types.size(); i++) {
-            LOGOS_TRY(auto c, coerce(colref(int(i), p->types[i]), types[i]));
+            LOGOS_TRY(auto c, coerce(colref(int(i), p->get_types()[i]), types[i]));
             cols.push_back(c);
         }
-        return project(p, cols, p->names);
+        return make::project(p, cols, p->get_names());
     };
     if (cast_l) {
         LOGOS_TRY(l, conform(l));
@@ -953,19 +874,9 @@ Expected<PlanP> Binder::set_query(QueryRef q, Scope* parent, std::vector<BExprP>
             LOGOS_TRY_VOID(needs_equality(t));
         }
     }
-    auto p = std::make_shared<Plan>();
-    p->kind = PK::setop;
-    p->setop = q.op();
-    p->all = q.all();
-    p->in = l;
-    p->in2 = r;
-    p->types = types;
-    p->names = l->names;
-    if (std::ranges::contains(explicit_cols, true)) {
-        explicit_cols.resize(types.size());
-        p->coll_explicit = std::move(explicit_cols);
-    }
-    return p;
+    if (std::ranges::contains(explicit_cols, true)) explicit_cols.resize(types.size());
+    else explicit_cols.clear();
+    return make::setop(q.op(), q.all(), l, r, std::move(types), std::move(explicit_cols));
 }
 
 Expected<PlanP> Binder::query(QueryRef q, Scope* parent, std::vector<BExprP>* corr)
@@ -1009,24 +920,20 @@ Expected<PlanP> Binder::query(QueryRef q, Scope* parent, std::vector<BExprP>* co
             LOGOS_TRY(auto p, set_query(q, parent, corr));
             // ORDER BY and LIMIT of a set operation: its output columns.
             if (!q.order().empty()) {
-                auto srt = std::make_shared<Plan>();
-                srt->kind = PK::sort;
-                srt->in = p;
-                srt->types = p->types;
-                srt->names = p->names;
+                std::vector<make::SortKey> ks;
                 for (const auto& o: q.order()) {
                     int col = -1;
                     LOGOS_TRY_VOID(no_other_constant(o.expr(), "ORDER BY"));
                     if (is_int_literal(o.expr())) {
                         const long n = std::strtol(std::string(o.expr().text()).c_str(), nullptr, 10);
-                        if (n < 1 || size_t(n) > p->types.size()) {
+                        if (n < 1 || size_t(n) > p->get_types().size()) {
                             return sql_error("42P10", std::format("ORDER BY position {} is not in select list", n));
                         }
                         col = int(n - 1);
                     }
                     else if (o.expr().kind() == EK::column && o.expr().qual().empty()) {
-                        for (size_t i = 0; i < p->names.size(); i++) {
-                            if (p->names[i] == o.expr().text()) {
+                        for (size_t i = 0; i < p->get_names().size(); i++) {
+                            if (p->get_names()[i] == o.expr().text()) {
                                 col = int(i);
                                 resolved(o.expr().id(), Resolution{.kind = Resolution::K::output, .col = col, .level = q.id()});   // M3 Q1
                                 break;
@@ -1036,34 +943,28 @@ Expected<PlanP> Binder::query(QueryRef q, Scope* parent, std::vector<BExprP>* co
                     if (col < 0) {
                         return sql_error("0A000", "invalid UNION/INTERSECT/EXCEPT ORDER BY clause");
                     }
-                    LOGOS_TRY_VOID(key_collation_ok(*colref(col, p->types[size_t(col)]), 0));   // G15
-                    srt->exprs.push_back(colref(col, p->types[size_t(col)]));
-                    srt->desc.push_back(o.desc());
-                    srt->nulls_first.push_back(o.nulls() == 0 ? o.desc() : o.nulls() == 1);
+                    LOGOS_TRY_VOID(key_collation_ok(*colref(col, p->get_types()[size_t(col)]), 0));   // G15
+                    ks.push_back({col, o.desc(), o.nulls() == 0 ? o.desc() : o.nulls() == 1});
                 }
-                p = srt;
+                p = make::sort(std::move(p), ks);
             }
             if (q.limit() || q.offset()) {
-                auto l = std::make_shared<Plan>();
-                l->kind = PK::limit;
-                l->in = p;
-                l->types = p->types;
-                l->names = p->names;
+                std::vector<BExprP> ties;
                 if (q.with_ties()) {
                     if (q.order().empty()) return sql_error("42601", "WITH TIES cannot be specified without ORDER BY clause");
-                    l->with_ties = true;
-                    l->exprs = p->exprs;   // the sort's: its columns
+                    ties = p->get_exprs();   // the sort's: its columns
                 }
                 Scope none;
+                BExprP count, skip;
                 if (q.limit()) {
-                    LOGOS_TRY(l->limit, expr(q.limit(), none));
-                    LOGOS_TRY(l->limit, coerce(l->limit, SqlType{TypeId::int8}));
+                    LOGOS_TRY(count, expr(q.limit(), none));
+                    LOGOS_TRY(count, coerce(count, SqlType{TypeId::int8}));
                 }
                 if (q.offset()) {
-                    LOGOS_TRY(l->offset, expr(q.offset(), none));
-                    LOGOS_TRY(l->offset, coerce(l->offset, SqlType{TypeId::int8}));
+                    LOGOS_TRY(skip, expr(q.offset(), none));
+                    LOGOS_TRY(skip, coerce(skip, SqlType{TypeId::int8}));
                 }
-                p = l;
+                p = make::limit(std::move(p), std::move(count), std::move(skip), q.with_ties(), std::move(ties));
             }
             return p;
         }
@@ -1086,8 +987,9 @@ Expected<PlanP> Binder::query(QueryRef q, Scope* parent, std::vector<BExprP>* co
                 }
                 rows.push_back(std::move(r));
             }
-            auto p = std::make_shared<Plan>();
-            p->kind = PK::values;
+            std::vector<SqlType> types;
+            std::vector<std::string> names;
+            std::vector<bool> explicit_cols;
             for (size_t c = 0; c < width; c++) {
                 std::vector<BExprP> col;
                 for (auto& r: rows) col.push_back(r[c]);
@@ -1107,23 +1009,22 @@ Expected<PlanP> Binder::query(QueryRef q, Scope* parent, std::vector<BExprP>* co
                     }
                     ct.coll = st.how == CollConflict ? CollIndeterminate : st.coll;
                     if (st.how == CollExplicit) {
-                        p->coll_explicit.resize(width);
-                        p->coll_explicit[c] = true;
+                        explicit_cols.resize(width);
+                        explicit_cols[c] = true;
                     }
                 }
-                p->types.push_back(ct);
-                p->names.push_back(std::format("column{}", c + 1));
+                types.push_back(ct);
+                names.push_back(std::format("column{}", c + 1));
             }
-            p->rows = std::move(rows);
             if (!q.order().empty() || q.limit() || q.offset()) {
                 return sql_error("0A000", "ORDER BY and LIMIT of VALUES are not supported");
             }
-            return p;
+            return make::values(std::move(rows), std::move(types), std::move(names), std::move(explicit_cols));
         }
         return select(q, parent, corr);
     }();
     cte_env_.resize(env_size);
-    if (resolutions && r) [[unlikely]] resolutions->outputs[q.id()] = (*r)->names;   // M3 Q2
+    if (resolutions && r) [[unlikely]] resolutions->outputs[q.id()] = (*r)->get_names();   // M3 Q2
     return r;
 }
 
@@ -2196,10 +2097,10 @@ Expected<std::shared_ptr<Table>> view_table(StoreAccess& st, std::string_view ke
     t->schema = v->schema;
     t->oid = v->oid;
     t->triggers = v->triggers;
-    for (size_t i = 0; i < plan->types.size(); i++) {
+    for (size_t i = 0; i < plan->get_types().size(); i++) {
         Column c;
-        c.name = i < v->cols.size() ? v->cols[i] : plan->names[i];
-        c.type = plan->types[i].id == TypeId::unknown ? SqlType{TypeId::text} : plan->types[i];
+        c.name = i < v->cols.size() ? v->cols[i] : plan->get_names()[i];
+        c.type = plan->get_types()[i].id == TypeId::unknown ? SqlType{TypeId::text} : plan->get_types()[i];
         t->cols.push_back(std::move(c));
     }
     number_columns(*t);

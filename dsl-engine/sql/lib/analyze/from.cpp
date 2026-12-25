@@ -15,6 +15,7 @@
 // The binder (docs/sql-architecture-design.md, M1): FROM.
 
 #include "internal.hpp"
+#include "relation.hpp"
 
 namespace memoria::sql {
 
@@ -41,14 +42,14 @@ bool correlated(const Plan& p)
         }
         return false;
     };
-    if ((p.pred && correlated(*p.pred)) || any(p.exprs) || any(p.exprs2)) return true;
-    for (const auto& r: p.rows) {
+    if ((p.get_pred() && correlated(*p.get_pred())) || any(p.get_exprs()) || any(p.get_exprs2())) return true;
+    for (const auto& r: p.get_rows()) {
         if (any(r)) return true;
     }
     // A LATERAL item's body and an apply's reads their own frame (made of in's
     // row by exprs, checked above), not this plan's (PB5: pg-boss's queue stats).
-    if (p.kind == PK::lateral || p.kind == PK::apply) return p.in && correlated(*p.in);
-    return (p.in && correlated(*p.in)) || (p.in2 && correlated(*p.in2));
+    if (p.get_kind() == PK::lateral || p.get_kind() == PK::apply) return p.get_in() && correlated(*p.get_in());
+    return (p.get_in() && correlated(*p.get_in())) || (p.get_in2() && correlated(*p.get_in2()));
 }
 
 int work_reads(const BExpr& e, int cte)
@@ -63,12 +64,12 @@ int work_reads(const BExpr& e, int cte)
 
 int work_reads(const Plan& p, int cte)
 {
-    int n = p.kind == PK::worktable && p.cte == cte;
-    if (p.in) n += work_reads(*p.in, cte);
-    if (p.in2) n += work_reads(*p.in2, cte);
-    if (p.pred) n += work_reads(*p.pred, cte);
-    for (const auto& e: p.exprs) n += e ? work_reads(*e, cte) : 0;
-    for (const auto& e: p.exprs2) n += e ? work_reads(*e, cte) : 0;
+    int n = p.get_kind() == PK::worktable && p.get_cte() == cte;
+    if (p.get_in()) n += work_reads(*p.get_in(), cte);
+    if (p.get_in2()) n += work_reads(*p.get_in2(), cte);
+    if (p.get_pred()) n += work_reads(*p.get_pred(), cte);
+    for (const auto& e: p.get_exprs()) n += e ? work_reads(*e, cte) : 0;
+    for (const auto& e: p.get_exprs2()) n += e ? work_reads(*e, cte) : 0;
     return n;
 }
 
@@ -79,24 +80,24 @@ Expected<void> check_recursive_term(const Plan& p, int cte, const std::string& n
 {
     auto err = [&](std::string m) { return sql_error("42P19", std::move(m)); };
     auto in_sub = [&](const BExprP& e) { return e && work_reads(*e, cte) > 0; };
-    if (in_sub(p.pred)) return err(std::format("recursive reference to query \"{}\" must not appear within a subquery", name));
-    for (const auto& e: p.exprs) {
+    if (in_sub(p.get_pred())) return err(std::format("recursive reference to query \"{}\" must not appear within a subquery", name));
+    for (const auto& e: p.get_exprs()) {
         if (in_sub(e)) return err(std::format("recursive reference to query \"{}\" must not appear within a subquery", name));
     }
-    if (p.kind == PK::aggregate && p.in && work_reads(*p.in, cte)) {
+    if (p.get_kind() == PK::aggregate && p.get_in() && work_reads(*p.get_in(), cte)) {
         return err("aggregate functions are not allowed in a recursive query's recursive term");
     }
-    if (p.kind == PK::join || p.kind == PK::bind_join || p.kind == PK::lateral) {
-        const bool l = p.in && work_reads(*p.in, cte), r = p.in2 && work_reads(*p.in2, cte);
-        if ((p.join == JoinKind::left && r) || (p.join == JoinKind::right && l) || (p.join == JoinKind::full && (l || r))) {
+    if (p.get_kind() == PK::join || p.get_kind() == PK::bind_join || p.get_kind() == PK::lateral) {
+        const bool l = p.get_in() && work_reads(*p.get_in(), cte), r = p.get_in2() && work_reads(*p.get_in2(), cte);
+        if ((p.get_join() == JoinKind::left && r) || (p.get_join() == JoinKind::right && l) || (p.get_join() == JoinKind::full && (l || r))) {
             return err(std::format("recursive reference to query \"{}\" must not appear within an outer join", name));
         }
     }
-    if (p.in) {
-        LOGOS_TRY_VOID(check_recursive_term(*p.in, cte, name));
+    if (p.get_in()) {
+        LOGOS_TRY_VOID(check_recursive_term(*p.get_in(), cte, name));
     }
-    if (p.in2) {
-        LOGOS_TRY_VOID(check_recursive_term(*p.in2, cte, name));
+    if (p.get_in2()) {
+        LOGOS_TRY_VOID(check_recursive_term(*p.get_in2(), cte, name));
     }
     return {};
 }
@@ -105,22 +106,19 @@ Expected<void> check_recursive_term(const Plan& p, int cte, const std::string& n
 Expected<PlanP> Binder::unknowns_as_text(PlanP p)
 {
     bool any = false;
-    for (const auto& t: p->types) any |= t.id == TypeId::unknown;
+    for (const auto& t: p->get_types()) any |= t.id == TypeId::unknown;
     if (!any) return p;
-    auto pr = std::make_shared<Plan>();
-    pr->kind = PK::project;
-    pr->in = p;
-    pr->names = p->names;
-    pr->origins = p->origins;
-    for (size_t i = 0; i < p->types.size(); i++) {
-        auto c = colref(int(i), p->types[i]);
-        if (p->types[i].id == TypeId::unknown) {
+    std::vector<BExprP> cols;
+    for (size_t i = 0; i < p->get_types().size(); i++) {
+        auto c = colref(int(i), p->get_types()[i]);
+        if (p->get_types()[i].id == TypeId::unknown) {
             LOGOS_TRY(c, coerce(c, SqlType{TypeId::text}));
         }
-        pr->types.push_back(c->get_type());
-        pr->exprs.push_back(std::move(c));
+        cols.push_back(std::move(c));
     }
-    return PlanP(pr);
+    auto pr = make::project(p, std::move(cols), p->get_names());
+    pr->set_origins(p->get_origins());
+    return pr;
 }
 
 Expected<PlanP> Binder::cte_plan(CteDef& c)
@@ -178,15 +176,15 @@ Expected<PlanP> Binder::cte_plan(CteDef& c)
     }
     PlanP a = *anchor_text;
     c.work_id = next_cte_++;
-    c.work_types = a->types;
+    c.work_types = a->get_types();
     // Its column list names the anchor's first columns (Q-R11: it replaced
     // the names whole, a longer list read past the row).
-    if (c.cols.size() > a->types.size()) {
+    if (c.cols.size() > a->get_types().size()) {
         restore();
         return sql_error("42P10", std::format("WITH query \"{}\" has {} columns available but {} columns specified", c.name,
-                                              a->types.size(), c.cols.size()));
+                                              a->get_types().size(), c.cols.size()));
     }
-    c.work_names = a->names;
+    c.work_names = a->get_names();
     for (size_t i = 0; i < c.cols.size(); i++) c.work_names[i] = c.cols[i];
     c.work_used = false;
     cte_env_.push_back(&c);
@@ -210,7 +208,7 @@ Expected<PlanP> Binder::cte_plan(CteDef& c)
     if (work_reads(*r, c.work_id) > 1) {
         return sql_error("42P19", std::format("recursive reference to query \"{}\" must not appear more than once", c.name));
     }
-    if (r->types.size() != a->types.size()) {
+    if (r->get_types().size() != a->get_types().size()) {
         return sql_error("42601", "each UNION query must have the same number of columns");
     }
     // The recursive term's types are the anchor's: the UNION's type of a
@@ -220,42 +218,30 @@ Expected<PlanP> Binder::cte_plan(CteDef& c)
     // anchor's): `SELECT 37 UNION ALL SELECT bigint_id ...` is taken, where
     // PostgreSQL refuses it.
     bool cast_needed = false;
-    for (size_t i = 0; i < a->types.size(); i++) {
-        if (is_integer(a->types[i].id) && is_integer(r->types[i].id)) {
-            if (r->types[i].id != a->types[i].id) cast_needed = true;
+    for (size_t i = 0; i < a->get_types().size(); i++) {
+        if (is_integer(a->get_types()[i].id) && is_integer(r->get_types()[i].id)) {
+            if (r->get_types()[i].id != a->get_types()[i].id) cast_needed = true;
             continue;
         }
-        const auto t = common_type(a->types[i], r->types[i]);
-        const int mod = a->types[i].mod == r->types[i].mod ? a->types[i].mod : -1;
-        if (!t || t->id != a->types[i].id || (t->id == TypeId::array && t->elem != a->types[i].elem) || mod != a->types[i].mod) {
-            const SqlType overall{t ? t->id : r->types[i].id, mod, t ? t->elem : r->types[i].elem};
+        const auto t = common_type(a->get_types()[i], r->get_types()[i]);
+        const int mod = a->get_types()[i].mod == r->get_types()[i].mod ? a->get_types()[i].mod : -1;
+        if (!t || t->id != a->get_types()[i].id || (t->id == TypeId::array && t->elem != a->get_types()[i].elem) || mod != a->get_types()[i].mod) {
+            const SqlType overall{t ? t->id : r->get_types()[i].id, mod, t ? t->elem : r->get_types()[i].elem};
             return sql_error("42804", std::format("recursive query \"{}\" column {} has type {} in non-recursive term but type {} overall",
-                                                  c.name, i + 1, tname(a->types[i]), tname(overall)));
+                                                  c.name, i + 1, tname(a->get_types()[i]), tname(overall)));
         }
-        if (r->types[i].id != a->types[i].id) cast_needed = true;
+        if (r->get_types()[i].id != a->get_types()[i].id) cast_needed = true;
     }
     if (cast_needed) {
-        auto p = std::make_shared<Plan>();
-        p->kind = PK::project;
-        p->in = r;
-        p->types = a->types;
-        p->names = a->names;
-        for (size_t i = 0; i < a->types.size(); i++) {
-            LOGOS_TRY(auto x, coerce(colref(int(i), r->types[i]), a->types[i]));
-            p->exprs.push_back(x);
+        std::vector<BExprP> cols;
+        for (size_t i = 0; i < a->get_types().size(); i++) {
+            LOGOS_TRY(auto x, coerce(colref(int(i), r->get_types()[i]), a->get_types()[i]));
+            cols.push_back(std::move(x));
         }
-        r = p;
+        r = make::project(r, std::move(cols), a->get_names(), a->get_types());
     }
-    auto p = std::make_shared<Plan>();
-    p->kind = PK::recursive;
-    p->in = a;
-    p->in2 = r;
-    p->all = q.all();
-    p->cte = c.work_id;
-    p->types = a->types;
-    p->names = c.work_names;
-    c.work_id = 0;
-    return p;
+    const int cte = std::exchange(c.work_id, 0);
+    return make::recursive(a, r, q.all(), cte, c.work_names);
 }
 
 // A relation of FROM: a table, a view, a CTE, a subquery. Its plan's rows are
@@ -297,7 +283,7 @@ Expected<PlanP> Binder::relation_body(RangeRef t, Scope& s)
         auto lq = query(t.query(), &s, &lat_corr);
         lateral_--;
         LOGOS_TRY(plan, std::move(lq));
-        origins = plan->origins;
+        origins = plan->get_origins();
         if (alias.empty() || alias == "*subquery*") {
             alias = "";
         }
@@ -350,9 +336,9 @@ Expected<PlanP> Binder::relation_body(RangeRef t, Scope& s)
         if (t.has_jtable()) {
             LOGOS_TRY(plan, json_table(t, fs));
             if (alias.empty()) alias = "json_table";
-            if (t.col_aliases().size() > plan->types.size()) {
+            if (t.col_aliases().size() > plan->get_types().size()) {
                 return Unexpected(unplaced(sql_error("42P10", std::format("JSON_TABLE function has {} columns available but {} columns specified",
-                                                                          plan->types.size(), t.col_aliases().size()))
+                                                                          plan->get_types().size(), t.col_aliases().size()))
                                                .error()));
             }
         }
@@ -361,19 +347,18 @@ Expected<PlanP> Binder::relation_body(RangeRef t, Scope& s)
             if (!args.empty()) {
                 return missing_function(std::format("{}({})", t.name(), arg_types()), t.name(), args.size());
             }
-            plan = std::make_shared<Plan>();
-            plan->kind = PK::values;
+            std::vector<std::vector<BExprP>> rows;
             const SqlType text{TypeId::text};
             for (const auto& k: sql_keywords()) {
                 const bool u = k.catcode == 'U';
-                plan->rows.push_back({constant(Value::of_text(TypeId::text, k.word), text),
+                rows.push_back({constant(Value::of_text(TypeId::text, k.word), text),
                                       constant(Value::of_text(TypeId::text, u ? "U" : "R"), text),
                                       constant(Value::of_bool(k.bare), SqlType{TypeId::boolean}),
                                       constant(Value::of_text(TypeId::text, u ? "unreserved" : "reserved"), text),
                                       constant(Value::of_text(TypeId::text, k.bare ? "can be bare label" : "requires AS"), text)});
             }
-            plan->types = {text, text, SqlType{TypeId::boolean}, text, text};
-            plan->names = {"word", "catcode", "barelabel", "catdesc", "baredesc"};
+            plan = make::values(std::move(rows), {text, text, SqlType{TypeId::boolean}, text, text},
+                                {"word", "catcode", "barelabel", "catdesc", "baredesc"});
             if (alias.empty()) alias = t.name();
         }
         else if ((t.name() == "pg_available_extensions" || t.name() == "pg_available_extension_versions") &&
@@ -383,8 +368,7 @@ Expected<PlanP> Binder::relation_body(RangeRef t, Scope& s)
             if (!args.empty()) {
                 return missing_function(std::format("{}({})", t.name(), arg_types()), t.name(), args.size());
             }
-            plan = std::make_shared<Plan>();
-            plan->kind = PK::values;
+            std::vector<std::vector<BExprP>> rows;
             const SqlType name{TypeId::name}, text{TypeId::text}, boolean{TypeId::boolean};
             auto txt = [&](std::string_view v) { return constant(Value::of_text(TypeId::text, std::string(v)), text); };
             auto nm = [&](std::string_view v) { return constant(Value::of_text(TypeId::name, std::string(v)), name); };
@@ -396,25 +380,25 @@ Expected<PlanP> Binder::relation_body(RangeRef t, Scope& s)
             if (t.name() == "pg_available_extensions") {
                 for (const auto& b: builtin_extensions()) {
                     const auto v = installed(b);
-                    plan->rows.push_back({nm(b.name), txt(b.default_version), v ? txt(*v) : constant(Value::null_of(TypeId::text), text),
+                    rows.push_back({nm(b.name), txt(b.default_version), v ? txt(*v) : constant(Value::null_of(TypeId::text), text),
                                           txt(b.comment)});
                 }
-                plan->types = {name, text, text, text};
-                plan->names = {"name", "default_version", "installed_version", "comment"};
+                plan = make::values(std::move(rows), {name, text, text, text},
+                                    {"name", "default_version", "installed_version", "comment"});
             }
             else {
                 for (const auto& b: builtin_extensions()) {
                     const auto v = installed(b);
                     for (auto ver: b.versions) {
-                        plan->rows.push_back({nm(b.name), txt(ver), constant(Value::of_bool(v && *v == ver), boolean),
+                        rows.push_back({nm(b.name), txt(ver), constant(Value::of_bool(v && *v == ver), boolean),
                                               constant(Value::of_bool(b.superuser), boolean), constant(Value::of_bool(b.trusted), boolean),
                                               constant(Value::of_bool(b.relocatable), boolean),
                                               b.name == "plpgsql" ? nm("pg_catalog") : constant(Value::null_of(TypeId::name), name),
                                               constant(Value::null_of(TypeId::array), SqlType::array_of(name)), txt(b.comment)});
                     }
                 }
-                plan->types = {name, text, boolean, boolean, boolean, boolean, name, SqlType::array_of(name), text};
-                plan->names = {"name", "version", "installed", "superuser", "trusted", "relocatable", "schema", "requires", "comment"};
+                plan = make::values(std::move(rows), {name, text, boolean, boolean, boolean, boolean, name, SqlType::array_of(name), text},
+                                    {"name", "version", "installed", "superuser", "trusted", "relocatable", "schema", "requires", "comment"});
             }
             if (alias.empty()) alias = t.name();
         }
@@ -428,11 +412,8 @@ Expected<PlanP> Binder::relation_body(RangeRef t, Scope& s)
             }
             LOGOS_TRY(args[0], coerce(args[0], acls));
             const auto cols = options ? options_table_columns() : aclexplode_columns();
-            auto one = std::make_shared<Plan>();
-            one->kind = PK::one;
-            plan = std::make_shared<Plan>();
-            plan->kind = PK::project_set;
-            plan->in = one;
+            std::vector<SrfCall> srfs;
+            std::vector<std::string> names;
             for (size_t i = 0; i < cols.size(); i++) {
                 SrfCall c;
                 c.kind = SrfCall::Kind::aclexplode;
@@ -440,10 +421,10 @@ Expected<PlanP> Binder::relation_body(RangeRef t, Scope& s)
                 c.col = int(i);
                 c.type = cols[i].type;
                 c.args = {args[0]};
-                plan->srfs.push_back(std::move(c));
-                plan->types.push_back(cols[i].type);
-                plan->names.push_back(cols[i].name);
+                srfs.push_back(std::move(c));
+                names.push_back(cols[i].name);
             }
+            plan = make::project_set(make::one(), std::move(srfs), std::move(names));
             if (alias.empty()) alias = t.name();
         }
         else if (const int jr = json_record_fn(t.name()); jr >= 0 && (t.schema().empty() || t.schema() == "pg_catalog")) {
@@ -488,11 +469,8 @@ Expected<PlanP> Binder::relation_body(RangeRef t, Scope& s)
                 cdefs_taken = true;
             }
             const int32_t shape = record_shape(fields);
-            auto one = std::make_shared<Plan>();
-            one->kind = PK::one;
-            plan = std::make_shared<Plan>();
-            plan->kind = PK::project_set;
-            plan->in = one;
+            std::vector<SrfCall> srfs;
+            std::vector<std::string> names;
             for (size_t i = 0; i < fields.size(); i++) {
                 SrfCall c;
                 c.kind = SrfCall::Kind::json_record;
@@ -502,10 +480,10 @@ Expected<PlanP> Binder::relation_body(RangeRef t, Scope& s)
                 c.col = int(i);
                 c.type = fields[i].type;
                 c.args = args;
-                plan->srfs.push_back(std::move(c));
-                plan->types.push_back(fields[i].type);
-                plan->names.push_back(fields[i].name);
+                srfs.push_back(std::move(c));
+                names.push_back(fields[i].name);
             }
+            plan = make::project_set(make::one(), std::move(srfs), std::move(names));
             if (alias.empty()) alias = t.name();
         }
         else if (const auto js = json_srf_of(t.name())) {
@@ -522,11 +500,8 @@ Expected<PlanP> Binder::relation_body(RangeRef t, Scope& s)
                 LOGOS_TRY(args[0], coerce(args[0], jt));
             }
             const auto cols = json_srf_columns(js->first, jt);
-            auto one = std::make_shared<Plan>();
-            one->kind = PK::one;
-            plan = std::make_shared<Plan>();
-            plan->kind = PK::project_set;
-            plan->in = one;
+            std::vector<SrfCall> srfs;
+            std::vector<std::string> names;
             for (size_t i = 0; i < cols.size(); i++) {
                 SrfCall c;
                 c.kind = SrfCall::Kind::json;
@@ -534,14 +509,14 @@ Expected<PlanP> Binder::relation_body(RangeRef t, Scope& s)
                 c.col = int(i);
                 c.type = cols[i].type;
                 c.args = js->first == JsonSrf::path_query ? args : std::vector<BExprP>{args[0]};
-                plan->srfs.push_back(std::move(c));
-                plan->types.push_back(cols[i].type);
-                plan->names.push_back(cols[i].name);
+                srfs.push_back(std::move(c));
+                names.push_back(cols[i].name);
             }
+            plan = make::project_set(make::one(), std::move(srfs), std::move(names));
             if (alias.empty()) alias = t.name();
             // A function without OUT parameters: its column is its alias
             // (json(b)_array_elements' is `value`).
-            else if (t.col_aliases().empty() && js->first == JsonSrf::path_query) plan->names = {alias};
+            else if (t.col_aliases().empty() && js->first == JsonSrf::path_query) plan->set_name(0, alias);
         }
         else if ((t.name() == "regexp_matches" || t.name() == "regexp_split_to_table") && (args.size() == 2 || args.size() == 3)
                  && std::ranges::all_of(args, [](const BExprP& a) { return is_unknown(a) || is_string(a->get_type().id); })) {
@@ -553,27 +528,17 @@ Expected<PlanP> Binder::relation_body(RangeRef t, Scope& s)
                 }
             }
             const SqlType texts = SqlType::array_of(SqlType{TypeId::text});
-            auto one = std::make_shared<Plan>();
-            one->kind = PK::one;
-            plan = std::make_shared<Plan>();
-            plan->in = one;
+            const std::string name(alias.empty() || !t.col_aliases().empty() ? std::string(t.name()) : alias);
             if (t.name() == "regexp_matches") {
-                plan->kind = PK::project_set;
                 SrfCall c;
                 c.kind = SrfCall::Kind::regexp_matches;
                 c.type = texts;
                 c.args = std::move(args);
-                plan->srfs.push_back(std::move(c));
-                plan->types = {texts};
+                plan = make::project_set(make::one(), {std::move(c)}, {name});
             }
             else {
-                plan->kind = PK::range;
-                plan->series = true;
-                plan->unnest = true;
-                plan->exprs = {call(Fn::regexp_split_table, texts, std::move(args))};
-                plan->types = {SqlType{TypeId::text}};
+                plan = make::series({call(Fn::regexp_split_table, texts, std::move(args))}, SqlType{TypeId::text}, name, true);
             }
-            plan->names = {alias.empty() || !t.col_aliases().empty() ? t.name() : alias};
             if (alias.empty()) alias = t.name();
         }
         else if ((t.name() == "unnest" && args.size() == 1 && args[0]->get_type().id == TypeId::tsvector)
@@ -585,11 +550,8 @@ Expected<PlanP> Binder::relation_body(RangeRef t, Scope& s)
                 LOGOS_TRY_VOID(ts_srf_args(uint8_t(f), t.name(), args));
             }
             const auto cols = tsearch::srf_columns(f);
-            auto one = std::make_shared<Plan>();
-            one->kind = PK::one;
-            plan = std::make_shared<Plan>();
-            plan->kind = PK::project_set;
-            plan->in = one;
+            std::vector<SrfCall> srfs;
+            std::vector<std::string> names;
             for (size_t i = 0; i < cols.size(); i++) {
                 SrfCall c;
                 c.kind = SrfCall::Kind::tsearch;
@@ -597,10 +559,10 @@ Expected<PlanP> Binder::relation_body(RangeRef t, Scope& s)
                 c.col = int(i);
                 c.type = cols[i].type;
                 c.args = args;
-                plan->srfs.push_back(std::move(c));
-                plan->types.push_back(cols[i].type);
-                plan->names.push_back(cols[i].name);
+                srfs.push_back(std::move(c));
+                names.push_back(cols[i].name);
             }
+            plan = make::project_set(make::one(), std::move(srfs), std::move(names));
             if (alias.empty()) alias = t.name();
         }
         else if (t.name() == "unnest" || split || ranged_srf || (t.name() == "pg_listening_channels" && args.empty())) {
@@ -613,40 +575,28 @@ Expected<PlanP> Binder::relation_body(RangeRef t, Scope& s)
                 && std::ranges::all_of(args, [](const BExprP& a) { return a->get_type().id == TypeId::array; })) {
                 // H-R8: unnest(a, b, ...) in FROM (PostgreSQL's ROWS FROM of each
                 // unnest): the arrays side by side, the shorter ones' rows NULL.
-                auto one = std::make_shared<Plan>();
-                one->kind = PK::one;
-                plan = std::make_shared<Plan>();
-                plan->kind = PK::project_set;
-                plan->in = one;
+                std::vector<SrfCall> srfs;
+                std::vector<std::string> names;
                 for (auto& a: args) {
                     SrfCall c;
                     c.kind = SrfCall::Kind::unnest;
                     const SqlType et = a->get_type().element();
                     c.type = et.id == TypeId::unknown ? SqlType{TypeId::text} : et;
                     c.args = {a};
-                    plan->types.push_back(c.type);
-                    plan->names.push_back("unnest");
-                    plan->srfs.push_back(std::move(c));
+                    names.push_back("unnest");
+                    srfs.push_back(std::move(c));
                 }
+                plan = make::project_set(make::one(), std::move(srfs), std::move(names));
                 if (alias.empty()) alias = t.name();
             }
             else if (args.size() != 1 || args[0]->get_type().id != TypeId::array) {
                 return missing_function(std::format("{}({})", t.name(), arg_types()), t.name(), args.size());
             }
             else {
-                auto one = std::make_shared<Plan>();
-                one->kind = PK::one;
-                plan = std::make_shared<Plan>();
-                plan->kind = PK::range;
-                plan->series = true;
-                plan->unnest = true;
-                plan->in = one;
                 const SqlType et = args[0]->get_type().element();
-                plan->exprs = std::move(args);
-                plan->types = {et.id == TypeId::unknown ? SqlType{TypeId::text} : et};
-                plan->names = {t.name()};
+                const std::string name(alias.empty() || !t.col_aliases().empty() ? std::string(t.name()) : alias);
+                plan = make::series(std::move(args), et.id == TypeId::unknown ? SqlType{TypeId::text} : et, name, true);
                 if (alias.empty()) alias = t.name();
-                else if (t.col_aliases().empty()) plan->names = {alias};
             }
         }
         else if (t.name() != "generate_series" && !subscripts) {
@@ -667,29 +617,25 @@ Expected<PlanP> Binder::relation_body(RangeRef t, Scope& s)
             }
             if (v->get_kind() == BK::srf && fsrfs.size() == 1 && fsrfs[0].kind == SrfCall::Kind::partition) {
                 // P1b: pg_partition_ancestors (a column), pg_partition_tree (its record's).
-                auto one = std::make_shared<Plan>();
-                one->kind = PK::one;
-                plan = std::make_shared<Plan>();
-                plan->kind = PK::project_set;
-                plan->in = one;
+                std::vector<SrfCall> srfs;
+                std::vector<std::string> names;
                 if (fsrfs[0].tsrf == 1) {
                     const auto cols = partition_tree_columns();
                     for (size_t i = 0; i < cols.size(); i++) {
                         SrfCall c = fsrfs[0];
                         c.col = int(i);
                         c.type = cols[i].type;
-                        plan->srfs.push_back(std::move(c));
-                        plan->types.push_back(cols[i].type);
-                        plan->names.push_back(cols[i].name);
+                        srfs.push_back(std::move(c));
+                        names.push_back(cols[i].name);
                     }
                 }
                 else {
                     SrfCall c = fsrfs[0];
                     c.col = 0;
-                    plan->srfs.push_back(c);
-                    plan->types.push_back(c.type);
-                    plan->names.push_back("relid");   // its OUT parameter's
+                    srfs.push_back(c);
+                    names.push_back("relid");   // its OUT parameter's
                 }
+                plan = make::project_set(make::one(), std::move(srfs), std::move(names));
                 if (alias.empty()) alias = t.name();
             }
             else if (v->get_kind() == BK::srf && fsrfs.size() == 1 && fsrfs[0].kind == SrfCall::Kind::user) {
@@ -698,29 +644,25 @@ Expected<PlanP> Binder::relation_body(RangeRef t, Scope& s)
                 if (t.has_col_defs()) base.type = base.ufn->ret;
                 cdefs_taken = true;
                 const Function& uf = *base.ufn;
-                auto one = std::make_shared<Plan>();
-                one->kind = PK::one;
-                plan = std::make_shared<Plan>();
-                plan->kind = PK::project_set;
-                plan->in = one;
+                std::vector<SrfCall> srfs;
+                std::vector<std::string> names;
                 if (uf.ret.id == TypeId::record && !uf.cols.empty()) {
                     for (size_t i = 0; i < uf.cols.size(); i++) {
                         SrfCall c = base;
                         c.col = int(i);
                         c.type = uf.cols[i].second;
-                        plan->srfs.push_back(std::move(c));
-                        plan->types.push_back(uf.cols[i].second);
-                        plan->names.push_back(uf.cols[i].first);
+                        srfs.push_back(std::move(c));
+                        names.push_back(uf.cols[i].first);
                     }
                 }
                 else {
                     SrfCall c = base;
                     c.col = 0;
-                    plan->srfs.push_back(std::move(c));
-                    plan->types.push_back(base.type);
+                    srfs.push_back(std::move(c));
                     // One OUT or TABLE column: its name; else the alias, the function's.
-                    plan->names.push_back(!uf.cols.empty() ? uf.cols[0].first : alias.empty() ? t.name() : alias);
+                    names.push_back(!uf.cols.empty() ? uf.cols[0].first : alias.empty() ? t.name() : alias);
                 }
+                plan = make::project_set(make::one(), std::move(srfs), std::move(names));
                 if (alias.empty()) alias = t.name();
             }
             else {
@@ -731,25 +673,21 @@ Expected<PlanP> Binder::relation_body(RangeRef t, Scope& s)
                 if (t.has_col_defs()) v->set_type(v->get_ufn()->ret);
                 cdefs_taken = true;
             }
-            auto one = std::make_shared<Plan>();
-            one->kind = PK::one;
-            plan = std::make_shared<Plan>();
-            plan->kind = PK::project;
-            plan->in = one;
             const auto fields = v->get_type().id == TypeId::record ? record_shape_fields(v->get_type().mod) : std::span<const RecordField>{};
+            std::vector<BExprP> cols;
+            std::vector<std::string> names;
             if (!fields.empty()) {
                 for (size_t i = 0; i < fields.size(); i++) {
-                    plan->exprs.push_back(call(Fn::record_field, fields[i].type,
-                                               {v, constant(Value::of_int(TypeId::int4, int64_t(i)), SqlType{TypeId::int4})}));
-                    plan->types.push_back(fields[i].type);
-                    plan->names.push_back(fields[i].name);
+                    cols.push_back(call(Fn::record_field, fields[i].type,
+                                        {v, constant(Value::of_int(TypeId::int4, int64_t(i)), SqlType{TypeId::int4})}));
+                    names.push_back(fields[i].name);
                 }
             }
             else {
-                plan->types = {v->get_type()};
-                plan->exprs.push_back(std::move(v));
-                plan->names = {alias.empty() ? t.name() : alias};   // a scalar function's column is its alias
+                cols.push_back(std::move(v));
+                names.push_back(alias.empty() ? std::string(t.name()) : alias);   // a scalar function's column is its alias
             }
+            plan = make::project(make::one(), std::move(cols), std::move(names));
             if (alias.empty()) alias = t.name();
             }
         }
@@ -772,17 +710,10 @@ Expected<PlanP> Binder::relation_body(RangeRef t, Scope& s)
         for (size_t i = 0; i < args.size(); i++) {
             LOGOS_TRY(args[i], coerce(args[i], SqlType{ts && i == 2 ? TypeId::interval : rt}));
         }
-        auto one = std::make_shared<Plan>();
-        one->kind = PK::one;
-        plan = std::make_shared<Plan>();
-        plan->kind = PK::range;
-        plan->series = true;
-        plan->in = one;
-        plan->exprs = std::move(args);
-        plan->types = {SqlType{rt}};
-        plan->names = {t.name()};
+        // PostgreSQL: a scalar function's column is its alias.
+        const std::string name(alias.empty() || !t.col_aliases().empty() ? std::string(t.name()) : alias);
+        plan = make::series(std::move(args), SqlType{rt}, name);
         if (alias.empty()) alias = t.name();
-        else if (t.col_aliases().empty()) plan->names = {alias};   // PostgreSQL: a scalar function's column is its alias
         }
         if (t.has_col_defs() && !cdefs_taken) {
             return sql_error_at("42601", "a column definition list is only allowed for functions returning \"record\"", t.col_defs_pos());
@@ -795,7 +726,7 @@ Expected<PlanP> Binder::relation_body(RangeRef t, Scope& s)
         from_sub_.pop_back();
         LOGOS_TRY(plan, std::move(sq));
         LOGOS_TRY(plan, unknowns_as_text(plan));
-        origins = plan->origins;
+        origins = plan->get_origins();
         if (alias.empty() || alias == "*subquery*") {
             alias = "";
         }
@@ -845,11 +776,7 @@ Expected<PlanP> Binder::relation_body(RangeRef t, Scope& s)
         if (cte) {
             if (cte->work_id) {
                 cte->work_used = true;
-                plan = std::make_shared<Plan>();
-                plan->kind = PK::worktable;
-                plan->cte = cte->work_id;
-                plan->types = cte->work_types;
-                plan->names = cte->work_names;
+                plan = make::worktable(cte->work_id, cte->work_types, cte->work_names);
             }
             else {
                 LOGOS_TRY(plan, cte_plan(*cte));
@@ -859,13 +786,13 @@ Expected<PlanP> Binder::relation_body(RangeRef t, Scope& s)
                                                           "only at the level of its WITH, not in a subquery", cte->name));
                 }
                 if (!cte->cols.empty()) {
-                    if (cte->cols.size() > plan->names.size()) {
+                    if (cte->cols.size() > plan->get_names().size()) {
                         return sql_error("42P10", std::format("WITH query \"{}\" has {} columns available but {} columns specified",
-                                                              cte->name, plan->names.size(), cte->cols.size()));
+                                                              cte->name, plan->get_names().size(), cte->cols.size()));
                     }
-                    for (size_t i = 0; i < cte->cols.size(); i++) plan->names[i] = cte->cols[i];
+                    for (size_t i = 0; i < cte->cols.size(); i++) plan->set_name(i, cte->cols[i]);
                 }
-                origins = plan->origins;
+                origins = plan->get_origins();
             }
         }
         else if (auto v = st_.catalog().view(key)) {
@@ -889,13 +816,11 @@ Expected<PlanP> Binder::relation_body(RangeRef t, Scope& s)
             view_depth_--;
             cte_env_ = saved;
             LOGOS_TRY(plan, std::move(p));
-            for (size_t i = 0; i < v->cols.size() && i < plan->names.size(); i++) plan->names[i] = v->cols[i];
-            own_origins(v->oid, plan->names.size());   // PostgreSQL's: the view's columns, not its tables'
+            for (size_t i = 0; i < v->cols.size() && i < plan->get_names().size(); i++) plan->set_name(i, v->cols[i]);
+            own_origins(v->oid, plan->get_names().size());   // PostgreSQL's: the view's columns, not its tables'
         }
         else if (auto ext = st_.catalog().external(key)) {
-            plan = std::make_shared<Plan>();
-            plan->kind = PK::external;
-            plan->ext = ext;
+            plan = make::external(ext);
             ext_key = key;
             if (ext->name == "pg_hba_file_rules" && st_.catalog().has_roles()) {   // CL6
                 PermNeed n;
@@ -903,19 +828,11 @@ Expected<PlanP> Binder::relation_body(RangeRef t, Scope& s)
                 n.name = ext->name;
                 perms.push_back(std::move(n));
             }
-            plan->pattern = scan_pattern_of(*ext);
-            plan->types = ext->types;
-            plan->names = ext->cols;
         }
         else if (auto seq = st_.catalog().sequence(key)) {
             // A sequence's one row (SQ1).
             LOGOS_TRY(auto ext, sequence_relation(seq));
-            plan = std::make_shared<Plan>();
-            plan->kind = PK::external;
-            plan->ext = ext;
-            plan->pattern = scan_pattern_of(*ext);
-            plan->types = ext->types;
-            plan->names = ext->cols;
+            plan = make::external(ext);
             own_origins(seq->oid, ext->cols.size());
             need_relation(seq->oid, 's', "sequence", seq->name, nullptr, nullptr);   // G7b2
         }
@@ -928,15 +845,8 @@ Expected<PlanP> Binder::relation_body(RangeRef t, Scope& s)
                 return Unexpected(unplaced(sql_error("42809", std::format("cannot lock rows in materialized view \"{}\"", tab->name)).error()));
             }
             if (locking_ && !st_.catalog().temporary(key)) locks_rows = true;   // CC4: the transaction's first write
-            plan = std::make_shared<Plan>();
-            plan->kind = PK::scan;
-            plan->table = tab;
-            for (const auto& c: tab->cols) {
-                plan->types.push_back(c.type);
-                plan->names.push_back(c.name);
-            }
-            plan->cols_used = std::make_shared<std::vector<uint8_t>>(tab->cols.size(), uint8_t(0));
-            need_relation(tab->oid, 'r', tab->matview() ? "materialized view" : "table", tab->name, tab, plan->cols_used);   // G7b2
+            plan = make::scan(tab);
+            need_relation(tab->oid, 'r', tab->matview() ? "materialized view" : "table", tab->name, tab, plan->get_cols_used());   // G7b2
             own_origins(tab->oid, tab->cols.size());
             for (size_t i = 0; i < tab->cols.size(); i++) origins[origins.size() - tab->cols.size() + i].column = attnum_of(*tab, i);
             if (!tab->uniques.empty() && tab->uniques[0].primary) pk_cols = tab->uniques[0].cols;
@@ -949,26 +859,19 @@ Expected<PlanP> Binder::relation_body(RangeRef t, Scope& s)
             // query reads (G7b2's).
             if (tab->rls && !rls_off) {
                 LOGOS_TRY(auto pred, rls_filter(*tab, locking_ ? "wr" : "r", ""));
-                auto f = std::make_shared<Plan>();
-                f->kind = PK::filter;
-                f->types = plan->types;
-                f->names = plan->names;
-                f->cols_used = std::exchange(plan->cols_used, nullptr);
-                f->pred = std::move(pred);
-                f->in = std::move(plan);
-                plan = std::move(f);
+                auto used = plan->get_cols_used();
+                plan->set_cols_used(nullptr);
+                plan = make::filter(std::move(plan), std::move(pred));
+                plan->set_cols_used(std::move(used));
             }
             // H-R1: a table the statement's CTEs write, read by the
             // statement: the rows the plan reads before they run (a work
             // table; the plan reads every column).
             if (snap_keys_ && snap_keys_->contains(key)) {
-                auto w = std::make_shared<Plan>();
-                w->kind = PK::worktable;
-                w->cte = -1000000 - int(snapshots.size());
-                w->types = plan->types;
-                w->names = plan->names;
-                w->cols_used = std::exchange(plan->cols_used, nullptr);
-                snapshots.emplace_back(w->cte, std::move(plan));
+                const int work = -1000000 - int(snapshots.size());
+                auto w = make::worktable(work, plan->get_types(), plan->get_names(), plan->get_cols_used());
+                plan->set_cols_used(nullptr);
+                snapshots.emplace_back(work, std::move(plan));
                 plan = std::move(w);
             }
         }
@@ -987,19 +890,11 @@ Expected<PlanP> Binder::relation_body(RangeRef t, Scope& s)
         // WITH ORDINALITY: the rows numbered from 1 in the function's order (a
         // window's row_number over its rows; its sort is stable).
         if (t.kind() != TableRef::K::function) return sql_error_at("42601", "syntax error at or near \"WITH\"", t.pos());
-        auto wp = std::make_shared<Plan>();
-        wp->kind = PK::window;
-        wp->in = plan;
-        wp->types = plan->types;
-        wp->names = plan->names;
         WinSpec w;
         w.fn = WinFn::row_number;
         w.type = SqlType{TypeId::int8};
-        wp->types.push_back(w.type);
-        wp->names.push_back("ordinality");
-        wp->wins.push_back(std::move(w));
+        plan = make::window(std::move(plan), {std::move(w)}, "ordinality");
         if (!origins.empty()) origins.push_back(ColumnOrigin{});
-        plan = wp;
     }
 
     for (const auto& r: s.rels) {
@@ -1019,16 +914,16 @@ Expected<PlanP> Binder::relation_body(RangeRef t, Scope& s)
     Rel rel;
     rel.alias = alias;
     rel.schema = rel_schema;
-    rel.cols = plan->names;
+    rel.cols = plan->get_names();
     if (t.col_aliases().size() > rel.cols.size()) {
         return sql_error("42P10", std::format("table \"{}\" has {} columns available but {} columns specified", alias,
                                               rel.cols.size(), t.col_aliases().size()));
     }
     for (size_t i = 0; i < t.col_aliases().size(); i++) rel.cols[i] = t.col_aliases()[i];
-    rel.types = plan->types;
+    rel.types = plan->get_types();
     rel.offset = s.width;
     rel.hidden.assign(rel.cols.size(), false);
-    rel.used = plan->cols_used;
+    rel.used = plan->get_cols_used();
     rel.table_oid = table_oid;
     rel.ext_key = std::move(ext_key);
     rel.scalar = t.kind() == TableRef::K::function && rel.cols.size() == 1 && rel.types[0].id != TypeId::record;
@@ -1043,14 +938,7 @@ Expected<PlanP> Binder::relation_body(RangeRef t, Scope& s)
     s.rels.push_back(std::move(rel));
     if (!lat_corr.empty()) {
         // The unit of a LATERAL subquery: joined per row of what it refers to.
-        auto u = std::make_shared<Plan>();
-        u->kind = PK::lateral;
-        u->in2 = plan;
-        u->exprs = std::move(lat_corr);
-        u->types = plan->types;
-        u->names = plan->names;
-        u->join = JoinKind::inner;
-        plan = u;
+        plan = make::lateral(std::move(plan), std::move(lat_corr));
     }
     return plan;
 }
@@ -1058,17 +946,6 @@ Expected<PlanP> Binder::relation_body(RangeRef t, Scope& s)
 
 namespace binder_impl {
 
-
-PlanP filter(PlanP in, BExprP pred)
-{
-    auto p = std::make_shared<Plan>();
-    p->kind = PK::filter;
-    p->in = in;
-    p->pred = std::move(pred);
-    p->types = in->types;
-    p->names = in->names;
-    return p;
-}
 
 BExprP and_all(const std::vector<BExprP>& cs)
 {
@@ -1093,7 +970,7 @@ Expected<PlanP> Binder::from_item(RangeRef t, Scope& s, std::vector<BExprP>& con
             const auto key = st_.catalog().resolve(t.schema(), t.name());
             auto rt = key.empty() ? nullptr : st_.catalog().table(key);
             if (rt && rt->part_spec) {
-                p = filter(p, constant(Value::of_bool(false), SqlType{TypeId::boolean}));
+                p = make::filter(p, constant(Value::of_bool(false), SqlType{TypeId::boolean}));
             }
         }
         if (flatten) units->push_back(Unit{p, lo, s.width});
@@ -1245,7 +1122,7 @@ Expected<PlanP> Binder::from_item(RangeRef t, Scope& s, std::vector<BExprP>& con
     // sides' plans joined here (their conjuncts are this join's ON).
     PlanP lp = left, rp = right;
     auto deps_in = [&](const PlanP& u, int from, int to) {
-        for (const auto& e: u->exprs) {
+        for (const auto& e: u->get_exprs()) {
             std::vector<int> sl;
             slots_of(*e, sl);
             for (int x: sl) {
@@ -1270,7 +1147,7 @@ Expected<PlanP> Binder::from_item(RangeRef t, Scope& s, std::vector<BExprP>& con
             return sql_error("0A000", "a LATERAL subquery refers to a FROM item outside its join");
         }
         auto p = lateral_join(rp, lp, shift, t.join() == JoinKind::left ? JoinKind::left : JoinKind::inner);
-        if (cond) p->pred = remap(cond, shift);
+        if (cond) p->set_pred(remap(cond, shift));
         if (flatten) units->push_back(Unit{p, lo, s.width});
         return PlanP(p);
     }
@@ -1279,20 +1156,19 @@ Expected<PlanP> Binder::from_item(RangeRef t, Scope& s, std::vector<BExprP>& con
         // The full join's USING columns after its sides' (slots lo + lw + rw ...).
         std::vector<int> map(size_t(s.width), 0);
         for (int i = 0; i < s.width; i++) map[size_t(i)] = i - lo;
-        auto pr = std::make_shared<Plan>();
-        pr->kind = PK::project;
-        pr->in = p;
-        for (size_t i = 0; i < p->types.size(); i++) {
-            pr->exprs.push_back(colref(int(i), p->types[i]));
-            pr->names.push_back(i < p->names.size() ? p->names[i] : std::string());
+        std::vector<BExprP> cols;
+        std::vector<std::string> names;
+        for (size_t i = 0; i < p->get_types().size(); i++) {
+            cols.push_back(colref(int(i), p->get_types()[i]));
+            names.push_back(i < p->get_names().size() ? p->get_names()[i] : std::string());
         }
         for (size_t i = 0; i < merged_exprs.size(); i++) {
-            pr->exprs.push_back(remap(merged_exprs[i], map));
-            pr->names.push_back(using_cols[i]);
+            cols.push_back(remap(merged_exprs[i], map));
+            names.push_back(using_cols[i]);
         }
-        for (const auto& e: pr->exprs) pr->types.push_back(e->get_type());
+        auto pr = make::project(p, std::move(cols), std::move(names));
         if (flatten) units->push_back(Unit{pr, lo, s.width});
-        return PlanP(pr);
+        return pr;
     }
 
     if (flatten) units->push_back(Unit{p, lo, s.width});

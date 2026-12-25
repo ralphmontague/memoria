@@ -33,6 +33,7 @@
 #pragma once
 
 #include "analyze.hpp"
+#include "relation.hpp"
 #include "row_planner.hpp"
 #include <memoria/sql/functions.hpp>
 #include "../exec/gin.hpp"
@@ -273,11 +274,9 @@ bool has_column_ref(const BExpr& e);
 int work_reads(const Plan& p, int cte);
 int work_reads(const BExpr& e, int cte);
 int work_reads(const Plan& p, int cte);
-PlanP filter(PlanP in, BExprP pred);
 BExprP and_all(const std::vector<BExprP>& cs);
 // ---- queries.cpp
 
-PlanP project(PlanP in, std::vector<BExprP> exprs, std::vector<std::string> names);
 }   // namespace binder_impl
 
 Unexpected missing_function(std::string_view signature, std::string_view name, size_t nargs);

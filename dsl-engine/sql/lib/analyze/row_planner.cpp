@@ -22,6 +22,22 @@ namespace memoria::sql {
 
 thread_local BlockLog* block_log = nullptr;
 
+namespace {
+
+// The planner's own (the binder's is make::filter, which S3 makes an L4 node).
+PlanP filter(PlanP in, BExprP pred)
+{
+    auto p = std::make_shared<Plan>();
+    p->kind = PK::filter;
+    p->types = in->types;
+    p->names = in->names;
+    p->in = std::move(in);
+    p->pred = std::move(pred);
+    return p;
+}
+
+}   // namespace
+
 bool is_lateral_unit(const PlanP& p)
 {
     return p && p->kind == PK::lateral && !p->in;

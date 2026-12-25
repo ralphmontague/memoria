@@ -581,6 +581,31 @@ struct SrfCall {
 };
 
 struct Plan {
+    // The binder's interface (docs/sql-l4-design.md, S2), as BExpr's: it makes a node by
+    // lib/analyze/relation.hpp's makers and changes only what these set.
+    PK get_kind() const noexcept { return kind; }
+    const std::vector<SqlType>& get_types() const noexcept { return types; }
+    const std::vector<std::string>& get_names() const noexcept { return names; }
+    const std::vector<ColumnOrigin>& get_origins() const noexcept { return origins; }
+    const std::vector<bool>& get_coll_explicit() const noexcept { return coll_explicit; }
+    const PlanP& get_in() const noexcept { return in; }
+    const PlanP& get_in2() const noexcept { return in2; }
+    const std::shared_ptr<std::vector<uint8_t>>& get_cols_used() const noexcept { return cols_used; }
+    const std::vector<std::vector<BExprP>>& get_rows() const noexcept { return rows; }
+    const BExprP& get_pred() const noexcept { return pred; }
+    const std::vector<BExprP>& get_exprs() const noexcept { return exprs; }
+    const std::vector<BExprP>& get_exprs2() const noexcept { return exprs2; }
+    JoinKind get_join() const noexcept { return join; }
+    int get_cte() const noexcept { return cte; }
+
+    void set_name(size_t i, std::string x) noexcept { names[i] = std::move(x); }
+    void set_origins(std::vector<ColumnOrigin> x) noexcept { origins = std::move(x); }
+    void set_cols_used(std::shared_ptr<std::vector<uint8_t>> x) noexcept { cols_used = std::move(x); }
+    void set_pred(BExprP x) noexcept { pred = std::move(x); }   // a LATERAL join's ON
+
+#ifdef MEMORIA_SQL_PRIVATE_FIELDS
+private:
+#endif
     PK kind{};
     std::vector<SqlType> types;
     std::vector<std::string> names;

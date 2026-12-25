@@ -715,19 +715,17 @@ Expected<BExprP> Binder::subquery(ExprRef e, Scope& s)
         if (!e.op().empty() && !(e.op() == "=" && e.text() != "all") && !(e.op() == "<>" && e.text() == "all")) {
             return sql_error("0A000", "a row value is compared with ANY or ALL only by = ANY and <> ALL");
         }
-        if (items.size() != plan->types.size()) {
-            return sql_error("42601", items.size() < plan->types.size() ? "subquery has too many columns"
+        if (items.size() != plan->get_types().size()) {
+            return sql_error("42601", items.size() < plan->get_types().size() ? "subquery has too many columns"
                                                                        : "subquery has too few columns");
         }
-        auto p = std::make_shared<Plan>();
-        p->kind = PK::project;
-        p->in = plan;
-        p->names = plan->names;
+        std::vector<BExprP> cols;
+        std::vector<SqlType> types;
         r = mk(BK::in_sub, SqlType{TypeId::boolean});
         std::vector<BExprP> xs;
         for (size_t i = 0; i < items.size(); i++) {
             LOGOS_TRY(auto x, expr(items[i], s));
-            const SqlType t = plan->types[i];
+            const SqlType t = plan->get_types()[i];
             if (is_unknown(x)) {
                 LOGOS_TRY(x, coerce(x, t));
             }
@@ -735,7 +733,6 @@ Expected<BExprP> Binder::subquery(ExprRef e, Scope& s)
             if (!ct) return no_operator("=", x->get_type(), t);
             LOGOS_TRY(x, coerce(x, SqlType{*ct}));
             xs.push_back(x);
-            p->types.push_back(SqlType{*ct});
             BExprP c = colref(int(i), t);
             if (t.id != *ct) {
                 auto k = mk(BK::cast, SqlType{*ct});
@@ -743,32 +740,33 @@ Expected<BExprP> Binder::subquery(ExprRef e, Scope& s)
                 set_key(*k);
                 c = k;
             }
-            p->exprs.push_back(c);
+            types.push_back(SqlType{*ct});
+            cols.push_back(std::move(c));
         }
         r->set_items(std::move(xs));
         r->set_negated(e.op().empty() ? e.negated() : e.op() == "<>");
-        r->set_sub(p);
+        r->set_sub(make::project(plan, std::move(cols), plan->get_names(), std::move(types)));
         r->set_args(std::move(corr));
         set_key(*r);
         return r;
     }
     else {
-        if (plan->types.size() != 1) {
+        if (plan->get_types().size() != 1) {
             // A scalar or ARRAY() subquery's, PostgreSQL's words (Q-R28); IN's and ANY's below.
-            if (plan->types.size() > 1 && e.kind() != EK::in_query) return sql_error("42601", "subquery must return only one column");
-            return sql_error("42601", plan->types.size() > 1 ? "subquery has too many columns" : "subquery must return a column");
+            if (plan->get_types().size() > 1 && e.kind() != EK::in_query) return sql_error("42601", "subquery must return only one column");
+            return sql_error("42601", plan->get_types().size() > 1 ? "subquery has too many columns" : "subquery must return a column");
         }
         if (e.kind() == EK::subquery) {
-            r = mk(BK::scalar_sub, plan->types[0]);
+            r = mk(BK::scalar_sub, plan->get_types()[0]);
         }
         else if (e.kind() == EK::array) {
             // G12: ARRAY(SELECT array): one dimension more, of the same type.
-            if (plan->types[0].id == TypeId::array) r = mk(BK::array_sub, plan->types[0]);
-            else r = mk(BK::array_sub, SqlType::array_of(plan->types[0].id == TypeId::unknown ? SqlType{TypeId::text} : plan->types[0]));
+            if (plan->get_types()[0].id == TypeId::array) r = mk(BK::array_sub, plan->get_types()[0]);
+            else r = mk(BK::array_sub, SqlType::array_of(plan->get_types()[0].id == TypeId::unknown ? SqlType{TypeId::text} : plan->get_types()[0]));
         }
         else {
             LOGOS_TRY(auto lhs, expr(e.args()[0], s));
-            SqlType t = plan->types[0];
+            SqlType t = plan->get_types()[0];
             if (is_unknown(lhs)) {
                 LOGOS_TRY(lhs, coerce(lhs, t));
             }
@@ -778,16 +776,10 @@ Expected<BExprP> Binder::subquery(ExprRef e, Scope& s)
             }
             LOGOS_TRY(lhs, coerce(lhs, SqlType{*ct}));
             if (t.id != *ct) {
-                auto p = std::make_shared<Plan>();
-                p->kind = PK::project;
-                p->in = plan;
-                p->types = {SqlType{*ct}};
-                p->names = plan->names;
                 auto c = mk(BK::cast, SqlType{*ct});
                 c->set_args({colref(0, t)});
                 set_key(*c);
-                p->exprs.push_back(c);
-                plan = p;
+                plan = make::project(plan, {c}, plan->get_names(), {SqlType{*ct}});
             }
             r = mk(BK::in_sub, SqlType{TypeId::boolean});
             r->set_lhs(lhs);
@@ -832,22 +824,17 @@ Expected<BExprP> Binder::row_subquery(ExprRef e, bool row_left, Scope& s)
     LOGOS_TRY(auto plan, query(sq.query(), &s, &corr));
     LOGOS_TRY(plan, unknowns_as_text(plan));
     const size_t n = row.args().size();
-    if (n != plan->types.size()) {
-        return sql_error_at("42601", n < plan->types.size() ? "subquery has too many columns" : "subquery has too few columns", e.pos());
+    if (n != plan->get_types().size()) {
+        return sql_error_at("42601", n < plan->get_types().size() ? "subquery has too many columns" : "subquery has too few columns", e.pos());
     }
     std::vector<RecordField> fs;
     std::vector<BExprP> cols;
     for (size_t i = 0; i < n; i++) {
-        fs.push_back({std::format("f{}", i + 1), plan->types[i]});
-        cols.push_back(colref(int(i), plan->types[i]));
+        fs.push_back({std::format("f{}", i + 1), plan->get_types()[i]});
+        cols.push_back(colref(int(i), plan->get_types()[i]));
     }
     const SqlType rt{TypeId::record, record_shape(fs)};
-    auto p = std::make_shared<Plan>();
-    p->kind = PK::project;
-    p->in = plan;
-    p->types = {rt};
-    p->names = {"row"};
-    p->exprs.push_back(call(Fn::record_ctor, rt, std::move(cols)));
+    auto p = make::project(plan, {call(Fn::record_ctor, rt, std::move(cols))}, {"row"}, {rt});
     auto sub = mk(BK::scalar_sub, rt);
     sub->set_sub(p);
     sub->set_args(std::move(corr));
@@ -855,7 +842,7 @@ Expected<BExprP> Binder::row_subquery(ExprRef e, bool row_left, Scope& s)
     std::vector<BExprP> l, r;
     for (size_t i = 0; i < n; i++) {
         LOGOS_TRY(auto x, expr(row.args()[i], s));
-        auto f = call(Fn::record_field, plan->types[i], {sub, constant(Value::of_int(TypeId::int4, int64_t(i)), SqlType{TypeId::int4})});
+        auto f = call(Fn::record_field, plan->get_types()[i], {sub, constant(Value::of_int(TypeId::int4, int64_t(i)), SqlType{TypeId::int4})});
         (row_left ? l : r).push_back(std::move(x));
         (row_left ? r : l).push_back(std::move(f));
     }

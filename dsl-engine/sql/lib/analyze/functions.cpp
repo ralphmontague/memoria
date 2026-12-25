@@ -859,20 +859,15 @@ Expected<BExprP> Binder::builtin_func(ExprRef e, Scope& s)
             std::vector<BExprP> corr;
             LOGOS_TRY(auto plan, query(sq.query(), &s, &corr));
             LOGOS_TRY(plan, unknowns_as_text(plan));
-            if (plan->types.size() != n) return sql_error_at("42601", "number of columns does not match number of values", sq.pos());
+            if (plan->get_types().size() != n) return sql_error_at("42601", "number of columns does not match number of values", sq.pos());
             std::vector<RecordField> fs;
             std::vector<BExprP> cols;
             for (size_t i = 0; i < n; i++) {
-                fs.push_back({std::format("f{}", i + 1), plan->types[i]});
-                cols.push_back(colref(int(i), plan->types[i]));
+                fs.push_back({std::format("f{}", i + 1), plan->get_types()[i]});
+                cols.push_back(colref(int(i), plan->get_types()[i]));
             }
             const SqlType rt{TypeId::record, record_shape(fs)};
-            auto p = std::make_shared<Plan>();
-            p->kind = PK::project;
-            p->in = plan;
-            p->types = {rt};
-            p->names = {"row"};
-            p->exprs.push_back(call(Fn::record_ctor, rt, std::move(cols)));
+            auto p = make::project(plan, {call(Fn::record_ctor, rt, std::move(cols))}, {"row"}, {rt});
             auto sub = mk(BK::scalar_sub, rt);
             sub->set_sub(p);
             sub->set_args(std::move(corr));
