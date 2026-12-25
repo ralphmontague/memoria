@@ -30,8 +30,7 @@ import concurrent.futures, json, os, re, shlex, subprocess, sys
 build, only = sys.argv[1], sys.argv[2:]
 # The row engine's own (the planner, L4's lowering), the makers, and the laws' fingerprints of
 # plans name the fields.
-ROW_ENGINE = {'row_planner.cpp', 'l4_row.cpp', 'l4_law.cpp', 'relation.cpp',
-              'resolutions.cpp'}
+ROW_ENGINE = {'row_planner.cpp', 'l4_row.cpp', 'resolutions.cpp'}
 units = {}
 for c in json.load(open(os.path.join(build, 'compile_commands.json'))):
     name = os.path.basename(c['file'])

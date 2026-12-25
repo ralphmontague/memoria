@@ -1,6 +1,6 @@
 # L4: the logical algebra between the binder and the engines (M5)
 
-Status: draft 2026-12-24, decided under the standing instruction; Q1, Q2 decided by the user the same day. P0 measured, P1, P2 and P3 built the same day; P4 measured over budget (+35% or more) alone; the user approved on 2026-12-25 a fixed-layout Writ record (Logos's work) and one budget for P4 and P5 together (an estimated +2-3%); S1, S2 and S3 of that step built 2026-12-25; the record declined by Logos's user the same day, so S4 waits for the user's decision ("After S3"); P6 built 2026-12-24. Stage M5 of
+Status: draft 2026-12-24, decided under the standing instruction; Q1, Q2 decided by the user the same day. P0 measured, P1, P2 and P3 built the same day; P4 measured over budget (+35% or more) alone; the user approved on 2026-12-25 a fixed-layout Writ record (Logos's work) and one budget for P4 and P5 together (an estimated +2-3%); S1, S2 and S3 of that step built 2026-12-25; the record was declined by Logos's user the same day, and the user decided to go on with L4 alone and optimise after ("After S3"); S4 goes in parts: S4a (L4 the only representation), S4b (no `lift`), S4c with P7 (the binder without `exec.hpp`); P6 built 2026-12-24. Stage M5 of
 [sql-architecture-design.md](sql-architecture-design.md): "L4 between the binder and the row
 engine. Planning moves out of the binder into `sql-core`; the row engine plans L4 into its
 `Plan`. Datalog's front end lowers to the same L4." Exit: SQL and Datalog meet at L4; the binder
@@ -506,7 +506,7 @@ above. With `BExpr` behind the interface they are the identity; with L4 they are
 | S1 | The binder's scalars through functions (built 2026-12-25: below) | the suites; probes within noise; no field of `BExpr` named in `lib/analyze` outside the planner and `l4_row` (`sql.binder.fields`) |
 | S2 | Relations: a maker a node (built 2026-12-25: below) | the same, for `Plan` |
 | S3 | `SExpr` and `RExpr`, L4 behind the interface, `compile` at the boundary (built 2026-12-25: below); both builds give the same plans over the regression inputs (L3c) | L3c; the suites on both; the cost on today's Writ, against the estimate |
-| S4 | *(stopped 2026-12-25: Logos's user declined the fixed-layout record; see "After S3")* the fixed-layout record (Logos); L4 the only representation; `lift`, L3a and L3b's bridge deleted | the common budget: 5% of the base of 2026-12-25; the binder includes no `exec.hpp` |
+| S4 | L4 the only representation (the user, 2026-12-25: "everything to L4, optimise later"; no budget, the cost is recorded): **S4a** the row engine's nodes out of the binder; **S4b** `lift`, L3a and L3b's bridge deleted, Datalog writes L4's scalars itself; **S4c** the binder includes no `exec.hpp`, with P7 | S4a: L3c, the suites; S4b: the law of "S4 as built"; S4c: `sql.modules` |
 
 S1 and S2 change no cost and do not need the new Writ record. S3 can be built before it and is
 off by default until S4: nobody pays for today's Writ meanwhile.
@@ -624,15 +624,56 @@ allocations around them.
 
 Logos's user declined the fixed-layout record on 2026-12-25. S4 as written (L4 the only
 representation within 5%) has no way to its budget: S3's cost is 6 to 10 times it. The
-user's decision; the ways:
-- **A. The default representation stays**, L4 a document made of it by `lift` where one is
-  wanted: another engine, an extension, EXPLAIN, the laws (option 2 above). No cost on a
-  prepare. The binder's own node types then move out of `exec.hpp`, below the row engine, for
-  S4's other aim (the binder includes no `exec.hpp`) and P7. `bound_l4` is deleted or kept as
-  the law's second build.
-- **B. L4 the only representation, with a larger budget** (about +30 to +50% of a cold
-  prepare that has a query to bind), and a plan cache by statement text to hide it for
-  repeated statements.
+ways given to the user: A, the row engine's nodes stay and L4 is made of them where it is
+wanted; B, L4 alone, the cost accepted.
+
+**The user, 2026-12-25: B, everything to L4, optimised after.** The 5% budget of L7 no longer
+holds. The cost to start the optimisation from, on Logos's writ-speed series (its getters and
+setters inline, a map one allocation), M instructions for 1000 prepares:
+
+| probe | the row engine's nodes | L4 | |
+|---|---|---|---|
+| point | 104.61 | 139.87 | +34% |
+| join3 | 437.53 | 553.54 | +27% |
+| view | 187.65 | 266.76 | +42% |
+| insert, update, ddl | 37.93, 61.58, 694.02 | the same | |
+
+A run costs what it did: the plan is the same. Where to look, when it is time: a plan cache by
+statement text (a repeated statement pays nothing); the binder's rereads of a node's type and
+key (kept in the handle); keys as numbers, not texts.
+
+### S4 as built (2026-12-25)
+
+**S4a.** `lib/analyze/bound.{hpp,cpp}` is L4's alone; the option `MEMORIA_SQL_BIND_L4`, the
+aliases of `BExprP` and `PlanP` and the row engine's makers (`relation.cpp`) are gone.
+
+**S4b.** `lift`, `ScalarLift` and the planner's `BlockLog` are gone.
+- Datalog's `dl_l4` wrote its scalars as `BExpr` and lifted them; it writes them to the rule's
+  document itself.
+- **The law L3** is now of the document the binder made (`Binder::check_l4`, `BindDoc::check`):
+  it verifies, and a copy of it in a document of its own lowers to the same plan, field by
+  field. So the plan is a function of the document and its environment alone: nothing kept
+  beside them, no node's address, changes it. `ctest -R "sql m5: L3"` runs it over the
+  regression inputs, in 8 parts at once.
+- Plans of two builds are compared as before (`MEMORIA_SQL_PLANS=PREFIX`,
+  `scripts/sql-plans-diff.py`): a plan's text is made by reflection of every field
+  (`tests/unit/plan_text.hpp`), where it was the lifted L4's text and a second dump.
+
+### S4c and P7: the way
+
+What the binder still takes of sql-exec (by symbols, 2026-12-25):
+
+| what | where it goes |
+|---|---|
+| the vocabulary: `Fn`, `BK`, `PK`, `AggFn`, `WinFn`, `SrfKind`, `AggSpecT`, `WinSpecT`, `SrfCallT`, `JsonExprSpec`, `External` | sql-core: what an L4 document's numbers mean is L4's |
+| signatures: text search's, JSON's, `aclexplode`'s and the option table's columns, `varbit::result_type`, `implicit_cast`, `preferred_type`, `json_record_fn` | sql-types |
+| a function's metadata: `specialize`, `function_sqlbody`, `anonymous_record` | sql-catalog |
+| `StoreAccess`, `make_external`, `scan_pattern_of` | sql-catalog |
+| `eval` (constants folded in `queries`, `placed`, `table_def`), `reg_in` | an interface of sql-core the row engine fills, as `AnalyzeOps` the other way |
+| `BExprP` and `PlanP` in what the binder returns | the binder returns L4 (a document and its environment); the session compiles it |
+| `row_planner`, `l4_row` | sql-exec, which goes above sql-analyze |
+
+A step a row, each with `ctest -R sql.modules` and the suites; the order changes last.
 
 ## 5. Questions decided
 

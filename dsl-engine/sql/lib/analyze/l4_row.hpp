@@ -12,14 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// The row engine and L4 (docs/sql-l4-design.md, P2, P3): a document's environment as the
-// row engine holds it, L4 lowered to the row engine's Plan (an unplanned join planned by
-// row_planner.hpp), and (a bridge for the laws, P2-P4) a Plan lifted to L4. In sql-analyze
-// with the planner until P7, then the row engine's.
-//
-// Laws: for every plan p the binder makes, lower(lift(p)) is p, field by field (plan_diff
-// empty), and lift(p) verifies (l4::verify) (L3a); so is lower(lift(p, logical)), the
-// planner choosing again (L3b, P3).
+// The row engine and L4 (docs/sql-l4-design.md, P2, P3, S4): a document's environment as the
+// row engine holds it, and L4 lowered to the row engine's Plan (an unplanned join planned by
+// row_planner.hpp). In sql-analyze with the planner until P7, then the row engine's.
 
 #pragma once
 
@@ -58,28 +53,6 @@ struct RowEnv {
     // The printer's names of them (l4::Names).
     std::string value_text(uint32_t v) const;
     std::string table_name(uint32_t t) const;
-};
-
-struct BlockLog;
-
-// A plan lifted to an L4 document (its root a Result), the binder's decisions kept (P2). A
-// node of a kind L4 does not hold (Datalog's lookup, extend, apply) or a field its L4 node
-// does not keep is XX000 "L4 lift: ...". With `logical` (L3b, P3): a node the planner made
-// of a block or a join of `logical`'s is lifted as that block or join, unplanned (its
-// decisions forgotten).
-Expected<logos::writ::WritCtr> lift(const Plan& p, RowEnv& env, const BlockLog* logical = nullptr);
-
-// Scalars written to L4 from BExpr, as `lift` writes them: for a producer that builds BExpr
-// (Datalog's, P6, until P5). The expressions given must outlive it (it knows them by address).
-class ScalarLift {
-public:
-    ScalarLift(logos::writ::WritCtr& doc, RowEnv& env);
-    ~ScalarLift();
-    Expected<ir::l4::Scalar> operator()(const BExpr& e);
-
-private:
-    struct Impl;
-    std::unique_ptr<Impl> impl_;
 };
 
 // Nodes of a document lowered to the row engine's, each once: a node lowered again is the same

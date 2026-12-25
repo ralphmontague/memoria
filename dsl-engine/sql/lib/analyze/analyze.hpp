@@ -378,15 +378,14 @@ public:
     static inline std::function<void(std::string_view)> round_trip_skipped;
     static inline std::atomic<size_t> round_trips{0};
     Expected<void> query_round_trip(QueryRef q, const Resolutions& rec, const Plan& p);
-    // Tests (M5's law L3a, docs/sql-l4-design.md): each plan bind_query makes lifted to L4,
-    // verified and lowered back is the same plan, field by field (XX000 "M5 L3a: ..." if not).
-    // L3b (P3): and lifted unplanned (the planner's blocks and joins as they were given to
-    // it), lowered (planned again), the same plan ("M5 L3b: ...").
+    // Tests (M5's law L3 since S4, docs/sql-l4-design.md): the L4 of each query bind_query
+    // binds verifies, and a copy of it lowers to the same plan, field by field: the plan is
+    // the document's and its environment's alone (XX000 "M5 L3: ..." if not).
     static inline std::atomic<bool> check_l4{false};
-    static inline std::atomic<size_t> l4_checked{0}, l4_replanned{0};
-    // L3c: each such plan given to it (one thread's statements).
+    static inline std::atomic<size_t> l4_checked{0};
+    // Each such plan given to it (one thread's statements).
     static inline std::function<void(const Plan&)> plan_seen;
-    Expected<PlanP> bind_query_l4(QueryRef q);
+    Expected<PlanP> compile_query(const RExpr& r);
     Expected<PlanP> bind_query_checked(QueryRef q);
     // H-R7: the relations and functions bound from here checked as `role`'s
     // (REFRESH MATERIALIZED VIEW's query: its owner's, as a view's).

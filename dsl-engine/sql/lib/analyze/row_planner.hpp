@@ -143,23 +143,4 @@ struct DlPlanned {
 // no order can ground").
 Expected<DlPlanned> plan_dl_block(const DlBlock& b, const DlMode& mode, bool in_aggregate, const std::vector<BExprP>& after);
 
-// Tests (M5's law L3b): the blocks and joins planned on this thread, their inputs as given,
-// by the plan each became; null: none kept.
-struct BlockLog {
-    struct Block {
-        std::vector<Unit> units;
-        std::vector<BExprP> conjuncts;
-        int width{};
-    };
-    struct Pair {
-        JoinKind kind{};
-        PlanP lp, rp;
-        BExprP cond;
-        int lo{}, mid{}, width{};
-    };
-    std::map<const Plan*, Block> blocks;
-    std::map<const Plan*, Pair> pairs;
-};
-extern thread_local BlockLog* block_log;
-
 }   // namespace memoria::sql

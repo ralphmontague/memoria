@@ -20,8 +20,6 @@
 
 namespace memoria::sql {
 
-thread_local BlockLog* block_log = nullptr;
-
 namespace {
 
 // The planner's own (the binder's is make::filter, which S3 makes an L4 node).
@@ -446,63 +444,293 @@ std::shared_ptr<const PartRead> choose_part_read(StoreAccess& st, const Table& t
 
 Expected<PlanP> plan_block(StoreAccess& st, std::vector<Unit> units, std::vector<BExprP> conjuncts, int row_width)
 {
-    std::optional<BlockLog::Block> logged;
-    if (block_log) [[unlikely]] logged = BlockLog::Block{units, conjuncts, row_width};
-    auto planned = [&]() -> Expected<PlanP> {
-        if (units.empty()) {
-            auto p = std::make_shared<Plan>();
-            p->kind = PK::one;
-            if (!conjuncts.empty()) {
-                return filter(p, and_all(conjuncts));
-            }
-            return p;
+    if (units.empty()) {
+        auto p = std::make_shared<Plan>();
+        p->kind = PK::one;
+        if (!conjuncts.empty()) {
+            return filter(p, and_all(conjuncts));
         }
+        return p;
+    }
 
-        // Each conjunct's units.
-        struct Conj {
-            BExprP e;
-            UnitSet units{};
-            bool used{};
-        };
-        std::vector<Conj> cs;
-        auto unit_of = [&](int slot) {
-            for (size_t u = 0; u < units.size(); u++) {
-                if (slot >= units[u].lo && slot < units[u].hi) return int(u);
+    // Each conjunct's units.
+    struct Conj {
+        BExprP e;
+        UnitSet units{};
+        bool used{};
+    };
+    std::vector<Conj> cs;
+    auto unit_of = [&](int slot) {
+        for (size_t u = 0; u < units.size(); u++) {
+            if (slot >= units[u].lo && slot < units[u].hi) return int(u);
+        }
+        return 0;
+    };
+    for (auto& c: conjuncts) {
+        std::vector<int> sl;
+        slots_of(*c, sl);
+        UnitSet m;
+        for (int x: sl) m |= UnitSet::bit(size_t(unit_of(x)));
+        cs.push_back(Conj{c, m});
+    }
+
+    // Greedy: the first unit, then a unit with an equality to what is joined.
+    std::vector<int> map(size_t(row_width), -1);   // canonical slot -> slot of the joined row
+    UnitSet joined;
+    int width = 0;
+    PlanP plan;
+    auto place = [&](size_t u) {
+        for (int i = units[u].lo; i < units[u].hi; i++) map[size_t(i)] = width + (i - units[u].lo);
+        width += units[u].hi - units[u].lo;
+        joined |= UnitSet::bit(u);
+    };
+    auto is_equi = [&](const Conj& c, size_t u) {
+        if (c.e->kind != BK::call || c.e->fn != Fn::eq || collate_nondeterministic(c.e->coll)) return false;
+        std::vector<int> sa, sb;
+        slots_of(*c.e->args[0], sa);
+        slots_of(*c.e->args[1], sb);
+        if (sa.empty() || sb.empty()) return false;
+        UnitSet ma, mb;
+        for (int x: sa) ma |= UnitSet::bit(size_t(unit_of(x)));
+        for (int x: sb) mb |= UnitSet::bit(size_t(unit_of(x)));
+        const UnitSet um = UnitSet::bit(u);
+        if (is_lateral_unit(units[u].plan)) return false;
+        return (ma == um && (mb & ~joined) == 0) || (mb == um && (ma & ~joined) == 0);
+    };
+    auto apply_ready = [&]() {
+        std::vector<BExprP> ready;
+        for (auto& c: cs) {
+            if (!c.used && (c.units & ~joined) == 0) {
+                c.used = true;
+                ready.push_back(remap(c.e, map));
             }
-            return 0;
-        };
-        for (auto& c: conjuncts) {
+        }
+        if (!ready.empty()) plan = filter(plan, and_all(ready));
+    };
+
+    // External relations (R3): an equality of a column to what does not depend
+    // on the FROM's row binds it; to what is joined before, a bind join may.
+    auto is_ext = [&](size_t u) { return units[u].plan->kind == PK::external; };
+    // The (column, value) equalities of unit u's columns, the values over no
+    // slots or (`over_joined`) over the joined units' slots only.
+    auto ext_eqs = [&](size_t u, bool over_joined) {
+        std::vector<std::pair<uint32_t, BExprP>> r;
+        for (auto& c: cs) {
+            if (c.e->kind != BK::call || c.e->fn != Fn::eq || collate_nondeterministic(c.e->coll)) continue;
+            for (int side = 0; side < 2; side++) {
+                const BExprP& col = c.e->args[size_t(side)];
+                const BExprP& val = c.e->args[size_t(1 - side)];
+                if (col->kind != BK::column || unit_of(col->index) != int(u)) continue;
+                std::vector<int> vs;
+                slots_of(*val, vs);
+                bool ok = over_joined ? !vs.empty() : vs.empty();
+                for (int x: vs) ok = ok && joined.test(size_t(unit_of(x)));
+                if (!ok) continue;
+                const uint32_t ci = uint32_t(col->index - units[u].lo);
+                if (col->type.id != units[u].plan->ext->types[ci].id) continue;
+                r.emplace_back(ci, over_joined ? remap(val, map) : val);
+            }
+        }
+        return r;
+    };
+    // The cheapest pattern whose columns the equalities give (all of `need` used
+    // when not empty); -1 when none.
+    auto bestpattern = [&](size_t u, const std::vector<std::pair<uint32_t, BExprP>>& eqs, uint64_t need) {
+        const auto ps = units[u].plan->ext->rel->patterns();
+        uint64_t have = 0;
+        for (auto& [c, e]: eqs) have |= uint64_t(1) << c;
+        int32_t best = -1;
+        for (size_t i = 0; i < ps.size(); i++) {
+            const uint64_t eq = ps[i].eq.bits();
+            if ((eq & ~have) || (need && !(eq & need))) continue;
+            if (best < 0 || ps[i].cost < ps[size_t(best)].cost) best = int32_t(i);
+        }
+        return best;
+    };
+    auto bind = [&](Plan& p, int32_t pattern, const std::vector<std::pair<uint32_t, BExprP>>& eqs) {
+        p.pattern = pattern;
+        p.bind_cols.clear();
+        p.exprs.clear();
+        for (auto c: p.ext->rel->patterns()[size_t(pattern)].eq.indices()) {
+            for (auto& [ec, e]: eqs) {
+                if (ec == c) {
+                    p.bind_cols.push_back(uint32_t(c));
+                    p.exprs.push_back(e);
+                    break;
+                }
+            }
+        }
+    };
+    std::vector<std::vector<std::pair<uint32_t, BExprP>>> fixed(units.size());
+    std::vector<double> standalone(units.size(), 0);   // its pattern's cost; -1 none
+    for (size_t u = 0; u < units.size(); u++) {
+        if (!is_ext(u)) continue;
+        auto p = std::make_shared<Plan>(*units[u].plan);
+        fixed[u] = ext_eqs(u, false);
+        const int32_t pat = bestpattern(u, fixed[u], 0);
+        if (pat >= 0) {
+            bind(*p, pat, fixed[u]);
+            standalone[u] = p->ext->rel->patterns()[size_t(pat)].cost;
+        }
+        else {
+            p->pattern = -1;
+            standalone[u] = -1;
+        }
+        units[u].plan = p;
+    }
+    // Tables (C5): an equality of an index's leading columns to what does not
+    // depend on the FROM's row reads the table by the index; to what is joined
+    // before, an index nested loop may read it per row. The equalities stay
+    // conjuncts (checked again after the read).
+    auto is_tab = [&](size_t u) { return units[u].plan->kind == PK::scan && units[u].plan->table; };
+    auto tab_size = [&](size_t u) { return table_rows(st, *units[u].plan->table); };
+    auto tab_eqs = [&](size_t u, bool over_joined) {
+        std::vector<std::pair<uint32_t, BExprP>> r;
+        for (auto& c: cs) {
+            if (c.e->kind != BK::call || c.e->fn != Fn::eq || collate_nondeterministic(c.e->coll)) continue;
+            for (int side = 0; side < 2; side++) {
+                const BExprP& col = c.e->args[size_t(side)];
+                const BExprP& val = c.e->args[size_t(1 - side)];
+                if (col->kind != BK::column || unit_of(col->index) != int(u)) continue;
+                std::vector<int> vs;
+                slots_of(*val, vs);
+                bool ok = over_joined ? !vs.empty() : vs.empty();
+                for (int x: vs) ok = ok && joined.test(size_t(unit_of(x)));
+                if (!ok || !key_compatible(col->type, val->type)) continue;
+                r.emplace_back(uint32_t(col->index - units[u].lo), over_joined ? remap(val, map) : val);
+            }
+        }
+        return r;
+    };
+    using IndexChoice = IndexRead;
+    auto by_index = [&](size_t u, IndexChoice ch) {
+        auto p = std::make_shared<Plan>(*units[u].plan);
+        p->gin = nullptr;
+        p->index = ch.ctr;
+        p->bind_cols = std::move(ch.cols);
+        p->exprs = std::move(ch.vals);
+        p->lo = ch.lo;
+        p->hi = ch.hi;
+        p->lo_strict = ch.lo_strict;
+        p->hi_strict = ch.hi_strict;
+        p->in_items = std::move(ch.in_items);
+        return p;
+    };
+    // The ranges `column op value` of unit u's columns, the values over no slots.
+    auto tab_ranges = [&](size_t u) {
+        std::vector<ColumnBound> r;
+        for (auto& c: cs) {
+            if (c.units != UnitSet::bit(u)) continue;
+            for (auto& b: column_ranges(c.e)) {
+                if (unit_of(int(b.col)) != int(u)) continue;
+                b.col -= uint32_t(units[u].lo);
+                r.push_back(std::move(b));
+            }
+        }
+        return r;
+    };
+    std::vector<int64_t> est(units.size(), 1000);   // a unit's rows, estimated
+    for (size_t u = 0; u < units.size(); u++) {
+        if (!is_tab(u)) continue;
+        est[u] = tab_size(u);
+        auto eqs = tab_eqs(u, false);
+        if (units[u].plan->table->part_spec) {
+            // E2: a partitioned table's leaves pruned, each by its index.
+            if (auto pr = choose_part_read(st, *units[u].plan->table, eqs, eqs.size(), tab_ranges(u))) {
+                auto p = std::make_shared<Plan>(*units[u].plan);
+                p->part = pr;
+                est[u] = std::min(est[u], pr->est);
+                units[u].plan = p;
+            }
+            continue;
+        }
+        auto ch = choose_index(st, *units[u].plan->table, eqs, eqs.size(), tab_ranges(u));
+        if (ch.ctr) {
+            est[u] = ch.est;
+            units[u].plan = by_index(u, std::move(ch));
+            continue;
+        }
+        // Else a GIN index's conjunct (G3).
+        const auto gins = st.gin_indexes_of(*units[u].plan->table);
+        if (gins.empty()) continue;
+        for (auto& c: cs) {
+            if (c.units != UnitSet::bit(u)) continue;
+            auto g = gin_read(*c.e, gins, [&](int slot) { return unit_of(slot) == int(u); }, units[u].lo);
+            if (!g) continue;
+            auto p = std::make_shared<Plan>(*units[u].plan);
+            p->index = g->ctr;
+            p->gin = std::move(g);
+            est[u] = std::max<int64_t>(1, tab_size(u) / 10);
+            units[u].plan = p;
+            break;
+        }
+    }
+
+    // LATERAL units: placed after the units they refer to, never by a hash join.
+    std::vector<UnitSet> deps(units.size());
+    for (size_t u = 0; u < units.size(); u++) {
+        if (!is_lateral_unit(units[u].plan)) continue;
+        for (const auto& e: units[u].plan->exprs) {
             std::vector<int> sl;
-            slots_of(*c, sl);
-            UnitSet m;
-            for (int x: sl) m |= UnitSet::bit(size_t(unit_of(x)));
-            cs.push_back(Conj{c, m});
+            slots_of(*e, sl);
+            for (int x: sl) deps[u] |= UnitSet::bit(size_t(unit_of(x)));
         }
+    }
+    auto placeable = [&](size_t u) {
+        return (!is_ext(u) || standalone[u] >= 0) && (deps[u] & ~joined) == 0;
+    };
 
-        // Greedy: the first unit, then a unit with an equality to what is joined.
-        std::vector<int> map(size_t(row_width), -1);   // canonical slot -> slot of the joined row
-        UnitSet joined;
-        int width = 0;
-        PlanP plan;
-        auto place = [&](size_t u) {
-            for (int i = units[u].lo; i < units[u].hi; i++) map[size_t(i)] = width + (i - units[u].lo);
-            width += units[u].hi - units[u].lo;
-            joined |= UnitSet::bit(u);
-        };
-        auto is_equi = [&](const Conj& c, size_t u) {
-            if (c.e->kind != BK::call || c.e->fn != Fn::eq || collate_nondeterministic(c.e->coll)) return false;
-            std::vector<int> sa, sb;
-            slots_of(*c.e->args[0], sa);
-            slots_of(*c.e->args[1], sb);
-            if (sa.empty() || sb.empty()) return false;
-            UnitSet ma, mb;
-            for (int x: sa) ma |= UnitSet::bit(size_t(unit_of(x)));
-            for (int x: sb) mb |= UnitSet::bit(size_t(unit_of(x)));
-            const UnitSet um = UnitSet::bit(u);
-            if (is_lateral_unit(units[u].plan)) return false;
-            return (ma == um && (mb & ~joined) == 0) || (mb == um && (ma & ~joined) == 0);
-        };
-        auto apply_ready = [&]() {
+    // First a unit of ours (an external one may then be bound by it), else the
+    // cheapest external one that reads alone.
+    size_t first = units.size();
+    for (size_t u = 0; u < units.size() && first == units.size(); u++) {
+        if (!is_ext(u) && placeable(u)) first = u;
+    }
+    for (size_t u = 0; u < units.size() && first == units.size(); u++) {
+        if (placeable(u)) first = u;
+    }
+    for (size_t u = 0; u < units.size(); u++) {
+        if (first < units.size() && is_ext(first) && placeable(u) && standalone[u] < standalone[first]) first = u;
+    }
+    // A table read by an index before a table scanned.
+    if (first < units.size() && is_tab(first)) {
+        for (size_t u = 0; u < units.size(); u++) {
+            if (is_tab(u) && placeable(u) && (units[u].plan->index || units[u].plan->part) && est[u] < est[first]) first = u;
+        }
+    }
+    if (first == units.size()) first = 0;
+    int64_t left_est = est[first];
+    place(first);
+    plan = is_lateral_unit(units[first].plan) ? lateral_join(units[first].plan, nullptr, map, JoinKind::inner)
+                                              : units[first].plan;
+    apply_ready();
+    for (size_t step = 1; step < units.size(); step++) {
+        // A bind join, when it reads an external relation cheaper.
+        bool bound = false;
+        for (size_t u = 0; u < units.size() && !bound; u++) {
+            if (joined.test(u) || !is_ext(u)) continue;
+            auto eqs = fixed[u];
+            uint64_t need = 0;
+            for (auto& [c, e]: ext_eqs(u, true)) {
+                eqs.emplace_back(c, e);
+                need |= uint64_t(1) << c;
+            }
+            if (!need) continue;
+            const int32_t pat = bestpattern(u, eqs, need);
+            if (pat < 0) continue;
+            const double cost = units[u].plan->ext->rel->patterns()[size_t(pat)].cost;
+            if (standalone[u] >= 0 && cost >= standalone[u]) continue;
+            auto ep = std::make_shared<Plan>(*units[u].plan);
+            bind(*ep, pat, eqs);
+            auto j = std::make_shared<Plan>();
+            j->kind = PK::bind_join;
+            j->in = plan;
+            j->in2 = ep;
+            j->types = plan->types;
+            j->types.insert(j->types.end(), ep->types.begin(), ep->types.end());
+            j->names = plan->names;
+            j->names.insert(j->names.end(), ep->names.begin(), ep->names.end());
+            place(u);
             std::vector<BExprP> ready;
             for (auto& c: cs) {
                 if (!c.used && (c.units & ~joined) == 0) {
@@ -510,318 +738,49 @@ Expected<PlanP> plan_block(StoreAccess& st, std::vector<Unit> units, std::vector
                     ready.push_back(remap(c.e, map));
                 }
             }
-            if (!ready.empty()) plan = filter(plan, and_all(ready));
-        };
-
-        // External relations (R3): an equality of a column to what does not depend
-        // on the FROM's row binds it; to what is joined before, a bind join may.
-        auto is_ext = [&](size_t u) { return units[u].plan->kind == PK::external; };
-        // The (column, value) equalities of unit u's columns, the values over no
-        // slots or (`over_joined`) over the joined units' slots only.
-        auto ext_eqs = [&](size_t u, bool over_joined) {
-            std::vector<std::pair<uint32_t, BExprP>> r;
-            for (auto& c: cs) {
-                if (c.e->kind != BK::call || c.e->fn != Fn::eq || collate_nondeterministic(c.e->coll)) continue;
-                for (int side = 0; side < 2; side++) {
-                    const BExprP& col = c.e->args[size_t(side)];
-                    const BExprP& val = c.e->args[size_t(1 - side)];
-                    if (col->kind != BK::column || unit_of(col->index) != int(u)) continue;
-                    std::vector<int> vs;
-                    slots_of(*val, vs);
-                    bool ok = over_joined ? !vs.empty() : vs.empty();
-                    for (int x: vs) ok = ok && joined.test(size_t(unit_of(x)));
-                    if (!ok) continue;
-                    const uint32_t ci = uint32_t(col->index - units[u].lo);
-                    if (col->type.id != units[u].plan->ext->types[ci].id) continue;
-                    r.emplace_back(ci, over_joined ? remap(val, map) : val);
-                }
-            }
-            return r;
-        };
-        // The cheapest pattern whose columns the equalities give (all of `need` used
-        // when not empty); -1 when none.
-        auto bestpattern = [&](size_t u, const std::vector<std::pair<uint32_t, BExprP>>& eqs, uint64_t need) {
-            const auto ps = units[u].plan->ext->rel->patterns();
-            uint64_t have = 0;
-            for (auto& [c, e]: eqs) have |= uint64_t(1) << c;
-            int32_t best = -1;
-            for (size_t i = 0; i < ps.size(); i++) {
-                const uint64_t eq = ps[i].eq.bits();
-                if ((eq & ~have) || (need && !(eq & need))) continue;
-                if (best < 0 || ps[i].cost < ps[size_t(best)].cost) best = int32_t(i);
-            }
-            return best;
-        };
-        auto bind = [&](Plan& p, int32_t pattern, const std::vector<std::pair<uint32_t, BExprP>>& eqs) {
-            p.pattern = pattern;
-            p.bind_cols.clear();
-            p.exprs.clear();
-            for (auto c: p.ext->rel->patterns()[size_t(pattern)].eq.indices()) {
-                for (auto& [ec, e]: eqs) {
-                    if (ec == c) {
-                        p.bind_cols.push_back(uint32_t(c));
-                        p.exprs.push_back(e);
-                        break;
-                    }
-                }
-            }
-        };
-        std::vector<std::vector<std::pair<uint32_t, BExprP>>> fixed(units.size());
-        std::vector<double> standalone(units.size(), 0);   // its pattern's cost; -1 none
-        for (size_t u = 0; u < units.size(); u++) {
-            if (!is_ext(u)) continue;
-            auto p = std::make_shared<Plan>(*units[u].plan);
-            fixed[u] = ext_eqs(u, false);
-            const int32_t pat = bestpattern(u, fixed[u], 0);
-            if (pat >= 0) {
-                bind(*p, pat, fixed[u]);
-                standalone[u] = p->ext->rel->patterns()[size_t(pat)].cost;
-            }
-            else {
-                p->pattern = -1;
-                standalone[u] = -1;
-            }
-            units[u].plan = p;
+            if (!ready.empty()) j->pred = and_all(ready);
+            plan = j;
+            bound = true;
         }
-        // Tables (C5): an equality of an index's leading columns to what does not
-        // depend on the FROM's row reads the table by the index; to what is joined
-        // before, an index nested loop may read it per row. The equalities stay
-        // conjuncts (checked again after the read).
-        auto is_tab = [&](size_t u) { return units[u].plan->kind == PK::scan && units[u].plan->table; };
-        auto tab_size = [&](size_t u) { return table_rows(st, *units[u].plan->table); };
-        auto tab_eqs = [&](size_t u, bool over_joined) {
-            std::vector<std::pair<uint32_t, BExprP>> r;
+        if (bound) continue;
+
+        // An index nested loop (C5): the left side few beside the table. Its
+        // key: equalities, then the next column's IN list or range, to values
+        // of the rows joined before (and constants).
+        for (size_t u = 0; u < units.size() && !bound; u++) {
+            if (joined.test(u) || !is_tab(u)) continue;
+            auto eqs = tab_eqs(u, false);
+            const size_t from = eqs.size();
+            for (auto& e: tab_eqs(u, true)) eqs.push_back(std::move(e));
+            const UnitSet self = UnitSet::bit(u);
+            std::vector<ColumnBound> ranges;
             for (auto& c: cs) {
-                if (c.e->kind != BK::call || c.e->fn != Fn::eq || collate_nondeterministic(c.e->coll)) continue;
-                for (int side = 0; side < 2; side++) {
-                    const BExprP& col = c.e->args[size_t(side)];
-                    const BExprP& val = c.e->args[size_t(1 - side)];
-                    if (col->kind != BK::column || unit_of(col->index) != int(u)) continue;
-                    std::vector<int> vs;
-                    slots_of(*val, vs);
-                    bool ok = over_joined ? !vs.empty() : vs.empty();
+                if (c.used || !(c.units & self) || (c.units & ~(joined | self)) != 0 || c.units == self) continue;
+                auto over_joined = [&](const std::vector<int>& vs) {
+                    bool ok = !vs.empty();
                     for (int x: vs) ok = ok && joined.test(size_t(unit_of(x)));
-                    if (!ok || !key_compatible(col->type, val->type)) continue;
-                    r.emplace_back(uint32_t(col->index - units[u].lo), over_joined ? remap(val, map) : val);
-                }
-            }
-            return r;
-        };
-        using IndexChoice = IndexRead;
-        auto by_index = [&](size_t u, IndexChoice ch) {
-            auto p = std::make_shared<Plan>(*units[u].plan);
-            p->gin = nullptr;
-            p->index = ch.ctr;
-            p->bind_cols = std::move(ch.cols);
-            p->exprs = std::move(ch.vals);
-            p->lo = ch.lo;
-            p->hi = ch.hi;
-            p->lo_strict = ch.lo_strict;
-            p->hi_strict = ch.hi_strict;
-            p->in_items = std::move(ch.in_items);
-            return p;
-        };
-        // The ranges `column op value` of unit u's columns, the values over no slots.
-        auto tab_ranges = [&](size_t u) {
-            std::vector<ColumnBound> r;
-            for (auto& c: cs) {
-                if (c.units != UnitSet::bit(u)) continue;
-                for (auto& b: column_ranges(c.e)) {
+                    return ok;
+                };
+                for (auto& b: column_ranges(c.e, over_joined)) {
                     if (unit_of(int(b.col)) != int(u)) continue;
                     b.col -= uint32_t(units[u].lo);
-                    r.push_back(std::move(b));
+                    if (b.val) b.val = remap(b.val, map);
+                    for (auto& it: b.items) it = remap(it, map);
+                    ranges.push_back(std::move(b));
                 }
             }
-            return r;
-        };
-        std::vector<int64_t> est(units.size(), 1000);   // a unit's rows, estimated
-        for (size_t u = 0; u < units.size(); u++) {
-            if (!is_tab(u)) continue;
-            est[u] = tab_size(u);
-            auto eqs = tab_eqs(u, false);
+            if (eqs.size() == from && ranges.empty()) continue;
             if (units[u].plan->table->part_spec) {
-                // E2: a partitioned table's leaves pruned, each by its index.
-                if (auto pr = choose_part_read(st, *units[u].plan->table, eqs, eqs.size(), tab_ranges(u))) {
-                    auto p = std::make_shared<Plan>(*units[u].plan);
-                    p->part = pr;
-                    est[u] = std::min(est[u], pr->est);
-                    units[u].plan = p;
-                }
-                continue;
-            }
-            auto ch = choose_index(st, *units[u].plan->table, eqs, eqs.size(), tab_ranges(u));
-            if (ch.ctr) {
-                est[u] = ch.est;
-                units[u].plan = by_index(u, std::move(ch));
-                continue;
-            }
-            // Else a GIN index's conjunct (G3).
-            const auto gins = st.gin_indexes_of(*units[u].plan->table);
-            if (gins.empty()) continue;
-            for (auto& c: cs) {
-                if (c.units != UnitSet::bit(u)) continue;
-                auto g = gin_read(*c.e, gins, [&](int slot) { return unit_of(slot) == int(u); }, units[u].lo);
-                if (!g) continue;
-                auto p = std::make_shared<Plan>(*units[u].plan);
-                p->index = g->ctr;
-                p->gin = std::move(g);
-                est[u] = std::max<int64_t>(1, tab_size(u) / 10);
-                units[u].plan = p;
-                break;
-            }
-        }
-
-        // LATERAL units: placed after the units they refer to, never by a hash join.
-        std::vector<UnitSet> deps(units.size());
-        for (size_t u = 0; u < units.size(); u++) {
-            if (!is_lateral_unit(units[u].plan)) continue;
-            for (const auto& e: units[u].plan->exprs) {
-                std::vector<int> sl;
-                slots_of(*e, sl);
-                for (int x: sl) deps[u] |= UnitSet::bit(size_t(unit_of(x)));
-            }
-        }
-        auto placeable = [&](size_t u) {
-            return (!is_ext(u) || standalone[u] >= 0) && (deps[u] & ~joined) == 0;
-        };
-
-        // First a unit of ours (an external one may then be bound by it), else the
-        // cheapest external one that reads alone.
-        size_t first = units.size();
-        for (size_t u = 0; u < units.size() && first == units.size(); u++) {
-            if (!is_ext(u) && placeable(u)) first = u;
-        }
-        for (size_t u = 0; u < units.size() && first == units.size(); u++) {
-            if (placeable(u)) first = u;
-        }
-        for (size_t u = 0; u < units.size(); u++) {
-            if (first < units.size() && is_ext(first) && placeable(u) && standalone[u] < standalone[first]) first = u;
-        }
-        // A table read by an index before a table scanned.
-        if (first < units.size() && is_tab(first)) {
-            for (size_t u = 0; u < units.size(); u++) {
-                if (is_tab(u) && placeable(u) && (units[u].plan->index || units[u].plan->part) && est[u] < est[first]) first = u;
-            }
-        }
-        if (first == units.size()) first = 0;
-        int64_t left_est = est[first];
-        place(first);
-        plan = is_lateral_unit(units[first].plan) ? lateral_join(units[first].plan, nullptr, map, JoinKind::inner)
-                                                  : units[first].plan;
-        apply_ready();
-        for (size_t step = 1; step < units.size(); step++) {
-            // A bind join, when it reads an external relation cheaper.
-            bool bound = false;
-            for (size_t u = 0; u < units.size() && !bound; u++) {
-                if (joined.test(u) || !is_ext(u)) continue;
-                auto eqs = fixed[u];
-                uint64_t need = 0;
-                for (auto& [c, e]: ext_eqs(u, true)) {
-                    eqs.emplace_back(c, e);
-                    need |= uint64_t(1) << c;
-                }
-                if (!need) continue;
-                const int32_t pat = bestpattern(u, eqs, need);
-                if (pat < 0) continue;
-                const double cost = units[u].plan->ext->rel->patterns()[size_t(pat)].cost;
-                if (standalone[u] >= 0 && cost >= standalone[u]) continue;
-                auto ep = std::make_shared<Plan>(*units[u].plan);
-                bind(*ep, pat, eqs);
-                auto j = std::make_shared<Plan>();
-                j->kind = PK::bind_join;
-                j->in = plan;
-                j->in2 = ep;
-                j->types = plan->types;
-                j->types.insert(j->types.end(), ep->types.begin(), ep->types.end());
-                j->names = plan->names;
-                j->names.insert(j->names.end(), ep->names.begin(), ep->names.end());
-                place(u);
-                std::vector<BExprP> ready;
-                for (auto& c: cs) {
-                    if (!c.used && (c.units & ~joined) == 0) {
-                        c.used = true;
-                        ready.push_back(remap(c.e, map));
-                    }
-                }
-                if (!ready.empty()) j->pred = and_all(ready);
-                plan = j;
-                bound = true;
-            }
-            if (bound) continue;
-
-            // An index nested loop (C5): the left side few beside the table. Its
-            // key: equalities, then the next column's IN list or range, to values
-            // of the rows joined before (and constants).
-            for (size_t u = 0; u < units.size() && !bound; u++) {
-                if (joined.test(u) || !is_tab(u)) continue;
-                auto eqs = tab_eqs(u, false);
-                const size_t from = eqs.size();
-                for (auto& e: tab_eqs(u, true)) eqs.push_back(std::move(e));
-                const UnitSet self = UnitSet::bit(u);
-                std::vector<ColumnBound> ranges;
-                for (auto& c: cs) {
-                    if (c.used || !(c.units & self) || (c.units & ~(joined | self)) != 0 || c.units == self) continue;
-                    auto over_joined = [&](const std::vector<int>& vs) {
-                        bool ok = !vs.empty();
-                        for (int x: vs) ok = ok && joined.test(size_t(unit_of(x)));
-                        return ok;
-                    };
-                    for (auto& b: column_ranges(c.e, over_joined)) {
-                        if (unit_of(int(b.col)) != int(u)) continue;
-                        b.col -= uint32_t(units[u].lo);
-                        if (b.val) b.val = remap(b.val, map);
-                        for (auto& it: b.items) it = remap(it, map);
-                        ranges.push_back(std::move(b));
-                    }
-                }
-                if (eqs.size() == from && ranges.empty()) continue;
-                if (units[u].plan->table->part_spec) {
-                    // E2: a partitioned table's leaves by the joined row's values:
-                    // each leaf's index, or the pruning, reads by them.
-                    auto pr = choose_part_read(st, *units[u].plan->table, eqs, from, ranges);
-                    // Every leaf by its index: as a table's index (its rows few beside
-                    // the table's); by the pruning alone, a leaf's scan a row: the
-                    // rows so read few.
-                    if (!pr || !pr->joined || left_est * 8 > tab_size(u) || (!pr->ix_joined && left_est * pr->est > tab_size(u) * 4)) continue;
-                    left_est = std::max<int64_t>(1, left_est * pr->est);
-                    auto sp = std::make_shared<Plan>(*units[u].plan);
-                    sp->part = std::move(pr);
-                    auto j = std::make_shared<Plan>();
-                    j->kind = PK::bind_join;
-                    j->in = plan;
-                    j->in2 = sp;
-                    j->types = plan->types;
-                    j->types.insert(j->types.end(), sp->types.begin(), sp->types.end());
-                    j->names = plan->names;
-                    j->names.insert(j->names.end(), sp->names.begin(), sp->names.end());
-                    place(u);
-                    std::vector<BExprP> ready;
-                    for (auto& c: cs) {
-                        if (!c.used && (c.units & ~joined) == 0) {
-                            c.used = true;
-                            ready.push_back(remap(c.e, map));
-                        }
-                    }
-                    if (!ready.empty()) j->pred = and_all(ready);
-                    plan = j;
-                    bound = true;
-                    continue;
-                }
-                auto ch = choose_index(st, *units[u].plan->table, eqs, from, ranges);
-                // Of the joined values: an equality (choose_index's need_from), or the range or IN list.
-                const bool joined_key = eqs.size() > from || ch.lo || ch.hi || !ch.in_items.empty();
-                if (!ch.ctr || !joined_key || left_est * 8 > tab_size(u)) continue;
-                left_est = std::max<int64_t>(1, left_est * ch.est);
+                // E2: a partitioned table's leaves by the joined row's values:
+                // each leaf's index, or the pruning, reads by them.
+                auto pr = choose_part_read(st, *units[u].plan->table, eqs, from, ranges);
+                // Every leaf by its index: as a table's index (its rows few beside
+                // the table's); by the pruning alone, a leaf's scan a row: the
+                // rows so read few.
+                if (!pr || !pr->joined || left_est * 8 > tab_size(u) || (!pr->ix_joined && left_est * pr->est > tab_size(u) * 4)) continue;
+                left_est = std::max<int64_t>(1, left_est * pr->est);
                 auto sp = std::make_shared<Plan>(*units[u].plan);
-                sp->gin = nullptr;
-                sp->index = ch.ctr;
-                sp->bind_cols = std::move(ch.cols);
-                sp->exprs = std::move(ch.vals);
-                sp->lo = ch.lo;   // a standalone choice's range is of another index
-                sp->hi = ch.hi;
-                sp->lo_strict = ch.lo_strict;
-                sp->hi_strict = ch.hi_strict;
-                sp->in_items = std::move(ch.in_items);
+                sp->part = std::move(pr);
                 auto j = std::make_shared<Plan>();
                 j->kind = PK::bind_join;
                 j->in = plan;
@@ -841,77 +800,32 @@ Expected<PlanP> plan_block(StoreAccess& st, std::vector<Unit> units, std::vector
                 if (!ready.empty()) j->pred = and_all(ready);
                 plan = j;
                 bound = true;
-            }
-            if (bound) continue;
-
-            size_t next = 0;
-            bool found = false;
-            for (size_t u = 0; u < units.size() && !found; u++) {
-                if ((joined & UnitSet::bit(u)) || !placeable(u)) continue;
-                for (auto& c: cs) {
-                    if (!c.used && is_equi(c, u)) {
-                        next = u;
-                        found = true;
-                        break;
-                    }
-                }
-            }
-            if (!found) {
-                for (size_t u = 0; u < units.size() && !found; u++) {
-                    if (!(joined & UnitSet::bit(u)) && placeable(u)) {
-                        next = u;
-                        found = true;
-                    }
-                }
-            }
-            if (!found) {
-                for (size_t u = 0; u < units.size(); u++) {
-                    if (!(joined & UnitSet::bit(u))) {
-                        next = u;   // an external relation its run refuses: the message there
-                        break;
-                    }
-                }
-            }
-            const Unit& un = units[next];
-            left_est = std::max(left_est, est[next]);
-            if (is_lateral_unit(un.plan)) {
-                auto j = lateral_join(un.plan, plan, map, JoinKind::inner);
-                place(next);
-                std::vector<BExprP> ready;
-                for (auto& c: cs) {
-                    if (!c.used && (c.units & ~joined) == 0) {
-                        c.used = true;
-                        ready.push_back(remap(c.e, map));
-                    }
-                }
-                if (!ready.empty()) j->pred = and_all(ready);
-                plan = j;
                 continue;
             }
+            auto ch = choose_index(st, *units[u].plan->table, eqs, from, ranges);
+            // Of the joined values: an equality (choose_index's need_from), or the range or IN list.
+            const bool joined_key = eqs.size() > from || ch.lo || ch.hi || !ch.in_items.empty();
+            if (!ch.ctr || !joined_key || left_est * 8 > tab_size(u)) continue;
+            left_est = std::max<int64_t>(1, left_est * ch.est);
+            auto sp = std::make_shared<Plan>(*units[u].plan);
+            sp->gin = nullptr;
+            sp->index = ch.ctr;
+            sp->bind_cols = std::move(ch.cols);
+            sp->exprs = std::move(ch.vals);
+            sp->lo = ch.lo;   // a standalone choice's range is of another index
+            sp->hi = ch.hi;
+            sp->lo_strict = ch.lo_strict;
+            sp->hi_strict = ch.hi_strict;
+            sp->in_items = std::move(ch.in_items);
             auto j = std::make_shared<Plan>();
-            j->kind = PK::join;
-            j->join = JoinKind::inner;
+            j->kind = PK::bind_join;
             j->in = plan;
-            j->in2 = un.plan;
+            j->in2 = sp;
             j->types = plan->types;
-            j->types.insert(j->types.end(), un.plan->types.begin(), un.plan->types.end());
+            j->types.insert(j->types.end(), sp->types.begin(), sp->types.end());
             j->names = plan->names;
-            j->names.insert(j->names.end(), un.plan->names.begin(), un.plan->names.end());
-            std::vector<int> local(size_t(row_width), 0);
-            for (int i = un.lo; i < un.hi; i++) local[size_t(i)] = i - un.lo;
-            for (auto& c: cs) {
-                if (c.used || !is_equi(c, next)) continue;
-                std::vector<int> sa;
-                slots_of(*c.e->args[0], sa);
-                const bool a_is_new = unit_of(sa[0]) == int(next);
-                auto le = a_is_new ? c.e->args[1] : c.e->args[0];
-                auto re = a_is_new ? c.e->args[0] : c.e->args[1];
-                j->exprs.push_back(remap(le, map));
-                j->exprs2.push_back(remap(re, local));
-                c.used = true;
-            }
-            place(next);
-            // The rest that the join makes ready: its residual.
+            j->names.insert(j->names.end(), sp->names.begin(), sp->names.end());
+            place(u);
             std::vector<BExprP> ready;
             for (auto& c: cs) {
                 if (!c.used && (c.units & ~joined) == 0) {
@@ -921,36 +835,112 @@ Expected<PlanP> plan_block(StoreAccess& st, std::vector<Unit> units, std::vector
             }
             if (!ready.empty()) j->pred = and_all(ready);
             plan = j;
+            bound = true;
         }
+        if (bound) continue;
 
-        // Back to the canonical order of slots.
-        bool identity = true;
-        for (int i = 0; i < row_width; i++) {
-            if (map[size_t(i)] != i) identity = false;
-        }
-        if (!identity) {
-            auto p = std::make_shared<Plan>();
-            p->kind = PK::project;
-            p->in = plan;
-            p->types.resize(size_t(row_width));
-            p->names.resize(size_t(row_width));
-            for (int i = 0; i < row_width; i++) {
-                p->types[size_t(i)] = plan->types[size_t(map[size_t(i)])];
-                p->names[size_t(i)] = plan->names[size_t(map[size_t(i)])];
-                p->exprs.push_back(column_at(map[size_t(i)], p->types[size_t(i)]));
+        size_t next = 0;
+        bool found = false;
+        for (size_t u = 0; u < units.size() && !found; u++) {
+            if ((joined & UnitSet::bit(u)) || !placeable(u)) continue;
+            for (auto& c: cs) {
+                if (!c.used && is_equi(c, u)) {
+                    next = u;
+                    found = true;
+                    break;
+                }
             }
-            plan = p;
         }
-        return plan;
-    }();
-    if (planned && block_log) [[unlikely]] block_log->blocks.insert_or_assign(planned->get(), std::move(*logged));
-    return planned;
+        if (!found) {
+            for (size_t u = 0; u < units.size() && !found; u++) {
+                if (!(joined & UnitSet::bit(u)) && placeable(u)) {
+                    next = u;
+                    found = true;
+                }
+            }
+        }
+        if (!found) {
+            for (size_t u = 0; u < units.size(); u++) {
+                if (!(joined & UnitSet::bit(u))) {
+                    next = u;   // an external relation its run refuses: the message there
+                    break;
+                }
+            }
+        }
+        const Unit& un = units[next];
+        left_est = std::max(left_est, est[next]);
+        if (is_lateral_unit(un.plan)) {
+            auto j = lateral_join(un.plan, plan, map, JoinKind::inner);
+            place(next);
+            std::vector<BExprP> ready;
+            for (auto& c: cs) {
+                if (!c.used && (c.units & ~joined) == 0) {
+                    c.used = true;
+                    ready.push_back(remap(c.e, map));
+                }
+            }
+            if (!ready.empty()) j->pred = and_all(ready);
+            plan = j;
+            continue;
+        }
+        auto j = std::make_shared<Plan>();
+        j->kind = PK::join;
+        j->join = JoinKind::inner;
+        j->in = plan;
+        j->in2 = un.plan;
+        j->types = plan->types;
+        j->types.insert(j->types.end(), un.plan->types.begin(), un.plan->types.end());
+        j->names = plan->names;
+        j->names.insert(j->names.end(), un.plan->names.begin(), un.plan->names.end());
+        std::vector<int> local(size_t(row_width), 0);
+        for (int i = un.lo; i < un.hi; i++) local[size_t(i)] = i - un.lo;
+        for (auto& c: cs) {
+            if (c.used || !is_equi(c, next)) continue;
+            std::vector<int> sa;
+            slots_of(*c.e->args[0], sa);
+            const bool a_is_new = unit_of(sa[0]) == int(next);
+            auto le = a_is_new ? c.e->args[1] : c.e->args[0];
+            auto re = a_is_new ? c.e->args[0] : c.e->args[1];
+            j->exprs.push_back(remap(le, map));
+            j->exprs2.push_back(remap(re, local));
+            c.used = true;
+        }
+        place(next);
+        // The rest that the join makes ready: its residual.
+        std::vector<BExprP> ready;
+        for (auto& c: cs) {
+            if (!c.used && (c.units & ~joined) == 0) {
+                c.used = true;
+                ready.push_back(remap(c.e, map));
+            }
+        }
+        if (!ready.empty()) j->pred = and_all(ready);
+        plan = j;
+    }
+
+    // Back to the canonical order of slots.
+    bool identity = true;
+    for (int i = 0; i < row_width; i++) {
+        if (map[size_t(i)] != i) identity = false;
+    }
+    if (!identity) {
+        auto p = std::make_shared<Plan>();
+        p->kind = PK::project;
+        p->in = plan;
+        p->types.resize(size_t(row_width));
+        p->names.resize(size_t(row_width));
+        for (int i = 0; i < row_width; i++) {
+            p->types[size_t(i)] = plan->types[size_t(map[size_t(i)])];
+            p->names[size_t(i)] = plan->names[size_t(map[size_t(i)])];
+            p->exprs.push_back(column_at(map[size_t(i)], p->types[size_t(i)]));
+        }
+        plan = p;
+    }
+    return plan;
 }
 
 PlanP plan_outer_join(StoreAccess& st, JoinKind kind, PlanP lp, PlanP rp, BExprP cond, int lo, int mid, int width)
 {
-    std::optional<BlockLog::Pair> logged;
-    if (block_log) [[unlikely]] logged = BlockLog::Pair{kind, lp, rp, cond, lo, mid, width};
     auto p = std::make_shared<Plan>();
     p->kind = PK::join;
     p->join = kind;
@@ -1074,7 +1064,6 @@ PlanP plan_outer_join(StoreAccess& st, JoinKind kind, PlanP lp, PlanP rp, BExprP
             p = j;
         }
     }
-    if (block_log) [[unlikely]] block_log->pairs.insert_or_assign(p.get(), std::move(*logged));
     return p;
 }
 

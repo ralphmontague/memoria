@@ -303,6 +303,8 @@ public:
     // The node a compiled expression was made of (placed_in_source's).
     std::unordered_map<const BExpr*, const void*> origins() const;
     bool compiled(const void* node) const { return lowering_.lowered(node); }
+    // Tests: the law of `p`, compiled of `r` (Binder::check_l4).
+    Expected<void> check(const RExpr& r, const Plan& p) const;
 
 private:
     logos::writ::WritCtr doc_;

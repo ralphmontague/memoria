@@ -1030,11 +1030,21 @@ Expected<RExpr> Binder::query(QueryRef q, Scope* parent, std::vector<SExpr>* cor
 
 Expected<PlanP> Binder::bind_query(QueryRef q)
 {
-    if (check_l4.load(std::memory_order_relaxed)) [[unlikely]] return bind_query_l4(q);
     if (check_resolutions.load(std::memory_order_relaxed)) [[unlikely]] return bind_query_checked(q);
     const auto in = doc_.scope(st_);
-    LOGOS_TRY(auto p, query(q, nullptr, nullptr));
-    return compile(std::move(p));
+    LOGOS_TRY(auto r, query(q, nullptr, nullptr));
+    return compile_query(r);
+}
+
+Expected<PlanP> Binder::compile_query(const RExpr& r)
+{
+    LOGOS_TRY(auto p, compile(r));
+    if (check_l4.load(std::memory_order_relaxed)) [[unlikely]] {
+        LOGOS_TRY_VOID(r.doc()->check(r, *p));
+        l4_checked.fetch_add(1, std::memory_order_relaxed);
+        if (plan_seen) plan_seen(*p);
+    }
+    return p;
 }
 
 SExpr Binder::row_slot(int i, const SqlType& t)
@@ -1061,7 +1071,7 @@ Expected<PlanP> Binder::bind_query_checked(QueryRef q)
     auto bound = query(q, nullptr, nullptr);
     resolutions = callers;
     LOGOS_TRY(auto r, std::move(bound));
-    LOGOS_TRY(auto p, compile(std::move(r)));
+    LOGOS_TRY(auto p, compile_query(r));
     if (auto m = resolutions_missing(q, rec, [&](const std::string& n) { return user_named(n); }); !m.empty()) {
         return sql_error("XX000", std::format("M3 Q1: the binder's record misses {}", m));
     }

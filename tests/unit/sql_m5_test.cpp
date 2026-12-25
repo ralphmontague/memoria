@@ -15,8 +15,8 @@
 // M5's laws over the regression inputs (docs/sql-l4-design.md, L3).
 
 #include "../../dsl-engine/sql/lib/analyze/analyze.hpp"
-#include "../../dsl-engine/sql/lib/analyze/l4_row.hpp"
 #include "../../dsl-engine/sql/lib/datalog/dl_l4.hpp"
+#include "plan_text.hpp"
 #include "sql_corpus.hpp"
 
 #include <memoria/sql/database.hpp>
@@ -25,91 +25,38 @@
 #include <memoria/sql/errors.hpp>
 #include <memoria/sql/parser.hpp>
 
+#include <catch2/catch_template_test_macros.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <sstream>
 #include <string>
+#include <vector>
 
 using namespace memoria::sql;
 
 namespace {
 
-// What L4's text of a plan does not show, for L3c: each expression's collation, places, key
-// and name, each relation's origins and marks, and which nodes are one (^n, the n-th met).
-struct Rest {
-    std::string out;
-    std::map<const void*, size_t> met;
-
-    bool again(const void* n)
-    {
-        auto [it, fresh] = met.try_emplace(n, met.size());
-        if (!fresh) out += std::format("^{} ", it->second);
-        return !fresh;
-    }
-    void expr(const BExprP& e)
-    {
-        if (!e || again(e.get())) return;
-        out += std::format("(k{} f{} i{} n{} g{} t{}.{}.{}.{} h{} s{} c{}.{}.{} p{}.{} '{}' \"{}\" ", int(e->kind), int(e->fn), e->index,
-                           int(e->negated), int(e->flag), int(e->type.id), int(e->type.elem), e->type.mod, e->type.coll,
-                           int(e->coll_how), int(e->coll_set), e->coll, e->coll_a, e->coll_b, e->coll_pos, e->coll_pos2, e->key, e->name);
-        for (const auto& a: e->args) expr(a);
-        expr(e->else_);
-        expr(e->lhs);
-        for (const auto& a: e->items) expr(a);
-        if (e->sub) plan(e->sub);
-        out += ")";
-    }
-    void exprs(const std::vector<BExprP>& xs)
-    {
-        out += "[";
-        for (const auto& x: xs) expr(x);
-        out += "]";
-    }
-    void agg(const AggSpec& a)
-    {
-        expr(a.arg), expr(a.arg2), exprs(a.order), expr(a.filter), expr(a.raw), expr(a.raw2), exprs(a.witnesses), exprs(a.direct);
-    }
-    void plan(const PlanP& p)
-    {
-        if (!p || again(p.get())) return;
-        out += std::format("\n{{P{} cte{} pattern{} index{} rows{} ", int(p->kind), p->cte, p->pattern, p->index, int(p->count_rows));
-        for (const auto& n: p->names) out += n + ",";
-        for (const auto& o: p->origins) out += std::format(" o{}.{}", o.table_oid, o.column);
-        for (bool b: p->coll_explicit) out += b ? 'E' : 'e';
-        if (p->cols_used) {
-            out += " used ";
-            for (uint8_t u: *p->cols_used) out += u ? '1' : '0';
-        }
-        for (const auto& r: p->rows) exprs(r);
-        for (const auto& x: {p->pred, p->limit, p->offset, p->lo, p->hi}) expr(x);
-        for (const auto* xs: {&p->exprs, &p->exprs2, &p->in_items}) exprs(*xs);
-        for (const auto& a: p->aggs) agg(a);
-        for (const auto& w: p->wins) exprs(w.args), agg(w.agg), exprs(w.partition), exprs(w.order), expr(w.start.n), expr(w.end.n);
-        for (const auto& c: p->srfs) {
-            exprs(c.args);
-            if (c.jtable) exprs(c.jtable->cols);
-        }
-        for (const auto& in: p->get_inputs()) plan(in);
-        out += "}";
-    }
-};
+constexpr size_t Shards = 8;
 
 }   // namespace
 
-// L3a: each plan the binder makes for the corpus's statements (a file in a database of its
-// own, its statements in order), lifted to L4, verified and lowered back, is the same plan.
-// L3b: lifted unplanned (the planner's blocks and joins as given to it) and lowered (planned
-// again), the same plan.
-// L3c: with MEMORIA_SQL_PLANS=FILE each plan is written there as L4's text, for
-// scripts/sql-plans-diff.py to compare with another build's. A statement's own errors are the corpus's; the laws' are XX000
-// "M5 L3a: ...", "M5 L3b: ...".
-TEST_CASE("sql m5: L3a and L3b, every plan of the regression inputs lifted to L4 and lowered back is itself", "[sql][m5]")
+// L3: the L4 of each query the binder binds for the corpus's statements (a file in a
+// database of its own, its statements in order) verifies, and a copy of it lowers to the
+// same plan. A statement's own errors are the corpus's; the law's are XX000 "M5 L3: ...".
+// With MEMORIA_SQL_PLANS=PREFIX each plan is written to PREFIX.<shard>, for
+// scripts/sql-plans-diff.py to compare with another build's. The files are dealt to the
+// shards, a test each, to run at once.
+TEMPLATE_TEST_CASE_SIG("sql m5: L3, every query of the regression inputs is well-formed L4, its copy the same plan", "[sql][m5]",
+                       ((size_t Shard), Shard), 0, 1, 2, 3, 4, 5, 6, 7)
 {
+    static_assert(Shard < Shards);
     struct Flag {
         Flag() { Binder::check_l4 = true; }
         ~Flag() { Binder::check_l4 = false; }
@@ -120,25 +67,24 @@ TEST_CASE("sql m5: L3a and L3b, every plan of the regression inputs lifted to L4
         ~Seen() { Binder::plan_seen = nullptr; }
     } seen;
     if (const char* to = std::getenv("MEMORIA_SQL_PLANS")) {
-        plans.open(to);
+        plans.open(std::format("{}.{}", to, Shard));
         REQUIRE(plans);
-        Binder::plan_seen = [&](const Plan& p) {
-            RowEnv env;
-            auto doc = lift(p, env);
-            plans << "== " << at << "\n" << (doc ? l4_text(*doc, env) : sql_message(doc.error())) << "\n";
-            Rest r;
-            r.plan(PlanP(const_cast<Plan*>(&p), [](Plan*) {}));
-            plans << r.out << "\n";
-        };
+        Binder::plan_seen = [&](const Plan& p) { plans << "== " << at << PlanText::of(p) << "\n"; };
     }
     Binder::l4_checked = 0;
-    Binder::l4_replanned = 0;
+    // The largest first, each to the next shard: about as much for each.
+    std::vector<std::pair<uintmax_t, std::filesystem::path>> inputs;
+    for (const auto& e: std::filesystem::directory_iterator(MEMORIA_PGDIFF_INPUTS)) {
+        if (e.path().extension() == ".sql") inputs.emplace_back(e.file_size(), e.path());
+    }
+    CHECK(inputs.size() > 100);
+    std::ranges::sort(inputs, std::greater{});
     size_t files = 0, run = 0;
     std::map<std::string, std::string> broken;   // the law's failure (its first line), the first statement of it
-    for (const auto& e: std::filesystem::directory_iterator(MEMORIA_PGDIFF_INPUTS)) {
-        if (e.path().extension() != ".sql") continue;
+    for (size_t i = Shard; i < inputs.size(); i += Shards) {
+        const auto& path = inputs[i].second;
         files++;
-        std::ifstream in(e.path());
+        std::ifstream in(path);
         std::stringstream ss;
         ss << in.rdbuf();
         auto db = Database::open();
@@ -146,21 +92,20 @@ TEST_CASE("sql m5: L3a and L3b, every plan of the regression inputs lifted to L4
         for (const auto& st: sql_corpus::statements(ss.str())) {
             if (!parse_sql(st)) continue;
             run++;
-            at = std::format("{} {}: {}", e.path().filename().string(), run, st.substr(0, st.find('\n')));
+            at = std::format("{} {}: {}", path.filename().string(), run, st.substr(0, st.find('\n')));
             auto r = db->exec(st);
             if (r) continue;
             const std::string m = sql_message(r.error());
             if (const size_t at = m.find("M5 L3"); at != std::string::npos) {
                 const std::string first = m.substr(at, m.find('\n', at) - at);
-                broken.try_emplace(first, e.path().filename().string() + ": " + st.substr(0, 300) + "\n" + m.substr(0, 20000));
+                broken.try_emplace(first, path.filename().string() + ": " + st.substr(0, 300) + "\n" + m.substr(0, 20000));
             }
         }
     }
     for (const auto& [what, where]: broken) UNSCOPED_INFO(what << "\n    " << where);
     CHECK(broken.empty());
-    CHECK(files > 100);
-    WARN(std::format("sql m5 L3: {} files, {} statements, {} plans lifted and lowered back, {} of them planned again; {} kinds broken",
-                     files, run, size_t(Binder::l4_checked), size_t(Binder::l4_replanned), broken.size()));
+    CHECK(Binder::l4_checked > 1000);
+    WARN(std::format("sql m5 L3: {} files, {} statements, {} queries; {} kinds broken", files, run, size_t(Binder::l4_checked), broken.size()));
 }
 
 // L5 (P6): each rule of the Datalog corpus (tests/datalog/souffle: its programs, run on

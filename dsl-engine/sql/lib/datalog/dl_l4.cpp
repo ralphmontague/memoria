@@ -29,6 +29,8 @@
 #include <logos/idl/runtime.hpp>
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <format>
 #include <map>
 #include <set>
@@ -98,7 +100,7 @@ const std::map<std::string, DlFn, std::less<>>& dl_functors()
 class RuleWriter {
 public:
     RuleWriter(const Program& prog, TextPool& consts, DlState& dl, RowEnv& env, lw::WritCtr& doc)
-        : prog_(prog), consts_(consts), dl_(dl), env_(env), doc_(doc), lift_(doc, env)
+        : prog_(prog), consts_(consts), dl_(dl), env_(env), doc_(doc)
     {}
 
     std::string error;
@@ -109,13 +111,13 @@ public:
         LOGOS_TRY(const bool ok, body(r.body, b));
         if (!ok) return {};
         cur_lit_ = int(r.body.size());
-        std::vector<BExprP> head;
+        std::vector<Ex> head;
         for (const auto& x: r.head.args) head.push_back(expr(x, b));
         if (!error.empty()) return {};
         LOGOS_TRY(auto join, block(b));
         LOGOS_TRY(auto m, l4ir::Map::make(doc_));
         std::vector<SqlType> ts;
-        for (const auto& e: head) ts.push_back(e->type);
+        for (const auto& e: head) ts.push_back(e.type);
         LOGOS_TRY_VOID(set_types(m, ts));
         LOGOS_TRY_VOID(m.set_input(l4ir::Rel(join)));
         LOGOS_TRY(auto xs, scalars(head));
@@ -132,9 +134,17 @@ private:
     DlState& dl_;
     RowEnv& env_;
     lw::WritCtr& doc_;
-    ScalarLift lift_;
-    std::vector<BExprP> kept_;   // the expressions lifted: alive while the lift lasts
     int cur_lit_{};
+
+    // A scalar written: its node, and what the writer asks of it.
+    struct Ex {
+        enum class K: uint8_t { none, constant, column, outer, call };
+        K kind{K::none};
+        SqlType type;
+        int index{};   // a column's, a frame value's
+        l4ir::Scalar node;
+        explicit operator bool() const noexcept { return kind != K::none; }
+    };
 
     // A body being written: its row's columns, its literals (in the row's order at the
     // end), its predicates, its variables' values (a column, or a frame's value).
@@ -146,8 +156,8 @@ private:
     struct Block {
         std::vector<SqlType> types;
         std::vector<Unit> units;
-        std::vector<BExprP> preds;
-        std::map<int, BExprP> home;
+        std::vector<Ex> preds;
+        std::map<int, Ex> home;
         std::map<const Expr*, int> agg_col;
     };
 
@@ -160,24 +170,47 @@ private:
         if (error.empty()) error = "a rule's body has literals no order can ground";
     }
 
-    static BExprP mk(BK kind, SqlType t)
+    // A write to a document fails only without memory: it ends the process, as in
+    // analyze/bound.cpp.
+    template <class T> static T must(logos::expected<T> r)
     {
-        auto e = std::make_shared<BExpr>();
-        e->kind = kind;
-        e->type = t;
-        return e;
+        if (!r) [[unlikely]] {
+            std::fputs("memoria: a Datalog rule's document: a write failed\n", stderr);
+            std::abort();
+        }
+        if constexpr (!std::is_void_v<T>) return std::move(*r);
     }
-    static BExprP col(SqlType t, int i)
+
+    Ex constant(const Value& v, SqlType t)
     {
-        auto e = mk(BK::column, t);
-        e->index = i;
-        return e;
+        auto n = must(l4ir::Lit::make(doc_));
+        must(n.set_ty(l4::pack(t)));
+        must(n.set_v(uint32_t(env_.values.size())));
+        env_.values.push_back(v);
+        return {Ex::K::constant, t, 0, l4ir::Scalar(n)};
     }
-    static BExprP outer(SqlType t, int k)
+    Ex null(SqlType t) { return constant(Value::null_of(t.id), t); }
+    Ex col(SqlType t, int i)
     {
-        auto e = mk(BK::outer, t);
-        e->index = k;
-        return e;
+        auto n = must(l4ir::Col::make(doc_));
+        must(n.set_ty(l4::pack(t)));
+        must(n.set_i(uint32_t(i)));
+        return {Ex::K::column, t, i, l4ir::Scalar(n)};
+    }
+    Ex outer(SqlType t, int k)
+    {
+        auto n = must(l4ir::Outer::make(doc_));
+        must(n.set_ty(l4::pack(t)));
+        must(n.set_i(uint32_t(k)));
+        return {Ex::K::outer, t, k, l4ir::Scalar(n)};
+    }
+    Ex call(DlFn f, SqlType t, const std::vector<Ex>& args)
+    {
+        auto n = must(l4ir::Call::make(doc_));
+        must(n.set_ty(l4::pack(t)));
+        must(n.set_args(must(scalars(args))));
+        must(n.set_dl(uint8_t(f)));
+        return {Ex::K::call, t, 0, l4ir::Scalar(n)};
     }
 
     // Whether `e`'s variables have values (an aggregate's outer ones).
@@ -197,25 +230,15 @@ private:
         return n.set_types(s);
     }
 
-    Expected<Seq<l4ir::Scalar>> scalars(const std::vector<BExprP>& xs)
+    Expected<Seq<l4ir::Scalar>> scalars(const std::vector<Ex>& xs)
     {
         LOGOS_TRY(auto s, Seq<l4ir::Scalar>::make(doc_, std::max<size_t>(xs.size(), 1)));
-        for (const auto& x: xs) {
-            kept_.push_back(x);
-            LOGOS_TRY(auto v, lift_(*x));
-            LOGOS_TRY_VOID(s.push_back(v));
-        }
+        for (const auto& x: xs) { LOGOS_TRY_VOID(s.push_back(x.node)); }
         return s;
     }
 
-    Expected<l4ir::Scalar> scalar(const BExprP& x)
-    {
-        kept_.push_back(x);
-        return lift_(*x);
-    }
-
     // A relation of `rel`, its columns `bind_cols` equal to `keys`.
-    Expected<l4ir::Get> get(int rel, const std::vector<uint32_t>& bind_cols, const std::vector<BExprP>& keys)
+    Expected<l4ir::Get> get(int rel, const std::vector<uint32_t>& bind_cols, const std::vector<Ex>& keys)
     {
         LOGOS_TRY(auto g, l4ir::Get::make(doc_));
         LOGOS_TRY_VOID(set_types(g, env_.relations[size_t(rel)]->types()));
@@ -231,7 +254,7 @@ private:
     }
 
     // A literal of the body without input: `inner` per row, `corr` its frame's values.
-    Expected<l4ir::Rel> apply(l4ir::Rel inner, const std::vector<BExprP>& corr, uint8_t kind, const std::vector<SqlType>& ts)
+    Expected<l4ir::Rel> apply(l4ir::Rel inner, const std::vector<Ex>& corr, uint8_t kind, const std::vector<SqlType>& ts)
     {
         LOGOS_TRY(auto a, l4ir::Apply::make(doc_));
         LOGOS_TRY_VOID(set_types(a, ts));
@@ -280,63 +303,46 @@ private:
 
     // ---- expressions (datalog_engine.cpp's before M5), a variable its value
 
-    BExprP expr(const ExprPtr& e, Block& b)
+    Ex expr(const ExprPtr& e, Block& b)
     {
         switch (e->op) {
             case ExprOp::var: {
                 auto it = b.home.find(e->var);
                 if (it == b.home.end()) {
                     fail(e->loc, std::format("variable {} is not bound here", e->name));
-                    auto z = mk(BK::constant, type_of(e->kind));
-                    z->val = Value::null_of(z->type.id);
-                    return z;
+                    return null(type_of(e->kind));
                 }
                 return it->second;
             }
-            case ExprOp::unnamed: {
-                auto z = mk(BK::constant, SqlType{TypeId::int8});
-                z->val = Value::of_int(TypeId::int8, 0);
-                return z;
-            }
+            case ExprOp::unnamed: return constant(Value::of_int(TypeId::int8, 0), SqlType{TypeId::int8});
             case ExprOp::constant: {
                 const SqlType t = type_of(e->kind);
-                auto c = mk(BK::constant, t);
                 if (t.id == TypeId::text) {
-                    c->val = Value::of_text(TypeId::text, consts_.keep(e->text));
                     dl_.ordinal(e->text);
+                    return constant(Value::of_text(TypeId::text, consts_.keep(e->text)), t);
                 }
-                else if (auto v = dl_parse(t.id, e->text)) {
-                    c->val = *v;
-                }
-                else {
-                    fail(e->loc, std::format("'{}' is not a {}", e->text, to_string(e->kind)));
-                    c->val = Value::null_of(t.id);
-                }
-                return c;
+                if (auto v = dl_parse(t.id, e->text)) return constant(*v, t);
+                fail(e->loc, std::format("'{}' is not a {}", e->text, to_string(e->kind)));
+                return null(t);
             }
             case ExprOp::aggregate: {
                 const int at = aggregate(e, b);
-                if (at < 0) return mk(BK::constant, type_of(e->kind));
+                if (at < 0) return null(type_of(e->kind));
                 return col(b.types[size_t(at)], at);
             }
             case ExprOp::functor: {
                 if (e->name == "range") {
                     fail(e->loc, "range(...) gives several values: it is allowed only as `X = range(...)`");
                 }
-                auto f = mk(BK::dl, type_of(e->kind));
                 auto it = dl_functors().find(e->name);
-                if (it == dl_functors().end()) {
-                    fail(e->loc, std::format("functor '{}' is not known", e->name));
-                }
-                else {
-                    f->dl = it->second;
-                }
-                for (const auto& x: e->args) f->args.push_back(expr(x, b));
-                return f;
+                if (it == dl_functors().end()) fail(e->loc, std::format("functor '{}' is not known", e->name));
+                std::vector<Ex> args;
+                for (const auto& x: e->args) args.push_back(expr(x, b));
+                return call(it == dl_functors().end() ? DlFn{} : it->second, type_of(e->kind), args);
             }
             case ExprOp::record: break;
         }
-        return mk(BK::constant, SqlType{TypeId::int8});
+        return null(SqlType{TypeId::int8});
     }
 
     // An aggregate's literal (once): an `Apply` of its body's `Reduce`, its frame the outer
@@ -345,13 +351,13 @@ private:
     {
         if (auto it = b.agg_col.find(e.get()); it != b.agg_col.end()) return it->second;
         Block in;
-        std::vector<BExprP> corr;
+        std::vector<Ex> corr;
         std::set<int> outer_vars;
         needed(e, outer_vars);
         for (int v: outer_vars) {
             auto it = b.home.find(v);
             if (it == b.home.end()) continue;
-            in.home[v] = outer(it->second->type, int(corr.size()));
+            in.home[v] = outer(it->second.type, int(corr.size()));
             corr.push_back(it->second);
         }
         const int saved_lit = cur_lit_;
@@ -361,19 +367,19 @@ private:
         const std::string& fn = e->name;
         const AggFn f = fn == "count" ? AggFn::dl_count : fn == "sum" ? AggFn::dl_sum : fn == "min" ? AggFn::dl_min
                       : fn == "max" ? AggFn::dl_max : AggFn::dl_mean;
-        BExprP arg;
+        Ex arg;
         if (!e->args.empty()) arg = expr(e->args[0], in);
         const SqlType type = f == AggFn::dl_count ? SqlType{TypeId::int8}
                            : f == AggFn::dl_mean ? SqlType{TypeId::float8}
                            : e->args.empty() ? SqlType{TypeId::int8} : type_of(e->args[0]->kind);
         std::vector<SqlType> out{type};
-        std::vector<BExprP> witnesses;
+        std::vector<Ex> witnesses;
         std::vector<int> wvars;
         for (int w: e->witnesses) {
             auto it = in.home.find(w);
-            if (it == in.home.end() || it->second->kind != BK::column) continue;
+            if (it == in.home.end() || it->second.kind != Ex::K::column) continue;
             witnesses.push_back(it->second);
-            out.push_back(it->second->type);
+            out.push_back(it->second.type);
             wvars.push_back(w);
         }
         cur_lit_ = saved_lit;
@@ -385,8 +391,7 @@ private:
             LOGOS_TRY_VOID(a.set_func(uint8_t(f)));
             LOGOS_TRY_VOID(a.set_ty(l4::pack(type)));
             if (arg) {
-                LOGOS_TRY(auto x, scalar(arg));
-                LOGOS_TRY_VOID(a.set_arg(x));
+                LOGOS_TRY_VOID(a.set_arg(arg.node));
             }
             if (!witnesses.empty()) {
                 LOGOS_TRY(auto ws, scalars(witnesses));
@@ -420,18 +425,18 @@ private:
 
     // An atom's or a negation's literal: its relation, its columns' values (none: the
     // column a new variable's, or `_`); keys of other columns an `Apply`'s frame.
-    Expected<l4ir::Rel> keyed(int rel, const std::vector<std::pair<uint32_t, BExprP>>& fixed, bool anti,
+    Expected<l4ir::Rel> keyed(int rel, const std::vector<std::pair<uint32_t, Ex>>& fixed, bool anti,
                               const std::vector<SqlType>& ts)
     {
         std::vector<uint32_t> bc;
-        std::vector<BExprP> keys, corr;
+        std::vector<Ex> keys, corr;
         for (const auto& [c, v]: fixed) {
             bc.push_back(c);
-            if (v->kind == BK::constant) {
+            if (v.kind == Ex::K::constant) {
                 keys.push_back(v);
                 continue;
             }
-            keys.push_back(outer(v->type, int(corr.size())));
+            keys.push_back(outer(v.type, int(corr.size())));
             corr.push_back(v);
         }
         LOGOS_TRY(auto g, get(rel, bc, keys));
@@ -470,11 +475,10 @@ private:
                     const bool to_none = v->op == ExprOp::unnamed && other->op == ExprOp::aggregate;
                     if (!(to_var || to_none) || !homed(other, b)) continue;
                     if (to_var && other->op == ExprOp::functor && other->name == "range") {
-                        std::vector<BExprP> xs, refs;
+                        std::vector<Ex> xs, refs;
                         for (const auto& x: other->args) {
-                            refs.push_back(outer(SqlType{}, int(xs.size())));
                             xs.push_back(expr(x, b));
-                            refs.back()->type = xs.back()->type;
+                            refs.push_back(outer(xs.back().type, int(xs.size()) - 1));
                         }
                         const SqlType t = type_of(other->kind);
                         LOGOS_TRY(auto f, l4ir::FlatMap::make(doc_));
@@ -497,16 +501,16 @@ private:
                     else {
                         auto x = expr(other, b);
                         LOGOS_TRY(auto m, l4ir::Map::make(doc_));
-                        LOGOS_TRY_VOID(set_types(m, {x->type}));
+                        LOGOS_TRY_VOID(set_types(m, {x.type}));
                         LOGOS_TRY(auto u, unit_row());
                         LOGOS_TRY_VOID(m.set_input(u));
-                        LOGOS_TRY(auto xs, scalars({outer(x->type, 0)}));
+                        LOGOS_TRY(auto xs, scalars({outer(x.type, 0)}));
                         LOGOS_TRY_VOID(m.set_scalars(xs));
-                        LOGOS_TRY(auto a, apply(l4ir::Rel(m), {x}, uint8_t(JoinKind::inner), {x->type}));
+                        LOGOS_TRY(auto a, apply(l4ir::Rel(m), {x}, uint8_t(JoinKind::inner), {x.type}));
                         const int at = int(b.types.size());
-                        b.types.push_back(x->type);
+                        b.types.push_back(x.type);
                         add(b, at, a);
-                        b.home[v->var] = col(x->type, at);
+                        b.home[v->var] = col(x.type, at);
                     }
                     done[li] = true;
                     changed = true;
@@ -531,7 +535,7 @@ private:
             }
             const int rel = l.atom.rel_id;
             const auto& ts = env_.relations[size_t(rel)]->types();
-            std::vector<std::pair<uint32_t, BExprP>> fixed;
+            std::vector<std::pair<uint32_t, Ex>> fixed;
             for (size_t c = 0; c < l.atom.args.size(); c++) {
                 const auto& x = l.atom.args[c];
                 if (x->op == ExprOp::unnamed) continue;
@@ -541,13 +545,10 @@ private:
                         ungrounded();   // a negation's variable no literal binds
                         return false;
                     }
-                    const BExprP& h = it->second;
-                    if (l.kind == LitKind::atom && h->kind == BK::column) {
-                        if (h->index != lo[li] + int(c)) {
-                            auto eq = mk(BK::dl, SqlType{TypeId::boolean});
-                            eq->dl = DlFn::eq;
-                            eq->args = {col(ts[c], lo[li] + int(c)), h};
-                            b.preds.push_back(eq);
+                    const Ex& h = it->second;
+                    if (l.kind == LitKind::atom && h.kind == Ex::K::column) {
+                        if (h.index != lo[li] + int(c)) {
+                            b.preds.push_back(call(DlFn::eq, SqlType{TypeId::boolean}, {col(ts[c], lo[li] + int(c)), h}));
                         }
                         continue;
                     }

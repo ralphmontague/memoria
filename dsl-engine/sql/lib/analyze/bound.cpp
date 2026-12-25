@@ -673,6 +673,23 @@ std::unordered_map<const BExpr*, const void*> BindDoc::origins() const
     return r;
 }
 
+Expected<void> BindDoc::check(const RExpr& r, const Plan& p) const
+{
+    LOGOS_TRY(auto copy, lw::WritCtr::make(1024));
+    LOGOS_TRY(auto root, l4ir::Result::make(copy));
+    LOGOS_TRY_VOID(root.set_body(typed(r)));   // (another document's: its deep copy)
+    copy.set_root(root.idl_map_.to_anyval());
+    if (auto v = verify_l4(copy); !v) {
+        return sql_error("XX000", std::format("M5 L3: the query's L4 does not verify: {}\n{}", sql_message(v.error()), l4_text(copy, env_)));
+    }
+    auto again = lower(copy, env_);
+    if (!again) return sql_error("XX000", std::format("M5 L3: {}\n{}", sql_message(again.error()), l4_text(copy, env_)));
+    if (auto d = plan_diff(p, **again); !d.empty()) {
+        return sql_error("XX000", std::format("M5 L3: a copy's plan differs at {}\n{}", d, l4_text(copy, env_)));
+    }
+    return {};
+}
+
 // ---- the makers (relation.hpp)
 
 namespace make {
