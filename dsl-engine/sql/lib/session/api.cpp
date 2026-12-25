@@ -127,6 +127,7 @@ StoreKind Database::store_kind() const
 Database Database::session() const
 {
     auto e = std::make_shared<Engine>(e_->core, e_->st->session());
+    e->plans->budget(e_->plans->budget());
     e->st->set_settings_source(&e->settings);
     e->st->set_interrupt(e->interrupt.get());
     e->st->set_wait_hooks(wait_hook(*e));
@@ -780,6 +781,16 @@ Expected<std::vector<StmtP>> Database::parse(std::string_view sql)
 void Database::set_plan_cache(size_t texts)
 {
     e_->plans->limit(texts);
+}
+
+void Database::set_plan_budget(std::shared_ptr<PlanBudget> b)
+{
+    e_->plans->budget(std::move(b));
+}
+
+void Database::drop_unused_plans()
+{
+    e_->plans->drop_unused();
 }
 
 uint64_t Database::plans_reused() const noexcept

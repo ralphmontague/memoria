@@ -303,6 +303,11 @@ public:
         if (idle || ending_ || closing_ || !io_ || !io_->tcp().peer_gone()) return;
         cancel_running();
     }
+    // Reading the client's next bytes, no statement of its runs, on this thread or another.
+    void drop_unused_plans()
+    {
+        if (idle && !ending_ && !closing_ && db_) db_->drop_unused_plans();
+    }
     void cancel_running()
     {
         if (idle || !db_) return;
@@ -2554,6 +2559,7 @@ void Server::set_hooks(const std::shared_ptr<Hosted>& h)
         };
     }
     h->db->set_server_hooks(std::move(hooks));
+    h->db->set_plan_budget(plan_budget_);
     // CL4: a database hosted after the start (CREATE DATABASE, a branch's)
     // joins the cluster now.
     if (cluster_) {
@@ -3080,6 +3086,13 @@ int Server::rebalance(int own, int current) noexcept
 void Server::check_clients() noexcept
 {
     for (auto& [pid, s]: local_[size_t(reactor::engine().cpu())]) s->check_client();
+}
+
+void Server::drop_unused_plans() noexcept
+{
+    plan_budget_->tick(uint32_t(std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - started_).count()));
+    if (!plan_budget_->pressed()) return;
+    for (auto& [pid, s]: local_[size_t(reactor::engine().cpu())]) s->drop_unused_plans();
 }
 
 void Server::tick_epoch() noexcept

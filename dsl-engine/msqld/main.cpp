@@ -145,6 +145,13 @@ int serve()
     else {
         so.cache_budget = uint64_t(mib) << 20;
     }
+    if (const int64_t mib = opts["plan-cache-budget"].as<int64_t>(); mib < 0 || mib > (int64_t(1) << 30)) {
+        std::cerr << "msqld: --plan-cache-budget is MiB from 0 (no plan kept) to 1073741824 (1 PiB), not " << mib << "\n";
+        return 2;
+    }
+    else {
+        so.plan_cache_budget = uint64_t(mib) << 20;
+    }
     so.lock_timeout = std::chrono::milliseconds(opts["lock-timeout"].as<int64_t>());
     so.superuser = opts["superuser"].as<std::string>();
     so.superuser_for_unknown = opts.count("superuser-for-unknown") > 0;
@@ -367,7 +374,10 @@ int serve()
                     while (!workers_stop.load()) {
                         fibers::this_fiber::sleep_for(std::chrono::milliseconds(100));
                         server.tick_epoch();
-                        if (++n % 10 == 0) sql::Database::release_thread_reads();
+                        if (++n % 10 == 0) {
+                            sql::Database::release_thread_reads();
+                            server.drop_unused_plans();
+                        }
                         check_clients_if_due(server, checked);
                     }
                     sql::Database::close_thread_reads();
@@ -391,6 +401,7 @@ int serve()
         if (reload_signal_pending()) (void)server.reload_hba();
         if (std::chrono::steady_clock::now() - last >= std::chrono::seconds(1)) {
             server.tick();
+            server.drop_unused_plans();
             last = std::chrono::steady_clock::now();
         }
     }
@@ -494,6 +505,8 @@ int main(int argc, char** argv)
          "ms between looks whether the clients of running statements are still there (one gone: its statement cancelled); 0: never")
         ("cache-budget", boost::program_options::value<int64_t>()->default_value(0),
          "MiB the databases' caches share, divided by their reads from the device; 0: one database's caches (256 MiB, 512 MiB a domain, 32 MiB a thread)")
+        ("plan-cache-budget", boost::program_options::value<int64_t>()->default_value(64),
+         "MiB the sessions' kept plans share (a statement repeated is not parsed and bound again); 0: none kept")
         ("rebalance", boost::program_options::value<bool>()->default_value(false),
          "a busy thread's sessions run their reads on the idlest thread (their sockets stay; a hop a message: measured slower for point reads)")
         ("max-connections", boost::program_options::value<int>()->default_value(100),

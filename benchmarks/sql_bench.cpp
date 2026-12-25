@@ -487,14 +487,17 @@ int main(int argc, char** argv)
         {"prepare-ddl", ddl},
     };
     constexpr int PREPARES = 1000;
-    // The bytes a session's kept plan of each text holds (malloc's, over 32 texts).
+    // The bytes a session's kept plan of each text holds (malloc's, over 32 texts), and
+    // those a PlanBudget counts.
     if (only == "plan-memory") {
         for (const auto& [name, sql]: prepares) {
             Database s = db->session();
+            auto budget = std::make_shared<PlanBudget>(uint64_t(1) << 30);
+            s.set_plan_budget(budget);
             q_run_prepare(s, sql, 1);
             const size_t before = mallinfo2().uordblks;
             for (int i = 0; i < 32; i++) q_run_prepare(s, sql + std::string(size_t(i + 1), ' '), 3);
-            fmt::print("{:<16} {:8} bytes\n", name, (mallinfo2().uordblks - before) / 32);
+            fmt::print("{:<16} {:8} bytes, {:8} counted\n", name, (mallinfo2().uordblks - before) / 32, budget->used() / 32);
         }
         return 0;
     }

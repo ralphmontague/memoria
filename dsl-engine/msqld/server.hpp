@@ -71,6 +71,8 @@ struct ServerOptions {
     // docs/msqld-cache-budget-design.md: the bytes the OLTP stores' caches
     // share; 0: one store's caches now (MEMORIA_SWMR_CACHE_BOUND and kin).
     uint64_t cache_budget{0};
+    // The bytes the sessions' kept plans share (docs/sql-plan-cache-design.md, M); 0: none kept.
+    uint64_t plan_cache_budget{uint64_t(64) << 20};
     // P-R2: how often a thread looks whether the clients of its sessions
     // running a statement are still there (PostgreSQL's
     // client_connection_check_interval); one gone: the statement cancelled
@@ -150,6 +152,9 @@ public:
     // The calling thread's sessions running a statement whose clients are
     // gone: their statements cancelled (Options::client_check).
     void check_clients() noexcept;
+    // Once a second, on each thread: while the plans' budget is short of room, its idle
+    // sessions' unused ones given up (docs/sql-plan-cache-design.md, M).
+    void drop_unused_plans() noexcept;
     std::chrono::milliseconds client_check() const noexcept { return options_.client_check; }
     std::vector<sql::Database::WorkerRow> worker_rows() const;
     // The main thread's (the domains', the first database's home).
@@ -229,6 +234,8 @@ private:
     std::vector<std::shared_ptr<Hosted>> hosts() const;
 
     ServerOptions options_;
+    const std::shared_ptr<sql::PlanBudget> plan_budget_ = std::make_shared<sql::PlanBudget>(options_.plan_cache_budget);
+    const std::chrono::steady_clock::time_point started_ = std::chrono::steady_clock::now();
     const int main_;
     const int cpus_;
     // The databases by name (D4); `single_`: the one of --db or memory.

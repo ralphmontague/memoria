@@ -1,6 +1,6 @@
 # SQL: the cost of a prepare after L4
 
-Status: built 2026-12-25 (C1, C2, K; D dropped, by its profile). The order is the user's
+Status: built 2026-12-25 (C1, C2, K, then P and M; D dropped, by its profile). The order is the user's
 ("everything to L4, optimise later", then the plan below): C1 and C2 first, K and D after,
 each measured on its own.
 
@@ -113,8 +113,7 @@ it never was.
 **Memory** (`sql_bench 1000 plan-memory`, malloc's bytes a text): point 8 KiB, view 14, join3
 20, an INSERT or an UPDATE 1. A session that repeats 32 SELECTs like these holds 0.25 to 0.6
 MiB, twice that at most when each has its second plan. An idle session of msqld is 46 KiB
-(docs/msqld-cache-budget-design.md), so a server of thousands of sessions may want a budget
-for them all; there is none yet.
+(docs/msqld-cache-budget-design.md); a server bounds its sessions' plans together (M, below).
 
 **A DML's bind is not kept**, and need not be: in the repeated UPDATE above, profiled through
 msqld, `Binder::bind_over_table` is 3.4 % of the instructions. A third of them are the table
@@ -183,3 +182,78 @@ cost of L4 worth removing by keeping it in the handle. The profile says otherwis
 `get_type()` is 1.2 % of a point SELECT's cold prepare and 1.5 % of a view's, `get_kind()`
 0.4 and 0.5 %. Handles of one node are many, and a type set through one would have to reach the
 others. A percent does not pay for that.
+
+## P: the parse
+
+38 000 instructions for `SELECT s FROM a WHERE id = $1`, 29 % of its cold prepare
+(2026-12-25, after K; perf with call stacks on `prepare-point`), by what they do:
+
+| | |
+|---|---|
+| the grammar's rules (generated) | 32 % |
+| the tree's reader (`Lower`) | 23 % |
+| L2 written | 12 % |
+| Writ: documents, their pool, maps, strings | 11 % |
+| `check_nesting`, `blank_nested_comments` | 6 % |
+| malloc and free | 5 % |
+| the lexer | 4 % |
+| the rest | 7 % |
+
+No function has more than 6 % of it. The lexer is a DFA with its tokens kept, a rule's
+alternatives are chosen by the next token, so what is left in the rules is their number:
+twelve levels of precedence an operand, sixty kinds of statement. Two trees are made, the
+grammar's and L2; to make L2 at once is another generator, not an optimisation.
+
+So one thing is done here: `check_nesting` takes 45 instructions a byte, as it asks libc for
+each byte's class and compares each word with twenty others. The word goes into a number and
+the classes of bytes into a table. A repeated text pays for none of this (C2). Compared with
+the version before on 483 000 texts (the repository's SQL, pieces of it, random words, 11 916
+of them too deep): the same depths.
+
+M instructions for 1000 cold prepares:
+
+| probe | before | after | |
+|---|---|---|---|
+| point | 132.44 | 129.92 | -1.9 % |
+| join3 | 521.99 | 514.72 | -1.4 % |
+| view | 250.29 | 246.47 | -1.5 % |
+| insert (its parse alone) | 38.09 | 36.52 | -4.1 % |
+| update (its parse alone) | 61.74 | 59.56 | -3.5 % |
+
+## M: one budget for the plans of a server's sessions (built, 2026-12-25)
+
+A session's plans take up to 0.6 MiB, twice that with second plans, and nothing bounded their
+sum: 1000 sessions of msqld could hold a gigabyte.
+
+`PlanBudget` is a limit in bytes and what is taken of it, two atomics; every session's
+`PlanCache` of a server has the same one. An embedded `Database` has none, and keeps the
+bound of 32 texts alone.
+
+- **What is counted**: an entry's text and parse, and each plan kept, by the nodes the
+  plan has and a constant for the structures around them. A plan given up while lent is its
+  statement's from then on and is not counted.
+- **A plan is kept when its bytes can be taken.** When they cannot, the session gives up its
+  own texts, the least recently used first, and takes again. When it has none left the
+  statement runs as an uncached one does, and the budget is marked `pressed`.
+- **Plans nobody asks for go to those who ask.** A session cannot touch another's cache, which
+  is its thread's. So each thread of msqld, once a second and only when the budget is pressed,
+  gives up the texts its idle sessions did not use for 10 seconds, each session's oldest first,
+  until an eighth of the budget is free. The time is a number the tick writes, so a
+  statement reads no clock.
+- `msqld --plan-cache-budget MiB`, 64 by default; 0 keeps no plans.
+
+**Laws**:
+- **PC4**: what is taken is the sum of what the caches hold, and never more than the limit; it
+  is 0 when the sessions are gone.
+- **PC5**: a statement's result does not depend on the budget (PC1 and PC2 with a budget of a
+  few plans).
+- **PC6**: under pressure, a session that asks gets a place within a tick after others have
+  been idle for 10 seconds.
+- An entry's estimate is within a factor of two of malloc's bytes. Measured (`sql_bench 1000
+  plan-memory`, bytes a text, malloc's and counted): point 7 799 and 7 182, join3 19 380 and
+  16 854, view 13 444 and 12 466, an INSERT 1 074 and 648, an UPDATE 1 083 and 669.
+
+Seen through msqld with a budget of 1 MiB: eight sessions fill it with 32 texts each and go
+idle, a ninth repeats a join. For the first seconds a query costs it 234 000 instructions, its
+plan made each time; once the others had been idle for 10 seconds, 110 000, as with a budget
+of 64 MiB from the start.

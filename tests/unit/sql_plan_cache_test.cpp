@@ -22,7 +22,10 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <format>
+#include <random>
 #include <string>
+#include <vector>
 
 using namespace memoria;
 using namespace memoria::sql;
@@ -255,4 +258,93 @@ TEST_CASE("sql plan cache: a script's statement, its places and its parameters",
         CHECK(sqlstate(st.error()) == "42703");
         CHECK(sql_position(st.error()) == 8);
     }
+}
+
+// M (docs/sql-plan-cache-design.md): a budget several sessions share.
+TEST_CASE("sql plan cache: PC4 and PC5, a budget bounds the sessions' plans and changes no result", "[sql][plan-cache]")
+{
+    auto db = Database::open();
+    REQUIRE(db);
+    exec(*db, "CREATE TABLE t(k int PRIMARY KEY, s text); INSERT INTO t VALUES (1, 'a'), (2, 'b'), (3, 'c')");
+    auto budget = std::make_shared<PlanBudget>(64 << 10);
+    db->set_plan_budget(budget);
+    {
+        std::vector<Database> sessions;
+        for (int i = 0; i < 4; i++) sessions.push_back(db->session());
+        std::mt19937 rng(3);
+        for (int i = 0; i < 1500; i++) {
+            auto& s = sessions[rng() % sessions.size()];
+            const int k = int(rng() % 12);
+            const std::string want = std::format("{}|x{}\n", 1 + k % 3, k);
+            CHECK(run(s, std::format("SELECT k, 'x{}' FROM t WHERE k = {}", k, 1 + k % 3)) == want);
+            REQUIRE(budget->used() <= budget->limit());
+        }
+        CHECK(budget->used() > 0);
+        // A text of the session's own makes room for the next.
+        warm(sessions[0], "SELECT count(*) FROM t");
+        warm(sessions[0], "SELECT max(k) FROM t");
+        // Held while its plan is given up: the statement goes on.
+        auto st = sessions[1].prepare("SELECT k FROM t ORDER BY k");
+        for (int i = 0; i < 3; i++) st = sessions[1].prepare("SELECT k FROM t ORDER BY k");
+        REQUIRE(st);
+        for (int i = 0; i < 30; i++) {
+            for (int j = 0; j < 3; j++) run(sessions[1], std::format("SELECT s, {} FROM t", i));
+        }
+        auto row = st->step();
+        REQUIRE((row && *row));
+        CHECK(format(st->column(0)) == "1");
+    }
+    CHECK(budget->used() == 0);
+
+    // A plan larger than the whole budget costs the session none of its others.
+    auto small = db->session();
+    small.set_plan_budget(std::make_shared<PlanBudget>(12 << 10));
+    warm(small, "SELECT 7");
+    std::string big = "SELECT 0";
+    for (int i = 0; i < 200; i++) big += std::format(", k + {}", i);
+    big += " FROM t";
+    for (int i = 0; i < 4; i++) run(small, big);
+    const uint64_t lent = small.plans_reused();
+    run(small, "SELECT 7");
+    CHECK(small.plans_reused() == lent + 1);
+
+    // None kept.
+    auto none = db->session();
+    none.set_plan_budget(std::make_shared<PlanBudget>(0));
+    for (int i = 0; i < 4; i++) CHECK(run(none, "SELECT 7") == "7\n");
+    CHECK(none.plans_reused() == 0);
+}
+
+TEST_CASE("sql plan cache: PC6, plans unused for a while make room under pressure", "[sql][plan-cache]")
+{
+    auto db = Database::open();
+    REQUIRE(db);
+    exec(*db, "CREATE TABLE t(k int PRIMARY KEY, s text); INSERT INTO t VALUES (1, 'a')");
+    auto budget = std::make_shared<PlanBudget>(48 << 10);
+    budget->tick(100);
+    db->set_plan_budget(budget);
+    auto a = db->session(), b = db->session();
+    for (int i = 0; i < 20; i++) {
+        for (int j = 0; j < 3; j++) run(a, std::format("SELECT s, {} FROM t", i));
+    }
+    const uint64_t full = budget->used();
+    CHECK(full > budget->limit() / 2);
+
+    // Not pressed: nothing goes, however old.
+    budget->tick(200);
+    a.drop_unused_plans();
+    CHECK(budget->used() == full);
+
+    // b finds no room and has nothing to give; a's plans are recent, then old.
+    run(a, "SELECT s, 19 FROM t");
+    for (int i = 0; i < 8; i++) {
+        for (int j = 0; j < 3; j++) run(b, std::format("SELECT k, s, {} FROM t WHERE k >= 0 ORDER BY s, k", i));
+    }
+    CHECK(budget->pressed());
+    budget->tick(201);
+    a.drop_unused_plans();
+    CHECK(budget->used() < full);
+    CHECK(budget->used() <= budget->limit() - budget->limit() / 8);
+    CHECK_FALSE(budget->pressed());
+    warm(b, "SELECT k FROM t WHERE k = 1");
 }

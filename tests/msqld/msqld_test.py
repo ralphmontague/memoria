@@ -3527,6 +3527,35 @@ def cache_budget(data):
         s.stop()
 
 
+def plan_cache_budget(db):
+    """docs/sql-plan-cache-design.md (M): the sessions' kept plans share --plan-cache-budget.
+    PC5: the rows are the same with room for few plans or none, beside the server's ticks
+    that drop the idle sessions' and DDL between the uses."""
+    for mib in ("1", "0"):
+        s = Server("--db", db, "--plan-cache-budget", mib)
+        try:
+            cs = [Client(s.port) for _ in range(8)]
+            cs[0].query("DROP TABLE IF EXISTS pb")
+            cs[0].query("CREATE TABLE pb(k int PRIMARY KEY, s text)")
+            cs[0].query("INSERT INTO pb SELECT g, 's' || g FROM generate_series(1, 50) g")
+            deadline, n = time.time() + 3, 0
+            while time.time() < deadline:
+                c, q = cs[n * 7 % 8], n // 24 % 40
+                res, err = c.query("SELECT a.s, b.k, %d FROM pb a JOIN pb b ON a.k = b.k WHERE a.k = %d ORDER BY a.s" % (q, q + 1))
+                check(err is None and [list(r) for r in rows_of(res)] == [["s%d" % (q + 1), str(q + 1), str(q)]],
+                      "--plan-cache-budget %s: query %d: %s %s" % (mib, q, err, res))
+                n += 1
+                if n % 500 == 0:
+                    cs[1].query("ALTER TABLE pb ADD COLUMN c%d int" % n)
+            for c in cs:
+                c.terminate()
+        finally:
+            s.stop()
+    for bad in ("-1", "1073741825"):
+        p = subprocess.run([MSQLD, "--db", db, "--plan-cache-budget", bad, "--superuser-for-unknown", "--listen", "127.0.0.1:0"], capture_output=True, text=True, timeout=30)
+        check(p.returncode == 2 and "--plan-cache-budget is MiB from 0" in p.stderr, "--plan-cache-budget %s refused: %s %r" % (bad, p.returncode, p.stderr))
+
+
 def streaming(server):
     """docs/sql-streaming-results.md: a query's rows go to the client as the
     plan makes them. A client that does not read holds its query on the
@@ -3757,6 +3786,7 @@ def main():
     review_a13(os.path.join(WORK, "data-a13m"), ["--store", "memory"])
     review_a14(os.path.join(WORK, "data-a14"))
     cache_budget(os.path.join(WORK, "data-cb"))
+    plan_cache_budget(os.path.join(WORK, "pb.db"))
 
     # SCRAM and TLS: a password file and a self-signed certificate.
     verifier = subprocess.run([MSQLD, "--make-verifier"], input="pencil\n", capture_output=True, text=True).stdout.strip()

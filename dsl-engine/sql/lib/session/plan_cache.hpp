@@ -18,6 +18,7 @@
 
 #include "session.hpp"
 
+#include <memoria/sql/plan_budget.hpp>
 #include <memoria/sql/statement.hpp>
 
 #include <array>
@@ -47,6 +48,10 @@ public:
     // while the next Parse of the same text prepares another.
     static constexpr size_t Plans = 2;
 
+    PlanCache() = default;
+    ~PlanCache();
+    PlanCache(const PlanCache&) = delete;
+
     // parse_sql, the parse kept for a text seen twice.
     Expected<std::vector<StmtP>> parse(std::string_view text);
 
@@ -62,7 +67,16 @@ public:
     // At most `texts` kept, 0: none.
     void limit(size_t texts);
 
+    // M: what is kept from now on is taken of `b`, shared with other sessions; null: no
+    // bound but the texts'. What was kept goes.
+    void budget(std::shared_ptr<PlanBudget> b);
+    const std::shared_ptr<PlanBudget>& budget() const noexcept { return budget_; }
+    // The texts not used for PlanBudget::Unused seconds given up while the budget is
+    // pressed, the oldest first (a server's tick, on the session's thread).
+    void drop_unused();
+
     size_t texts() const noexcept { return by_text_.size(); }
+    uint64_t held() const noexcept { return held_; }   // the bytes taken, 0 with no budget
     uint64_t lent() const noexcept { return lent_; }   // the plans take() gave
 
     // PC1's law (the tests'): a plan take() is about to give and one bound afresh.
@@ -73,22 +87,35 @@ private:
         std::shared_ptr<Prepared> p;   // null: none, or given up (its holder ends it)
         uint64_t version{};            // the catalog's it was bound at
         bool lent{};
+        uint64_t bytes{};              // taken of the budget
     };
     struct Entry {
         std::string text;
         StmtP stmt;
         std::array<std::shared_ptr<Plan>, Plans> plans;
         uint64_t used{};
+        uint64_t bytes{};   // taken of the budget, its plans' apart
+        uint32_t at{};      // the budget's time of its last use
     };
     using EntryP = std::shared_ptr<Entry>;
 
     std::shared_ptr<Prepared> lend(std::shared_ptr<Plan> x);
-    static void give_up(Entry& e);
+    bool enabled() const noexcept { return limit_ != 0 && (!budget_ || budget_->limit() != 0); }
+    void touch(Entry& e);
+    // `n` bytes of the budget, for which texts other than `keep` are dropped when needed.
+    bool charge(uint64_t n, const Entry* keep);
+    void refund(uint64_t& bytes);
+    void give_up(std::shared_ptr<Plan>& x);
+    void give_up(Entry& e);
+    EntryP oldest(const Entry* keep) const;
+    void drop(EntryP e);
     void same_settings(const Settings& settings);
     void make_room();
 
     size_t limit_{Texts};
     uint64_t clock_{}, lent_{};
+    std::shared_ptr<PlanBudget> budget_;
+    uint64_t held_{};
     std::unordered_map<std::string_view, EntryP> by_text_;   // the keys are the entries' texts
     std::unordered_map<const Stmt*, EntryP> by_stmt_;
     Settings settings_;   // those every kept plan was bound under

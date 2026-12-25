@@ -26,6 +26,7 @@
 
 #pragma once
 
+#include <memoria/sql/plan_budget.hpp>
 #include <memoria/sql/errors.hpp>
 #include <memoria/sql/statement_types.hpp>
 #include <memoria/sql/value.hpp>
@@ -260,6 +261,12 @@ public:
     // The session keeps the parse and the plan of at most `texts` statements it saw twice
     // (32 when not set; 0: none).
     void set_plan_cache(size_t texts);
+    // The bytes of its kept plans taken of `b`, as those of the sessions made from it after
+    // (docs/sql-plan-cache-design.md, M); null: not bounded.
+    void set_plan_budget(std::shared_ptr<PlanBudget> b);
+    // Its plans not used for a while given up when the budget is short of room: a server's
+    // call, once a second, on the session's thread while no statement of it runs.
+    void drop_unused_plans();
     // The statements that ran a kept plan.
     uint64_t plans_reused() const noexcept;
 

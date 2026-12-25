@@ -79,13 +79,158 @@ void end_run(Prepared& p)
     p.shape_names.clear();
 }
 
+// The bytes of a plan, about (docs/sql-plan-cache-design.md, M: within a factor of two of
+// malloc's): its nodes and their vectors, each once; strings of a few bytes and a node's
+// seldom parts are not counted.
+class PlanBytes {
+public:
+    size_t of(const PlanP& p)
+    {
+        add(p);
+        return bytes_;
+    }
+
+private:
+    static constexpr size_t Block = 32;   // an allocation's header, a shared_ptr's counts
+    size_t bytes_{};
+    std::unordered_set<const void*> seen_;
+
+    template <class T> void vec(const std::vector<T>& v)
+    {
+        if (v.capacity()) bytes_ += v.capacity() * sizeof(T) + 16;
+    }
+    void vec(const std::vector<bool>& v) { bytes_ += v.capacity() ? v.capacity() / 8 + 16 : 0; }
+    void add(const std::vector<BExprP>& v)
+    {
+        vec(v);
+        for (const auto& e: v) add(e);
+    }
+    void add(const BExprP& e)
+    {
+        if (!e || !seen_.insert(e.get()).second) return;
+        bytes_ += sizeof(BExpr) + Block;
+        add(e->args);
+        add(e->items);
+        add(e->else_);
+        add(e->lhs);
+        add(e->sub);
+    }
+    void add(const PlanP& p)
+    {
+        if (!p || !seen_.insert(p.get()).second) return;
+        bytes_ += sizeof(Plan) + Block;
+        vec(p->types);
+        vec(p->names);
+        vec(p->origins);
+        vec(p->rows);
+        vec(p->aggs);
+        vec(p->wins);
+        vec(p->srfs);
+        for (const auto* v: {&p->exprs, &p->exprs2, &p->in_items}) add(*v);
+        for (const auto& r: p->rows) add(r);
+        for (const auto* e: {&p->pred, &p->limit, &p->offset, &p->lo, &p->hi}) add(*e);
+        for (const auto& a: p->aggs) {
+            for (const auto* e: {&a.arg, &a.arg2, &a.filter, &a.raw, &a.raw2}) add(*e);
+            for (const auto* v: {&a.order, &a.witnesses, &a.direct}) add(*v);
+        }
+        for (const auto& w: p->wins) {
+            for (const auto* v: {&w.args, &w.partition, &w.order}) add(*v);
+        }
+        for (const auto& s: p->srfs) add(s.args);
+        add(p->in);
+        add(p->in2);
+    }
+};
+
+size_t bytes_of(const Prepared& p)
+{
+    return sizeof(Prepared) + 64 + p.text.size() + PlanBytes().of(p.plan);
+}
+
+// A text's: itself, its statement (the text again, its document's chunk), the maps' nodes.
+size_t bytes_of(std::string_view text)
+{
+    return 512 + 3 * text.size();
+}
+
 }   // namespace
+
+PlanCache::~PlanCache()
+{
+    for (auto& [s, e]: by_stmt_) give_up(*e);
+    refund(held_);
+}
+
+void PlanCache::budget(std::shared_ptr<PlanBudget> b)
+{
+    while (auto e = oldest(nullptr)) drop(std::move(e));
+    budget_ = std::move(b);
+}
+
+void PlanCache::touch(Entry& e)
+{
+    e.used = ++clock_;
+    if (budget_) e.at = budget_->now();
+}
+
+bool PlanCache::charge(uint64_t n, const Entry* keep)
+{
+    if (!budget_) return true;
+    if (n > budget_->limit()) return false;   // never: nothing is dropped for it
+    while (!budget_->take(n)) {
+        budget_->press();
+        auto e = oldest(keep);
+        if (!e) return false;
+        drop(std::move(e));
+    }
+    held_ += n;
+    return true;
+}
+
+// `bytes` back to the budget, once.
+void PlanCache::refund(uint64_t& bytes)
+{
+    const uint64_t n = std::exchange(bytes, 0);
+    if (n == 0 || !budget_) return;
+    if (&bytes != &held_) held_ -= n;
+    budget_->give(n);
+}
+
+PlanCache::EntryP PlanCache::oldest(const Entry* keep) const
+{
+    EntryP r;
+    for (const auto& [t, e]: by_text_) {
+        if (e.get() != keep && (!r || e->used < r->used)) r = e;
+    }
+    return r;
+}
+
+void PlanCache::drop(EntryP e)
+{
+    by_text_.erase(e->text);
+    by_stmt_.erase(e->stmt.get());
+    give_up(*e);
+    refund(e->bytes);
+}
+
+void PlanCache::drop_unused()
+{
+    if (!budget_ || !budget_->pressed()) return;
+    const uint32_t now = budget_->now();
+    while (budget_->pressed()) {
+        auto e = oldest(nullptr);
+        if (!e || now - e->at < PlanBudget::Unused) return;
+        // One in use for so long (a cursor's, an open portal's): it and what is newer stay.
+        if (std::ranges::any_of(e->plans, [](const auto& x) { return x && x->lent; })) return;
+        drop(std::move(e));
+    }
+}
 
 Expected<std::vector<StmtP>> PlanCache::parse(std::string_view text)
 {
-    if (limit_ == 0 || text.size() > MaxText) return parse_sql(text);
+    if (!enabled() || text.size() > MaxText) return parse_sql(text);
     if (auto it = by_text_.find(text); it != by_text_.end()) {
-        it->second->used = ++clock_;
+        touch(*it->second);
         return std::vector<StmtP>{it->second->stmt};
     }
     LOGOS_TRY(auto stmts, parse_sql(text));
@@ -96,10 +241,13 @@ Expected<std::vector<StmtP>> PlanCache::parse(std::string_view text)
         return stmts;
     }
     make_room();
+    const uint64_t bytes = budget_ ? bytes_of(text) : 0;
+    if (!charge(bytes, nullptr)) return stmts;
     auto e = std::make_shared<Entry>();
     e->text = text;
     e->stmt = stmts[0];
-    e->used = ++clock_;
+    e->bytes = bytes;
+    touch(*e);
     by_stmt_.emplace(e->stmt.get(), e);
     by_text_.emplace(e->text, e);
     return stmts;
@@ -130,8 +278,11 @@ std::shared_ptr<Prepared> PlanCache::keep(std::shared_ptr<Prepared> p, const Set
     auto at = std::ranges::find(plans, nullptr);
     if (at == plans.end()) at = std::ranges::find_if(plans, [](const auto& x) { return !x->lent; });
     if (at == plans.end()) return p;
+    give_up(*at);
+    const uint64_t bytes = budget_ ? bytes_of(*p) : 0;
+    if (!charge(bytes, it->second.get())) return p;
     const uint64_t version = p->version;
-    *at = std::make_shared<Plan>(std::move(p), version);
+    *at = std::make_shared<Plan>(std::move(p), version, false, bytes);
     return lend(*at);
 }
 
@@ -150,12 +301,18 @@ std::shared_ptr<Prepared> PlanCache::lend(std::shared_ptr<Plan> x)
     }};
 }
 
+// A plan lent is its statement's from here on, and not the budget's.
+void PlanCache::give_up(std::shared_ptr<Plan>& x)
+{
+    if (!x) return;
+    refund(x->bytes);
+    x->p.reset();
+    x.reset();
+}
+
 void PlanCache::give_up(Entry& e)
 {
-    for (auto& x: e.plans) {
-        if (x) x->p.reset();
-        x.reset();
-    }
+    for (auto& x: e.plans) give_up(x);
 }
 
 // Every kept plan is one of `settings`: those of others go.
@@ -168,13 +325,7 @@ void PlanCache::same_settings(const Settings& settings)
 
 void PlanCache::make_room()
 {
-    while (!by_text_.empty() && by_text_.size() >= limit_) {
-        const auto it = std::ranges::min_element(by_text_, {}, [](const auto& x) { return x.second->used; });
-        const EntryP e = it->second;   // its text is the key
-        by_text_.erase(it);
-        by_stmt_.erase(e->stmt.get());
-        give_up(*e);
-    }
+    while (!by_text_.empty() && by_text_.size() >= limit_) drop(oldest(nullptr));
 }
 
 void PlanCache::limit(size_t texts)
