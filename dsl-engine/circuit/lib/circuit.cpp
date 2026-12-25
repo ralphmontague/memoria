@@ -83,6 +83,8 @@ struct Circuit::Impl {
         size_t order;                   // the relation's, that begins with them
         Arrangement waiting;
         Rows held;                      // tokens of this step, till the relation is complete
+        std::vector<size_t> patterns;
+        bool constants{};               // some of them have: there is another way than by the key
         NodePtr facts, tokens;          // the joins of changed facts and of changed tokens
     };
 
@@ -113,25 +115,37 @@ struct Circuit::Impl {
 
     struct Pat {
         Pat(const Pattern& p, Pool& pool):
-            is(p), held(pool, 2 + p.width), new_edges(pool, 2 + p.consts), new_kids(pool, 1), passing(pool, 2 + p.width)
+            is(p), held(pool, 2 + p.width), new_edges(pool, 2 + p.edge_consts()), new_kids(pool, 1),
+            passing(pool, 2 + p.width)
         {}
 
         Pattern is;
         size_t reading{}, order{};
         uint64_t edges{};
         Places wait;                    // of (pattern, b, values), a waiting row's columns
+        Places place;                   // of each value, among the key and the others of a waiting row
         Rows held;                      // without a key: (pattern, b, values)
         Rows new_edges;                 // b, constants, b'
         std::map<uint64_t, uint64_t> kids;   // b: its edges of this pattern
         Rows new_kids;                  // b
         NodePtr to_wait, kid_tokens, kid_wait;
         NodePtr met, met_net;           // what a join by the key gave: to (pattern, b, constants, values)
-        NodePtr facts, facts_net, facts_tokens, held_net, held_facts, held_out;       // without a key
-        NodePtr edge_tokens, edge_facts, edge_out;                                    // an edge that comes or goes
-        NodePtr token_net, token_out;   // a test, a let, a head
-        std::optional<Function> function;               // in place of token_out, where words do not do
+        NodePtr facts, facts_net, facts_tokens;         // without a key
+        NodePtr edge_tokens, edge_facts, edge_out;      // an edge that comes or goes
+        NodePtr token_net;
         Rows passing;                   // an absence's tokens (pattern, b, values): on, unless a fact is there
         NodePtr pass_net, pass_edges;
+
+        // By the constants (section 4, "The other way round"); made when first taken.
+        bool by_consts{};               // its edges are in net_by_consts
+        std::optional<size_t> exact;    // the relation's order that begins with key and constants
+        NodePtr exact_facts, exact_out, held_net;       // tokens and edges to the facts
+        NodePtr far, far_waiting, far_net, far_tokens;  // facts to the edges
+
+        // What it computes with (b', values, other constants): a node, or a function where
+        // words do not do; neither if there is nothing.
+        NodePtr code;
+        std::optional<Function> function;
     };
 
     struct Edge {
@@ -139,7 +153,7 @@ struct Circuit::Impl {
         uint64_t rules;
     };
 
-    explicit Impl(std::vector<Relation> relations): run(pool)
+    Impl(std::vector<Relation> relations, const Options& o): options(o), run(pool)
     {
         for (auto& r: relations) {
             add_relation(std::move(r));
@@ -169,6 +183,7 @@ struct Circuit::Impl {
         return std::move(*a);
     }
 
+    Options options;
     Pool pool;
     Runner run;
     World world;
@@ -190,7 +205,8 @@ struct Circuit::Impl {
     std::vector<Arrangement> tokens_;               // by width: b, values
     std::vector<Rows> new_tokens;                   // changes not yet taken
     std::vector<NodePtr> token_kids;
-    std::vector<Arrangement> net_, net_by_consts_;  // by the constants: (pattern, b, c.., b'), (pattern, c.., b, b')
+    std::vector<Arrangement> net_, net_by_consts_;  // by the constants: (pattern, b, c.., b'), and
+                                                    // (pattern, column constants, b, b', the others)
     std::optional<Arrangement> kids_;               // b, pattern
 
     std::set<std::pair<size_t, size_t>> queue;      // (rank, relation)
@@ -263,34 +279,35 @@ struct Circuit::Impl {
         if (!fresh) {
             return it->second;
         }
-        const size_t id = patterns.size(), w = p.width, m = p.consts;
+        const size_t id = patterns.size(), w = p.width, m = p.consts, t_ = p.others;
         patterns.push_back(std::make_unique<Pat>(p, pool));
         Pat& t = *patterns.back();
+        if (!p.code.empty() || !p.computed.empty() || p.keep || p.kind == Pattern::head) {
+            const size_t values = p.values(), columns = 1 + values + (p.kind == Pattern::head ? m : 0) + t_;
+            Places out = range(0, 1 + values);
+            add(out, p.computed);
+            std::vector<Call> code = p.code;
+            auto keep = p.keep;
+            if (p.kind == Pattern::head) {
+                // From the net: b', the values, the columns' constants, the others.
+                const auto place = [&](uint32_t r) { return r > values ? r + uint32_t(m) : r; };
+                for (auto& c: code) {
+                    std::ranges::transform(c.args, c.args.begin(), place);
+                }
+                out.clear();
+                for (const auto& c: p.columns) {
+                    out.push_back(uint32_t(c.kind == Column::key ? 1 + c.at : c.kind == Column::constant ? 1 + values + c.at
+                                                                                                         : place(p.computed[c.at])));
+                }
+            }
+            if (const auto ops = as_select(code)) {
+                LOGOS_TRY_VOID(Runner::describe(t.code, flow::describe_select(columns, {}, *ops, keep, out)));
+            }
+            else {
+                t.function.emplace(columns, std::move(code), keep, std::move(out));
+            }
+        }
         if (!p.reads()) {
-            // From the net: b', the values, the constants.
-            const size_t columns = 1 + w + m;
-            if (p.kind != Pattern::head) {
-                Places out = range(0, 1 + w);
-                std::optional<uint32_t> keep;
-                if (p.kind == Pattern::let) {
-                    out.push_back(p.result);
-                }
-                else {
-                    keep = p.result;
-                }
-                if (const auto ops = as_select(p.code)) {
-                    LOGOS_TRY_VOID(Runner::describe(t.token_out, flow::describe_select(columns, {}, *ops, keep, out)));
-                }
-                else {
-                    t.function.emplace(columns, p.code, keep, std::move(out));
-                }
-                return id;
-            }
-            Places out;
-            for (const auto& c: p.columns) {
-                out.push_back(uint32_t(c.kind == Column::key ? 1 + c.at : 1 + w + c.at));
-            }
-            LOGOS_TRY_VOID(Runner::describe(t.token_out, flow::describe_select(columns, {}, {}, {}, out)));
             return id;
         }
 
@@ -346,18 +363,9 @@ struct Circuit::Impl {
             }
             const Word self[1] = {id};
             LOGOS_TRY_VOID(Runner::describe(t.facts, flow::describe_select(n, self, code, keep, out)));
-            // A token joined with the facts: b', values, the relation's columns after the constants.
-            Places where(n);
-            for (uint32_t i = 0; i < n; i++) {
-                const uint32_t c = r.orders[t.order].columns[i];
-                where[c] = uint32_t(1 + w + i - m);     // a constant's is not asked for
-            }
-            Equal same;
-            Places result = range(0, 1 + w);
-            fresh.clear();
-            fact_columns(where, same, fresh);
-            add(result, fresh);
-            LOGOS_TRY_VOID(Runner::describe(t.held_out, describe_equal(1 + w + n - m, same, result)));
+            t.by_consts = true;
+            t.exact = t.order;
+            LOGOS_TRY_VOID(describe_exact(t));
             return id;
         }
 
@@ -369,9 +377,11 @@ struct Circuit::Impl {
             }
         }
         if (t.reading == readings.size()) {
-            readings.push_back(Reading{p.relation, key, w, t.order, table(2 + w), Rows(pool, 2 + w), {}, {}});
+            readings.push_back(Reading{p.relation, key, w, t.order, table(2 + w), Rows(pool, 2 + w), {}, false, {}, {}});
             r.readings.push_back(t.reading);
         }
+        readings[t.reading].patterns.push_back(id);
+        readings[t.reading].constants = readings[t.reading].constants || m > 0;
         // The token's values: those of the key in the relation's order, then the others.
         std::vector<uint32_t> place(w, ~0u);            // of each value: among key and others
         for (size_t i = 0; i < k; i++) {
@@ -384,6 +394,7 @@ struct Circuit::Impl {
                 others.push_back(v);
             }
         }
+        t.place = place;
         for (uint32_t c: key) {
             t.wait.push_back(2 + p.columns[c].at);
         }
@@ -425,8 +436,8 @@ struct Circuit::Impl {
             LOGOS_TRY_VOID(Runner::describe(t.met, describe_equal(2 + w + n - k, equal, out)));
         }
         {
-            // An edge's: (b', values, constants, the relation's columns after the key).
-            Places where = places_of_facts(0, uint32_t(1 + w + m));
+            // An edge's: (b', values, constants, the others, the relation's columns after the key).
+            Places where = places_of_facts(0, uint32_t(1 + w + m + t_));
             for (size_t i = 0; i < k; i++) {
                 where[key[i]] = 1 + p.columns[key[i]].at;
             }
@@ -437,9 +448,48 @@ struct Circuit::Impl {
                 equal.emplace_back(uint32_t(1 + w + i), where[constant[i]]);
             }
             add(out, fresh);
-            LOGOS_TRY_VOID(Runner::describe(t.edge_out, describe_equal(1 + w + m + n - k, equal, out)));
+            add(out, range(1 + w + m, 1 + w + m + t_));
+            LOGOS_TRY_VOID(Runner::describe(t.edge_out, describe_equal(1 + w + m + t_ + n - k, equal, out)));
         }
         return id;
+    }
+
+    // The columns of the relation that the pattern has as `kind`, in the relation's order.
+    static Places columns_of(const Pattern& p, Column::Kind kind)
+    {
+        Places out;
+        for (uint32_t c = 0; c < p.columns.size(); c++) {
+            if (p.columns[c].kind == kind) {
+                out.push_back(c);
+            }
+        }
+        return out;
+    }
+
+    // What `exact` puts out: from (b', values, the other constants, the relation's columns after
+    // key and constants) to (b', values, new values, the other constants).
+    Expected<void> describe_exact(Pat& t)
+    {
+        const Pattern& p = t.is;
+        const Order& order = rels[p.relation].orders[*t.exact];
+        const size_t n = p.columns.size(), first = p.key_columns() + p.consts, w = p.width, others = p.others;
+        Places where(n);
+        for (uint32_t i = 0; i < n; i++) {
+            const uint32_t c = order.columns[i];
+            where[c] = p.columns[c].kind == Column::key ? 1 + p.columns[c].at : uint32_t(1 + w + others + i - first);
+        }
+        std::vector<std::pair<uint32_t, uint32_t>> equal;
+        Places out = range(0, 1 + w);
+        for (uint32_t c = 0; c < n; c++) {
+            if (p.columns[c].kind == Column::fresh) {
+                out.push_back(where[c]);
+            }
+            if (p.columns[c].kind == Column::same) {
+                equal.emplace_back(where[p.columns[c].at], where[c]);
+            }
+        }
+        add(out, range(1 + w, 1 + w + others));
+        return Runner::describe(t.exact_out, describe_equal(1 + w + others + n - first, equal, out));
     }
 
     // ---- Rules
@@ -733,15 +783,56 @@ struct Circuit::Impl {
         return {};
     }
 
-    // Where a fact is there, an absence's token is taken back.
-    static void sign(const Pat& p, Rows& tokens) noexcept
+    // Tokens and facts that met by the key: (pattern, b, key, others, the facts' other columns).
+    Expected<void> meet(Rows met)
     {
-        if (p.is.kind == Pattern::absent) {
-            tokens.negate();
-        }
+        LOGOS_TRY(auto sorted, run.sort(std::move(met)));
+        return each_pattern(sorted, [&](size_t id, const Rows& part) -> Expected<void> {
+            Pat& p = *patterns[id];
+            LOGOS_TRY(auto rows, run.select(p.met, part));
+            return by_net(p, std::move(rows));
+        });
     }
 
-    // The tokens of an absence whose relation is complete go on; `sign` takes some of them back.
+    // (pattern, b, constants, values, new values) by the net.
+    Expected<void> by_net(Pat& p, Rows rows)
+    {
+        const size_t m = p.is.consts, all = p.is.edge_consts(), values = p.is.values(), left = 2 + m + values;
+        LOGOS_TRY(auto s, run.sort(std::move(rows)));
+        Places out{uint32_t(left + 2 + all)};
+        add(out, range(2 + m, left));
+        add(out, range(left + 2 + m, left + 2 + all));
+        LOGOS_TRY(auto t, run.join(p.met_net, s, net(all), 2 + m, out));
+        return finish(p, std::move(t));
+    }
+
+    // (b', values, new values, the other constants): what the pattern computes, and where it goes.
+    Expected<void> finish(Pat& p, Rows rows)
+    {
+        if (rows.empty()) {
+            return {};
+        }
+        if (p.function) {
+            LOGOS_TRY(rows, p.function->run(rows, world, pool));
+        }
+        else if (p.code) {
+            LOGOS_TRY(rows, run.select(p.code, rows));
+        }
+        if (p.is.kind == Pattern::head) {
+            if (!rows.empty()) {
+                rels[p.is.relation].change.take(std::move(rows));
+                wake(p.is.relation);
+            }
+            return {};
+        }
+        if (p.is.kind == Pattern::absent) {
+            rows.negate();              // where a fact is there, the token is taken back
+        }
+        fresh_tokens(p.is.values_out()).take(std::move(rows));
+        return {};
+    }
+
+    // The tokens of an absence whose relation is complete go on; `finish` takes some back.
     Expected<void> pass(Pat& p)
     {
         if (p.passing.empty()) {
@@ -756,23 +847,49 @@ struct Circuit::Impl {
         return {};
     }
 
-    // Tokens and facts that met by the key: (pattern, b, key, others, the facts' other columns).
-    Expected<void> meet(Rows met)
+    // Whether the table has many rows of some key of these sorted ones: seldom, so asked first.
+    bool many_of(const Rows& rows, const Arrangement& table, size_t key) const noexcept
     {
-        LOGOS_TRY(auto sorted, run.sort(std::move(met)));
-        return each_pattern(sorted, [&](size_t id, const Rows& part) -> Expected<void> {
-            Pat& p = *patterns[id];
-            const size_t w = p.is.width, m = p.is.consts, to = w + p.is.fresh;
-            LOGOS_TRY(auto rows, run.select(p.met, part));
-            LOGOS_TRY(auto s, run.sort(std::move(rows)));
-            // (pattern, b, constants, values) with the net's (pattern, b, constants, b').
-            Places out{uint32_t(2 + m + to + 2 + m)};
-            add(out, range(2 + m, 2 + m + to));
-            LOGOS_TRY(auto t, run.join(p.met_net, s, net(m), 2 + m, out));
-            sign(p, t);
-            fresh_tokens(to).take(std::move(t));
-            return {};
-        });
+        if (table.rows() <= options.many) {
+            return false;
+        }
+        for (const auto& f: rows.frames()) {
+            const BatchView v = f.view();
+            for (size_t i = 0; i < v.rows(); i++) {
+                if ((i == 0 || !equal(v, i - 1, i, key)) && table.more(v, i, key, options.many)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    // Sorted rows by whether the table has many of their key.
+    Expected<std::pair<Rows, Rows>> split(const Rows& rows, const Arrangement& table, size_t key)
+    {
+        std::pair<Rows, Rows> out(Rows(pool, rows.columns()), Rows(pool, rows.columns()));
+        for (const auto& f: rows.frames()) {
+            const BatchView v = f.view();
+            for (size_t i = 0; i < v.rows();) {
+                size_t j = i + 1;
+                while (j < v.rows() && equal(v, i, j, key)) {
+                    j++;
+                }
+                LOGOS_TRY_VOID((table.more(v, i, key, options.many) ? out.second : out.first).append(v, i, j));
+                i = j;
+            }
+        }
+        return out;
+    }
+
+    static bool equal(BatchView v, size_t i, size_t j, size_t key) noexcept
+    {
+        for (size_t c = 0; c < key; c++) {
+            if (v.column(c)[i] != v.column(c)[j]) {
+                return false;
+            }
+        }
+        return true;
     }
 
     // The tokens held for a reading, its relation complete.
@@ -782,14 +899,69 @@ struct Circuit::Impl {
             return {};
         }
         LOGOS_TRY(auto held, run.sort(std::exchange(g.held, Rows(pool, 2 + g.width))));
+        LOGOS_TRY_VOID(add_to(g.waiting, held));
         const size_t k = g.key.size(), n = rels[g.relation].is.kinds.size();
+        Rows few(pool, 2 + g.width), many(pool, 2 + g.width);
+        if (const Arrangement& facts = rels[g.relation].orders[g.order].rows; g.constants && many_of(held, facts, k)) {
+            LOGOS_TRY(auto parts, split(held, facts, k));
+            few = std::move(parts.first);
+            many = std::move(parts.second);
+        }
+        else {
+            few = std::move(held);
+        }
+        if (!many.empty()) {
+            LOGOS_TRY_VOID(tokens_by_edges(g, many, few));
+            LOGOS_TRY(few, run.sort(std::move(few)));
+        }
         Places out{uint32_t(k), uint32_t(k + 1)};
         add(out, range(0, k));
         add(out, range(k + 2, 2 + g.width));
         add(out, range(2 + g.width + k, 2 + g.width + n));
-        LOGOS_TRY(auto met, run.join(g.tokens, held, rels[g.relation].orders[g.order].rows, k, out));
-        LOGOS_TRY_VOID(add_to(g.waiting, held));
+        LOGOS_TRY(auto met, run.join(g.tokens, few, rels[g.relation].orders[g.order].rows, k, out));
         return meet(std::move(met));
+    }
+
+    // Tokens (key, pattern, b, others) whose key has many facts: those with fewer edges go by the
+    // edges' constants, the others to `rest`.
+    Expected<void> tokens_by_edges(const Reading& g, const Rows& many, Rows& rest)
+    {
+        const size_t k = g.key.size(), w = g.width;
+        const Arrangement& facts = rels[g.relation].orders[g.order].rows;
+        std::map<size_t, Rows> far;             // by pattern: (pattern, b, values)
+        LOGOS_TRY(auto one, pool.take(2 + w));
+        one.frame().set_rows(1);
+        for (const auto& f: many.frames()) {
+            const BatchView v = f.view();
+            size_t of_key = 0;
+            for (size_t i = 0; i < v.rows(); i++) {
+                if (i == 0 || !equal(v, i - 1, i, k)) {
+                    of_key = facts.count(v, i, k);
+                }
+                const size_t id = size_t(v.column(k)[i]);
+                const Pat& p = *patterns[id];
+                std::vector<Word> row(2 + w);
+                row[0] = id;
+                row[1] = v.column(k + 1)[i];
+                for (size_t x = 0; x < w; x++) {
+                    row[2 + x] = v.column(p.place[x] < k ? p.place[x] : p.place[x] + 2)[i];
+                }
+                for (size_t c = 0; c < 2; c++) {
+                    one.frame().column(c)[0] = row[c];
+                }
+                if (p.is.consts == 0 || net(p.is.edge_consts()).count(one.view(), 0, 2) >= of_key) {
+                    LOGOS_TRY_VOID(rest.append(v, i, i + 1));
+                    continue;
+                }
+                LOGOS_TRY_VOID(far.try_emplace(id, pool, 2 + w).first->second.append(row, v.weights()[i]));
+            }
+        }
+        pool.give(std::move(one));
+        for (auto& [id, rows]: far) {
+            LOGOS_TRY(auto sorted, run.sort(std::move(rows)));
+            LOGOS_TRY_VOID(by_edges(*patterns[id], sorted));
+        }
+        return {};
     }
 
     // The tokens held for a pattern without a key, with the relation as it is now.
@@ -798,45 +970,183 @@ struct Circuit::Impl {
         if (p.held.empty()) {
             return {};
         }
-        const size_t w = p.is.width, m = p.is.consts, n = p.is.columns.size();
-        LOGOS_TRY(auto held, run.sort(std::exchange(p.held, Rows(pool, 2 + w))));
-        // With the net: constants, b', values.
-        Places out = range(2 + w + 2, 2 + w + 3 + m);
-        add(out, range(2, 2 + w));
-        LOGOS_TRY(auto rows, run.join(p.held_net, held, net(m), 2, out));
-        return with_facts(p, p.held_facts, std::move(rows), w, m, n);
+        LOGOS_TRY(auto held, run.sort(std::exchange(p.held, Rows(pool, 2 + p.is.width))));
+        return by_edges(p, held);
     }
 
-    // (constants, b', values) with the facts of a pattern without a key.
-    Expected<void> with_facts(Pat& p, NodePtr& join, Rows rows, size_t w, size_t m, size_t n)
+    // Tokens (pattern, b, values) by their edges, then the facts.
+    Expected<void> by_edges(Pat& p, const Rows& sorted)
     {
-        LOGOS_TRY(auto s, run.sort(std::move(rows)));
-        Places out = range(m, m + 1 + w);
-        add(out, range(m + 1 + w + m, m + 1 + w + n));
-        LOGOS_TRY(auto met, run.join(join, s, rels[p.is.relation].orders[p.order].rows, m, out));
-        if (!met.empty()) {
-            LOGOS_TRY(auto t, run.select(p.held_out, met));
-            sign(p, t);
-            fresh_tokens(w + p.is.fresh).take(std::move(t));
+        const size_t w = p.is.width, m = p.is.consts, all = p.is.edge_consts(), left = 2 + w;
+        Places out;
+        for (const uint32_t c: columns_of(p.is, Column::key)) {
+            out.push_back(2 + p.is.columns[c].at);
         }
-        return {};
+        add(out, range(left + 2, left + 2 + m));
+        out.push_back(uint32_t(left + 2 + all));
+        add(out, range(2, left));
+        add(out, range(left + 2 + m, left + 2 + all));
+        LOGOS_TRY(auto rows, run.join(p.held_net, sorted, net(all), 2, out));
+        return exact(p, std::move(rows));
     }
 
-    // What a test, a let or a head makes of (b', values, constants).
-    Expected<void> decide(Pat& p, Rows rows)
+    // (key, constants, b', values, the other constants) with the facts of that key and constants.
+    Expected<void> exact(Pat& p, Rows rows)
     {
         if (rows.empty()) {
             return {};
         }
-        LOGOS_TRY(auto r, p.function ? p.function->run(rows, world, pool) : run.select(p.token_out, rows));
-        if (p.is.kind != Pattern::head) {
-            fresh_tokens(p.is.width + p.is.fresh).take(std::move(r));
+        if (!p.exact) {
+            Places first = columns_of(p.is, Column::key);
+            add(first, columns_of(p.is, Column::constant));
+            LOGOS_TRY(p.exact, order_of(p.is.relation, first));
+            LOGOS_TRY_VOID(describe_exact(p));
         }
-        else if (!r.empty()) {
-            rels[p.is.relation].change.take(std::move(r));
-            wake(p.is.relation);
+        const size_t first = p.is.key_columns() + p.is.consts, left = rows.columns(), n = p.is.columns.size();
+        LOGOS_TRY(auto s, run.sort(std::move(rows)));
+        Places out = range(first, left);
+        add(out, range(left + first, left + n));
+        LOGOS_TRY(auto met, run.join(p.exact_facts, s, rels[p.is.relation].orders[*p.exact].rows, first, out));
+        if (met.empty()) {
+            return {};
+        }
+        LOGOS_TRY(auto t, run.select(p.exact_out, met));
+        return finish(p, std::move(t));
+    }
+
+    // Changed facts, in the reading's order, whose key has many tokens waiting: for each pattern
+    // the tokens by the key, or those of the edges of the fact's constants.
+    Expected<void> facts_by_edges(const Reading& g, const Rows& many)
+    {
+        const size_t k = g.key.size(), n = rels[g.relation].is.kinds.size();
+        for (const size_t id: g.patterns) {
+            Pat& p = *patterns[id];
+            if (p.edges == 0) {
+                continue;
+            }
+            const size_t w = p.is.width, m = p.is.consts, all = p.is.edge_consts(), fresh = p.is.fresh;
+            if (!p.far) {
+                // (pattern, constants, key, new values).
+                const Places constant = columns_of(p.is, Column::constant);
+                const Places& columns = rels[g.relation].orders[g.order].columns;
+                Places where(n), out;
+                for (uint32_t i = 0; i < n; i++) {
+                    where[columns[i]] = i;
+                }
+                for (const uint32_t c: constant) {
+                    out.push_back(where[c]);
+                }
+                add(out, range(0, k));
+                std::vector<std::pair<uint32_t, uint32_t>> equal;
+                for (uint32_t c = 0; c < n; c++) {
+                    if (p.is.columns[c].kind == Column::fresh) {
+                        out.push_back(where[c]);
+                    }
+                    if (p.is.columns[c].kind == Column::same) {
+                        equal.emplace_back(where[p.is.columns[c].at], where[c]);
+                    }
+                }
+                LOGOS_TRY_VOID(Runner::describe(p.far, describe_equal(n, equal, out)));
+            }
+            LOGOS_TRY(const auto facts, run.select(p.far, many));
+            if (facts.empty()) {
+                continue;
+            }
+            LOGOS_TRY_VOID(want_by_consts(p, id));
+            Rows by_key(pool, k + 1 + m + fresh), by_consts(pool, 1 + m + k + fresh);
+            LOGOS_TRY(auto a, pool.take(by_key.columns()));
+            LOGOS_TRY(auto b, pool.take(by_consts.columns()));
+            a.frame().set_rows(1);
+            b.frame().set_rows(1);
+            for (const auto& f: facts.frames()) {
+                const BatchView v = f.view();
+                for (size_t i = 0; i < v.rows(); i++) {
+                    const auto put = [&](size_t in_a, size_t in_b, Word x) {
+                        a.frame().column(in_a)[0] = x;
+                        b.frame().column(in_b)[0] = x;
+                    };
+                    put(k, 0, id);
+                    for (size_t c = 0; c < m; c++) {
+                        put(k + 1 + c, 1 + c, v.column(c)[i]);
+                    }
+                    for (size_t c = 0; c < k; c++) {
+                        put(c, 1 + m + c, v.column(m + c)[i]);
+                    }
+                    for (size_t c = 0; c < fresh; c++) {
+                        put(k + 1 + m + c, 1 + m + k + c, v.column(m + k + c)[i]);
+                    }
+                    a.frame().weights()[0] = b.frame().weights()[0] = v.weights()[i];
+                    const size_t waiting = g.waiting.count(a.view(), 0, k + 1);
+                    if (waiting == 0) {
+                        continue;
+                    }
+                    if (m > 0 && net_by_consts(all).count(b.view(), 0, 1 + m) < waiting) {
+                        LOGOS_TRY_VOID(by_consts.append(b.view(), 0, 1));
+                    }
+                    else {
+                        LOGOS_TRY_VOID(by_key.append(a.view(), 0, 1));
+                    }
+                }
+            }
+            pool.give(std::move(a));
+            pool.give(std::move(b));
+            if (!by_key.empty()) {
+                const size_t left = by_key.columns();
+                LOGOS_TRY(auto s, run.sort(std::move(by_key)));
+                Places out{uint32_t(k), uint32_t(left + k + 1)};
+                add(out, range(k + 1, k + 1 + m));
+                for (size_t x = 0; x < w; x++) {
+                    out.push_back(uint32_t(left + (p.place[x] < k ? p.place[x] : p.place[x] + 2)));
+                }
+                add(out, range(k + 1 + m, left));
+                LOGOS_TRY(auto met, run.join(p.far_waiting, s, g.waiting, k + 1, out));
+                LOGOS_TRY_VOID(by_net(p, std::move(met)));
+            }
+            if (!by_consts.empty()) {
+                // The edges: (key, pattern, b, b', new values, the other constants).
+                const size_t left = by_consts.columns();
+                LOGOS_TRY(auto s, run.sort(std::move(by_consts)));
+                Places out = range(1 + m, 1 + m + k);
+                out.push_back(0);
+                out.push_back(uint32_t(left + 1 + m));
+                out.push_back(uint32_t(left + 2 + m));
+                add(out, range(1 + m + k, left));
+                add(out, range(left + 3 + m, left + 3 + all));
+                LOGOS_TRY(auto hit, run.join(p.far_net, s, net_by_consts(all), 1 + m, out));
+                LOGOS_TRY(auto sorted, run.sort(std::move(hit)));
+                const size_t l = k + 3 + fresh + p.is.others;
+                Places token{uint32_t(k + 2)};
+                for (size_t x = 0; x < w; x++) {
+                    token.push_back(uint32_t(l + (p.place[x] < k ? p.place[x] : p.place[x] + 2)));
+                }
+                add(token, range(k + 3, l));
+                LOGOS_TRY(auto t, run.join(p.far_tokens, sorted, g.waiting, k + 2, token));
+                LOGOS_TRY_VOID(finish(p, std::move(t)));
+            }
         }
         return {};
+    }
+
+    // The pattern's edges in net_by_consts, from now on.
+    Expected<void> want_by_consts(Pat& p, size_t id)
+    {
+        if (p.by_consts) {
+            return {};
+        }
+        p.by_consts = true;
+        const size_t m = p.is.consts, all = p.is.edge_consts();
+        Rows self(pool, 1);
+        const Word one[1] = {id};
+        LOGOS_TRY_VOID(self.append(one, 1));
+        Places out{1};
+        add(out, range(3, 3 + m));
+        out.push_back(2);
+        out.push_back(uint32_t(3 + all));
+        add(out, range(3 + m, 3 + all));
+        NodePtr join;
+        LOGOS_TRY(auto rows, run.join(join, self, net(all), 1, out));
+        LOGOS_TRY(auto sorted, run.sort(std::move(rows)));
+        return add_to(net_by_consts(all), sorted);
     }
 
     // The changed tokens to their tables and to the patterns that continue them, until there
@@ -870,13 +1180,13 @@ struct Circuit::Impl {
     Expected<void> route(size_t id, const Rows& part)
     {
         Pat& p = *patterns[id];
-        const size_t w = p.is.width, m = p.is.consts;
+        const size_t w = p.is.width, all = p.is.edge_consts();
         if (!p.is.reads()) {
-            Places out{uint32_t(2 + w + 2 + m)};
+            Places out{uint32_t(2 + w + 2 + all)};
             add(out, range(2, 2 + w));
-            add(out, range(2 + w + 2, 2 + w + 2 + m));
-            LOGOS_TRY(auto rows, run.join(p.token_net, part, net(m), 2, out));
-            return decide(p, std::move(rows));
+            add(out, range(2 + w + 2, 2 + w + 2 + all));
+            LOGOS_TRY(auto rows, run.join(p.token_net, part, net(all), 2, out));
+            return finish(p, std::move(rows));
         }
         const bool now = complete(p.is.relation);
         if (p.is.kind == Pattern::absent) {
@@ -912,11 +1222,12 @@ struct Circuit::Impl {
     {
         for (const size_t id: std::exchange(new_edges, {})) {
             Pat& p = *patterns[id];
-            const size_t w = p.is.width, m = p.is.consts, n = p.is.columns.size();
+            const size_t w = p.is.width, m = p.is.consts, all = p.is.edge_consts(), n = p.is.columns.size();
             LOGOS_TRY(auto kid_rows, run.sort(std::exchange(p.new_kids, Rows(pool, 1))));
-            LOGOS_TRY(auto rows, run.sort(std::exchange(p.new_edges, Rows(pool, 2 + m))));
-            // (b, constants, b') with the tokens (b, values).
-            const Places consts = range(1, 1 + m), values = range(2 + m + 1, 2 + m + 1 + w), to{uint32_t(1 + m)};
+            LOGOS_TRY(auto rows, run.sort(std::exchange(p.new_edges, Rows(pool, 2 + all))));
+            // (b, constants, the others, b') with the tokens (b, values).
+            const Places consts = range(1, 1 + m), others = range(1 + m, 1 + all), values = range(2 + all + 1, 2 + all + 1 + w),
+                         to{uint32_t(1 + all)};
             if (p.is.kind == Pattern::absent) {
                 Places out = to;
                 add(out, values);
@@ -927,61 +1238,79 @@ struct Circuit::Impl {
                 Places out = to;
                 add(out, values);
                 add(out, consts);
+                add(out, others);
                 LOGOS_TRY(auto t, run.join(p.edge_tokens, rows, tokens(w), 1, out));
-                LOGOS_TRY_VOID(decide(p, std::move(t)));
-            }
-            else if (p.is.key_columns() == 0) {
-                Places out = consts;
-                add(out, to);
-                add(out, values);
-                LOGOS_TRY(auto t, run.join(p.edge_tokens, rows, tokens(w), 1, out));
-                LOGOS_TRY_VOID(with_facts(p, p.edge_facts, std::move(t), w, m, n));
+                LOGOS_TRY_VOID(finish(p, std::move(t)));
             }
             else {
-                Reading& g = readings[p.reading];
-                const size_t k = g.key.size();
+                // (key, constants, b', values, the others).
                 Places out;
-                for (uint32_t c: g.key) {
+                for (const uint32_t c: columns_of(p.is, Column::key)) {
                     out.push_back(values[p.is.columns[c].at]);
                 }
+                const size_t k = out.size();
+                add(out, consts);
                 add(out, to);
                 add(out, values);
-                add(out, consts);
+                add(out, others);
                 LOGOS_TRY(auto t, run.join(p.edge_tokens, rows, tokens(w), 1, out));
-                LOGOS_TRY(auto s, run.sort(std::move(t)));
-                const size_t left = k + 1 + w + m;
-                Places met = range(k, left);
-                add(met, range(left + k, left + n));
-                LOGOS_TRY(auto f, run.join(p.edge_facts, s, rels[g.relation].orders[g.order].rows, k, met));
-                if (!f.empty()) {
-                    LOGOS_TRY(auto r, run.select(p.edge_out, f));
-                    sign(p, r);
-                    fresh_tokens(w + p.is.fresh).take(std::move(r));
+                if (k > 0) {
+                    const Reading& g = readings[p.reading];
+                    LOGOS_TRY(auto s, run.sort(std::move(t)));
+                    Rows few(pool, s.columns());
+                    t = Rows(pool, s.columns());
+                    if (const Arrangement& facts = rels[g.relation].orders[g.order].rows; m > 0 && many_of(s, facts, k)) {
+                        LOGOS_TRY(auto parts, split(s, facts, k));
+                        few = std::move(parts.first);
+                        t = std::move(parts.second);
+                    }
+                    else {
+                        few = std::move(s);
+                    }
+                    const size_t left = few.columns(), after = k + m;
+                    Places met = range(after, after + 1 + w);
+                    add(met, range(k, after));
+                    add(met, range(after + 1 + w, left));
+                    add(met, range(left + k, left + n));
+                    LOGOS_TRY(auto f, run.join(p.edge_facts, few, rels[g.relation].orders[g.order].rows, k, met));
+                    if (!f.empty()) {
+                        LOGOS_TRY(auto r, run.select(p.edge_out, f));
+                        LOGOS_TRY_VOID(finish(p, std::move(r)));
+                    }
                 }
-                // The tokens of a first or last edge begin or cease to wait.
-                Places kid{0};
-                add(kid, range(2, 2 + w));
-                LOGOS_TRY(auto waits, run.join(p.kid_tokens, kid_rows, tokens(w), 1, kid));
-                if (!waits.empty()) {
-                    LOGOS_TRY(auto r, run.select(p.kid_wait, waits));
-                    LOGOS_TRY(auto sorted, run.sort(std::move(r)));
-                    LOGOS_TRY_VOID(add_to(g.waiting, sorted));
+                LOGOS_TRY_VOID(exact(p, std::move(t)));
+                if (k > 0) {
+                    // The tokens of a first or last edge begin or cease to wait.
+                    Places kid{0};
+                    add(kid, range(2, 2 + w));
+                    LOGOS_TRY(auto waits, run.join(p.kid_tokens, kid_rows, tokens(w), 1, kid));
+                    if (!waits.empty()) {
+                        LOGOS_TRY(auto r, run.select(p.kid_wait, waits));
+                        LOGOS_TRY(auto sorted, run.sort(std::move(r)));
+                        LOGOS_TRY_VOID(add_to(readings[p.reading].waiting, sorted));
+                    }
                 }
             }
             // The tables of the net.
-            Rows by_b(pool, 3 + m), by_consts(pool, 3 + m), new_kids(pool, 2);
-            std::vector<Word> row(3 + m);
+            Rows by_b(pool, 3 + all), by_consts(pool, 3 + all), new_kids(pool, 2);
+            std::vector<Word> row(3 + all);
             for (const auto& f: rows.frames()) {
                 const BatchView v = f.view();
                 for (size_t i = 0; i < v.rows(); i++) {
                     row[0] = id;
-                    row[1] = v.column(0)[i];
-                    for (size_t c = 0; c <= m; c++) {
-                        row[2 + c] = v.column(1 + c)[i];
+                    for (size_t c = 0; c < 2 + all; c++) {
+                        row[1 + c] = v.column(c)[i];
                     }
                     LOGOS_TRY_VOID(by_b.append(row, v.weights()[i]));
-                    if (p.is.reads() && p.is.key_columns() == 0) {
-                        std::rotate(row.begin() + 1, row.begin() + 2, row.begin() + ptrdiff_t(2 + m));
+                    if (p.by_consts) {
+                        for (size_t c = 0; c < m; c++) {
+                            row[1 + c] = v.column(1 + c)[i];
+                        }
+                        row[1 + m] = v.column(0)[i];
+                        row[2 + m] = v.column(1 + all)[i];
+                        for (size_t c = m; c < all; c++) {
+                            row[3 + c] = v.column(1 + c)[i];
+                        }
                         LOGOS_TRY_VOID(by_consts.append(row, v.weights()[i]));
                     }
                 }
@@ -993,9 +1322,9 @@ struct Circuit::Impl {
                 }
             }
             LOGOS_TRY(auto a, run.sort(std::move(by_b)));
-            LOGOS_TRY_VOID(add_to(net(m), a));
+            LOGOS_TRY_VOID(add_to(net(all), a));
             LOGOS_TRY(auto b, run.sort(std::move(by_consts)));
-            LOGOS_TRY_VOID(add_to(net_by_consts(m), b));
+            LOGOS_TRY_VOID(add_to(net_by_consts(all), b));
             LOGOS_TRY(auto c, run.sort(std::move(new_kids)));
             LOGOS_TRY_VOID(add_to(kids(), c));
         }
@@ -1177,12 +1506,20 @@ struct Circuit::Impl {
                 }
                 stats.readings++;
                 const size_t k = g.key.size();
+                const Rows& facts = g.order ? ordered[g.order] : delta;
                 Places out{uint32_t(n + k), uint32_t(n + k + 1)};
                 add(out, range(0, k));
                 add(out, range(n + k + 2, n + 2 + g.width));
                 add(out, range(k, n));
-                LOGOS_TRY(auto met, run.join(g.facts, g.order ? ordered[g.order] : delta, g.waiting, k, out));
+                std::optional<std::pair<Rows, Rows>> parts;
+                if (g.constants && many_of(facts, g.waiting, k)) {
+                    LOGOS_TRY(parts, split(facts, g.waiting, k));
+                }
+                LOGOS_TRY(auto met, run.join(g.facts, parts ? parts->first : facts, g.waiting, k, out));
                 LOGOS_TRY_VOID(meet(std::move(met)));
+                if (parts && !parts->second.empty()) {
+                    LOGOS_TRY_VOID(facts_by_edges(g, parts->second));
+                }
             }
         }
         // Without a key: the tokens as they are now with the changed facts, and those held
@@ -1193,22 +1530,22 @@ struct Circuit::Impl {
             if (delta.empty() || p.edges == 0) {
                 continue;
             }
-            const size_t w = p.is.width, m = p.is.consts, fresh = p.is.fresh;
+            const size_t w = p.is.width, m = p.is.consts, all = p.is.edge_consts(), fresh = p.is.fresh;
             LOGOS_TRY(auto facts, run.select(p.facts, delta));
             LOGOS_TRY(auto s, run.sort(std::move(facts)));
             const auto left = uint32_t(1 + m + fresh);
             Places out{uint32_t(left + 1 + m), uint32_t(left + 2 + m)};
             add(out, range(1 + m, left));
-            LOGOS_TRY(auto hit, run.join(p.facts_net, s, net_by_consts(m), 1 + m, out));
+            add(out, range(left + 3 + m, left + 3 + all));
+            LOGOS_TRY(auto hit, run.join(p.facts_net, s, net_by_consts(all), 1 + m, out));
             LOGOS_TRY(auto by_b, run.sort(std::move(hit)));
-            // (b, b', new values) with the tokens (b, values).
-            const auto l = uint32_t(2 + fresh);
+            // (b, b', new values, the other constants) with the tokens (b, values).
+            const size_t l = 2 + fresh + p.is.others;
             Places token{1};
             add(token, range(l + 1, l + 1 + w));
-            add(token, range(2, 2 + fresh));
+            add(token, range(2, l));
             LOGOS_TRY(auto t, run.join(p.facts_tokens, by_b, tokens(w), 1, token));
-            sign(p, t);
-            fresh_tokens(w + fresh).take(std::move(t));
+            LOGOS_TRY_VOID(finish(p, std::move(t)));
         }
         for (size_t i = 0; i < ordered.size(); i++) {
             LOGOS_TRY_VOID(add_to(r.orders[i].rows, i ? ordered[i] : delta));
@@ -1320,7 +1657,9 @@ struct Circuit::Impl {
     }
 };
 
-Circuit::Circuit(std::vector<Relation> relations): impl_(std::make_unique<Impl>(std::move(relations))) {}
+Circuit::Circuit(std::vector<Relation> relations, const Options& options):
+    impl_(std::make_unique<Impl>(std::move(relations), options))
+{}
 Circuit::Circuit(Circuit&&) noexcept = default;
 Circuit& Circuit::operator=(Circuit&&) noexcept = default;
 Circuit::~Circuit() noexcept = default;

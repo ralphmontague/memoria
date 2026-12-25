@@ -48,18 +48,26 @@ struct Column {
 };
 
 struct Pattern {
-    enum Kind: uint8_t { match, absent, test, let, head };
+    enum Kind: uint8_t { match, absent, compute, head };
     Kind kind{};
     size_t width{};                       // the values of the token that comes
-    size_t consts{};                      // the constants of an edge
+    size_t consts{};                      // an edge's constants that columns are equal to, or are
+    size_t others{};                      // its other constants, after them: those of the code
     size_t relation{};                    // of a match, an absence, a head
-    std::vector<Column> columns;          // a match's, for each of the relation's; the others': key or constant
-    std::vector<Call> code;               // a test's, a let's: registers b', the token's values, the constants, then its own
-    uint32_t result{};                    // the register of what it tests, of the value it adds
-    size_t fresh{};                       // the values a match, a let adds
+    std::vector<Column> columns;          // a match's, for each of the relation's; a head's: key, constant, fresh
+                                          // (`at` in `computed`); an absence's: key or constant
+    size_t fresh{};                       // the values the relation's columns add to the token
+    // What is computed then. Registers: b', the values (the fresh ones too), the other constants,
+    // a register a call.
+    std::vector<Call> code;
+    std::optional<uint32_t> keep;         // a condition
+    std::vector<uint32_t> computed;       // values that go on after the others
 
     bool reads() const noexcept { return kind == match || kind == absent; }
     size_t key_columns() const noexcept;
+    size_t edge_consts() const noexcept { return consts + others; }
+    size_t values() const noexcept { return width + fresh; }
+    size_t values_out() const noexcept { return values() + computed.size(); }
     // Equal for equal patterns.
     std::string text() const;
 };

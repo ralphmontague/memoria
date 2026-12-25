@@ -1,6 +1,6 @@
 # The circuit: a network of rules kept as rows
 
-**Status:** K2a to K2d built 2026-12-25, the rest a draft. Step K2 of [datalog-reasoning-design.md](datalog-reasoning-design.md)
+**Status:** built 2026-12-25 (K2a to K2e). Step K2 of [datalog-reasoning-design.md](datalog-reasoning-design.md)
 (D1, D2, D6), in detail; K3 follows from it almost for free. Below it is
 [flow-design.md](flow-design.md): batches, nodes, arrangements.
 
@@ -44,9 +44,13 @@ pattern: (new, constant). There are at most a few for each relation, whatever th
 |---|---|
 | match | meets the facts equal in the key and the constants; each gives a token at b' |
 | absent | goes to b' if there is no such fact |
-| test | goes to b' if a condition on its values and the edge's constants holds |
-| let | goes to b' with one more value, computed |
-| head | gives a row of the head's relation; the edge's b' is the rule's number |
+| compute | goes to b' if conditions on its values and the edge's constants hold, with values computed |
+| head | gives a row of the head's relation, its columns' values computed; the edge's b' is the rule's number |
+
+**A match takes in what follows it**: the conditions and the computed values up to the next literal
+are the match's own code, their constants the edge's. `a(x), b(y), x < y` then makes no token of a
+pair that fails, as RETE's join node does not. Kept apart, the condition would leave in memory every
+pair of rows that join. An absence multiplies nothing, and takes in nothing.
 
 **Expressions.** A let or a test whose operations all work on words is a `Select`, a node like the
 others. One that needs the texts or the records (`cat`, `match`, `[a, b]`), or can fail (`x / y`,
@@ -75,7 +79,7 @@ widths are apart.
 | tokens | b, values | a new edge from b; `sys`; explanations |
 | waiting, for each (R, key columns, width) | key, pattern, b, the other values | facts that come |
 | net | pattern, b, constants, b' | matches found by the key |
-| net by constants | pattern, constants, b, b' | facts for patterns without a key |
+| net by constants | pattern, constants, b, b' | facts for patterns without a key, and for keys with many tokens |
 | kids | b, pattern | tokens that come |
 
 A token is stored once in `tokens` and once in `waiting` for each *pattern* among its node's
@@ -104,7 +108,7 @@ facts, `T·ΔR + ΔT·R'`; the edges before both, `T·Δnet·R`. The sum is `T'�
 among the tokens is needed, only that a relation is complete before it is read. The rows of one
 `waiting` may be of any depth of any rules, for that reason.
 
-A changed token goes through `kids` to its patterns: a test, a let and a head at once, a match and
+A changed token goes through `kids` to its patterns: what computes and a head at once, a match and
 an absence when their relation is complete.
 
 **Absent**: `T·net − T·net·D`, D the set of the relation's rows cut to the key's and constants' columns,
@@ -116,8 +120,21 @@ stepped by the same operators with the sign turned.
 **The other way round.** By the key first, a fact meets the tokens of its `x`, and the edges sort out
 the constants: the work is the partial matches about `x`, not the rules that name the constant.
 Without a key that is every token of the pattern, so the edges come first then: (pattern,
-constants) → b → its tokens. Between them the counts decide: both ways say how many rows they
-would meet before they meet them, and the less is taken. RETE has the second way alone.
+constants) → b → its tokens. RETE has the second way alone.
+
+With a key and constants both ways are open, and an `x` with a million partial matches or facts must
+not cost a million. A table says how many of its rows begin with a key by two searches a run:
+
+| What comes | By the key | By the constants |
+|---|---|---|
+| a fact | the tokens that wait with its key, then their edges | the edges of its constants, then the tokens of (key, pattern, b) |
+| a token | the facts with its key, then the edges | its edges, then the facts of (key, constants) |
+| an edge | its tokens, then the facts with their key | the same tokens, then the facts of (key, constants) |
+
+The first way is taken while a key has at most 64 rows in a run, without a further question. Above
+that both counts are asked, for each row and pattern, and the less is taken. What the second way
+needs (the net by constants, the facts by key and constants) is made for a pattern when it is first
+taken, and kept up to date from then on.
 
 ## 5. Aggregates
 
@@ -169,6 +186,8 @@ shared. Sizes come in when a shape is planned again (D2), which K3 brings.
   or its children, whichever are fewer.
 - Tokens are as many as RETE's, and stored a second time for each pattern that waits. This is
   the price of finding them by the key across all rules.
+- A value computed after an absence or an aggregate makes a token of its own: one more for each,
+  not more in order.
 
 ## 8. Laws, and how they are tested
 
@@ -184,13 +203,15 @@ L1 to L4 of the main design. On random programs and random steps of facts and ru
 
 ## 9. Steps
 
-- **K2a.** Built, but for C3's test. Patterns from rules (`ee`'s analysed program), the tables, matches, tests of words, heads,
+- **K2a.** Built. Patterns from rules (`ee`'s analysed program), the tables, matches, tests of words, heads,
   counts; rules in and out. C1 to C4 without negation. `rules_bench` with the circuit.
 - **K2b.** Built. Absences.
 - **K2c.** Built. Functors that need texts, lets; the corpus: `tests/circuit/corpus.txt` says for each of
   its programs that it is equal, or what it needs that is not there yet.
 - **K2d.** Built. Aggregates.
-- **K2e.** The choice between the two ways for patterns with a key.
+- **K2e.** Built. The choice between the two ways for patterns with a key; a match with its own
+  conditions; C3's test. With 3,000 partial matches and 1,500 facts of one `x`, an event of a rule
+  among them meets 24 rows; the first such event, which makes the second way's tables, 6,024.
 
 **K2a's costs** (`rules_bench N circuit SHAPES`, build/release, 2026-12-25: instructions of a step that
 completes one match, the median; beside it today's engine with its shapes folded, K0a):
@@ -210,6 +231,20 @@ completes one match, the median; beside it today's engine with its shapes folded
 - **One shape costs 1.6 times today's engine.** The step is a chain of about 20 node runs over a few
   rows each. Making short chains one loop (D11's neighbours) is where to look, when the rest is
   there to be measured with.
+
+**K2e's costs**, the same probe on the same day; beside it K2d by the same bench:
+
+| Rules, shapes | K2d | K2e |
+|---|---|---|
+| 1,000, 1 | not run | 38,134 |
+| 10,000, 1 | 37,174 | 38,153 |
+| 100,000, 1 | not run | 42,192 |
+| 10,000, 100 | not run | 101,535 |
+| 10,000, 1,000 | 98,551 | 102,924 |
+| 100,000, 1,000 | not run | 110,194 |
+
+The 3 to 4 % are the question whether a key has many rows. A rule in or out costs 50,000 to 58,000
+(46,000 to 54,000 at K2d).
 
 The library is `dsl-engine/circuit` (`memoria::circuit`), on `flow` and `ee`, without the SQL engine.
 Recursion is K4; until then `DatalogEngine` runs as now, and a program the circuit does not take is

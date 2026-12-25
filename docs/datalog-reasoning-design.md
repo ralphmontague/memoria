@@ -633,6 +633,10 @@ Each leaves the suite green, brings its part of `sys`, and states its costs.
 3. **K2. The circuit without recursion**: shapes, memories, sharing, unlinking, negation,
    aggregates. L1 to L4. In detail: [datalog-circuit-design.md](datalog-circuit-design.md). It goes
    further than D2: the network itself is rows, so a step does not pay for each shape either.
+   Built 2026-12-25, `dsl-engine/circuit`: a step completing a match among 10,000 rules of 1,000 shapes
+   is 102,924 instructions (2,269,007 before), of one shape 38,153 (23,896 before: many short
+   node runs, to be joined later). 74 of the corpus's 144 programs run on it and are equal; most
+   others need recursion (K4). The network as `sys` relations comes with K5.
 4. **K3. A changing program**: rules in and out, strata, the checks before a rule. L7.
 5. **K4. Recursion.** `DatalogEngine::step` moves to the circuit; counting, continuation and
    recomputation are removed.

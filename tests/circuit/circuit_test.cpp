@@ -23,6 +23,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <format>
 #include <map>
@@ -76,7 +77,9 @@ ee::Analysed analysed(const std::string& text) { return must(ee::analyse(must(sq
 
 class Subject {
 public:
-    explicit Subject(const std::string& decls): decls_(decls), program_(analysed(decls).program), circuit_(relations()) {}
+    explicit Subject(const std::string& decls, size_t many = 64):
+        decls_(decls), program_(analysed(decls).program), circuit_(relations(), {.many = many})
+    {}
 
     void rule(const std::string& text, int weight) { must(try_rule(text, weight)); }
     Expected<void> try_rule(const std::string& text, int weight)
@@ -307,7 +310,9 @@ TEST_CASE("random programs and steps: each relation, each change, each table (C1
         INFO("seed " << seed);
         Random r{std::mt19937_64(seed)};
         Source source{DECLS, {}, {}};
-        Subject c(DECLS);
+        // So that small tables take the ways of large ones too.
+        const size_t many = std::array<size_t, 3>{64, 0, 2}[seed % 3];
+        Subject c(DECLS, many);
         std::vector<Lines> before(RELS.size());
         for (int step = 0; step < 8; step++) {
             std::vector<std::pair<std::string, int>> rules, facts;
@@ -358,7 +363,7 @@ TEST_CASE("random programs and steps: each relation, each change, each table (C1
                 before[rel] = got;
             }
             // The tables are those of a circuit that never saw another program.
-            Subject fresh(DECLS);
+            Subject fresh(DECLS, many);
             for (const auto& t: source.rules) {
                 fresh.rule(t, 1);
             }
@@ -377,6 +382,104 @@ TEST_CASE("random programs and steps: each relation, each change, each table (C1
         }
         c.step();
         CHECK(c->sizes() == Subject(DECLS)->sizes());
+    }
+}
+
+// The partial matches of rules whose literals are met as written, by nested loops: each prefix
+// with the values it gives x, y, z.
+struct Prefixes {
+    struct Atom { int rel; std::array<int, 2> args; };      // 0 to 2: x, y, z; from 10 on the number less 10
+    struct Chain { std::string text; std::vector<Atom> atoms; bool less{}; };      // x < y at the last
+
+    std::set<std::vector<int>> a, d, e;
+
+    void extend(const Chain& c, size_t i, std::string prefix, std::array<int, 3> v, std::set<std::string>& out) const
+    {
+        if (i == c.atoms.size()) {
+            return;
+        }
+        const Atom& t = c.atoms[i];
+        const bool less = c.less && i + 1 == c.atoms.size();
+        prefix += std::format("{}({},{}){} ", t.rel, t.args[0], t.args[1], less ? "<" : "");
+        for (const auto& row: t.rel == 0 ? a : t.rel == 1 ? d : e) {
+            auto to = v;
+            bool ok = true;
+            for (size_t k = 0; k < row.size() && ok; k++) {
+                const int arg = t.args[k];
+                if (arg >= 10) {
+                    ok = arg - 10 == row[k];
+                }
+                else {
+                    ok = to[size_t(arg)] < 0 || to[size_t(arg)] == row[k];
+                    to[size_t(arg)] = row[k];
+                }
+            }
+            if (ok && (!less || to[0] < to[1])) {
+                out.insert(std::format("{}: {} {} {}", prefix, to[0], to[1], to[2]));
+                extend(c, i + 1, prefix, to, out);
+            }
+        }
+    }
+};
+
+TEST_CASE("the partial matches that change are those a plain evaluation finds (C3)", "[circuit]")
+{
+    const std::string decls = ".decl a(x: number)\n.decl d(x: number, y: number)\n.decl e(x: number, y: number)\n"
+                              ".decl out(x: number)\n";
+    const std::vector<Prefixes::Chain> chains{
+        {"out(z) :- a(x), d(x, y), e(y, z).", {{0, {0, 0}}, {1, {0, 1}}, {2, {1, 2}}}},
+        {"out(z) :- a(x), d(x, y), d(y, z).", {{0, {0, 0}}, {1, {0, 1}}, {1, {1, 2}}}},
+        {"out(y) :- a(x), d(x, y), a(y).", {{0, {0, 0}}, {1, {0, 1}}, {0, {1, 1}}}},
+        {"out(y) :- e(x, 2), d(x, y), a(y).", {{2, {0, 12}}, {1, {0, 1}}, {0, {1, 1}}}},
+        {"out(y) :- e(x, 1), a(x), d(x, y).", {{2, {0, 11}}, {0, {0, 0}}, {1, {0, 1}}}},
+        {"out(z) :- d(x, y), e(y, z), a(z).", {{1, {0, 1}}, {2, {1, 2}}, {0, {2, 2}}}},
+        {"out(y) :- d(x, x), e(x, y).", {{1, {0, 0}}, {2, {0, 1}}}},
+        {"out(x) :- e(x, 2), d(x, 1), a(x).", {{2, {0, 12}}, {1, {0, 11}}, {0, {0, 0}}}},
+        {"out(x) :- e(x, 1), d(x, 3).", {{2, {0, 11}}, {1, {0, 13}}}},
+        {"out(x) :- e(x, 1), d(x, 1).", {{2, {0, 11}}, {1, {0, 11}}}},
+        {"out(x) :- d(x, 0), d(x, 1), a(x).", {{1, {0, 10}}, {1, {0, 11}}, {0, {0, 0}}}},
+        {"out(y) :- a(x), a(y), x < y.", {{0, {0, 0}}, {0, {1, 1}}}, true},
+    };
+    for (uint64_t seed = 1; seed <= 60; seed++) {
+        Random r{std::mt19937_64(seed)};
+        Subject c(decls, std::array<size_t, 3>{64, 0, 2}[seed % 3]);
+        Prefixes p;
+        std::set<size_t> rules;
+        std::set<std::string> before;
+        for (int step = 0; step < 60; step++) {
+            // One thing a step: with more, a partial match may come by one and go by the next.
+            std::string what;
+            if (r.one_in(4)) {
+                const size_t i = r.below(chains.size());
+                const bool there = rules.contains(i);
+                there ? void(rules.erase(i)) : void(rules.insert(i));
+                what = chains[i].text;
+                c.rule(what, there ? -1 : 1);
+            }
+            else {
+                const size_t rel = r.below(3);
+                auto& facts = rel == 0 ? p.a : rel == 1 ? p.d : p.e;
+                std::vector<int> row{int(r.below(4))};
+                if (rel) {
+                    row.push_back(int(r.below(4)));
+                }
+                const bool there = facts.contains(row);
+                there ? void(facts.erase(row)) : void(facts.insert(row));
+                what = rel ? std::format("{}({}, {}).", rel == 1 ? "d" : "e", row[0], row[1]) : std::format("a({}).", row[0]);
+                c.fact(what, there ? -1 : 1);
+            }
+            c.step();
+            std::set<std::string> now;
+            for (const size_t i: rules) {
+                p.extend(chains[i], 0, "", {-1, -1, -1}, now);
+            }
+            std::vector<std::string> changed;
+            std::ranges::set_symmetric_difference(before, now, std::back_inserter(changed));
+            INFO("seed " << seed << ", step " << step << ": " << what);
+            REQUIRE(c->sizes().tokens == 1 + now.size());
+            REQUIRE(c->stats().tokens == changed.size());
+            before = std::move(now);
+        }
     }
 }
 
@@ -419,6 +522,70 @@ TEST_CASE("an event costs what it meets, whatever the rules and their shapes (C4
     const auto few = rows(1, 10), many = rows(1000, 3000);
     INFO(few << " rows, then " << many);
     CHECK(many <= 2 * few);
+}
+
+TEST_CASE("a key with very many rows costs what its constants leave (C4)", "[circuit]")
+{
+    const std::string decls = ".decl a(x: number, c: number)\n.decl b(x: number, c: number)\n.decl z(x: number, c: number)\n"
+                              ".decl out(x: number, r: number)\n";
+    // One x with `size` partial matches, each of a rule of its own, and as many facts.
+    auto rows = [&](int size) {
+        Subject c(decls);
+        std::string text = decls;
+        for (int i = 0; i < size; i++) {
+            text += std::format("out(x, {}) :- a(x, {}), b(x, {}), z(x, {}).\n", i, i, i, i);
+        }
+        const auto a = analysed(text);
+        for (const auto& rule: a.program.rules) {
+            must(c->change_rule(rule, 1));
+        }
+        for (int i = 0; i < size; i++) {
+            const Word row[] = {flow::word_of_int(1), flow::word_of_int(i)};
+            must(c->change(0, row, 1));
+            if (i % 2) {
+                must(c->change(2, row, 1));
+            }
+        }
+        c.step();
+        uint64_t most = 0;
+        for (int i = 0; i < 4; i++) {
+            const int w = i % 2 ? -1 : 1;
+            c.fact("b(1, 7).", w);          // a fact to one of its tokens; the token to one of z's facts
+            c.step();
+            UNSCOPED_INFO("step " << i << ": " << c->stats().rows);
+            if (i > 0) {                    // the first makes the tables of the second way
+                most = std::max(most, c->stats().rows);
+            }
+            CHECK(c.rows(3) == (w > 0 ? Lines{"1\t7"} : Lines{}));
+        }
+        c.rule("out(x, -1) :- b(x, 9), z(x, 9).", 1);
+        c.fact("b(1, 9).", 1);
+        c.step();
+        UNSCOPED_INFO("a rule and a fact: " << c->stats().rows);
+        most = std::max(most, c->stats().rows);
+        CHECK(c.rows(3) == Lines{"1\t9", "1\t-1"});
+        c.rule("out(x, -2) :- b(x, 9), z(x, 11).", 1);     // an edge to one of z's facts
+        c.step();
+        UNSCOPED_INFO("an edge: " << c->stats().rows);
+        CHECK(c.rows(3).contains("1\t-2"));
+        return std::max(most, c->stats().rows);
+    };
+    const auto small = rows(20), large = rows(3'000);
+    INFO(small << " rows, then " << large);
+    CHECK(large <= 2 * small);
+}
+
+TEST_CASE("a pair that fails a match's own condition leaves nothing behind", "[circuit]")
+{
+    Subject c(".decl a(x: number)\n.decl b(x: number)\n.decl out(x: number, y: number)\n");
+    c.rule("out(x, y) :- a(x), b(y), x * 100 <= y.", 1);
+    for (int i = 1; i <= 100; i++) {
+        c.fact(std::format("a({}).", i), 1);
+        c.fact(std::format("b({}).", i), 1);
+    }
+    c.step();
+    CHECK(c.rows(2) == Lines{"1\t100"});
+    CHECK(c->sizes().tokens == 1 + 100 + 1);        // the root, a's, the one pair
 }
 
 TEST_CASE("a change of a group costs the same in a small group and in a large one (C4)", "[circuit]")

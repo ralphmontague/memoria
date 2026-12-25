@@ -52,6 +52,11 @@ public:
     size_t rows() const noexcept;
     size_t columns() const noexcept;
 
+    // The runs' rows whose first `key` columns are those of row `i` of `like`, and whether some
+    // run has more than `limit` of them: by two searches a run, by one.
+    size_t count(BatchView like, size_t i, size_t key) const noexcept;
+    bool more(BatchView like, size_t i, size_t key, size_t limit) const noexcept;
+
 private:
     struct Impl;
     explicit Arrangement(std::unique_ptr<Impl> impl) noexcept;

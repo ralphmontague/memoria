@@ -51,7 +51,7 @@ size_t Pattern::key_columns() const noexcept
 
 std::string Pattern::text() const
 {
-    std::string s = std::format("{} {} {} {}:", int(kind), width, consts, relation);
+    std::string s = std::format("{} {} {}+{} {}:", int(kind), width, consts, others, relation);
     for (const auto& c: columns) {
         s += std::format("{}{} ", "kcfsa"[c.kind], c.at);
     }
@@ -62,8 +62,9 @@ std::string Pattern::text() const
         }
         s += ") ";
     }
-    if (kind == test || kind == let) {
-        s += std::format("-> {} {}", result, fresh);
+    s += keep ? std::format("? {} ->", *keep) : "->";
+    for (const uint32_t c: computed) {
+        s += std::format(" {}", c);
     }
     return s;
 }
@@ -130,10 +131,9 @@ public:
             LOGOS_TRY(auto s, l.kind == LitKind::negation ? absent(l) : match(l));
             steps_.push_back(std::move(s));
         }
-        // The head's expressions last: rules that differ in them alone share the rest.
         std::vector<ee::ExprPtr> args = rule_.head.args;
         for (auto& a: args) {
-            if (a->op == ExprOp::functor) {
+            if (is_range(*a)) {
                 Literal let = lifted(a);
                 LOGOS_TRY_VOID(constraint(*let.cond));
                 a = let.cond->args[0];
@@ -141,6 +141,9 @@ public:
         }
         LOGOS_TRY(auto h, head(args));
         steps_.push_back(std::move(h));
+        for (auto& p: steps_) {
+            seal(p);
+        }
         return std::move(steps_);
     }
 
@@ -276,8 +279,9 @@ private:
                 place_[var] = place_[size_t(value.var)];       // another name of it
                 return {};
             }
-            LOGOS_TRY(auto s, compute(Pattern::let, value));
-            steps_.push_back(std::move(s));
+            PlanStep& s = open(is_range(value));
+            LOGOS_TRY(const uint32_t v, compile(value, s, true));
+            s.pattern.computed.push_back(v);
             place_[var] = width_++;
             return {};
         }
@@ -294,9 +298,34 @@ private:
             eq.args[r] = let.cond->args[0];
             return constraint(eq);
         }
-        LOGOS_TRY(auto s, compute(Pattern::test, e));
-        steps_.push_back(std::move(s));
+        PlanStep& s = open(false);
+        LOGOS_TRY(const uint32_t v, compile(e, s));
+        if (s.pattern.keep) {
+            s.pattern.code.push_back(Call{Fn::both, Kind::boolean, {*s.pattern.keep, v}, {Kind::boolean, Kind::boolean}});
+            s.pattern.keep = CODE + uint32_t(s.pattern.code.size()) - 1;
+        }
+        else {
+            s.pattern.keep = v;
+        }
         return {};
+    }
+
+    // The step that takes in what is computed next: the last, if it is a match or computes
+    // too. `alone`: one that nothing follows in (a range).
+    PlanStep& open(bool alone)
+    {
+        if (!steps_.empty() && !alone) {
+            PlanStep& s = steps_.back();
+            const bool ranged = !s.pattern.code.empty() && s.pattern.code.back().fn == Fn::range;
+            if ((s.pattern.kind == Pattern::match || s.pattern.kind == Pattern::compute) && !ranged) {
+                return s;
+            }
+        }
+        PlanStep s;
+        s.pattern.kind = Pattern::compute;
+        s.pattern.width = width_;
+        steps_.push_back(std::move(s));
+        return steps_.back();
     }
 
     bool bound(const Expr& e) const
@@ -470,45 +499,52 @@ private:
             else if (a->op == ExprOp::var) {
                 p.columns.push_back({Column::key, place_[size_t(a->var)].value()});
             }
-            else {
-                return unsupported(a->loc, "an expression in a head");
-            }
         }
         p.consts = s.consts.size();
+        // Its expressions' values are in no token.
+        for (size_t c = 0; c < args.size(); c++) {
+            if (args[c]->op == ExprOp::functor) {
+                LOGOS_TRY(const uint32_t v, compile(*args[c], s));
+                p.columns.insert(p.columns.begin() + ptrdiff_t(c), {Column::fresh, uint32_t(p.computed.size())});
+                p.computed.push_back(v);
+            }
+        }
         return s;
     }
 
-    // Registers: b', the token's values, the constants, the code's. The constants' number is
-    // known at the end, so till then the code's are counted from CODE.
-    static constexpr uint32_t CODE = 1u << 30;
+    // Until a step is sealed its registers are the values' places, the constants of its code from
+    // CONST on, the calls from CODE on: how many there are of each is known at the end.
+    static constexpr uint32_t CONST = 1u << 29, CODE = 1u << 30;
 
-    Expected<PlanStep> compute(Pattern::Kind kind, const Expr& e)
+    static void seal(PlanStep& s)
     {
-        PlanStep s;
         Pattern& p = s.pattern;
-        p.kind = kind;
-        p.width = width_;
-        p.fresh = kind == Pattern::let;
-        LOGOS_TRY(p.result, compile(e, s, true));
-        p.consts = s.consts.size();
-        const auto first = uint32_t(1 + p.width + p.consts);
-        const auto place = [&](uint32_t& r) { r = r >= CODE ? r - CODE + first : r; };
+        const auto values = uint32_t(p.values()), others = uint32_t(p.others);
+        const std::vector<uint32_t> computed = p.computed;
+        const auto place = [&](uint32_t r) {
+            while (r < CONST && r >= values) {
+                r = computed[r - values];               // a value computed in this step
+            }
+            return r >= CODE ? r - CODE + 1 + values + others : r >= CONST ? r - CONST + 1 + values : r + 1;
+        };
         for (auto& c: p.code) {
-            std::ranges::for_each(c.args, place);
+            std::ranges::transform(c.args, c.args.begin(), place);
         }
-        place(p.result);
-        return s;
+        std::ranges::transform(p.computed, p.computed.begin(), place);
+        if (p.keep) {
+            p.keep = place(*p.keep);
+        }
     }
 
     Expected<uint32_t> compile(const Expr& e, PlanStep& s, bool top = false)
     {
         if (e.op == ExprOp::var) {
-            return 1 + *place_[size_t(e.var)];
+            return *place_[size_t(e.var)];
         }
         if (e.op == ExprOp::constant) {
             LOGOS_TRY(const Word w, constant(e));
             s.consts.push_back(w);
-            return uint32_t(s.pattern.width + s.consts.size());
+            return CONST + uint32_t(s.pattern.others++);
         }
         if (e.name == "autoinc") {
             return make_error(ErrorCode::UNSUPPORTED, "{}:{}: autoinc() gives another value each time: a step could not find the "
@@ -518,7 +554,7 @@ private:
         if (!fn) {
             return unsupported(e.loc, std::format("'{}'", e.name));
         }
-        if (*fn == Fn::range && !(top && s.pattern.kind == Pattern::let)) {
+        if (*fn == Fn::range && !top) {
             return make_error(ErrorCode::INVALID_ARGUMENT, "{}:{}: range(...) gives several values: it is allowed only as "
                               "`X = range(...)`", e.loc.line, e.loc.column);
         }

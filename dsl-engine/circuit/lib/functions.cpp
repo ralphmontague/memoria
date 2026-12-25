@@ -86,6 +86,7 @@ std::optional<std::vector<SelectOp>> as_select(std::span<const Call> code)
             case Fn::div: if (f) { ops.push_back({Op::fdiv, a, b}); continue; } break;
             case Fn::to_float: if (n) { ops.push_back({Op::itof, a, 0}); continue; } break;
             case Fn::not_: ops.push_back({Op::bnot, a, 0}); continue;
+            case Fn::both: ops.push_back({Op::band, a, b}); continue;
             default: break;
         }
         return std::nullopt;
@@ -218,6 +219,7 @@ bool call(const Call& c, std::span<const Word> a, World& world, Word& out)
         case Fn::yes: out = 1; return true;
         case Fn::no: out = 0; return true;
         case Fn::not_: out = a[0] ^ 1; return true;
+        case Fn::both: out = a[0] & a[1]; return true;
         case Fn::eq: out = a[0] == a[1]; return true;
         case Fn::ne: out = a[0] != a[1]; return true;
         case Fn::lt: out = k == Kind::symbol ? text(0) < text(1) : a[0] < a[1]; return true;

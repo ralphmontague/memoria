@@ -245,4 +245,25 @@ size_t Arrangement::rows() const noexcept
     return n;
 }
 
+size_t Arrangement::count(BatchView like, size_t i, size_t key) const noexcept
+{
+    size_t n = 0;
+    for (const Run& r: runs()) {
+        const size_t from = seek(r.rows, 0, like, i, key, false, r.rows.rows() / 2);
+        n += seek(r.rows, from, like, i, key, true) - from;
+    }
+    return n;
+}
+
+bool Arrangement::more(BatchView like, size_t i, size_t key, size_t limit) const noexcept
+{
+    return std::ranges::any_of(runs(), [&](const Run& r) {
+        if (r.rows.rows() <= limit) {
+            return false;
+        }
+        const size_t at = seek(r.rows, 0, like, i, key, false, r.rows.rows() / 2) + limit;
+        return at < r.rows.rows() && compare(r.rows, at, like, i, key) == 0;
+    });
+}
+
 }

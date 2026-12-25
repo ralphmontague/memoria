@@ -55,9 +55,15 @@ struct TableSizes {
     bool operator==(const TableSizes&) const = default;
 };
 
+struct Options {
+    // Rows of one key that are met without asking whether the edges' constants give fewer
+    // (section 4 of the design, "The other way round").
+    size_t many{64};
+};
+
 class Circuit {
 public:
-    explicit Circuit(std::vector<Relation> relations);
+    explicit Circuit(std::vector<Relation> relations, const Options& options = {});
     Circuit(Circuit&&) noexcept;
     Circuit& operator=(Circuit&&) noexcept;
     ~Circuit() noexcept;

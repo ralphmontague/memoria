@@ -40,7 +40,8 @@ enum class Fn: uint8_t {
     cat, strlen, substr, ord, to_number, to_string, to_unsigned, to_float,
     match, contains, yes, no, not_,
     pack, field,
-    range,          // several values; the last of a let's
+    range,          // several values; the last of its code
+    both,           // of two conditions; no function of the language
 };
 
 std::optional<Fn> function_of(std::string_view name) noexcept;
