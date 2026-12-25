@@ -1,6 +1,6 @@
 # L4: the logical algebra between the binder and the engines (M5)
 
-Status: draft 2026-12-24, decided under the standing instruction; Q1, Q2 decided by the user the same day. P0 measured, P1, P2 and P3 built the same day; P4 measured over budget (+35% or more) and waiting (2026-12-25: with P5 and a fixed-layout Writ record, an estimated +2-3%); P6 built the same day. Stage M5 of
+Status: draft 2026-12-24, decided under the standing instruction; Q1, Q2 decided by the user the same day. P0 measured, P1, P2 and P3 built the same day; P4 measured over budget (+35% or more) alone; the user approved on 2026-12-25 a fixed-layout Writ record (Logos's work) and one budget for P4 and P5 together (an estimated +2-3%); P6 built 2026-12-24. Stage M5 of
 [sql-architecture-design.md](sql-architecture-design.md): "L4 between the binder and the row
 engine. Planning moves out of the binder into `sql-core`; the row engine plans L4 into its
 `Plan`. Datalog's front end lowers to the same L4." Exit: SQL and Datalog meet at L4; the binder
@@ -147,7 +147,9 @@ any more, and the check (`ctest -R sql.modules`) holds it.
 
 A prepare gains a pass: L4 written, verified (dev only), lowered. Budget: within **5%** of M4's
 end on the probes (prepare-insert 44.18, point 125.46, join3 511.67, ddl 820.35, update 70.47,
-view 224.81 M), measured at each step. A step over budget stops the plan until it is paid back.
+view 224.81 M; the base of 2026-12-25 is in "What P4 and P5 cost together"), measured at each step.
+A step over budget stops the plan until it is paid back. P4 and P5 share one budget, judged at
+P5's end on the fixed-layout Writ record (the user, 2026-12-25).
 A query's run is unchanged: the `Plan` is the same (law L3).
 
 ## 3. Steps
@@ -158,7 +160,7 @@ A query's run is unchanged: the `Plan` is the same (law L3).
 | P1 | **L4's schema, verifier, printer** (built 2026-12-24: below) in sql-ir and a new `lib/core/` (OBJECT library, sql-core in the module list). A law suite on hand-made documents. | `sql.ir.fresh`; the verifier's tests |
 | P2 | **`lift` and `lower`, mechanical** (built 2026-12-24: below): every `PK` kind lifted to L4 with its decisions kept (an annotated `Get`, an ordered `Join`), `BExpr` lifted to L4 scalars and lowered back. | L3a over the regression inputs |
 | P3 | **Planning moves** (built 2026-12-24: below): `from_clause`'s choices become the row planner's, and `lift_logical` drops them. UPDATE and DELETE's target read goes through it too. | L3b; the binder calls no `choose_*` |
-| P4 | **The binder makes L4** (waits: over budget, measured 2026-12-24 below), a part at a time: FROM and WHERE (blocks), then SELECT's pipeline (Reduce, Window, TopK, Result), set operations, CTEs and `LetRec`, subqueries (`Apply`, `Sub`), set-returning functions, DML's reads. `lift` is deleted when nothing calls it. | L3c per part; D6 within L7 |
+| P4 | **The binder makes L4** (goes on with P5, one budget: the user, 2026-12-25), a part at a time: FROM and WHERE (blocks), then SELECT's pipeline (Reduce, Window, TopK, Result), set operations, CTEs and `LetRec`, subqueries (`Apply`, `Sub`), set-returning functions, DML's reads. `lift` is deleted when nothing calls it. | L3c per part; D6 within L7 |
 | P5 | **Scalars**: the binder writes L4 scalars, and the row engine compiles them to `BExpr`. The binder builds no `BExpr`. | the binder includes no `exec.hpp` |
 | P6 | **Datalog lowers to L4** (L5; built 2026-12-24: below); `compile_rule` deleted. | the Datalog suites; mdatalog's outputs unchanged |
 | P7 | **The module graph**: `sql-exec` above `sql-core`; `sql.modules` checks it. | M5's exit |
