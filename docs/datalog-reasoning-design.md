@@ -256,7 +256,7 @@ which condition failed. The memories hold this; without them (D8) it is computed
 
 **Limits are diagnoses.** A bound on rounds, rows and time per step. A step past one is undone,
 and the error names the rules that kept firing, the values that grew and the last rounds'
-examples. A bound on rounds or rows can instead cut the recursion and let rules react (D13).
+examples. A budget instead cuts the recursion and lets rules react (D13).
 A contradiction, a rule whose head is `false`, is a finding with both sides'
 explanations, not a failure.
 
@@ -362,8 +362,9 @@ What makes a language of it, and not only a view that follows its tables:
 - **An action** is a row a step puts into an output channel. It leaves when the step is
   committed, not before. A step undone by a limit or an error has done nothing.
 - **A rule changes the state for a later phase**, not for its own (D13): the next phase of the
-  step, or the next step. Outside the database nothing happens before the commit; replays (D9) and
-  overlays (D10) rest on this, and in both, actions are shown and not carried out.
+  step, or the next step. Outside the database nothing happens before the commit, and an action
+  carries a key by which its receiver knows it if it comes twice; replays (D9) and overlays (D10)
+  rest on this, and in both, actions are shown and not carried out.
 - **Time comes in as an event.** The engine has no clock that rules can read: a step carries its
   time, so a replay gives the same. "Within 60 seconds" is part of the language; the engine asks
   to be woken at the moment a row's end comes, and the end is a deletion in that step.
@@ -404,10 +405,25 @@ rules answer.
 | logical: follows from the inputs | matches, firings, rounds, rows, contradictions, what is missing | at once, from the next phase |
 | physical: depends on the machine | time spent, memory, a queue's length, a device's load | as an event of a later step, recorded with its inputs, like the clock |
 
-**A cut recursion.** A recursion with a bound on rounds or rows stops there, and `sys` says that it
-is not complete. Both are counted at the ends of rounds, so the cut is in the same place on
-every executor. A bound on time is physical: it undoes the step.
+**Budgets and the truncated tail** (Deem's ADR 0015, S2). A recursion may have a budget of rounds,
+rows or time. It is cut between rounds, and what the next round would have started from is kept:
+the *tail*. The result is then a pair, the rows and a description of the tail: how many rows wait,
+why it was cut, and what the rows are worth:
+- *without negation or aggregates*: all that is derived is true, some is missing;
+- *min and max*: the value is a bound, and its side is known;
+- *a negation or another aggregate over it*: **not evaluated**. "Not derived" would be read as
+  "not so". What depends on it waits, and `sys` says on what. A cut may omit; it never lies.
 
+An empty step goes on from the tail, and a recursion cut and resumed ends where an uncut one does
+(L10). Rounds and rows are counted at the ends of rounds, the same on every executor. Time is
+physical, so the round it cut at is recorded with the step, and a replay cuts there.
+
+That a mind stopped before it was done, knows this, and acts from it is what ADR 0015 builds its
+Observer on: the tail is met (a fact), judged (a rule) and acted on (a control).
+
+**Controls.** Reactions steer the computation by rows of `sys.control`, taken in by the next step
+and kept in its record: raise or lower a budget, go on from a tail, stop, and *escalate*: hand
+the matter to the model, with what led to it. The last is how the body calls for its mind.
 **Rules that change the program.** Rules are data (D2), so a reaction may add a rule, remove one, or
 turn a named group on and off. This is seen from the next step, never from the next phase: the
 program of a step does not change under it. The checks of D3 apply, and a refused rule comes back
@@ -416,8 +432,48 @@ as an event with its diagnosis.
 **Chains.** A step made by another's changes knows its cause, so a chain has a length and a
 bound, and "why" (D9) goes back through the steps to the event it began with.
 
+**Choosing between hypotheses.** A rule may open several overlays (D10), each with its assumption,
+let them run, compare them by a score and keep one; the others stay in the record with their
+scores. An assumption is about inputs only, and conclusions follow from it: they are never merged.
+ADR 0015 forks its store for this; here overlays do it, as branches may not be there (R6).
+
 **What it costs.** A `sys` relation is kept up to date only while something reads it (D7). Rules
 that reflect on everything pay for everything.
+
+### D14. The environment, and the move to Logos
+
+The same principles hold for Deem, Logos's Datalog, and this engine is to move to Logos later
+**(user)**. What Deem's ADRs decided and is taken here:
+
+| Deem | Here |
+|---|---|
+| epoch: a batch of changes run to the end (0013, 5) | step |
+| effects only from the committed output, feedback by the next epoch (0013, 7; 0033, D7) | D12; the user's decision adds the next phase |
+| the run's facts are inputs about the finished past (0015, I1) | D13; the logical ones already in the next phase, the physical ones as inputs |
+| budgets, the truncated tail, control atoms, the journal (0015, S2, S3) | D13 |
+| bookkeeping switched on where it is wanted (0015, I3) | D7, D13: kept while it is read |
+| forks of the store and `select_one` (0015, S4) | overlays (D10) |
+| `explain` read on demand from the rounds' traces (0033, I9) | D9 |
+
+ADR 0015's code ran on one kind of recursion and was deleted with Deem's interpreter
+(2026-08-09), so it is a source of semantics and tests, not of code. Its upper layers, a record of
+decisions and a "personality core" of those made under conflict and an unfinished deliberation,
+are for the model to write as rules. The engine owes them the relations they read: the rivals and
+their scores, the tail, and which control was carried out.
+
+**What is particular here is the environment: a DBMS.** A step is a transaction. Facts are tables,
+and their changes are its input. The record of steps, the rules and the state live in the
+database. Rights are its roles': which relations a program reads, which channels it acts on, who
+may change its rules. All of it stands behind one narrow boundary: a source of changes, a sink
+of actions, a clock, a place for batches.
+
+**To make the move possible:**
+- the meaning is defined by this document and its laws, not by what the C++ does;
+- what is stored or passed (shapes, graphs, batches, `sys` rows, the record of steps) are Writ
+  schemas declared as Logos items, as `lib/ir`'s are;
+- the tests are programs, recorded steps and expected rows, which another implementation can run;
+- names are shared with Deem where the thing is the same, and agreed with the Logos session
+  before K5.
 
 ## 5. Laws
 
@@ -441,6 +497,9 @@ that reflect on everything pay for everything.
 - **L9. Reflection is deterministic.** A replay of a recorded sequence of steps gives the same
   `sys` rows of the logical kind and the same reactions, on any executor (L5). They tell what a step
   did, so L1, L2 and L7, which are about the state, do not speak of them.
+- **L10. A cut is honest** (from ADR 0015). What a cut recursion gives is a part of the full
+  result, or a bound on the side it says; cut and resumed, it equals the uncut one; nothing is
+  concluded from the absence of a row that may still come. L1 speaks of steps without a tail.
 - **Outside check**: Soufflé on the corpus, as now.
 
 L3 and L4 are counted, not timed, so they are tests and not benchmarks. L4 runs from the first
@@ -460,7 +519,7 @@ Each leaves the suite green, brings its part of `sys`, and states its costs.
 5. **K4. Recursion.** `DatalogEngine::step` moves to the circuit; counting, continuation and
    recomputation are removed.
 6. **K5. Events, actions, time, phases, reflection** (D12, D13), with sources and sinks in memory.
-   L9.
+   Budgets, tails and controls too. L9, L10.
 7. **K6. Questions and explanations**: demand, why, why not, limits with diagnoses. L6. The MCP
    server.
 8. **K7. Overlays and replays.** L8.
