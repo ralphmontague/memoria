@@ -307,6 +307,26 @@ Decided under the standing instruction:
   `lower` it needs exist.
 - P4's way (option 1, 2 or 4) is the user's decision.
 
+Logos's answer (2026-12-24, measured on a node of L4's shape, 40 nodes a document, `-O3`):
+- **Cost now.** A node written and read back costs about 1 900 instructions, about 77 000
+  for a document:
+  - `make` is ~140 (two arena allocations);
+  - a scalar field's `set_x` is ~100 (a u32 wider than 16 bits is boxed, which is one more
+    allocation);
+  - a 4-element `WSeq<i64>` plus a `&str` is ~700;
+  - a field's read through a `Ref` is ~95.
+- **Small fixes**, about a day: an unboxed u32, a fast read of an integer, a single
+  allocation per map, a key-ordered append, `Seq` from a span. They give 2–3×, which is
+  not enough for 5%.
+- **A fixed-layout schema encoding** (an opt-in attribute on `pub schema`, the same
+  generated API) is feasible. Writes would be ~15–25 instructions a node and a read one load
+  a field, 50–100× cheaper. It is a new Writ kind on both producers: an ADR and about a week
+  of Logos's work, on Logos's user's approval.
+
+So option 1 means the fixed layout. With it, writing L4 is nearly free and P4's cost is
+lowering's second allocation of the plan. That is the case for building P4's planner on L4
+nodes in place of `Plan` (M6), which the user decides with option 1.
+
 ## 4. P0, measured (2026-12-24)
 
 Method: `perf record -e instructions:u -c 20000 --call-graph dwarf` around `sql_bench`'s
