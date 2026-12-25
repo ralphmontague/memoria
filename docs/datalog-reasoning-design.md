@@ -57,8 +57,9 @@ Pieces to build on: L4 with a rule's body as one block (M5); the column batches 
 - **R3. A rule is added and removed as a fact is.**
 - **R4. The whole of a computation can be seen** **(user)**: the state, each step, why a
   conclusion holds, why another does not.
-- **R5. One machine, several GPUs** **(user)**. Operators that suit a GPU can be offloaded to
-  it; those that do not are never ported. Everything works without one.
+- **R5. One machine, with accelerators** **(user)**: several GPUs, and also FPGAs and ASICs. The
+  internal dataflow is made from the start so that single nodes can be moved to one. Nodes that
+  do not suit an accelerator are never ported. Everything works without any.
 - **R6. No dependence on branches** **(user)**. Not every store has them, and where one does
   they may not be available. No feature and no answer needs them. A store is asked for an
   atomic write and an ordered map; a computation that need not outlive its process needs no
@@ -154,10 +155,10 @@ and rows whose weights sum to 0 go then (an LSM tree; Differential Dataflow's sp
   themselves. A comparison by `<` of symbols goes to their text, an equality does not.
   - The prototype did otherwise: a table of values in each batch and a hash in each cell, so
     that no table of the whole program grows without bound (sql-engine-design.md, 5.4). Here a
-    symbol is compared across batches in every join, and on a GPU, where an equality that may
-    need the text does not work. So the table is the engine's, and its growth is dealt with:
+    symbol is compared across batches in every join, and on accelerators, where an equality that
+    may need the text does not work. So the table is the engine's, and its growth is dealt with:
     a merge of batches is where symbols still in use are seen, and the rest are freed.
-- **Why this format.** It is what a vectorised loop, a GPU and a disk page all want, and
+- **Why this format.** It is what a vectorised loop, an accelerator and a disk page all want, and
   immutable batches can be read while a step runs, sent to a device once, and kept there by
   their number.
 - **What it costs** (the prototype, sql-engine-design.md, 5.4). A batch costs about 2.4 times a
@@ -186,7 +187,7 @@ less work; the step's record says so.
 A group's accumulators are state, and a change touches its groups alone. Count and integer sum
 add and take away; min and max keep the group's values in order, so the next best is there when
 the best goes. A sum of floats is made in an order of the values themselves, not of the rows:
-the same bits from a step, a run from scratch, a processor and a GPU.
+the same bits from a step, a run from scratch, a processor and an accelerator.
 
 ### D7. Questions
 
@@ -259,31 +260,73 @@ what the base holds, and is dropped by forgetting it.
 Where a store has snapshots or branches the engine may start from one. It is an acceleration,
 and the answers are the same (law L8).
 
-### D11. Execution: operators over batches, some on a GPU
+### D11. Execution: a dataflow whose nodes can be moved
 
-The step's work is a small set of operators on batches: sort and consolidate, merge, join
-(count, then write), filter and compute, reduce. The set is the boundary: a circuit names
-operators, and an executor runs each where it is told.
+The circuit runs as a graph of nodes joined by edges, and **an edge carries Writ** **(user)**.
+A Writ image is one contiguous run of bytes whose references are relative to their own places
+(Logos's ADR 0062, U6), so it means the same at any address: in another process, in a GPU's
+memory, behind an FPGA's bus. That is what Writ was taken for. A node that sees only its
+edges does not know where it runs, and neither do its neighbours.
 
+**The contract of a node.** It holds for every node from the first one, on the processor too:
+
+1. **Everything comes in and goes out by ports.** What crosses is a sealed batch, or the number
+   of a batch the other side has. No pointer, callback, lock or shared table crosses.
+2. **A node is described by data**: its operator, keys, filters and computed columns are a
+   Writ document. An executor interprets it, compiles it (a GPU's kernel) or is configured by
+   it (an FPGA's, an ASIC's fixed function).
+3. **State belongs to one node.** Its memory is batches by number. The home of the state is main
+   memory and the store; a device holds copies and can lose them at any time.
+4. **Output is chunks of a given capacity.** A join's result has no size known before, and an FPGA
+   cannot allocate. A node fills the buffers it was given, says there is more, and goes on when it
+   gets others. This is the edge's backpressure too.
+5. **Time does not show.** A step is an epoch; each port says when its epoch is complete. Nodes may
+   finish in any order, and the result does not depend on it.
+6. **Fixed-width columns only.** Text stays with the engine: a node that needs it (an order of
+   symbols, `match`) runs on the processor. Arithmetic is that of integers and IEEE's basic
+   operations, whose results are the same everywhere.
+
+**The batch on an edge** is a profile of a Writ image: one segment, and a header with each
+column's offset, width and count. A device streams the columns from these, without walking the
+document. Buses move 64 bytes and more at a time, and an image is aligned to 8: whether columns
+need a larger alignment is measured in K1, and if so it is asked of Logos.
+
+**Executors.** Each says which operators it has, for which widths and sizes.
 - **The processor has all of them** and is the reference.
-- **A GPU has some**: those on large batches of fixed-width rows. The choice is made for each
-  operator by the size of its input and by what is on the device already. A step of one event
-  stays on the processor.
-- **The state's home is memory and the store**; a device holds batches it was given, by their
-  numbers, and can lose them at any time.
-- **Partitions by key** from the start: a hash of an arrangement's key names its partition, and
-  an exchange moves rows between joins on different keys. A partition is worked on by a core or
-  a GPU. In a recursion the devices exchange rows each round; a key with very many rows needs
-  splitting on its own. Several GPUs will gain less than their number.
-- **No trace on a GPU**: a step is replayed on the processor, and gives the same rows (law L5).
+- **A GPU** suits sorting, merging and joining large batches.
+- **An FPGA or an ASIC** suits what streams at a constant rate: filters, the lookup of an event's
+  constants (D2), merges, sums of weights.
+
+**Placement** is the planner's, a node at a time, by the size of the input, what is on the device
+already and what the transfer costs. Two rules keep it from costing where it does not help:
+- **Neighbours in one place are joined without a message**: on the processor a batch is handed on
+  as it is, without a copy, and a chain of small nodes runs as one loop. A step of one event
+  never leaves the processor.
+- **A cycle goes as a whole** where it can. A recursion's rounds between two devices pay for a
+  transfer each round, so its stratum is placed on one device or on one kind.
+
+A device that fails or is busy loses nothing: a node's inputs are immutable, so the processor
+runs it again.
+
+**Partitions by key** are part of the graph: an exchange node routes rows by a hash of the next
+key, and the instances of a node are placed each on its own, on a core or a device. A key with
+very many rows needs splitting on its own. Several devices will gain less than their number,
+most of all in a recursion.
+
+**No trace on a device**: a step is replayed on the processor, and gives the same rows (law L5).
+
+**Hest.** Logos's ADR 0034 (proposed) has the same graph as a language construct: vertices,
+`Delay`, `Integrate`, `Exchange`, sources and sinks, one value an epoch on a port, relocatable
+payloads wherever memory is not shared, hardware as a backend. This graph uses its words and
+its rules, so that a circuit can become a Hest graph later. It does not wait for it.
 
 **What this changes.** The step is not run by the row engine, as the first draft had it. The
-operators over column batches are the beginning of the columnar engine, which M6 has as its
-second engine; SQL's incremental views will run on them.
+nodes over column batches are the beginning of the columnar engine, which M6 has as its second
+engine; SQL's incremental views will run on them.
 
 **Where it stands among the layers.** A shape is an L4 document. The incremental rewrite takes
-it to an L4 document that names its memories; the batch engine plans and runs that, as
-`exec/l4_row` does for the row engine.
+it to an L4 document that names its memories; the batch engine plans that into the graph, as
+`exec/l4_row` does into the row engine's plan. The graph is a Writ document too.
 
 ### D12. Later: time, queues, channels, SQL
 
@@ -304,7 +347,10 @@ Planned with SQL's part, and only what they need of the core is fixed here:
   RETE does not have, is not either.
 - **L4. Scale.** One event that meets ten rules costs at most twice as many instructions among a
   million rules as among a thousand. The same for adding and removing one rule of a known shape.
-- **L5. One answer on any executor**, any number of partitions and devices, bit for bit.
+- **L5. One answer on any executor**, any number of partitions and devices, any placement and any
+  size of chunks, bit for bit. One executor is a **stranger**, and needs no hardware: another
+  process, which gets a node's description and images, maps them at other addresses and has
+  nothing else. A node that passes there keeps the contract of D11.
 - **L6. Explanations hold**: the independent checker accepts each `why`; for each `why not`,
   adding the condition it names moves the match on.
 - **L7. A program's history does not matter**: after any additions and removals of rules, the
@@ -322,8 +368,8 @@ Each leaves the suite green, brings its part of `sys`, and states its costs.
 1. **K0. Measures and references.** A generator of rule sets (rules, shapes, relations, how many
    rules an event meets); today's engine at 1k, 10k, 100k and 1M rules: load, memory, a step. The
    RETE of L3.
-2. **K1. Batches.** Arrangements, the symbol table, the operators on the processor, with their
-   laws.
+2. **K1. Batches and the graph.** Arrangements, the symbol table; the nodes' contract, ports and
+   chunks; the operators on the processor and in the stranger (L5), with their laws.
 3. **K2. The circuit without recursion**: shapes, memories, sharing, unlinking, negation,
    aggregates. L1 to L4.
 4. **K3. A changing program**: rules in and out, strata, the checks before a rule. L7.
@@ -333,7 +379,7 @@ Each leaves the suite green, brings its part of `sys`, and states its costs.
    server.
 7. **K6. Overlays and replays.** L8.
 8. **K7. State in a store.**
-9. **K8. Partitions on cores**, then **K9. a GPU**, then several. L5.
+9. **K8. Partitions on cores**, then **K9. an accelerator**, then several.
 
 Then D12 with SQL's part.
 
@@ -344,6 +390,9 @@ Then D12 with SQL's part.
   numbers go to the user; the option of D8 is there for such rules.
 - **Memories can be large**: a partial match for each pair of rows that join. K7 lets them leave
   memory; until then a limit stops a step that outgrows it.
+- **The contract costs something on the processor**: sealed batches and chunks where a pointer
+  would do. Joining neighbours is there to take it away; K1 states what is left, in
+  instructions a row against the same operators without ports.
 - **Rules more varied than hoped** move work from parameters to shapes. K0's generator has the
   number of shapes as a parameter for this reason, and real examples would be better than it.
 
@@ -356,7 +405,7 @@ Then D12 with SQL's part.
 - **Q2. Negation through recursion.** "True unless shown otherwise" easily makes a circle.
   *Recommended:* refused at first, with the cycle shown. The well-founded semantics, with a third
   value "undefined", can come later as a stratum's own way of running.
-- **Q3. GPUs of which maker?** *Recommended:* the operators' boundary neutral, the first
-  implementation for NVIDIA, on libraries' operators where they exist.
+- **Q3. Which accelerator first?** The contract is neutral (decided by the user, 2026-12-25), so
+  this is only K9's choice, made by the machine there is then.
 - **Q4. Real rules.** A hundred or more rules as a model writes them would settle what K0 can only
   assume: how many shapes, how long the bodies, which constants.
