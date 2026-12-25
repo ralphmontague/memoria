@@ -962,9 +962,7 @@ template <ScalarHandle E> E and_all(const std::vector<E>& cs)
     return r;
 }
 template BExprP and_all(const std::vector<BExprP>&);
-#ifdef MEMORIA_SQL_BIND_L4
 template SExpr and_all(const std::vector<SExpr>&);
-#endif
 }   // namespace binder_impl
 
 // A FROM item: units and conjuncts for the inner joins (flatten), one plan for

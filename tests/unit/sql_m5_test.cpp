@@ -106,8 +106,7 @@ struct Rest {
 // L3b: lifted unplanned (the planner's blocks and joins as given to it) and lowered (planned
 // again), the same plan.
 // L3c: with MEMORIA_SQL_PLANS=FILE each plan is written there as L4's text, for
-// scripts/sql-plans-diff.py to compare a build whose binder makes L4 (MEMORIA_SQL_BIND_L4)
-// with one whose binder makes the row engine's nodes. A statement's own errors are the corpus's; the laws' are XX000
+// scripts/sql-plans-diff.py to compare with another build's. A statement's own errors are the corpus's; the laws' are XX000
 // "M5 L3a: ...", "M5 L3b: ...".
 TEST_CASE("sql m5: L3a and L3b, every plan of the regression inputs lifted to L4 and lowered back is itself", "[sql][m5]")
 {

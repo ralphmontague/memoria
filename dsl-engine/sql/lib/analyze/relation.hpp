@@ -13,10 +13,9 @@
 // limitations under the License.
 
 // The relations the binder makes (docs/sql-l4-design.md, "P4 and P5: the way", S2): a maker
-// a node, taking all the node holds. The binder names no field of a Plan: it reads one
-// through its functions and makes it here, so that an L4 node can stand behind them (S3).
+// a node, taking all the node holds. The binder names no field of a node: it reads one
+// through its functions and makes it here (bound.cpp).
 // The nodes a planner chooses (joins, index reads) are the row planner's.
-// Over L4 they are bound_l4.cpp's.
 
 #pragma once
 

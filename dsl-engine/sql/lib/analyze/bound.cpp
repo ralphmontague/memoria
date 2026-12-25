@@ -13,9 +13,8 @@
 // limitations under the License.
 
 
-// bound_l4.hpp: the binder's nodes read and written in its document.
+// bound.hpp: the binder's nodes read and written in its document.
 
-#ifdef MEMORIA_SQL_BIND_L4
 
 #include "bound.hpp"
 #include "internal.hpp"
@@ -1107,4 +1106,3 @@ RExpr outer_join(StoreAccess&, JoinKind kind, RExpr lp, RExpr rp, SExpr cond, in
 }   // namespace make
 }   // namespace memoria::sql
 
-#endif

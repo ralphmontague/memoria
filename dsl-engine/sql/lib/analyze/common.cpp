@@ -110,9 +110,7 @@ template <class N> CollState coll_state(const N& e)
     return {};
 }
 template CollState coll_state(const BExpr&);
-#ifdef MEMORIA_SQL_BIND_L4
 template CollState coll_state(const SNode&);
-#endif
 
 void coll_merge(CollState& ctx, CollState st)
 {
@@ -178,9 +176,7 @@ template <class N> bool derive_coll(N& e)
     return before != std::tuple(e.get_coll(), e.get_type().coll, e.get_coll_how(), e.get_coll_a(), e.get_coll_b());
 }
 template bool derive_coll(BExpr&);
-#ifdef MEMORIA_SQL_BIND_L4
 template bool derive_coll(SNode&);
-#endif
 
 // G15: a sort's or a group's key of an indeterminate collation fails where
 // it is written (PostgreSQL's TargetEntry case of assign_collations_walker).

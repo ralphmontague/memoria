@@ -113,9 +113,7 @@ template <class N> void set_key(N& e)
     e.set_key(std::move(k));
 }
 template void set_key(BExpr&);
-#ifdef MEMORIA_SQL_BIND_L4
 template void set_key(SNode&);
-#endif
 
 template <ScalarHandle E> E remap(const E& e, const std::vector<int>& map)
 {
@@ -138,9 +136,7 @@ template <ScalarHandle E> E remap(const E& e, const std::vector<int>& map)
     return c;
 }
 template BExprP remap(const BExprP&, const std::vector<int>&);
-#ifdef MEMORIA_SQL_BIND_L4
 template SExpr remap(const SExpr&, const std::vector<int>&);
-#endif
 
 template <class N> void slots_of(const N& e, std::vector<int>& out)
 {
@@ -155,9 +151,7 @@ template <class N> void slots_of(const N& e, std::vector<int>& out)
     if (e.get_else()) slots_of(*e.get_else(), out);
 }
 template void slots_of(const BExpr&, std::vector<int>&);
-#ifdef MEMORIA_SQL_BIND_L4
 template void slots_of(const SNode&, std::vector<int>&);
-#endif
 
 template <ScalarHandle E> void conjuncts_of(const E& e, std::vector<E>& out)
 {
@@ -170,9 +164,7 @@ template <ScalarHandle E> void conjuncts_of(const E& e, std::vector<E>& out)
     }
 }
 template void conjuncts_of(const BExprP&, std::vector<BExprP>&);
-#ifdef MEMORIA_SQL_BIND_L4
 template void conjuncts_of(const SExpr&, std::vector<SExpr>&);
-#endif
 
 // ---- coercion
 
