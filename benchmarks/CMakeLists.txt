@@ -113,6 +113,11 @@ add_executable(batch_bench)
 target_link_libraries(batch_bench PRIVATE MemoriaEE)
 target_sources(batch_bench PRIVATE batch_bench.cpp)
 
+# The dataflow's operators, instructions a row (docs/flow-design.md, 7).
+add_executable(flow_bench)
+target_link_libraries(flow_bench PRIVATE MemoriaFlow MemoriaEE)
+target_sources(flow_bench PRIVATE flow_bench.cpp)
+
 add_executable(sql_bench)
 target_link_libraries(sql_bench PRIVATE MemoriaSql)
 target_sources(sql_bench PRIVATE sql_bench.cpp)

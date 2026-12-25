@@ -40,6 +40,7 @@ install(TARGETS DSLEngine EXPORT MemoriaTargets)
 
 add_subdirectory(tables)
 add_subdirectory(ee)
+add_subdirectory(flow)
 add_subdirectory(sql)
 add_subdirectory(bindings)
 

@@ -170,20 +170,21 @@ class Levels:
                     if any(p == a or (p.startswith(a + "/") and a.count("/") >= ROOT.count("/") + 4) for p in abspaths):
                         own.add(t.name)
                         break
-        touched = set()
+        touched, above = set(), set()
         for f in files:
             a = suite.area_of(f)
             if a is None:
-                self.why.append(f"{f}: no area claims it, so it touches all")
-                touched |= set(suite.areas)
+                self.why.append(f"{f}: no area claims it, so L2 has every area")
+                above |= set(suite.areas)
             elif a:
                 touched.add(a)
-        above, todo = set(), list(touched)
+        todo = list(touched)
         while todo:
             for u in suite.areas[todo.pop()].get("under", []):
                 if u not in touched and u not in above:
                     above.add(u)
                     todo.append(u)
+        above -= touched
         self.touched, self.above = touched, above
         gates = {t.name for t in suite.matching(suite.rules["gates"])}
         last = {t.name for t in suite.matching(suite.rules["last"])} - gates

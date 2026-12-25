@@ -19,7 +19,7 @@ neutral = ["docs/", "README.md", "AGENTS.md", "CLAUDE.md", "LICENSE", "LICENSE-2
            "scripts/", "tests/levels.toml", "tests/known-failures.txt", "kb/"]
 
 # Cheap checks of the tree's rules: in L1 whatever changed.
-gates = ["^sql\\.modules", "^sql\\.ir\\.", "^kb\\.check$", "^tests\\.levels$", "^capi\\.exports$"]
+gates = ["^sql\\.modules", "^sql\\.ir\\.", "^flow\\.ir\\.", "^kb\\.check$", "^tests\\.levels$", "^capi\\.exports$"]
 
 # Tests in L3 only.
 last = ["label:spike", "label:examples", "label:kb"]
@@ -82,6 +82,12 @@ tests = ["label:sql", "label:sql-jit", "unit:sql_array", "unit:sql_collation", "
          "unit:sql_range", "unit:sql_regex", "unit:sql_tsearch", "unit:sql_top_n", "unit:sql_work_mem",
          "unit:sql_ordered_set", "unit:sql_dense_*", "unit:tables"]
 under = ["sql", "datalog"]
+
+# The dataflow under Datalog's circuit and, later, SQL's views.
+[area.flow]
+src = ["dsl-engine/flow/", "tests/flow/"]
+tests = ["label:flow"]
+under = ["datalog"]
 
 [area.datalog]
 src = ["dsl-engine/ee/", "dsl-engine/sql/lib/datalog/", "dsl-engine/sql/lib/front/datalog.cpp",

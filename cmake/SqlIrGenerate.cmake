@@ -24,13 +24,13 @@ foreach(name IN LISTS NAMES)
     execute_process(COMMAND "${LOGOSC}" ${name}.logos --emit-idl --cxx -o "${out}"
         WORKING_DIRECTORY "${IR_DIR}" RESULT_VARIABLE rc ERROR_VARIABLE err)
     if(NOT rc EQUAL 0)
-        message(FATAL_ERROR "lib/ir/${name}.logos: logosc --emit-idl --cxx failed:\n${err}")
+        message(FATAL_ERROR "${IR_DIR}/${name}.logos: logosc --emit-idl --cxx failed:\n${err}")
     endif()
     if(CHECK)
         execute_process(COMMAND ${CMAKE_COMMAND} -E compare_files "${out}" "${IR_DIR}/${name}_ir.hpp" RESULT_VARIABLE diff)
         if(NOT diff EQUAL 0)
-            message(FATAL_ERROR "lib/ir/${name}_ir.hpp is not what lib/ir/${name}.logos generates: "
-                "cmake --build --preset dev --target sql-ir-update, then commit both")
+            message(FATAL_ERROR "${IR_DIR}/${name}_ir.hpp is not what ${name}.logos generates: cmake --build --preset dev "
+                "--target sql-ir-update (the dataflow's: flow-ir-update), then commit both")
         endif()
     endif()
 endforeach()

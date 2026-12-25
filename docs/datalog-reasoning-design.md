@@ -628,6 +628,8 @@ Each leaves the suite green, brings its part of `sys`, and states its costs.
    shape.
 2. **K1. Batches and the graph.** Arrangements, the symbol table; the nodes' contract, ports and
    chunks; the operators on the processor and in the stranger (L5), with their laws.
+   Built 2026-12-25 ([flow-design.md](flow-design.md)), `dsl-engine/flow`, apart from the DBMS and
+   from Datalog. The graph's description comes with K2, the first to need it.
 3. **K2. The circuit without recursion**: shapes, memories, sharing, unlinking, negation,
    aggregates. L1 to L4.
 4. **K3. A changing program**: rules in and out, strata, the checks before a rule. L7.

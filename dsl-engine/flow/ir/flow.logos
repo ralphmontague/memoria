@@ -1,0 +1,38 @@
+// The dataflow's nodes as data (docs/flow-design.md, section 3): what an executor gets to
+// run one. Codes in their own category, CAT_FLOW = 0x0005 << 48. Columns are positions; a
+// row's weight is not among them. The C++ views (ir/flow_ir.hpp) are generated and kept
+// in the tree: the flow-ir-update target; flow.ir.fresh checks them.
+#![no_main]
+package memoria.flow.ir;
+use logos.lang.writ.container;
+use logos.lang.writ.anyval;
+use logos.lang.writ.wmap;
+use logos.lang.writ.objdata;
+use logos.lang.slice;
+use logos.lang.ptr;
+use logos.lang.option;
+use logos.lang.result;
+use logos.mem.writ.el_ir;
+
+// Rows in any order (port 0) sorted by all columns, equal ones made one, no weight 0.
+pub schema Sort : code(0x0005000000000001) { columns: u32 = 1 }
+
+// Sorted batches (port 0) into one sorted run.
+pub schema Merge : code(0x0005000000000002) { columns: u32 = 1 }
+
+// Sorted batches of the left (port 0) and of the right (port 1): the pairs of rows equal in
+// the first `key` columns. `out`: a column of the left by its position, of the right by
+// `left` + its position. The weight is the product.
+pub schema Join : code(0x0005000000000003) { left: u32 = 1, right: u32 = 2, key: u32 = 3, out: WSeq<i64> = 4 }
+
+// The rows (port 0) for which the register `keep` is not 0 (all without it), the registers
+// `out` of each. Registers: the input's columns, then `consts` (words), then a register an
+// operation. `code`: three numbers an operation: the operation (memoria::flow::Op), its two
+// arguments' registers (a unary one's second is 0).
+pub schema Select : code(0x0005000000000004) {
+    columns: u32 = 1, consts: Option<WSeq<i64>> = 2, code: Option<WSeq<i64>> = 3, keep: Option<u32> = 4, out: WSeq<i64> = 5
+}
+
+pub schema enum Node : category(0x0005000000000000) { Sort(Sort), Merge(Merge), Join(Join), Select(Select) }
+
+export Node;

@@ -1,0 +1,61 @@
+// Copyright 2026 Ralph Montague
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// A relation or a memory kept sorted (docs/flow-design.md, 6): immutable runs that merge by
+// their sizes, a part of the work at a time, and the newest rows in one small frame.
+
+#pragma once
+
+#include <memoria/flow/batch.hpp>
+
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <vector>
+
+namespace memoria::flow {
+
+class Arrangement {
+public:
+    // The rows of the newest changes, kept in place until there are so many.
+    static constexpr size_t YOUNG = 1024;
+
+    // A sorted batch of it. A run of one number never changes, so that a device may keep a
+    // copy; 0 is the frame of the newest rows, which does.
+    struct Run {
+        uint64_t number;
+        BatchView rows;
+    };
+
+    static Expected<Arrangement> make(size_t columns);
+    Arrangement(Arrangement&&) noexcept;
+    Arrangement& operator=(Arrangement&&) noexcept;
+    ~Arrangement() noexcept;
+
+    // Adds a sorted batch's weights to the rows'. What `runs` gave is no longer valid.
+    Expected<void> add(BatchView change);
+
+    // A row's weight is the sum of its weights in the runs; it may be 0.
+    std::span<const Run> runs() const noexcept;
+    // The runs' rows together: those of the relation, and those not yet merged away.
+    size_t rows() const noexcept;
+    size_t columns() const noexcept;
+
+private:
+    struct Impl;
+    explicit Arrangement(std::unique_ptr<Impl> impl) noexcept;
+    std::unique_ptr<Impl> impl_;
+};
+
+}

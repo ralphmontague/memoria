@@ -1,0 +1,609 @@
+// Copyright 2026 Ralph Montague
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// The dataflow's laws (docs/flow-design.md, 5).
+
+#include "stranger.hpp"
+
+#include <memoria/flow/arrangement.hpp>
+#include <memoria/flow/node.hpp>
+#include <memoria/flow/symbols.hpp>
+
+#include <logos/writ/image_check.hpp>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <functional>
+#include <limits>
+#include <map>
+#include <random>
+#include <sys/mman.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+using namespace memoria::flow;
+using memoria::Expected;
+
+namespace {
+
+using Row = std::vector<Word>;
+using Rows = std::vector<std::pair<Row, int64_t>>;    // in the order given
+using Bag = std::map<Row, int64_t>;                   // the reference: consolidated
+
+template <typename T>
+T must(Expected<T> v)
+{
+    if (!v) {
+        FAIL(memoria::to_string(v.error()));
+    }
+    return std::move(*v);
+}
+
+void must(Expected<void> v)
+{
+    if (!v) {
+        FAIL(memoria::to_string(v.error()));
+    }
+}
+
+Batch batch(size_t columns, const Rows& rows)
+{
+    auto b = must(Batch::make(columns, rows.size()));
+    auto f = b.frame();
+    for (size_t r = 0; r < rows.size(); r++) {
+        for (size_t c = 0; c < columns; c++) {
+            f.column(c)[r] = rows[r].first[c];
+        }
+        f.weights()[r] = rows[r].second;
+    }
+    f.set_rows(rows.size());
+    return b;
+}
+
+void read(BatchView b, Rows& to)
+{
+    for (size_t r = 0; r < b.rows(); r++) {
+        Row row;
+        for (size_t c = 0; c < b.columns(); c++) {
+            row.push_back(b.column(c)[r]);
+        }
+        to.emplace_back(std::move(row), b.weights()[r]);
+    }
+}
+
+Rows rows_of(BatchView b)
+{
+    Rows r;
+    read(b, r);
+    return r;
+}
+
+Bag bag(const Rows& rows)
+{
+    Bag b;
+    for (const auto& [r, w]: rows) {
+        b[r] += w;
+    }
+    std::erase_if(b, [](const auto& x) { return x.second == 0; });
+    return b;
+}
+
+Rows rows_of(const Bag& b) { return Rows(b.begin(), b.end()); }
+
+using Inputs = std::vector<std::vector<Batch>>;       // a port, its batches
+
+// A run on this process's nodes.
+Rows run_here(const logos::writ::WritCtr& node, const Inputs& in, size_t frame, size_t columns)
+{
+    auto n = must(make_node({node.blob_data(), node.blob_size()}));
+    CHECK(n->columns_out() == columns);
+    CHECK(n->ports() == in.size());
+    auto f = must(Batch::make(columns, frame));
+    Rows got;
+    // Twice, the second after a reset: it must be the same.
+    for (int turn = 0; turn < 2; turn++) {
+        Rows r;
+        for (size_t p = 0; p < in.size(); p++) {
+            for (const auto& b: in[p]) {
+                must(n->push(p, b.view()));
+            }
+            must(n->finish(p));
+        }
+        bool more = true;
+        while (more) {
+            more = must(n->pull(f.frame()));
+            CHECK((!more || f.rows() == frame));      // a frame is full while there is more
+            read(f.view(), r);
+        }
+        n->reset();
+        CHECK((turn == 0 || r == got));
+        got = std::move(r);
+    }
+    return got;
+}
+
+// The other program, its memory and its pipes.
+class Stranger {
+public:
+    Stranger()
+    {
+        fd_ = memfd_create("flow", 0);
+        REQUIRE(fd_ >= 0);
+        REQUIRE(ftruncate(fd_, off_t(SIZE)) == 0);
+        base_ = static_cast<uint8_t*>(mmap(nullptr, SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, fd_, 0));
+        REQUIRE(base_ != MAP_FAILED);
+        int in[2], out[2];
+        REQUIRE(pipe(in) == 0);
+        REQUIRE(pipe(out) == 0);
+        const auto fd = std::to_string(fd_), size = std::to_string(SIZE), here = std::to_string(uint64_t(base_));
+        pid_ = fork();
+        if (pid_ == 0) {
+            dup2(in[0], 0);
+            dup2(out[1], 1);
+            for (int f: {in[0], in[1], out[0], out[1]}) {
+                close(f);
+            }
+            execl(FLOW_STRANGER, FLOW_STRANGER, fd.c_str(), size.c_str(), here.c_str(), nullptr);
+            _exit(9);
+        }
+        close(in[0]);
+        close(out[1]);
+        to_ = in[1];
+        from_ = out[0];
+    }
+    ~Stranger()
+    {
+        close(to_);
+        close(from_);
+        waitpid(pid_, nullptr, 0);
+        munmap(base_, SIZE);
+        close(fd_);
+    }
+
+    Rows run(const logos::writ::WritCtr& node, const Inputs& in, size_t frame, size_t columns)
+    {
+        used_ = 0;
+        ask(flow_test::Command::node, 0, put({node.blob_data(), node.blob_size()}));
+        for (size_t p = 0; p < in.size(); p++) {
+            for (const auto& b: in[p]) {
+                ask(flow_test::Command::push, p, put(b.image()));
+            }
+            ask(flow_test::Command::finish, p, {});
+        }
+        const auto empty = must(Batch::make(columns, frame));
+        const auto f = put(empty.image());
+        Rows r;
+        while (ask(flow_test::Command::pull, 0, f)) {
+            read(must(BatchView::open(f)), r);
+        }
+        read(must(BatchView::open(f)), r);
+        return r;
+    }
+
+private:
+    static constexpr size_t SIZE = 64 << 20;
+
+    std::span<uint8_t> put(std::span<const uint8_t> image)
+    {
+        const size_t at = used_;
+        used_ += (image.size() + 63) / 64 * 64;
+        REQUIRE(used_ <= SIZE);
+        std::memcpy(base_ + at, image.data(), image.size());
+        return {base_ + at, image.size()};
+    }
+
+    bool ask(uint64_t what, uint64_t port, std::span<const uint8_t> image)
+    {
+        const flow_test::Command c{what, port, image.empty() ? 0 : uint64_t(image.data() - base_), image.size()};
+        REQUIRE(::write(to_, &c, sizeof c) == ssize_t(sizeof c));
+        flow_test::Reply r;
+        REQUIRE(::read(from_, &r, sizeof r) == ssize_t(sizeof r));
+        REQUIRE(r.ok);
+        REQUIRE(r.base != uint64_t(base_));
+        return r.more;
+    }
+
+    int fd_{}, to_{}, from_{};
+    pid_t pid_{};
+    uint8_t* base_{};
+    size_t used_{};
+};
+
+// L5: the frames' capacity and the executor do not show. The rows, in their order.
+Rows run(Stranger& stranger, const logos::writ::WritCtr& node, const Inputs& in, size_t columns)
+{
+    const Rows r = run_here(node, in, 100'000, columns);
+    for (size_t frame: {1, 7, 1024}) {
+        if (frame > 1 || r.size() < 2000) {
+            CHECK(run_here(node, in, frame, columns) == r);
+        }
+    }
+    CHECK(stranger.run(node, in, 333, columns) == r);
+    return r;
+}
+
+// Values of several widths: a few symbols, small integers of both signs, any word.
+Word some_word(std::mt19937_64& rnd, unsigned kind)
+{
+    switch (kind % 4) {
+        case 0: return rnd() % 5;
+        case 1: return word_of_int(int64_t(rnd() % 2001) - 1000);
+        case 2: return rnd() % 4 ? word_of_real(double(rnd() % 100) / 8 - 6) : ~Word{0};
+        default: return rnd() % 8 ? rnd() : 42;
+    }
+}
+
+Rows some_rows(std::mt19937_64& rnd, size_t n, const std::vector<unsigned>& kinds)
+{
+    Rows r;
+    for (size_t i = 0; i < n; i++) {
+        if (i && rnd() % 4 == 0) {
+            r.push_back(r[rnd() % i]);                // a row again, or its removal
+            r.back().second = -r.back().second;
+            continue;
+        }
+        Row row;
+        for (unsigned k: kinds) {
+            row.push_back(some_word(rnd, k));
+        }
+        r.emplace_back(std::move(row), int64_t(rnd() % 5) - 2);
+    }
+    return r;
+}
+
+// The rows cut into batches at random places.
+std::vector<Batch> cut(std::mt19937_64& rnd, const Rows& rows, size_t columns, size_t parts, bool sort)
+{
+    std::vector<Rows> to(parts);
+    for (const auto& r: rows) {
+        to[rnd() % parts].push_back(r);
+    }
+    std::vector<Batch> b;
+    for (const auto& t: to) {
+        b.push_back(batch(columns, sort ? rows_of(bag(t)) : t));
+    }
+    return b;
+}
+
+const std::vector<std::vector<unsigned>> SHAPES = {
+    {0}, {3}, {0, 1}, {1, 0, 0}, {2, 1}, {3, 0}, {0, 3}, {3, 3, 0}, {0, 0, 0, 0, 0, 0}, {2, 3, 1, 0, 3}, {},
+};
+
+}
+
+TEST_CASE("a word's order is its value's (B1)", "[flow]")
+{
+    const std::vector<int64_t> ints = {INT64_MIN, INT64_MIN + 1, -7, -1, 0, 1, 42, INT64_MAX};
+    for (size_t i = 0; i < ints.size(); i++) {
+        CHECK(int_of_word(word_of_int(ints[i])) == ints[i]);
+        CHECK((i == 0 || word_of_int(ints[i - 1]) < word_of_int(ints[i])));
+    }
+    using L = std::numeric_limits<double>;
+    const std::vector<double> reals = {-L::infinity(), -L::max(), -1.5, -L::denorm_min(), 0.0, L::denorm_min(), 1.5,
+                                       L::max(), L::infinity(), L::quiet_NaN()};
+    for (size_t i = 0; i < reals.size(); i++) {
+        const double back = real_of_word(word_of_real(reals[i]));
+        CHECK((reals[i] != reals[i] ? back != back : back == reals[i]));
+        CHECK((i == 0 || word_of_real(reals[i - 1]) < word_of_real(reals[i])));
+    }
+    CHECK(word_of_real(-0.0) == word_of_real(0.0));
+    CHECK(word_of_real(-L::quiet_NaN()) == word_of_real(L::quiet_NaN()));
+}
+
+TEST_CASE("a batch is a Writ image at any address; a header that lies is refused (B4)", "[flow]")
+{
+    std::mt19937_64 rnd(1);
+    for (const auto& kinds: SHAPES) {
+        for (size_t n: {0, 1, 100}) {
+            const Rows rows = some_rows(rnd, n, kinds);
+            const auto b = batch(kinds.size(), rows);
+            const auto fault = logos::writ::check_image(b.image());
+            CHECK_FALSE(fault);
+            std::vector<uint64_t> elsewhere((b.image().size() + 7) / 8);
+            std::memcpy(elsewhere.data(), b.image().data(), b.image().size());
+            const std::span<const uint8_t> copy(reinterpret_cast<const uint8_t*>(elsewhere.data()), b.image().size());
+            CHECK(rows_of(must(BatchView::open(copy))) == rows);
+        }
+    }
+
+    const auto b = batch(2, some_rows(rnd, 10, {0, 1}));
+    auto lie = [&](size_t word, Word value) {
+        std::vector<uint64_t> bytes((b.image().size() + 7) / 8);
+        std::memcpy(bytes.data(), b.image().data(), b.image().size());
+        bytes[HEADER_AT / 8 + word] = value;
+        return bool(BatchView::open({reinterpret_cast<const uint8_t*>(bytes.data()), b.image().size()}));
+    };
+    CHECK(lie(H_ROWS, 9));
+    CHECK_FALSE(lie(H_MAGIC, 0));
+    CHECK_FALSE(lie(H_ROWS, 11));
+    CHECK_FALSE(lie(H_CAPACITY, 1000));
+    CHECK_FALSE(lie(H_CAPACITY, Word{1} << 61));
+    CHECK_FALSE(lie(H_COLUMNS, 1000));
+    CHECK_FALSE(lie(H_COLUMNS, ~Word{0}));
+    CHECK_FALSE(lie(H_WEIGHTS, b.image().size() - 8));
+    CHECK_FALSE(lie(H_COLUMN, 44));
+    CHECK_FALSE(lie(H_COLUMN + 1, ~Word{0} - 7));
+    CHECK_FALSE(BatchView::open(b.image().first(40)));
+}
+
+TEST_CASE("sort: the rows consolidated, on any executor (B2, B3)", "[flow]")
+{
+    std::mt19937_64 rnd(2);
+    Stranger stranger;
+    for (const auto& kinds: SHAPES) {
+        const auto node = must(describe_sort(kinds.size()));
+        for (size_t n: {0, 1, 2, 30, 255, 256, 5000, 20000}) {
+            const Rows rows = some_rows(rnd, n, kinds);
+            for (size_t parts: {1, 3}) {
+                Inputs in;
+                in.push_back(cut(rnd, rows, kinds.size(), parts, false));
+                CHECK(run(stranger, node, in, kinds.size()) == rows_of(bag(rows)));
+            }
+        }
+    }
+}
+
+TEST_CASE("merge: sorted batches into one run (B2, B3)", "[flow]")
+{
+    std::mt19937_64 rnd(3);
+    Stranger stranger;
+    for (const auto& kinds: SHAPES) {
+        const auto node = must(describe_merge(kinds.size()));
+        for (size_t n: {0, 1, 2, 40, 3000}) {
+            const Rows rows = some_rows(rnd, n, kinds);
+            for (size_t parts: {1, 2, 5}) {
+                Inputs in;
+                in.push_back(cut(rnd, rows, kinds.size(), parts, true));
+                CHECK(run(stranger, node, in, kinds.size()) == rows_of(bag(rows)));
+                if (parts == 2) {
+                    CHECK(rows_of(must(merged(in[0][0].view(), in[0][1].view())).view()) == rows_of(bag(rows)));
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("join: the pairs equal in the key (B2, B3)", "[flow]")
+{
+    std::mt19937_64 rnd(4);
+    Stranger stranger;
+    struct Case {
+        std::vector<unsigned> left, right;
+        size_t key;
+        std::vector<uint32_t> out;
+    };
+    const std::vector<Case> cases = {
+        {{0}, {0}, 1, {0}},
+        {{1, 0}, {1, 3}, 1, {3, 1, 0}},
+        {{0, 1, 3}, {0, 1}, 2, {0, 1, 2, 3, 4}},
+        {{0, 3}, {0}, 0, {1, 2}},
+        {{1}, {1, 2}, 1, {}},
+    };
+    for (const auto& c: cases) {
+        const auto node = must(describe_join(c.left.size(), c.right.size(), c.key, c.out));
+        for (auto [nl, nr]: std::vector<std::pair<size_t, size_t>>{{0, 10}, {10, 0}, {1, 200}, {200, 1}, {150, 150}, {3, 2000}}) {
+            const Rows left = some_rows(rnd, nl, c.left), right = some_rows(rnd, nr, c.right);
+            Bag want;
+            for (const auto& [l, lw]: bag(left)) {
+                for (const auto& [r, rw]: bag(right)) {
+                    if (std::equal(l.begin(), l.begin() + ptrdiff_t(c.key), r.begin())) {
+                        Row o;
+                        for (uint32_t i: c.out) {
+                            o.push_back(i < l.size() ? l[i] : r[i - l.size()]);
+                        }
+                        want[o] += lw * rw;
+                    }
+                }
+            }
+            std::erase_if(want, [](const auto& x) { return x.second == 0; });
+            for (size_t parts: {1, 3}) {
+                Inputs in;
+                in.push_back(cut(rnd, left, c.left.size(), parts, true));
+                in.push_back(cut(rnd, right, c.right.size(), parts, true));
+                CHECK(bag(run(stranger, node, in, c.out.size())) == want);
+            }
+        }
+    }
+}
+
+TEST_CASE("select: conditions and computed columns (B2, B3)", "[flow]")
+{
+    std::mt19937_64 rnd(5);
+    Stranger stranger;
+    const Rows rows = some_rows(rnd, 3000, {0, 1, 2, 1});
+    // Registers: 0-3 the columns, 4 the constant 10, 5 the constant 2.0, then the code's.
+    const std::vector<Word> consts = {word_of_int(10), word_of_real(2.0)};
+    const auto i = [](Word w) { return int_of_word(w); };
+    const auto r = [](Word w) { return real_of_word(w); };
+    struct Case {
+        std::vector<SelectOp> code;
+        std::optional<uint32_t> keep;
+        std::vector<uint32_t> out;
+        std::function<std::optional<Row>(const Row&)> want;
+    };
+    const std::vector<Case> cases = {
+        {{}, {}, {3, 0}, [&](const Row& x) { return Row{x[3], x[0]}; }},
+        {{{Op::eq, 1, 3}}, 6, {1}, [&](const Row& x) { return x[1] == x[3] ? std::optional(Row{x[1]}) : std::nullopt; }},
+        {{{Op::lt, 1, 4}, {Op::le, 4, 3}, {Op::band, 6, 7}}, 8, {0, 1, 4},
+         [&](const Row& x) { return i(x[1]) < 10 && 10 <= i(x[3]) ? std::optional(Row{x[0], x[1], word_of_int(10)}) : std::nullopt; }},
+        {{{Op::ne, 1, 4}, {Op::lt, 2, 5}, {Op::bor, 6, 7}, {Op::bnot, 8}}, 9, {1, 2},
+         [&](const Row& x) { return !(i(x[1]) != 10 || r(x[2]) < 2.0) ? std::optional(Row{x[1], x[2]}) : std::nullopt; }},
+        {{{Op::iadd, 1, 3}, {Op::isub, 1, 3}, {Op::imul, 6, 7}}, {}, {6, 7, 8},
+         [&](const Row& x) {
+             const int64_t a = i(x[1]), b = i(x[3]);
+             return Row{word_of_int(a + b), word_of_int(a - b), word_of_int((a + b) * (a - b))};
+         }},
+        {{{Op::itof, 1}, {Op::fadd, 6, 2}, {Op::fsub, 6, 2}, {Op::fmul, 7, 5}, {Op::fdiv, 6, 2}}, {}, {7, 8, 9, 10},
+         [&](const Row& x) {
+             const double a = double(i(x[1])), b = r(x[2]);
+             return Row{word_of_real(a + b), word_of_real(a - b), word_of_real((a + b) * 2.0), word_of_real(a / b)};
+         }},
+    };
+    for (const auto& c: cases) {
+        const auto node = must(describe_select(4, consts, c.code, c.keep, c.out));
+        Rows want;
+        for (const auto& [row, w]: rows) {
+            if (auto o = c.want(row)) {
+                want.emplace_back(*o, w);
+            }
+        }
+        Inputs in;
+        in.emplace_back();
+        in[0].push_back(batch(4, rows));
+        CHECK(run(stranger, node, in, c.out.size()) == want);
+        Inputs parts;
+        parts.push_back(cut(rnd, rows, 4, 4, false));
+        CHECK(bag(run(stranger, node, parts, c.out.size())) == bag(want));
+    }
+}
+
+TEST_CASE("an arrangement is the sum of its changes, in few sorted runs (B5)", "[flow]")
+{
+    std::mt19937_64 rnd(6);
+    // Changes of some sizes, a value's range, and how often a change takes rows away.
+    struct Case {
+        std::vector<size_t> sizes;
+        size_t steps;
+        uint64_t range;
+        unsigned removals;
+    };
+    const std::vector<Case> cases = {
+        {{1}, 6000, 1 << 20, 0}, {{1}, 4000, 50, 50}, {{1, 3, 200}, 600, 5000, 40}, {{1024, 1025, 1}, 60, 1 << 20, 30},
+        {{1, 9000, 300}, 60, 1 << 14, 45},
+    };
+    for (const auto& c: cases) {
+        auto a = must(Arrangement::make(2));
+        Bag want;
+        std::vector<Row> there;
+        std::map<uint64_t, Rows> sealed;
+        for (size_t step = 0; step < c.steps; step++) {
+            Bag change;
+            for (size_t i = c.sizes[rnd() % c.sizes.size()]; i > 0; i--) {
+                if (!there.empty() && rnd() % 100 < c.removals) {
+                    std::swap(there[rnd() % there.size()], there.back());
+                    change[there.back()]--;
+                    there.pop_back();
+                }
+                else {
+                    there.push_back(Row{rnd() % c.range, rnd() % 3});
+                    change[there.back()]++;
+                }
+            }
+            std::erase_if(change, [](const auto& x) { return x.second == 0; });
+            for (const auto& [r, w]: change) {
+                if ((want[r] += w) == 0) {
+                    want.erase(r);
+                }
+            }
+            must(a.add(batch(2, rows_of(change)).view()));
+            if (step % 50 && step + 1 != c.steps) {
+                continue;
+            }
+            Rows all;
+            size_t rows = 0;
+            std::map<uint64_t, Rows> now;
+            for (const auto& run: a.runs()) {
+                const Rows r = rows_of(run.rows);
+                CHECK(r == rows_of(bag(r)));                   // sorted, no row twice, no weight 0
+                rows += r.size();
+                all.insert(all.end(), r.begin(), r.end());
+                if (run.number) {
+                    CHECK((!sealed.contains(run.number) || sealed[run.number] == r));    // never changed
+                    now[run.number] = r;
+                }
+            }
+            sealed = std::move(now);
+            CHECK(bag(all) == want);
+            CHECK(a.rows() == rows);
+            CHECK(a.runs().size() <= 1 + 2 * size_t(std::bit_width(rows / Arrangement::YOUNG) + 1));
+        }
+        CHECK(a.rows() < 2 * want.size() + 4 * Arrangement::YOUNG + 9000 * 2);
+    }
+    auto a = must(Arrangement::make(2));
+    CHECK_FALSE(a.add(batch(1, {{{1}, 1}}).view()));
+}
+
+TEST_CASE("symbols: a number a text, freed when no batch has it (B6)", "[flow]")
+{
+    Symbols s;
+    std::map<std::string, Word> want;
+    auto text = [](size_t i) { return "symbol " + std::to_string(i * i); };
+    for (size_t i = 0; i < 3000; i++) {
+        want[text(i)] = s.intern(text(i));
+        CHECK(s.intern(text(i / 2)) == want[text(i / 2)]);
+    }
+    CHECK(s.size() == 3000);
+    CHECK(s.sweep_due());
+    CHECK_FALSE(s.find("another"));
+    // Every third stays: its number and text; the others' numbers are given again.
+    std::vector<Word> kept;
+    for (size_t i = 0; i < 3000; i += 3) {
+        kept.push_back(want[text(i)]);
+    }
+    s.mark(std::span(kept).first(400));
+    s.mark(std::span(kept).subspan(400));
+    CHECK(s.sweep() == 2000);
+    CHECK_FALSE(s.sweep_due());
+    CHECK(s.size() == 1000);
+    for (size_t i = 0; i < 3000; i++) {
+        const auto w = s.find(text(i));
+        CHECK(bool(w) == (i % 3 == 0));
+        CHECK((!w || (*w == want[text(i)] && s.text(*w) == text(i))));
+    }
+    Word most = 0;
+    for (size_t i = 0; i < 2000; i++) {
+        const Word w = s.intern("new " + std::to_string(i));
+        most = std::max(most, w);
+        CHECK(s.text(w) == "new " + std::to_string(i));
+    }
+    CHECK(most < 3000);
+    CHECK(s.text(want[text(3)]) == text(3));
+}
+
+TEST_CASE("a misuse of a node is refused in its terms", "[flow]")
+{
+    auto message = [](const auto& e) { return e ? std::string("accepted") : std::string(e.error().message()); };
+    auto node_of = [&](Expected<logos::writ::WritCtr> d) {
+        const auto doc = must(std::move(d));
+        return make_node({doc.blob_data(), doc.blob_size()});
+    };
+    using V = std::vector<uint32_t>;
+    CHECK(message(node_of(describe_join(2, 1, 2, V{0}))) ==
+          "a node's description: Join: a key of more columns than a side has");
+    CHECK(message(node_of(describe_join(2, 1, 1, V{3}))) ==
+          "a node's description: Join: a column it puts out is of neither side");
+    const std::vector<SelectOp> early = {{Op::eq, 0, 2}};
+    CHECK(message(node_of(describe_select(2, {}, early, 2, V{0}))) ==
+          "a node's description: Select: operation 0 reads a register that comes after it");
+    const std::vector<SelectOp> none = {{Op(99), 0, 1}};
+    CHECK(message(node_of(describe_select(2, {}, none, {}, V{0}))) == "a node's description: Select: there is no operation 99");
+    CHECK_FALSE(make_node(std::vector<uint8_t>(64, 0xff)));
+
+    auto n = must(node_of(describe_sort(2)));
+    const auto one = batch(1, {{{1}, 1}});
+    CHECK(message(n->push(0, one.view())) == "port 0 takes 2 columns, not 1");
+    CHECK(message(n->push(1, one.view())) == "the node has 1 ports: there is no port 1");
+    auto f = must(Batch::make(2, 4));
+    CHECK(message(n->pull(f.frame())) == "a pull before port 0 is finished");
+    must(n->finish(0));
+    const auto two = batch(2, {{{1, 2}, 1}});
+    CHECK(message(n->push(0, two.view())) == "port 0 is finished: a batch for it comes after a reset");
+    auto narrow = must(Batch::make(1, 4));
+    CHECK(message(n->pull(narrow.frame())) == "a frame of 1 columns and room for 4 rows: the node puts out 2 columns");
+    CHECK_FALSE(must(n->pull(f.frame())));
+    CHECK(f.rows() == 0);
+}
