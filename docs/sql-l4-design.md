@@ -1,6 +1,6 @@
 # L4: the logical algebra between the binder and the engines (M5)
 
-Status: draft 2026-12-24, decided under the standing instruction; Q1, Q2 decided by the user the same day. P0 measured, P1, P2 and P3 built the same day. Stage M5 of
+Status: draft 2026-12-24, decided under the standing instruction; Q1, Q2 decided by the user the same day. P0 measured, P1, P2 and P3 built the same day; P4 measured over budget (+35% or more) and waiting, P6 next. Stage M5 of
 [sql-architecture-design.md](sql-architecture-design.md): "L4 between the binder and the row
 engine. Planning moves out of the binder into `sql-core`; the row engine plans L4 into its
 `Plan`. Datalog's front end lowers to the same L4." Exit: SQL and Datalog meet at L4; the binder
@@ -158,7 +158,7 @@ A query's run is unchanged: the `Plan` is the same (law L3).
 | P1 | **L4's schema, verifier, printer** (built 2026-12-24: below) in sql-ir and a new `lib/core/` (OBJECT library, sql-core in the module list). A law suite on hand-made documents. | `sql.ir.fresh`; the verifier's tests |
 | P2 | **`lift` and `lower`, mechanical** (built 2026-12-24: below): every `PK` kind lifted to L4 with its decisions kept (an annotated `Get`, an ordered `Join`), `BExpr` lifted to L4 scalars and lowered back. | L3a over the regression inputs |
 | P3 | **Planning moves** (built 2026-12-24: below): `from_clause`'s choices become the row planner's, and `lift_logical` drops them. UPDATE and DELETE's target read goes through it too. | L3b; the binder calls no `choose_*` |
-| P4 | **The binder makes L4**, a part at a time: FROM and WHERE (blocks), then SELECT's pipeline (Reduce, Window, TopK, Result), set operations, CTEs and `LetRec`, subqueries (`Apply`, `Sub`), set-returning functions, DML's reads. `lift` is deleted when nothing calls it. | L3c per part; D6 within L7 |
+| P4 | **The binder makes L4** (waits: over budget, measured 2026-12-24 below), a part at a time: FROM and WHERE (blocks), then SELECT's pipeline (Reduce, Window, TopK, Result), set operations, CTEs and `LetRec`, subqueries (`Apply`, `Sub`), set-returning functions, DML's reads. `lift` is deleted when nothing calls it. | L3c per part; D6 within L7 |
 | P5 | **Scalars**: the binder writes L4 scalars, and the row engine compiles them to `BExpr`. The binder builds no `BExpr`. | the binder includes no `exec.hpp` |
 | P6 | **Datalog lowers to L4** (L5); `compile_rule` deleted. | the Datalog suites; mdatalog's outputs unchanged |
 | P7 | **The module graph**: `sql-exec` above `sql-core`; `sql.modules` checks it. | M5's exit |
@@ -257,6 +257,55 @@ made anew. It compares an expression's key with its subqueries' plan addresses l
 
 Cost: probes 44.18 / 125.45 / 513.70 / 820.53 / 70.46 / 224.94 M. join3 is +0.4%, the rest
 are unchanged.
+
+### P4's budget, measured (2026-12-24): over, P4 stops (L7)
+
+P0 set a condition: P4 is measured first on point and join3. The measure here is the nearest
+one to "the binder writes L4, the row engine lowers it". After `bind_query`, a temporary
+patch in `build/release` lifted the plan to L4 and lowered it back, then used the lowered
+plan. The verifier and `plan_diff` were not run. Probes (`scripts/perf-probe.sh`, 1000, 5
+runs):
+
+| probe | as built | through L4 | change |
+|---|---|---|---|
+| prepare-point | 126.39 | 180.59 | +43% |
+| prepare-join3 | 514.85 | 679.52 | +32% |
+| prepare-view | 225.85 | 337.94 | +50% |
+
+Where it goes (`perf record --call-graph dwarf`, point): `lift` is about 42% of a prepare
+without the patch, and `lower` about 19%. Of the lift:
+- the Writ writes are about 16 points (`TinyMapView::put`, `make_array`, `make_tiny_map_view`,
+  `make_str_in`, the arena);
+- the bridge's own checks are about 9 points (`unkept`, the memo maps);
+- the rest is the conversion itself.
+
+Of the lower, the Writ reads are about 4 points and building `Plan` and `BExpr` the rest. The
+binder writing L4 itself saves the bridge's checks and not much more. Lowering is a second
+allocation of the plan the binder used to make once. So the floor is about +35% of a point
+prepare, seven times L7's 5%. A step over budget stops the plan until it is paid back (L7),
+and P0 asked for the budget to be revisited with numbers. These are the numbers.
+
+What could pay it back, each a decision of its own:
+1. **A cheaper Writ node.** The cost is a tiny map per node, a field a put. A fixed-layout
+   record for a schema (a bump allocation and stores, reads as loads) would bring writing
+   near a C++ struct's cost. That is Logos's work, so ask. Even then, lowering stays (about
+   +10–20%).
+2. **L4 as an interface, Writ one of its sinks.** The binder emits L4 through a builder
+   interface (sql-core). The row engine's sink plans directly on the hot path. The Writ sink
+   makes documents for the laws, EXPLAIN, extensions (A6) and other engines. A law holds the
+   two equal. The binder still needs expressions of its own to analyse, which is P5's
+   question in another form.
+3. **A plan cache by statement text** removes parse and bind for repeated statements. It does
+   not change the cold prepare that the probes measure.
+4. **A larger budget.**
+
+Decided under the standing instruction:
+- P4 waits.
+- Option 1 is asked of Logos with these numbers. It helps any choice, and L2's writing (6–7%
+  of a prepare) gains from it too.
+- P6, Datalog lowered to L4, goes on. It is not on SQL's prepare path, and the planner and
+  `lower` it needs exist.
+- P4's way (option 1, 2 or 4) is the user's decision.
 
 ## 4. P0, measured (2026-12-24)
 
