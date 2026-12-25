@@ -18,6 +18,7 @@
 
 #include <memoria/fibers/fibers.hpp>
 
+#include <array>
 #include <format>
 
 namespace memoria::sql {
@@ -180,6 +181,38 @@ constexpr size_t ParseBaseStack = size_t(96) << 10;
 constexpr size_t ParseLevelStack = size_t(32) << 10;
 #endif
 
+namespace {
+
+// The bytes' classes, as scan.l has them: a name's letters are the bytes past ASCII too.
+enum : uint8_t { Space = 1, Letter = 2, Digit = 4, Dollar = 8 };
+
+constexpr auto ByteClasses = [] {
+    std::array<uint8_t, 256> r{};
+    for (char c: {' ', '\t', '\n', '\v', '\f', '\r'}) r[uint8_t(c)] = Space;
+    for (int c = 'a'; c <= 'z'; c++) r[size_t(c)] = r[size_t(c - 'a' + 'A')] = Letter;
+    for (int c = 0x80; c <= 0xFF; c++) r[size_t(c)] = Letter;
+    for (int c = '0'; c <= '9'; c++) r[size_t(c)] = Digit;
+    r['_'] = Letter;
+    r['$'] = Dollar;
+    return r;
+}();
+
+constexpr bool is(char c, uint8_t classes) noexcept
+{
+    return (ByteClasses[uint8_t(c)] & classes) != 0;
+}
+
+// A word as a number, its case dropped; 0: longer than 8 bytes, no keyword here.
+constexpr uint64_t word_of(std::string_view w) noexcept
+{
+    uint64_t r = 0;
+    if (w.size() > sizeof(r)) return r;
+    for (char c: w) r = r << 8 | uint8_t(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
+    return r;
+}
+
+}   // namespace
+
 Expected<void> check_nesting(std::string_view src)
 {
     // The parser's recursion: a level a parenthesis, a bracket, a prefix
@@ -193,6 +226,10 @@ Expected<void> check_nesting(std::string_view src)
     const size_t n = src.size();
     for (size_t i = 0; i < n;) {
         const char c = src[i];
+        if (is(c, Space)) {
+            i++;
+            continue;
+        }
         if (c == '-' && i + 1 < n && src[i + 1] == '-') {
             while (i < n && src[i] != '\n') i++;
             continue;
@@ -253,50 +290,46 @@ Expected<void> check_nesting(std::string_view src)
             i++;
             continue;
         }
-        if (std::isalpha(uint8_t(c)) || c == '_' || uint8_t(c) >= 0x80) {
+        if (is(c, Letter)) {
             size_t j = i;
-            while (j < n && (std::isalnum(uint8_t(src[j])) || src[j] == '_' || src[j] == '$' || uint8_t(src[j]) >= 0x80)) j++;
-            // The word lower case, the keywords' length at most (7, "between"): a
-            // longer one is none of them (no allocation: a short statement's prepare
-            // spent 5 K instructions here, B2c2c).
-            char lw[7];
-            std::string_view w;
-            if (j - i <= sizeof(lw)) {
-                for (size_t k = 0; k < j - i; k++) lw[k] = char(std::tolower(uint8_t(src[i + k])));
-                w = std::string_view(lw, j - i);
-            }
+            while (j < n && is(src[j], Letter | Digit | Dollar)) j++;
+            const uint64_t w = word_of(src.substr(i, j - i));
             i = j;
-            if (w == "case") {
-                depth += 2;
-                cases++;
-                worst = std::max(worst, depth + prefix);
-                operand_next = true;
-                continue;
-            }
-            if (w == "end" && cases > 0) {
-                depth = std::max(0, depth - 2);
-                cases--;
-                operand_next = false;
-                prefix = 0;
-                continue;
-            }
-            if (w == "not" && operand_next) {
-                prefix++;
-                worst = std::max(worst, depth + prefix);
-            }
-            else if (w == "not" || w == "and" || w == "or" || w == "select" || w == "where" || w == "array" ||
-                     w == "case" || w == "when" || w == "then" || w == "else" || w == "exists" || w == "in" ||
-                     w == "is" || w == "like" || w == "between" || w == "from" || w == "on" || w == "having" ||
-                     w == "by" || w == "values" || w == "set" || w == "return" || w == "as") {
-                operand_next = true;
-            }
-            else {
-                operand_next = false;
-                prefix = 0;
+            switch (w) {
+                case word_of("not"):
+                    if (operand_next) {
+                        prefix++;
+                        worst = std::max(worst, depth + prefix);
+                    }
+                    operand_next = true;
+                    break;
+                case word_of("case"):
+                    depth += 2;
+                    cases++;
+                    worst = std::max(worst, depth + prefix);
+                    operand_next = true;
+                    break;
+                case word_of("and"): case word_of("or"): case word_of("select"): case word_of("where"):
+                case word_of("array"): case word_of("when"): case word_of("then"): case word_of("else"):
+                case word_of("exists"): case word_of("in"): case word_of("is"): case word_of("like"):
+                case word_of("between"): case word_of("from"): case word_of("on"): case word_of("having"):
+                case word_of("by"): case word_of("values"): case word_of("set"): case word_of("return"):
+                case word_of("as"):
+                    operand_next = true;
+                    break;
+                case word_of("end"):
+                    if (cases > 0) {
+                        depth = std::max(0, depth - 2);
+                        cases--;
+                    }
+                    [[fallthrough]];
+                default:
+                    operand_next = false;
+                    prefix = 0;
             }
             continue;
         }
-        if (std::isdigit(uint8_t(c)) || (c == '.' && i + 1 < n && std::isdigit(uint8_t(src[i + 1])))) {
+        if (is(c, Digit) || (c == '.' && i + 1 < n && is(src[i + 1], Digit))) {
             while (i < n && (std::isalnum(uint8_t(src[i])) || src[i] == '.' || src[i] == '_')) i++;
             operand_next = false;
             prefix = 0;
@@ -308,7 +341,7 @@ Expected<void> check_nesting(std::string_view src)
             i++;
             continue;
         }
-        if (!std::isspace(uint8_t(c))) operand_next = true;
+        operand_next = true;
         if (c == ';') { depth = 0; prefix = 0; cases = 0; }
         i++;
         if (worst > MaxNesting) break;
