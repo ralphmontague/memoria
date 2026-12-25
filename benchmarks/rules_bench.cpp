@@ -23,10 +23,12 @@
 // their shapes; `unfolded` runs each by itself; `table` is the same rules
 // written by hand as rows of a parameter relation a shape.
 //
-//   rules_bench RULES [rules|unfolded|table] [SHAPES=1] [MEETS=10] [EVENTS=200]
+//   rules_bench RULES [rules|unfolded|table|circuit] [SHAPES=1] [MEETS=10] [EVENTS=200]
 //
+// "circuit" is the engine of docs/datalog-circuit-design.md on the same rules.
 // The instructions are the thread's own in user space (perf_event_open).
 
+#include <memoria/circuit/circuit.hpp>
 #include <memoria/ee/analysis.hpp>
 #include <memoria/sql/datalog.hpp>
 #include <memoria/sql/datalog_engine.hpp>
@@ -46,6 +48,7 @@
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -180,7 +183,7 @@ sql::Value sym(std::string_view s) { return sql::Value::of_text(sql::TypeId::tex
 int main(int argc, char** argv)
 {
     if (argc < 2) {
-        fmt::print(stderr, "usage: rules_bench RULES [rules|unfolded|table] [SHAPES=1] [MEETS=10] [EVENTS=200]\n");
+        fmt::print(stderr, "usage: rules_bench RULES [rules|unfolded|table|circuit] [SHAPES=1] [MEETS=10] [EVENTS=200]\n");
         return 1;
     }
     const int n = std::atoi(argv[1]);
@@ -234,6 +237,24 @@ int main(int argc, char** argv)
     Stage load{counter};
     sql::DatalogOptions options;
     if (mode == "unfolded") options.fold_from = 0;
+    std::optional<circuit::Circuit> circ;
+    std::vector<size_t> outs;
+    if (mode == "circuit") {
+        std::vector<circuit::Relation> rels;
+        for (const auto& d: analysed.program.rels) {
+            if (d.name.starts_with("out")) outs.push_back(rels.size());
+            rels.push_back({d.name, {}});
+            for (const auto& a: d.attrs) rels.back().kinds.push_back(a.kind);
+        }
+        circ.emplace(std::move(rels));
+        for (const auto& r: analysed.program.rules) must(circ->change_rule(r, 1));
+        analysed = must(ee::analyse(must(sql::parse_datalog(declarations(shapes, true), "rules.dl"))));
+    }
+    // The relations f0.. are the program's first, in this order.
+    auto fact = [&](int rel, int x, std::string_view c, int w) {
+        const circuit::Word t[] = {flow::word_of_int(x), circ->symbols().intern(c)};
+        must(circ->change(size_t(rel), t, w));
+    };
     sql::DatalogEngine en(std::move(analysed), options);
     if (table) {
         for (int i = 0; i < n; i++) {
@@ -251,6 +272,10 @@ int main(int argc, char** argv)
         for (int x = 0; x < PEOPLE; x++) {
             for (int k = 0; k < FACTS_EACH; k++) {
                 const std::string c = fmt::format("c{}", rng.below(domain(r)));
+                if (circ) {
+                    fact(r, x, c, 1);
+                    continue;
+                }
                 const sql::Value t[] = {num(x), sym(c)};
                 must(en.add_tuple(rel, t));
             }
@@ -258,17 +283,26 @@ int main(int argc, char** argv)
     }
     load.done("load");
     Stage run{counter};
-    must(en.run());
+    must(circ ? circ->step() : en.run());
     run.done("run");
 
     // An event completes a rule's match for a new person, and the next step takes
     // it back: both are counted. The match's other facts go in before, and out
     // after, uncounted. The first step makes the engine's counts and is apart.
     using Facts = std::vector<std::pair<std::string, std::string>>;
-    auto step = [&](const Facts& facts, int x, int w) {
+    auto step = [&](const Facts& facts, int x, int w) -> uint64_t {
+        if (circ) {
+            for (const auto& [rel, c]: facts) fact(std::atoi(rel.c_str() + 1), x, c, w);
+            must(circ->step());
+            uint64_t n = 0;
+            for (const size_t o: outs) circ->changes(o, [&](auto, int64_t) { n++; });
+            return n;
+        }
         std::vector<sql::DatalogChange> ch;
         for (const auto& [rel, c]: facts) ch.push_back({rel, {num(x), sym(c)}, w});
-        return must(en.step(ch));
+        uint64_t n = 0;
+        for (const auto& d: must(en.step(ch))) n += d.rel.starts_with("out");
+        return n;
     };
     Stage first{counter};
     step({{fmt::format("f{}", used[0]), "c0"}}, PEOPLE, 1);
@@ -296,15 +330,33 @@ int main(int argc, char** argv)
         for (int w: {1, -1}) {
             const auto s0 = std::chrono::steady_clock::now();
             const uint64_t i0 = counter.now();
-            const auto d = step(event, x, w);
+            const uint64_t d = step(event, x, w);
             cost.push_back(counter.now() - i0);
             secs += std::chrono::duration<double>(std::chrono::steady_clock::now() - s0).count();
-            for (const auto& ch: d) out += ch.rel.starts_with("out");
+            out += d;
         }
         if (!before.empty()) step(before, x, -1);
     }
     const size_t steps = cost.size();
-    if (en.stats().folded == uint64_t(n)) {
+    if (circ) {
+        std::vector<uint64_t> rule_step;
+        for (int e = 0; e < 100; e++) {
+            const std::string rule = rule_text(shapes, {rules[size_t(rng.below(n))]});
+            const auto a = must(ee::analyse(must(sql::parse_datalog(declarations(shapes, false) + rule))));
+            for (int w: {1, -1}) {
+                const uint64_t i0 = counter.now();
+                must(circ->change_rule(a.program.rules.at(0), w));
+                must(circ->step());
+                rule_step.push_back(counter.now() - i0);
+            }
+        }
+        std::sort(rule_step.begin(), rule_step.end());
+        fmt::print("  a rule in or out, its tree given: median {} instr\n", rule_step[rule_step.size() / 2]);
+        const auto s = circ->sizes();
+        fmt::print("  {} patterns, {} edges, {} kids, {} tokens, {} waiting, {} facts; the last event's step: {} rows\n", s.patterns,
+                   s.edges, s.kids, s.tokens, s.waiting, s.facts, circ->stats().rows);
+    }
+    else if (en.stats().folded == uint64_t(n)) {
         // A rule comes and goes: its text read, and the step.
         std::vector<uint64_t> read, rule_step;
         for (int e = 0; e < 100; e++) {

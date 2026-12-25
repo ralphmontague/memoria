@@ -1,6 +1,6 @@
 # The circuit: a network of rules kept as rows
 
-**Status:** draft, 2026-12-25. Step K2 of [datalog-reasoning-design.md](datalog-reasoning-design.md)
+**Status:** K2a built 2026-12-25, the rest a draft. Step K2 of [datalog-reasoning-design.md](datalog-reasoning-design.md)
 (D1, D2, D6), in detail; K3 follows from it almost for free. Below it is
 [flow-design.md](flow-design.md): batches, nodes, arrangements.
 
@@ -147,12 +147,31 @@ L1 to L4 of the main design. On random programs and random steps of facts and ru
 
 ## 9. Steps
 
-- **K2a.** Patterns from rules (`ee`'s analysed program), the tables, matches, tests of words, heads,
+- **K2a.** Built, but for C3's test. Patterns from rules (`ee`'s analysed program), the tables, matches, tests of words, heads,
   counts; rules in and out. C1 to C4 without negation. `rules_bench` with the circuit.
 - **K2b.** Absences.
 - **K2c.** Functors that need texts, lets; the corpus.
 - **K2d.** Aggregates.
 - **K2e.** The choice between the two ways for patterns with a key.
+
+**K2a's costs** (`rules_bench N circuit SHAPES`, build/release, 2026-12-25: instructions of a step that
+completes one match, the median; beside it today's engine with its shapes folded, K0a):
+
+| Rules, shapes | Today's engine | The circuit |
+|---|---|---|
+| 1,000, 1 | 22,781 | 36,955 |
+| 10,000, 1 | 23,896 | 36,958 |
+| 100,000, 1 | 23,533 | 40,999 |
+| 10,000, 100 | 257,701 | 97,236 |
+| 10,000, 1,000 | 2,269,007 (as a table, K0) | 98,120 |
+| 100,000, 1,000 | not run | 105,018 |
+
+- **Shapes no longer cost**: 1,000 of them cost what 100 do. Those sets have 40 patterns; the step from
+  1 shape to 100 is that from 3 patterns to 40.
+- **A rule in or out** costs 41,000 to 46,000 instructions, its tree given, a rule of a new shape too.
+- **One shape costs 1.6 times today's engine.** The step is a chain of about 20 node runs over a few
+  rows each. Making short chains one loop (D11's neighbours) is where to look, when the rest is
+  there to be measured with.
 
 The library is `dsl-engine/circuit` (`memoria::circuit`), on `flow` and `ee`, without the SQL engine.
 Recursion is K4; until then `DatalogEngine` runs as now, and a program the circuit does not take is

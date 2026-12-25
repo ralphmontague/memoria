@@ -1,0 +1,261 @@
+// Copyright 2026 Ralph Montague
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Rows between the circuit's operators, and the flow's nodes run on them.
+
+#pragma once
+
+#include <memoria/flow/arrangement.hpp>
+#include <memoria/flow/node.hpp>
+
+#include <memory>
+#include <optional>
+#include <span>
+#include <vector>
+
+namespace memoria::circuit {
+
+using flow::BatchView;
+using flow::Word;
+
+// Frames to use again, by their columns: a step of a few rows makes no images.
+class Pool {
+public:
+    static constexpr size_t ROWS = 1024;
+
+    Expected<flow::Batch> take(size_t columns)
+    {
+        if (free_.size() <= columns) {
+            free_.resize(columns + 1);
+        }
+        auto& f = free_[columns];
+        if (f.empty()) {
+            return flow::Batch::make(columns, ROWS);
+        }
+        flow::Batch b = std::move(f.back());
+        f.pop_back();
+        b.frame().set_rows(0);
+        return b;
+    }
+    void give(flow::Batch b) { free_[b.columns()].push_back(std::move(b)); }
+
+private:
+    std::vector<std::vector<flow::Batch>> free_;
+};
+
+// Rows of some columns in the pool's frames.
+class Rows {
+public:
+    Rows(Pool& pool, size_t columns): pool_(&pool), columns_(columns) {}
+    Rows(Rows&& o) noexcept: pool_(o.pool_), columns_(o.columns_), frames_(std::move(o.frames_)) { o.frames_.clear(); }
+    Rows& operator=(Rows&& o) noexcept
+    {
+        std::swap(pool_, o.pool_);
+        std::swap(columns_, o.columns_);
+        std::swap(frames_, o.frames_);
+        return *this;
+    }
+    ~Rows() noexcept { clear(); }
+
+    void clear() noexcept
+    {
+        for (auto& f: frames_) {
+            pool_->give(std::move(f));
+        }
+        frames_.clear();
+    }
+
+    size_t columns() const noexcept { return columns_; }
+    bool empty() const noexcept { return frames_.empty(); }
+    size_t size() const noexcept
+    {
+        size_t n = 0;
+        for (const auto& f: frames_) {
+            n += f.rows();
+        }
+        return n;
+    }
+    std::span<const flow::Batch> frames() const noexcept { return frames_; }
+
+    void push(flow::Batch frame) { frames_.push_back(std::move(frame)); }
+    // The other's rows too.
+    void take(Rows&& o)
+    {
+        for (auto& f: o.frames_) {
+            frames_.push_back(std::move(f));
+        }
+        o.frames_.clear();
+    }
+    Expected<void> append(std::span<const Word> row, int64_t weight)
+    {
+        if (frames_.empty() || frames_.back().rows() == Pool::ROWS) {
+            LOGOS_TRY(auto f, pool_->take(columns_));
+            frames_.push_back(std::move(f));
+        }
+        const flow::Frame f = frames_.back().frame();
+        const size_t n = f.rows();
+        for (size_t c = 0; c < columns_; c++) {
+            f.column(c)[n] = row[c];
+        }
+        f.weights()[n] = weight;
+        f.set_rows(n + 1);
+        return {};
+    }
+    // Rows [from, to) of a batch of as many columns.
+    Expected<void> append(BatchView b, size_t from, size_t to)
+    {
+        while (from < to) {
+            if (frames_.empty() || frames_.back().rows() == Pool::ROWS) {
+                LOGOS_TRY(auto f, pool_->take(columns_));
+                frames_.push_back(std::move(f));
+            }
+            const flow::Frame f = frames_.back().frame();
+            const size_t at = f.rows(), n = std::min(to - from, Pool::ROWS - at);
+            for (size_t c = 0; c < columns_; c++) {
+                std::copy_n(b.column(c) + from, n, f.column(c) + at);
+            }
+            std::copy_n(b.weights() + from, n, f.weights() + at);
+            f.set_rows(at + n);
+            from += n;
+        }
+        return {};
+    }
+
+private:
+    Pool* pool_;
+    size_t columns_;
+    std::vector<flow::Batch> frames_;
+};
+
+// A node made at its first use, from its description.
+using NodePtr = std::unique_ptr<flow::Node>;
+
+// Runs nodes; counts the rows they put out.
+class Runner {
+public:
+    explicit Runner(Pool& pool): pool_(pool) {}
+
+    uint64_t rows{};
+
+    // The rows sorted by all their columns, equal ones one: frames that follow one another.
+    Expected<Rows> sort(Rows in)
+    {
+        if (in.empty()) {
+            return in;
+        }
+        if (sorts_.size() <= in.columns()) {
+            sorts_.resize(in.columns() + 1);
+        }
+        NodePtr& n = sorts_[in.columns()];
+        if (!n) {
+            LOGOS_TRY_VOID(describe(n, flow::describe_sort(in.columns())));
+        }
+        LOGOS_TRY_VOID(push(*n, 0, in));
+        return drive(*n);
+    }
+
+    // `left`, sorted, with all the runs of `right`.
+    Expected<Rows> join(NodePtr& n, const Rows& left, const flow::Arrangement& right, size_t key,
+                        std::span<const uint32_t> out)
+    {
+        if (left.empty() || right.runs().empty()) {
+            return Rows(pool_, out.size());
+        }
+        if (!n) {
+            LOGOS_TRY_VOID(describe(n, flow::describe_join(left.columns(), right.columns(), key, out)));
+        }
+        LOGOS_TRY_VOID(push(*n, 0, left));
+        for (const auto& run: right.runs()) {
+            LOGOS_TRY_VOID(n->push(1, run.rows));
+        }
+        return drive(*n);
+    }
+
+    // The changes, sorted, as those of a set.
+    Expected<Rows> distinct(const Rows& change, const flow::Arrangement& counts)
+    {
+        const size_t columns = change.columns();
+        if (distincts_.size() <= columns) {
+            distincts_.resize(columns + 1);
+        }
+        NodePtr& n = distincts_[columns];
+        if (!n) {
+            LOGOS_TRY_VOID(describe(n, flow::describe_distinct(columns)));
+        }
+        Rows out(pool_, columns);
+        for (const auto& f: change.frames()) {
+            LOGOS_TRY_VOID(n->push(0, f.view()));
+            for (const auto& run: counts.runs()) {
+                LOGOS_TRY_VOID(n->push(1, run.rows));
+            }
+            LOGOS_TRY(auto r, drive(*n));
+            out.take(std::move(r));
+        }
+        return out;
+    }
+
+    Expected<Rows> select(NodePtr& n, const Rows& in)
+    {
+        LOGOS_TRY_VOID(push(*n, 0, in));
+        return drive(*n);
+    }
+
+    static Expected<void> describe(NodePtr& n, Expected<flow::lw::WritCtr> d)
+    {
+        LOGOS_TRY(auto doc, std::move(d));
+        LOGOS_TRY(n, flow::make_node({doc.blob_data(), doc.blob_size()}));
+        return {};
+    }
+
+private:
+    Pool& pool_;
+    std::vector<NodePtr> sorts_, distincts_;     // by their columns
+
+    static Expected<void> push(flow::Node& n, size_t port, const Rows& in)
+    {
+        for (const auto& f: in.frames()) {
+            LOGOS_TRY_VOID(n.push(port, f.view()));
+        }
+        return {};
+    }
+
+    Expected<Rows> drive(flow::Node& n)
+    {
+        for (size_t p = 0; p < n.ports(); p++) {
+            LOGOS_TRY_VOID(n.finish(p));
+        }
+        Rows out(pool_, n.columns_out());
+        for (bool more = true; more;) {
+            LOGOS_TRY(auto f, pool_.take(n.columns_out()));
+            auto r = n.pull(f.frame());
+            const size_t got = r ? f.rows() : 0;
+            rows += got;
+            if (got) {
+                out.push(std::move(f));
+            }
+            else {
+                pool_.give(std::move(f));
+            }
+            if (!r) {
+                n.reset();
+                return std::unexpected(std::move(r.error()));
+            }
+            more = *r;
+        }
+        n.reset();
+        return out;
+    }
+};
+
+}

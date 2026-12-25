@@ -377,6 +377,36 @@ TEST_CASE("merge: sorted batches into one run (B2, B3)", "[flow]")
     }
 }
 
+TEST_CASE("distinct: the rows that enter or leave the set of those counted (B2, B3)", "[flow]")
+{
+    std::mt19937_64 rnd(8);
+    Stranger stranger;
+    for (const auto& kinds: SHAPES) {
+        const auto node = must(describe_distinct(kinds.size()));
+        for (auto [change, there]: std::vector<std::pair<size_t, size_t>>{{0, 50}, {1, 0}, {1, 500}, {40, 40}, {300, 3000}}) {
+            const Rows counts = some_rows(rnd, there, kinds);
+            Rows changes = some_rows(rnd, change, kinds);
+            for (size_t i = 0; i < change && !counts.empty(); i += 2) {        // of rows that are there
+                changes[i].first = counts[rnd() % counts.size()].first;
+            }
+            const Bag before = bag(counts), by = bag(changes);
+            Bag want;
+            for (const auto& [r, w]: by) {
+                const auto at = before.find(r);
+                const int64_t had = at == before.end() ? 0 : at->second;
+                if ((had > 0) != (had + w > 0)) {
+                    want[r] = had > 0 ? -1 : 1;
+                }
+            }
+            Inputs in;
+            in.emplace_back();
+            in[0].push_back(batch(kinds.size(), rows_of(by)));
+            in.push_back(cut(rnd, counts, kinds.size(), 3, true));
+            CHECK(run(stranger, node, in, kinds.size()) == rows_of(want));
+        }
+    }
+}
+
 TEST_CASE("join: the pairs equal in the key (B2, B3)", "[flow]")
 {
     std::mt19937_64 rnd(4);

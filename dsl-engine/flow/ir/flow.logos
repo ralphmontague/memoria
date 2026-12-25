@@ -33,6 +33,13 @@ pub schema Select : code(0x0005000000000004) {
     columns: u32 = 1, consts: Option<WSeq<i64>> = 2, code: Option<WSeq<i64>> = 3, keep: Option<u32> = 4, out: WSeq<i64> = 5
 }
 
-pub schema enum Node : category(0x0005000000000000) { Sort(Sort), Merge(Merge), Join(Join), Select(Select) }
+// What a change of counts (port 0, one sorted batch) does to the set of the rows whose count
+// is above 0: a row that enters it, weight 1, or leaves it, -1. Port 1: the counts before,
+// sorted batches whose weights sum.
+pub schema Distinct : code(0x0005000000000005) { columns: u32 = 1 }
+
+pub schema enum Node : category(0x0005000000000000) {
+    Sort(Sort), Merge(Merge), Join(Join), Select(Select), Distinct(Distinct)
+}
 
 export Node;

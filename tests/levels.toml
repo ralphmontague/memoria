@@ -87,7 +87,11 @@ under = ["sql", "datalog"]
 [area.flow]
 src = ["dsl-engine/flow/", "tests/flow/"]
 tests = ["label:flow"]
-under = ["datalog"]
+under = ["circuit"]
+
+[area.circuit]
+src = ["dsl-engine/circuit/", "tests/circuit/"]
+tests = ["label:circuit"]
 
 [area.datalog]
 src = ["dsl-engine/ee/", "dsl-engine/sql/lib/datalog/", "dsl-engine/sql/lib/front/datalog.cpp",
@@ -95,6 +99,7 @@ src = ["dsl-engine/ee/", "dsl-engine/sql/lib/datalog/", "dsl-engine/sql/lib/fron
        "dsl-engine/sql/include/memoria/sql/datalog.hpp", "dsl-engine/sql/include/memoria/sql/datalog_engine.hpp",
        "dsl-engine/tools/mdatalog.cpp", "tests/datalog/"]
 tests = ["label:datalog", "label:datalog-dbsp", "label:datalog-jit", "label:datalog-fold", "unit:datalog"]
+under = ["circuit"]
 
 [area.sql]
 src = ["dsl-engine/", "tests/capi/", "tests/sql_functions/", "tests/unit/data/sql/", "tests/unit/sql_corpus.hpp",

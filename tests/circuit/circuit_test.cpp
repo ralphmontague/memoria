@@ -1,0 +1,370 @@
+// Copyright 2026 Ralph Montague
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// The circuit's laws (docs/datalog-circuit-design.md, 8), against the Datalog engine, which
+// evaluates the same program from scratch.
+
+#include <memoria/circuit/circuit.hpp>
+#include <memoria/ee/analysis.hpp>
+#include <memoria/sql/datalog.hpp>
+#include <memoria/sql/datalog_engine.hpp>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <format>
+#include <map>
+#include <random>
+#include <set>
+
+using namespace memoria;
+using circuit::Circuit;
+using circuit::Word;
+
+namespace {
+
+template <typename T>
+T must(Expected<T> v)
+{
+    if (!v) {
+        FAIL(to_string(v.error()));
+    }
+    return std::move(*v);
+}
+
+void must(Expected<void> v)
+{
+    if (!v) {
+        FAIL(to_string(v.error()));
+    }
+}
+
+using Lines = std::set<std::string>;
+
+// A program's text by parts: its rules and facts come and go.
+struct Source {
+    std::string decls;
+    std::multiset<std::string> rules;
+    std::set<std::string> facts;
+
+    std::string text() const
+    {
+        std::string s = decls;
+        for (const auto& r: rules) {
+            s += r + "\n";
+        }
+        for (const auto& f: facts) {
+            s += f + "\n";
+        }
+        return s;
+    }
+};
+
+ee::Analysed analysed(const std::string& text) { return must(ee::analyse(must(sql::parse_datalog(text)))); }
+
+class Subject {
+public:
+    explicit Subject(const std::string& decls): decls_(decls), program_(analysed(decls).program), circuit_(relations()) {}
+
+    void rule(const std::string& text, int weight) { must(try_rule(text, weight)); }
+    Expected<void> try_rule(const std::string& text, int weight)
+    {
+        const auto a = analysed(decls_ + text);
+        return circuit_.change_rule(a.program.rules.at(0), weight);
+    }
+    void fact(const std::string& text, int weight)
+    {
+        const auto a = analysed(decls_ + text);
+        const auto& head = a.program.rules.at(0).head;
+        std::vector<Word> row;
+        ee::SymbolTable none;
+        for (const auto& x: head.args) {
+            row.push_back(x->kind == ee::Kind::symbol ? circuit_.symbols().intern(x->text)
+                                                      : circuit::word_of(x->kind, *ee::parse(x->kind, x->text, none)));
+        }
+        must(circuit_.change(size_t(head.rel_id), row, weight));
+    }
+    void step() { must(circuit_.step()); }
+
+    std::string line(size_t rel, std::span<const Word> row)
+    {
+        std::string s = row.empty() ? "()" : "";
+        for (size_t c = 0; c < row.size(); c++) {
+            const auto kind = program_.rels[rel].attrs[c].kind;
+            s += (c ? "\t" : "") + (kind == ee::Kind::symbol ? std::string(circuit_.symbols().text(row[c]))
+                                                             : std::to_string(flow::int_of_word(row[c])));
+        }
+        return s;
+    }
+    Lines rows(size_t rel)
+    {
+        Lines l;
+        circuit_.rows(rel, [&](auto row) { l.insert(line(rel, row)); });
+        CHECK(l.size() == circuit_.size(rel));
+        return l;
+    }
+    const ee::Program& program() const { return program_; }
+    Circuit& operator*() { return circuit_; }
+    Circuit* operator->() { return &circuit_; }
+
+private:
+    std::string decls_;
+    ee::Program program_;
+    Circuit circuit_;
+
+    std::vector<circuit::Relation> relations() const
+    {
+        std::vector<circuit::Relation> r;
+        for (const auto& d: program_.rels) {
+            circuit::Relation x{d.name, {}};
+            for (const auto& a: d.attrs) {
+                x.kinds.push_back(a.kind);
+            }
+            r.push_back(std::move(x));
+        }
+        return r;
+    }
+};
+
+std::vector<Lines> reference(const Source& s)
+{
+    sql::DatalogEngine e(analysed(s.text()), {.fold_from = 0});
+    must(e.run());
+    std::vector<Lines> r;
+    for (const auto& d: e.program().rels) {
+        const auto l = e.lines(d.name);
+        r.emplace_back(l.begin(), l.end());
+    }
+    return r;
+}
+
+struct Random {
+    std::mt19937_64 rnd;
+    size_t below(size_t n) { return rnd() % n; }
+    bool one_in(size_t n) { return below(n) == 0; }
+};
+
+const std::string DECLS = ".decl e(x: number, y: number)\n.decl s(x: number, t: symbol)\n.decl u(x: number)\n"
+                          ".decl d0(x: number, t: symbol)\n.decl d1(x: number, y: number)\n.decl d2(t: symbol, x: number)\n"
+                          ".decl d3(x: number, y: number, t: symbol)\n.decl d4()\n";
+const std::vector<std::pair<std::string, std::string>> RELS = {
+    {"e", "nn"}, {"s", "ns"}, {"u", "n"}, {"d0", "ns"}, {"d1", "nn"}, {"d2", "sn"}, {"d3", "nns"}, {"d4", ""}};
+constexpr size_t INPUTS = 3;
+
+std::string constant(Random& r, char kind)
+{
+    return kind == 'n' ? std::to_string(int(r.below(6)) - 1) : std::format("\"{}\"", char('a' + r.below(4)));
+}
+
+std::string some_fact(Random& r)
+{
+    const auto& [name, kinds] = RELS[r.below(INPUTS)];
+    std::string s = name + "(";
+    for (size_t i = 0; i < kinds.size(); i++) {
+        s += (i ? ", " : "") + constant(r, kinds[i]);
+    }
+    return s + ").";
+}
+
+// A rule without recursion: its head comes after the relations it reads.
+std::string some_rule(Random& r)
+{
+    const size_t head = INPUTS + r.below(RELS.size() - INPUTS);
+    std::set<std::string> bound;
+    std::vector<std::string> body;
+    auto variable = [&](char kind) { return std::string(1, kind == 'n' ? char('x' + r.below(3)) : char('p' + r.below(2))); };
+    for (size_t i = 1 + r.below(4); i > 0; i--) {
+        const auto& [name, kinds] = RELS[r.one_in(3) ? r.below(head) : r.below(INPUTS)];
+        std::string l = name + "(";
+        for (size_t c = 0; c < kinds.size(); c++) {
+            std::string a = r.one_in(3) ? constant(r, kinds[c]) : r.one_in(5) ? "_" : variable(kinds[c]);
+            if (std::isalpha(a[0])) {
+                bound.insert(a);
+            }
+            l += (c ? ", " : "") + a;
+        }
+        body.push_back(l + ")");
+    }
+    std::vector<std::string> numbers, symbols;
+    for (const auto& v: bound) {
+        (v[0] >= 'x' ? numbers : symbols).push_back(v);
+    }
+    auto value = [&](char kind) {
+        const auto& from = kind == 'n' ? numbers : symbols;
+        return from.empty() || r.one_in(4) ? constant(r, kind) : from[r.below(from.size())];
+    };
+    if (!numbers.empty() && r.one_in(2)) {
+        const char* const ops[] = {"<", "<=", ">", ">=", "!=", "="};
+        const std::string left = numbers[r.below(numbers.size())];
+        body.insert(body.begin() + ptrdiff_t(r.below(body.size() + 1)),
+                    r.one_in(3) ? std::format("{} + {} {} {} * 2", left, value('n'), ops[r.below(6)], value('n'))
+                                : std::format("{} {} {}", left, ops[r.below(6)], value('n')));
+    }
+    if (!symbols.empty() && r.one_in(4)) {
+        body.push_back(symbols[r.below(symbols.size())] + (r.one_in(2) ? " != " : " = ") + value('s'));
+    }
+    std::string s = RELS[head].first + "(";
+    for (size_t c = 0; c < RELS[head].second.size(); c++) {
+        s += (c ? ", " : "") + value(RELS[head].second[c]);
+    }
+    s += ") :- ";
+    for (size_t i = 0; i < body.size(); i++) {
+        s += (i ? ", " : "") + body[i];
+    }
+    return s + ".";
+}
+
+}
+
+TEST_CASE("random programs and steps: each relation, each change, each table (C1, C2)", "[circuit]")
+{
+    for (uint64_t seed = 1; seed <= 400; seed++) {
+        INFO("seed " << seed);
+        Random r{std::mt19937_64(seed)};
+        Source source{DECLS, {}, {}};
+        Subject c(DECLS);
+        std::vector<Lines> before(RELS.size());
+        for (int step = 0; step < 8; step++) {
+            std::vector<std::pair<std::string, int>> rules, facts;
+            std::map<std::string, int> once;
+            for (size_t i = r.below(step ? 4 : 10); i > 0; i--) {
+                if (!source.rules.empty() && r.one_in(2)) {
+                    auto it = source.rules.begin();
+                    std::advance(it, ptrdiff_t(r.below(source.rules.size())));
+                    rules.emplace_back(*it, -1);
+                    source.rules.erase(it);
+                }
+                else {
+                    const auto t = some_rule(r);
+                    rules.emplace_back(t, 1);
+                    source.rules.insert(t);
+                }
+            }
+            for (size_t i = r.below(step ? 6 : 30); i > 0; i--) {
+                const auto f = some_fact(r);
+                const bool there = source.facts.contains(f);
+                facts.emplace_back(f, there ? -1 : 1);
+                there ? void(source.facts.erase(f)) : void(source.facts.insert(f));
+            }
+            std::string log;
+            for (const auto& [t, w]: rules) {
+                log += std::format("{:+} {}\n", w, t);
+                c.rule(t, w);
+            }
+            for (const auto& [t, w]: facts) {
+                log += std::format("{:+} {}\n", w, t);
+                c.fact(t, w);
+            }
+            INFO("step " << step << "\n" << log << "program:\n" << source.text());
+            c.step();
+
+            const auto want = reference(source);
+            for (size_t rel = 0; rel < RELS.size(); rel++) {
+                INFO(RELS[rel].first);
+                const Lines got = c.rows(rel);
+                REQUIRE(got == want[rel]);
+                // The step's changes lead from the rows before to those after.
+                Lines after = before[rel];
+                c->changes(rel, [&](auto row, int64_t w) {
+                    const auto l = c.line(rel, row);
+                    REQUIRE((w == 1 ? after.insert(l).second : w == -1 && after.erase(l) == 1));
+                });
+                REQUIRE(after == got);
+                before[rel] = got;
+            }
+            // The tables are those of a circuit that never saw another program.
+            Subject fresh(DECLS);
+            for (const auto& t: source.rules) {
+                fresh.rule(t, 1);
+            }
+            for (const auto& f: source.facts) {
+                fresh.fact(f, 1);
+            }
+            fresh.step();
+            REQUIRE(c->sizes() == fresh->sizes());
+        }
+        // Everything taken back leaves nothing (C2).
+        for (const auto& t: source.rules) {
+            c.rule(t, -1);
+        }
+        for (const auto& f: source.facts) {
+            c.fact(f, -1);
+        }
+        c.step();
+        CHECK(c->sizes() == Subject(DECLS)->sizes());
+    }
+}
+
+TEST_CASE("an event costs what it meets, whatever the rules and their shapes (C4)", "[circuit]")
+{
+    std::string decls;
+    for (int i = 0; i < 16; i++) {
+        decls += std::format(".decl f{}(x: number, k: symbol)\n", i);
+    }
+    decls += ".decl out(x: number, r: symbol)\n";
+    // `shapes` bodies of three relations; the constants are the rule's own.
+    auto rows = [&](int shapes, int rules) {
+        Random r{std::mt19937_64(7)};
+        Subject c(decls);
+        std::string text = decls;
+        for (int i = 0; i < rules; i++) {
+            const int s = i % shapes;
+            text += std::format("out(x, \"r{}\") :- f{}(x, \"c{}\"), f{}(x, \"c{}\"), f{}(x, \"c{}\").\n", i, s % 16, i,
+                                s / 16 % 16, i + 1, s / 256 % 16, i + 2);
+        }
+        const auto a = analysed(text);
+        for (const auto& rule: a.program.rules) {
+            must(c->change_rule(rule, 1));
+        }
+        for (int x = 0; x < 50; x++) {
+            for (int i = 0; i < 16; i++) {
+                c.fact(std::format("f{}({}, \"c{}\").", i, x, r.below(size_t(rules))), 1);
+            }
+        }
+        c.step();
+        // The event completes rule 0 for one x.
+        c.fact("f0(1000, \"c0\").", 1);
+        c.fact("f0(1000, \"c1\").", 1);
+        c.step();
+        c.fact("f0(1000, \"c2\").", 1);
+        c.step();
+        CHECK(c.rows(16).contains("1000\tr0"));
+        return c->stats().rows;
+    };
+    const auto few = rows(1, 10), many = rows(1000, 3000);
+    INFO(few << " rows, then " << many);
+    CHECK(many <= 2 * few);
+}
+
+TEST_CASE("what the circuit does not take is refused where it is", "[circuit]")
+{
+    Subject c(DECLS);
+    auto message = [&](const std::string& rule, int weight = 1) {
+        const auto r = c.try_rule(rule, weight);
+        return r ? std::string("taken") : std::string(r.error().message());
+    };
+    CHECK(message("u(x) :- e(x, _), !s(x, _).") == "9:19: the circuit does not have a negation yet");
+    CHECK(message("u(x) :- e(x, y), y = x / 2.").ends_with("the circuit does not have '/' of a number yet"));
+    CHECK(message("u(x) :- e(x, _).", -1) == "9:1: there is no such rule to take away");
+    c.rule("d1(x, z) :- d1(x, y), e(y, z).", 1);
+    const auto r = c->step();
+    REQUIRE_FALSE(r);
+    CHECK(r.error().message() == "a recursion, which the circuit does not have yet: d1 <- d1");
+    // Without it the circuit goes on.
+    c.rule("d1(x, z) :- d1(x, y), e(y, z).", -1);
+    c.rule("d1(x, y) :- e(x, y).", 1);
+    c.fact("e(1, 2).", 1);
+    c.step();
+    CHECK(c.rows(4) == Lines{"1\t2"});
+}

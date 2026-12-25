@@ -126,6 +126,14 @@ Expected<lw::WritCtr> describe_merge(size_t columns)
     return image_of(doc, d);
 }
 
+Expected<lw::WritCtr> describe_distinct(size_t columns)
+{
+    LOGOS_TRY(auto doc, lw::WritCtr::make());
+    LOGOS_TRY(auto d, ir::Distinct::make(doc));
+    LOGOS_TRY_VOID(d.set_columns(uint32_t(columns)));
+    return image_of(doc, d);
+}
+
 Expected<lw::WritCtr> describe_join(size_t left, size_t right, size_t key, std::span<const uint32_t> out)
 {
     LOGOS_TRY(auto doc, lw::WritCtr::make());
@@ -178,6 +186,10 @@ Expected<std::unique_ptr<Node>> make_node(std::span<const uint8_t> description)
     if (auto d = ir::Merge::view(root)) {
         return columns_ok(d->columns()) ? Expected<std::unique_ptr<Node>>(make_merge(d->columns()))
                                         : refuse("Merge", "too many columns");
+    }
+    if (auto d = ir::Distinct::view(root)) {
+        return columns_ok(d->columns()) ? Expected<std::unique_ptr<Node>>(make_distinct(d->columns()))
+                                        : refuse("Distinct", "too many columns");
     }
     if (auto d = ir::Join::view(root)) {
         const size_t left = d->left(), right = d->right(), key = d->key();

@@ -135,7 +135,7 @@ target_compile_definitions(cep_bench PRIVATE MEMORIA_CEP_RULES="${CMAKE_CURRENT_
 
 # Many rules (docs/datalog-reasoning-design.md, K0): a load and an event among N rules.
 add_executable(rules_bench)
-target_link_libraries(rules_bench PRIVATE MemoriaSql)
+target_link_libraries(rules_bench PRIVATE MemoriaSql MemoriaCircuit)
 target_sources(rules_bench PRIVATE rules_bench.cpp)
 
 add_executable(writ_upsert_bench)

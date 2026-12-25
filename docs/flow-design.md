@@ -1,7 +1,7 @@
 # The dataflow: batches, nodes and their contract
 
 **Status:** draft, 2026-12-25. Step K1 of [datalog-reasoning-design.md](datalog-reasoning-design.md)
-(D4, D11), in detail. Built: the batch, four operators, their descriptions, the stranger,
+(D4, D11), in detail. Built: the batch, five operators, their descriptions, the stranger,
 arrangements, the symbol table. The graph comes with K2.
 
 The library is `dsl-engine/flow` (`memoria::flow`). It knows Writ and nothing of the DBMS: no
@@ -59,6 +59,7 @@ A node's description is a Writ document (`ir/flow.logos`), its columns named by 
 | `Sort` | rows in any order | the rows sorted, consolidated |
 | `Merge` | sorted batches | one sorted run |
 | `Join` | left, right: sorted batches | for each two rows equal in the first `key` columns: columns of both, the weights' product |
+| `Distinct` | a change of counts; the counts before | the rows that enter the set of those counted, weight 1, or leave it, -1 |
 | `Select` | rows | the rows a condition holds for; columns, and columns computed |
 
 `Select` holds a straight-line program: a register for each input column, then for each constant,
