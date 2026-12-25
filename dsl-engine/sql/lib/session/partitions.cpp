@@ -1875,9 +1875,8 @@ Expected<void> create_table_as(Prepared& p, Ctx& ctx)
             l3::Scope sc;
             sc.cat = &st.catalog().cat();
             sc.rec = &rec;
-            auto doc = l3::query_of(*statement_query(s), sc);
-            if (doc) mv_def = std::make_shared<const logos::writ::WritCtr>(std::move(*doc));
-            else if (sqlstate(doc.error()) != "0A000") return Unexpected(std::move(doc.error()));
+            LOGOS_TRY(auto doc, l3::query_of(*statement_query(s), sc));
+            mv_def = std::make_shared<const logos::writ::WritCtr>(std::move(doc));
         }
     }
     if (ts_names.size() > plan->types.size()) {

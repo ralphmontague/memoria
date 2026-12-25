@@ -93,8 +93,8 @@ private:
 };
 
 // e's tree over the scope. Errors: a column not in it (42703), a part an L3 expression
-// does not hold (0A000: a subquery, an aggregate's clauses, a parameter, a whole-row
-// reference).
+// does not hold (0A000: a subquery, an aggregate's clauses, a parameter). A whole row (t,
+// t.*) and tableoid are PostgreSQL's attnums 0 and -6, read back as t.* and tableoid.
 Expected<Tree> of(ExprRef e, const Scope& s);
 
 // M4 B1: e as L2, written by sql-ir's L2Writer, deep (B3f1): an AST node written, an L2
@@ -114,7 +114,7 @@ Expected<ExprH> to_ast(const ir::Expr& e, const Scope& s);
 // M3 Q2 (docs/sql-stored-queries-design.md, Q-D2): a query as a tree (a document whose
 // root is a Query), its names by s.rec, the record of the binder's binding of it, and
 // s.cat; and the AST of one, its names as they are in s.cat now. Errors: a part the
-// tree does not hold (0A000: a data-modifying WITH query, JSON_TABLE), a name the
+// tree does not hold (0A000: a data-modifying WITH query), a name the
 // record does not hold (XX000).
 Expected<logos::writ::WritCtr> query_of(QueryRef q, const Scope& s);
 Expected<ast::QueryP> query_ast(const logos::writ::WritCtr& doc, const Scope& s);
@@ -124,7 +124,7 @@ Expected<QueryH> query_l2(const logos::writ::WritCtr& doc, const Scope& s);
 // M3 Q4: a policy's expressions (either null: none) over s.table as a tree (a document
 // whose root is a PolicyDef), their subqueries' names by s.rec; and the expressions of
 // one, over s.table and s.cat now. A column of the table inside a subquery is read
-// qualified by the table's name: a subquery's range of that name is 0A000.
+// qualified by the table's name; a subquery's range of that name then gets an alias (t_1).
 struct PolicyExprs {
     ExprH using_, check;
 };
@@ -176,20 +176,15 @@ Expected<void> check_round_trip(ExprRef e, const Scope& s, std::string_view what
 // S4 (docs/sql-stored-expressions-design.md, D1): a table as its definition (a TableDef):
 // its columns (types resolved: a user type's, a user collation's by RID), CHECKs,
 // constraint keys, partition key, options; its expressions as trees over its attnums.
-// An error when it has a part no tree holds (its object then keeps its SQL alone).
 // S6c: `sources` false: without the expressions' sources as written (L4's comparisons: never
 // read for meaning).
-// A catalog object's definition as read: a table's partition bound written with the codes
-// S4d first gave it (ColDefName's and CteRange's, 0x4a and 0x4b; 2026-12-22 to -23)
-// recoded to PartBound's and PartDatum's.
-void upgrade_def(logos::writ::WritCtr& doc);
 Expected<logos::writ::WritCtr> table_def(const Table& t, const Catalog& c, bool sources = true);
 // The table a definition makes: what table_def keeps, set in t (its name, schema, OID,
 // SQL, containers, a partition's parent and bound the caller's). A column of a domain
 // without a DEFAULT of its own takes its domain's (column_domain's rule).
 Expected<void> table_from_def(const logos::writ::Object& def, const Catalog& c, Table& t);
 // S4d: a partition's bound as its definition keeps it, as its SQL writes it (FOR VALUES ...
-// | DEFAULT); none: a definition of no partition, or one written before S4d.
+// | DEFAULT); none: a definition of no partition.
 std::optional<std::string> partition_bound_text(const logos::writ::Object& def);
 // Where two definitions differ (L4's check): "" when they are one.
 std::string table_def_diff(const logos::writ::Object& a, const logos::writ::Object& b);

@@ -262,22 +262,8 @@ Expected<RExpr> Binder::select(QueryRef q, Scope* parent, std::vector<SExpr>* co
                     for (size_t c = 0; c < s.rels[r].cols.size(); c++) own.emplace_back(int(r), int(c));
                 }
             }
-            const bool text = view_text && view_text->stars && !view_depth_ && it.pos();
-            std::string expanded;
             for (auto [r, c]: it.star_qual().empty() ? s.star : own) {
                 const auto& rel = s.rels[size_t(r)];
-                if (text) {
-                    // A USING column (merged: its right copy hidden) unqualified.
-                    const auto& n = rel.cols[size_t(c)];
-                    const bool merged = it.star_qual().empty() && std::ranges::any_of(s.rels, [&](const Rel& x) {
-                        for (size_t k = 0; k < x.cols.size(); k++) {
-                            if (x.hidden[k] && x.cols[k] == n) return true;
-                        }
-                        return false;
-                    });
-                    expanded += expanded.empty() ? "" : ", ";
-                    expanded += merged || rel.alias.empty() ? sql_ident(n) : sql_ident(rel.alias) + "." + sql_ident(n);
-                }
                 rel.mark(size_t(c));
                 items.push_back(colref(rel.offset + c, rel.types[size_t(c)], rel.alias + "." + rel.cols[size_t(c)]));
                 names.push_back(rel.cols[size_t(c)]);
@@ -297,7 +283,6 @@ Expected<RExpr> Binder::select(QueryRef q, Scope* parent, std::vector<SExpr>* co
             if (it.star_qual().empty() && s.rels.empty()) {
                 return sql_error("42601", "SELECT * with no tables specified is not valid");
             }
-            if (text) view_text->star_text[uint32_t(it.pos())] = std::move(expanded);
             continue;
         }
         if (it.expr().kind() == EK::field && it.expr().star()) {
@@ -314,9 +299,6 @@ Expected<RExpr> Binder::select(QueryRef q, Scope* parent, std::vector<SExpr>* co
                 if (resolutions) [[unlikely]] resolutions->stars[it.id()].push_back(Resolution{.kind = Resolution::K::output, .col = int(i)});   // M3 Q2
             }
             continue;
-        }
-        if (view_text && !view_depth_ && it.alias().empty() && it.expr().kind() == EK::column && it.expr().pos()) {
-            view_text->named_items.insert(uint32_t(it.expr().pos()));   // H-R2: its name the column's
         }
         LOGOS_TRY(auto e, expr(it.expr(), s));
         if (e->get_kind() == BK::call && e->get_fn() == Fn::array_ctor && e->get_type().id == TypeId::array && e->get_type().elem == TypeId::unknown && e->get_args().empty()) {

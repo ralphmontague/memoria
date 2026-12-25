@@ -172,7 +172,7 @@ TEST_CASE("sql l3: what a stored expression does not hold", "[sql][l3]")
 {
     const Table t = table_abc();
     const l3::Scope s{&t};
-    for (const char* x: {"(SELECT 1)", "EXISTS (SELECT 1)", "a IN (SELECT 1)", "$1", "count(*) OVER ()", "row_to_json(t.*)"}) {
+    for (const char* x: {"(SELECT 1)", "EXISTS (SELECT 1)", "a IN (SELECT 1)", "$1", "count(*) OVER ()"}) {
         INFO(x);
         auto r = l3::of(*parse(x), s);
         REQUIRE_FALSE(r);
@@ -626,18 +626,17 @@ TEST_CASE("sql l3: S6a, an index expression's errors placed in its source", "[sq
     CHECK(placed("INSERT INTO t VALUES (1, 1)") == "none");
 }
 
-// S4c (D8), L5: a store of catalog format 1, made by the build before M2
-// (tests/unit/data/sql/catalog_format_1.sql), reads as that build read it; the first
-// write migrates it (its tables their definitions, their histories dropped for the
-// marker a build before format 2 stops at); it reads the same after.
+// S4c (D8): a store of another catalog format is refused at its open, by its number, with
+// what to do; one made by this build reads after an open as before it
+// (tests/unit/data/sql/catalog_reopen.sql: each kind of stored expression).
 #include <fstream>
 #include <sstream>
 
 namespace {
 
-std::string catalog_format_1_answers(Database& db)
+std::string catalog_reopen_answers(Database& db)
 {
-    std::ifstream qs(MEMORIA_UNIT_DATA_DIR "/sql/catalog_format_1_queries.sql");
+    std::ifstream qs(MEMORIA_UNIT_DATA_DIR "/sql/catalog_reopen_queries.sql");
     REQUIRE(qs);
     std::string out, q;
     while (std::getline(qs, q)) {
@@ -657,62 +656,70 @@ std::string catalog_format_1_answers(Database& db)
     return out;
 }
 
-size_t count_in_file(const std::filesystem::path& p, std::string_view what)
+std::string file_text(const std::string& name)
 {
-    std::ifstream f(p, std::ios::binary);
+    std::ifstream f(MEMORIA_UNIT_DATA_DIR "/sql/" + name);
+    REQUIRE(f);
     std::stringstream b;
     b << f.rdbuf();
-    const std::string s = b.str();
-    size_t n = 0;
-    for (size_t at = s.find(what); at != std::string::npos; at = s.find(what, at + 1)) n++;
-    return n;
+    return b.str();
+}
+
+std::filesystem::path scratch_store(std::string_view name)
+{
+    const char* dir = std::getenv("TMPDIR");
+    const auto path = std::filesystem::path(dir && *dir ? dir : "/tmp") / std::format("sql-l3-{}-{}.db", name, ::getpid());
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+    return path;
 }
 
 }   // namespace
 
-TEST_CASE("sql l3: S4c, a store of catalog format 1 migrated (L5)", "[sql][l3]")
+TEST_CASE("sql l3: S4c, a store of an older catalog format is refused", "[sql][l3]")
 {
-    std::string expected;
-    {
-        std::ifstream e(MEMORIA_UNIT_DATA_DIR "/sql/catalog_format_1.expected");
-        REQUIRE(e);
-        std::stringstream b;
-        b << e.rdbuf();
-        expected = b.str();
+    for (int format: {1, 2}) {
+        const auto path = scratch_store(std::format("old{}", format));
+        std::filesystem::copy_file(std::format("{}/sql/catalog_format_{}.db", MEMORIA_UNIT_DATA_DIR, format), path);
+        const auto size = std::filesystem::file_size(path);
+        for (int i = 0; i < 2; i++) {   // refused, not changed
+            auto db = Database::open(path.string());
+            REQUIRE_FALSE(db);
+            const std::string what = memoria::describe(db.error());
+            INFO(what);
+            CHECK(what.find(std::format("the database's SQL catalog is format {}, made by an older build of Memoria: this build reads format 3 only. "
+                                        "To keep its data, dump it with pg_dump from the build that made it and restore it into a new database",
+                                        format)) != std::string::npos);
+        }
+        CHECK(std::filesystem::file_size(path) == size);
+        std::filesystem::remove(path);
     }
-    const char* dir = std::getenv("TMPDIR");
-    const auto path = std::filesystem::path(dir && *dir ? dir : "/tmp") / std::format("sql-l3-fmt1-{}.db", ::getpid());
-    std::filesystem::copy_file(MEMORIA_UNIT_DATA_DIR "/sql/catalog_format_1.db", path, std::filesystem::copy_options::overwrite_existing);
-    const std::string marker = "-- SQL catalog format 2: table";
+}
+
+TEST_CASE("sql l3: S4c, a store reads after an open as before it", "[sql][l3]")
+{
+    const std::string expected = file_text("catalog_reopen.expected");
+    const auto path = scratch_store("reopen");
     {
         auto db = Database::open(path.string());
         REQUIRE(db);
-        CHECK(catalog_format_1_answers(*db) == expected);
+        REQUIRE(run(*db, file_text("catalog_reopen.sql")) == "ok");
+        CHECK(catalog_reopen_answers(*db) == expected);
         REQUIRE(db->close());
     }
-    CHECK(count_in_file(path, marker) == 0);   // read: format 1 still, the build before reads it
     {
         auto db = Database::open(path.string());
         REQUIRE(db);
+        CHECK(catalog_reopen_answers(*db) == expected);
         // Its CHECKs, defaults, generated column, domain, partitions, trigger run.
         CHECK(run(*db, "INSERT INTO t (a, bb, d) VALUES (3, 'z', -1)") == "23514");
         CHECK(run(*db, "INSERT INTO t (a, bb) VALUES (0, 'z')") == "23514");
         CHECK(run(*db, "INSERT INTO p VALUES (13, 'x')") == "23514");
         CHECK(run(*db, "INSERT INTO p VALUES (150, NULL)") == "23514");
-        // Written: migrated in the first write's transaction (an INSERT's).
         CHECK(run(*db, "INSERT INTO t (a, bb) VALUES (7, 'y')") == "ok");
         CHECK(run(*db, "DELETE FROM t WHERE a = 7") == "ok");
-        CHECK(catalog_format_1_answers(*db) == expected);
-        REQUIRE(db->close());
-    }
-    // Its tables (t, uu, p, tm) marked; its partitions keep their CREATE TABLE ... PARTITION OF.
-    CHECK(count_in_file(path, marker) == 4);
-    {
-        auto db = Database::open(path.string());
-        REQUIRE(db);
-        CHECK(catalog_format_1_answers(*db) == expected);
-        // Read from their definitions: a table altered after, and a function renamed
-        // (S4b: the history would name the old name), read again.
+        CHECK(catalog_reopen_answers(*db) == expected);
+        // A table altered, a function renamed (S4b), read again.
         CHECK(run(*db, "ALTER TABLE t ADD COLUMN e int DEFAULT 3 CHECK (e < 10)") == "ok");
         CHECK(run(*db, "ALTER FUNCTION s.twice(int) RENAME TO double") == "ok");
         REQUIRE(db->close());
@@ -727,24 +734,57 @@ TEST_CASE("sql l3: S4c, a store of catalog format 1 migrated (L5)", "[sql][l3]")
         CHECK(run(*db, "INSERT INTO t (bb, e) VALUES ('v', 10)") == "23514");
         REQUIRE(db->close());
     }
-    std::error_code ec;
-    std::filesystem::remove(path, ec);
+    std::filesystem::remove(path);
 }
 
-TEST_CASE("sql l3: S4c, a new store's tables are their definitions", "[sql][l3]")
+// A whole row (t, t.*: attnum 0) in a CHECK, an index's key and predicate, a trigger's WHEN
+// and a policy (in its subquery too), tableoid (-6) in a policy: held by the definition, so read after an open and after the
+// table's rename.
+TEST_CASE("sql l3: a stored expression's whole row and tableoid", "[sql][l3]")
 {
-    const char* dir = std::getenv("TMPDIR");
-    const auto path = std::filesystem::path(dir && *dir ? dir : "/tmp") / std::format("sql-l3-fmt3-{}.db", ::getpid());
-    std::error_code ec;
-    std::filesystem::remove(path, ec);
+    const auto path = scratch_store("wholerow");
+    const std::string checks = "SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE contype = 'c' ORDER BY conname";
+    const std::string policy = "SELECT qual FROM pg_policies";
     {
         auto db = Database::open(path.string());
         REQUIRE(db);
-        CHECK(run(*db, "CREATE TABLE t (a int CHECK (a > 0))") == "ok");
+        CHECK(run(*db, "CREATE TABLE t (a int, b text, CONSTRAINT c1 CHECK (row_to_json(t)->>'a' <> '5'), "
+                       "CONSTRAINT c2 CHECK (row_to_json(t.*)->>'b' <> 'x'), "
+                       "CONSTRAINT c3 CHECK (t IS DISTINCT FROM NULL))") == "ok");
+        CHECK(run(*db, "CREATE INDEX t_i ON t ((row_to_json(t)->>'b')) WHERE t IS NOT NULL") == "ok");
+        CHECK(run(*db, "CREATE TABLE log (n int)") == "ok");
+        CHECK(run(*db, "CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS 'begin insert into log values (new.a); return new; end'") == "ok");
+        CHECK(run(*db, "CREATE TRIGGER tr BEFORE UPDATE ON t FOR EACH ROW WHEN (OLD.* IS DISTINCT FROM NEW.*) EXECUTE FUNCTION tf()") == "ok");
+        CHECK(run(*db, "CREATE TRIGGER tr2 AFTER UPDATE ON t FOR EACH ROW WHEN (OLD IS NULL) EXECUTE FUNCTION tf()") == "ok");
+        CHECK(run(*db, "CREATE POLICY pol ON t USING (tableoid > 0 AND EXISTS (SELECT 1 FROM log WHERE n = t.a AND t IS NOT NULL AND t.tableoid > 0))") == "ok");
+        CHECK(run(*db, "INSERT INTO t VALUES (1, 'y')") == "ok");
+        CHECK(run(*db, "INSERT INTO t VALUES (5, 'y')") == "23514");
+        CHECK(run(*db, "ALTER TABLE t RENAME TO u") == "ok");
+        CHECK(run(*db, "INSERT INTO u VALUES (5, 'y')") == "23514");
+        CHECK(run(*db, "INSERT INTO u VALUES (2, 'x')") == "23514");
+        CHECK(column_of(*db, checks)[1].find("u.*") != std::string::npos);
+        CHECK(column_of(*db, policy)[0].find("u.*") != std::string::npos);
         REQUIRE(db->close());
     }
-    CHECK(count_in_file(path, "-- SQL catalog format 2: table \"t\"") == 1);   // made in format 2
-    std::filesystem::remove(path, ec);
+    {
+        auto db = Database::open(path.string());
+        REQUIRE(db);
+        CHECK(column_of(*db, checks)[0].find("u.*") != std::string::npos);
+        CHECK(column_of(*db, policy)[0].find("u.*") != std::string::npos);
+        CHECK(run(*db, "ALTER TABLE u RENAME COLUMN a TO a2") == "ok");
+        CHECK(column_of(*db, policy)[0].find("u.a2") != std::string::npos);
+        CHECK(run(*db, "ALTER TABLE u RENAME COLUMN a2 TO a") == "ok");
+        CHECK(run(*db, "INSERT INTO u VALUES (5, 'y')") == "23514");
+        CHECK(run(*db, "INSERT INTO u VALUES (2, 'x')") == "23514");
+        CHECK(run(*db, "INSERT INTO u VALUES (3, 'z')") == "ok");
+        CHECK(run(*db, "UPDATE u SET a = a WHERE a = 1") == "ok");
+        CHECK(column_of(*db, "SELECT count(*)::text FROM log") == std::vector<std::string>{"0"});
+        CHECK(run(*db, "UPDATE u SET a = 7 WHERE a = 1") == "ok");
+        CHECK(column_of(*db, "SELECT n::text FROM log") == std::vector<std::string>{"7"});
+        CHECK(column_of(*db, "SELECT a::text FROM u WHERE row_to_json(u)->>'b' = 'z' AND u IS NOT NULL") == std::vector<std::string>{"3"});
+        REQUIRE(db->close());
+    }
+    std::filesystem::remove(path);
 }
 
 TEST_CASE("sql l3: S6b, a DEFAULT's errors placed in its source", "[sql][l3]")
@@ -828,94 +868,6 @@ TEST_CASE("sql l3: S4d, a partition's bound and own options in its definition", 
         }
         std::filesystem::remove(path, ec);
     }
-}
-
-// A partition's bound written with S4d's first codes (ColDefName's and CteRange's, until
-// 2026-12-23) reads as a bound: upgrade_def recodes it.
-TEST_CASE("sql l3: S4d, a bound of the old codes recoded", "[sql][l3]")
-{
-    namespace lw = logos::writ;
-    namespace ir = memoria::sql::ir::l3;
-    auto doc = lw::WritCtr::make(256);
-    REQUIRE(doc);
-    auto d = ir::TableDef::make(*doc);
-    REQUIRE(d);
-    auto cols = logos::idl::Seq<ir::ColumnDef>::make(*doc, 0);
-    REQUIRE(cols);
-    REQUIRE(d->set_columns(*cols));
-    REQUIRE(d->set_natts(0));
-    auto b = ir::PartBound::make(*doc);
-    REQUIRE(b);
-    REQUIRE(b->set_kind(uint8_t('r')));
-    auto lo = logos::idl::Seq<ir::PartDatum>::make(*doc, 1);
-    auto hi = logos::idl::Seq<ir::PartDatum>::make(*doc, 1);   // the datums pushed before the bound is set: copied with it
-    REQUIRE(lo);
-    REQUIRE(hi);
-    auto x = ir::PartDatum::make(*doc);
-    auto y = ir::PartDatum::make(*doc);
-    REQUIRE(x);
-    REQUIRE(y);
-    REQUIRE(x->set_kind(uint8_t('n')));
-    REQUIRE(y->set_kind(uint8_t('v')));
-    REQUIRE(y->set_text(std::string_view("10")));
-    REQUIRE(lo->push_back(*x));
-    REQUIRE(hi->push_back(*y));
-    REQUIRE(b->set_lower(*lo));
-    REQUIRE(b->set_upper(*hi));
-    REQUIRE(d->set_bound(*b));
-    doc->set_root(d->idl_map_.to_anyval());
-    CHECK(l3::partition_bound_text(doc->root_object()) == "FOR VALUES FROM (MINVALUE) TO ('10')");
-    // As S4d wrote it: read so, its getter's view of another code is empty, a DEFAULT bound.
-    // (set_bound copied the nodes: recoded where the document has them.)
-    auto root = doc->root_object().try_tiny_map();
-    REQUIRE(root);
-    auto bm = lw::Object(root->get(10), doc->holder()).try_tiny_map();
-    REQUIRE(bm);
-    bm->set_schema_type_code(0x000300000000004a);
-    for (uint8_t k: {uint8_t(3), uint8_t(4)}) {
-        auto dm = lw::Object(lw::Object(bm->get(k), doc->holder()).as_array().get(0), doc->holder()).try_tiny_map();
-        REQUIRE(dm);
-        dm->set_schema_type_code(0x000300000000004b);
-    }
-    CHECK(l3::partition_bound_text(doc->root_object()) == "DEFAULT");
-    l3::upgrade_def(*doc);
-    CHECK(l3::partition_bound_text(doc->root_object()) == "FOR VALUES FROM (MINVALUE) TO ('10')");
-}
-
-// S4d, L5: a store of format 2 written before S4d (tests/unit/data/sql/catalog_format_2_s4c.sql):
-// its partitions' own options are read from their SQL, and then kept by RID.
-TEST_CASE("sql l3: S4d, a store's partitions written before it", "[sql][l3]")
-{
-    const char* dir = std::getenv("TMPDIR");
-    const auto path = std::filesystem::path(dir && *dir ? dir : "/tmp") / std::format("sql-l3-fmt2s4c-{}.db", ::getpid());
-    std::filesystem::copy_file(MEMORIA_UNIT_DATA_DIR "/sql/catalog_format_2_s4c.db", path, std::filesystem::copy_options::overwrite_existing);
-    const std::string rows_q = "SELECT tableoid::regclass || '|' || a || '|' || b || '|' || c FROM p ORDER BY 1";
-    const std::vector<std::string> bounds{"p1|FOR VALUES IN (1, 2)", "p2|FOR VALUES IN (3)", "p21|FOR VALUES FROM (MINVALUE) TO (100)", "pd|DEFAULT"};
-    const std::string bound_q = "SELECT relname || '|' || pg_get_expr(relpartbound, oid) FROM pg_class WHERE relispartition ORDER BY relname";
-    {
-        auto db = Database::open(path.string());
-        REQUIRE(db);
-        CHECK(column_of(*db, bound_q) == bounds);
-        CHECK(run(*db, "ALTER FUNCTION d RENAME TO d2") == "ok");
-        CHECK(run(*db, "ALTER TABLE p ADD COLUMN z int") == "ok");
-        CHECK(run(*db, "INSERT INTO p1 (a, c) VALUES (2, 'y')") == "ok");
-        CHECK(run(*db, "INSERT INTO p1 (a) VALUES (1)") == "23502");
-        CHECK(run(*db, "INSERT INTO p21 (a) VALUES (3)") == "ok");
-        CHECK(column_of(*db, rows_q) == std::vector<std::string>{"p1|1|7|x", "p1|2|7|y", "p21|3|5|z"});
-        REQUIRE(db->close());
-    }
-    {
-        auto db = Database::open(path.string());
-        REQUIRE(db);
-        CHECK(column_of(*db, bound_q) == bounds);
-        CHECK(run(*db, "ALTER TABLE p ADD COLUMN w int") == "ok");
-        CHECK(run(*db, "INSERT INTO p1 (a, b, c) VALUES (1, 70, 'q')") == "23514");
-        CHECK(run(*db, "INSERT INTO p1 (a, c) VALUES (1, 'q')") == "ok");
-        CHECK(column_of(*db, rows_q) == std::vector<std::string>{"p1|1|7|q", "p1|1|7|x", "p1|2|7|y", "p21|3|5|z"});
-        REQUIRE(db->close());
-    }
-    std::error_code ec;
-    std::filesystem::remove(path, ec);
 }
 
 // S6b2: a domain CHECK's errors (a value's coercion: a cast, an INSERT's value, an array's

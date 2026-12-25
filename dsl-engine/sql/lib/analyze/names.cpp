@@ -71,9 +71,6 @@ Expected<SExpr> Binder::resolve(std::string_view qual, std::string_view name, Sc
         const auto& rel = s.rels[size_t(found_rel)];
         rel.mark(size_t(found_col));
         if (resolutions) [[unlikely]] last_res_ = Resolution{.kind = Resolution::K::column, .col = found_col, .level = s.query, .range = rel.ref};
-        if (view_text && !view_depth_ && pos && view_text->table_oid && rel.table_oid == view_text->table_oid && name == view_text->col) {
-            view_text->col_refs.insert(uint32_t(pos));
-        }
         if (!rel.exprs.empty()) return rel.exprs[size_t(found_col)];
         return colref(rel.offset + found_col, rel.types[size_t(found_col)], rel.alias + "." + name);
     }

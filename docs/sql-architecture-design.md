@@ -650,3 +650,5 @@ M4 is the largest: the binder is 12k lines and `database.cpp` 25k over `ast::`.
   stores trees (a format migration), or the text stays readable alongside the trees.
   **Decided (2026-12-22, sql-stored-expressions-design.md D8):** a format number; a writable
   open migrates, a read-only open converts in memory.
+  **Changed 2026-12-25 (the user):** old databases are not supported; a store of another
+  format is refused by its number (S7 there), and the trees are the only source.

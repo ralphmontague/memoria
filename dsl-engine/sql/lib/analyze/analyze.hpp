@@ -428,20 +428,6 @@ public:
         std::vector<SqlType> types;
     };
     std::optional<ExtraRel> returning_extra;
-    // H-R2: a view's text as PostgreSQL keeps its parse tree (by OIDs and
-    // attnums): its '*' items expanded at CREATE VIEW (`stars`: each item's
-    // position, its columns' text), the references to a column RENAME COLUMN
-    // renames (`table_oid`.`col`: their positions). Only the view's own text's
-    // (not a nested view's).
-    struct ViewText {
-        bool stars{};
-        std::map<uint32_t, std::string> star_text;
-        uint32_t table_oid{};
-        std::string col;
-        std::set<uint32_t> col_refs;
-        std::set<uint32_t> named_items;   // select items of a bare column (their output names)
-    };
-    ViewText* view_text{};
     // A table's CHECK constraints over its row: (name, boolean expression).
     using Checks = std::vector<std::pair<std::string, SExpr>>;
     Expected<Checks> bind_checks(const Table& t);
@@ -739,8 +725,14 @@ std::string include_sql(const Table& t, const std::vector<int>& cols);
 
 std::string include_sql(const std::vector<std::string>& names);
 
-Expected<std::shared_ptr<Table>> partition_table_of(const Table& parent, const std::shared_ptr<const Stmt>& s, const TypeScope* scope,
-                                                     const Table* old = nullptr);
+// RENAME COLUMN: the column of the table's columns, partition key, CHECKs and generated
+// columns named anew (none of the name: nothing).
+struct ColumnRename {
+    std::string from, to;
+};
+void rename_table_column(Table& t, const ColumnRename& r);
+
+Expected<std::shared_ptr<Table>> partition_table_of(const Table& parent, const std::shared_ptr<const Stmt>& s, const TypeScope* scope);
 
 namespace ddl_impl {
 // S4d: a partition's own column options and CHECKs (local), from its table.
@@ -757,10 +749,6 @@ std::string partition_bound_sql(const PartBoundDef& b);
 std::string partition_sql(const Table& t, std::string_view schema, const Table& parent, std::string_view parent_schema,
                           const std::string* own = nullptr, const PartSpecDef* spec = nullptr, const std::string* bound = nullptr);
 }   // namespace ddl_impl
-
-// P1c2b: a partition of a store made before P1c2b (its keys its parent's,
-// not its SQL's): its parent's keys appended, attached, its SQL naming them.
-Expected<void> partition_legacy_keys(const Table& parent, Table& t);
 
 // A bound table's CHECKs without their columns' qualifiers (Q-R7).
 void unqualify_checks(Table& t);

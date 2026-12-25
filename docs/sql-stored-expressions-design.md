@@ -1,7 +1,8 @@
 # Stored expressions as resolved trees (M2)
 
 Status: built 2026-12-22: S1, S2, S3, S4a, S4b, S4c, S4d, S5, S6a, S6b, S6b2 and S6c (section
-4); S4c and S6 approved 2026-12-22 (M2 of
+4); S4c and S6 approved 2026-12-22; S7 built 2026-12-25: catalog format 3, older stores
+refused, the text paths of tables, indexes and domains removed (M2 of
 [sql-architecture-design.md](sql-architecture-design.md); the IRs per
 [sql-ir-design.md](sql-ir-design.md)).
 
@@ -162,6 +163,11 @@ and names the object in CONTEXT. Two steps:
 
 ### D8. A format version, and old stores migrated at open
 
+**Superseded 2026-12-25 (the user: old databases may be dropped).** A store of another catalog
+format than the build's is refused at its open, with its number and the way out (pg_dump
+from the build that made it); nothing migrates. See S7 in section 4. What follows is what
+held until then.
+
 - **Q8 is decided: old stores are migrated.** The catalog gets a format number, `catalog_format`
   in the store's settings document: 1 for today's text, 2 for definitions.
 - A writable open of a format-1 store replays each table, domain, index and trigger as today,
@@ -188,8 +194,9 @@ each CREATE TABLE, ALTER, CREATE INDEX, CREATE DOMAIN and CREATE TRIGGER of `tes
 - **L4. Load is the definition.** A store reopened gives each table the same `Table` (columns,
   constraints, partitioning, the ASTs' deparse) as before closing: the golden `describe` of
   the catalog relations is unchanged by a reopen.
-- **L5. Migration.** A format-1 store from the corpus (made by the build before M2) opens,
-  migrates, and its catalog relations read the same as before.
+- **L5. Another format is refused** (since S7; before it: a format-1 store is migrated). A
+  store of catalog format 1 or 2 does not open: the error names its format and the build's,
+  and the file is not changed.
 - **L6. Every error is placed.** A stored expression's DDL and run-time errors carry `p` and
   `q` that cut the failing node's text out of the source.
 
@@ -213,7 +220,7 @@ Each step leaves the suite green.
      names the one that does not come back as itself. The whole suite is the corpus.
      A partition's refresh during a rename of its parent's column is not checked: its
      own CHECKs name the old name until `each_partition_own` renames them (the
-     staging S4 removes).
+     staging S4 removes; checked since S7, the tree renamed at once).
    - `tests/unit/sql_l3_test.cpp`: L1 over an expression of each kind, L2's equal and
      unequal pairs (among them what the deparse drops: a named argument, SQL/JSON's
      ON NULL), L3 over attnums with a gap, a domain's VALUE, the refusals.
@@ -468,7 +475,7 @@ Each step leaves the suite green.
      the load reads the bound as text (`l3::partition_bound_text`), parsed with the
      rest of the partition's SQL.
    - `Table::part_stmt` stays the parse of the partition's SQL (its name for
-     `legacy_keys_of`, a format-1 store's). No reader takes own options from it.
+     `legacy_keys_of`, a format-1 store's, until S7). No reader takes own options from it.
    - Tests: `sql l3: S4d, a partition's bound and own options in its definition`
      (memory and OLTP; the bug's case, a key expression's function renamed under a
      sub-partitioned partition, `DROP DEFAULT` over the parent's, an open) and `sql l3:
@@ -692,6 +699,39 @@ S1 and S2 change nothing stored. S3 and S5 add a definition beside the object's 
 an older build ignores: no format number, no migration (an object gets its definition at
 its next write). S4 is the first step whose objects an older build cannot read (a table
 without its history), so S4 introduces the format number and the migration (D8).
+
+7. **S7. Format 3, no other source than the definition. Built 2026-12-25.** The user dropped the
+   support of old stores.
+   - **The number.** `CatalogFormat` is 3. `check_catalog_format` (storage/store.cpp) runs
+     before any other object is read:
+     `the database's SQL catalog is format 2, made by an older build of Memoria: this build
+     reads format 3 only. To keep its data, dump it with pg_dump from the build that made it
+     and restore it into a new database`. A newer format is refused by its number too.
+   - **Gone:** `migrate_catalog`, `migrates()`, the table marker, the replay at the load
+     (`table_of`, `partition_table_of` and `apply_alter` are the DDL's alone), CREATE INDEX
+     parsed at the load, `legacy_keys_of`, `upgrade_def`, the OIDs made for objects without
+     one, `ObjDoc::hstale` and `pkeys`, the open's check of a definition against its
+     history. A table's and a domain's objects keep no SQL; `Table::sql` is a partition's
+     statement alone, made from its definition at the load.
+   - **Every table, index, domain and WHEN has a definition.** What a tree did not hold it
+     holds now: a whole row (`t`, `t.*`; `ColRef` with attnum 0, PostgreSQL's) and `tableoid`
+     (-6), in a policy's subquery too; `NEW.*` and `OLD.*` in a WHEN. Before, a table with
+     `CHECK (row_to_json(t.*) ...)` kept its SQL, and broke when it was renamed. A
+     definition that cannot be made is now an error of the statement; an object without one
+     is CORRUPT_DATA at the load.
+   - A whole row reads back as `t.*`, as PostgreSQL's deparse has it.
+   - A sequence's default reads `nextval('s'::regclass)` from its CREATE on; before, only
+     after an open (`relink_sequence`).
+   - **A column's rename goes down a partition tree at once.** It made the partitions again
+     with the old name in their own parts and renamed those after, a definition none could
+     make in between (the object kept its SQL alone for that while). `redefine` and
+     `refresh_partitions` take the rename (`ColumnRename`), each partition made with the new
+     name in its keys, own options and CHECKs; `partition_table_of` has no `old` to find a
+     column by, and checks L1 every time.
+   - Tests: `sql l3: S4c, a store of an older catalog format is refused` (both formats'
+     files), `sql l3: S4c, a store reads after an open as before it` (the old migration
+     test's schema and answers), `sql l3: a stored expression's whole row and tableoid`, `sql
+     partitions: a renamed column in the whole tree`.
 
 ## 5. Costs
 

@@ -284,6 +284,16 @@ TEST_CASE("sql m3: Q2, queries read back as themselves", "[sql][m3]")
         "SELECT ARRAY(SELECT c FROM u ORDER BY c), (SELECT max(c) FROM u WHERE u.a < t.a) FROM t",
         "SELECT g, count(*) FROM (VALUES (1), (2), (2)) v(g) GROUP BY ROLLUP (g)",
         "SELECT t, t.tableoid::regclass FROM t",
+        // Q8c: JSON_TABLE.
+        "SELECT * FROM JSON_TABLE(jsonb '[{\"a\": 1}, {\"a\": 2}]', '$[*]' COLUMNS (n FOR ORDINALITY, a int, b text PATH '$.a', e boolean EXISTS PATH '$.a')) j",
+        "SELECT j.x, l.y FROM JSON_TABLE(jsonb '[1, 2, 3]', '$[*] ? (@ > $k)' AS p PASSING 1 AS k COLUMNS (v int PATH '$')) AS j (x), "
+        "LATERAL (SELECT j.x + 1 AS y) l",
+        "SELECT * FROM JSON_TABLE(jsonb '{\"a\": [{\"k\": 1, \"b\": [1, 2]}, {\"k\": 2, \"b\": []}]}', '$.a[*]' COLUMNS (k int, "
+        "NESTED PATH '$.b[*]' AS q COLUMNS (i FOR ORDINALITY, b int PATH '$'), NESTED '$.b' COLUMNS (w jsonb PATH '$'))) j",
+        "SELECT * FROM JSON_TABLE(jsonb '{\"a\": \"x\", \"b\": [1]}', '$' COLUMNS (a int PATH '$.a' DEFAULT 5 ON EMPTY DEFAULT 1 + 1 ON ERROR, "
+        "b text FORMAT JSON PATH '$.b' WITH CONDITIONAL WRAPPER KEEP QUOTES, c text FORMAT JSON PATH '$.a' OMIT QUOTES, "
+        "z int PATH '$.z' NULL ON EMPTY, u boolean EXISTS PATH '$.u' UNKNOWN ON ERROR) EMPTY ON ERROR) j",
+        "SELECT t.a, j.v FROM t, JSON_TABLE(to_jsonb(ARRAY[t.a, t.a + 1]), '$[*]' COLUMNS (v int PATH '$')) j WHERE j.v > t.a",
         // Q2b: what the printer quotes, spells or keeps.
         "SELECT \"Mixed\".\"select\", \"Mixed\".\"Upper\" FROM (SELECT 1 AS \"select\", 2 AS \"Upper\") \"Mixed\"",
         "SELECT -5, 1.5e3, 'it''s', B'0101', X'1F', true, NULL::int, DATE '2026-12-22', interval '1 day'",
@@ -466,6 +476,84 @@ TEST_CASE("sql m3: Q4, a policy follows renames by its tree, across an open", "[
 
 // Q4's law on policies of each kind: the expressions read back from the tree bind as
 // the expressions themselves (CREATE POLICY checks it under check_resolutions).
+// Q8c: a view and a materialized view over JSON_TABLE follow renames by their trees.
+TEST_CASE("sql m3: Q8c, a view over JSON_TABLE follows renames, across an open", "[sql][m3]")
+{
+    for (StoreKind kind: {StoreKind::memory, StoreKind::oltp}) {
+        const char* dir = std::getenv("TMPDIR");
+        const auto path = std::filesystem::path(dir && *dir ? dir : "/tmp") / std::format("sql-m3-q8c-{}-{}.db", int(kind), ::getpid());
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+        const std::vector<std::string> rows{"1|1|10", "1|2|20", "2|1|30"};
+        {
+            auto db = Database::open(path.string(), kind);
+            REQUIRE(db);
+            q3_exec(*db, "CREATE TABLE t (id int, doc jsonb, k int); "
+                         "INSERT INTO t VALUES (1, '{\"xs\": [{\"v\": 10}, {\"v\": 20}]}', 0), (2, '{\"xs\": [{\"v\": 30}, {\"v\": 5}]}', 7)");
+            const std::string q = "SELECT t.id, j.n, j.v FROM t, JSON_TABLE(t.doc, '$.xs[*] ? (@.v > $m)' PASSING t.k AS m "
+                                  "COLUMNS (n FOR ORDINALITY, v int PATH '$.v' DEFAULT 0 ON EMPTY)) j";
+            q3_exec(*db, "CREATE VIEW v AS " + q);
+            q3_exec(*db, "CREATE MATERIALIZED VIEW mv AS " + q + " WITH NO DATA");
+            q3_exec(*db, "ALTER TABLE t RENAME COLUMN doc TO body");
+            q3_exec(*db, "ALTER TABLE t RENAME COLUMN k TO least");
+            q3_exec(*db, "ALTER TABLE t RENAME TO t2");
+            q3_exec(*db, "REFRESH MATERIALIZED VIEW mv");
+            CHECK(q3_rows(*db, "SELECT * FROM v ORDER BY 1, 2") == rows);
+            CHECK(q3_rows(*db, "SELECT * FROM mv ORDER BY 1, 2") == rows);
+        }
+        auto db = Database::open(path.string(), kind);
+        REQUIRE(db);
+        CHECK(q3_rows(*db, "SELECT * FROM v ORDER BY 1, 2") == rows);
+        q3_exec(*db, "REFRESH MATERIALIZED VIEW mv");
+        CHECK(q3_rows(*db, "SELECT * FROM mv ORDER BY 1, 2") == rows);
+        const auto def = q3_rows(*db, "SELECT pg_get_viewdef('v'::regclass)");
+        REQUIRE(def.size() == 1);
+        INFO(def[0]);
+        CHECK(def[0].find("body") != std::string::npos);
+        CHECK(def[0].find("least") != std::string::npos);
+        std::filesystem::remove(path, ec);
+    }
+}
+
+// Q4: a policy's subquery over the policy's own table, or over a relation of its name in
+// another schema: the table's column in it is named beside that range (an alias given it),
+// before and after renames and an open.
+TEST_CASE("sql m3: Q4, a policy's subquery over a range of its table's name", "[sql][m3]")
+{
+    const char* dir = std::getenv("TMPDIR");
+    const auto path = std::filesystem::path(dir && *dir ? dir : "/tmp") / std::format("sql-m3-q4n-{}.db", ::getpid());
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+    // The rows a policy lets the role read.
+    auto seen = [](Database& db) {
+        q3_exec(db, "SET ROLE r");
+        auto r = q3_rows(db, "SELECT x FROM d ORDER BY x");
+        q3_exec(db, "RESET ROLE");
+        return r;
+    };
+    {
+        auto db = Database::open(path.string(), StoreKind::oltp);
+        REQUIRE(db);
+        q3_exec(*db, "CREATE ROLE r; CREATE SCHEMA s; CREATE TABLE d (x int, y int); CREATE TABLE s.e (x int); GRANT USAGE ON SCHEMA s TO r; "
+                     "INSERT INTO d VALUES (1, 1), (2, 5), (3, 3); INSERT INTO s.e VALUES (1), (2); GRANT SELECT ON d, s.e TO r; "
+                     "ALTER TABLE d ENABLE ROW LEVEL SECURITY");
+        q3_exec(*db, "CREATE POLICY p ON d USING (EXISTS (SELECT 1 FROM s.e o WHERE o.x = d.x AND d.y = d.x))");
+        CHECK(seen(*db) == std::vector<std::string>{"1"});
+        q3_exec(*db, "ALTER TABLE s.e RENAME TO d");   // a range of the policy's table's name
+        CHECK(seen(*db) == std::vector<std::string>{"1"});
+        q3_exec(*db, "DROP POLICY p ON d");
+        q3_exec(*db, "ALTER TABLE s.d RENAME TO e");
+        q3_exec(*db, "CREATE POLICY p ON d USING (EXISTS (SELECT 1 FROM s.e WHERE e.x = d.x AND d.y > d.x))");
+        q3_exec(*db, "ALTER TABLE s.e RENAME TO d");
+        q3_exec(*db, "ALTER TABLE d RENAME COLUMN y TO yy");
+        CHECK(seen(*db) == std::vector<std::string>{"2"});
+    }
+    auto db = Database::open(path.string(), StoreKind::oltp);
+    REQUIRE(db);
+    CHECK(seen(*db) == std::vector<std::string>{"2"});
+    std::filesystem::remove(path, ec);
+}
+
 TEST_CASE("sql m3: Q4, policies read back as themselves", "[sql][m3]")
 {
     auto db = Database::open();

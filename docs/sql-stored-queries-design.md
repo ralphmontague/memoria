@@ -1,6 +1,6 @@
 # Stored queries as resolved trees (M3)
 
-Status: approved 2026-12-22 (the user: Q10, Q11 and Q12 as recommended); being built: Q1 to Q7 and Q8a built, Q8b deferred. M3 of
+Status: built 2026-12-25 (approved 2026-12-22, the user: Q10, Q11 and Q12 as recommended): Q1 to Q8; Q8b dropped with the support of older stores. M3 of
 [sql-architecture-design.md](sql-architecture-design.md). It follows M2
 ([sql-stored-expressions-design.md](sql-stored-expressions-design.md)), whose L3 trees,
 laws and steps it extends from expressions to queries.
@@ -164,7 +164,8 @@ As M2's S3 and S5: the tree is stored beside the object's SQL, in `def`. An olde
 ignores it, so no format number is needed until the text is dropped, which happens with
 M2's S4c (format number, migration). An object whose definition the writer cannot hold
 keeps its text and no `def`, as `index_def_or_none` does. A JSON_TABLE range is the first
-expected case, until its items come.
+expected case, until its items come. (They came with Q8c; a view, a materialized view and a
+policy have a tree always, and one that cannot be made is the statement's error.)
 
 ## 3. Laws
 
@@ -254,8 +255,8 @@ law reads.
      natural, alias, cols}`, `FuncRange{call, alias, cols, col_defs, ordinality,
      lateral}`, `CteRange{name, alias, cols}`. A level's ranges are numbered in the
      preorder of its FROM tree, a join before its sides (PostgreSQL's rtable has the join
-     after them; the order is the tree's, a convention of L3 alone). JSON_TABLE is not
-     held yet (Q-D8).
+     after them; the order is the tree's, a convention of L3 alone). JSON_TABLE is
+     held since Q8c.
    - **`Var{up, range, attno}`:** `up` the L3 levels (each `Query` item one, a set
      operation's sides included), `range` the level's range number, `attno` a table's
      attnum (not its position: dropped columns keep their numbers), a view's or another
@@ -295,7 +296,7 @@ law reads.
      binder binds it, where separate `(x).f` targets would call x once a field.
    - **M2's reader gave a SQL/JSON function no formats** when none was written; the
      binder reads one an argument. It gives them now (the law found it: a crash).
-   - **Not held:** JSON_TABLE (0A000). The law skips, as no stored query's, a query
+   - **Not held:** JSON_TABLE (0A000; until Q8c). The law skips, as no stored query's, a query
      bound under a statement's WITH (an INSERT's, a data-modifying CTE's) and a PL/pgSQL
      statement (its variables are not a body's parameters).
    - **The law** runs with Q1's over the corpus: 21,270 queries read back and bind to
@@ -343,7 +344,7 @@ law reads.
    - **`x[i].f`**: a subscript's parentheses are printed only where written (they end a
      chain `a[i][j]`); `OPERATOR(schema.op)` for an operator written with its schema; a
      whole row as `(t.*)` (the binder takes no schema before a whole row).
-   - **Not printed (0A000):** JSON_TABLE, a data-modifying WITH query. SQL/JSON
+   - **Not printed (0A000):** JSON_TABLE (until Q8c), a data-modifying WITH query. SQL/JSON
      constructors and predicates (47 queries of the corpus) were, until Q3's first part.
    - **The law:** 21,270 queries of the corpus read back, bind to the same plan and
      print to the same tree; none broken. `sql m3: Q2, queries read back as
@@ -674,6 +675,26 @@ law reads.
    dependencies by the text's scan; it gets a tree at its next CREATE OR REPLACE. The
    only such store in use is the L5 fixture (`catalog_format_1.db`: a view and a
    materialized view). Q8b comes with M4, whose binder writes L3 at any bind.
+
+   **Q8b dropped, Q8c built (2026-12-25).** The user decided that older stores are not
+   read any more (format 3, sql-stored-expressions-design.md, S7), so no object is
+   without a tree for its age. What was left were the queries the tree did not hold:
+   - **JSON_TABLE** is held and printed: `JsonTableRange` and `JsonTableCol`, the items
+     L2 has, their expressions L3's; its context item and PASSING's values read the
+     ranges before it (lateral). Its columns are numbered in the binder's order: a
+     level's own, then its nested levels'.
+   - **A policy's subquery with a range of the policy's table's name** (a relation of
+     that name in another schema, or one renamed to it). The table's column in it had no
+     name to be written by; the range now reads back with an alias (`d_1`, as ruleutils
+     names one), given only where such a column is under it.
+   - `rewrite_view_refs`, `view_text_rewritten`, `expr_relation_renamed`, the binder's
+     `ViewText` and `Storage::set_matview_sql` are gone. A view, a materialized view or a
+     policy without a tree is an internal error at its write and CORRUPT_DATA at a load.
+   - **What stays text:** a function's quoted body (Q12) and a `BEGIN ATOMIC` body that
+     writes; a rename does not follow into either.
+   - Tests: `sql m3: Q8c, a view over JSON_TABLE follows renames, across an open`; `sql
+     m3: Q4, a policy's subquery over a range of its table's name`; JSON_TABLE's queries
+     in `sql m3: Q2, queries read back as themselves`.
 
 ## 5. Costs
 

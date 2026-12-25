@@ -881,7 +881,7 @@ Expected<void> Storage::end_statement_local(bool ok, bool wrote)
         // relations' keys' OIDs now, the ones its later reads and its commit
         // see (S-R10: given at the commit, a read before saw others).
         auto& m = *impl_;
-        if (ok && (m.writing() || m.twriting()) && ((m.catalog_changed(catalog_->version) && m.keys_version != catalog_->version) || m.migrates())) {
+        if (ok && (m.writing() || m.twriting()) && m.catalog_changed(catalog_->version) && m.keys_version != catalog_->version) {
             LOGOS_TRY_VOID(m.assign_keys());
             m.keys_version = catalog_->version;
         }
@@ -910,7 +910,7 @@ Expected<void> Storage::end_statement_local(bool ok, bool wrote)
     std::optional<Error> seq_error;
     // The relations' keys' OIDs of a changed catalog (series 6 R1); a
     // cluster's prepared writer had them before its prepare (CL3).
-    if (ok && (m.catalog_changed(catalog_->version) || m.migrates()) && !m.tp_prepared) {
+    if (ok && m.catalog_changed(catalog_->version) && !m.tp_prepared) {
         if (auto w = m.assign_keys(); !w) {
             seq_error = std::move(w.error());
             ok = false;

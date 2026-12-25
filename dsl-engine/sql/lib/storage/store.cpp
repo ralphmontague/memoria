@@ -271,7 +271,6 @@ Expected<std::unique_ptr<Storage>> Storage::create(std::string oltp_path, bool o
             return make_error(ErrorCode::CORRUPT_DATA, "the system object {} has OID {}, not {}", system[i].name, oid, oids[i]);
         }
     }
-    m.wcat().catalog_format = CatalogFormat;
     m.wcat().schemas.emplace("pg_catalog", PgCatalogOid);
     m.wcat().schemas.emplace("public", PublicOid);
     m.wcat().schemas.emplace("information_schema", InformationSchemaOid);
@@ -630,6 +629,21 @@ bool retype(SqlType& t, TypeId kind, int32_t from, int32_t to) noexcept
 }
 }   // namespace storage_impl
 
+// Refused with the way out in the message: a store is not migrated between formats.
+Expected<void> storage_impl::check_catalog_format(uint64_t format)
+{
+    if (format == CatalogFormat) return {};
+    if (format > CatalogFormat) {
+        return make_error(ErrorCode::INVALID_ARGUMENT,
+                          "the database's SQL catalog is format {}, made by a newer build of Memoria: this build reads format {}",
+                          format, CatalogFormat);
+    }
+    return make_error(ErrorCode::INVALID_ARGUMENT,
+                      "the database's SQL catalog is format {}, made by an older build of Memoria: this build reads format {} only. "
+                      "To keep its data, dump it with pg_dump from the build that made it and restore it into a new database",
+                      std::max<uint64_t>(format, 1), CatalogFormat);
+}
+
 Expected<void> Storage::Impl::load()
 {
     wcat().tables.clear();
@@ -658,10 +672,14 @@ Expected<void> Storage::Impl::load()
     }));
     LOGOS_TRY_VOID(std::move(bad));
 
-    // The OIDs first: the ones the documents keep; a document of a store made
-    // before them gets the system's, or 16384 + its RID while that is free.
+    // The format first: another's documents are not read.
+    {
+        const auto db = std::ranges::find_if(objs, [](const auto& x) { return x.second.kind == "database"; });
+        LOGOS_TRY_VOID(check_catalog_format(db == objs.end() ? 0 : db->second.catfmt));
+    }
+    // The OIDs the documents keep.
     for (auto& [oid, o]: objs) {
-        if (!o.pg_oid) continue;
+        if (!o.pg_oid) return make_error(ErrorCode::CORRUPT_DATA, "{} {}: its catalog object keeps no OID", o.kind, o.name);
         name_pg_oid(oid, o.pg_oid);
         if (o.pg_oid >= FirstNormalOid && o.pg_oid >= wcat().next_pg) wcat().next_pg = o.pg_oid == UINT32_MAX ? FirstNormalOid : o.pg_oid + 1;
     }
@@ -669,12 +687,6 @@ Expected<void> Storage::Impl::load()
     // objects dropped since, not given again.
     for (auto& [oid, o]: objs) {
         if (o.kind != "database") continue;
-        // S4c: a format this build does not know (a newer build's): refused, by its number.
-        if (o.catfmt > CatalogFormat) {
-            return make_error(ErrorCode::INVALID_ARGUMENT, "the database's SQL catalog is format {}: this build of Memoria reads formats 1 to {}",
-                              o.catfmt, CatalogFormat);
-        }
-        wcat().catalog_format = o.catfmt ? uint32_t(o.catfmt) : 1;
         wcat().database_oid = o.datoid;
         wcat().ctype_utf8 = o.locale == "C.UTF-8";
         if (o.twophase.size() == 2) wcat().twophase = UUID(o.twophase[0], o.twophase[1]);
@@ -691,18 +703,6 @@ Expected<void> Storage::Impl::load()
             wcat().key_oid_set.insert(pg);
         }
     }
-    for (auto& [oid, o]: objs) {
-        if (o.pg_oid) continue;
-        uint32_t pg = system_pg_oid(oid);
-        if (!pg && oid + FirstNormalOid <= UINT32_MAX && !wcat().rid_of.contains(uint32_t(oid + FirstNormalOid))) {
-            pg = uint32_t(oid + FirstNormalOid);
-        }
-        if (!pg) {
-            LOGOS_TRY(pg, alloc_pg_oid());
-        }
-        name_pg_oid(oid, pg);
-    }
-
     // A table's (a domain's) types by their names in its SQL: a qualified one's
     // schema; an unqualified one in the object's schema, then public's, then any
     // schema's (the search path it was made under is not kept).
@@ -901,12 +901,12 @@ Expected<void> Storage::Impl::load()
         if (o.kind == "type") type_docs.emplace_back(oid, &o);
     }
     auto load_type = [&](uint64_t oid, const ObjDoc& o) -> Expected<void> {
-        LOGOS_TRY(auto stmts, parse_sql(o.sql));
-        if (stmts.empty() || stmts[0]->kind != SK::create_type) {
-            return make_error(ErrorCode::CORRUPT_DATA, "a type's catalog object is not a CREATE TYPE: {}", o.sql);
-        }
         scope.schema = o.schema;
         auto replay = [&]() -> Expected<std::shared_ptr<UserType>> {
+            LOGOS_TRY(auto stmts, parse_sql(o.sql));
+            if (stmts.empty() || stmts[0]->kind != SK::create_type) {
+                return make_error(ErrorCode::CORRUPT_DATA, "a type's catalog object is not a CREATE TYPE: {}", o.sql);
+            }
             LOGOS_TRY(auto u, user_type_of(*stmts[0], &scope));
             for (size_t i = 1; i < stmts.size(); i++) {
                 if (stmts[i]->kind != SK::alter_type) {
@@ -917,23 +917,11 @@ Expected<void> Storage::Impl::load()
             return u;
         };
         std::shared_ptr<UserType> u;
-        if (o.def && TypeDefRef(*stmts[0]).object_kind() == "domain") {   // B5d
-            // S4 (docs/sql-stored-expressions-design.md): a domain by its definition.
+        if (o.def) {
+            // S4 (docs/sql-stored-expressions-design.md): a domain, its definition.
             u = std::make_shared<UserType>();
             u->name = o.name;
             LOGOS_TRY_VOID(l3::domain_from_def(o.def.root_object(), wcat(), *u));
-#ifndef NDEBUG
-            // L4: the definition is the domain its SQL makes (S4b: one a rename made stale not).
-            if (!o.hstale) {
-                LOGOS_TRY(auto r, replay());
-                r->name = o.name;
-                LOGOS_TRY(auto ld, l3::domain_def(*u, wcat(), false));   // (S6c: sources not compared)
-                LOGOS_TRY(auto rd, l3::domain_def(*r, wcat(), false));
-                if (auto diff = l3::domain_def_diff(ld.root_object(), rd.root_object()); !diff.empty()) {
-                    return sql_error("XX000", std::format("domain {}: its definition is not the domain its SQL makes: {}", o.name, diff));
-                }
-            }
-#endif
         }
         else {
             LOGOS_TRY(u, replay());
@@ -984,11 +972,11 @@ Expected<void> Storage::Impl::load()
     std::vector<std::pair<uint64_t, const ObjDoc*>> fkey_docs, function_docs, trigger_docs, policy_docs;
     std::vector<std::pair<uint64_t, const ObjDoc*>> later;   // P1e
     // A table, index or view loaded; false: its parent partition or its table not yet.
-#ifndef NDEBUG
-    std::vector<std::pair<std::shared_ptr<Table>, const ObjDoc*>> l4_checks;
-#endif
     auto load_rel = [&](uint64_t oid, const ObjDoc& o) -> Expected<bool> {
-        if (o.kind == "index" && o.def) {
+        if (!o.def || (!o.mvquery.empty() && !o.mvdef)) {
+            return make_error(ErrorCode::CORRUPT_DATA, "{} {}: its catalog object keeps no definition", o.kind, o.name);
+        }
+        if (o.kind == "index") {
             // S3 (docs/sql-stored-expressions-design.md): its definition, not its SQL parsed.
             Index ix;
             ix.oid = oid;
@@ -1012,119 +1000,43 @@ Expected<void> Storage::Impl::load()
             wcat().indexes.emplace(rel_key(ix.schema, ix.name), std::move(ix));
             return true;
         }
-        // S4c: a table of catalog format 2 (its SQL the marker): its definition, no SQL.
-        const bool marked = o.kind == "table" && table_marked(o.sql);
-        if (marked && !o.def) {
-            return make_error(ErrorCode::CORRUPT_DATA, "table {}: its catalog object keeps no definition", o.name);
-        }
-        // S4d: a partition whose definition keeps its bound: its definition, no SQL.
-        const auto def_bound = o.kind == "table" && o.def ? l3::partition_bound_text(o.def.root_object()) : std::nullopt;
-        std::vector<StmtP> stmts;
-        if (!marked && !def_bound) {
-            LOGOS_TRY(stmts, parse_sql(o.sql));
-            // A table's (format 1): its CREATE TABLE and the ALTER TABLEs since (T-h).
-            if (stmts.empty() || (stmts.size() != 1 && o.kind != "table")) {
-                return make_error(ErrorCode::CORRUPT_DATA, "a catalog object's SQL is not one statement: {}", o.sql);
-            }
-        }
-        static const Stmt no_stmt{};
-        const auto& s = marked || def_bound ? no_stmt : *stmts[0];
-        // M4 B5g2: a table's CREATE TABLE an L2 item: its bound and columns read once.
-        const bool s_table = s.item && s.item.m.schema_type_code() == l2::code::TableStmt;
-        const auto s_bound = s_table ? CreateTableRef(s).part_bound() : nullptr;
         if (o.kind == "table") {
-            scope.schema = o.schema;
+            // S4 (docs/sql-stored-expressions-design.md): its definition.
+            auto t = std::make_shared<Table>();
+            t->name = o.name;
+            t->schema = o.schema;
+            t->oid = oid;
+            const auto bound = l3::partition_bound_text(o.def.root_object());
             std::shared_ptr<Table> parent;
-            if (s_bound || def_bound) {
-                // P1e: a partition: its parent's columns, CHECKs (its parent first).
+            if (bound) {
+                // P1e: a partition: its parent first.
                 if (o.refs.size() < 3) return make_error(ErrorCode::CORRUPT_DATA, "partition {}: no parent", o.name);
                 for (const auto& [k, x]: wcat().tables) {
                     if (x->oid == o.refs[2]) parent = x;
                 }
                 if (!parent) return false;
             }
-            // The table its SQL makes: its CREATE TABLE, its ALTER TABLEs replayed.
-            auto replay = [&]() -> Expected<std::shared_ptr<Table>> {
-                std::shared_ptr<Table> t;
-                if (s_bound) {
-                    LOGOS_TRY(t, partition_table_of(*parent, stmts[0], &scope));
-                    if (!o.pkeys) { LOGOS_TRY_VOID(partition_legacy_keys(*parent, *t)); }   // P1c2b: one made before
-                    for (uint64_t a: o.colorder) t->col_order.push_back(int16_t(a));   // E4
-                    apply_col_order(*t);
-                }
-                else {
-                    LOGOS_TRY(t, table_of(s, &scope));
-                }
-                for (size_t i = 1; i < stmts.size(); i++) {
-                    if (stmts[i]->kind != SK::alter_table) {
-                        return make_error(ErrorCode::CORRUPT_DATA, "table {}: not an ALTER TABLE in its SQL: {}", o.name, stmts[i]->text);
+            LOGOS_TRY_VOID(l3::table_from_def(o.def.root_object(), wcat(), *t));
+            if (parent) {
+                // S4d: its SQL made from its definition, with the names now, and parsed
+                // for its bound's AST (as CREATE ... PARTITION OF's is).
+                t->part_parent = parent->oid;
+                for (uint64_t a: o.colorder) t->col_order.push_back(int16_t(a));   // E4: its columns already in it
+                auto schema_named = [&](uint64_t oid) {
+                    for (const auto& [n, sc]: wcat().schemas) {
+                        if (sc == oid) return n;
                     }
-                    LOGOS_TRY_VOID(apply_alter(*t, *stmts[i], &scope));
+                    return std::string("public");
+                };
+                t->sql = ddl_impl::partition_sql(*t, schema_named(t->schema), *parent, schema_named(parent->schema), nullptr, nullptr, &*bound);
+                LOGOS_TRY(auto ps, parse_sql(t->sql));
+                if (ps.size() != 1 || ps[0]->kind != SK::create_table || !CreateTableRef(*ps[0]).part_bound()) {
+                    return make_error(ErrorCode::CORRUPT_DATA, "partition {}: the SQL of its definition does not parse: {}", o.name, t->sql);
                 }
-                unqualify_checks(*t);   // written with the names the table had
-                t->name = o.name;   // the document's: a rename does not rewrite the SQL
-                t->schema = o.schema;
-                t->oid = oid;
-                if (o.pkeys || !s_bound) t->sql = o.sql;   // (P1c2b: a partition made before, its SQL naming its keys)
-                apply_keytree(*t, o.keytree);   // P1c2b
-                return t;
-            };
-            std::shared_ptr<Table> t;
-            if (o.def) {
-                // S4 (docs/sql-stored-expressions-design.md): its definition, not its
-                // SQL replayed. A partition's bound and its own column options its SQL's
-                // (its one CREATE TABLE ... PARTITION OF, generated) until S4c.
-                t = std::make_shared<Table>();
-                t->name = o.name;
-                t->schema = o.schema;
-                t->oid = oid;
-                t->sql = o.sql;
-                LOGOS_TRY_VOID(l3::table_from_def(o.def.root_object(), wcat(), *t));
-                if (def_bound) {
-                    // S4d: its SQL made from its definition, with the names now, and parsed
-                    // for its bound's AST (as CREATE ... PARTITION OF's is).
-                    t->part_parent = parent->oid;
-                    for (uint64_t a: o.colorder) t->col_order.push_back(int16_t(a));   // E4: its columns already in it
-                    auto schema_named = [&](uint64_t oid) {
-                        for (const auto& [n, sc]: wcat().schemas) {
-                            if (sc == oid) return n;
-                        }
-                        return std::string("public");
-                    };
-                    t->sql = ddl_impl::partition_sql(*t, schema_named(t->schema), *parent, schema_named(parent->schema), nullptr, nullptr, &*def_bound);
-                    LOGOS_TRY(auto ps, parse_sql(t->sql));
-                    if (ps.size() != 1 || ps[0]->kind != SK::create_table || !CreateTableRef(*ps[0]).part_bound()) {
-                        return make_error(ErrorCode::CORRUPT_DATA, "partition {}: the SQL of its definition does not parse: {}", o.name, t->sql);
-                    }
-                    t->part_bound = CreateTableRef(*ps[0]).part_bound();
-                    t->part_stmt = ps[0];
-                }
-                else if (s_bound) {
-                    t->part_parent = parent->oid;
-                    t->part_bound = s_bound;
-                    t->part_stmt = stmts[0];
-                    for (uint64_t a: o.colorder) t->col_order.push_back(int16_t(a));   // E4: its columns already in it
-                    // S4d: written before it: its own options its SQL's.
-                    for (const auto& cd: CreateTableRef(s).columns()) {
-                        const int c = t->find(cd.name);
-                        if (c < 0) continue;
-                        if (cd.not_null) t->cols[size_t(c)].own_nn = true;
-                        if (cd.default_) t->cols[size_t(c)].own_default = true;
-                    }
-                }
-                LOGOS_TRY_VOID(l3::check_table(*t));
-#ifndef NDEBUG
-                // L4: the definition is the table its SQL makes, checked at the load's
-                // end (its sequences' defaults set then).
-                if (!o.hstale && !marked && !def_bound) {   // (S4b: a history a rename made stale is not the table; S4c, S4d: none)
-                    LOGOS_TRY(auto r, replay());
-                    l4_checks.emplace_back(std::move(r), &o);
-                }
-#endif
+                t->part_bound = CreateTableRef(*ps[0]).part_bound();
+                t->part_stmt = ps[0];
             }
-            else {
-                LOGOS_TRY(t, replay());
-            }
+            LOGOS_TRY_VOID(l3::check_table(*t));
             if (t->part_spec) {
                 // P1e: a partitioned table: no containers.
                 for (auto& u: t->uniques) u.ctr = 0;
@@ -1151,10 +1063,8 @@ Expected<void> Storage::Impl::load()
                 t->mv_sql = o.mvquery;
                 t->mv_query = statement_query(*mq[0]);
                 t->populated = !o.mvnodata;
-                if (o.mvdef) {   // M3 Q3b: its query made from the tree once all is loaded
-                    LOGOS_TRY(auto d, storage_impl::copy_def(o.mvdef));
-                    t->mv_def = std::make_shared<const lw::WritCtr>(std::move(d));
-                }
+                LOGOS_TRY(auto d, storage_impl::copy_def(o.mvdef));   // M3 Q3b: its query made from the tree once all is loaded
+                t->mv_def = std::make_shared<const lw::WritCtr>(std::move(d));
             }
             t->cluster = cluster_column(*t);
             if (t->cluster >= 0) {
@@ -1169,59 +1079,10 @@ Expected<void> Storage::Impl::load()
             }
             wcat().tables.emplace(rel_key(t->schema, t->name), t);
         }
-        else if (o.kind == "index") {
-            // M4 B5f: CREATE INDEX an L2 item.
-            const IndexRef ir(s);
-            const std::vector<std::string> ir_cols = ir.cols().strings(), ir_opclasses = ir.opclasses().strings();
-            const auto ir_exprs = ir.index_exprs();
-            const auto ir_opclass_params = ir.opclass_params();
-            Index ix;
-            ix.oid = oid;
-            ix.name = o.name;
-            ix.schema = o.schema;
-            ix.unique = ir.unique();
-            ix.sql = o.sql;
-            // Its table by OID: the last of its references.
-            auto t = wcat().tables.end();
-            for (auto i = wcat().tables.begin(); i != wcat().tables.end(); ++i) {
-                if (!o.refs.empty() && i->second->oid == o.refs.back()) t = i;
-            }
-            if (t == wcat().tables.end()) return false;   // P1e: a partition's, loaded later
-            ix.table = t->first;
-            for (size_t i = 0; i < ir_cols.size(); i++) {
-                const bool expr = i < ir_exprs.size() && ir_exprs[i];
-                ix.cols.push_back(expr ? -1 : t->second->find(ir_cols[i]));
-                ix.exprs.push_back(expr ? ir_exprs[i] : nullptr);
-            }
-            ix.nulls_not_distinct = ir.nulls_not_distinct() && ix.unique;   // H-R7
-            for (const auto& n: ir.index_include()) {   // PB4
-                const int c = t->second->find(n);
-                if (c < 0) return make_error(ErrorCode::CORRUPT_DATA, "index {}: its INCLUDE column {} is not its table's", o.name, n);
-                ix.include.push_back(c);
-            }
-            if (!ix.derived()) ix.exprs.clear();
-            ix.options = ir.index_options();
-            if (std::ranges::all_of(ix.options, [](int16_t o) { return o == 0; })) ix.options.clear();
-            ix.where = ir.where();
-            LOGOS_TRY_VOID(l3::check_index(*t->second, ix));
-            ix.reloptions = ir.reloptions();
-            ix.ctr = o.containers.empty() ? 0 : o.containers[0];
-            ix.parent = o.ixparent;   // P1c2a
-            ix.valid = !o.ixinvalid;
-            // R2, FTS4: a gist index is built as GIN (CREATE INDEX refuses another).
-            ix.gin = ir.object_kind() == "gin" || ir.object_kind() == "gist";
-            ix.gist = ir.object_kind() == "gist";
-            if (ix.gin && !ir_opclasses.empty()) ix.opclass = ir_opclasses[0];
-            if (ix.gin && !ir_opclass_params.empty()) ix.opclass_params = ir_opclass_params[0];
-            if (!ix.gin && std::ranges::any_of(ir_opclasses, [](const std::string& c) { return !c.empty(); })) {
-                ix.opclasses = ir_opclasses;   // H-R7
-            }
-            if (ix.unique && !ix.derived()) {
-                t->second->uniques.push_back(UniqueKey{ix.name, ix.cols, ix.ctr, false, true, {}, false, false, ix.include});
-            }
-            wcat().indexes.emplace(rel_key(ix.schema, ix.name), std::move(ix));
-        }
         else {
+            LOGOS_TRY(auto stmts, parse_sql(o.sql));
+            if (stmts.size() != 1) return make_error(ErrorCode::CORRUPT_DATA, "a catalog object's SQL is not one statement: {}", o.sql);
+            const Stmt& s = *stmts[0];
             View v;
             v.oid = oid;
             v.name = o.name;
@@ -1232,10 +1093,8 @@ Expected<void> Storage::Impl::load()
             v.sql = o.sql;
             v.options = ViewRef(s).reloptions();   // H-R5
             for (auto& [n, val]: v.options) if (val.empty()) val = "true";
-            if (o.def) {   // M3 Q3: its query made from the tree once all is loaded
-                LOGOS_TRY(auto d, storage_impl::copy_def(o.def));
-                v.def = std::make_shared<const lw::WritCtr>(std::move(d));
-            }
+            LOGOS_TRY(auto d, storage_impl::copy_def(o.def));   // M3 Q3: its query made from the tree once all is loaded
+            v.def = std::make_shared<const lw::WritCtr>(std::move(d));
             wcat().views.emplace(rel_key(v.schema, v.name), std::move(v));
         }
         return true;
@@ -1345,24 +1204,22 @@ Expected<void> Storage::Impl::load()
         for (const auto& [toid, attnum]: q->defaults) seq_default_set(*q, toid, attnum);
         if (q->identity) seq_default_set(*q, q->owner, q->owner_col);   // SQ3: its internal default
     }
-    // M3 Q3: a view with a tree: its query made from it, the objects it names by RID
+    // M3 Q3: a view's query made from its tree, the objects it names by RID
     // (all of them loaded now).
     {
         l3::Scope sc;
         sc.cat = &wcat();
         // Q5: each with the text its tree prints (what a reread compares).
         for (auto& [k, v]: wcat().views) {
-            if (!v.def) continue;
             LOGOS_TRY(v.query, l3::query_l2(*v.def, sc));
             LOGOS_TRY(v.def_text, query_sql(*v.query));
         }
         for (auto& [k, t]: wcat().tables) {
-            if (t->mv_def) {
+            if (t->matview()) {
                 LOGOS_TRY(t->mv_query, l3::query_l2(*t->mv_def, sc));
                 LOGOS_TRY(t->mv_def_text, query_sql(*t->mv_query));
             }
             for (auto& pol: t->policies) {   // Q4
-                if (!pol.def) continue;
                 l3::Scope ps;
                 ps.cat = &wcat();
                 ps.table = t.get();
@@ -1379,30 +1236,6 @@ Expected<void> Storage::Impl::load()
             f = std::move(nf);
         }
     }
-#ifndef NDEBUG
-    for (auto& [r, o]: l4_checks) {
-        for (const auto& [k, q]: wcat().sequences) {
-            auto set = [&](uint64_t toid, int16_t attnum) {
-                if (toid != r->oid) return;
-                const int c = column_at(*r, attnum);
-                if (c >= 0) r->cols[size_t(c)].default_ = seq_default_of(*q);
-            };
-            for (const auto& [toid, attnum]: q->defaults) set(toid, attnum);
-            if (q->identity) set(q->owner, q->owner_col);
-        }
-        // The table loaded (its sequences' defaults set) against the replay's.
-        const Table* loaded = nullptr;
-        for (const auto& [k, x]: wcat().tables) {
-            if (x->oid == r->oid) loaded = x.get();
-        }
-        if (!loaded) return sql_error("XX000", std::format("table {}: not loaded", o->name));
-        LOGOS_TRY(auto ld, l3::table_def(*loaded, wcat(), false));   // (S6c: sources not compared)
-        LOGOS_TRY(auto rd, l3::table_def(*r, wcat(), false));
-        if (auto diff = l3::table_def_diff(ld.root_object(), rd.root_object()); !diff.empty()) {
-            return sql_error("XX000", std::format("table {}: its definition is not the table its SQL makes: {}", o->name, diff));
-        }
-    }
-#endif
     return {};
 }
 }   // namespace memoria::sql

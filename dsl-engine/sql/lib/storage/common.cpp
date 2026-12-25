@@ -75,7 +75,6 @@ std::string keytree_text(const Table& t)
         r += std::format("{}\x1f{}\x1f{}\x1e", u.name, u.parent, (u.made_inh ? 1 : 0) | (u.invalid ? 2 : 0));
     }
     for (const auto& c: t.cols) {
-        // ("\x1f" "4": a store before S4 has "\x1f\x1f4", the escape \x1f4's byte 0xF4.)
         if (c.nn_merged && c.not_null) r += std::format("{}\x1f\x1f" "4\x1e", c.nn_name);
     }
     return r;
@@ -88,13 +87,6 @@ void apply_keytree(Table& t, std::string_view s)
         std::string_view rec = s.substr(0, end);
         s.remove_prefix(end == std::string_view::npos ? s.size() : end + 1);
         const auto a = rec.find('\x1f');
-        if (a != std::string_view::npos && rec.substr(a + 1) == "\xF4") {
-            // A merged NOT NULL as a store before S4 wrote it (keytree_text's).
-            for (auto& c: t.cols) {
-                if (c.not_null && c.nn_name == rec.substr(0, a)) c.nn_merged = true;
-            }
-            continue;
-        }
         const auto b = a == std::string_view::npos ? a : rec.find('\x1f', a + 1);
         if (b == std::string_view::npos) continue;
         const std::string_view name = rec.substr(0, a);

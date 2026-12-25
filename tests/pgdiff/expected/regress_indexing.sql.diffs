@@ -58,8 +58,6 @@
 622  # REPLICA IDENTITY not built
 623  # REPLICA IDENTITY not built
 624  # REPLICA IDENTITY not built
-639  # an index over a whole-row function call of a SQL function not built
-641  # an index over a whole-row function call of a SQL function not built
 647  # EXCLUDE constraints not built
 648  # EXCLUDE constraints not built
 649  # EXCLUDE constraints not built

@@ -140,7 +140,7 @@ Expected<UniqueKey> table_key(Table& t, std::string_view table, const std::vecto
 }   // namespace ddl_impl
 
 Expected<std::shared_ptr<Table>> table_of(const Stmt& s, const TypeScope* scope);
-Expected<std::shared_ptr<Table>> partition_table_of(const Table& parent, const std::shared_ptr<const Stmt>& sp, const TypeScope*, const Table* old);
+Expected<std::shared_ptr<Table>> partition_table_of(const Table& parent, const std::shared_ptr<const Stmt>& sp, const TypeScope*);
 ColMap col_map(const PartTree& tree, uint64_t from, uint64_t to);
 const Row& rel_row(const PartTree& tree, uint64_t from, uint64_t to, const Row& row, Row& scratch);
 
@@ -165,7 +165,6 @@ TypeName unplaced(TypeName t);
 // A partition's own SQL (its columns, checks and keys after its parent's) and its keys' (P1c1, P1c2b).
 
 namespace ddl_impl {
-Expected<void> legacy_keys_of(const Table& parent, Table& t);
 std::string partition_own_sql(const std::vector<ColumnDef>& cols, const std::vector<CheckDef>& checks, const std::vector<PartKeySql>& keys);
 Expected<std::string> partition_sql_own(const std::string& sql, const std::string& own);
 std::vector<PartKeySql> partition_keys_sql(const Table& v);

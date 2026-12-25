@@ -3531,6 +3531,8 @@ def plan_cache_budget(db):
     """docs/sql-plan-cache-design.md (M): the sessions' kept plans share --plan-cache-budget.
     PC5: the rows are the same with room for few plans or none, beside the server's ticks
     that drop the idle sessions' and DDL between the uses."""
+    if os.path.exists(db):
+        os.remove(db)
     for mib in ("1", "0"):
         s = Server("--db", db, "--plan-cache-budget", mib)
         try:

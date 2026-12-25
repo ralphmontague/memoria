@@ -32,7 +32,7 @@
       because: "the engine implements a subset (foreign keys, triggers, SQL and PL/pgSQL functions, pg_trgm and full text search are there; XML, rules, loadable extensions and table partitions are not), COPY to or from the server's files only with Database::allow_server_files (COPY FROM and TO STDIN/STDOUT in text, CSV and binary are there), one-dimensional arrays (regular expressions, regexp_* and SIMILAR TO are PostgreSQL's own engine, ported)" },
     { if: "a production system needs it today",
       instead: "SQLite or PostgreSQL",
-      because: "the engine is new (December 2026); its file format is the memory store's image and may change. Its SQL catalog has a format number (docs/sql-stored-expressions-design.md, D8): a newer build migrates an older store at its first write, after which an older build refuses the store" }
+      because: "the engine is new (December 2026); its file format is the memory store's image and may change. Its SQL catalog has a format number (docs/sql-stored-expressions-design.md, D8): a build reads its own format only and refuses a store of another by its number (pg_dump and restore carry the data over)" }
   ],
   alternatives: [
     { name: "SQLite", try_first_if: "embedded SQL with durable commits is the need",
@@ -46,12 +46,12 @@
   anchors: {
     "sql.database.api": "11aaaba00e845a29",
     "sql.database.statement": "5544eedfd4eca57b",
-    "sql.storage.end_statement": "4ff6087f9388c6d9",
+    "sql.storage.end_statement": "d4f9eec621231583",
     "sql.storage.savepoint": "76dc42dad4e0f901",
     "sql.capi.header": "3ad269fd241f5fc1",
     "docs.msql.transaction_lock": "db6db0127c876bc4"
   },
-  stamped_at: "b6d87fab8",
+  stamped_at: "3f5d0c1f5",
   docs: ["docs/sql-engine-design.md", "docs/sql-tables-design.md", "docs/msql-design.md", "docs/sql-capi-design.md", "docs/sql-pg-compat-design.md", "docs/session-store-design.md"],
   examples: ["kb/examples/embedded-sql/orders.cpp"],
   related: ["versioned-kv", "store-introspection"]

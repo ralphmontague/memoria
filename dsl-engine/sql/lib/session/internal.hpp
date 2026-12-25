@@ -1553,7 +1553,6 @@ Expected<void> fkey_clones_dropped(Storage& st, const Table& t, const std::strin
 Expected<void> not_in_use(Prepared& p, const Table& t, std::string_view what);
 std::string row_relation(Storage& st, const Table& t, const Row& row, Ctx& ctx);
 Expected<void> check_rows(Storage& st, const Table& t, size_t check, Ctx& ctx);
-Expected<std::string> view_text_rewritten(const std::string& sql, uint32_t base, const Binder::ViewText& vt, const std::string& new_col);
 Expected<BExprP> type_conversion(const Table& t, const Table& nt, const Stmt& s, Binder& b);
 Expected<Rows> alter_column_type(Storage& st, const Table& t, const Table& nt, const Stmt& s, const Rows& rows, const BExprP& conv,
                                  const RowChecks& checks, Ctx& ctx);

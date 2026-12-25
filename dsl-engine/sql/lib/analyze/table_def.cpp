@@ -795,18 +795,24 @@ Expected<void> apply_alter_body(Table& t, const Stmt& s, const TypeScope* scope)
         if (t.find(ar.target()) >= 0) {
             return sql_error("42701", std::format("column \"{}\" of relation \"{}\" already exists", ar.target(), t.name));
         }
-        t.cols[size_t(i)].name = ar.target();
-        if (t.part_spec) t.part_spec = renamed_part_spec(*t.part_spec, ar.column(), ar.target());   // P1b
-        // M4 B2c3b: new trees (a tree is not changed: the table this one replaces keeps its own).
-        for (auto& c: t.checks) {
-            if (reads_column(*c.expr, ar.column())) c.expr = renamed_column(c.expr, ar.column(), ar.target());
-        }
-        for (auto& c: t.cols) {   // G4: the generated columns' expressions
-            if (c.generated && reads_column(*c.generated, ar.column())) c.generated = renamed_column(c.generated, ar.column(), ar.target());
-        }
+        rename_table_column(t, {std::string(ar.column()), std::string(ar.target())});
     }
-    t.sql += ";\n" + (ar.alter_text().empty() ? s.text : ar.alter_text());
     return {};
+}
+
+void rename_table_column(Table& t, const ColumnRename& r)
+{
+    const int i = t.find(r.from);
+    if (i < 0) return;
+    t.cols[size_t(i)].name = r.to;
+    if (t.part_spec) t.part_spec = renamed_part_spec(*t.part_spec, r.from, r.to);   // P1b
+    // M4 B2c3b: new trees (a tree is not changed: the table this one replaces keeps its own).
+    for (auto& c: t.checks) {
+        if (reads_column(*c.expr, r.from)) c.expr = renamed_column(c.expr, r.from, r.to);
+    }
+    for (auto& c: t.cols) {   // G4: the generated columns' expressions
+        if (c.generated && reads_column(*c.generated, r.from)) c.generated = renamed_column(c.generated, r.from, r.to);
+    }
 }
 
 namespace ddl_impl {
@@ -915,12 +921,6 @@ Expected<FkTarget> fk_target(const StoreAccess& st, const Table& child, const Fo
     return sql_error("XX000", std::format("foreign key \"{}\": no unique key of \"{}\" for it", fk.name, r.parent->name));
 }
 
-// P1c2b: engine.hpp's (the loader's).
-Expected<void> partition_legacy_keys(const Table& parent, Table& t)
-{
-    return legacy_keys_of(parent, t);
-}
-
 // A CHECK reads only its table's columns: their qualifiers (the table's
 // name when it was written) dropped once it is bound, so a rename of the
 // table leaves it readable (Q-R7).
@@ -959,7 +959,6 @@ Expected<std::shared_ptr<Table>> table_of(const Stmt& s, const TypeScope* scope)
     }
     auto t = std::make_shared<Table>();
     t->name = ts.name();
-    t->sql = s.text;
     t->unlogged = ts.unlogged();   // H-R8
     t->part_spec = ts_part_spec;   // P1b
     for (const auto& [n, v]: ts_reloptions) {   // H-R7 (WITH (oids = false) not kept)
@@ -1021,7 +1020,7 @@ Expected<std::shared_ptr<Table>> table_of(const Stmt& s, const TypeScope* scope)
 // P1e: a partition's table: its parent's columns (the root's), NOT NULLs,
 // defaults and CHECKs (inherited), its SQL's own column options and CHECKs
 // over them (a CHECK of an inherited one's name merged into it).
-Expected<std::shared_ptr<Table>> partition_table_of(const Table& parent, const std::shared_ptr<const Stmt>& sp, const TypeScope*, const Table* old)
+Expected<std::shared_ptr<Table>> partition_table_of(const Table& parent, const std::shared_ptr<const Stmt>& sp, const TypeScope*)
 {
     const Stmt& s = *sp;
     const CreateTableRef ts(s);   // B5g2
@@ -1053,14 +1052,7 @@ Expected<std::shared_ptr<Table>> partition_table_of(const Table& parent, const s
         c.own_nn = c.own_default = false;   // (S4d: its parent's own options, inherited, not its)
     }
     for (const auto& cd: ts_columns) {
-        // (One not the parent's: a column the parent's ALTER renamed, its
-        // partitions' SQL rewritten next: each_partition_own. S4d: the column of
-        // its attnum in the table before, its own options then the table's.)
-        int c = t->find(cd.name);
-        if (c < 0 && old) {
-            const int oc = old->find(cd.name);
-            if (oc >= 0) c = column_at(*t, attnum_of(*old, size_t(oc)));
-        }
+        const int c = t->find(cd.name);
         if (c < 0) continue;
         auto& col = t->cols[size_t(c)];
         if (cd.not_null) {
@@ -1076,8 +1068,7 @@ Expected<std::shared_ptr<Table>> partition_table_of(const Table& parent, const s
         }
     }
     // P1c2b: its keys, its SQL's (each named; those attached to its parent's
-    // linked by the catalog object). A column its parent's ALTER renamed (its
-    // SQL rewritten next): the key of the name `old` has, by attnum.
+    // linked by the catalog object).
     if (ts.multiple_pk()) return sql_error("42P16", std::format("multiple primary keys for table \"{}\" are not allowed", ts.name()));
     for (size_t k = 0; k < ts_unique_keys.size() + ts_dup_keys.size(); k++) {
         const bool dup = k >= ts_unique_keys.size();   // (a key of another's columns: its own)
@@ -1085,50 +1076,20 @@ Expected<std::shared_ptr<Table>> partition_table_of(const Table& parent, const s
         UniqueKey u;
         u.name = dup ? ts_dup_keys[k - ts_unique_keys.size()].first : k < ts_key_names.size() ? ts_key_names[k] : std::string();
         u.primary = ts.has_pk() && k == 0;
-        bool by_old = false;
         for (const auto& n: kcols) {
             const int c = t->find(n);
-            if (c >= 0) {
-                u.cols.push_back(c);
-                continue;
-            }
-            const UniqueKey* ok = nullptr;
-            if (old) {
-                for (const auto& x: old->uniques) {
-                    if (!x.index && x.name == u.name) ok = &x;
-                }
-            }
-            if (!ok) return sql_error("42703", std::format("column \"{}\" named in key does not exist", n));
-            u.cols.clear();
-            for (int oc: ok->cols) {
-                const int c2 = column_at(*t, attnum_of(*old, size_t(oc)));
-                if (c2 < 0) return sql_error("42703", std::format("column \"{}\" named in key does not exist", n));
-                u.cols.push_back(c2);
-            }
-            by_old = true;
-            break;
+            if (c < 0) return sql_error("42703", std::format("column \"{}\" named in key does not exist", n));
+            u.cols.push_back(c);
         }
-        (void)by_old;
         {
-            // PB4: its INCLUDE columns; a renamed one by the old key's attnums.
+            // PB4: its INCLUDE columns.
             const size_t dk = k - ts_unique_keys.size();
             const auto* inc = !dup ? key_include(ts_key_includes, k) : dk < ts_dup_key_includes.size() && !ts_dup_key_includes[dk].empty() ? &ts_dup_key_includes[dk] : nullptr;
             if (inc) {
-                for (size_t j = 0; j < inc->size(); j++) {
-                    const int c = t->find((*inc)[j]);
-                    if (c >= 0) {
-                        u.include.push_back(c);
-                        continue;
-                    }
-                    const UniqueKey* ok = nullptr;
-                    if (old) {
-                        for (const auto& x: old->uniques) {
-                            if (!x.index && x.name == u.name && j < x.include.size()) ok = &x;
-                        }
-                    }
-                    const int c2 = ok ? column_at(*t, attnum_of(*old, size_t(ok->include[j]))) : -1;
-                    if (c2 < 0) return sql_error("42703", std::format("column \"{}\" named in key does not exist", (*inc)[j]));
-                    u.include.push_back(c2);
+                for (const auto& n: *inc) {
+                    const int c = t->find(n);
+                    if (c < 0) return sql_error("42703", std::format("column \"{}\" named in key does not exist", n));
+                    u.include.push_back(c);
                 }
             }
         }
@@ -1161,12 +1122,7 @@ Expected<std::shared_ptr<Table>> partition_table_of(const Table& parent, const s
         }
         t->checks.push_back(Table::Check{c.name, c.expr, !c.not_valid});
     }
-    // A refresh (`old`) runs while a rename of the parent's column is under way, its
-    // own CHECKs naming the old name until each_partition_own renames them: checked
-    // when made and loaded.
-    if (!old) {
-        LOGOS_TRY_VOID(l3::check_table(*t));
-    }
+    LOGOS_TRY_VOID(l3::check_table(*t));
     return t;
 }
 
@@ -1255,7 +1211,7 @@ Expected<std::shared_ptr<UserType>> user_type_of(const Stmt& s, const TypeScope*
     const auto d_checks = d.checks();
     auto u = std::make_shared<UserType>();
     u->name = d.name();
-    u->sql = s.text;
+    if (d.object_kind() != "domain") u->sql = s.text;   // (a domain's: its definition, S4)
     if (d.object_kind() == "domain") {
         // G3b: a domain over a type (a domain's: its base, its checks too).
         u->kind = 'd';
@@ -1464,7 +1420,6 @@ Expected<void> apply_alter_type(UserType& u, const Stmt& s, const TypeScope* sco
                 c->name = d_values[0];
             }
         }
-        u.sql += ";\n" + s.text;
         return {};
     }
     auto at = [&](const std::string& l) {
@@ -1532,29 +1487,6 @@ const char* fk_action_text(char a)
 
 namespace ddl_impl {
 
-
-// P1c2b: a partition of a store made before P1c2b: its parent's keys, attached
-// to them, named as P1e named them; its SQL naming them.
-Expected<void> legacy_keys_of(const Table& parent, Table& t)
-{
-    for (const auto& u: parent.uniques) {
-        if (u.index) continue;
-        UniqueKey k;
-        k.cols = u.cols;
-        k.include = u.include;   // PB4
-        k.primary = u.primary;
-        ColNames joined;
-        for (int c: u.cols) joined.add(t.cols[size_t(c)].name);
-        k.name = object_name(t.part_stmt ? std::string(CreateTableRef(*t.part_stmt).name()) : t.name, u.primary ? std::string_view{} : std::string_view(joined), u.primary ? "pkey" : "key");
-        k.parent = u.name;
-        k.made_inh = true;
-        t.uniques.push_back(std::move(k));
-    }
-    if (!t.part_stmt) return {};
-    const CreateTableRef ps(*t.part_stmt);   // B5g2
-    LOGOS_TRY(t.sql, partition_sql_own(t.sql, partition_own_sql(ps.columns(), ps.checks(), partition_keys_sql(t))));
-    return {};
-}
 
 }   // namespace ddl_impl
 

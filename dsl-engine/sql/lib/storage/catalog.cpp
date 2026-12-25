@@ -35,27 +35,20 @@ namespace memoria::sql {
 
 
 // S4 (docs/sql-stored-expressions-design.md): a domain's definition as its object keeps
-// it; in builds with assertions read back and compared (L4). None when a part is no tree
-// (its SQL alone then).
+// it; in builds with assertions read back and compared (L4).
 Expected<lw::WritCtr> domain_def_of(const UserType& u, const Catalog& c)
 {
-    auto d = l3::domain_def(u, c);
-    if (!d) {
-#ifndef NDEBUG
-        std::fprintf(stderr, "S4: domain %s keeps no definition: %s\n", u.name.c_str(), sql_message(d.error()).c_str());
-#endif
-        return lw::WritCtr{};
-    }
+    LOGOS_TRY(auto d, l3::domain_def(u, c));
 #ifndef NDEBUG
     UserType r;
     r.name = u.name;
-    LOGOS_TRY_VOID(l3::domain_from_def(d->root_object(), c, r));
+    LOGOS_TRY_VOID(l3::domain_from_def(d.root_object(), c, r));
     LOGOS_TRY(auto rd, l3::domain_def(r, c));
-    if (auto diff = l3::domain_def_diff(d->root_object(), rd.root_object()); !diff.empty()) {
+    if (auto diff = l3::domain_def_diff(d.root_object(), rd.root_object()); !diff.empty()) {
         return sql_error("XX000", std::format("domain {}: its definition read back is another: {}", u.name, diff));
     }
 #endif
-    return std::move(*d);
+    return d;
 }
 
 Expected<void> Storage::create_type(std::shared_ptr<UserType> u)

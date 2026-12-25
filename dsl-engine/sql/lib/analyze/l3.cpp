@@ -44,6 +44,10 @@ namespace {
 std::optional<uint8_t> flag(bool b) noexcept { return b ? std::optional<uint8_t>(1) : std::nullopt; }
 std::optional<std::string_view> text(std::string_view s) noexcept { return s.empty() ? std::nullopt : std::optional<std::string_view>(s); }
 
+// PostgreSQL's attnums of a row's own: its whole row (InvalidAttrNumber), tableoid
+// (TableOidAttributeNumber).
+constexpr int32_t WholeRow = 0, TableOid = -6;
+
 Unexpected not_held(std::string_view what)
 {
     return sql_error("0A000", std::format("{} is not held by a stored expression (L3)", what));
@@ -408,7 +412,10 @@ public:
                 return ir::Expr(n);
             }
             case EK::json_ctor:
-            case EK::is_json: return json(e);
+            case EK::is_json: {
+                LOGOS_TRY(auto n, json(e));
+                return ir::Expr(n);
+            }
             case EK::param: {
                 if (!in_query()) return not_held("a parameter");
                 LOGOS_TRY(auto n, ir::ArgRef::make(doc_));
@@ -769,7 +776,11 @@ private:
                 return ir::Range(x);
             }
             case ast::TableRef::K::function: {
-                if (t.has_jtable()) return not_held("JSON_TABLE");
+                if (t.has_jtable()) {
+                    LOGOS_TRY(auto x, json_table(t));
+                    LOGOS_TRY_VOID(aliases(x));
+                    return ir::Range(x);
+                }
                 LOGOS_TRY(auto f, ir::Func::make(doc_));
                 const Resolution* fr = resolution(t.id());
                 const bool by_rid = fr && fr->kind == Resolution::K::function && fr->rid;
@@ -807,6 +818,55 @@ private:
         return sql_error("XX000", "an L3 range of no kind");
     }
 
+    // JSON_TABLE (Q8c): L2's item, its expressions resolved. Its columns' names are its
+    // columns' (the reader finds them there).
+    Expected<ir::JsonTableRange> json_table(RangeRef t)
+    {
+        const auto jt = t.jtable();
+        LOGOS_TRY(auto x, ir::JsonTableRange::make(doc_));
+        LOGOS_TRY(auto c, expr(ExprRef(jt->context)));
+        LOGOS_TRY_VOID(x.set_context(c));
+        LOGOS_TRY(auto f, format(jt->format));
+        LOGOS_TRY_VOID(x.set_format(f));
+        LOGOS_TRY(auto p, expr(ExprRef(jt->path)));
+        LOGOS_TRY_VOID(x.set_path(p));
+        LOGOS_TRY_VOID(x.set_path_name(text(jt->path_name)));
+        if (!jt->names.empty()) {
+            LOGOS_TRY(auto ns, names(jt->names));
+            LOGOS_TRY_VOID(x.set_names(ns));
+            LOGOS_TRY(auto ps, list(jt->passing, 0));
+            LOGOS_TRY_VOID(x.set_passing(ps));
+            LOGOS_TRY(auto fs, formats(jt->formats));
+            LOGOS_TRY_VOID(x.set_formats(fs));
+        }
+        LOGOS_TRY(auto oe, behavior(jt->on_error));
+        LOGOS_TRY_VOID(x.set_on_error(oe));
+        LOGOS_TRY(auto cs, json_table_cols(jt->cols));
+        LOGOS_TRY_VOID(x.set_cols(cs));
+        return x;
+    }
+
+    Expected<Seq<ir::JsonTableCol>> json_table_cols(const std::vector<JsonTableCol>& cs)
+    {
+        LOGOS_TRY(auto r, Seq<ir::JsonTableCol>::make(doc_, std::max<size_t>(1, cs.size())));
+        for (const auto& c: cs) {
+            LOGOS_TRY(auto x, ir::JsonTableCol::make(doc_));
+            LOGOS_TRY_VOID(x.set_kind(uint8_t(c.kind)));
+            LOGOS_TRY_VOID(x.set_name(text(c.name)));
+            if (c.call) {
+                LOGOS_TRY(auto f, json(ExprRef(c.call)));
+                LOGOS_TRY_VOID(x.set_func(f));
+            }
+            LOGOS_TRY_VOID(x.set_path(text(c.path)));
+            if (c.kind == JsonTableCol::K::nested) {
+                LOGOS_TRY(auto sub, json_table_cols(c.cols));
+                LOGOS_TRY_VOID(x.set_cols(sub));
+            }
+            LOGOS_TRY_VOID(r.push_back(x));
+        }
+        return r;
+    }
+
     // A column of a range the binder resolved: its level's distance, its range's number.
     Expected<ir::Expr> var(const Resolution& r)
     {
@@ -814,16 +874,15 @@ private:
         while (li > 0 && levels_[li - 1].q != r.level) li--;
         if (li == 0 && !r.level && !r.range && s_.table && !s_.trigger && !s_.domain) {
             // Q4: the policy's table's column, from inside its subquery.
-            if (r.col < 0) return not_held("a whole row or tableoid of a policy's table in its subquery");
             LOGOS_TRY(auto n, ir::ColRef::make(doc_));
-            LOGOS_TRY_VOID(n.set_attnum(attnum_of(*s_.table, size_t(r.col))));
+            LOGOS_TRY_VOID(n.set_attnum(r.col == -1 ? WholeRow : r.col == -2 ? TableOid : attnum_of(*s_.table, size_t(r.col))));
             return ir::Expr(n);
         }
         if (li == 0) return sql_error("XX000", "a column's level is not one of the query's levels");
         const auto& rs = levels_[li - 1].ranges;
         const auto at = std::ranges::find(rs, r.range, &RangeRef::id);
         if (at == rs.end()) return sql_error("XX000", "a column's range is not one of its level's");
-        int32_t attno = r.col == -1 ? 0 : r.col == -2 ? -6 : r.col + 1;
+        int32_t attno = r.col == -1 ? WholeRow : r.col == -2 ? TableOid : r.col + 1;
         if (r.col >= 0 && at->kind() == ast::TableRef::K::table) {
             if (const Resolution* rr = resolution(at->id()); rr && rr->kind == Resolution::K::relation) {
                 if (const Table* tab = table_by_rid(rr->rid)) attno = attnum_of(*tab, size_t(r.col));
@@ -1011,7 +1070,6 @@ private:
     Expected<ir::Expr> column(ExprRef e)
     {
         if (in_query()) return query_column(e);
-        if (e.star()) return not_held("a whole-row reference");
         if (s_.trigger) return trigger_column(e);
         if (s_.domain) {
             if (!e.qual().empty() || e.text() != "value") return sql_error("42703", std::format("column \"{}\" does not exist", e.text()));
@@ -1022,14 +1080,20 @@ private:
         // A qualifier names the one table in scope (the binder refused another): the
         // table's name then, which a rename does not rewrite.
         const Table& t = *s_.table;
-        for (size_t i = 0; i < t.cols.size(); i++) {
-            if (t.cols[i].name != e.text()) continue;
+        auto ref = [&](int32_t attnum) -> Expected<ir::Expr> {
             LOGOS_TRY(auto n, ir::ColRef::make(doc_));
-            LOGOS_TRY_VOID(n.set_attnum(attnum_of(t, i)));
+            LOGOS_TRY_VOID(n.set_attnum(attnum));
             return ir::Expr(n);
+        };
+        if (e.star()) {
+            if (e.text() == t.name) return ref(WholeRow);
+            return sql_error("42P01", std::format("missing FROM-clause entry for table \"{}\"", e.text()));
         }
-        // Q4: a policy's whole row by its table's name (the binder's; not held).
-        if (s_.rec && (e.text() == t.name || (e.qual().empty() && e.text() == t.name))) return not_held("a whole-row reference");
+        for (size_t i = 0; i < t.cols.size(); i++) {
+            if (t.cols[i].name == e.text()) return ref(attnum_of(t, i));
+        }
+        if (e.text() == "tableoid") return ref(TableOid);
+        if (e.qual().empty() && e.text() == t.name) return ref(WholeRow);
         return sql_error("42703", std::format("column \"{}\" does not exist", e.text()));
     }
 
@@ -1039,15 +1103,21 @@ private:
         auto side_of = [](std::string_view q) -> uint8_t { return q == "new" ? 1 : q == "old" ? 2 : 0; };
         LOGOS_TRY(auto n, ir::ColRef::make(doc_));
         if (e.qual().empty()) {
-            const uint8_t side = side_of(e.text());
+            const uint8_t side = side_of(e.text());   // new and new.* alike
             if (!side) return not_held("a WHEN's column of no row");
-            LOGOS_TRY_VOID(n.set_attnum(0));
+            LOGOS_TRY_VOID(n.set_attnum(WholeRow));
             LOGOS_TRY_VOID(n.set_side(side));
             return ir::Expr(n);
         }
         const uint8_t side = side_of(e.qual());
         if (!side) return not_held("a WHEN's column of no row");
         const Table& t = *s_.table;
+        const bool tableoid = e.text() == "tableoid" && t.find("tableoid") < 0;
+        if (tableoid) {
+            LOGOS_TRY_VOID(n.set_attnum(TableOid));
+            LOGOS_TRY_VOID(n.set_side(side));
+            return ir::Expr(n);
+        }
         for (size_t i = 0; i < t.cols.size(); i++) {
             if (t.cols[i].name != e.text()) continue;
             LOGOS_TRY_VOID(n.set_attnum(attnum_of(t, i)));
@@ -1075,7 +1145,19 @@ private:
         return std::optional<ir::JsonBehavior>(n);
     }
 
-    Expected<ir::Expr> json(ExprRef e)
+    Expected<Seq<ir::JsonFormat>> formats(const std::vector<JsonFormat>& xs)
+    {
+        LOGOS_TRY(auto r, Seq<ir::JsonFormat>::make(doc_, std::max<size_t>(1, xs.size())));
+        for (const auto& f: xs) {
+            LOGOS_TRY(auto x, ir::JsonFormat::make(doc_));
+            LOGOS_TRY_VOID(x.set_json(flag(f.json)));
+            LOGOS_TRY_VOID(x.set_encoding(text(f.encoding)));
+            LOGOS_TRY_VOID(r.push_back(x));
+        }
+        return r;
+    }
+
+    Expected<ir::Json> json(ExprRef e)
     {
         if (e.query() && !s_.rec) return not_held("JSON_ARRAY(subquery)");
         if ((e.filter() || e.over() || !e.agg_order().empty()) && !clauses()) return not_held("a SQL/JSON aggregate");
@@ -1101,19 +1183,26 @@ private:
         }
         LOGOS_TRY_VOID(n.set_is_json(flag(e.kind() == EK::is_json)));
         LOGOS_TRY_VOID(n.set_form(j.form));
-        LOGOS_TRY(auto as, list(e.args(), 0));
+        // A JSON_TABLE column's: the places of the operands it has none of (L2's).
+        std::vector<ExprRef> given;
+        std::vector<int64_t> holes;
+        for (size_t i = 0; i < e.args().size(); i++) {
+            if (e.args()[i]) given.push_back(e.args()[i]);
+            else holes.push_back(int64_t(i));
+        }
+        LOGOS_TRY(auto as, list(given, 0));
         LOGOS_TRY_VOID(n.set_args(as));
+        if (!holes.empty()) {
+            if (j.column.empty()) return sql_error("XX000", "an SQL/JSON expression's operand is missing");
+            LOGOS_TRY(auto hs, Seq<int64_t>::make(doc_, holes.size()));
+            for (int64_t h: holes) { LOGOS_TRY_VOID(hs.push_back(h)); }
+            LOGOS_TRY_VOID(n.set_holes(hs));
+        }
         LOGOS_TRY_VOID(n.set_negated(flag(e.negated())));
         bool any_format = false;
         for (const auto& f: j.formats) any_format = any_format || f.json || !f.encoding.empty();
         if (any_format) {
-            LOGOS_TRY(auto fs, Seq<ir::JsonFormat>::make(doc_, std::max<size_t>(1, j.formats.size())));
-            for (const auto& f: j.formats) {
-                LOGOS_TRY(auto x, ir::JsonFormat::make(doc_));
-                LOGOS_TRY_VOID(x.set_json(flag(f.json)));
-                LOGOS_TRY_VOID(x.set_encoding(text(f.encoding)));
-                LOGOS_TRY_VOID(fs.push_back(x));
-            }
+            LOGOS_TRY(auto fs, formats(j.formats));
             LOGOS_TRY_VOID(n.set_formats(fs));
         }
         LOGOS_TRY(auto f, format(j.format));
@@ -1137,7 +1226,7 @@ private:
         LOGOS_TRY(auto oerr, behavior(j.on_error));
         LOGOS_TRY_VOID(n.set_on_error(oerr));
         LOGOS_TRY_VOID(n.set_column(text(j.column)));
-        return ir::Expr(n);
+        return n;
     }
 
     lw::WritCtr& doc_;
@@ -1149,6 +1238,11 @@ class Reader {
 public:
     static TypeName type_name(const ir::TypeRef& t, const Catalog* c) { return type(t, c); }
     explicit Reader(const Scope& s): s_(s) {}
+    // A policy's: a subquery's range of the policy's table's name gets an alias of its own
+    // (t_1, as ruleutils names it), for the subquery to name the table beside it.
+    bool apart{};
+    // A policy's table's name was needed under a range of it (read again with `apart`).
+    bool clashed{};
 
     // M4 B2c3c: an L2 item of the reader's document where L2 holds the node (its
     // operands the reader's too: the document is the tree's alone), else an AST node.
@@ -1179,7 +1273,8 @@ public:
                 e->kind = EK::column;
                 if (auto side = n.side()) {
                     const std::string row = *side == 2 ? "old" : "new";
-                    if (n.attnum() == 0) {
+                    if (n.attnum() == WholeRow) {
+                        e->star = true;
                         e->text = row;
                         return {};
                     }
@@ -1189,22 +1284,32 @@ public:
                     e->text = "value";
                     return {};
                 }
-                if (!n.side() && s_.table) note(s_.table->oid, n.attnum());
-                const int i = column_at(*s_.table, int16_t(n.attnum()));
-                if (i < 0) return sql_error("XX000", std::format("an L3 tree names attnum {}, a column {} does not have", n.attnum(), s_.table->name));
-                e->text = s_.table->cols[size_t(i)].name;
+                if (n.attnum() == TableOid) {
+                    e->text = "tableoid";
+                }
+                else if (n.attnum() == WholeRow) {   // by the table's name now
+                    e->star = true;
+                    e->text = s_.table->name;
+                }
+                else {
+                    if (!n.side()) note(s_.table->oid, n.attnum());
+                    const int i = column_at(*s_.table, int16_t(n.attnum()));
+                    if (i < 0) return sql_error("XX000", std::format("an L3 tree names attnum {}, a column {} does not have", n.attnum(), s_.table->name));
+                    e->text = s_.table->cols[size_t(i)].name;
+                }
                 if (!levels_.empty() && !n.side()) {
                     // Q4: the policy's table's column inside its subquery: by the table's
                     // name, which no range of the subquery's may take.
                     const std::string& tn = s_.table->name;
                     for (const auto& l: levels_) {
                         for (const auto& r: l.ranges) {
-                            if (r.qual == tn || (r.qual.size() > tn.size() && r.qual.ends_with("." + tn))) {
-                                return not_held(std::format("a column of table \"{}\" under a range of its name", tn));
+                            if (takes_name(r.qual, tn)) {
+                                clashed = true;
+                                return sql_error("XX000", std::format("a column of table \"{}\" under a range of its name", tn));
                             }
                         }
                     }
-                    e->qual = tn;
+                    if (!e->star) e->qual = tn;
                 }
                 return {};
             },
@@ -1662,6 +1767,49 @@ private:
         return std::nullopt;
     }
 
+    // JSON_TABLE (Q8c), its columns' names (a level's own, then its NESTED PATHs': the
+    // binder's order) appended to `out`.
+    Expected<std::shared_ptr<JsonTable>> json_table(const ir::JsonTableRange& n, std::vector<std::string>& out)
+    {
+        auto jt = std::make_shared<JsonTable>();
+        LOGOS_TRY(jt->context, expr(n.context()));
+        jt->format = format(n.format());
+        LOGOS_TRY(jt->path, expr(n.path()));
+        jt->path_name = std::string(n.path_name().value_or(""));
+        if (auto ns = n.names()) jt->names = strings(*ns);
+        if (auto ps = n.passing()) { LOGOS_TRY(jt->passing, exprs(*ps)); }
+        if (auto fs = n.formats()) {
+            for (uint64_t i = 0; i < fs->size(); i++) jt->formats.push_back(format((*fs)[i]));
+        }
+        jt->on_error = behavior(n.on_error());
+        LOGOS_TRY(jt->cols, json_table_cols(n.cols(), out));
+        return jt;
+    }
+
+    Expected<std::vector<JsonTableCol>> json_table_cols(const Seq<ir::JsonTableCol>& cs, std::vector<std::string>& out)
+    {
+        std::vector<JsonTableCol> r;
+        for (uint64_t i = 0; i < cs.size(); i++) {
+            const ir::JsonTableCol c = cs[i];
+            JsonTableCol x;
+            x.kind = JsonTableCol::K(c.kind());
+            x.name = std::string(c.name().value_or(""));
+            x.path = std::string(c.path().value_or(""));
+            if (auto f = c.func()) {
+                auto e = std::make_shared<ast::Expr>();
+                LOGOS_TRY_VOID(json(*e, *f));
+                x.fn = std::move(e);
+            }
+            if (x.kind != JsonTableCol::K::nested) out.push_back(x.name);
+            r.push_back(std::move(x));
+        }
+        for (uint64_t i = 0; i < cs.size(); i++) {
+            const ir::JsonTableCol c = cs[i];
+            if (auto sub = c.cols()) { LOGOS_TRY(r[size_t(i)].cols, json_table_cols(*sub, out)); }
+        }
+        return r;
+    }
+
     Expected<ast::TableRefP> range(const ir::Range& x)
     {
         if (!x) return sql_error("XX000", "an L3 tree holds a range of no range's schema");
@@ -1761,7 +1909,16 @@ private:
                 return {};
             },
             [&](const ir::RelName&) -> Expected<void> { return sql_error("XX000", "an L3 query holds an L2 range"); },
-            [&](const ir::JsonTableRange&) -> Expected<void> { return sql_error("XX000", "an L3 query holds an L2 range"); },
+            [&](const ir::JsonTableRange& n) -> Expected<void> {
+                t->kind = ast::TableRef::K::function;
+                t->name = "json_table";
+                aliases(n);
+                std::vector<std::string> cols;
+                LOGOS_TRY(t->jtable, json_table(n, cols));
+                rr.qual = t->alias.empty() ? t->name : t->alias;
+                rr.cols = named(std::move(cols));
+                return {};
+            },
             [&](const ir::CteRange& n) -> Expected<void> {
                 t->kind = ast::TableRef::K::table;
                 t->name = std::string(n.name());
@@ -1771,8 +1928,22 @@ private:
                 return {};
             },
         }));
+        if (apart && s_.table && takes_name(rr.qual, s_.table->name)) {
+            auto used = [&](const std::string& n) {
+                return std::ranges::any_of(levels_, [&](const RLevel& l) {
+                    return std::ranges::any_of(l.ranges, [&](const RRange& o) { return o.qual == n; });
+                });
+            };
+            for (int i = 1; t->alias.empty() || takes_name(t->alias, s_.table->name) || used(t->alias); i++) t->alias = std::format("{}_{}", s_.table->name, i);
+            rr.qual = t->alias;
+        }
         levels_.back().ranges[idx] = std::move(rr);
         return t;
+    }
+    // A range named `qual` (its alias, or its name, qualified) is what `name` names.
+    static bool takes_name(const std::string& qual, const std::string& name)
+    {
+        return qual == name || (qual.size() > name.size() && qual.ends_with("." + name));
     }
 
     // M4 B3b: an L2 range: a relation and a function by their names as written.
@@ -1872,14 +2043,14 @@ private:
         const RRange& r = lv.ranges[n.range()];
         e.kind = EK::column;
         const int32_t attno = n.attno();
-        if (attno == 0) {
+        if (attno == WholeRow) {
             if (r.qual.empty()) return sql_error("XX000", "an L3 whole-row column of a range of no name");
             e.star = true;
             e.text = r.qual;
             return {};
         }
         e.qual = r.qual;
-        if (attno == -6) {
+        if (attno == TableOid) {
             e.text = "tableoid";
             return {};
         }
@@ -1966,6 +2137,13 @@ private:
         e.kind = n.is_json() ? EK::is_json : EK::json_ctor;
         e.negated = n.negated().has_value();
         LOGOS_TRY_VOID(push_all(e, n.args()));
+        if (auto hs = n.holes()) {   // a JSON_TABLE column's, ascending
+            for (uint64_t i = 0; i < hs->size(); i++) {
+                const auto at = size_t((*hs)[i]);
+                if (at > e.args.size()) return sql_error("XX000", "a JSON_TABLE column's operands are not those of its places");
+                e.args.insert(e.args.begin() + ptrdiff_t(at), nullptr);
+            }
+        }
         if (auto q = n.query()) { LOGOS_TRY(e.query, query(*q)); }
         if (auto ks = n.agg_order()) { LOGOS_TRY(e.agg_order, sort_keys(*ks)); }
         if (auto f = n.filter()) { LOGOS_TRY(e.filter, expr(*f)); }
@@ -2123,8 +2301,16 @@ Expected<PolicyExprs> policy_ast(const lw::WritCtr& doc, const Scope& s)
     auto p = ir::PolicyDef::view(doc.root_object());
     if (!p) return sql_error("XX000", "an L3 policy's document holds no policy");
     PolicyExprs r;
-    if (auto x = p->qual()) { LOGOS_TRY(r.using_, Reader(s).expr(*x)); }
-    if (auto x = p->check()) { LOGOS_TRY(r.check, Reader(s).expr(*x)); }
+    auto read = [&](const ir::Expr& x) -> Expected<ExprH> {
+        Reader first(s);
+        auto e = first.expr(x);
+        if (e || !first.clashed) return e;
+        Reader again(s);
+        again.apart = true;
+        return again.expr(x);
+    };
+    if (auto x = p->qual()) { LOGOS_TRY(r.using_, read(*x)); }
+    if (auto x = p->check()) { LOGOS_TRY(r.check, read(*x)); }
     return r;
 }
 
@@ -2626,25 +2812,6 @@ Expected<lw::WritCtr> table_def(const Table& t, const Catalog& c, bool sources)
     return doc;
 }
 
-void upgrade_def(lw::WritCtr& doc)
-{
-    constexpr uint64_t OldBound = 0x000300000000004a, OldDatum = 0x000300000000004b;
-    auto m = doc.root_object().try_tiny_map();
-    if (!m || m->schema_type_code() != ir::TableDef::idl_code) return;
-    auto b = lw::Object(m->get(10), doc.holder()).try_tiny_map();
-    if (!b || b->schema_type_code() != OldBound) return;
-    b->set_schema_type_code(ir::PartBound::idl_code);
-    for (uint8_t k: {uint8_t(2), uint8_t(3), uint8_t(4)}) {
-        lw::Object a(b->get(k), doc.holder());
-        if (!a.is_array()) continue;
-        const auto& xs = a.as_array();
-        for (uint64_t i = 0; i < xs.size(); i++) {
-            auto d = lw::Object(xs.get(i), doc.holder()).try_tiny_map();
-            if (d && d->schema_type_code() == OldDatum) d->set_schema_type_code(ir::PartDatum::idl_code);
-        }
-    }
-}
-
 std::optional<std::string> partition_bound_text(const lw::Object& def)
 {
     auto d = ir::TableDef::view(def);
@@ -3090,7 +3257,13 @@ Expected<void> check_round_trip([[maybe_unused]] ExprRef e, [[maybe_unused]] con
         return sql_error("XX000", std::format("L1: {}'s expression {} is not an L3 tree: {}", what, expr_sql_text(e), sql_message(t.error())));
     }
     LOGOS_TRY(auto back, to_ast(t->root(), s));
-    const ExprH plain = unqualified(borrowed(e));
+    // The whole row reads back as t.* (the table's name now), written so or t.
+    const ExprH plain = rewrite(unqualified(borrowed(e)), [&](const ExprH& x) -> std::optional<ExprH> {
+        if (!s.table || s.trigger || x->kind() != EK::column || x->star() || x->text() != s.table->name || s.table->find(x->text()) >= 0) return std::nullopt;
+        ast::Expr v = node_value(*x, x.doc());
+        v.star = true;
+        return make_node(std::move(v));
+    });
     const std::string want = expr_sql_text(*plain), got = expr_sql_text(*back);
     if (want != got) {
         return sql_error("XX000", std::format("L1: {}'s expression {} reads back from its L3 tree as {}", what, want, got));

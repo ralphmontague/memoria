@@ -829,8 +829,7 @@ Expected<void> run_role_stmt(Prepared& p, Ctx& ctx)
                     LOGOS_TRY_VOID(st.drop_policy(key, pol.name));
                     continue;
                 }
-                auto text = policy_sql(np);
-                LOGOS_TRY_VOID(st.replace_policy(key, pol.name, std::move(np), std::move(text)));
+                LOGOS_TRY_VOID(st.replace_policy(key, pol.name, std::move(np)));
             }
         }
         for (const auto& x: sql) {

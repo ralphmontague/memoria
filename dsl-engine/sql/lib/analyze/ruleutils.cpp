@@ -1739,7 +1739,6 @@ std::optional<std::string> ruled(StoreAccess& st, const logos::writ::WritCtr& de
 
 std::optional<std::string> ruled_view_definition(StoreAccess& st, const View& v, bool pretty)
 {
-    if (!v.def) return std::nullopt;
     return ruled(st, *v.def, v.cols, pretty);
 }
 
@@ -1799,7 +1798,6 @@ std::optional<std::string> ruled_function_sqlbody(StoreAccess& st, const Functio
 
 std::optional<RuledPolicy> ruled_policy(StoreAccess& st, const Policy& pol, const Table& t)
 {
-    if (!pol.def) return std::nullopt;
     l3::Scope sc;
     sc.cat = &st.catalog().cat();
     sc.table = &t;
@@ -1826,7 +1824,7 @@ std::optional<RuledPolicy> ruled_policy(StoreAccess& st, const Policy& pol, cons
 
 std::optional<std::string> ruled_matview_definition(StoreAccess& st, const Table& t, bool pretty)
 {
-    if (!t.mv_def) return std::nullopt;
+    if (!t.matview()) return std::nullopt;
     std::vector<std::string> names;
     for (const auto& c: t.cols) names.push_back(c.name);
     return ruled(st, *t.mv_def, names, pretty);

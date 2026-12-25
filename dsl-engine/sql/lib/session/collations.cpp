@@ -389,7 +389,7 @@ Expected<void> run_policy(Prepared& p)
         }
         Policy pol = *found;
         pol.name = a.target();
-        return st.replace_policy(key, d.name, pol, policy_sql(pol));
+        return st.replace_policy(key, d.name, pol);
     }
     Policy pol;
     if (a.alter_op() == "create") {
@@ -453,43 +453,37 @@ Expected<void> run_policy(Prepared& p)
         }
         b.resolutions = nullptr;
         {
-            // M3 Q4: the expressions' tree; none for one it does not hold (kept as text).
+            // M3 Q4: the expressions' tree.
             l3::Scope sc;
             sc.cat = &st.catalog().cat();
             sc.table = t.get();
             sc.rec = &rec;
-            pol.def = nullptr;
-            // An internal error is one; another (0A000: not held) leaves the policy its text.
-            auto doc = l3::policy_of(pol.using_expr, pol.check_expr, sc);
-            if (!doc && sqlstate(doc.error()) == "XX000") return Unexpected(std::move(doc.error()));
-            if (doc) {
-                auto back = l3::policy_ast(*doc, sc);   // a subquery's range may take the table's name
-                if (!back && sqlstate(back.error()) == "XX000") return Unexpected(std::move(back.error()));
-                if (back && Binder::check_resolutions) {
-                    // Q4's law: the expressions read back bind as themselves.
-                    TextPool lpool;
-                    std::vector<SqlType> lpts;
-                    Binder lb(st, lpool, lpts);
-                    lb.rls_off = true;
-                    size_t i = 0;
-                    for (const auto& x: {back->using_, back->check}) {
-                        if (!x) continue;
-                        auto r = lb.bind_policy_expr(*x, *t);
-                        if (!r) return sql_error("XX000", std::format("M3 Q4: policy {}'s expression read back does not bind: {}", pol.name,
-                                                                      sql_message(r.error())));
-                        const std::string was = i < bound.size() ? l4_text(bound[i]) : std::string(), now = l4_text(*r);
-                        if (was != now) {
-                            size_t at = 0;
-                            while (at < was.size() && at < now.size() && was[at] == now[at]) at++;
-                            const size_t from = at > 80 ? at - 80 : 0;
-                            return sql_error("XX000", std::format("M3 Q4: policy {}'s expression read back binds to another, at {}: {} | {}", pol.name,
-                                                                  at, was.substr(from, 200), now.substr(from, 200)));
-                        }
-                        i++;
+            LOGOS_TRY(auto doc, l3::policy_of(pol.using_expr, pol.check_expr, sc));
+            if (Binder::check_resolutions) {
+                LOGOS_TRY(auto back, l3::policy_ast(doc, sc));
+                // Q4's law: the expressions read back bind as themselves.
+                TextPool lpool;
+                std::vector<SqlType> lpts;
+                Binder lb(st, lpool, lpts);
+                lb.rls_off = true;
+                size_t i = 0;
+                for (const auto& x: {back.using_, back.check}) {
+                    if (!x) continue;
+                    auto r = lb.bind_policy_expr(*x, *t);
+                    if (!r) return sql_error("XX000", std::format("M3 Q4: policy {}'s expression read back does not bind: {}", pol.name,
+                                                                  sql_message(r.error())));
+                    const std::string was = i < bound.size() ? l4_text(bound[i]) : std::string(), now = l4_text(*r);
+                    if (was != now) {
+                        size_t at = 0;
+                        while (at < was.size() && at < now.size() && was[at] == now[at]) at++;
+                        const size_t from = at > 80 ? at - 80 : 0;
+                        return sql_error("XX000", std::format("M3 Q4: policy {}'s expression read back binds to another, at {}: {} | {}", pol.name,
+                                                              at, was.substr(from, 200), now.substr(from, 200)));
                     }
+                    i++;
                 }
-                if (back) pol.def = std::make_shared<const logos::writ::WritCtr>(std::move(*doc));
             }
+            pol.def = std::make_shared<const logos::writ::WritCtr>(std::move(doc));
         }
         // Its dependencies: the relations its expressions read.
         pol.refs.clear();
@@ -497,9 +491,8 @@ Expected<void> run_policy(Prepared& p)
             if ((n.kind == 'r' || n.kind == 's') && n.rid != t->oid && std::ranges::find(pol.refs, n.rid) == pol.refs.end()) pol.refs.push_back(n.rid);
         }
     }
-    auto sql = policy_sql(pol);
-    if (a.alter_op() == "create") return st.create_policy(key, std::move(pol), std::move(sql));
-    return st.replace_policy(key, d.name, std::move(pol), std::move(sql));
+    if (a.alter_op() == "create") return st.create_policy(key, std::move(pol));
+    return st.replace_policy(key, d.name, std::move(pol));
 }
 
 // E1 (docs/sql-fts-extensions-design.md): CREATE / DROP / ALTER EXTENSION, the

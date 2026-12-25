@@ -1742,14 +1742,8 @@ Expected<void> drop_function(Prepared& p, Ctx& ctx)
                     through_memo[r.rid] = false;
                     for (const auto* w: st.catalog().contents().views) {
                         if (w->oid != r.rid) continue;
-                        bool uses = false;
-                        if (w->def) {
-                            LOGOS_TRY(auto wr, l3::refs_of(*w->def, l3::DefKind::query, st.catalog().cat()));
-                            LOGOS_TRY(uses, through(wr));
-                        }
-                        else {
-                            uses = calls([&](Binder& b) { (void)b.bind_query(*w->query); });
-                        }
+                        LOGOS_TRY(auto wr, l3::refs_of(*w->def, l3::DefKind::query, st.catalog().cat()));
+                        LOGOS_TRY(bool uses, through(wr));
                         through_memo[r.rid] = uses;
                         if (uses) return true;
                     }
@@ -1764,22 +1758,16 @@ Expected<void> drop_function(Prepared& p, Ctx& ctx)
                                                       f->name, by_binding ? "calls it" : "does not"));
             };
             for (const auto* v: st.catalog().contents().views) {
-                bool uses = false;
-                if (v->def) {
-                    LOGOS_TRY(uses, named(*v->def, l3::DefKind::query, nullptr));
-                    if (law) { LOGOS_TRY_VOID(agree(*v->def, l3::DefKind::query, nullptr, calls([&](Binder& b) { (void)b.bind_query(*v->query); }), "view " + v->name)); }
-                }
-                else {
-                    uses = calls([&](Binder& b) { (void)b.bind_query(*v->query); });
-                }
+                LOGOS_TRY(bool uses, named(*v->def, l3::DefKind::query, nullptr));
+                if (law) { LOGOS_TRY_VOID(agree(*v->def, l3::DefKind::query, nullptr, calls([&](Binder& b) { (void)b.bind_query(*v->query); }), "view " + v->name)); }
                 if (uses) {
                     const auto k = rel_key(v->schema, v->name);
                     deps.push_back({v->oid, described(st, k), k, 'v', {}});
                 }
             }
-            // A materialized view by its tree (one without: not found, as before).
+            // A materialized view by its tree.
             for (const auto& t: st.catalog().contents().tables) {
-                if (!t->mv_def) continue;
+                if (!t->matview()) continue;
                 LOGOS_TRY(bool uses, named(*t->mv_def, l3::DefKind::query, nullptr));
                 if (uses) {
                     const auto k = rel_key(t->schema, t->name);
@@ -1819,13 +1807,8 @@ Expected<void> drop_function(Prepared& p, Ctx& ctx)
                                (pol.check_expr && calls([&](Binder& b) { (void)b.bind_policy_expr(*pol.check_expr, *t); }));
                     };
                     bool uses = false;
-                    if (pol.def) {   // M3 Q6
-                        LOGOS_TRY(uses, named(*pol.def, l3::DefKind::policy, t.get()));
-                        if (law) { LOGOS_TRY_VOID(agree(*pol.def, l3::DefKind::policy, t.get(), bound(), "policy " + pol.name)); }
-                    }
-                    else {
-                        uses = bound();
-                    }
+                    LOGOS_TRY(uses, named(*pol.def, l3::DefKind::policy, t.get()));   // M3 Q6
+                    if (law) { LOGOS_TRY_VOID(agree(*pol.def, l3::DefKind::policy, t.get(), bound(), "policy " + pol.name)); }
                     if (uses) deps.push_back({t->oid, std::format("policy {} on {}", pol.name, described(st, k)), k, 'p', pol.name});
                 }
             }

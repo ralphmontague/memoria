@@ -440,15 +440,88 @@ private:
     }
 
     // SQL/JSON's constructors, query functions and IS JSON, as the grammar has them.
+    static std::string upper(std::string w)
+    {
+        for (auto& c: w) c = char(std::toupper(uint8_t(c)));
+        return w;
+    }
+
+    // An SQL/JSON query function's wrapper, quotes, ON EMPTY and ON ERROR.
+    Expected<std::string> json_clauses(ExprRef e, const JsonClause& j)
+    {
+        std::string r;
+        if (j.wrapper >= 0) r += j.wrapper == 0 ? " WITHOUT WRAPPER" : j.wrapper == 2 ? " WITH CONDITIONAL WRAPPER" : " WITH WRAPPER";
+        if (j.quotes >= 0) r += j.quotes ? " OMIT QUOTES" : " KEEP QUOTES";
+        auto behavior = [&](const JsonClause::Behavior& b, const char* on) -> Expected<std::string> {
+            if (b.kind.empty()) return std::string();
+            if (b.kind == "default") {
+                if (b.def < 0) return sql_error("XX000", "an SQL/JSON DEFAULT without its expression");
+                LOGOS_TRY(auto d, arg(e, size_t(b.def)));
+                return " DEFAULT " + d + on;
+            }
+            return " " + behavior_word(b.kind) + on;
+        };
+        LOGOS_TRY(auto be, behavior(j.on_empty, " ON EMPTY"));
+        LOGOS_TRY(auto bo, behavior(j.on_error, " ON ERROR"));
+        return r + be + bo;
+    }
+
+    static std::string behavior_word(const std::string& kind)
+    {
+        return kind == "empty_array" ? "EMPTY ARRAY" : kind == "empty_object" ? "EMPTY OBJECT" : upper(kind);
+    }
+
+    // JSON_TABLE (Q8c): each column with its PATH, the default one too (as PostgreSQL's
+    // deparse has it).
+    Expected<std::string> json_table(const JsonTable& t)
+    {
+        LOGOS_TRY(auto c, expr(ExprRef(t.context)));
+        LOGOS_TRY(auto p, expr(ExprRef(t.path)));
+        std::string r = "JSON_TABLE(" + c + format(t.format) + ", " + p;
+        if (!t.path_name.empty()) r += " AS " + ident(t.path_name);
+        for (size_t i = 0; i < t.passing.size(); i++) {
+            LOGOS_TRY(auto v, expr(ExprRef(t.passing[i])));
+            r += (i ? ", " : " PASSING ") + v + (i < t.formats.size() ? format(t.formats[i]) : std::string()) + " AS " + ident(t.names[i]);
+        }
+        LOGOS_TRY(auto cs, json_table_cols(t.cols));
+        r += cs;
+        if (!t.on_error.kind.empty()) r += " " + behavior_word(t.on_error.kind) + " ON ERROR";
+        return r + ")";
+    }
+
+    Expected<std::string> json_table_cols(const std::vector<JsonTableCol>& cs)
+    {
+        std::string r = " COLUMNS (";
+        for (size_t i = 0; i < cs.size(); i++) {
+            const auto& c = cs[i];
+            if (i) r += ", ";
+            if (c.kind == JsonTableCol::K::nested) {
+                r += "NESTED PATH " + sql_quoted(c.path) + (c.name.empty() ? std::string() : " AS " + ident(c.name));
+                LOGOS_TRY(auto sub, json_table_cols(c.cols));
+                r += sub;
+                continue;
+            }
+            r += ident(c.name);
+            if (c.kind == JsonTableCol::K::ordinality) {
+                r += " FOR ORDINALITY";
+                continue;
+            }
+            if (!c.call) return sql_error("XX000", "a JSON_TABLE column without its function");
+            const ExprRef e(c.call);
+            const auto j = e.json();
+            LOGOS_TRY(auto ty, type(j->ret));
+            LOGOS_TRY(auto path, arg(e, 1));
+            LOGOS_TRY(auto cl, json_clauses(e, *j));
+            r += " " + ty + (c.kind == JsonTableCol::K::exists ? std::string(" EXISTS") : format(j->ret_format)) + " PATH " + path + cl;
+        }
+        return r + ")";
+    }
+
     Expected<std::string> json(ExprRef e)
     {
         const auto jp = e.json();
         if (!jp) return sql_error("XX000", "an SQL/JSON expression without its clause");
         const JsonClause& j = *jp;
-        auto upper = [](std::string w) {
-            for (auto& c: w) c = char(std::toupper(uint8_t(c)));
-            return w;
-        };
         const std::string unique = j.unique < 0 ? "" : j.unique ? " WITH UNIQUE KEYS" : " WITHOUT UNIQUE KEYS";
         if (e.kind() == EK::is_json) {
             LOGOS_TRY(auto a, arg(e, 0));
@@ -508,7 +581,7 @@ private:
             return r + t;
         }
         if (j.form == "json_query" || j.form == "json_value" || j.form == "json_exists") {
-            if (!j.column.empty()) return not_printed("a JSON_TABLE column");
+            if (!j.column.empty()) return sql_error("XX000", "a JSON_TABLE column's function out of its COLUMNS");
             LOGOS_TRY(auto c, with_format(0));
             LOGOS_TRY(auto path, arg(e, 1));
             std::string r = upper(j.form) + "(" + c + ", " + path;
@@ -517,21 +590,8 @@ private:
                 r += (k ? ", " : " PASSING ") + v + " AS " + ident(j.names[k]);
             }
             r += returning;
-            if (j.wrapper >= 0) r += j.wrapper == 0 ? " WITHOUT WRAPPER" : j.wrapper == 2 ? " WITH CONDITIONAL WRAPPER" : " WITH WRAPPER";
-            if (j.quotes >= 0) r += j.quotes ? " OMIT QUOTES" : " KEEP QUOTES";
-            auto behavior = [&](const JsonClause::Behavior& b, const char* on) -> Expected<std::string> {
-                if (b.kind.empty()) return std::string();
-                if (b.kind == "default") {
-                    if (b.def < 0) return sql_error("XX000", "an SQL/JSON DEFAULT without its expression");
-                    LOGOS_TRY(auto d, arg(e, size_t(b.def)));
-                    return " DEFAULT " + d + on;
-                }
-                const std::string w = b.kind == "empty_array" ? "EMPTY ARRAY" : b.kind == "empty_object" ? "EMPTY OBJECT" : upper(b.kind);
-                return " " + w + on;
-            };
-            LOGOS_TRY(auto be, behavior(j.on_empty, " ON EMPTY"));
-            LOGOS_TRY(auto bo, behavior(j.on_error, " ON ERROR"));
-            return r + be + bo + ")";
+            LOGOS_TRY(auto cl, json_clauses(e, j));
+            return r + cl + ")";
         }
         return not_printed("SQL/JSON's " + j.form);
     }
@@ -725,7 +785,11 @@ private:
                 return j;
             }
             case TableRef::K::function: {
-                if (t.has_jtable()) return not_printed("JSON_TABLE");
+                if (const auto jt = t.jtable()) {
+                    LOGOS_TRY(auto r, json_table(*jt));
+                    LOGOS_TRY(auto a, alias_of(t));
+                    return r + a;
+                }
                 std::string r = t.lateral() ? "LATERAL " : "";
                 r += (t.schema().empty() ? std::string() : ident(t.schema()) + ".") + ident(t.name()) + "(";
                 for (size_t i = 0; i < t.args().size(); i++) {

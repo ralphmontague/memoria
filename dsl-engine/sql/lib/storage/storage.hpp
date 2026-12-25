@@ -31,12 +31,6 @@ bool store_no_sync_points() noexcept;
 // The relations a query names (schema, name; CTEs' names not), lib/storage.
 std::vector<std::pair<std::string, std::string>> query_relations(QueryRef q);
 
-// An expression's text (a policy's USING) with its references to the relation `schema`.`from`
-// (written qualified so, or bare) naming `schema`.`dest`, the old name the alias of one
-// without an alias (as a view's are, Storage::rename). Nothing: no reference to it.
-Expected<std::optional<std::string>> expr_relation_renamed(std::string_view text, std::string_view schema,
-                                                           std::string_view from, std::string_view dest);
-
 // FTS2: the built-in trigger function of the name (Trigger::builtin), 0: none.
 inline uint8_t builtin_trigger_function(std::string_view schema, std::string_view name) noexcept
 {
@@ -412,9 +406,9 @@ public:
     Expected<void> drop_trigger(std::string_view key, std::string_view name);
     Expected<void> replace_trigger(std::string_view key, std::string_view name, Trigger tr, std::string sql);
     // G16: the table's policies: made, dropped, replaced (ALTER POLICY's; a rename's).
-    Expected<void> create_policy(std::string_view key, Policy pol, std::string sql);
+    Expected<void> create_policy(std::string_view key, Policy pol);
     Expected<void> drop_policy(std::string_view key, std::string_view name);
-    Expected<void> replace_policy(std::string_view key, std::string_view name, Policy pol, std::string sql);
+    Expected<void> replace_policy(std::string_view key, std::string_view name, Policy pol);
     // A view; its SQL's relations are qualified by their schemas here, so that
     // it reads what they named when it was made, whatever the search path.
     Expected<void> create_view(View v);
@@ -425,15 +419,14 @@ public:
     // P1e: the partitions under the table `oid` made again from their
     // parents' (a parent's columns or CHECKs changed); their containers,
     // indexes, triggers kept.
-    Expected<void> refresh_partitions(uint64_t oid);
+    // `renamed`: the parents' column just renamed, the partitions' own keys, options and
+    // CHECKs naming it so too.
+    Expected<void> refresh_partitions(uint64_t oid, const ColumnRename* renamed = nullptr);
     // CREATE OR REPLACE VIEW's: the view's definition anew, its object (its OID,
     // the views that read it) kept.
     Expected<void> replace_view(std::string_view key, View v);
     // M3 Q3: the views with trees read again from them (a column's rename's).
     Expected<void> reread_views();
-    // H-R7: a materialized view's query text (a column it reads renamed),
-    // its references as they were.
-    Expected<void> set_matview_sql(std::string_view key, std::string sql);
     Expected<void> drop_view(std::string_view key);
 
     // A new sequence: its object, its heap, its state at its start.
@@ -494,8 +487,9 @@ public:
     Expected<int64_t> insert(Table& t, const Row& row);
     // ALTER TABLE (T-h): the table's definition replaced, its rows as they are
     // (a column renamed, one added that the rows read as NULL).
-    // `partitions`: a partitioned table's partitions made of it again (P1e).
-    Expected<void> redefine(std::string_view key, std::shared_ptr<Table> nt, bool partitions = true);
+    // `partitions`: a partitioned table's partitions made of it again (P1e; `renamed`:
+    // refresh_partitions').
+    Expected<void> redefine(std::string_view key, std::shared_ptr<Table> nt, bool partitions = true, const ColumnRename* renamed = nullptr);
     // P1d (E3): the table under `key` made the partition (nt->part_parent) or
     // the table `nt` defines (ATTACH and DETACH PARTITION), its object,
     // containers, indexes and rows kept; its rows written again only when

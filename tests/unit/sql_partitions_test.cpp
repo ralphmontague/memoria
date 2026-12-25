@@ -3086,3 +3086,55 @@ TEST_CASE("sql partitions: satisfies_hash_partition holds for a row's leaf only"
     CHECK(one(*db, "SELECT pg_get_partition_constraintdef('h1_3'::regclass)").find("satisfies_hash_partition(") != std::string::npos);
     CHECK(state_of(db->exec("SELECT satisfies_hash_partition('h1'::regclass, 2, 0, 1::int4)")) == "22023");
 }
+
+// A column's rename goes down the whole tree at once: the partitions' keys (PARTITION BY,
+// PRIMARY KEY, UNIQUE ... INCLUDE), own defaults, NOT NULLs, CHECKs, generated columns and
+// triggers' WHENs name it anew, before and after an open.
+TEST_CASE("sql partitions: a renamed column in the whole tree", "[sql][partitions]")
+{
+    for (auto kind: {StoreKind::memory, StoreKind::oltp}) {
+        const char* dir = std::getenv("TMPDIR");
+        const auto path = std::filesystem::path(dir && *dir ? dir : "/tmp") / std::format("sql-partitions-ren-{}-{}.db", int(kind), ::getpid());
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+        auto check = [&](Database& db, int id) {
+            CHECK(one(db, "SELECT pg_get_partkeydef('r1'::regclass)") == "RANGE (bb)");
+            CHECK(one(db, "SELECT pg_get_partkeydef('r11'::regclass)") == "LIST (((bb % 2)))");
+            CHECK(one(db, "SELECT count(*) FROM pg_attribute WHERE attrelid IN ('r'::regclass, 'r1'::regclass, 'r11'::regclass, 'r110'::regclass, 'r2'::regclass) "
+                          "AND attname = 'b'") == "0");
+            CHECK(one(db, "SELECT count(*) FROM pg_attribute WHERE attrelid IN ('r'::regclass, 'r1'::regclass, 'r11'::regclass, 'r110'::regclass, 'r2'::regclass) "
+                          "AND attname = 'bb'") == "5");
+            CHECK(one(db, "SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'r2_u'") == "UNIQUE (id) INCLUDE (bb)");
+            exec(db, std::format("INSERT INTO r (id, a, bb) VALUES ({}, 1, 4)", id));
+            CHECK(one(db, std::format("SELECT tableoid::regclass || ':' || g FROM r WHERE id = {}", id)) == "r110:5");
+            exec(db, std::format("INSERT INTO r2 (id, a) VALUES ({}, 2)", id + 1));
+            CHECK(one(db, std::format("SELECT bb || ':' || g FROM r WHERE id = {}", id + 1)) == "7:8");
+            CHECK(state_of(db.exec(std::format("INSERT INTO r VALUES ({}, 2, 100)", id + 2))) == "23514");
+            CHECK(state_of(db.exec(std::format("INSERT INTO r VALUES ({}, 2, NULL)", id + 2))) == "23502");
+            CHECK(one(db, "SELECT count(*) FROM seen") == one(db, "SELECT count(*) FROM r WHERE bb = 4"));
+        };
+        {
+            auto db = Database::open(path.string(), kind);
+            REQUIRE(db);
+            exec(*db, "CREATE TABLE r (id int, a int, b int, g int GENERATED ALWAYS AS (b + 1) STORED) PARTITION BY LIST (a)");
+            exec(*db, "CREATE TABLE r1 PARTITION OF r FOR VALUES IN (1) PARTITION BY RANGE (b)");
+            exec(*db, "CREATE TABLE r11 PARTITION OF r1 FOR VALUES FROM (0) TO (10) PARTITION BY LIST ((b % 2))");
+            exec(*db, "CREATE TABLE r110 PARTITION OF r11 FOR VALUES IN (0)");
+            exec(*db, "CREATE TABLE r2 PARTITION OF r (b WITH OPTIONS NOT NULL DEFAULT 7, CONSTRAINT r2_c CHECK (b < 50), "
+                      "CONSTRAINT r2_u UNIQUE (id) INCLUDE (b)) FOR VALUES IN (2)");
+            exec(*db, "CREATE TABLE seen (id int)");
+            exec(*db, "CREATE FUNCTION note() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN INSERT INTO seen VALUES (NEW.id); RETURN NULL; END'");
+            exec(*db, "CREATE TRIGGER tr AFTER INSERT ON r FOR EACH ROW WHEN (NEW.b = 4) EXECUTE FUNCTION note()");
+            exec(*db, "ALTER TABLE r RENAME COLUMN b TO bb");
+            check(*db, 1);
+            exec(*db, "ALTER TABLE r RENAME COLUMN bb TO c");
+            exec(*db, "ALTER TABLE r RENAME COLUMN c TO bb");
+            check(*db, 11);
+            REQUIRE(db->close());
+        }
+        auto db = Database::open(path.string(), kind);
+        REQUIRE(db);
+        check(*db, 21);
+        std::filesystem::remove(path, ec);
+    }
+}

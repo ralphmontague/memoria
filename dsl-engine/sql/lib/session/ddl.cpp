@@ -21,53 +21,6 @@ namespace memoria::sql {
 
 namespace session_impl {
 
-// A policy's expression holding a subquery: its text is not made again from the tree
-// (expr_sql has no queries) and a rename of a column is not followed into it (its
-// names are scoped by the subquery's FROM). M3 stores it as a tree by attnum.
-static bool holds_query(ExprRef e)
-{
-    if (e.query()) return true;
-    for (const auto& a: e.args()) {
-        if (a && holds_query(a)) return true;
-    }
-    return e.else_() && holds_query(e.else_());
-}
-
-// `name` written in `text` as an identifier, bare (case-insensitive) or quoted: what a
-// subquery may read the column by (string literals skipped).
-static bool names_identifier(std::string_view text, std::string_view name)
-{
-    auto lower = [](char c) { return char(std::tolower(static_cast<unsigned char>(c))); };
-    for (size_t i = 0; i < text.size();) {
-        const char c = text[i];
-        if (c == '\'') {
-            size_t j = i + 1;
-            while (j < text.size() && !(text[j] == '\'' && (j + 1 >= text.size() || text[j + 1] != '\''))) j += text[j] == '\'' ? 2 : 1;
-            i = j + 1;
-        }
-        else if (c == '"') {
-            std::string id;
-            size_t j = i + 1;
-            while (j < text.size()) {
-                if (text[j] == '"' && j + 1 < text.size() && text[j + 1] == '"') id += '"', j += 2;
-                else if (text[j] == '"') break;
-                else id += text[j++];
-            }
-            if (id == name) return true;
-            i = j + 1;
-        }
-        else if (std::isalpha(static_cast<unsigned char>(c)) || c == '_') {
-            size_t j = i;
-            std::string id;
-            while (j < text.size() && (std::isalnum(static_cast<unsigned char>(text[j])) || text[j] == '_' || text[j] == '$')) id += lower(text[j++]);
-            if (id == name) return true;
-            i = j;
-        }
-        else i++;
-    }
-    return false;
-}
-
 // H-R1/H-R2: PostgreSQL's pass of an ALTER TABLE action (tablecmds.c's
 // AlterTablePass): the actions of one statement run pass by pass, in the
 // statement's order within a pass (`SET NOT NULL, DROP NOT NULL` leaves the
@@ -847,20 +800,6 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
         cascade_notice(p, dropped);
         return {};
     };
-    // A policy reading the column in a subquery: refused, as a view's reading it is (its
-    // text would keep the old name and every read of the table fail; PostgreSQL follows
-    // it by attnum, M3's trees will).
-    if (ar.alter_op() == "rename") {
-        for (const auto& pol: t->policies) {
-            if (pol.def) continue;   // M3 Q4: followed by its tree
-            const bool u = pol.using_expr && holds_query(*pol.using_expr) && names_identifier(pol.using_, ar.column());
-            const bool c = pol.check_expr && holds_query(*pol.check_expr) && names_identifier(pol.check, ar.column());
-            if (u || c) {
-                return sql_error("0A000", std::format("cannot rename column {} of table {}: policy {} reads it in a subquery",
-                                                      ar.column(), t->name, pol.name));
-            }
-        }
-    }
     TextPool pool;
     std::vector<SqlType> pts;
     Binder b(st, pool, pts);
@@ -907,126 +846,47 @@ Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
     auto checks = std::move(*bound_checks);
     unqualify_checks(*nt);
     if (ar.alter_op() == "rename") {
-        // H-R2: the views reading the column read it by its new name
-        // (PostgreSQL's views keep attnums), their columns' names kept.
-        for (const auto& [vk, shape]: readers) {
-            const View* v = st.catalog().view(vk);
-            if (!v) {
-                // H-R7: a materialized view's query too (was refused).
-                auto mt = st.catalog().table(vk);
-                if (!mt || !mt->matview() || mt->mv_def) continue;   // M3 Q3b: one with a tree read again from it
-                LOGOS_TRY(auto ms, parse_sql(mt->mv_sql));
-                if (ms.size() != 1 || !statement_query(*ms[0])) continue;
-                Binder::ViewText vt;
-                vt.table_oid = st.catalog().pg_oid(t->oid);
-                vt.col = ar.column();
-                TextPool vpool;
-                std::vector<SqlType> vpts;
-                Binder vb(st, vpool, vpts);
-                vb.view_text = &vt;
-                vb.check_populated = false;
-                if (!vb.bind_query(*statement_query(*ms[0])) || vt.col_refs.empty()) continue;
-                LOGOS_TRY(auto sql, view_text_rewritten(mt->mv_sql, uint32_t(ms[0]->pos), vt, ar.target()));
-                LOGOS_TRY_VOID(st.set_matview_sql(vk, std::move(sql)));
-                continue;
+        // S5 (docs/sql-stored-expressions-design.md): the triggers' WHEN, its own and its
+        // partitions' (P1c3: clones), as trees over their tables' attnums: read back
+        // below over the new names (they were left naming the old one, the trigger
+        // failing at its next firing).
+        struct When {
+            std::string key, trigger, was;
+            l3::Tree tree;
+        };
+        std::vector<When> whens;
+        std::vector<std::shared_ptr<const Table>> tree{t};
+        for (size_t i = 0; i < tree.size(); i++) {
+            for (const auto& tr: tree[i]->triggers) {
+                if (tr.when.empty()) continue;
+                LOGOS_TRY(auto w, l3::when_tree(tr.when, *tree[i]));
+                LOGOS_TRY(auto was, l3::when_text(w.root(), *tree[i]));
+                whens.push_back({rel_key(tree[i]->schema, tree[i]->name), tr.name, std::move(was), std::move(w)});
             }
-            if (v->def) continue;   // M3 Q3: read again from its tree (below)
-            LOGOS_TRY(auto vs, parse_sql(v->sql));
-            if (vs.size() != 1 || !statement_query(*vs[0])) continue;
-            Binder::ViewText vt;
-            vt.table_oid = st.catalog().pg_oid(t->oid);
-            vt.col = ar.column();
-            TextPool vpool;
-            std::vector<SqlType> vpts;
-            Binder vb(st, vpool, vpts);
-            vb.view_text = &vt;
-            if (!vb.bind_query(*statement_query(*vs[0])) || vt.col_refs.empty()) continue;
-            LOGOS_TRY(auto sql, view_text_rewritten(v->sql, uint32_t(vs[0]->pos), vt, ar.target()));
-            View nv;
-            nv.name = v->name;
-            nv.schema = v->schema;
-            nv.cols = v->cols;
-            nv.sql = std::move(sql);
-            LOGOS_TRY_VOID(st.replace_view(vk, std::move(nv)));
-        }
-        LOGOS_TRY_VOID(st.redefine(key, nt));
-        if (t->part_spec) {   // P1b: the partitions' keys and queries
-            // Its partitioned partitions (up their parents to it): the
-            // tree is not made while their keys name the old column.
-            std::vector<std::string> subs;
+            if (!tree[i]->part_spec) continue;
+            const uint64_t up = tree[i]->oid;
             for (const auto& v: st.catalog().contents().tables) {
-                if (!v->partition() || !v->part_spec || !part_spec_reads(*v->part_spec, ar.column())) continue;
-                uint64_t up = v->part_parent;
-                for (int d = 0; d < 1000 && up && up != t->oid; d++) {
-                    auto pv = st.catalog().table_of_rid(up);
-                    up = pv && pv->partition() ? pv->part_parent : 0;
-                }
-                if (up == t->oid) subs.push_back(rel_key(v->schema, v->name));
+                if (v->part_parent == up) tree.push_back(v);
             }
-            for (const auto& sk: subs) {
-                auto v = st.catalog().table(sk);
-                auto spec = renamed_part_spec(*v->part_spec, ar.column(), ar.target());
-                auto vp = st.catalog().table_of_rid(v->part_parent);
-                if (!vp) return sql_error("XX000", std::format("partition \"{}\": no parent", v->name));
-                std::string sql = partition_sql(*v, st.catalog().schema_name(v->schema), *vp, st.catalog().schema_name(vp->schema), nullptr,
-                                                spec.get());   // S4d
-                LOGOS_TRY_VOID(st.set_partition_sql(sk, std::move(sql)));
-            }
-            // P1c1: the partitions' own options and CHECKs.
-            LOGOS_TRY_VOID(each_partition_own(st, t->oid, [&](const Table&, std::vector<ColumnDef>& cols,
-                                                              std::vector<CheckDef>& checks, std::vector<PartKeySql>& keys) -> Expected<void> {
-                for (auto& c: cols) {
-                    if (c.name == ar.column()) c.name = ar.target();
-                }
-                for (auto& k: keys) std::ranges::replace(k.cols, ar.column(), ar.target());   // P1c2b
-                for (auto& c: checks) {
-                    if (reads_column(*c.expr, ar.column())) c.expr = renamed_column(c.expr, ar.column(), ar.target());
-                }
-                return {};
-            }));
         }
-        // H-R11: the table's policies read the column by its new name
-        // (PostgreSQL's keep attnums; they were left naming the old one,
-        // every read of the table then failing).
-        for (const auto& pol: t->policies) {
-            if (pol.def) continue;   // M3 Q4: read again from its tree (reread_views, below)
-            const bool u = pol.using_expr && reads_column(*pol.using_expr, ar.column());
-            const bool c = pol.check_expr && reads_column(*pol.check_expr, ar.column());
-            if (!u && !c) continue;
-            Policy n = pol;
-            if (u) {
-                n.using_expr = renamed_column(pol.using_expr, ar.column(), ar.target());
-                n.using_ = expr_sql_text(*n.using_expr);
-            }
-            if (c) {
-                n.check_expr = renamed_column(pol.check_expr, ar.column(), ar.target());
-                n.check = expr_sql_text(*n.check_expr);
-            }
-            const std::string name = n.name;
-            std::string sql = policy_sql(n);
-            LOGOS_TRY_VOID(st.replace_policy(key, name, std::move(n), std::move(sql)));
-        }
-        // S5 (docs/sql-stored-expressions-design.md): the triggers' WHEN read the
-        // column by its new name: each a tree over the table's attnums, read back over
-        // the new names (it was left naming the old one, the trigger failing at its
-        // next firing).
-        for (const auto& tr: t->triggers) {
-            if (tr.when.empty()) continue;
-            auto tree = l3::when_tree(tr.when, *t);
-            if (!tree) continue;   // a system column's: not a tree (its text as it was)
-            LOGOS_TRY(auto was, l3::when_text(tree->root(), *t));
-            LOGOS_TRY(auto when, l3::when_text(tree->root(), *nt));
-            if (when == was) continue;   // not of the column
-            Trigger n = tr;
+        // P1b, P1c1: its partitions' keys, own options and CHECKs with it.
+        const ColumnRename renamed{std::string(ar.column()), std::string(ar.target())};
+        LOGOS_TRY_VOID(st.redefine(key, nt, true, &renamed));
+        for (const auto& w: whens) {
+            auto cur = st.catalog().table(w.key);
+            LOGOS_TRY(auto when, l3::when_text(w.tree.root(), *cur));
+            if (when == w.was) continue;   // not of the column
+            const auto tr = std::ranges::find(cur->triggers, w.trigger, &Trigger::name);
+            if (tr == cur->triggers.end()) return sql_error("XX000", std::format("trigger {} of {} is not there after a rename", w.trigger, cur->name));
+            Trigger n = *tr;
             n.when = std::move(when);
             n.when_fn = std::make_shared<TriggerWhen>();
-            auto cur = st.catalog().table(key);
             std::string sql = trigger_def(st, *cur, n);
-            const std::string name = n.name;
-            LOGOS_TRY_VOID(st.replace_trigger(key, name, std::move(n), std::move(sql)));
+            LOGOS_TRY_VOID(st.replace_trigger(w.key, w.trigger, std::move(n), std::move(sql)));
         }
-        // M3 Q3: the views with trees name the column by its new name; their columns'
-        // names are the tree's, as at their CREATE (PostgreSQL's keep attnums).
+        // M3 Q3, Q4: the views, materialized views and policies reading it name it by its
+        // new name; a view's columns' names are the tree's, as at its CREATE (PostgreSQL's
+        // keep attnums).
         LOGOS_TRY_VOID(st.reread_views());
         return check_readers();
     }
@@ -1664,46 +1524,7 @@ Expected<void> run_rename(Prepared& p, [[maybe_unused]] Ctx& ctx)
     if (name_taken(st, key_schema(key), s.target())) {
         return sql_error("42P07", std::format("relation \"{}\" already exists", s.target()));
     }
-    uint64_t rid = 0;
-    std::string from;
-    if (auto t = st.catalog().table(key)) rid = t->oid, from = t->name;
-    else if (const auto* v = st.catalog().view(key)) rid = v->oid, from = v->name;
-    else if (auto q = st.catalog().sequence(key)) rid = q->oid, from = q->name;
-    const std::string schema = st.catalog().schema_name(key_schema(key));
-    LOGOS_TRY_VOID(st.rename(key, s.target()));
-    if (rid == 0) return {};
-    // The policies reading it (its table's own, other tables' by their refs) name it
-    // anew, as its views do (Storage::rename): they named the old name, every read of
-    // their table failing with 42P01. M3 stores them by RID (sql-stored-queries-design.md).
-    std::vector<std::pair<std::string, Policy>> changed;
-    for (const auto& t: st.catalog().contents().tables) {
-        for (const auto& pol: t->policies) {
-            if (pol.def) continue;   // M3 Q4: read again from its tree (Storage::rename)
-            if (t->oid != rid && std::ranges::find(pol.refs, rid) == pol.refs.end()) continue;
-            Policy n = pol;
-            bool any = false;
-            for (auto [text, expr]: {std::pair{&n.using_, &n.using_expr}, std::pair{&n.check, &n.check_expr}}) {
-                if (text->empty()) continue;
-                LOGOS_TRY(auto r, expr_relation_renamed(*text, schema, from, s.target()));
-                if (!r) continue;
-                LOGOS_TRY(auto stmts, parse_sql("SELECT " + *r));
-                if (stmts.size() != 1 || !statement_query(*stmts[0]) || statement_query(*stmts[0])->items().size() != 1) {
-                    return sql_error("XX000", std::format("policy {}: its expression renamed is not one: {}", pol.name, *r));
-                }
-                *text = *r;
-                const QueryH sq = statement_query(*stmts[0]);   // B6e3: its item's, the parse's document kept
-                *expr = ExprH::l2(stmts[0]->item.doc, sq->items()[0].expr());
-                any = true;
-            }
-            if (any) changed.emplace_back(rel_key(t->schema, t->name), std::move(n));
-        }
-    }
-    for (auto& [k, n]: changed) {
-        const std::string name = n.name;
-        std::string sql = policy_sql(n);
-        LOGOS_TRY_VOID(st.replace_policy(k, name, std::move(n), std::move(sql)));
-    }
-    return {};
+    return st.rename(key, s.target());
 }
 
 // CREATE INDEX (run_ddl's).
@@ -2081,13 +1902,9 @@ Expected<void> run_create_view(Prepared& p, [[maybe_unused]] Ctx& ctx)
     if (std::ranges::any_of(QueryRef(statement_query(s)).with(), [](const CteRef c) { return c.modifies(); })) {
         return sql_error("0A000", "views must not contain data-modifying statements in WITH");
     }
-    Binder::ViewText vt;   // H-R2: its '*' items expanded now
-    vt.stars = true;
-    b.view_text = &vt;
     Resolutions rec;   // M3 Q3: what its query names, for its tree
     b.resolutions = &rec;
     LOGOS_TRY(auto plan, compile(b.bind_query(*statement_query(s))));
-    b.view_text = nullptr;
     b.resolutions = nullptr;
     if (!temp && b.temp_function) {
         // X1: one calling a temporary function is temporary too.
@@ -2129,18 +1946,12 @@ Expected<void> run_create_view(Prepared& p, [[maybe_unused]] Ctx& ctx)
     v.query = statement_query(s);   // B3f2: its L2 query, the statement's document kept
     v.sql = s.text;
     {
-        // M3 Q3: its query's tree (none: one the tree does not hold, kept as its text).
+        // M3 Q3: its query's tree.
         l3::Scope sc;
         sc.cat = &st.catalog().cat();
         sc.rec = &rec;
-        auto doc = l3::query_of(*statement_query(s), sc);
-        if (doc) v.def = std::make_shared<const logos::writ::WritCtr>(std::move(*doc));
-        else if (sqlstate(doc.error()) != "0A000") return Unexpected(std::move(doc.error()));
-    }
-    if (!vt.star_text.empty() && !v.def) {   // M3 Q8: one with a tree prints its columns
-        LOGOS_TRY(v.sql, view_text_rewritten(s.text, uint32_t(s.pos), vt, {}));
-        LOGOS_TRY(auto vs, parse_sql(v.sql));
-        v.query = statement_query(*vs.at(0));
+        LOGOS_TRY(auto doc, l3::query_of(*statement_query(s), sc));
+        v.def = std::make_shared<const logos::writ::WritCtr>(std::move(doc));
     }
     if (std::ranges::any_of(vopts, [](const auto& o) { return o.first == "check_option"; })) {
         if (const char* why = view_not_updatable(st, v, true)) {

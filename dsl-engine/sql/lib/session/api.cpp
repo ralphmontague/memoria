@@ -1244,7 +1244,7 @@ Expected<void> take_own_roles(Engine& e, uint32_t joined_as)
             if (!changed) continue;
             n.roles = std::move(roles);
             const std::string name = n.name;
-            LOGOS_TRY_VOID(st.replace_policy(key, name, n, policy_sql(n)));
+            LOGOS_TRY_VOID(st.replace_policy(key, name, n));
         }
         // The database's attributes (and ALTER ROLE ALL's): the cluster's
         // when it has some already.

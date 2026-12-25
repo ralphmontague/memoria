@@ -244,7 +244,7 @@ struct Policy {
     std::vector<uint64_t> refs;        // the relations its expressions read (but its table): it depends on them
     ExprH using_expr, check_expr; // parsed
     // M3 Q4: its expressions as an L3 PolicyDef (the expressions made from it, their
-    // texts printed from it after a rename). Null: none (one the tree does not hold).
+    // texts printed from it after a rename).
     std::shared_ptr<const logos::writ::WritCtr> def;
     // M3 Q5: the texts its tree printed when last read (USING's, then WITH CHECK's, a
     // line apart): a reread rewrites its SQL only when they change.
@@ -292,7 +292,7 @@ struct Table {
     // relations qualified (empty: a table), parsed; populated (relispopulated).
     std::string mv_sql;
     QueryH mv_query;   // M4 B3f2: an L2 query (its readers read a QueryRef: never made an AST, the catalog's every session's)
-    // M3 Q3b: a materialized view's query as an L3 tree (View::def's); null: none.
+    // M3 Q3b: a materialized view's query as an L3 tree (View::def's).
     std::shared_ptr<const logos::writ::WritCtr> mv_def;
     std::string mv_def_text;   // M3 Q5: View::def_text's
     bool populated{true};
@@ -497,7 +497,7 @@ struct View {
     uint64_t oid{};                  // its object in the catalog (T7)
     // M3 Q3 (docs/sql-stored-queries-design.md): its query as an L3 tree, the objects
     // it names by RID; `query` is made from it, and `sql`'s query printed from it after
-    // a rename. Null: none (one the tree does not hold, or written before Q3).
+    // a rename.
     std::shared_ptr<const logos::writ::WritCtr> def;
     // M3 Q5: the text its tree printed when last read (made at CREATE and at the open):
     // a reread rewrites `sql` only when it changes (a rename of a name it uses).
@@ -855,7 +855,6 @@ struct Catalog {
     std::unordered_set<uint32_t> key_oid_set;
     uint32_t next_pg{FirstNormalOid};
     uint32_t written_next_pg{};   // the database object's: next_pg as the snapshot has it
-    uint32_t catalog_format{1};   // the database object's catfmt (S4c, docs/sql-stored-expressions-design.md D8)
     uint32_t database_oid{};      // the database object's datoid (D2); 0: 5
     UUID twophase;                // CL3: the database object's last two-phase decision recorded
     std::string superuser;        // CL4: a cluster's bootstrap superuser's name (its database object's)

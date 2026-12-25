@@ -1,6 +1,6 @@
--- The store catalog_format_1.db: made by msql of 7d6608108 (catalog format 1, before
--- docs/sql-stored-expressions-design.md's M2), `msql catalog_format_1.db -f catalog_format_1.sql`.
--- Read by tests/unit/sql_l3_test.cpp (S4c, L5).
+-- A store of each kind of stored expression, read by tests/unit/sql_l3_test.cpp: its
+-- catalog_reopen_queries.sql answer catalog_reopen.expected before and after an open.
+-- (catalog_format_1.db, a store of an older format, was made from it by 7d6608108.)
 CREATE SCHEMA s;
 CREATE FUNCTION s.twice(x int) RETURNS int LANGUAGE sql IMMUTABLE AS 'SELECT x * 2';
 CREATE DOMAIN posint AS int CHECK (VALUE > 0);

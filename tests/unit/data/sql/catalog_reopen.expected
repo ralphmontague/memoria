@@ -56,7 +56,11 @@ p2|FOR VALUES FROM (100) TO (200)
 ## SELECT pg_get_partkeydef('p'::regclass);
 RANGE (k)
 ## SELECT pg_get_viewdef('tv'::regclass);
-SELECT id, a, bb FROM "public"."t" WHERE a > 1;
+ SELECT id,
+    a,
+    bb
+   FROM t
+  WHERE (a > 1);
 ## SELECT typname, pg_get_constraintdef(c.oid) FROM pg_constraint c JOIN pg_type t ON t.oid = c.contypid ORDER BY 2;
 posint|CHECK ((VALUE < 1000000))
 posint|CHECK ((VALUE > 0))
