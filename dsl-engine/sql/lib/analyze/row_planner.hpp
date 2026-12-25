@@ -20,6 +20,7 @@
 #pragma once
 
 #include "../exec/exec.hpp"
+#include "../exec/relation.hpp"
 
 #include <functional>
 #include <map>
@@ -91,6 +92,53 @@ struct TargetRead {
     std::shared_ptr<const PartRead> by_part;
 };
 TargetRead plan_target_read(StoreAccess& st, const Table& t, const BExprP& where);
+
+// ---- Datalog's rules (P6)
+
+// Which plan of a rule (docs/sql-engine-design.md, 8.2): `delta_lit` the literal read from
+// the delta (first; -1 none); a counting term's (`term`: the literals before it from the new
+// state, after it from the old; `all_old`: all from the old), a semi-naive continuation's
+// (`cont`: the others from the new state).
+struct DlMode {
+    int delta_lit{-1};
+    bool term{}, all_old{}, cont{};
+};
+
+// A literal of a rule's body, lowered from L4: its columns [lo, hi) of the block's row.
+struct DlUnit {
+    enum class Kind: uint8_t { atom, negation, extend, range, apply };
+    Kind kind{};
+    int lit{-1};                    // its literal's index in the body
+    int lo{}, hi{};
+    std::vector<SqlType> types;     // its columns'
+    Relation* rel{};                // atom, negation
+    // atom, negation: a column's value (a constant, an expression of other literals'
+    // columns, a frame's value: BK::outer), over the block's row
+    std::vector<std::pair<uint32_t, BExprP>> fixed;
+    std::vector<BExprP> exprs;      // extend: its value; range: from, to[, step]; over the block's row
+    std::vector<BExprP> corr;       // apply: its frame's values, over the block's row
+    // apply: its plan, its frame's k-th value the input row's column frame[k]
+    std::function<Expected<PlanP>(const std::vector<int>& frame)> sub;
+};
+
+struct DlBlock {
+    std::vector<DlUnit> units;
+    std::vector<BExprP> preds;      // over the block's row; `Col = Col` (Datalog's =): one variable's
+    int width{};
+};
+
+struct DlPlanned {
+    PlanP plan;
+    std::vector<int> col;           // a column of the block's row: the plan's (-1: not bound)
+};
+
+// A rule's body planned as Datalog's evaluation orders it (5.5, Q2): the delta literal
+// first, then the atom with the most bound columns; constraints, negations, assignments,
+// ranges and aggregates as soon as their values are bound. An atom no column of which is
+// read after it (`after`, the expressions over the row read above the block) is a
+// semi-join (not in an aggregate's body). Errors as Datalog's ("a rule's body has literals
+// no order can ground").
+Expected<DlPlanned> plan_dl_block(const DlBlock& b, const DlMode& mode, bool in_aggregate, const std::vector<BExprP>& after);
 
 // Tests (M5's law L3b): the blocks and joins planned on this thread, their inputs as given,
 // by the plan each became; null: none kept.

@@ -643,6 +643,9 @@ struct Get {
     /// `pattern: logos.lang.option.Option<i32>` (key 22).
     std::optional<int32_t> pattern() const noexcept;
     ::logos::expected<void> set_pattern(const std::optional<int32_t>& v) noexcept;
+    /// `dl: logos.lang.option.Option<u32>` (key 23).
+    std::optional<uint32_t> dl() const noexcept;
+    ::logos::expected<void> set_dl(const std::optional<uint32_t>& v) noexcept;
 };
 }  // namespace memoria::sql::ir::l4
 
@@ -784,6 +787,12 @@ struct Join {
     /// `pair: logos.lang.option.Option<u8>` (key 18).
     std::optional<uint8_t> pair() const noexcept;
     ::logos::expected<void> set_pair(const std::optional<uint8_t>& v) noexcept;
+    /// `dl: logos.lang.option.Option<u8>` (key 19).
+    std::optional<uint8_t> dl() const noexcept;
+    ::logos::expected<void> set_dl(const std::optional<uint8_t>& v) noexcept;
+    /// `lits: logos.lang.option.Option<logos.lang.writ.wmap.WSeq<i64>>` (key 20).
+    std::optional<::logos::idl::Seq<int64_t>> lits() const noexcept;
+    ::logos::expected<void> set_lits(const std::optional<::logos::idl::Seq<int64_t>>& v) noexcept;
 };
 }  // namespace memoria::sql::ir::l4
 
@@ -2176,6 +2185,8 @@ struct Get::Ref {
     ::logos::idl::WireRef<std::optional<uint32_t>>::type part() const noexcept;
     /// `pattern: logos.lang.option.Option<i32>` (key 22), borrowed.
     ::logos::idl::WireRef<std::optional<int32_t>>::type pattern() const noexcept;
+    /// `dl: logos.lang.option.Option<u32>` (key 23), borrowed.
+    ::logos::idl::WireRef<std::optional<uint32_t>>::type dl() const noexcept;
 };
 }  // namespace memoria::sql::ir::l4
 
@@ -2298,6 +2309,10 @@ struct Join::Ref {
     ::logos::idl::WireRef<std::optional<uint8_t>>::type unplanned() const noexcept;
     /// `pair: logos.lang.option.Option<u8>` (key 18), borrowed.
     ::logos::idl::WireRef<std::optional<uint8_t>>::type pair() const noexcept;
+    /// `dl: logos.lang.option.Option<u8>` (key 19), borrowed.
+    ::logos::idl::WireRef<std::optional<uint8_t>>::type dl() const noexcept;
+    /// `lits: logos.lang.option.Option<logos.lang.writ.wmap.WSeq<i64>>` (key 20), borrowed.
+    ::logos::idl::WireRef<std::optional<::logos::idl::Seq<int64_t>>>::type lits() const noexcept;
 };
 }  // namespace memoria::sql::ir::l4
 
@@ -4574,7 +4589,7 @@ inline auto ::memoria::sql::ir::l4::Row::set_items(const ::logos::idl::Seq<::mem
     return idl_map_.put(1, a);
 }
 inline auto ::memoria::sql::ir::l4::Get::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::l4::Get> {
-    LOGOS_TRY(auto m, doc.make_tiny_map_view(19));
+    LOGOS_TRY(auto m, doc.make_tiny_map_view(20));
     m.set_schema_type_code(idl_code);
     return ::memoria::sql::ir::l4::Get{std::move(m)};
 }
@@ -4800,6 +4815,17 @@ inline auto ::memoria::sql::ir::l4::Get::set_pattern(const std::optional<int32_t
     if (a.is_null()) { idl_map_.remove(22); return {}; }
     return idl_map_.put(22, a);
 }
+inline auto ::memoria::sql::ir::l4::Get::dl() const noexcept -> std::optional<uint32_t> {
+    return ::logos::idl::Wire<std::optional<uint32_t>>::read(idl_map_.get(23), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l4::Get::Ref::dl() const noexcept -> ::logos::idl::WireRef<std::optional<uint32_t>>::type {
+    return ::logos::idl::WireRef<std::optional<uint32_t>>::read(idl_map_.get(23), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l4::Get::set_dl(const std::optional<uint32_t>& v) noexcept -> ::logos::expected<void> {
+    LOGOS_TRY(auto a, ::logos::idl::Wire<std::optional<uint32_t>>::make(idl_map_.holder(), v));
+    if (a.is_null()) { idl_map_.remove(23); return {}; }
+    return idl_map_.put(23, a);
+}
 inline auto ::memoria::sql::ir::l4::Filter::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::l4::Filter> {
     LOGOS_TRY(auto m, doc.make_tiny_map_view(8));
     m.set_schema_type_code(idl_code);
@@ -5013,7 +5039,7 @@ inline auto ::memoria::sql::ir::l4::Map::set_scalars(const ::logos::idl::Seq<::m
     return idl_map_.put(11, a);
 }
 inline auto ::memoria::sql::ir::l4::Join::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::l4::Join> {
-    LOGOS_TRY(auto m, doc.make_tiny_map_view(15));
+    LOGOS_TRY(auto m, doc.make_tiny_map_view(17));
     m.set_schema_type_code(idl_code);
     return ::memoria::sql::ir::l4::Join{std::move(m)};
 }
@@ -5194,6 +5220,28 @@ inline auto ::memoria::sql::ir::l4::Join::set_pair(const std::optional<uint8_t>&
     LOGOS_TRY(auto a, ::logos::idl::Wire<std::optional<uint8_t>>::make(idl_map_.holder(), v));
     if (a.is_null()) { idl_map_.remove(18); return {}; }
     return idl_map_.put(18, a);
+}
+inline auto ::memoria::sql::ir::l4::Join::dl() const noexcept -> std::optional<uint8_t> {
+    return ::logos::idl::Wire<std::optional<uint8_t>>::read(idl_map_.get(19), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l4::Join::Ref::dl() const noexcept -> ::logos::idl::WireRef<std::optional<uint8_t>>::type {
+    return ::logos::idl::WireRef<std::optional<uint8_t>>::read(idl_map_.get(19), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l4::Join::set_dl(const std::optional<uint8_t>& v) noexcept -> ::logos::expected<void> {
+    LOGOS_TRY(auto a, ::logos::idl::Wire<std::optional<uint8_t>>::make(idl_map_.holder(), v));
+    if (a.is_null()) { idl_map_.remove(19); return {}; }
+    return idl_map_.put(19, a);
+}
+inline auto ::memoria::sql::ir::l4::Join::lits() const noexcept -> std::optional<::logos::idl::Seq<int64_t>> {
+    return ::logos::idl::Wire<std::optional<::logos::idl::Seq<int64_t>>>::read(idl_map_.get(20), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l4::Join::Ref::lits() const noexcept -> ::logos::idl::WireRef<std::optional<::logos::idl::Seq<int64_t>>>::type {
+    return ::logos::idl::WireRef<std::optional<::logos::idl::Seq<int64_t>>>::read(idl_map_.get(20), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l4::Join::set_lits(const std::optional<::logos::idl::Seq<int64_t>>& v) noexcept -> ::logos::expected<void> {
+    LOGOS_TRY(auto a, ::logos::idl::Wire<std::optional<::logos::idl::Seq<int64_t>>>::make(idl_map_.holder(), v));
+    if (a.is_null()) { idl_map_.remove(20); return {}; }
+    return idl_map_.put(20, a);
 }
 inline auto ::memoria::sql::ir::l4::Reduce::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::l4::Reduce> {
     LOGOS_TRY(auto m, doc.make_tiny_map_view(10));

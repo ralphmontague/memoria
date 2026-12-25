@@ -164,13 +164,16 @@ pub schema Values : code(0x0004000000000040) {
 // (its container), its leading columns bound (`bind_cols`) to `keys`, a range of the next
 // (`lo`, `hi`, `strict`: 1 lo's, 2 hi's) or its values (`in_items`); GIN's read, a
 // partitioned table's (the environment's `gin`, `part`); an external's access pattern.
+// A Datalog relation (`dl`, the environment's; P6): its tuples whose columns `bind_cols`
+// equal `keys` (over no row, or an `Apply`'s frame).
 pub schema Get : code(0x0004000000000041) {
     types: WSeq<i64> = 1, names: Option<WSeq<&str>> = 2, origins: Option<WSeq<i64>> = 3, cexp: Option<&[u8]> = 4,
     used: Option<&[u8]> = 5, pos: Option<u32> = 40,
     table: Option<u32> = 10, ext: Option<u32> = 11, work: Option<i32> = 12,
     index: Option<u64> = 13, bind_cols: Option<WSeq<i64>> = 14, keys: Option<WSeq<WRef<Scalar>>> = 15,
     lo: Option<WRef<Scalar>> = 16, hi: Option<WRef<Scalar>> = 17, strict: Option<u8> = 18,
-    in_items: Option<WSeq<WRef<Scalar>>> = 19, gin: Option<u32> = 20, part: Option<u32> = 21, pattern: Option<i32> = 22
+    in_items: Option<WSeq<WRef<Scalar>>> = 19, gin: Option<u32> = 20, part: Option<u32> = 21, pattern: Option<i32> = 22,
+    dl: Option<u32> = 23
 }
 pub schema Filter : code(0x0004000000000042) {
     types: WSeq<i64> = 1, names: Option<WSeq<&str>> = 2, origins: Option<WSeq<i64>> = 3, cexp: Option<&[u8]> = 4,
@@ -191,6 +194,13 @@ pub schema Map : code(0x0004000000000043) {
 // row), their conjuncts `preds`, placed by the planner. An outer join, or (`pair`) an inner
 // join inside one: two inputs in order, its ON `pred`.
 //
+// `dl` (P6): a Datalog rule's body, a block its literals' (`lits`: each input's literal in
+// the rule's body). A positive atom is a `Get` of its relation, or an `Apply` without input
+// over one (its keys of the block's columns); a negation an anti `Apply`; an assignment, a
+// range and an aggregate an `Apply` without input (over a `Map`, a `FlatMap`, a `Reduce`).
+// `preds` are its constraints, and the equalities of a variable's occurrences. The
+// planner orders the literals as Datalog's evaluation does (a delta literal first).
+//
 // Planned (the lift's, P2): two inputs in order, `pred` checked on the joined row; hash keys
 // of the left and the right input; `bind`: the right input read per left row (an index's or
 // an external's, its keys over the left row).
@@ -199,7 +209,8 @@ pub schema Join : code(0x0004000000000044) {
     used: Option<&[u8]> = 5, pos: Option<u32> = 40,
     inputs: WSeq<WRef<Rel>> = 10, kind: u8 = 11, pred: Option<WRef<Scalar>> = 12,
     lkeys: Option<WSeq<WRef<Scalar>>> = 13, rkeys: Option<WSeq<WRef<Scalar>>> = 14, bind: Option<u8> = 15,
-    preds: Option<WSeq<WRef<Scalar>>> = 16, unplanned: Option<u8> = 17, pair: Option<u8> = 18
+    preds: Option<WSeq<WRef<Scalar>>> = 16, unplanned: Option<u8> = 17, pair: Option<u8> = 18,
+    dl: Option<u8> = 19, lits: Option<WSeq<i64>> = 20
 }
 // GROUP BY: its columns `keys` then `aggs`. `count_rows`: count(*)s of a table's whole read.
 pub schema Reduce : code(0x0004000000000045) {
@@ -255,8 +266,9 @@ pub schema LetRec : code(0x000400000000004b) {
 }
 // `inner` read per row of `input`, the row its correlation frame (`corr`: the frame's values,
 // over the row; absent: the row), its rows appended (`kind` JoinKind's inner or left: no rows,
-// NULLs); `pred` over the joined row. LATERAL. No input: a LATERAL input of an unplanned
-// `Join` block, `corr` over the block's row, its columns `inner`'s.
+// NULLs; 5: anti, the row kept when there are none, no columns appended); `pred` over the
+// joined row. LATERAL. No input: a LATERAL input of an unplanned `Join` block, `corr` over
+// the block's row, its columns `inner`'s (anti: none).
 pub schema Apply : code(0x000400000000004c) {
     types: WSeq<i64> = 1, names: Option<WSeq<&str>> = 2, origins: Option<WSeq<i64>> = 3, cexp: Option<&[u8]> = 4,
     used: Option<&[u8]> = 5, pos: Option<u32> = 40,

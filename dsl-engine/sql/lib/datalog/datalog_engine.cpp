@@ -12,14 +12,18 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Datalog on the core (docs/sql-engine-design.md, 5.5): a rule compiled per
-// variant into a left-deep plan of the core's operators, its literals in Q2's
-// greedy order; strata in order, a recursive one in rounds over windows of
-// append-only relations.
+// Datalog on the core (docs/sql-engine-design.md, 5.5): a rule written to L4
+// (dl_l4.cpp, docs/sql-l4-design.md P6) and lowered per variant into a left-deep
+// plan of the core's operators, the row engine's planner ordering its literals
+// (Q2's greedy order); strata in order, a recursive one in rounds over windows
+// of append-only relations.
 
 #include "../front/dl_state.hpp"
 #include "../exec/exec.hpp"
 #include "../exec/relation.hpp"
+#include "dl_l4.hpp"
+
+#include <memoria/sql/errors.hpp>
 
 #include <memoria/sql/datalog_engine.hpp>
 
@@ -51,113 +55,6 @@ SqlType type_of(Kind k) noexcept
     return SqlType{TypeId::int8};
 }
 
-namespace {
-
-// The variables an expression needs bound: an aggregate's outer ones.
-void needed(const ExprPtr& e, std::set<int>& r);
-
-void needed_body(const std::vector<Literal>& body, std::set<int>& r)
-{
-    for (const auto& l: body) {
-        if (l.kind == LitKind::constraint) {
-            needed(l.cond, r);
-        }
-        else {
-            for (const auto& a: l.atom.args) {
-                needed(a, r);
-            }
-        }
-    }
-}
-
-void needed(const ExprPtr& e, std::set<int>& r)
-{
-    if (!e) {
-        return;
-    }
-    switch (e->op) {
-        case ExprOp::var:
-            r.insert(e->var);
-            break;
-        case ExprOp::aggregate: {
-            std::set<int> inner;
-            for (const auto& a: e->args) {
-                needed(a, inner);
-            }
-            needed_body(e->body, inner);
-            for (int l: e->locals) {
-                inner.erase(l);
-            }
-            r.insert(inner.begin(), inner.end());
-            break;
-        }
-        default:
-            for (const auto& a: e->args) {
-                needed(a, r);
-            }
-    }
-}
-
-bool all_bound(const ExprPtr& e, const std::vector<bool>& bound)
-{
-    std::set<int> n;
-    needed(e, n);
-    return std::all_of(n.begin(), n.end(), [&](int v) { return bound[size_t(v)]; });
-}
-
-const std::map<std::string, DlFn, std::less<>>& dl_functors()
-{
-    static const std::map<std::string, DlFn, std::less<>> m{
-        {"=", DlFn::eq}, {"!=", DlFn::ne}, {"<", DlFn::lt}, {"<=", DlFn::le}, {">", DlFn::gt}, {">=", DlFn::ge},
-        {"+", DlFn::add}, {"-", DlFn::sub}, {"*", DlFn::mul}, {"/", DlFn::div}, {"%", DlFn::mod}, {"^", DlFn::pow},
-        {"min", DlFn::min}, {"max", DlFn::max}, {"neg", DlFn::neg},
-        {"band", DlFn::band}, {"bor", DlFn::bor}, {"bxor", DlFn::bxor}, {"bshl", DlFn::bshl}, {"bshr", DlFn::bshr},
-        {"bshru", DlFn::bshru}, {"bnot", DlFn::bnot},
-        {"land", DlFn::land}, {"lor", DlFn::lor}, {"lxor", DlFn::lxor}, {"lnot", DlFn::lnot},
-        {"cat", DlFn::cat}, {"strlen", DlFn::strlen}, {"substr", DlFn::substr}, {"ord", DlFn::ord},
-        {"to_number", DlFn::to_number}, {"to_string", DlFn::to_string}, {"to_unsigned", DlFn::to_unsigned},
-        {"to_float", DlFn::to_float}, {"match", DlFn::match}, {"contains", DlFn::contains},
-        {"true", DlFn::true_}, {"false", DlFn::false_}, {"not", DlFn::not_}, {"autoinc", DlFn::autoinc},
-        {"@pack", DlFn::pack}, {"@rf", DlFn::rec_field},
-    };
-    return m;
-}
-
-// The plan being built: its row's columns, a variable's column (-1 unbound),
-// the hoisted aggregates' columns.
-struct Pipe {
-    PlanP plan;
-    std::vector<SqlType> types;
-    std::vector<int> col;
-    std::map<const Expr*, int> agg_col;
-};
-
-PlanP node(PK kind, const Pipe& p)
-{
-    auto n = std::make_shared<Plan>();
-    n->kind = kind;
-    n->in = p.plan;
-    n->types = p.types;
-    return n;
-}
-
-BExprP mk(BK kind, SqlType t)
-{
-    auto e = std::make_shared<BExpr>();
-    e->kind = kind;
-    e->type = t;
-    return e;
-}
-
-BExprP column(const Pipe& p, int col)
-{
-    auto e = mk(BK::column, p.types[size_t(col)]);
-    e->index = col;
-    return e;
-}
-
-}
-
 struct DatalogEngine::Impl {
     Analysed a;
     std::vector<std::unique_ptr<Relation>> rels;
@@ -181,13 +78,6 @@ struct DatalogEngine::Impl {
     // step's changes, the others from the new state.
     bool cont{};
 
-    LookupView view_of(int li) const noexcept
-    {
-        if (all_old) return LookupView::old;
-        if (cont) return LookupView::cur;
-        if (!term || term_delta < 0) return LookupView::cur;
-        return li < term_delta ? LookupView::cur : LookupView::old;
-    }
 
     explicit Impl(Analysed an): a(std::move(an))
     {
@@ -196,6 +86,7 @@ struct DatalogEngine::Impl {
             for (const auto& at: r.attrs) types.push_back(type_of(at.kind));
             rels.push_back(std::make_unique<Relation>(types));
         }
+        for (auto& r: rels) env.relations.push_back(r.get());
     }
 
     const Program& p() const noexcept { return a.program; }
@@ -208,347 +99,6 @@ struct DatalogEngine::Impl {
     void error(Loc l, const std::string& what)
     {
         if (compile_error.empty()) compile_error = err(l, what);
-    }
-
-    // ---- expressions
-
-    // The aggregates of an expression (not those inside another's body) as
-    // `apply`s on the pipe, before the expression reads their columns.
-    void hoist(const ExprPtr& e, Pipe& pipe, int vars)
-    {
-        if (!e) return;
-        if (e->op == ExprOp::aggregate) {
-            if (!pipe.agg_col.contains(e.get())) aggregate(e, pipe, vars);
-            return;
-        }
-        for (const auto& x: e->args) hoist(x, pipe, vars);
-    }
-
-    BExprP expr(const ExprPtr& e, const Pipe& pipe)
-    {
-        switch (e->op) {
-            case ExprOp::var: {
-                const int c = pipe.col[size_t(e->var)];
-                if (c < 0) {
-                    error(e->loc, std::format("variable {} is not bound here", e->name));
-                    auto z = mk(BK::constant, type_of(e->kind));
-                    z->val = Value::null_of(z->type.id);
-                    return z;
-                }
-                return column(pipe, c);
-            }
-            case ExprOp::unnamed: {
-                auto z = mk(BK::constant, SqlType{TypeId::int8});
-                z->val = Value::of_int(TypeId::int8, 0);
-                return z;
-            }
-            case ExprOp::constant: {
-                const SqlType t = type_of(e->kind);
-                auto c = mk(BK::constant, t);
-                if (t.id == TypeId::text) {
-                    c->val = Value::of_text(TypeId::text, consts.keep(e->text));
-                    dl.ordinal(e->text);
-                }
-                else if (auto v = dl_parse(t.id, e->text)) {
-                    c->val = *v;
-                }
-                else {
-                    error(e->loc, std::format("'{}' is not a {}", e->text, to_string(e->kind)));
-                    c->val = Value::null_of(t.id);
-                }
-                return c;
-            }
-            case ExprOp::aggregate: {
-                auto it = pipe.agg_col.find(e.get());
-                if (it == pipe.agg_col.end()) {
-                    error(e->loc, "an aggregate where it cannot be evaluated");
-                    return mk(BK::constant, type_of(e->kind));
-                }
-                return column(pipe, it->second);
-            }
-            case ExprOp::functor: {
-                if (e->name == "range") {
-                    error(e->loc, "range(...) gives several values: it is allowed only as `X = range(...)`");
-                }
-                auto f = mk(BK::dl, type_of(e->kind));
-                auto it = dl_functors().find(e->name);
-                if (it == dl_functors().end()) {
-                    error(e->loc, std::format("functor '{}' is not known", e->name));
-                }
-                else {
-                    f->dl = it->second;
-                }
-                for (const auto& x: e->args) f->args.push_back(expr(x, pipe));
-                return f;
-            }
-        }
-        return mk(BK::constant, SqlType{TypeId::int8});
-    }
-
-    // An aggregate as an `apply` of its subquery: the outer variables its body
-    // reads (from the correlation frame), the body, the aggregate.
-    void aggregate(const ExprPtr& e, Pipe& pipe, int vars)
-    {
-        Pipe sub;
-        sub.col.assign(size_t(vars), -1);
-        sub.plan = std::make_shared<Plan>();
-        sub.plan->kind = PK::one;
-
-        std::set<int> outer;
-        needed(e, outer);
-        if (!outer.empty()) {
-            auto ext = node(PK::extend, sub);
-            for (int v: outer) {
-                const int c = pipe.col[size_t(v)];
-                if (c < 0) continue;
-                auto o = mk(BK::outer, pipe.types[size_t(c)]);
-                o->index = c;
-                sub.col[size_t(v)] = int(sub.types.size());
-                sub.types.push_back(o->type);
-                ext->exprs.push_back(o);
-            }
-            ext->types = sub.types;
-            sub.plan = ext;
-        }
-        std::vector<bool> bound(size_t(vars), false);
-        for (int v = 0; v < vars; v++) bound[size_t(v)] = sub.col[size_t(v)] >= 0;
-        order_literals(e->body, -1, bound, sub, vars, /*in_aggregate=*/true, {});
-
-        AggSpec spec;
-        const std::string& fn = e->name;
-        spec.fn = fn == "count" ? AggFn::dl_count : fn == "sum" ? AggFn::dl_sum : fn == "min" ? AggFn::dl_min
-                : fn == "max" ? AggFn::dl_max : AggFn::dl_mean;
-        if (!e->args.empty()) {
-            hoist(e->args[0], sub, vars);
-            spec.arg = expr(e->args[0], sub);
-        }
-        spec.type = spec.fn == AggFn::dl_count ? SqlType{TypeId::int8}
-                  : spec.fn == AggFn::dl_mean ? SqlType{TypeId::float8}
-                  : e->args.empty() ? SqlType{TypeId::int8} : type_of(e->args[0]->kind);
-        std::vector<SqlType> out{spec.type};
-        for (int w: e->witnesses) {
-            if (sub.col[size_t(w)] < 0) continue;
-            spec.witnesses.push_back(column(sub, sub.col[size_t(w)]));
-            out.push_back(sub.types[size_t(sub.col[size_t(w)])]);
-        }
-        auto agg = node(PK::aggregate, sub);
-        agg->aggs.push_back(spec);
-        agg->types = out;
-
-        auto app = node(PK::apply, pipe);
-        app->in2 = agg;
-        const int at = int(pipe.types.size());
-        pipe.types.insert(pipe.types.end(), out.begin(), out.end());
-        app->types = pipe.types;
-        pipe.plan = app;
-        pipe.agg_col[e.get()] = at;
-        int wc = at + 1;
-        for (int w: e->witnesses) {
-            if (sub.col[size_t(w)] < 0) continue;
-            pipe.col[size_t(w)] = wc++;
-        }
-    }
-
-    // ---- rules
-
-    // Appends the body's operators to the pipe, in Q2's greedy order;
-    // `delta_lit` is the literal read from the delta (placed first), -1 none;
-    // `head` the variables the head reads. An atom none of whose new variables
-    // is read after it is a semi-join (not in an aggregate's body: there the
-    // matches are counted).
-    void order_literals(const std::vector<Literal>& body, int delta_lit, std::vector<bool>& bound, Pipe& pipe, int vars,
-                        bool in_aggregate, const std::set<int>& head)
-    {
-        std::vector<int> rest;
-        for (int i = 0; i < int(body.size()); i++) rest.push_back(i);
-        auto take = [&](size_t pos) { rest.erase(rest.begin() + long(pos)); };
-
-        while (!rest.empty()) {
-            bool progress = false;
-            for (size_t i = 0; i < rest.size();) {
-                const Literal& l = body[size_t(rest[i])];
-                if (l.kind == LitKind::constraint) {
-                    const auto& c = l.cond;
-                    if (c->name == "=") {
-                        bool assigned = false;
-                        for (int side = 0; side < 2 && !assigned; side++) {
-                            const auto& v = c->args[size_t(side)];
-                            const auto& other = c->args[size_t(1 - side)];
-                            const bool to_var = v->op == ExprOp::var && !bound[size_t(v->var)];
-                            const bool to_none = v->op == ExprOp::unnamed && other->op == ExprOp::aggregate;
-                            if (to_var && other->op == ExprOp::functor && other->name == "range" && all_bound(other, bound)) {
-                                for (const auto& x: other->args) hoist(x, pipe, vars);
-                                auto r = node(PK::range, pipe);
-                                for (const auto& x: other->args) r->exprs.push_back(expr(x, pipe));
-                                pipe.col[size_t(v->var)] = int(pipe.types.size());
-                                pipe.types.push_back(type_of(other->kind));
-                                r->types = pipe.types;
-                                pipe.plan = r;
-                                bound[size_t(v->var)] = true;
-                                assigned = true;
-                                continue;
-                            }
-                            if ((to_var || to_none) && all_bound(other, bound)) {
-                                hoist(other, pipe, vars);
-                                if (to_var) {
-                                    if (other->op == ExprOp::aggregate) {
-                                        pipe.col[size_t(v->var)] = pipe.agg_col[other.get()];
-                                    }
-                                    else {
-                                        auto x = node(PK::extend, pipe);
-                                        x->exprs.push_back(expr(other, pipe));
-                                        pipe.col[size_t(v->var)] = int(pipe.types.size());
-                                        pipe.types.push_back(x->exprs[0]->type);
-                                        x->types = pipe.types;
-                                        pipe.plan = x;
-                                    }
-                                    bound[size_t(v->var)] = true;
-                                }
-                                if (other->op == ExprOp::aggregate) {
-                                    for (int w: other->witnesses) bound[size_t(w)] = true;
-                                }
-                                assigned = true;
-                            }
-                        }
-                        if (assigned) {
-                            take(i);
-                            progress = true;
-                            continue;
-                        }
-                    }
-                    if (all_bound(c, bound)) {
-                        hoist(c, pipe, vars);
-                        auto f = node(PK::filter, pipe);
-                        f->pred = expr(c, pipe);
-                        pipe.plan = f;
-                        take(i);
-                        progress = true;
-                        continue;
-                    }
-                }
-                else if (l.kind == LitKind::negation && !(term && !in_aggregate && rest[i] == delta_lit)) {
-                    bool ready = true;
-                    for (const auto& x: l.atom.args) {
-                        ready = ready && (x->op == ExprOp::unnamed || all_bound(x, bound));
-                    }
-                    if (ready) {
-                        for (const auto& x: l.atom.args) hoist(x, pipe, vars);
-                        auto n = node(PK::lookup, pipe);
-                        n->rel = rels[size_t(l.atom.rel_id)].get();
-                        n->mode = LookupMode::anti;
-                        if (!in_aggregate) n->view = view_of(rest[i]);
-                        for (size_t c = 0; c < l.atom.args.size(); c++) {
-                            if (l.atom.args[c]->op != ExprOp::unnamed) {
-                                n->key_cols.push_back(uint32_t(c));
-                                n->exprs.push_back(expr(l.atom.args[c], pipe));
-                            }
-                        }
-                        pipe.plan = n;
-                        take(i);
-                        progress = true;
-                        continue;
-                    }
-                }
-                i++;
-            }
-            if (progress) {
-                continue;
-            }
-
-            // An atom: the delta's first, else the one with the most bound columns.
-            int best = -1;
-            int best_bound = -1;
-            for (size_t i = 0; i < rest.size(); i++) {
-                const Literal& l = body[size_t(rest[i])];
-                const bool neg_delta = term && !in_aggregate && l.kind == LitKind::negation && rest[i] == delta_lit;
-                if (l.kind != LitKind::atom && !neg_delta) continue;
-                bool placeable = true;
-                int nb = 0;
-                for (const auto& x: l.atom.args) {
-                    if (x->op == ExprOp::var) {
-                        nb += bound[size_t(x->var)];
-                    }
-                    else if (x->op != ExprOp::unnamed) {
-                        if (all_bound(x, bound)) nb++;
-                        else placeable = false;
-                    }
-                }
-                if (!placeable) continue;
-                if (rest[i] == delta_lit) {
-                    best = int(i);
-                    break;
-                }
-                if (nb > best_bound) {
-                    best = int(i);
-                    best_bound = nb;
-                }
-            }
-            if (best < 0) {
-                if (compile_error.empty()) compile_error = "a rule's body has literals no order can ground";
-                return;
-            }
-            const int li = rest[size_t(best)];
-            const Literal& l = body[size_t(li)];
-            take(size_t(best));
-
-            // The variables read after this atom.
-            std::set<int> later = head;
-            for (int r: rest) {
-                std::vector<Literal> one{body[size_t(r)]};
-                needed_body(one, later);
-            }
-
-            for (const auto& x: l.atom.args) {
-                if (x->op != ExprOp::var && x->op != ExprOp::unnamed) hoist(x, pipe, vars);
-            }
-            auto n = node(PK::lookup, pipe);
-            n->rel = rels[size_t(l.atom.rel_id)].get();
-            const bool term_here = (term || cont) && !in_aggregate;
-            n->delta = !term_here && li == delta_lit;
-            if (term_here) {
-                n->view = li == delta_lit ? (l.kind == LitKind::negation ? LookupView::neg_delta : LookupView::delta)
-                                          : view_of(li);
-                if (n->view == LookupView::neg_delta) {
-                    for (size_t c = 0; c < l.atom.args.size(); c++) {
-                        if (l.atom.args[c]->op != ExprOp::unnamed) n->neg_cols.push_back(uint32_t(c));
-                    }
-                }
-            }
-            std::map<int, uint32_t> first;   // a new variable's first column in the atom
-            std::vector<std::pair<int, uint32_t>> newly;
-            for (size_t c = 0; c < l.atom.args.size(); c++) {
-                const auto& x = l.atom.args[c];
-                if (x->op == ExprOp::unnamed) continue;
-                if (x->op == ExprOp::var && !bound[size_t(x->var)]) {
-                    if (auto it = first.find(x->var); it != first.end()) {
-                        n->equal.emplace_back(it->second, uint32_t(c));
-                    }
-                    else {
-                        first.emplace(x->var, uint32_t(c));
-                        newly.emplace_back(x->var, uint32_t(c));
-                    }
-                    continue;
-                }
-                n->key_cols.push_back(uint32_t(c));
-                n->exprs.push_back(expr(x, pipe));
-            }
-            bool read_later = false;
-            for (auto [v, c]: newly) read_later = read_later || later.contains(v);
-            if (!read_later && !in_aggregate && (!term || n->view == LookupView::cur || n->view == LookupView::old)) {
-                // A counting term counts this atom's matches instead of listing them.
-                n->mode = term ? LookupMode::count : LookupMode::semi;
-            }
-            else {
-                for (auto [v, c]: newly) {
-                    pipe.col[size_t(v)] = int(pipe.types.size());
-                    pipe.types.push_back(n->rel->types()[c]);
-                    n->take.push_back(c);
-                }
-                n->types = pipe.types;
-            }
-            for (auto [v, c]: newly) bound[size_t(v)] = true;
-            pipe.plan = n;
-        }
     }
 
     struct Compiled {
@@ -566,24 +116,46 @@ struct DatalogEngine::Impl {
         }
     }
 
-    Compiled compile_rule(const Rule& r, int delta_lit)
+    // A rule's L4 (P6), made at its first plan; each plan lowered from it, the row
+    // engine's planner ordering its body.
+    RowEnv env;
+    std::vector<std::optional<logos::writ::WritCtr>> docs;   // per rule
+
+    Compiled plan_rule(const Rule& r, int delta_lit)
     {
-        Pipe pipe;
-        pipe.col.assign(size_t(std::max(r.vars, 1)), -1);
-        pipe.plan = std::make_shared<Plan>();
-        pipe.plan->kind = PK::one;
-        std::vector<bool> bound(size_t(std::max(r.vars, 1)), false);
-        std::set<int> head;
-        for (const auto& x: r.head.args) needed(x, head);
-        order_literals(r.body, delta_lit, bound, pipe, r.vars, false, head);
-        for (const auto& x: r.head.args) hoist(x, pipe, r.vars);
-        auto proj = node(PK::project, pipe);
-        proj->types.clear();
-        for (const auto& x: r.head.args) {
-            proj->exprs.push_back(expr(x, pipe));
-            proj->types.push_back(proj->exprs.back()->type);
+        Compiled c{nullptr, r.head.rel_id};
+        auto fallback = [&] {
+            c.plan = std::make_shared<Plan>();
+            c.plan->kind = PK::one;
+            return c;
+        };
+        const size_t ri = size_t(&r - p().rules.data());
+        if (docs.size() < p().rules.size()) docs.resize(p().rules.size());
+        if (!docs[ri]) {
+            for (size_t i = 0; i < rels.size(); i++) env.relations[i] = rels[i].get();
+            std::string e;
+            docs[ri] = rule_l4(p(), r, consts, dl, env, e);
+            if (!docs[ri]) {
+                if (compile_error.empty()) compile_error = e;
+                return fallback();
+            }
+            if (dl_check_l4.load(std::memory_order_relaxed)) [[unlikely]] {
+                if (auto v = verify_l4(*docs[ri]); !v) {
+                    if (compile_error.empty()) compile_error = sql_message(v.error()) + "\n" + l4_text(*docs[ri], env);
+                    return fallback();
+                }
+            }
         }
-        return {proj, r.head.rel_id};
+        // The relations as they are now (recompute plans over relations set aside).
+        for (size_t i = 0; i < rels.size(); i++) env.relations[i] = rels[i].get();
+        env.dl = DlMode{delta_lit, term, all_old, cont};
+        auto plan = lower(*docs[ri], env);
+        if (!plan) {
+            if (compile_error.empty()) compile_error = sql_message(plan.error());
+            return fallback();
+        }
+        c.plan = std::move(*plan);
+        return c;
     }
 
     // ---- choice-domain (V7.5)
@@ -718,12 +290,12 @@ struct DatalogEngine::Impl {
             if (fact) {
                 continue;
             }
-            sp.base.push_back(compile_rule(r, -1));
+            sp.base.push_back(plan_rule(r, -1));
             if (s.recursive) {
                 for (int li = 0; li < int(r.body.size()); li++) {
                     const auto& l = r.body[size_t(li)];
                     if (l.kind == LitKind::atom && in_stratum[size_t(l.atom.rel_id)]) {
-                        sp.deltas.push_back(compile_rule(r, li));
+                        sp.deltas.push_back(plan_rule(r, li));
                     }
                 }
             }
@@ -846,7 +418,7 @@ struct DatalogEngine::Impl {
         term = as_term;
         cont = as_cont;
         term_delta = li;
-        Compiled c = compile_rule(r, li);
+        Compiled c = plan_rule(r, li);
         term = cont = false;
         term_delta = -1;
         return c;

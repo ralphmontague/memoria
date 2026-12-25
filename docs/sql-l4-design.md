@@ -1,6 +1,6 @@
 # L4: the logical algebra between the binder and the engines (M5)
 
-Status: draft 2026-12-24, decided under the standing instruction; Q1, Q2 decided by the user the same day. P0 measured, P1, P2 and P3 built the same day; P4 measured over budget (+35% or more) and waiting, P6 next. Stage M5 of
+Status: draft 2026-12-24, decided under the standing instruction; Q1, Q2 decided by the user the same day. P0 measured, P1, P2 and P3 built the same day; P4 measured over budget (+35% or more) and waiting; P6 built the same day. Stage M5 of
 [sql-architecture-design.md](sql-architecture-design.md): "L4 between the binder and the row
 engine. Planning moves out of the binder into `sql-core`; the row engine plans L4 into its
 `Plan`. Datalog's front end lowers to the same L4." Exit: SQL and Datalog meet at L4; the binder
@@ -32,7 +32,7 @@ document says how the code gets there, in steps that each keep the suite green.
 - **Top-N, hash or nested loop, grace hash and spills** are decided by the executor at run time,
   not by the binder.
 - **Datalog** (`ee::Program`, `ee::analyse` into strata) is planned by
-  `DatalogEngine::compile_rule`. That function orders a rule's literals greedily by their bound
+  `DatalogEngine::compile_rule` (until P6). That function orders a rule's literals greedily by their bound
   columns and builds the same `Plan` kinds (plus `lookup`, `extend`, `range`, `apply`), run by the
   same `sql::run`. Its incremental mode (I3, counting) is to be replaced in M6 (A7).
 
@@ -160,7 +160,7 @@ A query's run is unchanged: the `Plan` is the same (law L3).
 | P3 | **Planning moves** (built 2026-12-24: below): `from_clause`'s choices become the row planner's, and `lift_logical` drops them. UPDATE and DELETE's target read goes through it too. | L3b; the binder calls no `choose_*` |
 | P4 | **The binder makes L4** (waits: over budget, measured 2026-12-24 below), a part at a time: FROM and WHERE (blocks), then SELECT's pipeline (Reduce, Window, TopK, Result), set operations, CTEs and `LetRec`, subqueries (`Apply`, `Sub`), set-returning functions, DML's reads. `lift` is deleted when nothing calls it. | L3c per part; D6 within L7 |
 | P5 | **Scalars**: the binder writes L4 scalars, and the row engine compiles them to `BExpr`. The binder builds no `BExpr`. | the binder includes no `exec.hpp` |
-| P6 | **Datalog lowers to L4** (L5); `compile_rule` deleted. | the Datalog suites; mdatalog's outputs unchanged |
+| P6 | **Datalog lowers to L4** (L5; built 2026-12-24: below); `compile_rule` deleted. | the Datalog suites; mdatalog's outputs unchanged |
 | P7 | **The module graph**: `sql-exec` above `sql-core`; `sql.modules` checks it. | M5's exit |
 
 P4 and P5 are the bulk (the binder's expressions and pipeline, about 12k lines). P1 to P3 come
@@ -257,6 +257,63 @@ made anew. It compares an expression's key with its subqueries' plan addresses l
 
 Cost: probes 44.18 / 125.45 / 513.70 / 820.53 / 70.46 / 224.94 M. join3 is +0.4%, the rest
 are unchanged.
+
+### P6 as built (2026-12-24)
+
+`lib/datalog/dl_l4.cpp` writes a rule as L4: its head a `Map` over its body, a `Join` with
+`dl` (`lits`: each input's literal).
+- **The body's row** is each positive atom's columns in the body's order, then the columns
+  that assignments, ranges and aggregates compute.
+- **A variable's value** is its first atom column. Another occurrence in an atom is a
+  predicate `Col = Col` (Datalog's `=`), which the planner reads as one variable (a union
+  of the columns' classes).
+- **A variable no atom binds** is bound by an `Apply` without input, found in the order
+  Datalog's evaluation would bind it: `X = e` over a `Map`, `X = range(...)` over a
+  `FlatMap`, an aggregate over a `Reduce` of its own body (its outer variables its frame,
+  its witnesses columns).
+- **An atom** with constants or expressions among its arguments is a `Get` of the relation
+  by key (`bind_cols`, `keys`). Keys over other columns are an `Apply`'s frame.
+- **A negation** is an anti `Apply` (`kind` 5, no columns).
+- The schema gained `Get.dl` (a Datalog relation, the environment's), `Join.dl` and
+  `Join.lits`, and the anti `Apply`.
+
+The engine writes a rule's document at its first plan and lowers it for each plan: the
+base, each delta literal, a counting term, a continuation (`RowEnv::dl`, a `DlMode`).
+- `plan_dl_block` in `row_planner` is `order_literals` ported to units and predicates:
+  the delta literal first, then the atom with the most bound columns; constraints,
+  negations, assignments, ranges and aggregates as soon as their values are bound.
+- An atom takes the new columns read after it. When there are none it is a semi-join (in
+  a counting term, a count).
+- `compile_rule`, `order_literals`, `hoist` and `aggregate` are gone from
+  `datalog_engine.cpp` (−475 lines).
+
+What the corpus taught:
+- An aggregate that binds a variable already bound (`Y = min ..., Y = max ...`) is an
+  equality, not a second binding.
+- A `_` is not a new variable, so a lookup takes only the columns read after it. Taking
+  them all cost emp 7%.
+- `recompute` plans over relations set aside, so the environment's relations are read at
+  each lowering.
+
+The law L5 (`dl_check_l4`, `ctest -R "sql m5"`): every rule of the Datalog corpus (144
+programs, 112 run to the end) writes a document that verifies. The Datalog suites hold
+(451 tests, mdatalog's outputs and incremental steps unchanged).
+
+Cost (`datalog_bench`, which now has perf's control around `q_run`; `scripts/perf-probe.sh
+build/release/benchmarks/datalog_bench NAME`):
+
+| program | before | after | change |
+|---|---|---|---|
+| tc_chain | 345.61 | 346.07 | +0.13% |
+| tc_random | 416.40 | 417.02 | +0.15% |
+| tc_symbols | 119.82 | 119.99 | +0.14% |
+| emp | 282.55 | 278.80 | −1.3% |
+
+- The plans of the recursive programs are the same node for node. Their +0.13% is a fixed
+  cost per program: writing each rule's L4 and lowering each plan.
+- emp gains because an aggregate's body reads its frame directly, where before it extended
+  its row with the frame's values first.
+- SQL's probes are unchanged (44.18 / 125.52 / 514.08 / 820.11 / 70.45 / 225.05 M).
 
 ### P4's budget, measured (2026-12-24): over, P4 stops (L7)
 

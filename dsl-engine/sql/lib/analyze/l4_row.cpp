@@ -840,6 +840,150 @@ private:
     std::map<const void*, PlanP> rels_;
     std::map<const void*, BExprP> scalars_;
 
+    // ---- P6: Datalog's rules
+
+    // `e` with each frame value (BK::outer) `to(index)`.
+    static BExprP map_outer(const BExprP& e, const std::function<BExprP(const BExpr&)>& to)
+    {
+        if (!e) return e;
+        if (e->kind == BK::outer) return to(*e);
+        auto c = std::make_shared<BExpr>(*e);
+        for (size_t i = 0; i < row_args(*c); i++) c->args[i] = map_outer(c->args[i], to);
+        c->lhs = map_outer(c->lhs, to);
+        for (auto& a: c->items) a = map_outer(a, to);
+        c->else_ = map_outer(c->else_, to);
+        set_key(*c);
+        return c;
+    }
+
+    // An Apply's frame values in `e` as the values `corr` (over the block's row).
+    static BExprP subst(const BExprP& e, const std::vector<BExprP>& corr)
+    {
+        return map_outer(e, [&](const BExpr& o) { return corr.at(size_t(o.index)); });
+    }
+
+    // A frame value of an aggregate's body as the input row's column `frame[index]`.
+    static BExprP reframe(const BExprP& e, const std::vector<int>* frame)
+    {
+        if (!frame) return e;
+        return map_outer(e, [&](const BExpr& o) {
+            auto c = std::make_shared<BExpr>(o);
+            c->index = frame->at(size_t(o.index));
+            set_key(*c);
+            return c;
+        });
+    }
+
+    Expected<std::vector<std::pair<uint32_t, BExprP>>> keyed(const l4ir::Get::Ref& g, const std::vector<BExprP>& corr,
+                                                             const std::vector<int>* frame)
+    {
+        std::vector<std::pair<uint32_t, BExprP>> r;
+        LOGOS_TRY(auto ks, list(g.keys()));
+        const auto bc = g.bind_cols();
+        if (ks.size() != (bc ? bc->size() : 0)) return lower_error("a Datalog relation's keys unpaired with its columns");
+        for (size_t i = 0; i < ks.size(); i++) r.emplace_back(uint32_t((*bc)[i]), reframe(subst(ks[i], corr), frame));
+        return r;
+    }
+
+    Expected<Relation*> dl_rel(const l4ir::Get::Ref& g)
+    {
+        if (!g.dl()) return lower_error("a Datalog literal of no relation");
+        return object(env_.relations, *g.dl(), "Datalog relation");
+    }
+
+    // A rule's body (an aggregate's: `frame`, its frame values the input row's columns),
+    // planned by the row engine's planner.
+    Expected<DlPlanned> dl_block(const l4ir::Join::Ref& j, bool in_aggregate, const std::vector<BExprP>& after, const std::vector<int>* frame)
+    {
+        DlBlock b;
+        const auto ins = j.inputs();
+        const auto lits = j.lits();
+        int at = 0;
+        for (size_t i = 0; i < ins.size(); i++) {
+            DlUnit u;
+            u.lit = lits ? int((*lits)[i]) : -1;
+            const size_t w = l4::width(ins[i]);
+            u.lo = at;
+            u.hi = at + int(w);
+            at = u.hi;
+            LOGOS_TRY_VOID(ins[i].visit(overloaded{
+                [&](const l4ir::Get::Ref& g) -> Expected<void> {
+                    u.kind = DlUnit::Kind::atom;
+                    LOGOS_TRY(u.rel, dl_rel(g));
+                    LOGOS_TRY(u.fixed, keyed(g, {}, frame));
+                    return {};
+                },
+                [&](const l4ir::Apply::Ref& a) -> Expected<void> {
+                    if (a.input()) return lower_error("a Datalog literal's Apply with an input");
+                    LOGOS_TRY(auto corr, list(a.corr()));
+                    const auto inner = a.inner();
+                    if (auto g = inner.get_if<l4ir::Get::Ref>()) {
+                        u.kind = a.kind() == 5 ? DlUnit::Kind::negation : DlUnit::Kind::atom;
+                        LOGOS_TRY(u.rel, dl_rel(*g));
+                        LOGOS_TRY(u.fixed, keyed(*g, corr, frame));
+                        return {};
+                    }
+                    if (auto m = inner.get_if<l4ir::Map::Ref>()) {
+                        u.kind = DlUnit::Kind::extend;
+                        LOGOS_TRY(auto xs, list(m->scalars()));
+                        if (xs.size() != 1) return lower_error("a Datalog assignment of other than one value");
+                        u.exprs.push_back(reframe(subst(xs[0], corr), frame));
+                        return {};
+                    }
+                    if (auto f = inner.get_if<l4ir::FlatMap::Ref>()) {
+                        u.kind = DlUnit::Kind::range;
+                        LOGOS_TRY(auto xs, list(f->range()));
+                        for (const auto& x: xs) u.exprs.push_back(reframe(subst(x, corr), frame));
+                        return {};
+                    }
+                    if (auto g = inner.get_if<l4ir::Reduce::Ref>()) {
+                        u.kind = DlUnit::Kind::apply;
+                        for (const auto& c: corr) u.corr.push_back(reframe(c, frame));
+                        const l4ir::Reduce::Ref red = *g;
+                        u.sub = [this, red](const std::vector<int>& fr) { return dl_aggregate(red, fr); };
+                        return {};
+                    }
+                    return lower_error("a Datalog literal's Apply of another kind");
+                },
+                [&](const auto&) -> Expected<void> { return lower_error("a Datalog literal of another kind"); }}));
+            const auto ts = std::visit(overloaded{[](std::monostate) { return std::optional<logos::idl::SeqRef<int64_t>>{}; },
+                                                  [](const auto& x) { return std::optional<logos::idl::SeqRef<int64_t>>(x.types()); }},
+                                       ins[i].idl_v_);
+            if (ts) {
+                for (size_t k = 0; k < ts->size(); k++) u.types.push_back(l4::unpack((*ts)[k]));
+            }
+            b.units.push_back(std::move(u));
+        }
+        b.width = at;
+        LOGOS_TRY(auto ps, list(j.preds()));
+        for (const auto& e: ps) b.preds.push_back(reframe(e, frame));
+        std::vector<BExprP> aft;
+        for (const auto& e: after) aft.push_back(reframe(e, frame));
+        return plan_dl_block(b, env_.dl, in_aggregate, aft);
+    }
+
+    // An aggregate of a body: its plan per row of the input, the frame's values its columns.
+    Expected<PlanP> dl_aggregate(const l4ir::Reduce::Ref& red, const std::vector<int>& frame)
+    {
+        auto j = red.input().get_if<l4ir::Join::Ref>();
+        if (!j || !j->dl()) return lower_error("a Datalog aggregate not over a Datalog body");
+        const auto as = red.aggs();
+        if (!as || as->size() != 1) return lower_error("a Datalog aggregate of other than one function");
+        LOGOS_TRY(AggSpec spec, agg((*as)[0]));
+        std::vector<BExprP> after;
+        if (spec.arg) after.push_back(spec.arg);
+        after.insert(after.end(), spec.witnesses.begin(), spec.witnesses.end());
+        LOGOS_TRY(auto d, dl_block(*j, true, after, &frame));
+        if (spec.arg) spec.arg = remap(reframe(spec.arg, &frame), d.col);
+        for (auto& w: spec.witnesses) w = remap(reframe(w, &frame), d.col);
+        auto p = std::make_shared<Plan>();
+        common(*p, red);
+        p->kind = PK::aggregate;
+        p->in = std::move(d.plan);
+        p->aggs.push_back(std::move(spec));
+        return p;
+    }
+
     template <class T> Expected<T> object(const std::vector<T>& v, uint32_t i, const char* what)
     {
         if (i >= v.size()) return lower_error(std::format("{} {} of an environment of {}", what, i, v.size()));
@@ -939,6 +1083,7 @@ private:
             },
             [&](const l4ir::Get::Ref& n) -> Expected<void> {
                 common(q, n);
+                if (n.dl()) return lower_error("a Datalog relation outside a Datalog body");
                 if (auto t = n.table()) {
                     q.kind = PK::scan;
                     LOGOS_TRY(q.table, object(env_.tables, *t, "table"));
@@ -979,12 +1124,21 @@ private:
             [&](const l4ir::Map::Ref& n) -> Expected<void> {
                 common(q, n);
                 q.kind = PK::project;
+                if (auto j = n.input().get_if<l4ir::Join::Ref>(); j && j->dl()) {
+                    // P6: a Datalog rule, its head over its body.
+                    LOGOS_TRY(auto head, list(n.scalars()));
+                    LOGOS_TRY(auto d, dl_block(*j, false, head, nullptr));
+                    q.in = std::move(d.plan);
+                    for (const auto& e: head) q.exprs.push_back(remap(e, d.col));
+                    return {};
+                }
                 LOGOS_TRY(q.in, in(n.input()));
                 LOGOS_TRY(q.exprs, list(n.scalars()));
                 return {};
             },
             [&](const l4ir::Join::Ref& n) -> Expected<void> {
                 const auto ins = n.inputs();
+                if (n.dl()) return lower_error("a Datalog body not under its head or an aggregate");
                 if (n.unplanned()) {
                     // P3: the planner's.
                     if (!env_.st) return lower_error("an unplanned join without a store to plan it by");
@@ -1525,6 +1679,18 @@ std::string RowEnv::table_name(uint32_t t) const
 {
     if (t >= tables.size() || !tables[t]) return std::format("t{}?", t);
     return tables[t]->name;
+}
+
+struct ScalarLift::Impl {
+    Lifter l;
+};
+
+ScalarLift::ScalarLift(lw::WritCtr& doc, RowEnv& env): impl_(new Impl{Lifter(doc, env, nullptr)}) {}
+ScalarLift::~ScalarLift() = default;
+
+Expected<l4ir::Scalar> ScalarLift::operator()(const BExpr& e)
+{
+    return impl_->l.scalar(e);
 }
 
 Expected<lw::WritCtr> lift(const Plan& p, RowEnv& env, const BlockLog* logical)

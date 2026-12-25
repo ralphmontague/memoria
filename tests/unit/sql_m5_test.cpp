@@ -15,9 +15,12 @@
 // M5's laws over the regression inputs (docs/sql-l4-design.md, L3).
 
 #include "../../dsl-engine/sql/lib/analyze/analyze.hpp"
+#include "../../dsl-engine/sql/lib/datalog/dl_l4.hpp"
 #include "sql_corpus.hpp"
 
 #include <memoria/sql/database.hpp>
+#include <memoria/sql/datalog.hpp>
+#include <memoria/sql/datalog_engine.hpp>
 #include <memoria/sql/errors.hpp>
 #include <memoria/sql/parser.hpp>
 
@@ -72,4 +75,43 @@ TEST_CASE("sql m5: L3a and L3b, every plan of the regression inputs lifted to L4
     CHECK(files > 100);
     WARN(std::format("sql m5 L3: {} files, {} statements, {} plans lifted and lowered back, {} of them planned again; {} kinds broken",
                      files, run, size_t(Binder::l4_checked), size_t(Binder::l4_replanned), broken.size()));
+}
+
+// L5 (P6): each rule of the Datalog corpus (tests/datalog/souffle: its programs, run on
+// their inputs) is an L4 document that verifies; the engine lowers it to each plan it runs.
+TEST_CASE("sql m5: L5, every rule of the Datalog corpus is a well-formed L4 document", "[sql][m5]")
+{
+    struct Flag {
+        Flag() { dl_check_l4 = true; }
+        ~Flag() { dl_check_l4 = false; }
+    } flag;
+    size_t programs = 0, ran = 0;
+    std::map<std::string, std::string> broken;   // the program, its error
+    for (const auto& d: std::filesystem::directory_iterator(MEMORIA_DATALOG_CORPUS)) {
+        if (!d.is_directory()) continue;
+        for (const auto& f: std::filesystem::directory_iterator(d.path())) {
+            if (f.path().extension() != ".dl") continue;
+            programs++;
+            std::ifstream in(f.path());
+            std::stringstream ss;
+            ss << in.rdbuf();
+            auto parsed = parse_datalog(ss.str(), f.path().filename().string());
+            if (!parsed) continue;
+            auto a = memoria::ee::analyse(std::move(*parsed));
+            if (!a) continue;
+            DatalogEngine eng(std::move(*a));
+            if (!eng.load_inputs(d.path().string())) continue;
+            auto r = eng.run();
+            if (r) {
+                ran++;
+                continue;
+            }
+            const std::string m = sql_message(r.error());
+            if (m.find("L4") != std::string::npos) broken.try_emplace(f.path().filename().string(), m.substr(0, 4000));
+        }
+    }
+    for (const auto& [what, why]: broken) UNSCOPED_INFO(what << ": " << why);
+    CHECK(broken.empty());
+    CHECK(programs > 100);
+    WARN(std::format("sql m5 L5: {} programs, {} run, their rules verified; {} broken", programs, ran, broken.size()));
 }

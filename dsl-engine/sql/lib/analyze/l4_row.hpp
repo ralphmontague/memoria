@@ -24,6 +24,8 @@
 #pragma once
 
 #include "../exec/exec.hpp"
+#include "row_planner.hpp"
+#include "../ir/l4_ir.hpp"
 
 #include <logos/writ/document.hpp>
 
@@ -31,9 +33,6 @@
 #include <string>
 #include <vector>
 
-namespace memoria::sql::ir::l4 {
-struct Result;
-}
 
 namespace memoria::sql {
 
@@ -50,6 +49,9 @@ struct RowEnv {
     std::vector<std::shared_ptr<const PartRead>> parts;
     // The store the planner reads (tables' sizes, indexes): lowering an unplanned join.
     StoreAccess* st{};
+    // Datalog's relations (a Get's `dl`), and which plan of a rule a lowering makes (P6).
+    std::vector<Relation*> relations;
+    DlMode dl;
 
     // The printer's names of them (l4::Names).
     std::string value_text(uint32_t v) const;
@@ -64,6 +66,19 @@ struct BlockLog;
 // of a block or a join of `logical`'s is lifted as that block or join, unplanned (its
 // decisions forgotten).
 Expected<logos::writ::WritCtr> lift(const Plan& p, RowEnv& env, const BlockLog* logical = nullptr);
+
+// Scalars written to L4 from BExpr, as `lift` writes them: for a producer that builds BExpr
+// (Datalog's, P6, until P5). The expressions given must outlive it (it knows them by address).
+class ScalarLift {
+public:
+    ScalarLift(logos::writ::WritCtr& doc, RowEnv& env);
+    ~ScalarLift();
+    Expected<ir::l4::Scalar> operator()(const BExpr& e);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
 
 // The document's Result lowered to the row engine's plan (from P3: planned).
 Expected<PlanP> lower(const logos::writ::WritCtr& doc, const RowEnv& env);

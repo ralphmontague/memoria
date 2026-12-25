@@ -274,7 +274,7 @@ private:
                 return {};
             },
             [&](const ir::Get::Ref& g) -> Expected<void> {
-                const int sources = int(bool(g.table())) + int(bool(g.ext())) + int(bool(g.work()));
+                const int sources = int(bool(g.table())) + int(bool(g.ext())) + int(bool(g.work())) + int(bool(g.dl()));
                 if (sources != 1) return fail(std::format("a Get of {} sources", sources), at);
                 if (auto wk = g.work(); wk && *wk >= 0) {
                     auto it = bindings_.find(*wk);
@@ -305,6 +305,10 @@ private:
                 const uint8_t k = j.kind();
                 if (k > 4) return fail(std::format("a join of kind {}", k), at);
                 const bool block = j.unplanned() && k <= 1 && !j.pair();
+                if (j.dl() && !block) return fail("a Datalog body that is no unplanned block", at);
+                if (j.lits() && j.lits()->size() != ins.size()) {
+                    return fail(std::format("{} literals of {} inputs", j.lits()->size(), ins.size()), at);
+                }
                 if (block) {
                     if (j.pred() || j.lkeys() || j.bind()) return fail("an unplanned block with a planned join's fields", at);
                 }
@@ -340,7 +344,11 @@ private:
             },
             [&](const ir::Reduce::Ref& g) -> Expected<void> {
                 LOGOS_TRY(const size_t n, input(g.input(), "input"));
-                const size_t nk = g.keys() ? g.keys()->size() : 0, na = g.aggs() ? g.aggs()->size() : 0;
+                const size_t nk = g.keys() ? g.keys()->size() : 0;
+                size_t na = 0;   // an aggregate's column, and its witnesses' (Datalog's min, max)
+                if (auto as = g.aggs()) {
+                    for (size_t i = 0; i < as->size(); i++) na += 1 + ((*as)[i].witnesses() ? (*as)[i].witnesses()->size() : 0);
+                }
                 if (nk + na != w) return fail(std::format("{} columns of {} keys and {} aggregates", w, nk, na), at);
                 LOGOS_TRY_VOID(opt_scalars(g.keys(), over(n), at + ".keys"));
                 if (auto as = g.aggs()) {
@@ -450,7 +458,8 @@ private:
                 return rv;
             },
             [&](const ir::Apply::Ref& a) -> Expected<void> {
-                if (a.kind() != 0 && a.kind() != 2) return fail(std::format("an Apply of kind {}", a.kind()), at);
+                if (a.kind() != 0 && a.kind() != 2 && a.kind() != 5) return fail(std::format("an Apply of kind {}", a.kind()), at);
+                const bool anti = a.kind() == 5;   // no columns of its inner
                 if (!a.input()) {
                     // A LATERAL input of an unplanned block: its frame over the block's row.
                     if (!outer.block) return fail("an Apply without input outside an unplanned block", at);
@@ -458,9 +467,9 @@ private:
                     Scope in = over(0);
                     in.frames.push_back(a.corr() ? a.corr()->size() : *outer.block);
                     LOGOS_TRY_VOID(rel(a.inner(), at + ".inner", in));
-                    const size_t ni = width(a.inner());
+                    const size_t ni = anti ? 0 : width(a.inner());
                     if (ni != w) return fail(std::format("{} columns of an inner of {}", w, ni), at);
-                    LOGOS_TRY_VOID(same_types(a.inner(), 0, ni));
+                    if (!anti) { LOGOS_TRY_VOID(same_types(a.inner(), 0, ni)); }
                     if (a.pred()) return fail("a predicate of an Apply without input", at);
                     return {};
                 }
@@ -469,10 +478,10 @@ private:
                 Scope in = over(0);
                 in.frames.push_back(a.corr() ? a.corr()->size() : n);
                 LOGOS_TRY_VOID(rel(a.inner(), at + ".inner", in));
-                const size_t ni = width(a.inner());
+                const size_t ni = anti ? 0 : width(a.inner());
                 if (n + ni != w) return fail(std::format("{} columns of an input of {} and an inner of {}", w, n, ni), at);
                 LOGOS_TRY_VOID(same_types(*a.input(), 0, n));
-                LOGOS_TRY_VOID(same_types(a.inner(), n, ni));
+                if (!anti) { LOGOS_TRY_VOID(same_types(a.inner(), n, ni)); }
                 return opt_scalar(a.pred(), over(w), at + ".pred");
             }});
     }
@@ -664,7 +673,8 @@ private:
             [&](const ir::Get::Ref& g) -> std::string {
                 std::string s = g.table() ? " " + or_default(n_.table, "t", *g.table())
                               : g.ext()   ? " " + or_default(n_.ext, "x", *g.ext())
-                                          : std::format(" work {}", *g.work());
+                              : g.dl()    ? std::format(" dl{}", *g.dl())
+                                          : std::format(" work {}", g.work().value_or(0));
                 if (auto i = g.index()) s += std::format(" index {}", *i);
                 if (auto b = g.bind_cols()) {
                     s += " bind (";
@@ -685,7 +695,7 @@ private:
             [&](const ir::Join::Ref& j) -> std::string {
                 static const char* const kinds[] = {"inner", "cross", "left", "right", "full"};
                 std::string s = std::format(" {}", j.kind() <= 4 ? kinds[j.kind()] : "?");
-                if (j.unplanned()) s += j.pair() ? " pair" : j.kind() <= 1 ? " block" : " unplanned";
+                if (j.unplanned()) s += j.pair() ? " pair" : j.dl() ? " datalog" : j.kind() <= 1 ? " block" : " unplanned";
                 if (j.bind()) s += " bind";
                 if (auto ps = j.preds()) s += " where " + scalars(*ps);
                 if (auto l = j.lkeys()) s += " hash (" + scalars(*l) + ") = (" + scalars(*j.rkeys()) + ")";
@@ -765,7 +775,7 @@ private:
                 return s;
             },
             [&](const ir::Apply::Ref& a) -> std::string {
-                std::string s = a.kind() == 2 ? " left" : " inner";
+                std::string s = a.kind() == 2 ? " left" : a.kind() == 5 ? " anti" : " inner";
                 if (!a.input()) s += " lateral";
                 if (auto c = a.corr()) s += " corr " + scalars(*c);
                 if (auto p = a.pred()) s += " on " + scalar(*p);

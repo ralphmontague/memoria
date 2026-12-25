@@ -36,7 +36,8 @@ target_compile_definitions(memoria_unit_tests PRIVATE MEMORIA_UNIT_DATA_DIR="${C
 target_include_directories(memoria_unit_tests PRIVATE ${PROJECT_BINARY_DIR}/dsl-engine/sql/gen)
 add_dependencies(memoria_unit_tests MemoriaSqlParsers)
 target_compile_definitions(memoria_unit_tests PRIVATE MEMORIA_SQL_IR_DIR="${PROJECT_SOURCE_DIR}/dsl-engine/sql/lib/ir"
-    MEMORIA_PGDIFF_INPUTS="${PROJECT_SOURCE_DIR}/tests/pgdiff/inputs")
+    MEMORIA_PGDIFF_INPUTS="${PROJECT_SOURCE_DIR}/tests/pgdiff/inputs"
+    MEMORIA_DATALOG_CORPUS="${PROJECT_SOURCE_DIR}/tests/datalog/souffle")
 if (TARGET MemoriaPgWire)
   target_link_libraries(memoria_unit_tests PRIVATE MemoriaPgWire)   # pgwire_test
 endif()

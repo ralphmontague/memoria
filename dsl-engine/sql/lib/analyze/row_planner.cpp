@@ -1065,4 +1065,368 @@ TargetRead plan_target_read(StoreAccess& st, const Table& t, const BExprP& where
     return r;
 }
 
+// ---- Datalog's rules (P6): order_literals, as datalog_engine.cpp had it before M5.
+
+namespace {
+
+class DlPlanner {
+public:
+    DlPlanner(const DlBlock& b, const DlMode& m, bool in_aggregate, const std::vector<BExprP>& after)
+        : b_(b), m_(m), in_agg_(in_aggregate), after_(after), uf_(size_t(b.width)), at_(size_t(b.width), -1),
+          placed_(b.units.size(), false), used_(b.preds.size(), false)
+    {
+        for (int i = 0; i < b.width; i++) uf_[size_t(i)] = i;
+        for (size_t i = 0; i < b.preds.size(); i++) {
+            if (const auto [x, y] = merge(*b.preds[i]); x >= 0) {
+                unite(x, y);
+                used_[i] = true;
+            }
+        }
+        plan_ = std::make_shared<Plan>();
+        plan_->kind = PK::one;
+    }
+
+    Expected<DlPlanned> run()
+    {
+        while (true) {
+            LOGOS_TRY(const bool any, ready_ones());
+            if (any) continue;
+            bool left = false;
+            for (size_t u = 0; u < placed_.size(); u++) left |= !placed_[u];
+            if (!left) break;
+            const int best = choose();
+            if (best < 0) return ungrounded();
+            place_atom(size_t(best));
+        }
+        for (size_t i = 0; i < used_.size(); i++) {
+            if (!used_[i]) return ungrounded();
+        }
+        DlPlanned r;
+        r.plan = plan_;
+        r.col.resize(size_t(b_.width));
+        for (int c = 0; c < b_.width; c++) r.col[size_t(c)] = at_[size_t(find(c))];
+        return r;
+    }
+
+private:
+    const DlBlock& b_;
+    const DlMode& m_;
+    bool in_agg_;
+    const std::vector<BExprP>& after_;
+    std::vector<int> uf_;           // the columns' classes: a variable's
+    std::vector<int> at_;           // a class's column of the plan (-1 not bound)
+    std::vector<bool> placed_, used_;
+    PlanP plan_;
+    std::vector<SqlType> types_;    // the plan's columns'
+
+    static Expected<DlPlanned> ungrounded() { return make_error(ErrorCode::INVALID_ARGUMENT, "a rule's body has literals no order can ground"); }
+
+    // `Col = Col` of Datalog's `=`: one variable's two columns.
+    static std::pair<int, int> merge(const BExpr& e)
+    {
+        if (e.kind != BK::dl || e.dl != DlFn::eq || e.args.size() != 2) return {-1, -1};
+        if (e.args[0]->kind != BK::column || e.args[1]->kind != BK::column) return {-1, -1};
+        return {e.args[0]->index, e.args[1]->index};
+    }
+
+    int find(int c)
+    {
+        while (uf_[size_t(c)] != c) c = uf_[size_t(c)] = uf_[size_t(uf_[size_t(c)])];
+        return c;
+    }
+    void unite(int a, int b) { uf_[size_t(find(a))] = find(b); }
+    bool bound(int c) { return at_[size_t(find(c))] >= 0; }
+
+    bool ready(const BExprP& e)
+    {
+        std::vector<int> s;
+        slots_of(*e, s);
+        return std::ranges::all_of(s, [&](int c) { return bound(c); });
+    }
+
+    BExprP here(const BExprP& e)
+    {
+        std::vector<int> map(size_t(b_.width), -1);
+        for (int c = 0; c < b_.width; c++) map[size_t(c)] = at_[size_t(find(c))];
+        return remap(e, map);
+    }
+
+    PlanP node(PK kind)
+    {
+        auto n = std::make_shared<Plan>();
+        n->kind = kind;
+        n->in = plan_;
+        n->types = types_;
+        return n;
+    }
+
+    LookupView view_of(int li) const noexcept
+    {
+        if (m_.all_old) return LookupView::old;
+        if (m_.cont) return LookupView::cur;
+        if (!m_.term || m_.delta_lit < 0) return LookupView::cur;
+        return li < m_.delta_lit ? LookupView::cur : LookupView::old;
+    }
+
+    int delta() const noexcept { return in_agg_ ? -1 : m_.delta_lit; }
+    bool neg_delta(const DlUnit& u) const noexcept
+    {
+        return m_.term && !in_agg_ && u.kind == DlUnit::Kind::negation && u.lit == m_.delta_lit;
+    }
+
+    // Column `c`'s value appended to the plan's row: its class's, or (a class bound before:
+    // a variable an assignment or an aggregate binds again) equal to it.
+    void bind(int c, SqlType t, std::vector<std::pair<int, int>>& eqs)
+    {
+        const int root = find(c);
+        const int now = int(types_.size());
+        types_.push_back(t);
+        if (at_[size_t(root)] >= 0) eqs.emplace_back(at_[size_t(root)], now);
+        else at_[size_t(root)] = now;
+    }
+
+    void equal(const std::vector<std::pair<int, int>>& eqs)
+    {
+        for (auto [a, b]: eqs) {
+            auto e = std::make_shared<BExpr>();
+            e->kind = BK::dl;
+            e->dl = DlFn::eq;
+            e->type = SqlType{TypeId::boolean};
+            for (int x: {a, b}) {
+                auto c = std::make_shared<BExpr>();
+                c->kind = BK::column;
+                c->type = types_[size_t(x)];
+                c->index = x;
+                set_key(*c);
+                e->args.push_back(c);
+            }
+            set_key(*e);
+            auto f = node(PK::filter);
+            f->pred = e;
+            plan_ = f;
+        }
+    }
+
+    // An unused predicate `column = value` of class `root`, its value bound: its index.
+    int assigning(int root)
+    {
+        for (size_t i = 0; i < b_.preds.size(); i++) {
+            if (used_[i]) continue;
+            const BExpr& e = *b_.preds[i];
+            if (e.kind != BK::dl || e.dl != DlFn::eq || e.args.size() != 2) continue;
+            for (int side = 0; side < 2; side++) {
+                const BExprP& c = e.args[size_t(side)];
+                if (c->kind == BK::column && find(c->index) == root && ready(e.args[size_t(1 - side)])) return int(i) * 2 + side;
+            }
+        }
+        return -1;
+    }
+
+    // Constraints, negations, assignments, ranges, aggregates whose values are bound.
+    Expected<bool> ready_ones()
+    {
+        bool any = false;
+        for (size_t i = 0; i < b_.preds.size(); i++) {
+            if (used_[i] || !ready(b_.preds[i])) continue;
+            auto f = node(PK::filter);
+            f->pred = here(b_.preds[i]);
+            plan_ = f;
+            used_[i] = true;
+            any = true;
+        }
+        for (size_t u = 0; u < b_.units.size(); u++) {
+            const DlUnit& x = b_.units[u];
+            if (placed_[u] || x.kind == DlUnit::Kind::atom || neg_delta(x)) continue;
+            switch (x.kind) {
+                case DlUnit::Kind::negation: {
+                    if (!std::ranges::all_of(x.fixed, [&](const auto& f) { return ready(f.second); })) continue;
+                    auto n = node(PK::lookup);
+                    n->rel = x.rel;
+                    n->mode = LookupMode::anti;
+                    if (!in_agg_) n->view = view_of(x.lit);
+                    for (const auto& [c, e]: x.fixed) {
+                        n->key_cols.push_back(c);
+                        n->exprs.push_back(here(e));
+                    }
+                    plan_ = n;
+                    break;
+                }
+                case DlUnit::Kind::extend: {
+                    if (!ready(x.exprs[0])) continue;
+                    auto n = node(PK::extend);
+                    n->exprs.push_back(here(x.exprs[0]));
+                    std::vector<std::pair<int, int>> eqs;
+                    bind(x.lo, n->exprs[0]->type, eqs);
+                    n->types = types_;
+                    plan_ = n;
+                    equal(eqs);
+                    break;
+                }
+                case DlUnit::Kind::range: {
+                    if (!std::ranges::all_of(x.exprs, [&](const BExprP& e) { return ready(e); })) continue;
+                    auto n = node(PK::range);
+                    for (const auto& e: x.exprs) n->exprs.push_back(here(e));
+                    std::vector<std::pair<int, int>> eqs;
+                    bind(x.lo, x.types[0], eqs);
+                    n->types = types_;
+                    plan_ = n;
+                    equal(eqs);
+                    break;
+                }
+                case DlUnit::Kind::apply: {
+                    if (!std::ranges::all_of(x.corr, [&](const BExprP& e) { return ready(e); })) continue;
+                    // Its frame's values as the input row's columns (an expression's appended).
+                    std::vector<int> frame;
+                    for (const auto& e: x.corr) {
+                        if (e->kind == BK::column) {
+                            frame.push_back(at_[size_t(find(e->index))]);
+                            continue;
+                        }
+                        auto n = node(PK::extend);
+                        n->exprs.push_back(here(e));
+                        frame.push_back(int(types_.size()));
+                        types_.push_back(e->type);
+                        n->types = types_;
+                        plan_ = n;
+                    }
+                    LOGOS_TRY(PlanP sub, x.sub(frame));
+                    auto n = node(PK::apply);
+                    n->in2 = std::move(sub);
+                    std::vector<std::pair<int, int>> eqs;
+                    for (int c = x.lo; c < x.hi; c++) bind(c, x.types[size_t(c - x.lo)], eqs);
+                    n->types = types_;
+                    plan_ = n;
+                    equal(eqs);
+                    break;
+                }
+                case DlUnit::Kind::atom: break;
+            }
+            placed_[u] = true;
+            any = true;
+        }
+        return any;
+    }
+
+    // The atom to read next: the delta's, else the one with the most bound columns.
+    int choose()
+    {
+        int best = -1, best_bound = -1;
+        for (size_t u = 0; u < b_.units.size(); u++) {
+            const DlUnit& x = b_.units[u];
+            if (placed_[u] || !(x.kind == DlUnit::Kind::atom || neg_delta(x))) continue;
+            if (!std::ranges::all_of(x.fixed, [&](const auto& f) { return ready(f.second); })) continue;
+            int nb = int(x.fixed.size());
+            for (int c = x.lo; c < x.hi; c++) nb += bound(c) || assigning(find(c)) >= 0;
+            if (x.lit == delta()) return int(u);
+            if (nb > best_bound) {
+                best = int(u);
+                best_bound = nb;
+            }
+        }
+        return best;
+    }
+
+    // Whether class `root` is read after unit `self`.
+    bool read_later(int root, size_t self)
+    {
+        auto reads = [&](const BExprP& e) {
+            std::vector<int> s;
+            slots_of(*e, s);
+            return std::ranges::any_of(s, [&](int c) { return find(c) == root; });
+        };
+        for (const auto& e: after_) {
+            if (reads(e)) return true;
+        }
+        for (size_t i = 0; i < b_.preds.size(); i++) {
+            if (!used_[i] && reads(b_.preds[i])) return true;
+        }
+        for (size_t u = 0; u < b_.units.size(); u++) {
+            if (placed_[u] || u == self) continue;
+            const DlUnit& x = b_.units[u];
+            for (int c = x.lo; c < x.hi; c++) {
+                if (find(c) == root) return true;
+            }
+            for (const auto& f: x.fixed) {
+                if (reads(f.second)) return true;
+            }
+            for (const auto& e: x.exprs) {
+                if (reads(e)) return true;
+            }
+            for (const auto& e: x.corr) {
+                if (reads(e)) return true;
+            }
+        }
+        return false;
+    }
+
+    void place_atom(size_t u)
+    {
+        const DlUnit& x = b_.units[u];
+        placed_[u] = true;
+        auto n = node(PK::lookup);
+        n->rel = x.rel;
+        const bool term_here = (m_.term || m_.cont) && !in_agg_;
+        n->delta = !term_here && x.lit == delta();
+        if (term_here) {
+            n->view = x.lit == m_.delta_lit ? (x.kind == DlUnit::Kind::negation ? LookupView::neg_delta : LookupView::delta)
+                                            : view_of(x.lit);
+            if (n->view == LookupView::neg_delta) {
+                for (const auto& f: x.fixed) n->neg_cols.push_back(f.first);
+            }
+        }
+        for (const auto& [c, e]: x.fixed) {
+            n->key_cols.push_back(c);
+            n->exprs.push_back(here(e));
+        }
+        std::map<int, uint32_t> first;   // a new class's first column in the atom
+        std::vector<std::pair<int, uint32_t>> newly;
+        for (int c = x.lo; c < x.hi; c++) {
+            const uint32_t col = uint32_t(c - x.lo);
+            const int root = find(c);
+            if (at_[size_t(root)] >= 0) {
+                n->key_cols.push_back(col);
+                n->exprs.push_back(here(std::make_shared<BExpr>(BExpr{.kind = BK::column, .type = x.types[col], .index = c})));
+                continue;
+            }
+            if (auto it = first.find(root); it != first.end()) {
+                n->equal.emplace_back(it->second, col);
+                continue;
+            }
+            if (const int a = assigning(root); a >= 0) {
+                // `column = value`, the value bound: a key (an assignment before M5).
+                used_[size_t(a / 2)] = true;
+                n->key_cols.push_back(col);
+                n->exprs.push_back(here(b_.preds[size_t(a / 2)]->args[size_t(1 - a % 2)]));
+            }
+            first.emplace(root, col);
+            newly.emplace_back(root, col);
+        }
+        // The new columns read after it (a `_`'s none).
+        std::vector<std::pair<int, uint32_t>> read;
+        for (auto [root, c]: newly) {
+            if (read_later(root, u)) read.emplace_back(root, c);
+        }
+        if (read.empty() && !in_agg_ && (!m_.term || n->view == LookupView::cur || n->view == LookupView::old)) {
+            // A counting term counts this atom's matches instead of listing them.
+            n->mode = m_.term ? LookupMode::count : LookupMode::semi;
+        }
+        else {
+            for (auto [root, c]: read) {
+                at_[size_t(root)] = int(types_.size());
+                types_.push_back(x.rel->types()[c]);
+                n->take.push_back(c);
+            }
+            n->types = types_;
+        }
+        plan_ = n;
+    }
+};
+
+}   // namespace
+
+Expected<DlPlanned> plan_dl_block(const DlBlock& b, const DlMode& mode, bool in_aggregate, const std::vector<BExprP>& after)
+{
+    return DlPlanner(b, mode, in_aggregate, after).run();
+}
+
 }   // namespace memoria::sql
