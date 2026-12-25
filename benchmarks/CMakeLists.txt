@@ -128,6 +128,11 @@ target_link_libraries(cep_bench PRIVATE MemoriaSql)
 target_sources(cep_bench PRIVATE cep_bench.cpp)
 target_compile_definitions(cep_bench PRIVATE MEMORIA_CEP_RULES="${CMAKE_CURRENT_SOURCE_DIR}/cep/alerts.dl")
 
+# Many rules (docs/datalog-reasoning-design.md, K0): a load and an event among N rules.
+add_executable(rules_bench)
+target_link_libraries(rules_bench PRIVATE MemoriaSql)
+target_sources(rules_bench PRIVATE rules_bench.cpp)
+
 add_executable(writ_upsert_bench)
 target_link_libraries(writ_upsert_bench PRIVATE AppInit Stores Containers)
 target_sources(writ_upsert_bench PRIVATE writ_upsert_bench.cpp)

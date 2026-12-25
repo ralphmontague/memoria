@@ -47,6 +47,40 @@ one small rule set, 2026-12-05). It does not scale, by construction:
   each time. That is TREAT's algorithm, not RETE's.
 - **Everything is in memory**, a `Value` at a time.
 
+**Measured** (K0, 2026-12-25; `benchmarks/rules_bench`, build/release, instructions of the thread in
+user space). A rule is `out(x, "r1") :- f3(x, "c7"), f9(x, "c2")`; an event completes one match and
+meets about 10 rules, whatever their number. "Table" is the same rules written as rows of a
+parameter relation and one rule a shape, on the same engine.
+
+One shape, the JIT off, a step's median:
+
+| Rules | As rules | As a table |
+|---|---|---|
+| 1,000 | 2,982,666 | 22,791 (JIT on) |
+| 10,000 | 29,910,441 | 23,894 (JIT on) |
+| 100,000 | 301,010,472 | 23,525 (JIT on) |
+| 1,000,000 | not run | 24,471 (JIT on: 23,948) |
+
+10,000 rules of more shapes, the JIT on:
+
+| Shapes | As rules | As a table |
+|---|---|---|
+| 1 | 26,424,899 | 23,894 |
+| 10 | 11,165,599 | 43,685 |
+| 100 | 12,488,074 | 262,034 |
+| 1,000 | 12,272,526 | 2,269,007 |
+| 10,000 | 13,595,832 | |
+
+- **A step pays about 3,000 instructions for each rule there is.** As a table it pays 5 % more for a
+  thousand times the rules: D2 alone gives L4 for one shape, before any new engine.
+- **It then pays about 2,300 for each shape there is.** So D2's index over shapes is needed as much as
+  shapes are: without it the varied sets are as slow as now.
+- **Compiling a rule costs about 8 million instructions** in LLVM: 1,000 rules load in 1,452 ms with
+  the JIT and in 15 ms without, 100,000 in 143 s and in 1 s. Code belongs to a shape, and only to one
+  used much.
+- **The text of a rule costs 70,000 instructions and 5 KB** to parse and keep: a million takes 13 s
+  and 5.2 GB. A rule has to become a row as it is read, without its tree being kept.
+
 Pieces to build on: L4 with a rule's body as one block (M5); the column batches of
 `ee/batch.hpp`, a prototype measured in [sql-engine-design.md](sql-engine-design.md), 5.4;
 `datascope`, whose relations over a store's insides a model already queries over MCP.
