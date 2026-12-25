@@ -106,13 +106,7 @@ public:
     template <typename T>
     static bool put(logos::writ::TinyMapView m, uint8_t k, const T& v) noexcept
     {
-        auto a = logos::idl::Wire<T>::make(m.holder(), v);
-        if (!a) return false;
-        if (a->is_null()) {
-            m.remove(k);
-            return true;
-        }
-        return bool(m.put(k, *a));
+        return bool(logos::idl::set_field<T>(m, k, v));
     }
     static std::optional<uint8_t> flag(bool b) noexcept { return b ? std::optional<uint8_t>(1) : std::nullopt; }
     static std::optional<std::string_view> text(std::string_view s) noexcept

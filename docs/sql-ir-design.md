@@ -80,7 +80,7 @@ reads key 0 or `SRC_LINE`.
   (Logos f369b4ade, 2026-12-21), after the last version bump. Memoria's minimum moves to the
   first Logos version that has them when the first reader uses them (asked of Logos: a bump,
   or a feature macro to probe). Done 2026-12-22: Logos 0.198.0 is the first with the sums
-  (and `LOGOS_IDL_SUMS`), and Memoria's minimum is 0.198.0 (`cmake/LogosWrit.cmake`); a probe
+  (and `LOGOS_IDL_SUMS`), and Memoria's minimum became 0.198.0 (0.199.0 since 2026-12-25, for the views' `set_field`; `cmake/LogosWrit.cmake`); a probe
   would not help, since the readers cannot do without the sums.
 
 ## 3. Steps

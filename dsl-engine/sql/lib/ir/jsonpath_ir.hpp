@@ -1591,37 +1591,31 @@ inline auto ::memoria::sql::ir::jsonpath::Path::Ref::view(const ::logos::writ::O
     return ::memoria::sql::ir::jsonpath::Path::Ref{m};
 }
 inline auto ::memoria::sql::ir::jsonpath::Path::value() const noexcept -> ::memoria::sql::ir::jsonpath::Expr {
-    return ::logos::idl::Wire<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.get(1), idl_map_.holder());
+    return ::logos::idl::Wire<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.at(1), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Path::Ref::value() const noexcept -> ::logos::idl::WireRef<::memoria::sql::ir::jsonpath::Expr>::type {
-    return ::logos::idl::WireRef<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.get(1), idl_map_.holder());
+    return ::logos::idl::WireRef<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.at(1), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Path::set_value(const ::memoria::sql::ir::jsonpath::Expr& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<::memoria::sql::ir::jsonpath::Expr>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(1); return {}; }
-    return idl_map_.put(1, a);
+    return ::logos::idl::set_field<::memoria::sql::ir::jsonpath::Expr>(idl_map_, 1, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::Path::op() const noexcept -> std::optional<std::string_view> {
-    return ::logos::idl::Wire<std::optional<std::string_view>>::read(idl_map_.get(2), idl_map_.holder());
+    return ::logos::idl::Wire<std::optional<std::string_view>>::read(idl_map_.at(2), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Path::Ref::op() const noexcept -> ::logos::idl::WireRef<std::optional<std::string_view>>::type {
-    return ::logos::idl::WireRef<std::optional<std::string_view>>::read(idl_map_.get(2), idl_map_.holder());
+    return ::logos::idl::WireRef<std::optional<std::string_view>>::read(idl_map_.at(2), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Path::set_op(const std::optional<std::string_view>& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<std::optional<std::string_view>>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(2); return {}; }
-    return idl_map_.put(2, a);
+    return ::logos::idl::set_field<std::optional<std::string_view>>(idl_map_, 2, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::Path::span() const noexcept -> int64_t {
-    return ::logos::idl::Wire<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::Wire<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Path::Ref::span() const noexcept -> ::logos::idl::WireRef<int64_t>::type {
-    return ::logos::idl::WireRef<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::WireRef<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Path::set_span(const int64_t& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<int64_t>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(51); return {}; }
-    return idl_map_.put(51, a);
+    return ::logos::idl::set_field<int64_t>(idl_map_, 51, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::Binop::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::jsonpath::Binop> {
     LOGOS_TRY(auto m, doc.make_tiny_map_view(4));
@@ -1642,48 +1636,40 @@ inline auto ::memoria::sql::ir::jsonpath::Binop::Ref::view(const ::logos::writ::
     return ::memoria::sql::ir::jsonpath::Binop::Ref{m};
 }
 inline auto ::memoria::sql::ir::jsonpath::Binop::op() const noexcept -> std::string_view {
-    return ::logos::idl::Wire<std::string_view>::read(idl_map_.get(2), idl_map_.holder());
+    return ::logos::idl::Wire<std::string_view>::read(idl_map_.at(2), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Binop::Ref::op() const noexcept -> ::logos::idl::WireRef<std::string_view>::type {
-    return ::logos::idl::WireRef<std::string_view>::read(idl_map_.get(2), idl_map_.holder());
+    return ::logos::idl::WireRef<std::string_view>::read(idl_map_.at(2), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Binop::set_op(const std::string_view& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<std::string_view>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(2); return {}; }
-    return idl_map_.put(2, a);
+    return ::logos::idl::set_field<std::string_view>(idl_map_, 2, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::Binop::lhs() const noexcept -> ::memoria::sql::ir::jsonpath::Expr {
-    return ::logos::idl::Wire<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.get(3), idl_map_.holder());
+    return ::logos::idl::Wire<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.at(3), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Binop::Ref::lhs() const noexcept -> ::logos::idl::WireRef<::memoria::sql::ir::jsonpath::Expr>::type {
-    return ::logos::idl::WireRef<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.get(3), idl_map_.holder());
+    return ::logos::idl::WireRef<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.at(3), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Binop::set_lhs(const ::memoria::sql::ir::jsonpath::Expr& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<::memoria::sql::ir::jsonpath::Expr>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(3); return {}; }
-    return idl_map_.put(3, a);
+    return ::logos::idl::set_field<::memoria::sql::ir::jsonpath::Expr>(idl_map_, 3, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::Binop::rhs() const noexcept -> ::memoria::sql::ir::jsonpath::Expr {
-    return ::logos::idl::Wire<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.get(4), idl_map_.holder());
+    return ::logos::idl::Wire<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.at(4), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Binop::Ref::rhs() const noexcept -> ::logos::idl::WireRef<::memoria::sql::ir::jsonpath::Expr>::type {
-    return ::logos::idl::WireRef<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.get(4), idl_map_.holder());
+    return ::logos::idl::WireRef<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.at(4), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Binop::set_rhs(const ::memoria::sql::ir::jsonpath::Expr& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<::memoria::sql::ir::jsonpath::Expr>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(4); return {}; }
-    return idl_map_.put(4, a);
+    return ::logos::idl::set_field<::memoria::sql::ir::jsonpath::Expr>(idl_map_, 4, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::Binop::span() const noexcept -> int64_t {
-    return ::logos::idl::Wire<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::Wire<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Binop::Ref::span() const noexcept -> ::logos::idl::WireRef<int64_t>::type {
-    return ::logos::idl::WireRef<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::WireRef<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Binop::set_span(const int64_t& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<int64_t>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(51); return {}; }
-    return idl_map_.put(51, a);
+    return ::logos::idl::set_field<int64_t>(idl_map_, 51, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::Unary::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::jsonpath::Unary> {
     LOGOS_TRY(auto m, doc.make_tiny_map_view(3));
@@ -1704,37 +1690,31 @@ inline auto ::memoria::sql::ir::jsonpath::Unary::Ref::view(const ::logos::writ::
     return ::memoria::sql::ir::jsonpath::Unary::Ref{m};
 }
 inline auto ::memoria::sql::ir::jsonpath::Unary::value() const noexcept -> ::memoria::sql::ir::jsonpath::Expr {
-    return ::logos::idl::Wire<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.get(1), idl_map_.holder());
+    return ::logos::idl::Wire<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.at(1), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Unary::Ref::value() const noexcept -> ::logos::idl::WireRef<::memoria::sql::ir::jsonpath::Expr>::type {
-    return ::logos::idl::WireRef<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.get(1), idl_map_.holder());
+    return ::logos::idl::WireRef<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.at(1), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Unary::set_value(const ::memoria::sql::ir::jsonpath::Expr& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<::memoria::sql::ir::jsonpath::Expr>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(1); return {}; }
-    return idl_map_.put(1, a);
+    return ::logos::idl::set_field<::memoria::sql::ir::jsonpath::Expr>(idl_map_, 1, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::Unary::op() const noexcept -> std::string_view {
-    return ::logos::idl::Wire<std::string_view>::read(idl_map_.get(2), idl_map_.holder());
+    return ::logos::idl::Wire<std::string_view>::read(idl_map_.at(2), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Unary::Ref::op() const noexcept -> ::logos::idl::WireRef<std::string_view>::type {
-    return ::logos::idl::WireRef<std::string_view>::read(idl_map_.get(2), idl_map_.holder());
+    return ::logos::idl::WireRef<std::string_view>::read(idl_map_.at(2), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Unary::set_op(const std::string_view& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<std::string_view>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(2); return {}; }
-    return idl_map_.put(2, a);
+    return ::logos::idl::set_field<std::string_view>(idl_map_, 2, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::Unary::span() const noexcept -> int64_t {
-    return ::logos::idl::Wire<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::Wire<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Unary::Ref::span() const noexcept -> ::logos::idl::WireRef<int64_t>::type {
-    return ::logos::idl::WireRef<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::WireRef<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Unary::set_span(const int64_t& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<int64_t>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(51); return {}; }
-    return idl_map_.put(51, a);
+    return ::logos::idl::set_field<int64_t>(idl_map_, 51, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::IsUnknown::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::jsonpath::IsUnknown> {
     LOGOS_TRY(auto m, doc.make_tiny_map_view(2));
@@ -1755,26 +1735,22 @@ inline auto ::memoria::sql::ir::jsonpath::IsUnknown::Ref::view(const ::logos::wr
     return ::memoria::sql::ir::jsonpath::IsUnknown::Ref{m};
 }
 inline auto ::memoria::sql::ir::jsonpath::IsUnknown::value() const noexcept -> ::memoria::sql::ir::jsonpath::Expr {
-    return ::logos::idl::Wire<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.get(1), idl_map_.holder());
+    return ::logos::idl::Wire<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.at(1), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::IsUnknown::Ref::value() const noexcept -> ::logos::idl::WireRef<::memoria::sql::ir::jsonpath::Expr>::type {
-    return ::logos::idl::WireRef<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.get(1), idl_map_.holder());
+    return ::logos::idl::WireRef<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.at(1), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::IsUnknown::set_value(const ::memoria::sql::ir::jsonpath::Expr& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<::memoria::sql::ir::jsonpath::Expr>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(1); return {}; }
-    return idl_map_.put(1, a);
+    return ::logos::idl::set_field<::memoria::sql::ir::jsonpath::Expr>(idl_map_, 1, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::IsUnknown::span() const noexcept -> int64_t {
-    return ::logos::idl::Wire<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::Wire<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::IsUnknown::Ref::span() const noexcept -> ::logos::idl::WireRef<int64_t>::type {
-    return ::logos::idl::WireRef<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::WireRef<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::IsUnknown::set_span(const int64_t& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<int64_t>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(51); return {}; }
-    return idl_map_.put(51, a);
+    return ::logos::idl::set_field<int64_t>(idl_map_, 51, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::Exists::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::jsonpath::Exists> {
     LOGOS_TRY(auto m, doc.make_tiny_map_view(2));
@@ -1795,26 +1771,22 @@ inline auto ::memoria::sql::ir::jsonpath::Exists::Ref::view(const ::logos::writ:
     return ::memoria::sql::ir::jsonpath::Exists::Ref{m};
 }
 inline auto ::memoria::sql::ir::jsonpath::Exists::value() const noexcept -> ::memoria::sql::ir::jsonpath::Expr {
-    return ::logos::idl::Wire<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.get(1), idl_map_.holder());
+    return ::logos::idl::Wire<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.at(1), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Exists::Ref::value() const noexcept -> ::logos::idl::WireRef<::memoria::sql::ir::jsonpath::Expr>::type {
-    return ::logos::idl::WireRef<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.get(1), idl_map_.holder());
+    return ::logos::idl::WireRef<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.at(1), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Exists::set_value(const ::memoria::sql::ir::jsonpath::Expr& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<::memoria::sql::ir::jsonpath::Expr>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(1); return {}; }
-    return idl_map_.put(1, a);
+    return ::logos::idl::set_field<::memoria::sql::ir::jsonpath::Expr>(idl_map_, 1, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::Exists::span() const noexcept -> int64_t {
-    return ::logos::idl::Wire<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::Wire<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Exists::Ref::span() const noexcept -> ::logos::idl::WireRef<int64_t>::type {
-    return ::logos::idl::WireRef<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::WireRef<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Exists::set_span(const int64_t& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<int64_t>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(51); return {}; }
-    return idl_map_.put(51, a);
+    return ::logos::idl::set_field<int64_t>(idl_map_, 51, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::StartsWith::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::jsonpath::StartsWith> {
     LOGOS_TRY(auto m, doc.make_tiny_map_view(3));
@@ -1835,37 +1807,31 @@ inline auto ::memoria::sql::ir::jsonpath::StartsWith::Ref::view(const ::logos::w
     return ::memoria::sql::ir::jsonpath::StartsWith::Ref{m};
 }
 inline auto ::memoria::sql::ir::jsonpath::StartsWith::lhs() const noexcept -> ::memoria::sql::ir::jsonpath::Expr {
-    return ::logos::idl::Wire<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.get(3), idl_map_.holder());
+    return ::logos::idl::Wire<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.at(3), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::StartsWith::Ref::lhs() const noexcept -> ::logos::idl::WireRef<::memoria::sql::ir::jsonpath::Expr>::type {
-    return ::logos::idl::WireRef<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.get(3), idl_map_.holder());
+    return ::logos::idl::WireRef<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.at(3), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::StartsWith::set_lhs(const ::memoria::sql::ir::jsonpath::Expr& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<::memoria::sql::ir::jsonpath::Expr>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(3); return {}; }
-    return idl_map_.put(3, a);
+    return ::logos::idl::set_field<::memoria::sql::ir::jsonpath::Expr>(idl_map_, 3, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::StartsWith::rhs() const noexcept -> ::memoria::sql::ir::jsonpath::Expr {
-    return ::logos::idl::Wire<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.get(4), idl_map_.holder());
+    return ::logos::idl::Wire<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.at(4), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::StartsWith::Ref::rhs() const noexcept -> ::logos::idl::WireRef<::memoria::sql::ir::jsonpath::Expr>::type {
-    return ::logos::idl::WireRef<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.get(4), idl_map_.holder());
+    return ::logos::idl::WireRef<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.at(4), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::StartsWith::set_rhs(const ::memoria::sql::ir::jsonpath::Expr& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<::memoria::sql::ir::jsonpath::Expr>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(4); return {}; }
-    return idl_map_.put(4, a);
+    return ::logos::idl::set_field<::memoria::sql::ir::jsonpath::Expr>(idl_map_, 4, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::StartsWith::span() const noexcept -> int64_t {
-    return ::logos::idl::Wire<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::Wire<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::StartsWith::Ref::span() const noexcept -> ::logos::idl::WireRef<int64_t>::type {
-    return ::logos::idl::WireRef<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::WireRef<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::StartsWith::set_span(const int64_t& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<int64_t>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(51); return {}; }
-    return idl_map_.put(51, a);
+    return ::logos::idl::set_field<int64_t>(idl_map_, 51, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::LikeRegex::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::jsonpath::LikeRegex> {
     LOGOS_TRY(auto m, doc.make_tiny_map_view(4));
@@ -1886,48 +1852,40 @@ inline auto ::memoria::sql::ir::jsonpath::LikeRegex::Ref::view(const ::logos::wr
     return ::memoria::sql::ir::jsonpath::LikeRegex::Ref{m};
 }
 inline auto ::memoria::sql::ir::jsonpath::LikeRegex::value() const noexcept -> std::string_view {
-    return ::logos::idl::Wire<std::string_view>::read(idl_map_.get(1), idl_map_.holder());
+    return ::logos::idl::Wire<std::string_view>::read(idl_map_.at(1), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::LikeRegex::Ref::value() const noexcept -> ::logos::idl::WireRef<std::string_view>::type {
-    return ::logos::idl::WireRef<std::string_view>::read(idl_map_.get(1), idl_map_.holder());
+    return ::logos::idl::WireRef<std::string_view>::read(idl_map_.at(1), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::LikeRegex::set_value(const std::string_view& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<std::string_view>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(1); return {}; }
-    return idl_map_.put(1, a);
+    return ::logos::idl::set_field<std::string_view>(idl_map_, 1, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::LikeRegex::lhs() const noexcept -> ::memoria::sql::ir::jsonpath::Expr {
-    return ::logos::idl::Wire<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.get(3), idl_map_.holder());
+    return ::logos::idl::Wire<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.at(3), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::LikeRegex::Ref::lhs() const noexcept -> ::logos::idl::WireRef<::memoria::sql::ir::jsonpath::Expr>::type {
-    return ::logos::idl::WireRef<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.get(3), idl_map_.holder());
+    return ::logos::idl::WireRef<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.at(3), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::LikeRegex::set_lhs(const ::memoria::sql::ir::jsonpath::Expr& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<::memoria::sql::ir::jsonpath::Expr>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(3); return {}; }
-    return idl_map_.put(3, a);
+    return ::logos::idl::set_field<::memoria::sql::ir::jsonpath::Expr>(idl_map_, 3, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::LikeRegex::flags() const noexcept -> std::optional<std::string_view> {
-    return ::logos::idl::Wire<std::optional<std::string_view>>::read(idl_map_.get(6), idl_map_.holder());
+    return ::logos::idl::Wire<std::optional<std::string_view>>::read(idl_map_.at(6), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::LikeRegex::Ref::flags() const noexcept -> ::logos::idl::WireRef<std::optional<std::string_view>>::type {
-    return ::logos::idl::WireRef<std::optional<std::string_view>>::read(idl_map_.get(6), idl_map_.holder());
+    return ::logos::idl::WireRef<std::optional<std::string_view>>::read(idl_map_.at(6), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::LikeRegex::set_flags(const std::optional<std::string_view>& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<std::optional<std::string_view>>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(6); return {}; }
-    return idl_map_.put(6, a);
+    return ::logos::idl::set_field<std::optional<std::string_view>>(idl_map_, 6, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::LikeRegex::span() const noexcept -> int64_t {
-    return ::logos::idl::Wire<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::Wire<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::LikeRegex::Ref::span() const noexcept -> ::logos::idl::WireRef<int64_t>::type {
-    return ::logos::idl::WireRef<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::WireRef<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::LikeRegex::set_span(const int64_t& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<int64_t>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(51); return {}; }
-    return idl_map_.put(51, a);
+    return ::logos::idl::set_field<int64_t>(idl_map_, 51, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::Chain::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::jsonpath::Chain> {
     LOGOS_TRY(auto m, doc.make_tiny_map_view(3));
@@ -1948,37 +1906,31 @@ inline auto ::memoria::sql::ir::jsonpath::Chain::Ref::view(const ::logos::writ::
     return ::memoria::sql::ir::jsonpath::Chain::Ref{m};
 }
 inline auto ::memoria::sql::ir::jsonpath::Chain::value() const noexcept -> ::memoria::sql::ir::jsonpath::Expr {
-    return ::logos::idl::Wire<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.get(1), idl_map_.holder());
+    return ::logos::idl::Wire<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.at(1), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Chain::Ref::value() const noexcept -> ::logos::idl::WireRef<::memoria::sql::ir::jsonpath::Expr>::type {
-    return ::logos::idl::WireRef<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.get(1), idl_map_.holder());
+    return ::logos::idl::WireRef<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.at(1), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Chain::set_value(const ::memoria::sql::ir::jsonpath::Expr& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<::memoria::sql::ir::jsonpath::Expr>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(1); return {}; }
-    return idl_map_.put(1, a);
+    return ::logos::idl::set_field<::memoria::sql::ir::jsonpath::Expr>(idl_map_, 1, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::Chain::items() const noexcept -> ::logos::idl::Seq<::memoria::sql::ir::jsonpath::Accessor> {
-    return ::logos::idl::Wire<::logos::idl::Seq<::memoria::sql::ir::jsonpath::Accessor>>::read(idl_map_.get(5), idl_map_.holder());
+    return ::logos::idl::Wire<::logos::idl::Seq<::memoria::sql::ir::jsonpath::Accessor>>::read(idl_map_.at(5), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Chain::Ref::items() const noexcept -> ::logos::idl::WireRef<::logos::idl::Seq<::memoria::sql::ir::jsonpath::Accessor>>::type {
-    return ::logos::idl::WireRef<::logos::idl::Seq<::memoria::sql::ir::jsonpath::Accessor>>::read(idl_map_.get(5), idl_map_.holder());
+    return ::logos::idl::WireRef<::logos::idl::Seq<::memoria::sql::ir::jsonpath::Accessor>>::read(idl_map_.at(5), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Chain::set_items(const ::logos::idl::Seq<::memoria::sql::ir::jsonpath::Accessor>& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<::logos::idl::Seq<::memoria::sql::ir::jsonpath::Accessor>>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(5); return {}; }
-    return idl_map_.put(5, a);
+    return ::logos::idl::set_field<::logos::idl::Seq<::memoria::sql::ir::jsonpath::Accessor>>(idl_map_, 5, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::Chain::span() const noexcept -> int64_t {
-    return ::logos::idl::Wire<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::Wire<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Chain::Ref::span() const noexcept -> ::logos::idl::WireRef<int64_t>::type {
-    return ::logos::idl::WireRef<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::WireRef<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Chain::set_span(const int64_t& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<int64_t>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(51); return {}; }
-    return idl_map_.put(51, a);
+    return ::logos::idl::set_field<int64_t>(idl_map_, 51, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::Key::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::jsonpath::Key> {
     LOGOS_TRY(auto m, doc.make_tiny_map_view(2));
@@ -1999,26 +1951,22 @@ inline auto ::memoria::sql::ir::jsonpath::Key::Ref::view(const ::logos::writ::Ob
     return ::memoria::sql::ir::jsonpath::Key::Ref{m};
 }
 inline auto ::memoria::sql::ir::jsonpath::Key::value() const noexcept -> std::string_view {
-    return ::logos::idl::Wire<std::string_view>::read(idl_map_.get(1), idl_map_.holder());
+    return ::logos::idl::Wire<std::string_view>::read(idl_map_.at(1), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Key::Ref::value() const noexcept -> ::logos::idl::WireRef<std::string_view>::type {
-    return ::logos::idl::WireRef<std::string_view>::read(idl_map_.get(1), idl_map_.holder());
+    return ::logos::idl::WireRef<std::string_view>::read(idl_map_.at(1), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Key::set_value(const std::string_view& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<std::string_view>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(1); return {}; }
-    return idl_map_.put(1, a);
+    return ::logos::idl::set_field<std::string_view>(idl_map_, 1, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::Key::span() const noexcept -> int64_t {
-    return ::logos::idl::Wire<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::Wire<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Key::Ref::span() const noexcept -> ::logos::idl::WireRef<int64_t>::type {
-    return ::logos::idl::WireRef<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::WireRef<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Key::set_span(const int64_t& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<int64_t>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(51); return {}; }
-    return idl_map_.put(51, a);
+    return ::logos::idl::set_field<int64_t>(idl_map_, 51, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::AnyKey::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::jsonpath::AnyKey> {
     LOGOS_TRY(auto m, doc.make_tiny_map_view(1));
@@ -2039,15 +1987,13 @@ inline auto ::memoria::sql::ir::jsonpath::AnyKey::Ref::view(const ::logos::writ:
     return ::memoria::sql::ir::jsonpath::AnyKey::Ref{m};
 }
 inline auto ::memoria::sql::ir::jsonpath::AnyKey::span() const noexcept -> int64_t {
-    return ::logos::idl::Wire<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::Wire<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::AnyKey::Ref::span() const noexcept -> ::logos::idl::WireRef<int64_t>::type {
-    return ::logos::idl::WireRef<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::WireRef<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::AnyKey::set_span(const int64_t& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<int64_t>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(51); return {}; }
-    return idl_map_.put(51, a);
+    return ::logos::idl::set_field<int64_t>(idl_map_, 51, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::AnyArray::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::jsonpath::AnyArray> {
     LOGOS_TRY(auto m, doc.make_tiny_map_view(1));
@@ -2068,15 +2014,13 @@ inline auto ::memoria::sql::ir::jsonpath::AnyArray::Ref::view(const ::logos::wri
     return ::memoria::sql::ir::jsonpath::AnyArray::Ref{m};
 }
 inline auto ::memoria::sql::ir::jsonpath::AnyArray::span() const noexcept -> int64_t {
-    return ::logos::idl::Wire<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::Wire<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::AnyArray::Ref::span() const noexcept -> ::logos::idl::WireRef<int64_t>::type {
-    return ::logos::idl::WireRef<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::WireRef<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::AnyArray::set_span(const int64_t& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<int64_t>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(51); return {}; }
-    return idl_map_.put(51, a);
+    return ::logos::idl::set_field<int64_t>(idl_map_, 51, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::Any::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::jsonpath::Any> {
     LOGOS_TRY(auto m, doc.make_tiny_map_view(3));
@@ -2097,37 +2041,31 @@ inline auto ::memoria::sql::ir::jsonpath::Any::Ref::view(const ::logos::writ::Ob
     return ::memoria::sql::ir::jsonpath::Any::Ref{m};
 }
 inline auto ::memoria::sql::ir::jsonpath::Any::lhs() const noexcept -> std::optional<std::string_view> {
-    return ::logos::idl::Wire<std::optional<std::string_view>>::read(idl_map_.get(3), idl_map_.holder());
+    return ::logos::idl::Wire<std::optional<std::string_view>>::read(idl_map_.at(3), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Any::Ref::lhs() const noexcept -> ::logos::idl::WireRef<std::optional<std::string_view>>::type {
-    return ::logos::idl::WireRef<std::optional<std::string_view>>::read(idl_map_.get(3), idl_map_.holder());
+    return ::logos::idl::WireRef<std::optional<std::string_view>>::read(idl_map_.at(3), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Any::set_lhs(const std::optional<std::string_view>& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<std::optional<std::string_view>>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(3); return {}; }
-    return idl_map_.put(3, a);
+    return ::logos::idl::set_field<std::optional<std::string_view>>(idl_map_, 3, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::Any::rhs() const noexcept -> std::optional<std::string_view> {
-    return ::logos::idl::Wire<std::optional<std::string_view>>::read(idl_map_.get(4), idl_map_.holder());
+    return ::logos::idl::Wire<std::optional<std::string_view>>::read(idl_map_.at(4), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Any::Ref::rhs() const noexcept -> ::logos::idl::WireRef<std::optional<std::string_view>>::type {
-    return ::logos::idl::WireRef<std::optional<std::string_view>>::read(idl_map_.get(4), idl_map_.holder());
+    return ::logos::idl::WireRef<std::optional<std::string_view>>::read(idl_map_.at(4), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Any::set_rhs(const std::optional<std::string_view>& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<std::optional<std::string_view>>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(4); return {}; }
-    return idl_map_.put(4, a);
+    return ::logos::idl::set_field<std::optional<std::string_view>>(idl_map_, 4, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::Any::span() const noexcept -> int64_t {
-    return ::logos::idl::Wire<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::Wire<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Any::Ref::span() const noexcept -> ::logos::idl::WireRef<int64_t>::type {
-    return ::logos::idl::WireRef<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::WireRef<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Any::set_span(const int64_t& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<int64_t>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(51); return {}; }
-    return idl_map_.put(51, a);
+    return ::logos::idl::set_field<int64_t>(idl_map_, 51, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::IndexArray::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::jsonpath::IndexArray> {
     LOGOS_TRY(auto m, doc.make_tiny_map_view(2));
@@ -2148,26 +2086,22 @@ inline auto ::memoria::sql::ir::jsonpath::IndexArray::Ref::view(const ::logos::w
     return ::memoria::sql::ir::jsonpath::IndexArray::Ref{m};
 }
 inline auto ::memoria::sql::ir::jsonpath::IndexArray::items() const noexcept -> ::logos::idl::Seq<::memoria::sql::ir::jsonpath::Subscript> {
-    return ::logos::idl::Wire<::logos::idl::Seq<::memoria::sql::ir::jsonpath::Subscript>>::read(idl_map_.get(5), idl_map_.holder());
+    return ::logos::idl::Wire<::logos::idl::Seq<::memoria::sql::ir::jsonpath::Subscript>>::read(idl_map_.at(5), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::IndexArray::Ref::items() const noexcept -> ::logos::idl::WireRef<::logos::idl::Seq<::memoria::sql::ir::jsonpath::Subscript>>::type {
-    return ::logos::idl::WireRef<::logos::idl::Seq<::memoria::sql::ir::jsonpath::Subscript>>::read(idl_map_.get(5), idl_map_.holder());
+    return ::logos::idl::WireRef<::logos::idl::Seq<::memoria::sql::ir::jsonpath::Subscript>>::read(idl_map_.at(5), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::IndexArray::set_items(const ::logos::idl::Seq<::memoria::sql::ir::jsonpath::Subscript>& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<::logos::idl::Seq<::memoria::sql::ir::jsonpath::Subscript>>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(5); return {}; }
-    return idl_map_.put(5, a);
+    return ::logos::idl::set_field<::logos::idl::Seq<::memoria::sql::ir::jsonpath::Subscript>>(idl_map_, 5, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::IndexArray::span() const noexcept -> int64_t {
-    return ::logos::idl::Wire<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::Wire<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::IndexArray::Ref::span() const noexcept -> ::logos::idl::WireRef<int64_t>::type {
-    return ::logos::idl::WireRef<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::WireRef<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::IndexArray::set_span(const int64_t& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<int64_t>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(51); return {}; }
-    return idl_map_.put(51, a);
+    return ::logos::idl::set_field<int64_t>(idl_map_, 51, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::Subscript::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::jsonpath::Subscript> {
     LOGOS_TRY(auto m, doc.make_tiny_map_view(3));
@@ -2188,37 +2122,31 @@ inline auto ::memoria::sql::ir::jsonpath::Subscript::Ref::view(const ::logos::wr
     return ::memoria::sql::ir::jsonpath::Subscript::Ref{m};
 }
 inline auto ::memoria::sql::ir::jsonpath::Subscript::lhs() const noexcept -> ::memoria::sql::ir::jsonpath::Expr {
-    return ::logos::idl::Wire<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.get(3), idl_map_.holder());
+    return ::logos::idl::Wire<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.at(3), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Subscript::Ref::lhs() const noexcept -> ::logos::idl::WireRef<::memoria::sql::ir::jsonpath::Expr>::type {
-    return ::logos::idl::WireRef<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.get(3), idl_map_.holder());
+    return ::logos::idl::WireRef<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.at(3), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Subscript::set_lhs(const ::memoria::sql::ir::jsonpath::Expr& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<::memoria::sql::ir::jsonpath::Expr>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(3); return {}; }
-    return idl_map_.put(3, a);
+    return ::logos::idl::set_field<::memoria::sql::ir::jsonpath::Expr>(idl_map_, 3, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::Subscript::rhs() const noexcept -> std::optional<::memoria::sql::ir::jsonpath::Expr> {
-    return ::logos::idl::Wire<std::optional<::memoria::sql::ir::jsonpath::Expr>>::read(idl_map_.get(4), idl_map_.holder());
+    return ::logos::idl::Wire<std::optional<::memoria::sql::ir::jsonpath::Expr>>::read(idl_map_.at(4), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Subscript::Ref::rhs() const noexcept -> ::logos::idl::WireRef<std::optional<::memoria::sql::ir::jsonpath::Expr>>::type {
-    return ::logos::idl::WireRef<std::optional<::memoria::sql::ir::jsonpath::Expr>>::read(idl_map_.get(4), idl_map_.holder());
+    return ::logos::idl::WireRef<std::optional<::memoria::sql::ir::jsonpath::Expr>>::read(idl_map_.at(4), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Subscript::set_rhs(const std::optional<::memoria::sql::ir::jsonpath::Expr>& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<std::optional<::memoria::sql::ir::jsonpath::Expr>>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(4); return {}; }
-    return idl_map_.put(4, a);
+    return ::logos::idl::set_field<std::optional<::memoria::sql::ir::jsonpath::Expr>>(idl_map_, 4, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::Subscript::span() const noexcept -> int64_t {
-    return ::logos::idl::Wire<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::Wire<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Subscript::Ref::span() const noexcept -> ::logos::idl::WireRef<int64_t>::type {
-    return ::logos::idl::WireRef<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::WireRef<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Subscript::set_span(const int64_t& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<int64_t>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(51); return {}; }
-    return idl_map_.put(51, a);
+    return ::logos::idl::set_field<int64_t>(idl_map_, 51, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::Method::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::jsonpath::Method> {
     LOGOS_TRY(auto m, doc.make_tiny_map_view(6));
@@ -2239,70 +2167,58 @@ inline auto ::memoria::sql::ir::jsonpath::Method::Ref::view(const ::logos::writ:
     return ::memoria::sql::ir::jsonpath::Method::Ref{m};
 }
 inline auto ::memoria::sql::ir::jsonpath::Method::value() const noexcept -> std::optional<::memoria::sql::ir::jsonpath::Expr> {
-    return ::logos::idl::Wire<std::optional<::memoria::sql::ir::jsonpath::Expr>>::read(idl_map_.get(1), idl_map_.holder());
+    return ::logos::idl::Wire<std::optional<::memoria::sql::ir::jsonpath::Expr>>::read(idl_map_.at(1), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Method::Ref::value() const noexcept -> ::logos::idl::WireRef<std::optional<::memoria::sql::ir::jsonpath::Expr>>::type {
-    return ::logos::idl::WireRef<std::optional<::memoria::sql::ir::jsonpath::Expr>>::read(idl_map_.get(1), idl_map_.holder());
+    return ::logos::idl::WireRef<std::optional<::memoria::sql::ir::jsonpath::Expr>>::read(idl_map_.at(1), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Method::set_value(const std::optional<::memoria::sql::ir::jsonpath::Expr>& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<std::optional<::memoria::sql::ir::jsonpath::Expr>>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(1); return {}; }
-    return idl_map_.put(1, a);
+    return ::logos::idl::set_field<std::optional<::memoria::sql::ir::jsonpath::Expr>>(idl_map_, 1, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::Method::op() const noexcept -> std::string_view {
-    return ::logos::idl::Wire<std::string_view>::read(idl_map_.get(2), idl_map_.holder());
+    return ::logos::idl::Wire<std::string_view>::read(idl_map_.at(2), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Method::Ref::op() const noexcept -> ::logos::idl::WireRef<std::string_view>::type {
-    return ::logos::idl::WireRef<std::string_view>::read(idl_map_.get(2), idl_map_.holder());
+    return ::logos::idl::WireRef<std::string_view>::read(idl_map_.at(2), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Method::set_op(const std::string_view& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<std::string_view>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(2); return {}; }
-    return idl_map_.put(2, a);
+    return ::logos::idl::set_field<std::string_view>(idl_map_, 2, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::Method::lhs() const noexcept -> std::optional<::memoria::sql::ir::jsonpath::Expr> {
-    return ::logos::idl::Wire<std::optional<::memoria::sql::ir::jsonpath::Expr>>::read(idl_map_.get(3), idl_map_.holder());
+    return ::logos::idl::Wire<std::optional<::memoria::sql::ir::jsonpath::Expr>>::read(idl_map_.at(3), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Method::Ref::lhs() const noexcept -> ::logos::idl::WireRef<std::optional<::memoria::sql::ir::jsonpath::Expr>>::type {
-    return ::logos::idl::WireRef<std::optional<::memoria::sql::ir::jsonpath::Expr>>::read(idl_map_.get(3), idl_map_.holder());
+    return ::logos::idl::WireRef<std::optional<::memoria::sql::ir::jsonpath::Expr>>::read(idl_map_.at(3), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Method::set_lhs(const std::optional<::memoria::sql::ir::jsonpath::Expr>& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<std::optional<::memoria::sql::ir::jsonpath::Expr>>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(3); return {}; }
-    return idl_map_.put(3, a);
+    return ::logos::idl::set_field<std::optional<::memoria::sql::ir::jsonpath::Expr>>(idl_map_, 3, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::Method::rhs() const noexcept -> std::optional<::memoria::sql::ir::jsonpath::Expr> {
-    return ::logos::idl::Wire<std::optional<::memoria::sql::ir::jsonpath::Expr>>::read(idl_map_.get(4), idl_map_.holder());
+    return ::logos::idl::Wire<std::optional<::memoria::sql::ir::jsonpath::Expr>>::read(idl_map_.at(4), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Method::Ref::rhs() const noexcept -> ::logos::idl::WireRef<std::optional<::memoria::sql::ir::jsonpath::Expr>>::type {
-    return ::logos::idl::WireRef<std::optional<::memoria::sql::ir::jsonpath::Expr>>::read(idl_map_.get(4), idl_map_.holder());
+    return ::logos::idl::WireRef<std::optional<::memoria::sql::ir::jsonpath::Expr>>::read(idl_map_.at(4), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Method::set_rhs(const std::optional<::memoria::sql::ir::jsonpath::Expr>& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<std::optional<::memoria::sql::ir::jsonpath::Expr>>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(4); return {}; }
-    return idl_map_.put(4, a);
+    return ::logos::idl::set_field<std::optional<::memoria::sql::ir::jsonpath::Expr>>(idl_map_, 4, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::Method::items() const noexcept -> std::optional<::logos::idl::Seq<::memoria::sql::ir::jsonpath::Num>> {
-    return ::logos::idl::Wire<std::optional<::logos::idl::Seq<::memoria::sql::ir::jsonpath::Num>>>::read(idl_map_.get(5), idl_map_.holder());
+    return ::logos::idl::Wire<std::optional<::logos::idl::Seq<::memoria::sql::ir::jsonpath::Num>>>::read(idl_map_.at(5), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Method::Ref::items() const noexcept -> ::logos::idl::WireRef<std::optional<::logos::idl::Seq<::memoria::sql::ir::jsonpath::Num>>>::type {
-    return ::logos::idl::WireRef<std::optional<::logos::idl::Seq<::memoria::sql::ir::jsonpath::Num>>>::read(idl_map_.get(5), idl_map_.holder());
+    return ::logos::idl::WireRef<std::optional<::logos::idl::Seq<::memoria::sql::ir::jsonpath::Num>>>::read(idl_map_.at(5), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Method::set_items(const std::optional<::logos::idl::Seq<::memoria::sql::ir::jsonpath::Num>>& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<std::optional<::logos::idl::Seq<::memoria::sql::ir::jsonpath::Num>>>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(5); return {}; }
-    return idl_map_.put(5, a);
+    return ::logos::idl::set_field<std::optional<::logos::idl::Seq<::memoria::sql::ir::jsonpath::Num>>>(idl_map_, 5, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::Method::span() const noexcept -> int64_t {
-    return ::logos::idl::Wire<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::Wire<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Method::Ref::span() const noexcept -> ::logos::idl::WireRef<int64_t>::type {
-    return ::logos::idl::WireRef<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::WireRef<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Method::set_span(const int64_t& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<int64_t>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(51); return {}; }
-    return idl_map_.put(51, a);
+    return ::logos::idl::set_field<int64_t>(idl_map_, 51, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::Num::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::jsonpath::Num> {
     LOGOS_TRY(auto m, doc.make_tiny_map_view(3));
@@ -2323,37 +2239,31 @@ inline auto ::memoria::sql::ir::jsonpath::Num::Ref::view(const ::logos::writ::Ob
     return ::memoria::sql::ir::jsonpath::Num::Ref{m};
 }
 inline auto ::memoria::sql::ir::jsonpath::Num::value() const noexcept -> std::string_view {
-    return ::logos::idl::Wire<std::string_view>::read(idl_map_.get(1), idl_map_.holder());
+    return ::logos::idl::Wire<std::string_view>::read(idl_map_.at(1), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Num::Ref::value() const noexcept -> ::logos::idl::WireRef<std::string_view>::type {
-    return ::logos::idl::WireRef<std::string_view>::read(idl_map_.get(1), idl_map_.holder());
+    return ::logos::idl::WireRef<std::string_view>::read(idl_map_.at(1), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Num::set_value(const std::string_view& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<std::string_view>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(1); return {}; }
-    return idl_map_.put(1, a);
+    return ::logos::idl::set_field<std::string_view>(idl_map_, 1, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::Num::op() const noexcept -> std::optional<std::string_view> {
-    return ::logos::idl::Wire<std::optional<std::string_view>>::read(idl_map_.get(2), idl_map_.holder());
+    return ::logos::idl::Wire<std::optional<std::string_view>>::read(idl_map_.at(2), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Num::Ref::op() const noexcept -> ::logos::idl::WireRef<std::optional<std::string_view>>::type {
-    return ::logos::idl::WireRef<std::optional<std::string_view>>::read(idl_map_.get(2), idl_map_.holder());
+    return ::logos::idl::WireRef<std::optional<std::string_view>>::read(idl_map_.at(2), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Num::set_op(const std::optional<std::string_view>& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<std::optional<std::string_view>>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(2); return {}; }
-    return idl_map_.put(2, a);
+    return ::logos::idl::set_field<std::optional<std::string_view>>(idl_map_, 2, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::Num::span() const noexcept -> int64_t {
-    return ::logos::idl::Wire<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::Wire<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Num::Ref::span() const noexcept -> ::logos::idl::WireRef<int64_t>::type {
-    return ::logos::idl::WireRef<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::WireRef<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Num::set_span(const int64_t& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<int64_t>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(51); return {}; }
-    return idl_map_.put(51, a);
+    return ::logos::idl::set_field<int64_t>(idl_map_, 51, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::Filter::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::jsonpath::Filter> {
     LOGOS_TRY(auto m, doc.make_tiny_map_view(2));
@@ -2374,26 +2284,22 @@ inline auto ::memoria::sql::ir::jsonpath::Filter::Ref::view(const ::logos::writ:
     return ::memoria::sql::ir::jsonpath::Filter::Ref{m};
 }
 inline auto ::memoria::sql::ir::jsonpath::Filter::value() const noexcept -> ::memoria::sql::ir::jsonpath::Expr {
-    return ::logos::idl::Wire<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.get(1), idl_map_.holder());
+    return ::logos::idl::Wire<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.at(1), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Filter::Ref::value() const noexcept -> ::logos::idl::WireRef<::memoria::sql::ir::jsonpath::Expr>::type {
-    return ::logos::idl::WireRef<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.get(1), idl_map_.holder());
+    return ::logos::idl::WireRef<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.at(1), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Filter::set_value(const ::memoria::sql::ir::jsonpath::Expr& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<::memoria::sql::ir::jsonpath::Expr>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(1); return {}; }
-    return idl_map_.put(1, a);
+    return ::logos::idl::set_field<::memoria::sql::ir::jsonpath::Expr>(idl_map_, 1, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::Filter::span() const noexcept -> int64_t {
-    return ::logos::idl::Wire<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::Wire<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Filter::Ref::span() const noexcept -> ::logos::idl::WireRef<int64_t>::type {
-    return ::logos::idl::WireRef<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::WireRef<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Filter::set_span(const int64_t& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<int64_t>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(51); return {}; }
-    return idl_map_.put(51, a);
+    return ::logos::idl::set_field<int64_t>(idl_map_, 51, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::Root::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::jsonpath::Root> {
     LOGOS_TRY(auto m, doc.make_tiny_map_view(1));
@@ -2414,15 +2320,13 @@ inline auto ::memoria::sql::ir::jsonpath::Root::Ref::view(const ::logos::writ::O
     return ::memoria::sql::ir::jsonpath::Root::Ref{m};
 }
 inline auto ::memoria::sql::ir::jsonpath::Root::span() const noexcept -> int64_t {
-    return ::logos::idl::Wire<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::Wire<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Root::Ref::span() const noexcept -> ::logos::idl::WireRef<int64_t>::type {
-    return ::logos::idl::WireRef<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::WireRef<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Root::set_span(const int64_t& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<int64_t>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(51); return {}; }
-    return idl_map_.put(51, a);
+    return ::logos::idl::set_field<int64_t>(idl_map_, 51, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::Current::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::jsonpath::Current> {
     LOGOS_TRY(auto m, doc.make_tiny_map_view(1));
@@ -2443,15 +2347,13 @@ inline auto ::memoria::sql::ir::jsonpath::Current::Ref::view(const ::logos::writ
     return ::memoria::sql::ir::jsonpath::Current::Ref{m};
 }
 inline auto ::memoria::sql::ir::jsonpath::Current::span() const noexcept -> int64_t {
-    return ::logos::idl::Wire<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::Wire<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Current::Ref::span() const noexcept -> ::logos::idl::WireRef<int64_t>::type {
-    return ::logos::idl::WireRef<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::WireRef<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Current::set_span(const int64_t& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<int64_t>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(51); return {}; }
-    return idl_map_.put(51, a);
+    return ::logos::idl::set_field<int64_t>(idl_map_, 51, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::Last::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::jsonpath::Last> {
     LOGOS_TRY(auto m, doc.make_tiny_map_view(1));
@@ -2472,15 +2374,13 @@ inline auto ::memoria::sql::ir::jsonpath::Last::Ref::view(const ::logos::writ::O
     return ::memoria::sql::ir::jsonpath::Last::Ref{m};
 }
 inline auto ::memoria::sql::ir::jsonpath::Last::span() const noexcept -> int64_t {
-    return ::logos::idl::Wire<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::Wire<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Last::Ref::span() const noexcept -> ::logos::idl::WireRef<int64_t>::type {
-    return ::logos::idl::WireRef<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::WireRef<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Last::set_span(const int64_t& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<int64_t>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(51); return {}; }
-    return idl_map_.put(51, a);
+    return ::logos::idl::set_field<int64_t>(idl_map_, 51, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::Str::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::jsonpath::Str> {
     LOGOS_TRY(auto m, doc.make_tiny_map_view(2));
@@ -2501,26 +2401,22 @@ inline auto ::memoria::sql::ir::jsonpath::Str::Ref::view(const ::logos::writ::Ob
     return ::memoria::sql::ir::jsonpath::Str::Ref{m};
 }
 inline auto ::memoria::sql::ir::jsonpath::Str::value() const noexcept -> std::string_view {
-    return ::logos::idl::Wire<std::string_view>::read(idl_map_.get(1), idl_map_.holder());
+    return ::logos::idl::Wire<std::string_view>::read(idl_map_.at(1), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Str::Ref::value() const noexcept -> ::logos::idl::WireRef<std::string_view>::type {
-    return ::logos::idl::WireRef<std::string_view>::read(idl_map_.get(1), idl_map_.holder());
+    return ::logos::idl::WireRef<std::string_view>::read(idl_map_.at(1), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Str::set_value(const std::string_view& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<std::string_view>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(1); return {}; }
-    return idl_map_.put(1, a);
+    return ::logos::idl::set_field<std::string_view>(idl_map_, 1, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::Str::span() const noexcept -> int64_t {
-    return ::logos::idl::Wire<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::Wire<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Str::Ref::span() const noexcept -> ::logos::idl::WireRef<int64_t>::type {
-    return ::logos::idl::WireRef<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::WireRef<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Str::set_span(const int64_t& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<int64_t>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(51); return {}; }
-    return idl_map_.put(51, a);
+    return ::logos::idl::set_field<int64_t>(idl_map_, 51, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::NullLit::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::jsonpath::NullLit> {
     LOGOS_TRY(auto m, doc.make_tiny_map_view(1));
@@ -2541,15 +2437,13 @@ inline auto ::memoria::sql::ir::jsonpath::NullLit::Ref::view(const ::logos::writ
     return ::memoria::sql::ir::jsonpath::NullLit::Ref{m};
 }
 inline auto ::memoria::sql::ir::jsonpath::NullLit::span() const noexcept -> int64_t {
-    return ::logos::idl::Wire<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::Wire<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::NullLit::Ref::span() const noexcept -> ::logos::idl::WireRef<int64_t>::type {
-    return ::logos::idl::WireRef<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::WireRef<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::NullLit::set_span(const int64_t& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<int64_t>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(51); return {}; }
-    return idl_map_.put(51, a);
+    return ::logos::idl::set_field<int64_t>(idl_map_, 51, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::TrueLit::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::jsonpath::TrueLit> {
     LOGOS_TRY(auto m, doc.make_tiny_map_view(1));
@@ -2570,15 +2464,13 @@ inline auto ::memoria::sql::ir::jsonpath::TrueLit::Ref::view(const ::logos::writ
     return ::memoria::sql::ir::jsonpath::TrueLit::Ref{m};
 }
 inline auto ::memoria::sql::ir::jsonpath::TrueLit::span() const noexcept -> int64_t {
-    return ::logos::idl::Wire<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::Wire<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::TrueLit::Ref::span() const noexcept -> ::logos::idl::WireRef<int64_t>::type {
-    return ::logos::idl::WireRef<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::WireRef<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::TrueLit::set_span(const int64_t& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<int64_t>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(51); return {}; }
-    return idl_map_.put(51, a);
+    return ::logos::idl::set_field<int64_t>(idl_map_, 51, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::FalseLit::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::jsonpath::FalseLit> {
     LOGOS_TRY(auto m, doc.make_tiny_map_view(1));
@@ -2599,15 +2491,13 @@ inline auto ::memoria::sql::ir::jsonpath::FalseLit::Ref::view(const ::logos::wri
     return ::memoria::sql::ir::jsonpath::FalseLit::Ref{m};
 }
 inline auto ::memoria::sql::ir::jsonpath::FalseLit::span() const noexcept -> int64_t {
-    return ::logos::idl::Wire<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::Wire<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::FalseLit::Ref::span() const noexcept -> ::logos::idl::WireRef<int64_t>::type {
-    return ::logos::idl::WireRef<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::WireRef<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::FalseLit::set_span(const int64_t& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<int64_t>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(51); return {}; }
-    return idl_map_.put(51, a);
+    return ::logos::idl::set_field<int64_t>(idl_map_, 51, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::Var::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::jsonpath::Var> {
     LOGOS_TRY(auto m, doc.make_tiny_map_view(2));
@@ -2628,26 +2518,22 @@ inline auto ::memoria::sql::ir::jsonpath::Var::Ref::view(const ::logos::writ::Ob
     return ::memoria::sql::ir::jsonpath::Var::Ref{m};
 }
 inline auto ::memoria::sql::ir::jsonpath::Var::value() const noexcept -> std::string_view {
-    return ::logos::idl::Wire<std::string_view>::read(idl_map_.get(1), idl_map_.holder());
+    return ::logos::idl::Wire<std::string_view>::read(idl_map_.at(1), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Var::Ref::value() const noexcept -> ::logos::idl::WireRef<std::string_view>::type {
-    return ::logos::idl::WireRef<std::string_view>::read(idl_map_.get(1), idl_map_.holder());
+    return ::logos::idl::WireRef<std::string_view>::read(idl_map_.at(1), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Var::set_value(const std::string_view& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<std::string_view>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(1); return {}; }
-    return idl_map_.put(1, a);
+    return ::logos::idl::set_field<std::string_view>(idl_map_, 1, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::Var::span() const noexcept -> int64_t {
-    return ::logos::idl::Wire<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::Wire<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Var::Ref::span() const noexcept -> ::logos::idl::WireRef<int64_t>::type {
-    return ::logos::idl::WireRef<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::WireRef<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Var::set_span(const int64_t& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<int64_t>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(51); return {}; }
-    return idl_map_.put(51, a);
+    return ::logos::idl::set_field<int64_t>(idl_map_, 51, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::Paren::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::jsonpath::Paren> {
     LOGOS_TRY(auto m, doc.make_tiny_map_view(2));
@@ -2668,26 +2554,22 @@ inline auto ::memoria::sql::ir::jsonpath::Paren::Ref::view(const ::logos::writ::
     return ::memoria::sql::ir::jsonpath::Paren::Ref{m};
 }
 inline auto ::memoria::sql::ir::jsonpath::Paren::value() const noexcept -> ::memoria::sql::ir::jsonpath::Expr {
-    return ::logos::idl::Wire<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.get(1), idl_map_.holder());
+    return ::logos::idl::Wire<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.at(1), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Paren::Ref::value() const noexcept -> ::logos::idl::WireRef<::memoria::sql::ir::jsonpath::Expr>::type {
-    return ::logos::idl::WireRef<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.get(1), idl_map_.holder());
+    return ::logos::idl::WireRef<::memoria::sql::ir::jsonpath::Expr>::read(idl_map_.at(1), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Paren::set_value(const ::memoria::sql::ir::jsonpath::Expr& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<::memoria::sql::ir::jsonpath::Expr>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(1); return {}; }
-    return idl_map_.put(1, a);
+    return ::logos::idl::set_field<::memoria::sql::ir::jsonpath::Expr>(idl_map_, 1, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::Paren::span() const noexcept -> int64_t {
-    return ::logos::idl::Wire<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::Wire<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Paren::Ref::span() const noexcept -> ::logos::idl::WireRef<int64_t>::type {
-    return ::logos::idl::WireRef<int64_t>::read(idl_map_.get(51), idl_map_.holder());
+    return ::logos::idl::WireRef<int64_t>::read(idl_map_.at(51), idl_map_.holder());
 }
 inline auto ::memoria::sql::ir::jsonpath::Paren::set_span(const int64_t& v) noexcept -> ::logos::expected<void> {
-    LOGOS_TRY(auto a, ::logos::idl::Wire<int64_t>::make(idl_map_.holder(), v));
-    if (a.is_null()) { idl_map_.remove(51); return {}; }
-    return idl_map_.put(51, a);
+    return ::logos::idl::set_field<int64_t>(idl_map_, 51, v);
 }
 inline auto ::memoria::sql::ir::jsonpath::Expr::kind() const noexcept -> std::optional<Kind> {
     switch (idl_v_.index()) {

@@ -14,11 +14,11 @@
 
 # Writ/C++ from Logos (ADR 0063 C2), included by the top level and by mbt.
 # Memoria builds with every Logos from MEMORIA_LOGOS_WRIT_VERSION on, not with
-# one version only: 0.198.0 is the first with logos-idl's sums
-# (logos/idl/runtime.hpp: a `schema enum`'s variant and its exhaustive
-# `visit`), which the SQL engine's IR readers use (dsl-engine/sql/lib/ir,
-# docs/sql-ir-design.md I6; 0.177.0, the minimum before, has no sums: raised
-# 2026-12-22, the full suite passes with 0.198.0). A newer Logos feature is
+# one version only: 0.199.0 is the first whose generated views set fields through
+# logos::idl::set_field (logos/idl/runtime.hpp) and read a tiny map by slot, which
+# the SQL engine's IR views in the tree use (dsl-engine/sql/lib/ir,
+# docs/sql-ir-design.md I6; 0.198.0, the minimum before, has neither: raised
+# 2026-12-25). A newer Logos feature is
 # used behind a probe (a feature macro, e.g. LOGOS_WRIT_BORROWED_READ_ONLY in
 # writ_documents.hpp, or a requires-expression); the minimum is raised only
 # when Memoria cannot do without one. scripts/check-logos-minimum.sh builds
@@ -31,7 +31,7 @@
 # build directory (LogosWritConfig.cmake at its root) or an installed version
 # tree (lib/cmake/LogosWrit).
 
-set(MEMORIA_LOGOS_WRIT_VERSION 0.198.0)
+set(MEMORIA_LOGOS_WRIT_VERSION 0.199.0)
 
 find_package(LogosWrit CONFIG QUIET)
 if(NOT LogosWrit_FOUND)
