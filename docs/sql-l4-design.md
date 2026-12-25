@@ -1,6 +1,6 @@
 # L4: the logical algebra between the binder and the engines (M5)
 
-Status: draft 2026-12-24, decided under the standing instruction; Q1, Q2 decided by the user the same day. P0 measured, P1, P2 and P3 built the same day; P4 measured over budget (+35% or more) and waiting; P6 built the same day. Stage M5 of
+Status: draft 2026-12-24, decided under the standing instruction; Q1, Q2 decided by the user the same day. P0 measured, P1, P2 and P3 built the same day; P4 measured over budget (+35% or more) and waiting (2026-12-25: with P5 and a fixed-layout Writ record, an estimated +2-3%); P6 built the same day. Stage M5 of
 [sql-architecture-design.md](sql-architecture-design.md): "L4 between the binder and the row
 engine. Planning moves out of the binder into `sql-core`; the row engine plans L4 into its
 `Plan`. Datalog's front end lowers to the same L4." Exit: SQL and Datalog meet at L4; the binder
@@ -380,9 +380,53 @@ Logos's answer (2026-12-24, measured on a node of L4's shape, 40 nodes a documen
   a field, 50–100× cheaper. It is a new Writ kind on both producers: an ADR and about a week
   of Logos's work, on Logos's user's approval.
 
-So option 1 means the fixed layout. With it, writing L4 is nearly free and P4's cost is
-lowering's second allocation of the plan. That is the case for building P4's planner on L4
-nodes in place of `Plan` (M6), which the user decides with option 1.
+So option 1 means the fixed layout. With it, writing L4 is nearly free and what is left is
+lowering, a second allocation of the plan until P5 removes the first.
+
+### What P4 and P5 cost together (2026-12-25)
+
+The +35% above is the price of P4 alone, while the binder still builds `Plan` and `BExpr`.
+P5 ends that, so the budget is judged at P5's end. A temporary patch (reverted) measured
+the parts, in one binary: `lift`; `lower` once more; and a deep copy of the plan (allocated,
+filled, freed), which stands for the construction the binder no longer does after P5. The
+Writ share comes from `perf record` (calls into `logos::` and the generated views).
+
+The machine moved to Ubuntu 26.04 (glibc 2.43) that day and the probes have a new base:
+43.02 / 115.29 / 476.46 / 812.41 / 69.23 / 203.59 M (insert, point, join3, ddl, update, view),
+Datalog 346.59 / 418.14 / 120.08 / 274.82 M (tc_chain, tc_random, tc_symbols, emp). Numbers
+before 2026-12-25 do not compare with later ones.
+
+| part, % of a prepare | point | join3 | view |
+|---|---|---|---|
+| `lift` and `lower`, as measured on 2026-12-24 | +41.9 | +31.0 | +49.9 |
+| Writ writes, within `lift` | 11.2 | 8.3 | 13.9 |
+| `lower` | 15.3 | 11.5 | 18.9 |
+| of it Writ reads | 3.1 | 2.5 | 3.7 |
+| the plan built once (the deep copy) | 9.6 | 7.5 | 13.4 |
+
+The estimate at P5's end is writes + `lower` − the plan built once:
+
+| Writ | point | join3 | view |
+|---|---|---|---|
+| as it is | +17% | +12% | +19% |
+| Logos's small fixes (writes and reads 2.5× cheaper) | +8% | +6% | +9% |
+| fixed layout (50× cheaper) | +3% | +2% | +2% |
+
+- **Only the fixed layout fits L7's 5%**, and only when P4 and P5 are measured as one step.
+  P4 alone stays over: the binder still builds `BExpr`, which is then converted to L4 and
+  back.
+- It is an estimate, not a bound. The deep copy leaves out what the binder builds and drops
+  on its way (in P5's favour), and what a binder on L4 scalars must keep beside them (type
+  and collation analysis, `BExpr::coll_*`, `key`: against it).
+- The first part of P4 (FROM and WHERE) with its scalars checks the estimate before the rest
+  is written.
+
+What is asked of Logos: an opt-in fixed layout for a `pub schema`, the same generated C++
+API (`make`, `set_x`, `Ref`, `visit`, `id()`), so that `l4.logos` changes by an attribute and
+its users do not change. Needed: optional scalars, `&str`, `WSeq` of integers, bytes and
+refs, `WRef` to a schema or a `schema enum`, shared nodes (a DAG). L4 documents are not
+stored, so neither compatibility with documents written before nor evolution of a node's
+fields is needed.
 
 ## 4. P0, measured (2026-12-24)
 
