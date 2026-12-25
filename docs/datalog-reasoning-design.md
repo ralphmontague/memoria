@@ -73,11 +73,11 @@ One shape, the JIT off, a step's median:
 
 - **A step pays about 3,000 instructions for each rule there is.** As a table it pays 5 % more for a
   thousand times the rules: D2 alone gives L4 for one shape, before any new engine.
-- **It then pays about 2,300 for each shape there is.** So D2's index over shapes is needed as much as
-  shapes are: without it the varied sets are as slow as now.
+- **It then pays about 2,300 for each shape there is.** So D2's index over shapes is needed as
+  much as shapes are: without it the varied sets are as slow as now.
 - **Compiling a rule costs about 8 million instructions** in LLVM: 1,000 rules load in 1,452 ms with
-  the JIT and in 15 ms without, 100,000 in 143 s and in 1 s. Code belongs to a shape, and only to one
-  used much.
+  the JIT and in 15 ms without, 100,000 in 143 s and in 1 s. Code belongs to a shape, and only to
+  one used much.
 - **The text of a rule costs 70,000 instructions and 5 KB** to parse and keep: a million takes 13 s
   and 5.2 GB. A rule has to become a row as it is read, without its tree being kept.
 
@@ -493,9 +493,31 @@ that reflect on everything pay for everything.
 
 ### D14. The environment, and the move to Logos
 
-The same principles hold for Deem, Logos's Datalog, and this engine is to move to Logos later
-**(user)**. Deem's ADRs record intentions; its design will change too, and they are not a
-specification **(user)**. They were read for ideas, and these are in use here:
+Deem, Logos's Datalog, has the same operational model or one close to it, and another use
+**(user)**:
+
+| | Deem | This engine |
+|---|---|---|
+| what it is | a compiled DSL | a dynamic language in a DBMS: an interpreter and a JIT |
+| programs | small, known when compiled | millions of rules, changing as it runs |
+| data | what the program meets | large |
+| what matters most | the optimisation of the whole program, down to an FPGA's firmware | scale |
+
+So the model is shared: steps, phases, weights, what a reaction may see, the laws. The
+implementation is not, and neither engine is to become the other. This one moves to Logos later
+as an engine of its own **(user)**; its name comes later, some variation on Deem. What follows
+for it from its side of the table:
+- **The interpreter comes first**, and works on batches, so that its cost is paid once a batch. The
+  JIT is for shapes that are used much; K0 measured what compiling each rule costs. Nothing
+  waits for a compilation.
+- **No optimisation may need the whole program.** What Deem finds by looking at all of it, this
+  engine must find in the part a change touches, or leave.
+- **A meeting point, not planned**: a small part of a program that has stopped changing could be
+  compiled by Deem and stand in the graph as one node, on an FPGA too. The contract of a node (D11)
+  is enough for it.
+
+Deem's ADRs record intentions; its design will change too, and they are not a specification
+**(user)**. They were read for ideas, and these are in use here:
 
 | Deem's intention | Here |
 |---|---|
