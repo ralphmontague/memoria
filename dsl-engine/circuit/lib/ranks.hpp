@@ -1,0 +1,61 @@
+// Copyright 2026 Ralph Montague
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+#pragma once
+
+// The order of the relations (docs/datalog-program-design.md, section 2): a relation's rank is
+// above those of the relations its rules read. A new use changes the ranks between its two ends
+// only (Pearce and Kelly).
+
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <utility>
+#include <vector>
+
+namespace memoria::circuit {
+
+class Ranks {
+public:
+    // A relation more, its rank above all.
+    size_t add();
+    size_t size() const noexcept { return rank_.size(); }
+    size_t operator[](size_t relation) const noexcept { return rank_[relation]; }
+
+    // A rule of `head` more reads `read`. Where that closes a circle the ranks do not agree with
+    // the uses until as many are taken away as were added since.
+    void use(size_t head, size_t read);
+    void unuse(size_t head, size_t read);
+
+    // The circle the first such use closed: each relation reads the next, the last the first.
+    const std::optional<std::vector<size_t>>& circle() const noexcept { return circle_; }
+    void forget_circle() noexcept { circle_.reset(); }
+
+    // The relations whose ranks changed since the last call, with the ranks they had before.
+    std::vector<std::pair<size_t, size_t>> moved() { return std::exchange(moved_, {}); }
+    // The relations looked at, in all.
+    uint64_t looked_at() const noexcept { return looked_at_; }
+
+private:
+    std::vector<size_t> rank_;
+    std::vector<std::map<size_t, uint64_t>> reads_, read_by_;       // and how many times
+    std::vector<std::pair<size_t, size_t>> moved_;
+    std::optional<std::vector<size_t>> circle_;
+    uint64_t looked_at_{};
+
+    void place(size_t head, size_t read);
+};
+
+}

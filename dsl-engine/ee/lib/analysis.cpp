@@ -18,7 +18,9 @@
 #include <format>
 #include <functional>
 #include <map>
+#include <numeric>
 #include <set>
+#include <utility>
 
 namespace memoria::ee {
 
@@ -174,7 +176,11 @@ private:
             }
             a.rel_id = p_.find_rel(a.rel);
             if (a.rel_id < 0) {
-                error = err(a.loc, std::format("relation '{}' is not declared", a.rel));
+                std::string near;
+                for (const auto& n: near_names(p_, a.rel)) {
+                    near += std::format("{}'{}'", near.empty() ? "; did you mean " : " or ", n);
+                }
+                error = err(a.loc, std::format("relation '{}' is not declared{}{}", a.rel, near, near.empty() ? "" : "?"));
                 return;
             }
             const auto& d = p_.rels[size_t(a.rel_id)];
@@ -852,6 +858,43 @@ struct Edge {
     int rule;
 };
 
+}
+
+std::vector<std::string> near_names(const Program& program, std::string_view name)
+{
+    // Letters put in, left out, changed or swapped with the next: up to a third of them.
+    size_t best = std::max<size_t>(1, name.size() / 3);
+    std::vector<std::string> out;
+    for (const auto& r: program.rels) {
+        const std::string& to = r.name;
+        if (to == name || std::max(to.size(), name.size()) - std::min(to.size(), name.size()) > best) {
+            continue;
+        }
+        std::vector<size_t> two, one(to.size() + 1), now(to.size() + 1);
+        std::iota(one.begin(), one.end(), size_t{0});
+        for (size_t i = 1; i <= name.size(); i++) {
+            now[0] = i;
+            for (size_t j = 1; j <= to.size(); j++) {
+                now[j] = std::min({one[j] + 1, now[j - 1] + 1, one[j - 1] + (name[i - 1] != to[j - 1])});
+                if (i > 1 && j > 1 && name[i - 1] == to[j - 2] && name[i - 2] == to[j - 1]) {
+                    now[j] = std::min(now[j], two[j - 2] + 1);
+                }
+            }
+            two = std::exchange(one, now);
+        }
+        const size_t d = one[to.size()];
+        if (d > best || d >= std::max(name.size(), to.size())) {
+            continue;
+        }
+        if (d < best) {
+            out.clear();
+            best = d;
+        }
+        if (out.size() < 3) {
+            out.push_back(to);
+        }
+    }
+    return out;
 }
 
 bool is_functor(std::string_view name) noexcept

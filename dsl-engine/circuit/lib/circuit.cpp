@@ -15,6 +15,7 @@
 #include <memoria/circuit/circuit.hpp>
 
 #include "pattern.hpp"
+#include "ranks.hpp"
 #include "rows.hpp"
 
 #include <algorithm>
@@ -97,7 +98,7 @@ struct Circuit::Impl {
         std::vector<size_t> readings, keyless, absences;
         std::vector<size_t> asked_by;   // aggregates, whose groups they are
         std::optional<size_t> found_for, values_of;     // the aggregate whose rows, whose values they are
-        size_t rank{};
+        std::optional<size_t> id;       // among those of `outside`; none: made here, for an absence or an aggregate
         bool queued{}, reported{};
     };
 
@@ -156,7 +157,7 @@ struct Circuit::Impl {
     Impl(std::vector<Relation> relations, const Options& o): options(o), run(pool)
     {
         for (auto& r: relations) {
-            add_relation(std::move(r));
+            add_relation(std::move(r), outside.size());
         }
         // The empty token, where every rule begins.
         const Word root[1] = {0};
@@ -191,7 +192,8 @@ struct Circuit::Impl {
     size_t sweep_at{};                              // no sweep below so many symbols and records
     std::vector<std::string> names;
     std::vector<Rel> rels;
-    std::vector<std::map<size_t, uint64_t>> uses;   // for each relation: those its rules read, and how many times
+    std::vector<size_t> outside;                    // the relations that are not the circuit's own, by their ids
+    Ranks ranks;                                    // of the relations: their order in a step
     std::vector<Reading> readings;
     std::vector<std::unique_ptr<Pat>> patterns;
     std::unordered_map<std::string, size_t> pattern_of;
@@ -210,8 +212,8 @@ struct Circuit::Impl {
     std::optional<Arrangement> kids_;               // b, pattern
 
     std::set<std::pair<size_t, size_t>> queue;      // (rank, relation)
+    std::vector<size_t> circle;                     // the last rule's that was refused for one
     std::optional<size_t> done_rank;                // of the last turn: relations up to it are as they should be
-    bool ranks_old{};
     bool ok{true};
     std::vector<size_t> reported;
     StepStats stats;
@@ -505,14 +507,16 @@ struct Circuit::Impl {
         return s;
     }
 
-    size_t add_relation(Relation is)
+    size_t add_relation(Relation is, std::optional<size_t> id = {})
     {
         const size_t n = is.kinds.size();
         names.push_back(is.name);
-        rels.push_back(Rel{std::move(is), {}, table(n), Rows(pool, n), Rows(pool, n), {}, {}, {}, {}, {}, {}, rels.size(), false, false});
+        rels.push_back(Rel{std::move(is), {}, table(n), Rows(pool, n), Rows(pool, n), {}, {}, {}, {}, {}, {}, id, false, false});
         rels.back().orders.push_back(Order{range(0, n), table(n), {}});
-        uses.resize(rels.size());
-        return rels.size() - 1;
+        if (id) {
+            outside.push_back(rels.size() - 1);
+        }
+        return ranks.add();
     }
 
     // The relation an absence asks, and the rule that keeps it, changed as often as those that ask.
@@ -539,20 +543,21 @@ struct Circuit::Impl {
             head.pattern.columns.push_back({Column::key, i});
         }
         const PlanStep steps[] = {std::move(read), std::move(head)};
-        LOGOS_TRY_VOID(change_steps(steps, id, weight));
+        LOGOS_TRY(const RuleChange change, change_steps(steps, id, weight));
+        (void)change;
         return id;
     }
 
     // Counts that a relation's rules read another.
     void count_use(size_t relation, size_t read, int weight)
     {
-        auto& reads = uses[relation];
-        uint64_t& n = reads[read];
-        n = uint64_t(int64_t(n) + weight);
-        if (n == 0) {
-            reads.erase(read);
+        weight > 0 ? ranks.use(relation, read) : ranks.unuse(relation, read);
+        for (const auto& [r, was]: ranks.moved()) {
+            if (rels[r].queued) {
+                queue.erase({was, r});
+                queue.emplace(ranks[r], r);
+            }
         }
-        ranks_old = ranks_old || (weight > 0 && rels[read].rank >= rels[relation].rank);
     }
 
     size_t relation_of(const PlanStep& s, const Agg& a) const { return s.pattern.kind == Pattern::head ? a.asked : a.values; }
@@ -577,8 +582,8 @@ struct Circuit::Impl {
             const size_t columns = found.kinds.size(), k = add_relation(std::move(asked)), m = add_relation(std::move(found)),
                          v = add_relation(std::move(values));
             ee::Rule rule = a->rule;
-            rule.body[0].atom.rel_id = int(k);
-            rule.head.rel_id = int(m);
+            rule.body[0].atom.rel_id = own_id(k);
+            rule.head.rel_id = own_id(m);
             aggs.push_back(Agg{a, std::move(rule), k, m, v, table(a->adds() ? g + 1 : columns), Rows(pool, columns),
                                Rows(pool, g), {}, {}, {}, {}});
             rels[k].asked_by.push_back(id);
@@ -586,15 +591,40 @@ struct Circuit::Impl {
             rels[v].values_of = id;
         }
         const ee::Rule rule = aggs[id].rule;
-        LOGOS_TRY_VOID(change_rule(rule, weight));
+        LOGOS_TRY(const RuleChange change, apply(rule, weight));
+        (void)change;
         count_use(aggs[id].values, aggs[id].asked, weight);
         count_use(aggs[id].values, aggs[id].found, weight);
         return id;
     }
 
-    Expected<void> change_rule(const ee::Rule& rule, int weight)
+    // A rule that cannot be is taken back at once: its edges that come and go are none.
+    Expected<RuleChange> change_rule(const ee::Rule& rule, int weight)
     {
-        LOGOS_TRY(auto steps, plan(rule, symbols));
+        circle.clear();
+        LOGOS_TRY(const RuleChange change, apply(rule, weight));
+        if (!ranks.circle()) {
+            return change;
+        }
+        for (const size_t r: *ranks.circle()) {
+            if (rels[r].id) {
+                circle.push_back(*rels[r].id);
+            }
+        }
+        LOGOS_TRY(const RuleChange back, apply(rule, -weight));
+        (void)back;
+        ranks.forget_circle();
+        std::string text;
+        for (const size_t r: circle) {
+            text += names[outside[r]] + " <- ";
+        }
+        return make_error(ErrorCode::UNSUPPORTED, "{}:{}: a recursion, which the circuit does not have yet: {}{}", rule.loc.line,
+                          rule.loc.column, text, names[outside[circle.front()]]);
+    }
+
+    Expected<RuleChange> apply(const ee::Rule& rule, int weight)
+    {
+        LOGOS_TRY(auto steps, plan(rule, symbols, outside));
         for (auto& s: steps) {
             if (s.aggregate) {
                 const auto known = agg_of.find(s.aggregate->text);
@@ -619,7 +649,7 @@ struct Circuit::Impl {
                 s.pattern.relation = relation_of(s, aggs[agg_of.at(s.aggregate->text)]);
             }
         }
-        return change_steps(steps, size_t(rule.head.rel_id), weight);
+        return change_steps(steps, relation_by(rule.head.rel_id, outside), weight);
     }
 
     // NOT_FOUND unless all the rule's edges are there.
@@ -637,9 +667,10 @@ struct Circuit::Impl {
         return {};
     }
 
-    Expected<void> change_steps(std::span<const PlanStep> steps, size_t relation, int weight)
+    Expected<RuleChange> change_steps(std::span<const PlanStep> steps, size_t relation, int weight)
     {
         uint64_t b = 0;
+        RuleChange change;
         for (const auto& s: steps) {
             LOGOS_TRY(const size_t id, pattern(s.pattern));
             Pat& p = *patterns[id];
@@ -652,6 +683,7 @@ struct Circuit::Impl {
             const bool was = it->second.rules > 0;
             it->second.rules = uint64_t(int64_t(it->second.rules) + weight);
             const bool is = it->second.rules > 0;
+            change = {to, it->second.rules};
             if (was != is) {
                 const int sign = is ? 1 : -1;
                 std::vector<Word> row{b};
@@ -685,52 +717,7 @@ struct Circuit::Impl {
             }
             b = to;
         }
-        return {};
-    }
-
-    // A relation's rank is above those of the relations its rules read.
-    Expected<void> rank()
-    {
-        if (!ranks_old) {
-            return {};
-        }
-        std::vector<uint8_t> state(rels.size());
-        std::vector<size_t> path;
-        size_t next = 0;
-        std::vector<size_t> ranks(rels.size());
-        std::function<Expected<void>(size_t)> visit = [&](size_t r) -> Expected<void> {
-            if (state[r] == 2) {
-                return {};
-            }
-            path.push_back(r);
-            if (state[r] == 1) {
-                std::string circle;
-                for (auto i = std::ranges::find(path, r); i != path.end(); ++i) {
-                    circle += (circle.empty() ? "" : " <- ") + names[*i];
-                }
-                return make_error(ErrorCode::UNSUPPORTED, "a recursion, which the circuit does not have yet: {}", circle);
-            }
-            state[r] = 1;
-            for (const auto& [read, n]: uses[r]) {
-                LOGOS_TRY_VOID(visit(read));
-            }
-            path.pop_back();
-            state[r] = 2;
-            ranks[r] = next++;
-            return {};
-        };
-        for (size_t r = 0; r < rels.size(); r++) {
-            LOGOS_TRY_VOID(visit(r));
-        }
-        queue.clear();
-        for (size_t r = 0; r < rels.size(); r++) {
-            rels[r].rank = ranks[r];
-            if (rels[r].queued) {
-                queue.emplace(ranks[r], r);
-            }
-        }
-        ranks_old = false;
-        return {};
+        return change;
     }
 
     // ---- A step
@@ -740,11 +727,11 @@ struct Circuit::Impl {
         Rel& r = rels[relation];
         if (!r.queued) {
             r.queued = true;
-            queue.emplace(r.rank, relation);
+            queue.emplace(ranks[relation], relation);
         }
     }
 
-    bool complete(size_t relation) const { return done_rank && rels[relation].rank <= *done_rank; }
+    bool complete(size_t relation) const { return done_rank && ranks[relation] <= *done_rank; }
 
     Rows& fresh_tokens(size_t width)
     {
@@ -1476,7 +1463,7 @@ struct Circuit::Impl {
             Agg& a = aggs[*r.found_for];
             LOGOS_TRY(a.change, run.sort(std::exchange(r.change, Rows(pool, n))));
             wake(a.values);
-            done_rank = r.rank;
+            done_rank = ranks[relation];
             return {};
         }
         if (r.values_of) {
@@ -1553,7 +1540,7 @@ struct Circuit::Impl {
         for (const size_t id: r.absences) {
             LOGOS_TRY_VOID(pass(*patterns[id]));
         }
-        done_rank = r.rank;
+        done_rank = ranks[relation];
         for (const size_t i: r.readings) {
             LOGOS_TRY_VOID(take_held(readings[i]));
         }
@@ -1567,9 +1554,16 @@ struct Circuit::Impl {
                 wake(a.values);
             }
         }
-        r.delta = std::move(delta);
-        r.reported = true;
-        reported.push_back(relation);
+        // A relation may have several turns in a step: what they came to together.
+        if (!r.reported) {
+            r.delta = std::move(delta);
+            r.reported = true;
+            reported.push_back(relation);
+        }
+        else if (!delta.empty()) {
+            r.delta.take(std::move(delta));
+            LOGOS_TRY(r.delta, run.sort(std::exchange(r.delta, Rows(pool, n))));
+        }
         return settle();
     }
 
@@ -1633,7 +1627,6 @@ struct Circuit::Impl {
         if (!ok) {
             return make_error(ErrorCode::CONFLICT, "the circuit failed in an earlier step and cannot go on");
         }
-        LOGOS_TRY_VOID(rank());
         ok = false;
         for (const size_t r: std::exchange(reported, {})) {
             rels[r].delta.clear();
@@ -1669,7 +1662,15 @@ Records& Circuit::records() noexcept { return impl_->world.records; }
 const StepStats& Circuit::stats() const noexcept { return impl_->stats; }
 Expected<void> Circuit::step() { return impl_->step(); }
 
-Expected<void> Circuit::change_rule(const ee::Rule& rule, int weight)
+size_t Circuit::add_relation(Relation relation)
+{
+    const size_t id = impl_->outside.size();
+    impl_->add_relation(std::move(relation), id);
+    return id;
+}
+std::span<const size_t> Circuit::circle() const noexcept { return impl_->circle; }
+uint64_t Circuit::ordered() const noexcept { return impl_->ranks.looked_at(); }
+Expected<RuleChange> Circuit::change_rule(const ee::Rule& rule, int weight)
 {
     if (weight != 1 && weight != -1) {
         return make_error(ErrorCode::INVALID_ARGUMENT, "a rule's change is +1 or -1, not {}", weight);
@@ -1679,18 +1680,21 @@ Expected<void> Circuit::change_rule(const ee::Rule& rule, int weight)
 
 Expected<void> Circuit::change(size_t relation, std::span<const Word> row, int64_t weight)
 {
-    if (relation >= impl_->rels.size() || row.size() != impl_->rels[relation].is.kinds.size()) {
+    const bool there = relation < impl_->outside.size();
+    if (!there || row.size() != impl_->rels[impl_->outside[relation]].is.kinds.size()) {
         return make_error(ErrorCode::INVALID_ARGUMENT, "a fact of {} values for relation {}", row.size(),
-                          relation < impl_->rels.size() ? impl_->names[relation] : std::to_string(relation));
+                          there ? impl_->names[impl_->outside[relation]] : std::to_string(relation));
     }
+    relation = impl_->outside[relation];
     impl_->wake(relation);
     return impl_->rels[relation].change.append(row, weight);
 }
 
 void Circuit::changes(size_t relation, const std::function<void(std::span<const Word>, int64_t)>& fn) const
 {
-    std::vector<Word> row(impl_->rels[relation].is.kinds.size());
-    for (const auto& f: impl_->rels[relation].delta.frames()) {
+    const auto& r = impl_->rels[impl_->outside[relation]];
+    std::vector<Word> row(r.is.kinds.size());
+    for (const auto& f: r.delta.frames()) {
         const BatchView v = f.view();
         for (size_t i = 0; i < v.rows(); i++) {
             for (size_t c = 0; c < row.size(); c++) {
@@ -1703,7 +1707,7 @@ void Circuit::changes(size_t relation, const std::function<void(std::span<const 
 
 void Circuit::rows(size_t relation, const std::function<void(std::span<const Word>)>& fn) const
 {
-    const auto& a = impl_->rels[relation].orders[0].rows;
+    const auto& a = impl_->rels[impl_->outside[relation]].orders[0].rows;
     std::map<std::vector<Word>, int64_t> sums;
     std::vector<Word> row(a.columns());
     for (const auto& run: a.runs()) {
@@ -1722,6 +1726,16 @@ void Circuit::rows(size_t relation, const std::function<void(std::span<const Wor
 }
 
 namespace {
+
+// A set's weights are 1 and the changes of it 1 and -1: their sum is its size.
+size_t set_size(const Arrangement& a)
+{
+    int64_t n = 0;
+    for (const auto& run: a.runs()) {
+        n += std::accumulate(run.rows.weights(), run.rows.weights() + run.rows.rows(), int64_t{0});
+    }
+    return size_t(n);
+}
 
 // The rows present; each once.
 uint64_t present(const Arrangement& a)
@@ -1745,15 +1759,7 @@ uint64_t present(const Arrangement& a)
 
 }
 
-size_t Circuit::size(size_t relation) const
-{
-    // A set's weights are 1 and the changes of it 1 and -1: their sum is its size.
-    int64_t n = 0;
-    for (const auto& run: impl_->rels[relation].orders[0].rows.runs()) {
-        n += std::accumulate(run.rows.weights(), run.rows.weights() + run.rows.rows(), int64_t{0});
-    }
-    return size_t(n);
-}
+size_t Circuit::size(size_t relation) const { return set_size(impl_->rels[impl_->outside[relation]].orders[0].rows); }
 
 TableSizes Circuit::sizes() const
 {
@@ -1770,7 +1776,7 @@ TableSizes Circuit::sizes() const
         s.waiting += present(g.waiting);
     }
     for (size_t r = 0; r < impl_->rels.size(); r++) {
-        s.facts += size(r);
+        s.facts += set_size(impl_->rels[r].orders[0].rows);
     }
     for (const auto& a: impl_->aggs) {
         s.groups += present(a.table);

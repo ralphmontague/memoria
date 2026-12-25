@@ -137,7 +137,18 @@ struct Program {
         return true;
     }
 
+    // One more declaration, found by its name without a look at the others while all are added so.
+    void add_rel(RelDecl d) {
+        by_name.emplace(d.name, int(rels.size()));
+        rels.push_back(std::move(d));
+    }
+    std::map<std::string, int, std::less<>> by_name;
+
     int find_rel(std::string_view name) const noexcept {
+        if (by_name.size() == rels.size()) {
+            auto it = by_name.find(name);
+            return it == by_name.end() ? -1 : it->second;
+        }
         for (size_t i = 0; i < rels.size(); i++) {
             if (rels[i].name == name) {
                 return int(i);

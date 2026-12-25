@@ -16,6 +16,8 @@
 // evaluates the same program from scratch.
 
 #include <memoria/circuit/circuit.hpp>
+#include <memoria/circuit/program.hpp>
+#include <ranks.hpp>
 #include <memoria/ee/analysis.hpp>
 #include <memoria/sql/datalog.hpp>
 #include <memoria/sql/datalog_engine.hpp>
@@ -27,6 +29,7 @@
 #include <cmath>
 #include <format>
 #include <map>
+#include <functional>
 #include <random>
 #include <set>
 
@@ -82,7 +85,7 @@ public:
     {}
 
     void rule(const std::string& text, int weight) { must(try_rule(text, weight)); }
-    Expected<void> try_rule(const std::string& text, int weight)
+    Expected<circuit::RuleChange> try_rule(const std::string& text, int weight)
     {
         const auto a = analysed(decls_ + text);
         return circuit_.change_rule(a.program.rules.at(0), weight);
@@ -182,14 +185,15 @@ std::string some_fact(Random& r)
 }
 
 // A rule without recursion: its head comes after the relations it reads.
-std::string some_rule(Random& r)
+// `wild`: it may read any relation, and so close a circle.
+std::string some_rule(Random& r, bool wild = false)
 {
-    const size_t head = INPUTS + r.below(RELS.size() - INPUTS);
+    const size_t head = INPUTS + r.below(RELS.size() - INPUTS), limit = wild ? RELS.size() : head;
     std::set<std::string> bound;
     std::vector<std::string> body;
     auto variable = [&](char kind) { return std::string(1, kind == 'n' ? char('x' + r.below(3)) : char('p' + r.below(2))); };
     for (size_t i = 1 + r.below(4); i > 0; i--) {
-        const auto& [name, kinds] = RELS[r.one_in(3) ? r.below(head) : r.below(INPUTS)];
+        const auto& [name, kinds] = RELS[r.one_in(3) ? r.below(limit) : r.below(INPUTS)];
         std::string l = name + "(";
         for (size_t c = 0; c < kinds.size(); c++) {
             std::string a = r.one_in(3) ? constant(r, kinds[c]) : r.one_in(5) ? "_" : variable(kinds[c]);
@@ -254,7 +258,7 @@ std::string some_rule(Random& r)
         body.push_back(symbols[r.below(symbols.size())] + (r.one_in(3) ? " < " : r.one_in(2) ? " != " : " = ") + value('s'));
     }
     for (size_t i = r.one_in(2) ? 1 + r.below(2) : 0; i > 0; i--) {
-        const auto& [name, kinds] = RELS[r.below(head)];
+        const auto& [name, kinds] = RELS[r.below(limit)];
         std::string l = "!" + name + "(";
         for (size_t c = 0; c < kinds.size(); c++) {
             l += (c ? ", " : "") + (r.one_in(4) ? "_" : value(kinds[c]) + (kinds[c] == 'n' && r.one_in(6) ? " + 1" : ""));
@@ -266,7 +270,7 @@ std::string some_rule(Random& r)
     }
     // Aggregates over the relations before the head, some of groups the rule gives.
     for (size_t i = r.one_in(3) ? 1 + r.below(2) : 0; i > 0; i--) {
-        const auto& [name, kinds] = RELS[r.below(head)];
+        const auto& [name, kinds] = RELS[r.below(limit)];
         const std::string own = std::format("k{}", i), text = std::format("l{}", i);
         std::string l = name + "(", target;
         for (size_t c = 0; c < kinds.size(); c++) {
@@ -304,6 +308,129 @@ std::string some_rule(Random& r)
 
 }
 
+// The relations that a body reads, those of its aggregates too.
+void reads_of(const std::vector<ee::Literal>& body, std::set<size_t>& out)
+{
+    const std::function<void(const ee::Expr&)> expr = [&](const ee::Expr& e) {
+        for (const auto& a: e.args) {
+            expr(*a);
+        }
+        reads_of(e.body, out);
+    };
+    for (const auto& l: body) {
+        if (l.kind == ee::LitKind::constraint) {
+            expr(*l.cond);
+            continue;
+        }
+        out.insert(size_t(l.atom.rel_id));
+        for (const auto& a: l.atom.args) {
+            expr(*a);
+        }
+    }
+}
+
+std::pair<size_t, std::set<size_t>> head_and_reads(const std::string& rule)
+{
+    const auto a = analysed(DECLS + rule);
+    const auto& r = a.program.rules.at(0);
+    std::set<size_t> reads;
+    reads_of(r.body, reads);
+    ee::Literal head;
+    head.atom = r.head;
+    std::set<size_t> of_head;
+    reads_of({head}, of_head);          // an aggregate as the head's argument
+    of_head.erase(size_t(r.head.rel_id));
+    reads.insert(of_head.begin(), of_head.end());
+    return {size_t(r.head.rel_id), reads};
+}
+
+// Whether `from` is `to` or reads it, by however many rules.
+bool reaches(const std::multimap<std::string, std::pair<size_t, std::set<size_t>>>& rules, size_t from, size_t to)
+{
+    std::vector<size_t> todo{from};
+    std::set<size_t> seen{from};
+    while (!todo.empty()) {
+        const size_t x = todo.back();
+        todo.pop_back();
+        if (x == to) {
+            return true;
+        }
+        for (const auto& [t, rule]: rules) {
+            if (rule.first == x) {
+                for (const size_t y: rule.second) {
+                    if (seen.insert(y).second) {
+                        todo.push_back(y);
+                    }
+                }
+            }
+        }
+    }
+    return false;
+}
+
+TEST_CASE("the relations' order: right after each change, a circle found when there is one (P2, P4)", "[circuit]")
+{
+    for (uint64_t seed = 1; seed <= 200; seed++) {
+        Random r{std::mt19937_64(seed)};
+        circuit::Ranks ranks;
+        const size_t n = 2 + r.below(30);
+        std::multiset<std::pair<size_t, size_t>> uses;
+        for (size_t i = 0; i < n; i++) {
+            ranks.add();
+        }
+        size_t circles = 0;
+        for (int step = 0; step < 200; step++) {
+            if (!uses.empty() && r.one_in(3)) {
+                const auto u = std::next(uses.begin(), ptrdiff_t(r.below(uses.size())));
+                ranks.unuse(u->first, u->second);
+                uses.erase(u);
+            }
+            else {
+                const size_t head = r.below(n), read = r.below(n);
+                // Whether read follows head already.
+                std::set<size_t> seen{read};
+                std::vector<size_t> todo{read};
+                while (!todo.empty()) {
+                    const size_t x = todo.back();
+                    todo.pop_back();
+                    for (auto i = uses.lower_bound({x, 0}); i != uses.end() && i->first == x; ++i) {
+                        if (seen.insert(i->second).second) {
+                            todo.push_back(i->second);
+                        }
+                    }
+                }
+                const size_t distance = ranks[read] >= ranks[head] ? ranks[read] - ranks[head] + 1 : 0;
+                const uint64_t looked = ranks.looked_at();
+                ranks.use(head, read);
+                CHECK(ranks.looked_at() - looked <= 2 * distance);
+                REQUIRE(ranks.circle().has_value() == seen.contains(head));
+                if (ranks.circle()) {
+                    circles++;
+                    const auto c = *ranks.circle();
+                    for (size_t i = 0; i < c.size(); i++) {
+                        const std::pair e{c[i], c[(i + 1) % c.size()]};
+                        REQUIRE((uses.contains(e) || e == std::pair{head, read}));
+                    }
+                    ranks.unuse(head, read);
+                    ranks.forget_circle();
+                }
+                else {
+                    uses.emplace(head, read);
+                }
+            }
+            std::set<size_t> all;
+            for (size_t i = 0; i < n; i++) {
+                all.insert(ranks[i]);
+            }
+            REQUIRE((all.size() == n && *all.rbegin() == n - 1));
+            for (const auto& [head, read]: uses) {
+                REQUIRE(ranks[read] < ranks[head]);
+            }
+        }
+        CHECK(circles > 0);
+    }
+}
+
 TEST_CASE("random programs and steps: each relation, each change, each table (C1, C2)", "[circuit]")
 {
     for (uint64_t seed = 1; seed <= 400; seed++) {
@@ -314,6 +441,7 @@ TEST_CASE("random programs and steps: each relation, each change, each table (C1
         const size_t many = std::array<size_t, 3>{64, 0, 2}[seed % 3];
         Subject c(DECLS, many);
         std::vector<Lines> before(RELS.size());
+        std::multimap<std::string, std::pair<size_t, std::set<size_t>>> reads;      // of the rules there are
         for (int step = 0; step < 8; step++) {
             std::vector<std::pair<std::string, int>> rules, facts;
             std::map<std::string, int> once;
@@ -340,6 +468,30 @@ TEST_CASE("random programs and steps: each relation, each change, each table (C1
             for (const auto& [t, w]: rules) {
                 log += std::format("{:+} {}\n", w, t);
                 c.rule(t, w);
+                w > 0 ? void(reads.emplace(t, head_and_reads(t))) : void(reads.erase(reads.find(t)));
+            }
+            // A rule that closes a circle is refused, exactly when a plain search finds one, and
+            // leaves nothing (P2, P3).
+            for (size_t i = r.below(3); i > 0; i--) {
+                const auto t = some_rule(r, true);
+                auto parsed = ee::analyse(must(sql::parse_datalog(DECLS + t)));
+                if (!parsed) {
+                    continue;           // a negation of itself: the analysis's to refuse
+                }
+                const auto [head, read] = head_and_reads(t);
+                const bool closes = std::ranges::any_of(read, [&](size_t x) { return reaches(reads, x, head); });
+                const auto sizes = c->sizes();
+                const auto took = c.try_rule(t, 1);
+                INFO("wild: " << t << "\nprogram:\n" << source.text());
+                REQUIRE(bool(took) == !closes);
+                if (took) {
+                    c.rule(t, -1);
+                }
+                else {
+                    REQUIRE(error_code(took.error()) == ErrorCode::UNSUPPORTED);
+                    REQUIRE(std::ranges::find(c->circle(), head) != c->circle().end());
+                }
+                REQUIRE(c->sizes() == sizes);
             }
             for (const auto& [t, w]: facts) {
                 log += std::format("{:+} {}\n", w, t);
@@ -633,16 +785,263 @@ TEST_CASE("what the circuit does not take is refused where it is", "[circuit]")
     CHECK(message("u(autoinc()) :- e(_, _).").contains("autoinc() gives another value each time"));
     CHECK(message("u(x) :- e(x, y), y = 1 + range(1, 3).").contains("range(...) gives several values"));
     CHECK(message("u(x) :- e(x, _).", -1) == "9:1: there is no such rule to take away");
-    c.rule("d1(x, z) :- d1(x, y), e(y, z).", 1);
-    const auto r = c->step();
-    REQUIRE_FALSE(r);
-    CHECK(r.error().message() == "a recursion, which the circuit does not have yet: d1 <- d1");
+    CHECK(message("d1(x, z) :- d1(x, y), e(y, z).") == "9:1: a recursion, which the circuit does not have yet: d1 <- d1");
+    CHECK(message("d1(x, z) :- d1(x, y), e(y, z).", -1) == "9:1: there is no such rule to take away");
     // Without it the circuit goes on.
-    c.rule("d1(x, z) :- d1(x, y), e(y, z).", -1);
     c.rule("d1(x, y) :- e(x, y).", 1);
     c.fact("e(1, 2).", 1);
     c.step();
     CHECK(c.rows(4) == Lines{"1\t2"});
+}
+
+// A program changed by texts, as a model does it.
+struct Changing {
+    circuit::Program p;
+
+    explicit Changing(const std::string& decls = "", size_t many = 64): p({.many = many}) { declare(decls); }
+    void declare(const std::string& text) { must(p.declare(must(sql::parse_datalog(text, "decls")))); }
+    static ee::Rule read(const std::string& rule) { return must(sql::parse_datalog(rule, "rule")).rules.at(0); }
+
+    // The notes, or the error, a line each.
+    static std::string told(const Expected<std::vector<circuit::Note>>& r)
+    {
+        std::string s = r ? "" : "! " + std::string(r.error().message());
+        if (r) {
+            for (const auto& n: *r) {
+                s += (s.empty() ? "" : "\n") + n.text;
+            }
+        }
+        return s;
+    }
+    std::string add(const std::string& rule, const std::string& file = "r") { return told(p.add(read(rule), file)); }
+    std::string check(const std::string& rule) { return told(p.check(read(rule), "r")); }
+    std::string remove(const std::string& rule)
+    {
+        const auto r = p.remove(read(rule), "r");
+        return r ? "" : "! " + std::string(r.error().message());
+    }
+    std::string notes() const { return told(p.notes()); }
+    // A fact as a row, not as a rule without a body.
+    void fact(const std::string& text, int weight)
+    {
+        const auto rule = read(text);
+        const auto id = size_t(p.declared().find_rel(rule.head.rel));
+        std::vector<Word> row;
+        ee::SymbolTable none;
+        for (size_t i = 0; i < rule.head.args.size(); i++) {
+            const auto kind = p.declared().rels[id].attrs[i].kind;
+            const auto& x = *rule.head.args[i];
+            const std::string number = x.op == ee::ExprOp::functor ? "-" + x.args[0]->text : x.text;
+            row.push_back(kind == ee::Kind::symbol ? p.circuit().symbols().intern(x.text)
+                                                   : circuit::word_of(kind, *ee::parse(kind, number, none)));
+        }
+        must(p.circuit().change(id, row, weight));
+    }
+    std::string line(size_t id, std::span<const Word> row)
+    {
+        std::string s = row.empty() ? "()" : "";
+        for (size_t c = 0; c < row.size(); c++) {
+            s += (c ? "\t" : "") + (p.declared().rels[id].attrs[c].kind == ee::Kind::symbol
+                                        ? std::string(p.circuit().symbols().text(row[c])) : std::to_string(flow::int_of_word(row[c])));
+        }
+        return s;
+    }
+    Lines rows(const std::string& rel)
+    {
+        const auto id = size_t(p.declared().find_rel(rel));
+        Lines l;
+        p.circuit().rows(id, [&](auto row) { l.insert(line(id, row)); });
+        return l;
+    }
+};
+
+TEST_CASE("a program's history does not matter: relations that come late, rules refused (P1)", "[circuit]")
+{
+    std::vector<std::string> decls;
+    for (size_t at = 0; at < DECLS.size();) {
+        const size_t end = DECLS.find('\n', at);
+        decls.push_back(DECLS.substr(at, end + 1 - at));
+        at = end + 1;
+    }
+    size_t refused = 0;
+    for (uint64_t seed = 1; seed <= 150; seed++) {
+        INFO("seed " << seed);
+        Random r{std::mt19937_64(seed)};
+        Source source{DECLS, {}, {}};
+        Changing c;
+        const bool by_rows = r.one_in(2);       // facts as rows, or as rules
+        std::vector<Lines> before(RELS.size());
+        const auto change = [&](const std::string& rule, bool in, bool fact = false) {
+            for (size_t i = 0; i < RELS.size(); i++) {
+                if (rule.contains(RELS[i].first + "(") && c.p.declared().find_rel(RELS[i].first) < 0) {
+                    c.declare(decls[i]);
+                }
+            }
+            if (fact && by_rows) {
+                c.fact(rule, in ? 1 : -1);
+                return std::string();
+            }
+            return in ? c.add(rule) : c.remove(rule);
+        };
+        for (int step = 0; step < 6; step++) {
+            for (size_t i = 1 + r.below(6); i > 0; i--) {
+                const bool fact = r.one_in(2);
+                const auto t = fact ? some_fact(r) : some_rule(r, r.one_in(3));
+                if (fact) {
+                    const bool there = source.facts.contains(t);
+                    REQUIRE_FALSE(change(t, !there, true).starts_with("!"));
+                    there ? void(source.facts.erase(t)) : void(source.facts.insert(t));
+                }
+                else if (change(t, true).starts_with("!")) {
+                    refused++;
+                }
+                else {
+                    source.rules.insert(t);
+                }
+                if (!source.rules.empty() && r.one_in(3)) {
+                    const auto it = std::next(source.rules.begin(), ptrdiff_t(r.below(source.rules.size())));
+                    REQUIRE(change(*it, false).empty());
+                    source.rules.erase(it);
+                }
+            }
+            must(c.p.step());
+            INFO("step " << step << "\n" << source.text());
+            const auto want = reference(source);
+            Changing fresh(DECLS);
+            for (const auto& t: source.rules) {
+                fresh.add(t);
+            }
+            for (const auto& t: source.facts) {
+                by_rows ? fresh.fact(t, 1) : void(fresh.add(t));
+            }
+            must(fresh.p.step());
+            for (size_t i = 0; i < RELS.size(); i++) {
+                INFO(RELS[i].first);
+                const int id = c.p.declared().find_rel(RELS[i].first);
+                REQUIRE((id < 0 ? Lines{} : c.rows(RELS[i].first)) == want[i]);
+                if (id >= 0) {
+                    c.p.circuit().changes(size_t(id), [&](auto row, int64_t w) {
+                        const auto l = c.line(size_t(id), row);
+                        REQUIRE((w == 1 ? before[i].insert(l).second : w == -1 && before[i].erase(l) == 1));
+                    });
+                }
+                REQUIRE(before[i] == want[i]);
+            }
+            REQUIRE(c.p.circuit().sizes() == fresh.p.circuit().sizes());
+            REQUIRE(c.p.rules() == fresh.p.rules());
+        }
+    }
+    CHECK(refused > 20);
+}
+
+TEST_CASE("what a program says of a rule: refusals and notes", "[circuit]")
+{
+    Changing c(".decl takes(who: symbol, what: symbol)\n.input takes\n.decl person(who: symbol)\n.decl risk(who: symbol)\n"
+               ".output risk\n.decl busy(who: symbol)\n.decl free(who: symbol)\n.decl many(n: number)\n");
+    const std::string risk = "risk(x) :- takes(x, \"aspirin\"), takes(x, \"warfarin\").";
+    SECTION("a good rule is met with silence")
+    {
+        CHECK(c.add(risk) == "");
+        CHECK(c.notes() == "");
+    }
+    SECTION("a name that is not there")
+    {
+        CHECK(c.add("risk(x) :- takse(x, _).") == "! r:1:12: relation 'takse' is not declared; did you mean 'takes'?");
+        CHECK(c.add("risk(x) :- weather(x, _).") == "! r:1:12: relation 'weather' is not declared");
+        CHECK(c.p.rules() == 0);
+    }
+    SECTION("the same rule again, by other names of variables")
+    {
+        CHECK(c.add(risk, "first") == "");
+        CHECK(c.add("risk(y) :- takes(y, \"aspirin\"), takes(y, \"warfarin\").") == "r:1:1: the rule is there already (first:1:1)");
+        CHECK(c.p.rules() == 1);
+        CHECK(c.remove(risk) == "");
+        CHECK(c.p.rules() == 1);
+        CHECK(c.remove(risk) == "");
+        CHECK(c.p.rules() == 0);
+        CHECK(c.remove(risk) == "! r:1:1: there is no such rule to take away");
+    }
+    SECTION("a relation that nothing fills, until something does")
+    {
+        const std::string note = "r:1:1: nothing fills 'person': no rule, no fact, and it is no input";
+        CHECK(c.add("risk(x) :- person(x), takes(x, _).") == note);
+        CHECK(c.notes() == note);
+        CHECK(c.add("person(\"ann\").") == "");
+        CHECK(c.notes() == "");
+        CHECK(c.remove("person(\"ann\").") == "");
+        CHECK(c.notes() == note);
+    }
+    SECTION("a relation that nothing reads")
+    {
+        CHECK(c.add("person(x) :- takes(x, _).") == "r:1:1: no rule reads 'person', and it is no output");
+        CHECK(c.add("risk(x) :- person(x).") == "");
+        CHECK(c.notes() == "");
+    }
+    SECTION("a product")
+    {
+        const std::string note = "r:1:1: nothing joins takes(x, \"a\") with takes(y, \"b\"): each match of the one meets each of the other";
+        CHECK(c.add("risk(x) :- takes(x, \"a\"), takes(y, \"b\").") == note);
+        CHECK(c.notes() == note);
+        CHECK(c.remove("risk(x) :- takes(x, \"a\"), takes(y, \"b\").") == "");
+        CHECK(c.notes() == "");
+        CHECK(c.add("risk(x) :- takes(x, \"a\"), takes(y, \"b\"), x < y.") == "");
+        CHECK(c.add("risk(x) :- takes(x, \"a\"), takes(\"ann\", \"b\").") == "");
+        CHECK(c.add("risk(x) :- takes(x, a), takes(y, b), takes(a, b).") == "");
+    }
+    SECTION("a circle through a negation, by way of another file's rule")
+    {
+        CHECK(c.add("busy(x) :- takes(x, _), free(x).", "old") == "old:1:1: nothing fills 'free': no rule, no fact, and it is no input\n"
+                                                                "old:1:1: no rule reads 'busy', and it is no output");
+        const auto sizes = c.p.circuit().sizes();
+        CHECK(c.add("free(x) :- takes(x, _), !busy(x).") == "! r:1:1: the rule closes a circle through a negation:\n"
+                                                           "  free reads busy, negated (r:1:1)\n"
+                                                           "  busy reads free (old:1:1)");
+        CHECK(c.p.circuit().sizes() == sizes);
+        CHECK(c.p.rules() == 1);
+    }
+    SECTION("circles through an aggregate, and through nothing but rules")
+    {
+        CHECK(c.add("many(n) :- n = count : { many(_) }.") == "! r:1:1: the rule closes a circle through an aggregate:\n"
+                                                             "  many reads many in an aggregate (r:1:1)");
+        CHECK(c.add("risk(x) :- risk(x), takes(x, _).") ==
+              "! r:1:1: the rule closes a circle, a recursion, which the circuit does not have yet:\n  risk reads risk (r:1:1)");
+    }
+    SECTION("asked before it is added, and nothing done")
+    {
+        const auto sizes = c.p.circuit().sizes();
+        CHECK(c.check("person(x) :- takes(x, _), y = count : { takes(x, _) }, y > 1.") == "r:1:1: no rule reads 'person', and it is no output");
+        CHECK(c.p.circuit().sizes() == sizes);
+        CHECK(c.p.rules() == 0);
+        CHECK(c.notes() == "");
+    }
+    SECTION("declarations")
+    {
+        const auto again = c.p.declare(must(sql::parse_datalog(".decl fresh(x: number)\n.decl risk(x: number)\n", "more")));
+        REQUIRE_FALSE(again);
+        CHECK(again.error().message() == "more:2:7: relation 'risk' is declared already");
+        CHECK(c.p.declared().find_rel("fresh") < 0);
+    }
+}
+
+TEST_CASE("a rule in or out costs the same among ten relations and ten thousand (P4)", "[circuit]")
+{
+    auto looked = [](int relations) {
+        std::string decls = ".decl z(x: number)\n.input z\n";
+        for (int i = 0; i < relations; i++) {
+            decls += std::format(".decl p{}(x: number)\n", i);
+        }
+        Changing c(decls);
+        for (int i = 0; i < relations; i++) {
+            c.add(std::format("p{}(x) :- z(x), x > {}.", i, i));
+        }
+        const uint64_t before = c.p.circuit().ordered();
+        // Against the order they were declared in, between the ends of it.
+        c.add(std::format("p0(x) :- p{}(x), !p{}(x).", relations - 1, relations / 2));
+        c.remove(std::format("p0(x) :- p{}(x), !p{}(x).", relations - 1, relations / 2));
+        c.add(std::format("p{}(x) :- p1(x).", relations - 1));
+        return c.p.circuit().ordered() - before;
+    };
+    CHECK(looked(10'000) == looked(10));
 }
 
 TEST_CASE("a failing call gives no match, and the step goes on", "[circuit]")

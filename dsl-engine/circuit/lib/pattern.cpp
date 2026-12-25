@@ -83,7 +83,9 @@ Unexpected unsupported(ee::Loc at, std::string_view what)
 
 class Planner {
 public:
-    Planner(const Rule& rule, flow::Symbols& symbols): rule_(rule), symbols_(symbols), place_(size_t(rule.vars)) {}
+    Planner(const Rule& rule, flow::Symbols& symbols, std::span<const size_t> relations):
+        rule_(rule), symbols_(symbols), relations_(relations), place_(size_t(rule.vars))
+    {}
 
     Expected<std::vector<PlanStep>> run()
     {
@@ -150,6 +152,7 @@ public:
 private:
     const Rule& rule_;
     flow::Symbols& symbols_;
+    std::span<const size_t> relations_;
     struct Part {
         Literal literal;
         ee::ExprPtr aggregate;                     // in place of a literal: its values, a
@@ -398,7 +401,7 @@ private:
         Pattern& p = s.pattern;
         p.kind = Pattern::absent;
         p.width = width_;
-        Cut cut{size_t(l.atom.rel_id), {}, 0};
+        Cut cut{relation_by(l.atom.rel_id, relations_), {}, 0};
         std::vector<std::pair<int, uint32_t>> seen;
         for (size_t c = 0; c < l.atom.args.size(); c++) {
             const Expr& a = *l.atom.args[c];
@@ -441,7 +444,7 @@ private:
         Pattern& p = s.pattern;
         p.kind = Pattern::match;
         p.width = width_;
-        p.relation = size_t(l.atom.rel_id);
+        p.relation = relation_by(l.atom.rel_id, relations_);
         std::vector<std::pair<int, uint32_t>> seen;    // this literal's variables: their first columns
         std::vector<int> fresh;
         for (size_t c = 0; c < l.atom.args.size(); c++) {
@@ -489,7 +492,7 @@ private:
         Pattern& p = s.pattern;
         p.kind = Pattern::head;
         p.width = width_;
-        p.relation = size_t(rule_.head.rel_id);
+        p.relation = relation_by(rule_.head.rel_id, relations_);
         for (const auto& a: args) {
             if (a->op == ExprOp::constant) {
                 p.columns.push_back({Column::constant, uint32_t(s.consts.size())});
@@ -729,7 +732,7 @@ Expected<void> Planner::aggregate(const Part& part)
     Apart apart(e);
     const auto a = apart.run();
     // What its own rule has that the circuit does not is said before anything is changed.
-    LOGOS_TRY(auto own, plan(a->rule, symbols_));
+    LOGOS_TRY(auto own, plan(a->rule, symbols_, relations_));
     (void)own;
 
     PlanStep ask, value;
@@ -792,9 +795,9 @@ Expected<void> Planner::aggregate(const Part& part)
 
 }
 
-Expected<std::vector<PlanStep>> plan(const Rule& rule, flow::Symbols& symbols)
+Expected<std::vector<PlanStep>> plan(const Rule& rule, flow::Symbols& symbols, std::span<const size_t> relations)
 {
-    return Planner(rule, symbols).run();
+    return Planner(rule, symbols, relations).run();
 }
 
 }

@@ -1,6 +1,6 @@
 access1: equal
-access2: not taken: a recursion, which the circuit does not have yet: In <- In
-access3: not taken: a recursion, which the circuit does not have yet: In <- In
+access2: not taken: access2.dl:36:1: the rule closes a circle, a recursion, which the circuit does not have yet:  In reads In (access2.dl:36:1)
+access3: not taken: access3.dl:36:1: the rule closes a circle, a recursion, which the circuit does not have yet:  In reads In (access3.dl:36:1)
 adt-binary-constraint: equal
 adt-enum: not taken: records in the facts of DayBeforeInTheWeek
 aggregates: equal
@@ -9,136 +9,136 @@ aggregates3: equal
 aggregates4: equal
 aggregates5: equal
 aggregates6: equal
-aggregates7: not taken: a recursion, which the circuit does not have yet: S <- S
+aggregates7: not taken: aggregates7.dl:13:1: the rule closes a circle, a recursion, which the circuit does not have yet:  S reads S (aggregates7.dl:13:1)
 aggregates_complex: equal
-aggregates_nested: not taken: a recursion, which the circuit does not have yet: Friends <- Friends
-aggregates_non_materialised: not taken: a recursion, which the circuit does not have yet: out <- out
+aggregates_nested: not taken: aggregates_nested.dl:96:1: the rule closes a circle, a recursion, which the circuit does not have yet:  Friends reads Friends (aggregates_nested.dl:96:1)
+aggregates_non_materialised: not taken: aggregates_non_materialised.dl:20:1: the rule closes a circle, a recursion, which the circuit does not have yet:  out reads out (aggregates_non_materialised.dl:20:1)
 aliases: equal
 arithm: equal
 average: equal
 bad_regex: equal
 binop: equal
 cat: equal
-choice_advisor: not taken: advisor is choice-domain
-choice_colourable: not taken: node_colour is choice-domain
-choice_highest_mark: not taken: highest_mark is choice-domain
-choice_total_order: not taken: list is choice-domain
+choice_advisor: not taken: choice_advisor.dl:13:7: relation 'advisor' has a choice-domain, which the circuit does not have
+choice_colourable: not taken: choice_colourable.dl:13:7: relation 'node_colour' has a choice-domain, which the circuit does not have
+choice_highest_mark: not taken: choice_highest_mark.dl:12:7: relation 'highest_mark' has a choice-domain, which the circuit does not have
+choice_total_order: not taken: choice_total_order.dl:10:7: relation 'list' has a choice-domain, which the circuit does not have
 comp-override1: equal
 comp-override2: equal
 comp-override3: equal
 comparator_indirect: equal
-components: not taken: a recursion, which the circuit does not have yet: SocialNet.reachable <- SocialNet.reachable
+components: not taken: components.dl:33:5: the rule closes a circle, a recursion, which the circuit does not have yet:  SocialNet.reachable reads SocialNet.reachable (components.dl:33:5)
 components1: equal
 components2: equal
-components3: not taken: a recursion, which the circuit does not have yet: c.path <- c.path
-components_generic: not taken: a recursion, which the circuit does not have yet: StreetMap.G.edge <- StreetMap.G.edge
+components3: not taken: components3.dl:22:5: the rule closes a circle, a recursion, which the circuit does not have yet:  c.path reads c.path (components3.dl:22:5)
+components_generic: not taken: components_generic.dl:22:5: the rule closes a circle, a recursion, which the circuit does not have yet:  StreetMap.G.reach reads StreetMap.G.reach (components_generic.dl:22:5)
 contains: equal
 count: equal
-count_sccs1: not taken: a recursion, which the circuit does not have yet: reaches <- reaches
-counter: not taken: 19:3: autoinc() gives another value each time: a step could not find the rows made with it again, to take them back
-cprog1: not taken: a recursion, which the circuit does not have yet: loop <- loop
-cprog2: not taken: a recursion, which the circuit does not have yet: loop <- loop
-cprog3: not taken: a recursion, which the circuit does not have yet: loop <- loop
-cprog4: not taken: a recursion, which the circuit does not have yet: loop <- loop
-cprog5: not taken: a recursion, which the circuit does not have yet: loop <- loop
+count_sccs1: not taken: count_sccs1.dl:19:1: the rule closes a circle, a recursion, which the circuit does not have yet:  reaches reads reaches (count_sccs1.dl:19:1)
+counter: not taken: counter.dl:16:1: the rule closes a circle, a recursion, which the circuit does not have yet:  A reads A (counter.dl:16:1)
+cprog1: not taken: cprog1.dl:12:1: the rule closes a circle, a recursion, which the circuit does not have yet:  loop reads loop (cprog1.dl:12:1)
+cprog2: not taken: cprog2.dl:14:1: the rule closes a circle, a recursion, which the circuit does not have yet:  loop reads loop (cprog2.dl:14:1)
+cprog3: not taken: cprog3.dl:16:1: the rule closes a circle, a recursion, which the circuit does not have yet:  loop reads loop (cprog3.dl:16:1)
+cprog4: not taken: cprog4.dl:14:1: the rule closes a circle, a recursion, which the circuit does not have yet:  loop reads loop (cprog4.dl:14:1)
+cprog5: not taken: cprog5.dl:14:1: the rule closes a circle, a recursion, which the circuit does not have yet:  loop reads loop (cprog5.dl:14:1)
 cproject: equal
 empty_relations: equal
 empty_relations2: equal
-eqrel_inc: not taken: a recursion, which the circuit does not have yet: e <- e
-eqrel_mod: not taken: a recursion, which the circuit does not have yet: num <- num
-eqrel_reachable: not taken: a recursion, which the circuit does not have yet: edge <- edge
-existential: not taken: a recursion, which the circuit does not have yet: f <- f
+eqrel_inc: not taken: eqrel_inc.dl:11:1: the rule closes a circle, a recursion, which the circuit does not have yet:  e reads e (eqrel_inc.dl:11:1)
+eqrel_mod: not taken: eqrel_mod.dl:9:1: the rule closes a circle, a recursion, which the circuit does not have yet:  num reads num (eqrel_mod.dl:9:1)
+eqrel_reachable: not taken: eqrel_reachable.dl:13:1: the rule closes a circle, a recursion, which the circuit does not have yet:  edge reads edge (eqrel_reachable.dl:13:1)
+existential: not taken: existential.dl:18:1: the rule closes a circle, a recursion, which the circuit does not have yet:  b reads b (existential.dl:18:1)
 facts: equal
 facts2: equal
-float_equality: not taken: a recursion, which the circuit does not have yet: A <- A
+float_equality: not taken: float_equality.dl:15:1: the rule closes a circle, a recursion, which the circuit does not have yet:  A reads A (float_equality.dl:15:1)
 float_operations: equal
 functor_arity: equal
-grammar: not taken: a recursion, which the circuit does not have yet: a <- a
+grammar: not taken: grammar.dl:25:1: the rule closes a circle, a recursion, which the circuit does not have yet:  a reads a (grammar.dl:25:1)
 hex: equal
 independent_body1: equal
 independent_body2: equal
-index: not taken: a recursion, which the circuit does not have yet: R <- R
-indexed_inequalities: not taken: a recursion, which the circuit does not have yet: rel_1 <- rel_1
+index: not taken: index.dl:15:1: the rule closes a circle, a recursion, which the circuit does not have yet:  R reads R (index.dl:15:1)
+indexed_inequalities: not taken: indexed_inequalities.dl:12:1: the rule closes a circle, a recursion, which the circuit does not have yet:  rel_1 reads rel_1 (indexed_inequalities.dl:12:1)
 indirect_negation: equal
 inline_functors: equal
 inline_negation1: equal
 inline_negation2: equal
-inline_nqueens: not taken: a recursion, which the circuit does not have yet: up_to_size <- up_to_size
+inline_nqueens: not taken: inline_nqueens.dl:25:1: the rule closes a circle, a recursion, which the circuit does not have yet:  up_to_size reads up_to_size (inline_nqueens.dl:25:1)
 inline_records: equal
 inline_underscore: equal
-inline_unification: not taken: a recursion, which the circuit does not have yet: b <- b
+inline_unification: not taken: inline_unification.dl:16:1: the rule closes a circle, a recursion, which the circuit does not have yet:  b reads b (inline_unification.dl:16:1)
 issue2160: equal
 issue2532: equal
-list: not taken: a recursion, which the circuit does not have yet: check <- check
-magic_2sat: not taken: a recursion, which the circuit does not have yet: Impl <- Impl
+list: not taken: list.dl:18:1: the rule closes a circle, a recursion, which the circuit does not have yet:  check reads check (list.dl:18:1)
+magic_2sat: not taken: magic_2sat.dl:32:1: the rule closes a circle, a recursion, which the circuit does not have yet:  Impl reads Impl (magic_2sat.dl:32:1)
 magic_aggregates: equal
 magic_bindings: equal
-magic_centroids: not taken: a recursion, which the circuit does not have yet: Edge <- Edge
-magic_circuit_sat: not taken: a recursion, which the circuit does not have yet: conf <- conf
-magic_components: not taken: a recursion, which the circuit does not have yet: SocialNet.reachable <- SocialNet.reachable
-magic_cprog1: not taken: a recursion, which the circuit does not have yet: loop <- loop
-magic_dfa: not taken: a recursion, which the circuit does not have yet: Available_Expressions.gen_kill_union.out <- Available_Expressions.gen_kill_union.out
-magic_dominance: not taken: a recursion, which the circuit does not have yet: ImmDom.non_dom <- ImmDom.non_dom
-magic_factoring: not taken: a recursion, which the circuit does not have yet: gen <- gen
-magic_goal: not taken: a recursion, which the circuit does not have yet: a <- a
-magic_infbinding: not taken: a recursion, which the circuit does not have yet: gen <- gen
-magic_lrg_attr_id: not taken: a recursion, which the circuit does not have yet: rel <- rel
+magic_centroids: not taken: magic_centroids.dl:17:1: the rule closes a circle, a recursion, which the circuit does not have yet:  Edge reads Edge (magic_centroids.dl:17:1)
+magic_circuit_sat: not taken: magic_circuit_sat.dl:14:1: the rule closes a circle, a recursion, which the circuit does not have yet:  conf reads conf (magic_circuit_sat.dl:14:1)
+magic_components: not taken: magic_components.dl:35:2: the rule closes a circle, a recursion, which the circuit does not have yet:  SocialNet.reachable reads SocialNet.reachable (magic_components.dl:35:2)
+magic_cprog1: not taken: magic_cprog1.dl:16:1: the rule closes a circle, a recursion, which the circuit does not have yet:  loop reads loop (magic_cprog1.dl:16:1)
+magic_dfa: not taken: magic_dfa.dl:122:7: the rule closes a circle, a recursion, which the circuit does not have yet:  Available_Expressions.gen_kill_union.out reads Available_Expressions.gen_kill_union.out (magic_dfa.dl:122:7)
+magic_dominance: not taken: magic_dominance.dl:67:7: the rule closes a circle, a recursion, which the circuit does not have yet:  ImmDom.non_dom reads ImmDom.non_dom (magic_dominance.dl:67:7)
+magic_factoring: not taken: magic_factoring.dl:13:1: the rule closes a circle, a recursion, which the circuit does not have yet:  gen reads gen (magic_factoring.dl:13:1)
+magic_goal: not taken: magic_goal.dl:27:1: the rule closes a circle, a recursion, which the circuit does not have yet:  a reads a (magic_goal.dl:27:1)
+magic_infbinding: not taken: magic_infbinding.dl:37:1: the rule closes a circle, a recursion, which the circuit does not have yet:  gen reads gen (magic_infbinding.dl:37:1)
+magic_lrg_attr_id: not taken: magic_lrg_attr_id.dl:19:1: the rule closes a circle, a recursion, which the circuit does not have yet:  rel reads rel (magic_lrg_attr_id.dl:19:1)
 magic_movies: equal
-magic_names1: not taken: a recursion, which the circuit does not have yet: m0_Reachable_ff <- m0_Reachable_ff
-magic_negignored: not taken: 18:19: autoinc() gives another value each time: a step could not find the rows made with it again, to take them back
-magic_neglabel: not taken: a recursion, which the circuit does not have yet: A <- B <- A
-magic_perfect_numbers: not taken: a recursion, which the circuit does not have yet: gen <- gen
+magic_names1: not taken: magic_names1.dl:21:1: the rule closes a circle, a recursion, which the circuit does not have yet:  m0_Reachable_ff reads m0_Reachable_ff (magic_names1.dl:21:1)
+magic_negignored: not taken: magic_negignored.dl:18:19: autoinc() gives another value each time: a step could not find the rows made with it again, to take them back
+magic_neglabel: not taken: magic_neglabel.dl:31:1: the rule closes a circle, a recursion, which the circuit does not have yet:  B reads A (magic_neglabel.dl:31:1)  A reads B (magic_neglabel.dl:30:1)
+magic_perfect_numbers: not taken: magic_perfect_numbers.dl:17:1: the rule closes a circle, a recursion, which the circuit does not have yet:  gen reads gen (magic_perfect_numbers.dl:17:1)
 magic_posignored: equal
-magic_poslabel: not taken: a recursion, which the circuit does not have yet: A <- B <- A
+magic_poslabel: not taken: magic_poslabel.dl:32:1: the rule closes a circle, a recursion, which the circuit does not have yet:  B reads A (magic_poslabel.dl:32:1)  A reads B (magic_poslabel.dl:31:1)
 magic_records4: equal
-magic_strategies: not taken: a recursion, which the circuit does not have yet: A.link <- A.link
+magic_strategies: not taken: magic_strategies.dl:18:5: the rule closes a circle, a recursion, which the circuit does not have yet:  A.link reads A.link (magic_strategies.dl:18:5)
 magic_string_substr: equal
-magic_turing1: not taken: a recursion, which the circuit does not have yet: Tape <- Tape
+magic_turing1: not taken: magic_turing1.dl:22:1: the rule closes a circle, a recursion, which the circuit does not have yet:  Tape reads Tape (magic_turing1.dl:22:1)
 match: equal
 match2: equal
 match3: equal
 match4: equal
 match5: equal
 max: equal
-minmax: not taken: a recursion, which the circuit does not have yet: equal <- equal
+minmax: not taken: minmax.dl:14:1: the rule closes a circle, a recursion, which the circuit does not have yet:  equal reads equal (minmax.dl:14:1)
 minmaxnum: equal
-mrtc: not taken: a recursion, which the circuit does not have yet: pqs <- pqs
-mul: not taken: a recursion, which the circuit does not have yet: mul <- mul
+mrtc: not taken: mrtc.dl:26:1: the rule closes a circle, a recursion, which the circuit does not have yet:  pqs reads pqs (mrtc.dl:26:1)
+mul: not taken: mul.dl:9:1: the rule closes a circle, a recursion, which the circuit does not have yet:  mul reads mul (mul.dl:9:1)
 multiple_heads: equal
 multiple_inequalities: equal
-mutrecursion: not taken: a recursion, which the circuit does not have yet: p <- q <- p
-neg1: not taken: a recursion, which the circuit does not have yet: Y <- Y
-neg2: not taken: a recursion, which the circuit does not have yet: Y <- Y
-neg3: not taken: a recursion, which the circuit does not have yet: Y <- Y
-neg4: not taken: a recursion, which the circuit does not have yet: Y <- Y
-neg5: not taken: a recursion, which the circuit does not have yet: Y <- Y
+mutrecursion: not taken: mutrecursion.dl:19:1: the rule closes a circle, a recursion, which the circuit does not have yet:  q reads p (mutrecursion.dl:19:1)  p reads q (mutrecursion.dl:18:1)
+neg1: not taken: neg1.dl:11:1: the rule closes a circle, a recursion, which the circuit does not have yet:  Y reads Y (neg1.dl:11:1)
+neg2: not taken: neg2.dl:12:1: the rule closes a circle, a recursion, which the circuit does not have yet:  Y reads Y (neg2.dl:12:1)
+neg3: not taken: neg3.dl:12:1: the rule closes a circle, a recursion, which the circuit does not have yet:  Y reads Y (neg3.dl:12:1)
+neg4: not taken: neg4.dl:12:1: the rule closes a circle, a recursion, which the circuit does not have yet:  Y reads Y (neg4.dl:12:1)
+neg5: not taken: neg5.dl:12:1: the rule closes a circle, a recursion, which the circuit does not have yet:  Y reads Y (neg5.dl:12:1)
 neg6: equal
 number_constants: equal
 numeric_binary_constraint_op: equal
-numeric_conversions: not taken: a recursion, which the circuit does not have yet: Numbers <- Numbers
+numeric_conversions: not taken: numeric_conversions.dl:14:1: the rule closes a circle, a recursion, which the circuit does not have yet:  Numbers reads Numbers (numeric_conversions.dl:14:1)
 ordinals: equal
 plus: equal
-range: not taken: a recursion, which the circuit does not have yet: inclusive_inclusive <- inclusive_inclusive
+range: not taken: range.dl:16:1: the rule closes a circle, a recursion, which the circuit does not have yet:  inclusive_inclusive reads inclusive_inclusive (range.dl:16:1)
 rangeop: equal
-rec_lists: not taken: a recursion, which the circuit does not have yet: s <- s
+rec_lists: not taken: rec_lists.dl:17:1: the rule closes a circle, a recursion, which the circuit does not have yet:  s reads s (rec_lists.dl:17:1)
 rec_lists2: equal
 rec_underscore: equal
-recursion: not taken: a recursion, which the circuit does not have yet: p <- p
+recursion: not taken: recursion.dl:13:1: the rule closes a circle, a recursion, which the circuit does not have yet:  p reads p (recursion.dl:13:1)
 relop: equal
-rmut: not taken: a recursion, which the circuit does not have yet: A <- A
-rmut2: not taken: a recursion, which the circuit does not have yet: A <- A
+rmut: not taken: rmut.dl:23:1: the rule closes a circle, a recursion, which the circuit does not have yet:  A reads A (rmut.dl:23:1)
+rmut2: not taken: rmut2.dl:28:1: the rule closes a circle, a recursion, which the circuit does not have yet:  A reads A (rmut2.dl:28:1)
 set_ops: equal
 set_ops_output: equal
 simple: equal
 singleton: equal
-subsumption: not taken: a recursion, which the circuit does not have yet: normalized <- normalized
+subsumption: not taken: subsumption.dl:88:1: the rule closes a circle, a recursion, which the circuit does not have yet:  normalized reads normalized (subsumption.dl:88:1)
 subtype: equal
-subtype2: not taken: a recursion, which the circuit does not have yet: R_A <- R_A
+subtype2: not taken: subtype2.dl:37:1: the rule closes a circle, a recursion, which the circuit does not have yet:  R_A reads R_A (subtype2.dl:37:1)
 sum-aggregate: equal
 sum-aggregate2: equal
 symbol_operations: equal
-term: not taken: a recursion, which the circuit does not have yet: equal <- equalParam <- equal
-unpacking: not taken: a recursion, which the circuit does not have yet: b <- b
+term: not taken: term.dl:57:1: the rule closes a circle, a recursion, which the circuit does not have yet:  equalParam reads equal (term.dl:57:1)  equal reads equalParam (term.dl:46:1)
+unpacking: not taken: unpacking.dl:16:1: the rule closes a circle, a recursion, which the circuit does not have yet:  b reads b (unpacking.dl:16:1)
 unsigned_operations: equal
-unused_constraints: not taken: a recursion, which the circuit does not have yet: c <- c
-x9: not taken: a recursion, which the circuit does not have yet: Y <- Y
+unused_constraints: not taken: unused_constraints.dl:15:1: the rule closes a circle, a recursion, which the circuit does not have yet:  c reads c (unused_constraints.dl:15:1)
+x9: not taken: x9.dl:9:1: the rule closes a circle, a recursion, which the circuit does not have yet:  Y reads Y (x9.dl:9:1)

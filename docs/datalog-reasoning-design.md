@@ -638,6 +638,8 @@ Each leaves the suite green, brings its part of `sys`, and states its costs.
    node runs, to be joined later). 74 of the corpus's 144 programs run on it and are equal; most
    others need recursion (K4). The network as `sys` relations comes with K5.
 4. **K3. A changing program**: rules in and out, strata, the checks before a rule. L7.
+   Built 2026-12-25 ([datalog-program-design.md](datalog-program-design.md)). Planning a shape again by
+   sizes (D2) is put off, with the reason there.
 5. **K4. Recursion.** `DatalogEngine::step` moves to the circuit; counting, continuation and
    recomputation are removed.
 6. **K5. Events, actions, time, phases** (D12), with sources and sinks in memory, **and the first

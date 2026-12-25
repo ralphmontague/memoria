@@ -1,0 +1,105 @@
+# Recursion in the circuit
+
+**Status:** draft, 2026-12-25. Step K4 of [datalog-reasoning-design.md](datalog-reasoning-design.md) (D5),
+on [datalog-circuit-design.md](datalog-circuit-design.md) and
+[datalog-program-design.md](datalog-program-design.md).
+
+## 1. The idea
+
+Counting derivations does not do for a recursion: two rows may hold each other up when nothing else
+does. D5 keeps the round each derivation enters at. Here that round is **a column like any other**.
+
+- Relations that read each other are a *group*. Each member R has a second relation inside the
+  circuit, **R@, R's rows with a level**, one level a row.
+- A rule of the group reads the members' R@ and so has the levels among its values. Its head puts out
+  a derivation of R@ whose level is one more than the highest of them, or 1 without any. A fact
+  given from outside is a derivation of level 0.
+- A row is there while it has a derivation **of its own level or below**. Such a derivation rests on rows
+  of lower levels only, so no circle holds itself up.
+- R is R@ without the level. All outside the group reads R.
+
+So the tokens, the tables, the patterns and the nodes are those there are. New are only what picks a
+row's level (section 3) and the bringing of rules in and out of a group (section 4).
+
+## 2. Levels are not the shortest
+
+A row gets its level when it comes, and keeps it while it has support at that level or below. A
+shorter derivation that comes later changes nothing. In DBSP's nested time the row would move to the
+earlier round, and all that rests on it after it: work with no change in the result.
+
+- **A new edge in a closure** costs what it adds, and not what it shortens.
+- **A deletion** touches the rows that lose all support at their level. Those with a higher
+  derivation come back there. This is where levels change, and what rests on them is made again
+  with the new ones. It is D5's cost of a deletion.
+- **Levels depend on the history**, the rows and the numbers of rows in the tables do not (C1).
+- A level may grow over many steps without a bound that the data gives. It is a 64-bit number, and
+  levels with nothing in them cost nothing.
+
+## 3. The turn of a group
+
+A group has one rank: its turn comes when all it reads outside is done. In it the least level that
+has something to do is taken, again and again:
+
+At level `l`, for each row of R@ with a changed derivation at `l`, or put on the agenda for `l`:
+
+| The row is | Then |
+|---|---|
+| there, its level above `l` | if a derivation went: on the agenda for its level |
+| there, at level `l` | if no derivation is at `l` or below: it goes, and is on the agenda for its next derivation's level |
+| there, below `l` | nothing |
+| not there | with a derivation at `l` or below it comes, at `l`; else on the agenda for the next one's level |
+
+The rows that come and go are changes of R@ and spread as any relation's do. What they lead to in
+the group has a level above `l`, so nothing before `l` has to be looked at again. A step changes a
+row at most twice: out at the old level, in at the new.
+
+**Right in any order.** At the end each row that is there has support at its level, and each that is
+not has no derivation. That is the least model, whatever the order of the levels was. The order
+saves work, it is not what the result rests on. An aggregate below the group, asked for a new group
+of rows by a rule in it, therefore may have its turn in between.
+
+**A recursion without an end** (`n(x + 1) :- n(x)`) is stopped at `Options::rounds` levels with an error.
+K5's budgets, with the tail kept, take its place.
+
+## 4. Groups come and go with rules
+
+- **A rule that closes a circle** without a negation or an aggregate in it: the relations that lie on
+  circles through it become one group, with the groups among them. The rules of these relations are
+  taken out in the form they have and put back in the new one, keeping their numbers.
+- **A circle with a negation or an aggregate** among those relations is refused before anything is
+  changed (P3), with that circle in the message.
+- **A rule taken away** may have been the last by which one member reads another. Then the group's
+  relations are looked at again, and it is parted if they are no longer one.
+
+This costs what the relations of the group hold (D3). It happens when the relations' dependencies
+change, not with each rule: a rule more between members of one group is rows of the net, as before.
+
+**A rule's other form is made from the net**, not from its tree, which nobody keeps: from the
+rule's number back along the edges to the root; then each match of a member reads R@ and has one
+value more, and the values after it move by one. The way back drops those values.
+
+**Given facts** of a relation with rules are kept apart, to move them from R to R@ and back. They are
+copied when the relation gets its first rule.
+
+## 5. What it costs beside RETE and DBSP
+
+RETE has no recursion with deletions: a truth maintenance by support counts keeps circles alive.
+Beside DBSP's nested time the tables are smaller, one level a row and one row a partial match, and
+insertions do less. The price is one column more in the tables of the group's rules, and a turn a
+level: a chain of 10,000 rows is 10,000 turns, as it is 10,000 rounds elsewhere.
+
+## 6. Laws
+
+- **R1.** C1 to C3 and P1 to P3 hold with recursive rules among the random ones, by the engine that
+  evaluates from scratch. C3's count is of partial matches with their levels.
+- **R2.** After each step, every row of each R@ has a derivation at its level or below, counted from
+  the rules, and every row with a derivation is there.
+- **R3.** An edge added to a closure of n rows that adds k costs as k does, whatever n and
+  however many paths it shortens. Counted in rows.
+- **The corpus**: its recursive programs, equal.
+
+## 7. Steps
+
+- **K4a.** The turn of a group; rules in their two forms; groups made and parted.
+- **K4b.** The corpus, and the costs beside today's engine.
+- **K4c.** `DatalogEngine::step` on the circuit; counting, continuation and recomputation removed.

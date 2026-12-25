@@ -1,6 +1,6 @@
 # A program that changes
 
-**Status:** draft, 2026-12-25. Step K3 of [datalog-reasoning-design.md](datalog-reasoning-design.md) (D3, L7),
+**Status:** built 2026-12-25. Step K3 of [datalog-reasoning-design.md](datalog-reasoning-design.md) (D3, L7),
 on the circuit of [datalog-circuit-design.md](datalog-circuit-design.md).
 
 ## 1. What is there and what is missing
@@ -54,11 +54,13 @@ DBMS and nothing of a syntax: it takes `ee`'s trees, as a reader gives them.
 
 ```cpp
 class Program {
-    Expected<void> declare(ee::RelDecl);              // a new relation
-    Expected<std::vector<Note>> check(ee::Rule) const;  // what `add` would say; changes nothing
-    Expected<std::vector<Note>> add(ee::Rule);
-    Expected<void> remove(ee::Rule);
+    Expected<void> declare(const ee::Program&);         // its relations and types
+    Expected<std::vector<Note>> add(ee::Rule, file);
+    Expected<void> remove(ee::Rule, file);
+    Expected<std::vector<Note>> check(ee::Rule, file);  // what `add` would say
+    std::vector<Note> notes() const;                    // those that hold now
     Expected<void> step();
+    Circuit& circuit();                                 // facts, rows, changes
 };
 ```
 
@@ -70,12 +72,17 @@ just written.
 | nothing fills it | a relation read has no rule, no fact and is no input | the names nearest to it |
 | there already | the rule's edges are all there | the place of the first one |
 | a product | a match that shares no variable with those before it, and no condition after joins them | the two literals |
-| never true | a condition of constants alone that fails | the condition |
+| nothing reads it | the head's relation is read by no rule and is no output | the relation |
 
-Types and variables bound by nothing are errors already, of the analysis.
+Types and variables bound by nothing are errors already, of the analysis. So is a relation that is not
+declared, and it too names the nearest: `relation 'takse' is not declared; did you mean 'takes'?`
+
+`check` adds the rule and takes it away, which leaves nothing: edges that come and go before a step
+are none.
 
 **Notes are asked again.** "Nothing fills it" may cease to be so with the next rule. `notes()` gives those
-that hold now, from counts that are kept and not by a pass over the rules.
+that hold now, from the relations that lack one side and the rules that are products, not by a pass
+over all rules.
 
 **A rule is the same rule** if its edges are the same: the names of its variables do not matter, nor the
 order of literals where the planner's order is the same. `remove` takes any text of it.
@@ -99,6 +106,17 @@ less. When it comes, it is a choice for a *shape*, kept with it.
 
 ## 7. Steps
 
-- **K3a.** The order, and refusals that change nothing. P2, P3, P4.
-- **K3b.** Relations that come while it runs. P1 with them.
-- **K3c.** `Program`, its notes, circles in the user's terms, each with its message tested.
+- **K3a.** Built. The order (`lib/ranks.hpp`), and refusals that change nothing. P2, P3, P4.
+- **K3b.** Built. Relations that come while it runs: the circuit's own relations, for absences and
+  aggregates, have ids of another kind, so those of the program stay dense. P1 with them.
+- **K3c.** Built. `Program`, its notes, circles in the user's terms, each with its message tested. The
+  corpus runs through it, with the relations declared in a random order.
+
+**Costs** (`rules_bench N circuit SHAPES`, build/release): a step 38,200 instructions among 10,000 rules
+of one shape and 102,987 of 1,000 shapes, a rule in or out 50,468 and 58,924: as before K3, to
+1 %.
+
+Found on the way: a relation that had two turns in a step reported the changes of the last one only.
+
+A rule read by itself cannot yet use the program's record constructors: the reader resolves them
+where it reads.

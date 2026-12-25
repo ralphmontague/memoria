@@ -1,0 +1,105 @@
+// Copyright 2026 Ralph Montague
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+#pragma once
+
+// A program that changes (docs/datalog-program-design.md): the circuit with its names. Relations
+// are declared and rules come and go while it runs; a rule that cannot be is refused and changes
+// nothing, and one that can but looks wrong gets a note. It takes ee's trees, whatever the syntax
+// they were read from.
+
+#include <memoria/circuit/circuit.hpp>
+#include <memoria/ee/ir.hpp>
+
+#include <map>
+#include <set>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+namespace memoria::circuit {
+
+// What to know of a rule that is taken all the same.
+struct Note {
+    enum Kind: uint8_t {
+        unfilled,       // it reads a relation that has no rule, no fact, and is no input
+        unread,         // it fills a relation that no rule reads and that is no output
+        repeated,       // it is there already
+        product,        // nothing joins two parts of its body
+    };
+    Kind kind;
+    std::string text;   // "file:line:column: ..."
+};
+
+class Program {
+public:
+    explicit Program(const Options& options = {});
+
+    // The relations, records and ADTs of what was read; its rules are not looked at. A relation's
+    // id here is its place among all that were declared, `declared().find_rel(name)`.
+    Expected<void> declare(const ee::Program& more);
+    const ee::Program& declared() const noexcept { return program_; }
+
+    // A rule for the next step, or a fact written as one, as it was read; `file` is its text's
+    // name in messages. An error refuses it: then nothing has changed.
+    Expected<std::vector<Note>> add(ee::Rule rule, const std::string& file);
+    // One such rule less. The names of its variables do not matter.
+    Expected<void> remove(ee::Rule rule, const std::string& file);
+    // What `add` would say.
+    Expected<std::vector<Note>> check(ee::Rule rule, const std::string& file);
+
+    // The notes that hold now, for the program as it is. By the relations and the rules
+    // with notes of their own, not by all the rules.
+    std::vector<Note> notes() const;
+
+    // The rules there are.
+    size_t rules() const noexcept { return rules_.size(); }
+
+    Expected<void> step() { return circuit_.step(); }
+    // Facts, rows and changes; relations by their ids. Its rules are changed here only.
+    Circuit& circuit() noexcept { return circuit_; }
+    const Circuit& circuit() const noexcept { return circuit_; }
+
+private:
+    enum class How: uint8_t { plain, aggregated, negated };
+
+    struct Known {
+        uint32_t file;                          // of files_
+        ee::Loc loc;                            // the first one's, if it was added more than once
+        uint64_t times;
+        size_t head;
+        std::vector<std::pair<size_t, How>> reads;      // each relation once, the most of its hows
+    };
+    struct Relation_ {
+        std::set<uint64_t> filled_by, read_by;  // rules
+    };
+
+    ee::Program program_;
+    Circuit circuit_;
+    std::vector<Relation_> relations_;
+    std::unordered_map<uint64_t, Known> rules_;         // by the circuit's numbers
+    std::map<uint64_t, std::vector<Note>> products_;
+    std::vector<std::string> files_;
+    std::map<std::string, uint32_t, std::less<>> file_ids_;
+    std::set<size_t> suspects_;                         // the relations read by some rule and filled by none, or the reverse
+
+    std::string place(uint32_t file, ee::Loc loc) const;
+    std::pair<ErrorCode, std::string> circle(const Known& rule) const;
+    void suspect(size_t relation);
+    void note(size_t relation, bool filled, const Known& rule, std::vector<Note>& out) const;
+    static std::vector<std::pair<size_t, How>> reads_of(const ee::Rule& rule);
+};
+
+}

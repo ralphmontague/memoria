@@ -30,7 +30,7 @@
 // tests/datalog), and .printsize relations with <dir>/<program>.out, Soufflé's standard
 // output, when it is there. Errors go to stderr, exit code 1.
 
-#include <memoria/circuit/circuit.hpp>
+#include <memoria/circuit/program.hpp>
 #include <memoria/sql/datalog_engine.hpp>
 #include <memoria/sql/datalog.hpp>
 
@@ -39,6 +39,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <numeric>
 #include <random>
 #include <sstream>
 #include <string>
@@ -318,21 +319,39 @@ int circuit_check(const std::string& text, const std::string& file, const std::s
 {
     auto fail = [](const Error& e) { std::cerr << to_string(e) << "\n"; return 1; };
     // A program that does not have a part yet is taken out by its first message.
-    auto without = [&](const Error& e) { std::cout << "not taken: " << e.message() << "\n"; return 0; };
+    auto without = [&](const Error& e) {
+        std::string s(e.message());
+        for (size_t i = 0; (i = s.find("\n ", i)) != std::string::npos;) s[i] = ' ', s.erase(i + 1, 1);
+        std::cout << "not taken: " << s << "\n";
+        return 0;
+    };
+    const std::string name = std::filesystem::path(file).filename();
     auto reference = make_engine(text, file);
     if (!reference) return fail(reference.error());
     if (auto r = reference->load_inputs(facts); !r) return fail(r.error());
-    const auto& p = reference->program();
-    std::vector<circuit::Relation> rels;
-    for (const auto& r: p.rels) {
-        if (!r.choice.empty()) {
-            std::cout << "not taken: " << r.name << " is choice-domain\n";
-            return 0;
-        }
-        rels.push_back({r.name, {}});
-        for (const auto& a: r.attrs) rels.back().kinds.push_back(a.kind);
+    auto read = sql::parse_datalog(text, name);
+    if (!read) return fail(read.error());
+    const ee::Program& p = *read;
+    // The relations in another order than the program's: a rule is given by names.
+    std::mt19937_64 rnd(seed);
+    circuit::Program program;
+    ee::Program types;
+    types.file = name;
+    types.records = p.records;
+    types.adts = p.adts;
+    if (auto r = program.declare(types); !r) return without(r.error());
+    std::vector<size_t> order(p.rels.size());
+    std::iota(order.begin(), order.end(), size_t{0});
+    std::ranges::shuffle(order, rnd);
+    std::vector<size_t> id(p.rels.size());
+    for (size_t i = 0; i < order.size(); i++) {
+        ee::Program one;
+        one.file = name;
+        one.rels.push_back(p.rels[order[i]]);
+        if (auto r = program.declare(one); !r) return without(r.error());
+        id[order[i]] = i;
     }
-    circuit::Circuit c(rels);
+    circuit::Circuit& c = program.circuit();
 
     // The inputs, before the engine derives more.
     struct Change {
@@ -360,14 +379,17 @@ int circuit_check(const std::string& text, const std::string& file, const std::s
     }
     const size_t inputs = changes.size();
     for (const auto& r: p.rules) changes.push_back({&r, 0, {}});
-    auto change = [&](const Change& ch, int weight) {
-        return ch.rule ? c.change_rule(*ch.rule, weight) : c.change(ch.rel, ch.row, weight);
+    auto change = [&](const Change& ch, int weight) -> Expected<void> {
+        if (!ch.rule) return c.change(id[ch.rel], ch.row, weight);
+        if (weight < 0) return program.remove(*ch.rule, name);
+        LOGOS_TRY(const auto notes, program.add(*ch.rule, name));
+        (void)notes;
+        return {};
     };
 
     if (auto r = reference->run(); !r) return fail(r.error());
 
     // In: each in one of three steps; out: a part of those that are in; and in again.
-    std::mt19937_64 rnd(seed);
     std::vector<int> there(changes.size());
     for (int step = 0; step < 5; step++) {
         for (size_t i = 0; i < changes.size(); i++) {
@@ -390,7 +412,7 @@ int circuit_check(const std::string& text, const std::string& file, const std::s
             for (size_t i = 0; i < t.size(); i++) l += (i ? "\t" : "") + reference->field_text(rel.name, i, t[i]);
             want.push_back(std::move(l));
         }
-        c.rows(r, [&](auto row) {
+        c.rows(id[r], [&](auto row) {
             std::string l;
             for (size_t i = 0; i < row.size(); i++) {
                 l += (i ? "\t" : "") + circuit_text(c, p, rel.attrs[i].record, rel.attrs[i].kind, row[i]);

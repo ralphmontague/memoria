@@ -94,6 +94,14 @@ struct PlanStep {
 };
 
 // The rule's steps, the head's last. `file`: the text's name in errors.
-Expected<std::vector<PlanStep>> plan(const ee::Rule& rule, flow::Symbols& symbols);
+// `relations`: the circuit's relations by the ids that rules have. A relation of the circuit's own
+// has in a rule the id `own_id`.
+Expected<std::vector<PlanStep>> plan(const ee::Rule& rule, flow::Symbols& symbols, std::span<const size_t> relations);
+
+constexpr int own_id(size_t relation) noexcept { return -2 - int(relation); }
+constexpr size_t relation_by(int id, std::span<const size_t> relations) noexcept
+{
+    return id >= 0 ? relations[size_t(id)] : size_t(-2 - ptrdiff_t(id));
+}
 
 }

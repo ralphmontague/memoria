@@ -45,6 +45,9 @@ Expected<Analysed> analyse(Program program);
 // typed, its variables checked. `file` is its text's name in errors.
 Expected<void> check_rule(const Program& program, Rule& rule, const std::string& file);
 
+// The declared relations whose names are nearest to this one, or none that is near.
+std::vector<std::string> near_names(const Program& program, std::string_view name);
+
 // The functors the analysis knows, by name.
 bool is_functor(std::string_view name) noexcept;
 

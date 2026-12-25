@@ -15,6 +15,7 @@
 
 # The circuit's laws (docs/datalog-circuit-design.md, 8), against DatalogEngine: label `circuit`.
 add_executable(memoria_circuit_tests circuit_test.cpp)
+target_include_directories(memoria_circuit_tests PRIVATE ${CMAKE_SOURCE_DIR}/dsl-engine/circuit/lib)    # ranks.hpp
 target_link_libraries(memoria_circuit_tests PRIVATE MemoriaCircuit MemoriaSql Catch2::Catch2WithMain)
 include(Catch)
 catch_discover_tests(memoria_circuit_tests TEST_PREFIX "circuit." PROPERTIES LABELS "circuit")

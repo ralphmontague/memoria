@@ -55,6 +55,12 @@ struct TableSizes {
     bool operator==(const TableSizes&) const = default;
 };
 
+// What a rule's change came to.
+struct RuleChange {
+    uint64_t rule{};        // the rule's number: that of all rules with the same edges, while there is one
+    uint64_t times{};       // how many times it is there now
+};
+
 struct Options {
     // Rows of one key that are met without asking whether the edges' constants give fewer
     // (section 4 of the design, "The other way round").
@@ -75,11 +81,20 @@ public:
     // The records, likewise.
     Records& records() noexcept;
 
+    // A relation more, at any time; its id. (Those of the constructor have their places as ids.)
+    size_t add_relation(Relation relation);
+
     // A rule for the next step: +1 adds it, -1 takes it away. `rule` is analysed (ee), its
-    // relations' ids those given to the constructor. One rule may be added more than once, and
+    // relations' ids those of this circuit. One rule may be added more than once, and
     // is there until it was taken away as often. UNSUPPORTED, with the place, for what the
-    // circuit does not have yet; NOT_FOUND for a rule to take away that is not there.
-    Expected<void> change_rule(const ee::Rule& rule, int weight);
+    // circuit does not have yet; NOT_FOUND for a rule to take away that is not there. After an
+    // error all is as it was before the call.
+    Expected<RuleChange> change_rule(const ee::Rule& rule, int weight);
+
+    // The circle of the last rule refused for one: each relation reads the next, the last the first.
+    std::span<const size_t> circle() const noexcept;
+    // Relations looked at to keep their order, in all (docs/datalog-program-design.md, 2).
+    uint64_t ordered() const noexcept;
 
     // A fact for the next step: `weight` more of it (it is there while the sum is above 0).
     Expected<void> change(size_t relation, std::span<const Word> row, int64_t weight);
