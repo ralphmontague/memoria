@@ -225,21 +225,24 @@ TEST_CASE("sql m3: Q2, a query's tree", "[sql][m3]")
         auto ts = root->targets();
         check(ts && ts->size() == 3, "three targets");
         if (!ts || ts->size() != 3) return;
-        auto b = (*ts)[0].expr().get_if<ir::Var>();
+        // (get_if points into the sum it is called on.)
+        const auto e0 = (*ts)[0].expr(), e1 = (*ts)[1].expr(), e2 = (*ts)[2].expr();
+        auto b = e0.get_if<ir::Var>();
         check(b && !b->up() && b->range() == 0 && b->attno() == 3, "t.b: range 0, attnum 3 (x dropped)");
         check((*ts)[0].name() == "b", "t.b's name");
         check((*ts)[2].name() == "f", "f(b)'s name");
-        auto sl = (*ts)[1].expr().get_if<ir::SubLink>();
+        auto sl = e1.get_if<ir::SubLink>();
         check(sl && sl->kind() == 2, "a scalar subquery");
         if (sl) {
             auto cond = sl->query().cond();
             auto eq = cond ? cond->get_if<ir::Binary>() : nullptr;
-            auto ua = eq ? eq->lhs().get_if<ir::Var>() : nullptr;
-            auto ta = eq ? eq->rhs().get_if<ir::Var>() : nullptr;
+            const auto lhs = eq ? eq->lhs() : ir::Expr(), rhs = eq ? eq->rhs() : ir::Expr();
+            auto ua = lhs.get_if<ir::Var>();
+            auto ta = rhs.get_if<ir::Var>();
             check(ua && !ua->up() && ua->attno() == 1, "u.a: this level's, attnum 1");
             check(ta && ta->up() == 1u && ta->range() == 0 && ta->attno() == 2, "t.a: a level up, attnum 2");
         }
-        auto fc = (*ts)[2].expr().get_if<ir::Func>();
+        auto fc = e2.get_if<ir::Func>();
         check(fc && fc->fn_rid().has_value(), "f(b): f's RID");
         auto rs = root->ranges();
         check(rs && rs->size() == 1 && (*rs)[0].get_if<ir::RelRange>(), "FROM t: a RelRange");

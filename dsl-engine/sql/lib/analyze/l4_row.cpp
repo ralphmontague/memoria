@@ -972,7 +972,8 @@ private:
     // An aggregate of a body: its plan per row of the input, the frame's values its columns.
     Expected<PlanP> dl_aggregate(const l4ir::Reduce::Ref& red, const std::vector<int>& frame)
     {
-        auto j = red.input().get_if<l4ir::Join::Ref>();
+        const auto body = red.input();   // get_if points into it
+        auto j = body.get_if<l4ir::Join::Ref>();
         if (!j || !j->dl()) return lower_error("a Datalog aggregate not over a Datalog body");
         const auto as = red.aggs();
         if (!as || as->size() != 1) return lower_error("a Datalog aggregate of other than one function");
@@ -1131,7 +1132,8 @@ private:
             [&](const l4ir::Map::Ref& n) -> Expected<void> {
                 common(q, n);
                 q.kind = PK::project;
-                if (auto j = n.input().get_if<l4ir::Join::Ref>(); j && j->dl()) {
+                const auto body = n.input();   // get_if points into it
+                if (auto j = body.get_if<l4ir::Join::Ref>(); j && j->dl()) {
                     // P6: a Datalog rule, its head over its body.
                     LOGOS_TRY(auto head, list(n.scalars()));
                     LOGOS_TRY(auto d, dl_block(*j, false, head, nullptr));

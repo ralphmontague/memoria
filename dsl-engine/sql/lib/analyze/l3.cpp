@@ -1476,7 +1476,8 @@ public:
             if (auto ts = n.targets()) {
                 for (uint64_t i = 0; i < ts->size(); i++) {
                     const ir::Target t = (*ts)[i];
-                    if (auto f = t.expr().get_if<ir::Field>(); f && f->star().value_or(0) > 0) {
+                    const auto target = t.expr();   // get_if points into it
+                    if (auto f = target.get_if<ir::Field>(); f && f->star().value_or(0) > 0) {
                         // (x).*: its fields' targets one item again, x bound once.
                         ast::SelectItem it;
                         ast::Expr x;
