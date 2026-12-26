@@ -2,7 +2,7 @@
 
 **Status:** draft 2026-12-25, approved for building 2026-12-26 (the user). **V-a is built** (2026-12-26; section 11 says how, and
 where it differs from section 10), **V-b too** (2026-12-26; section 12, and where it differs from section 5). The questions of
-section 9 are decided. Section 10 is the first step in the detail it was given with, section 13 is V-c in detail, being built. What the user decided is marked
+section 9 are decided. Section 10 is the first step in the detail it was given with. **V-c is built** (2026-12-26; section 13). What the user decided is marked
 **(user)**; the rest is proposed. It is the first use of the incremental mode **(user)**, before the machine of
 [datalog-operation-design.md](datalog-operation-design.md), and takes the place of what
 [sql-incremental-design.md](sql-incremental-design.md) left open for SQL's views.
@@ -589,10 +589,49 @@ V1 and V2 as in V-b: random queries of these forms over tables with NULLs, equal
 ROLLBACK TO and partitions; a view after each statement is the query computed, as bags. Views over views in every order of languages. Each refusal has a test
 of its words. `views_bench` gets the SQL twins of its programs.
 
-### Steps
+### As built
 
-1. **C1.** Functions from outside in `Circuit`, with tests there.
-2. **C2.** The keeper's rows: masks, RIDs, types, bags in the view's table; Datalog views over them as before.
-3. **C3.** L4 to rules, and the refusals.
-4. **C4.** `.table` over SQL views; computed Datalog views under SQL ones.
-5. **C5.** Random queries, costs, the documents.
+| | Where, in `lib/views` |
+|---|---|
+| SQL's values as cells, NULLs in masks, rows and back | `cells.cpp` |
+| SQL's expressions as the circuit's functions | `scalars.cpp` |
+| L4 to a union of conjunctive queries, the refusals | `parts.cpp` |
+| those to rules: variables, constants, links, orders, identities | `rules.cpp` |
+| tables as SQL reads them, equal rows in the view's table, RIDs after ROLLBACK TO | `keeper.cpp` |
+
+**What differs from the above:**
+
+- **An equality that is looked up** (`lower(c.name) = o.who`) takes a relation of its own only where neither side is a plain column whose cells say
+  equality. Else the other side is computed first and is a key of the column's own relation. The planner here tries each input as the first and takes the order with
+  the fewest relations made; without such equalities the circuit orders the atoms as Datalog's.
+- **A float in SQL has -0**, which it shows and Datalog does not have: to SQL's rules -0 has a word of its own, and is made 0 where a program reads it. The
+  engine that computes a Datalog view does the same now, so V1 holds for it.
+- **An error names its view**: `CONTEXT: incremental materialized view "q"`. Views that share the expression are all named, as the circuit does not say for
+  which of them it ran.
+- **Functions refused beside the volatile and stable ones**: what is said to be immutable here but reads the catalog or a setting: a text of a `timestamptz`, or of a date by `concat()`,
+  an enum's text (`RENAME VALUE` would change it), the catalog's own functions.
+- **An expression over another query's columns is put together with it** up to 1,024 nodes; past that the inner query is a relation of its own.
+- **RIDs after ROLLBACK TO** (OLTP, SWMR): the circuit goes back first, then gets the rows under the RIDs they have now, in a step at once. No row of the view is written for it.
+
+**Tests.** The law V2 at random: queries of one to three inputs with `UNION ALL`, subqueries in FROM, conditions with NULLs, OR and CASE, over plain, clustered and partitioned
+tables, SQL and Datalog views, computed and kept, up to six views over one another; rows are compared as bags by their texts. 60 statements a seed, 12 seeds on each kind of store in the suite, 330 more were run
+before the commit. A failure's statements are written to `MEMORIA_TEST_KEEP`.
+
+**Found on the way, and mended:**
+- DROP COLUMN .. CASCADE that took one of several incremental views with it wrote outside a buffer (V-b).
+- In the circuit a condition that is false did not stop the calls after it, only their row. It does now, also for Datalog's functions.
+- `array_append(l, 'z')` took `'z'` for an array.
+
+**What it costs**, by `benchmarks/views_bench` as in section 12 (a memory store, 100,000 orders). `sql-join` is `join` written in SQL, `sql-filter` is
+`SELECT id, amount * 2 + 1 AS twice, note FROM orders WHERE amount > 90`, 9,000 rows each.
+
+| View | computed in a query | filled at CREATE | a step | without | bulk | without | bytes a row of the table |
+|---|---|---|---|---|---|---|---|
+| `join`, Datalog | 414 M | 328 M | 524 K | 385 K | 189 M | 163 M | 733 |
+| `sql-join` | 105 M | 419 M | 526 K | 386 K | 197 M | 163 M | 686 |
+| `sql-filter` | 90 M | 487 M | 437 K | 386 K | 202 M | 163 M | 788 |
+
+- **A step costs what the same view costs in Datalog.** Programs of section 12 cost what they did.
+- **The fill is dearer**, 4,200 to 4,900 instructions a row of the table: the table's rows go in with their RIDs and all the columns that the query reads, and each text becomes a
+  symbol, of the rows that the condition then leaves out too.
+- On an OLTP store a step costs 3 to 8 % more.

@@ -29,6 +29,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <format>
 #include <map>
 #include <optional>
@@ -494,11 +495,7 @@ TEST_CASE("incremental views: what is refused, and how it is said", "[sql][incre
     const auto create = [](std::string_view program) {
         return std::format("CREATE MATERIALIZED VIEW v WITH (incremental = true) AS DATALOG $${}$$", program);
     };
-    auto r = refused(*db, "CREATE MATERIALIZED VIEW v WITH (incremental = true) AS SELECT a FROM t");
-    CHECK(r.state == "0A000");
-    CHECK(r.message == "an incremental materialized view is a Datalog program so far, and this is an SQL query");
-    CHECK(refused(*db, create(".table t(a) .decl r(x: number) .output r r(x) :- t(x).") + " ORDER BY 1").state == "0A000");
-    r = refused(*db, create(".table t(a, n) .decl r(x: number) .output r r(ord(n)) :- t(_, n)."));
+    auto r = refused(*db, create(".table t(a, n) .decl r(x: number) .output r r(ord(n)) :- t(_, n)."));
     CHECK(r.state == "0A000");
     CHECK(r.at.starts_with("ord(n)"));
     r = refused(*db, create(".table t(a) .decl r(x: number, y: number) choice-domain x .output r r(x, y) :- t(x), t(y)."));
@@ -533,4 +530,514 @@ TEST_CASE("incremental views: what is refused, and how it is said", "[sql][incre
     exec(*db, "RESET statement_timeout");
     exec(*db, "DELETE FROM roads WHERE a = 2");
     CHECK(rows(*db, "SELECT * FROM reach") == "1,2");
+}
+
+// ---- V-c: SQL's own queries
+
+namespace {
+
+struct Out {
+    std::string name;
+    char type;                                   // i: int, t: text, f: float8, m: numeric
+};
+struct Rel {
+    std::string name;
+    std::vector<Out> columns;
+};
+
+// Queries of what V-c takes, over the relations there are.
+class Queries {
+public:
+    Queries(Random& r, std::vector<Rel> rels): r_(r), rels_(std::move(rels)) {}
+
+    struct Made {
+        std::string text;
+        std::vector<Out> columns;
+    };
+    Made query(int depth)
+    {
+        Made m;
+        const int n = 1 + r_.upto(4);
+        for (int i = 0; i < n; i++) {
+            m.columns.push_back({std::format("c{}", i + 1), "iiitfm"[r_.upto(6)]});
+        }
+        m.text = select(m.columns, depth);
+        while (r_.upto(4) == 0) {
+            m.text += " UNION ALL " + select(m.columns, depth);
+        }
+        return m;
+    }
+
+private:
+    Random& r_;
+    std::vector<Rel> rels_;
+    std::vector<Out> in_;                        // the columns there are, with their relations' names
+
+    std::string select(const std::vector<Out>& outs, int depth)
+    {
+        const std::vector<Out> outer = std::exchange(in_, {});
+        const int n = r_.upto(8) == 0 ? 0 : 1 + r_.upto(3);
+        std::string from;
+        std::vector<std::string> where;
+        bool commas = false;                     // a JOIN after one does not see what is before it
+        for (int i = 0; i < n; i++) {
+            Rel rel = r_.of(rels_);
+            const std::string as = std::format("x{}", i);
+            std::string text = rel.name;
+            if (depth > 0 && r_.upto(5) == 0) {
+                const Made sub = query(depth - 1);
+                text = "(" + sub.text + ")";
+                rel.columns = sub.columns;
+            }
+            const std::vector<Out> before = in_;
+            std::vector<Out> own;
+            for (const auto& c: rel.columns) {
+                own.push_back({as + "." + c.name, c.type});
+            }
+            in_.append_range(own);
+            if (i == 0) {
+                from = std::format(" FROM {} AS {}", text, as);
+                continue;
+            }
+            const std::string on = link(before, own);
+            if (!commas && r_.upto(2)) {
+                from += std::format(" JOIN {} AS {} ON {}", text, as, on);
+            }
+            else {
+                commas = true;
+                from += std::format(", {} AS {}", text, as);
+                where.push_back(on);
+            }
+        }
+        while (r_.upto(2)) {
+            where.push_back(cond(2));
+        }
+        std::string s = "SELECT ";
+        for (size_t i = 0; i < outs.size(); i++) {
+            s += std::format("{}{} AS {}", i ? ", " : "", typed(outs[i].type), outs[i].name);
+        }
+        s += from;
+        for (size_t i = 0; i < where.size(); i++) {
+            s += (i ? " AND " : " WHERE ") + where[i];
+        }
+        in_ = outer;
+        return s;
+    }
+
+    // An equality of the two sides' columns, or of what is made of them.
+    std::string link(const std::vector<Out>& a, const std::vector<Out>& b)
+    {
+        std::vector<std::pair<Out, Out>> all;
+        for (const auto& x: a) {
+            for (const auto& y: b) {
+                if (x.type == y.type) all.emplace_back(x, y);
+            }
+        }
+        if (all.empty()) {
+            return std::format("length({}::text) = {}", a[0].name, b[0].type == 'i' ? b[0].name : std::format("length({}::text)", b[0].name));
+        }
+        auto [x, y] = r_.of(all);
+        if (r_.upto(2)) std::swap(x, y);
+        switch (r_.upto(6)) {
+            case 0:
+                if (x.type == 'i') return std::format("{} + 1 = {}", x.name, y.name);
+                if (x.type == 't') return std::format("lower({}) = {}", x.name, y.name);
+                return std::format("{} = -{}", x.name, y.name);
+            case 1:
+                if (x.type == 'i') return std::format("{}::numeric = {}", x.name, y.name);
+                return std::format("{} = {} AND {}", x.name, y.name, cond(0));
+            default: return std::format("{} = {}", x.name, y.name);
+        }
+    }
+
+    std::string typed(char type) { return std::format("({})::{}", expr(type, 2), type == 'i' ? "int" : type == 't' ? "text" : type == 'f' ? "float8" : "numeric"); }
+
+    std::string expr(char type, int depth)
+    {
+        std::vector<std::string> names;
+        for (const auto& c: in_) {
+            if (c.type == type) names.push_back(c.name);
+        }
+        if (!names.empty() && (depth == 0 || r_.upto(3))) return r_.of(names);
+        if (depth == 0 || r_.upto(5) == 0) {
+            if (r_.upto(6) == 0) return "NULL";
+            switch (type) {
+                case 'i': return std::to_string(r_.upto(8));
+                case 't': return std::format("'n{}'", r_.upto(4));
+                case 'f': return std::format("{}.25::float8", r_.upto(8));
+                default: return std::format("{}.{}0", r_.upto(4), r_.upto(5));
+            }
+        }
+        const auto same = [&] { return expr(type, depth - 1); };
+        const std::string t = type == 'i' ? "int" : type == 't' ? "text" : type == 'f' ? "float8" : "numeric";
+        switch (r_.upto(7)) {
+            case 0: return std::format("coalesce({}::{}, {})", same(), t, same());
+            case 1: return std::format("CASE WHEN {} THEN {}::{} ELSE {} END", cond(depth - 1), same(), t, same());
+            case 2: return std::format("nullif({}::{}, {})", same(), t, same());
+            default: break;
+        }
+        switch (type) {
+            case 'i': return r_.upto(3) ? std::format("({}::int {} {})", same(), r_.upto(2) ? "+" : "-", same()) : std::format("length({})", expr('t', depth - 1));
+            case 't':
+                switch (r_.upto(4)) {
+                    case 0: return std::format("({}::text || {})", same(), same());
+                    case 1: return std::format("upper({})", same());
+                    case 2: return std::format("({})::int::text", expr('i', depth - 1));
+                    default: return std::format("substr({}, 1, 1)", same());
+                }
+            case 'f': return r_.upto(2) ? std::format("({}::float8 * -0.5::float8)", same()) : std::format("({})::int::float8", expr('i', depth - 1));
+            default: return r_.upto(2) ? std::format("({}::numeric + 1.50)", same()) : std::format("round(({})::numeric, 1)", same());
+        }
+    }
+
+    std::string cond(int depth)
+    {
+        const char type = "iiitfm"[r_.upto(6)];
+        const auto x = [&] { return expr(type, depth ? 1 : 0); };
+        if (depth > 0 && r_.upto(4) == 0) {
+            switch (r_.upto(3)) {
+                case 0: return std::format("NOT ({})", cond(depth - 1));
+                case 1: return std::format("({} OR {})", cond(depth - 1), cond(depth - 1));
+                default: return std::format("({} AND {})", cond(depth - 1), cond(depth - 1));
+            }
+        }
+        const std::string t = type == 'i' ? "int" : type == 't' ? "text" : type == 'f' ? "float8" : "numeric";
+        switch (r_.upto(8)) {
+            case 0: return std::format("{}::{} IS NULL", x(), t);
+            case 1: return std::format("{}::{} IS NOT NULL", x(), t);
+            case 2: return std::format("{}::{} IS DISTINCT FROM {}", x(), t, x());
+            case 3: if (type == 'i') return std::format("{} IN (1, {}, 5)", x(), r_.upto(8)); [[fallthrough]];
+            case 4: if (type == 't') return std::format("{}::text LIKE 'n%'", x()); [[fallthrough]];
+            default: return std::format("{}::{} {} {}", x(), t, r_.of<std::string>({"=", "=", "<", ">=", "<>"}), x());
+        }
+    }
+};
+
+// A Datalog program over a relation of SQL's, with its NULLs.
+std::optional<Queries::Made> program_over(Random& r, const Rel& rel)
+{
+    std::string table = std::format(".table {}(", rel.name), decl = ".decl o(", vars;
+    Queries::Made m;
+    for (const auto& c: rel.columns) {
+        if (c.type == 'm' || (!m.columns.empty() && r.upto(3) == 0)) continue;
+        const std::string sep = m.columns.empty() ? "" : ", ";
+        const std::string none = c.type == 'i' ? "-1" : c.type == 't' ? "\"none\"" : "-1.5";
+        table += std::format("{}{} {}", sep, c.name, r.upto(2) ? "or " + none : "not null");
+        decl += std::format("{}{}: {}", sep, c.name, c.type == 'i' ? "number" : c.type == 't' ? "symbol" : "float");
+        vars += std::format("{}{}", sep, c.name);
+        m.columns.push_back(c);
+    }
+    if (m.columns.empty()) return std::nullopt;
+    m.text = std::format("DATALOG $${}) {}) .output o o({}) :- {}({}).$$", table, decl, vars, rel.name, vars);
+    return m;
+}
+
+std::string change_values(Random& r)
+{
+    const auto k = [&] { return std::to_string(r.upto(8)); };
+    const auto w = [&] { return r.upto(4) ? std::to_string(r.upto(6)) : std::string("NULL"); };
+    const auto m = [&] { return r.upto(4) ? r.of<std::string>({"1.0", "1.00", "2.50", "-0.0", "0", "3"}) : std::string("NULL"); };
+    const auto s = [&] { return r.upto(4) ? r.of<std::string>({"'n1'", "'N1'", "'n2'", "'n3'", "''", "'2'"}) : std::string("NULL"); };
+    const auto f = [&] { return r.upto(4) ? r.of<std::string>({"0.25", "-0.0", "0", "'NaN'", "1.25", "-1.25"}) : std::string("NULL"); };
+    switch (r.upto(18)) {
+        case 0: case 1: case 2:
+            return std::format("INSERT INTO e(a, b, w, m, s) VALUES ({0}, {1}, {2}, {3}, {4}), ({0}, {1}, {2}, {3}, {4}), ({5}, {6}, {7}, {8}, {9})",
+                               k(), w(), w(), m(), s(), k(), w(), w(), m(), s());
+        case 3: return std::format("INSERT INTO e(a, b, w, m, s) SELECT b, a, w, m, s FROM e WHERE a < 3 AND b < {}", r.upto(6));
+        case 4: case 5: return std::format("DELETE FROM e WHERE a = {}", k());
+        case 6: return std::format("UPDATE e SET b = b + 1 WHERE b = {}", k());
+        case 7: return std::format("UPDATE e SET w = {}, m = {} WHERE a = {}", w(), m(), k());
+        case 8: return std::format("UPDATE e SET s = {}, a = a WHERE a < {}", s(), k());
+        case 9: case 10: return std::format("INSERT INTO n VALUES ({}, {}, {})", k(), s(), f());
+        case 11: return std::format("UPDATE n SET id = id + 1, v = -v WHERE id >= {}", k());
+        case 12: return std::format("DELETE FROM n WHERE id = {}", k());
+        case 13: return std::format("INSERT INTO p VALUES ({}, {}), ({}, {})", r.upto(20), w(), r.upto(20), w());
+        case 14: return std::format("UPDATE p SET k = k + 7 WHERE x = {} AND k < 13", k());
+        case 15: return std::format("DELETE FROM p WHERE k = {}", r.upto(20));
+        case 16: return r.upto(4) ? "UPDATE n SET name = upper(name)" : "TRUNCATE " + r.of<std::string>({"e", "n", "p"});
+        default: return std::format("WITH d AS (DELETE FROM e WHERE w = {} RETURNING a, b, w, m, s) INSERT INTO e(a, b, w, m, s) SELECT * FROM d", k());
+    }
+}
+
+// MEMORIA_TEST_KEEP=dir: the statements up to a failure, one a line.
+void keep(const std::string& name, const std::vector<std::string>& done)
+{
+    if (const char* dir = std::getenv("MEMORIA_TEST_KEEP")) {
+        std::ofstream to(std::filesystem::path(dir) / (name + ".sql"));
+        for (const auto& d: done) to << d << '\n';
+    }
+}
+
+// As differs(), by the rows' texts: 1.0 is not 1.00.
+std::string differs_as_text(Database& db, const std::string& view, const std::string& computed)
+{
+    const std::string r = rows(db, std::format("SELECT (SELECT count(*) FROM (SELECT x::text FROM {0} x EXCEPT ALL SELECT x::text FROM {1} x) y), "
+                                               "(SELECT count(*) FROM (SELECT x::text FROM {1} x EXCEPT ALL SELECT x::text FROM {0} x) y)", view, computed));
+    return r == "0,0" ? std::string() : std::format("{}: {} (rows too many, rows missing)", view, r);
+}
+
+}   // namespace
+
+TEST_CASE("incremental views: random SQL queries under random changes", "[sql][incremental-views][law]")
+{
+    size_t compared = 0, made = 0, with_rows = 0;
+    uint64_t from = 1, to = 12;
+    if (const char* seeds = std::getenv("MEMORIA_TEST_SEEDS")) {
+        std::sscanf(seeds, "%lu:%lu", &from, &to);
+    }
+    for (const StoreKind kind: Kinds) {
+        for (uint64_t seed = from; seed <= to; seed++) {
+            Random r{std::mt19937_64(seed * 100 + 50 + uint64_t(kind))};
+            TempFile file(name_of(kind));
+            std::optional<Database> db;
+            const auto open = [&] {
+                db.reset();
+                auto o = Database::open(file.path, kind);
+                REQUIRE(o);
+                db.emplace(std::move(*o));
+            };
+            open();
+            for (const char* text: {
+                     "CREATE TABLE e(pad int, a int NOT NULL, b int, w int, m numeric, s text)",
+                     "CREATE TABLE n(id int PRIMARY KEY, name text, v float8)",
+                     "CREATE TABLE p(k int NOT NULL, x int) PARTITION BY RANGE (k)",
+                     "CREATE TABLE p1 PARTITION OF p FOR VALUES FROM (0) TO (10)",
+                     "CREATE TABLE p2(x int, k int NOT NULL)",
+                     "ALTER TABLE p ATTACH PARTITION p2 FOR VALUES FROM (10) TO (40)",
+                     "INSERT INTO e VALUES (0, 1, 2, NULL, 1.0, 'n1'), (0, 1, 2, NULL, 1.00, 'n1'), (0, 2, 3, 1, NULL, 'N2')",
+                     "INSERT INTO n VALUES (1, 'n1', 0.25), (2, 'n2', NULL)",
+                     "INSERT INTO p VALUES (1, 2), (12, 1), (12, 1)",
+                     "CREATE VIEW some AS SELECT a + 1 AS u, s, m FROM e WHERE w IS NOT NULL",
+                     "CREATE VIEW links AS DATALOG $$ .table e(a, b not null) .decl l(a: number) .output l l(a) :- e(a, b), a < b. $$",
+                 }) {
+                exec(*db, text);
+            }
+            std::vector<Rel> always = {
+                {"e", {{"a", 'i'}, {"b", 'i'}, {"w", 'i'}, {"m", 'm'}, {"s", 't'}}}, {"n", {{"id", 'i'}, {"name", 't'}, {"v", 'f'}}},
+                {"p", {{"k", 'i'}, {"x", 'i'}}}, {"p2", {{"k", 'i'}, {"x", 'i'}}}, {"some", {{"u", 'i'}, {"s", 't'}, {"m", 'm'}}}, {"links", {{"a", 'i'}}}};
+            std::map<std::string, std::vector<Out>> there;
+            std::vector<std::string> done;
+            std::vector<int> points;
+            bool block = false;
+            int next = 0;
+            const auto told = [&] {
+                std::string s;
+                for (const auto& d: done) s += d + ";\n";
+                return s;
+            };
+            for (int i = 0; i < 60; i++) {
+                std::string text;
+                const int what = r.upto(20);
+                if (what == 0 && !block) text = "BEGIN";
+                else if (what == 1 && block) text = "COMMIT";
+                else if (what == 2 && block) text = "ROLLBACK";
+                else if (what == 3 && block) text = std::format("SAVEPOINT s{}", points.size());
+                else if (what == 4 && !points.empty()) text = std::format("ROLLBACK TO s{}", r.upto(int(points.size())));
+                else if (what == 5 && !points.empty()) text = std::format("RELEASE s{}", r.upto(int(points.size())));
+                else if (((what >= 6 && what <= 8) || i < 4) && points.empty() && there.size() < 6) {
+                    std::vector<Rel> rels = always;
+                    for (const auto& [name, columns]: there) rels.push_back({name, columns});
+                    std::optional<Queries::Made> q;
+                    if (r.upto(4) == 0) q = program_over(r, r.of(rels));
+                    if (!q) q = Queries(r, rels).query(1);
+                    const std::string name = std::format("q{}", next++);
+                    text = std::format("CREATE VIEW {0}_c AS {1}; CREATE MATERIALIZED VIEW {0} WITH (incremental = true) AS {1}", name, q->text);
+                    there[name] = q->columns;
+                    made++;
+                }
+                else if (what >= 6 && what <= 8 && points.empty() && !there.empty()) {
+                    const auto& name = std::next(there.begin(), r.upto(int(there.size())))->first;
+                    text = r.upto(3) ? std::format("DROP MATERIALIZED VIEW {0} CASCADE; DROP VIEW {0}_c CASCADE", name) : std::format("REFRESH MATERIALIZED VIEW {}", name);
+                }
+                else if (what == 9 && !block) text = "";
+                else if (what == 10 && points.empty()) {
+                    text = rows(*db, "SELECT count(*) FROM pg_attribute WHERE attrelid = 'e'::regclass AND attname = 'pad'") == "1"
+                               ? "ALTER TABLE e DROP COLUMN pad" : "ALTER TABLE e ADD COLUMN pad int DEFAULT 5";
+                }
+                else if (what == 11 && points.empty() && r.upto(3) == 0) {
+                    // Its rows' RIDs were its keys, and are again.
+                    text = rows(*db, "SELECT count(*) FROM pg_constraint WHERE conname = 'n_pkey'") == "1"
+                               ? "ALTER TABLE n DROP CONSTRAINT n_pkey" : "DELETE FROM n WHERE id IN (SELECT id FROM n GROUP BY id HAVING count(*) > 1); ALTER TABLE n ADD CONSTRAINT n_pkey PRIMARY KEY (id)";
+                }
+                else {
+                    text = change_values(r);
+                    if (!points.empty() && text.starts_with("TRUNCATE")) text = "DELETE FROM " + text.substr(9);
+                }
+                done.push_back(text.empty() ? "-- opened again" : text);
+                if (text.empty()) {
+                    open();
+                }
+                else {
+                    const auto ok = db->exec(text);
+                    INFO(name_of(kind) << ", " << seed << "\n" << told());
+                    if (!ok) {
+                        INFO(to_string(ok.error()));
+                        const std::string state(sqlstate(ok.error()));
+                        if (state != "23505" && state != "23514") keep(std::format("{}_{}", name_of(kind), seed), done);
+                        REQUIRE((state == "23505" || state == "23514"));
+                        if (block) {
+                            text = points.empty() ? "ROLLBACK" : std::format("ROLLBACK TO s{}", r.upto(int(points.size())));
+                            done.push_back(text);
+                            exec(*db, text);
+                        }
+                        else text.clear();
+                    }
+                    if (text == "BEGIN") block = true;
+                    else if (text == "COMMIT" || text == "ROLLBACK") {
+                        block = false;
+                        points.clear();
+                    }
+                    else if (text.starts_with("SAVEPOINT")) points.push_back(i);
+                    else if (text.starts_with("ROLLBACK TO")) points.resize(size_t(std::stoi(text.substr(13))) + 1);
+                    else if (text.starts_with("RELEASE")) points.resize(size_t(std::stoi(text.substr(9))));
+                }
+                INFO(name_of(kind) << ", " << seed << "\n" << told());
+                std::erase_if(there, [&](const auto& v) { return rows(*db, std::format("SELECT count(*) FROM pg_class WHERE relname = '{}'", v.first)) == "0"; });
+                for (const auto& [name, columns]: there) {
+                    const std::string wrong = differs_as_text(*db, name, name + "_c");
+                    if (!wrong.empty()) keep(std::format("{}_{}", name_of(kind), seed), done);
+                    REQUIRE(wrong == "");
+                    compared++;
+                    with_rows += rows(*db, std::format("SELECT count(*) FROM {}", name)) != "0";
+                }
+            }
+        }
+    }
+    CHECK(made > 100);
+    CHECK(compared > 3000);
+    CHECK(with_rows > compared / 3);
+}
+
+TEST_CASE("incremental views: an SQL query's rows, equal ones and NULLs too", "[sql][incremental-views]")
+{
+    for (const StoreKind kind: Kinds) {
+        INFO(name_of(kind));
+        TempFile file(name_of(kind));
+        auto db = Database::open(file.path, kind);
+        REQUIRE(db);
+        exec(*db, "CREATE TABLE orders(id int PRIMARY KEY, who text, sum numeric(10, 2), at date)");
+        exec(*db, "CREATE TABLE customers(name text, city varchar(20))");
+        exec(*db, "INSERT INTO customers VALUES ('Ann', 'Riga'), ('Bob', NULL), ('ann', 'Oslo')");
+        exec(*db, "INSERT INTO orders VALUES (1, 'ann', 12.50, '2026-01-31'), (2, 'bob', 5, NULL), (3, NULL, 100, '2026-02-01')");
+        const std::string query = "SELECT o.who, c.city, o.sum * 2 AS twice, o.at + 1 AS next FROM orders o JOIN customers c ON lower(c.name) = o.who WHERE o.sum > 4";
+        exec(*db, "CREATE VIEW big_c AS " + query);
+        exec(*db, "CREATE MATERIALIZED VIEW big WITH (incremental = true) AS " + query);
+        const auto big = [&] { return rows(*db, "SELECT * FROM big ORDER BY who, city"); };
+        CHECK(big() == "ann,Oslo,25.00,2026-02-01 ann,Riga,25.00,2026-02-01 bob,NULL,10.00,NULL");
+        exec(*db, "INSERT INTO customers VALUES ('BOB', NULL), ('BOB', NULL)");
+        CHECK(big() == "ann,Oslo,25.00,2026-02-01 ann,Riga,25.00,2026-02-01 bob,NULL,10.00,NULL bob,NULL,10.00,NULL bob,NULL,10.00,NULL");
+        // One of the equal rows goes, and comes back.
+        exec(*db, "BEGIN");
+        exec(*db, "SAVEPOINT s");
+        exec(*db, "DELETE FROM customers WHERE name = 'Bob'");
+        CHECK(rows(*db, "SELECT count(*) FROM big") == "4");
+        exec(*db, "ROLLBACK TO s");
+        CHECK(rows(*db, "SELECT count(*) FROM big") == "5");
+        exec(*db, "UPDATE customers SET city = 'Bonn' WHERE name = 'Bob'");
+        CHECK(rows(*db, "SELECT city, count(*) FROM big WHERE who = 'bob' GROUP BY city ORDER BY city") == "Bonn,1 NULL,2");
+        exec(*db, "COMMIT");
+        exec(*db, "UPDATE orders SET id = id + 10, sum = sum + 0.01");
+        CHECK(differs_as_text(*db, "big", "big_c") == "");
+        CHECK(rows(*db, "SELECT DISTINCT twice FROM big ORDER BY 1") == "10.02 25.02");
+        exec(*db, "ALTER TABLE orders DROP CONSTRAINT orders_pkey");
+        exec(*db, "INSERT INTO orders SELECT * FROM orders");
+        CHECK(differs_as_text(*db, "big", "big_c") == "");
+        exec(*db, "DELETE FROM orders WHERE who = 'ann'");
+        CHECK(differs_as_text(*db, "big", "big_c") == "");
+        CHECK(rows(*db, "SELECT count(*) FROM big") == "6");
+
+        // A NULL is equal to nothing, a sum of a NULL is one, and the types are all there.
+        exec(*db, "CREATE TABLE t(a int, b bigint, u uuid, j jsonb, r int4range, l text[], y bytea, c char(5), i interval, ts timestamptz)");
+        const std::string all = "SELECT x.*, y.a + y.b AS s, x.a IS NULL AS n, x.j -> 'k' AS k FROM t x JOIN t y ON x.a = y.a OR x.a IS NULL";
+        exec(*db, "CREATE VIEW all_c AS " + all);
+        exec(*db, "CREATE MATERIALIZED VIEW every WITH (incremental = true) AS " + all);
+        exec(*db, "INSERT INTO t VALUES (1, 2, '00000000-0000-0000-0000-000000000001', '{\"k\": [1, null]}', '[1,5)', '{a,NULL}', '\\x0001', 'x', '1 day', '2026-01-01 00:00Z'), "
+                  "(1, NULL, NULL, 'null', 'empty', '{}', '', '', '-1 day 2 hours', 'infinity'), (NULL, 9223372036854775807, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)");
+        CHECK(differs_as_text(*db, "every", "all_c") == "");
+        CHECK(rows(*db, "SELECT count(*), count(s), count(k) FROM every") == "7,3,2");
+        exec(*db, "UPDATE t SET j = '{\"k\": null}', l = array_append(l, 'z') WHERE b IS NULL");
+        CHECK(differs_as_text(*db, "every", "all_c") == "");
+        exec(*db, "ALTER TABLE t DROP COLUMN y CASCADE");
+        CHECK(rows(*db, "SELECT count(*) FROM pg_class WHERE relname = 'every'") == "0");
+    }
+}
+
+TEST_CASE("incremental views: an SQL query's errors are the statement's", "[sql][incremental-views]")
+{
+    auto db = Database::open();
+    REQUIRE(db);
+    exec(*db, "CREATE TABLE e(a int, b int)");
+    exec(*db, "INSERT INTO e VALUES (6, 2), (1, NULL)");
+    exec(*db, "CREATE MATERIALIZED VIEW q WITH (incremental = true) AS SELECT a / b AS q FROM e");
+    exec(*db, "CREATE MATERIALIZED VIEW safe WITH (incremental = true) AS SELECT a / b AS q FROM e WHERE b <> 0 AND 10 / b > 0");
+    auto r = refused(*db, "INSERT INTO e VALUES (5, 5), (5, 0)");
+    CHECK(r.state == "22012");
+    CHECK(r.message == "division by zero");
+    CHECK(sql_context(db->exec("INSERT INTO e VALUES (5, 0)").error()) == "one of the incremental materialized views \"q\", \"safe\"");
+    CHECK(rows(*db, "SELECT count(*) FROM e") == "2");
+    CHECK(rows(*db, "SELECT * FROM q ORDER BY 1") == "3 NULL");
+    exec(*db, "CREATE MATERIALIZED VIEW other WITH (incremental = true) AS SELECT b FROM e WHERE 7 / b > 0");
+    exec(*db, "DROP MATERIALIZED VIEW q");
+    CHECK(sql_context(db->exec("INSERT INTO e VALUES (5, 0)").error()) == "incremental materialized view \"other\"");
+    exec(*db, "DROP MATERIALIZED VIEW other");
+    exec(*db, "INSERT INTO e VALUES (5, 5), (5, 0)");
+    CHECK(rows(*db, "SELECT * FROM safe ORDER BY 1") == "1 3");
+    // The same at CREATE: nothing is made.
+    CHECK(refused(*db, "CREATE MATERIALIZED VIEW q WITH (incremental = true) AS SELECT a / b AS q FROM e").state == "22012");
+    CHECK(rows(*db, "SELECT count(*) FROM pg_class WHERE relname = 'q'") == "0");
+}
+
+TEST_CASE("incremental views: what of SQL is refused", "[sql][incremental-views]")
+{
+    auto db = Database::open();
+    REQUIRE(db);
+    exec(*db, "CREATE TABLE t(a int NOT NULL, n text, at timestamptz, d date)");
+    exec(*db, "CREATE TYPE mood AS ENUM ('sad', 'ok')");
+    exec(*db, "CREATE TABLE m(a int, how mood)");
+    exec(*db, "CREATE FUNCTION f(x int) RETURNS int IMMUTABLE LANGUAGE sql AS 'SELECT x + 1'");
+    exec(*db, "CREATE VIEW top AS SELECT a FROM t ORDER BY a LIMIT 3");
+    struct Case {
+        const char *query, *says, *at;
+    };
+    for (const Case& c: std::vector<Case>{
+             {"SELECT a FROM t ORDER BY a LIMIT 3", "LIMIT or OFFSET", "3"},
+             {"SELECT a FROM t UNION ALL (SELECT a FROM t OFFSET 1)", "LIMIT or OFFSET", "1"},
+             {"SELECT a, row_number() OVER (ORDER BY a) FROM t", "window functions", "row_number()"},
+             {"SELECT a, generate_series(1, a) FROM t", "return sets of rows", "generate_ser"},
+             {"SELECT a, g FROM t, generate_series(1, 3) g", "return sets of rows", "generate_ser"},
+             {"WITH RECURSIVE r AS (SELECT 1 AS x UNION ALL SELECT x + 1 FROM r WHERE x < 5) SELECT * FROM r", "WITH RECURSIVE", "r AS (SELECT"},
+             {"SELECT relname FROM pg_class", "a relation of the system", "pg_class"},
+             {"SELECT a, now() AS w FROM t", "not of its arguments alone", "now() AS w F"},
+             {"SELECT a FROM t WHERE random() < 0.5", "not of its arguments alone", "random() < 0"},
+             {"SELECT at::text FROM t", "not of its arguments alone", ""},
+             {"SELECT at::date FROM t", "not of its arguments alone", ""},
+             {"SELECT f(a) FROM t", "cannot call a user function yet: f()", "f(a) FROM t"},
+             {"SELECT how::text FROM m", "the text of an enum's value", ""},
+         }) {
+        INFO(c.query);
+        const auto r = refused(*db, std::string("CREATE MATERIALIZED VIEW v WITH (incremental = true) AS ") + c.query);
+        CHECK(r.state == "0A000");
+        CHECK(r.message.starts_with("an incremental materialized view cannot "));
+        INFO(r.message);
+        CHECK(r.message.find(c.says) != std::string::npos);
+        INFO(r.at);
+        CHECK((*c.at ? r.at.starts_with(c.at) : !r.at.empty()));
+        CHECK(!r.hint.empty());
+    }
+    // In a view that is read: there is no place for it in the statement.
+    auto r = refused(*db, "CREATE MATERIALIZED VIEW v WITH (incremental = true) AS SELECT a FROM top");
+    CHECK(r.message.find("LIMIT") != std::string::npos);
+    CHECK(r.at == "");
+    CHECK(r.detail == "It is in a view that the query reads.");
+    CHECK(refused(*db, "CREATE MATERIALIZED VIEW v WITH (incremental = true) AS DATALOG $$.table top(a not null) .decl r(x: number) .output r r(x) :- top(x).$$").detail
+          == "The view is \"top\".");
+    // Nor may one that is read be made such.
+    exec(*db, "CREATE VIEW some AS SELECT a FROM t");
+    exec(*db, "CREATE MATERIALIZED VIEW v WITH (incremental = true) AS SELECT a FROM some");
+    CHECK(refused(*db, "CREATE OR REPLACE VIEW some AS SELECT a FROM t LIMIT 2").state == "0A000");
+    exec(*db, "INSERT INTO t VALUES (1)");
+    exec(*db, "CREATE OR REPLACE VIEW some AS SELECT a + 1 AS a FROM t");
+    CHECK(rows(*db, "SELECT * FROM v") == "2");
+    exec(*db, "INSERT INTO t VALUES (2)");
+    CHECK(rows(*db, "SELECT * FROM v ORDER BY 1") == "2 3");
 }

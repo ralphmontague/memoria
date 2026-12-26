@@ -34,6 +34,16 @@ public:
 
     size_t size() const noexcept { return size_; }
 
+    static uint64_t hash(std::span<const Word> row) noexcept
+    {
+        uint64_t h = 0x9e3779b97f4a7c15u;
+        for (const Word w: row) {
+            h = (h ^ uint64_t(w)) * 0xff51afd7ed558ccdu;
+            h ^= h >> 32;
+        }
+        return h;
+    }
+
     int64_t* find(std::span<const Word> row) noexcept
     {
         const size_t s = slot_of(row, hash(row));
@@ -116,16 +126,6 @@ private:
     static constexpr uint32_t FREE = ~uint32_t{0};
     static constexpr size_t NONE = ~size_t{0};
     static constexpr int64_t GONE = INT64_MIN;
-
-    static uint64_t hash(std::span<const Word> row) noexcept
-    {
-        uint64_t h = 0x9e3779b97f4a7c15u;
-        for (const Word w: row) {
-            h = (h ^ uint64_t(w)) * 0xff51afd7ed558ccdu;
-            h ^= h >> 32;
-        }
-        return h;
-    }
 
     // The slot of the row, or the free one where it would be; NONE: there are no slots.
     size_t slot_of(std::span<const Word> row, uint64_t h) const noexcept

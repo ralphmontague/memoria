@@ -73,7 +73,8 @@ std::optional<std::vector<flow::SelectOp>> as_select(std::span<const Call> code)
 
 // Rows of `columns` columns through the code: registers are the columns, then a call each. A row
 // goes on unless a call fails (a division by 0, a text that is no number, a field of nil: such a
-// match gives nothing; the calls after it are not made) or `keep` is 0; for `range` as often as it has values.
+// match gives nothing) or `keep` is 0; for `range` as often as it has values. The calls after one that fails, or after
+// a condition that is false, are not made.
 class Function {
 public:
     Function(size_t columns, std::vector<Call> code, std::optional<uint32_t> keep, std::vector<uint32_t> out);
@@ -95,6 +96,7 @@ private:
     std::optional<uint32_t> keep_;
     std::vector<uint32_t> out_;
     std::vector<Word> registers_, row_, args_;
+    std::vector<uint8_t> must_;          // of a call: a condition that `keep` is made of
 };
 
 }

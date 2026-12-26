@@ -377,8 +377,24 @@ Expected<void> each_of(Kind k, std::span<const Word> a, Give&& give)
 
 Function::Function(size_t columns, std::vector<Call> code, std::optional<uint32_t> keep, std::vector<uint32_t> out):
     columns_(columns), code_(std::move(code)), keep_(keep), out_(std::move(out)),
-    registers_(columns + code_.size()), row_(out_.size())
-{}
+    registers_(columns + code_.size()), row_(out_.size()), must_(code_.size())
+{
+    std::vector<uint32_t> all;
+    if (keep_) {
+        all.push_back(*keep_);
+    }
+    while (!all.empty()) {
+        const uint32_t at = all.back();
+        all.pop_back();
+        if (at < columns_) {
+            continue;
+        }
+        must_[at - columns_] = 1;
+        if (const Call& c = code_[at - columns_]; c.fn == Fn::both) {
+            all.insert(all.end(), c.args.begin(), c.args.end());
+        }
+    }
+}
 
 Expected<Rows> Function::run(const Rows& in, World& world, Pool& pool)
 {
@@ -402,9 +418,11 @@ Expected<Rows> Function::run(const Rows& in, World& world, Pool& pool)
             for (size_t c = 0; good && c < calls; c++) {
                 if (code_[c].fn == Fn::outside) {
                     LOGOS_TRY(good, world.outside[code_[c].outside].call(arguments(code_[c]), registers_[columns_ + c]));
-                    continue;
                 }
-                good = call(code_[c], arguments(code_[c]), world, registers_[columns_ + c]);
+                else {
+                    good = call(code_[c], arguments(code_[c]), world, registers_[columns_ + c]);
+                }
+                good = good && (!must_[c] || registers_[columns_ + c]);
             }
             if (!good || (keep_ && !registers_[*keep_])) {
                 continue;

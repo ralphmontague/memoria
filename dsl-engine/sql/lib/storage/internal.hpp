@@ -2460,12 +2460,12 @@ struct Storage::Impl {
         sp_views.resize(savepoints - 1);
         sp_views.push_back(sh->keeper && writing() ? std::optional(sh->keeper->mark()) : std::nullopt);
     }
-    // ROLLBACK TO the last of sp_paths. `rids`: the rows are where they were.
-    void views_back(bool rids)
+    // ROLLBACK TO the last of sp_paths, the store's rows as they were then, but these at other RIDs.
+    void views_back(Storage& st, std::span<const ViewKeeper::Relocated> rows)
     {
         if (!sh->keeper || !holds_writer) return;
         const auto& m = sp_views.at(sp_paths.size() - 1);
-        sh->keeper->back(m ? *m : sh->keeper->start(), rids);
+        sh->keeper->back(st, m ? *m : sh->keeper->start(), rows);
     }
 
     bool logging(const Table& t) const noexcept { return !osp.empty() && !undoing && !temp_id(t.oid); }

@@ -1319,6 +1319,7 @@ Expected<void> Storage::rebuild(std::string_view key, std::shared_ptr<Table> nt,
     } rebuilding{m.rebuilding};
     if (nt->cluster >= 0 || old->cluster >= 0 || rids.size() != n) {
         LOGOS_TRY_VOID(append_rows(*nt, n, row_at));
+        if (m.sh->keeper && !tmp) m.sh->keeper->rewritten(nt->oid);
     }
     else {
         LOGOS_TRY(auto* h, m.heap(nt->ctr));

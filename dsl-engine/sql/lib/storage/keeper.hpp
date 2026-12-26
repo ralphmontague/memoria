@@ -23,6 +23,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <string_view>
 
 namespace memoria::sql {
@@ -32,7 +33,12 @@ public:
     // A place in the transaction to go back to: a savepoint.
     struct Mark {
         uint64_t epoch{};
-        size_t steps{}, rids{};
+        size_t steps{}, rids{}, relocated{};
+    };
+    // A row that ROLLBACK TO brought back: it was at `from`.
+    struct Relocated {
+        uint64_t table{};
+        int64_t from{}, to{};
     };
 
     virtual ~ViewKeeper() = default;
@@ -59,9 +65,10 @@ public:
 
     virtual Mark mark() const = 0;
     virtual Mark start() const = 0;              // the transaction's
-    // To the mark. `rids`: the views' rows are where they were then; if not, they are written
-    // back one by one, and `changed` says where they are.
-    virtual void back(const Mark& m, bool rids) noexcept = 0;
+    // To the mark, the store's rows being as they were then; but `rows`, in the order they came back in, are elsewhere.
+    virtual void back(Storage& st, const Mark& m, std::span<const Relocated> rows) noexcept = 0;
+    // The table was written anew, the same rows, and they have other RIDs.
+    virtual void rewritten(uint64_t table) noexcept = 0;
     // The transaction's end, the writer still held.
     virtual void finish(bool committed) noexcept = 0;
 };

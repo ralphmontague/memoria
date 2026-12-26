@@ -275,7 +275,9 @@ is not passed into it; `CREATE MATERIALIZED VIEW .. AS DATALOG` keeps the rows, 
 `CREATE MATERIALIZED VIEW .. WITH (incremental = true) AS DATALOG` keeps them up to date by itself: at the end of each
 statement that changed a table it reads, in the same transaction, at a cost by what changed and not by the tables'
 size. What it is computed from is in memory (some hundred bytes a row, at most `incremental_work_mem`), and the first write
-after an open makes it again from the tables. SQL queries cannot be kept so yet (docs/sql-datalog-views-design.md).
+after an open makes it again from the tables. An SQL query is kept so too, if it has filters, expressions, inner joins and
+`UNION ALL`, over tables and views of both languages; aggregates, DISTINCT, outer joins and subqueries are refused so far
+(docs/sql-datalog-views-design.md).
 
 **Beyond SQL.** `Database::attach(name, relation)` reads a relation of the table model
 (any Memoria container with an adapter) as a read-only table; datascope's SQL runs this way

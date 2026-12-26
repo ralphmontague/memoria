@@ -1206,7 +1206,7 @@ Expected<void> Storage::rollback_to(std::string_view name, bool internal)
     aborted_ = false;
     LOGOS_TRY_VOID(m.load());
     if (tpart) Impl::add_part(m.wcat(), *tpart);
-    m.views_back(true);
+    m.views_back(*this, {});
     return {};
 }
 
@@ -1235,6 +1235,7 @@ Expected<void> Storage::oltp_rollback_to(std::string_view name)
     m.undoing = true;
     struct Done { Impl& m; ~Done() { m.undoing = false; } } done{m};
     std::map<std::pair<std::string, int64_t>, int64_t> moved;
+    std::vector<ViewKeeper::Relocated> relocated;
     auto at = [&](const std::string& key, int64_t rid) {
         auto f = moved.find({key, rid});
         return f == moved.end() ? rid : f->second;
@@ -1261,7 +1262,10 @@ Expected<void> Storage::oltp_rollback_to(std::string_view name)
         }
         else {
             LOGOS_TRY(const int64_t back, put(*t, std::nullopt, u.row, nullptr));
-            if (back != u.rid) moved[{u.key, u.rid}] = back;
+            if (back != u.rid) {
+                moved[{u.key, u.rid}] = back;
+                if (m.sh->keeper) relocated.push_back({t->oid, u.rid, back});
+            }
         }
     }
     // The rows that came back under new RIDs: the entries that stay, for an
@@ -1277,7 +1281,7 @@ Expected<void> Storage::oltp_rollback_to(std::string_view name)
     // The savepoint stays; the later ones go.
     m.osp.erase(it.base(), m.osp.end());
     m.sp_paths.resize(m.osp.size());
-    m.views_back(false);
+    m.views_back(*this, relocated);
     if (m.path != m.sp_paths.back()) {
         m.path = m.sp_paths.back();
         rebind();

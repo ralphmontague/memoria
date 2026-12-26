@@ -999,6 +999,22 @@ Expected<void> DatalogEngine::run(Ctx& ctx)
     return r;
 }
 
+namespace {
+
+// To a program -0 is 0, as it is to the circuit that keeps such a view.
+bool has_floats(const std::vector<SqlType>& types)
+{
+    return std::ranges::contains(types, TypeId::float8, &SqlType::id);
+}
+void no_minus_zero(Row& row)
+{
+    for (Value& v: row) {
+        if (v.type == TypeId::float8 && !v.null) v.f += 0.0;
+    }
+}
+
+}   // namespace
+
 Expected<std::shared_ptr<const Rows>> DatalogEngine::run_program(const Plan& p, Ctx& ctx)
 {
     auto wrong = [](const DatalogError& e) { return sql_error(e.code, e.what); };   // CREATE said it with its place
@@ -1018,10 +1034,18 @@ Expected<std::shared_ptr<const Rows>> DatalogEngine::run_program(const Plan& p, 
     for (size_t i = 0; i < p.inputs.size(); i++) {
         const DatalogTable& t = v->tables[i];
         const int rel = m.p().find_rel(t.rel);
+        const bool floats = has_floats(p.inputs[i]->types);
+        Row plain;
         LOGOS_TRY(bool all, sql::run(*p.inputs[i], ctx, [&](RowRef row) -> Expected<bool> {
             for (size_t c = 0; c < row.size(); c++) {
                 // Its binding made sure of it; a row dropped without a word is worse than an error.
                 if (row[c].null) return sql_error("22004", std::format("column \"{}\" of \"{}\" is NULL, and the program does not say what that means", t.columns[c].name, t.name));
+            }
+            if (floats) {
+                plain.assign(row.begin(), row.end());
+                no_minus_zero(plain);
+                LOGOS_TRY_VOID(m.insert(rel, plain));
+                return true;
             }
             LOGOS_TRY_VOID(m.insert(rel, row));
             return true;
@@ -1030,12 +1054,14 @@ Expected<std::shared_ptr<const Rows>> DatalogEngine::run_program(const Plan& p, 
     }
     LOGOS_TRY_VOID(engine->run(ctx));
     const Relation& r = *m.rels[size_t(m.p().find_rel(output))];
-    if (r.live() == r.size()) return std::shared_ptr<const Rows>(engine, &r.rows());   // the engine kept for them
+    const bool floats = has_floats(r.types());
+    if (r.live() == r.size() && !floats) return std::shared_ptr<const Rows>(engine, &r.rows());   // the engine kept for them
     auto rows = std::make_shared<Rows>(r.types());
     Row row(r.types().size());
     for (size_t i = 0; i < r.size(); i++) {
         if (!r.present(i)) continue;
         r.rows().decode(i, row);
+        if (floats) no_minus_zero(row);
         LOGOS_TRY(uint32_t n, rows->append(row));
         (void)n;
     }

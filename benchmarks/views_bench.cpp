@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// A Datalog program as a view, in each way there is (docs/sql-datalog-views-design.md, 12): computed
+// A Datalog program or an SQL query as a view, in each way there is (docs/sql-datalog-views-design.md, 12 and 13): computed
 // in the query, materialized and filled by REFRESH, kept by the circuit. What each costs, in
 // instructions, and what the last one adds to a write of the tables under it.
 //
@@ -23,6 +23,8 @@
 //   count  the number and the sum of each customer's orders
 //   reach  the closure of ROWS roads in circles of ten: ten rows a road
 //   absent customers without an order
+//   sql-join   `join` as an SQL query
+//   sql-filter orders over 90, with a sum computed and a text that may be NULL
 //
 // A step is a statement of its own that changes one row, by turns an INSERT, an UPDATE and a DELETE.
 // `bulk` is one INSERT of a tenth of the rows.
@@ -78,6 +80,10 @@ struct Counter {
     }
 };
 
+const std::map<std::string, std::string> SQL_TEXTS = {
+    {"sql-join", "SELECT o.id AS o, c.city FROM orders o JOIN customers c ON c.id = o.customer WHERE o.amount > 90"},
+    {"sql-filter", "SELECT id, amount * 2 + 1 AS twice, note FROM orders WHERE amount > 90"},
+};
 const std::map<std::string, std::string> TEXTS = {
     {"join", ".table orders(id, customer, amount) .table customers(id, city) .decl big(o: number, city: symbol) .output big "
              "big(o, city) :- orders(o, c, a), a > 90, customers(c, city)."},
@@ -116,22 +122,25 @@ int main(int argc, char** argv)
     const int64_t steps = (argc > 3 ? std::atoll(argv[3]) + 2 : 1000) / 3 * 3;        // rounds of three
     std::vector<std::string> names(argv + std::min(argc, 4), argv + argc);
     if (names.empty()) {
-        for (const auto& [name, text]: TEXTS) {
-            names.push_back(name);
+        for (const auto* texts: {&TEXTS, &SQL_TEXTS}) {
+            for (const auto& [name, text]: *texts) {
+                names.push_back(name);
+            }
         }
     }
     const StoreKind kind = store == "oltp" ? StoreKind::oltp : store == "swmr" ? StoreKind::swmr : StoreKind::memory;
     const auto path = (std::filesystem::temp_directory_path() / fmt::format("views_bench_{}.db", ::getpid())).string();
     const Counter counter;
     fmt::print("{} store, {} rows, {} steps; instructions\n", store, rows, steps);
-    fmt::print("{:8} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9}\n", "", "rows", "computed", "REFRESH", "fill", "step", "no view",
+    fmt::print("{:10} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9}\n", "", "rows", "computed", "REFRESH", "fill", "step", "no view",
                "bulk", "no view", "reopened", "bytes/row");
     for (const auto& name: names) {
-        const auto text = TEXTS.find(name);
-        if (text == TEXTS.end()) {
+        const auto program = TEXTS.find(name), query = SQL_TEXTS.find(name);
+        if (program == TEXTS.end() && query == SQL_TEXTS.end()) {
             fmt::print(stderr, "no program {}\n", name);
             return 1;
         }
+        const std::string text = query != SQL_TEXTS.end() ? query->second : fmt::format("DATALOG $${}$$", program->second);
         std::filesystem::remove(path);
         std::optional<Database> db;
         const auto open = [&] {
@@ -191,15 +200,15 @@ int main(int argc, char** argv)
         };
         all_steps();        // what the first statements make: pages, plans
         const uint64_t bare_step = all_steps(), bare_bulk = bulk();
-        exec(*db, fmt::format("CREATE VIEW computed AS DATALOG $${}$$", text->second));
+        exec(*db, fmt::format("CREATE VIEW computed AS {}", text));
         int64_t out = 0;
         const uint64_t computed = cost([&] { out = number(*db, "SELECT count(*) FROM computed"); });
-        exec(*db, fmt::format("CREATE MATERIALIZED VIEW filled AS DATALOG $${}$$ WITH NO DATA", text->second));
+        exec(*db, fmt::format("CREATE MATERIALIZED VIEW filled AS {} WITH NO DATA", text));
         const uint64_t refresh = cost([&] { exec(*db, "REFRESH MATERIALIZED VIEW filled"); });
         exec(*db, "DROP MATERIALIZED VIEW filled");
         ::malloc_trim(0);
         const size_t before = ::mallinfo2().uordblks + ::mallinfo2().hblkhd;
-        const uint64_t fill = cost([&] { exec(*db, fmt::format("CREATE MATERIALIZED VIEW kept WITH (incremental = true) AS DATALOG $${}$$", text->second)); });
+        const uint64_t fill = cost([&] { exec(*db, fmt::format("CREATE MATERIALIZED VIEW kept WITH (incremental = true) AS {}", text)); });
         const size_t bytes = ::mallinfo2().uordblks + ::mallinfo2().hblkhd - before;
         const uint64_t kept_step = all_steps(), kept_bulk = bulk();
         if (number(*db, "SELECT count(*) FROM ((TABLE kept EXCEPT ALL TABLE computed) UNION ALL (TABLE computed EXCEPT ALL TABLE kept)) d") != 0) {
@@ -208,7 +217,7 @@ int main(int argc, char** argv)
         }
         open();
         const uint64_t reopened = cost([&] { step(0); });
-        fmt::print("{:8} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9}\n", name, out, big(computed), big(refresh), big(fill), big(kept_step),
+        fmt::print("{:10} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9}\n", name, out, big(computed), big(refresh), big(fill), big(kept_step),
                    big(bare_step), big(kept_bulk), big(bare_bulk), big(reopened), bytes / size_t(rows));
         std::fflush(stdout);
     }

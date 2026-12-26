@@ -433,7 +433,12 @@ Expected<SExpr> Binder::array_func(const std::string& name, std::vector<SExpr>& 
             LOGOS_TRY_VOID(array_arg(1));
         }
         else {
-            LOGOS_TRY_VOID(array_arg(name == "array_append" ? 0 : 1));
+            const size_t a = name == "array_append" ? 0 : 1;
+            LOGOS_TRY_VOID(array_arg(a));
+            // anycompatible: an unknown one is an element, not an array as to `||`.
+            if (is_unknown(args[1 - a])) {
+                LOGOS_TRY(args[1 - a], coerce(args[1 - a], args[a]->get_type().element()));
+            }
         }
         return array_binop("||", args[0], args[1]);
     }
