@@ -22,6 +22,8 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include "seeds.hpp"
+
 #include <algorithm>
 #include <format>
 #include <map>
@@ -802,7 +804,7 @@ size_t explained(Machine& m, size_t relation, std::span<const Word> row)
 TEST_CASE("a machine equals its interpreter (E1-E4)", "[machine]")
 {
     size_t taken = 0, refused = 0, acted = 0, later = 0, looked = 0, whys = 0;
-    for (uint64_t seed = 1; seed <= 150; seed++) {
+    for (const uint64_t seed: seeds(150)) {
         INFO("seed " << seed);
         Dice dice{std::mt19937_64(seed)};
         Interpreter want;

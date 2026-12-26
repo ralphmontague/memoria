@@ -25,6 +25,8 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
+#include "seeds.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -312,7 +314,10 @@ std::string some_rule(Random& r, bool wild = false)
     for (size_t i = 0; i < body.size(); i++) {
         s += (i ? ", " : "") + body[i];
     }
-    return s + ".";
+    const std::string rule = s + ".";
+    // One whose variables have no type, as x in `x = x + 1`, is not a rule: another.
+    const auto is = ee::analyse(must(sql::parse_datalog(DECLS + rule)));
+    return is || !std::string(is.error().message()).contains("is not known") ? rule : some_rule(r, wild);
 }
 
 }
@@ -364,9 +369,48 @@ std::string some_recursive_rule(Random& r)
     return atom(RELS[head], value) + " :- " + body + ".";
 }
 
+// Whether a rule of a recursion forgets a column of one of its members, as in `d(x) :- d(x, _)`: then the number of partial
+// matches, and of rows that wait, depends on the levels of the rows forgotten, and those on the history (docs/datalog-recursion-design.md, 2).
+bool forgets(const ee::Analysed& an)
+{
+    for (const auto& st: an.strata) {
+        for (const int i: st.recursive ? st.rules : std::vector<int>{}) {
+            const ee::Rule& rule = an.program.rules[size_t(i)];
+            std::map<std::string, size_t> times;
+            const auto count = [&](auto& self, const ee::ExprPtr& e) -> void {
+                if (e->op == ee::ExprOp::var) {
+                    times[e->name]++;
+                }
+                for (const auto& a: e->args) {
+                    self(self, a);
+                }
+            };
+            for (const auto& a: rule.head.args) {
+                count(count, a);
+            }
+            for (const auto& l: rule.body) {
+                for (const auto& a: l.atom.args) {
+                    count(count, a);
+                }
+            }
+            for (const auto& l: rule.body) {
+                if (l.kind != ee::LitKind::atom || std::ranges::find(st.rels, l.atom.rel_id) == st.rels.end()) {
+                    continue;
+                }
+                for (const auto& a: l.atom.args) {
+                    if (a->op == ee::ExprOp::unnamed || (a->op == ee::ExprOp::var && times[a->name] == 1)) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    return false;
+}
+
 TEST_CASE("the relations' order: right after each change, a circle found when there is one (P2, P4)", "[circuit]")
 {
-    for (uint64_t seed = 1; seed <= 200; seed++) {
+    for (const uint64_t seed: seeds(200)) {
         Random r{std::mt19937_64(seed)};
         circuit::Ranks ranks;
         const size_t n = 2 + r.below(30);
@@ -427,9 +471,40 @@ TEST_CASE("the relations' order: right after each change, a circle found when th
     }
 }
 
+TEST_CASE("a group asked for and no more in one step leaves nothing", "[circuit][aggregate]")
+{
+    // u(0) gives d0, whose match asks for the group, and then the negation takes the match back: it comes later here, by the
+    // order that the rules give the relations.
+    for (const auto& [agg, value]: {std::array<std::string, 2>{"count : { e(z, _) }", "2"}, {"sum y : { e(z, y) }", "12"}, {"max y : { e(z, y) }", "7"}}) {
+        std::string other = agg;
+        other.replace(other.find("(z"), 2, "(3");
+        Subject c(DECLS);
+        for (const std::string& r: {std::string("d1(z, 4) :- d3(z, y, \"b\"), u(x), u(y)."), std::string("d1(y, y) :- d4(), s(y, q), s(2, \"d\"), !s(_, q)."),
+                                    "d3(-1, c, \"d\") :- u(-1), c = " + other + ".", std::string("d2(q, y) :- d3(x, _, q), s(y, q), s(x, p)."),
+                                    "d4() :- d0(z, q), !u(_), c = " + agg + ", c = " + value + ".", std::string("d0(0, \"b\") :- u(y).")}) {
+            c.rule(r, 1);
+        }
+        INFO(agg);
+        c.fact("e(0, 5).", 1);
+        c.fact("e(0, 7).", 1);
+        c.step();
+        const auto before = c->sizes();
+        c.fact("u(0).", 1);
+        c.step();
+        CHECK(c.rows(7).empty());
+        CHECK(c->sizes().groups == 0);
+        c.fact("u(0).", -1);
+        c.step();
+        CHECK(c->sizes() == before);
+        c.fact("d0(0, \"a\").", 1);
+        c.step();
+        CHECK(c.rows(7).size() == 1);
+    }
+}
+
 TEST_CASE("random programs and steps: each relation, each change, each table (C1, C2)", "[circuit]")
 {
-    for (uint64_t seed = 1; seed <= 400; seed++) {
+    for (const uint64_t seed: seeds(400)) {
         INFO("seed " << seed);
         Random r{std::mt19937_64(seed)};
         Source source{DECLS, {}, {}};
@@ -586,7 +661,7 @@ TEST_CASE("the partial matches that change are those a plain evaluation finds (C
         {"out(x) :- d(x, 0), d(x, 1), a(x).", {{1, {0, 10}}, {1, {0, 11}}, {0, {0, 0}}}},
         {"out(y) :- a(x), a(y), x < y.", {{0, {0, 0}}, {0, {1, 1}}}, true},
     };
-    for (uint64_t seed = 1; seed <= 60; seed++) {
+    for (const uint64_t seed: seeds(60)) {
         Random r{std::mt19937_64(seed)};
         Subject c(decls, std::array<size_t, 3>{64, 0, 2}[seed % 3]);
         Prefixes p;
@@ -631,8 +706,8 @@ TEST_CASE("the partial matches that change are those a plain evaluation finds (C
 
 TEST_CASE("random programs with recursions: groups that come, grow and part (R1)", "[circuit]")
 {
-    size_t recursive = 0, refused = 0;
-    for (uint64_t seed = 1; seed <= 300; seed++) {
+    size_t recursive = 0, refused = 0, exact = 0;
+    for (const uint64_t seed: seeds(300)) {
         INFO("seed " << seed);
         Random r{std::mt19937_64(seed)};
         Source source{DECLS, {}, {}};
@@ -662,8 +737,9 @@ TEST_CASE("random programs with recursions: groups that come, grow and part (R1)
                 refused += !may;
                 if (may) {
                     log += "+1 " + t + "\n";
-                    source.rules.insert(t);
-                    times[t]++;
+                    if (times[t]++ == 0) {
+                        source.rules.insert(t);
+                    }
                     if (r.one_in(4)) {
                         log += "+1 " + t + "\n";
                         c.rule(t, 1);
@@ -707,7 +783,14 @@ TEST_CASE("random programs with recursions: groups that come, grow and part (R1)
                 });
                 REQUIRE(before[rel] == want[rel]);
             }
-            REQUIRE(c->sizes() == fresh->sizes());
+            auto now = c->sizes(), anew = fresh->sizes();
+            if (forgets(an)) {
+                now.tokens = anew.tokens = now.waiting = anew.waiting = 0;
+            }
+            else {
+                exact++;
+            }
+            REQUIRE(now == anew);
         }
         for (const auto& t: source.rules) {
             for (; times[t] > 0; times[t]--) {
@@ -720,6 +803,7 @@ TEST_CASE("random programs with recursions: groups that come, grow and part (R1)
         c.step();
         CHECK(c->sizes() == Subject(DECLS)->sizes());
     }
+    CHECK(exact > 1000);
     CHECK(recursive > 300);
     CHECK(refused > 30);
 }
@@ -892,7 +976,7 @@ private:
 TEST_CASE("why a row is there: random programs with recursions (W1, W2, W3)", "[circuit][why]")
 {
     size_t rows = 0, rules = 0, shared = 0, values = 0, absences = 0, steep = 0;
-    for (uint64_t seed = 1; seed <= 300; seed++) {
+    for (const uint64_t seed: seeds(300)) {
         INFO("seed " << seed);
         Random r{std::mt19937_64(seed)};
         Source source{DECLS, {}, {}};
@@ -1037,7 +1121,7 @@ TEST_CASE("why a row is there: what it costs, limits, refusals (W6)", "[circuit]
 TEST_CASE("a step in stages, and what each rule gave", "[circuit]")
 {
     size_t early = 0, given = 0, rounds = 0;
-    for (uint64_t seed = 1; seed <= 400; seed++) {
+    for (const uint64_t seed: seeds(400)) {
         INFO("seed " << seed);
         Random r{std::mt19937_64(seed)};
         Source source{DECLS, {}, {}};
@@ -1157,7 +1241,7 @@ TEST_CASE("a step in stages, and what each rule gave", "[circuit]")
 TEST_CASE("recursions that are cut by a budget and go on (E6)", "[circuit]")
 {
     size_t cuts = 0, apart = 0, sound = 0, old = 0, changed = 0;
-    for (uint64_t seed = 1; seed <= 400; seed++) {
+    for (const uint64_t seed: seeds(400)) {
         INFO("seed " << seed);
         Random r{std::mt19937_64(seed)};
         Source source{DECLS, {}, {}};
@@ -1184,8 +1268,9 @@ TEST_CASE("recursions that are cut by a budget and go on (E6)", "[circuit]")
         const bool plain = seed % 3 == 0;
         const auto put = [&](const std::string& t) {
             c.rule(t, 1);
-            source.rules.insert(t);
-            times[t]++;
+            if (times[t]++ == 0) {
+                source.rules.insert(t);
+            }
             if (r.one_in(3)) {
                 c.rule(t, 1);
                 times[t]++;
@@ -1253,8 +1338,9 @@ TEST_CASE("recursions that are cut by a budget and go on (E6)", "[circuit]")
                 }
                 INFO("rule: " << t << "\nprogram:\n" << source.text());
                 c.rule(t, 1);
-                source.rules.insert(t);
-                times[t]++;
+                if (times[t]++ == 0) {
+                    source.rules.insert(t);
+                }
                 if (r.one_in(3)) {
                     c.rule(t, 1);
                     times[t]++;
@@ -1443,7 +1529,7 @@ TEST_CASE("closures of small graphs whose edges come and go (R1, R2)", "[circuit
     // many derivations of many lengths, most of them on circles.
     const std::string decls = ".decl e(x: number, y: number)\n.decl p(x: number, y: number)\n.decl q(x: number, y: number)\n"
                               ".decl odd(x: number, y: number)\n.decl even(x: number, y: number)\n";
-    for (uint64_t seed = 1; seed <= 60; seed++) {
+    for (const uint64_t seed: seeds(60)) {
         Random r{std::mt19937_64(seed)};
         Subject c(decls, std::array<size_t, 3>{64, 0, 2}[seed % 3]);
         for (const char* rule: {"p(x, y) :- e(x, y).", "p(x, z) :- p(x, y), e(y, z).", "q(x, y) :- e(x, y).", "q(x, z) :- q(x, y), q(y, z).",
@@ -1734,7 +1820,7 @@ TEST_CASE("a program's history does not matter: relations that come late, rules 
         at = end + 1;
     }
     size_t refused = 0;
-    for (uint64_t seed = 1; seed <= 150; seed++) {
+    for (const uint64_t seed: seeds(150)) {
         INFO("seed " << seed);
         Random r{std::mt19937_64(seed)};
         Source source{DECLS, {}, {}};

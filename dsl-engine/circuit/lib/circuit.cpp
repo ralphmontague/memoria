@@ -2289,7 +2289,9 @@ struct Circuit::Impl {
         }
         if (r.found_for) {
             Agg& a = aggs[*r.found_for];
-            LOGOS_TRY(a.change, run.sort(std::exchange(r.change, Rows(pool, n))));
+            // More than one turn may come before the groups': what is asked for has no place in the order.
+            a.change.take(std::exchange(r.change, Rows(pool, n)));
+            LOGOS_TRY(a.change, run.sort(std::exchange(a.change, Rows(pool, n))));
             wake(a.values);
             done_rank = rank_of(relation);
             return {};
