@@ -1,6 +1,6 @@
 # What if, and once more: suppositions and replays
 
-**Status:** draft, 2026-12-26; K7a–K7c built. Step K7 of [datalog-reasoning-design.md](datalog-reasoning-design.md) (D9, D10, laws L8, L9), on the machine
+**Status:** built, 2026-12-26. Step K7 of [datalog-reasoning-design.md](datalog-reasoning-design.md) (D9, D10, laws L8, L9), on the machine
 of [datalog-events-design.md](datalog-events-design.md) and the log of a step of [datalog-why-design.md](datalog-why-design.md), 7.
 
 ## 1. What is asked
@@ -115,11 +115,23 @@ A step that is older than the history is out of reach. A copy of the state short
 
 | Tool of `mdatalog --mcp` | |
 |---|---|
-| `suppose`, `drop`, `keep` | as above; the answers of the others say while a supposition is there |
-| `differs` | the relations that differ, with their rows, a page at a time |
-| `history`, `back`, `forward` | the steps there are: time, how much was given, how many actions; to go to one |
+| `what_if` | facts and rules in one call: steps with them, what they hand out, what differs; all is as it was after it |
+| `suppose`, `drop`, `keep` | the same over more calls than one; while there is a supposition the answers have `supposed`, how many there are |
+| `differs` | the relations that differ, with the rows that came and went; of one, or of all |
+| `history`, `back`, `forward` | the steps there are: time, how much was given; to go over them, one or more |
 
-In scripts: `? what if` with facts and rules on the lines after it, and `! back`, `! forward`.
+The machine of a session keeps 1000 steps, 256 MiB at most: it has limits, and a history costs a step no more than these. `why`, `why_not` and
+`query` speak of the step where the machine is.
+
+In scripts (`mdatalog --steps`):
+
+| | |
+|---|---|
+| `? what if @TIME facts, rules` | in one line, as `what_if` |
+| `! suppose`, `! drop`, `! keep`, `! differs [r]` | |
+| `! history N`, `! history`, `! back [N]`, `! forward [N]` | so many are kept; those there are; over so many |
+
+A step is the machine's: `@TIME` makes more of them than one when wishes wait after the first, and `back` goes over one.
 
 ## 7. For rules
 
@@ -140,4 +152,4 @@ answer. It is made of the above and a loop around the machine, as `step` till no
 - **K7a, built.** The history in the circuit and the machine: `set_history`, `back`. O2, O5.
 - **K7b, built.** `suppose`, `drop`, `keep`, `differs`. O1, O3.
 - **K7c, built.** `forward`. O4.
-- **K7d.** Scripts and the MCP tools.
+- **K7d, built.** Scripts and the MCP tools.

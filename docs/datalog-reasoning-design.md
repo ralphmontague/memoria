@@ -653,7 +653,11 @@ Each leaves the suite green, brings its part of `sys`, and states its costs.
    instructions.
 7. **K6. Questions and explanations** ([datalog-why-design.md](datalog-why-design.md), built 2026-12-25): demand, why, why not, limits with diagnoses. L6. The MCP
    server.
-8. **K7. Overlays and replays.** L8.
+8. **K7. Overlays and replays** ([datalog-overlays-design.md](datalog-overlays-design.md), built 2026-12-26). L8, L9. Not layers that are read
+   beside the base's, as D10 draws them, but steps that are made and taken back over the one state, by their logs: nothing is read twice, and
+   one supposition is there at a time, with others in it. Layers side by side are K9's, if sessions want them.
+   **Next is the first use in the DBMS**: Datalog programs as views ([sql-datalog-views-design.md](sql-datalog-views-design.md), V-a to V-f,
+   approved by the user 2026-12-26), before K8, which is its step V-e.
 9. **K8. State in a store.**
 10. **K9. Partitions on cores**, then **K10. an accelerator**, then several.
 

@@ -1,0 +1,16 @@
+// Orders, and what would be if (docs/datalog-overlays-design.md): the script supposes, goes back and forward.
+.decl order(id: number, amount: number) event
+.decl paid(id: number) event
+.decl open(id: number, amount: number) state
+.decl remind(at: number, id: number) timer
+.decl send(id: number, text: symbol) action
+
+.phase sense
++open(id, s) :- order(id, s).
++remind(t + 3600, id) :- order(id, _), now(t).
+-open(id, s) :- paid(id), open(id, s).
+
+.phase act
+send(id, "thanks") :- order(id, s), open(id, s).
+send(id, "still open") :- remind(_, id), open(id, _).
+send(id, "closed") :- -open(id, _).

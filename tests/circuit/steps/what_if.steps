@@ -1,0 +1,56 @@
+@0 order(1, 50). order(2, 70).
+// One line: steps, what they hand out, what differs; and all is as it was.
+? what if @10 paid(1). order(3, 5).
+? open
+? what if @10 paid(1). .phase act send(id, "sorry") :- -open(id, _).
+? what if @10 paid(1, 2).
+? what if paid(1).
+? what if @x
+// Over more lines, one in another.
+order(4, 40).
+! suppose
+@5 paid(2).
+! differs
+! suppose
+@3600
+.phase act send(id, "big") :- now(_), open(id, s), s > 45.
+@@3601
+! differs open
+! drop
+! differs remind
+! differs paid
+! differs nothing
+! keep
+? open
+! drop
+! keep
+! differs
+// Back needs a history.
+! back
+! history 10
+@20 paid(1).
+@30 paid(4).
+@40 order(5, 10).
+! history
+// A step, and the one after it that its wishes ask for: four are before @30.
+! back 4
+? open
+? why open(4, 40)
+! history
+! forward 2
+? why not open(4, _)
+! forward 9
+! forward
+// Something else is given: another future.
+! back 2
+! history
+paid(2).
+! forward
+@30
+? open
+! back 9
+? open
+// What is not a command.
+! back x
+! drop it
+! undo

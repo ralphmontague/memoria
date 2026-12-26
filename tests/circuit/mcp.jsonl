@@ -43,3 +43,32 @@
 {"jsonrpc": "2.0", "id": 42, "method": "tools/call", "params": {"name": "step", "arguments": {"time": 25, "limit": 1}}}
 {"jsonrpc": "2.0", "id": 43, "method": "tools/call", "params": {"name": "why", "arguments": {"row": "send(1, \"late\")", "depth": 1}}}
 {"jsonrpc": "2.0", "id": 44, "method": "tools/call", "params": {"name": "query", "arguments": {"pattern": "sys_rule(2, _, _, _)"}, "_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}}}
+{"jsonrpc": "2.0", "id": 45, "method": "tools/call", "params": {"name": "history", "arguments": {"limit": 2}}}
+{"jsonrpc": "2.0", "id": 46, "method": "tools/call", "params": {"name": "what_if", "arguments": {"text": "order(2, \"bob\"). .phase act send(i, \"hi\") :- +open(i, _)."}}}
+{"jsonrpc": "2.0", "id": 47, "method": "tools/call", "params": {"name": "what_if", "arguments": {"text": "order(2, \"bob\").", "limit": 1}}}
+{"jsonrpc": "2.0", "id": 48, "method": "tools/call", "params": {"name": "what_if", "arguments": {"text": ".decl other(a: number)"}}}
+{"jsonrpc": "2.0", "id": 49, "method": "tools/call", "params": {"name": "what_if", "arguments": {"text": "order(2)."}}}
+{"jsonrpc": "2.0", "id": 50, "method": "tools/call", "params": {"name": "what_if", "arguments": {"text": "order(2, \"bob\").", "time": 3}}}
+{"jsonrpc": "2.0", "id": 51, "method": "tools/call", "params": {"name": "differs", "arguments": {}}}
+{"jsonrpc": "2.0", "id": 52, "method": "tools/call", "params": {"name": "suppose", "arguments": {}}}
+{"jsonrpc": "2.0", "id": 53, "method": "tools/call", "params": {"name": "step", "arguments": {"facts": "order(3, \"cy\")."}}}
+{"jsonrpc": "2.0", "id": 54, "method": "tools/call", "params": {"name": "query", "arguments": {"pattern": "open"}}}
+{"jsonrpc": "2.0", "id": 55, "method": "tools/call", "params": {"name": "differs", "arguments": {"relation": "open"}}}
+{"jsonrpc": "2.0", "id": 56, "method": "tools/call", "params": {"name": "differs", "arguments": {"relation": "order"}}}
+{"jsonrpc": "2.0", "id": 57, "method": "tools/call", "params": {"name": "keep", "arguments": {}}}
+{"jsonrpc": "2.0", "id": 58, "method": "tools/call", "params": {"name": "back", "arguments": {}}}
+{"jsonrpc": "2.0", "id": 59, "method": "tools/call", "params": {"name": "query", "arguments": {"pattern": "open"}}}
+{"jsonrpc": "2.0", "id": 60, "method": "tools/call", "params": {"name": "forward", "arguments": {"steps": 5}}}
+{"jsonrpc": "2.0", "id": 61, "method": "tools/call", "params": {"name": "forward", "arguments": {}}}
+{"jsonrpc": "2.0", "id": 62, "method": "tools/call", "params": {"name": "back", "arguments": {"steps": 2}}}
+{"jsonrpc": "2.0", "id": 63, "method": "tools/call", "params": {"name": "why", "arguments": {"row": "open(1, \"ann\")", "depth": 1}}}
+{"jsonrpc": "2.0", "id": 64, "method": "tools/call", "params": {"name": "take_back", "arguments": {}}}
+{"jsonrpc": "2.0", "id": 65, "method": "tools/call", "params": {"name": "forward", "arguments": {}}}
+{"jsonrpc": "2.0", "id": 66, "method": "tools/call", "params": {"name": "suppose", "arguments": {}}}
+{"jsonrpc": "2.0", "id": 67, "method": "tools/call", "params": {"name": "remove", "arguments": {"text": "open(1, \"ann\")."}}}
+{"jsonrpc": "2.0", "id": 68, "method": "tools/call", "params": {"name": "back", "arguments": {}}}
+{"jsonrpc": "2.0", "id": 69, "method": "tools/call", "params": {"name": "drop", "arguments": {}}}
+{"jsonrpc": "2.0", "id": 70, "method": "tools/call", "params": {"name": "drop", "arguments": {}}}
+{"jsonrpc": "2.0", "id": 71, "method": "tools/call", "params": {"name": "back", "arguments": {"steps": 1000}}}
+{"jsonrpc": "2.0", "id": 72, "method": "tools/call", "params": {"name": "history", "arguments": {"keep": 0}}}
+{"jsonrpc": "2.0", "id": 73, "method": "tools/call", "params": {"name": "back", "arguments": {"steps": 0}}}

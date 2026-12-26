@@ -19,6 +19,7 @@
 #include <memoria/sql/datalog.hpp>
 
 #include <algorithm>
+#include <array>
 #include <iostream>
 #include <optional>
 #include <set>
@@ -52,7 +53,9 @@ constexpr std::string_view instructions =
     "now(t) has the step's time. A rule for an action, an event or a timer must match something that is there for a moment. A circle "
     "of rules through a negation or an aggregate is refused.\n"
     "A rule that is refused changes nothing, and the message says why. When something is not as you expect, ask why and why_not before "
-    "reading rules. Relations that begin with sys_ say what the phases did, once a rule reads them.";
+    "reading rules. Relations that begin with sys_ say what the phases did, once a rule reads them.\n"
+    "To try something, what_if makes steps with it and leaves all as it was; suppose, drop and keep do so over more calls than one. back goes "
+    "over the last steps to ask what was so then, and forward makes them again.";
 
 constexpr mcp::Tool tool_list[] = {
     {"add", "Add rules, facts, declarations",
@@ -121,6 +124,54 @@ constexpr mcp::Tool tool_list[] = {
     {"take_back", "Take back what was given",
      "Undo what was added and removed since the last step, rules and facts; declarations stay.",
      R"({"type":"object","properties":{},"additionalProperties":false})",
+     false},
+    {"what_if", "What if",
+     "Make steps with these facts and rules, tell what they hand out and how the relations then differ, and leave all as it was. What waits "
+     "for the next step is taken in too. Returns {steps, waits, wake, differs, truncated}: steps as step has them, differs as differs has them.",
+     R"({"type":"object","properties":{"text":{"type":"string","description":"Facts and rules, without declarations"},)"
+     R"("time":{"type":"integer","description":"Not before the last one's; without it the last one's plus 1"},)"
+     R"("limit":{"type":"integer","minimum":1,"maximum":10000,"default":200,"description":"At most this many actions are returned, and rows"}},)"
+     R"("required":["text"],"additionalProperties":false})",
+     true},
+    {"suppose", "Begin a supposition",
+     "From here on facts, rules and steps are a supposition, until drop or keep. One may be made in another. While there is one, answers "
+     "have supposed: how many there are.",
+     R"({"type":"object","properties":{},"additionalProperties":false})",
+     false},
+    {"drop", "Drop the supposition",
+     "All as it was at the last suppose: rows, rules, time, what waited for the next step. Declarations stay.",
+     R"({"type":"object","properties":{},"additionalProperties":false})",
+     false},
+    {"keep", "Keep what was supposed",
+     "The last supposition was none: its facts, rules and steps stay.",
+     R"({"type":"object","properties":{},"additionalProperties":false})",
+     false},
+    {"differs", "What the supposition changed",
+     "The rows that are there now and were not at the last suppose, and the reverse. Returns {differs: [{relation, came, went}], row_count, "
+     "truncated}. Events, actions and relations on demand are not compared: step tells the actions, query asks the others.",
+     R"({"type":"object","properties":{"relation":{"type":"string","description":"Only this one"},)"
+     R"("limit":{"type":"integer","minimum":1,"maximum":10000,"default":200,"description":"At most this many rows are returned"}},)"
+     R"("additionalProperties":false})",
+     true},
+    {"history", "The steps that are kept",
+     "The steps that back can go over, the last ones if there are more than limit: {steps: [{time, given}], kept, keep, ahead}. given "
+     "counts the facts and rules that were given for the step; ahead: steps that forward can make again.",
+     R"({"type":"object","properties":{"keep":{"type":"integer","minimum":0,"description":"Keep this many steps from here on; 1000 at first"},)"
+     R"("limit":{"type":"integer","minimum":1,"maximum":10000,"default":200,"description":"At most this many steps are returned"}},)"
+     R"("additionalProperties":false})",
+     false},
+    {"back", "Go back over steps",
+     "To before the last step, or the last so many. What was given for it waits again: make another step, or take_back. why, why_not and query "
+     "speak of the step before it then. The step tool makes more steps than one when something still waits after the first: its answer, and "
+     "history, list them. Returns {time, waits, kept, ahead}.",
+     R"({"type":"object","properties":{"steps":{"type":"integer","minimum":1,"default":1}},"additionalProperties":false})",
+     false},
+    {"forward", "Make steps again",
+     "The steps that back went over, once more, with what was given for each, if nothing else was given in between. Returns {steps, waits, "
+     "wake, ahead}.",
+     R"({"type":"object","properties":{"steps":{"type":"integer","minimum":1,"default":1},)"
+     R"("limit":{"type":"integer","minimum":1,"maximum":10000,"default":200,"description":"At most this many actions are returned"}},)"
+     R"("additionalProperties":false})",
      false},
     {"limits", "Limits of a step",
      "What a step or a question may do from here on: levels of a recursion, rows put out by rules. Returns those that hold.",
@@ -203,12 +254,23 @@ const char* word_for(const ee::RelDecl& r)
 
 class MachineService: public mcp::Service {
 public:
-    MachineService() { m_.set_limits(limits_); }
+    MachineService()
+    {
+        m_.set_limits(limits_);
+        m_.set_history(history_, HISTORY_BYTES);
+    }
 
     const mcp::About& about() const noexcept override { return about_mdatalog; }
     std::span<const mcp::Tool> tools() const noexcept override { return tool_list; }
 
     Answer call(std::string_view tool, const Object& args) override
+    {
+        auto a = run(tool, args);
+        if (a && m_.suppositions() && a->starts_with("{\"")) a->insert(1, "\"supposed\":" + std::to_string(m_.suppositions()) + ",");
+        return a;
+    }
+
+    Answer run(std::string_view tool, const Object& args)
     {
         if (tool == "add") return add(args);
         if (tool == "remove") return remove(args);
@@ -220,6 +282,14 @@ public:
         if (tool == "program") return program(args);
         if (tool == "notes") return notes(args);
         if (tool == "take_back") return take_back();
+        if (tool == "what_if") return what_if(args);
+        if (tool == "suppose") return done(m_.suppose());
+        if (tool == "drop") return done(m_.drop());
+        if (tool == "keep") return done(m_.keep());
+        if (tool == "differs") return differs(args);
+        if (tool == "history") return history(args);
+        if (tool == "back") return back(args);
+        if (tool == "forward") return forward(args);
         if (tool == "limits") return limits(args);
         return wrong(std::string(tool) + ": not implemented");
     }
@@ -263,6 +333,8 @@ private:
     circuit::Machine m_;
     Teller teller_{m_};
     circuit::Limits limits_{.levels = 100'000, .work = 100'000'000};
+    static constexpr size_t HISTORY_BYTES = 256 << 20;
+    size_t history_{1000};
     uint64_t sources_{};
 
     void rule(JsonWriter& w, uint64_t number, bool phase)
@@ -367,10 +439,8 @@ private:
             if (!b) return wrong("once must be a boolean");
             once = *b;
         }
-        const int64_t at = time->value_or(m_.time() ? *m_.time() + 1 : 0);
-        if (m_.time() && at < *m_.time()) {
-            return wrong("a step at " + std::to_string(at) + " after one at " + std::to_string(*m_.time()) + ": time does not go back.");
-        }
+        const auto at = time_of(*time);
+        if (!at) return std::unexpected(at.error());
         if (*facts) {
             const Added a = put(**facts, "facts");
             if (!a.refused.empty()) {
@@ -379,34 +449,9 @@ private:
                 return wrong(s + "\nWhat of the facts was not refused waits for the next step.");
             }
         }
-        constexpr int CHAIN = 1000;
         JsonWriter w;
-        w.begin_object().key("steps").begin_array();
-        size_t told = 0;
-        uint64_t all = 0;
-        std::string refused;
-        for (int i = 0; i < CHAIN; i++) {
-            if (const auto st = m_.step(at); !st) {
-                refused = std::string(st.error().message()) + "\n" + (m_.diagnosis() ? teller_.diagnosis(*m_.diagnosis()) : "");
-                break;
-            }
-            std::vector<std::string> actions;
-            m_.actions([&](size_t rel, auto row) { actions.push_back(teller_.row(rel, row)); });
-            std::ranges::sort(actions);
-            all += actions.size();
-            actions.resize(std::min(actions.size(), *limit - told));
-            told += actions.size();
-            w.begin_object().key("time").value(at);
-            strings(w, "actions", actions);
-            w.end_object();
-            if (once || !m_.waiting()) break;
-        }
-        w.end_array();
-        w.key("waits").value(m_.waiting());
-        w.key("wake");
-        if (const auto t = m_.wake()) w.value(*t);
-        else w.null();
-        if (all > told) w.key("actions_in_all").value(all);
+        w.begin_object();
+        const std::string refused = steps(w, *limit, [&](size_t i) { return i == 0 || (!once && i < CHAIN && m_.waiting()); }, [&] { return m_.step(*at); });
         w.end_object();
         if (!refused.empty()) {
             const auto back = m_.take_back();
@@ -414,6 +459,49 @@ private:
                          "\nThe steps before it: " + w.str());
         }
         return w.take();
+    }
+
+    static constexpr size_t CHAIN = 1000;
+
+    std::expected<int64_t, ToolError> time_of(std::optional<int64_t> given) const
+    {
+        const int64_t at = given.value_or(m_.time() ? *m_.time() + 1 : 0);
+        if (m_.time() && at < *m_.time()) {
+            return wrong("a step at " + std::to_string(at) + " after one at " + std::to_string(*m_.time()) + ": time does not go back.");
+        }
+        return at;
+    }
+
+    // Steps while there are `more`, and what they hand out; why one was refused, if it was.
+    template<class More, class Make>
+    std::string steps(JsonWriter& w, size_t limit, More more, Make make)
+    {
+        std::string refused;
+        size_t told = 0;
+        uint64_t all = 0;
+        w.key("steps").begin_array();
+        for (size_t i = 0; more(i); i++) {
+            if (const Expected<void> st = make(); !st) {
+                refused = std::string(st.error().message()) + "\n" + (m_.diagnosis() ? teller_.diagnosis(*m_.diagnosis()) : "");
+                break;
+            }
+            std::vector<std::string> actions;
+            m_.actions([&](size_t rel, auto row) { actions.push_back(teller_.row(rel, row)); });
+            std::ranges::sort(actions);
+            all += actions.size();
+            actions.resize(std::min(actions.size(), limit - told));
+            told += actions.size();
+            w.begin_object().key("time").value(*m_.time());
+            strings(w, "actions", actions);
+            w.end_object();
+        }
+        w.end_array();
+        w.key("waits").value(m_.waiting());
+        w.key("wake");
+        if (const auto t = m_.wake()) w.value(*t);
+        else w.null();
+        if (all > told) w.key("actions_in_all").value(all);
+        return refused;
     }
 
     // `r(1, _)`, or `r`: a relation, and its cells if they are given.
@@ -610,6 +698,150 @@ private:
     {
         if (const auto st = m_.take_back(); !st) return wrong(st.error());
         return "taken back";
+    }
+
+    Answer done(const Expected<void>& st)
+    {
+        if (!st) return wrong(st.error());
+        JsonWriter w;
+        w.begin_object().key("time");
+        if (m_.time()) w.value(*m_.time());
+        else w.null();
+        w.key("waits").value(m_.waiting()).key("kept").value(uint64_t(m_.history().size())).key("ahead").value(uint64_t(m_.ahead())).end_object();
+        return w.take();
+    }
+
+    // What came and went since the last suppose().
+    std::expected<void, ToolError> differences(JsonWriter& w, std::optional<size_t> only, size_t limit)
+    {
+        using Rows = std::vector<std::vector<Word>>;
+        std::vector<std::pair<size_t, std::array<Rows, 2>>> of;         // came, went
+        uint64_t all = 0;
+        const auto st = m_.differs(only, [&](size_t rel, auto row, bool there) {
+            if (all++ >= limit) return;
+            if (of.empty() || of.back().first != rel) of.push_back({rel, {}});
+            of.back().second[there ? 0 : 1].emplace_back(row.begin(), row.end());
+        });
+        if (!st) return wrong(st.error());
+        w.key("differs").begin_array();
+        for (const auto& [rel, rows]: of) {
+            const auto& d = m_.declared().rels[rel];
+            w.begin_object().key("relation").value(d.name);
+            for (const size_t i: {0, 1}) {
+                w.key(i ? "went" : "came").begin_array();
+                for (const auto& r: rows[i]) {
+                    w.begin_array();
+                    for (size_t c = 0; c < r.size(); c++) value(w, d.attrs[c], r[c]);
+                    w.end_array();
+                }
+                w.end_array();
+            }
+            w.end_object();
+        }
+        w.end_array().key("row_count").value(all).key("truncated").value(all > limit);
+        return {};
+    }
+
+    Answer differs(const Object& args)
+    {
+        const auto relation = text_of(args, "relation");
+        if (!relation) return std::unexpected(relation.error());
+        const auto limit = limit_of(args);
+        if (!limit) return std::unexpected(limit.error());
+        std::optional<size_t> only;
+        if (*relation) {
+            const int r = m_.declared().find_rel(**relation);
+            if (r < 0) return wrong("relation '" + **relation + "' is not declared");
+            only = size_t(r);
+        }
+        JsonWriter w;
+        w.begin_object();
+        if (const auto st = differences(w, only, *limit); !st) return std::unexpected(st.error());
+        w.end_object();
+        return w.take();
+    }
+
+    Answer what_if(const Object& args)
+    {
+        const auto text = text_of(args, "text");
+        if (!text) return std::unexpected(text.error());
+        if (!*text) return wrong("text is required");
+        const auto time = number_of(args, "time");
+        if (!time) return std::unexpected(time.error());
+        const auto limit = limit_of(args);
+        if (!limit) return std::unexpected(limit.error());
+        const auto at = time_of(*time);
+        if (!at) return std::unexpected(at.error());
+        const auto p = sql::parse_datalog(**text, "what if");
+        if (!p) return wrong(p.error());
+        if (!p->rels.empty()) return wrong("a declaration stays when what is supposed goes: add it first");
+        if (const auto st = m_.suppose(); !st) return wrong(st.error());
+        Answer a = supposed(**text, *at, *limit);
+        if (const auto st = m_.drop(); !st) return wrong(st.error());
+        return a;
+    }
+    Answer supposed(const std::string& text, int64_t at, size_t limit)
+    {
+        const Added added = put(text, "what if");
+        if (!added.refused.empty()) {
+            std::string s = "nothing was tried:";
+            for (const auto& r: added.refused) s += "\n" + r;
+            return wrong(s);
+        }
+        JsonWriter w;
+        w.begin_object();
+        const std::string refused = steps(w, limit, [&](size_t i) { return i == 0 || (i < CHAIN && m_.waiting()); }, [&] { return m_.step(at); });
+        if (!refused.empty()) return wrong("refused: " + refused + "All is as it was before what_if.");
+        if (const auto st = differences(w, {}, limit); !st) return std::unexpected(st.error());
+        w.end_object();
+        return w.take();
+    }
+
+    Answer history(const Object& args)
+    {
+        const auto keep = number_of(args, "keep", 0);
+        if (!keep) return std::unexpected(keep.error());
+        const auto limit = limit_of(args);
+        if (!limit) return std::unexpected(limit.error());
+        if (*keep) m_.set_history(history_ = size_t(**keep), HISTORY_BYTES);
+        const auto kept = m_.history();
+        JsonWriter w;
+        w.begin_object().key("steps").begin_array();
+        for (size_t i = kept.size() - std::min(kept.size(), *limit); i < kept.size(); i++) {
+            w.begin_object().key("time").value(kept[i].time).key("given").value(uint64_t(kept[i].given)).end_object();
+        }
+        w.end_array().key("kept").value(uint64_t(kept.size())).key("keep").value(uint64_t(history_));
+        w.key("ahead").value(uint64_t(m_.ahead())).end_object();
+        return w.take();
+    }
+
+    Answer back(const Object& args)
+    {
+        const auto steps = number_of(args, "steps", 1);
+        if (!steps) return std::unexpected(steps.error());
+        const uint64_t n = uint64_t(steps->value_or(1));
+        for (uint64_t i = 0; i < n; i++) {
+            if (const auto st = m_.back(); !st) {
+                return wrong(std::string(st.error().message()) + (i ? "\nIt went back over " + std::to_string(i) + " of them, to " + done({}).value() : ""));
+            }
+        }
+        return done({});
+    }
+
+    Answer forward(const Object& args)
+    {
+        const auto n = number_of(args, "steps", 1);
+        if (!n) return std::unexpected(n.error());
+        const auto limit = limit_of(args);
+        if (!limit) return std::unexpected(limit.error());
+        JsonWriter w;
+        w.begin_object();
+        if (!m_.ahead()) return wrong(m_.forward().error());
+        const size_t many = size_t(n->value_or(1));
+        const std::string refused = steps(w, *limit, [&](size_t i) { return i == 0 || (i < many && m_.ahead()); }, [&] { return m_.forward(); });
+        w.key("ahead").value(uint64_t(m_.ahead())).end_object();
+        if (!refused.empty()) return wrong("refused: " + refused + "The steps before it: " + w.str());
+        return w.take();
     }
 
     Answer limits(const Object& args)

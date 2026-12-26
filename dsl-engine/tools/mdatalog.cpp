@@ -30,8 +30,12 @@
 //   ? r(1, _)       those with these values; of a relation on demand they are derived for the question
 //   ? why r(1, "a") the rule and the rows that a row of the last step is there by, and theirs
 //   ? why not r(1, _)   how far each rule that could give such a row gets, and what it lacks
+//   ? what if @TIME [facts, rules]   what steps with them would hand out, and the rows that would come and go; all stays as it is
 //   - rules         rules or facts taken away
 //   ! limits levels 100 work 5000    what a step may do from here on: levels of a recursion, rows put out; either, or none
+//   ! suppose       what follows is a supposition, until `! drop` or `! keep`; `! differs [r]`: the rows that came and went since
+//   ! history 100   so many steps are kept from here on; without a number: those that are kept
+//   ! back [2]      to before the last step, or so many; `! forward [2]` makes them again
 //   rules           and facts, declarations, phases: added
 // A line that is refused prints why, and the script goes on. A step past a limit (100000 levels, 1000000000 rows if the script
 // says nothing) prints what went on, and what it was given is taken back.
@@ -56,6 +60,7 @@
 #include <memoria/sql/datalog.hpp>
 
 #include <algorithm>
+#include <charconv>
 #include <set>
 #include <filesystem>
 #include <fstream>
@@ -501,6 +506,106 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
         std::cout << (is_not ? "why not\n" : "why\n");
         std::cout << teller.tree(*e, 1, 1000);
     };
+    const auto actions = [&](const std::string& under) {
+        std::vector<std::string> lines;
+        m.actions([&](size_t rel, auto row) { lines.push_back(teller.row(rel, row)); });
+        std::cout << "@" << *m.time() << under << "\n";
+        say(std::move(lines));
+    };
+    // Steps at a time till nothing waits, or one; false: the machine is of no use any more.
+    const auto steps_at = [&](int64_t time, bool one) {
+        constexpr int CHAIN = 1000;
+        int steps = 0;
+        do {
+            if (steps == CHAIN) {
+                std::cout << "  after " << CHAIN << " steps something still waits\n";
+                break;
+            }
+            if (auto r = m.step(time); !r) {
+                refused(r.error());
+                if (m.diagnosis()) std::cout << teller.diagnosis(*m.diagnosis());
+                return bool(m.take_back());                 // it has said why
+            }
+            std::vector<std::string> lines;
+            m.actions([&](size_t rel, auto row) { lines.push_back(teller.row(rel, row)); });
+            if (steps == 0 || !lines.empty()) std::cout << "@" << time << (steps ? " +" + std::to_string(steps) : "") << "\n";
+            say(std::move(lines));
+            steps++;
+        } while (!one && m.waiting());
+        return true;
+    };
+    const auto differs = [&](const std::string& name) {
+        std::optional<size_t> only;
+        if (!name.empty()) {
+            const int rel = m.declared().find_rel(name);
+            if (rel < 0) {
+                std::cout << "refused: " << script_name << ":" << number << ": relation '" << name << "' is not declared\n";
+                return;
+            }
+            only = size_t(rel);
+        }
+        std::vector<std::string> came, went;
+        if (auto r = m.differs(only, [&](size_t rel, auto row, bool there) { (there ? came : went).push_back(teller.row(rel, row)); }); !r) {
+            return refused(r.error());
+        }
+        std::cout << "differs\n";
+        for (auto* of: {&went, &came}) {
+            for (auto& l: *of) l = (of == &went ? "- " : "+ ") + l;
+            say(std::move(*of));
+        }
+    };
+    // `! word [n]`; false: it is none of these.
+    const auto command = [&](const std::string& word, std::istringstream& words) {
+        const bool numbered = word == "history" || word == "back" || word == "forward";
+        if (!numbered && word != "suppose" && word != "drop" && word != "keep" && word != "differs") return false;
+        std::string next, more;
+        words >> next >> more;
+        uint64_t n = 1;
+        const bool good = next.empty() || word == "differs"
+                          || (numbered && std::from_chars(next.data(), next.data() + next.size(), n).ptr == next.data() + next.size() && (n || word == "history"));
+        if (!good || !more.empty()) {
+            std::cout << "refused: " << script_name << ":" << number << ": ! " << word << (word == "differs" ? " [relation]" : numbered ? " [N]" : "") << "\n";
+            return true;
+        }
+        if (word == "differs") differs(next);
+        else if (word == "history" && !next.empty()) m.set_history(n);
+        else if (word == "history") {
+            std::cout << "history\n";
+            for (const auto& s: m.history()) std::cout << "  @" << s.time << ", " << s.given << " given\n";
+            if (m.ahead()) std::cout << "  and " << m.ahead() << " to make again\n";
+        }
+        else if (word == "back") {
+            for (; n; n--) {
+                if (auto r = m.back(); !r) {
+                    refused(r.error());
+                    break;
+                }
+            }
+            std::cout << (m.time() ? "back at @" + std::to_string(*m.time()) : "back before the first step") << "\n";
+        }
+        else if (word == "forward") {
+            for (; n; n--) {
+                if (auto r = m.forward(); !r) {
+                    refused(r.error());
+                    if (m.diagnosis()) std::cout << teller.diagnosis(*m.diagnosis());
+                    break;
+                }
+                actions(" again");
+            }
+        }
+        else if (auto r = word == "suppose" ? m.suppose() : word == "drop" ? m.drop() : m.keep(); !r) refused(r.error());
+        return true;
+    };
+    // The time after `@`, and where it ends.
+    const auto time_at = [&](std::string_view l) -> std::optional<std::pair<int64_t, size_t>> {
+        int64_t time = 0;
+        const auto end = std::from_chars(l.data(), l.data() + l.size(), time);
+        if (end.ec != std::errc{}) {
+            std::cout << "refused: " << script_name << ":" << number << ": a step has a time: @TIME [facts]\n";
+            return {};
+        }
+        return std::pair{time, size_t(end.ptr - l.data())};
+    };
     change(text, std::filesystem::path(file).filename(), 1);
     if (failed) return 1;
     for (std::string line; std::getline(script, line);) {
@@ -516,6 +621,31 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
             if (name.starts_with("why ")) {
                 const bool is_not = name.starts_with("why not ");
                 why(rest(a + (is_not ? 8 : 4)) + ".", script_name, is_not);
+                continue;
+            }
+            if (name.starts_with("what if ")) {
+                const size_t from_at = l.find('@', a);
+                if (from_at != l.find_first_not_of(" \t", a + 8)) {
+                    std::cout << "refused: " << script_name << ":" << number << ": ? what if @TIME [facts, rules]\n";
+                    continue;
+                }
+                const auto t = time_at(l.substr(from_at + 1));
+                if (!t) continue;
+                if (auto r = m.suppose(); !r) {
+                    refused(r.error());
+                    continue;
+                }
+                std::cout << "what if\n";
+                failed = false;
+                change(rest(from_at + 1 + t->second), script_name, 1);
+                if (!failed) {
+                    if (!steps_at(t->first, false)) return 1;
+                    if (!failed) differs("");
+                }
+                if (auto r = m.drop(); !r) {
+                    refused(r.error());
+                    return 1;
+                }
                 continue;
             }
             if (name.contains('(')) {
@@ -539,14 +669,18 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
             std::istringstream words{std::string(l.substr(1))};
             std::string word;
             circuit::Limits limits;
-            bool good = words >> word && word == "limits";
+            bool good = bool(words >> word);
+            if (good && command(word, words)) continue;
+            const bool known = word == "limits";
+            good = good && known;
             while (good && words >> word) {
                 uint64_t n = 0;
                 good = (word == "levels" || word == "work") && bool(words >> n);
                 if (good) (word == "levels" ? limits.levels : limits.work) = n;
             }
             if (!good) {
-                std::cout << "refused: " << script_name << ":" << number << ": ! limits [levels N] [work N]\n";
+                std::cout << "refused: " << script_name << ":" << number
+                          << (known ? ": ! limits [levels N] [work N]" : ": ! limits, suppose, drop, keep, differs, history, back or forward") << "\n";
                 continue;
             }
             m.set_limits(limits);
@@ -554,35 +688,10 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
         else if (l[0] == '@') {
             // `@@TIME`: one step, whatever waits after it.
             const size_t at = l.starts_with("@@") ? 2 : 1;
-            size_t digits = 0;
-            int64_t time = 0;
-            try {
-                time = std::stoll(std::string(l.substr(at)), &digits);
-            }
-            catch (const std::exception&) {
-                std::cout << "refused: " << script_name << ":" << number << ": a step has a time: @TIME [facts]\n";
-                continue;
-            }
-            if (l.find_first_not_of(" \t\r", at + digits) != std::string_view::npos) change(rest(at + digits), script_name, 1);
-            constexpr int CHAIN = 1000;
-            int steps = 0;
-            do {
-                if (steps == CHAIN) {
-                    std::cout << "  after " << CHAIN << " steps something still waits\n";
-                    break;
-                }
-                if (auto r = m.step(time); !r) {
-                    refused(r.error());
-                    if (m.diagnosis()) std::cout << teller.diagnosis(*m.diagnosis());
-                    if (auto back = m.take_back(); !back) return 1;     // it has said why
-                    break;
-                }
-                std::vector<std::string> lines;
-                m.actions([&](size_t rel, auto row) { lines.push_back(teller.row(rel, row)); });
-                if (steps == 0 || !lines.empty()) std::cout << "@" << time << (steps ? " +" + std::to_string(steps) : "") << "\n";
-                say(std::move(lines));
-                steps++;
-            } while (at == 1 && m.waiting());
+            const auto t = time_at(l.substr(at));
+            if (!t) continue;
+            if (l.find_first_not_of(" \t\r", at + t->second) != std::string_view::npos) change(rest(at + t->second), script_name, 1);
+            if (!steps_at(t->first, at == 2)) return 1;
         }
         else {
             change(rest(0), script_name, 1);
