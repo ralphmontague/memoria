@@ -225,6 +225,43 @@ TEST_CASE("a machine: a wish that lasts, and one taken back", "[machine]")
     CHECK(b.rows("lamp").empty());
 }
 
+TEST_CASE("a machine: what went is seen once, though the first wish made a version meanwhile", "[machine]")
+{
+    Body b(".decl e(x: number) event\n.decl s(x: number) state\n.decl gone(x: number) action\n.decl come(x: number) action\n"
+           ".phase one\n.phase two\ngone(x) :- -s(x).\ncome(x) :- +s(x).\n");
+    b.step(0, "s(1). s(2). s(3).");
+    CHECK(b.actions() == Lines{"come: 1", "come: 2", "come: 3"});
+    b.step(1);
+    CHECK(b.actions().empty());
+    // From now on the second phase reads what the first wishes too.
+    CHECK(b.rule(".phase one\n+s(x) :- e(x).") == "");
+    b.step(2, "", "s(1).");
+    CHECK(b.actions() == Lines{"gone: 1"});
+    b.step(3);
+    CHECK(b.actions().empty());
+    b.step(4, "e(4).", "s(2).");
+    CHECK(b.actions() == Lines{"come: 4", "gone: 2"});
+    b.step(5);
+    CHECK(b.actions().empty());
+    b.step(6, "s(1).");
+    CHECK(b.actions() == Lines{"come: 1"});
+}
+
+TEST_CASE("a machine: a row wished away in the step that a rule of a later phase came", "[machine]")
+{
+    Body b(".decl e(x: number) event\n.decl s(x: number) state\n.decl left(x: number) action\n"
+           ".phase one\n-s(x) :- e(x).\n.phase two\n");
+    b.step(0, "s(1). s(2).");
+    // The rule makes a version of the state, which never had the row.
+    CHECK(b.rule(".phase two\nleft(x) :- e(_), s(x).") == "");
+    b.step(1, "e(1).");
+    CHECK(b.actions() == Lines{"left: 2"});
+    CHECK(b.rows("s") == Lines{"2"});
+    b.step(2, "e(5).");
+    CHECK(b.actions() == Lines{"left: 2"});
+    CHECK(b.rows("s") == Lines{"2"});
+}
+
 TEST_CASE("a machine: an event that nobody took, and one that nobody saw yet", "[machine]")
 {
     Body b(".decl e(x: number) event\n.decl s(x: number) state\n.decl lost(x: number, p: number) action\n"

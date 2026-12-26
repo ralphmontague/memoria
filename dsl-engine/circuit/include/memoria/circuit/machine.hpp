@@ -105,6 +105,7 @@ private:
     struct Watch {
         size_t before, came, went;
         std::optional<size_t> begins_as;        // new: the relation whose rows count as seen
+        std::optional<std::vector<Row>> began{};    // those rows, till the next step: if it was another relation
     };
     struct Known {
         size_t base{};                          // in program_, as the first phase reads it

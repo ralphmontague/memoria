@@ -1123,7 +1123,22 @@ Expected<void> Machine::feed(int64_t time)
     // What each phase saw last.
     for (auto& [inner, w]: watches_) {
         if (const auto from = std::exchange(w.begins_as, std::nullopt)) {
-            c.rows(*from, [&](auto row) { give(w.before, row, 1); });
+            if (*from != inner) {
+                w.began.emplace();
+            }
+            c.rows(*from, [&](auto row) {
+                give(w.before, row, 1);
+                if (w.began) {
+                    w.began->emplace_back(row.begin(), row.end());
+                }
+            });
+        }
+        else if (const auto began = std::exchange(w.began, std::nullopt)) {
+            // The changes of a relation that is new are not those of what was seen before it.
+            for (const Row& row: *began) {
+                give(w.before, row, -1);
+            }
+            c.rows(inner, [&](auto row) { give(w.before, row, 1); });
         }
         else {
             c.changes(inner, [&](auto row, int64_t by) { give(w.before, row, by > 0 ? 1 : -1); });
@@ -1193,15 +1208,11 @@ void Machine::collect()
         if (kind(r) == RelKind::state) {
             std::set<Row> changed = std::exchange(k.taken_back, {});
             const auto look = [&](size_t inner) { c.changes(inner, [&](auto row, int64_t) { changed.emplace(row.begin(), row.end()); }); };
+            // Not at the versions' changes: one that is new says nothing of a row that it never had.
             look(k.base);
-            if (!k.versions.empty()) {
-                look(k.versions.rbegin()->second);
-            }
             for (const auto& [phase, wish]: k.wishes) {
-                if (k.versions.empty() || phase > k.versions.rbegin()->first) {
-                    look(wish.in);
-                    look(*wish.out);
-                }
+                look(wish.in);
+                look(*wish.out);
             }
             for (const Row& row: changed) {
                 if (const bool on = there_after(k, row); on != c.contains(k.base, row)) {
