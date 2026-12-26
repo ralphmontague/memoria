@@ -47,6 +47,9 @@ public:
         Batch rows;
     };
     static Expected<Arrangement> of(size_t columns, std::vector<Sealed> runs);
+    // One with the rows of another, which it never changes nor merges with its own: `base` outlives it, is not changed meanwhile, and
+    // stands on none itself. A row of the base's that goes is one of weight -1 here.
+    static Arrangement on(const Arrangement& base) noexcept;
     Arrangement(Arrangement&&) noexcept;
     Arrangement& operator=(Arrangement&&) noexcept;
     ~Arrangement() noexcept;
@@ -55,12 +58,17 @@ public:
     // the same change follows, so that rows which cancel one another may be merged away.
     Expected<void> add(BatchView change, bool last = true);
 
-    // A row's weight is the sum of its weights in the runs; it may be 0.
+    // All its own rows in one run, or none: for one that others are to stand on.
+    Expected<void> settle();
+
+    // A row's weight is the sum of its weights in the runs; it may be 0. The base's runs are the first.
     std::span<const Run> runs() const noexcept;
+    // Those that are not the base's.
+    std::span<const Run> own() const noexcept;
     // The runs' rows together: those of the relation, and those not yet merged away.
     size_t rows() const noexcept;
-    size_t columns() const noexcept;
-    // Of the batches it holds, the merges' that are not done with them.
+    size_t columns() const noexcept { return columns_; }
+    // Of the batches it holds itself, the merges' that are not done with them.
     size_t bytes() const noexcept;
 
     // The runs' rows whose first `key` columns are those of row `i` of `like`, and whether some
@@ -70,8 +78,11 @@ public:
 
 private:
     struct Impl;
-    explicit Arrangement(std::unique_ptr<Impl> impl) noexcept;
-    std::unique_ptr<Impl> impl_;
+    explicit Arrangement(size_t columns) noexcept;
+    size_t columns_;
+    const Arrangement* base_{};
+    std::unique_ptr<Impl> impl_;            // made with the first rows
+    Impl& impl();
 };
 
 }

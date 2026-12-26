@@ -33,16 +33,22 @@ namespace memoria::flow {
 
 class Symbols {
 public:
+    // A table with the texts of another by their numbers, and its own after them. `base` outlives it, is not changed meanwhile, and stands
+    // on none itself. Its texts are not swept here.
+    static Symbols on(const Symbols& base);
+
     Word intern(std::string_view text);
     std::optional<Word> find(std::string_view text) const noexcept;
     // Valid until the symbol is swept.
-    std::string_view text(Word symbol) const noexcept { return texts_[size_t(symbol)].text; }
-    // The numbers in use.
+    std::string_view text(Word symbol) const noexcept { return (symbol < below_ ? base_->texts_[size_t(symbol)] : texts_[size_t(symbol - below_)]).text; }
+    // The numbers in use, without the base's.
     size_t size() const noexcept { return size_; }
-    // What it takes, about: the texts and what finds them.
+    // What it takes itself, about: the texts and what finds them.
     size_t bytes() const noexcept { return text_bytes_ + texts_.size() * sizeof(Entry) + slots_.size() * sizeof(Slot); }
     // All numbers given are below it.
-    size_t numbers() const noexcept { return texts_.size(); }
+    size_t numbers() const noexcept { return below_ + texts_.size(); }
+    // Those below it are the base's.
+    size_t below() const noexcept { return below_; }
 
     // A sweep, between steps: `mark` every column of symbols there is, and what else holds
     // one (a word that is no number is passed over); then `sweep` frees the numbers not
@@ -53,8 +59,11 @@ public:
     // `touched`, for who keeps a copy.
     void watch() { watching_ = true; }
     std::vector<Word> touched();
-    bool used(Word symbol) const noexcept { return symbol < texts_.size() && texts_[size_t(symbol)].used; }
-    // A copy put back, in place of all there is: the texts by their numbers, no two alike.
+    bool used(Word symbol) const noexcept
+    {
+        return symbol < below_ ? base_->used(symbol) : symbol - below_ < texts_.size() && texts_[size_t(symbol - below_)].used;
+    }
+    // A copy put back, in place of all there is but the base's: the texts by their numbers, no two alike.
     void restore(std::span<const std::pair<Word, std::string_view>> texts);
 
     // Whether as many were added since the last sweep as it had left: a sweep then costs a
@@ -76,7 +85,9 @@ private:
     size_t place(std::string_view text, uint64_t hash) const noexcept;
     void rebuild(size_t slots);
 
-    std::deque<Entry> texts_;
+    const Symbols* base_{};
+    size_t below_{};               // the base's numbers
+    std::deque<Entry> texts_;      // by their numbers, less those
     std::vector<uint32_t> free_;
     std::vector<Slot> slots_;      // open addressing, a power of two, at most half full
     std::vector<uint64_t> marks_;

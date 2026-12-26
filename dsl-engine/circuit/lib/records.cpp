@@ -52,14 +52,14 @@ std::optional<Records::Field> Records::field(Word record, size_t i) const noexce
 
 void Records::mark(std::span<const Word> words, flow::Symbols& symbols)
 {
-    marked_.resize(table_.numbers());
+    marked_.resize(table_.numbers() - table_.below());
     std::vector<Word> open;
     for (const Word w: words) {
         open.push_back(w);
         while (!open.empty()) {
             const Word r = open.back();
             open.pop_back();
-            const int64_t n = flow::int_of_word(r);
+            const int64_t n = flow::int_of_word(r) - int64_t(table_.below());       // the base's hold what is the bases'
             if (n <= 0 || uint64_t(n) > marked_.size() || marked_[size_t(n - 1)]) {
                 continue;
             }
@@ -82,8 +82,8 @@ void Records::mark(std::span<const Word> words, flow::Symbols& symbols)
 
 size_t Records::sweep()
 {
-    for (Word n = 0; n < marked_.size(); n++) {
-        if (marked_[size_t(n)]) {
+    for (size_t i = 0; i < marked_.size(); i++) {
+        if (const Word n = table_.below() + i; marked_[i]) {
             table_.mark({&n, 1});
         }
     }

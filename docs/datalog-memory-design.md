@@ -1,7 +1,7 @@
 # The memory of machines
 
-**Status:** stage 1 built 2026-12-26 (sections 1 to 3). Stage 2, one network for all machines of a type, and stage 3, what a step
-does not read kept in the store, come next.
+**Status:** stage 1 built 2026-12-26 (sections 1 to 3). Stage 2, one network for all machines of a type, is a draft (sections 4 to 10).
+Stage 3, what a step does not read kept in the store, comes after it.
 
 A `Machine` ([datalog-events-design.md](datalog-events-design.md)) was made to be one in a process, with a million rules. Actors want the
 other end too: thousands of small ones in a process, many of them with the same rules.
@@ -77,3 +77,113 @@ Nearly all that is left is the network and the declarations: of the 125 KB the f
 The views' circuits take 25 to 69 percent less memory a row. A row added to a table by itself costs 4 percent more (`flow_bench`, 1,768 and
 1,846): the frame that grows. **The first step in a thread** costs some 5,000 to 75,000 more, for the thread has no frames yet.
 A thread keeps at most some 10 MB.
+
+## 4. One network for the machines of a type
+
+**Status of sections 4 to 10:** draft, 2026-12-26.
+
+What is left of a machine is its rules, and those of a type are the same. So they are kept once:
+
+```cpp
+// A machine with its declarations and rules, before its first step and with nothing given, that does not change any more.
+class MachineType {
+public:
+    static Expected<std::shared_ptr<const MachineType>> make(std::unique_ptr<Machine> of);
+    Name name() const noexcept;                 // of all that is in it: its version
+};
+
+Machine(std::shared_ptr<const MachineType> type);
+```
+
+**A machine of a type stands on another machine, which is frozen.** There are no two classes, one of the rules and one of the state: every
+container of `Machine`, `Program`, `Circuit` and `Ranks` may have one below it that it does not change, and says of the two what one with all
+of it would say. So a machine's own rule, a rule of the type that is taken away, a relation declared later go through the code that is there. Any other
+machine has nothing below it, and pays a comparison for that.
+
+What was proposed instead: a full copy of the network for a machine whose rule changes how the network is made (a recursion's group, a stage, a
+version of a state). It is not needed: such a change costs by the relations and the rules that it touches, as it does in a machine that stands alone.
+
+## 5. What is below, and what is above
+
+| | Below, of the type | Above, the machine's |
+|---|---|---|
+| **tables** (`Arrangement`) | sealed runs, one for each table | levels of its own and a young frame; a row's weight is the sum over all, and the two are never merged |
+| **symbols, records** | those of the rules | numbers after them; a sweep looks at these alone |
+| **edges, patterns, relations, rules** | their numbers | numbers after them |
+| **maps and sets** by a number or a name | what the rules made | what came, what is another now, and a mark for what is gone |
+| **a relation, a pattern, a group** | what it is | the same, once a rule of the machine's changes it |
+| **their rows**, and what waits | none, or facts of the type | made at the first change |
+| **nodes** | sets of them, lent for a step | those of its own patterns |
+
+**The containers** are `OverVector`, `OverMap`, `OverSet` and their kin of the hash tables (`memoria/ee/over.hpp`). Reading gives `const T&`, from
+above or below; `change(key)` gives a `T&` that is the machine's, a copy if there was none. A copy of something that has containers stands on it in
+turn, so a relation filled by a million rules is not copied for one more. That the type is not written to is the compiler's to check: all below is
+`const`.
+
+**What a rule changes and what a step changes are apart.** `Rel` was both the relation's patterns and its rows. Now `Rel` is what the relation
+is, and changes with the rules; `Has` is its tables, its changes, what waits for it, and is made when there is some. The same goes for patterns, readings,
+groups, aggregates, and in `Machine` for `Known`.
+
+**Weights.** A rule of the type that a machine takes away is a row of weight −1 in its own part of `net`, as a removed rule's always is till runs are merged.
+Here it is never merged, and stays: a join asks one run more.
+
+**Nodes hold what they work with**, so two threads cannot run one. A type has **crews**: a crew is all the nodes of its patterns, each made at its first
+use. A step takes a crew that is free, or a new one, and gives it back at its end. So there are as many as steps were ever made at once, no more than threads
+as long as a step is not interrupted, and right also when it is. (One for each thread was proposed. A step that waits in the middle, with another machine of the type
+going on in the same thread, would have broken it, and a type that goes would have to be looked for in every thread.)
+
+## 6. The first step
+
+A machine that stands alone takes its rules into the network with its first step: each edge meets the tokens and the facts that there are. Of a
+type this was done when it was frozen, or each machine would do it.
+
+- **No edge finds anything then**, for there are no facts, but those from the root that need none: a rule that begins with an absence, a test, a fact
+  of its own (`a(1) :- !b(2).`). Those edges are in the net too, and are kept as a list, `first`: a machine's first step takes them, and them alone,
+  through what `take_edges` does with a new edge.
+- **Facts of the type.** Now there are those of `sys_rule` alone, the rules' texts, if some rule reads it: rows of the type, not of each machine. An edge from
+  the root that reads such a relation is one of `first` too. Till a machine's first step the relation is empty, and with it all its rows come: so it says
+  what a machine that stands alone does. Facts with versions, of the type's own data, will come in here.
+- **The edges by their constants** (`net_by_consts`) are made for all patterns when the type is frozen, not when they are first wanted, or a machine would make a copy
+  by all the rules. An index of facts in another order is still a machine's own decision: it is of its rows.
+
+## 7. What each part does
+
+- **The journal, `back`, `suppose`, `take_back`, `clear`** keep what they change, and change what is the machine's: nothing to do. The rules of the type are
+  as rules that came before the limits were set: `take_back` does not take them.
+- **`undo`** clears what waits in every relation: of those that have a `Has`.
+- **`ranks`**, the order of the relations, is a map in order, and a use against the order moves some of them. Its iterators go over both parts, in order.
+- **`why`** walks edges and rows, whosever they are.
+- **`declare`** adds to the end. `ee::Program`'s relations and names are containers of these kinds too.
+- **A type** cannot be changed. Another version is another type, and a machine goes from one to the other as from one program to another, which is not here.
+
+## 8. The image
+
+An image of a machine of a type ([datalog-state-design.md](datalog-state-design.md)) has what is above, and the type's name in the directory.
+
+- **Who opens it has the type**, and makes the machine on it: `MachineState::type_of(shelf)` says which is wanted. With another one the open is refused:
+  `the machine is of the type 3f.. and was opened with the type 91..`; with none: `the machine is of the type 3f.., and was opened without one`.
+- **The name** is a hash of the declarations, the phases, the budgets and the rules with their numbers and places. Not of the network: a program of another build
+  may make other patterns of the same rules, and then the rows are derived again, as now. So the numbers' names, of patterns and edges, have a hash of their own.
+- **A type is kept as a machine is**: one with rules and no step. To have it again, open that and freeze it.
+- **The files that there are** are of machines without a type, and are read as before: the format has one more number at its end.
+
+## 9. Laws
+
+- **T1. A machine of a type says what one of the same rules alone does**, after any history: rows, actions, `why`, `why_not`, `ask`, `back`, `suppose`,
+  limits, own rules in and out, the type's rules out and in again, declarations, an open. The scripts of `tests/circuit/steps`, the session of `mcp.jsonl` and the
+  random machines of E1 to E4 run so too: part of the program in the type, the rest given to the machine.
+- **T2. The type stays as it is**, whatever its machines do, and machines of one type in several threads do not disturb each other. Under TSan too.
+- **T3. One more machine costs by its rows**, not by the rules: the same bytes and the same instructions with 100 rules in the type and with 10,000.
+- **T4. The containers**: any history of changes above leaves what one container with all of it has, in its order, and the one below is as it was.
+
+## 10. Steps
+
+| Step | What |
+|---|---|
+| S2a, built | `memoria/ee/over.hpp`; an `Arrangement`, `Symbols` and `Records` that stand on others; T4 |
+| S2b | `Circuit`: what a relation is and what it has, nodes in crews; nothing else changes. Probes before and after |
+| S2c | `Circuit` on a circuit: `freeze`, the first step; T1 for circuits |
+| S2d | `Program`, `Machine`, `MachineType`; T1 to T3, `machine_memory_bench typed` |
+| S2e | the image, `mdatalog --type`; T1 for an open |
+
+The estimate for a machine of 100 rules is 10 to 20 KB above the type.

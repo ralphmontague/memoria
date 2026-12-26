@@ -37,6 +37,10 @@ public:
 
     static constexpr Word NIL = flow::word_of_int(0);
 
+    // As Symbols': those of `base` with their numbers, and its own after them.
+    static Records on(const Records& base) { return Records(flow::Symbols::on(base.table_)); }
+    Records() = default;
+
     // The word of the record, an integer's (`number` is a record's kind in a relation).
     Word intern(std::span<const Field> fields);
     // Nothing for nil, for what is no record, and past the last field.
@@ -54,8 +58,10 @@ public:
     flow::Symbols& table() noexcept { return table_; }
 
 private:
+    explicit Records(flow::Symbols table): table_(std::move(table)) {}
+
     flow::Symbols table_;             // of the fields' bytes
-    std::vector<uint8_t> marked_;     // by number
+    std::vector<uint8_t> marked_;     // by number, less those of the base
 
     std::string_view fields(Word record) const noexcept;
 };

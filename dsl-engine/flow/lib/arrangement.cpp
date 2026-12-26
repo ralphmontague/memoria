@@ -56,9 +56,10 @@ struct Arrangement::Impl {
     size_t columns{};
     std::vector<Level> levels;
     Batch young;                      // none while it has no rows, and grows with them
-    std::vector<Run> runs;
+    std::vector<Run> runs;            // the base's first
+    std::span<const Run> below;
     int64_t sum{};                    // of the weights: no fewer than the rows that are there, where none is below 0
-    size_t total{};                   // the runs' rows
+    size_t total{};                   // the runs' rows, without the base's
     size_t fuel{};                    // for `tidy`, in rows merged: the rows that came pay for it
 
     ~Impl() { give_frame(std::move(young)); }
@@ -143,7 +144,7 @@ struct Arrangement::Impl {
         }
         fuel -= total;
         std::vector<BatchView> all;
-        for (const auto& r: runs) {
+        for (const auto& r: std::span(runs).subspan(below.size())) {
             all.push_back(r.rows);
         }
         LOGOS_TRY(auto one, sorted(all, columns));
@@ -260,7 +261,7 @@ struct Arrangement::Impl {
 
     void list()
     {
-        runs.clear();
+        runs.assign(below.begin(), below.end());
         total = newest();
         for (size_t l = levels.size(); l-- > 0;) {
             for (const auto& r: levels[l].runs) {
@@ -274,16 +275,30 @@ struct Arrangement::Impl {
     }
 };
 
-Arrangement::Arrangement(std::unique_ptr<Impl> impl) noexcept: impl_(std::move(impl)) {}
+Arrangement::Arrangement(size_t columns) noexcept: columns_(columns) {}
 Arrangement::Arrangement(Arrangement&&) noexcept = default;
 Arrangement& Arrangement::operator=(Arrangement&&) noexcept = default;
 Arrangement::~Arrangement() noexcept = default;
 
-Expected<Arrangement> Arrangement::make(size_t columns)
+Expected<Arrangement> Arrangement::make(size_t columns) { return Arrangement(columns); }
+
+Arrangement Arrangement::on(const Arrangement& base) noexcept
 {
-    auto impl = std::make_unique<Impl>();
-    impl->columns = columns;
-    return Arrangement(std::move(impl));
+    Arrangement a(base.columns_);
+    a.base_ = base.runs().empty() ? nullptr : &base;
+    return a;
+}
+
+Arrangement::Impl& Arrangement::impl()
+{
+    if (!impl_) {
+        impl_ = std::make_unique<Impl>();
+        impl_->columns = columns_;
+        if (base_) {
+            impl_->below = base_->runs();
+        }
+    }
+    return *impl_;
 }
 
 Expected<Arrangement> Arrangement::of(size_t columns, std::vector<Sealed> runs)
@@ -300,31 +315,63 @@ Expected<Arrangement> Arrangement::of(size_t columns, std::vector<Sealed> runs)
             return make_error(ErrorCode::INVALID_ARGUMENT, "an arrangement of {} columns: a run of {}", columns, r.rows.columns());
         }
         if (r.number) {
-            a.impl_->sum += Impl::weight_of(r.rows.view());
-            LOGOS_TRY_VOID(a.impl_->put(std::move(r)));
+            a.impl().sum += Impl::weight_of(r.rows.view());
+            LOGOS_TRY_VOID(a.impl().put(std::move(r)));
         }
         else {
-            LOGOS_TRY_VOID(a.impl_->add(r.rows.view(), false));
+            LOGOS_TRY_VOID(a.impl().add(r.rows.view(), false));
         }
     }
-    a.impl_->list();
+    if (a.impl_) {
+        a.impl_->list();
+    }
     return a;
 }
 
 Expected<void> Arrangement::add(BatchView change, bool last)
 {
-    if (change.columns() != impl_->columns) {
-        return make_error(ErrorCode::INVALID_ARGUMENT, "an arrangement of {} columns: a change of {}", impl_->columns,
-                          change.columns());
+    if (change.columns() != columns_) {
+        return make_error(ErrorCode::INVALID_ARGUMENT, "an arrangement of {} columns: a change of {}", columns_, change.columns());
     }
-    return impl_->add(change, last);
+    return change.rows() ? impl().add(change, last) : Expected<void>{};
 }
 
-std::span<const Arrangement::Run> Arrangement::runs() const noexcept { return impl_->runs; }
-size_t Arrangement::columns() const noexcept { return impl_->columns; }
+Expected<void> Arrangement::settle()
+{
+    if (own().empty() || (own().size() == 1 && own()[0].number)) {
+        return {};
+    }
+    std::vector<BatchView> all;
+    for (const Run& r: own()) {
+        all.push_back(r.rows);
+    }
+    LOGOS_TRY(auto one, sorted(all, columns_));
+    impl_.reset();
+    if (one.rows()) {
+        impl().sum = Impl::weight_of(one.view());
+        LOGOS_TRY_VOID(impl().put(std::move(one)));
+        impl().list();
+    }
+    return {};
+}
+
+std::span<const Arrangement::Run> Arrangement::runs() const noexcept
+{
+    if (impl_) [[likely]] {
+        return impl_->runs;
+    }
+    return base_ ? base_->runs() : std::span<const Run>{};
+}
+std::span<const Arrangement::Run> Arrangement::own() const noexcept
+{
+    return impl_ ? std::span<const Run>(impl_->runs).subspan(impl_->below.size()) : std::span<const Run>{};
+}
 
 size_t Arrangement::bytes() const noexcept
 {
+    if (!impl_) {
+        return 0;
+    }
     const auto of = [](const Batch& b) { return b ? b.image().size() : 0; };
     size_t n = of(impl_->young);
     for (const auto& l: impl_->levels) {
@@ -336,7 +383,7 @@ size_t Arrangement::bytes() const noexcept
     return n;
 }
 
-size_t Arrangement::rows() const noexcept { return impl_->total; }
+size_t Arrangement::rows() const noexcept { return (impl_ ? impl_->total : 0) + (base_ ? base_->rows() : 0); }
 
 size_t Arrangement::count(BatchView like, size_t i, size_t key) const noexcept
 {
