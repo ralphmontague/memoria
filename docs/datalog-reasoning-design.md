@@ -651,7 +651,7 @@ Each leaves the suite green, brings its part of `sys`, and states its costs.
    of reflection** (D13): firings, rows, rounds and unanswered events of a finished phase as `sys`
    relations; a budget of rounds with its tail. L9, L10. What reading them costs is stated in
    instructions.
-7. **K6. Questions and explanations**: demand, why, why not, limits with diagnoses. L6. The MCP
+7. **K6. Questions and explanations** ([datalog-why-design.md](datalog-why-design.md), draft): demand, why, why not, limits with diagnoses. L6. The MCP
    server.
 8. **K7. Overlays and replays.** L8.
 9. **K8. State in a store.**
