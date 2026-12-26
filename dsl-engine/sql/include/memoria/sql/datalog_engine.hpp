@@ -76,6 +76,7 @@ SqlType type_of(ee::Kind k) noexcept;
 
 struct Ctx;    // lib/exec/exec.hpp
 struct Plan;
+class ProgramQuestion;
 class Rows;
 
 class DatalogEngine {
@@ -144,9 +145,14 @@ public:
 
     // V-a (PK::program): the rows a view's program puts out, over its plan's inputs.
     static Expected<std::shared_ptr<const Rows>> run_program(const Plan& p, Ctx& ctx);
+    // V-f: the program made for the question of the plan (docs/sql-datalog-views-design.md, 16).
+    static Expected<std::shared_ptr<const ProgramQuestion>> program_question(const Plan& p,
+        const std::function<Expected<std::shared_ptr<Plan>>(size_t, const std::vector<uint32_t>&)>& read);
 
 private:
     struct Impl;
+    struct Question;
+    struct Answers;
     std::unique_ptr<Impl> impl_;
 };
 

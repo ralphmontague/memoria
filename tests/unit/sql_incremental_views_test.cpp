@@ -34,6 +34,7 @@
 #include <map>
 #include <optional>
 #include <random>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -307,11 +308,50 @@ std::string change(Random& r)
     }
 }
 
+// A computed view asked by the values of some of its columns (docs/sql-datalog-views-design.md, 16) gives what the same condition
+// takes of all its rows, `coalesce(x)` being none that is passed on. How many of the questions were asked of the program.
+size_t ask(Database& db, Random& r, const std::string& name)
+{
+    const std::string view = name + "_c";
+    std::vector<std::string> columns;
+    std::istringstream has(rows(db, std::format("SELECT attname FROM pg_attribute WHERE attrelid = '{}'::regclass AND attnum > 0 ORDER BY attnum", view)));
+    for (std::string c; has >> c;) {
+        if (r.upto(2)) columns.push_back(c);
+    }
+    if (columns.empty()) return 0;
+    std::string cols, asks, tests;
+    for (const auto& c: columns) {
+        cols += (cols.empty() ? "" : ", ") + c;
+        asks += (asks.empty() ? "x." : " AND x.") + c + " = k." + c;
+        tests += (tests.empty() ? "coalesce(x." : " AND coalesce(x.") + c + ") = k." + c;
+    }
+    const auto same = [&](const std::string& a, const std::string& b) {
+        INFO(a);
+        REQUIRE(rows(db, std::format("SELECT count(*) FROM (({0} EXCEPT ALL {1}) UNION ALL ({1} EXCEPT ALL {0})) d", a, b)) == "0");
+    };
+    const std::string some = std::format("(SELECT DISTINCT {0} FROM {1} ORDER BY {0} LIMIT {2} OFFSET {3}) k", cols, view, r.upto(4) + 1, r.upto(3));
+    const std::string all = std::format("SELECT k.*, x.* FROM {}, {} x WHERE {}", some, view, tests);
+    same(std::format("SELECT k.*, x.* FROM {}, LATERAL (SELECT * FROM {} x WHERE {}) x", some, view, asks), all);
+    same(std::format("SELECT k.*, x.* FROM {} JOIN {} x ON {}", some, view, asks), all);
+    // By constants: a row's values, or some that it need not have.
+    std::string is, test;
+    for (const auto& c: columns) {
+        const std::string type = rows(db, std::format("SELECT atttypid::regtype FROM pg_attribute WHERE attrelid = '{}'::regclass AND attname = '{}'", view, c));
+        std::string value = rows(db, std::format("SELECT {0}::text FROM {1} ORDER BY {0} LIMIT 1 OFFSET {2}", c, view, r.upto(3)));
+        if (value.empty()) value = type == "uuid" ? "a0000000-0000-0000-0000-000000000009" : type == "boolean" ? "true" : type.starts_with("timestamp") || type == "date" ? "2026-01-03" : "3";
+        is += std::format("{}{} = '{}'::{}", is.empty() ? "" : " AND ", c, value, type);
+        test += std::format("{}coalesce({}) = '{}'::{}", test.empty() ? "" : " AND ", c, value, type);
+    }
+    const std::string one = std::format("SELECT * FROM {} WHERE {}", view, is);
+    same(one, std::format("SELECT * FROM {} WHERE {}", view, test));
+    return rows(db, "EXPLAIN " + one).contains("asked by");
+}
+
 }   // namespace
 
 TEST_CASE("incremental views: random programs under random changes", "[sql][incremental-views][law]")
 {
-    size_t compared = 0;
+    size_t compared = 0, asked = 0;
     // MEMORIA_TEST_SEEDS=from:to: others, and more of them.
     uint64_t from = 1, to = 12;
     if (const char* seeds = std::getenv("MEMORIA_TEST_SEEDS")) {
@@ -337,6 +377,7 @@ TEST_CASE("incremental views: random programs under random changes", "[sql][incr
             exec(*db, "ALTER TABLE p ATTACH PARTITION p2 FOR VALUES FROM (10) TO (40)");
             exec(*db, "CREATE TABLE t(d date NOT NULL, at timestamptz, m numeric(40, 2), u uuid, yes boolean)");
             if (seed % 2) exec(*db, "ALTER TABLE t ALTER COLUMN m TYPE numeric");     // 1.5 beside 1.50
+            if (seed % 3) exec(*db, "CREATE INDEX ON e(a); CREATE INDEX ON e(b, w); CREATE INDEX ON p(k); CREATE INDEX ON t(m); CREATE INDEX ON t(d)");
             exec(*db, std::format("CREATE VIEW money_v AS DATALOG $${}$$", Programs.at("money")));
             exec(*db, "CREATE VIEW links AS DATALOG $$ .table e(a, b) .decl l(a: number) .output l l(a) :- e(a, b), a < b. $$");
             exec(*db, "CREATE FUNCTION move(x int, y int) RETURNS void LANGUAGE plpgsql AS $$ BEGIN "
@@ -429,10 +470,12 @@ TEST_CASE("incremental views: random programs under random changes", "[sql][incr
                         compared++;
                     }
                 }
+                asked += ask(*db, r, r.of(names));
             }
         }
     }
     CHECK(compared > 400 * (to - from + 1));
+    CHECK(asked > 40 * (to - from + 1));
 }
 
 TEST_CASE("incremental views: sessions, triggers, partitions, refreshes", "[sql][incremental-views]")

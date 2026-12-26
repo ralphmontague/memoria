@@ -21,11 +21,14 @@
 #include "../front/dl_state.hpp"
 #include "../exec/exec.hpp"
 #include "../exec/relation.hpp"
+#include "../exec/row_planner.hpp"
+#include "asked.hpp"
 #include "dl_l4.hpp"
 #include "steps.hpp"
 
 #include <memoria/sql/errors.hpp>
 
+#include <memoria/circuit/demand.hpp>
 #include <memoria/ee/shapes.hpp>
 #include <memoria/sql/datalog.hpp>
 #include <memoria/sql/datalog_engine.hpp>
@@ -443,6 +446,148 @@ struct DatalogEngine::Impl {
             LOGOS_TRY_VOID(run_stratum(s, sp));
         }
         ran = true;
+        return {};
+    }
+
+    // ---- questions (docs/sql-datalog-views-design.md, 16)
+
+    // A table whose rows are fetched as they are asked for, until that has cost as much as to read it.
+    struct Fetched {
+        int rel{};                      // the whole table's
+        std::function<Expected<void>()> read_all;
+        int64_t rows{};                 // that it has, about
+        int64_t cost{};
+        bool all{};
+    };
+    struct Fetch {
+        size_t table{};
+        // The rows for one question, given to the relation of the rule's head.
+        std::function<Expected<int64_t>(RowRef question)> read;
+    };
+    std::map<int, Fetched> fetched;             // by the table
+    std::map<int, Fetch> fetches;               // by the relation that a rule fills
+    std::vector<size_t> seen;                   // a relation: its rows at the end of the last run
+    std::map<std::pair<int, int>, Compiled> variants;
+    std::vector<int> stratum_of;
+
+    const Compiled& variant(int rule, int lit)
+    {
+        auto [at, fresh] = variants.try_emplace({rule, lit});
+        if (fresh) {
+            at->second = plan_rule(p().rules[size_t(rule)], lit);
+        }
+        return at->second;
+    }
+
+    Expected<void> run_variant(int rule, int lit)
+    {
+        const Rule& r = p().rules[size_t(rule)];
+        if (const auto f = fetches.find(r.head.rel_id); f != fetches.end()) {
+            Fetched& t = fetched.at(int(f->second.table));
+            if (!t.all) {
+                const Relation& asked = *rels[size_t(r.body[size_t(lit)].atom.rel_id)];
+                Row question(asked.types().size());
+                for (size_t row = asked.mark; row < asked.hi && t.cost <= t.rows; row++) {
+                    asked.rows().decode(row, question);
+                    LOGOS_TRY(const int64_t n, f->second.read(question));
+                    t.cost += LOOKUP + n;
+                }
+                if (t.cost <= t.rows) return {};
+                LOGOS_TRY_VOID(t.read_all());
+                Relation& all = *rels[size_t(t.rel)];
+                all.mark = all.hi = seen[size_t(t.rel)] = all.size();       // nothing new: what was asked before has its rows
+                t.all = true;
+            }
+        }
+        const Compiled& c = variant(rule, lit);
+        if (!compile_error.empty()) return make_error(ErrorCode::INVALID_ARGUMENT, "{}", compile_error);
+        return run_rule(c);
+    }
+    static constexpr int64_t LOOKUP = 8;        // of an index, in rows read by a scan (the planner's)
+
+    // What the new rows of the relations bring, stratum by stratum. The first time all rows are new.
+    Expected<void> more(Ctx& ctx)
+    {
+        outer = &ctx;
+        struct Back { Ctx*& outer; ~Back() { outer = nullptr; } } back{outer};
+        const bool first = seen.empty();
+        if (first) {
+            seen.assign(rels.size(), 0);
+            stratum_of.assign(rels.size(), 0);
+            for (size_t s = 0; s < a.strata.size(); s++) {
+                for (const int r: a.strata[s].rels) stratum_of[size_t(r)] = int(s);
+            }
+        }
+        for (size_t r = 0; r < rels.size(); r++) rels[r]->mark = seen[r];
+        for (size_t si = 0; si < a.strata.size(); si++) {
+            const Stratum& s = a.strata[si];
+            LOGOS_TRY_VOID(ctx.poll_interrupt());
+            open_windows();
+            const auto inside = [&](const Literal& l) { return l.kind == LitKind::atom && stratum_of[size_t(l.atom.rel_id)] == int(si); };
+            std::vector<std::pair<int, int>> run;           // rules, their literals read from what is new
+            for (const int ri: s.rules) {
+                const Rule& r = p().rules[size_t(ri)];
+                if (first) {
+                    LOGOS_TRY(const bool fact, insert_fact(r));
+                    if (fact || (s.recursive && std::ranges::any_of(r.body, inside))) continue;      // the rounds begin with all rows
+                    const auto asked = std::ranges::find_if(r.body, [](const Literal& l) { return l.kind == LitKind::atom && l.atom.first; });
+                    run.emplace_back(ri, asked == r.body.end() ? -1 : int(asked - r.body.begin()));
+                    continue;
+                }
+                for (int li = 0; li < int(r.body.size()); li++) {
+                    const Literal& l = r.body[size_t(li)];
+                    if (l.kind != LitKind::atom || (s.recursive && inside(l))) continue;
+                    const Relation& rel = *rels[size_t(l.atom.rel_id)];
+                    if (rel.hi > rel.mark) run.emplace_back(ri, li);
+                }
+            }
+            if (first) {
+                size_t work = 0;
+                std::vector<Compiled> cs;
+                for (const auto& [ri, li]: run) {
+                    if (fetches.contains(p().rules[size_t(ri)].head.rel_id)) continue;
+                    cs.push_back(variant(ri, li));
+                    work += reads(*cs.back().plan);
+                }
+                if (!compile_error.empty()) return make_error(ErrorCode::INVALID_ARGUMENT, "{}", compile_error);
+                maybe_compile(cs, work >= 65536);
+            }
+            for (const auto& [ri, li]: run) {
+                LOGOS_TRY_VOID(run_variant(ri, li));
+            }
+            if (!s.recursive) continue;
+            for (int n = 1;; n++) {
+                LOGOS_TRY_VOID(ctx.poll_interrupt());
+                size_t total = 0;
+                bool any = false;
+                for (const int r: s.rels) {
+                    Relation& rel = *rels[size_t(r)];
+                    rel.hi = rel.size();
+                    any |= rel.hi > rel.mark;
+                    total += rel.hi;
+                }
+                if (!any) break;
+                stats.iterations++;
+                std::vector<Compiled> cs;
+                for (const int ri: s.rules) {
+                    const Rule& r = p().rules[size_t(ri)];
+                    for (int li = 0; li < int(r.body.size()); li++) {
+                        if (!inside(r.body[size_t(li)])) continue;
+                        const Relation& rel = *rels[size_t(r.body[size_t(li)].atom.rel_id)];
+                        if (rel.hi == rel.mark) continue;
+                        LOGOS_TRY_VOID(run_variant(ri, li));
+                        if (n == 3 && total >= 4096) {
+                            if (const auto c = variants.find({ri, li}); c != variants.end()) cs.push_back(c->second);
+                        }
+                    }
+                }
+                if (!cs.empty()) maybe_compile(cs, true);
+                for (const int r: s.rels) rels[size_t(r)]->mark = rels[size_t(r)]->hi;
+            }
+            // To the strata above, all that came is new.
+            for (const int r: s.rels) rels[size_t(r)]->mark = seen[size_t(r)];
+        }
+        for (size_t r = 0; r < rels.size(); r++) seen[r] = rels[r]->size();
         return {};
     }
 
@@ -999,9 +1144,57 @@ Expected<void> DatalogEngine::run(Ctx& ctx)
     return r;
 }
 
-Expected<std::shared_ptr<const Rows>> DatalogEngine::run_program(const Plan& p, Ctx& ctx)
+namespace {
+
+// To a program -0 is 0, as it is to the circuit that keeps such a view.
+Value no_minus_zero(Value v)
 {
-    auto wrong = [](const DatalogError& e) { return sql_error(e.code, e.what); };   // CREATE said it with its place
+    if (v.type == TypeId::float8) v.f += 0.0;
+    return v;
+}
+
+bool same_values(const std::vector<TypeId>& ts)
+{
+    return std::ranges::all_of(ts, [](TypeId t) { return t != TypeId::float8 && datalog_domain(t).empty(); });
+}
+
+Unexpected wrong(const DatalogError& e) { return sql_error(e.code, e.what); }   // CREATE said it with its place
+
+// A row of a table's plan as the program has it.
+struct TableRows {
+    std::vector<TypeId> types;
+    const DatalogTable* table;
+    bool as_is;
+    Row plain;
+    TextPool texts;
+
+    TableRows(const Plan& p, const DatalogTable& t): table(&t)
+    {
+        for (const SqlType& c: p.types) types.push_back(c.id);
+        as_is = same_values(types);
+    }
+
+    Expected<RowRef> of(RowRef row)
+    {
+        for (size_t c = 0; c < row.size(); c++) {
+            // Its binding made sure of it; a row dropped without a word is worse than an error.
+            if (row[c].null) {
+                return sql_error("22004", std::format("column \"{}\" of \"{}\" is NULL, and the program does not say what that means", table->columns[c].name, table->name));
+            }
+        }
+        if (as_is) return row;
+        plain.clear();
+        texts.clear();
+        for (size_t c = 0; c < row.size(); c++) {
+            LOGOS_TRY(const Value v, to_datalog(types[c], row[c], texts));
+            plain.push_back(no_minus_zero(v));
+        }
+        return RowRef(plain);
+    }
+};
+
+Expected<DatalogView> view_of(const Plan& p)
+{
     auto v = parse_datalog_view(p.program);
     if (!v) return wrong(v.error());
     if (v->tables.size() != p.inputs.size()) return sql_error("XX000", std::format("a program of {} tables over {} inputs", v->tables.size(), p.inputs.size()));
@@ -1011,65 +1204,212 @@ Expected<std::shared_ptr<const Rows>> DatalogEngine::run_program(const Plan& p, 
         for (const SqlType& t: in->types) of.push_back(t.id);
     }
     if (const auto e = set_table_types(*v, columns)) return wrong(*e);
-    const RelDecl& shown = v->program.rels[size_t(v->output)];
+    return std::move(*v);
+}
+
+}
+
+Expected<std::shared_ptr<const Rows>> DatalogEngine::run_program(const Plan& p, Ctx& ctx)
+{
+    LOGOS_TRY(auto v, view_of(p));
+    const RelDecl& shown = v.program.rels[size_t(v.output)];
     const std::string output = shown.name;
-    std::vector<SqlType> types;
-    for (const auto& a: shown.attrs) types.push_back(SqlType{datalog_column(a)});
-    const auto same_values = [](const std::vector<SqlType>& ts) {
-        return std::ranges::all_of(ts, [](const SqlType& t) { return t.id != TypeId::float8 && datalog_domain(t.id).empty(); });
-    };
-    // To a program -0 is 0, as it is to the circuit that keeps such a view.
-    const auto no_minus_zero = [](Value v) {
-        if (v.type == TypeId::float8) v.f += 0.0;
-        return v;
-    };
-    auto a = analyse(std::move(v->program));
+    std::vector<TypeId> ids;
+    for (const auto& a: shown.attrs) ids.push_back(datalog_column(a));
+    auto a = analyse(std::move(v.program));
     if (!a) return wrong(datalog_error(a.error()));
     auto engine = std::make_shared<DatalogEngine>(std::move(*a));
     Impl& m = *engine->impl_;
     for (size_t i = 0; i < p.inputs.size(); i++) {
-        const DatalogTable& t = v->tables[i];
-        const int rel = m.p().find_rel(t.rel);
-        const bool as_is = same_values(p.inputs[i]->types);
-        Row plain;
-        TextPool texts;
+        const int rel = m.p().find_rel(v.tables[i].rel);
+        TableRows rows(*p.inputs[i], v.tables[i]);
         LOGOS_TRY(bool all, sql::run(*p.inputs[i], ctx, [&](RowRef row) -> Expected<bool> {
-            for (size_t c = 0; c < row.size(); c++) {
-                // Its binding made sure of it; a row dropped without a word is worse than an error.
-                if (row[c].null) return sql_error("22004", std::format("column \"{}\" of \"{}\" is NULL, and the program does not say what that means", t.columns[c].name, t.name));
-            }
-            if (as_is) {
-                LOGOS_TRY_VOID(m.insert(rel, row));
-                return true;
-            }
-            plain.clear();
-            texts.clear();
-            for (size_t c = 0; c < row.size(); c++) {
-                LOGOS_TRY(const Value v, to_datalog(columns[i][c], row[c], texts));
-                plain.push_back(no_minus_zero(v));
-            }
-            LOGOS_TRY_VOID(m.insert(rel, plain));
+            LOGOS_TRY(const RowRef t, rows.of(row));
+            LOGOS_TRY_VOID(m.insert(rel, t));
             return true;
         }));
         (void)all;
     }
     LOGOS_TRY_VOID(engine->run(ctx));
     const Relation& r = *m.rels[size_t(m.p().find_rel(output))];
-    const bool as_is = same_values(types);
+    const bool as_is = same_values(ids);
     if (r.live() == r.size() && as_is) return std::shared_ptr<const Rows>(engine, &r.rows());   // the engine kept for them
+    std::vector<SqlType> types;
+    for (const TypeId t: ids) types.push_back(SqlType{t});
     auto rows = std::make_shared<Rows>(types);
     Row row(r.types().size());
     for (size_t i = 0; i < r.size(); i++) {
         if (!r.present(i)) continue;
         r.rows().decode(i, row);
         for (size_t c = 0; !as_is && c < row.size(); c++) {
-            LOGOS_TRY(const Value v, from_datalog(types[c].id, row[c]));
+            LOGOS_TRY(const Value v, from_datalog(ids[c], row[c]));
             row[c] = no_minus_zero(v);
         }
         LOGOS_TRY(uint32_t n, rows->append(row));
         (void)n;
     }
     return std::shared_ptr<const Rows>(std::move(rows));
+}
+
+// ---- V-f: a program that is asked
+
+struct DatalogEngine::Question final: ProgramQuestion {
+    AskedProgram asked;
+    std::vector<DatalogTable> tables;
+    std::vector<TypeId> types;          // the output's columns'
+
+    Expected<std::shared_ptr<ProgramAnswers>> start(const Plan& p, Ctx& ctx) const override;
+};
+
+struct DatalogEngine::Answers final: ProgramAnswers {
+    const Plan& plan;
+    const Question& of;
+    DatalogEngine engine;
+    Ctx* ctx{};                         // the statement's, while it asks
+    std::vector<std::unique_ptr<TableRows>> rows;   // a table's
+    int question{}, answer{};
+    Row asked, row;
+    TextPool texts;
+
+    static Analysed copy_of(const Analysed& a)
+    {
+        Analysed c = a;                 // the engine writes to its rules
+        for (Rule& r: c.program.rules) r = circuit::copy_of(std::move(r));
+        return c;
+    }
+
+    Answers(const Plan& p, const Question& q): plan(p), of(q), engine(copy_of(q.asked.program))
+    {
+        Impl& m = *engine.impl_;
+        question = m.p().find_rel(q.asked.question);
+        answer = m.p().find_rel(q.asked.answer);
+        for (size_t t = 0; t < q.tables.size(); t++) rows.push_back(std::make_unique<TableRows>(*p.inputs[t], q.tables[t]));
+        for (size_t f = 0; f < q.asked.fetches.size(); f++) {
+            const auto& fetch = q.asked.fetches[f];
+            const size_t t = fetch.table;
+            m.fetches.emplace(m.p().find_rel(fetch.rows), Impl::Fetch{t, [this, f](RowRef asks) { return read(of.asked.fetches[f], *of.reads[f].plan, asks); }});
+            if (!m.fetched.contains(int(t))) {
+                m.fetched.emplace(int(t), Impl::Fetched{m.p().find_rel(q.tables[t].rel), [this, t] { return read_all(t); }});
+            }
+        }
+    }
+
+    Expected<void> read_all(size_t t)
+    {
+        Impl& m = *engine.impl_;
+        const int rel = m.p().find_rel(of.tables[t].rel);
+        LOGOS_TRY(bool all, sql::run(*plan.inputs[t], *ctx, [&](RowRef row) -> Expected<bool> {
+            LOGOS_TRY(const RowRef x, rows[t]->of(row));
+            LOGOS_TRY_VOID(m.insert(rel, x));
+            return true;
+        }));
+        (void)all;
+        return {};
+    }
+
+    // A table's rows for one question.
+    Expected<int64_t> read(const AskedProgram::Fetch& f, const Plan& by, RowRef asks)
+    {
+        Impl& m = *engine.impl_;
+        TableRows& in = *rows[f.table];
+        Relation& to = *m.rels[size_t(m.p().find_rel(f.rows))];
+        const size_t strings = ctx->pool.mark();
+        std::vector<Value> frame(asks.size());
+        for (size_t i = 0; i < asks.size(); i++) {
+            LOGOS_TRY(frame[i], from_datalog(in.types[f.columns[i]], asks[i]));
+        }
+        int64_t n = 0;
+        ctx->corr.push_back(frame.data());
+        auto done = sql::run(by, *ctx, [&](RowRef row) -> Expected<bool> {
+            LOGOS_TRY(const RowRef x, in.of(row));
+            LOGOS_TRY(const bool fresh, to.insert(x));
+            (void)fresh;
+            n++;
+            return true;
+        });
+        ctx->corr.pop_back();
+        if (ctx->release_rows) ctx->pool.release(strings);
+        LOGOS_TRY_VOID(std::move(done));
+        return n;
+    }
+
+    Expected<bool> give(RowRef values, Ctx& now, const Sink& sink) override
+    {
+        Impl& m = *engine.impl_;
+        ctx = &now;
+        asked.clear();
+        texts.clear();
+        for (size_t i = 0; i < values.size(); i++) {
+            const TypeId t = of.types[plan.bind_cols[i]];
+            Value v = values[i];
+            if (is_integer(t)) v = Value::of_int(t, v.i);
+            LOGOS_TRY(v, to_datalog(t, v, texts));
+            asked.push_back(no_minus_zero(v));
+        }
+        Relation& questions = *m.rels[size_t(question)];
+        if (!questions.contains(asked)) {
+            if (m.seen.empty()) {
+                for (size_t t = 0; t < of.whole.size(); t++) {
+                    if (of.whole[t]) { LOGOS_TRY_VOID(read_all(t)); }
+                }
+                for (auto& [t, f]: m.fetched) f.rows = now.st ? plan_rows(*now.st, *plan.inputs[size_t(t)]) : 0;
+            }
+            LOGOS_TRY(const bool fresh, questions.insert(asked));
+            (void)fresh;
+            LOGOS_TRY_VOID(m.more(now));
+        }
+        // Its rows as they are now: who takes them may ask again.
+        Relation& r = *m.rels[size_t(answer)];
+        std::vector<uint32_t> found;
+        r.lookup(plan.bind_cols, asked, 0, r.size(), [&](uint32_t at) {
+            found.push_back(at);
+            return true;
+        });
+        const bool as_is = same_values(of.types);
+        Row out(of.types.size());
+        for (const uint32_t at: found) {
+            if (now.due()) [[unlikely]] { LOGOS_TRY_VOID(now.poll_interrupt()); }
+            r.rows().decode(at, out);
+            for (size_t c = 0; !as_is && c < out.size(); c++) {
+                LOGOS_TRY(const Value v, from_datalog(of.types[c], out[c]));
+                out[c] = no_minus_zero(v);
+            }
+            LOGOS_TRY(const bool on, sql::give(sink, out, now));
+            if (!on) return false;
+        }
+        return true;
+    }
+};
+
+Expected<std::shared_ptr<ProgramAnswers>> DatalogEngine::Question::start(const Plan& p, Ctx&) const
+{
+    return std::shared_ptr<ProgramAnswers>(std::make_shared<Answers>(p, *this));
+}
+
+Expected<std::shared_ptr<const ProgramQuestion>> DatalogEngine::program_question(const Plan& p, const ProgramRead& read)
+{
+    LOGOS_TRY(auto v, view_of(p));
+    std::map<std::pair<size_t, std::vector<uint32_t>>, PlanP> plans;
+    Expected<void> failed{};
+    auto asked = ask_program(v, p.bind_cols, [&](size_t table, const std::vector<uint32_t>& cols) {
+        auto by = read(table, cols);
+        if (!by) {
+            if (failed) failed = Unexpected(std::move(by).error());
+            return false;
+        }
+        return *by && plans.emplace(std::pair(table, cols), std::move(*by)).second;
+    });
+    LOGOS_TRY_VOID(std::move(failed));
+    if (!asked) return std::shared_ptr<const ProgramQuestion>();
+    auto q = std::make_shared<Question>();
+    for (const auto& f: asked->fetches) {
+        q->reads.push_back({f.table, f.columns, plans.at({f.table, f.columns})});
+    }
+    q->whole = asked->whole;
+    for (const auto& a: v.program.rels[size_t(v.output)].attrs) q->types.push_back(datalog_column(a));
+    q->tables = std::move(v.tables);
+    q->asked = std::move(*asked);
+    return std::shared_ptr<const ProgramQuestion>(std::move(q));
 }
 
 Expected<void> DatalogEngine::run()

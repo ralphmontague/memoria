@@ -2,7 +2,7 @@
 
 **Status:** draft 2026-12-25, approved for building 2026-12-26 (the user). **V-a is built** (2026-12-26; section 11 says how, and
 where it differs from section 10), **V-b too** (2026-12-26; section 12, and where it differs from section 5). The questions of
-section 9 are decided. Section 10 is the first step in the detail it was given with. **V-c is built** (2026-12-26; section 13), **V-d** (2026-12-26; sections 14, SQL, and 15, Datalog's types). What the user decided is marked
+section 9 are decided. Section 10 is the first step in the detail it was given with. **V-c is built** (2026-12-26; section 13), **V-d** (2026-12-26; sections 14, SQL, and 15, Datalog's types), **V-f** (2026-12-26; section 16). What the user decided is marked
 **(user)**; the rest is proposed. It is the first use of the incremental mode **(user)**, before the machine of
 [datalog-operation-design.md](datalog-operation-design.md), and takes the place of what
 [sql-incremental-design.md](sql-incremental-design.md) left open for SQL's views.
@@ -106,8 +106,8 @@ refused at first.
 The binder makes the view a relation of the query. When the query runs, the batch engine runs the program over the
 transaction's snapshot, and its output is that relation.
 
-The first version computes the whole program each time, `WHERE a = 1` or not, and copies the columns it reads into the engine. This is right and
-slow. Then come the condition passed into the program (magic sets, K6d) and reading the tables by their indexes. A program
+The first version (V-a) computed the whole program each time, `WHERE a = 1` or not, and copied the columns it reads into the engine. This was right and
+slow. Since V-f the condition is passed into the program (magic sets, K6d), and the tables are read by their indexes (section 16). A program
 as a part of the query's own L4 is a direction: the row engine's `LetRec` has one binding today, and
 Datalog's strata have many.
 
@@ -248,7 +248,7 @@ This makes L4 the way into the circuit for both languages, in place of a planner
 3. **V-c. SQL's views**: L4 to the circuit; filters, joins, UNION ALL.
 4. **V-d. SQL's aggregates, DISTINCT, absences, outer joins; the other types** in both languages.
 5. **V-e. The state's tables** (K8): the two layouts measured, one built. V4 without filling.
-6. **V-f.** The condition passed into a computed view.
+6. **V-f.** The condition passed into a computed view. In detail in section 16; built before V-e, as it needs nothing of it.
 
 V-a is useful alone and touches nothing of the circuit. Section 10 has it in detail.
 
@@ -393,7 +393,7 @@ The closure of 100,000 roads in circles of ten, 1,000,000 rows: `SELECT count(*)
 output 1 710 M. Reading the 100,000 rows of the table takes 212 M (2 100 a row), reading them from a file 289 M; the rest is the view's
 million rows given to the query.
 
-**Not there yet:** a condition is not passed into the program (V-f); its relations are in memory whatever `work_mem` says.
+**Not there yet:** its relations are in memory whatever `work_mem` says. (A condition was not passed into the program either, until V-f: section 16.)
 
 ## 12. V-b as built
 
@@ -789,3 +789,88 @@ to whoever holds the program. Dates, times and booleans are numbers to the engin
 - Enums: their names are the catalog's, and a program's `.decl` would have to look them up there and be written again at a RENAME. An incremental view cannot show their text either, so today there is no way round for them in that mode.
 
 **Tests.** The law of section 12 has a table of these types, with NULLs, equal numerics of different scales and `NaN`, and four more programs, one of them over another view of such types.
+
+## 16. V-f: a condition passed into a computed view
+
+**Built 2026-12-26**, decided under the standing instruction.
+
+Before it, `SELECT * FROM reach WHERE a = 1` computed the whole closure and then dropped nearly all of it. The same went for a view of SQL's: `Filter` stood over the view's plan, and the
+table under it was scanned though it had an index. Both are one problem with one way through the plan, so both are solved here.
+
+**What is passed.** A conjunct `column = value` whose value reads no column of the query's own row: a constant, a parameter, a value of the query around it (a correlated subquery, a
+LATERAL). The value has to be the same however often it is computed: `random()` and `nextval()` stay where they are, and so does a subquery. The filter above stays and tests again, so a
+conjunct that gets stuck on its way costs nothing but time.
+
+**The way down** is in the lowering of L4 (`exec/l4_row.cpp`), where the row planner sees the plan for the first time:
+
+| Node | A condition on its column |
+|---|---|
+| a projection | goes on if the column is a column of its input, one cast to a wider integer, or `trim_scale` of one (section 15) |
+| a filter, a sort without LIMIT | goes on |
+| DISTINCT, UNION, INTERSECT, EXCEPT | goes on, to both sides, but not on a column of a nondeterministic collation: there one of several equal texts is shown, and the condition may tell them apart |
+| GROUP BY | the same, if it is on a key that is a column |
+| a join's block | becomes one of its conjuncts: the planner chooses indexes and the order with it, and passes it on to the view it is of |
+| LEFT, RIGHT JOIN | goes to the side that keeps its rows; what `ON` says of the other side goes there |
+| a table outside of a join's block | is read by an index, if there is one |
+| a Datalog program | is asked of it |
+| LIMIT, window functions, WITH RECURSIVE, DISTINCT ON, functions that give rows | stops |
+
+**A join asks too.** `FROM t JOIN reach r ON r.a = t.x` with few rows of `t` reads the view for each of them by its key, as an index nested loop reads a table, if the view can be read by the key all the way
+down. The rule of choice is the one for tables: the rows on the left, eight times, are fewer than those that the view's tables have.
+
+**What a program does with a question.** Its rules are rewritten for the columns that are asked (magic sets): each relation gets *forms*, by which of its columns are known, each form has a relation of
+what is asked, and each rule derives only what somebody asked. The rewriting of one rule is there since K6d (`circuit::on_demand`); here a whole program is rewritten at once, from its output on.
+
+- **A question is a row, not a constant.** The rules are written for `a = ?`. So one rewritten program serves a prepared statement with any parameter.
+- **A program remembers what it was asked.** The run of a correlated subquery asks for each row of the outer query. The program's relations stay for the statement's time; a new question adds one row to the asked relation and the
+  semi-naive rounds go on from there, an old one is only looked up. So all the questions together cost about what the whole program does, at most.
+- **Tables are asked as well.** If a table can be read by the columns that are known, its rows are fetched when the rules ask for them: `reach WHERE a = 1` reads the roads of the towns it gets to, and no others.
+  Once the fetches have cost about as much as the whole table, the rest of it is read at once. So the worst case is about twice the time without a question.
+
+**When not.** The answer must be the same, so a program stays whole if it has `choice-domain`, `autoinc()`, `ord()` or an aggregate with a witness (`x = min y : { p(x, y) }` read outside): there the order in which rows come
+says which one wins. Then:
+
+- **Strata.** The rewriting can make a stratified program one that is not: what is asked of a negated relation depends on the rules that read it. Then the tables under negations and aggregates are read whole, and if
+  that is not enough the derived relations under them are computed whole. That is always stratified.
+- **Termination.** `p(x) :- p(x + 1), r(x)` ends when it is run from the facts, and asks for 2, 3, 4 .. without end when it is asked for 1. So a computed value is never asked of a relation of the same recursion: that
+  column counts as unknown. Any other value that is asked is a constant or comes from a row, and of those there are finitely many.
+- **Errors.** A division by zero in a row that nobody asks for is not met. SQL says the same of its own conditions.
+- **Sums of floats** are added in another order and may differ in the last bit, as with an index scan.
+
+**Laws.** V1 with a condition: `WHERE column = value` gives the rows that the same condition gives when it is hidden from the planner (`coalesce(column) = value`), by constants, from a correlated subquery and from a
+join. It is tried on all views of Soufflé's corpus (`tests/datalog/as_views.py`: each set of columns, up to three; `as_views.txt` says of how many the program could be asked) and on the random programs of section 12.
+
+**Where.**
+
+| | |
+|---|---|
+| `Want`, `wants_of`, `found_by_frame`, a join by values | `exec/row_planner.cpp` |
+| the way down | `Lowerer` in `exec/l4_row.cpp` |
+| the rewriting of a program | `ask_program` in `datalog/asked.cpp`, over `circuit::on_demand` |
+| the run: `Impl::more`, `Answers` | `datalog/datalog_engine.cpp` |
+| the border: `ProgramQuestion`, `ProgramAnswers`, `ProgramEngine` | `exec/exec.hpp` |
+
+The rewriting is done when the query is planned, so a prepared statement does it once. `EXPLAIN` says `Datalog Program (1 table) asked by (a)` and shows how each table is read.
+
+**Costs** (instructions; `views_bench memory 100000 ask`; the tables have indexes on `roads(a)` and `orders(customer)`). `one` is a query with a constant, planned and run. `again` is a prepared one. `hundred` is a join with 100 values.
+`each` asks for every value (for `reach`, the first tenth of them) by a correlated subquery.
+
+| View | all rows | one | again | hundred | each |
+|---|---|---|---|---|---|
+| `reach`, Datalog | 2,242 M | 1,377 K | 779 K | 47 M | 1,285 M |
+| `count`, Datalog | 2,686 M | 1,403 K | 610 K | 49 M | 4,694 M |
+| `join`, Datalog | 417 M | 1,138 K | 378 K | 7,671 K | 547 M |
+| `absent`, Datalog | 245 M | 1,021 K | 427 K | 18 M | 1,234 M |
+| `sql-count` | 243 M | 411 K | 196 K | 14 M | 1,375 M |
+| `sql-join` | 105 M | 328 K | 89 K | 3,865 K | 267 M |
+| `sql-filter` | 90 M | 307 K | 89 K | 3,648 K | 256 M |
+| `sql-left` | 1,115 M | 498 K | 200 K | 15 M | 1,389 M |
+
+- **Asked for everything, a dear program costs less than twice what it does whole** (`count`: 1.75 times), a cheap one up to five times (`absent`). A question costs 120 K to 470 K instructions then, and SQL's own
+  views are no better there (`sql-count`: 5.7 times, 137 K a question): it is a run of the subquery for each outer row.
+- **A query without such a condition pays 0.9 %** when it is prepared (`prepare-point` 130.1 M to 131.3 M, `prepare-view` 248.7 M to 250.0 M for 1,000), and `point` 114.2 K to 115.7 K.
+
+**Not there yet.**
+- `column IN (..)` and `column = ANY (..)` are not passed: a join with `VALUES` says the same and is. Nor are ranges.
+- A condition stops at WITH RECURSIVE, though a Datalog program with the same recursion takes it.
+- The relations of a program are in memory whatever `work_mem` says, as before.

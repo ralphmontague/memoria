@@ -19,6 +19,9 @@
 # programs a view takes, and why not the others.
 # Law V2 (section 12) as well: the same views incremental, made when half of the facts are there.
 # The others come, some go, all go and come again, and each time a kept view has a computed one's rows.
+# And a computed view that is asked (section 16): by the values of some of its columns, as constants, from a correlated query and
+# from a join, it gives what the materialized one has. "asked 3/4": of 4 sets of columns, 3 are asked of the program, by the 4th it
+# is run whole.
 #
 #   as_views.py --mdatalog PATH --msql PATH [--update] [--keep DIR] [NAME...]
 
@@ -184,6 +187,8 @@ def compare(name, work):
         tag = "$dl$"
         script += [f"\\echo @view {i}", f"CREATE VIEW v{i} AS DATALOG {tag}{program}{tag};",
                    f"CREATE MATERIALIZED VIEW m{i} AS DATALOG {tag}{program}{tag};",
+                   f"\\echo @columns {i}",
+                   f"SELECT attname, atttypid::regtype FROM pg_attribute WHERE attrelid = 'v{i}'::regclass AND attnum > 0 ORDER BY attnum;",
                    f"\\echo @rows {i}", f"COPY (SELECT * FROM v{i}) TO STDOUT;",
                    f"\\echo @less {i}", f"SELECT count(*) FROM (TABLE v{i} EXCEPT TABLE m{i} UNION ALL (TABLE m{i} EXCEPT TABLE v{i})) d;"]
     path = os.path.join(work, name + ".sql")
@@ -224,9 +229,54 @@ def compare(name, work):
         if [l for l in said[f"@less {i}"] if l] != ["0"]:
             return f"{name}: FAILED: {rel}: materialized is another", ""
     said_of, wrong = incremental(name, work, script, outs, body, reads)
+    if not wrong:
+        shapes = [([c.split("|") for c in said[f"@columns {i}"] if c], [copy_text(l) for l in said[f"@rows {i}"]]) for i in range(len(outs))]
+        by, wrong = asked(name, work, script, shapes)
+        said_of += "; " + by
     if wrong:
         return f"{name}: FAILED: {wrong}", ""
     return f"{name}: equal, {len(outs)} view{'s' if len(outs) > 1 else ''}; {said_of}", ""
+
+
+def asked(name, work, script, shapes):
+    text = [l for l in script if not l.startswith(("COPY", "SELECT", "\\echo"))]
+    for l in [l for l in text if l.startswith("CREATE TABLE")]:
+        table, columns = l.split("(", 1)
+        text += [f"CREATE INDEX ON {table.split()[-1]}({c.split()[0]});" for c in columns.split(", ")]
+    questions = 0
+    for i, (columns, rows) in enumerate(shapes):
+        n = len(columns)
+        sets = [[c for c in range(n) if s >> c & 1] for s in range(1, 1 << n)] if n <= 3 else [*[[c] for c in range(n)], [0, 1], list(range(n))]
+        for s in sets:
+            questions += 1
+            ident = lambda c: '"' + columns[c][0].replace('"', '""') + '"'
+            cols = ", ".join(map(ident, s))
+            k = f"k{questions}"
+            text.append(f"CREATE TABLE {k} AS SELECT DISTINCT {cols} FROM m{i} ORDER BY {cols} LIMIT 4;")
+            from_v = " AND ".join(f"x.{ident(c)} = k.{ident(c)}" for c in s)
+            from_m = " AND ".join(f"coalesce(x.{ident(c)}) = k.{ident(c)}" for c in s)
+            v, m = f"SELECT x.* FROM v{i} x WHERE {from_v}", f"SELECT x.* FROM m{i} x WHERE {from_m}"
+            text.append(f"SELECT 'each', '{k}', count(*) FROM {k} k, LATERAL (({v} EXCEPT ALL {m}) UNION ALL ({m} EXCEPT ALL {v})) d;")
+            v, m = f"SELECT x.* FROM {k} k JOIN v{i} x ON {from_v}", f"SELECT x.* FROM {k} k JOIN m{i} x ON {from_m}"
+            text.append(f"SELECT 'join', '{k}', count(*) FROM (({v} EXCEPT ALL {m}) UNION ALL ({m} EXCEPT ALL {v})) d;")
+            cells = [r.split("\t") for r in (rows[len(rows) // 2:len(rows) // 2 + 1] or [""])]
+            cells = cells[0] if len(cells[0]) == n else ["1"] * n
+            cells = [c if c or columns[i][1] == "text" else "1" for i, c in enumerate(cells)]
+            for row in (cells, ["-77"] * n):
+                is_v = " AND ".join(f"{ident(c)} = {quoted(row[c])}::{columns[c][1]}" for c in s)
+                is_m = " AND ".join(f"coalesce({ident(c)}) = {quoted(row[c])}::{columns[c][1]}" for c in s)
+                v, m = f"SELECT * FROM v{i} WHERE {is_v}", f"SELECT * FROM m{i} WHERE {is_m}"
+                text.append(f"SELECT 'constants', '{k}', count(*) FROM (({v} EXCEPT ALL {m}) UNION ALL ({m} EXCEPT ALL {v})) d;")
+            text.append(f"EXPLAIN {v};")
+    path = os.path.join(work, name + ".asked.sql")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(text) + "\n")
+    r = subprocess.run([args.msql, "-q", "-A", "-t", "-f", path], capture_output=True, text=True, timeout=300)
+    errors = [re.sub(r"^.*?ERROR:\s*", "", l) for l in r.stderr.splitlines() if "ERROR" in l]
+    lines = [l for l in r.stdout.split("\n") if re.match(r"(each|join|constants)\|", l)]
+    if errors or len(lines) != 4 * questions or any(not l.endswith("|0") for l in lines):
+        return "", f"asked: {errors[:1]} {[l for l in lines if not l.endswith('|0')][:3]} {len(lines)} of {4 * questions}"
+    return f"asked {len(re.findall('asked by', r.stdout))}/{questions}", None
 
 
 def incremental(name, work, script, outs, body, reads):

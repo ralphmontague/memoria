@@ -52,7 +52,11 @@ std::string line(const Plan& p)
 {
     switch (p.kind) {
         case PK::one: return "Result";
-        case PK::program: return std::format("Datalog Program ({} table{})", p.inputs.size(), p.inputs.size() == 1 ? "" : "s");
+        case PK::program: {
+            std::string s = std::format("Datalog Program ({} table{})", p.inputs.size(), p.inputs.size() == 1 ? "" : "s");
+            for (size_t i = 0; p.question && i < p.bind_cols.size(); i++) s += (i ? ", " : " asked by (") + p.names[p.bind_cols[i]];
+            return p.question ? s + ")" : s;
+        }
         case PK::scan: {
             if (!p.table) return std::string("Scan ?");
             if (p.part) {
@@ -130,7 +134,12 @@ void walk(const Plan& p, int depth, std::vector<std::string>& out)
     out.push_back(std::move(s));
     if (p.in) walk(*p.in, depth + 1, out);
     if (p.in2) walk(*p.in2, depth + 1, out);
-    for (const auto& in: p.inputs) walk(*in, depth + 1, out);
+    for (size_t i = 0; i < p.inputs.size(); i++) {
+        if (!p.question || p.question->whole[i]) walk(*p.inputs[i], depth + 1, out);
+    }
+    if (p.question) {
+        for (const auto& r: p.question->reads) walk(*r.plan, depth + 1, out);
+    }
 }
 
 }

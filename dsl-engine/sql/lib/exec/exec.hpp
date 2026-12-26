@@ -216,6 +216,8 @@ struct Plan {
     PlanP in, in2;
     std::vector<PlanP> inputs;   // program: a plan a .table (V-a)
     std::string program;         // program: its text
+    // program: asked for its rows whose columns `bind_cols` have the values `exprs` (V-f). Null: it gives all.
+    std::shared_ptr<const class ProgramQuestion> question;
     std::shared_ptr<Table> table;
     // A table scan's columns the query reads (the binder marks them as it
     // resolves names); the others are not decoded. Null: all.
@@ -387,12 +389,9 @@ struct Ctx {
     std::optional<bool> part_pruning;
     // V-a: the rows of the Datalog programs the statement has run (PK::program): once each.
     std::unordered_map<const Plan*, std::shared_ptr<const Rows>> programs;
+    // V-f: those that are asked, with what they have derived so far.
+    std::unordered_map<const Plan*, std::shared_ptr<class ProgramAnswers>> answers;
 };
-
-// V-a: runs a Datalog program (PK::program) over its inputs: its output's rows. The engine of
-// Datalog stands above this module: who makes sessions sets it (set_program_runner).
-using ProgramRunner = Expected<std::shared_ptr<const Rows>> (*)(const Plan& p, Ctx& ctx);
-void set_program_runner(ProgramRunner run) noexcept;
 
 // A value to a reg type (CAST, a reg type's input): an OID gets its name, a
 // name is looked up in the statement's catalog.
@@ -403,6 +402,43 @@ bool function_on_path(StoreAccess& st, const Function& f);
 
    // eval.cpp
 using Sink = std::function<Expected<bool> (RowRef)>;
+
+// V-f (docs/sql-datalog-views-design.md, 16): a Datalog program made for a question, its output's
+// rows by the values of some of its columns.
+class ProgramAnswers {
+public:
+    virtual ~ProgramAnswers() = default;
+    // The output's rows with these values, in the order of `p.bind_cols`.
+    virtual Expected<bool> give(RowRef values, Ctx& ctx, const Sink& sink) = 0;
+};
+
+class ProgramQuestion {
+public:
+    virtual ~ProgramQuestion() = default;
+    // A table's rows by the values of some of its columns, its plan's frame.
+    struct Read {
+        size_t table{};
+        std::vector<uint32_t> cols;
+        PlanP plan;
+    };
+    std::vector<Read> reads;
+    std::vector<bool> whole;            // a table: whether it is read whole at the start
+    // `p`, the plan that has the question, outlives what is started.
+    virtual Expected<std::shared_ptr<ProgramAnswers>> start(const Plan& p, Ctx& ctx) const = 0;
+};
+
+// A table's rows by the values of its columns, the plan's frame; null: not for less than all.
+using ProgramRead = std::function<Expected<PlanP>(size_t table, const std::vector<uint32_t>& cols)>;
+
+// The engine of Datalog stands above this module: who makes sessions sets it.
+struct ProgramEngine {
+    // V-a: runs a program (PK::program) over its inputs: its output's rows.
+    Expected<std::shared_ptr<const Rows>> (*run)(const Plan& p, Ctx& ctx);
+    // The program made for the question of `p.bind_cols`; null: to be run whole.
+    Expected<std::shared_ptr<const ProgramQuestion>> (*question)(const Plan& p, const ProgramRead& read);
+};
+void set_program_engine(const ProgramEngine* engine) noexcept;
+const ProgramEngine* program_engine() noexcept;
 
 // A row given in a loop (docs/sql-work-mem.md, W1): when the statement
 // releases (a SELECT's), the strings its consumers made for it are dropped

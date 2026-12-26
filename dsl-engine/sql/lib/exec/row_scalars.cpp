@@ -37,5 +37,6 @@ template bool immutable_in(const BExprP&, StoreAccess*, int);
 }   // namespace binder_impl
 
 bool immutable_expr(const BExprP& e) { return binder_impl::immutable_in(e, nullptr, 0); }
+bool steady_expr(const BExprP& e) { return binder_impl::steady_in(e); }
 
 }   // namespace memoria::sql

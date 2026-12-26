@@ -17,6 +17,7 @@
 
 #include "row_planner.hpp"
 #include "../analyze/internal.hpp"
+#include "compile.hpp"
 #include "gin.hpp"
 
 namespace memoria::sql {
@@ -35,6 +36,8 @@ PlanP filter(PlanP in, BExprP pred)
     return p;
 }
 
+}   // namespace
+
 BExprP column_at(int slot, SqlType t)
 {
     auto e = std::make_shared<BExpr>();
@@ -45,7 +48,131 @@ BExprP column_at(int slot, SqlType t)
     return e;
 }
 
+const BExpr* plain_column(const BExprP& e) noexcept
+{
+    if (e->kind == BK::column) return e.get();
+    if (e->kind != BK::cast || e->args[0]->kind != BK::column) return nullptr;
+    const TypeId from = e->args[0]->type.id, to = e->type.id;
+    const bool wider = to == TypeId::int8 ? from == TypeId::int4 || from == TypeId::int2 : to == TypeId::int4 && from == TypeId::int2;
+    return wider ? e->args[0].get() : nullptr;
+}
+
+// ---- V-f: what a plan is asked for
+
+bool reads_frame(const BExprP& e)
+{
+    if (!e) return false;
+    if (e->kind == BK::outer) return true;
+    const auto any = [](const std::vector<BExprP>& v) { return std::ranges::any_of(v, [](const BExprP& x) { return reads_frame(x); }); };
+    return any(e->args) || any(e->items) || reads_frame(e->lhs) || reads_frame(e->else_);     // a subquery's plan has a frame of its own
+}
+
+namespace {
+
+bool reads_frame(const std::vector<BExprP>& v)
+{
+    return std::ranges::any_of(v, [](const BExprP& e) { return reads_frame(e); });
+}
+
+bool reads_frame(const AggSpec& a)
+{
+    return reads_frame(a.arg) || reads_frame(a.arg2) || reads_frame(a.filter) || reads_frame(a.raw) || reads_frame(a.raw2) || reads_frame(a.order) ||
+           reads_frame(a.witnesses) || reads_frame(a.direct);
+}
+
 }   // namespace
+
+bool reads_frame(const Plan& p)
+{
+    for (const auto* v: {&p.exprs, &p.exprs2, &p.in_items}) {
+        if (reads_frame(*v)) return true;
+    }
+    for (const auto* e: {&p.pred, &p.limit, &p.offset, &p.lo, &p.hi}) {
+        if (reads_frame(*e)) return true;
+    }
+    if (std::ranges::any_of(p.rows, [](const auto& row) { return reads_frame(row); })) return true;
+    if (std::ranges::any_of(p.aggs, [](const AggSpec& a) { return reads_frame(a); })) return true;
+    for (const auto& w: p.wins) {
+        if (reads_frame(w.args) || reads_frame(w.partition) || reads_frame(w.order) || reads_frame(w.start.n) || reads_frame(w.end.n) || reads_frame(w.agg)) return true;
+    }
+    if (std::ranges::any_of(p.srfs, [](const SrfCall& f) { return reads_frame(f.args); })) return true;
+    if (p.part && std::ranges::any_of(p.part->eqs, [](const auto& e) { return reads_frame(e.second); })) return true;
+    if (p.in && reads_frame(*p.in)) return true;
+    // The right side of these is run in a frame of its own.
+    return p.in2 && p.kind != PK::lateral && p.kind != PK::apply && reads_frame(*p.in2);
+}
+
+bool found_by_frame(const Plan& p)
+{
+    switch (p.kind) {
+        case PK::one: case PK::values: case PK::range: return true;
+        case PK::scan:
+            if (p.part) {
+                return std::ranges::all_of(p.part->leaves, [](const PartLeafRead& l) { return l.ix.ctr != 0; }) &&
+                       std::ranges::any_of(p.part->eqs, [](const auto& e) { return reads_frame(e.second); });
+            }
+            return p.index && !p.gin && reads_frame(p.exprs);
+        case PK::program: return p.question && reads_frame(p.exprs);
+        case PK::filter: case PK::project: case PK::sort: case PK::distinct: case PK::aggregate: case PK::project_set: case PK::window: case PK::limit:
+        case PK::bind_join: case PK::lateral: case PK::apply:
+            return p.in && found_by_frame(*p.in);
+        case PK::setop: case PK::join: return found_by_frame(*p.in) && found_by_frame(*p.in2);
+        default: return false;
+    }
+}
+
+int64_t plan_rows(StoreAccess& st, const Plan& p)
+{
+    int64_t n = p.kind == PK::scan && p.table ? table_rows(st, *p.table) : 0;
+    if (p.in) n += plan_rows(st, *p.in);
+    if (p.in2) n += plan_rows(st, *p.in2);
+    for (const auto& in: p.inputs) n += plan_rows(st, *in);
+    return n;
+}
+
+void wants_of(const BExprP& pred, int lo, int hi, std::vector<Want>& out)
+{
+    std::vector<BExprP> cs;
+    conjuncts_of(pred, cs);
+    for (const BExprP& c: cs) {
+        // G15b: a nondeterministic collation's equality is not the bytes'.
+        if (c->kind != BK::call || c->fn != Fn::eq || collate_nondeterministic(c->coll)) continue;
+        for (const size_t side: {0, 1}) {
+            const BExpr* const col = plain_column(c->args[side]);
+            const BExprP& val = c->args[1 - side];
+            if (!col || col->index < lo || col->index >= hi) continue;
+            std::vector<int> slots;
+            slots_of(*val, slots);
+            if (!slots.empty() || !key_compatible(col->type, val->type) || !steady_expr(val)) continue;
+            out.push_back(want_at(Want{0, c, val, side}, uint32_t(col->index - lo), col->type));
+            break;
+        }
+    }
+}
+
+Want want_at(const Want& w, uint32_t col, SqlType type)
+{
+    auto eq = std::make_shared<BExpr>(*w.eq);
+    eq->args[w.side] = column_at(int(col), type);
+    set_key(*eq);
+    return Want{col, std::move(eq), w.val, w.side};
+}
+
+Want want_of_frame(uint32_t col, SqlType type, uint32_t i, SqlType value)
+{
+    auto v = std::make_shared<BExpr>();
+    v->kind = BK::outer;
+    v->type = value;
+    v->index = int(i);
+    set_key(*v);
+    auto eq = std::make_shared<BExpr>();
+    eq->kind = BK::call;
+    eq->fn = Fn::eq;
+    eq->type = SqlType{TypeId::boolean};
+    eq->args = {column_at(int(col), type), v};
+    set_key(*eq);
+    return Want{col, std::move(eq), std::move(v), 0};
+}
 
 bool is_lateral_unit(const PlanP& p)
 {
@@ -332,9 +459,9 @@ std::vector<std::pair<uint32_t, BExprP>> column_equalities(const BExprP& pred)
         // G15b: a nondeterministic collation's equality is not the keys' (bytes').
         if (c->kind != BK::call || c->fn != Fn::eq || collate_nondeterministic(c->coll)) continue;
         for (int side = 0; side < 2; side++) {
-            const BExprP& col = c->args[size_t(side)];
+            const BExpr* const col = plain_column(c->args[size_t(side)]);
             const BExprP& val = c->args[size_t(1 - side)];
-            if (col->kind != BK::column) continue;
+            if (!col) continue;
             std::vector<int> vs;
             slots_of(*val, vs);
             if (!vs.empty() || !key_compatible(col->type, val->type)) continue;
@@ -590,9 +717,9 @@ Expected<PlanP> plan_block(StoreAccess& st, std::vector<Unit> units, std::vector
         for (auto& c: cs) {
             if (c.e->kind != BK::call || c.e->fn != Fn::eq || collate_nondeterministic(c.e->coll)) continue;
             for (int side = 0; side < 2; side++) {
-                const BExprP& col = c.e->args[size_t(side)];
+                const BExpr* const col = plain_column(c.e->args[size_t(side)]);
                 const BExprP& val = c.e->args[size_t(1 - side)];
-                if (col->kind != BK::column || unit_of(col->index) != int(u)) continue;
+                if (!col || unit_of(col->index) != int(u)) continue;
                 std::vector<int> vs;
                 slots_of(*val, vs);
                 bool ok = over_joined ? !vs.empty() : vs.empty();
@@ -632,6 +759,9 @@ Expected<PlanP> plan_block(StoreAccess& st, std::vector<Unit> units, std::vector
     };
     std::vector<int64_t> est(units.size(), 1000);   // a unit's rows, estimated
     for (size_t u = 0; u < units.size(); u++) {
+        const Plan* rows = units[u].plan.get();
+        while (rows->kind == PK::project && rows->in) rows = rows->in.get();
+        if (rows->kind == PK::values) est[u] = std::max<int64_t>(1, int64_t(rows->rows.size()));
         if (!is_tab(u)) continue;
         est[u] = tab_size(u);
         auto eqs = tab_eqs(u, false);
@@ -840,6 +970,43 @@ Expected<PlanP> plan_block(StoreAccess& st, std::vector<Unit> units, std::vector
         }
         if (bound) continue;
 
+        // V-f: a view or a subquery by the values of the rows joined before, these few beside its tables'.
+        for (size_t u = 0; u < units.size() && !bound; u++) {
+            if (joined.test(u) || !units[u].by_values || left_est * 8 > plan_rows(st, *units[u].plan)) continue;
+            std::vector<std::pair<uint32_t, SqlType>> cols;
+            std::vector<BExprP> vals;
+            for (auto& [col, val]: tab_eqs(u, true)) {
+                if (!steady_expr(val) || std::ranges::contains(cols, col, &std::pair<uint32_t, SqlType>::first)) continue;
+                cols.emplace_back(col, val->type);
+                vals.push_back(std::move(val));
+            }
+            if (cols.empty()) continue;
+            LOGOS_TRY(auto by, units[u].by_values(cols));
+            if (!by) continue;
+            auto j = std::make_shared<Plan>();
+            j->kind = PK::lateral;
+            j->join = JoinKind::inner;
+            j->in = plan;
+            j->in2 = std::move(by);
+            j->exprs = std::move(vals);
+            j->types = plan->types;
+            j->types.insert(j->types.end(), units[u].plan->types.begin(), units[u].plan->types.end());
+            j->names = plan->names;
+            j->names.insert(j->names.end(), units[u].plan->names.begin(), units[u].plan->names.end());
+            place(u);
+            std::vector<BExprP> ready;
+            for (auto& c: cs) {
+                if (!c.used && (c.units & ~joined) == 0) {
+                    c.used = true;
+                    ready.push_back(remap(c.e, map));
+                }
+            }
+            if (!ready.empty()) j->pred = and_all(ready);
+            plan = j;
+            bound = true;
+        }
+        if (bound) continue;
+
         size_t next = 0;
         bool found = false;
         for (size_t u = 0; u < units.size() && !found; u++) {
@@ -1005,9 +1172,9 @@ PlanP plan_outer_join(StoreAccess& st, JoinKind kind, PlanP lp, PlanP rp, BExprP
         for (auto& c: cs) {
             if (c->kind == BK::call && c->fn == Fn::eq && !collate_nondeterministic(c->coll)) {
                 for (int side = 0; side < 2; side++) {
-                    const BExprP& col = c->args[size_t(side)];
+                    const BExpr* const col = plain_column(c->args[size_t(side)]);
                     const BExprP& val = c->args[size_t(1 - side)];
-                    if (col->kind != BK::column || col->index < mid || col->index >= width) continue;
+                    if (!col || col->index < mid || col->index >= width) continue;
                     std::vector<int> vs;
                     slots_of(*val, vs);
                     if (!of_left(vs) || !key_compatible(col->type, val->type)) continue;

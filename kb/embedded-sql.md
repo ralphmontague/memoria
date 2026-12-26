@@ -270,9 +270,11 @@ removed at the next open.
 `.table` names the SQL table and the columns that the program reads, `.output` the relation that is the view. It is for what
 `WITH RECURSIVE` says badly: recursion through several relations, or many rules. `DATALOG $$..$$` is also a query by itself.
 Datalog has no NULL, so a column that may be NULL needs a word: `amount or 0`, `amount not null`. Dates, times, booleans,
-`numeric` and `uuid` have SQL's names there, and their constants double quotes: `d >= "2026-01-31"`. The whole
-program runs each time the view is read, with its relations in memory whatever `work_mem` says, and a condition on the view
-is not passed into it; `CREATE MATERIALIZED VIEW .. AS DATALOG` keeps the rows, to be refreshed.
+`numeric` and `uuid` have SQL's names there, and their constants double quotes: `d >= "2026-01-31"`. The
+program runs each time the view is read, with its relations in memory whatever `work_mem` says. By `WHERE a = 1`, or a join with
+few rows, it derives only what that asks for, and reads the tables by their indexes: `EXPLAIN` says `asked by (a)`. Put an index
+on the columns that its rules join by. Ranges and `IN` are not passed into it.
+`CREATE MATERIALIZED VIEW .. AS DATALOG` keeps the rows, to be refreshed.
 `CREATE MATERIALIZED VIEW .. WITH (incremental = true) AS DATALOG` keeps them up to date by itself: at the end of each
 statement that changed a table it reads, in the same transaction, at a cost by what changed and not by the tables'
 size. What it is computed from is in memory (some hundred bytes a row, at most `incremental_work_mem`), and the first write

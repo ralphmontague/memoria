@@ -289,6 +289,31 @@ template <ScalarHandle E> E and_all(const std::vector<E>& cs)
     return r;
 }
 
+// Whether a statement may compute it as often as it likes: the value is the same, and nothing else comes of it. No
+// subquery is, for what it costs.
+template <ScalarHandle E> bool steady_in(const E& e)
+{
+    switch (e->get_kind()) {
+        case BK::exists: case BK::scalar_sub: case BK::in_sub: case BK::array_sub: case BK::srf: case BK::agg: case BK::window: return false;
+        case BK::call:
+            switch (e->get_fn()) {
+                case Fn::random: case Fn::uuid_random: case Fn::uuidv7: case Fn::array_shuffle: case Fn::array_sample: case Fn::advisory:
+                case Fn::nextval: case Fn::currval: case Fn::lastval: case Fn::setval: case Fn::seq_last_value: case Fn::set_config:
+                case Fn::relation_size: case Fn::database_size: case Fn::notify: case Fn::export_snapshot: case Fn::trigger_depth:
+                case Fn::sleep: case Fn::cancel_backend: case Fn::reload_conf: case Fn::terminate_backend:
+                    return false;
+                case Fn::user:
+                    if (!e->get_ufn() || e->get_ufn()->volatility == 'v') return false;
+                    break;
+                default: break;
+            }
+            break;
+        default: break;
+    }
+    const auto all = [](const auto& xs) { return std::ranges::all_of(xs, [](const E& x) { return !x || steady_in(x); }); };
+    return all(e->get_args()) && all(e->get_items()) && (!e->get_lhs() || steady_in(e->get_lhs())) && (!e->get_else() || steady_in(e->get_else()));
+}
+
 template <ScalarHandle E> bool immutable_in(const E& e, StoreAccess* inline_st, int depth)
 {
     if (e->get_kind() == BK::call) {

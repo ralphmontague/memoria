@@ -30,7 +30,40 @@
 
 namespace memoria::sql {
 
-using Unit = UnitT<PlanP>;
+// V-f (docs/sql-datalog-views-design.md, 16): `column = value` as a plan's reader asks it: the
+// column's number in its rows, the conjunct over them, the value (over no row).
+struct Want {
+    uint32_t col{};
+    BExprP eq;
+    BExprP val;
+    size_t side{};              // the column's, in `eq`
+};
+
+struct Unit: UnitT<PlanP> {
+    // A view's or a subquery's: its rows by the values of some of its columns (the column, the
+    // value's type), the plan's frame; null when it cannot be read so for less than all of it.
+    std::function<Expected<PlanP>(const std::vector<std::pair<uint32_t, SqlType>>&)> by_values;
+};
+
+BExprP column_at(int slot, SqlType t);
+
+// The column that `e` is, or whose integers `e` has in a wider type; null: another expression.
+const BExpr* plain_column(const BExprP& e) noexcept;
+
+// The conjuncts of `pred` that ask for a value of one of the columns [lo, hi): numbered from lo.
+void wants_of(const BExprP& pred, int lo, int hi, std::vector<Want>& out);
+// `w` as asked of another column, that has the same values.
+Want want_at(const Want& w, uint32_t col, SqlType type);
+// `column = the frame's value i`.
+Want want_of_frame(uint32_t col, SqlType type, uint32_t i, SqlType value);
+
+// Whether the plan, or the expression, reads a value of the frame that it is run in.
+bool reads_frame(const Plan& p);
+bool reads_frame(const BExprP& e);
+// Whether its rows are found by a value of its frame, all the way down to the tables.
+bool found_by_frame(const Plan& p);
+// The rows of the tables that it reads, estimated as if it read them whole.
+int64_t plan_rows(StoreAccess& st, const Plan& p);
 
 // A LATERAL unit of a block (a lateral node without its input; its frame's values over the
 // block's row), and that unit joined to `in` (null: alone), its frame's values remapped to

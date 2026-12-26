@@ -17,6 +17,7 @@
 // instructions, and what the last one adds to a write of the tables under it.
 //
 //   views_bench [STORE=memory] [ROWS=100000] [STEPS=1000] [PROGRAM...]
+//   views_bench STORE ROWS ask                 what it costs to ask a computed view by a column's value
 //
 // STORE: memory, oltp or swmr (a file in TMPDIR). Programs:
 //   join   orders over 90 with their customers' cities: a row in 10 of ROWS orders, ROWS / 10 customers
@@ -125,6 +126,55 @@ std::string big(uint64_t n) { return n < 10'000'000 ? fmt::format("{:.0f} K", do
 
 }
 
+// What it costs to ask a computed view by its first column (docs/sql-datalog-views-design.md, 16): all its rows; one value, then
+// another by the same prepared statement; a hundred by a join; each value there is, by a correlated subquery.
+int asks(StoreKind kind, const std::string& path, const Counter& counter, int64_t rows)
+{
+    fmt::print("{:10} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9}\n", "", "all rows", "one", "prepare", "again", "hundred", "each");
+    std::map<std::string, std::string> texts;
+    for (const auto& [name, text]: TEXTS) texts.emplace(name, fmt::format("DATALOG $${}$$", text));
+    for (const char* name: {"sql-join", "sql-filter", "sql-count", "sql-left"}) texts.emplace(name, SQL_TEXTS.at(name));
+    for (const auto& [name, text]: texts) {
+        std::filesystem::remove(path);
+        auto db = Database::open(path, kind);
+        if (!db) return 1;
+        const auto cost = [&](const std::string& q) {
+            const uint64_t from = counter.now();
+            exec(*db, q);
+            return big(counter.now() - from);
+        };
+        exec(*db, "CREATE TABLE orders(id int PRIMARY KEY, customer int NOT NULL, amount int NOT NULL, note text)");
+        exec(*db, "CREATE TABLE customers(id int PRIMARY KEY, city text NOT NULL)");
+        exec(*db, "CREATE TABLE roads(a int NOT NULL, b int NOT NULL)");
+        exec(*db, fmt::format("INSERT INTO roads SELECT g, g / 10 * 10 + (g + 1) % 10 FROM generate_series(0, {}) g", rows - 1));
+        exec(*db, fmt::format("INSERT INTO orders SELECT g, g * 7 % {}, g * 13 % 100, 'note ' || g FROM generate_series(0, {}) g", rows / 10, rows - 1));
+        exec(*db, fmt::format("INSERT INTO customers SELECT g, 'city ' || g % 1000 FROM generate_series(0, {}) g", rows / 10 + 99));
+        exec(*db, "CREATE INDEX ON roads(a); CREATE INDEX ON orders(customer)");
+        exec(*db, fmt::format("CREATE VIEW computed AS {}", text));
+        const auto [column, values] = [&] {
+            auto st = db->prepare("SELECT * FROM computed LIMIT 0");
+            return std::pair(st->column_name(0), rows / 10 - 1);
+        }();
+        const std::string by = fmt::format("SELECT count(*) FROM computed WHERE {} = ", column);
+        const std::string all = cost("SELECT count(*) FROM computed");
+        cost(by + "3");
+        const std::string one = cost(by + "17");
+        const std::string prepare = cost(fmt::format("PREPARE ask(bigint) AS {}$1", by));
+        for (int i = 4; i < 10; i++) cost(fmt::format("EXECUTE ask({})", i));       // its second run compiles it
+        const std::string again = cost("EXECUTE ask(18)");
+        const std::string hundred = cost(fmt::format("SELECT count(*) FROM (VALUES {}) v(x) JOIN computed ON {} = x", [] {
+            std::string v;
+            for (int i = 0; i < 100; i++) v += fmt::format("{}({})", i ? ", " : "", i * 13);
+            return v;
+        }(), column));
+        const std::string each = cost(fmt::format("SELECT sum(({}g)) FROM generate_series(0, {}) g", by, values));
+        fmt::print("{:10} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9}\n", name, all, one, prepare, again, hundred, each);
+        std::fflush(stdout);
+    }
+    std::filesystem::remove(path);
+    return 0;
+}
+
 int main(int argc, char** argv)
 {
     const std::string store = argc > 1 ? argv[1] : "memory";
@@ -141,6 +191,10 @@ int main(int argc, char** argv)
     const StoreKind kind = store == "oltp" ? StoreKind::oltp : store == "swmr" ? StoreKind::swmr : StoreKind::memory;
     const auto path = (std::filesystem::temp_directory_path() / fmt::format("views_bench_{}.db", ::getpid())).string();
     const Counter counter;
+    if (argc > 3 && std::string_view(argv[3]) == "ask") {
+        fmt::print("{} store, {} rows; instructions\n", store, rows);
+        return asks(kind, path, counter, rows);
+    }
     fmt::print("{} store, {} rows, {} steps; instructions\n", store, rows, steps);
     fmt::print("{:10} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9}\n", "", "rows", "computed", "REFRESH", "fill", "step", "no view",
                "bulk", "no view", "reopened", "bytes/row");

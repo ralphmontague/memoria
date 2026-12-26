@@ -350,6 +350,139 @@ TEST_CASE("datalog views: SQL's types in a program", "[sql][datalog-views]")
     CHECK(rows(*db, "SELECT * FROM (DATALOG $$.type date <: symbol .decl r(d: date) .output r r(\"x\").$$) x") == "x");
 }
 
+TEST_CASE("datalog views: a condition is asked of the program", "[sql][datalog-views]")
+{
+    auto db = Database::open();
+    REQUIRE(db);
+    // Circles of ten: 1 .. 10, 11 .. 20 and so on; and a way without an end that a condition need not follow.
+    exec(*db, "CREATE TABLE roads(a int NOT NULL, b int NOT NULL)");
+    exec(*db, "INSERT INTO roads SELECT g, CASE WHEN g % 10 = 0 THEN g - 9 ELSE g + 1 END FROM generate_series(1, 5000) g");
+    exec(*db, "CREATE INDEX ON roads(a)");
+    exec(*db, std::format("CREATE VIEW reach AS {}", Reach));
+    const auto plan = [&](const std::string& q) { return rows(*db, "EXPLAIN " + q); };
+
+    // By a constant, a parameter, a value from around it, a join's few rows.
+    CHECK(plan("SELECT * FROM reach WHERE a = 7").contains("Datalog Program (1 table) asked by (a)"));
+    CHECK(plan("SELECT * FROM reach WHERE a = 7").contains("Index Scan roads (a)"));
+    CHECK(plan("SELECT * FROM reach WHERE a = 7 AND b = 3").contains("asked by (a, b)"));
+    CHECK(plan("SELECT * FROM reach WHERE b = 7").contains("Scan roads"));
+    CHECK_FALSE(plan("SELECT * FROM reach WHERE b = 7").contains("Index"));
+    CHECK(rows(*db, "SELECT count(*), min(b), max(b) FROM reach WHERE a = 7") == "10,1,10");
+    CHECK(rows(*db, "SELECT count(*), min(a), max(a) FROM reach WHERE b = 4999") == "10,4991,5000");
+    CHECK(rows(*db, "SELECT count(*) FROM reach WHERE a = 7 AND b = 11") == "0");
+    CHECK(rows(*db, "SELECT count(*) FROM reach WHERE a = NULL") == "0");
+    CHECK(rows(*db, "SELECT count(*) FROM reach WHERE a = 10000000000") == "0");
+    exec(*db, "PREPARE from_a(bigint) AS SELECT sum(b) FROM reach WHERE a = $1");
+    CHECK(rows(*db, "EXECUTE from_a(3)") == "55");
+    CHECK(rows(*db, "EXECUTE from_a(13)") == "155");
+    exec(*db, "CREATE TABLE few(x int, note text)");
+    exec(*db, "INSERT INTO few VALUES (1, 'one'), (14, 'two'), (14, 'three'), (NULL, 'none'), (9999, 'far')");
+    const std::string join = "SELECT note, count(*) FROM few JOIN reach ON a = x GROUP BY note ORDER BY note";
+    CHECK(rows(*db, join) == "one,10 three,10 two,10");
+    exec(*db, "INSERT INTO few SELECT 30000, 'x' FROM generate_series(1, 5)");
+    CHECK(plan("SELECT * FROM (VALUES (1), (2)) v(x) JOIN reach ON a = x").contains("Lateral"));
+    CHECK(rows(*db, "SELECT x, sum(b) FROM (VALUES (1), (12), (1)) v(x) JOIN reach ON a = x GROUP BY x ORDER BY x") == "1,110 12,155");
+    CHECK(rows(*db, "SELECT note, (SELECT count(*) FROM reach WHERE a = x AND b < 5) FROM few WHERE x < 100 ORDER BY note") == "one,4 three,0 two,0");
+    CHECK(rows(*db, "SELECT v.x, r.b FROM (VALUES (1), (9999)) v(x) LEFT JOIN LATERAL (SELECT min(b) AS b FROM reach WHERE a = v.x) r ON true ORDER BY 1") == "1,1 9999,NULL");
+    // What the statement asks grows until the table is read whole; the answers are the same.
+    CHECK(rows(*db, "SELECT sum((SELECT count(*) FROM reach WHERE a = g)) FROM generate_series(1, 5000) g") == "50000");
+
+    // Not where a value would be another each time, nor through what counts rows.
+    CHECK_FALSE(plan("SELECT * FROM reach WHERE a = (random() * 10)::int").contains("asked"));
+    CHECK_FALSE(plan("SELECT * FROM (SELECT * FROM reach ORDER BY a, b LIMIT 5) r WHERE a = 2").contains("asked"));
+    CHECK_FALSE(plan("SELECT * FROM (SELECT a, b, row_number() OVER (ORDER BY a, b) AS n FROM reach) r WHERE a = 2").contains("asked"));
+    CHECK(rows(*db, "SELECT count(*) FROM (SELECT * FROM reach ORDER BY a, b LIMIT 5) r WHERE a = 2") == "0");
+
+    // SQL's views on the way, and tables under them.
+    exec(*db, "CREATE VIEW ends AS SELECT a AS src, count(*) AS n FROM reach GROUP BY a UNION ALL SELECT a, 0 FROM roads");
+    CHECK(plan("SELECT * FROM ends WHERE src = 5").contains("asked by (a)"));
+    CHECK(plan("SELECT * FROM ends WHERE src = 5").contains("Index Scan roads (a)"));
+    CHECK(rows(*db, "SELECT * FROM ends WHERE src = 5 ORDER BY n") == "5,0 5,10");
+    exec(*db, "CREATE VIEW twice AS DATALOG $$ .table ends(src not null, n or 0) .decl t(a: number, n: number) .output t t(a, n + 1) :- ends(a, n), n > 0. $$");
+    CHECK(plan("SELECT * FROM twice WHERE a = 5").contains("Datalog Program (1 table) asked by (a)"));
+    CHECK(rows(*db, "SELECT * FROM twice WHERE a = 5") == "5,11");
+
+    // Strata that a question would tie together, and what has to be there whole.
+    exec(*db, "CREATE TABLE moves(a int NOT NULL, b int NOT NULL)");
+    exec(*db, "INSERT INTO moves VALUES (1, 2), (2, 3), (3, 4), (5, 5)");
+    exec(*db, "CREATE INDEX ON moves(a)");
+    exec(*db, "CREATE VIEW stuck AS DATALOG $$ .table moves(a, b) .decl far(a: number, b: number) .decl s(a: number, b: number) .output s "
+              "far(a, b) :- moves(a, b). far(a, c) :- far(a, b), moves(b, c). s(a, b) :- far(a, b), !moves(b, _). s(a, a) :- moves(a, _), !far(a, a). "
+              "s(a, n) :- moves(a, _), n = count : { far(a, _) }, n > 2. $$");
+    exec(*db, "CREATE TABLE stuck_all AS SELECT * FROM stuck");
+    for (int a = 0; a < 6; a++) {
+        CHECK(rows(*db, std::format("SELECT * FROM stuck WHERE a = {} ORDER BY b", a)) == rows(*db, std::format("SELECT * FROM stuck_all WHERE a = {} ORDER BY b", a)));
+        CHECK(rows(*db, std::format("SELECT * FROM stuck WHERE b = {} ORDER BY a", a)) == rows(*db, std::format("SELECT * FROM stuck_all WHERE b = {} ORDER BY a", a)));
+    }
+    CHECK(plan("SELECT * FROM stuck WHERE a = 1").contains("asked by (a)"));
+    // A value that is computed is not asked of its own recursion: this would go on to 2, 3, 4 ..
+    exec(*db, "CREATE VIEW down AS DATALOG $$ .table moves(a, b) .decl r(x: number) .decl p(x: number) .output p r(x) :- moves(x, _). "
+              "p(x) :- moves(_, x), x = 4. p(x) :- p(x + 1), r(x). $$");
+    CHECK(rows(*db, "SELECT * FROM down WHERE x = 1") == "1");
+    CHECK(rows(*db, "SELECT * FROM down WHERE x = 5") == "");
+    // Who came first is not to change: the program runs whole.
+    exec(*db, "CREATE VIEW one AS DATALOG $$ .table moves(a, b) .decl c(a: number, b: number) choice-domain b .output c c(a, 1) :- moves(a, _). $$");
+    CHECK_FALSE(plan("SELECT * FROM one WHERE a = 2").contains("asked"));
+    // Facts beside rules, a table with rules of the program, a range, a constant in the head.
+    exec(*db, "CREATE VIEW mixed AS DATALOG $$ .table moves(a, b) .decl m(a: number, b: number) .output m moves(7, 8). moves(a, b) :- moves(b, a), a > 3. "
+              "m(100, 1). m(101, 2). m(a, b) :- moves(a, b). m(a, 0) :- a = range(1, 4). m(1, b) :- moves(b, _). "
+              "m(a, n) :- a = range(200, 203), n = sum x : { x = range(1, a), x < 5 }. $$");
+    exec(*db, "CREATE TABLE mixed_all AS SELECT * FROM mixed");
+    for (const char* q: {"a = 1", "a = 4", "a = 7", "a = 100", "a = 101", "b = 0", "b = 8", "b = 2", "a = 4 AND b = 3", "a = 1 AND b = 5", "a = 2 AND b = 0", "a = 201", "b = 10", "a = 202 AND b = 10"}) {
+        INFO(q);
+        CHECK(rows(*db, std::format("SELECT * FROM mixed WHERE {} ORDER BY a, b", q)) == rows(*db, std::format("SELECT * FROM mixed_all WHERE {} ORDER BY a, b", q)));
+        CHECK(plan(std::format("SELECT * FROM mixed WHERE {}", q)).contains("asked by"));
+    }
+}
+
+TEST_CASE("SQL views: a condition goes down to the tables' indexes", "[sql][datalog-views]")
+{
+    auto db = Database::open();
+    REQUIRE(db);
+    exec(*db, "CREATE TABLE t(id int PRIMARY KEY, k int, s text, n numeric)");
+    exec(*db, "INSERT INTO t SELECT g, g % 100, 's' || g % 50, g % 10 + 0.0 FROM generate_series(1, 3000) g");
+    exec(*db, "CREATE INDEX ON t(k)");
+    exec(*db, "CREATE INDEX ON t(s)");
+    exec(*db, "CREATE TABLE few(x int, y text)");
+    exec(*db, "INSERT INTO few VALUES (1, 's1'), (2, 's2'), (NULL, 's3')");
+    const auto plan = [&](const std::string& q) { return rows(*db, "EXPLAIN " + q); };
+    exec(*db, "CREATE VIEW v AS SELECT id, k::bigint AS k, s FROM t");
+    CHECK(plan("SELECT * FROM v WHERE id = 5").contains("Index Scan t (id)"));
+    CHECK(plan("SELECT * FROM v WHERE k = 5").contains("Index Scan t (k)"));
+    CHECK(rows(*db, "SELECT count(*) FROM v WHERE k = 5") == "30");
+    CHECK(rows(*db, "SELECT count(*) FROM v WHERE k = 5000000000") == "0");
+    CHECK(rows(*db, "SELECT x, count(*) FROM few JOIN v ON k = x GROUP BY x ORDER BY x") == "1,30 2,30");
+    // Groups, and what is made of them.
+    exec(*db, "CREATE VIEW g AS SELECT s, count(*) AS n, max(id) AS last FROM t GROUP BY s HAVING count(*) > 1");
+    CHECK(plan("SELECT * FROM g WHERE s = 's7'").contains("Index Scan t (s)"));
+    CHECK_FALSE(plan("SELECT * FROM g WHERE n = 60").contains("Index"));
+    CHECK(rows(*db, "SELECT * FROM g WHERE s = 's7'") == "s7,60,2957");
+    CHECK(rows(*db, "SELECT * FROM g WHERE s = 's7' AND n = 61") == "");
+    CHECK(rows(*db, "SELECT y, n FROM few LEFT JOIN g ON s = y ORDER BY y") == "s1,60 s2,60 s3,60");
+    CHECK(rows(*db, "SELECT count(*), sum(n) FROM g WHERE n = 60") == "50,3000");
+    // An outer join's rows: of the side that it keeps.
+    exec(*db, "CREATE VIEW o AS SELECT t.id, t.k, few.y FROM t LEFT JOIN few ON few.x = t.id");
+    CHECK(plan("SELECT * FROM o WHERE id = 2").contains("Index Scan t (id)"));
+    CHECK(rows(*db, "SELECT * FROM o WHERE id = 2") == "2,2,s2");
+    CHECK(rows(*db, "SELECT * FROM o WHERE id = 3") == "3,3,NULL");
+    CHECK(rows(*db, "SELECT count(*) FROM o WHERE y = 's2'") == "1");
+    CHECK(rows(*db, "SELECT count(*) FROM few LEFT JOIN v ON v.id = 1 AND few.x = 2") == "3");
+    CHECK(rows(*db, "SELECT x, id FROM few LEFT JOIN v ON v.id = 7 ORDER BY x") == "1,7 2,7 NULL,7");
+    CHECK(rows(*db, "SELECT count(*) FROM few FULL JOIN v ON v.id = x AND v.id = 1") == "3002");
+    CHECK(rows(*db, "SELECT count(*) FROM (SELECT * FROM few FULL JOIN v ON v.id = x) j WHERE id = 1") == "1");
+    // A subquery with the values around it, and one under a frame of its own.
+    exec(*db, "CREATE VIEW busy AS SELECT id, k FROM t WHERE EXISTS (SELECT 1 FROM few WHERE few.x = t.k)");
+    CHECK(rows(*db, "SELECT x, (SELECT count(*) FROM busy WHERE k = x) FROM few ORDER BY x") == "1,30 2,30 NULL,0");
+    CHECK(rows(*db, "SELECT x, (SELECT count(*) FROM (VALUES (1), (2)) w(q) JOIN busy ON k = q WHERE q = x) FROM few ORDER BY x") == "1,30 2,30 NULL,0");
+    CHECK(rows(*db, "SELECT x, (SELECT count(*) FROM (VALUES (1), (2)) w(q) JOIN (SELECT * FROM t WHERE t.k = few.x) i ON i.k = q) FROM few ORDER BY x") == "1,30 2,30 NULL,0");
+    // One text for equal ones that differ: the condition of another collation has to see the one that was taken.
+    exec(*db, "CREATE COLLATION ci (provider = icu, locale = 'und-u-ks-level2', deterministic = false)");
+    exec(*db, "CREATE TABLE c(x text COLLATE ci)");
+    exec(*db, "INSERT INTO c VALUES ('ABC'), ('abc')");
+    CHECK(rows(*db, "SELECT * FROM (SELECT DISTINCT x FROM c) d WHERE x = 'abc' COLLATE \"C\"") == rows(*db, "SELECT * FROM (SELECT DISTINCT x FROM c OFFSET 0) d WHERE x = 'abc' COLLATE \"C\""));
+    CHECK(rows(*db, "SELECT * FROM (SELECT x FROM c GROUP BY x) d WHERE x = 'abc' COLLATE \"C\"") == rows(*db, "SELECT * FROM (SELECT x FROM c GROUP BY x OFFSET 0) d WHERE x = 'abc' COLLATE \"C\""));
+}
+
 TEST_CASE("datalog views: a recursion without an end is stopped", "[sql][datalog-views]")
 {
     auto db = Database::open();

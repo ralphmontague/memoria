@@ -141,6 +141,10 @@ private:
         add(p->in2);
         for (const auto& in: p->inputs) add(in);
         bytes_ += p->program.size();
+        if (p->question) {
+            bytes_ += 16 * p->program.size();           // its rules, about
+            for (const auto& r: p->question->reads) add(r.plan);
+        }
     }
 };
 
