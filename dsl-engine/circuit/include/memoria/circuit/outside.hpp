@@ -36,6 +36,7 @@ struct OutsideFunction {
     // false: no value, and the match gives nothing. A condition is one that has the value 1 or none: the calls after it
     // are not made then. An error is the step's.
     std::function<Expected<bool>(std::span<const flow::Word> args, flow::Word& value)> call;
+    std::string key{};                 // what it computes: two of one key are the same function, in whichever circuit
 };
 
 // A relation made of another's rows by groups. A group is asked what rows it has when one of its own came or went.

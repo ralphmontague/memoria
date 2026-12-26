@@ -20,6 +20,7 @@
 
 #include <memoria/circuit/outside.hpp>
 #include <memoria/circuit/records.hpp>
+#include <memoria/circuit/state.hpp>
 #include <memoria/circuit/why.hpp>
 #include <memoria/ee/ir.hpp>
 #include <memoria/flow/batch.hpp>
@@ -208,6 +209,24 @@ public:
     // Why no row has these cells: the rules that could give one, and how far each gets. CONFLICT as above;
     // if there is such a row, why it is.
     Expected<Explanation> why_not(size_t relation, std::span<const std::optional<Word>> cells, const WhyLimits& limits = {});
+
+    // ---- The state, kept elsewhere and put back (docs/sql-datalog-views-design.md, 17). All of it between steps, with nothing
+    // that waits.
+
+    // What a relation from outside is, whenever the circuit is made; empty, as at first: it is no part of the state, nor is
+    // what is made of it.
+    void set_key(size_t relation, std::string key);
+    Numbers numbers() const;
+    // The tables that do not follow from the rules and the others: symbols and records are apart.
+    std::vector<StateTable> state() const;
+    // What the steps of the history added to them, in its order.
+    Expected<void> added(const TakeRows& fn) const;
+    // For a circuit without rules: those that come get the numbers that their names have here.
+    Expected<void> expect(Numbers numbers);
+    // Whether there are the patterns and the edges that were expected, and no others.
+    bool as_expected() const;
+    // In place of the rows that there are: these tables', with what `more` adds. After an error the circuit is of no use.
+    Expected<void> restore(std::vector<std::pair<uint64_t, flow::Arrangement>> tables, const std::function<Expected<void>(const TakeRows&)>& more);
 
     const StepStats& stats() const noexcept;
     TableSizes sizes() const;

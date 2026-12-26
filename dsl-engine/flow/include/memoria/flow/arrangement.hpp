@@ -31,14 +31,22 @@ public:
     // The rows of the newest changes, kept in place until there are so many.
     static constexpr size_t YOUNG = 1024;
 
-    // A sorted batch of it. A run of one number never changes, so that a device may keep a
-    // copy; 0 is the frame of the newest rows, which does.
+    // A sorted batch of it. A run of one number never changes, so that a device or a store may
+    // keep a copy, and no other of this process has its number; 0 is the frame of the newest
+    // rows, which does change.
     struct Run {
         uint64_t number;
         BatchView rows;
     };
 
     static Expected<Arrangement> make(size_t columns);
+    // One put together again from what `runs` gave, the numbers with it: `number` given to each, and
+    // to none that is made after.
+    struct Sealed {
+        uint64_t number;
+        Batch rows;
+    };
+    static Expected<Arrangement> of(size_t columns, std::vector<Sealed> runs);
     Arrangement(Arrangement&&) noexcept;
     Arrangement& operator=(Arrangement&&) noexcept;
     ~Arrangement() noexcept;

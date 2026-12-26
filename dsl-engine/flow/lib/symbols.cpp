@@ -14,6 +14,8 @@
 
 #include <memoria/flow/symbols.hpp>
 
+#include <algorithm>
+#include <bit>
 #include <functional>
 
 namespace memoria::flow {
@@ -79,9 +81,43 @@ Word Symbols::intern(std::string_view text)
         texts_[n] = Entry{std::string(text), hash, true};
     }
     s = Slot{n, uint32_t(hash >> 32)};
+    if (watching_) {
+        touched_.push_back(n);
+    }
     size_++;
     text_bytes_ += text.size() > INSIDE ? text.size() : 0;
     return n;
+}
+
+std::vector<Word> Symbols::touched()
+{
+    std::vector<Word> r = std::exchange(touched_, {});
+    std::ranges::sort(r);
+    r.erase(std::ranges::unique(r).begin(), r.end());
+    return r;
+}
+
+void Symbols::restore(std::span<const std::pair<Word, std::string_view>> texts)
+{
+    texts_.clear();
+    free_.clear();
+    touched_.clear();
+    size_ = swept_size_ = text_bytes_ = 0;
+    for (const auto& [n, text]: texts) {
+        while (texts_.size() <= n) {
+            texts_.push_back(Entry{{}, 0, false});
+        }
+        texts_[size_t(n)] = Entry{std::string(text), std::hash<std::string_view>{}(text), true};
+        text_bytes_ += text.size() > INSIDE ? text.size() : 0;
+        size_++;
+    }
+    for (size_t n = texts_.size(); n-- > 0;) {
+        if (!texts_[n].used) {
+            free_.push_back(uint32_t(n));
+        }
+    }
+    rebuild(std::bit_ceil(std::max<size_t>(64, 2 * size_ + 2)));
+    swept_size_ = size_;
 }
 
 void Symbols::mark(std::span<const Word> symbols)
@@ -103,6 +139,9 @@ size_t Symbols::sweep()
             text_bytes_ -= texts_[n].text.size() > INSIDE ? texts_[n].text.size() : 0;
             texts_[n] = Entry{{}, 0, false};
             free_.push_back(uint32_t(n));
+            if (watching_) {
+                touched_.push_back(n);
+            }
             size_--;
         }
     }

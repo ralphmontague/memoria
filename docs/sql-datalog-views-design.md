@@ -874,3 +874,83 @@ The rewriting is done when the query is planned, so a prepared statement does it
 - `column IN (..)` and `column = ANY (..)` are not passed: a join with `VALUES` says the same and is. Nor are ranges.
 - A condition stops at WITH RECURSIVE, though a Datalog program with the same recursion takes it.
 - The relations of a program are in memory whatever `work_mem` says, as before.
+
+## 17. V-e in detail: the circuit's state in the store
+
+**Draft 2026-12-26**, decided under the standing instruction.
+
+**What it gives.** After an open the first write to a table that an incremental view reads fills the circuit from all tables: 10,951 M instructions for `reach`'s million rows. With the state in the store it reads what
+the circuit had, and goes on. Law V4 without filling.
+
+### What a step changes, measured
+
+`views_bench`, 100,000 rows; the tables of the circuit as the fill leaves them, and what a step (one row of a table changes) adds to them:
+
+| View | words in the tables | of them orders, which follow from the counts | a step: batches | rows | words |
+|---|---|---|---|---|---|
+| `join`, Datalog | 1.07 M | 0.46 M | 7 | 9.4 | 41 |
+| `count`, Datalog | 2.01 M | 0.96 M | some 15 | | |
+| `sql-left` | 1.79 M | 0.73 M | | | |
+| `reach`, Datalog | 32.4 M | 7.3 M | | | |
+
+A step touches six to fifteen tables, with one or two rows in each. That decides between the two layouts of section 6:
+
+- **Rows in ordered containers**, a container a table. Each of a step's rows is an insertion at a place of its own. The stores copy a block when they change it, so a commit writes for each table a leaf and
+  the way to it: some 20 to 40 blocks for 40 words.
+- **Runs as values.** The tables are in memory as they are now, sorted runs that never change and one small frame for the newest rows (`flow::Arrangement`). The store has a copy of the runs, and a journal: a commit
+  appends one value with what its steps added. A run is written once, when it is there at a checkpoint.
+
+**Decision: runs and a journal.** What it does not give is a state larger than memory: `incremental_work_mem` stays. Runs that never change are also what could be read piece by piece later, or be on a device.
+
+### In the store
+
+One container of the branch, `Multimap<RowId, UTinyInt>`: a number, a value. The numbers only grow; 0 is the directory.
+
+| Value | |
+|---|---|
+| the directory | the format, what wrote it, the values in use, where the journal begins |
+| the structure | names and numbers of patterns and edges, the bases with their leaves; written when rules change |
+| a piece of a run | up to 1,024 rows, each column packed: the least word and the others' difference from it in as few bits as they need |
+| the young frames | all tables' in one value |
+| symbols | texts by number, 256 numbers a value |
+| a journal entry | what a commit added: the batches of its steps, the symbols that are new, the marks of the tables changed |
+
+**A commit** that changed something appends an entry. **A checkpoint** goes with the commit that brings the journal over 1 MB and over a quarter of the state, and with one that changed rules or filled the circuit.
+It writes the runs that the store does not have, the young frames, the pieces of symbols that changed and the directory, and deletes the runs merged away and the journal. A row is so written once to the journal and then once each time
+its run was merged between two checkpoints.
+
+It all happens in the transaction, so a crash and ROLLBACK need nothing of their own, and a branch has the state of its own tables.
+
+### Whether it is still true
+
+The state is of use only if the tables are what they were when it was written. A build that does not know of it may have written to them, DDL may have come when no circuit was there, a view may have been out by
+`WITH NO DATA`. Rules for each such case would be forgotten one by one. Instead the state has a **mark** for each table with rows that it is computed from, and for each view's own: the block of its container's root and the
+snapshot that wrote that block. A container that changed has another root. When a mark is another, the state is not used, and the circuit is filled.
+
+### Numbers
+
+The cells have numbers of edges (`b`) and of patterns, given in the order the rules came. After an open the rules come in the order of the views, without those dropped since, so numbers could differ. So each thing has a **name**: 128 bits
+of what it is, without numbers.
+
+- A relation from outside: the keeper's word for it (the table and its columns; the view and which of its relations it is). A cut: its relation's name and its columns. An aggregate's: its text.
+- A pattern: its text, with names in place of relations and of functions from outside.
+- An edge: the names of its pattern and of where it begins, and its constants.
+
+The structure is made from the catalog's rules, without rows, and each edge and pattern gets the number that its name had. If a name is not known, or one that was there is missing, the state is not used.
+So a build that makes other rules of the same views fills once, and nobody has to remember to raise a number. What the names do not show is raised by hand: the format.
+
+### After an open
+
+The first write: the directory, the symbols, the rules without rows, the numbers compared, one step; then the tables are replaced by the saved ones, the journal is added, and the orders are made from the counts. A view's rows
+and their RIDs (`RowIds`) are a table of the state as well, so nothing of the view has to be read.
+
+### Laws
+
+- **V4**: at random, a store copied after any commit and opened, or closed and opened, gives after each statement what the computed view gives, **and it did not fill**: a counter says so.
+- A state that is spoiled in any way named above is not used, and the answer is right.
+
+### Steps
+
+1. **E1.** `flow`: runs with numbers of their own in a process, put back; symbols put back. `circuit`: names, the state read out, put in, what the history's steps added.
+2. **E2.** `views`: packing, the container, commit, checkpoint, opening. `storage`: the hook before a commit, the marks.
+3. **E3.** The laws, costs, documents.

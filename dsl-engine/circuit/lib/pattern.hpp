@@ -26,6 +26,7 @@
 #include <memoria/core/error.hpp>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -45,6 +46,13 @@ struct Column {
     };
     Kind kind;
     uint32_t at{};
+};
+
+// What relations and functions are called where no number says it (docs/sql-datalog-views-design.md, 17).
+struct Names {
+    std::function<std::string(size_t relation)> relation;       // of the circuit
+    std::function<std::string(size_t id)> outside;              // by the id that rules have
+    std::function<std::string(uint32_t function)> function;
 };
 
 struct Pattern {
@@ -70,7 +78,10 @@ struct Pattern {
     size_t values_out() const noexcept { return values() + computed.size(); }
     // Equal for equal patterns.
     std::string text() const;
+    // The same in each circuit with the same rules.
+    std::string text(const Names& names) const;
 };
+std::string text_by(const Aggregate& a, const Names& names);
 
 // What an absence asks a relation: some of its columns, with those that must be equal. The
 // rows cut to them are a relation of their own (unless all are asked and none is equal),

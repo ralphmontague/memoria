@@ -870,6 +870,306 @@ struct Circuit::Impl {
         return {};
     }
 
+    // ---- The state kept elsewhere
+
+    std::unordered_map<size_t, std::string> keys;           // of relations, those that have one
+
+    static Name hash(std::string_view text) { return block_hash({reinterpret_cast<const uint8_t*>(text.data()), text.size()}); }
+
+    // Whether all that a relation is made of has a key. An aggregate has: a body over what has none is refused with its rule.
+    bool known(size_t r) const
+    {
+        const Rel& x = rels[r];
+        return x.id ? keys.contains(r) : x.plain ? known(*x.plain) : x.cut ? known(x.cut->relation) : true;
+    }
+
+    // The names, each made once.
+    class Naming {
+    public:
+        explicit Naming(const Impl& c): c_(c), names_{
+            .relation = [this](size_t r) { return relation(r).to_string(); },
+            .outside = [this](size_t id) { return relation(c_.outside[id]).to_string(); },
+            .function = [this](uint32_t f) { return hash(c_.world.outside[f].key).to_string(); },
+        } {}
+        Naming(const Naming&) = delete;
+
+        Name relation(size_t r)
+        {
+            if (const auto it = relations_.find(r); it != relations_.end()) {
+                return it->second;
+            }
+            const Rel& x = c_.rels[r];
+            std::string text;
+            if (x.id) {
+                const auto key = c_.keys.find(r);
+                text = key == c_.keys.end() ? std::format("no key {}", r) : "relation " + key->second;
+            }
+            else if (x.plain) {
+                text = "levels " + relation(*x.plain).to_string();
+            }
+            else if (x.cut) {
+                text = "cut " + Pattern{.relation = x.cut->relation, .columns = x.cut->columns}.text(names_);
+            }
+            else {
+                const size_t a = x.found_for ? *x.found_for : x.values_of ? *x.values_of : x.asked_by.at(0);
+                text = (x.found_for ? "found " : x.values_of ? "values " : "asked ") + aggregate(a).to_string();
+            }
+            return relations_.emplace(r, hash(text)).first->second;
+        }
+        Name aggregate(size_t a) { return hash("aggregate " + text_by(*c_.aggs[a].is, names_)); }
+        Name pattern(const Pattern& p) { return hash("pattern " + p.text(names_)); }
+        Name pattern(size_t id)
+        {
+            auto [it, fresh] = patterns_.try_emplace(id);
+            if (fresh) {
+                it->second = pattern(c_.patterns[id]->is);
+            }
+            return it->second;
+        }
+        Name edge(size_t pattern_id, uint64_t b, std::span<const Word> consts)
+        {
+            const Name of[2] = {pattern(pattern_id), edge(b)};
+            std::string text(reinterpret_cast<const char*>(of), sizeof(of));
+            text.append(reinterpret_cast<const char*>(consts.data()), consts.size_bytes());
+            return hash(text);
+        }
+        Name edge(uint64_t number)
+        {
+            std::vector<uint64_t> todo{number};             // a rule is long at times
+            while (!todo.empty()) {
+                const uint64_t n = todo.back();
+                if (n == 0 || edges_.contains(n)) {
+                    todo.pop_back();
+                    continue;
+                }
+                const Way& way = c_.way_to.at(n);
+                std::vector<Word> key(way.key->size() / sizeof(Word));
+                std::memcpy(key.data(), way.key->data(), way.key->size());
+                if (key[1] != 0 && !edges_.contains(key[1])) {
+                    todo.push_back(key[1]);
+                    continue;
+                }
+                todo.pop_back();
+                edges_.emplace(n, edge(way.pattern, key[1], std::span<const Word>(key).subspan(2)));
+            }
+            return number == 0 ? Name{} : edges_.at(number);
+        }
+        // An edge that goes has no name by its number.
+        void gone(uint64_t number) { edges_.erase(number); }
+
+    private:
+        const Impl& c_;
+        Names names_;
+        std::unordered_map<size_t, Name> relations_, patterns_;
+        std::unordered_map<uint64_t, Name> edges_;
+    };
+
+    // The numbers that names are to have, while the rules come; none is given twice.
+    struct Expected_ {
+        using Of = std::map<std::pair<uint64_t, uint64_t>, uint64_t>;
+        Numbers numbers;
+        Of patterns{}, edges{};
+        std::unique_ptr<Naming> naming{};
+
+        static std::optional<uint64_t> of(const Of& all, const Name& name)
+        {
+            const auto it = all.find({name.hi, name.lo});
+            return it == all.end() ? std::nullopt : std::optional(it->second);
+        }
+    };
+    std::unique_ptr<Expected_> expected;
+    Naming& naming() { return *expected->naming; }
+
+    Expected<void> expect(Numbers n)
+    {
+        if (!edges.empty() || !patterns.empty()) {
+            return make_error(ErrorCode::CONFLICT, "numbers are expected of a circuit that has no rules yet");
+        }
+        auto e = std::make_unique<Expected_>();
+        for (const auto& [name, number]: n.patterns) {
+            e->patterns.emplace(std::pair(name.hi, name.lo), number);
+        }
+        for (const auto& [name, number]: n.edges) {
+            e->edges.emplace(std::pair(name.hi, name.lo), number);
+        }
+        e->naming = std::make_unique<Naming>(*this);
+        // The places of those that are gone have a pattern that no edge has.
+        while (patterns.size() < n.patterns_end) {
+            patterns.push_back(std::make_unique<Pat>(Pattern{}, pool));
+        }
+        last_b = n.edges_end ? n.edges_end - 1 : 0;
+        if (n.widths) {
+            tokens(size_t(n.widths) - 1);
+        }
+        e->numbers = std::move(n);
+        expected = std::move(e);
+        return {};
+    }
+
+    Numbers numbers() const
+    {
+        Naming names(*this);
+        Numbers n;
+        for (size_t p = 0; p < patterns.size(); p++) {
+            if (patterns[p]->edges) {
+                n.patterns.emplace_back(names.pattern(p), p);
+            }
+        }
+        for (const auto& [number, way]: way_to) {
+            n.edges.emplace_back(names.edge(number), number);
+        }
+        std::ranges::sort(n.edges, {}, &std::pair<Name, uint64_t>::second);
+        n.patterns_end = patterns.size();
+        n.edges_end = last_b + 1;
+        n.widths = tokens_.size();
+        return n;
+    }
+
+    bool as_expected() const
+    {
+        const Numbers now = numbers();
+        return expected && now.patterns == expected->numbers.patterns && now.edges == expected->numbers.edges;
+    }
+
+    static uint64_t place_of(const At& t) { return uint64_t(t.kind) << 56 | uint64_t(t.at) << 32 | t.of; }
+    static At at_place(uint64_t p) { return {typename At::Kind(uint32_t(p >> 56)), uint32_t(p), uint32_t(p >> 32 & 0xffffff)}; }
+
+    // A table that does not follow from the others: the rows with their levels do not, for each has its least.
+    bool in_state(const At& t) const
+    {
+        switch (t.kind) {
+            case At::tokens:
+            case At::group: return true;
+            case At::counts:
+            case At::given: return known(t.of);
+            case At::order: return t.at == 0 && rels[t.of].plain && known(t.of);
+            case At::parts:
+            case At::extreme: return known(grps[t.of].values);
+            case At::waiting: return known(readings[t.of].relation);
+            default: return false;
+        }
+    }
+
+    std::vector<StateTable> state() const
+    {
+        Naming names(*this);
+        std::vector<StateTable> out;
+        const auto table = [&](At t, const Arrangement& a, const auto& name) {
+            if (in_state(t)) {
+                out.push_back({hash(name()), place_of(t), &a});
+            }
+        };
+        for (uint32_t w = 0; w < tokens_.size(); w++) {
+            table({At::tokens, w}, tokens_[w], [&] { return std::format("tokens {}", w); });
+        }
+        for (uint32_t r = 0; r < rels.size(); r++) {
+            table({At::counts, r}, rels[r].counts, [&] { return "counts " + names.relation(r).to_string(); });
+            if (rels[r].given) {
+                table({At::given, r}, *rels[r].given, [&] { return "given " + names.relation(r).to_string(); });
+            }
+            table({At::order, r}, rels[r].orders[0].rows, [&] { return "rows " + names.relation(r).to_string(); });
+        }
+        for (uint32_t i = 0; i < readings.size(); i++) {
+            const Reading& g = readings[i];
+            table({At::waiting, i}, g.waiting, [&] {
+                std::string s = std::format("waiting {} {}:", names.relation(g.relation).to_string(), g.width);
+                for (const uint32_t c: g.key) {
+                    s += std::format(" {}", c);
+                }
+                return s;
+            });
+        }
+        for (uint32_t i = 0; i < aggs.size(); i++) {
+            table({At::group, i}, aggs[i].table, [&] { return "groups " + names.aggregate(i).to_string(); });
+        }
+        for (uint32_t i = 0; i < grps.size(); i++) {
+            const std::string of = names.relation(grps[i].values).to_string();
+            table({At::parts, i}, grps[i].table, [&] { return "parts " + of; });
+            for (uint32_t e = 0; e < grps[i].extremes.size(); e++) {
+                table({At::extreme, i, e}, grps[i].extremes[e], [&] { return std::format("extreme {} {}", e, of); });
+            }
+        }
+        return out;
+    }
+
+    Expected<void> added(const TakeRows& fn) const
+    {
+        for (const Layer& l: layers) {
+            LOGOS_TRY_VOID(each_packed(l.log, [&](const At& t, size_t n, size_t columns, const Word* cells, const Word* weights) -> Expected<void> {
+                return in_state(t) ? fn(place_of(t), n, columns, cells, weights) : Expected<void>{};
+            }));
+        }
+        return {};
+    }
+
+    Expected<void> restore(std::vector<std::pair<uint64_t, Arrangement>> tables, const std::function<Expected<void>(const TakeRows&)>& more)
+    {
+        if (!ok || logging || !queue.empty() || !new_edges.empty() || !layers.empty()) {
+            return make_error(ErrorCode::CONFLICT, "a state is put back between steps, into a circuit with nothing that waits");
+        }
+        ok = false;
+        const auto empty = [&](Arrangement& a) { a = table(a.columns()); };
+        std::ranges::for_each(tokens_, empty);
+        for (Rel& r: rels) {
+            empty(r.counts);
+            if (r.given) {
+                empty(*r.given);
+            }
+            for (Order& o: r.orders) {
+                empty(o.rows);
+            }
+            r.delta.clear();
+        }
+        reported.clear();
+        for (Reading& g: readings) {
+            empty(g.waiting);
+        }
+        for (Agg& a: aggs) {
+            empty(a.table);
+        }
+        for (Grp& g: grps) {
+            empty(g.table);
+            std::ranges::for_each(g.extremes, empty);
+        }
+        const auto there = [&](uint64_t place, size_t columns) -> Expected<Arrangement*> {
+            Arrangement& a = arrangement(at_place(place));
+            return a.columns() == columns ? Expected<Arrangement*>(&a)
+                                          : make_error(ErrorCode::INVALID_ARGUMENT, "a table of {} columns gets rows of {}", a.columns(), columns);
+        };
+        for (auto& [place, rows]: tables) {
+            LOGOS_TRY(Arrangement* const a, there(place, rows.columns()));
+            *a = std::move(rows);
+        }
+        LOGOS_TRY_VOID(more([&](uint64_t place, size_t n, size_t columns, const Word* cells, const Word* weights) -> Expected<void> {
+            LOGOS_TRY(Arrangement* const a, there(place, columns));
+            Rows rows(pool, columns);
+            LOGOS_TRY_VOID(unpack(rows, n, columns, cells, weights, 1));
+            return add_to(*a, rows);
+        }));
+        // What follows from the counts.
+        for (Rel& r: rels) {
+            if (!r.plain) {
+                Rows counts(pool, r.counts.columns());
+                for (const auto& of: r.counts.runs()) {
+                    LOGOS_TRY_VOID(counts.append(of.rows, 0, of.rows.rows()));
+                }
+                if (r.counts.runs().size() > 1) {
+                    LOGOS_TRY(counts, run.sort(std::move(counts)));
+                }
+                LOGOS_TRY(const Rows rows, run.distinct(counts, table(counts.columns())));
+                LOGOS_TRY_VOID(add_to(r.orders[0].rows, rows));
+            }
+            for (size_t i = 1; i < r.orders.size(); i++) {
+                LOGOS_TRY_VOID(fill(r, r.orders[i]));
+            }
+        }
+        expected.reset();
+        left_ = symbols.size() + world.records.size();
+        sweep_at = 0;
+        ok = true;
+        return {};
+    }
+
     size_t bytes() const noexcept
     {
         size_t n = 0;
@@ -1144,9 +1444,15 @@ struct Circuit::Impl {
         if (!fresh) {
             return it->second;
         }
-        const size_t id = patterns.size(), w = p.width, m = p.consts, t_ = p.others;
-        patterns.push_back(std::make_unique<Pat>(p, pool));
-        Pat& t = *patterns.back();
+        if (expected) {
+            it->second = expected->of(expected->patterns, naming().pattern(p)).value_or(patterns.size());
+        }
+        const size_t id = it->second, w = p.width, m = p.consts, t_ = p.others;
+        if (id == patterns.size()) {
+            patterns.emplace_back();
+        }
+        patterns[id] = std::make_unique<Pat>(p, pool);
+        Pat& t = *patterns[id];
         if (!p.code.empty() || !p.computed.empty() || p.keep || p.kind == Pattern::head) {
             LOGOS_TRY_VOID(make_code(p, false, t.code, t.function));
         }
@@ -1739,8 +2045,11 @@ struct Circuit::Impl {
             // The new ones first: a beginning that both have stays.
             LOGOS_TRY(const auto in, change_edges(steps, weight, m.number));
             LOGOS_TRY(const auto out, change_edges(m.old, -weight));
-            (void)in;
             (void)out;
+            if (in.rule != m.number) {              // the number that its name is expected to have
+                rels[m.head].rules.erase(m.number);
+                rels[m.head].rules.insert(in.rule);
+            }
         }
         ranks.forget_circle();
         requeue();
@@ -2369,7 +2678,8 @@ struct Circuit::Impl {
             if (it == edges.end()) {
                 // What goes and comes before a step is what it was, though a rule of its own is another then, unless it is said not to be.
                 const bool last = &s == &steps.back();
-                const auto old = last && number ? number : last && fresh ? std::nullopt : had(went.edges, key);
+                const auto old = expected ? expected->of(expected->edges, naming().edge(id, b, s.consts))
+                               : last && number ? number : last && fresh ? std::nullopt : had(went.edges, key);
                 it = edges.emplace(key, Edge{old ? *old : ++last_b, 0}).first;
                 way_to[it->second.to] = Way{id, &it->first};
             }
@@ -2402,6 +2712,9 @@ struct Circuit::Impl {
                     }
                     if (keeps()) {
                         went.edges[it->first].push_back(to);
+                    }
+                    if (expected) {
+                        naming().gone(to);
                     }
                     edges.erase(it);
                 }
@@ -4108,6 +4421,26 @@ size_t Circuit::add_function(OutsideFunction function)
 {
     impl_->world.outside.push_back(std::move(function));
     return impl_->world.outside.size() - 1;
+}
+
+void Circuit::set_key(size_t relation, std::string key)
+{
+    const size_t r = impl_->outside[relation];
+    if (key.empty()) {
+        impl_->keys.erase(r);
+    }
+    else {
+        impl_->keys.insert_or_assign(r, std::move(key));
+    }
+}
+Numbers Circuit::numbers() const { return impl_->numbers(); }
+std::vector<StateTable> Circuit::state() const { return impl_->state(); }
+Expected<void> Circuit::added(const TakeRows& fn) const { return impl_->added(fn); }
+Expected<void> Circuit::expect(Numbers numbers) { return impl_->expect(std::move(numbers)); }
+bool Circuit::as_expected() const { return impl_->as_expected(); }
+Expected<void> Circuit::restore(std::vector<std::pair<uint64_t, flow::Arrangement>> tables, const std::function<Expected<void>(const TakeRows&)>& more)
+{
+    return impl_->restore(std::move(tables), more);
 }
 
 size_t Circuit::add_relation(Relation relation)

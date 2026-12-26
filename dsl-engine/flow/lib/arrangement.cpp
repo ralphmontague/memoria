@@ -18,6 +18,7 @@
 #include "rows.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cstring>
 
@@ -28,6 +29,9 @@ namespace {
 // The rows merged at each level for a row added. Two runs of a level are under 4 times the
 // rows that must come before the level gets another, so its merge is done by then.
 constexpr size_t FUEL = 4;
+
+// The runs' numbers, the process's.
+constinit std::atomic<uint64_t> last_number{0};
 
 // The least level whose runs are of this size: level 0 has those of a young frame at most,
 // and each next one twice as many.
@@ -48,10 +52,6 @@ Expected<Batch> copy_of(BatchView from)
 }
 
 struct Arrangement::Impl {
-    struct Sealed {
-        uint64_t number;
-        Batch batch;
-    };
     struct Level {
         std::vector<Sealed> runs;     // two are being merged
         Merger merger;
@@ -60,7 +60,6 @@ struct Arrangement::Impl {
     };
 
     size_t columns{};
-    uint64_t last_number{};
     std::vector<Level> levels;
     Batch young, spare;
     Merger merger;
@@ -134,8 +133,10 @@ struct Arrangement::Impl {
     }
 
     // A run into its level. A level that has two is still merging them: that is finished first.
-    Expected<void> put(Batch run)
+    Expected<void> put(Batch run) { return put(Sealed{last_number.fetch_add(1, std::memory_order_relaxed) + 1, std::move(run)}); }
+    Expected<void> put(Sealed sealed)
     {
+        const Batch& run = sealed.rows;
         if (run.rows() == 0) {
             return {};
         }
@@ -147,9 +148,9 @@ struct Arrangement::Impl {
             LOGOS_TRY_VOID(merge(l, SIZE_MAX));
         }
         Level& level = levels[l];
-        level.runs.push_back(Sealed{++last_number, std::move(run)});
+        level.runs.push_back(std::move(sealed));
         if (level.runs.size() == 2) {
-            const BatchView a = level.runs[0].batch.view(), b = level.runs[1].batch.view();
+            const BatchView a = level.runs[0].rows.view(), b = level.runs[1].rows.view();
             LOGOS_TRY(level.out, Batch::make(columns, a.rows() + b.rows(), Batch::Fill::raw));
             level.merger.start(a, b);
             level.done = 0;
@@ -201,7 +202,7 @@ struct Arrangement::Impl {
         runs.clear();
         for (size_t l = levels.size(); l-- > 0;) {
             for (const auto& r: levels[l].runs) {
-                runs.push_back(Run{r.number, r.batch.view()});
+                runs.push_back(Run{r.number, r.rows.view()});
             }
         }
         if (young.rows()) {
@@ -222,6 +223,25 @@ Expected<Arrangement> Arrangement::make(size_t columns)
     LOGOS_TRY(impl->young, Batch::make(columns, YOUNG));
     LOGOS_TRY(impl->spare, Batch::make(columns, YOUNG));
     return Arrangement(std::move(impl));
+}
+
+Expected<Arrangement> Arrangement::of(size_t columns, std::vector<Sealed> runs)
+{
+    LOGOS_TRY(auto a, make(columns));
+    uint64_t last = 0;
+    for (auto& r: runs) {
+        last = std::max(last, r.number);
+    }
+    for (uint64_t now = last_number; now < last && !last_number.compare_exchange_weak(now, last);) {
+    }
+    for (auto& r: runs) {
+        if (r.rows.columns() != columns) {
+            return make_error(ErrorCode::INVALID_ARGUMENT, "an arrangement of {} columns: a run of {}", columns, r.rows.columns());
+        }
+        LOGOS_TRY_VOID(r.number ? a.impl_->put(std::move(r)) : a.impl_->add(r.rows.view()));
+    }
+    a.impl_->list();
+    return a;
 }
 
 Expected<void> Arrangement::add(BatchView change)

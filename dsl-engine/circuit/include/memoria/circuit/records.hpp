@@ -50,6 +50,9 @@ public:
     size_t sweep();
     bool sweep_due() const noexcept { return table_.sweep_due(); }
 
+    // What they are in, for who keeps a copy: a record's bytes by its number less one.
+    flow::Symbols& table() noexcept { return table_; }
+
 private:
     flow::Symbols table_;             // of the fields' bytes
     std::vector<uint8_t> marked_;     // by number

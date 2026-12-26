@@ -1058,6 +1058,212 @@ TEST_CASE("random programs with recursions: groups that come, grow and part (R1)
     CHECK(refused > 30);
 }
 
+// What is kept of a circuit: the numbers, copies of the tables, what was added to them since, the symbols.
+struct Kept {
+    circuit::Numbers numbers;
+    struct Table {
+        circuit::Name name;
+        std::vector<flow::Arrangement::Sealed> runs;
+        size_t columns;
+    };
+    std::vector<Table> tables;
+    struct Added {
+        circuit::Name name;
+        size_t rows, columns;
+        std::vector<Word> cells;                // the weights after them
+    };
+    std::vector<Added> added;
+    std::map<Word, std::string> symbols;
+
+    explicit Kept(Subject& c): numbers(c->numbers())
+    {
+        c->symbols().watch();
+        for (Word n = 0; n < c->symbols().numbers(); n++) {
+            if (c->symbols().used(n)) {
+                symbols.emplace(n, c->symbols().text(n));
+            }
+        }
+        for (const auto& t: c->state()) {
+            Table& to = tables.emplace_back(t.name, std::vector<flow::Arrangement::Sealed>{}, t.rows->columns());
+            for (const auto& run: t.rows->runs()) {
+                auto b = must(flow::Batch::make(to.columns, run.rows.rows()));
+                const auto f = b.frame();
+                for (size_t k = 0; k < to.columns; k++) {
+                    std::copy_n(run.rows.column(k), run.rows.rows(), f.column(k));
+                }
+                std::copy_n(run.rows.weights(), run.rows.rows(), f.weights());
+                f.set_rows(run.rows.rows());
+                to.runs.push_back({run.number, std::move(b)});
+            }
+        }
+    }
+    // The steps of the history.
+    void add(Subject& c)
+    {
+        std::map<uint64_t, circuit::Name> names;
+        for (const auto& t: c->state()) {
+            names.emplace(t.at, t.name);
+        }
+        must(c->added([&](uint64_t at, size_t n, size_t columns, const Word* cells, const Word*) -> Expected<void> {
+            added.push_back({names.at(at), n, columns, {cells, cells + n * (columns + 1)}});
+            return {};
+        }));
+        while (c->history()) {
+            c->forget_oldest();
+        }
+        for (const Word n: c->symbols().touched()) {
+            c->symbols().used(n) ? void(symbols[n] = c->symbols().text(n)) : void(symbols.erase(n));
+        }
+    }
+    void restore_symbols(Subject& c) const
+    {
+        std::vector<std::pair<Word, std::string_view>> texts(symbols.begin(), symbols.end());
+        c->symbols().restore(texts);
+    }
+    void restore(Subject& c)
+    {
+        std::map<std::pair<uint64_t, uint64_t>, uint64_t> places;
+        for (const auto& t: c->state()) {
+            REQUIRE(places.emplace(std::pair(t.name.hi, t.name.lo), t.at).second);
+        }
+        std::vector<std::pair<uint64_t, flow::Arrangement>> rows;
+        for (auto& t: tables) {
+            const auto at = places.find({t.name.hi, t.name.lo});
+            if (at == places.end()) {
+                std::map<std::vector<Word>, int64_t> sums;      // of rules that are gone: nothing may be left
+                for (const auto& r: t.runs) {
+                    for (size_t i = 0; i < r.rows.rows(); i++) {
+                        std::vector<Word> row;
+                        for (size_t k = 0; k < t.columns; k++) {
+                            row.push_back(r.rows.view().column(k)[i]);
+                        }
+                        sums[row] += r.rows.view().weights()[i];
+                    }
+                }
+                REQUIRE(std::ranges::all_of(sums, [](const auto& x) { return x.second == 0; }));
+                continue;
+            }
+            rows.emplace_back(at->second, must(flow::Arrangement::of(t.columns, std::move(t.runs))));
+        }
+        must(c->restore(std::move(rows), [&](const circuit::TakeRows& take) -> Expected<void> {
+            for (const auto& a: added) {
+                LOGOS_TRY_VOID(take(places.at({a.name.hi, a.name.lo}), a.rows, a.columns, a.cells.data(), a.cells.data() + a.rows * a.columns));
+            }
+            return {};
+        }));
+    }
+};
+
+// The state of one circuit put into another, whose rules came in another order and without those that are gone: it goes on as if it
+// were the first.
+TEST_CASE("a circuit's state is put back into one made anew (V4)", "[circuit][state]")
+{
+    size_t restored = 0, with_added = 0, gone = 0;
+    for (const uint64_t seed: seeds(300)) {
+        INFO("seed " << seed);
+        Random r{std::mt19937_64(seed)};
+        Source source{DECLS, {}, {}};
+        const size_t many = std::array<size_t, 3>{64, 0, 2}[seed % 3];
+        const auto subject = [&] {
+            auto s = std::make_unique<Subject>(DECLS, many);
+            for (size_t rel = 0; rel < RELS.size(); rel++) {
+                (*s)->set_key(rel, RELS[rel].first);
+            }
+            return s;
+        };
+        auto c = subject();
+        std::optional<Kept> kept;
+        std::map<std::string, int> times;
+        const auto step = [&](Subject& s) {
+            s->hold();
+            s.step();
+        };
+        for (int i = 0; i < 16; i++) {
+            std::string log;
+            bool rules = i == 0;
+            for (size_t k = i ? r.one_in(3) ? r.below(4) : 0 : 2 + r.below(8); k > 0; k--) {
+                if (i && r.one_in(2) && !source.rules.empty()) {
+                    const auto it = std::next(source.rules.begin(), ptrdiff_t(r.below(source.rules.size())));
+                    log += "-1 " + *it + "\n";
+                    c->rule(*it, -1);
+                    rules = true;
+                    gone++;
+                    if (--times[*it] == 0) {
+                        source.rules.erase(it);
+                    }
+                    continue;
+                }
+                const auto t = r.one_in(2) ? some_rule(r) : some_recursive_rule(r);
+                if (ee::analyse(must(sql::parse_datalog(DECLS + t))) && c->try_rule(t, 1)) {
+                    log += "+1 " + t + "\n";
+                    rules = true;
+                    if (times[t]++ == 0) {
+                        source.rules.insert(t);
+                    }
+                }
+            }
+            (*c)->set_history(!rules);
+            for (size_t k = r.below(i ? 6 : 20); k > 0; k--) {
+                const auto f = some_fact(r);
+                const bool there = source.facts.contains(f);
+                there ? void(source.facts.erase(f)) : void(source.facts.insert(f));
+                log += (there ? "-1 " : "+1 ") + f + "\n";
+                c->fact(f, there ? -1 : 1);
+            }
+            INFO("step " << i << "\n" << log << "program:\n" << source.text());
+            step(*c);
+            const auto want = reference(source);
+            const auto same = [&](Subject& s) {
+                for (size_t rel = 0; rel < RELS.size(); rel++) {
+                    INFO(RELS[rel].first);
+                    REQUIRE(s.rows(rel) == want[rel]);
+                }
+            };
+            same(*c);
+            if (rules) {
+                kept.reset();
+            }
+            if (!kept) {
+                (*c)->set_history(false);
+                while ((*c)->history()) {
+                    (*c)->forget_oldest();
+                }
+                kept.emplace(*c);
+            }
+            else {
+                kept->add(*c);
+                with_added += !kept->added.empty();
+            }
+            if (!r.one_in(3)) {
+                continue;
+            }
+            auto d = subject();
+            kept->restore_symbols(*d);
+            must((*d)->expect(kept->numbers));
+            std::vector<std::string> all;
+            for (const auto& [t, n]: times) {
+                all.insert(all.end(), size_t(n), t);
+            }
+            std::ranges::shuffle(all, r.rnd);
+            for (const auto& t: all) {
+                d->rule(t, 1);
+            }
+            step(*d);
+            REQUIRE((*d)->as_expected());
+            kept->restore(*d);
+            kept.reset();
+            same(*d);
+            REQUIRE((*d)->sizes() == (*c)->sizes());
+            REQUIRE((*d)->numbers().edges == (*c)->numbers().edges);
+            c = std::move(d);
+            restored++;
+        }
+    }
+    CHECK(restored > 1000);
+    CHECK(with_added > 200);
+    CHECK(gone > 300);
+}
+
 // The checker of explanations (docs/datalog-why-design.md, 5): it knows the rules' texts and the facts given. A rule with the
 // rows shown for its conditions, and nothing else for them, must give the row by the batch engine; what a negation or an
 // aggregate reads is there whole, from the reference.

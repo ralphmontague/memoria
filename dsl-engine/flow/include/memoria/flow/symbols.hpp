@@ -26,6 +26,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace memoria::flow {
@@ -48,6 +49,14 @@ public:
     // marked. How many it freed.
     void mark(std::span<const Word> symbols);
     size_t sweep();
+    // From now on: the numbers that got a text or lost it, each once, since the last call of
+    // `touched`, for who keeps a copy.
+    void watch() { watching_ = true; }
+    std::vector<Word> touched();
+    bool used(Word symbol) const noexcept { return symbol < texts_.size() && texts_[size_t(symbol)].used; }
+    // A copy put back, in place of all there is: the texts by their numbers, no two alike.
+    void restore(std::span<const std::pair<Word, std::string_view>> texts);
+
     // Whether as many were added since the last sweep as it had left: a sweep then costs a
     // constant for each symbol added.
     bool sweep_due() const noexcept { return size_ > 2 * swept_size_ + 1024; }
@@ -73,6 +82,8 @@ private:
     std::vector<uint64_t> marks_;
     size_t size_{};
     size_t swept_size_{};
+    bool watching_{};
+    std::vector<Word> touched_;
     size_t text_bytes_{};          // of texts that are not in their strings themselves
 };
 

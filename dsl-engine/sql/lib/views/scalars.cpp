@@ -61,7 +61,7 @@ Expected<size_t> Scalars::function(Gives gives, const SExpr& e, std::vector<Colu
     c->row = std::move(row);
     c->keeps = keeps;
     c->views.insert(view);
-    at->second = circuit_.add_function({e.doc()->text(e), [this, code = c.get()](std::span<const Word> args, Word& out) { return call(*code, args, out); }});
+    at->second = circuit_.add_function({e.doc()->text(e), [this, code = c.get()](std::span<const Word> args, Word& out) { return call(*code, args, out); }, at->first});
     codes_.emplace(at->second, std::move(c));
     return at->second;
 }
@@ -70,7 +70,9 @@ size_t Scalars::mask(std::vector<Bit> bits, Word always)
 {
     std::string key = std::format("mask{}", always);
     for (const auto& b: bits) {
-        key += b.from ? std::format(",{}<{}.{}", b.bit, b.from->cell, b.from->bit) : std::format(",{}={}", b.bit, b.function);
+        // By what the function is, not by its number: that is another in another circuit.
+        key += b.from ? std::format(",{}<{}.{}", b.bit, b.from->cell, b.from->bit)
+                      : std::format(",{}={{{}}}", b.bit, std::ranges::find(numbers_, b.function, [](const auto& n) { return n.second; })->first);
         for (const size_t a: b.args) {
             key += std::format(".{}", a);
         }
@@ -107,7 +109,7 @@ size_t Scalars::mask(std::vector<Bit> bits, Word always)
         }
         return true;
     };
-    at->second = circuit_.add_function({"NULL", std::move(fn)});
+    at->second = circuit_.add_function({"NULL", std::move(fn), at->first});
     return at->second;
 }
 
@@ -118,7 +120,7 @@ size_t Scalars::instead(uint8_t bit, const std::string& key, std::function<Word(
         at->second = circuit_.add_function({"or", [bit, word = std::move(word)](std::span<const Word> args, Word& out) -> Expected<bool> {
             out = args[1] >> bit & 1 ? word() : args[0];
             return true;
-        }});
+        }, at->first});
     }
     return at->second;
 }
@@ -138,7 +140,7 @@ size_t Scalars::trimmed(std::optional<uint8_t> null)
             out = cells_.symbols().intern(is.s);
             pool_.release(mark);
             return true;
-        }});
+        }, at->first});
     }
     return at->second;
 }

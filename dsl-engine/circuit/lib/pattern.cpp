@@ -18,6 +18,7 @@
 #include <memoria/ee/values.hpp>
 
 #include <algorithm>
+#include <charconv>
 #include <format>
 #include <map>
 #include <set>
@@ -68,6 +69,47 @@ std::string Pattern::text() const
     s += keep ? std::format("? {} ->", *keep) : "->";
     for (const uint32_t c: computed) {
         s += std::format(" {}", c);
+    }
+    return s;
+}
+
+std::string Pattern::text(const Names& names) const
+{
+    std::string s = std::format("{} {} {}+{} {}:", "maih"[kind], width, consts, others, reads() || kind == head ? names.relation(relation) : "");
+    for (const auto& c: columns) {
+        s += std::format("{}{} ", "kcfsa"[c.kind], c.at);
+    }
+    for (const auto& o: code) {
+        s += std::format("{}.{}(", name_of(o.fn), ee::to_string(o.result));
+        if (o.fn == Fn::outside) {
+            s += names.function(o.outside) + ":";
+        }
+        for (size_t i = 0; i < o.args.size(); i++) {
+            s += std::format("{}.{},", o.args[i], ee::to_string(o.kinds[i]));
+        }
+        s += ") ";
+    }
+    s += keep ? std::format("? {} ->", *keep) : "->";
+    for (const uint32_t c: computed) {
+        s += std::format(" {}", c);
+    }
+    return s;
+}
+
+std::string text_by(const Aggregate& a, const Names& names)
+{
+    std::string s;
+    for (size_t at = 0; at < a.text.size();) {
+        const size_t mark = std::min(a.text.find('#', at), a.text.size());
+        s.append(a.text, at, mark - at);
+        if (mark == a.text.size()) {
+            break;
+        }
+        size_t number = 0;
+        const char* const from = a.text.data() + mark + 2;
+        const char* const to = std::from_chars(from, a.text.data() + a.text.size(), number).ptr;
+        s += a.text[mark + 1] == 'r' ? names.outside(number) : names.function(uint32_t(number));
+        at = size_t(to - a.text.data());
     }
     return s;
 }
@@ -687,7 +729,7 @@ private:
         auto x = std::make_shared<Expr>(e);
         text_ += std::format("{} {}.{}(", e.op == ExprOp::unnamed ? "_" : e.name, int(e.op), int(e.kind));
         if (e.name == "@outside") {
-            text_ += std::format("{}:", e.value);
+            text_ += std::format("#f{}:", e.value);
         }
         for (auto& a: x->args) {
             a = copy(*a);
@@ -720,7 +762,7 @@ private:
                 text_ += ", ";
             }
             else {
-                text_ += std::format("{} {}(", int(l.kind), l.atom.rel_id);
+                text_ += std::format("{} #r{}(", int(l.kind), l.atom.rel_id);
                 for (auto& a: x.atom.args) {
                     a = copy(*a);
                 }
