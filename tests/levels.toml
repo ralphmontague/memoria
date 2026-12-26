@@ -62,7 +62,7 @@ tests = ["label:stores", "^write_txn\\.", "unit:block_cache", "unit:block_device
 under = ["introspect", "sql"]
 
 [area.introspect]
-src = ["introspect/", "tools/datascope/"]
+src = ["introspect/", "tools/datascope/", "tools/mcp/"]
 tests = ["^datascope\\.", "unit:introspect", "unit:datascope", "unit:block_relations", "unit:node_relations",
          "unit:store_relations"]
 

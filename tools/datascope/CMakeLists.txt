@@ -42,6 +42,7 @@ if (NOT BUILD_CORE_ONLY)
     target_sources(DatascopeLib PRIVATE lib/sql/sql_tables.cpp)
   endif()
 endif()
+target_link_libraries(DatascopeLib PUBLIC McpLib)
 set_target_properties(DatascopeLib PROPERTIES OUTPUT_NAME memoria_datascope)
 
 add_executable(datascope main.cpp)

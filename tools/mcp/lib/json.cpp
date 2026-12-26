@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include <memoria/datascope/json.hpp>
+#include <memoria/mcp/json.hpp>
 
 #include <logos/writ/text_parser.hpp>
 
@@ -20,7 +20,7 @@
 #include <cmath>
 #include <cstdio>
 
-namespace memoria::datascope {
+namespace memoria::mcp {
 
 namespace {
 

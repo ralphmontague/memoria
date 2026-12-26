@@ -155,6 +155,7 @@ add_subdirectory(core)
 # Datascope: introspection relations, the SQLite adapter and the datascope tool.
 # With the stores, the tool is added after them (below), with the store relations.
 add_subdirectory(introspect)
+add_subdirectory(tools/mcp)
 add_subdirectory(tools/kb)
 if (BUILD_CORE_ONLY)
   add_subdirectory(tools/datascope)
