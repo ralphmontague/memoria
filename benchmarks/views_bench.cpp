@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// A Datalog program or an SQL query as a view, in each way there is (docs/sql-datalog-views-design.md, 12 and 13): computed
+// A Datalog program or an SQL query as a view, in each way there is (docs/sql-datalog-views-design.md, 12 to 14): computed
 // in the query, materialized and filled by REFRESH, kept by the circuit. What each costs, in
 // instructions, and what the last one adds to a write of the tables under it.
 //
@@ -25,6 +25,11 @@
 //   absent customers without an order
 //   sql-join   `join` as an SQL query
 //   sql-filter orders over 90, with a sum computed and a text that may be NULL
+//   sql-count  `count` as an SQL query
+//   sql-whole  one group of all orders: their number, their sum, the greatest amount
+//   sql-left   the customers with their orders over 90, those without any too
+//   sql-absent `absent` as an SQL query
+//   sql-each   the customers with the number of their orders, by a subquery
 //
 // A step is a statement of its own that changes one row, by turns an INSERT, an UPDATE and a DELETE.
 // `bulk` is one INSERT of a tenth of the rows.
@@ -83,6 +88,11 @@ struct Counter {
 const std::map<std::string, std::string> SQL_TEXTS = {
     {"sql-join", "SELECT o.id AS o, c.city FROM orders o JOIN customers c ON c.id = o.customer WHERE o.amount > 90"},
     {"sql-filter", "SELECT id, amount * 2 + 1 AS twice, note FROM orders WHERE amount > 90"},
+    {"sql-count", "SELECT customer, count(*) AS n, sum(amount) AS total FROM orders GROUP BY customer"},
+    {"sql-whole", "SELECT count(*) AS n, sum(amount) AS total, max(amount) AS most FROM orders"},
+    {"sql-left", "SELECT c.id, o.id AS o, o.amount FROM customers c LEFT JOIN orders o ON o.customer = c.id AND o.amount > 90"},
+    {"sql-absent", "SELECT id FROM customers c WHERE NOT EXISTS (SELECT 1 FROM orders o WHERE o.customer = c.id)"},
+    {"sql-each", "SELECT id, (SELECT count(*) FROM orders o WHERE o.customer = c.id) AS n FROM customers c"},
 };
 const std::map<std::string, std::string> TEXTS = {
     {"join", ".table orders(id, customer, amount) .table customers(id, city) .decl big(o: number, city: symbol) .output big "

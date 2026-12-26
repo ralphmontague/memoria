@@ -2,7 +2,7 @@
 
 **Status:** draft 2026-12-25, approved for building 2026-12-26 (the user). **V-a is built** (2026-12-26; section 11 says how, and
 where it differs from section 10), **V-b too** (2026-12-26; section 12, and where it differs from section 5). The questions of
-section 9 are decided. Section 10 is the first step in the detail it was given with. **V-c is built** (2026-12-26; section 13). What the user decided is marked
+section 9 are decided. Section 10 is the first step in the detail it was given with. **V-c is built** (2026-12-26; section 13), **V-d for SQL** (2026-12-26; section 14). What the user decided is marked
 **(user)**; the rest is proposed. It is the first use of the incremental mode **(user)**, before the machine of
 [datalog-operation-design.md](datalog-operation-design.md), and takes the place of what
 [sql-incremental-design.md](sql-incremental-design.md) left open for SQL's views.
@@ -635,3 +635,127 @@ before the commit. A failure's statements are written to `MEMORIA_TEST_KEEP`.
 - **The fill is dearer**, 4,200 to 4,900 instructions a row of the table: the table's rows go in with their RIDs and all the columns that the query reads, and each text becomes a
   symbol, of the rows that the condition then leaves out too.
 - On an OLTP store a step costs 3 to 8 % more.
+
+## 14. V-d in detail
+
+**What it gives.** Incremental SQL views with GROUP BY, aggregates, HAVING, DISTINCT, UNION, INTERSECT, EXCEPT, outer joins, and subqueries: EXISTS, IN, scalar ones, LATERAL. All of it over
+what V-c has, in any nesting.
+
+Two things are added, one to the circuit and one to the normal form. The rest is rewriting.
+
+### Groups from outside
+
+The circuit's own aggregates are Datalog's: one value of one kind, asked for by a rule group by group, over rows it finds by an index. SQL's need several values at once, of types that the circuit
+does not know, for all the groups there are.
+
+**`Circuit::add_grouping(of, grouping)`** makes a relation of another's rows by groups. The first columns of a row are its group. The keeper gives two functions:
+
+- `parts(row)` says what a row adds to its group: numbers of times for pairs of words, and words of which the least or the greatest counts;
+- `rows(group, parts, extremes)` says what rows the group has then. Mostly it is one; none is no group; INTERSECT ALL has several.
+
+The rows of `of` are kept nowhere. The circuit keeps for each group the sums of the parts, a sorted table; a part whose sum is 0 is gone. A change of a row is a change of a few sums, and only the groups that
+it touches are asked for their rows again. So **a sum over 100 M rows in 1,000 groups keeps 1,000 groups**, and what a step costs has nothing to do with a group's size where the parts are few.
+
+| SQL's aggregate | its parts | a touched group costs |
+|---|---|---|
+| `count`, `sum`, `avg` of integers, `bool_and`, `bool_or` | counts and digits of the sum | a constant |
+| `sum`, `avg` of `numeric` | decimal digits by place, how often each scale is there | by the digits |
+| `sum`, `avg` of floats | binary digits, as Datalog's: the exact sum, rounded once | by the exponents that differ |
+| `min`, `max` of integers, floats, dates, times | the values, sorted; only the end is read | a search |
+| `min`, `max` of other types | the values and how often they are there | by the group's different values |
+| all others, and those with ORDER BY in the call | the rows of their arguments | by the group's rows: the row engine computes them again |
+| `count(DISTINCT x)`, `sum(DISTINCT x)`, `avg(DISTINCT x)` | a grouping by the keys and `x` first, then one over that | a constant |
+
+**Where it differs from the query computed at once**, and is said in the documentation:
+- A sum of floats is the exact sum rounded, not what adding in the table's order gives: the last digit may differ.
+- Of values that are equal and look different (`1.0` and `1.00`) a group shows the least by its bytes, not the first met.
+- An aggregate that depends on the order, `string_agg(x, ',')` without ORDER BY, takes the values in the order of their bytes. PostgreSQL promises none.
+
+**Keys.** A key whose cells say equality is its own cells and the bits of a mask: NULLs are one group. Any other (`numeric`, floats, `interval`, `char(n)`, `jsonb`, a nondeterministic collation) is grouped by
+its canonical key, a symbol, and its value is one of the group's.
+
+**A query without GROUP BY** has a row though there is nothing. Its grouping gets a row more that has no value and only says that the group is there.
+
+### DISTINCT and the set operations
+
+- DISTINCT is a grouping by all columns, UNION the same over UNION ALL.
+- INTERSECT and EXCEPT are one grouping over both sides' rows, by all columns, with a part for each side. A group has a row if both sides have it, or only the left; the ALL forms have as many
+  as the least of the two counts, or the difference, and number them.
+
+### Matches
+
+**A relation of matches** has the identities of a branch's inputs, for which another branch gave something. A branch may ask for its rows' identities to be there, or not to be.
+
+- `L LEFT JOIN R ON c`: matches are L's identities from `L, R, c`. The result is two branches: `L, R, c`, and L without a match, R's columns NULL. RIGHT and FULL are the same from the other side.
+- `WHERE EXISTS (SELECT .. FROM s WHERE c)`: matches are the identities of the outer row from `outer, s, c`; the branch asks for one. NOT EXISTS asks for none. So the correlation may be any condition, and the
+  circuit's planner orders it as a join.
+- `x IN (SELECT y ..)` is EXISTS with `y = x`. `NOT IN` is that none is equal, there is no NULL among the `y`, and `x` is not NULL or there are no `y`. Where columns are NOT NULL the last two take nothing.
+- **In an expression**, `a > 5 OR EXISTS (..)`, the branch becomes two: one with a match, where it is `true`, and one without. With several subqueries they multiply, up to 64 branches; past that the query is refused.
+
+### Subqueries that have a value
+
+A scalar subquery, a LATERAL one with a GROUP BY, or an EXISTS over one, has to be computed for each value of what it takes from the outer row. **What is asked** is a relation of these values, a set, made from the
+outer branch. The subquery's rules join it, its groupings have its columns as keys, and the outer row finds the result by them. This is the DBSP way of a nested query, and Datalog's magic sets.
+
+- `(SELECT count(*) FROM o WHERE o.c = c.id)`: groups are the asked values, so a customer without orders has 0.
+- `(SELECT name FROM c WHERE c.id = o.c)`: a grouping by the asked values that gives the value, NULL if there is none, and the statement's error if there are two.
+- `ARRAY(SELECT ..)` is `array_agg` so.
+- A subquery that takes nothing from outside is computed once, as a group without keys.
+
+### Still refused
+
+LIMIT, window functions, set-returning functions, WITH RECURSIVE, user functions, `x < ANY (SELECT ..)` with a subquery in an operand, and what section 13 refuses for its values.
+
+### Datalog's types
+
+`.table` and `.decl` take the other types of SQL, see "Datalog's other types" below.
+
+### Tests
+
+V2 at random with all the forms above added to V-c's generator; groups that come, go and come again; a group of a million rows whose step costs what one of ten does (counted in instructions);
+`why` of a row of a grouping says which group it is. The circuit's own tests: random groupings against a model, with steps taken back.
+
+### As built
+
+| | Where |
+|---|---|
+| groups from outside in the circuit, `why` of their rows | `circuit/lib/circuit.cpp`, `memoria/circuit/outside.hpp` |
+| exact sums of floats, shared with Datalog's `sum` | `memoria/circuit/exact.hpp` |
+| L4 to parts: rows, sets, differences, matches, groups; what is asked of a subquery | `lib/views/parts.cpp` |
+| what a group's rows add and what the group shows, for each aggregate | `lib/views/totals.cpp` |
+| parts to rules: masks of NULLs, identities, matches as literals | `lib/views/rules.cpp` |
+| relations of groups as they come, idle and go with the views | `lib/views/keeper.cpp` |
+
+**What differs from the above:**
+
+- **Columns that nobody reads have no cells.** An outer join or a subquery put into a part carried all of its table's columns, so a `DROP COLUMN` of one that the query does not name broke the view. They are now
+  cut once the whole query is known.
+- **A table is one relation for a query**, with the columns that any of its places read, though it is read in several.
+- **`avg` of floats does not overflow.** PostgreSQL's keeps a sum of squares beside the sum, which is out of range from values of 1e154 on, and the row engine here does as it does. The groups keep the exact sum only.
+- **NULL and -0.** The sum of nothing but `-0` is `-0`, and their mean is `0`, as the row engine says.
+- **Also refused:** `DISTINCT ON`, and a condition or an expression whose subqueries make more than 64 cases. The place of an error in HAVING is told now, as elsewhere.
+
+**Found on the way, and mended:**
+- The row engine kept a correlated subquery's results by equal arguments, and showed for `1.00` what was computed for `1.0`: `(SELECT t.n)` gave another scale than `t.n`. A result is now kept for each look.
+- The circuit took a rule whose head or atom had a wrong number of arguments, and wrote rows of a wrong width. It refuses such a rule.
+
+**Tests.** V-c's generator has all the forms: set operations, groups with FILTER, DISTINCT and HAVING, outer joins, LATERAL, subqueries of all kinds, correlated ones too. 256 seeds of 60 statements were run
+before the commit, over the kinds of store by turns, without a difference; the 498 before them had found what is mended above. The circuit has random groupings against a model with steps taken back, and a test that a step in a group of many rows costs what one
+in a group of few does.
+
+**What it costs**, by `benchmarks/views_bench` (a memory store, 100,000 orders of 10,000 customers), in instructions:
+
+| View | computed in a query | filled at CREATE | a step | without | bulk | without | bytes a row of the table |
+|---|---|---|---|---|---|---|---|
+| `count`, Datalog | 2,685 M | 500 M | 739 K | 385 K | 612 M | 163 M | 861 |
+| `sql-count`: `count(*)`, `sum` by customer | 243 M | 542 M | 579 K | 385 K | 495 M | 163 M | 933 |
+| `sql-whole`: `count(*)`, `sum`, `max` of all | 145 M | 417 M | 432 K | 385 K | 201 M | 163 M | 949 |
+| `sql-left`: a LEFT JOIN | 385 M | 610 M | 827 K | 384 K | 223 M | 163 M | 1,297 |
+| `absent`, Datalog | 235 M | 138 M | 364 K | 385 K | 166 M | 163 M | 155 |
+| `sql-absent`: NOT EXISTS | 67,327 M | 253 M | 404 K | 385 K | 194 M | 163 M | 507 |
+| `sql-each`: a correlated `count(*)` | 1,130,803 M | 676 M | 593 K | 385 K | 476 M | 163 M | 1,196 |
+
+- **A group's size does not matter.** The view adds to a step of `sql-whole` 82 K instructions with 10,000 rows in its one group, 47 K with 100,000 and 105 K with 1,000,000.
+- **A correlated subquery is computed at once here.** The row engine runs it for each row of the outer query, over the whole table where there is no index, so REFRESH of `sql-each` takes 1,600 times what the
+  incremental view's fill does. That is the row engine's to mend.
+- SQL's `count` costs a step less than Datalog's: the grouping needs no index of the rows and no relation of what is asked.

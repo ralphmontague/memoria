@@ -85,6 +85,15 @@ struct Base {
     std::optional<size_t> rid, oid;              // its cells for the RID, and the partition's
 };
 
+// A grouping of the circuit: what its rows are made from, and they.
+struct Groups {
+    std::vector<Kind> from, values;
+    std::vector<uint8_t> extremes;
+    size_t group{};
+    size_t of{}, relation{};
+    bool like(const Groups& g) const noexcept { return from == g.from && values == g.values && extremes == g.extremes && group == g.group; }
+};
+
 struct Loaded {
     Wanted is;
     size_t output{};                             // the circuit's
@@ -93,6 +102,7 @@ struct Loaded {
     std::vector<std::string> bases;              // keys
     std::vector<uint64_t> programs;              // that it reads
     std::vector<std::pair<std::vector<Kind>, size_t>> own;      // the circuit's relations that are its own
+    std::vector<Groups> groups;                  // and those of groupings
     std::optional<RowIds> ids;                   // of an incremental view: where its rows are
     bool fresh{true};                            // its table was not looked at yet
 
@@ -381,6 +391,7 @@ public:
                 b = bases_.erase(b);
             }
             idle_.append_range(std::exchange(leaving_, {}));
+            idle_groups_.append_range(std::exchange(leaving_groups_, {}));
             if (gone) {
                 index_uses();
             }
@@ -420,6 +431,7 @@ private:
     std::unordered_map<size_t, uint64_t> view_of_;                              // by its output
     std::unordered_map<uint64_t, std::vector<std::pair<Base*, size_t>>> uses_;  // by a table with rows: the bases, their leaves
     std::vector<std::pair<std::vector<Kind>, size_t>> idle_, leaving_;          // relations of the circuit nobody uses, now or after the commit
+    std::vector<Groups> idle_groups_, leaving_groups_;                          // groupings, likewise
     std::unordered_set<uint64_t> watched_;       // tables with rows that a view reads, and the incremental views' own
     struct Read {
         std::shared_ptr<const WritCtr> def;
@@ -473,6 +485,8 @@ private:
         uses_.clear();
         idle_.clear();
         leaving_.clear();
+        idle_groups_.clear();
+        leaving_groups_.clear();
         moved_.clear();
         moved_cells_.clear();
         relocated_.clear();
@@ -886,6 +900,7 @@ private:
                 }
                 view_of_.erase(p.output);
                 leaving_.append_range(std::move(p.own));
+                leaving_groups_.append_range(std::move(p.groups));
                 programs_.erase(oid);
             }
             for (const auto& [oid, w]: shape_.wanted) {
@@ -1193,6 +1208,22 @@ private:
         p.own.emplace_back(kinds, id);
         return id;
     }
+    // A grouping with these rows.
+    Expected<std::pair<size_t, size_t>> own(Loaded& p, const std::vector<Kind>& from, circuit::Grouping grouping)
+    {
+        Groups g{from, grouping.values, grouping.extremes, grouping.group, 0, 0};
+        if (const auto same = std::ranges::find_if(idle_groups_, [&](const Groups& x) { return x.like(g); }); same != idle_groups_.end()) {
+            g = std::move(*same);
+            idle_groups_.erase(same);
+            circuit_->set_grouping(g.relation, std::move(grouping));
+        }
+        else {
+            g.of = circuit_->add_relation({grouping.name + " rows", from});
+            g.relation = circuit_->add_grouping(g.of, std::move(grouping));
+        }
+        p.groups.push_back(g);
+        return std::pair(g.of, g.relation);
+    }
     static Unexpected wrong(const Wanted& w, const DatalogError& e)
     {
         return sql_error(e.code, std::format("incremental materialized view \"{}\": {}", w.name, e.what));   // CREATE said it with its place
@@ -1338,6 +1369,7 @@ private:
         LOGOS_TRY(const auto q, views::Query::read(st, *w.query, views::Query::Of{w.name, st.catalog().owner_of(oid)}));
         views::Host host{
             .relation = [&](std::string name, const std::vector<Kind>& kinds) { return own(p, name, kinds); },
+            .grouping = [&](const std::vector<Kind>& from, circuit::Grouping g) { return own(p, from, std::move(g)); },
             .rows = [&](uint64_t rid, std::span<const int> columns) -> Expected<RowsAt> {
                 if (!shape_.wanted.contains(rid)) {
                     return table_rows(st, rid, columns, p);

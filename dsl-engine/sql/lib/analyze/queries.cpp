@@ -21,8 +21,9 @@ namespace memoria::sql {
 
 namespace binder_impl {
 
-// Grouped: group expressions to their slots, aggregates after them.
-Expected<SExpr> regroup(const SExpr& e, const std::vector<SExpr>& groups, int ngroups, int gid)
+// Grouped: group expressions to their slots, aggregates after them. `at`: the nodes' places in the
+// statement, if they are kept (Binder::origin_pos); a node made of another is where that one is.
+Expected<SExpr> regroup(const SExpr& e, const std::vector<SExpr>& groups, int ngroups, int gid, std::unordered_map<const void*, uint32_t>* at)
 {
     if (!e) return e;
     if (e->get_kind() == BK::call && e->get_fn() == Fn::grouping) {
@@ -62,21 +63,27 @@ Expected<SExpr> regroup(const SExpr& e, const std::vector<SExpr>& groups, int ng
     auto c = clone(e);
     std::vector<SExpr> args = c->get_args();
     for (size_t i = 0; i < row_args(*c); i++) {
-        LOGOS_TRY(args[i], regroup(args[i], groups, ngroups, gid));
+        LOGOS_TRY(args[i], regroup(args[i], groups, ngroups, gid, at));
     }
     if (!args.empty()) c->set_args(std::move(args));
-    LOGOS_TRY(auto lhs, regroup(c->get_lhs(), groups, ngroups, gid));
+    LOGOS_TRY(auto lhs, regroup(c->get_lhs(), groups, ngroups, gid, at));
     c->set_lhs(std::move(lhs));
     if (!c->get_items().empty()) {
         std::vector<SExpr> items = c->get_items();
         for (auto& a: items) {
-            LOGOS_TRY(a, regroup(a, groups, ngroups, gid));
+            LOGOS_TRY(a, regroup(a, groups, ngroups, gid, at));
         }
         c->set_items(std::move(items));
     }
-    LOGOS_TRY(auto otherwise, regroup(c->get_else(), groups, ngroups, gid));
+    LOGOS_TRY(auto otherwise, regroup(c->get_else(), groups, ngroups, gid, at));
     c->set_else(std::move(otherwise));
     set_key(*c);
+    if (at) {
+        if (const auto of = at->find(node_id(e)); of != at->end()) {
+            const uint32_t place = of->second;
+            at->try_emplace(node_id(c), place);
+        }
+    }
     return c;
 }
 
@@ -584,34 +591,34 @@ Expected<RExpr> Binder::select(QueryRef q, Scope* parent, std::vector<SExpr>* co
             return std::move(err);
         };
         for (size_t i = 0; i < items.size(); i++) {
-            auto r = regroup(items[i], groups, na, gid);
+            auto r = regroup(items[i], groups, na, gid, origin_pos);
             if (!r) return Unexpected(placed(std::move(r.error()), i < item_ast.size() ? item_ast[i] : ExprRef()));
             items[i] = std::move(*r);
         }
         if (having) {
-            auto r = regroup(having, groups, na, gid);
+            auto r = regroup(having, groups, na, gid, origin_pos);
             if (!r) return Unexpected(placed(std::move(r.error()), q.having()));
             having = std::move(*r);
         }
         for (auto& k: keys) {
             if (k.e) {
-                LOGOS_TRY(k.e, regroup(k.e, groups, na, gid));
+                LOGOS_TRY(k.e, regroup(k.e, groups, na, gid, origin_pos));
             }
         }
         for (auto& d: don) {
-            LOGOS_TRY(d, regroup(d, groups, na, gid));
+            LOGOS_TRY(d, regroup(d, groups, na, gid, origin_pos));
         }
         for (auto& w: wins) {
             for (auto* v: {&w.args, &w.partition, &w.order}) {
                 for (auto& x: *v) {
-                    LOGOS_TRY(x, regroup(x, groups, na, gid));
+                    LOGOS_TRY(x, regroup(x, groups, na, gid, origin_pos));
                 }
             }
-            LOGOS_TRY(w.agg.arg, regroup(w.agg.arg, groups, na, gid));
+            LOGOS_TRY(w.agg.arg, regroup(w.agg.arg, groups, na, gid, origin_pos));
         }
         for (auto& c: srfs) {
             for (auto& x: c.args) {
-                LOGOS_TRY(x, regroup(x, groups, na, gid));
+                LOGOS_TRY(x, regroup(x, groups, na, gid, origin_pos));
             }
         }
         if (having) {

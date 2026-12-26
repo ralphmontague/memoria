@@ -47,6 +47,7 @@ public:
         cell,            // its cell, whatever a NULL's is
         cell_or_none,    // the same, of a NULL none
         key,             // Cells::key, of a NULL none
+        key_or_null,     // the same, a NULL's too
     };
 
     // `views`: how a view is called in an error's context.
@@ -84,6 +85,11 @@ public:
     };
 
     Cells& cells() noexcept { return cells_; }
+    // Of the statement that runs.
+    Ctx& context() noexcept { return *ctx_; }
+    TextPool& pool() noexcept { return pool_; }
+    // The error of an expression of these views.
+    Unexpected failed(const Error& e, const std::set<uint64_t>& views) const;
 
 private:
     struct Code {

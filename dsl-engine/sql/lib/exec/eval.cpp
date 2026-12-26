@@ -29,6 +29,7 @@
 #include <memoria/sql/enum.hpp>
 #include <memoria/sql/range.hpp>
 #include <memoria/sql/collation.hpp>
+#include <memoria/sql/dense_row.hpp>
 #include <memoria/sql/record.hpp>
 
 #include <memoria/sql/md5.hpp>
@@ -541,20 +542,43 @@ Value own(const Value& v, TextPool& pool)
 
 namespace {
 
+// Whether equal values of it look the same: not 1.0 and 1.00.
+bool one_look(const SqlType& t) noexcept
+{
+    switch (t.id) {
+        case TypeId::int2: case TypeId::int4: case TypeId::int8: case TypeId::oid: case TypeId::boolean: case TypeId::date: case TypeId::time:
+        case TypeId::timestamp: case TypeId::timestamptz: case TypeId::uuid: case TypeId::bytea: case TypeId::unknown:
+            return true;
+        case TypeId::text: case TypeId::varchar: return !collate_nondeterministic(t.coll);
+        default: return false;
+    }
+}
+
 Expected<SubResult*> sub_result(const BExpr& e, RowRef row, Ctx& ctx)
 {
     Row key;
-    key.reserve(e.args.size());
+    key.reserve(e.args.size() + 1);
     std::vector<SqlType> types;
+    bool plain = true;
     for (const auto& a: e.args) {
         LOGOS_TRY(auto v, eval(*a, row, ctx));
         key.push_back(v);
+        plain = plain && one_look(a->type);
+    }
+    // The subquery may show what it is given: one for each look.
+    std::vector<uint8_t> look;
+    if (!plain) {
+        for (const auto& a: e.args) types.push_back(a->type);
+        dense::encode(types, key, look);
+        types.clear();
+        key.push_back(Value::of_text(TypeId::bytea, {reinterpret_cast<const char*>(look.data()), look.size()}));
     }
     auto [cit, fresh_cache] = ctx.subs.try_emplace(&e);
     auto& cache = cit->second;
     auto key_types = [&]() {
         if (types.empty()) {
             for (const auto& a: e.args) types.push_back(a->type);
+            if (!plain) types.push_back(SqlType{TypeId::bytea});
         }
         return std::span<const SqlType>(types);
     };

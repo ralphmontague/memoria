@@ -62,9 +62,12 @@ struct Layout {
     std::vector<ee::Kind> kinds;                 // of all its cells
     size_t shown{};                              // the first cells: the columns' and their masks'
     std::vector<size_t> ids;                     // the cells that tell its rows apart: a RID, or all of a set's
+    size_t group{};                              // the first cells that say which group a row is
 
     // The relation's cells for columns of these types, their NULLs' after them. Nothing tells its rows apart yet.
     static Layout of(std::span<const SqlType> types, const std::vector<bool>& nullable);
+    // More columns, with masks of their own after them.
+    void add(std::span<const SqlType> types, const std::vector<bool>& nullable);
     // Of a set: a row is its columns.
     void is_set();
 };
@@ -76,9 +79,8 @@ public:
     Word word(const SqlType& t, const Value& v);
     // What a NULL's cell has. Its bit says that it is one: this is only to be met by few other values.
     Word null(ee::Kind k);
-    // A word for the values that are equal to this one as SQL has it: 1.0 and 1.00. Not of a text whose collation is
-    // nondeterministic.
-    Word key(const Value& v);
+    // A word for the values that are equal to this one as SQL has it, under the collation: 1.0 and 1.00. NULL has one of its own.
+    Word key(const Value& v, uint16_t coll);
     // Its string, if it has one, is good as long as the symbol is.
     Expected<Value> value(const SqlType& t, Word w) const;
 

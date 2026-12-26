@@ -12,18 +12,21 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// The rules that compute a view's SQL query (docs/sql-datalog-views-design.md, 13): one for each branch of each of its parts.
+// The rules that compute a view's SQL query (docs/sql-datalog-views-design.md, 13 and 14): one for each branch of each of its parts.
 
 #pragma once
 
 #include "parts.hpp"
 #include "scalars.hpp"
 
+#include <memoria/circuit/outside.hpp>
+
 #include <memoria/ee/ir.hpp>
 
 #include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace memoria::sql::views {
@@ -38,6 +41,8 @@ struct RowsAt {
 struct Host {
     // A new relation.
     std::function<Expected<size_t>(std::string name, const std::vector<ee::Kind>& kinds)> relation;
+    // A grouping: a new relation of cells of these kinds that rules fill, and the one of its groups' rows.
+    std::function<Expected<std::pair<size_t, size_t>>(const std::vector<ee::Kind>& from, circuit::Grouping grouping)> grouping;
     // The rows of a table or of another view, with these of its columns.
     std::function<Expected<RowsAt>(uint64_t rid, std::span<const int> columns)> rows;
     // A Datalog program's output over these relations.

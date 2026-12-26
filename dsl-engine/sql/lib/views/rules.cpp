@@ -14,6 +14,8 @@
 
 #include "rules.hpp"
 
+#include "totals.hpp"
+
 #include "../analyze/scalar_ops.hpp"
 
 #include <memoria/sql/collation.hpp>
@@ -24,6 +26,8 @@
 #include <format>
 #include <map>
 #include <optional>
+#include <set>
+#include <tuple>
 
 namespace memoria::sql::views {
 
@@ -85,6 +89,12 @@ ExprPtr no_minus(ExprPtr x)
     return x->kind == Kind::float_ ? functor("+", Kind::float_, {x, constant(Kind::float_, "0")}) : x;
 }
 
+// What a cell has that says nothing.
+ExprPtr filler(Kind kind)
+{
+    return constant(kind, kind == Kind::symbol ? "" : "0");
+}
+
 ExprPtr unnamed()
 {
     return node(ExprOp::unnamed, Kind::number);
@@ -129,7 +139,16 @@ public:
         std::vector<int> at;                     // a source's column among the layout's; -1: nobody reads it
     };
 
-    BranchRule(Query& q, const Branch& b, std::vector<Atom> atoms, Host& host): q_(q), b_(b), atoms_(std::move(atoms)), host_(host)
+    // Arguments of a head, or of what is given: the masks' bits, and all that is asked for them.
+    struct Masks {
+        std::map<size_t, std::vector<Scalars::Bit>> bits;
+        std::map<size_t, Word> always;
+        std::vector<ExprPtr> asked;
+    };
+
+    // `matches`: the branch's, by their places; none is one that has no rows ever.
+    BranchRule(Query& q, const Branch& b, std::vector<Atom> atoms, std::vector<std::optional<RowsAt>> matches, Host& host):
+        q_(q), b_(b), atoms_(std::move(atoms)), matches_(std::move(matches)), host_(host)
     {
         for (size_t a = 0; a < atoms_.size(); a++) {
             for (size_t c = 0; c < atoms_[a].at.size(); c++) {
@@ -168,15 +187,28 @@ public:
         }
     }
 
+    // Whether a condition says that the branch gives nothing.
+    bool never() const
+    {
+        return std::ranges::any_of(b_.conds, [&](const SExpr& c) { return never(c); });
+    }
+
     // The conditions of the branch taken in; the head comes after.
     Expected<void> body()
     {
         offsets();
+        for (size_t a = 0; a < b_.from.size(); a++) {
+            same_cells(a, b_.from[a]);
+        }
         std::vector<SExpr> rest;
         for (const auto& c: b_.conds) {
-            if (!equality(c)) {
+            const bool known = c->get_kind() == BK::constant && !c->get_val().null && c->get_val().b;
+            if (!known && !equality(c)) {
                 rest.push_back(c);
             }
+        }
+        for (size_t a = 0; a < b_.from.size(); a++) {
+            LOGOS_TRY_VOID(given(a, b_.from[a]));
         }
         LOGOS_TRY_VOID(order(rest));
         // Those of inputs that were made relations of their own are in their rules.
@@ -192,61 +224,101 @@ public:
     }
 
     // The cell of an output; its NULL's bit in `bits`.
-    Expected<ExprPtr> output(const SExpr& e, const Layout::Column& to)
+    Expected<ExprPtr> output(const SExpr& e, const Layout::Column& to, Masks& masks)
     {
         const Kind kind = cell_kind(to.type);
         const auto null_is = [&](Scalars::Bit b) {
             if (to.null) {
                 b.bit = to.null->bit;
-                bits_[to.null->cell].push_back(std::move(b));
+                masks.bits[to.null->cell].push_back(std::move(b));
             }
         };
         if (const auto s = plain(e)) {
             const auto& c = column(*s);
             if (c.null && !pinned(*s)) {
-                null_is({0, null_of(*s)});
+                null_is({0, null_of(*s, masks), 0, {}});
             }
             return cell(*s);
         }
         if (e->get_kind() == BK::constant) {
             const Value v = e->get_val();
             if (v.null && to.null) {
-                always_[to.null->cell] |= Word{1} << to.null->bit;
+                masks.always[to.null->cell] |= Word{1} << to.null->bit;
             }
             return word(kind, v.null ? host_.scalars.cells().null(kind) : host_.scalars.cells().word(e->get_type(), v));
         }
         std::vector<size_t> places;
-        LOGOS_TRY(auto x, scalar(Scalars::Gives::cell, e, &places));
+        LOGOS_TRY(auto x, scalar(Scalars::Gives::cell, e, &masks, &places));
         if (may_be_null(e)) {
             null_is({0, {}, size_t(x->value), std::move(places)});
         }
         return x;
     }
-    // A mask of the outputs.
-    ExprPtr mask(size_t cell)
+    // The key of an output that groups are by.
+    Expected<ExprPtr> key(const SExpr& e)
     {
-        const Word always = always_.contains(cell) ? always_.at(cell) : 0;
-        const auto bits = bits_.find(cell);
-        if (bits == bits_.end()) {
+        if (e->get_kind() == BK::constant) {
+            auto& cs = host_.scalars.cells();
+            return constant(Kind::symbol, std::string(cs.symbols().text(cs.key(e->get_val(), e->get_type().coll))));
+        }
+        return scalar(Scalars::Gives::key_or_null, e);
+    }
+    // A mask of the outputs.
+    ExprPtr mask(size_t cell, const Masks& masks)
+    {
+        const Word always = masks.always.contains(cell) ? masks.always.at(cell) : 0;
+        const auto bits = masks.bits.find(cell);
+        if (bits == masks.bits.end()) {
             return constant(Kind::unsigned_, std::to_string(always));
         }
         const size_t fn = host_.scalars.mask(bits->second, always);
-        return outside(fn, Kind::unsigned_, asked_);
+        return outside(fn, Kind::unsigned_, masks.asked);
     }
-    // The cells that tell its rows apart.
-    std::vector<ExprPtr> ids()
+    // The cells that tell the rows of these sources apart. One that has just a row for what the others have adds nothing.
+    std::vector<ExprPtr> ids(size_t first, size_t count)
     {
         std::vector<ExprPtr> r;
-        for (size_t a = 0; a < atoms_.size(); a++) {
+        for (size_t a = first; a < first + count; a++) {
+            const Source& s = b_.from[a];
+            const Part* const p = s.rid ? nullptr : &q_.parts[s.part];
+            if (p && p->kind == Part::groups && (s.group_of || (p->keys == 0 && s.given.size() == p->asked))) {
+                continue;
+            }
             for (const size_t c: atoms_[a].is.layout.ids) {
                 r.push_back(cell(a, c));
             }
         }
         return r;
     }
+    std::vector<ExprPtr> ids() { return ids(0, b_.from.size()); }
 
-    ee::Rule rule(size_t relation, std::vector<ExprPtr> head)
+    Expected<ee::Rule> rule(size_t relation, std::vector<ExprPtr> head)
     {
+        std::vector<ee::Literal> there, not_there;
+        for (size_t i = 0; i < b_.matches.size(); i++) {
+            const Match& m = b_.matches[i];
+            if (!matches_[i]) {
+                continue;
+            }
+            const Layout& l = matches_[i]->layout;
+            ee::Literal x;
+            x.kind = m.absent ? ee::LitKind::negation : ee::LitKind::atom;
+            x.atom.rel_id = int(matches_[i]->relation);
+            x.atom.first = forced_ && !m.absent;
+            x.atom.args.resize(l.kinds.size());
+            LOGOS_TRY(auto cells, cells_of(l, m.given));
+            for (auto& [c, e]: cells) {
+                x.atom.args[c] = std::move(e);
+            }
+            const auto is = ids(m.first, m.count);
+            for (size_t k = 0; k < is.size(); k++) {
+                x.atom.args[l.ids[k]] = is[k];
+            }
+            for (size_t c = 0; c < l.kinds.size(); c++) {
+                x.atom.args[c] = x.atom.args[c] ? x.atom.args[c] : filler(l.kinds[c]);
+            }
+            (m.absent ? not_there : there).push_back(std::move(x));
+        }
         ee::Rule r;
         r.head.rel_id = int(relation);
         r.head.args = std::move(head);
@@ -256,6 +328,7 @@ public:
         }
         std::ranges::move(tests_, std::back_inserter(r.body));
         std::ranges::move(lets_, std::back_inserter(r.body));
+        std::ranges::move(not_there, std::back_inserter(r.body));
         for (const size_t a: order_) {
             ee::Literal l;
             l.kind = ee::LitKind::atom;
@@ -269,6 +342,7 @@ public:
             }
             r.body.push_back(std::move(l));
         }
+        std::ranges::move(there, std::back_inserter(r.body));
         r.vars = int(names_.size());
         r.var_names = std::move(names_);
         return r;
@@ -305,6 +379,7 @@ private:
     Query& q_;
     const Branch& b_;
     std::vector<Atom> atoms_;
+    std::vector<std::optional<RowsAt>> matches_;
     Host& host_;
     std::vector<Slot> slots_;
     std::vector<size_t> offsets_;                // of the atoms' cells, among all
@@ -316,12 +391,9 @@ private:
     std::vector<size_t> order_;
     bool forced_{};
     std::vector<Link> links_;
+    std::map<size_t, std::vector<size_t>> after_;            // the atoms that what an atom is given is computed from
     std::map<size_t, std::vector<ExprPtr>> keys_;            // more cells of an atom
     std::vector<std::string> names_;             // the rule's variables
-    // Of the head: the masks' bits, and all the arguments that are asked for them.
-    std::map<size_t, std::vector<Scalars::Bit>> bits_;
-    std::map<size_t, Word> always_;
-    std::vector<ExprPtr> asked_;
 
     ExprPtr variable(Kind kind)
     {
@@ -370,10 +442,101 @@ private:
     }
 
     // The bit that says that the slot is NULL, its mask among the arguments asked for the masks.
-    NullBit null_of(int slot)
+    NullBit null_of(int slot, Masks& masks)
     {
         const NullBit n = *column(slot).null;
-        return {argument(asked_, cell(slots_[size_t(slot)].atom, n.cell)), n.bit};
+        return {argument(masks.asked, cell(slots_[size_t(slot)].atom, n.cell)), n.bit};
+    }
+
+    bool never(const SExpr& e) const
+    {
+        const auto is = [&](const SExpr& a) { return never(a); };
+        switch (e->get_kind()) {
+            case BK::constant: return e->get_val().null || !e->get_val().b;
+            case BK::is_null: return !e->get_negated() && e->get_args()[0]->get_type().id != TypeId::record && !may_be_null(e->get_args()[0]);
+            case BK::call:
+                return e->get_fn() == Fn::and_  ? std::ranges::any_of(e->get_args(), is)
+                       : e->get_fn() == Fn::or_ ? std::ranges::all_of(e->get_args(), is)
+                                                : false;
+            default: return false;
+        }
+    }
+
+    // What these are in the cells of a relation's first columns, and of the masks of those.
+    Expected<std::map<size_t, ExprPtr>> cells_of(const Layout& l, const std::vector<SExpr>& given)
+    {
+        Masks masks;
+        std::map<size_t, ExprPtr> r;
+        std::set<size_t> of;
+        for (size_t i = 0; i < given.size(); i++) {
+            const auto& c = l.columns[i];
+            LOGOS_TRY(r[c.cell], output(given[i], c, masks));
+            if (c.null) {
+                of.insert(c.null->cell);
+            }
+        }
+        for (const size_t c: of) {
+            r[c] = mask(c, masks);
+        }
+        return r;
+    }
+
+    // The source's cells that are other sources' cells, or constants.
+    void same_cells(size_t a, const Source& s)
+    {
+        if (s.group_of) {
+            for (size_t c = 0; c < atoms_[a].is.layout.group; c++) {
+                used_.insert({a, c});
+                used_.insert({*s.group_of, c});
+                up_[find(at(a, c))] = find(at(*s.group_of, c));
+            }
+        }
+        for (size_t i = 0; i < s.given.size(); i++) {
+            const SExpr& e = s.given[i];
+            const size_t c = atoms_[a].is.layout.columns[i].cell;
+            if (const auto of = plain(e)) {
+                used_.insert({a, c});
+                use(*of);
+                const size_t p = find(at(a, c)), q = find(at(*of));
+                if (p != q) {
+                    if (const auto pin = pins_.extract(p)) {
+                        pins_.emplace(q, pin.mapped());
+                    }
+                    up_[p] = q;
+                }
+            }
+            else if (e->get_kind() == BK::constant) {
+                auto& cs = host_.scalars.cells();
+                const Kind kind = atoms_[a].is.layout.kinds[c];
+                const Value v = e->get_val();
+                used_.insert({a, c});
+                pins_.emplace(find(at(a, c)), word(kind, v.null ? cs.null(kind) : cs.word(e->get_type(), v)));
+            }
+            else {
+                auto& after = after_[a];
+                after.append_range(atoms_of(e));
+            }
+        }
+    }
+    // The others: they are computed, and the source's rows are found by them.
+    Expected<void> given(size_t a, const Source& s)
+    {
+        LOGOS_TRY(const auto cells, cells_of(atoms_[a].is.layout, s.given));
+        for (const auto& [c, e]: cells) {
+            const size_t root = find(at(a, c));
+            if (e->op == ExprOp::constant) {
+                if (!vars_.contains(root)) {
+                    used_.insert({a, c});
+                    pins_.emplace(root, e);
+                    continue;
+                }
+            }
+            auto x = cell(a, c);
+            if (e->op != ExprOp::var || x->op != ExprOp::var || x->var != e->var) {
+                lets_.push_back(condition(functor("=", Kind::boolean, {std::move(x), e})));
+            }
+        }
+        return {};
     }
 
     static size_t argument(std::vector<ExprPtr>& all, const ExprPtr& e)
@@ -477,7 +640,8 @@ private:
         for (size_t a = 0; a < n; a++) {
             order_.push_back(a);
         }
-        if (links_.empty()) {
+        std::erase_if(after_, [](const auto& a) { return a.second.empty(); });
+        if (links_.empty() && after_.empty()) {
             return {};
         }
         std::vector<size_t> best;
@@ -499,7 +663,7 @@ private:
                 }
                 cost += next < n ? cheapest : 0;
             }
-            cost += constants(way[0]) ? 0 : 1;
+            cost += (constants(way[0]) ? 0 : 1) + (after_.contains(way[0]) ? LAST : 0);
             if (cost < least) {
                 least = cost;
                 best = std::move(way);
@@ -545,8 +709,12 @@ private:
     {
         return std::ranges::any_of(used_, [&](const auto& u) { return u.first == atom && pins_.contains(find(at(u.first, u.second))); });
     }
+    static constexpr size_t LAST = 1'000'000;    // the cost of an atom whose rows cannot be found yet by what it is given
     size_t cost_of(size_t atom, const std::vector<uint8_t>& done)
     {
+        if (const auto of = after_.find(atom); of != after_.end()) {
+            return std::ranges::all_of(of->second, [&](size_t a) { return done[a]; }) ? 0 : LAST;
+        }
         size_t best = constants(atom) ? 100 : 10'000;
         for (const auto& u: used_) {
             if (u.first == atom && std::ranges::any_of(used_, [&](const auto& o) { return done[o.first] && find(at(o.first, o.second)) == find(at(u.first, u.second)); })) {
@@ -591,7 +759,7 @@ private:
             return its;
         });
         b.conds = std::move(mine);
-        BranchRule inner(q_, b, {atoms_[a]}, host_);
+        BranchRule inner(q_, b, {atoms_[a]}, {}, host_);
         LOGOS_TRY_VOID(inner.body());
         std::vector<ExprPtr> head;
         for (size_t c = 0; c < from.kinds.size(); c++) {
@@ -604,7 +772,8 @@ private:
             kinds.push_back(Kind::symbol);
         }
         LOGOS_TRY(const size_t relation, host_.relation(std::format("{} by keys", host_.name), kinds));
-        LOGOS_TRY_VOID(host_.rule(inner.rule(relation, std::move(head))));
+        LOGOS_TRY(auto rule, inner.rule(relation, std::move(head)));
+        LOGOS_TRY_VOID(host_.rule(std::move(rule)));
         atoms_[a].is.relation = relation;        // its cells have their places there
         for (const auto& [l, side]: links) {
             LOGOS_TRY(auto x, scalar(Scalars::Gives::key, l->side[1 - side]));
@@ -617,7 +786,7 @@ private:
 
     // `e` as a call: of the cells that it reads, and the masks that say which of them are NULL. `places`: where these are among the
     // arguments asked for the masks.
-    Expected<ExprPtr> scalar(Scalars::Gives gives, const SExpr& e, std::vector<size_t>* places = nullptr)
+    Expected<ExprPtr> scalar(Scalars::Gives gives, const SExpr& e, Masks* masks = nullptr, std::vector<size_t>* places = nullptr)
     {
         std::vector<int> slots;
         slots_of(*e, slots);
@@ -645,10 +814,11 @@ private:
         LOGOS_TRY(const size_t fn, host_.scalars.function(gives, remap(e, map), std::move(row), q_.pool, host_.view));
         if (places) {
             for (const auto& x: args) {
-                places->push_back(argument(asked_, x));
+                places->push_back(argument(masks->asked, x));
             }
         }
-        const Kind kind = gives == Scalars::Gives::truth ? Kind::boolean : gives == Scalars::Gives::key ? Kind::symbol : cell_kind(e->get_type());
+        const Kind kind = gives == Scalars::Gives::truth ? Kind::boolean : gives == Scalars::Gives::key || gives == Scalars::Gives::key_or_null ? Kind::symbol
+                          : cell_kind(e->get_type());
         return outside(fn, kind, std::move(args));
     }
 
@@ -666,127 +836,278 @@ public:
 
     Expected<RowsAt> run()
     {
+        for (const Part& p: q_.parts) {
+            for (const auto* of: {&p.branches, &p.always}) {
+                for (const Branch& b: *of) {
+                    columns_of(b);
+                }
+            }
+        }
         for (size_t p = 0; p < q_.parts.size(); p++) {
-            LOGOS_TRY(auto made, q_.parts[p].is_program ? program(q_.parts[p]) : part(q_.parts[p], p));
+            LOGOS_TRY(auto made, q_.parts[p].kind == Part::program ? program(q_.parts[p]) : part(q_.parts[p], p));
             made_.push_back(std::move(made));
         }
-        return std::move(made_.back());
+        return std::move(*made_.back());
     }
 
 private:
     Query& q_;
     Host& host_;
-    std::vector<RowsAt> made_;
+    std::vector<std::optional<RowsAt>> made_;    // of the parts; none: it has no rows ever
+    std::map<uint64_t, std::set<int>> columns_;  // of each table and view, all that the query reads: it has one relation for them
+
+    struct Reads {
+        const Branch* is;
+        bool always;                             // it says only that a group is there
+        std::vector<BranchRule::Atom> atoms;
+        std::vector<std::optional<RowsAt>> matches;
+    };
 
     Expected<RowsAt> program(const Part& p)
     {
         std::vector<RowsAt> tables;
         for (const size_t t: p.tables) {
-            tables.push_back(made_[t]);
+            tables.push_back(*made_[t]);
         }
-        return host_.program(p.program, tables, p.types);
+        return host_.program(p.text, tables, p.types);
     }
 
-    // What the branch reads, only the columns that something asks for.
-    Expected<std::vector<BranchRule::Atom>> atoms(const Branch& b)
+    static std::vector<int> read_by(const Branch& b)
     {
         std::vector<int> slots;
-        for (const auto* es: {&b.conds, &b.outs}) {
-            for (const auto& e: *es) {
+        const auto all = [&](const std::vector<SExpr>& es) {
+            for (const auto& e: es) {
                 slots_of(*e, slots);
             }
+        };
+        all(b.conds);
+        all(b.outs);
+        for (const Source& s: b.from) {
+            all(s.given);
         }
-        std::vector<BranchRule::Atom> r;
-        size_t first = 0;
+        for (const Match& m: b.matches) {
+            all(m.given);
+        }
+        std::ranges::sort(slots);
+        slots.erase(std::ranges::unique(slots).begin(), slots.end());
+        return slots;
+    }
+    void columns_of(const Branch& b)
+    {
+        const auto slots = read_by(b);
+        int first = 0;
+        for (const Source& s: b.from) {
+            const int end = first + int(s.types.size());
+            if (s.rid) {
+                auto& to = columns_[s.rid];
+                for (const int x: slots) {
+                    if (x >= first && x < end) {
+                        to.insert(x - first);
+                    }
+                }
+            }
+            first = end;
+        }
+    }
+
+    // What the branch reads; none: that it gives nothing is known.
+    Expected<std::optional<Reads>> read(const Branch& b, bool always)
+    {
+        Reads r{&b, always, {}, {}};
+        const auto slots = read_by(b);
+        int first = 0;
         for (const Source& s: b.from) {
             BranchRule::Atom a;
             a.at.assign(s.types.size(), -1);
-            std::vector<int> columns;
-            for (size_t c = 0; c < s.types.size(); c++) {
-                if (std::ranges::contains(slots, int(first + c))) {
-                    a.at[c] = int(columns.size());
-                    columns.push_back(int(c));
+            if (s.rid) {
+                const auto& of = columns_.at(s.rid);
+                const std::vector<int> columns(of.begin(), of.end());
+                LOGOS_TRY(a.is, host_.rows(s.rid, columns));
+                for (size_t i = 0; i < columns.size(); i++) {
+                    a.at[size_t(columns[i])] = int(i);
                 }
             }
-            first += s.types.size();
-            if (s.rid) {
-                LOGOS_TRY(a.is, host_.rows(s.rid, columns));
+            else if (!made_[s.part]) {
+                return std::nullopt;
             }
             else {
-                a.is = made_[s.part];
+                a.is = *made_[s.part];
                 for (size_t c = 0; c < s.types.size(); c++) {
-                    a.at[c] = a.at[c] < 0 ? -1 : int(c);
+                    a.at[c] = c < s.given.size() || std::ranges::binary_search(slots, first + int(c)) ? int(c) : -1;
                 }
             }
-            r.push_back(std::move(a));
+            first += int(s.types.size());
+            r.atoms.push_back(std::move(a));
+        }
+        for (const Match& m: b.matches) {
+            r.matches.push_back(made_[m.part]);
+            if (!made_[m.part] && !m.absent) {
+                return std::nullopt;
+            }
+        }
+        if (BranchRule(q_, b, r.atoms, r.matches, host_).never()) {
+            return std::nullopt;
         }
         return r;
     }
 
-    Expected<RowsAt> part(const Part& p, size_t number)
+    Expected<std::optional<RowsAt>> part(const Part& p, size_t number)
     {
-        std::vector<std::vector<BranchRule::Atom>> reads;
-        for (const Branch& b: p.branches) {
-            LOGOS_TRY(auto a, atoms(b));
-            reads.push_back(std::move(a));
-        }
-        std::vector<bool> nullable(p.types.size());
-        for (size_t i = 0; i < p.branches.size() && !p.set; i++) {
-            const BranchRule b(q_, p.branches[i], reads[i], host_);
-            for (size_t c = 0; c < p.types.size(); c++) {
-                nullable[c] = nullable[c] || b.may_be_null(p.branches[i].outs[c]);
+        std::vector<Reads> reads;
+        for (const auto* of: {&p.branches, &p.always}) {
+            for (const Branch& b: *of) {
+                LOGOS_TRY(auto r, read(b, of == &p.always));
+                if (r) {
+                    reads.push_back(std::move(*r));
+                }
             }
         }
+        const bool last = number + 1 == q_.parts.size();
+        if (reads.empty() && !last && p.kind != Part::set) {
+            return std::nullopt;
+        }
+        const std::string name = last ? host_.name : std::format("{} {}", host_.name, number + 1);
+
+        // The types of all that the branches give, and whether it may be NULL.
         std::vector<SqlType> types = p.types;
+        if (p.kind == Part::groups) {
+            types.resize(p.asked + p.keys);
+            for (size_t c = types.size(); c < p.branches[0].outs.size(); c++) {
+                types.push_back(p.branches[0].outs[c]->get_type());
+            }
+        }
         for (auto& t: types) {
             t = t.id == TypeId::unknown ? SqlType{TypeId::text} : t;
         }
-        RowsAt made{0, Layout::of(types, nullable)};
+        std::vector<bool> nullable(types.size());
+        for (const Reads& r: reads) {
+            const BranchRule b(q_, *r.is, r.atoms, r.matches, host_);
+            for (size_t c = 0; c < r.is->outs.size() && p.kind != Part::set; c++) {
+                nullable[c] = nullable[c] || (!p.unread[c] && b.may_be_null(r.is->outs[c]));
+            }
+        }
+
+        // Its cells: what is asked for, and what groups are by, have masks of their own. Its columns are the branches' outputs; those
+        // unread have no cells.
+        RowsAt made;
         Layout& l = made.layout;
-        const bool one = p.branches.size() == 1;
+        std::vector<Layout::Column> columns(types.size());
+        std::vector<size_t> wanted;
+        std::vector<std::pair<size_t, size_t>> keyed;            // cells for keys, and whose
+        const auto add = [&](std::vector<size_t> outs) {
+            std::erase_if(outs, [&](size_t o) { return o < p.unread.size() && p.unread[o]; });
+            std::vector<SqlType> of;
+            std::vector<bool> null;
+            for (const size_t o: outs) {
+                of.push_back(types[o]);
+                null.push_back(nullable[o]);
+            }
+            const size_t first = l.columns.size();
+            l.add(of, null);
+            for (size_t i = 0; i < outs.size(); i++) {
+                columns[outs[i]] = l.columns[first + i];
+            }
+            wanted.append_range(outs);
+        };
+        const auto range = [](size_t from, size_t to) {
+            std::vector<size_t> r;
+            for (; from < to; from++) {
+                r.push_back(from);
+            }
+            return r;
+        };
+        add(range(0, p.asked));
+        std::vector<size_t> own, others;
+        if (p.kind == Part::groups) {
+            for (size_t c = p.asked; c < p.asked + p.keys; c++) {
+                (equal_as_cells(types[c], types[c], types[c].coll) ? own : others).push_back(c);
+            }
+            add(own);
+            for (const size_t c: others) {
+                keyed.emplace_back(l.kinds.size(), c);
+                l.kinds.push_back(Kind::symbol);
+            }
+            l.group = l.kinds.size();
+            add(others);
+        }
+        add(range(p.asked + p.keys, types.size()));
+        l.columns = std::move(columns);
+        std::set<size_t> masks;
+        for (const auto& c: l.columns) {
+            if (c.null) {
+                masks.insert(c.null->cell);
+            }
+        }
+
+        // Whether equal rows are to be told apart, or are one.
+        const bool grouped = p.kind == Part::groups && (!p.totals.empty() || p.sides || !p.always.empty());
+        const bool bag = p.kind == Part::rows || grouped, one = reads.size() == 1;
         // The cells that tell rows apart, by their kinds: those of a branch that has fewer are filled up.
         std::map<Kind, size_t> most;
         std::vector<std::vector<ExprPtr>> heads;
         std::vector<std::vector<ExprPtr>> ids;
         std::vector<BranchRule> rules;
-        rules.reserve(p.branches.size());
-        for (size_t i = 0; i < p.branches.size(); i++) {
-            BranchRule& r = rules.emplace_back(q_, p.branches[i], std::move(reads[i]), host_);
+        rules.reserve(reads.size());
+        const size_t shown = l.kinds.size();
+        for (Reads& read: reads) {
+            BranchRule& r = rules.emplace_back(q_, *read.is, std::move(read.atoms), std::move(read.matches), host_);
+            const auto& outs = read.is->outs;
             LOGOS_TRY_VOID(r.body());
-            std::vector<ExprPtr> head(l.shown);
-            for (size_t c = 0; c < l.columns.size(); c++) {
-                LOGOS_TRY(auto x, r.output(p.branches[i].outs[c], l.columns[c]));
-                head[l.columns[c].cell] = p.set ? no_minus(std::move(x)) : std::move(x);
+            std::vector<ExprPtr> head(shown);
+            BranchRule::Masks bits;
+            for (const size_t out: wanted) {
+                if (out < outs.size()) {
+                    LOGOS_TRY(auto x, r.output(outs[out], l.columns[out], bits));
+                    head[l.columns[out].cell] = p.kind == Part::set ? no_minus(std::move(x)) : std::move(x);
+                }
             }
-            for (size_t c = 0; c < l.shown; c++) {
-                head[c] = head[c] ? head[c] : r.mask(c);
+            for (const auto& [cell, out]: keyed) {
+                if (out < outs.size()) {
+                    LOGOS_TRY(head[cell], r.key(outs[out]));
+                }
             }
-            std::vector<ExprPtr> own;
-            if (!p.set) {
+            for (size_t c = 0; c < head.size(); c++) {
+                head[c] = head[c] ? head[c] : masks.contains(c) ? r.mask(c, bits) : filler(l.kinds[c]);
+            }
+            std::vector<ExprPtr> of;
+            if (p.kind == Part::matches) {
+                of = r.ids(p.first, p.count);
+                if (&read == &reads[0]) {
+                    for (const auto& x: of) {
+                        l.ids.push_back(l.kinds.size());
+                        l.kinds.push_back(x->kind);
+                    }
+                }
+                head.append_range(std::exchange(of, {}));
+            }
+            else if (bag && !read.always) {
                 for (auto& x: r.ids()) {
                     if (x->op == ExprOp::constant) {
                         continue;
                     }
                     const auto is_it = [&](const ExprPtr& h) { return h->op == ExprOp::var && h->var == x->var; };
-                    if (const auto shown = std::ranges::find_if(head, is_it); one && shown != head.end()) {
-                        if (!std::ranges::contains(l.ids, size_t(shown - head.begin()))) {
-                            l.ids.push_back(size_t(shown - head.begin()));
+                    if (const auto there = std::ranges::find_if(head, is_it); one && there != head.end()) {
+                        if (!std::ranges::contains(l.ids, size_t(there - head.begin()))) {
+                            l.ids.push_back(size_t(there - head.begin()));
                         }
                     }
-                    else if (std::ranges::none_of(own, is_it)) {
-                        own.push_back(std::move(x));
+                    else if (std::ranges::none_of(of, is_it)) {
+                        of.push_back(std::move(x));
                     }
                 }
             }
             std::map<Kind, size_t> n;
-            for (const auto& x: own) {
+            for (const auto& x: of) {
                 n[x->kind]++;
             }
             for (const auto& [k, count]: n) {
                 most[k] = std::max(most[k], count);
             }
             heads.push_back(std::move(head));
-            ids.push_back(std::move(own));
+            ids.push_back(std::move(of));
+        }
+        if (!bag && p.kind != Part::matches) {
+            l.is_set();
         }
         for (const auto& [k, n]: most) {
             for (size_t i = 0; i < n; i++) {
@@ -794,36 +1115,122 @@ private:
                 l.kinds.push_back(k);
             }
         }
-        const bool numbered = !one && !p.set;
+        const bool numbered = !one && bag;
         if (numbered) {
             l.ids.push_back(l.kinds.size());
             l.kinds.push_back(Kind::number);
         }
-        if (p.set) {
-            l.is_set();
+        std::optional<size_t> always;
+        if (!p.always.empty()) {
+            always = l.kinds.size();
+            l.kinds.push_back(Kind::unsigned_);
         }
-        LOGOS_TRY(made.relation, host_.relation(number + 1 == q_.parts.size() ? host_.name : std::format("{} {}", host_.name, number + 1), l.kinds));
+        const bool empty = l.kinds.empty();
+        if (empty) {
+            l.kinds.push_back(Kind::number);     // a relation has a column
+        }
+        std::optional<RowsAt> of_groups;
+        if (grouped || !keyed.empty()) {
+            LOGOS_TRY(of_groups, groups(p, name, made, own, others, nullable, always));
+        }
+        else {
+            LOGOS_TRY(made.relation, host_.relation(name, l.kinds));
+        }
         for (size_t i = 0; i < rules.size(); i++) {
             auto& head = heads[i];
             for (const auto& [k, n]: most) {
                 size_t have = 0;
                 for (auto& x: ids[i]) {
-                    if (x->kind == k) {
-                        head.push_back(std::move(x));
-                        x = unnamed();
-                        x->kind = Kind::boolean;                 // of no cell
+                    if (x && x->kind == k) {
+                        head.push_back(std::exchange(x, nullptr));
                         have++;
                     }
                 }
                 for (; have < n; have++) {
-                    head.push_back(constant(k, k == Kind::symbol ? "" : "0"));
+                    head.push_back(filler(k));
                 }
             }
             if (numbered) {
                 head.push_back(constant(Kind::number, std::to_string(i)));
             }
-            LOGOS_TRY_VOID(host_.rule(rules[i].rule(made.relation, std::move(head))));
+            if (always) {
+                head.push_back(constant(Kind::unsigned_, reads[i].always ? "1" : "0"));
+            }
+            if (empty) {
+                head.push_back(filler(Kind::number));
+            }
+            LOGOS_TRY(auto rule, rules[i].rule(made.relation, std::move(head)));
+            LOGOS_TRY_VOID(host_.rule(std::move(rule)));
         }
+        return of_groups ? std::move(*of_groups) : std::move(made);
+    }
+
+    // The relation of the groups of these rows, which gets its own. `own`: the keys that cells are, `others` those that a value stands for.
+    Expected<RowsAt> groups(const Part& p, const std::string& name, RowsAt& from, const std::vector<size_t>& own,
+                                           const std::vector<size_t>& others, const std::vector<bool>& nullable, std::optional<size_t> always)
+    {
+        const Layout& f = from.layout;
+        RowsAt made;
+        Layout& l = made.layout;
+        GroupCells cells;
+        cells.group = l.group = f.group;
+        l.kinds.assign(f.kinds.begin(), f.kinds.begin() + ptrdiff_t(f.group));
+        for (size_t c = 0; c < f.group; c++) {
+            l.ids.push_back(c);
+        }
+        std::vector<SqlType> types;
+        std::vector<bool> null;
+        for (const size_t c: others) {
+            types.push_back(f.columns[c].type);
+            null.push_back(nullable[c]);
+        }
+        for (const Total& t: p.totals) {
+            if (t.unread) {
+                continue;
+            }
+            const SAgg& a = t.is;
+            const bool counts = t.native && (a.fn == AggFn::count || a.fn == AggFn::count_star);
+            const bool never = t.kind == Total::aggregate && t.native
+                               && (counts || (!always && !nullable[p.asked + p.keys + size_t(a.arg->get_index())]));
+            types.push_back(t.type);
+            null.push_back(!never);
+        }
+        Layout values;
+        std::swap(values.kinds, l.kinds);
+        values.add(types, null);
+        std::swap(values.kinds, l.kinds);
+        l.shown = l.kinds.size();
+        l.columns.resize(p.types.size());
+        for (size_t i = 0; i < p.asked; i++) {
+            l.columns[i] = f.columns[i];
+        }
+        for (const size_t c: own) {
+            l.columns[c] = f.columns[c];
+        }
+        size_t next = 0;
+        for (const size_t c: others) {
+            l.columns[c] = values.columns[next++];
+            cells.shown.push_back({f.columns[c], l.columns[c]});
+        }
+        for (size_t i = 0; i < p.totals.size(); i++) {
+            Layout::Column& to = l.columns[p.asked + p.keys + i];
+            to = p.totals[i].unread ? to : values.columns[next++];
+            cells.totals.push_back(to);
+        }
+        cells.columns.assign(f.columns.begin() + ptrdiff_t(p.asked + p.keys), f.columns.end());
+        cells.always = always;
+        if (p.sides && p.sides->second) {
+            cells.copy = l.kinds.size();
+            l.ids.push_back(l.kinds.size());
+            l.kinds.push_back(Kind::number);
+        }
+        if (l.kinds.empty()) {
+            l.kinds.push_back(Kind::number);
+        }
+        cells.out = l.kinds;
+        LOGOS_TRY(auto g, grouping(name, p, std::move(cells), q_, host_.scalars, host_.view));
+        LOGOS_TRY(const auto relations, host_.grouping(f.kinds, std::move(g)));
+        std::tie(from.relation, made.relation) = relations;
         return made;
     }
 };

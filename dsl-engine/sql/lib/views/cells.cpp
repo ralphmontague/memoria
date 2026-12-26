@@ -72,9 +72,16 @@ bool same_cell(const SqlType& from, const SqlType& to) noexcept
 Layout Layout::of(std::span<const SqlType> types, const std::vector<bool>& nullable)
 {
     Layout l;
+    l.add(types, nullable);
+    return l;
+}
+
+void Layout::add(std::span<const SqlType> types, const std::vector<bool>& nullable)
+{
+    const size_t first = columns.size();
     for (const SqlType& t: types) {
-        l.columns.push_back({t, l.columns.size(), {}});
-        l.kinds.push_back(cell_kind(t));
+        columns.push_back({t, kinds.size(), {}});
+        kinds.push_back(cell_kind(t));
     }
     size_t nulls = 0;
     for (size_t i = 0; i < types.size(); i++) {
@@ -82,12 +89,11 @@ Layout Layout::of(std::span<const SqlType> types, const std::vector<bool>& nulla
             continue;
         }
         if (nulls % NULLS_A_CELL == 0) {
-            l.kinds.push_back(ee::Kind::unsigned_);
+            kinds.push_back(ee::Kind::unsigned_);
         }
-        l.columns[i].null = NullBit{l.kinds.size() - 1, uint8_t(nulls++ % NULLS_A_CELL)};
+        columns[first + i].null = NullBit{kinds.size() - 1, uint8_t(nulls++ % NULLS_A_CELL)};
     }
-    l.shown = l.kinds.size();
-    return l;
+    shown = kinds.size();
 }
 
 void Layout::is_set()
@@ -115,10 +121,20 @@ Word Cells::null(ee::Kind k)
     return k == ee::Kind::symbol ? symbols_.intern("\xff") : k == ee::Kind::float_ ? flow::word_of_real(-5e-324) : flow::word_of_int(INT64_MIN + 1);
 }
 
-Word Cells::key(const Value& v)
+Word Cells::key(const Value& v, uint16_t coll)
 {
     text_.clear();
-    dense::key_append(v, text_);
+    if (!v.null && (is_text(v.type) || v.type == TypeId::bpchar) && collate_nondeterministic(coll)) {
+        std::string_view s = v.s;
+        while (v.type == TypeId::bpchar && s.ends_with(' ')) {
+            s.remove_suffix(1);
+        }
+        text_ = 'c';
+        collate_sort_key(coll, s, text_);
+    }
+    else {
+        dense::key_append(v, text_);
+    }
     return symbols_.intern(text_);
 }
 

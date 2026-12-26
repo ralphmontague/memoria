@@ -129,6 +129,16 @@ void Scalars::forget(uint64_t view)
     }
 }
 
+Unexpected Scalars::failed(const Error& e, const std::set<uint64_t>& views) const
+{
+    std::string names;
+    for (const uint64_t view: views) {
+        names += std::format("{}\"{}\"", names.empty() ? "" : ", ", views_(view));
+    }
+    return sql_error_fields(sqlstate(e), sql_message(e), sql_detail(e), sql_hint(e),
+                            std::format("{} {}", views.size() > 1 ? "one of the incremental materialized views" : "incremental materialized view", names));
+}
+
 Expected<void> Scalars::run(Code& c, std::span<const Word> args)
 {
     if (c.round == round_ && std::ranges::equal(c.asked, args)) {
@@ -147,19 +157,13 @@ Expected<void> Scalars::run(Code& c, std::span<const Word> args)
     auto v = eval(*c.expr, c.values, *ctx_);
     if (!v) [[unlikely]] {
         pool_.release(mark);
-        const Error& e = v.error();
-        std::string names;
-        for (const uint64_t view: c.views) {
-            names += std::format("{}\"{}\"", names.empty() ? "" : ", ", views_(view));
-        }
-        return sql_error_fields(sqlstate(e), sql_message(e), sql_detail(e), sql_hint(e),
-                                std::format("{} {}", c.views.size() > 1 ? "one of the incremental materialized views" : "incremental materialized view", names));
+        return failed(v.error(), c.views);
     }
     c.null = v->null;
-    c.word = c.gives == Gives::truth ? Word(!v->null && v->b)
-             : v->null               ? cells_.null(c.gives == Gives::key ? ee::Kind::symbol : cell_kind(c.type))
-             : c.gives == Gives::key ? cells_.key(*v)
-                                     : cells_.word(c.type, *v);
+    c.word = c.gives == Gives::truth                                ? Word(!v->null && v->b)
+             : c.gives == Gives::key || c.gives == Gives::key_or_null ? cells_.key(*v, c.type.coll)
+             : v->null                                              ? cells_.null(cell_kind(c.type))
+                                                                    : cells_.word(c.type, *v);
     pool_.release(mark);
     c.asked.assign(args.begin(), args.end());
     c.round = round_;
@@ -170,7 +174,7 @@ Expected<bool> Scalars::call(Code& c, std::span<const Word> args, Word& out)
 {
     LOGOS_TRY_VOID(run(c, args));
     out = c.word;
-    return c.gives == Gives::truth ? c.word != 0 : c.gives == Gives::cell || !c.null;
+    return c.gives == Gives::truth ? c.word != 0 : c.gives == Gives::cell || c.gives == Gives::key_or_null || !c.null;
 }
 
 }

@@ -387,6 +387,8 @@ template <class P> struct UnitT {
 };
 
 using SAgg = AggSpecT<SExpr>;
+// Those of an aggregation (PK::aggregate).
+std::vector<SAgg> aggregates_of(const RExpr& r);
 using SWinBound = WinBoundT<SExpr>;
 using SWin = WinSpecT<SExpr>;
 using SSrf = SrfCallT<SExpr>;

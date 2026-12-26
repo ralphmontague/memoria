@@ -569,6 +569,34 @@ SList RExpr::get_exprs() const noexcept
     }
 }
 
+std::vector<SAgg> aggregates_of(const RExpr& r)
+{
+    std::vector<SAgg> out;
+    const auto as_ = as<l4ir::Reduce>(r).aggs();
+    BindDoc* const d = r.doc();
+    const auto bools = [](const auto& b) { return b ? std::vector<bool>(b->begin(), b->end()) : std::vector<bool>(); };
+    for (size_t i = 0; as_ && i < as_->size(); i++) {
+        const l4ir::Agg::Ref a = (*as_)[i];
+        SAgg s;
+        s.fn = AggFn(a.func());
+        s.type = l4::unpack(a.ty());
+        s.distinct = a.distinct().value_or(0);
+        s.arg = handle(d, a.arg());
+        s.arg2 = handle(d, a.arg2());
+        s.order = list_of(d, a.order());
+        s.desc = bools(a.desc());
+        s.nulls_first = bools(a.nulls_first());
+        s.filter = handle(d, a.filter());
+        s.json_flags = a.json_flags().value_or(0);
+        s.raw = handle(d, a.raw());
+        s.raw2 = handle(d, a.raw2());
+        s.witnesses = list_of(d, a.witnesses());
+        s.direct = list_of(d, a.direct());
+        out.push_back(std::move(s));
+    }
+    return out;
+}
+
 JoinKind RExpr::get_join() const noexcept
 {
     if (code_of<RK4>(n_) == RK4::Join) return JoinKind(as<l4ir::Join>(*this).kind());

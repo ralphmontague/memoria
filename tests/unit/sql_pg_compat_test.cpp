@@ -755,3 +755,14 @@ TEST_CASE("sql pg compat: CREATE SCHEMA's elements", "[sql][pgcompat][schema]")
     CHECK(s5 == "42P15");
     CHECK(has(m5, "CREATE specifies a schema (public) different from the one being created (se5)"));
 }
+
+TEST_CASE("sql pg compat: a correlated subquery shows the value it is given", "[sql][pgcompat]")
+{
+    // 1.0 and 1.00 are equal and look different: a result kept for one is not the other's.
+    auto db = open_db();
+    REQUIRE(db.exec("CREATE TABLE looks(id int, n numeric, f float8, c char(3))"));
+    REQUIRE(db.exec("INSERT INTO looks VALUES (1, 1.0, 0, 'a'), (2, 1.00, -0.0, 'a'), (3, 1, 0, 'b'), (4, 1.0, -0.0, 'a')"));
+    CHECK(all_rows(db, "SELECT id, (SELECT l.n), (SELECT l.f) FROM looks l ORDER BY id") ==
+          all_rows(db, "SELECT id, n, f FROM looks ORDER BY id"));
+    CHECK(one(db, "SELECT string_agg((SELECT l.n::text), ' ' ORDER BY id) FROM looks l") == "1.0 1.00 1 1.0");
+}

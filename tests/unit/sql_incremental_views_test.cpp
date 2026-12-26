@@ -532,7 +532,7 @@ TEST_CASE("incremental views: what is refused, and how it is said", "[sql][incre
     CHECK(rows(*db, "SELECT * FROM reach") == "1,2");
 }
 
-// ---- V-c: SQL's own queries
+// ---- V-c, V-d: SQL's own queries
 
 namespace {
 
@@ -545,7 +545,8 @@ struct Rel {
     std::vector<Out> columns;
 };
 
-// Queries of what V-c takes, over the relations there are.
+// Queries of what V-c and V-d take, over the relations there are. Where equal values may look different, 1.0 and 1.00, a group shows
+// one of them, not always the same: such keys are rounded.
 class Queries {
 public:
     Queries(Random& r, std::vector<Rel> rels): r_(r), rels_(std::move(rels)) {}
@@ -561,9 +562,13 @@ public:
         for (int i = 0; i < n; i++) {
             m.columns.push_back({std::format("c{}", i + 1), "iiitfm"[r_.upto(6)]});
         }
-        m.text = select(m.columns, depth);
+        m.text = select(m.columns, depth, false);
+        if (r_.upto(4) == 0) {
+            const auto op = r_.of<std::string>({"UNION", "INTERSECT", "INTERSECT ALL", "EXCEPT", "EXCEPT ALL"});
+            m.text = std::format("({}) {} ({})", select(m.columns, depth, true), op, select(m.columns, depth, true));
+        }
         while (r_.upto(4) == 0) {
-            m.text += " UNION ALL " + select(m.columns, depth);
+            m.text += " UNION ALL " + select(m.columns, depth, false);
         }
         return m;
     }
@@ -572,8 +577,14 @@ private:
     Random& r_;
     std::vector<Rel> rels_;
     std::vector<Out> in_;                        // the columns there are, with their relations' names
+    std::vector<Out> outer_;                     // and those of the query around
+    int serial_{};
+    int subqueries_{2};                          // that may still be made
 
-    std::string select(const std::vector<Out>& outs, int depth)
+    static std::string name_of(char type) { return type == 'i' ? "int" : type == 't' ? "text" : type == 'f' ? "float8" : "numeric"; }
+
+    // `keys`: the rows are compared with others.
+    std::string select(const std::vector<Out>& outs, int depth, bool keys)
     {
         const std::vector<Out> outer = std::exchange(in_, {});
         const int n = r_.upto(8) == 0 ? 0 : 1 + r_.upto(3);
@@ -582,9 +593,15 @@ private:
         bool commas = false;                     // a JOIN after one does not see what is before it
         for (int i = 0; i < n; i++) {
             Rel rel = r_.of(rels_);
-            const std::string as = std::format("x{}", i);
+            const std::string as = std::format("x{}", serial_++);
             std::string text = rel.name;
-            if (depth > 0 && r_.upto(5) == 0) {
+            const bool lateral = i > 0 && !commas && subqueries_ > 0 && r_.upto(8) == 0;
+            if (lateral) {
+                subqueries_--;
+                rel.columns = {{"c1", "itfm"[r_.upto(4)]}, {"c2", 'i'}};
+                text = "LATERAL (" + inner([&] { return select(rel.columns, 0, false); }) + ")";
+            }
+            else if (depth > 0 && r_.upto(5) == 0) {
                 const Made sub = query(depth - 1);
                 text = "(" + sub.text + ")";
                 rel.columns = sub.columns;
@@ -599,9 +616,12 @@ private:
                 from = std::format(" FROM {} AS {}", text, as);
                 continue;
             }
-            const std::string on = link(before, own);
+            std::string on = link(before, own);
             if (!commas && r_.upto(2)) {
-                from += std::format(" JOIN {} AS {} ON {}", text, as, on);
+                const auto kind = r_.of<std::string>({"JOIN", "JOIN", "LEFT JOIN", "LEFT JOIN", "RIGHT JOIN", "FULL JOIN"});
+                const bool plain = lateral && kind != "JOIN" && kind != "LEFT JOIN";
+                on += r_.upto(4) == 0 ? " AND " + cond(1) : "";
+                from += std::format(" {} {} AS {} ON {}", plain ? "JOIN" : kind, text, as, on);
             }
             else {
                 commas = true;
@@ -612,16 +632,167 @@ private:
         while (r_.upto(2)) {
             where.push_back(cond(2));
         }
-        std::string s = "SELECT ";
-        for (size_t i = 0; i < outs.size(); i++) {
-            s += std::format("{}{} AS {}", i ? ", " : "", typed(outs[i].type), outs[i].name);
+        std::string s = "SELECT ", end;
+        const int how = r_.upto(10);
+        if (how < 3 && n) {
+            // Groups: some of the columns are keys, the others are made of aggregates.
+            const bool whole = r_.upto(4) == 0;
+            std::string by;
+            for (size_t i = 0; i < outs.size(); i++) {
+                const bool key = !whole && r_.upto(2);
+                if (key) {
+                    by += std::format("{}{}", by.empty() ? "" : ", ", i + 1);
+                }
+                const auto x = key ? same_look(outs[i].type, expr(outs[i].type, 1)) : aggregate(outs[i].type);
+                s += std::format("{}{} AS {}", i ? ", " : "", key || !keys ? x : same_look(outs[i].type, x), outs[i].name);
+            }
+            end = by.empty() ? "" : " GROUP BY " + by;
+            if (r_.upto(4) == 0) {
+                const char type = "itfm"[r_.upto(4)];
+                end += std::format(" HAVING {} {} {}", aggregate(type), r_.of<std::string>({"<=", ">", "="}), aggregate(type));
+            }
+        }
+        else {
+            const bool distinct = how == 3;
+            s += distinct ? "DISTINCT " : "";
+            for (size_t i = 0; i < outs.size(); i++) {
+                const auto x = typed(outs[i].type);
+                s += std::format("{}{} AS {}", i ? ", " : "", distinct || keys ? same_look(outs[i].type, x) : x, outs[i].name);
+            }
         }
         s += from;
         for (size_t i = 0; i < where.size(); i++) {
             s += (i ? " AND " : " WHERE ") + where[i];
         }
         in_ = outer;
+        return s + end;
+    }
+
+    // Equal values look the same.
+    static std::string same_look(char type, const std::string& x)
+    {
+        return type == 'm' ? std::format("round(({})::numeric, 2)", x) : type == 'f' ? std::format("(({})::float8 + 0)", x) : std::format("({})::{}", x, name_of(type));
+    }
+
+    // A query in this one: it sees what this one has.
+    template <typename Fn>
+    std::string inner(Fn&& make)
+    {
+        const std::vector<Out> outer = outer_, in = in_;
+        outer_.append_range(in_);
+        const std::string s = make();
+        outer_ = outer;
+        in_ = in;
         return s;
+    }
+
+    std::string aggregate(char type)
+    {
+        // Of this query: one over the outer columns only would be of the outer.
+        const std::vector<Out> outer = std::exchange(outer_, {});
+        const int left = std::exchange(subqueries_, 0);
+        const char of = "iitfm"[r_.upto(5)];
+        const auto x = [&](char t) { return std::format("({})::{}", expr(t, 1), name_of(t)); };
+        const auto look = [&](char t) { return same_look(t, expr(t, 1)); };
+        const std::string filter = r_.upto(5) == 0 ? std::format(" FILTER (WHERE {})", cond(1)) : "";
+        std::string s;
+        switch (type) {
+            case 'i':
+                switch (r_.upto(8)) {
+                    case 0: case 1: s = "count(*)" + filter; break;
+                    case 2: s = std::format("count({}){}", x(of), filter); break;
+                    case 3: s = std::format("count(DISTINCT {}){}", look(of), filter); break;
+                    case 4: s = std::format("sum({}){}", x('i'), filter); break;
+                    case 5: s = std::format("sum(DISTINCT {}){}", x('i'), filter); break;
+                    case 6: s = std::format("{}({}){}", r_.upto(2) ? "min" : "max", x('i'), filter); break;
+                    default: s = std::format("cardinality(array_agg({}){})", x(of), filter); break;
+                }
+                break;
+            case 't':
+                switch (r_.upto(5)) {
+                    case 0: s = std::format("string_agg({0}, ',' ORDER BY {0}){1}", x('t'), filter); break;
+                    case 1: s = std::format("string_agg(DISTINCT {}, ','){}", x('t'), filter); break;
+                    case 2: s = std::format("CASE WHEN {}({}){} THEN 'y' ELSE 'n' END", r_.upto(2) ? "bool_or" : "bool_and", cond(0), filter); break;
+                    default: s = std::format("{}({}){}", r_.upto(2) ? "min" : "max", x('t'), filter); break;
+                }
+                break;
+            case 'f':
+                switch (r_.upto(4)) {
+                    case 0: s = std::format("avg({}){}", x('f'), filter); break;
+                    case 1: s = std::format("sum(DISTINCT {}){}", look('f'), filter); break;
+                    case 2: s = std::format("{}({}){}", r_.upto(2) ? "min" : "max", look('f'), filter); break;
+                    default: s = std::format("sum({}){}", x('f'), filter); break;
+                }
+                break;
+            default:
+                switch (r_.upto(6)) {
+                    case 0: s = std::format("avg({}){}", x('m'), filter); break;
+                    case 1: s = std::format("avg({}){}", x('i'), filter); break;
+                    case 2: s = std::format("avg(DISTINCT {}){}", look('m'), filter); break;
+                    case 3: s = std::format("{}({}){}", r_.upto(2) ? "min" : "max", look('m'), filter); break;
+                    case 4: s = std::format("round(var_samp({}){}, 3)", x('i'), filter); break;
+                    default: s = std::format("sum({}){}", x('m'), filter); break;
+                }
+        }
+        outer_ = outer;
+        subqueries_ = left;
+        return r_.upto(4) ? std::format("({})::{}", s, name_of(type)) : std::format("coalesce(({})::{}, {})", s, name_of(type), type == 't' ? "'-'" : "0");
+    }
+
+    // A subquery's FROM and WHERE, mostly with something of the outer's in it; its own columns are there after it.
+    std::string rows_of(std::vector<Out>& own)
+    {
+        const Rel rel = r_.of(rels_);
+        const std::string as = std::format("x{}", serial_++);
+        in_.clear();
+        for (const auto& c: rel.columns) {
+            in_.push_back({as + "." + c.name, c.type});
+        }
+        own = in_;
+        std::string s = std::format(" FROM {} AS {}", rel.name, as);
+        const bool correlated = !outer_.empty() && r_.upto(4);
+        if (correlated) {
+            s += " WHERE " + link(outer_, own);
+        }
+        if (r_.upto(3) == 0) {
+            s += (correlated ? " AND " : " WHERE ") + cond(1);
+        }
+        return s;
+    }
+    std::string subquery_value(char type)
+    {
+        subqueries_--;
+        return inner([&] {
+            std::vector<Out> own;
+            if (r_.upto(8) == 0) {
+                return std::format("(SELECT {})", expr(type, 1));
+            }
+            const auto from = rows_of(own);
+            if (type == 'i' && r_.upto(4) == 0) {
+                return std::format("cardinality(ARRAY(SELECT {}{}))", expr("itfm"[r_.upto(4)], 1), from);
+            }
+            return std::format("(SELECT {}{})", aggregate(type), from);
+        });
+    }
+    std::string subquery_test()
+    {
+        subqueries_--;
+        const char type = "iiitfm"[r_.upto(6)];
+        const std::string x = std::format("({})::{}", expr(type, 1), name_of(type)), y = std::format("({})::int", expr('i', 1));
+        return inner([&] {
+            std::vector<Out> own;
+            const auto from = rows_of(own);
+            const auto one = [&](char t) { return std::format("({})::{}", expr(t, 1), name_of(t)); };
+            switch (r_.upto(9)) {
+                case 0: case 1: return std::format("EXISTS (SELECT 1{})", from);
+                case 2: case 3: return std::format("NOT EXISTS (SELECT{})", from);
+                case 4: return std::format("{} IN (SELECT {}{})", x, one(type), from);
+                case 5: return std::format("{} NOT IN (SELECT {}{})", x, one(type), from);
+                case 6: return std::format("({}, {}) {} (SELECT {}, {}{})", x, y, r_.upto(2) ? "IN" : "NOT IN", one(type), one('i'), from);
+                case 7: return std::format("{} {} {} (SELECT {}{})", x, r_.of<std::string>({"<", ">=", "<>", "="}), r_.upto(2) ? "ANY" : "ALL", one(type), from);
+                default: return std::format("{} IN (SELECT {}{})", x, aggregate(type), from);
+            }
+        });
     }
 
     // An equality of the two sides' columns, or of what is made of them.
@@ -650,7 +821,7 @@ private:
         }
     }
 
-    std::string typed(char type) { return std::format("({})::{}", expr(type, 2), type == 'i' ? "int" : type == 't' ? "text" : type == 'f' ? "float8" : "numeric"); }
+    std::string typed(char type) { return std::format("({})::{}", expr(type, 2), name_of(type)); }
 
     std::string expr(char type, int depth)
     {
@@ -658,9 +829,15 @@ private:
         for (const auto& c: in_) {
             if (c.type == type) names.push_back(c.name);
         }
+        if (!outer_.empty() && r_.upto(4) == 0) {
+            for (const auto& c: outer_) {
+                if (c.type == type) names.push_back(c.name);
+            }
+        }
+        if (depth > 0 && subqueries_ > 0 && r_.upto(8) == 0) return subquery_value(type);
         if (!names.empty() && (depth == 0 || r_.upto(3))) return r_.of(names);
         if (depth == 0 || r_.upto(5) == 0) {
-            if (r_.upto(6) == 0) return "NULL";
+            if (r_.upto(6) == 0) return "NULL::" + name_of(type);
             switch (type) {
                 case 'i': return std::to_string(r_.upto(8));
                 case 't': return std::format("'n{}'", r_.upto(4));
@@ -692,6 +869,7 @@ private:
 
     std::string cond(int depth)
     {
+        if (depth > 0 && subqueries_ > 0 && r_.upto(5) == 0) return subquery_test();
         const char type = "iiitfm"[r_.upto(6)];
         const auto x = [&] { return expr(type, depth ? 1 : 0); };
         if (depth > 0 && r_.upto(4) == 0) {
@@ -864,6 +1042,7 @@ TEST_CASE("incremental views: random SQL queries under random changes", "[sql][i
                     if (!points.empty() && text.starts_with("TRUNCATE")) text = "DELETE FROM " + text.substr(9);
                 }
                 done.push_back(text.empty() ? "-- opened again" : text);
+                keep(std::format("{}_{}_now", name_of(kind), seed), done);       // for a crash
                 if (text.empty()) {
                     open();
                 }
@@ -901,6 +1080,7 @@ TEST_CASE("incremental views: random SQL queries under random changes", "[sql][i
                     with_rows += rows(*db, std::format("SELECT count(*) FROM {}", name)) != "0";
                 }
             }
+            if (const char* dir = std::getenv("MEMORIA_TEST_KEEP")) std::filesystem::remove(std::filesystem::path(dir) / std::format("{}_{}_now.sql", name_of(kind), seed));
         }
     }
     CHECK(made > 100);
@@ -1002,6 +1182,10 @@ TEST_CASE("incremental views: what of SQL is refused", "[sql][incremental-views]
     for (const Case& c: std::vector<Case>{
              {"SELECT a FROM t ORDER BY a LIMIT 3", "LIMIT or OFFSET", "3"},
              {"SELECT a FROM t UNION ALL (SELECT a FROM t OFFSET 1)", "LIMIT or OFFSET", "1"},
+             {"SELECT a, (SELECT max(b.a) FROM (SELECT a FROM t ORDER BY a LIMIT 3) b) FROM t", "LIMIT or OFFSET", "3"},
+             {"SELECT DISTINCT ON (a) a, n FROM t ORDER BY a, n", "DISTINCT ON", "a) a, n"},
+             {"SELECT a FROM t GROUP BY a HAVING random() < 0.5", "not of its arguments alone", "random() < 0"},
+             {"SELECT string_agg(at::text, ',') FROM t", "not of its arguments alone", ""},
              {"SELECT a, row_number() OVER (ORDER BY a) FROM t", "window functions", "row_number()"},
              {"SELECT a, generate_series(1, a) FROM t", "return sets of rows", "generate_ser"},
              {"SELECT a, g FROM t, generate_series(1, 3) g", "return sets of rows", "generate_ser"},
@@ -1024,6 +1208,11 @@ TEST_CASE("incremental views: what of SQL is refused", "[sql][incremental-views]
         CHECK((*c.at ? r.at.starts_with(c.at) : !r.at.empty()));
         CHECK(!r.hint.empty());
     }
+    // Each subquery in an expression makes two or three cases.
+    std::string many = "a = 0";
+    for (int i = 0; i < 7; i++) many += std::format(" OR EXISTS (SELECT 1 FROM t x WHERE x.a = t.a + {})", i);
+    CHECK(refused(*db, "CREATE MATERIALIZED VIEW v WITH (incremental = true) AS SELECT a FROM t WHERE " + many).message
+          == "an incremental materialized view cannot have so many subqueries in one expression");
     // In a view that is read: there is no place for it in the statement.
     auto r = refused(*db, "CREATE MATERIALIZED VIEW v WITH (incremental = true) AS SELECT a FROM top");
     CHECK(r.message.find("LIMIT") != std::string::npos);
@@ -1040,4 +1229,79 @@ TEST_CASE("incremental views: what of SQL is refused", "[sql][incremental-views]
     CHECK(rows(*db, "SELECT * FROM v") == "2");
     exec(*db, "INSERT INTO t VALUES (2)");
     CHECK(rows(*db, "SELECT * FROM v ORDER BY 1") == "2 3");
+}
+
+namespace {
+
+// The view, incremental and computed.
+void both(Database& db, const std::string& name, const std::string& query)
+{
+    exec(db, std::format("CREATE VIEW {0}_c AS {1}; CREATE MATERIALIZED VIEW {0} WITH (incremental = true) AS {1}", name, query));
+}
+
+}   // namespace
+
+TEST_CASE("incremental views: groups come, go and come again", "[sql][incremental-views]")
+{
+    for (const StoreKind kind: Kinds) {
+        INFO(name_of(kind));
+        TempFile file(name_of(kind));
+        auto db = Database::open(file.path, kind);
+        REQUIRE(db);
+        exec(*db, "CREATE TABLE o(id int PRIMARY KEY, who text, sum numeric, f float8, n int, big bigint, i interval, at timestamptz, u uuid, c char(4))");
+        exec(*db, "CREATE TABLE c(name text PRIMARY KEY, city text)");
+        both(*db, "by_who", "SELECT who, count(*) AS n, sum(sum) AS s, avg(n) AS a, min(at) AS t, max(u::text) AS u, bool_and(n > 1) AS b, sum(big) AS big, sum(i) AS i, avg(i) AS ai, "
+                            "min(sum) AS least, max(f) AS mf, sum(f) AS sf "
+                            "FROM o GROUP BY who HAVING count(*) > 0");
+        both(*db, "whole", "SELECT count(*) AS n, count(DISTINCT who) AS people, sum(n) AS s, avg(f) AS f, array_agg(n ORDER BY id) AS l FROM o");
+        both(*db, "keys", "SELECT DISTINCT round(sum, 1) AS r, c FROM o");
+        both(*db, "customers", "SELECT c.name, o.id, o.sum FROM c LEFT JOIN o ON o.who = c.name AND o.n > 0");
+        both(*db, "full_of", "SELECT c.name, o.id FROM c FULL JOIN o ON o.who = c.name");
+        both(*db, "idle", "SELECT name FROM c WHERE NOT EXISTS (SELECT 1 FROM o WHERE o.who = c.name)");
+        both(*db, "each", "SELECT name, (SELECT count(*) FROM o WHERE o.who = c.name) AS n, (SELECT sum(sum) FROM o WHERE who = name) AS s, "
+                          "ARRAY(SELECT id FROM o WHERE who = name ORDER BY id DESC) AS ids FROM c");
+        both(*db, "no_one", "SELECT name FROM c WHERE name NOT IN (SELECT who FROM o)");
+        both(*db, "some_or", "SELECT id FROM o WHERE n > 5 OR EXISTS (SELECT 1 FROM c WHERE name = who) OR id = (SELECT max(id) FROM o)");
+        const std::vector<std::string> all{"by_who", "whole", "keys", "customers", "full_of", "idle", "each", "no_one", "some_or"};
+        const auto check = [&](const std::string& after) {
+            INFO(after);
+            for (const auto& v: all) CHECK(differs_as_text(*db, v, v + "_c") == "");
+        };
+        check("nothing");
+        CHECK(rows(*db, "SELECT * FROM whole") == "0,0,NULL,NULL,NULL");
+        for (const std::string text: {
+                 "INSERT INTO c VALUES ('ann', 'Riga'), ('bob', NULL), ('cid', 'Oslo')",
+                 "INSERT INTO o VALUES (1, 'ann', 1.50, 0.25, 1, 9223372036854775807, '1 day', '2026-01-01', '00000000-0000-0000-0000-000000000001', 'a'), "
+                 "(2, 'ann', 2.250, 1e150, 2, 1, '-2 hours', 'infinity', NULL, 'a  '), (3, 'bob', NULL, 'NaN', 0, NULL, NULL, NULL, NULL, NULL)",
+                 "UPDATE o SET f = -2 WHERE id = 3",
+                 "INSERT INTO o VALUES (4, NULL, 12345678901234567890123456789012345678901234567890.123, 'infinity', 7, -5, '1 month', '-infinity', "
+                 "'ffffffff-0000-0000-0000-000000000001', 'b')",
+                 "INSERT INTO o SELECT id + 10, who, -sum, f, -n, big / 4, -i, at, u, c FROM o WHERE id <> 1",
+                 "INSERT INTO o VALUES (20, 'ann', 'NaN', '-infinity', 3, 0, NULL, NULL, NULL, 'a')",
+                 "DELETE FROM o WHERE id IN (4, 20)",
+                 "DELETE FROM o WHERE who = 'ann'",
+                 "BEGIN; DELETE FROM o; ROLLBACK",
+                 "DELETE FROM c WHERE name = 'cid'",
+                 "DELETE FROM o",
+                 "INSERT INTO o(id, who, n) VALUES (1, 'cid', 1), (2, 'ann', NULL)",
+             }) {
+            const auto ok = db->exec(text);
+            INFO(text << (ok ? "" : ": " + to_string(ok.error())));
+            CHECK(ok);
+            check(text);
+        }
+        CHECK(rows(*db, "SELECT name, n, s, ids FROM each ORDER BY 1") == "ann,1,NULL,{2} bob,0,NULL,{}");
+        // An aggregate's error is the statement's, and so is a second row.
+        const std::string state(sqlstate(db->exec("INSERT INTO o(id, who, i) VALUES (30, 'x', '100000000 years'), (31, 'x', '100000000 years')").error()));
+        CHECK(state == "22008");
+        check("an error");
+        both(*db, "city_of", "SELECT id, (SELECT city FROM c WHERE c.name = o.who) AS city FROM o");
+        exec(*db, "ALTER TABLE c DROP CONSTRAINT c_pkey");
+        auto r = refused(*db, "INSERT INTO c VALUES ('ann', 'Bonn')");
+        CHECK(r.state == "21000");
+        CHECK(r.message == "more than one row returned by a subquery used as an expression");
+        exec(*db, "UPDATE c SET city = 'Bonn' WHERE name = 'ann'");
+        CHECK(differs_as_text(*db, "city_of", "city_of_c") == "");
+        check("the end");
+    }
 }
