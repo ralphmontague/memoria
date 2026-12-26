@@ -25,7 +25,8 @@
 //   @TIME [facts]   the facts for the step, and the step; then steps till nothing waits. Prints the
 //                   actions, each step's under its time
 //   @@TIME [facts]  that step alone, to ask about what it did
-//   ? relation      its rows
+//   ? relation      its rows; of one on demand those that the rules asked for
+//   ? r(1, _)       those with these values; of a relation on demand they are derived for the question
 //   ? why r(1, "a") the rule and the rows that a row of the last step is there by, and theirs
 //   ? why not r(1, _)   how far each rule that could give such a row gets, and what it lacks
 //   - rules         rules or facts taken away
@@ -585,6 +586,25 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
             tree(d.way, 2, 5);
         }
     };
+    // `? r(1, _)`: the rows, derived for this if the relation is on demand.
+    const auto ask = [&](const std::string& what, const std::string& where) {
+        const auto p = sql::parse_datalog(what, where);
+        if (!p) return refused(p.error());
+        if (p->rules.size() != 1 || !p->rules[0].body.empty()) {
+            std::cout << "refused: " << where << ":" << number << ": ? asks for a relation's rows: ? r, or ? r(1, _)\n";
+            return;
+        }
+        const auto of = m.cells_of(p->rules[0], where);
+        if (!of) return refused(of.error());
+        std::vector<std::string> rows;
+        if (auto r = m.ask(of->first, of->second, [&](auto row) { rows.push_back(print(of->first, row)); }); !r) {
+            refused(r.error());
+            if (m.diagnosis()) diagnose(*m.diagnosis());
+            return;
+        }
+        std::cout << what.substr(what.find_first_not_of(" \n"), what.size() - 1 - what.find_first_not_of(" \n")) << "\n";
+        say(std::move(rows));
+    };
     // `? why r(1, "a")`, `? why not r(1, _)`: the tree, a line a node.
     const auto why = [&](const std::string& what, const std::string& where, bool is_not) {
         using circuit::Reason;
@@ -624,6 +644,10 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
             if (name.starts_with("why ")) {
                 const bool is_not = name.starts_with("why not ");
                 why(rest(a + (is_not ? 8 : 4)) + ".", script_name, is_not);
+                continue;
+            }
+            if (name.contains('(')) {
+                ask(rest(a) + ".", script_name);
                 continue;
             }
             const int rel = m.declared().find_rel(name);

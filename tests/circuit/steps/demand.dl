@@ -1,0 +1,26 @@
+// Who may open which door (docs/datalog-why-design.md, 6): nobody keeps `may`, it is derived for who stands at a door.
+.decl member(who: symbol, of: symbol) state
+.decl opens(group: symbol, door: symbol) state
+.decl barred(who: symbol) state
+.decl join(who: symbol, of: symbol) event
+.decl grant(group: symbol, door: symbol) event
+.decl bar(who: symbol) event
+.decl knocks(who: symbol, door: symbol) event
+.decl belongs(who: symbol, to: symbol) demand
+.decl may(who: symbol, door: symbol) demand
+.decl open(who: symbol, door: symbol) action
+.decl refuse(who: symbol, door: symbol) action
+
+.phase keep
++member(w, g) :- join(w, g).
++opens(g, d) :- grant(g, d).
++barred(w) :- bar(w).
+
+.phase think
+belongs(w, g) :- member(w, g).
+belongs(w, g) :- member(w, h), belongs(h, g).
+may(w, d) :- belongs(w, g), opens(g, d), !barred(w).
+
+.phase act
+open(w, d) :- knocks(w, d), may(w, d).
+refuse(w, d) :- knocks(w, d), !may(w, d).

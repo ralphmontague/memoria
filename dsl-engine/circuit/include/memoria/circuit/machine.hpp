@@ -18,6 +18,7 @@
 // loop around the circuit. Within a step everything is a function of the state and the events it
 // began with; what the rules wish changed is seen from the next phase on, or from the next step.
 
+#include <memoria/circuit/demand.hpp>
 #include <memoria/circuit/program.hpp>
 
 #include <cstdint>
@@ -77,6 +78,11 @@ public:
     uint64_t last() const noexcept { return touched_; }
     // What the last step hands out.
     void actions(const std::function<void(size_t relation, std::span<const Word>)>& fn) const;
+
+    // The relation's rows with these cells. Of one on demand (docs/datalog-why-design.md, 6): they are derived for the question alone, over
+    // what the last step left, and nothing is changed by it; the limits are those of a step. `rows` of such a one: what the
+    // rules asked for in the last step. CONFLICT if a rule or a fact that is no event came or went since that step.
+    Expected<void> ask(size_t relation, std::span<const std::optional<Word>> cells, const std::function<void(std::span<const Word>)>& fn);
 
     // Why a row of `rows` or `actions` is there (docs/datalog-why-design.md, 3), in the user's terms: relations
     // by their ids here, rules by the numbers of sys_rule. What an earlier step wished is not gone back to.
@@ -142,6 +148,10 @@ private:
         std::map<std::pair<size_t, size_t>, std::vector<Row>> shown;    // in the sight of a phase, of a phase
         std::map<size_t, size_t> answered;      // an event's rows that a phase's rules matched
         std::set<uint64_t> matched_by;          // the rules that match an event or a timer
+        // Once some relation is on demand, of those that rules derive:
+        std::set<uint64_t> read_by;             // rules, wherever in them
+        bool rests{};                           // on a relation on demand, or is one
+        bool denies{};                          // below it a negation or an aggregate reads one that rests
     };
     struct Kept {
         std::string bytes;                      // ee::pack of the rule as it was read
@@ -152,7 +162,23 @@ private:
         bool on_event{};                        // it matches an event, a timer, `+r` or `-r`
         bool momentary{};
         std::set<size_t> rests_on, reads;       // derived relations that it matches; all that it reads
+        std::vector<size_t> aside;              // of these the derived ones that a negation or an aggregate reads
     };
+    struct FormAt {
+        size_t rows, asked;
+    };
+    // A rule of the circuit that went in, to be taken out again if the rest is refused.
+    struct Entered {
+        ee::Rule rule;
+        std::string file;
+    };
+    // What the first of a rule's own came to.
+    struct First {
+        std::optional<RuleChange> change;
+        std::vector<Note> notes;
+        uint64_t id{};
+    };
+    using Marks = std::vector<std::tuple<size_t, bool, bool>>;      // relations with their `rests` and `denies`
 
     ee::Program user_;
     Program program_;
@@ -162,6 +188,7 @@ private:
     std::map<size_t, std::pair<size_t, Wish>> fresh_;   // versions made since the last step: what was read before, and the wish
     std::unordered_map<uint64_t, Kept> kept_;
     std::unordered_map<uint64_t, uint64_t> ours_;       // our numbers by the circuit's
+    std::unordered_map<uint64_t, uint64_t> asks_of_;    // likewise, the rules that ask for others' sake
     std::unordered_map<uint64_t, uint64_t> gone_;       // likewise, those they had before `put` since the last step
     std::set<uint64_t> moved_;                          // rules with more than one number since then, by ours
     std::vector<size_t> special_;                       // the relations that are more than derived or given
@@ -177,6 +204,15 @@ private:
     std::set<std::pair<int64_t, std::pair<size_t, Row>>> timers_;
     std::optional<int64_t> time_;
     bool ok_{true};
+    bool touched_since_{};                              // something that waits in the circuit
+    bool given_in_part_{};                              // and some of it came before there were limits
+
+    // Relations on demand.
+    bool demands_{};
+    std::map<Form, FormAt> forms_, spare_;              // spare: of rules that were refused
+    std::unordered_map<size_t, Form> form_of_;          // by relation of program_, both of a form
+    std::vector<Form> made_;                            // forms that have no rules yet
+    bool finding_{};                                    // a rule that goes: it makes no form
 
     // With limits.
     bool limited_{};
@@ -210,6 +246,24 @@ private:
     Expected<ee::Rule> translated(const ee::Rule& rule, size_t phase);
     Expected<void> translate(std::vector<ee::Literal>& body, size_t phase);
     Expected<void> translate(ee::Expr& e, size_t phase);
+
+    // Relations on demand: a rule in the terms of the circuit, once for each form of its head, with those that ask.
+    bool on_demand(size_t relation) const noexcept { return user_.rels[relation].demand; }
+    bool rewritten(const ee::Rule& rule) const;
+    Expected<FormAt> form(const Form& f);
+    Expected<OnDemand> in_form(const ee::Rule& rule, size_t phase, const std::optional<Form>& f);
+    Expected<void> enter(const ee::Rule& rule, size_t phase, const std::string& file, uint64_t id, int weight, const std::optional<Form>& only,
+                         First& first, std::vector<Entered>* in = nullptr, bool moves = false);
+    Expected<void> fill_forms(const ee::Rule* coming, const Kept* as, uint64_t id, First& first, std::vector<Entered>& in);
+    Expected<void> take_out(std::vector<Entered>& in);
+    Marks marks_with(const Kept& rule);
+    Marks marks_without(size_t head);
+    void swap_marks(Marks& marks);
+    Expected<void> turn_to(Marks& marks);
+    void unmake();
+    Expected<void> may_ask() const;
+    Expected<void> supposing(size_t relation, std::span<const std::optional<Word>> cells, const std::function<Expected<void>(size_t inner)>& fn);
+    Expected<Explanation> not_there(size_t relation, const std::vector<size_t>& inner, std::span<const std::optional<Word>> cells, const WhyLimits& limits);
 
     // A rule that is kept, all its times, in or out of the circuit.
     Expected<void> put(uint64_t id, int weight);

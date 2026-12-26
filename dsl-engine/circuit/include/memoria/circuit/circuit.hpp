@@ -125,6 +125,10 @@ public:
     Expected<void> hold();
     // Takes that back, if no step did. An error: the circuit is of no use.
     Expected<void> drop();
+    // What is given from here on, and steps, are a supposition: drop() takes all of it back, limits or not. Rules are not of it.
+    Expected<void> suppose();
+    // Whoever calls sees to it himself that `why` and `why_not` are not asked while something waits.
+    void trust(bool on) noexcept;
     // With limits: a rule that comes again before the step it was to go with has its old number, and nothing changes.
     void revive(bool on) noexcept;
     // Of the last step, if it was refused for a limit.
@@ -161,6 +165,8 @@ public:
     void changes(size_t relation, const std::function<void(std::span<const Word>, int64_t)>& fn) const;
     // The relation's rows, in no order.
     void rows(size_t relation, const std::function<void(std::span<const Word>)>& fn) const;
+    // Those with these values; a cell without one takes any.
+    void rows(size_t relation, std::span<const std::optional<Word>> cells, const std::function<void(std::span<const Word>)>& fn) const;
     size_t size(size_t relation) const;
     bool contains(size_t relation, std::span<const Word> row) const;
 

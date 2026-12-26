@@ -1,0 +1,27 @@
+@1 join("ann", "smiths"). join("bob", "smiths"). join("smiths", "staff"). join("staff", "people"). join("eve", "guests").
+@2 grant("staff", "lab"). grant("people", "yard"). grant("guests", "yard").
+// Nobody has asked yet.
+? may
+@@3 knocks("ann", "lab"). knocks("eve", "lab").
+? may
+? why open("ann", "lab")
+? why not may("eve", "lab")
+// Questions from outside: by a known name, by a known door, all.
+? may("bob", _)
+? may(_, "lab")
+? belongs(_, _)
+? why may("bob", "yard")
+// They leave nothing.
+? may
+@4 bar("bob").
+? may("bob", _)
+? why not may("bob", "lab")
+// A rule that came since the step has to be in one first.
+.phase think may(w, "roof") :- belongs(w, "people").
+? may("ann", _)
+@5
+? may("ann", _)
+? may("ann")
+// A question may be too dear, and then says why.
+! limits work 20
+? belongs(_, "people")

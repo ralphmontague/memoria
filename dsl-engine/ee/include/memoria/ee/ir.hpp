@@ -63,6 +63,7 @@ struct RelDecl {
     // another tuple has already is not added (the first one stays).
     std::vector<std::vector<int>> choice;
     RelKind is{RelKind::plain};
+    bool demand{};             // its rows are derived when they are asked for (docs/datalog-why-design.md, 6); a run derives all
     bool single{};             // one row at a time: to join it with nothing multiplies nothing
 };
 
@@ -106,6 +107,7 @@ struct Atom {
     std::vector<ExprPtr> args;
     Loc loc;
     int rel_id{-1};
+    bool first{};              // to be met before the rule's other conditions: what a question asks
 };
 
 enum class LitKind: uint8_t {

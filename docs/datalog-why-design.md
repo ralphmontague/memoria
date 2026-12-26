@@ -1,6 +1,6 @@
 # Questions and explanations
 
-**Status:** K6a to K6c built (sections 2 to 5: `Circuit::why` and `why_not`, `Machine::why` and `why_not`, `? why r(..)` and `? why not r(..)` in `mdatalog --steps`; section 7: `set_limits`, `diagnosis`, `Machine::take_back`), the rest a draft, 2026-12-25. Step K6 of [datalog-reasoning-design.md](datalog-reasoning-design.md) (D7, D9, law L6),
+**Status:** K6a to K6d built (sections 2 to 5: `Circuit::why` and `why_not`, `Machine::why` and `why_not`, `? why r(..)` and `? why not r(..)` in `mdatalog --steps`; section 7: `set_limits`, `diagnosis`, `Machine::take_back`; section 6: `.decl .. demand`, `Machine::ask`, `? r(1, _)`), the rest a draft, 2026-12-25. Step K6 of [datalog-reasoning-design.md](datalog-reasoning-design.md) (D7, D9, law L6),
 on the circuit of [datalog-recursion-design.md](datalog-recursion-design.md) and the machine of
 [datalog-events-design.md](datalog-events-design.md).
 
@@ -121,7 +121,9 @@ These are rules like any others, kept from step to step: what is asked goes and 
 one relation that differ in constants share their patterns as before, and what is asked is one more condition that tells them
 apart.
 
-- **What is known** at a condition is what those before it bind, in the order in which the circuit takes them: the most columns known first.
+- **What is known** at a condition is what those taken before it bind: first the kept relations that share a variable with what is known
+  already, the most columns known first; then those on demand; a kept one that shares nothing only to begin with, or when nothing
+  else is left.
   An aggregate's body and a negation ask when all else is bound, and are asked whole for what is known, so nothing is
   taken for absent that was only not asked.
 - **No new circles.** A program without a circle through a negation may get one by asking: what is asked rests on the conditions
@@ -132,13 +134,34 @@ apart.
   matters to are taken out and come again.
 - **The form with nothing known**, in the relation's own phase, is there from the first rule on, asked by nobody: so a rule that the
   circuit does not take is refused when it comes, and not when somebody asks.
+- A form stays when it is made, asked or not. Without anything asked its rules cost their edges and no matches.
 - `+risk(..)` and `-risk(..)` are refused: what comes and goes of it is what somebody asked, not what is so.
 - A demand rule that matches an event does not count as one that took it (`sys_unanswered`): a question is no answer.
 
 **A question from outside** is a step that is not made: `Circuit::suppose()` begins a log as limits do (section 7), what is asked is
 given, the step runs, the rows are read, and all is undone. So a question changes nothing, not even what `+r` sees in the next step.
-Its form stays, for the next question of that kind. Of a relation that is kept the question is a look at its rows. `why` and `why_not`
-of a row on demand are such questions too.
+Its form stays, for the next question of that kind. Of a relation that is kept the question is a look through its rows. `why` and `why_not`
+of a row on demand are such questions too. When something was given or a rule changed since the last step, a question on demand is
+refused: a step first.
+
+**Costs** (`benchmarks/demand_bench keep|demand GRAPH NODES EDGES STEPS right|left`, build/release, 2026-12-25: instructions, medians of 100). The
+closure of a graph; the question is `? path(x, _)` for some x, and so is what the event asks. Right is `path(x, z) :- edge(x, y), path(y, z)`,
+left `path(x, z) :- path(x, y), edge(y, z)`:
+
+| | the graph loaded | an edge out | a question | an event that asks |
+|---|---|---|---|---|
+| tree of 3000 nodes, right, kept | 101.3 M | 451 K | 315 K | 59 K |
+| the same on demand | 4.0 M | 28 K | 183 K | 218 K |
+| tree, left, kept | 139.5 M | 539 K | 315 K | 59 K |
+| the same on demand | 4.8 M | 34 K | 107 K | 149 K |
+| random, 300 nodes, 600 edges, right, kept | 613.9 M | 16.5 M | 1.3 M | 339 K |
+| the same on demand | 1.2 M | 27 K | **1066 M** | **926 M** |
+| random, left, kept | 737.9 M | 18.1 M | 1.3 M | 339 K |
+| the same on demand | 1.4 M | 29 K | 4.4 M | 3.5 M |
+
+So a relation on demand is cheap to have and dearer to read, and **how a recursion is written matters**: right asks on from each node that it
+comes to, and in a graph with cycles derives the closure of all of them for one question; left asks for x and nothing more. The engine does not
+turn one into the other. A limit (section 7) stops such a question, and its diagnosis names the relation that is asked on and on.
 
 ## 7. Limits
 
@@ -244,5 +267,7 @@ relation filled by a million rules takes a look at each.
 - **K6c, built.** Limits and diagnoses. W5: in the random tests of the circuit and of the machine every other program has steps that
   are refused at some row or level, once or twice: before the step proper, which then goes on; or with rules, facts and an endless
   recursion that are taken back. The rows, the tables' sizes, what is unfinished, the next steps are as without them.
-- **K6d.** Demand. W4.
+- **K6d, built.** Demand. W4: 150 random programs of two machines, one that keeps each relation and one that has some of them on
+  demand, rules coming and going; both take and refuse the same rules, and have the same rows after each step; questions give the
+  rows that are kept, with a "why" for each, or a "why not". `tests/circuit/steps/demand`.
 - **K6e.** The MCP server.

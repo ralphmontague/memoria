@@ -358,6 +358,9 @@ private:
                 }
                 continue;
             }
+            if (l.atom.first) {
+                return i;
+            }
             int known = 0;
             if (l.kind != LitKind::atom) {
                 if (l.kind == LitKind::constraint ? !bound(*l.cond) && !lets(*l.cond)

@@ -442,6 +442,8 @@ struct Circuit::Impl {
     Limits limits;
     std::optional<Diagnosis> diagnosis;
     bool logging{};
+    bool supposing{};
+    bool trusted{};
     std::vector<Word> log;                          // the batches added: table, rows, columns, the cells, the weights
     // What there was between the steps besides the tables.
     struct Kept {
@@ -547,6 +549,14 @@ struct Circuit::Impl {
     }
 
     Expected<void> hold() { return limits && ok && !logging ? keep() : Expected<void>{}; }
+    Expected<void> suppose()
+    {
+        if (!ok || logging) {
+            return make_error(ErrorCode::CONFLICT, "a supposition is made between steps, one at a time");
+        }
+        supposing = true;
+        return keep();
+    }
     Expected<void> drop()
     {
         if (logging) {
@@ -558,7 +568,7 @@ struct Circuit::Impl {
 
     void forget_log()
     {
-        logging = false;
+        logging = supposing = false;
         log.clear();
         if (log.capacity() > size_t{1} << 20) {
             log.shrink_to_fit();
@@ -1582,7 +1592,7 @@ struct Circuit::Impl {
 
     Expected<Explanation> why_not(size_t relation, const Cells& cells, const WhyLimits& limits)
     {
-        LOGOS_TRY(const bool some, something_waits());
+        LOGOS_TRY(const bool some, trusted ? Expected<bool>(false) : something_waits());
         if (some) {
             return make_error(ErrorCode::CONFLICT, "something was given or a rule changed since the last step: a step first");
         }
@@ -1740,7 +1750,7 @@ struct Circuit::Impl {
 
     Expected<Explanation> why(size_t relation, std::span<const Word> row, const WhyLimits& limits)
     {
-        LOGOS_TRY(const bool some, something_waits());
+        LOGOS_TRY(const bool some, trusted ? Expected<bool>(false) : something_waits());
         if (some) {
             return make_error(ErrorCode::CONFLICT, "something was given or a rule changed since the last step: a step first");
         }
@@ -3321,10 +3331,10 @@ struct Circuit::Impl {
         doing = nullptr;
         reading = nullptr;
         run.most = limits.work.value_or(std::numeric_limits<uint64_t>::max());
-        if (limits) {
-            if (!logging) {
-                LOGOS_TRY_VOID(keep());
-            }
+        if (limits && !logging) {
+            LOGOS_TRY_VOID(keep());
+        }
+        if (logging && !kept->begun) {
             for (const size_t r: reported) {
                 kept->deltas.emplace_back(r, std::exchange(rels[r].delta, Rows(pool, rels[r].is.kinds.size())));
             }
@@ -3386,10 +3396,12 @@ struct Circuit::Impl {
     {
         LOGOS_TRY_VOID(run_stage(LAST));
         stats.rows = run.rows;
-        forget_log();
-        went.clear();
         run.most = std::numeric_limits<uint64_t>::max();
-        sweep();
+        if (!supposing) {
+            forget_log();
+            went.clear();
+            sweep();
+        }
         ok = true;
         return {};
     }
@@ -3416,6 +3428,8 @@ Expected<void> Circuit::end() { return impl_->refused(impl_->end()); }
 void Circuit::set_limits(const Limits& limits) noexcept { impl_->limits = limits; }
 Expected<void> Circuit::hold() { return impl_->hold(); }
 Expected<void> Circuit::drop() { return impl_->drop(); }
+Expected<void> Circuit::suppose() { return impl_->suppose(); }
+void Circuit::trust(bool on) noexcept { impl_->trusted = on; }
 void Circuit::revive(bool on) noexcept { impl_->reviving = on; }
 const std::optional<Diagnosis>& Circuit::diagnosis() const noexcept { return impl_->diagnosis; }
 void Circuit::set_stage(size_t relation, size_t stage) { impl_->set_stage(impl_->outside[relation], stage); }
@@ -3549,11 +3563,25 @@ void Circuit::changes(size_t relation, const std::function<void(std::span<const 
 
 void Circuit::rows(size_t relation, const std::function<void(std::span<const Word>)>& fn) const
 {
+    rows(relation, {}, fn);
+}
+
+void Circuit::rows(size_t relation, std::span<const std::optional<Word>> cells, const std::function<void(std::span<const Word>)>& fn) const
+{
     const auto& a = impl_->rels[impl_->outside[relation]].orders[0].rows;
     std::map<std::vector<Word>, int64_t> sums;
     std::vector<Word> row(a.columns());
+    std::vector<std::pair<size_t, Word>> known;
+    for (size_t c = 0; c < cells.size(); c++) {
+        if (cells[c]) {
+            known.emplace_back(c, *cells[c]);
+        }
+    }
     for (const auto& run: a.runs()) {
         for (size_t i = 0; i < run.rows.rows(); i++) {
+            if (!std::ranges::all_of(known, [&](const auto& k) { return run.rows.column(k.first)[i] == k.second; })) {
+                continue;
+            }
             for (size_t c = 0; c < row.size(); c++) {
                 row[c] = run.rows.column(c)[i];
             }

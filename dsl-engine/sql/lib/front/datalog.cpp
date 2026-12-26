@@ -170,6 +170,9 @@ bool DatalogState::add_decl(std::string_view name, Loc at, std::vector<Attr> att
         else if (q == "printsize") {
             d.printsize = true;
         }
+        else if (q == "demand") {
+            d.demand = true;
+        }
         else if (q == "event" || q == "state" || q == "timer" || q == "action") {
             const RelKind is = q == "event" ? RelKind::event : q == "state" ? RelKind::state : q == "timer" ? RelKind::timer : RelKind::action;
             if (d.is != RelKind::plain && d.is != is) {

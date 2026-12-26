@@ -1,0 +1,74 @@
+@1
+@2
+may
+@3
+  open("ann", "lab")
+  refuse("eve", "lab")
+may
+  may("ann", "lab")
+why
+  open("ann", "lab")  by demand.dl:25:1
+    knocks("ann", "lab")  given
+    may("ann", "lab")  by demand.dl:22:1
+      no barred("ann")
+      belongs("ann", "staff")  by demand.dl:21:1
+        member("ann", "smiths")  given
+        belongs("smiths", "staff")  by demand.dl:20:1
+          member("smiths", "staff")  given
+      opens("staff", "lab")  given
+why not
+  no may("eve", "lab")
+    by demand.dl:22:1  lacks one condition:
+      no barred("eve")
+      opens("staff", "lab")
+      MISSING  belongs("eve", "staff")
+        there is belongs("ann", "staff")
+        there is belongs("smiths", "staff")
+may("bob", _)
+  may("bob", "lab")
+  may("bob", "yard")
+may(_, "lab")
+  may("ann", "lab")
+  may("bob", "lab")
+  may("smiths", "lab")
+belongs(_, _)
+  belongs("ann", "people")
+  belongs("ann", "smiths")
+  belongs("ann", "staff")
+  belongs("bob", "people")
+  belongs("bob", "smiths")
+  belongs("bob", "staff")
+  belongs("eve", "guests")
+  belongs("smiths", "people")
+  belongs("smiths", "staff")
+  belongs("staff", "people")
+why
+  may("bob", "yard")  by demand.dl:22:1
+    no barred("bob")
+    belongs("bob", "people")  by demand.dl:21:1
+      member("bob", "smiths")  given
+      belongs("smiths", "people")  by demand.dl:21:1
+        member("smiths", "staff")  given
+        belongs("staff", "people")  by demand.dl:20:1
+          member("staff", "people")  given
+    opens("people", "yard")  given
+may
+  may("ann", "lab")
+@4
+may("bob", _)
+why not
+  no may("bob", "lab")
+    by demand.dl:22:1  lacks one condition:
+      belongs("bob", "staff")
+      opens("staff", "lab")
+      IN THE WAY  barred("bob")
+refused: something was given or a rule changed since the last step: a step first
+@5
+may("ann", _)
+  may("ann", "lab")
+  may("ann", "roof")
+  may("ann", "yard")
+refused: demand.steps:24:3: relation 'may' has 2 attributes, not 1
+refused: a step's work went over 20 rows
+  ?belongs had 0 rows, and 1 when it was stopped
+  by demand.dl:20:1  belongs(w, g) :- member(w, g).

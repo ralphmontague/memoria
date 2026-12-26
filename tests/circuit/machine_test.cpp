@@ -1232,3 +1232,379 @@ TEST_CASE("a machine equals its interpreter (E1-E4)", "[machine]")
     CHECK(endless > 100);
     CHECK(again > 200);
 }
+
+namespace {
+
+// Rules over d0 .. d4 above all, with recursions, negations, aggregates.
+std::string some_rule(Dice& dice, size_t phases)
+{
+    std::set<std::string> bound;
+    const std::vector<std::string> own{"d0", "d1", "d2", "d3", "d4"}, others{"e", "s", "i"};
+    const std::string vars[] = {"x", "y", "z", "w"};
+    const auto args = [&](bool binds) {
+        std::string l = "(";
+        for (int c = 0; c < 2; c++) {
+            const std::string v = dice(9) == 0 ? std::to_string(dice(4)) : dice(9) == 0 ? "_" : vars[dice(4)];
+            if (binds && std::isalpha(uint8_t(v[0]))) bound.insert(v);
+            l += (c ? ", " : "") + (binds || v == "_" || bound.contains(v) || std::isdigit(uint8_t(v[0])) ? v : "_");
+        }
+        return l + ")";
+    };
+    std::string body;
+    const auto more = [&](const std::string& l) { body += (body.empty() ? "" : ", ") + l; };
+    for (size_t i = 1 + (dice(3) ? 1 : dice(3)); i-- > 0;) {
+        const std::string rel = dice(3) ? dice.of(own) : dice.of(others);
+        more((rel == "s" && dice(5) == 0 ? dice(2) ? "+" : "-" : "") + rel + args(true));
+    }
+    if (dice(4) == 0) more("!" + (dice(2) ? dice.of(own) : dice.of(others)) + args(false));
+    if (dice(6) == 0) {
+        more("n = count : { " + dice.of(own) + args(false) + (dice(2) ? ", " + dice.of(own) + "(_, v)" : "") + " }");
+        bound.insert("n");
+    }
+    if (dice(6) == 0 && !bound.empty()) more(*bound.begin() + " < 3");
+    const auto value = [&]() -> std::string {
+        if (bound.empty() || dice(9) == 0) return std::to_string(dice(4));
+        const std::string v = *std::next(bound.begin(), ptrdiff_t(dice(bound.size())));
+        return dice(6) == 0 ? "(" + v + " + 1) % 4" : v;
+    };
+    const std::string head = "(" + value() + ", " + value() + ")";
+    const size_t k = dice(12);
+    return ".phase " + PHASES[dice(phases)] + "\n" + (k < 9 ? dice.of(own) : k < 10 ? "a" : k < 11 ? "+s" : "-s") + head + " :- " + body + ".";
+}
+
+}
+
+TEST_CASE("relations on demand: what is derived, what is refused", "[machine][demand]")
+{
+    const auto asked = [](Body& b, const std::string& rel, std::vector<std::optional<int64_t>> cells) {
+        std::vector<std::optional<Word>> words;
+        for (const auto& c: cells) words.push_back(c ? std::optional(flow::word_of_int(*c)) : std::nullopt);
+        const auto r = size_t(b.m.declared().find_rel(rel));
+        Lines out;
+        const auto st = b.m.ask(r, words, [&](auto row) { out.push_back(b.text(r, row)); });
+        if (!st) return Lines{std::string(st.error().message())};
+        std::ranges::sort(out);
+        return out;
+    };
+    const std::string decls = ".decl link(x: number, y: number) event\n.decl edge(x: number, y: number) state\n.decl look(x: number, y: number) event\n"
+                              ".decl path(x: number, y: number) demand\n.decl yes(x: number, y: number) action\n.phase one\n+edge(x, y) :- link(x, y).\n.phase two\n";
+    {
+        // A chain of 1000: all paths are half a million, and a question needs a few rows.
+        Body b(decls + "path(x, y) :- edge(x, y).\npath(x, z) :- edge(x, y), path(y, z).\nyes(x, y) :- look(x, y), path(x, y).\n");
+        std::string chain;
+        for (int i = 0; i < 1000; i++) chain += std::format("link({}, {}). ", i, i + 1);
+        b.step(1, chain);
+        CHECK(b.rows("path").empty());
+        b.m.set_limits({.levels = {}, .work = 5000});
+        CHECK(asked(b, "path", {990, {}}).size() == 10);
+        CHECK(asked(b, "path", {990, 995}) == Lines{"990 995"});
+        CHECK(asked(b, "path", {990, 990}).empty());
+        CHECK_THAT(asked(b, "path", {{}, {}})[0], ContainsSubstring("a step's work went over 5000 rows"));
+        REQUIRE(b.m.diagnosis());
+        CHECK(b.rows("path").empty());
+        b.m.set_limits({});
+        b.step(2, "look(980, 985). look(985, 980).");
+        CHECK(b.actions() == Lines{"yes: 980 985"});
+        CHECK(b.rows("path") == Lines{"980 985", "981 985", "982 985", "983 985", "984 985"});
+        b.step(3);
+        CHECK(b.rows("path").empty());
+        // A question between steps is no change; a rule that came is one.
+        CHECK(b.rule("look(1, 2).") == "");
+        CHECK(asked(b, "path", {999, {}}) == Lines{"999 1000"});
+        CHECK(b.rule(".phase two path(x, x) :- edge(x, _).") == "");
+        CHECK(asked(b, "path", {999, {}}) == Lines{"something was given or a rule changed since the last step: a step first"});
+        b.step(4);
+        CHECK(asked(b, "path", {999, {}}) == Lines{"999 1000", "999 999"});
+    }
+    {
+        // A question that asks on and on is refused, and says so.
+        Body b(".decl edge(y: number, x: number) input\n.decl path(z: number, x: number) demand\n"
+               "path(y, x) :- edge(y, x).\npath(z, x) :- edge(y, x), path(z, y).\n");
+        std::string chain;
+        for (int i = 0; i < 100; i++) chain += std::format("edge({}, {}). ", i + 1, i);
+        b.step(1, chain);
+        b.m.set_limits({.levels = 20, .work = {}});
+        CHECK_THAT(asked(b, "path", {100, 0})[0], ContainsSubstring("more than 20 levels"));
+        const auto& d = b.m.diagnosis();
+        REQUIRE(d);
+        REQUIRE(d->relations.size() == 1);
+        CHECK(d->relations[0].change == '?');
+        CHECK(d->relations[0].rows > 15);
+        CHECK(d->rules == std::vector<uint64_t>{2});
+        REQUIRE(d->grows.size() == 1);
+        CHECK(d->grows[0].column == 1);                 // of path's columns
+        b.m.set_limits({});
+        b.m.set_limits({.levels = 20, .work = {}});
+        CHECK_THAT(asked(b, "path", {{}, 0})[0], ContainsSubstring("more than 20 levels"));
+        REQUIRE(b.m.diagnosis());
+        REQUIRE(b.m.diagnosis()->grows.size() >= 1);
+        CHECK(b.m.diagnosis()->grows[0].column == 1);   // the only one known, path's second
+        b.m.set_limits({});
+        CHECK(asked(b, "path", {100, 0}) == Lines{"100 0"});
+        CHECK(asked(b, "path", {100, 101}).empty());
+    }
+    {
+        // What is asked by would close a circle through the negation, that the program has not. The negation comes last, and goes again.
+        Body b(".decl base(x: number) input\n.decl r(x: number) demand\n.decl q(x: number) demand\n.decl t(x: number) demand\n"
+               ".decl p(x: number) demand\nr(x) :- base(x), x > 2.\nq(x) :- base(x).\nt(x) :- r(y), x = y - 1.\np(x) :- q(x), t(x).\nbase(1). base(2). base(3).\n");
+        b.step(1);
+        CHECK(asked(b, "p", {{}}) == Lines{"2"});
+        CHECK(b.rule("q(x) :- base(x), !r(x).") == "");
+        CHECK(b.rule("q(x) :- base(x).", -1) == "");
+        b.step(2);
+        CHECK(asked(b, "q", {{}}) == Lines{"1", "2"});
+        CHECK(asked(b, "p", {{}}) == Lines{"2"});
+        CHECK(asked(b, "p", {2}) == Lines{"2"});
+        // One that the program would have is refused though nobody asks.
+        CHECK_THAT(b.rule("r(x) :- p(x)."), ContainsSubstring("the rule closes a circle through a negation"));
+        b.step(3);
+        CHECK(asked(b, "p", {{}}) == Lines{"2"});
+        CHECK(b.rule("q(x) :- base(x), !r(x).", -1) == "");
+        CHECK(b.rule("r(x) :- p(x).") == "");
+        b.step(4);
+        CHECK(asked(b, "r", {{}}) == Lines{"3"});
+    }
+    {
+        // The first relation on demand comes when there are rules.
+        Body b(".decl s(x: number) input\n.decl k(x: number)\nk(x) :- s(x), !s(x + 1).\ns(1). s(2). s(5).\n");
+        REQUIRE(b.m.declare(read(".decl d(x: number) demand\n.decl m(x: number)\n")));
+        CHECK(b.rule("d(x) :- k(x). m(x) :- s(x), d(y), y = x + 1.") == "");
+        b.step(1);
+        CHECK(b.rows("k") == Lines{"2", "5"});
+        CHECK(b.rows("m") == Lines{"1"});
+        CHECK(b.rows("d") == Lines{"2"});
+        CHECK(asked(b, "k", {{}}) == Lines{"2", "5"});
+        CHECK(b.rule("d(x) :- m(x), !k(x).") == "");
+        CHECK(b.rule("k(x) :- d(x).").contains("circle"));
+    }
+    CHECK_THAT(Body::refused(".decl d(x: number) demand input\n"), ContainsSubstring("'d' is an input: only a relation that rules derive is on demand"));
+    CHECK_THAT(Body::refused(".decl d(x: number) demand state\n"), ContainsSubstring("'d' is a state: only a relation"));
+    CHECK_THAT(Body::refused(".decl d(x: number) demand\n.budget d 5\n"), ContainsSubstring("'d' is on demand: what is asked of it is asked whole"));
+    CHECK_THAT(Body::refused(".decl d(x: number) demand\n.decl a(x: number) action\na(x) :- +d(x).\n"), ContainsSubstring("'d' is on demand: what comes and goes"));
+    Body b(".decl d(x: number) demand\n");
+    {
+        // Without a question a rule has no matches, whatever its body begins with; and a condition with a value known waits for a kept one.
+        Body c(decls + "path(x, y) :- edge(x, y), edge(_, 1).\nyes(x, y) :- look(x, y), path(_, 1).\n");
+        Body kept(decls + "yes(x, y) :- look(x, y), edge(x, y).\n");     // reads edge in the same phase, and matches nothing either
+        for (Body* one: {&c, &kept}) {
+            one->step(1, "link(0, 1). link(1, 2). link(2, 3). link(3, 4).");
+            one->step(2);
+        }
+        CHECK(c.m.circuit().sizes().tokens == kept.m.circuit().sizes().tokens);
+        CHECK(c.rows("path").empty());
+        c.step(4, "look(7, 7).");
+        CHECK(c.actions() == Lines{"yes: 7 7"});
+        CHECK(c.rows("path") == Lines{"0 1"});
+    }
+    {
+        // What rests on a negation of something on demand binds nothing, and binds again when that is gone.
+        Body c(decls + ".decl odd(x: number) demand\nodd(x) :- edge(x, x).\npath(x, y) :- edge(x, y).\npath(x, z) :- path(x, y), edge(y, z).\n"
+                       ".decl far(x: number, y: number) demand\nfar(x, y) :- path(x, z), path(z, y).\n");
+        std::string chain;
+        for (int i = 0; i < 60; i++) chain += std::format("link({}, {}). ", i, i + 1);
+        c.step(1, chain);
+        c.m.set_limits({.levels = {}, .work = 3000});
+        CHECK(asked(c, "far", {55, {}}).size() == 4);
+        CHECK(c.rule(".phase two path(x, y) :- edge(x, y), !odd(x).") == "");
+        c.m.set_limits({});
+        c.step(2);
+        c.m.set_limits({.levels = {}, .work = 3000});
+        CHECK_THAT(asked(c, "far", {55, {}})[0], ContainsSubstring("a step's work went over"));
+        CHECK(c.rule(".phase two path(x, y) :- edge(x, y), !odd(x).", -1) == "");
+        c.m.set_limits({});
+        c.step(3);
+        c.m.set_limits({.levels = {}, .work = 3000});
+        CHECK(asked(c, "far", {55, {}}).size() == 4);
+    }
+    {
+        // Kept relations of before the first on demand carry its mark on: what is asked by q would close a circle.
+        Body c(".decl base(x: number) input\n.decl a(x: number)\n.decl k(x: number)\na(x) :- base(x), x > 7.\nk(x) :- a(x).\nbase(1). base(2).\n");
+        REQUIRE(c.m.declare(read(".decl r(x: number) demand\n.decl q(x: number) demand\n.decl t(x: number) demand\n.decl p(x: number) demand\n")));
+        CHECK(c.rule("r(x) :- base(x), x > 1.") == "");
+        CHECK(c.rule("q(x) :- base(x), !k(x).") == "");
+        CHECK(c.rule("t(x) :- base(x), r(_).") == "");
+        CHECK(c.rule("p(x) :- q(x), t(x).") == "");
+        CHECK(c.rule("a(x) :- r(x).") == "");
+        c.step(1);
+        CHECK(asked(c, "p", {{}}) == Lines{"1"});
+        CHECK(asked(c, "p", {1}) == Lines{"1"});
+        CHECK(asked(c, "p", {2}).empty());
+    }
+    {
+        // A rule given twice is there until it is taken twice, in the forms made since too.
+        Body c(decls + "path(x, y) :- edge(x, y).\npath(x, y) :- edge(x, y).\n");
+        c.step(1, "link(1, 2). link(2, 3).");
+        CHECK(asked(c, "path", {1, {}}) == Lines{"1 2"});
+        CHECK(c.rule(".phase two path(x, y) :- edge(x, y).", -1) == "");
+        c.step(2);
+        CHECK(asked(c, "path", {1, {}}) == Lines{"1 2"});
+        CHECK(c.rule(".phase two path(x, y) :- edge(x, y).", -1) == "");
+        c.step(3);
+        CHECK(asked(c, "path", {1, {}}).empty());
+        CHECK_THAT(c.rule(".phase two path(x, y) :- edge(x, y).", -1), ContainsSubstring("there is no such rule"));
+    }
+    {
+        // An event that only something on demand matched was answered by nobody.
+        Body c(decls + ".decl lost(x: number, y: number) action\npath(x, y) :- look(x, y).\nyes(x, y) :- edge(x, y), path(x, y).\n"
+                       ".phase three\nlost(x, y) :- sys_unanswered_look(x, y).\n");
+        c.step(1, "link(1, 2).");
+        c.step(2, "look(1, 2).");
+        CHECK(c.actions() == Lines{"lost: 1 2", "yes: 1 2"});
+    }
+    {
+        // Derived in one phase, then in a later one, with a rule of the phase between that reads what it reads.
+        Body c(".decl s(x: number) state\n.decl d(x: number) demand\n.decl f(x: number) demand\n.decl k(x: number)\n.phase one\n.phase two\n");
+        CHECK(c.rule(".phase one d(x) :- s(x).") == "");
+        CHECK(c.rule(".phase one d(x) :- s(x).", -1) == "");
+        CHECK(c.rule(".phase two d(x) :- f(x). f(x) :- s(x).") == "");
+        CHECK(c.rule(".phase one +s(x + 1) :- k(x), !k(x + 1), s(x). k(x) :- s(x), x < 3.") == "");
+        c.step(1, "s(1).");
+        CHECK(asked(c, "d", {{}}) == Lines{"1", "2"});
+    }
+    const Word one[] = {flow::word_of_int(1)};
+    CHECK_THAT(std::string(b.m.change(size_t(b.m.declared().find_rel("d")), one, 1).error().message()), ContainsSubstring("none from outside"));
+    CHECK_THAT(b.rule("d(x) :- d(x), x = 1.", -1), ContainsSubstring("there is no such rule"));
+}
+
+TEST_CASE("what is asked is what there is when the relation is kept (W4)", "[machine][demand]")
+{
+    size_t taken = 0, refused = 0, asked = 0, found = 0, whys = 0, nots = 0, on = 0, back = 0;
+    for (const uint64_t seed: seeds(150)) {
+        Dice dice{std::mt19937_64(seed)};
+        const size_t phases = 1 + dice(3);
+        std::string decls = ".decl e(x: number, y: number) event\n.decl s(x: number, y: number) state\n.decl i(x: number, y: number) input\n"
+                            ".decl a(x: number, y: number) action\n", with = decls;
+        std::vector<std::string> demanded, kept;
+        for (int d = 0; d < 5; d++) {
+            const std::string is = "d" + std::to_string(d);
+            decls += ".decl " + is + "(x: number, y: number)\n";
+            const bool demand = dice(3) != 0;
+            with += ".decl " + is + "(x: number, y: number)" + (demand ? " demand" : "") + "\n";
+            (demand ? demanded : kept).push_back(is);
+        }
+        for (size_t p = 0; p < phases; p++) {
+            decls += ".phase " + PHASES[p] + "\n";
+            with += ".phase " + PHASES[p] + "\n";
+        }
+        Machine all, some;
+        REQUIRE(all.declare(read(decls)));
+        REQUIRE(some.declare(read(with)));
+        const bool limited = dice(2);
+        if (limited) some.set_limits({.levels = {}, .work = 1'000'000'000});
+        const auto id = [&](const std::string& n) { return size_t(all.declared().find_rel(n)); };
+        std::vector<std::string> rules;
+        const auto text = [&] {
+            std::string t = with;
+            for (const auto& r: rules) t += r + "\n";
+            return t;
+        };
+        const auto add = [&](const std::string& r) {
+            INFO("seed " << seed << "\n" << text() << "and\n" << r);
+            const auto in = all.add(read(r).rules[0], "t.dl"), too = some.add(read(r).rules[0], "t.dl");
+            INFO((in ? "taken" : in.error().message()) << "\n" << (too ? "taken" : too.error().message()));
+            REQUIRE(bool(in) == bool(too));
+            if (in) rules.push_back(r);
+            in ? taken++ : refused++;
+        };
+        const auto rubbish = [&] {
+            // Given and taken back.
+            for (size_t i = 1 + dice(3); i-- > 0;) (void)some.add(read(some_rule(dice, phases)).rules[0], "t.dl");
+            if (!rules.empty()) REQUIRE(some.remove(read(rules[dice(rules.size())]).rules[0], "t.dl"));
+            if (dice(2)) {
+                some.set_limits({.levels = {}, .work = dice(30)});
+                if (some.step(0)) FAIL("a step of nearly nothing");
+                some.set_limits({.levels = {}, .work = 1'000'000'000});
+            }
+            REQUIRE(some.take_back());
+            back++;
+        };
+        for (int step = 0; step < 8; step++) {
+            if (limited && step && dice(3) == 0) rubbish();
+            for (int d = 0; !step && d < 5; d++) {
+                // Most have something to begin with.
+                if (dice(4)) add(".phase " + PHASES[dice(phases)] + "\nd" + std::to_string(d) + "(x, y) :- " + std::array{"e", "s", "i"}[dice(3)] + "(x, y).");
+            }
+            for (size_t i = step ? dice(3) : 7; i-- > 0;) add(some_rule(dice, phases));
+            if (step && !rules.empty() && dice(2)) {
+                const size_t i = dice(rules.size());
+                INFO("seed " << seed << "\n" << text() << "without\n" << rules[i]);
+                REQUIRE(all.remove(read(rules[i]).rules[0], "t.dl"));
+                const auto gone = some.remove(read(rules[i]).rules[0], "t.dl");
+                INFO((gone ? "" : gone.error().message()));
+                REQUIRE(gone);
+                rules.erase(rules.begin() + ptrdiff_t(i));
+            }
+            std::set<Row> given;
+            for (size_t i = (step ? 3 : 12) + dice(5); i-- > 0;) {
+                const Row values{int64_t(dice(4)), int64_t(dice(4))};
+                const Word row[] = {flow::word_of_int(values[0]), flow::word_of_int(values[1])};
+                const std::string rel = std::array{"e", "s", "i"}[dice(3)];
+                const int w = rel == "i" ? (rows_of(all, "i").contains(values) ? -1 : 1) : dice(4) ? 1 : -1;
+                if (rel == "i" && !given.insert(values).second) continue;       // it is counted
+                REQUIRE(all.change(id(rel), row, w));
+                REQUIRE(some.change(id(rel), row, w));
+            }
+            INFO("seed " << seed << ", step " << step << "\n" << text());
+            REQUIRE(all.step(step));
+            if (auto st = some.step(step); !st) FAIL(st.error().message());
+            const auto same = [&] {
+                for (const auto& n: kept) REQUIRE(rows_of(some, n) == rows_of(all, n));
+                for (const auto* n: {"a", "s", "e", "i"}) REQUIRE(rows_of(some, n) == rows_of(all, n));
+            };
+            same();
+            const auto sizes = some.circuit().sizes();
+            for (const auto& n: demanded) {
+                const Set want = rows_of(all, n);
+                for (const auto& row: rows_of(some, n)) REQUIRE(want.contains(row));
+                on += rows_of(some, n).size();
+                for (int q = 0; q < 2; q++) {
+                    std::vector<std::optional<Word>> cells(2);
+                    for (auto& c: cells) {
+                        if (dice(3)) c = flow::word_of_int(int64_t(dice(4)));
+                    }
+                    Set is, should;
+                    for (const auto& row: want) {
+                        if ((!cells[0] || flow::int_of_word(*cells[0]) == row[0]) && (!cells[1] || flow::int_of_word(*cells[1]) == row[1])) should.insert(row);
+                    }
+                    const auto st = some.ask(id(n), cells, [&](auto row) { is.insert(Row{flow::int_of_word(row[0]), flow::int_of_word(row[1])}); });
+                    INFO("? " << n << "(" << (cells[0] ? std::to_string(flow::int_of_word(*cells[0])) : "_") << ", "
+                              << (cells[1] ? std::to_string(flow::int_of_word(*cells[1])) : "_") << ") " << (st ? "" : st.error().message()));
+                    REQUIRE(st);
+                    REQUIRE(is == should);
+                    asked++;
+                    found += is.size();
+                    if (is.empty()) {
+                        const auto e = some.why_not(id(n), cells);
+                        REQUIRE(e);
+                        REQUIRE(e->nodes[0].kind == circuit::Reason::missing);
+                        nots++;
+                    }
+                    else {
+                        const Row& r = *is.begin();
+                        const Word row[] = {flow::word_of_int(r[0]), flow::word_of_int(r[1])};
+                        const auto e = some.why(id(n), row);
+                        REQUIRE(e);
+                        REQUIRE(e->nodes[0].kind == circuit::Reason::derived);
+                        if (std::ranges::none_of(e->nodes, [](const auto& n) { return n.kind == circuit::Reason::aggregate; })) {
+                            whys += explained(some, id(n), row);
+                        }
+                        REQUIRE_FALSE(some.why_not(id(n), cells)->nodes[0].kind == circuit::Reason::missing);
+                    }
+                }
+            }
+            same();
+            // A question leaves nothing, but for its form's rules once a step has taken them.
+            REQUIRE(some.circuit().sizes().tokens == sizes.tokens);
+            REQUIRE(some.circuit().sizes().facts == sizes.facts);
+        }
+    }
+    INFO(taken << " rules taken, " << refused << " refused, " << asked << " questions, " << found << " rows, " << whys << " whys, " << nots << " why nots, "
+               << on << " rows asked for by rules, " << back << " times taken back");
+    CHECK(taken > 1500);
+    CHECK(refused > 100);
+    CHECK(found > 3000);
+    CHECK(whys > 1000);
+    CHECK(nots > 500);
+    CHECK(on > 1000);
+    CHECK(back > 50);
+}
