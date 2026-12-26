@@ -15,12 +15,14 @@
 #include <memoria/ee/analysis.hpp>
 
 #include <algorithm>
+#include <bit>
 #include <format>
 #include <functional>
 #include <map>
 #include <numeric>
 #include <optional>
 #include <set>
+#include <unordered_map>
 #include <utility>
 
 namespace memoria::ee {
@@ -335,9 +337,13 @@ private:
                                                              : std::to_string(fi.min_args), n));
             return std::nullopt;
         }
+        // An argument is asked its kind and then told it: once done is enough, or a functor in a functor doubles the work.
+        const auto done = [&](const ExprPtr& a) { return a->args.empty() && a->body.empty() ? done_.end() : done_.find(a.get()); };
         auto all = [&](std::optional<Kind> k) {
             for (auto& a: e->args) {
-                type(a, k);
+                if (const auto was = done(a); strict_ || was == done_.end() || was->second != k) {
+                    type(a, k);
+                }
             }
         };
         // The common kind of the operands: a variable's or an expression's, else a
@@ -347,9 +353,13 @@ private:
             const bool was = strict_;
             strict_ = false;
             for (auto& a: e->args) {
-                auto ak = type(a, std::nullopt);
+                const auto was = done(a);
+                auto ak = was != done_.end() ? std::optional(was->second) : type(a, std::nullopt);
                 if (!ak) {
                     continue;
+                }
+                if (was == done_.end() && !(a->args.empty() && a->body.empty())) {
+                    done_.emplace(a.get(), *ak);
                 }
                 if (a->op == ExprOp::constant) {
                     if (!const_k || *const_k == Kind::number) {
@@ -489,9 +499,10 @@ private:
     {
         kinds_.assign(size_t(r_.vars), std::nullopt);
         // Atoms first (they fix the variables), then until nothing changes, then strict.
-        for (int pass = 0; pass < 8; pass++) {
+        for (int pass = 0; pass <= r_.vars; pass++) {        // each finds a variable's at least
             changed_ = false;
             strict_ = false;
+            done_.clear();
             type_body(r_.body);
             type_atom(r_.head);
             if (error_) {
@@ -502,6 +513,7 @@ private:
             }
         }
         strict_ = true;
+        done_.clear();
         type_body(r_.body);
         type_atom(r_.head);
         return error_;
@@ -521,7 +533,7 @@ private:
             return std::nullopt;
         }
         if (a.record.empty()) {
-            return a.type_name == "number" || a.kind != Kind::number ? std::optional(err(e->loc, std::format("a record, where '{}' is a {}", a.name, to_string(a.kind)))) : std::nullopt;
+            return err(e->loc, std::format("a record, where '{}' is a {}", a.name, to_string(a.kind)));
         }
         std::string type = a.record;
         if (const auto adt = p_.adts.find(a.record); adt != p_.adts.end()) {
@@ -567,13 +579,22 @@ private:
     std::optional<std::string> check_records()
     {
         if (p_.records.empty() && p_.adts.empty()) {
-            return std::nullopt;
+            // Without a type of records there may still be records.
+            bool some = false;
+            const auto look = [&](const ExprPtr& e) { some = some || is_pack(*e); };
+            for (const auto& a: r_.head.args) {
+                for_each_expr(a, look);
+            }
+            for_each_expr(r_.body, look);
+            if (!some) {
+                return std::nullopt;
+            }
         }
         std::vector<std::optional<std::string>> is(size_t(r_.vars));      // "": a number
         std::optional<std::string> error;
         bool more = true;
         const auto type_of = [](const Attr& a) -> std::optional<std::string> {
-            return !a.record.empty() ? std::optional(a.record) : a.type_name == "number" ? std::optional(std::string()) : std::nullopt;
+            return a.kind != Kind::number ? std::nullopt : std::optional(a.record);
         };
         const auto called = [](const std::string& t) { return t.empty() ? std::string("a number") : std::format("of the type '{}'", t); };
         const auto tell = [&](const Expr& var, const std::string& type) {
@@ -598,18 +619,41 @@ private:
             const size_t i = size_t(std::strtoull(e.args[1]->text.c_str(), nullptr, 10));
             return fields != p_.records.end() && i < fields->second.size() ? type_of(fields->second[i]) : std::nullopt;
         };
+        // What stands where this type is wanted; `where`: the attribute's name, or the field's.
+        const std::function<void(const Expr&, const std::string&, const std::string&)> stands = [&](const Expr& e, const std::string& type, const std::string& where) {
+            if (error) {
+                return;
+            }
+            if (e.op == ExprOp::var) {
+                return tell(e, type);
+            }
+            if (is_pack(e)) {
+                // By the branch, if the type has some.
+                const auto fields = p_.records.find(e.text.empty() ? type : e.text);
+                for (size_t i = 0; fields != p_.records.end() && i < e.args.size() && i < fields->second.size(); i++) {
+                    const Attr& f = fields->second[i];
+                    if (const auto t = f.kind == Kind::number ? type_of(f) : std::nullopt) {
+                        stands(*e.args[i], *t, f.name);
+                    }
+                }
+                return;
+            }
+            if (type.empty() || p_.is_enum(type)) {
+                return;
+            }
+            const std::string at = where.empty() ? std::format("a value of the type '{}'", type) : std::format("'{}' is of the type '{}'", where, type);
+            if (e.op == ExprOp::constant && e.text != "0") {                       // 0 is nil
+                error = err(e.loc, std::format("{} is a number, where {}{}", e.text, at, where.empty() ? " is asked for" : ""));
+            }
+            else if ((e.op == ExprOp::functor && e.name != "@rf" && e.name != "@outside") || e.op == ExprOp::aggregate) {
+                error = err(e.loc, std::format("what '{}' gives is a number, where {}{}", e.name, at, where.empty() ? " is asked for" : ""));
+            }
+        };
         const auto atom = [&](Atom& a, LitKind) {
             for (size_t i = 0; !error && i < a.args.size(); i++) {
                 const Attr& at = p_.rels[size_t(a.rel_id)].attrs[i];
-                const Expr& e = *a.args[i];
-                if (at.kind != Kind::number) {
-                    continue;
-                }
-                if (const auto type = type_of(at); type && e.op == ExprOp::var) {
-                    tell(e, *type);
-                }
-                else if (type && !type->empty() && e.op == ExprOp::constant && e.text != "0" && !p_.is_enum(*type)) {
-                    error = err(e.loc, std::format("{} is a number, where '{}' is of the type '{}'", e.text, at.name, *type));
+                if (const auto type = at.kind == Kind::number ? type_of(at) : std::nullopt) {
+                    stands(*a.args[i], *type, at.name);
                 }
             }
         };
@@ -617,10 +661,15 @@ private:
             if (e->op != ExprOp::functor || e->name != "=" || e->args.size() != 2) {
                 return;
             }
-            for (size_t i = 0; i < 2; i++) {
+            for (size_t i = 0; !error && i < 2; i++) {
                 const Expr &x = *e->args[i], &y = *e->args[1 - i];
-                if (const auto type = known(y); type && x.op == ExprOp::var) {
-                    tell(x, *type);
+                if (const auto type = known(y)) {
+                    Attr as;
+                    as.name = y.op == ExprOp::var ? y.name : "it";
+                    as.kind = Kind::number;
+                    as.record = *type;
+                    error = place(e->args[i], as);
+                    stands(x, *type, "");
                 }
             }
         };
@@ -630,6 +679,24 @@ private:
             for_each_atom(r_.body, atom);
             for_each_expr(r_.body, equal);
         }
+        // A record's number says nothing: there is nothing to add to it, and no order.
+        const auto counted = [&](const ExprPtr& e) {
+            const bool functor = e->op == ExprOp::functor && e->name != "=" && e->name != "!=" && e->name != "ord" && !e->name.starts_with("@");
+            if (error || (!functor && e->op != ExprOp::aggregate)) {
+                return;
+            }
+            for (const auto& a: e->args) {
+                const auto type = is_pack(*a) ? std::optional(a->text) : known(*a);
+                if (type && (is_pack(*a) || !type->empty()) && !p_.is_enum(*type)) {
+                    error = err(a->loc, std::format("{} is a record, and '{}' is not of records", a->op == ExprOp::var ? "variable " + a->name : "it", e->name));
+                    return;
+                }
+            }
+        };
+        for (const auto& a: r_.head.args) {
+            for_each_expr(a, counted);
+        }
+        for_each_expr(r_.body, counted);
         return error;
     }
 
@@ -862,7 +929,7 @@ private:
             return std::nullopt;
         };
         for (const auto& e: results) {
-            if (auto x = check(e, "in the head")) {
+            if (auto x = check(e, &results == &head_ ? "in the head" : "that the aggregate is of")) {
                 return x;
             }
             bool unnamed = false;
@@ -934,7 +1001,23 @@ private:
                 if (inner || e->op != ExprOp::aggregate) {
                     return;
                 }
-                inner = check_scope(e->body, g, e->args, e->loc);
+                // Its own variables are bound in it or nowhere: `x = max x : r(y)` binds another x than it asks for.
+                std::set<int> from_outside = g;
+                for (const int v: e->locals) {
+                    from_outside.erase(v);
+                }
+                inner = check_scope(e->body, from_outside, e->args, e->loc);
+                if (inner || e->witnesses.empty()) {
+                    return;
+                }
+                // What the head takes from the row of the least or the greatest is in that row, not deeper.
+                const std::set<int> there = grounds(e->body, from_outside);
+                for (const int v: e->witnesses) {
+                    if (!there.contains(v)) {
+                        inner = err(e->loc, std::format("variable {} in the head is not grounded by the aggregate that has it", r_.var_names[size_t(v)]));
+                        return;
+                    }
+                }
             };
             if (l.kind == LitKind::constraint) {
                 walk_top_aggregates(l.cond, visit);
@@ -977,6 +1060,7 @@ private:
     Rule& r_;
     const std::string& file_;
     std::vector<std::optional<Kind>> kinds_;
+    std::unordered_map<const Expr*, Kind> done_;    // in this pass, those that say their kind whatever is expected
     std::vector<ExprPtr> head_;
     bool changed_{};
     bool strict_{};
@@ -998,14 +1082,29 @@ std::vector<std::string> near_names(const Program& program, std::string_view nam
     // Letters put in, left out, changed or swapped with the next: up to a third of them.
     size_t best = std::max<size_t>(1, name.size() / 3);
     std::vector<std::string> out;
+    if (name.size() > 200) {
+        return out;                              // the time is by both lengths
+    }
+    const auto letters = [](std::string_view s) {
+        uint64_t m = 0;
+        for (const char c: s) {
+            m |= uint64_t(1) << (uint8_t(c) % 64);
+        }
+        return m;
+    };
+    const uint64_t in_name = letters(name);
+    std::vector<size_t> two, one, now;
     for (const auto& r: program.rels) {
         const std::string& to = r.name;
-        if (to == name || std::max(to.size(), name.size()) - std::min(to.size(), name.size()) > best) {
+        // A change of a letter is two in the sets of letters at most.
+        if (std::max(to.size(), name.size()) - std::min(to.size(), name.size()) > best || size_t(std::popcount(in_name ^ letters(to))) > 2 * best || to == name) {
             continue;
         }
-        std::vector<size_t> two, one(to.size() + 1), now(to.size() + 1);
+        two.clear();
+        one.assign(to.size() + 1, 0);
         std::iota(one.begin(), one.end(), size_t{0});
         for (size_t i = 1; i <= name.size(); i++) {
+            now.resize(to.size() + 1);
             now[0] = i;
             for (size_t j = 1; j <= to.size(); j++) {
                 now[j] = std::min({one[j] + 1, now[j - 1] + 1, one[j - 1] + (name[i - 1] != to[j - 1])});
@@ -1013,7 +1112,8 @@ std::vector<std::string> near_names(const Program& program, std::string_view nam
                     now[j] = std::min(now[j], two[j - 2] + 1);
                 }
             }
-            two = std::exchange(one, now);
+            two.swap(one);
+            one.swap(now);
         }
         const size_t d = one[to.size()];
         if (d > best || d >= std::max(name.size(), to.size())) {
@@ -1070,7 +1170,7 @@ std::optional<std::string> needs_steps(const Program& program)
     for (const auto& b: program.budgets) {
         return at(b.loc, std::format("a budget for '{}'", b.rel));
     }
-    return program.phases.size() < 2 ? std::nullopt : std::optional(std::format("{}: phases need steps, and this is a run", program.file));
+    return program.phases.size() < 2 ? std::nullopt : std::optional(at(program.phased, std::format("the phase '{}'", program.phases.back())));
 }
 
 }
@@ -1101,26 +1201,16 @@ Expected<Analysed> analyse(Program program)
     for (int ri = 0; ri < int(program.rules.size()); ri++) {
         auto& rule = program.rules[size_t(ri)];
         const int h = rule.head.rel_id;
-        std::function<void(std::vector<Literal>&, bool)> add = [&](std::vector<Literal>& body, bool neg) {
-            for (auto& l: body) {
-                std::vector<ExprPtr> exprs;
-                if (l.kind == LitKind::constraint) {
-                    exprs.push_back(l.cond);
-                }
-                else {
-                    edges[size_t(h)].push_back(Edge{l.atom.rel_id, neg || l.kind == LitKind::negation, ri});
-                    exprs = l.atom.args;
-                }
-                for (const auto& e: exprs) {
-                    for_each_expr(e, [&](const ExprPtr& x) {
-                        if (x->op == ExprOp::aggregate) {
-                            add(x->body, true);
-                        }
-                    });
-                }
+        for (auto& l: rule.body) {
+            if (l.kind == LitKind::constraint) {
+                for_each_atom_in(l.cond, [&](Atom& a, LitKind) { edges[size_t(h)].push_back(Edge{a.rel_id, true, ri}); });
+                continue;
             }
-        };
-        add(rule.body, false);
+            edges[size_t(h)].push_back(Edge{l.atom.rel_id, l.kind == LitKind::negation, ri});
+            for (const auto& e: l.atom.args) {
+                for_each_atom_in(e, [&](Atom& a, LitKind) { edges[size_t(h)].push_back(Edge{a.rel_id, true, ri}); });
+            }
+        }
     }
 
     // Tarjan: components come out sinks first, the order of evaluation.
@@ -1129,31 +1219,46 @@ Expected<Analysed> analyse(Program program)
     std::vector<int> stack;
     std::vector<std::vector<int>> comps;
     int counter = 0;
-    std::function<void(int)> connect = [&](int v) {
+    // Not by calls: relations may follow one another for as long as there are any.
+    std::vector<std::pair<int, size_t>> path;       // and the next of its edges
+    const auto enter = [&](int v) {
         index[size_t(v)] = low[size_t(v)] = counter++;
         stack.push_back(v);
         on[size_t(v)] = true;
-        for (const auto& e: edges[size_t(v)]) {
-            if (index[size_t(e.to)] < 0) {
-                connect(e.to);
-                low[size_t(v)] = std::min(low[size_t(v)], low[size_t(e.to)]);
+        path.emplace_back(v, 0);
+    };
+    const auto connect = [&](int from) {
+        enter(from);
+        while (!path.empty()) {
+            const int v = path.back().first;
+            if (path.back().second < edges[size_t(v)].size()) {
+                const int to = edges[size_t(v)][path.back().second++].to;
+                if (index[size_t(to)] < 0) {
+                    enter(to);
+                }
+                else if (on[size_t(to)]) {
+                    low[size_t(v)] = std::min(low[size_t(v)], index[size_t(to)]);
+                }
+                continue;
             }
-            else if (on[size_t(e.to)]) {
-                low[size_t(v)] = std::min(low[size_t(v)], index[size_t(e.to)]);
+            path.pop_back();
+            if (!path.empty()) {
+                int& above = low[size_t(path.back().first)];
+                above = std::min(above, low[size_t(v)]);
             }
-        }
-        if (low[size_t(v)] == index[size_t(v)]) {
-            std::vector<int> c;
-            int w;
-            do {
-                w = stack.back();
-                stack.pop_back();
-                on[size_t(w)] = false;
-                comp[size_t(w)] = int(comps.size());
-                c.push_back(w);
-            } while (w != v);
-            std::sort(c.begin(), c.end());
-            comps.push_back(std::move(c));
+            if (low[size_t(v)] == index[size_t(v)]) {
+                std::vector<int> c;
+                int w;
+                do {
+                    w = stack.back();
+                    stack.pop_back();
+                    on[size_t(w)] = false;
+                    comp[size_t(w)] = int(comps.size());
+                    c.push_back(w);
+                } while (w != v);
+                std::sort(c.begin(), c.end());
+                comps.push_back(std::move(c));
+            }
         }
     };
     for (int v = 0; v < n; v++) {

@@ -661,7 +661,7 @@ private:
                 case DlFn::gt: return icmp(LLVMIntSGT, LLVMIntUGT);
                 case DlFn::ge: return icmp(LLVMIntSGE, LLVMIntUGE);
                 case DlFn::neg:
-                    if (a == Cat::real) return CV{no, LLVMBuildFNeg(B, v[0], "")};
+                    if (a == Cat::real) return CV{no, LLVMBuildFAdd(B, LLVMBuildFNeg(B, v[0], ""), LLVMConstReal(LLVMTypeOf(v[0]), 0.0), "")};
                     return CV{no, LLVMBuildSub(B, LLVMConstInt(i64, 0, 0), v[0], "")};
                 case DlFn::bnot: return CV{no, LLVMBuildNot(B, v[0], "")};
                 case DlFn::lnot: return CV{no, bool_int(LLVMBuildNot(B, nz(v[0]), ""))};
@@ -679,6 +679,8 @@ private:
                         case DlFn::mul: acc = LLVMBuildFMul(B, acc, w, ""); break;
                         default: acc = LLVMBuildFDiv(B, acc, w, ""); break;
                     }
+                    // -0 is 0 (eval_dl's).
+                    acc = LLVMBuildFAdd(B, acc, LLVMConstReal(LLVMTypeOf(acc), 0.0), "");
                     continue;
                 }
                 switch (e.dl) {

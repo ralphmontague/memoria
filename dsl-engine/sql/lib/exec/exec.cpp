@@ -227,34 +227,34 @@ double fmean_result(const std::vector<long double>& parts, const FSumSpecial& sp
 
 }
 
-// Whether the value became the group's extremum (its witnesses are taken then).
-Expected<bool> accumulate_dl(const AggSpec& a, AggState& s, const Value& v, TextPool& pool)
+// Whether the value is the group's extremum: 1 it became it, its witnesses are taken then; 0 it is equal to it, and the lesser
+// witnesses are; -1 it is not.
+Expected<int> accumulate_dl(const AggSpec& a, AggState& s, const Value& v, TextPool& pool)
 {
     if (a.fn == AggFn::dl_count && !a.arg) {
         s.count++;
-        return false;
+        return -1;
     }
     if (v.null) {
-        return false;   // the target failed: the row is not counted
+        return -1;   // the target failed: the row is not counted
     }
     s.count++;
     switch (a.fn) {
-        case AggFn::dl_count: return false;
+        case AggFn::dl_count: return -1;
         case AggFn::dl_sum:
             if (is_float(v.type)) fsum_add(s.fparts, s.fspecial, v.f);
             else s.usum += uint64_t(v.i);
-            return false;
+            return -1;
         case AggFn::dl_mean:
             fsum_add(s.fparts, s.fspecial, is_float(v.type) ? v.f : v.type == TypeId::ubigint ? double(uint64_t(v.i)) : double(v.i));
-            return false;
+            return -1;
         case AggFn::dl_min:
         case AggFn::dl_max: {
-            // The first of equal extrema stays (Q2's, Soufflé's).
-            const bool better = s.count == 1 || (a.fn == AggFn::dl_min ? compare(v, s.best) < 0 : compare(v, s.best) > 0);
-            if (better) s.best = hold(s.best_buf, v);
-            return better;
+            const int c = s.count == 1 ? 1 : a.fn == AggFn::dl_min ? -compare(v, s.best) : compare(v, s.best);
+            if (c > 0) s.best = hold(s.best_buf, v);
+            return c > 0 ? 1 : c == 0 ? 0 : -1;
         }
-        default: return false;
+        default: return -1;
     }
 }
 
@@ -2110,13 +2110,20 @@ static Expected<bool> run_aggregate(const Plan& p, Ctx& ctx, const Sink& sink,
                 continue;
             }
             if (spec.fn >= AggFn::dl_count) {
-                LOGOS_TRY(bool best, accumulate_dl(spec, st[a], v, ctx.pool));
-                if (best && !spec.witnesses.empty()) {
+                LOGOS_TRY(const int best, accumulate_dl(spec, st[a], v, ctx.pool));
+                if (best >= 0 && !spec.witnesses.empty()) {
+                    // The least of equal rows', as in a circuit: not the first that comes, for rows come in any order.
                     st[a].witness.resize(spec.witnesses.size());
                     st[a].witness_buf.resize(spec.witnesses.size());
+                    bool take = best > 0;
                     for (size_t w = 0; w < spec.witnesses.size(); w++) {
                         LOGOS_TRY(auto x, eval(*spec.witnesses[w], r, ctx));
-                        st[a].witness[w] = hold(st[a].witness_buf[w], x);
+                        if (!take) {
+                            const int c = compare(x, st[a].witness[w]);
+                            if (c > 0) break;
+                            take = c < 0;
+                        }
+                        if (take) st[a].witness[w] = hold(st[a].witness_buf[w], x);
                     }
                 }
                 continue;

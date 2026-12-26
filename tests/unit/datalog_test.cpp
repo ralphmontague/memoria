@@ -74,6 +74,8 @@ using Lines = std::vector<std::string>;
 
 TEST_CASE("datalog: syntax errors name the place", "[datalog]")
 {
+    CHECK_THAT(error_of("\n  // here\n  (a :- b.\n"), ContainsSubstring("t.dl:3:3: syntax error near '('"));
+    CHECK_THAT(error_of(".decl a(x: number)\n/* no end\n"), ContainsSubstring("t.dl:"));
     CHECK_THAT(error_of(".decl a(x: number)\na(1) :- .\n"), ContainsSubstring("t.dl:2:"));
     CHECK_THAT(error_of(".decl a(x: number)\na(1) :- .\n"), ContainsSubstring("syntax error"));
     CHECK_THAT(error_of(".decl a(x: number) frobnicate\n"), ContainsSubstring("relation qualifier 'frobnicate' is not supported"));
@@ -396,6 +398,84 @@ TEST_CASE("M-R13: integers out of range and conversions", "[datalog][memoria-rev
     CHECK(in.lines("u") == Lines{"7"});
 }
 
+// Series 14, R5.
+TEST_CASE("datalog: an aggregate's own variables are bound in it", "[datalog]")
+{
+    const std::string a = ".decl a, c(x: number)\na(3). a(4).\n";
+    CHECK_THAT(error_of(a + "c(x) :- x = max x : a(_).\n"), ContainsSubstring("t.dl:3:17: variable x that the aggregate is of is not grounded"));
+    CHECK_THAT(error_of(a + "c(x) :- a(y), x = sum x + y : a(y).\n"), ContainsSubstring("variable x that the aggregate is of is not grounded"));
+    CHECK_THAT(error_of(a + "c(x) :- x = count : { a(y), x > y }.\n"), ContainsSubstring("t.dl:3:31: variable x in a constraint is not grounded"));
+    CHECK_THAT(error_of(a + "c(y) :- 0 < min x : { a(x), 0 < count : { a(y), y > x } }.\n"), ContainsSubstring("variable y in the head is not grounded"));
+    CHECK_THAT(error_of(a + ".decl w(x: number, y: number)\nw(x, y) :- x = min z : { a(z), 0 < count : { a(y) } }.\n"),
+               ContainsSubstring("t.dl:4:16: variable y in the head is not grounded by the aggregate that has it"));
+    CHECK(run(a + "c(x) :- x = max x : a(x).\n").lines("c") == Lines{"4"});
+    CHECK(run(a + "c(y) :- a(x), y = max x : { a(z), z < 4 }.\n").lines("c") == Lines{"3", "4"});
+}
+
+TEST_CASE("datalog: what stands for a record is one", "[datalog]")
+{
+    const std::string p = ".type list = [x: number, y: list]\n.type tree = Leaf {n: number} | Node {l: tree, r: tree}\n.decl p(x: list)\n.decl n(x: number)\n.decl t(x: tree)\n";
+    CHECK_THAT(error_of(p + "p([1, 7]).\n"), ContainsSubstring("t.dl:6:7: 7 is a number, where 'y' is of the type 'list'"));
+    CHECK_THAT(error_of(p + "p([1, [2, 7]]).\n"), ContainsSubstring("7 is a number, where 'y' is of the type 'list'"));
+    CHECK_THAT(error_of(p + "p([a, a]) :- n(a).\n"), ContainsSubstring("variable a is"));
+    CHECK_THAT(error_of(p + "p([1, a + 1]) :- n(a).\n"), ContainsSubstring("what '+' gives is a number, where 'y' is of the type 'list'"));
+    CHECK_THAT(error_of(p + "p(x) :- p(x), x = 5.\n"), ContainsSubstring("5 is a number, where a value of the type 'list' is asked for"));
+    CHECK_THAT(error_of(p + "t($Node(1, $Leaf(2))).\n"), ContainsSubstring("1 is a number, where 'l' is of the type 'tree'"));
+    CHECK_THAT(error_of(p + "t($Leaf(x)) :- t(x).\n"), ContainsSubstring("variable x is"));
+    CHECK_THAT(error_of(p + ".type id <: number\n.decl i(x: id)\np([a, a]) :- i(a).\n"), ContainsSubstring("variable a is"));
+    CHECK_THAT(error_of(p + "n(x + 1) :- p(x).\n"), ContainsSubstring("variable x is a record, and '+' is not of records"));
+    CHECK_THAT(error_of(p + "n(1) :- p(x), p(y), x < y.\n"), ContainsSubstring("variable x is a record, and '<' is not of records"));
+    CHECK_THAT(error_of(".decl n(x: number)\nn(1).\nn(a + [b]) :- n(a), n(b).\n"), ContainsSubstring("a record, and '+' is not of records"));
+    CHECK_THAT(error_of(".decl n(x: number)\nn(x) :- x = [1, 2].\n"), ContainsSubstring("a record, where 'x' is a number"));
+    CHECK_THAT(error_of(p + ".type any = list | tree\n"), ContainsSubstring("union type 'any' has the record type 'list' in it"));
+    CHECK(run(p + "p([1, nil]). p([2, x]) :- p(x), x = [1, _].\n").lines("p") == Lines{"[1, nil]", "[2, [1, nil]]"});
+}
+
+TEST_CASE("datalog: depth and length cost no more than they are", "[datalog]")
+{
+    const auto times = [](size_t n, const std::string& t) {
+        std::string s;
+        for (size_t i = 0; i < n; i++) s += t;
+        return s;
+    };
+    const std::string a = ".decl a(x: number)\na(1). a(2).\n.decl b(x: number)\n";
+    CHECK(run(a + "b(x) :- a(y), x = " + times(95, "(y*y+") + "y" + times(95, ")") + ".\n").lines("b") == Lines{"96", "382"});
+    std::string sums = "b(x) :- x = ";
+    for (int i = 0; i < 60; i++) sums += std::format("sum y{0} : {{ y{0} = ", i);
+    CHECK(run(a + sums + "count : { a(_) }" + times(60, " }") + ".\n").lines("b") == Lines{"2"});
+    // Each variable's type is known by the next one's.
+    std::string chain = ".decl f(x: float)\nf(1).\nb(1) :- ";
+    for (int i = 0; i < 40; i++) chain += std::format("x{} = x{}, ", i, i + 1);
+    CHECK(run(a + chain + "f(x40), x0 > 0.\n").lines("b") == Lines{"1"});
+    // Types of types, and each in the last one twice.
+    std::string types, unions;
+    for (int i = 0; i < 900; i++) types += std::format(".type t{} = t{}\n", i, i + 1);
+    for (int i = 0; i < 200; i++) unions += std::format(".type u{0} = u{1} | u{1}\n", i, i + 1);
+    CHECK(run(types + ".type t900 = number\n" + unions + ".type u200 = number\n.decl c(x: t0, y: u0)\nc(1, 2).\n").lines("c") == Lines{"1\t2"});
+    CHECK_THAT(error_of(".type t = u | u\n.type u = t | t | number\n"), ContainsSubstring("is defined by itself"));
+    // Relations one after another.
+    std::string rels;
+    for (int i = 0; i < 30'000; i++) rels += std::format(".decl r{0}(x: number)\nr{0}(x) :- r{1}(x).\n", i, i + 1);
+    CHECK(run(rels + ".decl r30000(x: number)\nr30000(7).\n").lines("r0") == Lines{"7"});
+}
+
+TEST_CASE("datalog: an expression deeper than the stack is an error", "[datalog]")
+{
+    std::string sum = "x";
+    for (int i = 0; i < 1500; i++) sum += "+x";
+    CHECK_THAT(error_of(".decl a(x: number)\na(1).\n.decl b(x: number)\nb(" + sum + ") :- a(x).\n"), ContainsSubstring("stack depth limit exceeded"));
+}
+
+TEST_CASE("datalog: -0 is 0, equal rows give the least witnesses", "[datalog]")
+{
+    const std::string a = ".decl a(x: float)\na(0).\n.decl r(n: number, x: float, s: symbol)\n";
+    CHECK(run(a + "r(1, -x, to_string(-x)) :- a(x).\nr(2, x * -1, to_string(x * -1)) :- a(x).\nr(3, x / -5, to_string(x / -5)) :- a(x).\n"
+              "r(4, y, to_string(y)) :- a(x), y = -x.\n").lines("r") ==
+          Lines{"1\t0\t0.000000", "2\t0\t0.000000", "3\t0\t0.000000", "4\t0\t0.000000"});
+    CHECK(run(".decl s(x: number, t: symbol, n: number)\ns(5, \"z\", 1). s(5, \"b\", 9). s(5, \"b\", 7). s(4, \"a\", 0).\n"
+              ".decl m(x: number, t: symbol, n: number)\nm(x, t, n) :- x = max y : s(y, t, n).\n").lines("m") == Lines{"5\tb\t7"});
+}
+
 // Series 14, R4: it was equal to itself by a join and by <=, and != to itself as well; its text had a sign or had none.
 TEST_CASE("datalog: a NaN is one value", "[datalog]")
 {
@@ -449,8 +529,14 @@ TEST_CASE("datalog: components", "[datalog][components]")
     // The errors name the place.
     CHECK_THAT(error_of(".init x = Nope\n"), ContainsSubstring("t.dl:1:11: component 'Nope' is not defined"));
     CHECK_THAT(error_of(".comp C<T> { }\n.init x = C\n"), ContainsSubstring("component 'C' takes 1 type arguments, given 0"));
-    CHECK_THAT(error_of(".comp C { .init y = C }\n.init x = C\n"), ContainsSubstring("deeper than 64"));
-    CHECK_THAT(error_of(".comp C : C { }\n.init x = C\n"), ContainsSubstring("deeper than 64"));
+    CHECK_THAT(error_of(".comp C { .init y = C }\n.init x = C\n"), ContainsSubstring("t.dl:1:11: component 'C' instantiates itself"));
+    CHECK_THAT(error_of(".comp C : C { }\n.init x = C\n"), ContainsSubstring("t.dl:1:11: component 'C' inherits itself"));
+    CHECK_THAT(error_of(".comp A { .init p = B .init q = B .init r = B }\n.comp B { .init p = A .init q = A .init r = A }\n.init x = A\n"),
+               ContainsSubstring("component 'A' instantiates itself, by way of others"));
+    // Twice, and that one twice: no circle, and 2^40 of them.
+    std::string twice = ".comp C0 { .decl r(x: number) }\n";
+    for (int i = 1; i <= 40; i++) twice += std::format(".comp C{0} {{ .init a = C{1} .init b = C{1} }}\n", i, i - 1);
+    CHECK_THAT(error_of(twice + ".init x = C40\n"), ContainsSubstring("the components make more than 1000000 items"));
     CHECK_THAT(error_of(".comp C { }\n.comp C { }\n"), ContainsSubstring("component 'C' is defined twice"));
 }
 
@@ -460,6 +546,11 @@ TEST_CASE("datalog: the preprocessor's #define", "[datalog][components]")
                   ".decl s(t: symbol)\ns(\"ONE stays\").\n");
     CHECK(in.lines("a") == Lines{"1\t2"});
     CHECK(in.lines("s") == Lines{"ONE stays"});
+    std::string twice = "#define M0 1\n", deep = "#define M0 1\n";
+    for (int i = 1; i <= 60; i++) twice += std::format("#define M{0} M{1} + M{1}\n", i, i - 1);
+    for (int i = 1; i <= 100'000; i++) deep += std::format("#define M{0} M{1}\n", i, i - 1);
+    CHECK_THAT(error_of(twice + ".decl a(x: number)\na(M60).\n"), ContainsSubstring("t.dl:63:3: the program's macros make more than 16 MB of text"));
+    CHECK_THAT(error_of(deep + ".decl a(x: number)\na(M100000).\n"), ContainsSubstring("macros in one another deeper than 200"));
     CHECK_THAT(error_of("#include \"x.dl\"\n"), ContainsSubstring("t.dl:1:1: the preprocessor's directive is not supported"));
     CHECK_THAT(error_of("#define F(x) x\n"), ContainsSubstring("only an object-like #define"));
 }

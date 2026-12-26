@@ -69,6 +69,11 @@ public:
     // How a relation is called in what is said of a circle; its own name if there is none, or this gives nothing.
     void set_names(std::function<std::string(size_t relation)> names) { names_ = std::move(names); }
 
+    // Whether `add` looks for notes, that a rule is there already apart. A machine has its own.
+    void set_told(bool told) noexcept { told_ = told; }
+    // A note of a relation that nothing fills names those near to it in a program of so many relations at most.
+    static constexpr size_t MANY = 10'000;
+
     // What the last `add` or `remove` that was taken came to.
     const RuleChange& last() const noexcept { return last_; }
     // Of other rules, by the last `add`: Circuit::renumbered().
@@ -104,6 +109,7 @@ private:
     std::vector<std::string> files_;
     std::map<std::string, uint32_t, std::less<>> file_ids_;
     RuleChange last_;
+    bool told_ = true;
     std::vector<std::pair<uint64_t, uint64_t>> renumbered_;
     std::set<size_t> suspects_;                         // the relations read by some rule and filled by none, or the reverse
 

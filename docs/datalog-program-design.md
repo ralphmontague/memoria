@@ -21,13 +21,21 @@ afterwards are those of a circuit that never saw another program (C1). Missing a
 ## 2. The order
 
 Each relation has a rank, and a rule's head a higher one than what its body reads. The ranks are
-changed where a new edge needs it (Pearce and Kelly's algorithm):
+changed where a new edge needs it:
 
 - An edge `read → head` with `rank(read) < rank(head)` changes nothing. This is nearly every rule.
 - Otherwise only relations with ranks between the two are looked at: those that follow `head`, and
-  those that `read` follows. They share out the ranks they had. If `read` itself follows `head`, the
-  search has found the circle.
+  those that `read` follows, in turn, an edge of these and an edge of those. The search that is done
+  first has the smaller side whole, and that goes to the other's side: what `read` follows right below
+  `head`, or what follows `head` right above `read`. If either search meets the other's end, it has
+  found the circle.
 - An edge that goes changes nothing: the order stays right. A new relation takes the next rank.
+- There is room between ranks (they are below 2^43, 2^16 apart to begin with). Where it is used up,
+  the ranks about are spread over the least part of the space that is not full, which costs a move
+  the logarithm of their number, taken together.
+
+Until 2026-12-26 both sides shared out the ranks that they had (Pearce and Kelly), so a chain of rules
+written from its end, each of what the one before reads, moved all the chain with each rule.
 
 The ranks depend on the program's history, and the results do not: any order that agrees with the
 edges gives the same rows and tables. L7's test compares those and not the ranks.
@@ -77,6 +85,9 @@ just written.
 Types and variables bound by nothing are errors already, of the analysis. So is a relation that is not
 declared, and it too names the nearest: `relation 'takse' is not declared; did you mean 'takes'?`
 
+The names nearest are looked for among all, which each note of the first kind would pay for: in a program of
+more than 10,000 relations such a note names none. A refused rule always does.
+
 `check` adds the rule and takes it away, which leaves nothing: edges that come and go before a step
 are none.
 
@@ -101,8 +112,8 @@ less. When it comes, it is a choice for a *shape*, kept with it.
 - **P2.** After each change the ranks agree with every edge; a circle is refused exactly when a plain
   search finds one.
 - **P3.** A refused change leaves every table's size, and the next step's changes, as they were.
-- **P4 (L4).** A rule in or out of a program of 10,000 relations looks at no more relations than
-  lie between the ranks of its edge. Counted.
+- **P4 (L4).** A rule in or out of a program of 10,000 relations looks at no more edges than twice those
+  of the smaller side that lies between the ranks of its edge. Counted.
 
 ## 7. Steps
 

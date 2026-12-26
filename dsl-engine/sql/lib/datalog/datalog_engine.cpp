@@ -353,6 +353,11 @@ struct DatalogEngine::Impl {
     {
         for (auto& r: rels) r->hi = r->size();
     }
+    // Those of one stratum: the others' are open since they were done.
+    void open_windows(const Stratum& s)
+    {
+        for (int r: s.rels) rels[size_t(r)]->hi = rels[size_t(r)]->size();
+    }
 
     // A stratum's plans: the base rules, the semi-naive variants.
     struct StratumPlans {
@@ -361,10 +366,9 @@ struct DatalogEngine::Impl {
 
     Expected<StratumPlans> compile_stratum(const Stratum& s)
     {
-        std::vector<bool> in_stratum(p().rels.size(), false);
-        for (int r: s.rels) in_stratum[size_t(r)] = true;
+        const int is = a.stratum_of[size_t(s.rels.at(0))];
         StratumPlans sp;
-        open_windows();
+        open_windows(s);
         for (int ri: s.rules) {
             const Rule& r = p().rules[size_t(ri)];
             LOGOS_TRY(bool fact, insert_fact(r));
@@ -375,7 +379,7 @@ struct DatalogEngine::Impl {
             if (s.recursive) {
                 for (int li = 0; li < int(r.body.size()); li++) {
                     const auto& l = r.body[size_t(li)];
-                    if (l.kind == LitKind::atom && in_stratum[size_t(l.atom.rel_id)]) {
+                    if (l.kind == LitKind::atom && a.stratum_of[size_t(l.atom.rel_id)] == is) {
                         sp.deltas.push_back(plan_rule(r, li));
                     }
                 }
@@ -393,7 +397,7 @@ struct DatalogEngine::Impl {
         int n = 0;
         while (true) {
             if (outer) { LOGOS_TRY_VOID(outer->poll_interrupt()); }
-            open_windows();
+            open_windows(s);
             bool any = false;
             for (int r: s.rels) any = any || rels[size_t(r)]->hi > rels[size_t(r)]->mark;
             if (!any) break;
@@ -416,7 +420,7 @@ struct DatalogEngine::Impl {
     // delta), then the rounds.
     Expected<void> run_stratum(const Stratum& s, StratumPlans& sp)
     {
-        open_windows();
+        open_windows(s);
         for (int r: s.rels) rels[size_t(r)]->mark = rels[size_t(r)]->hi;
         size_t base_reads = 0;
         for (auto& c: sp.base) base_reads += reads(*c.plan);
@@ -427,6 +431,7 @@ struct DatalogEngine::Impl {
         if (s.recursive) {
             LOGOS_TRY_VOID(rounds(s, sp));
         }
+        open_windows(s);
         return {};
     }
 
@@ -441,6 +446,7 @@ struct DatalogEngine::Impl {
                 LOGOS_TRY_VOID(r->compact());       // the rounds read windows of row numbers
             }
         }
+        open_windows();
         for (const auto& s: a.strata) {
             LOGOS_TRY(auto sp, compile_stratum(s));
             LOGOS_TRY_VOID(run_stratum(s, sp));
@@ -1414,6 +1420,7 @@ Expected<std::shared_ptr<const ProgramQuestion>> DatalogEngine::program_question
 
 Expected<void> DatalogEngine::run()
 {
+    const StackAnchor stack;            // an expression's depth is checked by it
     return impl_->run();
 }
 

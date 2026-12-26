@@ -486,10 +486,27 @@ TEST_CASE("the relations' order: right after each change, a circle found when th
                         }
                     }
                 }
-                const size_t distance = ranks[read] >= ranks[head] ? ranks[read] - ranks[head] + 1 : 0;
+                // The uses of those between the two ends that follow one, or that the other follows: the fewer of them, twice.
+                const auto about = [&](size_t from, bool down) {
+                    std::set<size_t> met{from};
+                    std::vector<size_t> next{from};
+                    size_t n = 0;
+                    while (!next.empty()) {
+                        const size_t x = next.back();
+                        next.pop_back();
+                        for (const auto& [to, times]: down ? ranks.reads(x) : ranks.read_by(x)) {
+                            n++;
+                            if ((down ? ranks[to] >= ranks[head] : ranks[to] <= ranks[read]) && met.insert(to).second) {
+                                next.push_back(to);
+                            }
+                        }
+                    }
+                    return n;
+                };
+                const size_t most = ranks[read] > ranks[head] ? 2 * std::min(about(read, true), about(head, false) + 1) + 1 : 0;
                 const uint64_t looked = ranks.looked_at();
                 ranks.use(head, read);
-                CHECK(ranks.looked_at() - looked <= 2 * distance);
+                CHECK(ranks.looked_at() - looked <= most);
                 REQUIRE(ranks.circle().has_value() == seen.contains(head));
                 if (ranks.circle()) {
                     circles++;
@@ -509,7 +526,7 @@ TEST_CASE("the relations' order: right after each change, a circle found when th
             for (size_t i = 0; i < n; i++) {
                 all.insert(ranks[i]);
             }
-            REQUIRE((all.size() == n && *all.rbegin() == n - 1));
+            REQUIRE((all.size() == n && *all.rbegin() < circuit::Ranks::SPACE));
             for (const auto& [head, read]: uses) {
                 REQUIRE(ranks[read] < ranks[head]);
             }
@@ -2660,6 +2677,50 @@ TEST_CASE("what a program says of a rule: refusals and notes", "[circuit]")
     }
 }
 
+TEST_CASE("the relations' order: chains either way, and many moves to one place (P4)", "[circuit]")
+{
+    const auto right = [](const circuit::Ranks& ranks) {
+        std::set<size_t> all;
+        for (size_t i = 0; i < ranks.size(); i++) {
+            all.insert(ranks[i]);
+            for (const auto& [read, times]: ranks.reads(i)) {
+                if (ranks[read] >= ranks[i]) {
+                    return false;
+                }
+            }
+        }
+        return all.size() == ranks.size() && *all.rbegin() < circuit::Ranks::SPACE;
+    };
+    const size_t n = 50'000;
+    for (const bool up: {true, false}) {
+        circuit::Ranks chain;
+        for (size_t i = 0; i < n; i++) {
+            chain.add();
+        }
+        for (size_t i = 0; i + 1 < n; i++) {
+            const size_t at = up ? i : n - 2 - i;
+            chain.use(at, at + 1);
+        }
+        CHECK(right(chain));
+        CHECK(chain.looked_at() <= 3 * n);
+        chain.use(n - 1, 0);
+        REQUIRE(chain.circle());
+        CHECK(chain.circle()->size() == n);
+    }
+    // Each right below the same one, and right above another: the room there is made again and again.
+    circuit::Ranks one;
+    const size_t first = one.add(), top = one.add();
+    size_t changed = 0;
+    for (size_t i = 0; i < n; i++) {
+        const size_t r = one.add();
+        one.use(r, first);
+        one.use(top, r);
+        changed += one.moved().size();
+    }
+    CHECK(right(one));
+    CHECK(changed < 100 * n);
+}
+
 TEST_CASE("a rule in or out costs the same among ten relations and ten thousand (P4)", "[circuit]")
 {
     auto looked = [](int relations) {
@@ -2699,7 +2760,7 @@ TEST_CASE("a failing call gives no match, and the step goes on", "[circuit]")
     CHECK(c.rows(6).empty());
 }
 
-TEST_CASE("extremes of texts are by their text, witnesses from the same row", "[circuit]")
+TEST_CASE("extremes of texts are by their text, witnesses the least of equal rows", "[circuit]")
 {
     Subject c(".decl s(x: number, t: symbol)\n.decl r(t: symbol, x: number)\n.decl q(t: symbol, x: number)\n");
     c.rule("r(t, x) :- t = max v : { s(x, v) }.", 1);
@@ -2708,18 +2769,43 @@ TEST_CASE("extremes of texts are by their text, witnesses from the same row", "[
         c.fact(f, 1);
     }
     c.step();
-    CHECK(c.rows(1) == Lines{"z\t6"});
+    CHECK(c.rows(1) == Lines{"z\t2"});
     CHECK(c.rows(2) == Lines{"a\t3"});
-    c.fact("s(6, \"z\").", -1);
+    c.fact("s(2, \"z\").", -1);
     c.fact("s(3, \"a\").", -1);
     c.step();
-    CHECK(c.rows(1) == Lines{"z\t2"});
+    CHECK(c.rows(1) == Lines{"z\t6"});
     CHECK(c.rows(2) == Lines{"a\t5"});
-    c.fact("s(2, \"z\").", -1);
+    c.fact("s(6, \"z\").", -1);
     c.fact("s(5, \"a\").", -1);
     c.step();
     CHECK(c.rows(1) == Lines{"m\t1"});
     CHECK(c.rows(2) == Lines{"b\t4"});
+}
+
+TEST_CASE("the witnesses of equal extremes are the least, texts by their text", "[circuit]")
+{
+    // Symbols are made in an order that is not their texts'.
+    Subject c(".decl s(k: number, v: number, t: symbol, n: number)\n.decl a(k: number, v: number, t: symbol, n: number)\n"
+              ".decl b(k: number, v: number, t: symbol, n: number)\n.decl i(v: number, k: number)\n");
+    c.rule("a(k, v, t, n) :- s(k, _, _, _), v = max x : { s(k, x, t, n) }.", 1);
+    c.rule("b(k, v, t, n) :- s(k, _, _, _), v = min x : { s(k, x, t, n) }.", 1);
+    c.rule("i(v, k) :- v = max x : { s(k, x, _, _) }.", 1);
+    for (const char* f: {"s(1, 5, \"z\", 1).", "s(1, 5, \"b\", 9).", "s(1, 5, \"b\", 7).", "s(1, 5, \"y\", 2).", "s(1, 4, \"a\", 0).", "s(2, 5, \"q\", 3)."}) {
+        c.fact(f, 1);
+    }
+    c.step();
+    CHECK(c.rows(1) == Lines{"1\t5\tb\t7", "2\t5\tq\t3"});
+    CHECK(c.rows(2) == Lines{"1\t4\ta\t0", "2\t5\tq\t3"});
+    CHECK(c.rows(3) == Lines{"5\t1"});
+    c.fact("s(1, 4, \"a\", 0).", -1);
+    c.fact("s(1, 5, \"b\", 7).", -1);
+    c.step();
+    CHECK(c.rows(1) == Lines{"1\t5\tb\t9", "2\t5\tq\t3"});
+    CHECK(c.rows(2) == c.rows(1));
+    c.fact("s(1, 5, \"a\", 8).", 1);
+    c.step();
+    CHECK(c.rows(1) == Lines{"1\t5\ta\t8", "2\t5\tq\t3"});
 }
 
 TEST_CASE("sums and means of floats are exact, and the same whatever came and went", "[circuit]")

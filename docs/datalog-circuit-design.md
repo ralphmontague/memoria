@@ -158,7 +158,9 @@ could not run alone (`m < n`, `n` the rule's) needs nothing special; a `count` o
   (`lib/aggregate.hpp`). A sum of floats is exact, so it does not depend on the order or on what
   came and went. The rows found are not kept.
 - `min` and `max` keep the rows found, sorted; `Extreme` finds a group's first or last row that is
-  there. Of equal ones the witnesses are the least for `min` and the greatest for `max`.
+  there. Of equal rows the witnesses are the least, the first before the second, by their texts if they are symbols (a record's
+  is its number, which is any); so the batch engine has it too, whatever the order of its rows. For `max`, and for witnesses
+  that are symbols, the rows with that value are read.
 - `min` and `max` of texts read the group: a symbol's number has no order of its text's.
 
 **Asking is no dependency.** A group's value depends on the body alone, not on who asks. If `asked` were

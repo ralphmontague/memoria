@@ -126,3 +126,39 @@ What is left of UBSan's reports is in Writ (`ArenaString::create` copies nothing
 - `int[] = bigint[]` is allowed.
 
 **Costs**, `scripts/perf-probe.sh` on `sql_bench` with 100,000 rows, before and after: group 189.27 M and 189.29 M, distinct 186.29 and 186.30, sort 115.76 and 115.60, join 284.01 and 284.01, insert 1057.3 and 1057.6 (its spread is 0.15 %). An array's key is as long as before for one dimension from 1.
+
+## R5. Programs that are almost right, and large ones
+
+`tests/circuit/programs_test.cpp` takes the corpus's programs apart and puts them together wrongly, by a seed: each goes through the reader, the analysis, the machine and the batch engine, whose rows are compared, and its rules are taken out again. `MEMORIA_TEST_SEEDS="FROM TIMES"` runs others.
+
+**Broken and fixed: no end**
+
+- **A component that makes itself**, more than once in each, and `#define`s that double: errors now, by the component's name, with limits of 64 components in one another, 1,000,000 items and 16 MB of text.
+- **The analysis typed a functor's arguments twice, at each level again**: 30 parentheses in one another took minutes, and nothing could cancel it. The same with aggregates in aggregates, twice over: the graph of the relations looked at their bodies in the same way. And types: 30 unions, `.type t0 = t1 | t1`, each of the next.
+- **`range(0, 2147483648)`** in a machine was counted by no limit of work and could not be cancelled; in `why` neither.
+
+**Broken and fixed: a crash**
+
+- **An aggregate of a variable that its body does not bind**, `x = max x : a(_)`, or a witness that only an aggregate inside has. The machine threw, the batch engine had another message. Both are refused by the analysis, with the place.
+- **An expression of 3,900 operands** ran `mdatalog` out of its stack; it is "stack depth limit exceeded", as in SQL.
+
+**Broken and fixed: another answer**
+
+- **A number where a record is wanted** was taken in a field of a record, in a subtype of `number`, by `=`, and out of `+`: a list could be its own tail, and its text had no end. So were a record in arithmetic, in `<` and in an aggregate, whose number says nothing. A union type with records in it is refused.
+- **Of equal rows `min` and `max` took the witnesses of the first that came**, which differs by engine and by run. They are the least, texts by their texts, in both engines.
+- **The batch engine had -0**, which the circuit has not: `-x` of 0 was shown as `-0`, and as `0` by an incremental view.
+- A syntax error at the first word was told "at the end"; a phase in a program that has no steps, without its place. Variables bound from the last to the first, `x0 = x1, x1 = x2, ..`, had their types told for 8 of them, and the next were numbers: "variable x4 is a float, not a number".
+
+**Broken and fixed: a step that is quadratic**
+
+- **A chain of rules, each of what the one before reads**, moved all before it with each rule, and the names nearest to a relation without rules were looked for twice for each: 8,000 rules took 52 s. The order moves the smaller side only (datalog-program-design.md, 2). The batch engine and the reader looked through all relations for each.
+
+**Held**: a million texts made so, and 13,000 of them as views in SQL, computed, materialized and incremental, over tables that change and go back; 2,000 attributes; a symbol of 10 MB; 300,000 facts; rules of 2,000 conditions and of 1,000 atoms; 4,096 alternatives in one body, and more refused; line ends of both kinds. The limits that were there: 200 levels, 4,000 operators in a clause.
+
+**As it is**
+
+- A clause may have 4,000 operators, but an expression of more than some 500 operands in a row is refused when it runs, by the stack (2 MB, as SQL's expressions). The machine takes it.
+- In a program of more than 10,000 relations a note that nothing fills one of them names none near to it. A refused rule always does.
+- `ord` is of symbols only.
+
+**Costs**, instructions, before and after: `rules_bench 100000 circuit`: a rule in or out 54,909 and 55,299, a step 43,082 and 43,565; with 1,000 shapes 57,564 and 57,987, 110,189 and 111,584. `rules_bench 20000 rules 100`: the run 1,587.4 M and 1,587.1 M, a rule read 112,946 and 115,531 (its records' types, the aggregates' own variables). `recursion_bench`: the start 737.5 M and 737.6 M, an edge out 16.28 M and 16.27 M, one in 2.58 M and 2.59 M. A chain of 200,000 rules (`-O2`): the batch engine 4 s, and more than 100 s before; the machine 36 s.

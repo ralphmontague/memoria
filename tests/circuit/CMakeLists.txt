@@ -15,8 +15,12 @@
 
 # The circuit's laws (docs/datalog-circuit-design.md, 8), a machine's (docs/datalog-events-design.md, 7), against DatalogEngine, and those of its
 # state on a shelf (docs/datalog-state-design.md, 9): label `circuit`.
-add_executable(memoria_circuit_tests circuit_test.cpp machine_test.cpp state_test.cpp)
-target_include_directories(memoria_circuit_tests PRIVATE ${CMAKE_SOURCE_DIR}/dsl-engine/circuit/lib)    # ranks.hpp
+add_executable(memoria_circuit_tests circuit_test.cpp machine_test.cpp state_test.cpp programs_test.cpp)
+target_include_directories(memoria_circuit_tests PRIVATE ${CMAKE_SOURCE_DIR}/dsl-engine/circuit/lib      # ranks.hpp
+                                                         ${CMAKE_SOURCE_DIR}/dsl-engine/sql/lib          # exec/exec.hpp
+                                                         ${CMAKE_SOURCE_DIR}/dsl-engine/tools)           # tell.hpp
+target_compile_definitions(memoria_circuit_tests PRIVATE MEMORIA_DATALOG_CORPUS="${CMAKE_SOURCE_DIR}/tests/datalog/souffle"
+                                                         MEMORIA_CIRCUIT_STEPS="${CMAKE_CURRENT_SOURCE_DIR}/steps")
 target_link_libraries(memoria_circuit_tests PRIVATE MemoriaMachine MemoriaSql Catch2::Catch2WithMain)
 include(Catch)
 catch_discover_tests(memoria_circuit_tests TEST_PREFIX "circuit." PROPERTIES LABELS "circuit")

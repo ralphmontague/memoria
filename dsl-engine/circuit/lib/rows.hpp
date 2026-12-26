@@ -173,6 +173,19 @@ public:
 
     void begin() noexcept { rows = polled = 0; }
 
+    // Rows that were put out: whether to go on.
+    Expected<void> count(size_t n)
+    {
+        rows += n;
+        if (rows > most) [[unlikely]] {
+            return make_error(ErrorCode::REFUSED, "a step's work went over {} rows", most);
+        }
+        if (rows - polled >= OFTEN && poll) [[unlikely]] {
+            return poll(size_t(rows - std::exchange(polled, rows)));
+        }
+        return {};
+    }
+
     // The rows sorted by all their columns, equal ones one: frames that follow one another.
     Expected<Rows> sort(Rows in)
     {
@@ -278,18 +291,11 @@ private:
             LOGOS_TRY(auto f, pool_.take(n.columns_out()));
             auto r = n.pull(f.frame());
             const size_t got = r ? f.rows() : 0;
-            rows += got;
             if (got) {
                 out.push(std::move(f));
-                if (rows > most) [[unlikely]] {
+                if (auto go = count(got); !go) [[unlikely]] {
                     n.reset();
-                    return make_error(ErrorCode::REFUSED, "a step's work went over {} rows", most);
-                }
-                if (rows - polled >= OFTEN && poll) [[unlikely]] {
-                    if (auto go = poll(size_t(rows - std::exchange(polled, rows))); !go) {
-                        n.reset();
-                        return std::unexpected(std::move(go.error()));
-                    }
+                    return std::unexpected(std::move(go.error()));
                 }
             }
             else {

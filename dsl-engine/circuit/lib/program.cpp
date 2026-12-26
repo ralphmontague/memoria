@@ -186,7 +186,8 @@ void Program::note(size_t relation, bool filled, const Known& rule, std::vector<
         return;
     }
     std::string near;
-    for (const auto& n: ee::near_names(program_, d.name)) {
+    // All names are looked at, and there may be such a note for each rule.
+    for (const auto& n: program_.rels.size() <= MANY ? ee::near_names(program_, d.name) : std::vector<std::string>()) {
         const auto id = size_t(program_.find_rel(n));
         if (program_.rels[id].input || !relations_[id].filled_by.empty() || circuit_.size(id) > 0) {
             near += std::format("{}'{}'", near.empty() ? "; did you mean " : " or ", n);
@@ -239,9 +240,11 @@ Expected<std::vector<Note>> Program::add(ee::Rule rule, const std::string& file)
                                                    place(there.file, there.loc))});
         return out;
     }
-    if (const auto p = product(program_, rule); !p.empty()) {
-        out.push_back({Note::product, std::format("{}: {}", place(known.file, known.loc), p)});
-        products_[change->rule] = out;
+    if (told_) {
+        if (const auto p = product(program_, rule); !p.empty()) {
+            out.push_back({Note::product, std::format("{}: {}", place(known.file, known.loc), p)});
+            products_[change->rule] = out;
+        }
     }
     relations_[known.head].filled_by.insert(change->rule);
     for (const auto& [r, how]: known.reads) {
@@ -250,11 +253,11 @@ Expected<std::vector<Note>> Program::add(ee::Rule rule, const std::string& file)
     suspect(known.head);
     for (const auto& [r, how]: known.reads) {
         suspect(r);
-        if (relations_[r].filled_by.empty()) {
+        if (told_ && relations_[r].filled_by.empty()) {
             note(r, false, known, out);
         }
     }
-    if (relations_[known.head].read_by.empty()) {
+    if (told_ && relations_[known.head].read_by.empty()) {
         note(known.head, true, known, out);
     }
     rules_.emplace(change->rule, std::move(known));

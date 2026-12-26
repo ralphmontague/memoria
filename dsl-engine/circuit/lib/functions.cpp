@@ -397,11 +397,13 @@ Function::Function(size_t columns, std::vector<Call> code, std::optional<uint32_
     }
 }
 
-Expected<Rows> Function::run(const Rows& in, World& world, Pool& pool)
+Expected<Rows> Function::run(const Rows& in, World& world, Pool& pool, Runner& counted)
 {
     Rows out(pool, out_.size());
     const bool many = !code_.empty() && code_.back().fn == Fn::range;
     const size_t calls = code_.size() - many;
+    constexpr size_t OFTEN = 4096;
+    size_t made = 0;
     auto arguments = [&](const Call& c) {
         args_.clear();
         for (const uint32_t r: c.args) {
@@ -435,8 +437,11 @@ Expected<Rows> Function::run(const Rows& in, World& world, Pool& pool)
                 return out.append(row_, v.weights()[i]);
             };
             if (many) {
-                LOGOS_TRY_VOID(each_of(code_.back().kinds[0], arguments(code_.back()), [&](Word w) {
+                LOGOS_TRY_VOID(each_of(code_.back().kinds[0], arguments(code_.back()), [&](Word w) -> Expected<void> {
                     registers_.back() = w;
+                    if (++made == OFTEN) [[unlikely]] {
+                        LOGOS_TRY_VOID(counted.count(std::exchange(made, 0)));
+                    }
                     return give();
                 }));
             }
@@ -445,6 +450,7 @@ Expected<Rows> Function::run(const Rows& in, World& world, Pool& pool)
             }
         }
     }
+    LOGOS_TRY_VOID(counted.count(made));
     return out;
 }
 

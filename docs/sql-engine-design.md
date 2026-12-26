@@ -431,7 +431,8 @@ only as `X = range(...)`), `+` on symbols (Soufflé's deprecated concatenation).
 zero fails the tuple. `count` and `sum` of nothing are 0; `min`, `max`, `mean` of nothing give
 no tuple. A variable of an aggregate's body used nowhere else in the rule is its own; such a
 variable of `min` or `max` that the head reads is a witness, bound from a tuple that gives the
-extremum (the first one met).
+extremum (of several the least by their witnesses, in the order the variables are first written;
+until 2026-12-26 the first one met, which is any). A float is never -0: what gives it gives 0.
 
 **Corpus.** Soufflé's tests that the subset passes are copied, with their expected outputs,
 into `tests/datalog/souffle/` (UPL), and a CTest per test (label `datalog`) runs `mdatalog

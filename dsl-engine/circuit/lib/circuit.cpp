@@ -406,6 +406,10 @@ struct Circuit::Impl {
     std::set<std::pair<size_t, size_t>> queue;      // (stage and rank, relation)
     std::vector<size_t> circle;                     // the last rule's that was refused for one
     std::vector<size_t> free_nodes;                 // of `ranks`
+    struct WithNode {
+        std::optional<size_t> relation, group;      // had it when made, may have another now
+    };
+    std::vector<WithNode> with_node;
     std::optional<size_t> done_rank;                // of the last turn: relations up to it are as they should be
     bool ok{true};
     std::vector<size_t> reported;
@@ -1757,6 +1761,8 @@ struct Circuit::Impl {
                            .readings = {}, .keyless = {}, .absences = {}, .asked_by = {}, .found_for = {}, .values_of = {}, .id = id,
                            .queued = {}});
         rels.back().node = ranks.add();
+        with_node.resize(ranks.size());
+        with_node[rels.back().node].relation = rels.size() - 1;
         rels.back().orders.push_back(Order{range(0, n), table(n), {}, 0});
         if (id) {
             outside.push_back(rels.size() - 1);
@@ -1825,17 +1831,29 @@ struct Circuit::Impl {
     // The ranks may have changed: what waits for its turn waits at its new one.
     void requeue()
     {
-        if (ranks.moved().empty() || queue.empty()) {
+        const auto moved = ranks.moved();
+        if (moved.empty() || queue.empty()) {
             return;
         }
-        std::set<std::pair<size_t, size_t>> now;
-        for (const auto& [was, r]: queue) {
-            rels[r].queued = rank_of(r);
-            now.emplace(rank_of(r), r);
+        const auto again = [&](size_t r, size_t node) {
+            if (rels[r].node == node && rels[r].queued && *rels[r].queued != rank_of(r)) {
+                queue.erase({*rels[r].queued, r});
+                rels[r].queued = rank_of(r);
+                queue.emplace(*rels[r].queued, r);
+            }
+        };
+        for (const auto& [node, was]: moved) {
+            if (with_node[node].relation) {
+                again(*with_node[node].relation, node);
+            }
+            if (with_node[node].group) {
+                for (const size_t r: groups[*with_node[node].group].members) {
+                    again(r, node);
+                }
+            }
         }
-        queue = std::move(now);
     }
-    static constexpr size_t STAGE = size_t{1} << 40;       // more than there are ranks
+    static constexpr size_t STAGE = Ranks::SPACE;
     size_t rank_of(size_t relation) const { return rels[relation].stage * STAGE + ranks[rels[relation].node]; }
 
     size_t relation_of(const PlanStep& s, const Agg& a) const { return s.pattern.kind == Pattern::head ? a.asked : a.values; }
@@ -2644,13 +2662,16 @@ struct Circuit::Impl {
             node = free_nodes.back();
             free_nodes.pop_back();
         }
+        with_node.resize(ranks.size());
         for (size_t g = 0; g < groups.size(); g++) {
             if (groups[g].members.empty()) {
                 groups[g] = Group{node, {}};
+                with_node[node].group = g;
                 return g;
             }
         }
         groups.push_back(Group{node, {}});
+        with_node[node].group = groups.size() - 1;
         return groups.size() - 1;
     }
     void enter(size_t leveled, size_t group)
@@ -2933,7 +2954,7 @@ struct Circuit::Impl {
         }
         Rows with(pool, 1);
         if (p.named_function) {
-            LOGOS_TRY(with, p.named_function->run(rows, world, pool));
+            LOGOS_TRY(with, p.named_function->run(rows, world, pool, run));
         }
         else {
             LOGOS_TRY(with, run.select(p.named_code, rows));
@@ -3065,7 +3086,7 @@ struct Circuit::Impl {
             LOGOS_TRY(rows, named(p, rows));
         }
         else if (p.function) {
-            LOGOS_TRY(rows, p.function->run(rows, world, pool));
+            LOGOS_TRY(rows, p.function->run(rows, world, pool, run));
         }
         else if (p.code) {
             LOGOS_TRY(rows, run.select(p.code, rows));
@@ -3659,8 +3680,24 @@ struct Circuit::Impl {
         }
         if (!a.is->adds() && a.is->target != ee::Kind::symbol) {
             LOGOS_TRY(auto best, run.extreme(a.extreme, there, a.table, g, a.is->fn == AggFn::max));
-            values.change.take(std::move(best));
-            return {};
+            // The least witnesses of equal ones: they stand first, unless a word's order is not its text's.
+            const bool first = a.is->fn == AggFn::min && !std::ranges::contains(a.is->witnesses, ee::Kind::symbol);
+            if (a.is->witnesses.empty() || first || best.empty()) {
+                values.change.take(std::move(best));
+                return {};
+            }
+            Rows of(pool, g + 1);
+            for (const auto& f: best.frames()) {
+                for (size_t i = 0; i < f.rows(); i++) {
+                    for (size_t c = 0; c <= g; c++) {
+                        row[c] = f.view().column(c)[i];
+                    }
+                    LOGOS_TRY_VOID(of.append(std::span(row).first(g + 1), 1));
+                }
+            }
+            LOGOS_TRY(auto ties, run.join(a.parts, of, a.table, g + 1, range(g + 1, g + 1 + a.table.columns())));
+            LOGOS_TRY(const auto equal, run.sort(std::move(ties)));
+            return by_text(a, equal, values);
         }
         LOGOS_TRY(auto all, run.join(a.parts, there, a.table, g, range(g, g + a.table.columns())));
         LOGOS_TRY(const auto rows, run.sort(std::move(all)));
@@ -3858,12 +3895,15 @@ struct Circuit::Impl {
         return {};
     }
 
-    // The least or the greatest text of each group: a word's order is not its text's, so
-    // the group is read whole.
+    // The least or the greatest row of each group, its witnesses the least of equal ones; a word's order is not its text's,
+    // so of texts the group is read whole.
     Expected<void> by_text(const Agg& a, const Rows& rows, Rel& values)
     {
         const size_t g = a.is->group.size(), n = rows.columns();
         std::vector<Word> best, row(n);
+        const auto compare = [&](size_t c, ee::Kind kind) {
+            return kind == ee::Kind::symbol ? symbols.text(row[c]).compare(symbols.text(best[c])) : row[c] < best[c] ? -1 : int(row[c] > best[c]);
+        };
         for (const auto& f: rows.frames()) {
             const BatchView v = f.view();
             for (size_t i = 0; i < v.rows(); i++) {
@@ -3877,8 +3917,12 @@ struct Circuit::Impl {
                     best = row;
                     continue;
                 }
-                const int d = symbols.text(row[g]).compare(symbols.text(best[g]));
-                if (a.is->fn == AggFn::max ? d >= 0 : d < 0) {
+                int d = compare(g, *a.is->target);
+                d = a.is->fn == AggFn::max ? -d : d;
+                for (size_t c = g + 1; d == 0 && c < n; c++) {
+                    d = compare(c, a.is->witnesses[c - g - 1]);
+                }
+                if (d < 0) {
                     best = row;
                 }
             }
@@ -3955,6 +3999,7 @@ struct Circuit::Impl {
 
     // The least level at which a group has something to do.
     static constexpr size_t LAST = (size_t{1} << 20) - 1;
+    static_assert(LAST + 1 <= ~size_t{0} / STAGE);
     Expected<void> take_group(size_t group)
     {
         const std::vector<size_t> members = groups[group].members;

@@ -83,6 +83,7 @@ const char* word_for(RelKind k) noexcept
 
 Machine::Machine(const Options& options): program_(options)
 {
+    program_.set_told(false);
     program_.circuit().trust(true);
     program_.circuit().revive(true);
     program_.circuit().set_holder([this](const auto& mark) { words(mark); });
@@ -2847,7 +2848,7 @@ void Machine::note(size_t relation, bool filled, const std::string& place, std::
         return;
     }
     std::string near;
-    for (const auto& n: ee::near_names(user_, d.name)) {
+    for (const auto& n: user_.rels.size() <= Program::MANY ? ee::near_names(user_, d.name) : std::vector<std::string>()) {
         const auto r = size_t(user_.find_rel(n));
         if (user_.rels[r].input || kind(r) != RelKind::plain || !known_[r].filled_by.empty()) {
             near += std::format("{}'{}'", near.empty() ? "; did you mean " : " or ", n);

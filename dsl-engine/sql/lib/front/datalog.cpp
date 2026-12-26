@@ -198,7 +198,7 @@ bool DatalogState::add_decl(std::string_view name, Loc at, std::vector<Attr> att
     if (program.find_rel(d.name) >= 0) {
         add_error(d.loc, std::format("relation '{}' is declared twice", name));
     }
-    program.rels.push_back(std::move(d));
+    program.add_rel(std::move(d));
     return true;
 }
 
@@ -353,7 +353,9 @@ ExprPtr DatalogState::aggregate(std::string_view fn, Loc at, ExprPtr target, std
 
 std::optional<DatalogError> DatalogState::finish()
 {
-    // A type's kind: a base, or the common kind of its parts.
+    // A type's kind: a base, or the common kind of its parts. Each is asked once: its parts may have parts in common.
+    constexpr int MaxTypes = 1000;              // that stand for one another
+    std::map<std::string, std::pair<bool, std::optional<Kind>>, std::less<>> kinds;     // and whether it is known
     std::function<std::optional<Kind>(const std::string&, Loc, int)> kind_of =
         [&](const std::string& name, Loc at, int depth) -> std::optional<Kind> {
         if (name == "number") return Kind::number;
@@ -373,8 +375,15 @@ std::optional<DatalogError> DatalogState::finish()
             add_error(at, std::format("type '{}' is not declared", name));
             return std::nullopt;
         }
-        if (depth > 64) {
-            add_error(it->second.second, std::format("type '{}' is defined by itself", name));
+        const auto [was, fresh] = kinds.try_emplace(name);
+        if (!fresh) {
+            if (!was->second.first) {
+                add_error(it->second.second, std::format("type '{}' is defined by itself", name));
+            }
+            return was->second.second;
+        }
+        if (depth > MaxTypes) {
+            add_error(it->second.second, std::format("type '{}' is the last of more than {} types that are each defined by the next", name, MaxTypes));
             return std::nullopt;
         }
         std::optional<Kind> k;
@@ -390,6 +399,7 @@ std::optional<DatalogError> DatalogState::finish()
             }
             k = pk;
         }
+        was->second = {true, k};
         return k;
     };
 
@@ -405,14 +415,17 @@ std::optional<DatalogError> DatalogState::finish()
             if (known->records.contains(name) || known->adts.contains(name)) return name;
             if (const auto k = known->types.find(name); k != known->types.end()) return k->second.record;
         }
-        if (it == types_.end() || it->second.first.size() != 1 || depth > 64) return {};
+        if (it == types_.end() || it->second.first.size() != 1 || depth > MaxTypes) return {};
         return record_of(it->second.first[0], depth + 1);
     };
     // SQL's type that a type is or stands for. A union has parts of one.
+    std::map<std::string, std::string, std::less<>> domains;
     std::function<std::string(const std::string&, int)> domain_of = [&](const std::string& name, int depth) -> std::string {
-        if (!sql_types || records_.contains(name) || adts_.contains(name) || depth > 64) return {};
+        if (!sql_types || records_.contains(name) || adts_.contains(name) || depth > MaxTypes) return {};
         auto it = types_.find(name);
         if (it == types_.end()) return datalog_domain_kind(name) ? name : std::string();
+        const auto [was, fresh] = domains.try_emplace(name);
+        if (!fresh) return was->second;
         std::optional<std::string> r;
         for (const auto& part: it->second.first) {
             std::string d = domain_of(part, depth + 1);
@@ -423,10 +436,17 @@ std::optional<DatalogError> DatalogState::finish()
             }
             r = std::move(d);
         }
-        return r.value_or("");
+        return was->second = r.value_or("");
     };
     for (const auto& [name, def]: types_) {
         domain_of(name, 0);
+        // A value of it would not tell which of them it is, and they are numbers all.
+        for (const auto& part: def.first) {
+            if (def.first.size() > 1 && !record_of(part, 0).empty()) {
+                add_error(def.second, std::format("union type '{}' has the record type '{}' in it; a type with branches is one of records: .type {} = A {{..}} | B {{..}}", name, part, name));
+                break;
+            }
+        }
     }
     const auto no_domain = [&](const Attr& f, Loc at) {
         if (const std::string d = domain_of(f.type_name, 0); !d.empty()) {
@@ -1105,20 +1125,22 @@ private:
     }
 
     // What an instance of the component declares (its bases' and nested instances' too).
-    void declared(const CompDef& d, Inst& into, int depth)
+    void declared(const CompDef& d, Inst& into, std::vector<const CompDef*> in = {})
     {
-        if (depth > MaxCompDepth) return;
+        if (in.size() > MaxCompDepth || std::ranges::contains(in, &d) || made_ > MaxCompItems) return;     // expand() says it
+        in.push_back(&d);
         Ctx saved = ctx_;
         ctx_.def = &d;
         for (const auto& b: elements<dl::CompRef>(d.node.bases())) {
             if (auto c = comp_of(b)) {
                 ctx_.targs = c->second;
-                declared(*c->first, into, depth + 1);
+                declared(*c->first, into, in);
                 ctx_ = saved;
                 ctx_.def = &d;
             }
         }
         each(d.node.items(), [&](const dl::Item& it) {
+            made_++;
             if (const auto* i = it.get_if<dl::Decl>()) {
                 for (const auto& r: elements<dl::NameRef>(i->name())) into.rels.emplace(r.value());
             }
@@ -1129,7 +1151,7 @@ private:
                 if (auto c = comp_of(n->value())) {
                     Inst sub;
                     ctx_.targs = c->second;
-                    declared(*c->first, sub, depth + 1);
+                    declared(*c->first, sub, in);
                     const std::string j(n->name());
                     for (const auto& r: sub.rels) into.rels.insert(j + "." + r);
                     for (const auto& t: sub.types) into.types.insert(j + "." + t);
@@ -1147,22 +1169,38 @@ private:
         const std::string j(init.name());
         auto c = comp_of(init.value());
         if (!c) return;
-        if (++depth_ > MaxCompDepth) {
-            st_.add_error(at(init), std::format("components instantiated deeper than {} (a component instantiates itself?)", MaxCompDepth));
-            depth_--;
-            return;
-        }
+        if (!may_expand(*c->first, at(init), "instantiates")) return;
         auto inst = std::make_unique<Inst>();
         inst->prefix = (ctx_.inst ? ctx_.inst->prefix : std::string()) + j + ".";
         inst->outer = ctx_.inst;
         Ctx saved = ctx_;
         ctx_.targs = c->second;
-        declared(*c->first, *inst, 0);
+        declared(*c->first, *inst);
         ctx_.inst = inst.get();
         expand(*c->first, c->second, {});
         ctx_ = saved;
         instances_.push_back(std::move(inst));
-        depth_--;
+    }
+
+    // A component in itself has no end, and one that has another twice, that one another twice, and so on, has none that is waited for.
+    bool may_expand(const CompDef& d, Loc where, std::string_view how)
+    {
+        if (const auto it = std::ranges::find(expanding_, &d); it != expanding_.end()) {
+            st_.add_error(where, std::format("component '{}' {} itself{}", d.node.name(), how, std::next(it) == expanding_.end() ? "" : ", by way of others"));
+            return false;
+        }
+        if (expanding_.size() >= MaxCompDepth) {
+            st_.add_error(where, std::format("components in one another deeper than {}", MaxCompDepth));
+            return false;
+        }
+        return !too_many(where);
+    }
+
+    bool too_many(Loc where)
+    {
+        if (made_ <= MaxCompItems) return false;
+        if (!std::exchange(too_many_, true)) st_.add_error(where, std::format("the components make more than {} items", MaxCompItems));
+        return true;
     }
 
     // A component's items in the current instance: its bases' first (their clauses
@@ -1170,11 +1208,7 @@ private:
     void expand(const CompDef& d, const std::map<std::string, std::string, std::less<>>& targs,
                 const std::set<std::string, std::less<>>& overridden)
     {
-        if (++depth_ > MaxCompDepth) {
-            st_.add_error(at(d.node), std::format("components inherited deeper than {} (a component inherits itself?)", MaxCompDepth));
-            depth_--;
-            return;
-        }
+        expanding_.push_back(&d);
         Ctx saved = ctx_;
         ctx_.def = &d;
         ctx_.targs = targs;
@@ -1185,16 +1219,19 @@ private:
         auto down = overridden;
         down.insert(own.begin(), own.end());
         for (const auto& b: elements<dl::CompRef>(d.node.bases())) {
-            if (auto c = comp_of(b)) {
+            if (auto c = comp_of(b); c && may_expand(*c->first, at(b), "inherits")) {
                 expand(*c->first, c->second, down);
                 ctx_.def = &d;
                 ctx_.targs = targs;
             }
         }
         ctx_.overridden = overridden;
-        each(d.node.items(), [&](const dl::Item& i) { item(i); });
+        each(d.node.items(), [&](const dl::Item& i) {
+            made_++;
+            if (!too_many(at(d.node))) item(i);
+        });
         ctx_ = saved;
-        depth_--;
+        expanding_.pop_back();
     }
 
     // A name as SQL reads it, and whether it was quoted.
@@ -1278,7 +1315,7 @@ private:
             t.columns.push_back(std::move(k));
         }
         if (st_.program.find_rel(d.name) >= 0) return st_.add_error(d.loc, std::format("relation '{}' is declared twice", d.name), "42P07");
-        st_.program.rels.push_back(std::move(d));
+        st_.program.add_rel(std::move(d));
         tables_->push_back(std::move(t));
     }
 
@@ -1299,7 +1336,10 @@ private:
             [&](const dl::Phase& x) {
                 auto& ps = st_.program.phases;
                 phase_ = std::string(x.name());
-                if (std::ranges::find(ps, phase_) == ps.end()) ps.push_back(phase_);
+                if (std::ranges::find(ps, phase_) == ps.end()) {
+                    ps.push_back(phase_);
+                    st_.program.phased = at(x);
+                }
             },
             [&](const dl::Budget& x) {
                 uint64_t n = 0;
@@ -1522,7 +1562,8 @@ private:
         });
     }
 
-    static constexpr int MaxCompDepth = 64;
+    static constexpr size_t MaxCompDepth = 64;
+    static constexpr size_t MaxCompItems = 1'000'000;
 
     DatalogState& st_;
     std::vector<DatalogTable>* tables_;   // a view's; null: the program has none
@@ -1530,7 +1571,9 @@ private:
     std::vector<std::unique_ptr<Inst>> instances_;
     std::string phase_;
     Ctx ctx_;
-    int depth_{};
+    std::vector<const CompDef*> expanding_;     // the components in one another, the innermost last
+    size_t made_{};                             // the items of components, once for each time they are read
+    bool too_many_{};
 };
 
 }
@@ -1653,6 +1696,9 @@ std::expected<ProgramText, DatalogError> preprocess(std::string_view src)
     out.reserve(src.size());
     auto ident_start = [](char c) { return std::isalpha(uint8_t(c)) || c == '_'; };
     auto ident_char = [](char c) { return std::isalnum(uint8_t(c)) || c == '_' || c == '?'; };
+    // Macros of macros, each twice in the next: a text without an end.
+    constexpr size_t MaxExpanded = 16 << 20, MaxMacros = 200;
+    bool too_long = false, too_deep = false;
     // A name's replacement, rescanned (cpp's: a macro inside its own expansion stays).
     std::function<void(std::string_view, std::set<std::string, std::less<>>&, std::string&)> expand =
         [&](std::string_view w, std::set<std::string, std::less<>>& active, std::string& to) {
@@ -1661,6 +1707,9 @@ std::expected<ProgramText, DatalogError> preprocess(std::string_view src)
             to += w;
             return;
         }
+        too_long = too_long || to.size() > src.size() + MaxExpanded;
+        too_deep = too_deep || active.size() >= MaxMacros;
+        if (too_long || too_deep) return;
         active.emplace(w);
         const std::string_view body = it->second;
         for (size_t i = 0; i < body.size();) {
@@ -1735,6 +1784,10 @@ std::expected<ProgramText, DatalogError> preprocess(std::string_view src)
                         std::set<std::string, std::less<>> active;
                         r.pieces.push_back({out.size(), at + i, true});
                         expand(line.substr(i, j - i), active, out);
+                        if (too_long || too_deep) {
+                            return std::unexpected(DatalogError{{uint32_t(line_no), uint32_t(i + 1)}, too_deep ? std::format("macros in one another deeper than {}", MaxMacros)
+                                                                : std::format("the program's macros make more than {} MB of text", MaxExpanded >> 20), "54001", {}});
+                        }
                         r.pieces.push_back({out.size(), at + j, false});
                     }
                     else out += line.substr(i, j - i);
@@ -1758,6 +1811,33 @@ std::expected<ProgramText, DatalogError> preprocess(std::string_view src)
 
 namespace {
 
+// Its first word or sign, after blanks and comments; empty: it has none.
+std::string_view first_word(std::string_view t)
+{
+    const auto word = [](char c) { return std::isalnum(uint8_t(c)) || c == '_' || c == '?' || uint8_t(c) >= 0x80; };
+    for (size_t i = 0; i < t.size();) {
+        if (std::isspace(uint8_t(t[i]))) {
+            i++;
+            continue;
+        }
+        if (t.substr(i).starts_with("//")) {
+            i = std::min(t.find('\n', i), t.size());
+            continue;
+        }
+        if (t.substr(i).starts_with("/*")) {
+            const size_t end = t.find("*/", i + 2);
+            if (end == t.npos) return t.substr(i, 2);
+            i = end + 2;
+            continue;
+        }
+        size_t to = i + 1;
+        if (t[i] == '"') to = std::min(t.find('"', to), t.size() - 1) + 1;
+        else if (word(t[i])) while (to < t.size() && word(t[to])) to++;
+        return t.substr(i, std::min<size_t>(to - i, 60));
+    }
+    return {};
+}
+
 std::expected<Program, DatalogError> read_program(std::string_view source, std::string file, std::vector<DatalogTable>* tables, const Program* known = nullptr)
 {
     auto text = preprocess(source);
@@ -1768,11 +1848,10 @@ std::expected<Program, DatalogError> read_program(std::string_view source, std::
     datalog_grammar::DatalogParser p(t);
     auto doc = p.parse_program();
     if (!doc || doc.root().is_null() || !p.at_eof()) {
-        std::string near(p.furthest_text());
-        Loc at{p.furthest_line(), p.furthest_column()};
-        if (!near.empty() && p.furthest_text().data() >= t.data() && p.furthest_text().data() < t.data() + t.size()) {
-            at = st.loc(size_t(p.furthest_text().data() - t.data()));
-        }
+        std::string_view last = p.furthest_text();       // of what was read
+        if (last.empty() || last.data() < t.data() || last.data() >= t.data() + t.size()) last = first_word(t);
+        std::string near(last);
+        const Loc at = st.loc(last.empty() ? t.find_last_not_of(" \t\r\n") + 1 : size_t(last.data() - t.data()));
         std::ranges::replace(near, ProgramText::NameDot, '.');
         return std::unexpected(DatalogError{at, "syntax error " + (near.empty() ? std::string("at the end") : std::format("near '{}'", near)), "42601", {}});
     }
@@ -1969,7 +2048,7 @@ std::expected<DatalogView, DatalogError> parse_datalog_view(std::string_view sou
         if (!bad && !r.phase.empty()) bad = DatalogError{r.loc, std::format("a view has no phases ('{}')", r.phase), "0A000", machine};
         if (bad) return std::unexpected(std::move(*bad));
     }
-    if (!p.phases.empty()) return refused({}, std::format("a view has no phases ('{}')", p.phases[0]), machine);
+    if (!p.phases.empty()) return refused(p.phased, std::format("a view has no phases ('{}')", p.phases.back()), machine);
     return v;
 }
 

@@ -140,6 +140,7 @@ struct Program {
     std::vector<RelDecl> rels;
     std::vector<Rule> rules;   // a fact is a rule without a body
     std::vector<std::string> phases;   // in their order; none: one without a name
+    Loc phased;                        // where the last of them is named first
     // `.budget r n`: the levels a recursion with r may take in a step.
     struct Budget {
         std::string rel;

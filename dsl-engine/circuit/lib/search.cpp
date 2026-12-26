@@ -167,7 +167,7 @@ bool Search::fails(const PlanStep& s, Miss& m)
     }
     const auto values = evaluate(s);
     if (!values || values->empty()) {
-        return bool(values);
+        return values && !cut_;
     }
     for (size_t c = 0; c < p.computed.size(); c++) {
         const Word is = values->frames()[0].view().column(c)[0];
@@ -313,7 +313,15 @@ Expected<Rows> Search::evaluate(const PlanStep& s)
     const Row in = registers(s);
     Rows one(pool_, in.size());
     LOGOS_TRY_VOID(one.append(in, 1));
-    return Function(in.size(), p.code, p.keep, p.computed).run(one, world_, pool_);
+    Runner counted(pool_);
+    counted.most = limit_ - std::min(looked_, limit_);
+    auto r = Function(in.size(), p.code, p.keep, p.computed).run(one, world_, pool_, counted);
+    looked_ += counted.rows;
+    if (!r && error_code(r.error()) == ErrorCode::REFUSED) {
+        cut_ = over_ = true;                        // a range of more values than may be looked at
+        return Rows(pool_, p.computed.size());
+    }
+    return r;
 }
 
 // The fewest rows that a match may be looked for among.
@@ -537,7 +545,7 @@ Expected<void> Search::compute(size_t part)
             LOGOS_TRY_VOID(std::move(st));
         }
     }
-    if (!any && in_order_) {
+    if (!any && in_order_ && !cut_) {
         missed(part, false);
     }
     return {};

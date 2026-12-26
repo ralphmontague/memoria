@@ -368,7 +368,7 @@ Expected<Value> eval_dl(const BExpr& e, RowRef row, Ctx& ctx)
         }
 
         case DlFn::neg:
-            if (is_float(k)) return Value::of_float(k, -a[0].f);
+            if (is_float(k)) return Value::of_float(k, -a[0].f + 0.0);      // -0 is 0, as in the circuit's words
             return Value::of_int(k, int64_t(0 - uint64_t(a[0].i)));
         case DlFn::bnot: return Value::of_int(k, ~a[0].i);
         case DlFn::lnot: return Value::of_int(k, a[0].i == 0 ? 1 : 0);
@@ -392,7 +392,7 @@ Expected<Value> eval_dl(const BExpr& e, RowRef row, Ctx& ctx)
                 else if (is_float(k)) {
                     double r;
                     if (!farith(e.dl, acc.f, w.f, r)) return fail();
-                    acc = Value::of_float(k, r);
+                    acc = Value::of_float(k, r + 0.0);
                 }
                 else if (is_unsigned(k)) {
                     uint64_t r;

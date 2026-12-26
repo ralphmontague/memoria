@@ -15,16 +15,23 @@
 #include "ranks.hpp"
 
 #include <algorithm>
+#include <cstdlib>
+#include <iterator>
 #include <unordered_map>
 
 namespace memoria::circuit {
 
 size_t Ranks::add()
 {
-    rank_.push_back(rank_.size());
+    const size_t id = rank_.size();
+    if (!at_.empty() && at_.rbegin()->first + STEP >= SPACE) {
+        make_room(at_.rbegin()->first, 1);
+    }
+    rank_.push_back(at_.empty() ? SPACE / 2 : at_.rbegin()->first + std::min(STEP, (SPACE - at_.rbegin()->first) / 2));
+    at_.emplace(rank_.back(), id);
     reads_.emplace_back();
     read_by_.emplace_back();
-    return rank_.size() - 1;
+    return id;
 }
 
 void Ranks::use(size_t head, size_t read)
@@ -77,54 +84,141 @@ std::vector<size_t> Ranks::on_circles_with(size_t relation) const
     return out;
 }
 
-// Only what follows `head`, up to the rank of `read`, and what `read` follows, down to that of
-// `head`, can be out of order: they share the ranks they have.
+// Only what follows `head`, up to the rank of `read`, and what `read` follows, down to that of `head`, can be out of
+// order. Either whole says whether there is a circle, and may go to the other's side alone: the smaller will do. A chain
+// of rules, each of the relation that the one before reads, is so a use looked at for each and not all before it.
 void Ranks::place(size_t head, size_t read)
 {
-    const size_t low = rank_[head], high = rank_[read];
-    std::unordered_map<size_t, size_t> from{{head, head}};      // what follows head: by which it was found
-    std::vector<size_t> after{head}, before{read};
-    for (size_t i = 0; i < after.size() && !from.contains(read); i++) {
-        for (const auto& [next, n]: read_by_[after[i]]) {
-            if (rank_[next] <= high && from.emplace(next, after[i]).second) {
-                after.push_back(next);
-            }
-        }
-    }
-    looked_at_ += after.size();
-    if (from.contains(read)) {
-        // read reads .. reads head, which reads `read`.
-        std::vector<size_t> c{head};
-        for (size_t r = read; r != head; r = from.at(r)) {
-            c.push_back(r);
-        }
-        circle_ = std::move(c);
+    if (head == read) {
+        circle_ = {head};
         return;
     }
-    std::unordered_map<size_t, size_t> seen{{read, read}};
-    for (size_t i = 0; i < before.size(); i++) {
-        for (const auto& [next, n]: reads_[before[i]]) {
-            if (rank_[next] > low && seen.emplace(next, next).second) {
-                before.push_back(next);
+    struct Side {
+        const std::vector<std::map<size_t, uint64_t>>& next;
+        std::unordered_map<size_t, size_t> by{};                    // by which it was found
+        std::vector<size_t> found{};
+        size_t i{};
+        std::map<size_t, uint64_t>::const_iterator at{};
+
+        void start(size_t r)
+        {
+            by.emplace(r, r);
+            found.push_back(r);
+            at = next[r].begin();
+        }
+        // The next use; none: all are seen.
+        std::optional<size_t> use()
+        {
+            while (at == next[found[i]].end()) {
+                if (++i == found.size()) {
+                    return {};
+                }
+                at = next[found[i]].begin();
             }
+            return (at++)->first;
+        }
+    };
+    const size_t low = rank_[head], high = rank_[read];
+    Side after{read_by_}, before{reads_};
+    after.start(head);
+    before.start(read);
+    for (;;) {
+        for (Side* const side: {&before, &after}) {
+            const bool down = side == &before;
+            const size_t end = down ? head : read;
+            const auto next = side->use();
+            if (!next) {
+                return move(std::move(side->found), end, !down);
+            }
+            looked_at_++;
+            if (down ? rank_[*next] < low : rank_[*next] > high) {
+                continue;
+            }
+            if (side->by.emplace(*next, side->found[side->i]).second) {
+                side->found.push_back(*next);
+            }
+            if (*next != end) {
+                continue;
+            }
+            // read reads .. reads head, which reads `read`.
+            std::vector<size_t> c;
+            for (size_t r = end; c.empty() || r != c.back(); r = side->by.at(r)) {
+                c.push_back(r);
+            }
+            if (down) {
+                std::ranges::reverse(c);                            // from `read` to head; each reads the next
+            }
+            circle_ = std::move(c);
+            return;
         }
     }
-    looked_at_ += before.size();
-    const auto by_rank = [&](size_t a, size_t b) { return rank_[a] < rank_[b]; };
-    std::ranges::sort(after, by_rank);
-    std::ranges::sort(before, by_rank);
-    std::vector<size_t> all = before, ranks;
-    all.insert(all.end(), after.begin(), after.end());
-    for (const size_t r: all) {
-        ranks.push_back(rank_[r]);
+}
+
+void Ranks::set(size_t relation, size_t rank)
+{
+    moved_.emplace_back(relation, rank_[relation]);
+    rank_[relation] = rank;
+    at_.emplace(rank, relation);
+}
+
+void Ranks::move(std::vector<size_t> what, size_t to, bool above)
+{
+    std::ranges::sort(what, {}, [&](size_t r) { return rank_[r]; });
+    const size_t n = what.size();
+    for (const size_t r: what) {
+        at_.erase(rank_[r]);
     }
-    std::ranges::sort(ranks);
-    for (size_t i = 0; i < all.size(); i++) {
-        if (rank_[all[i]] != ranks[i]) {
-            moved_.emplace_back(all[i], rank_[all[i]]);
-            rank_[all[i]] = ranks[i];
+    for (;;) {
+        // The room between it and its neighbour; at either end as much as is asked.
+        auto it = at_.find(rank_[to]);
+        size_t from, step;
+        if (above) {
+            from = rank_[to];
+            step = ++it == at_.end() ? std::min(STEP, (SPACE - from) / (n + 1)) : (it->first - from) / (n + 1);
         }
+        else if (it == at_.begin()) {
+            step = std::min(STEP, rank_[to] / (n + 1));
+            from = rank_[to] - step * (n + 1);
+        }
+        else {
+            from = std::prev(it)->first;
+            step = (rank_[to] - from) / (n + 1);
+        }
+        if (step > 0) {
+            for (size_t i = 0; i < n; i++) {
+                set(what[i], from + step * (i + 1));
+            }
+            return;
+        }
+        make_room(rank_[to], n);
     }
+}
+
+// Spreads the ranks about this one evenly, in the least part of the space that is not full: so a move
+// costs the logarithm of all, taken together (Bender and others, "Two simplified algorithms for
+// maintaining order in a list").
+void Ranks::make_room(size_t at, size_t n)
+{
+    double full = 1;
+    for (size_t width = 2; width <= SPACE; width *= 2) {
+        full *= 1.5;
+        const size_t base = at / width * width;
+        const auto from = at_.lower_bound(base), to = at_.lower_bound(base + width);
+        const auto count = size_t(std::distance(from, to));
+        if ((double(count) > full && width < SPACE) || width / (count + 1) <= n + 1) {
+            continue;
+        }
+        std::vector<size_t> all;
+        for (auto i = from; i != to; ++i) {
+            all.push_back(i->second);
+        }
+        at_.erase(from, to);
+        for (size_t i = 0; i < all.size(); i++) {
+            set(all[i], base + width / (count + 1) * (i + 1));
+        }
+        return;
+    }
+    std::abort();                                                   // more relations than there are ranks
 }
 
 }
