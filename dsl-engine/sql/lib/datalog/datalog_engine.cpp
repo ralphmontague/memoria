@@ -22,6 +22,7 @@
 #include "../exec/exec.hpp"
 #include "../exec/relation.hpp"
 #include "dl_l4.hpp"
+#include "steps.hpp"
 
 #include <memoria/sql/errors.hpp>
 
@@ -71,19 +72,7 @@ struct DatalogEngine::Impl {
     Row fact_row;
     JitMode jit = jit_mode_from_env();
 
-    // A counting term's compilation (8.2, I3): the literal read from the
-    // step's changes (-1: none), the others before it from the new state
-    // and after it from the old; `all_old`: every literal from the old state
-    // (the counts' first pass). No semi-joins: they hide derivations.
-    bool term{};
-    bool all_old{};
-    int term_delta{-1};
-    // A semi-naive continuation's variant (I3): the delta literal from the
-    // step's changes, the others from the new state.
-    bool cont{};
-
-
-    Impl(Analysed an, const DatalogOptions& options): a(std::move(an))
+    Impl(Analysed an, const DatalogOptions& options): a(std::move(an)), rounds_in_a_step(options.rounds)
     {
         std::vector<ParamRow> rows;
         shapes = fold_shapes(a, options.fold_from, rows);
@@ -187,17 +176,7 @@ struct DatalogEngine::Impl {
     struct Compiled {
         PlanP plan;
         int head{};
-        uint32_t uses{};   // a step's plan: compiled at its 64th use (J5)
     };
-
-    void use(Compiled& c)
-    {
-        if (jit == JitMode::off || c.plan->jit) return;
-        if (jit == JitMode::on || ++c.uses == 64) {
-            Plan* one[] = {c.plan.get()};
-            if (jit_compile(std::span<Plan* const>(one))) stats.compiled++;
-        }
-    }
 
     // A rule's L4 (P6), made at its first plan; each plan lowered from it, the row
     // engine's planner ordering its body.
@@ -215,7 +194,6 @@ struct DatalogEngine::Impl {
         const size_t ri = size_t(&r - p().rules.data());
         if (docs.size() < p().rules.size()) docs.resize(p().rules.size());
         if (!docs[ri]) {
-            for (size_t i = 0; i < rels.size(); i++) env.relations[i] = rels[i].get();
             std::string e;
             docs[ri] = rule_l4(p(), r, consts, dl, env, e);
             if (!docs[ri]) {
@@ -229,9 +207,7 @@ struct DatalogEngine::Impl {
                 }
             }
         }
-        // The relations as they are now (recompute plans over relations set aside).
-        for (size_t i = 0; i < rels.size(); i++) env.relations[i] = rels[i].get();
-        env.dl = DlMode{delta_lit, term, all_old, cont};
+        env.delta_lit = delta_lit;
         auto plan = lower(*docs[ri], env);
         if (!plan) {
             if (compile_error.empty()) compile_error = sql_message(plan.error());
@@ -321,7 +297,7 @@ struct DatalogEngine::Impl {
         if (!to.contains(t) && !choose(r.head.rel_id, t)) return true;
         LOGOS_TRY(bool fresh, to.insert(t));
         LOGOS_TRY(uint32_t row, to.row_of(t));
-        to.set_edb(row, true);
+        to.set_fact(row, true);
         if (fresh) {
             stats.derived++;
             for (const auto& v: t) {
@@ -431,248 +407,43 @@ struct DatalogEngine::Impl {
         return {};
     }
 
-    std::vector<StratumPlans> plans;   // per stratum, made by run()
     bool ran{};
 
     Expected<void> run()
     {
-        plans.clear();
+        circuit.reset();
+        for (auto& r: rels) {
+            if (r->dead()) {
+                LOGOS_TRY_VOID(r->compact());       // the rounds read windows of row numbers
+            }
+        }
         for (const auto& s: a.strata) {
             LOGOS_TRY(auto sp, compile_stratum(s));
             LOGOS_TRY_VOID(run_stratum(s, sp));
-            plans.push_back(std::move(sp));
         }
         ran = true;
         return {};
     }
 
-    // ---- steps (8.2)
+    // ---- steps (docs/datalog-recursion-design.md, section 7)
 
-    // The relations a stratum's rules read: positively, through a negation,
-    // in an aggregate's body.
-    struct Reads {
-        std::set<int> pos, neg, agg;
-    };
-
-    static void expr_reads(const ExprPtr& e, Reads& r)
-    {
-        if (!e) return;
-        if (e->op == ExprOp::aggregate) {
-            Reads inner;
-            body_reads(e->body, inner);
-            r.agg.insert(inner.pos.begin(), inner.pos.end());
-            r.agg.insert(inner.neg.begin(), inner.neg.end());
-            r.agg.insert(inner.agg.begin(), inner.agg.end());
-        }
-        for (const auto& x: e->args) expr_reads(x, r);
-    }
-
-    static void body_reads(const std::vector<Literal>& body, Reads& r)
-    {
-        for (const auto& l: body) {
-            if (l.kind == LitKind::constraint) {
-                expr_reads(l.cond, r);
-                continue;
-            }
-            (l.kind == LitKind::atom ? r.pos : r.neg).insert(l.atom.rel_id);
-            for (const auto& x: l.atom.args) expr_reads(x, r);
-        }
-    }
-
-    Reads stratum_reads(const Stratum& s) const
-    {
-        Reads r;
-        for (int ri: s.rules) {
-            const Rule& rule = p().rules[size_t(ri)];
-            body_reads(rule.body, r);
-            for (const auto& x: rule.head.args) expr_reads(x, r);
-        }
-        return r;
-    }
-
-    std::map<std::pair<int, int>, Compiled> term_plans, cont_plans;
-    std::vector<bool> counts_made;   // per stratum
-    std::vector<int> to_compact;
-    std::vector<std::function<void(const DatalogDelta&)>> no_subs;
+    std::unique_ptr<Steps> circuit;     // since the first step of a change
+    size_t rounds_in_a_step;
     std::map<int, std::vector<std::function<void(const DatalogDelta&)>>> subs;
 
-    Compiled compile_mode(const Rule& r, int li, bool as_term, bool as_cont)
+    // The circuit with the facts as they are.
+    Expected<void> make_circuit()
     {
-        term = as_term;
-        cont = as_cont;
-        term_delta = li;
-        Compiled c = plan_rule(r, li);
-        term = cont = false;
-        term_delta = -1;
-        return c;
-    }
-
-    static int64_t& count_at(Relation& rel, uint32_t row)
-    {
-        if (rel.counts.size() <= row) rel.counts.resize(size_t(row) + 1, 0);
-        return rel.counts[row];
-    }
-
-    // Runs a plan; each derived tuple with ctx.weight to fn(tuple, weight).
-    template <typename Fn>
-    Expected<void> run_weighted(const Plan& plan, Fn&& fn)
-    {
-        Ctx ctx{nullptr, run_pool, no_params, {}, {}, {}};
-        ctx.dl = &dl;
-        auto r = sql::run(plan, ctx, [&](RowRef t) -> Expected<bool> {
-            for (const auto& v: t) {
-                if (v.null) return true;
-            }
-            LOGOS_TRY_VOID(fn(t, ctx.weight));
-            return true;
-        });
-        run_pool.clear();
-        LOGOS_TRY_VOID(std::move(r));
-        return {};
-    }
-
-    // The derivation counts of a non-recursive stratum's relation from its
-    // present state: an input fact is one, each binding of a rule's body one.
-    Expected<void> make_counts(const Stratum& s)
-    {
-        for (int rid: s.rels) {
-            Relation& rel = *rels[size_t(rid)];
-            rel.counts.assign(rel.size(), 0);
-            for (size_t r = 0; r < rel.size(); r++) {
-                if (rel.flags(r) & Relation::EDB) rel.counts[r] = 1;
-            }
-            rel.counted = true;
-        }
-        open_windows();
-        for (int ri: s.rules) {
-            const Rule& rule = p().rules[size_t(ri)];
-            if (rule.body.empty()) continue;
-            Compiled c = compile_mode(rule, -1, true, false);
-            if (!compile_error.empty()) return make_error(ErrorCode::INVALID_ARGUMENT, "{}", compile_error);
-            Relation& head = *rels[size_t(c.head)];
-            LOGOS_TRY_VOID(run_weighted(*c.plan, [&](RowRef t, int64_t w) -> Expected<void> {
-                LOGOS_TRY(uint32_t row, head.row_of(t));
-                count_at(head, row) += w;
-                return {};
-            }));
-        }
-        return {};
-    }
-
-    Expected<void> counting(const Stratum& s, const std::vector<std::vector<std::pair<uint32_t, int>>>& edb_flips)
-    {
-        std::vector<std::pair<int, uint32_t>> touched;
-        for (int rid: s.rels) {
-            Relation& rel = *rels[size_t(rid)];
-            for (auto [row, w]: edb_flips[size_t(rid)]) {
-                count_at(rel, row) += w;
-                touched.emplace_back(rid, row);
-            }
-        }
-        open_windows();
-        for (int ri: s.rules) {
-            const Rule& rule = p().rules[size_t(ri)];
-            for (int li = 0; li < int(rule.body.size()); li++) {
-                const Literal& l = rule.body[size_t(li)];
-                if (l.kind == LitKind::constraint || !rels[size_t(l.atom.rel_id)]->changed()) continue;
-                auto key = std::make_pair(ri, li);
-                auto it = term_plans.find(key);
-                if (it == term_plans.end()) {
-                    it = term_plans.emplace(key, compile_mode(rule, li, true, false)).first;
-                    if (!compile_error.empty()) return make_error(ErrorCode::INVALID_ARGUMENT, "{}", compile_error);
+        LOGOS_TRY(circuit, Steps::make(p(), dl, rounds_in_a_step));
+        for (size_t r = 0; r < rels.size(); r++) {
+            Row t(rels[r]->types().size());
+            for (size_t row = 0; row < rels[r]->size(); row++) {
+                if (rels[r]->flags(row) & Relation::FACT) {
+                    rels[r]->rows().decode(row, t);
+                    LOGOS_TRY_VOID(circuit->change(int(r), t, 1));
                 }
-                use(it->second);
-                const int hid = it->second.head;
-                Relation& head = *rels[size_t(hid)];
-                LOGOS_TRY_VOID(run_weighted(*it->second.plan, [&](RowRef t, int64_t w) -> Expected<void> {
-                    LOGOS_TRY(uint32_t row, head.row_of(t));
-                    count_at(head, row) += w;
-                    touched.emplace_back(hid, row);
-                    return {};
-                }));
             }
         }
-        for (auto [rid, row]: touched) {
-            Relation& rel = *rels[size_t(rid)];
-            const bool in = count_at(rel, row) > 0;
-            if (bool(rel.flags(row) & Relation::NEW) != in) rel.set_new(row, in);
-        }
-        return {};
-    }
-
-    Expected<void> continuation(size_t si, const std::vector<size_t>& start)
-    {
-        const Stratum& s = a.strata[si];
-        std::vector<bool> in_stratum(p().rels.size(), false);
-        for (int r: s.rels) in_stratum[size_t(r)] = true;
-        open_windows();
-        for (int r: s.rels) rels[size_t(r)]->mark = start[size_t(r)];
-        for (int ri: s.rules) {
-            const Rule& rule = p().rules[size_t(ri)];
-            for (int li = 0; li < int(rule.body.size()); li++) {
-                const Literal& l = rule.body[size_t(li)];
-                if (l.kind != LitKind::atom || in_stratum[size_t(l.atom.rel_id)] || !rels[size_t(l.atom.rel_id)]->changed()) {
-                    continue;
-                }
-                auto key = std::make_pair(ri, li);
-                auto it = cont_plans.find(key);
-                if (it == cont_plans.end()) {
-                    it = cont_plans.emplace(key, compile_mode(rule, li, false, true)).first;
-                    if (!compile_error.empty()) return make_error(ErrorCode::INVALID_ARGUMENT, "{}", compile_error);
-                }
-                use(it->second);
-                LOGOS_TRY_VOID(run_rule(it->second));
-            }
-        }
-        return rounds(s, plans[si]);
-    }
-
-    Expected<void> recompute(size_t si)
-    {
-        const Stratum& s = a.strata[si];
-        // The stratum's relations rebuilt aside: its plans made over them.
-        std::vector<std::unique_ptr<Relation>> aside;
-        for (int r: s.rels) {
-            aside.push_back(std::make_unique<Relation>(rels[size_t(r)]->types()));
-        }
-        for (size_t i = 0; i < s.rels.size(); i++) {
-            Relation& real = *rels[size_t(s.rels[i])];
-            Row t(real.types().size());
-            for (size_t r = 0; r < real.size(); r++) {
-                if (!(real.flags(r) & Relation::EDB)) continue;
-                real.rows().decode(r, t);
-                LOGOS_TRY(bool in, aside[i]->insert(t));
-                (void)in;
-            }
-            std::swap(rels[size_t(s.rels[i])], aside[i]);
-        }
-        auto ran_aside = [&]() -> Expected<void> {
-            LOGOS_TRY(auto sp, compile_stratum(s));
-            return run_stratum(s, sp);
-        }();
-        for (size_t i = 0; i < s.rels.size(); i++) std::swap(rels[size_t(s.rels[i])], aside[i]);
-        LOGOS_TRY_VOID(std::move(ran_aside));
-
-        // The difference applied.
-        for (size_t i = 0; i < s.rels.size(); i++) {
-            Relation& real = *rels[size_t(s.rels[i])];
-            Relation& fresh = *aside[i];
-            Row t(real.types().size());
-            const size_t n = real.size();
-            for (size_t r = 0; r < n; r++) {
-                real.rows().decode(r, t);
-                const bool in = fresh.contains(t);
-                if (bool(real.flags(r) & Relation::NEW) != in) real.set_new(uint32_t(r), in);
-            }
-            for (size_t r = 0; r < fresh.size(); r++) {
-                fresh.rows().decode(r, t);
-                LOGOS_TRY(uint32_t row, real.row_of(t));
-                if (!(real.flags(row) & Relation::NEW)) real.set_new(row, true);
-            }
-            real.counted = false;
-            to_compact.push_back(s.rels[i]);
-        }
-        if (!s.recursive) counts_made[si] = false;   // made again before the next step
         return {};
     }
 
@@ -688,15 +459,7 @@ struct DatalogEngine::Impl {
                 return make_error(ErrorCode::INVALID_ARGUMENT, "relation '{}' is choice-domain: it is not incremental", rel.name);
             }
         }
-        // The rows dead since the last step's outputs were read: a recursive
-        // stratum's relations keep none (its rounds read windows of row
-        // numbers), the others while they are fewer than the live.
-        for (int r: to_compact) {
-            if (rels[size_t(r)]->dead()) {
-                LOGOS_TRY_VOID(rels[size_t(r)]->compact());
-            }
-        }
-        to_compact.clear();
+        // The rows that went, once they are more than those there are.
         for (auto& r: rels) {
             if (r->dead() > 1024 && r->dead() > r->live()) {
                 LOGOS_TRY_VOID(r->compact());
@@ -708,94 +471,94 @@ struct DatalogEngine::Impl {
             if (id < 0) return make_error(ErrorCode::NOT_FOUND, "relation '{}' is not declared", ch.rel);
             LOGOS_TRY_VOID(check_tuple(id, ch.tuple));
         }
-        if (counts_made.empty()) counts_made.assign(a.strata.size(), false);
-        std::vector<bool> has_rules(p().rels.size(), false);
-        for (const auto& r: p().rules) has_rules[size_t(r.head.rel_id)] = true;
-
-        // The counts of the strata that may count, from the state before.
-        for (size_t si = 0; si < a.strata.size(); si++) {
-            const auto& s = a.strata[si];
-            if (s.recursive || s.rules.empty() || counts_made[si]) continue;
-            LOGOS_TRY_VOID(make_counts(s));
-            counts_made[si] = true;
+        if (changes.empty()) {
+            stats.steps++;
+            return std::vector<DatalogDelta>{};
         }
 
-        std::vector<size_t> start(rels.size());
-        for (size_t r = 0; r < rels.size(); r++) {
-            rels[r]->stepping = true;
-            start[r] = rels[r]->size();
-        }
-
-        // The inputs: a relation of facts only is its facts.
-        std::vector<std::vector<std::pair<uint32_t, int>>> edb_flips(rels.size());
-        for (const auto& ch: changes) {
-            const int id = p().find_rel(ch.rel);
-            Relation& rel = *rels[size_t(id)];
-            for (const auto& v: ch.tuple) {
-                if (v.type == TypeId::text) dl.ordinal(v.s);
+        // The facts that come and go: what of a row the last of its changes says.
+        std::map<std::pair<int, uint32_t>, bool> facts;
+        const bool first = !circuit;
+        auto counted = [&]() -> Expected<void> {
+            if (first) {
+                LOGOS_TRY_VOID(make_circuit());
             }
-            LOGOS_TRY(uint32_t row, rel.row_of(ch.tuple));
-            const bool on = ch.weight > 0;
-            if (bool(rel.flags(row) & Relation::EDB) == on) continue;
-            rel.set_edb(row, on);
-            if (has_rules[size_t(id)]) edb_flips[size_t(id)].emplace_back(row, on ? 1 : -1);
-            else rel.set_new(row, on);
-        }
-
-        for (size_t si = 0; si < a.strata.size(); si++) {
-            const Stratum& s = a.strata[si];
-            if (s.rules.empty()) continue;
-            const Reads rd = stratum_reads(s);
-            auto any_changed = [&](const std::set<int>& xs) {
-                return std::any_of(xs.begin(), xs.end(), [&](int r) { return rels[size_t(r)]->changed(); });
-            };
-            bool own_flips = false, own_deletes = false;
-            for (int r: s.rels) {
-                for (auto [row, w]: edb_flips[size_t(r)]) {
-                    own_flips = true;
-                    own_deletes = own_deletes || w < 0;
+            for (const auto& ch: changes) {
+                const int id = p().find_rel(ch.rel);
+                Relation& rel = *rels[size_t(id)];
+                LOGOS_TRY(const uint32_t row, rel.row_of(ch.tuple));
+                const bool on = ch.weight > 0;
+                bool& there = facts.try_emplace({id, row}, bool(rel.flags(row) & Relation::FACT)).first->second;
+                if (std::exchange(there, on) != on) {
+                    LOGOS_TRY_VOID(circuit->change(id, ch.tuple, on ? 1 : -1));
                 }
             }
-            const bool pos = any_changed(rd.pos), neg = any_changed(rd.neg), agg = any_changed(rd.agg);
-            if (!pos && !neg && !agg && !own_flips) continue;
+            return circuit->step();
+        }();
+        if (!counted) {
+            circuit.reset();        // the next step makes another, from what the relations have
+            return Unexpected(std::move(counted).error());
+        }
 
-            if (!s.recursive && !agg) {
-                LOGOS_TRY_VOID(counting(s, edb_flips));
-                continue;
+        // The relations follow.
+        std::vector<DatalogDelta> out;
+        auto followed = [&]() -> Expected<void> {
+            for (const auto& [at, there]: facts) {
+                rels[size_t(at.first)]->set_fact(at.second, there);
             }
-            bool inserts_only = !neg && !agg && !own_deletes;
-            for (int r: rd.pos) inserts_only = inserts_only && rels[size_t(r)]->only_insertions();
-            if (s.recursive && inserts_only) {
-                for (int r: s.rels) {
-                    for (auto [row, w]: edb_flips[size_t(r)]) {
-                        if (!(rels[size_t(r)]->flags(row) & Relation::NEW)) rels[size_t(r)]->set_new(row, true);
+            for (size_t r = 0; r < rels.size(); r++) {
+                Relation& rel = *rels[r];
+                std::vector<std::pair<uint32_t, int>> changed;
+                auto set = [&](uint32_t row, bool on) {
+                    if (rel.present(row) == on) return;
+                    rel.set_present(row, on);
+                    changed.emplace_back(row, on ? 1 : -1);
+                };
+                Expected<void> st{};
+                auto row_of = [&](RowRef t) -> std::optional<uint32_t> {
+                    if (!st) return std::nullopt;
+                    auto row = rel.row_of(t);
+                    if (!row) {
+                        st = Unexpected(std::move(row).error());
+                        return std::nullopt;
+                    }
+                    return *row;
+                };
+                if (!first) {
+                    circuit->changes(int(r), [&](RowRef t, int64_t w) {
+                        if (const auto row = row_of(t)) set(*row, w > 0);
+                    });
+                }
+                else {
+                    // All the circuit has: an aggregate's witness may be another than the run's.
+                    std::vector<bool> has(rel.size());
+                    circuit->rows(int(r), [&](RowRef t) {
+                        if (const auto row = row_of(t)) {
+                            if (has.size() <= *row) has.resize(size_t(*row) + 1);
+                            has[*row] = true;
+                            set(*row, true);
+                        }
+                    });
+                    for (uint32_t row = 0; st && row < has.size(); row++) {
+                        if (!has[row]) set(row, false);
                     }
                 }
-                stats.continued++;
-                LOGOS_TRY_VOID(continuation(si, start));
-                continue;
+                LOGOS_TRY_VOID(std::move(st));
+                if (r >= size_t(shapes.first_rel)) continue;       // the rules' changes are not the program's
+                for (const auto& [row, w]: changed) {              // no row is added any more: the texts stay
+                    DatalogDelta d;
+                    d.rel = p().rels[r].name;
+                    d.tuple.resize(rel.types().size());
+                    rel.rows().decode(row, d.tuple);
+                    d.weight = w;
+                    out.push_back(std::move(d));
+                }
             }
-            stats.recomputed++;
-            LOGOS_TRY_VOID(recompute(si));
-        }
-
-        // The outputs, then the new state.
-        std::vector<DatalogDelta> out;
-        for (size_t r = 0; r < size_t(shapes.first_rel); r++) {   // the rules' changes are not the program's
-            const Relation& rel = *rels[r];
-            rel.each_change([&](uint32_t row, int w) {
-                DatalogDelta d;
-                d.rel = p().rels[r].name;
-                d.tuple.resize(rel.types().size());
-                rel.rows().decode(row, d.tuple);
-                d.weight = w;
-                out.push_back(std::move(d));
-            });
-        }
-        for (auto& rel: rels) {
-            rel->finish_step();
-            rel->stepping = false;
-            rel->hi = rel->size();
+            return {};
+        }();
+        if (!followed) {
+            circuit.reset();
+            return Unexpected(std::move(followed).error());
         }
         for (const auto& d: out) {
             auto it = subs.find(p().find_rel(d.rel));
@@ -835,7 +598,7 @@ struct DatalogEngine::Impl {
         LOGOS_TRY(bool fresh, r.insert(t));
         (void)fresh;
         LOGOS_TRY(uint32_t row, r.row_of(t));
-        r.set_edb(row, true);
+        r.set_fact(row, true);
         return {};
     }
 
@@ -1051,7 +814,7 @@ struct DatalogEngine::Impl {
         const size_t k = rows.arity();
         std::vector<uint32_t> order;
         for (uint32_t i = 0; i < rows.size(); i++) {
-            if (relation.flags(i) & Relation::NEW) order.push_back(i);
+            if (relation.present(i)) order.push_back(i);
         }
         std::sort(order.begin(), order.end(), [&](uint32_t x, uint32_t y) {
             for (size_t c = 0; c < k; c++) {
@@ -1302,7 +1065,7 @@ std::vector<std::vector<Value>> DatalogEngine::tuples(std::string_view rel) cons
     const Relation& r = *impl_->rels[size_t(id)];
     std::vector<std::vector<Value>> out;
     for (size_t i = 0; i < r.size(); i++) {
-        if (!(r.flags(i) & Relation::NEW)) continue;
+        if (!r.present(i)) continue;
         out.emplace_back(r.types().size());
         r.rows().decode(i, out.back());
     }

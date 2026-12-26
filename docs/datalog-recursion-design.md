@@ -1,6 +1,6 @@
 # Recursion in the circuit
 
-**Status:** K4a and K4b built 2026-12-25, K4c to come. Step K4 of [datalog-reasoning-design.md](datalog-reasoning-design.md) (D5),
+**Status:** built 2026-12-25. Step K4 of [datalog-reasoning-design.md](datalog-reasoning-design.md) (D5),
 on [datalog-circuit-design.md](datalog-circuit-design.md) and
 [datalog-program-design.md](datalog-program-design.md).
 
@@ -130,15 +130,15 @@ known. That is what planning by sizes (section 5 of the program's design) is for
 - **K4a.** Built. The turn of a group; rules in their two forms (`lib/levels.hpp`); groups made and parted.
 - **K4b.** Built. The corpus: 137 of 144 programs are equal, one of them slow (above). Of the other
   seven four have a choice-domain, two autoinc(), one records in its facts. Costs, above.
-- **K4c.** `DatalogEngine::step` on the circuit; counting, continuation and recomputation removed (section 7).
+- **K4c.** Built. `DatalogEngine::step` on the circuit; counting, continuation and recomputation removed (section 7).
 
-## 7. The engine's steps (K4c, design, 2026-12-25)
+## 7. The engine's steps (K4c)
 
 `DatalogEngine` stays what it is to its callers: a run, then steps, and relations to read between them.
 
 - **`run()` stays the batch engine's.** From nothing it is 2 to 6 times cheaper than the circuit, and a
   program that is only run needs no circuit.
-- **The first step makes the circuit**: the program's rules, and the input facts as they are before the
+- **The first step with a change makes the circuit** (`lib/datalog/steps.hpp`): the program's rules, and the input facts as they are before the
   step. It costs a run of the circuit; those after it cost what they change.
 - **The circuit counts, the engine's relations follow.** They take the rows that came and went, so
   `tuples`, `lines` and the outputs read as before. The price is that the rows are kept twice.
@@ -155,4 +155,19 @@ known. That is what planning by sizes (section 5 of the program's design) is for
 - `DatalogStats` loses `continued` and `recomputed`: there is one way.
 
 Law: `batch(D + changes) == step(batch(D), changes)` for every relation, as it was (`mdatalog --dbsp-check`),
-over the corpus with records among the facts.
+over the corpus with records among the facts: seeds 1 to 6, and with every rule folded.
+
+**What it costs** (build/release, 2026-12-25; the steps before in brackets):
+
+| | A step |
+|---|---|
+| the closures of section 5 | the circuit's cost and 1 to 11% for the engine's own rows |
+| 10,000 rules of one shape | 60,815 instructions (24,143) |
+| 10,000 rules of 1,000 shapes | 118,810 instructions (12,246,569) |
+| `cep_bench`, 3 rules, one event a step | 20.2 us (3.3, compiled by the JIT) |
+| `cep_bench`, 100 events a step | 8.9 us an event (2.5) |
+
+A small set of rules pays 3.5 to 6 times more, as the design expected (section 7 of the reasoning design); its profile is
+flat, many short node runs. What takes it away is joining neighbouring nodes, or D8's option for such
+sets. The row engine lost what only the old steps used: views of a relation before and after a step,
+weights, counts.

@@ -127,8 +127,8 @@ int main(int argc, char** argv)
     const int64_t live = q_run(en, evs, batch, raised);
     const double ns = double(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
     fmt::print("memoria events {} batch {}: {:.1f} ms, {:.2f} us/event, {:.0f} events/s, alerts {} (raised {}), "
-               "steps {}, recomputed {}\n",
-               n, batch, ns / 1e6, ns / 1e3 / n, n / (ns / 1e9), live, raised, en.stats().steps, en.stats().recomputed);
+               "steps {}\n",
+               n, batch, ns / 1e6, ns / 1e3 / n, n / (ns / 1e9), live, raised, en.stats().steps);
     if (argc > 3) {
         std::ofstream out(argv[3]);
         for (const auto& l: en.lines("alert")) out << l << "\n";

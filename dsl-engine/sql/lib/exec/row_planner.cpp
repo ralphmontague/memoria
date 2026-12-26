@@ -1082,8 +1082,8 @@ namespace {
 
 class DlPlanner {
 public:
-    DlPlanner(const DlBlock& b, const DlMode& m, bool in_aggregate, const std::vector<BExprP>& after)
-        : b_(b), m_(m), in_agg_(in_aggregate), after_(after), uf_(size_t(b.width)), at_(size_t(b.width), -1),
+    DlPlanner(const DlBlock& b, int delta_lit, bool in_aggregate, const std::vector<BExprP>& after)
+        : b_(b), delta_lit_(delta_lit), in_agg_(in_aggregate), after_(after), uf_(size_t(b.width)), at_(size_t(b.width), -1),
           placed_(b.units.size(), false), used_(b.preds.size(), false)
     {
         for (int i = 0; i < b.width; i++) uf_[size_t(i)] = i;
@@ -1121,7 +1121,7 @@ public:
 
 private:
     const DlBlock& b_;
-    const DlMode& m_;
+    const int delta_lit_;             // the literal read from the delta, first; -1: none
     bool in_agg_;
     const std::vector<BExprP>& after_;
     std::vector<int> uf_;           // the columns' classes: a variable's
@@ -1171,19 +1171,7 @@ private:
         return n;
     }
 
-    LookupView view_of(int li) const noexcept
-    {
-        if (m_.all_old) return LookupView::old;
-        if (m_.cont) return LookupView::cur;
-        if (!m_.term || m_.delta_lit < 0) return LookupView::cur;
-        return li < m_.delta_lit ? LookupView::cur : LookupView::old;
-    }
-
-    int delta() const noexcept { return in_agg_ ? -1 : m_.delta_lit; }
-    bool neg_delta(const DlUnit& u) const noexcept
-    {
-        return m_.term && !in_agg_ && u.kind == DlUnit::Kind::negation && u.lit == m_.delta_lit;
-    }
+    int delta() const noexcept { return in_agg_ ? -1 : delta_lit_; }
 
     // Column `c`'s value appended to the plan's row: its class's, or (a class bound before:
     // a variable an assignment or an aggregate binds again) equal to it.
@@ -1247,14 +1235,13 @@ private:
         }
         for (size_t u = 0; u < b_.units.size(); u++) {
             const DlUnit& x = b_.units[u];
-            if (placed_[u] || x.kind == DlUnit::Kind::atom || neg_delta(x)) continue;
+            if (placed_[u] || x.kind == DlUnit::Kind::atom) continue;
             switch (x.kind) {
                 case DlUnit::Kind::negation: {
                     if (!std::ranges::all_of(x.fixed, [&](const auto& f) { return ready(f.second); })) continue;
                     auto n = node(PK::lookup);
                     n->rel = x.rel;
                     n->mode = LookupMode::anti;
-                    if (!in_agg_) n->view = view_of(x.lit);
                     for (const auto& [c, e]: x.fixed) {
                         n->key_cols.push_back(c);
                         n->exprs.push_back(here(e));
@@ -1324,7 +1311,7 @@ private:
         int best = -1, best_bound = -1;
         for (size_t u = 0; u < b_.units.size(); u++) {
             const DlUnit& x = b_.units[u];
-            if (placed_[u] || !(x.kind == DlUnit::Kind::atom || neg_delta(x))) continue;
+            if (placed_[u] || x.kind != DlUnit::Kind::atom) continue;
             if (!std::ranges::all_of(x.fixed, [&](const auto& f) { return ready(f.second); })) continue;
             int nb = int(x.fixed.size());
             for (int c = x.lo; c < x.hi; c++) nb += bound(c) || assigning(find(c)) >= 0;
@@ -1376,15 +1363,7 @@ private:
         placed_[u] = true;
         auto n = node(PK::lookup);
         n->rel = x.rel;
-        const bool term_here = (m_.term || m_.cont) && !in_agg_;
-        n->delta = !term_here && x.lit == delta();
-        if (term_here) {
-            n->view = x.lit == m_.delta_lit ? (x.kind == DlUnit::Kind::negation ? LookupView::neg_delta : LookupView::delta)
-                                            : view_of(x.lit);
-            if (n->view == LookupView::neg_delta) {
-                for (const auto& f: x.fixed) n->neg_cols.push_back(f.first);
-            }
-        }
+        n->delta = x.lit == delta();
         for (const auto& [c, e]: x.fixed) {
             n->key_cols.push_back(c);
             n->exprs.push_back(here(e));
@@ -1417,9 +1396,8 @@ private:
         for (auto [root, c]: newly) {
             if (read_later(root, u)) read.emplace_back(root, c);
         }
-        if (read.empty() && !in_agg_ && (!m_.term || n->view == LookupView::cur || n->view == LookupView::old)) {
-            // A counting term counts this atom's matches instead of listing them.
-            n->mode = m_.term ? LookupMode::count : LookupMode::semi;
+        if (read.empty() && !in_agg_) {
+            n->mode = LookupMode::semi;
         }
         else {
             for (auto [root, c]: read) {
@@ -1435,9 +1413,9 @@ private:
 
 }   // namespace
 
-Expected<DlPlanned> plan_dl_block(const DlBlock& b, const DlMode& mode, bool in_aggregate, const std::vector<BExprP>& after)
+Expected<DlPlanned> plan_dl_block(const DlBlock& b, int delta_lit, bool in_aggregate, const std::vector<BExprP>& after)
 {
-    return DlPlanner(b, mode, in_aggregate, after).run();
+    return DlPlanner(b, delta_lit, in_aggregate, after).run();
 }
 
 }   // namespace memoria::sql

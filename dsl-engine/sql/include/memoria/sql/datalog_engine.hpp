@@ -41,8 +41,6 @@ struct DatalogStats {
     uint64_t derived{};      // tuples inserted by rules
     uint64_t compiled{};     // rule plans compiled by the JIT (9.1)
     uint64_t steps{};        // incremental steps (8.2)
-    uint64_t continued{};    // recursive strata continued semi-naively in a step
-    uint64_t recomputed{};   // strata recomputed in a step
     uint64_t shapes{};       // the shapes folded (docs/datalog-reasoning-design.md, D2)
     uint64_t folded{};       // the program's rules folded into them
 };
@@ -53,6 +51,8 @@ struct DatalogOptions {
     // shape: a rule of any shape the program has can then come and go by a step
     // (rule_changes).
     size_t fold_from{16};
+    // The rounds a recursion may take in a step; one that goes on longer is an error.
+    size_t rounds{1'000'000};
 };
 
 // A change of an input relation (8.2, I1): +1 inserts the tuple, -1 deletes it.
@@ -102,8 +102,11 @@ public:
 
     Expected<void> run();
 
-    // An incremental step after run() (8.2): the changes of input relations
-    // in, every relation's changes out (and to the subscribers).
+    // An incremental step after run() (docs/datalog-recursion-design.md, section 7): the
+    // changes of input relations in, every relation's changes out (and to the subscribers).
+    // The first one makes the circuit, which costs a run; the others cost what they change.
+    // UNSUPPORTED, with the place, for a program the circuit does not take (autoinc()).
+    // After an error nothing has changed.
     // `batch(D + changes) == step(batch(D), changes)` for every relation.
     Expected<std::vector<DatalogDelta>> step(std::span<const DatalogChange> changes);
     // Rules (and facts) as changes for step: +1 adds them, -1 takes them away, with

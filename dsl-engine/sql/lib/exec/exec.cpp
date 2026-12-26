@@ -3109,7 +3109,7 @@ Expected<bool> run(const Plan& p, Ctx& ctx, const Sink& sink)
             return true;
         }
         case PK::lookup: {
-            // An index nested-loop join with a relation (5.5); its view (8.2).
+            // An index nested-loop join with a relation (5.5).
             Relation& rel = *p.rel;
             const size_t lo = p.delta ? rel.mark : 0, hi = rel.hi;
             const size_t w = p.in->types.size();
@@ -3122,80 +3122,14 @@ Expected<bool> run(const Plan& p, Ctx& ctx, const Sink& sink)
                 }
                 return true;
             };
-            auto keyed = [&](uint32_t row) {
-                for (size_t i = 0; i < p.key_cols.size(); i++) {
-                    if (!rows.cell_is(row, p.key_cols[i], key[i])) return false;
-                }
-                return equal(row);
-            };
-            if (p.view == LookupView::delta || p.view == LookupView::neg_delta) {
-                // The step's changes, few: no index.
-                std::vector<std::pair<uint32_t, int>> changes;
-                if (p.view == LookupView::delta) {
-                    rel.each_change([&](uint32_t r, int wt) { changes.emplace_back(r, wt); });
-                }
-                else {
-                    // A negated literal: per value of its columns, the change of
-                    // its absence: absent before and present now is -1.
-                    std::vector<SqlType> kt;
-                    for (uint32_t c: p.neg_cols) kt.push_back(rel.types()[c]);
-                    RowSet seen(kt);
-                    Row nk(p.neg_cols.size());
-                    Expected<void> st{};
-                    rel.each_change([&](uint32_t r, int) {
-                        if (!st) return;
-                        for (size_t i = 0; i < nk.size(); i++) nk[i] = rows.cell(r, p.neg_cols[i]);
-                        auto ins = seen.insert(nk);
-                        if (!ins) { st = Unexpected(std::move(ins).error()); return; }
-                        if (!*ins) return;
-                        bool before = false, after = false;
-                        rel.lookup(p.neg_cols, nk, 0, rel.size(), Relation::OLD, [&](uint32_t) { before = true; return false; });
-                        rel.lookup(p.neg_cols, nk, 0, rel.size(), Relation::NEW, [&](uint32_t) { after = true; return false; });
-                        if (before != after) changes.emplace_back(r, before ? 1 : -1);
-                    });
-                    LOGOS_TRY_VOID(std::move(st));
-                }
-                return run(*p.in, ctx, [&](RowRef r) -> Expected<bool> {
-                    for (size_t i = 0; i < p.exprs.size(); i++) {
-                        LOGOS_TRY(key[i], eval(*p.exprs[i], r, ctx));
-                        if (key[i].null) return true;
-                    }
-                    std::copy(r.begin(), r.end(), out.begin());
-                    for (auto [row, wt]: changes) {
-                        if (!keyed(row)) continue;
-                        for (size_t i = 0; i < p.take.size(); i++) out[w + i] = rows.cell(row, p.take[i]);
-                        const int64_t saved = ctx.weight;
-                        ctx.weight = saved * wt * p.sign;
-                        auto m = sink(out);
-                        ctx.weight = saved;
-                        LOGOS_TRY(bool more, std::move(m));
-                        if (!more) return false;
-                    }
-                    return true;
-                });
-            }
-            const uint8_t mask = p.view == LookupView::old ? Relation::OLD : Relation::NEW;
             return run(*p.in, ctx, [&](RowRef r) -> Expected<bool> {
                 for (size_t i = 0; i < p.exprs.size(); i++) {
                     LOGOS_TRY(key[i], eval(*p.exprs[i], r, ctx));
                     if (key[i].null) return true;   // a failed key: no tuple
                 }
-                if (p.mode == LookupMode::count) {
-                    int64_t m = 0;
-                    rel.lookup(p.key_cols, key, lo, hi, mask, [&](uint32_t row) {
-                        m += equal(row);
-                        return true;
-                    });
-                    if (!m) return true;
-                    const int64_t saved = ctx.weight;
-                    ctx.weight = saved * m;
-                    auto res = sink(r);
-                    ctx.weight = saved;
-                    return res;
-                }
                 if (p.mode != LookupMode::join) {
                     bool found = false;
-                    rel.lookup(p.key_cols, key, lo, hi, mask, [&](uint32_t row) {
+                    rel.lookup(p.key_cols, key, lo, hi, [&](uint32_t row) {
                         found = equal(row);
                         return !found;
                     });
@@ -3204,7 +3138,7 @@ Expected<bool> run(const Plan& p, Ctx& ctx, const Sink& sink)
                 }
                 std::copy(r.begin(), r.end(), out.begin());
                 Expected<bool> status = true;
-                rel.lookup(p.key_cols, key, lo, hi, mask, [&](uint32_t row) {
+                rel.lookup(p.key_cols, key, lo, hi, [&](uint32_t row) {
                     if (!equal(row)) return true;
                     for (size_t i = 0; i < p.take.size(); i++) {
                         out[w + i] = rows.cell(row, p.take[i]);

@@ -128,6 +128,6 @@ struct DlPlanned {
 // read after it (`after`, the expressions over the row read above the block) is a
 // semi-join (not in an aggregate's body). Errors as Datalog's ("a rule's body has literals
 // no order can ground").
-Expected<DlPlanned> plan_dl_block(const DlBlock& b, const DlMode& mode, bool in_aggregate, const std::vector<BExprP>& after);
+Expected<DlPlanned> plan_dl_block(const DlBlock& b, int delta_lit, bool in_aggregate, const std::vector<BExprP>& after);
 
 }   // namespace memoria::sql

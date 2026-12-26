@@ -167,15 +167,7 @@ using WinBound = WinBoundT<BExprP>;
 
 using WinSpec = WinSpecT<BExprP>;
 
-// count: the input row once with ctx.weight times the number of matches (a
-// counting term's semi-join, 8.2: the derivations counted, not listed).
-enum class LookupMode: uint8_t { join, semi, anti, count };
-
-// Which rows of the relation a lookup reads (8.2): the present state (NEW,
-// also the only one out of a step), the state before the step (OLD), the
-// step's changes (each with its weight in ctx.weight), or the changes of a
-// negated literal's truth (the keys whose presence changed, weight negated).
-enum class LookupView: uint8_t { cur, old, delta, neg_delta };
+enum class LookupMode: uint8_t { join, semi, anti };
 
 // A set-returning function of a select list (docs/sql-pg-compat-design.md, P3).
 using JsonTableSpec = JsonTableSpecT<BExprP>;
@@ -263,9 +255,6 @@ struct Plan {
     // Set by jit_compile: this node is the top of a compiled fragment.
     std::shared_ptr<JitFragment> jit;
     mutable int64_t index_slot{-1};   // lookup: the relation's index of key_cols
-    LookupView view{};
-    int8_t sign{1};                   // delta: the weight's sign (a negated literal's -1)
-    std::vector<uint32_t> neg_cols;   // neg_delta: the columns whose values decide presence
     // aggregate: count(*)s only, of `in`, a table's whole scan: the table's
     // row count, its containers' sizes (Storage::row_count).
     bool count_rows{};
@@ -347,7 +336,6 @@ struct Ctx {
     };
     std::unordered_map<int, WorkTable> worktables;
     DlState* dl{};
-    int64_t weight{1};                // the delta row's weight of the derivation being made (8.2)
     bool release_rows{};              // W1: rows given in loops release their consumers' strings (a SELECT's)
     int64_t work_mem{};               // W2: the bytes an operator keeps before it spills (docs/sql-work-mem.md); 0: no bound
     int64_t now{INT64_MIN};           // now(): the statement's first call's clock (a timestamptz)

@@ -85,7 +85,6 @@ struct Probe {
     size_t lo, hi, r;
     uint64_t h;
     uint32_t e;
-    uint8_t mask;
     bool scan;
 };
 
@@ -114,7 +113,6 @@ int32_t rt_probe_open(Env*, const Plan* p, const Value* key, Probe* st)
     st->key = key;
     st->lo = p->delta ? rel.mark : 0;
     st->hi = rel.hi;
-    st->mask = p->view == LookupView::old ? Relation::OLD : Relation::NEW;
     st->scan = p->key_cols.empty();
     if (st->scan) {
         st->r = st->lo;
@@ -133,7 +131,7 @@ int64_t rt_probe_next(Probe* st)
     if (st->scan) {
         while (st->r < st->hi) {
             const uint32_t r = uint32_t(st->r++);
-            if (!(st->rel->flags(r) & st->mask)) continue;
+            if (!st->rel->present(r)) continue;
             if (st->p->equal.empty() || probe_row_ok(st, r)) return r;
         }
         return -1;
@@ -143,7 +141,7 @@ int64_t rt_probe_next(Probe* st)
         st->e = st->ix->next(e);
         if (st->ix->hash_at(e) != st->h) continue;
         const uint32_t row = st->ix->row_at(e);
-        if (row < st->lo || row >= st->hi || !(st->rel->flags(row) & st->mask)) continue;
+        if (row < st->lo || row >= st->hi || !st->rel->present(row)) continue;
         if (probe_row_ok(st, row)) return row;
     }
     return -1;
@@ -302,8 +300,7 @@ bool chainable(const Plan& p) noexcept
         case PK::extend:
             return true;
         case PK::lookup:
-            return p.rel != nullptr && p.mode != LookupMode::count
-                && (p.view == LookupView::cur || p.view == LookupView::old);
+            return p.rel != nullptr;
         default:
             return false;
     }

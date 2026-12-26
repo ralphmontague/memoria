@@ -229,16 +229,15 @@ TEST_CASE("datalog: incremental steps (8.2)", "[datalog]")
     });
     using C = sql::DatalogChange;
 
-    // Insertions into a recursion: continued semi-naively.
+    // Insertions into a recursion.
     auto d = in.step(std::vector<C>{{"e", {num(1), num(2)}, 1}, {"e", {num(2), num(3)}, 1}, {"n", {num(7)}, 1}});
     REQUIRE(d);
     CHECK(in.lines("tc") == Lines{"1\t2", "1\t3", "2\t3"});
     CHECK(in.lines("ok") == Lines{"7"});
     CHECK(in.lines("cnt") == Lines{"2"});
     CHECK(seen.size() == 3);
-    CHECK(in.stats().continued == 1);
 
-    // A deletion: the recursion recomputed, the counted negation's change.
+    // A deletion; the negation's change.
     seen.clear();
     d = in.step(std::vector<C>{{"e", {num(1), num(2)}, -1}, {"blocked", {num(7)}, 1}});
     REQUIRE(d);
@@ -261,6 +260,76 @@ TEST_CASE("datalog: incremental steps (8.2)", "[datalog]")
     CHECK(in.lines("tc") == Lines{"1\t2", "1\t3", "2\t3"});
     REQUIRE(in.step(std::vector<C>{{"e", {num(3), num(4)}, 1}}));
     CHECK(in.size("tc") == 6);
+}
+
+TEST_CASE("datalog steps: records, lists and ord go over to the circuit and back", "[datalog][steps]")
+{
+    auto in = run(".type List = [head: symbol, tail: List]\n.type T = A {x: number} | B {l: List, y: float} | C {}\n"
+                  ".decl e(l: List, t: T)\n.input e\n"
+                  ".decl first(x: symbol, t: T)\nfirst(x, t) :- e([x, _], t).\n"
+                  ".decl longer(l: List)\nlonger([\"z\", l]) :- e(l, $B(l, _)).\n"
+                  ".decl number(x: symbol, n: number)\nnumber(x, ord(x)) :- first(x, _).\n");
+    auto row = [&](std::string_view l, std::string_view t, int w) {
+        const std::string_view f[] = {l, t};
+        auto v = in.parse_tuple("e", f);
+        REQUIRE(v);
+        return sql::DatalogChange{"e", *v, w};
+    };
+    using C = std::vector<sql::DatalogChange>;
+    REQUIRE(in.step(C{row("[a, [b, nil]]", "$B([a, [b, nil]], 2.5)", 1), row("[b, nil]", "$A(7)", 1), row("[c, nil]", "$C", 1)}));
+    CHECK(in.lines("first") == Lines{"a\t$B([a, [b, nil]], 2.5)", "b\t$A(7)", "c\t$C"});
+    CHECK(in.lines("longer") == Lines{"[z, [a, [b, nil]]]"});
+    CHECK(in.size("number") == 3);
+    auto d = in.step(C{row("[a, [b, nil]]", "$B([a, [b, nil]], 2.5)", -1)});
+    REQUIRE(d);
+    CHECK(d->size() == 4);
+    CHECK(in.lines("longer").empty());
+    CHECK(in.lines("first") == Lines{"b\t$A(7)", "c\t$C"});
+
+    // A long list is no recursion of calls.
+    std::string deep;
+    for (int i = 0; i < 50'000; i++) deep += "[x, ";
+    deep += "nil" + std::string(50'000, ']');
+    REQUIRE(in.step(C{row(deep, "$C", 1)}));
+    CHECK(in.size("first") == 3);
+    REQUIRE(in.step(C{row(deep, "$C", -1)}));
+    CHECK(in.lines("first") == Lines{"b\t$A(7)", "c\t$C"});
+}
+
+TEST_CASE("datalog steps: a program the circuit does not take", "[datalog][steps]")
+{
+    auto in = run(".decl e(x: number)\n.decl a(x: number, n: number)\ne(1).\na(x, autoinc()) :- e(x).\n");
+    const sql::DatalogChange ch[] = {{"e", {sql::Value::of_int(sql::TypeId::int8, 2)}, 1}};
+    CHECK_THAT(to_string(in.step(ch).error()), ContainsSubstring(":4:6: autoinc() gives another value each time"));
+    CHECK(in.lines("a") == Lines{"1\t0"});
+    CHECK(in.lines("e") == Lines{"1"});
+}
+
+TEST_CASE("datalog steps: a step that fails is none", "[datalog][steps]")
+{
+    auto a = sql::parse_datalog(".decl last(x: number)\n.decl n(x: number)\nlast(3).\nn(1).\nn(x + 1) :- n(x), !last(x).\n", "t.dl");
+    REQUIRE(a);
+    auto an = ee::analyse(std::move(*a));
+    REQUIRE(an);
+    sql::DatalogEngine in(std::move(*an), {.rounds = 100});
+    REQUIRE(in.run());
+    auto last = [](int64_t x, int w) { return sql::DatalogChange{"last", {sql::Value::of_int(sql::TypeId::int8, x)}, w}; };
+    using C = std::vector<sql::DatalogChange>;
+    for (int i = 0; i < 2; i++) {       // by the first step, which makes the circuit, and by a later one
+        CHECK_THAT(to_string(in.step(C{last(3, -1)}).error()), ContainsSubstring("100"));
+        CHECK(in.lines("n") == Lines{"1", "2", "3"});
+        CHECK(in.lines("last") == Lines{"3"});
+        auto d = in.step(C{last(5, 1), last(3, -1)});
+        REQUIRE(d);
+        CHECK(in.lines("n") == Lines{"1", "2", "3", "4", "5"});
+        CHECK(d->size() == 4);
+        REQUIRE(in.step(C{last(5, -1), last(3, 1)}));
+        CHECK(in.lines("n") == Lines{"1", "2", "3"});
+    }
+    // One row's changes in a step: the last of them counts.
+    auto d = in.step(C{last(3, -1), last(3, 1), last(9, 1), last(9, -1)});
+    REQUIRE(d);
+    CHECK(d->empty());
 }
 
 

@@ -90,6 +90,7 @@ foreach(dir IN LISTS MEMORIA_SQL_MODULE_DIRS)
   set(_below ${_tgt})
 endforeach()
 set_property(GLOBAL PROPERTY MEMORIA_SQL_MODULE_TARGETS ${MEMORIA_SQL_MODULE_TARGETS})   # sql.modules
+target_link_libraries(MemoriaSqlDatalog PUBLIC MemoriaCircuit)   # its steps (docs/datalog-recursion-design.md, section 7)
 target_sources(MemoriaSqlTypes PRIVATE ${MEMORIA_SQL_GEN_DIR}/jsonpath_parser.cpp)
 target_sources(MemoriaSqlFront PRIVATE ${MEMORIA_SQL_GEN_DIR}/datalog_parser.cpp ${MEMORIA_SQL_GEN_DIR}/sql_parser.cpp)
 

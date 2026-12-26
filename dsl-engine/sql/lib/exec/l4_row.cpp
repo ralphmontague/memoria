@@ -218,7 +218,7 @@ private:
         for (const auto& e: ps) b.preds.push_back(reframe(e, frame));
         std::vector<BExprP> aft;
         for (const auto& e: after) aft.push_back(reframe(e, frame));
-        return plan_dl_block(b, env_.dl, in_aggregate, aft);
+        return plan_dl_block(b, env_.delta_lit, in_aggregate, aft);
     }
 
     // An aggregate of a body: its plan per row of the input, the frame's values its columns.
@@ -739,9 +739,6 @@ public:
         if (auto d = gin(a->gin.get(), b->gin.get(), at + ".gin"); !d.empty()) return d;
         if (auto d = part(a->part.get(), b->part.get(), at + ".part"); !d.empty()) return d;
         D(jit)
-        D(view)
-        D(sign)
-        D(neg_cols)
         D(count_rows)
 #undef D
         auto x = [&](const BExprP& ea, const BExprP& eb, const char* f) { return expr(ea.get(), eb.get(), at + "." + f); };

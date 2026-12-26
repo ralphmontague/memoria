@@ -267,9 +267,7 @@ int dbsp_check(const std::string& text, const std::string& file, const std::stri
             }
         }
     }
-    const auto& s = inc->stats();
-    std::cout << "dbsp-check: " << pool.size() << " facts, " << steps << " steps equal; strata continued " << s.continued
-              << ", recomputed " << s.recomputed << "\n";
+    std::cout << "dbsp-check: " << pool.size() << " facts, " << steps << " steps equal\n";
     return 0;
 }
 

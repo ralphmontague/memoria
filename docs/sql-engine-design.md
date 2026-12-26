@@ -1379,7 +1379,10 @@ aggregates), and the same program also runs in batch for a check or a replay.
 
 ### 8.2 Stage Q5: decisions
 
-Status: accepted 2026-12-05 (the user: "делай подряд Q4–Q6, решения принимай сам").
+Status: accepted 2026-12-05 (the user: "делай подряд Q4–Q6, решения принимай сам"). **I2 and I3 are
+superseded since 2026-12-25**: the circuit of rules counts the steps
+([datalog-recursion-design.md](datalog-recursion-design.md), section 7), a deletion into a
+recursion or an aggregate included. I1, I4 and I5 hold; 8.3's measures are of the steps before.
 
 - **I1. Z-sets at the boundary, sets inside.** A Datalog relation stays a set (Soufflé's
   semantics). A step's input is a Z-set per input relation (a tuple with +1 is inserted,

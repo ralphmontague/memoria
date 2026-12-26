@@ -92,6 +92,7 @@ under = ["circuit"]
 [area.circuit]
 src = ["dsl-engine/circuit/", "tests/circuit/"]
 tests = ["label:circuit"]
+under = ["datalog"]
 
 [area.datalog]
 src = ["dsl-engine/ee/", "dsl-engine/sql/lib/datalog/", "dsl-engine/sql/lib/front/datalog.cpp",

@@ -281,7 +281,7 @@ are unchanged.
   `Join.lits`, and the anti `Apply`.
 
 The engine writes a rule's document at its first plan and lowers it for each plan: the
-base, each delta literal, a counting term, a continuation (`RowEnv::dl`, a `DlMode`).
+base, each delta literal, a counting term, a continuation (`RowEnv::dl`, a `DlMode`; since M6 only the base and the delta literals, `RowEnv::delta_lit`).
 - `plan_dl_block` in `row_planner` is `order_literals` ported to units and predicates:
   the delta literal first, then the atom with the most bound columns; constraints,
   negations, assignments, ranges and aggregates as soon as their values are bound.

@@ -52,38 +52,22 @@ void Relation::catch_up(Index& ix, size_t upto)
     ix.indexed = upto;
 }
 
-void Relation::finish_step() noexcept
-{
-    for (uint32_t r: delta_) {
-        uint8_t f = uint8_t(flags_[r] & ~(LISTED | OLD));
-        if (f & NEW) f |= OLD;
-        flags_[r] = f;
-    }
-    delta_.clear();
-}
-
 Expected<void> Relation::compact()
 {
     RowSet fresh(types_);
     std::vector<uint8_t> flags;
-    std::vector<int64_t> cnt;
     const Rows& rows = set_.rows();
     Row t(types_.size());
     for (size_t r = 0; r < rows.size(); r++) {
-        if (!(flags_[r] & NEW)) continue;
+        if (!present(r)) continue;
         rows.decode(r, t);
         LOGOS_TRY(auto x, fresh.find_or_insert(t));
         (void)x;
-        flags.push_back(uint8_t(flags_[r] & ~LISTED));
-        if (counted) cnt.push_back(r < counts.size() ? counts[r] : 0);
+        flags.push_back(flags_[r]);
     }
     set_ = std::move(fresh);
     flags_ = std::move(flags);
     live_ = int64_t(flags_.size());
-    edb_rows_ = 0;
-    for (uint8_t f: flags_) edb_rows_ += (f & EDB) != 0;
-    if (counted) counts = std::move(cnt);
-    delta_.clear();
     for (auto& ix: indexes_) {
         ix.index.clear();
         ix.indexed = 0;

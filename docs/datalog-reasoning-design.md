@@ -643,8 +643,9 @@ Each leaves the suite green, brings its part of `sys`, and states its costs.
 5. **K4. Recursion.** `DatalogEngine::step` moves to the circuit; counting, continuation and
    recomputation are removed.
    The circuit has it since 2026-12-25 ([datalog-recursion-design.md](datalog-recursion-design.md)): a round is a
-   column, a row keeps its level while it has support there; the engine's move is to come.
-6. **K5. Events, actions, time, phases** (D12), with sources and sinks in memory, **and the first
+   column, a row keeps its level while it has support there. The engine moved the same day; 3 rules of
+   `cep_bench` cost 6 times more a step than before, 10,000 rules of 1,000 shapes 100 times less.
+6. **K5. Events, actions, time, phases** ([datalog-events-design.md](datalog-events-design.md), draft; D12), with sources and sinks in memory, **and the first
    of reflection** (D13): firings, rows, rounds and unanswered events of a finished phase as `sys`
    relations; a budget of rounds with its tail. L9, L10. What reading them costs is stated in
    instructions.
