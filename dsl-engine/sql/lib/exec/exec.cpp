@@ -1335,6 +1335,12 @@ std::atomic<int64_t> statement_slice_us{0};
 std::atomic<void (*)()> statement_yield{nullptr};
 }
 
+namespace {
+std::atomic<ProgramRunner> program_runner{nullptr};
+}
+
+void set_program_runner(ProgramRunner run) noexcept { program_runner.store(run, std::memory_order_relaxed); }
+
 void set_statement_slice(std::chrono::microseconds slice, void (*yield)()) noexcept
 {
     statement_yield.store(yield, std::memory_order_relaxed);
@@ -3079,6 +3085,24 @@ Expected<bool> run(const Plan& p, Ctx& ctx, const Sink& sink)
                 (void)r2;
             }
             return !stopped;
+        }
+
+        case PK::program: {
+            auto& kept = ctx.programs[&p];   // a reference to an entry stays as others come
+            if (!kept) {
+                const ProgramRunner runner = program_runner.load(std::memory_order_relaxed);
+                if (!runner) return sql_error("0A000", "Datalog programs cannot be run here");
+                LOGOS_TRY(kept, runner(p, ctx));
+            }
+            const std::shared_ptr<const Rows> rows = kept;
+            Row out(rows->arity());
+            for (size_t i = 0; i < rows->size(); i++) {
+                if (ctx.due()) [[unlikely]] { LOGOS_TRY_VOID(ctx.poll_interrupt()); }
+                rows->decode(i, out);
+                LOGOS_TRY(bool m, give(sink, out, ctx));
+                if (!m) return false;
+            }
+            return true;
         }
 
         case PK::worktable: {

@@ -52,6 +52,7 @@ std::string line(const Plan& p)
 {
     switch (p.kind) {
         case PK::one: return "Result";
+        case PK::program: return std::format("Datalog Program ({} table{})", p.inputs.size(), p.inputs.size() == 1 ? "" : "s");
         case PK::scan: {
             if (!p.table) return std::string("Scan ?");
             if (p.part) {
@@ -129,6 +130,7 @@ void walk(const Plan& p, int depth, std::vector<std::string>& out)
     out.push_back(std::move(s));
     if (p.in) walk(*p.in, depth + 1, out);
     if (p.in2) walk(*p.in2, depth + 1, out);
+    for (const auto& in: p.inputs) walk(*in, depth + 1, out);
 }
 
 }

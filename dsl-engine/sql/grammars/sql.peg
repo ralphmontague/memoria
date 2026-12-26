@@ -369,6 +369,7 @@
     HASH_ELEM           = 248   // P1b: MODULUS n | REMAINDER n: NAME, VALUE
     ALTER_PARTITION     = 249   // P1d: ATTACH | DETACH PARTITION: OP, NAME, VALUE (ATTACH's PART_BOUND), KIND (CONCURRENTLY | FINALIZE)
     LIT_BIT             = 250   // PB3: VALUE, a bit string constant (B'0101', X'1F')
+    DATALOG_QUERY       = 251   // V-a: a Datalog program as a query: VALUE (LIT_STR), COLS (its columns' names)
     ALTER_VIEW_OPTS     = 239   // H-R5: ALTER VIEW ... SET | RESET (options): IF_EXISTS, NAME, OP, WITH
     TS_STMT             = 242   // FTS3: OP (create, alter, drop), KIND (PARSER, DICTIONARY, TEMPLATE, CONFIGURATION),
                                 //       NAME (QNAME; drop: ITEMS the names), IF_EXISTS, VALUE (create's
@@ -548,6 +549,7 @@
     KW_GRANTED     = /[gG][rR][aA][nN][tT][eE][dD]/
     KW_OPTION      = /[oO][pP][tT][iI][oO][nN]/
     KW_ADMIN       = /[aA][dD][mM][iI][nN]/
+    KW_DATALOG     = /[dD][aA][tT][aA][lL][oO][gG]/
     KW_PASSWORD    = /[pP][aA][sS][sS][wW][oO][rR][dD]/
     KW_REASSIGN    = /[rR][eE][aA][sS][sS][iI][gG][nN]/
     KW_GRANT       = /[gG][rR][aA][nN][tT]/
@@ -1736,7 +1738,11 @@
     set_quant <- KW_ALL / KW_DISTINCT
     intersect_query <- primary_query
                        ( KW_INTERSECT set_quant? primary_query => { CODE: SET_OP, OP: $1, ALL: $2, LHS: $0, RHS: $3 } )*
-    primary_query <- select_core / table_query / values_query / LPAREN query RPAREN
+    primary_query <- select_core / table_query / values_query / datalog_query / LPAREN query RPAREN
+    // V-a (docs/sql-datalog-views-design.md): a Datalog program, its .output's rows; the names
+    // after it are its columns' (pg_get_viewdef's, of a view that names them otherwise).
+    datalog_query <- KW_DATALOG str_lit datalog_cols? => { CODE: DATALOG_QUERY, VALUE: $2, COLS: $3 }
+    datalog_cols <- KW_AS paren_names
     // TABLE name: SELECT * FROM name (a SELECT without ITEMS).
     table_query <- KW_TABLE KW_ONLY? table_query_from => { CODE: SELECT, FROM: $3, STAR: $1 }
     table_query_from <- table_query_ref => { CODE: LIST, ITEMS: $... }
@@ -1763,7 +1769,7 @@
            / !(KW_FORMAT KW_JSON) bare_kw => { CODE: IDENTIFIER, VALUE: $2 }
     // Keywords that are bare labels too (PostgreSQL's), as they were names
     // before they were keywords: the cursor statements' (S3).
-    bare_kw <- KW_DECLARE / KW_CURSOR / KW_MOVE / KW_CLOSE / KW_SCROLL / KW_HOLD / KW_BINARY / KW_INSENSITIVE
+    bare_kw <- KW_DATALOG / KW_DECLARE / KW_CURSOR / KW_MOVE / KW_CLOSE / KW_SCROLL / KW_HOLD / KW_BINARY / KW_INSENSITIVE
              / KW_ASENSITIVE / KW_PRIOR / KW_ABSOLUTE / KW_RELATIVE / KW_FORWARD / KW_BACKWARD / KW_NO
              / KW_JSON / KW_JSON_OBJECT / KW_JSON_ARRAY / KW_JSON_OBJECTAGG / KW_JSON_ARRAYAGG / KW_JSON_SCALAR / KW_JSON_SERIALIZE / KW_FORMAT / KW_ENCODING / KW_ABSENT / KW_KEYS / KW_SCALAR / KW_VALUE / KW_OBJECT
              / KW_JSON_EXISTS / KW_JSON_VALUE / KW_JSON_QUERY / KW_PASSING / KW_WRAPPER / KW_CONDITIONAL / KW_UNCONDITIONAL / KW_KEEP / KW_OMIT / KW_QUOTES / KW_STRING / KW_ERROR / KW_EMPTY / KW_UNKNOWN

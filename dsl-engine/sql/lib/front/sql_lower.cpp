@@ -19,6 +19,7 @@
 // a table's constraints gathered, each statement's text.
 
 #include "../types/sql_types.hpp"
+#include <memoria/sql/datalog.hpp>
 #include <memoria/sql/json.hpp>
 #include <memoria/sql/parser.hpp>
 
@@ -1720,8 +1721,112 @@ private:
             for (AnyVal row: items_of(get(n, T::ITEMS))) q->values.push_back(exprs(row));
             return q;
         }
+        case T::DATALOG_QUERY: return datalog(n);
         default: return select(n);
         }
+    }
+
+    // V-a (docs/sql-datalog-views-design.md): a Datalog program as a query: every column of
+    // its output. Each .table of it is a query of its own, so names, rights, dependencies and
+    // renames are a query's.
+    QueryM datalog(AnyVal n)
+    {
+        auto q = std::make_shared<Query>();
+        q->pos = pos(n);
+        q->items.push_back(SelectItem{nullptr, {}, true, {}});
+        const AnyVal lit = get(n, T::VALUE);
+        auto p = std::make_shared<ast::Program>();
+        p->text = str_value(lit);
+        const std::string_view written = text(lit);
+        size_t lead = 0;
+        if (written.starts_with('$')) lead = written.find('$', 1) + 1;
+        else if (written.starts_with('\'')) lead = 1, p->quote = 1;
+        else p->quote = 2;
+        p->text_at = pos(lit) + Pos(lead);
+        auto place = [&](size_t off) { return Pos(place_in_statement(p->text, off, p->text_at, p->quote)); };
+        auto v = parse_datalog_view(p->text);
+        if (!v) {
+            const DatalogError& e = v.error();
+            if (!literal_error) {
+                literal_error = LiteralError{e.code, e.what, e.hint, size_t(e.loc.line ? place(datalog_offset(p->text, e.loc)) : pos(n))};
+            }
+            return q;
+        }
+        for (const DatalogTable& t: v->tables) p->inputs.push_back(datalog_table(t, place));
+        for (const auto& a: v->program.rels[size_t(v->output)].attrs) {
+            p->cols.push_back(a.name);
+            p->kinds += a.kind == ee::Kind::number ? 'n' : a.kind == ee::Kind::symbol ? 's' : 'f';
+        }
+        auto r = std::make_shared<TableRef>();
+        r->kind = TableRef::K::program;
+        r->pos = pos(n);
+        r->col_aliases = names(get(n, T::COLS));
+        r->program = std::move(p);
+        q->from.push_back(std::move(r));
+        return q;
+    }
+
+    // .table s.t(a as x, b or 0, c not null): SELECT a AS x, coalesce(b, 0) AS b, c FROM s.t
+    // WHERE c IS NOT NULL.
+    template <typename Place> ast::Program::Input datalog_table(const DatalogTable& t, Place&& place)
+    {
+        ast::Program::Input in;
+        auto q = std::make_shared<Query>();
+        q->pos = place(t.at);
+        auto column = [&](const DatalogTable::Column& c) {
+            auto e = node(EK::column, place(c.at));
+            e->text = c.name;
+            return e;
+        };
+        for (const auto& c: t.columns) {
+            using Null = DatalogTable::Column::Null;
+            in.words += c.null == Null::value ? 'v' : c.null == Null::out ? 'n' : '-';
+            ExprH x = column(c);
+            if (c.null == Null::value) {
+                const Pos at = place(c.value_at);
+                const ee::Expr& k = *c.value;
+                Lit kind = k.literal_string ? Lit::string : k.literal_float ? Lit::decimal : Lit::integer;
+                x = func("coalesce", place(c.at), {std::move(x), literal(kind, at, k.literal_string || k.literal_float ? k.text : datalog_integer(k.text))});
+            }
+            q->items.push_back(SelectItem{std::move(x), c.as.empty() ? c.name : c.as, false, {}});
+            if (c.null == Null::out) {
+                auto is = node(EK::is, place(c.at));
+                is->op = "null";
+                is->negated = true;
+                is->args.push_back(column(c));
+                if (!q->where) {
+                    q->where = std::move(is);
+                }
+                else {
+                    auto both = node(EK::binary, place(c.at));
+                    both->op = "and";
+                    both->args.push_back(std::move(q->where));
+                    both->args.push_back(std::move(is));
+                    q->where = std::move(both);
+                }
+            }
+        }
+        auto r = std::make_shared<TableRef>();
+        r->kind = TableRef::K::table;
+        r->schema = t.schema;
+        r->name = t.name;
+        r->pos = place(t.name_at);
+        r->name_end = place(t.name_end);
+        q->from.push_back(std::move(r));
+        in.query = std::move(q);
+        return in;
+    }
+
+    // Datalog's integer (0x1f, 0b101) in SQL's digits.
+    static std::string datalog_integer(const std::string& t)
+    {
+        const bool minus = t.starts_with('-');
+        const std::string_view d = std::string_view(t).substr(minus ? 1 : 0);
+        const int base = d.starts_with("0x") || d.starts_with("0X") ? 16 : d.starts_with("0b") || d.starts_with("0B") ? 2 : 10;
+        if (base == 10) return t;
+        uint64_t x = 0;
+        std::from_chars(d.data() + 2, d.data() + d.size(), x, base);
+        return (minus ? "-" : "") + std::to_string(x);
     }
 
     // A WITH clause's CTEs; a data-modifying statement's as a statement (G6).
@@ -2484,7 +2589,7 @@ private:
                 s->reloptions.emplace_back("check_option", w == "local" ? "local" : "cascaded");
             }
             if (auto qt = text(get(n, T::QUERY)); qt.data()) {
-                s->query_at = uint32_t(qt.data() - src_.data());
+                s->query_at = uint32_t(qt.data() - orig_.data());
                 s->query_end = uint32_t(s->query_at + qt.size());
             }
             s->query = l2_query(get(n, T::QUERY));
@@ -2884,6 +2989,10 @@ private:
             s->if_not_exists = has(n, T::IF_EXISTS);
             s->names = names(get(n, T::COLS));
             rel_options(*s, get(n, T::WITH));
+            if (std::ranges::any_of(s->reloptions, [](const auto& o) { return o.first == "incremental"; }) && !literal_error) {
+                literal_error = LiteralError{"0A000", "incremental materialized views are not supported yet",
+                                             "Without the option the view is filled by REFRESH MATERIALIZED VIEW.", std::nullopt};
+            }
             s->query = l2_query(get(n, T::QUERY));
             s->no_data = has(n, T::OP) && lower(text_of(get(get(n, T::OP), T::VALUE))) == "no";
             return s;

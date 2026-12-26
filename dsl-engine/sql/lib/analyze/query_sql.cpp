@@ -18,6 +18,7 @@
 
 #include "internal.hpp"
 
+#include <memoria/sql/datalog.hpp>
 #include <memoria/sql/errors.hpp>
 
 #include <format>
@@ -108,6 +109,11 @@ public:
                 LOGOS_TRY(auto row, list(q.values()[i]));
                 r += (i ? ", (" : "(") + row + ")";
             }
+        }
+        else if (q.from().size() == 1 && q.from()[0].kind() == TableRef::K::program) {
+            const RangeRef t = q.from()[0];
+            LOGOS_TRY(auto s, program_sql(t, t.col_aliases().strings(), [](RangeRef x) { return std::pair(std::string(x.schema()), std::string(x.name())); }));
+            r += s;
         }
         else {
             LOGOS_TRY(auto s, select(q));
@@ -763,6 +769,7 @@ private:
                 LOGOS_TRY(auto a, alias_of(t));
                 return std::string(t.lateral() ? "LATERAL (" : "(") + q + ")" + a;
             }
+            case TableRef::K::program: return sql_error("XX000", "a Datalog program among other FROM items");
             case TableRef::K::join: {
                 if (!t.left() || !t.right()) return sql_error("XX000", "a join's side is missing");
                 LOGOS_TRY(auto l, range(t.left()));
@@ -811,6 +818,33 @@ private:
 };
 
 }   // namespace
+
+Expected<std::string> binder_impl::program_sql(RangeRef t, const std::vector<std::string>& cols,
+                                               const std::function<std::pair<std::string, std::string>(RangeRef)>& name)
+{
+    std::vector<DatalogTableNames> now;
+    for (const auto& in: t.program_inputs()) {
+        DatalogTableNames x;
+        if (in.query.from().size() != 1) return sql_error("XX000", "a .table's query is not of one relation");
+        std::tie(x.schema, x.name) = name(in.query.from()[0]);
+        for (const ItemRef it: in.query.items()) {
+            ExprRef e = it.expr();
+            if (e && e.kind() == EK::func && !e.args().empty()) e = e.args()[0];   // coalesce(column, constant)
+            if (!e || e.kind() != EK::column) return sql_error("XX000", "a .table's column is none");
+            x.columns.emplace_back(e.text());
+        }
+        now.push_back(std::move(x));
+    }
+    auto text = rename_tables(t.program_text(), now);
+    if (!text) return sql_error(text.error().code, text.error().what);
+    std::string r = "DATALOG " + (text->find("$$") == std::string::npos && !text->ends_with('$') ? "$$" + *text + "$$" : sql_quoted(*text));
+    if (!cols.empty()) {
+        r += " AS (";
+        for (size_t i = 0; i < cols.size(); i++) r += (i ? ", " : "") + ident(cols[i]);
+        r += ")";
+    }
+    return r;
+}
 
 Expected<std::string> query_sql(QueryRef q)
 {

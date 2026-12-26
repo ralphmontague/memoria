@@ -317,6 +317,9 @@ struct Resolutions {
     std::unordered_map<const void*, SqlType> coerced;
 };
 
+// Whether a query is `DATALOG <string>` (V-a).
+bool is_program(QueryRef q);
+
 class Binder {
 public:
     Binder(StoreAccess& st, TextPool& pool, std::vector<SqlType>& params): st_(st), pool_(pool), params_(params) {}
@@ -559,6 +562,9 @@ private:
                               std::vector<SUnit>* units);
     Expected<RExpr> relation(RangeRef t, Scope& s);
     Expected<RExpr> relation_body(RangeRef t, Scope& s);
+    // V-a: a Datalog program, its .tables bound (program.cpp).
+    Expected<RExpr> program(RangeRef t);
+    bool never_null(RangeRef rel, std::string_view column) const;
     int view_depth_ = 0;   // binding a view's query: its positions are its own text's
     std::vector<std::string> view_keys_;   // the views being bound, outermost first (a cycle: 42P17)
     std::vector<std::shared_ptr<std::vector<uint8_t>>>* level_used_{};   // P1a: target_view_reads'

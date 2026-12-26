@@ -74,6 +74,10 @@ struct DatalogDelta {
 // double precision, symbol text.
 SqlType type_of(ee::Kind k) noexcept;
 
+struct Ctx;    // lib/exec/exec.hpp
+struct Plan;
+class Rows;
+
 class DatalogEngine {
 public:
     explicit DatalogEngine(ee::Analysed program, const DatalogOptions& options = {});
@@ -101,6 +105,9 @@ public:
     Expected<void> load_inputs(const std::string& dir);
 
     Expected<void> run();
+    // The same inside of an SQL statement: `ctx`'s interrupt and deadline are looked at in
+    // each round and in long rules (V-a).
+    Expected<void> run(Ctx& ctx);
 
     // An incremental step after run() (docs/datalog-recursion-design.md, section 7): the
     // changes of input relations in, every relation's changes out (and to the subscribers).
@@ -134,6 +141,9 @@ public:
     // A value of the relation's attribute as text, as parse_tuple reads it back:
     // the outputs' text, but a record's symbols quoted (`["a,b", 1]`; Q-R28).
     std::string field_text(std::string_view rel, size_t attr, const Value& v) const;
+
+    // V-a (PK::program): the rows a view's program puts out, over its plan's inputs.
+    static Expected<std::shared_ptr<const Rows>> run_program(const Plan& p, Ctx& ctx);
 
 private:
     struct Impl;

@@ -568,6 +568,16 @@ private:
                 LOGOS_TRY(q.in2, in(b.step()));
                 return {};
             },
+            [&](const l4ir::Program::Ref& n) -> Expected<void> {
+                common(q, n);
+                q.kind = PK::program;
+                q.program = std::string(n.text());
+                for (size_t i = 0; i < n.inputs().size(); i++) {
+                    LOGOS_TRY(auto x, in(n.inputs()[i]));
+                    q.inputs.push_back(std::move(x));
+                }
+                return {};
+            },
             [&](const l4ir::Apply::Ref& n) -> Expected<void> {
                 common(q, n);
                 q.kind = PK::lateral;

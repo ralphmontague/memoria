@@ -24,6 +24,7 @@
 #include <memoria/core/error.hpp>
 
 #include <expected>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -75,6 +76,27 @@ struct DatalogView {
 // Reads the program of a view and checks what a view may not have: a machine's parts, files, no
 // output or several, an output of kinds that SQL has no type for.
 std::expected<DatalogView, DatalogError> parse_datalog_view(std::string_view source);
+
+// What the binder says of a .table's columns: each attribute's kind (number, float or symbol).
+void set_table_kinds(DatalogView& view, size_t table, std::span<const ee::Kind> kinds);
+
+// What analyse() refuses, as parse_datalog_view says it: its place, its SQLSTATE.
+DatalogError datalog_error(const Error& analysis);
+
+// The program with its .tables' names as they are now, one entry a .table in their order: a name
+// that is another is written in place, `as` with the program's own name for it after it. The rest
+// is as written. An empty schema: none before the name.
+struct DatalogTableNames {
+    std::string schema;
+    std::string name;
+    std::vector<std::string> columns;
+};
+std::expected<std::string, DatalogError> rename_tables(std::string_view source, std::span<const DatalogTableNames> now);
+
+// The place in a statement of a byte of a program that the statement has as a string constant:
+// `at` is where the program begins there, `quote` how it is written (0 as it is, 1 each ' doubled,
+// 2 with escapes: the place is the constant's).
+size_t place_in_statement(std::string_view source, size_t off, size_t at, uint8_t quote) noexcept;
 
 // The place in the source of a line and a column.
 size_t datalog_offset(std::string_view source, ee::Loc loc) noexcept;

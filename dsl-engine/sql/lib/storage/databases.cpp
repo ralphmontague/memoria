@@ -411,10 +411,11 @@ Expected<lw::WritCtr> copy_def(const lw::WritCtr& d)
     return r;
 }
 
-Expected<std::string> printed_query(const lw::WritCtr& def, const Catalog& c)
+Expected<std::string> printed_query(const lw::WritCtr& def, const Catalog& c, bool* programs)
 {
     l3::Scope sc;
     sc.cat = &c;
+    sc.programs = programs;
     LOGOS_TRY(auto q, l3::query_l2(def, sc));   // B6e2
     return query_sql(*q);
 }
@@ -679,7 +680,9 @@ Expected<void> Storage::create_table(std::shared_ptr<Table> t)
     o.keytree = keytree_text(*t);   // P1c2b
     if (t->matview()) {
         // G11, M3 Q8: its query's text its tree's, and its relations.
-        LOGOS_TRY(auto text, printed_query(*t->mv_def, m.cat()));
+        bool programs = false;
+        LOGOS_TRY(auto text, printed_query(*t->mv_def, m.cat(), &programs));
+        if (programs && !tmp) { LOGOS_TRY_VOID(m.has_programs()); }
         LOGOS_TRY(auto sql, with_query_text(t->mv_sql, text, std::format("materialized view {}", t->name)));
         LOGOS_TRY(auto rels, tree_relations(*t->mv_def, m.cat(), 0));
         for (uint64_t r: rels) {
@@ -1746,6 +1749,7 @@ void table_refs_of_ref(RangeRef t, std::vector<RangeRef>& out, std::vector<std::
 {
     if (t.kind() == ast::TableRef::K::table) out.push_back(t);
     if (t.query()) table_refs_of(t.query(), out, ctes);
+    for (const auto& in: t.program_inputs()) table_refs_of(in.query, out, ctes);   // a Datalog program's .tables (V-a)
     if (t.left()) table_refs_of_ref(t.left(), out, ctes);
     if (t.right()) table_refs_of_ref(t.right(), out, ctes);
     if (t.on()) table_refs_of_expr(t.on(), out, ctes);
@@ -2050,7 +2054,9 @@ Expected<void> Storage::create_view(View v)
     ObjDoc o{.kind = "view", .name = v.name, .schema = v.schema, .refs = {v.schema}};
     // M3 Q8: it keeps the text its tree prints, and depends on its tree's relations.
     if (!v.def) return sql_error("XX000", std::format("view {}: no tree of its query", v.name));
-    LOGOS_TRY(v.def_text, printed_query(*v.def, m.cat()));
+    bool programs = false;
+    LOGOS_TRY(v.def_text, printed_query(*v.def, m.cat(), &programs));
+    if (programs && !temp_id(v.schema)) { LOGOS_TRY_VOID(m.has_programs()); }
     LOGOS_TRY(auto sql, with_query_text(v.sql, v.def_text, std::format("view {}", v.name)));
     LOGOS_TRY(auto rels, tree_relations(*v.def, m.cat(), 0));
     for (uint64_t r: rels) o.refs.push_back(r);
@@ -2135,7 +2141,9 @@ Expected<void> Storage::replace_view(std::string_view key, View v)
     o.refs = {v.schema};
     // M3 Q8: as create_view's.
     if (!v.def) return sql_error("XX000", std::format("view {}: no tree of its query", v.name));
-    LOGOS_TRY(auto text, printed_query(*v.def, m.cat()));
+    bool programs = false;
+    LOGOS_TRY(auto text, printed_query(*v.def, m.cat(), &programs));
+    if (programs && !temp_id(oid)) { LOGOS_TRY_VOID(m.has_programs()); }
     LOGOS_TRY(auto sql, with_query_text(v.sql, text, std::format("view {}", v.name)));
     LOGOS_TRY(auto rels, tree_relations(*v.def, m.cat(), oid));
     for (uint64_t r: rels) o.refs.push_back(r);

@@ -139,6 +139,8 @@ private:
         for (const auto& s: p->srfs) add(s.args);
         add(p->in);
         add(p->in2);
+        for (const auto& in: p->inputs) add(in);
+        bytes_ += p->program.size();
     }
 };
 

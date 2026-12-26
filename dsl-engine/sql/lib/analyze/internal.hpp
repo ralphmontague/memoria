@@ -49,6 +49,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <format>
+#include <functional>
 #include <limits>
 #include <set>
 
@@ -203,6 +204,10 @@ SExpr mk(BK k, SqlType t);
 // A volatile call's key: equal to no other's (its node's identity in it).
 void own_key(SExpr& e);
 SExpr constant(Value v, SqlType t);
+// V-a: a Datalog program as SQL: DATALOG $$...$$, its .tables' names as `name` gives them
+// (schema, name), AS (cols) after it where there are any.
+Expected<std::string> program_sql(RangeRef t, const std::vector<std::string>& cols,
+                                  const std::function<std::pair<std::string, std::string>(RangeRef)>& name);
 SExpr colref(int slot, SqlType t, std::string name = {});
 
 // G15: PostgreSQL's assign_collations_walker and merge_collation_state

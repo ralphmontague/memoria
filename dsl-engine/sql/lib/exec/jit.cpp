@@ -986,6 +986,7 @@ void find_fragments(Plan& p, std::vector<std::pair<Plan*, std::vector<const Plan
     }
     if (p.in) find_fragments(*p.in, out);
     if (p.in2) find_fragments(*p.in2, out);
+    for (const auto& in: p.inputs) find_fragments(*in, out);
 }
 
 }

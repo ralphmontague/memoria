@@ -83,7 +83,7 @@ enum class FrameMode: uint8_t { none, rows, range, groups };
 
 enum class JoinKind: uint8_t { inner, cross, left, right, full };
 // A FROM item's kind (B6e3b: ast::TableRef::K).
-enum class RangeKind: uint8_t { table, subquery, join, function };
+enum class RangeKind: uint8_t { table, subquery, join, function, program /* a Datalog one (V-a) */ };
 
 enum class SetOp: uint8_t { none, union_, intersect, except };
 

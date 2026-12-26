@@ -245,7 +245,8 @@ Expected<RExpr> Binder::cte_plan(CteDef& c)
 Expected<RExpr> Binder::relation(RangeRef t, Scope& s)
 {
     auto r = relation_body(t, s);
-    if (!r && t.pos() && !view_depth_ && t.kind() != TableRef::K::subquery && t.kind() != TableRef::K::join) [[unlikely]] {
+    if (!r && t.pos() && !view_depth_ && t.kind() != TableRef::K::subquery && t.kind() != TableRef::K::join
+        && t.kind() != TableRef::K::program) [[unlikely]] {
         return Unexpected(with_position(std::move(r.error()), t.pos()));
     }
     return r;
@@ -714,6 +715,9 @@ Expected<RExpr> Binder::relation_body(RangeRef t, Scope& s)
         if (t.has_col_defs() && !cdefs_taken) {
             return sql_error_at("42601", "a column definition list is only allowed for functions returning \"record\"", t.col_defs_pos());
         }
+    }
+    else if (t.kind() == TableRef::K::program) {
+        LOGOS_TRY(plan, program(t));
     }
     else if (t.kind() == TableRef::K::subquery) {
         // Not LATERAL: the enclosing query's scope, this query's frame.

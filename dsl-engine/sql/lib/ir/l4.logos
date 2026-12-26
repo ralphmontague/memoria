@@ -276,9 +276,18 @@ pub schema Apply : code(0x000400000000004c) {
     pred: Option<WRef<Scalar>> = 14
 }
 
+// V-a (docs/sql-datalog-views-design.md): the rows a Datalog program puts out: its text, a
+// relation a .table of it in their order, each column of its attribute's type (int8, float8
+// or text), none NULL. It reads no outer row: a statement runs it once.
+pub schema Program : code(0x000400000000004d) {
+    types: WSeq<i64> = 1, names: Option<WSeq<&str>> = 2, origins: Option<WSeq<i64>> = 3, cexp: Option<&[u8]> = 4,
+    used: Option<&[u8]> = 5, pos: Option<u32> = 40,
+    inputs: WSeq<WRef<Rel>> = 10, text: &str = 11
+}
+
 pub schema enum Rel {
     Values(Values), Get(Get), Filter(Filter), Map(Map), Join(Join), Reduce(Reduce), Distinct(Distinct),
-    TopK(TopK), Window(Window), FlatMap(FlatMap), SetOp(SetOp), LetRec(LetRec), Apply(Apply),
+    TopK(TopK), Window(Window), FlatMap(FlatMap), SetOp(SetOp), LetRec(LetRec), Apply(Apply), Program(Program),
 }
 
 // A statement's query: its relation, then the envelope (A7, principle 5): the result's

@@ -775,6 +775,25 @@ private:
                 LOGOS_TRY_VOID(x.set_cols(cs));
                 return ir::Range(x);
             }
+            case ast::TableRef::K::program: {
+                LOGOS_TRY(auto x, ir::ProgramRange::make(doc_));
+                LOGOS_TRY_VOID(x.set_text(t.program_text()));
+                const auto inputs = t.program_inputs();
+                LOGOS_TRY(auto is, Seq<ir::ProgramInput>::make(doc_, std::max<size_t>(1, inputs.size())));
+                for (const auto& in: inputs) {
+                    LOGOS_TRY(auto i, ir::ProgramInput::make(doc_));
+                    LOGOS_TRY(auto sq, query(in.query));
+                    LOGOS_TRY_VOID(i.set_query(sq));
+                    LOGOS_TRY_VOID(i.set_words(in.words));
+                    LOGOS_TRY_VOID(is.push_back(i));
+                }
+                LOGOS_TRY_VOID(x.set_inputs(is));
+                LOGOS_TRY_VOID(aliases(x));
+                LOGOS_TRY(auto cs, names(t.program_cols().strings()));
+                LOGOS_TRY_VOID(x.set_cols(cs));
+                LOGOS_TRY_VOID(x.set_kinds(t.program_kinds()));
+                return ir::Range(x);
+            }
             case ast::TableRef::K::function: {
                 if (t.has_jtable()) {
                     LOGOS_TRY(auto x, json_table(t));
@@ -1908,6 +1927,13 @@ private:
                 rr.cols = named(strings(n.cols()));
                 return {};
             },
+            [&](const ir::ProgramRange& n) -> Expected<void> {
+                LOGOS_TRY_VOID(program(*t, n));
+                aliases(n);
+                rr.qual = t->alias;
+                rr.cols = named(t->program->cols);
+                return {};
+            },
             [&](const ir::RelName&) -> Expected<void> { return sql_error("XX000", "an L3 query holds an L2 range"); },
             [&](const ir::JsonTableRange& n) -> Expected<void> {
                 t->kind = ast::TableRef::K::function;
@@ -1944,6 +1970,26 @@ private:
     static bool takes_name(const std::string& qual, const std::string& name)
     {
         return qual == name || (qual.size() > name.size() && qual.ends_with("." + name));
+    }
+
+    // V-a: a Datalog program: its text, its .tables' queries.
+    Expected<void> program(ast::TableRef& t, const ir::ProgramRange& n)
+    {
+        if (s_.programs) *s_.programs = true;
+        t.kind = ast::TableRef::K::program;
+        auto p = std::make_shared<ast::Program>();
+        p->text = std::string(n.text());
+        p->cols = strings(n.cols());
+        p->kinds = std::string(n.kinds());
+        p->text_at = n.text_at().value_or(0);
+        p->quote = n.quote().value_or(0);
+        for (uint64_t i = 0; i < n.inputs().size(); i++) {
+            const ir::ProgramInput in = n.inputs()[i];
+            LOGOS_TRY(auto q, query(in.query()));
+            p->inputs.push_back({std::move(q), std::string(in.words())});
+        }
+        t.program = std::move(p);
+        return {};
     }
 
     // M4 B3b: an L2 range: a relation and a function by their names as written.
@@ -2021,6 +2067,11 @@ private:
                 t->name = "json_table";
                 aliases(n);
                 t->jtable = RangeRef::of_l2(n.idl_map_.borrow()).jtable();
+                return {};
+            },
+            [&](const ir::ProgramRange& n) -> Expected<void> {
+                LOGOS_TRY_VOID(program(*t, n));
+                aliases(n);
                 return {};
             },
             [&](const auto&) -> Expected<void> { return sql_error("XX000", "an L2 query holds an L3 range"); },

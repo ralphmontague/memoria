@@ -32,7 +32,7 @@
       because: "the engine implements a subset (foreign keys, triggers, SQL and PL/pgSQL functions, pg_trgm and full text search are there; XML, rules, loadable extensions and table partitions are not), COPY to or from the server's files only with Database::allow_server_files (COPY FROM and TO STDIN/STDOUT in text, CSV and binary are there), one-dimensional arrays (regular expressions, regexp_* and SIMILAR TO are PostgreSQL's own engine, ported)" },
     { if: "a production system needs it today",
       instead: "SQLite or PostgreSQL",
-      because: "the engine is new (December 2026); its file format is the memory store's image and may change. Its SQL catalog has a format number (docs/sql-stored-expressions-design.md, D8): a build reads its own format only and refuses a store of another by its number (pg_dump and restore carry the data over)" }
+      because: "the engine is new (December 2026); its file format is the memory store's image and may change. Its SQL catalog has a format number (docs/sql-stored-expressions-design.md, D8): a build reads the formats it names (3, and 4 of a store with a Datalog view) and refuses a store of another by its number (pg_dump and restore carry the data over)" }
   ],
   alternatives: [
     { name: "SQLite", try_first_if: "embedded SQL with durable commits is the need",
@@ -52,7 +52,7 @@
     "docs.msql.transaction_lock": "db6db0127c876bc4"
   },
   stamped_at: "3f5d0c1f5",
-  docs: ["docs/sql-engine-design.md", "docs/sql-tables-design.md", "docs/msql-design.md", "docs/sql-capi-design.md", "docs/sql-pg-compat-design.md", "docs/session-store-design.md"],
+  docs: ["docs/sql-engine-design.md", "docs/sql-tables-design.md", "docs/msql-design.md", "docs/sql-capi-design.md", "docs/sql-pg-compat-design.md", "docs/session-store-design.md", "docs/sql-datalog-views-design.md"],
   examples: ["kb/examples/embedded-sql/orders.cpp"],
   related: ["versioned-kv", "store-introspection"]
 }
@@ -264,6 +264,15 @@ renamed); `CHECKPOINT` in a transaction block writes when the transaction ends. 
 database (a session idle in a transaction defers it), and when it stops. A process that dies
 loses what was committed after the last write; a save it cut short leaves its temporary file,
 removed at the next open.
+
+**Datalog in SQL.** A view may be a Datalog program: `CREATE VIEW reach AS DATALOG $$ .table roads(a, b)
+.decl reach(a: number, b: number) .output reach reach(a, b) :- roads(a, b). reach(a, c) :- reach(a, b), roads(b, c). $$`.
+`.table` names the SQL table and the columns that the program reads, `.output` the relation that is the view. It is for what
+`WITH RECURSIVE` says badly: recursion through several relations, or many rules. `DATALOG $$..$$` is also a query by itself.
+Datalog has no NULL, so a column that may be NULL needs a word: `amount or 0`, `amount not null`. The whole
+program runs each time the view is read, with its relations in memory whatever `work_mem` says, and a condition on the view
+is not passed into it; `CREATE MATERIALIZED VIEW .. AS DATALOG` keeps the rows, to be refreshed
+(docs/sql-datalog-views-design.md).
 
 **Beyond SQL.** `Database::attach(name, relation)` reads a relation of the table model
 (any Memoria container with an adapter) as a read-only table; datascope's SQL runs this way

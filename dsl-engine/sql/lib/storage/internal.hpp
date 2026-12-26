@@ -107,7 +107,7 @@ Expected<lw::WritCtr> copy_def(const lw::WritCtr& d);   // databases.cpp
 // M3 Q5: the text a definition's tree prints over c now (a view's or a materialized
 // view's query, a policy's expressions over t, a function's body): a reread compares it
 // with the text it printed when last read. databases.cpp.
-Expected<std::string> printed_query(const lw::WritCtr& def, const Catalog& c);
+Expected<std::string> printed_query(const lw::WritCtr& def, const Catalog& c, bool* programs = nullptr);
 Expected<std::string> printed_policy(const lw::WritCtr& def, const Table& t, const Catalog& c);
 Expected<std::string> printed_body(char body_kind, const lw::WritCtr& def, const Catalog& c);
 }
@@ -136,7 +136,11 @@ constexpr uint64_t DefaultTablespaceOid = 2;
 // object's `catfmt`. 3: a table, an index and a domain are their definitions (`def`: no
 // SQL replayed), every object keeps its OIDs. A store of another format, an older one or
 // a newer build's, is refused at its open (check_catalog_format).
+// 4: some view's query is, or has in it, a Datalog program (docs/sql-datalog-views-design.md,
+// V-a), which a build of format 3 cannot read. A store is made with 3 and gets 4 with its first
+// such view, so one without them is still read by the older build.
 constexpr uint64_t CatalogFormat = 3;
+constexpr uint64_t CatalogFormatPrograms = 4;
 Expected<void> check_catalog_format(uint64_t format);
 
 // An object of the catalog as its document says (T-c1).
@@ -1994,6 +1998,16 @@ struct Storage::Impl {
 
     // A write's writer: the session store's for a temporary relation's
     // (`tmp`), else the database's.
+    // V-a: the store has a view with a Datalog program from now on (CatalogFormatPrograms).
+    Expected<void> has_programs()
+    {
+        LOGOS_TRY(auto o, object(DatabaseOid));
+        if (o.catfmt >= CatalogFormatPrograms) return {};
+        o.catfmt = CatalogFormatPrograms;
+        LOGOS_TRY(auto bytes, encode(o));
+        return obj_update(DatabaseOid, bytes);
+    }
+
     Expected<void> write_on(bool tmp)
     {
         if (tmp) return twriter();

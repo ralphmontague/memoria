@@ -63,6 +63,8 @@ struct Scope {
     const Resolutions* rec{};
     // M3 Q6: where the reader records each object it reads by RID (null: nowhere).
     std::vector<struct Ref>* refs{};
+    // V-a: set when the reader meets a Datalog program (null: nobody asks).
+    bool* programs{};
     // M4 B1 (docs/sql-binder-writ-design.md): the reader reads L2, the expression as
     // parsed: names, parameters by number, positions; nothing resolved (B3f1: L2's writer is
     // sql-ir's L2Writer).

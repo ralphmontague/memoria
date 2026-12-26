@@ -20,6 +20,7 @@
 
 #include "../types/varbit_types.hpp"
 #include "analyze.hpp"
+#include "l3.hpp"
 #include <memoria/sql/enum.hpp>
 #include <memoria/sql/range.hpp>
 #include <memoria/sql/collation.hpp>
@@ -2478,7 +2479,19 @@ Expected<void> attach_catalog_relations(StoreAccess& st, const AttachRelation& a
     LOGOS_TRY_VOID(add(PgCatalogOid, "pg_rewrite",
                        {{"oid", CT::oid}, {"rulename", CT::name}, {"ev_class", CT::oid}, {"ev_type", CT::chr},
                         {"ev_enabled", CT::chr}, {"is_instead", CT::boolean}, {"ev_qual", CT::text}, {"ev_action", CT::text}},
-                       none));
+                       [pg](StoreAccess& st, const SessionCatalog::Contents& c) {
+        // A view's ON SELECT rule, of the view's own OID (an OID is one catalog's). Its query is
+        // pg_get_viewdef's to tell: ev_action is empty.
+        CRows r;
+        auto of = [&](uint64_t rel) {
+            r.push_back({pg(st, rel), std::string("_RETURN"), pg(st, rel), std::string("1"), std::string("O"), true, std::string("<>"), std::string()});
+        };
+        for (const auto* v: c.views) of(v->oid);
+        for (const auto& t: c.tables) {
+            if (t->matview()) of(t->oid);
+        }
+        return r;
+    }));
     LOGOS_TRY_VOID(add(PgCatalogOid, "pg_trigger",
                        {{"oid", CT::oid}, {"tgrelid", CT::oid}, {"tgparentid", CT::oid}, {"tgname", CT::name},
                         {"tgfoid", CT::oid}, {"tgtype", CT::i2}, {"tgenabled", CT::chr}, {"tgisinternal", CT::boolean},
@@ -3595,6 +3608,7 @@ Expected<void> attach_catalog_relations(StoreAccess& st, const AttachRelation& a
     }));
     // The dependencies psql and ORMs read (SQ2): a sequence's OWNED BY (its
     // column, 'a'; an identity column's 'i'), a default's on the sequence it is nextval of ('n').
+    // A view's rule on what its query names, columns where it names some (pg_dump's order of views).
     LOGOS_TRY_VOID(add(PgCatalogOid, "pg_depend",
                        {{"classid", CT::oid}, {"objid", CT::oid}, {"objsubid", CT::i4}, {"refclassid", CT::oid},
                         {"refobjid", CT::oid}, {"refobjsubid", CT::i4}, {"deptype", CT::chr}},
@@ -3614,6 +3628,24 @@ Expected<void> attach_catalog_relations(StoreAccess& st, const AttachRelation& a
                                  int64_t(1259), pg(st, q->oid), int64_t(0), std::string("n")});
                 }
             }
+        }
+        auto of = [&](uint64_t rel, const logos::writ::WritCtr& def) -> Expected<void> {
+            r.push_back({int64_t(2618), pg(st, rel), int64_t(0), int64_t(1259), pg(st, rel), int64_t(0), std::string("i")});
+            LOGOS_TRY(auto refs, l3::refs_of(def, l3::DefKind::query, st.catalog().cat()));
+            for (size_t i = 0; i < refs.size(); i++) {
+                const auto& x = refs[i];
+                if (x.attnum == 0 && i + 1 < refs.size() && refs[i + 1].rid == x.rid) continue;   // its columns say it
+                const bool fn = st.catalog().cat().functions.contains(x.rid);
+                r.push_back({int64_t(2618), pg(st, rel), int64_t(0), int64_t(fn ? 1255 : 1259), pg(st, x.rid), int64_t(x.attnum), std::string("n")});
+            }
+            return {};
+        };
+        // A definition that cannot be read has its own errors: here it depends on nothing.
+        for (const auto* v: c.views) {
+            if (v->def) (void)of(v->oid, *v->def);
+        }
+        for (const auto& t: c.tables) {
+            if (t->matview() && t->mv_def) (void)of(t->oid, *t->mv_def);
         }
         return r;
     }));

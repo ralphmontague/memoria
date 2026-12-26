@@ -1,7 +1,7 @@
 # Datalog programs as views
 
-**Status:** draft 2026-12-25, approved for building 2026-12-26 (the user), nothing built yet. The questions of section 9
-are decided. Section 10 is the first step in the detail it is to be given with. What the user decided is marked **(user)**; the rest is proposed. It is the first use of the incremental mode **(user)**, before the machine of
+**Status:** draft 2026-12-25, approved for building 2026-12-26 (the user). **V-a is built** (2026-12-26; section 11 says how, and
+where it differs from section 10). The questions of section 9 are decided. Section 10 is the first step in the detail it was given with. What the user decided is marked **(user)**; the rest is proposed. It is the first use of the incremental mode **(user)**, before the machine of
 [datalog-operation-design.md](datalog-operation-design.md), and takes the place of what
 [sql-incremental-design.md](sql-incremental-design.md) left open for SQL's views.
 
@@ -335,3 +335,59 @@ reading the tables adds.
 ### Done when
 
 V1 and V5 hold, `scripts/mt run 3` is green, and this document says what was built and what it cost.
+
+## 11. V-a as built
+
+**A program is an item of FROM.** `DATALOG '...'` becomes `SELECT * FROM <program>`, a query tree like any other (L3's `ProgramRange`: the
+text, a query for each `.table`, the output's columns). So views, materialized views, REFRESH, rights, renames, dependencies and
+the catalog needed nothing new but this one item. It may stand wherever a query does:
+
+```sql
+DATALOG $$ .table roads(a, b) .. $$ ORDER BY a;                    -- a statement
+WITH r AS (DATALOG $$ .. $$) SELECT count(*) FROM r;               -- a part of one
+DATALOG $$ .. $$ AS (person, head)                                 -- the columns' names; pg_get_viewdef writes them where the
+                                                                   -- view's differ from the output's
+```
+
+This was needed anyway: the store keeps a materialized view's text as a query, and it has to be read back as one.
+
+| | Where |
+|---|---|
+| the grammar, `.table` as a query | `sql.peg` (`datalog_query`), `sql_lower.cpp` (`datalog`, `datalog_table`) |
+| reading a view's program, its errors, its text with the names of now | `front/datalog.cpp` (`parse_datalog_view`, `datalog_error`, `rename_tables`) |
+| types, NULLs, the rules checked at CREATE | `analyze/program.cpp` |
+| L3 and L4 | `ProgramRange`, `Program` in `ir/l3.logos`, `ir/l4.logos` |
+| running | `PK::program` in `exec.cpp`, `DatalogEngine::run_program`, which the session gives to the row engine |
+| what takes a NOT NULL away | `programs_bind` in `session/ddl.cpp` |
+
+**The text is changed, not printed.** A table or a column that has another name now is replaced in the text at its place; all else stays as it
+was written. The text in the catalog is the original one, and the trees say the names.
+
+**What differs from section 10:**
+
+- The word `42804` (a variable of two types) is a code of its own.
+- A column of another Datalog view is never NULL and needs no word. So such a view may not be replaced by an SQL query while a program reads it
+  without one (2BP01), as `DROP NOT NULL` may not be done.
+- The catalog's format is 4 from the first such view on, and 3 before it: a store without Datalog views is still read by an older build.
+- The tests are in `tests/unit/sql_datalog_views_test.cpp` and not among the `.test` files, whose answers PostgreSQL writes. The corpus is
+  `tests/datalog/as_views.py`: 111 of 144 programs, each output a view, computed and materialized. The others have no output that a view may
+  have (no attributes, `unsigned`, records), or are of the script's own limits; `as_views.txt` says which.
+
+**Found on the way, and mended:** a view whose query has a string `$tag$..$tag$` could not be made; `pg_get_viewdef` left out `public.` also where
+the search path has no `public`, as under pg_dump; `pg_depend` and `pg_rewrite` said nothing of views, so pg_dump could write a view before the
+one it reads.
+
+**Costs** (instructions, `build/release`; `sql_bench` with 100,000 rows, medians of 3):
+
+| | before | after |
+|---|---|---|
+| `point` | 116 242 | 114 177 |
+| `insert` | 1 100 M | 1 100 M |
+| `prepare-point` | 131.7 M | 130.1 M |
+| `prepare-view` | 248.5 M | 248.7 M |
+
+The closure of 100,000 roads in circles of ten, 1,000,000 rows: `SELECT count(*)` over the view takes 2 175 M, `mdatalog` without writing its
+output 1 710 M. Reading the 100,000 rows of the table takes 212 M (2 100 a row), reading them from a file 289 M; the rest is the view's
+million rows given to the query.
+
+**Not there yet:** a condition is not passed into the program (V-f); its relations are in memory whatever `work_mem` says.

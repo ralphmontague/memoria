@@ -2070,6 +2070,29 @@ public:
                 L2_TRY(aliases(x));
                 return l2w::Range(x);
             }
+            case ast::TableRef::K::program: {
+                if (!t.program) return std::nullopt;
+                const ast::Program& p = *t.program;
+                L2_LET(x, l2w::ProgramRange::make(d));
+                L2_TRY(x.set_text(std::string_view(p.text)));
+                L2_LET(is, logos::idl::Seq<l2w::ProgramInput>::make(d, std::max<size_t>(1, p.inputs.size())));
+                for (const auto& in: p.inputs) {
+                    if (!in.query) return std::nullopt;
+                    L2_LET(i, l2w::ProgramInput::make(d));
+                    L2_LET(sq, query(*in.query));
+                    L2_TRY(i.set_query(sq));
+                    L2_TRY(i.set_words(std::string_view(in.words)));
+                    L2_TRY(is.push_back(i));
+                }
+                L2_TRY(x.set_inputs(is));
+                L2_LET(cs, names(p.cols));
+                L2_TRY(x.set_cols(cs));
+                L2_TRY(x.set_kinds(std::string_view(p.kinds)));
+                L2_TRY(aliases(x));
+                if (p.text_at) { L2_TRY(x.set_text_at(uint32_t(p.text_at))); }
+                if (p.quote) { L2_TRY(x.set_quote(p.quote)); }
+                return l2w::Range(x);
+            }
             case ast::TableRef::K::function: {
                 if (t.jtable) return json_table(t);
                 L2_LET(f, l2w::Func::make(d));

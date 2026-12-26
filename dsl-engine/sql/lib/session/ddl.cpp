@@ -402,8 +402,8 @@ Expected<void> run_create_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
     return {};
 }
 
-// ALTER TABLE (run_ddl's).
-Expected<void> run_alter_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
+// An ALTER TABLE's action.
+static Expected<void> alter_table_action(Prepared& p, [[maybe_unused]] Ctx& ctx)
 {
     [[maybe_unused]] auto& st = *p.engine->st;
     [[maybe_unused]] const Stmt& s = *p.stmt;
@@ -1860,6 +1860,28 @@ Expected<void> run_create_index(Prepared& p, [[maybe_unused]] Ctx& ctx)
     return st.create_index(std::move(ix));
 }
 
+// V-a (docs/sql-datalog-views-design.md, 3): a Datalog program reads a column that is never NULL
+// without a word, and no longer binds once the column may be. Then `what` is refused, and the
+// error undoes the statement.
+static Expected<void> programs_bind(Storage& st, const std::string& relation, std::string_view column, const std::string& what)
+{
+    std::vector<std::string> todo{relation};
+    while (!todo.empty()) {
+        const auto at = std::move(todo.back());
+        todo.pop_back();
+        LOGOS_TRY(auto deps, st.dependents(at));
+        for (const auto& [reader, oid]: deps) {
+            if (auto pt = st.catalog().table(reader); pt && pt->partition()) todo.push_back(reader);
+            else if (!reader_shape(st, reader)) {
+                return sql_error_detail_hint("2BP01", std::format("cannot {} because {} counts on it", what, described(st, reader)), "",
+                                             std::format("Say in its program what a NULL means: \"{0} or <constant>\" puts the constant in its place, "
+                                                         "\"{0} not null\" leaves such rows out.", column));
+            }
+        }
+    }
+    return {};
+}
+
 // CREATE VIEW (run_ddl's).
 Expected<void> run_create_view(Prepared& p, [[maybe_unused]] Ctx& ctx)
 {
@@ -1987,9 +2009,33 @@ Expected<void> run_create_view(Prepared& p, [[maybe_unused]] Ctx& ctx)
                                                       type_name(oplan->types[i]), type_name(plan->types[i])));
             }
         }
-        return st.replace_view(key, std::move(v));
+        const bool never_null = is_program(*old->query) && !is_program(*v.query);
+        LOGOS_TRY_VOID(st.replace_view(key, std::move(v)));
+        if (never_null) {
+            LOGOS_TRY_VOID(programs_bind(st, key, "<column>", std::format("replace the Datalog program of view \"{}\" by an SQL query, whose columns may be NULL,", vr.name())));
+        }
+        return {};
     }
     return st.create_view(std::move(v));
+}
+
+// ALTER TABLE (run_ddl's).
+Expected<void> run_alter_table(Prepared& p, Ctx& ctx)
+{
+    auto& st = *p.engine->st;
+    const AlterRef ar(*p.stmt);
+    const auto key = st.catalog().resolve(ar.schema(), ar.name());
+    const auto before = key.empty() ? nullptr : st.catalog().table(key);
+    LOGOS_TRY_VOID(alter_table_action(p, ctx));
+    // Whatever action it was that took a NOT NULL away.
+    const auto after = before ? st.catalog().table(key) : nullptr;
+    if (!after || after == before) return {};
+    for (const auto& c: before->cols) {
+        const int i = c.not_null ? after->find(c.name) : -1;
+        if (i < 0 || after->cols[size_t(i)].not_null) continue;
+        LOGOS_TRY_VOID(programs_bind(st, key, c.name, std::format("drop NOT NULL of column \"{}\" of table \"{}\"", c.name, before->name)));
+    }
+    return {};
 }
 
 namespace {

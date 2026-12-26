@@ -259,6 +259,8 @@ pub schema PartElem : code(0x00010000000000F6) { name: Option<WRef<Identifier>> 
 pub schema PartBound : code(0x00010000000000F7) { items: Option<WRef<List>> = 2, cols: Option<WRef<List>> = 11, kind: &str = 23, span: i64 = 51 }
 pub schema HashElem : code(0x00010000000000F8) { name: WRef<Identifier> = 1, value: WRef<List> = 3, span: i64 = 51 }
 pub schema AlterPartition : code(0x00010000000000F9) { name: WAny = 1, value: Option<WRef<PartBound>> = 3, op: &str = 4, kind: Option<&str> = 23, span: i64 = 51 }
+// V-a: a Datalog program as a query.
+pub schema DatalogQuery : code(0x00010000000000FB) { value: WRef<LitStr> = 3, cols: Option<WRef<List>> = 11, span: i64 = 51 }
 pub schema LitBit : code(0x00010000000000FA) { value: &str = 3, span: i64 = 51 }
 
 export Script;
@@ -499,3 +501,4 @@ export PartBound;
 export HashElem;
 export AlterPartition;
 export LitBit;
+export DatalogQuery;

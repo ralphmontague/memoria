@@ -35,7 +35,7 @@ inline constexpr uint64_t Name = 0x3000000000006ull, TypeRef = 0x3000000000009ul
                           Cte = 0x3000000000042ull, GroupingSet = 0x3000000000043ull, QueryRange = 0x3000000000047ull,
                           JoinRange = 0x3000000000048ull, FuncRange = 0x3000000000049ull, ColDefName = 0x300000000004aull,
                           Item = 0x300000000004eull, RelName = 0x300000000004full, JsonTableCol = 0x3000000000050ull,
-                          JsonTableRange = 0x3000000000051ull;
+                          JsonTableRange = 0x3000000000051ull, ProgramRange = 0x300000000007dull;
 }
 inline Map at(logos::writ::ArrayRef a, uint64_t i) noexcept { return Map(a.get(i), a.holder()); }
 inline Map opt_child(Map m, uint8_t k) noexcept { return has(m, k) ? child(m, k) : Map(); }
@@ -221,6 +221,8 @@ private:
     l2::Map m_{};
 };
 
+struct ProgramInputRef;
+
 class RangeRef {
 public:
     RangeRef() = default;
@@ -244,6 +246,7 @@ public:
             case l2::code::JoinRange: return RangeKind::join;
             case l2::code::FuncRange:
             case l2::code::JsonTableRange: return RangeKind::function;
+            case l2::code::ProgramRange: return RangeKind::program;
             default: return RangeKind::table;
         }
     }
@@ -312,10 +315,19 @@ public:
     std::vector<RangeColDef> col_defs() const;
     bool has_col_defs() const noexcept { return code() == l2::code::FuncRange && l2::has(m_, 5); }
     Pos col_defs_pos() const noexcept { return (code() == l2::code::FuncRange ? l2::num<uint32_t>(m_, 43, 0) : 0); }
+    // V-a: a Datalog program's text, its .table's queries, its output's columns (kinds: a byte
+    // a column, n, f or s), and where the text begins in the statement and how it is quoted.
+    TextRef program_text() const noexcept { return is_program() ? l2::str(m_, 1) : std::string_view(); }
+    std::vector<ProgramInputRef> program_inputs() const;
+    NameRefs program_cols() const noexcept { return is_program() ? NameRefs(l2::seq(m_, 5)) : NameRefs(); }
+    TextRef program_kinds() const noexcept { return is_program() ? l2::str(m_, 6) : std::string_view(); }
+    Pos program_at() const noexcept { return is_program() ? l2::num<uint32_t>(m_, 43, 0) : 0; }
+    uint8_t program_quote() const noexcept { return is_program() ? l2::num<uint8_t>(m_, 44, 0) : 0; }
 
 
 private:
     uint64_t code() const noexcept { return m_.schema_type_code(); }
+    bool is_program() const noexcept { return code() == l2::code::ProgramRange; }
     // An L2 range's alias key; its column aliases' is the next.
     uint8_t alias_key() const noexcept
     {
@@ -323,7 +335,7 @@ private:
             case l2::code::RelName: return 3;
             case l2::code::JoinRange: return 7;
             case l2::code::JsonTableRange: return 10;
-            default: return 2;   // QueryRange, FuncRange
+            default: return 2;   // QueryRange, FuncRange, ProgramRange
         }
     }
     RangeRef join_side(uint8_t k) const noexcept { return code() == l2::code::JoinRange ? of_l2(l2::child(m_, k)) : RangeRef(); }
@@ -392,6 +404,23 @@ inline QueryRef CteRef::query() const noexcept { return QueryRef::of_l2(l2::chil
 inline QueryRef RangeRef::query() const noexcept
 {
     return code() == l2::code::QueryRange ? QueryRef::of_l2(l2::child(m_, 1)) : QueryRef();
+}
+
+struct ProgramInputRef {
+    QueryRef query;
+    std::string_view words;   // of NULL, a byte a column: - nothing, v a value, n left out
+};
+
+inline std::vector<ProgramInputRef> RangeRef::program_inputs() const
+{
+    std::vector<ProgramInputRef> r;
+    if (!is_program()) return r;
+    const auto xs = l2::seq(m_, 4);
+    for (uint64_t i = 0; i < xs.size(); i++) {
+        const l2::Map m = l2::at(xs, i);
+        r.push_back({QueryRef::of_l2(l2::child(m, 1)), l2::str(m, 2)});
+    }
+    return r;
 }
 
 inline std::vector<Pos> RangeRef::arg_name_pos() const

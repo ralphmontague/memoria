@@ -687,7 +687,7 @@ TEST_CASE("sql l3: S4c, a store of an older catalog format is refused", "[sql][l
             REQUIRE_FALSE(db);
             const std::string what = memoria::describe(db.error());
             INFO(what);
-            CHECK(what.find(std::format("the database's SQL catalog is format {}, made by an older build of Memoria: this build reads format 3 only. "
+            CHECK(what.find(std::format("the database's SQL catalog is format {}, made by an older build of Memoria: this build reads formats 3 and 4 only. "
                                         "To keep its data, dump it with pg_dump from the build that made it and restore it into a new database",
                                         format)) != std::string::npos);
         }

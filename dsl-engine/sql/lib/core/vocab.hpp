@@ -347,6 +347,7 @@ enum class PK: uint8_t {
     external,   // ext opened with `pattern`, its columns bind_cols equal to exprs (no slots)
     bind_join,  // in; in2 an external, or a scan by an index, whose exprs are over in's
                 // row, read per row; pred
+    program,    // inputs: a Datalog program's tables; program: its text (V-a)
     project_set,  // in; srfs: a column appended each, their rows side by side per input row,
                   // the shorter padded with NULL (PostgreSQL's ProjectSet, P3)
     lateral,    // in; in2 run per input row, exprs (over in's row) its correlation frame;

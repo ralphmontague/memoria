@@ -453,6 +453,7 @@ PK RExpr::get_kind() const noexcept
         case RK4::SetOp: return PK::setop;
         case RK4::LetRec: return PK::recursive;
         case RK4::Apply: return PK::lateral;
+        case RK4::Program: return PK::program;
     }
     failed("a relation of no kind");
 }
@@ -521,6 +522,10 @@ std::vector<RExpr> RExpr::get_inputs() const
     std::vector<RExpr> r;
     if (code_of<RK4>(n_) == RK4::Join) {
         for (const auto& x: as<l4ir::Join>(*this).inputs()) r.push_back(handle(d_, x));
+        return r;
+    }
+    if (code_of<RK4>(n_) == RK4::Program) {
+        for (const auto& x: as<l4ir::Program>(*this).inputs()) r.push_back(handle(d_, x));
         return r;
     }
     if (auto a = get_in()) r.push_back(a);
@@ -891,6 +896,18 @@ RExpr project(RExpr in, std::vector<SExpr> exprs, std::vector<std::string> names
     m.names(names);
     must(m.n.set_input(typed(in)));
     must(m.n.set_scalars(seq(m.d, exprs)));
+    return m.done();
+}
+
+RExpr program(std::string_view text, const std::vector<RExpr>& tables, std::vector<SqlType> types, const std::vector<std::string>& names)
+{
+    Made<l4ir::Program> m(doc());
+    m.types(types);
+    m.names(names);
+    auto s = must(Seq<l4ir::Rel>::make(m.d->writ(), std::max<size_t>(tables.size(), 1)));
+    for (const auto& t: tables) must(s.push_back(typed(t)));
+    must(m.n.set_inputs(s));
+    must(m.n.set_text(text));
     return m.done();
 }
 

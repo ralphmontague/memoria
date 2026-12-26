@@ -94,6 +94,9 @@ struct LawWalk {
                 if (!rec.nodes.contains(t.id())) miss(std::format("relation {}{}{}", t.schema(), t.schema().empty() ? "" : ".", t.name()), t.pos());
                 break;
             case TableRef::K::subquery: query(t.query()); break;
+            case TableRef::K::program:
+                for (const auto& in: t.program_inputs()) query(in.query);
+                break;
             case TableRef::K::join:
                 table(t.left());
                 table(t.right());

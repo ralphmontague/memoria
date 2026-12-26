@@ -71,3 +71,16 @@ if(DLDIFF_PYTHON AND DLDIFF_SOUFFLE)
                    --souffle ${DLDIFF_SOUFFLE} --seeds 1:200)
   set_tests_properties(dldiff PROPERTIES LABELS "datalog;dldiff" TIMEOUT 900)
 endif()
+
+# The corpus as SQL's views (docs/sql-datalog-views-design.md, V1): as_views.txt says which programs a view takes.
+find_program(DATALOG_VIEWS_PYTHON python3)
+if(DATALOG_VIEWS_PYTHON)
+  add_test(NAME datalog.as_views
+           COMMAND ${DATALOG_VIEWS_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/as_views.py --mdatalog $<TARGET_FILE:mdatalog> --msql $<TARGET_FILE:msql>)
+  set_tests_properties(datalog.as_views PROPERTIES LABELS "datalog;sql" TIMEOUT 300)
+  if(MEMORIA_SQL_JIT)
+    add_test(NAME datalog-jit.as_views
+             COMMAND ${DATALOG_VIEWS_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/as_views.py --mdatalog $<TARGET_FILE:mdatalog> --msql $<TARGET_FILE:msql>)
+    set_tests_properties(datalog-jit.as_views PROPERTIES LABELS datalog-jit TIMEOUT 300 ENVIRONMENT MEMORIA_SQL_JIT=on)
+  endif()
+endif()

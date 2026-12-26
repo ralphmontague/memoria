@@ -28,6 +28,7 @@ int64_t scanned(const Plan& p)
     int64_t n = p.kind == PK::scan && p.table && !p.index ? p.table->size_hint - 1 : 0;
     if (p.in) n += scanned(*p.in);
     if (p.in2) n += scanned(*p.in2);
+    for (const auto& in: p.inputs) n += scanned(*in);
     return n;
 }
 }   // namespace session_impl

@@ -192,6 +192,7 @@ struct Plan {
         std::vector<PlanP> r;
         if (in) r.push_back(in);
         if (in2) r.push_back(in2);
+        r.insert(r.end(), inputs.begin(), inputs.end());
         return r;
     }
     const std::shared_ptr<std::vector<uint8_t>>& get_cols_used() const noexcept { return cols_used; }
@@ -213,6 +214,8 @@ struct Plan {
     std::vector<ColumnOrigin> origins;   // a SELECT's: its columns' (empty: none)
     std::vector<bool> coll_explicit;     // G15: a set operation's columns whose collation is explicit
     PlanP in, in2;
+    std::vector<PlanP> inputs;   // program: a plan a .table (V-a)
+    std::string program;         // program: its text
     std::shared_ptr<Table> table;
     // A table scan's columns the query reads (the binder marks them as it
     // resolves names); the others are not decoded. Null: all.
@@ -382,7 +385,14 @@ struct Ctx {
     uint64_t route_leaf{};
     // E2: enable_partition_pruning, read at the statement's first pruning.
     std::optional<bool> part_pruning;
+    // V-a: the rows of the Datalog programs the statement has run (PK::program): once each.
+    std::unordered_map<const Plan*, std::shared_ptr<const Rows>> programs;
 };
+
+// V-a: runs a Datalog program (PK::program) over its inputs: its output's rows. The engine of
+// Datalog stands above this module: who makes sessions sets it (set_program_runner).
+using ProgramRunner = Expected<std::shared_ptr<const Rows>> (*)(const Plan& p, Ctx& ctx);
+void set_program_runner(ProgramRunner run) noexcept;
 
 // A value to a reg type (CAST, a reg type's input): an OID gets its name, a
 // name is looked up in the statement's catalog.

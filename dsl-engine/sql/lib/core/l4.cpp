@@ -50,7 +50,7 @@ const char* rel_kind(ir::Rel::Ref r)
         [](const ir::Distinct::Ref&) { return "Distinct"; }, [](const ir::TopK::Ref&) { return "TopK"; },
         [](const ir::Window::Ref&) { return "Window"; }, [](const ir::FlatMap::Ref&) { return "FlatMap"; },
         [](const ir::SetOp::Ref&) { return "SetOp"; }, [](const ir::LetRec::Ref&) { return "LetRec"; },
-        [](const ir::Apply::Ref&) { return "Apply"; }});
+        [](const ir::Apply::Ref&) { return "Apply"; }, [](const ir::Program::Ref&) { return "Program"; }});
 }
 
 // ---- The verifier.
@@ -258,6 +258,14 @@ private:
         };
 
         return r.visit(Over{
+            [&](const ir::Program::Ref& g) -> Expected<void> {
+                // Its inputs read no outer row.
+                if (g.text().empty()) return fail("a Program without a text", at);
+                for (size_t i = 0; i < g.inputs().size(); i++) {
+                    LOGOS_TRY_VOID(rel(g.inputs()[i], std::format("{}.inputs[{}]", at, i), Scope{}));
+                }
+                return {};
+            },
             [&](const ir::Values::Ref& v) -> Expected<void> {
                 if (v.unit()) {
                     if (w != 0 || v.rows()) return fail("a unit of columns or rows", at);
@@ -584,6 +592,9 @@ private:
             [&](const ir::Apply::Ref& x) {
                 if (auto in = x.input()) f(*in);
                 f(x.inner());
+            },
+            [&](const ir::Program::Ref& x) {
+                for (size_t i = 0; i < x.inputs().size(); i++) f(x.inputs()[i]);
             }});
     }
 
@@ -786,6 +797,7 @@ private:
                 }
                 return s;
             },
+            [&](const ir::Program::Ref& g) -> std::string { return std::format(" of {} bytes", g.text().size()); },
             [&](const ir::Apply::Ref& a) -> std::string {
                 std::string s = a.kind() == 2 ? " left" : a.kind() == 5 ? " anti" : " inner";
                 if (!a.input()) s += " lateral";

@@ -278,9 +278,22 @@ pub schema JsonTableCol : code(0x0003000000000050) {
     kind: u8 = 1, name: Option<&str> = 2, func: Option<WRef<Json>> = 3, path: Option<&str> = 4,
     cols: Option<WSeq<WRef<JsonTableCol>>> = 5, pos: Option<u32> = 40, path_pos: Option<u32> = 43
 }
+// V-a (docs/sql-datalog-views-design.md): a Datalog program, L2's and L3's: its text as
+// written, a query a .table of it in their order (what the program reads is these: a name in
+// the text may be an older one), its output's columns' names and kinds (a byte a column: n
+// number, f float, s symbol). L2's place of the text's first byte in the statement and how
+// it is written there (`quote`: 0 as it is, 1 each ' doubled, 2 with escapes).
+pub schema ProgramRange : code(0x000300000000007D) {
+    text: &str = 1, alias: Option<&str> = 2, col_aliases: Option<WSeq<WRef<Name>>> = 3,
+    inputs: WSeq<WRef<ProgramInput>> = 4, cols: WSeq<WRef<Name>> = 5, kinds: &str = 6,
+    pos: Option<u32> = 40, text_at: Option<u32> = 43, quote: Option<u8> = 44
+}
+// A .table's query, and what the program says of a NULL in each of its columns (a byte a
+// column: - nothing, v a value for it, n such rows left out).
+pub schema ProgramInput : code(0x000300000000007E) { query: WRef<Query> = 1, words: &str = 2 }
 pub schema enum Range {
     Rel(RelRange), Sys(SysRange), Sub(QueryRange), Join(JoinRange), Fn(FuncRange), Cte(CteRange),
-    Named(RelName), JsonTable(JsonTableRange),
+    Named(RelName), JsonTable(JsonTableRange), Program(ProgramRange),
 }
 
 // M4 B4b: L2's DML statements as written (ast::Stmt's INSERT, UPDATE, DELETE, MERGE).

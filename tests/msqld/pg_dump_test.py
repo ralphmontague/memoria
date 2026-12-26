@@ -22,7 +22,8 @@
 # a new msqld gives each database's dump again. Then the other way: with a
 # PostgreSQL server here, SCHEMA's database in a temporary cluster, dumped by
 # the newest pg_dump and restored into msqld, has the same objects and rows.
-# Exit 77: no such pg_dump.
+# Exit 77: no such pg_dump. SCHEMA's sibling pg_dump_datalog.sql, Datalog programs as views
+# (docs/sql-datalog-views-design.md, V5), is in msqld's database only: PostgreSQL has none.
 #
 #   pg_dump_test.py MSQLD WORKDIR SCHEMA
 
@@ -99,8 +100,11 @@ ROWS = " UNION ALL ".join(f"SELECT '{t}', (SELECT string_agg(r::text, ';' ORDER 
                           for t, k in (("app.dept", "id"), ("app.emp", "id"), ("app.shapes", "id"), ("app.events", "id"),
                                        ("app.mv", "dept_id")))
 
-def rows(d, port, db):
-    return tool(d, "psql", port, "-X", "-A", "-t", "-d", db, "-c", ROWS)
+DATALOG_ROWS = " UNION ALL ".join(f"SELECT '{v}', (SELECT string_agg(r::text, ';' ORDER BY r) FROM {v} r)"
+                                  for v in ("app.colleagues", "public.heads", "app.\"Heads\"", "app.words"))
+
+def rows(d, port, db, datalog=False):
+    return tool(d, "psql", port, "-X", "-A", "-t", "-d", db, "-c", ROWS + (" UNION ALL " + DATALOG_ROWS if datalog else ""))
 
 # What a restore made, as names (PostgreSQL's dump into msqld: the two dumps
 # spell expressions differently, so they are compared by their objects).
@@ -185,7 +189,9 @@ p, port = start(os.path.join(work, "data"))
 try:
     newest = bins[0]
     tool(newest, "psql", port, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-d", "postgres", "-f", schema)
-    want_rows = rows(newest, port, "postgres")
+    tool(newest, "psql", port, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-d", "postgres", "-f",
+         os.path.join(os.path.dirname(schema), "pg_dump_datalog.sql"))
+    want_rows = rows(newest, port, "postgres", True)
     for d in bins:
         v = os.path.basename(os.path.dirname(d))
         src = tool(d, "pg_dump", port, "-d", "postgres")
@@ -193,7 +199,7 @@ try:
         tool(d, "psql", port, "-X", "-q", "-d", "postgres", "-c", f"CREATE DATABASE plain_{v}")
         tool(d, "psql", port, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-d", f"plain_{v}", input=src)
         compare(f"pg_dump {v}, plain", src, tool(d, "pg_dump", port, "-d", f"plain_{v}"))
-        if rows(d, port, f"plain_{v}") != want_rows:
+        if rows(d, port, f"plain_{v}", True) != want_rows:
             sys.exit(f"FAIL: pg_dump {v}, plain: the rows differ")
         # Custom: pg_restore.
         arch = os.path.join(work, f"custom_{v}.dump")

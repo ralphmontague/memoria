@@ -1736,6 +1736,106 @@ size_t datalog_offset(std::string_view source, Loc loc) noexcept
     return std::min(source.size(), at + (loc.column ? loc.column - 1 : 0));
 }
 
+void set_table_kinds(DatalogView& view, size_t table, std::span<const Kind> kinds)
+{
+    RelDecl& r = view.program.rels[size_t(view.program.find_rel(view.tables[table].rel))];
+    for (size_t i = 0; i < r.attrs.size() && i < kinds.size(); i++) {
+        r.attrs[i].kind = kinds[i];
+        r.attrs[i].type_name = std::string(to_string(kinds[i]));
+    }
+}
+
+DatalogError datalog_error(const Error& analysis)
+{
+    // "program:line:column: what"
+    std::string text(analysis.message());
+    DatalogError r;
+    size_t at = text.find(':');
+    uint32_t n[2]{};
+    size_t i = at == std::string::npos ? 0 : at + 1;
+    bool placed = at != std::string::npos;
+    for (uint32_t& x: n) {
+        const size_t from = i;
+        while (placed && i < text.size() && std::isdigit(uint8_t(text[i]))) x = x * 10 + uint32_t(text[i++] - '0');
+        placed = placed && i > from && i < text.size() && text[i] == ':';
+        i++;
+    }
+    if (placed) {
+        r.loc = {n[0], n[1]};
+        text.erase(0, std::min(text.size(), i + 1));
+    }
+    r.what = std::move(text);
+    auto says = [&](std::string_view w) { return r.what.find(w) != std::string::npos; };
+    r.code = says("is not declared") ? "42P01" : says("is not grounded") ? "42P10" : says("through a negation or an aggregate") ? "42P19"
+           : says(" here and a ") || says(", not a ") ? "42804" : "42601";
+    return r;
+}
+
+size_t place_in_statement(std::string_view source, size_t off, size_t at, uint8_t quote) noexcept
+{
+    if (quote == 2) return at;
+    off = std::min(off, source.size());
+    return at + off + (quote == 1 ? size_t(std::ranges::count(source.substr(0, off), '\'')) : 0);
+}
+
+namespace {
+
+// A name as .table has it: an identifier in lower case, else SQL's quoted name.
+std::string table_word_text(std::string_view name)
+{
+    const bool plain = !name.empty() && !std::isdigit(uint8_t(name[0]))
+        && std::ranges::all_of(name, [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'; })
+        && name != "as" && name != "or" && name != "not" && name != "null";
+    if (plain) return std::string(name);
+    std::string r = "\"";
+    for (char c: name) {
+        if (c == '"' || c == '\\') r += '\\';
+        if (c == '\n') r += "\\n";
+        else if (c == '\t') r += "\\t";
+        else if (c == '\r') r += "\\r";
+        else r += c;
+    }
+    return r + '"';
+}
+
+}
+
+std::expected<std::string, DatalogError> rename_tables(std::string_view source, std::span<const DatalogTableNames> now)
+{
+    auto v = parse_datalog_view(source);
+    if (!v) return std::unexpected(std::move(v.error()));
+    if (v->tables.size() != now.size()) {
+        return std::unexpected(DatalogError{{}, std::format("a program of {} tables, given {}", v->tables.size(), now.size()), "XX000", {}});
+    }
+    struct Edit {
+        size_t at, end;
+        std::string text;
+    };
+    std::vector<Edit> edits;
+    for (size_t t = 0; t < now.size(); t++) {
+        const DatalogTable& was = v->tables[t];
+        const DatalogTableNames& is = now[t];
+        if (was.columns.size() != is.columns.size()) {
+            return std::unexpected(DatalogError{{}, std::format("table '{}' of {} columns, given {}", was.name, was.columns.size(), is.columns.size()), "XX000", {}});
+        }
+        if (was.schema != is.schema || was.name != is.name) {
+            const std::string name = table_word_text(is.name);
+            std::string text = (is.schema.empty() ? std::string() : table_word_text(is.schema) + ".") + name;
+            if (!was.renamed && is.name != was.rel) text += " as " + was.rel;
+            edits.push_back({was.name_at, was.name_end, std::move(text)});
+        }
+        for (size_t i = 0; i < is.columns.size(); i++) {
+            const auto& c = was.columns[i];
+            if (c.name == is.columns[i]) continue;
+            edits.push_back({c.at, c.end, table_word_text(is.columns[i]) + (c.as.empty() ? " as " + table_word_text(c.name) : std::string())});
+        }
+    }
+    std::ranges::sort(edits, std::greater<>{}, &Edit::at);
+    std::string r(source);
+    for (const Edit& e: edits) r.replace(e.at, e.end - e.at, e.text);
+    return r;
+}
+
 std::expected<DatalogView, DatalogError> parse_datalog_view(std::string_view source)
 {
     DatalogView v;

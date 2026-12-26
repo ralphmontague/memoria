@@ -79,6 +79,9 @@ RExpr distinct(RExpr in, const std::vector<int>& cols = {});
 // `ties`: WITH TIES on these (`with_ties`).
 RExpr limit(RExpr in, SExpr limit, SExpr offset, bool with_ties = false, std::vector<SExpr> ties = {});
 
+// V-a: a Datalog program's output over its .tables' rows.
+RExpr program(std::string_view text, const std::vector<RExpr>& tables, std::vector<SqlType> types, const std::vector<std::string>& names);
+
 // The unit of a LATERAL subquery: joined per row of what `corr`, its frame, reads.
 RExpr lateral(RExpr body, std::vector<SExpr> corr);
 

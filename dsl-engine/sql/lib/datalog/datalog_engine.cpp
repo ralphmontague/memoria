@@ -257,8 +257,27 @@ struct DatalogEngine::Impl {
     {
         Ctx ctx{nullptr, run_pool, no_params, {}, {}, {}};
         ctx.dl = &dl;
+        struct Statement {   // the outer statement's interrupt and slice, kept over the rules
+            Ctx* outer;
+            Ctx& ctx;
+            Statement(Ctx* o, Ctx& c): outer(o), ctx(c)
+            {
+                if (!outer) return;
+                ctx.interrupt = outer->interrupt;
+                ctx.deadline = outer->deadline;
+                ctx.next_yield = outer->next_yield;
+                ctx.ticks = outer->ticks;
+            }
+            ~Statement()
+            {
+                if (!outer) return;
+                outer->next_yield = ctx.next_yield;
+                outer->ticks = ctx.ticks;
+            }
+        } statement{outer, ctx};
         Relation& to = *rels[size_t(c.head)];
         auto r = sql::run(*c.plan, ctx, [&](RowRef t) -> Expected<bool> {
+            if (ctx.due()) [[unlikely]] { LOGOS_TRY_VOID(ctx.poll_interrupt()); }
             for (const auto& v: t) {
                 if (v.null) return true;
             }
@@ -370,6 +389,7 @@ struct DatalogEngine::Impl {
     {
         int n = 0;
         while (true) {
+            if (outer) { LOGOS_TRY_VOID(outer->poll_interrupt()); }
             open_windows();
             bool any = false;
             for (int r: s.rels) any = any || rels[size_t(r)]->hi > rels[size_t(r)]->mark;
@@ -408,6 +428,7 @@ struct DatalogEngine::Impl {
     }
 
     bool ran{};
+    Ctx* outer{};   // the SQL statement the run is a part of (V-a)
 
     Expected<void> run()
     {
@@ -968,6 +989,57 @@ Expected<void> DatalogEngine::load_inputs(const std::string& dir)
         }
     }
     return {};
+}
+
+Expected<void> DatalogEngine::run(Ctx& ctx)
+{
+    impl_->outer = &ctx;
+    auto r = run();
+    impl_->outer = nullptr;
+    return r;
+}
+
+Expected<std::shared_ptr<const Rows>> DatalogEngine::run_program(const Plan& p, Ctx& ctx)
+{
+    auto wrong = [](const DatalogError& e) { return sql_error(e.code, e.what); };   // CREATE said it with its place
+    auto v = parse_datalog_view(p.program);
+    if (!v) return wrong(v.error());
+    if (v->tables.size() != p.inputs.size()) return sql_error("XX000", std::format("a program of {} tables over {} inputs", v->tables.size(), p.inputs.size()));
+    for (size_t i = 0; i < p.inputs.size(); i++) {
+        std::vector<Kind> kinds;
+        for (const SqlType& t: p.inputs[i]->types) kinds.push_back(t.id == TypeId::int8 ? Kind::number : t.id == TypeId::float8 ? Kind::float_ : Kind::symbol);
+        set_table_kinds(*v, i, kinds);
+    }
+    const std::string output = v->program.rels[size_t(v->output)].name;
+    auto a = analyse(std::move(v->program));
+    if (!a) return wrong(datalog_error(a.error()));
+    auto engine = std::make_shared<DatalogEngine>(std::move(*a));
+    Impl& m = *engine->impl_;
+    for (size_t i = 0; i < p.inputs.size(); i++) {
+        const DatalogTable& t = v->tables[i];
+        const int rel = m.p().find_rel(t.rel);
+        LOGOS_TRY(bool all, sql::run(*p.inputs[i], ctx, [&](RowRef row) -> Expected<bool> {
+            for (size_t c = 0; c < row.size(); c++) {
+                // Its binding made sure of it; a row dropped without a word is worse than an error.
+                if (row[c].null) return sql_error("22004", std::format("column \"{}\" of \"{}\" is NULL, and the program does not say what that means", t.columns[c].name, t.name));
+            }
+            LOGOS_TRY_VOID(m.insert(rel, row));
+            return true;
+        }));
+        (void)all;
+    }
+    LOGOS_TRY_VOID(engine->run(ctx));
+    const Relation& r = *m.rels[size_t(m.p().find_rel(output))];
+    if (r.live() == r.size()) return std::shared_ptr<const Rows>(engine, &r.rows());   // the engine kept for them
+    auto rows = std::make_shared<Rows>(r.types());
+    Row row(r.types().size());
+    for (size_t i = 0; i < r.size(); i++) {
+        if (!r.present(i)) continue;
+        r.rows().decode(i, row);
+        LOGOS_TRY(uint32_t n, rows->append(row));
+        (void)n;
+    }
+    return std::shared_ptr<const Rows>(std::move(rows));
 }
 
 Expected<void> DatalogEngine::run()

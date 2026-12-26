@@ -81,6 +81,20 @@ struct SelectItem {
     Pos pos{};               // a star's (its errors')
 };
 
+// A Datalog program in FROM (docs/sql-datalog-views-design.md, V-a), as L2's ProgramRange.
+struct Program {
+    struct Input {
+        QueryP query;        // a .table's
+        std::string words;   // a byte a column: - nothing said of NULL, v a value, n left out
+    };
+    std::string text;
+    std::vector<Input> inputs;
+    std::vector<std::string> cols;   // the output's
+    std::string kinds;               // a byte a column: n, f, s
+    Pos text_at{};
+    uint8_t quote{};
+};
+
 struct TableRef {
     using K = RangeKind;   // B6e3b: kinds.hpp's
     K kind{};
@@ -104,6 +118,7 @@ struct TableRef {
     bool ordinality{};   // a function's WITH ORDINALITY: a bigint column "ordinality" after its own
     bool only{};         // P1b: FROM ONLY name (a partitioned table's: no rows)
     std::shared_ptr<JsonTable> jtable;   // JSON_TABLE's (kind function, name json_table)
+    std::shared_ptr<const Program> program;   // V-a: kind program's
     // PB1 (docs/sql-pgboss-design.md): a column definition list, AS t (c type, ...)
     // (a function returning record); `col_defs_pos` its first column's place.
     using ColDef = RangeColDef;   // B6e3b: defs.hpp's

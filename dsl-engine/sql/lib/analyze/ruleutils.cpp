@@ -316,6 +316,7 @@ private:
             case TableRef::K::table: base = !t.alias().empty() ? t.alias() : t.name(); break;
             case TableRef::K::subquery: base = !t.alias().empty() && t.alias() != "*subquery*" ? t.alias() : "unnamed_subquery"; break;
             case TableRef::K::function: base = !t.alias().empty() ? t.alias() : t.name(); break;
+            case TableRef::K::program: base = "program"; break;
             case TableRef::K::join:
                 if (t.left()) name_ranges(t.left());
                 if (t.right()) name_ranges(t.right());
@@ -377,6 +378,17 @@ private:
                 }
                 put(")");
             }
+        }
+        else if (q.from().size() == 1 && q.from()[0].kind() == TableRef::K::program) {
+            // V-a: the program, its columns named where the view names them otherwise.
+            const RangeRef t = q.from()[0];
+            std::vector<std::string> own = t.program_cols().strings(), cols = names ? *names : t.col_aliases().strings();
+            if (cols.size() <= own.size() && std::equal(cols.begin(), cols.end(), own.begin())) cols.clear();
+            LOGOS_TRY(auto s, program_sql(t, cols, [](RangeRef x) {   // relation_name's schema
+                const std::string schema(x.schema());
+                return std::pair((schema == "public" && public_on_search_path()) || schema == "pg_catalog" ? std::string() : schema, std::string(x.name()));
+            }));
+            put(s);
         }
         else {
             LOGOS_TRY_VOID(basic_select(q, names, col_names_visible));
@@ -755,7 +767,7 @@ private:
     std::string relation_name(RangeRef t) const
     {
         // generate_relation_name: qualified when the search path does not find it.
-        if (t.schema().empty() || t.schema() == "public" || t.schema() == "pg_catalog") return quote_ident(t.name());
+        if (t.schema().empty() || (t.schema() == "public" && public_on_search_path()) || t.schema() == "pg_catalog") return quote_ident(t.name());
         return quote_ident(t.schema()) + "." + quote_ident(t.name());
     }
 
@@ -826,6 +838,7 @@ private:
                 }
                 return {};
             }
+            case TableRef::K::program: return sql_error("XX000", "a Datalog program among other FROM items");
             case TableRef::K::join: {
                 if (!t.left() || !t.right()) return sql_error("XX000", "a join's side is missing");
                 const bool paren_right = o_.paren && t.right().kind() == TableRef::K::join && t.right().alias().empty();
