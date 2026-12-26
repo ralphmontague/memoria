@@ -45,7 +45,7 @@ rules.dl:7:1: the rule closes a circle through a negation:
   busy reads free (rules.dl:3:1)
 ```
 
-Until K4 every circle is refused. After it, only one with a negation or an aggregate in it.
+Only a circle with a negation or an aggregate in it is refused; any other makes a recursion (K4).
 
 ## 4. The program
 

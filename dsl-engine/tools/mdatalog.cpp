@@ -315,7 +315,9 @@ std::string circuit_text(circuit::Circuit& c, const ee::Program& p, const std::s
     }
 }
 
-int circuit_check(const std::string& text, const std::string& file, const std::string& facts, uint64_t seed)
+// `at_once`: all in one step. For a program that has no end while a part of it is missing, as
+// `n(x + 1) :- n(x), !last(x)` without the fact of last.
+int circuit_check(const std::string& text, const std::string& file, const std::string& facts, uint64_t seed, bool at_once = false)
 {
     auto fail = [](const Error& e) { std::cerr << to_string(e) << "\n"; return 1; };
     // A program that does not have a part yet is taken out by its first message.
@@ -334,7 +336,9 @@ int circuit_check(const std::string& text, const std::string& file, const std::s
     const ee::Program& p = *read;
     // The relations in another order than the program's: a rule is given by names.
     std::mt19937_64 rnd(seed);
-    circuit::Program program;
+    circuit::Options options;
+    if (!at_once) options.rounds = 1'000;
+    circuit::Program program(options);
     ee::Program types;
     types.file = name;
     types.records = p.records;
@@ -393,7 +397,7 @@ int circuit_check(const std::string& text, const std::string& file, const std::s
     std::vector<int> there(changes.size());
     for (int step = 0; step < 5; step++) {
         for (size_t i = 0; i < changes.size(); i++) {
-            const bool in = !there[i] && (step >= 2 || rnd() % 3 == 0), out = there[i] && step < 4 && rnd() % 5 == 0;
+            const bool in = !there[i] && (at_once || step >= 2 || rnd() % 3 == 0), out = there[i] && !at_once && step < 4 && rnd() % 5 == 0;
             // Rules first of all, for what the circuit does not have to come up at once.
             const bool first = step == 0 && i >= inputs;
             if (first || in || out) {
@@ -401,7 +405,10 @@ int circuit_check(const std::string& text, const std::string& file, const std::s
                 there[i] = !out;
             }
         }
-        if (auto r = c.step(); !r) return error_code(r.error()) == ErrorCode::UNSUPPORTED ? without(r.error()) : fail(r.error());
+        if (auto r = c.step(); !r) {
+            if (error_code(r.error()) == ErrorCode::REFUSED && !at_once) return circuit_check(text, file, facts, seed, true);
+            return error_code(r.error()) == ErrorCode::UNSUPPORTED ? without(r.error()) : fail(r.error());
+        }
     }
     int bad = 0;
     for (size_t r = 0; r < p.rels.size(); r++) {
@@ -431,7 +438,7 @@ int circuit_check(const std::string& text, const std::string& file, const std::s
             for (size_t i = 0; i < missing.size() && i < 5; i++) std::cerr << "  missing " << missing[i] << "\n";
         }
     }
-    std::cout << (bad ? "differs\n" : "equal\n");
+    std::cout << (bad ? "differs\n" : at_once ? "equal, in one step\n" : "equal\n");
     return bad ? 1 : 0;
 }
 

@@ -96,7 +96,7 @@ private:
     std::set<size_t> suspects_;                         // the relations read by some rule and filled by none, or the reverse
 
     std::string place(uint32_t file, ee::Loc loc) const;
-    std::pair<ErrorCode, std::string> circle(const Known& rule) const;
+    std::string circle(const Known& rule) const;
     void suspect(size_t relation);
     void note(size_t relation, bool filled, const Known& rule, std::vector<Note>& out) const;
     static std::vector<std::pair<size_t, How>> reads_of(const ee::Rule& rule);

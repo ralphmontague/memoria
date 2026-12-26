@@ -46,6 +46,7 @@ struct StepStats {
     uint64_t relations{};     // relations that had changes, or tokens waiting for them
     uint64_t readings{};      // the tables of waiting tokens that a change of facts met
     uint64_t tokens{};        // changes of partial matches
+    uint64_t rounds{};        // levels of recursions
     uint64_t rows{};          // rows that the nodes put out, those not kept included
 };
 
@@ -65,6 +66,8 @@ struct Options {
     // Rows of one key that are met without asking whether the edges' constants give fewer
     // (section 4 of the design, "The other way round").
     size_t many{64};
+    // The levels a recursion may have in a step; one that goes on longer is an error.
+    size_t rounds{1'000'000};
 };
 
 class Circuit {
@@ -86,12 +89,14 @@ public:
 
     // A rule for the next step: +1 adds it, -1 takes it away. `rule` is analysed (ee), its
     // relations' ids those of this circuit. One rule may be added more than once, and
-    // is there until it was taken away as often. UNSUPPORTED, with the place, for what the
+    // is there until it was taken away as often. A recursion through a negation or an aggregate
+    // is refused (INVALID_ARGUMENT, circle()). UNSUPPORTED, with the place, for what the
     // circuit does not have yet; NOT_FOUND for a rule to take away that is not there. After an
     // error all is as it was before the call.
     Expected<RuleChange> change_rule(const ee::Rule& rule, int weight);
 
-    // The circle of the last rule refused for one: each relation reads the next, the last the first.
+    // The relations on the circles of the last rule given, if it was refused for one through a
+    // negation or an aggregate; otherwise none.
     std::span<const size_t> circle() const noexcept;
     // Relations looked at to keep their order, in all (docs/datalog-program-design.md, 2).
     uint64_t ordered() const noexcept;

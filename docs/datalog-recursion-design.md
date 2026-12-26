@@ -1,6 +1,6 @@
 # Recursion in the circuit
 
-**Status:** draft, 2026-12-25. Step K4 of [datalog-reasoning-design.md](datalog-reasoning-design.md) (D5),
+**Status:** K4a and K4b built 2026-12-25, K4c to come. Step K4 of [datalog-reasoning-design.md](datalog-reasoning-design.md) (D5),
 on [datalog-circuit-design.md](datalog-circuit-design.md) and
 [datalog-program-design.md](datalog-program-design.md).
 
@@ -88,18 +88,71 @@ Beside DBSP's nested time the tables are smaller, one level a row and one row a 
 insertions do less. The price is one column more in the tables of the group's rules, and a turn a
 level: a chain of 10,000 rows is 10,000 turns, as it is 10,000 rounds elsewhere.
 
+**Costs** (`recursion_bench`, build/release, 2026-12-25: the closure of a graph, `path(x, z) :- path(x, y),
+edge(y, z)`, then edges that go and come again one a step; instructions, the medians of 40):
+
+| Graph, paths | | Today's engine | The circuit |
+|---|---|---|---|
+| tree of 2,000 nodes, 12,991 | from nothing | 37 M | 81 M |
+| | an edge out, in | 43.0 M, 11.0 M | 0.59 M, 0.60 M |
+| random, 300 nodes, 330 edges, 5,643 | from nothing | 12 M | 45 M |
+| | an edge out, in | 17.9 M, 4.9 M | 2.0 M, 1.3 M |
+| random, 300 nodes, 450 edges, 36,785 | from nothing | 89 M | 371 M |
+| | an edge out, in | 130 M, 32 M | 14.9 M, 5.5 M |
+| chain of 300 nodes, 44,850 | from nothing | 86 M | 478 M |
+| | an edge out, in | 103 M, 56 M | 305 M, 316 M |
+
+- **A step costs what it changes.** Today's engine pays for the closure's size. In the chain a step changes a
+  third of it, 15,093 rows, and there the constant shows.
+- **The constant is 2 to 6 times today's engine's**: about 27 rows go through nodes for one path. It is the
+  chain of short node runs again (circuit's design, section 9).
+- **In random graphs the 90 % is five times the median**: an edge on the circle most nodes lie on takes
+  much of the closure with it.
+- A step without recursion costs what it did: 38,322 and 103,465 instructions among 10,000 rules of one
+  shape and of 1,000.
+
+**The order of a body matters more here.** `inline_nqueens` takes 94 s against 5.7 (build/dev): the planner
+takes a match for one known column with many equal values, before the one that would make its key
+known. That is what planning by sizes (section 5 of the program's design) is for.
+
 ## 6. Laws
 
 - **R1.** C1 to C3 and P1 to P3 hold with recursive rules among the random ones, by the engine that
   evaluates from scratch. C3's count is of partial matches with their levels.
-- **R2.** After each step, every row of each R@ has a derivation at its level or below, counted from
-  the rules, and every row with a derivation is there.
+- **R2.** Rows with derivations of many lengths, most on circles, whose support comes and goes: three
+  ways to the closure of a small graph, against walks counted one by one.
 - **R3.** An edge added to a closure of n rows that adds k costs as k does, whatever n and
   however many paths it shortens. Counted in rows.
 - **The corpus**: its recursive programs, equal.
 
 ## 7. Steps
 
-- **K4a.** The turn of a group; rules in their two forms; groups made and parted.
-- **K4b.** The corpus, and the costs beside today's engine.
-- **K4c.** `DatalogEngine::step` on the circuit; counting, continuation and recomputation removed.
+- **K4a.** Built. The turn of a group; rules in their two forms (`lib/levels.hpp`); groups made and parted.
+- **K4b.** Built. The corpus: 137 of 144 programs are equal, one of them slow (above). Of the other
+  seven four have a choice-domain, two autoinc(), one records in its facts. Costs, above.
+- **K4c.** `DatalogEngine::step` on the circuit; counting, continuation and recomputation removed (section 7).
+
+## 7. The engine's steps (K4c, design, 2026-12-25)
+
+`DatalogEngine` stays what it is to its callers: a run, then steps, and relations to read between them.
+
+- **`run()` stays the batch engine's.** From nothing it is 2 to 6 times cheaper than the circuit, and a
+  program that is only run needs no circuit.
+- **The first step makes the circuit**: the program's rules, and the input facts as they are before the
+  step. It costs a run of the circuit; those after it cost what they change.
+- **The circuit counts, the engine's relations follow.** They take the rows that came and went, so
+  `tuples`, `lines` and the outputs read as before. The price is that the rows are kept twice.
+- **The engine takes what the circuit has when it is made**, not only its later changes. An aggregate's
+  witness among equals is either engine's own choice, so the two may differ there; the difference is
+  among the first step's changes.
+- **A step that fails is none.** The changes are checked first; the engine's relations and facts change
+  only after the circuit's step has succeeded. A circuit that failed is dropped, and the next step
+  makes another.
+- **Values go over by type**: a symbol by its text, a record field by field, since each side numbers
+  its own. A record is looked up once a step; a list of many thousands is no recursion of calls.
+- **What the circuit does not take is refused by the first step**, with the place: a choice-domain, as now,
+  and autoinc(), whose numbers a step cannot give back.
+- `DatalogStats` loses `continued` and `recomputed`: there is one way.
+
+Law: `batch(D + changes) == step(batch(D), changes)` for every relation, as it was (`mdatalog --dbsp-check`),
+over the corpus with records among the facts.

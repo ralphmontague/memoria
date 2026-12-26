@@ -42,6 +42,9 @@ public:
     // The circle the first such use closed: each relation reads the next, the last the first.
     const std::optional<std::vector<size_t>>& circle() const noexcept { return circle_; }
     void forget_circle() noexcept { circle_.reset(); }
+    // All that lie on circles with it, itself among them, whatever the ranks say. In order.
+    std::vector<size_t> on_circles_with(size_t relation) const;
+    const std::map<size_t, uint64_t>& reads(size_t relation) const noexcept { return reads_[relation]; }
 
     // The relations whose ranks changed since the last call, with the ranks they had before.
     std::vector<std::pair<size_t, size_t>> moved() { return std::exchange(moved_, {}); }

@@ -46,6 +46,37 @@ void Ranks::unuse(size_t head, size_t read)
     }
 }
 
+std::vector<size_t> Ranks::on_circles_with(size_t relation) const
+{
+    std::vector<size_t> out;
+    std::unordered_map<size_t, bool> found{{relation, false}};      // what follows it: whether it follows that too
+    std::vector<size_t> todo{relation};
+    while (!todo.empty()) {
+        const size_t x = todo.back();
+        todo.pop_back();
+        for (const auto& [next, n]: read_by_[x]) {
+            if (found.emplace(next, false).second) {
+                todo.push_back(next);
+            }
+        }
+    }
+    todo.push_back(relation);
+    found[relation] = true;
+    while (!todo.empty()) {
+        const size_t x = todo.back();
+        todo.pop_back();
+        out.push_back(x);
+        for (const auto& [next, n]: reads_[x]) {
+            const auto it = found.find(next);
+            if (it != found.end() && !std::exchange(it->second, true)) {
+                todo.push_back(next);
+            }
+        }
+    }
+    std::ranges::sort(out);
+    return out;
+}
+
 // Only what follows `head`, up to the rank of `read`, and what `read` follows, down to that of
 // `head`, can be out of order: they share the ranks they have.
 void Ranks::place(size_t head, size_t read)

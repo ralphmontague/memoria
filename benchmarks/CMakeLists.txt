@@ -138,6 +138,10 @@ add_executable(rules_bench)
 target_link_libraries(rules_bench PRIVATE MemoriaSql MemoriaCircuit)
 target_sources(rules_bench PRIVATE rules_bench.cpp)
 
+add_executable(recursion_bench)
+target_link_libraries(recursion_bench PRIVATE MemoriaSql MemoriaCircuit)
+target_sources(recursion_bench PRIVATE recursion_bench.cpp)
+
 add_executable(writ_upsert_bench)
 target_link_libraries(writ_upsert_bench PRIVATE AppInit Stores Containers)
 target_sources(writ_upsert_bench PRIVATE writ_upsert_bench.cpp)

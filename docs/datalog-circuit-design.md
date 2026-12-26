@@ -247,5 +247,5 @@ The 3 to 4 % are the question whether a key has many rows. A rule in or out cost
 (46,000 to 54,000 at K2d).
 
 The library is `dsl-engine/circuit` (`memoria::circuit`), on `flow` and `ee`, without the SQL engine.
-Recursion is K4; until then `DatalogEngine` runs as now, and a program the circuit does not take is
+Recursion: [datalog-recursion-design.md](datalog-recursion-design.md). A program the circuit does not take is
 refused with the place of the first rule that needs what is missing.

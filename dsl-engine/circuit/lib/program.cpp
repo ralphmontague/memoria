@@ -188,45 +188,50 @@ std::string Program::place(uint32_t file, ee::Loc loc) const
     return std::format("{}:{}:{}", files_[file], loc.line, loc.column);
 }
 
-// Each relation of the circle the circuit has just refused, with a rule by which it reads the next.
-std::pair<ErrorCode, std::string> Program::circle(const Known& rule) const
+// The shortest way from the rule's body back to its head that has a negation or an aggregate on it:
+// each relation, and a rule by which it reads the next.
+std::string Program::circle(const Known& rule) const
 {
-    const auto c = circuit_.circle();
-    std::string edges;
-    How worst = How::plain;
-    for (size_t i = 0; i < c.size(); i++) {
-        const size_t head = c[i], read = c[(i + 1) % c.size()];
-        const auto how = [&](const Known& k) -> std::optional<How> {
-            for (const auto& [r, h]: k.reads) {
-                if (k.head == head && r == read) {
-                    return h;
-                }
-            }
-            return {};
-        };
-        const Known* by = how(rule) ? &rule : nullptr;
-        if (!by) {
-            // By the shorter of the two lists.
-            const auto &fills = relations_[head].filled_by, &reads = relations_[read].read_by;
-            for (const uint64_t id: fills.size() < reads.size() ? fills : reads) {
-                const Known& k = rules_.at(id);
-                if (how(k) && (!by || *how(k) < *how(*by))) {
-                    by = &k;
-                }
+    struct From {
+        std::pair<size_t, bool> before;
+        const Known* by;
+        How how;
+    };
+    // A relation, and whether such a reading led to it.
+    std::map<std::pair<size_t, bool>, From> from;
+    std::vector<std::pair<size_t, bool>> todo;
+    const std::pair<size_t, bool> start{rule.head, false}, end{rule.head, true};
+    const auto read_by = [&](const Known& k, std::pair<size_t, bool> at) {
+        for (const auto& [read, how]: k.reads) {
+            const std::pair<size_t, bool> to{read, at.second || how != How::plain};
+            if (to != start && from.emplace(to, From{at, &k, how}).second) {
+                todo.push_back(to);
             }
         }
-        const How h = by ? *how(*by) : How::plain;
-        worst = std::max(worst, h);
-        edges += std::format("\n  {} reads {}{} ({})", program_.rels[head].name, program_.rels[read].name,
-                             h == How::negated ? ", negated" : h == How::aggregated ? " in an aggregate" : "",
-                             by ? place(by->file, by->loc) : std::string("?"));
+    };
+    read_by(rule, start);
+    for (size_t i = 0; i < todo.size() && !from.contains(end); i++) {
+        const auto at = todo[i];
+        for (const uint64_t id: relations_[at.first].filled_by) {
+            read_by(rules_.at(id), at);
+        }
+        if (at.first == rule.head) {
+            read_by(rule, at);
+        }
     }
-    return {worst == How::plain ? ErrorCode::UNSUPPORTED : ErrorCode::INVALID_ARGUMENT,
-            std::format("{}: the rule closes a circle{}:{}", place(rule.file, rule.loc),
-                       worst == How::negated      ? " through a negation"
-                       : worst == How::aggregated ? " through an aggregate"
-                                                  : ", a recursion, which the circuit does not have yet",
-                       edges)};
+    std::string edges;
+    bool negated = false;
+    if (from.contains(end)) {
+        for (auto at = end; at != start; at = from.at(at).before) {
+            const From& f = from.at(at);
+            negated = negated || f.how == How::negated;
+            edges = std::format("\n  {} reads {}{} ({})", program_.rels[f.before.first].name, program_.rels[at.first].name,
+                                f.how == How::negated ? ", negated" : f.how == How::aggregated ? " in an aggregate" : "",
+                                place(f.by->file, f.by->loc)) + edges;
+        }
+    }
+    return std::format("{}: the rule closes a circle through {}:{}", place(rule.file, rule.loc), negated ? "a negation" : "an aggregate",
+                       edges);
 }
 
 void Program::suspect(size_t relation)
@@ -275,8 +280,7 @@ Expected<std::vector<Note>> Program::add(ee::Rule rule, const std::string& file)
     const auto change = circuit_.change_rule(rule, 1);
     if (!change) {
         if (!circuit_.circle().empty()) {
-            const auto [code, text] = circle(known);
-            return make_error(code, "{}", text);
+            return make_error(ErrorCode::INVALID_ARGUMENT, "{}", circle(known));
         }
         return make_error(error_code(change.error()), "{}:{}", file, change.error().message());
     }
