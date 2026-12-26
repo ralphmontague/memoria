@@ -298,6 +298,14 @@ struct Table {
     bool populated{true};
 
     bool matview() const noexcept { return !mv_sql.empty(); }
+    // V-b: WITH (incremental = true): a materialized view that follows its tables.
+    bool incremental() const noexcept
+    {
+        for (const auto& [n, v]: reloptions) {
+            if (n == "incremental") return v.empty() || std::string_view("tTyY1").contains(v[0]) || v == "on" || v == "ON" || v == "On";
+        }
+        return false;
+    }
     bool unlogged{};                   // H-R8: CREATE UNLOGGED TABLE (pg_class.relpersistence 'u'; its SQL's)
     // P1b (docs/sql-fts-extensions-design.md): PARTITION BY's key (its SQL's).
     // P1e: a partitioned table (the root or a partition with PARTITION BY) has

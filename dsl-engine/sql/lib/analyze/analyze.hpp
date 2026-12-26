@@ -26,6 +26,7 @@
 #include <memoria/sql/query_ref.hpp>
 #include <atomic>
 #include <unordered_map>
+#include <memoria/ee/ir.hpp>
 
 namespace memoria::sql {
 
@@ -319,6 +320,8 @@ struct Resolutions {
 
 // Whether a query is `DATALOG <string>` (V-a).
 bool is_program(QueryRef q);
+// V-b: the kind that a column of this type has in a Datalog program; none: no program reads it.
+std::optional<ee::Kind> datalog_kind(TypeId t);
 
 class Binder {
 public:

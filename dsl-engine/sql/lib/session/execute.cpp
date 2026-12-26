@@ -1470,6 +1470,12 @@ Expected<void> execute_statement(Prepared& p)
     ctx.session = &session;
     ctx.notices = &p.notices;
     ctx.work_mem = work_mem_bytes(*p.engine);
+    // V-b: the incremental views' work is the statement's.
+    struct Polled {
+        Storage* st;
+        ~Polled() { if (st) st->set_poll({}); }
+    } polled{writes ? &st : nullptr};
+    if (writes) st.set_poll([&ctx] { return ctx.poll_interrupt(); });
     if (st.in_transaction()) {
         if (p.engine->txn_now == INT64_MIN) p.engine->txn_now = wall_clock_tstz();
         ctx.now = p.engine->txn_now;
@@ -1508,6 +1514,7 @@ Expected<void> execute_statement(Prepared& p)
     // drops it (P1 step 2c: committing it put back a master another
     // session's commit had replaced).
     if (wrote && st.in_transaction()) st.mark_written();
+    if (r && wrote) r = st.settle_views();       // V-b
     // A statement outside a transaction block commits at its end: its ON COMMIT actions.
     if (!st.in_transaction() && !p.engine->fk_defer.pending.empty()) {
         // K-R2: the deferred checks of its own transaction, at its commit.

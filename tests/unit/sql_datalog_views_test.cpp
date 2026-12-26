@@ -64,7 +64,7 @@ Refused refused(Database& db, const std::string& text)
         FAIL("taken: " + text);
     }
     const int pos = sql_position(r.error());
-    return {std::string(sqlstate(r.error())), sql_message(r.error()), std::string(sql_error_object(r.error(), 'H')),
+    return {std::string(sqlstate(r.error())), sql_message(r.error()), sql_hint(r.error()),
             pos ? text.substr(size_t(pos - 1), 12) : std::string()};
 }
 
@@ -268,7 +268,6 @@ TEST_CASE("datalog views: each error has its code and its place", "[sql][datalog
     // Quoted, the place is that of the statement; with escapes, that of the constant.
     CHECK(refused(*db, "CREATE VIEW v AS DATALOG '.decl r(x: symbol) .output r r(\"it''s\"). r(y).'").at == "y).'");
     CHECK(refused(*db, "CREATE VIEW v AS DATALOG E'.decl r(x: number)\\n.output r r(y).'").at == "E'.decl r(x:");
-    CHECK(refused(*db, "CREATE MATERIALIZED VIEW v WITH (incremental = true) AS DATALOG $$.decl r(x: number) .output r r(1).$$").state == "0A000");
     CHECK(refused(*db, "CREATE VIEW v AS DATALOG $$.decl r(x: number) .output r r(1).$$ WITH CHECK OPTION").state == "0A000");
     exec(*db, "CREATE VIEW v AS DATALOG $$.decl r(x: number) .output r r(1).$$");
     CHECK(refused(*db, "INSERT INTO v VALUES (1)").state == "55000");

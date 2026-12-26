@@ -2989,10 +2989,6 @@ private:
             s->if_not_exists = has(n, T::IF_EXISTS);
             s->names = names(get(n, T::COLS));
             rel_options(*s, get(n, T::WITH));
-            if (std::ranges::any_of(s->reloptions, [](const auto& o) { return o.first == "incremental"; }) && !literal_error) {
-                literal_error = LiteralError{"0A000", "incremental materialized views are not supported yet",
-                                             "Without the option the view is filled by REFRESH MATERIALIZED VIEW.", std::nullopt};
-            }
             s->query = l2_query(get(n, T::QUERY));
             s->no_data = has(n, T::OP) && lower(text_of(get(get(n, T::OP), T::VALUE))) == "no";
             return s;

@@ -59,6 +59,14 @@ inline uint32_t part_tag(int64_t rid) noexcept { return uint32_t(uint64_t(rid) >
 
 inline int64_t part_local(int64_t rid) noexcept { return int64_t(uint64_t(rid) & ((uint64_t(1) << PartTagShift) - 1)); }
 
+// V-b: which catalog a statement has: a published version, or a transaction's own.
+struct CatalogMark {
+    const void* catalog{};
+    const void* session{};       // whose transaction's
+    uint64_t version{};
+    bool operator==(const CatalogMark&) const = default;
+};
+
 class Storage final: public StoreAccess {
 public:
     // A new database: in a memory store, or with `path` a store of `kind`
@@ -345,6 +353,21 @@ public:
     Expected<void> drop_table(std::string_view key);
     // G11: a materialized view populated (REFRESH) or not (WITH NO DATA).
     Expected<void> set_populated(std::string_view key, bool populated);
+    // V-b (docs/sql-datalog-views-design.md, 12): the incremental views follow their tables, at a
+    // statement's end; ViewFill: storage/keeper.hpp's Fill.
+    enum class ViewFill: uint8_t { as_needed, fill, anew };
+    Expected<void> settle_views(ViewFill fill = ViewFill::as_needed);
+    size_t view_rows(uint64_t view) const;
+    // What runs long in the views' keeper asks it whether to go on (none: it does).
+    void set_poll(std::function<Expected<void>()> poll) { poll_ = std::move(poll); }
+    Expected<void> poll() const { return poll_ ? poll_() : Expected<void>{}; }
+    size_t incremental_work_mem() const;
+    CatalogMark catalog_mark() const noexcept;
+    std::shared_ptr<const void> catalog_held() const noexcept;
+    const Catalog& committed_catalog() const noexcept;   // as before this transaction
+    bool catalog_changed() const noexcept;       // by this transaction
+    bool undoing() const noexcept;               // ROLLBACK TO on OLTP writes the rows back
+    Expected<int64_t> next_rid(const Table& t);
     // Every row removed: the table's containers made anew (TRUNCATE).
     Expected<void> truncate(Table& t);
     Expected<void> create_index(Index ix);
@@ -546,6 +569,10 @@ public:
     struct Impl;
 private:
     Expected<int64_t> put(Table& t, std::optional<int64_t> rid, const Row& row, const Row* old);
+    Expected<int64_t> put_row(Table& t, std::optional<int64_t> rid, const Row& row, const Row* old);
+    Expected<void> append(Table& t, size_t n, const std::function<void (size_t, Row&)>& row_at);
+    // V-b: all rows of the table go: said to the views' keeper.
+    Expected<void> rows_go(const Table& t);
     // CL3: the statement's end with the cluster's writer held; the
     // cluster's session joined for a write (its writer taken); the commit's
     // check of the roles the transaction newly refers to.
@@ -557,6 +584,7 @@ private:
     Expected<void> on_cluster(const std::function<Expected<void> ()>& fn);
     Expected<void> check_new_role_refs();
     std::unique_ptr<Impl> impl_;
+    std::function<Expected<void>()> poll_;
     bool explicit_{};
     bool implicit_{};   // the transaction is a server's implicit one (set_implicit)
     bool aborted_{};

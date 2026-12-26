@@ -740,6 +740,7 @@ Expected<void> Storage::drop_table(std::string_view name)
     auto& m = *impl_;
     auto it = m.wcat().tables.find(name);
     LOGOS_TRY_VOID(m.write_on(temp_id(it->second->oid)));
+    LOGOS_TRY_VOID(rows_go(*it->second));
     // Its indexes first: they refer to it.
     for (auto ix = m.wcat().indexes.begin(); ix != m.wcat().indexes.end();) {
         if (ix->second.table == name) {
@@ -1311,6 +1312,11 @@ Expected<void> Storage::rebuild(std::string_view key, std::shared_ptr<Table> nt,
     // A table that was clustered by its integer key: the "RIDs" were its keys
     // (Q-R37: kept as a heap's, a key <= 0 or INT64_MAX broke the RIDs); a
     // new heap's rows are numbered from 1.
+    struct Rebuilding {
+        bool& on;
+        const bool was = std::exchange(on, true);
+        ~Rebuilding() { on = was; }
+    } rebuilding{m.rebuilding};
     if (nt->cluster >= 0 || old->cluster >= 0 || rids.size() != n) {
         LOGOS_TRY_VOID(append_rows(*nt, n, row_at));
     }
@@ -1372,6 +1378,7 @@ Expected<void> Storage::truncate(Table& t)
     }
     auto& m = *impl_;
     LOGOS_TRY_VOID(m.write_on(temp_id(t.oid)));
+    LOGOS_TRY_VOID(rows_go(t));
     std::vector<uint64_t> ixs;
     for (const auto& u: t.uniques) {
         if (u.ctr && u.ctr != t.ctr) ixs.push_back(u.ctr);

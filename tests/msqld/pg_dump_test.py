@@ -101,7 +101,7 @@ ROWS = " UNION ALL ".join(f"SELECT '{t}', (SELECT string_agg(r::text, ';' ORDER 
                                        ("app.mv", "dept_id")))
 
 DATALOG_ROWS = " UNION ALL ".join(f"SELECT '{v}', (SELECT string_agg(r::text, ';' ORDER BY r) FROM {v} r)"
-                                  for v in ("app.colleagues", "public.heads", "app.\"Heads\"", "app.words"))
+                                  for v in ("app.colleagues", "public.heads", "app.\"Heads\"", "app.words", "app.chain", "app.tops"))
 
 def rows(d, port, db, datalog=False):
     return tool(d, "psql", port, "-X", "-A", "-t", "-d", db, "-c", ROWS + (" UNION ALL " + DATALOG_ROWS if datalog else ""))

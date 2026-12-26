@@ -47,6 +47,12 @@ std::optional<std::pair<ee::Kind, SqlType>> kind_of(TypeId t)
 
 }
 
+std::optional<ee::Kind> datalog_kind(TypeId t)
+{
+    const auto k = kind_of(t);
+    return k ? std::optional(k->first) : std::nullopt;
+}
+
 bool is_program(QueryRef q)
 {
     return q && q.op() == SetOp::none && !q.is_values() && q.from().size() == 1 && q.from()[0].kind() == RangeKind::program;

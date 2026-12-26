@@ -123,6 +123,21 @@ Expected<ast::QueryP> query_ast(const logos::writ::WritCtr& doc, const Scope& s)
 // M4 B3f2: the reading as an L2 query (a view's, a materialized view's, in the catalog).
 Expected<QueryH> query_l2(const logos::writ::WritCtr& doc, const Scope& s);
 
+// V-b: a query that is a Datalog program and nothing else (`plain`): its text, and what its
+// .tables read: a relation by its RID (0: the system's), its columns by their attnums (a
+// view's: their places from 1).
+struct ProgramQuery {
+    struct Read {
+        uint64_t rid{};
+        std::vector<int32_t> attnums;
+        bool operator==(const Read&) const = default;
+    };
+    bool plain{};
+    std::string text;
+    std::vector<Read> reads;
+};
+Expected<ProgramQuery> program_query(const logos::writ::WritCtr& doc);
+
 // M3 Q4: a policy's expressions (either null: none) over s.table as a tree (a document
 // whose root is a PolicyDef), their subqueries' names by s.rec; and the expressions of
 // one, over s.table and s.cat now. A column of the table inside a subquery is read

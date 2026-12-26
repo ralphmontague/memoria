@@ -1,0 +1,78 @@
+// Copyright 2026 Ralph Montague
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// What keeps the incremental views (docs/sql-datalog-views-design.md, 5 and 12), as the store
+// sees it: it is told of each row that changes and writes the views' tables at a statement's
+// end. It is a branch's, and who holds the branch's writer calls it. The one there is stands
+// above this module (lib/views).
+
+#pragma once
+
+#include "storage.hpp"
+
+#include <cstdint>
+#include <memory>
+#include <string_view>
+
+namespace memoria::sql {
+
+class ViewKeeper {
+public:
+    // A place in the transaction to go back to: a savepoint.
+    struct Mark {
+        uint64_t epoch{};
+        size_t steps{}, rids{};
+    };
+
+    virtual ~ViewKeeper() = default;
+
+    // A row of `t` is about to change.
+    virtual Expected<void> before(Storage& st, const Table& t) = 0;
+    // It did: from `old` at `rid` (null: a new row) to `row` at `now` (null: it is gone).
+    virtual Expected<void> changed(Storage& st, const Table& t, const Row* old, int64_t rid, const Row* row, int64_t now) = 0;
+    // A statement's end: the views follow their tables. `fill`: also those that nothing has been
+    // computed for since the store was opened; `anew`: all from their tables, whatever they have.
+    using Fill = Storage::ViewFill;
+    virtual Expected<void> settle(Storage& st, Fill fill) = 0;
+    // The rows of a view it keeps.
+    virtual size_t rows(uint64_t view) const = 0;
+
+    // Whether changes of `t` are to be told at all.
+    virtual Expected<bool> watches_now(Storage& st, const Table& t) = 0;
+    // The same; an error is `before`'s to tell.
+    bool watches(Storage& st, const Table& t)
+    {
+        const auto r = watches_now(st, t);
+        return !r || *r;
+    }
+
+    virtual Mark mark() const = 0;
+    virtual Mark start() const = 0;              // the transaction's
+    // To the mark. `rids`: the views' rows are where they were then; if not, they are written
+    // back one by one, and `changed` says where they are.
+    virtual void back(const Mark& m, bool rids) noexcept = 0;
+    // The transaction's end, the writer still held.
+    virtual void finish(bool committed) noexcept = 0;
+};
+
+// Who makes one (set by the session's module), and what a view that is to be kept may not have:
+// `query` is its query in the statement, for the places of errors.
+struct ViewKeeping {
+    std::unique_ptr<ViewKeeper> (*make)();
+    Expected<void> (*check)(Storage& st, const Table& view, QueryRef query);
+};
+void set_view_keeping(const ViewKeeping* keeping) noexcept;
+const ViewKeeping* view_keeping() noexcept;
+
+}

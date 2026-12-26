@@ -154,6 +154,8 @@ constexpr std::array Params{
     ParamDef{"lc_numeric", "C", K::one_of, false, C},
     ParamDef{"lc_time", "C", K::one_of, false, C},
     ParamDef{"lock_timeout", "0", K::integer, false, {}, U::ms, 0, IntMax},
+    // Memoria's: what the incremental materialized views may keep in memory (docs/sql-datalog-views-design.md, 12).
+    ParamDef{"incremental_work_mem", "1GB", K::integer, false, {}, U::kB, 1024, IntMax},
     ParamDef{"maintenance_work_mem", "64MB", K::integer, false, {}, U::kB, 1024, IntMax},
     ParamDef{"max_connections", "100", K::fixed, false},   // msqld's --max-connections (X-R7)
     ParamDef{"max_identifier_length", "63", K::fixed, false},

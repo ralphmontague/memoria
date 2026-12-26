@@ -2306,6 +2306,49 @@ Expected<ast::QueryP> query_ast(const lw::WritCtr& doc, const Scope& s)
     return Reader(s).query(*q);
 }
 
+Expected<ProgramQuery> program_query(const lw::WritCtr& doc)
+{
+    ProgramQuery out;
+    const auto q = ir::Query::view(doc.root_object());
+    if (!q) return sql_error("XX000", "an L3 query's document has no query");
+    if (q->ctes() || q->setop() || q->rows() || q->distinct() || q->cond() || q->group_by() || q->having() || q->order_by() || q->limit()
+        || q->offset() || q->locking() || !q->ranges() || q->ranges()->size() != 1) {
+        return out;
+    }
+    Expected<void> bad;
+    (*q->ranges())[0].visit(overloaded{
+        [&](const ir::ProgramRange& p) {
+            // Its targets are its columns, each once and in their order: SELECT *.
+            const auto ts = q->targets();
+            if (!ts || ts->size() != p.cols().size()) return;
+            for (uint64_t i = 0; i < ts->size(); i++) {
+                int32_t at = 0;
+                (*ts)[i].expr().visit(overloaded{[&](const ir::Var& v) { at = v.attno(); }, [](const auto&) {}});
+                if (at != int32_t(i) + 1) return;
+            }
+            out.plain = true;
+            out.text = std::string(p.text());
+            for (uint64_t i = 0; i < p.inputs().size(); i++) {
+                const ir::Query in = p.inputs()[i].query();
+                ProgramQuery::Read r;
+                (*in.ranges())[0].visit(overloaded{[&](const ir::RelRange& x) { r.rid = x.rid(); }, [](const auto&) {}});
+                for (uint64_t c = 0; c < in.targets()->size(); c++) {
+                    // The column, or coalesce(column, value).
+                    ir::Expr e = (*in.targets())[c].expr();
+                    int32_t at = 0;
+                    const auto column = overloaded{[&](const ir::Var& v) { at = v.attno(); }, [](const auto&) {}};
+                    e.visit(overloaded{[&](const ir::Func& f) { f.args()[0].visit(column); }, [&](const ir::Var& v) { at = v.attno(); }, [](const auto&) {}});
+                    if (at <= 0 && r.rid) bad = sql_error("XX000", "a Datalog program's table: no column where one is read");
+                    r.attnums.push_back(at);
+                }
+                out.reads.push_back(std::move(r));
+            }
+        },
+        [](const auto&) {}});
+    LOGOS_TRY_VOID(std::move(bad));
+    return out;
+}
+
 Expected<QueryH> query_l2(const lw::WritCtr& doc, const Scope& s)
 {
     LOGOS_TRY(auto a, query_ast(doc, s));

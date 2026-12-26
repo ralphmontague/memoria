@@ -15,6 +15,7 @@
 // The session (docs/sql-architecture-design.md, M1): partitions (docs/sql-fts-extensions-design.md, P1b).
 
 #include "internal.hpp"
+#include "../storage/keeper.hpp"
 #include "../ir/l2_write.hpp"
 #include "../analyze/l3.hpp"
 
@@ -1924,6 +1925,23 @@ Expected<void> create_table_as(Prepared& p, Ctx& ctx)
         t->mv_sql = s.text;   // qualified by create_table
         t->mv_def = std::move(mv_def);
         t->populated = !ts.no_data();
+        // V-b: its options are its table's.
+        t->reloptions = ts.reloptions();
+        LOGOS_TRY_VOID(check_reloptions(t->reloptions, 'm'));
+        std::erase_if(t->reloptions, [](const auto& o) { return o.first.starts_with("toast."); });
+        for (size_t i = 0; i < t->reloptions.size(); i++) {
+            t->sql += std::format("{}{} = '{}'", i ? ", " : " WITH (", t->reloptions[i].first, t->reloptions[i].second);   // checked: no quotes in it
+        }
+        if (!t->reloptions.empty()) t->sql += ")";
+        if (t->incremental()) {
+            LOGOS_TRY_VOID(view_keeping()->check(st, *t, *statement_query(s)));
+            number_columns(*t);
+            LOGOS_TRY_VOID(st.create_table(t));
+            p.engine->created_in[t->oid] = p.engine->current_sub();
+            LOGOS_TRY_VOID(st.settle_views(Storage::ViewFill::fill));
+            p.changes = int64_t(st.view_rows(t->oid));
+            return {};
+        }
     }
 
     std::vector<SqlType> types;
@@ -2047,6 +2065,12 @@ Expected<void> refresh_matview(Prepared& p, Ctx& ctx)
         }
     }
     LOGOS_TRY_VOID(not_in_use(p, *t, "REFRESH MATERIALIZED VIEW"));
+    if (t->incremental() && !s.no_data()) {
+        // V-b: the views and what they are computed from are read again, and the differences written.
+        const auto fill = t->populated ? Storage::ViewFill::anew : Storage::ViewFill::fill;
+        LOGOS_TRY_VOID(st.set_populated(key, true));
+        return st.settle_views(fill);
+    }
     std::vector<SqlType> types;
     for (const auto& c: t->cols) types.push_back(c.type);
     Rows rows(types);

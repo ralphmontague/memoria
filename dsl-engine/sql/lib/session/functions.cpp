@@ -220,8 +220,9 @@ Expected<void> run_fn_statement(Prepared& p, std::span<const Value> args, Ctx& o
         LOGOS_TRY_VOID(st.writing());
         e.nested_wrote = true;
         p.described = true;
-        if (s.kind == SK::insert || s.kind == SK::update || s.kind == SK::delete_ || s.kind == SK::merge) return run_dml(p, ctx);
-        return run_ddl(p, ctx);
+        if (s.kind == SK::insert || s.kind == SK::update || s.kind == SK::delete_ || s.kind == SK::merge) { LOGOS_TRY_VOID(run_dml(p, ctx)); }
+        else { LOGOS_TRY_VOID(run_ddl(p, ctx)); }
+        return st.settle_views();   // V-b: the next statement reads the views as this one leaves them
     }();
     if (outer.notices) {
         for (auto& n: p.notices) outer.notices->push_back(std::move(n));

@@ -17,6 +17,7 @@
 
 #include <memoria/sql/datalog_engine.hpp>
 #include "internal.hpp"
+#include "../views/keeper.hpp"
 
 #include <meta>
 #include <string>
@@ -25,7 +26,7 @@ namespace memoria::sql {
 
 // The row engine stands below the engine of Datalog and runs its programs by this (V-a).
 namespace {
-const bool program_runner_set = (set_program_runner(&DatalogEngine::run_program), true);
+const bool program_runner_set = (set_program_runner(&DatalogEngine::run_program), set_view_keeping(&circuit_keeping), true);
 }
 
 

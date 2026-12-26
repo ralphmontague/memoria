@@ -41,6 +41,7 @@
 #include <memoria/store/internal/writer.hpp>
 #include "../types/temporal_cells.hpp"
 #include "../types/settings.hpp"
+#include "keeper.hpp"
 #include <memoria/sql/parser.hpp>
 #include <array>
 #include <charconv>
@@ -694,6 +695,8 @@ struct Storage::Shared {
     uint64_t& commits{host->commits};
     std::string& path{host->path};
     std::string name;      // current_database()'s, as its opener gave it (a server's); empty: the file's
+    // V-b: the branch's incremental views; whose writer it is calls it.
+    std::unique_ptr<ViewKeeper> keeper;
     bool dirty{};
     uint64_t next_tmp{};   // a save's own file's number
 
@@ -1278,6 +1281,8 @@ struct Storage::Impl {
     void release_writer() noexcept
     {
         if (!holds_writer) return;
+        if (sh->keeper) sh->keeper->finish(committed_now);
+        committed_now = false;
         sh->writer_tag.store(nullptr, std::memory_order_relaxed);
         if (sh->fiber_waits) {
             {
@@ -2427,6 +2432,41 @@ struct Storage::Impl {
     std::vector<Undo> undo;
     std::unique_ptr<TextPool> undo_pool;
     bool undoing{};
+
+    // V-b: a transaction's end is a commit: said to the views' keeper as the writer is let go.
+    bool committed_now{};
+    // The savepoints' places in it, by sp_paths' numbers; none: the transaction's start.
+    std::vector<std::optional<ViewKeeper::Mark>> sp_views;
+    bool rebuilding{};           // the rows written are those that were there
+    uint64_t views_version{~uint64_t{0}};
+    bool views_on{};             // there are incremental views, by the catalog of views_version
+
+    // Who is to know of a write to the table; null: nobody.
+    ViewKeeper* keeper_for(const Table& t, uint64_t version)
+    {
+        if (views_version != version) [[unlikely]] find_views(version);
+        return views_on && !rebuilding && !temp_id(t.oid) ? sh->keeper.get() : nullptr;
+    }
+    [[gnu::cold]] void find_views(uint64_t version)
+    {
+        views_version = version;
+        views_on = std::ranges::any_of(cat().tables, [](const auto& kv) {
+            return kv.second->matview() && kv.second->populated && kv.second->incremental();
+        });
+        if (views_on && !sh->keeper && view_keeping()) sh->keeper = view_keeping()->make();
+    }
+    void mark_views(size_t savepoints)
+    {
+        sp_views.resize(savepoints - 1);
+        sp_views.push_back(sh->keeper && writing() ? std::optional(sh->keeper->mark()) : std::nullopt);
+    }
+    // ROLLBACK TO the last of sp_paths. `rids`: the rows are where they were.
+    void views_back(bool rids)
+    {
+        if (!sh->keeper || !holds_writer) return;
+        const auto& m = sp_views.at(sp_paths.size() - 1);
+        sh->keeper->back(m ? *m : sh->keeper->start(), rids);
+    }
 
     bool logging(const Table& t) const noexcept { return !osp.empty() && !undoing && !temp_id(t.oid); }
 

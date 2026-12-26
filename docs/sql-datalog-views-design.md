@@ -1,7 +1,9 @@
 # Datalog programs as views
 
 **Status:** draft 2026-12-25, approved for building 2026-12-26 (the user). **V-a is built** (2026-12-26; section 11 says how, and
-where it differs from section 10). The questions of section 9 are decided. Section 10 is the first step in the detail it was given with. What the user decided is marked **(user)**; the rest is proposed. It is the first use of the incremental mode **(user)**, before the machine of
+where it differs from section 10), **V-b too** (2026-12-26; section 12, and where it differs from section 5). The questions of
+section 9 are decided. Section 10 is the first step in the detail it was given with. What the user decided is marked
+**(user)**; the rest is proposed. It is the first use of the incremental mode **(user)**, before the machine of
 [datalog-operation-design.md](datalog-operation-design.md), and takes the place of what
 [sql-incremental-design.md](sql-incremental-design.md) left open for SQL's views.
 
@@ -241,7 +243,7 @@ This makes L4 the way into the circuit for both languages, in place of a planner
 ## 8. Steps
 
 1. **V-a. The syntax and the computed view**: `AS DATALOG`, `.table`, the store, dependencies, renames, pg_dump; REFRESH. V1, V5.
-2. **V-b. The circuit under the writer**: changes of tables, the step, the view's table, rollback, filling. V2 to V4, V6.
+2. **V-b. The circuit under the writer**: changes of tables, the step, the view's table, rollback, filling. V2 to V4, V6. **Built**, section 12.
 3. **V-c. SQL's views**: L4 to the circuit; filters, joins, UNION ALL.
 4. **V-d. SQL's aggregates, DISTINCT, absences, outer joins; the other types** in both languages.
 5. **V-e. The state's tables** (K8): the two layouts measured, one built. V4 without filling.
@@ -391,3 +393,124 @@ output 1 710 M. Reading the 100,000 rows of the table takes 212 M (2 100 a row),
 million rows given to the query.
 
 **Not there yet:** a condition is not passed into the program (V-f); its relations are in memory whatever `work_mem` says.
+
+## 12. V-b as built
+
+**What there is.** `CREATE MATERIALIZED VIEW .. WITH (incremental = true) AS DATALOG $$..$$`. The view's rows follow its tables at the end of
+each statement that changed them, inside the transaction. It reads tables, partitioned ones too, materialized views, Datalog views of all
+three kinds. SQL's queries, and SQL's views under `.table`, are V-c.
+
+| | Where |
+|---|---|
+| the keeper: the circuit, what is given to it, what is written from it | `lib/views/keeper.cpp`, the module `sql-views` between `sql-storage` and `sql-session` |
+| what the store calls: `before`, `changed`, `settle`, `mark`, `back`, `finish` | `lib/storage/keeper.hpp` (`ViewKeeper`) |
+| who calls | `put`, `remove`, `append_rows`, `truncate`, `drop_table`; `savepoint`, `rollback_to`, `end_statement`, `release_writer` |
+| the option, CREATE, REFRESH | `create_table_as`, `refresh_matview` in `session/partitions.cpp` |
+| what a program reads, from its tree | `l3::program_query` |
+
+**One keeper a branch, called by who holds the branch's writer.** So there is nothing to lock. The store knows an interface only, and the
+session's module gives it the one there is, as V-a does with the engine of Datalog.
+
+### What is in the circuit
+
+It is `circuit::Circuit` itself and not `Program`: each view's program is analysed alone, as at its CREATE, and its rules go in with their
+relations' numbers changed for the circuit's. Programs do not see each other's names, so nothing has to be renamed.
+
+- **A base** is the columns of a table that some program reads, with the same words for NULL. Programs that read the same share it. A
+  partitioned table is one base with several tables of rows, whose columns may stand in another order.
+- **A view that reads another incremental one** reads the relation the other is computed into, not its table.
+- **A computed Datalog view under an incremental one** is a program in the circuit too, once for all that read it.
+- **A plain materialized view** is a table: REFRESH empties and fills it, and those are changes like any others.
+
+What the circuit has is compared with what the catalog says each time the catalog is another one, at the first change of a row or at the
+statement's end. So CREATE, DROP, CREATE OR REPLACE, ATTACH and DETACH need no code of their own: rules go in and out, a partition's rows come
+or go. DDL that alters what a view has without changing a row is found with an empty circuit as well, by the catalog committed before.
+
+### A statement
+
+1. A row changes: `changed(old, new)` makes both into words, only the columns named. Equal ones cancel, others are given to the circuit.
+2. The statement ends: the circuit makes a step, and what the step did to the outputs is written to the views' tables, through `Storage`, so
+   indexes on them follow. A statement that a function runs ends in the same way, so the function's next one reads the views as they are.
+3. The transaction ends as it ends for any table. Others see a view and its tables change together.
+
+**Section 5 left open** to put the step off until somebody reads. It is not done: an error of the step belongs to the statement that caused it.
+An AFTER trigger therefore reads the views as before its statement.
+
+### Going back
+
+Not by the opposite weights, as section 5 has it: K7's history was built meanwhile. Steps are kept as long as the transaction lasts. A savepoint
+notes how many there are; ROLLBACK TO goes back to that many, ROLLBACK to none, COMMIT forgets them. A step that fails or is cancelled is undone by
+the circuit.
+
+What does not go back is rules, and what the tables had when the circuit was filled. Those raise a number, the epoch. Going back over it
+throws the circuit away, and the next write fills it. So `BEGIN; CREATE MATERIALIZED VIEW ..; ROLLBACK` costs a fill.
+
+### The view's table
+
+A change says which row goes by its value, and the store wants its RID. Section 5 has a hidden index for this. Instead the keeper has a
+table in memory, row to RID (`RowIds`), as it has the output's rows in memory anyway. V-e has to put an index in its place.
+
+A row that goes and one that comes in the same step are one update in place: a group whose count is another costs an update and not a DELETE and
+an INSERT. The view's unique indexes are looked at once all rows of the step are written, so two keys may change places; a key in two rows is the
+statement's error (23505), and names the view.
+
+### Filled when, and with what
+
+- **Nothing at the open.** The views' rows are in the store. The first write to a table that one reads fills the circuit with all bases, makes
+  one step, and compares each view with its table. They are equal, unless the store was written by a build that did not know of views; what
+  differs is written.
+- **REFRESH** does the same at once. `WITH NO DATA`, at CREATE or REFRESH, takes the view out of the circuit until the next REFRESH; it is refused
+  while another incremental view reads it (55000).
+
+### Limits and refusals
+
+- `incremental_work_mem`, a setting, 1 GB when not set: what the circuit and the RIDs of one branch may take in memory. A statement that would take
+  more fails (53400), and its hint names the setting.
+- A cancel and `statement_timeout` are looked at every 65,536 rows that the circuit's nodes put out.
+- Refused at CREATE with the place (0A000): a query that is not a program; a program with `autoinc()`, `ord()` or a choice-domain, none of
+  which has a value that a step could find again; an SQL view under `.table`.
+- Refused later: row security on a table that is read (0A000), as which rows a view had would depend on who writes.
+
+### Tests
+
+`tests/unit/sql_incremental_views_test.cpp`. V2 and V3 at random: nine programs, one over another, over plain and partitioned tables;
+statements, functions with EXCEPTION blocks, savepoints, rollbacks, views made and dropped, partitions attached and detached, columns dropped,
+the store opened again. After each statement every view is compared with the same program computed, on each of the three kinds of store.
+`MEMORIA_TEST_SEEDS=100:400` runs others; 560 more on each kind of store were run before the commit. The corpus: `as_views.py` makes each view incremental too,
+when half of its facts are there: 106 of the 111 programs. pg_dump and its restores have two such views.
+
+**Found on the way, and mended**; none of the three has to do with incremental views:
+- On OLTP and SWMR stores a ROLLBACK TO after another one could leave rows behind, or fail with "no row to update": a row deleted and brought back has
+  another RID, and the undo log's older entries still named the old one.
+- On the same stores the first transaction after an open could not ROLLBACK TO a savepoint, as if it had changed the catalog.
+- REFRESH MATERIALIZED VIEW did not look at the view's unique indexes, and left duplicates under them.
+
+### What it costs
+
+Instructions by `benchmarks/views_bench`, a memory store, 100,000 rows of `orders` or `roads`. A step is a statement of its own that changes one row, by turns
+an INSERT, an UPDATE and a DELETE, its parse and commit included; `bulk` is one INSERT of 10,000 rows. "Without" is the same with no view.
+
+| View | rows | computed in a query | filled at CREATE | a step | without | bulk | without | bytes a row of the table |
+|---|---|---|---|---|---|---|---|---|
+| `absent`: customers without an order | 100 | 240 M | 137 M | 364 K | 385 K | 167 M | 163 M | 155 |
+| `join`: orders over 90 with their cities | 9,000 | 413 M | 324 M | 523 K | 385 K | 188 M | 163 M | 733 |
+| `count`: each customer's orders and their sum | 10,000 | 2,685 M | 496 M | 737 K | 385 K | 609 M | 163 M | 862 |
+| `reach`: the closure of circles of ten | 1,000,000 | 2,238 M | 12,261 M | 1,711 K | 450 K | 1,333 M | 63 M | 6,031 |
+
+- **A step costs what it changes**: some 150,000 to 350,000 instructions over the statement's own for one to three rows of the view, half of it the view's
+  table. In `reach` it is ten to twenty rows a step. (`absent` is within what the statement itself varies by.)
+- **In a large statement** a row costs 400 instructions in `absent`, 2,500 in `join`, 45,000 in `count`, where each of the 10,000 rows changes a group of its
+  own and so a row of the view; a derived row of `reach` costs 12,700.
+- **The first write after an open** costs the fill: 10,876 M for `reach`.
+- **Memory** is the circuit's: 155 to 862 bytes a row of the table, 600 a row of the closure.
+- On an OLTP store the steps cost the same within 5 %.
+
+**V6**, `sql_bench` against the build before V-b, 100,000 rows; no incremental view in the database:
+
+| | before | after |
+|---|---|---|
+| `insert` | 1,099.64 M | 1,099.87 M |
+| `insert-select` | 501.26 M | 500.97 M |
+| `point` | 116,271 | 114,458 |
+| `prepare-point` | 131.68 M | 130.46 M |
+| `prepare-view` | 248.49 M | 248.72 M |

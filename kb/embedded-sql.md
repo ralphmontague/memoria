@@ -3,7 +3,7 @@
   id: "embedded-sql",
   title: "SQL inside a process, with PostgreSQL's dialect and wire protocol",
   status: "works",
-  reviewed: "2026-12-25",
+  reviewed: "2026-12-26",
 
   problem: "Query and change tables with SQL from inside a program, as with SQLite, in PostgreSQL's dialect, and reach the same database from other processes with PostgreSQL's drivers.",
   forces: ["SQL in the process, no server to run", "PostgreSQL's dialect, types and errors", "the same program embedded and against a server", "Memoria containers read as tables", "Datalog and incremental queries over the same engine"],
@@ -46,12 +46,12 @@
   anchors: {
     "sql.database.api": "11aaaba00e845a29",
     "sql.database.statement": "5544eedfd4eca57b",
-    "sql.storage.end_statement": "d4f9eec621231583",
-    "sql.storage.savepoint": "76dc42dad4e0f901",
+    "sql.storage.end_statement": "80576ddfcf5504d3",
+    "sql.storage.savepoint": "dbd87e18415159b8",
     "sql.capi.header": "3ad269fd241f5fc1",
     "docs.msql.transaction_lock": "db6db0127c876bc4"
   },
-  stamped_at: "3f5d0c1f5",
+  stamped_at: "4cb7738fc",
   docs: ["docs/sql-engine-design.md", "docs/sql-tables-design.md", "docs/msql-design.md", "docs/sql-capi-design.md", "docs/sql-pg-compat-design.md", "docs/session-store-design.md", "docs/sql-datalog-views-design.md"],
   examples: ["kb/examples/embedded-sql/orders.cpp"],
   related: ["versioned-kv", "store-introspection"]
@@ -271,8 +271,11 @@ removed at the next open.
 `WITH RECURSIVE` says badly: recursion through several relations, or many rules. `DATALOG $$..$$` is also a query by itself.
 Datalog has no NULL, so a column that may be NULL needs a word: `amount or 0`, `amount not null`. The whole
 program runs each time the view is read, with its relations in memory whatever `work_mem` says, and a condition on the view
-is not passed into it; `CREATE MATERIALIZED VIEW .. AS DATALOG` keeps the rows, to be refreshed
-(docs/sql-datalog-views-design.md).
+is not passed into it; `CREATE MATERIALIZED VIEW .. AS DATALOG` keeps the rows, to be refreshed.
+`CREATE MATERIALIZED VIEW .. WITH (incremental = true) AS DATALOG` keeps them up to date by itself: at the end of each
+statement that changed a table it reads, in the same transaction, at a cost by what changed and not by the tables'
+size. What it is computed from is in memory (some hundred bytes a row, at most `incremental_work_mem`), and the first write
+after an open makes it again from the tables. SQL queries cannot be kept so yet (docs/sql-datalog-views-design.md).
 
 **Beyond SQL.** `Database::attach(name, relation)` reads a relation of the table model
 (any Memoria container with an adapter) as a read-only table; datascope's SQL runs this way

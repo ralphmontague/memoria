@@ -238,6 +238,7 @@ Each module is a CMake library. A module depends only on the modules below it in
 | 6 | `sql-core` | L4, its laws, the logical optimiser (rewrites, join order on access patterns and estimates), the DBSP rewrite | new; `ee` (Datalog IR) joins it |
 | 7 | engines | `engine-row` (`exec`, `eval`, `jit`, batches, spills), `engine-datalog` (semi-naive and incremental runtime), and later `engine-columnar` and `engine-federated`; each one is L4 → its L5 → execution | `exec`, `eval`, `jit`, `rows`, `datalog_engine`, `dl_eval` |
 | 8 | `sql-storage` | the default table model: heap, indexes, GIN, partitions, sequences, TOAST; the adapters of section 3.5 | `storage` (data part), `tables/`, `gin`, `partition` |
+| 8a | `sql-views` | the incremental views: the circuit under the writer ([sql-datalog-views-design.md](sql-datalog-views-design.md), 12); `sql-storage` knows its interface | `lib/views` |
 | 9 | `sql-session` | statements, by family: DDL (tables, types, functions, roles and ACLs, policies, triggers), DML, transactions and locks, cursors, settings; PL/pgSQL execution | `database`, `plpgsql_exec`, `settings` |
 | 10 | servers | `pgwire`, `msqld`, `msql`, `capi`, bindings | as today |
 

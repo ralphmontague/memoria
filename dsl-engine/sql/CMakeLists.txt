@@ -68,7 +68,7 @@ endif()
 # below for its usage requirements. sql-ir (lib/ir) is headers only. MemoriaSql is their
 # objects. A module uses only itself and the modules below it: scripts/sql-modules.py
 # checks it, by includes and by symbols (the sql.modules test).
-set(MEMORIA_SQL_MODULE_DIRS types front catalog core analyze exec datalog storage session)
+set(MEMORIA_SQL_MODULE_DIRS types front catalog core analyze exec datalog storage views session)
 set(MEMORIA_SQL_MODULE_TARGETS)
 set(_below)
 foreach(dir IN LISTS MEMORIA_SQL_MODULE_DIRS)

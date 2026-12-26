@@ -53,7 +53,7 @@ namespace ddl_impl {
 }   // namespace ddl_impl
 
 // G10: WITH (storage parameters), PostgreSQL's reloptions.c: `kind` 'i' a
-// btree index's, 'g' a gin index's, 't' a table's; a value missing: "true"
+// btree index's, 'g' a gin index's, 't' a table's, 'm' a materialized view's; a value missing: "true"
 // (kept so). They change nothing here. `names_only`: RESET's, the names
 // checked, no values.
 Expected<void> check_reloptions(std::vector<std::pair<std::string, std::string>>& opts, char kind, bool names_only)
@@ -77,6 +77,8 @@ Expected<void> check_reloptions(std::vector<std::pair<std::string, std::string>>
         {"autovacuum_vacuum_insert_scale_factor", 'r', 0, 100}, {"autovacuum_analyze_scale_factor", 'r', 0, 100},
         {"user_catalog_table", 'b', 0, 0}, {"vacuum_index_cleanup", 'e', 0, 0}, {"vacuum_truncate", 'b', 0, 0}};
     // H-R5: a view's (view_relopt_tab).
+    // V-b: a materialized view's own; the others are a table's.
+    static constexpr Opt matview[] = {{"incremental", 'b', 0, 0}};
     static constexpr Opt view[] = {{"security_barrier", 'b', 0, 0}, {"security_invoker", 'b', 0, 0}, {"check_option", 'c', 0, 0}};
     std::span<const Opt> known = kind == 'g' ? std::span<const Opt>(gin) : kind == 'i' ? std::span<const Opt>(btree)
                                : kind == 'v' ? std::span<const Opt>(view) : std::span<const Opt>(table);
@@ -84,7 +86,7 @@ Expected<void> check_reloptions(std::vector<std::pair<std::string, std::string>>
         auto& [name, value] = opts[k];
         std::string_view n = name;
         if (const auto dot = n.find('.'); dot != std::string_view::npos) {
-            if (kind != 't' || n.substr(0, dot) != "toast") {
+            if ((kind != 't' && kind != 'm') || n.substr(0, dot) != "toast") {
                 return sql_error("22023", std::format("unrecognized parameter namespace \"{}\"", n.substr(0, dot)));
             }
             n.remove_prefix(dot + 1);
@@ -99,6 +101,7 @@ Expected<void> check_reloptions(std::vector<std::pair<std::string, std::string>>
         for (const auto& x: known) {
             if (x.name == n) o = &x;
         }
+        if (kind == 'm' && n == matview[0].name) o = &matview[0];
         if (!o) return sql_error("22023", std::format("unrecognized parameter \"{}\"", n));
         if (value.empty()) value = "true";
         std::string v = value;

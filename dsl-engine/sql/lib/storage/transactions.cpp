@@ -608,6 +608,9 @@ Expected<void> Storage::reset_branch(std::string_view name, std::string_view at,
     // commits; a crash between them is finished at the next open
     // (finish_resets, G-R5).
     const std::string hold = std::string("\x01reset ") + std::string(name);
+    for (const auto& b: m.sh->open_branches()) {
+        if (b->branch == name) b->keeper.reset();   // V-b: its tables are others
+    }
     return store_commit(m, [&] {
         if (has_branch(*m.sh->swmr, hold)) remove_branch_now(m, hold);
         {
@@ -873,6 +876,45 @@ std::unique_ptr<Storage> Storage::session() const
     return s;
 }
 
+// ---- V-b: the incremental views (docs/sql-datalog-views-design.md, 12)
+
+namespace {
+std::atomic<const ViewKeeping*> keeping{};
+}
+void set_view_keeping(const ViewKeeping* k) noexcept { keeping.store(k, std::memory_order_relaxed); }
+const ViewKeeping* view_keeping() noexcept { return keeping.load(std::memory_order_relaxed); }
+
+Expected<void> Storage::settle_views(ViewFill fill)
+{
+    auto& m = *impl_;
+    if (m.views_version != catalog_->version) [[unlikely]] m.find_views(catalog_->version);
+    if (!m.sh->keeper || !m.writing()) return {};
+    return m.sh->keeper->settle(*this, fill);
+}
+
+size_t Storage::view_rows(uint64_t view) const { return impl_->sh->keeper ? impl_->sh->keeper->rows(view) : 0; }
+
+size_t Storage::incremental_work_mem() const
+{
+    constexpr std::string_view name = "incremental_work_mem";
+    std::optional<int64_t> kb;
+    if (const auto* s = impl_->settings) {
+        if (const auto it = s->find(std::string(name)); it != s->end()) kb = setting_integer(name, it->second);
+    }
+    if (!kb) kb = setting_integer(name, find_param(name)->value);
+    return size_t(kb.value_or(0)) * 1024;
+}
+
+CatalogMark Storage::catalog_mark() const noexcept
+{
+    const auto& m = *impl_;
+    return m.draft_ ? CatalogMark{nullptr, impl_.get(), catalog_->version} : CatalogMark{m.pub_ ? m.pub_.get() : m.cat_.get(), nullptr, 0};
+}
+std::shared_ptr<const void> Storage::catalog_held() const noexcept { return impl_->pub_ ? impl_->pub_ : impl_->cat_; }
+const Catalog& Storage::committed_catalog() const noexcept { return impl_->pub_ ? *impl_->pub_ : *impl_->cat_; }
+bool Storage::catalog_changed() const noexcept { return impl_->catalog_changed(catalog_->version); }
+bool Storage::undoing() const noexcept { return impl_->undoing; }
+
 // kb-anchor: sql.storage.end_statement
 Expected<void> Storage::end_statement_local(bool ok, bool wrote)
 {
@@ -908,6 +950,13 @@ Expected<void> Storage::end_statement_local(bool ok, bool wrote)
     // commit (docs/sql-sequences-design.md, section 2); a failure is the
     // statement's, rolled back.
     std::optional<Error> seq_error;
+    // What wrote the rows did it at its statement's end; the rest is here.
+    if (ok && !m.tp_prepared) {
+        if (auto w = settle_views(); !w) {
+            seq_error = std::move(w.error());
+            ok = false;
+        }
+    }
     // The relations' keys' OIDs of a changed catalog (series 6 R1); a
     // cluster's prepared writer had them before its prepare (CL3).
     if (ok && m.catalog_changed(catalog_->version) && !m.tp_prepared) {
@@ -966,6 +1015,9 @@ Expected<void> Storage::end_statement_local(bool ok, bool wrote)
         auto r = catch_as_error([&]{
             store::internal::commit(m.owriter, point ? ConsistencyPoint::YES : ConsistencyPoint::NO);
         });
+        // V-b: which of the two a failed commit left is not known here.
+        if (r) m.committed_now = true;
+        else m.sh->keeper.reset();
         // The session store's after the database's (SS-2).
         if (r) r = m.tcommit();
         uint64_t seq = 0;
@@ -1030,6 +1082,8 @@ Expected<void> Storage::end_statement_local(bool ok, bool wrote)
                 m.sh->drop_replaced(m.base, std::move(before));
             }
         });
+        if (r) m.committed_now = true;
+        else m.sh->keeper.reset();
         if (r) r = m.tcommit();
         m.drop_branch();
         if (!r) {
@@ -1072,6 +1126,7 @@ Expected<void> Storage::savepoint(std::string_view name, bool internal)
         return sql_error("25P01", "SAVEPOINT can only be used in transaction blocks");
     }
     auto& m = *impl_;
+    LOGOS_TRY_VOID(settle_views());
     if (m.cl) [[unlikely]] m.cl_sps.emplace_back(std::string(name), m.cl_writes);
     if (m.is_oltp()) {
         // One linear branch, no snapshot to go back to: an undo log of the
@@ -1080,6 +1135,7 @@ Expected<void> Storage::savepoint(std::string_view name, bool internal)
                                             m.seq_cache, m.seq_changed});
         m.sp_paths.resize(m.osp.size() - 1);
         m.sp_paths.push_back(m.path);
+        m.mark_views(m.sp_paths.size());
         return {};
     }
     LOGOS_TRY_VOID(m.writer());
@@ -1092,6 +1148,7 @@ Expected<void> Storage::savepoint(std::string_view name, bool internal)
         m.savepoints.emplace_back(std::string(name), mark);
         m.sp_paths.resize(m.savepoints.size() - 1);
         m.sp_paths.push_back(m.path);
+        m.mark_views(m.sp_paths.size());
         m.sp_twrites.resize(m.savepoints.size() - 1);
         m.sp_twrites.push_back(m.ts() ? m.ts()->writes : 0);
         m.snp = store::internal::branch(*mark);
@@ -1149,6 +1206,7 @@ Expected<void> Storage::rollback_to(std::string_view name, bool internal)
     aborted_ = false;
     LOGOS_TRY_VOID(m.load());
     if (tpart) Impl::add_part(m.wcat(), *tpart);
+    m.views_back(true);
     return {};
 }
 
@@ -1219,6 +1277,7 @@ Expected<void> Storage::oltp_rollback_to(std::string_view name)
     // The savepoint stays; the later ones go.
     m.osp.erase(it.base(), m.osp.end());
     m.sp_paths.resize(m.osp.size());
+    m.views_back(false);
     if (m.path != m.sp_paths.back()) {
         m.path = m.sp_paths.back();
         rebind();

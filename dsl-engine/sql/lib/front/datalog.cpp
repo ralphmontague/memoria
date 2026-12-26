@@ -1747,12 +1747,13 @@ void set_table_kinds(DatalogView& view, size_t table, std::span<const Kind> kind
 
 DatalogError datalog_error(const Error& analysis)
 {
-    // "program:line:column: what"
+    // "program:line:column: what"; the circuit's have no file.
     std::string text(analysis.message());
     DatalogError r;
+    const bool file = text.empty() || !std::isdigit(uint8_t(text[0]));
     size_t at = text.find(':');
     uint32_t n[2]{};
-    size_t i = at == std::string::npos ? 0 : at + 1;
+    size_t i = at == std::string::npos || !file ? 0 : at + 1;
     bool placed = at != std::string::npos;
     for (uint32_t& x: n) {
         const size_t from = i;

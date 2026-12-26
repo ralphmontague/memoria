@@ -240,7 +240,7 @@ Expected<void> run_create_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
             return sql_error_detail_hint("42809", "cannot specify storage parameters for a partitioned table", "",
                                          "Specify storage parameters for its leaf partitions instead.");
         }
-        LOGOS_TRY_VOID(check_reloptions(opts, 't'));
+        LOGOS_TRY_VOID(check_reloptions(opts, ts.matview() ? 'm' : 't'));
     }
     LOGOS_TRY(uint64_t schema, creation_schema(st, ts, ts.temp()));
     if (name_taken(st, schema, ts.name())) {

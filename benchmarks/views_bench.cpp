@@ -1,0 +1,216 @@
+// Copyright 2026 Ralph Montague
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// A Datalog program as a view, in each way there is (docs/sql-datalog-views-design.md, 12): computed
+// in the query, materialized and filled by REFRESH, kept by the circuit. What each costs, in
+// instructions, and what the last one adds to a write of the tables under it.
+//
+//   views_bench [STORE=memory] [ROWS=100000] [STEPS=1000] [PROGRAM...]
+//
+// STORE: memory, oltp or swmr (a file in TMPDIR). Programs:
+//   join   orders over 90 with their customers' cities: a row in 10 of ROWS orders, ROWS / 10 customers
+//   count  the number and the sum of each customer's orders
+//   reach  the closure of ROWS roads in circles of ten: ten rows a road
+//   absent customers without an order
+//
+// A step is a statement of its own that changes one row, by turns an INSERT, an UPDATE and a DELETE.
+// `bulk` is one INSERT of a tenth of the rows.
+
+#include <memoria/sql/database.hpp>
+#include <memoria/sql/value.hpp>
+
+#include <fmt/format.h>
+
+#include <algorithm>
+#include <cstdlib>
+#include <filesystem>
+#include <functional>
+#include <map>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include <linux/perf_event.h>
+#include <malloc.h>
+#include <sys/ioctl.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+using namespace memoria;
+using namespace memoria::sql;
+
+namespace {
+
+struct Counter {
+    int fd{-1};
+    Counter()
+    {
+        perf_event_attr a{};
+        a.type = PERF_TYPE_HARDWARE;
+        a.size = sizeof(a);
+        a.config = PERF_COUNT_HW_INSTRUCTIONS;
+        a.exclude_kernel = 1;
+        a.exclude_hv = 1;
+        fd = int(syscall(SYS_perf_event_open, &a, 0, -1, -1, 0));
+        if (fd < 0) {
+            fmt::print(stderr, "no instruction counter (perf_event_paranoid)\n");
+            std::exit(1);
+        }
+    }
+    ~Counter() { ::close(fd); }
+    Counter(const Counter&) = delete;
+    Counter& operator=(const Counter&) = delete;
+    uint64_t now() const
+    {
+        uint64_t v = 0;
+        return ::read(fd, &v, sizeof(v)) == sizeof(v) ? v : 0;
+    }
+};
+
+const std::map<std::string, std::string> TEXTS = {
+    {"join", ".table orders(id, customer, amount) .table customers(id, city) .decl big(o: number, city: symbol) .output big "
+             "big(o, city) :- orders(o, c, a), a > 90, customers(c, city)."},
+    {"count", ".table orders(id, customer, amount) .decl n(c: number, n: number, total: number) .output n "
+              "n(c, n, t) :- orders(_, c, _), n = count : { orders(_, c, _) }, t = sum a : { orders(_, c, a) }."},
+    {"reach", ".table roads(a, b) .decl r(a: number, b: number) .output r r(a, b) :- roads(a, b). r(a, c) :- r(a, b), roads(b, c)."},
+    {"absent", ".table orders(customer) .table customers(id) .decl w(c: number) .output w w(c) :- customers(c), !orders(c)."},
+};
+
+void exec(Database& db, const std::string& text)
+{
+    if (auto r = db.exec(text); !r) {
+        fmt::print(stderr, "{}: {}\n", text.substr(0, 200), to_string(r.error()));
+        std::exit(1);
+    }
+}
+
+int64_t number(Database& db, const std::string& text)
+{
+    auto st = db.prepare(text);
+    if (!st || !st->step().value_or(false)) {
+        fmt::print(stderr, "{}: no row\n", text);
+        std::exit(1);
+    }
+    return st->column(0).i;
+}
+
+std::string big(uint64_t n) { return n < 10'000'000 ? fmt::format("{:.0f} K", double(n) / 1e3) : fmt::format("{:.0f} M", double(n) / 1e6); }
+
+}
+
+int main(int argc, char** argv)
+{
+    const std::string store = argc > 1 ? argv[1] : "memory";
+    const int64_t rows = argc > 2 ? std::atoll(argv[2]) : 100'000;
+    const int64_t steps = (argc > 3 ? std::atoll(argv[3]) + 2 : 1000) / 3 * 3;        // rounds of three
+    std::vector<std::string> names(argv + std::min(argc, 4), argv + argc);
+    if (names.empty()) {
+        for (const auto& [name, text]: TEXTS) {
+            names.push_back(name);
+        }
+    }
+    const StoreKind kind = store == "oltp" ? StoreKind::oltp : store == "swmr" ? StoreKind::swmr : StoreKind::memory;
+    const auto path = (std::filesystem::temp_directory_path() / fmt::format("views_bench_{}.db", ::getpid())).string();
+    const Counter counter;
+    fmt::print("{} store, {} rows, {} steps; instructions\n", store, rows, steps);
+    fmt::print("{:8} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9}\n", "", "rows", "computed", "REFRESH", "fill", "step", "no view",
+               "bulk", "no view", "reopened", "bytes/row");
+    for (const auto& name: names) {
+        const auto text = TEXTS.find(name);
+        if (text == TEXTS.end()) {
+            fmt::print(stderr, "no program {}\n", name);
+            return 1;
+        }
+        std::filesystem::remove(path);
+        std::optional<Database> db;
+        const auto open = [&] {
+            db.reset();
+            auto o = Database::open(path, kind);
+            if (!o) {
+                fmt::print(stderr, "{}: {}\n", path, to_string(o.error()));
+                std::exit(1);
+            }
+            db.emplace(std::move(*o));
+        };
+        open();
+        const auto cost = [&](const std::function<void()>& fn) {
+            const uint64_t from = counter.now();
+            fn();
+            return counter.now() - from;
+        };
+        const bool roads = name == "reach";
+        exec(*db, "CREATE TABLE orders(id int PRIMARY KEY, customer int NOT NULL, amount int NOT NULL, note text)");
+        exec(*db, "CREATE TABLE customers(id int PRIMARY KEY, city text NOT NULL)");
+        exec(*db, "CREATE TABLE roads(a int NOT NULL, b int NOT NULL)");
+        if (roads) {
+            exec(*db, fmt::format("INSERT INTO roads SELECT g, g / 10 * 10 + (g + 1) % 10 FROM generate_series(0, {}) g", rows - 1));
+        }
+        else {
+            exec(*db, fmt::format("INSERT INTO orders SELECT g, g * 7 % {}, g * 13 % 100, 'note ' || g FROM generate_series(0, {}) g", rows / 10, rows - 1));
+            exec(*db, fmt::format("INSERT INTO customers SELECT g, 'city ' || g % 1000 FROM generate_series(0, {}) g", rows / 10 + 99));
+        }
+        // One row more, changed, gone; a road is out of a circle and into another.
+        const auto step = [&](int64_t i) {
+            const int64_t k = rows * 2 + i / 3;
+            switch (i % 3) {
+                case 0: exec(*db, roads ? fmt::format("INSERT INTO roads VALUES ({}, {})", k * 7 % rows, k)
+                                        : fmt::format("INSERT INTO orders VALUES ({}, {}, 95, 'more')", k, k * 31 % (rows / 10 + 100))); break;
+                case 1: exec(*db, roads ? fmt::format("UPDATE roads SET b = {} WHERE a = {} AND b = {}", k + 1, k * 7 % rows, k)
+                                        : fmt::format("UPDATE orders SET customer = {} WHERE id = {}", k * 37 % (rows / 10 + 100), k)); break;
+                default: exec(*db, roads ? fmt::format("DELETE FROM roads WHERE a = {} AND b = {}", k * 7 % rows, k + 1)
+                                         : fmt::format("DELETE FROM orders WHERE id = {}", k));
+            }
+        };
+        if (roads) {
+            exec(*db, "CREATE INDEX ON roads(a)");
+        }
+        const auto all_steps = [&] {
+            return cost([&] {
+                       for (int64_t i = 0; i < steps; i++) step(i);
+                   }) / uint64_t(steps);
+        };
+        const auto bulk = [&] {
+            const uint64_t n = cost([&] {
+                exec(*db, roads ? fmt::format("INSERT INTO roads SELECT g, g / 10 * 10 + (g + 1) % 10 FROM generate_series({}, {}) g", rows * 10, rows * 10 + rows / 10 - 1)
+                                : fmt::format("INSERT INTO orders SELECT g, g * 7 % {}, g * 13 % 100, 'note ' || g FROM generate_series({}, {}) g", rows / 10,
+                                              rows * 10, rows * 10 + rows / 10 - 1));
+            });
+            exec(*db, roads ? fmt::format("DELETE FROM roads WHERE a >= {}", rows * 10) : fmt::format("DELETE FROM orders WHERE id >= {}", rows * 10));
+            return n;
+        };
+        all_steps();        // what the first statements make: pages, plans
+        const uint64_t bare_step = all_steps(), bare_bulk = bulk();
+        exec(*db, fmt::format("CREATE VIEW computed AS DATALOG $${}$$", text->second));
+        int64_t out = 0;
+        const uint64_t computed = cost([&] { out = number(*db, "SELECT count(*) FROM computed"); });
+        exec(*db, fmt::format("CREATE MATERIALIZED VIEW filled AS DATALOG $${}$$ WITH NO DATA", text->second));
+        const uint64_t refresh = cost([&] { exec(*db, "REFRESH MATERIALIZED VIEW filled"); });
+        exec(*db, "DROP MATERIALIZED VIEW filled");
+        ::malloc_trim(0);
+        const size_t before = ::mallinfo2().uordblks + ::mallinfo2().hblkhd;
+        const uint64_t fill = cost([&] { exec(*db, fmt::format("CREATE MATERIALIZED VIEW kept WITH (incremental = true) AS DATALOG $${}$$", text->second)); });
+        const size_t bytes = ::mallinfo2().uordblks + ::mallinfo2().hblkhd - before;
+        const uint64_t kept_step = all_steps(), kept_bulk = bulk();
+        if (number(*db, "SELECT count(*) FROM ((TABLE kept EXCEPT ALL TABLE computed) UNION ALL (TABLE computed EXCEPT ALL TABLE kept)) d") != 0) {
+            fmt::print(stderr, "{}: the kept view is not the computed one\n", name);
+            return 1;
+        }
+        open();
+        const uint64_t reopened = cost([&] { step(0); });
+        fmt::print("{:8} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9}\n", name, out, big(computed), big(refresh), big(fill), big(kept_step),
+                   big(bare_step), big(kept_bulk), big(bare_bulk), big(reopened), bytes / size_t(rows));
+        std::fflush(stdout);
+    }
+    std::filesystem::remove(path);
+}

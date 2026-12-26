@@ -244,7 +244,7 @@ Expected<int64_t> Storage::update(Table& t, int64_t rid, const Row& row, const R
 }
 
 // A row written: a new one (no rid) or one replaced; the indexes follow. Its RID.
-Expected<int64_t> Storage::put(Table& t, std::optional<int64_t> rid, const Row& row, const Row* old)
+Expected<int64_t> Storage::put_row(Table& t, std::optional<int64_t> rid, const Row& row, const Row* old)
 {
     auto& m = *impl_;
     // A statement's writer: the database's began with it, else here; a
@@ -348,7 +348,65 @@ Expected<int64_t> Storage::put(Table& t, std::optional<int64_t> rid, const Row& 
     return new_rid;
 }
 
+// V-b: a write that the incremental views' keeper hears of (docs/sql-datalog-views-design.md, 12).
+Expected<int64_t> Storage::put(Table& t, std::optional<int64_t> rid, const Row& row, const Row* old)
+{
+    ViewKeeper* const views = impl_->keeper_for(t, catalog_->version);
+    if (!views) [[likely]] return put_row(t, rid, row, old);
+    LOGOS_TRY_VOID(impl_->write_on(false));
+    LOGOS_TRY_VOID(views->before(*this, t));
+    LOGOS_TRY(const int64_t now, put_row(t, rid, row, old));
+    LOGOS_TRY_VOID(views->changed(*this, t, old, rid.value_or(0), &row, now));
+    return now;
+}
+
 Expected<void> Storage::append_rows(Table& t, size_t n, const std::function<void (size_t, Row&)>& row_at)
+{
+    ViewKeeper* const views = impl_->keeper_for(t, catalog_->version);
+    if (!views || n == 0 || !views->watches(*this, t)) [[likely]] return append(t, n, row_at);
+    LOGOS_TRY_VOID(impl_->write_on(false));
+    LOGOS_TRY_VOID(views->before(*this, t));
+    int64_t first = 0;
+    if (t.cluster < 0) {
+        LOGOS_TRY(first, impl_->next_rid(t.ctr));
+    }
+    {
+        // append() may write a row at a time, by put().
+        struct Quiet {
+            bool& on;
+            const bool was = std::exchange(on, true);
+            ~Quiet() { on = was; }
+        } quiet{impl_->rebuilding};
+        LOGOS_TRY_VOID(append(t, n, row_at));
+    }
+    Row r(t.cols.size());
+    for (size_t i = 0; i < n; i++) {
+        row_at(i, r);
+        // A clustered table's RIDs are its rows' keys.
+        LOGOS_TRY_VOID(views->changed(*this, t, nullptr, 0, &r, t.cluster < 0 ? first + int64_t(i) : r[size_t(t.cluster)].i));
+    }
+    return {};
+}
+
+Expected<void> Storage::rows_go(const Table& t)
+{
+    ViewKeeper* const views = impl_->keeper_for(t, catalog_->version);
+    if (!views || !views->watches(*this, t)) return {};
+    LOGOS_TRY_VOID(impl_->write_on(false));
+    LOGOS_TRY_VOID(views->before(*this, t));
+    Row r;
+    size_t n = 0;
+    return stream(t, [&](int64_t rid, RowRef row) -> Expected<bool> {
+        if (++n % 4096 == 0) { LOGOS_TRY_VOID(poll()); }
+        r.assign(row.begin(), row.end());
+        LOGOS_TRY_VOID(views->changed(*this, t, &r, rid, nullptr, 0));
+        return true;
+    });
+}
+
+Expected<int64_t> Storage::next_rid(const Table& t) { return impl_->next_rid(t.ctr); }
+
+Expected<void> Storage::append(Table& t, size_t n, const std::function<void (size_t, Row&)>& row_at)
 {
     if (t.part_spec) [[unlikely]] return sql_error("XX000", std::format("rows of the partitioned table \"{}\" not routed to a partition", t.name));
     auto& m = *impl_;
@@ -675,9 +733,14 @@ Expected<void> Storage::remove(const Table& t, int64_t rowid, const Row& old)
     // A statement's writer: the database's began with it, else here; a
     // temporary table's the session store's (SS-2).
     LOGOS_TRY_VOID(m.write_on(temp_id(t.oid)));
+    ViewKeeper* const views = m.keeper_for(t, catalog_->version);
+    if (views) [[unlikely]] { LOGOS_TRY_VOID(views->before(*this, t)); }
     std::optional<size_t> logged;
     if (m.logging(t)) logged = m.log('d', t, rowid, 0, &old, nullptr);
-    auto done = [&] { if (logged) m.undo[*logged].done = true; };
+    auto done = [&]() -> Expected<void> {
+        if (logged) m.undo[*logged].done = true;
+        return views ? views->changed(*this, t, &old, rowid, nullptr, 0) : Expected<void>{};
+    };
     Row vals;
     TextPool pool;
     for (const auto& e: m.index_cols(t)) {
@@ -693,12 +756,12 @@ Expected<void> Storage::remove(const Table& t, int64_t rowid, const Row& old)
         LOGOS_TRY(auto* c, m.clustered(t.ctr));
         LOGOS_TRY(bool there, catch_as_error([&]{ return c->remove(rowid); }));
         if (there) t.size_hint--;
-        done();
+        LOGOS_TRY_VOID(done());
         return m.drop_moved(t, moved);
     }
     LOGOS_TRY(auto* h, m.heap(t.ctr));
     LOGOS_TRY_VOID(catch_as_error([&]{ (void)h->remove(uint64_t(rowid)); }));
-    done();
+    LOGOS_TRY_VOID(done());
     return m.drop_moved(t, moved);
 }
 std::vector<GinIndex> Storage::gin_indexes_of(const Table& t)

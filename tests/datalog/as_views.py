@@ -17,6 +17,8 @@
 # gives what mdatalog gives. Each .output is a view of its own, computed and materialized; the
 # facts of an .input R are in a table R_in, read by .table and a rule. as_views.txt says which
 # programs a view takes, and why not the others.
+# Law V2 (section 12) as well: the same views incremental, made when half of the facts are there.
+# The others come, some go, all go and come again, and each time a kept view has a computed one's rows.
 #
 #   as_views.py --mdatalog PATH --msql PATH [--update] [--keep DIR] [NAME...]
 
@@ -221,7 +223,47 @@ def compare(name, work):
             return f"{name}: FAILED: {rel}: {len(got)} rows, not {len(want)}", f"only in SQL {[x for x in a if x not in b][:3]}, only in Datalog {[x for x in b if x not in a][:3]}"
         if [l for l in said[f"@less {i}"] if l] != ["0"]:
             return f"{name}: FAILED: {rel}: materialized is another", ""
-    return f"{name}: equal, {len(outs)} view{'s' if len(outs) > 1 else ''}", ""
+    said_of, wrong = incremental(name, work, script, outs, body, reads)
+    if wrong:
+        return f"{name}: FAILED: {wrong}", ""
+    return f"{name}: equal, {len(outs)} view{'s' if len(outs) > 1 else ''}; {said_of}", ""
+
+
+def incremental(name, work, script, outs, body, reads):
+    creates = [l for l in script if l.startswith("CREATE TABLE")]
+    inserts = [l for l in script if l.startswith("INSERT")]
+    first, then = [], []
+    for l in inserts:
+        head, values = l.rstrip(";").split(" VALUES ", 1)
+        rows = re.findall(r"\((?:'(?:[^']|'')*'(?:, )?)*\)", values)
+        half = len(rows) // 2
+        for part, to in ((rows[:half], first), (rows[half:], then)):
+            if part:
+                to.append(f"{head} VALUES {', '.join(part)};")
+    names = [l.split("(")[0].split()[-1] for l in creates]
+    views = range(len(outs))
+    same = [f"SELECT 'v{i}', count(*) FROM (TABLE v{i} EXCEPT ALL TABLE i{i} UNION ALL (TABLE i{i} EXCEPT ALL TABLE v{i})) d;" for i in views]
+    text = ["\\set VERBOSITY verbose", *creates, *first]
+    for i, (rel, p) in enumerate(outs):
+        program = f"{body}\n{reads}\n.output {rel}\n"
+        text += [f"CREATE VIEW v{i} AS DATALOG $dl${program}$dl$;",
+                 f"CREATE MATERIALIZED VIEW i{i} WITH (incremental = true) AS DATALOG $dl${program}$dl$;"]
+    text += ["\\echo @made", "SELECT relname FROM pg_class WHERE relkind = 'm' ORDER BY 1;", "\\echo @same", *same, *then, *same]
+    text += [f"DELETE FROM {t} WHERE c0 = (SELECT max(c0) FROM {t}) OR c0 = (SELECT min(c0) FROM {t});" for t in names]
+    text += same + ["BEGIN;"] + [f"TRUNCATE {t};" for t in names] + same + first + ["ROLLBACK;"] + same
+    path = os.path.join(work, name + ".kept.sql")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(text) + "\n")
+    r = subprocess.run([args.msql, "-q", "-A", "-t", "-f", path], capture_output=True, text=True, timeout=300)
+    errors = [re.sub(r"^.*?ERROR:\s*", "", l) for l in r.stderr.splitlines() if "ERROR" in l]
+    made, _, compared = r.stdout.partition("@same")
+    made = [l for l in made.split("\n") if re.fullmatch(r"i\d+", l)]
+    if len(made) < len(outs):
+        return f"{len(made)} kept: {errors[0] if errors else '?'}", None
+    lines = [l for l in compared.split("\n") if l]
+    if errors or len(lines) != 5 * len(outs) or any(not l.endswith("|0") for l in lines):
+        return "", f"kept: {errors[:1]} {[l for l in lines if not l.endswith('|0')][:3]}"
+    return "kept", None
 
 
 def run(name, work):

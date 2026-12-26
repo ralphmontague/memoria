@@ -1,0 +1,1386 @@
+// Copyright 2026 Ralph Montague
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// The incremental views (docs/sql-datalog-views-design.md, 5 and 12): one circuit a branch, the
+// programs of all its incremental views rules in it. A table's changes are given to it as they
+// are written, a statement's end makes a step, and what the step did to the outputs is written to
+// the views' tables. It is in memory: the first write to a table that a view reads fills it.
+
+#include "keeper.hpp"
+#include "row_ids.hpp"
+
+#include "../analyze/internal.hpp"
+#include "../analyze/l3.hpp"
+
+#include <memoria/circuit/circuit.hpp>
+#include <memoria/ee/analysis.hpp>
+#include <memoria/sql/datalog.hpp>
+#include <memoria/sql/errors.hpp>
+
+#include <charconv>
+#include <format>
+#include <map>
+#include <optional>
+#include <set>
+#include <unordered_map>
+#include <unordered_set>
+
+namespace memoria::sql {
+
+namespace {
+
+using circuit::Circuit;
+using ee::Kind;
+using flow::Word;
+using logos::writ::WritCtr;
+using Null = DatalogTable::Column::Null;
+
+// A program as the catalog has it.
+struct Wanted {
+    std::string name;                            // as messages show it
+    bool kept{};                                 // an incremental view; else one computed that such a one reads
+    std::shared_ptr<const WritCtr> def;
+    std::shared_ptr<const l3::ProgramQuery> is;
+};
+
+// The columns of a table that some program reads, the same way: a relation of the circuit.
+struct Base {
+    struct Column {
+        Kind kind;
+        Null null;
+        std::string text;                        // `or`'s value: a symbol's text,
+        Word word{};                             // or the word of another kind
+    };
+    // A table with its rows: the table itself, or a partition, whose columns may be in another order.
+    struct Leaf {
+        uint64_t table;
+        std::vector<int> at;                     // where the columns are in its rows
+    };
+    uint64_t table{};
+    std::vector<int32_t> attnums;
+    std::vector<Column> columns;
+    std::vector<Leaf> leaves;
+    size_t relation{};
+    size_t readers{};
+};
+
+struct Loaded {
+    Wanted is;
+    size_t output{};                             // the circuit's
+    std::vector<Kind> kinds;                     // of its columns
+    std::vector<ee::Rule> rules;
+    std::vector<std::string> bases;              // keys
+    std::vector<uint64_t> programs;              // that it reads
+    std::vector<std::pair<std::vector<Kind>, size_t>> own;      // the circuit's relations that are its own
+    std::optional<RowIds> ids;                   // of an incremental view: where its rows are
+    bool fresh{true};                            // its table was not looked at yet
+};
+
+Unexpected sql_error_hint(std::string_view state, std::string message, std::string_view hint)
+{
+    return sql_error_detail_hint(state, std::move(message), "", hint);
+}
+
+template <typename Fn>
+void each_atom(std::vector<ee::Literal>& body, Fn&& fn);
+
+template <typename Fn>
+void each_atom(ee::Expr& e, Fn&& fn)
+{
+    for (auto& a: e.args) {
+        each_atom(*a, fn);
+    }
+    each_atom(e.body, fn);
+}
+
+template <typename Fn>
+void each_atom(std::vector<ee::Literal>& body, Fn&& fn)
+{
+    for (auto& l: body) {
+        if (l.kind == ee::LitKind::constraint) {
+            each_atom(*l.cond, fn);
+            continue;
+        }
+        fn(l.atom);
+        for (auto& a: l.atom.args) {
+            each_atom(*a, fn);
+        }
+    }
+}
+
+// Every atom of the rule, its head's first.
+template <typename Fn>
+void each_atom(ee::Rule& r, Fn&& fn)
+{
+    fn(r.head);
+    for (auto& a: r.head.args) {
+        each_atom(*a, fn);
+    }
+    each_atom(r.body, fn);
+}
+
+const ee::Expr* calls(const ee::Expr& e, std::string_view name);
+const ee::Expr* calls(const std::vector<ee::Literal>& body, std::string_view name)
+{
+    for (const auto& l: body) {
+        if (const ee::Expr* f = l.cond ? calls(*l.cond, name) : nullptr) {
+            return f;
+        }
+        for (const auto& a: l.atom.args) {
+            if (const ee::Expr* f = calls(*a, name)) {
+                return f;
+            }
+        }
+    }
+    return nullptr;
+}
+const ee::Expr* calls(const ee::Expr& e, std::string_view name)
+{
+    if (e.op == ee::ExprOp::functor && e.name == name) {
+        return &e;
+    }
+    for (const auto& a: e.args) {
+        if (const ee::Expr* f = calls(*a, name)) {
+            return f;
+        }
+    }
+    return calls(e.body, name);
+}
+
+// `to(x_c0, x_c1, ..) :- from(x0, x1, ..).`, analysed; the relations are 0 and 1.
+Expected<ee::Rule> columns_of(std::span<const Kind> from, std::span<const size_t> columns)
+{
+    ee::Program p;
+    p.file = "program";
+    const auto relation = [&](const char* name, auto&& kinds, size_t n) {
+        ee::RelDecl d;
+        d.name = name;
+        d.input = d.output = true;
+        for (size_t i = 0; i < n; i++) {
+            ee::Attr a;
+            a.name = std::format("x{}", i);
+            a.kind = kinds(i);
+            d.attrs.push_back(std::move(a));
+        }
+        p.add_rel(std::move(d));
+    };
+    relation("from", [&](size_t i) { return from[i]; }, from.size());
+    relation("to", [&](size_t i) { return from[columns[i]]; }, columns.size());
+    const auto var = [](size_t i) {
+        auto v = std::make_shared<ee::Expr>();
+        v->op = ee::ExprOp::var;
+        v->name = std::format("x{}", i);
+        return v;
+    };
+    ee::Rule r;
+    r.head.rel = "to";
+    for (const size_t c: columns) {
+        r.head.args.push_back(var(c));
+    }
+    ee::Literal l;
+    l.kind = ee::LitKind::atom;
+    l.atom.rel = "from";
+    for (size_t i = 0; i < from.size(); i++) {
+        if (std::ranges::contains(columns, i)) {
+            l.atom.args.push_back(var(i));
+        }
+        else {
+            auto any = std::make_shared<ee::Expr>();
+            any->op = ee::ExprOp::unnamed;
+            l.atom.args.push_back(std::move(any));
+        }
+    }
+    r.body.push_back(std::move(l));
+    p.rules.push_back(std::move(r));
+    LOGOS_TRY(auto a, ee::analyse(std::move(p)));
+    return std::move(a.program.rules[0]);
+}
+
+int64_t integer_of(std::string_view t)
+{
+    const bool minus = t.starts_with('-');
+    t.remove_prefix(minus || t.starts_with('+') ? 1 : 0);
+    int base = 10;
+    if (t.starts_with("0x") || t.starts_with("0X")) {
+        base = 16;
+    }
+    else if (t.starts_with("0b") || t.starts_with("0B")) {
+        base = 2;
+    }
+    t.remove_prefix(base == 10 ? 0 : 2);
+    uint64_t v = 0;
+    std::from_chars(t.data(), t.data() + t.size(), v, base);
+    return minus ? int64_t(0 - v) : int64_t(v);
+}
+
+class Keeper final: public ViewKeeper {
+public:
+    Expected<void> before(Storage& st, const Table& t) override
+    {
+        if (writing_ || st.undoing()) {
+            return {};
+        }
+        LOGOS_TRY_VOID(look(st));
+        if (!watched_.contains(t.oid) || shape_.wanted.contains(t.oid)) {
+            return {};
+        }
+        // Another catalog: the columns may stand in other places.
+        return !circuit_ ? fill(st) : !reconciled_ ? reconcile(st) : Expected<void>{};
+    }
+
+    Expected<void> changed(Storage& st, const Table& t, const Row* old, int64_t rid, const Row* row, int64_t now) override
+    {
+        if (!circuit_ || writing_ || !watched_.contains(t.oid)) {
+            return {};
+        }
+        if (st.undoing()) {
+            // The circuit goes back by itself; the view's rows are where they are written to.
+            const auto v = programs_.find(t.oid);
+            if (v == programs_.end() || !v->second.ids) {
+                return {};
+            }
+            for (const auto& [r, at, sign]: {std::tuple(old, rid, -1), std::tuple(row, now, 1)}) {
+                if (!r) {
+                    continue;
+                }
+                words_of(v->second.kinds, *r, words_);
+                const int64_t* const was = v->second.ids->find(words_);
+                if (sign > 0 || (was && *was == at)) {     // else a row whose writing had failed
+                    move(t.oid, v->second, words_, at, sign);
+                }
+            }
+            return {};
+        }
+        const auto uses = uses_.find(t.oid);
+        if (uses == uses_.end()) {
+            return {};
+        }
+        for (const auto& [b, leaf]: uses->second) {
+            const std::vector<int>& at = b->leaves[leaf].at;
+            LOGOS_TRY(const bool was, words_of(*b, at, old, was_));
+            LOGOS_TRY(const bool is, words_of(*b, at, row, words_));
+            if (was && is && was_ == words_) {
+                continue;
+            }
+            if (was) {
+                LOGOS_TRY_VOID(give(*b, was_, -1));
+            }
+            if (is) {
+                LOGOS_TRY_VOID(give(*b, words_, 1));
+            }
+        }
+        return {};
+    }
+
+    Expected<void> settle(Storage& st, Fill how) override
+    {
+        LOGOS_TRY_VOID(look(st));
+        if (how == Fill::anew) {
+            chill();
+        }
+        if (!circuit_) {
+            if (shape_.wanted.empty()) {
+                return {};
+            }
+            if (how == Fill::as_needed) {
+                LOGOS_TRY(const bool other, other_rows(st));
+                if (!other) {
+                    return {};
+                }
+            }
+            return fill(st);
+        }
+        if (shape_.wanted.empty()) {
+            chill();
+            return {};
+        }
+        if (!reconciled_) {
+            LOGOS_TRY_VOID(reconcile(st));
+        }
+        if (!pending_) {
+            return {};
+        }
+        LOGOS_TRY_VOID(step(st));
+        return write(st);
+    }
+
+    size_t rows(uint64_t view) const override
+    {
+        const auto v = programs_.find(view);
+        return v == programs_.end() || !v->second.ids ? 0 : v->second.ids->size();
+    }
+
+    Expected<bool> watches_now(Storage& st, const Table& t) override
+    {
+        if (!writing_ && !st.undoing()) {
+            LOGOS_TRY_VOID(look(st));
+        }
+        return !writing_ && watched_.contains(t.oid);
+    }
+
+    Mark start() const override { return {done_, 0, 0}; }
+    Mark mark() const override { return {epoch_, circuit_ ? circuit_->history() : 0, moved_.size()}; }
+
+    void back(const Mark& m, bool rids) noexcept override
+    {
+        forget_draft();
+        if (!circuit_) {
+            return;
+        }
+        bool ok = m.epoch == epoch_;
+        if (ok && held_) {
+            ok = bool(circuit_->drop());
+            held_ = pending_ = false;
+        }
+        while (ok && circuit_->history() > m.steps) {
+            ok = bool(circuit_->back());
+        }
+        if (!ok) {
+            chill();
+            return;
+        }
+        while (rids && moved_.size() > m.rids) {
+            const Moved x = moved_.back();
+            moved_.pop_back();
+            Loaded& v = programs_.at(x.view);
+            const std::span<const Word> row(moved_cells_.data() + x.cells, v.kinds.size());
+            if (x.sign > 0) {
+                v.ids->take(row);
+            }
+            else {
+                v.ids->put(row, x.rid);
+            }
+            moved_cells_.resize(x.cells);
+        }
+    }
+
+    void finish(bool committed) noexcept override
+    {
+        if (committed && circuit_ && !pending_) {
+            while (circuit_->history()) {
+                circuit_->forget_oldest();
+            }
+            bool gone = false;
+            for (auto b = bases_.begin(); b != bases_.end();) {
+                if (b->second.readers) {
+                    ++b;
+                    continue;
+                }
+                gone = true;
+                circuit_->clear(b->second.relation);
+                idle_.push_back({kinds_of(b->second), b->second.relation});
+                b = bases_.erase(b);
+            }
+            idle_.append_range(std::exchange(leaving_, {}));
+            if (gone) {
+                index_uses();
+            }
+        }
+        else if (committed) {
+            chill();
+        }
+        else {
+            back(start(), true);
+        }
+        moved_.clear();
+        moved_cells_.clear();
+        done_ = epoch_;
+        forget_draft();
+    }
+
+    static Expected<void> check(Storage& st, const Table& view, QueryRef query);
+
+private:
+    // What of a catalog says which rows the incremental views have.
+    struct Shape {
+        std::map<uint64_t, Wanted> wanted;       // by the views' RIDs: the incremental ones, and what they read of others
+        std::map<uint64_t, std::vector<uint64_t>> leaves;       // of the tables read: those with rows
+    };
+
+    // Rows between two looks at a cancel and at the memory taken.
+    static constexpr size_t LOOK = 4096;
+
+    std::unique_ptr<Circuit> circuit_;           // none: nothing was computed yet
+    Shape shape_;                                // what the circuit is to have
+    std::map<uint64_t, Loaded> programs_;        // the circuit's
+    std::map<std::string, Base> bases_;
+    std::unordered_map<size_t, uint64_t> view_of_;                              // by its output
+    std::unordered_map<uint64_t, std::vector<std::pair<Base*, size_t>>> uses_;  // by a table with rows: the bases, their leaves
+    std::vector<std::pair<std::vector<Kind>, size_t>> idle_, leaving_;          // relations of the circuit nobody uses, now or after the commit
+    std::unordered_set<uint64_t> watched_;       // tables with rows that a view reads, and the incremental views' own
+    std::map<const WritCtr*, std::pair<std::shared_ptr<const WritCtr>, std::shared_ptr<const l3::ProgramQuery>>> read_;
+    std::optional<CatalogMark> seen_;            // the catalog that shape_ and watched_ are of
+    std::shared_ptr<const void> held_catalog_;   // it is there: no other has its address
+    bool reconciled_{};                          // and the circuit's programs
+    bool held_{}, pending_{};                    // the circuit was told to hold; it was given something
+    bool writing_{};                             // the views' tables, by this
+    uint64_t epoch_{}, done_{};                  // of what cannot be gone back over; the last transaction's
+    struct Moved {                               // a view's row that came to or went from a RID
+        uint64_t view;
+        int64_t rid;
+        int8_t sign;
+        size_t cells;
+    };
+    std::vector<Moved> moved_;
+    std::vector<Word> moved_cells_;
+    std::vector<Word> words_, was_;
+    Storage* st_{};                              // while something runs
+    size_t given_{}, bytes_{};                   // rows since the memory was measured, and what it was
+    size_t polled_{};                            // rows of the step that runs that were counted
+
+    static std::vector<Kind> kinds_of(const Base& b)
+    {
+        std::vector<Kind> r;
+        for (const auto& c: b.columns) {
+            r.push_back(c.kind);
+        }
+        return r;
+    }
+
+    void chill() noexcept
+    {
+        if (circuit_) {
+            epoch_++;
+        }
+        circuit_.reset();
+        programs_.clear();
+        bases_.clear();
+        view_of_.clear();
+        uses_.clear();
+        idle_.clear();
+        leaving_.clear();
+        moved_.clear();
+        moved_cells_.clear();
+        held_ = pending_ = reconciled_ = false;
+        given_ = bytes_ = 0;
+    }
+
+    // A transaction's own catalog is no other's.
+    void forget_draft() noexcept
+    {
+        if (seen_ && seen_->session) {
+            seen_.reset();
+        }
+    }
+
+    // ---- The catalog
+
+    Expected<std::shared_ptr<const l3::ProgramQuery>> read(const std::shared_ptr<const WritCtr>& def)
+    {
+        auto& r = read_[def.get()];
+        if (!r.second) {
+            LOGOS_TRY(auto q, l3::program_query(*def));
+            r = {def, std::make_shared<const l3::ProgramQuery>(std::move(q))};
+        }
+        return r.second;
+    }
+
+    static const View* view_of(const Catalog& c, uint64_t oid)
+    {
+        for (const auto& [key, v]: c.views) {
+            if (v.oid == oid) {
+                return &v;
+            }
+        }
+        return nullptr;
+    }
+
+    Expected<Shape> shape_of(const Catalog& c)
+    {
+        Shape s;
+        std::vector<uint64_t> todo;
+        for (const auto& [key, t]: c.tables) {
+            if (t->matview() && t->populated && t->incremental()) {
+                LOGOS_TRY(auto q, read(t->mv_def));
+                s.wanted.emplace(t->oid, Wanted{t->name, true, t->mv_def, std::move(q)});
+                todo.push_back(t->oid);
+            }
+        }
+        if (todo.empty()) {
+            return s;
+        }
+        std::unordered_map<uint64_t, const Table*> tables;
+        std::unordered_multimap<uint64_t, const Table*> parts;
+        for (const auto& [key, t]: c.tables) {
+            tables.emplace(t->oid, t.get());
+            if (t->part_parent) {
+                parts.emplace(t->part_parent, t.get());
+            }
+        }
+        while (!todo.empty()) {
+            const Wanted w = s.wanted.at(todo.back());
+            todo.pop_back();
+            for (const auto& r: w.is->reads) {
+                if (s.wanted.contains(r.rid) || s.leaves.contains(r.rid)) {
+                    continue;
+                }
+                if (const auto at = tables.find(r.rid); at != tables.end()) {
+                    const Table& t = *at->second;
+                    if (t.matview() && !t.populated) {
+                        return sql_error_hint("55000", std::format("materialized view \"{}\" has not been populated", t.name),
+                                              std::format("The incremental materialized view \"{}\" reads it. Use the REFRESH MATERIALIZED VIEW command.", w.name));
+                    }
+                    if (t.rls) {
+                        return sql_error_detail("0A000", std::format("table \"{}\" cannot have row security", t.name),
+                                                std::format("The incremental materialized view \"{}\" reads it: which rows it has would depend on who writes.", w.name));
+                    }
+                    auto& leaves = s.leaves[r.rid];
+                    std::vector<const Table*> of{&t};
+                    while (!of.empty()) {
+                        const Table* const x = of.back();
+                        of.pop_back();
+                        if (!x->part_spec) {
+                            leaves.push_back(x->oid);
+                            continue;
+                        }
+                        const auto [from, to] = parts.equal_range(x->oid);
+                        for (auto p = from; p != to; ++p) {
+                            of.push_back(p->second);
+                        }
+                    }
+                    std::ranges::sort(leaves);
+                }
+                else if (const View* v = view_of(c, r.rid)) {
+                    LOGOS_TRY(auto q, read(v->def));
+                    if (!q->plain) {
+                        return not_kept(w.name, v->name, "an SQL view");
+                    }
+                    s.wanted.emplace(r.rid, Wanted{v->name, false, v->def, std::move(q)});
+                    todo.push_back(r.rid);
+                }
+                else {
+                    return sql_error("XX000", std::format("the incremental view \"{}\" reads relation {}, which is not there", w.name, r.rid));
+                }
+            }
+        }
+        return s;
+    }
+
+    static bool same(const Wanted& a, const Wanted& b)
+    {
+        return a.kept == b.kept && (a.def == b.def || (a.is->text == b.is->text && a.is->reads == b.is->reads));
+    }
+
+    // The incremental views there are for who holds the writer, and the tables they read.
+    Expected<void> look(Storage& st)
+    {
+        const CatalogMark now = st.catalog_mark();
+        if (seen_ == now) {
+            return {};
+        }
+        LOGOS_TRY(shape_, shape_of(st.catalog().cat()));
+        std::erase_if(read_, [&](const auto& r) {
+            return std::ranges::none_of(shape_.wanted, [&](const auto& w) { return w.second.def.get() == r.first; });
+        });
+        watched_.clear();
+        for (const auto& [oid, w]: shape_.wanted) {
+            if (w.kept) {
+                watched_.insert(oid);
+            }
+        }
+        for (const auto& [oid, leaves]: shape_.leaves) {
+            watched_.insert(leaves.begin(), leaves.end());
+        }
+        seen_ = now;
+        held_catalog_ = now.session ? nullptr : st.catalog_held();
+        reconciled_ = false;
+        return {};
+    }
+
+    // Whether this transaction's DDL gave some view other rows, no table having had a change: a partition attached, a view
+    // under it replaced. For when there is no circuit; with one, reconcile() sees it.
+    Expected<bool> other_rows(Storage& st)
+    {
+        if (!st.catalog_changed()) {
+            return false;
+        }
+        LOGOS_TRY(const Shape was, shape_of(st.committed_catalog()));
+        for (const auto& [oid, w]: shape_.wanted) {
+            if (const auto b = was.wanted.find(oid); b != was.wanted.end() && !same(w, b->second)) {
+                return true;
+            }
+        }
+        for (const auto& [oid, leaves]: shape_.leaves) {
+            if (const auto b = was.leaves.find(oid); b != was.leaves.end() && leaves != b->second) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static Unexpected not_kept(std::string_view view, std::string_view what, std::string_view is)
+    {
+        return sql_error_detail_hint("0A000", std::format("an incremental materialized view cannot read \"{}\" yet: it is {}", what, is),
+                                     std::format("The view is \"{}\".", view),
+                                     "It reads tables, materialized views and Datalog views. Without incremental = true the view is filled by REFRESH "
+                                     "MATERIALIZED VIEW.");
+    }
+
+    // The tables with rows of one that is read.
+    std::vector<std::shared_ptr<const Table>> leaves_of(Storage& st, uint64_t table) const
+    {
+        std::vector<std::shared_ptr<const Table>> r;
+        if (const auto of = shape_.leaves.find(table); of != shape_.leaves.end()) {
+            for (const uint64_t l: of->second) {
+                r.push_back(st.catalog().table_of_rid(l));
+            }
+        }
+        return r;
+    }
+
+    static Base::Leaf leaf_of(const Table& t, std::span<const int32_t> attnums)
+    {
+        Base::Leaf l{t.oid, {}};
+        for (const int32_t a: attnums) {
+            l.at.push_back(column_at(t, int16_t(a)));
+        }
+        return l;
+    }
+
+    void index_uses()
+    {
+        uses_.clear();
+        for (auto& [key, b]: bases_) {
+            for (size_t i = 0; i < b.leaves.size(); i++) {
+                uses_[b.leaves[i].table].emplace_back(&b, i);
+            }
+        }
+    }
+
+    // The circuit's programs are made the catalog's.
+    Expected<void> reconcile(Storage& st)
+    {
+        reconciled_ = true;
+        // What is gone or another now, and what reads it.
+        std::set<uint64_t> out;
+        for (auto& [oid, p]: programs_) {
+            const auto w = shape_.wanted.find(oid);
+            if (w != shape_.wanted.end() && same(w->second, p.is)) {
+                p.is = w->second;
+            }
+            else {
+                out.insert(oid);
+            }
+        }
+        for (bool more = !out.empty(); more;) {
+            more = false;
+            for (const auto& [oid, p]: programs_) {
+                if (!out.contains(oid) && std::ranges::any_of(p.programs, [&](uint64_t r) { return out.contains(r); })) {
+                    more = out.insert(oid).second;
+                }
+            }
+        }
+        const bool in = std::ranges::any_of(shape_.wanted, [&](const auto& w) { return !programs_.contains(w.first) || out.contains(w.first); });
+        if (out.empty() && !in) {
+            return leaves_now(st);
+        }
+        if (out.size() == programs_.size()) {
+            return fill_anew(st);
+        }
+        // Rules do not go back with the steps: ROLLBACK means to fill again.
+        LOGOS_TRY_VOID(leaves_now(st));
+        epoch_++;
+        const Runs runs(*this, st);
+        circuit_->set_history(false);
+        held_ = false;
+        const auto change = [&]() -> Expected<void> {
+            for (const uint64_t oid: out) {
+                Loaded& p = programs_.at(oid);
+                for (const auto& r: p.rules) {
+                    LOGOS_TRY(const auto took, circuit_->change_rule(r, -1));
+                    (void)took;
+                }
+                for (const auto& b: p.bases) {
+                    bases_.at(b).readers--;
+                }
+                view_of_.erase(p.output);
+                leaving_.append_range(std::move(p.own));
+                programs_.erase(oid);
+            }
+            for (const auto& [oid, w]: shape_.wanted) {
+                LOGOS_TRY_VOID(load(st, oid));
+            }
+            index_uses();
+            return step(st);
+        };
+        if (auto r = change(); !r) {
+            chill();
+            return r;
+        }
+        circuit_->set_history(true);
+        return write(st);
+    }
+
+    Expected<void> fill_anew(Storage& st)
+    {
+        chill();
+        return fill(st);
+    }
+
+    // The tables with rows that the bases have now: partitions come and go.
+    Expected<void> leaves_now(Storage& st)
+    {
+        const Runs runs(*this, st);
+        bool same = true;
+        const auto another = [&] {
+            epoch_ += same ? 1 : 0;              // the leaves here do not go back: ROLLBACK means to fill again
+            same = false;
+        };
+        for (auto& [key, b]: bases_) {
+            const auto t = st.catalog().table_of_rid(b.table);
+            if (!t) {
+                continue;                        // it goes with what reads it
+            }
+            const auto now = leaves_of(st, b.table);
+            std::vector<Base::Leaf> leaves;
+            for (const auto& l: now) {
+                leaves.push_back(leaf_of(*l, b.attnums));
+                if (std::ranges::find(b.leaves, l->oid, &Base::Leaf::table) == b.leaves.end()) {
+                    another();
+                    LOGOS_TRY_VOID(give_all(st, b, leaves.back(), 1));
+                }
+            }
+            for (const auto& l: b.leaves) {
+                if (std::ranges::find(leaves, l.table, &Base::Leaf::table) == leaves.end()) {
+                    another();
+                    if (st.catalog().table_of_rid(l.table)) {      // a dropped one's rows went before it
+                        LOGOS_TRY_VOID(give_all(st, b, leaf_of(*st.catalog().table_of_rid(l.table), b.attnums), -1));
+                    }
+                }
+            }
+            b.leaves = std::move(leaves);
+        }
+        index_uses();
+        return {};
+    }
+
+    // ---- What runs long
+
+    // While it lives the circuit may ask whether to go on.
+    struct Runs {
+        Keeper& k;
+        Storage* before;
+        Runs(Keeper& keeper, Storage& st): k(keeper), before(std::exchange(keeper.st_, &st)) {}
+        ~Runs() { k.st_ = before; }
+        Runs(const Runs&) = delete;
+        Runs& operator=(const Runs&) = delete;
+    };
+
+    size_t bytes() const
+    {
+        size_t n = circuit_ ? circuit_->bytes() : 0;
+        for (const auto& [oid, p]: programs_) {
+            n += p.ids ? p.ids->bytes() : 0;
+        }
+        return n;
+    }
+
+    Expected<void> go_on(size_t rows)
+    {
+        if (!st_) {
+            return {};
+        }
+        LOGOS_TRY_VOID(st_->poll());
+        given_ += rows;
+        const size_t most = st_->incremental_work_mem();
+        // A row is some tens of bytes wherever it is kept: when enough of them came to matter.
+        if (given_ * 64 + bytes_ < most) {
+            return {};
+        }
+        bytes_ = bytes();
+        given_ = 0;
+        if (bytes_ <= most) {
+            return {};
+        }
+        std::string names;
+        size_t n = 0;
+        for (const auto& [oid, w]: shape_.wanted) {
+            if (w.kept && n++ < 5) {
+                names += std::format("{}\"{}\"", names.empty() ? "" : ", ", w.name);
+            }
+        }
+        return sql_error_detail_hint("53400", std::format("the incremental materialized views take more than incremental_work_mem, {} kB", most / 1024),
+                                     std::format("{} {}{}.", n == 1 ? "The view is" : "The views are", names, n > 5 ? " and others" : ""),
+                                     "Raise incremental_work_mem, or make a view that is filled by REFRESH MATERIALIZED VIEW.");
+    }
+
+    Expected<void> step(Storage& st)
+    {
+        const Runs runs(*this, st);
+        held_ = pending_ = false;                // an error takes back what was given too
+        polled_ = 0;
+        LOGOS_TRY_VOID(circuit_->step());
+        return go_on(size_t(circuit_->stats().rows) - polled_);
+    }
+
+    // ---- Values and words
+
+    // false: the row is not there, or left out for a NULL.
+    Expected<bool> words_of(const Base& b, std::span<const int> at, const Row* row, std::vector<Word>& out)
+    {
+        out.clear();
+        if (!row) {
+            return false;
+        }
+        for (size_t i = 0; i < at.size(); i++) {
+            const Base::Column& c = b.columns[i];
+            const Value& v = (*row)[size_t(at[i])];
+            if (v.null) {
+                if (c.null == Null::out) {
+                    return false;
+                }
+                if (c.null == Null::unsaid) {
+                    return sql_error("22004", std::format("a column that an incremental view reads is NULL, and its program does not say what that means"));
+                }
+                out.push_back(c.kind == Kind::symbol ? circuit_->symbols().intern(c.text) : c.word);
+                continue;
+            }
+            out.push_back(word_of(c.kind, v));
+        }
+        return true;
+    }
+    Word word_of(Kind k, const Value& v)
+    {
+        return k == Kind::symbol ? circuit_->symbols().intern(v.s) : k == Kind::float_ ? flow::word_of_real(v.f) : flow::word_of_int(v.i);
+    }
+    void words_of(std::span<const Kind> kinds, const Row& row, std::vector<Word>& out)
+    {
+        out.clear();
+        for (size_t i = 0; i < kinds.size(); i++) {
+            out.push_back(word_of(kinds[i], row[i]));
+        }
+    }
+    void values_of(std::span<const Kind> kinds, std::span<const Word> words, Row& out)
+    {
+        out.clear();
+        for (size_t i = 0; i < kinds.size(); i++) {
+            const Word w = words[i];
+            out.push_back(kinds[i] == Kind::symbol   ? Value::of_text(TypeId::text, circuit_->symbols().text(w))
+                          : kinds[i] == Kind::float_ ? Value::of_float(TypeId::float8, flow::real_of_word(w))
+                                                     : Value::of_int(TypeId::int8, flow::int_of_word(w)));
+        }
+    }
+
+    Expected<void> give(const Base& b, std::span<const Word> row, int64_t weight)
+    {
+        if (!held_) {
+            circuit_->hold();
+            held_ = true;
+        }
+        pending_ = true;
+        return circuit_->change(b.relation, row, weight);
+    }
+
+    // All the rows of a table with rows.
+    Expected<void> give_all(Storage& st, const Base& b, const Base::Leaf& leaf, int64_t weight)
+    {
+        const auto t = st.catalog().table_of_rid(leaf.table);
+        if (!t) {
+            return {};
+        }
+        std::vector<uint8_t> used(t->cols.size());
+        for (const int c: leaf.at) {
+            used[size_t(c)] = 1;
+        }
+        size_t n = 0;
+        return st.stream(*t, [&](int64_t, RowRef row) -> Expected<bool> {
+            if (++n % LOOK == 0) {
+                LOGOS_TRY_VOID(go_on(LOOK));
+            }
+            LOGOS_TRY(const bool is, words_of_ref(b, leaf.at, row, words_));
+            if (is) {
+                LOGOS_TRY_VOID(give(b, words_, weight));
+            }
+            return true;
+        }, &used);
+    }
+    Expected<bool> words_of_ref(const Base& b, std::span<const int> at, RowRef row, std::vector<Word>& out)
+    {
+        row_.assign(row.begin(), row.end());
+        return words_of(b, at, &row_, out);
+    }
+    Row row_;
+
+    // ---- Programs in and out
+
+    Expected<size_t> relation(std::string name, std::vector<Kind> kinds)
+    {
+        const auto same = std::ranges::find(idle_, kinds, &std::pair<std::vector<Kind>, size_t>::first);
+        if (same != idle_.end()) {
+            const size_t r = same->second;
+            idle_.erase(same);
+            return r;
+        }
+        return circuit_->add_relation({std::move(name), std::move(kinds)});
+    }
+
+    Expected<std::string> base(Storage& st, const l3::ProgramQuery::Read& read, const DatalogTable& t, const Wanted& w)
+    {
+        std::string key = std::to_string(read.rid);
+        const auto table = st.catalog().table_of_rid(read.rid);
+        Base b;
+        b.table = read.rid;
+        b.attnums = read.attnums;
+        for (size_t i = 0; i < t.columns.size(); i++) {
+            const auto& c = t.columns[i];
+            const int at = column_at(*table, int16_t(read.attnums[i]));
+            const auto kind = at < 0 ? std::nullopt : datalog_kind(table->cols[size_t(at)].type.id);
+            if (!kind) {
+                return sql_error("XX000", std::format("the incremental view \"{}\": column {} of \"{}\"", w.name, c.name, table->name));
+            }
+            Base::Column x{*kind, c.null, {}};
+            key += std::format(",{}{}", read.attnums[i], c.null == Null::out ? "n" : "");
+            if (c.null == Null::value) {
+                const std::string& text = c.value->text;
+                if (*kind == Kind::symbol) {
+                    x.text = text;
+                }
+                else {
+                    x.word = *kind == Kind::float_ ? flow::word_of_real(c.value->literal_float ? std::strtod(text.c_str(), nullptr) : double(integer_of(text)))
+                                                   : flow::word_of_int(integer_of(text));
+                }
+                key += std::format("v{}:{}", text.size(), text);
+            }
+            b.columns.push_back(std::move(x));
+        }
+        const auto [at, is_new] = bases_.try_emplace(key, std::move(b));
+        Base& is = at->second;
+        is.readers++;
+        if (is_new) {
+            LOGOS_TRY(is.relation, relation(table->name, kinds_of(is)));
+            const auto leaves = leaves_of(st, read.rid);
+            for (const auto& l: leaves) {
+                is.leaves.push_back(leaf_of(*l, is.attnums));
+                LOGOS_TRY_VOID(give_all(st, is, is.leaves.back(), 1));
+            }
+        }
+        return key;
+    }
+
+    Expected<void> load(Storage& st, uint64_t oid)
+    {
+        if (programs_.contains(oid)) {
+            return {};
+        }
+        const Wanted& w = shape_.wanted.at(oid);
+        const auto wrong = [&](const DatalogError& e) {
+            return sql_error(e.code, std::format("incremental materialized view \"{}\": {}", w.name, e.what));   // CREATE said it with its place
+        };
+        auto v = parse_datalog_view(w.is->text);
+        if (!v) {
+            return wrong(v.error());
+        }
+        if (v->tables.size() != w.is->reads.size()) {
+            return sql_error("XX000", std::format("the incremental view \"{}\": a program of {} tables over {}", w.name, v->tables.size(), w.is->reads.size()));
+        }
+        Loaded p;
+        p.is = w;
+        // Where the rows of each .table are: a relation of the circuit, and which of its columns.
+        struct From {
+            size_t relation;
+            std::vector<Kind> kinds;
+            std::vector<size_t> columns;
+        };
+        std::vector<From> from;
+        for (size_t i = 0; i < v->tables.size(); i++) {
+            const auto& r = w.is->reads[i];
+            From f;
+            std::vector<Kind> kinds;
+            if (shape_.wanted.contains(r.rid)) {
+                LOGOS_TRY_VOID(load(st, r.rid));
+                const Loaded& of = programs_.at(r.rid);
+                f.relation = of.output;
+                f.kinds = of.kinds;
+                for (const int32_t a: r.attnums) {
+                    f.columns.push_back(size_t(a - 1));
+                    kinds.push_back(of.kinds.at(size_t(a - 1)));
+                }
+                p.programs.push_back(r.rid);
+            }
+            else {
+                LOGOS_TRY(auto key, base(st, r, v->tables[i], w));
+                const Base& b = bases_.at(key);
+                f.relation = b.relation;
+                f.kinds = kinds = kinds_of(b);
+                for (size_t c = 0; c < kinds.size(); c++) {
+                    f.columns.push_back(c);
+                }
+                p.bases.push_back(std::move(key));
+            }
+            set_table_kinds(*v, i, kinds);
+            from.push_back(std::move(f));
+        }
+        const std::string output = v->program.rels[size_t(v->output)].name;
+        auto a = ee::analyse(std::move(v->program));
+        if (!a) {
+            return wrong(datalog_error(a.error()));
+        }
+        ee::Program& is = a->program;
+        std::vector<std::optional<size_t>> ids(is.rels.size());
+        const auto own = [&](const std::string& name, const std::vector<Kind>& kinds) -> Expected<size_t> {
+            LOGOS_TRY(const size_t id, relation(name, kinds));
+            p.own.emplace_back(kinds, id);
+            return id;
+        };
+        const auto take = [&](ee::Rule rule) -> Expected<void> {
+            const auto took = circuit_->change_rule(rule, 1);
+            if (!took) {
+                return wrong(datalog_error(took.error()));
+            }
+            p.rules.push_back(std::move(rule));
+            return {};
+        };
+        for (size_t i = 0; i < from.size(); i++) {
+            const auto rel = size_t(is.find_rel(v->tables[i].rel));
+            const From& f = from[i];
+            const bool whole = f.columns.size() == f.kinds.size() && std::ranges::is_sorted(f.columns) && std::ranges::adjacent_find(f.columns) == f.columns.end();
+            const bool filled = is.rels[rel].name == output || std::ranges::any_of(is.rules, [&](const ee::Rule& r) { return size_t(r.head.rel_id) == rel; });
+            if (whole && !filled) {
+                ids[rel] = f.relation;           // shared with who else reads it
+                continue;
+            }
+            std::vector<Kind> kinds;
+            for (const size_t c: f.columns) {
+                kinds.push_back(f.kinds[c]);
+            }
+            LOGOS_TRY(ids[rel], own(is.rels[rel].name, kinds));
+            LOGOS_TRY(auto rule, columns_of(f.kinds, f.columns));
+            rule.head.rel_id = int(*ids[rel]);
+            rule.body[0].atom.rel_id = int(f.relation);
+            LOGOS_TRY_VOID(take(std::move(rule)));
+        }
+        for (size_t r = 0; r < is.rels.size(); r++) {
+            if (!ids[r]) {
+                std::vector<Kind> kinds;
+                for (const auto& x: is.rels[r].attrs) {
+                    kinds.push_back(x.kind);
+                }
+                LOGOS_TRY(ids[r], own(is.rels[r].name, kinds));
+            }
+        }
+        for (auto& rule: is.rules) {
+            each_atom(rule, [&](ee::Atom& x) { x.rel_id = int(*ids[size_t(x.rel_id)]); });
+            LOGOS_TRY_VOID(take(std::move(rule)));
+        }
+        const auto out = size_t(is.find_rel(output));
+        p.output = *ids[out];
+        for (const auto& x: is.rels[out].attrs) {
+            p.kinds.push_back(x.kind);
+        }
+        if (w.kept) {
+            p.ids.emplace(p.kinds.size());
+            view_of_.emplace(p.output, oid);
+        }
+        programs_.emplace(oid, std::move(p));
+        pending_ = true;                         // the rules
+        return {};
+    }
+
+    // ---- The views' tables
+
+    void move(uint64_t view, Loaded& v, std::span<const Word> row, int64_t rid, int sign)
+    {
+        moved_.push_back({view, rid, int8_t(sign), moved_cells_.size()});
+        moved_cells_.insert(moved_cells_.end(), row.begin(), row.end());
+        if (sign > 0) {
+            v.ids->put(row, rid);
+        }
+        else {
+            v.ids->take(row);
+        }
+    }
+
+    // Everything from the tables, then the views' rows compared with what they have.
+    Expected<void> fill(Storage& st)
+    {
+        const Runs runs(*this, st);
+        circuit_ = std::make_unique<Circuit>(std::vector<circuit::Relation>{});
+        circuit_->set_poll([this](size_t rows) {
+            polled_ += rows;
+            return go_on(rows);
+        });
+        reconciled_ = true;
+        const auto all = [&]() -> Expected<void> {
+            for (const auto& [oid, w]: shape_.wanted) {
+                LOGOS_TRY_VOID(load(st, oid));
+            }
+            index_uses();
+            LOGOS_TRY_VOID(step(st));
+            circuit_->set_history(true);
+            return write(st);
+        };
+        if (auto r = all(); !r) {
+            chill();
+            return r;
+        }
+        if (st.catalog_changed()) {
+            epoch_++;                            // what it was filled for may be rolled back
+        }
+        return {};
+    }
+
+    // What the last step did to the outputs.
+    Expected<void> write(Storage& st)
+    {
+        std::vector<std::pair<uint64_t, size_t>> views;
+        circuit_->changed([&](size_t relation) {
+            if (const auto v = view_of_.find(relation); v != view_of_.end()) {
+                views.emplace_back(v->second, relation);
+            }
+        });
+        for (auto& [oid, p]: programs_) {
+            if (p.ids && p.fresh && std::ranges::find(views, oid, &std::pair<uint64_t, size_t>::first) == views.end()) {
+                views.emplace_back(oid, p.output);       // no rows, and its table may have some
+            }
+        }
+        const Runs runs(*this, st);
+        struct Writing {
+            bool& on;
+            ~Writing() { on = false; }
+        } writing{writing_ = true};
+        for (const auto& [oid, relation]: views) {
+            Loaded& v = programs_.at(oid);
+            std::vector<Word> gone, come;
+            circuit_->changes(relation, [&](std::span<const Word> row, int64_t by) { (by > 0 ? come : gone).insert_range((by > 0 ? come : gone).end(), row); });
+            const auto t = st.catalog().table(rel_key_of(st, oid));
+            if (!t) {
+                return sql_error("XX000", std::format("the incremental view \"{}\" has no table", v.is.name));
+            }
+            LOGOS_TRY_VOID(v.fresh ? compare(st, *t, oid, v, come) : apply(st, *t, oid, v, gone, come));
+        }
+        return {};
+    }
+
+    static std::string rel_key_of(Storage& st, uint64_t oid)
+    {
+        const auto t = st.catalog().table_of_rid(oid);
+        return t ? rel_key(t->schema, t->name) : std::string();
+    }
+
+    Expected<void> apply(Storage& st, Table& t, uint64_t oid, Loaded& v, std::span<const Word> gone, std::span<const Word> come)
+    {
+        const size_t n = v.kinds.size();
+        // A row that goes is written over by one that comes, in place: a group's count that is another costs an update. Not under an
+        // index that looks at each entry by itself: a key may still be in a row that goes later.
+        const size_t pairs = st.derived_unique_indexes(t).empty() ? std::min(gone.size(), come.size()) : 0;
+        const std::span<const Word> rest = come.subspan(pairs);
+        Row row, now;
+        for (size_t at = 0, i = 0; at < gone.size(); at += n) {
+            if (++i % LOOK == 0) {
+                LOGOS_TRY_VOID(go_on(0));
+            }
+            const auto words = gone.subspan(at, n);
+            const int64_t* const rid = v.ids->find(words);
+            if (!rid) {
+                return sql_error("XX000", std::format("the incremental view \"{}\" has no row that is to go", v.is.name));
+            }
+            values_of(v.kinds, words, row);
+            const int64_t from = *rid;
+            if (at < pairs) {
+                values_of(v.kinds, come.subspan(at, n), now);
+                LOGOS_TRY(const int64_t to, st.update(t, from, now, row));
+                move(oid, v, words, from, -1);
+                move(oid, v, come.subspan(at, n), to, 1);
+                continue;
+            }
+            LOGOS_TRY_VOID(st.remove(t, from, row));
+            move(oid, v, words, from, -1);
+        }
+        if (!rest.empty()) {
+            LOGOS_TRY(const int64_t first, st.next_rid(t));
+            LOGOS_TRY_VOID(st.append_rows(t, rest.size() / n, [&](size_t i, Row& to) { values_of(v.kinds, rest.subspan(i * n, n), to); }));
+            for (size_t at = 0; at < rest.size(); at += n) {
+                move(oid, v, rest.subspan(at, n), first + int64_t(at / n), 1);
+            }
+        }
+        return keys_hold(st, t, v, come);
+    }
+
+    // The view's unique indexes, once all its rows are written: SQL's statements look at the keys of the rows they write, and these rows are
+    // the program's.
+    Expected<void> keys_hold(Storage& st, const Table& t, const Loaded& v, std::span<const Word> come)
+    {
+        const size_t n = v.kinds.size();
+        Row row, key;
+        for (const UniqueKey& u: t.uniques) {
+            for (size_t at = 0, i = 0; at < come.size(); at += n) {
+                if (++i % LOOK == 0) {
+                    LOGOS_TRY_VOID(go_on(0));
+                }
+                values_of(v.kinds, come.subspan(at, n), row);
+                key.clear();
+                std::string names, values;
+                for (const int c: u.cols) {
+                    key.push_back(row[size_t(c)]);
+                }
+                LOGOS_TRY(const auto rows, st.lookup(u.ctr, key));
+                if (rows.size() < 2) {
+                    continue;
+                }
+                for (size_t c = 0; c < u.cols.size(); c++) {
+                    names += (c ? ", " : "") + t.cols[size_t(u.cols[c])].name;
+                    values += (c ? ", " : "") + format(key[c]).value_or("null");
+                }
+                return about(sql_error_detail("23505", std::format("duplicate key value violates unique constraint \"{}\"", u.name),
+                                              std::format("Key ({})=({}) would be in two rows of the incremental view \"{}\".", names, values, t.name)),
+                             ErrorObject{st.catalog().schema_name(t.schema), t.name, {}, u.name, {}});
+            }
+        }
+        return {};
+    }
+
+    // The first time: the table has the rows of before the store was closed, or none.
+    Expected<void> compare(Storage& st, Table& t, uint64_t oid, Loaded& v, std::span<const Word> rows)
+    {
+        const size_t n = v.kinds.size();
+        for (size_t at = 0; at < rows.size(); at += n) {
+            v.ids->put(rows.subspan(at, n), 0);
+        }
+        std::vector<std::pair<int64_t, std::vector<Word>>> gone;
+        std::vector<Word> words;
+        size_t i = 0;
+        LOGOS_TRY_VOID(st.stream(t, [&](int64_t rid, RowRef row) -> Expected<bool> {
+            if (++i % LOOK == 0) {
+                LOGOS_TRY_VOID(go_on(0));
+            }
+            row_.assign(row.begin(), row.end());
+            words_of(v.kinds, row_, words);
+            if (int64_t* const at = v.ids->find(words); at && *at == 0) {
+                *at = rid;
+            }
+            else {
+                gone.emplace_back(rid, words);
+            }
+            return true;
+        }));
+        std::vector<Word> come;
+        v.ids->each([&](std::span<const Word> row, int64_t rid) {
+            if (rid == 0) {
+                come.append_range(row);
+            }
+        });
+        v.fresh = false;
+        if (gone.empty() && come.empty()) {
+            return {};
+        }
+        epoch_++;                                // the circuit does not go back to what the table had
+        Row row;
+        for (const auto& [rid, words]: gone) {
+            values_of(v.kinds, words, row);
+            LOGOS_TRY_VOID(st.remove(t, rid, row));
+        }
+        if (come.empty()) {
+            return {};
+        }
+        LOGOS_TRY(const int64_t first, st.next_rid(t));
+        LOGOS_TRY_VOID(st.append_rows(t, come.size() / n, [&](size_t i, Row& to) { values_of(v.kinds, std::span(come).subspan(i * n, n), to); }));
+        for (size_t at = 0; at < come.size(); at += n) {
+            v.ids->put(std::span(come).subspan(at, n), first + int64_t(at / n));
+        }
+        return keys_hold(st, t, v, come);
+    }
+};
+
+// What CREATE says, with the places in the statement: the program is read as when it is loaded, into a circuit that is thrown away.
+Expected<void> Keeper::check(Storage& st, const Table& view, QueryRef query)
+{
+    LOGOS_TRY(const auto q, l3::program_query(*view.mv_def));
+    if (!q.plain) {
+        return sql_error_hint("0A000", "an incremental materialized view is a Datalog program so far, and this is an SQL query",
+                              "Without incremental = true the view is filled by REFRESH MATERIALIZED VIEW.");
+    }
+    const auto refused = [&](const DatalogError& e) -> Unexpected {
+        auto r = sql_error_detail_hint(e.code, e.what, "", e.hint);
+        const RangeRef t = query.from()[0];
+        if (!t.program_at()) {
+            return r;
+        }
+        return Unexpected(with_position(std::move(r.error()), e.loc.line ? Pos(place_in_statement(q.text, datalog_offset(q.text, e.loc), t.program_at(), t.program_quote()))
+                                                                         : t.pos()));
+    };
+    auto v = parse_datalog_view(q.text);
+    if (!v) {
+        return refused(v.error());
+    }
+    for (size_t i = 0; i < v->tables.size() && i < q.reads.size(); i++) {
+        const auto& r = q.reads[i];
+        std::vector<Kind> kinds;
+        if (const auto t = st.catalog().table_of_rid(r.rid)) {
+            for (const int32_t a: r.attnums) {
+                const int at = column_at(*t, int16_t(a));
+                const auto kind = at < 0 ? std::nullopt : datalog_kind(t->cols[size_t(at)].type.id);
+                kinds.push_back(kind.value_or(Kind::number));
+            }
+        }
+        else if (const View* x = view_of(st.catalog().cat(), r.rid)) {
+            LOGOS_TRY(const auto of, l3::program_query(*x->def));
+            if (!of.plain) {
+                return not_kept(view.name, x->name, "an SQL view");
+            }
+            const auto is = parse_datalog_view(of.text);
+            if (!is) {
+                return refused(is.error());
+            }
+            for (const int32_t a: r.attnums) {
+                kinds.push_back(is->program.rels[size_t(is->output)].attrs.at(size_t(a - 1)).kind);
+            }
+        }
+        else {
+            return not_kept(view.name, v->tables[i].name, "a relation of the system");
+        }
+        set_table_kinds(*v, i, kinds);
+    }
+    auto a = ee::analyse(std::move(v->program));
+    if (!a) {
+        return refused(datalog_error(a.error()));
+    }
+    const auto unsupported = [&](ee::Loc loc, std::string what) {
+        return refused({loc, std::move(what), "0A000", "Without incremental = true the view is filled by REFRESH MATERIALIZED VIEW."});
+    };
+    std::vector<circuit::Relation> relations;
+    for (const auto& r: a->program.rels) {
+        if (!r.choice.empty()) {
+            return unsupported(r.loc, std::format("relation \"{}\" has a choice-domain: which rows it has depends on the order they come in, and an incremental view has none", r.name));
+        }
+        circuit::Relation is{r.name, {}};
+        for (const auto& x: r.attrs) {
+            is.kinds.push_back(x.kind);
+        }
+        relations.push_back(std::move(is));
+    }
+    Circuit c(std::move(relations));
+    for (const auto& r: a->program.rules) {
+        const ee::Expr* ord = calls(r.body, "ord");
+        for (size_t i = 0; !ord && i < r.head.args.size(); i++) {
+            ord = calls(*r.head.args[i], "ord");
+        }
+        if (ord) {
+            return unsupported(ord->loc, "ord() is a number that a symbol has while the program runs: an incremental view cannot keep it");
+        }
+        if (const auto took = c.change_rule(r, 1); !took) {
+            const DatalogError e = datalog_error(took.error());
+            return unsupported(e.loc, e.what);
+        }
+    }
+    return {};
+}
+
+}
+
+const ViewKeeping circuit_keeping{
+    .make = []() -> std::unique_ptr<ViewKeeper> { return std::make_unique<Keeper>(); },
+    .check = &Keeper::check,
+};
+
+}
