@@ -1,0 +1,18 @@
+// What the phases did, told by rules (docs/datalog-events-design.md, section 5).
+.decl order(id: number, amount: number) event
+.decl paid(id: number) event
+.decl open(id: number, amount: number) state
+.decl edge(x: number, y: number) state
+.decl path(x: number, y: number)
+.decl say(what: symbol, a: number, b: number) action
+.decl tell(what: symbol, who: symbol, a: number, b: number) action
+.phase work
++open(id, s) :- order(id, s), s > 10.
+-open(id, s) :- paid(id), open(id, s).
+path(x, y) :- edge(x, y).
+path(x, z) :- path(x, y), edge(y, z).
+.phase look
+say("nobody took", id, s) :- sys_unanswered_order(id, s).
+tell("changed", r, c, w) :- sys_changed(_, r, c, w).
+tell("rule", t, c, w) :- sys_fired(_, r, c, w), sys_rule(r, "work", _, t).
+tell("rounds", r, n, 0) :- sys_rounds(_, r, n).

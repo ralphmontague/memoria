@@ -1,6 +1,6 @@
 # Events, actions, time, phases
 
-**Status:** K5a built (sections 2 to 4: `circuit::Machine`, `mdatalog --steps`), K5b and K5c draft, 2026-12-25. Step K5 of [datalog-reasoning-design.md](datalog-reasoning-design.md) (D12, D13),
+**Status:** K5a and K5b built (sections 2 to 5: `circuit::Machine`, `mdatalog --steps`), K5c draft, 2026-12-25. Step K5 of [datalog-reasoning-design.md](datalog-reasoning-design.md) (D12, D13),
 on [datalog-program-design.md](datalog-program-design.md) and
 [datalog-recursion-design.md](datalog-recursion-design.md).
 
@@ -118,7 +118,7 @@ What the phases did, for rules to react to. A `sys` relation is kept only while 
 
 | Relation | Its rows |
 |---|---|
-| `sys_fired(phase, rule, came, went)` | rules that began or ceased to give rows: how many matches more, how many fewer, summed for each row of the head |
+| `sys_fired(phase, rule, came, went)` | rules that began or ceased to give rows: how many matches more, how many fewer, summed for each row of the head. Of the rules there are: one taken away says nothing |
 | `sys_changed(phase, relation, came, went)` | rows of a derived relation, of an action, and of the phase's wishes (`"+open"`, `"-open"`) |
 | `sys_rounds(phase, relation, rounds)` | of a recursion |
 | `sys_unanswered_E(...)`, E's columns | the rows of the event or timer E that some finished phase saw, and no rule of a finished phase had a match with |
@@ -129,7 +129,7 @@ and those after it in the step before. So a program of one phase can look at its
 nothing changes under a rule's eyes, as with the state. `sys_unanswered_E` speaks of this step only, and
 is refused in the first phase: nothing has seen the event yet.
 
-The first four are momentary, so an action may rest on them. They are no reason for a step: `waiting()` does not count them.
+A phase's last run is known from the step on in which some rule first asked. The first four relations are momentary, so an action may rest on them. They are no reason for a step: `waiting()` does not count them.
 
 **How it is made.**
 
@@ -167,21 +167,30 @@ which the circuit has already, is the tail.
 - **E3. A machine equals a plain interpreter** of section 2, written over sets for the tests, on random
   programs with phases.
 - **E4. A refused rule changes nothing**, the momentary check included.
-- **E5 (L9).** A replay gives the same `sys` rows and actions.
+- **E5 (L9).** A replay gives the same `sys` rows and actions. More: `sys_fired`, `sys_changed` and `sys_unanswered` are what the
+  interpreter of E3 says they are.
 - **E6 (L10).** Cut and resumed ends as uncut; at every cut, nothing is there that the full result denies,
   except what is said to wait.
 - **E7. Costs**: an event that meets ten rules among 100,000 costs at most twice what it does among 1,000.
 
-E1 to E4 are checked by `tests/circuit/machine_test.cpp`: 150 random programs of one to three phases, whose rules come and
+E1 to E5 are checked by `tests/circuit/machine_test.cpp`: 150 random programs of one to three phases, whose rules come and
 go as they run, against an interpreter that evaluates each phase by a run of the batch engine; what is there at
 the end is taken in any order, and what was refused is refused in any. E7 is `benchmarks/machine_bench RULES PHASES`:
 one event, a state's value replaced, five actions of ten rules met. Instructions, median:
 
 | Rules | one phase: the step | the steps after it | two phases: the step | the steps after it |
 |---|---|---|---|---|
-| 1,000 | 111,313 | 122,434 | 189,880 | 222,370 |
-| 10,000 | 116,948 | 129,731 | 199,702 | 233,799 |
-| 100,000 | 125,392 | 139,298 | 216,930 | 254,490 |
+| 1,000 | 119,947 | 123,993 | 196,983 | 223,364 |
+| 100,000 | 134,164 | 140,869 | 225,809 | 255,916 |
+
+With a third phase that asks what the two did (the last argument of the benchmark):
+
+| Rules | `sys_fired`, `sys_changed`: the step | the steps after it | and `sys_unanswered`: the step | the steps after it |
+|---|---|---|---|---|
+| 1,000 | 327,933 | 374,701 | 418,365 | 482,487 |
+| 100,000 | 364,782 | 416,199 | 463,217 | 532,249 |
+
+`sys_unanswered` makes a rule twice as dear to add, 263,000 instructions for 143,000: its body has a second head.
 
 The steps after it, until nothing waits, take the event out again and bring the state's new value in: as much work as the
 event was. A caller with a stream of events need not make them: the next event's step does it.
@@ -189,7 +198,7 @@ event was. A caller with a stream of events need not make them: the next event's
 ## 8. Steps
 
 - **K5a, built.** The words of the language; `Machine` with states, events, actions, timers, phases. E1–E4, E7.
-- **K5b.** Stages in the circuit; reflection. E5.
+- **K5b, built.** Stages in the circuit; reflection. E5.
 - **K5c.** Budgets and tails. E6.
 
 Put off, with reasons: rules common to several phases (a copy for each phase: written out until

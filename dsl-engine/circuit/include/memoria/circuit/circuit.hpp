@@ -27,6 +27,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
@@ -48,6 +49,14 @@ struct StepStats {
     uint64_t tokens{};        // changes of partial matches
     uint64_t rounds{};        // levels of recursions
     uint64_t rows{};          // rows that the nodes put out, those not kept included
+};
+
+// What a stage did, for reflection (docs/datalog-events-design.md, 5).
+struct StageWatch {
+    // Rows that a rule gives a relation, by the rule's number: how many matches more or fewer.
+    std::function<void(uint64_t rule, size_t relation, std::span<const Word> row, int64_t by)> gave;
+    // A recursion's levels, for each relation in it.
+    std::function<void(size_t relation, uint64_t rounds)> went_round;
 };
 
 // The sizes of the tables of section 3 of the design.
@@ -107,6 +116,20 @@ public:
     // The changes given since the last step, and all that follows from them. After an error
     // the circuit is of no use, and says so.
     Expected<void> step();
+
+    // A step in stages. A relation is of stage 0 unless it is said otherwise; a rule's head may not be
+    // of an earlier stage than what its body reads. After `run(s)` the relations of the stages up to `s` are
+    // as the step leaves them, unless they are given more, and `changes` and `rows` say so. step() is all three.
+    void set_stage(size_t relation, size_t stage);
+    Expected<void> begin();
+    Expected<void> run(size_t stage);
+    Expected<void> end();
+    // From the next begin() on, whether it is kept what `watched` says.
+    void watch(bool on) noexcept;
+    // Of the relations of the stages up to `stage`, since the last call or begin().
+    Expected<void> watched(size_t stage, const StageWatch& fn);
+    // The relations that have changes in this step or, after it, had some in the last one.
+    void changed(const std::function<void(size_t relation)>& fn) const;
 
     // The rows that the last step added (+1) to a relation and removed from it (-1).
     void changes(size_t relation, const std::function<void(std::span<const Word>, int64_t)>& fn) const;

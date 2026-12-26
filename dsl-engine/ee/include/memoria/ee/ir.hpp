@@ -125,6 +125,7 @@ struct Rule {
     std::vector<Literal> body;
     Loc loc;
     std::string phase;         // empty: the first
+    std::string text;          // as written, where the reader knows it; not of a fact
     // After analysis.
     int vars{};
     std::vector<std::string> var_names;

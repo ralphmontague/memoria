@@ -39,8 +39,9 @@ public:
 
     explicit Machine(const Options& options = {});
 
-    // As Program's, and the phases. A relation's id here is its place among those declared;
-    // `now(time: number)`, the step's time, is the first.
+    // As Program's, and the phases. A relation's id here is its place among those declared; the
+    // first are the machine's own: `now(time: number)`, the step's time, and what the phases did
+    // (docs/datalog-events-design.md, 5). An event E declared makes `sys_unanswered_E` too, after it.
     Expected<void> declare(const ee::Program& more);
     const ee::Program& declared() const noexcept { return user_; }
 
@@ -60,8 +61,11 @@ public:
     std::optional<int64_t> time() const noexcept { return time_; }
 
     // A relation's rows: of an event, an action or a derived one those of the last step; of a state
-    // those the next step begins with; of a timer those that wait.
+    // those the next step begins with; of a timer those that wait. Of the machine's own what was
+    // kept of each phase's last run, if a rule asks for it.
     void rows(size_t relation, const std::function<void(std::span<const Word>)>& fn) const;
+    // The number, in the machine's own relations, of the rule that the last `add` or `remove` was of.
+    uint64_t last() const noexcept { return touched_; }
     // What the last step hands out.
     void actions(const std::function<void(size_t relation, std::span<const Word>)>& fn) const;
 
@@ -76,7 +80,11 @@ public:
     const Circuit& circuit() const noexcept { return program_.circuit(); }
 
 private:
-    // What a phase's rules wish of a relation, in relations of `program_`; an event has no `out`.
+    // The machine's own relations.
+    enum class Sys: uint8_t { none, now, fired, changed, rounds, rules, unanswered };
+
+    // What a phase's rules wish of a relation, in relations of `program_`; an event has no `out`. For an
+    // action: what they hand out.
     struct Wish {
         size_t in;
         std::optional<size_t> out;
@@ -100,10 +108,19 @@ private:
         std::map<size_t, uint64_t> readers;     // how many rules, by phase
         uint64_t lasting{};                     // of `filled_by`, those that are not momentary
         bool given{};                           // it has rows from outside
+        std::optional<size_t> phase;            // a derived one's
+        Sys sys{};
+        size_t of{};                            // the event that sys_unanswered is of
+        std::map<size_t, size_t> sights;        // of the machine's own: what a phase reads, by phase
+        std::vector<std::vector<Row>> latest;   // and what each phase did when it last ran
+        std::map<std::pair<size_t, size_t>, std::vector<Row>> shown;    // in the sight of a phase, of a phase
+        std::map<size_t, size_t> answered;      // an event's rows that a phase's rules matched
+        std::set<uint64_t> matched_by;          // the rules that match an event or a timer
     };
     struct Kept {
-        std::optional<ee::Rule> tree;           // as it was read; only of those in a `read_later`
-        std::string place;
+        std::string bytes;                      // ee::pack of the rule as it was read
+        std::string file, place;
+        uint64_t number{};                      // the circuit's
         size_t phase{}, head{};
         uint64_t times{1};
         bool on_event{};                        // it matches an event, a timer, `+r` or `-r`
@@ -119,7 +136,13 @@ private:
     std::map<size_t, size_t> fresh_;            // versions made since the last step: what was read before
     std::unordered_map<uint64_t, Kept> kept_;
     std::unordered_map<uint64_t, uint64_t> ours_;       // our numbers by the circuit's
-    uint64_t last_{};
+    std::unordered_map<uint64_t, uint64_t> gone_;       // likewise, those they had before `put` since the last step
+    std::set<uint64_t> moved_;                          // rules with more than one number since then, by ours
+    std::vector<size_t> special_;                       // the relations that are more than derived or given
+    std::unordered_map<size_t, std::pair<size_t, size_t>> wish_of_;     // by relation of program_: its phase, its relation
+    std::unordered_map<size_t, size_t> user_of_;        // by relation of program_: the one derived or given
+    bool looks_{};                                      // some rule asks for what the phases did
+    uint64_t last_{}, touched_{};
     std::set<std::pair<int64_t, std::pair<size_t, Row>>> timers_;
     std::optional<int64_t> time_;
     bool ok_{true};
@@ -130,14 +153,22 @@ private:
     std::string in_phase(const char* word, size_t phase) const;
 
     // Relations and rules of our own in the circuit.
-    Expected<size_t> hidden(const std::string& name, const std::vector<ee::Attr>& attrs);
+    Expected<size_t> hidden(const std::string& name, const std::vector<ee::Attr>& attrs, size_t stage = 0);
     Expected<void> own_rule(size_t head, std::vector<std::pair<size_t, bool>> body, int weight);
     Expected<size_t> seen(size_t relation, size_t phase);
     Expected<Watch> watched(size_t inner);
     Expected<Wish> wished(size_t relation, size_t phase);
+    Expected<size_t> sight(size_t relation, size_t phase);
     Expected<ee::Rule> translated(const ee::Rule& rule, size_t phase);
     Expected<void> translate(std::vector<ee::Literal>& body, size_t phase);
     Expected<void> translate(ee::Expr& e, size_t phase);
+
+    // A rule that is kept, all its times, in or out of the circuit.
+    Expected<void> put(uint64_t id, int weight);
+    // `answered(..) :-` its body, for each event of its own that somebody asks about.
+    Expected<void> answers(const ee::Rule& rule, size_t phase, const std::string& file, std::optional<size_t> only, int weight);
+    Expected<void> unanswered(size_t event, size_t phase, int weight);
+    Row described(uint64_t id, const Kept& rule);
 
     // The checks, in the user's terms.
     Expected<Kept> look_at(const ee::Rule& rule, const std::string& file) const;
@@ -153,6 +184,9 @@ private:
 
     Expected<void> feed(int64_t time);
     void collect();
+    // What a phase did, once it is done, for those after it now, and for the others with the next step.
+    Expected<void> reflect(size_t phase);
+    Expected<void> show(Known& k, size_t to, size_t of);
     bool there_after(const Known& k, const Row& row) const;
 };
 

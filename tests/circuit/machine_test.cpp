@@ -225,6 +225,35 @@ TEST_CASE("a machine: a wish that lasts, and one taken back", "[machine]")
     CHECK(b.rows("lamp").empty());
 }
 
+TEST_CASE("a machine: an event that nobody took, and one that nobody saw yet", "[machine]")
+{
+    Body b(".decl e(x: number) event\n.decl s(x: number) state\n.decl lost(x: number, p: number) action\n"
+           ".phase one\n.phase two\n.phase three\n"
+           "lost(x, 3) :- sys_unanswered_e(x).\n"
+           ".phase two\nlost(x, 2) :- sys_unanswered_e(x).\n+s(x) :- e(x), x > 10.\n");
+    b.step(0, "e(1). e(11).");
+    // The second phase takes 11, which the first had left; the third sees what both left.
+    CHECK(b.actions() == Lines{"lost: 1 2", "lost: 1 3", "lost: 11 2"});
+    // Raised by the first, an event is the second's to take: nobody has seen it before.
+    CHECK(b.rule(".phase one\n+e(x + 1) :- e(x).") == "");
+    b.step(1, "e(1).");
+    CHECK(b.actions() == Lines{"lost: 2 3"});
+    // Raised by the second, it is the third's.
+    CHECK(b.rule(".phase two\n+e(x + 100) :- e(x), x < 5.") == "");
+    b.step(2, "e(1).");
+    CHECK(b.actions().empty());
+    CHECK(b.rule(".phase two\n+e(x + 100) :- e(x), x < 5.", -1) == "");
+    CHECK(b.rule(".phase one\n+e(x + 1) :- e(x).", -1) == "");
+    while (b.m.waiting()) b.step(2);
+    b.step(3, "e(1).");
+    CHECK(b.actions() == Lines{"lost: 1 2", "lost: 1 3"});
+    // The rule that raises it may be there before anybody asks.
+    Body c(".decl e(x: number) event\n.decl lost(x: number) action\n.phase one\n+e(x + 1) :- e(x).\n.phase two\n"
+           "lost(x) :- sys_unanswered_e(x).\n");
+    c.step(0, "e(1).");
+    CHECK(c.actions().empty());
+}
+
 TEST_CASE("a machine: what is refused, and why", "[machine]")
 {
     const std::string d = ".decl e(x: number) event\n.decl s(x: number) state\n.decl t(at: number, x: number) timer\n"
@@ -263,6 +292,17 @@ TEST_CASE("a machine: what is refused, and why", "[machine]")
     CHECK_THAT(std::string(b.m.change(size_t(b.m.declared().find_rel("p")), one, 1).error().message()),
                ContainsSubstring("given from outside, 'p' has rows that stay from step to step, and 'a', an action, rests on them"));
 
+    // What the machine says of itself.
+    CHECK_THAT(why("sys_fired(\"\", 1, x, 1) :- e(x)."), ContainsSubstring("'sys_fired' is what the machine says of itself: no rule makes it"));
+    CHECK_THAT(why("p(x) :- sys_unanswered_e(x)."), ContainsSubstring("'sys_unanswered_e' speaks of the phases before this one, and this is the first"));
+    CHECK(why("a(c) :- sys_changed(_, \"p\", c, _).") == "taken");
+    CHECK_THAT(why("a(r) :- sys_rule(r, _, _, _)."), ContainsSubstring("'a' is an action, and nothing in the rule says when"));
+    CHECK(why("a(r) :- +sys_rule(r, _, _, _).") == "taken");
+    CHECK_THAT(Body::refused(".decl sys_x(x: number)\n"), ContainsSubstring("t.dl:1:7: 'sys_x': names that begin with 'sys_' are the machine's own"));
+    const Word four[] = {0, 0, 0, 0};
+    CHECK_THAT(std::string(b.m.change(size_t(b.m.declared().find_rel("sys_rule")), four, 1).error().message()),
+               ContainsSubstring("'sys_rule' has no rows from outside"));
+
     // Phases.
     CHECK_THAT(why(".phase one\nq(x) :- p(x).\n.phase two\np(x) :- e(x)."), ContainsSubstring("t.dl:11:1: 'p' is read in the earlier phase 'one'"));
     CHECK_THAT(why(".phase one\nq(x) :- e(x).\n.phase two\np(x) :- e(x).\n.phase one\nq(x) :- p(x)."),
@@ -294,6 +334,7 @@ struct RandomRule {
     RandomAtom head;
     std::vector<RandomAtom> body;
     std::string condition;
+    uint64_t number{};              // the machine's
 
     static std::string text(const RandomAtom& a, bool plain)
     {
@@ -304,9 +345,10 @@ struct RandomRule {
         return s + ")";
     }
     // `plain`: for a run, `+r` a relation in_r.
-    std::string text(bool plain) const
+    std::string text(bool plain) const { return text(head, plain) + " :- " + body_text(body, plain) + "."; }
+    std::string body_text(const std::vector<RandomAtom>& body, bool plain) const
     {
-        std::string s = text(head, plain) + " :- ";
+        std::string s;
         for (size_t i = 0; i < body.size(); i++) {
             RandomAtom a = body[i];
             if (plain && a.sign) {
@@ -315,30 +357,61 @@ struct RandomRule {
             }
             s += (i ? ", " : "") + text(a, plain);
         }
-        return s + condition + ".";
+        return s + condition;
     }
 };
 
 const std::vector<std::string> STATES{"s", "r"}, EVENTS{"e", "f"}, TIMERS{"t"}, ACTIONS{"a"}, DERIVED{"d", "g", "h"}, INPUTS{"i"};
 const std::string PHASES[] = {"one", "two", "three"};
+const std::map<std::string, std::string> SYS{{"sys_fired", "(phase: symbol, rule: number, came: number, went: number)"},
+                                             {"sys_changed", "(phase: symbol, relation: symbol, came: number, went: number)"}};
 
 struct Interpreter {
     std::vector<RandomRule> rules;
     size_t phases;
     std::map<std::string, Set> state, raised, input, derived;
     Set timers, actions;
+    std::map<std::string, Set> acts;                // by phase
     std::vector<std::map<std::string, Set>> last;   // what each phase saw
+    // What sys_fired and sys_changed say of each phase's last run, as facts; from when somebody asked first.
+    std::map<std::string, std::vector<std::set<std::string>>> says;
+    std::set<std::string> asked;
+    std::map<uint64_t, std::pair<size_t, std::map<Row, int64_t>>> matches;      // a rule's, by the head's row; and its phase
+    std::map<std::string, Set> wished;              // by phase, sign and relation
+
+    void asks(const RandomRule& r)
+    {
+        for (const auto& a: r.body) {
+            if (SYS.contains(a.rel)) asked.insert(a.rel);
+        }
+    }
+
+    static std::set<std::string> difference(size_t phase, uint64_t number, const std::map<Row, int64_t>& was, const std::map<Row, int64_t>& now)
+    {
+        std::map<Row, int64_t> by = now;
+        for (const auto& [row, n]: was) by[row] -= n;
+        int64_t came = 0, went = 0;
+        for (const auto& [row, n]: by) (n > 0 ? came : went) += std::abs(n);
+        return came || went ? std::set{std::format("sys_fired(\"{}\", {}, {}, {})", PHASES[phase], number, came, went)} : std::set<std::string>{};
+    }
+
+    std::map<std::string, size_t> derived_in;       // the phase of its rules, the last ones it had
 
     void step(int64_t time)
     {
+        std::map<std::string, Set> answered;
+        for (const auto& r: rules) {
+            if (r.head.sign == 0 && r.head.rel != "a") derived_in[r.head.rel] = r.phase;
+        }
         last.resize(phases);
+        for (const auto& [n, attrs]: SYS) says[n].resize(phases);
+        std::map<std::string, Set> unanswered, before = std::exchange(derived, {}), before_acts = std::exchange(acts, {});
         std::map<std::string, Set> events = std::exchange(raised, {});
         while (!timers.empty() && (*timers.begin())[0] <= time) {
             events["t"].insert(*timers.begin());
             timers.erase(timers.begin());
         }
         events["now"] = {Row{time}};
-        derived.clear();
         actions.clear();
         for (size_t p = 0; p < phases; p++) {
             std::map<std::string, Set> sees = state;
@@ -373,8 +446,44 @@ struct Interpreter {
                     decl("out_" + n, nullptr);
                 }
             }
+            for (const auto& [n, attrs]: SYS) {
+                text += ".decl " + n + attrs + "\n";
+                for (size_t of = 0; of < phases; of++) {
+                    for (const auto& f: says[n][of]) text += f + ".\n";
+                }
+            }
+            for (const auto* ns: {&EVENTS, &TIMERS}) {
+                for (const auto& n: *ns) {
+                    decl("sys_unanswered_" + n, &unanswered[n]);
+                    decl("answered_" + n, nullptr);
+                }
+            }
+            std::map<uint64_t, std::string> counted;
             for (const auto& r: rules) {
-                if (r.phase == p) text += r.text(true) + "\n";
+                if (r.phase != p || !counted.emplace(r.number, std::format("count_{}", r.number)).second) continue;
+                text += r.text(true) + "\n";
+                // Each match a row: of all its variables, `_` too.
+                std::string columns = "h0: number, h1: number", values = r.head.args[0] + ", " + r.head.args[1];
+                auto body = r.body;
+                std::set<std::string> named;
+                for (size_t i = 0; i < body.size(); i++) {
+                    for (size_t c = 0; c < body[i].args.size(); c++) {
+                        auto& a = body[i].args[c];
+                        if (a == "_" && !body[i].negated) a = std::format("w{}_{}", i, c);
+                        if (std::isdigit(uint8_t(a[0])) || a == "_" || !named.insert(a).second) continue;
+                        const bool symbol = body[i].rel.starts_with("sys_") && (c == 0 || (c == 1 && body[i].rel == "sys_changed"))
+                                            && body[i].args.size() == 4;
+                        columns += ", " + a + (symbol ? ": symbol" : ": number");
+                        values += ", " + a;
+                    }
+                }
+                const std::string body_is = r.body_text(body, true);
+                text += std::format(".decl count_{}({})\ncount_{}({}) :- {}.\n", r.number, columns, r.number, values, body_is);
+                for (const auto& a: body) {
+                    if (!a.negated && (std::ranges::find(EVENTS, a.rel) != EVENTS.end() || a.rel == "t")) {
+                        text += std::format("answered_{}({}, {}) :- {}.\n", a.rel, a.args[0], a.args[1], body_is);
+                    }
+                }
             }
             INFO(text);
             auto an = ee::analyse(read(text));
@@ -392,6 +501,49 @@ struct Interpreter {
                 for (const auto& n: *ns) last[p][n] = rows(n);
             }
             for (const auto& r: rows("a")) actions.insert(r);
+            acts[PHASES[p]] = rows("a");
+            // What the phase did.
+            std::set<std::string> fired, changed;
+            for (const auto& [number, relation]: counted) {
+                auto& [phase, was] = matches[number];
+                std::map<Row, int64_t> now;
+                for (const auto& t: en.tuples(relation)) now[Row{t[0].i, t[1].i}]++;
+                fired.merge(difference(p, number, was, now));
+                phase = p;
+                was = std::move(now);
+            }
+            std::erase_if(matches, [&](auto& m) { return m.second.first == p && !counted.contains(m.first); });
+            const auto change = [&](const std::string& n, const Set& was, const Set& now) {
+                const auto came = std::ranges::count_if(now, [&](const Row& r) { return !was.contains(r); });
+                const auto went = std::ranges::count_if(was, [&](const Row& r) { return !now.contains(r); });
+                if (came || went) changed.insert(std::format("sys_changed(\"{}\", \"{}\", {}, {})", PHASES[p], n, came, went));
+            };
+            for (const auto& n: DERIVED) {
+                if (derived_in.contains(n) && derived_in[n] == p) change(n, before[n], rows(n));
+            }
+            change("a", before_acts[PHASES[p]], acts[PHASES[p]]);
+            for (const auto* ns: {&STATES, &EVENTS, &TIMERS}) {
+                for (const auto& n: *ns) {
+                    for (const std::string sign: {"+", "-"}) {
+                        const Set now = rows((sign == "+" ? "in_" : "out_") + n);
+                        Set& was = wished[PHASES[p] + sign + n];
+                        change(sign + n, was, now);
+                        was = now;
+                    }
+                }
+            }
+            if (asked.contains("sys_fired")) says["sys_fired"][p] = fired;
+            if (asked.contains("sys_changed")) says["sys_changed"][p] = changed;
+            // Seen by this phase or one before, matched by none.
+            for (const auto* ns: {&EVENTS, &TIMERS}) {
+                for (const auto& n: *ns) {
+                    for (const auto& r: rows("answered_" + n)) answered[n].insert(r);
+                    unanswered[n].clear();
+                    for (const auto& r: events[n]) {
+                        if (!answered[n].contains(r)) unanswered[n].insert(r);
+                    }
+                }
+            }
             for (const auto& n: STATES) {
                 for (const auto& r: rows("out_" + n)) state[n].erase(r);
                 for (const auto& r: rows("in_" + n)) state[n].insert(r);
@@ -417,6 +569,7 @@ RandomRule random_rule(Dice& dice, size_t phases)
     std::vector<std::string> bound;
     const std::string vars[] = {"x", "y", "z"};
     const auto term = [&](bool only_bound) -> std::string {
+        if (!only_bound && dice(10) == 0) return "_";
         if (dice(8) == 0 || (only_bound && bound.empty())) return std::to_string(dice(4));
         return only_bound ? bound[dice(bound.size())] : vars[dice(3)];
     };
@@ -428,7 +581,17 @@ RandomRule random_rule(Dice& dice, size_t phases)
         if (k >= 4 && dice(4) == 0) a.sign = dice(2) ? '+' : '-';
         a.args = {term(false), term(false)};
         for (const auto& v: a.args) {
-            if (!std::isdigit(uint8_t(v[0]))) bound.push_back(v);
+            if (!std::isdigit(uint8_t(v[0])) && v != "_") bound.push_back(v);
+        }
+        if (dice(9) == 0) {             // what the phases did
+            a.sign = 0;
+            if (const size_t which = dice(3)) {
+                a.rel = which == 1 ? "sys_fired" : "sys_changed";
+                a.args.insert(a.args.begin(), 2, "_");
+            }
+            else {
+                a.rel = "sys_unanswered_" + (dice(4) ? dice.of(EVENTS) : "t");
+            }
         }
         r.body.push_back(std::move(a));
     }
@@ -480,7 +643,7 @@ Set rows_of(const Machine& m, const std::string& rel)
 
 TEST_CASE("a machine equals its interpreter (E1-E4)", "[machine]")
 {
-    size_t taken = 0, refused = 0, acted = 0, later = 0;
+    size_t taken = 0, refused = 0, acted = 0, later = 0, looked = 0;
     for (uint64_t seed = 1; seed <= 150; seed++) {
         INFO("seed " << seed);
         Dice dice{std::mt19937_64(seed)};
@@ -519,12 +682,17 @@ TEST_CASE("a machine equals its interpreter (E1-E4)", "[machine]")
                 const auto a = m->add(rule(r), "t.dl");
                 if (a) {
                     want.rules.push_back(r);
+                    want.rules.back().number = m->last();
+                    want.asks(r);
                     taken++;
+                    looked += std::ranges::any_of(r.body, [](const auto& a) { return a.rel.starts_with("sys_"); });
                     later += r.phase > 0;
                 }
                 else {
                     INFO(r.text(false) << "  " << a.error().message());
                     REQUIRE(error_code(a.error()) == ErrorCode::INVALID_ARGUMENT);
+                    // Refused by the circuit, the last to be asked: what it asks about is kept already.
+                    if (std::string(a.error().message()).contains("circle")) want.asks(r);
                     refused++;
                     no.push_back(r);
                 }
@@ -577,6 +745,16 @@ TEST_CASE("a machine equals its interpreter (E1-E4)", "[machine]")
             for (const auto& n: STATES) REQUIRE(rows_of(*m, n) == want.state[n]);
             for (const auto& n: DERIVED) REQUIRE(rows_of(*m, n) == want.derived[n]);
             REQUIRE(rows_of(*m, "t") == want.timers);
+            for (const auto& [n, phases]: want.says) {
+                std::set<std::string> now, all;
+                for (const auto& f: phases) all.insert(f.begin(), f.end());
+                m->rows(id(n), [&](auto row) {
+                    now.insert(std::format("{}(\"{}\", {}, {}, {})", n, m->symbols().text(row[0]),
+                                           n == "sys_fired" ? std::to_string(flow::int_of_word(row[1])) : "\"" + std::string(m->symbols().text(row[1])) + "\"",
+                                           flow::int_of_word(row[2]), flow::int_of_word(row[3])));
+                });
+                REQUIRE(now == all);
+            }
             REQUIRE(m->wake() == (want.timers.empty() ? std::nullopt : std::optional((*want.timers.begin())[0])));
             acted += !want.actions.empty();
         }
@@ -599,4 +777,5 @@ TEST_CASE("a machine equals its interpreter (E1-E4)", "[machine]")
     CHECK(refused > 200);
     CHECK(acted > 300);
     CHECK(later > 500);
+    CHECK(looked > 300);
 }

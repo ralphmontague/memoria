@@ -704,6 +704,127 @@ TEST_CASE("random programs with recursions: groups that come, grow and part (R1)
     CHECK(refused > 30);
 }
 
+// docs/datalog-events-design.md, 5: when a stage is done its relations are as the step leaves them, whatever
+// the later ones share with them; and what the rules gave accounts for every row.
+TEST_CASE("a step in stages, and what each rule gave", "[circuit]")
+{
+    size_t early = 0, given = 0, rounds = 0;
+    for (uint64_t seed = 1; seed <= 400; seed++) {
+        INFO("seed " << seed);
+        Random r{std::mt19937_64(seed)};
+        Source source{DECLS, {}, {}};
+        Subject c(DECLS, std::array<size_t, 3>{64, 0, 2}[seed % 3]);
+        c->watch(true);
+        std::vector<size_t> stage(RELS.size());
+        for (size_t i = INPUTS; i < RELS.size(); i++) {
+            stage[i] = stage[i - 1] + r.below(2);
+            c->set_stage(i, stage[i]);
+        }
+        std::map<std::pair<size_t, std::string>, int64_t> support;
+        std::map<uint64_t, std::map<std::string, int64_t>> by_rule;
+        std::set<uint64_t> there;
+        for (int step = 0; step < 8; step++) {
+            for (size_t i = r.below(step ? 4 : 8); i > 0; i--) {
+                if (!source.rules.empty() && r.one_in(2)) {
+                    const auto it = std::next(source.rules.begin(), ptrdiff_t(r.below(source.rules.size())));
+                    const auto change = must(c.try_rule(*it, -1));
+                    if (change.times == 0) {
+                        there.erase(change.rule);
+                    }
+                    source.rules.erase(it);
+                    continue;
+                }
+                const auto t = r.one_in(2) ? some_rule(r) : some_recursive_rule(r);
+                if (!ee::analyse(must(sql::parse_datalog(source.text() + t)))) {
+                    continue;
+                }
+                const auto of = [&](std::string_view text) {
+                    size_t last = 0;
+                    for (size_t i = 0; i < RELS.size(); i++) {
+                        for (size_t at = 0; (at = text.find(RELS[i].first + "(", at)) != text.npos; at++) {
+                            if (at == 0 || !std::isalnum(uint8_t(text[at - 1]))) {
+                                last = std::max(last, stage[i]);
+                            }
+                        }
+                    }
+                    return last;
+                };
+                const size_t neck = t.find(" :- ");
+                if (of(std::string_view(t).substr(neck)) > of(std::string_view(t).substr(0, neck))) {
+                    continue;
+                }
+                if (const auto change = c.try_rule(t, 1)) {
+                    source.rules.insert(t);
+                    there.insert(change->rule);
+                }
+            }
+            for (size_t i = r.below(step ? 6 : 20); i > 0; i--) {
+                const auto& rel = RELS[r.one_in(3) ? r.below(RELS.size()) : r.below(INPUTS)];
+                std::string f = rel.first + "(";
+                for (size_t k = 0; k < rel.second.size(); k++) {
+                    f += (k ? ", " : "") + constant(r, rel.second[k]);
+                }
+                f += ").";
+                const bool is = source.facts.contains(f);
+                is ? void(source.facts.erase(f)) : void(source.facts.insert(f));
+                c.fact(f, is ? -1 : 1);
+            }
+            INFO("step " << step << "\nprogram:\n" << source.text());
+            const auto want = reference(source);
+            must(c->begin());
+            for (size_t s = 0; s <= stage.back(); s++) {
+                must(c->run(s));
+                INFO("stage " << s);
+                for (size_t rel = 0; rel < RELS.size() && stage[rel] <= s; rel++) {
+                    INFO(RELS[rel].first);
+                    REQUIRE(c.rows(rel) == want[rel]);
+                    early += s < stage.back();
+                }
+                circuit::StageWatch w;
+                w.gave = [&](uint64_t rule, size_t rel, std::span<const Word> row, int64_t by) {
+                    REQUIRE(stage[rel] == s);
+                    REQUIRE(by != 0);
+                    support[{rel, c.line(rel, row)}] += by;
+                    by_rule[rule][c.line(rel, row)] += by;
+                    given++;
+                };
+                w.went_round = [&](size_t rel, uint64_t n) {
+                    REQUIRE(stage[rel] == s);
+                    REQUIRE(n > 0);
+                    rounds++;
+                };
+                must(c->watched(s, w));
+            }
+            must(c->end());
+            Subject plain(DECLS);
+            for (const auto& f: source.facts) {
+                plain.fact(f, 1);
+            }
+            plain.step();
+            for (size_t rel = 0; rel < RELS.size(); rel++) {
+                INFO(RELS[rel].first);
+                Lines rows = plain.rows(rel);
+                for (const auto& [at, n]: support) {
+                    REQUIRE(n >= 0);
+                    if (at.first == rel && n > 0) {
+                        rows.insert(at.second);
+                    }
+                }
+                REQUIRE(c.rows(rel) == rows);
+                REQUIRE(rows == want[rel]);
+            }
+            for (const auto& [rule, rows]: by_rule) {
+                for (const auto& [row, n]: rows) {
+                    REQUIRE((there.contains(rule) ? n >= 0 : n == 0));
+                }
+            }
+        }
+    }
+    CHECK(early > 1000);
+    CHECK(given > 3000);
+    CHECK(rounds > 150);
+}
+
 TEST_CASE("a closure: an edge costs what it adds, circles do not hold themselves up (R3)", "[circuit]")
 {
     const std::string decls = ".decl edge(x: number, y: number)\n.decl path(x: number)\n";

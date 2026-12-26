@@ -60,6 +60,8 @@ public:
 
     // The line and column of a byte offset of the source.
     ee::Loc loc(size_t offset) const noexcept;
+    // What is written there; nothing if the length is not known.
+    std::string source(size_t off, size_t length) const;
 
     struct Qualifier {
         std::string_view name;

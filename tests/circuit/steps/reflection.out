@@ -1,0 +1,41 @@
+note: reflection.dl:12:1: no rule reads 'path', and it is no output
+@1
+  say("nobody took", 1, 5)
+  tell("changed", "+open", 1, 0)
+  tell("changed", "path", 3, 0)
+  tell("rounds", "path", 2, 0)
+  tell("rule", "+open(id, s) :- order(id, s), s > 10.", 1, 0)
+  tell("rule", "path(x, y) :- edge(x, y).", 2, 0)
+  tell("rule", "path(x, z) :- path(x, y), edge(y, z).", 1, 0)
+@1 +1
+  tell("changed", "+open", 0, 1)
+  tell("changed", "say", 1, 0)
+  tell("changed", "tell", 6, 0)
+  tell("rule", "+open(id, s) :- order(id, s), s > 10.", 0, 1)
+@2
+  tell("changed", "-open", 1, 0)
+  tell("changed", "path", 3, 0)
+  tell("changed", "say", 0, 1)
+  tell("changed", "tell", 4, 6)
+  tell("rounds", "path", 3, 0)
+  tell("rule", "-open(id, s) :- paid(id), open(id, s).", 1, 0)
+  tell("rule", "path(x, y) :- edge(x, y).", 1, 0)
+  tell("rule", "path(x, z) :- path(x, y), edge(y, z).", 2, 0)
+@2 +1
+  tell("changed", "-open", 0, 1)
+  tell("changed", "tell", 8, 4)
+  tell("rule", "-open(id, s) :- paid(id), open(id, s).", 0, 1)
+@3
+  tell("changed", "tell", 3, 8)
+sys_fired
+  sys_fired("look", 6, 1, 2)
+  sys_fired("look", 7, 0, 1)
+sys_rule
+  sys_rule(1, "work", "reflection.dl:10:1", "+open(id, s) :- order(id, s), s > 10.")
+  sys_rule(2, "work", "reflection.dl:11:1", "-open(id, s) :- paid(id), open(id, s).")
+  sys_rule(3, "work", "reflection.dl:12:1", "path(x, y) :- edge(x, y).")
+  sys_rule(4, "work", "reflection.dl:13:1", "path(x, z) :- path(x, y), edge(y, z).")
+  sys_rule(5, "look", "reflection.dl:15:1", "say(\"nobody took\", id, s) :- sys_unanswered_order(id, s).")
+  sys_rule(6, "look", "reflection.dl:16:1", "tell(\"changed\", r, c, w) :- sys_changed(_, r, c, w).")
+  sys_rule(7, "look", "reflection.dl:17:1", "tell(\"rule\", t, c, w) :- sys_fired(_, r, c, w), sys_rule(r, \"work\", _, t).")
+  sys_rule(8, "look", "reflection.dl:18:1", "tell(\"rounds\", r, n, 0) :- sys_rounds(_, r, n).")

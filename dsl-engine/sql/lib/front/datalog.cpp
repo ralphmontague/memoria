@@ -115,6 +115,11 @@ DatalogState::DatalogState(std::string_view source, std::string file): source_(s
     }
 }
 
+std::string DatalogState::source(size_t off, size_t length) const
+{
+    return length > source_.size() || off > source_.size() - length ? std::string() : std::string(source_.substr(off, length));
+}
+
 Loc DatalogState::loc(size_t off) const noexcept
 {
     if (off > source_.size()) {
@@ -1185,7 +1190,12 @@ private:
                 const auto body = x.body();
                 const size_t from = st_.program.rules.size();
                 st_.add_clause(std::move(heads), body ? dnf(*body) : Dnf{{}});
-                for (size_t i = from; i < st_.program.rules.size(); i++) st_.program.rules[i].phase = phase_;
+                const auto span = uint64_t(x.span());
+                for (size_t i = from; i < st_.program.rules.size(); i++) {
+                    Rule& r = st_.program.rules[i];
+                    r.phase = phase_;
+                    if (body) r.text = st_.source(tom::span_start(span), tom::span_length(span));
+                }
             },
         });
     }

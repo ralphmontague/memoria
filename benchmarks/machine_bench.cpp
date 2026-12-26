@@ -21,8 +21,9 @@
 //
 //   -last(n, y), +last(n, v) :- seen(_, n, v), last(n, y).
 //
-//   machine_bench RULES [PHASES=1|2] [MEETS=10] [STEPS=2000]
+//   machine_bench RULES [PHASES=1|2] [MEETS=10] [STEPS=2000] [LOOKS=0|1|2]
 //
+// LOOKS: rules that ask what the phases did, 1 by sys_fired and sys_changed, 2 by sys_unanswered too.
 // With two phases the rules for actions are in the second and read `last` too.
 
 #include <memoria/circuit/machine.hpp>
@@ -92,8 +93,9 @@ int main(int argc, char** argv)
     const int phases = argc > 2 ? std::atoi(argv[2]) : 1;
     const int meets = argc > 3 ? std::atoi(argv[3]) : 10;
     const int steps = argc > 4 ? std::atoi(argv[4]) : 2000;
+    const int looks = argc > 5 ? std::atoi(argv[5]) : 0;
     if (n < 1 || phases < 1 || phases > 2 || meets < 1 || steps < 1) {
-        fmt::print(stderr, "usage: machine_bench RULES [PHASES=1|2] [MEETS=10] [STEPS=2000]\n");
+        fmt::print(stderr, "usage: machine_bench RULES [PHASES=1|2] [MEETS=10] [STEPS=2000] [LOOKS=0|1|2]\n");
         return 1;
     }
     const int names = std::max(1, n / meets);
@@ -105,6 +107,11 @@ int main(int argc, char** argv)
         text += fmt::format("act(x, {}) :- seen(x, {}, v), v > {}, on({}, {}){}.\n", i, i % names, i % 2 ? 0 : 1'000'000, i % names, i % 3,
                             phases == 2 ? fmt::format(", last({}, v)", i % names) : "");
     }
+    if (looks) {
+        text += ".decl busy(rule: number, came: number) action\n.decl much(what: symbol, came: number) action\n.phase three\n"
+                "busy(r, c) :- sys_fired(\"two\", r, c, _), c > 100.\nmuch(w, c) :- sys_changed(_, w, c, _), c > 100.\n";
+    }
+    if (looks > 1) text += "act(x, -1) :- sys_unanswered_seen(x, _, _).\n";
     const auto program = must(sql::parse_datalog(text, "rules.dl"));
     Counter counter;
     circuit::Machine m;

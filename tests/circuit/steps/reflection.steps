@@ -1,0 +1,5 @@
+@1 order(1, 5). order(2, 50). edge(1, 2). edge(2, 3).
+@2 paid(2). edge(3, 4).
+@3
+? sys_fired
+? sys_rule
