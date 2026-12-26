@@ -19,6 +19,7 @@
 #include <memoria/flow/arrangement.hpp>
 #include <memoria/flow/node.hpp>
 
+#include <functional>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -165,6 +166,12 @@ public:
 
     uint64_t rows{};
     uint64_t most = std::numeric_limits<uint64_t>::max();       // more are REFUSED
+    // Asked now and then whether to go on, with the rows since the last time; its error is the step's.
+    static constexpr uint64_t OFTEN = 1 << 16;
+    std::function<Expected<void>(size_t rows)> poll;
+    uint64_t polled{};
+
+    void begin() noexcept { rows = polled = 0; }
 
     // The rows sorted by all their columns, equal ones one: frames that follow one another.
     Expected<Rows> sort(Rows in)
@@ -277,6 +284,12 @@ private:
                 if (rows > most) [[unlikely]] {
                     n.reset();
                     return make_error(ErrorCode::REFUSED, "a step's work went over {} rows", most);
+                }
+                if (rows - polled >= OFTEN && poll) [[unlikely]] {
+                    if (auto go = poll(size_t(rows - std::exchange(polled, rows))); !go) {
+                        n.reset();
+                        return std::unexpected(std::move(go.error()));
+                    }
                 }
             }
             else {

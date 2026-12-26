@@ -18,6 +18,10 @@
 
 namespace memoria::flow {
 
+namespace {
+constexpr size_t INSIDE = 15;      // a string's characters that it keeps in itself
+}
+
 // Where the text is, or the free slot it would take.
 size_t Symbols::place(std::string_view text, uint64_t hash) const noexcept
 {
@@ -76,6 +80,7 @@ Word Symbols::intern(std::string_view text)
     }
     s = Slot{n, uint32_t(hash >> 32)};
     size_++;
+    text_bytes_ += text.size() > INSIDE ? text.size() : 0;
     return n;
 }
 
@@ -95,6 +100,7 @@ size_t Symbols::sweep()
     const size_t before = size_;
     for (size_t n = 0; n < texts_.size(); n++) {
         if (texts_[n].used && !(marks_[n / 64] >> n % 64 & 1)) {
+            text_bytes_ -= texts_[n].text.size() > INSIDE ? texts_[n].text.size() : 0;
             texts_[n] = Entry{{}, 0, false};
             free_.push_back(uint32_t(n));
             size_--;

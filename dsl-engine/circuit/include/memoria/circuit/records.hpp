@@ -42,6 +42,7 @@ public:
     // Nothing for nil, for what is no record, and past the last field.
     std::optional<Field> field(Word record, size_t i) const noexcept;
     size_t size() const noexcept { return table_.size(); }
+    size_t bytes() const noexcept { return table_.bytes(); }
 
     // As Symbols': the records among `words`, and what they hold, records and symbols, are kept
     // by the next sweep.

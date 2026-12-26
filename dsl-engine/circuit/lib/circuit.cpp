@@ -852,6 +852,51 @@ struct Circuit::Impl {
         return {};
     }
 
+    size_t bytes() const noexcept
+    {
+        size_t n = 0;
+        const auto table = [&](const Arrangement& a) { n += a.rows() * (a.columns() + 1); };
+        for (const auto* tables: {&tokens_, &net_, &net_by_consts_}) {
+            std::ranges::for_each(*tables, table);
+        }
+        if (kids_) {
+            table(*kids_);
+        }
+        for (const auto& r: rels) {
+            table(r.counts);
+            if (r.given) {
+                table(*r.given);
+            }
+            for (const auto& o: r.orders) {
+                table(o.rows);
+            }
+        }
+        for (const auto& g: readings) {
+            table(g.waiting);
+        }
+        for (const auto& a: aggs) {
+            table(a.table);
+        }
+        for (const auto& l: layers) {
+            n += words_of(l);
+        }
+        return (n + log.capacity()) * sizeof(Word) + symbols.bytes() + world.records.bytes();
+    }
+
+    void clear(size_t relation)
+    {
+        Rel& r = rels[relation];
+        r.counts = table(r.counts.columns());
+        for (auto& o: r.orders) {
+            o.rows = table(o.rows.columns());
+        }
+        if (r.given) {
+            r.given = table(r.given->columns());
+        }
+        r.delta.clear();
+        std::erase(reported, relation);
+    }
+
     static size_t words_of(const Layer& l) { return l.log.capacity() + l.kept.rows.capacity() + l.left.capacity(); }
 
     // An error in a step: with a log all is undone, and the error is told all the same.
@@ -3586,7 +3631,7 @@ struct Circuit::Impl {
             rels[r].delta.clear();
         }
         stats = {};
-        run.rows = 0;
+        run.begin();
         done_rank.reset();
         watching = watch_next;
         forget_watched();
@@ -3668,6 +3713,7 @@ Expected<void> Circuit::begin() { return impl_->refused(impl_->begin()); }
 Expected<void> Circuit::run(size_t stage) { return impl_->refused(impl_->run_stage(stage)); }
 Expected<void> Circuit::end() { return impl_->refused(impl_->end()); }
 void Circuit::set_limits(const Limits& limits) noexcept { impl_->limits = limits; }
+void Circuit::set_poll(std::function<Expected<void>(size_t)> poll) { impl_->run.poll = std::move(poll); }
 void Circuit::hold() { impl_->hold(); }
 void Circuit::set_history(bool on) noexcept
 {
@@ -3944,6 +3990,9 @@ bool Circuit::contains(size_t relation, std::span<const Word> row) const
 }
 
 size_t Circuit::size(size_t relation) const { return set_size(impl_->rels[impl_->outside[relation]].orders[0].rows); }
+
+size_t Circuit::bytes() const noexcept { return impl_->bytes(); }
+void Circuit::clear(size_t relation) { impl_->clear(impl_->outside[relation]); }
 
 TableSizes Circuit::sizes() const
 {

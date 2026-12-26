@@ -2590,3 +2590,73 @@ TEST_CASE("symbols and records that no table holds are freed", "[circuit]")
     }
     CHECK(most < 5'000);
 }
+
+TEST_CASE("a step asks whether to go on, and what the tables take is told", "[circuit]")
+{
+    Subject c(".decl e(x: number, y: number)\n.decl r(x: number, y: number)\n.decl s(t: symbol)\n");
+    c.rule("r(x, y) :- e(x, y).", 1);
+    c.rule("r(x, z) :- r(x, y), e(y, z).", 1);
+    c->set_history(true);
+    const auto road = [&](int64_t x, int64_t weight) {
+        const Word row[] = {flow::word_of_int(x), flow::word_of_int(x + 1)};
+        must(c->change(0, row, weight));
+    };
+    for (int x = 0; x < 10; x++) {
+        road(x, 1);
+    }
+    c.step();
+    const Lines before = c.rows(1);
+    const size_t small = c->bytes();
+
+    size_t asked = 0, rows = 0;
+    c->set_poll([&](size_t n) -> Expected<void> {
+        rows += n;
+        return ++asked < 3 ? Expected<void>{} : make_error(ErrorCode::CONFLICT, "enough");
+    });
+    c->hold();
+    for (int x = 10; x < 1000; x++) {
+        road(x, 1);
+    }
+    const auto st = c->step();
+    REQUIRE(!st);
+    CHECK(to_string(st.error()).find("enough") != std::string::npos);
+    CHECK(asked == 3);
+    CHECK(rows >= 3 * 65536);
+    CHECK(c.rows(1) == before);
+    c.step();                                   // what was given for it went with it
+    CHECK(c.rows(1) == before);
+
+    c->set_poll({});
+    for (int x = 10; x < 1000; x++) {
+        road(x, 1);
+    }
+    c.step();
+    CHECK(c->size(1) == 1000 * 1001 / 2);
+    // Two words a row and its weight, in two orders at least: some tens of megabytes, and the history's.
+    CHECK(c->bytes() > small + 2 * 24 * c->size(1));
+    CHECK(c->bytes() < 40 * 24 * c->size(1));
+    while (c->history()) {
+        c->forget_oldest();
+    }
+
+    // A relation without rules is emptied without a step, and is used again.
+    c.rule("r(x, y) :- e(x, y).", -1);
+    c.rule("r(x, z) :- r(x, y), e(y, z).", -1);
+    c.step();
+    CHECK(c->size(0) == 1000);
+    CHECK(c->size(1) == 0);
+    const size_t full = c->bytes();
+    c->clear(0);
+    CHECK(c->size(0) == 0);
+    CHECK(c->bytes() < full);
+    road(5, 1);
+    c.rule("r(x, y) :- e(x, y).", 1);
+    c.step();
+    CHECK(c.rows(1) == Lines{"5\t6"});
+    // Long texts are counted with the symbols, and go with them.
+    const size_t none = c->symbols().bytes();
+    for (int i = 0; i < 100; i++) {
+        c->symbols().intern(std::string(10'000, 'x') + std::to_string(i));
+    }
+    CHECK(c->symbols().bytes() > none + 1'000'000);
+}

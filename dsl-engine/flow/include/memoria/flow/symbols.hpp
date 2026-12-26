@@ -38,6 +38,8 @@ public:
     std::string_view text(Word symbol) const noexcept { return texts_[size_t(symbol)].text; }
     // The numbers in use.
     size_t size() const noexcept { return size_; }
+    // What it takes, about: the texts and what finds them.
+    size_t bytes() const noexcept { return text_bytes_ + texts_.size() * sizeof(Entry) + slots_.size() * sizeof(Slot); }
     // All numbers given are below it.
     size_t numbers() const noexcept { return texts_.size(); }
 
@@ -71,6 +73,7 @@ private:
     std::vector<uint64_t> marks_;
     size_t size_{};
     size_t swept_size_{};
+    size_t text_bytes_{};          // of texts that are not in their strings themselves
 };
 
 }
