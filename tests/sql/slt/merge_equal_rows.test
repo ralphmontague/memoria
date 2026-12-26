@@ -1,0 +1,53 @@
+# MERGE into a table without a key: equal rows are several (series 14, R2)
+hash-threshold 1000
+
+statement ok
+CREATE TABLE t(a int, b numeric, s text)
+
+statement ok
+INSERT INTO t VALUES (1, 1.0, 'x'), (1, 1.0, 'x'), (1, 1.00, 'x'), (2, NULL, NULL), (2, NULL, NULL), (3, 3, 'z')
+
+statement ok
+MERGE INTO t USING (VALUES (1, 'one'), (2, 'two'), (4, 'four')) x(k, n) ON t.a = x.k WHEN MATCHED THEN UPDATE SET s = x.n WHEN NOT MATCHED THEN INSERT VALUES (x.k, 0, x.n)
+
+query IT rowsort
+SELECT a, b || ' ' || s FROM t
+----
+1
+1.0 one
+1
+1.0 one
+1
+1.00 one
+2
+NULL
+2
+NULL
+3
+3 z
+4
+0 four
+
+# Two rows of the source for one of the target, or for equal ones
+statement error
+MERGE INTO t USING (VALUES (1, 'one'), (1, 'more')) x(k, n) ON t.a = x.k WHEN MATCHED THEN UPDATE SET s = x.n
+
+statement error
+MERGE INTO t USING (VALUES (3), (3)) x(k) ON t.a = x.k WHEN MATCHED THEN DELETE
+
+statement ok
+MERGE INTO t USING (VALUES (2)) x(k) ON t.a = x.k WHEN MATCHED THEN DELETE WHEN NOT MATCHED BY SOURCE AND a = 1 THEN UPDATE SET b = b + 1
+
+query IT rowsort
+SELECT a, b || ' ' || s FROM t
+----
+1
+2.0 one
+1
+2.0 one
+1
+2.00 one
+3
+3 z
+4
+0 four

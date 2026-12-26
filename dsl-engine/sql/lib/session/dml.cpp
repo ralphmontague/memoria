@@ -3893,6 +3893,13 @@ Expected<void> run_merge(Prepared& p, Ctx& ctx)
         Rows seen(std::span<const SqlType>(jplan->types).first(ident.size()));
         RowIndex index;
         const size_t nk = ident.size();
+        const auto twice = [] {
+            return sql_error_detail_hint("21000", "MERGE command cannot affect row a second time", "",
+                                         "Ensure that not more than one source row matches any one target row.");
+        };
+        // Without a key equal rows of the target are one to `seen`: how often each was met, less how many of them there are.
+        std::vector<int64_t> times;
+        bool again = false;
         LOGOS_TRY(bool done, run(*jplan, ctx, [&](RowRef row) -> Expected<bool> {
             if (ctx.due()) [[unlikely]] { LOGOS_TRY_VOID(ctx.poll_interrupt()); }
             LOGOS_TRY(uint32_t n, p.merge_rows.append(row));
@@ -3906,19 +3913,44 @@ Expected<void> run_merge(Prepared& p, Ctx& ctx)
             index.each(h, [&](uint32_t i) {
                 if (seen.same_as(i, 0, kv)) {
                     dup = true;
+                    if (!unique) times[i]++;
                     return false;
                 }
                 return true;
             });
-            if (dup) {
-                return sql_error_detail_hint("21000", "MERGE command cannot affect row a second time", "",
-                                             "Ensure that not more than one source row matches any one target row.");
-            }
+            if (dup && unique) return twice();
+            again |= dup;
+            if (dup) return true;
             LOGOS_TRY(uint32_t m, seen.append(kv));
             index.insert(h, m);
+            if (!unique) times.push_back(1);
             return true;
         }));
         (void)done;
+        if (again) {
+            auto all = std::make_shared<ast::Query>();
+            all->pos = at;
+            for (const int c: ident) {
+                ast::SelectItem it;
+                it.expr = column_ref(self, t->cols[size_t(c)].name, at);
+                all->items.push_back(std::move(it));
+            }
+            all->from.push_back(target);
+            const QueryH lall = written_query(*all);
+            if (!lall) return sql_error("XX000", "a made query is not held by L2");
+            Binder b(st, p.plan_pool, p.param_types);
+            LOGOS_TRY(const auto plan, compile(b.bind_query(*lall)));
+            LOGOS_TRY(done, run(*plan, ctx, [&](RowRef row) -> Expected<bool> {
+                if (ctx.due()) [[unlikely]] { LOGOS_TRY_VOID(ctx.poll_interrupt()); }
+                index.each(hash_values(row), [&](uint32_t i) {
+                    if (!seen.same_as(i, 0, row)) return true;
+                    times[i]--;
+                    return false;
+                });
+                return true;
+            }));
+            if (std::ranges::any_of(times, [](int64_t n) { return n > 0; })) return twice();
+        }
     }
     ctx.worktables[defs.dml[jn].id] = Ctx::WorkTable{&p.merge_rows, 0, p.merge_rows.size()};
 

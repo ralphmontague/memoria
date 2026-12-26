@@ -41,3 +41,24 @@ when there is room); two processes with one file; a file that is no store, a dir
 lost symbols did).
 
 **Costs** of the seals: a machine's commit 103,611 instructions, before 102,023, and 4 bytes more; an open 2 % more; a step of an incremental view as before, to 0.2 % (643 K, 659 K, 828 K of `views_bench oltp 20000 1000 join sql-count sql-left`). A value of its own with the journal's end, tried for the views, was 100,000 a step, and was not needed.
+
+## R2. Incremental views under DML of every kind
+
+`sql_incremental_views_test.cpp` has three laws more. Each compares every view with its query after every statement, in the three stores.
+- **DML of every kind**: random queries over tables with cascades, row and statement triggers, computed columns, partitions, a view written through INSTEAD OF; ON CONFLICT, MERGE, FROM / USING, data in WITH, COPY, functions, procedures that commit, blocks with EXCEPTION,
+  statements that fail in the middle.
+- **Few rows, and many ways back to savepoints**: nested ones, gone back to again and again, over tables of some five rows.
+- **A statement stopped anywhere**: a cancel at a random microsecond, or no memory for the views.
+
+`MEMORIA_TEST_SCRIPT` runs a script that `MEMORIA_TEST_KEEP` left, with any store.
+
+**Broken and fixed**
+
+- **ROLLBACK TO SAVEPOINT in a store in a file, and views' rows that had moved.** A row that comes back is at another RID. If a view's row had left its RID twice since the savepoint, it was moved twice; if the RID had been another row's in between, 1 → 5 and 5 → 7 were taken for one way, 1 → 7.
+  After it a statement failed ("table v: no row 1 to update"), or the view differed from its query without a word. Each ROLLBACK TO has its own table of moves now, and a row goes through them one after another.
+- **MERGE into a table without a key took equal rows for one**, and refused what met two of them ("cannot affect row a second time"). They are counted, if any were met.
+
+**Held**: 2,000 random histories of the first law, 400 of the second, 70 of the third (some 60 statements cancelled in each part of six, 20 without memory). Unique indexes on views, deferred keys, cursors that a change goes on under, `WITH HOLD`, prepared queries, a temporary table with a table's name;
+what may change without a change of a table (time, settings, functions of the user) is refused in an incremental view, with the place.
+
+**As it was decided**: an AFTER trigger reads the views as before its statement (sql-datalog-views-design.md, 13).

@@ -434,16 +434,15 @@ public:
         if (!circuit_) {
             return;
         }
-        relocated_.insert(relocated_.end(), rows.begin(), rows.end());
-        // A row that came back twice is at its last place.
-        Places now;
-        for (size_t i = relocated_.size(); i > 0; i--) {
-            const Relocated& x = relocated_[i - 1];
-            const auto then = now.find({x.table, x.to});
-            now.insert_or_assign({x.table, x.from}, then == now.end() ? x.to : then->second);
+        // Of rows that were at one RID after one another, the first is there at the mark, and came back last.
+        Places places;
+        for (const Relocated& x: rows) {
+            places.insert_or_assign({x.table, x.from}, x.to);
         }
-        const size_t from = m.relocated;
-        if (rewind(m, now) && relocated_.size() > from && !relocate(st, std::span(relocated_).subspan(from), now)) {
+        if (!places.empty()) {
+            relocated_.push_back(std::move(places));
+        }
+        if (rewind(m, true) && relocated_.size() > m.relocated && !relocate(st, m.relocated)) {
             chill();
         }
     }
@@ -475,7 +474,7 @@ public:
             chill();
         }
         else {
-            rewind(start(), {});
+            rewind(start(), false);
         }
         moved_.clear();
         relocated_.clear();
@@ -487,7 +486,7 @@ public:
     static Expected<void> check(Storage& st, const Table& view, QueryRef query);
 
 private:
-    using Places = std::map<std::pair<uint64_t, int64_t>, int64_t>;              // RIDs that rows have now, by a table and those they had
+    using Places = std::map<std::pair<uint64_t, int64_t>, int64_t>;              // by a table and the RIDs that rows had: those they came back at
 
     // What of a catalog says which rows the incremental views have.
     struct Shape {
@@ -529,7 +528,7 @@ private:
         size_t cells;
     };
     std::vector<Moved> moved_;
-    std::vector<Relocated> relocated_;           // by the transaction's ROLLBACK TOs
+    std::vector<Places> relocated_;              // by each of the transaction's ROLLBACK TOs
     std::vector<Word> moved_cells_;
     std::vector<Word> words_, was_;
     Storage* st_{};                              // while something runs
@@ -634,8 +633,20 @@ private:
         given_ = bytes_ = 0;
     }
 
-    // The circuit and the views' RIDs as they were at the mark; false: it is thrown away, as there is no way.
-    bool rewind(const Mark& m, const Places& now) noexcept
+    // Where a row is that was at `rid` when there were `from` of relocated_. A RID may be another row's in the meantime, so one goes from each to the next.
+    int64_t place_now(uint64_t table, int64_t rid, size_t from) const noexcept
+    {
+        for (; from < relocated_.size(); from++) {
+            if (const auto at = relocated_[from].find({table, rid}); at != relocated_[from].end()) {
+                rid = at->second;
+            }
+        }
+        return rid;
+    }
+
+    // The circuit and the views' RIDs as they were at the mark, but for rows that are `elsewhere`; false: it is thrown away, as there is no way.
+    // After a ROLLBACK of all they are where they were first.
+    bool rewind(const Mark& m, bool elsewhere) noexcept
     {
         if (!circuit_) {
             return false;
@@ -652,35 +663,29 @@ private:
             chill();
             return false;
         }
-        struct Elsewhere {
-            uint64_t view;
-            std::vector<Word> row;
-            int64_t was, is;
-        };
-        std::vector<Elsewhere> elsewhere;
+        std::map<std::pair<uint64_t, int64_t>, std::vector<Word>> left;       // the rows of the mark that left their RIDs since
         while (moved_.size() > m.rids) {
             const Moved x = moved_.back();
             moved_.pop_back();
             Loaded& v = programs_.at(x.view);
             const std::span<const Word> row(moved_cells_.data() + x.cells, v.width());
             v.ids->change(row, x.rid, -x.sign);
-            if (x.sign < 0) {
-                if (const auto at = now.find({x.view, x.rid}); at != now.end()) {
-                    elsewhere.push_back({x.view, {row.begin(), row.end()}, x.rid, at->second});
-                }
+            if (elsewhere && x.sign > 0) {
+                left.erase({x.view, x.rid});     // it came since
+            }
+            else if (elsewhere) {
+                left.insert_or_assign({x.view, x.rid}, std::vector<Word>(row.begin(), row.end()));
             }
             moved_cells_.resize(x.cells);
         }
-        ok = bool(settle_places());
-        // A ROLLBACK of all has them where they were first.
-        for (const Elsewhere& x: elsewhere) {
-            Loaded& v = programs_.at(x.view);
-            if (v.ids->find(x.row) == x.was) {
-                move(x.view, v, x.row, x.was, -1);
-                move(x.view, v, x.row, x.is, 1);
+        for (const auto& [at, row]: left) {
+            const auto [view, rid] = at;
+            if (const int64_t is = place_now(view, rid, m.relocated); is != rid) {
+                move(view, programs_.at(view), row, rid, -1);
+                move(view, programs_.at(view), row, is, 1);
             }
         }
-        if (!ok || !settle_places()) {
+        if (!settle_places()) {
             chill();
             return false;
         }
@@ -713,17 +718,23 @@ private:
         }
     }
 
-    // The circuit has rows by the RIDs that they had: they are given to it by those that they have now.
-    bool relocate(Storage& st, std::span<const Relocated> rows, const Places& now) noexcept
+    // The circuit has rows by the RIDs that they had at the mark: they are given to it by those that they have now.
+    bool relocate(Storage& st, size_t mark) noexcept
     {
         const auto all = [&]() -> Expected<void> {
-            for (const Relocated& x: rows) {
-                const auto uses = uses_.find(x.table);
-                const auto t = uses == uses_.end() ? nullptr : st.catalog().table_of_rid(x.table);
-                if (!t) {
+            std::set<std::pair<uint64_t, int64_t>> had;
+            for (size_t i = mark; i < relocated_.size(); i++) {
+                for (const auto& [from, to]: relocated_[i]) {
+                    had.insert(from);
+                }
+            }
+            for (const auto& [table, from]: had) {
+                const auto uses = uses_.find(table);
+                const auto t = uses == uses_.end() ? nullptr : st.catalog().table_of_rid(table);
+                const int64_t at = place_now(table, from, mark);
+                if (!t || at == from) {
                     continue;
                 }
-                const int64_t at = now.at({x.table, x.from});
                 std::optional<Row> row;
                 TextPool texts;
                 LOGOS_TRY_VOID(st.fetch(*t, std::span(&at, 1), [&](int64_t, RowRef is) -> Expected<bool> {
@@ -735,9 +746,9 @@ private:
                     if (!row || !b->rid) {
                         continue;
                     }
-                    LOGOS_TRY(const bool was, words_of(*b, b->leaves[leaf], &*row, x.from, was_));
+                    LOGOS_TRY(const bool was, words_of(*b, b->leaves[leaf], &*row, from, was_));
                     if (!was || !circuit_->contains(b->relation, was_)) {
-                        continue;                // it has another name of the row
+                        continue;                // the RID was not a row's then
                     }
                     LOGOS_TRY(const bool is, words_of(*b, b->leaves[leaf], &*row, at, words_));
                     (void)is;
