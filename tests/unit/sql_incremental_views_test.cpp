@@ -1236,8 +1236,8 @@ TEST_CASE("incremental views: random SQL queries under random changes", "[sql][i
             if (const char* dir = std::getenv("MEMORIA_TEST_KEEP")) std::filesystem::remove(std::filesystem::path(dir) / std::format("{}_{}_now.sql", name_of(kind), seed));
         }
     }
-    CHECK(made > 100);
-    CHECK(compared > 3000);
+    CHECK(made > 10 * (to - from + 1));
+    CHECK(compared > 250 * (to - from + 1));
     CHECK(with_rows > compared / 3);
     CHECK(taken > (to - from + 1) / 2);
 }
