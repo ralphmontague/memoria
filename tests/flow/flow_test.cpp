@@ -557,6 +557,7 @@ TEST_CASE("an arrangement is the sum of its changes, in few sorted runs (B5)", "
         uint64_t range;
         unsigned removals;
     };
+    size_t again = 0;
     const std::vector<Case> cases = {
         {{1}, 6000, 1 << 20, 0}, {{1}, 4000, 50, 50}, {{1, 3, 200}, 600, 5000, 40}, {{1024, 1025, 1}, 60, 1 << 20, 30},
         {{1, 9000, 300}, 60, 1 << 14, 45},
@@ -606,11 +607,31 @@ TEST_CASE("an arrangement is the sum of its changes, in few sorted runs (B5)", "
             CHECK(bag(all) == want);
             CHECK(a.rows() == rows);
             CHECK(a.runs().size() <= 1 + 2 * size_t(std::bit_width(rows / Arrangement::YOUNG) + 1));
+            if (rnd() % 4 == 0) {
+                // Put together again of copies of its runs, it goes on; what it seals from now on has other numbers.
+                std::vector<Arrangement::Sealed> runs;
+                for (const auto& run: a.runs()) {
+                    runs.push_back({run.number, batch(2, rows_of(run.rows))});
+                }
+                a = must(Arrangement::of(2, std::move(runs)));
+                all.clear();
+                for (const auto& run: a.runs()) {
+                    const Rows r = rows_of(run.rows);
+                    all.insert(all.end(), r.begin(), r.end());
+                    CHECK((!run.number || !sealed.contains(run.number) || sealed[run.number] == r));
+                    again += sealed.contains(run.number);
+                }
+                CHECK(bag(all) == want);
+            }
         }
         CHECK(a.rows() < 2 * want.size() + 4 * Arrangement::YOUNG + 9000 * 2);
     }
+    CHECK(again > 20);
     auto a = must(Arrangement::make(2));
     CHECK_FALSE(a.add(batch(1, {{{1}, 1}}).view()));
+    std::vector<Arrangement::Sealed> narrow;
+    narrow.push_back({1, batch(1, {{{1}, 1}})});
+    CHECK_FALSE(Arrangement::of(2, std::move(narrow)));
 }
 
 TEST_CASE("symbols: a number a text, freed when no batch has it (B6)", "[flow]")
@@ -648,6 +669,52 @@ TEST_CASE("symbols: a number a text, freed when no batch has it (B6)", "[flow]")
     }
     CHECK(most < 3000);
     CHECK(s.text(want[text(3)]) == text(3));
+}
+
+TEST_CASE("symbols: a copy kept by what was touched, and put back (B6)", "[flow]")
+{
+    std::mt19937_64 rnd(7);
+    Symbols s;
+    CHECK(s.touched().empty());
+    s.watch();
+    std::map<Word, std::string> copy;
+    for (int round = 0; round < 30; round++) {
+        std::vector<Word> used;
+        for (int i = 0; i < 700; i++) {
+            const Word w = s.intern("text " + std::string(rnd() % 40, 'x') + std::to_string(rnd() % 3000));
+            if (rnd() % 3) used.push_back(w);
+        }
+        if (round % 3 == 0) {
+            s.mark(used);
+            s.sweep();
+        }
+        const auto touched = s.touched();
+        CHECK(std::ranges::is_sorted(touched));
+        CHECK(std::ranges::adjacent_find(touched) == touched.end());
+        for (const Word w: touched) {
+            if (s.used(w)) copy[w] = s.text(w);
+            else copy.erase(w);
+        }
+        CHECK(s.touched().empty());
+        CHECK(copy.size() == s.size());
+        // Into one that has others already, in any order.
+        std::vector<std::pair<Word, std::string_view>> texts(copy.begin(), copy.end());
+        std::ranges::shuffle(texts, rnd);
+        Symbols put;
+        put.intern("another");
+        put.restore(texts);
+        CHECK(put.size() == copy.size());
+        CHECK_FALSE(put.find("another"));
+        for (const auto& [w, text]: copy) {
+            CHECK((put.used(w) && put.text(w) == text && put.find(text) == w && put.intern(text) == w));
+        }
+        const Word fresh = put.intern("new");
+        CHECK_FALSE(copy.contains(fresh));
+        CHECK((copy.empty() || fresh <= copy.rbegin()->first + 1));
+        if (round % 5 == 4) {
+            s.restore(texts);
+        }
+    }
 }
 
 TEST_CASE("a misuse of a node is refused in its terms", "[flow]")

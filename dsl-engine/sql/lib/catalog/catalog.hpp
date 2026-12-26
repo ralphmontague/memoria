@@ -1212,6 +1212,17 @@ public:
     };
     virtual Expected<std::vector<PointRow>> points(bool ancestry) = 0;
 
+    // What keeps the branch's incremental views (memoria_view_circuit, docs/sql-datalog-views-design.md, 17); none: there is nothing yet
+    // since the store was opened.
+    struct ViewCircuit {
+        uint64_t from_tables{};  // how often it was filled from the tables,
+        uint64_t from_state{};   // and taken from what the store has of it
+        std::string unused{};    // why the last time it was not
+        uint64_t bytes{};        // in memory
+        uint64_t stored{}, journal{};            // in the store: runs, and what is added to them
+    };
+    virtual std::optional<ViewCircuit> view_circuit() const = 0;
+
     // Work space: a spill's container (docs/session-store-design.md, SS6).
     virtual Expected<std::unique_ptr<SpillCtr>> create_spill() = 0;
 

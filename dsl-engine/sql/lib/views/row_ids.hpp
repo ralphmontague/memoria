@@ -12,15 +12,19 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Rows of 64-bit words, each with a RID: which row of an incremental view's table holds which
-// row of the circuit (docs/sql-datalog-views-design.md, 12).
+// Which row of an incremental view's table holds which row of the circuit (docs/sql-datalog-views-design.md, 12
+// and 17); and rows of 64-bit words, each with a number, hashed.
 
 #pragma once
 
+#include "state.hpp"
+
+#include <memoria/flow/arrangement.hpp>
 #include <memoria/flow/batch.hpp>
 
 #include <algorithm>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -163,6 +167,87 @@ private:
     std::vector<int64_t> rids_;
     std::vector<uint64_t> hashes_;
     std::vector<uint32_t> free_, slots_;     // open addressing, a power of two, at most half full
+};
+
+// The rows of a view with their RIDs, sorted, as a table of the circuit's state: the RID is the last column.
+class RowPlaces {
+public:
+    using Word = flow::Word;
+
+    static Expected<RowPlaces> make(size_t columns)
+    {
+        LOGOS_TRY(auto rows, flow::Arrangement::make(columns + 1));
+        return RowPlaces(columns, std::move(rows));
+    }
+
+    size_t size() const noexcept { return size_t(size_); }
+    flow::Arrangement& rows() noexcept { return rows_; }
+    // They were put in.
+    void count()
+    {
+        size_ = 0;
+        for (const auto& run: rows_.runs()) {
+            for (size_t i = 0; i < run.rows.rows(); i++) {
+                size_ += run.rows.weights()[i];
+            }
+        }
+    }
+
+    // As of the last `settle`.
+    std::optional<int64_t> find(std::span<const Word> row) const
+    {
+        sums_.clear();
+        for (const auto& run: rows_.runs()) {
+            size_t lo = 0, hi = run.rows.rows();
+            for (size_t c = 0; c < columns_ && lo < hi; c++) {
+                const auto [from, to] = std::equal_range(run.rows.column(c) + lo, run.rows.column(c) + hi, row[c]);
+                hi = size_t(to - run.rows.column(c));
+                lo = size_t(from - run.rows.column(c));
+            }
+            for (; lo < hi; lo++) {
+                const Word rid = run.rows.column(columns_)[lo];
+                const auto at = std::ranges::find(sums_, rid, &std::pair<Word, int64_t>::first);
+                (at == sums_.end() ? sums_.emplace_back(rid, 0) : *at).second += run.rows.weights()[lo];
+            }
+        }
+        const auto is = std::ranges::find_if(sums_, [](const auto& s) { return s.second != 0; });
+        return is == sums_.end() ? std::nullopt : std::optional(flow::int_of_word(is->first));
+    }
+
+    // The row came to the RID, or went from it.
+    void change(std::span<const Word> row, int64_t rid, int sign)
+    {
+        cells_.insert(cells_.end(), row.begin(), row.end());
+        cells_.push_back(flow::word_of_int(rid));
+        signs_.push_back(sign);
+        size_ += sign;
+    }
+    Expected<void> settle()
+    {
+        if (signs_.empty()) {
+            return {};
+        }
+        const auto sorted = views::SortedRows::of(columns_ + 1, cells_, signs_);
+        cells_.clear();
+        signs_.clear();
+        if (sorted.rows == 0) {
+            return {};
+        }
+        LOGOS_TRY(const auto b, sorted.batch());
+        return rows_.add(b.view());
+    }
+
+    size_t bytes() const noexcept { return (rows_.rows() * (columns_ + 2) + cells_.capacity() + signs_.capacity()) * sizeof(Word); }
+
+private:
+    RowPlaces(size_t columns, flow::Arrangement rows): columns_(columns), rows_(std::move(rows)) {}
+
+    size_t columns_;
+    int64_t size_{};
+    flow::Arrangement rows_;
+    std::vector<Word> cells_;                    // changes that wait
+    std::vector<int64_t> signs_;
+    mutable std::vector<std::pair<Word, int64_t>> sums_;
 };
 
 }

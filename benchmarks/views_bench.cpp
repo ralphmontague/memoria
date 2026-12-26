@@ -34,6 +34,7 @@
 //
 // A step is a statement of its own that changes one row, by turns an INSERT, an UPDATE and a DELETE.
 // `bulk` is one INSERT of a tenth of the rows.
+// `reopened` is the first write after an open; `stored/r` the bytes of the circuit's runs in the store a row, `journal` those of its journal.
 
 #include <memoria/sql/database.hpp>
 #include <memoria/sql/value.hpp>
@@ -196,8 +197,8 @@ int main(int argc, char** argv)
         return asks(kind, path, counter, rows);
     }
     fmt::print("{} store, {} rows, {} steps; instructions\n", store, rows, steps);
-    fmt::print("{:10} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9}\n", "", "rows", "computed", "REFRESH", "fill", "step", "no view",
-               "bulk", "no view", "reopened", "bytes/row");
+    fmt::print("{:10} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9}\n", "", "rows", "computed", "REFRESH", "fill", "step", "no view",
+               "bulk", "no view", "reopened", "bytes/row", "stored/r", "journal");
     for (const auto& name: names) {
         const auto program = TEXTS.find(name), query = SQL_TEXTS.find(name);
         if (program == TEXTS.end() && query == SQL_TEXTS.end()) {
@@ -281,8 +282,9 @@ int main(int argc, char** argv)
         }
         open();
         const uint64_t reopened = cost([&] { step(0); });
-        fmt::print("{:10} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9}\n", name, out, big(computed), big(refresh), big(fill), big(kept_step),
-                   big(bare_step), big(kept_bulk), big(bare_bulk), big(reopened), bytes / size_t(rows));
+        const int64_t stored = number(*db, "SELECT stored FROM memoria_view_circuit"), journal = number(*db, "SELECT journal FROM memoria_view_circuit");
+        fmt::print("{:10} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9}\n", name, out, big(computed), big(refresh), big(fill), big(kept_step),
+                   big(bare_step), big(kept_bulk), big(bare_bulk), big(reopened), bytes / size_t(rows), stored / rows, journal);
         std::fflush(stdout);
     }
     std::filesystem::remove(path);

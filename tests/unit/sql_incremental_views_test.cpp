@@ -16,7 +16,8 @@
 //  - V2: after each statement a view kept by the circuit has the rows of the same view computed,
 //    whatever changed its tables and however it was rolled back, on each kind of store;
 //  - V3: a view made, dropped or filled again changes no other;
-//  - V4: after a restart the first write goes on from what the store has;
+//  - V4: after a restart, or on a copy of the file, the first write goes on from what the store has: the circuit is not filled
+//    from the tables again;
 //  - each refusal says its code, its place and the way round.
 
 #include <memoria/sql/database.hpp>
@@ -29,6 +30,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <functional>
 #include <fstream>
 #include <format>
 #include <map>
@@ -102,6 +104,74 @@ std::string differs(Database& db, const std::string& view, const std::string& co
     const std::string r = rows(db, std::format("SELECT (SELECT count(*) FROM (TABLE {0} EXCEPT ALL TABLE {1}) x), "
                                                "(SELECT count(*) FROM (TABLE {1} EXCEPT ALL TABLE {0}) x)", view, computed));
     return r == "0,0" ? std::string() : std::format("{}: {} (rows too many, rows missing)", view, r);
+}
+
+// MEMORIA_TEST_KEEP=dir: the statements up to a failure, one a line.
+void keep(const std::string& name, const std::vector<std::string>& made, const std::vector<std::string>& done)
+{
+    if (const char* dir = std::getenv("MEMORIA_TEST_KEEP")) {
+        std::ofstream to(std::filesystem::path(dir) / (name + ".sql"));
+        for (const auto& d: made) to << d << '\n';
+        for (const auto& d: done) to << d << '\n';
+    }
+}
+
+// What the law V4 watches: whether the store has the circuit's state, as the last commit left it, and what it was used for.
+struct State {
+    bool there{};                                // the store has it, as far as is known
+    bool plain{};                                // since the store was opened nothing but rows changed
+    size_t taken{};
+
+    static bool of_rows(const std::string& text)
+    {
+        if (text.contains("ALTER TABLE")) return false;
+        for (const char* t: {"INSERT", "UPDATE", "DELETE", "SELECT", "BEGIN", "COMMIT", "ROLLBACK", "SAVEPOINT", "RELEASE"}) {
+            if (text.starts_with(t)) return true;
+        }
+        return false;
+    }
+    // After each statement.
+    void after(Database& db, const std::string& text)
+    {
+        plain = plain && of_rows(text);
+        const std::string is = rows(db, "SELECT from_tables, from_state, unused FROM memoria_view_circuit");
+        INFO("the circuit: " << is);
+        if (there && plain && !is.empty()) {
+            // Taken in a block that went back, it is taken once more.
+            REQUIRE((is.starts_with("0,") && !is.starts_with("0,0") && is.ends_with(",NULL")));
+        }
+    }
+    // Between transactions: whether the store has it now.
+    bool has(Database& db) const
+    {
+        const std::string is = rows(db, "SELECT stored + journal > 0 FROM memoria_view_circuit");
+        return is.empty() ? there && plain : is == "t";
+    }
+    // Before the store is closed.
+    void closing(Database& db)
+    {
+        taken += rows(db, "SELECT from_state > 0 FROM memoria_view_circuit") == "t";
+        there = has(db);
+        plain = true;
+    }
+};
+
+// A copy of the file, as after a crash, is opened, and rows of it change: `check` says what is to hold then.
+void on_a_copy(Database& db, const std::string& path, StoreKind kind, const State& state, const std::string& change, const std::function<void(Database&)>& check)
+{
+    if (kind == StoreKind::memory) exec(db, "CHECKPOINT");
+    struct Copy {
+        std::string path;
+        ~Copy() { std::filesystem::remove(path); }
+    } copy{path + ".copy"};
+    std::filesystem::copy_file(path, copy.path, std::filesystem::copy_options::overwrite_existing);
+    State then{state.has(db), true};
+    auto c = Database::open(copy.path, kind);
+    REQUIRE(c);
+    const bool ok = bool(c->exec(change));       // or a key there is already
+    INFO("on a copy: " << change << (ok ? "" : ", refused"));
+    then.after(*c, change);
+    check(*c);
 }
 
 }   // namespace
@@ -231,6 +301,7 @@ TEST_CASE("incremental views: after a restart the first write goes on", "[sql][i
             CHECK(differs(*db, "reach", "now") == "");
             exec(*db, change);
             CHECK(differs(*db, "reach", "now") == "");
+            CHECK(rows(*db, "SELECT from_tables, from_state, unused, stored + journal > 0 FROM memoria_view_circuit") == "0,1,NULL,t");
             CHECK(rows(*db, "SELECT reloptions FROM pg_class WHERE relname = 'reach'") == "{incremental=true}");
         }
     }
@@ -351,7 +422,7 @@ size_t ask(Database& db, Random& r, const std::string& name)
 
 TEST_CASE("incremental views: random programs under random changes", "[sql][incremental-views][law]")
 {
-    size_t compared = 0, asked = 0;
+    size_t compared = 0, asked = 0, taken = 0;
     // MEMORIA_TEST_SEEDS=from:to: others, and more of them.
     uint64_t from = 1, to = 12;
     if (const char* seeds = std::getenv("MEMORIA_TEST_SEEDS")) {
@@ -362,35 +433,41 @@ TEST_CASE("incremental views: random programs under random changes", "[sql][incr
             Random r{std::mt19937_64(seed * 100 + uint64_t(kind))};
             TempFile file(name_of(kind));
             std::optional<Database> db;
+            State state;
             const auto open = [&] {
+                if (db) state.closing(*db);
                 db.reset();
                 auto o = Database::open(file.path, kind);
                 REQUIRE(o);
                 db.emplace(std::move(*o));
             };
             open();
-            exec(*db, "CREATE TABLE e(pad int, a int NOT NULL, b int NOT NULL, w int)");
-            exec(*db, "CREATE TABLE n(id int PRIMARY KEY, name text, v float8)");
-            exec(*db, "CREATE TABLE p(k int NOT NULL, x int NOT NULL) PARTITION BY RANGE (k)");
-            exec(*db, "CREATE TABLE p1 PARTITION OF p FOR VALUES FROM (0) TO (10)");
-            exec(*db, "CREATE TABLE p2(x int NOT NULL, k int NOT NULL)");       // its columns in another order
-            exec(*db, "ALTER TABLE p ATTACH PARTITION p2 FOR VALUES FROM (10) TO (40)");
-            exec(*db, "CREATE TABLE t(d date NOT NULL, at timestamptz, m numeric(40, 2), u uuid, yes boolean)");
-            if (seed % 2) exec(*db, "ALTER TABLE t ALTER COLUMN m TYPE numeric");     // 1.5 beside 1.50
-            if (seed % 3) exec(*db, "CREATE INDEX ON e(a); CREATE INDEX ON e(b, w); CREATE INDEX ON p(k); CREATE INDEX ON t(m); CREATE INDEX ON t(d)");
-            exec(*db, std::format("CREATE VIEW money_v AS DATALOG $${}$$", Programs.at("money")));
-            exec(*db, "CREATE VIEW links AS DATALOG $$ .table e(a, b) .decl l(a: number) .output l l(a) :- e(a, b), a < b. $$");
-            exec(*db, "CREATE FUNCTION move(x int, y int) RETURNS void LANGUAGE plpgsql AS $$ BEGIN "
+            std::vector<std::string> made, done;
+            const auto make = [&](const std::string& text) {
+                exec(*db, text);
+                made.push_back(text);
+            };
+            make("CREATE TABLE e(pad int, a int NOT NULL, b int NOT NULL, w int)");
+            make("CREATE TABLE n(id int PRIMARY KEY, name text, v float8)");
+            make("CREATE TABLE p(k int NOT NULL, x int NOT NULL) PARTITION BY RANGE (k)");
+            make("CREATE TABLE p1 PARTITION OF p FOR VALUES FROM (0) TO (10)");
+            make("CREATE TABLE p2(x int NOT NULL, k int NOT NULL)");       // its columns in another order
+            make("ALTER TABLE p ATTACH PARTITION p2 FOR VALUES FROM (10) TO (40)");
+            make("CREATE TABLE t(d date NOT NULL, at timestamptz, m numeric(40, 2), u uuid, yes boolean)");
+            if (seed % 2) make("ALTER TABLE t ALTER COLUMN m TYPE numeric");     // 1.5 beside 1.50
+            if (seed % 3) make("CREATE INDEX ON e(a); CREATE INDEX ON e(b, w); CREATE INDEX ON p(k); CREATE INDEX ON t(m); CREATE INDEX ON t(d)");
+            make(std::format("CREATE VIEW money_v AS DATALOG $${}$$", Programs.at("money")));
+            make("CREATE VIEW links AS DATALOG $$ .table e(a, b) .decl l(a: number) .output l l(a) :- e(a, b), a < b. $$");
+            make("CREATE FUNCTION move(x int, y int) RETURNS void LANGUAGE plpgsql AS $$ BEGIN "
                       "UPDATE e SET a = y WHERE a = x; "
                       "BEGIN DELETE FROM e WHERE b = x; INSERT INTO n SELECT id, name, v FROM n; EXCEPTION WHEN unique_violation THEN "
                       "INSERT INTO e(a, b, w) VALUES (y, x, 1); END; "
                       "INSERT INTO p SELECT y, count(*) FROM reach; END $$");
-            exec(*db, std::format("CREATE MATERIALIZED VIEW reach WITH (incremental = true) AS DATALOG $${}$$", Programs.at("reach")));
+            make(std::format("CREATE MATERIALIZED VIEW reach WITH (incremental = true) AS DATALOG $${}$$", Programs.at("reach")));
             for (const auto& [name, program]: Programs) {
-                exec(*db, std::format("CREATE VIEW {}_c AS DATALOG $${}$$", name, program));
+                make(std::format("CREATE VIEW {}_c AS DATALOG $${}$$", name, program));
             }
             std::map<std::string, bool> there{{"reach", true}};
-            std::vector<std::string> done;
             std::vector<int> points;
             bool block = false;
             const auto told = [&] {
@@ -434,6 +511,7 @@ TEST_CASE("incremental views: random programs under random changes", "[sql][incr
                     if (!points.empty() && text.starts_with("TRUNCATE")) text = "DELETE FROM " + text.substr(9);
                 }
                 done.push_back(text.empty() ? "-- opened again" : text);
+                keep(std::format("programs_{}_{}", name_of(kind), seed), made, done);
                 if (text.empty()) {
                     open();
                 }
@@ -462,6 +540,7 @@ TEST_CASE("incremental views: random programs under random changes", "[sql][incr
                     else if (text.starts_with("RELEASE")) points.resize(size_t(std::stoi(text.substr(9))));
                 }
                 INFO(name_of(kind) << ", " << seed << "\n" << told());
+                state.after(*db, text.empty() ? "SELECT" : text);
                 there.clear();
                 for (const auto& [n, p]: Programs) {
                     there[n] = rows(*db, std::format("SELECT count(*) FROM pg_class WHERE relname = '{}'", n)) == "1";
@@ -471,11 +550,21 @@ TEST_CASE("incremental views: random programs under random changes", "[sql][incr
                     }
                 }
                 asked += ask(*db, r, r.of(names));
+                if (!block && r.upto(8) == 0) {
+                    on_a_copy(*db, file.path, kind, state, change(r), [&](Database& c) {
+                        for (const auto& [n, is]: there) {
+                            if (is) REQUIRE(differs(c, n, n + "_c") == "");
+                        }
+                    });
+                }
             }
+            taken += state.taken;
+            if (const char* dir = std::getenv("MEMORIA_TEST_KEEP")) std::filesystem::remove(std::filesystem::path(dir) / std::format("programs_{}_{}.sql", name_of(kind), seed));
         }
     }
     CHECK(compared > 400 * (to - from + 1));
     CHECK(asked > 40 * (to - from + 1));
+    CHECK(taken > (to - from + 1) / 2);
 }
 
 TEST_CASE("incremental views: sessions, triggers, partitions, refreshes", "[sql][incremental-views]")
@@ -1001,15 +1090,6 @@ std::string change_values(Random& r)
     }
 }
 
-// MEMORIA_TEST_KEEP=dir: the statements up to a failure, one a line.
-void keep(const std::string& name, const std::vector<std::string>& done)
-{
-    if (const char* dir = std::getenv("MEMORIA_TEST_KEEP")) {
-        std::ofstream to(std::filesystem::path(dir) / (name + ".sql"));
-        for (const auto& d: done) to << d << '\n';
-    }
-}
-
 // As differs(), by the rows' texts: 1.0 is not 1.00.
 std::string differs_as_text(Database& db, const std::string& view, const std::string& computed)
 {
@@ -1022,7 +1102,7 @@ std::string differs_as_text(Database& db, const std::string& view, const std::st
 
 TEST_CASE("incremental views: random SQL queries under random changes", "[sql][incremental-views][law]")
 {
-    size_t compared = 0, made = 0, with_rows = 0;
+    size_t compared = 0, made = 0, with_rows = 0, taken = 0;
     uint64_t from = 1, to = 12;
     if (const char* seeds = std::getenv("MEMORIA_TEST_SEEDS")) {
         std::sscanf(seeds, "%lu:%lu", &from, &to);
@@ -1032,7 +1112,9 @@ TEST_CASE("incremental views: random SQL queries under random changes", "[sql][i
             Random r{std::mt19937_64(seed * 100 + 50 + uint64_t(kind))};
             TempFile file(name_of(kind));
             std::optional<Database> db;
+            State state;
             const auto open = [&] {
+                if (db) state.closing(*db);
                 db.reset();
                 auto o = Database::open(file.path, kind);
                 REQUIRE(o);
@@ -1106,7 +1188,7 @@ TEST_CASE("incremental views: random SQL queries under random changes", "[sql][i
                     if (!points.empty() && text.starts_with("TRUNCATE")) text = "DELETE FROM " + text.substr(9);
                 }
                 done.push_back(text.empty() ? "-- opened again" : text);
-                keep(std::format("{}_{}_now", name_of(kind), seed), done);       // for a crash
+                keep(std::format("{}_{}_now", name_of(kind), seed), {}, done);       // for a crash
                 if (text.empty()) {
                     open();
                 }
@@ -1116,7 +1198,7 @@ TEST_CASE("incremental views: random SQL queries under random changes", "[sql][i
                     if (!ok) {
                         INFO(to_string(ok.error()));
                         const std::string state(sqlstate(ok.error()));
-                        if (state != "23505" && state != "23514") keep(std::format("{}_{}", name_of(kind), seed), done);
+                        if (state != "23505" && state != "23514") keep(std::format("{}_{}", name_of(kind), seed), {}, done);
                         REQUIRE((state == "23505" || state == "23514"));
                         if (block) {
                             text = points.empty() ? "ROLLBACK" : std::format("ROLLBACK TO s{}", r.upto(int(points.size())));
@@ -1135,21 +1217,249 @@ TEST_CASE("incremental views: random SQL queries under random changes", "[sql][i
                     else if (text.starts_with("RELEASE")) points.resize(size_t(std::stoi(text.substr(9))));
                 }
                 INFO(name_of(kind) << ", " << seed << "\n" << told());
+                state.after(*db, text.empty() ? "SELECT" : text);
                 std::erase_if(there, [&](const auto& v) { return rows(*db, std::format("SELECT count(*) FROM pg_class WHERE relname = '{}'", v.first)) == "0"; });
                 for (const auto& [name, columns]: there) {
                     const std::string wrong = differs_as_text(*db, name, name + "_c");
-                    if (!wrong.empty()) keep(std::format("{}_{}", name_of(kind), seed), done);
+                    if (!wrong.empty()) keep(std::format("{}_{}", name_of(kind), seed), {}, done);
                     REQUIRE(wrong == "");
                     compared++;
                     with_rows += rows(*db, std::format("SELECT count(*) FROM {}", name)) != "0";
                 }
+                if (!block && r.upto(8) == 0) {
+                    on_a_copy(*db, file.path, kind, state, change_values(r), [&](Database& c) {
+                        for (const auto& [name, columns]: there) REQUIRE(differs_as_text(c, name, name + "_c") == "");
+                    });
+                }
             }
+            taken += state.taken;
             if (const char* dir = std::getenv("MEMORIA_TEST_KEEP")) std::filesystem::remove(std::filesystem::path(dir) / std::format("{}_{}_now.sql", name_of(kind), seed));
         }
     }
     CHECK(made > 100);
     CHECK(compared > 3000);
     CHECK(with_rows > compared / 3);
+    CHECK(taken > (to - from + 1) / 2);
+}
+
+// The circuit's state where it is large enough to have runs, and to be written anew: by statements of thousands of rows.
+TEST_CASE("incremental views: the state of large views goes on", "[sql][incremental-views][law]")
+{
+    size_t anew = 0, taken = 0, most = 0;
+    uint64_t from = 1, to = 1;
+    if (const char* seeds = std::getenv("MEMORIA_TEST_SEEDS")) {
+        std::sscanf(seeds, "%lu:%lu", &from, &to);
+    }
+    const std::map<std::string, std::string> views = {
+        {"by_name", "SELECT n.name, count(*) AS c, sum(e.w) AS w, max(e.s) AS s FROM e JOIN n ON n.id = e.a GROUP BY n.name"},
+        {"joined", "SELECT e.id, e.s, n.name FROM e LEFT JOIN n ON n.id = e.b"},
+        {"bag", "SELECT a % 50 AS a, s FROM e WHERE w > 3"},
+        {"pairs", "DATALOG $$ .table e(a not null, s or \"\") .table n(id, name or \"?\") .decl p(x: symbol, y: symbol) .output p p(cat(x, \"-\"), y) :- e(a, x), n(a, y). $$"},
+    };
+    for (const StoreKind kind: Kinds) {
+        for (uint64_t seed = from; seed <= to; seed++) {
+            Random r{std::mt19937_64(seed * 100 + 70 + uint64_t(kind))};
+            TempFile file(name_of(kind));
+            std::optional<Database> db;
+            State state;
+            const auto open = [&] {
+                if (db) state.closing(*db);
+                db.reset();
+                auto o = Database::open(file.path, kind);
+                REQUIRE(o);
+                db.emplace(std::move(*o));
+            };
+            open();
+            exec(*db, "CREATE TABLE e(id int PRIMARY KEY, a int, b int, w int, s text)");
+            exec(*db, "CREATE TABLE n(id int PRIMARY KEY, name text)");
+            exec(*db, "INSERT INTO n SELECT i, 'name ' || i % 700 FROM generate_series(1, 1000) i");
+            for (const auto& [name, query]: views) {
+                exec(*db, std::format("CREATE VIEW {0}_c AS {1}; CREATE MATERIALIZED VIEW {0} WITH (incremental = true) AS {1}", name, query));
+            }
+            int next = 1;
+            std::string told;
+            uint64_t journal = 0;
+            const auto change = [&] {
+                const int n = 200 + r.upto(4000), at = r.upto(next);
+                switch (r.upto(8)) {
+                    case 0: return std::format("DELETE FROM e WHERE id BETWEEN {} AND {}", at, at + n);
+                    case 1: return std::format("UPDATE e SET a = a + 1, s = s || 'x' WHERE id BETWEEN {} AND {}", at, at + n);
+                    case 2: return std::format("UPDATE e SET w = w + 2 WHERE id % 7 = {}", r.upto(7));
+                    case 3: return std::format("UPDATE n SET name = name || '.' WHERE id % 40 = {}", r.upto(40));
+                    case 4: return std::format("INSERT INTO e VALUES ({}, {}, NULL, 9, '{}')", next++, r.upto(1000), std::string(size_t(r.upto(60000)), 'z'));
+                    default: {
+                        const int first = std::exchange(next, next + n);
+                        return std::format("INSERT INTO e SELECT i, i * {} % 1000, i * 7 % 1300, i % 11, 'text ' || i % {} FROM generate_series({}, {}) i",
+                                           r.upto(100) + 1, r.upto(3000) + 1, first, first + n - 1);
+                    }
+                }
+            };
+            for (int i = 0; i < 40; i++) {
+                std::string text = r.upto(6) == 0 ? "" : change();
+                if (r.upto(12) == 0) {
+                    text = rows(*db, "SELECT count(*) FROM pg_class WHERE relname = 'bag'") == "1"
+                               ? "DROP MATERIALIZED VIEW bag" : std::format("CREATE MATERIALIZED VIEW bag WITH (incremental = true) AS {}", views.at("bag"));
+                }
+                told += (text.empty() ? "-- opened again" : text) + ";\n";
+                INFO(name_of(kind) << ", " << seed << "\n" << told);
+                if (text.empty()) {
+                    open();
+                    text = "SELECT";
+                }
+                else if (r.upto(5) == 0) {
+                    exec(*db, "BEGIN; " + text + "; ROLLBACK");
+                    exec(*db, text);
+                }
+                else {
+                    exec(*db, text);
+                }
+                state.after(*db, text);
+                const auto same = [&](Database& d) {
+                    for (const auto& [name, query]: views) {
+                        if (rows(d, std::format("SELECT count(*) FROM pg_class WHERE relname = '{}'", name)) == "1") REQUIRE(differs(d, name, name + "_c") == "");
+                    }
+                };
+                same(*db);
+                if (const std::string is = rows(*db, "SELECT journal FROM memoria_view_circuit"); !is.empty()) {
+                    anew += std::stoull(is) < journal && State::of_rows(text);
+                    journal = std::stoull(is);
+                    most = std::max<size_t>(most, std::stoull(rows(*db, "SELECT stored FROM memoria_view_circuit")));
+                }
+                if (r.upto(8) == 0) on_a_copy(*db, file.path, kind, state, change(), same);
+            }
+            taken += state.taken;
+        }
+    }
+    CHECK(taken > 3 * (to - from + 1));
+    CHECK(anew > 3 * (to - from + 1));
+    CHECK(most > 500000);
+}
+
+TEST_CASE("incremental views: what the store has of the circuit is of these rows, or is not used", "[sql][incremental-views]")
+{
+    for (const StoreKind kind: Kinds) {
+        INFO(name_of(kind));
+        TempFile file(name_of(kind));
+        std::optional<Database> db;
+        const auto open = [&] {
+            db.reset();
+            auto o = Database::open(file.path, kind);
+            REQUIRE(o);
+            db.emplace(std::move(*o));
+        };
+        const auto circuit = [&] { return rows(*db, "SELECT from_tables, from_state, unused FROM memoria_view_circuit"); };
+        const auto same = [&] { return rows(*db, "SELECT count(*) FROM (TABLE v EXCEPT ALL TABLE v_c) d") + rows(*db, "SELECT count(*) FROM (TABLE v_c EXCEPT ALL TABLE v) d"); };
+        open();
+        exec(*db, "CREATE TABLE t(a int NOT NULL, s text); CREATE TABLE u(a int); INSERT INTO t SELECT i, 'text ' || i % 7 FROM generate_series(1, 100) i");
+        exec(*db, "CREATE VIEW v_c AS SELECT s, count(*) AS n FROM t GROUP BY s; CREATE MATERIALIZED VIEW v WITH (incremental = true) AS TABLE v_c");
+        CHECK(circuit() == "1,0,NULL");
+        // The table's rows written again, while nothing computes the view: they may be others.
+        open();
+        CHECK(circuit() == "");
+        exec(*db, "ALTER TABLE t ADD PRIMARY KEY (a)");
+        CHECK(circuit() == "1,0,the table \"t\" has other rows");
+        exec(*db, "INSERT INTO t VALUES (101, 'text 1')");
+        CHECK(same() == "00");
+        // What the write after has left is.
+        open();
+        exec(*db, "DELETE FROM t WHERE a < 20");
+        CHECK(circuit() == "0,1,NULL");
+        CHECK(same() == "00");
+        // A table that no view reads does not matter; a REFRESH reads the tables.
+        open();
+        exec(*db, "INSERT INTO u VALUES (1)");
+        CHECK(circuit() == "");
+        exec(*db, "REFRESH MATERIALIZED VIEW v");
+        CHECK(circuit() == "1,0,NULL");
+        // Without a view the store keeps nothing; with one more, it has both.
+        exec(*db, "CREATE MATERIALIZED VIEW w WITH (incremental = true) AS SELECT a FROM u");
+        exec(*db, "INSERT INTO u VALUES (2)");
+        open();
+        exec(*db, "INSERT INTO u VALUES (3)");
+        CHECK(circuit() == "0,1,NULL");
+        CHECK(rows(*db, "SELECT count(*) FROM w") == "3");
+        exec(*db, "DROP MATERIALIZED VIEW v");
+        exec(*db, "INSERT INTO t VALUES (200, 'no view')");
+        exec(*db, "INSERT INTO u VALUES (4)");
+        open();
+        exec(*db, "DELETE FROM u WHERE a = 1");
+        CHECK(circuit() == "0,1,NULL");
+        CHECK(rows(*db, "SELECT count(*) FROM w") == "3");
+        exec(*db, "DROP MATERIALIZED VIEW w");
+        CHECK(circuit() == "");
+        open();
+        exec(*db, "INSERT INTO u VALUES (5)");
+        CHECK(circuit() == "");
+    }
+}
+
+TEST_CASE("incremental views: texts of megabytes in the circuit's state", "[sql][incremental-views]")
+{
+    for (const StoreKind kind: Kinds) {
+        INFO(name_of(kind));
+        TempFile file(name_of(kind));
+        std::optional<Database> db;
+        const auto open = [&] {
+            db.reset();
+            auto o = Database::open(file.path, kind);
+            REQUIRE(o);
+            db.emplace(std::move(*o));
+        };
+        open();
+        exec(*db, "CREATE TABLE t(a int PRIMARY KEY, s text)");
+        exec(*db, "CREATE VIEW v_c AS SELECT s, count(*) AS n FROM t GROUP BY s; CREATE MATERIALIZED VIEW v WITH (incremental = true) AS TABLE v_c");
+        const auto same = [&] { return rows(*db, "SELECT count(*) FROM (TABLE v EXCEPT ALL TABLE v_c) d") + rows(*db, "SELECT count(*) FROM (TABLE v_c EXCEPT ALL TABLE v) d"); };
+        int a = 0;
+        const auto insert = [&](size_t bytes, char c) { exec(*db, std::format("INSERT INTO t VALUES ({}, repeat('{}', {}))", ++a, c, bytes)); };
+        insert(3'000'000, 'a');
+        insert(10, 'b');
+        open();
+        insert(3'000'000, 'a');              // the text is there already
+        CHECK(rows(*db, "SELECT from_tables, from_state, unused FROM memoria_view_circuit") == "0,1,NULL");
+        CHECK(same() == "00");
+        CHECK(rows(*db, "SELECT n, length(s) FROM v ORDER BY 1") == rows(*db, "SELECT n, length(s) FROM v_c ORDER BY 1"));
+        insert(32 << 10, 'c');               // a value of the state's, a byte less, a byte more
+        insert((32 << 10) - 1, 'd');
+        insert((32 << 10) + 1, 'e');
+        insert(5'000'000, 'f');
+        exec(*db, "DELETE FROM t WHERE a = 1");
+        open();
+        exec(*db, "DELETE FROM t WHERE a = 3");      // nobody has the text now
+        CHECK(rows(*db, "SELECT from_tables, from_state, unused FROM memoria_view_circuit") == "0,1,NULL");
+        CHECK(same() == "00");
+        open();
+        insert(100, 'a');
+        CHECK(rows(*db, "SELECT from_tables, from_state, unused FROM memoria_view_circuit") == "0,1,NULL");
+        CHECK(same() == "00");
+    }
+}
+
+TEST_CASE("incremental views: a table changed between a DROP and a CREATE of one transaction", "[sql][incremental-views]")
+{
+    for (const StoreKind kind: Kinds) {
+        TempFile file(name_of(kind));
+        auto o = Database::open(file.path, kind);
+        REQUIRE(o);
+        Database db = std::move(*o);
+        const std::string of = "WITH (incremental = true) AS DATALOG $$ .table t(a, x or 0) .decl q(a: number, x: number) .output q q(a, x) :- t(a, x). $$";
+        exec(db, "CREATE TABLE t(a int NOT NULL, x int); CREATE TABLE u(a int NOT NULL); INSERT INTO t VALUES (1, 1), (2, NULL)");
+        exec(db, "CREATE MATERIALIZED VIEW other WITH (incremental = true) AS SELECT a FROM u");
+        exec(db, "CREATE MATERIALIZED VIEW v " + of);
+        for (const char* change: {"INSERT INTO t VALUES (3, 3)", "DELETE FROM t WHERE a = 1", "ALTER TABLE t DROP COLUMN x; ALTER TABLE t ADD COLUMN x int DEFAULT 7"}) {
+            INFO(name_of(kind) << ": " << change);
+            exec(db, "BEGIN");
+            exec(db, "DROP MATERIALIZED VIEW v");
+            exec(db, change);
+            exec(db, "CREATE MATERIALIZED VIEW v " + of);
+            CHECK(rows(db, "SELECT count(*) FROM (SELECT a, x FROM v EXCEPT SELECT a, coalesce(x, 0) FROM t) d") == "0");
+            CHECK(rows(db, "SELECT count(*) FROM v") == rows(db, "SELECT count(*) FROM t"));
+            exec(db, "INSERT INTO t VALUES (9, 9)");
+            exec(db, "COMMIT");
+            CHECK(rows(db, "SELECT count(*) FROM v WHERE a = 9 AND x = 9") == "1");
+            exec(db, "DELETE FROM t WHERE a = 9");
+            CHECK(rows(db, "SELECT count(*) FROM v") == rows(db, "SELECT count(*) FROM t"));
+        }
+    }
 }
 
 TEST_CASE("incremental views: an SQL query's rows, equal ones and NULLs too", "[sql][incremental-views]")

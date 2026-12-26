@@ -128,6 +128,8 @@ CtrID ctr_id(uint64_t n);
 constexpr uint64_t ObjectsCtr = 1;
 constexpr uint64_t NamesCtr = 2;
 constexpr uint64_t DependsCtr = 3;
+// Clustered: what the incremental views' keeper has in the branch (V-e); made when it is needed, so not among the first.
+constexpr uint64_t ViewStateCtr = TempBase - 1;
 
 // The system objects, made with the store (the bootstrap).
 constexpr uint64_t DatabaseOid = 1;
@@ -2551,6 +2553,19 @@ struct Storage::Impl {
         auto* r = h.get();
         clustereds.emplace(n, std::move(h));
         return r;
+    }
+
+    // The views' keeper's container (V-e); null: there is none yet.
+    Expected<ICtrApi<Clustered, P>*> view_state(bool make)
+    {
+        if (!clustereds.contains(ViewStateCtr)) {
+            LOGOS_TRY(const bool there, catch_as_error([&]{ return bool(reader()->ctr_type_name_for(ctr_id(ViewStateCtr))); }));
+            if (!there && !make) return nullptr;
+            if (!there) {
+                LOGOS_TRY_VOID(catch_as_error([&]{ memoria::create(wsnp(), Clustered(), ctr_id(ViewStateCtr)); }));
+            }
+        }
+        return clustered(ViewStateCtr);
     }
 
     // The table clustered by its container `ctr`, or none.

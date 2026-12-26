@@ -46,12 +46,12 @@
   anchors: {
     "sql.database.api": "11aaaba00e845a29",
     "sql.database.statement": "5544eedfd4eca57b",
-    "sql.storage.end_statement": "80576ddfcf5504d3",
+    "sql.storage.end_statement": "5a479c7fca84cafd",
     "sql.storage.savepoint": "dbd87e18415159b8",
     "sql.capi.header": "3ad269fd241f5fc1",
     "docs.msql.transaction_lock": "db6db0127c876bc4"
   },
-  stamped_at: "4cb7738fc",
+  stamped_at: "2f4a030ce",
   docs: ["docs/sql-engine-design.md", "docs/sql-tables-design.md", "docs/msql-design.md", "docs/sql-capi-design.md", "docs/sql-pg-compat-design.md", "docs/session-store-design.md", "docs/sql-datalog-views-design.md"],
   examples: ["kb/examples/embedded-sql/orders.cpp"],
   related: ["versioned-kv", "store-introspection"]
@@ -278,7 +278,8 @@ on the columns that its rules join by. Ranges and `IN` are not passed into it.
 `CREATE MATERIALIZED VIEW .. WITH (incremental = true) AS DATALOG` keeps them up to date by itself: at the end of each
 statement that changed a table it reads, in the same transaction, at a cost by what changed and not by the tables'
 size. What it is computed from is in memory (some hundred bytes a row, at most `incremental_work_mem`), and the first write
-after an open makes it again from the tables. An SQL query is kept so too, over tables and views of both languages: joins of
+after an open reads it from the store, where each commit leaves it (`TABLE memoria_view_circuit` says what it takes, and whether it
+had to be made again from the tables, `from_tables`). An SQL query is kept so too, over tables and views of both languages: joins of
 all kinds, aggregates, DISTINCT, set operations, subqueries, also correlated ones. Refused are LIMIT, DISTINCT ON, window
 functions, functions that return rows, WITH RECURSIVE (a Datalog view does that), user functions, and what depends on the
 time, a setting or the catalog (docs/sql-datalog-views-design.md).

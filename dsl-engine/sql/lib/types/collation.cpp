@@ -409,6 +409,15 @@ std::string icu_collation_version(std::string_view locale, std::string_view rule
     return buf;
 }
 
+std::string icu_version()
+{
+    UVersionInfo v;
+    u_getVersion(v);
+    char buf[U_MAX_VERSION_STRING_LENGTH];
+    u_versionToString(v, buf);
+    return buf;
+}
+
 int collate_compare(uint16_t id, std::string_view a, std::string_view b) noexcept
 {
     if (id == 0) [[likely]] return bytes_compare(a, b);

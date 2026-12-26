@@ -51,6 +51,9 @@ public:
     // computed for since the store was opened; `anew`: all from their tables, whatever they have.
     using Fill = Storage::ViewFill;
     virtual Expected<void> settle(Storage& st, Fill fill) = 0;
+    // After the last `settle` of a transaction that is to be committed: what is kept of all this in the store goes with it.
+    virtual Expected<void> keep(Storage& st) = 0;
+    virtual std::optional<Storage::ViewCircuit> circuit() const = 0;
     // The rows of a view it keeps.
     virtual size_t rows(uint64_t view) const = 0;
 

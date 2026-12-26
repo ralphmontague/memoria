@@ -2,7 +2,7 @@
 
 **Status:** draft 2026-12-25, approved for building 2026-12-26 (the user). **V-a is built** (2026-12-26; section 11 says how, and
 where it differs from section 10), **V-b too** (2026-12-26; section 12, and where it differs from section 5). The questions of
-section 9 are decided. Section 10 is the first step in the detail it was given with. **V-c is built** (2026-12-26; section 13), **V-d** (2026-12-26; sections 14, SQL, and 15, Datalog's types), **V-f** (2026-12-26; section 16). What the user decided is marked
+section 9 are decided. Section 10 is the first step in the detail it was given with. **V-c is built** (2026-12-26; section 13), **V-d** (2026-12-26; sections 14, SQL, and 15, Datalog's types), **V-f** (2026-12-26; section 16), **V-e** (2026-12-26; section 17), and with it all steps of section 8. What the user decided is marked
 **(user)**; the rest is proposed. It is the first use of the incremental mode **(user)**, before the machine of
 [datalog-operation-design.md](datalog-operation-design.md), and takes the place of what
 [sql-incremental-design.md](sql-incremental-design.md) left open for SQL's views.
@@ -143,6 +143,8 @@ the circuit is filled again. K6c would undo it instead.
 
 ### After a restart
 
+(As V-b has it; since V-e the circuit's state is in the store, section 17, and the first write reads it.)
+
 The views' rows are in the store, so reading them needs no circuit. The first write to a table that one reads does: the circuit is filled from the
 tables. In K4's closures this cost some 10,000 instructions a derived row, so ten million rows are 10^11, half a minute with the writer held.
 Better is to begin it at the open, over a snapshot, and give it the changes made meanwhile.
@@ -152,10 +154,12 @@ The way out of this is the state's tables, below.
 ### Memory
 
 The circuit keeps the columns named of each table read, the partial matches, and the outputs a second time. For tables larger than memory
-this does not work, and until the state has its tables there is a limit, `incremental_work_mem`, with an error that names the view. Reading a
+this does not work, so there is a limit, `incremental_work_mem`, with an error that names the view; the state in the store (section 17) did not change that. Reading a
 table's own index in place of a copy of its columns is a later saving.
 
 ### The state's tables
+
+(What was built is in section 17: runs as values and a journal, not a container a table, and not to be read as relations yet.)
 
 **Decided (user): the circuit's state is kept in special tables.** It is the rule for a database's state already: what
 changes with the database lives in its snapshot ([session-store-design.md](session-store-design.md)). They are written in the transaction that made the
@@ -247,7 +251,7 @@ This makes L4 the way into the circuit for both languages, in place of a planner
 2. **V-b. The circuit under the writer**: changes of tables, the step, the view's table, rollback, filling. V2 to V4, V6. **Built**, section 12.
 3. **V-c. SQL's views**: L4 to the circuit; filters, joins, UNION ALL.
 4. **V-d. SQL's aggregates, DISTINCT, absences, outer joins; the other types** in both languages.
-5. **V-e. The state's tables** (K8): the two layouts measured, one built. V4 without filling.
+5. **V-e. The state's tables** (K8): V4 without filling. **Built**, section 17; of the two layouts one, by what a step touches.
 6. **V-f.** The condition passed into a computed view. In detail in section 16; built before V-e, as it needs nothing of it.
 
 V-a is useful alone and touches nothing of the circuit. Section 10 has it in detail.
@@ -449,7 +453,7 @@ throws the circuit away, and the next write fills it. So `BEGIN; CREATE MATERIAL
 ### The view's table
 
 A change says which row goes by its value, and the store wants its RID. Section 5 has a hidden index for this. Instead the keeper has a
-table in memory, row to RID (`RowIds`), as it has the output's rows in memory anyway. V-e has to put an index in its place.
+table in memory, row to RID (`RowIds`), as it has the output's rows in memory anyway. (V-e made sorted runs of it, which the store keeps too: section 17.)
 
 A row that goes and one that comes in the same step are one update in place: a group whose count is another costs an update and not a DELETE and
 an INSERT. The view's unique indexes are looked at once all rows of the step are written, so two keys may change places; a key in two rows is the
@@ -877,23 +881,24 @@ The rewriting is done when the query is planned, so a prepared statement does it
 
 ## 17. V-e in detail: the circuit's state in the store
 
-**Draft 2026-12-26**, decided under the standing instruction.
+**Built 2026-12-26**, decided under the standing instruction.
 
-**What it gives.** After an open the first write to a table that an incremental view reads fills the circuit from all tables: 10,951 M instructions for `reach`'s million rows. With the state in the store it reads what
+**What it gives.** Before it the first write after an open, to a table that an incremental view reads, filled the circuit from all tables. Now it reads what
 the circuit had, and goes on. Law V4 without filling.
 
 ### What a step changes, measured
 
-`views_bench`, 100,000 rows; the tables of the circuit as the fill leaves them, and what a step (one row of a table changes) adds to them:
+`views_bench`, 100,000 rows; words in the circuit's tables as the fill leaves them:
 
-| View | words in the tables | of them orders, which follow from the counts | a step: batches | rows | words |
-|---|---|---|---|---|---|
-| `join`, Datalog | 1.07 M | 0.46 M | 7 | 9.4 | 41 |
-| `count`, Datalog | 2.01 M | 0.96 M | some 15 | | |
-| `sql-left` | 1.79 M | 0.73 M | | | |
-| `reach`, Datalog | 32.4 M | 7.3 M | | | |
+| View | words | of them orders, which follow from the counts |
+|---|---|---|
+| `join`, Datalog | 1.07 M | 0.46 M |
+| `count`, Datalog | 2.01 M | 0.96 M |
+| `sql-left` | 1.79 M | 0.73 M |
+| `reach`, Datalog | 32.4 M | 7.3 M |
 
-A step touches six to fifteen tables, with one or two rows in each. That decides between the two layouts of section 6:
+A step of `join` (one row of a table changes) adds 7 batches to them: 9.4 rows, 41 words. The other views' steps touch up to fifteen tables, with a row or two in each. That decides
+between the two layouts of section 6, and only one was built:
 
 - **Rows in ordered containers**, a container a table. Each of a step's rows is an insertion at a place of its own. The stores copy a block when they change it, so a commit writes for each table a leaf and
   the way to it: some 20 to 40 blocks for 40 words.
@@ -904,28 +909,30 @@ A step touches six to fifteen tables, with one or two rows in each. That decides
 
 ### In the store
 
-One container of the branch, `Multimap<RowId, UTinyInt>`: a number, a value. The numbers only grow; 0 is the directory.
+One container of the branch, `Multimap<BigInt, UTinyInt>`: a number, a value. It is no table's: `pg_class` does not have it, and pg_dump leaves it out. It is made with the first commit that has something to keep, and dropped when no
+incremental view is left. The first byte of a number is a kind:
 
-| Value | |
+| Kind | Values |
 |---|---|
-| the directory | the format, what wrote it, the values in use, where the journal begins |
-| the structure | names and numbers of patterns and edges, the bases with their leaves; written when rules change |
-| a piece of a run | up to 1,024 rows, each column packed: the least word and the others' difference from it in as few bits as they need |
-| the young frames | all tables' in one value |
-| symbols | texts by number, 256 numbers a value |
-| a journal entry | what a commit added: the batches of its steps, the symbols that are new, the marks of the tables changed |
+| directory | what wrote it (the format's number and ICU's version, as collation keys are in the rows); the tables with rows of each relation from outside, and their marks; each table's name, columns and runs |
+| numbers | those of patterns and edges, by name |
+| texts | of symbols and records by number, 256 a value |
+| rows | a run's, 1,024 a value, each column packed: the least word, and the others' difference from it in as few bits as they need |
+| journal | rows that were added, texts that came or went, marks that are others |
 
-**A commit** that changed something appends an entry. **A checkpoint** goes with the commit that brings the journal over 1 MB and over a quarter of the state, and with one that changed rules or filled the circuit.
-It writes the runs that the store does not have, the young frames, the pieces of symbols that changed and the directory, and deletes the runs merged away and the journal. A row is so written once to the journal and then once each time
-its run was merged between two checkpoints.
+The directory, the numbers and the journal are strings of bytes, in values of up to 32 KB.
 
-It all happens in the transaction, so a crash and ROLLBACK need nothing of their own, and a branch has the state of its own tables.
+**A commit** that changed something appends to the journal. **A checkpoint** goes with the commit that brings the journal over 1 MB and over a quarter of the runs' bytes, and with one that changed rules or filled the circuit.
+It writes the runs that the store does not have, the pieces of texts that changed, the numbers and the directory, deletes the runs merged away, and begins a journal, whose first records are the tables' newest rows, those that are in no run yet. A row is so written
+once to the journal and then once each time its run was merged between two checkpoints.
+
+It all happens in the transaction, at its last statement's end, so a crash and ROLLBACK need nothing of their own, and a branch has the state of its own tables. A store in memory without a file keeps no state.
 
 ### Whether it is still true
 
 The state is of use only if the tables are what they were when it was written. A build that does not know of it may have written to them, DDL may have come when no circuit was there, a view may have been out by
-`WITH NO DATA`. Rules for each such case would be forgotten one by one. Instead the state has a **mark** for each table with rows that it is computed from, and for each view's own: the block of its container's root and the
-snapshot that wrote that block. A container that changed has another root. When a mark is another, the state is not used, and the circuit is filled.
+`WITH NO DATA`. Rules for each such case would be forgotten one by one. Instead the state has a **mark** for each table with rows that it is computed from, and for each view's own: the hash of its container's root block's UID and of the
+snapshot that wrote that block (`CtrBlock::version_mark`). A container that changed has another root. When a mark is another, the state is not used, and the circuit is filled.
 
 ### Numbers
 
@@ -936,21 +943,64 @@ of what it is, without numbers.
 - A pattern: its text, with names in place of relations and of functions from outside.
 - An edge: the names of its pattern and of where it begins, and its constants.
 
-The structure is made from the catalog's rules, without rows, and each edge and pattern gets the number that its name had. If a name is not known, or one that was there is missing, the state is not used.
-So a build that makes other rules of the same views fills once, and nobody has to remember to raise a number. What the names do not show is raised by hand: the format.
+The structure is made from the catalog's rules, without rows, and each edge and pattern gets the number that its name had. If the state does not know a name, it is not used. So a build that makes other rules of the same
+views fills once, and nobody has to remember to raise a number. What the names do not show is raised by hand: the format.
+
+The other way round the state may have tables that the rules do not: a view was dropped, and its rules went out of the circuit without the circuit being made anew. Their rows cancelled out when the rules went, and they are left out. If they do not
+cancel out, the state is not used.
 
 ### After an open
 
-The first write: the directory, the symbols, the rules without rows, the numbers compared, one step; then the tables are replaced by the saved ones, the journal is added, and the orders are made from the counts. A view's rows
-and their RIDs (`RowIds`) are a table of the state as well, so nothing of the view has to be read.
+The first write: the directory, the texts, the rules without rows, the numbers compared, one step; then the tables are replaced by the saved ones, the journal is added, and the orders are made from the counts. A view's rows
+with their RIDs are a table of the state as well (`RowPlaces`, sorted runs in place of the hash table of section 12), so nothing of the view has to be read.
+
+That write may be of a transaction that goes back, or that changes the catalog. It reads the state with the rules of its own catalog: a view made by the same transaction has relations that the state does not know, and the
+circuit is filled.
+
+### Looking at it
+
+`memoria_view_circuit` in `pg_catalog` has a row when the session's branch has a circuit in memory:
+
+| Column | |
+|---|---|
+| `from_tables`, `from_state` | how often since the open it was filled from the tables, and taken from the store |
+| `unused` | why the state in the store was not taken, the last time that was so: `the table "t" has other rows` |
+| `bytes` | that it takes in memory |
+| `stored`, `journal` | bytes of the runs and of the journal, as the last commit left them |
 
 ### Laws
 
-- **V4**: at random, a store copied after any commit and opened, or closed and opened, gives after each statement what the computed view gives, **and it did not fill**: a counter says so.
-- A state that is spoiled in any way named above is not used, and the answer is right.
+- **V4**: at random, a store closed and opened, or its file copied after a commit and the copy opened, gives after each statement what the computed view gives, **and it did not fill**: `memoria_view_circuit` says so. The random programs
+  and queries of sections 12 to 15 run so, and four views of thousands of rows, with checkpoints. (`tests/unit/sql_incremental_views_test.cpp`)
+- A state that is of other rows is not used, and the answer is right.
+- Of the circuit alone: the state of one put into another, with rules gone and in another order, and both go on alike. (`tests/circuit`, `[state]`)
 
-### Steps
+**What they found.** A table that lost its last view and got one again in the same transaction kept the rows it had at the DROP, as nobody told the circuit of its changes in between. An error of V-b: the DROP
+now takes the table out of the circuit at once.
 
-1. **E1.** `flow`: runs with numbers of their own in a process, put back; symbols put back. `circuit`: names, the state read out, put in, what the history's steps added.
-2. **E2.** `views`: packing, the container, commit, checkpoint, opening. `storage`: the hook before a commit, the marks.
-3. **E3.** The laws, costs, documents.
+### What it costs
+
+Instructions by `benchmarks/views_bench`, a memory store, 100,000 rows, as in section 12. "Before" is V-b's table there, so the difference has what V-c and V-d added in it too; the first write after an open then cost the fill.
+
+| View | fill | a step, before | a step | the first write after an open | the runs' bytes a row of the table |
+|---|---|---|---|---|---|
+| `absent` | 140 M | 364 K | 435 K | 16 M | 0 |
+| `join` | 352 M | 523 K | 628 K | 112 M | 5 |
+| `count` | 538 M | 737 K | 852 K | 154 M | 11 |
+| `reach` | 13,602 M | 1,711 K | 1,908 K | 1,102 M | 218 |
+| `sql-count` | 581 M | | 693 K | 93 M | 14 |
+| `sql-left` | 652 M | | 943 K | 272 M | 19 |
+| `sql-each` | 733 M | | 699 K | 233 M | 13 |
+
+- **The first write after an open** costs a twelfth of the fill in `reach`, a ninth to two fifths in the others: 1,100 instructions a derived row in place of 13,600. By perf, 40 % of it in `reach` reads the values and unpacks them, and 60 % makes the orders.
+  The table has journals that are short. A long one costs more, as its rows are merged in: with 4.4 MB, near its limit there, `reach` takes 1,973 M.
+- **A step** costs 70,000 to 200,000 instructions more, some 100,000 in most. By perf, in `join`, 77,000 of it writes the journal, most of that one insertion into the container. A step of `join` adds 260 bytes to it. The checkpoints
+  add 15,000 a step (30,000 steps, `join` and `count`).
+- **Bytes**: 6,534 a row of `roads` in memory, 218 in the store.
+- On the OLTP and the SWMR store the differences are the same: `join` 636 K and 991 K a step, of them 380 K and 671 K without a view.
+
+### What was not done
+
+- **A state larger than memory**, and an open that reads runs when they are needed. The first write reads all.
+- **A view made in the transaction that opens the circuit**: the state could be read with the old rules, and the new view's added, in place of a fill.
+- **Cheaper appending.** Most of what a commit adds is one insertion into the container; a value that grows in place would cost less.

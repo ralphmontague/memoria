@@ -892,6 +892,11 @@ Expected<void> Storage::settle_views(ViewFill fill)
     return m.sh->keeper->settle(*this, fill);
 }
 
+std::optional<StoreAccess::ViewCircuit> Storage::view_circuit() const
+{
+    // The database's thread writes it.
+    return impl_->sh->keeper && impl_->on_home() ? impl_->sh->keeper->circuit() : std::nullopt;
+}
 size_t Storage::view_rows(uint64_t view) const { return impl_->sh->keeper ? impl_->sh->keeper->rows(view) : 0; }
 
 size_t Storage::incremental_work_mem() const
@@ -952,7 +957,12 @@ Expected<void> Storage::end_statement_local(bool ok, bool wrote)
     std::optional<Error> seq_error;
     // What wrote the rows did it at its statement's end; the rest is here.
     if (ok && !m.tp_prepared) {
-        if (auto w = settle_views(); !w) {
+        auto w = settle_views();
+        if (w && m.writing()) {
+            if (m.sh->keeper) w = m.sh->keeper->keep(*this);
+            else if (!m.views_on && m.catalog_changed(catalog_->version)) w = drop_view_state();   // the last such view may have gone
+        }
+        if (!w) {
             seq_error = std::move(w.error());
             ok = false;
         }

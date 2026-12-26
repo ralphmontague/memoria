@@ -513,6 +513,9 @@ public:
     Optional<U8String> ctr_type_name_for(const CtrID& name)
     {
         auto root_id = this->get_root_id_legacy(name);
+        if (!root_id.is_set()) {
+            return Optional<U8String>{};
+        }
 
         auto block = this->get_block_legacy(root_id);
 

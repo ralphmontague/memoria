@@ -19,6 +19,8 @@
 
 #include "../exec/compile.hpp"
 
+#include <memoria/core/tools/block_hash.hpp>
+
 namespace memoria::sql {
 
 // Database::set_no_sync: the process's setting (lib/storage).
@@ -358,6 +360,18 @@ public:
     enum class ViewFill: uint8_t { as_needed, fill, anew };
     Expected<void> settle_views(ViewFill fill = ViewFill::as_needed);
     size_t view_rows(uint64_t view) const;
+    // V-e (17): values of the branch, by numbers, that the keeper has there; they go with the transaction. Not for a store that no
+    // file has.
+    bool keeps_view_state() const noexcept;
+    // Those of [from, to), in order, until `fn` says false.
+    Expected<void> view_state(int64_t from, int64_t to, const std::function<Expected<bool>(int64_t number, std::span<const uint8_t> value)>& fn);
+    Expected<void> put_view_state(int64_t number, std::span<const uint8_t> value);
+    Expected<void> drop_view_state(int64_t from, int64_t to);
+    Expected<void> drop_view_state();            // all, the container too
+    // Which rows a table with rows has, as this transaction sees it: another mark when some row changed, and the same after an open.
+    // None: it has none of its own, or is not there.
+    Expected<std::optional<Hash128>> rows_mark(uint64_t table);
+    std::optional<ViewCircuit> view_circuit() const override;
     // What runs long in the views' keeper asks it whether to go on (none: it does).
     void set_poll(std::function<Expected<void>()> poll) { poll_ = std::move(poll); }
     Expected<void> poll() const { return poll_ ? poll_() : Expected<void>{}; }

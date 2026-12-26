@@ -1040,8 +1040,8 @@ struct Circuit::Impl {
         switch (t.kind) {
             case At::tokens:
             case At::group: return true;
-            case At::counts:
-            case At::given: return known(t.of);
+            case At::counts: return known(t.of);
+            case At::given: return known(t.of) && !rels[t.of].rules.empty();     // else they are the counts
             case At::order: return t.at == 0 && rels[t.of].plain && known(t.of);
             case At::parts:
             case At::extreme: return known(grps[t.of].values);
@@ -1112,6 +1112,9 @@ struct Circuit::Impl {
         std::ranges::for_each(tokens_, empty);
         for (Rel& r: rels) {
             empty(r.counts);
+            if (r.rules.empty()) {
+                r.given.reset();
+            }
             if (r.given) {
                 empty(*r.given);
             }

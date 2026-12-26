@@ -27,6 +27,7 @@
 #include <memoria/core/tools/optional.hpp>
 #include <memoria/core/tools/generic_error.hpp>
 #include <memoria/core/tools/any_id.hpp>
+#include <memoria/core/tools/block_hash.hpp>
 
 #include <memoria/core/tools/checks.hpp>
 
@@ -83,6 +84,11 @@ struct CtrBlock {
     // to the new version on copy-on-write, so one UID names the versions of a block
     // across snapshots; LMDB: equal to the block id.
     virtual AnyID block_uid() const = 0;
+
+    // What this version of the block has and no other of the store: the hash of its UID and of the
+    // snapshot that wrote it. Of a container's root block it names the container's state, as the
+    // snapshot's commit leaves it: till then the block may change in place.
+    virtual Hash128 version_mark() const = 0;
 
     // The node's data as an event stream: the dispatch the text dump uses, to
     // any handler.

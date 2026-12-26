@@ -79,6 +79,16 @@ public:
             return block_->uid().as_any_id();
         }
 
+        virtual Hash128 version_mark() const {
+            struct Version {
+                std::remove_cvref_t<decltype(block_->uid())> uid;
+                std::remove_cvref_t<decltype(block_->header().snapshot_id())> snapshot;
+            };
+            static_assert(std::has_unique_object_representations_v<Version>, "holes of an ID would be hashed");
+            const Version v{block_->uid(), block_->header().snapshot_id()};
+            return block_hash({reinterpret_cast<const uint8_t*>(&v), sizeof v});
+        }
+
         virtual bool is_root() const {
             return block_->is_root();
         }

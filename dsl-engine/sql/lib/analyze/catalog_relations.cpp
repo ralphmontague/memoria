@@ -2779,6 +2779,17 @@ Expected<void> attach_catalog_relations(StoreAccess& st, const AttachRelation& a
             return r;
         }));
     }
+    // What keeps the incremental views (docs/sql-datalog-views-design.md, 17), once something was written to a table that one reads.
+    LOGOS_TRY_VOID(add(PgCatalogOid, "memoria_view_circuit",
+                       {{"from_tables", CT::i8}, {"from_state", CT::i8}, {"unused", CT::text}, {"bytes", CT::i8}, {"stored", CT::i8}, {"journal", CT::i8}},
+                       [](StoreAccess& st, const SessionCatalog::Contents&) {
+        CRows r;
+        if (auto c = st.view_circuit()) {
+            r.push_back({int64_t(c->from_tables), int64_t(c->from_state), c->unused.empty() ? Cell{} : Cell{std::move(c->unused)},
+                         int64_t(c->bytes), int64_t(c->stored), int64_t(c->journal)});
+        }
+        return r;
+    }));
     // A server's cache budget divided among its databases (docs/msqld-cache-budget-design.md).
     LOGOS_TRY_VOID(add(PgCatalogOid, "msql_caches",
                        {{"datname", CT::name}, {"share", CT::i8}, {"writer_bound", CT::i8}, {"domain_bound", CT::i8},

@@ -99,6 +99,8 @@ Expected<void> check_icu_locale(std::string_view locale, std::string_view rules)
 std::expected<std::string, std::string> icu_language_tag(std::string_view locale);
 std::optional<std::string> icu_unknown_language(std::string_view locale);
 std::string icu_collation_version(std::string_view locale, std::string_view rules);
+// Of the library itself: with another, texts may order and fold in another way.
+std::string icu_version();
 // C1: a's order against b's under the collation (deterministic: ties by the
 // bytes). An ICU collation's error (a failed open): the bytes' order.
 int collate_compare(uint16_t id, std::string_view a, std::string_view b) noexcept;
