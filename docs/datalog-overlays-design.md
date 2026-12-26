@@ -1,6 +1,6 @@
 # What if, and once more: suppositions and replays
 
-**Status:** draft, 2026-12-26; K7a, K7b built. Step K7 of [datalog-reasoning-design.md](datalog-reasoning-design.md) (D9, D10, laws L8, L9), on the machine
+**Status:** draft, 2026-12-26; K7a–K7c built. Step K7 of [datalog-reasoning-design.md](datalog-reasoning-design.md) (D9, D10, laws L8, L9), on the machine
 of [datalog-events-design.md](datalog-events-design.md) and the log of a step of [datalog-why-design.md](datalog-why-design.md), 7.
 
 ## 1. What is asked
@@ -65,12 +65,14 @@ lets the oldest go first.
 
 | | no history | limits | history |
 |---|---|---|---|
-| an event among 10 000 rules | 92 923 | 107 340 | 106 405 |
-| the steps after it | 116 707 | 128 366 | 129 703 |
-| the event with two phases, rules that ask what the phases did | 360 386 | | 385 451 |
-| back over a step, what was given taken back; 10 000 rules | | | 27 641 |
-| the same, 100 000 rules | | | 26 338 |
-| bytes a step | | | 2 164 |
+| an event among 10 000 rules | 93 308 | 107 817 | 107 505 |
+| the steps after it | 116 852 | 127 357 | 130 169 |
+| the event with two phases, rules that ask what the phases did | 360 968 | | 386 476 |
+| back over a step, what was given taken back; 10 000 rules | | | 28 546 |
+| the same, 100 000 rules | | | 26 791 |
+| a step made again, and the next one's facts given; 10 000 rules | | | 127 201 |
+| the same, 100 000 rules | | | 135 035 |
+| bytes a step | | | 2 264 |
 
 ## 4. What if
 
@@ -98,6 +100,11 @@ goes back with the rest.
 A replay of step n goes back to before it, and makes it again: what was given waits, so nothing has to be recorded twice. Then `why`, `why_not`,
 `ask` and `rows` speak of step n. `forward()` makes the steps after it again, from what was given for each; anything else given in between
 makes another future, and the old one is forgotten.
+
+`back` leaves the machine after a step, with what was given for the next one waiting, and `forward` does too: so what was given is written down
+twice, as what takes it back and as what was said. `forward` is `step` at the time of then, and after it what had been given next is given
+again. A step of its that is refused leaves the steps to come. A supposition has a future of its own, and `drop` brings back the one
+that there was when it began.
 
 A step is a function of the state and of what was given, its time among this (L9), so what is made again is the same: rows, `sys` rows, actions.
 What is physical enters only as something given.
@@ -132,5 +139,5 @@ answer. It is made of the above and a loop around the machine, as `step` till no
 
 - **K7a, built.** The history in the circuit and the machine: `set_history`, `back`. O2, O5.
 - **K7b, built.** `suppose`, `drop`, `keep`, `differs`. O1, O3.
-- **K7c.** `forward`. O4.
+- **K7c, built.** `forward`. O4.
 - **K7d.** Scripts and the MCP tools.

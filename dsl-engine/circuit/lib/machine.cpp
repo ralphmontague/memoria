@@ -1319,6 +1319,26 @@ Expected<std::vector<Note>> Machine::add(ee::Rule rule, const std::string& file)
         LOGOS_TRY_VOID(fact(rule, file, 1));
         return std::vector<Note>{};
     }
+    std::string bytes = journal_ ? ee::pack(rule) : std::string();
+    auto notes = add_rule(std::move(rule), file);
+    if (notes) {
+        say({.rule = std::move(bytes), .file = file, .relation = {}, .row = {}, .weight = 1, .rows = {}});
+    }
+    return notes;
+}
+
+// Something was given: what was to come is not to come any more.
+void Machine::say(Said s)
+{
+    ahead_.clear();
+    if (journal_) {
+        s.rows = given_rows_.size();
+        said_.push_back(std::move(s));
+    }
+}
+
+Expected<std::vector<Note>> Machine::add_rule(ee::Rule rule, const std::string& file)
+{
     LOGOS_TRY(Kept k, look_at(rule, file));
     const bool begins = kind(k.head) == RelKind::plain && known_[k.head].filled_by.empty();
     const auto phase = known_[k.head].phase;
@@ -1450,6 +1470,14 @@ Expected<void> Machine::remove(ee::Rule rule, const std::string& file)
     if (is_fact(rule)) {
         return fact(rule, file, -1);
     }
+    std::string bytes = journal_ ? ee::pack(rule) : std::string();
+    LOGOS_TRY_VOID(remove_rule(std::move(rule), file));
+    say({.rule = std::move(bytes), .file = file, .relation = {}, .row = {}, .weight = -1, .rows = {}});
+    return {};
+}
+
+Expected<void> Machine::remove_rule(ee::Rule rule, const std::string& file)
+{
     ee::Rule checked = copy_of(rule);
     LOGOS_TRY_VOID(ee::check_rule(user_, checked, file));
     size_t phase = 0;
@@ -1557,9 +1585,9 @@ Expected<std::vector<Note>> Machine::check(ee::Rule rule, const std::string& fil
     const bool touched = touched_since_;
     const size_t given = given_.size();
     const uint64_t last = last_;
-    LOGOS_TRY(auto notes, add(rule, file));
+    LOGOS_TRY(auto notes, add_rule(copy_of(rule), file));
     const Wishes wishes = std::exchange(wished_, {});
-    LOGOS_TRY_VOID(remove(std::move(rule), file));
+    LOGOS_TRY_VOID(remove_rule(std::move(rule), file));
     LOGOS_TRY_VOID(unwished(wishes));
     given_.resize(given);
     last_ = last;
@@ -1649,6 +1677,9 @@ Expected<void> Machine::change(size_t relation, std::span<const Word> given, int
             return {};
         });
     }
+    if (kind(relation) != RelKind::plain) {
+        say({.rule = {}, .file = {}, .relation = relation, .row = row, .weight = weight, .rows = {}});
+    }
     switch (kind(relation)) {
         case RelKind::plain:
             if (!k.given) {
@@ -1666,6 +1697,7 @@ Expected<void> Machine::change(size_t relation, std::span<const Word> given, int
                     });
                 }
             }
+            ahead_.clear();
             if (journal_) {
                 given_rows_.insert(given_rows_.end(), {relation, Word(int64_t(weight))});
                 given_rows_.insert(given_rows_.end(), given.begin(), given.end());
@@ -1880,6 +1912,8 @@ Expected<void> Machine::step(int64_t time)
     before_.reset();
     given_.clear();
     given_rows_.clear();
+    said_.clear();
+    ahead_.clear();
     touched_since_ = given_in_part_ = false;
     gone_.clear();
     moved_.clear();
@@ -1929,6 +1963,8 @@ void Machine::keep_journal()
     if (!journal_) {
         given_.clear();
         given_rows_.clear();
+        said_.clear();
+        ahead_.clear();
     }
 }
 
@@ -1955,10 +1991,11 @@ size_t bytes_of(const Machine::Row& row) { return sizeof(row) + row.capacity() *
 // The step that was made, to be taken back maybe.
 void Machine::to_history(std::optional<int64_t> before)
 {
-    Past p{.before = std::move(*before_), .given = std::move(given_), .given_rows = std::move(given_rows_), .gone = std::move(gone_),
+    Past p{.before = std::move(*before_), .given = std::move(given_), .given_rows = std::move(given_rows_), .said = std::move(said_), .gone = std::move(gone_),
            .moved = std::move(moved_), .touched = touched_since_, .in_part = given_in_part_, .time = before, .bytes = 0};
     p.given.shrink_to_fit();
     p.given_rows.shrink_to_fit();
+    p.said.shrink_to_fit();
     size_t n = sizeof(p) + program_.circuit().newest_bytes() + p.given.capacity() * (sizeof(p.given[0]) + 96) + p.given_rows.capacity() * sizeof(Word);
     static constexpr size_t NODE = 48;              // of a tree
     const auto add = [&](const std::vector<Row>& rows) {
@@ -1966,6 +2003,9 @@ void Machine::to_history(std::optional<int64_t> before)
             n += bytes_of(row);
         }
     };
+    for (const Said& s: p.said) {
+        n += sizeof(s) + s.rule.capacity() + s.row.capacity() * sizeof(Word);
+    }
     for (const auto& [r, pending, alive, due]: p.before.rows) {
         for (const auto& [row, on]: pending) {
             n += NODE + bytes_of(row);
@@ -2001,7 +2041,11 @@ std::vector<Machine::Made> Machine::history() const
 {
     std::vector<Made> out;
     for (size_t i = 0; i < past_.size(); i++) {
-        out.push_back({i + 1 < past_.size() ? *past_[i + 1].time : *time_, past_[i].given.size(), past_[i].bytes});
+        size_t rows = 0;
+        for (size_t at = 0; at < past_[i].given_rows.size(); at += 2 + user_.rels[past_[i].given_rows[at]].attrs.size()) {
+            rows++;
+        }
+        out.push_back({i + 1 < past_.size() ? *past_[i + 1].time : *time_, past_[i].said.size() + rows, past_[i].bytes});
     }
     return out;
 }
@@ -2016,6 +2060,8 @@ Expected<void> Machine::back()
         return make_error(ErrorCode::NOT_FOUND, "{}", history_ ? "there is no step to go back over: none was made since the history is kept, or it is too long ago"
                                                                : "there is no step to go back over: no history is kept");
     }
+    std::vector<Ahead> ahead = std::move(ahead_);
+    ahead.push_back({*time_, std::exchange(said_, {}), given_rows_});
     LOGOS_TRY_VOID(take_back());
     ok_ = false;
     LOGOS_TRY_VOID(program_.circuit().back());
@@ -2026,12 +2072,53 @@ Expected<void> Machine::back()
     recall();
     given_ = std::move(p.given);
     given_rows_ = std::move(p.given_rows);
+    said_ = std::move(p.said);
+    ahead_ = std::move(ahead);
     gone_.merge(p.gone);                            // rules may have come back with other numbers than their rows have
     moved_.merge(p.moved);
     touched_since_ = p.touched;
     given_in_part_ = p.in_part;
     time_ = p.time;
     ok_ = true;
+    return {};
+}
+
+Expected<void> Machine::forward()
+{
+    if (ahead_.empty()) {
+        return make_error(ErrorCode::NOT_FOUND, "there is no step to make again: none was gone back over, or something else was given since");
+    }
+    std::vector<Ahead> ahead = std::move(ahead_);
+    if (auto st = step(ahead.back().time); !st) {
+        ahead_ = std::move(ahead);              // refused: all is as it was
+        return st;
+    }
+    const Ahead next = std::move(ahead.back());
+    ahead.pop_back();
+    size_t at = 0;
+    const auto rows_to = [&](size_t end) -> Expected<void> {
+        while (at < end) {
+            const size_t relation = next.rows[at], n = user_.rels[relation].attrs.size();
+            LOGOS_TRY_VOID(change(relation, std::span(next.rows).subspan(at + 2, n), int(int64_t(next.rows[at + 1]))));
+            at += 2 + n;
+        }
+        return {};
+    };
+    for (const Said& s: next.said) {
+        LOGOS_TRY_VOID(rows_to(s.rows));
+        if (s.rule.empty()) {
+            LOGOS_TRY_VOID(change(s.relation, s.row, s.weight));
+        }
+        else if (s.weight < 0) {
+            LOGOS_TRY_VOID(remove(ee::unpack(s.rule), s.file));
+        }
+        else {
+            LOGOS_TRY(const auto notes, add(ee::unpack(s.rule), s.file));
+            (void)notes;
+        }
+    }
+    LOGOS_TRY_VOID(rows_to(next.rows.size()));
+    ahead_ = std::move(ahead);
     return {};
 }
 
@@ -2050,7 +2137,8 @@ Expected<void> Machine::suppose()
     if (!ok_) {
         return make_error(ErrorCode::CONFLICT, "the machine failed in an earlier step and cannot go on");
     }
-    Mark m{.steps = steps_made(), .given = given_.size(), .given_rows = given_rows_.size(), .touched = touched_since_};
+    Mark m{.steps = steps_made(), .given = given_.size(), .given_rows = given_rows_.size(), .said = said_.size(), .touched = touched_since_,
+           .ahead = std::exchange(ahead_, {})};
     for (const size_t r: special_) {
         if (kind(r) == RelKind::state && !known_[r].pending.empty()) {
             m.pending.emplace_back(r, known_[r].pending);
@@ -2070,6 +2158,7 @@ Expected<void> Machine::drop()
         LOGOS_TRY_VOID(back());
     }
     LOGOS_TRY_VOID(take_back());
+    ahead_ = std::move(marks_.back().ahead);
     marks_.pop_back();
     keep_journal();
     return {};
@@ -2079,6 +2168,9 @@ Expected<void> Machine::keep()
 {
     if (marks_.empty()) {
         return make_error(ErrorCode::NOT_FOUND, "nothing is supposed");
+    }
+    if (Mark& m = marks_.back(); m.steps == steps_made() && m.said == said_.size() && m.given_rows == given_rows_.size()) {
+        ahead_ = std::move(m.ahead);            // nothing came of it
     }
     marks_.pop_back();
     keep_journal();
@@ -2188,14 +2280,29 @@ void Machine::words(const std::function<void(std::span<const Word>)>& mark) cons
             }
         }
     };
+    const auto told = [&](const std::vector<Said>& said) {
+        for (const Said& s: said) {
+            mark(s.row);
+        }
+    };
+    const auto to_come = [&](const std::vector<Ahead>& ahead) {
+        for (const Ahead& a: ahead) {
+            told(a.said);
+            mark(a.rows);
+        }
+    };
     for (const Past& p: past_) {
         of(p.before);
         mark(p.given_rows);
+        told(p.said);
     }
+    told(said_);
+    to_come(ahead_);
     if (before_) {
         of(*before_);
     }
     for (const Mark& m: marks_) {
+        to_come(m.ahead);
         for (const auto& [r, pending]: m.pending) {
             each(pending | std::views::keys);
         }
@@ -2288,6 +2395,9 @@ Expected<void> Machine::take_back()
     // What waited when a supposition began stays, if no step has taken it since.
     const Mark* m = !marks_.empty() && marks_.back().steps == steps_made() ? &marks_.back() : nullptr;
     const size_t rows_left = m ? m->given_rows : 0, left = m ? m->given : 0;
+    if (given_rows_.size() > rows_left || given_.size() > left) {
+        ahead_.clear();
+    }
     for (size_t i = rows_left; i < given_rows_.size();) {
         const size_t relation = given_rows_[i], n = user_.rels[relation].attrs.size();
         LOGOS_TRY_VOID(c.change(known_[relation].base, std::span(given_rows_).subspan(i + 2, n), -int64_t(given_rows_[i + 1])));
@@ -2304,6 +2414,7 @@ Expected<void> Machine::take_back()
     }
     taking_back_ = false;
     journal_ = journal;
+    said_.resize(std::min(said_.size(), m ? m->said : 0));
     touched_since_ = m ? m->touched : given_in_part_;
     ok_ = bool(st);
     return st;

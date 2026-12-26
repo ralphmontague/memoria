@@ -92,6 +92,10 @@ public:
     };
     // The steps kept, the oldest first.
     std::vector<Made> history() const;
+    // The step that back() went over, once more: at its time, with what was given for it. What was given after it then waits, as it did.
+    // Anything else given in between, or another step, and there is nothing to make again.
+    Expected<void> forward();
+    size_t ahead() const noexcept { return ahead_.size(); }     // steps that forward() can make
 
     // What if (docs/datalog-overlays-design.md, 4). From here on facts, rules and steps are a supposition, with a history or not. One may
     // be made in another. What is declared in it stays.
@@ -273,6 +277,15 @@ private:
     std::optional<Diagnosis> diagnosis_;
     std::vector<std::function<Expected<void>(Machine&)>> given_;    // each takes one change back
     std::vector<Word> given_rows_;                      // likewise the facts of plain relations: relation, weight, cells
+    // The same as it was given, but for the rows of plain relations: so many words of these came before it.
+    struct Said {
+        std::string rule, file;                         // or a row
+        size_t relation;
+        Row row;
+        int weight;
+        size_t rows;
+    };
+    std::vector<Said> said_;
     std::optional<uint64_t> again_;                     // the number of a rule that comes back
     // What feed(), reflect() and collect() change, as it was.
     struct Before {
@@ -292,6 +305,7 @@ private:
         Before before;
         std::vector<std::function<Expected<void>(Machine&)>> given;
         std::vector<Word> given_rows;
+        std::vector<Said> said;
         std::unordered_map<uint64_t, uint64_t> gone;
         std::set<uint64_t> moved;
         bool touched, in_part;
@@ -299,12 +313,20 @@ private:
         size_t bytes;
     };
     std::deque<Past> past_;
+    // A step that was gone back over, and what had been given after it.
+    struct Ahead {
+        int64_t time;
+        std::vector<Said> said;
+        std::vector<Word> rows;
+    };
+    std::vector<Ahead> ahead_;                          // the next one at the end
     size_t history_{}, history_bytes_{}, past_bytes_{}, forgotten_{};   // the last: how many steps before those of past_
     using Timer = std::pair<int64_t, std::pair<size_t, Row>>;
     // Where a supposition began.
     struct Mark {
-        size_t steps, given, given_rows;                // made till then; what waited, in the journal
+        size_t steps, given, given_rows, said;          // made till then; what waited, in the journal
         bool touched;
+        std::vector<Ahead> ahead{};
         std::vector<std::pair<size_t, std::map<Row, bool>>> pending{};  // of states
         std::map<Timer, bool> timers{};                 // those that came or went since: whether they were there
     };
@@ -375,6 +397,9 @@ private:
     Expected<void> make(int64_t time);
     void remember();
     void recall();
+    void say(Said s);
+    Expected<std::vector<Note>> add_rule(ee::Rule rule, const std::string& file);
+    Expected<void> remove_rule(ee::Rule rule, const std::string& file);
     void keep_journal();
     void to_history(std::optional<int64_t> before);
     void trim();

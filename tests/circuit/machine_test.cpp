@@ -2221,3 +2221,171 @@ TEST_CASE("a machine: what if, one in another, and what is said when nothing is 
     CHECK(b.actions() == Lines{"send: 3 thanks"});
     CHECK(b.rows("open") == Lines{"1 50", "2 70", "3 90"});
 }
+
+TEST_CASE("steps gone back over are made again as they were (O4)", "[machine][history][forward]")
+{
+    size_t backs = 0, forwards = 0, supposed = 0, others = 0, refused = 0, waited = 0;
+    for (const uint64_t seed: seeds(200)) {
+        INFO("seed " << seed);
+        Story story(seed);
+        Dice& dice = story.dice;
+        const auto first = story.made();
+        Machine& m = *first;
+        m.set_history(1000);
+        const bool limited = dice(3) == 0;
+        const circuit::Limits enough{.levels = {}, .work = 1'000'000'000};
+        if (limited) m.set_limits(enough);
+        std::string log = story.decls;
+        // After each step, and with what was given for the next one waiting.
+        std::vector<std::pair<int64_t, std::map<std::string, Lines>>> made, waits;
+        std::vector<size_t> histories;
+        const auto give_some = [&](Machine& to, bool begins) {
+            const Given g = story.some(to.time().value_or(0), begins);
+            for (const auto& [r, w]: g.rules) log += (w > 0 ? "  + " : "  - ") + r + "\n";
+            for (const auto& [r, row, w]: g.facts) log += std::format("  {}{}({}, {})\n", w > 0 ? "+" : "-", r, row[0], row[1]);
+            give(to, g);
+            return g.time;
+        };
+        // On from where it is.
+        const auto more = [&](size_t steps) {
+            for (size_t i = 0; i < steps; i++) {
+                const int64_t at = give_some(m, made.empty());
+                waits.emplace_back(at, told(m, false));
+                log += std::format("step {}\n", at);
+                INFO(log);
+                if (auto st = m.step(at); !st) FAIL(st.error().message());
+                REQUIRE(m.ahead() == 0);
+                made.emplace_back(at, told(m, false));
+            }
+            if (dice(2)) {
+                give_some(m, false);
+                waited++;
+            }
+            waits.emplace_back(0, told(m, false));
+        };
+        more(3 + dice(4));
+        for (int round = 0; round < 3; round++) {
+            size_t at = made.size();                    // steps made: waits[at] is what there is
+            for (size_t move = 0; move < 10; move++) {
+                INFO(log << "at " << at << " of " << made.size());
+                REQUIRE(m.ahead() == made.size() - at);
+                if (at > 1 && (at == made.size() || dice(2))) {
+                    log += "back\n";
+                    if (auto st = m.back(); !st) FAIL(st.error().message());
+                    backs++;
+                    at--;
+                }
+                else if (at < made.size()) {
+                    if (limited && dice(3) == 0) {
+                        // Refused, it may be made with other limits.
+                        m.set_limits({.levels = {}, .work = 0});
+                        const bool one = bool(m.forward());
+                        m.set_limits(enough);
+                        refused += !one;
+                        if (one) at++;
+                    }
+                    else {
+                        log += "forward\n";
+                        if (auto st = m.forward(); !st) FAIL(st.error().message());
+                        at++;
+                    }
+                    forwards++;
+                }
+                same(told(m, false), waits[at].second);
+                if (dice(6) == 0) {
+                    // What is supposed has steps of its own to come, and leaves those there are.
+                    log += "suppose\n";
+                    REQUIRE(m.suppose());
+                    REQUIRE(m.ahead() == 0);
+                    size_t steps = 0;
+                    for (size_t i = dice(3); i-- > 0; steps++) {
+                        const int64_t t = give_some(m, false);
+                        log += std::format("step {}\n", t);
+                        if (auto st = m.step(t); !st) FAIL(st.error().message());
+                    }
+                    if (steps) {
+                        const auto now = told(m, false);
+                        REQUIRE(m.back());
+                        REQUIRE(m.forward());
+                        same(told(m, false), now);
+                    }
+                    log += "drop\n";
+                    if (auto st = m.drop(); !st) FAIL(st.error().message());
+                    same(told(m, false), waits[at].second);
+                    supposed++;
+                }
+            }
+            // Another future, or the steps there were to the last, each handing out what it did.
+            INFO(log << "at " << at << " of " << made.size());
+            if (dice(2) && at < made.size()) {
+                log += "other\n";
+                made.resize(at);
+                waits.resize(at);
+                REQUIRE(m.take_back());
+                if (at) same(told(m, false), made[at - 1].second);
+                more(1 + dice(3));
+                others++;
+                continue;
+            }
+            while (at < made.size()) {
+                log += "forward\n";
+                if (auto st = m.forward(); !st) FAIL(st.error().message());
+                same(told(m, false), waits[++at].second);
+                forwards++;
+            }
+            REQUIRE_FALSE(m.forward());
+        }
+    }
+    INFO(backs << " back, " << forwards << " forward, " << refused << " refused, " << supposed << " supposed, " << others << " other futures, " << waited << " waited");
+    CHECK(backs > 1000);
+    CHECK(forwards > 1000);
+    CHECK(refused > 50);
+    CHECK(supposed > 300);
+    CHECK(others > 100);
+    CHECK(waited > 200);
+}
+
+TEST_CASE("a machine: a step made again, and what makes another future", "[machine][history][forward]")
+{
+    Body b(ORDERS);
+    Machine& m = b.m;
+    const auto message = [](const Expected<void>& st) { return st ? std::string("done") : std::string(st.error().message()); };
+    const std::string none = "there is no step to make again: none was gone back over, or something else was given since";
+    m.set_history(10);
+    CHECK(message(m.forward()) == none);
+    b.step(0, "order(1, 50).");
+    b.step(10, "order(2, 70).");
+    b.step(20, "paid(1).");
+    CHECK(b.actions() == Lines{"send: 1 closed"});
+    CHECK(b.rule("paid(2).") == "");                    // for the step after these
+    REQUIRE(m.back());
+    REQUIRE(m.back());
+    CHECK(m.ahead() == 2);
+    CHECK(*m.time() == 0);
+    // Of the step that comes: why, and the relations as they were.
+    CHECK(message(m.forward()) == "done");
+    CHECK(*m.time() == 10);
+    CHECK(b.actions() == Lines{"send: 2 thanks"});
+    CHECK(b.rows("open") == Lines{"1 50", "2 70"});
+    CHECK(message(m.forward()) == "done");
+    CHECK(b.actions() == Lines{"send: 1 closed"});
+    CHECK(m.ahead() == 0);
+    CHECK(message(m.forward()) == none);
+    b.step(30);
+    CHECK(b.actions() == Lines{"send: 2 closed"});      // it waited again
+
+    // With another rule it goes otherwise, and there is no way to what was.
+    REQUIRE(m.back());
+    REQUIRE(m.back());
+    CHECK(m.ahead() == 2);
+    CHECK(b.rule(".phase act\nsend(id, \"sorry\") :- -open(id, _).") == "");
+    CHECK(m.ahead() == 0);
+    CHECK(message(m.forward()) == none);
+    b.step(20);
+    CHECK(b.actions() == Lines{"send: 1 closed", "send: 1 sorry"});
+    // Checking a rule gives nothing.
+    REQUIRE(m.back());
+    REQUIRE(m.check(read(".phase act\nsend(id, \"well\") :- -open(id, _).").rules[0], "t.dl"));
+    CHECK(message(m.forward()) == "done");
+    CHECK(b.actions() == Lines{"send: 1 closed", "send: 1 sorry"});
+}

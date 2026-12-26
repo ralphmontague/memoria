@@ -26,7 +26,7 @@
 // LOOKS: rules that ask what the phases did, 1 by sys_fired and sys_changed, 2 by sys_unanswered too.
 // BUDGETS 1: a recursion with one is declared, so negations keep copies of what they ask.
 // LIMITS 1: steps have limits (docs/datalog-why-design.md, 7), which they never come to.
-// HISTORY 1: the steps are kept, and at the end gone back over (docs/datalog-overlays-design.md, 3).
+// HISTORY 1: the steps are kept, and at the end gone back over and made again (docs/datalog-overlays-design.md, 3, 5).
 // With two phases the rules for actions are in the second and read `last` too.
 
 #include <memoria/circuit/machine.hpp>
@@ -161,14 +161,21 @@ int main(int argc, char** argv)
         const auto kept = m.history();
         size_t bytes = 0;
         for (const auto& s: kept) bytes += s.bytes;
-        std::vector<uint64_t> back;
+        std::vector<uint64_t> back, forward;
+        while (!m.history().empty()) must(m.back());
+        while (m.ahead()) {
+            const uint64_t a = counter.now();
+            must(m.forward());
+            forward.push_back(counter.now() - a);
+        }
         while (!m.history().empty()) {
             const uint64_t a = counter.now();
             must(m.back());
             must(m.take_back());
             back.push_back(counter.now() - a);
         }
-        fmt::print("  {} steps kept, {} bytes each; back over one: median {} instr\n", kept.size(), bytes / kept.size(), median(back));
+        fmt::print("  {} steps kept, {} bytes each; back over one: median {} instr, forward: {}\n", kept.size(), bytes / kept.size(), median(back),
+                   median(forward));
     }
     return 0;
 }
