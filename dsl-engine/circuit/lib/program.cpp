@@ -36,6 +36,20 @@ using ee::Literal;
 
 Program::Program(const Options& options): circuit_({}, options) {}
 
+Program Program::on(const Program& base)
+{
+    Program p(ee::Program::on(base.program_), Circuit::on(base.circuit_));
+    const auto on = [](auto& mine, const auto& its) { mine = std::remove_cvref_t<decltype(its)>::on(its); };
+    on(p.relations_, base.relations_);
+    on(p.rules_, base.rules_);
+    on(p.products_, base.products_);
+    on(p.files_, base.files_);
+    on(p.file_ids_, base.file_ids_);
+    on(p.suspects_, base.suspects_);
+    p.told_ = base.told_;
+    return p;
+}
+
 Expected<void> Program::declare(const ee::Program& more)
 {
     // All is asked before anything is changed.
@@ -66,8 +80,12 @@ Expected<void> Program::declare(const ee::Program& more)
             return make_error(ErrorCode::INVALID_ARGUMENT, "{}: type '{}' is declared already", more.file, name);
         }
     }
-    program_.records.insert(more.records.begin(), more.records.end());
-    program_.adts.insert(more.adts.begin(), more.adts.end());
+    for (const auto& [name, fields]: more.records) {
+        program_.records.emplace(name, fields);
+    }
+    for (const auto& [name, branches]: more.adts) {
+        program_.adts.emplace(name, branches);
+    }
     for (const auto& r: more.rels) {
         circuit::Relation is{r.name, {}};
         for (const auto& a: r.attrs) {
@@ -200,11 +218,10 @@ void Program::note(size_t relation, bool filled, const Known& rule, std::vector<
 Expected<std::vector<Note>> Program::add(ee::Rule rule, const std::string& file)
 {
     LOGOS_TRY_VOID(ee::check_rule(program_, rule, file));
-    const auto [f, fresh_file] = file_ids_.emplace(file, uint32_t(files_.size()));
-    if (fresh_file) {
+    if (file_ids_.emplace(file, uint32_t(files_.size()))) {
         files_.push_back(file);
     }
-    Known known{f->second, rule.loc, 1, size_t(rule.head.rel_id), reads_of(rule)};
+    Known known{file_ids_.at(file), rule.loc, 1, size_t(rule.head.rel_id), reads_of(rule)};
     const auto change = circuit_.change_rule(rule, 1);
     if (!change) {
         if (!circuit_.circle().empty()) {
@@ -216,25 +233,25 @@ Expected<std::vector<Note>> Program::add(ee::Rule rule, const std::string& file)
     renumbered_ = circuit_.renumbered();
     for (const auto& [from, to]: renumbered_) {
         auto is = rules_.extract(from);
-        if (is.empty()) {
+        if (!is) {
             continue;                                   // the one that comes
         }
-        relations_[is.mapped().head].filled_by.erase(from);
-        relations_[is.mapped().head].filled_by.insert(to);
-        for (const auto& [r, how]: is.mapped().reads) {
-            relations_[r].read_by.erase(from);
-            relations_[r].read_by.insert(to);
+        const auto moves = [&](ee::OverSet<uint64_t>& rules) {
+            rules.erase(from);
+            rules.insert(to);
+        };
+        moves(relations_.change(is->head).filled_by);
+        for (const auto& [r, how]: is->reads) {
+            moves(relations_.change(r).read_by);
         }
-        if (auto notes = products_.extract(from); !notes.empty()) {
-            notes.key() = to;
-            products_.insert(std::move(notes));
+        if (auto notes = products_.extract(from)) {
+            products_.emplace(to, std::move(*notes));
         }
-        is.key() = to;
-        rules_.insert(std::move(is));
+        rules_.emplace(to, std::move(*is));
     }
     std::vector<Note> out;
     if (change->times > 1) {
-        Known& there = rules_.at(change->rule);
+        Known& there = rules_.change(change->rule);
         there.times = change->times;
         out.push_back({Note::repeated, std::format("{}: the rule is there already ({})", place(known.file, known.loc),
                                                    place(there.file, there.loc))});
@@ -243,12 +260,12 @@ Expected<std::vector<Note>> Program::add(ee::Rule rule, const std::string& file)
     if (told_) {
         if (const auto p = product(program_, rule); !p.empty()) {
             out.push_back({Note::product, std::format("{}: {}", place(known.file, known.loc), p)});
-            products_[change->rule] = out;
+            products_.insert_or_assign(change->rule, out);
         }
     }
-    relations_[known.head].filled_by.insert(change->rule);
+    relations_.change(known.head).filled_by.insert(change->rule);
     for (const auto& [r, how]: known.reads) {
-        relations_[r].read_by.insert(change->rule);
+        relations_.change(r).read_by.insert(change->rule);
     }
     suspect(known.head);
     for (const auto& [r, how]: known.reads) {
@@ -272,17 +289,15 @@ Expected<void> Program::remove(ee::Rule rule, const std::string& file)
         return make_error(error_code(change.error()), "{}:{}", file, change.error().message());
     }
     last_ = *change;
-    const auto it = rules_.find(change->rule);
-    it->second.times = change->times;
     if (change->times > 0) {
+        rules_.change(change->rule).times = change->times;
         return {};
     }
-    const Known known = std::move(it->second);
-    rules_.erase(it);
+    const Known known = std::move(*rules_.extract(change->rule));
     products_.erase(change->rule);
-    relations_[known.head].filled_by.erase(change->rule);
+    relations_.change(known.head).filled_by.erase(change->rule);
     for (const auto& [r, how]: known.reads) {
-        relations_[r].read_by.erase(change->rule);
+        relations_.change(r).read_by.erase(change->rule);
         suspect(r);
     }
     suspect(known.head);

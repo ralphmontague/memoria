@@ -495,7 +495,8 @@ std::optional<DatalogError> DatalogState::finish()
         a.domain = domain_of(name, 0);
         program.types[name] = std::move(a);
     }
-    for (auto& r: program.rels) {
+    for (size_t i = 0; i < program.rels.size(); i++) {
+        RelDecl& r = program.rels.change(i);
         for (auto& a: r.attrs) {
             if (auto k = kind_of(a.type_name, r.loc, 0)) {
                 a.kind = *k;
@@ -510,7 +511,7 @@ std::optional<DatalogError> DatalogState::finish()
             add_error(io.loc, std::format("{} of '{}', which is not declared", io.directive, io.name));
             continue;
         }
-        auto& rel = program.rels[size_t(id)];
+        auto& rel = program.rels.change(size_t(id));
         auto& params = io.directive == ".input" ? rel.input_params : rel.output_params;
         for (auto& [k, v]: io.params) {
             params[k] = v;
@@ -573,10 +574,10 @@ std::optional<DatalogError> DatalogState::finish()
         // The records' places are looked at with all types there are.
         std::vector<std::string> lent[2];
         for (const auto& [name, fields]: known ? known->records : program.records) {
-            if (known && program.records.emplace(name, fields).second) lent[0].push_back(name);
+            if (known && program.records.emplace(name, fields)) lent[0].push_back(name);
         }
         for (const auto& [name, branches]: known ? known->adts : program.adts) {
-            if (known && program.adts.emplace(name, branches).second) lent[1].push_back(name);
+            if (known && program.adts.emplace(name, branches)) lent[1].push_back(name);
         }
         lower_records();
         for (const auto& name: lent[0]) program.records.erase(name);

@@ -21,6 +21,7 @@
 
 #include <memoria/circuit/circuit.hpp>
 #include <memoria/ee/ir.hpp>
+#include <memoria/ee/over.hpp>
 
 #include <functional>
 #include <map>
@@ -48,6 +49,9 @@ struct Note {
 class Program {
 public:
     explicit Program(const Options& options = {});
+    // As Circuit's: `base` is frozen, and outlives it.
+    static Program on(const Program& base);
+    Expected<void> freeze() { return circuit_.freeze(); }
 
     // The relations, records and ADTs of what was read; its rules are not looked at. A relation's
     // id here is its place among all that were declared, `declared().find_rel(name)`.
@@ -97,21 +101,28 @@ private:
         std::vector<std::pair<size_t, How>> reads;      // each relation once, the most of its hows
     };
     struct Relation_ {
-        std::set<uint64_t> filled_by, read_by;  // rules
+        ee::OverSet<uint64_t> filled_by, read_by;       // rules
+
+        static Relation_ on(const Relation_& base)
+        {
+            return {ee::OverSet<uint64_t>::on(base.filled_by), ee::OverSet<uint64_t>::on(base.read_by)};
+        }
     };
 
     ee::Program program_;
     Circuit circuit_;
     std::function<std::string(size_t)> names_;
-    std::vector<Relation_> relations_;
-    std::unordered_map<uint64_t, Known> rules_;         // by the circuit's numbers
-    std::map<uint64_t, std::vector<Note>> products_;
-    std::vector<std::string> files_;
-    std::map<std::string, uint32_t, std::less<>> file_ids_;
+    ee::OverVector<Relation_> relations_;
+    ee::OverHashMap<uint64_t, Known> rules_;            // by the circuit's numbers
+    ee::OverMap<uint64_t, std::vector<Note>> products_;
+    ee::OverVector<std::string> files_;
+    ee::OverMap<std::string, uint32_t, std::less<>> file_ids_;
     RuleChange last_;
     bool told_ = true;
     std::vector<std::pair<uint64_t, uint64_t>> renumbered_;
-    std::set<size_t> suspects_;                         // the relations read by some rule and filled by none, or the reverse
+    ee::OverSet<size_t> suspects_;                      // the relations read by some rule and filled by none, or the reverse
+
+    Program(ee::Program program, Circuit circuit): program_(std::move(program)), circuit_(std::move(circuit)) {}
 
     std::string place(uint32_t file, ee::Loc loc) const;
     std::string circle(const Known& rule) const;

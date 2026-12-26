@@ -349,7 +349,7 @@ private:
                     continue;
                 }
                 out_.add_rel(p_.rels[r]);
-                out_.rels.back().output = false;
+                out_.rels.change_last().output = false;
                 for (const size_t i: rules_of_[r]) {
                     out_.rules.push_back(circuit::copy_of(p_.rules[i]));
                 }

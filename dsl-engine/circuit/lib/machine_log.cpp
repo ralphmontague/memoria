@@ -193,8 +193,7 @@ struct Type {
     }
     const std::vector<ee::Attr>* branch(int64_t tag) const
     {
-        const auto r = tag < 0 || size_t(tag) >= branches->size() ? p.records.end() : p.records.find("$" + (*branches)[size_t(tag)]);
-        return r == p.records.end() ? nullptr : &r->second;
+        return tag < 0 || size_t(tag) >= branches->size() ? nullptr : p.records.get("$" + (*branches)[size_t(tag)]);
     }
     explicit operator bool() const noexcept { return branches || fields; }
 };

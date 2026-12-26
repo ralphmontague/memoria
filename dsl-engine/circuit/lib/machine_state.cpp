@@ -238,7 +238,9 @@ struct MachineState::Saving {
         w.number(m.touched_);
         w.byte(m.looks_);
         w.number(m.known_.size());
-        for (const Known& k: m.known_) {
+        for (size_t i = 0; i < m.known_.size(); i++) {
+            const Known& k = m.known_[i];
+            const Machine::Holds& h = m.has_[i];
             w.number(k.base);
             put_maybe(w, k.waits);
             w.number(k.wishes.size());
@@ -247,24 +249,24 @@ struct MachineState::Saving {
                 wish(w, x);
             }
             by_phase(w, k.versions);
-            w.number(k.pending.size());
-            for (const auto& [row, on]: k.pending) {
+            w.number(h.pending.size());
+            for (const auto& [row, on]: h.pending) {
                 put_row(w, row);
                 w.byte(on);
             }
-            put_rows(w, k.taken_back);
-            put_rows(w, k.alive);
+            put_rows(w, h.taken_back);
+            put_rows(w, h.alive);
             w.byte(uint8_t(k.given | k.rests << 1 | k.denies << 2));
             put_maybe(w, k.phase);
             w.byte(uint8_t(k.sys));
             w.number(k.of);
             by_phase(w, k.sights);
-            w.number(k.latest.size());
-            for (const auto& rows: k.latest) {
+            w.number(h.latest.size());
+            for (const auto& rows: h.latest) {
                 put_rows(w, rows);
             }
-            w.number(k.shown.size());
-            for (const auto& [at, rows]: k.shown) {
+            w.number(h.shown.size());
+            for (const auto& [at, rows]: h.shown) {
                 w.number(at.first);
                 w.number(at.second);
                 put_rows(w, rows);
@@ -347,9 +349,12 @@ struct MachineState::Saving {
         m.last_ = r.number();
         m.touched_ = r.number();
         m.looks_ = r.byte();
-        m.known_.clear();
+        m.known_ = {};
+        m.has_ = {};
+        m.busy_.clear();
         times(r, [&] {
             Known& k = m.known_.emplace_back();
+            Machine::Holds& h = m.has_.emplace_back();
             k.base = in(r.number());
             k.waits = maybe_of(r);
             times(r, [&] {
@@ -359,10 +364,10 @@ struct MachineState::Saving {
             k.versions = by_phase(r);
             times(r, [&] {
                 Row row = row_of(r);
-                k.pending.emplace(std::move(row), r.byte());
+                h.pending.emplace(std::move(row), r.byte());
             });
-            k.taken_back = rows_of<std::set<Row>>(r);
-            k.alive = rows_of<std::vector<Row>>(r);
+            h.taken_back = rows_of<std::set<Row>>(r);
+            h.alive = rows_of<std::vector<Row>>(r);
             const uint8_t flags = r.byte();
             k.given = flags & 1;
             k.rests = flags & 2;
@@ -371,10 +376,10 @@ struct MachineState::Saving {
             k.sys = Machine::Sys(r.byte());
             k.of = of(r.number());
             k.sights = by_phase(r);
-            times(r, [&] { k.latest.push_back(rows_of<std::vector<Row>>(r)); });
+            times(r, [&] { h.latest.push_back(rows_of<std::vector<Row>>(r)); });
             times(r, [&] {
                 const size_t to = r.number(), phase = r.number();
-                k.shown.emplace(std::pair{to, phase}, rows_of<std::vector<Row>>(r));
+                h.shown.emplace(std::pair{to, phase}, rows_of<std::vector<Row>>(r));
             });
             k.answered = by_phase(r);
             for (const auto* const numbers: {&k.versions, &k.sights, &k.answered}) {
@@ -436,7 +441,7 @@ struct MachineState::Saving {
         if (!r.ok || r.more() || !fits || m.known_.size() != user) {
             return false;
         }
-        m.special_.clear();
+        m.special_ = {};
         m.user_of_.clear();
         for (size_t i = 0; i < user; i++) {
             if (m.kind(i) == ee::RelKind::plain) {
@@ -444,6 +449,11 @@ struct MachineState::Saving {
             }
             if (m.kind(i) != ee::RelKind::plain && m.known_[i].sys != Machine::Sys::unanswered) {
                 m.special_.push_back(i);
+            }
+            // Those that a step looks at: what was wished may still be so, with no change that says it.
+            const Machine::Holds& h = m.has_[i];
+            if (!m.known_[i].wishes.empty() || !h.pending.empty() || !h.taken_back.empty() || !h.alive.empty() || !h.latest.empty() || !h.shown.empty()) {
+                m.held(i);
             }
         }
         return true;
@@ -526,14 +536,14 @@ struct MachineState::Saving {
         m.finding_ = false;
         // The rules that last: all are taken for momentary until something says no, as when one goes.
         std::vector<size_t> last;
-        for (Known& k: m.known_) {
-            k.lasting = 0;
+        for (size_t i = 0; i < m.known_.size(); i++) {
+            m.known_.change(i).lasting = 0;
         }
-        for (auto& [id, k]: m.kept_) {
-            k.momentary = m.momentary(k);
+        for (const uint64_t id: ids) {
+            m.kept_.change(id).momentary = m.momentary(m.kept_.at(id));
         }
         for (const auto& [id, k]: m.kept_) {
-            m.known_[k.head].lasting += !k.momentary && m.kind(k.head) == ee::RelKind::plain;
+            m.known_.change(k.head).lasting += !k.momentary && m.kind(k.head) == ee::RelKind::plain;
         }
         for (size_t i = 0; i < m.known_.size(); i++) {
             if (m.kind(i) == ee::RelKind::plain && !m.momentary(i)) {
@@ -562,6 +572,9 @@ Expected<bool> MachineState::open(Shelf& to, Machine& m)
         of->clear();
     }
     LOGOS_TRY(const auto directory, bytes_of(shelf, DIRECTORY));
+    if (m.type_) {
+        return make_error(ErrorCode::UNSUPPORTED, "a machine of a type cannot be kept yet");
+    }
     if (m.log_ || !m.marks_.empty() || !m.past_.empty() || (m.touched_since_ && !m.journal_)) {
         return make_error(ErrorCode::CONFLICT, "a machine is kept from between two steps on, once, and before anything is supposed");
     }
@@ -890,12 +903,12 @@ Expected<bool> MachineState::image(SealedShelf& shelf, Machine& m, bool must)
                     return true;
                 }));
             }
-            const auto k = m.kept_.find(id);
-            if (k == m.kept_.end()) {
+            const Machine::Kept* const k = m.kept_.get(id);
+            if (!k) {
                 return anew ? Expected<void>{} : shelf.drop(at, at + 1);
             }
             PackWriter w;
-            Saving::rule(w, k->second);
+            Saving::rule(w, *k);
             rules += w.out.size();
             return shelf.put(at, w.out);
         };

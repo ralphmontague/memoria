@@ -1,6 +1,7 @@
 # The memory of machines
 
-**Status:** stage 1 built 2026-12-26 (sections 1 to 3). Stage 2, one network for all machines of a type, is a draft (sections 4 to 10).
+**Status:** stage 1 built 2026-12-26 (sections 1 to 3). Stage 2, one network for all machines of a type (sections 4 to 11), is built
+but for the image of such a machine (section 8, step S2e).
 Stage 3, what a step does not read kept in the store, comes after it.
 
 A `Machine` ([datalog-events-design.md](datalog-events-design.md)) was made to be one in a process, with a million rules. Actors want the
@@ -184,7 +185,24 @@ An image of a machine of a type ([datalog-state-design.md](datalog-state-design.
 | S2a, built | `memoria/ee/over.hpp`; an `Arrangement`, `Symbols` and `Records` that stand on others; T4 |
 | S2b, built | `Circuit`: what a relation is and what it has, nodes in crews; nothing else changes. Probes before and after |
 | S2c, built | `Circuit` on a circuit: `freeze`, the first step; T1 for circuits |
-| S2d | `Program`, `Machine`, `MachineType`; T1 to T3, `machine_memory_bench typed` |
+| S2d, built | `Program`, `Machine`, `MachineType`; T1 to T3, `machine_memory_bench typed` |
 | S2e | the image, `mdatalog --type`; T1 for an open |
 
-The estimate for a machine of 100 rules is 10 to 20 KB above the type.
+## 11. What came out
+
+`machine_memory_bench typed RULES`: machines of one type with 40 rows of their own, after 20 events, `build/release`.
+
+| Rules of the type | 1 | 100 | 1,000 | 10,000 |
+|---|---|---|---|---|
+| KB a machine that stands alone | 138 | 350 | 2,292 | |
+| KB a machine of the type | 34 | 36 | 36 | 36 |
+| of these before the events | 28 | 29 | 29 | 29 |
+
+- **10,000 machines** of 100 rules take 36.3 KB each, 0.36 GB in all.
+- **One more machine** with its 40 rows and 20 events is 7.73 M instructions with 100 rules in the type and 7.81 M with 10,000.
+- **The estimate was 10 to 20 KB.** What is more: 10 KB of frames for the changes of the last step, 32 of them with room for 8 rows, the least there is; 9 KB of tables, 24
+  of them; 9 KB of `Circuit` and `Machine` themselves, that is their empty containers.
+- **What it costs a machine that stands alone**: an event's step is what it was (`machine_bench` with 1, 100 and 100,000 rules), a rule added 1 to 3 % more
+  (153,279 → 157,232 instructions with 100,000 rules), a step of `rules_bench` and the views the same.
+
+The patterns that watch their relations made a step go over all watches, two for each relation that changes are asked of. Now it looks at those whose relation changed.

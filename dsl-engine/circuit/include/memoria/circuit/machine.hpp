@@ -38,12 +38,16 @@
 namespace memoria::circuit {
 
 class MachineLog;
+class MachineType;
 
 class Machine {
 public:
     using Row = std::vector<Word>;
 
     explicit Machine(const Options& options = {});
+    // One of a type: it has the type's declarations, phases and rules, with their numbers, does what one that was given all that would do,
+    // and takes the room of what is its own (docs/datalog-memory-design.md, 4).
+    explicit Machine(std::shared_ptr<const MachineType> type);
     ~Machine() noexcept;
     Machine(const Machine&) = delete;
     Machine& operator=(const Machine&) = delete;
@@ -147,6 +151,7 @@ public:
     uint64_t newest() const noexcept { return last_; }
     // How many there are, facts of a program too.
     size_t rules() const noexcept { return kept_.size(); }
+    const std::shared_ptr<const MachineType>& type() const noexcept { return type_; }
     // Their numbers, those after one, in order.
     std::vector<uint64_t> numbers(uint64_t after = 0) const;
     // The rules that fill the relation or read it.
@@ -165,6 +170,7 @@ public:
 
 private:
     friend class MachineState;                          // keeps all of it elsewhere (docs/datalog-state-design.md)
+    friend class MachineType;
 
     // The machine's own relations.
     enum class Sys: uint8_t { none, now, fired, changed, rounds, tail, unfinished, rules, unanswered };
@@ -183,17 +189,16 @@ private:
         std::optional<std::set<Row>> began{};   // those rows, till the next step: if the relation is new
         bool compare{};                         // the circuit does not know what the last step changed: `before` against what there is
     };
+    // What a relation is by the rules, and what it has by the steps, apart: of a type the first is its machines' too.
     struct Known {
+        using Rules = ee::OverSet<uint64_t>;    // by our numbers
+
         size_t base{};                          // in program_, as the first phase reads it
         std::optional<size_t> waits;            // a timer's rows that no step has had yet
         std::map<size_t, Wish> wishes;          // by phase
         std::map<size_t, size_t> versions;      // as it is after a phase
-        std::map<Row, bool> pending;            // for the next step: there, or not
-        std::set<Row> taken_back;               // a state's, wished and then unsaid from outside: the wish may last
-        std::vector<Row> alive;                 // an event's or a timer's, of the last step
-        std::vector<Row> due;                   // a timer's, of the step that is being made
-        std::set<uint64_t> filled_by, rested_on_by;     // rules, by our numbers
-        std::set<uint64_t> read_later;          // the rules of later phases that read a state or an event
+        Rules filled_by, rested_on_by;
+        Rules read_later;                       // the rules of later phases that read a state or an event
         std::map<size_t, uint64_t> readers;     // how many rules, by phase
         uint64_t lasting{};                     // of `filled_by`, those that are not momentary
         bool given{};                           // it has rows from outside
@@ -201,14 +206,31 @@ private:
         Sys sys{};
         size_t of{};                            // the event that sys_unanswered is of
         std::map<size_t, size_t> sights;        // of the machine's own: what a phase reads, by phase
-        std::vector<std::vector<Row>> latest;   // and what each phase did when it last ran
-        std::map<std::pair<size_t, size_t>, std::vector<Row>> shown;    // in the sight of a phase, of a phase
         std::map<size_t, size_t> answered;      // an event's rows that a phase's rules matched
-        std::set<uint64_t> matched_by;          // the rules that match an event or a timer
-        std::set<uint64_t> read_by;             // rules, wherever in them
+        Rules matched_by;                       // the rules that match an event or a timer
+        Rules read_by;                          // rules, wherever in them
         // Once some relation is on demand, of those that rules derive:
         bool rests{};                           // on a relation on demand, or is one
         bool denies{};                          // below it a negation or an aggregate reads one that rests
+
+        static Known on(const Known& b)
+        {
+            return {.base = b.base, .waits = b.waits, .wishes = b.wishes, .versions = b.versions, .filled_by = Rules::on(b.filled_by),
+                    .rested_on_by = Rules::on(b.rested_on_by), .read_later = Rules::on(b.read_later), .readers = b.readers, .lasting = b.lasting,
+                    .given = b.given, .phase = b.phase, .sys = b.sys, .of = b.of, .sights = b.sights, .answered = b.answered,
+                    .matched_by = Rules::on(b.matched_by), .read_by = Rules::on(b.read_by), .rests = b.rests, .denies = b.denies};
+        }
+    };
+    struct Holds {
+        std::map<Row, bool> pending;            // for the next step: there, or not
+        std::set<Row> taken_back;               // a state's, wished and then unsaid from outside: the wish may last
+        std::vector<Row> alive;                 // an event's or a timer's, of the last step
+        std::vector<Row> due;                   // a timer's, of the step that is being made
+        std::vector<std::vector<Row>> latest;   // of the machine's own: what each phase did when it last ran
+        std::map<std::pair<size_t, size_t>, std::vector<Row>> shown;    // in the sight of a phase, of a phase
+        bool busy{};                            // it is in busy_
+
+        static Holds on(const Holds&) { return {}; }
     };
     struct Kept {
         std::string bytes;                      // ee::pack of the rule as it was read
@@ -239,44 +261,48 @@ private:
     };
     using Marks = std::vector<std::tuple<size_t, bool, bool>>;      // relations with their `rests` and `denies`
 
+    std::shared_ptr<const MachineType> type_;   // what the containers stand on; so before them
     ee::Program user_;
     Program program_;
     std::vector<std::string> phases_{""};
-    std::vector<Known> known_;
-    std::map<size_t, Watch> watches_;           // by relation of program_
+    ee::OverVector<Known> known_;
+    ee::OverVector<Holds> has_;
+    std::vector<size_t> busy_;                  // the relations that ever had something in has_, or whose rules ever wished: a step looks at these
+    ee::OverMap<size_t, Watch> watches_;        // by relation of program_; of a type's each is as a step leaves it
     std::map<size_t, std::pair<size_t, Wish>> fresh_;   // versions made since the last step: what was read before, and the wish
     using Wishes = std::vector<std::pair<size_t, size_t>>;
     Wishes wished_;                                     // relations and phases, for the first time by the last rule
-    std::map<std::string, size_t> unused_;              // relations of our own that a rule made which was taken back
+    ee::OverMap<std::string, size_t> unused_;           // relations of our own that a rule made which was taken back
     std::set<size_t> unfilled_;                         // likewise what phases see of unanswered events
-    std::unordered_map<uint64_t, Kept> kept_;
-    std::unordered_map<uint64_t, uint64_t> ours_;       // our numbers by the circuit's
-    std::unordered_map<uint64_t, uint64_t> asks_of_;    // likewise, the rules that ask for others' sake
+    ee::OverHashMap<uint64_t, Kept> kept_;
+    ee::OverHashMap<uint64_t, uint64_t> ours_;          // our numbers by the circuit's
+    ee::OverHashMap<uint64_t, uint64_t> asks_of_;       // likewise, the rules that ask for others' sake
     std::unordered_map<uint64_t, uint64_t> gone_;       // likewise, those they had before `put` since the last step
-    std::set<size_t> suspects_;                         // the derived relations that rules read and none fills, or the reverse
-    std::set<uint64_t> products_;                       // the rules with a note of their own
+    ee::OverSet<size_t> suspects_;                      // the derived relations that rules read and none fills, or the reverse
+    ee::OverSet<uint64_t> products_;                    // the rules with a note of their own
     std::vector<uint64_t> removed_;                     // the numbers in the circuit of the rule that goes
     std::set<uint64_t> moved_;                          // rules with more than one number since then, by ours
-    std::vector<size_t> special_;                       // the relations that are more than derived or given
-    std::unordered_map<size_t, std::pair<size_t, size_t>> wish_of_;     // by relation of program_: its phase, its relation
+    ee::OverVector<size_t> special_;                    // the relations that are more than derived or given
+    ee::OverHashMap<size_t, std::pair<size_t, size_t>> wish_of_;        // by relation of program_: its phase, its relation
     struct Named {
         size_t relation;
         char change;                                    // what came or went, or a wish
     };
-    std::unordered_map<size_t, Named> named_;           // the relations of program_ that say something of the user's
-    std::unordered_map<size_t, size_t> user_of_;        // by relation of program_: the one derived or given
+    ee::OverHashMap<size_t, Named> named_;              // the relations of program_ that say something of the user's
+    ee::OverHashMap<size_t, size_t> user_of_;           // by relation of program_: the one derived or given
     bool looks_{};                                      // some rule asks for what the phases did
     uint64_t last_{}, touched_{};
     std::set<std::pair<int64_t, std::pair<size_t, Row>>> timers_;
     std::optional<int64_t> time_;
     bool ok_{true};
+    bool fed_{};                                        // rows were given
     bool touched_since_{};                              // something that waits in the circuit
     bool given_in_part_{};                              // and some of it came before there were limits
 
     // Relations on demand.
     bool demands_{};
-    std::map<Form, FormAt> forms_, spare_;              // spare: of rules that were refused
-    std::unordered_map<size_t, Form> form_of_;          // by relation of program_, both of a form
+    ee::OverMap<Form, FormAt> forms_, spare_;           // spare: of rules that were refused
+    ee::OverHashMap<size_t, Form> form_of_;             // by relation of program_, both of a form
     std::vector<Form> made_;                            // forms that have no rules yet
     bool finding_{};                                    // a rule that goes: it makes no form
 
@@ -346,6 +372,26 @@ private:
     // For who keeps it elsewhere: what is done to it, but what is a part of something that is told as a whole.
     std::unique_ptr<MachineLog> log_;
     bool part_{};
+
+    // The circuit's questions to the machine.
+    void answer();
+    // For the machines of a type.
+    Expected<void> freeze();
+    // What a relation has, to be changed: a step will look at it.
+    Holds& held(size_t relation)
+    {
+        Holds& h = has_.change(relation);
+        if (!std::exchange(h.busy, true)) {
+            busy_.push_back(relation);
+        }
+        return h;
+    }
+    // What sys_unanswered is of an event, or nothing: it stands after it.
+    const Known* unanswered_of(size_t event) const noexcept
+    {
+        const Known* const is = event + 1 < known_.size() ? &known_[event + 1] : nullptr;
+        return is && is->sys == Sys::unanswered && is->of == event ? is : nullptr;
+    }
 
     ee::RelKind kind(size_t relation) const noexcept { return user_.rels[relation].is; }
     const std::string& name(size_t relation) const noexcept { return user_.rels[relation].name; }
@@ -433,10 +479,23 @@ private:
     void collect();
     // What a phase did, once it is done, for those after it now, and for the others with the next step.
     Expected<void> reflect(size_t phase);
-    Expected<void> show(Known& k, size_t to, size_t of);
-    size_t last_seen(const Known& k) const;
+    Expected<void> show(size_t relation, size_t to, size_t of);
+    size_t last_seen(size_t relation) const;
     bool there_after(const Known& k, const Row& row) const;
     Explanation in_terms(const Explanation& of) const;
+};
+
+// The declarations, phases, budgets and rules of many machines, once: a machine that does not change any more. Its machines may be
+// in threads of their own, and hold it.
+class MachineType {
+public:
+    // Of a machine that stands alone, before its first step and with no row given, not kept elsewhere: CONFLICT for another.
+    static Expected<std::shared_ptr<const MachineType>> make(std::unique_ptr<Machine> of);
+    const Machine& machine() const noexcept { return *machine_; }
+
+private:
+    explicit MachineType(std::unique_ptr<Machine> of) noexcept: machine_(std::move(of)) {}
+    std::unique_ptr<Machine> machine_;
 };
 
 }

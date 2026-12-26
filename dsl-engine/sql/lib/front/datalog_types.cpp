@@ -390,7 +390,7 @@ std::optional<DatalogError> set_table_types(DatalogView& view, std::span<const s
     Program& p = view.program;
     Types types(p);
     for (size_t t = 0; t < view.tables.size() && t < tables.size(); t++) {
-        RelDecl& r = p.rels[size_t(p.find_rel(view.tables[t].rel))];
+        RelDecl& r = p.rels.change(size_t(p.find_rel(view.tables[t].rel)));
         for (size_t i = 0; i < r.attrs.size() && i < tables[t].size(); i++) {
             const TypeId type = tables[t][i];
             Attr& a = r.attrs[i];

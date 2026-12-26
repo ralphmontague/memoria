@@ -107,29 +107,6 @@ struct Kept {
     }
 };
 
-// Both say the same, and with `sizes` hold as much. `refused`: rules were, of which a record says nothing; what one asked of a phase is told from then on
-// where it was refused.
-void same_now(Machine& m, Machine& twin, bool sizes, bool refused)
-{
-    REQUIRE(twin.declared().rels.size() == m.declared().rels.size());
-    const auto is = told(twin, true), want = told(m, true);
-    for (const auto& [n, l]: want) {
-        INFO(n);
-        if (refused && n.starts_with("sys_unanswered") && is.at(n).empty()) continue;
-        REQUIRE(is.at(n) == l);
-    }
-    REQUIRE(twin.numbers(0) == m.numbers(0));
-    for (const uint64_t n: m.numbers(0)) {
-        const auto a = *m.rule(n), b = *twin.rule(n);
-        REQUIRE(std::tie(b.place, b.text, b.phase, b.head, b.reads, b.times) == std::tie(a.place, a.text, a.phase, a.head, a.reads, a.times));
-    }
-    if (sizes) {
-        const auto a = m.circuit().sizes(), b = twin.circuit().sizes();
-        REQUIRE(b.tokens == a.tokens);
-        REQUIRE(b.facts == a.facts);
-    }
-}
-
 }
 
 TEST_CASE("a machine that was closed goes on as one that was not (S1, S2, S3)", "[machine][state]")

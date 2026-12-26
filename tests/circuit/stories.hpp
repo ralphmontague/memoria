@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cstdlib>
 #include <format>
 #include <map>
 #include <memory>
@@ -44,16 +45,40 @@ inline ee::Program read(const std::string& text)
     return std::move(*p);
 }
 
+// A type with these rules, or with the first `most` of them. Facts are no part of one.
+inline std::shared_ptr<const circuit::MachineType> type_of(const ee::Program& p, size_t most = ~size_t{0})
+{
+    auto m = std::make_unique<Machine>();
+    if (auto d = m->declare(p); !d) FAIL(d.error().message());
+    for (const auto& r: p.rules) {
+        if (r.body.empty() || most-- == 0) continue;
+        if (auto a = m->add(r, "t.dl"); !a) FAIL(a.error().message());
+    }
+    auto t = circuit::MachineType::make(std::move(m));
+    if (!t) FAIL(t.error().message());
+    return std::move(*t);
+}
+
+// MEMORIA_TEST_TYPED=1: the machines of the texts are of types.
+inline bool typed()
+{
+    static const bool is = std::getenv("MEMORIA_TEST_TYPED") != nullptr;
+    return is;
+}
+
 // A machine by text.
 struct Body {
-    Machine m;
+    std::unique_ptr<Machine> own;
+    Machine& m;
 
-    explicit Body(const std::string& text)
+    explicit Body(const std::string& text): Body(read(text), typed()) {}
+    Body(const ee::Program& p, bool typed): own(typed ? std::make_unique<Machine>(type_of(p)) : std::make_unique<Machine>()), m(*own)
     {
-        const auto p = read(text);
-        auto d = m.declare(p);
-        if (!d) FAIL(d.error().message());
+        if (!typed) {
+            if (auto d = m.declare(p); !d) FAIL(d.error().message());
+        }
         for (const auto& r: p.rules) {
+            if (typed && !r.body.empty()) continue;
             auto a = m.add(r, "t.dl");
             if (!a) FAIL(a.error().message());
         }
@@ -429,6 +454,11 @@ struct Story {
     }
     void begin(Machine& m) const
     {
+        rules_of_all(m);
+        REQUIRE(m.step(0));
+    }
+    void rules_of_all(Machine& m) const
+    {
         REQUIRE(m.declare(read(decls)));
         for (size_t p = 0; p < phases; p++) {
             std::vector<std::string> asks{"sys_fired(_, _, x, y)", "sys_changed(_, _, x, y)"};
@@ -437,7 +467,6 @@ struct Story {
             // The first phase may not ask for the last of them.
             for (const auto& a: asks) (void)m.add(read(".phase " + PHASES[p] + "\na(x, y) :- now(_), " + a + ", x > 1000000.").rules[0], "t.dl");
         }
-        REQUIRE(m.step(0));
     }
     std::string rule()
     {
@@ -470,5 +499,28 @@ inline void same(const std::map<std::string, Lines>& now, const std::map<std::st
         // Told since some rule of its phase asked, though it was refused or taken back.
         if (n.starts_with("sys_unanswered") && l.empty()) continue;
         REQUIRE(now.at(n) == l);
+    }
+}
+
+// Both say the same, and with `sizes` hold as much. `refused`: rules were, of which a record says nothing; what one asked of a phase is told from then on
+// where it was refused.
+inline void same_now(Machine& m, Machine& twin, bool sizes, bool refused)
+{
+    REQUIRE(twin.declared().rels.size() == m.declared().rels.size());
+    const auto is = told(twin, true), want = told(m, true);
+    for (const auto& [n, l]: want) {
+        INFO(n);
+        if (refused && n.starts_with("sys_unanswered") && is.at(n).empty()) continue;
+        REQUIRE(is.at(n) == l);
+    }
+    REQUIRE(twin.numbers(0) == m.numbers(0));
+    for (const uint64_t n: m.numbers(0)) {
+        const auto a = *m.rule(n), b = *twin.rule(n);
+        REQUIRE(std::tie(b.place, b.text, b.phase, b.head, b.reads, b.times) == std::tie(a.place, a.text, a.phase, a.head, a.reads, a.times));
+    }
+    if (sizes) {
+        const auto a = m.circuit().sizes(), b = twin.circuit().sizes();
+        REQUIRE(b.tokens == a.tokens);
+        REQUIRE(b.facts == a.facts);
     }
 }

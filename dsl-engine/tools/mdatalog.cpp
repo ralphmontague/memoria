@@ -20,6 +20,7 @@
 //   mdatalog program.dl [-F facts-dir] --circuit-check seed
 //   mdatalog [program.dl] --steps script | -  [--store file]
 //   mdatalog [program.dl] --mcp  [--store file]
+//   mdatalog program.dl --steps script | -  --typed
 //
 // --steps: a program with events, a state, actions (docs/datalog-events-design.md), step by step. The
 // script's lines (`-`: from the standard input):
@@ -46,6 +47,8 @@
 // --store: the machine is in this file (docs/datalog-state-design.md), made if it is not there, and goes on from where it was: rules, states, timers, what
 // waits. Each line of a script, each call of a model is on the disk before the next. The program is that of a new machine. What is supposed is not kept, nor are
 // limits and the history. A program for a machine that is there is not taken, which is said: its rules are changed by a script or a model.
+//
+// --typed: the program's rules are a type (docs/datalog-memory-design.md), as for many machines, and the machine is one of it: all is as without.
 //
 // --circuit-check: the program on the circuit of rules (docs/datalog-circuit-design.md), its rules
 // and facts in steps, some taken back and given again, against the engine's relations. Prints
@@ -435,11 +438,23 @@ int circuit_check(const std::string& text, const std::string& file, const std::s
 }
 
 // `store`: nothing, or the machine's file.
-int run_steps(const std::string& text, const std::string& file, std::istream& script, const std::string& script_name, const std::string& store)
+int run_steps(const std::string& text, const std::string& file, std::istream& script, const std::string& script_name, const std::string& store,
+              bool of_type)
 {
     std::unique_ptr<machine::StoredMachine> stored;
     std::optional<circuit::Machine> own;
-    if (store.empty()) {
+    const std::string source = std::filesystem::path(file).filename();
+    mdatalog::Typed of;
+    if (of_type) {
+        auto t = mdatalog::typed(text, source);
+        if (!t) {
+            std::cout << "refused: " << t.error().message() << "\n";
+            return 1;
+        }
+        of = std::move(*t);
+        own.emplace(of.type);
+    }
+    else if (store.empty()) {
         own.emplace();
     }
     else {
@@ -463,14 +478,8 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
         std::cout << "refused: " << e.message() << "\n";
         failed = true;
     };
-    const auto change = [&](const std::string& what, const std::string& where, int weight) {
-        auto p = sql::parse_datalog(what, where, &m.declared());
-        if (!p) return refused(p.error());
-        if (weight > 0) {
-            if (auto r = m.declare(*p); !r) return refused(r.error());
-        }
-        std::vector<circuit::Note> said;
-        for (const auto& r: p->rules) {
+    const auto take = [&](std::span<const ee::Rule> rules, const std::string& where, int weight, std::vector<circuit::Note> said) {
+        for (const auto& r: rules) {
             if (weight < 0) {
                 if (auto gone = m.remove(r, where); !gone) refused(gone.error());
                 continue;
@@ -482,6 +491,14 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
         for (const auto& n: said) {
             if (m.holds(n)) std::cout << "note: " << n.text << "\n";       // the rules after may have made it untrue
         }
+    };
+    const auto change = [&](const std::string& what, const std::string& where, int weight) {
+        auto p = sql::parse_datalog(what, where, &m.declared());
+        if (!p) return refused(p.error());
+        if (weight > 0) {
+            if (auto r = m.declare(*p); !r) return refused(r.error());
+        }
+        take(p->rules, where, weight, {});
     };
     const auto say = [](std::vector<std::string> lines) {
         std::ranges::sort(lines);
@@ -633,7 +650,8 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
         }
         return std::pair{time, size_t(end.ptr - l.data())};
     };
-    if (!stored || stored->is_new()) change(text, std::filesystem::path(file).filename(), 1);
+    if (of.type) take(of.facts, source, 1, std::move(of.notes));
+    else if (!stored || stored->is_new()) change(text, source, 1);
     else if (!file.empty()) std::cerr << "mdatalog: " << store << " has its machine, and " << file << " is not taken\n";
     if (failed) return 1;
     for (std::string line; kept() && std::getline(script, line);) {
@@ -733,9 +751,10 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
 int main(int argc, char** argv)
 {
     constexpr auto usage = "usage: mdatalog program.dl [-F facts-dir] [-D output-dir | -D-] [--stats] [--expect dir] [--dbsp-check seed] [--fold rules]\n"
-                           "       mdatalog [program.dl] --steps script | --mcp  [--store file]\n";
+                           "       mdatalog [program.dl] --steps script | --mcp  [--store file]\n"
+                           "       mdatalog program.dl --steps script --typed\n";
     std::string file, facts = ".", out = ".", expect, steps, store;
-    bool stats = false, mcp = false;
+    bool stats = false, mcp = false, typed = false;
     int64_t dbsp_seed = -1, circuit_seed = -1;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
@@ -745,6 +764,7 @@ int main(int argc, char** argv)
         else if (a.rfind("-D", 0) == 0 && a.size() > 2) out = a.substr(2);
         else if (a == "--stats") stats = true;
         else if (a == "--mcp") mcp = true;
+        else if (a == "--typed") typed = true;
         else if (a == "--steps" && i + 1 < argc) steps = argv[++i];
         else if (a == "--store" && i + 1 < argc) store = argv[++i];
         else if (a == "--expect" && i + 1 < argc) expect = argv[++i];
@@ -759,6 +779,10 @@ int main(int argc, char** argv)
     }
     if (!store.empty() && !mcp && steps.empty()) {
         std::cerr << "mdatalog: --store is for a machine: --steps or --mcp\n";
+        return 2;
+    }
+    if (typed && (steps.empty() || file.empty() || !store.empty())) {
+        std::cerr << "mdatalog: --typed is for --steps, with a program and without a store\n";
         return 2;
     }
     if (mcp && file.empty()) return run_mcp("", "", store);
@@ -778,7 +802,7 @@ int main(int argc, char** argv)
     const std::string text = ss.str();
     if (mcp) return run_mcp(text, std::filesystem::path(file).filename(), store);
     if (steps == "-") {
-        return run_steps(text, file, std::cin, "-", store);
+        return run_steps(text, file, std::cin, "-", store, typed);
     }
     if (!steps.empty()) {
         std::ifstream script(steps);
@@ -786,7 +810,7 @@ int main(int argc, char** argv)
             std::cerr << "mdatalog: cannot read " << steps << "\n";
             return 1;
         }
-        return run_steps(text, file, script, std::filesystem::path(steps).filename(), store);
+        return run_steps(text, file, script, std::filesystem::path(steps).filename(), store, typed);
     }
     if (circuit_seed >= 0) {
         return circuit_check(text, file, facts, uint64_t(circuit_seed));

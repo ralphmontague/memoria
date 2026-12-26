@@ -14,11 +14,31 @@
 
 #include "tell.hpp"
 
+#include <memoria/sql/datalog.hpp>
+
 #include <cctype>
 #include <sstream>
 #include <vector>
 
 namespace memoria::mdatalog {
+
+Expected<Typed> typed(const std::string& program, const std::string& file)
+{
+    LOGOS_TRY(auto p, sql::parse_datalog(program, file));
+    auto m = std::make_unique<circuit::Machine>();
+    LOGOS_TRY_VOID(m->declare(p));
+    Typed t;
+    for (auto& r: p.rules) {
+        if (r.body.empty()) {
+            t.facts.push_back(std::move(r));
+            continue;
+        }
+        LOGOS_TRY(auto notes, m->add(std::move(r), file));
+        t.notes.insert(t.notes.end(), std::make_move_iterator(notes.begin()), std::make_move_iterator(notes.end()));
+    }
+    LOGOS_TRY(t.type, circuit::MachineType::make(std::move(m)));
+    return t;
+}
 
 std::string Teller::row(size_t rel, std::span<const circuit::Word> row)
 {

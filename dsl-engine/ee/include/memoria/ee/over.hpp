@@ -496,6 +496,12 @@ public:
         }
         const_iterator operator--(int) requires SORTED { auto was = *this; --*this; return was; }
         friend bool operator==(const const_iterator& a, const const_iterator& b) { return a.own_ == b.own_ && a.below_ == b.below_; }
+        // With what find() gives: nothing is found at the end.
+        friend bool operator==(const const_iterator& a, pointer found)
+        {
+            const bool end = a.own_ == a.of_->own_.end() && (!a.of_->base_ || a.below_ == a.of_->base_->end());
+            return end ? !found : found == &*a;
+        }
 
     private:
         friend class OverKeyed;

@@ -96,7 +96,10 @@ TEST_CASE("a machine takes what its rules and its rows do, and nothing for a ste
     CHECK(after < each + (64 << 10));
 }
 
-TEST_CASE("machines go from thread to thread between steps (N2)", "[machine][memory]")
+namespace {
+
+// Machines in threads, each step in another one, beside such that stay where they are. `typed`: those in the threads are of types, four of each.
+void go_around(bool typed)
 {
     constexpr size_t THREADS = 4, MACHINES = 12, STEPS = 10;
     size_t steps = 0;
@@ -120,9 +123,28 @@ TEST_CASE("machines go from thread to thread between steps (N2)", "[machine][mem
             (void)m.step(r.time);
         };
         std::vector<Pair> all;
+        std::shared_ptr<const circuit::MachineType> type;
         for (size_t i = 0; i < MACHINES; i++) {
-            Story story(seed * 1000 + i);
-            Pair p{story.made(), story.made(), {}};
+            Story story(seed * 1000 + (typed ? i / 4 : i));
+            Pair p;
+            if (typed) {
+                const auto made = [&, texts = story.some(0, true).rules] {
+                    auto m = std::make_unique<Machine>();
+                    story.rules_of_all(*m);
+                    for (const auto& [text, w]: texts) (void)m->add(read(text).rules[0], "t.dl");
+                    return m;
+                };
+                if (i % 4 == 0) {
+                    auto t = circuit::MachineType::make(made());
+                    if (!t) FAIL(t.error().message());
+                    type = std::move(*t);
+                }
+                p = {made(), std::make_unique<Machine>(type), {}};
+                story.dice.rnd.seed(seed * 1000 + i);
+            }
+            else {
+                p = {story.made(), story.made(), {}};
+            }
             int64_t time = 0;
             for (size_t s = 0; s < STEPS; s++) {
                 const Given g = story.some(time, s == 0);
@@ -153,4 +175,43 @@ TEST_CASE("machines go from thread to thread between steps (N2)", "[machine][mem
         }
     }
     CHECK(steps >= MACHINES * STEPS);
+}
+
+}
+
+TEST_CASE("machines go from thread to thread between steps (N2)", "[machine][memory]") { go_around(false); }
+
+TEST_CASE("machines of a type do not meet in their threads (T2)", "[machine][memory][typed][threads]") { go_around(true); }
+
+TEST_CASE("one more machine of a type takes what its rows do, whatever rules there are (T3)", "[machine][memory][typed]")
+{
+    if (live() == 0) SKIP("this malloc tells nothing");
+    const auto each = [](size_t rules) {
+        std::string text = ".decl e(x: number, n: number) event\n.decl s(n: number, y: number) state\n.decl a(x: number, i: number) action\n"
+                           "+s(n, x) :- e(x, n), !s(n, _).\n";
+        for (size_t i = 0; i < rules; i++) text += std::format("a(x, {}) :- e(x, {}), s({}, y), y > {}.\n", i, i / 10, i / 10, i % 3);
+        const auto type = type_of(read(text));
+        const auto made = [&] {
+            auto m = std::make_unique<Machine>(type);
+            for (int64_t t = 1; t < 8; t++) {
+                const Word row[] = {flow::word_of_int(t), flow::word_of_int(t % 5)};
+                REQUIRE(m->change(size_t(m->declared().find_rel("e")), row, 1));
+                REQUIRE(m->step(t));
+            }
+            return m;
+        };
+        (void)made();                   // what the type has for its machines' steps
+        flow::drop_spare();
+        constexpr size_t N = 16;
+        std::vector<std::unique_ptr<Machine>> all;
+        all.reserve(N);
+        const size_t none = live();
+        for (size_t i = 0; i < N; i++) all.push_back(made());
+        flow::drop_spare();
+        return (live() - none) / N;
+    };
+    const size_t few = each(100), many = each(10'000);
+    INFO(few << " bytes a machine with 100 rules in the type, " << many << " with 10,000");
+    CHECK(many < few + few / 10);
+    CHECK(few < 64 << 10);
 }

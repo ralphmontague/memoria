@@ -615,9 +615,9 @@ private:
                 return std::nullopt;
             }
             const auto of = is[size_t(e.args[0]->var)];
-            const auto fields = of ? p_.records.find(*of) : p_.records.end();
+            const auto* const fields = of ? p_.records.find(*of) : nullptr;
             const size_t i = size_t(std::strtoull(e.args[1]->text.c_str(), nullptr, 10));
-            return fields != p_.records.end() && i < fields->second.size() ? type_of(fields->second[i]) : std::nullopt;
+            return fields && i < fields->second.size() ? type_of(fields->second[i]) : std::nullopt;
         };
         // What stands where this type is wanted; `where`: the attribute's name, or the field's.
         const std::function<void(const Expr&, const std::string&, const std::string&)> stands = [&](const Expr& e, const std::string& type, const std::string& where) {

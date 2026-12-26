@@ -15,6 +15,7 @@
 // The memory of machines (docs/datalog-memory-design.md). The rules are those of machine_store_bench.
 //
 //   machine_memory_bench many RULES [MACHINES=64]      as many machines of the same rules in the process: KB a machine
+//   machine_memory_bench typed RULES [MACHINES=64]     the same, machines of one type
 //   machine_memory_bench big RULES [FILE]              one machine: bytes a rule; with a file, in a store too, and opened from it
 //
 // Told are the bytes that malloc has given out and not got back (mallinfo2): a program that was parsed is not among them,
@@ -78,7 +79,7 @@ std::string rule(int i, int names)
 }
 
 // The rules, a thousand of them parsed at a time.
-void load(Machine& m, int rules, int names)
+void add_rules(Machine& m, int rules, int names)
 {
     must(m.declare(must(sql::parse_datalog(std::string(DECLARED) + KEEPS + ".phase two\n", "rules.dl"))));
     for (int from = -1; from < rules;) {
@@ -93,6 +94,11 @@ void load(Machine& m, int rules, int names)
         for (const auto& r: program.rules) must(m.add(r, "rules.dl"));
         if (from >= rules) break;
     }
+}
+
+// Its rows, and the first steps.
+void begin(Machine& m, int names)
+{
     const auto rel = [&](const char* name) { return size_t(m.declared().find_rel(name)); };
     for (int i = 0; i < names; i++) {
         for (int mode = 0; mode < 3; mode++) {
@@ -104,6 +110,12 @@ void load(Machine& m, int rules, int names)
     }
     must(m.step(0));
     must(m.step(0));
+}
+
+void load(Machine& m, int rules, int names)
+{
+    add_rules(m, rules, names);
+    begin(m, names);
 }
 
 void events(Machine& m, int names, int n)
@@ -118,22 +130,33 @@ void events(Machine& m, int names, int n)
     }
 }
 
-void many(int rules, int machines)
+void many(int rules, int machines, bool typed)
 {
-    const int names = std::max(1, rules / 10);
+    // Those of a type have as many rows, whatever its rules are.
+    const int names = typed ? 10 : std::max(1, rules / 10);
+    std::shared_ptr<const circuit::MachineType> type;
+    if (typed) {
+        const double none = live();
+        auto of = std::make_unique<Machine>();
+        add_rules(*of, rules, std::max(names, rules / 10));
+        type = must(circuit::MachineType::make(std::move(of)));
+        fmt::print("the type: {:.1f} KB\n", (live() - none) / 1024);
+    }
+    const auto made = [&] {
+        auto m = typed ? std::make_unique<Machine>(type) : std::make_unique<Machine>();
+        if (!typed) add_rules(*m, rules, names);
+        begin(*m, names);
+        return m;
+    };
     {
         // What a process has once, whatever machines there are.
-        Machine warm;
-        load(warm, rules, names);
-        events(warm, names, 20);
+        const auto warm = made();
+        events(*warm, names, 20);
     }
     malloc_trim(0);
     const double none = live(), pages = resident();
     std::vector<std::unique_ptr<Machine>> all;
-    for (int i = 0; i < machines; i++) {
-        all.push_back(std::make_unique<Machine>());
-        load(*all.back(), rules, names);
-    }
+    for (int i = 0; i < machines; i++) all.push_back(made());
     const double loaded = live();
     for (auto& m: all) events(*m, names, 20);
     const double ran = live(), rss = resident();
@@ -194,14 +217,14 @@ int main(int argc, char** argv)
 {
     const std::string what = argc > 1 ? argv[1] : "";
     const int rules = argc > 2 ? std::atoi(argv[2]) : 0;
-    if (what == "many" && rules > 0) {
-        many(rules, argc > 3 ? std::max(1, std::atoi(argv[3])) : 64);
+    if ((what == "many" || what == "typed") && rules > 0) {
+        many(rules, argc > 3 ? std::max(1, std::atoi(argv[3])) : 64, what == "typed");
     }
     else if (what == "big" && rules > 0) {
         big(rules, argc > 3 ? argv[3] : nullptr);
     }
     else {
-        fmt::print(stderr, "usage: machine_memory_bench many RULES [MACHINES=64] | big RULES [FILE]\n");
+        fmt::print(stderr, "usage: machine_memory_bench many | typed RULES [MACHINES=64] | big RULES [FILE]\n");
         return 1;
     }
     return 0;

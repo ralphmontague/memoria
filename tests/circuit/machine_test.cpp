@@ -754,6 +754,23 @@ TEST_CASE("a machine equals its interpreter (E1-E4)", "[machine]")
         };
         const auto rule = [&](const RandomRule& r) { return read(".phase " + PHASES[r.phase] + "\n" + r.text(false)).rules[0]; };
         auto m = made();
+        // The first rules of every other two are a type's, and the machine is one of it (docs/datalog-memory-design.md, T1).
+        if (seed / 2 % 2) {
+            for (size_t i = 5 + dice(6); i-- > 0;) {
+                const RandomRule r = random_rule(dice, want.phases);
+                const auto a = m->add(rule(r), "t.dl");
+                if (a) {
+                    want.rules.push_back(r);
+                    want.rules.back().number = m->last();
+                    taken++;
+                    later += r.phase > 0;
+                }
+                if (a || std::string(a.error().message()).contains("circle")) want.asks(r);
+            }
+            auto type = circuit::MachineType::make(std::move(m));
+            if (!type) FAIL(type.error().message());
+            m = std::make_unique<Machine>(std::move(*type));
+        }
         const auto id = [&](const std::string& n) { return size_t(m->declared().find_rel(n)); };
         const auto give = [&](const std::string& n, const Row& row, int w) {
             const Word words[] = {flow::word_of_int(row[0]), flow::word_of_int(row[1])};
@@ -1943,4 +1960,201 @@ TEST_CASE("a machine: a step made again, and what makes another future", "[machi
     REQUIRE(m.check(read(".phase act\nsend(id, \"well\") :- -open(id, _).").rules[0], "t.dl"));
     CHECK(message(m.forward()) == "done");
     CHECK(b.actions() == Lines{"send: 1 closed", "send: 1 sorry"});
+}
+
+TEST_CASE("machines of a type are as those that stand alone (T1)", "[machine][typed]")
+{
+    size_t steps = 0, backs = 0, supposed = 0, stopped = 0, whys = 0, theirs = 0, gone = 0, declared = 0;
+    for (const uint64_t seed: seeds(300)) {
+        INFO("seed " << seed);
+        Story story(seed);
+        Dice& dice = story.dice;
+        std::string log = story.decls;
+        // What was done, for another machine of the type to do in the end.
+        std::vector<std::function<void(Machine&)>> done;
+        size_t refused = 0;
+        Machine alone;
+        auto of = std::make_unique<Machine>();
+        story.rules_of_all(alone);
+        story.rules_of_all(*of);
+        Given first = story.some(0, true);
+        for (size_t i = 0; i < first.rules.size(); i++) {
+            const auto rule = read(first.rules[i].first).rules[0];
+            const bool in_type = i < 5;
+            log += (in_type ? "  type " : "  + ") + first.rules[i].first + "\n";
+            const bool a = bool(alone.add(rule, "t.dl"));
+            if (in_type) REQUIRE(bool(of->add(rule, "t.dl")) == a);
+            refused += !a;
+            theirs += in_type && a;
+        }
+        const auto type = [&] {
+            auto t = circuit::MachineType::make(std::move(of));
+            if (!t) FAIL(t.error().message());
+            return *t;
+        }();
+        Machine m(type), other(type);
+        const auto both = [&](std::function<void(Machine&)> fn) {
+            INFO(log);
+            fn(alone);
+            fn(m);
+            done.push_back(std::move(fn));
+        };
+        // Both answer the same, an error too.
+        const auto say = [&](const std::function<Expected<void>(Machine&)>& fn) {
+            INFO(log);
+            const auto a = fn(alone), b = fn(m);
+            REQUIRE((a ? "done" : std::string(a.error().message())) == (b ? "done" : std::string(b.error().message())));
+            done.push_back([fn](Machine& to) { (void)fn(to); });
+            return bool(a);
+        };
+        const auto its_own = [first](Machine& to) {
+            to.set_history(1000);
+            for (size_t i = 5; i < first.rules.size(); i++) (void)to.add(read(first.rules[i].first).rules[0], "t.dl");
+            Given facts = first;
+            facts.rules.clear();
+            give(to, facts);
+        };
+        alone.set_history(1000);
+        its_own(m);
+        give(alone, Given{0, {}, first.facts});
+        // Before the first step all that was given is taken back, and of the type's nothing is.
+        {
+            Machine fresh(type), back(type);
+            its_own(back);
+            REQUIRE(back.take_back());
+            same_now(fresh, back, false, true);
+        }
+        say([](Machine& to) { return to.step(0); });
+        size_t marks = 0;
+        int relations = 0;
+        for (int move = 0; move < 30; move++) {
+            const size_t what = dice(12);
+            if (what < 6) {
+                const Given g = story.some(m.time().value_or(0), false);
+                for (const auto& [r, w]: g.rules) log += (w > 0 ? "  + " : "  - ") + r + "\n";
+                for (const auto& [r, row, w]: g.facts) log += std::format("  {}{}({}, {})\n", w > 0 ? "+" : "-", r, row[0], row[1]);
+                both([g, &refused](Machine& to) { refused += give(to, g); });
+                if (dice(6)) {
+                    log += std::format("step {}\n", g.time);
+                    steps += say([at = g.time](Machine& to) { return to.step(at); });
+                }
+            }
+            else if (what < 7) {
+                if (!m.time()) continue;                    // before the first step it is of all rules, and the type's are not the machine's to take back
+                log += "take_back\n";
+                say([](Machine& to) { return to.take_back(); });
+            }
+            else if (what < 8) {
+                for (size_t n = 1 + dice(3); n-- > 0;) {
+                    log += "back\n";
+                    backs += say([](Machine& to) { return to.back(); });
+                }
+                if (dice(3) == 0) {
+                    log += "forward\n";
+                    say([](Machine& to) { return to.forward(); });
+                }
+            }
+            else if (what < 9) {
+                const size_t k = marks ? dice(3) : 0;
+                log += k == 0 ? "suppose\n" : k == 1 ? "drop\n" : "keep\n";
+                say([k](Machine& to) { return k == 0 ? to.suppose() : k == 1 ? to.drop() : to.keep(); });
+                k == 0 ? marks++ : marks--;
+                supposed += k == 0;
+            }
+            else if (what < 10 && relations < 4) {
+                const std::string n = std::format("n{}", relations++);
+                const std::string text = std::format(".decl {0}(x: number, y: number) {1}\n.phase one\n{0}(x, y) :- i(x, y), !{2}(y, x).\n", n,
+                                                     dice(2) ? "demand" : "", dice(2) ? "i" : "s");
+                log += text;
+                say([text](Machine& to) -> Expected<void> {
+                    const auto p = read(text);
+                    LOGOS_TRY_VOID(to.declare(p));
+                    LOGOS_TRY_VOID(to.add(p.rules[0], "n.dl"));
+                    return {};
+                });
+                declared++;
+            }
+            else if (what < 11 && !marks && m.time()) {
+                const size_t work = dice(size_t{1} << dice(11));
+                const int64_t at = m.time().value_or(0) + 1;
+                log += std::format("step {} within {}\n", at, work);
+                both([work, at, &stopped](Machine& to) {
+                    to.set_limits({.levels = {}, .work = work});
+                    const auto st = to.step(at);
+                    to.set_limits({});
+                    stopped += !st;
+                    REQUIRE((st ? to.back() : Expected<void>{}));
+                    REQUIRE(to.take_back());
+                });
+            }
+            else {
+                const auto ns = m.numbers(0);
+                if (ns.empty()) continue;
+                const uint64_t n = ns[dice(ns.size())];
+                log += std::format("  - {}\n", n);
+                gone += say([n](Machine& to) { return to.remove(n); });
+            }
+            INFO(log);
+            same_now(alone, m, !story.demand && !refused, refused);
+            const auto texts = [](const Machine& of) {
+                std::vector<std::string> out;
+                for (const auto& n: of.notes()) out.push_back(n.text);
+                std::ranges::sort(out);
+                return out;
+            };
+            REQUIRE(texts(m) == texts(alone));
+        }
+        while (marks-- > 0) say([](Machine& to) { return to.drop(); });
+        REQUIRE(say([at = m.time().value_or(0)](Machine& to) { return to.step(at); }));
+        INFO(log);
+        same_now(alone, m, !story.demand && !refused, refused);
+        for (const std::string rel: {"d0", "d", "g", "h", "s", "a"}) {
+            const int id = m.declared().find_rel(rel);
+            if (id < 0 || m.declared().rels[size_t(id)].demand) continue;
+            std::vector<std::vector<Word>> rows;
+            m.rows(size_t(id), [&](auto row) { rows.emplace_back(row.begin(), row.end()); });
+            for (const auto& row: rows) {
+                const auto e = m.why(size_t(id), row);
+                if (!e) FAIL(e.error().message());
+                if (std::ranges::none_of(e->nodes, [](const auto& n) { return n.kind == circuit::Reason::aggregate; })) whys += explained(m, size_t(id), row);
+            }
+        }
+        // The type is what it was: another machine that does the same is the same.
+        its_own(other);
+        for (const auto& fn: done) fn(other);
+        same_now(alone, other, !story.demand && !refused, refused);
+    }
+    INFO(steps << " steps, " << backs << " back, " << supposed << " supposed, " << stopped << " limited, " << whys << " whys, " << theirs << " rules of types, " << gone
+               << " removed, " << declared << " declared");
+    CHECK(steps > 2000);
+    CHECK(backs > 300);
+    CHECK(supposed > 300);
+    CHECK(stopped > 200);
+    CHECK(whys > 100);
+    CHECK(theirs > 1000);
+    CHECK(gone > 300);
+    CHECK(declared > 300);
+}
+
+TEST_CASE("a type of machines: what is refused", "[machine][typed]")
+{
+    const auto p = read(".decl e(x: number) event\n.decl s(x: number) state\n.decl d(x: number)\n+s(x) :- e(x).\nd(x) :- s(x), x > 1.\n");
+    const auto refused = [&](const std::function<void(Machine&)>& does) {
+        auto m = std::make_unique<Machine>();
+        REQUIRE(m->declare(p));
+        for (const auto& r: p.rules) REQUIRE(m->add(r, "t.dl"));
+        does(*m);
+        const auto t = circuit::MachineType::make(std::move(m));
+        return t ? "taken" : std::string(t.error().message());
+    };
+    const auto fact = [](Machine& m) { REQUIRE(m.add(read(".decl e(x: number) event\ne(1).").rules[0], "t.dl")); };
+    CHECK(refused([](Machine&) {}) == "taken");
+    CHECK(refused([](Machine& m) { REQUIRE(m.step(0)); }) == "a type is made of a machine that has made no step");
+    CHECK(refused(fact) == "a type has rules, and no rows from outside: they are for its machines");
+    CHECK(refused([](Machine& m) { REQUIRE(m.suppose()); }) == "a type is made of a machine that has made no step");
+    const auto type = type_of(p);
+    auto of = std::make_unique<Machine>(type);
+    const auto twice = circuit::MachineType::make(std::move(of));
+    REQUIRE_FALSE(twice);
+    CHECK(twice.error().message() == "a type is made of a machine that is of none itself");
 }

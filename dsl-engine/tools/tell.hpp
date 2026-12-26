@@ -19,6 +19,7 @@
 #include <memoria/circuit/machine.hpp>
 
 #include <cstdio>
+#include <memory>
 #include <span>
 #include <string>
 #include <vector>
@@ -40,16 +41,16 @@ std::string circuit_text(Circuit& c, const ee::Program& p, const std::string& ty
     std::string s;
     const auto put = [&](const std::string& t, ee::Kind k, circuit::Word x, bool quoted) {
         const int64_t n = flow::int_of_word(x);
-        const auto a = p.adts.find(t);
-        const auto r = a == p.adts.end() ? p.records.find(t) : p.records.end();
-        if (a != p.adts.end() && p.is_enum(t)) {
+        const auto* const a = p.adts.find(t);
+        const auto* const r = a ? nullptr : p.records.find(t);
+        if (a && p.is_enum(t)) {
             s += n >= 0 && size_t(n) < a->second.size() ? "$" + a->second[size_t(n)] : std::string("?");
         }
-        else if (a != p.adts.end()) {
+        else if (a) {
             const auto tag = c.records().field(x, 0);
             const int64_t branch = tag ? flow::int_of_word(tag->word) : -1;
-            const auto fields = branch >= 0 && size_t(branch) < a->second.size() ? p.records.find("$" + a->second[size_t(branch)]) : p.records.end();
-            if (fields == p.records.end()) {
+            const auto* const fields = branch >= 0 && size_t(branch) < a->second.size() ? p.records.find("$" + a->second[size_t(branch)]) : nullptr;
+            if (!fields) {
                 s += "?";
                 return;
             }
@@ -62,13 +63,13 @@ std::string circuit_text(Circuit& c, const ee::Program& p, const std::string& ty
             s += "(";
             open.push_back({&fields->second, x, 1, 1, ')'});
         }
-        else if (r != p.records.end() && n == 0) {
+        else if (r && n == 0) {
             s += "nil";
         }
-        else if (r != p.records.end() && s.size() > most) {
+        else if (r && s.size() > most) {
             s += "...";
         }
-        else if (r != p.records.end()) {
+        else if (r) {
             s += "[";
             open.push_back({&r->second, x, 0, 0, ']'});
         }
@@ -110,6 +111,14 @@ std::string circuit_text(Circuit& c, const ee::Program& p, const std::string& ty
     }
     return s;
 }
+
+// A program for many machines (docs/datalog-memory-design.md, 4): its rules are a type, and its facts are for each machine of it.
+struct Typed {
+    std::shared_ptr<const circuit::MachineType> type;
+    std::vector<ee::Rule> facts;
+    std::vector<circuit::Note> notes;           // about the rules; some may be untrue once there are the facts
+};
+Expected<Typed> typed(const std::string& program, const std::string& file);
 
 class Teller {
 public:

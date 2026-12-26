@@ -19,6 +19,7 @@
 // A front end (Datalog, SQL) produces it with names; analyse() resolves the
 // names, types the expressions and orders the strata.
 
+#include <memoria/ee/over.hpp>
 #include <memoria/ee/values.hpp>
 
 #include <map>
@@ -137,7 +138,7 @@ struct Rule {
 
 struct Program {
     std::string file;
-    std::vector<RelDecl> rels;
+    OverVector<RelDecl> rels;
     std::vector<Rule> rules;   // a fact is a rule without a body
     std::vector<std::string> phases;   // in their order; none: one without a name
     Loc phased;                        // where the last of them is named first
@@ -150,22 +151,34 @@ struct Program {
     std::vector<Budget> budgets;
     // The record types (V7.2): their fields, each a number (a record's reference,
     // 0 nil) when it is a record itself.
-    std::map<std::string, std::vector<Attr>, std::less<>> records;
+    OverMap<std::string, std::vector<Attr>, std::less<>> records;
     // The ADTs (V7.3): their branches' names, a branch's tag its index (in the
     // names' order, as Soufflé's). A branch `B` is the record type `$B`: its tag,
     // then its fields; an ADT of branches without fields (an enumeration) is its
     // tag itself.
-    std::map<std::string, std::vector<std::string>, std::less<>> adts;
+    OverMap<std::string, std::vector<std::string>, std::less<>> adts;
     // Other names of types (`.type Id = number`): what an attribute of one is.
-    std::map<std::string, Attr, std::less<>> types;
+    OverMap<std::string, Attr, std::less<>> types;
     bool is_enum(std::string_view adt) const noexcept {
-        auto it = adts.find(adt);
-        if (it == adts.end()) return false;
-        for (const auto& b: it->second) {
-            auto r = records.find("$" + b);
-            if (r != records.end() && r->second.size() > 1) return false;
+        const auto* const is = adts.get(adt);
+        if (!is) return false;
+        for (const auto& b: *is) {
+            const auto* const fields = records.get("$" + b);
+            if (fields && fields->size() > 1) return false;
         }
         return true;
+    }
+
+    // One that declares what `base` does, which outlives it, and may declare more. Rules, phases and budgets are not of it.
+    static Program on(const Program& base) {
+        Program p;
+        p.file = base.file;
+        p.rels = OverVector<RelDecl>::on(base.rels);
+        p.records = decltype(p.records)::on(base.records);
+        p.adts = decltype(p.adts)::on(base.adts);
+        p.types = decltype(p.types)::on(base.types);
+        p.by_name = decltype(p.by_name)::on(base.by_name);
+        return p;
     }
 
     // One more declaration, found by its name without a look at the others while all are added so.
@@ -173,12 +186,12 @@ struct Program {
         by_name.emplace(d.name, int(rels.size()));
         rels.push_back(std::move(d));
     }
-    std::map<std::string, int, std::less<>> by_name;
+    OverMap<std::string, int, std::less<>> by_name;
 
     int find_rel(std::string_view name) const noexcept {
         if (by_name.size() == rels.size()) {
-            auto it = by_name.find(name);
-            return it == by_name.end() ? -1 : it->second;
+            const int* const at = by_name.get(name);
+            return at ? *at : -1;
         }
         for (size_t i = 0; i < rels.size(); i++) {
             if (rels[i].name == name) {

@@ -24,6 +24,9 @@ target_compile_definitions(memoria_circuit_tests PRIVATE MEMORIA_DATALOG_CORPUS=
 target_link_libraries(memoria_circuit_tests PRIVATE MemoriaMachine MemoriaSql Catch2::Catch2WithMain)
 include(Catch)
 catch_discover_tests(memoria_circuit_tests TEST_PREFIX "circuit." PROPERTIES LABELS "circuit")
+# The machines of these tests are of types, one with the rules of each (docs/datalog-memory-design.md, T1).
+add_test(NAME circuit.machines_typed COMMAND memoria_circuit_tests "[machine]~[state]~[memory]~[typed]")
+set_tests_properties(circuit.machines_typed PROPERTIES LABELS circuit TIMEOUT 300 ENVIRONMENT MEMORIA_TEST_TYPED=1)
 
 # Soufflé's corpus on the circuit: corpus.txt says which programs it takes.
 find_program(CIRCUIT_PYTHON python3)
@@ -41,7 +44,11 @@ foreach(script ${CIRCUIT_SCRIPTS})
   add_test(NAME circuit.steps.${name}
            COMMAND ${CMAKE_COMMAND} -DMDATALOG=$<TARGET_FILE:mdatalog> -DNAME=${CMAKE_CURRENT_SOURCE_DIR}/steps/${name}
                    -P ${CMAKE_CURRENT_SOURCE_DIR}/steps/run.cmake)
-  set_tests_properties(circuit.steps.${name} PROPERTIES LABELS circuit TIMEOUT 60)
+  # The same on a machine of a type (docs/datalog-memory-design.md, T1).
+  add_test(NAME circuit.typed.${name}
+           COMMAND ${CMAKE_COMMAND} -DMDATALOG=$<TARGET_FILE:mdatalog> -DNAME=${CMAKE_CURRENT_SOURCE_DIR}/steps/${name} -DARGS=--typed
+                   -P ${CMAKE_CURRENT_SOURCE_DIR}/steps/run.cmake)
+  set_tests_properties(circuit.steps.${name} circuit.typed.${name} PROPERTIES LABELS circuit TIMEOUT 60)
   if(CIRCUIT_PYTHON)
     add_test(NAME circuit.reopened.${name}
              COMMAND ${CIRCUIT_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/reopened.py --mdatalog $<TARGET_FILE:mdatalog> ${CMAKE_CURRENT_SOURCE_DIR}/steps/${name})
