@@ -181,7 +181,7 @@ An image of a machine of a type ([datalog-state-design.md](datalog-state-design.
 | Step | What |
 |---|---|
 | S2a, built | `memoria/ee/over.hpp`; an `Arrangement`, `Symbols` and `Records` that stand on others; T4 |
-| S2b | `Circuit`: what a relation is and what it has, nodes in crews; nothing else changes. Probes before and after |
+| S2b, built | `Circuit`: what a relation is and what it has, nodes in crews; nothing else changes. Probes before and after |
 | S2c | `Circuit` on a circuit: `freeze`, the first step; T1 for circuits |
 | S2d | `Program`, `Machine`, `MachineType`; T1 to T3, `machine_memory_bench typed` |
 | S2e | the image, `mdatalog --type`; T1 for an open |

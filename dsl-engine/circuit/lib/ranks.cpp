@@ -21,13 +21,24 @@
 
 namespace memoria::circuit {
 
+Ranks Ranks::on(const Ranks& base)
+{
+    Ranks r;
+    r.rank_ = decltype(rank_)::on(base.rank_);
+    r.at_ = decltype(at_)::on(base.at_);
+    r.reads_ = decltype(reads_)::on(base.reads_);
+    r.read_by_ = decltype(read_by_)::on(base.read_by_);
+    return r;
+}
+
 size_t Ranks::add()
 {
     const size_t id = rank_.size();
-    if (!at_.empty() && at_.rbegin()->first + STEP >= SPACE) {
-        make_room(at_.rbegin()->first, 1);
+    const auto last = [&] { return std::prev(at_.end())->first; };
+    if (!at_.empty() && last() + STEP >= SPACE) {
+        make_room(last(), 1);
     }
-    rank_.push_back(at_.empty() ? SPACE / 2 : at_.rbegin()->first + std::min(STEP, (SPACE - at_.rbegin()->first) / 2));
+    rank_.push_back(at_.empty() ? SPACE / 2 : last() + std::min(STEP, (SPACE - last()) / 2));
     at_.emplace(rank_.back(), id);
     reads_.emplace_back();
     read_by_.emplace_back();
@@ -36,8 +47,8 @@ size_t Ranks::add()
 
 void Ranks::use(size_t head, size_t read)
 {
-    const bool fresh = ++reads_[head][read] == 1;
-    ++read_by_[read][head];
+    const bool fresh = ++reads_.change(head)[read] == 1;
+    ++read_by_.change(read)[head];
     if (fresh && !circle_ && rank_[read] >= rank_[head]) {
         place(head, read);
     }
@@ -45,10 +56,12 @@ void Ranks::use(size_t head, size_t read)
 
 void Ranks::unuse(size_t head, size_t read)
 {
-    for (const auto& [uses, key]: {std::pair{&reads_[head], read}, std::pair{&read_by_[read], head}}) {
-        const auto it = uses->find(key);
-        if (it != uses->end() && --it->second == 0) {
-            uses->erase(it);
+    if (!reads_[head].contains(read)) {
+        return;
+    }
+    for (const auto& [uses, key]: {std::pair{&reads_.change(head), read}, std::pair{&read_by_.change(read), head}}) {
+        if (--uses->change(key) == 0) {
+            uses->erase(key);
         }
     }
 }
@@ -94,11 +107,11 @@ void Ranks::place(size_t head, size_t read)
         return;
     }
     struct Side {
-        const std::vector<std::map<size_t, uint64_t>>& next;
+        const ee::OverVector<Uses>& next;
         std::unordered_map<size_t, size_t> by{};                    // by which it was found
         std::vector<size_t> found{};
         size_t i{};
-        std::map<size_t, uint64_t>::const_iterator at{};
+        Uses::const_iterator at{};
 
         void start(size_t r)
         {
@@ -157,7 +170,7 @@ void Ranks::place(size_t head, size_t read)
 void Ranks::set(size_t relation, size_t rank)
 {
     moved_.emplace_back(relation, rank_[relation]);
-    rank_[relation] = rank;
+    rank_.change(relation) = rank;
     at_.emplace(rank, relation);
 }
 
@@ -170,7 +183,7 @@ void Ranks::move(std::vector<size_t> what, size_t to, bool above)
     }
     for (;;) {
         // The room between it and its neighbour; at either end as much as is asked.
-        auto it = at_.find(rank_[to]);
+        auto it = at_.lower_bound(rank_[to]);
         size_t from, step;
         if (above) {
             from = rank_[to];
@@ -212,7 +225,9 @@ void Ranks::make_room(size_t at, size_t n)
         for (auto i = from; i != to; ++i) {
             all.push_back(i->second);
         }
-        at_.erase(from, to);
+        for (const size_t r: all) {
+            at_.erase(rank_[r]);
+        }
         for (size_t i = 0; i < all.size(); i++) {
             set(all[i], base + width / (count + 1) * (i + 1));
         }

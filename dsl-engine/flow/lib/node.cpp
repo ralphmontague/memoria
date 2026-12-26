@@ -23,9 +23,6 @@ namespace memoria::flow {
 
 namespace {
 
-// More columns than any rule or view has; a description beyond it is damaged.
-constexpr size_t MAX_COLUMNS = 1 << 16;
-
 Expected<logos::idl::Seq<int64_t>> seq_of(lw::WritCtr& doc, const auto& from, auto&& fn)
 {
     LOGOS_TRY(auto s, logos::idl::Seq<int64_t>::make(doc, from.size()));

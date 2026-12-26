@@ -176,6 +176,13 @@ public:
     std::function<Expected<void>(size_t rows)> poll;
     uint64_t polled{};
 
+    // The nodes that do for any rows, by their columns.
+    struct Common {
+        std::vector<NodePtr> sorts, distincts;
+    };
+    Common own;
+    Common* lent{};             // in place of its own, while there are some
+
     void begin() noexcept { rows = polled = 0; }
 
     // Rows that were put out: whether to go on.
@@ -201,10 +208,7 @@ public:
             LOGOS_TRY_VOID(count(1));       // one row is in order
             return in;
         }
-        if (sorts_.size() <= in.columns()) {
-            sorts_.resize(in.columns() + 1);
-        }
-        NodePtr& n = sorts_[in.columns()];
+        NodePtr& n = at(common().sorts, in.columns());
         if (!n) {
             LOGOS_TRY_VOID(describe(n, flow::describe_sort(in.columns())));
         }
@@ -233,10 +237,7 @@ public:
     Expected<Rows> distinct(const Rows& change, const flow::Arrangement& counts)
     {
         const size_t columns = change.columns();
-        if (distincts_.size() <= columns) {
-            distincts_.resize(columns + 1);
-        }
-        NodePtr& n = distincts_[columns];
+        NodePtr& n = at(common().distincts, columns);
         if (!n) {
             LOGOS_TRY_VOID(describe(n, flow::describe_distinct(columns)));
         }
@@ -278,8 +279,17 @@ public:
         return {};
     }
 
+    // By a number, made empty if it was not there.
+    static NodePtr& at(std::vector<NodePtr>& nodes, size_t i)
+    {
+        if (nodes.size() <= i) [[unlikely]] {
+            nodes.resize(i + 1);
+        }
+        return nodes[i];
+    }
+
 private:
-    std::vector<NodePtr> sorts_, distincts_;     // by their columns
+    Common& common() noexcept { return lent ? *lent : own; }
 
     static Expected<void> push(flow::Node& n, size_t port, const Rows& in)
     {

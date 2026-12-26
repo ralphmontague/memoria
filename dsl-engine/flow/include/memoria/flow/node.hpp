@@ -28,6 +28,9 @@
 
 namespace memoria::flow {
 
+// More columns than any rule or view has; a description beyond it is damaged.
+inline constexpr size_t MAX_COLUMNS = size_t{1} << 16;
+
 // A `Select`'s operations, on words. Comparisons are of words, so they serve every type;
 // i*: integers, wrapping; f*: floats. A comparison gives 1 or 0.
 enum class Op: uint8_t {

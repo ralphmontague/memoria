@@ -22,6 +22,7 @@
 
 #include <memoria/circuit/outside.hpp>
 #include <memoria/circuit/records.hpp>
+#include <memoria/ee/over.hpp>
 #include <memoria/ee/values.hpp>
 #include <memoria/flow/symbols.hpp>
 
@@ -58,12 +59,16 @@ struct Call {
     uint32_t outside{};      // which
 };
 
+// The patterns of `match` that were compiled; one that is none has nothing.
+using Regexes = std::map<std::string, std::optional<std::regex>, std::less<>>;
+
 // What the functions read, and make new ones in.
 struct World {
     flow::Symbols symbols;
     Records records;
-    std::map<std::string, std::optional<std::regex>, std::less<>> regexes;
-    std::vector<OutsideFunction> outside;
+    ee::OverVector<OutsideFunction> outside;
+    Regexes regexes{};
+    Regexes* lent{};            // in place of its own, while there are some
 
     const std::regex* regex(std::string_view pattern);
 };

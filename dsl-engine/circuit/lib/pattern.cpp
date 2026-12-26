@@ -128,7 +128,7 @@ Unexpected unsupported(ee::Loc at, std::string_view what)
 
 class Planner {
 public:
-    Planner(const Rule& rule, flow::Symbols& symbols, std::span<const size_t> relations):
+    Planner(const Rule& rule, flow::Symbols& symbols, const Relations& relations):
         rule_(rule), symbols_(symbols), relations_(relations), place_(size_t(rule.vars))
     {}
 
@@ -197,7 +197,7 @@ public:
 private:
     const Rule& rule_;
     flow::Symbols& symbols_;
-    std::span<const size_t> relations_;
+    const Relations& relations_;
     struct Part {
         Literal literal;
         ee::ExprPtr aggregate;                     // in place of a literal: its values, a
@@ -847,7 +847,7 @@ Expected<void> Planner::aggregate(const Part& part)
 
 }
 
-Expected<std::vector<PlanStep>> plan(const Rule& rule, flow::Symbols& symbols, std::span<const size_t> relations)
+Expected<std::vector<PlanStep>> plan(const Rule& rule, flow::Symbols& symbols, const Relations& relations)
 {
     return Planner(rule, symbols, relations).run();
 }

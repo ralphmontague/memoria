@@ -20,6 +20,7 @@
 #include "functions.hpp"
 
 #include <memoria/ee/ir.hpp>
+#include <memoria/ee/over.hpp>
 #include <memoria/flow/node.hpp>
 #include <memoria/flow/symbols.hpp>
 
@@ -107,10 +108,11 @@ struct PlanStep {
 // The rule's steps, the head's last. `file`: the text's name in errors.
 // `relations`: the circuit's relations by the ids that rules have. A relation of the circuit's own
 // has in a rule the id `own_id`.
-Expected<std::vector<PlanStep>> plan(const ee::Rule& rule, flow::Symbols& symbols, std::span<const size_t> relations);
+using Relations = ee::OverVector<size_t>;
+Expected<std::vector<PlanStep>> plan(const ee::Rule& rule, flow::Symbols& symbols, const Relations& relations);
 
 constexpr int own_id(size_t relation) noexcept { return -2 - int(relation); }
-constexpr size_t relation_by(int id, std::span<const size_t> relations) noexcept
+inline size_t relation_by(int id, const Relations& relations) noexcept
 {
     return id >= 0 ? relations[size_t(id)] : size_t(-2 - ptrdiff_t(id));
 }

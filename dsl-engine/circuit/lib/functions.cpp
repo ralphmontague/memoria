@@ -68,10 +68,11 @@ std::string_view name_of(Fn fn) noexcept
 
 const std::regex* World::regex(std::string_view pattern)
 {
-    auto it = regexes.find(pattern);
-    if (it == regexes.end()) {
-        if (regexes.size() == 4096) {
-            regexes.clear();            // patterns made by rules: no more than so many are kept
+    Regexes& all = lent ? *lent : regexes;
+    auto it = all.find(pattern);
+    if (it == all.end()) {
+        if (all.size() == 4096) {
+            all.clear();                // patterns made by rules: no more than so many are kept
         }
         std::optional<std::regex> re;
         try {
@@ -79,7 +80,7 @@ const std::regex* World::regex(std::string_view pattern)
         }
         catch (const std::regex_error&) {
         }
-        it = regexes.emplace(std::string(pattern), std::move(re)).first;
+        it = all.emplace(std::string(pattern), std::move(re)).first;
     }
     return it->second ? &*it->second : nullptr;
 }

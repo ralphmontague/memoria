@@ -18,9 +18,10 @@
 // above those of the relations its rules read. A new use against it is searched from both its ends
 // at once, and the end whose search is done first goes to the other's side.
 
+#include <memoria/ee/over.hpp>
+
 #include <cstddef>
 #include <cstdint>
-#include <map>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -30,6 +31,12 @@ namespace memoria::circuit {
 class Ranks {
 public:
     static constexpr size_t SPACE = size_t{1} << 43;                // ranks are below it, with room between them
+
+    using Uses = ee::OverMap<size_t, uint64_t>;                     // relations, and how many times
+
+    Ranks() = default;
+    // Those of `base`, which it does not change (docs/datalog-memory-design.md, 5).
+    static Ranks on(const Ranks& base);
 
     // A relation more, its rank above all.
     size_t add();
@@ -46,8 +53,8 @@ public:
     void forget_circle() noexcept { circle_.reset(); }
     // All that lie on circles with it, itself among them, whatever the ranks say. In order.
     std::vector<size_t> on_circles_with(size_t relation) const;
-    const std::map<size_t, uint64_t>& reads(size_t relation) const noexcept { return reads_[relation]; }
-    const std::map<size_t, uint64_t>& read_by(size_t relation) const noexcept { return read_by_[relation]; }
+    const Uses& reads(size_t relation) const noexcept { return reads_[relation]; }
+    const Uses& read_by(size_t relation) const noexcept { return read_by_[relation]; }
 
     // The relations whose ranks changed since the last call, with the ranks they had before.
     std::vector<std::pair<size_t, size_t>> moved() { return std::exchange(moved_, {}); }
@@ -57,9 +64,9 @@ public:
 private:
     static constexpr size_t STEP = size_t{1} << 16;
 
-    std::vector<size_t> rank_;
-    std::map<size_t, size_t> at_;                                   // by rank
-    std::vector<std::map<size_t, uint64_t>> reads_, read_by_;       // and how many times
+    ee::OverVector<size_t> rank_;
+    ee::OverMap<size_t, size_t> at_;                                // by rank
+    ee::OverVector<Uses> reads_, read_by_;
     std::vector<std::pair<size_t, size_t>> moved_;
     std::optional<std::vector<size_t>> circle_;
     uint64_t looked_at_{};

@@ -343,9 +343,19 @@ public:
         return own_.emplace(below->first, laid_on(below->second)).first->second;
     }
     // One that is there or is made now, empty.
-    auto& operator[](const key_type& key) requires MAP
+    auto& operator[](const key_type& key) requires MAP { return lay(key).first.second; }
+    // The same as an element, to be changed, and whether it was made now: one lookup, if nothing is below.
+    std::pair<value_type&, bool> lay(const key_type& key) requires MAP
     {
-        return find(key) ? change(key) : add(key, typename C::mapped_type{});
+        const auto [it, fresh] = own_.try_emplace(key);
+        if (fresh && base_ && !(gone_ && gone_->contains(key))) {
+            if (const auto below = base_->find(key); below != base_->end()) {
+                it->second = laid_on(below->second);
+                hidden_++;
+                return {*it, false};
+            }
+        }
+        return {*it, fresh};
     }
 
     // Whether there was none.
