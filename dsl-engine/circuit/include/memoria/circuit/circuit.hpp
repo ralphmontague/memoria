@@ -113,6 +113,7 @@ public:
     // The relation's rows, in no order.
     void rows(size_t relation, const std::function<void(std::span<const Word>)>& fn) const;
     size_t size(size_t relation) const;
+    bool contains(size_t relation, std::span<const Word> row) const;
 
     const StepStats& stats() const noexcept;
     TableSizes sizes() const;

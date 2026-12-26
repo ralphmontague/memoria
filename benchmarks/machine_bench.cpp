@@ -1,0 +1,146 @@
+// Copyright 2026 Ralph Montague
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// What a step of a machine costs among N rules (docs/datalog-events-design.md, E7). A rule is
+//
+//   act(x, <i>) :- seen(x, <n>, v), v > <limit>, on(<n>, <mode>).      an event, a state
+//
+// and about MEETS of them name one n, whatever N is; half of them are true of an event. Two rules
+// more keep what was seen last, a state that each event changes:
+//
+//   -last(n, y), +last(n, v) :- seen(_, n, v), last(n, y).
+//
+//   machine_bench RULES [PHASES=1|2] [MEETS=10] [STEPS=2000]
+//
+// With two phases the rules for actions are in the second and read `last` too.
+
+#include <memoria/circuit/machine.hpp>
+#include <memoria/sql/datalog.hpp>
+
+#include <fmt/format.h>
+
+#include <linux/perf_event.h>
+#include <sys/ioctl.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <vector>
+
+using namespace memoria;
+using circuit::Word;
+
+namespace {
+
+// The thread's own instructions in user space.
+struct Counter {
+    int fd{-1};
+    Counter()
+    {
+        perf_event_attr a{};
+        a.type = PERF_TYPE_HARDWARE;
+        a.size = sizeof(a);
+        a.config = PERF_COUNT_HW_INSTRUCTIONS;
+        a.exclude_kernel = 1;
+        a.exclude_hv = 1;
+        fd = int(syscall(SYS_perf_event_open, &a, 0, -1, -1, 0));
+    }
+    uint64_t now() const
+    {
+        uint64_t v = 0;
+        return fd >= 0 && read(fd, &v, sizeof(v)) == sizeof(v) ? v : 0;
+    }
+};
+
+template<class T>
+T must(Expected<T> v)
+{
+    if (!v) {
+        fmt::print(stderr, "{}\n", to_string(v.error()));
+        std::exit(1);
+    }
+    if constexpr (!std::is_void_v<T>) return std::move(*v);
+}
+
+uint64_t median(std::vector<uint64_t> v)
+{
+    std::ranges::sort(v);
+    return v[v.size() / 2];
+}
+
+}
+
+int main(int argc, char** argv)
+{
+    const int n = argc > 1 ? std::atoi(argv[1]) : 0;
+    const int phases = argc > 2 ? std::atoi(argv[2]) : 1;
+    const int meets = argc > 3 ? std::atoi(argv[3]) : 10;
+    const int steps = argc > 4 ? std::atoi(argv[4]) : 2000;
+    if (n < 1 || phases < 1 || phases > 2 || meets < 1 || steps < 1) {
+        fmt::print(stderr, "usage: machine_bench RULES [PHASES=1|2] [MEETS=10] [STEPS=2000]\n");
+        return 1;
+    }
+    const int names = std::max(1, n / meets);
+    std::string text = ".decl seen(x: number, n: number, v: number) event\n.decl on(n: number, mode: number) state\n"
+                       ".decl last(n: number, v: number) state\n.decl act(x: number, i: number) action\n.phase one\n"
+                       "-last(n, y), +last(n, v) :- seen(_, n, v), last(n, y).\n";
+    if (phases == 2) text += ".phase two\n";
+    for (int i = 0; i < n; i++) {
+        text += fmt::format("act(x, {}) :- seen(x, {}, v), v > {}, on({}, {}){}.\n", i, i % names, i % 2 ? 0 : 1'000'000, i % names, i % 3,
+                            phases == 2 ? fmt::format(", last({}, v)", i % names) : "");
+    }
+    const auto program = must(sql::parse_datalog(text, "rules.dl"));
+    Counter counter;
+    circuit::Machine m;
+    must(m.declare(program));
+    const auto rel = [&](const char* name) { return size_t(m.declared().find_rel(name)); };
+    const uint64_t i0 = counter.now();
+    for (const auto& r: program.rules) must(m.add(r, "rules.dl"));
+    fmt::print("{} rules in {} phases: {} instr to add one\n", n, phases, (counter.now() - i0) / uint64_t(n + 2));
+    for (int i = 0; i < names; i++) {
+        for (int mode = 0; mode < 3; mode++) {
+            const Word row[] = {flow::word_of_int(i), flow::word_of_int(mode)};
+            must(m.change(rel("on"), row, 1));
+        }
+        const Word row[] = {flow::word_of_int(i), flow::word_of_int(0)};
+        must(m.change(rel("last"), row, 1));
+    }
+    must(m.step(0));
+    must(m.step(0));
+    uint64_t x = 12345, acted = 0;
+    std::vector<uint64_t> with, after;
+    const auto t0 = std::chrono::steady_clock::now();
+    for (int s = 1; s <= steps; s++) {
+        x = x * 6364136223846793005ull + 1442695040888963407ull;
+        const uint64_t a = counter.now();
+        const Word row[] = {flow::word_of_int(s), flow::word_of_int(int64_t((x >> 33) % uint64_t(names))), flow::word_of_int(s)};
+        must(m.change(rel("seen"), row, 1));
+        must(m.step(s));
+        m.actions([&](size_t, auto) { acted++; });
+        const uint64_t b = counter.now();
+        with.push_back(b - a);
+        // What its wishes leave to do.
+        while (m.waiting()) must(m.step(s));
+        after.push_back(counter.now() - b);
+    }
+    const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count() / steps;
+    fmt::print("  an event's step: median {} instr, the steps after it {}; {:.1f} us in all; {:.1f} actions an event\n", median(with),
+               median(after), us, double(acted) / steps);
+    return 0;
+}

@@ -33,7 +33,7 @@ pub schema IoTarget : code(0x0001000000000009) { name: WRef<QName> = 1, params: 
 pub schema IoParams : code(0x000100000000000A) { items: Option<WRef<List>> = 2, span: i64 = 51 }
 pub schema IoParam : code(0x000100000000000B) { name: &str = 1, value: &str = 3, span: i64 = 51 }
 pub schema PragmaItem : code(0x000100000000000C) { span: i64 = 51 }
-// heads: Atoms.
+// heads: Atoms and Changes.
 pub schema Clause : code(0x000100000000000D) { body: Option<WRef<Disj>> = 10, heads: WRef<List> = 11, span: i64 = 51 }
 pub schema Disj : code(0x000100000000000E) { items: WSeq<WRef<Conj>> = 2, span: i64 = 51 }
 pub schema Conj : code(0x000100000000000F) { items: WSeq<WRef<Term>> = 2, span: i64 = 51 }
@@ -75,10 +75,14 @@ pub schema Ctor : code(0x000100000000002A) { name: &str = 1, args: Option<WRef<L
 // items: lists of NameRefs, a key each.
 pub schema Choice : code(0x000100000000002B) { items: WSeq<WRef<List>> = 2, span: i64 = 51 }
 
+// `+a(...)`, `-a(...)`: in a head a wish, in a body what came or went.
+pub schema Change : code(0x000100000000002C) { value: WRef<Atom> = 3, op: &str = 4, span: i64 = 51 }
+pub schema Phase : code(0x000100000000002D) { name: &str = 1, span: i64 = 51 }
+
 // A program's or a component's item.
 pub schema enum Item : category(0x0001000000000000) {
     Decl(Decl), TypeDef(TypeDef), Io(Io), PragmaItem(PragmaItem), CompDef(CompDef),
-    Init(Init), Override(Override), Clause(Clause),
+    Init(Init), Override(Override), Clause(Clause), Phase(Phase),
 }
 
 // An expression.
@@ -88,14 +92,19 @@ pub schema enum Expr : category(0x0001000000000000) {
     Ctor(Ctor), Aggregate(Aggregate),
 }
 
-// A body's literal: an atom, its negation, a constraint.
+// A clause's head.
+pub schema enum Head : category(0x0001000000000000) {
+    Atom(Atom), Change(Change),
+}
+
+// A body's literal: an atom, its negation, a change, a constraint.
 pub schema enum Literal : category(0x0001000000000000) {
-    Atom(Atom), NegLit(NegLit), Cmp(Cmp), Pred(Pred), BoolLit(BoolLit),
+    Atom(Atom), NegLit(NegLit), Cmp(Cmp), Pred(Pred), BoolLit(BoolLit), Change(Change),
 }
 
 // A conjunction's term: a literal or a parenthesised disjunction.
 pub schema enum Term : category(0x0001000000000000) {
-    Atom(Atom), NegLit(NegLit), Cmp(Cmp), Pred(Pred), BoolLit(BoolLit), Disj(Disj),
+    Atom(Atom), NegLit(NegLit), Cmp(Cmp), Pred(Pred), BoolLit(BoolLit), Disj(Disj), Change(Change),
 }
 
 // A declaration's qualifier.
@@ -122,6 +131,7 @@ export Program;
 export Item;
 export Expr;
 export Literal;
+export Head;
 export Term;
 export Qual;
 export TypeBody;

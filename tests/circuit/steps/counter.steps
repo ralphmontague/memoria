@@ -1,0 +1,8 @@
+@1 tick(4).
+? counted
+? seen
+@2 tick(1).
+// Without an end: the script goes on after so many steps.
+.decl again(k: number) event
++again(k) :- again(k).
+@3 again(1).

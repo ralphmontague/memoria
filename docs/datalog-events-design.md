@@ -1,6 +1,6 @@
 # Events, actions, time, phases
 
-**Status:** draft, 2026-12-25. Step K5 of [datalog-reasoning-design.md](datalog-reasoning-design.md) (D12, D13),
+**Status:** K5a built (sections 2 to 4: `circuit::Machine`, `mdatalog --steps`), K5b and K5c draft, 2026-12-25. Step K5 of [datalog-reasoning-design.md](datalog-reasoning-design.md) (D12, D13),
 on [datalog-program-design.md](datalog-program-design.md) and
 [datalog-recursion-design.md](datalog-recursion-design.md).
 
@@ -23,8 +23,8 @@ incremental as before, one answer is one answer, and a recorded sequence of inpu
 Soufflé's, with these additions:
 
 ```
-.decl order(id: number, sum: number) event        // there for one step
-.decl open(id: number, sum: number) state         // stays until it is taken away; rules may change it
+.decl order(id: number, amount: number) event        // there for one step
+.decl open(id: number, amount: number) state         // stays until it is taken away; rules may change it
 .decl remind(at: number, id: number) timer        // an event of the time `at`
 .decl send(id: number, text: symbol) action       // handed out at the step's end
 
@@ -43,8 +43,7 @@ send(id, "still open") :- remind(_, id), open(id, _).
 - **A wish is seen from the next phase on**, one of the last phase from the next step on. No rule sees
   its own phase's, so the order of rules never matters.
 - **`+s(x)` in a body** is an event: the row is there and was not when this phase last ran; `-s(x)`: it was
-  there and is not. It may be asked of any relation that is not momentary itself, a derived one too.
-  The first time it is asked, what is there counts as seen.
+  there and is not. It may be asked of a derived relation or an input too, but not of an event or a timer.
 - **`now(t)`** is an event of every step: its time. The engine has no other clock.
 - A relation with none of the words is derived by rules, or an input, as before.
 
@@ -83,8 +82,7 @@ appearance. A program without the word has one phase; rules before the first wor
   A phase reads the last version made before it. The last phase's wishes are put together with it outside the
   circuit, row by row, only for rows that changed: so a program of one phase keeps its state once.
 - **A version comes with the first wish that needs it.** The rules of later phases that read the state are then taken out
-  and put in again to read the new one. That needs their trees, so rules of later phases that read a state are
-  kept as trees (some kilobytes each); a shape with its constants would do, when it matters.
+  and put in again to read the new one, from the bytes that every rule is kept as (section 5).
 
 ## 4. A step
 
@@ -93,44 +91,63 @@ appearance. A program without the word has one phase; rules before the first wor
 | | |
 |---|---|
 | `declare`, `add`, `remove`, `check` | the program's, a rule with its phase; the rules above are among the checks |
-| `raise(event, row)` | for the next step |
-| `change(relation, row, weight)` | an input's or a state's row from outside, for the next step |
+| `change(relation, row, weight)` | an event, a timer, a state's or an input's row from outside, for the next step |
 | `step(time)` | times do not go back |
 | `actions(fn)` | of the last step |
 | `rows(relation, fn)` | a state's as the next step begins with it |
 | `wake()` | the nearest time a timer waits for, if any |
 | `waiting()` | whether the last step left wishes or raised events: a step now would change something |
 
-- **A step made by another's wishes** is made by the caller, as any other. `run(time, bound)` steps until
-  nothing waits, and past the bound says which rules went on. The engine makes no step by itself.
+- **A step made by another's wishes** is made by the caller, as any other: while `waiting()`, up to a bound of
+  its own. The engine makes no step by itself.
+- **What comes from outside has the last word before a step**: a state's row given or taken then is so, whatever the
+  rules wished. A wish that lasts is there again after the step.
 - **What a step costs** is what changed: a wish that holds on and on is no change, and is not looked at
   again. (A row whose wishes did not change is in the next state as it is in this one.)
 - **What the next step begins with** is kept as a difference, `pending = s after - s before`. A row can be in it only
   if the step changed the row in `s`, in its last version or in a wish, so only those are looked at.
 - **`+s(x)` in a body** needs what the phase saw last: a copy of the relation one step behind, brought up to date by
   the last step's changes. It is there only for relations asked so.
-- **Timers wait in a relation** that no rule reads, and by time in a heap outside.
+- **Timers wait in a relation** that no rule reads, and by time in a set outside.
 - **A step that failed ends the machine**: the circuit has no way back from half a step. Undoing one comes with overlays
   (K7), and budgets (K5c) take away the usual reason.
 
 ## 5. Reflection (K5b)
 
-What a phase did, for the phases after it. A `sys` relation is kept only while a rule reads it.
-To tell the phases apart the circuit runs by them: its relations get a stage, turns are taken by stage and then by
-rank, and a run may stop at a stage's end.
+What the phases did, for rules to react to. A `sys` relation is kept only while a rule reads it.
 
-| Relation | Its rows, for each finished phase of this step |
+| Relation | Its rows |
 |---|---|
-| `sys_fired(phase, rule, came, went)` | matches of whole bodies that came and went |
-| `sys_changed(phase, relation, came, went)` | rows |
+| `sys_fired(phase, rule, came, went)` | rules that began or ceased to give rows: how many matches more, how many fewer, summed for each row of the head |
+| `sys_changed(phase, relation, came, went)` | rows of a derived relation, of an action, and of the phase's wishes (`"+open"`, `"-open"`) |
 | `sys_rounds(phase, relation, rounds)` | of a recursion |
-| `sys_unanswered_E(...)`, E's columns | the event's rows that no rule of a finished phase made a match with |
+| `sys_unanswered_E(...)`, E's columns | the rows of the event or timer E that some finished phase saw, and no rule of a finished phase had a match with |
+| `sys_rule(rule, phase, text)` | the rules there are, by the numbers the others name them by |
 
-- The first three are the host's: read from the circuit at a stage's end, and given to it as events.
-- `sys_unanswered_E` is rules: for each rule with `E(...)` in its body, `answered_E(...) :-` the same body. The
-  network shares the body, so this costs one head more, and only where it is asked for.
-- A rule is named by its number and has its text in `sys_rule(rule, phase, text)`.
-- They are momentary, so an action may rest on them.
+**When they are seen.** A phase sees what each phase did *when it last ran*: the phases before it in this step, itself
+and those after it in the step before. So a program of one phase can look at itself too, one step later. Within a phase
+nothing changes under a rule's eyes, as with the state. `sys_unanswered_E` speaks of this step only, and
+is refused in the first phase: nothing has seen the event yet.
+
+The first four are momentary, so an action may rest on them. They are no reason for a step: `waiting()` does not count them.
+
+**How it is made.**
+
+- **Stages.** A relation of the circuit has a stage, its phase's number. Turns are taken by stage and then by rank, and a run
+  can stop when a stage is done: `begin()`, `run(stage)`, `end()`. A relation the circuit makes for itself (a cut, an
+  aggregate's values) has the least stage of the rules that use it. A stage too low costs a turn more and changes
+  nothing (any order of turns is right), so no stage ever needs repair.
+- **The first three are the host's**: read from the circuit when a stage is done, and given to it as rows. A phase that
+  reads one has a relation of its own for it, since each sees another moment.
+- **`sys_fired` is counted from the changes the rules give their heads**, which carry the rule's number until they are
+  summed. They are kept aside, by rule and row, for one stage, and only while somebody asks. What is taken back within the step
+  (by an absence that finds its row) sums to nothing, so the numbers are a function of the state before and after.
+- **`sys_unanswered_E` is rules**: for each rule with `E(...)` in its body, `answered(...) :-` the same body, one relation
+  a phase; and one more, `E`'s rows without those of the earlier phases. The network shares the body, so this costs a head more a rule, and only
+  where it is asked for.
+- **A rule is kept as bytes** (`ee/pack.hpp`): its tree as read, a hundred or two instead of the tree's thousands. From
+  them come the text, `answered`'s rules when somebody begins to ask, and the rules of later phases when a version of
+  the state is put before them.
 
 ## 6. Budgets (K5c)
 
@@ -155,9 +172,23 @@ which the circuit has already, is the tail.
   except what is said to wait.
 - **E7. Costs**: an event that meets ten rules among 100,000 costs at most twice what it does among 1,000.
 
+E1 to E4 are checked by `tests/circuit/machine_test.cpp`: 150 random programs of one to three phases, whose rules come and
+go as they run, against an interpreter that evaluates each phase by a run of the batch engine; what is there at
+the end is taken in any order, and what was refused is refused in any. E7 is `benchmarks/machine_bench RULES PHASES`:
+one event, a state's value replaced, five actions of ten rules met. Instructions, median:
+
+| Rules | one phase: the step | the steps after it | two phases: the step | the steps after it |
+|---|---|---|---|---|
+| 1,000 | 111,313 | 122,434 | 189,880 | 222,370 |
+| 10,000 | 116,948 | 129,731 | 199,702 | 233,799 |
+| 100,000 | 125,392 | 139,298 | 216,930 | 254,490 |
+
+The steps after it, until nothing waits, take the event out again and bring the state's new value in: as much work as the
+event was. A caller with a stream of events need not make them: the next event's step does it.
+
 ## 8. Steps
 
-- **K5a.** The words of the language; `Machine` with states, events, actions, timers, phases. E1–E4, E7.
+- **K5a, built.** The words of the language; `Machine` with states, events, actions, timers, phases. E1–E4, E7.
 - **K5b.** Stages in the circuit; reflection. E5.
 - **K5c.** Budgets and tails. E6.
 

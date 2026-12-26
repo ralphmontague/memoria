@@ -1,0 +1,21 @@
+// What a script can do: steps, questions, rules in and out, refusals.
+@100 order(1, 10). order(2, 25).
+? open
+? remind
+@200 paid(1).
+@3700
+? open
+// A rule comes while it runs, and one that cannot be is refused.
+send(id, "a large one") :- order(id, s), s > 100.
+send(id, "open") :- open(id, _).
+send(id, "x") :- opne(id, _), order(id, _).
+.decl vip(id: number) state
+send(id, "at once, sir") :- order(id, _), vip(id).
+@3800 vip(7). order(7, 500).
+- send(id, "a large one") :- order(id, s), s > 100.
+@3900 order(7, 900).
+- vip(7).
+@4000 order(7, 901).
+@3000
+? nothing
+? open

@@ -40,6 +40,16 @@ struct Attr {
     std::string record;      // the record type it is (its name), or empty (V7.2)
 };
 
+// What a relation is to steps (docs/datalog-events-design.md). All but `plain` need a machine that
+// makes them (memoria/circuit/machine.hpp).
+enum class RelKind: uint8_t {
+    plain,      // derived by rules, or an input
+    event,      // its rows are there for one step
+    state,      // its rows stay; rules may wish them in or out
+    timer,      // an event of the time its first column names
+    action,     // its rows are handed out at the step's end
+};
+
 struct RelDecl {
     std::string name;
     std::vector<Attr> attrs;
@@ -52,6 +62,8 @@ struct RelDecl {
     // choice-domain's keys (V7.5): a tuple whose values of a key's attributes
     // another tuple has already is not added (the first one stays).
     std::vector<std::vector<int>> choice;
+    RelKind is{RelKind::plain};
+    bool single{};             // one row at a time: to join it with nothing multiplies nothing
 };
 
 struct Literal;
@@ -88,6 +100,8 @@ struct Expr {
 };
 
 struct Atom {
+    // `+` or `-`: in a head a wish that the row be there, or not; in a body, that it came or went.
+    char change{};
     std::string rel;
     std::vector<ExprPtr> args;
     Loc loc;
@@ -110,6 +124,7 @@ struct Rule {
     Atom head;
     std::vector<Literal> body;
     Loc loc;
+    std::string phase;         // empty: the first
     // After analysis.
     int vars{};
     std::vector<std::string> var_names;
@@ -119,6 +134,7 @@ struct Program {
     std::string file;
     std::vector<RelDecl> rels;
     std::vector<Rule> rules;   // a fact is a rule without a body
+    std::vector<std::string> phases;   // in their order; none: one without a name
     // The record types (V7.2): their fields, each a number (a record's reference,
     // 0 nil) when it is a record itself.
     std::map<std::string, std::vector<Attr>, std::less<>> records;

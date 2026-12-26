@@ -1,0 +1,13 @@
+# NAME.dl run by NAME.steps against NAME.out; UPDATE=1 in the environment writes it.
+execute_process(COMMAND ${MDATALOG} ${NAME}.dl --steps ${NAME}.steps OUTPUT_VARIABLE got RESULT_VARIABLE code ERROR_VARIABLE err)
+if(NOT code EQUAL 0)
+  message(FATAL_ERROR "exit code ${code}\n${got}${err}")
+endif()
+if("$ENV{UPDATE}" STREQUAL "1")
+  file(WRITE ${NAME}.out "${got}")
+  return()
+endif()
+file(READ ${NAME}.out want)
+if(NOT got STREQUAL want)
+  message(FATAL_ERROR "not what ${NAME}.out has:\n${got}")
+endif()

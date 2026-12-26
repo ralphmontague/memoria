@@ -13,8 +13,8 @@
 # limitations under the License.
 
 
-# The circuit's laws (docs/datalog-circuit-design.md, 8), against DatalogEngine: label `circuit`.
-add_executable(memoria_circuit_tests circuit_test.cpp)
+# The circuit's laws (docs/datalog-circuit-design.md, 8) and a machine's (docs/datalog-events-design.md, 7), against DatalogEngine: label `circuit`.
+add_executable(memoria_circuit_tests circuit_test.cpp machine_test.cpp)
 target_include_directories(memoria_circuit_tests PRIVATE ${CMAKE_SOURCE_DIR}/dsl-engine/circuit/lib)    # ranks.hpp
 target_link_libraries(memoria_circuit_tests PRIVATE MemoriaCircuit MemoriaSql Catch2::Catch2WithMain)
 include(Catch)
@@ -27,3 +27,13 @@ if(CIRCUIT_PYTHON)
            COMMAND ${CIRCUIT_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/corpus.py --mdatalog $<TARGET_FILE:mdatalog>)
   set_tests_properties(circuit.corpus PROPERTIES LABELS circuit TIMEOUT 300)
 endif()
+
+# Programs with events, by scripts: steps/<name>.dl, .steps, .out (what mdatalog --steps prints).
+file(GLOB CIRCUIT_SCRIPTS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/steps/*.steps)
+foreach(script ${CIRCUIT_SCRIPTS})
+  get_filename_component(name ${script} NAME_WE)
+  add_test(NAME circuit.steps.${name}
+           COMMAND ${CMAKE_COMMAND} -DMDATALOG=$<TARGET_FILE:mdatalog> -DNAME=${CMAKE_CURRENT_SOURCE_DIR}/steps/${name}
+                   -P ${CMAKE_CURRENT_SOURCE_DIR}/steps/run.cmake)
+  set_tests_properties(circuit.steps.${name} PROPERTIES LABELS circuit TIMEOUT 60)
+endforeach()

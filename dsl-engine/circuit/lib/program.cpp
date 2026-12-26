@@ -75,7 +75,7 @@ std::string text_of(const ee::Atom& a)
 
 // Two atoms of a body that nothing joins, not even by way of others: each match of the one meets
 // each of the other. An atom without variables is a condition, and multiplies nothing.
-std::optional<std::pair<const ee::Atom*, const ee::Atom*>> product(const ee::Rule& rule)
+std::optional<std::pair<const ee::Atom*, const ee::Atom*>> product(const ee::Program& program, const ee::Rule& rule)
 {
     std::vector<int> group(size_t(rule.vars));
     std::iota(group.begin(), group.end(), 0);
@@ -91,7 +91,7 @@ std::optional<std::pair<const ee::Atom*, const ee::Atom*>> product(const ee::Rul
     int of_first = 0;
     for (const auto& l: rule.body) {
         std::set<int> vars;
-        if (l.kind == LitKind::atom) {
+        if (l.kind == LitKind::atom && !program.rels[size_t(l.atom.rel_id)].single) {
             variables(std::vector<Literal>{l}, vars);
         }
         if (vars.empty()) {
@@ -284,6 +284,7 @@ Expected<std::vector<Note>> Program::add(ee::Rule rule, const std::string& file)
         }
         return make_error(error_code(change.error()), "{}:{}", file, change.error().message());
     }
+    last_ = *change;
     std::vector<Note> out;
     if (change->times > 1) {
         Known& there = rules_.at(change->rule);
@@ -292,7 +293,7 @@ Expected<std::vector<Note>> Program::add(ee::Rule rule, const std::string& file)
                                                    place(there.file, there.loc))});
         return out;
     }
-    if (const auto p = product(rule)) {
+    if (const auto p = product(program_, rule)) {
         out.push_back({Note::product, std::format("{}: nothing joins {} with {}: each match of the one meets each of the other",
                                                   place(known.file, known.loc), text_of(*p->first), text_of(*p->second))});
         products_[change->rule] = out;
@@ -322,6 +323,7 @@ Expected<void> Program::remove(ee::Rule rule, const std::string& file)
     if (!change) {
         return make_error(error_code(change.error()), "{}:{}", file, change.error().message());
     }
+    last_ = *change;
     const auto it = rules_.find(change->rule);
     it->second.times = change->times;
     if (change->times > 0) {

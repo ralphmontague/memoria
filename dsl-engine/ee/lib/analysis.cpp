@@ -19,6 +19,7 @@
 #include <functional>
 #include <map>
 #include <numeric>
+#include <optional>
 #include <set>
 #include <utility>
 
@@ -910,8 +911,40 @@ Expected<void> check_rule(const Program& program, Rule& rule, const std::string&
     return {};
 }
 
+namespace {
+
+// What only a machine has (docs/datalog-events-design.md): a run has no steps.
+std::optional<std::string> needs_steps(const Program& program)
+{
+    const auto at = [&](Loc l, const std::string& what) {
+        return std::format("{}:{}:{}: {}: it needs steps, and this is a run", program.file, l.line, l.column, what);
+    };
+    for (const auto& r: program.rels) {
+        if (r.is != RelKind::plain) {
+            return at(r.loc, std::format("'{}' is {}", r.name, r.is == RelKind::event ? "an event" : r.is == RelKind::state ? "a state"
+                                                               : r.is == RelKind::timer ? "a timer" : "an action"));
+        }
+    }
+    for (const auto& r: program.rules) {
+        if (r.head.change) {
+            return at(r.loc, std::format("the rule wishes `{}{}(...)`", r.head.change, r.head.rel));
+        }
+        for (const auto& l: r.body) {
+            if (l.kind != LitKind::constraint && l.atom.change) {
+                return at(l.atom.loc, std::format("`{}{}(...)` asks what changed", l.atom.change, l.atom.rel));
+            }
+        }
+    }
+    return program.phases.size() < 2 ? std::nullopt : std::optional(std::format("{}: phases need steps, and this is a run", program.file));
+}
+
+}
+
 Expected<Analysed> analyse(Program program)
 {
+    if (auto e = needs_steps(program)) {
+        return make_error(ErrorCode::INVALID_ARGUMENT, "{}", *e);
+    }
     for (auto& rel: program.rels) {
         for (auto& a: rel.attrs) {
             if (a.kind == Kind::boolean) {

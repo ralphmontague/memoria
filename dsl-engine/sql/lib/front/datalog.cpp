@@ -164,6 +164,13 @@ bool DatalogState::add_decl(std::string_view name, Loc at, std::vector<Attr> att
         else if (q == "printsize") {
             d.printsize = true;
         }
+        else if (q == "event" || q == "state" || q == "timer" || q == "action") {
+            const RelKind is = q == "event" ? RelKind::event : q == "state" ? RelKind::state : q == "timer" ? RelKind::timer : RelKind::action;
+            if (d.is != RelKind::plain && d.is != is) {
+                errors_.push_back(error_at(q_loc, std::format("relation '{}' is of two kinds: event, state, timer and action exclude each other", name)));
+            }
+            d.is = is;
+        }
         else if (q == "eqrel") {
             eqrels_.emplace_back(d.name, q_loc);
         }
@@ -463,11 +470,14 @@ std::optional<std::string> DatalogState::finish()
             l.atom = atom(a, b);
             return l;
         };
+        const auto first = std::ranges::find_if(program.rules, [&](const Rule& r) { return r.head.rel == name; });
+        const std::string phase = first == program.rules.end() ? std::string() : first->phase;
         auto rule = [&](Atom head, std::vector<Literal> body) {
             Rule r;
             r.head = std::move(head);
             r.body = std::move(body);
             r.loc = at;
+            r.phase = phase;
             program.rules.push_back(std::move(r));
         };
         rule(atom("x", "x"), {lit("x", "y")});
@@ -1098,6 +1108,11 @@ private:
             [&](const dl::Init& x) { instantiate(x); },
             [](const dl::Override&) {},   // read by expand
             [](const dl::PragmaItem&) {},
+            [&](const dl::Phase& x) {
+                auto& ps = st_.program.phases;
+                phase_ = std::string(x.name());
+                if (std::ranges::find(ps, phase_) == ps.end()) ps.push_back(phase_);
+            },
             [&](const dl::Decl& x) {
                 const auto as = attrs(x.args());
                 std::vector<DatalogState::Qualifier> quals;
@@ -1160,13 +1175,17 @@ private:
             },
             [&](const dl::Clause& x) {
                 std::vector<Atom> heads;
-                for (const auto& h: elements<dl::Atom>(x.heads())) {
+                for (const auto& h: elements<dl::Head>(x.heads())) {
+                    const auto* c = h.get_if<dl::Change>();
+                    const dl::Atom a = c ? c->value() : *h.get_if<dl::Atom>();
                     // A clause of a relation the deriving component overrides: not inherited.
-                    if (ctx_.overridden.contains(qname(h.name()))) return;
-                    heads.push_back(atom(h));
+                    if (ctx_.overridden.contains(qname(a.name()))) return;
+                    heads.push_back(c ? change(*c) : atom(a));
                 }
                 const auto body = x.body();
+                const size_t from = st_.program.rules.size();
                 st_.add_clause(std::move(heads), body ? dnf(*body) : Dnf{{}});
+                for (size_t i = from; i < st_.program.rules.size(); i++) st_.program.rules[i].phase = phase_;
             },
         });
     }
@@ -1219,6 +1238,7 @@ private:
     {
         return n.visit(overloaded{
             [&](const dl::Atom& x) { return positive(atom(x)); },
+            [&](const dl::Change& x) { return positive(change(x)); },
             [&](const dl::NegLit& x) {
                 const auto v = x.value();
                 if (const auto* a = v.get_if<dl::Atom>()) return negation(atom(*a));
@@ -1239,6 +1259,14 @@ private:
             [&](const dl::BoolLit& x) { return st_.functor(x.value(), at(x), {}); },   // true, false
             [&](const auto& x) { return st_.variable("_", at(x)); },   // an atom: not a condition (the grammar's bug)
         });
+    }
+
+    Atom change(const dl::Change& n)
+    {
+        Atom a = atom(n.value());
+        a.change = n.op()[0];
+        a.loc = at(n);
+        return a;
     }
 
     Atom atom(const dl::Atom& n)
@@ -1297,6 +1325,7 @@ private:
     DatalogState& st_;
     std::map<std::string, CompDef, std::less<>> globals_;
     std::vector<std::unique_ptr<Inst>> instances_;
+    std::string phase_;
     Ctx ctx_;
     int depth_{};
 };

@@ -5,7 +5,7 @@
 // lib/front/datalog.cpp (to the core IR, memoria/ee/ir.hpp).
 //
 //   program    := item*
-//   item       := .decl | .type | .input/.output/.printsize | .pragma | clause
+//   item       := .phase | .decl | .type | .input/.output/.printsize | .pragma | clause
 //   clause     := atom (',' atom)* (':-' body)? '.'
 //   body       := conj (';' conj)*              -- split into rules (DNF) by the reader
 //   conj       := term (',' term)*
@@ -98,6 +98,8 @@
     ADT_BRANCH  = 41    // NAME, ITEMS: LIST of ATTR or null
     CTOR        = 42    // NAME, ARGS: LIST of expressions or null ($Branch(args), $Branch)
     CHOICE      = 43    // V7.5: ITEMS: LIST of keys, each a LIST of NAME_REF
+    CHANGE      = 44    // OP: + | -, VALUE: ATOM (docs/datalog-events-design.md)
+    PHASE       = 45    // NAME
 }
 
 %tokens {
@@ -110,6 +112,7 @@
     COMP       = ".comp"
     INIT       = ".init"
     OVERRIDE   = ".override"
+    PHASE      = ".phase"
     IF         = ":-"
     SUBTYPE    = "<:"
     NE         = "!="
@@ -174,7 +177,7 @@
 %rules {
     program <- item* => { CODE: PROGRAM, ITEMS: $1 }
 
-    item <- decl / type_decl / io_decl / pragma / comp / init / override / clause
+    item <- decl / type_decl / io_decl / pragma / phase / comp / init / override / clause
 
     // ── Components (docs/sql-engine-design.md, 5.2.1, V7.1) ───────────────
 
@@ -191,6 +194,9 @@
 
     // An optimiser's hint (magic sets): no meaning here.
     pragma <- PRAGMA STRING STRING? => { CODE: PRAGMA_ITEM }
+
+    // The rules after it are of this phase.
+    phase <- PHASE IDENT => { CODE: PHASE, NAME: $2 }
 
     // ── Declarations ──────────────────────────────────────────────────────
 
@@ -227,7 +233,10 @@
     // ── Clauses ───────────────────────────────────────────────────────────
 
     clause <- heads body_part? DOT => { CODE: CLAUSE, HEADS: $1, BODY: $2 }
-    heads <- atom (COMMA atom)* => { CODE: LIST, ITEMS: $... }
+    heads <- head (COMMA head)* => { CODE: LIST, ITEMS: $... }
+    head <- change / atom
+    // In a head a wish: the row in, or out; in a body: it came, or went.
+    change <- addop atom => { CODE: CHANGE, OP: $1, VALUE: $2 }
     body_part <- IF disj
 
     disj <- conj (SEMI conj)* => { CODE: DISJ, ITEMS: $... }
@@ -237,6 +246,7 @@
     literal <- BANG constraint => { CODE: NEG_LIT, VALUE: $2 }
              / BANG atom => { CODE: NEG_LIT, VALUE: $2 }
              / constraint
+             / change
              / atom
 
     constraint <- expr cmp_rhs => { CODE: CMP, LHS: $1, RHS: $2 }

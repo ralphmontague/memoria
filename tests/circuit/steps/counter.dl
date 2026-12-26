@@ -1,0 +1,14 @@
+// A chain: a step whose wishes make the next one, until nothing waits.
+.type List = [head: number, tail: List]
+.decl counted(n: number) state
+.decl tick(k: number) event
+.decl seen(l: List) state
+.decl done(n: number, l: List) action
+
+counted(0).
+seen(nil).
+
+-counted(n), +counted(n + 1) :- tick(_), counted(n).
+-seen(l), +seen([k, l]) :- tick(k), seen(l).
++tick(k - 1) :- tick(k), k > 1.
+done(n + 1, [k, l]) :- tick(k), k = 1, counted(n), seen(l).

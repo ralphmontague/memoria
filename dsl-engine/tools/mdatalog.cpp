@@ -18,6 +18,16 @@
 //
 //   mdatalog program.dl [-F facts-dir] [-D output-dir | -D- | --expect dir] [--stats] [--fold rules]
 //   mdatalog program.dl [-F facts-dir] --circuit-check seed
+//   mdatalog program.dl --steps script | -
+//
+// --steps: a program with events, a state, actions (docs/datalog-events-design.md), step by step. The
+// script's lines (`-`: from the standard input):
+//   @TIME [facts]   the facts for the step, and the step; then steps till nothing waits. Prints the
+//                   actions, each step's under its time
+//   ? relation      its rows
+//   - rules         rules or facts taken away
+//   rules           and facts, declarations, phases: added
+// A line that is refused prints why, and the script goes on.
 //
 // --circuit-check: the program on the circuit of rules (docs/datalog-circuit-design.md), its rules
 // and facts in steps, some taken back and given again, against the engine's relations. Prints
@@ -30,6 +40,7 @@
 // tests/datalog), and .printsize relations with <dir>/<program>.out, Soufflé's standard
 // output, when it is there. Errors go to stderr, exit code 1.
 
+#include <memoria/circuit/machine.hpp>
 #include <memoria/circuit/program.hpp>
 #include <memoria/sql/datalog_engine.hpp>
 #include <memoria/sql/datalog.hpp>
@@ -272,8 +283,8 @@ int dbsp_check(const std::string& text, const std::string& file, const std::stri
 }
 
 // A circuit's value as text, as DatalogEngine::field_text has it: a record by its type.
-std::string circuit_text(circuit::Circuit& c, const ee::Program& p, const std::string& type, ee::Kind kind, circuit::Word w,
-                         bool nested = false)
+template<class Circuit>
+std::string circuit_text(Circuit& c, const ee::Program& p, const std::string& type, ee::Kind kind, circuit::Word w, bool nested = false)
 {
     auto fields = [&](const std::string& record, size_t from) {
         const auto& fs = p.records.at(record);
@@ -440,11 +451,109 @@ int circuit_check(const std::string& text, const std::string& file, const std::s
     return bad ? 1 : 0;
 }
 
+int run_steps(const std::string& text, const std::string& file, std::istream& script, const std::string& script_name)
+{
+    circuit::Machine m;
+    bool failed = false;
+    const auto refused = [&](const Error& e) {
+        std::cout << "refused: " << e.message() << "\n";
+        failed = true;
+    };
+    const auto change = [&](const std::string& what, const std::string& where, int weight) {
+        auto p = sql::parse_datalog(what, where);
+        if (!p) return refused(p.error());
+        if (weight > 0) {
+            if (auto r = m.declare(*p); !r) return refused(r.error());
+        }
+        for (const auto& r: p->rules) {
+            if (weight < 0) {
+                if (auto gone = m.remove(r, where); !gone) refused(gone.error());
+                continue;
+            }
+            auto notes = m.add(r, where);
+            if (!notes) refused(notes.error());
+            else for (const auto& n: *notes) std::cout << "note: " << n.text << "\n";
+        }
+    };
+    const auto print = [&](size_t rel, std::span<const circuit::Word> row) {
+        const auto& d = m.declared().rels[rel];
+        std::string s = d.name + "(";
+        for (size_t i = 0; i < row.size(); i++) {
+            s += (i ? ", " : "") + circuit_text(m, m.declared(), d.attrs[i].record, d.attrs[i].kind, row[i], true);
+        }
+        return s + ")";
+    };
+    const auto say = [](std::vector<std::string> lines) {
+        std::ranges::sort(lines);
+        for (const auto& l: lines) std::cout << "  " << l << "\n";
+    };
+    change(text, std::filesystem::path(file).filename(), 1);
+    if (failed) return 1;
+    size_t number = 0;
+    for (std::string line; std::getline(script, line);) {
+        number++;
+        const size_t from = line.find_first_not_of(" \t\r");
+        if (from == std::string::npos || line.compare(from, 2, "//") == 0) continue;
+        const std::string_view l = std::string_view(line).substr(from);
+        // What is read keeps its line and column in the script.
+        const auto rest = [&](size_t skip) { return std::string(number - 1, '\n') + std::string(from + skip, ' ') + std::string(l.substr(skip)); };
+        if (l[0] == '?') {
+            const size_t a = l.find_first_not_of(" \t", 1), b = l.find_last_not_of(" \t\r");
+            const std::string name(a == std::string_view::npos ? std::string_view{} : l.substr(a, b + 1 - a));
+            const int rel = m.declared().find_rel(name);
+            if (rel < 0) {
+                std::cout << "refused: " << script_name << ":" << number << ": relation '" << name << "' is not declared\n";
+                continue;
+            }
+            std::cout << name << "\n";
+            std::vector<std::string> rows;
+            m.rows(size_t(rel), [&](auto row) { rows.push_back(print(size_t(rel), row)); });
+            say(std::move(rows));
+        }
+        else if (l[0] == '-' && l.size() > 1 && std::isspace(uint8_t(l[1]))) {
+            change(rest(1), script_name, -1);
+        }
+        else if (l[0] == '@') {
+            size_t digits = 0;
+            int64_t time = 0;
+            try {
+                time = std::stoll(std::string(l.substr(1)), &digits);
+            }
+            catch (const std::exception&) {
+                std::cout << "refused: " << script_name << ":" << number << ": a step has a time: @TIME [facts]\n";
+                continue;
+            }
+            if (l.find_first_not_of(" \t\r", 1 + digits) != std::string_view::npos) change(rest(1 + digits), script_name, 1);
+            constexpr int CHAIN = 1000;
+            int steps = 0;
+            do {
+                if (steps == CHAIN) {
+                    std::cout << "  after " << CHAIN << " steps something still waits\n";
+                    break;
+                }
+                if (auto r = m.step(time); !r) {
+                    refused(r.error());
+                    break;
+                }
+                std::vector<std::string> lines;
+                m.actions([&](size_t rel, auto row) { lines.push_back(print(rel, row)); });
+                if (steps == 0 || !lines.empty()) std::cout << "@" << time << (steps ? " +" + std::to_string(steps) : "") << "\n";
+                say(std::move(lines));
+                steps++;
+            } while (m.waiting());
+        }
+        else {
+            change(rest(0), script_name, 1);
+        }
+    }
+    return 0;
+}
+
 }
 
 int main(int argc, char** argv)
 {
-    std::string file, facts = ".", out = ".", expect;
+    std::string file, facts = ".", out = ".", expect, steps;
     bool stats = false;
     int64_t dbsp_seed = -1, circuit_seed = -1;
     for (int i = 1; i < argc; i++) {
@@ -454,18 +563,19 @@ int main(int argc, char** argv)
         else if (a == "-D" && i + 1 < argc) out = argv[++i];
         else if (a.rfind("-D", 0) == 0 && a.size() > 2) out = a.substr(2);
         else if (a == "--stats") stats = true;
+        else if (a == "--steps" && i + 1 < argc) steps = argv[++i];
         else if (a == "--expect" && i + 1 < argc) expect = argv[++i];
         else if (a == "--fold" && i + 1 < argc) options.fold_from = std::stoull(argv[++i]);
         else if (a == "--dbsp-check" && i + 1 < argc) dbsp_seed = std::stoll(argv[++i]);
         else if (a == "--circuit-check" && i + 1 < argc) circuit_seed = std::stoll(argv[++i]);
         else if (!a.empty() && a[0] != '-') file = a;
         else {
-            std::cerr << "usage: mdatalog program.dl [-F facts-dir] [-D output-dir | -D-] [--stats] [--expect dir] [--dbsp-check seed] [--fold rules]\n";
+            std::cerr << "usage: mdatalog program.dl [-F facts-dir] [-D output-dir | -D-] [--stats] [--expect dir] [--dbsp-check seed] [--fold rules] [--steps script]\n";
             return 2;
         }
     }
     if (file.empty()) {
-        std::cerr << "usage: mdatalog program.dl [-F facts-dir] [-D output-dir | -D-] [--stats] [--expect dir] [--dbsp-check seed] [--fold rules]\n";
+        std::cerr << "usage: mdatalog program.dl [-F facts-dir] [-D output-dir | -D-] [--stats] [--expect dir] [--dbsp-check seed] [--fold rules] [--steps script]\n";
         return 2;
     }
     std::ifstream in(file);
@@ -476,6 +586,17 @@ int main(int argc, char** argv)
     std::stringstream ss;
     ss << in.rdbuf();
     const std::string text = ss.str();
+    if (steps == "-") {
+        return run_steps(text, file, std::cin, "-");
+    }
+    if (!steps.empty()) {
+        std::ifstream script(steps);
+        if (!script) {
+            std::cerr << "mdatalog: cannot read " << steps << "\n";
+            return 1;
+        }
+        return run_steps(text, file, script, std::filesystem::path(steps).filename());
+    }
     if (circuit_seed >= 0) {
         return circuit_check(text, file, facts, uint64_t(circuit_seed));
     }

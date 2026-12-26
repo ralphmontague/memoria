@@ -2343,6 +2343,31 @@ uint64_t present(const Arrangement& a)
 
 }
 
+bool Circuit::contains(size_t relation, std::span<const Word> row) const
+{
+    const auto& a = impl_->rels[impl_->outside[relation]].orders[0].rows;
+    int64_t sum = 0;
+    for (const auto& run: a.runs()) {
+        const auto less = [&](size_t i, bool or_equal) {
+            for (size_t c = 0; c < row.size(); c++) {
+                if (const Word w = run.rows.column(c)[i]; w != row[c]) {
+                    return w < row[c];
+                }
+            }
+            return or_equal;
+        };
+        size_t from = 0;
+        for (size_t to = run.rows.rows(); from < to;) {
+            const size_t mid = from + (to - from) / 2;
+            less(mid, false) ? from = mid + 1 : to = mid;
+        }
+        if (from < run.rows.rows() && !less(from, false) && less(from, true)) {      // a run has a row once
+            sum += run.rows.weights()[from];
+        }
+    }
+    return sum != 0;
+}
+
 size_t Circuit::size(size_t relation) const { return set_size(impl_->rels[impl_->outside[relation]].orders[0].rows); }
 
 TableSizes Circuit::sizes() const

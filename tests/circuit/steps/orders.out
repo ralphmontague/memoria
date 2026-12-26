@@ -1,0 +1,33 @@
+@100
+  send(1, "thanks")
+  send(2, "thanks")
+open
+  open(1, 10)
+  open(2, 25)
+remind
+  remind(3700, 1)
+  remind(3700, 2)
+@200
+  send(1, "closed")
+@3700
+  send(2, "still open")
+open
+  open(2, 25)
+refused: orders.steps:10:1: 'send' is an action, and nothing in the rule says when: it would come at every step. Match an event, now(t), or what came or went, `+r(...)` or `-r(...)`
+refused: orders.steps:11:18: relation 'opne' is not declared; did you mean 'open'?
+@3800
+  send(7, "a large one")
+  send(7, "at once, sir")
+  send(7, "thanks")
+@3900
+  send(7, "at once, sir")
+  send(7, "thanks")
+@4000
+  send(7, "thanks")
+refused: a step at 3000 after one at 4000: time does not go back
+refused: orders.steps:20: relation 'nothing' is not declared
+open
+  open(2, 25)
+  open(7, 500)
+  open(7, 900)
+  open(7, 901)

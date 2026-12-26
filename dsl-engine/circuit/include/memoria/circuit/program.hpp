@@ -64,6 +64,8 @@ public:
     // with notes of their own, not by all the rules.
     std::vector<Note> notes() const;
 
+    // What the last `add` or `remove` that was taken came to.
+    const RuleChange& last() const noexcept { return last_; }
     // The rules there are.
     size_t rules() const noexcept { return rules_.size(); }
 
@@ -93,6 +95,7 @@ private:
     std::map<uint64_t, std::vector<Note>> products_;
     std::vector<std::string> files_;
     std::map<std::string, uint32_t, std::less<>> file_ids_;
+    RuleChange last_;
     std::set<size_t> suspects_;                         // the relations read by some rule and filled by none, or the reverse
 
     std::string place(uint32_t file, ee::Loc loc) const;
