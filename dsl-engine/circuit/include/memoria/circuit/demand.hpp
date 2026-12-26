@@ -39,7 +39,7 @@ struct Form {
     auto operator<=>(const Form&) const = default;
 };
 
-// Its relations, by the names that the rewritten rules have for them.
+// Its relations, by the names that the rewritten rules have for them. Nothing `asked`: the atom stays as it is.
 struct FormNames {
     std::string rows, asked;
 };
@@ -48,6 +48,11 @@ struct Demand {
     std::function<std::optional<size_t>(const ee::Atom&)> relation;     // of an atom, if it is on demand
     std::function<bool(const ee::Atom&)> binds;                         // whether it may bind what others ask with
     std::function<Expected<FormNames>(const Form&)> form;
+    // Whether its rows are only looked up: such an atom is taken where a kept one is. Not given: none is.
+    std::function<bool(const ee::Atom&)> looked_up;
+    // Whether it may be asked with a value that the rule computes. Not given: each may. Asked within a recursion, such values
+    // could go on without end: `p(x) :- p(x + 1), r(x)`.
+    std::function<bool(const ee::Atom&)> computed;
 };
 
 struct OnDemand {

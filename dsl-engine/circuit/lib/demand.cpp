@@ -71,6 +71,7 @@ public:
 
     std::vector<Literal> before;            // what binds, in the order it is taken
     Names bound;
+    Names computed;                         // of those: the values that no row has
     std::vector<ee::Rule> asks;
 
     // The atoms of a body on demand read their forms.
@@ -80,6 +81,12 @@ public:
         // first and as written among equals; then what is on demand, for it is to be asked for as little as may be; and a kept
         // one that shares nothing only if nothing else is left, or to begin with.
         std::vector<uint8_t> done(body.size());
+        for (size_t i = 0; i < body.size(); i++) {
+            if (body[i].kind == LitKind::constraint && !bound.empty()) {
+                apart(body, i);
+            }
+        }
+        done.resize(body.size());
         while (true) {
             size_t best = body.size();
             std::pair<int, int> most{-1, 0};
@@ -100,7 +107,7 @@ public:
                     columns += knows(*a);
                     shares |= a->op == ExprOp::var && bound.contains(a->name);
                 }
-                const bool kept = !demand_.relation(body[i].atom);
+                const bool kept = !demand_.relation(body[i].atom) || (demand_.looked_up && demand_.looked_up(body[i].atom));
                 const std::pair known{kept && shares ? 3 : !kept && columns ? 2 : kept ? 1 : 0, columns};
                 if (known > most) {
                     most = known;
@@ -119,6 +126,7 @@ public:
                 for (const auto& x: a.args) {
                     if (x->op == ExprOp::var) {
                         bound.insert(x->name);
+                        computed.erase(x->name);
                     }
                 }
             }
@@ -148,6 +156,7 @@ public:
         Rewriting inner(stage_, demand_);
         inner.before = before;
         inner.bound = bound;
+        inner.computed = computed;
         LOGOS_TRY_VOID(inner.body(e.body));
         std::ranges::move(inner.asks, std::back_inserter(asks));
         return {};
@@ -156,6 +165,31 @@ public:
 private:
     size_t stage_;
     const Demand& demand_;
+
+    // `x = range(1, n)` gives x its values. If x is known by what is asked it would be a test, and a range is none: another variable has
+    // the values, and x is equal to it.
+    void apart(std::vector<Literal>& body, size_t at)
+    {
+        const Expr& e = *body[at].cond;
+        if (e.op != ExprOp::functor || e.name != "=" || e.args.size() != 2) {
+            return;
+        }
+        for (const size_t side: {0, 1}) {
+            if (e.args[side]->op != ExprOp::var || e.args[1 - side]->op != ExprOp::functor ||
+                e.args[1 - side]->name != "range") {
+                continue;
+            }
+            auto value = std::make_shared<Expr>(*e.args[side]);
+            value->name = std::format("range at {}:{}", e.loc.line, e.loc.column);      // not one of an aggregate's, or around it
+            Literal equal = body[at];
+            equal.cond = std::make_shared<Expr>(e);
+            equal.cond->args = {e.args[side], value};
+            body[at].cond = std::make_shared<Expr>(e);
+            body[at].cond->args[side] = std::move(value);
+            body.push_back(std::move(equal));
+            return;
+        }
+    }
 
     bool knows(const Expr& e) const
     {
@@ -167,13 +201,22 @@ private:
         }
     }
 
+    bool computes(const Expr& e) const
+    {
+        return e.op == ExprOp::functor || (e.op == ExprOp::var && computed.contains(e.name));
+    }
+
     // A test of what is known, or `x = ..` of it.
     bool decides(const Expr& e)
     {
         if (e.op == ExprOp::functor && e.name == "=" && e.args.size() == 2) {
             for (const size_t side: {0, 1}) {
-                if (e.args[side]->op == ExprOp::var && knows(*e.args[1 - side])) {
-                    bound.insert(e.args[side]->name);
+                const Expr& x = *e.args[side];
+                const Expr& value = *e.args[1 - side];
+                if (x.op == ExprOp::var && knows(value)) {
+                    if (bound.insert(x.name).second && computes(value)) {
+                        computed.insert(x.name);
+                    }
                     return true;
                 }
             }
@@ -189,13 +232,17 @@ private:
         }
         Form f{*relation, 0, stage_};
         ee::Rule r;
+        const bool any = !demand_.computed || demand_.computed(a);
         for (size_t c = 0; c < a.args.size() && c < 64; c++) {
-            if (knows(*a.args[c])) {
+            if (knows(*a.args[c]) && (any || !computes(*a.args[c]))) {
                 f.known |= uint64_t{1} << c;
                 r.head.args.push_back(copy_of(a.args[c]));
             }
         }
         LOGOS_TRY(const FormNames names, demand_.form(f));
+        if (names.asked.empty()) {
+            return {};
+        }
         r.loc = r.head.loc = a.loc;
         r.head.rel = names.asked;
         r.body = copy_of(before);
