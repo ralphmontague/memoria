@@ -644,12 +644,17 @@ private:
             };
             auto bool_int = [&](LLVMValueRef b) { return LLVMBuildZExt(B, b, i64, ""); };
             auto nz = [&](LLVMValueRef x) { return LLVMBuildICmp(B, LLVMIntNE, x, LLVMConstInt(i64, 0, 0), ""); };
+            // A NaN is equal to a NaN (eval_dl's).
+            auto same_real = [&] {
+                const LLVMValueRef nans = LLVMBuildAnd(B, LLVMBuildFCmp(B, LLVMRealUNO, v[0], v[0], ""), LLVMBuildFCmp(B, LLVMRealUNO, v[1], v[1], ""), "");
+                return LLVMBuildOr(B, LLVMBuildFCmp(B, LLVMRealOEQ, v[0], v[1], ""), nans, "");
+            };
             switch (e.dl) {
                 case DlFn::eq:
-                    if (a == Cat::real) return CV{no, LLVMBuildFCmp(B, LLVMRealOEQ, v[0], v[1], "")};
+                    if (a == Cat::real) return CV{no, same_real()};
                     return icmp(LLVMIntEQ, LLVMIntEQ);
                 case DlFn::ne:
-                    if (a == Cat::real) return CV{no, LLVMBuildFCmp(B, LLVMRealUNE, v[0], v[1], "")};
+                    if (a == Cat::real) return CV{no, LLVMBuildNot(B, same_real(), "")};
                     return icmp(LLVMIntNE, LLVMIntNE);
                 case DlFn::lt: return icmp(LLVMIntSLT, LLVMIntULT);
                 case DlFn::le: return icmp(LLVMIntSLE, LLVMIntULE);

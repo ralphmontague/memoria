@@ -19,6 +19,7 @@
 // bytes'; the RID reads back.
 
 #include <memoria/sql/array.hpp>
+#include <memoria/sql/record.hpp>
 #include <memoria/sql/dense_key.hpp>
 #include <memoria/sql/json.hpp>
 
@@ -88,6 +89,12 @@ struct Gen {
                 return Value::of_interval(iv);
             }
             case TypeId::text: case TypeId::bytea: return Value::of_text(t, text());
+            case TypeId::date: return Value::of_int(t, int32_t(edge_int()));
+            case TypeId::timestamp: {
+                // In what a day's arithmetic takes, and the infinities.
+                const int64_t e = edge_int(), l = std::numeric_limits<int64_t>::max();
+                return Value::of_int(t, e == l || e == std::numeric_limits<int64_t>::min() ? e : e / 4);
+            }
             default: return Value::of_int(t, edge_int());
         }
     }
@@ -252,4 +259,70 @@ TEST_CASE("sql dense key: jsonb and arrays order as compareJsonbContainers and a
             CHECK(dense::key_column_size(ka, 0) == ka.size());
         }
     }
+}
+
+// Series 14, R4: arrays of other shapes, records of values that are equal and look otherwise, one in another.
+TEST_CASE("sql dense key: arrays' shapes and records' fields", "[sql-dense]")
+{
+    std::mt19937_64 rng(11);
+    TextPool pool;
+    std::deque<std::string> keep;
+    const auto number = [&] {
+        static const char* const texts[] = {"0", "-0.0", "1", "1.0", "1.00", "-1", "100", "0.01", "NaN", "2.50", "2.5"};
+        return Value::of_numeric(*Numeric::parse(texts[rng() % std::size(texts)], pool));
+    };
+    const auto array = [&](auto&& element, TypeId elem) {
+        ArrayBuilder ab(elem);
+        const size_t n = rng() % 5;
+        for (size_t i = 0; i < n; i++) ab.push(rng() % 6 == 0 ? Value::null_of(elem) : element());
+        if (n && rng() % 2) {
+            ArrayShape sh;
+            sh.ndim = n == 4 ? 1 + int(rng() % 3) : 1 + int(rng() % 2);
+            for (int d = 0; d < sh.ndim; d++) sh.dims[d] = 1, sh.lbs[d] = int32_t(rng() % 4) - 1;
+            sh.dims[rng() % uint64_t(sh.ndim)] = uint32_t(n);
+            if (n == 4 && sh.ndim > 1 && rng() % 2) {
+                for (int d = 0; d < sh.ndim; d++) sh.dims[d] = 1;
+                sh.dims[0] = sh.dims[size_t(sh.ndim) - 1] = 2;
+            }
+            ab.set_shape(sh);
+        }
+        return Value::of_text(TypeId::array, keep.emplace_back(std::move(ab).finish()));
+    };
+    const auto record = [&](this auto& self, int depth) -> Value {
+        std::vector<Value> fs;
+        fs.push_back(rng() % 5 == 0 ? Value::null_of(TypeId::int4) : Value::of_int(TypeId::int4, int64_t(rng() % 3) - 1));
+        fs.push_back(rng() % 5 == 0 ? Value::null_of(TypeId::numeric) : number());
+        fs.push_back(Value::of_text(TypeId::text, rng() % 2 ? "" : std::string_view("a\0", 2)));
+        if (depth < 2 && rng() % 2) fs.push_back(self(depth + 1));
+        return Value::of_text(TypeId::record, keep.emplace_back(make_record(fs)));
+    };
+    size_t equal = 0;
+    for (int kind = 0; kind < 4; kind++) {
+        const auto made = [&]() -> Value {
+            switch (kind) {
+                case 0: return array([&] { return Value::of_int(TypeId::int4, int64_t(rng() % 3)); }, TypeId::int4);
+                case 1: return array(number, TypeId::numeric);
+                case 2: return record(0);
+                default: return array([&] { return record(1); }, TypeId::record);
+            }
+        };
+        for (int i = 0; i < 20000; i++) {
+            const Value a = made(), b = made();
+            std::string ka = key_of(std::span<const Value>(&a, 1)), kb = key_of(std::span<const Value>(&b, 1));
+            INFO(*format(a) << " vs " << *format(b));
+            REQUIRE(sign(ka.compare(kb)) == sign(compare(a, b)));
+            equal += compare(a, b) == 0;
+            CHECK(dense::key_column_size(ka, 0) == ka.size());
+            for (size_t cut = 0; cut < ka.size(); cut++) CHECK(dense::key_column_size(std::string_view(ka).substr(0, cut), 0) == 0);
+            // What is behind it does not change the order.
+            const std::string alone = ka;
+            dense::key_append_int(int64_t(rng() % 9) - 4, ka);
+            dense::key_append_int(int64_t(rng() % 9) - 4, kb);
+            if (compare(a, b)) REQUIRE(sign(ka.compare(kb)) == sign(compare(a, b)));
+            CHECK(dense::key_column_size(ka, 0) == alone.size());
+            CHECK(dense::key_rid(ka, 0));
+        }
+        keep.clear();
+    }
+    CHECK(equal > 1000);
 }

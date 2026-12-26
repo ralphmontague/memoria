@@ -582,9 +582,11 @@ private:
     }
 
     // A method's argument, a STR or a NUM node (the grammar's str_arg, int_elem).
-    static const jir::Num* num_of(const std::optional<jir::Expr>& n) noexcept
+    // By value: the callers give what a node's field returns, a temporary.
+    static std::optional<jir::Num> num_of(const std::optional<jir::Expr>& n) noexcept
     {
-        return n ? n->get_if<jir::Num>() : nullptr;
+        const auto* v = n ? n->get_if<jir::Num>() : nullptr;
+        return v ? std::optional<jir::Num>(*v) : std::nullopt;
     }
 
     Expected<lw::AnyVal> string_arg(const std::optional<jir::Expr>& n)
@@ -858,7 +860,7 @@ private:
             }
             case Jpi::time: case Jpi::time_tz: case Jpi::timestamp: case Jpi::timestamp_tz: {
                 lw::AnyVal a;
-                if (const auto* v = num_of(n.value())) {
+                if (const auto v = num_of(n.value())) {
                     LOGOS_TRY(a, number(v->value()));
                 }
                 return node(*m, {a});
@@ -870,7 +872,7 @@ private:
             }
             case Jpi::str_split_part: {
                 LOGOS_TRY(auto a, string_arg(n.lhs()));
-                const auto* b = num_of(n.rhs());
+                const auto b = num_of(n.rhs());
                 if (!b) return sql_error("XX000", "split_part's position is not a number");
                 LOGOS_TRY(auto bv, signed_int(*b));
                 return node(*m, {a, bv});

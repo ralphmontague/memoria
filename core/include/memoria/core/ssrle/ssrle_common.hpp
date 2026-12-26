@@ -562,7 +562,8 @@ public:
         code_word |= run.pattern_length() << CODE_WORD_SIZE_BITS;
         code_word |= (run.pattern() & make_mask_safe(run.pattern_length() * Bps)) << (CODE_WORD_SIZE_BITS + PATTERN_LEN);
 
-        code_word |= run.run_length() << (CODE_WORD_SIZE_BITS + PATTERN_LEN + run.pattern_length() * Bps);
+        // By two shifts: a pattern that takes the rest of the word makes it one by 64.
+        code_word |= (static_cast<RunDataT>(run.run_length()) << (CODE_WORD_SIZE_BITS + PATTERN_LEN)) << (run.pattern_length() * Bps);
     }
 
     static size_t decode_unit_to(const CodeUnitT* units, RunT& run) noexcept

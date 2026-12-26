@@ -220,10 +220,10 @@ Expected<SExpr> Binder::any_all_rest(ExprRef e, SExpr x, SExpr a, Scope& s)
     if (is_unknown(x)) {
         LOGOS_TRY(x, coerce(x, elem));
     }
-    auto ct = compare_type(x->get_type().id, elem.id);
+    const auto ct = compare_type(x->get_type(), elem);
     if (!ct) return no_operator(e.op(), x->get_type(), elem);
-    LOGOS_TRY(x, coerce(x, SqlType{*ct}));
-    LOGOS_TRY(a, coerce(a, SqlType::array_of(SqlType{*ct})));
+    LOGOS_TRY(x, coerce(x, *ct));
+    LOGOS_TRY(a, coerce(a, SqlType::array_of(*ct)));
     static const std::pair<std::string_view, Fn> ops[] = {
         {"=", Fn::eq}, {"<>", Fn::ne}, {"<", Fn::lt}, {"<=", Fn::le}, {">", Fn::gt}, {">=", Fn::ge}};
     auto r = mk(BK::any_array, SqlType{TypeId::boolean});
@@ -453,10 +453,10 @@ Expected<SExpr> Binder::array_func(const std::string& name, std::vector<SExpr>& 
         if (is_unknown(args[ei])) {
             LOGOS_TRY(args[ei], coerce(args[ei], et));
         }
-        auto ct = compare_type(et.id, args[ei]->get_type().id);
+        const auto ct = compare_type(et, args[ei]->get_type());
         if (!ct) return nofn();
-        LOGOS_TRY(args[ai], coerce(args[ai], SqlType::array_of(SqlType{*ct})));
-        LOGOS_TRY(args[ei], coerce(args[ei], SqlType{*ct}));
+        LOGOS_TRY(args[ai], coerce(args[ai], SqlType::array_of(*ct)));
+        LOGOS_TRY(args[ei], coerce(args[ei], *ct));
         return {};
     };
     if ((name == "array_position" && (args.size() == 2 || args.size() == 3)) || (name == "array_positions" && args.size() == 2)) {

@@ -36,7 +36,9 @@ void RowCodec::encode(RowRef r, std::string& out) const
     out.append(4, '\0');
     const size_t words_at = out.size();
     out.append(size_t(layout_.stride) * 8, '\0');
-    auto word = [&](size_t i) -> uint64_t* { return reinterpret_cast<uint64_t*>(out.data() + words_at) + i; };
+    // The row starts where the one before it ended: its words are at any address.
+    auto at_word = [&](size_t i) { return out.data() + words_at + i * 8; };
+    auto put = [&](size_t i, uint64_t w) { std::memcpy(at_word(i), &w, 8); };
     auto bytes = [&](std::string_view b) {
         const uint64_t off = out.size() - words_at;
         out.append(b);
@@ -46,13 +48,15 @@ void RowCodec::encode(RowRef r, std::string& out) const
         const Value& v = r[c];
         const uint32_t at = layout_.slot[c];
         if (v.null) {
-            *word(c >> 6) |= uint64_t(1) << (c & 63);
+            uint64_t w;
+            std::memcpy(&w, at_word(c >> 6), 8);
+            put(c >> 6, w | uint64_t(1) << (c & 63));
             continue;
         }
         switch (layout_.kinds[c]) {
-            case Kind::boolean: *word(at) = v.b; break;
-            case Kind::integer: *word(at) = uint64_t(v.i); break;
-            case Kind::real: std::memcpy(word(at), &v.f, 8); break;
+            case Kind::boolean: put(at, v.b); break;
+            case Kind::integer: put(at, uint64_t(v.i)); break;
+            case Kind::real: std::memcpy(at_word(at), &v.f, 8); break;
             case Kind::numeric: {
                 const uint64_t meta = uint64_t(uint32_t(v.n.scale)) | uint64_t(v.n.kind) << 32 | uint64_t(v.n.is_long) << 40
                                       | uint64_t(v.n.negative) << 41;
@@ -66,14 +70,14 @@ void RowCodec::encode(RowRef r, std::string& out) const
                     w1 = uint64_t(u >> 64);
                 }
                 // `out` may have grown: the words written by index after.
-                *word(at) = w0;
-                *word(at + 1) = w1;
-                *word(at + 2) = meta;
+                put(at, w0);
+                put(at + 1, w1);
+                put(at + 2, meta);
                 break;
             }
             case Kind::string: {
                 const uint64_t w = bytes(v.s);
-                *word(at) = w;
+                put(at, w);
                 break;
             }
         }

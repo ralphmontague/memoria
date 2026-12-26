@@ -1976,7 +1976,6 @@ private:
     // V-a: a Datalog program: its text, its .tables' queries.
     Expected<void> program(ast::TableRef& t, const ir::ProgramRange& n)
     {
-        if (s_.programs) *s_.programs = true;
         t.kind = ast::TableRef::K::program;
         auto p = std::make_shared<ast::Program>();
         p->text = std::string(n.text());

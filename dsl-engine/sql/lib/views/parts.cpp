@@ -313,10 +313,13 @@ bool reads_outer(const Branch& b)
 
 SExpr null_of(const SqlType& t) { return constant(Value::null_of(t.id), t); }
 SExpr truth(bool is) { return constant(Value::of_bool(is), SqlType{TypeId::boolean}); }
+// Whether it has no value. IS NULL is true of a row whose fields all are NULL too.
 SExpr is_null(const SExpr& e)
 {
-    auto x = mk(BK::is_null, SqlType{TypeId::boolean});
-    x->set_args({e});
+    const bool row = e->get_type().id == TypeId::record;
+    auto x = mk(row ? BK::is_distinct : BK::is_null, SqlType{TypeId::boolean});
+    x->set_args(row ? std::vector<SExpr>{e, null_of(e->get_type())} : std::vector<SExpr>{e});
+    x->set_negated(row);
     set_key(*x);
     return x;
 }

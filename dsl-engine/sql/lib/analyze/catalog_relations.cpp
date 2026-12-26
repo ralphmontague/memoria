@@ -1043,7 +1043,7 @@ std::vector<IndexRow> index_rows(StoreAccess& st, const SessionCatalog::Contents
         row.reloptions = ix->reloptions;
         if (ix->gin && !ix->cols.empty()) {
             const std::string_view oc = ix->opclass;
-            const TypeId ct = t->cols[size_t(ix->cols[0])].type.id;
+            const TypeId ct = row.types[0].id;   // the key may be an expression: no column (-1)
             row.opclass_oid = oc == "jsonb_path_ops" ? JsonbPathOpsOid
                               : oc == "jsonb_ops"    ? JsonbOpsOid
                               : oc == "array_ops"    ? ArrayOpsOid

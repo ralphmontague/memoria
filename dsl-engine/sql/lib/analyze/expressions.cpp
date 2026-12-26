@@ -569,11 +569,11 @@ Expected<SExpr> Binder::expr_body(ExprRef e, Scope& s)
                     if (!result_common_type(t, all[i]->get_type())) return no_operator("=", all[0]->get_type(), all[i]->get_type());
                     continue;
                 }
-                auto c = compare_type(t.id, all[i]->get_type().id);
+                const auto c = compare_type(t, all[i]->get_type());
                 if (!c) {
                     return no_operator("=", all[0]->get_type(), all[i]->get_type());
                 }
-                t = SqlType{*c};
+                t = *c;
             }
             if (t.id == TypeId::unknown) t = SqlType{TypeId::text};
             // Numbers of two items or more: PostgreSQL's select_common_type of
@@ -597,7 +597,8 @@ Expected<SExpr> Binder::expr_body(ExprRef e, Scope& s)
                 if (numbers && best >= 0) t = SqlType{order[best]};
             }
             for (auto& a: all) {
-                LOGOS_TRY(a, coerce(a, t.id == TypeId::enum_ ? t : SqlType{t.id}));
+                const bool made_of = t.id == TypeId::enum_ || t.id == TypeId::array || t.id == TypeId::record || ranged(t);
+                LOGOS_TRY(a, coerce(a, made_of ? unmodified(t) : SqlType{t.id}));
             }
             auto c = mk(BK::in_list, SqlType{TypeId::boolean});
             c->set_negated(e.negated());
@@ -727,18 +728,18 @@ Expected<SExpr> Binder::subquery(ExprRef e, Scope& s)
             if (is_unknown(x)) {
                 LOGOS_TRY(x, coerce(x, t));
             }
-            auto ct = compare_type(x->get_type().id, t.id);
+            const auto ct = compare_type(x->get_type(), t);
             if (!ct) return no_operator("=", x->get_type(), t);
-            LOGOS_TRY(x, coerce(x, SqlType{*ct}));
+            LOGOS_TRY(x, coerce(x, *ct));
             xs.push_back(x);
             SExpr c = colref(int(i), t);
-            if (t.id != *ct) {
-                auto k = mk(BK::cast, SqlType{*ct});
+            if (t.id != ct->id || t.elem != ct->elem) {
+                auto k = mk(BK::cast, *ct);
                 k->set_args({c});
                 set_key(*k);
                 c = k;
             }
-            types.push_back(SqlType{*ct});
+            types.push_back(*ct);
             cols.push_back(std::move(c));
         }
         r->set_items(std::move(xs));
@@ -768,16 +769,16 @@ Expected<SExpr> Binder::subquery(ExprRef e, Scope& s)
             if (is_unknown(lhs)) {
                 LOGOS_TRY(lhs, coerce(lhs, t));
             }
-            auto ct = compare_type(lhs->get_type().id, t.id);
+            const auto ct = compare_type(lhs->get_type(), t);
             if (!ct) {
                 return no_operator(e.op().empty() ? "=" : e.op(), lhs->get_type(), t);
             }
-            LOGOS_TRY(lhs, coerce(lhs, SqlType{*ct}));
-            if (t.id != *ct) {
-                auto c = mk(BK::cast, SqlType{*ct});
+            LOGOS_TRY(lhs, coerce(lhs, *ct));
+            if (t.id != ct->id || t.elem != ct->elem) {
+                auto c = mk(BK::cast, *ct);
                 c->set_args({colref(0, t)});
                 set_key(*c);
-                plan = make::project(plan, {c}, plan->get_names(), {SqlType{*ct}});
+                plan = make::project(plan, {c}, plan->get_names(), {*ct});
             }
             r = mk(BK::in_sub, SqlType{TypeId::boolean});
             r->set_lhs(lhs);

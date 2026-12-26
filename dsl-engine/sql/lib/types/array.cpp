@@ -956,6 +956,8 @@ int compare_arrays(std::string_view a, std::string_view b, uint16_t coll) noexce
     if (p.ndim != q.ndim) return p.ndim < q.ndim ? -1 : 1;
     for (int d = 0; d < p.ndim; d++) {
         if (p.dims[d] != q.dims[d]) return p.dims[d] < q.dims[d] ? -1 : 1;
+    }
+    for (int d = 0; d < p.ndim; d++) {
         if (p.lbs[d] != q.lbs[d]) return p.lbs[d] < q.lbs[d] ? -1 : 1;
     }
     return 0;

@@ -87,3 +87,42 @@ keys and indexes; partitions made, attached, detached, dropped; views replaced, 
 **As it is**: a column's type can be changed under a view whose own columns keep their types by it, `c::int` for one. PostgreSQL refuses any. A text that is no number is then an error of the INSERT that brings it.
 
 **Costs**: none at run time; ATTACH and DETACH that change numbers read every stored tree once, as a rename does.
+
+## R4. Values
+
+`tests/datalog/view_values.py` is the law of the round: a table of values of one type, the ends of the type and the pairs that are equal and not alike among them, 43 types; queries and programs that compare, group, join, sort and count them; each as a computed view and as an incremental one, after every statement of a random history.
+And without views: the keys of indexes against comparing (`sql_dense_key_test.cpp`, `tests/sql/slt/keys_of_values.test`), Datalog's functors at the ends of their types.
+The same, and the unit tests of the engine, the corpus and `tests/sql/slt`, under ASan and UBSan.
+
+**Broken and fixed: keys**
+
+- **A primary key of a composite type was the bytes of its record.** `(1, 1.0)` and `(1, 1.00)` are equal and were both taken; a lookup missed rows; the order was that of the bytes. The key is of the fields' keys now.
+- **Arrays of another shape and the same elements were refused as duplicates**: `{1,2}`, `{{1,2}}` and `[0:1]={1,2}`. The key ends with the shape, and `compare` looks at all lengths and then at all lower bounds, as PostgreSQL's.
+- The circuit's groups are made of the same keys: **GROUP BY, DISTINCT, set operations and `count(DISTINCT)` of such values gave an incremental view more groups than its query has**.
+- The catalog's format is 5 for it, and a store of format 3 or 4 is refused with what to do (dump and restore): its indexes may have the old keys.
+
+**Broken and fixed: comparing**
+
+- **`NOT IN` in an incremental view took a record whose fields all are NULL for NULL.**
+- **`text[]` under a nondeterministic collation** was compared by it and hashed by bytes: GROUP BY, DISTINCT and hash joins had equal arrays apart.
+- **`IN` with an array, a record, an enum**: `ARRAY[1] IN (SELECT ..)` was "cannot cast type integer to unknown", `r IN ('(1,1)')` "input of anonymous composite types is not implemented"; and enums or ranges of two types were compared without a word. One function says what two types are compared in, `compare_type`, for `=`, `IN`, `ANY` and `ALL`.
+- **A NaN in Datalog**: equal to itself in a join, in `=` and `<=`, and `!=` to itself as well, in the batch engine; the circuit said it was not. It is one value, equal to itself and after `+inf`, with the JIT and without. Its text is `nan`; it was `-nan` for a NaN with a sign, so that two equal values had two texts.
+
+**Broken and fixed: found by the sanitizers**
+
+- **`jsonpath`: `.time(3)`, `.timestamp(3)` and `.split_part(',', 2)`** read their number from a node that was gone already.
+- **`pg_index` and `pg_opclass` for a GIN or GiST index on an expression** looked for the type of column -1, before the table's columns in memory.
+- **A sort's spill** wrote words at addresses that are not a word's. **A run of a sequence whose pattern takes the whole word** was shifted by 64. **A set's chunk was one of two classes**, by the walk that found it, and was cast to the other. A variance of integers near 2^63 took its last square back from a sum that had wrapped; `word_similarity` of a text without words read past an array of no elements (PostgreSQL's code has it too). No answer was wrong by these five; a compiler might have made it so.
+
+What is left of UBSan's reports is in Writ (`ArenaString::create` copies nothing from nowhere; the Logos session has it). Under ASan three tests want more stack than they have, `fib(15)` in PL/pgSQL among them: its frames are larger.
+
+**Held**: integers and floats at the ends of their types; numerics of 400 digits and of scale 1,000, their `NaN` and infinities; `char(n)`'s blanks; -0; dates, times and intervals at their ends, `infinity`; `jsonb` with numbers equal and not alike; bit strings, `uuid`, ranges, multiranges, enums, domains, `tsvector`.
+
+**As it is**
+
+- A field of a composite type is compared without its own collation (PostgreSQL uses the one the type was made with).
+- Which of equal values is shown, `1.0` or `1.00`, may be another in a view than in its query: PostgreSQL does not promise it of two runs either.
+- A sum of floats near the end of the type may be `inf` or an error by the order of the rows, and a view's order is not its query's.
+- `int[] = bigint[]` is allowed.
+
+**Costs**, `scripts/perf-probe.sh` on `sql_bench` with 100,000 rows, before and after: group 189.27 M and 189.29 M, distinct 186.29 and 186.30, sort 115.76 and 115.60, join 284.01 and 284.01, insert 1057.3 and 1057.6 (its spread is 0.15 %). An array's key is as long as before for one dimension from 1.

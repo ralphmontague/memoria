@@ -15,6 +15,7 @@
 #include "cells.hpp"
 
 #include <memoria/flow/batch.hpp>
+#include <memoria/sql/array.hpp>
 #include <memoria/sql/collation.hpp>
 #include <memoria/sql/dense_key.hpp>
 #include <memoria/sql/dense_row.hpp>
@@ -124,13 +125,31 @@ Word Cells::null(ee::Kind k)
 Word Cells::key(const Value& v, uint16_t coll)
 {
     text_.clear();
-    if (!v.null && (is_text(v.type) || v.type == TypeId::bpchar) && collate_nondeterministic(coll)) {
-        std::string_view s = v.s;
-        while (v.type == TypeId::bpchar && s.ends_with(' ')) {
+    const auto string = [&](const Value& of, std::string& out) {
+        std::string_view s = of.s;
+        while (of.type == TypeId::bpchar && s.ends_with(' ')) {
             s.remove_suffix(1);
         }
+        collate_sort_key(coll, s, out);
+    };
+    if (!v.null && is_string(v.type) && collate_nondeterministic(coll)) {
         text_ = 'c';
-        collate_sort_key(coll, s, text_);
+        string(v, text_);
+    }
+    else if (const auto a = !v.null && v.type == TypeId::array && collate_nondeterministic(coll) ? ArrayView::of(v.s) : std::nullopt;
+             a && is_string(a->elem())) {
+        ArrayBuilder keys(TypeId::bytea);
+        std::string one;
+        for (const Value& e: *a) {
+            one.clear();
+            if (!e.null) {
+                string(e, one);
+            }
+            keys.push(e.null ? Value::null_of(TypeId::bytea) : Value::of_text(TypeId::bytea, one));
+        }
+        keys.set_shape(a->shape());
+        const std::string all = std::move(keys).finish();
+        dense::key_append(Value::of_text(TypeId::array, all), text_);
     }
     else {
         dense::key_append(v, text_);

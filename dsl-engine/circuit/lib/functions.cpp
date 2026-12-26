@@ -184,7 +184,8 @@ std::string written(Kind k, Word w)
 {
     if (k == Kind::float_) {
         char s[512];
-        std::snprintf(s, sizeof(s), "%f", real_of_word(w));     // Soufflé's
+        const double v = real_of_word(w);
+        std::snprintf(s, sizeof(s), "%f", v != v ? std::fabs(v) : v);     // Soufflé's
         return s;
     }
     return k == Kind::unsigned_ ? std::to_string(w) : std::to_string(int_of_word(w));

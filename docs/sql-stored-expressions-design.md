@@ -707,6 +707,8 @@ without its history), so S4 introduces the format number and the migration (D8).
      `the database's SQL catalog is format 2, made by an older build of Memoria: this build
      reads format 3 only. To keep its data, dump it with pg_dump from the build that made it
      and restore it into a new database`. A newer format is refused by its number too.
+     (4 since V-a for stores with Datalog programs; **5** since 2026-12-26 for all: the keys of
+     arrays and records in indexes changed, sql-gin-design.md.)
    - **Gone:** `migrate_catalog`, `migrates()`, the table marker, the replay at the load
      (`table_of`, `partition_table_of` and `apply_alter` are the DDL's alone), CREATE INDEX
      parsed at the load, `legacy_keys_of`, `upgrade_def`, the OIDs made for objects without

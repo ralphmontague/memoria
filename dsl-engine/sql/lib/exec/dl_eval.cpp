@@ -115,7 +115,7 @@ std::string dl_format(const Value& v)
         case TypeId::ubigint: return std::to_string(uint64_t(v.i));
         case TypeId::float8: {
             char buf[64];
-            std::snprintf(buf, sizeof(buf), "%.17g", v.f);
+            std::snprintf(buf, sizeof(buf), "%.17g", v.f != v.f ? std::fabs(v.f) : v.f);   // a NaN has no sign
             return buf;
         }
         case TypeId::boolean: return v.b ? "true" : "false";
@@ -284,8 +284,8 @@ Expected<Value> eval_dl(const BExpr& e, RowRef row, Ctx& ctx)
     switch (e.dl) {
         case DlFn::eq:
         case DlFn::ne: {
-            const bool eq = is_float(k) ? a[0].f == a[1].f : compare(a[0], a[1]) == 0;
-            return Value::of_bool(eq == (e.dl == DlFn::eq));
+            // As the joins and the circuit have it, and as <= has: a NaN is equal to a NaN.
+            return Value::of_bool((compare(a[0], a[1]) == 0) == (e.dl == DlFn::eq));
         }
         case DlFn::lt: return Value::of_bool(compare(a[0], a[1]) < 0);
         case DlFn::le: return Value::of_bool(compare(a[0], a[1]) <= 0);
@@ -339,7 +339,7 @@ Expected<Value> eval_dl(const BExpr& e, RowRef row, Ctx& ctx)
                 // Soufflé's to_string is C++17's std::to_string: floats as %f
                 // (C++26's prints the shortest form, P2587).
                 char buf[512];
-                std::snprintf(buf, sizeof(buf), "%f", a[0].f);
+                std::snprintf(buf, sizeof(buf), "%f", a[0].f != a[0].f ? std::fabs(a[0].f) : a[0].f);
                 return text_value(buf, ctx.pool);
             }
             return text_value(dl_format(a[0]), ctx.pool);

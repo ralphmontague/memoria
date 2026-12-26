@@ -17,6 +17,7 @@
 #include <memoria/ee/values.hpp>
 
 #include <charconv>
+#include <cmath>
 #include <cstdio>
 
 namespace memoria::ee {
@@ -83,7 +84,8 @@ std::string format(Kind k, Word w, const SymbolTable& symbols)
         case Kind::unsigned_: return std::to_string(w);
         case Kind::float_: {
             char buf[64];
-            std::snprintf(buf, sizeof(buf), "%.17g", as_f64(w));
+            const double v = as_f64(w);
+            std::snprintf(buf, sizeof(buf), "%.17g", v != v ? std::fabs(v) : v);   // a NaN has no sign
             return buf;
         }
         case Kind::symbol:    return std::string(symbols.text(w));

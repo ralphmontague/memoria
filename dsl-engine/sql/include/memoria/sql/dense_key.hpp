@@ -31,7 +31,10 @@
 //              0x00; a negative's exponent negated, its bytes complemented
 //   strings    0x20, the bytes with 0x00 as 0x00 0xFF, then 0x00 0x00
 //              (char(n) without its pad; bytea as its bytes)
-//   arrays     0x50, the elements' keys, then 0x00 (docs/sql-gin-design.md, G1)
+//   arrays     0x50, the elements' keys, then 0x02 (docs/sql-gin-design.md, G1); of
+//              one dimension from less than 1: 0x01 and its lower bound; of another
+//              shape: 0x03, the dimensions' count, their lengths, their lower bounds
+//   records    0x58, the fields' keys, then 0x00
 //   jsonb      0x60, the tokens of compareJsonbContainers' walk: an array's 0x90,
 //              its count, 0x00 raw scalar / 0x01; an object's 0x91, its count; a
 //              key 0x82 and its string; a scalar its rank (null 0x80, string 0x82,

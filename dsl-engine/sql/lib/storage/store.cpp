@@ -632,16 +632,16 @@ bool retype(SqlType& t, TypeId kind, int32_t from, int32_t to) noexcept
 // Refused with the way out in the message: a store is not migrated between formats.
 Expected<void> storage_impl::check_catalog_format(uint64_t format)
 {
-    if (format == CatalogFormat || format == CatalogFormatPrograms) return {};
-    if (format > CatalogFormatPrograms) {
+    if (format == CatalogFormat) return {};
+    if (format > CatalogFormat) {
         return make_error(ErrorCode::INVALID_ARGUMENT,
-                          "the database's SQL catalog is format {}, made by a newer build of Memoria: this build reads formats {} and {}",
-                          format, CatalogFormat, CatalogFormatPrograms);
+                          "the database's SQL catalog is format {}, made by a newer build of Memoria: this build reads format {}",
+                          format, CatalogFormat);
     }
     return make_error(ErrorCode::INVALID_ARGUMENT,
-                      "the database's SQL catalog is format {}, made by an older build of Memoria: this build reads formats {} and {} only. "
+                      "the database's SQL catalog is format {}, made by an older build of Memoria: this build reads format {} only. "
                       "To keep its data, dump it with pg_dump from the build that made it and restore it into a new database",
-                      std::max<uint64_t>(format, 1), CatalogFormat, CatalogFormatPrograms);
+                      std::max<uint64_t>(format, 1), CatalogFormat);
 }
 
 Expected<void> Storage::Impl::load()

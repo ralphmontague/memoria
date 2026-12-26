@@ -247,6 +247,8 @@ bool is_unknown(const SExpr& e);
 std::optional<TypeId> arith_type(TypeId a, TypeId b);
 bool datetime_castable(TypeId from, TypeId to);
 std::optional<TypeId> compare_type(TypeId a, TypeId b);
+// The same of whole types: what an array's elements are, which enum, range or composite type. None: there is no such operator.
+std::optional<SqlType> compare_type(const SqlType& a, const SqlType& b);
 std::optional<TypeId> timestamp_series(const std::vector<SExpr>& args);
 std::string col_name(const SNode& e, ExprRef a);
 bool contains_agg(const SNode& e);

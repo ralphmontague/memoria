@@ -1,0 +1,147 @@
+# Keys and comparisons of values that are made of others: arrays, composite types, ranges, enums (series 14, R4)
+hash-threshold 1000
+
+statement ok
+CREATE TYPE pair AS (a int, b numeric)
+
+# A composite type's equal values are one key, whatever their scales
+statement ok
+CREATE TABLE r(v pair PRIMARY KEY)
+
+statement ok
+INSERT INTO r VALUES ('(1,1.0)'), ('(-1,1)'), ('(200000,2)'), ('(3,)'), ('(3,NaN)'), ('(,)')
+
+statement error duplicate key value
+INSERT INTO r VALUES ('(1,1.00)')
+
+query T nosort
+SELECT v::text AS x FROM r ORDER BY v
+----
+(-1,1)
+(1,1.0)
+(3,NaN)
+(3,)
+(200000,2)
+(,)
+
+query T nosort
+SELECT v::text AS x FROM r WHERE v = '(1,1.000)'
+----
+(1,1.0)
+
+query T nosort
+SELECT v::text AS x FROM r WHERE v > '(1,1.000)' AND v <= '(3,)' ORDER BY v
+----
+(3,NaN)
+(3,)
+
+statement ok
+CREATE TABLE ra(v pair[] PRIMARY KEY)
+
+statement ok
+INSERT INTO ra VALUES ('{"(1,1.0)"}')
+
+statement error duplicate key value
+INSERT INTO ra VALUES ('{"(1,1.00)"}')
+
+# Arrays of other shapes are other values
+statement ok
+CREATE TABLE a(v int[] PRIMARY KEY)
+
+statement ok
+INSERT INTO a VALUES ('{1,2}'), ('[0:1]={1,2}'), ('{{1,2}}'), ('{{1},{2}}'), ('[2:3]={1,2}'), ('{}'), ('{1}'), ('{1,2,0}')
+
+statement error duplicate key value
+INSERT INTO a VALUES ('[1:2]={1,2}')
+
+query T nosort
+SELECT v::text AS x FROM a ORDER BY v
+----
+{}
+{1}
+[0:1]={1,2}
+{1,2}
+[2:3]={1,2}
+{{1,2}}
+{{1},{2}}
+{1,2,0}
+
+query T nosort
+SELECT v::text AS x FROM a WHERE v = '{{1,2}}'
+----
+{{1,2}}
+
+# IN, ANY and their like of such values
+statement ok
+CREATE TYPE mood AS ENUM ('a', 'b')
+
+statement ok
+CREATE TYPE mood2 AS ENUM ('a', 'b')
+
+statement ok
+CREATE TABLE t(v int[], w bigint[], p pair, r int4range, s int8range, m mood, n mood2, z mood[])
+
+statement ok
+INSERT INTO t VALUES ('{1}', '{1}', '(1,1)', '[1,2)', '[1,2)', 'a', 'a', '{a}'), ('{2}', '{3}', '(,)', 'empty', 'empty', 'b', 'b', '{b}')
+
+query TTTTT rowsort
+SELECT v::text, v IN (SELECT v FROM t), v IN (SELECT w FROM t), v IN ('{1}', '{5}'), v = ANY (SELECT v FROM t WHERE v > '{1}') FROM t
+----
+{1}
+t
+t
+t
+f
+{2}
+t
+f
+f
+t
+
+query TTTT rowsort
+SELECT p::text, p IN ('(1,1.00)', '(2,2)'), p NOT IN (SELECT p FROM t WHERE m = 'a'), p IN (SELECT p FROM t) FROM t
+----
+(,)
+f
+t
+t
+(1,1)
+t
+f
+t
+
+query TT rowsort
+SELECT z::text, z IN (SELECT z FROM t WHERE m = 'a') FROM t
+----
+{a}
+t
+{b}
+f
+
+statement error operator does not exist: int4range = int8range
+SELECT r IN (SELECT s FROM t) FROM t
+
+statement error operator does not exist: mood = mood2
+SELECT m IN (SELECT n FROM t) FROM t
+
+# Arrays of a collation that takes 'a' and 'A' for one
+statement ok
+CREATE COLLATION ci (provider = icu, locale = 'und-u-ks-level2', deterministic = false)
+
+statement ok
+CREATE TABLE c(id int, v text[] COLLATE ci)
+
+statement ok
+INSERT INTO c VALUES (1, '{a}'), (2, '{A}'), (3, '{b}'), (4, '{{a}}')
+
+query III nosort
+SELECT (SELECT count(*) FROM (SELECT DISTINCT v FROM c) q), (SELECT count(*) FROM (SELECT v FROM c GROUP BY v) q), count(DISTINCT v) FROM c
+----
+3
+3
+3
+
+query I nosort
+SELECT count(*) FROM c x JOIN c y ON x.v = y.v
+----
+6

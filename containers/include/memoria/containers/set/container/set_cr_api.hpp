@@ -76,12 +76,10 @@ public:
     using CollectionChunkT = CollectionChunk<Key, ApiProfile<Profile>>;
     using ChunkSharedPtr = IterSharedPtr<CollectionChunkT>;
 
-    struct CollectionChunkTypes: bt::ChunkTypes<Ctx> {
-        using CollectionKeyType = Key;
-    };
-
-
-    using CollectionChunkImplT = CollectionChunkImpl<CollectionChunkTypes>;
+    // The collection's: a set's chunks are of one class, whichever part's walk
+    // made them (the writer's parts cast them to it).
+    using CollectionChunkTypes = typename collection::CtrApiRPart<Ctx>::CollectionChunkTypes;
+    using CollectionChunkImplT = typename collection::CtrApiRPart<Ctx>::CollectionChunkImplT;
 
     using EntriesPath = IntList<0, 1>;
 

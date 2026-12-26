@@ -456,12 +456,14 @@ Expected<void> accumulate(const AggSpec& a, AggState& s, const Value& v, TextPoo
                 // A square fits 127 bits, their sum may not: the overflow
                 // spills to numeric (Q-R33: three values near 2^63 wrapped).
                 const __int128 sq = __int128(v.i) * v.i;
-                if (__builtin_add_overflow(s.isum2, sq, &s.isum2)) {
-                    LOGOS_TRY(auto t, accum_add(s.nsum2, Numeric::of_i128(s.isum2 - sq, pool), pool));
+                __int128 sum;
+                if (__builtin_add_overflow(s.isum2, sq, &sum)) {
+                    LOGOS_TRY(auto t, accum_add(s.nsum2, Numeric::of_i128(s.isum2, pool), pool));
                     s.nsum2 = hold(s.nsum2_buf, t);
-                    s.isum2 = sq;
                     s.spilled = true;
+                    sum = sq;
                 }
+                s.isum2 = sum;
             }
             else {
                 LOGOS_TRY(auto t, accum_add(s.nsum, v.n, pool));

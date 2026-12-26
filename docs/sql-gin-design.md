@@ -51,12 +51,14 @@ type's order (the law of T3).
   A scalar's rank byte is below a container's (`0x80`–`0x84` < `0x90` < `0x91`), as
   `type_rank` orders a scalar before a container at the same place. Strings compare bytewise
   (the engine's collation is C, R3).
-- **arrays**: `0x50`, each element's T3 key (NULL `0xF0`, after every value), then `0x00`.
-  Element codes are all above `0x00`, so a shorter array whose elements are a prefix of a
-  longer one's sorts first, as `array_cmp`'s count does. The engine's arrays have one
-  dimension and lower bound 1 (array.hpp), so `array_cmp`'s dimensions and bounds, compared
-  after the count, never differ and are not written.
-- `key_column_size` skips both (a jsonb by its tokens, an array to its `0x00` and the ints).
+- **arrays**: `0x50`, each element's T3 key (NULL `0xF0`, after every value), then `0x02` for an array of one dimension from 1. Another shape is part of the key too, as
+  arrays of other shapes are not equal: `0x01` and the lower bound (one dimension from less than 1), or `0x03`, the count of the dimensions, their lengths, their lower bounds.
+  (Until 2026-12-26 it was `0x00` and no shape: `{1,2}` and `{{1,2}}` were one key.)
+- **records**: `0x58`, each field's T3 key, then `0x00` (2026-12-26; they were the bytes of the record before, so `(1,1.0)` and `(1,1.00)` were two keys).
+  Element codes are all above `0x03`, so a shorter array whose elements are a prefix of a
+  longer one's sorts first, as `array_cmp`'s count does; what ends them sorts the shapes as
+  `array_cmp` does after the count.
+- `key_column_size` skips each (a jsonb by its tokens, an array and a record to their ends).
 - jsonb and arrays then key primary keys, unique constraints and btree indexes; `json` and
   `jsonpath` keep their refusal (no btree opclass in PostgreSQL either).
 

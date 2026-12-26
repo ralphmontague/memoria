@@ -315,6 +315,24 @@ std::optional<TypeId> compare_type(TypeId a, TypeId b)
     return datetime_common(a, b);
 }
 
+std::optional<SqlType> compare_type(const SqlType& a, const SqlType& b)
+{
+    if (a.id == TypeId::array && b.id == TypeId::array) {
+        const auto e = compare_type(a.element(), b.element());
+        return e ? std::optional(SqlType::array_of(*e)) : std::nullopt;
+    }
+    if (a.id != b.id) {
+        const auto t = compare_type(a.id, b.id);
+        return t ? std::optional(SqlType{*t}) : std::nullopt;
+    }
+    switch (a.id) {
+        case TypeId::enum_: return enum_desc(a.mod).oid == enum_desc(b.mod).oid ? std::optional(a) : std::nullopt;
+        case TypeId::range: case TypeId::multirange: return a.mod == b.mod ? std::optional(a) : std::nullopt;
+        case TypeId::record: return a.mod == b.mod ? a : SqlType{TypeId::record};   // their fields are compared one by one
+        default: return SqlType{a.id};
+    }
+}
+
 // generate_series(start, stop, step) of timestamps, PostgreSQL's: of
 // timestamp when its bounds are timestamps, else of timestamptz (dates are
 // cast to it, its category's preferred type); the step an interval.

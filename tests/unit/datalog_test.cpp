@@ -396,6 +396,19 @@ TEST_CASE("M-R13: integers out of range and conversions", "[datalog][memoria-rev
     CHECK(in.lines("u") == Lines{"7"});
 }
 
+// Series 14, R4: it was equal to itself by a join and by <=, and != to itself as well; its text had a sign or had none.
+TEST_CASE("datalog: a NaN is one value", "[datalog]")
+{
+    auto in = run(".decl f(a: float, b: float)\nf(0.0 / 0.0, 0.0 / 0.0). f(1, 0.0 / 0.0). f(0.0, -0.0). f(-(0.0 / 0.0), 1).\n"
+                  ".decl eq(a: float, b: float)\neq(a, b) :- f(a, b), a = b.\n.decl ne(a: float, b: float)\nne(a, b) :- f(a, b), a != b.\n"
+                  ".decl le(a: float, b: float)\nle(a, b) :- f(a, b), a <= b.\n.decl s(x: symbol)\ns(to_string(a)) :- f(a, _), a >= a + 1.\n");
+    CHECK(in.lines("f") == Lines{"0\t0", "1\tnan", "nan\t1", "nan\tnan"});
+    CHECK(in.lines("eq") == Lines{"0\t0", "nan\tnan"});
+    CHECK(in.lines("ne") == Lines{"1\tnan", "nan\t1"});
+    CHECK(in.lines("le") == Lines{"0\t0", "1\tnan", "nan\tnan"});
+    CHECK(in.lines("s") == Lines{"nan"});
+}
+
 TEST_CASE("M-R13: an empty .input delimiter is an error", "[datalog][memoria-review]")
 {
     // It was found at 0 for ever: a loop until memory ran out.

@@ -15,6 +15,7 @@
 #include <memoria/sql/dense_key.hpp>
 #include <memoria/sql/range.hpp>
 #include <memoria/sql/array.hpp>
+#include <memoria/sql/record.hpp>
 #include <memoria/sql/datetime.hpp>
 #include <memoria/sql/json.hpp>
 #include "tsearch_types.hpp"
@@ -34,6 +35,12 @@ constexpr uint8_t FloatCode = 0x30;
 constexpr uint8_t NumericCode = 0x40;
 constexpr uint8_t StringCode = 0x20;
 constexpr uint8_t ArrayCode = 0x50;   // docs/sql-gin-design.md, G1
+// What ends an array's elements, less than any element's first byte. An array of one dimension from 1 is between those of one
+// dimension from less and all others, which have their shape behind it.
+constexpr uint8_t ArrayEndFromLess = 0x01;   // its lower bound
+constexpr uint8_t ArrayEnd = 0x02;
+constexpr uint8_t ArrayEndShaped = 0x03;     // its dimensions' count, their lengths, their lower bounds
+constexpr uint8_t RecordCode = 0x58;         // its fields' keys, then 0x00
 constexpr uint8_t JsonbCode = 0x60;
 // FTS1: a tsvector's or tsquery's key (tsearch::vector_key, query_key: their
 // order), its bytes as a string's (not 0x70: the integers' codes are
@@ -224,7 +231,26 @@ void key_append(const Value& v, std::string& out)
         out.push_back(char(ArrayCode));
         if (auto a = ArrayView::of(v.s)) {
             for (const Value& e: *a) key_append(e, out);
+            if (a->shaped()) {
+                const ArrayShape s = a->shape();
+                if (s.ndim > 1 || (s.ndim == 1 && s.lbs[0] != 1)) {
+                    const bool less = s.ndim == 1 && s.lbs[0] < 1;
+                    out.push_back(char(less ? ArrayEndFromLess : ArrayEndShaped));
+                    if (!less) {
+                        out.push_back(char(s.ndim));
+                        for (int d = 0; d < s.ndim; d++) key_append_int(s.dims[d], out);
+                    }
+                    for (int d = 0; d < s.ndim; d++) key_append_int(s.lbs[d], out);
+                    return;
+                }
+            }
         }
+        out.push_back(char(ArrayEnd));
+        return;
+    }
+    if (v.type == TypeId::record) {
+        out.push_back(char(RecordCode));
+        for (const Value& f: record_fields(v.s)) key_append(f, out);
         out.push_back(0);
         return;
     }
@@ -335,6 +361,28 @@ size_t key_column_size(std::string_view key, size_t at) noexcept
         return p < key.size() && key[p] == 0x01 ? p + 1 - at : 0;
     }
     if (c == ArrayCode) {
+        size_t p = at + 1;
+        while (p < key.size() && uint8_t(key[p]) > ArrayEndShaped) {
+            const size_t n = key_column_size(key, p);
+            if (!n) return 0;
+            p += n;
+        }
+        if (p >= key.size() || !key[p]) return 0;
+        const auto end = uint8_t(key[p++]);
+        if (end == ArrayEnd) return p - at;
+        int ints = 1;
+        if (end == ArrayEndShaped) {
+            if (p >= key.size() || !key[p] || uint8_t(key[p]) > MaxArrayDims) return 0;
+            ints = 2 * uint8_t(key[p++]);
+        }
+        for (; ints; ints--) {
+            const size_t n = p < key.size() ? int_size(key, p) : 0;
+            if (!n) return 0;
+            p += n;
+        }
+        return p - at;
+    }
+    if (c == RecordCode) {
         size_t p = at + 1;
         while (p < key.size() && key[p] != 0) {
             const size_t n = key_column_size(key, p);

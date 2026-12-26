@@ -78,9 +78,14 @@ if(DATALOG_VIEWS_PYTHON)
   add_test(NAME datalog.as_views
            COMMAND ${DATALOG_VIEWS_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/as_views.py --mdatalog $<TARGET_FILE:mdatalog> --msql $<TARGET_FILE:msql>)
   set_tests_properties(datalog.as_views PROPERTIES LABELS "datalog;sql" TIMEOUT 300)
+  # Incremental views over every type and values that are hard to compare (series 14, R4).
+  add_test(NAME datalog.view_values COMMAND ${DATALOG_VIEWS_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/view_values.py $<TARGET_FILE:msql>)
+  set_tests_properties(datalog.view_values PROPERTIES LABELS "datalog;sql" TIMEOUT 300)
   if(MEMORIA_SQL_JIT)
     add_test(NAME datalog-jit.as_views
              COMMAND ${DATALOG_VIEWS_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/as_views.py --mdatalog $<TARGET_FILE:mdatalog> --msql $<TARGET_FILE:msql>)
     set_tests_properties(datalog-jit.as_views PROPERTIES LABELS datalog-jit TIMEOUT 300 ENVIRONMENT MEMORIA_SQL_JIT=on)
+    add_test(NAME datalog-jit.view_values COMMAND ${DATALOG_VIEWS_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/view_values.py $<TARGET_FILE:msql>)
+    set_tests_properties(datalog-jit.view_values PROPERTIES LABELS datalog-jit TIMEOUT 300 ENVIRONMENT MEMORIA_SQL_JIT=on)
   endif()
 endif()

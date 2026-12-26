@@ -14,6 +14,7 @@
 
 #include "rows.hpp"
 
+#include <memoria/sql/array.hpp>
 #include <memoria/sql/collation.hpp>
 
 #include <logos/writ/arena_string.hpp>
@@ -66,7 +67,7 @@ uint64_t text_hash(std::string_view s) noexcept
         h ^= h >> 32;
     }
     uint64_t w = 0;
-    std::memcpy(&w, s.data() + i, s.size() - i);
+    if (i < s.size()) std::memcpy(&w, s.data() + i, s.size() - i);   // an empty text may have no address
     // A full finalizer (MurmurHash3's fmix64): the table takes the low bits,
     // and a short text's differing bytes are the word's high ones ("node17").
     h ^= w;
@@ -97,18 +98,28 @@ uint64_t hash_values(RowRef r, std::span<const uint16_t> colls) noexcept
     if (colls.empty()) return hash_values(r);
     uint64_t h = 0x9E3779B97F4A7C15ull;
     std::string key;
+    const auto of_string = [&](const Value& v, uint16_t coll) {
+        key.clear();
+        std::string_view text = v.s;
+        if (v.type == TypeId::bpchar) {
+            while (!text.empty() && text.back() == ' ') text.remove_suffix(1);
+        }
+        collate_sort_key(coll, text, key);
+        return hash(Value::of_text(TypeId::bytea, key));
+    };
     for (size_t c = 0; c < r.size(); c++) {
         const Value& v = r[c];
         uint64_t x;
         if (v.null) x = 0x51ull;
-        else if (c < colls.size() && colls[c] && is_string(v.type)) {
-            key.clear();
-            std::string_view text = v.s;
-            if (v.type == TypeId::bpchar) {
-                while (!text.empty() && text.back() == ' ') text.remove_suffix(1);
+        else if (c < colls.size() && colls[c] && is_string(v.type)) x = of_string(v, colls[c]);
+        else if (c < colls.size() && colls[c] && v.type == TypeId::array) {
+            x = 0x9E3779B97F4A7C15ull;
+            if (const auto a = ArrayView::of(v.s)) {
+                for (const Value& e: *a) {
+                    x = (x ^ (e.null ? 0x51ED27ull : of_string(e, colls[c]))) * 0x100000001B3ull;
+                    x ^= x >> 29;
+                }
             }
-            collate_sort_key(colls[c], text, key);
-            x = hash(Value::of_text(TypeId::bytea, key));
         }
         else x = hash(v);
         h = (h ^ x) * 0x100000001B3ull;
@@ -123,7 +134,7 @@ std::vector<uint16_t> nondet_colls(std::span<const SqlType> types)
     for (size_t c = 0; c < types.size(); c++) {
         if (types[c].coll == 0) [[likely]] continue;   // the default's: bytes'
         if (collate_nondeterministic(types[c].coll) && kind_of(types[c].id) == RowLayout::Kind::string
-            && types[c].id != TypeId::array && types[c].id != TypeId::record) {
+            && (types[c].id == TypeId::array ? is_string(types[c].elem) : types[c].id != TypeId::record)) {
             r.resize(types.size());
             r[c] = types[c].coll;
         }
