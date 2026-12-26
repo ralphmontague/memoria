@@ -276,6 +276,9 @@ Expected<size_t> Machine::seen(size_t relation, size_t phase)
 {
     Known& k = known_[relation];
     size_t is = k.base;
+    if (kind(relation) == RelKind::timer) {
+        return is;                          // one that a phase sets comes when it is due
+    }
     for (const auto& [q, wish]: k.wishes) {
         if (q >= phase) {
             break;
@@ -285,7 +288,7 @@ Expected<size_t> Machine::seen(size_t relation, size_t phase)
             LOGOS_TRY(const size_t v, hidden(name(relation) + in_phase("after", q), user_.rels[relation].attrs, q));
             LOGOS_TRY_VOID(own_rule(v, {{wish.in, true}}, 1));
             LOGOS_TRY_VOID(wish.out ? own_rule(v, {{is, true}, {*wish.out, false}}, 1) : own_rule(v, {{is, true}}, 1));
-            fresh_.emplace(v, is);
+            fresh_.emplace(v, std::pair{is, wish});
             named_.emplace(v, Named{relation, 0});
             it = k.versions.emplace(q, v).first;
         }
@@ -313,8 +316,9 @@ Expected<Machine::Watch> Machine::watched(size_t inner)
         named_.emplace(w.came, Named{of, '+'});
         named_.emplace(w.went, Named{of, '-'});
     }
-    for (auto it = fresh_.find(inner); it != fresh_.end(); it = fresh_.find(it->second)) {
-        w.begins_as = it->second;
+    for (auto it = fresh_.find(inner); it != fresh_.end(); it = fresh_.find(it->second.first)) {
+        w.begins_as = it->second.first;
+        w.through.insert(w.through.begin(), it->second.second);
     }
     watches_.emplace(inner, w);
     return w;
@@ -892,12 +896,27 @@ Expected<std::vector<Note>> Machine::add(ee::Rule rule, const std::string& file)
         return std::vector<Note>{};
     }
     LOGOS_TRY(Kept k, look_at(rule, file));
-    if (Known& h = known_[k.head]; kind(k.head) == RelKind::plain && h.filled_by.empty()) {
-        h.phase = k.phase;
-        program_.circuit().set_stage(h.base, k.phase);
+    const bool begins = kind(k.head) == RelKind::plain && known_[k.head].filled_by.empty();
+    const auto phase = known_[k.head].phase;
+    if (begins) {
+        known_[k.head].phase = k.phase;
+        program_.circuit().set_stage(known_[k.head].base, k.phase);
     }
-    LOGOS_TRY(auto inner, translated(rule, k.phase));
-    LOGOS_TRY(auto notes, program_.add(copy_of(inner), file));
+    const auto refused = [&](auto e) {
+        if (begins) {
+            known_[k.head].phase = phase;
+            program_.circuit().set_stage(known_[k.head].base, 0);
+        }
+        return std::unexpected(std::move(e));
+    };
+    auto inner = translated(rule, k.phase);
+    if (!inner) {
+        return refused(std::move(inner.error()));
+    }
+    auto notes = program_.add(copy_of(*inner), file);
+    if (!notes) {
+        return refused(std::move(notes.error()));
+    }
     const RuleChange change = program_.last();
     if (change.times > 1) {
         touched_ = ours_.at(change.rule);
@@ -905,8 +924,8 @@ Expected<std::vector<Note>> Machine::add(ee::Rule rule, const std::string& file)
         return notes;
     }
     if (auto st = answers(rule, k.phase, file, {}, 1); !st) {
-        LOGOS_TRY_VOID(program_.remove(std::move(inner), file));
-        return std::unexpected(std::move(st).error());
+        LOGOS_TRY_VOID(program_.remove(std::move(*inner), file));
+        return refused(std::move(st.error()));
     }
     const uint64_t id = touched_ = ++last_;
     k.number = change.rule;
@@ -1123,15 +1142,21 @@ Expected<void> Machine::feed(int64_t time)
     // What each phase saw last.
     for (auto& [inner, w]: watches_) {
         if (const auto from = std::exchange(w.begins_as, std::nullopt)) {
-            if (*from != inner) {
-                w.began.emplace();
+            if (*from == inner) {
+                c.rows(inner, [&](auto row) { give(w.before, row, 1); });
+                continue;
             }
-            c.rows(*from, [&](auto row) {
-                give(w.before, row, 1);
-                if (w.began) {
-                    w.began->emplace_back(row.begin(), row.end());
+            auto& seen = w.began.emplace();
+            c.rows(*from, [&](auto row) { seen.emplace(row.begin(), row.end()); });
+            for (const Wish& wish: std::exchange(w.through, {})) {
+                if (wish.out) {
+                    c.rows(*wish.out, [&](auto row) { seen.erase(Row(row.begin(), row.end())); });
                 }
-            });
+                c.rows(wish.in, [&](auto row) { seen.emplace(row.begin(), row.end()); });
+            }
+            for (const Row& row: seen) {
+                give(w.before, row, 1);
+            }
         }
         else if (const auto began = std::exchange(w.began, std::nullopt)) {
             // The changes of a relation that is new are not those of what was seen before it.

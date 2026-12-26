@@ -262,6 +262,45 @@ TEST_CASE("a machine: a row wished away in the step that a rule of a later phase
     CHECK(b.rows("s") == Lines{"2"});
 }
 
+TEST_CASE("a machine: what a new rule of a later phase counts as seen", "[machine]")
+{
+    Body b(".decl e(x: number) event\n.decl s(x: number) state\n.decl gone(x: number) action\n.decl come(x: number) action\n"
+           ".phase one\n-s(x) :- e(x).\n+s(x + 10) :- e(x).\n.phase two\n");
+    b.step(0, "s(1). s(2).");
+    b.step(1, "e(1).");
+    CHECK(b.rows("s") == Lines{"11", "2"});
+    // The first phase took 1 away and brought 11 in the last step: the second would have seen that then.
+    CHECK(b.rule(".phase two\ngone(x) :- -s(x).\ncome(x) :- +s(x).") == "");
+    b.step(2, "e(2).");
+    CHECK(b.actions() == Lines{"come: 12", "gone: 2"});
+    b.step(3);
+    CHECK(b.actions().empty());
+}
+
+TEST_CASE("a machine: a timer set in a step is not one that nobody took", "[machine]")
+{
+    Body b(".decl e(x: number) event\n.decl t(at: number, x: number) timer\n.decl lost(at: number, x: number) action\n"
+           ".phase one\n+t(n + 5, x) :- e(x), now(n).\n.phase two\n.phase three\nlost(at, x) :- sys_unanswered_t(at, x).\n");
+    b.step(0, "e(1).");
+    CHECK(b.actions().empty());
+    b.step(5);
+    CHECK(b.actions() == Lines{"lost: 5 1"});
+    b.step(6);
+    CHECK(b.actions().empty());
+}
+
+TEST_CASE("a machine: a rule that the circuit refuses leaves its relation's phase", "[machine]")
+{
+    Body b(".decl e(x: number) event\n.decl d(x: number)\n.decl s(x: number) state\n.decl a(p: symbol, r: symbol) action\n"
+           ".phase one\n.phase two\n.phase three\na(p, r) :- sys_changed(p, r, _, _).\n");
+    CHECK_THAT(b.rule(".phase three\nd(x) :- s(x), d(x), !d(x)."), ContainsSubstring("circle through a negation"));
+    // The second phase asks for d's absence, and would wait for the third.
+    CHECK(b.rule(".phase two\n+s(x) :- e(x), !d(x).") == "");
+    b.step(0, "e(1).");
+    CHECK(b.actions() == Lines{"a: two +s"});
+    CHECK(b.rows("s") == Lines{"1"});
+}
+
 TEST_CASE("a machine: an event that nobody took, and one that nobody saw yet", "[machine]")
 {
     Body b(".decl e(x: number) event\n.decl s(x: number) state\n.decl lost(x: number, p: number) action\n"

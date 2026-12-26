@@ -97,15 +97,16 @@ private:
 
     // What a phase's rules wish of a relation, in relations of `program_`; an event has no `out`. For an
     // action: what they hand out.
+    // What came and went of a relation of `program_` since the last step.
     struct Wish {
         size_t in;
         std::optional<size_t> out;
     };
-    // What came and went of a relation of `program_` since the last step.
     struct Watch {
         size_t before, came, went;
-        std::optional<size_t> begins_as;        // new: the relation whose rows count as seen
-        std::optional<std::vector<Row>> began{};    // those rows, till the next step: if it was another relation
+        std::optional<size_t> begins_as;        // new: the relation whose rows count as seen,
+        std::vector<Wish> through{};            // with what these wished in the last step
+        std::optional<std::set<Row>> began{};   // those rows, till the next step: if the relation is new
     };
     struct Known {
         size_t base{};                          // in program_, as the first phase reads it
@@ -146,7 +147,7 @@ private:
     std::vector<std::string> phases_{""};
     std::vector<Known> known_;
     std::map<size_t, Watch> watches_;           // by relation of program_
-    std::map<size_t, size_t> fresh_;            // versions made since the last step: what was read before
+    std::map<size_t, std::pair<size_t, Wish>> fresh_;   // versions made since the last step: what was read before, and the wish
     std::unordered_map<uint64_t, Kept> kept_;
     std::unordered_map<uint64_t, uint64_t> ours_;       // our numbers by the circuit's
     std::unordered_map<uint64_t, uint64_t> gone_;       // likewise, those they had before `put` since the last step
