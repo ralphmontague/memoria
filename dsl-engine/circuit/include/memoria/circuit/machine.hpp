@@ -93,6 +93,18 @@ public:
     // The steps kept, the oldest first.
     std::vector<Made> history() const;
 
+    // What if (docs/datalog-overlays-design.md, 4). From here on facts, rules and steps are a supposition, with a history or not. One may
+    // be made in another. What is declared in it stays.
+    Expected<void> suppose();
+    // All as it was at the last suppose(): rows, what waited for the next step, time, the rules and their numbers.
+    Expected<void> drop();
+    // It was none: the steps are the machine's.
+    Expected<void> keep();
+    size_t suppositions() const noexcept { return marks_.size(); }
+    // The rows that are there now and were not at the last suppose(), and the reverse: of one relation, or of all that are not of one
+    // step or on demand, as `rows` tells them. It costs what the steps since then changed.
+    Expected<void> differs(std::optional<size_t> relation, const std::function<void(size_t relation, std::span<const Word> row, bool there)>& fn) const;
+
     // A relation's rows: of an event, an action or a derived one those of the last step; of a state
     // those the next step begins with; of a timer those that wait. Of the machine's own what was
     // kept of each phase's last run, if a rule asks for it.
@@ -202,6 +214,7 @@ private:
     struct Entered {
         ee::Rule rule;
         std::string file;
+        bool fresh;                             // it had no number before
     };
     // What the first of a rule's own came to.
     struct First {
@@ -227,6 +240,7 @@ private:
     std::unordered_map<uint64_t, uint64_t> gone_;       // likewise, those they had before `put` since the last step
     std::set<size_t> suspects_;                         // the derived relations that rules read and none fills, or the reverse
     std::set<uint64_t> products_;                       // the rules with a note of their own
+    std::vector<uint64_t> removed_;                     // the numbers in the circuit of the rule that goes
     std::set<uint64_t> moved_;                          // rules with more than one number since then, by ours
     std::vector<size_t> special_;                       // the relations that are more than derived or given
     std::unordered_map<size_t, std::pair<size_t, size_t>> wish_of_;     // by relation of program_: its phase, its relation
@@ -254,6 +268,8 @@ private:
     // With limits or a history.
     Limits limits_;
     bool journal_{};
+    bool taking_back_{};
+    uint64_t coming_{};                                 // the number of the last rule that somebody gave
     std::optional<Diagnosis> diagnosis_;
     std::vector<std::function<Expected<void>(Machine&)>> given_;    // each takes one change back
     std::vector<Word> given_rows_;                      // likewise the facts of plain relations: relation, weight, cells
@@ -283,7 +299,16 @@ private:
         size_t bytes;
     };
     std::deque<Past> past_;
-    size_t history_{}, history_bytes_{}, past_bytes_{};
+    size_t history_{}, history_bytes_{}, past_bytes_{}, forgotten_{};   // the last: how many steps before those of past_
+    using Timer = std::pair<int64_t, std::pair<size_t, Row>>;
+    // Where a supposition began.
+    struct Mark {
+        size_t steps, given, given_rows;                // made till then; what waited, in the journal
+        bool touched;
+        std::vector<std::pair<size_t, std::map<Row, bool>>> pending{};  // of states
+        std::map<Timer, bool> timers{};                 // those that came or went since: whether they were there
+    };
+    std::vector<Mark> marks_;
 
     ee::RelKind kind(size_t relation) const noexcept { return user_.rels[relation].is; }
     const std::string& name(size_t relation) const noexcept { return user_.rels[relation].name; }
@@ -353,6 +378,9 @@ private:
     void keep_journal();
     void to_history(std::optional<int64_t> before);
     void trim();
+    void set_timer(const Timer& t, bool on);
+    size_t steps_made() const noexcept { return forgotten_ + past_.size(); }
+    bool compared(size_t relation) const;
     void words(const std::function<void(std::span<const Word>)>& mark) const;
     Diagnosis in_terms(const Diagnosis& of) const;
     void collect();

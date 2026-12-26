@@ -1,6 +1,6 @@
 # What if, and once more: suppositions and replays
 
-**Status:** draft, 2026-12-25; K7a built. Step K7 of [datalog-reasoning-design.md](datalog-reasoning-design.md) (D9, D10, laws L8, L9), on the machine
+**Status:** draft, 2026-12-26; K7a, K7b built. Step K7 of [datalog-reasoning-design.md](datalog-reasoning-design.md) (D9, D10, laws L8, L9), on the machine
 of [datalog-events-design.md](datalog-events-design.md) and the log of a step of [datalog-why-design.md](datalog-why-design.md), 7.
 
 ## 1. What is asked
@@ -48,8 +48,12 @@ What had to be seen to:
   before the step, with what waited then *and* what has been given since, are what the rules there are now come to. A version of a
   state that a rule has brought since, or a recursion that has changed its form, needs nothing of its own by this.
 - **An order of a relation that was made since** has no log of then: its rows go by the log of the relation's first order.
-- **The numbers of a rule's edges** that went are kept with the step, so a rule that comes back meets its own rows; where it does not, its two
-  numbers count as one rule till the next step.
+- **The numbers of a rule's edges** that went are kept with the step, so a rule that comes back meets its own rows; where it does not, its
+  numbers count as one rule till the next step. An edge may have had more numbers than one between two steps, as rules came and went, and a
+  number may be of a rule that was refused or taken back, which no row has. A rule that somebody gives anew has a new number, though the same rule
+  went before the step: its rows go with the old one and come with the new.
+- **The changes that a cut recursion puts off** are a set of relations: one relation may have more turns than one in a step, and what it leaves is
+  taken from what waits once.
 - **A sweep of symbols and records** counts the words of the logs as used, and those that the machine has in rows of its own.
 - **A rule taken back leaves nothing that is read.** The first wish of a phase makes a version of the state, and later rules move to it; with
   the wish taken back they move back, else a question before the next step would find the version empty.
@@ -81,6 +85,10 @@ A supposition is a mark in the history: `drop` goes back to it. What waited for 
 another. Limits hold in it, and a step of it that is refused is refused alone.
 
 `differs` is read off the logs: the changes of a relation in the steps since the mark, summed. So it costs what changed.
+
+What was given and still waits at `suppose` is of the supposition's first step too, and waits again after `drop`. `back` does not go before the mark.
+Rows of one step (events, actions, what the phases did) and relations on demand have no difference to tell: `differs` says so of the one asked for,
+and passes over them where all are asked for.
 
 Actions of a supposition are handed out by no one but `step`'s caller, who knows that he supposed. The time in it goes on from the last step's, and
 goes back with the rest.
@@ -123,6 +131,6 @@ answer. It is made of the above and a loop around the machine, as `step` till no
 ## 9. Steps
 
 - **K7a, built.** The history in the circuit and the machine: `set_history`, `back`. O2, O5.
-- **K7b.** `suppose`, `drop`, `keep`, `differs`. O1, O3.
+- **K7b, built.** `suppose`, `drop`, `keep`, `differs`. O1, O3.
 - **K7c.** `forward`. O4.
 - **K7d.** Scripts and the MCP tools.

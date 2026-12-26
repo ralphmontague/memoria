@@ -355,7 +355,25 @@ struct Circuit::Impl {
     std::unordered_map<std::string, size_t> pattern_of;
     std::unordered_map<std::string, Edge> edges;    // (pattern, b, constants)
     std::unordered_map<uint64_t, Way> way_to;
-    std::unordered_map<std::string, uint64_t> went; // with a log: the numbers of the edges that go with the next step
+    // With a log: the numbers that edges had, and rules by their plain steps, which go with the next step, the last at the end; and those
+    // that no rule has had, for the one that got it was refused or taken back.
+    struct Went {
+        using Numbers = std::unordered_map<std::string, std::vector<uint64_t>>;
+        Numbers edges, rules;
+        std::unordered_set<uint64_t> never;
+    };
+    Went went;
+    std::optional<uint64_t> had(const Went::Numbers& of, const std::string& key) const
+    {
+        if (const auto it = of.find(key); it != of.end()) {
+            for (const uint64_t n: it->second | std::views::reverse) {
+                if (!went.never.contains(n) && !way_to.contains(n)) {
+                    return n;
+                }
+            }
+        }
+        return {};
+    }
     bool reviving{};
     uint64_t last_b{};
     std::vector<Group> groups;
@@ -384,7 +402,7 @@ struct Circuit::Impl {
     std::vector<size_t> budgeted;                   // groups with levels counted
     std::set<size_t> open, waits;                   // nodes: unfinished, and resting on what asks them
     std::unordered_set<size_t> asking_nodes;        // of the relations with `asks`
-    std::vector<size_t> put_off;                    // relations whose changes wait for what they read
+    std::set<size_t> put_off;                       // relations whose changes wait for what they read; one may have more turns than one
     // Reflection.
     bool watching{}, watch_next{};
     std::map<size_t, Rows> gave;                    // by head: (rule, row), what is not taken yet
@@ -452,7 +470,8 @@ struct Circuit::Impl {
     struct Kept {
         std::vector<Word> rows;                     // that wait, as in the log: by relation, by pattern, by relation and level
         std::vector<std::pair<size_t, Rows>> deltas;
-        std::vector<size_t> queued, new_edges, put_off;
+        std::vector<size_t> queued, new_edges;
+        std::set<size_t> put_off;
         std::set<size_t> tails, open, waits;
         StepStats stats;
         bool begun{};                               // `deltas` are here, and not in their places
@@ -465,7 +484,7 @@ struct Circuit::Impl {
         std::vector<Word> log;
         Kept kept;                                  // `deltas` with `rows`; for `open` and `waits` relations, whose nodes they were
         std::vector<size_t> made_by_consts;
-        std::unordered_map<std::string, uint64_t> went;
+        Went went;
         uint64_t from;
         std::vector<Word> left;                     // the changes put off by it
     };
@@ -627,7 +646,7 @@ struct Circuit::Impl {
     // The step that is done goes to the history.
     void to_history()
     {
-        Layer l{.log = {log.begin(), log.end()}, .kept = std::move(*kept), .made_by_consts = std::move(made_by_consts), .went = std::move(went),
+        Layer l{.log = {log.begin(), log.end()}, .kept = std::move(*kept), .made_by_consts = std::move(made_by_consts), .went = std::exchange(went, {}),
                 .from = from, .left = {}};
         for (const auto& [r, rows]: std::exchange(l.kept.deltas, {})) {
             pack(l.kept.rows, At{At::delta, uint32_t(r)}, rows);
@@ -645,7 +664,6 @@ struct Circuit::Impl {
             pack(l.left, At{At::change, uint32_t(r)}, rels[r].change);
         }
         layers.push_back(std::move(l));
-        went.clear();
     }
 
     // What waits goes.
@@ -829,9 +847,7 @@ struct Circuit::Impl {
                 new_edges.push_back(p);
             }
         }
-        for (auto& [key, number]: l.went) {
-            went[key] = number;
-        }
+        went = std::move(l.went);
         ok = true;
         return {};
     }
@@ -1403,7 +1419,8 @@ struct Circuit::Impl {
     Expected<RuleChange> change_rule(const ee::Rule& rule, int weight)
     {
         circle.clear();
-        LOGOS_TRY(const RuleChange change, apply(rule, weight));
+        const bool fresh = !reviving;
+        LOGOS_TRY(const RuleChange change, apply(rule, weight, fresh));
         const size_t head = relation_by(rule.head.rel_id, outside);
         if (!ranks.circle()) {
             if (rels[head].recursive) {
@@ -1428,7 +1445,9 @@ struct Circuit::Impl {
             }
         }
         LOGOS_TRY(const RuleChange back, apply(rule, -weight));
-        (void)back;
+        if (fresh && back.times == 0) {
+            never(back.rule);
+        }
         ranks.forget_circle();
         requeue();
         if (refused) {
@@ -1441,7 +1460,7 @@ struct Circuit::Impl {
                               rule.loc.line, rule.loc.column, text);
         }
         LOGOS_TRY_VOID(regroup(members, {members}));
-        return apply(rule, weight);
+        return apply(rule, weight, fresh);
     }
 
     // The relation with levels that the rules of `head`'s group read for one of it.
@@ -2086,7 +2105,8 @@ struct Circuit::Impl {
         return {};
     }
 
-    Expected<RuleChange> apply(const ee::Rule& rule, int weight)
+    // `fresh`: if the same went before the step, this is another all the same. What it asks for by rules of our own is not.
+    Expected<RuleChange> apply(const ee::Rule& rule, int weight, bool fresh = false)
     {
         LOGOS_TRY(auto steps, plan(rule, symbols, outside));
         resolve(steps);
@@ -2105,7 +2125,38 @@ struct Circuit::Impl {
             }
         }
         const size_t head = relation_by(rule.head.rel_id, outside);
-        return change_steps(form(std::move(steps), head), head, weight);
+        // A rule that comes again has its number, though its recursion is not closed yet, and so its form another.
+        std::optional<uint64_t> number;
+        std::string is;
+        if (weight > 0 ? !fresh && !went.rules.empty() : keeps()) {
+            is = text_of(steps);
+            if (weight > 0) {
+                number = had(went.rules, is);
+            }
+        }
+        LOGOS_TRY(const RuleChange change, change_steps(form(std::move(steps), head), head, weight, number, fresh));
+        if (weight < 0 && change.times == 0 && keeps()) {
+            went.rules[std::move(is)].push_back(change.rule);
+        }
+        return change;
+    }
+
+    void never(uint64_t number)
+    {
+        if (keeps()) {
+            went.never.insert(number);
+        }
+    }
+
+    static std::string text_of(const std::vector<PlanStep>& steps)
+    {
+        std::string s;
+        for (const auto& step: steps) {
+            s += step.pattern.text();
+            s.append(reinterpret_cast<const char*>(step.consts.data()), step.consts.size() * sizeof(Word));
+            s += '\n';
+        }
+        return s;
     }
 
     // The relations of a plan's absences and aggregates; those not made yet: no relation's number.
@@ -2139,9 +2190,9 @@ struct Circuit::Impl {
     }
 
     // `head`: the rule's relation, plain.
-    Expected<RuleChange> change_steps(std::span<const PlanStep> steps, size_t head, int weight)
+    Expected<RuleChange> change_steps(std::span<const PlanStep> steps, size_t head, int weight, std::optional<uint64_t> number = {}, bool fresh = false)
     {
-        LOGOS_TRY(const auto change, change_edges(steps, weight));
+        LOGOS_TRY(const auto change, change_edges(steps, weight, number, fresh));
         Rel& r = rels[head];
         if (r.id && change.times == uint64_t(weight > 0)) {     // the first, or the last gone
             if (weight < 0) {
@@ -2187,7 +2238,7 @@ struct Circuit::Impl {
     }
 
     // The rule's edges, `weight` more of each. `number`: the rule's, if it has one already.
-    Expected<RuleChange> change_edges(std::span<const PlanStep> steps, int64_t weight, std::optional<uint64_t> number = {})
+    Expected<RuleChange> change_edges(std::span<const PlanStep> steps, int64_t weight, std::optional<uint64_t> number = {}, bool fresh = false)
     {
         uint64_t b = 0;
         RuleChange change;
@@ -2197,9 +2248,10 @@ struct Circuit::Impl {
             const std::string key = edge_key(id, b, s.consts);
             auto it = edges.find(key);
             if (it == edges.end()) {
-                const auto old = reviving ? went.find(key) : went.end();
-                const bool again = old != went.end() && !way_to.contains(old->second);
-                it = edges.emplace(key, Edge{number && &s == &steps.back() ? *number : again ? old->second : ++last_b, 0}).first;
+                // What goes and comes before a step is what it was, though a rule of its own is another then, unless it is said not to be.
+                const bool last = &s == &steps.back();
+                const auto old = last && number ? number : last && fresh ? std::nullopt : had(went.edges, key);
+                it = edges.emplace(key, Edge{old ? *old : ++last_b, 0}).first;
                 way_to[it->second.to] = Way{id, &it->first};
             }
             const uint64_t to = it->second.to;
@@ -2230,7 +2282,7 @@ struct Circuit::Impl {
                         way_to.erase(way);
                     }
                     if (keeps()) {
-                        went.try_emplace(it->first, to);        // the first is the one that the tables have
+                        went.edges[it->first].push_back(to);
                     }
                     edges.erase(it);
                 }
@@ -3083,7 +3135,7 @@ struct Circuit::Impl {
         turn = relation;
         if (r.asks && open.contains(r.node)) {
             // Asked now, it says what it did when what it reads was finished; its changes wait.
-            put_off.push_back(relation);
+            put_off.insert(relation);
             if (r.found_for) {
                 done_rank = rank_of(relation);
                 return {};
@@ -3587,7 +3639,9 @@ struct Circuit::Impl {
                 to_history();
             }
             forget_log();
-            went.clear();
+            if (!went.edges.empty() || !went.never.empty()) {
+                went = {};
+            }
             sweep();
         }
         ok = true;
@@ -3626,10 +3680,37 @@ Expected<void> Circuit::back() { return impl_->back(); }
 size_t Circuit::history() const noexcept { return impl_->layers.size(); }
 size_t Circuit::newest_bytes() const noexcept { return impl_->layers.empty() ? 0 : Impl::words_of(impl_->layers.back()) * sizeof(Word); }
 void Circuit::forget_oldest() { impl_->layers.pop_front(); }
+void Circuit::since(size_t steps, const std::function<void(size_t, std::span<const Word>, int64_t)>& fn) const
+{
+    const auto& layers = impl_->layers;
+    std::map<std::pair<size_t, std::vector<Word>>, int64_t> sums;
+    for (size_t i = layers.size() - std::min(steps, layers.size()); i < layers.size(); i++) {
+        (void)Impl::each_packed(layers[i].log, [&](const Impl::At& t, size_t n, size_t columns, const Word* cells, const Word* weights) -> Expected<void> {
+            if (t.kind != Impl::At::order || t.at != 0 || !impl_->rels[t.of].id) {
+                return {};
+            }
+            for (size_t row = 0; row < n; row++) {
+                std::vector<Word> key(columns);
+                for (size_t c = 0; c < columns; c++) {
+                    key[c] = cells[c * n + row];
+                }
+                const auto at = sums.try_emplace({*impl_->rels[t.of].id, std::move(key)}).first;
+                if ((at->second += int64_t(weights[row])) == 0) {
+                    sums.erase(at);
+                }
+            }
+            return {};
+        });
+    }
+    for (const auto& [at, by]: sums) {
+        fn(at.first, at.second, by);
+    }
+}
 void Circuit::set_holder(Holder holder) { impl_->holder = std::move(holder); }
 Expected<void> Circuit::drop() { return impl_->drop(); }
 Expected<void> Circuit::suppose() { return impl_->suppose(); }
 void Circuit::trust(bool on) noexcept { impl_->trusted = on; }
+void Circuit::never(uint64_t rule) { impl_->never(rule); }
 void Circuit::revive(bool on) noexcept { impl_->reviving = on; }
 const std::optional<Diagnosis>& Circuit::diagnosis() const noexcept { return impl_->diagnosis; }
 void Circuit::set_stage(size_t relation, size_t stage) { impl_->set_stage(impl_->outside[relation], stage); }

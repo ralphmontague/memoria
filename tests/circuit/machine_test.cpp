@@ -1732,15 +1732,18 @@ void give(Machine& m, const Given& g)
 
 }
 
-TEST_CASE("a machine goes back over its steps, and on from there as if they never were (O2)", "[machine][history]")
-{
-    size_t whys = 0, backs = 0, again = 0, refused = 0, steps = 0, acted = 0;
-    for (const uint64_t seed: seeds(200)) {
-        INFO("seed " << seed);
-        Dice dice{std::mt19937_64(seed)};
-        const size_t phases = 1 + dice(3);
-        const bool demand = seed % 2;
-        std::string decls;
+namespace {
+
+// Programs, rules and facts by chance: of one seed the same.
+struct Story {
+    Dice dice;
+    size_t phases;
+    bool demand;
+    std::string decls{};
+    std::vector<std::string> texts{};
+
+    explicit Story(uint64_t seed): dice{std::mt19937_64(seed)}, phases(1 + dice(3)), demand(seed % 2)
+    {
         const auto declare = [&](const std::vector<std::string>& ns, const std::string& is) {
             for (const auto& n: ns) decls += ".decl " + n + "(x: number, y: number) " + is + "\n";
         };
@@ -1759,54 +1762,75 @@ TEST_CASE("a machine goes back over its steps, and on from there as if they neve
         for (int d = 0; demand && d < 5; d++) {
             if (dice(3) == 0 && !decls.contains(std::format("d{}(x: number, y: number) demand", d))) decls += std::format(".budget d{} {}\n", d, 1 + dice(3));
         }
-        // What the phases did is told once a rule has asked, and then on, whether the rule is taken back or not: all ask from the beginning.
-        const auto made = [&] {
-            auto m = std::make_unique<Machine>();
-            REQUIRE(m->declare(read(decls)));
-            for (size_t p = 0; p < phases; p++) {
-                std::vector<std::string> asks{"sys_fired(_, _, x, y)", "sys_changed(_, _, x, y)"};
-                for (const auto& n: demand ? std::vector<std::string>{"e"} : EVENTS) asks.push_back("sys_unanswered_" + n + "(x, y)");
-                for (const auto& a: asks) (void)m->add(read(".phase " + PHASES[p] + "\na(x, y) :- now(_), " + a + ", x > 1000000.").rules[0], "t.dl");         // not of a phase before an answer
-            }
-            REQUIRE(m->step(0));
-            return m;
-        };
-        const auto rule = [&]() -> std::string {
-            if (demand) return some_rule(dice, phases);
-            const RandomRule r = random_rule(dice, phases);
-            return ".phase " + PHASES[r.phase] + "\n" + r.text(false);
-        };
+    }
+    // What the phases did is told once a rule has asked, and then on, whether the rule is taken back or not: all ask from the beginning.
+    std::unique_ptr<Machine> made() const
+    {
+        auto m = std::make_unique<Machine>();
+        REQUIRE(m->declare(read(decls)));
+        for (size_t p = 0; p < phases; p++) {
+            std::vector<std::string> asks{"sys_fired(_, _, x, y)", "sys_changed(_, _, x, y)"};
+            for (const auto& n: demand ? std::vector<std::string>{"e"} : EVENTS) asks.push_back("sys_unanswered_" + n + "(x, y)");
+            if (!demand) asks.push_back("sys_unanswered_t(x, y)");
+            // The first phase may not ask for the last of them.
+            for (const auto& a: asks) (void)m->add(read(".phase " + PHASES[p] + "\na(x, y) :- now(_), " + a + ", x > 1000000.").rules[0], "t.dl");
+        }
+        REQUIRE(m->step(0));
+        return m;
+    }
+    std::string rule()
+    {
+        if (demand) return some_rule(dice, phases);
+        const RandomRule r = random_rule(dice, phases);
+        return ".phase " + PHASES[r.phase] + "\n" + r.text(false);
+    }
+    // For a step after one at `after`; the first has most.
+    Given some(int64_t after, bool begins)
+    {
+        Given g{after + int64_t(dice(3))};
+        for (size_t i = begins ? 8 : dice(3); i-- > 0;) {
+            texts.push_back(rule());
+            g.rules.emplace_back(texts.back(), 1);
+        }
+        for (size_t i = begins ? 0 : dice(3); i-- > 0;) g.rules.emplace_back(dice.of(texts), dice(4) ? -1 : 1);
+        for (size_t i = (begins ? 14 : 3) + dice(6); i-- > 0;) {
+            const size_t k = dice(5);
+            const std::string rel = k < 2 ? demand ? "e" : dice.of(EVENTS) : k < 3 ? demand ? "s" : dice.of(STATES) : k < 4 || demand ? "i" : "t";
+            g.facts.emplace_back(rel, Row{int64_t(rel == "t" ? size_t(after) : 0) + int64_t(dice(4)), int64_t(dice(4))}, dice(3) ? 1 : -1);
+        }
+        return g;
+    }
+};
+
+void same(const std::map<std::string, Lines>& now, const std::map<std::string, Lines>& then)
+{
+    for (const auto& [n, l]: then) {
+        INFO(n);
+        // Told since some rule of its phase asked, though it was refused or taken back.
+        if (n.starts_with("sys_unanswered") && l.empty()) continue;
+        REQUIRE(now.at(n) == l);
+    }
+}
+
+}
+
+TEST_CASE("a machine goes back over its steps, and on from there as if they never were (O2)", "[machine][history]")
+{
+    size_t whys = 0, backs = 0, again = 0, refused = 0, steps = 0, acted = 0;
+    for (const uint64_t seed: seeds(200)) {
+        INFO("seed " << seed);
+        Story story(seed);
+        Dice& dice = story.dice;
+        const std::string& decls = story.decls;
+        const auto some = [&](int64_t after) { return story.some(after, false); };
         std::vector<Given> path;
-        std::vector<std::string> texts;
-        const auto some = [&](int64_t after) {
-            Given g{after + int64_t(dice(3))};
-            for (size_t i = path.empty() ? 8 : dice(3); i-- > 0;) {
-                texts.push_back(rule());
-                g.rules.emplace_back(texts.back(), 1);
-            }
-            for (size_t i = path.empty() ? 0 : dice(3); i-- > 0;) g.rules.emplace_back(dice.of(texts), dice(4) ? -1 : 1);
-            for (size_t i = (path.empty() ? 14 : 3) + dice(6); i-- > 0;) {
-                const size_t k = dice(5);
-                const std::string rel = k < 2 ? demand ? "e" : dice.of(EVENTS) : k < 3 ? demand ? "s" : dice.of(STATES) : k < 4 || demand ? "i" : "t";
-                g.facts.emplace_back(rel, Row{int64_t(rel == "t" ? size_t(after) : 0) + int64_t(dice(4)), int64_t(dice(4))}, dice(3) ? 1 : -1);
-            }
-            return g;
-        };
-        const auto first = made();
+        const auto first = story.made();
         Machine& m = *first;
         m.set_history(1000);
         const bool limited = dice(2);
         const circuit::Limits enough{.levels = {}, .work = 1'000'000'000};
         if (limited) m.set_limits(enough);
         std::vector<std::map<std::string, Lines>> is{told(m, true)};
-        const auto same = [&](const std::map<std::string, Lines>& now, const std::map<std::string, Lines>& then) {
-            for (const auto& [n, l]: then) {
-                INFO(n);
-                // Told since some rule of its phase asked, though it was refused or taken back.
-                if (n.starts_with("sys_unanswered") && l.empty()) continue;
-                REQUIRE(now.at(n) == l);
-            }
-        };
         const auto text = [&] {
             std::string t = decls;
             for (const auto& g: path) {
@@ -1817,7 +1841,7 @@ TEST_CASE("a machine goes back over its steps, and on from there as if they neve
             return t;
         };
         const auto step = [&] {
-            path.push_back(some(path.empty() ? 0 : path.back().time));
+            path.push_back(story.some(path.empty() ? 0 : path.back().time, path.empty()));
             INFO(text());
             give(m, path.back());
             if (limited && dice(3) == 0) {
@@ -1875,7 +1899,7 @@ TEST_CASE("a machine goes back over its steps, and on from there as if they neve
         }
         INFO(text());
         REQUIRE(m.history().size() == path.size());
-        const auto second = made();
+        const auto second = story.made();
         Machine& twin = *second;
         for (size_t i = 0; i < path.size(); i++) {
             INFO("the twin's step " << i);
@@ -2015,4 +2039,185 @@ TEST_CASE("symbols that only a history holds are not swept", "[machine][history]
         CHECK(b.rows("s") == was[size_t(step) - 1]);
         CHECK(b.rows("sys_fired")[0].starts_with("one "));
     }
+}
+
+TEST_CASE("what is supposed and dropped never was, and what differs is told (O1, O2, O3)", "[machine][history][suppose]")
+{
+    size_t supposed = 0, dropped = 0, kept = 0, differed = 0, nested = 0, went_back = 0, steps = 0;
+    for (const uint64_t seed: seeds(200)) {
+        INFO("seed " << seed);
+        Story story(seed);
+        Dice& dice = story.dice;
+        const auto first = story.made(), second = story.made();
+        Machine &m = *first, &twin = *second;
+        const size_t history = std::array{0, 0, 2, 1000}[dice(4)];
+        m.set_history(history);
+        if (dice(2)) m.set_limits({.levels = {}, .work = 1'000'000'000});
+        std::string log = story.decls + std::format("history {}\n", history);
+        const auto write = [&](const Given& g) {
+            for (const auto& [r, w]: g.rules) log += (w > 0 ? "  + " : "  - ") + r + "\n";
+            for (const auto& [r, row, w]: g.facts) log += std::format("  {}{}({}, {})\n", w > 0 ? "+" : "-", r, row[0], row[1]);
+        };
+        int64_t time = 0;
+        const auto step = [&](Machine& of, int64_t at) {
+            if (auto st = of.step(at); !st) FAIL(st.error().message());
+        };
+        const auto differences = [&](const std::map<std::string, Lines>& before) {
+            const auto now = told(m, false);
+            std::set<std::string> want, is;
+            for (const auto& r: m.declared().rels) {
+                if (r.demand || r.is == ee::RelKind::event || r.is == ee::RelKind::action || r.name.starts_with("sys_") || r.name == "now") continue;
+                for (const auto& row: now.at(r.name)) if (!std::ranges::contains(before.at(r.name), row)) want.insert("+" + r.name + " " + row);
+                for (const auto& row: before.at(r.name)) if (!std::ranges::contains(now.at(r.name), row)) want.insert("-" + r.name + " " + row);
+            }
+            REQUIRE(m.differs({}, [&](size_t r, auto row, bool there) {
+                is.insert(std::format("{}{} {} {} ", there ? "+" : "-", m.declared().rels[r].name, flow::int_of_word(row[0]), flow::int_of_word(row[1])));
+            }));
+            REQUIRE(is == want);
+            differed += is.size();
+        };
+        const auto what_if = [&](this const auto& self, int depth) -> void {
+            const auto before = told(m, false);
+            const auto sizes = m.circuit().sizes();
+            const int64_t began = time;
+            log += "suppose\n";
+            REQUIRE(m.suppose());
+            supposed++;
+            size_t made = 0;
+            for (size_t i = dice(4); i-- > 0;) {
+                const Given g = story.some(time, false);
+                write(g);
+                give(m, g);
+                INFO(log);
+                if (dice(5) == 0) differences(before);
+                if (dice(5) == 0) {
+                    log += "take_back\n";
+                    REQUIRE(m.take_back());
+                }
+                if (dice(4) == 0 && depth < 2) {
+                    nested++;
+                    self(depth + 1);
+                }
+                if (dice(6) == 0 && made) {
+                    log += "back\n";
+                    if (auto st = m.back(); !st) FAIL(st.error().message());
+                    time = *m.time();
+                    made--;
+                    went_back++;
+                }
+                time = std::max(time, g.time);
+                log += std::format("step {}\n", time);
+                step(m, time);
+                made++;
+                steps++;
+                if (dice(2)) differences(before);
+                (void)told(m, true);
+            }
+            INFO(log);
+            differences(before);
+            if (depth && dice(4) == 0) {
+                log += "keep\n";
+                REQUIRE(m.keep());
+                kept++;
+                return;
+            }
+            log += "drop\n";
+            if (auto st = m.drop(); !st) FAIL(st.error().message());
+            time = began;
+            dropped++;
+            same(told(m, false), before);
+            const auto now = m.circuit().sizes();
+            REQUIRE(now.tokens == sizes.tokens);
+            REQUIRE(now.waiting == sizes.waiting);
+            REQUIRE(now.facts == sizes.facts);
+            REQUIRE(now.groups == sizes.groups);
+        };
+        for (int i = 0; i < 6; i++) {
+            const Given g = story.some(time, i == 0);
+            const bool early = dice(2);
+            if (early) what_if(0);
+            write(g);
+            give(m, g);
+            give(twin, g);
+            if (dice(2)) what_if(0);                // what waits is of the supposition's first step too, and waits again after it
+            time = g.time;
+            log += std::format("step {}\n", time);
+            INFO(log);
+            step(m, time);
+            step(twin, time);
+            same(told(m, true), told(twin, true));
+            REQUIRE(m.suppositions() == 0);
+            REQUIRE(m.history().size() <= history);
+        }
+    }
+    INFO(supposed << " supposed, " << dropped << " dropped, " << kept << " kept, " << nested << " in another, " << went_back << " steps back, " << steps
+                  << " steps, " << differed << " rows that differ");
+    CHECK(dropped > 1000);
+    CHECK(kept > 30);
+    CHECK(nested > 200);
+    CHECK(went_back > 80);
+    CHECK(differed > 3000);
+}
+
+TEST_CASE("a machine: what if, one in another, and what is said when nothing is supposed", "[machine][history][suppose]")
+{
+    Body b(ORDERS);
+    Machine& m = b.m;
+    const auto rel = [&](const char* name) { return size_t(m.declared().find_rel(name)); };
+    const auto differs = [&](std::optional<size_t> of = {}) {
+        Lines out;
+        const auto st = m.differs(of, [&](size_t r, auto row, bool there) { out.push_back((there ? "+" : "-") + m.declared().rels[r].name + " " + b.text(r, row)); });
+        return st ? out : Lines{std::string(st.error().message())};
+    };
+    const auto message = [](const Expected<void>& st) { return st ? std::string("done") : std::string(st.error().message()); };
+    CHECK(message(m.drop()) == "nothing is supposed");
+    CHECK(message(m.keep()) == "nothing is supposed");
+    CHECK(differs() == Lines{"nothing is supposed"});
+
+    b.step(0, "order(1, 50). order(2, 70).");
+    CHECK(b.rows("open") == Lines{"1 50", "2 70"});
+    // It waits, and is of the supposition's first step too.
+    CHECK(b.rule("order(3, 90).") == "");
+    REQUIRE(m.suppose());
+    CHECK(m.suppositions() == 1);
+    CHECK(differs().empty());
+    CHECK_THAT(message(m.back()), ContainsSubstring("there is no step of the supposition to go back over"));
+    b.step(10, "paid(1).");
+    CHECK(b.actions() == Lines{"send: 1 closed", "send: 3 thanks"});
+    CHECK(differs() == Lines{"-open 1 50", "+open 3 90", "+remind 70 3"});
+    CHECK(differs(rel("open")) == Lines{"-open 1 50", "+open 3 90"});
+    CHECK_THAT(differs(rel("paid")).at(0), ContainsSubstring("the rows of 'paid' are of one step"));
+    CHECK_THAT(differs(1000).at(0), ContainsSubstring("there is no relation 1000"));
+
+    // Another in it: a rule, and a step that is refused, which is refused alone.
+    REQUIRE(m.suppose());
+    CHECK(b.rule(".phase act\nsend(id, \"dear\") :- now(_), open(id, s), s > 80.") == "");
+    b.step(20);
+    CHECK(b.actions() == Lines{"send: 3 dear"});
+    CHECK(differs().empty());
+    m.set_limits({.levels = {}, .work = 1});
+    CHECK(b.rule("paid(2). paid(3).") == "");
+    CHECK_FALSE(m.step(30));
+    m.set_limits({});
+    b.step(30);
+    CHECK(differs() == Lines{"-open 2 70", "-open 3 90"});
+    REQUIRE(m.drop());
+    CHECK(*m.time() == 10);
+    CHECK(differs() == Lines{"-open 1 50", "+open 3 90", "+remind 70 3"});
+
+    // What is kept is the outer one's.
+    REQUIRE(m.suppose());
+    b.step(12, "paid(2).");
+    REQUIRE(m.keep());
+    CHECK(m.suppositions() == 1);
+    CHECK(differs() == Lines{"-open 1 50", "-open 2 70", "+open 3 90", "+remind 70 3"});
+    REQUIRE(m.drop());
+
+    CHECK(m.suppositions() == 0);
+    CHECK(*m.time() == 0);
+    CHECK(b.rows("open") == Lines{"1 50", "2 70"});
+    CHECK(m.history().empty());
+    b.step(5);
+    CHECK(b.actions() == Lines{"send: 3 thanks"});
+    CHECK(b.rows("open") == Lines{"1 50", "2 70", "3 90"});
 }

@@ -136,13 +136,18 @@ public:
     size_t history() const noexcept;
     size_t newest_bytes() const noexcept;
     void forget_oldest();
+    // The rows that came (1) and went (-1) in the last `steps` steps, in all: relation by relation, in the rows' order.
+    void since(size_t steps, const std::function<void(size_t relation, std::span<const Word> row, int64_t by)>& fn) const;
     // Who holds symbols and records in rows of his own says so when some are to be freed.
     using Holder = std::function<void(const std::function<void(std::span<const Word>)>& mark)>;
     void set_holder(Holder holder);
     // Whoever calls sees to it himself that `why` and `why_not` are not asked while something waits.
     void trust(bool on) noexcept;
     // With limits or a history: a rule that comes again before the step it was to go with has its old number, and nothing changes.
+    // Without it, it has a new one: its rows go with the old and come with the new.
     void revive(bool on) noexcept;
+    // The rule of this number, which is gone, was never there: the one of the same text that comes again has the number before it.
+    void never(uint64_t rule);
     // Of the last step, if it was refused for a limit.
     const std::optional<Diagnosis>& diagnosis() const noexcept;
 
