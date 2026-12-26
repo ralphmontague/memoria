@@ -1418,17 +1418,23 @@ Explanation Machine::in_terms(const Explanation& of) const
     }
     Explanation out;
     out.looked = of.looked;
-    std::vector<size_t> now(nodes.size());          // where a node went
+    std::vector<std::optional<size_t>> now(nodes.size());   // where a node went
     struct Todo {
         size_t node, parent;
     };
     std::vector<Todo> todo{{0, 0}};
     for (size_t next = 0; next < todo.size(); next++) {
         size_t i = todo[next].node;
-        std::vector<size_t> passed{i};
+        std::vector<size_t> passed;
         char change = 0;
-        // Down through our own rules, to the row that each passes on.
-        while (nodes[i].kind == Reason::derived && !ours_.contains(nodes[i].rule)) {
+        // Down through our own rules, to the row that each passes on. A row that is told elsewhere is told here if it is not
+        // yet: where it was may be below a row that is not gone into.
+        while (true) {
+            i = nodes[i].kind == Reason::again ? nodes[i].same : i;
+            passed.push_back(i);
+            if (now[i] || nodes[i].kind != Reason::derived || ours_.contains(nodes[i].rule)) {
+                break;
+            }
             const auto n = named_.find(*nodes[i].relation);
             if (n != named_.end() && n->second.change) {
                 change = n->second.change;
@@ -1441,12 +1447,15 @@ Explanation Machine::in_terms(const Explanation& of) const
                 break;
             }
             i = *kid;
-            passed.push_back(i);
         }
         Reason r = nodes[i];
         r.parent = todo[next].parent;
         r.rule = 0;
-        if (r.kind == Reason::derived) {
+        if (now[i]) {
+            r.kind = Reason::again;
+            r.same = *now[i];
+        }
+        else if (r.kind == Reason::derived) {
             if (const auto rule = ours_.find(nodes[i].rule); rule != ours_.end()) {
                 r.rule = rule->second;
             }
@@ -1463,18 +1472,15 @@ Explanation Machine::in_terms(const Explanation& of) const
             r.change = change ? change : n->second.change;
         }
         for (const size_t p: passed) {
-            now[p] = out.nodes.size();
+            now[p] = r.kind == Reason::again ? r.same : out.nodes.size();
         }
-        if (r.kind != Reason::given) {
+        if (r.kind != Reason::given && r.kind != Reason::again) {
             for (const size_t kid: kids[i]) {
                 todo.push_back({kid, out.nodes.size()});
             }
         }
         out.whole &= r.kind != Reason::deeper;
         out.nodes.push_back(std::move(r));
-    }
-    for (Reason& r: out.nodes) {
-        r.same = r.kind == Reason::again ? now[r.same] : 0;
     }
     return out;
 }

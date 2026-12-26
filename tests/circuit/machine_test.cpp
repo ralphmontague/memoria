@@ -801,6 +801,18 @@ size_t explained(Machine& m, size_t relation, std::span<const Word> row)
     return rules;
 }
 
+TEST_CASE("a machine: why, where a row is met below one that is not gone into", "[machine][why]")
+{
+    Machine m;
+    REQUIRE(m.declare(read(".decl f(x: number) event\n.decl g(x: number)\n.phase one\n.phase two\n")));
+    // What nobody took rests on the event, which is told where the rule asks for it itself.
+    REQUIRE(m.add(read(".phase two\ng(x) :- sys_unanswered_f(x), f(x).").rules[0], "t.dl"));
+    const Word row[] = {flow::word_of_int(1)};
+    REQUIRE(m.change(size_t(m.declared().find_rel("f")), row, 1));
+    REQUIRE(m.step(0));
+    CHECK(explained(m, size_t(m.declared().find_rel("g")), row) == 1);
+}
+
 TEST_CASE("a machine equals its interpreter (E1-E4)", "[machine]")
 {
     size_t taken = 0, refused = 0, acted = 0, later = 0, looked = 0, whys = 0;
