@@ -275,9 +275,9 @@ struct Circuit::Impl {
     };
 
     struct Pat {
-        Pat(const Pattern& p, Pool& pool):
-            is(p), held(pool, 2 + p.width), new_edges(pool, 2 + p.edge_consts()), new_kids(pool, 1),
-            passing(pool, 2 + p.width)
+        explicit Pat(const Pattern& p):
+            is(p), held(2 + p.width), new_edges(2 + p.edge_consts()), new_kids(1),
+            passing(2 + p.width)
         {}
 
         Pattern is;
@@ -322,14 +322,14 @@ struct Circuit::Impl {
         const std::string* key;         // in `edges`
     };
 
-    Impl(std::vector<Relation> relations, const Options& o): options(o), run(pool)
+    Impl(std::vector<Relation> relations, const Options& o): options(o)
     {
         for (auto& r: relations) {
             add_relation(std::move(r), outside.size());
         }
         // The empty token, where every rule begins.
         const Word root[1] = {0};
-        Rows r(pool, 1);
+        Rows r(1);
         if (ok) {
             check(r.append(root, 1));
         }
@@ -353,7 +353,6 @@ struct Circuit::Impl {
     }
 
     Options options;
-    Pool pool;
     Runner run;
     World world;
     flow::Symbols& symbols{world.symbols};
@@ -448,7 +447,7 @@ struct Circuit::Impl {
     static Expected<void> add_to(Arrangement& a, const Rows& sorted)
     {
         for (const auto& f: sorted.frames()) {
-            LOGOS_TRY_VOID(a.add(f.view()));
+            LOGOS_TRY_VOID(a.add(f.view(), &f == &sorted.frames().back()));
         }
         return {};
     }
@@ -560,9 +559,9 @@ struct Circuit::Impl {
     // The rows of a batch of a log, `sign` of each.
     Expected<void> unpack(Rows& to, size_t n, size_t columns, const Word* cells, const Word* weights, int64_t sign)
     {
-        for (size_t from = 0; from < n; from += Pool::ROWS) {
-            const size_t m = std::min(n - from, Pool::ROWS);
-            LOGOS_TRY(auto b, pool.take(columns));
+        for (size_t from = 0; from < n; from += flow::FRAME_ROWS) {
+            const size_t m = std::min(n - from, flow::FRAME_ROWS);
+            LOGOS_TRY(auto b, flow::take_frame(columns, m));
             const flow::Frame f = b.frame();
             for (size_t c = 0; c < columns; c++) {
                 std::copy_n(cells + c * n + from, m, f.column(c));
@@ -571,15 +570,19 @@ struct Circuit::Impl {
                 f.weights()[i] = sign * int64_t(weights[from + i]);
             }
             f.set_rows(m);
+            if (to.empty() || m == flow::FRAME_ROWS) {
+                to.push(std::move(b));
+                continue;
+            }
             LOGOS_TRY_VOID(to.append(b.view(), 0, m));
-            pool.give(std::move(b));
+            flow::give_frame(std::move(b));
         }
         return {};
     }
 
     Expected<Rows> copy_of(const Rows& rows)
     {
-        Rows out(pool, rows.columns());
+        Rows out(rows.columns());
         for (const auto& f: rows.frames()) {
             LOGOS_TRY_VOID(out.append(f.view(), 0, f.rows()));
         }
@@ -758,7 +761,7 @@ struct Circuit::Impl {
             if (t.kind == At::order && rels[t.of].orders[t.at].since >= from) {
                 return {};
             }
-            Rows rows(pool, columns);
+            Rows rows(columns);
             LOGOS_TRY_VOID(unpack(rows, n, columns, cells, weights, -1));
             LOGOS_TRY_VOID(add_to(arrangement(t), rows));
             // An order that was made since has had all the rows of then, from the relation's first.
@@ -800,7 +803,7 @@ struct Circuit::Impl {
                 case At::change: to = &rels[t.of].change; break;
                 case At::new_edges: to = &patterns[t.of]->new_edges; break;
                 case At::new_kids: to = &patterns[t.of]->new_kids; break;
-                case At::agenda: to = &rels[t.of].agenda.try_emplace(flow::word_of_int(t.at), pool, columns).first->second; break;
+                case At::agenda: to = &rels[t.of].agenda.try_emplace(flow::word_of_int(t.at), columns).first->second; break;
                 default:
                     to = &rels[t.of].delta;
                     if (to->empty()) {
@@ -828,7 +831,7 @@ struct Circuit::Impl {
         // Without what the step itself put off.
         LOGOS_TRY_VOID(wait_for(l.left, -1));
         const auto settled = [&](Rows& rows) -> Expected<void> {
-            LOGOS_TRY(rows, run.sort(std::exchange(rows, Rows(pool, rows.columns()))));
+            LOGOS_TRY(rows, run.sort(std::exchange(rows, Rows(rows.columns()))));
             return {};
         };
         LOGOS_TRY_VOID(each_packed(l.left, [&](const At& t, size_t, size_t, const Word*, const Word*) { return settled(rels[t.of].change); }));
@@ -999,7 +1002,7 @@ struct Circuit::Impl {
         e->naming = std::make_unique<Naming>(*this);
         // The places of those that are gone have a pattern that no edge has.
         while (patterns.size() < n.patterns_end) {
-            patterns.push_back(std::make_unique<Pat>(Pattern{}, pool));
+            patterns.push_back(std::make_unique<Pat>(Pattern{}));
         }
         last_b = n.edges_end ? n.edges_end - 1 : 0;
         if (n.widths) {
@@ -1184,7 +1187,7 @@ struct Circuit::Impl {
                 continue;
             }
             Rows& to = w.is == StateWaiting::put_off ? rels[r].change
-                                                     : rels[r].agenda.try_emplace(flow::word_of_int(w.level), pool, w.columns).first->second;
+                                                     : rels[r].agenda.try_emplace(flow::word_of_int(w.level), w.columns).first->second;
             if (to.columns() != w.columns || w.cells.size() != w.rows * (w.columns + 1)) {
                 return make_error(ErrorCode::INVALID_ARGUMENT, "changes of {} columns wait for a relation of {}", w.columns, to.columns());
             }
@@ -1239,14 +1242,14 @@ struct Circuit::Impl {
         }
         LOGOS_TRY_VOID(more([&](uint64_t place, size_t n, size_t columns, const Word* cells, const Word* weights) -> Expected<void> {
             LOGOS_TRY(Arrangement* const a, there(place, columns));
-            Rows rows(pool, columns);
+            Rows rows(columns);
             LOGOS_TRY_VOID(unpack(rows, n, columns, cells, weights, 1));
             return add_to(*a, rows);
         }));
         // What follows from the counts.
         for (Rel& r: rels) {
             if (!r.plain) {
-                Rows counts(pool, r.counts.columns());
+                Rows counts(r.counts.columns());
                 for (const auto& of: r.counts.runs()) {
                     LOGOS_TRY_VOID(counts.append(of.rows, 0, of.rows.rows()));
                 }
@@ -1416,7 +1419,7 @@ struct Circuit::Impl {
         if (r.change.empty()) {
             return {};
         }
-        LOGOS_TRY(const auto change, run.sort(std::exchange(r.change, Rows(pool, r.is.kinds.size()))));
+        LOGOS_TRY(const auto change, run.sort(std::exchange(r.change, Rows(r.is.kinds.size()))));
         LOGOS_TRY(const auto delta, run.distinct(change, r.counts));
         std::vector<Rows> ordered;
         for (size_t i = 1; i < r.orders.size() && !delta.empty(); i++) {
@@ -1525,7 +1528,7 @@ struct Circuit::Impl {
     Expected<void> fill(Rel& r, Order& o)
     {
         o.rows = table(o.columns.size());
-        Rows rows(pool, o.columns.size());
+        Rows rows(o.columns.size());
         for (const auto& run: r.orders[0].rows.runs()) {
             LOGOS_TRY_VOID(rows.append(run.rows, 0, run.rows.rows()));
         }
@@ -1550,7 +1553,7 @@ struct Circuit::Impl {
         if (id == patterns.size()) {
             patterns.emplace_back();
         }
-        patterns[id] = std::make_unique<Pat>(p, pool);
+        patterns[id] = std::make_unique<Pat>(p);
         Pat& t = *patterns[id];
         if (!p.code.empty() || !p.computed.empty() || p.keep || p.kind == Pattern::head) {
             LOGOS_TRY_VOID(make_code(p, false, t.code, t.function));
@@ -1625,7 +1628,7 @@ struct Circuit::Impl {
             }
         }
         if (t.reading == readings.size()) {
-            readings.push_back(Reading{p.relation, key, w, t.order, table(2 + w), Rows(pool, 2 + w), {}, false, {}, {}});
+            readings.push_back(Reading{p.relation, key, w, t.order, table(2 + w), Rows(2 + w), {}, false, {}, {}});
             r.readings.push_back(t.reading);
         }
         readings[t.reading].patterns.push_back(id);
@@ -1757,7 +1760,7 @@ struct Circuit::Impl {
     {
         const size_t n = is.kinds.size();
         names.push_back(is.name);
-        rels.push_back(Rel{.is = std::move(is), .orders = {}, .counts = table(n), .change = Rows(pool, n), .delta = Rows(pool, n),
+        rels.push_back(Rel{.is = std::move(is), .orders = {}, .counts = table(n), .change = Rows(n), .delta = Rows(n),
                            .readings = {}, .keyless = {}, .absences = {}, .asked_by = {}, .found_for = {}, .values_of = {}, .id = id,
                            .queued = {}});
         rels.back().node = ranks.add();
@@ -1864,7 +1867,7 @@ struct Circuit::Impl {
         Relation values{grouping.name, {rels[found].is.kinds.begin(), rels[found].is.kinds.begin() + ptrdiff_t(g)}};
         values.kinds.append_range(grouping.values);
         const size_t v = add_relation(std::move(values), outside.size());
-        Grp a{std::move(grouping), found, v, table(g + 2), {}, Rows(pool, rels[found].is.kinds.size()), {}, {}, {}};
+        Grp a{std::move(grouping), found, v, table(g + 2), {}, Rows(rels[found].is.kinds.size()), {}, {}, {}};
         for (size_t e = 0; e < a.is.extremes.size(); e++) {
             a.extremes.push_back(table(g + 1));
             a.extreme.emplace_back();
@@ -1900,8 +1903,8 @@ struct Circuit::Impl {
             ee::Rule rule = a->rule;
             rule.body[0].atom.rel_id = own_id(k);
             rule.head.rel_id = own_id(m);
-            aggs.push_back(Agg{a, std::move(rule), k, m, v, table(a->adds() ? g + 1 : columns), Rows(pool, columns),
-                               Rows(pool, g), {}, {}, {}, {}});
+            aggs.push_back(Agg{a, std::move(rule), k, m, v, table(a->adds() ? g + 1 : columns), Rows(columns),
+                               Rows(g), {}, {}, {}, {}});
             rels[k].asked_by.push_back(id);
             rels[m].found_for = id;
             asks(m);
@@ -2310,7 +2313,7 @@ struct Circuit::Impl {
                 continue;
             }
             auto steps = steps_of(rule);
-            Search search(steps, [&](size_t r) { return table_of(r); }, w.indexes, world, pool, limits_left(w));
+            Search search(steps, [&](size_t r) { return table_of(r); }, w.indexes, world, limits_left(w));
             LOGOS_TRY(auto miss, search.miss(cells));
             w.out.looked += search.looked();
             cut |= search.cut();
@@ -2470,8 +2473,8 @@ struct Circuit::Impl {
         const std::unordered_set<uint64_t> those(numbers.begin(), numbers.end());
         for (const size_t id: those.empty() ? std::vector<size_t>() : new_edges) {
             Pat& p = *patterns[id];
-            Held h{id, Rows(pool, p.new_edges.columns()), Rows(pool, 1)};
-            const Rows edges = std::exchange(p.new_edges, Rows(pool, p.new_edges.columns())), kids = std::exchange(p.new_kids, Rows(pool, 1));
+            Held h{id, Rows(p.new_edges.columns()), Rows(1)};
+            const Rows edges = std::exchange(p.new_edges, Rows(p.new_edges.columns())), kids = std::exchange(p.new_kids, Rows(1));
             std::unordered_set<uint64_t> stay;          // that have an edge which is taken
             for (const auto& f: edges.frames()) {
                 const BatchView v = f.view();
@@ -2568,7 +2571,7 @@ struct Circuit::Impl {
             for (const auto& s: steps) {
                 lower.push_back(s.pattern.kind == Pattern::match ? level_in(relation, s.pattern.relation) : std::nullopt);
             }
-            Search search(steps, [&](size_t r) { return table_of(r); }, w.indexes, world, pool, limits_left(w));
+            Search search(steps, [&](size_t r) { return table_of(r); }, w.indexes, world, limits_left(w));
             bool found = false;
             LOGOS_TRY_VOID(search.run(cells,
                 [&](size_t s, std::span<const Word> of) { return !lower[s] || flow::int_of_word(*level_of(*lower[s], of)) < flow::int_of_word(*level); },
@@ -2605,7 +2608,7 @@ struct Circuit::Impl {
         // Each match counts, also those that give the same values.
         const size_t most = is.adds() ? w.limits.members : 1;
         size_t shown = 0;
-        Search search(steps, [&](size_t r) { return table_of(r); }, w.indexes, world, pool, limits_left(w));
+        Search search(steps, [&](size_t r) { return table_of(r); }, w.indexes, world, limits_left(w));
         LOGOS_TRY_VOID(search.run(head, [](size_t, auto) { return true; }, [&](const Search::Met& met, const Row& found) {
             if (shown++ == most) {
                 w.out.nodes[node].more = true;
@@ -2632,7 +2635,7 @@ struct Circuit::Impl {
         size_t shown = 0;
         for (const uint64_t rule: rels[of.found].rules) {
             const auto steps = steps_of(rule);
-            Search search(steps, [&](size_t r) { return table_of(r); }, w.indexes, world, pool, limits_left(w));
+            Search search(steps, [&](size_t r) { return table_of(r); }, w.indexes, world, limits_left(w));
             LOGOS_TRY_VOID(search.run(head, [](size_t, auto) { return true; }, [&](const Search::Met& met, const Row& found) {
                 if (shown++ >= w.limits.members) {
                     w.out.nodes[node].more = true;
@@ -2826,7 +2829,7 @@ struct Circuit::Impl {
         for (const auto& run: r.counts.runs()) {
             LOGOS_TRY_VOID(r.given->add(run.rows));
         }
-        Rows more(pool, r.is.kinds.size());
+        Rows more(r.is.kinds.size());
         for (const auto& f: r.change.frames()) {
             LOGOS_TRY_VOID(more.append(f.view(), 0, f.rows()));
         }
@@ -2952,9 +2955,9 @@ struct Circuit::Impl {
         if (!p.named_code && !p.named_function) {
             LOGOS_TRY_VOID(make_code(p.is, true, p.named_code, p.named_function));
         }
-        Rows with(pool, 1);
+        Rows with(1);
         if (p.named_function) {
-            LOGOS_TRY(with, p.named_function->run(rows, world, pool, run));
+            LOGOS_TRY(with, p.named_function->run(rows, world, run));
         }
         else {
             LOGOS_TRY(with, run.select(p.named_code, rows));
@@ -2981,7 +2984,7 @@ struct Circuit::Impl {
             LOGOS_TRY(with, run.select(unleveled[n], with));
         }
         if (rels[head].id && !with.empty()) {
-            gave.try_emplace(head, pool, columns).first->second.take(std::move(with));
+            gave.try_emplace(head, columns).first->second.take(std::move(with));
         }
         return plain;
     }
@@ -3018,7 +3021,7 @@ struct Circuit::Impl {
     Rows& fresh_tokens(size_t width)
     {
         while (new_tokens.size() <= width) {
-            new_tokens.emplace_back(pool, new_tokens.size() + 1);
+            new_tokens.emplace_back(new_tokens.size() + 1);
         }
         return new_tokens[width];
     }
@@ -3028,7 +3031,7 @@ struct Circuit::Impl {
     Expected<void> each_pattern(const Rows& sorted, Fn&& fn)
     {
         std::optional<size_t> id;
-        Rows part(pool, sorted.columns());
+        Rows part(sorted.columns());
         for (const auto& f: sorted.frames()) {
             const BatchView v = f.view();
             const Word* p = v.column(0);
@@ -3086,7 +3089,7 @@ struct Circuit::Impl {
             LOGOS_TRY(rows, named(p, rows));
         }
         else if (p.function) {
-            LOGOS_TRY(rows, p.function->run(rows, world, pool, run));
+            LOGOS_TRY(rows, p.function->run(rows, world, run));
         }
         else if (p.code) {
             LOGOS_TRY(rows, run.select(p.code, rows));
@@ -3112,7 +3115,7 @@ struct Circuit::Impl {
             return {};
         }
         const size_t w = p.is.width, m = p.is.consts;
-        LOGOS_TRY(auto rows, run.sort(std::exchange(p.passing, Rows(pool, 2 + w))));
+        LOGOS_TRY(auto rows, run.sort(std::exchange(p.passing, Rows(2 + w))));
         Places out{uint32_t(2 + w + 2 + m)};
         add(out, range(2, 2 + w));
         LOGOS_TRY(auto t, run.join(p.pass_net, rows, net(m), 2, out));
@@ -3140,7 +3143,7 @@ struct Circuit::Impl {
     // Sorted rows by whether the table has many of their key.
     Expected<std::pair<Rows, Rows>> split(const Rows& rows, const Arrangement& table, size_t key)
     {
-        std::pair<Rows, Rows> out(Rows(pool, rows.columns()), Rows(pool, rows.columns()));
+        std::pair<Rows, Rows> out(Rows(rows.columns()), Rows(rows.columns()));
         for (const auto& f: rows.frames()) {
             const BatchView v = f.view();
             for (size_t i = 0; i < v.rows();) {
@@ -3171,12 +3174,12 @@ struct Circuit::Impl {
         if (g.held.empty()) {
             return {};
         }
-        LOGOS_TRY(auto held, run.sort(std::exchange(g.held, Rows(pool, 2 + g.width))));
+        LOGOS_TRY(auto held, run.sort(std::exchange(g.held, Rows(2 + g.width))));
         doing = nullptr;
         reading = &g;
         LOGOS_TRY_VOID(add_to(At{At::waiting, uint32_t(&g - readings.data())}, held));
         const size_t k = g.key.size(), n = rels[g.relation].is.kinds.size();
-        Rows few(pool, 2 + g.width), many(pool, 2 + g.width);
+        Rows few(2 + g.width), many(2 + g.width);
         if (const Arrangement& facts = rels[g.relation].orders[g.order].rows; g.constants && many_of(held, facts, k)) {
             LOGOS_TRY(auto parts, split(held, facts, k));
             few = std::move(parts.first);
@@ -3204,7 +3207,7 @@ struct Circuit::Impl {
         const size_t k = g.key.size(), w = g.width;
         const Arrangement& facts = rels[g.relation].orders[g.order].rows;
         std::map<size_t, Rows> far;             // by pattern: (pattern, b, values)
-        LOGOS_TRY(auto one, pool.take(2 + w));
+        LOGOS_TRY(auto one, flow::take_frame(2 + w, 1));
         one.frame().set_rows(1);
         for (const auto& f: many.frames()) {
             const BatchView v = f.view();
@@ -3228,10 +3231,10 @@ struct Circuit::Impl {
                     LOGOS_TRY_VOID(rest.append(v, i, i + 1));
                     continue;
                 }
-                LOGOS_TRY_VOID(far.try_emplace(id, pool, 2 + w).first->second.append(row, v.weights()[i]));
+                LOGOS_TRY_VOID(far.try_emplace(id, 2 + w).first->second.append(row, v.weights()[i]));
             }
         }
-        pool.give(std::move(one));
+        flow::give_frame(std::move(one));
         for (auto& [id, rows]: far) {
             LOGOS_TRY(auto sorted, run.sort(std::move(rows)));
             LOGOS_TRY_VOID(by_edges(*patterns[id], sorted));
@@ -3245,7 +3248,7 @@ struct Circuit::Impl {
         if (p.held.empty()) {
             return {};
         }
-        LOGOS_TRY(auto held, run.sort(std::exchange(p.held, Rows(pool, 2 + p.is.width))));
+        LOGOS_TRY(auto held, run.sort(std::exchange(p.held, Rows(2 + p.is.width))));
         return by_edges(p, held);
     }
 
@@ -3329,9 +3332,9 @@ struct Circuit::Impl {
                 continue;
             }
             LOGOS_TRY_VOID(want_by_consts(p, id));
-            Rows by_key(pool, k + 1 + m + fresh), by_consts(pool, 1 + m + k + fresh);
-            LOGOS_TRY(auto a, pool.take(by_key.columns()));
-            LOGOS_TRY(auto b, pool.take(by_consts.columns()));
+            Rows by_key(k + 1 + m + fresh), by_consts(1 + m + k + fresh);
+            LOGOS_TRY(auto a, flow::take_frame(by_key.columns(), 1));
+            LOGOS_TRY(auto b, flow::take_frame(by_consts.columns(), 1));
             a.frame().set_rows(1);
             b.frame().set_rows(1);
             for (const auto& f: facts.frames()) {
@@ -3364,8 +3367,8 @@ struct Circuit::Impl {
                     }
                 }
             }
-            pool.give(std::move(a));
-            pool.give(std::move(b));
+            flow::give_frame(std::move(a));
+            flow::give_frame(std::move(b));
             if (!by_key.empty()) {
                 const size_t left = by_key.columns();
                 LOGOS_TRY(auto s, run.sort(std::move(by_key)));
@@ -3414,7 +3417,7 @@ struct Circuit::Impl {
             made_by_consts.push_back(id);
         }
         const size_t m = p.is.consts, all = p.is.edge_consts();
-        Rows self(pool, 1);
+        Rows self(1);
         const Word one[1] = {id};
         LOGOS_TRY_VOID(self.append(one, 1));
         Places out{1};
@@ -3439,7 +3442,7 @@ struct Circuit::Impl {
                     continue;
                 }
                 some = true;
-                LOGOS_TRY(auto t, run.sort(std::exchange(new_tokens[w], Rows(pool, 1 + w))));
+                LOGOS_TRY(auto t, run.sort(std::exchange(new_tokens[w], Rows(1 + w))));
                 stats.tokens += t.size();
                 LOGOS_TRY_VOID(add_to(At{At::tokens, uint32_t(w)}, t));
                 if (token_kids.size() <= w) {
@@ -3503,8 +3506,8 @@ struct Circuit::Impl {
             Pat& p = *patterns[id];
             doing = &p;
             const size_t w = p.is.width, m = p.is.consts, all = p.is.edge_consts(), n = p.is.columns.size();
-            LOGOS_TRY(auto kid_rows, run.sort(std::exchange(p.new_kids, Rows(pool, 1))));
-            LOGOS_TRY(auto rows, run.sort(std::exchange(p.new_edges, Rows(pool, 2 + all))));
+            LOGOS_TRY(auto kid_rows, run.sort(std::exchange(p.new_kids, Rows(1))));
+            LOGOS_TRY(auto rows, run.sort(std::exchange(p.new_edges, Rows(2 + all))));
             // (b, constants, the others, b') with the tokens (b, values).
             const Places consts = range(1, 1 + m), others = range(1 + m, 1 + all), values = range(2 + all + 1, 2 + all + 1 + w),
                          to{uint32_t(1 + all)};
@@ -3537,8 +3540,8 @@ struct Circuit::Impl {
                 if (k > 0) {
                     const Reading& g = readings[p.reading];
                     LOGOS_TRY(auto s, run.sort(std::move(t)));
-                    Rows few(pool, s.columns());
-                    t = Rows(pool, s.columns());
+                    Rows few(s.columns());
+                    t = Rows(s.columns());
                     if (const Arrangement& facts = rels[g.relation].orders[g.order].rows; m > 0 && many_of(s, facts, k)) {
                         LOGOS_TRY(auto parts, split(s, facts, k));
                         few = std::move(parts.first);
@@ -3572,7 +3575,7 @@ struct Circuit::Impl {
                 }
             }
             // The tables of the net.
-            Rows by_b(pool, 3 + all), by_consts(pool, 3 + all), new_kids(pool, 2);
+            Rows by_b(3 + all), by_consts(3 + all), new_kids(2);
             std::vector<Word> row(3 + all);
             for (const auto& f: rows.frames()) {
                 const BatchView v = f.view();
@@ -3637,9 +3640,9 @@ struct Circuit::Impl {
     Expected<void> reduce(Agg& a, Rel& values)
     {
         const size_t g = a.is->group.size(), n = values.is.kinds.size();
-        const Rows change = std::exchange(a.change, Rows(pool, a.change.columns()));
+        const Rows change = std::exchange(a.change, Rows(a.change.columns()));
         const Rel& asked = rels[a.asked];
-        Rows touched = std::exchange(a.touched, Rows(pool, g));
+        Rows touched = std::exchange(a.touched, Rows(g));
         std::vector<Word> row(a.table.columns());
         LOGOS_TRY_VOID(groups_in(change, g, touched));
         LOGOS_TRY(touched, run.sort(std::move(touched)));
@@ -3649,7 +3652,7 @@ struct Circuit::Impl {
         values.change.take(std::move(old));
 
         if (a.is->adds()) {
-            Rows parts(pool, g + 1);
+            Rows parts(g + 1);
             for (const auto& f: change.frames()) {
                 const BatchView v = f.view();
                 for (size_t i = 0; i < v.rows(); i++) {
@@ -3686,7 +3689,7 @@ struct Circuit::Impl {
                 values.change.take(std::move(best));
                 return {};
             }
-            Rows of(pool, g + 1);
+            Rows of(g + 1);
             for (const auto& f: best.frames()) {
                 for (size_t i = 0; i < f.rows(); i++) {
                     for (size_t c = 0; c <= g; c++) {
@@ -3789,8 +3792,8 @@ struct Circuit::Impl {
     {
         Grp& a = grps[id];
         const size_t g = a.is.group, n = values.is.kinds.size(), k = a.extremes.size();
-        const Rows change = std::exchange(a.change, Rows(pool, a.change.columns()));
-        Rows touched(pool, g);
+        const Rows change = std::exchange(a.change, Rows(a.change.columns()));
+        Rows touched(g);
         LOGOS_TRY_VOID(groups_in(change, g, touched));
         if (touched.empty()) {
             return {};
@@ -3799,10 +3802,10 @@ struct Circuit::Impl {
         old.negate();
         values.change.take(std::move(old));
 
-        Rows parts(pool, g + 2);
+        Rows parts(g + 2);
         std::vector<Rows> extremes;
         for (size_t e = 0; e < k; e++) {
-            extremes.emplace_back(pool, g + 1);
+            extremes.emplace_back(g + 1);
         }
         {
             PartsOf to(parts, extremes, g);
@@ -3944,21 +3947,21 @@ struct Circuit::Impl {
                 done_rank = rank_of(relation);
                 return {};
             }
-            return spread(relation, Rows(pool, n));
+            return spread(relation, Rows(n));
         }
         if (r.found_for) {
             Agg& a = aggs[*r.found_for];
             // More than one turn may come before the groups': what is asked for has no place in the order.
-            a.change.take(std::exchange(r.change, Rows(pool, n)));
-            LOGOS_TRY(a.change, run.sort(std::exchange(a.change, Rows(pool, n))));
+            a.change.take(std::exchange(r.change, Rows(n)));
+            LOGOS_TRY(a.change, run.sort(std::exchange(a.change, Rows(n))));
             wake(a.values);
             done_rank = rank_of(relation);
             return {};
         }
         if (r.grouped_for) {
             Grp& g = grps[*r.grouped_for];
-            g.change.take(std::exchange(r.change, Rows(pool, n)));
-            LOGOS_TRY(g.change, run.sort(std::exchange(g.change, Rows(pool, n))));
+            g.change.take(std::exchange(r.change, Rows(n)));
+            LOGOS_TRY(g.change, run.sort(std::exchange(g.change, Rows(n))));
             wake(g.values);
             done_rank = rank_of(relation);
             return {};
@@ -3969,9 +3972,9 @@ struct Circuit::Impl {
         if (r.groups_of) {
             LOGOS_TRY_VOID(regroup(*r.groups_of, r));
         }
-        Rows delta(pool, n);
+        Rows delta(n);
         if (!r.change.empty()) {
-            LOGOS_TRY(auto change, run.sort(std::exchange(r.change, Rows(pool, n))));
+            LOGOS_TRY(auto change, run.sort(std::exchange(r.change, Rows(n))));
             LOGOS_TRY(delta, run.distinct(change, r.counts));
             LOGOS_TRY_VOID(add_to(At{At::counts, uint32_t(relation)}, change));
         }
@@ -3983,7 +3986,7 @@ struct Circuit::Impl {
     {
         Rel& r = rels[relation];
         if (r.given) {
-            Rows one(pool, row.size());
+            Rows one(row.size());
             LOGOS_TRY_VOID(one.append(row, weight));
             LOGOS_TRY_VOID(add_to(At{At::given, uint32_t(relation)}, one));
         }
@@ -4027,7 +4030,7 @@ struct Circuit::Impl {
             Rel& l = rels[m];
             const size_t n = l.is.kinds.size() - 1;
             if (!l.change.empty()) {
-                LOGOS_TRY(const auto change, run.sort(std::exchange(l.change, Rows(pool, n + 1))));
+                LOGOS_TRY(const auto change, run.sort(std::exchange(l.change, Rows(n + 1))));
                 LOGOS_TRY_VOID(add_to(At{At::counts, uint32_t(m)}, change));
                 std::vector<Word> row(n + 1);
                 for (const auto& f: change.frames()) {
@@ -4098,7 +4101,7 @@ struct Circuit::Impl {
 
     Expected<void> look_at(Rel& l, std::span<const Word> row, Word level)
     {
-        return l.agenda.try_emplace(level, pool, row.size()).first->second.append(row, 1);
+        return l.agenda.try_emplace(level, row.size()).first->second.append(row, 1);
     }
 
     // The rows of `rows` that come and go at a level (section 3 of the recursion's design).
@@ -4138,7 +4141,7 @@ struct Circuit::Impl {
             int64_t weight() const { return frames[frame].view().weights()[row]; }
         };
         At of{derivations.frames()}, at{there.frames()};
-        Rows delta(pool, n + 1);
+        Rows delta(n + 1);
         std::vector<Word> row(n + 1);
         for (const auto& f: asked.frames()) {
             for (size_t i = 0; i < f.rows(); i++) {
@@ -4195,7 +4198,7 @@ struct Circuit::Impl {
         std::vector<Rows> ordered;
         if (!delta.empty()) {
             for (size_t i = 0; i < r.orders.size(); i++) {
-                Rows o(pool, n);
+                Rows o(n);
                 if (i) {
                     LOGOS_TRY(auto p, run.select(r.orders[i].permute, delta));
                     LOGOS_TRY(o, run.sort(std::move(p)));
@@ -4395,7 +4398,7 @@ struct Circuit::Impl {
         }
         if (logging && !kept->begun) {
             for (const size_t r: reported) {
-                kept->deltas.emplace_back(r, std::exchange(rels[r].delta, Rows(pool, rels[r].is.kinds.size())));
+                kept->deltas.emplace_back(r, std::exchange(rels[r].delta, Rows(rels[r].is.kinds.size())));
             }
             kept->begun = true;
         }
@@ -4445,7 +4448,24 @@ struct Circuit::Impl {
         for (const size_t i: reported) {
             Rel& r = rels[i];
             if (std::exchange(r.turns, false)) {
-                LOGOS_TRY(r.delta, run.sort(std::exchange(r.delta, Rows(pool, r.is.kinds.size()))));
+                LOGOS_TRY(r.delta, run.sort(std::exchange(r.delta, Rows(r.is.kinds.size()))));
+            }
+        }
+        return {};
+    }
+
+    // What stays till the next step takes the room of its rows: a machine that waits holds no frame of an operator's.
+    Expected<void> fit()
+    {
+        for (const size_t r: reported) {
+            LOGOS_TRY_VOID(rels[r].delta.fit());
+        }
+        for (const size_t r: put_off) {
+            LOGOS_TRY_VOID(rels[r].change.fit());
+        }
+        for (const size_t l: tails) {
+            for (auto& [level, rows]: rels[l].agenda) {
+                LOGOS_TRY_VOID(rows.fit());
             }
         }
         return {};
@@ -4454,6 +4474,7 @@ struct Circuit::Impl {
     Expected<void> end()
     {
         LOGOS_TRY_VOID(run_stage(LAST));
+        LOGOS_TRY_VOID(fit());
         stats.rows = run.rows;
         run.most = std::numeric_limits<uint64_t>::max();
         if (!supposing) {

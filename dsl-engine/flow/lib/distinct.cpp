@@ -40,7 +40,8 @@ private:
         const BatchView change = in[0];
         const auto counts = input(1);
         at_.resize(counts.size());
-        sel_.clear();
+        const Room chosen((out.capacity() + 1) / 2);
+        uint32_t* const sel = chosen.as<uint32_t>();
         size_t n = 0;
         for (; row_ < change.rows() && n < out.capacity(); row_++) {
             Word before = 0;
@@ -53,12 +54,12 @@ private:
             }
             const bool was = int64_t(before) > 0, is = int64_t(before + Word(change.weights()[row_])) > 0;
             if (was != is) {
-                sel_.push_back(uint32_t(row_));
+                sel[n] = uint32_t(row_);
                 out.weights()[n++] = is ? 1 : -1;
             }
         }
         for (size_t c = 0; c < columns_; c++) {
-            gather(out.column(c), change.column(c), sel_.data(), n);
+            gather(out.column(c), change.column(c), sel, n);
         }
         out.set_rows(n);
         return row_ < change.rows();
@@ -73,7 +74,6 @@ private:
     size_t columns_;
     size_t row_{};
     std::vector<size_t> at_;              // in each run of the counts: past the rows before
-    std::vector<uint32_t> sel_;
 };
 
 }

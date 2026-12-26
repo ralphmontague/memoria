@@ -182,7 +182,8 @@ Two differences are not held to be such:
 | a commit with an image, after one more rule | 3 M, 1 ms | 8 M, 1 ms | 8 M, 1 ms |
 
 - **A commit** is some 110 K instructions, nearly all of them the store's transaction, for 21 bytes of the record, four of them the seal.
-- **The memory** of the million rules and what they match is some 9 GB, and the file has 690 MB.
+- **The memory** of the million rules and what they match is 2.3 GB, and the file has 690 MB. (The 9 GB that stood here were
+  the process's, with the program's text and its parsed tree, 4 GB of them; [datalog-memory-design.md](datalog-memory-design.md).)
 - **An image** after one more rule does not read the others.
 - **An open costs by the rules**: 129 K instructions each, two thirds of what it takes to add one, for they are put into the network again; the parse and the checks are saved, and all steps that were made. With the rows derived again (section 7) it takes 121 G for the million, here, where rules make few rows of a fact.
   To read the network itself, not the rules, would make it a fraction of that. It is a format of its own, which each change of the network's structures would change too, so it waits till an open's time is in somebody's way.

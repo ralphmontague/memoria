@@ -62,9 +62,9 @@ class Search {
 public:
     // `steps`: a rule's, plain, the head's last; its relations as `table` knows them. At most `limit` rows
     // are looked at.
-    Search(std::span<const PlanStep> steps, std::function<Table(size_t relation)> table, Indexes& indexes, World& world, Pool& pool,
+    Search(std::span<const PlanStep> steps, std::function<Table(size_t relation)> table, Indexes& indexes, World& world,
            uint64_t limit):
-        steps_(steps), table_(std::move(table)), indexes_(indexes), world_(world), pool_(pool), limit_(limit)
+        steps_(steps), table_(std::move(table)), indexes_(indexes), world_(world), limit_(limit)
     {}
 
     // A row for each step that matches one; empty for the others.
@@ -100,7 +100,6 @@ private:
     std::function<Table(size_t)> table_;
     Indexes& indexes_;
     World& world_;
-    Pool& pool_;
     uint64_t limit_, looked_{};
     bool cut_{}, over_{};
 

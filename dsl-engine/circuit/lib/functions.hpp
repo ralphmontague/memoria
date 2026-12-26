@@ -80,7 +80,7 @@ public:
     Function(size_t columns, std::vector<Call> code, std::optional<uint32_t> keep, std::vector<uint32_t> out);
 
     // `counted`: whose work the values of a `range` are, for a single row may have any number of them.
-    Expected<Rows> run(const Rows& in, World& world, Pool& pool, Runner& counted);
+    Expected<Rows> run(const Rows& in, World& world, Runner& counted);
 
     // What a row fails by: a call that has no value for its arguments, or the comparison that is false, of
     // several the first. Nothing if it goes on.

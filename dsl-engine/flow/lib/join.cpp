@@ -42,6 +42,7 @@ private:
         if (right.empty()) {
             return false;
         }
+        Room rows;                              // for the pairs chosen, once there is one
         for (; l_ < left.size(); r_ = 0, l_++) {
             for (; r_ < right.size(); r_++) {
                 const BatchView a = left[l_], b = right[r_];
@@ -49,7 +50,7 @@ private:
                     return make_error(ErrorCode::UNSUPPORTED, "a join of batches of {} and {} rows: more than 2^32 - 1",
                                       a.rows(), b.rows());
                 }
-                const size_t n = choose(a, b, room - done);
+                const size_t n = choose(a, b, room - done, rows);
                 copy(a, b, n, out, done);
                 done += n;
                 out.set_rows(done);
@@ -64,10 +65,8 @@ private:
 
     // Pairs of rows from where the last call stopped, `room` at most; fewer when the
     // batches have no more.
-    size_t choose(BatchView a, BatchView b, size_t room)
+    size_t choose(BatchView a, BatchView b, size_t room, Room& rows)
     {
-        a_rows_.resize(room);
-        b_rows_.resize(room);
         size_t m = 0;
         while (m < room) {
             if (i_ == i_end_) {                     // a new key
@@ -91,6 +90,11 @@ private:
                 j_to_ = seek(b, j_from_ + 1, a, i_, key_, true);
                 j_ = j_from_;
             }
+            if (!rows) {
+                rows.take(room);
+                a_rows_ = rows.as<uint32_t>();
+                b_rows_ = a_rows_ + room;
+            }
             const size_t n = std::min(room - m, j_to_ - j_);
             for (size_t r = 0; r < n; r++) {
                 a_rows_[m + r] = uint32_t(i_);
@@ -111,7 +115,7 @@ private:
         for (size_t c = 0; c < out_.size(); c++) {
             const bool left = out_[c] < columns_[0];
             gather(out.column(c) + at, left ? a.column(out_[c]) : b.column(out_[c] - columns_[0]),
-                   left ? a_rows_.data() : b_rows_.data(), n);
+                   left ? a_rows_ : b_rows_, n);
         }
         int64_t* w = out.weights() + at;
         for (size_t r = 0; r < n; r++) {
@@ -127,7 +131,8 @@ private:
     size_t l_{}, r_{};                      // the batches
     size_t i_{}, i_end_{};                  // the left's rows of the key not yet done
     size_t j_{}, j_from_{}, j_to_{};        // the right's rows of the key, and the next
-    std::vector<uint32_t> a_rows_, b_rows_;
+    uint32_t* a_rows_{};                    // the pairs chosen, while `fill` runs
+    uint32_t* b_rows_{};
 };
 
 }

@@ -17,8 +17,12 @@
 
 #pragma once
 
-#include <memoria/flow/node.hpp>
+#include "spare_sorts.hpp"
 
+#include <memoria/flow/node.hpp>
+#include <memoria/flow/spare.hpp>
+
+#include <algorithm>
 #include <vector>
 
 namespace memoria::flow {
@@ -34,9 +38,13 @@ inline void gather(Word* dst, const Word* src, const uint32_t* rows, size_t n) n
 class Sorter {
 public:
     explicit Sorter(size_t columns): k_(columns), cols_(columns) {}
+    Sorter(Sorter&&) = delete;
+    ~Sorter() noexcept { clear(); }
 
+    // What it finds is there till `clear`.
     Expected<void> run(std::span<const BatchView> in);
-    size_t rows() const noexcept { return sel_.size(); }
+    size_t rows() const noexcept { return room_->sel.size(); }
+    void clear() noexcept { give_sort_room(std::move(room_)); }
     // The result's rows from `from`, `n` of them, to `out` at `at`.
     void copy(size_t from, size_t n, Frame out, size_t at) const noexcept;
 
@@ -50,10 +58,7 @@ private:
         std::vector<Part> parts;
         unsigned bits{};
     };
-    struct Wide {        // a key with the place it had
-        Word key;
-        uint32_t at;
-    };
+    using Wide = detail::SortRoom::Wide;
 
     void load(std::span<const BatchView> in, size_t n);
     void plan();
@@ -66,34 +71,38 @@ private:
     size_t n_{};
     std::vector<const Word*> cols_;
     const int64_t* weights_{};
-    std::vector<Word> joined_;            // several batches' columns, one after another
-    std::vector<int64_t> joined_weights_;
     std::vector<Key> keys_;
     std::vector<size_t> varying_;         // the columns of more than one value
-    std::vector<Word> packed_;
-    std::vector<Word> narrow_, narrow_tmp_;
-    std::vector<Wide> wide_, wide_tmp_;
-    std::vector<uint32_t> perm_, perm_tmp_;
-    std::vector<uint32_t> counts_;        // of the digits, pass after pass
-    std::vector<uint32_t> sel_;
-    std::vector<int64_t> sums_;
+    std::unique_ptr<detail::SortRoom> room_;
 };
 
 // Two sorted batches as one, a part at a time.
 class Merger {
 public:
     void start(BatchView a, BatchView b) noexcept;
-    // At most `room` rows chosen; fewer only at the end.
-    size_t next(size_t room);
-    // Those rows to `out` at `at`.
-    void copy(Frame out, size_t at) const noexcept;
+    // At most `room` more rows, to `out` at `at`; fewer only at the end.
+    size_t next(size_t room, Frame out, size_t at);
 
 private:
+    // Rows chosen and copied at a time: what it works in stays in the cache.
+    static constexpr size_t PART = 4096;
+    size_t part(size_t room, Frame out, size_t at, uint32_t* sel);
+
     BatchView in_[2];
     size_t at_[2]{};
-    std::vector<uint32_t> sel_;           // row << 1 | which batch
-    std::vector<int64_t> weights_;
 };
+
+// All its rows into a frame that has room for them.
+inline void fill(Frame to, BatchView from) noexcept
+{
+    for (size_t c = 0; c < from.columns(); c++) {
+        std::copy_n(from.column(c), from.rows(), to.column(c));
+    }
+    std::copy_n(from.weights(), from.rows(), to.weights());
+    to.set_rows(from.rows());
+}
+// Its rows in a batch with room for no more.
+Expected<Batch> copy_of(BatchView from);
 
 std::unique_ptr<Node> make_sort(size_t columns);
 std::unique_ptr<Node> make_merge(size_t columns);

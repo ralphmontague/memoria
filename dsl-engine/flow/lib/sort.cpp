@@ -39,20 +39,20 @@ void Sorter::load(std::span<const BatchView> in, size_t n)
         weights_ = in[0].weights();
         return;
     }
-    joined_.resize(n * k_);
-    joined_weights_.resize(n);
+    room_->joined.resize(n * k_);
+    room_->joined_weights.resize(n);
     size_t at = 0;
     for (const auto& b: in) {
         for (size_t c = 0; c < k_; c++) {
-            std::copy_n(b.column(c), b.rows(), joined_.data() + c * n + at);
+            std::copy_n(b.column(c), b.rows(), room_->joined.data() + c * n + at);
         }
-        std::copy_n(b.weights(), b.rows(), joined_weights_.data() + at);
+        std::copy_n(b.weights(), b.rows(), room_->joined_weights.data() + at);
         at += b.rows();
     }
     for (size_t c = 0; c < k_; c++) {
-        cols_[c] = joined_.data() + c * n;
+        cols_[c] = room_->joined.data() + c * n;
     }
-    weights_ = joined_weights_.data();
+    weights_ = room_->joined_weights.data();
 }
 
 // Neighbouring columns share a key while their values' ranges fit in a word: symbols and
@@ -86,17 +86,17 @@ void Sorter::plan()
 
 void Sorter::pack(const Key& key)
 {
-    packed_.assign(n_, 0);
+    room_->packed.assign(n_, 0);
     for (const auto& p: key.parts) {
         const Word* col = cols_[p.column];
-        if (perm_.empty()) {
+        if (room_->perm.empty()) {
             for (size_t i = 0; i < n_; i++) {
-                packed_[i] |= (col[i] - p.min) << p.shift;
+                room_->packed[i] |= (col[i] - p.min) << p.shift;
             }
         }
         else {
             for (size_t i = 0; i < n_; i++) {
-                packed_[i] |= (col[perm_[i]] - p.min) << p.shift;
+                room_->packed[i] |= (col[room_->perm[i]] - p.min) << p.shift;
             }
         }
     }
@@ -129,8 +129,8 @@ void Sorter::order(std::vector<T>& a, std::vector<T>& tmp, unsigned low, unsigne
     const unsigned digit = a.size() < WIDE_DIGITS_FROM ? 8 : 11;
     const size_t passes = (bits + digit - 1) / digit;
     const Word mask = (Word{1} << digit) - 1;
-    counts_.assign(passes << digit, 0);
-    uint32_t* const counts = counts_.data();
+    room_->counts.assign(passes << digit, 0);
+    uint32_t* const counts = room_->counts.data();
     for (const T& e: a) {
         Word w = word(e) >> low;
         for (size_t p = 0; p < passes; p++, w >>= digit) {
@@ -166,29 +166,32 @@ bool Sorter::same(uint32_t a, uint32_t b) const noexcept
     return true;
 }
 
-// The rows are in order in `perm_`; `same(i)`: row i is equal to the one before it.
+// The rows are in order in `room_->perm`; `same(i)`: row i is equal to the one before it.
 template <typename Same>
 void Sorter::consolidate(Same&& same)
 {
-    sel_.resize(n_);
-    sums_.resize(n_);
+    room_->sel.resize(n_);
+    room_->sums.resize(n_);
     size_t m = 0;
     for (size_t i = 0; i < n_;) {
-        const uint32_t row = perm_[i];
+        const uint32_t row = room_->perm[i];
         int64_t sum = weights_[row];
         for (i++; i < n_ && same(i); i++) {
-            sum = int64_t(Word(sum) + Word(weights_[perm_[i]]));
+            sum = int64_t(Word(sum) + Word(weights_[room_->perm[i]]));
         }
-        sel_[m] = row;
-        sums_[m] = sum;
+        room_->sel[m] = row;
+        room_->sums[m] = sum;
         m += sum != 0;
     }
-    sel_.resize(m);
-    sums_.resize(m);
+    room_->sel.resize(m);
+    room_->sums.resize(m);
 }
 
 Expected<void> Sorter::run(std::span<const BatchView> in)
 {
+    if (!room_) {
+        room_ = take_sort_room();
+    }
     size_t n = 0;
     for (const auto& b: in) {
         n += b.rows();
@@ -196,57 +199,57 @@ Expected<void> Sorter::run(std::span<const BatchView> in)
     if (n > UINT32_MAX) {
         return make_error(ErrorCode::UNSUPPORTED, "a sort of {} rows: more than 2^32 - 1", n);
     }
-    sel_.clear();
-    sums_.clear();
+    room_->sel.clear();
+    room_->sums.clear();
     if (n == 0) {
         return {};
     }
     load(in, n);
     plan();
-    perm_.clear();
+    room_->perm.clear();
     const unsigned place = unsigned(std::bit_width(n - 1));
     // From the last key to the first, each sort keeping the order of the one before.
     for (size_t i = keys_.size(); i-- > 0;) {
         const Key& key = keys_[i];
         pack(key);
-        perm_tmp_.resize(n);
+        room_->perm_tmp.resize(n);
         if (key.bits + place <= 64) {
-            narrow_.resize(n);
+            room_->narrow.resize(n);
             for (size_t r = 0; r < n; r++) {
-                narrow_[r] = packed_[r] << place | r;
+                room_->narrow[r] = room_->packed[r] << place | r;
             }
-            order(narrow_, narrow_tmp_, place, key.bits);
+            order(room_->narrow, room_->narrow_tmp, place, key.bits);
             const Word mask = (Word{1} << place) - 1;
             for (size_t r = 0; r < n; r++) {
-                const auto at = uint32_t(narrow_[r] & mask);
-                perm_tmp_[r] = perm_.empty() ? at : perm_[at];
+                const auto at = uint32_t(room_->narrow[r] & mask);
+                room_->perm_tmp[r] = room_->perm.empty() ? at : room_->perm[at];
             }
         }
         else {
-            wide_.resize(n);
+            room_->wide.resize(n);
             for (size_t r = 0; r < n; r++) {
-                wide_[r] = Wide{packed_[r], uint32_t(r)};
+                room_->wide[r] = Wide{room_->packed[r], uint32_t(r)};
             }
-            order(wide_, wide_tmp_, 0, key.bits);
+            order(room_->wide, room_->wide_tmp, 0, key.bits);
             for (size_t r = 0; r < n; r++) {
-                perm_tmp_[r] = perm_.empty() ? wide_[r].at : perm_[wide_[r].at];
+                room_->perm_tmp[r] = room_->perm.empty() ? room_->wide[r].at : room_->perm[room_->wide[r].at];
             }
         }
-        perm_.swap(perm_tmp_);
+        room_->perm.swap(room_->perm_tmp);
     }
     if (keys_.empty()) {          // all the rows are equal
-        perm_.resize(n);
-        std::iota(perm_.begin(), perm_.end(), 0u);
+        room_->perm.resize(n);
+        std::iota(room_->perm.begin(), room_->perm.end(), 0u);
         consolidate([](size_t) { return true; });
     }
     else if (keys_.size() > 1) {
-        consolidate([&](size_t i) { return same(perm_[i - 1], perm_[i]); });
+        consolidate([&](size_t i) { return same(room_->perm[i - 1], room_->perm[i]); });
     }
     else if (keys_[0].bits + place <= 64) {
-        consolidate([&](size_t i) { return (narrow_[i - 1] ^ narrow_[i]) >> place == 0; });
+        consolidate([&](size_t i) { return (room_->narrow[i - 1] ^ room_->narrow[i]) >> place == 0; });
     }
     else {
-        consolidate([&](size_t i) { return wide_[i - 1].key == wide_[i].key; });
+        consolidate([&](size_t i) { return room_->wide[i - 1].key == room_->wide[i].key; });
     }
     return {};
 }
@@ -254,9 +257,9 @@ Expected<void> Sorter::run(std::span<const BatchView> in)
 void Sorter::copy(size_t from, size_t n, Frame out, size_t at) const noexcept
 {
     for (size_t c = 0; c < k_; c++) {
-        gather(out.column(c) + at, cols_[c], sel_.data() + from, n);
+        gather(out.column(c) + at, cols_[c], room_->sel.data() + from, n);
     }
-    std::copy_n(sums_.data() + from, n, out.weights() + at);
+    std::copy_n(room_->sums.data() + from, n, out.weights() + at);
 }
 
 Expected<Batch> sorted(std::span<const BatchView> in, size_t columns)
@@ -296,6 +299,7 @@ private:
     {
         ran_ = false;
         at_ = 0;
+        sorter_.clear();
     }
 
     size_t columns_;

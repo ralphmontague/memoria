@@ -98,9 +98,9 @@ reach: an address in an image, a table looked up on the side, a static would sho
 **An arrangement** (`Arrangement`, D4) is a relation or a memory kept sorted: the sum of the
 changes given to `add`, each a sorted batch.
 
-- **Young rows** are one sorted frame of 1,024 rows. A few new rows are put in at their places by
-  moving the rest; more are merged into a second frame, and the two change places. A full frame
-  becomes a sealed run.
+- **Young rows** are one sorted frame of 1,024 rows at most, which is of their size: 8 rows, 16 and so on, and
+  none while there are none. A few new rows are put in at their places by moving the rest; more are merged
+  into another frame, which takes its place. One that would be over 1,024 becomes a sealed run.
 - **Sealed runs never change**, and have numbers: a device keeps a copy by the number. They are kept
   in levels by size, each twice the one below. Two runs of a level are merged into one, which goes
   to the level of its size; rows whose weights sum to 0 are gone from it.
@@ -109,6 +109,21 @@ changes given to `add`, each a sorted batch.
   the third run waits for it; the answer is the same.
 - So a relation of n rows is at most two runs a level, 2 log2(n / 1024) and the young frame. A
   join asks each.
+- **Rows that cancel one another** would wait for the next merges, and nothing may ever come to the table again. So
+  a table of at most 64 K rows of which over half take others back is merged whole at the end of the change. The
+  rows that came pay for it, four rows merged for each, so it is not done again and again; and a larger table
+  is left to its levels, for no step may wait for it.
+
+**What a thread keeps** (`memoria/flow/spare.hpp`). Frames, and the room that nodes work in, are the thread's, not the
+table's or the engine's: thousands of engines may wait in a process, and few run at a time.
+
+- **Frames** of 8 to 1,024 rows, by columns and size: `take_frame`, `give_frame`. A thread keeps 4 MB of them at most;
+  when there are more, others go in turn, whatever their size.
+- **A room** is words to work in, taken by a node for one `pull`, or, where it holds something from one to the next,
+  till `reset`: the registers of a `Select`, a sort. So nodes may take turns in one thread, a step that is
+  interrupted holds what it needs, and one that is not running holds nothing.
+- **What is taken in one thread may be given back in another.** It is memory of its own, and an engine goes on wherever it is
+  called. A thread's end frees what lies in its store; what somebody gives back after that is freed at once.
 
 **The symbol table** (`Symbols`) gives a text its number. It grows with what comes in, so it is swept
 between steps, when it has doubled since the last time: the owner marks the symbols' columns of
@@ -117,7 +132,8 @@ which columns are symbols does the marking.
 
 Laws: **B5**, an arrangement is the sum of its changes, its runs sorted, those with numbers
 unchanged, their count bounded; **B6**, equal texts have one number, and a sweep frees what is not
-marked and nothing else. A mark of a word that is no symbol's number is passed over, so an owner
+marked and nothing else; **B7**, an arrangement takes the memory of its rows, and nodes that take turns, in one thread
+or in several, give what each gives alone. A mark of a word that is no symbol's number is passed over, so an owner
 that does not know a column's kind marks all of them and keeps a little too much.
 
 ## 7. Costs

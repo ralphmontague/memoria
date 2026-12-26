@@ -311,15 +311,15 @@ Expected<Rows> Search::evaluate(const PlanStep& s)
 {
     const Pattern& p = s.pattern;
     const Row in = registers(s);
-    Rows one(pool_, in.size());
+    Rows one(in.size());
     LOGOS_TRY_VOID(one.append(in, 1));
-    Runner counted(pool_);
+    Runner counted;
     counted.most = limit_ - std::min(looked_, limit_);
-    auto r = Function(in.size(), p.code, p.keep, p.computed).run(one, world_, pool_, counted);
+    auto r = Function(in.size(), p.code, p.keep, p.computed).run(one, world_, counted);
     looked_ += counted.rows;
     if (!r && error_code(r.error()) == ErrorCode::REFUSED) {
         cut_ = over_ = true;                        // a range of more values than may be looked at
-        return Rows(pool_, p.computed.size());
+        return Rows(p.computed.size());
     }
     return r;
 }
@@ -411,7 +411,7 @@ void Search::want(uint64_t rows)
 Expected<bool> Search::other_head(Row& row)
 {
     const PlanStep& h = steps_.back();
-    Rows computed(pool_, h.pattern.computed.size());
+    Rows computed(h.pattern.computed.size());
     if (!h.pattern.code.empty()) {
         LOGOS_TRY(computed, evaluate(h));
         if (computed.empty()) {

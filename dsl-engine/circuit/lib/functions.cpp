@@ -397,9 +397,9 @@ Function::Function(size_t columns, std::vector<Call> code, std::optional<uint32_
     }
 }
 
-Expected<Rows> Function::run(const Rows& in, World& world, Pool& pool, Runner& counted)
+Expected<Rows> Function::run(const Rows& in, World& world, Runner& counted)
 {
-    Rows out(pool, out_.size());
+    Rows out(out_.size());
     const bool many = !code_.empty() && code_.back().fn == Fn::range;
     const size_t calls = code_.size() - many;
     constexpr size_t OFTEN = 4096;

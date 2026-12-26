@@ -81,6 +81,7 @@ Expected<Batch> Batch::make(size_t columns, size_t capacity, Fill fill)
     doc.set_root(r);
     Batch b;
     b.doc_ = std::move(doc);
+    b.head_ = h;
     return b;
 }
 

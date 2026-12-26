@@ -115,14 +115,13 @@ public:
     size_t columns() const noexcept { return view().columns(); }
 
     // Both valid while this batch is, and wherever it is moved to.
-    Frame frame() noexcept { return Frame(head()); }
-    BatchView view() const noexcept { return Frame(head()).view(); }
+    Frame frame() noexcept { return Frame(head_); }
+    BatchView view() const noexcept { return Frame(head_).view(); }
     std::span<const uint8_t> image() const noexcept { return {doc_.blob_data(), doc_.blob_size()}; }
 
 private:
-    Word* head() const noexcept { return reinterpret_cast<Word*>(const_cast<uint8_t*>(doc_.blob_data()) + HEADER_AT); }
-
     lw::WritCtr doc_;
+    Word* head_{};                  // in its image, which stays where it is
 };
 
 }

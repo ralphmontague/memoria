@@ -18,7 +18,9 @@
 
 #include <memoria/flow/arrangement.hpp>
 #include <memoria/flow/node.hpp>
+#include <memoria/flow/spare.hpp>
 
+#include <algorithm>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -31,39 +33,14 @@ namespace memoria::circuit {
 using flow::BatchView;
 using flow::Word;
 
-// Frames to use again, by their columns: a step of a few rows makes no images.
-class Pool {
-public:
-    static constexpr size_t ROWS = 1024;
-
-    Expected<flow::Batch> take(size_t columns)
-    {
-        if (free_.size() <= columns) {
-            free_.resize(columns + 1);
-        }
-        auto& f = free_[columns];
-        if (f.empty()) {
-            return flow::Batch::make(columns, ROWS);
-        }
-        flow::Batch b = std::move(f.back());
-        f.pop_back();
-        b.frame().set_rows(0);
-        return b;
-    }
-    void give(flow::Batch b) { free_[b.columns()].push_back(std::move(b)); }
-
-private:
-    std::vector<std::vector<flow::Batch>> free_;
-};
-
-// Rows of some columns in the pool's frames.
+// Rows of some columns in frames that the thread lends (memoria/flow/spare.hpp). They are the owner's own
+// memory: it may go on in another thread. Rows that stay after a step are to `fit`.
 class Rows {
 public:
-    Rows(Pool& pool, size_t columns): pool_(&pool), columns_(columns) {}
-    Rows(Rows&& o) noexcept: pool_(o.pool_), columns_(o.columns_), frames_(std::move(o.frames_)) { o.frames_.clear(); }
+    explicit Rows(size_t columns): columns_(columns) {}
+    Rows(Rows&& o) noexcept: columns_(o.columns_), frames_(std::move(o.frames_)) { o.frames_.clear(); }
     Rows& operator=(Rows&& o) noexcept
     {
-        std::swap(pool_, o.pool_);
         std::swap(columns_, o.columns_);
         std::swap(frames_, o.frames_);
         return *this;
@@ -73,9 +50,24 @@ public:
     void clear() noexcept
     {
         for (auto& f: frames_) {
-            pool_->give(std::move(f));
+            flow::give_frame(std::move(f));
         }
         frames_.clear();
+    }
+
+    // In frames of their size, and not of what an operator might have put out.
+    Expected<void> fit()
+    {
+        const auto loose = [](flow::Batch& f) { return f.frame().capacity() > flow::frame_size(f.rows()); };
+        if (std::ranges::none_of(frames_, loose)) {
+            return {};
+        }
+        Rows tight(columns_);
+        for (const auto& f: frames_) {
+            LOGOS_TRY_VOID(tight.append(f.view(), 0, f.rows()));
+        }
+        *this = std::move(tight);
+        return {};
     }
 
     size_t columns() const noexcept { return columns_; }
@@ -117,11 +109,7 @@ public:
     }
     Expected<void> append(std::span<const Word> row, int64_t weight)
     {
-        if (frames_.empty() || frames_.back().rows() == Pool::ROWS) {
-            LOGOS_TRY(auto f, pool_->take(columns_));
-            frames_.push_back(std::move(f));
-        }
-        const flow::Frame f = frames_.back().frame();
+        LOGOS_TRY(const flow::Frame f, room(1));
         const size_t n = f.rows();
         for (size_t c = 0; c < columns_; c++) {
             f.column(c)[n] = row[c];
@@ -134,12 +122,8 @@ public:
     Expected<void> append(BatchView b, size_t from, size_t to)
     {
         while (from < to) {
-            if (frames_.empty() || frames_.back().rows() == Pool::ROWS) {
-                LOGOS_TRY(auto f, pool_->take(columns_));
-                frames_.push_back(std::move(f));
-            }
-            const flow::Frame f = frames_.back().frame();
-            const size_t at = f.rows(), n = std::min(to - from, Pool::ROWS - at);
+            LOGOS_TRY(const flow::Frame f, room(to - from));
+            const size_t at = f.rows(), n = std::min(to - from, f.capacity() - at);
             for (size_t c = 0; c < columns_; c++) {
                 std::copy_n(b.column(c) + from, n, f.column(c) + at);
             }
@@ -151,7 +135,30 @@ public:
     }
 
 private:
-    Pool* pool_;
+    // The last frame with room for some of `more` rows: it grows with them up to a whole one.
+    Expected<flow::Frame> room(size_t more)
+    {
+        const size_t have = frames_.empty() ? 0 : frames_.back().rows();
+        if (have && have + more <= frames_.back().frame().capacity()) [[likely]] {
+            return frames_.back().frame();
+        }
+        if (frames_.empty() || have == flow::FRAME_ROWS) {
+            LOGOS_TRY(auto f, flow::take_frame(columns_, std::min(more, flow::FRAME_ROWS)));
+            frames_.push_back(std::move(f));
+        }
+        else if (const size_t want = std::min(have + more, flow::FRAME_ROWS); want > frames_.back().frame().capacity()) {
+            LOGOS_TRY(auto f, flow::take_frame(columns_, want));
+            const flow::Frame to = f.frame(), from = frames_.back().frame();
+            for (size_t c = 0; c < columns_; c++) {
+                std::copy_n(from.column(c), have, to.column(c));
+            }
+            std::copy_n(from.weights(), have, to.weights());
+            to.set_rows(have);
+            flow::give_frame(std::exchange(frames_.back(), std::move(f)));
+        }
+        return frames_.back().frame();
+    }
+
     size_t columns_;
     std::vector<flow::Batch> frames_;
 };
@@ -162,8 +169,6 @@ using NodePtr = std::unique_ptr<flow::Node>;
 // Runs nodes; counts the rows they put out.
 class Runner {
 public:
-    explicit Runner(Pool& pool): pool_(pool) {}
-
     uint64_t rows{};
     uint64_t most = std::numeric_limits<uint64_t>::max();       // more are REFUSED
     // Asked now and then whether to go on, with the rows since the last time; its error is the step's.
@@ -192,6 +197,10 @@ public:
         if (in.empty()) {
             return in;
         }
+        if (in.frames().size() == 1 && in.frames()[0].rows() == 1 && in.frames()[0].view().weights()[0] != 0) {
+            LOGOS_TRY_VOID(count(1));       // one row is in order
+            return in;
+        }
         if (sorts_.size() <= in.columns()) {
             sorts_.resize(in.columns() + 1);
         }
@@ -208,7 +217,7 @@ public:
                         std::span<const uint32_t> out)
     {
         if (left.empty() || right.runs().empty()) {
-            return Rows(pool_, out.size());
+            return Rows(out.size());
         }
         if (!n) {
             LOGOS_TRY_VOID(describe(n, flow::describe_join(left.columns(), right.columns(), key, out)));
@@ -231,7 +240,7 @@ public:
         if (!n) {
             LOGOS_TRY_VOID(describe(n, flow::describe_distinct(columns)));
         }
-        Rows out(pool_, columns);
+        Rows out(columns);
         for (const auto& f: change.frames()) {
             LOGOS_TRY_VOID(n->push(0, f.view()));
             for (const auto& run: counts.runs()) {
@@ -270,7 +279,6 @@ public:
     }
 
 private:
-    Pool& pool_;
     std::vector<NodePtr> sorts_, distincts_;     // by their columns
 
     static Expected<void> push(flow::Node& n, size_t port, const Rows& in)
@@ -286,9 +294,9 @@ private:
         for (size_t p = 0; p < n.ports(); p++) {
             LOGOS_TRY_VOID(n.finish(p));
         }
-        Rows out(pool_, n.columns_out());
+        Rows out(n.columns_out());
         for (bool more = true; more;) {
-            LOGOS_TRY(auto f, pool_.take(n.columns_out()));
+            LOGOS_TRY(auto f, flow::take_frame(n.columns_out()));
             auto r = n.pull(f.frame());
             const size_t got = r ? f.rows() : 0;
             if (got) {
@@ -299,7 +307,7 @@ private:
                 }
             }
             else {
-                pool_.give(std::move(f));
+                flow::give_frame(std::move(f));
             }
             if (!r) {
                 n.reset();

@@ -62,17 +62,9 @@ class SelectNode final: public Node {
 public:
     SelectNode(size_t columns, std::vector<Word> consts, std::vector<SelectOp> code, std::optional<uint32_t> keep,
                std::vector<uint32_t> out):
-        Node(1), columns_(columns), code_(std::move(code)), keep_(keep), out_(std::move(out)),
-        cells_((consts.size() + code_.size()) * BLOCK), regs_(columns + consts.size() + code_.size()), rows_(BLOCK)
-    {
-        for (size_t c = 0; c < consts.size(); c++) {
-            std::fill_n(cells_.data() + c * BLOCK, BLOCK, consts[c]);
-        }
-        for (size_t r = columns; r < regs_.size(); r++) {
-            regs_[r] = cells_.data() + (r - columns) * BLOCK;
-        }
-        first_ = columns + consts.size();
-    }
+        Node(1), columns_(columns), consts_(std::move(consts)), code_(std::move(code)), keep_(keep), out_(std::move(out)),
+        regs_(columns + consts_.size() + code_.size()), first_(columns + consts_.size())
+    {}
 
     size_t ports() const noexcept override { return 1; }
     size_t columns_in(size_t) const noexcept override { return columns_; }
@@ -91,7 +83,7 @@ private:
                 continue;
             }
             const size_t n = std::min(out.capacity() - done, chosen_ - at_);
-            const uint32_t* rows = rows_.data() + at_;
+            const uint32_t* rows = rows_ + at_;
             for (size_t c = 0; c < out_.size(); c++) {
                 gather(out.column(c) + done, regs_[out_[c]], rows, n);
             }
@@ -119,8 +111,17 @@ private:
         if (batch_ == in.size()) {
             return false;
         }
+        if (!room_) {
+            open();
+        }
         const BatchView b = in[batch_];
         const size_t n = std::min(BLOCK, b.rows() - row_);
+        if (n > filled_) {
+            for (size_t c = 0; c < consts_.size(); c++) {
+                std::fill_n(const_cast<Word*>(regs_[columns_ + c]) + filled_, n - filled_, consts_[c]);
+            }
+            filled_ = n;
+        }
         for (size_t c = 0; c < columns_; c++) {
             regs_[c] = b.column(c) + row_;
         }
@@ -148,15 +149,33 @@ private:
         return true;
     }
 
-    void restart() noexcept override { batch_ = row_ = block_ = chosen_ = at_ = 0; }
+    // The registers of the constants and the operations, and the rows kept: the thread's, till `restart`.
+    void open()
+    {
+        const size_t own = regs_.size() - columns_;
+        room_.take(own * BLOCK + BLOCK / 2);
+        for (size_t r = 0; r < own; r++) {
+            regs_[columns_ + r] = room_.as(r * BLOCK);
+        }
+        rows_ = room_.as<uint32_t>(own * BLOCK);
+        filled_ = 0;
+    }
+
+    void restart() noexcept override
+    {
+        room_.give();
+        batch_ = row_ = block_ = chosen_ = at_ = 0;
+    }
 
     size_t columns_;
+    std::vector<Word> consts_;
     std::vector<SelectOp> code_;
     std::optional<uint32_t> keep_;
     std::vector<uint32_t> out_;
-    std::vector<Word> cells_;               // the constants' and the operations' registers
     std::vector<const Word*> regs_;
-    std::vector<uint32_t> rows_;            // the block's rows that are kept
+    Room room_;
+    uint32_t* rows_{};                      // the block's rows that are kept
+    size_t filled_{};                       // how far the constants' registers are
     size_t first_{};                        // the first operation's register
     size_t batch_{}, row_{};                // the row after the block
     size_t block_{}, chosen_{}, at_{};      // its rows, those kept, those given out

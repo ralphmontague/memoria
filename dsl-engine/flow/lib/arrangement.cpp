@@ -30,6 +30,10 @@ namespace {
 // rows that must come before the level gets another, so its merge is done by then.
 constexpr size_t FUEL = 4;
 
+// Up to so many rows a table most of whose rows cancel one another is merged whole at once. Above it their
+// time comes with the merges of the levels: no step waits for a large table.
+constexpr size_t TIDY = 1 << 16;
+
 // The runs' numbers, the process's.
 constinit std::atomic<uint64_t> last_number{0};
 
@@ -37,17 +41,7 @@ constinit std::atomic<uint64_t> last_number{0};
 // and each next one twice as many.
 size_t level_of(size_t rows) noexcept { return size_t(std::bit_width((rows - 1) / Arrangement::YOUNG)); }
 
-Expected<Batch> copy_of(BatchView from)
-{
-    LOGOS_TRY(auto b, Batch::make(from.columns(), from.rows(), Batch::Fill::raw));
-    const Frame to = b.frame();
-    for (size_t c = 0; c < from.columns(); c++) {
-        std::copy_n(from.column(c), from.rows(), to.column(c));
-    }
-    std::copy_n(from.weights(), from.rows(), to.weights());
-    to.set_rows(from.rows());
-    return b;
-}
+static_assert(Arrangement::YOUNG == FRAME_ROWS);
 
 }
 
@@ -61,38 +55,106 @@ struct Arrangement::Impl {
 
     size_t columns{};
     std::vector<Level> levels;
-    Batch young, spare;
-    Merger merger;
+    Batch young;                      // none while it has no rows, and grows with them
     std::vector<Run> runs;
+    int64_t sum{};                    // of the weights: no fewer than the rows that are there, where none is below 0
+    size_t total{};                   // the runs' rows
+    size_t fuel{};                    // for `tidy`, in rows merged: the rows that came pay for it
 
-    Expected<void> add(BatchView change)
+    ~Impl() { give_frame(std::move(young)); }
+
+    size_t newest() const noexcept { return young ? young.rows() : 0; }
+
+    // The young rows in a frame for `rows`.
+    Expected<void> refit(size_t rows)
+    {
+        LOGOS_TRY(auto to, take_frame(columns, rows));
+        fill(to.frame(), young.view());
+        give_frame(std::exchange(young, std::move(to)));
+        return {};
+    }
+
+    Expected<void> add(BatchView change, bool last)
     {
         const size_t n = change.rows();
         if (n == 0) {
             return {};
         }
+        sum += weight_of(change);
+        fuel += FUEL * n;
         if (n > YOUNG) {
             LOGOS_TRY(auto b, copy_of(change));
             LOGOS_TRY_VOID(put(std::move(b)));
             LOGOS_TRY_VOID(work(n));
         }
         else {
-            if (young.rows() + n > YOUNG) {
+            if (newest() + n > YOUNG) {
                 LOGOS_TRY(auto b, copy_of(young.view()));
-                young.frame().set_rows(0);
+                give_frame(std::exchange(young, {}));
                 LOGOS_TRY_VOID(put(std::move(b)));
                 LOGOS_TRY_VOID(work(YOUNG));
             }
-            if (n <= 1 + young.rows() / 8) {
+            const size_t had = newest();
+            if (young && n <= 1 + had / 8) {
+                if (had + n > young.frame().capacity()) {
+                    LOGOS_TRY_VOID(refit(had + n));
+                }
                 insert(change);
             }
             else {
-                merger.start(young.view(), change);
-                const size_t m = merger.next(YOUNG);
-                merger.copy(spare.frame(), 0);
-                spare.frame().set_rows(m);
-                std::swap(young, spare);
+                LOGOS_TRY(auto to, take_frame(columns, had + n));
+                if (had) {
+                    Merger merger;
+                    merger.start(young.view(), change);
+                    to.frame().set_rows(merger.next(YOUNG, to.frame(), 0));
+                }
+                else {
+                    fill(to.frame(), change);
+                }
+                give_frame(std::exchange(young, std::move(to)));
             }
+            // What went leaves no room behind it.
+            if (young.rows() == 0) {
+                give_frame(std::exchange(young, {}));
+            }
+            else if (young.rows() * 8 <= young.frame().capacity() && young.frame().capacity() > FRAME_LEAST) {
+                LOGOS_TRY_VOID(refit(young.rows()));
+            }
+        }
+        list();
+        return last && !levels.empty() ? tidy() : Expected<void>{};
+    }
+
+    static int64_t weight_of(BatchView b) noexcept
+    {
+        Word w = 0;
+        for (size_t i = 0; i < b.rows(); i++) {
+            w += Word(b.weights()[i]);
+        }
+        return int64_t(w);
+    }
+
+    // One run of all, once most rows only take others back: a table that nothing comes to any more would keep
+    // them, and the merges that wait.
+    Expected<void> tidy()
+    {
+        if (total > TIDY || total > fuel || total <= 2 * size_t(std::max<int64_t>(sum, 0))) {
+            return {};
+        }
+        fuel -= total;
+        std::vector<BatchView> all;
+        for (const auto& r: runs) {
+            all.push_back(r.rows);
+        }
+        LOGOS_TRY(auto one, sorted(all, columns));
+        levels.clear();
+        give_frame(std::exchange(young, {}));
+        if (one.rows() > YOUNG) {
+            LOGOS_TRY_VOID(put(std::move(one)));
+        }
+        else if (one.rows()) {
+            LOGOS_TRY(young, take_frame(columns, one.rows()));
+            fill(young.frame(), one.view());
         }
         list();
         return {};
@@ -164,8 +226,7 @@ struct Arrangement::Impl {
         Level& level = levels[l];
         const Frame out = level.out.frame();
         const size_t room = std::min(rows, out.capacity() - level.done);
-        const size_t n = level.merger.next(room);
-        level.merger.copy(out, level.done);
+        const size_t n = level.merger.next(room, out, level.done);
         level.done += n;
         if (n == room && level.done < out.capacity()) {
             return {};
@@ -200,12 +261,14 @@ struct Arrangement::Impl {
     void list()
     {
         runs.clear();
+        total = newest();
         for (size_t l = levels.size(); l-- > 0;) {
             for (const auto& r: levels[l].runs) {
                 runs.push_back(Run{r.number, r.rows.view()});
+                total += r.rows.rows();
             }
         }
-        if (young.rows()) {
+        if (newest()) {
             runs.push_back(Run{0, young.view()});
         }
     }
@@ -220,8 +283,6 @@ Expected<Arrangement> Arrangement::make(size_t columns)
 {
     auto impl = std::make_unique<Impl>();
     impl->columns = columns;
-    LOGOS_TRY(impl->young, Batch::make(columns, YOUNG));
-    LOGOS_TRY(impl->spare, Batch::make(columns, YOUNG));
     return Arrangement(std::move(impl));
 }
 
@@ -238,32 +299,44 @@ Expected<Arrangement> Arrangement::of(size_t columns, std::vector<Sealed> runs)
         if (r.rows.columns() != columns) {
             return make_error(ErrorCode::INVALID_ARGUMENT, "an arrangement of {} columns: a run of {}", columns, r.rows.columns());
         }
-        LOGOS_TRY_VOID(r.number ? a.impl_->put(std::move(r)) : a.impl_->add(r.rows.view()));
+        if (r.number) {
+            a.impl_->sum += Impl::weight_of(r.rows.view());
+            LOGOS_TRY_VOID(a.impl_->put(std::move(r)));
+        }
+        else {
+            LOGOS_TRY_VOID(a.impl_->add(r.rows.view(), false));
+        }
     }
     a.impl_->list();
     return a;
 }
 
-Expected<void> Arrangement::add(BatchView change)
+Expected<void> Arrangement::add(BatchView change, bool last)
 {
     if (change.columns() != impl_->columns) {
         return make_error(ErrorCode::INVALID_ARGUMENT, "an arrangement of {} columns: a change of {}", impl_->columns,
                           change.columns());
     }
-    return impl_->add(change);
+    return impl_->add(change, last);
 }
 
 std::span<const Arrangement::Run> Arrangement::runs() const noexcept { return impl_->runs; }
 size_t Arrangement::columns() const noexcept { return impl_->columns; }
 
-size_t Arrangement::rows() const noexcept
+size_t Arrangement::bytes() const noexcept
 {
-    size_t n = 0;
-    for (const auto& r: impl_->runs) {
-        n += r.rows.rows();
+    const auto of = [](const Batch& b) { return b ? b.image().size() : 0; };
+    size_t n = of(impl_->young);
+    for (const auto& l: impl_->levels) {
+        n += of(l.out);
+        for (const auto& r: l.runs) {
+            n += of(r.rows);
+        }
     }
     return n;
 }
+
+size_t Arrangement::rows() const noexcept { return impl_->total; }
 
 size_t Arrangement::count(BatchView like, size_t i, size_t key) const noexcept
 {

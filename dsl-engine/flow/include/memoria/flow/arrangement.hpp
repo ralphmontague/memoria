@@ -28,7 +28,7 @@ namespace memoria::flow {
 
 class Arrangement {
 public:
-    // The rows of the newest changes, kept in place until there are so many.
+    // The rows of the newest changes, kept in place until there are so many, in a frame of their size; none, and it has no frame.
     static constexpr size_t YOUNG = 1024;
 
     // A sorted batch of it. A run of one number never changes, so that a device or a store may
@@ -51,14 +51,17 @@ public:
     Arrangement& operator=(Arrangement&&) noexcept;
     ~Arrangement() noexcept;
 
-    // Adds a sorted batch's weights to the rows'. What `runs` gave is no longer valid.
-    Expected<void> add(BatchView change);
+    // Adds a sorted batch's weights to the rows'. What `runs` gave is no longer valid. `last`: no other batch of
+    // the same change follows, so that rows which cancel one another may be merged away.
+    Expected<void> add(BatchView change, bool last = true);
 
     // A row's weight is the sum of its weights in the runs; it may be 0.
     std::span<const Run> runs() const noexcept;
     // The runs' rows together: those of the relation, and those not yet merged away.
     size_t rows() const noexcept;
     size_t columns() const noexcept;
+    // Of the batches it holds, the merges' that are not done with them.
+    size_t bytes() const noexcept;
 
     // The runs' rows whose first `key` columns are those of row `i` of `like`, and whether some
     // run has more than `limit` of them: by two searches a run, by one.

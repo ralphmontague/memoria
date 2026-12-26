@@ -18,6 +18,7 @@
 
 #include <memoria/flow/arrangement.hpp>
 #include <memoria/flow/node.hpp>
+#include <memoria/flow/spare.hpp>
 #include <memoria/flow/symbols.hpp>
 
 #include <logos/writ/image_check.hpp>
@@ -32,6 +33,7 @@
 #include <map>
 #include <random>
 #include <sys/mman.h>
+#include <thread>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -632,6 +634,230 @@ TEST_CASE("an arrangement is the sum of its changes, in few sorted runs (B5)", "
     std::vector<Arrangement::Sealed> narrow;
     narrow.push_back({1, batch(1, {{{1}, 1}})});
     CHECK_FALSE(Arrangement::of(2, std::move(narrow)));
+}
+
+TEST_CASE("an arrangement takes the memory of its rows (B7)", "[flow]")
+{
+    auto a = must(Arrangement::make(3));
+    CHECK(a.bytes() == 0);
+    CHECK(a.runs().empty());
+    const auto change = [&](size_t from, size_t to, int64_t w) {
+        Rows r;
+        for (size_t i = from; i < to; i++) {
+            r.emplace_back(Row{i, i * 7, 1}, w);
+        }
+        must(a.add(batch(3, r).view()));
+    };
+    // By one, by some, at once: with room for no more than twice as many, and the header.
+    const auto fits = [&] {
+        INFO(a.rows() << " rows, " << a.bytes() << " bytes");
+        CHECK(a.bytes() <= 512 + 2 * 32 * std::max<size_t>(a.rows(), 8));
+    };
+    for (size_t i = 0; i < 300; i++) {
+        change(i, i + 1, 1);
+        fits();
+    }
+    change(300, 500, 1);
+    fits();
+    // What goes leaves no room behind it, in a table that one frame holds.
+    change(3, 500, -1);
+    CHECK(a.rows() == 3);
+    fits();
+    for (size_t i = 0; i < 3; i++) {
+        change(i, i + 1, -1);
+    }
+    CHECK(a.bytes() == 0);
+    change(0, 600, 1);
+    for (size_t i = 0; i < 595; i++) {
+        change(i, i + 1, -1);
+    }
+    CHECK(a.rows() == 5);
+    CHECK(a.bytes() <= 512 + 8 * 2 * 32 * 5);       // by one, not at each
+}
+
+TEST_CASE("an arrangement keeps nothing of many rows that went again (B7)", "[flow]")
+{
+    for (const size_t some: {0, 5, 700, 3000}) {
+        INFO(some << " rows stay");
+        auto a = must(Arrangement::make(3));
+        const auto change = [&](size_t from, size_t to, int64_t w) {
+            Rows r;
+            for (size_t i = from; i < to; i++) {
+                r.emplace_back(Row{i * 7919 % 100'003, i, 1}, w);
+            }
+            must(a.add(batch(3, r).view()));
+        };
+        change(0, some, 1);
+        for (size_t i = 0; i < 20; i++) {
+            change(some + i * 1000, some + (i + 1) * 1000, 1);
+        }
+        CHECK(a.rows() == some + 20'000);
+        for (size_t i = 0; i < 20; i++) {
+            change(some + i * 1000, some + (i + 1) * 1000, -1);
+        }
+        INFO(a.rows() << " rows, " << a.bytes() << " bytes");
+        CHECK(a.rows() <= 2 * some);
+        CHECK(a.bytes() <= 512 + 4 * 32 * std::max<size_t>(2 * some, 8));
+        int64_t sum = 0;
+        for (const auto& run: a.runs()) {
+            for (size_t i = 0; i < run.rows.rows(); i++) {
+                sum += run.rows.weights()[i];
+            }
+        }
+        CHECK(sum == int64_t(some));
+    }
+}
+
+TEST_CASE("frames: a thread keeps some for whoever runs on it (B7)", "[flow]")
+{
+    drop_spare();
+    CHECK(spare_bytes() == 0);
+    for (const size_t rows: {0, 1, 8, 9, 100, 512, 513, 1024}) {
+        INFO(rows);
+        auto f = must(take_frame(3, rows));
+        CHECK(f.columns() == 3);
+        CHECK(f.rows() == 0);
+        CHECK(f.frame().capacity() == frame_size(rows));
+        CHECK(frame_size(rows) >= rows);
+        f.frame().set_rows(rows);
+        const auto* const at = f.view().column(0);
+        give_frame(std::move(f));
+        auto again = must(take_frame(3, rows));
+        CHECK(again.view().column(0) == at);        // the same one, empty
+        CHECK(again.rows() == 0);
+        give_frame(std::move(again));
+    }
+    // Of a size that is not a frame's: freed.
+    const size_t before = spare_bytes();
+    give_frame(must(Batch::make(3, 100)));
+    give_frame(must(Batch::make(3, 2048)));
+    give_frame(must(Batch::make(3, 0)));
+    give_frame({});
+    CHECK(spare_bytes() == before);
+    // No more than so much, whatever comes; what nobody asks for makes place for what they do.
+    for (const size_t columns: {1, 5, 40}) {
+        std::vector<Batch> many;
+        for (size_t i = 0; i < 1000; i++) {
+            many.push_back(must(take_frame(columns)));
+        }
+        for (auto& f: many) {
+            give_frame(std::move(f));
+        }
+        CHECK(spare_bytes() < 6 << 20);
+        auto f = must(take_frame(columns));
+        const auto* const at = f.view().column(0);
+        give_frame(std::move(f));
+        CHECK(must(take_frame(columns)).view().column(0) == at);
+    }
+    // One thread takes, another gives, and ends; and what a thread's own objects give at its end is freed.
+    std::vector<Batch> theirs;
+    std::thread([&] {
+        struct Last {
+            Batch f;
+            ~Last() { give_frame(std::move(f)); }
+        };
+        static thread_local Last last;
+        last.f = take_frame(2).value();
+        for (int i = 0; i < 10; i++) {
+            theirs.push_back(take_frame(2, 16).value());
+        }
+        give_frame(std::move(theirs.back()));
+        theirs.pop_back();
+    }).join();
+    drop_spare();
+    for (auto& f: theirs) {
+        give_frame(std::move(f));
+    }
+    CHECK(spare_bytes() > 0);
+    drop_spare();
+    CHECK(spare_bytes() == 0);
+}
+
+TEST_CASE("nodes that take turns, each in one thread or another, give what each gives alone (B7)", "[flow]")
+{
+    std::mt19937_64 rnd(11);
+    const std::vector<Word> consts = {word_of_int(3), word_of_int(40)};
+    const std::vector<SelectOp> code = {{Op::iadd, 1, 2}, {Op::lt, 0, 3}, {Op::imul, 4, 1}};
+    const std::vector<uint32_t> joined = {0, 1, 2}, selected = {6, 2, 0};
+    struct Running {
+        std::unique_ptr<Node> node;
+        Inputs in;
+        Batch frame;
+        Rows want, got;
+        bool more = true;
+    };
+    std::vector<Running> all;
+    for (int i = 0; i < 60; i++) {
+        Inputs in;
+        const auto rows = [&](size_t columns, bool sort, size_t parts) {
+            return cut(rnd, some_rows(rnd, 1 + rnd() % 3000, std::vector<unsigned>(columns, 1)), columns, parts, sort);
+        };
+        Expected<logos::writ::WritCtr> d = describe_sort(2);
+        size_t columns = 2;
+        switch (i % 5) {
+            case 0: in.push_back(rows(2, false, 3)); break;
+            case 1:
+                d = describe_merge(2);
+                in.push_back(rows(2, true, 2 + rnd() % 2));
+                break;
+            case 2:
+                d = describe_join(2, 2, 1, joined);
+                in.push_back(rows(2, true, 1));
+                in.push_back(rows(2, true, 2));
+                columns = 3;
+                break;
+            case 3:
+                d = describe_select(2, consts, code, 5, selected);
+                in.push_back(rows(2, false, 2));
+                columns = 3;
+                break;
+            default:
+                d = describe_distinct(2);
+                in.push_back(rows(2, true, 1));
+                in.push_back(rows(2, true, 2));
+        }
+        const auto doc = must(std::move(d));
+        Running r{must(make_node({doc.blob_data(), doc.blob_size()})), std::move(in), must(Batch::make(columns, 1 + rnd() % 700)), {}, {}};
+        r.want = run_here(doc, r.in, r.frame.frame().capacity(), columns);
+        for (size_t p = 0; p < r.in.size(); p++) {
+            for (const auto& b: r.in[p]) {
+                must(r.node->push(p, b.view()));
+            }
+            must(r.node->finish(p));
+        }
+        all.push_back(std::move(r));
+    }
+    // Some at a time, each in a thread of its own, from one pull to the next in another.
+    for (bool any = true; any;) {
+        any = false;
+        std::vector<std::thread> threads;
+        for (auto& r: all) {
+            if (!r.more) {
+                continue;
+            }
+            any = true;
+            const auto pull = [&r] {
+                auto more = r.node->pull(r.frame.frame());
+                read(r.frame.view(), r.got);
+                r.more = more && *more;
+                if (!r.more) {
+                    r.node->reset();
+                }
+            };
+            if (rnd() % 8 == 0) {
+                threads.emplace_back(pull);
+            }
+            else {
+                pull();
+            }
+        }
+        for (auto& t: threads) {
+            t.join();
+        }
+    }
+    for (const auto& r: all) {
+        CHECK(r.got == r.want);
+    }
 }
 
 TEST_CASE("symbols: a number a text, freed when no batch has it (B6)", "[flow]")
