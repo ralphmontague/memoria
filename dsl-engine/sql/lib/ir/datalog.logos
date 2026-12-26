@@ -79,11 +79,16 @@ pub schema Choice : code(0x000100000000002B) { items: WSeq<WRef<List>> = 2, span
 pub schema Change : code(0x000100000000002C) { value: WRef<Atom> = 3, op: &str = 4, span: i64 = 51 }
 pub schema Phase : code(0x000100000000002D) { name: &str = 1, span: i64 = 51 }
 pub schema Budget : code(0x000100000000002E) { name: WRef<QName> = 1, value: &str = 3, span: i64 = 51 }
+// `.table s.t as r(c as a, d or 0, "E" not null)`: name: Exprs (a Var, or a StrConst: a quoted
+// name); value: the word `as` and a name; items: TableColumns, each with the words after its name.
+pub schema Table : code(0x000100000000002F) { name: WRef<List> = 1, items: WRef<List> = 2, value: Option<WRef<List>> = 3, span: i64 = 51 }
+pub schema TableColumn : code(0x0001000000000030) { name: WRef<Expr> = 1, items: Option<WSeq<WRef<Expr>>> = 2, span: i64 = 51 }
 
 // A program's or a component's item.
 pub schema enum Item : category(0x0001000000000000) {
     Decl(Decl), TypeDef(TypeDef), Io(Io), PragmaItem(PragmaItem), CompDef(CompDef),
     Init(Init), Override(Override), Clause(Clause), Phase(Phase), Budget(Budget),
+    Table(Table),
 }
 
 // An expression.
@@ -141,3 +146,5 @@ export AggBody;
 // Reached only as a LIST's elements.
 export Attr;
 export IoParam;
+export Table;
+export TableColumn;

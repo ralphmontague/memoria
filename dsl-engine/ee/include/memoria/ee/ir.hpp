@@ -59,6 +59,7 @@ struct RelDecl {
     std::map<std::string, std::string> input_params;
     std::map<std::string, std::string> output_params;
     Loc loc;
+    Loc io;                    // its last .input, .output or .printsize
     // choice-domain's keys (V7.5): a tuple whose values of a key's attributes
     // another tuple has already is not added (the first one stays).
     std::vector<std::vector<int>> choice;

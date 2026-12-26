@@ -451,6 +451,89 @@ TEST_CASE("datalog: the preprocessor's #define", "[datalog][components]")
     CHECK_THAT(error_of("#define F(x) x\n"), ContainsSubstring("only an object-like #define"));
 }
 
+// A directive's word is one only where no name stands before its dot: `crm.company` is the
+// relation of an instance, `p(1).types(2).` two facts, though .comp and .type begin so.
+TEST_CASE("datalog: names after a dot that begin as a directive", "[datalog][components]")
+{
+    auto in = run(".comp C { .decl company(x: number) .decl types(x: number) .decl tables(x: number) .decl comp(x: number)\n"
+                  " .decl phases(x: number) .decl inputs(x: number) company(1).types(2).tables(3).comp(4).phases(5).inputs(6). }\n"
+                  ".init crm = C\n.decl r(x: number)\n"
+                  "r(x) :- crm.company(x).r(x) :- crm.types(x). r(x) :- crm.tables(x); crm.comp(x).\n"
+                  "r(x) :- crm.phases(x); crm.inputs(x). // .decl\n");
+    CHECK(in.lines("r") == Lines{"1", "2", "3", "4", "5", "6"});
+    CHECK(run(".decl s(x: symbol)\ns(\"a.decl b\").\n").lines("s") == Lines{"a.decl b"});
+    // After an instance's name and in the error's text the dot is a dot.
+    CHECK_THAT(error_of(".decl r(x: number)\nr(x) :- crm.company(x).\n"), ContainsSubstring("'crm.company'"));
+}
+
+TEST_CASE("datalog: an error is placed in the source as written, not as expanded", "[datalog]")
+{
+    CHECK_THAT(error_of("#define LONG 123456789\n.decl r(x: number)\nr(LONG) :- LONG = LONG, nope(LONG).\n"), ContainsSubstring("t.dl:3:25: "));
+}
+
+namespace {
+
+std::string view_error(std::string_view source)
+{
+    auto v = sql::parse_datalog_view(source);
+    if (v) return {};
+    const auto& e = v.error();
+    return std::format("{} {}:{} {}", e.code, e.loc.line, e.loc.column, e.what);
+}
+
+}
+
+// docs/sql-datalog-views-design.md, 2 and 3: the program of a view.
+TEST_CASE("datalog view: .table", "[datalog][view]")
+{
+    const std::string_view src =
+        ".table Crm.\"Orders\" as orders(ID, customer as who, amount or -5, \"Closed At\" as closed not null, note as text or \"-\")\n"
+        ".table items(id)\n.decl big(x: number, w: symbol)\n.output big\n"
+        "big(x, \"w\") :- orders(x, _, a, _, _), items(x), a > 10.\n";
+    auto v = sql::parse_datalog_view(src);
+    REQUIRE(v);
+    REQUIRE(v->tables.size() == 2);
+    const auto& t = v->tables[0];
+    CHECK(t.schema == "crm");
+    CHECK(t.name == "Orders");
+    CHECK(t.rel == "orders");
+    CHECK(t.renamed);
+    CHECK(src.substr(t.name_at, t.name_end - t.name_at) == "Crm.\"Orders\"");
+    CHECK(src.substr(t.at, t.end - t.at).ends_with("\"-\")"));
+    REQUIRE(t.columns.size() == 5);
+    using Null = sql::DatalogTable::Column::Null;
+    CHECK(t.columns[0].name == "id");
+    CHECK(t.columns[1].as == "who");
+    CHECK(t.columns[2].null == Null::value);
+    CHECK(src.substr(t.columns[2].value_at, 2) == "-5");
+    CHECK(t.columns[3].name == "Closed At");
+    CHECK(t.columns[3].null == Null::out);
+    CHECK(src.substr(t.columns[3].at, t.columns[3].end - t.columns[3].at) == "\"Closed At\"");
+    CHECK(t.columns[4].as == "text");
+    CHECK(t.columns[4].null == Null::value);
+    CHECK_FALSE(v->tables[1].renamed);
+    CHECK(v->program.rels[size_t(v->output)].name == "big");
+
+    CHECK_THAT(error_of(".table t(a)\n"), ContainsSubstring("t.dl:1:1: '.table' names an SQL table that a view reads: there are none here"));
+}
+
+TEST_CASE("datalog view: what the program of a view may not have", "[datalog][view]")
+{
+    const std::string r = ".decl r(x: number)\n.output r\nr(1).\n";
+    CHECK(view_error(r).empty());
+    CHECK_THAT(view_error(".decl r(x: number)\nr(1).\n"), ContainsSubstring("42P16 0:0 the program of a view has no output"));
+    CHECK_THAT(view_error(r + ".decl s(x: number)\n.output s\n"), ContainsSubstring("42P16 5:"));
+    CHECK_THAT(view_error(".table t(a)\n.output t\n"), ContainsSubstring("42P16 2:"));
+    CHECK_THAT(view_error(".decl r(x: unsigned)\n.output r\nr(1).\n"), ContainsSubstring("unsigned, for which SQL has no type"));
+    CHECK_THAT(view_error(r + ".decl e(x: number) event\n"), ContainsSubstring("0A000 4:"));
+    CHECK_THAT(view_error(r + ".decl i(x: number)\n.input i\n"), ContainsSubstring("0A000 5:"));
+    CHECK_THAT(view_error(r + ".printsize r\n"), ContainsSubstring("0A000 4:"));
+    CHECK_THAT(view_error(r + "r(t) :- now(t).\n"), ContainsSubstring("0A000 4:9 'now' in a view's program"));
+    CHECK_THAT(view_error(r + "r(1) :- .\n"), ContainsSubstring("42601 4:"));
+    CHECK_THAT(view_error(r + ".table t(a)\n.table T(a) \n"), !ContainsSubstring("42601"));
+    CHECK_THAT(view_error(r + ".table t(a)\n.table t(b)\n"), ContainsSubstring("42P07 5:"));
+}
+
 // docs/sql-engine-design.md, 5.2.1, V7.2: records, as references interned by their fields.
 TEST_CASE("datalog: records", "[datalog][records]")
 {

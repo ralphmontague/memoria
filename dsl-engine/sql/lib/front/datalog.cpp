@@ -105,7 +105,15 @@ Dnf dnf_and(const Dnf& a, const Dnf& b)
     return r;
 }
 
-DatalogState::DatalogState(std::string_view source, std::string file): source_(source)
+size_t ProgramText::origin(size_t off) const noexcept
+{
+    if (pieces.empty()) return off;
+    auto it = std::ranges::upper_bound(pieces, off, {}, &Piece::at);
+    const Piece& p = *std::prev(it);   // the first is at 0
+    return p.macro ? p.from : p.from + (off - p.at);
+}
+
+DatalogState::DatalogState(std::string_view source, const ProgramText& text, std::string file): source_(source), text_(&text)
 {
     program.file = std::move(file);
     line_starts_.push_back(0);
@@ -118,22 +126,22 @@ DatalogState::DatalogState(std::string_view source, std::string file): source_(s
 
 std::string DatalogState::source(size_t off, size_t length) const
 {
-    return length > source_.size() || off > source_.size() - length ? std::string() : std::string(source_.substr(off, length));
+    const std::string_view t = text_->text;
+    if (length > t.size() || off > t.size() - length) return {};
+    std::string r(t.substr(off, length));
+    std::ranges::replace(r, ProgramText::NameDot, '.');
+    return r;
 }
 
 Loc DatalogState::loc(size_t off) const noexcept
 {
-    if (off > source_.size()) {
+    if (off > text_->text.size()) {
         return {};
     }
+    off = text_->origin(off);
     auto it = std::upper_bound(line_starts_.begin(), line_starts_.end(), off);
     const size_t line = size_t(it - line_starts_.begin());
     return Loc{uint32_t(line), uint32_t(off - line_starts_[line - 1] + 1)};
-}
-
-std::string DatalogState::error_at(Loc l, const std::string& what) const
-{
-    return std::format("{}:{}:{}: {}", program.file, l.line, l.column, what);
 }
 
 bool DatalogState::add_decl(std::string_view name, Loc at, std::vector<Attr> attrs, const std::vector<Qualifier>& qualifiers)
@@ -151,14 +159,14 @@ bool DatalogState::add_decl(std::string_view name, Loc at, std::vector<Attr> att
                 for (const auto& a: k) {
                     auto it = std::ranges::find(d.attrs, a, &Attr::name);
                     if (it == d.attrs.end()) {
-                        errors_.push_back(error_at(q_loc, std::format("choice-domain: relation '{}' has no attribute {}", name, a)));
+                        add_error(q_loc, std::format("choice-domain: relation '{}' has no attribute {}", name, a));
                         continue;
                     }
                     key.push_back(int(it - d.attrs.begin()));
                 }
             }
             if (d.choice.size() == 1 && d.choice[0].size() == d.attrs.size()) {
-                errors_.push_back(error_at(q_loc, "choice-domain: a key of every attribute chooses nothing"));
+                add_error(q_loc, "choice-domain: a key of every attribute chooses nothing");
             }
         }
         else if (q == "input") {
@@ -176,7 +184,7 @@ bool DatalogState::add_decl(std::string_view name, Loc at, std::vector<Attr> att
         else if (q == "event" || q == "state" || q == "timer" || q == "action") {
             const RelKind is = q == "event" ? RelKind::event : q == "state" ? RelKind::state : q == "timer" ? RelKind::timer : RelKind::action;
             if (d.is != RelKind::plain && d.is != is) {
-                errors_.push_back(error_at(q_loc, std::format("relation '{}' is of two kinds: event, state, timer and action exclude each other", name)));
+                add_error(q_loc, std::format("relation '{}' is of two kinds: event, state, timer and action exclude each other", name));
             }
             d.is = is;
         }
@@ -184,11 +192,11 @@ bool DatalogState::add_decl(std::string_view name, Loc at, std::vector<Attr> att
             eqrels_.emplace_back(d.name, q_loc);
         }
         else if (!ignored.contains(q)) {
-            errors_.push_back(error_at(q_loc, std::format("relation qualifier '{}' is not supported", q)));
+            add_error(q_loc, std::format("relation qualifier '{}' is not supported", q));
         }
     }
     if (program.find_rel(d.name) >= 0) {
-        errors_.push_back(error_at(d.loc, std::format("relation '{}' is declared twice", name)));
+        add_error(d.loc, std::format("relation '{}' is declared twice", name));
     }
     program.rels.push_back(std::move(d));
     return true;
@@ -197,7 +205,7 @@ bool DatalogState::add_decl(std::string_view name, Loc at, std::vector<Attr> att
 bool DatalogState::add_type(std::string_view name, Loc at, const std::vector<std::string>& parts)
 {
     if (types_.contains(name) || records_.contains(name) || adts_.contains(name)) {
-        errors_.push_back(error_at(at, std::format("type '{}' is declared twice", name)));
+        add_error(at, std::format("type '{}' is declared twice", name));
     }
     types_[std::string(name)] = {parts, at};
     return true;
@@ -206,7 +214,7 @@ bool DatalogState::add_type(std::string_view name, Loc at, const std::vector<std
 bool DatalogState::add_adt(std::string_view name, Loc at, std::vector<std::pair<std::string, std::vector<Attr>>> branches)
 {
     if (types_.contains(name) || records_.contains(name) || adts_.contains(name)) {
-        errors_.push_back(error_at(at, std::format("type '{}' is declared twice", name)));
+        add_error(at, std::format("type '{}' is declared twice", name));
     }
     adts_[std::string(name)] = {std::move(branches), at};
     return true;
@@ -215,7 +223,7 @@ bool DatalogState::add_adt(std::string_view name, Loc at, std::vector<std::pair<
 bool DatalogState::add_record_type(std::string_view name, Loc at, std::vector<Attr> fields)
 {
     if (types_.contains(name) || records_.contains(name) || adts_.contains(name)) {
-        errors_.push_back(error_at(at, std::format("type '{}' is declared twice", name)));
+        add_error(at, std::format("type '{}' is declared twice", name));
     }
     records_[std::string(name)] = {std::move(fields), at};
     return true;
@@ -343,7 +351,7 @@ ExprPtr DatalogState::aggregate(std::string_view fn, Loc at, ExprPtr target, std
     return e;
 }
 
-std::optional<std::string> DatalogState::finish()
+std::optional<DatalogError> DatalogState::finish()
 {
     // A type's kind: a base, or the common kind of its parts.
     std::function<std::optional<Kind>(const std::string&, Loc, int)> kind_of =
@@ -355,11 +363,11 @@ std::optional<std::string> DatalogState::finish()
         if (records_.contains(name) || adts_.contains(name)) return Kind::number;   // a record's reference, an ADT's
         auto it = types_.find(name);
         if (it == types_.end()) {
-            errors_.push_back(error_at(at, std::format("type '{}' is not declared", name)));
+            add_error(at, std::format("type '{}' is not declared", name));
             return std::nullopt;
         }
         if (depth > 64) {
-            errors_.push_back(error_at(it->second.second, std::format("type '{}' is defined by itself", name)));
+            add_error(it->second.second, std::format("type '{}' is defined by itself", name));
             return std::nullopt;
         }
         std::optional<Kind> k;
@@ -369,8 +377,8 @@ std::optional<std::string> DatalogState::finish()
                 return std::nullopt;
             }
             if (k && *k != *pk) {
-                errors_.push_back(error_at(it->second.second,
-                    std::format("union type '{}' mixes {} and {}", name, to_string(*k), to_string(*pk))));
+                add_error(it->second.second,
+                    std::format("union type '{}' mixes {} and {}", name, to_string(*k), to_string(*pk)));
                 return std::nullopt;
             }
             k = pk;
@@ -403,7 +411,7 @@ std::optional<std::string> DatalogState::finish()
         std::vector<std::string> names;
         for (auto& [b, fs]: def.first) {
             if (!branch_of.emplace(b, name).second) {
-                errors_.push_back(error_at(def.second, std::format("branch '{}' is declared twice", b)));
+                add_error(def.second, std::format("branch '{}' is declared twice", b));
             }
             names.push_back(b);
         }
@@ -432,7 +440,7 @@ std::optional<std::string> DatalogState::finish()
     for (auto& io: ios_) {
         const int id = program.find_rel(io.name);
         if (id < 0) {
-            errors_.push_back(error_at(io.loc, std::format("{} of '{}', which is not declared", io.directive, io.name)));
+            add_error(io.loc, std::format("{} of '{}', which is not declared", io.directive, io.name));
             continue;
         }
         auto& rel = program.rels[size_t(id)];
@@ -440,6 +448,7 @@ std::optional<std::string> DatalogState::finish()
         for (auto& [k, v]: io.params) {
             params[k] = v;
         }
+        rel.io = io.loc;
         if (io.directive == ".input") {
             rel.input = true;
         }
@@ -456,7 +465,7 @@ std::optional<std::string> DatalogState::finish()
         const int id = program.find_rel(name);
         const auto& attrs = program.rels[size_t(id)].attrs;
         if (attrs.size() != 2 || attrs[0].kind != attrs[1].kind || attrs[0].record != attrs[1].record) {
-            errors_.push_back(error_at(at, std::format("an eqrel relation has two attributes of one type; '{}' has not", name)));
+            add_error(at, std::format("an eqrel relation has two attributes of one type; '{}' has not", name));
             continue;
         }
         auto var = [&](const char* v) {
@@ -576,12 +585,12 @@ void DatalogState::lower_records()
     auto fields_of = [&](const std::string& rtype, const ExprPtr& rec) -> const std::vector<Attr>* {
         auto it = recs.find(rtype);
         if (it == recs.end()) {
-            errors_.push_back(error_at(rec->loc, "a record where the type is not a record type"));
+            add_error(rec->loc, "a record where the type is not a record type");
             return nullptr;
         }
         if (it->second.size() != rec->args.size()) {
-            errors_.push_back(error_at(rec->loc, std::format("record type '{}' has {} fields, not {}", rtype,
-                                                             it->second.size(), rec->args.size())));
+            add_error(rec->loc, std::format("record type '{}' has {} fields, not {}", rtype,
+                                                             it->second.size(), rec->args.size()));
             return nullptr;
         }
         return &it->second;
@@ -599,23 +608,23 @@ void DatalogState::lower_records()
     auto constructor = [&](const ExprPtr& rec, const std::string& given) -> std::pair<ExprPtr, std::string> {
         auto it = branches.find(std::string_view(rec->name).substr(1));
         if (it == branches.end()) {
-            errors_.push_back(error_at(rec->loc, std::format("constructor '{}' is not declared", rec->name)));
+            add_error(rec->loc, std::format("constructor '{}' is not declared", rec->name));
             return {nullptr, {}};
         }
         const auto& [adt, tag] = it->second;
         if (!given.empty() && given != adt) {
-            errors_.push_back(error_at(rec->loc, std::format("'{}' is a branch of '{}', not of '{}'", rec->name, adt, given)));
+            add_error(rec->loc, std::format("'{}' is a branch of '{}', not of '{}'", rec->name, adt, given));
             return {nullptr, {}};
         }
         if (program.is_enum(adt)) {
             if (!rec->args.empty()) {
-                errors_.push_back(error_at(rec->loc, std::format("branch '{}' has no fields, given {}", rec->name, rec->args.size())));
+                add_error(rec->loc, std::format("branch '{}' has no fields, given {}", rec->name, rec->args.size()));
                 return {nullptr, {}};
             }
             return {make_num(tag, rec->loc), {}};
         }
         if (const size_t n = recs.at(rec->name).size() - 1; n != rec->args.size()) {
-            errors_.push_back(error_at(rec->loc, std::format("branch '{}' has {} fields, given {}", rec->name, n, rec->args.size())));
+            add_error(rec->loc, std::format("branch '{}' has {} fields, given {}", rec->name, n, rec->args.size()));
             return {nullptr, {}};
         }
         auto r = std::make_shared<Expr>();
@@ -644,7 +653,7 @@ void DatalogState::lower_records()
         for (size_t i = 0; i < rec->args.size(); i++) {
             const auto& f = rec->args[i];
             if (f->op == ExprOp::unnamed) {
-                errors_.push_back(error_at(f->loc, "'_' in a record that is made, not read"));
+                add_error(f->loc, "'_' in a record that is made, not read");
             }
             args.push_back(is_record(f) ? pack(f, fs ? (*fs)[i].record : std::string()) : lower_expr(f));
         }
@@ -723,7 +732,7 @@ void DatalogState::lower_records()
                     const std::string rt = attr_record(l.atom, i);
                     if (is_record(a) && a->name != "nil" && rt.empty() && program.find_rel(l.atom.rel) >= 0
                         && i < program.rels[size_t(program.find_rel(l.atom.rel))].attrs.size()) {
-                        errors_.push_back(error_at(a->loc, std::format("attribute {} of '{}' is not a record", i + 1, l.atom.rel)));
+                        add_error(a->loc, std::format("attribute {} of '{}' is not a record", i + 1, l.atom.rel));
                         continue;
                     }
                     if (a->op == ExprOp::var && !rt.empty()) var_record.emplace(a->name, rt);
@@ -847,7 +856,17 @@ using logos::idl::overloaded;
 // the sql-ir views (docs/sql-ir-design.md, R3).
 class Reader {
 public:
-    explicit Reader(DatalogState& st): st_(st) {}
+    Reader(DatalogState& st, std::vector<DatalogTable>* tables): st_(st), tables_(tables) {}
+
+    // Where an expression begins in the source, and where it ends.
+    size_t offset(const dl::Expr& e) const noexcept
+    {
+        return e.visit([&](const auto& x) { return st_.origin(tom::span_start(uint64_t(x.span()))); });
+    }
+    size_t end_offset(const dl::Expr& e) const noexcept
+    {
+        return e.visit([&](const auto& x) { return st_.origin(tom::span_start(uint64_t(x.span())) + tom::span_length(uint64_t(x.span()))); });
+    }
 
     void program(const dl::Program& root)
     {
@@ -1109,6 +1128,96 @@ private:
         depth_--;
     }
 
+    // A name as SQL reads it, and whether it was quoted.
+    static std::optional<std::pair<std::string, bool>> sql_name(const dl::Expr& e)
+    {
+        if (const auto* v = e.get_if<dl::Var>()) {
+            std::string r(v->name());
+            for (char& c: r) c = char(std::tolower(uint8_t(c)));
+            return std::pair{std::move(r), false};
+        }
+        if (const auto* q = e.get_if<dl::StrConst>()) return std::pair{unquote(q->value()), true};
+        return std::nullopt;
+    }
+    static bool is_word(const dl::Expr& e, std::string_view w)
+    {
+        const auto n = e.get_if<dl::Var>() ? sql_name(e) : std::nullopt;
+        return n && n->first == w;
+    }
+
+    void table(const dl::Table& x)
+    {
+        if (!tables_) return st_.add_error(at(x), "'.table' names an SQL table that a view reads: there are none here");
+        if (ctx_.inst) return st_.add_error(at(x), "'.table' in a component: a program's tables are named outside of them", "0A000");
+        DatalogTable t;
+        const auto span = uint64_t(x.span());
+        t.at = st_.origin(tom::span_start(span));
+        t.end = st_.origin(tom::span_start(span) + tom::span_length(span));
+        const auto parts = elements<dl::Expr>(x.name());
+        if (parts.size() > 2) return st_.add_error(at(x), "a table's name has at most a schema before it", "42601");
+        t.name_at = offset(parts[0]);
+        t.name_end = end_offset(parts.back());
+        t.name = sql_name(parts.back())->first;
+        if (parts.size() == 2) t.schema = sql_name(parts[0])->first;
+        t.rel = parts.back().get_if<dl::Var>() ? std::string(parts.back().get_if<dl::Var>()->name()) : t.name;
+        bool own = parts.back().get_if<dl::StrConst>() != nullptr;   // a quoted name need not be an identifier
+        if (const auto alias = x.value()) {
+            const auto as = elements<dl::Expr>(*alias);
+            if (!is_word(as[0], "as") || !as[1].get_if<dl::Var>()) {
+                return st_.add_error(at(x), std::format("after the name of the table '{}' comes 'as' and the relation's name, or its columns", t.name));
+            }
+            t.rel = std::string(as[1].get_if<dl::Var>()->name());
+            t.renamed = true;
+            own = false;
+        }
+        if (own && !identifier(t.rel)) {
+            return st_.add_error(at(x), std::format("\"{}\" is not a relation's name", t.rel), "42601", "Give the relation a name of its own: .table \"...\" as r(...)");
+        }
+        RelDecl d;
+        d.name = t.rel;
+        d.loc = at(x);
+        d.input = true;
+        for (const auto& c: elements<dl::TableColumn>(x.items())) {
+            DatalogTable::Column k;
+            k.at = offset(c.name());
+            k.end = end_offset(c.name());
+            k.name = sql_name(c.name())->first;
+            std::vector<dl::Expr> ws;
+            if (const auto items = c.items()) each(*items, [&](const dl::Expr& w) { ws.push_back(w); });
+            size_t i = 0;
+            if (i + 1 < ws.size() && is_word(ws[i], "as") && sql_name(ws[i + 1])) {
+                k.as = ws[i + 1].get_if<dl::Var>() ? std::string(ws[i + 1].get_if<dl::Var>()->name()) : sql_name(ws[i + 1])->first;
+                i += 2;
+            }
+            if (i + 1 < ws.size() && is_word(ws[i], "not") && is_word(ws[i + 1], "null")) {
+                k.null = DatalogTable::Column::Null::out;
+                i += 2;
+            }
+            else if (i + 1 < ws.size() && is_word(ws[i], "or") && !ws[i + 1].get_if<dl::Var>()) {
+                k.null = DatalogTable::Column::Null::value;
+                k.value = expr(ws[i + 1]);
+                k.value_at = offset(ws[i + 1]);
+                i += 2;
+            }
+            if (i < ws.size()) {
+                return st_.add_error(at(c), std::format("column '{}': after its name come 'as' and a name, then 'or' and a constant, or 'not null'", k.name));
+            }
+            Attr a;
+            a.name = k.as.empty() ? k.name : k.as;
+            a.type_name = "number";
+            d.attrs.push_back(std::move(a));
+            t.columns.push_back(std::move(k));
+        }
+        if (st_.program.find_rel(d.name) >= 0) return st_.add_error(d.loc, std::format("relation '{}' is declared twice", d.name), "42P07");
+        st_.program.rels.push_back(std::move(d));
+        tables_->push_back(std::move(t));
+    }
+
+    static bool identifier(std::string_view s)
+    {
+        return !s.empty() && !std::isdigit(uint8_t(s[0])) && std::ranges::all_of(s, [](char c) { return std::isalnum(uint8_t(c)) || c == '_'; });
+    }
+
     void item(const dl::Item& n)
     {
         const std::string prefix = ctx_.inst ? ctx_.inst->prefix : std::string();
@@ -1117,6 +1226,7 @@ private:
             [&](const dl::Init& x) { instantiate(x); },
             [](const dl::Override&) {},   // read by expand
             [](const dl::PragmaItem&) {},
+            [&](const dl::Table& x) { table(x); },
             [&](const dl::Phase& x) {
                 auto& ps = st_.program.phases;
                 phase_ = std::string(x.name());
@@ -1346,6 +1456,7 @@ private:
     static constexpr int MaxCompDepth = 64;
 
     DatalogState& st_;
+    std::vector<DatalogTable>* tables_;   // a view's; null: the program has none
     std::map<std::string, CompDef, std::less<>> globals_;
     std::vector<std::unique_ptr<Inst>> instances_;
     std::string phase_;
@@ -1362,7 +1473,28 @@ namespace {
 // operand of a chain of binary operators (`1+1+...` is a tree as deep as it
 // is long). Bounded before the parse (M-R13: 20000 parentheses, prefix
 // minuses or 200000 terms overflowed the stack), as SQL's check_nesting().
-std::optional<std::string> datalog_too_deep(std::string_view src)
+//
+// The same walk writes NameDot over the dots that the lexer would take a directive's name off
+// by (`crm.company`, `p(1).types(2).`): a directive's word ends where an identifier would, and
+// does not follow a name.
+bool name_dot(std::string_view src, size_t dot) noexcept
+{
+    static constexpr std::string_view words[]{"decl", "type", "input", "output", "printsize", "pragma", "comp",
+                                              "init", "override", "phase", "budget", "table"};
+    auto ident = [](char c) { return std::isalnum(uint8_t(c)) || c == '_' || c == '?'; };
+    const auto rest = src.substr(dot + 1);
+    const auto w = std::ranges::find_if(words, [&](std::string_view d) { return rest.starts_with(d); });
+    if (w == std::end(words)) return false;
+    if (rest.size() > w->size() && ident(rest[w->size()])) return true;
+    if (rest.substr(w->size()).starts_with('(')) return true;   // `p(1).comp(2).`: no directive has a '(' there
+    if (dot == 0) return false;
+    if (src[dot - 1] == '"') return true;   // a quoted name's end
+    size_t from = dot;
+    while (from > 0 && ident(src[from - 1])) from--;
+    return from < dot && !std::isdigit(uint8_t(src[from]));
+}
+
+std::optional<DatalogError> scan(std::string& src)
 {
     constexpr int MaxNesting = 200;
     constexpr int MaxOperators = 4000;   // in one clause
@@ -1400,6 +1532,10 @@ std::optional<std::string> datalog_too_deep(std::string_view src)
             operand_next = false;
             prefix = 0;
         }
+        else if (c == '.' && name_dot(src, i)) {
+            src[i] = ProgramText::NameDot;
+            operand_next = true;
+        }
         else if (c == '.' && (i + 1 >= n || !std::isdigit(static_cast<unsigned char>(src[i + 1])))) {
             operators = 0;      // the end of a clause (not a number's point)
             operand_next = true;
@@ -1418,10 +1554,10 @@ std::optional<std::string> datalog_too_deep(std::string_view src)
             prefix = 0;
         }
         if (depth + prefix > MaxNesting) {
-            return std::format("line {}: the program nests deeper than {} levels", line, MaxNesting);
+            return DatalogError{{uint32_t(line), 1}, std::format("the program nests deeper than {} levels", MaxNesting), "54001", {}};
         }
         if (operators > MaxOperators) {
-            return std::format("line {}: a clause of more than {} operators", line, MaxOperators);
+            return DatalogError{{uint32_t(line), 1}, std::format("a clause of more than {} operators", MaxOperators), "54001", {}};
         }
         i++;
     }
@@ -1436,11 +1572,15 @@ namespace {
 // `#define NAME text`, replaced token by token outside strings and comments
 // (docs/sql-engine-design.md, 5.2.1). A directive's line becomes empty, so the
 // lines keep their numbers. Another directive is an error.
-Expected<std::string> preprocess(std::string_view src, const std::string& file)
+std::expected<ProgramText, DatalogError> preprocess(std::string_view src)
 {
-    if (src.find('#') == std::string_view::npos) return std::string(src);
+    if (src.find('#') == std::string_view::npos) return ProgramText{std::string(src), {}};
+    ProgramText r;
+    auto refused = [](size_t line, size_t column, std::string what) {
+        return std::unexpected(DatalogError{{uint32_t(line), uint32_t(column)}, std::move(what), "0A000", {}});
+    };
     std::map<std::string, std::string, std::less<>> defs;
-    std::string out;
+    std::string& out = r.text;
     out.reserve(src.size());
     auto ident_start = [](char c) { return std::isalpha(uint8_t(c)) || c == '_'; };
     auto ident_char = [](char c) { return std::isalnum(uint8_t(c)) || c == '_' || c == '?'; };
@@ -1487,15 +1627,14 @@ Expected<std::string> preprocess(std::string_view src, const std::string& file)
             std::string_view d = line.substr(k + 1);
             while (!d.empty() && d[0] == ' ') d.remove_prefix(1);
             if (!d.starts_with("define ")) {
-                return make_error(ErrorCode::PARSE_ERROR, "{}:{}:{}: the preprocessor's directive is not supported (only #define NAME text)",
-                                  file, line_no, k + 1);
+                return refused(line_no, k + 1, "the preprocessor's directive is not supported (only #define NAME text)");
             }
             d.remove_prefix(7);
             while (!d.empty() && d[0] == ' ') d.remove_prefix(1);
             size_t n = 0;
             while (n < d.size() && ident_char(d[n])) n++;
             if (n == 0 || (n < d.size() && d[n] == '(')) {
-                return make_error(ErrorCode::PARSE_ERROR, "{}:{}:{}: only an object-like #define NAME text is supported", file, line_no, k + 1);
+                return refused(line_no, k + 1, "only an object-like #define NAME text is supported");
             }
             std::string_view body = d.substr(n);
             while (!body.empty() && (body[0] == ' ' || body[0] == '\t')) body.remove_prefix(1);
@@ -1503,6 +1642,7 @@ Expected<std::string> preprocess(std::string_view src, const std::string& file)
         }
         else {
             // The line's identifiers outside strings and comments replaced.
+            r.pieces.push_back({out.size(), at, false});
             for (size_t i = 0; i < line.size();) {
                 const char c = line[i];
                 if (in_block) {
@@ -1522,8 +1662,13 @@ Expected<std::string> preprocess(std::string_view src, const std::string& file)
                 if (ident_start(c) && (i == 0 || !ident_char(line[i - 1]))) {
                     size_t j = i;
                     while (j < line.size() && ident_char(line[j])) j++;
-                    std::set<std::string, std::less<>> active;
-                    expand(line.substr(i, j - i), active, out);
+                    if (defs.contains(line.substr(i, j - i))) {
+                        std::set<std::string, std::less<>> active;
+                        r.pieces.push_back({out.size(), at + i, true});
+                        expand(line.substr(i, j - i), active, out);
+                        r.pieces.push_back({out.size(), at + j, false});
+                    }
+                    else out += line.substr(i, j - i);
                     i = j;
                     continue;
                 }
@@ -1531,36 +1676,138 @@ Expected<std::string> preprocess(std::string_view src, const std::string& file)
                 i++;
             }
         }
-        if (e < src.size()) out += '\n';
+        if (e < src.size()) {
+            r.pieces.push_back({out.size(), e, false});
+            out += '\n';
+        }
         at = e + 1;
     }
-    return out;
+    return r;
 }
 
 }
 
-Expected<Program> parse_datalog(std::string_view source_text, std::string file)
+namespace {
+
+std::expected<Program, DatalogError> read_program(std::string_view source, std::string file, std::vector<DatalogTable>* tables)
 {
-    LOGOS_TRY(auto text, preprocess(source_text, file));
-    const std::string_view source = text;
-    if (auto deep = datalog_too_deep(source)) {
-        return make_error(ErrorCode::PARSE_ERROR, "{}:{}", file, *deep);
-    }
-    DatalogState st(source, std::move(file));
-    datalog_grammar::DatalogParser p(source);
+    auto text = preprocess(source);
+    if (!text) return std::unexpected(std::move(text.error()));
+    if (auto deep = scan(text->text)) return std::unexpected(std::move(*deep));
+    DatalogState st(source, *text, std::move(file));
+    const std::string_view t = text->text;
+    datalog_grammar::DatalogParser p(t);
     auto doc = p.parse_program();
     if (!doc || doc.root().is_null() || !p.at_eof()) {
-        const auto text = p.furthest_text();
-        return make_error(ErrorCode::PARSE_ERROR, "{}:{}:{}: syntax error {}", st.program.file, p.furthest_line(),
-                          p.furthest_column(), text.empty() ? std::string("at the end") : std::format("near '{}'", text));
+        std::string near(p.furthest_text());
+        Loc at{p.furthest_line(), p.furthest_column()};
+        if (!near.empty() && p.furthest_text().data() >= t.data() && p.furthest_text().data() < t.data() + t.size()) {
+            at = st.loc(size_t(p.furthest_text().data() - t.data()));
+        }
+        std::ranges::replace(near, ProgramText::NameDot, '.');
+        return std::unexpected(DatalogError{at, "syntax error " + (near.empty() ? std::string("at the end") : std::format("near '{}'", near)), "42601", {}});
     }
     const auto root = ir::datalog::Program::view(doc.root_object());
-    if (!root) return make_error(ErrorCode::PARSE_ERROR, "{}: the parse is not a program", st.program.file);
-    Reader(st).program(*root);
-    if (auto err = st.finish()) {
-        return make_error(ErrorCode::PARSE_ERROR, "{}", *err);
-    }
+    if (!root) return std::unexpected(DatalogError{{}, "the parse is not a program", "XX000", {}});
+    Reader(st, tables).program(*root);
+    if (auto err = st.finish()) return std::unexpected(std::move(*err));
     return std::move(st.program);
+}
+
+}
+
+Expected<Program> parse_datalog(std::string_view source, std::string file)
+{
+    auto p = read_program(source, file, nullptr);
+    if (p) return std::move(*p);
+    const DatalogError& e = p.error();
+    if (!e.loc.line) return make_error(ErrorCode::PARSE_ERROR, "{}: {}", file, e.what);
+    return make_error(ErrorCode::PARSE_ERROR, "{}:{}:{}: {}", file, e.loc.line, e.loc.column, e.what);
+}
+
+size_t datalog_offset(std::string_view source, Loc loc) noexcept
+{
+    size_t at = 0;
+    for (uint32_t l = 1; l < loc.line; l++) {
+        const size_t e = source.find('\n', at);
+        if (e == std::string_view::npos) return source.size();
+        at = e + 1;
+    }
+    return std::min(source.size(), at + (loc.column ? loc.column - 1 : 0));
+}
+
+std::expected<DatalogView, DatalogError> parse_datalog_view(std::string_view source)
+{
+    DatalogView v;
+    auto read = read_program(source, "program", &v.tables);
+    if (!read) return std::unexpected(std::move(read.error()));
+    v.program = std::move(*read);
+    Program& p = v.program;
+    auto refused = [](Loc at, std::string what, std::string hint, std::string code = "0A000") {
+        return std::unexpected(DatalogError{at, std::move(what), std::move(code), std::move(hint)});
+    };
+    const std::string machine = "A view has no steps: they are a machine's (mdatalog --steps).";
+    const std::string files = "A view reads tables by .table, and its rows are those of its .output relation.";
+    for (size_t i = 0; i < p.rels.size(); i++) {
+        const RelDecl& r = p.rels[i];
+        static constexpr std::string_view kinds[]{"", "an event", "a state", "a timer", "an action"};
+        if (r.is != RelKind::plain) return refused(r.loc, std::format("relation '{}' of a view is {}", r.name, kinds[size_t(r.is)]), machine);
+        const bool table = std::ranges::contains(v.tables, r.name, &DatalogTable::rel);
+        if (r.input && !table) return refused(r.io.line ? r.io : r.loc, std::format("relation '{}' of a view is read from a file", r.name), files);
+        if (table && r.io.line && !r.output && !r.printsize) return refused(r.io, std::format("relation '{}' of a view is read from a file", r.name), files);
+        if (r.printsize) return refused(r.io.line ? r.io : r.loc, std::format("the size of relation '{}' is printed by a view", r.name), files);
+        if (!r.output) continue;
+        const Loc at = r.io.line ? r.io : r.loc;
+        if (!r.output_params.empty()) return refused(at, std::format("the output of a view, '{}', has parameters", r.name), files);
+        if (v.output >= 0) {
+            return refused(at, std::format("a view has one output, and this program has two: '{}' and '{}'", p.rels[size_t(v.output)].name, r.name),
+                           "Make a view of each: a view can read another one by .table.", "42P16");
+        }
+        if (table) {
+            return refused(at, std::format("the output of a view, '{}', is a table that it reads", r.name),
+                           "Declare a relation by .decl for the view's rows, and a rule that fills it.", "42P16");
+        }
+        for (const Attr& a: r.attrs) {
+            if (!a.record.empty() || a.kind == Kind::unsigned_) {
+                return refused(r.loc, std::format("attribute '{}' of the view's output '{}' is {}, for which SQL has no type", a.name, r.name,
+                                                  a.record.empty() ? "unsigned" : "a record"),
+                               "A view's columns are number, float or symbol.", "42P16");
+            }
+        }
+        if (r.attrs.empty()) return refused(r.loc, std::format("the view's output '{}' has no attributes", r.name), {}, "42P16");
+        v.output = int(i);
+    }
+    if (v.output < 0) {
+        return refused({}, "the program of a view has no output", "Name the relation that is the view's rows: .output r", "42P16");
+    }
+    if (!p.budgets.empty()) return refused(p.budgets[0].loc, "a view has no .budget", machine);
+    // A clock and changes of relations: a machine's.
+    std::optional<DatalogError> bad;
+    auto atom = [&](const Atom& a) {
+        if (bad) return;
+        if (a.change) bad = DatalogError{a.loc, std::format("'{}{}' in a view's program: a relation's change", a.change, a.rel), "0A000", machine};
+        else if (a.rel == "now" && p.find_rel("now") < 0) bad = DatalogError{a.loc, "'now' in a view's program: the time of a step", "0A000", machine};
+    };
+    std::function<void(const std::vector<Literal>&)> body;
+    std::function<void(const ExprPtr&)> expr = [&](const ExprPtr& e) {
+        if (!e) return;
+        for (const auto& a: e->args) expr(a);
+        body(e->body);
+    };
+    body = [&](const std::vector<Literal>& ls) {
+        for (const auto& l: ls) {
+            if (l.kind == LitKind::constraint) expr(l.cond);
+            else atom(l.atom);
+        }
+    };
+    for (const Rule& r: p.rules) {
+        atom(r.head);
+        body(r.body);
+        if (!bad && !r.phase.empty()) bad = DatalogError{r.loc, std::format("a view has no phases ('{}')", r.phase), "0A000", machine};
+        if (bad) return std::unexpected(std::move(*bad));
+    }
+    if (!p.phases.empty()) return refused({}, std::format("a view has no phases ('{}')", p.phases[0]), machine);
+    return v;
 }
 
 }

@@ -5,7 +5,7 @@
 // lib/front/datalog.cpp (to the core IR, memoria/ee/ir.hpp).
 //
 //   program    := item*
-//   item       := .phase | .budget | .decl | .type | .input/.output/.printsize | .pragma | clause
+//   item       := .phase | .budget | .decl | .type | .input/.output/.printsize | .pragma | .table | clause
 //   clause     := atom (',' atom)* (':-' body)? '.'
 //   body       := conj (';' conj)*              -- split into rules (DNF) by the reader
 //   conj       := term (',' term)*
@@ -101,6 +101,8 @@
     CHANGE      = 44    // OP: + | -, VALUE: ATOM (docs/datalog-events-design.md)
     PHASE       = 45    // NAME
     BUDGET      = 46    // NAME: QNAME, VALUE: NUMBER
+    TABLE       = 47    // NAME: LIST of names (VAR, or STR_CONST: a quoted one), VALUE: LIST (the word `as`, a name) or null, ITEMS: LIST of TCOLUMN
+    TCOLUMN     = 48    // NAME: a name, ITEMS: the words, names and constants after it, for the reader to tell
 }
 
 %tokens {
@@ -115,6 +117,11 @@
     OVERRIDE   = ".override"
     PHASE      = ".phase"
     BUDGET     = ".budget"
+    TABLE      = ".table"
+    // A dot inside or before a name whose letters begin as a directive does (crm.company,
+    // `p(1).types(2).`): the text's scan before the parse writes this byte in its place
+    // (lib/front/datalog.cpp), as the lexer takes the longest token.
+    NAME_DOT   = /\x01/
     IF         = ":-"
     SUBTYPE    = "<:"
     NE         = "!="
@@ -179,7 +186,7 @@
 %rules {
     program <- item* => { CODE: PROGRAM, ITEMS: $1 }
 
-    item <- decl / type_decl / io_decl / pragma / phase / budget / comp / init / override / clause
+    item <- decl / type_decl / io_decl / pragma / phase / budget / table / comp / init / override / clause
 
     // ── Components (docs/sql-engine-design.md, 5.2.1, V7.1) ───────────────
 
@@ -192,7 +199,22 @@
     init <- INIT IDENT EQ comp_ref => { CODE: INIT, NAME: $2, VALUE: $4 }
     override <- OVERRIDE IDENT => { CODE: OVERRIDE, NAME: $2 }
     // A relation's name, qualified by instances (a.b.r).
-    qname <- rel_name (DOT rel_name)* => { CODE: QNAME, ITEMS: $... }
+    qname <- rel_name (dot rel_name)* => { CODE: QNAME, ITEMS: $... }
+
+    dot <- DOT / NAME_DOT
+
+    // An SQL table's columns (docs/sql-datalog-views-design.md, 2). `as`, `or`, `not`, `null` are
+    // words here only, so the reader looks for them.
+    table <- TABLE table_name table_alias? LPAREN table_columns RPAREN => { CODE: TABLE, NAME: $2, VALUE: $3, ITEMS: $5 }
+    table_name <- sql_name (dot sql_name)* => { CODE: LIST, ITEMS: $... }
+    table_alias <- sql_name sql_name => { CODE: LIST, ITEMS: $... }
+    table_columns <- table_column (COMMA table_column)* => { CODE: LIST, ITEMS: $... }
+    table_column <- sql_name table_word* => { CODE: TCOLUMN, NAME: $1, ITEMS: $2 }
+    table_word <- sql_name / table_number / MINUS table_number => { CODE: NEG_EXPR, VALUE: $2 }
+    table_number <- FLOAT => { CODE: FLOAT_CONST, VALUE: $1 }
+                  / NUMBER => { CODE: INT_CONST, VALUE: $1 }
+    sql_name <- IDENT => { CODE: VAR, NAME: $1 }
+              / STRING => { CODE: STR_CONST, VALUE: $1 }
 
     // An optimiser's hint (magic sets): no meaning here.
     pragma <- PRAGMA STRING STRING? => { CODE: PRAGMA_ITEM }
@@ -212,10 +234,10 @@
     attr <- IDENT COLON IDENT => { CODE: ATTR, NAME: $1, TYPE: $3 }
     // `btree`, `output`, ...: an IDENT not opening an atom (the next clause's head).
     qualifier <- KW_CHOICE choice_key (COMMA choice_key)* => { CODE: CHOICE, ITEMS: $... }
-               / IDENT !LPAREN !DOT => { CODE: QUALIFIER, VALUE: $1 }
+               / IDENT !LPAREN !dot => { CODE: QUALIFIER, VALUE: $1 }
     // An attribute, or a tuple of them: a key of the relation's choice (V7.5).
     choice_key <- LPAREN rel_name (COMMA rel_name)* RPAREN => { CODE: LIST, ITEMS: $... }
-                / rel_name !LPAREN !DOT => { CODE: LIST, ITEMS: $... }
+                / rel_name !LPAREN !dot => { CODE: LIST, ITEMS: $... }
 
     type_decl <- TYPE rel_name EQ record_type => { CODE: TYPE_DEF, NAME: $2, VALUE: $4 }
                / TYPE rel_name EQ adt_type => { CODE: TYPE_DEF, NAME: $2, VALUE: $4 }
@@ -236,7 +258,7 @@
 
     // ── Clauses ───────────────────────────────────────────────────────────
 
-    clause <- heads body_part? DOT => { CODE: CLAUSE, HEADS: $1, BODY: $2 }
+    clause <- heads body_part? dot => { CODE: CLAUSE, HEADS: $1, BODY: $2 }
     heads <- head (COMMA head)* => { CODE: LIST, ITEMS: $... }
     head <- change / atom
     // In a head a wish: the row in, or out; in a body: it came, or went.

@@ -18,6 +18,8 @@
 // The Datalog parser's builder (docs/sql-engine-design.md, 6.7): the reader of
 // the parse's tree (grammars/datalog.peg) makes the IR through it, with names.
 
+#include <memoria/sql/datalog.hpp>
+
 #include <memoria/ee/ir.hpp>
 
 #include <map>
@@ -54,11 +56,32 @@ inline ee::Literal positive(ee::Atom a) { ee::Literal l; l.kind = ee::LitKind::a
 inline ee::Literal negation(ee::Atom a) { ee::Literal l; l.kind = ee::LitKind::negation; l.atom = std::move(a); return l; }
 inline ee::Literal constraint(ee::ExprPtr c) { ee::Literal l; l.kind = ee::LitKind::constraint; l.cond = std::move(c); return l; }
 
+// A program's text as the parser gets it: its macros expanded, and the dots that a directive's
+// name could be read from (`crm.company`) replaced by NameDot. A piece's bytes come from the
+// source from `from` on; those of an expanded macro all from the place of its name.
+struct ProgramText {
+    static constexpr char NameDot = '\x01';
+
+    std::string text;
+    struct Piece {
+        size_t at{};
+        size_t from{};
+        bool macro{};
+    };
+    std::vector<Piece> pieces;   // none: the text is the source
+
+    // The place in the source of a byte of the text.
+    size_t origin(size_t off) const noexcept;
+};
+
 class DatalogState {
 public:
-    explicit DatalogState(std::string_view source, std::string file);
+    // The source as written, and the text the tree was read from.
+    DatalogState(std::string_view source, const ProgramText& text, std::string file);
 
-    // The line and column of a byte offset of the source.
+    // The place in the source of a byte offset of the text.
+    size_t origin(size_t offset) const noexcept { return text_->origin(offset); }
+    // Its line and column there.
     ee::Loc loc(size_t offset) const noexcept;
     // What is written there; nothing if the length is not known.
     std::string source(size_t off, size_t length) const;
@@ -91,17 +114,19 @@ public:
 
     // Resolves the declarations' types and the directives' relations; the
     // program, or the first error.
-    std::optional<std::string> finish();
+    std::optional<DatalogError> finish();
 
     // An error the reader finds (finish() reports the first).
-    void add_error(ee::Loc loc, const std::string& what) { errors_.push_back(error_at(loc, what)); }
+    void add_error(ee::Loc loc, std::string what, std::string code = "42601", std::string hint = {})
+    {
+        errors_.push_back({loc, std::move(what), std::move(code), std::move(hint)});
+    }
 
     ee::Program program;
 
 private:
-    std::string error_at(ee::Loc loc, const std::string& what) const;
-
     std::string_view source_;
+    const ProgramText* text_;
     std::vector<size_t> line_starts_;
     // A type's parts: base names or other types.
     std::map<std::string, std::pair<std::vector<std::string>, ee::Loc>, std::less<>> types_;
@@ -117,7 +142,7 @@ private:
         ee::Loc loc;
     };
     std::vector<Io> ios_;
-    std::vector<std::string> errors_;
+    std::vector<DatalogError> errors_;
 };
 
 }
