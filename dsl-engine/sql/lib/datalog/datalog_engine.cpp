@@ -999,34 +999,30 @@ Expected<void> DatalogEngine::run(Ctx& ctx)
     return r;
 }
 
-namespace {
-
-// To a program -0 is 0, as it is to the circuit that keeps such a view.
-bool has_floats(const std::vector<SqlType>& types)
-{
-    return std::ranges::contains(types, TypeId::float8, &SqlType::id);
-}
-void no_minus_zero(Row& row)
-{
-    for (Value& v: row) {
-        if (v.type == TypeId::float8 && !v.null) v.f += 0.0;
-    }
-}
-
-}   // namespace
-
 Expected<std::shared_ptr<const Rows>> DatalogEngine::run_program(const Plan& p, Ctx& ctx)
 {
     auto wrong = [](const DatalogError& e) { return sql_error(e.code, e.what); };   // CREATE said it with its place
     auto v = parse_datalog_view(p.program);
     if (!v) return wrong(v.error());
     if (v->tables.size() != p.inputs.size()) return sql_error("XX000", std::format("a program of {} tables over {} inputs", v->tables.size(), p.inputs.size()));
-    for (size_t i = 0; i < p.inputs.size(); i++) {
-        std::vector<Kind> kinds;
-        for (const SqlType& t: p.inputs[i]->types) kinds.push_back(t.id == TypeId::int8 ? Kind::number : t.id == TypeId::float8 ? Kind::float_ : Kind::symbol);
-        set_table_kinds(*v, i, kinds);
+    std::vector<std::vector<TypeId>> columns;
+    for (const auto& in: p.inputs) {
+        auto& of = columns.emplace_back();
+        for (const SqlType& t: in->types) of.push_back(t.id);
     }
-    const std::string output = v->program.rels[size_t(v->output)].name;
+    if (const auto e = set_table_types(*v, columns)) return wrong(*e);
+    const RelDecl& shown = v->program.rels[size_t(v->output)];
+    const std::string output = shown.name;
+    std::vector<SqlType> types;
+    for (const auto& a: shown.attrs) types.push_back(SqlType{datalog_column(a)});
+    const auto same_values = [](const std::vector<SqlType>& ts) {
+        return std::ranges::all_of(ts, [](const SqlType& t) { return t.id != TypeId::float8 && datalog_domain(t.id).empty(); });
+    };
+    // To a program -0 is 0, as it is to the circuit that keeps such a view.
+    const auto no_minus_zero = [](Value v) {
+        if (v.type == TypeId::float8) v.f += 0.0;
+        return v;
+    };
     auto a = analyse(std::move(v->program));
     if (!a) return wrong(datalog_error(a.error()));
     auto engine = std::make_shared<DatalogEngine>(std::move(*a));
@@ -1034,34 +1030,42 @@ Expected<std::shared_ptr<const Rows>> DatalogEngine::run_program(const Plan& p, 
     for (size_t i = 0; i < p.inputs.size(); i++) {
         const DatalogTable& t = v->tables[i];
         const int rel = m.p().find_rel(t.rel);
-        const bool floats = has_floats(p.inputs[i]->types);
+        const bool as_is = same_values(p.inputs[i]->types);
         Row plain;
+        TextPool texts;
         LOGOS_TRY(bool all, sql::run(*p.inputs[i], ctx, [&](RowRef row) -> Expected<bool> {
             for (size_t c = 0; c < row.size(); c++) {
                 // Its binding made sure of it; a row dropped without a word is worse than an error.
                 if (row[c].null) return sql_error("22004", std::format("column \"{}\" of \"{}\" is NULL, and the program does not say what that means", t.columns[c].name, t.name));
             }
-            if (floats) {
-                plain.assign(row.begin(), row.end());
-                no_minus_zero(plain);
-                LOGOS_TRY_VOID(m.insert(rel, plain));
+            if (as_is) {
+                LOGOS_TRY_VOID(m.insert(rel, row));
                 return true;
             }
-            LOGOS_TRY_VOID(m.insert(rel, row));
+            plain.clear();
+            texts.clear();
+            for (size_t c = 0; c < row.size(); c++) {
+                LOGOS_TRY(const Value v, to_datalog(columns[i][c], row[c], texts));
+                plain.push_back(no_minus_zero(v));
+            }
+            LOGOS_TRY_VOID(m.insert(rel, plain));
             return true;
         }));
         (void)all;
     }
     LOGOS_TRY_VOID(engine->run(ctx));
     const Relation& r = *m.rels[size_t(m.p().find_rel(output))];
-    const bool floats = has_floats(r.types());
-    if (r.live() == r.size() && !floats) return std::shared_ptr<const Rows>(engine, &r.rows());   // the engine kept for them
-    auto rows = std::make_shared<Rows>(r.types());
+    const bool as_is = same_values(types);
+    if (r.live() == r.size() && as_is) return std::shared_ptr<const Rows>(engine, &r.rows());   // the engine kept for them
+    auto rows = std::make_shared<Rows>(types);
     Row row(r.types().size());
     for (size_t i = 0; i < r.size(); i++) {
         if (!r.present(i)) continue;
         r.rows().decode(i, row);
-        if (floats) no_minus_zero(row);
+        for (size_t c = 0; !as_is && c < row.size(); c++) {
+            LOGOS_TRY(const Value v, from_datalog(types[c].id, row[c]));
+            row[c] = no_minus_zero(v);
+        }
         LOGOS_TRY(uint32_t n, rows->append(row));
         (void)n;
     }

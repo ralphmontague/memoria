@@ -123,6 +123,7 @@ public:
     }
 
     ee::Program program;
+    bool sql_types{};      // a view's program: a type may be one of SQL's (datalog_domain_kind)
 
 private:
     std::string_view source_;

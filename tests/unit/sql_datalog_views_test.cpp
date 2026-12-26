@@ -229,7 +229,7 @@ TEST_CASE("datalog views: each error has its code and its place", "[sql][datalog
 {
     auto db = Database::open();
     REQUIRE(db);
-    exec(*db, "CREATE TABLE t(a int NOT NULL, n text, d date NOT NULL, x numeric)");
+    exec(*db, "CREATE TABLE t(a int NOT NULL, n text, d interval NOT NULL, x jsonb)");
     exec(*db, "CREATE VIEW plain AS SELECT a FROM t");
     struct Case {
         const char* text;
@@ -246,8 +246,8 @@ TEST_CASE("datalog views: each error has its code and its place", "[sql][datalog
         {".table nope(a) .decl r(x: number) .output r r(x) :- nope(x).", "42P01", "nope(a)", "relation \"nope\" does not exist"},
         {".table s.t(a) .decl r(x: number) .output r r(x) :- t(x).", "42P01", "s.t(a)", "does not exist"},
         {".table t(a, nope) .decl r(x: number) .output r r(x) :- t(x, _).", "42703", "nope)", "column \"nope\" does not exist"},
-        {".table t(d) .decl r(x: number) .output r r(x) :- t(x).", "0A000", "d)", "column \"d\" of \"t\" is date"},
-        {".table t(x) .decl r(x: number) .output r r(x) :- t(x).", "0A000", "x)", "is numeric"},
+        {".table t(d) .decl r(x: number) .output r r(x) :- t(x).", "0A000", "d)", "column \"d\" of \"t\" is interval"},
+        {".table t(x) .decl r(x: number) .output r r(x) :- t(x).", "0A000", "x)", "is jsonb"},
         {".table t(n) .decl r(x: symbol) .output r r(x) :- t(x).", "42P16", "n)", "column \"n\" of \"t\" may be NULL"},
         {".table plain(a) .decl r(x: number) .output r r(x) :- plain(x).", "42P16", "a)", "column \"a\" of \"plain\" may be NULL"},
         {".table t(a or \"x\") .decl r(x: number) .output r r(x) :- t(x).", "22P02", "\"x\"", "integer"},
@@ -272,6 +272,82 @@ TEST_CASE("datalog views: each error has its code and its place", "[sql][datalog
     exec(*db, "CREATE VIEW v AS DATALOG $$.decl r(x: number) .output r r(1).$$");
     CHECK(refused(*db, "INSERT INTO v VALUES (1)").state == "55000");
     CHECK(refused(*db, "SELECT * FROM v FOR UPDATE").state == "0A000");
+}
+
+TEST_CASE("datalog views: SQL's types in a program", "[sql][datalog-views]")
+{
+    auto db = Database::open();
+    REQUIRE(db);
+    exec(*db, "CREATE TABLE t(id int NOT NULL, d date NOT NULL, tm time NOT NULL, ts timestamp NOT NULL, tz timestamptz NOT NULL, yes boolean NOT NULL, "
+              "m numeric(10, 2) NOT NULL, u uuid NOT NULL, j jsonb NOT NULL)");
+    exec(*db, "INSERT INTO t VALUES (1, '2026-01-31', '10:00', '2026-01-31 10:00', '2026-01-31 10:00+00', true, 1.50, 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', '1'), "
+              "(2, '2026-02-01', '10:00:01.5', '2026-02-01', '2026-02-01 10:00+00', false, 100, 'b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', '1'), "
+              "(3, '-infinity', '24:00', 'infinity', '-infinity', true, 0.00, '00000000-0000-0000-0000-000000000000', '1')");
+    // Each is what it was: as a query, as a view that is kept, and in an SQL view that is kept.
+    const std::string all = "DATALOG $$.table t(id, d, tm, ts, tz, yes, m, u) .decl r(id: number, d: date, tm: time, ts: timestamp, tz: timestamptz, yes: boolean, m: numeric, u: uuid) "
+                            ".output r r(i, d, tm, ts, tz, y, m, u) :- t(i, d, tm, ts, tz, y, m, u).$$";
+    exec(*db, "CREATE MATERIALIZED VIEW kept WITH (incremental = true) AS " + all);
+    exec(*db, "CREATE MATERIALIZED VIEW over WITH (incremental = true) AS SELECT id + 0 AS id, d, tm, ts, tz, yes, m, u FROM (" + all + ") x");
+    const std::string plain = rows(*db, "SELECT id, d, tm, ts, tz, yes, trim_scale(m), u FROM t ORDER BY id");
+    CHECK(plain.starts_with("1,2026-01-31,10:00:00,2026-01-31 10:00:00,2026-01-31 10:00:00+00,t,1.5,a0eebc99"));
+    CHECK(rows(*db, "SELECT * FROM (" + all + ") x ORDER BY id") == plain);
+    CHECK(rows(*db, "SELECT * FROM kept ORDER BY id") == plain);
+    CHECK(rows(*db, "SELECT * FROM over ORDER BY id") == plain);
+    CHECK(rows(*db, "SELECT pg_typeof(d), pg_typeof(tm), pg_typeof(ts), pg_typeof(tz), pg_typeof(yes), pg_typeof(m), pg_typeof(u) FROM kept LIMIT 1")
+          == "date,time without time zone,timestamp without time zone,timestamp with time zone,boolean,numeric,uuid");
+
+    const auto run = [&](const std::string& rules, const std::string& out) {
+        return rows(*db, std::format("SELECT * FROM (DATALOG $$.table t(id, d, tm, ts, tz, yes, m, u) .decl r({}) .output r {}$$) x ORDER BY 1", out, rules));
+    };
+    // Constants are written as SQL has them. Equal values are one.
+    CHECK(run("r(i) :- t(i, _, _, _, _, \"true\", \"1.500\", _).", "i: number") == "1");
+    CHECK(run("r(i) :- t(i, d, _, _, _, _, _, u), d >= \"2026-02-01\", u != \"A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11\".", "i: number") == "2");
+    CHECK(run("r(i) :- t(i, _, _, _, z, _, _, _), z = \"2026-01-31 13:00:00+03\".", "i: number") == "1");
+    CHECK(run("r(\"2.50\", \"yes\"). r(m, y) :- t(_, _, _, _, _, y, m, _), m != \"0\".", "m: numeric, y: boolean") == "1.5,t 2.5,t 100,f");
+    // Days and microseconds.
+    CHECK(run("r(d + 1, e - d) :- t(1, d, _, _, _, _, _, _), t(2, e, _, _, _, _, _, _).", "d: date, n: number") == "2026-02-01,1");
+    CHECK(run("r(a + 60000000, b - a) :- t(1, _, _, a, _, _, _, _), t(2, _, _, b, _, _, _, _).", "d: timestamp, n: number") == "2026-01-31 10:01:00,50400000000");
+    CHECK(run("r(x, y) :- x = max a : { t(_, a, _, _, _, _, _, _) }, y = min b : { t(_, _, b, _, _, _, _, _) }.", "d: date, t: time") == "2026-02-01,10:00:00");
+    CHECK(run("r(n) :- n = count : { t(_, _, _, _, _, \"true\", _, _) }.", "n: number") == "2");
+
+    // What is not meant is said.
+    const auto wrong = [&](const std::string& rules, const std::string& out = "i: number") {
+        return refused(*db, std::format("SELECT * FROM (DATALOG $$.table t(id, d, tm, ts, tz, yes, m, u) .decl r({}) .output r {}$$) x", out, rules));
+    };
+    auto e = wrong("r(d) :- t(_, d, _, _, _, _, _, _).");
+    CHECK(e.state == "42804");
+    CHECK(e.message == "variable d is a date here and a number, float or symbol elsewhere");
+    CHECK(e.at.starts_with("d, _"));
+    e = wrong("r(1) :- t(_, 5, _, _, _, _, _, _).");
+    CHECK(e.message == "5 is a number, not a date");
+    CHECK(e.hint == "Write it as \"2026-12-31\".");
+    CHECK(e.at.starts_with("5, _"));
+    e = wrong("r(1) :- t(_, \"tomorrow\", _, _, _, _, _, _).");
+    CHECK(e.state == "22007");
+    CHECK(e.message == "\"tomorrow\" is not a date that says the same in every session and at any time");
+    CHECK(wrong("r(1) :- t(_, _, _, _, z, _, _, _), z > \"2026-01-01 10:00\".").hint == "Write it as \"2026-12-31 23:59:59+00\".");
+    CHECK(wrong("r(1) :- t(_, \"2026-02-30\", _, _, _, _, _, _).").state == "22008");
+    CHECK(wrong("r(1) :- t(_, _, _, _, _, _, _, \"what\").").message == "invalid input syntax for type uuid: \"what\"");
+    e = wrong("r(1) :- t(_, _, _, _, _, _, m, _), m > \"1\".");
+    CHECK(e.message == "'>' takes no value that is a numeric");
+    CHECK(e.hint == "A program only compares such values by = and !=. Compute anything else in an SQL view, and name the view in .table.");
+    CHECK(wrong("r(strlen(u)) :- t(_, _, _, _, _, _, _, u).").message == "'strlen' takes no value that is a uuid");
+    CHECK(wrong("r(d * 2) :- t(_, d, _, _, _, _, _, _).").message == "'*' takes no value that is a date");
+    CHECK(wrong("r(d + e) :- t(_, d, _, _, _, _, _, _), t(_, e, _, _, _, _, _, _).").message == "'+' takes no value that is a date");
+    CHECK(wrong("r(n) :- n = sum x : { t(_, _, _, _, _, x, _, _) }.").message == "'sum' takes no value that is a boolean");
+    CHECK(wrong("r(i) :- t(i, d, _, x, _, _, _, _), d < x.").message == "variable d is a date, not a timestamp");
+    CHECK(wrong(".type R = [d: date] r(1).").message == "field 'd' of a record is a date, and a record can have numbers, floats, symbols and records only");
+    CHECK(wrong(".type D = number | date r(1).").message == "union type 'D' mixes a type of Datalog's own and date");
+    e = refused(*db, "SELECT * FROM (DATALOG $$.table t(j) .decl r(j: symbol) .output r r(j) :- t(j).$$) x");
+    CHECK(e.message == "column \"j\" of \"t\" is jsonb, which a Datalog program cannot read yet");
+    CHECK(e.at.starts_with("j) .decl"));
+    // `or`'s value too, and a program's own type of the name comes first.
+    exec(*db, "CREATE TABLE n(d date, m numeric)");
+    exec(*db, "INSERT INTO n VALUES (NULL, NULL), ('2026-01-01', 1.10)");
+    CHECK(rows(*db, "SELECT * FROM (DATALOG $$.table n(d or \"epoch\", m or \"7.0\") .decl r(d: date, m: numeric) .output r r(d, m) :- n(d, m).$$) x ORDER BY 1")
+          == "1970-01-01,7 2026-01-01,1.1");
+    CHECK(refused(*db, "SELECT * FROM (DATALOG $$.table n(d or \"now\") .decl r(d: date) .output r r(d) :- n(d).$$) x").state == "22007");
+    CHECK(rows(*db, "SELECT * FROM (DATALOG $$.type date <: symbol .decl r(d: date) .output r r(\"x\").$$) x") == "x");
 }
 
 TEST_CASE("datalog views: a recursion without an end is stopped", "[sql][datalog-views]")

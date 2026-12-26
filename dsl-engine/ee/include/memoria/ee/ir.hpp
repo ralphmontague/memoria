@@ -38,6 +38,7 @@ struct Attr {
     Kind kind{Kind::number};
     std::string type_name;   // as declared ("number", a .type's name)
     std::string record;      // the record type it is (its name), or empty (V7.2)
+    std::string domain;      // a type of whoever has the program, whose values are words of the kind ("date"); empty: none
 };
 
 // What a relation is to steps (docs/datalog-events-design.md). All but `plain` need a machine that

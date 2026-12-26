@@ -17,6 +17,7 @@
 #include "../analyze/scalar_ops.hpp"
 #include "../exec/compile.hpp"
 
+#include <memoria/sql/datalog.hpp>
 #include <memoria/sql/errors.hpp>
 
 #include <algorithm>
@@ -116,6 +117,26 @@ size_t Scalars::instead(uint8_t bit, const std::string& key, std::function<Word(
     if (fresh) {
         at->second = circuit_.add_function({"or", [bit, word = std::move(word)](std::span<const Word> args, Word& out) -> Expected<bool> {
             out = args[1] >> bit & 1 ? word() : args[0];
+            return true;
+        }});
+    }
+    return at->second;
+}
+
+size_t Scalars::trimmed(std::optional<uint8_t> null)
+{
+    const auto [at, fresh] = numbers_.try_emplace(null ? std::format("trimmed{}", *null) : "trimmed");
+    if (fresh) {
+        at->second = circuit_.add_function({"trim_scale", [this, null](std::span<const Word> args, Word& out) -> Expected<bool> {
+            if (null && (args[1] >> *null & 1)) {
+                out = args[0];
+                return true;
+            }
+            const size_t mark = pool_.mark();
+            LOGOS_TRY(const Value v, cells_.value(SqlType{TypeId::numeric}, args[0]));
+            LOGOS_TRY(const Value is, to_datalog(TypeId::numeric, v, pool_));
+            out = cells_.symbols().intern(is.s);
+            pool_.release(mark);
             return true;
         }});
     }

@@ -65,6 +65,8 @@ struct Wanted {
 // row's RID.
 struct Base {
     struct Column {
+        TypeId type;
+        bool own;                                // one of SQL's types (datalog_domain): its values are made the program's
         Kind kind;
         Null null;
         std::string text;                        // `or`'s value: a symbol's text,
@@ -1054,10 +1056,17 @@ private:
                 out.push_back(c.kind == Kind::symbol ? circuit_->symbols().intern(c.text) : c.word);
                 continue;
             }
-            out.push_back(word_of(c.kind, v));
+            if (!c.own) {
+                out.push_back(word_of(c.kind, v));
+                continue;
+            }
+            texts_.clear();
+            LOGOS_TRY(const Value is, to_datalog(c.type, v, texts_));
+            out.push_back(word_of(c.kind, is));
         }
         return true;
     }
+    TextPool texts_;                             // of a value on its way
     Word word_of(Kind k, const Value& v)
     {
         return k == Kind::symbol ? circuit_->symbols().intern(v.s) : k == Kind::float_ ? flow::word_of_real(v.f) : flow::word_of_int(v.i);
@@ -1127,7 +1136,8 @@ private:
             if (!kind) {
                 return sql_error("XX000", std::format("the incremental view \"{}\": column {} of \"{}\"", w.name, c.name, table->name));
             }
-            Base::Column x{*kind, c.null, {}};
+            const TypeId type = table->cols[size_t(at)].type.id;
+            Base::Column x{type, !datalog_domain(type).empty(), *kind, c.null, {}};
             key += std::format(",{}{}", read.attnums[i], c.null == Null::out ? "n" : "");
             if (c.null == Null::value) {
                 const std::string& text = c.value->text;
@@ -1290,7 +1300,7 @@ private:
         const auto out = size_t(is.find_rel(output));
         std::vector<SqlType> types;
         for (const auto& x: is.rels[out].attrs) {
-            types.push_back(SqlType{x.kind == Kind::symbol ? TypeId::text : x.kind == Kind::float_ ? TypeId::float8 : TypeId::int8});
+            types.push_back(SqlType{datalog_column(x)});
         }
         RowsAt r{*ids[out], Layout::of(types, std::vector<bool>(types.size()))};
         r.layout.is_set();
@@ -1306,16 +1316,35 @@ private:
         if (v->tables.size() != w.is->reads.size()) {
             return sql_error("XX000", std::format("the incremental view \"{}\": a program of {} tables over {}", w.name, v->tables.size(), w.is->reads.size()));
         }
+        std::vector<std::vector<TypeId>> types;
+        for (const auto& r: w.is->reads) {
+            auto& of = types.emplace_back();
+            if (shape_.wanted.contains(r.rid)) {
+                LOGOS_TRY_VOID(load(st, r.rid));
+                const Loaded& view = programs_.at(r.rid);
+                for (const int32_t a: r.attnums) {
+                    of.push_back(view.layout.columns.at(size_t(a - 1)).type.id);
+                }
+                continue;
+            }
+            const auto table = st.catalog().table_of_rid(r.rid);
+            for (const int32_t a: r.attnums) {
+                const int at = table ? column_at(*table, int16_t(a)) : -1;
+                of.push_back(at < 0 ? TypeId::unknown : table->cols[size_t(at)].type.id);
+            }
+        }
+        if (const auto e = set_table_types(*v, types)) {
+            return wrong(w, *e);
+        }
         std::vector<From> from;
         for (size_t i = 0; i < v->tables.size(); i++) {
             const auto& r = w.is->reads[i];
             From f;
             std::vector<Kind> kinds;
             if (shape_.wanted.contains(r.rid)) {
-                LOGOS_TRY_VOID(load(st, r.rid));
                 const Loaded& of = programs_.at(r.rid);
-                for (const int32_t a: r.attnums) {
-                    kinds.push_back(of.layout.kinds.at(of.layout.columns.at(size_t(a - 1)).cell));
+                for (const TypeId t: types[i]) {
+                    kinds.push_back(datalog_kind(t).value_or(Kind::number));
                 }
                 p.programs.push_back(r.rid);
                 if (of.is.is->plain) {
@@ -1358,7 +1387,6 @@ private:
                 }
                 p.bases.push_back(std::move(key));
             }
-            set_table_kinds(*v, i, kinds);
             from.push_back(std::move(f));
         }
         return run_program(std::move(*v), from, w, p);
@@ -1389,13 +1417,22 @@ private:
                 if (!v) {
                     return wrong(w, v.error());
                 }
+                std::vector<std::vector<TypeId>> types;
+                for (const RowsAt& t: tables) {
+                    auto& of = types.emplace_back();
+                    for (const auto& c: t.layout.columns) {
+                        of.push_back(c.type.id);
+                    }
+                }
+                if (const auto e = set_table_types(*v, types)) {
+                    return wrong(w, *e);
+                }
                 std::vector<From> from;
                 for (size_t i = 0; i < tables.size() && i < v->tables.size(); i++) {
                     From f{tables[i].relation, tables[i].layout.kinds, {}};
                     for (size_t c = 0; c < f.kinds.size(); c++) {
                         f.columns.push_back(c);
                     }
-                    set_table_kinds(*v, i, f.kinds);
                     from.push_back(std::move(f));
                 }
                 return run_program(std::move(*v), from, w, p);
@@ -1741,14 +1778,14 @@ Expected<void> Keeper::check(Storage& st, const Table& view, QueryRef query)
     if (!v) {
         return refused(v.error());
     }
+    std::vector<std::vector<TypeId>> types;
     for (size_t i = 0; i < v->tables.size() && i < q.reads.size(); i++) {
         const auto& r = q.reads[i];
-        std::vector<Kind> kinds;
+        auto& of_columns = types.emplace_back();
         if (const auto t = st.catalog().table_of_rid(r.rid)) {
             for (const int32_t a: r.attnums) {
                 const int at = column_at(*t, int16_t(a));
-                const auto kind = at < 0 ? std::nullopt : datalog_kind(t->cols[size_t(at)].type.id);
-                kinds.push_back(kind.value_or(Kind::number));
+                of_columns.push_back(at < 0 ? TypeId::unknown : t->cols[size_t(at)].type.id);
             }
         }
         else if (const View* x = view_of(st.catalog().cat(), r.rid)) {
@@ -1757,9 +1794,8 @@ Expected<void> Keeper::check(Storage& st, const Table& view, QueryRef query)
                 LOGOS_TRY(const auto is, views::Query::read(st, *x->query, views::Query::Of{x->name, st.catalog().owner_of(x->oid)}));
                 LOGOS_TRY(const auto shape, view_table(st, rel_key(x->schema, x->name)));
                 for (const int32_t a: r.attnums) {
-                    kinds.push_back(datalog_kind(shape->cols.at(size_t(a - 1)).type.id).value_or(Kind::number));
+                    of_columns.push_back(shape->cols.at(size_t(a - 1)).type.id);
                 }
-                set_table_kinds(*v, i, kinds);
                 continue;
             }
             const auto is = parse_datalog_view(of.text);
@@ -1767,13 +1803,15 @@ Expected<void> Keeper::check(Storage& st, const Table& view, QueryRef query)
                 return refused(is.error());
             }
             for (const int32_t a: r.attnums) {
-                kinds.push_back(is->program.rels[size_t(is->output)].attrs.at(size_t(a - 1)).kind);
+                of_columns.push_back(datalog_column(is->program.rels[size_t(is->output)].attrs.at(size_t(a - 1))));
             }
         }
         else {
             return not_kept(view.name, v->tables[i].name, "a relation of the system");
         }
-        set_table_kinds(*v, i, kinds);
+    }
+    if (const auto e = set_table_types(*v, types)) {
+        return refused(*e);
     }
     auto a = ee::analyse(std::move(v->program));
     if (!a) {

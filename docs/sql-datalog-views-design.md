@@ -2,7 +2,7 @@
 
 **Status:** draft 2026-12-25, approved for building 2026-12-26 (the user). **V-a is built** (2026-12-26; section 11 says how, and
 where it differs from section 10), **V-b too** (2026-12-26; section 12, and where it differs from section 5). The questions of
-section 9 are decided. Section 10 is the first step in the detail it was given with. **V-c is built** (2026-12-26; section 13), **V-d for SQL** (2026-12-26; section 14). What the user decided is marked
+section 9 are decided. Section 10 is the first step in the detail it was given with. **V-c is built** (2026-12-26; section 13), **V-d** (2026-12-26; sections 14, SQL, and 15, Datalog's types). What the user decided is marked
 **(user)**; the rest is proposed. It is the first use of the incremental mode **(user)**, before the machine of
 [datalog-operation-design.md](datalog-operation-design.md), and takes the place of what
 [sql-incremental-design.md](sql-incremental-design.md) left open for SQL's views.
@@ -85,10 +85,10 @@ already.
 | `smallint`, `integer`, `bigint` | `number` |
 | `real`, `double precision` | `float` |
 | `text`, `varchar` | `symbol` |
-| `boolean`, `date`, `timestamp`, `timestamptz` | a type by SQL's name, a word, equal and ordered as in SQL; second stage |
-| `numeric`, `uuid`, `jsonb`, enums and the rest | by SQL's name, a number of the value as a symbol is one of its text; equal values have one number (`1.0` and `1.00`); second stage |
+| `boolean`, `date`, `time`, `timestamp`, `timestamptz` | a type by SQL's name, a word, equal and ordered as in SQL (V-d, section 15) |
+| `numeric`, `uuid` | by SQL's name, a symbol of the value; equal values have one (`1.0` and `1.00`) (V-d, section 15) |
 
-Until then a column of such a type is refused at `.table`, with a cast in an SQL view as the way round.
+A column of another type is refused at `.table`, with a cast in an SQL view as the way round.
 
 The view's own columns are `bigint`, `double precision` and `text`. Records and `unsigned` may be used inside and not be put out: SQL has no type
 for them.
@@ -708,7 +708,7 @@ LIMIT, window functions, set-returning functions, WITH RECURSIVE, user functions
 
 ### Datalog's types
 
-`.table` and `.decl` take the other types of SQL, see "Datalog's other types" below.
+`.table` and `.decl` take the other types of SQL, see section 15.
 
 ### Tests
 
@@ -759,3 +759,33 @@ in a group of few does.
 - **A correlated subquery is computed at once here.** The row engine runs it for each row of the outer query, over the whole table where there is no index, so REFRESH of `sql-each` takes 1,600 times what the
   incremental view's fill does. That is the row engine's to mend.
 - SQL's `count` costs a step less than Datalog's: the grouping needs no index of the rows and no relation of what is asked.
+
+## 15. V-d: SQL's types in a program
+
+**Built 2026-12-26.** `.table` reads columns of `boolean`, `date`, `time`, `timestamp`, `timestamptz`, `numeric` and `uuid`, and `.decl` declares attributes of them by these names:
+
+```
+.table orders(id, day, paid, sum or "0")
+.decl late(id: number, day: date, sum: numeric)
+.output late
+late(o, d + 14, s) :- orders(o, d, "false", s), d < "2026-12-01".
+```
+
+**A domain and a kind.** The engines, the batch one and the circuit, know numbers, floats and symbols, and are not changed. An attribute of such a type has it as its *domain* (`ee::Attr::domain`): a name that belongs
+to whoever holds the program. Dates, times and booleans are numbers to the engines, `numeric` and `uuid` are symbols. What a program may do with them is looked at before it is analysed, in one place for both modes
+(`set_table_types`, `lib/front/datalog_types.cpp`).
+
+- **A type does not mix with another.** A variable that is a `date` in one atom and a `number` in another is an error (`42804`), and so is a comparison of a date with a timestamp: nothing is converted silently.
+- **A constant is written in double quotes, as SQL has it**: `"2026-12-31"`, `"true"`, `"12.50"`. It has to say the same in every session and at any time. So a date is `YYYY-MM-DD` whatever `DateStyle` is, a
+  `timestamptz` has its zone as an offset, and `"now"` is refused.
+- **Numbers and dates compare and are ordered.** The difference of two dates is a number of days and a date plus a number of days is a date. With `timestamp` and `timestamptz` it is microseconds. Two `time`s can be subtracted.
+  `min` and `max` work, in aggregates and as functions. `infinity` is only a very large number to `+` and `-`.
+- **`numeric` and `uuid` are only equal or not.** Their order and arithmetic are SQL's: a view computes them, and the program reads the view. The same goes for a type's text and for a type's number.
+- **A `numeric` loses its trailing zeros** on the way in, as `1.0` and `1.00` have to be one value: the view shows `1.5` for `1.50`. `round(x, 2)` in an SQL view over it gives them back.
+- **`.type day <: date`** names a type, and `.type date <: number` takes the name for the program itself. A record cannot have such fields: its fields are numbers of the engine's, and the domain would be lost there.
+
+**Not taken**, though section 3 had them:
+- `jsonb` and `interval`: equal values look different (`1 mon` and `30 days`), and there is no form of them that one would want to be shown for both. An SQL view gives the text or the fields.
+- Enums: their names are the catalog's, and a program's `.decl` would have to look them up there and be written again at a RENAME. An incremental view cannot show their text either, so today there is no way round for them in that mode.
+
+**Tests.** The law of section 12 has a table of these types, with NULLs, equal numerics of different scales and `NaN`, and four more programs, one of them over another view of such types.

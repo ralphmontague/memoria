@@ -20,10 +20,12 @@
 // subset of stage Q2, to the core IR. Errors are "file:line:column: what".
 
 #include <memoria/ee/ir.hpp>
+#include <memoria/sql/value.hpp>
 
 #include <memoria/core/error.hpp>
 
 #include <expected>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -77,8 +79,27 @@ struct DatalogView {
 // output or several, an output of kinds that SQL has no type for.
 std::expected<DatalogView, DatalogError> parse_datalog_view(std::string_view source);
 
-// What the binder says of a .table's columns: each attribute's kind (number, float or symbol).
-void set_table_kinds(DatalogView& view, size_t table, std::span<const ee::Kind> kinds);
+// SQL's types in a program (docs/sql-datalog-views-design.md, 15). Integers, floats and strings are its number, float and symbol.
+// boolean, date, time, timestamp, timestamptz, numeric and uuid it has by these names, each a domain (Attr::domain): of the first
+// five a value is a number, of the others a symbol, one for all equal values.
+
+// None: a program cannot read such a column.
+std::optional<ee::Kind> datalog_kind(TypeId t) noexcept;
+// The name of its domain; empty: it has none.
+std::string_view datalog_domain(TypeId t) noexcept;
+std::optional<ee::Kind> datalog_domain_kind(std::string_view domain) noexcept;
+// The type of the column that shows an attribute; a stored view has a letter for it (L3's ProgramQuery.kinds).
+TypeId datalog_column(const ee::Attr& a) noexcept;
+char datalog_letter(TypeId t) noexcept;
+TypeId datalog_type(char letter) noexcept;
+
+// A column's value as the program's, an int8, a float8 or a text, and back. Not for a NULL.
+Expected<Value> to_datalog(TypeId t, const Value& v, TextPool& pool);
+Expected<Value> from_datalog(TypeId t, const Value& v);
+
+// What the binder says of the .tables' columns. With that the program's use of SQL's types is looked at, and its constants of them
+// are made the words that the values have.
+std::optional<DatalogError> set_table_types(DatalogView& view, std::span<const std::vector<TypeId>> tables);
 
 // What analyse() refuses, as parse_datalog_view says it: its place, its SQLSTATE.
 DatalogError datalog_error(const Error& analysis);

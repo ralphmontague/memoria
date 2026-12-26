@@ -1755,7 +1755,7 @@ private:
         for (const DatalogTable& t: v->tables) p->inputs.push_back(datalog_table(t, place));
         for (const auto& a: v->program.rels[size_t(v->output)].attrs) {
             p->cols.push_back(a.name);
-            p->kinds += a.kind == ee::Kind::number ? 'n' : a.kind == ee::Kind::symbol ? 's' : 'f';
+            p->kinds += datalog_letter(datalog_column(a));
         }
         auto r = std::make_shared<TableRef>();
         r->kind = TableRef::K::program;

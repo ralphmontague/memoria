@@ -1261,6 +1261,9 @@ ee::Rule taking(const RowsAt& from, std::span<const Taken> columns, size_t to, S
     for (const Taken& t: columns) {
         const auto& c = from.layout.columns[t.column];
         auto x = cell(c.cell);
+        if (c.type.id == TypeId::numeric) {
+            x = c.null ? outside(scalars.trimmed(c.null->bit), x->kind, {x, cell(c.null->cell)}) : outside(scalars.trimmed({}), x->kind, {x});
+        }
         if (c.null && t.instead) {
             x = outside(scalars.instead(c.null->bit, t.key, t.instead), x->kind, {x, cell(c.null->cell)});
         }

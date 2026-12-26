@@ -237,7 +237,8 @@ TEST_CASE("incremental views: after a restart the first write goes on", "[sql][i
 
 namespace {
 
-// What the random programs are made of: over e(a, b, w), n(id, name, v) and the partitioned p(k, x).
+// What the random programs are made of: over e(a, b, w), n(id, name, v), the partitioned p(k, x) and t(d, at, m, u, yes), which has
+// SQL's types.
 const std::map<std::string, std::string> Programs = {
     {"reach", ".table e(a, b) .decl r(a: number, b: number) .output r r(a, b) :- e(a, b). r(a, c) :- r(a, b), e(b, c)."},
     {"sinks", ".table e(a, b) .table n(id) .decl s(x: number) .output s s(x) :- n(x), !e(x, _), e(_, x)."},
@@ -251,6 +252,14 @@ const std::map<std::string, std::string> Programs = {
     // Over other views: one that is kept, and one that is computed.
     {"round", ".table reach(b, a) .decl c(x: number) .output c c(x) :- reach(x, x)."},
     {"degree", ".table links(a) .decl d(a: number, n: number) .output d d(a, n) :- links(a), n = count : { links(_) }."},
+    {"days", ".table t(d, yes or \"no\") .type day <: date .decl s(d: day, yes: boolean, n: number) .output s "
+             "s(d + 1, y, n) :- t(d, y), n = count : { t(d, _) }, d >= \"2026-01-03\". s(d, \"true\", 0) :- d = max x : { t(x, \"true\") }."},
+    {"late", ".table t(at not null) .decl l(a: timestamptz, us: number) .output l "
+             "l(a, b - a) :- t(a), t(b), a < b, b - a <= 7200000000, a != \"2026-01-01 03:00+03\"."},
+    {"money", ".table t(m or \"0.0\", u not null) .decl q(m: numeric, u: uuid) .output q "
+              "q(m, u) :- t(m, u), m != \"1.50\". q(\"2.500\", \"A0000000-0000-0000-0000-000000000001\") :- !t(_, _)."},
+    // One of the same types, that is kept or not.
+    {"payer", ".table money_v(u, m) .table t(m not null, d) .decl q(u: uuid, d: date) .output q q(u, d) :- money_v(u, m), t(m, d)."},
 };
 
 // Indexes on some of them: a key of one row, by itself and by an expression, and not a key.
@@ -272,7 +281,16 @@ std::string change(Random& r)
 {
     const auto k = [&] { return std::to_string(r.upto(8)); };
     const auto w = [&] { return r.upto(4) ? std::to_string(r.upto(3)) : std::string("NULL"); };
-    switch (r.upto(17)) {
+    const auto t = [&] {
+        return std::format("('2026-01-0{}', {}, {}, {}, {})", r.upto(6) + 1, r.upto(4) ? std::format("timestamptz '2026-01-01 00:00+00' + interval '{} min'", r.upto(6) * 60) : "NULL",
+                           r.of<std::string>({"1.5", "1.50", "0", "0.00", "2.5", "NULL", "-3", "'NaN'", "1e30"}),
+                           r.upto(4) ? std::format("'a0000000-0000-0000-0000-00000000000{}'", r.upto(4)) : "NULL", r.of<std::string>({"true", "false", "NULL"}));
+    };
+    switch (r.upto(22)) {
+        case 17: case 18: return std::format("INSERT INTO t VALUES {}, {}", t(), t());
+        case 19: return std::format("UPDATE t SET m = m * 1.0, at = at + interval '1 hour', yes = NOT yes WHERE d = '2026-01-0{}'", r.upto(6) + 1);
+        case 20: return std::format("DELETE FROM t WHERE d = '2026-01-0{}'", r.upto(6) + 1);
+        case 21: return std::format("UPDATE t SET d = d + 1, m = trim_scale(m) WHERE u < 'a0000000-0000-0000-0000-00000000000{}'", r.upto(4));
         case 0: case 1: case 2: return std::format("INSERT INTO e(a, b, w) VALUES ({}, {}, {}), ({}, {}, {})", k(), k(), w(), k(), k(), w());
         case 3: return std::format("INSERT INTO e(a, b, w) SELECT b, a, w FROM e WHERE a < {}", k());
         case 4: case 5: return std::format("DELETE FROM e WHERE a = {}", k());
@@ -317,6 +335,9 @@ TEST_CASE("incremental views: random programs under random changes", "[sql][incr
             exec(*db, "CREATE TABLE p1 PARTITION OF p FOR VALUES FROM (0) TO (10)");
             exec(*db, "CREATE TABLE p2(x int NOT NULL, k int NOT NULL)");       // its columns in another order
             exec(*db, "ALTER TABLE p ATTACH PARTITION p2 FOR VALUES FROM (10) TO (40)");
+            exec(*db, "CREATE TABLE t(d date NOT NULL, at timestamptz, m numeric(40, 2), u uuid, yes boolean)");
+            if (seed % 2) exec(*db, "ALTER TABLE t ALTER COLUMN m TYPE numeric");     // 1.5 beside 1.50
+            exec(*db, std::format("CREATE VIEW money_v AS DATALOG $${}$$", Programs.at("money")));
             exec(*db, "CREATE VIEW links AS DATALOG $$ .table e(a, b) .decl l(a: number) .output l l(a) :- e(a, b), a < b. $$");
             exec(*db, "CREATE FUNCTION move(x int, y int) RETURNS void LANGUAGE plpgsql AS $$ BEGIN "
                       "UPDATE e SET a = y WHERE a = x; "
@@ -411,7 +432,7 @@ TEST_CASE("incremental views: random programs under random changes", "[sql][incr
             }
         }
     }
-    CHECK(compared > 5000);
+    CHECK(compared > 400 * (to - from + 1));
 }
 
 TEST_CASE("incremental views: sessions, triggers, partitions, refreshes", "[sql][incremental-views]")

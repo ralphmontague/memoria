@@ -280,8 +280,8 @@ pub schema JsonTableCol : code(0x0003000000000050) {
 }
 // V-a (docs/sql-datalog-views-design.md): a Datalog program, L2's and L3's: its text as
 // written, a query a .table of it in their order (what the program reads is these: a name in
-// the text may be an older one), its output's columns' names and kinds (a byte a column: n
-// number, f float, s symbol). L2's place of the text's first byte in the statement and how
+// the text may be an older one), its output's columns' names and kinds (a letter a
+// column: datalog_letter). L2's place of the text's first byte in the statement and how
 // it is written there (`quote`: 0 as it is, 1 each ' doubled, 2 with escapes).
 pub schema ProgramRange : code(0x000300000000007D) {
     text: &str = 1, alias: Option<&str> = 2, col_aliases: Option<WSeq<WRef<Name>>> = 3,

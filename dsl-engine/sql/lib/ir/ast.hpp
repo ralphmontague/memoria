@@ -90,7 +90,7 @@ struct Program {
     std::string text;
     std::vector<Input> inputs;
     std::vector<std::string> cols;   // the output's
-    std::string kinds;               // a byte a column: n, f, s
+    std::string kinds;               // a letter a column: datalog_letter
     Pos text_at{};
     uint8_t quote{};
 };

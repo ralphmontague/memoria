@@ -362,6 +362,9 @@ std::optional<DatalogError> DatalogState::finish()
         if (name == "symbol") return Kind::symbol;
         if (records_.contains(name) || adts_.contains(name)) return Kind::number;   // a record's reference, an ADT's
         auto it = types_.find(name);
+        if (it == types_.end() && sql_types) {
+            if (const auto k = datalog_domain_kind(name)) return k;
+        }
         if (it == types_.end()) {
             add_error(at, std::format("type '{}' is not declared", name));
             return std::nullopt;
@@ -397,9 +400,35 @@ std::optional<DatalogError> DatalogState::finish()
         if (it == types_.end() || it->second.first.size() != 1 || depth > 64) return {};
         return record_of(it->second.first[0], depth + 1);
     };
+    // SQL's type that a type is or stands for. A union has parts of one.
+    std::function<std::string(const std::string&, int)> domain_of = [&](const std::string& name, int depth) -> std::string {
+        if (!sql_types || records_.contains(name) || adts_.contains(name) || depth > 64) return {};
+        auto it = types_.find(name);
+        if (it == types_.end()) return datalog_domain_kind(name) ? name : std::string();
+        std::optional<std::string> r;
+        for (const auto& part: it->second.first) {
+            std::string d = domain_of(part, depth + 1);
+            if (r && *r != d) {
+                const auto called = [](const std::string& x) { return x.empty() ? std::string("a type of Datalog's own") : x; };
+                add_error(it->second.second, std::format("union type '{}' mixes {} and {}", name, called(*r), called(d)));
+                return {};
+            }
+            r = std::move(d);
+        }
+        return r.value_or("");
+    };
+    for (const auto& [name, def]: types_) {
+        domain_of(name, 0);
+    }
+    const auto no_domain = [&](const Attr& f, Loc at) {
+        if (const std::string d = domain_of(f.type_name, 0); !d.empty()) {
+            add_error(at, std::format("field '{}' of a record is a {}, and a record can have numbers, floats, symbols and records only", f.name, d));
+        }
+    };
     for (auto& [name, def]: records_) {
         auto fields = def.first;
         for (auto& f: fields) {
+            no_domain(f, def.second);
             if (auto k = kind_of(f.type_name, def.second, 0)) f.kind = *k;
             f.record = record_of(f.type_name, 0);
         }
@@ -421,6 +450,7 @@ std::optional<DatalogError> DatalogState::finish()
             fields[0].name = "$tag";
             fields[0].type_name = "number";
             for (auto f: fs) {
+                no_domain(f, def.second);
                 if (auto k = kind_of(f.type_name, def.second, 0)) f.kind = *k;
                 f.record = record_of(f.type_name, 0);
                 fields.push_back(std::move(f));
@@ -435,6 +465,7 @@ std::optional<DatalogError> DatalogState::finish()
                 a.kind = *k;
             }
             a.record = record_of(a.type_name, 0);
+            a.domain = domain_of(a.type_name, 0);
         }
     }
     for (auto& io: ios_) {
@@ -1709,6 +1740,7 @@ std::expected<Program, DatalogError> read_program(std::string_view source, std::
     }
     const auto root = ir::datalog::Program::view(doc.root_object());
     if (!root) return std::unexpected(DatalogError{{}, "the parse is not a program", "XX000", {}});
+    st.sql_types = tables != nullptr;
     Reader(st, tables).program(*root);
     if (auto err = st.finish()) return std::unexpected(std::move(*err));
     return std::move(st.program);
@@ -1734,15 +1766,6 @@ size_t datalog_offset(std::string_view source, Loc loc) noexcept
         at = e + 1;
     }
     return std::min(source.size(), at + (loc.column ? loc.column - 1 : 0));
-}
-
-void set_table_kinds(DatalogView& view, size_t table, std::span<const Kind> kinds)
-{
-    RelDecl& r = view.program.rels[size_t(view.program.find_rel(view.tables[table].rel))];
-    for (size_t i = 0; i < r.attrs.size() && i < kinds.size(); i++) {
-        r.attrs[i].kind = kinds[i];
-        r.attrs[i].type_name = std::string(to_string(kinds[i]));
-    }
 }
 
 DatalogError datalog_error(const Error& analysis)
@@ -1872,7 +1895,7 @@ std::expected<DatalogView, DatalogError> parse_datalog_view(std::string_view sou
             if (!a.record.empty() || a.kind == Kind::unsigned_) {
                 return refused(r.loc, std::format("attribute '{}' of the view's output '{}' is {}, for which SQL has no type", a.name, r.name,
                                                   a.record.empty() ? "unsigned" : "a record"),
-                               "A view's columns are number, float or symbol.", "42P16");
+                               "A view's columns are number, float, symbol, or of an SQL type: boolean, date, time, timestamp, timestamptz, numeric, uuid.", "42P16");
             }
         }
         if (r.attrs.empty()) return refused(r.loc, std::format("the view's output '{}' has no attributes", r.name), {}, "42P16");

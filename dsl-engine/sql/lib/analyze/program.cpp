@@ -31,26 +31,14 @@ using namespace ast;
 
 namespace {
 
-std::optional<std::pair<ee::Kind, SqlType>> kind_of(TypeId t)
+// What a column's value is made for a program.
+SqlType program_type(TypeId t)
 {
-    switch (t) {
-        case TypeId::int2:
-        case TypeId::int4:
-        case TypeId::int8: return std::pair(ee::Kind::number, SqlType{TypeId::int8});
-        case TypeId::float4:
-        case TypeId::float8: return std::pair(ee::Kind::float_, SqlType{TypeId::float8});
-        case TypeId::text:
-        case TypeId::varchar: return std::pair(ee::Kind::symbol, SqlType{TypeId::text});
-        default: return std::nullopt;
-    }
+    if (!datalog_domain(t).empty()) return SqlType{t};
+    const auto k = datalog_kind(t);
+    return SqlType{k == ee::Kind::number ? TypeId::int8 : k == ee::Kind::float_ ? TypeId::float8 : TypeId::text};
 }
 
-}
-
-std::optional<ee::Kind> datalog_kind(TypeId t)
-{
-    const auto k = kind_of(t);
-    return k ? std::optional(k->first) : std::nullopt;
 }
 
 bool is_program(QueryRef q)
@@ -83,7 +71,7 @@ Expected<RExpr> Binder::program(RangeRef t)
     };
     const std::string text = t.program_text();
     std::vector<RExpr> inputs;
-    std::vector<std::vector<ee::Kind>> kinds;
+    std::vector<std::vector<TypeId>> kinds;
     for (const auto& in: t.program_inputs()) {
         from_sub_.push_back(depth_);
         auto bound = query(in.query, nullptr, nullptr);   // it sees no column of a query around the program
@@ -92,16 +80,16 @@ Expected<RExpr> Binder::program(RangeRef t)
         LOGOS_TRY(plan, unknowns_as_text(plan));
         const RangeRef rel = in.query.from()[0];
         std::vector<SExpr> cols;
-        std::vector<ee::Kind> ks;
+        std::vector<TypeId> ks;
         bool same = true;
         for (size_t i = 0; i < in.query.items().size(); i++) {
             ExprRef col = in.query.items()[i].expr();
             if (col.kind() == EK::func) col = col.args()[0];
             const SqlType ty = plan->get_types()[i];
-            const auto k = kind_of(ty.id);
-            if (!k) {
+            if (!datalog_kind(ty.id)) {
                 return refused("0A000", std::format("column \"{}\" of \"{}\" is {}, which a Datalog program cannot read yet", col.text(), rel.name(), tname(ty)),
-                               "It reads integers, real, double precision, text and varchar: make a view that casts the column to one of them, and name the view.",
+                               "It reads integers, real, double precision, numeric, text, varchar, boolean, uuid, dates, times and timestamps: make a view that casts "
+                               "the column to one of them, and name the view.",
                                col.pos());
             }
             if (i < in.words.size() && in.words[i] == '-' && !never_null(rel, col.text())) {
@@ -109,10 +97,12 @@ Expected<RExpr> Binder::program(RangeRef t)
                                std::format("Say what a NULL means: \"{0} or <constant>\" puts the constant in its place, \"{0} not null\" leaves such rows out.", col.text()),
                                col.pos());
             }
-            LOGOS_TRY(auto x, coerce(colref(int(i), ty), k->second));
-            same = same && ty.id == k->second.id;
+            const SqlType to = program_type(ty.id);
+            LOGOS_TRY(auto x, coerce(colref(int(i), ty), to));
+            if (to.id == TypeId::numeric) x = call(Fn::trim_scale, to, {std::move(x)});      // 1.0 and 1.00 are one value
+            same = same && ty.id == to.id && to.id != TypeId::numeric;
             cols.push_back(std::move(x));
-            ks.push_back(k->first);
+            ks.push_back(to.id);
         }
         if (!same) plan = make::project(std::move(plan), std::move(cols), plan->get_names());
         inputs.push_back(std::move(plan));
@@ -122,8 +112,8 @@ Expected<RExpr> Binder::program(RangeRef t)
         // Its rules: what is wrong is said here, with its place, not when it runs.
         auto v = parse_datalog_view(text);
         if (v) {
-            for (size_t i = 0; i < kinds.size() && i < v->tables.size(); i++) set_table_kinds(*v, i, kinds[i]);
-            if (auto a = ee::analyse(std::move(v->program)); !a) v = std::unexpected(datalog_error(a.error()));
+            if (auto wrong = set_table_types(*v, kinds)) v = std::unexpected(std::move(*wrong));
+            else if (auto a = ee::analyse(std::move(v->program)); !a) v = std::unexpected(datalog_error(a.error()));
         }
         if (!v) {
             const DatalogError& e = v.error();
@@ -133,7 +123,7 @@ Expected<RExpr> Binder::program(RangeRef t)
     }
     std::vector<SqlType> types;
     for (const char k: std::string_view(t.program_kinds())) {
-        types.push_back(SqlType{k == 'n' ? TypeId::int8 : k == 'f' ? TypeId::float8 : TypeId::text});
+        types.push_back(SqlType{datalog_type(k)});
     }
     return make::program(text, inputs, std::move(types), t.program_cols().strings());
 }

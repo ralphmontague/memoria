@@ -269,7 +269,8 @@ removed at the next open.
 .decl reach(a: number, b: number) .output reach reach(a, b) :- roads(a, b). reach(a, c) :- reach(a, b), roads(b, c). $$`.
 `.table` names the SQL table and the columns that the program reads, `.output` the relation that is the view. It is for what
 `WITH RECURSIVE` says badly: recursion through several relations, or many rules. `DATALOG $$..$$` is also a query by itself.
-Datalog has no NULL, so a column that may be NULL needs a word: `amount or 0`, `amount not null`. The whole
+Datalog has no NULL, so a column that may be NULL needs a word: `amount or 0`, `amount not null`. Dates, times, booleans,
+`numeric` and `uuid` have SQL's names there, and their constants double quotes: `d >= "2026-01-31"`. The whole
 program runs each time the view is read, with its relations in memory whatever `work_mem` says, and a condition on the view
 is not passed into it; `CREATE MATERIALIZED VIEW .. AS DATALOG` keeps the rows, to be refreshed.
 `CREATE MATERIALIZED VIEW .. WITH (incremental = true) AS DATALOG` keeps them up to date by itself: at the end of each

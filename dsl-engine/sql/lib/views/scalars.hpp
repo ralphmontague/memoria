@@ -70,6 +70,9 @@ public:
     // Its first argument, or if this bit of the second is set the word; equal keys, equal words.
     size_t instead(uint8_t bit, const std::string& key, std::function<Word()> word);
 
+    // A numeric's cell as a Datalog program has it: 1.0 and 1.00 have one. A NULL's, by this bit of the second argument, as it is.
+    size_t trimmed(std::optional<uint8_t> null);
+
     // The view is gone.
     void forget(uint64_t view);
 
