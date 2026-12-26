@@ -85,6 +85,14 @@ struct Options {
 class Circuit {
 public:
     explicit Circuit(std::vector<Relation> relations, const Options& options = {});
+
+    // Many circuits of the same rules (docs/datalog-memory-design.md, 4). One that has made no step, and whose facts are of relations that no
+    // rule fills, is frozen: it does not change any more, and makes no step. CONFLICT for another; after any other error it is of no use.
+    Expected<void> freeze();
+    // One with the relations, the rules and the facts of `base`, which is frozen and outlives it: it does what one that was given all
+    // that would do, from its first step on, and takes the room of what is its own. Rules of the base's may be taken away.
+    // Those that stand on one base may be in threads of their own. Limits, a history, a holder, a poll are not the base's.
+    static Circuit on(const Circuit& base);
     Circuit(Circuit&&) noexcept;
     Circuit& operator=(Circuit&&) noexcept;
     ~Circuit() noexcept;
@@ -259,6 +267,7 @@ public:
 
 private:
     struct Impl;
+    explicit Circuit(std::unique_ptr<Impl> impl) noexcept;
     std::unique_ptr<Impl> impl_;
 };
 

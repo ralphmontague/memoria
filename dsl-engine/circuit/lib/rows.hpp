@@ -227,9 +227,7 @@ public:
             LOGOS_TRY_VOID(describe(n, flow::describe_join(left.columns(), right.columns(), key, out)));
         }
         LOGOS_TRY_VOID(push(*n, 0, left));
-        for (const auto& run: right.runs()) {
-            LOGOS_TRY_VOID(n->push(1, run.rows));
-        }
+        LOGOS_TRY_VOID(push(*n, 1, right));
         return drive(*n);
     }
 
@@ -243,10 +241,8 @@ public:
         }
         Rows out(columns);
         for (const auto& f: change.frames()) {
-            LOGOS_TRY_VOID(n->push(0, f.view()));
-            for (const auto& run: counts.runs()) {
-                LOGOS_TRY_VOID(n->push(1, run.rows));
-            }
+            LOGOS_TRY_VOID(clean(*n, n->push(0, f.view())));
+            LOGOS_TRY_VOID(push(*n, 1, counts));
             LOGOS_TRY(auto r, drive(*n));
             out.take(std::move(r));
         }
@@ -260,9 +256,7 @@ public:
             LOGOS_TRY_VOID(describe(n, flow::describe_extreme(rows.columns(), key, last)));
         }
         LOGOS_TRY_VOID(push(*n, 0, groups));
-        for (const auto& run: rows.runs()) {
-            LOGOS_TRY_VOID(n->push(1, run.rows));
-        }
+        LOGOS_TRY_VOID(push(*n, 1, rows));
         return drive(*n);
     }
 
@@ -291,10 +285,25 @@ public:
 private:
     Common& common() noexcept { return lent ? *lent : own; }
 
+    // After an error nothing is left in the node: another may have it next.
+    static Expected<void> clean(flow::Node& n, Expected<void> st)
+    {
+        if (!st) [[unlikely]] {
+            n.reset();
+        }
+        return st;
+    }
     static Expected<void> push(flow::Node& n, size_t port, const Rows& in)
     {
         for (const auto& f: in.frames()) {
-            LOGOS_TRY_VOID(n.push(port, f.view()));
+            LOGOS_TRY_VOID(clean(n, n.push(port, f.view())));
+        }
+        return {};
+    }
+    static Expected<void> push(flow::Node& n, size_t port, const flow::Arrangement& in)
+    {
+        for (const auto& run: in.runs()) {
+            LOGOS_TRY_VOID(clean(n, n.push(port, run.rows)));
         }
         return {};
     }
@@ -302,11 +311,16 @@ private:
     Expected<Rows> drive(flow::Node& n)
     {
         for (size_t p = 0; p < n.ports(); p++) {
-            LOGOS_TRY_VOID(n.finish(p));
+            LOGOS_TRY_VOID(clean(n, n.finish(p)));
         }
         Rows out(n.columns_out());
         for (bool more = true; more;) {
-            LOGOS_TRY(auto f, flow::take_frame(n.columns_out()));
+            auto frame = flow::take_frame(n.columns_out());
+            if (!frame) [[unlikely]] {
+                n.reset();
+                return std::unexpected(std::move(frame.error()));
+            }
+            flow::Batch f = std::move(*frame);
             auto r = n.pull(f.frame());
             const size_t got = r ? f.rows() : 0;
             if (got) {

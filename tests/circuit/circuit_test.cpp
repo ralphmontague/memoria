@@ -35,6 +35,7 @@
 #include <functional>
 #include <random>
 #include <set>
+#include <thread>
 
 using namespace memoria;
 using circuit::Circuit;
@@ -59,6 +60,12 @@ void must(Expected<void> v)
 }
 
 using Lines = std::set<std::string>;
+
+std::string told(const circuit::TableSizes& s)
+{
+    return std::format("{} patterns, {} edges, {} kids, {} tokens, {} waiting, {} facts, {} groups", s.patterns, s.edges, s.kids, s.tokens, s.waiting,
+                       s.facts, s.groups);
+}
 
 // A program's text by parts: its rules and facts come and go.
 struct Source {
@@ -86,6 +93,10 @@ public:
     explicit Subject(const std::string& decls, size_t many = 64): Subject(decls, circuit::Options{.many = many}) {}
     Subject(const std::string& decls, const circuit::Options& options):
         decls_(decls), program_(analysed(decls).program), circuit_(relations(), options)
+    {}
+    // One that stands on another (docs/datalog-memory-design.md, 4), which is frozen.
+    explicit Subject(const std::unique_ptr<Subject>& base):
+        decls_(base->decls_), program_(analysed(decls_).program), circuit_(Circuit::on(base->circuit_)), texts_(base->texts_), numbers_(base->numbers_)
     {}
 
     void rule(const std::string& text, int weight) { must(try_rule(text, weight)); }
@@ -414,6 +425,34 @@ std::string some_recursive_rule(Random& r)
         bound.insert("c");
     }
     return atom(RELS[head], value) + " :- " + body + ".";
+}
+
+// A circuit for others to stand on: some rules, each once, and facts of relations without any, some of both taken back.
+// They are in `source` too, and in `times`.
+template <typename Make>
+std::unique_ptr<Subject> some_base(Random& r, Source& source, std::map<std::string, int>& times, size_t many, const Make& make)
+{
+    auto b = std::make_unique<Subject>(DECLS, many);
+    for (size_t i = r.below(10); i > 0; i--) {
+        const std::string t = make(r);
+        if (source.rules.contains(t) || !ee::analyse(must(sql::parse_datalog(DECLS + t))) || !b->try_rule(t, 1)) {
+            continue;
+        }
+        if (r.one_in(5)) {
+            b->rule(t, -1);
+            continue;
+        }
+        source.rules.insert(t);
+        times[t] = 1;
+    }
+    for (size_t i = r.below(20); i > 0; i--) {
+        const auto f = some_fact(r);
+        const bool there = source.facts.contains(f);
+        there ? void(source.facts.erase(f)) : void(source.facts.insert(f));
+        b->fact(f, there ? -1 : 1);
+    }
+    must((*b)->freeze());
+    return b;
 }
 
 // Whether a rule of a recursion forgets a column of one of its members, as in `d(x) :- d(x, _)`: then the number of partial
@@ -768,7 +807,10 @@ TEST_CASE("random programs and steps: each relation, each change, each table (C1
         Source source{DECLS, {}, {}};
         // So that small tables take the ways of large ones too.
         const size_t many = std::array<size_t, 3>{64, 0, 2}[seed % 3];
-        Subject c(DECLS, many);
+        // On another whose rules and facts are as if its own (docs/datalog-memory-design.md, T1).
+        std::map<std::string, int> once_each;
+        const auto base = seed / 2 % 2 ? some_base(r, source, once_each, many, [](Random& r) { return some_rule(r); }) : nullptr;
+        Subject c = base ? Subject(base) : Subject(DECLS, many);
         if (seed % 2) {
             c.refuse(seed);
         }
@@ -853,7 +895,7 @@ TEST_CASE("random programs and steps: each relation, each change, each table (C1
                 fresh.fact(f, 1);
             }
             fresh.step();
-            REQUIRE(c->sizes() == fresh->sizes());
+            REQUIRE(told(c->sizes()) == told(fresh->sizes()));
         }
         // Everything taken back leaves nothing (C2).
         for (const auto& t: source.rules) {
@@ -976,12 +1018,13 @@ TEST_CASE("random programs with recursions: groups that come, grow and part (R1)
         Random r{std::mt19937_64(seed)};
         Source source{DECLS, {}, {}};
         const size_t many = std::array<size_t, 3>{64, 0, 2}[seed % 3];
-        Subject c(DECLS, many);
+        std::map<std::string, int> times;       // a rule may be there more than once
+        const auto base = seed / 2 % 2 ? some_base(r, source, times, many, some_recursive_rule) : nullptr;
+        Subject c = base ? Subject(base) : Subject(DECLS, many);
         if (seed % 2) {
             c.refuse(seed);
         }
         std::vector<Lines> before(RELS.size());
-        std::map<std::string, int> times;       // a rule may be there more than once
         for (int step = 0; step < 8; step++) {
             std::string log;
             for (size_t i = r.below(step ? 4 : 8); i > 0; i--) {
@@ -1057,7 +1100,7 @@ TEST_CASE("random programs with recursions: groups that come, grow and part (R1)
             else {
                 exact++;
             }
-            REQUIRE(now == anew);
+            REQUIRE(told(now) == told(anew));
         }
         for (const auto& t: source.rules) {
             for (; times[t] > 0; times[t]--) {
@@ -1073,6 +1116,277 @@ TEST_CASE("random programs with recursions: groups that come, grow and part (R1)
     CHECK(exact > 1000);
     CHECK(recursive > 300);
     CHECK(refused > 30);
+}
+
+// Some on one, each with a history of its own, and beside each one that stands alone and is given all of it: they are the same in what
+// is there, what changed, how much is kept, and going back; and the one below stays as it was (docs/datalog-memory-design.md, T1).
+TEST_CASE("circuits that stand on one are as those that stand alone (T1)", "[circuit][typed]")
+{
+    size_t backs = 0, drops = 0, taken = 0, refused = 0, before_first = 0;
+    for (const uint64_t seed: seeds(150)) {
+        INFO("seed " << seed);
+        Random r{std::mt19937_64(seed)};
+        const size_t many = std::array<size_t, 3>{64, 0, 2}[seed % 3];
+        Source shared{DECLS, {}, {}};
+        std::map<std::string, int> times;
+        const auto make = [&](Random& r) { return r.one_in(2) ? some_rule(r) : some_recursive_rule(r); };
+        const auto base = some_base(r, shared, times, many, make);
+        const auto sizes = (*base)->sizes();
+        struct Pair {
+            Source source;
+            Subject on, alone;
+            bool stepped{};
+        };
+        std::vector<Pair> pairs;
+        for (int i = 0; i < 3; i++) {
+            pairs.push_back({shared, Subject(base), Subject(DECLS, many)});
+            Pair& p = pairs.back();
+            for (const auto& t: shared.rules) {
+                p.alone.rule(t, 1);
+            }
+            for (const auto& f: shared.facts) {
+                p.alone.fact(f, 1);
+            }
+            for (auto* s: {&p.on, &p.alone}) {
+                (*s)->set_history(true);
+            }
+        }
+        const auto same = [&](Pair& p) {
+            INFO("program:\n" << p.source.text());
+            for (size_t rel = 0; rel < RELS.size(); rel++) {
+                INFO(RELS[rel].first);
+                REQUIRE(p.on.rows(rel) == p.alone.rows(rel));
+                std::array<Lines, 2> changes, since;
+                const auto told = [&](Lines& to, Subject& s) {
+                    return [&, rel](auto row, int64_t w) { REQUIRE(to.insert(std::format("{:+} {}", w, s.line(rel, row))).second); };
+                };
+                p.on->changes(rel, told(changes[0], p.on));
+                p.alone->changes(rel, told(changes[1], p.alone));
+                REQUIRE(changes[0] == changes[1]);
+                const auto came = [&](Lines& to, Subject& s) {
+                    return [&, rel](size_t of, auto row, int64_t w) { of == rel ? void(to.insert(std::format("{:+} {}", w, s.line(rel, row)))) : void(); };
+                };
+                for (const size_t steps: {size_t{1}, size_t{3}, p.on->history()}) {
+                    p.on->since(steps, came(since[0], p.on));
+                    p.alone->since(steps, came(since[1], p.alone));
+                    REQUIRE(since[0] == since[1]);
+                }
+            }
+            if (!p.stepped) {
+                return;                 // what waits is counted otherwise
+            }
+            auto a = p.on->sizes(), b = p.alone->sizes();
+            const auto an = ee::analyse(must(sql::parse_datalog(p.source.text())));
+            if (!an || forgets(*an)) {
+                a.tokens = b.tokens = a.waiting = b.waiting = 0;
+            }
+            REQUIRE(told(a) == told(b));
+        };
+        const auto change = [&](Pair& p, std::string& log, bool rules = true) {
+            for (size_t i = rules ? r.below(3) : 0; i > 0; i--) {
+                if (!p.source.rules.empty() && r.one_in(2)) {
+                    const auto it = std::next(p.source.rules.begin(), ptrdiff_t(r.below(p.source.rules.size())));
+                    log += "-1 " + *it + "\n";
+                    p.on.rule(*it, -1);
+                    p.alone.rule(*it, -1);
+                    p.source.rules.erase(it);
+                    taken++;
+                    continue;
+                }
+                const auto t = make(r);
+                if (!ee::analyse(must(sql::parse_datalog(DECLS + t)))) {
+                    continue;
+                }
+                const bool may = bool(p.alone.try_rule(t, 1));
+                INFO(t);
+                REQUIRE(bool(p.on.try_rule(t, 1)) == may);
+                refused += !may;
+                if (may) {
+                    log += "+1 " + t + "\n";
+                    p.source.rules.insert(t);
+                }
+            }
+            for (size_t i = r.below(5); i > 0; i--) {
+                const auto f = some_fact(r);
+                const bool there = p.source.facts.contains(f);
+                there ? void(p.source.facts.erase(f)) : void(p.source.facts.insert(f));
+                log += (there ? "-1 " : "+1 ") + f + "\n";
+                p.on.fact(f, there ? -1 : 1);
+                p.alone.fact(f, there ? -1 : 1);
+            }
+        };
+        std::string log;
+        for (int step = 0; step < 18; step++) {
+            const size_t at = r.below(pairs.size());
+            Pair& p = pairs[at];
+            log += std::format("circuit {}\n", at);
+            if (p.on->history() && r.one_in(4)) {
+                // What was given since the step waits on, as it does in the other.
+                log += "back\n";
+                INFO(log);
+                must(p.on->back());
+                must(p.alone->back());
+                backs++;
+                before_first += p.on->history() == 0;
+                p.stepped = p.on->history() > 0;
+                p.stepped ? same(p) : void();
+                continue;
+            }
+            if (r.one_in(5)) {
+                // What is supposed never was: facts, for rules are not of it.
+                must(p.on->suppose());
+                must(p.alone->suppose());
+                const Source was = p.source;
+                log += "suppose\n";
+                change(p, log, false);
+                INFO(log);
+                p.on.step();
+                p.alone.step();
+                const bool stepped = std::exchange(p.stepped, true);
+                same(p);
+                p.stepped = stepped;
+                must(p.on->drop());
+                must(p.alone->drop());
+                p.source = was;
+                log += "drop\n";
+                same(p);
+                drops++;
+                continue;
+            }
+            change(p, log);
+            INFO(log);
+            p.on.step();
+            p.alone.step();
+            p.stepped = true;
+            same(p);
+        }
+        REQUIRE((*base)->sizes() == sizes);
+    }
+    CHECK(backs > 100);
+    CHECK(drops > 100);
+    CHECK(taken > 300);
+    CHECK(refused > 10);
+    CHECK(before_first > 20);
+}
+
+// In threads of their own, more circuits than threads: each says what it says when it is alone in the process.
+TEST_CASE("circuits that stand on one do not meet in their threads (T2)", "[circuit][typed][threads]")
+{
+    constexpr size_t THREADS = 8, EACH = 6, STEPS = 6;
+    for (const uint64_t seed: seeds(4)) {
+        INFO("seed " << seed);
+        Random r{std::mt19937_64(seed)};
+        Source shared{DECLS, {}, {}};
+        std::map<std::string, int> times;
+        const auto make = [&](Random& r) { return r.one_in(2) ? some_rule(r) : some_recursive_rule(r); };
+        const auto base = some_base(r, shared, times, 2, make);
+        // No macro of the test's runs in the threads.
+        const auto life = [&](uint64_t of, const std::unique_ptr<Subject>& below) {
+            Random r{std::mt19937_64(of)};
+            Subject c = below ? Subject(below) : Subject(DECLS, 2);
+            if (!below) {
+                for (const auto& t: shared.rules) {
+                    c.rule(t, 1);
+                }
+                for (const auto& f: shared.facts) {
+                    c.fact(f, 1);
+                }
+            }
+            std::vector<std::string> rules(shared.rules.begin(), shared.rules.end());
+            std::set<std::string> facts = shared.facts, said;
+            for (size_t step = 0; step < STEPS; step++) {
+                for (size_t i = r.below(3); i > 0; i--) {
+                    if (!rules.empty() && r.one_in(2)) {
+                        const auto it = rules.begin() + ptrdiff_t(r.below(rules.size()));
+                        c.rule(*it, -1);
+                        rules.erase(it);
+                    }
+                    else if (const auto t = make(r); ee::analyse(must(sql::parse_datalog(DECLS + t))) && c.try_rule(t, 1)) {
+                        rules.push_back(t);
+                    }
+                }
+                for (size_t i = r.below(8); i > 0; i--) {
+                    const auto f = some_fact(r);
+                    const bool there = facts.contains(f);
+                    there ? void(facts.erase(f)) : void(facts.insert(f));
+                    c.fact(f, there ? -1 : 1);
+                }
+                must(c->step());
+                for (size_t rel = 0; rel < RELS.size(); rel++) {
+                    c->rows(rel, [&](auto row) { said.insert(std::format("{} {} {}", step, rel, c.line(rel, row))); });
+                    c->changes(rel, [&](auto row, int64_t w) { said.insert(std::format("{} {} {:+} {}", step, rel, w, c.line(rel, row))); });
+                }
+            }
+            return said;
+        };
+        std::vector<Lines> want, got(THREADS * EACH);
+        for (size_t i = 0; i < THREADS * EACH; i++) {
+            want.push_back(life(seed * 1000 + i, nullptr));
+        }
+        std::vector<std::thread> threads;
+        for (size_t t = 0; t < THREADS; t++) {
+            threads.emplace_back([&, t] {
+                for (size_t i = 0; i < EACH; i++) {
+                    got[t * EACH + i] = life(seed * 1000 + t * EACH + i, base);
+                }
+            });
+        }
+        for (auto& t: threads) {
+            t.join();
+        }
+        for (size_t i = 0; i < want.size(); i++) {
+            INFO("circuit " << i);
+            REQUIRE(got[i] == want[i]);
+        }
+    }
+}
+
+TEST_CASE("a circuit that others stand on: what is refused", "[circuit][typed]")
+{
+    const std::string rule = "d1(x, y) :- e(x, y), u(x).";
+    {
+        auto base = std::make_unique<Subject>(DECLS);
+        base->rule(rule, 1);
+        base->fact("e(1, 2).", 1);
+        must((*base)->freeze());
+        CHECK(error_code((*base)->step().error()) == ErrorCode::CONFLICT);
+        CHECK(error_code(base->try_rule("d1(x, y) :- e(x, y).", 1).error()) == ErrorCode::CONFLICT);
+        const Word row[] = {flow::word_of_int(1)};
+        CHECK(std::string((*base)->change(2, row, 1).error().message()) == "others may stand on the circuit: it does not change any more");
+        CHECK(error_code((*base)->freeze().error()) == ErrorCode::CONFLICT);
+        // One on it cannot be stood on, and says before its first step that nothing is there.
+        Subject on(base);
+        CHECK(on.rows(0).empty());
+        CHECK(error_code(on->freeze().error()) == ErrorCode::CONFLICT);
+        const Word e[] = {flow::word_of_int(1), flow::word_of_int(2)};
+        CHECK_FALSE(on->contains(0, e));
+        CHECK(must(on->something_waits()));
+        CHECK(error_code(on->why(0, e).error()) == ErrorCode::CONFLICT);
+        on.fact("u(1).", 1);
+        on.step();
+        CHECK(on.rows(4) == Lines{"1\t2"});
+        CHECK(on->contains(0, e));
+        CHECK(must(on->why(4, e)).nodes.size() == 3);
+    }
+    {
+        Subject c(DECLS);
+        c.step();
+        CHECK(error_code(c->freeze().error()) == ErrorCode::CONFLICT);
+    }
+    {
+        Subject c(DECLS);
+        c.rule(rule, 1);
+        c.fact("d1(1, 2).", 1);
+        CHECK(std::string(c->freeze().error().message()) ==
+              "facts were given to d1, which rules fill: they are for the circuits that stand on this one");
+        c.fact("d1(1, 2).", -1);
+        must(c->freeze());
+    }
+    {
+        auto none = std::make_unique<Subject>(DECLS);
+        must((*none)->freeze());
+        CHECK_FALSE(must(Subject(none)->something_waits()));
+    }
 }
 
 // What is kept of a circuit: the numbers, copies of the tables, what was added to them since, the symbols.
@@ -1637,7 +1951,10 @@ TEST_CASE("why a row is there, and why another is not: random programs with recu
         INFO("seed " << seed);
         Random r{std::mt19937_64(seed)};
         Source source{DECLS, {}, {}};
-        Subject c(DECLS, std::array<size_t, 3>{64, 0, 2}[seed % 3]);
+        const size_t many = std::array<size_t, 3>{64, 0, 2}[seed % 3];
+        std::map<std::string, int> once;
+        const auto base = seed / 2 % 2 ? some_base(r, source, once, many, some_recursive_rule) : nullptr;
+        Subject c = base ? Subject(base) : Subject(DECLS, many);
         if (seed % 2) {
             c.refuse(seed);
         }

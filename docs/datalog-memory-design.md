@@ -143,6 +143,7 @@ type this was done when it was frozen, or each machine would do it.
 - **Facts of the type.** Now there are those of `sys_rule` alone, the rules' texts, if some rule reads it: rows of the type, not of each machine. An edge from
   the root that reads such a relation is one of `first` too. Till a machine's first step the relation is empty, and with it all its rows come: so it says
   what a machine that stands alone does. Facts with versions, of the type's own data, will come in here.
+- **A type takes facts of the relations that no rule of its fills**, and refuses those of the others: such a row would have to be derived from, and that is a step.
 - **The edges by their constants** (`net_by_consts`) are made for all patterns when the type is frozen, not when they are first wanted, or a machine would make a copy
   by all the rules. An index of facts in another order is still a machine's own decision: it is of its rows.
 
@@ -182,7 +183,7 @@ An image of a machine of a type ([datalog-state-design.md](datalog-state-design.
 |---|---|
 | S2a, built | `memoria/ee/over.hpp`; an `Arrangement`, `Symbols` and `Records` that stand on others; T4 |
 | S2b, built | `Circuit`: what a relation is and what it has, nodes in crews; nothing else changes. Probes before and after |
-| S2c | `Circuit` on a circuit: `freeze`, the first step; T1 for circuits |
+| S2c, built | `Circuit` on a circuit: `freeze`, the first step; T1 for circuits |
 | S2d | `Program`, `Machine`, `MachineType`; T1 to T3, `machine_memory_bench typed` |
 | S2e | the image, `mdatalog --type`; T1 for an open |
 
