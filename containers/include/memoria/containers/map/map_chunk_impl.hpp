@@ -207,6 +207,17 @@ public:
         }
     }
 
+    // finish_ride() at an entry the caller has read already.
+    void finish_ride_at(size_t pos, size_t size, const KeyView& key, const ValueView& value)
+    {
+        Base::iter_set_leaf_position(pos, Stream);
+        size_ = size;
+        before_start_ = false;
+        key_view_ = key;
+        value_view_ = value;
+        stamp_views();
+    }
+
     void describe(ChunkDumpMode mode, std::ostream& out) const override
     {
         println(out, "Position: {}, size: {}, before_start: {}, id::{}", leaf_pos(), size_, before_start_, Base::path().leaf()->id());

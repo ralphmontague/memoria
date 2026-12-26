@@ -427,6 +427,70 @@ between consistency points, and a reopened image has no young entries).
   | none | 244,396 → 213,774 (-12.5%) | 55,800 → 64,000 |
   | every commit | 266,449 → 244,501 (-8.2%) | 36,100 → 39,300 |
 
+## The writer's hot path (2026-12-23)
+
+Status: built; the test suite was run on it on 2026-12-24 (raw partitions and ASan were not).
+
+A transaction that changes one number in a map: the descent, the copy of the path, the seals, the
+queue, the superblock, the history.
+
+- **The nodes in place.** `resident_block()` of a CowLite store gives a block the cache holds, has
+  loaded and has checked, with no handle. `with_value()` and `upsert_key()` of a map of numbers
+  find the leaf by it (docs/packed-performance.md 5.26).
+- **`IStoreBase::replace_block(ref, ctr)`** copies the child a reference names and gives the copy
+  the child's place. Pre: `replaces_blocks()`; the caller's parent node is this snapshot's own and
+  has the only reference of the child. Post: the child is in the eviction queue, the copy has one
+  reference, and the caller writes its ID into the parent. An empty result: the child is this
+  snapshot's own already. Only QUEUE stores have it: with counters a block may have two parents.
+- **The seals.** M1 takes a node from the cache without a handle, and the node itself looks for
+  the references with no hash (`for_each_unsealed_child_ref()`), one or two of a hundred.
+- **The cache.** The blocks by position are in a flat table (`PositionMap`), and an entry that
+  leaves the cache keeps its buffer for the next block of its size: up to 32 of a size, 4 MiB in
+  all, over the cache's bound.
+- **A new block's references** were stored with a full barrier, twice a copy. The processor
+  waited there until the 4K just written had left the store buffer. Now it is a release.
+- **The eviction queue's tail** is read from the first group that may go
+  (`first_candidate()`). Without consistency points it has a group for every commit since the last.
+- **The history.** The descriptors' counts are plain: a store belongs to the fibers of one thread,
+  as its mutexes do. Only the release that queues a descriptor or deletes it takes the history
+  mutex. A snapshot's children are an array in place, and a QUEUE commit makes no list of history
+  updates.
+- **The header slot's copy** of the superblock is sealed and written as it is, not copied again.
+- **The writer's memory.** The writer is a new object in every transaction, and its buffers, block
+  handles and container pool are the writer's before (docs/writer-block-state.md, "The buffers and
+  the pools").
+
+Costs: `counters_bench` in `build/release`, one of 1M counters incremented a transaction, one
+core of a Ryzen AI 9 HX PRO 370, tmpfs, per-CPU heaps. Commits a second are the median of four
+runs of 200,000, the variants in turn. Instructions and cycles are of a transaction. "Before" is
+b58b5e5ce.
+
+| | commits/s | user instructions | user cycles | kernel cycles |
+|---|---|---|---|---|
+| durable, before | 113,500 | 53,421 | 25,455 | 13,071 |
+| durable | 148,800 | 37,994 | 16,648 | 13,088 |
+| durable, LMDB | 272,800 | 7,440 | 6,065 | 10,694 |
+| no sync, before | 203,300 | 49,182 | 21,845 | 392 |
+| no sync | 353,600 | 28,821 | 11,906 | 292 |
+| no sync, LMDB | 286,200 | 7,399 | 5,989 | 10,182 |
+
+The writer's memory was done after this table and measured apart, the two builds in turn: no sync,
+398,500 to 444,600 commits/s (the median of three runs of 400,000); 28,890 to 26,300 user
+instructions, 19 to 8 allocations and 32 to 25 atomic operations a transaction (the last two before
+the writer was made with `MakeShared`, which takes a few more atomics off). Durable, 156,000 to
+162,000 (the mean of two).
+
+With K increments in a transaction (`batch=K`; no sync, before the change of the writer's memory)
+an increment takes 2.36 us at K = 1, 1.10 at 10, 1.02 at 100, and 0.20 when all 5M are in one
+transaction and the leaves are copied already.
+
+The kernel's part of a durable commit is five writes of 4K and two barriers, where LMDB has four
+writes, one of 120 bytes and one barrier. The fifth write is the snapshot's own superblock.
+`MEMORIA_DEVICE_FUA=native` joins the header's write and its barrier (O5): no difference beyond
+the noise on tmpfs. On a thread with an io_uring the same commit is a chain
+(docs/io-stack-design.md, Q5). LMDB writes its pages to the file without a sync too, and Memoria keeps them
+in its cache until a consistency point.
+
 ## Open
 
 - O1. A write-ahead log for durable commits cheaper than a consistency point (D4 at the cost

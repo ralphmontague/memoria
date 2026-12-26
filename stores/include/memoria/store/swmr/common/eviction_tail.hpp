@@ -166,12 +166,40 @@ public:
         }
     }
 
-    // Removes the groups fn(group) is true for: the released, the spilled.
-    template <typename Fn>
-    void remove_if(Fn&& fn)
+    // Whether a group here is young: a word that looks as its marker (the
+    // first one is, see first_candidate()).
+    bool has_young() const noexcept
     {
-        size_t to = 0;
-        for (size_t pos = 0; pos < size_;)
+        return std::any_of(words_, words_ + size_, [](uint64_t word) {
+            return (word & MARKER_MASK) == YOUNG;
+        });
+    }
+
+    // The first group that is young, or old and of a commit up to
+    // `old_through`; words() for none. Every commit asks, and a tail has a
+    // group or two for each commit since the last consistency point: the
+    // words are looked at, not the groups. The first one found is a marker:
+    // a block is none, and an `after`, which may look as one, follows a
+    // young group's.
+    size_t first_candidate(uint64_t old_through) const noexcept
+    {
+        const uint64_t old_end = marker(old_through, OLD);
+        for (size_t c = 0; c < size_; c++) {
+            const uint64_t kind = words_[c] & MARKER_MASK;
+            if (kind == YOUNG || (kind == OLD && words_[c] <= old_end)) {
+                return c;
+            }
+        }
+        return size_;
+    }
+
+    // Removes the groups fn(group) is true for: the released, the spilled.
+    // `from`: a group's position, the ones before it stay.
+    template <typename Fn>
+    void remove_if(Fn&& fn, size_t from = 0)
+    {
+        size_t to = from;
+        for (size_t pos = from; pos < size_;)
         {
             Group group;
             const size_t next = read_group(pos, group);
@@ -179,13 +207,17 @@ public:
                 blocks_ -= group.blocks.size();
             }
             else {
-                std::copy(words_ + pos, words_ + next, words_ + to);
+                if (to != pos) {
+                    std::copy(words_ + pos, words_ + next, words_ + to);
+                }
                 to += next - pos;
             }
             pos = next;
         }
-        std::fill(words_ + to, words_ + size_, 0);
-        size_ = to;
+        if (to != size_) {
+            std::fill(words_ + to, words_ + size_, 0);
+            size_ = to;
+        }
     }
 
     // Loaded data (L5): what is wrong with it, empty if nothing. The other

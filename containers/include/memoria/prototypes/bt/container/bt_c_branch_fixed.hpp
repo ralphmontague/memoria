@@ -122,7 +122,7 @@ Expected<void> bt::BranchFixedPart<Ctx>::ctr_update_branch_nodes(this MyType& se
 
         LOGOS_TRY(auto parent, self.ctr_get_node_parent_for_update(path, level));
 
-        auto parent_idx = self.ctr_get_child_idx(parent.as_immutable(), tmp->id());
+        auto parent_idx = self.ctr_get_child_idx_in_path(path, level);
 
         tmp = parent.as_immutable();
 

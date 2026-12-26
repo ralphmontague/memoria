@@ -182,6 +182,21 @@ public:
         return {block_id.value().value(), SharedBlockConstPtr{shared}};
     }
 
+    // CowLite: the ID says where the block is.
+    BlockType* resident_block(const BlockID& block_id) noexcept override
+    {
+        if (MMA_UNLIKELY(!this->reads_resident())) {
+            return nullptr;
+        }
+        const auto found = block_store_->resident_bytes(
+            block_id.value().value() * BASIC_BLOCK_SIZE, BASIC_BLOCK_SIZE << block_id.value().metadata());
+        BlockType* block = ptr_cast<BlockType>(found.bytes);
+        if (MMA_UNLIKELY(!block || block->id() != block_id)) {
+            return nullptr;
+        }
+        return block;
+    }
+
     AllocationMetadataT resolve_block_allocation(const BlockID& block_id)
     {
         int32_t level = block_id.value().metadata();

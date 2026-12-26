@@ -267,8 +267,11 @@ public:
         return references_.load(std::memory_order_acquire);
     }
 
+    // Of a block its maker alone has yet, or one being loaded: who gets it
+    // later gets it by a release. Not a full barrier, which waited for the
+    // block's copy (4K just written) to leave the store buffer.
     void set_references(int64_t value) {
-        references_.store(value);
+        references_.store(value, std::memory_order_release);
     }
 
     void ref_block(int64_t amount = 1) const noexcept {

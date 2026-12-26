@@ -18,6 +18,8 @@
 #include <memoria/profiles/common/child_ref.hpp>
 #include <memoria/store/swmr/common/allocation_pool.hpp>
 #include <memoria/store/swmr/common/per_block.hpp>
+#include <memoria/store/swmr/common/handle_pool.hpp>
+#include <memoria/core/tools/arena_buffer.hpp>
 
 #include <atomic>
 #include <cstdint>
@@ -29,9 +31,14 @@ namespace memoria {
 // What a writer keeps in memory about the blocks it touched
 // (docs/writer-block-state.md). The store passes it from one writer to the
 // next: made anew it cost a small commit some 10% of its instructions, for
-// the pages, the directory nodes and the pool's extents.
-template <typename BlockID, typename AllocationPoolT, typename CtrID>
+// the pages, the directory nodes and the pool's extents. With it go the
+// buffers and the pools a writer fills: only their memory is reused, the
+// writer itself is a new object.
+template <typename BlockID, typename AllocationPoolT, typename CtrID,
+          typename AllocationMetadataT, typename Handle, typename InstancePool>
 struct WriterState {
+    using Extents = ArenaBuffer<AllocationMetadataT>;
+
     // QUEUE reclamation (docs/oltp-store-design.md, P3).
     struct QueueRefs {
         int32_t delta{};
@@ -91,13 +98,35 @@ struct WriterState {
     };
     Roots roots;
 
+    // SWMRStoreWritableSnapshotBase's evc_queued_, evc_young_queued_ and
+    // evc_young_spilled_, and what its prepare() frees.
+    Extents evc_queued;
+    Extents evc_young_queued;
+    Extents evc_young_spilled;
+    Extents evicting;
+    Extents recycled;
+    Extents not_recycled;
+
+    HandlePool<Handle> handles;
+    std::shared_ptr<InstancePool> instances{std::make_shared<InstancePool>()};
+
     // Nothing of the writer before stays but memory, a bounded amount, and
     // the roots, which say whose they are.
     void clear() noexcept
     {
         queue_refs.clear();
         written.clear();
+        for (Extents* extents: {&evc_queued, &evc_young_queued, &evc_young_spilled,
+                                &evicting, &recycled, &not_recycled}) {
+            extents->clear();
+            if (extents->capacity() > MAX_EXTENTS) [[unlikely]] {
+                *extents = Extents{};
+            }
+        }
+        handles.recycle();
     }
+
+    static constexpr size_t MAX_EXTENTS = 4096;
 };
 
 // One writer's state between two writers. A committed writer that lives on as

@@ -247,10 +247,8 @@ protected:
 
         auto ops = ProfileMetadata<Profile>::local()
                 ->get_block_operations(node->ctr_type_hash(), node->block_type_hash());
-        ops->for_each_child_ref(node, [this](ChildRef<BlockID>& ref) {
-            if (ref.hash().is_zero()) {
-                ref.set_hash(seal_tree(ref.id()));
-            }
+        ops->for_each_unsealed_child_ref(node, [this](ChildRef<BlockID>& ref) {
+            ref.set_hash(seal_tree(ref.id()));
         });
 
         node->set_seal(MemoryImageSeal<Profile>::of(node, *ops, ImageIDResolver{}, image_scratch_));
@@ -822,6 +820,10 @@ public:
 
     Expected<SharedBlockConstPtr> getBlock(const BlockID& id) override {
         return catch_as_error([&]{ return this->SnapshotBase::get_block_legacy(id); });
+    }
+
+    BlockType* resident_block(const BlockID& id) noexcept override {
+        return block_of(id);
     }
 
     Expected<SharedBlockPtr> createBlock(int32_t initial_size, const CtrID& ctr_id) override {

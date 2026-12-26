@@ -19,6 +19,7 @@
 
 #include <chrono>
 #include <memoria/store/swmr/common/swmr_store_snapshot_base.hpp>
+#include <memoria/store/device/block_cache.hpp>
 #include <memoria/store/swmr/common/allocation_pool.hpp>
 #include <memoria/store/swmr/common/swmr_store_counters.hpp>
 #include <memoria/store/swmr/common/writer_state.hpp>
@@ -230,6 +231,8 @@ public:
         }
     }
 
+    bool is_readable() const noexcept { return state_ != State::ROLLED_BACK; }
+
     // BC15: a block of this writer reloaded is changed in place again only
     // while the writer changes anything (a committed writer kept as a
     // reader rewrote blocks the durable consistency point reaches).
@@ -247,9 +250,12 @@ protected:
 
     // This snapshot's superblock while the writer is open.
     SharedSBPtr<Superblock> own_superblock_;
+    // Where the head's superblock is, which this snapshot replaces.
+    AllocationMetadataT head_superblock_{};
 
     // In state_of_blocks_, which the store passes from writer to writer.
-    std::unique_ptr<WriterState<BlockID, AllocationPoolT, CtrID>> state_of_blocks_;
+    using WriterStateT = typename Store::WriterStateT;
+    std::unique_ptr<WriterStateT> state_of_blocks_;
     AllocationPoolT& pool_checkpoint_;
 
     bool do_consistency_point_{false};
@@ -267,18 +273,18 @@ protected:
     // snapshot added and dropped.
     bool queue_mode_{};
 
-    using QueueRefs = typename WriterState<BlockID, AllocationPoolT, CtrID>::QueueRefs;
+    using QueueRefs = typename WriterStateT::QueueRefs;
     // By position in CowLite (docs/writer-block-state.md).
     PerBlock<BlockID, QueueRefs>& queue_refs_;
 
     // The committed blocks this snapshot no longer reaches, for the eviction
     // queue under its sequence id: prepare() writes them to it.
-    ArenaBuffer<AllocationMetadataT> evc_queued_;
+    ArenaBuffer<AllocationMetadataT>& evc_queued_;
     // O7 (docs/oltp-store-design.md): the committed blocks this snapshot
     // frees that no durable header reaches. They are not in evc_queued_.
-    ArenaBuffer<AllocationMetadataT> evc_young_queued_;
+    ArenaBuffer<AllocationMetadataT>& evc_young_queued_;
     // Those of them that are in the vector already.
-    ArenaBuffer<AllocationMetadataT> evc_young_spilled_;
+    ArenaBuffer<AllocationMetadataT>& evc_young_spilled_;
     // The blocks this snapshot allocated: a rollback drops them from the
     // cache (BC13; their dirty bytes were written back to free positions,
     // over discards). QUEUE: at commit the store remembers them until the
@@ -303,11 +309,27 @@ public:
             ReferenceCounterDelegate<Profile>* refcounter_delegate,
             RemovingBlocksConsumerFn removing_blocks_consumer_fn
     ) noexcept :
-        Base(store, snapshot_descriptor, refcounter_delegate),
-        removing_blocks_consumer_fn_(removing_blocks_consumer_fn),
-        state_of_blocks_(store->spare_writer_state().take()),
+        SWMRStoreWritableSnapshotBase(
+            store->spare_writer_state().take(), store, snapshot_descriptor, refcounter_delegate,
+            removing_blocks_consumer_fn)
+    {}
+
+private:
+    SWMRStoreWritableSnapshotBase(
+            std::unique_ptr<WriterStateT> state,
+            SharedPtr<Store>& store,
+            CDescrPtr& snapshot_descriptor,
+            ReferenceCounterDelegate<Profile>* refcounter_delegate,
+            RemovingBlocksConsumerFn& removing_blocks_consumer_fn
+    ) noexcept :
+        Base(std::move(store), snapshot_descriptor, refcounter_delegate, state->instances),
+        removing_blocks_consumer_fn_(std::move(removing_blocks_consumer_fn)),
+        state_of_blocks_(std::move(state)),
         pool_checkpoint_(state_of_blocks_->pool_checkpoint),
         queue_refs_(state_of_blocks_->queue_refs),
+        evc_queued_(state_of_blocks_->evc_queued),
+        evc_young_queued_(state_of_blocks_->evc_young_queued),
+        evc_young_spilled_(state_of_blocks_->evc_young_spilled),
         written_(state_of_blocks_->written)
     {
         state_ = removing_blocks_consumer_fn_ ? State::COMMITTED : State::ACTIVE;
@@ -321,6 +343,24 @@ public:
         }
     }
 
+    // The containers this snapshot opened go; the pool's memory is the next
+    // writer's, unless something still holds the pool.
+    void release_instances() noexcept
+    {
+        for (auto* map: {&consistency_point_allocation_map_ctr_, &head_allocation_map_ctr_, &allocation_map_ctr_}) {
+            map->reset();
+        }
+        directory_ctr_.reset();
+        history_ctr_.reset();
+        eviction_queue_ctr_.reset();
+        auto& instances = state_of_blocks_->instances;
+        this->instance_pool_.reset();
+        if (instances.use_count() != 1 || !instances->clear()) {
+            instances = std::make_shared<CtrInstancePool<Profile>>();
+        }
+    }
+
+public:
     // A writable snapshot that is dropped without commit() or rollback() is
     // rolled back, so that the writer lock is released and the pool is
     // restored.
@@ -337,6 +377,7 @@ public:
             }
         }
         stop_recording();
+        release_instances();
         store_->spare_writer_state().put(std::move(state_of_blocks_));
         if (counted_as_reader_) {
             Base::snapshot_descriptor_->unref();
@@ -357,6 +398,8 @@ public:
     virtual void init_idmap() {}
     virtual void open_idmap() {}
     virtual void drop_idmap() {}
+
+    auto& handles() noexcept { return state_of_blocks_->handles; }
 
     auto& removing_branches()  {return removing_branches_;}
     auto& removing_snapshots()  {return removing_snapshots_;}
@@ -817,7 +860,13 @@ public:
         // Store-wide roots come from the head, the directory from the
         // parent, see SWMRSuperblock::init_from().
         auto head_sb   = get_superblock(head_snapshot_descriptor_->superblock_ptr());
-        auto parent_sb = get_superblock(parent_snapshot_descriptor->superblock_ptr());
+        auto parent_sb = parent_snapshot_descriptor == head_snapshot_descriptor_ ? head_sb :
+                                get_superblock(parent_snapshot_descriptor->superblock_ptr());
+        head_superblock_ = AllocationMetadataT::from_ln(
+            head_sb->superblock_file_pos() / BASIC_BLOCK_SIZE,
+            1,
+            CustomLog2(head_sb->superblock_size() / BASIC_BLOCK_SIZE)
+        );
 
         // The previous prepare() left the pool holding the superblock.
         open_system_window(1, "the superblock of a new snapshot");
@@ -1595,9 +1644,7 @@ public:
     {
         auto sb = get_superblock();
         SWMREvictionTail& tail = sb->evc_tail();
-        bool has_young = tail.section(true).blocks > 0;
-        tail.for_each([&](const SWMREvictionTail::Group& group) { has_young |= group.young; });
-        const auto live = store_->begin_release(has_young);
+        const auto live = store_->begin_release(tail.section(true).blocks > 0 || tail.has_young());
         uint64_t young_through = 0;
         tail.remove_if([&](const SWMREvictionTail::Group& group) {
             const bool free = group.young ? live.releases_young(group.after, group.sequence) :
@@ -1611,7 +1658,7 @@ public:
                 }
             }
             return free;
-        });
+        }, tail.first_candidate(live.oldest));
 
         const uint64_t limit = store_->release_limit(tail, evc_queued_.size() + evc_young_queued_.size());
         uint64_t released = 0;
@@ -1636,7 +1683,10 @@ public:
     // the map.
     void recycle_evictions(ArenaBuffer<AllocationMetadataT>& released)
     {
-        ArenaBuffer<AllocationMetadataT> recycled, rest;
+        auto& recycled = state_of_blocks_->recycled;
+        auto& rest = state_of_blocks_->not_recycled;
+        recycled.clear();
+        rest.clear();
         // In the queue's order, that of their allocation: a commit takes
         // neighbours again and writes them together (sorted by position, a
         // small commit made 4.3 writes instead of 3.5).
@@ -1656,7 +1706,7 @@ public:
         }
         if (recycled.size() > 0) {
             store_->forget_blocks(Span<const AllocationMetadataT>(recycled.span()));
-            released = std::move(rest);
+            released.swap(rest);
         }
     }
 
@@ -1996,7 +2046,7 @@ protected:
     }
 
 private:
-    using WrittenSeal = typename WriterState<BlockID, AllocationPoolT, CtrID>::WrittenSeal;
+    using WrittenSeal = typename WriterStateT::WrittenSeal;
 
     // W1-W3: the seals of this snapshot's blocks the cache wrote, until M1.
     // By position in CowLite (docs/writer-block-state.md).
@@ -2042,32 +2092,52 @@ private:
     // containers it names.
     Hash128 seal_tree(const BlockID& block_id)
     {
+        // Pinned without a handle where the cache has it: a commit asks for
+        // each of its nodes.
+        if (store::CachePin pin = resident_pin(block_id); MMA_LIKELY(bool(pin)))
+        {
+            BlockType* node = ptr_cast<BlockType>(pin.data());
+            if (node->snapshot_id() == snapshot_id()) {
+                seal_node(node);
+                pin.mark_sealed_and_attested();
+            }
+            return node->seal();
+        }
+
         auto block = this->get_block_legacy(block_id);
         if (block->snapshot_id() != snapshot_id()) {
             return block->seal();
         }
 
         BlockType* node = const_cast<BlockType*>(block.block());
+        seal_node(node);
+        mark_sealed(block);
+        return node->seal();
+    }
+
+    // An own node, held by the caller: its children sealed, then itself.
+    void seal_node(BlockType* node)
+    {
         auto ops = ProfileMetadata<Profile>::local()
                 ->get_block_operations(node->ctr_type_hash(), node->block_type_hash());
-        ops->for_each_child_ref(node, [this](ChildRef<BlockID>& ref) {
-            if (ref.hash().is_zero()) {
-                ref.set_hash(child_seal(ref.id()));
-            }
+        ops->for_each_unsealed_child_ref(node, [this](ChildRef<BlockID>& ref) {
+            ref.set_hash(child_seal(ref.id()));
         });
 
         node->seal_block(node->memory_block_size());
-        mark_sealed(block);
         m1_sealed_++;
         // Its writes skip the sealer now (W1 makes no record): a record of
         // an earlier write (M2, the controller's) is brought up to date.
         if (!written_.empty()) {
-            if (auto ii = written_.find(block_id)) {
+            if (auto ii = written_.find(node->id())) {
                 *ii = WrittenSeal{node->seal(), true};
             }
         }
-        return node->seal();
     }
+
+    // The block pinned in the cache where resident_block() has it, else
+    // nothing.
+    virtual store::CachePin resident_pin(const BlockID&) noexcept { return {}; }
 
     // The cache's entry of an own block M1 sealed: its writes do not seal it
     // again (it changes no more; a change marks it dirty, which forgets it).
@@ -2223,12 +2293,8 @@ private:
 
             auto eviction_ops = store_->prepare_eviction(); // reader synchronous
 
-            // QUEUE: the snapshots evicted have no history entries and no
-            // blocks of their own to free (the queue has them).
-            if (queue_mode_) {
-                eviction_ops.clear();
-            }
-
+            // QUEUE: none. The snapshots evicted have no history entries and
+            // no blocks of their own to free (the queue has them).
             for (const auto& update_op: eviction_ops)
             {
                 if (update_op.reparent)
@@ -2282,18 +2348,14 @@ private:
             // snapshots, and a crash restores it. Without a new consistency
             // point, a block the last one has allocated waits in the head's
             // deferred list for the next one; the others are free now.
-            ArenaBuffer<AllocationMetadataT> evicting_blocks;
+            auto& evicting_blocks = state_of_blocks_->evicting;
+            evicting_blocks.clear();
             if (queue_mode_)
             {
                 // This snapshot replaces the head's superblock. The queue's
                 // entries no live snapshot reaches are freed now.
                 if (head_snapshot_descriptor_) {
-                    auto head_sb = get_superblock(head_snapshot_descriptor_->superblock_ptr());
-                    queue_eviction(AllocationMetadataT::from_ln(
-                        head_sb->superblock_file_pos() / BASIC_BLOCK_SIZE,
-                        1,
-                        CustomLog2(head_sb->superblock_size() / BASIC_BLOCK_SIZE)
-                    ));
+                    queue_eviction(head_superblock_);
                 }
                 release_evictions(evicting_blocks);
                 recycle_evictions(evicting_blocks);
@@ -3177,6 +3239,20 @@ public:
         remove_block(block_id, born);
     }
 
+    // QUEUE: `copy`, made here, takes the only reference of the committed
+    // block `id` and its children (replace_block()).
+    void give_place(const BlockID& id, const BlockID& copy)
+    {
+        queue_refs_[copy] = QueueRefs{1, true, false};
+        if (MMA_LIKELY(!queue_refs_.find(id))) {
+            remove_block(id, false);
+        }
+        else {
+            queue_refs_[id].moved = true;
+            queue_unref_block(id);
+        }
+    }
+
     virtual void unref_block_legacy(const BlockID& block_id) {
         if (queue_mode_) {
             return queue_unref_block(block_id);
@@ -3351,7 +3427,12 @@ public:
     virtual SharedBlockPtr clone_block_legacy(const SharedBlockConstPtr& block, const CtrID& ctr_id)
     {
         check_updates_allowed_legacy();
+        return clone_block_of(block.block(), ctr_id);
+    }
 
+    // `block` stays in memory meanwhile: its caller holds it.
+    SharedBlockPtr clone_block_of(const BlockType* block, const CtrID& ctr_id)
+    {
         int32_t block_size = block->memory_block_size();
         int32_t scale_factor = block_size / BASIC_BLOCK_SIZE;
         int32_t level = CustomLog2(scale_factor);
@@ -3359,7 +3440,7 @@ public:
         AllocationMetadataT allocation = allocate_block_or_throw(level, ctr_id);
         uint64_t position = allocation.position();
 
-        auto shared = allocate_block_from(block.block(), position, ctr_id == BlockMapCtrID);        
+        auto shared = allocate_block_from(block, position, ctr_id == BlockMapCtrID);
         BlockType* new_block = shared->get();
 
         new_block->snapshot_id() = snapshot_id();

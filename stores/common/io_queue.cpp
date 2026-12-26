@@ -145,6 +145,7 @@ Expected<void> execute_transfer(BlockDevice& device_, const DeviceLimits& limits
     else {
         if (t.flags & IO_PREFLUSH) {
             status = device_.barrier();
+            t.parts.front()->barrier_failed = !status;
         }
         if (status) {
             const bool fua = t.flags & IO_FUA;
@@ -377,6 +378,7 @@ std::unique_ptr<IoTransfer> IoQueue::new_transfer(const IoRequest& first)
     t->bytes = first.op == IoOp::DISCARD ? first.length : first.buffer.size();
     t->queue_ = this;
     t->direct_ = false;
+    t->chain = IoTransfer::Chain::NO;
     return t;
 }
 
@@ -410,6 +412,97 @@ void IoQueue::count_start(const IoTransfer& transfer) noexcept
     }
 }
 
+std::unique_ptr<IoTransfer> IoQueue::merged_transfer(std::span<IoRequest* const> requests, size_t& c)
+{
+    IoRequest* first = requests[c++];
+    std::unique_ptr<IoTransfer> t = new_transfer(*first);
+    t->parts.push_back(first);
+    for (; c < requests.size(); c++)
+    {
+        IoRequest* n = requests[c];
+        if (n->pos != t->pos + t->bytes || t->parts.size() >= limits_.max_segments ||
+            t->bytes + n->buffer.size() > limits_.max_bytes) {
+            break;
+        }
+        t->parts.push_back(n);
+        t->bytes += n->buffer.size();
+    }
+    return t;
+}
+
+bool IoQueue::start_chain(std::span<IoRequest* const> writes, IoRequest& last)
+{
+    // Earlier writes would have to complete before `last`'s barrier.
+    if (writes.empty() || queued_ > 0 || writes_in_flight_ > 0 || direct_running_ || driver_.synchronous()) {
+        return false;
+    }
+    check_request(last);
+    if (!(last.op == IoOp::WRITE && (last.flags & IO_PREFLUSH))) {
+        panic("io queue: a chain's last request at {} is not a PREFLUSH write", last.pos);
+    }
+
+    auto& requests = chain_requests_;
+    requests.assign(writes.begin(), writes.end());
+    std::sort(requests.begin(), requests.end(), [](const IoRequest* a, const IoRequest* b) { return a->pos < b->pos; });
+    for (size_t c = 0; c < requests.size(); c++) {
+        const IoRequest& r = *requests[c];
+        check_request(r);
+        if (r.op != IoOp::WRITE || r.flags != IO_NONE || r.cls != last.cls) {
+            panic("io queue: a request at {} in a chain is not a plain write of its class", r.pos);
+        }
+        if (c > 0 && r.pos < requests[c - 1]->end()) {
+            panic("io queue: requests [{}, {}) and [{}, {}) of one chain overlap: their order is undefined (R2)",
+                  requests[c - 1]->pos, requests[c - 1]->end(), r.pos, r.end());
+        }
+    }
+
+    for (size_t c = 0; c < requests.size();) {
+        chain_.push_back(merged_transfer(requests, c));
+        chain_.back()->chain = IoTransfer::Chain::LINKED;
+    }
+    IoRequest* const one = &last;
+    size_t at = 0;
+    chain_.push_back(merged_transfer({&one, 1}, at));
+    chain_.back()->chain = IoTransfer::Chain::LAST;
+
+    const bool chained = in_flight_ + chain_.size() <= limits_.depth - reserve_ && driver_.can_chain(chain_);
+    if (chained)
+    {
+        for (IoRequest* r: requests) {
+            r->q_complete_ = false;
+            r->q_waiter_ = nullptr;
+            r->q_ordering_ = false;
+            r->q_epoch_ = epoch_;
+        }
+        writes_open_[epoch_] += requests.size();
+        last.q_complete_ = false;
+        last.q_waiter_ = nullptr;
+        last.q_ordering_ = true;
+        last.q_epoch_ = epoch_;
+        orders_open_[epoch_]++;
+        epoch_++;
+        stats_.requests += requests.size() + 1;
+        classes_[static_cast<size_t>(last.cls)].last_pos = chain_[chain_.size() - 2]->pos + chain_[chain_.size() - 2]->bytes;
+
+        for (auto& t: chain_) {
+            count_start(*t);
+        }
+        // Completed no earlier than flush_starts().
+        for (auto& t: chain_) {
+            driver_.start(*t.release());
+        }
+        driver_.flush_starts();
+    }
+    else {
+        for (auto& t: chain_) {
+            free_transfers_.push_back(std::move(t));
+        }
+    }
+    chain_.clear();
+    requests.clear();
+    return chained;
+}
+
 void IoQueue::run_direct(std::span<IoRequest* const> requests)
 {
     // A `done` may enter a request: it stays queued until all of these have
@@ -422,22 +515,10 @@ void IoQueue::run_direct(std::span<IoRequest* const> requests)
     }
     for (size_t c = 0; c < requests.size();)
     {
-        IoRequest* first = requests[c++];
-        std::unique_ptr<IoTransfer> t = new_transfer(*first);
+        std::unique_ptr<IoTransfer> t = merged_transfer(requests, c);
         t->direct_ = true;
-        t->parts.push_back(first);
-        for (; c < requests.size(); c++)
-        {
-            IoRequest* n = requests[c];
-            if (n->pos != t->pos + t->bytes || t->parts.size() >= limits_.max_segments ||
-                t->bytes + n->buffer.size() > limits_.max_bytes) {
-                break;
-            }
-            t->parts.push_back(n);
-            t->bytes += n->buffer.size();
-        }
-        if (first->op != IoOp::FLUSH) {
-            classes_[static_cast<size_t>(first->cls)].last_pos = t->pos + t->bytes;
+        if (t->op != IoOp::FLUSH) {
+            classes_[static_cast<size_t>(t->cls)].last_pos = t->pos + t->bytes;
         }
         count_start(*t);
         // Completed when this returns (finish() takes it back).

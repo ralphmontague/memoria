@@ -21,6 +21,7 @@
 #include <memoria/core/tools/optional.hpp>
 #include <memoria/core/error_adapters.hpp>
 #include <memoria/core/tools/span.hpp>
+#include <memoria/core/flat_map/flat_hash_map.hpp>
 #include <memoria/core/tools/arena_buffer.hpp>
 
 #include <memoria/profiles/common/common.hpp>
@@ -65,8 +66,23 @@ private:
     using EvictionFn        = std::function<void (const UpdateOp&)>;
     using SuperblockFn      = std::function<SharedSBPtr<SuperblockT>(uint64_t)>;
 
-    std::unordered_map<SnapshotID, CDescrPtr> snapshots_;
-    std::unordered_map<U8String, CDescrPtr> branch_heads_;
+    // Looked up by a view of the name.
+    struct BranchHash {
+        using is_transparent = void;
+        size_t operator()(U8StringView name) const noexcept {
+            return std::hash<U8StringView>()(name);
+        }
+        size_t operator()(const U8String& name) const noexcept {
+            return (*this)(U8StringView(name));
+        }
+    };
+    struct BranchEqual {
+        using is_transparent = void;
+        bool operator()(U8StringView a, U8StringView b) const noexcept { return a == b; }
+    };
+
+    ska::flat_hash_map<SnapshotID, CDescrPtr> snapshots_;
+    std::unordered_map<U8String, CDescrPtr, BranchHash, BranchEqual> branch_heads_;
 
     // load(): the snapshots of removed branches, for parse_snapshot_tree().
     std::unordered_set<SnapshotID> removed_branch_snapshots_;
@@ -77,12 +93,13 @@ private:
     CDescrPtr head_;
 
     SnapshotDescriptorsList<Profile> eviction_queue_;
+    // prepare_eviction()'s, kept for its memory.
+    std::vector<SnapshotDescriptorT*> reparenting_;
 
     SuperblockFn superblock_fn_;
 
-    // The store's history mutex. Snapshot descriptors take it to count
-    // references (readers release theirs in their own threads) and to
-    // queue themselves for eviction.
+    // The store's history mutex, a fiber mutex. Snapshot descriptors take it
+    // to queue themselves for eviction and to go.
     fibers::recursive_mutex* mutex_{};
 
 public:
@@ -301,7 +318,8 @@ public:
     // stays queued, not evicted now.
     void prepare_eviction(const EvictionFn& eviction_fn, const std::vector<uint64_t>* keep = nullptr)
     {
-        std::vector<SnapshotDescriptorT*> reparenting_set;
+        auto& reparenting_set = reparenting_;
+        reparenting_set.clear();
 
         // A snapshot a reader opened after it was queued stays until the
         // reader is gone (its release queues it again): evicted now, the
@@ -521,11 +539,9 @@ public:
             root_ = descr;
         }
 
-        U8String branch_name = get_branch_name(descr);
-        CDescrPtr last_head = branch_heads_[branch_name];
-
         snapshots_[descr->snapshot_id()] = descr;
-        branch_heads_[branch_name] = descr;
+        // Released last: it may go to the eviction queue then.
+        CDescrPtr last_head = std::exchange(branch_heads_[get_branch_name(descr)], descr);
 
         if (consistency_point)
         {
@@ -726,7 +742,7 @@ public:
     }
 
 private:
-    const U8String& get_branch_name(CDescrPtr descr)  {
+    const U8String& get_branch_name(const CDescrPtr& descr)  {
         return descr->branch();
     }
 

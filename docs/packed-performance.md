@@ -1160,6 +1160,75 @@ An SQL row is padded to 8 bytes, so a text a few characters longer often keeps t
 length and is written over too. The upsert is 17 % of `row-update` now, 13 of them the cloned
 path; the statement's snapshot (begin and commit) is 35 %, the bind 10 %.
 
+### 5.26. Point operations without an iterator
+
+Status: 2026-12-23. `Map<BigInt, BigInt>`, the memory store, one snapshot. The aim was
+the cost of a plain B-tree in memory (Logos's `BTreeMap`).
+
+An insert, an update, `ctr::get`, `ctr::contains` and the descent of `find()` in a map of
+8-byte numbers read the nodes by their addresses (`IStoreBase::resident_block()`), with no
+path or block count (`ctr_find_in_place()`). The memory store has it: a block's id is its
+address. A store of CowLite blocks has it for what its cache holds (docs/oltp-store-design.md,
+"The writer's hot path").
+All of them but `find()` make no iterator either. `find()` takes the path's handles once the
+place is known (`ctr_iterator_at()`). Every other store and container goes the general way, and
+so does an insert that has to split a leaf. A leaf of an older snapshot is copied with its path
+in place where the store replaces blocks (`IStoreBase::replaces_blocks()`), and goes the general
+way in the others.
+
+- **A branch's sums by the difference.** An update of a branch's row reindexed the node; now
+  a whole number's difference is added to the row's span at each level of the index
+  (`add_to_row()`). The general way has it too.
+- **A leaf's row by one pass.** `PackedAllocator::insert_row_gaps()` opens the row in the
+  keys and in the values together: every byte moves once.
+- **The search of a node has no branches** (`bound_in()`), and **its lines are asked for
+  together** before it (`ctr_prefetch_node()`), in every container's descent. The two go
+  together: without the prefetch the search without branches is the slower one on a cold
+  tree (a find in 11M entries: 5,709 cycles before, 6,785), since the processor no longer
+  runs ahead of a comparison that waits for memory.
+
+- **A `PkdRef` is two words, written and read whole.** It kept the depth and the slots in
+  bytes of their own, and a copy read eight bytes that had just been written in parts. The
+  processor cannot forward such a store to the load and waits until the parts are in the
+  cache, about ten times a find. The dispatcher's `get()` also makes the reference in place
+  (`PkdRef::in_slot()`) and is inlined. In a tree of 20K entries `ctr::get` went from 474
+  cycles to 205, `find()` from 1,230 to 848. Every container has it.
+- **The iterator's pool counts without atomics.** The iterators were pooled before, but each
+  held a `boost::shared_ptr` to its pool. A snapshot's pools belong to one thread, so
+  `HeavyObjectPool` has a plain count: about 80 cycles a find.
+- **`span()` resolves the structure once**, and `find()` gives the iterator the key and the
+  value the descent has found (`finish_ride_at()`).
+
+The counts in the blocks stay atomic: snapshots on several threads share blocks. Plain ones,
+tried in a build of their own, gave 3% of a find at 20K entries and 5% at 11M.
+
+One Zen 5 core, `perf` counters, random keys. The insert: into 10.5M entries, 500K of them.
+The reads: 1M of them, 11M entries (10M appended, 1M inserted). A `find` here is `find()`,
+`is_found()` and `current_value()`. Two runs where they differ.
+
+| | instructions | cycles | ns |
+|---|---|---|---|
+| insert, before | 15,060 | 11,100 | 2,320 |
+| insert | 2,235 | 3,600 | 750 |
+| insert, blocks of 4K | 2,148 | 2,890 | 630 |
+| `find`, before | 3,441 | 5,709 | 1,173 |
+| `find` | 1,931 | 2,710 | 560 to 580 |
+| `find`, blocks of 4K | 1,929 | 2,000 to 2,110 | 410 to 440 |
+| `ctr::get` | 922 | 2,120 to 2,380 | 420 to 480 |
+| `ctr::get`, blocks of 4K | 920 | 1,650 to 1,720 | 330 to 350 |
+| LMDB: insert, get | 2,460, 1,824 | 3,900, 3,240 | 810, 665 |
+| `BTreeMap`: insert, get | 445, 412 | 2,470, 2,400 | 500, 500 |
+
+Cycles of a read in smaller trees, blocks of 8K:
+
+| entries | `find`, before | `find` | `ctr::get` | LMDB | `BTreeMap` |
+|---|---|---|---|---|---|
+| 20K | 1,319 | 400 | 187 | 560 | 210 to 250 |
+| 1M | 2,566 | 1,420 | 1,040 to 1,100 | 1,680 to 1,850 | 1,040 to 1,100 |
+
+What `find()` costs over `ctr::get` is the iterator: about 600 instructions and 200 cycles
+in the cache (its object, the path's handles and their counts, the release of both).
+
 ## 6. Steps
 
 - P1. The benchmark and the baseline: `packed_bench` extended (section 1); profiles; the

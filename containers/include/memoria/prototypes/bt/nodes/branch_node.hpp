@@ -1010,6 +1010,18 @@ public:
             MyType* node = ptr_cast<MyType>(block);
             node->for_each_child_ref(fn);
         }
+
+        virtual void for_each_unsealed_child_ref(
+                BlockType* block,
+                std::function<void (ChildRef<BlockID>&)> fn
+        ) const {
+            MyType* node = ptr_cast<MyType>(block);
+            node->for_each_child_ref([&](ChildRef<BlockID>& ref) {
+                if (MMA_UNLIKELY(ref.hash().is_zero())) {
+                    fn(ref);
+                }
+            });
+        }
     };
 
     static BlockOperationsPtr<Profile> block_operations()  {

@@ -25,6 +25,7 @@
 #include <sys/eventfd.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstring>
 
@@ -90,6 +91,10 @@ IoRing::Binding::~Binding() noexcept {
 
 int IoRing::event_fd() const noexcept {
     return impl_->event_fd;
+}
+
+bool IoRing::links(size_t n) const noexcept {
+    return n <= impl_->ring.sq.ring_entries;
 }
 
 void IoRing::reserve(unsigned n)
@@ -185,7 +190,7 @@ void IoRing::submit()
     }
 }
 
-size_t IoRing::reap(bool wait)
+size_t IoRing::reap(bool wait, size_t expected)
 {
     size_t delivered = 0;
     while (true) {
@@ -195,7 +200,8 @@ size_t IoRing::reap(bool wait)
             if (!wait || delivered > 0 || in_flight_ == 0) {
                 return delivered;
             }
-            rc = io_uring_wait_cqe(&impl_->ring, &cqe);
+            const size_t n = std::clamp<size_t>(expected, 1, in_flight_);
+            rc = io_uring_wait_cqe_nr(&impl_->ring, &cqe, static_cast<unsigned>(n));
             if (rc == -EINTR) {
                 continue;
             }

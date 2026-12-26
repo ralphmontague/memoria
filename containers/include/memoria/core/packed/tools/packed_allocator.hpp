@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include <array>
 #include <algorithm>
 
 #include <memoria/core/types.hpp>
@@ -958,6 +959,61 @@ public:
         for (size_t s = 0; s < size; s++) {
             fn(s, describe(s));
         }
+    }
+
+    // Room for a row in neighbouring elements of this allocator, each of them
+    // an allocator whose last element holds the rows: `bytes` (aligned) at
+    // `offset` in that last element.
+    struct RowGap {
+        size_t offset;
+        size_t bytes;
+    };
+
+    // Opens a gap in each of the N elements from `first` on, by one pass from
+    // the end: every byte moves once. The general way, resize_block() for each
+    // element and an insertion in it, moves the bytes behind a gap once per
+    // gap and once more within it. The caller has checked free_space().
+    // Returns the gaps' addresses.
+    template <size_t N>
+    std::array<uint8_t*, N> insert_row_gaps(size_t first, const std::array<RowGap, N>& gaps)
+    {
+        pkd_checks::note_shift(get_top_level());
+
+        psize_t* offsets = layout();
+        const size_t entries = elements() + 1;
+        uint8_t* const data = base();
+
+        std::array<uint8_t*, N> from;
+        std::array<size_t, N + 1> shift;    // of element first + ii
+        shift[0] = 0;
+        for (size_t ii = 0; ii < N; ii++)
+        {
+            Allocator* element = ptr_cast<Allocator>(data + offsets[first + ii]);
+            const size_t last = element->elements() - 1;
+            from[ii] = element->base() + element->element_offset(last) + gaps[ii].offset;
+            shift[ii + 1] = shift[ii] + gaps[ii].bytes;
+
+            element->layout()[last + 1] += gaps[ii].bytes;
+            element->block_size_ += gaps[ii].bytes;
+            element->allocatable_.allocator_offset() += shift[ii];
+        }
+
+        uint8_t* end = data + offsets[entries - 1];
+        for (size_t ii = N; ii > 0; ii--)
+        {
+            std::memmove(from[ii - 1] + shift[ii], from[ii - 1], end - from[ii - 1]);
+            end = from[ii - 1];
+            from[ii - 1] += shift[ii - 1];
+        }
+
+        for (size_t ii = 1; ii < N; ii++) {
+            offsets[first + ii] += shift[ii];
+        }
+        for (size_t ii = first + N; ii < entries; ii++) {
+            offsets[ii] += shift[N];
+        }
+        reattach_allocatables(first + N);
+        return from;
     }
 
 private:

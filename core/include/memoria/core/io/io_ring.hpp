@@ -89,9 +89,16 @@ public:
     // unlinked, before its write).
     void reserve(unsigned n);
 
+    // Whether a chain of n operations fits in one submit (reserve(n) makes
+    // the room). One that fails, or that the kernel refuses at the submit,
+    // cancels all that follow it.
+    bool links(size_t n) const noexcept;
+
     // Delivers completions; with `wait`, at least one when any operation is
-    // in flight. Returns how many were delivered.
-    size_t reap(bool wait);
+    // in flight. `expected`: that many are known to come together (a
+    // chain's): the thread sleeps once for them. Returns how many were
+    // delivered.
+    size_t reap(bool wait, size_t expected = 1);
 
     // Clears the eventfd's count (after it was readable).
     void drain_event_fd() noexcept;

@@ -192,7 +192,8 @@ public:
             CDescrPtr snapshot_descr
     ) override
     {
-        auto ptr = snp_make_shared<BlockSWMRStoreWritableSnapshot<Profile>>(
+        // Not snp_make_shared(): the local pointer's conversion is 3 atomics.
+        auto ptr = MakeShared<BlockSWMRStoreWritableSnapshot<Profile>>(
             this->owner_ptr(), this, snapshot_descr
         );
 

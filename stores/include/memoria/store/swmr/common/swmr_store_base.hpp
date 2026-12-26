@@ -233,7 +233,7 @@ protected:
     SequenceID young_releasing_through_{};
     // O7: the blocks committed since the last consistency point, by raw
     // allocation metadata. Empty after an open: every block is old then.
-    std::unordered_set<uint64_t> born_since_cp_;
+    ska::flat_hash_set<uint64_t> born_since_cp_;
 
     // CC1 (docs/msqld-concurrency-design.md): a writer between the start
     // of its prepare and its commit or rollback, and a flush_head()
@@ -689,7 +689,6 @@ public:
     // A writer's record of the blocks it allocates (born_), kept between
     // writers: its capacity, not a heap allocation per writer.
     ArenaBuffer<AllocationMetadataT> spare_born_;
-    SpareWriterState<WriterState<BlockID, AllocationPool<ApiProfileT, ALLOCATION_MAP_LEVELS>, CtrID>> spare_writer_state_;
     ArenaBuffer<AllocationMetadataT> take_born_buffer() noexcept {
         return std::move(spare_born_);
     }
@@ -699,7 +698,11 @@ public:
     }
 
     // A writer's state of its blocks, for the next writer.
-    using WriterStateT = WriterState<BlockID, AllocationPool<ApiProfileT, ALLOCATION_MAP_LEVELS>, CtrID>;
+    using WriterStateT = WriterState<
+        BlockID, AllocationPool<ApiProfileT, ALLOCATION_MAP_LEVELS>, CtrID, AllocationMetadataT,
+        PinnedShared<typename ProfileStoreType<Profile>::Shared>, CtrInstancePool<Profile>
+    >;
+    SpareWriterState<WriterStateT> spare_writer_state_;
     // QUEUE: the cost of one leaf of the allocation map of commit `sequence`,
     // 0 if not known (docs/allocation-pool.md, L): read through the map's
     // root, which a commit may otherwise not need. The writer's.
@@ -786,6 +789,11 @@ public:
     virtual SWMRWritableSnapshotPtr do_create_writable_for_init(CDescrPtr snapshot_descr) = 0;
     virtual SharedPtr<SWMRStoreBase<Profile>> self_ptr()  = 0;
     virtual void store_superblock(SuperblockT* superblock, uint64_t sb_slot) = 0;
+
+    // Every dirty block written and durable, then `header` (a private copy,
+    // copy_superblock()) written to the slot and durable. When it throws, the
+    // header may have landed only if every block did.
+    virtual void store_consistency_point(SuperblockT* header, uint64_t sb_slot) = 0;
 
     // A rollback after prepare() wrote a consistency point's header: the
     // slot is made unusable (and flushed) before anything can reuse the
@@ -894,13 +902,9 @@ public:
             sb->build_superblock_description();
             sb.flush();
 
-            flush_data();
-
             auto sb0 = copy_superblock(sb.get());
             set_header_metadata(sb0.get());
-            store_superblock(sb0.get(), sb_slot);
-
-            flush_header();
+            store_consistency_point(sb0.get(), sb_slot);
         }
         catch (const std::exception& ex) {
             // The header may or may not have landed: the blocks the
@@ -1476,17 +1480,13 @@ public:
 
             sb->build_superblock_description();
 
-            flush_data();
-
             // The slot gets the snapshot's superblock with the store's
             // metadata: one write.
             auto sb_slot = sb->consistency_point_sequence_id() % 2;
             auto sb0 = copy_superblock(sb.get());
 
             set_header_metadata(sb0.get());
-            store_superblock(sb0.get(), sb_slot);
-
-            flush_header();
+            store_consistency_point(sb0.get(), sb_slot);
         }
         // Without a consistency point the superblock has no description: it
         // is for a reader of the file, and was 5% of a commit of one row.
@@ -2321,6 +2321,8 @@ protected:
     }
 
 
+    // What the history container has to change: nothing in a QUEUE store,
+    // which has none.
     std::vector<typename HistoryTree<Profile>::UpdateOp> prepare_eviction()
     {
         using UpdateOp = typename HistoryTree<Profile>::UpdateOp;
@@ -2335,8 +2337,11 @@ protected:
         if (keeping) {
             keep = reader_hub_->protected_sequences();
         }
+        const bool with_history = !is_queue_mode();
         history_tree_.prepare_eviction([&](const UpdateOp& op){
-            data.push_back(op);
+            if (with_history) {
+                data.push_back(op);
+            }
         }, keeping ? &keep : nullptr);
 
         return data;

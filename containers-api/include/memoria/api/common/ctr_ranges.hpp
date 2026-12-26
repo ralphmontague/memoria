@@ -955,6 +955,13 @@ consteval auto point_value() {
     }
 }
 
+// A map of numbers reads a value without a chunk where its store lets it
+// (ICtrApi<Map>::read_value()).
+template <typename CtrT, typename KV>
+concept ReadsValue = requires (const CtrT& c, const KV& kv, typename CtrT::ValueView& v) {
+    { c.read_value(kv, v) } -> std::same_as<Optional<bool>>;
+} && std::is_arithmetic_v<typename CtrT::ValueView>;
+
 template <typename Chunk>
 bool in_leaf(const Chunk& chunk) {
     return chunk && !chunk->is_before_start() &&
@@ -969,6 +976,12 @@ struct contains_fn {
     bool operator()(const C& c, const K& key) const {
         using CtrT = detail::CtrT<C>;
         const auto kv = detail::key_view<CtrT>(key);
+        if constexpr (detail::ReadsValue<CtrT, decltype(kv)>) {
+            typename CtrT::ValueView value{};
+            if (const auto found = detail::ctr_of(c).read_value(kv, value)) {
+                return *found;
+            }
+        }
         auto chunk = detail::ctr_of(c).find(kv);
         if (detail::in_leaf(chunk)) {
             return chunk->is_found(kv);
@@ -990,6 +1003,12 @@ struct get_fn {
         using FrameT = CtrFrameT<CtrT>;
         using V = typename decltype(detail::point_value<CtrT>())::type;
         const auto kv = detail::key_view<CtrT>(key);
+        if constexpr (detail::ReadsValue<CtrT, decltype(kv)>) {
+            typename CtrT::ValueView value{};
+            if (const auto found = detail::ctr_of(c).read_value(kv, value)) {
+                return *found ? Optional<V>(value) : Optional<V>();
+            }
+        }
         auto chunk = detail::ctr_of(c).find(kv);
 
         // In the leaf: the chunk's index; a map's value from the chunk

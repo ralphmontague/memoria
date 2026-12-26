@@ -346,6 +346,11 @@ A map's `get` takes the value from the chunk (`current_value()`) where it is of 
 cursor's type, as the maps' are; a frame of the value column costs about 300 instructions
 more (the export's virtual call, the frame).
 
+A map of 8-byte numbers whose nodes are in memory answers `get` and `contains` without a chunk:
+`ICtrApi<Map>::read_value(key, value)` returns whether the key is there, and nothing where
+the container does not read so; then `find()` is the read, as above
+(docs/packed-performance.md 5.26).
+
 Laws, added to section 5's: for every key of the model and every key between two of them,
 before the first and after the last, `contains` and `get` agree with the model; on maps,
 sets and multimaps (runs of 10^4 give multimap leaves of no keys). A key between a leaf's

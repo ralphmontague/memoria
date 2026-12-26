@@ -124,9 +124,162 @@ struct MEMORIA_PART(bt::Access::read) CtrRApiPart {
     Expected<IterSharedPtr<ChunkImplT>> ctr_map_find(this const MyType& self, const KeyView& k)
     {
         LOGOS_TRY_VOID(self.ctr_check_key(k));
+        if constexpr (InPlace)
+        {
+            InPlaceSpot spot [[indeterminate]];
+            spot.leaf = nullptr;
+            self.ctr_find_in_place(k, spot);
+            if (spot.leaf) [[likely]] {
+                return self.ctr_iterator_at(spot);
+            }
+        }
         return self.template ctr_ride_root<bt::rides::standard::find_key>(std::type_identity<ChunkImplT>{}, k);
     }
 
+
+    // Point operations without an iterator. Numbers in a store of resident
+    // blocks (IStoreBase::resident_block()): the descent reads the nodes by
+    // their addresses, no path of handles, no counts written into the blocks
+    // it reads. What it finds is good until the container changes.
+    // Copy-on-write profiles only: a store of the other one (LMDB) has no
+    // resident blocks.
+    static constexpr bool InPlace = ProfileIsCoW<Profile> &&
+        std::is_integral_v<KeyView> && std::is_arithmetic_v<ValueView> &&
+        sizeof(KeyView) % PackedAllocationAlignment == 0 && sizeof(ValueView) % PackedAllocationAlignment == 0 &&
+        requires (typename Ctx::nodes::BranchNodeSO node, const typename Ctx::nodes::TreeNodeConstPtr& ptr) {
+            node.node()->values()[0].id();
+            ptr->header().snapshot_id();
+        };
+
+    struct InPlaceSpot {
+        static constexpr size_t MaxLevels = 16;
+
+        typename Ctx::nodes::LeafNode* leaf{};      // null: not in place
+        size_t pos{};                               // the first key not less, or the leaf's size
+        size_t size{};
+        const KeyView* keys{};                      // the leaf's, `size` of them
+        size_t levels{};                            // the branches', nodes[1..levels]
+        typename Ctx::nodes::BranchNode* nodes[MaxLevels];
+        size_t idx[MaxLevels];
+    };
+
+    // Where `key` is or goes.
+    void ctr_find_in_place(this const MyType& self, const KeyView& key, InPlaceSpot& spot)
+    {
+        using LeafNode      = typename Ctx::nodes::LeafNode;
+        using LeafNodeSO    = typename Ctx::nodes::LeafNodeSO;
+        using BranchNode    = typename Ctx::nodes::BranchNode;
+        using BranchNodeSO  = typename Ctx::nodes::BranchNodeSO;
+        using BranchKeysPath = typename Ctx::layout::Paths::template BranchPathOfLeaf<KeysPath>;
+
+        using NodeBase = std::remove_const_t<typename TreeNodePtr::BlockType>;
+        MyType* ctr = const_cast<MyType*>(&self);     // as the dispatchers: a node's adaptor reads it
+
+        auto resident = [&](const auto& id) {
+            return ptr_cast<NodeBase>(self.store().resident_block(id));
+        };
+        NodeBase* block = resident(self.root());
+        if (!block || !block->is_root() || block->header().ctr_type_hash() != self.hash()) {
+            return;
+        }
+
+        size_t level = static_cast<size_t>(block->level());
+        if (level >= InPlaceSpot::MaxLevels) {
+            return;
+        }
+        spot.levels = level;
+
+        while (level > 0)
+        {
+            if (block->block_type_hash() != BranchNode::BLOCK_HASH) [[unlikely]] {
+                return;
+            }
+            BranchNode* branch = static_cast<BranchNode*>(block);
+            const BranchNodeSO node(ctr, branch);
+            const auto keys_buffer = node.template substream<BranchKeysPath>();
+            using KeysBuffer = std::remove_cvref_t<decltype(keys_buffer)>;
+            const auto keys = keys_buffer.span(0);
+            size_t idx = KeysBuffer::template bound_in<false>(keys, key);
+            if (idx == keys.size()) {
+                if (keys.empty()) [[unlikely]] return;
+                idx--;      // past the last key: the last child's end
+            }
+            spot.nodes[level] = branch;
+            spot.idx[level] = idx;
+            block = resident(branch->values()[idx].id());
+            level--;
+            self.ctr_prefetch_node(block, level);
+            if (!block || static_cast<size_t>(block->level()) != level || block->is_root() ||
+                    block->header().ctr_type_hash() != self.hash()) [[unlikely]] {
+                return;     // damaged: the general way reports it
+            }
+        }
+
+        if (block->block_type_hash() != LeafNode::BLOCK_HASH) [[unlikely]] {
+            return;
+        }
+        LeafNode* leaf = static_cast<LeafNode*>(block);
+        const LeafNodeSO node(ctr, leaf);
+        const auto keys_buffer = node.template substream<KeysPath>();
+        using KeysBuffer = std::remove_cvref_t<decltype(keys_buffer)>;
+        if (!keys_buffer || !node.template substream<ValuesPath>()) [[unlikely]] {
+            return;
+        }
+        const auto keys = keys_buffer.span(0);
+        spot.pos = KeysBuffer::template bound_in<false>(keys, key);
+        spot.size = keys.size();
+        spot.keys = keys.data();
+        spot.leaf = leaf;
+    }
+
+    // The iterator at a found place, as a ride from the root leaves it
+    // (ctr_ride_root()): the path's handles are taken by the children the
+    // descent chose, the prefixes stay pending.
+    Expected<IterSharedPtr<ChunkImplT>> ctr_iterator_at(this const MyType& self, const InPlaceSpot& spot)
+    {
+        IterSharedPtr<ChunkImplT> state = self.make_block_iterator_state(std::type_identity<ChunkImplT>{});
+        auto& path = state->path();
+        path.resize(spot.levels + 1);
+        LOGOS_TRY(path[spot.levels], self.ctr_get_root_node());
+        for (size_t level = spot.levels; level > 0; level--) {
+            LOGOS_TRY(path[level - 1], self.ctr_get_block(spot.nodes[level]->values()[spot.idx[level]].id()));
+        }
+        state->iter_set_prefix_pending(spot.idx);
+        if (spot.pos < spot.size) [[likely]] {
+            state->finish_ride_at(spot.pos, spot.size, spot.keys[spot.pos], self.ctr_value_at(spot));
+        }
+        else {
+            state->finish_ride(spot.pos, spot.size);
+        }
+        state->iter_prefix_source("ctr_iterator_at");
+        return state;
+    }
+
+    // The value of a found entry (spot.pos < spot.size).
+    ValueView ctr_value_at(this const MyType& self, const InPlaceSpot& spot)
+        requires InPlace
+    {
+        const typename Ctx::nodes::LeafNodeSO node(const_cast<MyType*>(&self), spot.leaf);
+        return node.template substream<ValuesPath>().span(0)[spot.pos];
+    }
+
+    // Whether the key is there, its value in `value` if so; nothing when not
+    // read so (a store whose blocks are not resident, a damaged node).
+    Optional<bool> ctr_read_value(this const MyType& self, const KeyView& key, ValueView& value)
+        requires InPlace
+    {
+        InPlaceSpot spot [[indeterminate]];
+        spot.leaf = nullptr;
+        self.ctr_find_in_place(key, spot);
+        if (!spot.leaf) {
+            return {};
+        }
+        if (spot.pos == spot.size || spot.keys[spot.pos] != key) {
+            return false;
+        }
+        value = self.ctr_value_at(spot);
+        return true;
+    }
 
     IterSharedPtr<MapChunk<Key, Value, ApiProfileT>> find(this const MyType& self, const KeyView& key)
     {
@@ -155,6 +308,15 @@ struct ReadApi: Base {
 
     ChunkPtr find(const KeyView& key) const override {
         return this->adapted().Part::find(key);
+    }
+
+    Optional<bool> read_value(const KeyView& key, DTTViewType<typename Part::Value>& value) const override {
+        if constexpr (Part::InPlace) {
+            return this->adapted().Part::ctr_read_value(key, value);
+        }
+        else {
+            return {};
+        }
     }
 
     ChunkPtr seek_entry(CtrSizeT num) const override {

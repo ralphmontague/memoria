@@ -179,14 +179,14 @@ public:
     SWMRStoreSnapshotBase(
             SharedPtr<Store> store,
             CDescrPtr& snapshot_descriptor,
-            ReferenceCounterDelegate<Profile>* refcounter_delegate
+            ReferenceCounterDelegate<Profile>* refcounter_delegate,
+            std::shared_ptr<CtrInstancePool<Profile>> instance_pool = std::make_shared<CtrInstancePool<Profile>>()
     ) :
-        store_(store),
+        store_(std::move(store)),
+        instance_pool_(std::move(instance_pool)),
         snapshot_descriptor_(snapshot_descriptor),
         refcounter_delegate_(refcounter_delegate)
     {
-        instance_pool_ = std::make_shared<CtrInstancePool<Profile>>();
-
         if (MMA_UNLIKELY(!snapshot_descriptor_)) {
             MEMORIA_MAKE_GENERIC_ERROR("snapshot_descriptor is null").do_throw();
         }
@@ -228,12 +228,14 @@ public:
 
     CtrSharedPtr<CtrReferenceable<ApiProfileT>> find_ctr_instance(
         const CtrID& ctr_id,
-        SharedBlockConstPtr root
+        const SharedBlockConstPtr& root
     )
     {
         auto& instance_pool = this->instance_pool();
 
-        auto ptr = instance_pool.get(ctr_id, this->self_ptr());
+        // Its copies are atomic.
+        const auto self = this->self_ptr();
+        auto ptr = instance_pool.get(ctr_id, self);
         if (ptr) {
             auto ctr_hash = root->ctr_type_hash();
             auto instance_hash = ptr->type_hash();
@@ -254,7 +256,7 @@ public:
             auto ctr_intf = ProfileMetadata<Profile>::local()
                     ->get_container_operations(ctr_hash);
 
-            auto instance = ctr_intf->create_ctr_instance(this->self_ptr(), root, writable_);
+            auto instance = ctr_intf->create_ctr_instance(self, root, writable_);
 
             return instance_pool.put_new_instance(ctr_id, std::move(instance));
         }
@@ -1324,6 +1326,12 @@ public:
 
     Expected<SharedBlockPtr> createBlock(int32_t initial_size, const CtrID& ctr_id) override {
         return catch_as_error([&]{ return this->create_block_legacy(initial_size, ctr_id); });
+    }
+
+    // resident_block()'s conditions that are the store's: an inspection
+    // reads damaged blocks too, and refuses them where they are resolved.
+    bool reads_resident() const noexcept {
+        return store_->inspected_corrupt_.empty();
     }
 
     Expected<SharedBlockPtr> cloneBlock(const SharedBlockConstPtr& block, const CtrID& ctr_id) override {

@@ -17,7 +17,7 @@
 // SWMRStore, lite: its CowLite profile) against LMDB (its C API).
 //
 //   counters_bench <oltp|cow|lite|lmdb> <path> <sync|nosync> [n=<counters>] [txns=<T>]
-//                  [mb=<file MiB>] [cache=<MiB>] [seed=<S>] [heap]
+//                  [mb=<file MiB>] [cache=<MiB>] [seed=<S>] [heap] [ring] [batch=<K>]
 //
 // Phase 1, the fill: one transaction appends keys 0..n-1 in order, values 0,
 // and commits durably. Memoria's stores: Map<BigInt, BigInt> (the registry has no
@@ -27,6 +27,12 @@
 // Phase 2, the updates: T transactions, each finds a random counter, adds 1
 // and commits. The same key sequence for both. OLTPStore: with_value (one
 // descent). LMDB: a cursor, MDB_SET_KEY, mdb_cursor_put with MDB_CURRENT.
+//   ring:   Memoria's I/O on the thread's io_uring, as in msqld (the main
+//           context reaps); else pwritev2 and fdatasync.
+//
+//   batch:  K increments in a transaction (1 by default).
+//           tps counts transactions.
+//
 //   sync:   Memoria a consistency point every commit; LMDB as by default.
 //   nosync: Memoria commits without a consistency point; LMDB MDB_NOSYNC.
 //
@@ -41,6 +47,7 @@
 #include <memoria/api/map/map_api.hpp>
 #include <memoria/memoria.hpp>
 #include <memoria/core/memory/heaps.hpp>
+#include <memoria/core/io/io_ring.hpp>
 
 #include <lmdb.h>
 
@@ -54,6 +61,8 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <memory>
+#include <optional>
 #include <random>
 #include <string>
 #include <string_view>
@@ -73,6 +82,7 @@ struct Options {
     uint64_t txns{1'000'000};
     uint64_t mb{4096};
     uint64_t cache_mb{2048};
+    uint64_t batch{1};
     uint64_t seed{42};
 };
 
@@ -104,7 +114,7 @@ void report(const Options& o, Result& r)
 {
     std::sort(r.lat_ns.begin(), r.lat_ns.end());
     auto pct = [&](double p) { return r.lat_ns[std::min(r.lat_ns.size() - 1, size_t(p * double(r.lat_ns.size())))] / 1000.0; };
-    const bool ok = r.count == o.n && r.sum == o.txns;
+    const bool ok = r.count == o.n && r.sum == o.txns * o.batch;
     std::printf("%s %s fill_s=%.3f tps=%.0f p50_us=%.2f p99_us=%.2f written_kb_per_commit=%.2f count=%llu sum=%llu %s\n",
                 o.kind.c_str(), o.sync ? "sync" : "nosync", r.fill_s, double(o.txns) / r.update_s, pct(0.50), pct(0.99),
                 double(r.written) / double(o.txns) / 1024.0, (unsigned long long)r.count, (unsigned long long)r.sum,
@@ -147,12 +157,14 @@ Result run_memoria(const Options& o, StorePtr store)
     const uint64_t w0 = written_bytes();
     t0 = Clock::now();
     for (uint64_t t = 0; t < o.txns; t++) {
-        const int64_t key = int64_t(rng() % o.n);
         const auto tc = Clock::now();
         value_or_throw(store->write([&](auto& snp) {
             snp.set_consistency_point(cp);
             auto map = find<MapT>(snp, id);
-            map->with_value(key, [](auto v) { return decltype(v){*v + 1}; });
+            for (uint64_t b = 0; b < o.batch; b++) {
+                const int64_t key = int64_t(rng() % o.n);
+                map->with_value(key, [](auto v) { return decltype(v){*v + 1}; });
+            }
         }));
         r.lat_ns.push_back(float(std::chrono::duration<double, std::nano>(Clock::now() - tc).count()));
     }
@@ -215,19 +227,21 @@ Result run_lmdb(const Options& o)
     const uint64_t w0 = written_bytes();
     t0 = Clock::now();
     for (uint64_t t = 0; t < o.txns; t++) {
-        size_t k = size_t(rng() % o.n);
         const auto tc = Clock::now();
         MDB_txn* txn;
         mdb_ok(mdb_txn_begin(env, nullptr, 0, &txn), "mdb_txn_begin");
         MDB_cursor* cur;
         mdb_ok(mdb_cursor_open(txn, dbi, &cur), "mdb_cursor_open");
-        MDB_val key{sizeof(k), &k}, val;
-        mdb_ok(mdb_cursor_get(cur, &key, &val, MDB_SET_KEY), "mdb_cursor_get");
-        uint64_t v;
-        std::memcpy(&v, val.mv_data, sizeof(v));
-        v++;
-        MDB_val nv{sizeof(v), &v};
-        mdb_ok(mdb_cursor_put(cur, &key, &nv, MDB_CURRENT), "mdb_cursor_put");
+        for (uint64_t b = 0; b < o.batch; b++) {
+            size_t k = size_t(rng() % o.n);
+            MDB_val key{sizeof(k), &k}, val;
+            mdb_ok(mdb_cursor_get(cur, &key, &val, MDB_SET_KEY), "mdb_cursor_get");
+            uint64_t v;
+            std::memcpy(&v, val.mv_data, sizeof(v));
+            v++;
+            MDB_val nv{sizeof(v), &v};
+            mdb_ok(mdb_cursor_put(cur, &key, &nv, MDB_CURRENT), "mdb_cursor_put");
+        }
         mdb_cursor_close(cur);
         mdb_ok(mdb_txn_commit(txn), "mdb_txn_commit");
         r.lat_ns.push_back(float(std::chrono::duration<double, std::nano>(Clock::now() - tc).count()));
@@ -261,23 +275,25 @@ int main(int argc, char** argv)
 {
     if (argc < 4) {
         std::fprintf(stderr, "usage: counters_bench <oltp|cow|lite|lmdb> <path> <sync|nosync> [n=N] [txns=T] [mb=MiB] [cache=MiB] "
-                             "[seed=S] [heap]\n");
+                             "[seed=S] [heap] [ring] [batch=K]\n");
         return 2;
     }
     Options o;
     o.kind = argv[1];
     o.path = argv[2];
     o.sync = std::string_view(argv[3]) == "sync";
-    bool heap = false;
+    bool heap = false, ringed = false;
     for (int c = 4; c < argc; c++) {
         std::string_view a = argv[c];
         auto num = [&](std::string_view p) { return std::strtoull(argv[c] + p.size(), nullptr, 10); };
         if (a == "heap") heap = true;
+        else if (a == "ring") ringed = true;
         else if (a.starts_with("n=")) o.n = num("n=");
         else if (a.starts_with("txns=")) o.txns = num("txns=");
         else if (a.starts_with("mb=")) o.mb = num("mb=");
         else if (a.starts_with("cache=")) o.cache_mb = num("cache=");
         else if (a.starts_with("seed=")) o.seed = num("seed=");
+        else if (a.starts_with("batch=")) o.batch = num("batch=");
         else {
             std::fprintf(stderr, "unknown option %s\n", argv[c]);
             return 2;
@@ -288,6 +304,13 @@ int main(int argc, char** argv)
         memory::bind_thread(0, memory::Routing::MALLOC);
     }
     InitMemoriaExplicit();
+    // Before the store: its driver takes the thread's ring.
+    std::unique_ptr<io::IoRing> ring;
+    std::optional<io::IoRing::Binding> binding;
+    if (ringed) {
+        ring = value_or_throw(io::IoRing::make(256));
+        binding.emplace(*ring);
+    }
     Result r;
     const auto params = SWMRParams(o.mb).cache_size(o.cache_mb << 20);
     if (o.kind != "lmdb") remove_files(o.path);
@@ -300,5 +323,5 @@ int main(int argc, char** argv)
         return 2;
     }
     report(o, r);
-    return r.count == o.n && r.sum == o.txns ? 0 : 1;
+    return r.count == o.n && r.sum == o.txns * o.batch ? 0 : 1;
 }

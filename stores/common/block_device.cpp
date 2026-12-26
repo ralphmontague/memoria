@@ -25,8 +25,10 @@
 #include <fcntl.h>
 #include <linux/falloc.h>
 #include <linux/fs.h>
+#include <linux/magic.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <sys/vfs.h>
 #include <sys/uio.h>
 #include <climits>
 #include <unistd.h>
@@ -331,6 +333,8 @@ Expected<std::unique_ptr<FileDevice>> FileDevice::open(const std::filesystem::pa
     }
 
     std::unique_ptr<FileDevice> dev(new FileDevice(path, fd, 0, direct, options.read_only));
+    struct statfs fs;
+    dev->parallel_writes_ = direct && ::fstatfs(fd, &fs) == 0 && fs.f_type != TMPFS_MAGIC;
     const char* fua_env = std::getenv("MEMORIA_DEVICE_FUA");
     dev->no_sync_ = options.no_sync;
     dev->native_fua_ = !options.no_sync && (options.native_fua || (fua_env && std::string_view(fua_env) == "native"));
@@ -398,6 +402,7 @@ Expected<std::unique_ptr<FileDevice>> FileDevice::open_partition(const std::file
 
     std::unique_ptr<FileDevice> dev(new FileDevice(path, fd, size, true, options.read_only));
     dev->block_ = true;
+    dev->parallel_writes_ = true;
     dev->capacity_ = size;
     const char* fua_env = std::getenv("MEMORIA_DEVICE_FUA");
     dev->native_fua_ = options.native_fua || (fua_env && std::string_view(fua_env) == "native");

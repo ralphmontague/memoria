@@ -863,6 +863,22 @@ public:
     };
 
 
+    // The row of child `idx` after a change in place below it, `change`
+    // (PackedDataTypeBufferSO::carry_row()); then this node's change.
+    struct CarryUpdateFn {
+        template <size_t Idx, typename StreamType>
+        void stream(StreamType&& tree, size_t idx, BranchNodeEntry& change)
+        {
+            if constexpr (requires { tree.carry_row(idx, std::get<Idx>(change)); }) {
+                tree.carry_row(idx, std::get<Idx>(change));
+            }
+        }
+    };
+
+    void carry_update(size_t idx, BranchNodeEntry& change) {
+        Dispatcher(state()).dispatchNotEmpty(allocator(), CarryUpdateFn(), idx, change);
+    }
+
     void commit_update(size_t idx, const BranchNodeEntry& keys, UpdateState& update_state) {
         CommitUpdateFn fn2;
         Dispatcher(state()).dispatchNotEmpty(allocator(), fn2, idx, keys, update_state);

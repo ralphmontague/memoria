@@ -243,8 +243,8 @@ Invariants:
   openable it does not open (the error names both slots' problems); if one is openable it
   opens that one and CP2 is unknown.
 - **HS4 write order (A5)** A CP's header is written only after every block the CP reaches
-  (and its counters area or queue blocks) is durable: dirty blocks flushed, then a FLUSH
-  completed (IQ3), then the FUA header write.
+  (and its counters area or queue blocks) is durable: dirty blocks flushed, then the header's
+  PREFLUSH | FUA write (IQ3), entered after them or chained to them (docs/io-stack-design.md, Q5).
 - **HS5 no regression** Once CP c's header is durable, no write may make a CP older than c
   openable again, nor make CP c unopenable before a CP newer than c is durable. In
   particular a durable newest header MUST NOT be rewritten in place.
@@ -845,7 +845,8 @@ share the queue; BC9).
 ## B9. The consistency point's write (detail of B8 step 13)
 
 Order: (a) every dirty non-held block, sorted and merged, CHECKPOINT; (b) wait for all;
-(c) FLUSH; (d) header slot FUA (emulated: write + fdatasync). Laws: HS4 (no header before (c)
+(c) FLUSH; (d) header slot FUA (emulated: write + fdatasync). (c) and (d) are one PREFLUSH |
+FUA request, and (b) is a link of the ring where the driver chains. Laws: HS4 (no header before (c)
 completes), CR1 (the counters/queue go to the new slot's area as dirty blocks of (a)), BC12
 (earlier write-backs went to free extents). A crash at any operation opens either the
 previous CP or this one, never a mixture (the crash gate's prediction: the last header write

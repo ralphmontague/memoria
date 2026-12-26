@@ -100,6 +100,41 @@ A driver with FUA (io_uring: `RWF_DSYNC`; a file opened `O_DSYNC` per request) m
 3 one request; without it the queue emulates it: Flush, Write, Flush. The two barriers of
 docs/swmr-aio-design.md A5 are R3 instances; the crash gate (S4) checks this path.
 
+**The chain (2026-12-23; built, the test suite run on it; no test fails a write inside a store's
+chain yet).** The steps are a chain of two nodes: the blocks,
+then the header's write with its barriers. The writes of a node go in any order. The second node
+goes to the device only if every write of the first has succeeded.
+
+- `BlockCache::flush(then)` takes the header's request. `IoQueue::start_chain(writes, last)`
+  enters both nodes in one submission, where the driver chains them
+  (`IoDriver::can_chain()`) and no other write is queued or in flight. Elsewhere the cache waits
+  for the blocks and then enters the header.
+- The ring's links (`IOSQE_IO_LINK`) are serial, so they do not keep a node's writes parallel.
+  `RingDriver` links the whole chain only where that loses nothing: a node of one transfer, or a
+  file whose writes do not run together (`FileDevice::parallel_writes()`: the page cache, tmpfs).
+  On a partition or a file with O_DIRECT the blocks go as a batch, and then the header's three
+  operations as a link: two submissions.
+- `IOSQE_IO_DRAIN` orders a batch before a barrier in one submission. It is not used: a failed
+  write does not cancel what is drained after it, and it waits for the other fibers' reads.
+- A failed operation cancels the ones after it (`IoRequest::cancelled`), so no header follows a
+  block that was not written. A short or interrupted write is finished by the driver, and the
+  cancelled ones are entered again. A header's failed first barrier (`IoRequest::barrier_failed`)
+  refuses writers, as a failed FLUSH did (E59).
+- A waiter that reaps sleeps once for a link's completions.
+
+Costs: `counters_bench oltp sync`, one of 1M counters a transaction (four blocks and the header),
+tmpfs, one core, the main context reaping (`ring`). Medians of three runs of 200,000.
+
+| | submissions | commits/s |
+|---|---|---|
+| the ring, three waits (before) | 3 | 89,100 |
+| the blocks as a batch, then a link | 2 | 105,000 |
+| one link (what tmpfs takes) | 1 | 137,500 |
+| no ring: `pwritev2`, `fdatasync` | | 161,900 |
+
+The kernel gives a ring's `fdatasync`, and on tmpfs its writes too, to a worker thread: each
+submission is a switch to it and back. The second row was forced on tmpfs to measure it.
+
 ### Q6. Completions
 
 A completion runs where its transfer completes: on the dispatching thread for the synchronous

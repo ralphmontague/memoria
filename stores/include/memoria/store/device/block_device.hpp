@@ -235,6 +235,11 @@ public:
     // Whether the file is open with O_DIRECT.
     bool direct() const noexcept { return direct_; }
 
+    // Whether writes in flight together run together: not through the page
+    // cache, and not on tmpfs (O_DIRECT there is a copy too). There the
+    // kernel gives a ring's writes to a worker of its own, one after another.
+    bool parallel_writes() const noexcept { return parallel_writes_; }
+
     // Whether it is a block device (a partition), not a file.
     bool is_block_device() const noexcept { return block_; }
 
@@ -268,6 +273,7 @@ private:
     bool native_fua_{};
     bool block_{};
     bool no_sync_{};
+    bool parallel_writes_{};
 };
 
 // Whether `path` names a block device (a partition): the stores take one

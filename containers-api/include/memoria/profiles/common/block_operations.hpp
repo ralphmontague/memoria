@@ -163,6 +163,13 @@ struct IBlockOperationsBase {
             BlockType* block,
             std::function<void (ChildRef<BlockID>&)> fn
     ) const = 0;
+
+    // The references whose hash is zero (a changed child's, not sealed
+    // yet): one or two of a node's hundred, so the node looks for them.
+    virtual void for_each_unsealed_child_ref(
+            BlockType* block,
+            std::function<void (ChildRef<BlockID>&)> fn
+    ) const = 0;
 };
 
 template <typename Profile>

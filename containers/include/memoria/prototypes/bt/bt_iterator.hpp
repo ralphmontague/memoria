@@ -325,8 +325,13 @@ public:
             iter_set_leaf_prefix(prefix);
             return;
         }
+        // One by one: the ride has just written them so, and a wider read of
+        // them waits for the cache.
+#pragma GCC novector
         for (size_t l = 1; l < levels; l++) {
             chosen_[l] = static_cast<uint32_t>(chosen[l]);
+            // An update up the path finds its nodes in their parents by it.
+            path_.set_child_idx_hint(l - 1, static_cast<size_t>(chosen[l]));
         }
         prefix_valid_ = false;
         prefix_pending_ = true;

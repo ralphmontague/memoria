@@ -45,6 +45,8 @@ struct RingDriver::Op final: io::RingOp {
     int seen{};
     int transfer_cqe{};
     int32_t error{};          // the first failure, -errno
+    int error_at{};           // its place
+    size_t linked{};          // of `pending`, counted in the driver's linked_
     bool short_transfer{};
     Expected<void> discarded; // a DISCARD's status, from the helper thread
     // A DISCARD on the ring (P5): the block device's command, or a hole in
@@ -58,12 +60,18 @@ struct RingDriver::Op final: io::RingOp {
             driver->finished(this);
             return;
         }
-        const bool is_transfer = transfer->op != IoOp::FLUSH && seen++ == transfer_cqe;
+        const int at = seen++;
+        const bool is_transfer = transfer->op != IoOp::FLUSH && at == transfer_cqe;
+        if (linked) {
+            linked--;
+            driver->linked_--;
+        }
         if (result < 0) {
             // A short write breaks the link: the FUA's fdatasync after it is
             // cancelled, and the retry of the whole transfer makes it again.
             if (!error && !(short_transfer && result == -ECANCELED)) {
                 error = result;
+                error_at = at;
             }
         }
         else if (is_transfer && static_cast<uint64_t>(result) < bytes) {
@@ -283,6 +291,32 @@ bool RingDriver::synchronous() const noexcept {
     return !io::IoRing::current();
 }
 
+bool RingDriver::can_chain(std::span<const std::unique_ptr<IoTransfer>> transfers)
+{
+    io::IoRing* ring = io::IoRing::current();
+    if (!ring || (transfers.size() > 2 && device_.parallel_writes())) {
+        return false;
+    }
+    // Two barriers around the last one.
+    const size_t operations = transfers.size() + 2;
+    if (!ring->links(operations)) {
+        return false;
+    }
+    // start()'s checks, before any of them is prepared: one refused there
+    // would leave the rest linked without it.
+    for (const auto& t: transfers) {
+        uint64_t at = t->pos;
+        for (IoRequest* r: t->parts) {
+            if (!device_.check_transfer(at, r->buffer, true)) {
+                return false;
+            }
+            at += r->buffer.size();
+        }
+    }
+    ring->reserve(static_cast<unsigned>(operations));
+    return true;
+}
+
 void RingDriver::start(IoTransfer& t)
 {
     io::IoRing* ring = io::IoRing::current();
@@ -324,6 +358,8 @@ void RingDriver::start(IoTransfer& t)
     op->transfer = &t;
     op->bytes = t.bytes;
     op->error = 0;
+    op->error_at = 0;
+    op->linked = 0;
     op->short_transfer = false;
     op->seen = 0;
     op->transfer_cqe = 0;
@@ -370,7 +406,9 @@ void RingDriver::start(IoTransfer& t)
     else {
         const bool fua = t.flags & IO_FUA;
         const bool native = fua && limits_.native_fua;
-        // The chain in one submit (IQ3, IQ11).
+        const bool to_next = t.chain == IoTransfer::Chain::LINKED;
+        // The chain in one submit (IQ3, IQ11). can_chain() made the room for
+        // a chain of transfers, and this finds it.
         ring->reserve(1 + ((t.flags & IO_PREFLUSH) ? 1 : 0) + (fua && !native ? 1 : 0));
         op->pending = 1;
         if (t.flags & IO_PREFLUSH) {
@@ -379,10 +417,14 @@ void RingDriver::start(IoTransfer& t)
             ring->fdatasync(fd, op, true);
         }
         ring->writev(fd, op->iov.data(), static_cast<unsigned>(op->iov.size()), t.pos, native ? RWF_DSYNC : 0, op,
-                     fua && !native);
+                     (fua && !native) || to_next);
         if (fua && !native) {
             op->pending++;
-            ring->fdatasync(fd, op);
+            ring->fdatasync(fd, op, to_next);
+        }
+        if (op->pending > 1 || t.chain != IoTransfer::Chain::NO) {
+            op->linked = static_cast<size_t>(op->pending);
+            linked_ += op->linked;
         }
     }
     in_flight_++;
@@ -493,6 +535,13 @@ void RingDriver::finished(Op* op) noexcept
         status = std::move(op->discarded);
         op->discarded = Expected<void>{};
     }
+    else if (op->error == -ECANCELED && t.chain != IoTransfer::Chain::NO) {
+        for (IoRequest* r: t.parts) {
+            r->cancelled = true;
+        }
+        status = make_error(ErrorCode::IO, "{}: a write of {} bytes at {} was cancelled: one before it in its chain failed",
+                            device_.describe(), t.bytes, t.pos);
+    }
     else if (op->error == -EINTR || op->error == -EAGAIN) {
         // Interrupted or would block: retried, as the synchronous driver
         // retries EINTR (the whole of it, synchronously; a FUA's fdatasync
@@ -500,6 +549,9 @@ void RingDriver::finished(Op* op) noexcept
         status = execute_transfer(device_, limits_, t);
     }
     else if (op->error) {
+        if ((t.flags & IO_PREFLUSH) && op->error_at == 0) {
+            t.parts.front()->barrier_failed = true;
+        }
         status = make_error(op->error == -ENOSPC || op->error == -EDQUOT ? ErrorCode::OUT_OF_SPACE : ErrorCode::IO,
                             "{}: {} of {} bytes at {} failed: {}", device_.describe(),
                             t.op == IoOp::READ ? "a read" : t.op == IoOp::WRITE ? "a write" : "a flush",
@@ -520,7 +572,8 @@ bool RingDriver::reap(bool wait)
     if (!ring || in_flight_ == 0) {
         return false;
     }
-    ring->reap(wait);
+    // The operations of a link complete one after another: one sleep.
+    ring->reap(wait, std::max<size_t>(linked_, 1));
     return true;
 }
 

@@ -81,8 +81,9 @@
 #include <memoria/fibers/mutex.hpp>
 
 #include <array>
+#include <bit>
 #include <functional>
-#include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace memoria::store {
@@ -133,6 +134,105 @@ struct CacheEntry {
     fibers::wait_list waiters;
 
     CacheEntry(uint64_t p, size_t size): pos(p), bytes(size, AlignedBuffer::Uninitialized{}) {}
+
+    // As a new entry over the same buffer. Nothing of the block before stays:
+    // it was unpinned (so nobody waits), off the dirty list and the ring.
+    void renew(uint64_t p) noexcept
+    {
+        pos = p;
+        pins = 0;
+        state = LOADING;
+        referenced = true;
+        redirtied = discarded = prefetched = from_domain = held = listed = sealed = attested = false;
+        seal_kind = 0;
+        dirty_prev = dirty_next = nullptr;
+        ring_index = 0;
+    }
+};
+
+// The resident entries by position: open addressing with linear probing, at
+// most half full, a removal closes the gap. A look is one multiplication and
+// most often one line of memory; a commit makes some fifty.
+class PositionMap {
+    struct Slot {
+        uint64_t pos{};
+        CacheEntry* entry{};        // null: a free slot
+    };
+    std::vector<Slot> slots_;
+    size_t size_{};
+    unsigned shift_{64};
+
+    static constexpr size_t MIN_SLOTS = 64;
+
+    size_t home(uint64_t pos) const noexcept { return (pos * 0x9E3779B97F4A7C15ull) >> shift_; }
+    size_t next(size_t at) const noexcept { return (at + 1) & (slots_.size() - 1); }
+
+    void put(uint64_t pos, CacheEntry* entry) noexcept
+    {
+        size_t at = home(pos);
+        while (slots_[at].entry) {
+            at = next(at);
+        }
+        slots_[at] = Slot{pos, entry};
+    }
+
+    void rehash(size_t slots)
+    {
+        std::vector<Slot> old = std::exchange(slots_, std::vector<Slot>(slots));
+        shift_ = 64 - std::countr_zero(slots);
+        for (const Slot& slot: old) {
+            if (slot.entry) {
+                put(slot.pos, slot.entry);
+            }
+        }
+    }
+
+public:
+    PositionMap() { rehash(MIN_SLOTS); }
+
+    size_t size() const noexcept { return size_; }
+
+    // Null: no entry at `pos`.
+    CacheEntry* find(uint64_t pos) const noexcept
+    {
+        for (size_t at = home(pos); slots_[at].entry; at = next(at)) {
+            if (slots_[at].pos == pos) {
+                return slots_[at].entry;
+            }
+        }
+        return nullptr;
+    }
+
+    // `pos` has no entry.
+    void insert(uint64_t pos, CacheEntry* entry)
+    {
+        if ((size_ + 1) * 2 > slots_.size()) {
+            rehash(slots_.size() * 2);
+        }
+        put(pos, entry);
+        size_++;
+    }
+
+    void erase(uint64_t pos) noexcept
+    {
+        size_t at = home(pos);
+        while (slots_[at].entry && slots_[at].pos != pos) {
+            at = next(at);
+        }
+        if (!slots_[at].entry) {
+            return;
+        }
+        // The entries after it that a probe would no longer reach move back.
+        const size_t mask = slots_.size() - 1;
+        for (size_t from = next(at); slots_[from].entry; from = next(from)) {
+            if (((from - home(slots_[from].pos)) & mask) >= ((from - at) & mask)) {
+                slots_[at] = slots_[from];
+                at = from;
+            }
+        }
+        slots_[at] = Slot{};
+        size_--;
+    }
 };
 
 }
@@ -175,6 +275,9 @@ public:
     // The block was checked against a parent's reference (E1).
     bool attested() const noexcept { return entry_->attested; }
     void mark_attested() const noexcept { entry_->attested = true; }
+    // As mark_sealed(), and the references of its parents get this seal from
+    // the same commit: there is nothing left to check it against.
+    void mark_sealed_and_attested() const noexcept { entry_->sealed = entry_->attested = true; }
 
     // Another pin on the same block.
     CachePin clone() const noexcept;
@@ -279,7 +382,10 @@ public:
     };
 
     // Writes every dirty block, in position order; they become clean.
-    Expected<void> flush();
+    // `then`: a PREFLUSH write entered after them, only if all were written
+    // (IoQueue::start_chain(), or one wait more). Its status is its own, by
+    // its `done`; it never ran when this fails.
+    Expected<void> flush(IoRequest* then = nullptr);
 
     // Waits until no write is in flight (TR: a discard submitted while a
     // write-back of a block of its range flies could be overtaken by it).
@@ -323,10 +429,46 @@ public:
     // A walk reads ahead while this grows (a warm walk does not).
     uint64_t cold_reads() const noexcept { return misses_ + prefetch_hits_; }
     bool resident(uint64_t pos) const;
+
+    // The bytes of the block at `pos`, null unless a get() of `size` bytes
+    // would return them as they are: resident, loaded, validated and checked
+    // against a reference. Not pinned: they stay until the next call that
+    // may load or create a block (get(), create(), prefetch(), shrink()) or
+    // suspend. `dirty`: a block its holder changes in place.
+    struct Resident {
+        uint8_t* bytes{};
+        bool dirty{};
+    };
+    Resident peek(uint64_t pos, size_t size) noexcept
+    {
+        detail::CacheEntry* e = peek_entry(pos, size);
+        return e ? Resident{e->bytes.data(), e->state == detail::CacheEntry::DIRTY} : Resident{};
+    }
+    // The same, pinned; an empty pin for null.
+    CachePin peek_pin(uint64_t pos, size_t size) noexcept
+    {
+        detail::CacheEntry* e = peek_entry(pos, size);
+        if (!e) {
+            return {};
+        }
+        e->pins++;
+        return CachePin(this, e);
+    }
     BlockCacheStats stats() const noexcept;
 
 private:
     friend class CachePin;
+
+    detail::CacheEntry* peek_entry(uint64_t pos, size_t size) noexcept
+    {
+        detail::CacheEntry* e = map_.find(pos);
+        if (!e || e->bytes.size() != size || e->prefetched || e->state == detail::CacheEntry::LOADING ||
+            e->state == detail::CacheEntry::FAILED || !(e->attested || e->state == detail::CacheEntry::DIRTY)) {
+            return nullptr;
+        }
+        e->referenced = true;
+        return e;
+    }
 
     struct BackgroundWrite;
     struct PrefetchRead;
@@ -392,9 +534,18 @@ private:
     bool overlaps_resident(uint64_t pos, size_t size) const noexcept;
     size_t bound_;
     size_t resident_{0};
-    std::unordered_map<uint64_t, detail::CacheEntry*> map_;
+    detail::PositionMap map_;
     std::vector<detail::CacheEntry*> ring_;
     size_t hand_{};
+
+    // Entries that left the cache, their buffers with them, for the next
+    // ones of the size: a commit makes as many blocks as it frees.
+    static constexpr size_t MAX_SPARE = 32;
+    static constexpr size_t MAX_SPARE_SIZE = 64 * 1024;
+    std::array<std::vector<detail::CacheEntry*>, 17> spare_;
+    detail::CacheEntry* new_entry(uint64_t pos, size_t size);
+    // Of an entry nobody pins, out of the map.
+    void free_entry(detail::CacheEntry* entry) noexcept;
 
     // How many resident blocks there are of each size, by its log2. A search
     // for a larger block over a position is one lookup a size; it leaves out
@@ -417,6 +568,7 @@ private:
     };
     std::vector<detail::CacheEntry*> flush_dirty_;
     std::vector<FlushItem> flush_items_;
+    std::vector<IoRequest*> flush_requests_;
     detail::CacheEntry* dirty_tail_{};
     size_t dirty_count_{};
     size_t dirty_bytes_{};

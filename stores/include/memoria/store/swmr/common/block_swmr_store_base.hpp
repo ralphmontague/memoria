@@ -20,6 +20,7 @@
 #pragma once
 
 #include <memoria/store/swmr/common/swmr_store_base.hpp>
+#include <memoria/store/swmr/common/handle_pool.hpp>
 #include <memoria/store/device/block_cache.hpp>
 #include <memoria/store/device/ring_driver.hpp>
 #include <memoria/store/swmr/common/block_placement_cache.hpp>
@@ -69,19 +70,6 @@ public:
 };
 
 }
-
-// A block handle that pins its cache block for its life.
-template <typename Shared>
-class PinnedShared: public Shared {
-    store::CachePin pin_;
-public:
-    template <typename... Args>
-    PinnedShared(store::CachePin&& pin, Args&&... args):
-        Shared(std::forward<Args>(args)...), pin_(std::move(pin))
-    {}
-
-    const store::CachePin& pin() const noexcept { return pin_; }
-};
 
 // The cache's bound: SWMRParams::cache_size(), unless MEMORIA_SWMR_CACHE_BOUND
 // (bytes) is set; the tests run the store with it at 0, so that every block
@@ -236,6 +224,15 @@ public:
         return pin;
     }
 
+    // Null after close(), and when a load_block_pin() is needed.
+    store::BlockCache::Resident resident_bytes(uint64_t file_pos, size_t size) noexcept {
+        return MMA_LIKELY(bool(cache_)) ? cache_->peek(file_pos, size) : store::BlockCache::Resident{};
+    }
+
+    store::CachePin resident_pin(uint64_t file_pos, size_t size) noexcept {
+        return MMA_LIKELY(bool(cache_)) ? cache_->peek_pin(file_pos, size) : store::CachePin{};
+    }
+
     // 0 after close(): a reader's walk then fails at its next load.
     uint64_t cache_cold_reads() const noexcept {
         return cache_ ? cache_->cold_reads() : 0;
@@ -284,11 +281,52 @@ public:
     // A consistency point's data barrier is flush_data()'s.
     void store_superblock(SuperblockT* superblock, uint64_t sb_slot) override
     {
-        store::AlignedBuffer bytes(BASIC_BLOCK_SIZE);
-        std::memcpy(bytes.data(), superblock, sizeof(SuperblockT));
-        SuperblockT::seal(bytes.span());
-        ok_or_throw(cache_->queue().write(sb_slot * BASIC_BLOCK_SIZE, bytes.span(),
+        // A private copy of a block's size (copy_superblock(),
+        // get_superblock() of a slot): sealed in place.
+        const std::span<uint8_t> bytes(ptr_cast<uint8_t>(superblock), BASIC_BLOCK_SIZE);
+        SuperblockT::seal(bytes);
+        ok_or_throw(cache_->queue().write(sb_slot * BASIC_BLOCK_SIZE, bytes,
                                           store::IoClass::CHECKPOINT, store::IO_FUA));
+    }
+
+    // A consistency point's I/O (A5): the dirty blocks, a barrier, the
+    // header, a barrier. The blocks go in any order among themselves; the
+    // header only after all of them are written, in the same submission where
+    // the driver chains them.
+    void store_consistency_point(SuperblockT* header, uint64_t sb_slot) override
+    {
+        this->check_if_open();
+        const std::span<uint8_t> bytes(ptr_cast<uint8_t>(header), BASIC_BLOCK_SIZE);
+        SuperblockT::seal(bytes);
+
+        Expected<void> status;
+        store::IoRequest request{
+            .op = store::IoOp::WRITE, .cls = store::IoClass::CHECKPOINT,
+            .flags = store::IO_PREFLUSH | store::IO_FUA, .pos = sb_slot * BASIC_BLOCK_SIZE, .buffer = bytes,
+            .done = [](store::IoRequest& r, Expected<void>&& result) noexcept {
+                *static_cast<Expected<void>*>(r.context) = std::move(result);
+            },
+            .context = &status
+        };
+        ok_or_throw(cache_->flush(&request));
+        if (MMA_UNLIKELY(!status))
+        {
+            if (request.barrier_failed) {
+                refuse_writers_after_barrier(status);
+            }
+            ok_or_throw(std::move(status));
+        }
+    }
+
+    // E59 (fsyncgate): a failed barrier may have lost writes the cache took
+    // as written (CLEAN); a later barrier reports success over the loss.
+    // Writers are refused until a reopen, which starts from the last durable
+    // consistency point.
+    void refuse_writers_after_barrier(const Expected<void>& barrier)
+    {
+        this->refuse_writers(fmt::format(
+            "a barrier failed ({}): writes before it may be lost; reopen the store",
+            std::string(barrier.error().message())));
     }
 
     // Zeros: no magic, so an open takes the other slot.
@@ -551,18 +589,21 @@ public:
             if (MMA_UNLIKELY(!SuperblockT::sealed(bytes))) {
                 return make_error(ErrorCode::CORRUPT_DATA, "The superblock at {} fails its check word", file_pos);
             }
+            if (auto problem = ptr_cast<const SuperblockT>(bytes.data())->id_problem(); MMA_UNLIKELY(!problem.empty())) {
+                return make_error(ErrorCode::CORRUPT_DATA, "The superblock at {}: {}", file_pos, problem);
+            }
             return {};
         }, SEAL_SUPERBLOCK);
         SuperblockT* sb = ptr_cast<SuperblockT>(pin.data());
-        if (auto problem = sb->id_problem(); MMA_UNLIKELY(!problem.empty())) {
-            throw_error(make_error(ErrorCode::CORRUPT_DATA, "The superblock at {}: {}", file_pos, problem));
-        }
         return SharedSBPtr<SuperblockT>{sb, new detail::CacheSBPtrShared(std::move(pin), cache_.get())};
     }
 
     SharedSBPtr<SuperblockT> create_superblock(uint64_t file_pos)
     {
-        auto pin = create_block_pin(file_pos, BASIC_BLOCK_SIZE, true, SEAL_SUPERBLOCK);
+        // Zeroed once: the superblock by its value-initialization, the rest
+        // of the block here.
+        auto pin = create_block_pin(file_pos, BASIC_BLOCK_SIZE, false, SEAL_SUPERBLOCK);
+        std::memset(pin.data() + sizeof(SuperblockT), 0, BASIC_BLOCK_SIZE - sizeof(SuperblockT));
         SuperblockT* sb = new (pin.data()) SuperblockT();
         return SharedSBPtr<SuperblockT>{sb, new detail::CacheSBPtrShared(std::move(pin), cache_.get())};
     }
@@ -610,15 +651,9 @@ public:
     {
         this->check_if_open();
         ok_or_throw(cache_->flush());
-        // E59 (fsyncgate): a failed barrier may have lost writes the cache
-        // took as written (CLEAN); a later barrier reports success over the
-        // loss. Writers are refused until a reopen, which starts from the
-        // last durable consistency point.
         auto barrier = cache_->queue().flush(store::IoClass::CHECKPOINT);
         if (MMA_UNLIKELY(!barrier)) {
-            this->refuse_writers(fmt::format(
-                "a barrier failed ({}): writes before it may be lost; reopen the store",
-                std::string(barrier.error().message())));
+            refuse_writers_after_barrier(barrier);
             ok_or_throw(std::move(barrier));
         }
     }

@@ -853,22 +853,40 @@ private:
 };
 
 
+// Objects kept for reuse. The pool and its objects are used by one thread, as
+// the counts of the objects are (SharedPtrHolder): the count of the pool's
+// shelf is not atomic either. (A shared_ptr to the pool in each object was two
+// atomic operations a take and two a return, of every iterator.)
 template <typename T>
-class HeavyObjectPool: public PoolBase, public boost::enable_shared_from_this<HeavyObjectPool<T>> {
+class HeavyObjectPool: public PoolBase {
+
+    class Descriptor;
+
+    // The free objects; alive while the pool or an object taken from it is.
+    struct Shelf {
+        Descriptor* head{};
+        size_t refs{1};         // the pool's own and one a taken object
+        bool closed{};          // the pool is gone: a returned object is deleted
+
+        void unref() noexcept {
+            if (--refs == 0) {
+                delete this;
+            }
+        }
+    };
 
     class Descriptor final: public SharedPtrHolder {
         T object_;
         Descriptor* next_;
-        // As SimpleObjectPool's: a shared_ptr, no allocation a take.
-        boost::shared_ptr<HeavyObjectPool> pool_;
+        Shelf* shelf_;
 
         template <typename>
         friend class HeavyObjectPool;
 
     public:
-        Descriptor(boost::shared_ptr<HeavyObjectPool> pool):
+        Descriptor(Shelf* shelf):
             object_(),
-            next_(), pool_(std::move(pool))
+            next_(), shelf_(shelf)
         {}
 
         T* ptr() noexcept {
@@ -878,8 +896,15 @@ class HeavyObjectPool: public PoolBase, public boost::enable_shared_from_this<He
     protected:
         virtual void dispose() noexcept
         {
-            pool_->release(this);
-            pool_.reset();
+            Shelf* shelf = shelf_;
+            if (shelf->closed) [[unlikely]] {
+                delete this;
+            }
+            else {
+                next_ = shelf->head;
+                shelf->head = this;
+            }
+            shelf->unref();
         }
 
         virtual void destroy() noexcept {
@@ -887,7 +912,7 @@ class HeavyObjectPool: public PoolBase, public boost::enable_shared_from_this<He
         }
     };
 
-    Descriptor* head_;
+    Shelf* shelf_;
 
 public:
 
@@ -896,17 +921,22 @@ public:
     }
 
 
-    HeavyObjectPool(): head_() {}
+    HeavyObjectPool(): shelf_(new Shelf()) {}
+
+    HeavyObjectPool(const HeavyObjectPool&) = delete;
+    HeavyObjectPool& operator=(const HeavyObjectPool&) = delete;
 
     virtual ~HeavyObjectPool() noexcept
     {
-        while (head_)
+        shelf_->closed = true;
+        while (shelf_->head)
         {
-            auto tmp = head_;
-            head_    = head_->next_;
+            auto tmp = shelf_->head;
+            shelf_->head = tmp->next_;
 
             delete tmp;
         }
+        shelf_->unref();
     }
 
 
@@ -941,28 +971,21 @@ public:
 
 
 private:
-    void release(Descriptor* entry) noexcept
-    {        
-        entry->next_ = head_;
-        head_ = entry;
-    }
-
     Descriptor* get_or_create()
     {
-        Descriptor* descr;
+        Descriptor* descr = shelf_->head;
 
-        if (head_)
+        if (descr)
         {
-            descr        = head_;
-            head_        = descr->next_;
+            shelf_->head = descr->next_;
             descr->next_ = nullptr;
-            descr->pool_ = this->shared_from_this();
             descr->init_ref();
         }
         else {
-            descr = new Descriptor(this->shared_from_this());
+            descr = new Descriptor(shelf_);
         }
 
+        shelf_->refs++;
         return descr;
     }
 };

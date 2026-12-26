@@ -26,8 +26,6 @@
 
 #include <memoria/profiles/impl/cow_profile.hpp>
 
-#include <boost/pool/object_pool.hpp>
-
 #include <type_traits>
 
 
@@ -103,7 +101,6 @@ class BlockSWMRStoreWritableSnapshot<CowProfileT<ChildProfile>>:
     CtrSharedPtr<BlockMapCtr> blockmap_ctr_;
     bool updating_blockmap_{false};
 
-    mutable boost::object_pool<PinnedSharedT> shared_pool_;
     std::unordered_map<BlockID, Placement> placements_;
 
     // B8 (docs/cow-block-ids.md): the new IDs waiting for the flush point,
@@ -165,7 +162,7 @@ public:
             CDescrPtr& snapshot_descriptor,
             RemovingBlocksConsumerFn removing_blocks_consumer_fn = RemovingBlocksConsumerFn{}
     ) :
-        Base(store, snapshot_descriptor, store.get(), removing_blocks_consumer_fn),
+        Base(std::move(store), snapshot_descriptor, block_store, std::move(removing_blocks_consumer_fn)),
         block_store_(block_store)
     {}
 
@@ -309,7 +306,7 @@ public:
         this->attest_cached(pin, p.at * BASIC_BLOCK_SIZE, block_id, expected_seal);
 
         BlockType* block = ptr_cast<BlockType>(pin.data());
-        Shared* shared = new (shared_pool_.malloc()) PinnedSharedT(std::move(pin), block_id, block);
+        Shared* shared = this->handles().construct(std::move(pin), block_id, block);
         shared->set_store(this);
         shared->set_mutable(block->snapshot_id() == snapshot_id() && this->reloads_mutable());
         // A block of this snapshot reloaded after an eviction is changed in
@@ -600,7 +597,7 @@ public:
         block->set_memory_block_size(size);
         block->snapshot_id() = snapshot_id();
 
-        Shared* shared = new (shared_pool_.malloc()) PinnedSharedT(std::move(pin), id, block);
+        Shared* shared = this->handles().construct(std::move(pin), id, block);
         shared->set_store(this);
         shared->set_mutable(true);
 
@@ -633,7 +630,7 @@ public:
 
         new_block->set_references(0);
 
-        Shared* shared = new (shared_pool_.malloc()) PinnedSharedT(std::move(pin), id, new_block);
+        Shared* shared = this->handles().construct(std::move(pin), id, new_block);
         shared->set_store(this);
         shared->set_mutable(true);
 
@@ -645,7 +642,7 @@ public:
     }
 
     virtual void releaseBlock(Shared* block) noexcept override {
-        shared_pool_.destroy(static_cast<PinnedSharedT*>(block));
+        this->handles().destroy(static_cast<PinnedSharedT*>(block));
     }
 
     // This snapshot's own superblock is changed in place: dirty, as a

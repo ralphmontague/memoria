@@ -136,10 +136,214 @@ struct MEMORIA_PART(bt::Access::write) CtrWApiPart {
         return {};
     }
 
+    // Changes in place: the leaf and its branches are changed where they are
+    // (found by CtrRApiPart::ctr_find_in_place()), a branch by the
+    // difference. Where the leaf is an older snapshot's, the found path is
+    // made this snapshot's own first, if the store replaces blocks
+    // (ctr_own_path()). An insert without room, and a leaf of an older
+    // snapshot in another store, go the general way.
+    static constexpr bool InPlace = map::CtrRApiPart<Ctx>::InPlace;
+    using InPlaceSpot = typename map::CtrRApiPart<Ctx>::InPlaceSpot;
+
+    // A leaf is three structures: the size, the keys, the values. The keys
+    // and the values are arrays of numbers, each the last element of its
+    // structure: one pass opens the row in both.
+    template <typename LeafNodeSO>
+    bool ctr_insert_row_in_place(
+            this MyType& self, LeafNodeSO& node, size_t pos, size_t size, const KeyView& key, const ValueView& value
+    )
+    {
+        using Paths = typename Ctx::layout::Paths;
+        constexpr size_t KeysIdx = Ctx::nodes::LeafNode::StreamsStart + Paths::template leaf_index<KeysPath>;
+        static_assert(Paths::template leaf_index<ValuesPath> == Paths::template leaf_index<KeysPath> + 1);
+
+        PackedAllocator* alloc = node.allocator();
+        if (alloc->free_space() < sizeof(KeyView) + sizeof(ValueView)) {
+            return false;
+        }
+
+        auto sizes  = node.template substream<IntList<0, 0>>();
+        auto keys   = node.template substream<KeysPath>();
+        keys.data()->metadata().add_size(1);
+        node.template substream<ValuesPath>().data()->metadata().add_size(1);
+        sizes.insert_space(pos, 1);
+
+        const auto rows = alloc->template insert_row_gaps<2>(KeysIdx, {{
+            {pos * sizeof(KeyView), sizeof(KeyView)}, {pos * sizeof(ValueView), sizeof(ValueView)}
+        }});
+        *ptr_cast<KeyView>(rows[0]) = key;
+        *ptr_cast<ValueView>(rows[1]) = value;
+        return true;
+    }
+
+    // A leaf of this snapshot has only nodes of this snapshot above it: a
+    // path is cloned from its root.
+    bool ctr_is_own(this const MyType& self, const InPlaceSpot& spot) {
+        return spot.leaf->header().snapshot_id() == self.snapshot_id();
+    }
+
+    // The nodes of a found path made this snapshot's own, as
+    // ctr_cow_clone_path() makes them: from the root down, each copy in its
+    // parent's place for the child. Inside a mutation. The place is taken by
+    // its indexes, not by the nodes' addresses: calls that may have moved
+    // blocks since it was found do no harm while the container is unchanged.
+    Expected<void> ctr_own_path(this MyType& self, InPlaceSpot& spot)
+    {
+        using BranchNode = typename Ctx::nodes::BranchNode;
+        using LeafNode   = typename Ctx::nodes::LeafNode;
+
+        // Held to the end: a new block may push another one out of memory.
+        TreeNodePtr held[InPlaceSpot::MaxLevels];
+        LOGOS_TRY(auto root, self.ctr_get_root_node());
+        TreeNodePtr node;
+        if (self.ctr_is_mutable_node(root)) {
+            node = std::as_const(root).as_mutable();
+        }
+        else {
+            LOGOS_TRY(node, self.ctr_clone_block(root));
+            self.ctr_content_moved_from(root->id());
+            node.clear_orphan();
+            LOGOS_TRY_VOID(self.set_root(node->id()));
+        }
+
+        for (size_t level = spot.levels; level > 0; level--)
+        {
+            BranchNode* branch = static_cast<BranchNode*>(node.block());
+            spot.nodes[level] = branch;
+            auto& ref = branch->values()[spot.idx[level]];
+            LOGOS_TRY(TreeNodePtr child, self.store().replace_block(ref, self.name()));
+            if (child) {
+                ref = child->id();      // the hash: not known yet (R1)
+            }
+            else {
+                LOGOS_TRY(auto own, self.ctr_get_block(ref.id()));
+                child = std::as_const(own).as_mutable();
+            }
+            held[level] = std::move(node);
+            node = std::move(child);
+        }
+        spot.leaf = static_cast<LeafNode*>(node.block());
+        spot.keys = nullptr;
+        return {};
+    }
+
+    // with_value() of a key that is there; false when not done.
+    template <typename ValueFn>
+    bool ctr_update_with_in_place(this MyType& self, const KeyView& key, const ValueFn& value_fn)
+    {
+        InPlaceSpot spot [[indeterminate]];
+        spot.leaf = nullptr;
+        self.ctr_find_in_place(key, spot);
+        if (!spot.leaf || spot.pos == spot.size || spot.keys[spot.pos] != key) {
+            return false;
+        }
+        if (!self.ctr_is_own(spot) && !self.store().replaces_blocks()) {
+            return false;
+        }
+
+        const uint64_t mutations = self.mutations_;
+        const auto value = value_fn(Optional<DTRef<Value>>(self.ctr_value_at(spot)));
+        self.ctr_check_unchanged_by(mutations, "with_value()");
+        if (!value) {
+            self.ctr_mutate_freeing([&]() -> Expected<void> {
+                LOGOS_TRY(auto iter, self.ctr_map_find(key));
+                return self.ctr_remove_map_entry(std::move(iter));
+            });
+            return true;
+        }
+
+        const ValueView new_value = dt_view<Value>(*value);
+        self.ctr_mutate([&]() -> Expected<void> {
+            // By the indexes, as value_fn() may have read other blocks.
+            LOGOS_TRY_VOID(self.ctr_own_path(spot));
+            typename Ctx::nodes::LeafNodeSO node(&self, spot.leaf);
+            node.template substream<ValuesPath>().write_row(0, spot.pos, new_value);
+            return {};
+        });
+        return true;
+    }
+
+    // Whether the key was there; nothing when not done.
+    Expected<Optional<bool>> ctr_upsert_in_place(this MyType& self, const KeyView& key, const ValueView& value)
+    {
+        using LeafNodeSO    = typename Ctx::nodes::LeafNodeSO;
+        using BranchNodeSO  = typename Ctx::nodes::BranchNodeSO;
+
+        InPlaceSpot spot [[indeterminate]];
+        spot.leaf = nullptr;
+        self.ctr_find_in_place(key, spot);
+        if (!spot.leaf) {
+            return Optional<bool>{};
+        }
+        if (!self.ctr_is_own(spot)) {
+            if (!self.store().replaces_blocks()) {
+                return Optional<bool>{};
+            }
+            LOGOS_TRY_VOID(self.ctr_own_path(spot));
+        }
+
+        LeafNodeSO node(&self, spot.leaf);
+        if (spot.pos < spot.size && node.template substream<KeysPath>().access(0, spot.pos) == key) {
+            node.template substream<ValuesPath>().write_row(0, spot.pos, value);
+            return Optional<bool>{true};
+        }
+
+        if (!self.ctr_insert_row_in_place(node, spot.pos, spot.size, key, value)) {
+            return Optional<bool>{};    // no room: a split
+        }
+
+        BranchNodeEntry change{};
+        std::get<0>(change)[0] = 1;
+        std::get<1>(change)[0] = node.template substream<KeysPath>().access(0, spot.size);
+        for (size_t level = 1; level <= spot.levels; level++) {
+            BranchNodeSO(&self, spot.nodes[level]).carry_update(spot.idx[level], change);
+        }
+#ifndef NDEBUG
+        self.ctr_check_in_place(spot);
+#endif
+        return Optional<bool>{false};
+    }
+
+#ifndef NDEBUG
+    // The rows carried up against the sums and the maximums counted anew.
+    void ctr_check_in_place(this MyType& self, const InPlaceSpot& spot)
+    {
+        const CheckResultConsumerFn wrong = [](CheckSeverity, const U8String& what) {
+            panic("Map: an insert in place left a wrong branch: {}", what);
+        };
+        BranchNodeEntry fresh{};
+        const typename Ctx::nodes::LeafNodeSO leaf(&self, spot.leaf);
+        value_or_throw(leaf.validate());
+        leaf.max(fresh);
+        for (size_t level = 1; level <= spot.levels; level++) {
+            const typename Ctx::nodes::BranchNodeSO node(&self, spot.nodes[level]);
+            if (spot.nodes[level]->header().snapshot_id() != self.snapshot_id()) {
+                panic("Map: a leaf of this snapshot under a branch of another one, level {}", level);
+            }
+            const BranchNodeEntry row = node.keysAt(spot.idx[level]);
+            if (std::get<0>(row)[0] != std::get<0>(fresh)[0] || std::get<1>(row)[0] != std::get<1>(fresh)[0]) {
+                panic("Map: an insert in place left a wrong row {} at level {}", spot.idx[level], level);
+            }
+            if (self.mutations_ % 64 == 0) {
+                node.check(wrong);      // the index too; long for every insert
+            }
+            fresh = BranchNodeEntry{};
+            node.max(fresh);
+        }
+    }
+#endif
+
     bool upsert_key(this MyType& self, const KeyView& key, const ValueView& value)
     {
       value_or_throw(self.ctr_check_map_entry(key, value));
       return self.ctr_mutate([&]() -> Expected<bool> {
+        if constexpr (InPlace) {
+          LOGOS_TRY(auto done, self.ctr_upsert_in_place(key, value));
+          if (done) {
+            return *done;
+          }
+        }
+
         LOGOS_TRY(auto iter, self.ctr_map_find(key));
 
         if (iter->is_found(key))
@@ -291,6 +495,13 @@ struct MEMORIA_PART(bt::Access::write) CtrWApiPart {
     {
       using OptionalValue = Optional<DTRef<Value>>;
 
+      if constexpr (InPlace) {
+        value_or_throw(self.ctr_check_key(key));
+        if (self.ctr_update_with_in_place(key, value_fn)) {
+          return;
+        }
+      }
+
       auto iter = value_or_throw(self.ctr_map_find(key));
       if (iter->is_found(key))
       {
@@ -367,12 +578,16 @@ struct MEMORIA_PART(bt::Access::write) CtrWApiPart {
     Expected<void> ctr_remove_map_entry(this MyType& self, IterT&& iter)
     {
       auto idx = iter->iter_leaf_position();
+      iter->iter_invalidate_prefix();   // as ctr_insert_map_entry()
       LOGOS_TRY_VOID(self.ctr_remove_entry(iter->path(), idx));
       return {};
     }
 
     template <typename IterT>
     Expected<void> ctr_insert_map_entry(this MyType& self, IterT&& iter, KeyView key, ValueView value) {
+      // The iterator ends here, no one reads its ordinal: the change of the
+      // path does not sum the pending prefixes.
+      iter->iter_invalidate_prefix();
       LOGOS_TRY_VOID(self.ctr_insert_entry(
           std::move(iter),
           map::KeyValueEntry<KeyView, ValueView, CtrSizeT>(key, value)
@@ -383,6 +598,7 @@ struct MEMORIA_PART(bt::Access::write) CtrWApiPart {
     template <typename IterT>
     Expected<void> ctr_update_map_entry(this MyType& self, IterT&& iter, ValueView value)
     {
+      iter->iter_invalidate_prefix();   // as ctr_insert_map_entry()
       LOGOS_TRY_VOID(self.template ctr_update_entry2<ValuesPath>(std::move(iter), map::ValueBuffer<ValueView>(value)));
       return {};
     }
@@ -449,7 +665,7 @@ struct WriteApi: Base {
     }
 
     void with_value(KeyView key, std::function<Optional<DTRef<Value>> (Optional<DTRef<Value>>)> value_fn) override {
-        return this->adapted().Part::with_value(key, value_fn);
+        return this->adapted().Part::with_value(key, std::move(value_fn));
     }
 };
 

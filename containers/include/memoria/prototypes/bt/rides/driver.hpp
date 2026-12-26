@@ -118,6 +118,13 @@ struct CompiledResult {
 struct RideOutcome {
     Result result;
     RideIndexes indexes;
+
+    // The walk of `w`, its result made here: a copy of a result just written
+    // field by field reads them in wider parts, and waits for the cache.
+    template <typename W>
+    RideOutcome(std::in_place_t, W& w, const Ride& ride):
+        result(walk(w, ride, nullptr)), indexes(w.indexes())
+    {}
 };
 
 // No per-container finish hook.
@@ -257,6 +264,9 @@ public:
             error_ = std::move(r.error());
             return Node{};
         }
+        // The search of a node has no branches the processor could run ahead
+        // by: the node's lines are asked for before it.
+        ctr_.ctr_prefetch_node(r->block(), l - 1);
         return std::move(*r);
     }
 
@@ -821,12 +831,15 @@ Expected<RideOutcome> run_into(
 
     using Walker = CompiledWalker<Ctx, RD, Target, NoFinish>;
     Walker w [[indeterminate]] (ctr, start_path, start_pos, target, into);   // as in run_at()
-    Result res = walk(w, ride_of(RD), nullptr);
-    if (!w.ok()) {
-        return std::unexpected(std::move(*w.error()));
+    // One object from here to the caller: a single return.
+    Expected<RideOutcome> out [[indeterminate]] (std::in_place, std::in_place, w, ride_of(RD));
+    if (!w.ok()) [[unlikely]] {
+        out = std::unexpected(std::move(*w.error()));
     }
-    w.path();   // the start path, when the ride set no node of its own
-    return Expected<RideOutcome>(std::in_place, res, w.indexes());   // as in run_at()
+    else {
+        w.path();   // the start path, when the ride set no node of its own
+    }
+    return out;
 }
 
 template <const auto& RD, typename Ctx, typename Target = uint64_t, typename Finish = NoFinish>

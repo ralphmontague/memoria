@@ -106,6 +106,26 @@ pool for a rollback was a `std::list` with an allocation an extent.
 One row appended a transaction, no consistency points, heaps: 77,819 instructions a commit
 before, 73,142 after.
 
+
+## The buffers and the pools (2026-12-23)
+
+Status: built; the test suite was run on it on 2026-12-24 (raw partitions and ASan were not).
+
+`WriterState` also has the memory a writer used to allocate and free for itself:
+
+- the lists of the blocks it frees (`evc_queued` and the two of young blocks) and the lists of its
+  `prepare()`;
+- the block handles (`HandlePool`, handle_pool.hpp), in place of a `boost::object_pool` a writer;
+- the pool of open containers (`CtrInstancePool`), emptied: the index stays, the containers go.
+
+The writer is still a new object. A reused one would have to reset some fifty members of four
+classes, and one forgotten would carry a transaction's state into the next. Here `clear()` empties
+what is passed on. A container still in use at the writer's end keeps the pool, and the next writer
+gets a new one. The memory kept is bounded: 4,096 extents a list, 1,024 handles, 1,024 buckets.
+
+The writer's constructor also moves the store's pointer in place of copying it at each base (the
+copies are atomic), and `find()` compares the interface's type before it makes the signatures.
+
 ## The roots of the last containers (2026-12-22)
 
 By the user's proposal, `WriterState` also has the roots of the containers used last, by their

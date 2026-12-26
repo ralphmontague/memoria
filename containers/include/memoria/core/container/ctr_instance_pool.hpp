@@ -118,8 +118,24 @@ public:
         }
     }
 
+    // Drops the containers; false: one is in use, nothing is dropped.
+    // The memory of the index stays, unless there is much of it.
+    bool clear() noexcept
+    {
+        for (const auto& pair: instances_) {
+            if (pair.second->is_in_use()) {
+                return false;
+            }
+        }
+        for (const auto& pair: instances_) {
+            delete pair.second;
+        }
+        instances_.clear();
+        return instances_.bucket_count() <= 1024;
+    }
+
     template <typename StoreT>
-    CtrPtr get(const CtrID& ctr_id, StoreT store)
+    CtrPtr get(const CtrID& ctr_id, const StoreT& store)
     {
         auto ii = instances_.find(ctr_id);
         if (ii != instances_.end())

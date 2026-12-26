@@ -40,6 +40,12 @@ concept NestableStruct = requires (const T& t) { t.allocatable(); };
 // move while its block does not) and the slots from it down to the structure,
 // resolved on every access (a few loads a level). Zones shifting before the
 // structure do not leave it stale, as a kept address would be.
+//
+// Two words, written and read whole: a reference is made at every access to a
+// node's structure and returned through several functions. With the depth and
+// the slots in bytes of their own, a copy read eight bytes that had just been
+// written in parts, and the processor waits then until the parts are in the
+// cache: about ten times a find in a tree (docs/packed-performance.md 5.26).
 template <typename T>
 class PkdRef {
     template <typename> friend class PkdRef;
@@ -47,8 +53,14 @@ class PkdRef {
     static constexpr size_t MaxDepth = 6;
 
     uint8_t* top_{};
-    uint8_t depth_{};
-    std::array<uint8_t, MaxDepth> slots_{};
+    uint64_t chain_{};      // slot c in byte c, the depth in the last one
+
+    static constexpr unsigned DepthShift = 56;
+
+    size_t depth() const noexcept { return chain_ >> DepthShift; }
+    size_t slot(size_t c) const noexcept { return (chain_ >> (8 * c)) & 0xFF; }
+
+    PkdRef(uint8_t* top, uint64_t chain) noexcept: top_(top), chain_(chain) {}
 
     // The chain from the top-level allocator down to `alloc`.
     [[gnu::noinline]] void set_chain(const PackedAllocator* alloc)
@@ -66,20 +78,19 @@ class PkdRef {
         }
 
         top_ = const_cast<uint8_t*>(ptr_cast<const uint8_t>(alloc));
-        depth_ = static_cast<uint8_t>(n);
+        chain_ = uint64_t{n} << DepthShift;
         for (size_t c = 0; c < n; c++) {
-            slots_[c] = up[n - 1 - c];
+            chain_ |= uint64_t{up[n - 1 - c]} << (8 * c);
         }
     }
 
     void push(size_t idx)
     {
-        // >=, not ==: so the compiler knows the write below is in bounds (GCC 16 at
-        // -O3 otherwise sees depths up to 255, -Wstringop-overflow).
-        if (MMA_UNLIKELY(depth_ >= MaxDepth)) {
+        const size_t n = depth();
+        if (MMA_UNLIKELY(n >= MaxDepth)) {
             panic("PkdRef: packed allocators nested over {} levels", MaxDepth);
         }
-        slots_[depth_++] = static_cast<uint8_t>(idx);
+        chain_ += (uint64_t{1} << DepthShift) | (uint64_t{static_cast<uint8_t>(idx)} << (8 * n));
     }
 
 public:
@@ -94,13 +105,21 @@ public:
     {
         if (!alloc->allocatable().has_allocator()) [[likely]] {
             top_ = const_cast<uint8_t*>(ptr_cast<const uint8_t>(alloc));
-            depth_ = 1;
-            slots_[0] = static_cast<uint8_t>(idx);
+            chain_ = (uint64_t{1} << DepthShift) | static_cast<uint8_t>(idx);
         }
         else {
             set_chain(alloc);
             push(idx);
         }
+    }
+
+    // The structure in slot `idx` of `alloc`, null when the slot is empty.
+    [[gnu::always_inline]] static PkdRef in_slot(const PackedAllocator* alloc, size_t idx)
+    {
+        if (alloc->is_empty(idx)) {
+            return PkdRef();
+        }
+        return PkdRef(alloc, idx);
     }
 
     // The structure at `ptr`. A nested allocator is found by its
@@ -124,10 +143,7 @@ public:
     template <typename U>
     PkdRef<U> child(size_t idx) const
     {
-        PkdRef<U> ref;
-        ref.top_ = top_;
-        ref.depth_ = depth_;
-        ref.slots_ = slots_;
+        PkdRef<U> ref(top_, chain_);
         ref.push(idx);
         return ref;
     }
@@ -136,8 +152,9 @@ public:
     {
         uint8_t* p = top_;
         if (p) {
-            for (size_t c = 0; c < depth_; c++) {
-                p = ptr_cast<PackedAllocator>(p)->template get<uint8_t>(slots_[c]);
+            const size_t n = depth();
+            for (size_t c = 0; c < n; c++) {
+                p = ptr_cast<PackedAllocator>(p)->template get<uint8_t>(slot(c));
             }
         }
         return ptr_cast<T>(p);

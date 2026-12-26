@@ -78,8 +78,11 @@ CtrSharedPtr<ICtrApi<CtrName, Profile>> find_or_null(IROStoreSnapshotCtrOps<Prof
     if (!ctr_ref) {
         return CtrSharedPtr<ICtrApi<CtrName, Profile>>{};
     }
+    // The same interface type is the same container type; the signature is
+    // three strings made a call.
     static const U8String signature = make_datatype_signature<CtrName>().name();
-    if (MMA_UNLIKELY(ctr_ref->describe_datatype() != signature)) {
+    if (MMA_UNLIKELY(ctr_ref->api_type_info() != typeid(ICtrApi<CtrName, Profile>) &&
+                     ctr_ref->describe_datatype() != signature)) {
         MEMORIA_MAKE_GENERIC_ERROR(
                     "Container type mismatch. Expected: {}, actual: {}",
                     signature,

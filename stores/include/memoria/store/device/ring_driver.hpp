@@ -55,6 +55,10 @@ public:
     // On a thread with no ring.
     bool synchronous() const noexcept override;
     void start(IoTransfer& transfer) override;
+    // Linked operations, one submit, one worker of the kernel's: where the
+    // device writes one after another anyway (FileDevice::parallel_writes()),
+    // or the chain has one write before its last.
+    bool can_chain(std::span<const std::unique_ptr<IoTransfer>> transfers) override;
     void flush_starts() override;
     bool reap(bool wait) override;
     bool waiter_reaps() const noexcept override;
@@ -80,6 +84,7 @@ private:
     std::vector<std::unique_ptr<Op>> ops_;
     std::vector<Op*> free_;
     size_t in_flight_{};
+    size_t linked_{};       // operations of links in the kernel or prepared
     bool started_{};
     RingDiscards how_;
     bool ring_discards_{true};      // the kernel has BLOCK_URING_CMD_DISCARD

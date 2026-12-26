@@ -28,11 +28,12 @@
 #include <memoria/store/swmr/common/superblock.hpp>
 
 
+#include <boost/container/small_vector.hpp>
 #include <boost/intrusive/list.hpp>
 #include <boost/intrusive_ptr.hpp>
 
+#include <algorithm>
 #include <atomic>
-#include <unordered_set>
 
 namespace memoria {
 
@@ -50,7 +51,45 @@ public:
     using SharedPtrT = boost::intrusive_ptr<SnapshotDescriptor>;
 
 private:
-    using Children = std::unordered_set<SharedPtrT>;
+    // A set. Most snapshots have one child, and every commit makes and drops
+    // one: in place, looked through in order.
+    class Children {
+        boost::container::small_vector<SharedPtrT, 2> items_;
+
+    public:
+        using iterator = typename boost::container::small_vector<SharedPtrT, 2>::iterator;
+        using const_iterator = typename boost::container::small_vector<SharedPtrT, 2>::const_iterator;
+
+        iterator begin() noexcept { return items_.begin(); }
+        iterator end() noexcept { return items_.end(); }
+        const_iterator begin() const noexcept { return items_.begin(); }
+        const_iterator end() const noexcept { return items_.end(); }
+        size_t size() const noexcept { return items_.size(); }
+
+        void insert(const SharedPtrT& child)
+        {
+            if (std::find(items_.begin(), items_.end(), child) == items_.end()) {
+                items_.push_back(child);
+            }
+        }
+
+        void erase(const SnapshotDescriptor* child)
+        {
+            for (auto& item: items_) {
+                if (item.get() == child) {
+                    // Released last: its release may delete it.
+                    SharedPtrT gone = std::move(item);
+                    if (&item != &items_.back()) {
+                        item = std::move(items_.back());
+                    }
+                    items_.pop_back();
+                    return;
+                }
+            }
+        }
+
+        void clear() { items_.clear(); }
+    };
     using HistoryTreeT = HistoryTree<Profile>;
 
 public:
@@ -72,7 +111,7 @@ private:
 
     template <typename> friend class HistoryTree;
 
-    // Counted under the history mutex (intrusive_ptr_add_ref()).
+    // Counted on the store's thread (intrusive_ptr_add_ref()).
 public:
     int32_t references_{};
 private:
@@ -281,13 +320,7 @@ public:
     void detach_from_tree()
     {
         if (parent_) {
-            auto& siblings = parent_->children_;
-            for (auto ii = siblings.begin(); ii != siblings.end(); ++ii) {
-                if (ii->get() == this) {
-                    siblings.erase(ii);
-                    break;
-                }
-            }
+            parent_->children_.erase(this);
             parent_ = nullptr;
         }
 
@@ -429,23 +462,22 @@ private:
 template <typename Profile>
 using SnapshotDescriptorsList = boost::intrusive::list<SnapshotDescriptor<Profile>>;
 
-// Readers take and release descriptors in their own threads, while the
-// writer updates the history: the count and what a release does with the
-// descriptor (queue it for eviction, delete it) go under the history mutex.
+// A store is used by the fibers of one thread, as its mutexes are, so the
+// count is a plain one. What a release does with the descriptor (queue it for
+// eviction, delete it: handle_descriptior_state()) goes under the history
+// mutex: a fiber may hold it suspended, over the queue.
 template <typename Profile>
 inline void intrusive_ptr_add_ref(SnapshotDescriptor<Profile>* x) {
-    auto* mutex = x->history_tree_mutex();
-    if (mutex) {
-        std::lock_guard<fibers::recursive_mutex> lock(*mutex);
-        ++x->references_;
-    }
-    else {
-        ++x->references_;
-    }
+    ++x->references_;
 }
 
 template <typename Profile>
 inline void intrusive_ptr_release(SnapshotDescriptor<Profile>* x) noexcept {
+    // The counts handle_descriptior_state() has nothing to do at.
+    if (const auto left = x->references_ - 1; MMA_LIKELY(left != 2 && left != 0)) {
+        x->references_ = left;
+        return;
+    }
     auto* mutex = x->history_tree_mutex();
     if (mutex) {
         std::lock_guard<fibers::recursive_mutex> lock(*mutex);

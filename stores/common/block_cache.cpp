@@ -90,6 +90,41 @@ BlockCache::BlockCache(IoDriver& driver, size_t bound, Validator validator, size
 
 BlockCache::~BlockCache() noexcept {
     clear();
+    for (auto& entries: spare_) {
+        for (CacheEntry* e: entries) {
+            delete e;
+        }
+    }
+}
+
+CacheEntry* BlockCache::new_entry(uint64_t pos, size_t size)
+{
+    if (size <= MAX_SPARE_SIZE) {
+        auto& entries = spare_[std::countr_zero(size)];
+        if (!entries.empty() && entries.back()->bytes.size() == size) {
+            CacheEntry* e = entries.back();
+            entries.pop_back();
+            e->renew(pos);
+            return e;
+        }
+    }
+    return new CacheEntry(pos, size);
+}
+
+void BlockCache::free_entry(CacheEntry* entry) noexcept
+{
+    if (!entry) {
+        return;     // detached: its last unpin deletes it
+    }
+    const size_t size = entry->bytes.size();
+    if (size <= MAX_SPARE_SIZE && std::has_single_bit(size)) {
+        auto& entries = spare_[std::countr_zero(size)];
+        if (entries.size() < MAX_SPARE) {
+            entries.push_back(entry);
+            return;
+        }
+    }
+    delete entry;
 }
 
 void BlockCache::set_dirty_thresholds(size_t background, size_t limit) noexcept
@@ -197,7 +232,7 @@ bool BlockCache::may_hold_size(size_t size) const noexcept
 
 void BlockCache::insert(CacheEntry* entry) noexcept
 {
-    map_.emplace(entry->pos, entry);
+    map_.insert(entry->pos, entry);
     resident_sizes_[size_slot(entry)]++;
     entry->ring_index = ring_.size();
     ring_.push_back(entry);
@@ -231,9 +266,7 @@ Expected<CachePin> BlockCache::get(uint64_t pos, size_t size, const Validator& v
 {
     Use use(*this);
     while (true) {
-        auto it = map_.find(pos);
-        if (it != map_.end()) {
-            CacheEntry* e = it->second;
+        if (CacheEntry* e = map_.find(pos)) {
             if (e->bytes.size() != size) {
                 if (e->prefetched) {
                     // BC7: readahead's guess (a damaged ID's level), never
@@ -242,8 +275,7 @@ Expected<CachePin> BlockCache::get(uint64_t pos, size_t size, const Validator& v
                     // comes here).
                     e->pins++;
                     wait_out(queue_, e, CacheEntry::LOADING);
-                    auto again = map_.find(pos);
-                    if (e->prefetched && again != map_.end() && again->second == e) {
+                    if (e->prefetched && map_.find(pos) == e) {
                         erase(e);
                         e->pins += CacheEntry::ERASED;
                         e->state = CacheEntry::FAILED;
@@ -272,8 +304,7 @@ Expected<CachePin> BlockCache::get(uint64_t pos, size_t size, const Validator& v
                 // prefetched block): the map's entry is the block now; this
                 // one is not the cache's to use or erase. Only after a wait:
                 // the hit path does no second lookup.
-                auto again = map_.find(pos);
-                if (again == map_.end() || again->second != e) {
+                if (map_.find(pos) != e) {
                     unpin(e);
                     continue;
                 }
@@ -302,7 +333,7 @@ Expected<CachePin> BlockCache::get(uint64_t pos, size_t size, const Validator& v
             return CachePin(this, e);
         }
 
-        auto* e = new CacheEntry(pos, size);
+        auto* e = new_entry(pos, size);
         e->pins = 1;
         insert(e);
 
@@ -357,11 +388,10 @@ bool BlockCache::remove_overlapping(uint64_t pos, uint64_t from, uint64_t to) no
 {
     bool waited = false;
     while (true) {
-        auto it = map_.find(pos);
-        if (it == map_.end()) {
+        CacheEntry* e = map_.find(pos);
+        if (!e) {
             return waited;
         }
-        CacheEntry* e = it->second;
         if (pos + e->bytes.size() <= from || pos >= to) {
             return waited;
         }
@@ -376,7 +406,7 @@ bool BlockCache::remove_overlapping(uint64_t pos, uint64_t from, uint64_t to) no
             waited = true;
             continue;
         }
-        delete remove(e);
+        free_entry(remove(e));
         return waited;
     }
 }
@@ -407,7 +437,7 @@ Expected<CachePin> BlockCache::create(uint64_t pos, size_t size, bool zero)
         }
     }
 
-    auto* e = new CacheEntry(pos, size);
+    auto* e = new_entry(pos, size);
     if (zero) {
         std::memset(e->bytes.data(), 0, size);
     }
@@ -436,21 +466,20 @@ Expected<void> BlockCache::read_through(uint64_t pos, std::span<uint8_t> out)
     // got may be older than that write.
     std::vector<CacheEntry*> pinned;
     for (uint64_t p = from; p < end; p += DEVICE_ALIGNMENT) {
-        auto it = map_.find(p);
-        if (it != map_.end() && p + it->second->bytes.size() > pos) {
-            it->second->pins++;
-            pinned.push_back(it->second);
+        CacheEntry* e = map_.find(p);
+        if (e && p + e->bytes.size() > pos) {
+            e->pins++;
+            pinned.push_back(e);
         }
     }
 
     auto read = queue_.read(pos, out, IoClass::SYNC_READ);
     if (read) {
         for (uint64_t p = from; p < end; p += DEVICE_ALIGNMENT) {
-            auto it = map_.find(p);
-            if (it == map_.end()) {
+            CacheEntry* e = map_.find(p);
+            if (!e) {
                 continue;
             }
-            CacheEntry* e = it->second;
             if (e->state == CacheEntry::LOADING || e->state == CacheEntry::FAILED) {
                 continue;   // the device's bytes are the block's
             }
@@ -478,11 +507,10 @@ void BlockCache::mark_dirty(const CachePin& pin) noexcept
 
 void BlockCache::discard(uint64_t pos) noexcept
 {
-    auto it = map_.find(pos);
-    if (it == map_.end()) {
+    CacheEntry* e = map_.find(pos);
+    if (!e) {
         return;
     }
-    CacheEntry* e = it->second;
     if (e->state == CacheEntry::LOADING || e->state == CacheEntry::FAILED) {
         return;
     }
@@ -493,14 +521,12 @@ void BlockCache::discard(uint64_t pos) noexcept
         unlist_dirty(e);
         return;
     }
-    delete remove(e);
+    free_entry(remove(e));
 }
 
 void BlockCache::hold(uint64_t pos, bool held) noexcept
 {
-    auto it = map_.find(pos);
-    if (it != map_.end()) {
-        CacheEntry* e = it->second;
+    if (CacheEntry* e = map_.find(pos)) {
         e->held = held;
         // Held, off the dirty list (C6, BC14): it is never written while
         // held, so it is not what the controller and dirty_limit count (a
@@ -515,7 +541,7 @@ void BlockCache::hold(uint64_t pos, bool held) noexcept
     }
 }
 
-Expected<void> BlockCache::flush()
+Expected<void> BlockCache::flush(IoRequest* then)
 {
     Use use(*this);
     collect_background();
@@ -548,14 +574,38 @@ Expected<void> BlockCache::flush()
         }
     }
 
+    std::vector<IoRequest*> requests = std::exchange(flush_requests_, {});
+    for (Item& item: items) {
+        item.request.context = &item;
+        item.request.done = [](IoRequest& r, Expected<void>&& status) noexcept {
+            static_cast<Item*>(r.context)->status = std::move(status);
+        };
+        requests.push_back(&item.request);
+    }
+
+    if (then && queue_.start_chain(requests, *then))
+    {
+        // It completes last.
+        queue_.wait(*then);
+        for (IoRequest* r: requests) {
+            queue_.wait(*r);
+        }
+        // A write the driver had to finish itself (a short one, EINTR) has
+        // cancelled the rest: they go again if none has failed.
+        const bool failed = std::any_of(items.begin(), items.end(), [](const Item& item) {
+            return !item.status && !item.request.cancelled;
+        });
+        std::erase_if(requests, [&](const IoRequest* r) { return failed || !r->cancelled; });
+        if (!then->cancelled) {
+            then = nullptr;     // it ran
+        }
+    }
+    if (!requests.empty())
     {
         IoQueue::Plug plug(queue_);
-        for (Item& item: items) {
-            item.request.context = &item;
-            item.request.done = [](IoRequest& r, Expected<void>&& status) noexcept {
-                static_cast<Item*>(r.context)->status = std::move(status);
-            };
-            plug.add(item.request);
+        for (IoRequest* r: requests) {
+            r->cancelled = false;
+            plug.add(*r);
         }
         plug.submit();
     }
@@ -574,11 +624,18 @@ Expected<void> BlockCache::flush()
     for (CacheEntry* e: dirty) {
         unpin(e);
     }
+    if (then && result) {
+        then->cancelled = false;
+        queue_.submit(*then);
+        queue_.wait(*then);
+    }
     // A large flush's lists are not kept.
     constexpr size_t KEEP = 1024;
     if (dirty.capacity() <= KEEP) {
         dirty.clear();
         items.clear();
+        requests.clear();
+        flush_requests_ = std::move(requests);
         flush_dirty_ = std::move(dirty);
         flush_items_ = std::move(items);
     }
@@ -609,7 +666,7 @@ bool BlockCache::evict_one(std::vector<CacheEntry*>& writes)
 
         if (e->state == CacheEntry::CLEAN) {
             erase(e);
-            delete e;
+            free_entry(e);
             evictions_++;
             return true;
         }
@@ -668,7 +725,7 @@ Expected<void> BlockCache::write_back(std::vector<CacheEntry*>& writes)
         write_backs_++;
         if (e->pins == 0 && e->state == CacheEntry::CLEAN) {
             erase(e);
-            delete e;
+            free_entry(e);
             evictions_++;
         }
     }
@@ -775,15 +832,15 @@ bool BlockCache::overlaps_resident(uint64_t pos, size_t size) const noexcept
     // The blocks that start inside, and the larger ones that contain pos
     // (a block starts at a multiple of its size).
     for (uint64_t p = pos; p < pos + size; p += DEVICE_ALIGNMENT) {
-        if (map_.contains(p)) {
+        if (map_.find(p)) {
             return true;
         }
     }
     for (uint64_t s = DEVICE_ALIGNMENT; s <= max_block_size_; s *= 2) {
         uint64_t start = pos / s * s;
         if (start < pos && may_hold_size(s)) {
-            auto it = map_.find(start);
-            if (it != map_.end() && start + it->second->bytes.size() > pos) {
+            const CacheEntry* e = map_.find(start);
+            if (e && start + e->bytes.size() > pos) {
                 return true;
             }
         }
@@ -801,7 +858,7 @@ bool BlockCache::prefetch(uint64_t pos, size_t size) noexcept
     }
     // LOADING and pinned by the prefetch: a get() waits for it, an eviction
     // passes it. The bound is kept by the next get() or create().
-    auto* e = new CacheEntry(pos, size);
+    auto* e = new_entry(pos, size);
     e->pins = 1;
     e->prefetched = true;
     if (domain_ && domain_->get(pos, e->bytes.span())) {
@@ -957,7 +1014,7 @@ void BlockCache::clear() noexcept
         wait_background();
     } while (users_);
     while (!ring_.empty()) {
-        delete remove(ring_.back());
+        free_entry(remove(ring_.back()));
     }
     hand_ = 0;
 }
@@ -965,7 +1022,7 @@ void BlockCache::clear() noexcept
 
 bool BlockCache::resident(uint64_t pos) const
 {
-    return map_.contains(pos);
+    return map_.find(pos) != nullptr;
 }
 
 BlockCacheStats BlockCache::stats() const noexcept

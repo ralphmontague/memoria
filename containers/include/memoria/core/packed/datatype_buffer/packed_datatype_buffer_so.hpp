@@ -489,21 +489,45 @@ public:
     static constexpr bool ScanBySpan =
         DataTypeTraits<DataType>::isFixedSize && std::is_arithmetic_v<ViewType>;
 
-    // Only for FixedSize buffers
+    // The first value not less than `val` (Greater: greater than it), without
+    // a branch per step: of random keys a half of them is mispredicted, and
+    // each waits for the value it compared.
+    template <bool Greater>
+    static size_t bound_in(Span<const ViewType> values, const ViewType& val) noexcept
+    {
+        const auto before = [&](const ViewType& v) {
+            if constexpr (Greater) return !(val < v);
+            else return v < val;
+        };
+        const ViewType* from = values.data();
+        size_t rest = values.size();
+        while (rest > 1) {
+            const size_t half = rest / 2;
+            const ViewType* next = from + half;
+            from = before(next[-1]) ? next : from;
+            rest -= half;
+        }
+        return static_cast<size_t>(from - values.data()) + (rest == 1 && before(*from));
+    }
+
+    // Only for FixedSize buffers. The structure's place in the block is
+    // resolved once, for the data and the size.
     Span<ViewType> span(size_t column)
     {
-        auto dim = data_->template dimension<0>(column);
-        ViewType* data = dim.data();
-        return Span<ViewType>(data, size());
+        auto* pkd = data_.get();
+        auto dim = pkd->template dimension<0>(column);
+        ViewType* data = dim.data().raw();
+        return Span<ViewType>(data, pkd->metadata().size());
     }
 
     // Only for FixedSize buffers
     Span<const ViewType> span(size_t column) const
     {
-        auto dim = data_->template dimension<0>(column);
+        const auto* pkd = data_.get();
+        const auto dim = pkd->template dimension<0>(column);
         // A view of the column: valid until zones of the block shift.
         const ViewType* data = dim.data().raw();
-        return Span<const ViewType>(data, size());
+        return Span<const ViewType>(data, pkd->metadata().size());
     }
 
     ViewType access(size_t column, size_t row) const
@@ -1072,8 +1096,89 @@ public:
     template <typename AccessorFn>
     void do_commit_update_fxd_sum(size_t row_at, size_t size, AccessorFn&& elements)
     {
+        if constexpr (std::is_integral_v<ViewType>)
+        {
+            // Whole numbers: a row's span, in every level of the index, gets
+            // the row's difference. The index was built anew for one row of
+            // a branch node, at every level of every insert's path: a
+            // quarter of an insert into a tree of 10M entries.
+            const size_t rows = this->size();
+            const bool indexed = data_->has_index();
+            if (indexed ? index().size() == div_up(rows, index_span()) : rows <= index_span())
+            {
+                for (size_t column = 0; column < Columns; column++) {
+                    for (size_t row = 0; row < size; row++) {
+                        const ViewType value = elements(column, row);
+                        set_row_sum(column, row_at + row, value);
+                    }
+                }
+                return;
+            }
+        }
+
         do_commit_update_fxd_max(row_at, size, std::forward<AccessorFn>(elements));
         reindex();
+    }
+
+    // Sets a row of a column of whole numbers and adds the difference to the
+    // sum of its span in the index.
+    void set_row_sum(size_t column, size_t row, const ViewType& value)
+        requires std::is_integral_v<ViewType>
+    {
+        add_to_row(column, row, static_cast<ViewType>(
+            static_cast<std::make_unsigned_t<ViewType>>(value) -
+            static_cast<std::make_unsigned_t<ViewType>>(access(column, row))
+        ));
+    }
+
+    // Adds `delta` (it may wrap) to a row and to the sum of its span in the
+    // index, in the index's index, and so on.
+    void add_to_row(size_t column, size_t row, ViewType delta)
+        requires std::is_integral_v<ViewType>
+    {
+        using U = std::make_unsigned_t<ViewType>;
+        PkdStructT* level = data_.ptr().raw();
+        while (true) {
+            ViewType& sum = level->template dimension<0>(column).data().raw()[row];
+            sum = static_cast<ViewType>(static_cast<U>(sum) + static_cast<U>(delta));
+            if (!level->has_index()) {
+                break;
+            }
+            level = level->index();
+            row /= index_span();
+        }
+    }
+
+    // A row of a branch node's column after a change in place below its
+    // child. `item` is the change, by columns: of a SUM column the
+    // difference, of a MAX column the child's maximum. Left in it: the same
+    // of this node, for its parent.
+    template <typename Item>
+    void carry_row(size_t row, Item& item)
+        requires (std::is_integral_v<ViewType> && Ordering != DTOrdering::UNORDERED)
+    {
+        for (size_t column = 0; column < Columns; column++)
+        {
+            if constexpr (Ordering == DTOrdering::SUM) {
+                add_to_row(column, row, static_cast<ViewType>(item[column]));
+            }
+            else {
+                const Span<ViewType> values = span(column);
+                const ViewType value = item[column];
+                if (values[row] != value) {
+                    values[row] = value;
+                }
+                item[column] = values[values.size() - 1];
+            }
+        }
+    }
+
+    void write_row(size_t column, size_t row, const ViewType& value)
+    {
+        auto data = DataTypeTraits<DataType>::describe_data(&value);
+        for_each_dimension([&](auto dim_idx){
+            data_->template dimension<dim_idx>(column).replace_row(row, std::get<dim_idx>(data));
+        });
     }
 
     template <typename AccessorFn>
@@ -1584,9 +1689,7 @@ private:
     FindResult find_gt_fw_max(size_t column, const ViewType& val) const
     {
         if constexpr (ScanBySpan) {
-            const Span<const ViewType> values = span(column);
-            const ViewType* ii = std::upper_bound(values.data(), values.data() + values.size(), val);
-            return FindResult(static_cast<size_t>(ii - values.data()));
+            return FindResult(bound_in<true>(span(column), val));
         }
         else {
             return FindResult(bound_resolved<true>(column, val));
@@ -1596,9 +1699,7 @@ private:
     FindResult find_ge_fw_max(size_t column, const ViewType& val) const
     {
         if constexpr (ScanBySpan) {
-            const Span<const ViewType> values = span(column);
-            const ViewType* ii = std::lower_bound(values.data(), values.data() + values.size(), val);
-            return FindResult(static_cast<size_t>(ii - values.data()));
+            return FindResult(bound_in<false>(span(column), val));
         }
         else {
             return FindResult(bound_resolved<false>(column, val));
@@ -1869,14 +1970,26 @@ private:
                     {
                         auto dim = index.data_->template dimension<0>(c);
                         const size_t first_span = from_row / index_span;
+                        const auto sum_of = [&](size_t from, size_t to) {
+                            DTTViewType<DataType> sum{};
+                            if constexpr (ScanBySpan) {
+                                const Span<const ViewType> values = this->span(c);
+                                for (size_t idx = from; idx < to; idx++) {
+                                    sum += values[idx];
+                                }
+                            }
+                            else {
+                                for (size_t idx = from; idx < to; idx++) {
+                                    sum = sum + access(c, idx);
+                                }
+                            }
+                            return sum;
+                        };
                         size_t base = first_span * index_span;
                         for (size_t span = first_span; span < spans; span++, base += index_span)
                         {
                             const size_t limit = std::min(base + index_span, size);
-                            DTTViewType<DataType> sum{};
-                            for (size_t idx = base; idx < limit; idx++) {
-                                sum = sum + access(c, idx);
-                            }
+                            const DTTViewType<DataType> sum = sum_of(base, limit);
                             auto data = DataTypeTraits<DataType>::describe_data(&sum);
                             dim.copy_from(span, std::get<0>(data));
                         }

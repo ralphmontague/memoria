@@ -213,7 +213,15 @@ public:
             return {};
         }
 
-        LOGOS_TRY(auto root, self.ctr_get_root_node());
+        // Every update asks: without a handle where the store has the root in
+        // memory.
+        using NodeBase = std::remove_const_t<typename TreeNodePtr::BlockType>;
+        TreeNodeConstPtr held;
+        const NodeBase* root = ptr_cast<const NodeBase>(self.store().resident_block(self.root()));
+        if (!root) {
+            LOGOS_TRY(held, self.ctr_get_root_node());
+            root = held.block();
+        }
         uint64_t height = static_cast<uint64_t>(root->level()) + 1;
         uint64_t streams = Ctx::layout::Streams;
         uint64_t blocks = paths * streams * (3 * height + 2);
@@ -221,8 +229,8 @@ public:
         // New nodes are the container's new node size when it is larger than
         // the root (set_new_block_size() grew it; a split's new leaf is that
         // size, M-R11).
-        LOGOS_TRY(auto metadata, self.ctr_get_root_metadata());
-        const int32_t block_size = std::max<int32_t>(root->header().memory_block_size(), metadata.memory_block_size());
+        const int32_t block_size = std::max<int32_t>(root->header().memory_block_size(),
+                                                     root->root_metadata().memory_block_size());
 
         if (frees) {
             return self.store().reserve_blocks_to_free(self.name(), blocks, block_size);
@@ -382,7 +390,7 @@ public:
             return 0; // -1?
         }
 
-        return self.ctr_get_child_idx(path[level + 1], path[level]->id());
+        return self.ctr_get_child_idx_in_path(path, level);
     }
 
     void ctr_assign_path_nodes(this const MyType& self, const TreePathT& src, TreePathT& dst, size_t start_level = 0)
@@ -454,6 +462,20 @@ public:
         TreeNodeConstPtr child;
         LOGOS_TRY_VOID(self.ctr_get_node_child_into(node, idx, child));
         return child;
+    }
+
+    // The first lines of a node about to be searched, asked for at once: its
+    // headers, its layout and, of a leaf, its keys. Read one after another,
+    // each waits for memory, and a leaf of a large tree is in no cache. A
+    // point read in Map<BigInt, BigInt> of 11M entries, leaves of 8K: 5,600
+    // cycles without the leaf's lines, 2,800 with 35 of them, 3,050 with 20.
+    static void ctr_prefetch_node(const void* block, size_t level) noexcept
+    {
+        constexpr size_t Line = 64;
+        const size_t lines = level > 0 ? 5 : 35;
+        for (size_t line = 0; line < lines; line++) {
+            __builtin_prefetch(static_cast<const char*>(block) + line * Line);
+        }
     }
 
     // ctr_get_node_child() into `child`: the navigation loops keep the

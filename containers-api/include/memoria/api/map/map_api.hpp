@@ -109,6 +109,16 @@ struct ICtrApi<Map<Key, Value>, Profile>: public CtrReferenceable<Profile> {
 
     // kb-anchor: ctr.map.find
     virtual ChunkIteratorPtr find(const KeyView& key) const = 0;
+
+    // The point read under ctr::get() and ctr::contains(), without an
+    // iterator: whether the key is there, and its value in `value` if so.
+    // Nothing where the container does not read so (values that are views
+    // into a leaf, a store whose blocks may go): then find() is the read.
+    virtual Optional<bool> read_value(const KeyView& key, ValueView& value) const {
+        (void)key; (void)value;
+        return {};
+    }
+
     virtual ChunkIteratorPtr append(CtrBatchInputFn<CtrInputBuffer> producer) MEMORIA_READ_ONLY_API
 
     virtual ChunkIteratorPtr prepend(CtrBatchInputFn<CtrInputBuffer> producer) MEMORIA_READ_ONLY_API

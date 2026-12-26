@@ -85,6 +85,13 @@ public:
     IoDone done{};
     void* context{};          // the submitter's, for `done`
 
+    // Set with a failure's status (the submitter clears them to enter the
+    // request again). `cancelled`: it did not run, as an earlier one of its
+    // chain failed (IoQueue::start_chain()). `barrier_failed`: a PREFLUSH's
+    // barrier, so the writes before it may be lost and its own did not run.
+    bool cancelled{};
+    bool barrier_failed{};
+
     uint64_t end() const noexcept { return pos + (op == IoOp::DISCARD ? length : buffer.size()); }
 
     // ---- the queue's, while the request is in it ----
@@ -108,6 +115,9 @@ public:
     uint64_t pos{};
     uint64_t bytes{};
     std::vector<IoRequest*> parts;
+    // In a chain (IoDriver::can_chain()): the next transfer started runs
+    // only once this one has succeeded; the last one has no next.
+    enum class Chain: uint8_t { NO, LINKED, LAST } chain{Chain::NO};
 
     // The driver's call, exactly once: the transfer is done with `status`.
     // The transfer is not touched after it.
@@ -145,6 +155,12 @@ public:
     // before it returns: an idle queue then needs no order, no deadlines and
     // no tags.
     virtual bool synchronous() const noexcept { return false; }
+
+    // Whether these transfers, started next in this order (IoTransfer::chain
+    // set) and then sent by one flush_starts(), run as a chain: each after the
+    // one before it has succeeded, cancelled if it has not. False also where
+    // that would cost the writes the parallelism the device has.
+    virtual bool can_chain(std::span<const std::unique_ptr<IoTransfer>> transfers) { (void)transfers; return false; }
 
     // After dispatch() has started transfers: they go to the device together
     // (a ring's submit).
@@ -231,6 +247,14 @@ public:
     // this returns. The request lives until it completes.
     void submit(IoRequest& request);
 
+    // A chain of two nodes in one submission: `writes`, plain ones in any
+    // order among themselves, and `last`, a PREFLUSH write, which reaches the
+    // device only if every one of them has succeeded. False: nothing was
+    // entered, as the driver does not chain them (can_chain()) or other
+    // writes are queued or in flight; the caller waits for the writes and
+    // then enters `last`. A transfer that failed cancels those after it.
+    bool start_chain(std::span<IoRequest* const> writes, IoRequest& last);
+
     // Until the request is complete: the waiting fiber (or the thread's main
     // context) suspends and is resumed by the completion; with a driver
     // whose waiters reap, it reaps. One waiter per request.
@@ -313,6 +337,9 @@ private:
     // request, or plain writes sorted by position.
     bool runs_direct() const noexcept { return driver_.synchronous() && queued_ == 0 && in_flight_ == 0 && !direct_running_; }
     void run_direct(std::span<IoRequest* const> requests);
+    // The transfer of requests[c] and of those after it that continue it; c
+    // goes past them.
+    std::unique_ptr<IoTransfer> merged_transfer(std::span<IoRequest* const> requests, size_t& c);
 
     // Dispatches until nothing more can be.
     void dispatch();
@@ -338,6 +365,10 @@ private:
     uint64_t epoch_{};
     std::map<uint64_t, size_t> writes_open_;
     std::map<uint64_t, size_t> orders_open_;
+
+    // start_chain()'s, empty between calls.
+    std::vector<IoRequest*> chain_requests_;
+    std::vector<std::unique_ptr<IoTransfer>> chain_;
 
     // Completed transfers, reused (their parts' capacity too).
     std::vector<std::unique_ptr<IoTransfer>> free_transfers_;

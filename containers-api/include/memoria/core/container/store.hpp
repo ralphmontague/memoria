@@ -93,6 +93,18 @@ struct IStoreBase: IStoreApiBase<ApiProfile<Profile>> {
         return getBlock(id);
     }
 
+    // The block of `id` in memory, where the store finds it without a handle
+    // and its counts, else null: the memory store, whose block's id is its
+    // address (docs/descriptorless-descent.md, section 4), and a store of
+    // CowLite blocks for one its cache has and has checked. A null says
+    // nothing of the block: getBlock() reads it, or fails with the cause. It
+    // stays where it is until the next call that reads, makes or frees a
+    // block. A block of this snapshot may be changed there.
+    virtual BlockType* resident_block(const BlockID& id) noexcept {
+        (void)id;
+        return nullptr;
+    }
+
     // A hint that getBlock(id) follows soon (readahead, docs/io-stack-design.md
     // I3 R2): a store that reads blocks from a device may start loading it.
     // Never fails; the default does nothing.
@@ -108,6 +120,20 @@ struct IStoreBase: IStoreApiBase<ApiProfile<Profile>> {
 
     virtual Expected<SharedBlockPtr> createBlock(int32_t initial_size, const CtrID& ctr_id) = 0;
     virtual Expected<SharedBlockPtr> cloneBlock(const SharedBlockConstPtr& block, const CtrID& ctr_id) = 0;
+
+    // A copy in the place of the block `ref` names, which a node of this
+    // snapshot refers to and which has no other parent: the copy has one
+    // reference and the children, the snapshot gives the block up. What
+    // cloneBlock(), content_moved_from(), ref_block() and unref_block() do
+    // together. Null: the block is this snapshot's own, there is nothing to
+    // replace. The caller writes the copy's id into the parent. Only where
+    // replaces_blocks() is true: a store whose blocks have one parent.
+    virtual Expected<SharedBlockPtr> replace_block(const ChildRef<BlockID>& ref, const CtrID& ctr_id) {
+        (void)ref;
+        (void)ctr_id;
+        return make_error(ErrorCode::UNSUPPORTED, "This store has no replace_block()");
+    }
+    virtual bool replaces_blocks() const noexcept { return false; }
 
     // Space for a mutation of container `ctr_id` that may create up to
     // `blocks` blocks of `block_size` bytes (-1: the store's default size).

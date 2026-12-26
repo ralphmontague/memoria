@@ -24,8 +24,6 @@
 
 #include <memoria/profiles/impl/cow_lite_profile.hpp>
 
-#include <boost/pool/object_pool.hpp>
-
 #include <type_traits>
 
 
@@ -83,7 +81,6 @@ class BlockSWMRStoreWritableSnapshot<CowLiteProfileT<ChildProfile>>:
     using PinnedSharedT = PinnedShared<Shared>;
 
     BlockSWMRStoreBase<Profile>* block_store_;
-    mutable boost::object_pool<PinnedSharedT> shared_pool_;
 
 public:
     using Base::check;
@@ -96,7 +93,7 @@ public:
             CDescrPtr& snapshot_descriptor,
             RemovingBlocksConsumerFn removing_blocks_consumer_fn = RemovingBlocksConsumerFn{}
     ) :
-        Base(store, snapshot_descriptor, store.get(), removing_blocks_consumer_fn),
+        Base(std::move(store), snapshot_descriptor, block_store, std::move(removing_blocks_consumer_fn)),
         block_store_(block_store)
     {}
 
@@ -146,7 +143,7 @@ public:
             this->attest_cached(pin, at * BASIC_BLOCK_SIZE, block_id, expected_seal);
 
             BlockType* block = ptr_cast<BlockType>(pin.data());
-            Shared* shared = new (shared_pool_.malloc()) PinnedSharedT(std::move(pin), block_id, block);
+            Shared* shared = this->handles().construct(std::move(pin), block_id, block);
             shared->set_store(this);
             shared->set_mutable(block->snapshot_id() == snapshot_id() && this->reloads_mutable());
             // A block of this snapshot reloaded after an eviction is changed in
@@ -162,12 +159,67 @@ public:
         }
     }
 
+    // CowLite: the ID says where the block is.
+    BlockType* resident_block(const BlockID& block_id) noexcept override
+    {
+        if (MMA_UNLIKELY(!(this->reads_resident() && this->is_readable()))) {
+            return nullptr;
+        }
+        const auto found = block_store_->resident_bytes(
+            block_id.value().value() * BASIC_BLOCK_SIZE, BASIC_BLOCK_SIZE << block_id.value().metadata());
+        BlockType* block = ptr_cast<BlockType>(found.bytes);
+        if (MMA_UNLIKELY(!block || block->id() != block_id)) {
+            return nullptr;
+        }
+        // Its own, written meanwhile: resolve_block() marks it dirty again.
+        if (MMA_UNLIKELY(!found.dirty && block->snapshot_id() == snapshot_id())) {
+            return nullptr;
+        }
+        return block;
+    }
+
+    store::CachePin resident_pin(const BlockID& block_id) noexcept override
+    {
+        if (MMA_UNLIKELY(!resident_block(block_id))) {
+            return {};
+        }
+        return block_store_->resident_pin(
+            block_id.value().value() * BASIC_BLOCK_SIZE, BASIC_BLOCK_SIZE << block_id.value().metadata());
+    }
+
+    // QUEUE: a block the head reaches has one parent.
+    bool replaces_blocks() const noexcept override { return this->queue_mode_; }
+
+    Expected<SharedBlockPtr> replace_block(const ChildRef<BlockID>& ref, const CtrID& ctr_id) override {
+        return catch_as_error([&]{ return this->replace_block_legacy(ref, ctr_id); });
+    }
+
+    SharedBlockPtr replace_block_legacy(const ChildRef<BlockID>& ref, const CtrID& ctr_id)
+    {
+        this->check_updates_allowed_legacy();
+        const BlockID id = ref.id();
+        // Held: the allocation may load blocks of the map.
+        const store::CachePin pin = resident_pin(id);
+        SharedBlockConstPtr handle;
+        const BlockType* block = pin ? ptr_cast<const BlockType>(pin.data()) : nullptr;
+        if (MMA_UNLIKELY(!block)) {
+            handle = this->get_block_legacy(id, ref.hash());
+            block = handle.block();
+        }
+        if (block->snapshot_id() == snapshot_id()) {
+            return SharedBlockPtr{};
+        }
+        auto copy = this->clone_block_of(block, ctr_id);
+        this->give_place(id, copy->id());
+        return copy;
+    }
+
     bool block_resident(const BlockID& block_id) override {
         return block_store_->block_cache().resident(block_id.value().value() * BASIC_BLOCK_SIZE);
     }
 
     void mark_sealed(const SharedBlockConstPtr& block) noexcept override {
-        static_cast<PinnedSharedT*>(block.shared())->pin().mark_sealed();
+        static_cast<PinnedSharedT*>(block.shared())->pin().mark_sealed_and_attested();
     }
 
     AllocationMetadataT resolve_block_allocation(const BlockID& block_id) override
@@ -195,7 +247,7 @@ public:
         block->set_memory_block_size(size);
         block->snapshot_id() = snapshot_id();
 
-        Shared* shared = new (shared_pool_.malloc()) PinnedSharedT(std::move(pin), id, block);
+        Shared* shared = this->handles().construct(std::move(pin), id, block);
         shared->set_store(this);
         shared->set_mutable(true);
 
@@ -220,7 +272,7 @@ public:
 
         new_block->set_references(0);
 
-        Shared* shared = new (shared_pool_.malloc()) PinnedSharedT(std::move(pin), id, new_block);
+        Shared* shared = this->handles().construct(std::move(pin), id, new_block);
         shared->set_store(this);
         shared->set_mutable(true);
 
@@ -232,7 +284,7 @@ public:
     }
 
     virtual void releaseBlock(Shared* block) noexcept override {
-        shared_pool_.destroy(static_cast<PinnedSharedT*>(block));
+        this->handles().destroy(static_cast<PinnedSharedT*>(block));
     }
 
     // This snapshot's own superblock is changed in place: dirty, as a
