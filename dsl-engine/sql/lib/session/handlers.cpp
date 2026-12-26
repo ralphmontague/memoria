@@ -41,11 +41,21 @@ Expected<void> no_ctx(Prepared& p, Ctx&)
 
 constexpr size_t SkCount = std::meta::enumerators_of(^^SK).size();
 
-constexpr std::array<StmtHandler, SkCount> make_handlers()
+// `has`: the kinds that have one. Asking the pointers themselves is no constant expression under
+// -fsanitize=undefined, where a function's address may be null.
+struct Handlers {
+    std::array<StmtHandler, SkCount> of{};
+    std::array<bool, SkCount> has{};
+};
+
+constexpr Handlers make_handlers()
 {
-    std::array<StmtHandler, SkCount> t{};
+    Handlers t;
     auto set = [&](std::initializer_list<SK> kinds, StmtHandler h) {
-        for (SK k: kinds) t[size_t(k)] = h;
+        for (SK k: kinds) {
+            t.of[size_t(k)] = h;
+            t.has[size_t(k)] = true;
+        }
     };
     // ---- before the statement's start: transaction control, the session's statements
     set({SK::begin}, {.control = ends<control_begin>});
@@ -148,15 +158,15 @@ constexpr std::array<StmtHandler, SkCount> make_handlers()
     return t;
 }
 
-constexpr std::array<StmtHandler, SkCount> handlers = make_handlers();
+constexpr Handlers made = make_handlers();
+constexpr const std::array<StmtHandler, SkCount>& handlers = made.of;
 
 // Every kind has a handler: a statement kind added to SK and not to the table
 // fails to compile, by its name.
 consteval std::string_view missing_handler()
 {
     template for (constexpr auto e: std::define_static_array(std::meta::enumerators_of(^^SK))) {
-        const StmtHandler& h = handlers[size_t([:e:])];
-        if (!h.control && !h.run) return std::meta::identifier_of(e);
+        if (!made.has[size_t([:e:])]) return std::meta::identifier_of(e);
     }
     return {};
 }
