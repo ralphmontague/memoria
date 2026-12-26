@@ -1592,9 +1592,14 @@ Expected<void> Session::copy_start(sql::Statement& st)
     }
     // COPY FROM STDIN: CopyData until CopyDone or CopyFail (copyfromparse.c's
     // CopyGetData); Flush and Sync ignored, another message an error.
-    pgwire::copy_in_response(out_, st.copy_binary(), st.copy_column_count());
-    LOGOS_TRY_VOID(flush());
-    st.copy_streams({.in = [this]() -> Expected<std::optional<std::string_view>> {
+    // CopyInResponse goes at the first read, as PostgreSQL's: the statement is checked and has the
+    // database by then, so a client that has seen it is before every statement sent after.
+    st.copy_streams({.in = [this, binary = st.copy_binary(), columns = st.copy_column_count(),
+                            asked = false]() mutable -> Expected<std::optional<std::string_view>> {
+        if (!std::exchange(asked, true)) {
+            pgwire::copy_in_response(out_, binary, columns);
+            LOGOS_TRY_VOID(flush());
+        }
         while (true) {
             LOGOS_TRY(auto f, next(false, pgwire::MaxMessage, "QPBDECSHXFdcf"));
             if (!f) return sql_failure("08P01", "unexpected EOF on client connection with an open transaction");
