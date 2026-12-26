@@ -1,6 +1,6 @@
 # Questions and explanations
 
-**Status:** draft, 2026-12-25. Step K6 of [datalog-reasoning-design.md](datalog-reasoning-design.md) (D7, D9, law L6),
+**Status:** K6a built (sections 2, 3, 5: `Circuit::why`, `Machine::why`, `? why r(..)` in `mdatalog --steps`), the rest a draft, 2026-12-25. Step K6 of [datalog-reasoning-design.md](datalog-reasoning-design.md) (D7, D9, law L6),
 on the circuit of [datalog-recursion-design.md](datalog-recursion-design.md) and the machine of
 [datalog-events-design.md](datalog-events-design.md).
 
@@ -25,20 +25,25 @@ head, so to find those of one row would be to look at all the rule's matches. Th
 
 - The next condition is always the one with the fewest rows by an index that the relation has already for columns that are bound;
   a test, a computed value and a negation go as soon as their variables are bound.
-- If no index serves, the relation is read through. The answer says how many rows were looked at, and there is a limit
-  (`Limits::rows`); a search that meets it says "not looked at further", which is not "no".
-- It changes nothing in the circuit, and may be asked between any two steps.
+- If no index serves, rows are read through; when a question has read as many for the want of an index as making it
+  reads, it is made, and lives as long as the question. So a closure's chain of 400 is explained by some 20 rows a node, and not
+  by all paths for each.
+- The answer says how many rows were looked at, and there is a limit
+  (`WhyLimits::rows`); a search that meets it says "not looked at further", which is not "no".
+- It changes nothing in the circuit, and may be asked between any two steps. If something was given or a rule changed since the
+  last one, a step comes first: the rules there are and the rows there are would not be of one moment.
 
 So an explanation does not depend on memories that a rule may have been told not to keep (D8), and the code that
 explains is not the code that derived.
 
 ## 3. Why
 
-`why(relation, row)` gives **one** derivation a row, the first found, and `more` to ask for the others.
+`why(relation, row)` gives **one** derivation a row, the first found. (Asking for the others is not built.)
 
 - In a recursion a row has a level, and only matches whose rows of the same group have lower levels are taken. There is always one:
   that is what holds the row up. So the tree ends, though the graph has circles.
-- An aggregate's value is explained by its rows: how many, and the first few, with the witness of a min or a max first.
+- An aggregate's value is explained by matches of its body: of a min or a max one that has it, else the first few, and whether
+  there are more. Each match counts, also those with equal values.
 - A negation is a leaf: "no row of `r` matches". It may be asked further as a "why not".
 - A row that is met again in the tree is shown once and referred to afterwards. The tree is cut at a depth and a size, and says where.
 
@@ -50,8 +55,14 @@ explains is not the code that derived.
 | `now(t)` | the step's time |
 | a state's row, an event's that a rule wished | the wish's phase, and that it was made in an earlier phase or step |
 
+What the machine puts between is left out: versions of a relation from phase to phase, what is kept to see a change by. A row of a
+state that this step's rules wished is shown as the wish, `+open(2)`.
+
 A wish made in this step is explained further, by the phase that made it. One of an earlier step is the end of the
 tree: what that step looked like is gone. Going back through the steps needs replays (K7), and this tree is where they join on.
+
+The rows are those of the **last** step. A caller asks about an action before the next step, those that a step leads to
+included; `mdatalog`'s scripts have `@@TIME` for a step alone.
 
 ## 4. Why not
 
@@ -121,11 +132,18 @@ relations comes with SQL's part.
 - **W3.** A question changes nothing: the sizes of the tables, the next step's changes and its work are as without it.
 - **W4.** What a question of section 6 gives is what is there for those values when the relation is kept whole.
 - **W5.** After a refused step the machine equals one that was never given it.
-- **W6. Costs**: a "why" of a row whose rules are found by an index costs the same among a thousand rows and a million.
+- **W6. Costs**: a "why" of a row whose rules are found by an index looks at the same rows whatever the relations' sizes.
+
+W1 to W3 are checked by `tests/circuit/circuit_test.cpp`, `[why]`: 300 random programs with recursions; for each node the rule, as
+written, is run by the batch engine over the rows shown, renamed, and gives the row. Of a machine, `machine_test.cpp` checks
+each row there is after each step of its 150 random programs: the children are what the rule asks, by relation and sign.
+
+One cost is not the question's alone: the rules of a relation are looked through one by one, by the constants of their heads, so a
+relation filled by a million rules takes a look at each.
 
 ## 10. Steps
 
-- **K6a.** The search, `why`, the checker, `? why r(..)` in scripts. W1, W2, W3, W6.
+- **K6a, built.** The search, `why`, the checker, `? why r(..)` in scripts. W1, W2 (of rows that are there), W3, W6.
 - **K6b.** `why_not`.
 - **K6c.** Limits and diagnoses. W5.
 - **K6d.** Demand. W4.

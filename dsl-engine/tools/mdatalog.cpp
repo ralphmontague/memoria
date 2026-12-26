@@ -24,7 +24,9 @@
 // script's lines (`-`: from the standard input):
 //   @TIME [facts]   the facts for the step, and the step; then steps till nothing waits. Prints the
 //                   actions, each step's under its time
+//   @@TIME [facts]  that step alone, to ask about what it did
 //   ? relation      its rows
+//   ? why r(1, "a") the rule and the rows that a row of the last step is there by, and theirs
 //   - rules         rules or facts taken away
 //   rules           and facts, declarations, phases: added
 // A line that is refused prints why, and the script goes on.
@@ -487,6 +489,55 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
         std::ranges::sort(lines);
         for (const auto& l: lines) std::cout << "  " << l << "\n";
     };
+    // `? why r(1, "a")`: the tree, a line a node.
+    const auto why = [&](const std::string& what, const std::string& where) {
+        const auto p = sql::parse_datalog(what, where);
+        if (!p) return refused(p.error());
+        if (p->rules.size() != 1 || !p->rules[0].body.empty()) {
+            std::cout << "refused: " << where << ": ? why asks for one row: ? why r(1, \"a\")\n";
+            return;
+        }
+        const auto of = m.row_of(p->rules[0], where);
+        if (!of) return refused(of.error());
+        const auto e = m.why(of->first, of->second);
+        if (!e) return refused(e.error());
+        const auto cells = [&](const circuit::Reason& r, size_t from, size_t to) {
+            std::string s;
+            for (size_t i = from; i < to; i++) {
+                const auto* a = r.relation ? &m.declared().rels[*r.relation].attrs[i] : nullptr;
+                s += (i > from ? ", " : "") + (r.cells[i] ? circuit_text(m, m.declared(), a ? a->record : "", a ? a->kind : r.kinds[i], *r.cells[i], true) : "_");
+            }
+            return s;
+        };
+        std::vector<std::vector<size_t>> kids(e->nodes.size());
+        for (size_t i = 1; i < e->nodes.size(); i++) kids[e->nodes[i].parent].push_back(i);
+        std::vector<bool> told(e->nodes.size());
+        const auto tell = [&](auto& self, size_t i, size_t depth) -> void {
+            using circuit::Reason;
+            // A row met more than once is told in full where the text has it first.
+            const char change = e->nodes[i].change;
+            if (e->nodes[i].kind == Reason::again) i = e->nodes[i].same;
+            const Reason& r = e->nodes[i];
+            const bool above = told[i] && r.kind == Reason::derived;
+            told[i] = true;
+            std::string s(2 * depth + 2, ' ');
+            if (r.kind == Reason::absent) s += "no ";
+            if (change) s += change;
+            if (r.relation) s += m.declared().rels[*r.relation].name + "(" + cells(r, 0, r.cells.size()) + ")";
+            const auto group = r.kind == Reason::aggregate ? r.cells.size() - 1 - r.witnesses : 0;
+            if (r.kind == Reason::aggregate) s += r.what + " = " + cells(r, group, r.cells.size()) + (group ? " for " + cells(r, 0, group) : "");
+            if (r.kind == Reason::member) s += "of " + (r.cells.empty() ? "a match" : cells(r, 0, r.cells.size()));
+            if (r.kind == Reason::derived) s += above ? "  as above" : "  by " + m.rule(r.rule)->place;
+            if (r.kind == Reason::given) s += change == '-' ? "" : "  given";
+            if (r.kind == Reason::deeper) s += "  not looked at further";
+            if (r.more) s += ", of more than these:";
+            std::cout << s << "\n";
+            if (above) return;
+            for (const size_t k: kids[i]) self(self, k, depth + 1);
+        };
+        std::cout << "why\n";
+        tell(tell, 0, 0);
+    };
     change(text, std::filesystem::path(file).filename(), 1);
     if (failed) return 1;
     size_t number = 0;
@@ -500,6 +551,10 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
         if (l[0] == '?') {
             const size_t a = l.find_first_not_of(" \t", 1), b = l.find_last_not_of(" \t\r");
             const std::string name(a == std::string_view::npos ? std::string_view{} : l.substr(a, b + 1 - a));
+            if (name.starts_with("why ")) {
+                why(rest(a + 4) + ".", script_name);
+                continue;
+            }
             const int rel = m.declared().find_rel(name);
             if (rel < 0) {
                 std::cout << "refused: " << script_name << ":" << number << ": relation '" << name << "' is not declared\n";
@@ -514,16 +569,18 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
             change(rest(1), script_name, -1);
         }
         else if (l[0] == '@') {
+            // `@@TIME`: one step, whatever waits after it.
+            const size_t at = l.starts_with("@@") ? 2 : 1;
             size_t digits = 0;
             int64_t time = 0;
             try {
-                time = std::stoll(std::string(l.substr(1)), &digits);
+                time = std::stoll(std::string(l.substr(at)), &digits);
             }
             catch (const std::exception&) {
                 std::cout << "refused: " << script_name << ":" << number << ": a step has a time: @TIME [facts]\n";
                 continue;
             }
-            if (l.find_first_not_of(" \t\r", 1 + digits) != std::string_view::npos) change(rest(1 + digits), script_name, 1);
+            if (l.find_first_not_of(" \t\r", at + digits) != std::string_view::npos) change(rest(at + digits), script_name, 1);
             constexpr int CHAIN = 1000;
             int steps = 0;
             do {
@@ -540,7 +597,7 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
                 if (steps == 0 || !lines.empty()) std::cout << "@" << time << (steps ? " +" + std::to_string(steps) : "") << "\n";
                 say(std::move(lines));
                 steps++;
-            } while (m.waiting());
+            } while (at == 1 && m.waiting());
         }
         else {
             change(rest(0), script_name, 1);

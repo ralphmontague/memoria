@@ -1,0 +1,14 @@
+knows("ann", "bob"). knows("bob", "cat"). knows("cat", "ann").
+@1 order(1, "ann", 60).
+@@2 order(2, "ann", 70). order(3, "bob", 5).
+? why tell("ann", "too much")
+? why tell("cat", "careful")
+? why open(1, "ann", 60)
+? why near("cat", "bob")
+@@3 paid(1).
+? why tell("ann", "thanks")
+? why open(2, "ann", 70)
+? why owes("ann", 130)
+? why nobody("ann")
+? why near(a, b)
+? why near("ann", "bob"), near("bob", "ann")

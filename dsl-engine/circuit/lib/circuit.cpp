@@ -17,6 +17,7 @@
 #include "pattern.hpp"
 #include "levels.hpp"
 #include "ranks.hpp"
+#include "search.hpp"
 #include "rows.hpp"
 
 #include <algorithm>
@@ -99,6 +100,7 @@ struct Circuit::Impl {
         Rows delta;                     // of the set, in the last step
         std::vector<size_t> readings, keyless, absences;
         std::vector<size_t> asked_by;   // aggregates, whose groups they are
+        std::optional<Cut> cut{};       // what it is of its relation
         std::optional<size_t> found_for, values_of;     // the aggregate whose rows, whose values they are
         std::optional<size_t> id;       // among those of `outside`; none: made here, for an absence or an aggregate
         std::optional<size_t> queued;   // the rank it waits for its turn at
@@ -684,6 +686,7 @@ struct Circuit::Impl {
                 }
             }
             asks(add_relation(std::move(r)));
+            rels.back().cut = c;
         }
         const size_t id = it->second;
         PlanStep read, head;
@@ -1024,6 +1027,213 @@ struct Circuit::Impl {
         return {};
     }
 
+    // ---- Why (docs/datalog-why-design.md)
+
+    Table table_of(size_t relation) const
+    {
+        Table t;
+        for (const auto& o: rels[relation].orders) {
+            t.orders.push_back({o.columns, &o.rows});
+        }
+        return t;
+    }
+
+    std::optional<Word> level_of(size_t leveled, std::span<const Word> row) const
+    {
+        std::optional<Word> level;
+        rows_with(rels[leveled].orders[0].rows, row, [&](auto r, int64_t) {
+            level = r.back();
+            return false;
+        });
+        return level;
+    }
+
+    bool was_given(size_t relation, std::span<const Word> row) const
+    {
+        const Rel& r = rels[relation];
+        return !r.given || weight_of(*r.given, row) > 0;
+    }
+
+    // Whether the rule's head may be this row: by its constants, before its steps are looked for.
+    bool may_give(uint64_t rule, std::span<const Word> row) const
+    {
+        const Way& way = way_to.at(rule);
+        const Pattern& p = patterns[way.pattern]->is;
+        for (size_t c = 0; c < row.size(); c++) {
+            if (p.columns[c].kind == Column::constant) {
+                Word w;
+                std::memcpy(&w, way.key->data() + 16 + size_t(p.columns[c].at) * 8, 8);
+                if (w != row[c]) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    struct Why {
+        Explanation out;
+        WhyLimits limits;
+        std::map<std::pair<size_t, Row>, size_t> node_of;       // rows that have a node
+        std::vector<size_t> relations;                          // of the nodes, the circuit's
+        Indexes indexes;
+    };
+
+    size_t add_reason(Why& w, Reason::Kind kind, size_t parent, size_t relation, Cells cells) const
+    {
+        const auto& r = rels[relation];
+        w.out.nodes.push_back({.kind = kind, .parent = parent, .relation = r.id, .cells = std::move(cells), .what = {}, .kinds = {}});
+        if (!r.id) {
+            const auto& all = kind == Reason::member ? rels[aggs[*r.values_of].found].is.kinds : r.is.kinds;
+            w.out.nodes.back().kinds.assign(all.end() - ptrdiff_t(w.out.nodes.back().cells.size()), all.end());
+        }
+        w.relations.push_back(relation);
+        return w.out.nodes.size() - 1;
+    }
+
+    // What a rule's body met, as children of `parent`.
+    void add_met(Why& w, size_t parent, std::span<const PlanStep> steps, const Search::Met& met) const
+    {
+        for (size_t i = 0; i < steps.size(); i++) {
+            const Pattern& p = steps[i].pattern;
+            if (steps[i].aside || !p.reads()) {
+                continue;
+            }
+            const Rel& r = rels[p.relation];
+            if (!r.asked_by.empty()) {
+                continue;                               // the group that an aggregate's body is asked for
+            }
+            if (p.kind == Pattern::absent) {
+                Cells cells(met[i].begin(), met[i].end());
+                size_t relation = p.relation;
+                if (r.cut) {
+                    Cells of;
+                    size_t at = 0;
+                    for (const Column& c: r.cut->columns) {
+                        of.push_back(c.kind == Column::fresh ? cells[at++] : c.kind == Column::same ? of[c.at] : std::nullopt);
+                    }
+                    cells = std::move(of);
+                    relation = r.cut->relation;
+                }
+                add_reason(w, Reason::absent, parent, relation, std::move(cells));
+                continue;
+            }
+            Cells cells(met[i].begin(), met[i].end());
+            if (r.values_of) {
+                static constexpr const char* NAMES[] = {"count", "sum", "mean", "min", "max"};
+                const size_t n = add_reason(w, Reason::aggregate, parent, p.relation, std::move(cells));
+                w.out.nodes[n].what = NAMES[size_t(aggs[*r.values_of].is->fn)];
+                w.out.nodes[n].witnesses = aggs[*r.values_of].is->witnesses.size();
+                continue;
+            }
+            const auto [known, fresh] = w.node_of.emplace(std::pair{p.relation, met[i]}, w.out.nodes.size());
+            const size_t n = add_reason(w, fresh ? Reason::deeper : Reason::again, parent, p.relation, std::move(cells));
+            w.out.nodes[n].same = fresh ? 0 : known->second;
+        }
+    }
+
+    Expected<Explanation> why(size_t relation, std::span<const Word> row, const WhyLimits& limits)
+    {
+        if (!queue.empty() || !new_edges.empty()) {
+            return make_error(ErrorCode::CONFLICT, "something was given or a rule changed since the last step: a step first");
+        }
+        if (weight_of(rels[relation].orders[0].rows, row) == 0) {
+            return make_error(ErrorCode::NOT_FOUND, "no such row in {}", names[relation]);
+        }
+        Why w{{}, limits, {}, {}, {.few = limits.few}};
+        w.node_of.emplace(std::pair{relation, Row(row.begin(), row.end())}, 0);
+        add_reason(w, Reason::deeper, 0, relation, Cells(row.begin(), row.end()));
+        for (size_t n = 0; n < w.out.nodes.size() && n < limits.nodes; n++) {
+            if (w.out.nodes[n].kind == Reason::deeper) {
+                LOGOS_TRY_VOID(why_row(w, n));
+            }
+            else if (w.out.nodes[n].kind == Reason::aggregate) {
+                LOGOS_TRY_VOID(why_value(w, n));
+            }
+        }
+        for (size_t n = 0; n < w.out.nodes.size(); n++) {
+            Reason& r = w.out.nodes[n];
+            r.more |= r.kind == Reason::aggregate && n >= limits.nodes;
+            w.out.whole &= r.kind != Reason::deeper;
+        }
+        return std::move(w.out);
+    }
+
+    Expected<void> why_row(Why& w, size_t node)
+    {
+        const size_t relation = w.relations[node];
+        const Cells cells = w.out.nodes[node].cells;
+        Row row;
+        for (const auto& c: cells) {
+            row.push_back(*c);
+        }
+        if (was_given(relation, row)) {
+            w.out.nodes[node].kind = Reason::given;
+            return {};
+        }
+        // Of the group only rows of lower levels: that is what holds this one up.
+        const std::optional<Word> level = rels[relation].recursive ? level_of(*rels[relation].leveled, row) : std::nullopt;
+        for (const uint64_t rule: rels[relation].rules) {
+            if (!may_give(rule, row)) {
+                continue;
+            }
+            const auto steps = steps_of(rule);
+            std::vector<std::optional<size_t>> lower;
+            for (const auto& s: steps) {
+                lower.push_back(s.pattern.kind == Pattern::match ? level_in(relation, s.pattern.relation) : std::nullopt);
+            }
+            Search search(steps, [&](size_t r) { return table_of(r); }, w.indexes, world, pool, limits_left(w));
+            bool found = false;
+            LOGOS_TRY_VOID(search.run(cells,
+                [&](size_t s, std::span<const Word> of) { return !lower[s] || flow::int_of_word(*level_of(*lower[s], of)) < flow::int_of_word(*level); },
+                [&](const Search::Met& met, const Row&) {
+                    found = true;
+                    w.out.nodes[node].kind = Reason::derived;
+                    w.out.nodes[node].rule = rule;
+                    add_met(w, node, steps, met);
+                    return false;
+                }));
+            w.out.looked += search.looked();
+            if (found || search.cut()) {
+                return {};
+            }
+        }
+        return make_error(ErrorCode::INTERNAL, "no rule gives a row of {} that is there", names[relation]);
+    }
+
+    uint64_t limits_left(const Why& w) const { return w.limits.rows - std::min(w.limits.rows, w.out.looked); }
+
+    // Some of the rows that an aggregate's value is of; of a min or a max one that has it.
+    Expected<void> why_value(Why& w, size_t node)
+    {
+        const size_t agg = *rels[w.relations[node]].values_of;
+        const Aggregate& is = *aggs[agg].is;
+        const size_t group = is.group.size();
+        LOGOS_TRY(auto steps, plan(aggs[agg].rule, symbols, outside));
+        resolve(steps);
+        Cells head = w.out.nodes[node].cells;
+        if (is.adds()) {
+            head.assign(rels[aggs[agg].found].is.kinds.size(), {});
+            std::copy_n(w.out.nodes[node].cells.begin(), group, head.begin());
+        }
+        // Each match counts, also those that give the same values.
+        const size_t most = is.adds() ? w.limits.members : 1;
+        size_t shown = 0;
+        Search search(steps, [&](size_t r) { return table_of(r); }, w.indexes, world, pool, limits_left(w));
+        LOGOS_TRY_VOID(search.run(head, [](size_t, auto) { return true; }, [&](const Search::Met& met, const Row& found) {
+            if (shown++ == most) {
+                w.out.nodes[node].more = true;
+                return false;
+            }
+            const size_t n = add_reason(w, Reason::member, node, w.relations[node], Cells(found.begin() + ptrdiff_t(group), found.end()));
+            add_met(w, n, steps, met);
+            return is.adds();
+        }));
+        w.out.nodes[node].more |= search.cut();
+        w.out.looked += search.looked();
+        return {};
+    }
+
     // The relation that a rule of `head` fills.
     size_t body_of(size_t head) const { return rels[head].recursive ? *rels[head].leveled : head; }
 
@@ -1090,16 +1300,7 @@ struct Circuit::Impl {
     Expected<RuleChange> apply(const ee::Rule& rule, int weight)
     {
         LOGOS_TRY(auto steps, plan(rule, symbols, outside));
-        for (auto& s: steps) {
-            if (s.aggregate) {
-                const auto known = agg_of.find(s.aggregate->text);
-                s.pattern.relation = known == agg_of.end() ? rels.size() : relation_of(s, aggs[known->second]);
-            }
-            if (s.cut) {
-                const auto known = cut_of.find(s.cut->text());
-                s.pattern.relation = whole(*s.cut) ? s.cut->relation : known != cut_of.end() ? known->second : rels.size();
-            }
-        }
+        resolve(steps);
         if (weight < 0) {
             LOGOS_TRY_VOID(find(form(steps, relation_by(rule.head.rel_id, outside)), rule.loc));
         }
@@ -1116,6 +1317,21 @@ struct Circuit::Impl {
         }
         const size_t head = relation_by(rule.head.rel_id, outside);
         return change_steps(form(std::move(steps), head), head, weight);
+    }
+
+    // The relations of a plan's absences and aggregates; those not made yet: no relation's number.
+    void resolve(std::vector<PlanStep>& steps) const
+    {
+        for (auto& s: steps) {
+            if (s.aggregate) {
+                const auto known = agg_of.find(s.aggregate->text);
+                s.pattern.relation = known == agg_of.end() ? rels.size() : relation_of(s, aggs[known->second]);
+            }
+            if (s.cut) {
+                const auto known = cut_of.find(s.cut->text());
+                s.pattern.relation = whole(*s.cut) ? s.cut->relation : known != cut_of.end() ? known->second : rels.size();
+            }
+        }
     }
 
     // NOT_FOUND unless all the rule's edges are there.
@@ -2722,6 +2938,10 @@ uint64_t present(const Arrangement& a)
 
 }
 
+Expected<Explanation> Circuit::why(size_t relation, std::span<const Word> row, const WhyLimits& limits)
+{
+    return impl_->why(impl_->outside[relation], row, limits);
+}
 bool Circuit::contains(size_t relation, std::span<const Word> row) const
 {
     const auto& a = impl_->rels[impl_->outside[relation]].orders[0].rows;

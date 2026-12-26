@@ -190,6 +190,7 @@ Expected<void> Machine::declare(const ee::Program& more)
         Known k;
         k.base = size_t(program_.declared().find_rel(r.name));
         k.given = r.is == RelKind::plain && r.input;
+        named_.emplace(k.base, Named{known_.size(), 0});
         if (r.is == RelKind::plain) {
             user_of_.emplace(k.base, known_.size());
         }
@@ -285,6 +286,7 @@ Expected<size_t> Machine::seen(size_t relation, size_t phase)
             LOGOS_TRY_VOID(own_rule(v, {{wish.in, true}}, 1));
             LOGOS_TRY_VOID(wish.out ? own_rule(v, {{is, true}, {*wish.out, false}}, 1) : own_rule(v, {{is, true}}, 1));
             fresh_.emplace(v, is);
+            named_.emplace(v, Named{relation, 0});
             it = k.versions.emplace(q, v).first;
         }
         is = it->second;
@@ -306,6 +308,11 @@ Expected<Machine::Watch> Machine::watched(size_t inner)
     LOGOS_TRY_VOID(own_rule(w.came, {{inner, true}, {w.before, false}}, 1));
     LOGOS_TRY_VOID(own_rule(w.went, {{w.before, true}, {inner, false}}, 1));
     w.begins_as = inner;
+    if (const auto it = named_.find(inner); it != named_.end()) {
+        const size_t of = it->second.relation;
+        named_.emplace(w.came, Named{of, '+'});
+        named_.emplace(w.went, Named{of, '-'});
+    }
     for (auto it = fresh_.find(inner); it != fresh_.end(); it = fresh_.find(it->second)) {
         w.begins_as = it->second;
     }
@@ -326,9 +333,11 @@ Expected<Machine::Wish> Machine::wished(size_t relation, size_t phase)
     Wish w{};
     LOGOS_TRY(w.in, hidden(kind(relation) == RelKind::action ? is + " handed out" : "+" + is, attrs, phase));
     wish_of_.emplace(w.in, std::pair{phase, relation});
+    named_.emplace(w.in, Named{relation, kind(relation) == RelKind::action ? char{} : '+'});
     if (kind(relation) != RelKind::event && kind(relation) != RelKind::action) {
         LOGOS_TRY(w.out, hidden("-" + is, attrs, phase));
         wish_of_.emplace(*w.out, std::pair{phase, relation});
+        named_.emplace(*w.out, Named{relation, '-'});
     }
     std::vector<uint64_t> later;
     for (const uint64_t id: k.read_later) {
@@ -459,6 +468,7 @@ Expected<size_t> Machine::sight(size_t relation, size_t phase)
     const auto attrs = user_.rels[relation].attrs;
     LOGOS_TRY(const size_t inner, hidden(name(relation) + " seen" + in_phase("in", phase), attrs));
     known_[relation].sights.emplace(phase, inner);
+    named_.emplace(inner, Named{relation, 0});
     if (known_[relation].sys != Sys::unanswered) {
         looks_ = true;
         if (known_[relation].sys == Sys::fired || known_[relation].sys == Sys::rounds) {
@@ -1021,20 +1031,26 @@ Expected<Word> Machine::constant(const Expr& e, const std::string& file)
         }
         return records().intern(fields);
     }
-    return make_error(ErrorCode::INVALID_ARGUMENT, "{}:{}:{}: a fact of a state, an event or a timer has constants only", file, e.loc.line,
+    return make_error(ErrorCode::INVALID_ARGUMENT, "{}:{}:{}: a row has constants only", file, e.loc.line,
                       e.loc.column);
 }
 
 Expected<void> Machine::fact(const ee::Rule& rule, const std::string& file, int weight)
 {
-    ee::Rule r = copy_of(rule);
+    LOGOS_TRY(const auto of, row_of(rule, file));
+    return change(of.first, of.second, weight);
+}
+
+Expected<std::pair<size_t, Machine::Row>> Machine::row_of(const ee::Rule& fact, const std::string& file)
+{
+    ee::Rule r = copy_of(fact);
     LOGOS_TRY_VOID(ee::check_rule(user_, r, file));
     Row row;
     for (const auto& a: r.head.args) {
         LOGOS_TRY(const Word w, constant(*a, file));
         row.push_back(w);
     }
-    return change(size_t(r.head.rel_id), row, weight);
+    return std::pair{size_t(r.head.rel_id), std::move(row)};
 }
 
 // ---- Steps
@@ -1301,6 +1317,130 @@ void Machine::actions(const std::function<void(size_t, std::span<const Word>)>& 
             rows(r, [&](auto row) { fn(r, row); });
         }
     }
+}
+
+// ---- Why
+
+std::optional<Machine::Told> Machine::rule(uint64_t number) const
+{
+    const auto it = kept_.find(number);
+    return it == kept_.end() ? std::nullopt : std::optional(Told{it->second.place, ee::unpack(it->second.bytes).text, it->second.phase});
+}
+
+Expected<Explanation> Machine::why(size_t relation, std::span<const Word> row, const WhyLimits& limits)
+{
+    const Known& k = known_[relation];
+    const Circuit& c = program_.circuit();
+    const Row key(row.begin(), row.end());
+    bool there = false;
+    std::optional<size_t> inner;                    // where the circuit has it
+    if (kind(relation) == RelKind::plain && k.sys == Sys::none) {
+        inner = k.base;
+    }
+    else if (kind(relation) == RelKind::event && k.sys == Sys::none) {
+        inner = k.versions.empty() ? k.base : k.versions.rbegin()->second;
+    }
+    else if (k.sys != Sys::none) {
+        rows(relation, [&](auto r) { there |= std::ranges::equal(r, row); });
+    }
+    else if (const auto next = k.pending.find(key); kind(relation) == RelKind::timer) {
+        there = timers_.contains({flow::int_of_word(row[0]), {relation, key}});
+    }
+    else {
+        there = kind(relation) == RelKind::action || (next != k.pending.end() ? next->second : c.contains(k.base, row));
+    }
+    // A wish of this step says more than that the row was there.
+    for (auto it = k.wishes.rbegin(); there && !inner && it != k.wishes.rend(); ++it) {
+        if (c.contains(it->second.in, row)) {
+            inner = it->second.in;
+        }
+    }
+    if (!inner) {
+        if (!there || kind(relation) == RelKind::action) {
+            return make_error(ErrorCode::NOT_FOUND, "no such row in '{}'", name(relation));
+        }
+        Explanation one;
+        one.nodes.push_back({.kind = Reason::given, .relation = relation, .cells = {row.begin(), row.end()}, .what = {}, .kinds = {}});
+        return one;
+    }
+    auto found = program_.circuit().why(*inner, row, limits);
+    if (!found) {
+        return error_code(found.error()) == ErrorCode::NOT_FOUND ? make_error(ErrorCode::NOT_FOUND, "no such row in '{}'", name(relation))
+                                                                 : std::move(found);
+    }
+    return in_terms(*found);
+}
+
+// The circuit's tree without what the machine put between: versions of a relation, what is kept to see
+// a change by.
+Explanation Machine::in_terms(const Explanation& of) const
+{
+    const auto& nodes = of.nodes;
+    std::vector<std::vector<size_t>> kids(nodes.size());
+    for (size_t i = 1; i < nodes.size(); i++) {
+        kids[nodes[i].parent].push_back(i);
+    }
+    Explanation out;
+    out.looked = of.looked;
+    std::vector<size_t> now(nodes.size());          // where a node went
+    struct Todo {
+        size_t node, parent;
+    };
+    std::vector<Todo> todo{{0, 0}};
+    for (size_t next = 0; next < todo.size(); next++) {
+        size_t i = todo[next].node;
+        std::vector<size_t> passed{i};
+        char change = 0;
+        // Down through our own rules, to the row that each passes on.
+        while (nodes[i].kind == Reason::derived && !ours_.contains(nodes[i].rule)) {
+            const auto n = named_.find(*nodes[i].relation);
+            if (n != named_.end() && n->second.change) {
+                change = n->second.change;
+            }
+            if (change == '-' || (n != named_.end() && known_[n->second.relation].sys != Sys::none)) {
+                break;                              // it was there, and is not; or what a phase did, which is not gone into
+            }
+            const auto kid = std::ranges::find_if(kids[i], [&](size_t x) { return nodes[x].kind != Reason::absent; });
+            if (kid == kids[i].end()) {
+                break;
+            }
+            i = *kid;
+            passed.push_back(i);
+        }
+        Reason r = nodes[i];
+        r.parent = todo[next].parent;
+        r.rule = 0;
+        if (r.kind == Reason::derived) {
+            if (const auto rule = ours_.find(nodes[i].rule); rule != ours_.end()) {
+                r.rule = rule->second;
+            }
+            else {
+                r.kind = Reason::given;
+            }
+        }
+        if (r.relation) {
+            const auto n = named_.find(*r.relation);
+            if (n == named_.end()) {
+                continue;                           // only what our own rules ask
+            }
+            r.relation = n->second.relation;
+            r.change = change ? change : n->second.change;
+        }
+        for (const size_t p: passed) {
+            now[p] = out.nodes.size();
+        }
+        if (r.kind != Reason::given) {
+            for (const size_t kid: kids[i]) {
+                todo.push_back({kid, out.nodes.size()});
+            }
+        }
+        out.whole &= r.kind != Reason::deeper;
+        out.nodes.push_back(std::move(r));
+    }
+    for (Reason& r: out.nodes) {
+        r.same = r.kind == Reason::again ? now[r.same] : 0;
+    }
+    return out;
 }
 
 std::optional<int64_t> Machine::wake() const noexcept

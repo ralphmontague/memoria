@@ -90,8 +90,14 @@ public:
     Expected<circuit::RuleChange> try_rule(const std::string& text, int weight)
     {
         const auto a = analysed(decls_ + text);
-        return circuit_.change_rule(a.program.rules.at(0), weight);
+        auto change = circuit_.change_rule(a.program.rules.at(0), weight);
+        if (change) {
+            texts_[change->rule].insert(text);
+        }
+        return change;
     }
+    // The texts that rules of this number had: they may differ in the names of variables.
+    const std::set<std::string>& texts_of(uint64_t rule) const { return texts_.at(rule); }
     void fact(const std::string& text, int weight)
     {
         const auto a = analysed(decls_ + text);
@@ -131,6 +137,7 @@ private:
     std::string decls_;
     ee::Program program_;
     Circuit circuit_;
+    std::map<uint64_t, std::set<std::string>> texts_;
 
     std::vector<circuit::Relation> relations() const
     {
@@ -715,6 +722,314 @@ TEST_CASE("random programs with recursions: groups that come, grow and part (R1)
     }
     CHECK(recursive > 300);
     CHECK(refused > 30);
+}
+
+// The checker of explanations (docs/datalog-why-design.md, 5): it knows the rules' texts and the facts given. A rule with the
+// rows shown for its conditions, and nothing else for them, must give the row by the batch engine; what a negation or an
+// aggregate reads is there whole, from the reference.
+class Checker {
+public:
+    Checker(Subject& c, const Source& source, const std::vector<Lines>& want): c_(c), source_(source), want_(want) {}
+
+    size_t rules{}, shared{}, values{}, absences{}, steep{};
+    uint64_t few{16};
+
+    std::string cell(ee::Kind kind, Word w)
+    {
+        return kind == ee::Kind::symbol ? '"' + std::string(c_->symbols().text(w)) + '"' : std::to_string(flow::int_of_word(w));
+    }
+    std::string fact(size_t rel, const std::vector<std::optional<Word>>& cells, const std::string& suffix)
+    {
+        std::string s = RELS[rel].first + suffix + "(";
+        for (size_t i = 0; i < cells.size(); i++) {
+            s += (i ? ", " : "") + (cells[i] ? cell(c_.program().rels[rel].attrs[i].kind, *cells[i]) : "_");
+        }
+        return s + ")";
+    }
+
+    void check(size_t rel, std::span<const Word> row)
+    {
+        const auto sizes = c_->sizes();
+        const auto why = must(c_->why(rel, row, {.few = few}));
+        REQUIRE(c_->sizes() == sizes);
+        REQUIRE(why.whole);
+        std::string all;
+        for (const auto& n: why.nodes) {
+            all += std::format("{} {} {}\n", n.parent, int(n.kind), n.relation ? fact(*n.relation, n.cells, "") : n.what);
+        }
+        INFO(all);
+        std::vector<std::vector<size_t>> kids(why.nodes.size());
+        for (size_t i = 1; i < why.nodes.size(); i++) {
+            REQUIRE(why.nodes[i].parent < i);
+            kids[why.nodes[i].parent].push_back(i);
+        }
+        for (size_t i = 0; i < why.nodes.size(); i++) {
+            node(why.nodes, kids, i);
+        }
+        // Nothing rests on itself, over the nodes that are referred to.
+        std::vector<int> state(why.nodes.size());
+        size_t deepest = 0;
+        const auto down = [&](auto& self, size_t i, size_t depth) -> void {
+            if (why.nodes[i].kind == circuit::Reason::again) {
+                shared++;
+                i = why.nodes[i].same;
+            }
+            REQUIRE(state[i] != 1);
+            deepest = std::max(deepest, depth);
+            if (state[i] == 2) {
+                return;
+            }
+            state[i] = 1;
+            for (const size_t k: kids[i]) {
+                self(self, k, depth + 1);
+            }
+            state[i] = 2;
+        };
+        down(down, 0, 0);
+        steep = std::max(steep, deepest);
+    }
+
+private:
+    Subject& c_;
+    const Source& source_;
+    const std::vector<Lines>& want_;
+
+    void node(const std::vector<circuit::Reason>& nodes, const std::vector<std::vector<size_t>>& kids, size_t i)
+    {
+        using circuit::Reason;
+        const Reason& n = nodes[i];
+        INFO("node " << i);
+        switch (n.kind) {
+            case Reason::given: {
+                REQUIRE(source_.facts.contains(fact(*n.relation, n.cells, "") + "."));
+                REQUIRE(kids[i].empty());
+                break;
+            }
+            case Reason::derived: {
+                rules++;
+                const auto& texts = c_.texts_of(n.rule);
+                const auto there = std::ranges::find_if(texts, [&](const auto& t) { return source_.rules.contains(t); });
+                REQUIRE(there != texts.end());
+                const std::string& text = *there;
+                auto p = must(sql::parse_datalog(DECLS + text));
+                const auto decl = [&](const std::string& name, size_t like) {
+                    std::string d = ".decl " + name + "(";
+                    for (size_t k = 0; k < RELS[like].second.size(); k++) {
+                        d += std::format("{}c{}: {}", k ? ", " : "", k, c_.program().rels[like].attrs[k].kind == ee::Kind::symbol ? "symbol" : "number");
+                    }
+                    return d + ")\n";
+                };
+                std::string more = decl("got__", *n.relation);
+                for (size_t r = 0; r < RELS.size(); r++) {
+                    more += decl(RELS[r].first + "__", r);
+                }
+                // The rows shown, and all that the others read.
+                size_t atoms = 0, shown = 0;
+                for (const size_t k: kids[i]) {
+                    const Reason& kid = nodes[k];
+                    if (kid.kind == Reason::absent) {
+                        absences++;
+                    }
+                    else if (kid.kind != Reason::aggregate) {
+                        more += fact(*kid.relation, kid.cells, "__") + ".\n";
+                        shown++;
+                    }
+                }
+                ee::Rule rule = p.rules.at(0);
+                for (auto& l: rule.body) {
+                    if (l.kind == ee::LitKind::atom) {
+                        l.atom.rel += "__";
+                        atoms++;
+                    }
+                }
+                REQUIRE(atoms == shown);
+                rule.head.rel = "got__";
+                for (size_t r = 0; r < RELS.size(); r++) {
+                    for (const auto& line: want_[r]) {
+                        std::string f = RELS[r].first + "(";
+                        std::istringstream in(line);
+                        std::string field;
+                        for (size_t k = 0; k < RELS[r].second.size() && std::getline(in, field, '\t'); k++) {
+                            f += (k ? ", " : "") + (c_.program().rels[r].attrs[k].kind == ee::Kind::symbol ? '"' + field + '"' : field);
+                        }
+                        more += f + ").\n";
+                    }
+                }
+                INFO(text << "\n" << more);
+                auto q = must(sql::parse_datalog(DECLS + more));
+                q.rules.push_back(rule);
+                sql::DatalogEngine e(must(ee::analyse(std::move(q))));
+                must(e.run());
+                std::vector<Word> row;
+                for (const auto& x: n.cells) {
+                    row.push_back(*x);
+                }
+                REQUIRE(std::ranges::contains(e.lines("got__"), c_.line(*n.relation, row)));
+                break;
+            }
+            case Reason::again: REQUIRE(nodes[n.same].cells == n.cells); REQUIRE(nodes[n.same].relation == n.relation); break;
+            case Reason::absent: REQUIRE(kids[i].empty()); break;
+            case Reason::aggregate: {
+                values++;
+                if (n.what == "count" && !n.more) {
+                    REQUIRE(kids[i].size() == size_t(flow::int_of_word(*n.cells.back())));
+                }
+                if (n.what == "min" || n.what == "max") {
+                    REQUIRE(kids[i].size() == 1);
+                }
+                for (const size_t k: kids[i]) {
+                    REQUIRE(nodes[k].kind == Reason::member);
+                }
+                break;
+            }
+            case Reason::member: break;
+            case Reason::deeper: FAIL("not looked at");
+        }
+    }
+};
+
+// Each row that is there has an explanation, and it holds; asking changes nothing.
+TEST_CASE("why a row is there: random programs with recursions (W1, W2, W3)", "[circuit][why]")
+{
+    size_t rows = 0, rules = 0, shared = 0, values = 0, absences = 0, steep = 0;
+    for (uint64_t seed = 1; seed <= 300; seed++) {
+        INFO("seed " << seed);
+        Random r{std::mt19937_64(seed)};
+        Source source{DECLS, {}, {}};
+        Subject c(DECLS, std::array<size_t, 3>{64, 0, 2}[seed % 3]);
+        for (int step = 0; step < 4; step++) {
+            for (size_t i = 1 + r.below(step ? 4 : 8); i > 0; i--) {
+                if (!source.rules.empty() && r.one_in(3)) {
+                    const auto it = std::next(source.rules.begin(), ptrdiff_t(r.below(source.rules.size())));
+                    c.rule(*it, -1);
+                    source.rules.erase(it);
+                    continue;
+                }
+                const auto t = some_recursive_rule(r);
+                if (!source.rules.contains(t) && ee::analyse(must(sql::parse_datalog(source.text() + t)))) {
+                    c.rule(t, 1);
+                    source.rules.insert(t);
+                }
+            }
+            for (size_t i = r.below(step ? 6 : 20); i > 0; i--) {
+                const auto& rel = RELS[r.one_in(4) ? r.below(RELS.size()) : r.below(INPUTS)];
+                std::string f = rel.first + "(";
+                for (size_t k = 0; k < rel.second.size(); k++) {
+                    f += (k ? ", " : "") + constant(r, rel.second[k]);
+                }
+                f += ").";
+                const bool there = source.facts.contains(f);
+                there ? void(source.facts.erase(f)) : void(source.facts.insert(f));
+                c.fact(f, there ? -1 : 1);
+            }
+            INFO("step " << step << "\nprogram:\n" << source.text());
+            c.step();
+            const auto want = reference(source);
+            Checker checker(c, source, want);
+            checker.few = seed % 2 ? 0 : 16;
+            for (size_t rel = 0; rel < RELS.size(); rel++) {
+                std::vector<std::vector<Word>> all;
+                c->rows(rel, [&](auto row) { all.emplace_back(row.begin(), row.end()); });
+                for (const auto& row: all) {
+                    if (rel >= INPUTS && r.one_in(1 + all.size() / 3)) {
+                        INFO(RELS[rel].first << " " << c.line(rel, row));
+                        checker.check(rel, row);
+                        rows++;
+                    }
+                }
+            }
+            // Nothing is left to do: asking gave nothing.
+            c.step();
+            c->changed([&](size_t) { FAIL("a question changed something"); });
+            REQUIRE(c->stats().rows == 0);
+            rules += checker.rules;
+            shared += checker.shared;
+            values += checker.values;
+            absences += checker.absences;
+            steep = std::max(steep, checker.steep);
+        }
+    }
+    INFO(rows << " rows, " << rules << " rules, " << shared << " shared, " << values << " values, " << absences << " absences, depth " << steep);
+    CHECK(rows > 1000);
+    CHECK(rules > 1500);
+    CHECK(shared > 100);
+    CHECK(values > 100);
+    CHECK(absences > 100);
+    CHECK(steep > 5);
+}
+
+TEST_CASE("why a row is there: what it costs, limits, refusals (W6)", "[circuit][why]")
+{
+    const std::string decls = ".decl edge(x: number, y: number)\n.decl path(x: number, y: number)\n.decl mark(x: number)\n.decl hit(x: number, y: number)\n";
+    const auto made = [&](int size, int others) {
+        auto c = std::make_unique<Subject>(decls);
+        c->rule("path(x, y) :- edge(x, y).", 1);
+        c->rule("path(x, z) :- path(x, y), edge(y, z).", 1);
+        c->rule("hit(x, y) :- mark(x), edge(x, y).", 1);
+        for (int i = 0; i < size; i++) {
+            c->fact(std::format("edge({}, {}).", i, i + 1), 1);
+        }
+        for (int i = 0; i < others; i++) {
+            c->fact(std::format("edge({}, {}).", 1'000'000 + 2 * i, 1'000'001 + 2 * i), 1);
+        }
+        c->fact("mark(5).", 1);
+        c->step();
+        return c;
+    };
+    const auto num = [](int64_t a, int64_t b) { return std::vector<Word>{flow::word_of_int(a), flow::word_of_int(b)}; };
+    // A row found by indexes: the same among many.
+    const auto small = made(10, 100), large = made(10, 5'000);
+    const auto a = must((*small)->why(3, num(5, 6))), b = must((*large)->why(3, num(5, 6)));
+    CHECK(a.nodes.size() == 3);
+    CHECK(a.looked == b.looked);
+    CHECK(b.looked < 5);
+    // A long chain: a node a level, and the work grows with it, not with its square.
+    const auto chain = made(400, 0);
+    const auto all = must((*chain)->why(1, num(0, 400), {.nodes = 10'000}));
+    CHECK(all.whole);
+    CHECK(all.nodes.size() == 2 * 400);
+    CHECK(all.looked < 20 * 400);
+    // Fewer nodes, or fewer rows, than it takes: what is there is right, and what is missing is said.
+    const auto some = must((*chain)->why(1, num(0, 400), {.nodes = 20}));
+    CHECK_FALSE(some.whole);
+    CHECK(some.nodes.size() <= 24);
+    const auto few = must((*chain)->why(1, num(0, 400), {.rows = 10}));
+    CHECK_FALSE(few.whole);
+    CHECK(few.looked <= 10);
+
+    CHECK(error_code((*chain)->why(1, num(400, 0)).error()) == ErrorCode::NOT_FOUND);
+
+    // A row that is gone is still in an older run; what the head computes is compared too.
+    Subject c(".decl a(x: number, y: number)\n.decl b(y: number)\n.decl p(z: number)\n.decl ask(x: number)\n");
+    c.rule("p(y + 1) :- ask(x), a(x, y), b(y).", 1);
+    c.rule("p(y * y) :- ask(x), a(x, y).", 1);
+    for (int i = 0; i < 3000; i++) {
+        c.fact(std::format("a({}, {}).", i % 2 ? 1 : i, i), 1);
+    }
+    c.fact("ask(1).", 1);
+    c.fact("b(24).", 1);
+    c.fact("a(1, 24).", 1);
+    c.fact("a(1, -5).", 1);
+    c.step();
+    const Word row[] = {flow::word_of_int(25)};
+    // 24 + 1 and 5 * 5 and -5 * -5: as each goes, the next.
+    for (int i = 0; i < 3; i++) {
+        const auto e = must(c->why(2, row));
+        std::set<int64_t> by;
+        for (const auto& n: e.nodes) {
+            if (n.relation == 0) by.insert(flow::int_of_word(*n.cells[1]));
+        }
+        CHECK(by.size() == 1);
+        const int64_t used = *by.begin();
+        CHECK((used == 24 || used == -5 || used == 5));
+        c.fact(used == 24 ? "b(24)." : std::format("a(1, {}).", used), -1);
+        c.step();
+    }
+    CHECK(error_code(c->why(2, row).error()) == ErrorCode::NOT_FOUND);
+    chain->fact("edge(7, 7).", 1);
+    const auto early = (*chain)->why(1, num(0, 400));
+    REQUIRE_FALSE(early);
+    CHECK(std::string(early.error().message()).contains("a step first"));
 }
 
 // docs/datalog-events-design.md, 5: when a stage is done its relations are as the step leaves them, whatever

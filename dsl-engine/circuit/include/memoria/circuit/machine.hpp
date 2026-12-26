@@ -69,6 +69,18 @@ public:
     // What the last step hands out.
     void actions(const std::function<void(size_t relation, std::span<const Word>)>& fn) const;
 
+    // Why a row of `rows` or `actions` is there (docs/datalog-why-design.md, 3), in the user's terms: relations
+    // by their ids here, rules by the numbers of sys_rule. What an earlier step wished is not gone back to.
+    Expected<Explanation> why(size_t relation, std::span<const Word> row, const WhyLimits& limits = {});
+    // A row as a program writes a fact: its relation, its cells.
+    Expected<std::pair<size_t, Row>> row_of(const ee::Rule& fact, const std::string& file);
+    struct Told {
+        std::string place, text;            // "file:line:column", as written
+        size_t phase;
+    };
+    // The rule of this number, if it is there.
+    std::optional<Told> rule(uint64_t number) const;
+
     // The nearest time that a timer waits for.
     std::optional<int64_t> wake() const noexcept;
     // Whether a step at the time of the last one would have something to do: wishes, raised
@@ -140,6 +152,11 @@ private:
     std::set<uint64_t> moved_;                          // rules with more than one number since then, by ours
     std::vector<size_t> special_;                       // the relations that are more than derived or given
     std::unordered_map<size_t, std::pair<size_t, size_t>> wish_of_;     // by relation of program_: its phase, its relation
+    struct Named {
+        size_t relation;
+        char change;                                    // what came or went, or a wish
+    };
+    std::unordered_map<size_t, Named> named_;           // the relations of program_ that say something of the user's
     std::unordered_map<size_t, size_t> user_of_;        // by relation of program_: the one derived or given
     bool looks_{};                                      // some rule asks for what the phases did
     uint64_t last_{}, touched_{};
@@ -188,6 +205,7 @@ private:
     Expected<void> reflect(size_t phase);
     Expected<void> show(Known& k, size_t to, size_t of);
     bool there_after(const Known& k, const Row& row) const;
+    Explanation in_terms(const Explanation& of) const;
 };
 
 }

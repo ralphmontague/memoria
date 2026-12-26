@@ -19,6 +19,7 @@
 #pragma once
 
 #include <memoria/circuit/records.hpp>
+#include <memoria/circuit/why.hpp>
 #include <memoria/ee/ir.hpp>
 #include <memoria/flow/batch.hpp>
 #include <memoria/flow/symbols.hpp>
@@ -26,7 +27,6 @@
 #include <memoria/core/error.hpp>
 
 #include <cstdint>
-#include <functional>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -151,6 +151,11 @@ public:
     void rows(size_t relation, const std::function<void(std::span<const Word>)>& fn) const;
     size_t size(size_t relation) const;
     bool contains(size_t relation, std::span<const Word> row) const;
+
+    // One derivation of a row that is there, and of each that it rests on: computed from the tables
+    // now, by the rules that are there. NOT_FOUND if the row is not; CONFLICT if something was given or a rule
+    // changed since the last step.
+    Expected<Explanation> why(size_t relation, std::span<const Word> row, const WhyLimits& limits = {});
 
     const StepStats& stats() const noexcept;
     TableSizes sizes() const;

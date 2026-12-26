@@ -662,9 +662,70 @@ Set rows_of(const Machine& m, const std::string& rel)
 
 }
 
+// The tree is in the user's terms: each node's children are what its rule asks, by relation and sign. That the
+// rows are right is the circuit's test.
+size_t explained(Machine& m, size_t relation, std::span<const Word> row)
+{
+    using circuit::Reason;
+    auto e = m.why(relation, row);
+    if (!e) FAIL(e.error().message());
+    REQUIRE(e->whole);
+    REQUIRE(e->nodes[0].relation == relation);
+    std::string tree;
+    for (const auto& n: e->nodes) {
+        tree += std::format("{} {} {}{}", n.parent, int(n.kind), n.change ? std::string(1, n.change) : "", n.relation ? m.declared().rels[*n.relation].name : n.what);
+        for (const auto& w: n.cells) tree += w ? " " + std::to_string(flow::int_of_word(*w)) : " _";
+        tree += n.rule ? "  " + m.rule(n.rule)->text + "\n" : "\n";
+    }
+    INFO(tree);
+    using Asked = std::multiset<std::string>;
+    std::vector<Asked> there(e->nodes.size()), absent(e->nodes.size());
+    for (size_t i = 1; i < e->nodes.size(); i++) {
+        const Reason& n = e->nodes[i];
+        REQUIRE(n.parent < i);
+        REQUIRE(n.relation);
+        // A state's row that a wish of an earlier phase brought is shown as the wish.
+        const bool wished = n.change == '+' && n.kind != Reason::absent && n.kind != Reason::given;
+        (n.kind == Reason::absent ? absent : there)[n.parent].insert((n.change && !wished ? std::string(1, n.change) : "") + m.declared().rels[*n.relation].name);
+        if (n.kind == Reason::again) {
+            const Reason& s = e->nodes[n.same];
+            REQUIRE((s.relation == n.relation && s.cells == n.cells && s.kind != Reason::again));
+        }
+    }
+    size_t rules = 0;
+    for (size_t i = 0; i < e->nodes.size(); i++) {
+        const Reason& n = e->nodes[i];
+        INFO("node " << i);
+        if (n.kind != Reason::derived) {
+            REQUIRE((there[i].empty() && absent[i].empty()));
+            continue;
+        }
+        rules++;
+        const auto told = m.rule(n.rule);
+        REQUIRE(told);
+        const auto rule = read(told->text).rules.at(0);
+        REQUIRE(rule.head.rel == m.declared().rels[*n.relation].name);
+        REQUIRE((rule.head.change == 0 || rule.head.change == n.change));
+        Asked positive, negative;
+        for (const auto& l: rule.body) {
+            if (l.kind == ee::LitKind::constraint) continue;
+            (l.kind == ee::LitKind::negation ? negative : positive).insert((l.atom.change ? std::string(1, l.atom.change) : "") + l.atom.rel);
+        }
+        // `+r(..)` that a wish brought is shown as the wish too.
+        const auto plain = [](const Asked& a) {
+            Asked out;
+            for (const auto& s: a) out.insert(s.starts_with('+') ? s.substr(1) : s);
+            return out;
+        };
+        REQUIRE(plain(there[i]) == plain(positive));
+        REQUIRE(absent[i] == negative);
+    }
+    return rules;
+}
+
 TEST_CASE("a machine equals its interpreter (E1-E4)", "[machine]")
 {
-    size_t taken = 0, refused = 0, acted = 0, later = 0, looked = 0;
+    size_t taken = 0, refused = 0, acted = 0, later = 0, looked = 0, whys = 0;
     for (uint64_t seed = 1; seed <= 150; seed++) {
         INFO("seed " << seed);
         Dice dice{std::mt19937_64(seed)};
@@ -766,6 +827,11 @@ TEST_CASE("a machine equals its interpreter (E1-E4)", "[machine]")
             for (const auto& n: STATES) REQUIRE(rows_of(*m, n) == want.state[n]);
             for (const auto& n: DERIVED) REQUIRE(rows_of(*m, n) == want.derived[n]);
             REQUIRE(rows_of(*m, "t") == want.timers);
+            std::vector<std::pair<size_t, std::vector<Word>>> there;
+            for (const auto* names: {&STATES, &DERIVED, &ACTIONS, &TIMERS, &EVENTS}) {
+                for (const auto& n: *names) m->rows(id(n), [&](auto row) { there.emplace_back(id(n), std::vector<Word>(row.begin(), row.end())); });
+            }
+            for (const auto& [n, row]: there) whys += explained(*m, n, row);
             for (const auto& [n, phases]: want.says) {
                 std::set<std::string> now, all;
                 for (const auto& f: phases) all.insert(f.begin(), f.end());
@@ -799,4 +865,5 @@ TEST_CASE("a machine equals its interpreter (E1-E4)", "[machine]")
     CHECK(acted > 300);
     CHECK(later > 500);
     CHECK(looked > 300);
+    CHECK(whys > 3000);
 }
