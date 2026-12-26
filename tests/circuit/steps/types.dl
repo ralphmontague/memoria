@@ -1,0 +1,18 @@
+// Types that later texts name (docs/datalog-views-review.md, R1), and records as deep as rules make them.
+.type Id = number
+.type P = [a: float, b: P]
+.type T = Leaf {} | N {s: symbol, l: T}
+.type Color = Red {} | Green {}
+.decl p(x: P) state
+.decl t(x: T) state
+.decl c(x: Color) state
+.decl big(n: number) event
+.decl deep(n: number, x: P)
+.decl twice(n: number, x: Two)
+.type Two = [l: Two, r: Two]
+.decl q(x: float) output
+q(a) :- p([a, _]).
+deep(0, nil) :- big(_).
+deep(n + 1, [0.5, x]) :- deep(n, x), big(m), n < m.
+twice(0, nil) :- big(_).
+twice(n + 1, [x, x]) :- twice(n, x), big(m), n < m.

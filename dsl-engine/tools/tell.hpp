@@ -21,63 +21,112 @@
 #include <cstdio>
 #include <span>
 #include <string>
+#include <vector>
 
 namespace memoria::mdatalog {
 
-// A circuit's value as text, as DatalogEngine::field_text has it: a record by its type.
+// A circuit's value as text, as DatalogEngine::field_text has it: a record by its type. A loop over the records open: rules make them as deep as they like.
+// And one that has another twice, that one another twice, and so on has a text without an end: past `most` bytes a record is `...`.
 template<class Circuit>
-std::string circuit_text(Circuit& c, const ee::Program& p, const std::string& type, ee::Kind kind, circuit::Word w, bool nested = false)
+std::string circuit_text(Circuit& c, const ee::Program& p, const std::string& type, ee::Kind kind, circuit::Word w, bool nested = false, size_t most = ~size_t{0})
 {
-    auto fields = [&](const std::string& record, size_t from) {
-        const auto& fs = p.records.at(record);
-        std::string s;
-        for (size_t i = from; i < fs.size(); i++) {
-            const auto f = c.records().field(w, i);
-            s += (i > from ? ", " : "") + (f ? circuit_text(c, p, fs[i].record, f->kind, f->word, true) : "?");
-        }
-        return s;
+    struct Open {
+        const std::vector<ee::Attr>* fields;
+        circuit::Word record;
+        size_t next, first;
+        char close;
     };
-    const int64_t n = flow::int_of_word(w);
-    if (const auto a = p.adts.find(type); a != p.adts.end()) {
-        if (p.is_enum(type)) return "$" + a->second.at(size_t(n));
-        const auto tag = c.records().field(w, 0);
-        const std::string b = "$" + a->second.at(size_t(flow::int_of_word(tag->word)));
-        return p.records.at(b).size() == 1 ? b : b + "(" + fields(b, 1) + ")";
-    }
-    if (p.records.contains(type)) return n == 0 ? "nil" : "[" + fields(type, 0) + "]";
-    switch (kind) {
-        case ee::Kind::number: return std::to_string(n);
-        case ee::Kind::float_: {
-            char s[64];
-            std::snprintf(s, sizeof(s), "%.17g", flow::real_of_word(w));
-            return s;
+    std::vector<Open> open;
+    std::string s;
+    const auto put = [&](const std::string& t, ee::Kind k, circuit::Word x, bool quoted) {
+        const int64_t n = flow::int_of_word(x);
+        const auto a = p.adts.find(t);
+        const auto r = a == p.adts.end() ? p.records.find(t) : p.records.end();
+        if (a != p.adts.end() && p.is_enum(t)) {
+            s += n >= 0 && size_t(n) < a->second.size() ? "$" + a->second[size_t(n)] : std::string("?");
         }
-        case ee::Kind::symbol: {
-            const auto t = c.symbols().text(w);
-            if (!nested) return std::string(t);
-            std::string s = "\"";
-            for (const char ch: t) {
+        else if (a != p.adts.end()) {
+            const auto tag = c.records().field(x, 0);
+            const int64_t branch = tag ? flow::int_of_word(tag->word) : -1;
+            const auto fields = branch >= 0 && size_t(branch) < a->second.size() ? p.records.find("$" + a->second[size_t(branch)]) : p.records.end();
+            if (fields == p.records.end()) {
+                s += "?";
+                return;
+            }
+            s += fields->first;
+            if (fields->second.size() == 1) return;
+            if (s.size() > most) {
+                s += "(...)";
+                return;
+            }
+            s += "(";
+            open.push_back({&fields->second, x, 1, 1, ')'});
+        }
+        else if (r != p.records.end() && n == 0) {
+            s += "nil";
+        }
+        else if (r != p.records.end() && s.size() > most) {
+            s += "...";
+        }
+        else if (r != p.records.end()) {
+            s += "[";
+            open.push_back({&r->second, x, 0, 0, ']'});
+        }
+        else if (k == ee::Kind::number) {
+            s += std::to_string(n);
+        }
+        else if (k == ee::Kind::float_) {
+            char f[64];
+            std::snprintf(f, sizeof(f), "%.17g", flow::real_of_word(x));
+            s += f;
+        }
+        else if (k == ee::Kind::symbol && !quoted) {
+            s += c.symbols().text(x);
+        }
+        else if (k == ee::Kind::symbol) {
+            s += '"';
+            for (const char ch: c.symbols().text(x)) {
                 if (ch == '"' || ch == '\\') s += '\\';
                 s += ch;
             }
-            return s + '"';
+            s += '"';
         }
-        default: return std::to_string(w);
+        else {
+            s += std::to_string(x);
+        }
+    };
+    put(type, kind, w, nested);
+    while (!open.empty()) {
+        Open& o = open.back();
+        if (o.next == o.fields->size()) {
+            s += o.close;
+            open.pop_back();
+            continue;
+        }
+        const size_t i = o.next++;
+        if (i > o.first) s += ", ";
+        if (const auto f = c.records().field(o.record, i)) put((*o.fields)[i].record, f->kind, f->word, true);     // `o` is not used after it
+        else s += "?";
     }
+    return s;
 }
 
 class Teller {
 public:
+    static constexpr size_t MOST = 64 << 10;         // bytes of a value, about; a symbol is told whole
+
     explicit Teller(circuit::Machine& machine): machine_(machine) {}
 
-    std::string value(const ee::Attr& a, circuit::Word w, bool nested) { return circuit_text(machine_, machine_.declared(), a.record, a.kind, w, nested); }
+    std::string value(const ee::Attr& a, circuit::Word w, bool nested) { return circuit_text(machine_, machine_.declared(), a.record, a.kind, w, nested, MOST); }
     // As a program writes it.
     std::string row(size_t relation, std::span<const circuit::Word> row);
     std::string place(uint64_t rule);
     // The cells of a node; one that is open as `_`.
     std::string cells(const circuit::Reason& r, size_t from, size_t to);
-    // What `why` and `why_not` found, a line a node, down to a depth; `depth`: how far the first line is set in.
-    std::string tree(const circuit::Explanation& e, size_t depth, size_t to_depth);
+    // What `why` and `why_not` found, a line a node, down to a depth; `depth`: how far the first line is set in. `cut`: whether there is more, deeper
+    // or past TREE bytes.
+    std::string tree(const circuit::Explanation& e, size_t depth, size_t to_depth, bool* cut = nullptr);
+    static constexpr size_t TREE = 4 << 20;
     // Why a step was refused.
     std::string diagnosis(const circuit::Diagnosis& d);
 

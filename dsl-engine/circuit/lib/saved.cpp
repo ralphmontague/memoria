@@ -27,8 +27,46 @@ using flow::Word;
 namespace {
 
 constexpr size_t PIECE_ROWS = 1024;
+constexpr size_t SEAL = sizeof(uint32_t);
+
+uint32_t seal_of(int64_t number, std::span<const uint8_t> value) noexcept
+{
+    const auto h = block_hash(value).lo ^ uint64_t(number) * 0x9e3779b97f4a7c15u;
+    return uint32_t(h ^ h >> 32);
+}
+
+std::unexpected<Error> damaged(int64_t number)
+{
+    return make_error(ErrorCode::CORRUPT_DATA, "value {} of kind {} is damaged", uint64_t(number) & ((uint64_t(1) << 56) - 1), uint64_t(number) >> 56);
+}
+
 constexpr int64_t rows_at(uint64_t kind, uint64_t run, uint64_t piece = 0) noexcept { return shelf_at(kind, run << 20 | piece); }
 
+}
+
+Expected<void> SealedShelf::each(int64_t from, int64_t to, const std::function<Expected<bool>(int64_t, std::span<const uint8_t>)>& fn)
+{
+    return to_.each(from, to, [&](int64_t number, std::span<const uint8_t> v) -> Expected<bool> {
+        uint32_t seal;
+        if (v.size() < SEAL) {
+            return damaged(number);
+        }
+        const auto value = v.first(v.size() - SEAL);
+        std::memcpy(&seal, value.data() + value.size(), SEAL);
+        if (seal != seal_of(number, value)) {
+            return damaged(number);
+        }
+        return fn(number, value);
+    });
+}
+
+Expected<void> SealedShelf::put(int64_t number, std::span<const uint8_t> value)
+{
+    const uint32_t seal = seal_of(number, value);
+    buf_.assign(value.begin(), value.end());
+    buf_.resize(value.size() + SEAL);
+    std::memcpy(buf_.data() + value.size(), &seal, SEAL);
+    return to_.put(number, buf_);
 }
 
 Expected<void> put_bytes(Shelf& shelf, uint64_t kind, uint64_t from, std::span<const uint8_t> bytes)
@@ -44,7 +82,11 @@ Expected<void> put_bytes(Shelf& shelf, uint64_t kind, uint64_t from, std::span<c
 Expected<std::vector<uint8_t>> bytes_of(Shelf& shelf, uint64_t kind)
 {
     std::vector<uint8_t> r;
-    LOGOS_TRY_VOID(shelf.each(shelf_at(kind), shelf_at(kind + 1), [&](int64_t, std::span<const uint8_t> v) -> Expected<bool> {
+    int64_t next = shelf_at(kind);
+    LOGOS_TRY_VOID(shelf.each(shelf_at(kind), shelf_at(kind + 1), [&](int64_t number, std::span<const uint8_t> v) -> Expected<bool> {
+        if (number != next++) {
+            return damaged(next - 1);
+        }
         r.insert(r.end(), v.begin(), v.end());
         return true;
     }));

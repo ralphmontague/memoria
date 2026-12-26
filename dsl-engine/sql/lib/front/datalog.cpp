@@ -362,6 +362,10 @@ std::optional<DatalogError> DatalogState::finish()
         if (name == "symbol") return Kind::symbol;
         if (records_.contains(name) || adts_.contains(name)) return Kind::number;   // a record's reference, an ADT's
         auto it = types_.find(name);
+        if (it == types_.end() && known) {
+            if (known->records.contains(name) || known->adts.contains(name)) return Kind::number;
+            if (const auto k = known->types.find(name); k != known->types.end()) return k->second.kind;
+        }
         if (it == types_.end() && sql_types) {
             if (const auto k = datalog_domain_kind(name)) return k;
         }
@@ -397,6 +401,10 @@ std::optional<DatalogError> DatalogState::finish()
     std::function<std::string(const std::string&, int)> record_of = [&](const std::string& name, int depth) -> std::string {
         if (records_.contains(name) || adts_.contains(name)) return name;
         auto it = types_.find(name);
+        if (it == types_.end() && known) {
+            if (known->records.contains(name) || known->adts.contains(name)) return name;
+            if (const auto k = known->types.find(name); k != known->types.end()) return k->second.record;
+        }
         if (it == types_.end() || it->second.first.size() != 1 || depth > 64) return {};
         return record_of(it->second.first[0], depth + 1);
     };
@@ -458,6 +466,14 @@ std::optional<DatalogError> DatalogState::finish()
             program.records["$" + b] = std::move(fields);
         }
         program.adts[name] = std::move(names);
+    }
+    for (const auto& [name, def]: types_) {
+        Attr a;
+        if (auto k = kind_of(name, def.second, 0)) a.kind = *k;
+        a.type_name = def.first.size() == 1 ? def.first[0] : std::string();
+        a.record = record_of(name, 0);
+        a.domain = domain_of(name, 0);
+        program.types[name] = std::move(a);
     }
     for (auto& r: program.rels) {
         for (auto& a: r.attrs) {
@@ -533,7 +549,19 @@ std::optional<DatalogError> DatalogState::finish()
         rule(atom("y", "x"), {lit("x", "y")});
         rule(atom("x", "z"), {lit("x", "y"), lit("y", "z")});
     }
-    if (errors_.empty()) lower_records();
+    if (errors_.empty()) {
+        // The records' places are looked at with all types there are.
+        std::vector<std::string> lent[2];
+        for (const auto& [name, fields]: known ? known->records : program.records) {
+            if (known && program.records.emplace(name, fields).second) lent[0].push_back(name);
+        }
+        for (const auto& [name, branches]: known ? known->adts : program.adts) {
+            if (known && program.adts.emplace(name, branches).second) lent[1].push_back(name);
+        }
+        lower_records();
+        for (const auto& name: lent[0]) program.records.erase(name);
+        for (const auto& name: lent[1]) program.adts.erase(name);
+    }
     if (!errors_.empty()) {
         return errors_.front();
     }
@@ -578,10 +606,16 @@ void DatalogState::lower_records()
     auto& recs = program.records;
     int fresh = 0;
 
+    // An atom's attribute, where its relation is declared and has so many.
+    auto attr_of = [&](const Atom& a, size_t i) -> const Attr* {
+        const ee::Program* p = &program;
+        int id = p->find_rel(a.rel);
+        if (id < 0 && known) id = (p = known)->find_rel(a.rel);
+        return id < 0 || i >= p->rels[size_t(id)].attrs.size() ? nullptr : &p->rels[size_t(id)].attrs[i];
+    };
     auto attr_record = [&](const Atom& a, size_t i) -> std::string {
-        const int id = program.find_rel(a.rel);
-        if (id < 0 || i >= program.rels[size_t(id)].attrs.size()) return {};
-        return program.rels[size_t(id)].attrs[i].record;
+        const Attr* const is = attr_of(a, i);
+        return is ? is->record : std::string();
     };
     auto make_var = [&](std::string name, Loc at) {
         auto v = std::make_shared<Expr>();
@@ -761,8 +795,7 @@ void DatalogState::lower_records()
                 for (size_t i = 0; i < l.atom.args.size(); i++) {
                     auto& a = l.atom.args[i];
                     const std::string rt = attr_record(l.atom, i);
-                    if (is_record(a) && a->name != "nil" && rt.empty() && program.find_rel(l.atom.rel) >= 0
-                        && i < program.rels[size_t(program.find_rel(l.atom.rel))].attrs.size()) {
+                    if (is_record(a) && a->name != "nil" && rt.empty() && attr_of(l.atom, i)) {
                         add_error(a->loc, std::format("attribute {} of '{}' is not a record", i + 1, l.atom.rel));
                         continue;
                     }
@@ -872,7 +905,12 @@ void DatalogState::lower_records()
         lower_body(r.body);
         for (size_t i = 0; i < r.head.args.size(); i++) {
             auto& a = r.head.args[i];
-            a = is_record(a) ? pack(a, attr_record(r.head, i)) : lower_expr(a);
+            const std::string rt = attr_record(r.head, i);
+            if (is_record(a) && a->name != "nil" && rt.empty() && attr_of(r.head, i)) {
+                add_error(a->loc, std::format("attribute {} of '{}' is not a record", i + 1, r.head.rel));
+                continue;
+            }
+            a = is_record(a) ? pack(a, rt) : lower_expr(a);
         }
     }
 }
@@ -1720,7 +1758,7 @@ std::expected<ProgramText, DatalogError> preprocess(std::string_view src)
 
 namespace {
 
-std::expected<Program, DatalogError> read_program(std::string_view source, std::string file, std::vector<DatalogTable>* tables)
+std::expected<Program, DatalogError> read_program(std::string_view source, std::string file, std::vector<DatalogTable>* tables, const Program* known = nullptr)
 {
     auto text = preprocess(source);
     if (!text) return std::unexpected(std::move(text.error()));
@@ -1741,6 +1779,7 @@ std::expected<Program, DatalogError> read_program(std::string_view source, std::
     const auto root = ir::datalog::Program::view(doc.root_object());
     if (!root) return std::unexpected(DatalogError{{}, "the parse is not a program", "XX000", {}});
     st.sql_types = tables != nullptr;
+    st.known = known;
     Reader(st, tables).program(*root);
     if (auto err = st.finish()) return std::unexpected(std::move(*err));
     return std::move(st.program);
@@ -1748,9 +1787,9 @@ std::expected<Program, DatalogError> read_program(std::string_view source, std::
 
 }
 
-Expected<Program> parse_datalog(std::string_view source, std::string file)
+Expected<Program> parse_datalog(std::string_view source, std::string file, const Program* known)
 {
-    auto p = read_program(source, file, nullptr);
+    auto p = read_program(source, file, nullptr, known);
     if (p) return std::move(*p);
     const DatalogError& e = p.error();
     if (!e.loc.line) return make_error(ErrorCode::PARSE_ERROR, "{}: {}", file, e.what);

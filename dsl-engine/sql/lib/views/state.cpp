@@ -38,8 +38,8 @@ using flow::Word;
 
 namespace {
 
-// What the values mean, and what the circuit's rows mean where their names do not say it: raised by hand.
-constexpr uint64_t FORMAT = 1;
+// What the values mean, and what the circuit's rows mean where their names do not say it: raised by hand. 2: the values have seals.
+constexpr uint64_t FORMAT = 2;
 
 // The values' numbers: a kind, then a number of it.
 enum Kind: uint64_t { DIRECTORY, NUMBERS, TEXTS, ROWS, JOURNAL, END };
@@ -49,9 +49,9 @@ constexpr size_t JOURNAL_LEAST = 1 << 20;
 enum Record: uint8_t { R_ROWS = 1, R_TEXTS, R_MARKS };
 
 // The store's container as a shelf.
-class StoreShelf final: public circuit::Shelf {
+class ViewShelf final: public circuit::Shelf {
 public:
-    explicit StoreShelf(Storage& st): st_(st) {}
+    explicit ViewShelf(Storage& st): st_(st) {}
 
     Expected<void> each(int64_t from, int64_t to, const std::function<Expected<bool>(int64_t, std::span<const uint8_t>)>& fn) override
     {
@@ -65,6 +65,16 @@ private:
     Storage& st_;
 };
 
+// What is damaged is as if it were not there: the rows can be made anew.
+template <typename T>
+Expected<T> unless_damaged(Expected<T> read, T else_)
+{
+    if (!read && error_code(read.error()) == ErrorCode::CORRUPT_DATA) {
+        return else_;
+    }
+    return read;
+}
+
 // What else the rows depend on.
 std::string made_by() { return std::format("{} {}", FORMAT, icu_version()); }
 
@@ -77,7 +87,22 @@ std::string key_of(const Name& n) { return circuit::SavedTables::key(n); }
 Expected<std::optional<std::string>> StoredState::open(Storage& st)
 {
     forget();
-    StoreShelf shelf(st);
+    auto why = unless_damaged(read_directory(st), std::optional<std::string>("it is damaged"));
+    if (why && *why) {
+        forget();
+    }
+    return why;
+}
+Expected<bool> StoredState::begin(Storage& st, Circuit& c) { return unless_damaged(read_texts(st, c), false); }
+Expected<std::optional<std::string>> StoredState::rows(Storage& st, Circuit& c, std::span<const std::pair<Name, Arrangement*>> beside)
+{
+    return unless_damaged(read_rows(st, c, beside), std::optional<std::string>("its rows are damaged"));
+}
+
+Expected<std::optional<std::string>> StoredState::read_directory(Storage& st)
+{
+    ViewShelf view_shelf(st);
+    circuit::SealedShelf shelf(view_shelf);
     LOGOS_TRY(const auto directory, circuit::bytes_of(shelf, DIRECTORY));
     PackReader r(directory);
     if (directory.empty()) {
@@ -99,6 +124,8 @@ Expected<std::optional<std::string>> StoredState::open(Storage& st)
     }
     has.tables.read(r);
     const uint64_t young = r.number();           // of the journal's bytes: the rows that were in no run
+    used_[0] = r.number();
+    used_[1] = r.number();
     LOGOS_TRY(const auto numbers, circuit::bytes_of(shelf, NUMBERS));
     PackReader m(numbers);
     numbers_.patterns_end = m.number();
@@ -155,7 +182,6 @@ Expected<std::optional<std::string>> StoredState::open(Storage& st)
         }
     }
     if (!r.ok || !m.ok || !j.ok || young > journal_.size()) {
-        forget();
         return "it cannot be read";
     }
     has.journal_bytes = journal_.size() - young;
@@ -163,14 +189,15 @@ Expected<std::optional<std::string>> StoredState::open(Storage& st)
     return std::nullopt;
 }
 
-Expected<bool> StoredState::begin(Storage& st, Circuit& c)
+Expected<bool> StoredState::read_texts(Storage& st, Circuit& c)
 {
-    StoreShelf shelf(st);
+    ViewShelf view_shelf(st);
+    circuit::SealedShelf shelf(view_shelf);
     bool ok = true;
     for (size_t table = 0; table < 2; table++) {
         std::map<Word, std::string> texts;
         LOGOS_TRY(const bool read, circuit::read_texts(shelf, TEXTS, table, texts));
-        ok = ok && read;
+        ok = ok && read && texts.size() == used_[table];       // one of the values that has them may be missing
         PackReader j(journal_);
         while (j.more()) {
             const uint8_t kind = j.byte();
@@ -210,7 +237,7 @@ Expected<bool> StoredState::begin(Storage& st, Circuit& c)
     return ok;
 }
 
-Expected<std::optional<std::string>> StoredState::rows(Storage& st, Circuit& c, std::span<const std::pair<Name, Arrangement*>> beside)
+Expected<std::optional<std::string>> StoredState::read_rows(Storage& st, Circuit& c, std::span<const std::pair<Name, Arrangement*>> beside)
 {
     if (!c.as_expected()) {
         return "the views' rules are others";
@@ -255,7 +282,8 @@ Expected<std::optional<std::string>> StoredState::rows(Storage& st, Circuit& c, 
     }
     std::vector<std::pair<uint64_t, Arrangement>> tables;
     std::unordered_map<size_t, Arrangement> gone;
-    StoreShelf shelf(st);
+    ViewShelf view_shelf(st);
+    circuit::SealedShelf shelf(view_shelf);
     for (size_t i = 0; i < to.size(); i++) {
         uint64_t broken = 0;
         LOGOS_TRY(auto a, has_->tables.rows(shelf, ROWS, i, broken));
@@ -434,7 +462,8 @@ Expected<void> StoredState::write(Storage& st, Circuit& c, std::span<const Besid
     if (!room()) {
         return checkpoint(st, c, beside);
     }
-    StoreShelf shelf(st);
+    ViewShelf view_shelf(st);
+    circuit::SealedShelf shelf(view_shelf);
     LOGOS_TRY_VOID(put_bytes(shelf, JOURNAL, has_->journal_end, w.out));
     next_ = has_;
     next_->journal_end += shelf_values(w.out.size());
@@ -446,7 +475,8 @@ Expected<void> StoredState::checkpoint(Storage& st, Circuit& c, std::span<const 
 {
     Has now;
     PackWriter w, young;
-    StoreShelf shelf(st);
+    ViewShelf view_shelf(st);
+    circuit::SealedShelf shelf(view_shelf);
     if (has_) {
         LOGOS_TRY_VOID(shelf.drop(shelf_at(DIRECTORY), shelf_at(TEXTS)));
         LOGOS_TRY_VOID(shelf.drop(shelf_at(JOURNAL), shelf_at(END)));
@@ -514,6 +544,8 @@ Expected<void> StoredState::checkpoint(Storage& st, Circuit& c, std::span<const 
     }
     now.tables.write(w);
     w.number(young.out.size());
+    w.number(texts_of(c, 0).size());
+    w.number(texts_of(c, 1).size());
     LOGOS_TRY_VOID(put_bytes(shelf, DIRECTORY, 0, w.out));
     LOGOS_TRY_VOID(put_bytes(shelf, JOURNAL, 0, young.out));
     now.journal_end = shelf_values(young.out.size());

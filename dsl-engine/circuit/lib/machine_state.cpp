@@ -220,6 +220,7 @@ struct MachineState::Saving {
         }
         m.user_.records = user.records;
         m.user_.adts = user.adts;
+        m.user_.types = user.types;
         for (size_t i = known; i < user.rels.size(); i++) {
             m.demands_ = m.demands_ || user.rels[i].demand;
             m.user_.add_rel(std::move(user.rels[i]));
@@ -551,8 +552,9 @@ struct MachineState::Saving {
 
 // ---- Reading
 
-Expected<bool> MachineState::open(Shelf& shelf, Machine& m)
+Expected<bool> MachineState::open(Shelf& to, Machine& m)
 {
+    SealedShelf shelf(to);
     has_.reset();
     next_.reset();
     stats_ = {};
@@ -564,6 +566,15 @@ Expected<bool> MachineState::open(Shelf& shelf, Machine& m)
         return make_error(ErrorCode::CONFLICT, "a machine is kept from between two steps on, once, and before anything is supposed");
     }
     if (directory.empty()) {
+        // Nothing at all, or what is there has lost its beginning, and is not to be written over.
+        bool some = false;
+        LOGOS_TRY_VOID(shelf.each(shelf_at(DIRECTORY), shelf_at(END), [&](int64_t, std::span<const uint8_t>) -> Expected<bool> {
+            some = true;
+            return false;
+        }));
+        if (some) {
+            return cannot_be_read("directory, which is not there");
+        }
         Circuit& c = m.program_.circuit();
         c.watch_edges();
         texts_of(c, 0).watch();
@@ -597,6 +608,8 @@ Expected<bool> MachineState::open(Shelf& shelf, Machine& m)
     });
     std::vector<uint64_t> came;
     times(r, [&] { came.push_back(r.number()); });
+    // How many there have to be of what is in many values, of which one could be missing.
+    const uint64_t rules = r.number(), used[2]{r.number(), r.number()}, young_bytes = r.number();
     if (!r.ok || r.more()) {
         return cannot_be_read("directory");
     }
@@ -606,7 +619,7 @@ Expected<bool> MachineState::open(Shelf& shelf, Machine& m)
     for (size_t table = 0; table < 2; table++) {
         std::map<Word, std::string> texts;
         LOGOS_TRY(const bool ok, read_texts(shelf, TEXTS, table, texts));
-        if (!ok) {
+        if (!ok || texts.size() != used[table]) {
             return cannot_be_read("texts");
         }
         const std::vector<std::pair<Word, std::string_view>> all(texts.begin(), texts.end());
@@ -647,7 +660,7 @@ Expected<bool> MachineState::open(Shelf& shelf, Machine& m)
         ok = Saving::rule(of, uint64_t(at - shelf_at(RULES)), m);
         return ok;
     }));
-    if (!ok) {
+    if (!ok || m.kept_.size() != rules) {
         return cannot_be_read("rules");
     }
     LOGOS_TRY_VOID(shelf.poll());
@@ -668,7 +681,7 @@ Expected<bool> MachineState::open(Shelf& shelf, Machine& m)
         ok = ok && table < has.tables.tables.size();
         young[table].emplace_back(rows.begin(), rows.end());
     }
-    if (!ok || !y.ok) {
+    if (!ok || !y.ok || newest.size() != young_bytes) {
         return cannot_be_read("newest rows");
     }
     const auto rows = [&](uint32_t table) -> Expected<Arrangement> {
@@ -753,7 +766,9 @@ Expected<bool> MachineState::open(Shelf& shelf, Machine& m)
     // What was done since.
     std::vector<uint8_t> record;
     LOGOS_TRY_VOID(shelf.each(shelf_at(RECORD), shelf_at(END), [&](int64_t at, std::span<const uint8_t> v) -> Expected<bool> {
-        has_->record_values = uint64_t(at - shelf_at(RECORD)) + 1;
+        if (at != shelf_at(RECORD, has_->record_values++)) {
+            return cannot_be_read("record");
+        }
         record.insert(record.end(), v.begin(), v.end());
         return true;
     }));
@@ -774,8 +789,9 @@ Expected<bool> MachineState::open(Shelf& shelf, Machine& m)
 
 bool MachineState::unsaved(const Machine& m) const noexcept { return m.log_ && (!has_ || m.log_->firm() > 0); }
 
-Expected<void> MachineState::write(Shelf& shelf, Machine& m)
+Expected<void> MachineState::write(Shelf& to, Machine& m)
 {
+    SealedShelf shelf(to);
     if (!m.log_) {
         return make_error(ErrorCode::CONFLICT, "the machine is not kept: it was not opened");
     }
@@ -806,7 +822,7 @@ Expected<void> MachineState::write(Shelf& shelf, Machine& m)
     return {};
 }
 
-Expected<bool> MachineState::image(Shelf& shelf, Machine& m, bool must)
+Expected<bool> MachineState::image(SealedShelf& shelf, Machine& m, bool must)
 {
     // Without what was given since the last step, which is told anew after it.
     const auto said = m.said_;
@@ -947,6 +963,11 @@ Expected<bool> MachineState::image(Shelf& shelf, Machine& m, bool must)
             w.words(x.cells.size(), [&](size_t i) { return x.cells[i]; });
         }
         put_numbers(w, came);
+        w.number(m.kept_.size());
+        for (size_t t = 0; t < 2; t++) {
+            w.number(texts_of(c, t).size());
+        }
+        w.number(young.out.size());
         LOGOS_TRY_VOID(put_bytes(shelf, DIRECTORY, 0, w.out));
         next_ = std::move(now);
         return true;

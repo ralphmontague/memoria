@@ -118,5 +118,7 @@ of one shape and 102,987 of 1,000 shapes, a rule in or out 50,468 and 58,924: as
 
 Found on the way: a relation that had two turns in a step reported the changes of the last one only.
 
-A rule read by itself cannot yet use the program's record constructors: the reader resolves them
-where it reads.
+**A text is read with what was declared before it** (series 14, R1): `sql::parse_datalog(text, file, &machine.declared())`. A type of the program can be named in a later text, a
+constructor used, and a record is of the type that its place has; what the text returns has only its own declarations. A type may be declared again if it is the same one. The analysis
+looks at records too, whoever read the rule: how many fields, which branch, a number where a record is wanted, a variable that is a record of one type here and of another, or a number, there.
+Before, such a rule was taken and never matched, for a record is a number to the engines.

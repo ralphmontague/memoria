@@ -33,7 +33,9 @@
 
 namespace memoria::sql {
 
-Expected<ee::Program> parse_datalog(std::string_view source, std::string file = "<program>");
+// `known`: what was declared before, for a text that goes on with a program: its types can be named, and a record is of the type that its place has. What is returned
+// has the text's own declarations only.
+Expected<ee::Program> parse_datalog(std::string_view source, std::string file = "<program>", const ee::Program* known = nullptr);
 
 // What is wrong with a program, for a caller that has places and codes of its own.
 struct DatalogError {

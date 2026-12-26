@@ -118,6 +118,11 @@ void same_now(Machine& m, Machine& twin, bool sizes, bool refused)
         if (refused && n.starts_with("sys_unanswered") && is.at(n).empty()) continue;
         REQUIRE(is.at(n) == l);
     }
+    REQUIRE(twin.numbers(0) == m.numbers(0));
+    for (const uint64_t n: m.numbers(0)) {
+        const auto a = *m.rule(n), b = *twin.rule(n);
+        REQUIRE(std::tie(b.place, b.text, b.phase, b.head, b.reads, b.times) == std::tie(a.place, a.text, a.phase, a.head, a.reads, a.times));
+    }
     if (sizes) {
         const auto a = m.circuit().sizes(), b = twin.circuit().sizes();
         REQUIRE(b.tokens == a.tokens);
@@ -440,14 +445,22 @@ TEST_CASE("a machine's state: what is refused, and what is not kept", "[machine]
     CHECK(k.m->declared().find_rel("n") < 0);
 
     // Another format, and what is no state.
-    auto& directory = k.shelf.now.begin()->second;
+    circuit::SealedShelf sealed(k.shelf);
+    const auto was = circuit::bytes_of(sealed, 0);
+    REQUIRE(was);
+    auto directory = *was;
     directory[0]++;
+    REQUIRE(sealed.put(0, directory));
     Machine next;
     CHECK_THAT(opened(next), ContainsSubstring("the machine was kept in format 2, and this version of the program knows 1"));
     directory[0]--;
     directory.pop_back();
+    REQUIRE(sealed.put(0, directory));
     Machine broken;
     CHECK_THAT(opened(broken), ContainsSubstring("the machine that was kept cannot be read: its directory"));
+    k.shelf.now[0][0] ^= 1;
+    Machine damaged;
+    CHECK_THAT(opened(damaged), ContainsSubstring("value 0 of kind 0 is damaged"));
 }
 
 TEST_CASE("a machine in a file: a copy at any commit is that commit (S2)", "[machine][state][store]")
@@ -511,4 +524,69 @@ TEST_CASE("a machine in a file: a copy at any commit is that commit (S2)", "[mac
     CHECK(refused(dir / "nowhere" / "one") != "opened");
     CHECK(opens > 150);
     fs::remove_all(dir);
+}
+
+TEST_CASE("a machine's state with bytes that are not its own is refused, or is a machine", "[machine][state]")
+{
+    size_t refused = 0, opened = 0;
+    for (const uint64_t seed: seeds(150)) {
+        INFO("seed " << seed);
+        Story story(seed);
+        Dice& dice = story.dice;
+        Kept k;
+        k.settings.part = 1e9;
+        k.open();
+        story.begin(*k.m);
+        for (int i = 0; i < 6; i++) {
+            const Given g = story.some(k.m->time().value_or(0), i == 0);
+            give(*k.m, g);
+            if (auto st = k.m->step(g.time); !st) FAIL(st.error().message());
+            if (i == 2 || i == 5) k.commit();
+        }
+        const auto whole = k.shelf.kept;
+        k.open();
+        const auto was = told(*k.m, true);
+        for (int n = 0; n < 40; n++) {
+            MapShelf shelf;
+            shelf.now = whole;
+            bool last = false;                  // without the last of the record it is that of a commit before
+            for (size_t i = 1 + dice(2); i-- > 0 && !shelf.now.empty();) {
+                auto it = std::next(shelf.now.begin(), ptrdiff_t(dice(shelf.now.size())));
+                auto& v = it->second;
+                switch (dice(6)) {
+                    case 0: v[dice(v.size())] = uint8_t(dice(256)); break;
+                    case 1: v[dice(v.size())] ^= uint8_t(1 << dice(8)); break;
+                    case 2: v.resize(1 + dice(v.size())); break;
+                    case 3: v.insert(v.begin() + ptrdiff_t(dice(v.size())), uint8_t(dice(2) ? 0xff : 0)); break;
+                    case 4:
+                        last = last || std::next(it) == shelf.now.end();
+                        shelf.now.erase(it);
+                        break;
+                    default: std::swap(v, std::next(shelf.now.begin(), ptrdiff_t(dice(shelf.now.size())))->second);
+                }
+            }
+            Machine m;
+            MachineState state(k.settings);
+            const auto st = state.open(shelf, m);
+            if (!st) {
+                refused++;
+                continue;
+            }
+            opened++;
+            if (last) continue;
+            // A value that was put in its own place, or one that can be done without.
+            const auto is = told(m, true);
+            for (const auto& [name, lines]: was) {
+                INFO(name);
+                REQUIRE(is.at(name) == lines);
+            }
+            const Given g = story.some(m.time().value_or(0), false);
+            for (const auto& [text, weight]: g.rules) (void)m.add(read(text).rules[0], "t.dl");
+            (void)m.step(m.time().value_or(0));
+            (void)state.write(shelf, m);
+            state.done(m, true);
+        }
+    }
+    INFO(refused << " refused, " << opened << " opened");
+    CHECK(refused > opened * 10);
 }

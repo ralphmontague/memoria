@@ -101,7 +101,7 @@ constexpr mcp::Tool tool_list[] = {
     {"why", "Why a row is there",
      "The rule and the rows that a row of the last step is there by, and theirs, down to what was given: a tree, a line a node.",
      R"json({"type":"object","properties":{"row":{"type":"string","description":"path(\"a\", \"b\")"},)json"
-     R"("depth":{"type":"integer","minimum":0,"description":"How far down; all if not given"},)"
+     R"("depth":{"type":"integer","minimum":0,"maximum":1000,"default":100,"description":"How far down; what is deeper is told of a row of it"},)"
      R"("as":{"type":"string","enum":["text","rows"],"default":"text","description":"rows: {columns, rows}, a row a node"}},)"
      R"("required":["row"],"additionalProperties":false})",
      true},
@@ -109,7 +109,7 @@ constexpr mcp::Tool tool_list[] = {
      "How far each rule that could give such a row gets, what it lacks or what is in the way, and rows that nearly fit. _ stands for any "
      "value. If there is such a row, why it is there.",
      R"json({"type":"object","properties":{"row":{"type":"string","description":"path(\"a\", _)"},)json"
-     R"("depth":{"type":"integer","minimum":0,"description":"How far down; all if not given"},)"
+     R"("depth":{"type":"integer","minimum":0,"maximum":1000,"default":100,"description":"How far down; what is deeper is told of a row of it"},)"
      R"("as":{"type":"string","enum":["text","rows"],"default":"text","description":"rows: {columns, rows}, a row a node"}},)"
      R"("required":["row"],"additionalProperties":false})",
      true},
@@ -332,7 +332,7 @@ public:
     Added put(const std::string& text, const std::string& source)
     {
         Added a;
-        const auto p = sql::parse_datalog(text, source);
+        const auto p = sql::parse_datalog(text, source, &m_.declared());
         if (!p) {
             a.refused.emplace_back(p.error().message());
             return a;
@@ -421,7 +421,7 @@ private:
         };
         for (const uint64_t n: numbers) took(m_.remove(n));
         if (*text) {
-            const auto p = sql::parse_datalog(**text, "remove");
+            const auto p = sql::parse_datalog(**text, "remove", &m_.declared());
             if (!p) refused.emplace_back(p.error().message());
             else for (const auto& r: p->rules) took(m_.remove(r, "remove"));
         }
@@ -437,7 +437,7 @@ private:
         const auto text = text_of(args, "text");
         if (!text) return std::unexpected(text.error());
         if (!*text) return wrong("text is required");
-        const auto p = sql::parse_datalog(**text, "check");
+        const auto p = sql::parse_datalog(**text, "check", &m_.declared());
         if (!p) return wrong(p.error());
         if (!p->rels.empty()) return wrong("a declaration can't be checked: add it, and check the rules then");
         uint64_t good = 0;
@@ -552,7 +552,7 @@ private:
             if (rel < 0) return wrong("relation '" + s + "' is not declared");
             return std::pair{size_t(rel), std::optional<std::vector<std::optional<Word>>>{}};
         }
-        const auto p = sql::parse_datalog(s + ".", std::string(key));
+        const auto p = sql::parse_datalog(s + ".", std::string(key), &m_.declared());
         if (!p) return wrong(p.error());
         if (p->rules.size() != 1 || !p->rules[0].body.empty() || !p->rels.empty()) return wrong(std::string(key) + " is one row: r(1, _)");
         const auto of = m_.cells_of(p->rules[0], std::string(key));
@@ -608,6 +608,7 @@ private:
         if (!of) return std::unexpected(of.error());
         const auto depth = number_of(args, "depth", 0);
         if (!depth) return std::unexpected(depth.error());
+        if (depth->value_or(0) > 1000) return wrong("depth is at most 1000");
         const auto as = text_of(args, "as");
         if (!as) return std::unexpected(as.error());
         if (*as && **as != "text" && **as != "rows") return wrong("as is \"text\" or \"rows\"");
@@ -619,8 +620,12 @@ private:
         if (!is_not && row.size() != of->second->size()) return wrong("why asks for a whole row; _ may stand in why_not");
         const auto e = is_not ? m_.why_not(of->first, *of->second) : m_.why(of->first, row);
         if (!e) return wrong(e.error());
-        const size_t down = size_t(depth->value_or(100'000));
-        if (!*as || **as == "text") return teller_.tree(*e, 0, down);
+        const size_t down = size_t(depth->value_or(100));
+        bool cut = false;
+        if (!*as || **as == "text") {
+            const std::string text = teller_.tree(*e, 0, down, &cut);
+            return cut && !*depth ? text + "There is more, that is not told here: ask about a row of it, or with another depth.\n" : text;
+        }
         std::vector<size_t> depths(e->nodes.size());
         JsonWriter w;
         w.begin_object();
@@ -629,7 +634,10 @@ private:
         for (size_t i = 0; i < e->nodes.size(); i++) {
             const Reason& r = e->nodes[i];
             depths[i] = i ? depths[r.parent] + 1 : 0;
-            if (depths[i] > down) continue;
+            if (depths[i] > down) {
+                cut = true;
+                continue;
+            }
             w.begin_array().value(uint64_t(i));
             if (i) w.value(uint64_t(r.parent));
             else w.null();
@@ -648,7 +656,9 @@ private:
             else w.null();
             w.end_array();
         }
-        w.end_array().end_object();
+        w.end_array();
+        if (cut) w.key("deeper").value(true);
+        w.end_object();
         return w.take();
     }
 
@@ -806,7 +816,7 @@ private:
         if (!limit) return std::unexpected(limit.error());
         const auto at = time_of(*time);
         if (!at) return std::unexpected(at.error());
-        const auto p = sql::parse_datalog(**text, "what if");
+        const auto p = sql::parse_datalog(**text, "what if", &m_.declared());
         if (!p) return wrong(p.error());
         if (!p->rels.empty()) return wrong("a declaration stays when what is supposed goes: add it first");
         if (const auto st = m_.suppose(); !st) return wrong(st.error());

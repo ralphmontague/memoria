@@ -334,6 +334,7 @@ int circuit_check(const std::string& text, const std::string& file, const std::s
     types.file = name;
     types.records = p.records;
     types.adts = p.adts;
+    types.types = p.types;
     if (auto r = program.declare(types); !r) return without(r.error());
     std::vector<size_t> order(p.rels.size());
     std::iota(order.begin(), order.end(), size_t{0});
@@ -463,7 +464,7 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
         failed = true;
     };
     const auto change = [&](const std::string& what, const std::string& where, int weight) {
-        auto p = sql::parse_datalog(what, where);
+        auto p = sql::parse_datalog(what, where, &m.declared());
         if (!p) return refused(p.error());
         if (weight > 0) {
             if (auto r = m.declare(*p); !r) return refused(r.error());
@@ -489,7 +490,7 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
     size_t number = 0;
     // `? r(1, _)`: the rows, derived for this if the relation is on demand.
     const auto ask = [&](const std::string& what, const std::string& where) {
-        const auto p = sql::parse_datalog(what, where);
+        const auto p = sql::parse_datalog(what, where, &m.declared());
         if (!p) return refused(p.error());
         if (p->rules.size() != 1 || !p->rules[0].body.empty()) {
             std::cout << "refused: " << where << ":" << number << ": ? asks for a relation's rows: ? r, or ? r(1, _)\n";
@@ -509,7 +510,7 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
     // `? why r(1, "a")`, `? why not r(1, _)`: the tree, a line a node.
     const auto why = [&](const std::string& what, const std::string& where, bool is_not) {
         using circuit::Reason;
-        const auto p = sql::parse_datalog(what, where);
+        const auto p = sql::parse_datalog(what, where, &m.declared());
         if (!p) return refused(p.error());
         if (p->rules.size() != 1 || !p->rules[0].body.empty()) {
             std::cout << "refused: " << where << ":" << number << ": ? why asks for one row: ? why r(1, \"a\")\n";
@@ -528,7 +529,9 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
         const auto e = is_not ? m.why_not(of->first, of->second) : m.why(of->first, row);
         if (!e) return refused(e.error());
         std::cout << (is_not ? "why not\n" : "why\n");
-        std::cout << teller.tree(*e, 1, 1000);
+        bool cut = false;
+        std::cout << teller.tree(*e, 1, 1000, &cut);
+        if (cut) std::cout << "  and more, that is not told here: ask about a row of it\n";
     };
     const auto actions = [&](const std::string& under) {
         std::vector<std::string> lines;

@@ -1,0 +1,51 @@
+@1
+@2
+refused: types.steps:4:6: record type 'P' has 2 fields, not 3
+@3
+refused: types.steps:5:7: "x" is a symbol, not a float
+@4
+refused: types.steps:6:6: 7 is a number, where 'x' is of the type 'P'
+@5
+refused: types.steps:7:6: '$Red' is a branch of 'Color', not of 'T'
+@6
+refused: types.steps:8:6: a record where the type is not a record type
+@7
+p
+  p([1.5, nil])
+  p([2, [3, nil]])
+t
+  t($N("a", $Leaf))
+c
+  c($Green)
+  c($Red)
+q
+  q(1.5)
+  q(2)
+@8
+q
+  q(1.5)
+refused: types.steps: type 'P' is declared already, and otherwise
+refused: types.steps: type 'Id' is declared already, and otherwise
+refused: types.steps: branch 'Leaf' of the type 'Other' is another type's already
+@9
+refused: types.steps:24:14: variable x is of the type 'T' here and of the type 'P' elsewhere
+@10
+r
+  r([1.5, nil], "a number")
+  r([4, nil], "same")
+why
+  r([4, nil], "same")  by types.steps:23:1
+    more(1, [4, nil], $Red)  given
+    p([1.5, nil])  given
+@11
+twice(3, _)
+  twice(3, [[[nil, nil], [nil, nil]], [[nil, nil], [nil, nil]]])
+@12
+deep(3, _)
+  deep(3, [0.5, [0.5, [0.5, nil]]])
+why not
+  no deep(20001, nil)  rules with other heads: 1
+    by types.dl:16:1  lacks more than one condition, the first:
+      deep(0, nil)
+      big(20000)
+      FALSE  1 = 20001

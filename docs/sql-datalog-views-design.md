@@ -922,6 +922,10 @@ incremental view is left. The first byte of a number is a kind:
 
 The directory, the numbers and the journal are strings of bytes, in values of up to 32 KB.
 
+**Damage** (series 14, R1). Each value has a seal, a sum of its number and its bytes (`circuit::SealedShelf`), and what is in many values has its count in the directory, so that a value that is gone is missed: without the texts' count, symbols that were lost
+were empty texts, and the view differed from its query. A journal without its last values is that of an older commit, and the tables' marks are then others. A state that is damaged is one that is not there: `memoria_view_circuit.unused` says so, and the circuit
+is filled from the tables.
+
 **A commit** that changed something appends to the journal. **A checkpoint** goes with the commit that brings the journal over 1 MB and over a quarter of the runs' bytes, and with one that changed rules or filled the circuit.
 It writes the runs that the store does not have, the pieces of texts that changed, the numbers and the directory, deletes the runs merged away, and begins a journal, whose first records are the tables' newest rows, those that are in no run yet. A row is so written
 once to the journal and then once each time its run was merged between two checkpoints.

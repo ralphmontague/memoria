@@ -24,6 +24,11 @@
 #include <memoria/sql/errors.hpp>
 #include <memoria/sql/value.hpp>
 
+#include <memoria/api/common/ctr_ranges.hpp>
+#include <memoria/api/multimap/multimap_api.hpp>
+#include <memoria/api/store/swmr_store_api.hpp>
+#include <memoria/memoria.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <chrono>
@@ -1391,6 +1396,83 @@ TEST_CASE("incremental views: what the store has of the circuit is of these rows
         exec(*db, "INSERT INTO u VALUES (5)");
         CHECK(circuit() == "");
     }
+}
+
+TEST_CASE("incremental views: a state of the circuit with bytes that are not its own is not used", "[sql][incremental-views]")
+{
+    // The keeper's container (ViewStateCtr, ctr_id in lib/storage), that SQL does not show.
+    using Values = Multimap<BigInt, UTinyInt>;
+    constexpr uint64_t n = (uint64_t(1) << 48) - 1;
+    ApiProfileCtrID<CoreApiProfile> id(n, 0x5157, 0x5157, n);
+    id.set_type(ApiProfileCtrID<CoreApiProfile>::Type::TYPE1);
+
+    TempFile file(name_of(StoreKind::oltp));
+    std::optional<Database> db;
+    const auto open = [&] {
+        db.reset();
+        auto o = Database::open(file.path, StoreKind::oltp);
+        REQUIRE(o);
+        db.emplace(std::move(*o));
+    };
+    open();
+    exec(*db, "CREATE TABLE t(a int PRIMARY KEY, s text); CREATE TABLE u(s text PRIMARY KEY, n int)");
+    exec(*db, "INSERT INTO t SELECT i, 'text ' || i % 17 FROM generate_series(1, 400) i; INSERT INTO u SELECT 'text ' || i, i FROM generate_series(1, 12) i");
+    exec(*db, "CREATE VIEW v_c AS SELECT t.s, u.n, count(*) AS c, sum(t.a) AS a FROM t LEFT JOIN u ON u.s = t.s GROUP BY t.s, u.n");
+    exec(*db, "CREATE MATERIALIZED VIEW v WITH (incremental = true) AS TABLE v_c");
+
+    std::mt19937_64 random(7);
+    const auto dice = [&](size_t of) { return size_t(random() % of); };
+    size_t refused = 0;
+    for (int round = 0; round < 120; round++) {
+        INFO("round " << round);
+        // The store has the state of these rows, with a journal at times.
+        for (size_t i = dice(4) + 1; i > 0; i--) exec(*db, std::format("INSERT INTO t VALUES ({}, 'text {}')", 1000 + round * 10 + int(i), dice(20)));
+        REQUIRE(rows(*db, "SELECT stored + journal > 0 FROM memoria_view_circuit") == "t");
+        db.reset();
+        std::string what;
+        {
+            auto store = open_oltp_store(U8String(file.path), SWMRParams(32));
+            const auto st = store->write([&](auto& txn) {
+                txn.set_consistency_point(ConsistencyPoint::YES);
+                const auto ctr = find<Values>(txn, id);
+                std::vector<std::pair<int64_t, std::vector<uint8_t>>> all;
+                for (auto cur = ctr::lower_bound(*ctr, std::numeric_limits<int64_t>::min()); cur; cur.advance()) {
+                    std::vector<uint8_t> buf;
+                    for (const auto& col: cur.run().spans()) {
+                        const auto bytes = col.storage();
+                        buf.insert(buf.end(), reinterpret_cast<const uint8_t*>(bytes.data()), reinterpret_cast<const uint8_t*>(bytes.data()) + bytes.size());
+                    }
+                    all.emplace_back(int64_t(cur.key()), std::move(buf));
+                }
+                REQUIRE(all.size() > 1);
+                auto& [key, value] = all[dice(all.size())];
+                what = std::format("value {} of {} bytes", key, value.size());
+                switch (dice(5)) {
+                    case 0: (void)ctr->remove_all(key, key + 1); what += " gone"; return;
+                    case 1: value.resize(dice(value.size()) + 1); value.back() ^= 1; what += " cut"; break;
+                    case 2: value = all[dice(all.size())].second; value.back() ^= uint8_t(1 + dice(255)); what += " another's"; break;
+                    default: value[dice(value.size())] ^= uint8_t(1 + dice(255)); what += " with another byte"; break;
+                }
+                ctr->upsert(key, Span<const uint8_t>(value.data(), value.size()));
+            });
+            REQUIRE(st);
+            store->close();
+        }
+        INFO(what);
+        open();
+        exec(*db, std::format("DELETE FROM t WHERE a = {}", 1 + round));
+        const std::string is = rows(*db, "SELECT from_tables, from_state, unused FROM memoria_view_circuit");
+        INFO(is);
+        CHECK(is.starts_with("1,0,"));
+        refused += is.contains("damaged");
+        REQUIRE(rows(*db, "SELECT count(*) FROM (TABLE v EXCEPT ALL TABLE v_c) d") + rows(*db, "SELECT count(*) FROM (TABLE v_c EXCEPT ALL TABLE v) d") == "00");
+        // What it wrote then is good.
+        open();
+        exec(*db, std::format("UPDATE u SET n = n + 1 WHERE s = 'text {}'", 1 + round % 12));
+        CHECK(rows(*db, "SELECT from_tables, from_state, unused FROM memoria_view_circuit") == "0,1,NULL");
+        REQUIRE(rows(*db, "SELECT count(*) FROM (TABLE v EXCEPT ALL TABLE v_c) d") + rows(*db, "SELECT count(*) FROM (TABLE v_c EXCEPT ALL TABLE v) d") == "00");
+    }
+    CHECK(refused > 80);
 }
 
 TEST_CASE("incremental views: texts of megabytes in the circuit's state", "[sql][incremental-views]")

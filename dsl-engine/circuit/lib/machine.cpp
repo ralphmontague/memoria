@@ -40,6 +40,8 @@ using ee::RelKind;
 constexpr size_t NOW = 0, RULES = 6;
 constexpr size_t OWN = 7;           // relations that every machine has
 
+std::string place_of(const std::string& file, const ee::Rule& rule) { return std::format("{}:{}:{}", file, rule.loc.line, rule.loc.column); }
+
 // `fn(atom, whether it is a condition of the rule itself: no negation, not in an aggregate)`.
 void atoms(const std::vector<Literal>& body, bool own, const std::function<void(const ee::Atom&, bool)>& fn);
 
@@ -152,6 +154,37 @@ Expected<void> Machine::declare(const ee::Program& more)
             rels.back().is = RelKind::event;
         }
     }
+    // A type may be declared again as it was: a text that is read by itself has to.
+    const auto again = [&](const std::string& name, bool alike, auto& of) -> Expected<void> {
+        if (!user_.records.contains(name) && !user_.adts.contains(name) && !user_.types.contains(name)) {
+            return {};
+        }
+        if (!alike) {
+            return make_error(ErrorCode::INVALID_ARGUMENT, "{}: type '{}' is declared already, and otherwise", more.file, name.starts_with("$") ? name.substr(1) : name);
+        }
+        of.erase(name);
+        return {};
+    };
+    const auto same = [](const ee::Attr& a, const ee::Attr& b) {
+        return a.name == b.name && a.kind == b.kind && a.record == b.record && a.domain == b.domain;
+    };
+    for (const auto& [name, fields]: more.records) {
+        const auto was = user_.records.find(name);
+        LOGOS_TRY_VOID(again(name, was != user_.records.end() && std::ranges::equal(was->second, fields, same), inner.records));
+    }
+    for (const auto& [name, branches]: more.adts) {
+        const auto was = user_.adts.find(name);
+        for (const auto& b: branches) {
+            if (was == user_.adts.end() && user_.records.contains("$" + b)) {
+                return make_error(ErrorCode::INVALID_ARGUMENT, "{}: branch '{}' of the type '{}' is another type's already", more.file, b, name);
+            }
+        }
+        LOGOS_TRY_VOID(again(name, was != user_.adts.end() && was->second == branches, inner.adts));
+    }
+    for (const auto& [name, is]: more.types) {
+        const auto was = user_.types.find(name);
+        LOGOS_TRY_VOID(again(name, was != user_.types.end() && same(was->second, is), inner.types));
+    }
     for (const auto& r: more.rels) {
         if (r.demand && (r.is != RelKind::plain || r.input)) {
             return make_error(ErrorCode::INVALID_ARGUMENT, "{}:{}:{}: '{}' is {}: only a relation that rules derive is on demand", more.file,
@@ -192,6 +225,7 @@ Expected<void> Machine::declare(const ee::Program& more)
     }
     user_.records.insert(more.records.begin(), more.records.end());
     user_.adts.insert(more.adts.begin(), more.adts.end());
+    user_.types.insert(more.types.begin(), more.types.end());
     for (const auto& r: rels) {
         Known k;
         k.base = size_t(program_.declared().find_rel(r.name));
@@ -481,6 +515,9 @@ Expected<void> Machine::put(uint64_t id, int weight)
 {
     Kept& k = kept_.at(id);
     const ee::Rule rule = ee::unpack(k.bytes);
+    if (k.place.empty()) {
+        k.place = place_of(k.file, rule);                // it came from an image
+    }
     First first;
     for (uint64_t i = 0; i < k.times; i++) {
         LOGOS_TRY_VOID(enter(rule, k.phase, k.file, id, weight, {}, first, nullptr, true));
@@ -1213,7 +1250,7 @@ Expected<Machine::Kept> Machine::look_at(const ee::Rule& given, const std::strin
     if (wrong) {
         return refused(wrong->first, wrong->second);
     }
-    k.place = std::format("{}:{}:{}", file, rule.loc.line, rule.loc.column);
+    k.place = place_of(file, rule);
     const Known& h = known_[k.head];
     if (is == RelKind::plain) {
         if (!h.filled_by.empty()) {

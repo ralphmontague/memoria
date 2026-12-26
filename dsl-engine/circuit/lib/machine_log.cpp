@@ -124,6 +124,11 @@ void pack(PackWriter& w, const ee::Program& p)
             w.text(b);
         }
     }
+    w.number(p.types.size());
+    for (const auto& [name, is]: p.types) {
+        w.text(name);
+        pack(w, std::vector{is});
+    }
 }
 
 ee::Program unpack_program(PackReader& r)
@@ -150,6 +155,15 @@ ee::Program unpack_program(PackReader& r)
         auto& branches = p.adts[string_of(r)];
         for (size_t k = r.count(); k > 0 && r.ok; k--) {
             branches.push_back(string_of(r));
+        }
+    }
+    for (size_t n = r.count(); n > 0 && r.ok; n--) {
+        std::string name = string_of(r);
+        if (auto is = attrs_of(r); is.size() == 1) {
+            p.types.emplace(std::move(name), std::move(is[0]));
+        }
+        else {
+            r.ok = false;
         }
     }
     return p;

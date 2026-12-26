@@ -134,7 +134,13 @@ public:
         if (auto e = resolve_atoms()) {
             return e;
         }
+        if (auto e = place_records()) {
+            return e;
+        }
         if (auto e = type_rule()) {
+            return e;
+        }
+        if (auto e = check_records()) {
             return e;
         }
         if (auto e = check_grounded()) {
@@ -499,6 +505,132 @@ private:
         type_body(r_.body);
         type_atom(r_.head);
         return error_;
+    }
+
+    // ---- records
+    //
+    // A record is a number to the engines, and means something in its type only. The reader makes records of the types that their places have,
+    // where it knows the relations; here the rest is looked at.
+
+    static bool is_pack(const Expr& e) { return e.op == ExprOp::functor && e.name == "@pack"; }
+
+    // A record made where this type is wanted.
+    std::optional<std::string> place(const ExprPtr& e, const Attr& a)
+    {
+        if (!is_pack(*e)) {
+            return std::nullopt;
+        }
+        if (a.record.empty()) {
+            return a.type_name == "number" || a.kind != Kind::number ? std::optional(err(e->loc, std::format("a record, where '{}' is a {}", a.name, to_string(a.kind)))) : std::nullopt;
+        }
+        std::string type = a.record;
+        if (const auto adt = p_.adts.find(a.record); adt != p_.adts.end()) {
+            const auto is = [&](const std::string& b) { return "$" + b == e->text; };
+            if (std::ranges::none_of(adt->second, is)) {
+                return err(e->loc, std::format("{} is not of the type '{}'", e->text.empty() ? "a record" : e->text, a.record));
+            }
+            type = e->text;
+        }
+        else if (!e->text.empty() && e->text != type) {
+            return err(e->loc, std::format("a record of the type '{}', where '{}' is of '{}'", e->text, a.name, type));
+        }
+        const auto fields = p_.records.find(type);
+        if (fields == p_.records.end()) {
+            return std::nullopt;                 // its type is not told here
+        }
+        if (fields->second.size() != e->args.size()) {
+            return err(e->loc, std::format("record type '{}' has {} fields, not {}", type, fields->second.size(), e->args.size()));
+        }
+        e->text = type;
+        for (size_t i = 0; i < e->args.size(); i++) {
+            if (auto wrong = place(e->args[i], fields->second[i])) {
+                return wrong;
+            }
+        }
+        return std::nullopt;
+    }
+
+    std::optional<std::string> place_records()
+    {
+        std::optional<std::string> error;
+        const auto atom = [&](Atom& a, LitKind) {
+            for (size_t i = 0; !error && i < a.args.size(); i++) {
+                error = place(a.args[i], p_.rels[size_t(a.rel_id)].attrs[i]);
+            }
+        };
+        atom(r_.head, LitKind::atom);
+        for_each_atom(r_.body, atom);
+        return error;
+    }
+
+    // A variable is a record of one type in all its places, or a number in all.
+    std::optional<std::string> check_records()
+    {
+        if (p_.records.empty() && p_.adts.empty()) {
+            return std::nullopt;
+        }
+        std::vector<std::optional<std::string>> is(size_t(r_.vars));      // "": a number
+        std::optional<std::string> error;
+        bool more = true;
+        const auto type_of = [](const Attr& a) -> std::optional<std::string> {
+            return !a.record.empty() ? std::optional(a.record) : a.type_name == "number" ? std::optional(std::string()) : std::nullopt;
+        };
+        const auto called = [](const std::string& t) { return t.empty() ? std::string("a number") : std::format("of the type '{}'", t); };
+        const auto tell = [&](const Expr& var, const std::string& type) {
+            auto& was = is[size_t(var.var)];
+            if (!was) {
+                was = type;
+                more = true;
+            }
+            else if (*was != type && !error) {
+                error = err(var.loc, std::format("variable {} is {} here and {} elsewhere", var.name, called(type), called(*was)));
+            }
+        };
+        const auto known = [&](const Expr& e) -> std::optional<std::string> {
+            if (e.op == ExprOp::var) {
+                return is[size_t(e.var)];
+            }
+            if (e.op != ExprOp::functor || e.name != "@rf" || e.args[0]->op != ExprOp::var || e.args[1]->op != ExprOp::constant) {
+                return std::nullopt;
+            }
+            const auto of = is[size_t(e.args[0]->var)];
+            const auto fields = of ? p_.records.find(*of) : p_.records.end();
+            const size_t i = size_t(std::strtoull(e.args[1]->text.c_str(), nullptr, 10));
+            return fields != p_.records.end() && i < fields->second.size() ? type_of(fields->second[i]) : std::nullopt;
+        };
+        const auto atom = [&](Atom& a, LitKind) {
+            for (size_t i = 0; !error && i < a.args.size(); i++) {
+                const Attr& at = p_.rels[size_t(a.rel_id)].attrs[i];
+                const Expr& e = *a.args[i];
+                if (at.kind != Kind::number) {
+                    continue;
+                }
+                if (const auto type = type_of(at); type && e.op == ExprOp::var) {
+                    tell(e, *type);
+                }
+                else if (type && !type->empty() && e.op == ExprOp::constant && e.text != "0" && !p_.is_enum(*type)) {
+                    error = err(e.loc, std::format("{} is a number, where '{}' is of the type '{}'", e.text, at.name, *type));
+                }
+            }
+        };
+        const auto equal = [&](const ExprPtr& e) {
+            if (e->op != ExprOp::functor || e->name != "=" || e->args.size() != 2) {
+                return;
+            }
+            for (size_t i = 0; i < 2; i++) {
+                const Expr &x = *e->args[i], &y = *e->args[1 - i];
+                if (const auto type = known(y); type && x.op == ExprOp::var) {
+                    tell(x, *type);
+                }
+            }
+        };
+        while (more && !error) {
+            more = false;
+            atom(r_.head, LitKind::atom);
+            for_each_atom(r_.body, atom);
+            for_each_expr(r_.body, equal);
+        }
+        return error;
     }
 
     // ---- groundedness

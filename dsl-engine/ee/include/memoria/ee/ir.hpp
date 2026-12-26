@@ -155,6 +155,8 @@ struct Program {
     // then its fields; an ADT of branches without fields (an enumeration) is its
     // tag itself.
     std::map<std::string, std::vector<std::string>, std::less<>> adts;
+    // Other names of types (`.type Id = number`): what an attribute of one is.
+    std::map<std::string, Attr, std::less<>> types;
     bool is_enum(std::string_view adt) const noexcept {
         auto it = adts.find(adt);
         if (it == adts.end()) return false;

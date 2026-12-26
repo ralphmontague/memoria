@@ -70,7 +70,7 @@ private:
     struct Saving;
 
     // False: something in the circuit waits for a step, and no image has to be made now.
-    Expected<bool> image(Shelf& shelf, Machine& m, bool must);
+    Expected<bool> image(SealedShelf& shelf, Machine& m, bool must);
 
     Settings settings_;
     Stats stats_;

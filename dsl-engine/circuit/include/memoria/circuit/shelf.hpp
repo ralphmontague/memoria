@@ -39,6 +39,22 @@ public:
     virtual Expected<void> poll() { return {}; }
 };
 
+// Another shelf with four bytes more at each value, a sum of its number and its bytes: who reads a value trusts it, and damage is told as an error (CORRUPT_DATA)
+// before anybody looks into it. What is not there cannot be seen here.
+class SealedShelf final: public Shelf {
+public:
+    explicit SealedShelf(Shelf& to) noexcept: to_(to) {}
+
+    Expected<void> each(int64_t from, int64_t to, const std::function<Expected<bool>(int64_t number, std::span<const uint8_t> value)>& fn) override;
+    Expected<void> put(int64_t number, std::span<const uint8_t> value) override;
+    Expected<void> drop(int64_t from, int64_t to) override { return to_.drop(from, to); }
+    Expected<void> poll() override { return to_.poll(); }
+
+private:
+    Shelf& to_;
+    std::vector<uint8_t> buf_;
+};
+
 // A number is a kind, from 0 to 126, then a number of it.
 constexpr int64_t shelf_at(uint64_t kind, uint64_t n = 0) noexcept { return int64_t(kind << 56 | n); }
 
@@ -46,6 +62,7 @@ constexpr int64_t shelf_at(uint64_t kind, uint64_t n = 0) noexcept { return int6
 constexpr size_t SHELF_VALUE = 32 << 10;
 constexpr uint64_t shelf_values(size_t bytes) noexcept { return (bytes + SHELF_VALUE - 1) / SHELF_VALUE; }
 Expected<void> put_bytes(Shelf& shelf, uint64_t kind, uint64_t from, std::span<const uint8_t> bytes);
+// One that is missing before the last is an error.
 Expected<std::vector<uint8_t>> bytes_of(Shelf& shelf, uint64_t kind);
 
 }

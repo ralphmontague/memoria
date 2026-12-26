@@ -1,0 +1,34 @@
+@1 p([1.5, nil]). t($N("a", $Leaf())). c($Green()).
+// A number where the field is a float.
+@2 p([2, [3, nil]]).
+@3 p([1, 2, 3]).
+@4 p(["x", nil]).
+@5 p(7). c(1).
+@6 t($Red()).
+@7 t([1, 2]).
+? p
+? t
+? c
+? q
+- p([2, [3, nil]]).
+@8
+? q
+// Declarations of a later text, over the program's types; one that is as it was may be there again.
+.type P = [a: float, b: P] .type Ids = Id .decl more(i: Ids, x: P, c: Color) state
+.type P = [a: number, b: P]
+.type Id = symbol
+.type Other = Leaf {} | Thing {}
+@9 more(1, [4, nil], $Red()).
+.decl r(x: P, s: symbol) output
+r(x, "same") :- more(_, x, _), p(y), x != y, y = [_, _].
+r(x, s) :- t(x), s = "a tree".
+r(x, s) :- more(x, _, _), s = "a number".
+@10
+? r
+? why r([4, nil], "same")
+// Two hundred thousand brackets, and a text that would have no end.
+@@11 big(80).
+? twice(3, _)
+@@12 big(20000).
+? deep(3, _)
+? why not deep(20001, nil)

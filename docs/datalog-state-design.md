@@ -100,6 +100,10 @@ another process has open, and a machine of another format are refused, each with
 
 What the views' state and the machine's have in common is one code: `circuit/packed.hpp` (numbers, words, names as bytes) and `circuit/saved.hpp` (tables by runs, each written once; texts by pieces).
 
+**Each value has a seal** (series 14, R1): four bytes more, a sum of its number and its bytes (`circuit::SealedShelf`). What reads the values trusts what they say, a rule's packed text and a pattern's number above all, so a damaged one is refused before
+anything of it is used: "value 3 of kind 1 is damaged". Values that are missing between others are told by their numbers; the directory has the number of rules, of texts in use and of the newest rows, so that what was lost at a kind's end is told too. One loss is not seen: the
+record's last value, whole. The machine is then that of the commit before.
+
 | Kind | Values |
 |---|---|
 | directory | the format's number, the build's; the tables with their runs; sizes |
@@ -157,6 +161,7 @@ If the store cannot take a commit, the machine has gone on and its file has not.
 - **S2. A crash is the last commit.** A copy of the store's file at any commit opens to the machine of that commit; `circuit.mcp_killed`: a model's session, whose server is killed as soon as it has answered, at each call.
 - **S3. No filling.** In S1 the image was used, not section 7's way; and with that way forced S1 holds too, but for a recursion that was cut.
 - **S4. A commit's bytes** do not depend on the number of rules.
+- **S5. Damage is refused.** A state with bytes changed, cut, taken from another value, or lost is refused with a reason, or it is the machine that was written: 6,000 of them in `state_test.cpp`.
 
 Two differences are not held to be such:
 - **A relation on demand** leaves the rules of the forms it was asked in with the machine that was asked, for the next question. A question is no change, and is not in the record. So the closed machine holds fewer rows, and a limit on a step's work is met at another place.
@@ -172,11 +177,11 @@ Two differences are not held to be such:
 | the first commit | 0.62 G, 0.07 s | 7.3 G, 0.7 s | 92 G, 8.6 s |
 | the image | 3.0 MB | 32.7 MB | 338 MB |
 | an event: its steps | 477 K, 68 µs | 514 K, 102 µs | 536 K, 110 µs |
-| its commit | 104 K, 27 µs, 17 bytes | 109 K, 26 µs, 17 bytes | 121 K, 27 µs, 17 bytes |
+| its commit | 104 K, 27 µs, 21 bytes | 108 K, 25 µs, 21 bytes | 121 K, 27 µs, 21 bytes |
 | an open | 1.26 G, 0.13 s | 12.7 G, 1.5 s | 129 G, 17 s |
 | a commit with an image, after one more rule | 3 M, 1 ms | 8 M, 1 ms | 8 M, 1 ms |
 
-- **A commit** is some 110 K instructions, nearly all of them the store's transaction, for 17 bytes of the record.
+- **A commit** is some 110 K instructions, nearly all of them the store's transaction, for 21 bytes of the record, four of them the seal.
 - **The memory** of the million rules and what they match is some 9 GB, and the file has 690 MB.
 - **An image** after one more rule does not read the others.
 - **An open costs by the rules**: 129 K instructions each, two thirds of what it takes to add one, for they are put into the network again; the parse and the checks are saved, and all steps that were made. With the rows derived again (section 7) it takes 121 G for the million, here, where rules make few rows of a fact.

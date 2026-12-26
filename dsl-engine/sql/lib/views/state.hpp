@@ -86,6 +86,9 @@ private:
         uint64_t journal_end{}, journal_bytes{};
     };
 
+    Expected<std::optional<std::string>> read_directory(Storage& st);
+    Expected<bool> read_texts(Storage& st, circuit::Circuit& c);
+    Expected<std::optional<std::string>> read_rows(Storage& st, circuit::Circuit& c, std::span<const std::pair<circuit::Name, flow::Arrangement*>> beside);
     Expected<void> checkpoint(Storage& st, circuit::Circuit& c, std::span<const Beside> beside);
 
     std::optional<Has> has_, next_;              // committed; by the transaction that ends
@@ -99,6 +102,7 @@ private:
     std::vector<flow::Word> texts_[2];
     std::set<uint64_t> pieces_[2];
     std::vector<uint8_t> journal_;               // read, not yet used
+    uint64_t used_[2]{};                         // texts at the checkpoint
     circuit::Numbers numbers_;
 };
 

@@ -45,7 +45,7 @@ explains is not the code that derived.
 - An aggregate's value is explained by matches of its body: of a min or a max one that has it, else the first few, and whether
   there are more. Each match counts, also those with equal values.
 - A negation is a leaf: "no row of `r` matches". It may be asked further as a "why not".
-- A row that is met again in the tree is shown once and referred to afterwards. The tree is cut at a depth and a size, and says where.
+- A row that is met again in the tree is shown once and referred to afterwards. The tree is cut at a depth and a size, and says where (in the tools: 1,000 deep in a script, 100 for a model that does not say, 4 MB; a value past 64 KB ends in `...`).
 
 **In a machine** the leaves are of more kinds, and each says which:
 

@@ -57,7 +57,7 @@ under = ["stores"]
 [area.stores]
 src = ["stores/", "stores-api/", "tests/write_txn/", "tests/unit/test_partition.hpp", "tests/unit/read_context_pin_law.hpp"]
 tests = ["label:stores", "^write_txn\\.", "unit:block_cache", "unit:block_device", "unit:block_seal", "unit:corrupt_store",
-         "unit:cow_blockmap", "unit:eviction_tail", "unit:hot_roots", "unit:oltp_*", "unit:partition_store",
+         "unit:cow_blockmap", "unit:eviction_tail", "unit:hot_roots", "unit:oltp_*", "unit:partition_store", "unit:version_mark",
          "unit:store_inspect", "unit:superblock_metadata", "unit:swmr_*", "unit:trim", "unit:write_txn_law"]
 under = ["introspect", "sql"]
 

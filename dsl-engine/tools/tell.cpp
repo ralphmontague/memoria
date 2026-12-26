@@ -25,7 +25,7 @@ std::string Teller::row(size_t rel, std::span<const circuit::Word> row)
     const auto& d = machine_.declared().rels[rel];
     std::string s = d.name + "(";
     for (size_t i = 0; i < row.size(); i++) {
-        s += (i ? ", " : "") + circuit_text(machine_, machine_.declared(), d.attrs[i].record, d.attrs[i].kind, row[i], true);
+        s += (i ? ", " : "") + circuit_text(machine_, machine_.declared(), d.attrs[i].record, d.attrs[i].kind, row[i], true, MOST);
     }
     return s + ")";
 }
@@ -45,12 +45,12 @@ std::string Teller::cells(const circuit::Reason& r, size_t from, size_t to)
         for (const auto& [x, y]: r.equal) {
             if (x == i || y == i) open = "_" + std::to_string(x);      // equal ones have one name
         }
-        s += (i > from ? ", " : "") + (r.cells[i] ? circuit_text(machine_, machine_.declared(), a ? a->record : "", a ? a->kind : r.kinds[i], *r.cells[i], true) : open);
+        s += (i > from ? ", " : "") + (r.cells[i] ? circuit_text(machine_, machine_.declared(), a ? a->record : "", a ? a->kind : r.kinds[i], *r.cells[i], true, MOST) : open);
     }
     return s;
 }
 
-std::string Teller::tree(const circuit::Explanation& e, size_t depth, size_t to_depth)
+std::string Teller::tree(const circuit::Explanation& e, size_t depth, size_t to_depth, bool* cut)
 {
     using circuit::Reason;
     std::ostringstream out;
@@ -100,7 +100,11 @@ std::string Teller::tree(const circuit::Explanation& e, size_t depth, size_t to_
             case Reason::near: s = "there is " + s; break;
         }
         out << std::string(2 * depth, ' ') << s << "\n";
-        if (above || depth == to_depth) return;
+        if (above || kids[i].empty()) return;
+        if (depth == to_depth || size_t(out.tellp()) > TREE) {
+            if (cut) *cut = true;
+            return;
+        }
         for (const size_t k: kids[i]) self(self, k, depth + 1);
     };
     tell(tell, 0, depth);
@@ -120,8 +124,9 @@ std::string Teller::diagnosis(const circuit::Diagnosis& d)
     if (d.level) out << "  the recursion was at level " << *d.level << "\n";
     for (const auto& g: d.grows) {
         const auto& a = rels[g.relation].attrs[g.column];
-        out << "  " << rels[g.relation].name << "." << a.name << (a.kind == ee::Kind::symbol ? " gets longer" : g.less ? " gets less" : " gets greater")
-                  << " with each level\n";
+        const bool record = !a.record.empty() && !machine_.declared().is_enum(a.record);
+        out << "  " << rels[g.relation].name << "." << a.name
+            << (record ? " is a new record at each level\n" : a.kind == ee::Kind::symbol ? " gets longer with each level\n" : g.less ? " gets less with each level\n" : " gets greater with each level\n");
     }
     if (d.level && d.grows.empty() && !d.way.nodes.empty()) out << "  no value grows on the way: it may end, with more rows\n";
     for (const uint64_t r: d.rules) {
