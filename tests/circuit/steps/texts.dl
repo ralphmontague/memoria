@@ -1,0 +1,36 @@
+// Texts, records and trees that rules make, in states, timers and what waits (docs/datalog-state-design.md, 3).
+.type Pair = [who: symbol, what: Item]
+.type Item = [name: symbol, n: number]
+.type Tree = Leaf {n: number} | Fork {l: Tree, r: Tree}
+.decl said(who: symbol, what: symbol, n: number) event
+.decl grow(k: symbol, n: number) event
+.decl line(who: symbol, text: symbol) state
+.decl owns(p: Pair) state
+.decl tree(k: symbol, t: Tree) state
+.decl remind(at: number, p: Pair) timer
+.decl size(k: symbol, n: number)
+.decl part(k: symbol, t: Tree)
+.decl loud(who: symbol) demand
+.decl tell(text: symbol) action
+
+.phase take
++line(w, cat(w, cat(" said ", t))) :- said(w, t, _).
+-line(w, l) :- said(w, _, _), line(w, l).
++owns([w, [t, n]]) :- said(w, t, n), n > 0.
++remind(t + n, [w, [cat("late ", s), n]]) :- said(w, s, n), n > 5, now(t).
++tree(k, $Leaf(n)) :- grow(k, n), !tree(k, _).
+-tree(k, t) :- grow(k, _), tree(k, t).
++tree(k, $Fork(t, $Leaf(n))) :- grow(k, n), tree(k, t).
+
+.phase think
+part(k, t) :- tree(k, t).
+part(k, l) :- part(k, $Fork(l, _)).
+part(k, r) :- part(k, $Fork(_, r)).
+size(k, n) :- tree(k, _), n = count : { part(k, _) }.
+loud(w) :- line(w, l), strlen(l) > 14.
+
+.phase act
+tell(l) :- +line(_, l).
+tell(cat("still ", s)) :- remind(_, [_, [s, _]]).
+tell(cat(k, " grew")) :- +size(k, n), n > 1.
+tell(cat(w, " is loud")) :- said(w, _, _), loud(w).

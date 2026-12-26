@@ -13,10 +13,11 @@
 # limitations under the License.
 
 
-# The circuit's laws (docs/datalog-circuit-design.md, 8) and a machine's (docs/datalog-events-design.md, 7), against DatalogEngine: label `circuit`.
-add_executable(memoria_circuit_tests circuit_test.cpp machine_test.cpp)
+# The circuit's laws (docs/datalog-circuit-design.md, 8), a machine's (docs/datalog-events-design.md, 7), against DatalogEngine, and those of its
+# state on a shelf (docs/datalog-state-design.md, 9): label `circuit`.
+add_executable(memoria_circuit_tests circuit_test.cpp machine_test.cpp state_test.cpp)
 target_include_directories(memoria_circuit_tests PRIVATE ${CMAKE_SOURCE_DIR}/dsl-engine/circuit/lib)    # ranks.hpp
-target_link_libraries(memoria_circuit_tests PRIVATE MemoriaCircuit MemoriaSql Catch2::Catch2WithMain)
+target_link_libraries(memoria_circuit_tests PRIVATE MemoriaMachine MemoriaSql Catch2::Catch2WithMain)
 include(Catch)
 catch_discover_tests(memoria_circuit_tests TEST_PREFIX "circuit." PROPERTIES LABELS "circuit")
 
@@ -28,7 +29,8 @@ if(CIRCUIT_PYTHON)
   set_tests_properties(circuit.corpus PROPERTIES LABELS circuit TIMEOUT 300)
 endif()
 
-# Programs with events, by scripts: steps/<name>.dl, .steps, .out (what mdatalog --steps prints).
+# Programs with events, by scripts: steps/<name>.dl, .steps, .out (what mdatalog --steps prints). And each line of them a process over one store
+# (docs/datalog-state-design.md, S1).
 file(GLOB CIRCUIT_SCRIPTS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/steps/*.steps)
 foreach(script ${CIRCUIT_SCRIPTS})
   get_filename_component(name ${script} NAME_WE)
@@ -36,6 +38,11 @@ foreach(script ${CIRCUIT_SCRIPTS})
            COMMAND ${CMAKE_COMMAND} -DMDATALOG=$<TARGET_FILE:mdatalog> -DNAME=${CMAKE_CURRENT_SOURCE_DIR}/steps/${name}
                    -P ${CMAKE_CURRENT_SOURCE_DIR}/steps/run.cmake)
   set_tests_properties(circuit.steps.${name} PROPERTIES LABELS circuit TIMEOUT 60)
+  if(CIRCUIT_PYTHON)
+    add_test(NAME circuit.reopened.${name}
+             COMMAND ${CIRCUIT_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/reopened.py --mdatalog $<TARGET_FILE:mdatalog> ${CMAKE_CURRENT_SOURCE_DIR}/steps/${name})
+    set_tests_properties(circuit.reopened.${name} PROPERTIES LABELS circuit TIMEOUT 120)
+  endif()
 endforeach()
 
 # A model's session with a machine (docs/datalog-why-design.md, 8): mcp.jsonl is what it sends.
@@ -47,3 +54,9 @@ add_test(NAME circuit.mcp_session
     -DARGS=--mcp
     -P ${CMAKE_SOURCE_DIR}/tools/datascope/tests/run_session.cmake)
 set_tests_properties(circuit.mcp_session PROPERTIES LABELS circuit TIMEOUT 60)
+if(CIRCUIT_PYTHON)
+  # The same, each call a server that is killed when it has answered (docs/datalog-state-design.md, S2).
+  add_test(NAME circuit.mcp_killed
+           COMMAND ${CIRCUIT_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/mcp_killed.py --mdatalog $<TARGET_FILE:mdatalog>)
+  set_tests_properties(circuit.mcp_killed PROPERTIES LABELS circuit TIMEOUT 60)
+endif()

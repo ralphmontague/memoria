@@ -26,6 +26,7 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <span>
@@ -36,11 +37,14 @@
 
 namespace memoria::circuit {
 
+class MachineLog;
+
 class Machine {
 public:
     using Row = std::vector<Word>;
 
     explicit Machine(const Options& options = {});
+    ~Machine() noexcept;
     Machine(const Machine&) = delete;
     Machine& operator=(const Machine&) = delete;
 
@@ -141,6 +145,10 @@ public:
     // The rule of this number, if it is there. Numbers go up from 1, and are not given again.
     std::optional<Told> rule(uint64_t number) const;
     uint64_t newest() const noexcept { return last_; }
+    // How many there are, facts of a program too.
+    size_t rules() const noexcept { return kept_.size(); }
+    // Their numbers, those after one, in order.
+    std::vector<uint64_t> numbers(uint64_t after = 0) const;
     // The rules that fill the relation or read it.
     std::set<uint64_t> rules_of(size_t relation) const;
     const std::vector<std::string>& phases() const noexcept { return phases_; }
@@ -156,6 +164,8 @@ public:
     const Circuit& circuit() const noexcept { return program_.circuit(); }
 
 private:
+    friend class MachineState;                          // keeps all of it elsewhere (docs/datalog-state-design.md)
+
     // The machine's own relations.
     enum class Sys: uint8_t { none, now, fired, changed, rounds, tail, unfinished, rules, unanswered };
 
@@ -171,6 +181,7 @@ private:
         std::optional<size_t> begins_as;        // new: the relation whose rows count as seen,
         std::vector<Wish> through{};            // with what these wished in the last step
         std::optional<std::set<Row>> began{};   // those rows, till the next step: if the relation is new
+        bool compare{};                         // the circuit does not know what the last step changed: `before` against what there is
     };
     struct Known {
         size_t base{};                          // in program_, as the first phase reads it
@@ -332,6 +343,10 @@ private:
     };
     std::vector<Mark> marks_;
 
+    // For who keeps it elsewhere: what is done to it, but what is a part of something that is told as a whole.
+    std::unique_ptr<MachineLog> log_;
+    bool part_{};
+
     ee::RelKind kind(size_t relation) const noexcept { return user_.rels[relation].is; }
     const std::string& name(size_t relation) const noexcept { return user_.rels[relation].name; }
     const std::string& inner_name(size_t inner) const noexcept { return program_.declared().rels[inner].name; }
@@ -398,6 +413,13 @@ private:
     void remember();
     void recall();
     void say(Said s);
+    Expected<void> change_row(size_t relation, std::span<const Word> row, int weight);
+    Expected<void> give_again(const std::vector<Said>& said, const std::vector<Word>& rows);
+    Expected<void> take_all_back();
+    Expected<void> go_back();
+    bool tells() const noexcept { return log_ && !part_ && !taking_back_; }
+    // A rule that there is now, in what the machine knows by relations.
+    void enlist(uint64_t id, const Kept& rule);
     Expected<std::vector<Note>> add_rule(ee::Rule rule, const std::string& file);
     Expected<void> remove_rule(ee::Rule rule, const std::string& file);
     void keep_journal();

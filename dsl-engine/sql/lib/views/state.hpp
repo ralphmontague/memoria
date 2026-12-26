@@ -20,6 +20,7 @@
 #include "../storage/storage.hpp"
 
 #include <memoria/circuit/circuit.hpp>
+#include <memoria/circuit/saved.hpp>
 #include <memoria/flow/arrangement.hpp>
 
 #include <cstdint>
@@ -33,16 +34,7 @@
 
 namespace memoria::sql::views {
 
-// Rows sorted, each once: the columns one after another, then the weights.
-struct SortedRows {
-    size_t rows{}, columns{};
-    std::vector<flow::Word> cells;
-
-    const flow::Word* weights() const noexcept { return cells.data() + rows * columns; }
-    Expected<flow::Batch> batch() const;
-    // Of rows as they come, `weights` a word each; those that cancel out leave.
-    static SortedRows of(size_t columns, std::span<const flow::Word> rows, std::span<const int64_t> weights);
-};
+using circuit::SortedRows;
 
 class StoredState {
 public:
@@ -83,23 +75,14 @@ public:
     // What the store has is not of this circuit: the next time all is written.
     void forget() noexcept;
     // Bytes of what the last commit left in the store.
-    uint64_t stored() const noexcept { return has_ ? has_->bytes : 0; }
+    uint64_t stored() const noexcept { return has_ ? has_->tables.bytes : 0; }
     uint64_t journal() const noexcept { return has_ ? has_->journal_bytes : 0; }
     // Nothing is kept any more.
     Expected<void> clear(Storage& st);
 
 private:
-    struct Run {
-        uint64_t number, rows, bytes;
-    };
-    struct Table {
-        circuit::Name name;
-        size_t columns{};
-        std::vector<Run> runs{};
-    };
     struct Has {                                 // what the store has
-        std::vector<Table> tables{};
-        uint64_t bytes{};                        // of runs
+        circuit::SavedTables tables{};
         uint64_t journal_end{}, journal_bytes{};
     };
 

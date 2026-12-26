@@ -246,7 +246,7 @@ lines; each tool says what it returns:
 What the machine says is in the user's terms: a note or a circle names the relations that the program has, not those that the machine
 makes of them, and a note that a later rule of the same text makes untrue is not told. A fact of an input is of no phase.
 
-SQL over the relations comes with SQL's part. A machine lives as long as its server, till it can be kept in a store (K8). A fact of an
+SQL over the relations comes with SQL's part. A machine lives as long as its server, or in a file, `--store` (K8, [datalog-state-design.md](datalog-state-design.md)). A fact of an
 input that comes as text is a rule without a body, with a number, and costs as much; states and events come as rows.
 
 ## 9. Laws

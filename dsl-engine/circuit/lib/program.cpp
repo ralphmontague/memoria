@@ -212,6 +212,25 @@ Expected<std::vector<Note>> Program::add(ee::Rule rule, const std::string& file)
         return make_error(error_code(change.error()), "{}:{}", file, change.error().message());
     }
     last_ = *change;
+    renumbered_ = circuit_.renumbered();
+    for (const auto& [from, to]: renumbered_) {
+        auto is = rules_.extract(from);
+        if (is.empty()) {
+            continue;                                   // the one that comes
+        }
+        relations_[is.mapped().head].filled_by.erase(from);
+        relations_[is.mapped().head].filled_by.insert(to);
+        for (const auto& [r, how]: is.mapped().reads) {
+            relations_[r].read_by.erase(from);
+            relations_[r].read_by.insert(to);
+        }
+        if (auto notes = products_.extract(from); !notes.empty()) {
+            notes.key() = to;
+            products_.insert(std::move(notes));
+        }
+        is.key() = to;
+        rules_.insert(std::move(is));
+    }
     std::vector<Note> out;
     if (change->times > 1) {
         Known& there = rules_.at(change->rule);

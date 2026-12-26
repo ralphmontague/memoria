@@ -48,6 +48,16 @@ struct StateTable {
 };
 
 // Rows of a table: the columns one after another, the weights after them; sorted, each once.
+// What waits for the next step though nothing was given: of recursions that were cut (docs/datalog-events-design.md, 6). The tables do not say it.
+struct StateWaiting {
+    enum Kind: uint8_t { tail, put_off, agenda };       // a cut recursion's relation; changes that wait for one; rows to look at, by level
+    Name relation;
+    Kind is;
+    int64_t level{};
+    size_t rows{}, columns{};
+    std::vector<flow::Word> cells{};                    // column by column, then the weights
+};
+
 using TakeRows = std::function<Expected<void>(uint64_t at, size_t rows, size_t columns, const flow::Word* cells, const flow::Word* weights)>;
 
 }

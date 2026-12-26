@@ -1,0 +1,37 @@
+// Each line may be a process of its own over a store: nothing is told otherwise.
+@1 said("ann", "hello", 1). said("bob", "a long good morning", 7).
+? line
+? owns
+? remind
+? loud("bob")
+? loud(_)
+@2 grow("oak", 1). grow("elm", 2).
+@3 grow("oak", 3).
+@4 grow("oak", 4). said("ann", "a, b \"c\"", 0).
+? tree
+? size
+? part
+? why size("oak", 5)
+? why not size("oak", 6)
+// Given and not yet of a step: texts that nobody has but what waits.
+said("eve", "never heard before", 9).
+grow("ash", 8).
+? line
+@5
+? line
+// A rule with texts and a record of its own, and one that goes.
+.phase act tell(cat("owner of ", s)) :- +owns([_, [s, _]]), s != "secret".
+.phase act tell("the pair") :- now(_), owns(["ann", ["hello", 1]]).
+@6 said("dan", "secret", 2). said("dan", "a pen", 2).
+- .phase act tell("the pair") :- now(_), owns(["ann", ["hello", 1]]).
+@7 said("dan", "a cup", 2).
+? owns
+// The timers come, the first of them late.
+@20
+? remind
+- line("ann", "ann said hello").
+? what if @21 said("ann", "bye", 0).
+? line
+@@22 said("ann", "bye", 0). grow("ash", 9).
+? why tell("ann said bye")
+? size

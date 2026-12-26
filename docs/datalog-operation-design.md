@@ -104,18 +104,16 @@ its step can share one too: the step's commit is after the event's, so no crash 
 ### After a crash
 
 What is written: the rules, the inputs, the state, events that wait, timers, the time, and what each phase saw last (`+s` in a body
-asks for it, and so do the `sys_*` relations). What was derived is computed again at the start. K8 is not needed for this; it makes the
-start faster.
+asks for it, and so do the `sys_*` relations).
 
-Two things are missing in `Machine`:
-- **Saving and restoring.** Its interface has neither.
-- **A step undone (K6c).** After an error of the circuit the machine is of no use, so one bad event would stop it for good:
+Two things were missing in `Machine`, and are there now:
+- **Saving and restoring** (K8, built 2026-12-26, [datalog-state-design.md](datalog-state-design.md)): what a commit writes is what was given and that a step was made, so it can be in the
+  transaction that takes the event off its queue. What was derived is not computed again at the start.
+- **A step undone (K6c, built).** After an error of the circuit the machine is of no use, so one bad event would stop it for good:
   after a restart it is the next entry again. The step has to be undone and the entry put into a queue of refused ones. The same is needed when the
   store's commit fails after the step was computed. So K6c should come before K6b.
 
-One case is not solved: **a crash while a recursion is cut** by its budget. The negations over it then ask what it was when it was last
-finished, and that is not among what is written. Either it is written too, or a recursion that was cut is finished
-at the restart, and the rules see another history than without the crash.
+**A crash while a recursion is cut** by its budget is solved with it: what the negations over it ask, and the rows that wait for the next levels, are in the image.
 
 ## 6. Batch and incremental evaluation
 

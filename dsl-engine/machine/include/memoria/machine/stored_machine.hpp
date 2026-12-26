@@ -1,0 +1,58 @@
+// Copyright 2026 Ralph Montague
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// A rule machine in a file (docs/datalog-state-design.md, 6): an OLTP store of its own, which any
+// program can have without a DBMS.
+
+#pragma once
+
+#include <memoria/circuit/machine_state.hpp>
+
+#include <cstdint>
+#include <memory>
+#include <string>
+
+namespace memoria::machine {
+
+class StoredMachine {
+public:
+    struct Settings {
+        uint64_t cache_mb{64};
+        circuit::MachineState::Settings state{};
+    };
+
+    // The machine of this file; a new one, and the file, if it is not there. A store with something else in it is refused, and so is a file that
+    // another process has open. The machine has no limits and no history: set them.
+    static Expected<std::unique_ptr<StoredMachine>> open(const std::string& path, const Settings& settings);
+    static Expected<std::unique_ptr<StoredMachine>> open(const std::string& path) { return open(path, Settings()); }
+    ~StoredMachine() noexcept;
+    StoredMachine(const StoredMachine&) = delete;
+    StoredMachine& operator=(const StoredMachine&) = delete;
+
+    circuit::Machine& machine() noexcept;
+    // Whether the file had no machine.
+    bool is_new() const noexcept;
+
+    // What was done to the machine since the last commit, in one transaction that is on the disk when this returns. After an error the file has the last commit, the
+    // machine is what it was, and the next commit has all of it. What is supposed is not kept until `keep`.
+    Expected<void> commit();
+    const circuit::MachineState::Stats& stats() const noexcept;
+
+private:
+    struct Impl;
+    explicit StoredMachine(std::unique_ptr<Impl> impl) noexcept;
+    std::unique_ptr<Impl> impl_;
+};
+
+}

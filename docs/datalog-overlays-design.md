@@ -109,7 +109,7 @@ that there was when it began.
 A step is a function of the state and of what was given, its time among this (L9), so what is made again is the same: rows, `sys` rows, actions.
 What is physical enters only as something given.
 
-A step that is older than the history is out of reach. A copy of the state shortens the way to it, and comes with the store (K8).
+A step that is older than the history is out of reach. A copy of the state would shorten the way to it. The store (K8, [datalog-state-design.md](datalog-state-design.md)) has one, the last: a history is not kept with a machine.
 
 ## 6. For a model
 

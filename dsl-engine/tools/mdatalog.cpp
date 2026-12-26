@@ -18,8 +18,8 @@
 //
 //   mdatalog program.dl [-F facts-dir] [-D output-dir | -D- | --expect dir] [--stats] [--fold rules]
 //   mdatalog program.dl [-F facts-dir] --circuit-check seed
-//   mdatalog program.dl --steps script | -
-//   mdatalog [program.dl] --mcp
+//   mdatalog [program.dl] --steps script | -  [--store file]
+//   mdatalog [program.dl] --mcp  [--store file]
 //
 // --steps: a program with events, a state, actions (docs/datalog-events-design.md), step by step. The
 // script's lines (`-`: from the standard input):
@@ -43,6 +43,10 @@
 // --mcp: a machine with the program, if there is one, for a model: a server of the Model Context Protocol on the standard input and output
 // (docs/datalog-why-design.md, 8). Its instructions and its tools say how to use it.
 //
+// --store: the machine is in this file (docs/datalog-state-design.md), made if it is not there, and goes on from where it was: rules, states, timers, what
+// waits. Each line of a script, each call of a model is on the disk before the next. The program is that of a new machine. What is supposed is not kept, nor are
+// limits and the history. A program for a machine that is there is not taken, which is said: its rules are changed by a script or a model.
+//
 // --circuit-check: the program on the circuit of rules (docs/datalog-circuit-design.md), its rules
 // and facts in steps, some taken back and given again, against the engine's relations. Prints
 // "equal", or what the circuit does not have yet.
@@ -55,6 +59,7 @@
 // output, when it is there. Errors go to stderr, exit code 1.
 
 #include <memoria/circuit/machine.hpp>
+#include <memoria/machine/stored_machine.hpp>
 #include <memoria/circuit/program.hpp>
 #include <memoria/sql/datalog_engine.hpp>
 #include <memoria/sql/datalog.hpp>
@@ -428,9 +433,28 @@ int circuit_check(const std::string& text, const std::string& file, const std::s
     return bad ? 1 : 0;
 }
 
-int run_steps(const std::string& text, const std::string& file, std::istream& script, const std::string& script_name)
+// `store`: nothing, or the machine's file.
+int run_steps(const std::string& text, const std::string& file, std::istream& script, const std::string& script_name, const std::string& store)
 {
-    circuit::Machine m;
+    std::unique_ptr<machine::StoredMachine> stored;
+    std::optional<circuit::Machine> own;
+    if (store.empty()) {
+        own.emplace();
+    }
+    else {
+        auto s = machine::StoredMachine::open(store);
+        if (!s) {
+            std::cerr << "mdatalog: " << s.error().message() << "\n";
+            return 1;
+        }
+        stored = std::move(*s);
+    }
+    circuit::Machine& m = stored ? stored->machine() : *own;
+    const auto kept = [&] {
+        const auto st = stored ? stored->commit() : Expected<void>{};
+        if (!st) std::cerr << "mdatalog: what was done is not in " << store << ": " << st.error().message() << "\n";
+        return bool(st);
+    };
     Teller teller(m);
     m.set_limits({.levels = 100'000, .work = 1'000'000'000});
     bool failed = false;
@@ -606,9 +630,10 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
         }
         return std::pair{time, size_t(end.ptr - l.data())};
     };
-    change(text, std::filesystem::path(file).filename(), 1);
+    if (!stored || stored->is_new()) change(text, std::filesystem::path(file).filename(), 1);
+    else if (!file.empty()) std::cerr << "mdatalog: " << store << " has its machine, and " << file << " is not taken\n";
     if (failed) return 1;
-    for (std::string line; std::getline(script, line);) {
+    for (std::string line; kept() && std::getline(script, line);) {
         number++;
         const size_t from = line.find_first_not_of(" \t\r");
         if (from == std::string::npos || line.compare(from, 2, "//") == 0) continue;
@@ -697,14 +722,16 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
             change(rest(0), script_name, 1);
         }
     }
-    return 0;
+    return script.eof() ? 0 : 1;
 }
 
 }
 
 int main(int argc, char** argv)
 {
-    std::string file, facts = ".", out = ".", expect, steps;
+    constexpr auto usage = "usage: mdatalog program.dl [-F facts-dir] [-D output-dir | -D-] [--stats] [--expect dir] [--dbsp-check seed] [--fold rules]\n"
+                           "       mdatalog [program.dl] --steps script | --mcp  [--store file]\n";
+    std::string file, facts = ".", out = ".", expect, steps, store;
     bool stats = false, mcp = false;
     int64_t dbsp_seed = -1, circuit_seed = -1;
     for (int i = 1; i < argc; i++) {
@@ -716,32 +743,39 @@ int main(int argc, char** argv)
         else if (a == "--stats") stats = true;
         else if (a == "--mcp") mcp = true;
         else if (a == "--steps" && i + 1 < argc) steps = argv[++i];
+        else if (a == "--store" && i + 1 < argc) store = argv[++i];
         else if (a == "--expect" && i + 1 < argc) expect = argv[++i];
         else if (a == "--fold" && i + 1 < argc) options.fold_from = std::stoull(argv[++i]);
         else if (a == "--dbsp-check" && i + 1 < argc) dbsp_seed = std::stoll(argv[++i]);
         else if (a == "--circuit-check" && i + 1 < argc) circuit_seed = std::stoll(argv[++i]);
         else if (!a.empty() && a[0] != '-') file = a;
         else {
-            std::cerr << "usage: mdatalog program.dl [-F facts-dir] [-D output-dir | -D-] [--stats] [--expect dir] [--dbsp-check seed] [--fold rules] [--steps script | --mcp]\n";
+            std::cerr << usage;
             return 2;
         }
     }
-    if (mcp && file.empty()) return run_mcp("", "");
-    if (file.empty()) {
-        std::cerr << "usage: mdatalog program.dl [-F facts-dir] [-D output-dir | -D-] [--stats] [--expect dir] [--dbsp-check seed] [--fold rules] [--steps script | --mcp]\n";
+    if (!store.empty() && !mcp && steps.empty()) {
+        std::cerr << "mdatalog: --store is for a machine: --steps or --mcp\n";
         return 2;
     }
-    std::ifstream in(file);
-    if (!in) {
-        std::cerr << "mdatalog: cannot read " << file << "\n";
-        return 1;
+    if (mcp && file.empty()) return run_mcp("", "", store);
+    if (file.empty() && (steps.empty() || store.empty())) {
+        std::cerr << usage;
+        return 2;
     }
     std::stringstream ss;
-    ss << in.rdbuf();
+    if (!file.empty()) {
+        std::ifstream in(file);
+        if (!in) {
+            std::cerr << "mdatalog: cannot read " << file << "\n";
+            return 1;
+        }
+        ss << in.rdbuf();
+    }
     const std::string text = ss.str();
-    if (mcp) return run_mcp(text, std::filesystem::path(file).filename());
+    if (mcp) return run_mcp(text, std::filesystem::path(file).filename(), store);
     if (steps == "-") {
-        return run_steps(text, file, std::cin, "-");
+        return run_steps(text, file, std::cin, "-", store);
     }
     if (!steps.empty()) {
         std::ifstream script(steps);
@@ -749,7 +783,7 @@ int main(int argc, char** argv)
             std::cerr << "mdatalog: cannot read " << steps << "\n";
             return 1;
         }
-        return run_steps(text, file, script, std::filesystem::path(steps).filename());
+        return run_steps(text, file, script, std::filesystem::path(steps).filename(), store);
     }
     if (circuit_seed >= 0) {
         return circuit_check(text, file, facts, uint64_t(circuit_seed));

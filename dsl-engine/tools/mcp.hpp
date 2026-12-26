@@ -21,7 +21,8 @@
 
 namespace memoria::mdatalog {
 
-// `program`: added first, if it is not empty; `file` names it in the places of rules. Returns the process' exit code.
-int run_mcp(const std::string& program, const std::string& file);
+// `program`: added first, if it is not empty; `file` names it in the places of rules. `store`: the machine's file, or nothing; one that has a machine takes no
+// program. Returns the process' exit code.
+int run_mcp(const std::string& program, const std::string& file, const std::string& store);
 
 }

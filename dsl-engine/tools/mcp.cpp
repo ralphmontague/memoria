@@ -15,12 +15,16 @@
 #include "mcp.hpp"
 #include "tell.hpp"
 
+#include <memoria/machine/stored_machine.hpp>
 #include <memoria/mcp/server.hpp>
 #include <memoria/sql/datalog.hpp>
 
 #include <algorithm>
 #include <array>
+#include <charconv>
+#include <format>
 #include <iostream>
+#include <memory>
 #include <optional>
 #include <set>
 #include <vector>
@@ -254,18 +258,41 @@ const char* word_for(const ee::RelDecl& r)
 
 class MachineService: public mcp::Service {
 public:
-    MachineService()
+    // `stored`: where the machine is kept, or nothing.
+    explicit MachineService(std::unique_ptr<machine::StoredMachine> stored): stored_(std::move(stored)), m_(stored_ ? stored_->machine() : own_)
     {
         m_.set_limits(limits_);
         m_.set_history(history_, HISTORY_BYTES);
+        if (stored_) {
+            told_ = std::string(instructions) + "\nThis machine is kept in a file: all that a call changed is there before the call is answered, but for what is supposed, until keep. "
+                                                "The history and the limits are of this session.";
+            if (!stored_->is_new()) {
+                told_ += std::format(" It is there from before, with {} rules{}: program shows it.", m_.rules(),
+                                     m_.time() ? std::format(", its last step at {}", *m_.time()) : "");
+            }
+            about_.instructions = told_;
+            // Texts that the machine had before keep their names to themselves.
+            for (const uint64_t n: m_.numbers()) {
+                const auto r = m_.rule(n);
+                if (r && r->place.starts_with("add")) {
+                    size_t number = 0;
+                    const auto [end, ec] = std::from_chars(r->place.data() + 3, r->place.data() + r->place.size(), number);
+                    if (ec == std::errc() && *end == ':') sources_ = std::max(sources_, number);
+                }
+            }
+        }
     }
 
-    const mcp::About& about() const noexcept override { return about_mdatalog; }
+    const mcp::About& about() const noexcept override { return about_; }
     std::span<const mcp::Tool> tools() const noexcept override { return tool_list; }
 
     Answer call(std::string_view tool, const Object& args) override
     {
         auto a = run(tool, args);
+        if (const auto st = kept(); !st) {
+            return wrong("What was done is there, but not in the machine's file; the next call tries again: " + std::string(st.error().message()) +
+                         (a ? "\nThe answer: " + *a : ""));
+        }
         if (a && m_.suppositions() && a->starts_with("{\"")) a->insert(1, "\"supposed\":" + std::to_string(m_.suppositions()) + ",");
         return a;
     }
@@ -293,6 +320,9 @@ public:
         if (tool == "limits") return limits(args);
         return wrong(std::string(tool) + ": not implemented");
     }
+
+    // All that was done, in the file, if there is one.
+    Expected<void> kept() { return stored_ ? stored_->commit() : Expected<void>{}; }
 
     struct Added {
         std::vector<uint64_t> rules;
@@ -330,7 +360,11 @@ public:
     }
 
 private:
-    circuit::Machine m_;
+    std::unique_ptr<machine::StoredMachine> stored_;
+    circuit::Machine own_;
+    circuit::Machine& m_;
+    std::string told_;
+    mcp::About about_{about_mdatalog};
     Teller teller_{m_};
     circuit::Limits limits_{.levels = 100'000, .work = 100'000'000};
     static constexpr size_t HISTORY_BYTES = 256 << 20;
@@ -669,8 +703,8 @@ private:
             for (auto it = rules.upper_bound(from); it != rules.end() && !tell(*it); ++it) {}
         }
         else {
-            for (uint64_t n = from + 1; n <= m_.newest(); n++) {
-                if (m_.rule(n) && tell(n)) break;
+            for (const uint64_t n: m_.numbers(from)) {
+                if (tell(n)) break;
             }
         }
         w.end_array().key("more").value(more).end_object();
@@ -859,13 +893,30 @@ private:
 
 }
 
-int run_mcp(const std::string& program, const std::string& file)
+int run_mcp(const std::string& program, const std::string& file, const std::string& store)
 {
-    MachineService service;
-    if (!program.empty()) {
+    std::unique_ptr<machine::StoredMachine> stored;
+    if (!store.empty()) {
+        auto s = machine::StoredMachine::open(store);
+        if (!s) {
+            std::cerr << "mdatalog: " << s.error().message() << "\n";
+            return 1;
+        }
+        stored = std::move(*s);
+    }
+    const bool is_new = !stored || stored->is_new();
+    MachineService service(std::move(stored));
+    if (!program.empty() && is_new) {
         const auto added = service.put(program, file);
         for (const auto& r: added.refused) std::cerr << "refused: " << r << "\n";
         if (!added.refused.empty()) return 1;
+        if (const auto st = service.kept(); !st) {
+            std::cerr << "mdatalog: " << st.error().message() << "\n";
+            return 1;
+        }
+    }
+    else if (!program.empty()) {
+        std::cerr << "mdatalog: " << store << " has its machine, and " << file << " is not taken\n";
     }
     mcp::Server::install_last_gasp_handlers("mdatalog");
     mcp::Server server(service);

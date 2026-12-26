@@ -170,6 +170,7 @@ public:
     // of an earlier stage than what its body reads. After `run(s)` the relations of the stages up to `s` are
     // as the step leaves them, unless they are given more, and `changes` and `rows` say so. step() is all three.
     void set_stage(size_t relation, size_t stage);
+    size_t stage(size_t relation) const noexcept;
     Expected<void> begin();
     Expected<void> run(size_t stage);
     Expected<void> end();
@@ -182,6 +183,7 @@ public:
     // From the first on (docs/datalog-events-design.md, 6), each negation keeps a copy of what it asks: the rules
     // that are there get theirs with the next step.
     Expected<void> set_budget(size_t relation, std::optional<size_t> levels);
+    std::optional<size_t> budget(size_t relation) const noexcept;
     // Of the recursions that were cut: a relation of theirs, the least level that has rows waiting, how
     // many wait in all, one that several ways lead to more than once.
     void tails(const std::function<void(size_t relation, uint64_t level, uint64_t rows)>& fn) const;
@@ -217,16 +219,36 @@ public:
     // what is made of it.
     void set_key(size_t relation, std::string key);
     Numbers numbers() const;
+    // Of edges only those in these pieces of so many numbers.
+    Numbers numbers(size_t piece, std::span<const uint64_t> pieces) const;
+    // From now on: the numbers of the edges that came or went since the last call of `touched_edges`, some more than once.
+    void watch_edges();
+    std::vector<uint64_t> touched_edges();
     // The tables that do not follow from the rules and the others: symbols and records are apart.
     std::vector<StateTable> state() const;
     // What the steps of the history added to them, in its order.
     Expected<void> added(const TakeRows& fn) const;
     // For a circuit without rules: those that come get the numbers that their names have here.
     Expected<void> expect(Numbers numbers);
+    // Rules that got other numbers since the last call, from and to, in that order: one that comes may give another its other form, and that has
+    // a name with a number of its own. Only where numbers are expected.
+    std::vector<std::pair<uint64_t, uint64_t>> renumbered();
     // Whether there are the patterns and the edges that were expected, and no others.
     bool as_expected() const;
-    // In place of the rows that there are: these tables', with what `more` adds. After an error the circuit is of no use.
-    Expected<void> restore(std::vector<std::pair<uint64_t, flow::Arrangement>> tables, const std::function<Expected<void>(const TakeRows&)>& more);
+    // They are others: from here on names mean nothing.
+    void expect_no_more();
+    // For a circuit whose rules have come and which has made no step: the first one does not take these edges. They wait for the one after `restore`,
+    // as they waited when the state was taken.
+    Expected<void> hold_edges(std::span<const uint64_t> numbers);
+    // In place of the rows that there are: these tables', with what `more` adds, and `waiting`. After an error the circuit is of no use.
+    Expected<void> restore(std::vector<std::pair<uint64_t, flow::Arrangement>> tables, const std::function<Expected<void>(const TakeRows&)>& more,
+                           std::vector<StateWaiting> waiting = {});
+    // Whether something was given, or a rule changed, since the last step, and was not taken back: the tables are then not the rules'.
+    // `came`: gets the edges that came, by number, and they do not count.
+    Expected<bool> something_waits(std::vector<uint64_t>* came = nullptr);
+    std::vector<StateWaiting> waiting() const;
+    // The name of the table with a relation's facts from outside, whoever makes the circuit: with them alone all can be derived again.
+    Name facts_name(size_t relation) const;
 
     const StepStats& stats() const noexcept;
     TableSizes sizes() const;

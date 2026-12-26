@@ -1006,7 +1006,7 @@ struct Circuit::Impl {
         return {};
     }
 
-    Numbers numbers() const
+    Numbers numbers(size_t piece = 0, std::optional<std::span<const uint64_t>> pieces = {}) const
     {
         Naming names(*this);
         Numbers n;
@@ -1015,8 +1015,19 @@ struct Circuit::Impl {
                 n.patterns.emplace_back(names.pattern(p), p);
             }
         }
-        for (const auto& [number, way]: way_to) {
-            n.edges.emplace_back(names.edge(number), number);
+        if (pieces) {
+            for (const uint64_t p: *pieces) {
+                for (uint64_t number = p * piece; number < (p + 1) * piece && number <= last_b; number++) {
+                    if (way_to.contains(number)) {
+                        n.edges.emplace_back(names.edge(number), number);
+                    }
+                }
+            }
+        }
+        else {
+            for (const auto& [number, way]: way_to) {
+                n.edges.emplace_back(names.edge(number), number);
+            }
         }
         std::ranges::sort(n.edges, {}, &std::pair<Name, uint64_t>::second);
         n.patterns_end = patterns.size();
@@ -1024,6 +1035,8 @@ struct Circuit::Impl {
         n.widths = tokens_.size();
         return n;
     }
+    std::optional<std::vector<uint64_t>> touched_edges;     // if somebody asked for them
+    std::vector<std::pair<uint64_t, uint64_t>> renumbered;
 
     bool as_expected() const
     {
@@ -1102,9 +1115,86 @@ struct Circuit::Impl {
         return {};
     }
 
-    Expected<void> restore(std::vector<std::pair<uint64_t, Arrangement>> tables, const std::function<Expected<void>(const TakeRows&)>& more)
+    // What take_back leaves is changes that come to nothing: they are not of it.
+    std::vector<StateWaiting> waiting() const
     {
-        if (!ok || logging || !queue.empty() || !new_edges.empty() || !layers.empty()) {
+        Naming names(*this);
+        std::vector<StateWaiting> out;
+        const auto rows = [&](StateWaiting::Kind is, size_t r, int64_t level, const Rows& of) {
+            for (const auto& f: of.frames()) {
+                const BatchView v = f.view();
+                if (v.rows() == 0) {
+                    continue;
+                }
+                auto& w = out.emplace_back(names.relation(r), is, level, v.rows(), v.columns());
+                w.cells.reserve(v.rows() * (v.columns() + 1));
+                for (size_t c = 0; c < v.columns(); c++) {
+                    w.cells.insert(w.cells.end(), v.column(c), v.column(c) + v.rows());
+                }
+                for (size_t i = 0; i < v.rows(); i++) {
+                    w.cells.push_back(std::bit_cast<Word>(v.weights()[i]));
+                }
+            }
+        };
+        for (const size_t l: tails) {
+            out.push_back({names.relation(l), StateWaiting::tail});
+            for (const auto& [level, waits]: rels[l].agenda) {
+                rows(StateWaiting::agenda, l, flow::int_of_word(level), waits);
+            }
+        }
+        for (const size_t r: put_off) {
+            out.push_back({names.relation(r), StateWaiting::put_off});
+            rows(StateWaiting::put_off, r, 0, rels[r].change);
+        }
+        return out;
+    }
+
+    Expected<void> wait_again(const std::vector<StateWaiting>& waiting)
+    {
+        if (waiting.empty()) {
+            return {};
+        }
+        Naming names(*this);
+        std::map<std::pair<uint64_t, uint64_t>, size_t> named;
+        for (size_t r = 0; r < rels.size(); r++) {
+            const Name n = names.relation(r);
+            named.emplace(std::pair(n.hi, n.lo), r);
+        }
+        std::set<size_t> later;
+        for (const auto& w: waiting) {
+            const auto it = named.find({w.relation.hi, w.relation.lo});
+            if (it == named.end()) {
+                return make_error(ErrorCode::INVALID_ARGUMENT, "changes wait for a relation that there is not");
+            }
+            const size_t r = it->second;
+            if (w.is == StateWaiting::put_off) {
+                later.insert(r);
+            }
+            else if (!rels[r].plain) {
+                return make_error(ErrorCode::INVALID_ARGUMENT, "a recursion was cut at a relation that is in none");
+            }
+            else {
+                tails.insert(r);
+            }
+            if (w.rows == 0) {
+                continue;
+            }
+            Rows& to = w.is == StateWaiting::put_off ? rels[r].change
+                                                     : rels[r].agenda.try_emplace(flow::word_of_int(w.level), pool, w.columns).first->second;
+            if (to.columns() != w.columns || w.cells.size() != w.rows * (w.columns + 1)) {
+                return make_error(ErrorCode::INVALID_ARGUMENT, "changes of {} columns wait for a relation of {}", w.columns, to.columns());
+            }
+            LOGOS_TRY_VOID(unpack(to, w.rows, w.columns, w.cells.data(), w.cells.data() + w.rows * w.columns, 1));
+        }
+        mark();
+        put_off = std::move(later);
+        return {};
+    }
+
+    Expected<void> restore(std::vector<std::pair<uint64_t, Arrangement>> tables, const std::function<Expected<void>(const TakeRows&)>& more,
+                           const std::vector<StateWaiting>& waiting)
+    {
+        if (!ok || logging || !queue.empty() || !new_edges.empty() || !layers.empty() || !tails.empty() || !put_off.empty()) {
             return make_error(ErrorCode::CONFLICT, "a state is put back between steps, into a circuit with nothing that waits");
         }
         ok = false;
@@ -1166,6 +1256,8 @@ struct Circuit::Impl {
                 LOGOS_TRY_VOID(fill(r, r.orders[i]));
             }
         }
+        LOGOS_TRY_VOID(wait_again(waiting));
+        let_go();
         expected.reset();
         left_ = symbols.size() + world.records.size();
         sweep_at = 0;
@@ -2052,6 +2144,7 @@ struct Circuit::Impl {
             if (in.rule != m.number) {              // the number that its name is expected to have
                 rels[m.head].rules.erase(m.number);
                 rels[m.head].rules.insert(in.rule);
+                renumbered.emplace_back(m.number, in.rule);
             }
         }
         ranks.forget_circle();
@@ -2307,8 +2400,8 @@ struct Circuit::Impl {
         }
     }
 
-    // Given or changed since the last step, and not taken back since.
-    Expected<bool> something_waits()
+    // Given or changed since the last step, and not taken back since. `came`: edges that did, which are then not counted.
+    Expected<bool> something_waits(std::vector<uint64_t>* came = nullptr)
     {
         const auto some = [&](const Rows& rows) -> Expected<bool> {
             if (rows.empty()) {
@@ -2325,12 +2418,77 @@ struct Circuit::Impl {
             }
         }
         for (const size_t p: new_edges) {
-            LOGOS_TRY(const bool is, some(patterns[p]->new_edges));
-            if (is) {
-                return true;
+            if (!came) {
+                LOGOS_TRY(const bool is, some(patterns[p]->new_edges));
+                if (is) {
+                    return true;
+                }
+                continue;
+            }
+            LOGOS_TRY(auto c, copy_of(patterns[p]->new_edges));
+            LOGOS_TRY(const auto edges, run.sort(std::move(c)));
+            for (const auto& f: edges.frames()) {
+                const BatchView v = f.view();
+                for (size_t i = 0; i < v.rows(); i++) {
+                    if (v.weights()[i] < 0) {
+                        return true;
+                    }
+                    came->push_back(v.column(v.columns() - 1)[i]);
+                }
             }
         }
         return false;
+    }
+
+    // Edges that the first step is not to take, for they came after the rows that are to be put back.
+    struct Held {
+        size_t pattern;
+        Rows edges, kids;
+    };
+    std::vector<Held> held;
+
+    Expected<void> hold(std::span<const uint64_t> numbers)
+    {
+        const std::unordered_set<uint64_t> those(numbers.begin(), numbers.end());
+        for (const size_t id: those.empty() ? std::vector<size_t>() : new_edges) {
+            Pat& p = *patterns[id];
+            Held h{id, Rows(pool, p.new_edges.columns()), Rows(pool, 1)};
+            const Rows edges = std::exchange(p.new_edges, Rows(pool, p.new_edges.columns())), kids = std::exchange(p.new_kids, Rows(pool, 1));
+            std::unordered_set<uint64_t> stay;          // that have an edge which is taken
+            for (const auto& f: edges.frames()) {
+                const BatchView v = f.view();
+                for (size_t i = 0; i < v.rows(); i++) {
+                    const bool it = those.contains(v.column(v.columns() - 1)[i]);
+                    LOGOS_TRY_VOID((it ? h.edges : p.new_edges).append(v, i, i + 1));
+                    if (!it) {
+                        stay.insert(v.column(0)[i]);
+                    }
+                }
+            }
+            for (const auto& f: kids.frames()) {
+                const BatchView v = f.view();
+                for (size_t i = 0; i < v.rows(); i++) {
+                    LOGOS_TRY_VOID((stay.contains(v.column(0)[i]) ? p.new_kids : h.kids).append(v, i, i + 1));
+                }
+            }
+            held.push_back(std::move(h));
+        }
+        std::erase_if(new_edges, [&](size_t id) { return patterns[id]->new_edges.empty(); });
+        return {};
+    }
+    void let_go()
+    {
+        for (Held& h: held) {
+            if (!h.edges.empty()) {
+                Pat& p = *patterns[h.pattern];
+                if (p.new_edges.empty()) {
+                    new_edges.push_back(h.pattern);
+                }
+                p.new_edges.take(std::move(h.edges));
+                p.new_kids.take(std::move(h.kids));
+            }
+        }
+        held.clear();
     }
 
     Expected<Explanation> why(size_t relation, std::span<const Word> row, const WhyLimits& limits)
@@ -2685,6 +2843,9 @@ struct Circuit::Impl {
                                : last && number ? number : last && fresh ? std::nullopt : had(went.edges, key);
                 it = edges.emplace(key, Edge{old ? *old : ++last_b, 0}).first;
                 way_to[it->second.to] = Way{id, &it->first};
+                if (touched_edges) {
+                    touched_edges->push_back(it->second.to);
+                }
             }
             const uint64_t to = it->second.to;
             const bool was = it->second.rules > 0;
@@ -2712,6 +2873,9 @@ struct Circuit::Impl {
                 if (!is) {
                     if (const auto way = way_to.find(to); way != way_to.end() && way->second.key == &it->first) {
                         way_to.erase(way);
+                        if (touched_edges) {
+                            touched_edges->push_back(to);
+                        }
                     }
                     if (keeps()) {
                         went.edges[it->first].push_back(to);
@@ -4328,6 +4492,8 @@ void Circuit::never(uint64_t rule) { impl_->never(rule); }
 void Circuit::revive(bool on) noexcept { impl_->reviving = on; }
 const std::optional<Diagnosis>& Circuit::diagnosis() const noexcept { return impl_->diagnosis; }
 void Circuit::set_stage(size_t relation, size_t stage) { impl_->set_stage(impl_->outside[relation], stage); }
+size_t Circuit::stage(size_t relation) const noexcept { return impl_->rels[impl_->outside[relation]].stage; }
+std::optional<size_t> Circuit::budget(size_t relation) const noexcept { return impl_->rels[impl_->outside[relation]].budget; }
 Expected<void> Circuit::set_budget(size_t relation, std::optional<size_t> levels)
 {
     if (levels && !impl_->budgets) {
@@ -4437,13 +4603,35 @@ void Circuit::set_key(size_t relation, std::string key)
     }
 }
 Numbers Circuit::numbers() const { return impl_->numbers(); }
+Numbers Circuit::numbers(size_t piece, std::span<const uint64_t> pieces) const { return impl_->numbers(piece, pieces); }
+void Circuit::watch_edges() { impl_->touched_edges.emplace(); }
+std::vector<uint64_t> Circuit::touched_edges()
+{
+    return impl_->touched_edges ? std::exchange(*impl_->touched_edges, {}) : std::vector<uint64_t>{};
+}
+Expected<bool> Circuit::something_waits(std::vector<uint64_t>* came) { return impl_->something_waits(came); }
+std::vector<StateWaiting> Circuit::waiting() const { return impl_->waiting(); }
+Name Circuit::facts_name(size_t relation) const
+{
+    const size_t r = impl_->outside[relation];
+    Impl::Naming names(*impl_);
+    return Impl::hash((impl_->rels[r].rules.empty() ? "counts " : "given ") + names.relation(r).to_string());
+}
 std::vector<StateTable> Circuit::state() const { return impl_->state(); }
 Expected<void> Circuit::added(const TakeRows& fn) const { return impl_->added(fn); }
 Expected<void> Circuit::expect(Numbers numbers) { return impl_->expect(std::move(numbers)); }
 bool Circuit::as_expected() const { return impl_->as_expected(); }
-Expected<void> Circuit::restore(std::vector<std::pair<uint64_t, flow::Arrangement>> tables, const std::function<Expected<void>(const TakeRows&)>& more)
+void Circuit::expect_no_more()
 {
-    return impl_->restore(std::move(tables), more);
+    impl_->expected.reset();
+    impl_->let_go();
+}
+std::vector<std::pair<uint64_t, uint64_t>> Circuit::renumbered() { return std::exchange(impl_->renumbered, {}); }
+Expected<void> Circuit::hold_edges(std::span<const uint64_t> numbers) { return impl_->hold(numbers); }
+Expected<void> Circuit::restore(std::vector<std::pair<uint64_t, flow::Arrangement>> tables, const std::function<Expected<void>(const TakeRows&)>& more,
+                                std::vector<StateWaiting> waiting)
+{
+    return impl_->restore(std::move(tables), more, waiting);
 }
 
 size_t Circuit::add_relation(Relation relation)

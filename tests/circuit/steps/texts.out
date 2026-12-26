@@ -1,0 +1,110 @@
+@1
+  tell("ann said hello")
+  tell("bob is loud")
+  tell("bob said a long good morning")
+line
+  line("ann", "ann said hello")
+  line("bob", "bob said a long good morning")
+owns
+  owns(["ann", ["hello", 1]])
+  owns(["bob", ["a long good morning", 7]])
+remind
+  remind(8, ["bob", ["late a long good morning", 7]])
+loud("bob")
+  loud("bob")
+loud(_)
+  loud("bob")
+@2
+@3
+  tell("oak grew")
+@4
+  tell("ann is loud")
+  tell("ann said a, b \"c\"")
+  tell("oak grew")
+tree
+  tree("elm", $Leaf(2))
+  tree("oak", $Fork($Fork($Leaf(1), $Leaf(3)), $Leaf(4)))
+size
+  size("elm", 1)
+  size("oak", 5)
+part
+  part("elm", $Leaf(2))
+  part("oak", $Fork($Fork($Leaf(1), $Leaf(3)), $Leaf(4)))
+  part("oak", $Fork($Leaf(1), $Leaf(3)))
+  part("oak", $Leaf(1))
+  part("oak", $Leaf(3))
+  part("oak", $Leaf(4))
+why
+  size("oak", 5)  by texts.dl:29:1
+    tree("oak", $Fork($Fork($Leaf(1), $Leaf(3)), $Leaf(4)))  given
+    count = 5 for "oak", of more than these:
+      of a match
+        part("oak", $Leaf(1))  by texts.dl:27:1
+          part("oak", $Fork($Leaf(1), $Leaf(3)))  by texts.dl:27:1
+            part("oak", $Fork($Fork($Leaf(1), $Leaf(3)), $Leaf(4)))  by texts.dl:26:1
+              tree("oak", $Fork($Fork($Leaf(1), $Leaf(3)), $Leaf(4)))  given
+      of a match
+        part("oak", $Leaf(3))  by texts.dl:28:1
+          part("oak", $Fork($Leaf(1), $Leaf(3)))  as above
+      of a match
+        part("oak", $Fork($Leaf(1), $Leaf(3)))  as above
+why not
+  no size("oak", 6)
+    by texts.dl:29:1  lacks one condition:
+      tree("oak", $Fork($Fork($Leaf(1), $Leaf(3)), $Leaf(4)))
+      MISSING  that count = 6 for "oak"
+        there is count = 5 for "oak"
+line
+  line("ann", "ann said a, b \"c\"")
+  line("bob", "bob said a long good morning")
+@5
+  tell("eve is loud")
+  tell("eve said never heard before")
+line
+  line("ann", "ann said a, b \"c\"")
+  line("bob", "bob said a long good morning")
+  line("eve", "eve said never heard before")
+@6
+  tell("dan is loud")
+  tell("dan said a pen")
+  tell("dan said secret")
+  tell("owner of a pen")
+  tell("the pair")
+@6 +1
+  tell("the pair")
+@7
+  tell("dan said a cup")
+  tell("owner of a cup")
+owns
+  owns(["ann", ["hello", 1]])
+  owns(["bob", ["a long good morning", 7]])
+  owns(["dan", ["a cup", 2]])
+  owns(["dan", ["a pen", 2]])
+  owns(["dan", ["secret", 2]])
+  owns(["eve", ["never heard before", 9]])
+@20
+  tell("still late a long good morning")
+  tell("still late never heard before")
+remind
+what if
+@21
+  tell("ann said bye")
+differs
+  - line("ann", "ann said a, b \"c\"")
+  + line("ann", "ann said bye")
+line
+  line("ann", "ann said a, b \"c\"")
+  line("bob", "bob said a long good morning")
+  line("dan", "dan said a cup")
+  line("eve", "eve said never heard before")
+@22
+  tell("ann said bye")
+  tell("ash grew")
+why
+  tell("ann said bye")  by texts.dl:33:1
+    +line("ann", "ann said bye")  by texts.dl:17:1
+      said("ann", "bye", 0)  given
+size
+  size("ash", 3)
+  size("elm", 1)
+  size("oak", 5)

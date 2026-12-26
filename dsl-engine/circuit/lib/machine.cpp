@@ -18,6 +18,7 @@
 #include <memoria/ee/pack.hpp>
 #include <memoria/ee/values.hpp>
 
+#include "machine_log.hpp"
 #include "product.hpp"
 
 #include <algorithm>
@@ -123,6 +124,8 @@ Machine::Machine(const Options& options): program_(options)
     }
 }
 
+Machine::~Machine() noexcept = default;
+
 std::string Machine::in_phase(const char* word, size_t phase) const
 {
     return phases_[phase].empty() ? std::string() : std::format(" {} {}", word, phases_[phase]);
@@ -169,7 +172,24 @@ Expected<void> Machine::declare(const ee::Program& more)
         r.output = r.output || r.is == RelKind::action;
         r.is = RelKind::plain;
     }
+    for (const auto& b: more.budgets) {
+        const auto fresh = std::ranges::find(rels, b.rel, &ee::RelDecl::name);
+        const int there = user_.find_rel(b.rel);
+        const ee::RelDecl* const r = fresh != rels.end() ? &*fresh : there >= 0 ? &user_.rels[size_t(there)] : nullptr;
+        if (r && r->demand) {
+            return make_error(ErrorCode::INVALID_ARGUMENT, "{}:{}:{}: '{}' is on demand: what is asked of it is asked whole, without a budget", more.file,
+                              b.loc.line, b.loc.column, b.rel);
+        }
+        const bool own_one = r && (r->name == "now" || r->name.starts_with("sys_"));
+        if (!r || r->is != RelKind::plain || own_one) {
+            return make_error(ErrorCode::INVALID_ARGUMENT, "{}:{}:{}: a budget is for a relation that rules derive, and '{}' is {}", more.file,
+                              b.loc.line, b.loc.column, b.rel, !r ? "not declared" : own_one ? "the machine's own" : word_for(r->is));
+        }
+    }
     LOGOS_TRY_VOID(program_.declare(inner));
+    for (const auto& r: inner.rels) {
+        program_.circuit().set_key(size_t(program_.declared().find_rel(r.name)), r.name);
+    }
     user_.records.insert(more.records.begin(), more.records.end());
     user_.adts.insert(more.adts.begin(), more.adts.end());
     for (const auto& r: rels) {
@@ -195,17 +215,7 @@ Expected<void> Machine::declare(const ee::Program& more)
         }
     }
     for (const auto& b: more.budgets) {
-        const int r = user_.find_rel(b.rel);
-        if (r >= 0 && on_demand(size_t(r))) {
-            return make_error(ErrorCode::INVALID_ARGUMENT, "{}:{}:{}: '{}' is on demand: what is asked of it is asked whole, without a budget", more.file,
-                              b.loc.line, b.loc.column, b.rel);
-        }
-        if (r < 0 || kind(size_t(r)) != RelKind::plain || known_[size_t(r)].sys != Sys::none) {
-            return make_error(ErrorCode::INVALID_ARGUMENT, "{}:{}:{}: a budget is for a relation that rules derive, and '{}' is {}", more.file,
-                              b.loc.line, b.loc.column, b.rel, r < 0 ? "not declared" : kind(size_t(r)) == RelKind::plain ? "the machine's own"
-                                                                                                                       : word_for(kind(size_t(r))));
-        }
-        LOGOS_TRY_VOID(program_.circuit().set_budget(known_[size_t(r)].base, b.levels));
+        LOGOS_TRY_VOID(program_.circuit().set_budget(known_[size_t(user_.find_rel(b.rel))].base, b.levels));
     }
     for (const auto& p: more.phases) {
         if (std::ranges::find(phases_, p) != phases_.end()) {
@@ -217,6 +227,9 @@ Expected<void> Machine::declare(const ee::Program& more)
         else {
             phases_.push_back(p);
         }
+    }
+    if (tells()) {
+        log_->declared(more);
     }
     return {};
 }
@@ -235,6 +248,7 @@ Expected<size_t> Machine::hidden(const std::string& name, const std::vector<ee::
     p.rels.push_back(std::move(d));
     LOGOS_TRY_VOID(program_.declare(p));
     const auto id = size_t(program_.declared().find_rel(name));
+    program_.circuit().set_key(id, name);
     program_.circuit().set_stage(id, stage);
     return id;
 }
@@ -578,6 +592,14 @@ Expected<void> Machine::enter(const ee::Rule& rule, size_t phase, const std::str
         auto added = program_.add(in ? copy_of(is) : std::move(is), file);
         program_.circuit().revive(true);
         LOGOS_TRY(auto notes, std::move(added));
+        for (const auto& [from, to]: program_.renumbered()) {
+            for (auto* const of: {&ours_, &asks_of_}) {
+                if (auto n = of->extract(from); !n.empty()) {
+                    n.key() = to;
+                    of->insert(std::move(n));
+                }
+            }
+        }
         if (in) {
             in->push_back({std::move(is), file, fresh});
         }
@@ -1322,6 +1344,9 @@ Expected<std::vector<Note>> Machine::add(ee::Rule rule, const std::string& file)
     std::string bytes = journal_ ? ee::pack(rule) : std::string();
     auto notes = add_rule(std::move(rule), file);
     if (notes) {
+        if (tells()) {
+            log_->rule(bytes, file, 1);
+        }
         say({.rule = std::move(bytes), .file = file, .relation = {}, .row = {}, .weight = 1, .rows = {}});
     }
     return notes;
@@ -1417,6 +1442,9 @@ Expected<std::vector<Note>> Machine::add_rule(ee::Rule rule, const std::string& 
     if (change.times > 1) {
         touched_ = ours_.at(change.rule);
         kept_.at(touched_).times = change.times;
+        if (log_) {
+            log_->rules().insert(touched_);
+        }
         return notes;
     }
     if (auto st = answers(rule, k.phase, file, {}, 1); !st) {
@@ -1429,8 +1457,29 @@ Expected<std::vector<Note>> Machine::add_rule(ee::Rule rule, const std::string& 
     const uint64_t id = touched_ = again_ ? *std::exchange(again_, {}) : ++last_;
     k.number = change.rule;
     k.bytes = ee::pack(rule);
-    Known& h = known_[k.head];
-    h.filled_by.insert(id);
+    enlist(id, k);
+    if (log_) {
+        log_->rules().insert(id);
+    }
+    if (!known_[RULES].sights.empty()) {
+        LOGOS_TRY_VOID(program_.circuit().change(known_[RULES].base, described(id, k), 1));
+    }
+    const bool last = !k.momentary && kind(k.head) == RelKind::plain;
+    const bool begins_to = last && momentary(k.head);
+    const size_t head = k.head;
+    kept_.emplace(id, std::move(k));
+    if (last) {
+        known_[head].lasting++;
+    }
+    if (begins_to) {
+        lasts({head});
+    }
+    return notes;
+}
+
+void Machine::enlist(uint64_t id, const Kept& k)
+{
+    known_[k.head].filled_by.insert(id);
     suspect(k.head);
     if (!k.product.empty()) {
         products_.insert(id);
@@ -1449,20 +1498,6 @@ Expected<std::vector<Note>> Machine::add_rule(ee::Rule rule, const std::string& 
     for (const size_t r: k.rests_on) {
         known_[r].rested_on_by.insert(id);
     }
-    if (!known_[RULES].sights.empty()) {
-        LOGOS_TRY_VOID(program_.circuit().change(known_[RULES].base, described(id, k), 1));
-    }
-    const bool last = !k.momentary && kind(k.head) == RelKind::plain;
-    const bool begins_to = last && momentary(k.head);
-    const size_t head = k.head;
-    kept_.emplace(id, std::move(k));
-    if (last) {
-        h.lasting++;
-    }
-    if (begins_to) {
-        lasts({head});
-    }
-    return notes;
 }
 
 Expected<void> Machine::remove(ee::Rule rule, const std::string& file)
@@ -1472,6 +1507,9 @@ Expected<void> Machine::remove(ee::Rule rule, const std::string& file)
     }
     std::string bytes = journal_ ? ee::pack(rule) : std::string();
     LOGOS_TRY_VOID(remove_rule(std::move(rule), file));
+    if (tells()) {
+        log_->rule(bytes, file, -1);
+    }
     say({.rule = std::move(bytes), .file = file, .relation = {}, .row = {}, .weight = -1, .rows = {}});
     return {};
 }
@@ -1501,6 +1539,9 @@ Expected<void> Machine::remove_rule(ee::Rule rule, const std::string& file)
     touched_since_ = true;
     const RuleChange change = *first.change;
     const uint64_t id = touched_ = first.id;
+    if (log_) {
+        log_->rules().insert(id);
+    }
     if (change.times > 0) {
         kept_.at(id).times = change.times;
         if (journal_) {
@@ -1643,6 +1684,15 @@ Expected<std::pair<size_t, Machine::Row>> Machine::row_of(const ee::Rule& fact, 
 
 Expected<void> Machine::change(size_t relation, std::span<const Word> given, int weight)
 {
+    LOGOS_TRY_VOID(change_row(relation, given, weight));
+    if (tells()) {
+        log_->row(user_, symbols(), records(), relation, given, weight);
+    }
+    return {};
+}
+
+Expected<void> Machine::change_row(size_t relation, std::span<const Word> given, int weight)
+{
     if (relation >= user_.rels.size() || given.size() != user_.rels[relation].attrs.size()) {
         return make_error(ErrorCode::INVALID_ARGUMENT, "a row of {} values for relation {}", given.size(),
                           relation < user_.rels.size() ? "'" + name(relation) + "'" : std::to_string(relation));
@@ -1768,6 +1818,18 @@ Expected<void> Machine::feed(int64_t time)
                 give(w.before, row, -1);
             }
             c.rows(inner, [&](auto row) { give(w.before, row, 1); });
+        }
+        else if (std::exchange(w.compare, false)) {
+            std::set<Row> was;
+            c.rows(w.before, [&](auto row) { was.emplace(row.begin(), row.end()); });
+            c.rows(inner, [&](auto row) {
+                if (!was.erase(Row(row.begin(), row.end()))) {
+                    give(w.before, row, 1);
+                }
+            });
+            for (const Row& row: was) {
+                give(w.before, row, -1);
+            }
         }
         else {
             c.changes(inner, [&](auto row, int64_t by) { give(w.before, row, by > 0 ? 1 : -1); });
@@ -1906,7 +1968,7 @@ Expected<void> Machine::step(int64_t time)
     }
     const auto was = std::exchange(time_, time);
     collect();
-    if (history_ || !marks_.empty()) {
+    if (history_ || !marks_.empty() || log_) {
         to_history(was);
     }
     before_.reset();
@@ -1918,6 +1980,9 @@ Expected<void> Machine::step(int64_t time)
     gone_.clear();
     moved_.clear();
     ok_ = true;
+    if (tells()) {
+        log_->step(time, program_.circuit().stats().rows);
+    }
     return {};
 }
 
@@ -1955,7 +2020,7 @@ void Machine::set_history(size_t steps, size_t bytes)
 
 void Machine::keep_journal()
 {
-    const bool steps = history_ || !marks_.empty(), on = limits_ || steps;
+    const bool steps = history_ || !marks_.empty() || log_, on = limits_ || steps;
     program_.circuit().set_history(steps);
     trim();
     given_in_part_ |= on && !journal_ && touched_since_;
@@ -2052,6 +2117,17 @@ std::vector<Machine::Made> Machine::history() const
 
 Expected<void> Machine::back()
 {
+    const bool part = std::exchange(part_, true);
+    auto st = go_back();
+    part_ = part;
+    if (st && tells()) {
+        log_->back(program_.circuit().stats().rows);
+    }
+    return st;
+}
+
+Expected<void> Machine::go_back()
+{
     diagnosis_.reset();
     if (!marks_.empty() && steps_made() == marks_.back().steps) {
         return make_error(ErrorCode::CONFLICT, "there is no step of the supposition to go back over; to be before it, drop it");
@@ -2095,16 +2171,24 @@ Expected<void> Machine::forward()
     }
     const Ahead next = std::move(ahead.back());
     ahead.pop_back();
+    LOGOS_TRY_VOID(give_again(next.said, next.rows));
+    ahead_ = std::move(ahead);
+    return {};
+}
+
+// What had been given, in its order: `rows` those of plain relations.
+Expected<void> Machine::give_again(const std::vector<Said>& said, const std::vector<Word>& rows)
+{
     size_t at = 0;
     const auto rows_to = [&](size_t end) -> Expected<void> {
         while (at < end) {
-            const size_t relation = next.rows[at], n = user_.rels[relation].attrs.size();
-            LOGOS_TRY_VOID(change(relation, std::span(next.rows).subspan(at + 2, n), int(int64_t(next.rows[at + 1]))));
+            const size_t relation = rows[at], n = user_.rels[relation].attrs.size();
+            LOGOS_TRY_VOID(change(relation, std::span(rows).subspan(at + 2, n), int(int64_t(rows[at + 1]))));
             at += 2 + n;
         }
         return {};
     };
-    for (const Said& s: next.said) {
+    for (const Said& s: said) {
         LOGOS_TRY_VOID(rows_to(s.rows));
         if (s.rule.empty()) {
             LOGOS_TRY_VOID(change(s.relation, s.row, s.weight));
@@ -2117,9 +2201,7 @@ Expected<void> Machine::forward()
             (void)notes;
         }
     }
-    LOGOS_TRY_VOID(rows_to(next.rows.size()));
-    ahead_ = std::move(ahead);
-    return {};
+    return rows_to(rows.size());
 }
 
 void Machine::set_timer(const Timer& t, bool on)
@@ -2146,6 +2228,9 @@ Expected<void> Machine::suppose()
     }
     marks_.push_back(std::move(m));
     keep_journal();
+    if (tells()) {
+        log_->suppose();
+    }
     return {};
 }
 
@@ -2154,10 +2239,17 @@ Expected<void> Machine::drop()
     if (marks_.empty()) {
         return make_error(ErrorCode::NOT_FOUND, "nothing is supposed");
     }
-    while (steps_made() > marks_.back().steps) {
-        LOGOS_TRY_VOID(back());
+    const bool part = std::exchange(part_, true);
+    Expected<void> st{};
+    while (st && steps_made() > marks_.back().steps) {
+        st = back();
     }
-    LOGOS_TRY_VOID(take_back());
+    st = st ? take_back() : std::move(st);
+    part_ = part;
+    LOGOS_TRY_VOID(std::move(st));
+    if (tells()) {
+        log_->drop();
+    }
     ahead_ = std::move(marks_.back().ahead);
     marks_.pop_back();
     keep_journal();
@@ -2174,6 +2266,9 @@ Expected<void> Machine::keep()
     }
     marks_.pop_back();
     keep_journal();
+    if (tells()) {
+        log_->keep();
+    }
     return {};
 }
 
@@ -2332,7 +2427,7 @@ void Machine::remember()
         }
     }
     for (const auto& [inner, w]: watches_) {
-        if (w.begins_as || w.began) {
+        if (w.begins_as || w.began || w.compare) {
             b.watches.emplace_back(inner, w);
         }
     }
@@ -2386,6 +2481,15 @@ void Machine::recall()
 }
 
 Expected<void> Machine::take_back()
+{
+    LOGOS_TRY_VOID(take_all_back());
+    if (tells()) {
+        log_->take_back();
+    }
+    return {};
+}
+
+Expected<void> Machine::take_all_back()
 {
     if (!ok_) {
         return make_error(ErrorCode::CONFLICT, "the machine failed in an earlier step and cannot go on");
@@ -2656,6 +2760,18 @@ std::string Machine::text(ee::Rule rule) const
         return text_of(rule.head) + ".";
     }
     return rule.text;
+}
+
+std::vector<uint64_t> Machine::numbers(uint64_t after) const
+{
+    std::vector<uint64_t> out;
+    for (const auto& [number, k]: kept_) {
+        if (number > after) {
+            out.push_back(number);
+        }
+    }
+    std::ranges::sort(out);
+    return out;
 }
 
 std::set<uint64_t> Machine::rules_of(size_t relation) const
