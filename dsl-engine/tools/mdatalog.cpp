@@ -27,6 +27,7 @@
 //   @@TIME [facts]  that step alone, to ask about what it did
 //   ? relation      its rows
 //   ? why r(1, "a") the rule and the rows that a row of the last step is there by, and theirs
+//   ? why not r(1, _)   how far each rule that could give such a row gets, and what it lacks
 //   - rules         rules or facts taken away
 //   rules           and facts, declarations, phases: added
 // A line that is refused prints why, and the script goes on.
@@ -489,23 +490,37 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
         std::ranges::sort(lines);
         for (const auto& l: lines) std::cout << "  " << l << "\n";
     };
-    // `? why r(1, "a")`: the tree, a line a node.
-    const auto why = [&](const std::string& what, const std::string& where) {
+    size_t number = 0;
+    // `? why r(1, "a")`, `? why not r(1, _)`: the tree, a line a node.
+    const auto why = [&](const std::string& what, const std::string& where, bool is_not) {
+        using circuit::Reason;
         const auto p = sql::parse_datalog(what, where);
         if (!p) return refused(p.error());
         if (p->rules.size() != 1 || !p->rules[0].body.empty()) {
-            std::cout << "refused: " << where << ": ? why asks for one row: ? why r(1, \"a\")\n";
+            std::cout << "refused: " << where << ":" << number << ": ? why asks for one row: ? why r(1, \"a\")\n";
             return;
         }
-        const auto of = m.row_of(p->rules[0], where);
+        const auto of = m.cells_of(p->rules[0], where);
         if (!of) return refused(of.error());
-        const auto e = m.why(of->first, of->second);
+        std::vector<circuit::Word> row;
+        for (const auto& c: of->second) {
+            if (c) row.push_back(*c);
+        }
+        if (!is_not && row.size() != of->second.size()) {
+            std::cout << "refused: " << where << ":" << number << ": ? why asks for a whole row; `_` may stand in ? why not\n";
+            return;
+        }
+        const auto e = is_not ? m.why_not(of->first, of->second) : m.why(of->first, row);
         if (!e) return refused(e.error());
-        const auto cells = [&](const circuit::Reason& r, size_t from, size_t to) {
+        const auto cells = [&](const Reason& r, size_t from, size_t to) {
             std::string s;
             for (size_t i = from; i < to; i++) {
                 const auto* a = r.relation ? &m.declared().rels[*r.relation].attrs[i] : nullptr;
-                s += (i > from ? ", " : "") + (r.cells[i] ? circuit_text(m, m.declared(), a ? a->record : "", a ? a->kind : r.kinds[i], *r.cells[i], true) : "_");
+                std::string open = "_";
+                for (const auto& [x, y]: r.equal) {
+                    if (x == i || y == i) open = "_" + std::to_string(x);      // equal ones have one name
+                }
+                s += (i > from ? ", " : "") + (r.cells[i] ? circuit_text(m, m.declared(), a ? a->record : "", a ? a->kind : r.kinds[i], *r.cells[i], true) : open);
             }
             return s;
         };
@@ -513,34 +528,56 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
         for (size_t i = 1; i < e->nodes.size(); i++) kids[e->nodes[i].parent].push_back(i);
         std::vector<bool> told(e->nodes.size());
         const auto tell = [&](auto& self, size_t i, size_t depth) -> void {
-            using circuit::Reason;
             // A row met more than once is told in full where the text has it first.
             const char change = e->nodes[i].change;
             if (e->nodes[i].kind == Reason::again) i = e->nodes[i].same;
             const Reason& r = e->nodes[i];
             const bool above = told[i] && r.kind == Reason::derived;
             told[i] = true;
-            std::string s(2 * depth + 2, ' ');
-            if (r.kind == Reason::absent) s += "no ";
-            if (change) s += change;
-            if (r.relation) s += m.declared().rels[*r.relation].name + "(" + cells(r, 0, r.cells.size()) + ")";
-            const auto group = r.kind == Reason::aggregate ? r.cells.size() - 1 - r.witnesses : 0;
-            if (r.kind == Reason::aggregate) s += r.what + " = " + cells(r, group, r.cells.size()) + (group ? " for " + cells(r, 0, group) : "");
-            if (r.kind == Reason::member) s += "of " + (r.cells.empty() ? "a match" : cells(r, 0, r.cells.size()));
-            if (r.kind == Reason::derived) s += above ? "  as above" : "  by " + m.rule(r.rule)->place;
-            if (r.kind == Reason::given) s += change == '-' ? "" : "  given";
-            if (r.kind == Reason::deeper) s += "  not looked at further";
-            if (r.more) s += ", of more than these:";
-            std::cout << s << "\n";
+            std::string s;
+            if (r.relation) s = (change ? std::string(1, change) : "") + m.declared().rels[*r.relation].name + "(" + cells(r, 0, r.cells.size()) + ")";
+            if (!r.what.empty() && !r.kinds.empty() && r.kind != Reason::fails) {
+                const size_t group = r.cells.size() - 1 - r.witnesses;
+                s = r.what + " = " + cells(r, group, r.cells.size()) + (group ? " for " + cells(r, 0, group) : "");
+            }
+            switch (r.kind) {
+                case Reason::given: s += change == '-' ? "" : "  given"; break;
+                case Reason::derived: s += above ? "  as above" : "  by " + m.rule(r.rule)->place; break;
+                case Reason::again: break;
+                case Reason::absent: s = "no " + s; break;
+                case Reason::aggregate: s += r.more ? ", of more than these:" : ""; break;
+                case Reason::member: s = "of " + (r.cells.empty() ? "a match" : cells(r, 0, r.cells.size())); break;
+                case Reason::deeper: s += "  not looked at further"; break;
+                case Reason::missing: {
+                    s = "no " + s;
+                    if (r.what == "no rules") s += "  no rule gives one";
+                    if (r.what == "unfinished") s += "  its recursion has not ended yet";
+                    if (e->unfit) s += "  rules with other heads: " + std::to_string(e->unfit);
+                    if (r.more) s += "  more rules than these";
+                    break;
+                }
+                case Reason::nearly: s = "by " + m.rule(r.rule)->place + (r.more ? "  lacks more than one condition, the first:" : "  lacks one condition:"); break;
+                case Reason::holds: break;
+                case Reason::lacks: s = "MISSING  " + (r.relation ? s : "that " + s); break;
+                case Reason::against: s = "IN THE WAY  " + s; break;
+                case Reason::fails: {
+                    const auto at = [&](size_t c) { return cells(r, c, c + 1); };
+                    s = "FALSE  " + (r.what == "=" && r.cells.size() == 2 ? at(0) + " = " + at(1)
+                                     : r.cells.size() == 2 && !std::isalpha(uint8_t(r.what[0])) ? at(0) + " " + r.what + " " + at(1)
+                                     : r.what + "(" + cells(r, 0, r.cells.size()) + ")");
+                    break;
+                }
+                case Reason::near: s = "there is " + s; break;
+            }
+            std::cout << std::string(2 * depth + 2, ' ') << s << "\n";
             if (above) return;
             for (const size_t k: kids[i]) self(self, k, depth + 1);
         };
-        std::cout << "why\n";
+        std::cout << (is_not ? "why not\n" : "why\n");
         tell(tell, 0, 0);
     };
     change(text, std::filesystem::path(file).filename(), 1);
     if (failed) return 1;
-    size_t number = 0;
     for (std::string line; std::getline(script, line);) {
         number++;
         const size_t from = line.find_first_not_of(" \t\r");
@@ -552,7 +589,8 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
             const size_t a = l.find_first_not_of(" \t", 1), b = l.find_last_not_of(" \t\r");
             const std::string name(a == std::string_view::npos ? std::string_view{} : l.substr(a, b + 1 - a));
             if (name.starts_with("why ")) {
-                why(rest(a + 4) + ".", script_name);
+                const bool is_not = name.starts_with("why not ");
+                why(rest(a + (is_not ? 8 : 4)) + ".", script_name, is_not);
                 continue;
             }
             const int rel = m.declared().find_rel(name);

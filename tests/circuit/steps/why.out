@@ -60,4 +60,4 @@ why
 refused: no such row in 'owes'
 refused: why.steps:12:7: relation 'nobody' is not declared
 refused: why.steps:13:12: variable a in the head is not grounded
-refused: why.steps: ? why asks for one row: ? why r(1, "a")
+refused: why.steps:14: ? why asks for one row: ? why r(1, "a")

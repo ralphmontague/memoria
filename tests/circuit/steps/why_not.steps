@@ -1,0 +1,18 @@
+knows("ann", "bob"). knows("bob", "cat").
+@@1 order(1, "ann", 60). order(2, "bob", 150). blocked("cat"). order(3, "cat", 500).
+? why not tell("ann", "too much")
+? why not tell("cat", "careful")
+? why not tell(_, "thanks")
+? why not tell("ann", "hello")
+? why not open(3, "cat", 500)
+? why not near("ann", "ann")
+? why not near("bob", "ann")
+? why not all("ann", 61)
+? why not next(2)
+? why not next(9)
+? why not knows("ann", "cat")
+? why not blocked("ann")
+@@2 paid(1).
+? why not open(1, "ann", _)
+? why not order(_, _, _)
+? why open(1, _, _)

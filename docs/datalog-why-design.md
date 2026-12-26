@@ -1,6 +1,6 @@
 # Questions and explanations
 
-**Status:** K6a built (sections 2, 3, 5: `Circuit::why`, `Machine::why`, `? why r(..)` in `mdatalog --steps`), the rest a draft, 2026-12-25. Step K6 of [datalog-reasoning-design.md](datalog-reasoning-design.md) (D7, D9, law L6),
+**Status:** K6a and K6b built (sections 2 to 5: `Circuit::why` and `why_not`, `Machine::why` and `why_not`, `? why r(..)` and `? why not r(..)` in `mdatalog --steps`), the rest a draft, 2026-12-25. Step K6 of [datalog-reasoning-design.md](datalog-reasoning-design.md) (D7, D9, law L6),
 on the circuit of [datalog-recursion-design.md](datalog-recursion-design.md) and the machine of
 [datalog-events-design.md](datalog-events-design.md).
 
@@ -66,18 +66,34 @@ included; `mdatalog`'s scripts have `@@TIME` for a step alone.
 
 ## 4. Why not
 
-`why_not(relation, pattern)`, where a column may be left open. For each rule whose head could give such a row:
+Built: `Circuit::why_not(relation, cells)`, `Machine::why_not`, `? why not r(1, _)` in scripts. A column may be left open. For
+each rule whose head could give such a row:
 
-- **the head does not fit**: a constant in it is another. Such rules are counted, not listed.
-- otherwise **the longest beginning of a match**: the conditions that hold together, with their values, and the first that then
-  fails, in the order the search took them. Of several the one with the most conditions met, then the first found.
-- what fails is said by its kind: no row of `r` with these values (and the nearest rows, those that differ in one column, a few);
-  a test that is false, with both sides' values; a row that is there and is negated (which can be asked "why").
+- **the head does not fit**: a constant in it is another, or one variable is asked to be two values. Such rules are counted
+  (`Explanation::unfit`), not listed.
+- **one condition alone is not met.** Each is left out in turn; if all the others hold together and the head is the one asked
+  for, that one is the answer, and the rule gives the row when it is met. These rules come first.
+- otherwise **the longest beginning of a match**, in the order of the rule's steps: the conditions that hold together, with their
+  values, and the first that then fails. The rule lacks more than that (`Reason::more`).
 
-If the row is there, the answer is that it is, with the "why".
+What fails is said by its kind:
 
-It is honest about three more reasons, all known to the circuit: the relation has no rules; the rule is on something
-unfinished, a cut recursion (section 6 of the events' design); the search met its limit.
+- `lacks`: no row of `r` has these values. `equal` names open columns that must be equal, as in `r(x, x)`. Below it a few rows
+  that differ in one column, `near`; of an aggregate the value that it has.
+- `against`: a row that is there and is negated. It can be asked "why".
+- `fails`: a test that is false, with both sides' values, of several tests the one that is false; `=` where the head's value is
+  computed and is another; `no f(..)` where a function has no value.
+
+What is said to be missing is missing: a condition is not named if rows for it exist and only do not go with the others. That was
+the first version's fault; the search by the steps' order then says which of the others fails.
+
+If the row is there, the answer is that it is, with the "why". Of the machine's states, events and timers it is also said what a
+phase did in the last step: `-r(..)` with the rule that took the row away, `+r(..)` with the one that wished it, though a later
+phase took it away or it comes with the next step.
+
+It is honest about three more reasons: the relation has no rules (`"no rules"`); it is on something unfinished, a cut recursion
+(section 6 of the events' design, `"unfinished"`); the search met its limit (`Explanation::whole`), or more rules than are shown
+(`WhyLimits::rules`, 8, the nearest first).
 
 ## 5. The checker (L6)
 
@@ -144,7 +160,8 @@ relation filled by a million rules takes a look at each.
 ## 10. Steps
 
 - **K6a, built.** The search, `why`, the checker, `? why r(..)` in scripts. W1, W2 (of rows that are there), W3, W6.
-- **K6b.** `why_not`.
+- **K6b, built.** `why_not`. W2 of rows that are not there: what is said to hold or to lack is looked up, a rule that lacks one
+  condition alone is run by the batch engine with it met and gives the row, and each rule is spoken of or counted.
 - **K6c.** Limits and diagnoses. W5.
 - **K6d.** Demand. W4.
 - **K6e.** The MCP server.

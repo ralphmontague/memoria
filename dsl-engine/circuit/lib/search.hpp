@@ -75,6 +75,22 @@ public:
     Expected<void> run(std::span<const std::optional<Word>> head, std::function<bool(size_t step, std::span<const Word> row)> takes,
                        std::function<bool(const Met& met, const Row& head)> found);
 
+    // Why there is no match (docs/datalog-why-design.md, 4): what is met, and the condition that is not.
+    struct Miss {
+        Met met{};
+        std::vector<uint8_t> holds{};               // the steps whose conditions hold
+        size_t step{};
+        bool computes{};                            // what the step computes, or a test, or the head's own values; else its relation
+        bool only{};                                // all the others hold, and the head is the one asked for
+        Cells wanted{};                             // of the relation's columns, or the test's values
+        std::string what{};                         // the test, or the function that has no value for them
+        std::vector<ee::Kind> kinds{};
+        size_t conditions{};                        // how many hold
+    };
+    // First for a condition that alone is not met, then for the longest beginning of a match, by the steps' order.
+    // Nothing if the head does not fit, or there is a match.
+    Expected<std::optional<Miss>> miss(std::span<const std::optional<Word>> head);
+
     uint64_t looked() const noexcept { return looked_; }
     // It stopped at the limit: there may be more.
     bool cut() const noexcept { return cut_; }
@@ -100,7 +116,16 @@ private:
     Met met_;
     std::function<bool(size_t, std::span<const Word>)> takes_;
     std::function<bool(const Met&, const Row&)> found_;
+    std::optional<size_t> without_;                 // a part that is not asked
+    bool in_order_{};                               // the first match next, not the smallest
+    std::optional<Miss> miss_;
 
+    bool begin(std::span<const std::optional<Word>> head);
+    void missed(size_t part, bool only);
+    // The head computed from what is met is not the one asked for.
+    Expected<bool> other_head(Row& row);
+    void keep(size_t step, bool computes, size_t part, bool only);
+    bool fails(const PlanStep& s, Miss& m);
     std::optional<Word> known(const PlanStep& s, size_t column) const;
     bool ready(const Part& p) const;
     Expected<void> next();
@@ -116,6 +141,7 @@ private:
     std::optional<Way> way(size_t part);
     void want(uint64_t rows);
     Expected<void> match(const Way& way);
+    Row registers(const PlanStep& s) const;
     Expected<Rows> evaluate(const PlanStep& s);
     // The value at the place is this one; false if it is another. A new one is put down in `trail`.
     bool set(size_t place, Word w, std::vector<size_t>& trail);

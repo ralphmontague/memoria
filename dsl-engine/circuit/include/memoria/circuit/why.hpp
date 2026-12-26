@@ -14,7 +14,7 @@
 
 #pragma once
 
-// Why a row is there (docs/datalog-why-design.md, 3).
+// Why a row is there, and why another is not (docs/datalog-why-design.md, 3 and 4).
 
 #include <memoria/ee/values.hpp>
 #include <memoria/flow/batch.hpp>
@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace memoria::circuit {
@@ -36,12 +37,23 @@ struct Reason {
         aggregate,      // a value; its children, `member`s, are some of the rows it is of
         member,         // a row of an aggregate's body; its children are what the body met
         deeper,         // a row that was not looked at further: a limit
+        // Of "why not":
+        missing,        // what is asked for, some cells open; `what`: "no rules", "unfinished", or nothing. Its children:
+        nearly,         // a rule, by `rule`; `more`: more than one condition is not met. Its children are conditions met, rows
+                        // as `holds`, `absent` and `aggregate`, and the one that is not:
+        holds,          // a row that is there
+        lacks,          // no row has these cells; its children, `near`s, are rows that have all but one of them. Without a relation
+                        // the value of an aggregate, `what`
+        against,        // a row that is there and must not be
+        fails,          // a test, `what`, false for these cells; "=": what is computed and what it must be; "no ..": without a value
+        near,
     };
     Kind kind{};
     size_t parent{};
     std::optional<size_t> relation;                 // none: of an aggregate, or a member
     std::vector<std::optional<flow::Word>> cells;   // a row; of an absence what is asked; of an aggregate its group, its value,
                                                     // its witnesses; of a member the target and the witnesses
+    std::vector<std::pair<size_t, size_t>> equal;   // of `lacks`: cells without a value that must be equal, as in r(x, x)
     uint64_t rule{};                                // the circuit's number
     size_t same{};
     std::string what;                               // an aggregate's name
@@ -50,7 +62,7 @@ struct Reason {
     // Of a machine: `+` or `-`, what a rule wishes, or what came or went. The rule's number is the machine's then, and a row
     // given is one that the step began with: from outside, or left by an earlier one.
     char change{};
-    bool more{};                                    // an aggregate has members that are not shown
+    bool more{};                                    // an aggregate has members that are not shown; `missing`, rules
 };
 
 // `nodes[0]` is the row asked for. No row rests on itself.
@@ -58,11 +70,13 @@ struct Explanation {
     std::vector<Reason> nodes;
     uint64_t looked{};                              // rows looked at
     bool whole{true};                               // no `deeper` in it
+    uint64_t unfit{};                               // rules whose heads have other constants
 };
 
 struct WhyLimits {
     size_t nodes{1000};                             // no row is looked at further when there are so many
-    size_t members{3};                              // of an aggregate
+    size_t members{3};                              // of an aggregate; of rows that are near
+    size_t rules{8};                                // that are nearest
     uint64_t rows{1'000'000};                       // looked at in all
     uint64_t few{16};                               // for so many no index is made for the question's time
 };

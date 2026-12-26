@@ -1055,15 +1055,15 @@ struct Circuit::Impl {
     }
 
     // Whether the rule's head may be this row: by its constants, before its steps are looked for.
-    bool may_give(uint64_t rule, std::span<const Word> row) const
+    bool may_give(uint64_t rule, std::span<const std::optional<Word>> row) const
     {
         const Way& way = way_to.at(rule);
         const Pattern& p = patterns[way.pattern]->is;
         for (size_t c = 0; c < row.size(); c++) {
-            if (p.columns[c].kind == Column::constant) {
+            if (row[c] && p.columns[c].kind == Column::constant) {
                 Word w;
                 std::memcpy(&w, way.key->data() + 16 + size_t(p.columns[c].at) * 8, 8);
-                if (w != row[c]) {
+                if (w != *row[c]) {
                     return false;
                 }
             }
@@ -1082,7 +1082,7 @@ struct Circuit::Impl {
     size_t add_reason(Why& w, Reason::Kind kind, size_t parent, size_t relation, Cells cells) const
     {
         const auto& r = rels[relation];
-        w.out.nodes.push_back({.kind = kind, .parent = parent, .relation = r.id, .cells = std::move(cells), .what = {}, .kinds = {}});
+        w.out.nodes.push_back({.kind = kind, .parent = parent, .relation = r.id, .cells = std::move(cells), .equal = {}, .what = {}, .kinds = {}});
         if (!r.id) {
             const auto& all = kind == Reason::member ? rels[aggs[*r.values_of].found].is.kinds : r.is.kinds;
             w.out.nodes.back().kinds.assign(all.end() - ptrdiff_t(w.out.nodes.back().cells.size()), all.end());
@@ -1091,12 +1091,161 @@ struct Circuit::Impl {
         return w.out.nodes.size() - 1;
     }
 
-    // What a rule's body met, as children of `parent`.
-    void add_met(Why& w, size_t parent, std::span<const PlanStep> steps, const Search::Met& met) const
+    // An absence's relation and cells, as the rule has them.
+    std::pair<size_t, Cells> asked_of(size_t relation, Cells cells) const
+    {
+        const auto& cut = rels[relation].cut;
+        if (!cut) {
+            return {relation, std::move(cells)};
+        }
+        Cells of;
+        size_t at = 0;
+        for (const Column& c: cut->columns) {
+            of.push_back(c.kind == Column::fresh ? cells[at++] : c.kind == Column::same ? of[c.at] : std::nullopt);
+        }
+        return {cut->relation, std::move(of)};
+    }
+
+    // Some rows with these cells, by the order that has the longest beginning of them.
+    std::vector<Row> rows_like(Why& w, size_t relation, const Cells& cells, size_t most) const
+    {
+        const Order* best = nullptr;
+        size_t key = 0;
+        for (const auto& o: rels[relation].orders) {
+            size_t n = 0;
+            while (n < o.columns.size() && cells[o.columns[n]]) {
+                n++;
+            }
+            if (!best || n > key) {
+                best = &o;
+                key = n;
+            }
+        }
+        Row prefix;
+        for (size_t i = 0; i < key; i++) {
+            prefix.push_back(*cells[best->columns[i]]);
+        }
+        std::vector<Row> out;
+        rows_with(best->rows, prefix, [&](std::span<const Word> in, int64_t) {
+            if (out.size() == most || w.out.looked == w.limits.rows) {
+                return false;
+            }
+            w.out.looked++;
+            Row row(in.size());
+            for (size_t i = 0; i < in.size(); i++) {
+                row[best->columns[i]] = in[i];
+            }
+            if (std::ranges::equal(cells, row, [](const auto& c, Word x) { return !c || *c == x; })) {
+                out.push_back(std::move(row));
+            }
+            return true;
+        });
+        return out;
+    }
+
+    Expected<Explanation> why_not(size_t relation, const Cells& cells, const WhyLimits& limits)
+    {
+        if (!queue.empty() || !new_edges.empty()) {
+            return make_error(ErrorCode::CONFLICT, "something was given or a rule changed since the last step: a step first");
+        }
+        Why w{{}, limits, {}, {}, {.few = limits.few}};
+        if (const auto is = rows_like(w, relation, cells, 1); !is.empty()) {
+            return why(relation, is[0], limits);
+        }
+        add_reason(w, Reason::missing, 0, relation, cells);
+        struct Near {
+            uint64_t rule;
+            std::vector<PlanStep> steps;
+            Search::Miss miss;
+        };
+        std::vector<Near> found;
+        bool cut = false;
+        for (const uint64_t rule: rels[relation].rules) {
+            if (!may_give(rule, cells)) {
+                w.out.unfit++;
+                continue;
+            }
+            auto steps = steps_of(rule);
+            Search search(steps, [&](size_t r) { return table_of(r); }, w.indexes, world, pool, limits_left(w));
+            LOGOS_TRY(auto miss, search.miss(cells));
+            w.out.looked += search.looked();
+            cut |= search.cut();
+            if (miss) {
+                found.push_back({rule, std::move(steps), std::move(*miss)});
+            }
+            else if (!search.cut()) {
+                w.out.unfit++;                  // one variable is asked to be two values
+            }
+        }
+        std::ranges::sort(found, [](const Near& a, const Near& b) {
+            return std::tuple(!a.miss.only, b.miss.conditions, a.rule) < std::tuple(!b.miss.only, a.miss.conditions, b.rule);
+        });
+        w.out.nodes[0].more = found.size() > limits.rules || cut;
+        w.out.whole = !cut;
+        const bool unfinished = open.contains(rels[relation].node) || waits.contains(rels[relation].node) ||
+                                (rels[relation].recursive && open.contains(rels[*rels[relation].leveled].node));
+        w.out.nodes[0].what = rels[relation].rules.empty() ? "no rules" : unfinished ? "unfinished" : "";
+        for (const Near& near: std::span(found).first(std::min(found.size(), limits.rules))) {
+            const size_t n = add_reason(w, Reason::nearly, 0, relation, cells);
+            w.out.nodes[n].rule = near.rule;
+            w.out.nodes[n].more = !near.miss.only;
+            add_met(w, n, near.steps, near.miss.met, &near.miss.holds);
+            add_miss(w, n, near.steps[near.miss.step].pattern, near.miss);
+        }
+        return std::move(w.out);
+    }
+
+    void add_miss(Why& w, size_t parent, const Pattern& p, const Search::Miss& miss) const
+    {
+        if (miss.computes) {
+            w.out.nodes.push_back({.kind = Reason::fails, .parent = parent, .relation = {}, .cells = miss.wanted, .equal = {}, .what = miss.what, .kinds = miss.kinds});
+            w.relations.push_back(p.relation);
+            return;
+        }
+        if (p.kind == Pattern::absent) {
+            const auto [relation, cells] = asked_of(p.relation, miss.wanted);
+            for (const Row& row: rows_like(w, relation, cells, 1)) {
+                add_reason(w, Reason::against, parent, relation, Cells(row.begin(), row.end()));
+            }
+            return;
+        }
+        const Rel& r = rels[p.relation];
+        const size_t n = add_reason(w, Reason::lacks, parent, p.relation, miss.wanted);
+        for (size_t c = 0; c < p.columns.size(); c++) {
+            if (p.columns[c].kind == Column::same && !miss.wanted[c]) {
+                w.out.nodes[n].equal.emplace_back(p.columns[c].at, c);
+            }
+        }
+        size_t from = 0;
+        if (r.values_of) {
+            w.out.nodes[n].what = NAMES[size_t(aggs[*r.values_of].is->fn)];
+            w.out.nodes[n].witnesses = aggs[*r.values_of].is->witnesses.size();
+            from = aggs[*r.values_of].is->group.size();         // the group's value is near, not another group's
+        }
+        const auto known = std::ranges::count_if(miss.wanted, [](const auto& c) { return bool(c); });
+        size_t shown = 0;
+        for (size_t c = from; c < miss.wanted.size() && shown < w.limits.members && (known > 1 || r.values_of); c++) {
+            if (!miss.wanted[c]) {
+                continue;
+            }
+            Cells but = miss.wanted;
+            but[c].reset();
+            for (const Row& row: rows_like(w, p.relation, but, w.limits.members - shown)) {
+                const size_t x = add_reason(w, Reason::near, n, p.relation, Cells(row.begin(), row.end()));
+                w.out.nodes[x].what = w.out.nodes[n].what;
+                w.out.nodes[x].witnesses = w.out.nodes[n].witnesses;
+                shown++;
+            }
+        }
+    }
+    static constexpr const char* NAMES[] = {"count", "sum", "mean", "min", "max"};
+
+    // What a rule's body met, as children of `parent`; of those that hold only.
+    void add_met(Why& w, size_t parent, std::span<const PlanStep> steps, const Search::Met& met, const std::vector<uint8_t>* holds = nullptr) const
     {
         for (size_t i = 0; i < steps.size(); i++) {
             const Pattern& p = steps[i].pattern;
-            if (steps[i].aside || !p.reads()) {
+            if (steps[i].aside || !p.reads() || (holds && !(*holds)[i])) {
                 continue;
             }
             const Rel& r = rels[p.relation];
@@ -1104,26 +1253,19 @@ struct Circuit::Impl {
                 continue;                               // the group that an aggregate's body is asked for
             }
             if (p.kind == Pattern::absent) {
-                Cells cells(met[i].begin(), met[i].end());
-                size_t relation = p.relation;
-                if (r.cut) {
-                    Cells of;
-                    size_t at = 0;
-                    for (const Column& c: r.cut->columns) {
-                        of.push_back(c.kind == Column::fresh ? cells[at++] : c.kind == Column::same ? of[c.at] : std::nullopt);
-                    }
-                    cells = std::move(of);
-                    relation = r.cut->relation;
-                }
+                auto [relation, cells] = asked_of(p.relation, Cells(met[i].begin(), met[i].end()));
                 add_reason(w, Reason::absent, parent, relation, std::move(cells));
                 continue;
             }
             Cells cells(met[i].begin(), met[i].end());
             if (r.values_of) {
-                static constexpr const char* NAMES[] = {"count", "sum", "mean", "min", "max"};
                 const size_t n = add_reason(w, Reason::aggregate, parent, p.relation, std::move(cells));
                 w.out.nodes[n].what = NAMES[size_t(aggs[*r.values_of].is->fn)];
                 w.out.nodes[n].witnesses = aggs[*r.values_of].is->witnesses.size();
+                continue;
+            }
+            if (holds) {
+                add_reason(w, Reason::holds, parent, p.relation, std::move(cells));
                 continue;
             }
             const auto [known, fresh] = w.node_of.emplace(std::pair{p.relation, met[i]}, w.out.nodes.size());
@@ -1174,7 +1316,7 @@ struct Circuit::Impl {
         // Of the group only rows of lower levels: that is what holds this one up.
         const std::optional<Word> level = rels[relation].recursive ? level_of(*rels[relation].leveled, row) : std::nullopt;
         for (const uint64_t rule: rels[relation].rules) {
-            if (!may_give(rule, row)) {
+            if (!may_give(rule, cells)) {
                 continue;
             }
             const auto steps = steps_of(rule);
@@ -2943,6 +3085,10 @@ uint64_t present(const Arrangement& a)
 Expected<Explanation> Circuit::why(size_t relation, std::span<const Word> row, const WhyLimits& limits)
 {
     return impl_->why(impl_->outside[relation], row, limits);
+}
+Expected<Explanation> Circuit::why_not(size_t relation, std::span<const std::optional<Word>> cells, const WhyLimits& limits)
+{
+    return impl_->why_not(impl_->outside[relation], Cells(cells.begin(), cells.end()), limits);
 }
 bool Circuit::contains(size_t relation, std::span<const Word> row) const
 {

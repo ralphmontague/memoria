@@ -1,0 +1,77 @@
+note: why_not.dl:17:1: no rule reads 'near', and it is no output
+note: why_not.dl:19:1: no rule reads 'all', and it is no output
+note: why_not.dl:20:1: no rule reads 'next', and it is no output
+@1
+  tell("bob", "too much")
+why not
+  no tell("ann", "too much")  rules with other heads: 2
+    by why_not.dl:23:1  lacks one condition:
+      order(1, "ann", 60)
+      all("ann", 60)
+      FALSE  60 > 100
+why not
+  no tell("cat", "careful")  rules with other heads: 2
+    by why_not.dl:25:1  lacks one condition:
+      order(2, "bob", 150)
+      all("bob", 150)
+      near("bob", "cat")
+      IN THE WAY  blocked("cat")
+why not
+  no tell(_, "thanks")  rules with other heads: 2
+    by why_not.dl:24:1  lacks one condition:
+      MISSING  -open(_, _, _)
+why not
+  no tell("ann", "hello")  rules with other heads: 3
+why not
+  no open(3, "cat", 500)
+    by why_not.dl:13:1  lacks one condition:
+      order(3, "cat", 500)
+      IN THE WAY  blocked("cat")
+why not
+  no near("ann", "ann")
+    by why_not.dl:17:1  lacks one condition:
+      MISSING  knows("ann", "ann")
+        there is knows("ann", "bob")
+    by why_not.dl:18:1  lacks more than one condition, the first:
+      FALSE  "ann" != "ann"
+why not
+  no near("bob", "ann")
+    by why_not.dl:18:1  lacks one condition:
+      near("bob", "cat")
+      MISSING  knows("cat", "ann")
+    by why_not.dl:17:1  lacks one condition:
+      MISSING  knows("bob", "ann")
+        there is knows("bob", "cat")
+why not
+  no all("ann", 61)
+    by why_not.dl:19:1  lacks one condition:
+      open(1, "ann", 60)
+      MISSING  that sum = 61 for "ann"
+        there is sum = 60 for "ann"
+why not
+  next(2)  by why_not.dl:20:1
+    +open(1, "ann", 60)  by why_not.dl:13:1
+      order(1, "ann", 60)  given
+      no blocked("ann")
+why not
+  no next(9)
+    by why_not.dl:20:1  lacks more than one condition, the first:
+      open(1, "ann", 60)
+      FALSE  2 = 9
+why not
+  no knows("ann", "cat")  rules with other heads: 2
+why not
+  no blocked("ann")  no rule gives one
+@2
+  tell("ann", "thanks")
+why not
+  no open(1, "ann", _)
+    -open(1, "ann", 60)  by why_not.dl:14:1
+      paid(1)  given
+      open(1, "ann", 60)  given
+    by why_not.dl:13:1  lacks one condition:
+      no blocked("ann")
+      MISSING  order(1, "ann", _)
+why not
+  no order(_, _, _)  no rule gives one
+refused: why_not.steps:18: ? why asks for a whole row; `_` may stand in ? why not

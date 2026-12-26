@@ -72,8 +72,11 @@ public:
     // Why a row of `rows` or `actions` is there (docs/datalog-why-design.md, 3), in the user's terms: relations
     // by their ids here, rules by the numbers of sys_rule. What an earlier step wished is not gone back to.
     Expected<Explanation> why(size_t relation, std::span<const Word> row, const WhyLimits& limits = {});
-    // A row as a program writes a fact: its relation, its cells.
-    Expected<std::pair<size_t, Row>> row_of(const ee::Rule& fact, const std::string& file);
+    // Why no row has these cells; if one does, why it is there. Below the root also what took such a row away in the last
+    // step, `-`, and what wished it, `+`: an event that comes with the next step, or a row that a later phase took away.
+    Expected<Explanation> why_not(size_t relation, std::span<const std::optional<Word>> cells, const WhyLimits& limits = {});
+    // A row as a program writes a fact: its relation, its cells; `_` leaves one open.
+    Expected<std::pair<size_t, std::vector<std::optional<Word>>>> cells_of(const ee::Rule& fact, const std::string& file);
     struct Told {
         std::string place, text;            // "file:line:column", as written
         size_t phase;
@@ -198,6 +201,7 @@ private:
     void settle(size_t relation);
 
     bool is_fact(const ee::Rule& rule) const;
+    Expected<std::pair<size_t, Row>> row_of(const ee::Rule& fact, const std::string& file);
     Expected<void> fact(const ee::Rule& rule, const std::string& file, int weight);
     Expected<Word> constant(const ee::Expr& e, const std::string& file);
 

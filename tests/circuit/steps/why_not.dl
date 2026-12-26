@@ -1,0 +1,25 @@
+// Why a row is not there: what each rule lacks (docs/datalog-why-design.md, section 4).
+.decl order(id: number, who: symbol, amount: number) event
+.decl paid(id: number) event
+.decl open(id: number, who: symbol, amount: number) state
+.decl blocked(who: symbol) state
+.decl knows(a: symbol, b: symbol) input
+.decl near(a: symbol, b: symbol)
+.decl all(who: symbol, total: number)
+.decl next(id: number)
+.decl tell(who: symbol, text: symbol) action
+
+.phase sense
++open(id, w, a) :- order(id, w, a), !blocked(w).
+-open(id, w, a) :- paid(id), open(id, w, a).
+
+.phase think
+near(a, b) :- knows(a, b).
+near(a, c) :- near(a, b), knows(b, c), a != c.
+all(w, s) :- open(_, w, _), s = sum a : { open(_, w, a) }.
+next(id + 1) :- open(id, _, _).
+
+.phase act
+tell(w, "too much") :- order(_, w, _), all(w, s), s > 100.
+tell(w, "thanks") :- -open(_, w, _).
+tell(b, "careful") :- order(_, a, _), all(a, s), s > 100, near(a, b), !blocked(b).

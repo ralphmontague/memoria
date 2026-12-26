@@ -28,7 +28,9 @@ using flow::SelectOp;
 using flow::word_of_int;
 using flow::word_of_real;
 
-std::optional<Fn> function_of(std::string_view name) noexcept
+namespace {
+
+const std::map<std::string_view, Fn>& functions()
 {
     static const std::map<std::string_view, Fn> all{
         {"=", Fn::eq}, {"!=", Fn::ne}, {"<", Fn::lt}, {"<=", Fn::le}, {">", Fn::gt}, {">=", Fn::ge},
@@ -43,8 +45,25 @@ std::optional<Fn> function_of(std::string_view name) noexcept
         {"true", Fn::yes}, {"false", Fn::no}, {"not", Fn::not_},
         {"@pack", Fn::pack}, {"@rf", Fn::field}, {"range", Fn::range},
     };
-    const auto it = all.find(name);
-    return it == all.end() ? std::nullopt : std::optional(it->second);
+    return all;
+}
+
+}
+
+std::optional<Fn> function_of(std::string_view name) noexcept
+{
+    const auto it = functions().find(name);
+    return it == functions().end() ? std::nullopt : std::optional(it->second);
+}
+
+std::string_view name_of(Fn fn) noexcept
+{
+    for (const auto& [name, f]: functions()) {
+        if (f == fn) {
+            return name;
+        }
+    }
+    return "and";
 }
 
 const std::regex* World::regex(std::string_view pattern)
@@ -403,6 +422,36 @@ Expected<Rows> Function::run(const Rows& in, World& world, Pool& pool)
         }
     }
     return out;
+}
+
+std::optional<Function::Failure> Function::failure(std::span<const Word> in, World& world)
+{
+    std::ranges::copy(in, registers_.begin());
+    const auto arguments = [&](const Call& c) {
+        std::vector<Word> a;
+        for (const uint32_t r: c.args) {
+            a.push_back(registers_[r]);
+        }
+        return a;
+    };
+    for (size_t c = 0; c < code_.size(); c++) {
+        if (code_[c].fn == Fn::range) {
+            break;
+        }
+        if (!call(code_[c], arguments(code_[c]), world, registers_[columns_ + c])) {
+            return Failure{c, arguments(code_[c]), true};
+        }
+    }
+    if (!keep_ || registers_[*keep_]) {
+        return {};
+    }
+    // Down to the side that is false.
+    uint32_t at = *keep_;
+    while (at >= columns_ && code_[at - columns_].fn == Fn::both) {
+        const auto& args = code_[at - columns_].args;
+        at = registers_[args[0]] ? args[1] : args[0];
+    }
+    return at < columns_ ? Failure{code_.size(), {}, false} : Failure{at - columns_, arguments(code_[at - columns_]), false};
 }
 
 }

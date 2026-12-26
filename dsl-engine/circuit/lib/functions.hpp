@@ -45,6 +45,7 @@ enum class Fn: uint8_t {
 };
 
 std::optional<Fn> function_of(std::string_view name) noexcept;
+std::string_view name_of(Fn fn) noexcept;
 
 // A call: its arguments' registers, their kinds, its value's.
 struct Call {
@@ -74,6 +75,15 @@ public:
     Function(size_t columns, std::vector<Call> code, std::optional<uint32_t> keep, std::vector<uint32_t> out);
 
     Expected<Rows> run(const Rows& in, World& world, Pool& pool);
+
+    // What a row fails by: a call that has no value for its arguments, or the comparison that is false, of
+    // several the first. Nothing if it goes on.
+    struct Failure {
+        size_t call;
+        std::vector<Word> args;
+        bool no_value;
+    };
+    std::optional<Failure> failure(std::span<const Word> in, World& world);
 
 private:
     size_t columns_;

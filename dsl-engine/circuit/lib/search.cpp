@@ -112,6 +112,14 @@ Expected<void> Search::run(std::span<const std::optional<Word>> head, std::funct
 {
     takes_ = std::move(takes);
     found_ = std::move(found);
+    without_.reset();
+    in_order_ = false;
+    return begin(head) ? next() : Expected<void>{};
+}
+
+// Whether the rule's head may have these cells; then all is ready for next().
+bool Search::begin(std::span<const std::optional<Word>> head)
+{
     head_.assign(head.begin(), head.end());
     met_.assign(steps_.size(), {});
     parts_.clear();
@@ -138,10 +146,119 @@ Expected<void> Search::run(std::span<const std::optional<Word>> head, std::funct
         const Column& column = h.pattern.columns[c];
         if (head_[c] && ((column.kind == Column::constant && h.consts[column.at] != *head_[c]) ||
                          (column.kind == Column::key && !set(column.at, *head_[c], trail)))) {
-            return {};
+            return false;
         }
     }
-    return next();
+    return true;
+}
+
+// What the step computes has no value, or a test is false, or the value is not the one that is bound. False: none of these.
+bool Search::fails(const PlanStep& s, Miss& m)
+{
+    const Pattern& p = s.pattern;
+    const Row in = registers(s);
+    Function f(in.size(), p.code, p.keep, p.computed);
+    if (const auto why = f.failure(in, world_)) {
+        const Call* c = why->call < p.code.size() ? &p.code[why->call] : nullptr;
+        m.what = c ? (why->no_value ? "no " : "") + std::string(name_of(c->fn)) : "false";
+        m.wanted.assign(why->args.begin(), why->args.end());
+        m.kinds = c ? c->kinds : std::vector<ee::Kind>{};
+        return true;
+    }
+    const auto values = evaluate(s);
+    if (!values || values->empty()) {
+        return bool(values);
+    }
+    for (size_t c = 0; c < p.computed.size(); c++) {
+        const Word is = values->frames()[0].view().column(c)[0];
+        std::optional<Word> asked;
+        if (p.kind == Pattern::head) {
+            for (size_t h = 0; h < p.columns.size(); h++) {
+                if (p.columns[h].kind == Column::fresh && p.columns[h].at == c) {
+                    asked = head_[h];
+                }
+            }
+        }
+        else {
+            asked = values_[p.values() + c];
+        }
+        if (asked && *asked != is) {
+            // A register past the row's is a call's.
+            const size_t call = p.computed[c] - in.size();
+            m.what = "=";
+            m.wanted = {is, *asked};
+            m.kinds = {p.code[call].result, p.code[call].result};
+            return true;
+        }
+    }
+    return false;
+}
+
+void Search::keep(size_t step, bool computes, size_t part, bool only)
+{
+    const size_t n = size_t(std::ranges::count(done_, 1)) - (part < done_.size() && done_[part]);
+    if (miss_ && (miss_->only || (!only && n <= miss_->conditions))) {
+        return;
+    }
+    Miss m;
+    m.met = met_;
+    m.step = step;
+    m.computes = computes;
+    m.only = only;
+    m.conditions = n;
+    m.holds.assign(steps_.size(), 0);
+    for (size_t i = 0; i < parts_.size(); i++) {
+        if (i != part && done_[i] && !parts_[i].computes) {
+            m.holds[parts_[i].step] = 1;
+        }
+    }
+    const PlanStep& s = steps_[step];
+    if (computes) {
+        if (!fails(s, m)) {
+            return;
+        }
+    }
+    else {
+        for (size_t c = 0; c < s.pattern.columns.size(); c++) {
+            m.wanted.push_back(known(s, c));
+        }
+    }
+    miss_ = std::move(m);
+}
+
+// This part is not met, as far as the others are now.
+void Search::missed(size_t part, bool only)
+{
+    keep(parts_[part].step, parts_[part].computes, part, only);
+}
+
+Expected<std::optional<Search::Miss>> Search::miss(std::span<const std::optional<Word>> head)
+{
+    miss_.reset();
+    takes_ = [](size_t, auto) { return true; };
+    bool match = false;
+    found_ = [&](const Met&, const Row&) {
+        match = true;
+        return false;
+    };
+    in_order_ = false;
+    if (!begin(head)) {
+        return std::nullopt;
+    }
+    for (size_t p = 0; p < parts_.size() && !(miss_ && miss_->only) && !cut_; p++) {
+        without_ = p;
+        if (begin(head)) {
+            LOGOS_TRY_VOID(next());
+        }
+    }
+    without_.reset();
+    if (!(miss_ && miss_->only) && !cut_) {
+        in_order_ = true;
+        begin(head);
+        LOGOS_TRY_VOID(next());
+    }
+    in_order_ = false;
+    return match ? std::nullopt : std::exchange(miss_, {});
 }
 
 bool Search::set(size_t place, Word w, std::vector<size_t>& trail)
@@ -179,7 +296,7 @@ bool Search::ready(const Part& part) const
            std::ranges::all_of(p.computed, there);
 }
 
-Expected<Rows> Search::evaluate(const PlanStep& s)
+Row Search::registers(const PlanStep& s) const
 {
     const Pattern& p = s.pattern;
     Row in(1 + p.values() + p.others);
@@ -187,6 +304,13 @@ Expected<Rows> Search::evaluate(const PlanStep& s)
         in[1 + v] = values_[v].value_or(0);
     }
     std::ranges::copy(std::span(s.consts).subspan(p.consts), in.begin() + ptrdiff_t(1 + p.values()));
+    return in;
+}
+
+Expected<Rows> Search::evaluate(const PlanStep& s)
+{
+    const Pattern& p = s.pattern;
+    const Row in = registers(s);
     Rows one(pool_, in.size());
     LOGOS_TRY_VOID(one.append(in, 1));
     return Function(in.size(), p.code, p.keep, p.computed).run(one, world_, pool_);
@@ -275,6 +399,29 @@ void Search::want(uint64_t rows)
     }
 }
 
+// The head's cells by what is met; those of columns without a value yet are not looked at.
+Expected<bool> Search::other_head(Row& row)
+{
+    const PlanStep& h = steps_.back();
+    Rows computed(pool_, h.pattern.computed.size());
+    if (!h.pattern.code.empty()) {
+        LOGOS_TRY(computed, evaluate(h));
+        if (computed.empty()) {
+            return true;
+        }
+    }
+    for (size_t c = 0; c < h.pattern.columns.size(); c++) {
+        const Column& column = h.pattern.columns[c];
+        const std::optional<Word> w = column.kind == Column::constant ? h.consts[column.at] : column.kind == Column::key ? values_[column.at]
+                                                                                   : computed.frames()[0].view().column(column.at)[0];
+        if (w && head_[c] && *head_[c] != *w) {
+            return true;
+        }
+        row.push_back(w.value_or(0));
+    }
+    return false;
+}
+
 Expected<void> Search::next()
 {
     size_t best = parts_.size();
@@ -282,7 +429,7 @@ Expected<void> Search::next()
     bool left = false;
     const auto look = [&] {
         for (size_t i = 0; i < parts_.size(); i++) {
-            if (done_[i]) {
+            if (done_[i] || without_ == i) {
                 continue;
             }
             left = true;
@@ -292,6 +439,9 @@ Expected<void> Search::next()
                 return;
             }
             if (parts_[i].computes || steps_[parts_[i].step].pattern.kind != Pattern::match) {
+                continue;
+            }
+            if (in_order_ && how) {
                 continue;
             }
             if (const auto w = way(i); !how || w->count < how->count) {
@@ -306,26 +456,31 @@ Expected<void> Search::next()
         how.reset();
         look();
     }
-    if (!left) {
-        // The head's own values.
-        const PlanStep& h = steps_.back();
-        Rows computed(pool_, h.pattern.computed.size());
-        if (!h.pattern.code.empty()) {
-            LOGOS_TRY(computed, evaluate(h));
-            if (computed.empty()) {
-                return {};
-            }
+    if (without_ && (!left || best == parts_.size())) {
+        // All the others are met. If they wait for what this one binds, there may be rows for it that do not go with them:
+        // the search by the steps' order will say what is lacked then.
+        const Pattern& h = steps_.back().pattern;
+        const auto there = [&](uint32_t v) { return v == 0 || v > h.values() || values_[v - 1]; };
+        if (left || !std::ranges::all_of(h.code, [&](const Call& c) { return std::ranges::all_of(c.args, there); })) {
+            return {};
         }
         Row row;
-        for (size_t c = 0; c < h.pattern.columns.size(); c++) {
-            const Column& column = h.pattern.columns[c];
-            row.push_back(column.kind == Column::constant ? h.consts[column.at] : column.kind == Column::key ? *values_[column.at]
-                                                                                                           : computed.frames()[0].view().column(column.at)[0]);
-            if (head_[c] && *head_[c] != row.back()) {
-                return {};
-            }
+        LOGOS_TRY(const bool other, other_head(row));
+        if (!other) {
+            missed(*without_, true);
+            over_ = miss_ && miss_->only;
         }
-        over_ = !found_(met_, row);
+        return {};
+    }
+    if (!left) {
+        Row row;
+        LOGOS_TRY(const bool other, other_head(row));
+        if (!other) {
+            over_ = !found_(met_, row);
+        }
+        else if (in_order_) {
+            keep(steps_.size() - 1, true, parts_.size(), false);
+        }
         return {};
     }
     if (best == parts_.size()) {
@@ -348,6 +503,9 @@ Expected<void> Search::next()
             st = next();
             met_[part.step].clear();
         }
+        else if (in_order_) {
+            missed(best, false);
+        }
     }
     else {
         st = match(*how);
@@ -360,6 +518,7 @@ Expected<void> Search::compute(size_t part)
 {
     const PlanStep& s = steps_[parts_[part].step];
     LOGOS_TRY(const Rows rows, evaluate(s));
+    bool any = false;
     for (const auto& f: rows.frames()) {
         for (size_t i = 0; i < f.rows() && !over_; i++) {
             std::vector<size_t> trail;
@@ -369,6 +528,7 @@ Expected<void> Search::compute(size_t part)
             }
             Expected<void> st{};
             if (good) {
+                any = true;
                 st = next();
             }
             for (const size_t v: trail) {
@@ -376,6 +536,9 @@ Expected<void> Search::compute(size_t part)
             }
             LOGOS_TRY_VOID(std::move(st));
         }
+    }
+    if (!any && in_order_) {
+        missed(part, false);
     }
     return {};
 }
@@ -385,6 +548,7 @@ Expected<void> Search::match(const Way& way)
     const size_t step = parts_[way.part].step;
     const PlanStep& s = steps_[step];
     Expected<void> st{};
+    bool any = false;
     // Whether to go on.
     const auto take = [&](const Row& row) {
         if (looked_ >= limit_) {
@@ -401,6 +565,7 @@ Expected<void> Search::match(const Way& way)
                    ((column.kind == Column::key || column.kind == Column::fresh) && set(column.at, row[c], trail));
         }
         if (good && takes_(step, row)) {
+            any = true;
             met_[step] = row;
             st = next();
             met_[step].clear();
@@ -416,6 +581,9 @@ Expected<void> Search::match(const Way& way)
                 break;
             }
         }
+        if (!any && in_order_ && !cut_) {
+            missed(way.part, false);
+        }
         return st;
     }
     Row prefix;
@@ -429,6 +597,9 @@ Expected<void> Search::match(const Way& way)
         }
         return take(row);
     });
+    if (!any && in_order_ && !cut_) {
+        missed(way.part, false);
+    }
     return st;
 }
 

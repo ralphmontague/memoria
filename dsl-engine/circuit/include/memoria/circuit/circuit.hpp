@@ -156,6 +156,9 @@ public:
     // now, by the rules that are there. NOT_FOUND if the row is not; CONFLICT if something was given or a rule
     // changed since the last step.
     Expected<Explanation> why(size_t relation, std::span<const Word> row, const WhyLimits& limits = {});
+    // Why no row has these cells: the rules that could give one, and how far each gets. CONFLICT as above;
+    // if there is such a row, why it is.
+    Expected<Explanation> why_not(size_t relation, std::span<const std::optional<Word>> cells, const WhyLimits& limits = {});
 
     const StepStats& stats() const noexcept;
     TableSizes sizes() const;

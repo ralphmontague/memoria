@@ -801,6 +801,77 @@ size_t explained(Machine& m, size_t relation, std::span<const Word> row)
     return rules;
 }
 
+// Why not, in the user's terms: each rule that could give the row, by its number, with conditions of its own.
+// `could`: all the rules that make the relation; `taken`: how many phases took such a row away in the last step.
+size_t explained_not(Machine& m, size_t relation, const std::vector<std::optional<Word>>& cells, const std::set<uint64_t>& could, size_t taken)
+{
+    using circuit::Reason;
+    auto e = m.why_not(relation, cells, {.rules = 1000});
+    if (!e) FAIL(e.error().message());
+    REQUIRE(e->whole);
+    REQUIRE(e->nodes[0].kind == Reason::missing);
+    REQUIRE(e->nodes[0].relation == relation);
+    size_t rules = 0;
+    std::set<std::string> asked;
+    size_t of = 0, blocks = 1, wished = 0;
+    for (size_t i = 1; i < e->nodes.size(); i++) {
+        const Reason& n = e->nodes[i];
+        INFO("node " << i << " of kind " << int(n.kind));
+        REQUIRE(n.parent < i);
+        if (n.kind == Reason::nearly) {
+            REQUIRE(blocks == 1);
+            const auto told = m.rule(n.rule);
+            REQUIRE(told);
+            const auto rule = read(told->text).rules.at(0);
+            REQUIRE(rule.head.rel == m.declared().rels[relation].name);
+            REQUIRE(rule.head.change != '-');
+            REQUIRE(could.contains(n.rule));
+            asked.clear();
+            for (const auto& l: rule.body) {
+                if (l.kind != ee::LitKind::constraint) asked.insert((l.atom.change ? std::string(1, l.atom.change) : "") + l.atom.rel);
+            }
+            rules++;
+            blocks = 0;
+            of = i;
+            continue;
+        }
+        if (n.parent == 0 && n.change == '-') {
+            REQUIRE(taken-- > 0);
+            of = 0;
+        }
+        if (n.parent == 0 && n.change == '+') {
+            wished++;
+            of = 0;
+        }
+        if (n.parent != of || !of) continue;            // of what took it away
+        blocks += n.kind == Reason::lacks || n.kind == Reason::against || n.kind == Reason::fails;
+        if (n.relation) REQUIRE(asked.contains((n.change ? std::string(1, n.change) : "") + m.declared().rels[*n.relation].name));
+    }
+    REQUIRE(blocks == 1);
+    REQUIRE(taken == 0);
+    // Of a phase that did wish it, one rule that gave it is told.
+    REQUIRE(rules + e->unfit + wished <= could.size());
+    REQUIRE((wished || rules + e->unfit == could.size()));
+    return rules;
+}
+
+TEST_CASE("a machine: why not, of an event that comes with the next step", "[machine][why]")
+{
+    Machine m;
+    REQUIRE(m.declare(read(".decl e(x: number) event\n.decl f(x: number) event\n")));
+    REQUIRE(m.add(read("+f(x + 1) :- e(x).").rules[0], "t.dl"));
+    const Word row[] = {flow::word_of_int(1)};
+    REQUIRE(m.change(size_t(m.declared().find_rel("e")), row, 1));
+    REQUIRE(m.step(0));
+    const std::optional<Word> asked[] = {flow::word_of_int(2)};
+    const auto why = m.why_not(size_t(m.declared().find_rel("f")), asked);
+    REQUIRE(why);
+    REQUIRE(why->nodes.size() == 3);
+    CHECK(why->nodes[0].kind == circuit::Reason::missing);
+    CHECK((why->nodes[1].change == '+' && why->nodes[1].kind == circuit::Reason::derived));
+    CHECK(why->nodes[2].kind == circuit::Reason::given);
+}
+
 TEST_CASE("a machine: why, where a row is met below one that is not gone into", "[machine][why]")
 {
     Machine m;
@@ -815,7 +886,7 @@ TEST_CASE("a machine: why, where a row is met below one that is not gone into", 
 
 TEST_CASE("a machine equals its interpreter (E1-E4)", "[machine]")
 {
-    size_t taken = 0, refused = 0, acted = 0, later = 0, looked = 0, whys = 0;
+    size_t taken = 0, refused = 0, acted = 0, later = 0, looked = 0, whys = 0, nots = 0;
     for (const uint64_t seed: seeds(150)) {
         INFO("seed " << seed);
         Dice dice{std::mt19937_64(seed)};
@@ -922,6 +993,29 @@ TEST_CASE("a machine equals its interpreter (E1-E4)", "[machine]")
                 for (const auto& n: *names) m->rows(id(n), [&](auto row) { there.emplace_back(id(n), std::vector<Word>(row.begin(), row.end())); });
             }
             for (const auto& [n, row]: there) whys += explained(*m, n, row);
+            for (const auto* names: {&STATES, &DERIVED, &ACTIONS, &TIMERS, &EVENTS}) {
+                for (const auto& n: *names) {
+                    std::vector<std::optional<Word>> cells(2);
+                    for (auto& c: cells) {
+                        if (dice(4)) c = flow::word_of_int(int64_t(dice(4)));
+                    }
+                    const bool is = std::ranges::any_of(there, [&](const auto& t) {
+                        return t.first == id(n) && std::ranges::equal(cells, t.second, [](const auto& c, Word w) { return !c || *c == w; });
+                    });
+                    if (is) continue;
+                    std::set<uint64_t> could;
+                    for (const auto& r: want.rules) {
+                        if (r.head.rel == n && r.head.sign != '-') could.insert(r.number);
+                    }
+                    size_t gone = 0;
+                    for (size_t p = 0; p < want.phases; p++) {
+                        gone += std::ranges::any_of(want.wished[PHASES[p] + "-" + n], [&](const Row& row) {
+                            return (!cells[0] || row[0] == flow::int_of_word(*cells[0])) && (!cells[1] || row[1] == flow::int_of_word(*cells[1]));
+                        });
+                    }
+                    nots += explained_not(*m, id(n), cells, could, gone);
+                }
+            }
             for (const auto& [n, phases]: want.says) {
                 std::set<std::string> now, all;
                 for (const auto& f: phases) all.insert(f.begin(), f.end());
@@ -956,4 +1050,5 @@ TEST_CASE("a machine equals its interpreter (E1-E4)", "[machine]")
     CHECK(later > 500);
     CHECK(looked > 300);
     CHECK(whys > 3000);
+    CHECK(nots > 3000);
 }

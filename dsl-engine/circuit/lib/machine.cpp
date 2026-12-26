@@ -1396,7 +1396,7 @@ Expected<Explanation> Machine::why(size_t relation, std::span<const Word> row, c
             return make_error(ErrorCode::NOT_FOUND, "no such row in '{}'", name(relation));
         }
         Explanation one;
-        one.nodes.push_back({.kind = Reason::given, .relation = relation, .cells = {row.begin(), row.end()}, .what = {}, .kinds = {}});
+        one.nodes.push_back({.kind = Reason::given, .relation = relation, .cells = {row.begin(), row.end()}, .equal = {}, .what = {}, .kinds = {}});
         return one;
     }
     auto found = program_.circuit().why(*inner, row, limits);
@@ -1405,6 +1405,124 @@ Expected<Explanation> Machine::why(size_t relation, std::span<const Word> row, c
                                                                  : std::move(found);
     }
     return in_terms(*found);
+}
+
+Expected<std::pair<size_t, std::vector<std::optional<Word>>>> Machine::cells_of(const ee::Rule& fact, const std::string& file)
+{
+    ee::Rule r = copy_of(fact);
+    const int relation = user_.find_rel(r.head.rel);
+    std::vector<bool> open;
+    for (size_t i = 0; i < r.head.args.size(); i++) {
+        auto& a = r.head.args[i];
+        open.push_back(a->op == ExprOp::unnamed);
+        if (open.back() && relation >= 0 && i < user_.rels[size_t(relation)].attrs.size()) {
+            // Any constant of the kind, for the check.
+            const auto kind = user_.rels[size_t(relation)].attrs[i].kind;
+            a->op = ExprOp::constant;
+            a->text = kind == ee::Kind::symbol ? "" : kind == ee::Kind::float_ ? "0.0" : "0";
+            a->literal_string = kind == ee::Kind::symbol;
+            a->literal_float = kind == ee::Kind::float_;
+            a->literal_unsigned = kind == ee::Kind::unsigned_;
+        }
+    }
+    LOGOS_TRY(const auto row, row_of(r, file));
+    std::pair<size_t, std::vector<std::optional<Word>>> out{row.first, {row.second.begin(), row.second.end()}};
+    for (size_t i = 0; i < open.size(); i++) {
+        if (open[i]) {
+            out.second[i].reset();
+        }
+    }
+    return out;
+}
+
+Expected<Explanation> Machine::why_not(size_t relation, std::span<const std::optional<Word>> cells, const WhyLimits& limits)
+{
+    std::optional<Row> is;
+    rows(relation, [&](std::span<const Word> row) {
+        if (!is && std::ranges::equal(cells, row, [](const auto& c, Word w) { return !c || *c == w; })) {
+            is.emplace(row.begin(), row.end());
+        }
+    });
+    if (is) {
+        return why(relation, *is, limits);
+    }
+    const Known& k = known_[relation];
+    Explanation out;
+    out.nodes.push_back({.kind = Reason::missing, .relation = relation, .cells = {cells.begin(), cells.end()}, .equal = {}, .what = {}, .kinds = {}});
+    // What a tree says below its root, with the relations and the rules as the user knows them.
+    const auto add = [&](const Explanation& e) {
+        const size_t at = out.nodes.size() - 1;
+        for (size_t i = 1; i < e.nodes.size(); i++) {
+            Reason r = e.nodes[i];
+            r.parent = r.parent ? r.parent + at : 0;
+            if (r.relation) {
+                const Named& n = named_.at(*r.relation);
+                r.relation = n.relation;
+                r.change = n.change;
+            }
+            if (r.kind == Reason::nearly) {
+                r.rule = ours_.at(r.rule);
+            }
+            out.nodes.push_back(std::move(r));
+        }
+        out.nodes[0].more |= e.nodes[0].more;
+        if (e.nodes[0].what == "unfinished") {
+            out.nodes[0].what = e.nodes[0].what;
+        }
+        out.unfit += e.unfit;
+        out.looked += e.looked;
+        out.whole &= e.whole;
+    };
+    // Why a wish was made, below the root.
+    const auto tree = [&](const Explanation& e) {
+        const size_t at = out.nodes.size();
+        Explanation of = in_terms(e);
+        for (size_t i = 0; i < of.nodes.size(); i++) {
+            of.nodes[i].parent = i ? of.nodes[i].parent + at : 0;
+            of.nodes[i].same += of.nodes[i].kind == Reason::again ? at : 0;
+            out.nodes.push_back(std::move(of.nodes[i]));
+        }
+        out.looked += of.looked;
+        out.whole &= of.whole;
+    };
+    std::vector<size_t> inner;
+    if (kind(relation) == RelKind::plain && k.sys == Sys::none) {
+        inner.push_back(k.base);
+    }
+    for (const auto& [phase, wish]: k.wishes) {
+        inner.push_back(wish.in);
+        if (!wish.out) {
+            continue;
+        }
+        // Taken away by a wish of this step.
+        std::optional<Row> gone;
+        program_.circuit().rows(*wish.out, [&](std::span<const Word> row) {
+            if (!gone && std::ranges::equal(cells, row, [](const auto& c, Word w) { return !c || *c == w; })) {
+                gone.emplace(row.begin(), row.end());
+            }
+        });
+        if (gone) {
+            LOGOS_TRY(const auto e, program_.circuit().why(*wish.out, *gone, limits));
+            tree(e);
+        }
+    }
+    bool rules = false;
+    for (const size_t r: inner) {
+        LOGOS_TRY(const auto e, program_.circuit().why_not(r, cells, limits));
+        if (e.nodes[0].kind == Reason::missing) {
+            rules |= e.nodes[0].what != "no rules";
+            add(e);
+        }
+        else {
+            // Wished, and not there: an event for the next step, or a later phase took it away.
+            rules = true;
+            tree(e);
+        }
+    }
+    if (!rules) {
+        out.nodes[0].what = "no rules";
+    }
+    return out;
 }
 
 // The circuit's tree without what the machine put between: versions of a relation, what is kept to see
