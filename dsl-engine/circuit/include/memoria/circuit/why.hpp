@@ -73,6 +73,34 @@ struct Explanation {
     uint64_t unfit{};                               // rules whose heads have other constants
 };
 
+// What a step may do; none: as much as it wants.
+struct Limits {
+    std::optional<uint64_t> levels;                 // of a recursion
+    std::optional<uint64_t> work;                   // the rows that its nodes put out
+    explicit operator bool() const noexcept { return levels || work; }
+};
+
+// Why a step was refused, from the tables as they were where it stopped (docs/datalog-why-design.md, 7).
+struct Diagnosis {
+    enum Limit: uint8_t { levels, work };
+    struct Growth {
+        size_t relation;
+        uint64_t before, rows;                      // before the step, and where it stopped
+        char change{};                              // of a machine: `+` or `-`, what its rules wish
+    };
+    struct Grows {
+        size_t relation, column;                    // a number that gets greater with each level, or a text longer
+        bool less{};                                // or a number less
+    };
+    Limit limit{};
+    uint64_t at{};                                  // its value
+    std::vector<Growth> relations;                  // whose turn it was; of a recursion all its relations
+    std::optional<uint64_t> level;                  // of a recursion: the one it came to
+    std::vector<uint64_t> rules;                    // of a recursion those on the way below, else those that were at work
+    std::vector<Grows> grows;                       // none of a recursion: its values are old ones, and only its rows are many
+    Explanation way;                                // of a recursion: why a row of its last level is there; may be empty
+};
+
 struct WhyLimits {
     size_t nodes{1000};                             // no row is looked at further when there are so many
     size_t members{3};                              // of an aggregate; of rows that are near

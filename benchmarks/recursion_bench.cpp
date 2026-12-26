@@ -16,9 +16,10 @@
 // Recursion step by step (docs/datalog-recursion-design.md): the closure of a graph, then edges
 // that go and come again one a step, in instructions; the engine of today or the circuit.
 //
-//   recursion_bench [engine|circuit] [GRAPH=random] [NODES=300] [EDGES=600] [STEPS=100] [BUDGET=0]
+//   recursion_bench [engine|circuit] [GRAPH=random] [NODES=300] [EDGES=600] [STEPS=100] [BUDGET=0] [LIMITS=0|1]
 //
 // BUDGET: levels a step (docs/datalog-events-design.md, 6): what loading costs in steps that are cut.
+// LIMITS 1: steps have limits (docs/datalog-why-design.md, 7), which they never come to.
 //
 // random: any edges, most nodes on circles. tree: each node's edge from an earlier one, EDGES unused.
 // chain: 0 -> 1 -> ..
@@ -111,6 +112,7 @@ int main(int argc, char** argv)
         must(program.declare(must(sql::parse_datalog(decls))));
         for (const auto& r: must(sql::parse_datalog(rules)).rules) (void)must(program.add(r, "rules"));
         if (budget > 0) must(program.circuit().set_budget(1, size_t(budget)));
+        if (arg(7, "0") == "1") program.circuit().set_limits({.levels = 1'000'000, .work = uint64_t{1} << 60});
     }
     else {
         engine.emplace(must(ee::analyse(must(sql::parse_datalog(decls + rules)))));

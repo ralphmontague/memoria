@@ -114,7 +114,18 @@ public:
         }
         must(circuit_.change(size_t(head.rel_id), row, weight));
     }
-    void step() { must(circuit_.step()); }
+    void step()
+    {
+        for (int i = 0; refusals_ && i < 2; i++) {
+            if (try_step((*refusals_)() % (uint64_t{1} << (*refusals_)() % 13))) {
+                return;
+            }
+        }
+        must(circuit_.step());
+    }
+    // Before each step others that are refused, with some work done: they leave nothing (W5).
+    void refuse(uint64_t seed) { refusals_.emplace(seed); }
+    size_t refused{};
 
     std::string line(size_t rel, std::span<const Word> row)
     {
@@ -138,6 +149,39 @@ public:
     Circuit* operator->() { return &circuit_; }
 
 private:
+    std::optional<std::mt19937_64> refusals_;
+
+    bool try_step(uint64_t work)
+    {
+        const auto all = [&] {
+            std::vector<Lines> l;
+            for (size_t r = 0; r < program_.rels.size(); r++) {
+                l.push_back(rows(r));
+                l.emplace_back();
+                circuit_.changes(r, [&](auto row, int64_t w) { l.back().insert(std::format("{:+} {}", w, line(r, row))); });
+            }
+            l.emplace_back();
+            circuit_.tails([&](size_t r, uint64_t level, uint64_t n) { l.back().insert(std::format("{} {} {}", r, level, n)); });
+            circuit_.unfinished([&](size_t r, bool old) { l.back().insert(std::format("{} {}", r, old)); });
+            return l;
+        };
+        const auto before = all();
+        const auto sizes = circuit_.sizes();
+        circuit_.set_limits({.levels = {}, .work = work});
+        const auto st = circuit_.step();
+        circuit_.set_limits({});
+        INFO("a step of " << work << " rows");
+        REQUIRE(circuit_.diagnosis().has_value() == !st);
+        if (st) {
+            return true;
+        }
+        REQUIRE(error_code(st.error()) == ErrorCode::REFUSED);
+        REQUIRE(circuit_.sizes() == sizes);
+        REQUIRE(all() == before);
+        refused++;
+        return false;
+    }
+
     std::string decls_;
     ee::Program program_;
     Circuit circuit_;
@@ -515,6 +559,159 @@ TEST_CASE("why not: of several tests, the one that is false", "[circuit][why]")
     }
 }
 
+TEST_CASE("a step past a limit is refused, with a diagnosis", "[circuit][limits]")
+{
+    const std::string decls = ".decl n(x: number)\n.decl m(x: number, y: number)\n.decl e(x: number, y: number)\n.decl p(x: number, y: number, z: number)\n"
+                              ".decl t(s: symbol)\n.decl seen(x: number)\n";
+    const auto grows = [](const circuit::Diagnosis& d) {
+        std::set<std::pair<size_t, size_t>> s;
+        for (const auto& g: d.grows) {
+            s.emplace(g.relation, g.column);
+        }
+        return s;
+    };
+    using Grows = std::set<std::pair<size_t, size_t>>;
+    {
+        // One rule that counts on.
+        Subject c(decls);
+        c.rule("n(x + 1) :- n(x).", 1);
+        c.rule("seen(x) :- n(x), x < 3.", 1);
+        c->set_limits({.levels = 100, .work = {}});
+        c.fact("e(1, 2).", 1);
+        c.step();
+        c.fact("n(7).", 1);
+        const auto st = c->step();
+        REQUIRE_FALSE(st);
+        CHECK(std::string(st.error().message()).contains("more than 100 levels, over n"));
+        const auto& d = c->diagnosis();
+        REQUIRE(d);
+        CHECK(d->limit == circuit::Diagnosis::levels);
+        CHECK(d->at == 100);
+        REQUIRE(d->relations.size() == 1);
+        CHECK(d->relations[0].relation == 0);
+        CHECK(d->relations[0].before == 0);
+        CHECK(d->relations[0].rows == 100);
+        CHECK(d->level == 99);
+        CHECK(d->rules == std::vector<uint64_t>{c.number_of("n(x + 1) :- n(x).")});
+        CHECK(grows(*d) == Grows{{0, 0}});
+        CHECK(d->way.nodes.size() > 10);
+        CHECK(c.rows(0).empty());
+        CHECK(c.rows(2) == Lines{"1\t2"});
+        // What was given waits. The rule goes, and the step goes on.
+        c.rule("n(x + 1) :- n(x).", -1);
+        c.step();
+        CHECK(c.rows(0) == Lines{"7"});
+        CHECK_FALSE(c->diagnosis());
+    }
+    {
+        // Two rules, one column of which counts; a text that grows.
+        Subject c(decls);
+        c.rule("m(x, y - 1) :- p(x, y, _).", 1);
+        c.rule("p(x, y, 5) :- m(x, y), e(x, _).", 1);
+        c.rule("t(cat(s, \"a\")) :- t(s).", 1);
+        c->set_limits({.levels = 50, .work = {}});
+        c.fact("e(1, 2).", 1);
+        c.fact("m(1, 9).", 1);
+        REQUIRE_FALSE(c->step());
+        CHECK(c->diagnosis()->relations.size() == 2);
+        CHECK(std::set<uint64_t>(c->diagnosis()->rules.begin(), c->diagnosis()->rules.end())
+              == std::set<uint64_t>{c.number_of("m(x, y - 1) :- p(x, y, _)."), c.number_of("p(x, y, 5) :- m(x, y), e(x, _).")});
+        CHECK(grows(*c->diagnosis()) == Grows{{1, 1}, {3, 1}});
+        c.fact("m(1, 9).", -1);
+        c.fact("t(\"b\").", 1);
+        REQUIRE_FALSE(c->step());
+        CHECK(grows(*c->diagnosis()) == Grows{{4, 0}});
+        c.fact("t(\"b\").", -1);
+        c.step();
+    }
+    {
+        // No recursion: all with all.
+        Subject c(decls);
+        c.rule("seen(x) :- e(x, _).", 1);
+        c.rule("p(x, y, z) :- e(x, _), e(y, _), e(z, _).", 1);
+        c->set_limits({.levels = {}, .work = 20000});
+        for (int i = 0; i < 50; i++) {
+            c.fact(std::format("e({}, 0).", i), 1);
+        }
+        REQUIRE_FALSE(c->step());
+        const auto& d = c->diagnosis();
+        CHECK(d->limit == circuit::Diagnosis::work);
+        CHECK_FALSE(d->level);
+        CHECK(d->rules == std::vector<uint64_t>{c.number_of("p(x, y, z) :- e(x, _), e(y, _), e(z, _).")});
+        CHECK(d->way.nodes.empty());
+        CHECK(c.rows(2).empty());
+        c->set_limits({});
+        c.step();
+        CHECK(c->size(3) == 125000);
+    }
+    {
+        // A recursion that would end: old values, only many rows.
+        Subject c(decls);
+        c.rule("m(x, y) :- e(x, y).", 1);
+        c.rule("m(x, z) :- m(x, y), e(y, z).", 1);
+        c->set_limits({.levels = {}, .work = 10000});
+        for (int i = 0; i < 60; i++) {
+            c.fact(std::format("e({}, {}).", i, (i * 7 + 1) % 60), 1);
+            c.fact(std::format("e({}, {}).", i, (i * 11 + 5) % 60), 1);
+        }
+        REQUIRE_FALSE(c->step());
+        CHECK(c->diagnosis()->level);
+        CHECK(c->diagnosis()->rules == std::vector<uint64_t>{c.number_of("m(x, z) :- m(x, y), e(y, z).")});
+        CHECK(c->diagnosis()->grows.empty());
+    }
+}
+
+TEST_CASE("a refused step leaves an order that it made as if never, and levels are a step's own", "[circuit][limits]")
+{
+    // The rule's edges by their constants need an order of e that nothing else has, made when it is first of use.
+    const std::string decls = ".decl a(x: number, k: number)\n.decl e(y: number, c: number, x: number)\n.decl out(y: number)\n.decl n(x: number)\n";
+    Subject c(decls, 0);
+    const std::string rule = "out(y) :- a(x, 7), e(y, 3, x).";
+    c.rule(rule, 1);
+    c.rule("n(x + 1) :- n(x), x < 10.", 1);
+    c.fact("e(1, 3, 1).", 1);
+    for (int i = 2; i < 5; i++) {
+        c.fact(std::format("e({}, 3, {}).", i, i), 1);
+        c.fact(std::format("e({}, 4, {}).", i, i), 1);              // more facts of x than the rule has edges
+        c.fact(std::format("e({}, 5, {}).", i, i), 1);
+        c.fact(std::format("a({}, 7).", i), 1);
+    }
+    size_t refused = 0;
+    for (uint64_t work = 0;; work++) {
+        c->set_limits({.levels = {}, .work = work});
+        if (c->step()) {
+            break;
+        }
+        refused++;
+    }
+    CHECK(refused > 10);
+    CHECK(c.rows(2) == Lines{"2", "3", "4"});
+    c->set_limits({});
+    c.fact("e(2, 3, 2).", -1);
+    c.fact("a(3, 7).", -1);
+    c.step();
+    CHECK(c.rows(2) == Lines{"4"});
+    Subject fresh(decls, 0);
+    fresh.rule(rule, 1);
+    fresh.rule("n(x + 1) :- n(x), x < 10.", 1);
+    for (const auto* f: {"e(1, 3, 1).", "e(3, 3, 3).", "e(4, 3, 4).", "a(2, 7).", "a(4, 7)."}) {
+        fresh.fact(f, 1);
+    }
+    for (int i = 2; i < 5; i++) {
+        fresh.fact(std::format("e({}, 4, {}).", i, i), 1);
+        fresh.fact(std::format("e({}, 5, {}).", i, i), 1);
+    }
+    fresh.step();
+    CHECK(c->sizes() == fresh->sizes());
+    // Ten levels a step, and there may be twelve.
+    c->set_limits({.levels = 12, .work = {}});
+    for (int i = 0; i < 4; i++) {
+        c.fact("n(1).", i % 2 ? -1 : 1);
+        c.step();
+        CHECK(c.rows(3).size() == (i % 2 ? 0 : 10));
+    }
+}
+
 TEST_CASE("a group asked for and no more in one step leaves nothing", "[circuit][aggregate]")
 {
     // u(0) gives d0, whose match asks for the group, and then the negation takes the match back: it comes later here, by the
@@ -555,6 +752,9 @@ TEST_CASE("random programs and steps: each relation, each change, each table (C1
         // So that small tables take the ways of large ones too.
         const size_t many = std::array<size_t, 3>{64, 0, 2}[seed % 3];
         Subject c(DECLS, many);
+        if (seed % 2) {
+            c.refuse(seed);
+        }
         std::vector<Lines> before(RELS.size());
         for (int step = 0; step < 8; step++) {
             std::vector<std::pair<std::string, int>> rules, facts;
@@ -708,6 +908,9 @@ TEST_CASE("the partial matches that change are those a plain evaluation finds (C
     for (const uint64_t seed: seeds(60)) {
         Random r{std::mt19937_64(seed)};
         Subject c(decls, std::array<size_t, 3>{64, 0, 2}[seed % 3]);
+        if (seed % 2) {
+            c.refuse(seed);
+        }
         Prefixes p;
         std::set<size_t> rules;
         std::set<std::string> before;
@@ -757,6 +960,9 @@ TEST_CASE("random programs with recursions: groups that come, grow and part (R1)
         Source source{DECLS, {}, {}};
         const size_t many = std::array<size_t, 3>{64, 0, 2}[seed % 3];
         Subject c(DECLS, many);
+        if (seed % 2) {
+            c.refuse(seed);
+        }
         std::vector<Lines> before(RELS.size());
         std::map<std::string, int> times;       // a rule may be there more than once
         for (int step = 0; step < 8; step++) {
@@ -1209,6 +1415,9 @@ TEST_CASE("why a row is there, and why another is not: random programs with recu
         Random r{std::mt19937_64(seed)};
         Source source{DECLS, {}, {}};
         Subject c(DECLS, std::array<size_t, 3>{64, 0, 2}[seed % 3]);
+        if (seed % 2) {
+            c.refuse(seed);
+        }
         for (int step = 0; step < 4; step++) {
             for (size_t i = 1 + r.below(step ? 4 : 8); i > 0; i--) {
                 if (!source.rules.empty() && r.one_in(3)) {
@@ -1380,6 +1589,9 @@ TEST_CASE("a step in stages, and what each rule gave", "[circuit]")
         Random r{std::mt19937_64(seed)};
         Source source{DECLS, {}, {}};
         Subject c(DECLS, std::array<size_t, 3>{64, 0, 2}[seed % 3]);
+        if (seed % 2) {
+            c.refuse(seed);
+        }
         c->watch(true);
         std::vector<size_t> stage(RELS.size());
         for (size_t i = INPUTS; i < RELS.size(); i++) {
@@ -1501,6 +1713,9 @@ TEST_CASE("recursions that are cut by a budget and go on (E6)", "[circuit]")
         Source source{DECLS, {}, {}};
         const circuit::Options options{.many = std::array<size_t, 3>{64, 0, 2}[seed % 3]};
         Subject c(DECLS, options);
+        if (seed % 2) {
+            c.refuse(seed);
+        }
         // Declared before the rules, or when there are some, which may be there twice.
         const int declared = r.one_in(2) ? -1 : int(r.below(4));
         std::map<std::string, int> times;
@@ -1786,6 +2001,9 @@ TEST_CASE("closures of small graphs whose edges come and go (R1, R2)", "[circuit
     for (const uint64_t seed: seeds(60)) {
         Random r{std::mt19937_64(seed)};
         Subject c(decls, std::array<size_t, 3>{64, 0, 2}[seed % 3]);
+        if (seed % 2) {
+            c.refuse(seed);
+        }
         for (const char* rule: {"p(x, y) :- e(x, y).", "p(x, z) :- p(x, y), e(y, z).", "q(x, y) :- e(x, y).", "q(x, z) :- q(x, y), q(y, z).",
                                 "odd(x, y) :- e(x, y).", "odd(x, z) :- even(x, y), e(y, z).", "even(x, z) :- odd(x, y), odd(y, z), x != 9.",
                                 "even(x, z) :- odd(x, y), e(y, z)."}) {
@@ -2137,7 +2355,11 @@ TEST_CASE("a program's history does not matter: relations that come late, rules 
                 }
                 REQUIRE(before[i] == want[i]);
             }
-            REQUIRE(c.p.circuit().sizes() == fresh.p.circuit().sizes());
+            auto now = c.p.circuit().sizes(), then = fresh.p.circuit().sizes();
+            if (forgets(analysed(source.text()))) {
+                now.tokens = then.tokens = now.waiting = then.waiting = 0;
+            }
+            REQUIRE(now == then);
             REQUIRE(c.p.rules() == fresh.p.rules());
         }
     }

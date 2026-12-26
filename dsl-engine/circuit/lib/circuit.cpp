@@ -245,6 +245,7 @@ struct Circuit::Impl {
         bool looser{};                  // one of the uses is gone
         uint64_t rounds{};              // since somebody asked, if they are watched
         uint64_t levels{};              // of this step, if it has a budget
+        uint64_t taken{};               // of this step, if they have a limit
     };
 
     // An aggregate (section 5). The groups asked for, a set; the rows found for them, which
@@ -352,6 +353,8 @@ struct Circuit::Impl {
     std::unordered_map<std::string, size_t> pattern_of;
     std::unordered_map<std::string, Edge> edges;    // (pattern, b, constants)
     std::unordered_map<uint64_t, Way> way_to;
+    std::unordered_map<std::string, uint64_t> went; // with limits: the numbers of the edges that go with the next step
+    bool reviving{};
     uint64_t last_b{};
     std::vector<Group> groups;
     std::map<std::pair<size_t, size_t>, uint64_t> negative;     // nodes: reads through a negation or an aggregate
@@ -413,6 +416,429 @@ struct Circuit::Impl {
         return {};
     }
 
+    // ---- A step's log (docs/datalog-why-design.md, 7)
+
+    // A table by its place: it may move while a step runs.
+    struct At {
+        enum Kind: uint32_t { tokens, net, net_by_consts, kids, counts, given, order, group, waiting };
+        Kind kind;
+        uint32_t of{}, at{};
+    };
+    Arrangement& arrangement(const At& t)
+    {
+        switch (t.kind) {
+            case At::tokens: return tokens(t.of);
+            case At::net: return net(t.of);
+            case At::net_by_consts: return net_by_consts(t.of);
+            case At::kids: return kids();
+            case At::counts: return rels[t.of].counts;
+            case At::given: return *rels[t.of].given;
+            case At::order: return rels[t.of].orders[t.at].rows;
+            case At::group: return aggs[t.of].table;
+            default: return readings[t.of].waiting;
+        }
+    }
+
+    Limits limits;
+    std::optional<Diagnosis> diagnosis;
+    bool logging{};
+    std::vector<Word> log;                          // the batches added: table, rows, columns, the cells, the weights
+    // What there was between the steps besides the tables.
+    struct Kept {
+        std::vector<std::pair<size_t, Rows>> changes, deltas;       // by relation
+        std::vector<size_t> queued, new_edges, put_off;
+        std::vector<std::tuple<size_t, Rows, Rows>> edges;          // by pattern: of new_edges, of new_kids
+        std::vector<std::tuple<size_t, Word, Rows>> agenda;
+        std::set<size_t> tails, open, waits;
+        StepStats stats;
+        bool begun{};                               // `deltas` are here, and not in their places
+    };
+    std::optional<Kept> kept;
+    std::vector<std::pair<size_t, size_t>> made_orders;             // in this step: relation, order
+    std::vector<size_t> made_by_consts;                             // patterns
+    // Whose turn it is.
+    std::optional<size_t> turn;
+    const Pat* doing{};
+    const Reading* reading{};
+
+    Expected<void> add_to(const At& t, const Rows& sorted)
+    {
+        if (logging) {
+            for (const auto& f: sorted.frames()) {
+                const BatchView v = f.view();
+                if (v.rows() == 0) {
+                    continue;
+                }
+                const Word head[] = {Word(t.kind) | Word(t.at) << 32, t.of, v.rows(), v.columns()};
+                log.insert(log.end(), std::begin(head), std::end(head));
+                for (size_t c = 0; c < v.columns(); c++) {
+                    log.insert(log.end(), v.column(c), v.column(c) + v.rows());
+                }
+                const size_t at = log.size();
+                log.resize(at + v.rows());
+                std::memcpy(log.data() + at, v.weights(), v.rows() * sizeof(Word));
+            }
+        }
+        return add_to(arrangement(t), sorted);
+    }
+
+    // Each batch of the log: fn(table, rows, columns, cells, weights).
+    template <typename Fn>
+    Expected<void> each_logged(Fn&& fn)
+    {
+        for (size_t at = 0; at < log.size();) {
+            const At t{typename At::Kind(uint32_t(log[at])), uint32_t(log[at + 1]), uint32_t(log[at] >> 32)};
+            const size_t n = log[at + 2], columns = log[at + 3];
+            const Word* cells = log.data() + at + 4;
+            LOGOS_TRY_VOID(fn(t, n, columns, cells, cells + n * columns));
+            at += 4 + n * (columns + 1);
+        }
+        return {};
+    }
+
+    Expected<Rows> copy_of(const Rows& rows)
+    {
+        Rows out(pool, rows.columns());
+        for (const auto& f: rows.frames()) {
+            LOGOS_TRY_VOID(out.append(f.view(), 0, f.rows()));
+        }
+        return out;
+    }
+
+    Expected<void> keep()
+    {
+        Kept k;
+        const auto change = [&](size_t r) -> Expected<void> {
+            if (!rels[r].change.empty()) {
+                LOGOS_TRY(auto rows, copy_of(rels[r].change));
+                k.changes.emplace_back(r, std::move(rows));
+            }
+            return {};
+        };
+        for (const auto& [rank, r]: queue) {
+            k.queued.push_back(r);
+            LOGOS_TRY_VOID(change(r));
+        }
+        k.put_off = put_off;
+        for (const size_t r: put_off) {
+            if (!rels[r].queued) {
+                LOGOS_TRY_VOID(change(r));
+            }
+        }
+        k.new_edges = new_edges;
+        for (const size_t p: new_edges) {
+            LOGOS_TRY(auto e, copy_of(patterns[p]->new_edges));
+            LOGOS_TRY(auto kid, copy_of(patterns[p]->new_kids));
+            k.edges.emplace_back(p, std::move(e), std::move(kid));
+        }
+        k.tails = tails;
+        k.open = open;
+        k.waits = waits;
+        for (const size_t l: tails) {
+            for (const auto& [level, rows]: rels[l].agenda) {
+                LOGOS_TRY(auto c, copy_of(rows));
+                k.agenda.emplace_back(l, level, std::move(c));
+            }
+        }
+        k.stats = stats;
+        kept = std::move(k);
+        logging = true;
+        return {};
+    }
+
+    Expected<void> hold() { return limits && ok && !logging ? keep() : Expected<void>{}; }
+    Expected<void> drop()
+    {
+        if (logging) {
+            LOGOS_TRY_VOID(undo());
+            ok = true;
+        }
+        return ok ? Expected<void>{} : make_error(ErrorCode::CONFLICT, "the circuit failed in an earlier step and cannot go on");
+    }
+
+    void forget_log()
+    {
+        logging = false;
+        log.clear();
+        if (log.capacity() > size_t{1} << 20) {
+            log.shrink_to_fit();
+        }
+        kept.reset();
+        made_orders.clear();
+        made_by_consts.clear();
+    }
+
+    // All as it was before begin().
+    Expected<void> undo()
+    {
+        logging = false;
+        run.most = std::numeric_limits<uint64_t>::max();
+        for (auto& r: rels) {
+            r.change.clear();
+            r.agenda.clear();
+            r.queued.reset();
+            r.turns = false;
+        }
+        for (auto& g: readings) {
+            g.held.clear();
+        }
+        for (auto& p: patterns) {
+            p->held.clear();
+            p->passing.clear();
+            p->new_edges.clear();
+            p->new_kids.clear();
+        }
+        for (auto& a: aggs) {
+            a.change.clear();
+            a.touched.clear();
+        }
+        for (auto& t: new_tokens) {
+            t.clear();
+        }
+        queue.clear();
+        if (kept->begun) {
+            for (const size_t r: std::exchange(reported, {})) {
+                rels[r].delta.clear();
+            }
+        }
+        done_rank.reset();
+        forget_watched();
+        for (const size_t g: std::exchange(budgeted, {})) {
+            groups[g].levels = 0;
+        }
+        const auto made = [&](const At& t) { return t.kind == At::order && std::ranges::contains(made_orders, std::pair<size_t, size_t>(t.of, t.at)); };
+        LOGOS_TRY_VOID(each_logged([&](const At& t, size_t n, size_t columns, const Word* cells, const Word* weights) -> Expected<void> {
+            if (made(t)) {
+                return {};
+            }
+            for (size_t from = 0; from < n; from += Pool::ROWS) {
+                const size_t m = std::min(n - from, Pool::ROWS);
+                LOGOS_TRY(auto b, pool.take(columns));
+                const flow::Frame f = b.frame();
+                for (size_t c = 0; c < columns; c++) {
+                    std::copy_n(cells + c * n + from, m, f.column(c));
+                }
+                for (size_t i = 0; i < m; i++) {
+                    f.weights()[i] = -int64_t(weights[from + i]);
+                }
+                f.set_rows(m);
+                LOGOS_TRY_VOID(arrangement(t).add(b.view()));
+                pool.give(std::move(b));
+            }
+            return {};
+        }));
+        // An order that the step made has its rows of then: again from the relation's.
+        for (const auto& [r, i]: made_orders) {
+            LOGOS_TRY_VOID(fill(rels[r], rels[r].orders[i]));
+        }
+        for (const size_t p: made_by_consts) {
+            patterns[p]->by_consts = false;
+        }
+        Kept k = std::move(*kept);
+        for (auto& [r, rows]: k.changes) {
+            rels[r].change = std::move(rows);
+        }
+        for (auto& [r, rows]: k.deltas) {
+            rels[r].delta = std::move(rows);
+            reported.push_back(r);
+        }
+        for (auto& [p, e, kid]: k.edges) {
+            patterns[p]->new_edges = std::move(e);
+            patterns[p]->new_kids = std::move(kid);
+        }
+        new_edges = std::move(k.new_edges);
+        for (auto& [l, level, rows]: k.agenda) {
+            rels[l].agenda.emplace(level, std::move(rows));
+        }
+        tails = std::move(k.tails);
+        open = std::move(k.open);
+        waits = std::move(k.waits);
+        put_off = std::move(k.put_off);
+        for (const size_t r: k.queued) {
+            wake(r);
+        }
+        stats = k.stats;
+        forget_log();
+        return {};
+    }
+
+    // An error in a step: with a log all is undone, and the error is told all the same.
+    Expected<void> refused(Expected<void> e)
+    {
+        if (e || !logging) {
+            return e;
+        }
+        if (error_code(e.error()) == ErrorCode::REFUSED) {
+            diagnose();
+        }
+        LOGOS_TRY_VOID(undo());
+        ok = true;
+        return e;
+    }
+
+    // The rules that have a pattern the circuit was at, the first few.
+    std::vector<uint64_t> at_work() const
+    {
+        std::vector<uint64_t> out;
+        std::set<size_t> of;
+        if (doing) {
+            of.insert(pattern_of.at(doing->is.text()));
+        }
+        else if (reading) {
+            of.insert(reading->patterns.begin(), reading->patterns.end());
+        }
+        std::vector<uint64_t> all;
+        for (const auto& [number, way]: way_to) {
+            if (patterns[way.pattern]->is.kind == Pattern::head) {
+                all.push_back(number);
+            }
+        }
+        std::ranges::sort(all);
+        for (const uint64_t rule: all) {
+            if (of.empty() || out.size() == 8) {
+                break;
+            }
+            for (const auto& s: steps_of(rule)) {
+                const auto p = pattern_of.find(s.pattern.text());
+                if (p != pattern_of.end() && of.contains(p->second)) {
+                    out.push_back(rule);
+                    break;
+                }
+            }
+        }
+        return out;
+    }
+
+    void diagnose()
+    {
+        Diagnosis d;
+        d.limit = run.rows > run.most ? Diagnosis::work : Diagnosis::levels;
+        d.at = d.limit == Diagnosis::work ? *limits.work : limits.levels.value_or(options.rounds);
+        run.most = std::numeric_limits<uint64_t>::max();
+        std::vector<size_t> members;
+        if (turn && rels[*turn].plain) {
+            for (const size_t m: groups[rels[*turn].group].members) {
+                members.push_back(*rels[m].plain);
+            }
+        }
+        else if (turn) {
+            members.push_back(*turn);
+        }
+        for (const size_t m: members) {
+            if (!rels[m].id) {
+                continue;
+            }
+            // A recursion's rows are those with levels: the plain ones follow.
+            const size_t r = rels[m].recursive ? *rels[m].leveled : m;
+            int64_t now = 0, by = 0;
+            for (const auto& run: rels[r].orders[0].rows.runs()) {
+                now += std::accumulate(run.rows.weights(), run.rows.weights() + run.rows.rows(), int64_t{0});
+            }
+            (void)each_logged([&](const At& t, size_t n, size_t, const Word*, const Word* weights) -> Expected<void> {
+                if (t.kind == At::order && t.of == r && t.at == 0) {
+                    by += std::accumulate(weights, weights + n, int64_t{0}, [](int64_t s, Word w) { return s + int64_t(w); });
+                }
+                return {};
+            });
+            d.relations.push_back({*rels[m].id, uint64_t(now - by), uint64_t(now)});
+        }
+        if (turn && rels[*turn].plain) {
+            the_way(members, d);
+        }
+        if (d.rules.empty()) {
+            d.rules = at_work();
+        }
+        diagnosis = std::move(d);
+    }
+
+    // The rows of a recursion's relation as far as it came, which wait for its end: for the diagnosis, undone with the rest.
+    Expected<void> catch_up(size_t relation)
+    {
+        Rel& r = rels[relation];
+        if (r.change.empty()) {
+            return {};
+        }
+        LOGOS_TRY(const auto change, run.sort(std::exchange(r.change, Rows(pool, r.is.kinds.size()))));
+        LOGOS_TRY(const auto delta, run.distinct(change, r.counts));
+        LOGOS_TRY_VOID(add_to(At{At::counts, uint32_t(relation)}, change));
+        for (size_t i = 0; i < r.orders.size() && !delta.empty(); i++) {
+            if (i == 0) {
+                LOGOS_TRY_VOID(add_to(At{At::order, uint32_t(relation)}, delta));
+                continue;
+            }
+            LOGOS_TRY(auto p, run.select(r.orders[i].permute, delta));
+            LOGOS_TRY(const auto o, run.sort(std::move(p)));
+            LOGOS_TRY_VOID(add_to(At{At::order, uint32_t(relation), uint32_t(i)}, o));
+        }
+        return {};
+    }
+
+    // Of a recursion that goes on: a row of its last level, what it is there by, and what grows on that way.
+    void the_way(const std::vector<size_t>& members, Diagnosis& d)
+    {
+        std::optional<std::pair<Word, std::pair<size_t, Row>>> last;
+        for (const size_t m: members) {
+            if (!catch_up(m)) {
+                return;
+            }
+            rows_with(rels[*rels[m].leveled].orders[0].rows, {}, [&](std::span<const Word> row, int64_t) {
+                if (!last || flow::int_of_word(row.back()) > flow::int_of_word(last->first)) {
+                    last.emplace(row.back(), std::pair(m, Row(row.begin(), row.end() - 1)));
+                }
+                return true;
+            });
+        }
+        if (!last) {
+            return;
+        }
+        d.level = uint64_t(flow::int_of_word(last->first));
+        auto way = explain(last->second.first, last->second.second, {.nodes = 64});
+        if (!way) {
+            return;                                 // a deletion was on its way down: rows are there without what held them
+        }
+        // Down from row to row of the recursion, each the first of its rule's.
+        std::map<size_t, std::vector<const Cells*>> of;
+        std::set<uint64_t> rules;
+        for (size_t at = 0;;) {
+            const Reason& n = way->nodes[at];
+            of[*n.relation].push_back(&n.cells);
+            if (n.kind != Reason::derived) {
+                break;
+            }
+            size_t next = 0;
+            for (size_t i = at + 1; i < way->nodes.size() && !next; i++) {
+                const Reason& k = way->nodes[i];
+                if (k.parent == at && k.relation && (k.kind == Reason::derived || k.kind == Reason::deeper || k.kind == Reason::given) &&
+                    std::ranges::any_of(members, [&](size_t m) { return rels[m].id == *k.relation; })) {
+                    next = i;
+                }
+            }
+            if (!next) {
+                break;
+            }
+            rules.insert(n.rule);
+            at = next;
+        }
+        d.rules.assign(rules.begin(), rules.end());
+        for (const auto& [r, rows]: of) {
+            for (size_t c = 0; rows.size() > 2 && c < rows[0]->size(); c++) {
+                // From the last level down: less with each, or more.
+                bool less = true, more = true;
+                for (size_t i = 1; i < rows.size(); i++) {
+                    const Word a = *(*rows[i - 1])[c], b = *(*rows[i])[c];
+                    const auto by = rels[outside[r]].is.kinds[c] == ee::Kind::symbol ? symbols.text(a).size() <=> symbols.text(b).size()
+                                                                                    : flow::int_of_word(a) <=> flow::int_of_word(b);
+                    more &= by > 0;
+                    less &= by < 0 && rels[outside[r]].is.kinds[c] != ee::Kind::symbol;
+                }
+                if (less || more) {
+                    d.grows.push_back({r, c, less});
+                }
+            }
+        }
+        d.way = std::move(*way);
+    }
+
     // ---- Patterns
 
     Expected<size_t> order_of(size_t relation, const Places& first)
@@ -431,17 +857,28 @@ struct Circuit::Impl {
         }
         Order o{all, table(all.size()), {}};
         LOGOS_TRY_VOID(Runner::describe(o.permute, flow::describe_select(all.size(), {}, {}, {}, all)));
-        Rows rows(pool, all.size());
+        LOGOS_TRY_VOID(fill(r, o));
+        r.orders.push_back(std::move(o));
+        if (logging) {
+            made_orders.emplace_back(relation, r.orders.size() - 1);
+        }
+        return r.orders.size() - 1;
+    }
+
+    // Another order's rows, from the first's.
+    Expected<void> fill(Rel& r, Order& o)
+    {
+        o.rows = table(o.columns.size());
+        Rows rows(pool, o.columns.size());
         for (const auto& run: r.orders[0].rows.runs()) {
             LOGOS_TRY_VOID(rows.append(run.rows, 0, run.rows.rows()));
         }
-        if (!rows.empty()) {
-            LOGOS_TRY(auto p, run.select(o.permute, rows));
-            LOGOS_TRY(auto s, run.sort(std::move(p)));
-            LOGOS_TRY_VOID(add_to(o.rows, s));
+        if (rows.empty()) {
+            return {};
         }
-        r.orders.push_back(std::move(o));
-        return r.orders.size() - 1;
+        LOGOS_TRY(auto p, run.select(o.permute, rows));
+        LOGOS_TRY(auto s, run.sort(std::move(p)));
+        return add_to(o.rows, s);
     }
 
     Expected<size_t> pattern(const Pattern& p)
@@ -1145,7 +1582,8 @@ struct Circuit::Impl {
 
     Expected<Explanation> why_not(size_t relation, const Cells& cells, const WhyLimits& limits)
     {
-        if (!queue.empty() || !new_edges.empty()) {
+        LOGOS_TRY(const bool some, something_waits());
+        if (some) {
             return make_error(ErrorCode::CONFLICT, "something was given or a rule changed since the last step: a step first");
         }
         Why w{{}, limits, {}, {}, {.few = limits.few}};
@@ -1274,14 +1712,46 @@ struct Circuit::Impl {
         }
     }
 
+    // Given or changed since the last step, and not taken back since.
+    Expected<bool> something_waits()
+    {
+        const auto some = [&](const Rows& rows) -> Expected<bool> {
+            if (rows.empty()) {
+                return false;
+            }
+            LOGOS_TRY(auto c, copy_of(rows));
+            LOGOS_TRY(const auto s, run.sort(std::move(c)));
+            return !s.empty();
+        };
+        for (const auto& [rank, r]: queue) {
+            LOGOS_TRY(const bool is, some(rels[r].change));
+            if (is) {
+                return true;
+            }
+        }
+        for (const size_t p: new_edges) {
+            LOGOS_TRY(const bool is, some(patterns[p]->new_edges));
+            if (is) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     Expected<Explanation> why(size_t relation, std::span<const Word> row, const WhyLimits& limits)
     {
-        if (!queue.empty() || !new_edges.empty()) {
+        LOGOS_TRY(const bool some, something_waits());
+        if (some) {
             return make_error(ErrorCode::CONFLICT, "something was given or a rule changed since the last step: a step first");
         }
         if (weight_of(rels[relation].orders[0].rows, row) == 0) {
             return make_error(ErrorCode::NOT_FOUND, "no such row in {}", names[relation]);
         }
+        return explain(relation, row, limits);
+    }
+
+    Expected<Explanation> explain(size_t relation, std::span<const Word> row, const WhyLimits& limits)
+    {
         Why w{{}, limits, {}, {}, {.few = limits.few}};
         w.node_of.emplace(std::pair{relation, Row(row.begin(), row.end())}, 0);
         add_reason(w, Reason::deeper, 0, relation, Cells(row.begin(), row.end()));
@@ -1550,7 +2020,9 @@ struct Circuit::Impl {
             const std::string key = edge_key(id, b, s.consts);
             auto it = edges.find(key);
             if (it == edges.end()) {
-                it = edges.emplace(key, Edge{number && &s == &steps.back() ? *number : ++last_b, 0}).first;
+                const auto old = reviving ? went.find(key) : went.end();
+                const bool again = old != went.end() && !way_to.contains(old->second);
+                it = edges.emplace(key, Edge{number && &s == &steps.back() ? *number : again ? old->second : ++last_b, 0}).first;
                 way_to[it->second.to] = Way{id, &it->first};
             }
             const uint64_t to = it->second.to;
@@ -1579,6 +2051,9 @@ struct Circuit::Impl {
                 if (!is) {
                     if (const auto way = way_to.find(to); way != way_to.end() && way->second.key == &it->first) {
                         way_to.erase(way);
+                    }
+                    if (limits) {
+                        went[it->first] = to;
                     }
                     edges.erase(it);
                 }
@@ -1734,6 +2209,7 @@ struct Circuit::Impl {
         LOGOS_TRY(auto sorted, run.sort(std::move(met)));
         return each_pattern(sorted, [&](size_t id, const Rows& part) -> Expected<void> {
             Pat& p = *patterns[id];
+            doing = &p;
             LOGOS_TRY(auto rows, run.select(p.met, part));
             return by_net(p, std::move(rows));
         });
@@ -1847,7 +2323,9 @@ struct Circuit::Impl {
             return {};
         }
         LOGOS_TRY(auto held, run.sort(std::exchange(g.held, Rows(pool, 2 + g.width))));
-        LOGOS_TRY_VOID(add_to(g.waiting, held));
+        doing = nullptr;
+        reading = &g;
+        LOGOS_TRY_VOID(add_to(At{At::waiting, uint32_t(&g - readings.data())}, held));
         const size_t k = g.key.size(), n = rels[g.relation].is.kinds.size();
         Rows few(pool, 2 + g.width), many(pool, 2 + g.width);
         if (const Arrangement& facts = rels[g.relation].orders[g.order].rows; g.constants && many_of(held, facts, k)) {
@@ -1926,6 +2404,7 @@ struct Circuit::Impl {
     Expected<void> by_edges(Pat& p, const Rows& sorted)
     {
         const size_t w = p.is.width, m = p.is.consts, all = p.is.edge_consts(), left = 2 + w;
+        doing = &p;
         Places out;
         for (const uint32_t c: columns_of(p.is, Column::key)) {
             out.push_back(2 + p.is.columns[c].at);
@@ -2082,6 +2561,9 @@ struct Circuit::Impl {
             return {};
         }
         p.by_consts = true;
+        if (logging) {
+            made_by_consts.push_back(id);
+        }
         const size_t m = p.is.consts, all = p.is.edge_consts();
         Rows self(pool, 1);
         const Word one[1] = {id};
@@ -2094,7 +2576,7 @@ struct Circuit::Impl {
         NodePtr join;
         LOGOS_TRY(auto rows, run.join(join, self, net(all), 1, out));
         LOGOS_TRY(auto sorted, run.sort(std::move(rows)));
-        return add_to(net_by_consts(all), sorted);
+        return add_to(At{At::net_by_consts, uint32_t(all)}, sorted);
     }
 
     // The changed tokens to their tables and to the patterns that continue them, until there
@@ -2110,7 +2592,7 @@ struct Circuit::Impl {
                 some = true;
                 LOGOS_TRY(auto t, run.sort(std::exchange(new_tokens[w], Rows(pool, 1 + w))));
                 stats.tokens += t.size();
-                LOGOS_TRY_VOID(add_to(tokens(w), t));
+                LOGOS_TRY_VOID(add_to(At{At::tokens, uint32_t(w)}, t));
                 if (token_kids.size() <= w) {
                     token_kids.resize(w + 1);
                 }
@@ -2170,6 +2652,7 @@ struct Circuit::Impl {
     {
         for (const size_t id: std::exchange(new_edges, {})) {
             Pat& p = *patterns[id];
+            doing = &p;
             const size_t w = p.is.width, m = p.is.consts, all = p.is.edge_consts(), n = p.is.columns.size();
             LOGOS_TRY(auto kid_rows, run.sort(std::exchange(p.new_kids, Rows(pool, 1))));
             LOGOS_TRY(auto rows, run.sort(std::exchange(p.new_edges, Rows(pool, 2 + all))));
@@ -2235,7 +2718,7 @@ struct Circuit::Impl {
                     if (!waits.empty()) {
                         LOGOS_TRY(auto r, run.select(p.kid_wait, waits));
                         LOGOS_TRY(auto sorted, run.sort(std::move(r)));
-                        LOGOS_TRY_VOID(add_to(readings[p.reading].waiting, sorted));
+                        LOGOS_TRY_VOID(add_to(At{At::waiting, uint32_t(p.reading)}, sorted));
                     }
                 }
             }
@@ -2270,11 +2753,11 @@ struct Circuit::Impl {
                 }
             }
             LOGOS_TRY(auto a, run.sort(std::move(by_b)));
-            LOGOS_TRY_VOID(add_to(net(all), a));
+            LOGOS_TRY_VOID(add_to(At{At::net, uint32_t(all)}, a));
             LOGOS_TRY(auto b, run.sort(std::move(by_consts)));
-            LOGOS_TRY_VOID(add_to(net_by_consts(all), b));
+            LOGOS_TRY_VOID(add_to(At{At::net_by_consts, uint32_t(all)}, b));
             LOGOS_TRY(auto c, run.sort(std::move(new_kids)));
-            LOGOS_TRY_VOID(add_to(kids(), c));
+            LOGOS_TRY_VOID(add_to(At{At::kids}, c));
         }
         return {};
     }
@@ -2327,10 +2810,10 @@ struct Circuit::Impl {
                 }
             }
             LOGOS_TRY(auto sorted, run.sort(std::move(parts)));
-            LOGOS_TRY_VOID(add_to(a.table, sorted));
+            LOGOS_TRY_VOID(add_to(At{At::group, uint32_t(&a - aggs.data())}, sorted));
         }
         else {
-            LOGOS_TRY_VOID(add_to(a.table, change));
+            LOGOS_TRY_VOID(add_to(At{At::group, uint32_t(&a - aggs.data())}, change));
         }
 
         LOGOS_TRY(auto met, run.join(a.there, touched, asked.orders[0].rows, g, range(0, g)));
@@ -2420,6 +2903,7 @@ struct Circuit::Impl {
         Rel& r = rels[relation];
         const size_t n = r.is.kinds.size();
         stats.relations++;
+        turn = relation;
         if (r.asks && open.contains(r.node)) {
             // Asked now, it says what it did when what it reads was finished; its changes wait.
             put_off.push_back(relation);
@@ -2445,7 +2929,7 @@ struct Circuit::Impl {
         if (!r.change.empty()) {
             LOGOS_TRY(auto change, run.sort(std::exchange(r.change, Rows(pool, n))));
             LOGOS_TRY(delta, run.distinct(change, r.counts));
-            LOGOS_TRY_VOID(add_to(r.counts, change));
+            LOGOS_TRY_VOID(add_to(At{At::counts, uint32_t(relation)}, change));
         }
         return spread(relation, std::move(delta));
     }
@@ -2457,7 +2941,7 @@ struct Circuit::Impl {
         if (r.given) {
             Rows one(pool, row.size());
             LOGOS_TRY_VOID(one.append(row, weight));
-            LOGOS_TRY_VOID(add_to(*r.given, one));
+            LOGOS_TRY_VOID(add_to(At{At::given, uint32_t(relation)}, one));
         }
         if (r.recursive) {
             std::vector<Word> with(row.begin(), row.end());
@@ -2476,6 +2960,7 @@ struct Circuit::Impl {
         const std::vector<size_t> members = groups[group].members;
         stats.relations++;
         stats.rounds++;
+        turn = members[0];
         done_rank = rank_of(members[0]);
         for (const size_t m: members) {
             Rel& l = rels[m];
@@ -2498,7 +2983,7 @@ struct Circuit::Impl {
             const size_t n = l.is.kinds.size() - 1;
             if (!l.change.empty()) {
                 LOGOS_TRY(const auto change, run.sort(std::exchange(l.change, Rows(pool, n + 1))));
-                LOGOS_TRY_VOID(add_to(l.counts, change));
+                LOGOS_TRY_VOID(add_to(At{At::counts, uint32_t(m)}, change));
                 std::vector<Word> row(n + 1);
                 for (const auto& f: change.frames()) {
                     const BatchView v = f.view();
@@ -2530,8 +3015,8 @@ struct Circuit::Impl {
             }
             return {};
         }
-        if (stats.rounds > options.rounds) {
-            return make_error(ErrorCode::REFUSED, "a recursion went on for more than {} levels, over {}", options.rounds,
+        if (const uint64_t most = limits.levels.value_or(options.rounds); (limits.levels ? ++groups[group].taken : stats.rounds) > most) {
+            return make_error(ErrorCode::REFUSED, "a recursion went on for more than {} levels, over {}", most,
                               names[*rels[members[0]].plain]);
         }
         if (watching && groups[group].rounds++ == 0) {
@@ -2679,6 +3164,8 @@ struct Circuit::Impl {
                     continue;
                 }
                 stats.readings++;
+                doing = nullptr;
+                reading = &g;
                 const size_t k = g.key.size();
                 const Rows& facts = g.order ? ordered[g.order] : delta;
                 Places out{uint32_t(n + k), uint32_t(n + k + 1)};
@@ -2704,6 +3191,7 @@ struct Circuit::Impl {
             if (delta.empty() || p.edges == 0) {
                 continue;
             }
+            doing = &p;
             const size_t w = p.is.width, m = p.is.consts, all = p.is.edge_consts(), fresh = p.is.fresh;
             LOGOS_TRY(auto facts, run.select(p.facts, delta));
             LOGOS_TRY(auto s, run.sort(std::move(facts)));
@@ -2722,7 +3210,7 @@ struct Circuit::Impl {
             LOGOS_TRY_VOID(finish(p, std::move(t)));
         }
         for (size_t i = 0; i < ordered.size(); i++) {
-            LOGOS_TRY_VOID(add_to(r.orders[i].rows, i ? ordered[i] : delta));
+            LOGOS_TRY_VOID(add_to(At{At::order, uint32_t(relation), uint32_t(i)}, i ? ordered[i] : delta));
         }
         for (const size_t id: r.absences) {
             LOGOS_TRY_VOID(pass(*patterns[id]));
@@ -2828,6 +3316,25 @@ struct Circuit::Impl {
             return make_error(ErrorCode::CONFLICT, "the circuit failed in an earlier step and cannot go on");
         }
         ok = false;
+        diagnosis.reset();
+        turn.reset();
+        doing = nullptr;
+        reading = nullptr;
+        run.most = limits.work.value_or(std::numeric_limits<uint64_t>::max());
+        if (limits) {
+            if (!logging) {
+                LOGOS_TRY_VOID(keep());
+            }
+            for (const size_t r: reported) {
+                kept->deltas.emplace_back(r, std::exchange(rels[r].delta, Rows(pool, rels[r].is.kinds.size())));
+            }
+            kept->begun = true;
+        }
+        if (limits.levels) {
+            for (auto& g: groups) {
+                g.taken = 0;
+            }
+        }
         for (const size_t r: std::exchange(reported, {})) {
             rels[r].delta.clear();
         }
@@ -2879,6 +3386,9 @@ struct Circuit::Impl {
     {
         LOGOS_TRY_VOID(run_stage(LAST));
         stats.rows = run.rows;
+        forget_log();
+        went.clear();
+        run.most = std::numeric_limits<uint64_t>::max();
         sweep();
         ok = true;
         return {};
@@ -2897,12 +3407,17 @@ Records& Circuit::records() noexcept { return impl_->world.records; }
 const StepStats& Circuit::stats() const noexcept { return impl_->stats; }
 Expected<void> Circuit::step()
 {
-    LOGOS_TRY_VOID(impl_->begin());
-    return impl_->end();
+    LOGOS_TRY_VOID(begin());
+    return end();
 }
-Expected<void> Circuit::begin() { return impl_->begin(); }
-Expected<void> Circuit::run(size_t stage) { return impl_->run_stage(stage); }
-Expected<void> Circuit::end() { return impl_->end(); }
+Expected<void> Circuit::begin() { return impl_->refused(impl_->begin()); }
+Expected<void> Circuit::run(size_t stage) { return impl_->refused(impl_->run_stage(stage)); }
+Expected<void> Circuit::end() { return impl_->refused(impl_->end()); }
+void Circuit::set_limits(const Limits& limits) noexcept { impl_->limits = limits; }
+Expected<void> Circuit::hold() { return impl_->hold(); }
+Expected<void> Circuit::drop() { return impl_->drop(); }
+void Circuit::revive(bool on) noexcept { impl_->reviving = on; }
+const std::optional<Diagnosis>& Circuit::diagnosis() const noexcept { return impl_->diagnosis; }
 void Circuit::set_stage(size_t relation, size_t stage) { impl_->set_stage(impl_->outside[relation], stage); }
 Expected<void> Circuit::set_budget(size_t relation, std::optional<size_t> levels)
 {
@@ -2953,7 +3468,11 @@ Expected<void> Circuit::watched(size_t stage, const StageWatch& fn)
             ++it;
             continue;
         }
-        LOGOS_TRY(const auto sorted, impl_->run.sort(std::move(rows)));
+        auto s = impl_->run.sort(std::move(rows));
+        if (!s) {
+            return impl_->refused(std::unexpected(std::move(s.error())));
+        }
+        const Rows& sorted = *s;
         row.resize(sorted.columns());
         for (const auto& f: sorted.frames()) {
             const BatchView v = f.view();

@@ -29,8 +29,10 @@
 //   ? why r(1, "a") the rule and the rows that a row of the last step is there by, and theirs
 //   ? why not r(1, _)   how far each rule that could give such a row gets, and what it lacks
 //   - rules         rules or facts taken away
+//   ! limits levels 100 work 5000    what a step may do from here on: levels of a recursion, rows put out; either, or none
 //   rules           and facts, declarations, phases: added
-// A line that is refused prints why, and the script goes on.
+// A line that is refused prints why, and the script goes on. A step past a limit (100000 levels, 1000000000 rows if the script
+// says nothing) prints what went on, and what it was given is taken back.
 //
 // --circuit-check: the program on the circuit of rules (docs/datalog-circuit-design.md), its rules
 // and facts in steps, some taken back and given again, against the engine's relations. Prints
@@ -457,6 +459,7 @@ int circuit_check(const std::string& text, const std::string& file, const std::s
 int run_steps(const std::string& text, const std::string& file, std::istream& script, const std::string& script_name)
 {
     circuit::Machine m;
+    m.set_limits({.levels = 100'000, .work = 1'000'000'000});
     bool failed = false;
     const auto refused = [&](const Error& e) {
         std::cout << "refused: " << e.message() << "\n";
@@ -491,6 +494,97 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
         for (const auto& l: lines) std::cout << "  " << l << "\n";
     };
     size_t number = 0;
+    // What `why` and `why not` found, a line a node, down to a depth.
+    const auto tree = [&](const circuit::Explanation& e, size_t depth, size_t to_depth) {
+        using circuit::Reason;
+        const auto cells = [&](const Reason& r, size_t from, size_t to) {
+            std::string s;
+            for (size_t i = from; i < to; i++) {
+                const auto* a = r.relation ? &m.declared().rels[*r.relation].attrs[i] : nullptr;
+                std::string open = "_";
+                for (const auto& [x, y]: r.equal) {
+                    if (x == i || y == i) open = "_" + std::to_string(x);      // equal ones have one name
+                }
+                s += (i > from ? ", " : "") + (r.cells[i] ? circuit_text(m, m.declared(), a ? a->record : "", a ? a->kind : r.kinds[i], *r.cells[i], true) : open);
+            }
+            return s;
+        };
+        std::vector<std::vector<size_t>> kids(e.nodes.size());
+        for (size_t i = 1; i < e.nodes.size(); i++) kids[e.nodes[i].parent].push_back(i);
+        std::vector<bool> told(e.nodes.size());
+        const auto tell = [&](auto& self, size_t i, size_t depth) -> void {
+            // A row met more than once is told in full where the text has it first.
+            const char change = e.nodes[i].change;
+            if (e.nodes[i].kind == Reason::again) i = e.nodes[i].same;
+            const Reason& r = e.nodes[i];
+            const bool above = told[i] && r.kind == Reason::derived;
+            told[i] = true;
+            std::string s;
+            if (r.relation) s = (change ? std::string(1, change) : "") + m.declared().rels[*r.relation].name + "(" + cells(r, 0, r.cells.size()) + ")";
+            if (!r.what.empty() && !r.kinds.empty() && r.kind != Reason::fails) {
+                const size_t group = r.cells.size() - 1 - r.witnesses;
+                s = r.what + " = " + cells(r, group, r.cells.size()) + (group ? " for " + cells(r, 0, group) : "");
+            }
+            switch (r.kind) {
+                case Reason::given: s += change == '-' ? "" : "  given"; break;
+                case Reason::derived: s += above ? "  as above" : "  by " + m.rule(r.rule)->place; break;
+                case Reason::again: break;
+                case Reason::absent: s = "no " + s; break;
+                case Reason::aggregate: s += r.more ? ", of more than these:" : ""; break;
+                case Reason::member: s = "of " + (r.cells.empty() ? "a match" : cells(r, 0, r.cells.size())); break;
+                case Reason::deeper: s += "  not looked at further"; break;
+                case Reason::missing: {
+                    s = "no " + s;
+                    if (r.what == "no rules") s += "  no rule gives one";
+                    if (r.what == "unfinished") s += "  its recursion has not ended yet";
+                    if (e.unfit) s += "  rules with other heads: " + std::to_string(e.unfit);
+                    if (r.more) s += "  more rules than these";
+                    break;
+                }
+                case Reason::nearly: s = "by " + m.rule(r.rule)->place + (r.more ? "  lacks more than one condition, the first:" : "  lacks one condition:"); break;
+                case Reason::holds: break;
+                case Reason::lacks: s = "MISSING  " + (r.relation ? s : "that " + s); break;
+                case Reason::against: s = "IN THE WAY  " + s; break;
+                case Reason::fails: {
+                    const auto at = [&](size_t c) { return cells(r, c, c + 1); };
+                    s = "FALSE  " + (r.what == "=" && r.cells.size() == 2 ? at(0) + " = " + at(1)
+                                     : r.cells.size() == 2 && !std::isalpha(uint8_t(r.what[0])) ? at(0) + " " + r.what + " " + at(1)
+                                     : r.what + "(" + cells(r, 0, r.cells.size()) + ")");
+                    break;
+                }
+                case Reason::near: s = "there is " + s; break;
+            }
+            std::cout << std::string(2 * depth, ' ') << s << "\n";
+            if (above || depth == to_depth) return;
+            for (const size_t k: kids[i]) self(self, k, depth + 1);
+        };
+        tell(tell, 0, depth);
+    };
+    // Why a step was refused.
+    const auto diagnose = [&](const circuit::Diagnosis& d) {
+        const auto& rels = m.declared().rels;
+        const auto rows = [](uint64_t n) { return std::to_string(n) + (n == 1 ? " row" : " rows"); };
+        for (const auto& g: d.relations) {
+            const std::string is = (g.change ? std::string(1, g.change) : "") + rels[g.relation].name;
+            if (g.before == g.rows) std::cout << "  it was at " << is << ", of " << rows(g.rows) << "\n";
+            else std::cout << "  " << is << " had " << rows(g.before) << ", and " << g.rows << " when it was stopped\n";
+        }
+        if (d.level) std::cout << "  the recursion was at level " << *d.level << "\n";
+        for (const auto& g: d.grows) {
+            const auto& a = rels[g.relation].attrs[g.column];
+            std::cout << "  " << rels[g.relation].name << "." << a.name << (a.kind == ee::Kind::symbol ? " gets longer" : g.less ? " gets less" : " gets greater")
+                      << " with each level\n";
+        }
+        if (d.level && d.grows.empty() && !d.way.nodes.empty()) std::cout << "  no value grows on the way: it may end, with more rows\n";
+        for (const uint64_t r: d.rules) {
+            const auto told = m.rule(r);
+            std::cout << "  by " << told->place << "  " << told->text << "\n";
+        }
+        if (!d.way.nodes.empty()) {
+            std::cout << "  one of its last rows:\n";
+            tree(d.way, 2, 5);
+        }
+    };
     // `? why r(1, "a")`, `? why not r(1, _)`: the tree, a line a node.
     const auto why = [&](const std::string& what, const std::string& where, bool is_not) {
         using circuit::Reason;
@@ -512,69 +606,8 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
         }
         const auto e = is_not ? m.why_not(of->first, of->second) : m.why(of->first, row);
         if (!e) return refused(e.error());
-        const auto cells = [&](const Reason& r, size_t from, size_t to) {
-            std::string s;
-            for (size_t i = from; i < to; i++) {
-                const auto* a = r.relation ? &m.declared().rels[*r.relation].attrs[i] : nullptr;
-                std::string open = "_";
-                for (const auto& [x, y]: r.equal) {
-                    if (x == i || y == i) open = "_" + std::to_string(x);      // equal ones have one name
-                }
-                s += (i > from ? ", " : "") + (r.cells[i] ? circuit_text(m, m.declared(), a ? a->record : "", a ? a->kind : r.kinds[i], *r.cells[i], true) : open);
-            }
-            return s;
-        };
-        std::vector<std::vector<size_t>> kids(e->nodes.size());
-        for (size_t i = 1; i < e->nodes.size(); i++) kids[e->nodes[i].parent].push_back(i);
-        std::vector<bool> told(e->nodes.size());
-        const auto tell = [&](auto& self, size_t i, size_t depth) -> void {
-            // A row met more than once is told in full where the text has it first.
-            const char change = e->nodes[i].change;
-            if (e->nodes[i].kind == Reason::again) i = e->nodes[i].same;
-            const Reason& r = e->nodes[i];
-            const bool above = told[i] && r.kind == Reason::derived;
-            told[i] = true;
-            std::string s;
-            if (r.relation) s = (change ? std::string(1, change) : "") + m.declared().rels[*r.relation].name + "(" + cells(r, 0, r.cells.size()) + ")";
-            if (!r.what.empty() && !r.kinds.empty() && r.kind != Reason::fails) {
-                const size_t group = r.cells.size() - 1 - r.witnesses;
-                s = r.what + " = " + cells(r, group, r.cells.size()) + (group ? " for " + cells(r, 0, group) : "");
-            }
-            switch (r.kind) {
-                case Reason::given: s += change == '-' ? "" : "  given"; break;
-                case Reason::derived: s += above ? "  as above" : "  by " + m.rule(r.rule)->place; break;
-                case Reason::again: break;
-                case Reason::absent: s = "no " + s; break;
-                case Reason::aggregate: s += r.more ? ", of more than these:" : ""; break;
-                case Reason::member: s = "of " + (r.cells.empty() ? "a match" : cells(r, 0, r.cells.size())); break;
-                case Reason::deeper: s += "  not looked at further"; break;
-                case Reason::missing: {
-                    s = "no " + s;
-                    if (r.what == "no rules") s += "  no rule gives one";
-                    if (r.what == "unfinished") s += "  its recursion has not ended yet";
-                    if (e->unfit) s += "  rules with other heads: " + std::to_string(e->unfit);
-                    if (r.more) s += "  more rules than these";
-                    break;
-                }
-                case Reason::nearly: s = "by " + m.rule(r.rule)->place + (r.more ? "  lacks more than one condition, the first:" : "  lacks one condition:"); break;
-                case Reason::holds: break;
-                case Reason::lacks: s = "MISSING  " + (r.relation ? s : "that " + s); break;
-                case Reason::against: s = "IN THE WAY  " + s; break;
-                case Reason::fails: {
-                    const auto at = [&](size_t c) { return cells(r, c, c + 1); };
-                    s = "FALSE  " + (r.what == "=" && r.cells.size() == 2 ? at(0) + " = " + at(1)
-                                     : r.cells.size() == 2 && !std::isalpha(uint8_t(r.what[0])) ? at(0) + " " + r.what + " " + at(1)
-                                     : r.what + "(" + cells(r, 0, r.cells.size()) + ")");
-                    break;
-                }
-                case Reason::near: s = "there is " + s; break;
-            }
-            std::cout << std::string(2 * depth + 2, ' ') << s << "\n";
-            if (above) return;
-            for (const size_t k: kids[i]) self(self, k, depth + 1);
-        };
         std::cout << (is_not ? "why not\n" : "why\n");
-        tell(tell, 0, 0);
+        tree(*e, 1, 1000);
     };
     change(text, std::filesystem::path(file).filename(), 1);
     if (failed) return 1;
@@ -606,6 +639,22 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
         else if (l[0] == '-' && l.size() > 1 && std::isspace(uint8_t(l[1]))) {
             change(rest(1), script_name, -1);
         }
+        else if (l[0] == '!') {
+            std::istringstream words{std::string(l.substr(1))};
+            std::string word;
+            circuit::Limits limits;
+            bool good = words >> word && word == "limits";
+            while (good && words >> word) {
+                uint64_t n = 0;
+                good = (word == "levels" || word == "work") && bool(words >> n);
+                if (good) (word == "levels" ? limits.levels : limits.work) = n;
+            }
+            if (!good) {
+                std::cout << "refused: " << script_name << ":" << number << ": ! limits [levels N] [work N]\n";
+                continue;
+            }
+            m.set_limits(limits);
+        }
         else if (l[0] == '@') {
             // `@@TIME`: one step, whatever waits after it.
             const size_t at = l.starts_with("@@") ? 2 : 1;
@@ -628,6 +677,8 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
                 }
                 if (auto r = m.step(time); !r) {
                     refused(r.error());
+                    if (m.diagnosis()) diagnose(*m.diagnosis());
+                    if (auto back = m.take_back(); !back) return 1;     // it has said why
                     break;
                 }
                 std::vector<std::string> lines;

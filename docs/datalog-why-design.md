@@ -1,6 +1,6 @@
 # Questions and explanations
 
-**Status:** K6a and K6b built (sections 2 to 5: `Circuit::why` and `why_not`, `Machine::why` and `why_not`, `? why r(..)` and `? why not r(..)` in `mdatalog --steps`), the rest a draft, 2026-12-25. Step K6 of [datalog-reasoning-design.md](datalog-reasoning-design.md) (D7, D9, law L6),
+**Status:** K6a to K6c built (sections 2 to 5: `Circuit::why` and `why_not`, `Machine::why` and `why_not`, `? why r(..)` and `? why not r(..)` in `mdatalog --steps`; section 7: `set_limits`, `diagnosis`, `Machine::take_back`), the rest a draft, 2026-12-25. Step K6 of [datalog-reasoning-design.md](datalog-reasoning-design.md) (D7, D9, law L6),
 on the circuit of [datalog-recursion-design.md](datalog-recursion-design.md) and the machine of
 [datalog-events-design.md](datalog-events-design.md).
 
@@ -104,27 +104,106 @@ missing, or takes away the one that is in the way, and the match must get furthe
 
 ## 6. Questions about what nobody keeps
 
-`?- risk("ann", x).` over rules that are **not** in the circuit, or whose relation is declared `.demand`:
+`.decl risk(who: symbol, n: number) demand`: rows of `risk` are derived when somebody asks for them, a rule that reads it or a
+question from outside, `? risk("ann", _)`. Its rules are written like any others.
 
-- The rule is rewritten (magic sets): a relation of what is asked, `asked_risk(x)`, joins its body first, and each condition over another
-  such relation asks it in turn, with the variables bound by then.
-- These are rules like any others, so a question is **a fact**, `asked_risk("ann")`, in one step; the answers are there with it, and
-  the fact goes with the next, or stays, if the question does. All questions of one form share the rules.
-- Which columns are bound is a part of the form: at most a few forms for a relation, made when first asked.
-- What a negation or an aggregate reads is asked whole for its bound columns, so nothing is taken for absent that was only not
-  asked: the aggregate's groups work like this in the circuit already.
+**Forms.** A form is the relation, the columns that the one who asks knows, and the phase he asks in. It has two relations in the circuit:
+what is asked, the known columns, and the rows found. Each rule of `risk` is there once for each form, with what is asked as its first
+condition; each rule that reads `risk` reads a form of it, and has beside it a rule that asks:
+
+```
+path(x, z) :- path(x, y), edge(y, z).            path[x](x, z)  :- ?path[x](x), path[x](x, y), edge(y, z).
+alarm(x) :- seen(x), path(x, "exit").            ?path[xz](x, "exit") :- seen(x).
+                                                 alarm(x) :- seen(x), path[xz](x, "exit").
+```
+
+These are rules like any others, kept from step to step: what is asked goes and comes with its reason, and the rows with it. Rules of
+one relation that differ in constants share their patterns as before, and what is asked is one more condition that tells them
+apart.
+
+- **What is known** at a condition is what those before it bind, in the order in which the circuit takes them: the most columns known first.
+  An aggregate's body and a negation ask when all else is bound, and are asked whole for what is known, so nothing is
+  taken for absent that was only not asked.
+- **No new circles.** A program without a circle through a negation may get one by asking: what is asked rests on the conditions
+  before it, and these on negations of what is asked. So a condition binds nothing for the others' asking if somewhere below its relation
+  a negation or an aggregate reads what rests on a demand relation. Then a circle through a negation is one that the program has itself.
+  (Proof: what is asked rests then on no such negation. A circle through one has to pass from its rule's head to something asked,
+  by a condition that binds; but that one has the negation below it.) A rule may change what binds; the rules that it
+  matters to are taken out and come again.
+- **The form with nothing known**, in the relation's own phase, is there from the first rule on, asked by nobody: so a rule that the
+  circuit does not take is refused when it comes, and not when somebody asks.
+- `+risk(..)` and `-risk(..)` are refused: what comes and goes of it is what somebody asked, not what is so.
+- A demand rule that matches an event does not count as one that took it (`sys_unanswered`): a question is no answer.
+
+**A question from outside** is a step that is not made: `Circuit::suppose()` begins a log as limits do (section 7), what is asked is
+given, the step runs, the rows are read, and all is undone. So a question changes nothing, not even what `+r` sees in the next step.
+Its form stays, for the next question of that kind. Of a relation that is kept the question is a look at its rows. `why` and `why_not`
+of a row on demand are such questions too.
 
 ## 7. Limits
 
-`Limits{levels, rows, work}` for a step of a machine. A step past one **is refused with a diagnosis**, and the machine is as it was before
-it. Undoing needs the changes of the step taken back, which are all known: the facts and rules given, with the opposite weight,
-in a step of its own. It is as dear as what was done. The diagnosis is made before it:
+`Limits{levels, work}` for a step: the levels of a recursion, and the rows that the step's nodes put out, which is what it costs. A
+step past one **is refused with a diagnosis**, and everything is as it was before it, with what it was given still waiting. The
+caller then has two ways:
 
-- the relations of the recursion that went on, and the rules that gave the most rows in the last levels;
-- the columns whose values grew with each level (`n(x + 1) :- n(x)` is the usual reason);
-- a "why" of one of the last rows, a few nodes deep.
+- to mend it: take out the rule that the diagnosis names, or set other limits, and step again; the rest need not be given again;
+- `Machine::take_back()`: all that was given since the last step that was made goes, facts, events, rules in and out, as if never.
+  What was declared stays, and what the rules wished for the next step.
 
-A budget is the other choice, where going on is wanted.
+`mdatalog --steps` takes back, for a line of a script is one thing. `! limits levels 100 work 5000` sets them there; without it they
+are 100 000 levels and 1 000 000 000 rows. A budget (datalog-events-design.md, 6) is the other choice, where going on is wanted.
+
+**Undoing a step.** With limits set the circuit keeps a log: a step changes a table by adding a sorted batch, and by nothing else, so
+the log is those batches, one after another in a flat buffer, with the table's place. Undoing adds them with the opposite weights. It
+does not matter where the step stopped, in the middle of a join or of a recursion, so the limit is looked at where rows are put out.
+
+- What is not a table is empty between steps, but for what was given and what a cut recursion left: that is kept at the beginning.
+- An order, or edges by their constants, that a step made for itself is made again, or forgotten.
+- What the machine gives the circuit itself at a step's beginning (what was seen last, timers that are due) belongs to the step:
+  `Circuit::hold()` comes before it.
+- Whatever error stops a step, not a limit alone, is undone so. Without limits the circuit is of no use after one, as before.
+
+**Taking back what was given.** Each change that the machine is given leaves its opposite, and they are done from the last to the first. A
+rule that was removed comes again under the numbers it had, the circuit's too: its edges go and come in one step, which is nothing,
+so taking back costs what was given and not what follows from it.
+
+(The first draft undid a step by another with the opposite facts. That is as dear as the step and leans on a recursion being cut and
+gone back over; the log needs neither.)
+
+**The diagnosis** is made before the undoing, from the tables as they are where the step stopped:
+
+- which limit, and the relations whose turn it was, with how many rows they had and have;
+- of a recursion, a "why" of a row of the last level: the rules on that way are the circle that goes on;
+- the columns whose values get greater or less with each level of that way, or whose texts get longer (`n(x + 1) :- n(x)` is the
+  usual reason); if there is none the circle makes new rows of old values, and may end;
+- without a recursion, the first few rules that have the pattern the circuit was at.
+
+A recursion that was taking rows away when it stopped may have rows without what held them: then there is no "why", and the rules are
+those at work.
+
+```
+refused: a recursion went on for more than 30 levels, over reach
+  reach had 3 rows, and 91 when it was stopped
+  the recursion was at level 30
+  reach.n gets greater with each level
+  by limits.dl:18:1  reach(a, c, n + 1) :- reach(a, b, n), edge(b, c).
+  one of its last rows:
+    reach(1, 1, 30)  by limits.dl:18:1
+      reach(1, 3, 29)  by limits.dl:18:1
+      ..
+```
+
+**Costs**, in instructions (`machine_bench`, `recursion_bench`, `rules_bench` on `build/release`; before, now without limits, with them):
+
+| | before | no limits | limits |
+|---|---|---|---|
+| an event among 10 000 rules | 126 223 | 127 300 | 140 019 |
+| the same, two phases, rules that ask what the phases did | 346 252 | 349 236 | 365 845 |
+| a closure of 59 819 paths, all at once | 737.5 M | 737.6 M | 745.7 M |
+| an edge into a tree of 3 000 nodes | 630 172 | 634 436 | 648 147 |
+| a rule added | 114 348 | 114 426 | 120 920 |
+
+and the memory of the rows that a step adds, till its end.
 
 ## 8. For a model
 
@@ -147,7 +226,7 @@ relations comes with SQL's part.
 - **W2.** Each row that is there has a "why"; each that is not has none, and its "why not" is not empty or says there are no rules.
 - **W3.** A question changes nothing: the sizes of the tables, the next step's changes and its work are as without it.
 - **W4.** What a question of section 6 gives is what is there for those values when the relation is kept whole.
-- **W5.** After a refused step the machine equals one that was never given it.
+- **W5.** After a refused step the machine is as before it; with what was given taken back it equals one that was never given it.
 - **W6. Costs**: a "why" of a row whose rules are found by an index looks at the same rows whatever the relations' sizes.
 
 W1 to W3 are checked by `tests/circuit/circuit_test.cpp`, `[why]`: 300 random programs with recursions; for each node the rule, as
@@ -162,6 +241,8 @@ relation filled by a million rules takes a look at each.
 - **K6a, built.** The search, `why`, the checker, `? why r(..)` in scripts. W1, W2 (of rows that are there), W3, W6.
 - **K6b, built.** `why_not`. W2 of rows that are not there: what is said to hold or to lack is looked up, a rule that lacks one
   condition alone is run by the batch engine with it met and gives the row, and each rule is spoken of or counted.
-- **K6c.** Limits and diagnoses. W5.
+- **K6c, built.** Limits and diagnoses. W5: in the random tests of the circuit and of the machine every other program has steps that
+  are refused at some row or level, once or twice: before the step proper, which then goes on; or with rules, facts and an endless
+  recursion that are taken back. The rows, the tables' sizes, what is unfinished, the next steps are as without them.
 - **K6d.** Demand. W4.
 - **K6e.** The MCP server.

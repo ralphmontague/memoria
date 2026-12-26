@@ -884,9 +884,121 @@ TEST_CASE("a machine: why, where a row is met below one that is not gone into", 
     CHECK(explained(m, size_t(m.declared().find_rel("g")), row) == 1);
 }
 
+TEST_CASE("a machine: a step past a limit, and what was given taken back", "[machine][limits]")
+{
+    Body b(".decl raise(x: number) event\n.decl s(x: number) state\n.decl t(at: number, x: number) timer\n.decl i(x: number) input\n"
+           ".decl n(x: number)\n.decl say(x: number) action\n.phase one\n+s(x) :- raise(x).\n.phase two\nn(x) :- s(x).\n"
+           "say(x) :- +n(x).\nsay(r) :- sys_fired(\"one\", r, _, _), raise(_).\nsay(-x) :- t(_, x).\n");
+    Machine& m = b.m;
+    m.set_limits({.levels = 20, .work = {}});
+    b.step(1, "raise(1). t(3, 3).");
+    CHECK(b.actions() == Lines{"say: 1"});              // what the first rule did
+    const bool waits = m.waiting();
+    const auto s = size_t(m.declared().find_rel("s")), n = size_t(m.declared().find_rel("n"));
+    // A rule goes, one comes that has no end, facts of each kind, a timer that is due.
+    CHECK(b.rule(".phase two n(x) :- s(x).", -1) == "");
+    CHECK(b.rule(".phase two n(x) :- s(x), x > 0. n(x - 1) :- n(x), i(_).") == "");
+    const uint64_t last = m.last();
+    CHECK(b.rule("i(1). raise(7). s(8). t(9, 9).") == "");
+    CHECK(b.rule("s(1). t(3, 3).", -1) == "");
+    CHECK(b.rule("s(1). t(3, 3).") == "");
+    const auto st = m.step(5);
+    REQUIRE_FALSE(st);
+    CHECK(error_code(st.error()) == ErrorCode::REFUSED);
+    REQUIRE(m.diagnosis());
+    const circuit::Diagnosis& d = *m.diagnosis();
+    REQUIRE(d.relations.size() == 1);
+    CHECK(d.relations[0].relation == n);
+    CHECK(d.rules == std::vector<uint64_t>{last});
+    REQUIRE(d.grows.size() == 1);
+    CHECK(d.grows[0].relation == n);
+    CHECK(d.grows[0].less);
+    REQUIRE(d.way.nodes.size() > 2);
+    CHECK(d.way.nodes[0].relation == n);
+    CHECK(d.way.nodes[0].rule == last);
+    // What was given waits.
+    CHECK(b.rows("s") == Lines{"1", "8"});
+    CHECK(b.rows("t") == Lines{"3 3", "9 9"});
+    CHECK(m.time() == 1);
+    REQUIRE(m.take_back());
+    CHECK(b.rows("s") == Lines{"1"});
+    CHECK(b.rows("t") == Lines{"3 3"});
+    CHECK(b.rows("n") == Lines{"1"});
+    CHECK(m.waiting() == waits);
+    CHECK(m.rule(2));
+    CHECK_FALSE(m.rule(last));
+    // Nothing is left of it to be done: a question is answered without a step.
+    const Word one[] = {flow::word_of_int(1)};
+    const auto why = m.why(s, one);
+    CHECK(why);
+    CHECK(m.why(n, one));
+    // The rule that went and came has its number, and its rows neither went nor came.
+    b.step(2, "raise(2).");
+    CHECK(b.actions() == Lines{"say: 1", "say: 2"});
+    CHECK(b.rows("sys_fired") == Lines{"one 1 1 1", "two 2 1 0", "two 3 1 1"});
+    b.step(3);
+    CHECK(b.actions() == Lines{"say: -3"});
+    // A new rule has the number that the one taken back had first.
+    CHECK(b.rule(".phase two n(x) :- s(x), x > 5.") == "");
+    CHECK(m.last() == last - 1);
+    // Mended rather than taken back.
+    CHECK(b.rule(".phase two n(x + 1) :- n(x).") == "");
+    REQUIRE_FALSE(m.step(4));
+    CHECK(b.rule(".phase two n(x + 1) :- n(x).", -1) == "");
+    b.step(4, "raise(6).");
+    CHECK(b.rows("n") == Lines{"1", "2", "6"});
+}
+
+TEST_CASE("a machine: refused wherever a step stops, and a fact taken back leaves nothing", "[machine][limits]")
+{
+    {
+        // At each row that the steps put out, what is asked about the phases too.
+        Body b(".decl e(x: number) event\n.decl s(x: number) state\n.decl d(x: number)\n.decl a(p: symbol, x: number) action\n.phase one\n"
+               "d(x) :- e(x).\nd(x + 1) :- d(x), x < 5.\n+s(x) :- d(x).\n.phase two\na(p, r) :- sys_fired(p, r, _, _), e(_).\n"
+               "a(p, r) :- sys_rounds(p, _, r), e(_).\n");
+        CHECK(b.rule("e(1).") == "");
+        size_t refused = 0;
+        for (uint64_t work = 0;; work++) {
+            b.m.set_limits({.levels = {}, .work = work});
+            if (b.m.step(1)) {
+                break;
+            }
+            INFO("work " << work);
+            REQUIRE(b.m.diagnosis());
+            CHECK(b.m.diagnosis()->limit == circuit::Diagnosis::work);
+            refused++;
+        }
+        CHECK(refused > 50);
+        CHECK(b.rows("d") == Lines{"1", "2", "3", "4", "5"});
+    }
+    {
+        // A relation that had one fact, taken back, is not one that has some.
+        Body b(".decl p(x: number)\n.decl a(x: number) action\n");
+        b.m.set_limits({.levels = 9, .work = {}});
+        CHECK(b.rule("p(1).") == "");
+        const Word one[] = {flow::word_of_int(1)};
+        REQUIRE(b.m.take_back());
+        REQUIRE(b.m.change(size_t(b.m.declared().find_rel("p")), one, 1));
+        CHECK_THAT(b.rule("a(x) :- p(x)."), ContainsSubstring("nothing in the rule says when"));
+        REQUIRE(b.m.take_back());
+        CHECK(b.rule("a(x) :- p(x).") == "");
+    }
+}
+
+TEST_CASE("a machine: an event's rows are there though a rule that came made a version", "[machine]")
+{
+    Body b(".decl e(x: number) event\n.decl d(x: number)\n.phase one\n.phase two\nd(x) :- e(x).\n");
+    b.step(1, "e(1).");
+    CHECK(b.rows("e") == Lines{"1"});
+    CHECK(b.rule(".phase one +e(x + 1) :- e(x), x < 3.") == "");
+    CHECK(b.rows("e") == Lines{"1"});
+    b.step(2, "e(1).");
+    CHECK(b.rows("e") == Lines{"1", "2"});
+}
+
 TEST_CASE("a machine equals its interpreter (E1-E4)", "[machine]")
 {
-    size_t taken = 0, refused = 0, acted = 0, later = 0, looked = 0, whys = 0, nots = 0;
+    size_t taken = 0, refused = 0, acted = 0, later = 0, looked = 0, whys = 0, nots = 0, stopped = 0, endless = 0, again = 0;
     for (const uint64_t seed: seeds(150)) {
         INFO("seed " << seed);
         Dice dice{std::mt19937_64(seed)};
@@ -902,6 +1014,7 @@ TEST_CASE("a machine equals its interpreter (E1-E4)", "[machine]")
         declare(ACTIONS, "action");
         declare(DERIVED, "");
         declare(INPUTS, "input");
+        declare({"endless"}, "");
         for (size_t p = 0; p < want.phases; p++) decls += ".phase " + PHASES[p] + "\n";
         const auto made = [&] {
             auto m = std::make_unique<Machine>();
@@ -918,7 +1031,65 @@ TEST_CASE("a machine equals its interpreter (E1-E4)", "[machine]")
         };
         std::vector<RandomRule> no;
         int64_t time = 0;
+        // Of every other machine some steps are refused, and what was given for them is taken back (W5).
+        Dice other{std::mt19937_64(~seed)};
+        const bool limited = seed % 2;
+        const auto all = [&] {
+            std::map<std::string, Lines> rows;
+            for (size_t n = 0; n < m->declared().rels.size(); n++) {
+                Lines& l = rows[m->declared().rels[n].name];
+                m->rows(n, [&](auto row) {
+                    l.emplace_back();
+                    for (const Word w: row) l.back() += std::to_string(w) + " ";
+                });
+                std::ranges::sort(l);
+            }
+            rows["wake"] = {std::to_string(m->wake().value_or(-1)), std::to_string(m->waiting())};
+            return rows;
+        };
+        const auto never = [&] {
+            // First a rule that asks for the rest, so that all is there to be asked before.
+            std::vector<RandomRule> more;
+            for (size_t i = 1 + other(4); i-- > 0;) more.push_back(random_rule(other, want.phases));
+            for (const auto& r: more) {
+                if (auto a = m->add(rule(r), "t.dl"); a || std::string(a.error().message()).contains("circle")) {
+                    want.asks(r);
+                    if (a) REQUIRE(m->take_back());
+                }
+            }
+            REQUIRE(m->take_back());
+            const auto before = all();
+            for (const auto& r: more) (void)m->add(rule(r), "t.dl");
+            for (size_t i = other(3); i-- > 0 && !want.rules.empty();) {
+                (void)m->remove(rule(want.rules[other(want.rules.size())]), "t.dl");        // may be gone by now
+                if (other(2)) (void)m->add(rule(want.rules[other(want.rules.size())]), "t.dl");
+            }
+            const std::string phase = ".phase " + PHASES[other(want.phases)] + "\n";
+            REQUIRE(m->add(read(phase + "endless(x + 1, y) :- endless(x, y).").rules[0], "t.dl"));
+            REQUIRE(m->add(read(phase + "endless(x, y) :- now(x), y = 1.").rules[0], "t.dl"));
+            for (size_t i = other(8); i-- > 0;) {
+                const auto* names = std::array{&STATES, &EVENTS, &TIMERS, &INPUTS}[other(4)];
+                give(other.of(*names), Row{time + int64_t(other(4)), int64_t(other(4))}, other(3) ? 1 : -1);
+            }
+            for (int i = 0; i < 2; i++) {
+                other(3) ? m->set_limits({.levels = {}, .work = other(size_t{1} << other(13))}) : m->set_limits({.levels = other(40), .work = {}});
+                const auto st = m->step(time + int64_t(other(3)));
+                REQUIRE_FALSE(st);
+                REQUIRE(error_code(st.error()) == ErrorCode::REFUSED);
+                REQUIRE(m->diagnosis());
+                endless += !m->diagnosis()->grows.empty();
+                stopped++;
+            }
+            REQUIRE(m->take_back());
+            const auto after = all();
+            for (const auto& [n, rows]: before) {
+                INFO(n);
+                REQUIRE(after.at(n) == rows);
+            }
+        };
+        if (limited) m->set_limits({.levels = {}, .work = 1'000'000'000});
         for (int step = 0; step < 12; step++) {
+            if (limited && other(2)) never();
             // Rules in and out, most at the beginning.
             for (size_t i = step ? dice(3) : 10; i-- > 0;) {
                 const RandomRule r = random_rule(dice, want.phases);
@@ -982,8 +1153,14 @@ TEST_CASE("a machine equals its interpreter (E1-E4)", "[machine]")
             for (const auto& r: want.rules) program += PHASES[r.phase] + "  " + r.text(false) + "\n";
             INFO("step " << step << " at " << time << "\n" << program);
             want.step(time);
-            auto r = m->step(time);
-            if (!r) FAIL(r.error().message());
+            for (size_t i = limited ? other(3) : 0; i-- > 0;) {
+                m->set_limits({.levels = {}, .work = other(size_t{1} << other(10))});
+                if (m->step(time)) goto made;
+                again++;
+            }
+            if (limited) m->set_limits({.levels = {}, .work = 1'000'000'000});
+            if (auto r = m->step(time); !r) FAIL(r.error().message());
+        made:
             REQUIRE(rows_of(*m, "a") == want.actions);
             for (const auto& n: STATES) REQUIRE(rows_of(*m, n) == want.state[n]);
             for (const auto& n: DERIVED) REQUIRE(rows_of(*m, n) == want.derived[n]);
@@ -1030,17 +1207,17 @@ TEST_CASE("a machine equals its interpreter (E1-E4)", "[machine]")
             acted += !want.actions.empty();
         }
         // The rules in another order are taken all the same, and what was refused is refused.
-        auto again = made();
+        auto fresh = made();
         auto rules = want.rules;
         std::ranges::shuffle(rules, dice.rnd);
         for (const auto& r: rules) {
-            auto a = again->add(rule(r), "t.dl");
+            auto a = fresh->add(rule(r), "t.dl");
             INFO(r.text(false) << (a ? "" : a.error().message()));
             REQUIRE(a);
         }
         for (const auto& r: no) {
             INFO(r.text(false));
-            REQUIRE_FALSE(again->add(rule(r), "t.dl"));
+            REQUIRE_FALSE(fresh->add(rule(r), "t.dl"));
         }
     }
     INFO(taken << " rules taken, " << refused << " refused, " << acted << " steps with actions");
@@ -1051,4 +1228,7 @@ TEST_CASE("a machine equals its interpreter (E1-E4)", "[machine]")
     CHECK(looked > 300);
     CHECK(whys > 3000);
     CHECK(nots > 3000);
+    CHECK(stopped > 500);
+    CHECK(endless > 100);
+    CHECK(again > 200);
 }

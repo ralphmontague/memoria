@@ -520,6 +520,9 @@ Expected<void> Machine::show(Known& k, size_t to, size_t of)
     for (const Row& row: now) {
         LOGOS_TRY_VOID(c.change(inner, row, 1));
     }
+    if (before_) {
+        before_->shown.emplace_back(&k - known_.data(), std::pair{to, of}, std::move(there));
+    }
     there = now;
     return {};
 }
@@ -609,7 +612,10 @@ Expected<void> Machine::reflect(size_t phase)
         if (k.latest.size() <= phase) {
             k.latest.resize(phases_.size());
         }
-        k.latest[phase] = std::move(*rows);
+        std::swap(k.latest[phase], *rows);
+        if (before_) {
+            before_->latest.emplace_back(&k - known_.data(), phase, std::move(*rows));
+        }
         for (auto it = k.sights.upper_bound(phase); it != k.sights.end(); ++it) {
             LOGOS_TRY_VOID(show(k, it->first, phase));
         }
@@ -918,6 +924,15 @@ Expected<std::vector<Note>> Machine::add(ee::Rule rule, const std::string& file)
         return refused(std::move(notes.error()));
     }
     const RuleChange change = program_.last();
+    if (limited_) {
+        given_.push_back([bytes = ee::pack(rule), file, last = last_, first = change.times == 1](Machine& m) -> Expected<void> {
+            LOGOS_TRY_VOID(m.remove(ee::unpack(bytes), file));
+            if (first) {
+                m.last_ = last;
+            }
+            return {};
+        });
+    }
     if (change.times > 1) {
         touched_ = ours_.at(change.rule);
         kept_.at(touched_).times = change.times;
@@ -925,9 +940,12 @@ Expected<std::vector<Note>> Machine::add(ee::Rule rule, const std::string& file)
     }
     if (auto st = answers(rule, k.phase, file, {}, 1); !st) {
         LOGOS_TRY_VOID(program_.remove(std::move(*inner), file));
+        if (limited_) {
+            given_.pop_back();
+        }
         return refused(std::move(st.error()));
     }
-    const uint64_t id = touched_ = ++last_;
+    const uint64_t id = touched_ = again_ ? *std::exchange(again_, {}) : ++last_;
     k.number = change.rule;
     k.bytes = ee::pack(rule);
     ours_.emplace(change.rule, id);
@@ -986,11 +1004,30 @@ Expected<void> Machine::remove(ee::Rule rule, const std::string& file)
     const uint64_t id = touched_ = ours_.at(change.rule);
     if (change.times > 0) {
         kept_.at(id).times = change.times;
+        if (limited_) {
+            given_.push_back([bytes = ee::pack(rule), file](Machine& m) -> Expected<void> {
+                LOGOS_TRY(const auto notes, m.add(ee::unpack(bytes), file));
+                (void)notes;
+                return {};
+            });
+        }
         return {};
     }
     ours_.erase(change.rule);
     const Kept k = std::move(kept_.at(id));
     kept_.erase(id);
+    if (limited_) {
+        given_.push_back([bytes = k.bytes, file = k.file, id, number = change.rule](Machine& m) -> Expected<void> {
+            m.again_ = id;
+            LOGOS_TRY(const auto notes, m.add(ee::unpack(bytes), file));
+            (void)notes;
+            if (m.kept_.at(id).number != number) {
+                m.gone_.emplace(number, id);
+                m.moved_.insert(id);
+            }
+            return {};
+        });
+    }
     LOGOS_TRY_VOID(answers(ee::unpack(k.bytes), k.phase, k.file, {}, -1));
     if (!known_[RULES].sights.empty()) {
         LOGOS_TRY_VOID(program_.circuit().change(known_[RULES].base, described(id, k), -1));
@@ -1089,6 +1126,24 @@ Expected<void> Machine::change(size_t relation, std::span<const Word> given, int
     Known& k = known_[relation];
     const Row row(given.begin(), given.end());
     const bool on = weight > 0;
+    if (limited_ && kind(relation) != RelKind::plain) {
+        // A row more in `taken_back` is only looked at once more.
+        const auto it = k.pending.find(row);
+        const bool timer = kind(relation) == RelKind::timer;
+        given_.push_back([relation, row, was = it == k.pending.end() ? std::optional<bool>() : it->second,
+                          set = timer && timers_.contains({flow::int_of_word(row[0]), {relation, row}}), timer](Machine& m) -> Expected<void> {
+            Known& k = m.known_[relation];
+            k.pending.erase(row);
+            if (was) {
+                k.pending.emplace(row, *was);
+            }
+            if (timer) {
+                const std::pair at{flow::int_of_word(row[0]), std::pair{relation, row}};
+                set ? void(m.timers_.insert(at)) : void(m.timers_.erase(at));
+            }
+            return {};
+        });
+    }
     switch (kind(relation)) {
         case RelKind::plain:
             if (!k.given) {
@@ -1098,6 +1153,17 @@ Expected<void> Machine::change(size_t relation, std::span<const Word> given, int
                 if (was) {
                     lasts({relation});
                 }
+                if (limited_) {
+                    given_.push_back([relation](Machine& m) -> Expected<void> {
+                        m.known_[relation].given = false;
+                        m.settle(relation);
+                        return {};
+                    });
+                }
+            }
+            if (limited_) {
+                given_rows_.insert(given_rows_.end(), {relation, Word(int64_t(weight))});
+                given_rows_.insert(given_rows_.end(), given.begin(), given.end());
             }
             return program_.circuit().change(k.base, given, weight);
         case RelKind::state:
@@ -1172,6 +1238,9 @@ Expected<void> Machine::feed(int64_t time)
     fresh_.clear();
     known_[NOW].pending = {{Row{flow::word_of_int(time)}, true}};
     while (!timers_.empty() && timers_.begin()->first <= time) {
+        if (before_) {
+            before_->timers.push_back(*timers_.begin());
+        }
         const auto [relation, row] = timers_.begin()->second;
         timers_.erase(timers_.begin());
         Known& k = known_[relation];
@@ -1280,6 +1349,35 @@ Expected<void> Machine::step(int64_t time)
         return make_error(ErrorCode::INVALID_ARGUMENT, "a step at {} after one at {}: time does not go back", time, *time_);
     }
     ok_ = false;
+    diagnosis_.reset();
+    if (limited_) {
+        remember();
+    }
+    if (auto st = make(time); !st) {
+        Circuit& c = program_.circuit();
+        if (before_ && c.drop()) {
+            if (c.diagnosis() && error_code(st.error()) == ErrorCode::REFUSED) {
+                diagnosis_ = in_terms(*c.diagnosis());
+            }
+            recall();
+            ok_ = true;
+        }
+        return st;
+    }
+    before_.reset();
+    given_.clear();
+    given_rows_.clear();
+    gone_.clear();
+    moved_.clear();
+    time_ = time;
+    collect();
+    ok_ = true;
+    return {};
+}
+
+Expected<void> Machine::make(int64_t time)
+{
+    LOGOS_TRY_VOID(program_.circuit().hold());
     LOGOS_TRY_VOID(feed(time));
     if (looks_) {
         Circuit& c = program_.circuit();
@@ -1288,17 +1386,132 @@ Expected<void> Machine::step(int64_t time)
             LOGOS_TRY_VOID(c.run(p));
             LOGOS_TRY_VOID(reflect(p));
         }
-        LOGOS_TRY_VOID(c.end());
+        return c.end();
     }
-    else {
-        LOGOS_TRY_VOID(program_.step());
+    return program_.step();
+}
+
+// ---- Limits
+
+void Machine::set_limits(const Limits& limits)
+{
+    limited_ = bool(limits);
+    program_.circuit().set_limits(limits);
+    if (!limited_) {
+        given_.clear();
+        given_rows_.clear();
     }
-    gone_.clear();
-    moved_.clear();
-    time_ = time;
-    collect();
-    ok_ = true;
-    return {};
+}
+
+void Machine::remember()
+{
+    Before& b = before_.emplace();
+    for (const size_t r: special_) {
+        const Known& k = known_[r];
+        if (!k.pending.empty() || !k.alive.empty() || !k.due.empty()) {
+            b.rows.emplace_back(r, k.pending, k.alive, k.due);
+        }
+    }
+    for (const auto& [inner, w]: watches_) {
+        if (w.begins_as || w.began) {
+            b.watches.emplace_back(inner, w);
+        }
+    }
+    b.fresh = fresh_;
+}
+
+void Machine::recall()
+{
+    Before b = std::move(*before_);
+    before_.reset();
+    for (const size_t r: special_) {
+        Known& k = known_[r];
+        k.pending.clear();
+        k.alive.clear();
+        k.due.clear();
+    }
+    for (auto& [r, pending, alive, due]: b.rows) {
+        known_[r].pending = std::move(pending);
+        known_[r].alive = std::move(alive);
+        known_[r].due = std::move(due);
+    }
+    for (auto& [inner, w]: b.watches) {
+        watches_.at(inner) = std::move(w);
+    }
+    fresh_ = std::move(b.fresh);
+    timers_.insert(b.timers.begin(), b.timers.end());
+    for (auto& [r, phase, rows]: b.latest | std::views::reverse) {
+        known_[r].latest[phase] = std::move(rows);
+    }
+    for (auto& [r, at, rows]: b.shown | std::views::reverse) {
+        known_[r].shown[at] = std::move(rows);
+    }
+}
+
+Expected<void> Machine::take_back()
+{
+    if (!ok_) {
+        return make_error(ErrorCode::CONFLICT, "the machine failed in an earlier step and cannot go on");
+    }
+    ok_ = false;
+    Circuit& c = program_.circuit();
+    for (size_t i = 0; i < given_rows_.size();) {
+        const size_t relation = given_rows_[i], n = user_.rels[relation].attrs.size();
+        LOGOS_TRY_VOID(c.change(known_[relation].base, std::span(given_rows_).subspan(i + 2, n), -int64_t(given_rows_[i + 1])));
+        i += 2 + n;
+    }
+    given_rows_.clear();
+    limited_ = false;                               // what takes back is not to be taken back
+    c.revive(true);
+    Expected<void> st{};
+    for (auto it = given_.rbegin(); st && it != given_.rend(); ++it) {
+        st = (*it)(*this);
+    }
+    c.revive(false);
+    limited_ = true;
+    given_.clear();
+    ok_ = bool(st);
+    return st;
+}
+
+Diagnosis Machine::in_terms(const Diagnosis& of) const
+{
+    Diagnosis d = of;
+    d.relations.clear();
+    d.rules.clear();
+    d.grows.clear();
+    for (auto g: of.relations) {
+        if (const auto n = named_.find(g.relation); n != named_.end()) {
+            g.change = n->second.change;
+            g.relation = n->second.relation;
+            d.relations.push_back(g);
+        }
+    }
+    for (const uint64_t rule: of.rules) {
+        if (const auto is = ours_.find(rule); is != ours_.end()) {
+            d.rules.push_back(is->second);
+        }
+    }
+    for (auto g: of.grows) {
+        if (const auto n = named_.find(g.relation); n != named_.end()) {
+            g.relation = n->second.relation;
+            d.grows.push_back(g);
+        }
+    }
+    if (!of.way.nodes.empty()) {
+        d.way = in_terms(of.way);
+    }
+    return d;
+}
+
+// The last version that a step has filled: rules that came since may have made more.
+size_t Machine::last_seen(const Known& k) const
+{
+    size_t v = k.versions.empty() ? k.base : k.versions.rbegin()->second;
+    for (auto it = fresh_.find(v); it != fresh_.end(); it = fresh_.find(v)) {
+        v = it->second.first;
+    }
+    return v;
 }
 
 void Machine::rows(size_t relation, const std::function<void(std::span<const Word>)>& fn) const
@@ -1342,7 +1555,7 @@ void Machine::rows(size_t relation, const std::function<void(std::span<const Wor
             std::ranges::for_each(all, fn);
             break;
         }
-        default: c.rows(k.versions.empty() ? k.base : k.versions.rbegin()->second, fn);
+        default: c.rows(last_seen(k), fn);
     }
 }
 
@@ -1374,7 +1587,7 @@ Expected<Explanation> Machine::why(size_t relation, std::span<const Word> row, c
         inner = k.base;
     }
     else if (kind(relation) == RelKind::event && k.sys == Sys::none) {
-        inner = k.versions.empty() ? k.base : k.versions.rbegin()->second;
+        inner = last_seen(k);
     }
     else if (k.sys != Sys::none) {
         rows(relation, [&](auto r) { there |= std::ranges::equal(r, row); });

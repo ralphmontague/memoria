@@ -56,8 +56,17 @@ public:
     // before. An input's is counted, as Circuit::change does.
     Expected<void> change(size_t relation, std::span<const Word> row, int weight);
 
-    // Times do not go back. After an error of the circuit the machine is of no use.
+    // Times do not go back. After an error of the circuit the machine is of no use, unless it has limits.
     Expected<void> step(int64_t time);
+
+    // From the next step on (docs/datalog-why-design.md, 7). One that would do more is REFUSED, and with limits all is after
+    // any error as it was before the step, what was given still waiting: to be mended, or taken back.
+    void set_limits(const Limits& limits);
+    // Of the last step, if it was refused for a limit; in the user's terms, as `why`.
+    const std::optional<Diagnosis>& diagnosis() const noexcept { return diagnosis_; }
+    // With limits: whatever was given and changed since the last step that was made, facts, rules in and out, all as if never.
+    // What was declared stays, and so does what the rules wished for the next step.
+    Expected<void> take_back();
     std::optional<int64_t> time() const noexcept { return time_; }
 
     // A relation's rows: of an event, an action or a derived one those of the last step; of a state
@@ -169,6 +178,23 @@ private:
     std::optional<int64_t> time_;
     bool ok_{true};
 
+    // With limits.
+    bool limited_{};
+    std::optional<Diagnosis> diagnosis_;
+    std::vector<std::function<Expected<void>(Machine&)>> given_;    // each takes one change back
+    std::vector<Word> given_rows_;                      // likewise the facts of plain relations: relation, weight, cells
+    std::optional<uint64_t> again_;                     // the number of a rule that comes back
+    // What feed() and reflect() change, as it was.
+    struct Before {
+        std::vector<std::tuple<size_t, std::map<Row, bool>, std::vector<Row>, std::vector<Row>>> rows;  // pending, alive, due
+        std::vector<std::pair<size_t, Watch>> watches;
+        std::map<size_t, std::pair<size_t, Wish>> fresh;
+        std::vector<std::pair<int64_t, std::pair<size_t, Row>>> timers;
+        std::vector<std::tuple<size_t, size_t, std::vector<Row>>> latest;
+        std::vector<std::tuple<size_t, std::pair<size_t, size_t>, std::vector<Row>>> shown;
+    };
+    std::optional<Before> before_;
+
     ee::RelKind kind(size_t relation) const noexcept { return user_.rels[relation].is; }
     const std::string& name(size_t relation) const noexcept { return user_.rels[relation].name; }
     const std::string& inner_name(size_t inner) const noexcept { return program_.declared().rels[inner].name; }
@@ -206,10 +232,15 @@ private:
     Expected<Word> constant(const ee::Expr& e, const std::string& file);
 
     Expected<void> feed(int64_t time);
+    Expected<void> make(int64_t time);
+    void remember();
+    void recall();
+    Diagnosis in_terms(const Diagnosis& of) const;
     void collect();
     // What a phase did, once it is done, for those after it now, and for the others with the next step.
     Expected<void> reflect(size_t phase);
     Expected<void> show(Known& k, size_t to, size_t of);
+    size_t last_seen(const Known& k) const;
     bool there_after(const Known& k, const Row& row) const;
     Explanation in_terms(const Explanation& of) const;
 };

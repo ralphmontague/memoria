@@ -21,10 +21,11 @@
 //
 //   -last(n, y), +last(n, v) :- seen(_, n, v), last(n, y).
 //
-//   machine_bench RULES [PHASES=1|2] [MEETS=10] [STEPS=2000] [LOOKS=0|1|2] [BUDGETS=0|1]
+//   machine_bench RULES [PHASES=1|2] [MEETS=10] [STEPS=2000] [LOOKS=0|1|2] [BUDGETS=0|1] [LIMITS=0|1]
 //
 // LOOKS: rules that ask what the phases did, 1 by sys_fired and sys_changed, 2 by sys_unanswered too.
 // BUDGETS 1: a recursion with one is declared, so negations keep copies of what they ask.
+// LIMITS 1: steps have limits (docs/datalog-why-design.md, 7), which they never come to.
 // With two phases the rules for actions are in the second and read `last` too.
 
 #include <memoria/circuit/machine.hpp>
@@ -95,9 +96,9 @@ int main(int argc, char** argv)
     const int meets = argc > 3 ? std::atoi(argv[3]) : 10;
     const int steps = argc > 4 ? std::atoi(argv[4]) : 2000;
     const int looks = argc > 5 ? std::atoi(argv[5]) : 0;
-    const bool budgets = argc > 6 && std::atoi(argv[6]) != 0;
+    const bool budgets = argc > 6 && std::atoi(argv[6]) != 0, limits = argc > 7 && std::atoi(argv[7]) != 0;
     if (n < 1 || phases < 1 || phases > 2 || meets < 1 || steps < 1) {
-        fmt::print(stderr, "usage: machine_bench RULES [PHASES=1|2] [MEETS=10] [STEPS=2000] [LOOKS=0|1|2] [BUDGETS=0|1]\n");
+        fmt::print(stderr, "usage: machine_bench RULES [PHASES=1|2] [MEETS=10] [STEPS=2000] [LOOKS=0|1|2] [BUDGETS=0|1] [LIMITS=0|1]\n");
         return 1;
     }
     const int names = std::max(1, n / meets);
@@ -118,6 +119,7 @@ int main(int argc, char** argv)
     const auto program = must(sql::parse_datalog(text, "rules.dl"));
     Counter counter;
     circuit::Machine m;
+    if (limits) m.set_limits({.levels = 1'000'000, .work = uint64_t{1} << 60});
     must(m.declare(program));
     const auto rel = [&](const char* name) { return size_t(m.declared().find_rel(name)); };
     const uint64_t i0 = counter.now();

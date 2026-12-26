@@ -1,0 +1,21 @@
+// What went wrong when a step does not end (docs/datalog-why-design.md, 7).
+.decl edge(a: number, b: number) state
+.decl add(a: number, b: number) event
+.decl reach(a: number, b: number, n: number)
+.decl pair(a: number, b: number)
+.decl say(a: number, text: symbol) action
+.decl name(n: symbol)
+.output reach
+.output pair
+.output name
+
+.phase see
++edge(a, b) :- add(a, b).
+
+.phase think
+// The number of steps on the way: without an end on a circle.
+reach(a, b, 1) :- edge(a, b).
+reach(a, c, n + 1) :- reach(a, b, n), edge(b, c).
+
+.phase act
+say(a, "goes round") :- +reach(a, a, _).

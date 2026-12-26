@@ -115,8 +115,20 @@ public:
     Expected<void> change(size_t relation, std::span<const Word> row, int64_t weight);
 
     // The changes given since the last step, and all that follows from them. After an error
-    // the circuit is of no use, and says so.
+    // the circuit is of no use, and says so: unless it has limits.
     Expected<void> step();
+
+    // From the next step on. One that would do more is REFUSED, and with limits all is after any error as it was
+    // before the step, what was given still waiting. It costs a copy of the rows that a step adds to the tables, till its end.
+    void set_limits(const Limits& limits) noexcept;
+    // With limits: what is given from here on belongs to the next step, which takes it back too if it fails.
+    Expected<void> hold();
+    // Takes that back, if no step did. An error: the circuit is of no use.
+    Expected<void> drop();
+    // With limits: a rule that comes again before the step it was to go with has its old number, and nothing changes.
+    void revive(bool on) noexcept;
+    // Of the last step, if it was refused for a limit.
+    const std::optional<Diagnosis>& diagnosis() const noexcept;
 
     // A step in stages. A relation is of stage 0 unless it is said otherwise; a rule's head may not be
     // of an earlier stage than what its body reads. After `run(s)` the relations of the stages up to `s` are

@@ -19,6 +19,7 @@
 #include <memoria/flow/arrangement.hpp>
 #include <memoria/flow/node.hpp>
 
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -163,6 +164,7 @@ public:
     explicit Runner(Pool& pool): pool_(pool) {}
 
     uint64_t rows{};
+    uint64_t most = std::numeric_limits<uint64_t>::max();       // more are REFUSED
 
     // The rows sorted by all their columns, equal ones one: frames that follow one another.
     Expected<Rows> sort(Rows in)
@@ -272,6 +274,10 @@ private:
             rows += got;
             if (got) {
                 out.push(std::move(f));
+                if (rows > most) [[unlikely]] {
+                    n.reset();
+                    return make_error(ErrorCode::REFUSED, "a step's work went over {} rows", most);
+                }
             }
             else {
                 pool_.give(std::move(f));
