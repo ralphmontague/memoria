@@ -43,7 +43,7 @@ const std::map<std::string_view, Fn>& functions()
         {"to_number", Fn::to_number}, {"to_string", Fn::to_string}, {"to_unsigned", Fn::to_unsigned},
         {"to_float", Fn::to_float}, {"match", Fn::match}, {"contains", Fn::contains},
         {"true", Fn::yes}, {"false", Fn::no}, {"not", Fn::not_},
-        {"@pack", Fn::pack}, {"@rf", Fn::field}, {"range", Fn::range},
+        {"@pack", Fn::pack}, {"@rf", Fn::field}, {"range", Fn::range}, {"@outside", Fn::outside},
     };
     return all;
 }
@@ -229,7 +229,7 @@ bool convert(Kind from, Kind to, Word w, const flow::Symbols& symbols, Word& out
     return true;
 }
 
-// One call; false when it fails.
+// One call; false when it fails. Not of a function from outside.
 bool call(const Call& c, std::span<const Word> a, World& world, Word& out)
 {
     auto text = [&](size_t i) { return world.symbols.text(a[i]); };
@@ -289,6 +289,7 @@ bool call(const Call& c, std::span<const Word> a, World& world, Word& out)
             return true;
         case Fn::bnot: out = ~a[0]; if (k == Kind::number) out = word_of_int(~int_of_word(a[0])); return true;
         case Fn::lnot: out = k == Kind::number ? word_of_int(int_of_word(a[0]) == 0) : a[0] == 0; return true;
+        case Fn::outside:
         case Fn::range: return false;               // the last call, not one of these
         default: break;
     }
@@ -399,6 +400,10 @@ Expected<Rows> Function::run(const Rows& in, World& world, Pool& pool)
             }
             bool good = true;
             for (size_t c = 0; good && c < calls; c++) {
+                if (code_[c].fn == Fn::outside) {
+                    LOGOS_TRY(good, world.outside[code_[c].outside].call(arguments(code_[c]), registers_[columns_ + c]));
+                    continue;
+                }
                 good = call(code_[c], arguments(code_[c]), world, registers_[columns_ + c]);
             }
             if (!good || (keep_ && !registers_[*keep_])) {
@@ -438,7 +443,9 @@ std::optional<Function::Failure> Function::failure(std::span<const Word> in, Wor
         if (code_[c].fn == Fn::range) {
             break;
         }
-        if (!call(code_[c], arguments(code_[c]), world, registers_[columns_ + c])) {
+        const bool good = code_[c].fn == Fn::outside ? world.outside[code_[c].outside].call(arguments(code_[c]), registers_[columns_ + c]).value_or(false)
+                                                     : call(code_[c], arguments(code_[c]), world, registers_[columns_ + c]);
+        if (!good) {
             return Failure{c, arguments(code_[c]), true};
         }
     }

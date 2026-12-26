@@ -20,6 +20,7 @@
 
 #include "rows.hpp"
 
+#include <memoria/circuit/outside.hpp>
 #include <memoria/circuit/records.hpp>
 #include <memoria/ee/values.hpp>
 #include <memoria/flow/symbols.hpp>
@@ -42,6 +43,7 @@ enum class Fn: uint8_t {
     pack, field,
     range,          // several values; the last of its code
     both,           // of two conditions; no function of the language
+    outside,        // one of who holds the circuit (Circuit::add_function)
 };
 
 std::optional<Fn> function_of(std::string_view name) noexcept;
@@ -53,6 +55,7 @@ struct Call {
     ee::Kind result;
     std::vector<uint32_t> args;
     std::vector<ee::Kind> kinds;
+    uint32_t outside{};      // which
 };
 
 // What the functions read, and make new ones in.
@@ -60,6 +63,7 @@ struct World {
     flow::Symbols symbols;
     Records records;
     std::map<std::string, std::optional<std::regex>, std::less<>> regexes;
+    std::vector<OutsideFunction> outside;
 
     const std::regex* regex(std::string_view pattern);
 };
@@ -69,7 +73,7 @@ std::optional<std::vector<flow::SelectOp>> as_select(std::span<const Call> code)
 
 // Rows of `columns` columns through the code: registers are the columns, then a call each. A row
 // goes on unless a call fails (a division by 0, a text that is no number, a field of nil: such a
-// match gives nothing) or `keep` is 0; for `range` as often as it has values.
+// match gives nothing; the calls after it are not made) or `keep` is 0; for `range` as often as it has values.
 class Function {
 public:
     Function(size_t columns, std::vector<Call> code, std::optional<uint32_t> keep, std::vector<uint32_t> out);

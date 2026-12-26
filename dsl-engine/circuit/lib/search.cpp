@@ -160,7 +160,7 @@ bool Search::fails(const PlanStep& s, Miss& m)
     Function f(in.size(), p.code, p.keep, p.computed);
     if (const auto why = f.failure(in, world_)) {
         const Call* c = why->call < p.code.size() ? &p.code[why->call] : nullptr;
-        m.what = c ? (why->no_value ? "no " : "") + std::string(name_of(c->fn)) : "false";
+        m.what = c ? (why->no_value ? "no " : "") + (c->fn == Fn::outside ? world_.outside[c->outside].name : std::string(name_of(c->fn))) : "false";
         m.wanted.assign(why->args.begin(), why->args.end());
         m.kinds = c ? c->kinds : std::vector<ee::Kind>{};
         return true;

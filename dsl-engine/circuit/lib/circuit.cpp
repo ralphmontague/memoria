@@ -3847,6 +3847,12 @@ void Circuit::changed(const std::function<void(size_t)>& fn) const
     }
 }
 
+size_t Circuit::add_function(OutsideFunction function)
+{
+    impl_->world.outside.push_back(std::move(function));
+    return impl_->world.outside.size() - 1;
+}
+
 size_t Circuit::add_relation(Relation relation)
 {
     const size_t id = impl_->outside.size();

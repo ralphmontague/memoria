@@ -2,7 +2,7 @@
 
 **Status:** draft 2026-12-25, approved for building 2026-12-26 (the user). **V-a is built** (2026-12-26; section 11 says how, and
 where it differs from section 10), **V-b too** (2026-12-26; section 12, and where it differs from section 5). The questions of
-section 9 are decided. Section 10 is the first step in the detail it was given with. What the user decided is marked
+section 9 are decided. Section 10 is the first step in the detail it was given with, section 13 is V-c in detail, being built. What the user decided is marked
 **(user)**; the rest is proposed. It is the first use of the incremental mode **(user)**, before the machine of
 [datalog-operation-design.md](datalog-operation-design.md), and takes the place of what
 [sql-incremental-design.md](sql-incremental-design.md) left open for SQL's views.
@@ -225,6 +225,7 @@ SQL's queries are L4, the circuit takes rules from Datalog's trees. What is to b
 
 - **A bag is the count.** SQL keeps equal rows, and the circuit counts a row's derivations already: with RIDs among the matches the count is
   the number of times the row is in the result. Datalog reads whether it is above 0, SQL reads the number.
+  (Section 13 does it otherwise: the RIDs are columns of the result, and rows stay a set.)
 - **Scalars are SQL's.** The circuit's own functions are Soufflé's. SQL's expressions, with NULL and three-valued logic, have to be evaluated by the
   row engine's evaluator, called for a row, as the circuit does for what needs texts today.
 - **What is not taken is refused at CREATE** (0A000), the construct named at its place, as decided before: LIMIT, windows, `now()`, volatile functions and so on.
@@ -514,3 +515,84 @@ an INSERT, an UPDATE and a DELETE, its parse and commit included; `bulk` is one 
 | `point` | 116,271 | 114,458 |
 | `prepare-point` | 131.68 M | 130.46 M |
 | `prepare-view` | 248.49 M | 248.72 M |
+
+
+## 13. V-c in detail
+
+**What it gives.** `CREATE MATERIALIZED VIEW .. WITH (incremental = true) AS SELECT ..` for queries of filters, computed columns, inner joins and `UNION ALL`,
+over tables, materialized views, and computed views of both languages. And `.table` over an SQL view, in an incremental Datalog view. Section 6 is
+the idea; this is how.
+
+### From the binder's L4
+
+The keeper binds the view's query as REFRESH does, by the owner's rights, and gets L4 with its joins not planned. SQL views in FROM are expanded there already.
+L4 is brought to a normal form, a union of conjunctive queries:
+
+| L4 | becomes |
+|---|---|
+| `Get` of a table | one branch with one atom |
+| `Get` of an incremental view | the same, over the relation that the view is computed into |
+| `Values` | a branch a row, without atoms |
+| `Filter` | a condition more in each branch, its columns replaced by what they are |
+| `Map` | the branches' columns are other expressions |
+| `Join`, inner and cross | the inputs' atoms and conditions together; an input of several branches is made a relation first |
+| `SetOp`, UNION ALL | the inputs' branches, one after another |
+| `Program` (a computed Datalog view) | its rules, and a branch with one atom over its output; its inputs are made relations |
+| ORDER BY without LIMIT | nothing: a view's rows have no order |
+
+**A branch is one rule**, so the circuit does what it does for Datalog: orders the matches, shares what rules have in common, finds constants by its net.
+
+- `a.x = b.y` of two columns that are equal when their words are is one variable in both atoms. A condition on NULLs is added if one may be NULL.
+- `a.x = 5` puts the constant into the atom.
+- Any other equality of one input's expression and another's, `lower(a.x) = b.y` or two `numeric`s, has to be looked up too. The input whose side it is
+  is made a relation of its own, with the expression's key as a column more.
+- Everything else is a call of the row engine.
+
+### SQL's expressions in the circuit
+
+**`Circuit` gets functions from outside**: a function has a number and is called with a row's words, and gives a word, nothing, or an error. An error stops the step, and
+is the statement's: a division by zero in a view refuses the INSERT that made it, as with a generated column. The keeper compiles an L4
+scalar as the row engine does, and evaluates it over the words made values. Equal expressions have one number, so rules share them.
+
+- Conditions run before computed columns, which are in the rule's head: `SELECT 1 / x .. WHERE x <> 0` divides nothing by 0.
+- **Only immutable functions**, as in a generated column: `now()`, `random()` or a text of a `timestamptz` would need another row though no table changed.
+  User functions are refused at first, immutable or not: the circuit's step is no place to run statements in.
+
+### Rows
+
+- **A value is a word**: integers, dates and times and booleans as numbers, `float8` as its bits, all other types as a symbol of the bytes the row engine holds
+  (`numeric`, `interval`, `jsonb`, `uuid`, arrays). So V-c has all types, and V-d's "the other types" remain for Datalog.
+- **NULL is a bit**: a relation with columns that may be NULL has a cell more, a mask of them, and the column itself is 0 there. Sixty-two columns a cell.
+- **Equal rows are told apart by where they come from.** A table's atom has the row's RID (and the partition's OID) as cells, and a rule's head has the RIDs of its
+  atoms, and the branch's number where there are several. So a relation stays a set, and the view's table has a row for each. A relation of a Datalog program is a set: its columns are its
+  identity. It costs a word or two a row and a table; the counts that section 6 speaks of would be another circuit.
+
+What this asks of RIDs: **a row's RID changes only when the circuit hears of it.** It does not for an UPDATE. It does
+
+- when a table is written again (ALTER TABLE ... TYPE, ADD COLUMN with a default that is computed): the circuit is thrown away, and the next write fills it;
+- on OLTP and SWMR, at ROLLBACK TO: a deleted row comes back under another. The store tells the keeper which, and the circuit gets both in the next step. The view's rows have the
+  same values then, and only `RowIds` changes.
+
+### The view's table
+
+`RowIds` is by the output's whole row, the RIDs included. What goes and what comes with the same values is only another key for the same row, and nothing is written.
+At the first fill the table's rows and the circuit's are paired by their values, as bags.
+
+### Refused at CREATE (0A000), with the place and the word
+
+GROUP BY and aggregates, DISTINCT, UNION, INTERSECT, EXCEPT, outer joins, subqueries in expressions, LATERAL (V-d); LIMIT, window functions, set-returning functions, WITH RECURSIVE
+(write it in Datalog), system relations and columns, volatile and stable functions, user functions, row security. Without the option all of these work as they do.
+
+### Laws and tests
+
+V1 and V2 as in V-b: random queries of these forms over tables with NULLs, equal rows, `numeric`, `float8` and text, over views of both languages, on three stores, with
+ROLLBACK TO and partitions; a view after each statement is the query computed, as bags. Views over views in every order of languages. Each refusal has a test
+of its words. `views_bench` gets the SQL twins of its programs.
+
+### Steps
+
+1. **C1.** Functions from outside in `Circuit`, with tests there.
+2. **C2.** The keeper's rows: masks, RIDs, types, bags in the view's table; Datalog views over them as before.
+3. **C3.** L4 to rules, and the refusals.
+4. **C4.** `.table` over SQL views; computed Datalog views under SQL ones.
+5. **C5.** Random queries, costs, the documents.

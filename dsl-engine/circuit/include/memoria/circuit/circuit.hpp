@@ -18,6 +18,7 @@
 
 #pragma once
 
+#include <memoria/circuit/outside.hpp>
 #include <memoria/circuit/records.hpp>
 #include <memoria/circuit/why.hpp>
 #include <memoria/ee/ir.hpp>
@@ -96,6 +97,10 @@ public:
 
     // A relation more, at any time; its id. (Those of the constructor have their places as ids.)
     size_t add_relation(Relation relation);
+
+    // A function for rules to call; its number. In a rule it is a functor "@outside" with the number as its `value`, of any
+    // kinds. One that is a condition is of kind boolean.
+    size_t add_function(OutsideFunction function);
 
     // A rule for the next step: +1 adds it, -1 takes it away. `rule` is analysed (ee), its
     // relations' ids those of this circuit. One rule may be added more than once, and

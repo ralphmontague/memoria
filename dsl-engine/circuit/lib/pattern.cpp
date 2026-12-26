@@ -57,6 +57,9 @@ std::string Pattern::text() const
     }
     for (const auto& o: code) {
         s += std::format("{}.{}(", int(o.fn), int(o.result));
+        if (o.fn == Fn::outside) {
+            s += std::format("{}:", o.outside);
+        }
         for (size_t i = 0; i < o.args.size(); i++) {
             s += std::format("{}.{},", o.args[i], int(o.kinds[i]));
         }
@@ -565,6 +568,7 @@ private:
                               "`X = range(...)`", e.loc.line, e.loc.column);
         }
         Call c{*fn, e.kind, {}, {}};
+        c.outside = *fn == Fn::outside ? uint32_t(e.value) : 0;
         for (const auto& a: e.args) {
             LOGOS_TRY(const uint32_t r, compile(*a, s));
             c.args.push_back(r);
@@ -682,6 +686,9 @@ private:
         }
         auto x = std::make_shared<Expr>(e);
         text_ += std::format("{} {}.{}(", e.op == ExprOp::unnamed ? "_" : e.name, int(e.op), int(e.kind));
+        if (e.name == "@outside") {
+            text_ += std::format("{}:", e.value);
+        }
         for (auto& a: x->args) {
             a = copy(*a);
         }

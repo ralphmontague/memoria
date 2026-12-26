@@ -2660,3 +2660,86 @@ TEST_CASE("a step asks whether to go on, and what the tables take is told", "[ci
     }
     CHECK(c->symbols().bytes() > none + 1'000'000);
 }
+
+namespace {
+
+// The functor `name` of the rule is made the function `outside` of the circuit.
+void outsource(ee::Expr& e, const std::string& name, size_t outside)
+{
+    if (e.op == ee::ExprOp::functor && e.name == name) {
+        e.name = "@outside";
+        e.value = outside;
+    }
+    for (auto& a: e.args) {
+        outsource(*a, name, outside);
+    }
+}
+
+}
+
+TEST_CASE("functions from outside: values, conditions, errors", "[circuit]")
+{
+    const std::string decls = ".decl e(x: number, t: symbol)\n.decl r(x: number, y: number)\n.decl s(x: number)\n";
+    Subject c(decls);
+    c->set_history(true);
+    size_t divided = 0, asked = 0;
+    // 100 / x, and none for 7; and a condition, x < 50.
+    const size_t divide = c->add_function({"divide", [&](std::span<const Word> a, Word& out) -> Expected<bool> {
+        divided++;
+        const int64_t x = flow::int_of_word(a[0]);
+        if (x == 0) {
+            return make_error(ErrorCode::INVALID_ARGUMENT, "division by zero");
+        }
+        out = flow::word_of_int(100 / x);
+        return x != 7;
+    }});
+    const size_t small = c->add_function({"small", [&](std::span<const Word> a, Word& out) -> Expected<bool> {
+        asked++;
+        out = 1;
+        return flow::int_of_word(a[0]) < 50;
+    }});
+    // `bnot x` and `contains(t, "")` stand for them in the text; the second is given x, as it takes a number as well as a text.
+    const auto rule = [&](const std::string& head) {
+        auto a = analysed(decls + head + " :- e(x, t), t != \"no\", contains(t, \"\").");
+        ee::Rule& is = a.program.rules.at(0);
+        for (auto& x: is.head.args) {
+            outsource(*x, "bnot", divide);
+        }
+        ee::Expr& call = *is.body.back().cond;
+        outsource(call, "contains", small);
+        call.args = {std::make_shared<ee::Expr>(*is.body[0].atom.args[0])};
+        return is;
+    };
+    must(c->change_rule(rule("r(x, bnot x)"), 1));
+    for (const char* f: {"e(5, \"a\").", "e(7, \"a\").", "e(20, \"b\").", "e(20, \"no\").", "e(60, \"a\")."}) {
+        c.fact(f, 1);
+    }
+    c.step();
+    CHECK(c.rows(1) == Lines{"5\t20", "20\t5"});
+    CHECK(asked >= 4);
+    CHECK(divided == 3);                        // not of 60, which the condition leaves out
+
+    // The error is the step's, and nothing of it stays.
+    c->hold();
+    c.fact("e(0, \"a\").", 1);
+    c.fact("e(10, \"a\").", 1);
+    const auto st = c->step();
+    REQUIRE(!st);
+    CHECK(to_string(st.error()).find("division by zero") != std::string::npos);
+    CHECK(c.rows(1) == Lines{"5\t20", "20\t5"});
+    c.fact("e(10, \"a\").", 1);
+    c.fact("e(5, \"a\").", -1);
+    c.step();
+    CHECK(c.rows(1) == Lines{"10\t10", "20\t5"});
+
+    // Another rule with the same calls shares what the first has; one with another function does not.
+    const auto before = c->sizes().patterns;
+    must(c->change_rule(rule("s(x)"), 1));
+    CHECK(c->sizes().patterns == before + 1);
+    c.step();
+    CHECK(c.rows(2) == Lines{"7", "10", "20"});
+
+    const std::optional<Word> cells[] = {flow::word_of_int(60)};
+    const auto no = must(c->why_not(2, cells));
+    CHECK(std::ranges::any_of(no.nodes, [](const circuit::Reason& n) { return n.kind == circuit::Reason::fails && n.what == "no small"; }));
+}
