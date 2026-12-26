@@ -1,0 +1,20 @@
+// A recursion that takes a few levels a step, and what may be said meanwhile (docs/datalog-events-design.md, section 6).
+.decl edge(x: number, y: number) state
+.decl node(x: number) state
+.decl path(x: number, y: number)
+.decl apart(x: number, y: number)
+.decl ask(x: number, y: number) event
+.decl say(text: symbol, x: number, y: number) action
+
+.budget path 3
+.phase find
+path(x, y) :- edge(x, y).
+path(x, z) :- path(x, y), edge(y, z).
+apart(x, y) :- node(x), node(y), x != y, !path(x, y).
+
+.phase tell
+say("there is a way", x, y) :- ask(x, y), path(x, y).
+say("there is none", x, y) :- ask(x, y), apart(x, y), !sys_unfinished(_, "apart", _).
+say("not known yet", x, y) :- ask(x, y), !path(x, y), sys_unfinished(_, "apart", _).
+say("so far to level", l, n) :- sys_tail(_, "path", l, n).
++ask(x, y) :- ask(x, y), !path(x, y), sys_unfinished(_, "apart", _).

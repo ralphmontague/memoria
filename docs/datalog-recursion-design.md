@@ -31,7 +31,8 @@ earlier round, and all that rests on it after it: work with no change in the res
 - **A deletion** touches the rows that lose all support at their level. Those with a higher
   derivation come back there. This is where levels change, and what rests on them is made again
   with the new ones. It is D5's cost of a deletion.
-- **Levels depend on the history**, the rows and the numbers of rows in the tables do not (C1).
+- **Levels depend on the history**, the rows do not, nor do the numbers of rows in the tables (C1), but for one: where a rule
+  forgets a member's column, as in `d(_, q)`, there is a partial match for each level among the rows forgotten.
 - A level may grow over many steps without a bound that the data gives. It is a 64-bit number, and
   levels with nothing in them cost nothing.
 

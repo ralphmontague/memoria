@@ -29,6 +29,7 @@
 #include <functional>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -128,6 +129,19 @@ public:
     void watch(bool on) noexcept;
     // Of the relations of the stages up to `stage`, since the last call or begin().
     Expected<void> watched(size_t stage, const StageWatch& fn);
+    // The levels that a recursion with this relation may take in a step, the least of its relations'; none:
+    // as many as it wants, and past Options::rounds an error. What is left goes on with the next step.
+    // From the first on (docs/datalog-events-design.md, 6), each negation keeps a copy of what it asks: the rules
+    // that are there get theirs with the next step.
+    Expected<void> set_budget(size_t relation, std::optional<size_t> levels);
+    // Of the recursions that were cut: a relation of theirs, the least level that has rows waiting, how
+    // many wait in all, one that several ways lead to more than once.
+    void tails(const std::function<void(size_t relation, uint64_t level, uint64_t rows)>& fn) const;
+    // The relations that a cut recursion leaves unfinished. `old` false: they have what was found so far. True: they
+    // rest on a negation or an aggregate over such a one, which asks what it was when it was last
+    // finished. One may be both.
+    void unfinished(const std::function<void(size_t relation, bool old)>& fn) const;
+    bool finished() const noexcept;
     // The relations that have changes in this step or, after it, had some in the last one.
     void changed(const std::function<void(size_t relation)>& fn) const;
 

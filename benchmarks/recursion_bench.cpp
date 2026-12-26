@@ -16,7 +16,9 @@
 // Recursion step by step (docs/datalog-recursion-design.md): the closure of a graph, then edges
 // that go and come again one a step, in instructions; the engine of today or the circuit.
 //
-//   recursion_bench [engine|circuit] [GRAPH=random] [NODES=300] [EDGES=600] [STEPS=100]
+//   recursion_bench [engine|circuit] [GRAPH=random] [NODES=300] [EDGES=600] [STEPS=100] [BUDGET=0]
+//
+// BUDGET: levels a step (docs/datalog-events-design.md, 6): what loading costs in steps that are cut.
 //
 // random: any edges, most nodes on circles. tree: each node's edge from an earlier one, EDGES unused.
 // chain: 0 -> 1 -> ..
@@ -89,6 +91,7 @@ int main(int argc, char** argv)
     const bool circuit = arg(1, "circuit") == "circuit";
     const std::string graph = arg(2, "random");
     const int nodes = std::atoi(arg(3, "300").c_str()), count = std::atoi(arg(4, "600").c_str()), steps = std::max(1, std::atoi(arg(5, "100").c_str()));
+    const int budget = std::atoi(arg(6, "0").c_str());
     std::mt19937_64 rnd(1);
     const auto below = [&](int n) { return int(rnd() % uint64_t(n)); };
     std::set<std::pair<int, int>> edges;
@@ -107,6 +110,7 @@ int main(int argc, char** argv)
     if (circuit) {
         must(program.declare(must(sql::parse_datalog(decls))));
         for (const auto& r: must(sql::parse_datalog(rules)).rules) (void)must(program.add(r, "rules"));
+        if (budget > 0) must(program.circuit().set_budget(1, size_t(budget)));
     }
     else {
         engine.emplace(must(ee::analyse(must(sql::parse_datalog(decls + rules)))));
@@ -140,13 +144,23 @@ int main(int argc, char** argv)
             must(engine->add_tuple("edge", row));
         }
     }
+    uint64_t cuts = 0, most = 0;
     must(circuit ? program.step() : engine->run());
+    for (uint64_t from = counter.now(); circuit && !program.circuit().finished(); cuts++) {
+        must(program.step());
+        most = std::max(most, counter.now() - from);
+        from = counter.now();
+    }
     const uint64_t all = counter.now() - t0;
     fmt::print("{} {} of {} nodes, {} edges: {} paths, {} instr\n", circuit ? "circuit" : "engine", graph, nodes, list.size(),
                circuit ? program.circuit().size(1) : engine->size("path"), all);
     if (circuit) {
         const auto& st = program.circuit().stats();
         fmt::print("  in it: {} levels, {} partial matches, {} rows from the nodes\n", st.rounds, st.tokens, st.rows);
+    }
+    if (budget > 0) {
+        fmt::print("  in {} steps, the dearest after the first {} instr\n", cuts + 1, most);
+        return 0;
     }
     step(list[0], -1);          // the engine makes its counts in the first step
     step(list[0], 1);

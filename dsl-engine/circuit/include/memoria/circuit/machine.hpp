@@ -39,7 +39,7 @@ public:
 
     explicit Machine(const Options& options = {});
 
-    // As Program's, and the phases. A relation's id here is its place among those declared; the
+    // As Program's, and the phases and the budgets. A relation's id here is its place among those declared; the
     // first are the machine's own: `now(time: number)`, the step's time, and what the phases did
     // (docs/datalog-events-design.md, 5). An event E declared makes `sys_unanswered_E` too, after it.
     Expected<void> declare(const ee::Program& more);
@@ -72,7 +72,7 @@ public:
     // The nearest time that a timer waits for.
     std::optional<int64_t> wake() const noexcept;
     // Whether a step at the time of the last one would have something to do: wishes, raised
-    // events, timers that are due.
+    // events, timers that are due, a recursion that was cut.
     bool waiting() const noexcept;
 
     flow::Symbols& symbols() noexcept { return program_.circuit().symbols(); }
@@ -81,7 +81,7 @@ public:
 
 private:
     // The machine's own relations.
-    enum class Sys: uint8_t { none, now, fired, changed, rounds, rules, unanswered };
+    enum class Sys: uint8_t { none, now, fired, changed, rounds, tail, unfinished, rules, unanswered };
 
     // What a phase's rules wish of a relation, in relations of `program_`; an event has no `out`. For an
     // action: what they hand out.

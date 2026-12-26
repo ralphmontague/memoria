@@ -136,6 +136,13 @@ struct Program {
     std::vector<RelDecl> rels;
     std::vector<Rule> rules;   // a fact is a rule without a body
     std::vector<std::string> phases;   // in their order; none: one without a name
+    // `.budget r n`: the levels a recursion with r may take in a step.
+    struct Budget {
+        std::string rel;
+        uint64_t levels{};
+        Loc loc;
+    };
+    std::vector<Budget> budgets;
     // The record types (V7.2): their fields, each a number (a record's reference,
     // 0 nil) when it is a record itself.
     std::map<std::string, std::vector<Attr>, std::less<>> records;

@@ -21,6 +21,7 @@
 #include "../ir/tom_read.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <format>
 #include <functional>
 #include <map>
@@ -1117,6 +1118,15 @@ private:
                 auto& ps = st_.program.phases;
                 phase_ = std::string(x.name());
                 if (std::ranges::find(ps, phase_) == ps.end()) ps.push_back(phase_);
+            },
+            [&](const dl::Budget& x) {
+                uint64_t n = 0;
+                const std::string v(x.value());
+                const auto [end, bad] = std::from_chars(v.data(), v.data() + v.size(), n);
+                if (bad != std::errc() || n == 0) {
+                    st_.add_error(at(x), std::format("a budget is a number of levels, 1 or more, not {}", v));
+                }
+                st_.program.budgets.push_back({qname(x.name()), n, at(x)});
             },
             [&](const dl::Decl& x) {
                 const auto as = attrs(x.args());

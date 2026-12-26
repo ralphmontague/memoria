@@ -935,6 +935,9 @@ std::optional<std::string> needs_steps(const Program& program)
             }
         }
     }
+    for (const auto& b: program.budgets) {
+        return at(b.loc, std::format("a budget for '{}'", b.rel));
+    }
     return program.phases.size() < 2 ? std::nullopt : std::optional(std::format("{}: phases need steps, and this is a run", program.file));
 }
 

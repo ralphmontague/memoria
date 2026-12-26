@@ -33,8 +33,8 @@ using ee::LitKind;
 using ee::Literal;
 using ee::RelKind;
 
-constexpr size_t NOW = 0, RULES = 4;
-constexpr size_t OWN = 5;           // relations that every machine has
+constexpr size_t NOW = 0, RULES = 6;
+constexpr size_t OWN = 7;           // relations that every machine has
 
 // The checks write into a rule's expressions, so each has a tree of its own.
 ExprPtr copy_of(const ExprPtr& e);
@@ -134,11 +134,13 @@ Machine::Machine(const Options& options): program_(options)
     own("sys_fired", {{"phase", symbol}, {"rule", number}, {"came", number}, {"went", number}}, RelKind::event);
     own("sys_changed", {{"phase", symbol}, {"relation", symbol}, {"came", number}, {"went", number}}, RelKind::event);
     own("sys_rounds", {{"phase", symbol}, {"relation", symbol}, {"rounds", number}}, RelKind::event);
+    own("sys_tail", {{"phase", symbol}, {"relation", symbol}, {"level", number}, {"rows", number}}, RelKind::event);
+    own("sys_unfinished", {{"phase", symbol}, {"relation", symbol}, {"how", symbol}}, RelKind::event);
     own("sys_rule", {{"rule", number}, {"phase", symbol}, {"place", symbol}, {"text", symbol}}, RelKind::plain);
     if (const auto r = declare(p); !r) {
         panic("a machine's own relation: {}", r.error().message());
     }
-    constexpr Sys SYS[] = {Sys::now, Sys::fired, Sys::changed, Sys::rounds, Sys::rules};
+    constexpr Sys SYS[] = {Sys::now, Sys::fired, Sys::changed, Sys::rounds, Sys::tail, Sys::unfinished, Sys::rules};
     for (size_t i = 0; i < std::size(SYS); i++) {
         known_[i].sys = SYS[i];
     }
@@ -203,6 +205,15 @@ Expected<void> Machine::declare(const ee::Program& more)
         if (r.is == RelKind::timer) {
             LOGOS_TRY(known_.back().waits, hidden(r.name + " waiting", r.attrs));
         }
+    }
+    for (const auto& b: more.budgets) {
+        const int r = user_.find_rel(b.rel);
+        if (r < 0 || kind(size_t(r)) != RelKind::plain || known_[size_t(r)].sys != Sys::none) {
+            return make_error(ErrorCode::INVALID_ARGUMENT, "{}:{}:{}: a budget is for a relation that rules derive, and '{}' is {}", more.file,
+                              b.loc.line, b.loc.column, b.rel, r < 0 ? "not declared" : kind(size_t(r)) == RelKind::plain ? "the machine's own"
+                                                                                                                       : word_for(kind(size_t(r))));
+        }
+        LOGOS_TRY_VOID(program_.circuit().set_budget(known_[size_t(r)].base, b.levels));
     }
     for (const auto& p: more.phases) {
         if (std::ranges::find(phases_, p) != phases_.end()) {
@@ -450,7 +461,7 @@ Expected<size_t> Machine::sight(size_t relation, size_t phase)
     known_[relation].sights.emplace(phase, inner);
     if (known_[relation].sys != Sys::unanswered) {
         looks_ = true;
-        if (known_[relation].sys != Sys::changed) {
+        if (known_[relation].sys == Sys::fired || known_[relation].sys == Sys::rounds) {
             program_.circuit().watch(true);
         }
         return inner;
@@ -506,7 +517,7 @@ Expected<void> Machine::reflect(size_t phase)
     const auto number = [](int64_t v) { return flow::word_of_int(v); };
     using Sums = std::pair<int64_t, int64_t>;           // came, went
     const auto count = [](Sums& s, int64_t by) { (by > 0 ? s.first : s.second) += by > 0 ? by : -by; };
-    std::vector<Row> fired, changed, rounds;
+    std::vector<Row> fired, changed, rounds, tails, unfinished;
 
     std::map<uint64_t, Sums> rules;
     std::map<std::pair<uint64_t, Row>, int64_t> moved;
@@ -539,16 +550,30 @@ Expected<void> Machine::reflect(size_t phase)
         fired.push_back({of, number(int64_t(id)), number(n.first), number(n.second)});
     }
 
-    c.changed([&](size_t inner) {
-        std::string is;
-        if (const auto u = user_of_.find(inner); u != user_of_.end() && known_[u->second].phase == phase) {
-            is = name(u->second);
+    // What a relation of the circuit is to the user, if this phase makes it.
+    const auto called = [&](size_t inner) -> std::string {
+        if (const auto u = user_of_.find(inner); u != user_of_.end()) {
+            return known_[u->second].phase == phase ? name(u->second) : "";
         }
-        else if (const auto wish = wish_of_.find(inner); wish != wish_of_.end() && wish->second.first == phase) {
+        if (const auto wish = wish_of_.find(inner); wish != wish_of_.end() && wish->second.first == phase) {
             const Wish& in = known_[wish->second.second].wishes.at(phase);
-            is = (kind(wish->second.second) == RelKind::action ? "" : in.in == inner ? "+" : "-") + name(wish->second.second);
+            return (kind(wish->second.second) == RelKind::action ? "" : in.in == inner ? "+" : "-") + name(wish->second.second);
         }
-        else {
+        return "";
+    };
+    c.tails([&](size_t inner, uint64_t level, uint64_t rows) {
+        if (const auto is = called(inner); !is.empty()) {
+            tails.push_back({of, symbols().intern(is), number(int64_t(level)), number(int64_t(rows))});
+        }
+    });
+    c.unfinished([&](size_t inner, bool old) {
+        if (const auto is = called(inner); !is.empty()) {
+            unfinished.push_back({of, symbols().intern(is), symbols().intern(old ? "old" : "part")});
+        }
+    });
+    c.changed([&](size_t inner) {
+        const auto is = called(inner);
+        if (is.empty()) {
             return;
         }
         Sums n;
@@ -559,7 +584,8 @@ Expected<void> Machine::reflect(size_t phase)
     });
 
     for (auto& k: known_ | std::views::take(OWN)) {
-        std::vector<Row>* rows = k.sys == Sys::fired ? &fired : k.sys == Sys::changed ? &changed : k.sys == Sys::rounds ? &rounds : nullptr;
+        std::vector<Row>* rows = k.sys == Sys::fired ? &fired : k.sys == Sys::changed ? &changed : k.sys == Sys::rounds ? &rounds
+                                 : k.sys == Sys::tail ? &tails : k.sys == Sys::unfinished ? &unfinished : nullptr;
         if (!rows || k.sights.empty()) {
             continue;
         }
@@ -1289,7 +1315,7 @@ bool Machine::waiting() const noexcept
             return true;
         }
     }
-    return time_ && !timers_.empty() && timers_.begin()->first <= *time_;
+    return !program_.circuit().finished() || (time_ && !timers_.empty() && timers_.begin()->first <= *time_);
 }
 
 }

@@ -46,6 +46,7 @@ namespace memoria::sql::ir::datalog {
     struct BoolLit;
     struct Change;
     struct Phase;
+    struct Budget;
     struct Attr;
     struct IoParam;
     struct Item;
@@ -1078,6 +1079,31 @@ struct Phase {
 }  // namespace memoria::sql::ir::datalog
 
 namespace memoria::sql::ir::datalog {
+/// The schema `memoria.sql.ir.datalog.Budget`.
+struct Budget {
+    static constexpr uint64_t idl_code = 0x100000000002eull;
+    static constexpr uint64_t idl_required = 0x800000000000aull;
+    ::logos::writ::TinyMapView idl_map_;
+    /// A fresh document of this schema in `doc`, every field absent.
+    static ::logos::expected<::memoria::sql::ir::datalog::Budget> make(::logos::writ::WritCtr& doc) noexcept;
+    /// `o` read as this schema: none unless a tiny map of its code holding every required field.
+    static std::optional<::memoria::sql::ir::datalog::Budget> view(const ::logos::writ::Object& o) noexcept;
+    /// This view borrowed: no ref on the document, which must outlive it.
+    struct Ref;
+    Ref idl_borrow() const noexcept;
+    /// `name: logos.mem.writ.el_ir.WRef<memoria.sql.ir.datalog.QName>` (key 1, required).
+    ::memoria::sql::ir::datalog::QName name() const noexcept;
+    ::logos::expected<void> set_name(const ::memoria::sql::ir::datalog::QName& v) noexcept;
+    /// `value: &str` (key 3, required).
+    std::string_view value() const noexcept;
+    ::logos::expected<void> set_value(const std::string_view& v) noexcept;
+    /// `span: i64` (key 51, required).
+    int64_t span() const noexcept;
+    ::logos::expected<void> set_span(const int64_t& v) noexcept;
+};
+}  // namespace memoria::sql::ir::datalog
+
+namespace memoria::sql::ir::datalog {
 /// The schema `memoria.sql.ir.datalog.Attr`.
 struct Attr {
     static constexpr uint64_t idl_code = 0x1000000000005ull;
@@ -1142,8 +1168,9 @@ struct Item {
         Override = 0x1000000000023ull,   ///< `Override(memoria.sql.ir.datalog.Override)`
         Clause = 0x100000000000dull,   ///< `Clause(memoria.sql.ir.datalog.Clause)`
         Phase = 0x100000000002dull,   ///< `Phase(memoria.sql.ir.datalog.Phase)`
+        Budget = 0x100000000002eull,   ///< `Budget(memoria.sql.ir.datalog.Budget)`
     };
-    std::variant<std::monostate, ::memoria::sql::ir::datalog::Decl, ::memoria::sql::ir::datalog::TypeDef, ::memoria::sql::ir::datalog::Io, ::memoria::sql::ir::datalog::PragmaItem, ::memoria::sql::ir::datalog::CompDef, ::memoria::sql::ir::datalog::Init, ::memoria::sql::ir::datalog::Override, ::memoria::sql::ir::datalog::Clause, ::memoria::sql::ir::datalog::Phase> idl_v_;
+    std::variant<std::monostate, ::memoria::sql::ir::datalog::Decl, ::memoria::sql::ir::datalog::TypeDef, ::memoria::sql::ir::datalog::Io, ::memoria::sql::ir::datalog::PragmaItem, ::memoria::sql::ir::datalog::CompDef, ::memoria::sql::ir::datalog::Init, ::memoria::sql::ir::datalog::Override, ::memoria::sql::ir::datalog::Clause, ::memoria::sql::ir::datalog::Phase, ::memoria::sql::ir::datalog::Budget> idl_v_;
     /// No variant: what a document of none of the variants' codes reads as.
     Item() noexcept = default;
     Item(::memoria::sql::ir::datalog::Decl v) noexcept : idl_v_(std::in_place_index<1>, std::move(v)) {}
@@ -1155,6 +1182,7 @@ struct Item {
     Item(::memoria::sql::ir::datalog::Override v) noexcept : idl_v_(std::in_place_index<7>, std::move(v)) {}
     Item(::memoria::sql::ir::datalog::Clause v) noexcept : idl_v_(std::in_place_index<8>, std::move(v)) {}
     Item(::memoria::sql::ir::datalog::Phase v) noexcept : idl_v_(std::in_place_index<9>, std::move(v)) {}
+    Item(::memoria::sql::ir::datalog::Budget v) noexcept : idl_v_(std::in_place_index<10>, std::move(v)) {}
     /// Whether a variant is held.
     explicit operator bool() const noexcept { return idl_v_.index() != 0; }
     /// The variant held; none when none is.
@@ -1180,6 +1208,7 @@ struct Item {
         static_assert(std::is_invocable_v<F&, const ::memoria::sql::ir::datalog::Override&>, "Item::visit: no handler for the variant `Override` (memoria.sql.ir.datalog.Override)");
         static_assert(std::is_invocable_v<F&, const ::memoria::sql::ir::datalog::Clause&>, "Item::visit: no handler for the variant `Clause` (memoria.sql.ir.datalog.Clause)");
         static_assert(std::is_invocable_v<F&, const ::memoria::sql::ir::datalog::Phase&>, "Item::visit: no handler for the variant `Phase` (memoria.sql.ir.datalog.Phase)");
+        static_assert(std::is_invocable_v<F&, const ::memoria::sql::ir::datalog::Budget&>, "Item::visit: no handler for the variant `Budget` (memoria.sql.ir.datalog.Budget)");
         switch (idl_v_.index()) {
         case 1: return f(*std::get_if<1>(&idl_v_));
         case 2: return f(*std::get_if<2>(&idl_v_));
@@ -1190,6 +1219,7 @@ struct Item {
         case 7: return f(*std::get_if<7>(&idl_v_));
         case 8: return f(*std::get_if<8>(&idl_v_));
         case 9: return f(*std::get_if<9>(&idl_v_));
+        case 10: return f(*std::get_if<10>(&idl_v_));
         default: ::logos::idl::detail::empty_visit();
         }
     }
@@ -2712,6 +2742,32 @@ struct Phase::Ref {
 }  // namespace memoria::sql::ir::datalog
 
 namespace memoria::sql::ir::datalog {
+/// The schema `memoria.sql.ir.datalog.Budget` borrowed (LOGOS_IDL_BORROWED_VIEWS): its getters, no ref on the
+/// document (which must outlive the view); a child it reads is borrowed too.
+struct Budget::Ref {
+    static constexpr uint64_t idl_code = 0x100000000002eull;
+    static constexpr uint64_t idl_required = 0x800000000000aull;
+    ::logos::writ::TinyMapRef idl_map_;
+    /// `o` read as this schema: none unless a tiny map of its code holding every required field.
+    static std::optional<Ref> view(const ::logos::writ::Object& o) noexcept;
+    /// Whether a document is viewed (a default-constructed one is the null ref).
+    explicit operator bool() const noexcept { return !idl_map_.is_null(); }
+    /// The viewed node's identity: its address in the document (null for the null ref).
+    const void* id() const noexcept { return idl_map_.ptr(); }
+    /// The same node.
+    friend bool operator==(const Ref& a, const Ref& b) noexcept { return a.id() == b.id(); }
+    /// The owning view (a ref on the document).
+    ::memoria::sql::ir::datalog::Budget idl_own() const noexcept;
+    /// `name: logos.mem.writ.el_ir.WRef<memoria.sql.ir.datalog.QName>` (key 1), borrowed.
+    ::logos::idl::WireRef<::memoria::sql::ir::datalog::QName>::type name() const noexcept;
+    /// `value: &str` (key 3), borrowed.
+    ::logos::idl::WireRef<std::string_view>::type value() const noexcept;
+    /// `span: i64` (key 51), borrowed.
+    ::logos::idl::WireRef<int64_t>::type span() const noexcept;
+};
+}  // namespace memoria::sql::ir::datalog
+
+namespace memoria::sql::ir::datalog {
 /// The schema `memoria.sql.ir.datalog.Attr` borrowed (LOGOS_IDL_BORROWED_VIEWS): its getters, no ref on the
 /// document (which must outlive the view); a child it reads is borrowed too.
 struct Attr::Ref {
@@ -2768,7 +2824,7 @@ namespace memoria::sql::ir::datalog {
 /// views, no ref on the document (which must outlive it).
 struct Item::Ref {
     static constexpr uint64_t idl_category = 0x1000000000000ull;
-    std::variant<std::monostate, ::memoria::sql::ir::datalog::Decl::Ref, ::memoria::sql::ir::datalog::TypeDef::Ref, ::memoria::sql::ir::datalog::Io::Ref, ::memoria::sql::ir::datalog::PragmaItem::Ref, ::memoria::sql::ir::datalog::CompDef::Ref, ::memoria::sql::ir::datalog::Init::Ref, ::memoria::sql::ir::datalog::Override::Ref, ::memoria::sql::ir::datalog::Clause::Ref, ::memoria::sql::ir::datalog::Phase::Ref> idl_v_;
+    std::variant<std::monostate, ::memoria::sql::ir::datalog::Decl::Ref, ::memoria::sql::ir::datalog::TypeDef::Ref, ::memoria::sql::ir::datalog::Io::Ref, ::memoria::sql::ir::datalog::PragmaItem::Ref, ::memoria::sql::ir::datalog::CompDef::Ref, ::memoria::sql::ir::datalog::Init::Ref, ::memoria::sql::ir::datalog::Override::Ref, ::memoria::sql::ir::datalog::Clause::Ref, ::memoria::sql::ir::datalog::Phase::Ref, ::memoria::sql::ir::datalog::Budget::Ref> idl_v_;
     /// No variant.
     Ref() noexcept = default;
     Ref(::memoria::sql::ir::datalog::Decl::Ref v) noexcept : idl_v_(std::in_place_index<1>, v) {}
@@ -2780,6 +2836,7 @@ struct Item::Ref {
     Ref(::memoria::sql::ir::datalog::Override::Ref v) noexcept : idl_v_(std::in_place_index<7>, v) {}
     Ref(::memoria::sql::ir::datalog::Clause::Ref v) noexcept : idl_v_(std::in_place_index<8>, v) {}
     Ref(::memoria::sql::ir::datalog::Phase::Ref v) noexcept : idl_v_(std::in_place_index<9>, v) {}
+    Ref(::memoria::sql::ir::datalog::Budget::Ref v) noexcept : idl_v_(std::in_place_index<10>, v) {}
     /// Whether a variant is held.
     explicit operator bool() const noexcept { return idl_v_.index() != 0; }
     /// The variant held; none when none is.
@@ -2811,6 +2868,7 @@ struct Item::Ref {
         static_assert(std::is_invocable_v<F&, const ::memoria::sql::ir::datalog::Override::Ref&>, "Item::Ref::visit: no handler for the variant `Override` (memoria.sql.ir.datalog.Override)");
         static_assert(std::is_invocable_v<F&, const ::memoria::sql::ir::datalog::Clause::Ref&>, "Item::Ref::visit: no handler for the variant `Clause` (memoria.sql.ir.datalog.Clause)");
         static_assert(std::is_invocable_v<F&, const ::memoria::sql::ir::datalog::Phase::Ref&>, "Item::Ref::visit: no handler for the variant `Phase` (memoria.sql.ir.datalog.Phase)");
+        static_assert(std::is_invocable_v<F&, const ::memoria::sql::ir::datalog::Budget::Ref&>, "Item::Ref::visit: no handler for the variant `Budget` (memoria.sql.ir.datalog.Budget)");
         switch (idl_v_.index()) {
         case 1: return f(*std::get_if<1>(&idl_v_));
         case 2: return f(*std::get_if<2>(&idl_v_));
@@ -2821,6 +2879,7 @@ struct Item::Ref {
         case 7: return f(*std::get_if<7>(&idl_v_));
         case 8: return f(*std::get_if<8>(&idl_v_));
         case 9: return f(*std::get_if<9>(&idl_v_));
+        case 10: return f(*std::get_if<10>(&idl_v_));
         default: ::logos::idl::detail::empty_visit();
         }
     }
@@ -4995,6 +5054,51 @@ inline auto ::memoria::sql::ir::datalog::Phase::Ref::span() const noexcept -> ::
 inline auto ::memoria::sql::ir::datalog::Phase::set_span(const int64_t& v) noexcept -> ::logos::expected<void> {
     return ::logos::idl::set_field<int64_t>(idl_map_, 51, v);
 }
+inline auto ::memoria::sql::ir::datalog::Budget::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::datalog::Budget> {
+    LOGOS_TRY(auto m, doc.make_tiny_map_view(3));
+    m.set_schema_type_code(idl_code);
+    return ::memoria::sql::ir::datalog::Budget{std::move(m)};
+}
+inline auto ::memoria::sql::ir::datalog::Budget::view(const ::logos::writ::Object& o) noexcept -> std::optional<::memoria::sql::ir::datalog::Budget> {
+    auto m = o.try_tiny_map();
+    if (!m || m->schema_type_code() != idl_code || (m->bitmap() & idl_required) != idl_required) return std::nullopt;
+    return ::memoria::sql::ir::datalog::Budget{*m};
+}
+inline auto ::memoria::sql::ir::datalog::Budget::idl_borrow() const noexcept -> ::memoria::sql::ir::datalog::Budget::Ref { return ::memoria::sql::ir::datalog::Budget::Ref{idl_map_.borrow()}; }
+inline auto ::memoria::sql::ir::datalog::Budget::Ref::idl_own() const noexcept -> ::memoria::sql::ir::datalog::Budget { return ::memoria::sql::ir::datalog::Budget{idl_map_.own()}; }
+inline auto ::memoria::sql::ir::datalog::Budget::Ref::view(const ::logos::writ::Object& o) noexcept -> std::optional<::memoria::sql::ir::datalog::Budget::Ref> {
+    if (!o.is_tiny_map()) return std::nullopt;
+    auto m = o.as_tiny_map_ref();
+    if (m.schema_type_code() != idl_code || (m.bitmap() & idl_required) != idl_required) return std::nullopt;
+    return ::memoria::sql::ir::datalog::Budget::Ref{m};
+}
+inline auto ::memoria::sql::ir::datalog::Budget::name() const noexcept -> ::memoria::sql::ir::datalog::QName {
+    return ::logos::idl::Wire<::memoria::sql::ir::datalog::QName>::read(idl_map_.at(1), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::datalog::Budget::Ref::name() const noexcept -> ::logos::idl::WireRef<::memoria::sql::ir::datalog::QName>::type {
+    return ::logos::idl::WireRef<::memoria::sql::ir::datalog::QName>::read(idl_map_.at(1), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::datalog::Budget::set_name(const ::memoria::sql::ir::datalog::QName& v) noexcept -> ::logos::expected<void> {
+    return ::logos::idl::set_field<::memoria::sql::ir::datalog::QName>(idl_map_, 1, v);
+}
+inline auto ::memoria::sql::ir::datalog::Budget::value() const noexcept -> std::string_view {
+    return ::logos::idl::Wire<std::string_view>::read(idl_map_.at(3), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::datalog::Budget::Ref::value() const noexcept -> ::logos::idl::WireRef<std::string_view>::type {
+    return ::logos::idl::WireRef<std::string_view>::read(idl_map_.at(3), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::datalog::Budget::set_value(const std::string_view& v) noexcept -> ::logos::expected<void> {
+    return ::logos::idl::set_field<std::string_view>(idl_map_, 3, v);
+}
+inline auto ::memoria::sql::ir::datalog::Budget::span() const noexcept -> int64_t {
+    return ::logos::idl::Wire<int64_t>::read(idl_map_.at(51), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::datalog::Budget::Ref::span() const noexcept -> ::logos::idl::WireRef<int64_t>::type {
+    return ::logos::idl::WireRef<int64_t>::read(idl_map_.at(51), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::datalog::Budget::set_span(const int64_t& v) noexcept -> ::logos::expected<void> {
+    return ::logos::idl::set_field<int64_t>(idl_map_, 51, v);
+}
 inline auto ::memoria::sql::ir::datalog::Attr::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::datalog::Attr> {
     LOGOS_TRY(auto m, doc.make_tiny_map_view(3));
     m.set_schema_type_code(idl_code);
@@ -5096,6 +5200,7 @@ inline auto ::memoria::sql::ir::datalog::Item::kind() const noexcept -> std::opt
         case 7: return Kind::Override;
         case 8: return Kind::Clause;
         case 9: return Kind::Phase;
+        case 10: return Kind::Budget;
         default: return std::nullopt;
     }
 }
@@ -5110,6 +5215,7 @@ inline auto ::memoria::sql::ir::datalog::Item::idl_map() const noexcept -> ::log
         case 7: return std::get_if<7>(&idl_v_)->idl_map_;
         case 8: return std::get_if<8>(&idl_v_)->idl_map_;
         case 9: return std::get_if<9>(&idl_v_)->idl_map_;
+        case 10: return std::get_if<10>(&idl_v_)->idl_map_;
         default: return {};
     }
 }
@@ -5125,6 +5231,7 @@ inline auto ::memoria::sql::ir::datalog::Item::idl_read(const ::logos::writ::Tin
         case 0x1000000000023ull: return ::memoria::sql::ir::datalog::Item{::memoria::sql::ir::datalog::Override{m}};
         case 0x100000000000dull: return ::memoria::sql::ir::datalog::Item{::memoria::sql::ir::datalog::Clause{m}};
         case 0x100000000002dull: return ::memoria::sql::ir::datalog::Item{::memoria::sql::ir::datalog::Phase{m}};
+        case 0x100000000002eull: return ::memoria::sql::ir::datalog::Item{::memoria::sql::ir::datalog::Budget{m}};
         default: return ::memoria::sql::ir::datalog::Item{};
     }
 }
@@ -5141,6 +5248,7 @@ inline auto ::memoria::sql::ir::datalog::Item::view(const ::logos::writ::Object&
         case 0x1000000000023ull: if (auto v = ::memoria::sql::ir::datalog::Override::view(o)) return ::memoria::sql::ir::datalog::Item{std::move(*v)}; return std::nullopt;
         case 0x100000000000dull: if (auto v = ::memoria::sql::ir::datalog::Clause::view(o)) return ::memoria::sql::ir::datalog::Item{std::move(*v)}; return std::nullopt;
         case 0x100000000002dull: if (auto v = ::memoria::sql::ir::datalog::Phase::view(o)) return ::memoria::sql::ir::datalog::Item{std::move(*v)}; return std::nullopt;
+        case 0x100000000002eull: if (auto v = ::memoria::sql::ir::datalog::Budget::view(o)) return ::memoria::sql::ir::datalog::Item{std::move(*v)}; return std::nullopt;
         default: return std::nullopt;
     }
 }
@@ -5155,6 +5263,7 @@ inline auto ::memoria::sql::ir::datalog::Item::idl_borrow() const noexcept -> ::
         case 7: return ::memoria::sql::ir::datalog::Item::Ref{std::get_if<7>(&idl_v_)->idl_borrow()};
         case 8: return ::memoria::sql::ir::datalog::Item::Ref{std::get_if<8>(&idl_v_)->idl_borrow()};
         case 9: return ::memoria::sql::ir::datalog::Item::Ref{std::get_if<9>(&idl_v_)->idl_borrow()};
+        case 10: return ::memoria::sql::ir::datalog::Item::Ref{std::get_if<10>(&idl_v_)->idl_borrow()};
         default: return ::memoria::sql::ir::datalog::Item::Ref{};
     }
 }
@@ -5169,6 +5278,7 @@ inline auto ::memoria::sql::ir::datalog::Item::Ref::idl_own() const noexcept -> 
         case 7: return ::memoria::sql::ir::datalog::Item{std::get_if<7>(&idl_v_)->idl_own()};
         case 8: return ::memoria::sql::ir::datalog::Item{std::get_if<8>(&idl_v_)->idl_own()};
         case 9: return ::memoria::sql::ir::datalog::Item{std::get_if<9>(&idl_v_)->idl_own()};
+        case 10: return ::memoria::sql::ir::datalog::Item{std::get_if<10>(&idl_v_)->idl_own()};
         default: return ::memoria::sql::ir::datalog::Item{};
     }
 }
@@ -5183,6 +5293,7 @@ inline auto ::memoria::sql::ir::datalog::Item::Ref::kind() const noexcept -> std
         case 7: return Kind::Override;
         case 8: return Kind::Clause;
         case 9: return Kind::Phase;
+        case 10: return Kind::Budget;
         default: return std::nullopt;
     }
 }
@@ -5197,6 +5308,7 @@ inline auto ::memoria::sql::ir::datalog::Item::Ref::idl_map() const noexcept -> 
         case 7: return std::get_if<7>(&idl_v_)->idl_map_;
         case 8: return std::get_if<8>(&idl_v_)->idl_map_;
         case 9: return std::get_if<9>(&idl_v_)->idl_map_;
+        case 10: return std::get_if<10>(&idl_v_)->idl_map_;
         default: return {};
     }
 }
@@ -5212,6 +5324,7 @@ inline auto ::memoria::sql::ir::datalog::Item::Ref::idl_read(const ::logos::writ
         case 0x1000000000023ull: return ::memoria::sql::ir::datalog::Item::Ref{::memoria::sql::ir::datalog::Override::Ref{m}};
         case 0x100000000000dull: return ::memoria::sql::ir::datalog::Item::Ref{::memoria::sql::ir::datalog::Clause::Ref{m}};
         case 0x100000000002dull: return ::memoria::sql::ir::datalog::Item::Ref{::memoria::sql::ir::datalog::Phase::Ref{m}};
+        case 0x100000000002eull: return ::memoria::sql::ir::datalog::Item::Ref{::memoria::sql::ir::datalog::Budget::Ref{m}};
         default: return ::memoria::sql::ir::datalog::Item::Ref{};
     }
 }
@@ -5227,6 +5340,7 @@ inline auto ::memoria::sql::ir::datalog::Item::Ref::view(const ::logos::writ::Ob
         case 0x1000000000023ull: if (auto v = ::memoria::sql::ir::datalog::Override::Ref::view(o)) return ::memoria::sql::ir::datalog::Item::Ref{*v}; return std::nullopt;
         case 0x100000000000dull: if (auto v = ::memoria::sql::ir::datalog::Clause::Ref::view(o)) return ::memoria::sql::ir::datalog::Item::Ref{*v}; return std::nullopt;
         case 0x100000000002dull: if (auto v = ::memoria::sql::ir::datalog::Phase::Ref::view(o)) return ::memoria::sql::ir::datalog::Item::Ref{*v}; return std::nullopt;
+        case 0x100000000002eull: if (auto v = ::memoria::sql::ir::datalog::Budget::Ref::view(o)) return ::memoria::sql::ir::datalog::Item::Ref{*v}; return std::nullopt;
         default: return std::nullopt;
     }
 }

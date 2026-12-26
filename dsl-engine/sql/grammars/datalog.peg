@@ -5,7 +5,7 @@
 // lib/front/datalog.cpp (to the core IR, memoria/ee/ir.hpp).
 //
 //   program    := item*
-//   item       := .phase | .decl | .type | .input/.output/.printsize | .pragma | clause
+//   item       := .phase | .budget | .decl | .type | .input/.output/.printsize | .pragma | clause
 //   clause     := atom (',' atom)* (':-' body)? '.'
 //   body       := conj (';' conj)*              -- split into rules (DNF) by the reader
 //   conj       := term (',' term)*
@@ -100,6 +100,7 @@
     CHOICE      = 43    // V7.5: ITEMS: LIST of keys, each a LIST of NAME_REF
     CHANGE      = 44    // OP: + | -, VALUE: ATOM (docs/datalog-events-design.md)
     PHASE       = 45    // NAME
+    BUDGET      = 46    // NAME: QNAME, VALUE: NUMBER
 }
 
 %tokens {
@@ -113,6 +114,7 @@
     INIT       = ".init"
     OVERRIDE   = ".override"
     PHASE      = ".phase"
+    BUDGET     = ".budget"
     IF         = ":-"
     SUBTYPE    = "<:"
     NE         = "!="
@@ -177,7 +179,7 @@
 %rules {
     program <- item* => { CODE: PROGRAM, ITEMS: $1 }
 
-    item <- decl / type_decl / io_decl / pragma / phase / comp / init / override / clause
+    item <- decl / type_decl / io_decl / pragma / phase / budget / comp / init / override / clause
 
     // ── Components (docs/sql-engine-design.md, 5.2.1, V7.1) ───────────────
 
@@ -197,6 +199,8 @@
 
     // The rules after it are of this phase.
     phase <- PHASE IDENT => { CODE: PHASE, NAME: $2 }
+    // The levels a recursion with the relation may take in a step.
+    budget <- BUDGET qname NUMBER => { CODE: BUDGET, NAME: $2, VALUE: $3 }
 
     // ── Declarations ──────────────────────────────────────────────────────
 

@@ -23,6 +23,7 @@
 #include <memoria/sql/datalog_engine.hpp>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 #include <array>
@@ -80,8 +81,9 @@ ee::Analysed analysed(const std::string& text) { return must(ee::analyse(must(sq
 
 class Subject {
 public:
-    explicit Subject(const std::string& decls, size_t many = 64):
-        decls_(decls), program_(analysed(decls).program), circuit_(relations(), {.many = many})
+    explicit Subject(const std::string& decls, size_t many = 64): Subject(decls, circuit::Options{.many = many}) {}
+    Subject(const std::string& decls, const circuit::Options& options):
+        decls_(decls), program_(analysed(decls).program), circuit_(relations(), options)
     {}
 
     void rule(const std::string& text, int weight) { must(try_rule(text, weight)); }
@@ -630,6 +632,7 @@ TEST_CASE("random programs with recursions: groups that come, grow and part (R1)
         const size_t many = std::array<size_t, 3>{64, 0, 2}[seed % 3];
         Subject c(DECLS, many);
         std::vector<Lines> before(RELS.size());
+        std::map<std::string, int> times;       // a rule may be there more than once
         for (int step = 0; step < 8; step++) {
             std::string log;
             for (size_t i = r.below(step ? 4 : 8); i > 0; i--) {
@@ -637,7 +640,9 @@ TEST_CASE("random programs with recursions: groups that come, grow and part (R1)
                     const auto it = std::next(source.rules.begin(), ptrdiff_t(r.below(source.rules.size())));
                     log += "-1 " + *it + "\n";
                     c.rule(*it, -1);
-                    source.rules.erase(it);
+                    if (--times[*it] == 0) {
+                        source.rules.erase(it);
+                    }
                     continue;
                 }
                 const auto t = some_recursive_rule(r);
@@ -651,6 +656,12 @@ TEST_CASE("random programs with recursions: groups that come, grow and part (R1)
                 if (may) {
                     log += "+1 " + t + "\n";
                     source.rules.insert(t);
+                    times[t]++;
+                    if (r.one_in(4)) {
+                        log += "+1 " + t + "\n";
+                        c.rule(t, 1);
+                        times[t]++;
+                    }
                 }
             }
             for (size_t i = r.below(step ? 6 : 20); i > 0; i--) {
@@ -692,7 +703,9 @@ TEST_CASE("random programs with recursions: groups that come, grow and part (R1)
             REQUIRE(c->sizes() == fresh->sizes());
         }
         for (const auto& t: source.rules) {
-            c.rule(t, -1);
+            for (; times[t] > 0; times[t]--) {
+                c.rule(t, -1);
+            }
         }
         for (const auto& f: source.facts) {
             c.fact(f, -1);
@@ -823,6 +836,253 @@ TEST_CASE("a step in stages, and what each rule gave", "[circuit]")
     CHECK(early > 1000);
     CHECK(given > 3000);
     CHECK(rounds > 150);
+}
+
+// docs/datalog-events-design.md, 6.
+TEST_CASE("recursions that are cut by a budget and go on (E6)", "[circuit]")
+{
+    size_t cuts = 0, apart = 0, sound = 0, old = 0, changed = 0;
+    for (uint64_t seed = 1; seed <= 400; seed++) {
+        INFO("seed " << seed);
+        Random r{std::mt19937_64(seed)};
+        Source source{DECLS, {}, {}};
+        const circuit::Options options{.many = std::array<size_t, 3>{64, 0, 2}[seed % 3]};
+        Subject c(DECLS, options);
+        // Declared before the rules, or when there are some, which may be there twice.
+        const int declared = r.one_in(2) ? -1 : int(r.below(4));
+        std::map<std::string, int> times;
+        bool copies = false;
+        const auto declare = [&] {
+            for (size_t i = INPUTS; i < RELS.size(); i++) {
+                if (!r.one_in(4)) {
+                    must(c->set_budget(i, 1 + r.below(2)));
+                    copies = true;
+                }
+            }
+        };
+        if (declared < 0) {
+            declare();
+        }
+        std::vector<Lines> before(RELS.size());
+        bool only_more = true;              // since it was last finished
+        // A chain that takes many levels, and who reads it; a third of the programs only grow.
+        const bool plain = seed % 3 == 0;
+        const auto put = [&](const std::string& t) {
+            c.rule(t, 1);
+            source.rules.insert(t);
+            times[t]++;
+            if (r.one_in(3)) {
+                c.rule(t, 1);
+                times[t]++;
+            }
+        };
+        put("d1(x, y) :- e(x, y).");
+        put("d1(x, z) :- d1(x, y), e(y, z).");
+        if (!plain) {
+            put(r.one_in(2) ? "d0(x, \"a\") :- u(x), !d1(x, _)." : "d0(x, \"a\") :- e(x, _), c = count : { d1(x, _) }, c < 3.");
+            put("d4() :- d0(x, _), d1(_, x).");
+        }
+        for (int i = 0; i < 12; i++) {
+            const auto f = std::format("e({}, {}).", i, i + 1);
+            c.fact(f, 1);
+            source.facts.insert(f);
+        }
+        const auto look = [&](const std::vector<Lines>& want) {
+            std::set<size_t> part, on_old;
+            c->unfinished([&](size_t rel, bool is_old) { (is_old ? on_old : part).insert(rel); });
+            REQUIRE(c->finished() == part.empty());
+            size_t tails = 0;
+            c->tails([&](size_t rel, uint64_t level, uint64_t rows) {
+                REQUIRE(part.contains(rel));
+                REQUIRE(level > 0);
+                REQUIRE(rows > 0);
+                tails++;
+            });
+            REQUIRE((tails > 0) == !c->finished());
+            for (size_t rel = 0; rel < RELS.size(); rel++) {
+                INFO(RELS[rel].first);
+                const auto is = c.rows(rel);
+                c->changes(rel, [&](auto row, int64_t w) {
+                    const auto l = c.line(rel, row);
+                    REQUIRE((w == 1 ? before[rel].insert(l).second : w == -1 && before[rel].erase(l) == 1));
+                });
+                REQUIRE(before[rel] == is);
+                if (!part.contains(rel) && !on_old.contains(rel)) {
+                    REQUIRE(is == want[rel]);
+                    apart += !c->finished();
+                }
+                else if (!on_old.contains(rel) && only_more) {
+                    REQUIRE(std::ranges::includes(want[rel], is));
+                    sound++;
+                }
+                old += on_old.contains(rel);
+            }
+            cuts += !c->finished();
+        };
+        for (int step = 0; step < 10; step++) {
+            for (size_t i = r.below(step ? 3 : 8); i > 0; i--) {
+                if (!source.rules.empty() && r.one_in(2)) {
+                    const auto it = std::next(source.rules.begin(), ptrdiff_t(r.below(source.rules.size())));
+                    c.rule(*it, -1);
+                    if (--times[*it] > 0) {
+                        continue;
+                    }
+                    source.rules.erase(it);
+                    only_more = false;
+                    changed += !c->finished();
+                    continue;
+                }
+                const auto t = some_recursive_rule(r);
+                if ((plain && (t.contains('!') || t.contains("count"))) || !ee::analyse(must(sql::parse_datalog(source.text() + t)))) {
+                    continue;
+                }
+                INFO("rule: " << t << "\nprogram:\n" << source.text());
+                c.rule(t, 1);
+                source.rules.insert(t);
+                times[t]++;
+                if (r.one_in(3)) {
+                    c.rule(t, 1);
+                    times[t]++;
+                }
+                only_more &= !t.contains('!') && !t.contains("count");
+                changed += !c->finished();
+            }
+            for (size_t i = r.below(step ? 6 : 20); i > 0; i--) {
+                const auto& rel = RELS[r.one_in(3) ? r.below(RELS.size()) : r.below(INPUTS)];
+                std::string f = rel.first + "(";
+                for (size_t k = 0; k < rel.second.size(); k++) {
+                    f += (k ? ", " : "") + constant(r, rel.second[k]);
+                }
+                f += ").";
+                if (r.one_in(4)) {
+                    const size_t at = r.below(12);
+                    f = std::format("e({}, {}).", at, at + 1);
+                }
+                const bool there = source.facts.contains(f);
+                if (there && plain) {
+                    continue;
+                }
+                there ? void(source.facts.erase(f)) : void(source.facts.insert(f));
+                only_more &= !there;
+                c.fact(f, there ? -1 : 1);
+            }
+            // A negation that is not cut may take rows away when more come.
+            for (const auto& t: source.rules) {
+                only_more &= !t.contains('!') && !t.contains("count");
+            }
+            INFO("step " << step << "\nprogram:\n" << source.text());
+            const auto want = reference(source);
+            if (step == declared) {
+                declare();
+            }
+            c.step();
+            look(want);
+            for (int more = 0; !c->finished() && r.one_in(2); more++) {
+                c.step();
+                look(want);
+            }
+            only_more |= c->finished();
+            if (step % 5 == 4) {
+                for (int more = 0; !c->finished(); more++) {
+                    REQUIRE(more < 1000);
+                    c.step();
+                    look(want);
+                }
+                only_more = true;
+                Subject fresh(DECLS, options);
+                if (copies) {
+                    must(fresh->set_budget(INPUTS, 1));
+                    must(fresh->set_budget(INPUTS, {}));
+                }
+                for (const auto& t: source.rules) {
+                    fresh.rule(t, 1);
+                }
+                for (const auto& f: source.facts) {
+                    fresh.fact(f, 1);
+                }
+                fresh.step();
+                auto is = c->sizes(), as = fresh->sizes();
+                // `_` leaves one partial match for each level that the rows it stands for have, and
+                // levels depend on the history.
+                if (std::ranges::any_of(source.rules, [](const auto& t) { return t.contains('_'); })) {
+                    is.tokens = as.tokens = is.waiting = as.waiting = 0;
+                }
+                REQUIRE(is == as);
+            }
+        }
+        // Nothing is left of the rules when all are gone.
+        for (const auto& t: source.rules) {
+            for (; times[t] > 0; times[t]--) {
+                c.rule(t, -1);
+            }
+        }
+        for (const auto& f: source.facts) {
+            c.fact(f, -1);
+        }
+        for (c.step(); !c->finished(); c.step()) {
+        }
+        REQUIRE(c->sizes() == Subject(DECLS)->sizes());
+    }
+    INFO(cuts << " cuts, " << apart << " relations apart, " << sound << " sound, " << old << " on old, " << changed << " rules meanwhile");
+    CHECK(cuts > 300);
+    CHECK(apart > 300);
+    CHECK(sound > 100);
+    CHECK(old > 100);
+    CHECK(changed > 100);
+}
+
+// What a negation and an aggregate ask of a recursion that is cut: what it was when last finished.
+TEST_CASE("a cut recursion is asked for what it was when it was finished (E6)", "[circuit]")
+{
+    const std::string decls = ".decl edge(x: number, y: number)\n.decl path(x: number, y: number)\n.decl ask(x: number, y: number)\n"
+                              ".decl apart(x: number, y: number)\n.decl ends(x: number, n: number)\n.decl alone(x: number)\n";
+    const bool late = GENERATE(false, true);
+    Subject c(decls);
+    c.rule("path(x, y) :- edge(x, y).", 1);
+    c.rule("path(x, z) :- path(x, y), edge(y, z).", 1);
+    c.rule("apart(x, y) :- ask(x, y), !path(x, y).", 1);            // the whole row
+    c.rule("alone(x) :- ask(x, _), !path(x, _).", 1);               // a part of it
+    c.rule("ends(x, n) :- ask(x, _), n = count : { path(x, _) }.", 1);
+    if (!late) {
+        must(c->set_budget(1, 2));
+    }
+    for (int i = 1; i < 4; i++) {
+        c.fact(std::format("edge({}, {}).", i, i + 1), 1);
+    }
+    while (c.step(), !c->finished()) {
+    }
+    c.fact("ask(1, 4).", 1);
+    c.fact("ask(1, 9).", 1);
+    c.fact("ask(0, 4).", 1);
+    c.step();
+    const Lines apart{"1\t9", "0\t4"}, alone{"0"}, ends{"1\t3", "0\t0"};
+    CHECK(c.rows(3) == apart);
+    CHECK(c.rows(5) == alone);
+    CHECK(c.rows(4) == ends);
+    if (late) {
+        must(c->set_budget(1, 2));
+        c.step();
+        CHECK(c->finished());
+        for (size_t rel = 0; rel < 6; rel++) {
+            c->changes(rel, [&](auto, int64_t) { FAIL("a budget changes no row"); });
+        }
+    }
+    // Longer on both sides: 0 has paths at once, but nobody hears of them before all are found.
+    c.fact("edge(0, 1).", 1);
+    for (int i = 4; i < 9; i++) {
+        c.fact(std::format("edge({}, {}).", i, i + 1), 1);
+    }
+    size_t cuts = 0;
+    for (c.step(); !c->finished(); c.step(), cuts++) {
+        CHECK(c.rows(1).contains("0\t1"));
+        CHECK(c.rows(3) == apart);
+        CHECK(c.rows(5) == alone);
+        CHECK(c.rows(4) == ends);
+    }
+    CHECK(cuts >= 2);
+    CHECK(c.rows(3).empty());
+    CHECK(c.rows(5).empty());
+    CHECK(c.rows(4) == Lines{"1\t8", "0\t9"});
 }
 
 TEST_CASE("a closure: an edge costs what it adds, circles do not hold themselves up (R3)", "[circuit]")

@@ -254,6 +254,20 @@ TEST_CASE("a machine: an event that nobody took, and one that nobody saw yet", "
     CHECK(c.actions().empty());
 }
 
+TEST_CASE("a machine: a recursion that was cut asks for another step", "[machine]")
+{
+    Body b(".decl edge(x: number, y: number) state\n.decl path(x: number, y: number)\n.budget path 2\n"
+           "path(x, y) :- edge(x, y).\npath(x, z) :- path(x, y), edge(y, z).\n");
+    b.step(0, "edge(1, 2). edge(2, 3). edge(3, 4). edge(4, 5). edge(5, 6).");
+    CHECK(b.m.waiting());
+    CHECK(b.rows("path").size() < 15);
+    int steps = 0;
+    for (; b.m.waiting() && steps < 10; steps++) b.step(0);
+    CHECK(steps >= 1);
+    CHECK(steps < 10);
+    CHECK(b.rows("path").size() == 15);
+}
+
 TEST_CASE("a machine: what is refused, and why", "[machine]")
 {
     const std::string d = ".decl e(x: number) event\n.decl s(x: number) state\n.decl t(at: number, x: number) timer\n"
@@ -310,10 +324,17 @@ TEST_CASE("a machine: what is refused, and why", "[machine]")
     CHECK_THAT(why(".phase one\np(x) :- e(x).\n.phase two\np(x) :- s(x)."),
                ContainsSubstring("'p' is derived in phase 'one' (t.dl:9:1), and this rule is in phase 'two'"));
 
+    // Budgets.
+    CHECK_THAT(Body::refused(d + ".budget e 5\n"), ContainsSubstring("t.dl:8:1: a budget is for a relation that rules derive, and 'e' is an event"));
+    CHECK_THAT(Body::refused(d + ".budget w 5\n"), ContainsSubstring("and 'w' is not declared"));
+    CHECK_THAT(Body::refused(".budget sys_rule 5\n"), ContainsSubstring("and 'sys_rule' is the machine's own"));
+    CHECK_THAT(std::string(sql::parse_datalog(".budget p 0\n", "t.dl").error().message()), ContainsSubstring("t.dl:1:1: a budget is a number of levels, 1 or more, not 0"));
+
     // A run has no steps.
     const auto run = [&](const std::string& text) { return std::string(ee::analyse(read(text)).error().message()); };
     CHECK_THAT(run(".decl e(x: number) event\n"), ContainsSubstring("t.dl:1:7: 'e' is an event: it needs steps, and this is a run"));
     CHECK_THAT(run(".decl e(x: number)\n.decl f(x: number)\nf(x) :- +e(x).\n"), ContainsSubstring("t.dl:3:9: `+e(...)` asks what changed"));
+    CHECK_THAT(run(".decl p(x: number)\n.budget p 5\n"), ContainsSubstring("t.dl:2:1: a budget for 'p': it needs steps, and this is a run"));
 }
 
 // ---- E1 to E4: against section 2 done over sets, each phase a run of the batch engine

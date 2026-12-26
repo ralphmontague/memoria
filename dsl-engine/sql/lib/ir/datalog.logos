@@ -78,11 +78,12 @@ pub schema Choice : code(0x000100000000002B) { items: WSeq<WRef<List>> = 2, span
 // `+a(...)`, `-a(...)`: in a head a wish, in a body what came or went.
 pub schema Change : code(0x000100000000002C) { value: WRef<Atom> = 3, op: &str = 4, span: i64 = 51 }
 pub schema Phase : code(0x000100000000002D) { name: &str = 1, span: i64 = 51 }
+pub schema Budget : code(0x000100000000002E) { name: WRef<QName> = 1, value: &str = 3, span: i64 = 51 }
 
 // A program's or a component's item.
 pub schema enum Item : category(0x0001000000000000) {
     Decl(Decl), TypeDef(TypeDef), Io(Io), PragmaItem(PragmaItem), CompDef(CompDef),
-    Init(Init), Override(Override), Clause(Clause), Phase(Phase),
+    Init(Init), Override(Override), Clause(Clause), Phase(Phase), Budget(Budget),
 }
 
 // An expression.

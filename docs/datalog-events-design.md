@@ -1,6 +1,6 @@
 # Events, actions, time, phases
 
-**Status:** K5a and K5b built (sections 2 to 5: `circuit::Machine`, `mdatalog --steps`), K5c draft, 2026-12-25. Step K5 of [datalog-reasoning-design.md](datalog-reasoning-design.md) (D12, D13),
+**Status:** built, 2026-12-25: K5a and K5b (sections 2 to 5: `circuit::Machine`, `mdatalog --steps`), K5c (section 6). Step K5 of [datalog-reasoning-design.md](datalog-reasoning-design.md) (D12, D13),
 on [datalog-program-design.md](datalog-program-design.md) and
 [datalog-recursion-design.md](datalog-recursion-design.md).
 
@@ -151,13 +151,38 @@ A phase's last run is known from the step on in which some rule first asked. The
 
 ## 6. Budgets (K5c)
 
-`.budget path 100` bounds the rounds a recursion takes in one step. It is cut between rounds: its agenda,
-which the circuit has already, is the tail.
-- `sys_tail(relation, level, rows)`, for later phases and later steps: rows below `level` are final.
-- A relation that reads a cut one through a negation or an aggregate **waits**: it has no turn, keeps what it
-  had, and is in `sys_waiting(relation, on)`. Relations that read it without them go on.
-- The next step goes on from the tail, whatever else it brings; `waiting()` is true while there is one.
-- Without a budget the bound on rounds stays an error, as now.
+`.budget path 100` bounds the levels that the recursion of `path` takes in one step. It is cut between levels, and what is
+left, the rows still to be looked at, is there already: the circuit's agenda. It is the **tail**. The next step goes
+on from it, whatever else that step brings, and `waiting()` is true while there is one. Several relations of one
+recursion have one budget, the least. Without one the bound on levels stays an error, as before.
+
+**What is there at a cut.** Three kinds of relations, besides those that have nothing to do with it:
+
+- **Unfinished**: those of the recursion, and all that read them, but not through a negation or an aggregate. They have what was
+  found so far. The rows of levels before the tail's are as they will be. If the changes since the last finish only added,
+  nothing is there that will go.
+- **Waiting**: those that read an unfinished one through a negation or an aggregate, and all that read these. A negation and an
+  aggregate over something unfinished ask what it was *when it was last finished*. So nothing is taken for absent
+  because it was not found yet, once it had been there; but something new may be.
+- An author who does not want an action to rest on that asks: `!sys_unfinished(_, "lonely", _)`.
+
+| Relation | Its rows |
+|---|---|
+| `sys_tail(phase, relation, level, rows)` | the recursions that were cut: rows of levels below `level` are final, so many rows wait at it and after |
+| `sys_unfinished(phase, relation, how)` | `"part"`: an unfinished relation; `"old"`: a waiting one; one may be both |
+
+They are seen as those of section 5.
+
+**How it is made.**
+
+- A negation reads its relation through a copy of what it asks (the circuit's `cut`, which is left out where the whole row is asked;
+  with budgets it is always there), and an aggregate reads its rows into a relation of its own. These two are the only places where a turn is
+  put off: their changes are kept until what they read is finished. Everything else runs as it does.
+- What is unfinished and what waits is found by following the uses from the cut recursions, when one is cut or finished; without a cut it costs nothing.
+- **Rules may change meanwhile**, and make the recursion larger or let it fall apart: its rows keep their levels, and the tail is
+  only a list of rows to look at.
+- The copies cost work and memory, so they begin with the first budget: a program without one pays nothing. Declared late, it takes the
+  rules with such a negation to their new form, as when relations are grouped: both forms' edges change in the next step, and no row does.
 
 ## 7. Laws
 
@@ -169,8 +194,8 @@ which the circuit has already, is the tail.
 - **E4. A refused rule changes nothing**, the momentary check included.
 - **E5 (L9).** A replay gives the same `sys` rows and actions. More: `sys_fired`, `sys_changed` and `sys_unanswered` are what the
   interpreter of E3 says they are.
-- **E6 (L10).** Cut and resumed ends as uncut; at every cut, nothing is there that the full result denies,
-  except what is said to wait.
+- **E6 (L10).** Cut and resumed ends as uncut. At every cut, what is not said to be unfinished is as uncut; and if all that came
+  since the last finish only added, what is only `"part"` has nothing that the full result denies.
 - **E7. Costs**: an event that meets ten rules among 100,000 costs at most twice what it does among 1,000.
 
 E1 to E5 are checked by `tests/circuit/machine_test.cpp`: 150 random programs of one to three phases, whose rules come and
@@ -192,6 +217,23 @@ With a third phase that asks what the two did (the last argument of the benchmar
 
 `sys_unanswered` makes a rule twice as dear to add, 263,000 instructions for 143,000: its body has a second head.
 
+With a recursion that has a budget (`BUDGETS=1`), two phases: 230,027 and 247,158 among 1,000 rules, 262,009 and 282,879 among 100,000,
+16 % more for the event's step: each negation keeps its copy, those that ask what recursions have nothing to do with too.
+
+E6 is checked by `tests/circuit/circuit_test.cpp`: 400 random programs with recursions, budgets of one and two levels declared at once or late,
+rules and facts that change between the cuts. What cutting costs, by `benchmarks/recursion_bench circuit GRAPH NODES EDGES 1 BUDGET`, a
+closure loaded whole, instructions in millions:
+
+| Graph | Budget | Steps | All | The dearest step after the first |
+|---|---|---|---|---|
+| a chain of 300, 44,850 paths | none | 1 | 478 | |
+| | 10 | 30 | 501 | 29.7 |
+| | 1 | 299 | 551 | 8.2 |
+| 300 nodes, 450 edges, 36,785 paths | none | 1 | 371 | |
+| | 5 | 5 | 388 | 155.6 |
+
+A budget counts levels, not rows, and a level may be large, as the last line shows.
+
 The steps after it, until nothing waits, take the event out again and bring the state's new value in: as much work as the
 event was. A caller with a stream of events need not make them: the next event's step does it.
 
@@ -199,8 +241,8 @@ event was. A caller with a stream of events need not make them: the next event's
 
 - **K5a, built.** The words of the language; `Machine` with states, events, actions, timers, phases. E1–E4, E7.
 - **K5b, built.** Stages in the circuit; reflection. E5.
-- **K5c.** Budgets and tails. E6.
+- **K5c, built.** Budgets and tails. E6.
 
 Put off, with reasons: rules common to several phases (a copy for each phase: written out until
 real programs show the need); lifetimes and windows as words (timers express them); actions with
-answers (an answer is an event from outside); controls by `sys_control` (after K5c shows which are used).
+answers (an answer is an event from outside); controls by `sys_control` (when real programs show which are used); a budget in rows, which would cut a level in the middle.

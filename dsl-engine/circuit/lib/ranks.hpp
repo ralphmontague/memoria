@@ -45,6 +45,7 @@ public:
     // All that lie on circles with it, itself among them, whatever the ranks say. In order.
     std::vector<size_t> on_circles_with(size_t relation) const;
     const std::map<size_t, uint64_t>& reads(size_t relation) const noexcept { return reads_[relation]; }
+    const std::map<size_t, uint64_t>& read_by(size_t relation) const noexcept { return read_by_[relation]; }
 
     // The relations whose ranks changed since the last call, with the ranks they had before.
     std::vector<std::pair<size_t, size_t>> moved() { return std::exchange(moved_, {}); }
