@@ -22,7 +22,9 @@
 #include <memoria/circuit/program.hpp>
 
 #include <cstdint>
+#include <deque>
 #include <functional>
+#include <limits>
 #include <map>
 #include <optional>
 #include <set>
@@ -76,6 +78,20 @@ public:
     // What was declared stays, and so does what the rules wished for the next step.
     Expected<void> take_back();
     std::optional<int64_t> time() const noexcept { return time_; }
+
+    // The last so many steps are kept to go back over, the oldest going first if they take more than `bytes`; none: 0, and what was
+    // kept goes (docs/datalog-overlays-design.md, 3). As with limits, after an error in a step all is as it was before it.
+    void set_history(size_t steps, size_t bytes = std::numeric_limits<size_t>::max());
+    // To before the last step. What was given since goes (take_back), and what was given for that step waits again: for another
+    // step, or to be taken back too. Time is that of the step before.
+    Expected<void> back();
+    struct Made {
+        int64_t time;
+        size_t given;                       // changes: rules, facts
+        size_t bytes;
+    };
+    // The steps kept, the oldest first.
+    std::vector<Made> history() const;
 
     // A relation's rows: of an event, an action or a derived one those of the last step; of a state
     // those the next step begins with; of a timer those that wait. Of the machine's own what was
@@ -201,6 +217,10 @@ private:
     std::vector<Known> known_;
     std::map<size_t, Watch> watches_;           // by relation of program_
     std::map<size_t, std::pair<size_t, Wish>> fresh_;   // versions made since the last step: what was read before, and the wish
+    using Wishes = std::vector<std::pair<size_t, size_t>>;
+    Wishes wished_;                                     // relations and phases, for the first time by the last rule
+    std::map<std::string, size_t> unused_;              // relations of our own that a rule made which was taken back
+    std::set<size_t> unfilled_;                         // likewise what phases see of unanswered events
     std::unordered_map<uint64_t, Kept> kept_;
     std::unordered_map<uint64_t, uint64_t> ours_;       // our numbers by the circuit's
     std::unordered_map<uint64_t, uint64_t> asks_of_;    // likewise, the rules that ask for others' sake
@@ -231,22 +251,39 @@ private:
     std::vector<Form> made_;                            // forms that have no rules yet
     bool finding_{};                                    // a rule that goes: it makes no form
 
-    // With limits.
-    bool limited_{};
+    // With limits or a history.
+    Limits limits_;
+    bool journal_{};
     std::optional<Diagnosis> diagnosis_;
     std::vector<std::function<Expected<void>(Machine&)>> given_;    // each takes one change back
     std::vector<Word> given_rows_;                      // likewise the facts of plain relations: relation, weight, cells
     std::optional<uint64_t> again_;                     // the number of a rule that comes back
-    // What feed() and reflect() change, as it was.
+    // What feed(), reflect() and collect() change, as it was.
     struct Before {
         std::vector<std::tuple<size_t, std::map<Row, bool>, std::vector<Row>, std::vector<Row>>> rows;  // pending, alive, due
         std::vector<std::pair<size_t, Watch>> watches;
         std::map<size_t, std::pair<size_t, Wish>> fresh;
-        std::vector<std::pair<int64_t, std::pair<size_t, Row>>> timers;
+        std::set<size_t> unfilled;
+        std::vector<std::pair<size_t, std::set<Row>>> taken_back;
+        std::vector<std::pair<int64_t, std::pair<size_t, Row>>> timers;                 // that were due
+        std::vector<std::pair<bool, std::pair<int64_t, std::pair<size_t, Row>>>> wished;     // that rules set, or unset
         std::vector<std::tuple<size_t, size_t, std::vector<Row>>> latest;
         std::vector<std::tuple<size_t, std::pair<size_t, size_t>, std::vector<Row>>> shown;
     };
     std::optional<Before> before_;
+    // A step of the history: what it began with, what was given for it.
+    struct Past {
+        Before before;
+        std::vector<std::function<Expected<void>(Machine&)>> given;
+        std::vector<Word> given_rows;
+        std::unordered_map<uint64_t, uint64_t> gone;
+        std::set<uint64_t> moved;
+        bool touched, in_part;
+        std::optional<int64_t> time;                    // of the step before it
+        size_t bytes;
+    };
+    std::deque<Past> past_;
+    size_t history_{}, history_bytes_{}, past_bytes_{};
 
     ee::RelKind kind(size_t relation) const noexcept { return user_.rels[relation].is; }
     const std::string& name(size_t relation) const noexcept { return user_.rels[relation].name; }
@@ -260,6 +297,8 @@ private:
     Expected<size_t> seen(size_t relation, size_t phase);
     Expected<Watch> watched(size_t inner);
     Expected<Wish> wished(size_t relation, size_t phase);
+    Expected<void> unwished(size_t relation, size_t phase);
+    Expected<void> unwished(const Wishes& wishes);
     Expected<size_t> sight(size_t relation, size_t phase);
     Expected<ee::Rule> translated(const ee::Rule& rule, size_t phase);
     Expected<void> translate(std::vector<ee::Literal>& body, size_t phase);
@@ -311,6 +350,10 @@ private:
     Expected<void> make(int64_t time);
     void remember();
     void recall();
+    void keep_journal();
+    void to_history(std::optional<int64_t> before);
+    void trim();
+    void words(const std::function<void(std::span<const Word>)>& mark) const;
     Diagnosis in_terms(const Diagnosis& of) const;
     void collect();
     // What a phase did, once it is done, for those after it now, and for the others with the next step.

@@ -21,11 +21,12 @@
 //
 //   -last(n, y), +last(n, v) :- seen(_, n, v), last(n, y).
 //
-//   machine_bench RULES [PHASES=1|2] [MEETS=10] [STEPS=2000] [LOOKS=0|1|2] [BUDGETS=0|1] [LIMITS=0|1]
+//   machine_bench RULES [PHASES=1|2] [MEETS=10] [STEPS=2000] [LOOKS=0|1|2] [BUDGETS=0|1] [LIMITS=0|1] [HISTORY=0|1]
 //
 // LOOKS: rules that ask what the phases did, 1 by sys_fired and sys_changed, 2 by sys_unanswered too.
 // BUDGETS 1: a recursion with one is declared, so negations keep copies of what they ask.
 // LIMITS 1: steps have limits (docs/datalog-why-design.md, 7), which they never come to.
+// HISTORY 1: the steps are kept, and at the end gone back over (docs/datalog-overlays-design.md, 3).
 // With two phases the rules for actions are in the second and read `last` too.
 
 #include <memoria/circuit/machine.hpp>
@@ -96,9 +97,10 @@ int main(int argc, char** argv)
     const int meets = argc > 3 ? std::atoi(argv[3]) : 10;
     const int steps = argc > 4 ? std::atoi(argv[4]) : 2000;
     const int looks = argc > 5 ? std::atoi(argv[5]) : 0;
-    const bool budgets = argc > 6 && std::atoi(argv[6]) != 0, limits = argc > 7 && std::atoi(argv[7]) != 0;
+    const bool budgets = argc > 6 && std::atoi(argv[6]) != 0, limits = argc > 7 && std::atoi(argv[7]) != 0,
+               history = argc > 8 && std::atoi(argv[8]) != 0;
     if (n < 1 || phases < 1 || phases > 2 || meets < 1 || steps < 1) {
-        fmt::print(stderr, "usage: machine_bench RULES [PHASES=1|2] [MEETS=10] [STEPS=2000] [LOOKS=0|1|2] [BUDGETS=0|1] [LIMITS=0|1]\n");
+        fmt::print(stderr, "usage: machine_bench RULES [PHASES=1|2] [MEETS=10] [STEPS=2000] [LOOKS=0|1|2] [BUDGETS=0|1] [LIMITS=0|1] [HISTORY=0|1]\n");
         return 1;
     }
     const int names = std::max(1, n / meets);
@@ -135,6 +137,7 @@ int main(int argc, char** argv)
     }
     must(m.step(0));
     must(m.step(0));
+    if (history) m.set_history(size_t(steps) * 10);
     uint64_t x = 12345, acted = 0;
     std::vector<uint64_t> with, after;
     const auto t0 = std::chrono::steady_clock::now();
@@ -154,5 +157,18 @@ int main(int argc, char** argv)
     const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count() / steps;
     fmt::print("  an event's step: median {} instr, the steps after it {}; {:.1f} us in all; {:.1f} actions an event\n", median(with),
                median(after), us, double(acted) / steps);
+    if (history) {
+        const auto kept = m.history();
+        size_t bytes = 0;
+        for (const auto& s: kept) bytes += s.bytes;
+        std::vector<uint64_t> back;
+        while (!m.history().empty()) {
+            const uint64_t a = counter.now();
+            must(m.back());
+            must(m.take_back());
+            back.push_back(counter.now() - a);
+        }
+        fmt::print("  {} steps kept, {} bytes each; back over one: median {} instr\n", kept.size(), bytes / kept.size(), median(back));
+    }
     return 0;
 }

@@ -1678,3 +1678,341 @@ TEST_CASE("what is asked is what there is when the relation is kept (W4)", "[mac
     CHECK(on > 1000);
     CHECK(back > 50);
 }
+
+namespace {
+
+// All that a machine tells, in texts: symbols may have other numbers. `ask`: what is on demand is asked for.
+std::map<std::string, Lines> told(Machine& m, bool ask)
+{
+    std::map<std::string, Lines> out;
+    const auto text = [&](size_t rel, std::span<const Word> row) {
+        std::string s;
+        for (size_t i = 0; i < row.size(); i++) {
+            const auto k = m.declared().rels[rel].attrs[i].kind;
+            s += (k == ee::Kind::symbol ? std::string(m.symbols().text(row[i])) : std::to_string(flow::int_of_word(row[i]))) + " ";
+        }
+        return s;
+    };
+    for (size_t r = 0; r < m.declared().rels.size(); r++) {
+        const auto& is = m.declared().rels[r];
+        Lines& l = out[is.name];
+        m.rows(r, [&](auto row) { l.push_back(text(r, row)); });
+        std::ranges::sort(l);
+        if (is.demand && ask) {
+            Lines& a = out["? " + is.name];
+            const std::optional<Word> cells[] = {flow::word_of_int(1), std::nullopt};
+            const auto st = m.ask(r, cells, [&](auto row) { a.push_back(text(r, row)); });
+            if (!st) a.push_back(std::string(st.error().message()));
+            std::ranges::sort(a);
+        }
+    }
+    out["the rest"] = {std::to_string(m.wake().value_or(-1)), std::to_string(m.waiting()), std::to_string(m.time().value_or(-1)), std::to_string(m.newest())};
+    return out;
+}
+
+struct Given {
+    int64_t time{};
+    std::vector<std::pair<std::string, int>> rules{};               // a text, and 1 or -1
+    std::vector<std::tuple<std::string, Row, int>> facts{};
+};
+
+// What is refused is no matter: it is the same each time.
+void give(Machine& m, const Given& g)
+{
+    for (const auto& [text, w]: g.rules) {
+        const auto rule = read(text).rules[0];
+        if (w > 0) (void)m.add(rule, "t.dl");
+        else (void)m.remove(rule, "t.dl");
+    }
+    for (const auto& [rel, row, w]: g.facts) {
+        const Word words[] = {flow::word_of_int(row[0]), flow::word_of_int(row[1])};
+        REQUIRE(m.change(size_t(m.declared().find_rel(rel)), words, w));
+    }
+}
+
+}
+
+TEST_CASE("a machine goes back over its steps, and on from there as if they never were (O2)", "[machine][history]")
+{
+    size_t whys = 0, backs = 0, again = 0, refused = 0, steps = 0, acted = 0;
+    for (const uint64_t seed: seeds(200)) {
+        INFO("seed " << seed);
+        Dice dice{std::mt19937_64(seed)};
+        const size_t phases = 1 + dice(3);
+        const bool demand = seed % 2;
+        std::string decls;
+        const auto declare = [&](const std::vector<std::string>& ns, const std::string& is) {
+            for (const auto& n: ns) decls += ".decl " + n + "(x: number, y: number) " + is + "\n";
+        };
+        declare(demand ? std::vector<std::string>{"s"} : STATES, "state");
+        declare(demand ? std::vector<std::string>{"e"} : EVENTS, "event");
+        declare({"i"}, "input");
+        declare({"a"}, "action");
+        if (demand) {
+            for (int d = 0; d < 5; d++) declare({"d" + std::to_string(d)}, dice(3) == 0 ? "demand" : "");
+        }
+        else {
+            declare(TIMERS, "timer");
+            declare(DERIVED, "");
+        }
+        for (size_t p = 0; p < phases; p++) decls += ".phase " + PHASES[p] + "\n";
+        for (int d = 0; demand && d < 5; d++) {
+            if (dice(3) == 0 && !decls.contains(std::format("d{}(x: number, y: number) demand", d))) decls += std::format(".budget d{} {}\n", d, 1 + dice(3));
+        }
+        // What the phases did is told once a rule has asked, and then on, whether the rule is taken back or not: all ask from the beginning.
+        const auto made = [&] {
+            auto m = std::make_unique<Machine>();
+            REQUIRE(m->declare(read(decls)));
+            for (size_t p = 0; p < phases; p++) {
+                std::vector<std::string> asks{"sys_fired(_, _, x, y)", "sys_changed(_, _, x, y)"};
+                for (const auto& n: demand ? std::vector<std::string>{"e"} : EVENTS) asks.push_back("sys_unanswered_" + n + "(x, y)");
+                for (const auto& a: asks) (void)m->add(read(".phase " + PHASES[p] + "\na(x, y) :- now(_), " + a + ", x > 1000000.").rules[0], "t.dl");         // not of a phase before an answer
+            }
+            REQUIRE(m->step(0));
+            return m;
+        };
+        const auto rule = [&]() -> std::string {
+            if (demand) return some_rule(dice, phases);
+            const RandomRule r = random_rule(dice, phases);
+            return ".phase " + PHASES[r.phase] + "\n" + r.text(false);
+        };
+        std::vector<Given> path;
+        std::vector<std::string> texts;
+        const auto some = [&](int64_t after) {
+            Given g{after + int64_t(dice(3))};
+            for (size_t i = path.empty() ? 8 : dice(3); i-- > 0;) {
+                texts.push_back(rule());
+                g.rules.emplace_back(texts.back(), 1);
+            }
+            for (size_t i = path.empty() ? 0 : dice(3); i-- > 0;) g.rules.emplace_back(dice.of(texts), dice(4) ? -1 : 1);
+            for (size_t i = (path.empty() ? 14 : 3) + dice(6); i-- > 0;) {
+                const size_t k = dice(5);
+                const std::string rel = k < 2 ? demand ? "e" : dice.of(EVENTS) : k < 3 ? demand ? "s" : dice.of(STATES) : k < 4 || demand ? "i" : "t";
+                g.facts.emplace_back(rel, Row{int64_t(rel == "t" ? size_t(after) : 0) + int64_t(dice(4)), int64_t(dice(4))}, dice(3) ? 1 : -1);
+            }
+            return g;
+        };
+        const auto first = made();
+        Machine& m = *first;
+        m.set_history(1000);
+        const bool limited = dice(2);
+        const circuit::Limits enough{.levels = {}, .work = 1'000'000'000};
+        if (limited) m.set_limits(enough);
+        std::vector<std::map<std::string, Lines>> is{told(m, true)};
+        const auto same = [&](const std::map<std::string, Lines>& now, const std::map<std::string, Lines>& then) {
+            for (const auto& [n, l]: then) {
+                INFO(n);
+                // Told since some rule of its phase asked, though it was refused or taken back.
+                if (n.starts_with("sys_unanswered") && l.empty()) continue;
+                REQUIRE(now.at(n) == l);
+            }
+        };
+        const auto text = [&] {
+            std::string t = decls;
+            for (const auto& g: path) {
+                for (const auto& [r, w]: g.rules) t += (w > 0 ? "  + " : "  - ") + r + "\n";
+                for (const auto& [r, row, w]: g.facts) t += std::format("  {}{}({}, {})\n", w > 0 ? "+" : "-", r, row[0], row[1]);
+                t += std::format("step {}\n", g.time);
+            }
+            return t;
+        };
+        const auto step = [&] {
+            path.push_back(some(path.empty() ? 0 : path.back().time));
+            INFO(text());
+            give(m, path.back());
+            if (limited && dice(3) == 0) {
+                m.set_limits({.levels = {}, .work = dice(100)});
+                refused += !m.step(path.back().time);
+                m.set_limits(enough);
+                if (m.history().size() == path.size()) goto made;
+            }
+            if (auto st = m.step(path.back().time); !st) FAIL(st.error().message());
+        made:
+            is.push_back(told(m, true));
+            acted += !is.back().at("a").empty();
+            steps++;
+        };
+        for (int move = 0; move < 12; move++) {
+            if (path.size() < 2 || dice(3)) {
+                step();
+                continue;
+            }
+            const size_t n = 1 + dice(path.size());
+            INFO(text() << "and " << n << " back");
+            for (size_t i = 0; i < n; i++) {
+                if (dice(4) == 0) give(m, some(path.back().time));              // it goes too
+                if (auto st = m.back(); !st) FAIL(st.error().message());
+                backs++;
+                if (dice(3) == 0) {
+                    // What was given waits: the same step once more, or two of them.
+                    if (auto st = m.step(path.back().time); !st) FAIL(st.error().message());
+                    same(told(m, true), is.back());
+                    again++;
+                    REQUIRE(m.back());
+                }
+                path.pop_back();
+                is.pop_back();
+                if (dice(2)) {
+                    REQUIRE(m.take_back());
+                    same(told(m, true), is.back());
+                }
+            }
+            REQUIRE(m.take_back());
+            same(told(m, true), is.back());
+            // What is there is there by the rules of then.
+            for (const std::string rel: {"d0", "d", "g", "h", "s", "a"}) {
+                const int id = m.declared().find_rel(rel);
+                if (id < 0 || m.declared().rels[size_t(id)].demand) continue;
+                std::vector<std::vector<Word>> rows;
+                m.rows(size_t(id), [&](auto row) { rows.emplace_back(row.begin(), row.end()); });
+                for (const auto& row: rows) {
+                    INFO(rel << " " << flow::int_of_word(row[0]) << " " << flow::int_of_word(row[1]));
+                    const auto e = m.why(size_t(id), row);
+                    if (!e) FAIL(e.error().message());
+                    if (std::ranges::none_of(e->nodes, [](const auto& n) { return n.kind == circuit::Reason::aggregate; })) whys += explained(m, size_t(id), row);
+                }
+            }
+        }
+        INFO(text());
+        REQUIRE(m.history().size() == path.size());
+        const auto second = made();
+        Machine& twin = *second;
+        for (size_t i = 0; i < path.size(); i++) {
+            INFO("the twin's step " << i);
+            give(twin, path[i]);
+            if (auto st = twin.step(path[i].time); !st) FAIL(st.error().message());
+            same(is[i + 1], told(twin, true));
+        }
+    }
+    INFO(steps << " steps, " << backs << " back, " << again << " again, " << refused << " refused, " << acted << " with actions, " << whys << " whys");
+    CHECK(steps > 1000);
+    CHECK(backs > 500);
+    CHECK(again > 150);
+    CHECK(refused > 100);
+    CHECK(acted > 150);
+    CHECK(whys > 200);
+}
+
+TEST_CASE("a rule taken back leaves nothing of what it brought", "[machine][history]")
+{
+    {
+        // The rule makes a version of s, which the rule of phase two reads then; what came to s in the last step is asked before another.
+        Body b(".decl s(x: number) state\n.decl d(x: number) demand\n.decl k(x: number)\n.phase one\n.phase two\nd(x) :- +s(x).\nk(x) :- s(x).\n");
+        b.m.set_limits({.levels = {}, .work = 1'000'000});
+        b.step(1, "s(1). s(2).");
+        b.step(2, "s(3).");
+        const auto asked = [&] {
+            Lines out;
+            const std::optional<Word> any[] = {std::nullopt};
+            REQUIRE(b.m.ask(size_t(b.m.declared().find_rel("d")), any, [&](auto row) { out.push_back(std::to_string(flow::int_of_word(row[0]))); }));
+            return out;
+        };
+        CHECK(asked() == Lines{"3"});
+        const std::string wish = ".phase one +s(x + 10) :- s(x), x < 3.";
+        CHECK(b.rule(wish) == "");
+        REQUIRE(b.m.take_back());
+        CHECK(asked() == Lines{"3"});
+        REQUIRE(b.m.check(read(".phase one\n+s(x + 10) :- s(x), x < 3.").rules[0], "t.dl"));
+        CHECK(asked() == Lines{"3"});
+        CHECK(b.rule(".phase one +s(x) :- k(x).").contains("phase"));       // k is of a later one
+        CHECK(asked() == Lines{"3"});
+        const auto last = b.m.newest();
+        CHECK(b.rule(wish) == "");
+        CHECK(b.m.newest() == last + 1);
+        b.step(3);
+        CHECK(b.rows("s") == Lines{"1", "11", "12", "2", "3"});
+        CHECK(asked() == Lines{"11", "12"});
+    }
+    {
+        // A rule that is not there, of a recursion, with a negation that no rule has.
+        Body b(".decl i(x: number, y: number) input\n.decl p(x: number, y: number)\np(x, y) :- i(x, y).\np(x, z) :- p(x, y), i(y, z).\n");
+        CHECK(b.rule("p(x, y) :- p(y, x), !i(x, 7).", -1).contains("there is no such rule"));
+    }
+    {
+        // An event that a phase raised is told whether a later phase reads it or not; the last phase's is the next step's.
+        Body b(".decl e(x: number) event\n.decl f(x: number) event\n.phase one\n+f(x) :- e(x).\n.phase two\n+e(x + 1) :- e(x), x < 2.\n");
+        b.step(1, "e(1).");
+        CHECK(b.rows("f") == Lines{"1"});
+        CHECK(b.rows("e") == Lines{"1"});
+        const Word one[] = {flow::word_of_int(1)};
+        const auto why = b.m.why(size_t(b.m.declared().find_rel("f")), one);
+        REQUIRE(why);
+        CHECK(why->nodes[0].kind == circuit::Reason::derived);
+        b.step(2);
+        CHECK(b.rows("e") == Lines{"2"});
+    }
+}
+
+TEST_CASE("a history: its bounds, and what is in it", "[machine][history]")
+{
+    Body b(".decl e(x: number, t: symbol) event\n.decl s(x: number, t: symbol) state\n.decl p(x: number) input\n.decl t(at: number) timer\n"
+           ".phase one\n+s(x, t) :- e(x, t).\n+t(n + 5) :- e(_, _), now(n).\n.phase two\n");
+    Machine& m = b.m;
+    CHECK_THAT(std::string(m.back().error().message()), ContainsSubstring("no history is kept"));
+    b.step(1, "e(1, \"a\").");
+    m.set_history(3);
+    CHECK_THAT(std::string(m.back().error().message()), ContainsSubstring("none was made since the history is kept"));
+    for (int i = 2; i < 7; i++) b.step(i, std::format("e({}, \"b\"). p({}).", i, i));
+    REQUIRE(m.history().size() == 3);
+    CHECK(m.history()[0].time == 4);
+    CHECK(m.history()[2].time == 6);
+    CHECK(m.history()[2].given >= 2);
+    CHECK(m.history()[2].bytes > 500);
+    CHECK(m.history()[2].bytes < 20'000);
+    // A rule that came since goes, and what was given for the step waits.
+    CHECK(b.rule("s2(x) :- s(x, _).").contains("s2"));
+    REQUIRE(m.back());
+    CHECK(m.time() == 5);
+    CHECK(b.rows("p") == Lines{"2", "3", "4", "5"});
+    REQUIRE(m.take_back());
+    CHECK(b.rows("s") == Lines{"1 a", "2 b", "3 b", "4 b", "5 b"});
+    CHECK(m.wake() == 6);
+    // Another future, that begins earlier than the first one went on.
+    b.step(5, "e(9, \"c\").");
+    CHECK(b.rows("s") == Lines{"1 a", "2 b", "3 b", "4 b", "5 b", "9 c"});
+    REQUIRE(m.back());
+    REQUIRE(m.back());
+    REQUIRE(m.back());
+    CHECK_THAT(std::string(m.back().error().message()), ContainsSubstring("too long ago"));
+    REQUIRE(m.take_back());
+    CHECK(b.rows("s") == Lines{"1 a", "2 b", "3 b"});
+    // By bytes.
+    m.set_history(100, 3 * 4'000);
+    for (int i = 4; i < 40; i++) b.step(i, std::format("e({}, \"b\").", i));
+    size_t bytes = 0;
+    for (const auto& s: m.history()) bytes += s.bytes;
+    CHECK(bytes <= 12'000);
+    CHECK(m.history().size() >= 2);
+    CHECK(m.circuit().history() == m.history().size());
+    m.set_history(0);
+    CHECK(m.history().empty());
+    CHECK(m.circuit().history() == 0);
+}
+
+TEST_CASE("symbols that only a history holds are not swept", "[machine][history]")
+{
+    Body b(".decl e(t: symbol) event\n.decl s(t: symbol) state\n.decl a(p: symbol) action\n.phase one\n+s(t) :- e(t).\na(p) :- sys_fired(p, _, _, _).\n");
+    b.m.set_history(1000);
+    const auto name = [](int step, int i) { return std::format("text {} of {}", i, step); };
+    std::vector<Lines> was;
+    for (int step = 0; step < 6; step++) {
+        std::string facts, gone;
+        for (int i = 0; i < 2000; i++) {
+            facts += std::format("e(\"{}\"). ", name(step, i));
+            if (step) facts += std::format("-s(\"{}\"). ", name(step - 1, i));
+        }
+        for (const auto& l: step ? b.rows("s") : Lines{}) gone += std::format("s(\"{}\"). ", l);
+        std::string given;
+        for (int i = 0; i < 2000; i++) given += std::format("e(\"{}\"). ", name(step, i));
+        b.step(step, given, gone);
+        was.push_back(b.rows("s"));
+        REQUIRE(was.back().size() == 2000);
+        CHECK(b.rows("sys_fired")[0].starts_with("one "));
+    }
+    for (int step = 5; step > 0; step--) {
+        REQUIRE(b.m.back());
+        REQUIRE(b.m.take_back());
+        CHECK(b.rows("s") == was[size_t(step) - 1]);
+        CHECK(b.rows("sys_fired")[0].starts_with("one "));
+    }
+}

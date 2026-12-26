@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <deque>
 #include <format>
 #include <map>
 #include <numeric>
@@ -76,6 +77,7 @@ struct Circuit::Impl {
         Places columns;
         Arrangement rows;
         NodePtr permute;
+        uint64_t since{};               // the `tick` it was made at
     };
 
     // The tokens that wait for a relation by the same columns of it, whatever the pattern:
@@ -353,7 +355,7 @@ struct Circuit::Impl {
     std::unordered_map<std::string, size_t> pattern_of;
     std::unordered_map<std::string, Edge> edges;    // (pattern, b, constants)
     std::unordered_map<uint64_t, Way> way_to;
-    std::unordered_map<std::string, uint64_t> went; // with limits: the numbers of the edges that go with the next step
+    std::unordered_map<std::string, uint64_t> went; // with a log: the numbers of the edges that go with the next step
     bool reviving{};
     uint64_t last_b{};
     std::vector<Group> groups;
@@ -420,7 +422,8 @@ struct Circuit::Impl {
 
     // A table by its place: it may move while a step runs.
     struct At {
-        enum Kind: uint32_t { tokens, net, net_by_consts, kids, counts, given, order, group, waiting };
+        enum Kind: uint32_t { tokens, net, net_by_consts, kids, counts, given, order, group, waiting,
+                              change, delta, new_edges, new_kids, agenda };         // no tables: what waits, in Kept
         Kind kind;
         uint32_t of{}, at{};
     };
@@ -447,46 +450,62 @@ struct Circuit::Impl {
     std::vector<Word> log;                          // the batches added: table, rows, columns, the cells, the weights
     // What there was between the steps besides the tables.
     struct Kept {
-        std::vector<std::pair<size_t, Rows>> changes, deltas;       // by relation
+        std::vector<Word> rows;                     // that wait, as in the log: by relation, by pattern, by relation and level
+        std::vector<std::pair<size_t, Rows>> deltas;
         std::vector<size_t> queued, new_edges, put_off;
-        std::vector<std::tuple<size_t, Rows, Rows>> edges;          // by pattern: of new_edges, of new_kids
-        std::vector<std::tuple<size_t, Word, Rows>> agenda;
         std::set<size_t> tails, open, waits;
         StepStats stats;
         bool begun{};                               // `deltas` are here, and not in their places
     };
     std::optional<Kept> kept;
-    std::vector<std::pair<size_t, size_t>> made_orders;             // in this step: relation, order
-    std::vector<size_t> made_by_consts;                             // patterns
+    std::vector<size_t> made_by_consts;             // patterns, in this step
+    uint64_t tick{1}, from{};                       // of the steps with a log: the present one's beginning
+    // The steps that can be taken back (docs/datalog-overlays-design.md, 3), the last at the end.
+    struct Layer {
+        std::vector<Word> log;
+        Kept kept;                                  // `deltas` with `rows`; for `open` and `waits` relations, whose nodes they were
+        std::vector<size_t> made_by_consts;
+        std::unordered_map<std::string, uint64_t> went;
+        uint64_t from;
+        std::vector<Word> left;                     // the changes put off by it
+    };
+    std::deque<Layer> layers;
+    bool history{};
+    std::function<void(const std::function<void(std::span<const Word>)>&)> holder;
     // Whose turn it is.
     std::optional<size_t> turn;
     const Pat* doing{};
     const Reading* reading{};
 
+    static void pack(std::vector<Word>& to, const At& t, const Rows& rows)
+    {
+        for (const auto& f: rows.frames()) {
+            const BatchView v = f.view();
+            if (v.rows() == 0) {
+                continue;
+            }
+            const Word head[] = {Word(t.kind) | Word(t.at) << 32, t.of, v.rows(), v.columns()};
+            to.insert(to.end(), std::begin(head), std::end(head));
+            for (size_t c = 0; c < v.columns(); c++) {
+                to.insert(to.end(), v.column(c), v.column(c) + v.rows());
+            }
+            const size_t at = to.size();
+            to.resize(at + v.rows());
+            std::memcpy(to.data() + at, v.weights(), v.rows() * sizeof(Word));
+        }
+    }
+
     Expected<void> add_to(const At& t, const Rows& sorted)
     {
         if (logging) {
-            for (const auto& f: sorted.frames()) {
-                const BatchView v = f.view();
-                if (v.rows() == 0) {
-                    continue;
-                }
-                const Word head[] = {Word(t.kind) | Word(t.at) << 32, t.of, v.rows(), v.columns()};
-                log.insert(log.end(), std::begin(head), std::end(head));
-                for (size_t c = 0; c < v.columns(); c++) {
-                    log.insert(log.end(), v.column(c), v.column(c) + v.rows());
-                }
-                const size_t at = log.size();
-                log.resize(at + v.rows());
-                std::memcpy(log.data() + at, v.weights(), v.rows() * sizeof(Word));
-            }
+            pack(log, t, sorted);
         }
         return add_to(arrangement(t), sorted);
     }
 
-    // Each batch of the log: fn(table, rows, columns, cells, weights).
+    // Each batch of a log: fn(table, rows, columns, cells, weights).
     template <typename Fn>
-    Expected<void> each_logged(Fn&& fn)
+    static Expected<void> each_packed(const std::vector<Word>& log, Fn&& fn)
     {
         for (size_t at = 0; at < log.size();) {
             const At t{typename At::Kind(uint32_t(log[at])), uint32_t(log[at + 1]), uint32_t(log[at] >> 32)};
@@ -494,6 +513,28 @@ struct Circuit::Impl {
             const Word* cells = log.data() + at + 4;
             LOGOS_TRY_VOID(fn(t, n, columns, cells, cells + n * columns));
             at += 4 + n * (columns + 1);
+        }
+        return {};
+    }
+    template <typename Fn>
+    Expected<void> each_logged(Fn&& fn) { return each_packed(log, std::forward<Fn>(fn)); }
+
+    // The rows of a batch of a log, `sign` of each.
+    Expected<void> unpack(Rows& to, size_t n, size_t columns, const Word* cells, const Word* weights, int64_t sign)
+    {
+        for (size_t from = 0; from < n; from += Pool::ROWS) {
+            const size_t m = std::min(n - from, Pool::ROWS);
+            LOGOS_TRY(auto b, pool.take(columns));
+            const flow::Frame f = b.frame();
+            for (size_t c = 0; c < columns; c++) {
+                std::copy_n(cells + c * n + from, m, f.column(c));
+            }
+            for (size_t i = 0; i < m; i++) {
+                f.weights()[i] = sign * int64_t(weights[from + i]);
+            }
+            f.set_rows(m);
+            LOGOS_TRY_VOID(to.append(b.view(), 0, m));
+            pool.give(std::move(b));
         }
         return {};
     }
@@ -507,55 +548,60 @@ struct Circuit::Impl {
         return out;
     }
 
-    Expected<void> keep()
+    // What waits for the next step.
+    Kept waiting_now() const
     {
         Kept k;
-        const auto change = [&](size_t r) -> Expected<void> {
-            if (!rels[r].change.empty()) {
-                LOGOS_TRY(auto rows, copy_of(rels[r].change));
-                k.changes.emplace_back(r, std::move(rows));
-            }
-            return {};
-        };
+        const auto change = [&](size_t r) { pack(k.rows, At{At::change, uint32_t(r)}, rels[r].change); };
         for (const auto& [rank, r]: queue) {
             k.queued.push_back(r);
-            LOGOS_TRY_VOID(change(r));
+            change(r);
         }
         k.put_off = put_off;
         for (const size_t r: put_off) {
             if (!rels[r].queued) {
-                LOGOS_TRY_VOID(change(r));
+                change(r);
             }
         }
         k.new_edges = new_edges;
         for (const size_t p: new_edges) {
-            LOGOS_TRY(auto e, copy_of(patterns[p]->new_edges));
-            LOGOS_TRY(auto kid, copy_of(patterns[p]->new_kids));
-            k.edges.emplace_back(p, std::move(e), std::move(kid));
+            pack(k.rows, At{At::new_edges, uint32_t(p)}, patterns[p]->new_edges);
+            pack(k.rows, At{At::new_kids, uint32_t(p)}, patterns[p]->new_kids);
         }
         k.tails = tails;
         k.open = open;
         k.waits = waits;
         for (const size_t l: tails) {
             for (const auto& [level, rows]: rels[l].agenda) {
-                LOGOS_TRY(auto c, copy_of(rows));
-                k.agenda.emplace_back(l, level, std::move(c));
+                pack(k.rows, At{At::agenda, uint32_t(l), uint32_t(flow::int_of_word(level))}, rows);
             }
         }
         k.stats = stats;
-        kept = std::move(k);
-        logging = true;
-        return {};
+        return k;
     }
 
-    Expected<void> hold() { return limits && ok && !logging ? keep() : Expected<void>{}; }
+    void keep()
+    {
+        kept = waiting_now();
+        from = ++tick;
+        logging = true;
+    }
+
+    bool keeps() const noexcept { return limits || history; }
+    void hold()
+    {
+        if (keeps() && ok && !logging) {
+            keep();
+        }
+    }
     Expected<void> suppose()
     {
         if (!ok || logging) {
             return make_error(ErrorCode::CONFLICT, "a supposition is made between steps, one at a time");
         }
         supposing = true;
-        return keep();
+        keep();
+        return {};
     }
     Expected<void> drop()
     {
@@ -574,11 +620,55 @@ struct Circuit::Impl {
             log.shrink_to_fit();
         }
         kept.reset();
-        made_orders.clear();
         made_by_consts.clear();
+        tick++;
     }
 
-    // All as it was before begin().
+    // The step that is done goes to the history.
+    void to_history()
+    {
+        Layer l{.log = {log.begin(), log.end()}, .kept = std::move(*kept), .made_by_consts = std::move(made_by_consts), .went = std::move(went),
+                .from = from, .left = {}};
+        for (const auto& [r, rows]: std::exchange(l.kept.deltas, {})) {
+            pack(l.kept.rows, At{At::delta, uint32_t(r)}, rows);
+        }
+        l.kept.rows.shrink_to_fit();
+        for (auto* nodes: {&l.kept.open, &l.kept.waits}) {
+            const auto of = std::exchange(*nodes, {});
+            for (size_t r = 0; !of.empty() && r < rels.size(); r++) {
+                if (of.contains(rels[r].node)) {
+                    nodes->insert(r);
+                }
+            }
+        }
+        for (const size_t r: put_off) {
+            pack(l.left, At{At::change, uint32_t(r)}, rels[r].change);
+        }
+        layers.push_back(std::move(l));
+        went.clear();
+    }
+
+    // What waits goes.
+    void drop_waiting()
+    {
+        for (const auto& [rank, r]: queue) {
+            rels[r].change.clear();
+            rels[r].queued.reset();
+        }
+        queue.clear();
+        for (const size_t r: std::exchange(put_off, {})) {
+            rels[r].change.clear();
+        }
+        for (const size_t p: std::exchange(new_edges, {})) {
+            patterns[p]->new_edges.clear();
+            patterns[p]->new_kids.clear();
+        }
+        for (const size_t l: std::exchange(tails, {})) {
+            rels[l].agenda.clear();
+        }
+    }
+
+    // All as it was before begin(), wherever the step is.
     Expected<void> undo()
     {
         logging = false;
@@ -606,7 +696,15 @@ struct Circuit::Impl {
             t.clear();
         }
         queue.clear();
-        if (kept->begun) {
+        LOGOS_TRY_VOID(take_off(log, std::move(*kept), from, made_by_consts));
+        forget_log();
+        return {};
+    }
+
+    // What a step did to the tables goes, and what waited for it waits again; nothing waits now.
+    Expected<void> take_off(const std::vector<Word>& log, Kept k, uint64_t from, const std::vector<size_t>& by_consts)
+    {
+        if (k.begun) {
             for (const size_t r: std::exchange(reported, {})) {
                 rels[r].delta.clear();
             }
@@ -616,50 +714,32 @@ struct Circuit::Impl {
         for (const size_t g: std::exchange(budgeted, {})) {
             groups[g].levels = 0;
         }
-        const auto made = [&](const At& t) { return t.kind == At::order && std::ranges::contains(made_orders, std::pair<size_t, size_t>(t.of, t.at)); };
-        LOGOS_TRY_VOID(each_logged([&](const At& t, size_t n, size_t columns, const Word* cells, const Word* weights) -> Expected<void> {
-            if (made(t)) {
+        LOGOS_TRY_VOID(each_packed(log, [&](const At& t, size_t n, size_t columns, const Word* cells, const Word* weights) -> Expected<void> {
+            if (t.kind == At::order && rels[t.of].orders[t.at].since >= from) {
                 return {};
             }
-            for (size_t from = 0; from < n; from += Pool::ROWS) {
-                const size_t m = std::min(n - from, Pool::ROWS);
-                LOGOS_TRY(auto b, pool.take(columns));
-                const flow::Frame f = b.frame();
-                for (size_t c = 0; c < columns; c++) {
-                    std::copy_n(cells + c * n + from, m, f.column(c));
+            Rows rows(pool, columns);
+            LOGOS_TRY_VOID(unpack(rows, n, columns, cells, weights, -1));
+            LOGOS_TRY_VOID(add_to(arrangement(t), rows));
+            // An order that was made since has had all the rows of then, from the relation's first.
+            for (size_t i = 1; t.kind == At::order && t.at == 0 && i < rels[t.of].orders.size(); i++) {
+                if (Order& o = rels[t.of].orders[i]; o.since >= from) {
+                    LOGOS_TRY(auto p, run.select(o.permute, rows));
+                    LOGOS_TRY(const auto sorted, run.sort(std::move(p)));
+                    LOGOS_TRY_VOID(add_to(o.rows, sorted));
                 }
-                for (size_t i = 0; i < m; i++) {
-                    f.weights()[i] = -int64_t(weights[from + i]);
-                }
-                f.set_rows(m);
-                LOGOS_TRY_VOID(arrangement(t).add(b.view()));
-                pool.give(std::move(b));
             }
             return {};
         }));
-        // An order that the step made has its rows of then: again from the relation's.
-        for (const auto& [r, i]: made_orders) {
-            LOGOS_TRY_VOID(fill(rels[r], rels[r].orders[i]));
-        }
-        for (const size_t p: made_by_consts) {
+        for (const size_t p: by_consts) {
             patterns[p]->by_consts = false;
         }
-        Kept k = std::move(*kept);
-        for (auto& [r, rows]: k.changes) {
-            rels[r].change = std::move(rows);
-        }
+        LOGOS_TRY_VOID(wait_for(k.rows, 1));
         for (auto& [r, rows]: k.deltas) {
             rels[r].delta = std::move(rows);
             reported.push_back(r);
         }
-        for (auto& [p, e, kid]: k.edges) {
-            patterns[p]->new_edges = std::move(e);
-            patterns[p]->new_kids = std::move(kid);
-        }
         new_edges = std::move(k.new_edges);
-        for (auto& [l, level, rows]: k.agenda) {
-            rels[l].agenda.emplace(level, std::move(rows));
-        }
         tails = std::move(k.tails);
         open = std::move(k.open);
         waits = std::move(k.waits);
@@ -668,9 +748,95 @@ struct Circuit::Impl {
             wake(r);
         }
         stats = k.stats;
-        forget_log();
         return {};
     }
+
+    // Rows that wait, back in their places.
+    Expected<void> wait_for(const std::vector<Word>& packed, int64_t sign)
+    {
+        return each_packed(packed, [&](const At& t, size_t n, size_t columns, const Word* cells, const Word* weights) {
+            Rows* to{};
+            switch (t.kind) {
+                case At::change: to = &rels[t.of].change; break;
+                case At::new_edges: to = &patterns[t.of]->new_edges; break;
+                case At::new_kids: to = &patterns[t.of]->new_kids; break;
+                case At::agenda: to = &rels[t.of].agenda.try_emplace(flow::word_of_int(t.at), pool, columns).first->second; break;
+                default:
+                    to = &rels[t.of].delta;
+                    if (to->empty()) {
+                        reported.push_back(t.of);
+                    }
+            }
+            return unpack(*to, n, columns, cells, weights, sign);
+        });
+    }
+
+    // Before the last step. What was given since it waits on, with what was given for it: the circuit's edges are
+    // those that the rules make now, and the tables with all that waits come to the same.
+    Expected<void> back()
+    {
+        if (!ok || logging) {
+            return make_error(ErrorCode::CONFLICT, "the circuit goes back between steps only");
+        }
+        if (layers.empty()) {
+            return make_error(ErrorCode::NOT_FOUND, "there is no step to go back over");
+        }
+        ok = false;
+        run.most = std::numeric_limits<uint64_t>::max();
+        Layer l = std::move(layers.back());
+        layers.pop_back();
+        // Without what the step itself put off.
+        LOGOS_TRY_VOID(wait_for(l.left, -1));
+        const auto settled = [&](Rows& rows) -> Expected<void> {
+            LOGOS_TRY(rows, run.sort(std::exchange(rows, Rows(pool, rows.columns()))));
+            return {};
+        };
+        LOGOS_TRY_VOID(each_packed(l.left, [&](const At& t, size_t, size_t, const Word*, const Word*) { return settled(rels[t.of].change); }));
+        const Kept now = waiting_now();
+        drop_waiting();
+        for (auto* of: {&l.kept.open, &l.kept.waits}) {
+            std::set<size_t> nodes;
+            for (const size_t r: *of) {
+                nodes.insert(rels[r].node);
+            }
+            *of = std::move(nodes);
+        }
+        LOGOS_TRY_VOID(take_off(l.log, std::move(l.kept), l.from, l.made_by_consts));
+        std::set<size_t> relations, edges_of;
+        LOGOS_TRY_VOID(each_packed(now.rows, [&](const At& t, size_t n, size_t columns, const Word* cells, const Word* weights) -> Expected<void> {
+            if (t.kind == At::change) {
+                relations.insert(t.of);
+                return unpack(rels[t.of].change, n, columns, cells, weights, 1);
+            }
+            if (t.kind == At::new_edges || t.kind == At::new_kids) {
+                Pat& p = *patterns[t.of];
+                edges_of.insert(t.of);
+                return unpack(t.kind == At::new_edges ? p.new_edges : p.new_kids, n, columns, cells, weights, 1);
+            }
+            return {};                              // an agenda is the step's
+        }));
+        for (const size_t r: relations) {
+            LOGOS_TRY_VOID(settled(rels[r].change));
+            if (!rels[r].change.empty()) {
+                wake(r);
+            }
+        }
+        for (const size_t p: edges_of) {
+            LOGOS_TRY_VOID(settled(patterns[p]->new_edges));
+            LOGOS_TRY_VOID(settled(patterns[p]->new_kids));
+            std::erase(new_edges, p);
+            if (!patterns[p]->new_edges.empty()) {
+                new_edges.push_back(p);
+            }
+        }
+        for (auto& [key, number]: l.went) {
+            went[key] = number;
+        }
+        ok = true;
+        return {};
+    }
+
+    static size_t words_of(const Layer& l) { return l.log.capacity() + l.kept.rows.capacity() + l.left.capacity(); }
 
     // An error in a step: with a log all is undone, and the error is told all the same.
     Expected<void> refused(Expected<void> e)
@@ -770,15 +936,16 @@ struct Circuit::Impl {
         }
         LOGOS_TRY(const auto change, run.sort(std::exchange(r.change, Rows(pool, r.is.kinds.size()))));
         LOGOS_TRY(const auto delta, run.distinct(change, r.counts));
-        LOGOS_TRY_VOID(add_to(At{At::counts, uint32_t(relation)}, change));
-        for (size_t i = 0; i < r.orders.size() && !delta.empty(); i++) {
-            if (i == 0) {
-                LOGOS_TRY_VOID(add_to(At{At::order, uint32_t(relation)}, delta));
-                continue;
-            }
+        std::vector<Rows> ordered;
+        for (size_t i = 1; i < r.orders.size() && !delta.empty(); i++) {
             LOGOS_TRY(auto p, run.select(r.orders[i].permute, delta));
-            LOGOS_TRY(const auto o, run.sort(std::move(p)));
-            LOGOS_TRY_VOID(add_to(At{At::order, uint32_t(relation), uint32_t(i)}, o));
+            LOGOS_TRY(auto o, run.sort(std::move(p)));
+            ordered.push_back(std::move(o));
+        }
+        LOGOS_TRY_VOID(add_to(At{At::counts, uint32_t(relation)}, change));
+        LOGOS_TRY_VOID(add_to(At{At::order, uint32_t(relation)}, delta));
+        for (size_t i = 0; i < ordered.size(); i++) {
+            LOGOS_TRY_VOID(add_to(At{At::order, uint32_t(relation), uint32_t(i + 1)}, ordered[i]));
         }
         return {};
     }
@@ -865,13 +1032,10 @@ struct Circuit::Impl {
                 return i;
             }
         }
-        Order o{all, table(all.size()), {}};
+        Order o{all, table(all.size()), {}, tick};
         LOGOS_TRY_VOID(Runner::describe(o.permute, flow::describe_select(all.size(), {}, {}, {}, all)));
         LOGOS_TRY_VOID(fill(r, o));
         r.orders.push_back(std::move(o));
-        if (logging) {
-            made_orders.emplace_back(relation, r.orders.size() - 1);
-        }
         return r.orders.size() - 1;
     }
 
@@ -1109,7 +1273,7 @@ struct Circuit::Impl {
                            .readings = {}, .keyless = {}, .absences = {}, .asked_by = {}, .found_for = {}, .values_of = {}, .id = id,
                            .queued = {}});
         rels.back().node = ranks.add();
-        rels.back().orders.push_back(Order{range(0, n), table(n), {}});
+        rels.back().orders.push_back(Order{range(0, n), table(n), {}, 0});
         if (id) {
             outside.push_back(rels.size() - 1);
         }
@@ -1283,6 +1447,9 @@ struct Circuit::Impl {
     // The relation with levels that the rules of `head`'s group read for one of it.
     std::optional<size_t> level_in(size_t head, size_t relation) const
     {
+        if (relation >= rels.size()) {
+            return {};                              // a rule to take away that is not there, by what it asks: resolve()
+        }
         const Rel &h = rels[head], &r = rels[relation];
         if (h.recursive && r.recursive && rels[*h.leveled].group == rels[*r.leveled].group) {
             return r.leveled;
@@ -2062,8 +2229,8 @@ struct Circuit::Impl {
                     if (const auto way = way_to.find(to); way != way_to.end() && way->second.key == &it->first) {
                         way_to.erase(way);
                     }
-                    if (limits) {
-                        went[it->first] = to;
+                    if (keeps()) {
+                        went.try_emplace(it->first, to);        // the first is the one that the tables have
                     }
                     edges.erase(it);
                 }
@@ -3278,6 +3445,9 @@ struct Circuit::Impl {
         for (const auto& a: aggs) {
             table(a.table, 0);
         }
+        for (const auto& l: layers) {
+            rows += words_of(l) / 4;
+        }
         if (now < left_ + rows / 8) {
             sweep_at = left_ + rows / 8;
             return;
@@ -3313,6 +3483,21 @@ struct Circuit::Impl {
                 mark(f.view(), 0);
             }
         }
+        const auto mark_words = [&](std::span<const Word> words) {
+            symbols.mark(words);
+            world.records.mark(words, symbols);
+        };
+        for (const auto& l: layers) {
+            for (const auto* log: {&l.log, &l.kept.rows, &l.left}) {
+                (void)each_packed(*log, [&](const At&, size_t n, size_t columns, const Word* cells, const Word*) -> Expected<void> {
+                    mark_words({cells, n * columns});
+                    return {};
+                });
+            }
+        }
+        if (holder) {
+            holder(mark_words);
+        }
         world.records.sweep();
         symbols.sweep();
         left_ = symbols.size() + world.records.size();
@@ -3331,8 +3516,8 @@ struct Circuit::Impl {
         doing = nullptr;
         reading = nullptr;
         run.most = limits.work.value_or(std::numeric_limits<uint64_t>::max());
-        if (limits && !logging) {
-            LOGOS_TRY_VOID(keep());
+        if (keeps() && !logging) {
+            keep();
         }
         if (logging && !kept->begun) {
             for (const size_t r: reported) {
@@ -3398,6 +3583,9 @@ struct Circuit::Impl {
         stats.rows = run.rows;
         run.most = std::numeric_limits<uint64_t>::max();
         if (!supposing) {
+            if (history && logging) {
+                to_history();
+            }
             forget_log();
             went.clear();
             sweep();
@@ -3426,7 +3614,19 @@ Expected<void> Circuit::begin() { return impl_->refused(impl_->begin()); }
 Expected<void> Circuit::run(size_t stage) { return impl_->refused(impl_->run_stage(stage)); }
 Expected<void> Circuit::end() { return impl_->refused(impl_->end()); }
 void Circuit::set_limits(const Limits& limits) noexcept { impl_->limits = limits; }
-Expected<void> Circuit::hold() { return impl_->hold(); }
+void Circuit::hold() { impl_->hold(); }
+void Circuit::set_history(bool on) noexcept
+{
+    impl_->history = on;
+    if (!on) {
+        impl_->layers.clear();
+    }
+}
+Expected<void> Circuit::back() { return impl_->back(); }
+size_t Circuit::history() const noexcept { return impl_->layers.size(); }
+size_t Circuit::newest_bytes() const noexcept { return impl_->layers.empty() ? 0 : Impl::words_of(impl_->layers.back()) * sizeof(Word); }
+void Circuit::forget_oldest() { impl_->layers.pop_front(); }
+void Circuit::set_holder(Holder holder) { impl_->holder = std::move(holder); }
 Expected<void> Circuit::drop() { return impl_->drop(); }
 Expected<void> Circuit::suppose() { return impl_->suppose(); }
 void Circuit::trust(bool on) noexcept { impl_->trusted = on; }

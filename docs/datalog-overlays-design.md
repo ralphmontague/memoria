@@ -1,6 +1,6 @@
 # What if, and once more: suppositions and replays
 
-**Status:** draft, 2026-12-25. Step K7 of [datalog-reasoning-design.md](datalog-reasoning-design.md) (D9, D10, laws L8, L9), on the machine
+**Status:** draft, 2026-12-25; K7a built. Step K7 of [datalog-reasoning-design.md](datalog-reasoning-design.md) (D9, D10, laws L8, L9), on the machine
 of [datalog-events-design.md](datalog-events-design.md) and the log of a step of [datalog-why-design.md](datalog-why-design.md), 7.
 
 ## 1. What is asked
@@ -42,11 +42,31 @@ it was written for.
 What goes back is the state, not the numbers: rules keep theirs (a rule that comes back has its old one), symbols and records that were
 made stay in their tables, and so do declarations and the forms of questions.
 
-What must be seen to: the numbers of a rule's edges that went stay taken while a step of the history may bring them back (`went`, now for
-one step, becomes a step's own), and a sweep of symbols and records counts the words of the logs as used.
+What had to be seen to:
+
+- **What waits is not dropped but added.** The net of the rules is changed when a rule is, the tables with the next step. So the tables of
+  before the step, with what waited then *and* what has been given since, are what the rules there are now come to. A version of a
+  state that a rule has brought since, or a recursion that has changed its form, needs nothing of its own by this.
+- **An order of a relation that was made since** has no log of then: its rows go by the log of the relation's first order.
+- **The numbers of a rule's edges** that went are kept with the step, so a rule that comes back meets its own rows; where it does not, its two
+  numbers count as one rule till the next step.
+- **A sweep of symbols and records** counts the words of the logs as used, and those that the machine has in rows of its own.
+- **A rule taken back leaves nothing that is read.** The first wish of a phase makes a version of the state, and later rules move to it; with
+  the wish taken back they move back, else a question before the next step would find the version empty.
 
 **Its size** is that of the changes, not of the base. `history()` tells the steps there are and the bytes of each, and a bound in bytes
 lets the oldest go first.
+
+**Costs** (`machine_bench RULES 1 10 1000 0 0 0 1`, `build/release`; median instructions):
+
+| | no history | limits | history |
+|---|---|---|---|
+| an event among 10 000 rules | 92 923 | 107 340 | 106 405 |
+| the steps after it | 116 707 | 128 366 | 129 703 |
+| the event with two phases, rules that ask what the phases did | 360 386 | | 385 451 |
+| back over a step, what was given taken back; 10 000 rules | | | 27 641 |
+| the same, 100 000 rules | | | 26 338 |
+| bytes a step | | | 2 164 |
 
 ## 4. What if
 
@@ -102,7 +122,7 @@ answer. It is made of the above and a loop around the machine, as `step` till no
 
 ## 9. Steps
 
-- **K7a.** The history in the circuit and the machine: `set_history`, `back`. O2, O5.
+- **K7a, built.** The history in the circuit and the machine: `set_history`, `back`. O2, O5.
 - **K7b.** `suppose`, `drop`, `keep`, `differs`. O1, O3.
 - **K7c.** `forward`. O4.
 - **K7d.** Scripts and the MCP tools.

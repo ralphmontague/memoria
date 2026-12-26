@@ -121,15 +121,27 @@ public:
     // From the next step on. One that would do more is REFUSED, and with limits all is after any error as it was
     // before the step, what was given still waiting. It costs a copy of the rows that a step adds to the tables, till its end.
     void set_limits(const Limits& limits) noexcept;
-    // With limits: what is given from here on belongs to the next step, which takes it back too if it fails.
-    Expected<void> hold();
+    // With limits or a history: what is given from here on belongs to the next step, which takes it back too if it fails.
+    void hold();
     // Takes that back, if no step did. An error: the circuit is of no use.
     Expected<void> drop();
     // What is given from here on, and steps, are a supposition: drop() takes all of it back, limits or not. Rules are not of it.
     Expected<void> suppose();
+    // From the next step on the steps are kept, to be taken back (docs/datalog-overlays-design.md, 3); what that costs is the rows that
+    // each adds to the tables, as long as it is kept. As with limits, after an error in a step all is as it was before it.
+    void set_history(bool on) noexcept;
+    // To before the last step: facts, and what `changes` says. What was given for it waits again, and so does what was given since:
+    // rules are those that there are, whichever step they came with.
+    Expected<void> back();
+    size_t history() const noexcept;
+    size_t newest_bytes() const noexcept;
+    void forget_oldest();
+    // Who holds symbols and records in rows of his own says so when some are to be freed.
+    using Holder = std::function<void(const std::function<void(std::span<const Word>)>& mark)>;
+    void set_holder(Holder holder);
     // Whoever calls sees to it himself that `why` and `why_not` are not asked while something waits.
     void trust(bool on) noexcept;
-    // With limits: a rule that comes again before the step it was to go with has its old number, and nothing changes.
+    // With limits or a history: a rule that comes again before the step it was to go with has its old number, and nothing changes.
     void revive(bool on) noexcept;
     // Of the last step, if it was refused for a limit.
     const std::optional<Diagnosis>& diagnosis() const noexcept;
