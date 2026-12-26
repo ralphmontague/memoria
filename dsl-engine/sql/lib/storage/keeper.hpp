@@ -70,8 +70,10 @@ public:
     virtual Mark start() const = 0;              // the transaction's
     // To the mark, the store's rows being as they were then; but `rows`, in the order they came back in, are elsewhere.
     virtual void back(Storage& st, const Mark& m, std::span<const Relocated> rows) noexcept = 0;
-    // The table was written anew, the same rows, and they have other RIDs.
-    virtual void rewritten(uint64_t table) noexcept = 0;
+    // DDL made of the table, its rows not told of: it was written anew, and the rows have other RIDs; or other values;
+    // or its columns have other attnums.
+    enum class Rewritten: uint8_t { rids, values, numbers };
+    virtual void rewritten(uint64_t table, Rewritten what) noexcept = 0;
     // The transaction's end, the writer still held.
     virtual void finish(bool committed) noexcept = 0;
 };

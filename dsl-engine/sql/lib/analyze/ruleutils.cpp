@@ -1734,6 +1734,7 @@ std::optional<std::string> ruled(StoreAccess& st, const logos::writ::WritCtr& de
     std::vector<SqlType> pts;
     Binder b(st, pool, pts);
     b.rls_off = true;
+    b.check_populated = false;
     Resolutions rec;
     b.resolutions = &rec;
     if (!b.bind_query(**q)) return std::nullopt;
@@ -1791,6 +1792,8 @@ std::optional<std::string> ruled_function_sqlbody(StoreAccess& st, const Functio
         TextPool pool;
         std::vector<SqlType> pts = types;
         Binder b(st, pool, pts);
+        b.rls_off = true;
+        b.check_populated = false;
         Resolutions rec;
         b.resolutions = &rec;
         if (!b.bind_query(*q)) return std::nullopt;
@@ -1820,6 +1823,7 @@ std::optional<RuledPolicy> ruled_policy(StoreAccess& st, const Policy& pol, cons
     std::vector<SqlType> pts;
     Binder b(st, pool, pts);
     b.rls_off = true;
+    b.check_populated = false;
     Resolutions rec;
     b.resolutions = &rec;
     RuleOptions o;   // pg_get_expr's: indented, its one relation's columns unqualified

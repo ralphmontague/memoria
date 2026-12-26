@@ -33,6 +33,9 @@
 
 #include <logos/writ/document.hpp>
 
+#include <functional>
+#include <limits>
+#include <map>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -51,6 +54,23 @@ namespace ir = memoria::sql::ir::l3;
 
 // What an expression's names resolve in: a table's columns, or a domain's VALUE
 // (attnum 0).
+// Tables' columns have other attnums (ATTACH, DETACH): a tree that has those before is read by it, and `set` writes the
+// ones there are now.
+struct Renumbering {
+    std::map<std::pair<uint64_t, int32_t>, int32_t> to;      // of a table's RID and an attnum that is another now
+    std::vector<std::function<Expected<void>()>> set{};
+    int32_t now(uint64_t rid, int32_t attnum) const
+    {
+        const auto at = to.find({rid, attnum});
+        return at == to.end() ? attnum : at->second;
+    }
+    bool of(uint64_t rid) const
+    {
+        const auto at = to.lower_bound({rid, std::numeric_limits<int32_t>::min()});
+        return at != to.end() && at->first.first == rid;
+    }
+};
+
 struct Scope {
     const Table* table{};
     bool domain{};
@@ -65,6 +85,7 @@ struct Scope {
     std::vector<struct Ref>* refs{};
     // V-a: set when the reader meets a Datalog program (null: nobody asks).
     bool* programs{};
+    Renumbering* renumbering{};
     // M4 B1 (docs/sql-binder-writ-design.md): the reader reads L2, the expression as
     // parsed: names, parameters by number, positions; nothing resolved (B3f1: L2's writer is
     // sql-ir's L2Writer).
@@ -162,6 +183,9 @@ Expected<std::vector<QueryH>> func_body_l2(const logos::writ::WritCtr& doc, cons
 // body's), sorted, each once. Errors: a tree that does not read back.
 enum class DefKind { query, policy, body };
 Expected<std::vector<Ref>> refs_of(const logos::writ::WritCtr& doc, DefKind kind, const Catalog& cat, const Table* table = nullptr);
+
+// The numbers of columns in the tree made those there are now, in `cat` (`doc` is written to); whether any was another.
+Expected<bool> renumber(logos::writ::WritCtr& doc, DefKind kind, const Catalog& cat, Renumbering& r, const Table* table = nullptr);
 
 // Writ's equality and hash of the trees.
 bool equal(const Tree& a, const Tree& b) noexcept;

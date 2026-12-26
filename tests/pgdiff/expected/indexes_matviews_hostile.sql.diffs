@@ -9,7 +9,6 @@
 127    # the same role
 131    # the same role
 150    # EXPLAIN's plan shape is the engine's
-152    # pg_matviews.definition: PostgreSQL's pretty deparse of the query, here its text
 182    # COPY from a server file: msqld refuses server files before it looks at the relation (PostgreSQL's superuser reaches the matview's error)
 186    # COPY TO of a matview: the rows in the store's order (a refreshed matview's heap order in PostgreSQL)
 193    # ALTER ... SET SCHEMA of a relation is not implemented

@@ -2136,6 +2136,350 @@ TEST_CASE("incremental views: a statement stopped anywhere leaves the views as t
     if (std::getenv("MEMORIA_TEST_SEEDS")) WARN("cancelled " << cancelled << ", without memory " << over << ", not stopped in time " << whole);
 }
 
+// ---- R3: DDL that changes what a table's columns have, or their numbers, and tells no row of it.
+TEST_CASE("incremental views: a table's columns made others", "[sql][incremental-views]")
+{
+    for (const StoreKind kind: Kinds) {
+        // The circuit is there when it happens, or the store is opened just before; one view's program is not concerned.
+        for (const bool reopened: {false, true}) {
+            INFO(name_of(kind) << (reopened ? ", opened again" : ""));
+            TempFile file(name_of(kind));
+            std::optional<Database> db;
+            const auto open = [&] {
+                db.reset();
+                auto o = Database::open(file.path, kind);
+                REQUIRE(o);
+                db.emplace(std::move(*o));
+            };
+            open();
+            exec(*db, "CREATE TABLE other(a int); INSERT INTO other VALUES (1); CREATE MATERIALIZED VIEW o WITH (incremental = true) AS SELECT a FROM other;"
+                      "CREATE TABLE t(a int, b int, g int GENERATED ALWAYS AS (a * 2) STORED); INSERT INTO t VALUES (1, 10), (2, 20);"
+                      "CREATE TABLE p(a int NOT NULL, b int, c int) PARTITION BY RANGE (a); CREATE TABLE p1 PARTITION OF p FOR VALUES FROM (0) TO (10);"
+                      "CREATE TABLE p2(c int, x int, b int, a int NOT NULL); ALTER TABLE p2 DROP COLUMN x;"
+                      "INSERT INTO p VALUES (1, 2, 3); INSERT INTO p2(a, b, c) VALUES (11, 12, 13)");
+            std::vector<std::string> views;
+            const auto view = [&](const std::string& query) {
+                views.push_back(std::format("v{}", views.size()));
+                exec(*db, std::format("CREATE VIEW {0}_c AS {1}; CREATE MATERIALIZED VIEW {0} WITH (incremental = true) AS {1}", views.back(), query));
+            };
+            view("SELECT a, b::int AS b, g::int AS g FROM t");
+            view("DATALOG $$ .table t(b or 0, g or 0) .decl r(b: number, g: number) .output r r(b, g) :- t(b, g). $$");
+            view("SELECT a, c FROM p");
+            view("DATALOG $$ .table p(a, b or 0) .decl r(a: number, b: number) .output r r(a, b) :- p(a, b). $$");
+            view("SELECT a, b FROM p2");             // whose numbers will be others, and the same set of them
+            view("SELECT c, a FROM p2");
+            view("DATALOG $$ .table p2(c or 0, a) .decl r(a: number, b: number) .output r r(a, b) :- p2(a, b). $$");
+            const auto then = [&](const std::string& ddl, const std::string& change) {
+                INFO(ddl);
+                if (reopened) open();
+                exec(*db, ddl);
+                for (const auto& v: views) CHECK(differs_as_text(*db, v, v + "_c") == "");
+                exec(*db, change);
+                for (const auto& v: views) CHECK(differs_as_text(*db, v, v + "_c") == "");
+                exec(*db, "BEGIN; " + change);
+                for (const auto& v: views) CHECK(differs_as_text(*db, v, v + "_c") == "");
+                exec(*db, "ROLLBACK");
+                for (const auto& v: views) CHECK(differs_as_text(*db, v, v + "_c") == "");
+            };
+            then("ALTER TABLE t ALTER COLUMN b TYPE int USING b + 1", "UPDATE t SET a = a + 1");
+            CHECK(rows(*db, "SELECT b FROM v0 ORDER BY 1") == "11 21");
+            then("ALTER TABLE t ALTER COLUMN b TYPE bigint USING b * 2", "UPDATE t SET b = b + 1");
+            CHECK(rows(*db, "SELECT b FROM v0 ORDER BY 1") == "23 43");
+            then("ALTER TABLE t ALTER COLUMN g SET EXPRESSION AS (a * 3)", "DELETE FROM t WHERE a = 2");
+            CHECK(rows(*db, "SELECT g FROM v0 ORDER BY 1") == "9");
+            then("ALTER TABLE p ATTACH PARTITION p2 FOR VALUES FROM (10) TO (20)", "INSERT INTO p VALUES (3, 4, 5), (14, 15, 16)");
+            CHECK(rows(*db, "SELECT a FROM v2 ORDER BY 1") == "1 3 11 14");
+            CHECK(rows(*db, "SELECT a FROM v4 ORDER BY 1") == "11 14");
+            then("ALTER TABLE p DETACH PARTITION p2", "UPDATE p2 SET b = a + b");
+            CHECK(rows(*db, "SELECT a FROM v2 ORDER BY 1") == "1 3");
+            CHECK(rows(*db, "SELECT a FROM v4 ORDER BY 1") == "11 14");
+            then("ALTER TABLE p ATTACH PARTITION p2 FOR VALUES FROM (10) TO (20); ALTER TABLE p DETACH PARTITION p1", "UPDATE p2 SET a = 15 WHERE a = 14");
+            CHECK(rows(*db, "SELECT a FROM v2 ORDER BY 1") == "11 15");
+        }
+    }
+}
+
+// ---- R3: DDL of every kind, among changes of rows and in transactions that go back.
+TEST_CASE("incremental views: random queries under DDL of every kind", "[sql][incremental-views][law]")
+{
+    uint64_t from = 1, to = 8;
+    if (const char* seeds = std::getenv("MEMORIA_TEST_SEEDS")) std::sscanf(seeds, "%lu:%lu", &from, &to);
+    size_t compared = 0, with_rows = 0;
+    std::map<std::string, size_t> why;
+    for (const StoreKind kind: Kinds) {
+        for (uint64_t seed = from; seed <= to; seed++) {
+            Random r{std::mt19937_64(seed * 1000 + 17 + uint64_t(kind))};
+            TempFile file(name_of(kind));
+            std::optional<Database> db;
+            const auto open = [&] {
+                db.reset();
+                auto o = Database::open(file.path, kind);
+                REQUIRE(o);
+                db.emplace(std::move(*o));
+            };
+            // What there is, by names that go with a transaction.
+            struct Now {
+                std::map<std::string, Rel> tables;           // by what they were made as: t0, t1, part
+                std::map<std::string, Rel> under;            // ordinary views, that others read
+                std::map<std::string, Rel> views;            // the incremental ones; each has its computed twin, name_c
+                std::set<std::string> partitions, apart;     // of the partitioned table, and out of it
+                int serial{};
+            } now, before;
+            std::string log;
+            std::vector<std::string> done;
+            const auto rows_of = [&](const Rel& t, int n) {
+                std::string text = std::format("INSERT INTO {} (", t.name);
+                for (size_t c = 0; c < t.columns.size(); c++) text += (c ? ", " : "") + t.columns[c].name;
+                text += ") VALUES ";
+                for (int i = 0; i < n; i++) {
+                    text += i ? ", (" : "(";
+                    for (size_t c = 0; c < t.columns.size(); c++) {
+                        const char type = t.columns[c].type;
+                        text += (c ? ", " : "") + (c > 0 && r.upto(5) == 0 ? std::string("NULL") : type == 'i' ? std::to_string(r.upto(6)) : type == 't' ? r.of<std::string>({"'n1'", "'n2'", "''", "'N1'"})
+                                                       : r.of<std::string>({"0.5", "1", "-1.25", "0"}));
+                    }
+                    text += ")";
+                }
+                return text;
+            };
+            const auto table = [&](const std::string& as) {
+                Rel t{std::format("{}_{}", as, now.serial++), {{"a", 'i'}, {"b", "itf"[r.upto(3)]}, {"c", 'i'}, {"d", 't'}}};
+                now.tables[as] = t;
+                const auto type = [](char c) { return c == 'i' ? "int" : c == 't' ? "text" : "float8"; };
+                std::string text = std::format("CREATE TABLE {}(a int NOT NULL, b {}, c int, d text)", t.name, type(t.columns[1].type));
+                if (as == "part") {
+                    text += std::format(" PARTITION BY RANGE (a); CREATE TABLE {0}_x PARTITION OF {0} DEFAULT", t.name);
+                    now.partitions.clear();
+                    now.apart.clear();
+                }
+                return text;
+            };
+            const auto rels = [&] {
+                std::vector<Rel> all;
+                for (const auto* const from_: {&now.tables, &now.under, &now.views}) for (const auto& [as, t]: *from_) all.push_back(t);
+                return all;
+            };
+            const auto any = [&](auto& of) { return std::next(of.begin(), r.upto(int(of.size()))); };
+            const auto run = [&](const std::string& text) {
+                log += text + ";\n";
+                done.push_back(text);
+                keep(std::format("ddl_{}_{}_now", name_of(kind), seed), {}, done);
+                INFO(name_of(kind) << ", " << seed << "\n" << log);
+                if (text == "opened again") {
+                    open();
+                    return true;
+                }
+                const auto ok = db->exec(text);
+                if (ok) return true;
+                const std::string state(sqlstate(ok.error()));
+                INFO(to_string(ok.error()));
+                log += "-- " + state + " " + sql_message(ok.error()) + "\n";
+                why[state]++;
+                // Something depends on it; a column's type or NOT NULL that a view counts on; equal keys, or rows for no partition; a primary key that there is; ATTACH of a table with other columns; a text that is no number, cast by a view.
+                REQUIRE(std::set<std::string>{"2BP01", "0A000", "23505", "23502", "23514", "42P16", "42804", "22P02"}.contains(state));
+                return false;
+            };
+            open();
+            for (const char* as: {"t0", "t1", "part"}) {
+                run(table(as));
+                run(rows_of(now.tables[as], 4));
+            }
+            bool block = false;
+            for (int n = 0; n < 70; n++) {
+                std::string text;
+                Now then = now;
+                std::swap(then, now);            // `then` is what there is, `now` what the statement makes of it
+                now = then;
+                auto& t = any(now.tables)->second;
+                const auto column = [&] { return size_t(1 + r.upto(int(t.columns.size()) - 1)); };
+                switch (n < 4 ? 0 : r.upto(30)) {
+                    case 0: case 1: {
+                        if (now.views.size() > 5) break;
+                        const std::string name = std::format("v{}", now.serial++);
+                        std::optional<Queries::Made> q;
+                        const auto all = rels();
+                        if (r.upto(4) == 0) q = program_over(r, r.of(all));
+                        if (!q) q = Queries(r, all).query(1);
+                        text = std::format("CREATE VIEW {0}_c AS {1}; CREATE MATERIALIZED VIEW {0} WITH (incremental = true) AS {1}", name, q->text);
+                        now.views[name] = {name, q->columns};
+                        break;
+                    }
+                    case 2: {
+                        if (now.under.size() > 2) break;
+                        const std::string name = std::format("u{}", now.serial++);
+                        const std::string from_ = !now.partitions.empty() && r.upto(2) ? *any(now.partitions) : t.name;      // or a partition itself
+                        text = std::format("CREATE VIEW {} AS SELECT a, count(*)::int AS n FROM {} GROUP BY a", name, from_);
+                        now.under[name] = {name, {{"a", 'i'}, {"n", 'i'}}};
+                        break;
+                    }
+                    case 3: case 4:
+                        if (now.under.empty()) break;
+                        text = std::format("CREATE OR REPLACE VIEW {} AS SELECT {}::int AS a, {}::int AS n FROM {} WHERE a < {}", any(now.under)->first, r.of<std::string>({"a", "a + 1", "1"}),
+                                           r.of<std::string>({"a", "2", "NULL"}), t.name, r.upto(8));
+                        break;
+                    case 5: {
+                        if (now.views.empty()) break;
+                        const std::string name = any(now.views)->first;
+                        text = std::format("DROP MATERIALIZED VIEW {0}; DROP VIEW {0}_c", name);
+                        now.views.erase(name);
+                        break;
+                    }
+                    case 6: {
+                        if (now.views.empty()) break;
+                        const auto at = any(now.views);
+                        Rel v = at->second;
+                        now.views.erase(at);
+                        const std::string name = std::format("w{}", now.serial++);
+                        text = std::format("ALTER MATERIALIZED VIEW {0} RENAME TO {1}; ALTER VIEW {0}_c RENAME TO {1}_c", v.name, name);
+                        v.name = name;
+                        now.views[name] = v;
+                        break;
+                    }
+                    case 7: {
+                        const std::string name = std::format("r{}", now.serial++);
+                        text = std::format("ALTER TABLE {} RENAME TO {}", t.name, name);
+                        t.name = name;
+                        break;
+                    }
+                    case 8: {
+                        const size_t c = column();
+                        const std::string name = std::format("{}{}", t.columns[c].name[0], now.serial++);
+                        text = std::format("ALTER TABLE {} RENAME COLUMN {} TO {}", t.name, t.columns[c].name, name);
+                        t.columns[c].name = name;
+                        break;
+                    }
+                    case 9: {
+                        const std::string name = std::format("z{}", now.serial++);
+                        const char type = "it"[r.upto(2)];
+                        text = std::format("ALTER TABLE {} ADD COLUMN {} {} {}", t.name, name, type == 'i' ? "int" : "text", r.upto(2) ? "" : type == 'i' ? "DEFAULT 7" : "NOT NULL DEFAULT 'new'");
+                        t.columns.push_back({name, type});
+                        break;
+                    }
+                    case 10: case 11: {
+                        if (t.columns.size() < 3) break;
+                        const size_t c = column();
+                        text = std::format("ALTER TABLE {} DROP COLUMN {}", t.name, t.columns[c].name);
+                        t.columns.erase(t.columns.begin() + ptrdiff_t(c));
+                        break;
+                    }
+                    case 12: {
+                        // Taken where no view reads it, or one that casts it.
+                        auto& c = t.columns[column()];
+                        text = std::format("ALTER TABLE {} ALTER COLUMN {} TYPE text", t.name, c.name);
+                        c.type = 't';
+                        break;
+                    }
+                    case 24: {
+                        const auto& c = t.columns[column()];
+                        text = std::format("ALTER TABLE {} ALTER COLUMN {} TYPE {} USING {}", t.name, c.name, c.type == 'i' ? "int" : c.type == 't' ? "text" : "float8",
+                                           c.type == 't' ? std::format("{} || 'n'", c.name) : std::format("{} + 1", c.name));
+                        break;
+                    }
+                    case 13: text = std::format("ALTER TABLE {} ALTER COLUMN a {} NOT NULL", t.name, r.upto(2) ? "SET" : "DROP"); break;
+                    case 14: text = std::format("DELETE FROM {0} WHERE a IN (SELECT a FROM {0} GROUP BY a HAVING count(*) > 1); ALTER TABLE {0} ADD CONSTRAINT {1} PRIMARY KEY (a)", t.name, std::format("pk{}", now.serial++)); break;
+                    case 15: {
+                        const std::string key = rows(*db, std::format("SELECT conname FROM pg_constraint WHERE contype = 'p' AND conrelid = '{}'::regclass", then.tables.begin()->second.name));
+                        if (!key.empty() && !key.contains(' ')) text = std::format("ALTER TABLE {} DROP CONSTRAINT {}", then.tables.begin()->second.name, key);
+                        break;
+                    }
+                    case 16: {
+                        // Out of the partitions, or in.
+                        const std::string whole = now.tables.at("part").name;
+                        if (!now.apart.empty() && r.upto(3)) {
+                            // Its columns are the partitioned table's while nobody changed that one's.
+                            const std::string name = *any(now.apart);
+                            const int at = 1000 + now.serial++ * 10;
+                            text = std::format("UPDATE {0} SET a = {2}; ALTER TABLE {1} ATTACH PARTITION {0} FOR VALUES FROM ({2}) TO ({3})", name, whole, at, at + 10);
+                            now.apart.erase(name);
+                            now.partitions.insert(name);
+                        }
+                        else if (now.partitions.size() < 3) {
+                            const std::string name = std::format("part_{}", now.serial++);
+                            const int at = 100 + now.serial * 10;
+                            text = std::format("CREATE TABLE {0} PARTITION OF {1} FOR VALUES FROM ({2}) TO ({3}); INSERT INTO {1}(a) VALUES ({2}), ({3} - 1), ({3})", name, whole, at, at + 10);
+                            now.partitions.insert(name);
+                        }
+                        else {
+                            const std::string name = *any(now.partitions);
+                            now.partitions.erase(name);
+                            if (r.upto(3)) {
+                                text = std::format("ALTER TABLE {} DETACH PARTITION {}", whole, name);
+                                now.apart.insert(name);
+                            }
+                            else text = std::format("DROP TABLE {}", name);
+                        }
+                        break;
+                    }
+                    case 17: {
+                        // Another table of the name, with all that read the old one gone; or refused.
+                        const std::string as = any(now.tables)->first;
+                        const std::string old = now.tables.at(as).name;
+                        text = std::format("DROP TABLE {}; {}", old, table(as));
+                        break;
+                    }
+                    case 18: text = now.views.empty() ? "" : std::format("REFRESH MATERIALIZED VIEW {}", any(now.views)->first); break;
+                    case 19: text = std::format("CREATE INDEX ON {} ({})", t.name, t.columns[column()].name); break;
+                    case 20: if (!now.views.empty()) { const Rel& v = any(now.views)->second; text = std::format("CREATE INDEX ON {} ({})", v.name, v.columns[0].name); } break;
+                    case 21: if (!block) text = "BEGIN"; break;
+                    case 22: if (block) text = r.upto(2) ? "COMMIT" : "ROLLBACK"; break;
+                    case 23: if (!block) text = "opened again"; break;
+                    case 25: text = "TRUNCATE " + t.name; break;
+                    default: break;
+                }
+                if (text.empty()) {
+                    now = then;
+                    text = rows_of(any(now.tables)->second, 1 + r.upto(4));
+                }
+                if (text == "BEGIN") before = now;
+                const bool ok = run(text);
+                if (text == "BEGIN") block = true;
+                else if (text == "COMMIT") block = false;
+                else if (text == "ROLLBACK") block = false, now = before;
+                else if (!ok) {
+                    // A script stops in its middle, so what it did before goes back with a transaction, or is asked for.
+                    if (block) {
+                        run("ROLLBACK");
+                        block = false;
+                        now = before;
+                    }
+                    else now = then;
+                }
+                INFO(name_of(kind) << ", " << seed << "\n" << log);
+                for (auto it = now.views.begin(); it != now.views.end();) {
+                    const auto there = [&](const std::string& name) { return rows(*db, std::format("SELECT count(*) FROM pg_class WHERE relname = '{}'", name)) == "1"; };
+                    if (!there(it->first) || !there(it->first + "_c")) {
+                        it = now.views.erase(it);
+                        continue;
+                    }
+                    const std::string wrong = differs_as_text(*db, it->first, it->first + "_c");
+                    // The query computed casts a text that the circuit has no row to cast for: nothing to compare with.
+                    if (wrong.contains(": 22P02:")) {
+                        if (block) {                     // which that error ended
+                            run("ROLLBACK");
+                            block = false;
+                            now = before;
+                            break;
+                        }
+                        ++it;
+                        continue;
+                    }
+                    if (!wrong.empty()) keep(std::format("ddl_{}_{}", name_of(kind), seed), {}, done);
+                    REQUIRE(wrong == "");
+                    compared++;
+                    with_rows += rows(*db, std::format("SELECT count(*) FROM {}", it->first)) != "0";
+                    ++it;
+                }
+            }
+            if (const char* dir = std::getenv("MEMORIA_TEST_KEEP")) std::filesystem::remove(std::filesystem::path(dir) / std::format("ddl_{}_{}_now.sql", name_of(kind), seed));
+        }
+    }
+    std::string states;
+    for (const auto& [state, n]: why) states += std::format("{} {}, ", state, n);
+    INFO("refused " << states);
+    CHECK(with_rows > compared / 3);
+    if (std::getenv("MEMORIA_TEST_SEEDS")) WARN("compared " << compared << ", with rows " << with_rows << ", refused " << states);
+}
+
 // A script that MEMORIA_TEST_KEEP left, or a part of it: MEMORIA_TEST_SCRIPT=file, a line a statement, MEMORIA_TEST_STORE=memory|oltp|swmr. It tells every
 // error, and the first statement after which a view v is not as v_c.
 TEST_CASE("incremental views: a script that was kept", "[.script]")
@@ -2149,6 +2493,7 @@ TEST_CASE("incremental views: a script that was kept", "[.script]")
     const auto open = [&] {
         db.reset();
         auto o = Database::open(file.path, kind);
+        INFO((o ? std::string() : to_string(o.error())));
         REQUIRE(o);
         db.emplace(std::move(*o));
     };

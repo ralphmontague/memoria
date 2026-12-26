@@ -62,3 +62,28 @@ lost symbols did).
 what may change without a change of a table (time, settings, functions of the user) is refused in an incremental view, with the place.
 
 **As it was decided**: an AFTER trigger reads the views as before its statement (sql-datalog-views-design.md, 13).
+
+## R3. DDL under views
+
+`sql_incremental_views_test.cpp` has a law more: **DDL of every kind**, among changes of rows, in blocks that go back, with the store opened again. Tables' columns renamed, added, dropped, of another type, with `USING`; tables renamed, truncated, made again;
+keys and indexes; partitions made, attached, detached, dropped; views replaced, renamed, dropped, refreshed. Every incremental view is compared with its query after every statement, in the three stores. Beside it, by hand: privileges, row security, schemas, `WITH NO DATA`, pg_dump.
+
+**Broken and fixed: the incremental views**
+
+- **`ALTER COLUMN .. TYPE` crashed the server** when a view cast the column and another view did not read the table: rows of the new type were read as words of the old one.
+- **`ALTER COLUMN .. TYPE .. USING` to the same type, and `SET EXPRESSION` of a computed column, left the views as they were**, and wrong from then on. Such a table is said to the keeper as rewritten now, and what reads it is computed from the tables again.
+- **`DETACH PARTITION` of a partition whose columns get other numbers** (it had other columns' order, or its table had lost a column): its rows stayed in the views, and memory was written past an array's end. A partition's columns are found by name.
+
+**Broken and fixed: SQL below them**
+
+- **A database did not open again** after ATTACH or DETACH of a table that a view, a policy, an SQL-standard function body or a trigger's `WHEN` read, if the table's columns got other numbers: "an L3 tree names attnum 4, a column p2 does not have". With the numbers in range they would have named other columns.
+  From the same cause **a privilege on a column (`GRANT SELECT (b)`) and a column's comment went to another column at once**, and a `serial` lost its sequence. `Storage::renumber_columns` renumbers all of these, of the table and of its partitions, as `remap_fkeys` did foreign keys; those of partitions are too.
+- **pg_dump's output did not restore** when a materialized view's name sorted before that of one it reads: `pg_depend` had no row of a relation's schema, from which pg_dump goes to find the order of REFRESH.
+- **`pg_get_viewdef` of a query over a materialized view not populated yet was cut**: "x, public.byb.n AS n FROM ..". The columns of a view over such a one were not in the catalog either, and `ALTER TABLE .. DROP COLUMN` took it for a view that the change breaks. `pg_matviews.definition` of one without data is PostgreSQL's text now, to the letter
+  (a known difference less in `tests/pgdiff`).
+
+**Held**: 420 random histories in each store. A view under an incremental one replaced, in a block and back; NOT NULL that a program counts on; row security refused on a table that is read; a privilege is of the view and not of its tables; DROP CASCADE and back; a unique index on a view; `REFRESH .. WITH NO DATA`; dump, restore, and dump again.
+
+**As it is**: a column's type can be changed under a view whose own columns keep their types by it, `c::int` for one. PostgreSQL refuses any. A text that is no number is then an error of the INSERT that brings it.
+
+**Costs**: none at run time; ATTACH and DETACH that change numbers read every stored tree once, as a rename does.

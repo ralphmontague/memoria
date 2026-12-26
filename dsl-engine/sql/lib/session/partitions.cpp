@@ -2134,6 +2134,7 @@ std::optional<ViewShape> view_shape(Storage& st, const View& v)
     std::vector<SqlType> pts;
     Binder b(st, pool, pts);
     b.rls_off = true;   // H-R11: a reader's shape is its query's, not its tables' policies'
+    b.check_populated = false;
     auto p = compile(b.bind_query(*v.query));
     if (!p) return std::nullopt;
     ViewShape r{(*p)->names, {}};
@@ -2149,6 +2150,7 @@ std::optional<ViewShape> view_shape(Storage& st, const Table& mv)
     std::vector<SqlType> pts;
     Binder b(st, pool, pts);
     b.rls_off = true;   // H-R11: a reader's shape is its query's, not its tables' policies'
+    b.check_populated = false;
     auto p = compile(b.bind_query(*mv.mv_query));
     if (!p) return std::nullopt;
     ViewShape r;

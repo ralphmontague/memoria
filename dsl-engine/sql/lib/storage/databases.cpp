@@ -915,10 +915,143 @@ void set_parent_ref(ObjDoc& o, uint64_t before, uint64_t parent)
 
 Expected<void> Storage::reparent(std::string_view key, std::shared_ptr<Table> nt)
 {
-    const auto before = catalog().table(key);
+    // The table, and its partitions, which are made of it.
+    std::vector<std::pair<std::string, std::shared_ptr<const Table>>> before;
+    if (const auto t = catalog().table(key)) before.emplace_back(key, t);
+    for (size_t i = 0; i < before.size(); i++) {
+        const auto of = before[i].second;
+        if (!of->part_spec) continue;
+        for (const auto& [k, t]: impl_->cat().tables) {
+            if (t->part_parent == of->oid) before.emplace_back(k, t);
+        }
+    }
     LOGOS_TRY_VOID(reparent_table(key, std::move(nt)));
-    if (!before) return {};
-    return remap_fkeys(key, *before);
+    for (const auto& [k, t]: before) {
+        LOGOS_TRY_VOID(remap_fkeys(k, *t));
+    }
+    return renumber_columns(before);
+}
+
+Expected<lw::WritCtr> when_def_of(const Catalog& c, std::string_view key, const Trigger& tr);
+
+Expected<void> Storage::renumber_columns(std::span<const std::pair<std::string, std::shared_ptr<const Table>>> before)
+{
+    auto& m = *impl_;
+    l3::Renumbering r{};
+    for (const auto& [key, old]: before) {
+        const auto now = catalog().table(key);
+        for (size_t i = 0; now && i < old->cols.size(); i++) {
+            const int c = now->find(old->cols[i].name);
+            if (c >= 0 && attnum_of(*now, size_t(c)) != attnum_of(*old, i)) r.to[{now->oid, attnum_of(*old, i)}] = attnum_of(*now, size_t(c));
+        }
+    }
+    if (r.to.empty()) return {};
+    const auto change = [&](uint64_t oid, const std::function<Expected<void>(ObjDoc&)>& by) -> Expected<void> {
+        LOGOS_TRY_VOID(m.write_on(temp_id(oid)));
+        LOGOS_TRY(auto o, m.object(oid));
+        LOGOS_TRY_VOID(by(o));
+        LOGOS_TRY(auto bytes, Impl::encode(o));
+        return m.obj_update(oid, bytes);
+    };
+    // The tree with the numbers there are now; null: it has none of them.
+    using Def = std::shared_ptr<const lw::WritCtr>;
+    const auto renumbered = [&](const Def& def, l3::DefKind kind, const Table* t) -> Expected<Def> {
+        LOGOS_TRY(auto d, storage_impl::copy_def(*def));
+        LOGOS_TRY(const bool any, l3::renumber(d, kind, m.cat(), r, t));
+        return any ? std::make_shared<const lw::WritCtr>(std::move(d)) : nullptr;
+    };
+    auto& c = m.wcat();
+    for (auto& [k, v]: c.views) {
+        LOGOS_TRY(auto def, renumbered(v.def, l3::DefKind::query, nullptr));
+        if (!def) continue;
+        LOGOS_TRY_VOID(change(v.oid, [&](ObjDoc& o) -> Expected<void> {
+            LOGOS_TRY(o.def, storage_impl::copy_def(*def));
+            return {};
+        }));
+        v.def = std::move(def);
+    }
+    for (auto& [k, tp]: c.tables) {
+        std::shared_ptr<Table> nt;
+        const auto writable = [&]() -> Table& {
+            if (!nt) nt = std::make_shared<Table>(*tp);
+            return *nt;
+        };
+        if (tp->matview()) {
+            LOGOS_TRY(auto def, renumbered(tp->mv_def, l3::DefKind::query, nullptr));
+            if (def) {
+                LOGOS_TRY_VOID(change(tp->oid, [&](ObjDoc& o) -> Expected<void> {
+                    LOGOS_TRY(o.mvdef, storage_impl::copy_def(*def));
+                    return {};
+                }));
+                writable().mv_def = std::move(def);
+            }
+        }
+        for (size_t i = 0; i < tp->policies.size(); i++) {
+            LOGOS_TRY(auto def, renumbered(tp->policies[i].def, l3::DefKind::policy, tp.get()));
+            if (!def) continue;
+            LOGOS_TRY_VOID(change(tp->policies[i].oid, [&](ObjDoc& o) -> Expected<void> {
+                LOGOS_TRY(o.def, storage_impl::copy_def(*def));
+                return {};
+            }));
+            writable().policies[i].def = std::move(def);
+        }
+        if (r.of(tp->oid)) {
+            for (size_t i = 0; i < tp->triggers.size(); i++) {
+                Trigger tr = tp->triggers[i];
+                for (auto& a: tr.update_cols) a = int16_t(r.now(tp->oid, a));
+                if (tr.update_cols == tp->triggers[i].update_cols && tr.when.empty()) continue;
+                LOGOS_TRY_VOID(change(tr.oid, [&](ObjDoc& o) -> Expected<void> {
+                    o.trig = Impl::trigger_ints(tr);
+                    LOGOS_TRY(o.def, when_def_of(m.cat(), k, tr));   // WHEN's text has names
+                    return {};
+                }));
+                writable().triggers[i] = std::move(tr);
+            }
+        }
+        if (nt) tp = std::move(nt);
+    }
+    for (auto& [oid, fp]: c.functions) {
+        if (!fp->def) continue;
+        LOGOS_TRY(auto def, renumbered(fp->def, l3::DefKind::body, nullptr));
+        if (!def) continue;
+        LOGOS_TRY_VOID(change(oid, [&](ObjDoc& o) -> Expected<void> {
+            LOGOS_TRY(o.def, storage_impl::copy_def(*def));
+            return {};
+        }));
+        auto nf = std::make_shared<Function>(*fp);
+        nf->def = std::move(def);
+        fp = std::move(nf);
+    }
+    std::vector<std::pair<std::string, std::shared_ptr<const Sequence>>> sequences;
+    for (const auto& [k, q]: c.sequences) {
+        if (r.of(q->owner) || std::ranges::any_of(q->defaults, [&](const auto& d) { return r.of(d.first); })) sequences.emplace_back(k, q);
+    }
+    for (const auto& [k, q]: sequences) {
+        auto defaults = q->defaults;
+        for (auto& d: defaults) d.second = int16_t(r.now(d.first, d.second));
+        LOGOS_TRY_VOID(relink_sequence(k, q->owner, int16_t(r.now(q->owner, q->owner_col)), std::move(defaults), q->identity));
+    }
+    for (const auto& [key, old]: before) {
+        const uint64_t oid = old->oid;
+        if (!r.of(oid)) continue;
+        // The comments ('c', the number as a text) and the privileges of columns are the table's object's.
+        LOGOS_TRY_VOID(change(oid, [&](ObjDoc& o) -> Expected<void> {
+            ObjectComments comments;
+            for (const auto& [at, text]: comments_of_text(o.comments)) {
+                const auto& [kind, name] = at;
+                comments.emplace(std::pair(kind, kind == 'c' ? std::to_string(r.now(oid, std::atoi(name.c_str()))) : name), text);
+            }
+            o.comments = text_of_comments(comments);
+            if (comments.empty()) c.comments.erase(oid);
+            else c.comments[oid] = std::make_shared<const ObjectComments>(std::move(comments));
+            for (size_t i = 0; i + 4 <= o.colacl.size(); i += 4) o.colacl[i] = uint64_t(r.now(oid, int32_t(o.colacl[i])));
+            if (auto acl = Impl::acl_of_doc(o)) c.acls[oid] = std::move(acl);
+            return {};
+        }));
+        if (m.sh->keeper) m.sh->keeper->rewritten(oid, ViewKeeper::Rewritten::numbers);
+    }
+    catalog_->version++;
+    return {};
 }
 
 Expected<void> Storage::remap_fkeys(std::string_view key, const Table& old)
@@ -1107,7 +1240,7 @@ Expected<void> Storage::set_index_options(std::string_view key, std::vector<std:
 
 Expected<void> Storage::rebuild(std::string_view key, std::shared_ptr<Table> nt, size_t n,
                                 const std::function<void (size_t, Row&)>& row_at,
-                                std::span<const int64_t> rids)
+                                std::span<const int64_t> rids, bool values)
 {
     auto& m = *impl_;
     const bool tmp = temp_id(nt->oid);
@@ -1201,7 +1334,7 @@ Expected<void> Storage::rebuild(std::string_view key, std::shared_ptr<Table> nt,
                     same &= at[i] == int(i);
                 }
                 if (same) {
-                    LOGOS_TRY_VOID(rebuild(xk, std::move(nx), idx.size(), [&](size_t j, Row& row) { row_at(idx[j], row); }, locals));
+                    LOGOS_TRY_VOID(rebuild(xk, std::move(nx), idx.size(), [&](size_t j, Row& row) { row_at(idx[j], row); }, locals, values));
                 }
                 else {
                     const ColMap m{std::move(at)};
@@ -1210,7 +1343,7 @@ Expected<void> Storage::rebuild(std::string_view key, std::shared_ptr<Table> nt,
                         rr.resize(root_now->cols.size());
                         row_at(idx[j], rr);
                         m.apply(rr, row);
-                    }, locals));
+                    }, locals, values));
                 }
             }
         }
@@ -1319,7 +1452,7 @@ Expected<void> Storage::rebuild(std::string_view key, std::shared_ptr<Table> nt,
     } rebuilding{m.rebuilding};
     if (nt->cluster >= 0 || old->cluster >= 0 || rids.size() != n) {
         LOGOS_TRY_VOID(append_rows(*nt, n, row_at));
-        if (m.sh->keeper && !tmp) m.sh->keeper->rewritten(nt->oid);
+        if (m.sh->keeper && !tmp) m.sh->keeper->rewritten(nt->oid, ViewKeeper::Rewritten::rids);
     }
     else {
         LOGOS_TRY(auto* h, m.heap(nt->ctr));
@@ -1339,6 +1472,7 @@ Expected<void> Storage::rebuild(std::string_view key, std::shared_ptr<Table> nt,
         }
         nt->size_hint = std::max(new_next, old_next);
     }
+    if (values && m.sh->keeper && !tmp) m.sh->keeper->rewritten(nt->oid, ViewKeeper::Rewritten::values);
     const std::string schema = catalog().schema_name(nt->schema);
     for (auto& ix: kept) {
         ix.sql = index_sql(ix, *nt, schema);

@@ -274,7 +274,7 @@ public:
             return {};
         }
         // Another catalog: the columns may stand in other places.
-        LOGOS_TRY_VOID(!circuit_ ? fill(st) : !reconciled_ ? reconcile(st) : Expected<void>{});
+        LOGOS_TRY_VOID(!circuit_ ? fill(st, !anew()) : !reconciled_ ? reconcile(st) : Expected<void>{});
         if (t.oid != touching_) {
             touched_.insert(touching_ = t.oid);
         }
@@ -318,13 +318,13 @@ public:
             if (shape_.wanted.empty()) {
                 return {};
             }
-            if (how == Fill::as_needed) {
+            if (how == Fill::as_needed && !anew()) {
                 LOGOS_TRY(const bool other, other_rows(st));
                 if (!other) {
                     return {};
                 }
             }
-            return fill(st, how != Fill::anew);
+            return fill(st, how != Fill::anew && !anew());
         }
         if (shape_.wanted.empty()) {
             chill();
@@ -421,9 +421,15 @@ public:
     Mark start() const override { return {done_, 0, 0, 0}; }
     Mark mark() const override { return {epoch_, circuit_ ? circuit_->history() : 0, moved_.size(), relocated_.size()}; }
 
-    void rewritten(uint64_t table) noexcept override
+    void rewritten(uint64_t table, Rewritten what) noexcept override
     {
-        if (std::ranges::any_of(bases_, [&](const auto& b) { return b.second.sql && std::ranges::contains(b.second.leaves, table, &Base::Leaf::table); })) {
+        if (what != Rewritten::rids) {
+            rewritten_.emplace(table, what);
+        }
+        const auto concerns = [&](const Base& b) {
+            return what == Rewritten::numbers ? b.table == table : (b.sql || what == Rewritten::values) && std::ranges::contains(b.leaves, table, &Base::Leaf::table);
+        };
+        if (std::ranges::any_of(bases_, [&](const auto& b) { return concerns(b.second); }) || (what == Rewritten::values && programs_.contains(table))) {
             chill();
         }
     }
@@ -457,6 +463,7 @@ public:
         }
         saved_.done(committed);
         kept_ = false;
+        rewritten_.clear();
         touched_.clear();
         touching_ = 0;
         if (committed && circuit_ && !pending_) {
@@ -538,6 +545,7 @@ private:
     std::optional<uint64_t> saved_epoch_;        // what the store has and the history's steps make what there is, if epoch_ is this
     bool kept_{};                                // written by this transaction
     std::set<uint64_t> touched_;                 // tables with rows that it wrote to
+    std::set<std::pair<uint64_t, Rewritten>> rewritten_;   // tables that DDL made others in what the catalog's look does not show
     uint64_t touching_{};
     bool restoring_{};                           // the bases get their rows from the store
     Storage::ViewCircuit fills_;                 // of it the counts
@@ -995,13 +1003,26 @@ private:
         return r;
     }
 
-    static Base::Leaf leaf_of(const Table& t, std::span<const int32_t> attnums)
+    // Where the columns of `table` are in `t`, a partition of it, or one no more: by their names, for a detached one has attnums of its own.
+    static Expected<Base::Leaf> leaf_of(const Table& table, const Table& t, std::span<const int32_t> attnums)
     {
         Base::Leaf l{t.oid, {}};
         for (const int32_t a: attnums) {
-            l.at.push_back(column_at(t, int16_t(a)));
+            const int c = column_at(table, int16_t(a));
+            l.at.push_back(c < 0 ? -1 : t.find(table.cols[size_t(c)].name));
+            if (l.at.back() < 0) {
+                return sql_error("XX000", std::format("a column that an incremental view reads of \"{}\" is not in \"{}\"", table.name, t.name));
+            }
         }
         return l;
+    }
+
+    // Whether tables that the views read were made others in this transaction, so that nothing kept of them is right.
+    bool anew() const noexcept
+    {
+        return std::ranges::any_of(rewritten_, [&](const auto& r) {
+            return r.second == Rewritten::values ? watched_.contains(r.first) : shape_.leaves.contains(r.first);
+        });
     }
 
     void index_uses()
@@ -1122,7 +1143,8 @@ private:
             const auto now = leaves_of(st, b.table);
             std::vector<Base::Leaf> leaves;
             for (const auto& l: now) {
-                leaves.push_back(leaf_of(*l, b.attnums));
+                LOGOS_TRY(auto leaf, leaf_of(*t, *l, b.attnums));
+                leaves.push_back(std::move(leaf));
                 if (std::ranges::find(b.leaves, l->oid, &Base::Leaf::table) == b.leaves.end()) {
                     another();
                     LOGOS_TRY_VOID(give_all(st, b, leaves.back(), 1));
@@ -1131,8 +1153,9 @@ private:
             for (const auto& l: b.leaves) {
                 if (std::ranges::find(leaves, l.table, &Base::Leaf::table) == leaves.end()) {
                     another();
-                    if (st.catalog().table_of_rid(l.table)) {      // a dropped one's rows went before it
-                        LOGOS_TRY_VOID(give_all(st, b, leaf_of(*st.catalog().table_of_rid(l.table), b.attnums), -1));
+                    if (const auto gone = st.catalog().table_of_rid(l.table)) {      // a dropped one's rows went before it
+                        LOGOS_TRY(const auto leaf, leaf_of(*t, *gone, b.attnums));
+                        LOGOS_TRY_VOID(give_all(st, b, leaf, -1));
                     }
                 }
             }
@@ -1344,9 +1367,11 @@ private:
         Base& is = at->second;
         if (is_new) {
             LOGOS_TRY(is.relation, relation(name, kinds_of(is)));
+            const auto table = st.catalog().table_of_rid(is.table);
             const auto leaves = leaves_of(st, is.table);
             for (const auto& l: leaves) {
-                is.leaves.push_back(leaf_of(*l, is.attnums));
+                LOGOS_TRY(auto leaf, leaf_of(*table, *l, is.attnums));
+                is.leaves.push_back(std::move(leaf));
                 if (!restoring_) {
                     LOGOS_TRY_VOID(give_all(st, is, is.leaves.back(), 1));
                 }
@@ -1816,6 +1841,7 @@ private:
         if (st.catalog_changed()) {
             epoch_++;                            // what it was filled for may be rolled back
         }
+        rewritten_.clear();
         fills_.from_tables++;
         return {};
     }

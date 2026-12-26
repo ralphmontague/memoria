@@ -537,14 +537,18 @@ public:
     // renumbered by column name from `old`'s attnums (ATTACH and DETACH
     // number a table's columns again).
     Expected<void> remap_fkeys(std::string_view key, const Table& old);
+    // The same of all else that has the columns of these (by their keys, as they were) by number: the trees of views,
+    // function bodies and policies, triggers' UPDATE OF and WHEN, sequences' owners and defaults, comments, privileges.
+    Expected<void> renumber_columns(std::span<const std::pair<std::string, std::shared_ptr<const Table>>> before);
     Expected<void> reparent_table(std::string_view key, std::shared_ptr<Table> nt);
     // The table made again of the new definition and rows: its containers new,
     // its indexes kept whose columns it still has, the others dropped. The
     // rows keep their RIDs `rids` (increasing), and the table its next RID
-    // (T2: stable, never given twice).
+    // (T2: stable, never given twice). `values`: columns that were there have
+    // other values, or another type.
     Expected<void> rebuild(std::string_view key, std::shared_ptr<Table> nt, size_t n,
                            const std::function<void (size_t, Row&)>& row_at,
-                           std::span<const int64_t> rids);
+                           std::span<const int64_t> rids, bool values = false);
     // The row of `rid` replaced by `row`: its RID after (a clustered table's
     // row whose key changes moves: removed, then inserted).
     Expected<int64_t> update(Table& t, int64_t rid, const Row& row, const Row& old);

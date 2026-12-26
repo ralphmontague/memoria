@@ -506,6 +506,7 @@ std::optional<ViewCols> view_cols(StoreAccess& st, const View& v)
     std::vector<SqlType> pts;
     Binder b(st, pool, pts);
     b.rls_off = true;   // G16: its columns, not its rows
+    b.check_populated = false;
     auto p = b.bind_query(*v.query);
     if (!p) return std::nullopt;
     ViewCols r{(*p)->get_names(), (*p)->get_types()};
@@ -529,30 +530,10 @@ std::string view_definition(const View& v)
     return with_semicolon(definition_text(v.sql));
 }
 
-// G11: a materialized view's: its query, without WITH [NO] DATA.
+// G11: a materialized view's: its query, which is all its SQL is (M3 Q8).
 std::string matview_definition(const Table& t)
 {
-    std::string d = definition_text(t.mv_sql);
-    auto lower_at = [&](size_t i) { return char(std::tolower(uint8_t(d[i]))); };
-    auto word_before = [&](size_t e, std::string_view w) -> size_t {   // where `w` begins, ending at e; npos: not there
-        while (e && std::isspace(uint8_t(d[e - 1]))) e--;
-        if (e < w.size()) return std::string::npos;
-        for (size_t k = 0; k < w.size(); k++) {
-            if (lower_at(e - w.size() + k) != w[k]) return std::string::npos;
-        }
-        const size_t at = e - w.size();
-        if (at && !std::isspace(uint8_t(d[at - 1])) && d[at - 1] != ')') return std::string::npos;
-        return at;
-    };
-    if (size_t data = word_before(d.size(), "data"); data != std::string::npos) {
-        size_t with = word_before(data, "with");
-        if (with == std::string::npos) {
-            const size_t no = word_before(data, "no");
-            if (no != std::string::npos) with = word_before(no, "with");
-        }
-        if (with != std::string::npos) d.resize(with);
-    }
-    return with_semicolon(std::move(d));
+    return with_semicolon(t.mv_def_text);
 }
 
 std::string definition_text(const std::string& s)
@@ -3651,6 +3632,13 @@ Expected<void> attach_catalog_relations(StoreAccess& st, const AttachRelation& a
             }
             return {};
         };
+        // A relation's on its schema: pg_dump's order of REFRESH goes from a materialized view's row here.
+        const auto in_schema = [&](uint64_t rel, uint64_t schema) {
+            r.push_back({int64_t(1259), pg(st, rel), int64_t(0), int64_t(2615), pg(st, schema), int64_t(0), std::string("n")});
+        };
+        for (const auto* v: c.views) in_schema(v->oid, v->schema);
+        for (const auto& t: c.tables) in_schema(t->oid, t->schema);
+        for (const auto& q: c.sequences) in_schema(q->oid, q->schema);
         // A definition that cannot be read has its own errors: here it depends on nothing.
         for (const auto* v: c.views) {
             if (v->def) (void)of(v->oid, *v->def);

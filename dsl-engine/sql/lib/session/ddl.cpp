@@ -902,13 +902,13 @@ static Expected<void> alter_table_action(Prepared& p, [[maybe_unused]] Ctx& ctx)
             LOGOS_TRY(uint32_t k, out.append(r));
             (void)k;
         }
-        LOGOS_TRY_VOID(st.rebuild(key, nt, out.size(), [&](size_t i, Row& row) { out.decode(i, row); }, all.second));
+        LOGOS_TRY_VOID(st.rebuild(key, nt, out.size(), [&](size_t i, Row& row) { out.decode(i, row); }, all.second, true));
         return check_readers();
     }
     if (ar.alter_op() == "type") {
         LOGOS_TRY(auto out, alter_column_type(st, *t, *nt, s, rows, conv, checks, ctx));
         // An index's expression's error has no place in this statement (H-R2).
-        auto rb = st.rebuild(key, nt, out.size(), [&](size_t i, Row& row) { out.decode(i, row); }, all.second);
+        auto rb = st.rebuild(key, nt, out.size(), [&](size_t i, Row& row) { out.decode(i, row); }, all.second, true);
         if (!rb) return Unexpected(placeless(std::move(rb.error())));
         return check_readers();
     }

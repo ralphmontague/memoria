@@ -1311,9 +1311,10 @@ public:
                     e->text = s_.table->name;
                 }
                 else {
-                    if (!n.side()) note(s_.table->oid, n.attnum());
-                    const int i = column_at(*s_.table, int16_t(n.attnum()));
-                    if (i < 0) return sql_error("XX000", std::format("an L3 tree names attnum {}, a column {} does not have", n.attnum(), s_.table->name));
+                    const int32_t attnum = number(s_.table->oid, n, n.attnum(), &ir::ColRef::set_attnum);
+                    if (!n.side()) note(s_.table->oid, attnum);
+                    const int i = column_at(*s_.table, int16_t(attnum));
+                    if (i < 0) return sql_error("XX000", std::format("an L3 tree names attnum {}, a column {} does not have", attnum, s_.table->name));
                     e->text = s_.table->cols[size_t(i)].name;
                 }
                 if (!levels_.empty() && !n.side()) {
@@ -2085,6 +2086,17 @@ private:
         if (s_.refs) s_.refs->push_back(Ref{rid, attnum});
     }
 
+    // The number of a table's column now, which the tree is to have.
+    template <typename Node>
+    int32_t number(uint64_t rid, const Node& n, int32_t attnum, Expected<void> (Node::*set)(const int32_t&) noexcept) const
+    {
+        if (!s_.renumbering) [[likely]] return attnum;
+        const int32_t now = s_.renumbering->now(rid, attnum);
+        if (now == attnum) return attnum;
+        s_.renumbering->set.push_back([node = n, now, set]() mutable { return (node.*set)(now); });
+        return now;
+    }
+
     Expected<void> var(ast::Expr& e, const ir::Var& n)
     {
         const uint32_t up = n.up().value_or(0);
@@ -2106,9 +2118,10 @@ private:
             return {};
         }
         if (r.table) {
-            if (attno > 0) note(r.table->oid, attno);
-            const int i = column_at(*r.table, int16_t(attno));
-            if (i < 0) return sql_error("XX000", std::format("an L3 tree names attnum {}, a column {} does not have", attno, r.table->name));
+            const int32_t attnum = number(r.table->oid, n, attno, &ir::Var::set_attno);
+            if (attnum > 0) note(r.table->oid, attnum);
+            const int i = column_at(*r.table, int16_t(attnum));
+            if (i < 0) return sql_error("XX000", std::format("an L3 tree names attnum {}, a column {} does not have", attnum, r.table->name));
             e.text = size_t(i) < r.cols.size() ? r.cols[size_t(i)] : r.table->cols[size_t(i)].name;
             return {};
         }
@@ -2464,6 +2477,25 @@ Expected<std::vector<Ref>> refs_of(const lw::WritCtr& doc, DefKind kind, const C
     std::ranges::sort(r);
     r.erase(std::unique(r.begin(), r.end()), r.end());
     return r;
+}
+
+Expected<bool> renumber(lw::WritCtr& doc, DefKind kind, const Catalog& cat, Renumbering& r, const Table* table)
+{
+    r.set.clear();
+    Scope s;
+    s.cat = &cat;
+    s.table = table;
+    s.renumbering = &r;
+    // Read whole first: what is read twice is numbered once.
+    switch (kind) {
+        case DefKind::query: { LOGOS_TRY_VOID(query_ast(doc, s)); break; }
+        case DefKind::policy: { LOGOS_TRY_VOID(policy_ast(doc, s)); break; }
+        case DefKind::body: { LOGOS_TRY_VOID(func_body_ast(doc, s)); break; }
+    }
+    for (const auto& set: r.set) {
+        LOGOS_TRY_VOID(set());
+    }
+    return !r.set.empty();
 }
 
 bool equal(const Tree& a, const Tree& b) noexcept

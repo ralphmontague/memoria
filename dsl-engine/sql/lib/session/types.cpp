@@ -113,7 +113,7 @@ Expected<void> rewrite_typed(Storage& st, TypeId kind, int32_t mod, const std::f
         LOGOS_TRY_VOID(st.rebuild(o.key, nt, rows.size(), [&](size_t i, Row& row) {
             rows.decode(i, row);
             for (const auto& [c, ty]: o.cols) map_typed(row[c], ty, kind, mod, f, pool);
-        }, all.second));
+        }, all.second, true));
     }
     return {};
 }

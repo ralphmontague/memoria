@@ -3138,3 +3138,74 @@ TEST_CASE("sql partitions: a renamed column in the whole tree", "[sql][partition
         std::filesystem::remove(path, ec);
     }
 }
+
+// Series 14, R3: ATTACH and DETACH number a table's columns again, and what has them by number follows: the trees of views,
+// bodies and policies, triggers' UPDATE OF and WHEN, sequences' owners, comments, privileges, foreign keys; of its partitions too.
+TEST_CASE("sql partitions: what names the columns of an attached table by number", "[sql][partitions]")
+{
+    for (const StoreKind kind: {StoreKind::memory, StoreKind::swmr, StoreKind::oltp}) {
+        const auto path = std::filesystem::temp_directory_path() / std::format("sql_partitions_numbers_{}_{}", int(kind), ::getpid());
+        std::filesystem::remove(path);
+        std::optional<Database> db;
+        const auto open = [&] {
+            db.reset();
+            auto o = Database::open(path.string(), kind);
+            INFO((o ? std::string() : to_string(o.error())));
+            REQUIRE(o);
+            db.emplace(std::move(*o));
+        };
+        open();
+        // `q` has a partition attached with other numbers, and one made of it; both are made of `p` once `q` is a part of it.
+        exec(*db, "CREATE ROLE reader; CREATE TABLE seen(n int);"
+                  "CREATE TABLE p(a int NOT NULL, b int, c int) PARTITION BY RANGE (a);"
+                  "CREATE TABLE up(k int PRIMARY KEY); INSERT INTO up VALUES (12), (22), (100);"
+                  "CREATE TABLE q(c int, x int, b int, a int NOT NULL) PARTITION BY RANGE (a); ALTER TABLE q DROP COLUMN x;"
+                  "CREATE TABLE q1(b int REFERENCES up(k), y int, z int, a int NOT NULL, c serial); ALTER TABLE q1 DROP COLUMN y; ALTER TABLE q1 DROP COLUMN z;"
+                  "CREATE FUNCTION note() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO seen VALUES (new.a); RETURN new; END $$;"
+                  "CREATE TRIGGER tr AFTER UPDATE OF b ON q1 FOR EACH ROW WHEN (new.b > old.a) EXECUTE FUNCTION note();"
+                  "CREATE POLICY pp ON q1 USING (a > 1 AND b = (SELECT max(o.b) FROM q1 AS o WHERE o.a = q1.a));"
+                  "COMMENT ON COLUMN q1.b IS 'of b'; GRANT SELECT (b) ON q1 TO reader; INSERT INTO q1(a, b, c) VALUES (11, 12, 13);"
+                  "CREATE VIEW v1 AS SELECT z.k, z.m, (SELECT max(b) FROM q1 WHERE q1.a = z.m) AS s FROM q1 AS z(l, m, k);"
+                  "CREATE FUNCTION f1() RETURNS bigint LANGUAGE sql BEGIN ATOMIC SELECT sum(a * 1000 + c) FROM q1; END");
+        const auto said = [&] {
+            std::string r;
+            for (const char* const query: {
+                     "SELECT pg_get_serial_sequence('q1', 'c')",
+                     "SELECT attname, col_description(attrelid, attnum) FROM pg_attribute WHERE attrelid = 'q1'::regclass AND col_description(attrelid, attnum) IS NOT NULL",
+                     "SELECT attname, attacl FROM pg_attribute WHERE attrelid = 'q1'::regclass AND attacl IS NOT NULL",
+                     "SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE tgname = 'tr'",
+                     "SELECT pg_get_expr(polqual, polrelid) FROM pg_policy",
+                     "SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE contype = 'f'",
+                     "SELECT pg_get_viewdef('v1'::regclass)", "SELECT * FROM v1 ORDER BY 2", "SELECT f1()"}) {
+                for (const auto& row: rows(*db, query)) r += row + "\n";
+            }
+            return r;
+        };
+        const std::string first = said();
+        INFO(first);
+        CHECK(first.contains("public.q1_c_seq\nb|of b\nb|{reader=r/"));
+        CHECK(first.contains("UPDATE OF b "));
+        CHECK(first.contains("FOREIGN KEY (b) REFERENCES up(k)"));
+        CHECK(first.contains("\n13|11|12\n11013\n"));
+        for (const char* const ddl: {"ALTER TABLE q ATTACH PARTITION q1 FOR VALUES FROM (10) TO (20)", "CREATE TABLE q2 PARTITION OF q FOR VALUES FROM (20) TO (30)",
+                                     "CREATE VIEW v2 AS SELECT c, a FROM q2; INSERT INTO q(a, b, c) VALUES (21, 22, 23)",
+                                     "ALTER TABLE p ATTACH PARTITION q FOR VALUES FROM (10) TO (30)", "ALTER TABLE p DETACH PARTITION q", "ALTER TABLE q DETACH PARTITION q1"}) {
+            INFO(ddl);
+            exec(*db, ddl);
+            CHECK(said() == first);
+            open();
+            CHECK(said() == first);
+            // A name changed prints all the trees again.
+            exec(*db, "ALTER TABLE seen RENAME TO seen_; ALTER TABLE seen_ RENAME TO seen");
+            CHECK(said() == first);
+        }
+        CHECK(one(*db, "SELECT c || ' ' || a FROM v2") == "23 21");
+        exec(*db, "UPDATE q1 SET c = 14; UPDATE q1 SET b = 100");
+        CHECK(rows(*db, "SELECT n FROM seen") == std::vector<std::string>{"11"});
+        CHECK(state_of(db->exec("UPDATE q1 SET b = 101")) == "23503");
+        CHECK(state_of(db->exec("SET ROLE reader; SELECT b FROM q1")) == "ok");
+        CHECK(state_of(db->exec("SELECT c FROM q1")) == "42501");
+        db.reset();
+        std::filesystem::remove(path);
+    }
+}
