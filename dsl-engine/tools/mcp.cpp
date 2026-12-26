@@ -1,0 +1,644 @@
+// Copyright 2026 Ralph Montague
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+#include "mcp.hpp"
+#include "tell.hpp"
+
+#include <memoria/mcp/server.hpp>
+#include <memoria/sql/datalog.hpp>
+
+#include <algorithm>
+#include <iostream>
+#include <optional>
+#include <set>
+#include <vector>
+
+namespace memoria::mdatalog {
+
+namespace {
+
+using circuit::Reason;
+using circuit::Word;
+using logos::writ::Object;
+using mcp::JsonWriter;
+using mcp::ToolError;
+
+constexpr std::string_view instructions =
+    "A Datalog machine that keeps what your rules derive, and works in steps. Put facts and rules in with add, make a step, and read the "
+    "actions it hands out; a step costs by what changed, not by how many rules there are.\n"
+    "The language is Souffle's, with these additions:\n"
+    ".decl order(id: number, who: symbol) event     there for one step\n"
+    ".decl open(id: number, who: symbol) state      stays until it is taken away\n"
+    ".decl remind(at: number, id: number) timer     an event of the time in its first column\n"
+    ".decl send(id: number, text: symbol) action    handed out by the step\n"
+    ".decl late(id: number)                         derived by rules and kept\n"
+    ".decl reach(a: symbol, b: symbol) demand       derived only for what is asked of it\n"
+    ".decl weight(a: symbol, n: number) input       facts that you add and remove\n"
+    ".phase act                                     the rules after it are of that phase; phases run in the order they were first named\n"
+    "+open(i, w) :- order(i, w).                    a wish: the row is there from the next phase on; -open(..) takes it away\n"
+    "send(i, \"hello\") :- +open(i, _).               +r(..) and -r(..) in a body: a row that came or went\n"
+    "late(i) :- open(i, _), !paid(i), n = count : { note(i, _) }, n > 2.\n"
+    "now(t) has the step's time. A rule for an action, an event or a timer must match something that is there for a moment. A circle "
+    "of rules through a negation or an aggregate is refused.\n"
+    "A rule that is refused changes nothing, and the message says why. When something is not as you expect, ask why and why_not before "
+    "reading rules. Relations that begin with sys_ say what the phases did, once a rule reads them.";
+
+constexpr mcp::Tool tool_list[] = {
+    {"add", "Add rules, facts, declarations",
+     "Add a piece of program: declarations, phases, rules, facts. A rule is of the first phase unless .phase stands before it in this text. "
+     "Facts of events, states, timers and inputs, and new rules, take effect with the next step. Each rule is taken or refused by itself. "
+     "Returns {rules: [{number, place, text}], facts, notes, refused}: notes are what looks senseless in what was taken.",
+     R"({"type":"object","properties":{"text":{"type":"string","description":"Datalog"},)"
+     R"("source":{"type":"string","description":"A name for this text in the places of its rules; add1, add2, .. if not given"}},)"
+     R"("required":["text"],"additionalProperties":false})",
+     false},
+    {"remove", "Remove rules and facts",
+     "Take rules and facts away, by their text or, rules, by their numbers. Takes effect with the next step. Returns {removed, refused}.",
+     R"({"type":"object","properties":{"text":{"type":"string","description":"Rules and facts as they were added, with their .phase"},)"
+     R"("numbers":{"type":"array","items":{"type":"integer"},"description":"Rules by their numbers"}},"additionalProperties":false})",
+     false},
+    {"check", "Check rules",
+     "What add would say of these rules, without adding them: {good, notes, refused}. Each is checked against the program as it is, not "
+     "against the others in the text; it can't have declarations.",
+     R"({"type":"object","properties":{"text":{"type":"string","description":"Rules"}},"required":["text"],"additionalProperties":false})",
+     true},
+    {"step", "Make a step",
+     "Take what was given since the last step, run the phases, and return the actions; then go on with steps at the same time until nothing "
+     "waits. Returns {steps: [{time, actions}], waits, wake}: wake is the nearest time a timer waits for. A step that goes past a limit "
+     "is refused whole, says what went on and on, and what was given since the last step is taken back.",
+     R"({"type":"object","properties":{"time":{"type":"integer","description":"Not before the last one's; without it the last one's plus 1"},)"
+     R"("facts":{"type":"string","description":"Facts to add first; if one is refused no step is made"},)"
+     R"("once":{"type":"boolean","default":false,"description":"One step alone, to ask about what it did"},)"
+     R"("limit":{"type":"integer","minimum":1,"maximum":10000,"default":200,"description":"At most this many actions are returned"}},)"
+     R"("additionalProperties":false})",
+     false},
+    {"query", "A relation's rows",
+     "The rows of a relation after the last step, by a pattern: path(\"a\", _), or path for all. Of a relation on demand they are derived "
+     "for a pattern; its name alone gives those that rules asked for. Returns {relation, columns, rows, row_count, truncated}; row_count "
+     "counts all that fit.",
+     R"json({"type":"object","properties":{"pattern":{"type":"string","description":"path(\"a\", _) or path"},)json"
+     R"("limit":{"type":"integer","minimum":1,"maximum":10000,"default":200,"description":"At most this many rows are returned"}},)"
+     R"("required":["pattern"],"additionalProperties":false})",
+     true},
+    {"why", "Why a row is there",
+     "The rule and the rows that a row of the last step is there by, and theirs, down to what was given: a tree, a line a node.",
+     R"json({"type":"object","properties":{"row":{"type":"string","description":"path(\"a\", \"b\")"},)json"
+     R"("depth":{"type":"integer","minimum":0,"description":"How far down; all if not given"},)"
+     R"("as":{"type":"string","enum":["text","rows"],"default":"text","description":"rows: {columns, rows}, a row a node"}},)"
+     R"("required":["row"],"additionalProperties":false})",
+     true},
+    {"why_not", "Why a row is not there",
+     "How far each rule that could give such a row gets, what it lacks or what is in the way, and rows that nearly fit. _ stands for any "
+     "value. If there is such a row, why it is there.",
+     R"json({"type":"object","properties":{"row":{"type":"string","description":"path(\"a\", _)"},)json"
+     R"("depth":{"type":"integer","minimum":0,"description":"How far down; all if not given"},)"
+     R"("as":{"type":"string","enum":["text","rows"],"default":"text","description":"rows: {columns, rows}, a row a node"}},)"
+     R"("required":["row"],"additionalProperties":false})",
+     true},
+    {"program", "The program as it is",
+     "Returns {phases, relations: [{name, kind, columns, rules}], rules: [{number, phase, place, text}], more}. With relation: that one, and "
+     "the rules that fill it or read it. rules in a relation counts these. more: there are rules after the last one here; go on with after.",
+     R"({"type":"object","properties":{"relation":{"type":"string","description":"Only this one"},)"
+     R"("after":{"type":"integer","default":0,"description":"Rules with greater numbers only, and no relations"},)"
+     R"("limit":{"type":"integer","minimum":1,"maximum":10000,"default":200,"description":"At most this many rules, and relations"}},)"
+     R"("additionalProperties":false})",
+     true},
+    {"notes", "What looks senseless now",
+     "Relations that rules read and nothing fills, those that nobody reads, rules whose parts nothing joins. Returns {notes, count}.",
+     R"({"type":"object","properties":{"limit":{"type":"integer","minimum":1,"maximum":10000,"default":200}},"additionalProperties":false})",
+     true},
+    {"take_back", "Take back what was given",
+     "Undo what was added and removed since the last step, rules and facts; declarations stay.",
+     R"({"type":"object","properties":{},"additionalProperties":false})",
+     false},
+    {"limits", "Limits of a step",
+     "What a step or a question may do from here on: levels of a recursion, rows put out by rules. Returns those that hold.",
+     R"({"type":"object","properties":{"levels":{"type":"integer","minimum":1},"work":{"type":"integer","minimum":1}},"additionalProperties":false})",
+     false},
+};
+
+constexpr mcp::About about_mdatalog{"mdatalog", "Memoria Datalog", "0.1.0", instructions};
+
+using Answer = std::expected<std::string, ToolError>;
+
+std::unexpected<ToolError> wrong(std::string message) { return std::unexpected(ToolError{std::move(message)}); }
+std::unexpected<ToolError> wrong(const Error& e) { return wrong(std::string(e.message())); }
+
+// An argument that may be left out; another type than it should have is an error.
+std::expected<std::optional<std::string>, ToolError> text_of(const Object& args, std::string_view key)
+{
+    const auto v = args.is_map() ? args.get(key) : logos::writ::MaybeObject{};
+    if (!v || v->is_null()) return std::nullopt;
+    if (const auto s = v->as_str()) return std::string(*s);
+    return wrong(std::string(key) + " must be a string");
+}
+
+std::expected<std::optional<int64_t>, ToolError> number_of(const Object& args, std::string_view key, int64_t least = INT64_MIN)
+{
+    const auto v = args.is_map() ? args.get(key) : logos::writ::MaybeObject{};
+    if (!v || v->is_null()) return std::nullopt;
+    const auto n = v->as_i64();
+    if (!n) return wrong(std::string(key) + " must be an integer");
+    if (*n < least) return wrong(std::string(key) + " must be at least " + std::to_string(least));
+    return *n;
+}
+
+std::expected<size_t, ToolError> limit_of(const Object& args)
+{
+    const auto n = number_of(args, "limit", 1);
+    if (!n) return std::unexpected(n.error());
+    return size_t(std::min<int64_t>(n->value_or(200), 10000));
+}
+
+void strings(JsonWriter& w, std::string_view key, const std::vector<std::string>& of)
+{
+    w.key(key).begin_array();
+    for (const auto& s: of) w.value(s);
+    w.end_array();
+}
+
+const char* word_for(Reason::Kind k)
+{
+    switch (k) {
+        case Reason::given: return "given";
+        case Reason::derived: return "derived";
+        case Reason::again: return "again";
+        case Reason::absent: return "absent";
+        case Reason::aggregate: return "aggregate";
+        case Reason::member: return "member";
+        case Reason::deeper: return "deeper";
+        case Reason::missing: return "missing";
+        case Reason::nearly: return "nearly";
+        case Reason::holds: return "holds";
+        case Reason::lacks: return "lacks";
+        case Reason::against: return "against";
+        case Reason::fails: return "fails";
+        case Reason::near: return "near";
+    }
+    return "?";
+}
+
+const char* word_for(const ee::RelDecl& r)
+{
+    switch (r.is) {
+        case ee::RelKind::event: return "event";
+        case ee::RelKind::state: return "state";
+        case ee::RelKind::timer: return "timer";
+        case ee::RelKind::action: return "action";
+        case ee::RelKind::plain: break;
+    }
+    return r.input ? "input" : r.demand ? "demand" : "derived";
+}
+
+class MachineService: public mcp::Service {
+public:
+    MachineService() { m_.set_limits(limits_); }
+
+    const mcp::About& about() const noexcept override { return about_mdatalog; }
+    std::span<const mcp::Tool> tools() const noexcept override { return tool_list; }
+
+    Answer call(std::string_view tool, const Object& args) override
+    {
+        if (tool == "add") return add(args);
+        if (tool == "remove") return remove(args);
+        if (tool == "check") return check(args);
+        if (tool == "step") return step(args);
+        if (tool == "query") return query(args);
+        if (tool == "why") return why(args, false);
+        if (tool == "why_not") return why(args, true);
+        if (tool == "program") return program(args);
+        if (tool == "notes") return notes(args);
+        if (tool == "take_back") return take_back();
+        if (tool == "limits") return limits(args);
+        return wrong(std::string(tool) + ": not implemented");
+    }
+
+    struct Added {
+        std::vector<uint64_t> rules;
+        size_t facts{};
+        std::vector<std::string> notes, refused;
+    };
+    Added put(const std::string& text, const std::string& source)
+    {
+        Added a;
+        const auto p = sql::parse_datalog(text, source);
+        if (!p) {
+            a.refused.emplace_back(p.error().message());
+            return a;
+        }
+        if (const auto st = m_.declare(*p); !st) {
+            a.refused.push_back("nothing of this text is taken: " + std::string(st.error().message()));
+            return a;
+        }
+        std::vector<circuit::Note> said;
+        for (const auto& r: p->rules) {
+            const uint64_t newest = m_.newest();
+            const auto notes = m_.add(r, source);
+            if (!notes) {
+                a.refused.emplace_back(notes.error().message());
+                continue;
+            }
+            said.insert(said.end(), notes->begin(), notes->end());
+            if (r.body.empty()) a.facts++;
+            else if (m_.newest() != newest) a.rules.push_back(m_.newest());
+        }
+        for (const auto& n: said) {
+            if (m_.holds(n)) a.notes.push_back(n.text);     // the rules after may have made it untrue
+        }
+        return a;
+    }
+
+private:
+    circuit::Machine m_;
+    Teller teller_{m_};
+    circuit::Limits limits_{.levels = 100'000, .work = 100'000'000};
+    uint64_t sources_{};
+
+    void rule(JsonWriter& w, uint64_t number, bool phase)
+    {
+        const auto told = m_.rule(number);
+        w.begin_object().key("number").value(number);
+        if (phase) w.key("phase").value(m_.phases()[told->phase]);
+        w.key("place").value(told->place).key("text").value(told->text);
+        if (told->times > 1) w.key("times").value(told->times);
+        w.end_object();
+    }
+
+    Answer add(const Object& args)
+    {
+        const auto text = text_of(args, "text"), source = text_of(args, "source");
+        if (!text || !source) return std::unexpected((text ? source : text).error());
+        if (!*text) return wrong("text is required");
+        sources_++;
+        const Added a = put(**text, source->value_or("add" + std::to_string(sources_)));
+        JsonWriter w;
+        w.begin_object().key("rules").begin_array();
+        for (const uint64_t n: a.rules) rule(w, n, false);
+        w.end_array();
+        w.key("facts").value(uint64_t(a.facts));
+        strings(w, "notes", a.notes);
+        strings(w, "refused", a.refused);
+        w.end_object();
+        return w.take();
+    }
+
+    Answer remove(const Object& args)
+    {
+        const auto text = text_of(args, "text");
+        if (!text) return std::unexpected(text.error());
+        std::vector<uint64_t> numbers;
+        if (const auto v = args.is_map() ? args.get("numbers") : logos::writ::MaybeObject{}; v && !v->is_null()) {
+            if (!v->is_array()) return wrong("numbers must be an array of integers");
+            for (uint64_t i = 0; i < v->size(); i++) {
+                const auto n = v->at(i)->as_i64();
+                if (!n || *n < 1) return wrong("numbers must be an array of integers from 1 on");
+                numbers.push_back(uint64_t(*n));
+            }
+        }
+        if (!*text && numbers.empty()) return wrong("text or numbers is required");
+        uint64_t removed = 0;
+        std::vector<std::string> refused;
+        const auto took = [&](const Expected<void>& st) {
+            if (st) removed++;
+            else refused.emplace_back(st.error().message());
+        };
+        for (const uint64_t n: numbers) took(m_.remove(n));
+        if (*text) {
+            const auto p = sql::parse_datalog(**text, "remove");
+            if (!p) refused.emplace_back(p.error().message());
+            else for (const auto& r: p->rules) took(m_.remove(r, "remove"));
+        }
+        JsonWriter w;
+        w.begin_object().key("removed").value(removed);
+        strings(w, "refused", refused);
+        w.end_object();
+        return w.take();
+    }
+
+    Answer check(const Object& args)
+    {
+        const auto text = text_of(args, "text");
+        if (!text) return std::unexpected(text.error());
+        if (!*text) return wrong("text is required");
+        const auto p = sql::parse_datalog(**text, "check");
+        if (!p) return wrong(p.error());
+        if (!p->rels.empty()) return wrong("a declaration can't be checked: add it, and check the rules then");
+        uint64_t good = 0;
+        std::vector<std::string> notes, refused;
+        for (const auto& r: p->rules) {
+            const auto n = m_.check(r, "check");
+            if (!n) {
+                refused.emplace_back(n.error().message());
+                continue;
+            }
+            good++;
+            for (const auto& note: *n) notes.push_back(note.text);
+        }
+        JsonWriter w;
+        w.begin_object().key("good").value(good);
+        strings(w, "notes", notes);
+        strings(w, "refused", refused);
+        w.end_object();
+        return w.take();
+    }
+
+    Answer step(const Object& args)
+    {
+        const auto time = number_of(args, "time");
+        if (!time) return std::unexpected(time.error());
+        const auto facts = text_of(args, "facts");
+        if (!facts) return std::unexpected(facts.error());
+        const auto limit = limit_of(args);
+        if (!limit) return std::unexpected(limit.error());
+        bool once = false;
+        if (const auto v = args.is_map() ? args.get("once") : logos::writ::MaybeObject{}; v && !v->is_null()) {
+            const auto b = v->as_bool();
+            if (!b) return wrong("once must be a boolean");
+            once = *b;
+        }
+        const int64_t at = time->value_or(m_.time() ? *m_.time() + 1 : 0);
+        if (m_.time() && at < *m_.time()) {
+            return wrong("a step at " + std::to_string(at) + " after one at " + std::to_string(*m_.time()) + ": time does not go back.");
+        }
+        if (*facts) {
+            const Added a = put(**facts, "facts");
+            if (!a.refused.empty()) {
+                std::string s = "no step was made:";
+                for (const auto& r: a.refused) s += "\n" + r;
+                return wrong(s + "\nWhat of the facts was not refused waits for the next step.");
+            }
+        }
+        constexpr int CHAIN = 1000;
+        JsonWriter w;
+        w.begin_object().key("steps").begin_array();
+        size_t told = 0;
+        uint64_t all = 0;
+        std::string refused;
+        for (int i = 0; i < CHAIN; i++) {
+            if (const auto st = m_.step(at); !st) {
+                refused = std::string(st.error().message()) + "\n" + (m_.diagnosis() ? teller_.diagnosis(*m_.diagnosis()) : "");
+                break;
+            }
+            std::vector<std::string> actions;
+            m_.actions([&](size_t rel, auto row) { actions.push_back(teller_.row(rel, row)); });
+            std::ranges::sort(actions);
+            all += actions.size();
+            actions.resize(std::min(actions.size(), *limit - told));
+            told += actions.size();
+            w.begin_object().key("time").value(at);
+            strings(w, "actions", actions);
+            w.end_object();
+            if (once || !m_.waiting()) break;
+        }
+        w.end_array();
+        w.key("waits").value(m_.waiting());
+        w.key("wake");
+        if (const auto t = m_.wake()) w.value(*t);
+        else w.null();
+        if (all > told) w.key("actions_in_all").value(all);
+        w.end_object();
+        if (!refused.empty()) {
+            const auto back = m_.take_back();
+            return wrong("refused: " + refused + (back ? "What was given since the last step is taken back." : std::string(back.error().message())) +
+                         "\nThe steps before it: " + w.str());
+        }
+        return w.take();
+    }
+
+    // `r(1, _)`, or `r`: a relation, and its cells if they are given.
+    std::expected<std::pair<size_t, std::optional<std::vector<std::optional<Word>>>>, ToolError> pattern(const Object& args, std::string_view key)
+    {
+        auto text = text_of(args, key);
+        if (!text) return std::unexpected(text.error());
+        if (!*text) return wrong(std::string(key) + " is required");
+        std::string s = **text;
+        while (!s.empty() && (std::isspace(uint8_t(s.back())) || s.back() == '.')) s.pop_back();
+        s.erase(0, std::min(s.size(), s.find_first_not_of(" \t\r\n")));
+        if (!s.contains('(')) {
+            const int rel = m_.declared().find_rel(s);
+            if (rel < 0) return wrong("relation '" + s + "' is not declared");
+            return std::pair{size_t(rel), std::optional<std::vector<std::optional<Word>>>{}};
+        }
+        const auto p = sql::parse_datalog(s + ".", std::string(key));
+        if (!p) return wrong(p.error());
+        if (p->rules.size() != 1 || !p->rules[0].body.empty() || !p->rels.empty()) return wrong(std::string(key) + " is one row: r(1, _)");
+        const auto of = m_.cells_of(p->rules[0], std::string(key));
+        if (!of) return wrong(of.error());
+        return std::pair{of->first, std::optional(of->second)};
+    }
+
+    void value(JsonWriter& w, const ee::Attr& a, Word v)
+    {
+        const auto& p = m_.declared();
+        if (!p.adts.contains(a.record) && !p.records.contains(a.record)) {
+            switch (a.kind) {
+                case ee::Kind::number: w.value(flow::int_of_word(v)); return;
+                case ee::Kind::unsigned_: w.value(uint64_t(v)); return;
+                case ee::Kind::float_: w.value(flow::real_of_word(v)); return;
+                default: break;
+            }
+        }
+        w.value(teller_.value(a, v, false));
+    }
+
+    std::string type(const ee::Attr& a) { return a.record.empty() ? std::string(ee::to_string(a.kind)) : a.record; }
+
+    Answer query(const Object& args)
+    {
+        const auto of = pattern(args, "pattern");
+        if (!of) return std::unexpected(of.error());
+        const auto limit = limit_of(args);
+        if (!limit) return std::unexpected(limit.error());
+        const auto& d = m_.declared().rels[of->first];
+        JsonWriter w;
+        w.begin_object().key("relation").value(d.name).key("columns").begin_array();
+        for (const auto& a: d.attrs) w.value(a.name);
+        w.end_array().key("rows").begin_array();
+        uint64_t all = 0;
+        const auto row = [&](std::span<const Word> r) {
+            if (all++ >= *limit) return;
+            w.begin_array();
+            for (size_t c = 0; c < r.size(); c++) value(w, d.attrs[c], r[c]);
+            w.end_array();
+        };
+        if (!of->second) m_.rows(of->first, row);
+        else if (const auto st = m_.ask(of->first, *of->second, row); !st) {
+            return wrong("refused: " + std::string(st.error().message()) + (m_.diagnosis() ? "\n" + teller_.diagnosis(*m_.diagnosis()) : ""));
+        }
+        w.end_array().key("row_count").value(all).key("truncated").value(all > *limit).end_object();
+        return w.take();
+    }
+
+    Answer why(const Object& args, bool is_not)
+    {
+        const auto of = pattern(args, "row");
+        if (!of) return std::unexpected(of.error());
+        const auto depth = number_of(args, "depth", 0);
+        if (!depth) return std::unexpected(depth.error());
+        const auto as = text_of(args, "as");
+        if (!as) return std::unexpected(as.error());
+        if (*as && **as != "text" && **as != "rows") return wrong("as is \"text\" or \"rows\"");
+        if (!of->second) return wrong("row is a whole row: r(1, \"a\")");
+        std::vector<Word> row;
+        for (const auto& c: *of->second) {
+            if (c) row.push_back(*c);
+        }
+        if (!is_not && row.size() != of->second->size()) return wrong("why asks for a whole row; _ may stand in why_not");
+        const auto e = is_not ? m_.why_not(of->first, *of->second) : m_.why(of->first, row);
+        if (!e) return wrong(e.error());
+        const size_t down = size_t(depth->value_or(100'000));
+        if (!*as || **as == "text") return teller_.tree(*e, 0, down);
+        std::vector<size_t> depths(e->nodes.size());
+        JsonWriter w;
+        w.begin_object();
+        strings(w, "columns", {"node", "parent", "kind", "relation", "row", "rule", "change", "what"});
+        w.key("rows").begin_array();
+        for (size_t i = 0; i < e->nodes.size(); i++) {
+            const Reason& r = e->nodes[i];
+            depths[i] = i ? depths[r.parent] + 1 : 0;
+            if (depths[i] > down) continue;
+            w.begin_array().value(uint64_t(i));
+            if (i) w.value(uint64_t(r.parent));
+            else w.null();
+            w.value(word_for(r.kind));
+            const Reason& of_row = r.kind == Reason::again ? e->nodes[r.same] : r;
+            if (of_row.relation) w.value(m_.declared().rels[*of_row.relation].name);
+            else w.null();
+            if (of_row.cells.empty()) w.null();
+            else w.value("(" + teller_.cells(of_row, 0, of_row.cells.size()) + ")");
+            if (r.kind == Reason::derived || r.kind == Reason::nearly) w.value(r.rule);
+            else w.null();
+            if (r.change) w.value(std::string(1, r.change));
+            else w.null();
+            if (r.kind == Reason::again) w.value("node " + std::to_string(r.same));
+            else if (!r.what.empty()) w.value(r.what);
+            else w.null();
+            w.end_array();
+        }
+        w.end_array().end_object();
+        return w.take();
+    }
+
+    Answer program(const Object& args)
+    {
+        const auto relation = text_of(args, "relation");
+        if (!relation) return std::unexpected(relation.error());
+        const auto after = number_of(args, "after", 0);
+        if (!after) return std::unexpected(after.error());
+        const auto limit = limit_of(args);
+        if (!limit) return std::unexpected(limit.error());
+        const auto& rels = m_.declared().rels;
+        std::optional<size_t> only;
+        if (*relation) {
+            const int r = m_.declared().find_rel(**relation);
+            if (r < 0) return wrong("relation '" + **relation + "' is not declared");
+            only = size_t(r);
+        }
+        const uint64_t from = uint64_t(after->value_or(0));
+        JsonWriter w;
+        w.begin_object();
+        if (!*after) {
+            w.key("phases").begin_array();
+            for (const auto& p: m_.phases()) {
+                if (!p.empty()) w.value(p);
+            }
+            w.end_array();
+            w.key("relations").begin_array();
+            size_t told = 0;
+            for (size_t r = only.value_or(0); r < (only ? *only + 1 : rels.size()) && told < *limit; r++) {
+                const bool own = rels[r].name == "now" || rels[r].name.starts_with("sys_");
+                if (own && !only) continue;             // the machine's: by their names
+                told++;
+                w.begin_object().key("name").value(rels[r].name).key("kind").value(own ? "the machine's" : word_for(rels[r]));
+                w.key("columns").begin_array();
+                for (const auto& a: rels[r].attrs) w.value(a.name + ": " + type(a));
+                w.end_array().key("rules").value(uint64_t(m_.rules_of(r).size())).end_object();
+            }
+            w.end_array();
+        }
+        w.key("rules").begin_array();
+        size_t told = 0;
+        bool more = false;
+        const auto tell = [&](uint64_t n) {
+            if (told == *limit) return more = true;
+            rule(w, n, true);
+            told++;
+            return false;
+        };
+        if (only) {
+            const auto rules = m_.rules_of(*only);
+            for (auto it = rules.upper_bound(from); it != rules.end() && !tell(*it); ++it) {}
+        }
+        else {
+            for (uint64_t n = from + 1; n <= m_.newest(); n++) {
+                if (m_.rule(n) && tell(n)) break;
+            }
+        }
+        w.end_array().key("more").value(more).end_object();
+        return w.take();
+    }
+
+    Answer notes(const Object& args)
+    {
+        const auto limit = limit_of(args);
+        if (!limit) return std::unexpected(limit.error());
+        const auto all = m_.notes();
+        std::vector<std::string> texts;
+        for (const auto& n: all) {
+            if (texts.size() == *limit) break;
+            texts.push_back(n.text);
+        }
+        JsonWriter w;
+        w.begin_object();
+        strings(w, "notes", texts);
+        w.key("count").value(uint64_t(all.size())).end_object();
+        return w.take();
+    }
+
+    Answer take_back()
+    {
+        if (const auto st = m_.take_back(); !st) return wrong(st.error());
+        return "taken back";
+    }
+
+    Answer limits(const Object& args)
+    {
+        const auto levels = number_of(args, "levels", 1), work = number_of(args, "work", 1);
+        if (!levels || !work) return std::unexpected((levels ? work : levels).error());
+        if (*levels) limits_.levels = uint64_t(**levels);
+        if (*work) limits_.work = uint64_t(**work);
+        m_.set_limits(limits_);
+        JsonWriter w;
+        w.begin_object().key("levels").value(uint64_t(*limits_.levels)).key("work").value(uint64_t(*limits_.work)).end_object();
+        return w.take();
+    }
+};
+
+}
+
+int run_mcp(const std::string& program, const std::string& file)
+{
+    MachineService service;
+    if (!program.empty()) {
+        const auto added = service.put(program, file);
+        for (const auto& r: added.refused) std::cerr << "refused: " << r << "\n";
+        if (!added.refused.empty()) return 1;
+    }
+    mcp::Server::install_last_gasp_handlers("mdatalog");
+    mcp::Server server(service);
+    server.serve(std::cin, std::cout);
+    return 0;
+}
+
+}

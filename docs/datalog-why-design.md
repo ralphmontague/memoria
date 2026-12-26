@@ -1,6 +1,6 @@
 # Questions and explanations
 
-**Status:** K6a to K6d built (sections 2 to 5: `Circuit::why` and `why_not`, `Machine::why` and `why_not`, `? why r(..)` and `? why not r(..)` in `mdatalog --steps`; section 7: `set_limits`, `diagnosis`, `Machine::take_back`; section 6: `.decl .. demand`, `Machine::ask`, `? r(1, _)`), the rest a draft, 2026-12-25. Step K6 of [datalog-reasoning-design.md](datalog-reasoning-design.md) (D7, D9, law L6),
+**Status:** built, K6a to K6e (sections 2 to 5: `Circuit::why` and `why_not`, `Machine::why` and `why_not`, `? why r(..)` and `? why not r(..)` in `mdatalog --steps`; section 7: `set_limits`, `diagnosis`, `Machine::take_back`; section 6: `.decl .. demand`, `Machine::ask`, `? r(1, _)`; section 8: `mdatalog --mcp`), 2026-12-25. Step K6 of [datalog-reasoning-design.md](datalog-reasoning-design.md) (D7, D9, law L6),
 on the circuit of [datalog-recursion-design.md](datalog-recursion-design.md) and the machine of
 [datalog-events-design.md](datalog-events-design.md).
 
@@ -230,18 +230,24 @@ and the memory of the rows that a step adds, till its end.
 
 ## 8. For a model
 
-`mdatalog --mcp`: a server with a machine in it, by the frame that `datascope` has. Its tools:
+`mdatalog [program.dl] --mcp`: a server of the Model Context Protocol with a machine in it, on the standard input and output. The
+protocol is `tools/mcp` (`memoria::mcp::Service`), which `datascope` stands on too. The server's instructions tell the language in twenty
+lines; each tool says what it returns:
 
 | Tool | |
 |---|---|
-| `declare`, `add_rules`, `remove_rules`, `check_rules` | text in, the notes and refusals out |
-| `step` | events, states, a time; the actions, and whether something waits |
-| `query` | a relation's rows by a pattern, or a question of section 6 |
-| `why`, `why_not` | the trees, as text or as rows |
-| `program`, `notes` | the rules there are, by relation, with their numbers; what is senseless now |
+| `add`, `remove`, `check` | text in, or rules by their numbers; the rules' numbers, notes and refusals out, each rule by itself |
+| `step` | a time, facts; the steps till nothing waits, with their actions, and the nearest time a timer waits for. One past a limit says why, and what was given is taken back |
+| `query` | a relation's rows by a pattern, as JSON values; of one on demand a question of section 6 |
+| `why`, `why_not` | the trees, as text or as rows `(node, parent, kind, relation, row, rule, change, what)`, so that a program can read them |
+| `program`, `notes` | the phases, the relations, the rules by relation or by number, a page at a time; what looks senseless now |
+| `take_back`, `limits` | section 7 |
 
-A tree is given as rows too, `(node, parent, rule, relation, row, kind)`, so that a program can read it. SQL over the
-relations comes with SQL's part.
+What the machine says is in the user's terms: a note or a circle names the relations that the program has, not those that the machine
+makes of them, and a note that a later rule of the same text makes untrue is not told. A fact of an input is of no phase.
+
+SQL over the relations comes with SQL's part. A machine lives as long as its server, till it can be kept in a store (K8). A fact of an
+input that comes as text is a rule without a body, with a number, and costs as much; states and events come as rows.
 
 ## 9. Laws
 
@@ -270,4 +276,4 @@ relation filled by a million rules takes a look at each.
 - **K6d, built.** Demand. W4: 150 random programs of two machines, one that keeps each relation and one that has some of them on
   demand, rules coming and going; both take and refuse the same rules, and have the same rows after each step; questions give the
   rows that are kept, with a "why" for each, or a "why not". `tests/circuit/steps/demand`.
-- **K6e.** The MCP server.
+- **K6e, built.** The MCP server; `tools/mcp` apart from `datascope`. `tests/circuit/mcp.jsonl`: a session of 44 requests, its answers compared.

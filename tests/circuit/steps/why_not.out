@@ -1,5 +1,3 @@
-note: why_not.dl:17:1: no rule reads 'near', and it is no output
-note: why_not.dl:19:1: no rule reads 'all', and it is no output
 note: why_not.dl:20:1: no rule reads 'next', and it is no output
 @1
   tell("bob", "too much")

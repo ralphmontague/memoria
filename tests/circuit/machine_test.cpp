@@ -1274,6 +1274,76 @@ std::string some_rule(Dice& dice, size_t phases)
 
 }
 
+TEST_CASE("what a machine says of its rules is in the user's terms", "[machine]")
+{
+    const auto texts = [](const std::vector<circuit::Note>& notes) {
+        Lines out;
+        for (const auto& n: notes) out.push_back(n.text);
+        return out;
+    };
+    Body b(".decl s(x: number, y: number) state\n.decl i(x: number) input\n.decl name(t: symbol)\n.decl d(x: number) demand\n.decl k(x: number)\n"
+           ".decl e(x: number) event\n.decl never(x: number)\n.phase one\n+s(x, x) :- e(x).\n.phase two\n");
+    auto& m = b.m;
+    const auto add = [&](const std::string& text) {
+        const auto p = read(text);
+        auto notes = m.add(p.rules[0], "t.dl");
+        REQUIRE(notes);
+        return *notes;
+    };
+    // A state read in a later phase is a relation of another name inside.
+    CHECK(texts(add(".phase two d(x) :- s(x, _), s(_, y), y > 1.")) == Lines{"t.dl:1:12: nothing joins s(x, _) with s(_, y): each match of the one meets each of the other"});
+    const auto unread = add(".phase two k(x) :- d(x), never(x).");
+    CHECK(texts(unread) == Lines{"t.dl:1:12: nothing fills 'never': no rule, no fact, and it is no input", "t.dl:1:12: no rule reads 'k', and it is no output"});
+    CHECK((m.holds(unread[0]) && m.holds(unread[1])));
+    CHECK(m.notes().size() == 3);
+    add(".phase two never(x) :- i(x).");
+    CHECK_FALSE(m.holds(unread[0]));
+    CHECK(m.holds(unread[1]));
+    CHECK(m.notes().size() == 2);
+    const uint64_t twice = m.newest();
+    CHECK(texts(add(".phase two never(x) :- i(x).")) == Lines{"t.dl:1:12: the rule is there already (t.dl:1:12)"});
+    CHECK(m.rule(twice)->times == 2);
+    CHECK(m.newest() == twice);
+    // A circle is told by the relations there are for the user.
+    CHECK(b.rule(".phase two d(x) :- i(x), !k(x).") == "t.dl:1:12: the rule closes a circle through a negation:\n"
+                                                      "  d reads k, negated (t.dl:1:12)\n"
+                                                      "  k reads d (t.dl:1:12)");
+    // The rules of a relation; one is taken by its number, as many times as it came.
+    const auto rel = [&](const char* name) { return size_t(m.declared().find_rel(name)); };
+    CHECK(m.rules_of(rel("never")) == std::set<uint64_t>{3, 4});
+    CHECK(m.rules_of(rel("s")) == std::set<uint64_t>{1, 2});
+    CHECK(m.rule(3)->head == rel("k"));
+    CHECK(m.rule(3)->reads == std::set<size_t>{rel("d"), rel("never")});
+    REQUIRE(m.remove(4));
+    CHECK(m.rule(4)->times == 1);
+    REQUIRE(m.remove(4));
+    CHECK_FALSE(m.rule(4));
+    CHECK(std::string(m.remove(4).error().message()) == "there is no rule 4");
+    CHECK(m.holds(unread[0]));
+    // An input's fact is of no phase, and any fact has a text.
+    add(".phase two i(1).");
+    CHECK(m.rule(m.newest())->phase == 0);
+    CHECK(b.rule("i(2).") == "");
+    CHECK(b.rule("+s(x, 0) :- i(x), e(x).") == "");
+    CHECK(b.rule("i(1).", -1) == "");
+    add(".phase two name(\"a b\").");
+    CHECK(m.rule(m.newest())->text == "name(\"a b\").");
+    b.step(1);
+    CHECK(b.rows("i") == Lines{"2"});
+    // A diagnosis is of the last step or question, and of no other error.
+    add(".phase two k(x) :- k(y), x = y + 1.");
+    add(".phase two k(1).");
+    m.set_limits({.levels = 10, .work = {}});
+    REQUIRE_FALSE(m.step(2));
+    CHECK(m.diagnosis());
+    REQUIRE_FALSE(m.step(0));
+    CHECK_FALSE(m.diagnosis());
+    REQUIRE_FALSE(m.step(2));
+    const std::optional<Word> any[] = {std::nullopt};
+    REQUIRE_FALSE(m.ask(rel("d"), any, [](auto) {}));
+    CHECK_FALSE(m.diagnosis());
+}
+
 TEST_CASE("relations on demand: what is derived, what is refused", "[machine][demand]")
 {
     const auto asked = [](Body& b, const std::string& rel, std::vector<std::optional<int64_t>> cells) {

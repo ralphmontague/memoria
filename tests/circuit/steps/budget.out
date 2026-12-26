@@ -1,5 +1,3 @@
-note: budget.dl:11:1: no rule reads 'path', and it is no output
-note: budget.dl:13:1: no rule reads 'apart', and it is no output
 @1
   say("not known yet", 1, 3)
   say("not known yet", 1, 8)

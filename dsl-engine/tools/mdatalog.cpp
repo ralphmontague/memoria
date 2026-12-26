@@ -19,6 +19,7 @@
 //   mdatalog program.dl [-F facts-dir] [-D output-dir | -D- | --expect dir] [--stats] [--fold rules]
 //   mdatalog program.dl [-F facts-dir] --circuit-check seed
 //   mdatalog program.dl --steps script | -
+//   mdatalog [program.dl] --mcp
 //
 // --steps: a program with events, a state, actions (docs/datalog-events-design.md), step by step. The
 // script's lines (`-`: from the standard input):
@@ -34,6 +35,9 @@
 //   rules           and facts, declarations, phases: added
 // A line that is refused prints why, and the script goes on. A step past a limit (100000 levels, 1000000000 rows if the script
 // says nothing) prints what went on, and what it was given is taken back.
+//
+// --mcp: a machine with the program, if there is one, for a model: a server of the Model Context Protocol on the standard input and output
+// (docs/datalog-why-design.md, 8). Its instructions and its tools say how to use it.
 //
 // --circuit-check: the program on the circuit of rules (docs/datalog-circuit-design.md), its rules
 // and facts in steps, some taken back and given again, against the engine's relations. Prints
@@ -61,7 +65,11 @@
 #include <sstream>
 #include <string>
 
+#include "mcp.hpp"
+#include "tell.hpp"
+
 using namespace memoria;
+using namespace memoria::mdatalog;
 
 namespace {
 
@@ -288,48 +296,6 @@ int dbsp_check(const std::string& text, const std::string& file, const std::stri
     return 0;
 }
 
-// A circuit's value as text, as DatalogEngine::field_text has it: a record by its type.
-template<class Circuit>
-std::string circuit_text(Circuit& c, const ee::Program& p, const std::string& type, ee::Kind kind, circuit::Word w, bool nested = false)
-{
-    auto fields = [&](const std::string& record, size_t from) {
-        const auto& fs = p.records.at(record);
-        std::string s;
-        for (size_t i = from; i < fs.size(); i++) {
-            const auto f = c.records().field(w, i);
-            s += (i > from ? ", " : "") + (f ? circuit_text(c, p, fs[i].record, f->kind, f->word, true) : "?");
-        }
-        return s;
-    };
-    const int64_t n = flow::int_of_word(w);
-    if (const auto a = p.adts.find(type); a != p.adts.end()) {
-        if (p.is_enum(type)) return "$" + a->second.at(size_t(n));
-        const auto tag = c.records().field(w, 0);
-        const std::string b = "$" + a->second.at(size_t(flow::int_of_word(tag->word)));
-        return p.records.at(b).size() == 1 ? b : b + "(" + fields(b, 1) + ")";
-    }
-    if (p.records.contains(type)) return n == 0 ? "nil" : "[" + fields(type, 0) + "]";
-    switch (kind) {
-        case ee::Kind::number: return std::to_string(n);
-        case ee::Kind::float_: {
-            char s[64];
-            std::snprintf(s, sizeof(s), "%.17g", flow::real_of_word(w));
-            return s;
-        }
-        case ee::Kind::symbol: {
-            const auto t = c.symbols().text(w);
-            if (!nested) return std::string(t);
-            std::string s = "\"";
-            for (const char ch: t) {
-                if (ch == '"' || ch == '\\') s += '\\';
-                s += ch;
-            }
-            return s + '"';
-        }
-        default: return std::to_string(w);
-    }
-}
-
 // `at_once`: all in one step. For a program that has no end while a part of it is missing, as
 // `n(x + 1) :- n(x), !last(x)` without the fact of last.
 int circuit_check(const std::string& text, const std::string& file, const std::string& facts, uint64_t seed, bool at_once = false)
@@ -460,6 +426,7 @@ int circuit_check(const std::string& text, const std::string& file, const std::s
 int run_steps(const std::string& text, const std::string& file, std::istream& script, const std::string& script_name)
 {
     circuit::Machine m;
+    Teller teller(m);
     m.set_limits({.levels = 100'000, .work = 1'000'000'000});
     bool failed = false;
     const auto refused = [&](const Error& e) {
@@ -472,6 +439,7 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
         if (weight > 0) {
             if (auto r = m.declare(*p); !r) return refused(r.error());
         }
+        std::vector<circuit::Note> said;
         for (const auto& r: p->rules) {
             if (weight < 0) {
                 if (auto gone = m.remove(r, where); !gone) refused(gone.error());
@@ -479,113 +447,17 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
             }
             auto notes = m.add(r, where);
             if (!notes) refused(notes.error());
-            else for (const auto& n: *notes) std::cout << "note: " << n.text << "\n";
+            else said.insert(said.end(), notes->begin(), notes->end());
         }
-    };
-    const auto print = [&](size_t rel, std::span<const circuit::Word> row) {
-        const auto& d = m.declared().rels[rel];
-        std::string s = d.name + "(";
-        for (size_t i = 0; i < row.size(); i++) {
-            s += (i ? ", " : "") + circuit_text(m, m.declared(), d.attrs[i].record, d.attrs[i].kind, row[i], true);
+        for (const auto& n: said) {
+            if (m.holds(n)) std::cout << "note: " << n.text << "\n";       // the rules after may have made it untrue
         }
-        return s + ")";
     };
     const auto say = [](std::vector<std::string> lines) {
         std::ranges::sort(lines);
         for (const auto& l: lines) std::cout << "  " << l << "\n";
     };
     size_t number = 0;
-    // What `why` and `why not` found, a line a node, down to a depth.
-    const auto tree = [&](const circuit::Explanation& e, size_t depth, size_t to_depth) {
-        using circuit::Reason;
-        const auto cells = [&](const Reason& r, size_t from, size_t to) {
-            std::string s;
-            for (size_t i = from; i < to; i++) {
-                const auto* a = r.relation ? &m.declared().rels[*r.relation].attrs[i] : nullptr;
-                std::string open = "_";
-                for (const auto& [x, y]: r.equal) {
-                    if (x == i || y == i) open = "_" + std::to_string(x);      // equal ones have one name
-                }
-                s += (i > from ? ", " : "") + (r.cells[i] ? circuit_text(m, m.declared(), a ? a->record : "", a ? a->kind : r.kinds[i], *r.cells[i], true) : open);
-            }
-            return s;
-        };
-        std::vector<std::vector<size_t>> kids(e.nodes.size());
-        for (size_t i = 1; i < e.nodes.size(); i++) kids[e.nodes[i].parent].push_back(i);
-        std::vector<bool> told(e.nodes.size());
-        const auto tell = [&](auto& self, size_t i, size_t depth) -> void {
-            // A row met more than once is told in full where the text has it first.
-            const char change = e.nodes[i].change;
-            if (e.nodes[i].kind == Reason::again) i = e.nodes[i].same;
-            const Reason& r = e.nodes[i];
-            const bool above = told[i] && r.kind == Reason::derived;
-            told[i] = true;
-            std::string s;
-            if (r.relation) s = (change ? std::string(1, change) : "") + m.declared().rels[*r.relation].name + "(" + cells(r, 0, r.cells.size()) + ")";
-            if (!r.what.empty() && !r.kinds.empty() && r.kind != Reason::fails) {
-                const size_t group = r.cells.size() - 1 - r.witnesses;
-                s = r.what + " = " + cells(r, group, r.cells.size()) + (group ? " for " + cells(r, 0, group) : "");
-            }
-            switch (r.kind) {
-                case Reason::given: s += change == '-' ? "" : "  given"; break;
-                case Reason::derived: s += above ? "  as above" : "  by " + m.rule(r.rule)->place; break;
-                case Reason::again: break;
-                case Reason::absent: s = "no " + s; break;
-                case Reason::aggregate: s += r.more ? ", of more than these:" : ""; break;
-                case Reason::member: s = "of " + (r.cells.empty() ? "a match" : cells(r, 0, r.cells.size())); break;
-                case Reason::deeper: s += "  not looked at further"; break;
-                case Reason::missing: {
-                    s = "no " + s;
-                    if (r.what == "no rules") s += "  no rule gives one";
-                    if (r.what == "unfinished") s += "  its recursion has not ended yet";
-                    if (e.unfit) s += "  rules with other heads: " + std::to_string(e.unfit);
-                    if (r.more) s += "  more rules than these";
-                    break;
-                }
-                case Reason::nearly: s = "by " + m.rule(r.rule)->place + (r.more ? "  lacks more than one condition, the first:" : "  lacks one condition:"); break;
-                case Reason::holds: break;
-                case Reason::lacks: s = "MISSING  " + (r.relation ? s : "that " + s); break;
-                case Reason::against: s = "IN THE WAY  " + s; break;
-                case Reason::fails: {
-                    const auto at = [&](size_t c) { return cells(r, c, c + 1); };
-                    s = "FALSE  " + (r.what == "=" && r.cells.size() == 2 ? at(0) + " = " + at(1)
-                                     : r.cells.size() == 2 && !std::isalpha(uint8_t(r.what[0])) ? at(0) + " " + r.what + " " + at(1)
-                                     : r.what + "(" + cells(r, 0, r.cells.size()) + ")");
-                    break;
-                }
-                case Reason::near: s = "there is " + s; break;
-            }
-            std::cout << std::string(2 * depth, ' ') << s << "\n";
-            if (above || depth == to_depth) return;
-            for (const size_t k: kids[i]) self(self, k, depth + 1);
-        };
-        tell(tell, 0, depth);
-    };
-    // Why a step was refused.
-    const auto diagnose = [&](const circuit::Diagnosis& d) {
-        const auto& rels = m.declared().rels;
-        const auto rows = [](uint64_t n) { return std::to_string(n) + (n == 1 ? " row" : " rows"); };
-        for (const auto& g: d.relations) {
-            const std::string is = (g.change ? std::string(1, g.change) : "") + rels[g.relation].name;
-            if (g.before == g.rows) std::cout << "  it was at " << is << ", of " << rows(g.rows) << "\n";
-            else std::cout << "  " << is << " had " << rows(g.before) << ", and " << g.rows << " when it was stopped\n";
-        }
-        if (d.level) std::cout << "  the recursion was at level " << *d.level << "\n";
-        for (const auto& g: d.grows) {
-            const auto& a = rels[g.relation].attrs[g.column];
-            std::cout << "  " << rels[g.relation].name << "." << a.name << (a.kind == ee::Kind::symbol ? " gets longer" : g.less ? " gets less" : " gets greater")
-                      << " with each level\n";
-        }
-        if (d.level && d.grows.empty() && !d.way.nodes.empty()) std::cout << "  no value grows on the way: it may end, with more rows\n";
-        for (const uint64_t r: d.rules) {
-            const auto told = m.rule(r);
-            std::cout << "  by " << told->place << "  " << told->text << "\n";
-        }
-        if (!d.way.nodes.empty()) {
-            std::cout << "  one of its last rows:\n";
-            tree(d.way, 2, 5);
-        }
-    };
     // `? r(1, _)`: the rows, derived for this if the relation is on demand.
     const auto ask = [&](const std::string& what, const std::string& where) {
         const auto p = sql::parse_datalog(what, where);
@@ -597,9 +469,9 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
         const auto of = m.cells_of(p->rules[0], where);
         if (!of) return refused(of.error());
         std::vector<std::string> rows;
-        if (auto r = m.ask(of->first, of->second, [&](auto row) { rows.push_back(print(of->first, row)); }); !r) {
+        if (auto r = m.ask(of->first, of->second, [&](auto row) { rows.push_back(teller.row(of->first, row)); }); !r) {
             refused(r.error());
-            if (m.diagnosis()) diagnose(*m.diagnosis());
+            if (m.diagnosis()) std::cout << teller.diagnosis(*m.diagnosis());
             return;
         }
         std::cout << what.substr(what.find_first_not_of(" \n"), what.size() - 1 - what.find_first_not_of(" \n")) << "\n";
@@ -627,7 +499,7 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
         const auto e = is_not ? m.why_not(of->first, of->second) : m.why(of->first, row);
         if (!e) return refused(e.error());
         std::cout << (is_not ? "why not\n" : "why\n");
-        tree(*e, 1, 1000);
+        std::cout << teller.tree(*e, 1, 1000);
     };
     change(text, std::filesystem::path(file).filename(), 1);
     if (failed) return 1;
@@ -657,7 +529,7 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
             }
             std::cout << name << "\n";
             std::vector<std::string> rows;
-            m.rows(size_t(rel), [&](auto row) { rows.push_back(print(size_t(rel), row)); });
+            m.rows(size_t(rel), [&](auto row) { rows.push_back(teller.row(size_t(rel), row)); });
             say(std::move(rows));
         }
         else if (l[0] == '-' && l.size() > 1 && std::isspace(uint8_t(l[1]))) {
@@ -701,12 +573,12 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
                 }
                 if (auto r = m.step(time); !r) {
                     refused(r.error());
-                    if (m.diagnosis()) diagnose(*m.diagnosis());
+                    if (m.diagnosis()) std::cout << teller.diagnosis(*m.diagnosis());
                     if (auto back = m.take_back(); !back) return 1;     // it has said why
                     break;
                 }
                 std::vector<std::string> lines;
-                m.actions([&](size_t rel, auto row) { lines.push_back(print(rel, row)); });
+                m.actions([&](size_t rel, auto row) { lines.push_back(teller.row(rel, row)); });
                 if (steps == 0 || !lines.empty()) std::cout << "@" << time << (steps ? " +" + std::to_string(steps) : "") << "\n";
                 say(std::move(lines));
                 steps++;
@@ -724,7 +596,7 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
 int main(int argc, char** argv)
 {
     std::string file, facts = ".", out = ".", expect, steps;
-    bool stats = false;
+    bool stats = false, mcp = false;
     int64_t dbsp_seed = -1, circuit_seed = -1;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
@@ -733,6 +605,7 @@ int main(int argc, char** argv)
         else if (a == "-D" && i + 1 < argc) out = argv[++i];
         else if (a.rfind("-D", 0) == 0 && a.size() > 2) out = a.substr(2);
         else if (a == "--stats") stats = true;
+        else if (a == "--mcp") mcp = true;
         else if (a == "--steps" && i + 1 < argc) steps = argv[++i];
         else if (a == "--expect" && i + 1 < argc) expect = argv[++i];
         else if (a == "--fold" && i + 1 < argc) options.fold_from = std::stoull(argv[++i]);
@@ -740,12 +613,13 @@ int main(int argc, char** argv)
         else if (a == "--circuit-check" && i + 1 < argc) circuit_seed = std::stoll(argv[++i]);
         else if (!a.empty() && a[0] != '-') file = a;
         else {
-            std::cerr << "usage: mdatalog program.dl [-F facts-dir] [-D output-dir | -D-] [--stats] [--expect dir] [--dbsp-check seed] [--fold rules] [--steps script]\n";
+            std::cerr << "usage: mdatalog program.dl [-F facts-dir] [-D output-dir | -D-] [--stats] [--expect dir] [--dbsp-check seed] [--fold rules] [--steps script | --mcp]\n";
             return 2;
         }
     }
+    if (mcp && file.empty()) return run_mcp("", "");
     if (file.empty()) {
-        std::cerr << "usage: mdatalog program.dl [-F facts-dir] [-D output-dir | -D-] [--stats] [--expect dir] [--dbsp-check seed] [--fold rules] [--steps script]\n";
+        std::cerr << "usage: mdatalog program.dl [-F facts-dir] [-D output-dir | -D-] [--stats] [--expect dir] [--dbsp-check seed] [--fold rules] [--steps script | --mcp]\n";
         return 2;
     }
     std::ifstream in(file);
@@ -756,6 +630,7 @@ int main(int argc, char** argv)
     std::stringstream ss;
     ss << in.rdbuf();
     const std::string text = ss.str();
+    if (mcp) return run_mcp(text, std::filesystem::path(file).filename());
     if (steps == "-") {
         return run_steps(text, file, std::cin, "-");
     }

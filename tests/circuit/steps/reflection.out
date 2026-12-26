@@ -1,4 +1,3 @@
-note: reflection.dl:12:1: no rule reads 'path', and it is no output
 @1
   say("nobody took", 1, 5)
   tell("changed", "+open", 1, 0)

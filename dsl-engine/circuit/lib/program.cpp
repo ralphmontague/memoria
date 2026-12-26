@@ -16,6 +16,8 @@
 
 #include <memoria/ee/analysis.hpp>
 
+#include "product.hpp"
+
 #include <algorithm>
 #include <format>
 #include <functional>
@@ -27,87 +29,8 @@ namespace memoria::circuit {
 namespace {
 
 using ee::Expr;
-using ee::ExprOp;
-using ee::ExprPtr;
 using ee::LitKind;
 using ee::Literal;
-
-void variables(const std::vector<Literal>& body, std::set<int>& out);
-
-void variables(const Expr& e, std::set<int>& out)
-{
-    if (e.op == ExprOp::var) {
-        out.insert(e.var);
-    }
-    for (const auto& a: e.args) {
-        variables(*a, out);
-    }
-    variables(e.body, out);
-}
-
-void variables(const std::vector<Literal>& body, std::set<int>& out)
-{
-    for (const auto& l: body) {
-        if (l.kind == LitKind::constraint) {
-            variables(*l.cond, out);
-        }
-        else {
-            for (const auto& a: l.atom.args) {
-                variables(*a, out);
-            }
-        }
-    }
-}
-
-std::string text_of(const ee::Atom& a)
-{
-    std::string s = a.rel + "(";
-    for (size_t i = 0; i < a.args.size(); i++) {
-        const Expr& e = *a.args[i];
-        s += i ? ", " : "";
-        s += e.op == ExprOp::var        ? e.name
-             : e.op == ExprOp::unnamed  ? "_"
-             : e.op == ExprOp::constant ? (e.kind == ee::Kind::symbol ? "\"" + e.text + "\"" : e.text)
-                                        : "..";
-    }
-    return s + ")";
-}
-
-// Two atoms of a body that nothing joins, not even by way of others: each match of the one meets
-// each of the other. An atom without variables is a condition, and multiplies nothing.
-std::optional<std::pair<const ee::Atom*, const ee::Atom*>> product(const ee::Program& program, const ee::Rule& rule)
-{
-    std::vector<int> group(size_t(rule.vars));
-    std::iota(group.begin(), group.end(), 0);
-    const std::function<int(int)> find = [&](int v) { return group[size_t(v)] == v ? v : group[size_t(v)] = find(group[size_t(v)]); };
-    for (const auto& l: rule.body) {
-        std::set<int> vars;
-        variables(std::vector<Literal>{l}, vars);
-        for (const int v: vars) {
-            group[size_t(find(v))] = find(*vars.begin());
-        }
-    }
-    const ee::Atom* first = nullptr;
-    int of_first = 0;
-    for (const auto& l: rule.body) {
-        std::set<int> vars;
-        if (l.kind == LitKind::atom && !program.rels[size_t(l.atom.rel_id)].single) {
-            variables(std::vector<Literal>{l}, vars);
-        }
-        if (vars.empty()) {
-            continue;
-        }
-        const int g = find(*vars.begin());
-        if (!first) {
-            first = &l.atom;
-            of_first = g;
-        }
-        else if (g != of_first) {
-            return std::pair{first, &l.atom};
-        }
-    }
-    return {};
-}
 
 }
 
@@ -219,13 +142,17 @@ std::string Program::circle(const Known& rule) const
             read_by(rule, at);
         }
     }
+    const auto name = [&](size_t relation) {
+        const std::string is = names_ ? names_(relation) : "";
+        return is.empty() ? program_.rels[relation].name : is;
+    };
     std::string edges;
     bool negated = false;
     if (from.contains(end)) {
         for (auto at = end; at != start; at = from.at(at).before) {
             const From& f = from.at(at);
             negated = negated || f.how == How::negated;
-            edges = std::format("\n  {} reads {}{} ({})", program_.rels[f.before.first].name, program_.rels[at.first].name,
+            edges = std::format("\n  {} reads {}{} ({})", name(f.before.first), name(at.first),
                                 f.how == How::negated ? ", negated" : f.how == How::aggregated ? " in an aggregate" : "",
                                 place(f.by->file, f.by->loc)) + edges;
         }
@@ -251,7 +178,7 @@ void Program::note(size_t relation, bool filled, const Known& rule, std::vector<
     const auto& d = program_.rels[relation];
     if (filled) {
         if (!d.output && !d.printsize) {
-            out.push_back({Note::unread, std::format("{}: no rule reads '{}', and it is no output", place(rule.file, rule.loc), d.name)});
+            out.push_back({Note::unread, std::format("{}: no rule reads '{}', and it is no output", place(rule.file, rule.loc), d.name), relation});
         }
         return;
     }
@@ -266,7 +193,7 @@ void Program::note(size_t relation, bool filled, const Known& rule, std::vector<
         }
     }
     out.push_back({Note::unfilled, std::format("{}: nothing fills '{}': no rule, no fact, and it is no input{}{}",
-                                               place(rule.file, rule.loc), d.name, near, near.empty() ? "" : "?")});
+                                               place(rule.file, rule.loc), d.name, near, near.empty() ? "" : "?"), relation});
 }
 
 Expected<std::vector<Note>> Program::add(ee::Rule rule, const std::string& file)
@@ -293,9 +220,8 @@ Expected<std::vector<Note>> Program::add(ee::Rule rule, const std::string& file)
                                                    place(there.file, there.loc))});
         return out;
     }
-    if (const auto p = product(program_, rule)) {
-        out.push_back({Note::product, std::format("{}: nothing joins {} with {}: each match of the one meets each of the other",
-                                                  place(known.file, known.loc), text_of(*p->first), text_of(*p->second))});
+    if (const auto p = product(program_, rule); !p.empty()) {
+        out.push_back({Note::product, std::format("{}: {}", place(known.file, known.loc), p)});
         products_[change->rule] = out;
     }
     relations_[known.head].filled_by.insert(change->rule);

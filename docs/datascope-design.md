@@ -261,7 +261,7 @@ Status: built, 2026-11-27.
 
 `datascope mcp --http` serves the same tools over the MCP Streamable HTTP transport, on Memoria's
 own HTTP server (`runtimes/http`). The stdio mode stays, and both transports call one protocol
-layer (`mcp.hpp`: `parse_mcp_body()`, `McpServer::dispatch()`), which knows no transport. The
+layer (`tools/mcp`, `memoria/mcp/server.hpp`: `parse_body()`, `Server::dispatch()`; `mcp.hpp` has datascope's tools over it), which knows no transport. The
 HTTP transport is `mcp_http.hpp` (`McpHttpServer`, `run_mcp_http()`), in the library
 `DatascopeHttp`, built when `runtimes/http` is.
 

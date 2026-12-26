@@ -46,8 +46,8 @@ add_subdirectory(sql)
 add_subdirectory(bindings)
 
 # mdatalog: a Datalog program run as `souffle` runs it (-F facts, -D outputs).
-add_executable(mdatalog tools/mdatalog.cpp)
-target_link_libraries(mdatalog PRIVATE MemoriaSql MemoriaCircuit)
+add_executable(mdatalog tools/mdatalog.cpp tools/tell.cpp tools/mcp.cpp)
+target_link_libraries(mdatalog PRIVATE MemoriaSql MemoriaCircuit McpLib)
 
 # msql: the SQL engine's shell.
 # docs/msql-design.md.

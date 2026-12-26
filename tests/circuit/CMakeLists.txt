@@ -37,3 +37,13 @@ foreach(script ${CIRCUIT_SCRIPTS})
                    -P ${CMAKE_CURRENT_SOURCE_DIR}/steps/run.cmake)
   set_tests_properties(circuit.steps.${name} PROPERTIES LABELS circuit TIMEOUT 60)
 endforeach()
+
+# A model's session with a machine (docs/datalog-why-design.md, 8): mcp.jsonl is what it sends.
+add_test(NAME circuit.mcp_session
+  COMMAND ${CMAKE_COMMAND}
+    -DDATASCOPE=$<TARGET_FILE:mdatalog>
+    -DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/mcp.jsonl
+    -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/mcp.expected.jsonl
+    -DARGS=--mcp
+    -P ${CMAKE_SOURCE_DIR}/tools/datascope/tests/run_session.cmake)
+set_tests_properties(circuit.mcp_session PROPERTIES LABELS circuit TIMEOUT 60)

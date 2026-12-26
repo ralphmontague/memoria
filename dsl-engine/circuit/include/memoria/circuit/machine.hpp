@@ -39,6 +39,8 @@ public:
     using Row = std::vector<Word>;
 
     explicit Machine(const Options& options = {});
+    Machine(const Machine&) = delete;
+    Machine& operator=(const Machine&) = delete;
 
     // As Program's, and the phases and the budgets. A relation's id here is its place among those declared; the
     // first are the machine's own: `now(time: number)`, the step's time, and what the phases did
@@ -47,10 +49,15 @@ public:
     const ee::Program& declared() const noexcept { return user_; }
 
     // As Program's; the rule names its phase. A fact of an event, a state or a timer is a change
-    // from outside, for the next step.
+    // from outside, for the next step. The notes are in the user's terms: of a relation on demand none is "unread".
     Expected<std::vector<Note>> add(ee::Rule rule, const std::string& file);
     Expected<void> remove(ee::Rule rule, const std::string& file);
+    Expected<void> remove(uint64_t number);
     Expected<std::vector<Note>> check(ee::Rule rule, const std::string& file);
+    // Those that hold now, for the program as it is.
+    std::vector<Note> notes() const;
+    // Whether a note of an earlier rule is still so.
+    bool holds(const Note& note) const { return (note.kind != Note::unread && note.kind != Note::unfilled) || suspects_.contains(note.relation); }
 
     // From outside, for the next step. An event's row or a timer's comes (+1) or, if it has not
     // been taken yet, goes again (-1). A state's row is there or not, whatever the rules wished
@@ -95,9 +102,16 @@ public:
     struct Told {
         std::string place, text;            // "file:line:column", as written
         size_t phase;
+        size_t head;
+        std::set<size_t> reads;             // relations, wherever in the rule
+        uint64_t times;                     // that it was added
     };
-    // The rule of this number, if it is there.
+    // The rule of this number, if it is there. Numbers go up from 1, and are not given again.
     std::optional<Told> rule(uint64_t number) const;
+    uint64_t newest() const noexcept { return last_; }
+    // The rules that fill the relation or read it.
+    std::set<uint64_t> rules_of(size_t relation) const;
+    const std::vector<std::string>& phases() const noexcept { return phases_; }
 
     // The nearest time that a timer waits for.
     std::optional<int64_t> wake() const noexcept;
@@ -148,8 +162,8 @@ private:
         std::map<std::pair<size_t, size_t>, std::vector<Row>> shown;    // in the sight of a phase, of a phase
         std::map<size_t, size_t> answered;      // an event's rows that a phase's rules matched
         std::set<uint64_t> matched_by;          // the rules that match an event or a timer
-        // Once some relation is on demand, of those that rules derive:
         std::set<uint64_t> read_by;             // rules, wherever in them
+        // Once some relation is on demand, of those that rules derive:
         bool rests{};                           // on a relation on demand, or is one
         bool denies{};                          // below it a negation or an aggregate reads one that rests
     };
@@ -163,6 +177,7 @@ private:
         bool momentary{};
         std::set<size_t> rests_on, reads;       // derived relations that it matches; all that it reads
         std::vector<size_t> aside;              // of these the derived ones that a negation or an aggregate reads
+        std::string product;                    // the note, if nothing joins two parts of its body
     };
     struct FormAt {
         size_t rows, asked;
@@ -190,6 +205,8 @@ private:
     std::unordered_map<uint64_t, uint64_t> ours_;       // our numbers by the circuit's
     std::unordered_map<uint64_t, uint64_t> asks_of_;    // likewise, the rules that ask for others' sake
     std::unordered_map<uint64_t, uint64_t> gone_;       // likewise, those they had before `put` since the last step
+    std::set<size_t> suspects_;                         // the derived relations that rules read and none fills, or the reverse
+    std::set<uint64_t> products_;                       // the rules with a note of their own
     std::set<uint64_t> moved_;                          // rules with more than one number since then, by ours
     std::vector<size_t> special_;                       // the relations that are more than derived or given
     std::unordered_map<size_t, std::pair<size_t, size_t>> wish_of_;     // by relation of program_: its phase, its relation
@@ -235,6 +252,7 @@ private:
     const std::string& name(size_t relation) const noexcept { return user_.rels[relation].name; }
     const std::string& inner_name(size_t inner) const noexcept { return program_.declared().rels[inner].name; }
     std::string in_phase(const char* word, size_t phase) const;
+    std::string text(ee::Rule rule) const;
 
     // Relations and rules of our own in the circuit.
     Expected<size_t> hidden(const std::string& name, const std::vector<ee::Attr>& attrs, size_t stage = 0);
@@ -261,7 +279,7 @@ private:
     void swap_marks(Marks& marks);
     Expected<void> turn_to(Marks& marks);
     void unmake();
-    Expected<void> may_ask() const;
+    Expected<void> may_ask();
     Expected<void> supposing(size_t relation, std::span<const std::optional<Word>> cells, const std::function<Expected<void>(size_t inner)>& fn);
     Expected<Explanation> not_there(size_t relation, const std::vector<size_t>& inner, std::span<const std::optional<Word>> cells, const WhyLimits& limits);
 
@@ -271,6 +289,10 @@ private:
     Expected<void> answers(const ee::Rule& rule, size_t phase, const std::string& file, std::optional<size_t> only, int weight);
     Expected<void> unanswered(size_t event, size_t phase, int weight);
     Row described(uint64_t id, const Kept& rule);
+
+    // The relation's note, if it deserves one, at a rule that fills or reads it.
+    void note(size_t relation, bool filled, const std::string& place, std::vector<Note>& out) const;
+    void suspect(size_t relation);
 
     // The checks, in the user's terms.
     Expected<Kept> look_at(const ee::Rule& rule, const std::string& file) const;

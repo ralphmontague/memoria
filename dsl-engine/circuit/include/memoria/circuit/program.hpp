@@ -22,6 +22,7 @@
 #include <memoria/circuit/circuit.hpp>
 #include <memoria/ee/ir.hpp>
 
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
@@ -41,6 +42,7 @@ struct Note {
     };
     Kind kind;
     std::string text;   // "file:line:column: ..."
+    size_t relation{};  // of the first two: the one that is said to be so
 };
 
 class Program {
@@ -63,6 +65,9 @@ public:
     // The notes that hold now, for the program as it is. By the relations and the rules
     // with notes of their own, not by all the rules.
     std::vector<Note> notes() const;
+
+    // How a relation is called in what is said of a circle; its own name if there is none, or this gives nothing.
+    void set_names(std::function<std::string(size_t relation)> names) { names_ = std::move(names); }
 
     // What the last `add` or `remove` that was taken came to.
     const RuleChange& last() const noexcept { return last_; }
@@ -90,6 +95,7 @@ private:
 
     ee::Program program_;
     Circuit circuit_;
+    std::function<std::string(size_t)> names_;
     std::vector<Relation_> relations_;
     std::unordered_map<uint64_t, Known> rules_;         // by the circuit's numbers
     std::map<uint64_t, std::vector<Note>> products_;
