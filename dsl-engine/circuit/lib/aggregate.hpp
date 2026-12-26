@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include <memoria/circuit/exact.hpp>
 #include <memoria/ee/ir.hpp>
 #include <memoria/ee/values.hpp>
 #include <memoria/flow/batch.hpp>
@@ -61,7 +62,7 @@ struct Aggregate {
 // depend on the order; the number of rows; the infinities and NaNs.
 class Total {
 public:
-    static constexpr size_t DIGITS = 68, PARTS = DIGITS + 4;
+    static constexpr size_t DIGITS = exact::DIGITS, PARTS = DIGITS + 4;
 
     // `each(part, weight)` for a value that comes `weight` times.
     template <typename Fn>
@@ -94,7 +95,6 @@ private:
 
     // A value's digits, and the first's place.
     static size_t split(const Aggregate& a, Word value, int64_t (&digits)[3]) noexcept;
-    long double real() const noexcept;
 };
 
 }

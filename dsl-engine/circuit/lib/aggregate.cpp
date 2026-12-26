@@ -25,22 +25,9 @@ namespace {
 constexpr int POINT = 1088;        // the digits' first bit is 2^-POINT: below the least double, 2^-1074
 }
 
-size_t Total::split(const Aggregate& a, Word value, int64_t (&digits)[3]) noexcept
+size_t exact::split(double v, int64_t (&digits)[3]) noexcept
 {
     digits[0] = digits[1] = digits[2] = 0;
-    const ee::Kind kind = *a.target;
-    if (a.fn == AggFn::sum && kind != ee::Kind::float_) {
-        const uint64_t v = kind == ee::Kind::number ? uint64_t(flow::int_of_word(value)) : value;
-        digits[0] = int64_t(v & 0xffffffff);
-        digits[1] = int64_t(v >> 32);
-        return 0;
-    }
-    const double v = kind == ee::Kind::float_ ? flow::real_of_word(value)
-                   : kind == ee::Kind::number ? double(flow::int_of_word(value)) : double(value);
-    if (!std::isfinite(v)) {
-        digits[0] = 1;
-        return std::isnan(v) ? NONE : v > 0 ? PLUS : MINUS;
-    }
     if (v == 0) {
         return 0;
     }
@@ -57,7 +44,26 @@ size_t Total::split(const Aggregate& a, Word value, int64_t (&digits)[3]) noexce
     return size_t(at / 32);
 }
 
-long double Total::real() const noexcept
+size_t Total::split(const Aggregate& a, Word value, int64_t (&digits)[3]) noexcept
+{
+    digits[0] = digits[1] = digits[2] = 0;
+    const ee::Kind kind = *a.target;
+    if (a.fn == AggFn::sum && kind != ee::Kind::float_) {
+        const uint64_t v = kind == ee::Kind::number ? uint64_t(flow::int_of_word(value)) : value;
+        digits[0] = int64_t(v & 0xffffffff);
+        digits[1] = int64_t(v >> 32);
+        return 0;
+    }
+    const double v = kind == ee::Kind::float_ ? flow::real_of_word(value)
+                   : kind == ee::Kind::number ? double(flow::int_of_word(value)) : double(value);
+    if (!std::isfinite(v)) {
+        digits[0] = 1;
+        return std::isnan(v) ? NONE : v > 0 ? PLUS : MINUS;
+    }
+    return exact::split(v, digits);
+}
+
+long double exact::sum(std::span<const int64_t, DIGITS> digits) noexcept
 {
     // The digits with carries, then the sign, then the 64 highest bits, the last of them 1 if
     // any bit below is: rounding that to a double is rounding the sum.
@@ -65,7 +71,7 @@ long double Total::real() const noexcept
     std::array<uint32_t, N> d{};
     __int128 carry = 0;
     for (size_t i = 0; i < N; i++) {
-        carry += i < DIGITS ? part_[i] : 0;
+        carry += i < DIGITS ? digits[i] : 0;
         d[i] = uint32_t(uint64_t(carry));
         carry >>= 32;
     }
@@ -115,7 +121,7 @@ std::optional<Word> Total::value(const Aggregate& a) const noexcept
     }
     constexpr double INF = std::numeric_limits<double>::infinity();
     const long double sum = part_[NONE] || (part_[PLUS] && part_[MINUS]) ? std::numeric_limits<long double>::quiet_NaN()
-                          : part_[PLUS] ? INF : part_[MINUS] ? -INF : real();
+                          : part_[PLUS] ? INF : part_[MINUS] ? -INF : exact::sum(std::span(part_).first<DIGITS>());
     if (a.fn == AggFn::sum) {
         return flow::word_of_real(double(sum));
     }

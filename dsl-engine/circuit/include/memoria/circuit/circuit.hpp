@@ -102,6 +102,12 @@ public:
     // kinds. One that is a condition is of kind boolean.
     size_t add_function(OutsideFunction function);
 
+    // The relation of a grouping's rows: the group's columns of the relation `of`, then its values. The rows of `of` are kept
+    // nowhere: rules and facts may fill it, nothing else may read it, and `rows` says it has none.
+    size_t add_grouping(size_t of, Grouping grouping);
+    // Another grouping in the place of one that has no groups, over columns of the same kinds.
+    void set_grouping(size_t values, Grouping grouping);
+
     // A rule for the next step: +1 adds it, -1 takes it away. `rule` is analysed (ee), its
     // relations' ids those of this circuit. One rule may be added more than once, and
     // is there until it was taken away as often. A recursion through a negation or an aggregate

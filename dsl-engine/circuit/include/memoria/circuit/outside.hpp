@@ -12,18 +12,21 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Functions that whoever holds the circuit gives it (docs/sql-datalog-views-design.md, 13).
+// Functions and groupings that whoever holds the circuit gives it (docs/sql-datalog-views-design.md, 13 and 14).
 
 #pragma once
 
+#include <memoria/ee/values.hpp>
 #include <memoria/flow/batch.hpp>
 
 #include <memoria/core/error.hpp>
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <span>
 #include <string>
+#include <vector>
 
 namespace memoria::circuit {
 
@@ -33,6 +36,41 @@ struct OutsideFunction {
     // false: no value, and the match gives nothing. A condition is one that has the value 1 or none: the calls after it
     // are not made then. An error is the step's.
     std::function<Expected<bool>(std::span<const flow::Word> args, flow::Word& value)> call;
+};
+
+// A relation made of another's rows by groups. A group is asked what rows it has when one of its own came or went.
+struct Grouping {
+    // What a row adds to its group.
+    class Parts {
+    public:
+        virtual ~Parts() = default;
+        // `times` more of the pair of words.
+        virtual void add(flow::Word which, flow::Word part, int64_t times = 1) = 0;
+        // A value of the extreme of this number.
+        virtual void extreme(size_t number, flow::Word value) = 0;
+    };
+    // The pairs of a group and how many there are of each, sorted; those that there are none of are left out. A number of times
+    // may be below 0, if parts were added so.
+    struct Part {
+        flow::Word which, part;
+        int64_t times;
+    };
+    class Rows {
+    public:
+        virtual ~Rows() = default;
+        // A row of the group, its cells after the group's own.
+        virtual void row(std::span<const flow::Word> values) = 0;
+    };
+
+    std::string name;                      // as `why` tells it
+    size_t group{};                        // the first columns of a row are its group's
+    std::vector<ee::Kind> values;          // the cells of a group's row after them
+    std::vector<uint8_t> extremes;         // 1: the greatest word is asked for, 0: the least
+    // Equal rows give equal parts each time; a row that goes is asked once more. An error of either is the step's.
+    std::function<Expected<void>(std::span<const flow::Word> row, Parts& parts)> parts;
+    // `extremes`: none where the group has no value. Called as long as something is left of the group; one with nothing left has no row.
+    std::function<Expected<void>(std::span<const flow::Word> group, std::span<const Part> parts,
+                                 std::span<const std::optional<flow::Word>> extremes, Rows& rows)> rows;
 };
 
 }

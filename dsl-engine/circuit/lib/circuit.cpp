@@ -104,6 +104,7 @@ struct Circuit::Impl {
         std::vector<size_t> asked_by;   // aggregates, whose groups they are
         std::optional<Cut> cut{};       // what it is of its relation
         std::optional<size_t> found_for, values_of;     // the aggregate whose rows, whose values they are
+        std::optional<size_t> grouped_for{}, groups_of{};       // the grouping whose rows, whose groups' they are
         std::optional<size_t> id;       // among those of `outside`; none: made here, for an absence or an aggregate
         std::optional<size_t> queued;   // the rank it waits for its turn at
         size_t stage{};                 // turns are taken by it first
@@ -262,6 +263,17 @@ struct Circuit::Impl {
         NodePtr before, there, parts, extreme;
     };
 
+    // A grouping from outside: the sums of its parts, by group, and of each extreme its values.
+    struct Grp {
+        Grouping is;
+        size_t found, values;
+        Arrangement table;              // (group, which, part)
+        std::vector<Arrangement> extremes;      // (group, value)
+        Rows change;                    // of the rows found, in this step
+        NodePtr before, parts;
+        std::vector<NodePtr> extreme;
+    };
+
     struct Pat {
         Pat(const Pattern& p, Pool& pool):
             is(p), held(pool, 2 + p.width), new_edges(pool, 2 + p.edge_consts()), new_kids(pool, 1),
@@ -381,6 +393,7 @@ struct Circuit::Impl {
     std::unordered_map<std::string, size_t> cut_of; // the relations that absences ask
     std::unordered_map<std::string, size_t> agg_of;
     std::vector<Agg> aggs;
+    std::vector<Grp> grps;
     std::vector<size_t> new_edges;                  // patterns that have some in this step
 
     std::vector<Arrangement> tokens_;               // by width: b, values
@@ -440,7 +453,7 @@ struct Circuit::Impl {
 
     // A table by its place: it may move while a step runs.
     struct At {
-        enum Kind: uint32_t { tokens, net, net_by_consts, kids, counts, given, order, group, waiting,
+        enum Kind: uint32_t { tokens, net, net_by_consts, kids, counts, given, order, group, parts, extreme, waiting,
                               change, delta, new_edges, new_kids, agenda };         // no tables: what waits, in Kept
         Kind kind;
         uint32_t of{}, at{};
@@ -456,6 +469,8 @@ struct Circuit::Impl {
             case At::given: return *rels[t.of].given;
             case At::order: return rels[t.of].orders[t.at].rows;
             case At::group: return aggs[t.of].table;
+            case At::parts: return grps[t.of].table;
+            case At::extreme: return grps[t.of].extremes[t.at];
             default: return readings[t.of].waiting;
         }
     }
@@ -710,6 +725,9 @@ struct Circuit::Impl {
             a.change.clear();
             a.touched.clear();
         }
+        for (auto& g: grps) {
+            g.change.clear();
+        }
         for (auto& t: new_tokens) {
             t.clear();
         }
@@ -876,6 +894,10 @@ struct Circuit::Impl {
         }
         for (const auto& a: aggs) {
             table(a.table);
+        }
+        for (const auto& g: grps) {
+            table(g.table);
+            std::ranges::for_each(g.extremes, table);
         }
         for (const auto& l: layers) {
             n += words_of(l);
@@ -1416,6 +1438,26 @@ struct Circuit::Impl {
     size_t rank_of(size_t relation) const { return rels[relation].stage * STAGE + ranks[rels[relation].node]; }
 
     size_t relation_of(const PlanStep& s, const Agg& a) const { return s.pattern.kind == Pattern::head ? a.asked : a.values; }
+
+    size_t add_grouping(size_t of, Grouping grouping)
+    {
+        const size_t found = outside[of], id = grps.size(), g = grouping.group;
+        Relation values{grouping.name, {rels[found].is.kinds.begin(), rels[found].is.kinds.begin() + ptrdiff_t(g)}};
+        values.kinds.append_range(grouping.values);
+        const size_t v = add_relation(std::move(values), outside.size());
+        Grp a{std::move(grouping), found, v, table(g + 2), {}, Rows(pool, rels[found].is.kinds.size()), {}, {}, {}};
+        for (size_t e = 0; e < a.is.extremes.size(); e++) {
+            a.extremes.push_back(table(g + 1));
+            a.extreme.emplace_back();
+        }
+        grps.push_back(std::move(a));
+        rels[found].grouped_for = id;
+        rels[v].groups_of = id;
+        asks(found);
+        set_stage(v, rels[found].stage);
+        count_use(v, found, 1, true);
+        return outside.size() - 1;
+    }
 
     // The aggregate, its rule changed as often as those that ask it.
     Expected<size_t> aggregate(const std::shared_ptr<const Aggregate>& a, int weight, size_t stage)
@@ -2000,7 +2042,7 @@ struct Circuit::Impl {
             if (w.out.nodes[n].kind == Reason::deeper) {
                 LOGOS_TRY_VOID(why_row(w, n));
             }
-            else if (w.out.nodes[n].kind == Reason::aggregate) {
+            else if (w.out.nodes[n].kind == Reason::aggregate && rels[w.relations[n]].values_of) {
                 LOGOS_TRY_VOID(why_value(w, n));
             }
         }
@@ -2015,6 +2057,9 @@ struct Circuit::Impl {
     Expected<void> why_row(Why& w, size_t node)
     {
         const size_t relation = w.relations[node];
+        if (rels[relation].groups_of) {
+            return why_group(w, node);
+        }
         const Cells cells = w.out.nodes[node].cells;
         Row row;
         for (const auto& c: cells) {
@@ -2084,6 +2129,35 @@ struct Circuit::Impl {
         }));
         w.out.nodes[node].more |= search.cut();
         w.out.looked += search.looked();
+        return {};
+    }
+
+    // Some of the rows that a group's row is of.
+    Expected<void> why_group(Why& w, size_t node)
+    {
+        const Grp& of = grps[*rels[w.relations[node]].groups_of];
+        w.out.nodes[node].kind = Reason::aggregate;
+        w.out.nodes[node].what = of.is.name;
+        Cells head = w.out.nodes[node].cells;
+        head.resize(of.is.group);
+        head.resize(rels[of.found].is.kinds.size());
+        size_t shown = 0;
+        for (const uint64_t rule: rels[of.found].rules) {
+            const auto steps = steps_of(rule);
+            Search search(steps, [&](size_t r) { return table_of(r); }, w.indexes, world, pool, limits_left(w));
+            LOGOS_TRY_VOID(search.run(head, [](size_t, auto) { return true; }, [&](const Search::Met& met, const Row& found) {
+                if (shown++ >= w.limits.members) {
+                    w.out.nodes[node].more = true;
+                    return false;
+                }
+                const size_t n = add_reason(w, Reason::member, node, of.found, Cells(found.begin(), found.end()));
+                w.out.nodes[n].rule = rule;
+                add_met(w, n, steps, met);
+                return true;
+            }));
+            w.out.nodes[node].more |= search.cut();
+            w.out.looked += search.looked();
+        }
         return {};
     }
 
@@ -3037,13 +3111,10 @@ struct Circuit::Impl {
     }
 
     // The values of the groups that a step touched, the old ones taken back.
-    Expected<void> reduce(Agg& a, Rel& values)
+    // The first `g` columns of the rows, that are sorted, each once more.
+    static Expected<void> groups_in(const Rows& change, size_t g, Rows& touched)
     {
-        const size_t g = a.is->group.size(), n = values.is.kinds.size();
-        const Rows change = std::exchange(a.change, Rows(pool, a.change.columns()));
-        const Rel& asked = rels[a.asked];
-        Rows touched = std::exchange(a.touched, Rows(pool, g));
-        std::vector<Word> row(a.table.columns()), group(g);
+        std::vector<Word> group(g);
         bool any = false;
         for (const auto& f: change.frames()) {
             const BatchView v = f.view();
@@ -3059,6 +3130,17 @@ struct Circuit::Impl {
                 }
             }
         }
+        return {};
+    }
+
+    Expected<void> reduce(Agg& a, Rel& values)
+    {
+        const size_t g = a.is->group.size(), n = values.is.kinds.size();
+        const Rows change = std::exchange(a.change, Rows(pool, a.change.columns()));
+        const Rel& asked = rels[a.asked];
+        Rows touched = std::exchange(a.touched, Rows(pool, g));
+        std::vector<Word> row(a.table.columns());
+        LOGOS_TRY_VOID(groups_in(change, g, touched));
         LOGOS_TRY(touched, run.sort(std::move(touched)));
         touched.once();
         LOGOS_TRY(auto old, run.join(a.before, touched, values.orders[0].rows, g, range(g, g + n)));
@@ -3143,6 +3225,159 @@ struct Circuit::Impl {
         return {};
     }
 
+    // What rows add to their groups, times their weights.
+    struct PartsOf final: Grouping::Parts {
+        Rows& parts;
+        std::vector<Rows>& extremes;
+        std::vector<Word> row;          // the group, which, part
+        size_t g;
+        int64_t weight{};
+        Expected<void> result;
+
+        PartsOf(Rows& p, std::vector<Rows>& e, size_t group): parts(p), extremes(e), row(group + 2), g(group) {}
+        void add(Word which, Word part, int64_t times) override
+        {
+            row[g] = which;
+            row[g + 1] = part;
+            if (result && times) {
+                result = parts.append(row, times * weight);
+            }
+        }
+        void extreme(size_t number, Word value) override
+        {
+            row[g] = value;
+            if (result) {
+                result = extremes[number].append(std::span(row).first(g + 1), weight);
+            }
+        }
+    };
+    struct RowsOf final: Grouping::Rows {
+        circuit::Rows& to;
+        std::vector<Word> cells;
+        size_t g;
+        Expected<void> result;
+
+        RowsOf(circuit::Rows& t, size_t group): to(t), cells(t.columns()), g(group) {}
+        void row(std::span<const Word> values) override
+        {
+            std::ranges::copy(values, cells.begin() + ptrdiff_t(g));
+            if (result) {
+                result = to.append(cells, 1);
+            }
+        }
+    };
+
+    // The rows of the groups that changed, and no more those that they had.
+    Expected<void> regroup(size_t id, Rel& values)
+    {
+        Grp& a = grps[id];
+        const size_t g = a.is.group, n = values.is.kinds.size(), k = a.extremes.size();
+        const Rows change = std::exchange(a.change, Rows(pool, a.change.columns()));
+        Rows touched(pool, g);
+        LOGOS_TRY_VOID(groups_in(change, g, touched));
+        if (touched.empty()) {
+            return {};
+        }
+        LOGOS_TRY(auto old, run.join(a.before, touched, values.orders[0].rows, g, range(g, g + n)));
+        old.negate();
+        values.change.take(std::move(old));
+
+        Rows parts(pool, g + 2);
+        std::vector<Rows> extremes;
+        for (size_t e = 0; e < k; e++) {
+            extremes.emplace_back(pool, g + 1);
+        }
+        {
+            PartsOf to(parts, extremes, g);
+            std::vector<Word> row(change.columns());
+            for (const auto& f: change.frames()) {
+                const BatchView v = f.view();
+                for (size_t i = 0; i < v.rows(); i++) {
+                    for (size_t c = 0; c < row.size(); c++) {
+                        row[c] = v.column(c)[i];
+                    }
+                    std::copy_n(row.begin(), g, to.row.begin());
+                    to.weight = v.weights()[i];
+                    LOGOS_TRY_VOID(a.is.parts(row, to));
+                    LOGOS_TRY_VOID(std::exchange(to.result, {}));
+                }
+            }
+        }
+        LOGOS_TRY(parts, run.sort(std::move(parts)));
+        LOGOS_TRY_VOID(add_to(At{At::parts, uint32_t(id)}, parts));
+        for (size_t e = 0; e < k; e++) {
+            LOGOS_TRY(extremes[e], run.sort(std::move(extremes[e])));
+            LOGOS_TRY_VOID(add_to(At{At::extreme, uint32_t(id), uint32_t(e)}, extremes[e]));
+        }
+
+        LOGOS_TRY(auto all, run.join(a.parts, touched, a.table, g, range(g, g + a.table.columns())));
+        LOGOS_TRY(const auto there, run.sort(std::move(all)));
+        for (size_t e = 0; e < k; e++) {
+            LOGOS_TRY(extremes[e], run.extreme(a.extreme[e], touched, a.extremes[e], g, a.is.extremes[e]));
+        }
+        // All of them are in the groups' order.
+        struct Reader {
+            const Rows& rows;
+            size_t frame{}, at{};
+            // Whether the next row is of this group.
+            bool is(std::span<const Word> group)
+            {
+                while (frame < rows.frames().size() && at == rows.frames()[frame].rows()) {
+                    frame++;
+                    at = 0;
+                }
+                if (frame == rows.frames().size()) {
+                    return false;
+                }
+                const BatchView v = rows.frames()[frame].view();
+                for (size_t c = 0; c < group.size(); c++) {
+                    if (v.column(c)[at] != group[c]) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+            Word cell(size_t c) const { return rows.frames()[frame].view().column(c)[at]; }
+            int64_t weight() const { return rows.frames()[frame].view().weights()[at]; }
+        };
+        Reader next{there};
+        std::vector<Reader> ends;
+        for (const Rows& e: extremes) {
+            ends.push_back({e});
+        }
+        std::vector<Word> group(g);
+        std::vector<Grouping::Part> of;
+        std::vector<std::optional<Word>> best(k);
+        RowsOf to(values.change, g);
+        for (const auto& f: touched.frames()) {
+            for (size_t i = 0; i < f.rows(); i++) {
+                for (size_t c = 0; c < g; c++) {
+                    group[c] = f.view().column(c)[i];
+                }
+                of.clear();
+                for (; next.is(group); next.at++) {
+                    of.push_back({next.cell(g), next.cell(g + 1), next.weight()});
+                }
+                bool some = !of.empty();
+                for (size_t e = 0; e < k; e++) {
+                    best[e].reset();
+                    if (ends[e].is(group)) {
+                        best[e] = ends[e].cell(g);
+                        ends[e].at++;
+                        some = true;
+                    }
+                }
+                if (!some) {
+                    continue;
+                }
+                std::ranges::copy(group, to.cells.begin());
+                LOGOS_TRY_VOID(a.is.rows(group, of, best, to));
+                LOGOS_TRY_VOID(std::exchange(to.result, {}));
+            }
+        }
+        return {};
+    }
+
     // The least or the greatest text of each group: a word's order is not its text's, so
     // the group is read whole.
     Expected<void> by_text(const Agg& a, const Rows& rows, Rel& values)
@@ -3181,7 +3416,7 @@ struct Circuit::Impl {
         if (r.asks && open.contains(r.node)) {
             // Asked now, it says what it did when what it reads was finished; its changes wait.
             put_off.insert(relation);
-            if (r.found_for) {
+            if (r.found_for || r.grouped_for) {
                 done_rank = rank_of(relation);
                 return {};
             }
@@ -3196,8 +3431,19 @@ struct Circuit::Impl {
             done_rank = rank_of(relation);
             return {};
         }
+        if (r.grouped_for) {
+            Grp& g = grps[*r.grouped_for];
+            g.change.take(std::exchange(r.change, Rows(pool, n)));
+            LOGOS_TRY(g.change, run.sort(std::exchange(g.change, Rows(pool, n))));
+            wake(g.values);
+            done_rank = rank_of(relation);
+            return {};
+        }
         if (r.values_of) {
             LOGOS_TRY_VOID(reduce(aggs[*r.values_of], r));
+        }
+        if (r.groups_of) {
+            LOGOS_TRY_VOID(regroup(*r.groups_of, r));
         }
         Rows delta(pool, n);
         if (!r.change.empty()) {
@@ -3542,6 +3788,12 @@ struct Circuit::Impl {
         for (const auto& a: aggs) {
             table(a.table, 0);
         }
+        for (const auto& g: grps) {
+            table(g.table, 0);
+            for (const auto& e: g.extremes) {
+                table(e, 0);
+            }
+        }
         for (const auto& l: layers) {
             rows += words_of(l) / 4;
         }
@@ -3847,6 +4099,11 @@ void Circuit::changed(const std::function<void(size_t)>& fn) const
     }
 }
 
+size_t Circuit::add_grouping(size_t of, Grouping grouping) { return impl_->add_grouping(of, std::move(grouping)); }
+void Circuit::set_grouping(size_t values, Grouping grouping)
+{
+    impl_->grps[*impl_->rels[impl_->outside[values]].groups_of].is = std::move(grouping);
+}
 size_t Circuit::add_function(OutsideFunction function)
 {
     impl_->world.outside.push_back(std::move(function));
@@ -3865,6 +4122,21 @@ Expected<RuleChange> Circuit::change_rule(const ee::Rule& rule, int weight)
 {
     if (weight != 1 && weight != -1) {
         return make_error(ErrorCode::INVALID_ARGUMENT, "a rule's change is +1 or -1, not {}", weight);
+    }
+    const auto fits = [&](const ee::Atom& a) -> Expected<void> {
+        const auto r = size_t(a.rel_id);
+        const bool there = a.rel_id >= 0 && r < impl_->outside.size();
+        if (there && a.args.size() == impl_->rels[impl_->outside[r]].is.kinds.size()) {
+            return {};
+        }
+        return make_error(ErrorCode::INVALID_ARGUMENT, "{}:{}: {} arguments for relation {}", rule.loc.line, rule.loc.column, a.args.size(),
+                          there ? impl_->names[impl_->outside[r]] : std::to_string(a.rel_id));
+    };
+    LOGOS_TRY_VOID(fits(rule.head));
+    for (const auto& l: rule.body) {
+        if (l.kind != ee::LitKind::constraint) {
+            LOGOS_TRY_VOID(fits(l.atom));
+        }
     }
     return impl_->change_rule(rule, weight);
 }
@@ -4019,6 +4291,12 @@ TableSizes Circuit::sizes() const
     }
     for (const auto& a: impl_->aggs) {
         s.groups += present(a.table);
+    }
+    for (const auto& g: impl_->grps) {
+        s.groups += present(g.table);
+        for (const auto& e: g.extremes) {
+            s.groups += present(e);
+        }
     }
     return s;
 }

@@ -2743,3 +2743,216 @@ TEST_CASE("functions from outside: values, conditions, errors", "[circuit]")
     const auto no = must(c->why_not(2, cells));
     CHECK(std::ranges::any_of(no.nodes, [](const circuit::Reason& n) { return n.kind == circuit::Reason::fails && n.what == "no small"; }));
 }
+
+// A grouping of (g, x) by g that gives how many there are, their sum, the least and the greatest, and the different ones; and a second
+// one without a group's columns that has as many rows as there are.
+namespace {
+
+circuit::Grouping summary()
+{
+    circuit::Grouping g;
+    g.name = "summary";
+    g.group = 1;
+    g.values = {ee::Kind::number, ee::Kind::number, ee::Kind::number, ee::Kind::number, ee::Kind::number};
+    g.extremes = {0, 1};
+    g.parts = [](std::span<const Word> row, circuit::Grouping::Parts& to) -> Expected<void> {
+        const int64_t x = flow::int_of_word(row[1]);
+        if (x == 13) {
+            return make_error(ErrorCode::INVALID_ARGUMENT, "thirteen");
+        }
+        to.add(0, 0);
+        to.add(0, 1, x);
+        to.add(1, row[1]);
+        if (x % 5) {                            // others are of no extreme
+            to.extreme(0, row[1]);
+            to.extreme(1, row[1]);
+        }
+        return {};
+    };
+    g.rows = [](std::span<const Word>, std::span<const circuit::Grouping::Part> parts, std::span<const std::optional<Word>> extremes,
+                circuit::Grouping::Rows& to) -> Expected<void> {
+        int64_t n = 0, sum = 0, different = 0;
+        for (const auto& p: parts) {
+            (p.which == 1 ? different : p.part == 0 ? n : sum) += p.which == 1 ? 1 : p.times;
+        }
+        const auto end = [&](size_t e) { return extremes[e].value_or(flow::word_of_int(-1)); };
+        const Word row[] = {flow::word_of_int(n), flow::word_of_int(sum), end(0), end(1), flow::word_of_int(different)};
+        to.row(row);
+        return {};
+    };
+    return g;
+}
+
+// Its rows, all numbers: the relation is not of the program's text.
+Lines rows_of(const Circuit& c, size_t relation)
+{
+    Lines out;
+    c.rows(relation, [&](std::span<const Word> row) {
+        std::string s;
+        for (const Word w: row) {
+            s += std::format("{}{}", s.empty() ? "" : "\t", flow::int_of_word(w));
+        }
+        out.insert(std::move(s));
+    });
+    return out;
+}
+
+circuit::Grouping copies()
+{
+    circuit::Grouping g;
+    g.name = "copies";
+    g.values = {ee::Kind::number};
+    g.parts = [](std::span<const Word>, circuit::Grouping::Parts& to) -> Expected<void> {
+        to.add(0, 0);
+        return {};
+    };
+    g.rows = [](std::span<const Word>, std::span<const circuit::Grouping::Part> parts, std::span<const std::optional<Word>>,
+                circuit::Grouping::Rows& to) -> Expected<void> {
+        for (int64_t i = 0; i < parts[0].times; i++) {
+            const Word row[] = {flow::word_of_int(i)};
+            to.row(row);
+        }
+        return {};
+    };
+    return g;
+}
+
+}
+
+TEST_CASE("groupings from outside against a model, with steps taken back", "[circuit]")
+{
+    std::mt19937_64 rng(26);
+    const auto below = [&](int64_t n) { return int64_t(rng() % uint64_t(n)); };
+    for (int round = 0; round < 20; round++) {
+        Subject c(".decl e(k: number, g: number, x: number)\n.decl f(g: number, x: number)\n.decl out(g: number, n: number, s: number)\n"
+                  ".decl one(x: number)\n");
+        const size_t groups = c->add_grouping(1, summary()), all = c->add_grouping(3, copies());
+        c->set_history(true);
+        // Two rows of `e` give one of `f` twice: each counts.
+        c.rule("f(g, x) :- e(_, g, x).", 1);
+        c.rule("f(g, x + 1) :- e(k, g, x), k < 3.", 1);
+        c.rule("one(x) :- e(_, _, x), x > 20.", 1);
+        using Facts = std::set<std::array<int64_t, 3>>;
+        Facts facts;
+        std::vector<Facts> before;
+        const auto check = [&] {
+            std::map<int64_t, std::multiset<int64_t>> model;
+            int64_t large = 0;
+            for (const auto& [k, g, x]: facts) {
+                model[g].insert(x);
+                if (k < 3) {
+                    model[g].insert(x + 1);
+                }
+                large += x > 20;
+            }
+            Lines want;
+            for (const auto& [g, xs]: model) {
+                int64_t sum = 0, least = -1, most = -1;
+                for (const int64_t x: xs) {
+                    sum += x;
+                    if (x % 5) {
+                        least = least < 0 ? x : least;
+                        most = x;
+                    }
+                }
+                want.insert(std::format("{}\t{}\t{}\t{}\t{}\t{}", g, xs.size(), sum, least, most, std::set<int64_t>(xs.begin(), xs.end()).size()));
+            }
+            CHECK(rows_of(*c.operator->(), groups) == want);
+            CHECK(c->size(all) == size_t(large));
+            CHECK(c->size(1) == 0);
+        };
+        for (int step = 0; step < 40; step++) {
+            before.push_back(facts);
+            for (int64_t i = below(6); i >= 0; i--) {
+                const std::array<int64_t, 3> f{below(8), below(4), 14 + below(16)};
+                const Word row[] = {flow::word_of_int(f[0]), flow::word_of_int(f[1]), flow::word_of_int(f[2])};
+                const bool in = !facts.contains(f);
+                must(c->change(0, row, in ? 1 : -1));
+                in ? void(facts.insert(f)) : void(facts.erase(f));
+            }
+            c.step();
+            check();
+            if (below(8) == 0) {
+                // An error in a part is the step's, and nothing of it stays.
+                c->hold();
+                const Word row[] = {flow::word_of_int(5), flow::word_of_int(0), flow::word_of_int(13)};
+                must(c->change(0, row, 1));
+                CHECK(!c->step());
+                check();
+            }
+            if (below(5) == 0) {
+                // The step's facts wait again: they are taken away by hand.
+                for (const auto& f: facts) {
+                    if (!before.back().contains(f)) {
+                        const Word row[] = {flow::word_of_int(f[0]), flow::word_of_int(f[1]), flow::word_of_int(f[2])};
+                        must(c->change(0, row, -1));
+                    }
+                }
+                for (const auto& f: before.back()) {
+                    if (!facts.contains(f)) {
+                        const Word row[] = {flow::word_of_int(f[0]), flow::word_of_int(f[1]), flow::word_of_int(f[2])};
+                        must(c->change(0, row, 1));
+                    }
+                }
+                must(c->back());
+                c.step();
+                facts = before.back();
+                check();
+            }
+        }
+        // All goes, and nothing is left of the groups.
+        for (const auto& f: facts) {
+            const Word row[] = {flow::word_of_int(f[0]), flow::word_of_int(f[1]), flow::word_of_int(f[2])};
+            must(c->change(0, row, -1));
+        }
+        facts.clear();
+        c.step();
+        check();
+        CHECK(c->sizes().groups == 0);
+    }
+}
+
+TEST_CASE("a grouping: a recursion through it is refused, why a row is there, what a step costs", "[circuit]")
+{
+    Subject c(".decl e(g: number, x: number)\n.decl f(g: number, x: number)\n.decl out(g: number, n: number, s: number, a: number, b: number, d: number)\n");
+    const size_t groups = c->add_grouping(1, summary());
+    c.rule("f(g, x) :- e(g, x).", 1);
+    for (int g = 0; g < 2; g++) {
+        for (int x = 0; x < (g ? 3 : 20'000); x++) {
+            const Word row[] = {flow::word_of_int(g), flow::word_of_int(14 + x % 50)};
+            must(c->change(0, row, 1));
+        }
+    }
+    c.step();
+    CHECK(rows_of(*c.operator->(), groups).size() == 2);
+    // By the parts that a group has, not by its rows.
+    const auto cost = [&](int g) {
+        const Word row[] = {flow::word_of_int(g), flow::word_of_int(99)};
+        must(c->change(0, row, 1));
+        c.step();
+        const uint64_t rows = c->stats().rows;
+        must(c->change(0, row, -1));
+        c.step();
+        return rows;
+    };
+    CHECK(cost(0) < cost(1) + 200);
+
+    Word row[6] = {};
+    c->rows(groups, [&](std::span<const Word> r) { std::ranges::copy(r, row); });
+    const auto why = must(c->why(groups, row));
+    REQUIRE(why.nodes.size() > 1);
+    CHECK(why.nodes[0].kind == circuit::Reason::aggregate);
+    CHECK(why.nodes[0].what == "summary");
+    CHECK(why.nodes[1].kind == circuit::Reason::member);
+
+    // out(..) :- the groups; f(g, n) :- out(g, n, ..): its own members.
+    ee::Rule read;
+    {
+        auto a = analysed(".decl e(g: number, x: number)\n.decl out(g: number, n: number, s: number, a: number, b: number, d: number)\n"
+                          ".decl f(g: number, x: number)\nf(g, n) :- out(g, n, _, _, _, _).");
+        read = a.program.rules.at(0);
+        read.head.rel_id = 1;
+        read.body[0].atom.rel_id = int(groups);
+    }
+    CHECK(!c->change_rule(read, 1));
+}
