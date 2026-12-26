@@ -338,7 +338,9 @@ Expected<void> Storage::attach(std::shared_ptr<const External> e, uint64_t schem
         return sql_error("42P07", std::format("relation \"{}\" already exists", e->name));
     }
     impl_->externals.emplace(std::move(key), std::move(e));
-    catalog_->version++;
+    // Plans are bound again, but nothing that is stored changed: a transaction right after the open
+    // could not ROLLBACK TO a savepoint, as if it had changed the catalog.
+    impl_->bump(catalog_->version);
     return {};
 }
 

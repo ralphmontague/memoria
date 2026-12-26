@@ -1206,6 +1206,14 @@ Expected<void> Storage::oltp_rollback_to(std::string_view name)
             if (back != u.rid) moved[{u.key, u.rid}] = back;
         }
     }
+    // The rows that came back under new RIDs: the entries that stay, for an
+    // earlier savepoint, name them so.
+    if (!moved.empty()) {
+        for (auto& u: m.undo) {
+            u.rid = at(u.key, u.rid);
+            if (u.op == 'u') u.rid2 = at(u.key, u.rid2);
+        }
+    }
     m.seq_cache = sp.seqs;
     m.seq_changed = sp.seq_changed;
     // The savepoint stays; the later ones go.

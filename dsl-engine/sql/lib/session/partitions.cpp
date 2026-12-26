@@ -2073,6 +2073,10 @@ Expected<void> refresh_matview(Prepared& p, Ctx& ctx)
     LOGOS_TRY_VOID(st.truncate(*t));
     if (rows.size() > 0) {
         LOGOS_TRY_VOID(st.append_rows(*t, rows.size(), [&](size_t i, Row& r) { rows.decode(i, r); }));
+        // Its unique indexes, that a writing statement would have looked at (a derived one does at each entry).
+        for (const auto& u: t->uniques) {
+            LOGOS_TRY_VOID(rows_unique(st, *t, key_col_names(*t, u), u.name));
+        }
     }
     return st.set_populated(key, !s.no_data());
 }

@@ -433,6 +433,28 @@ TEST_CASE("plpgsql: EXCEPTION blocks", "[sql][fn][plpgsql][exception]")
     }
 }
 
+// The first transaction after an open changed no catalog, so its savepoints can be gone back to.
+TEST_CASE("savepoints: right after an open", "[sql][fn][exception]")
+{
+    for (const auto kind: {StoreKind::memory, StoreKind::oltp, StoreKind::swmr}) {
+        TempFile f("sp-open");
+        {
+            auto db = Database::open(f.path.string(), kind);
+            REQUIRE(db);
+            exec(*db, "CREATE TABLE h (k int, v text)");
+            exec(*db, "INSERT INTO h VALUES (1, 'one')");
+        }
+        auto db = Database::open(f.path.string(), kind);
+        REQUIRE(db);
+        exec(*db, "BEGIN");
+        exec(*db, "SAVEPOINT a");
+        exec(*db, "INSERT INTO h VALUES (2, 'two')");
+        exec(*db, "ROLLBACK TO a");
+        exec(*db, "COMMIT");
+        CHECK(rows(*db, "SELECT k, v FROM h") == "1|one");
+    }
+}
+
 // F4 on OLTP: SAVEPOINT and ROLLBACK TO by the undo log; DDL after a savepoint.
 TEST_CASE("oltp: savepoints by the undo log", "[sql][fn][exception]")
 {
@@ -472,6 +494,19 @@ TEST_CASE("oltp: savepoints by the undo log", "[sql][fn][exception]")
     exec(db, "ROLLBACK TO a");
     exec(db, "COMMIT");
     CHECK(rows(db, "SELECT count(*) FROM c WHERE k = 1") == "1");
+    // A row that ROLLBACK TO brought back has another RID: an earlier savepoint finds it by that.
+    exec(db, "BEGIN");
+    exec(db, "SAVEPOINT a");
+    exec(db, "INSERT INTO h VALUES (1000, 'twice')");
+    exec(db, "UPDATE h SET v = 'once' WHERE k = 7");
+    exec(db, "SAVEPOINT b");
+    exec(db, "DELETE FROM h WHERE k = 1000 OR k = 7");
+    exec(db, "ROLLBACK TO b");
+    CHECK(rows(db, "SELECT k, v FROM h WHERE k = 1000 OR k = 7 ORDER BY k") == "7|once\n1000|twice");
+    exec(db, "ROLLBACK TO a");
+    exec(db, "COMMIT");
+    CHECK(rows(db, "SELECT k, v FROM h WHERE k = 1000 OR k = 7 ORDER BY k") == "7|v7");
+    CHECK(rows(db, "SELECT count(*) FROM h WHERE v IN ('once', 'twice')") == "0");
     // DDL after a savepoint: its ROLLBACK TO refused, the transaction aborted.
     exec(db, "BEGIN");
     exec(db, "SAVEPOINT a");
