@@ -1741,6 +1741,48 @@ Expected<void> Storage::drop_index(std::string_view name)
     return {};
 }
 
+Expected<void> Storage::index_to_key(std::string_view index, std::shared_ptr<Table> nt, const std::string& name)
+{
+    auto& m = *impl_;
+    LOGOS_TRY_VOID(m.write_on(temp_id(nt->oid)));
+    const auto it = m.cat().indexes.find(index);
+    if (it == m.cat().indexes.end()) return make_error(ErrorCode::NOT_FOUND, "no index {}", index);
+    const Index ix = it->second;
+    const std::string key = ix.table;
+    const uint32_t pg = catalog().pg_oid(ix.oid);
+    std::optional<std::string> comment;
+    if (const auto c = m.cat().comments.find(ix.oid); c != m.cat().comments.end()) {
+        if (const auto one = c->second->find({'o', std::string()}); one != c->second->end()) comment = one->second;
+    }
+    if (cluster_column(*nt) >= 0) {
+        LOGOS_TRY(auto all, read(*m.cat().tables.find(key)->second));
+        LOGOS_TRY_VOID(drop_index(std::string(index)));
+        const auto& rows = all.first;
+        LOGOS_TRY_VOID(rebuild(key, nt, rows.size(), [&](size_t i, Row& row) { rows.decode(i, row); }, all.second));
+    }
+    else {
+        LOGOS_TRY_VOID(m.remove_object(ix.oid));
+        m.wcat().indexes.erase(m.wcat().indexes.find(index));
+        std::ranges::find_if(nt->uniques, [&](const UniqueKey& u) { return !u.index && u.name == name; })->ctr = ix.ctr;
+        LOGOS_TRY(auto o, m.object(nt->oid));
+        o.containers = {nt->ctr};
+        for (const auto& u: nt->uniques) {
+            if (!u.index) o.containers.push_back(u.ctr);
+        }
+        if (nt->large) o.containers.push_back(nt->large);
+        o.keytree = keytree_text(*nt);
+        LOGOS_TRY(o.def, table_def_of(*nt, m.cat()));
+        LOGOS_TRY_VOID(m.save(nt->oid, o));
+        m.wcat().tables[key] = nt;
+        catalog_->version++;
+    }
+    auto& c = m.wcat();
+    c.key_oids[{nt->oid, 'i', name}] = pg;
+    c.key_oid_set.insert(pg);
+    LOGOS_TRY_VOID(m.write_keys(nt->oid));
+    return comment ? set_comment(nt->oid, 'x', name, std::move(comment)) : Expected<void>{};
+}
+
 Expected<void> Storage::create_fkey(std::string_view key, ForeignKey fk)
 {
     auto& m = *impl_;

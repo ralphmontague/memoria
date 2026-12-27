@@ -2297,6 +2297,10 @@ private:
                 s->has_pk = cs.has_pk;
                 s->fkeys = std::move(cs.fkeys);
                 s->constraint_text = std::string(text(get(a, T::VALUE)));
+                if (const AnyVal k = get(a, T::VALUE); is_key(k) && has(k, T::NAME)) {   // S17
+                    s->using_index = ident(get(k, T::NAME));
+                    s->constraint_pos = has(a, T::NAME) ? constraint_word(a) : pos(k);
+                }
                 s->not_valid = has(a, T::NEG);
                 break;
             }
@@ -4035,8 +4039,21 @@ private:
         }
     };
 
-    void table_constraint(Constraints& cs, AnyVal c)
+    static bool is_key(AnyVal c) { return code_of(c) == T::PRIMARY_KEY || code_of(c) == T::UNIQUE_KEY; }
+
+    // The place of ADD CONSTRAINT's second word (gram.y's Constraint's location).
+    Pos constraint_word(AnyVal add)
     {
+        const auto t = text(add);
+        size_t i = 3;   // ADD
+        while (i < t.size() && !std::isalpha(uint8_t(t[i]))) i++;
+        return Pos(size_t(pos(add)) + i);
+    }
+
+    // `created`: the place of a CREATE TABLE's constraint (0: ALTER TABLE's).
+    void table_constraint(Constraints& cs, AnyVal c, Pos created = {})
+    {
+        if (created && is_key(c) && has(c, T::NAME)) lowering_error("0A000", "cannot use an existing index in CREATE TABLE", created);   // S17
         // A key's column twice (Q-R37; transformIndexConstraint's 42701).
         if (code_of(c) == T::PRIMARY_KEY || code_of(c) == T::UNIQUE_KEY) {
             const auto cols = names(get(c, T::COLS));
@@ -4596,10 +4613,10 @@ private:
                     cs.checks.back().not_valid = true;
                     break;
                 }
-                table_constraint(cs, get(e, T::VALUE));
+                table_constraint(cs, get(e, T::VALUE), pos(e));
                 cs.name_last(ident(get(e, T::NAME)));
                 break;
-            default: table_constraint(cs, e); break;
+            default: table_constraint(cs, e, pos(e)); break;
             }
         }
         // A key of the same columns as one before it is one key (Q-R37;

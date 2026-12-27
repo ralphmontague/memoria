@@ -1343,6 +1343,8 @@ public:
             L2_TRY(x.set_fkeys(fs));
         }
         L2_TRY(text(s.constraint_text, &l2w::AlterStmt::set_constraint_text));
+        L2_TRY(text(s.using_index, &l2w::AlterStmt::set_using_index));
+        if (s.constraint_pos) { L2_TRY(x.set_constraint_pos(uint32_t(s.constraint_pos))); }
         L2_TRY(flag(s.not_valid, &l2w::AlterStmt::set_not_valid));
         L2_TRY(text(s.column, &l2w::AlterStmt::set_column));
         L2_TRY(flag(s.cascade, &l2w::AlterStmt::set_cascade));
@@ -2243,6 +2245,7 @@ inline void clear_alter_fields(ast::Draft& s)
     s.checks.clear();
     s.fkeys.clear();
     s.constraint_text.clear();
+    s.using_index.clear();
     s.column.clear();
     s.target.clear();
     s.reloptions.clear();

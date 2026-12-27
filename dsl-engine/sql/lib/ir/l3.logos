@@ -622,6 +622,8 @@ pub schema AlterStmt : code(0x000300000000007A) {
     target: Option<&str> = 22, reloptions: Option<WSeq<WRef<Param>>> = 23, reloptions_pos: Option<u32> = 24,
     column_pos: Option<u32> = 25, type_pos: Option<u32> = 26, using_expr: Option<WRef<Expr>> = 27, dflt: Option<WRef<Expr>> = 28,
     identity: Option<u8> = 29, seq: Option<WSeq<WRef<SeqOption>>> = 30,
+    // S17: ADD CONSTRAINT .. USING INDEX: the index's name, the constraint's place.
+    using_index: Option<&str> = 31, constraint_pos: Option<u32> = 32,
     stmts: Option<WSeq<WRef<Statement>>> = 41, pos: Option<u32> = 40
 }
 

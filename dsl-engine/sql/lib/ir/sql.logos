@@ -31,8 +31,8 @@ pub schema TableElems : code(0x000100000000000C) { items: Option<WSeq<WAny>> = 2
 pub schema TableAs : code(0x000100000000000D) { name: Option<WRef<Identifier>> = 1, value: Option<WRef<Word>> = 3, op: Option<WRef<Word>> = 4, args: Option<WRef<List>> = 7, query: Option<WRef<QueryExpr>> = 8, cols: Option<WRef<List>> = 11, with_: Option<WRef<List>> = 18, span: i64 = 51 }
 pub schema NamedConstraint : code(0x000100000000000E) { name: WRef<Identifier> = 1, value: WAny = 3, neg: Option<&str> = 21, span: i64 = 51 }
 pub schema Check : code(0x000100000000000F) { value: WAny = 3, span: i64 = 51 }
-pub schema PrimaryKey : code(0x0001000000000010) { cols: Option<WRef<List>> = 11, tail: Option<WRef<List>> = 46, span: i64 = 51 }
-pub schema UniqueKey : code(0x0001000000000011) { cols: Option<WRef<List>> = 11, tail: Option<WRef<List>> = 46, span: i64 = 51 }
+pub schema PrimaryKey : code(0x0001000000000010) { name: Option<WRef<Identifier>> = 1, cols: Option<WRef<List>> = 11, tail: Option<WRef<List>> = 46, span: i64 = 51 }
+pub schema UniqueKey : code(0x0001000000000011) { name: Option<WRef<Identifier>> = 1, cols: Option<WRef<List>> = 11, tail: Option<WRef<List>> = 46, span: i64 = 51 }
 pub schema ColumnDef : code(0x0001000000000012) { name: WRef<Identifier> = 1, items: WSeq<WAny> = 2, ty: Option<WAny> = 9, span: i64 = 51 }
 pub schema NotNull : code(0x0001000000000013) { span: i64 = 51 }
 pub schema Nullable : code(0x0001000000000014) { span: i64 = 51 }

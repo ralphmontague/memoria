@@ -1376,6 +1376,78 @@ Expected<void> add_partitioned_key(Prepared& p, const std::string& key, std::sha
     return {};
 }
 
+// S17 (docs/sql-stored-expressions-design.md): ALTER TABLE ADD [CONSTRAINT k] UNIQUE | PRIMARY KEY USING INDEX i:
+// transformIndexConstraint's checks of the index, then ATExecAddIndexConstraint.
+Expected<void> add_key_using_index(Prepared& p, const std::string& key)
+{
+    auto& st = *p.engine->st;
+    const AlterRef ar(*p.stmt);
+    const auto t = st.catalog().table(key);
+    if (t->part_spec) return sql_error("0A000", "ALTER TABLE / ADD CONSTRAINT USING INDEX is not supported on partitioned tables");
+    const std::string from(ar.using_index());
+    const std::string ikey = rel_key(t->schema, from);
+    auto no = [&](const char* code, std::string what) { return sql_error_at(code, std::move(what), ar.constraint_pos()); };
+    if (key_of_name(*t, from)) return no("55000", std::format("index \"{}\" is already associated with a constraint", from));
+    const Index* found = st.catalog().index(ikey);
+    if (!found) {
+        if (st.catalog().key_named(t->schema, from)) return no("55000", std::format("index \"{}\" is already associated with a constraint", from));
+        if (name_taken(st, t->schema, from)) return sql_error("42809", std::format("\"{}\" is not an index", from));
+        return no("42704", std::format("index \"{}\" does not exist", from));
+    }
+    const Index ix = *found;
+    if (ix.table != key) return no("55000", std::format("index \"{}\" does not belong to table \"{}\"", from, t->name));
+    if (!ix.valid) return no("55000", std::format("index \"{}\" is not valid", from));
+    auto unfit = [&](std::string what) {
+        return with_position(sql_error_detail("42809", std::move(what), "Cannot create a primary key or unique constraint using such an index.").error(),
+                             uint32_t(ar.constraint_pos()));
+    };
+    if (!ix.unique) return Unexpected(unfit(std::format("\"{}\" is not a unique index", from)));
+    if (std::ranges::any_of(ix.exprs, [](const ExprH& e) { return bool(e); })) return Unexpected(unfit(std::format("index \"{}\" contains expressions", from)));
+    if (ix.where) return Unexpected(unfit(std::format("\"{}\" is a partial index", from)));
+    for (size_t k = 0; k < ix.cols.size(); k++) {
+        const bool sorted = (k < ix.options.size() && ix.options[k]) || (k < ix.opclasses.size() && !ix.opclasses[k].empty());
+        if (sorted) return Unexpected(unfit(std::format("index \"{}\" column number {} does not have default sorting behavior", from, k + 1)));
+    }
+    if (ix.nulls_not_distinct) return no("0A000", std::format("a constraint using the NULLS NOT DISTINCT index \"{}\" is not supported", from));
+    if (ix.parent) return no("0A000", std::format("a constraint using the index \"{}\", attached to a partitioned table's, is not supported", from));
+
+    // The key's columns in ADD CONSTRAINT's form, its name the constraint's or the index's.
+    auto a = std::make_shared<Draft>(alter_unsealed(*p.stmt));
+    const std::string name = a->key_names.empty() || a->key_names[0].empty() ? from : a->key_names[0];
+    a->key_names = {name};
+    a->unique_keys = {{}};
+    a->key_includes = {{}};
+    for (int c: ix.cols) a->unique_keys[0].push_back(t->cols[size_t(c)].name);
+    for (int c: ix.include) a->key_includes[0].push_back(t->cols[size_t(c)].name);
+    a->using_index.clear();
+    if (name != from) {
+        notice(p, "00000", std::format("ALTER TABLE / ADD CONSTRAINT USING INDEX will rename index \"{}\" to \"{}\"", from, name), {}, "NOTICE");
+        if (name_taken(st, t->schema, name)) return sql_error("42P07", std::format("relation \"{}\" already exists", name));
+    }
+    if (std::ranges::contains(t->checks, name, &Table::Check::name) || std::ranges::contains(t->fkeys, name, &ForeignKey::name)
+        || std::ranges::contains(t->cols, name, &Column::nn_name)) {
+        return sql_error("42710", std::format("constraint \"{}\" for relation \"{}\" already exists", name, t->name));
+    }
+    auto nt = std::make_shared<Table>(*t);
+    std::erase_if(nt->uniques, [&](const UniqueKey& u) { return u.index && u.name == from; });
+    LOGOS_TRY_VOID(apply_alter(*nt, *seal_alter(*a), &st.catalog()));
+    std::vector<int> may_be_null;
+    for (int c: ix.cols) {
+        if (ar.has_pk() && !t->cols[size_t(c)].not_null) may_be_null.push_back(c);
+    }
+    if (!may_be_null.empty()) {
+        LOGOS_TRY(const auto all, st.read(*t));
+        for (int c: may_be_null) {
+            for (size_t i = 0; i < all.first.size(); i++) {
+                if (!all.first.cell(i, size_t(c)).null) continue;
+                return about(sql_error("23502", std::format("column \"{}\" of relation \"{}\" contains null values", t->cols[size_t(c)].name, t->name)),
+                             rel_object(&st, *t, t->cols[size_t(c)].name));
+            }
+        }
+    }
+    return st.index_to_key(ikey, std::move(nt), name);
+}
+
 // G2: ALTER TABLE ADD PRIMARY KEY | UNIQUE | CHECK, the table's own: its name
 // chosen here (past the schema's relations', PostgreSQL's) and written in the
 // table's SQL, the rows checked; a key's container made (the table rebuilt).

@@ -1819,3 +1819,90 @@ TEST_CASE("sql l3: S16, a constraint renamed by its index or by itself", "[sql][
         std::filesystem::remove(path, ec);
     }
 }
+
+// S17 (docs/sql-stored-expressions-design.md): ADD CONSTRAINT .. USING INDEX: the index is the key, with its rows'
+// container, its OID and its comment, and the store that is opened again has it so.
+TEST_CASE("sql l3: S17, a constraint of an index that is there", "[sql][l3]")
+{
+    using Rows = std::vector<std::string>;
+    struct Flag {
+        Flag() { Binder::check_resolutions = true; }
+        ~Flag() { Binder::check_resolutions = false; }
+    } flag;
+    const char* Indexes = "SELECT relname || ' ' || oid || ' ' || coalesce(obj_description(oid, 'pg_class'), '-') FROM pg_class"
+                          " WHERE relkind = 'i' AND relnamespace = 'public'::regnamespace ORDER BY oid";
+    const char* Constraints = "SELECT conrelid::regclass || ' ' || conname || ' ' || pg_get_constraintdef(oid) FROM pg_constraint"
+                              " WHERE contype IN ('p', 'u') ORDER BY 1";
+    const Rows keys{"p1 pk1 PRIMARY KEY (v)", "t t_b UNIQUE (b)", "t tk PRIMARY KEY (s, a)", "u u_a PRIMARY KEY (a)"};
+    for (auto kind: {StoreKind::memory, StoreKind::oltp}) {
+        const char* dir = std::getenv("TMPDIR");
+        const auto path = std::filesystem::path(dir && *dir ? dir : "/tmp") / std::format("sql-l3-uix-{}-{}.db", int(kind), ::getpid());
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+        Rows after;
+        {
+            auto db = Database::open(path.string(), kind);
+            REQUIRE(db);
+            for (const char* s: {
+                     "CREATE TABLE t (a int, b int, s text, big text)",
+                     "INSERT INTO t SELECT g, -g, 's' || g, repeat('x', 5000) FROM generate_series(1, 200) g",
+                     "CREATE UNIQUE INDEX t_s ON t (s, a)",
+                     "CREATE UNIQUE INDEX t_b ON t (b)",
+                     "CREATE INDEX t_plain ON t (a)",
+                     "COMMENT ON INDEX t_s IS 'by s'",
+                     "CREATE TABLE u (a int, b int)",
+                     "INSERT INTO u SELECT g, g FROM generate_series(1, 200) g",
+                     "CREATE UNIQUE INDEX u_a ON u (a)",
+                     "COMMENT ON INDEX u_a IS 'by a'",
+                     "CREATE TABLE p (k int, v int) PARTITION BY RANGE (k)",
+                     "CREATE TABLE p1 PARTITION OF p FOR VALUES FROM (0) TO (1000)",
+                     "CREATE UNIQUE INDEX p1_v ON p1 (v)",
+                     "INSERT INTO p SELECT g, g FROM generate_series(1, 200) g",
+                 }) {
+                INFO(s);
+                CHECK(run(*db, s) == "ok");
+            }
+            const auto before = column_of(*db, Indexes);
+            CHECK(run(*db, "ALTER TABLE t ADD UNIQUE USING INDEX nosuch") == "42704");
+            CHECK(run(*db, "ALTER TABLE t ADD UNIQUE USING INDEX u_a") == "55000");
+            CHECK(run(*db, "ALTER TABLE t ADD UNIQUE USING INDEX t_plain") == "42809");
+            CHECK(run(*db, "CREATE TABLE x (a int, UNIQUE USING INDEX t_b)") == "0A000");
+            CHECK(run(*db, "ALTER TABLE t ADD CONSTRAINT tk PRIMARY KEY USING INDEX t_s, ADD UNIQUE USING INDEX t_b") == "ok");
+            CHECK(run(*db, "ALTER TABLE t ADD UNIQUE USING INDEX t_b") == "55000");
+            CHECK(run(*db, "ALTER TABLE u ADD PRIMARY KEY USING INDEX u_a") == "ok");
+            CHECK(run(*db, "ALTER TABLE p1 ADD CONSTRAINT pk1 PRIMARY KEY USING INDEX p1_v") == "ok");
+            after = column_of(*db, Indexes);
+            REQUIRE(after.size() == before.size());
+            for (size_t i = 0; i < after.size(); i++) {   // all but the name
+                CHECK(after[i].substr(after[i].find(' ')) == before[i].substr(before[i].find(' ')));
+            }
+            CHECK(column_of(*db, Constraints) == keys);
+            REQUIRE(db->close());
+        }
+        for (int again = 0; again < 2; again++) {
+            auto db = Database::open(path.string(), kind);
+            REQUIRE(db);
+            CHECK(column_of(*db, Indexes) == after);
+            CHECK(column_of(*db, Constraints) == keys);
+            CHECK(run(*db, "INSERT INTO t VALUES (7, 1000, 's7', '')") == "23505");
+            CHECK(run(*db, "INSERT INTO t VALUES (1000, -7, 's', '')") == "23505");
+            CHECK(run(*db, "INSERT INTO t VALUES (1000, 1000, NULL, '')") == "23502");
+            CHECK(run(*db, "INSERT INTO u VALUES (7, 7)") == "23505");
+            CHECK(run(*db, "INSERT INTO p VALUES (300, 7)") == "23505");
+            CHECK(column_of(*db, "SELECT a::text FROM t WHERE b = -7") == Rows{"7"});
+            CHECK(column_of(*db, "SELECT length(big)::text FROM t WHERE s = 's7' AND a = 7") == Rows{"5000"});
+            CHECK(column_of(*db, "SELECT b::text FROM u WHERE a = 7") == Rows{"7"});
+            CHECK(column_of(*db, "SELECT k::text FROM p WHERE v = 7") == Rows{"7"});
+            REQUIRE(db->close());
+        }
+        auto db = Database::open(path.string(), kind);
+        REQUIRE(db);
+        CHECK(run(*db, "ALTER TABLE t DROP CONSTRAINT tk, DROP CONSTRAINT t_b") == "ok");
+        CHECK(run(*db, "ALTER TABLE u DROP CONSTRAINT u_a") == "ok");
+        CHECK(run(*db, "ALTER TABLE p1 DROP CONSTRAINT pk1") == "ok");
+        CHECK(run(*db, "INSERT INTO t VALUES (7, -7, 's7', ''); INSERT INTO u VALUES (7, 7); INSERT INTO p VALUES (300, 7)") == "ok");
+        CHECK(column_of(*db, "SELECT count(*)::text FROM t") == Rows{"201"});
+        REQUIRE(db->close());
+        std::filesystem::remove(path, ec);
+    }
+}

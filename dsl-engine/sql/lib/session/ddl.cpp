@@ -590,6 +590,10 @@ static Expected<void> alter_table_action(Prepared& p, [[maybe_unused]] Ctx& ctx,
         if (o == "drop") return sql_error("42P16", std::format("cannot drop inherited column \"{}\"", ar.column()));
         if (o == "type") return sql_error_at("42P16", std::format("cannot alter inherited column \"{}\"", ar.column()), uint32_t(ar.column_pos()));   // N-R6: at it
         if (o == "rename") return sql_error("42P16", std::format("cannot rename inherited column \"{}\"", ar.column()));
+        if (!ar.using_index().empty()) {   // S17
+            LOGOS_TRY_VOID(not_in_use(p, *t, "ALTER TABLE"));
+            return add_key_using_index(p, key);
+        }
         return alter_partition(p, key, ctx);   // P1c1
     }
     if (!t) {
@@ -640,6 +644,7 @@ static Expected<void> alter_table_action(Prepared& p, [[maybe_unused]] Ctx& ctx,
         LOGOS_TRY_VOID(apply_alter(*nt, s, &st.catalog()));
         return st.redefine(key, nt);
     }
+    if (!ar.using_index().empty()) return add_key_using_index(p, key);   // S17
     if (ar.alter_op() == "add_constraint" || ar.alter_op() == "drop_constraint" || ar.alter_op() == "validate_constraint"
         || ar.alter_op() == "rename_constraint" || ar.alter_op() == "alter_constraint" || ar.alter_op() == "alter_constraint_inherit") {
         if (ar.alter_op() == "add_constraint" && ar.only() && t->part_spec && !ar_checks.empty()) {

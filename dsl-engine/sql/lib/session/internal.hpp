@@ -1469,6 +1469,7 @@ std::pair<std::shared_ptr<const Table>, const UniqueKey*> key_index_named(Storag
 Expected<void> rename_by_text(Storage& st, const Table& t, std::string_view name, std::string_view now);
 Expected<void> constraint_tree_renamed(Storage& st, const std::string& key, const std::string& name, const std::string& now);
 Expected<void> rename_key(Storage& st, const std::string& key, const std::string& name, const std::string& now);
+Expected<void> add_key_using_index(Prepared& p, const std::string& key);   // S17
 Expected<void> validate_part_key(Storage& st, std::string tkey, std::string name);
 Expected<void> create_partition(Prepared& p, Ctx& ctx, uint64_t schema);
 Expected<std::vector<std::shared_ptr<Table>>> leaves_of(Storage& st, const Table& t);

@@ -1,0 +1,4 @@
+# stored_using_index.sql: the units known to differ from PostgreSQL 19 (docs/sql-stored-expressions-design.md, S17).
+115   # the message says which constraint has the name, not which system index refused it
+159   # the actions run one after another: the first one's NOTICE comes before the second one's error
+201   # a constraint of a NULLS NOT DISTINCT index is not supported

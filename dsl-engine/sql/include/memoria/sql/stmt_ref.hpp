@@ -952,6 +952,8 @@ public:
     bool has_pk() const noexcept { return l2::has(m_, 16); }
     std::vector<FkDef> fkeys() const { mine(); return l2::fks_value(l2::seq(m_, 17)); }
     TextRef constraint_text() const noexcept { return l2::str(m_, 18); }
+    TextRef using_index() const noexcept { return l2::str(m_, 31); }   // S17
+    Pos constraint_pos() const noexcept { return l2::num<uint32_t>(m_, 32, 0); }
     bool not_valid() const noexcept { return l2::has(m_, 19); }
     TextRef column() const noexcept { return l2::str(m_, 20); }
     bool cascade() const noexcept { return l2::has(m_, 21); }

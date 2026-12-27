@@ -393,6 +393,10 @@ public:
     Expected<void> truncate(Table& t);
     Expected<void> create_index(Index ix);
     Expected<void> drop_index(std::string_view key);
+    // S17: the unique index `index` made the key `name` of its table, whose definition with it is `nt` (the index not
+    // among its keys): the index's
+    // container, OID and comment are the key's, its object goes (a key that clusters the table: the table made anew).
+    Expected<void> index_to_key(std::string_view index, std::shared_ptr<Table> nt, const std::string& name);
     // P1c2b: the links of the key `name` of the table `table` (UniqueKey::parent, made_inh, invalid).
     Expected<void> set_key_tree(std::string_view table, std::string_view name, std::string parent, bool made_inh, bool invalid);
     // P1c2a: an index's parent index (its RID; 0: none) and validity.

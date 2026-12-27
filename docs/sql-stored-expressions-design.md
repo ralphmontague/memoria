@@ -5,7 +5,7 @@ Status: built 2026-12-22: S1, S2, S3, S4a, S4b, S4c, S4d, S5, S6a, S6b, S6b2 and
 refused, the text paths of tables, indexes and domains removed; S8 (names under any
 search path) built 2026-12-27; S9 (dependencies by identifier): built 2026-12-27; S10 (fields
 named by their types), S11 (a field dropped), S12 (a column dropped), S13
-(a column's type changed), S14 (the rows asked again), S15 (what a body names) and S16 (a constraint renamed): built 2026-12-27,
+(a column's type changed), S14 (the rows asked again), S15 (what a body names), S16 (a constraint renamed) and S17 (a constraint of an index): built 2026-12-27,
 catalog format 8 (M2 of
 [sql-architecture-design.md](sql-architecture-design.md); the IRs per
 [sql-ir-design.md](sql-ir-design.md)).
@@ -1113,6 +1113,26 @@ without its history), so S4 introduces the format number and the migration (D8).
    stays, and the next constraint of that name has it.
 
    **Tests**: `sql l3: S16, ...`; `tests/pgdiff/inputs/stored_renames.sql`.
+
+17. **S17. ADD CONSTRAINT .. USING INDEX.** Decided and built 2026-12-27.
+
+   `ALTER TABLE t ADD [CONSTRAINT k] {UNIQUE | PRIMARY KEY} USING INDEX i` was a syntax error, so a
+   key could not be added to a large table without reading it.
+
+   **The rule** (PostgreSQL's transformIndexConstraint and ATExecAddIndexConstraint).
+   - The index is one of the table's schema (42704), of this table and of no constraint (55000),
+     valid, unique, of plain columns in the default order, without a predicate (42809).
+   - It becomes the key and takes the constraint's name, with a NOTICE when that changes it. Its
+     container, its OID and its comment stay; its catalog object goes (`Storage::index_to_key`). No
+     row is read, but for a primary key's columns that may hold NULL (23502).
+   - A primary key of one integer column clusters a table (T1): the table is written anew then, as by
+     ADD PRIMARY KEY, and only the name, the OID and the comment are the index's.
+   - CREATE TABLE refuses the form (0A000); so does a partitioned table.
+
+   **Not done.** A NULLS NOT DISTINCT index and an index attached to a partitioned table's (0A000):
+   a key of either kind does not exist here. DEFERRABLE keys.
+
+   **Tests**: `sql l3: S17, ...`; `tests/pgdiff/inputs/stored_using_index.sql`.
 
 ## 5. Costs
 

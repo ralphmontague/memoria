@@ -103,7 +103,7 @@
     TABLE_AS            = 13    // COLS (or null), QUERY
     NAMED_CONSTRAINT    = 14    // NAME, VALUE: the table constraint
     CHECK               = 15    // VALUE
-    PRIMARY_KEY         = 16    // COLS (a table's; null: a column's)
+    PRIMARY_KEY         = 16    // COLS (a table's; null: a column's); NAME: USING INDEX's (S17)
     UNIQUE_KEY          = 17    // COLS (a table's; null: a column's)
     COLUMN_DEF          = 18    // NAME, TYPE, ITEMS: NOT_NULL, NULLABLE, PRIMARY_KEY, UNIQUE_KEY,
                                 //   DEFAULT_VALUE, CONSTRAINT_NAME, CHECK in their order
@@ -1253,6 +1253,8 @@
                 / column_def
     table_constraint <- KW_PRIMARY KW_KEY LPAREN name_list RPAREN index_include? => { CODE: PRIMARY_KEY, COLS: $4, TAIL: $6 }
                       / KW_UNIQUE LPAREN name_list RPAREN index_include? => { CODE: UNIQUE_KEY, COLS: $3, TAIL: $5 }
+                      / KW_PRIMARY KW_KEY KW_USING KW_INDEX name => { CODE: PRIMARY_KEY, NAME: $5 }
+                      / KW_UNIQUE KW_USING KW_INDEX name => { CODE: UNIQUE_KEY, NAME: $4 }
                       / KW_CHECK LPAREN expr RPAREN => { CODE: CHECK, VALUE: $3 }
                       / KW_FOREIGN KW_KEY LPAREN name_list RPAREN references => { CODE: FOREIGN_KEY, COLS: $4, VALUE: $6 }
     // FK1 (docs/sql-foreign-keys-design.md): gram.y's ConstraintAttributeSpec and key_actions.
