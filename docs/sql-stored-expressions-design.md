@@ -1038,6 +1038,14 @@ statement's ON CONFLICT once, and to a definition where it is stored.
 | upsert-expr-insert | 6,409,745,466 | 6,410,271,643 | +0.01 % |
 | insert (control) | 1,057,095,645 | 1,056,813,227 | −0.03 % (spread 0.12 %) |
 
+| Probe (S12; 100k rows, 3 runs) | Before | After | Change |
+|---|---|---|---|
+| prepare-ddl | 646,619,834 | 646,616,670 | −0.00 % |
+| prepare-insert | 36,535,630 | 36,533,011 | −0.01 % |
+| prepare-view | 265,115,412 | 265,083,633 | −0.01 % |
+| upsert-expr-insert | 6,412,407,334 | 6,410,366,706 | −0.03 % |
+| insert (control) | 1,056,978,234 | 1,056,853,031 | −0.01 % (spread 0.05 %) |
+
 The binder does what it does today: a stored expression is bound per statement from an AST.
 What changes cost is the load (no replay: faster), the comparisons (tree equality in place of
 two deparses: cheaper), and the AST a load makes from a tree. S2 states instruction counts on
