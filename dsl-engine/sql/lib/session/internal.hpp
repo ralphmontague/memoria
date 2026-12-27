@@ -1466,12 +1466,14 @@ Expected<void> partition_trigger_clones_dropped(Storage& st, const std::string& 
 std::vector<std::string> key_col_names(const Table& t, const UniqueKey& u);
 const UniqueKey* key_of_name(const Table& t, std::string_view name);
 std::pair<std::shared_ptr<const Table>, const UniqueKey*> key_index_named(Storage& st, std::string_view schema, std::string_view name);
+Expected<void> rename_by_text(Storage& st, const Table& t, std::string_view name, std::string_view now);
+Expected<void> constraint_tree_renamed(Storage& st, const std::string& key, const std::string& name, const std::string& now);
+Expected<void> rename_key(Storage& st, const std::string& key, const std::string& name, const std::string& now);
 Expected<void> validate_part_key(Storage& st, std::string tkey, std::string name);
 Expected<void> create_partition(Prepared& p, Ctx& ctx, uint64_t schema);
 Expected<std::vector<std::shared_ptr<Table>>> leaves_of(Storage& st, const Table& t);
 std::vector<std::string> key_col_names(const Table& t, const UniqueKey& u);
 const UniqueKey* key_of_name(const Table& t, std::string_view name);
-std::pair<std::shared_ptr<const Table>, const UniqueKey*> key_index_named(Storage& st, std::string_view schema, std::string_view name);
 Expected<bool> partition_key_ensured(Storage& st, const Table& t, const std::string& pname, const std::string& ckey, bool same_kind);
 Expected<bool> key_partitions(Storage& st, const Table& t, const std::string& name);
 Expected<void> partition_keys_ensured(Storage& st, const Table& t, const std::string& ckey);

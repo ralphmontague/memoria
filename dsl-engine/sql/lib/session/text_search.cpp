@@ -503,6 +503,12 @@ Expected<void> run_comment(Prepared& p)
     if (k == "table" || k == "view" || k == "sequence" || k == "index" || k == "materialized view") {
         const auto [rid, rk] = relation(a.schema(), a.name());
         const std::string shown = SessionCatalog::shown(a.schema(), a.name());
+        if (!rid && k == "index") {
+            if (auto [t, u] = key_index_named(st, a.schema(), a.name()); u) {   // S16: a key's index
+                LOGOS_TRY_VOID(must_own(e, t->oid, "index", u->name));
+                return st.set_comment(t->oid, 'x', u->name, std::move(text));
+            }
+        }
         if (!rid) return sql_error("42P01", std::format("relation \"{}\" does not exist", shown));
         const char want = k == "table" ? 't' : k == "view" ? 'v' : k == "sequence" ? 'S' : k == "materialized view" ? 'm' : 'i';
         if (rk != want) return sql_error("42809", std::format("\"{}\" is not a{} {}", a.name(), k == "index" ? "n" : "", k));
@@ -603,6 +609,7 @@ Expected<void> run_comment(Prepared& p)
             if (fk.name == a.name()) return st.set_comment(fk.oid, 'o', {}, std::move(text));
         }
         const bool there = std::ranges::any_of(t->checks, [&](const auto& c) { return c.name == a.name(); })
+                           || std::ranges::any_of(t->cols, [&](const Column& c) { return c.nn_name == a.name(); })   // S16: a NOT NULL's
                            || std::ranges::any_of(t->uniques, [&](const auto& u) { return u.name == a.name() && !st.catalog().index(rel_key(t->schema, u.name)); });
         if (!there) return sql_error("42704", std::format("constraint \"{}\" for table \"{}\" does not exist", a.name(), t->name));
         return st.set_comment(t->oid, 'k', a.name(), std::move(text));

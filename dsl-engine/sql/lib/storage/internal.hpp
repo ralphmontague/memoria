@@ -3620,6 +3620,20 @@ struct Storage::Impl {
     }
 
     // An object's document written, the reverse entries of what its trees name with it.
+    // The object `oid` (its document `o`, saved by the caller) named `to`.
+    Expected<void> name_object(uint64_t oid, ObjDoc& o, std::string to)
+    {
+        LOGOS_TRY(auto oc, wobjs(oid));
+        LOGOS_TRY(auto old_key, key(name_key(o.schema, name_class(o.kind), o.name)));
+        LOGOS_TRY_VOID(catch_as_error([&]{ oc.names->remove_key(old_key.view()); }));
+        o.name = std::move(to);
+        LOGOS_TRY(auto nd, name_doc(oid, o.kind));
+        LOGOS_TRY(auto new_key, key(name_key(o.schema, name_class(o.kind), o.name)));
+        LOGOS_TRY(auto r, writ_upsert(*oc.names, new_key.view(), nd));
+        (void)r;
+        return {};
+    }
+
     Expected<void> save(uint64_t oid, ObjDoc& o)
     {
         const auto before = std::exchange(o.names, names_of(o));
@@ -4068,6 +4082,23 @@ struct Storage::Impl {
         return r;
     }
 
+    // The OIDs of the relation's keys, as the catalog has them, to its document.
+    Expected<void> write_keys(uint64_t rid)
+    {
+        LOGOS_TRY(auto o, object(rid));
+        o.keys.clear();
+        o.key_names.clear();
+        const auto& all = cat().key_oids;
+        for (auto it = all.lower_bound({rid, '\0', std::string()}); it != all.end() && std::get<0>(it->first) == rid; ++it) {
+            const auto& name = std::get<2>(it->first);
+            o.keys.push_back(uint64_t(uint8_t(std::get<1>(it->first))));
+            o.keys.push_back(it->second);
+            o.key_names += std::format("{}:{}", name.size(), name);
+        }
+        LOGOS_TRY(auto bytes, encode(o));
+        return obj_update(rid, bytes);
+    }
+
     // Before a commit that changed the catalog: every relation's keys given
     // OIDs (kept for the keys it had), written to its document; a dropped
     // one's forgotten.
@@ -4101,17 +4132,8 @@ struct Storage::Impl {
                 c.key_oid_set.insert(pg);
                 next.emplace(k, pg);
             }
-            LOGOS_TRY(auto o, object(rid));
-            o.keys.clear();
-            o.key_names.clear();
-            for (const auto& [k, pg]: next) {
-                c.key_oids[{rid, k.first, k.second}] = pg;
-                o.keys.push_back(uint64_t(uint8_t(k.first)));
-                o.keys.push_back(pg);
-                o.key_names += std::format("{}:{}", k.second.size(), k.second);
-            }
-            LOGOS_TRY(auto bytes, encode(o));
-            return obj_update(rid, bytes);
+            for (const auto& [k, pg]: next) c.key_oids[{rid, k.first, k.second}] = pg;
+            return write_keys(rid);
         };
         for (const auto& [k, t]: c.tables) {
             LOGOS_TRY_VOID(one(t->oid, t.get()));

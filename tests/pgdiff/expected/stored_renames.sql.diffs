@@ -1,0 +1,4 @@
+# stored_renames.sql: the units known to differ from PostgreSQL 19 (docs/sql-stored-expressions-design.md, S16).
+122   # the message names the relation, not the schema that is not there
+199   # a comment on a dropped constraint is found by the next one of its name
+228   # a body's tables are written with their schemas (S8)

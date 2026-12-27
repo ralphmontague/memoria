@@ -443,6 +443,11 @@ public:
     // FK1: a foreign key of the table `key` (its object made); one dropped by name.
     Expected<void> create_fkey(std::string_view key, ForeignKey fk);
     Expected<void> drop_fkey(std::string_view key, std::string_view name);
+    // S16: the foreign key `name` made `fk` (its name, its options), the same object: its OID and comment stay.
+    Expected<void> replace_fkey(std::string_view key, std::string_view name, ForeignKey fk);
+    // S16: the constraint `name` of the table or domain `rid` is `now` in its definition: its OIDs, its index's, and
+    // their comments go by the new name.
+    Expected<void> constraint_renamed(uint64_t rid, const std::string& name, const std::string& now);
     // F5: a trigger of the table or view `key` made (kept in name order), dropped,
     // replaced (OR REPLACE, ALTER TRIGGER RENAME, ENABLE | DISABLE: its
     // object anew, its PostgreSQL OID kept). The trigger's `oid` is set.

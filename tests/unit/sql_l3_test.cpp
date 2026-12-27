@@ -1742,3 +1742,80 @@ TEST_CASE("sql l3: S15, a body's names are looked up when it is made", "[sql][l3
     CHECK(run(*db, "RESET ROLE; SELECT h()") == "ok");
     CHECK(column_of(*db, "SELECT count(*)::text FROM t") == Rows{"0"});
 }
+
+// S16 (docs/sql-stored-expressions-design.md): a constraint and its index are one name: renamed by either, it keeps
+// its OID and its comments, and the store that is opened again has them.
+TEST_CASE("sql l3: S16, a constraint renamed by its index or by itself", "[sql][l3]")
+{
+    using Rows = std::vector<std::string>;
+    struct Flag {
+        Flag() { Binder::check_resolutions = true; }
+        ~Flag() { Binder::check_resolutions = false; }
+    } flag;
+    const char* Constraints = "SELECT c.conname || ' ' || c.oid || ' ' || c.conindid || ' ' || coalesce(obj_description(c.oid, 'pg_constraint'), '-')"
+                              " || ' ' || coalesce(obj_description(c.conindid, 'pg_class'), '-') FROM pg_constraint c"
+                              " WHERE c.conrelid IN (SELECT oid FROM pg_class WHERE relname IN ('t', 'p', 'p1')) ORDER BY c.oid";
+    for (auto kind: {StoreKind::memory, StoreKind::oltp}) {
+        const char* dir = std::getenv("TMPDIR");
+        const auto path = std::filesystem::path(dir && *dir ? dir : "/tmp") / std::format("sql-l3-ren-{}-{}.db", int(kind), ::getpid());
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+        Rows before, after;
+        {
+            auto db = Database::open(path.string(), kind);
+            REQUIRE(db);
+            for (const char* s: {
+                     "CREATE TABLE r (a int PRIMARY KEY)",
+                     "CREATE TABLE t (a int CONSTRAINT tk PRIMARY KEY, b int CONSTRAINT tf REFERENCES r, CONSTRAINT tc CHECK (b > 0))",
+                     "CREATE UNIQUE INDEX tu ON t (b)",
+                     "CREATE TABLE p (a int CONSTRAINT pk PRIMARY KEY) PARTITION BY RANGE (a)",
+                     "CREATE TABLE p1 PARTITION OF p FOR VALUES FROM (0) TO (10)",
+                     "COMMENT ON CONSTRAINT tk ON t IS 'key'",
+                     "COMMENT ON INDEX tk IS 'index'",
+                     "COMMENT ON CONSTRAINT tf ON t IS 'fkey'",
+                     "COMMENT ON CONSTRAINT tc ON t IS 'check'",
+                     "COMMENT ON INDEX p1_pkey IS 'leaf'",
+                     "CREATE FUNCTION f() RETURNS void LANGUAGE sql BEGIN ATOMIC INSERT INTO t VALUES (1, 1) ON CONFLICT ON CONSTRAINT tk DO NOTHING; END",
+                     "INSERT INTO r VALUES (1)",
+                 }) {
+                INFO(s);
+                CHECK(run(*db, s) == "ok");
+            }
+            before = column_of(*db, Constraints);
+            // An index is no constraint; a name is one relation's and one constraint's of its table.
+            CHECK(run(*db, "ALTER TABLE t RENAME CONSTRAINT tu TO x") == "42704");
+            CHECK(run(*db, "ALTER INDEX tk RENAME TO tu") == "42P07");
+            CHECK(run(*db, "ALTER INDEX tk RENAME TO tc") == "42710");
+            CHECK(run(*db, "ALTER VIEW tk RENAME TO x") == "42809");
+            for (const char* s: {
+                     "ALTER INDEX tk RENAME TO tk2",
+                     "ALTER TABLE t RENAME CONSTRAINT tf TO tf2",
+                     "ALTER TABLE t RENAME CONSTRAINT tc TO tc2",
+                     "ALTER INDEX pk RENAME TO pk2",
+                     "ALTER TABLE p1 RENAME CONSTRAINT p1_pkey TO p1k",
+                     "ALTER INDEX p1k RENAME TO p1k2",
+                 }) {
+                INFO(s);
+                CHECK(run(*db, s) == "ok");
+            }
+            after = column_of(*db, Constraints);
+            REQUIRE(after.size() == before.size());
+            for (size_t i = 0; i < after.size(); i++) {   // all but the name
+                CHECK(after[i].substr(after[i].find(' ')) == before[i].substr(before[i].find(' ')));
+            }
+            REQUIRE(db->close());
+        }
+        auto db = Database::open(path.string(), kind);
+        REQUIRE(db);
+        CHECK(column_of(*db, Constraints) == after);
+        CHECK(run(*db, "SELECT f(); SELECT f()") == "ok");
+        CHECK(run(*db, "INSERT INTO t VALUES (2, 5)") == "23503");
+        CHECK(run(*db, "INSERT INTO t VALUES (1, 1)") == "23505");
+        CHECK(column_of(*db, "SELECT inhrelid::regclass || ' ' || inhparent::regclass FROM pg_inherits ORDER BY 1") == Rows{"p1 p", "p1k2 pk2"});
+        CHECK(run(*db, "ALTER TABLE p DROP CONSTRAINT pk2") == "ok");
+        CHECK(run(*db, "INSERT INTO p VALUES (1), (1)") == "ok");
+        CHECK(run(*db, "ALTER TABLE t DROP CONSTRAINT tf2") == "ok");
+        REQUIRE(db->close());
+        std::filesystem::remove(path, ec);
+    }
+}

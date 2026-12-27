@@ -1760,6 +1760,55 @@ Expected<void> Storage::create_fkey(std::string_view key, ForeignKey fk)
     return {};
 }
 
+Expected<void> Storage::replace_fkey(std::string_view key, std::string_view name, ForeignKey fk)
+{
+    auto& m = *impl_;
+    auto it = m.cat().tables.find(key);
+    if (it == m.cat().tables.end()) return make_error(ErrorCode::NOT_FOUND, "no table {}", key);
+    LOGOS_TRY_VOID(m.write_on(temp_id(it->second->oid)));
+    auto t = m.wtable(key);
+    auto f = std::ranges::find(t->fkeys, name, &ForeignKey::name);
+    if (f == t->fkeys.end()) return make_error(ErrorCode::NOT_FOUND, "no foreign key {} of {}", name, key);
+    fk.oid = f->oid;
+    LOGOS_TRY(auto o, m.object(fk.oid));
+    if (fk.name != f->name) { LOGOS_TRY_VOID(m.name_object(fk.oid, o, std::format("{}:{}", t->oid, fk.name))); }
+    o.sql = fk.sql;
+    o.fk = Impl::fk_ints(fk);
+    o.fkparent = fk.parent_fk;
+    o.fkparts = fkparts_text(fk);
+    LOGOS_TRY_VOID(m.save(fk.oid, o));
+    *f = std::move(fk);
+    catalog_->version++;
+    return {};
+}
+
+Expected<void> Storage::constraint_renamed(uint64_t rid, const std::string& name, const std::string& now)
+{
+    auto& m = *impl_;
+    LOGOS_TRY_VOID(m.write_on(temp_id(rid)));
+    auto& c = m.wcat();
+    // Its OIDs: a constraint's, a NOT NULL's, a key's index's. (assign_keys sees no change: written here.)
+    bool moved = false;
+    for (const char kind: {'c', 'n', 'i'}) {
+        auto node = c.key_oids.extract({rid, kind, name});
+        if (node.empty()) continue;
+        node.key() = {rid, kind, now};
+        c.key_oids.insert(std::move(node));
+        moved = true;
+    }
+    if (moved) { LOGOS_TRY_VOID(m.write_keys(rid)); }
+    const auto it = c.comments.find(rid);
+    if (it == c.comments.end()) return {};
+    const auto all = it->second;
+    for (const char kind: {'k', 'x'}) {
+        const auto one = all->find({kind, name});
+        if (one == all->end()) continue;
+        LOGOS_TRY_VOID(set_comment(rid, kind, name, std::nullopt));
+        LOGOS_TRY_VOID(set_comment(rid, kind, now, one->second));
+    }
+    return {};
+}
+
 Expected<void> Storage::set_fkey_links(std::string_view key, std::string_view name, std::string parent_fk,
                                        std::vector<std::pair<uint64_t, std::string>> ref_parts)
 {
@@ -2247,14 +2296,7 @@ Expected<void> Storage::rename(std::string_view key, std::string_view to)
     // Its document and its name.
     LOGOS_TRY(auto o, m.object(oid));
     const std::string from = o.name;
-    LOGOS_TRY(auto oc, m.wobjs(oid));
-    LOGOS_TRY(auto old_key, Impl::key(name_key(o.schema, Impl::name_class(o.kind), o.name)));
-    LOGOS_TRY_VOID(catch_as_error([&]{ oc.names->remove_key(old_key.view()); }));
-    o.name = dest;
-    LOGOS_TRY(auto nd, m.name_doc(oid, o.kind));
-    LOGOS_TRY(auto new_key, Impl::key(name_key(o.schema, Impl::name_class(o.kind), o.name)));
-    LOGOS_TRY(auto r, writ_upsert(*oc.names, new_key.view(), nd));
-    (void)r;
+    LOGOS_TRY_VOID(m.name_object(oid, o, dest));
     LOGOS_TRY_VOID(m.save(oid, o));
 
     // The engine's catalog.

@@ -598,7 +598,7 @@ Expected<void> apply_alter_body(Table& t, const Stmt& s, const TypeScope* scope)
         // H-R2: a check's, a key's, a NOT NULL's (a foreign key: its object's, run's).
         auto named = [&](const std::string& n) {
             return std::ranges::any_of(t.checks, [&](const Table::Check& x) { return x.name == n; })
-                || std::ranges::any_of(t.uniques, [&](const UniqueKey& x) { return x.name == n; })
+                || std::ranges::any_of(t.uniques, [&](const UniqueKey& x) { return !x.index && x.name == n; })
                 || std::ranges::any_of(t.fkeys, [&](const ForeignKey& x) { return x.name == n; })
                 || std::ranges::any_of(t.cols, [&](const Column& x) { return x.nn_name == n; });
         };

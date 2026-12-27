@@ -418,7 +418,9 @@ Expected<void> alter_type(Prepared& p, Ctx& ctx)
                                                 : *std::ranges::find_if(u->checks, [&](const UserType::Check& x) { return x.name == d.target(); });
             LOGOS_TRY_VOID(domain_rows(p, *u, c.expr));
         }
-        return st.redefine_type(std::move(u));
+        LOGOS_TRY_VOID(st.redefine_type(std::move(u)));
+        if (d.alter_op() != "rename_constraint") return {};
+        return st.constraint_renamed(old->oid, std::string(d.target()), d_values.at(0));   // S16
     }
     if (d.alter_op() == "add_value" && d.if_not_exists() && u->labels.end() != std::ranges::find_if(u->labels, [&](const auto& x) {
             return x.second == d_values.at(0);
@@ -894,8 +896,7 @@ Expected<void> fk_clone_into(Storage& st, const ForeignKey& pfk, const std::stri
                 LOGOS_TRY_VOID(validate(*x, *f));
                 ForeignKey v = *f;
                 v.validated = true;
-                LOGOS_TRY_VOID(st.drop_fkey(k, n));
-                LOGOS_TRY_VOID(st.create_fkey(k, std::move(v)));
+                LOGOS_TRY_VOID(st.replace_fkey(k, n, std::move(v)));
                 if (x->part_spec) {
                     LOGOS_TRY(auto parts, partition_keys_of(st, *st.catalog().table(k)));
                     for (const auto& pk: parts) {
@@ -1604,10 +1605,8 @@ Expected<void> alter_constraint(Prepared& p, const std::string& key, Ctx& ctx)
         return create_fkeys(st, key, ar_fkeys, true, ctx, ar.only());
     }
     if (ar.alter_op() == "rename_constraint") {
-        // H-R2: a key's index is renamed with it: its new name a relation's.
-        if (std::ranges::any_of(t->uniques, [&](const UniqueKey& u) { return u.name == ar.column(); }) && name_taken(st, t->schema, ar.target())) {
-            return sql_error("42P07", std::format("relation \"{}\" already exists", ar.target()));
-        }
+        // H-R2: a key's index is renamed with it (S16: one function for both).
+        if (key_of_name(*t, ar.column())) return rename_key(st, key, ar.column(), ar.target());
         if (auto f = std::ranges::find(t->fkeys, ar.column(), &ForeignKey::name); f != t->fkeys.end()) {
             if (std::ranges::any_of(t->checks, [&](const Table::Check& x) { return x.name == ar.target(); })
                 || std::ranges::any_of(t->uniques, [&](const UniqueKey& x) { return x.name == ar.target(); })
@@ -1617,8 +1616,7 @@ Expected<void> alter_constraint(Prepared& p, const std::string& key, Ctx& ctx)
             }
             ForeignKey nf = *f;
             nf.name = ar.target();
-            LOGOS_TRY_VOID(st.drop_fkey(key, ar.column()));
-            LOGOS_TRY_VOID(st.create_fkey(key, std::move(nf)));
+            LOGOS_TRY_VOID(st.replace_fkey(key, ar.column(), std::move(nf)));
             // P1c4a: its clones keep their names, linked to the new one
             // (PostgreSQL's by OID; a foreign key's rename does not recurse).
             if (t->part_spec) {
@@ -1633,13 +1631,8 @@ Expected<void> alter_constraint(Prepared& p, const std::string& key, Ctx& ctx)
             }
             return {};
         }
-        const UniqueKey* rk = key_of_name(*t, ar.column());
-        const bool made_inh = rk && rk->made_inh, invalid = rk && rk->invalid;
-        LOGOS_TRY_VOID(alter_by_text(st, *t, std::format("ALTER TABLE {} RENAME CONSTRAINT {} TO {}", sql_ident(t->name), sql_ident(ar.column()),
-                                                         sql_ident(ar.target()))));
-        if (rk && (made_inh || invalid)) { LOGOS_TRY_VOID(st.set_key_tree(key, ar.target(), {}, made_inh, invalid)); }   // P1c2b
-        if (rk && t->part_spec) { LOGOS_TRY_VOID(relink_keys(st, *st.catalog().table(key), ar.column(), ar.target())); }
-        return rk ? st.rename_constraint_uses(t->oid, ar.column(), ar.target()) : Expected<void>{};
+        LOGOS_TRY_VOID(rename_by_text(st, *t, ar.column(), ar.target()));
+        return constraint_tree_renamed(st, key, ar.column(), ar.target());
     }
     const auto fk = std::ranges::find(t->fkeys, ar.column(), &ForeignKey::name);
     // P1c4: a constraint derived from another (a partition's clone, a
@@ -1807,8 +1800,7 @@ Expected<void> fk_tree_alter(Storage& st, const std::string& key, const std::str
     LOGOS_TRY_VOID(change(*t, v));
     v.sql = std::format("ALTER TABLE {}.{} ADD CONSTRAINT {} {}", sql_ident(st.catalog().schema_name(t->schema)), sql_ident(t->name),
                         sql_ident(v.name), fk_definition(st, *t, v));
-    LOGOS_TRY_VOID(st.drop_fkey(key, name));
-    LOGOS_TRY_VOID(st.create_fkey(key, std::move(v)));
+    LOGOS_TRY_VOID(st.replace_fkey(key, name, std::move(v)));
     if (!t->part_spec) return {};
     LOGOS_TRY(auto parts, partition_keys_of(st, *st.catalog().table(key)));
     for (const auto& pk: parts) {

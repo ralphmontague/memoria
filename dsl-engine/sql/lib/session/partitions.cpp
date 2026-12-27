@@ -1111,9 +1111,15 @@ const UniqueKey* key_of_name(const Table& t, std::string_view name)
 // search path): its table and key (none: nullptr).
 std::pair<std::shared_ptr<const Table>, const UniqueKey*> key_index_named(Storage& st, std::string_view schema, std::string_view name)
 {
-    for (const auto& t: st.catalog().contents().tables) {
-        if (schema.empty() ? st.catalog().resolve({}, t->name) != rel_key(t->schema, t->name) : st.catalog().schema_name(t->schema) != schema) continue;
-        if (const UniqueKey* u = key_of_name(*t, name)) return {t, u};
+    std::vector<uint64_t> in;
+    if (schema.empty()) in = st.catalog().search_schema_oids();
+    else if (auto o = st.catalog().schema_oid(schema)) in.push_back(*o);
+    const auto all = st.catalog().contents();
+    for (const uint64_t o: in) {   // (S16: the index's own place on the path, not its table's)
+        for (const auto& t: all.tables) {
+            if (t->schema != o) continue;
+            if (const UniqueKey* u = key_of_name(*t, name)) return {t, u};
+        }
     }
     return {nullptr, nullptr};
 }
@@ -1279,6 +1285,48 @@ Expected<void> relink_keys(Storage& st, const Table& t, const std::string& befor
         }
     }
     return {};
+}
+
+// S16: a constraint's rename in the definition of a table that is no partition.
+Expected<void> rename_by_text(Storage& st, const Table& t, std::string_view name, std::string_view now)
+{
+    return alter_by_text(st, t, std::format("ALTER TABLE {} RENAME CONSTRAINT {} TO {}", sql_ident(t.name), sql_ident(name), sql_ident(now)));
+}
+
+// S16: the CHECK or NOT NULL `name` of a table renamed: what is kept by its name, in its partitions too.
+Expected<void> constraint_tree_renamed(Storage& st, const std::string& key, const std::string& name, const std::string& now)
+{
+    auto t = st.catalog().table(key);
+    LOGOS_TRY_VOID(st.constraint_renamed(t->oid, name, now));
+    if (!t->part_spec) return {};
+    LOGOS_TRY(auto parts, partition_keys_of(st, *t));
+    for (const auto& pk: parts) { LOGOS_TRY_VOID(constraint_tree_renamed(st, pk, name, now)); }
+    return {};
+}
+
+// S16 (docs/sql-stored-expressions-design.md): the key `name` of a table, partitioned or a partition or neither,
+// renamed, and its index with it, by RENAME CONSTRAINT and by a rename of the index (RenameConstraintById's checks).
+Expected<void> rename_key(Storage& st, const std::string& key, const std::string& name, const std::string& now)
+{
+    auto t = st.catalog().table(key);
+    const UniqueKey was = *key_of_name(*t, name);
+    if (name_taken(st, t->schema, now)) return sql_error("42P07", std::format("relation \"{}\" already exists", now));
+    if (std::ranges::contains(t->checks, now, &Table::Check::name) || std::ranges::contains(t->fkeys, now, &ForeignKey::name)
+        || std::ranges::contains(t->cols, now, &Column::nn_name)) {
+        return sql_error("42710", std::format("constraint \"{}\" for relation \"{}\" already exists", now, t->name));
+    }
+    if (t->partition()) {
+        auto keys = partition_keys_sql(*t);
+        for (auto& k: keys) {
+            if (k.name == name) k.name = now;
+        }
+        LOGOS_TRY_VOID(set_partition_keys(st, *t, keys));
+    }
+    else { LOGOS_TRY_VOID(rename_by_text(st, *t, name, now)); }
+    LOGOS_TRY_VOID(st.set_key_tree(key, now, was.parent, was.made_inh, was.invalid));
+    if (t->part_spec) { LOGOS_TRY_VOID(relink_keys(st, *st.catalog().table(key), name, now)); }
+    LOGOS_TRY_VOID(st.constraint_renamed(t->oid, name, now));
+    return st.rename_constraint_uses(t->oid, name, now);
 }
 
 // P1d (E3): ATTACH's and DETACH's partitioned table (ATSimplePermissions'
@@ -1773,17 +1821,16 @@ Expected<void> alter_partition(Prepared& p, const std::string& key, Ctx& ctx)
             own_col(size_t(nn)).not_null = false;
         }
         else if (uk) {
-            // P1c2b: a key: one attached to its parent's not dropped nor
-            // renamed alone; its own dropped with those attached to it.
+            // P1c2b: a key: one attached to its parent's not dropped alone;
+            // its own dropped with those attached to it.
             if (o == "validate_constraint") return {};
+            const std::string before = ar.column();
+            if (o == "rename_constraint") return rename_key(st, key, before, ar.target());   // S16
             if (!uk->parent.empty()) {
-                return sql_error("42P16", o == "drop_constraint"
-                                              ? std::format("cannot drop inherited constraint \"{}\" of relation \"{}\"", ar.column(), name)
-                                              : std::format("cannot rename inherited constraint \"{}\"", ar.column()));
+                return sql_error("42P16", std::format("cannot drop inherited constraint \"{}\" of relation \"{}\"", ar.column(), name));
             }
             auto keys = partition_keys_sql(*pv);
-            const std::string before = ar.column();
-            if (o == "drop_constraint") {
+            {
                 LOGOS_TRY_VOID(not_in_use(p, *pv, "ALTER TABLE"));
                 std::vector<std::string> gone;   // S9c: the bodies whose ON CONFLICT names it
                 LOGOS_TRY_VOID(drop_objects(st, &p, &ctx, {DepObject{DepObject::K::key, pv->oid, before}}, ar.cascade(), &gone));
@@ -1792,15 +1839,6 @@ Expected<void> alter_partition(Prepared& p, const std::string& key, Ctx& ctx)
                 std::erase_if(keys, [&](const PartKeySql& d) { return d.name == before; });
                 return set_partition_own(st, *st.catalog().table(key), cols, checks, &keys);
             }
-            if (name_taken(st, pv->schema, ar.target())) return sql_error("42P07", std::format("relation \"{}\" already exists", ar.target()));
-            for (auto& d: keys) {
-                if (d.name == before) d.name = ar.target();
-            }
-            const bool made_inh = uk->made_inh, invalid = uk->invalid;
-            LOGOS_TRY_VOID(set_partition_own(st, *st.catalog().table(key), cols, checks, &keys));
-            LOGOS_TRY_VOID(st.set_key_tree(key, ar.target(), {}, made_inh, invalid));
-            if (pv->part_spec) { LOGOS_TRY_VOID(relink_keys(st, *st.catalog().table(key), before, ar.target())); }
-            return st.rename_constraint_uses(pv->oid, before, ar.target());
         }
         else if (own_check) {
             auto it = std::ranges::find(checks, ar.column(), &CheckDef::name);
@@ -1815,6 +1853,8 @@ Expected<void> alter_partition(Prepared& p, const std::string& key, Ctx& ctx)
                                 || std::ranges::any_of(inherited, [&](const CheckDef& c) { return c.name == ar.target(); });
                 if (taken) return sql_error("42710", std::format("constraint \"{}\" for relation \"{}\" already exists", ar.target(), name));
                 it->name = ar.target();
+                LOGOS_TRY_VOID(set_partition_own(st, *st.catalog().table(key), cols, checks));
+                return constraint_tree_renamed(st, key, ar.column(), ar.target());   // S16
             }
         }
         else if (inh_check) {

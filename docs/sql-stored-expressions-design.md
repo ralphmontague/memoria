@@ -5,7 +5,7 @@ Status: built 2026-12-22: S1, S2, S3, S4a, S4b, S4c, S4d, S5, S6a, S6b, S6b2 and
 refused, the text paths of tables, indexes and domains removed; S8 (names under any
 search path) built 2026-12-27; S9 (dependencies by identifier): built 2026-12-27; S10 (fields
 named by their types), S11 (a field dropped), S12 (a column dropped), S13
-(a column's type changed), S14 (the rows asked again) and S15 (what a body names): built 2026-12-27,
+(a column's type changed), S14 (the rows asked again), S15 (what a body names) and S16 (a constraint renamed): built 2026-12-27,
 catalog format 8 (M2 of
 [sql-architecture-design.md](sql-architecture-design.md); the IRs per
 [sql-ir-design.md](sql-ir-design.md)).
@@ -1083,6 +1083,36 @@ without its history), so S4 introduces the format number and the migration (D8).
    refuses.
 
    **Tests**: `sql l3: S15, ...`; `tests/pgdiff/inputs/stored_bound_names.sql`.
+
+16. **S16. A constraint and its index are one name, and its rename keeps what is its.** Decided and
+   built 2026-12-27.
+
+   **What was wrong.** A key's index is no object of its own, so ALTER INDEX .. RENAME (and ALTER
+   TABLE .. RENAME, which takes an index too) did not find it (42P01). RENAME CONSTRAINT took a
+   CREATE UNIQUE INDEX's name, and the index became a constraint. A constraint renamed by either
+   way lost its comment, and got new OIDs: a CHECK's and a key's are kept by their names, a foreign
+   key was dropped and made again.
+
+   **The rule.**
+   - The name of a key's index, where a statement renames a relation, is the key's: its table is
+     found on the search path or in the schema given, its owner is the table's (42501, "must be
+     owner of index"), its new name is a relation's (42P07) and a constraint's of the table (42710).
+     ALTER VIEW, ALTER SEQUENCE and ALTER MATERIALIZED VIEW say what it is not (42809).
+   - One function renames a key (`rename_key`), for ALTER INDEX and RENAME CONSTRAINT, in a table, a
+     partitioned table and a partition, a key attached to its parent's too (RENAME CONSTRAINT
+     refused it, PostgreSQL does not). The links of the partitions' keys, and the bodies whose ON
+     CONFLICT names the key, follow (S9c).
+   - RENAME CONSTRAINT does not see a CREATE UNIQUE INDEX (42704).
+   - A renamed constraint keeps its comment and its OIDs, in the partitions that inherit it and in a
+     domain too (`Storage::constraint_renamed`); a foreign key renamed, validated or altered is
+     the same object (`Storage::replace_fkey`).
+   - COMMENT ON takes a key's index and a NOT NULL constraint; a domain's constraint's comment is
+     seen in pg_description.
+
+   **Not done.** Storage parameters of a key's index (0A000). The comment on a dropped constraint
+   stays, and the next constraint of that name has it.
+
+   **Tests**: `sql l3: S16, ...`; `tests/pgdiff/inputs/stored_renames.sql`.
 
 ## 5. Costs
 

@@ -957,11 +957,13 @@ std::vector<DescRow> description_rows(StoreAccess& st, const SessionCatalog::Con
                 if (auto t = tables.find(rid); t != tables.end() && column_at(*t->second, int16_t(d.subid)) < 0) continue;   // dropped
             }
             else if (key.first == 'k') {
+                // S16: a NOT NULL's of a table; a domain's CHECKs.
                 auto t = tables.find(rid);
-                if (t == tables.end()) continue;   // a domain's: not in pg_constraint here
-                d.objoid = int64_t(st.catalog().key_pg_oid(rid, 'c', key.second));
+                const bool nn = t != tables.end() && std::ranges::contains(t->second->cols, key.second, &Column::nn_name);
+                d.objoid = int64_t(st.catalog().key_pg_oid(rid, nn ? 'n' : 'c', key.second));
                 d.classoid = 2606;
             }
+            else if (key.first == 'x') d.objoid = int64_t(st.catalog().key_pg_oid(rid, 'i', key.second));   // S16: a key's index
             r.push_back(std::move(d));
         }
     }

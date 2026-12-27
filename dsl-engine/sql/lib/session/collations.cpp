@@ -283,6 +283,7 @@ Expected<void> alter_index_options(Prepared& p)
         if (auto [kt, ku] = key_index_named(st, s.schema(), s.name()); ku) {
             LOGOS_TRY_VOID(must_own(e, kt->oid, "index", ku->name));
             if (s.alter_op() == "attach") return attach_key(p, kt, ku->name);
+            return sql_error("0A000", std::format("storage parameters of a constraint's index (\"{}\") are not supported", shown));   // S16
         }
     }
     if (!ix) {

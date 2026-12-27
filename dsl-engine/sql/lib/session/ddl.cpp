@@ -1384,6 +1384,13 @@ Expected<void> run_rename(Prepared& p, [[maybe_unused]] Ctx& ctx)
     const auto key = st.catalog().resolve(s.schema(), s.name());
     const auto shown = SessionCatalog::shown(s.schema(), s.name());
     if (key.empty()) {
+        // S16: a key's index, renamed with its constraint.
+        if (auto [t, u] = key_index_named(st, s.schema(), s.name()); u) {
+            const auto& k = s.object_kind();
+            if (k == "view" || k == "sequence" || k == "materialized view") return sql_error("42809", std::format("\"{}\" is not a {}", shown, k));
+            LOGOS_TRY_VOID(must_own(*p.engine, t->oid, "index", u->name));
+            return rename_key(st, rel_key(t->schema, t->name), std::string(u->name), std::string(s.target()));
+        }
         if (s.if_exists()) {
             notice(p, "00000", std::format("relation \"{}\" does not exist, skipping", shown));
             return {};
