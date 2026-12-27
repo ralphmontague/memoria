@@ -55,6 +55,7 @@
 #include <ranges>
 #include <unordered_set>
 #include <charconv>
+#include <map>
 #include <set>
 #include <sys/random.h>
 #include "memoria/core/tools/sha256.hpp"

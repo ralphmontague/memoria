@@ -1,0 +1,2 @@
+# stored_column_drop.sql: the units known to differ from PostgreSQL 19 (docs/sql-stored-expressions-design.md, S12).
+85    # a foreign key to a partitioned table's key is said to depend on the table's column, not on a partition's (S12)

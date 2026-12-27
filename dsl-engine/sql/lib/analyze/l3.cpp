@@ -1524,7 +1524,7 @@ public:
                 }
                 else {
                     const int32_t attnum = number(s_.table->oid, n, n.attnum(), &ir::ColRef::set_attnum);
-                    if (!n.side()) note(s_.table->oid, attnum);
+                    if (!n.side() || s_.type_fields) note(s_.table->oid, attnum);
                     const int i = column_at(*s_.table, int16_t(attnum));
                     if (i < 0) return sql_error("XX000", std::format("an L3 tree names attnum {}, a column {} does not have", attnum, s_.table->name));
                     e->text = s_.table->cols[size_t(i)].name;
@@ -2181,9 +2181,13 @@ private:
                 if (auto on = n.on()) { LOGOS_TRY(t->on, expr(*on)); }
                 if (auto us = n.using_cols()) {
                     t->using_cols = strings(*us);
-                    // S11: those of functions, among the ranges under this one.
+                    // S11: those of functions, among the ranges under this one; S12: of tables.
                     const auto& rs = levels_.back().ranges;
                     for (size_t i = idx + 1; i < rs.size(); i++) {
+                        for (size_t c = 0; s_.type_fields && rs[i].table && c < rs[i].table->cols.size(); c++) {
+                            const auto& name = c < rs[i].cols.size() ? rs[i].cols[c] : rs[i].table->cols[c].name;
+                            if (std::ranges::find(t->using_cols, name) != t->using_cols.end()) note(rs[i].table->oid, attnum_of(*rs[i].table, c));
+                        }
                         for (size_t c = 0; c < rs[i].fields.size(); c++) {
                             if (std::ranges::find(t->using_cols, rs[i].cols[c]) != t->using_cols.end()) note_field(rs[i].fields[c].first, rs[i].fields[c].second);
                         }

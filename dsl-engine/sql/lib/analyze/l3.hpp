@@ -97,7 +97,8 @@ struct Scope {
     const std::vector<uint64_t>* path{};
     // M3 Q6: where the reader records each object it reads by RID (null: nowhere).
     std::vector<struct Ref>* refs{};
-    bool type_fields{};   // S11: composite types' fields too, each its place from 1
+    // S11: composite types' fields too, each its place from 1; S12: NEW's and OLD's columns, JOIN USING's of tables.
+    bool type_fields{};
     // S10: a function body's parameters' row types: their tables' RIDs (0: another type's).
     const std::vector<uint64_t>* params{};
     Renumbering* renumbering{};

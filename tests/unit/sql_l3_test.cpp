@@ -1424,3 +1424,83 @@ TEST_CASE("sql l3: S11, DROP ATTRIBUTE sees what names the field", "[sql][l3]")
         std::filesystem::remove(path, ec);
     }
 }
+
+// S12 (docs/sql-stored-expressions-design.md): a column dropped: what reads it is found wherever it is stored, another
+// table's policy too, whose every read failed when it was left.
+TEST_CASE("sql l3: S12, DROP COLUMN sees what reads the column", "[sql][l3]")
+{
+    using Rows = std::vector<std::string>;
+    struct Flag {
+        Flag() { Binder::check_resolutions = true; }
+        ~Flag() { Binder::check_resolutions = false; }
+    } flag;
+    for (auto kind: {StoreKind::memory, StoreKind::oltp}) {
+        const char* dir = std::getenv("TMPDIR");
+        const auto path = std::filesystem::path(dir && *dir ? dir : "/tmp") / std::format("sql-l3-drop-column-{}-{}.db", int(kind), ::getpid());
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+        auto opened = [&] {
+            auto db = Database::open(path.string(), kind);
+            if (!db) FAIL(memoria::to_string(db.error()));
+            return db;
+        };
+        auto count = [&](Database& db, const char* of) { return column_of(db, std::format("SELECT count(*) FROM {}", of)); };
+        {
+            auto db = opened();
+            for (const char* s: {
+                     "CREATE ROLE reader",
+                     "CREATE TABLE w (a int, b int, c int)",
+                     "INSERT INTO w VALUES (1, 1, 1)",
+                     "CREATE FUNCTION tr() RETURNS w STABLE LANGUAGE sql AS 'SELECT * FROM w LIMIT 1'",
+                     "CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END'",
+                     "CREATE TABLE e (x int)",
+                     "INSERT INTO e VALUES (1), (2)",
+                     "GRANT SELECT ON w, e TO reader",
+                     "ALTER TABLE e ENABLE ROW LEVEL SECURITY",
+                     "CREATE POLICY pc ON e USING (x = (SELECT max(c) FROM w))",
+                     "CREATE POLICY pb ON e USING (x = (SELECT max(b) FROM w))",
+                     "CREATE TABLE k (x int CHECK (x > (tr()).c), y int DEFAULT (tr()).c, z int DEFAULT (tr()).b)",
+                     "CREATE TRIGGER t3 BEFORE INSERT ON e FOR EACH ROW WHEN (NEW.x > (tr()).c) EXECUTE FUNCTION tf()",
+                     "CREATE VIEW v1 AS SELECT c FROM w",
+                     "CREATE VIEW v2 AS SELECT b FROM w",
+                     "CREATE TABLE pt (a int, b int) PARTITION BY RANGE (b)",
+                     "CREATE TABLE pt1 PARTITION OF pt FOR VALUES FROM (0) TO (10)",
+                     "CREATE VIEW ptv AS SELECT a FROM pt1",
+                 }) {
+                INFO(s);
+                CHECK(run(*db, s) == "ok");
+            }
+            CHECK(run(*db, "ALTER TABLE w DROP COLUMN c") == "2BP01");
+            CHECK(run(*db, "ALTER TABLE pt DROP COLUMN a") == "2BP01");
+            // The policy alone is enough.
+            CHECK(run(*db, "BEGIN; DROP TABLE k; DROP VIEW v1; DROP TRIGGER t3 ON e") == "ok");
+            CHECK(run(*db, "ALTER TABLE w DROP COLUMN c") == "2BP01");
+            run(*db, "ROLLBACK");
+            CHECK(run(*db, "BEGIN; ALTER TABLE w DROP COLUMN c CASCADE; ROLLBACK") == "ok");
+            CHECK(count(*db, "pg_policy") == Rows{"2"});
+            CHECK(run(*db, "ALTER TABLE w DROP COLUMN a") == "ok");   // nothing reads it
+            REQUIRE(db->close());
+        }
+        {
+            auto db = opened();
+            CHECK(run(*db, "ALTER TABLE w DROP COLUMN c") == "2BP01");
+            CHECK(run(*db, "ALTER TABLE w DROP COLUMN c CASCADE") == "ok");
+            CHECK(run(*db, "ALTER TABLE pt DROP COLUMN a CASCADE") == "ok");
+            REQUIRE(db->close());
+        }
+        auto db = opened();
+        CHECK(column_of(*db, "SELECT polname FROM pg_policy") == Rows{"pb"});
+        CHECK(column_of(*db, "SELECT relname FROM pg_class WHERE relkind = 'v' AND relnamespace = 'public'::regnamespace") == Rows{"v2"});
+        CHECK(count(*db, "pg_trigger") == Rows{"0"});
+        CHECK(column_of(*db, "SELECT count(*) FROM pg_constraint WHERE conrelid = 'k'::regclass AND contype = 'c'") == Rows{"0"});
+        CHECK(column_of(*db, "SELECT pg_get_expr(adbin, adrelid) FROM pg_attrdef WHERE adrelid = 'k'::regclass") == Rows{"(tr()).b"});
+        // What is left works.
+        CHECK(run(*db, "INSERT INTO k (x) VALUES (0)") == "ok");
+        CHECK(run(*db, "INSERT INTO e VALUES (3)") == "ok");
+        CHECK(run(*db, "SET ROLE reader") == "ok");
+        CHECK(column_of(*db, "SELECT x::text FROM e") == Rows{"1"});
+        CHECK(run(*db, "RESET ROLE") == "ok");
+        REQUIRE(db->close());
+        std::filesystem::remove(path, ec);
+    }
+}

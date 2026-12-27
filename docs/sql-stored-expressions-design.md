@@ -4,7 +4,8 @@ Status: built 2026-12-22: S1, S2, S3, S4a, S4b, S4c, S4d, S5, S6a, S6b, S6b2 and
 4); S4c and S6 approved 2026-12-22; S7 built 2026-12-25: catalog format 3, older stores
 refused, the text paths of tables, indexes and domains removed; S8 (names under any
 search path) built 2026-12-27; S9 (dependencies by identifier): built 2026-12-27; S10 (fields
-named by their types) and S11 (a field dropped): built 2026-12-27, catalog format 8 (M2 of
+named by their types), S11 (a field dropped) and S12 (a column dropped): built 2026-12-27,
+catalog format 8 (M2 of
 [sql-architecture-design.md](sql-architecture-design.md); the IRs per
 [sql-ir-design.md](sql-ir-design.md)).
 
@@ -959,12 +960,38 @@ without its history), so S4 introduces the format number and the migration (D8).
    **Law.** After DROP ATTRIBUTE and DROP COLUMN each stored definition that is left binds, and gives
    what it gave.
 
-   **Not done.** `ALTER TABLE .. DROP COLUMN` does not see a policy of another table whose subquery
-   reads the column (nor did it before): it looks among the table's own policies, views and bodies,
-   not by the walk.
-
    **Tests**: `sql l3: S11, ...` (both stores, opens, a ROLLBACK); `tests/pgdiff/inputs/stored_fields_drop.sql`
    (157 units, all as PostgreSQL 19's).
+
+12. **S12. A column dropped, by the same walk.** Decided and built 2026-12-27.
+
+   **What was wrong.** `ALTER TABLE .. DROP COLUMN` had four searches of its own, each for its kind:
+   the table's triggers, foreign keys, bodies, the table's policies and generated columns, and last
+   the views that no longer bind. What none of them looked for was left broken: a policy of another
+   table whose subquery reads the column (every read of that table failed then), another table's
+   CHECK, DEFAULT or trigger and an argument's DEFAULT that read it as a field of the row
+   (`(tr()).c`), a view of a partition. And of several kinds only the first was told.
+
+   **The rule.** What depends on a column is what the walk finds from it (S9b, S11), its
+   partitions' columns of the name with it (PostgreSQL's recursion: they are dropped together).
+   - `direct()` of a column has, beside what names it elsewhere (`named_by`): the table's own
+     generated columns, policies, triggers (UPDATE OF it, NEW's or OLD's in WHEN), the DEFAULTs and
+     CHECKs that read it through a function; the foreign keys that reference it; and what goes with it
+     unnamed: its sequence, its keys, the table's own foreign keys of it.
+   - RESTRICT refuses with all of it in one DETAIL, CASCADE drops it, told in one NOTICE, before the
+     column goes.
+   - The comparison of the views before and after stays, as a check of the walk.
+
+   **Law.** After DROP COLUMN each stored definition that is left binds.
+
+   **Not done.** `ALTER COLUMN .. TYPE` looks for views and bodies only: PostgreSQL refuses it under a
+   policy too, its table's or another's. Here it goes through, and a policy whose expression has no
+   operator for the new type fails at the next read of its table.
+
+   **Tests**: `sql l3: S12, ...` (both stores, opens, a ROLLBACK, the policy that is left asked by a
+   role); `tests/pgdiff/inputs/stored_column_drop.sql`. Two differences are kept: the order of
+   generated columns after SET EXPRESSION, and which of a key's partitions a foreign key is said to
+   depend on.
 
 ## 5. Costs
 

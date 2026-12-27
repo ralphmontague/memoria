@@ -548,71 +548,38 @@ static Expected<void> alter_table_action(Prepared& p, [[maybe_unused]] Ctx& ctx)
         notice(p, "00000", std::format("column \"{}\" of relation \"{}\" is not an identity column, skipping", ar.column(), t->name));
         return {};
     }
-    // F5: a column of a trigger's UPDATE OF or WHEN: its triggers
-    // depend on it (2BP01, dropped with CASCADE).
+    // S12 (docs/sql-stored-expressions-design.md): what depends on the column, and on its partitions'
+    // of the name: refused, or with CASCADE dropped before it.
     if (ar.alter_op() == "drop" && t->find(ar.column()) >= 0) {
-        const int16_t attnum = attnum_of(*t, size_t(t->find(ar.column())));
-        std::vector<std::pair<uint64_t, std::string>> deps;   // (trigger's OID, name)
-        for (const auto& tr: t->triggers) {
-            const bool used = std::ranges::find(tr.update_cols, attnum) != tr.update_cols.end()
-                           || when_column(tr.when, "new", ar.column()) || when_column(tr.when, "old", ar.column());
-            if (used) deps.emplace_back(tr.oid, tr.name);
-        }
-        std::ranges::sort(deps);
-        if (!deps.empty() && !ar.cascade()) {
-            std::string detail;
-            for (const auto& [o, n]: deps) {
-                detail += (detail.empty() ? "" : "\n")
-                        + std::format("trigger {} on table {} depends on column {} of table {}", n, t->name, ar.column(), t->name);
+        const std::string col(ar.column());
+        // (The partitions before their parent, each level's by age: PostgreSQL's order.)
+        std::vector<DepObject> roots;
+        std::map<uint64_t, std::set<uint64_t>> parts;
+        if (t->part_spec) {
+            for (const auto& x: st.catalog().contents().tables) {
+                if (x->part_parent) parts[x->part_parent].insert(x->oid);
             }
-            return sql_error_detail_hint("2BP01", std::format("cannot drop column {} of table {} because other objects depend on it",
-                                                              ar.column(), t->name),
-                                         detail, "Use DROP ... CASCADE to drop the dependent objects too.");
         }
+        auto add = [&](this const auto& self, uint64_t oid) -> void {
+            if (auto it = parts.find(oid); it != parts.end()) {
+                for (uint64_t c: it->second) self(c);
+            }
+            roots.push_back({DepObject::K::column, oid, col});
+        };
+        add(t->oid);
         std::vector<std::string> dropped;
-        for (const auto& [o, n]: deps) {
-            LOGOS_TRY_VOID(st.drop_trigger(key, n));
-            dropped.push_back(std::format("trigger {} on table {}", n, t->name));
-        }
+        LOGOS_TRY_VOID(drop_objects(st, &p, &ctx, roots, ar.cascade(), &dropped));
         cascade_notice(p, dropped);
         t = st.catalog().table(key);
-    }
-    // FK1: a column dropped drops its table's foreign keys of it
-    // (PostgreSQL's automatic dependency), and those of other tables
-    // that reference it with CASCADE only.
-    if (ar.alter_op() == "drop" && t->find(ar.column()) >= 0) {
-        const int16_t attnum = attnum_of(*t, size_t(t->find(ar.column())));
-        std::vector<std::pair<std::string, std::string>> gone;   // (table key, fk)
-        std::vector<std::pair<uint64_t, std::string>> deps;      // (fk's OID, its line)
-        for (const auto& [child, fk]: st.catalog().referencing(t->oid)) {
-            if (child->oid == t->oid && std::ranges::find(fk->cols, attnum) != fk->cols.end()) continue;   // its own: below
-            if (std::ranges::find(fk->parent_cols, attnum) == fk->parent_cols.end()) continue;
-            deps.emplace_back(fk->oid, std::format("constraint {} on table {}", fk->name, child->name));
-            gone.emplace_back(rel_key(child->schema, child->name), fk->name);
-        }
-        std::ranges::sort(deps);
-        if (!deps.empty() && !ar.cascade()) {
-            std::string detail;
-            for (const auto& [o, d]: deps) {
-                detail += (detail.empty() ? "" : "\n") + std::format("{} depends on column {} of table {}", d, ar.column(), t->name);
-            }
-            return sql_error_detail_hint("2BP01", std::format("cannot drop column {} of table {} because other objects depend on it",
-                                                              ar.column(), t->name),
-                                         detail, "Use DROP ... CASCADE to drop the dependent objects too.");
-        }
-        {
-            std::vector<std::string> named;
-            for (const auto& [o, d]: deps) named.push_back(d);
-            cascade_notice(p, named);
-        }
+        // Its table's foreign keys of it go with it (PostgreSQL's automatic dependency).
+        const int16_t attnum = attnum_of(*t, size_t(t->find(col)));
+        std::vector<std::string> gone;
         for (const auto& fk: t->fkeys) {
-            if (std::ranges::find(fk.cols, attnum) != fk.cols.end()) gone.emplace_back(key, fk.name);
+            if (std::ranges::find(fk.cols, attnum) != fk.cols.end()) gone.push_back(fk.name);
         }
-        for (const auto& [ck, n]: gone) {
-            if (auto c = st.catalog().table(ck); c && std::ranges::find(c->fkeys, n, &ForeignKey::name) != c->fkeys.end()) {
-                LOGOS_TRY_VOID(fkey_clones_dropped(st, *c, n));   // P1c4a
-                LOGOS_TRY_VOID(st.drop_fkey(ck, n));
-            }
+        for (const auto& n: gone) {
+            LOGOS_TRY_VOID(fkey_clones_dropped(st, *t, n));   // P1c4a
+            LOGOS_TRY_VOID(st.drop_fkey(key, n));
         }
         t = st.catalog().table(key);
     }
@@ -820,34 +787,17 @@ static Expected<void> alter_table_action(Prepared& p, [[maybe_unused]] Ctx& ctx)
     Binder b(st, pool, pts);
     BExprP conv;
     // M3 Q5, Q6: the SQL-standard bodies whose trees read the column (PostgreSQL's
-    // prosqlbody dependency on it): ALTER COLUMN TYPE refused; DROP COLUMN refused, with
-    // CASCADE the functions dropped (their trees would name a column of no attnum).
-    if ((ar.alter_op() == "type" || ar.alter_op() == "drop") && t->find(ar.column()) >= 0) {
+    // prosqlbody dependency on it): ALTER COLUMN TYPE refused (DROP COLUMN's: above, S12).
+    if (ar.alter_op() == "type" && t->find(ar.column()) >= 0) {
         const int32_t attnum = attnum_of(*t, size_t(t->find(ar.column())));
-        std::vector<std::pair<uint64_t, std::string>> fns;   // (RID, "function f(integer)")
         for (const auto& [oid, f]: st.catalog().cat().functions) {
             if (!f->def || std::ranges::find(f->refs, t->oid) == f->refs.end()) continue;
             LOGOS_TRY(auto refs, l3::refs_of(*f->def, l3::DefKind::body, st.catalog().cat()));
             if (std::ranges::find(refs, l3::Ref{t->oid, attnum}) == refs.end()) continue;
-            fns.emplace_back(oid, std::format("{} {}({})", f->kind == 'p' ? "procedure" : "function", f->name, function_args_text(*f, false, false, false)));
-        }
-        if (!fns.empty() && ar.alter_op() == "type") {
             return sql_error_detail("0A000", "cannot alter type of a column used by function or procedure",
-                                    std::format("{} depends on column \"{}\"", fns[0].second, ar.column()));
+                                    std::format("{} {}({}) depends on column \"{}\"", f->kind == 'p' ? "procedure" : "function", f->name,
+                                                function_args_text(*f, false, false, false), ar.column()));
         }
-        if (!fns.empty() && !ar.cascade()) {
-            std::string detail;
-            for (const auto& [o, d]: fns) detail += (detail.empty() ? "" : "\n") + std::format("{} depends on column {} of table {}", d, ar.column(), t->name);
-            return sql_error_detail_hint("2BP01", std::format("cannot drop column {} of table {} because other objects depend on it", ar.column(), t->name),
-                                         detail, "Use DROP ... CASCADE to drop the dependent objects too.");
-        }
-        std::vector<std::string> named;
-        for (const auto& [o, d]: fns) {
-            LOGOS_TRY_VOID(st.drop_function(o));
-            p.engine->fn_bodies.erase(o);
-            named.push_back(d);
-        }
-        cascade_notice(p, named);
     }
     if (ar.alter_op() == "type") { LOGOS_TRY(conv, type_conversion(*t, *nt, s, b)); }
     for (size_t i = 0; i < nt->cols.size(); i++) {   // G4: PostgreSQL's checks of the expressions
@@ -969,35 +919,9 @@ static Expected<void> alter_table_action(Prepared& p, [[maybe_unused]] Ctx& ctx)
         LOGOS_TRY_VOID(row_changed());
         return create_fkeys(st, key, ar_fkeys, true, ctx, ar.only());
     }
-    // DROP: the rows without the column (G4: and the generated columns CASCADE dropped).
+    // DROP: the rows without the column.
     std::vector<bool> kept(t->cols.size());
-    std::vector<std::string> cascaded;
-    std::vector<std::string> pols;   // H-R11: dropped after the rows
-    {
-        // H-R11: the table's policies reading the column depend on it
-        // (RESTRICT refuses, CASCADE drops them); they were left naming it.
-        const std::string tn = shown_rel(st, key, t->name);
-        for (const auto& pol: t->policies) {
-            if ((pol.using_expr && reads_column(*pol.using_expr, ar.column())) || (pol.check_expr && reads_column(*pol.check_expr, ar.column()))) {
-                pols.push_back(pol.name);
-            }
-        }
-        if (!pols.empty() && !ar.cascade()) {
-            std::string detail;
-            for (const auto& n: pols) {
-                detail += (detail.empty() ? "" : "\n") + std::format("policy {} on table {} depends on column {} of table {}", n, tn, ar.column(), tn);
-            }
-            return sql_error_detail_hint("2BP01", std::format("cannot drop column {} of table {} because other objects depend on it",
-                                                              ar.column(), tn),
-                                         detail, "Use DROP ... CASCADE to drop the dependent objects too.");
-        }
-        for (const auto& n: pols) cascaded.push_back(std::format("policy {} on table {}", n, tn));
-    }
-    for (size_t c = t->cols.size(); c-- > 0;) {   // the last first (H-R4: reportDependentObjects')
-        kept[c] = nt->find(t->cols[c].name) >= 0;
-        if (!kept[c] && t->cols[c].name != ar.column()) cascaded.push_back(std::format("column {} of table {}", t->cols[c].name, t->name));
-    }
-    cascade_notice(p, cascaded);
+    for (size_t c = 0; c < t->cols.size(); c++) kept[c] = nt->find(t->cols[c].name) >= 0;
     Row r(t->cols.size());
     LOGOS_TRY_VOID(st.rebuild(key, nt, rows.size(), [&](size_t i, Row& row) {
         rows.decode(i, r);
@@ -1005,9 +929,6 @@ static Expected<void> alter_table_action(Prepared& p, [[maybe_unused]] Ctx& ctx)
             if (kept[c]) row[o++] = r[c];
         }
     }, all.second));
-    for (const auto& n: pols) {
-        LOGOS_TRY_VOID(st.drop_policy(key, n));
-    }
     return check_readers();
 }
 

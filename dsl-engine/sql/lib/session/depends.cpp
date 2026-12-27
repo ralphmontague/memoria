@@ -272,11 +272,12 @@ private:
     }
 
     // Whether the expression over t names the object x; `part` (S11): its column or its field.
-    Expected<bool> names(ExprRef e, uint64_t x, const Table* t, const l3::Ref* part) const
+    Expected<bool> names(ExprRef e, uint64_t x, const Table* t, const l3::Ref* part, bool trigger = false) const
     {
         l3::Scope s;
         s.table = t;
         s.domain = !t;
+        s.trigger = trigger;
         s.cat = &st_.catalog().cat();
         if (part) {
             LOGOS_TRY(auto refs, l3::refs_of(e, s));
@@ -386,7 +387,7 @@ private:
                 if (t == tables_.end()) return {};
                 const auto tr = std::ranges::find(t->second->triggers, name, &Trigger::name);
                 if (tr == t->second->triggers.end() || !tr->when_expr) return {};
-                LOGOS_TRY(const bool uses, names(*tr->when_expr, x, t->second.get(), part));
+                LOGOS_TRY(const bool uses, names(*tr->when_expr, x, t->second.get(), part, true));
                 if (!uses) return {};
             }
             // A partition's clone: the trigger it is of.
@@ -530,15 +531,37 @@ private:
                 const l3::Ref col{o.rid, attnum_of(t, size_t(at))};
                 LOGOS_TRY(auto by, st_.depending(o.rid));
                 for (uint64_t r: by) { LOGOS_TRY_VOID(named_by(r, o.rid, out, &col)); }
+                // S12: its table's own.
                 for (size_t i = 0; i < t.cols.size(); i++) {
-                    if (int(i) != at && t.cols[i].generated && reads_column(*t.cols[i].generated, o.name)) {
-                        out.push_back({{K::column, o.rid, t.cols[i].name}, key(o.rid, 'd', t.cols[i].name)});
-                    }
+                    const auto& c = t.cols[i];
+                    const auto& e = c.generated ? c.generated : c.default_;
+                    if (int(i) == at || !e) continue;
+                    LOGOS_TRY(const bool uses, names(*e, o.rid, &t, &col));
+                    if (uses) out.push_back({{c.generated ? K::column : K::default_, o.rid, c.name}, key(o.rid, 'd', c.name)});
+                }
+                for (const auto& k: t.checks) {
+                    if (!k.expr || reads_column(*k.expr, o.name)) continue;   // it goes with the column
+                    LOGOS_TRY(const bool uses, names(*k.expr, o.rid, &t, &col));
+                    if (uses) out.push_back({{K::check, o.rid, k.name}, key(o.rid, 'c', k.name)});
+                }
+                for (const auto& pol: t.policies) {
+                    LOGOS_TRY(const bool uses, reads(*pol.def, l3::DefKind::policy, &t, col));
+                    if (uses) out.push_back({{K::policy, o.rid, pol.name}, pg(pol.oid)});
+                }
+                for (const auto& tr: t.triggers) {
+                    if (!tr.parent.empty()) continue;   // a clone: its parent's
+                    bool uses = std::ranges::find(tr.update_cols, int16_t(col.attnum)) != tr.update_cols.end();
+                    if (!uses && tr.when_expr) { LOGOS_TRY(uses, names(*tr.when_expr, o.rid, &t, &col, true)); }
+                    if (uses) out.push_back({{K::trigger, o.rid, tr.name}, pg(tr.oid)});
+                }
+                for (const auto& u: t.uniques) {
+                    if (u.index || (std::ranges::find(u.cols, at) == u.cols.end() && std::ranges::find(u.include, at) == u.include.end())) continue;
+                    out.push_back({{K::key, o.rid, u.name}, 0, 0, true});
                 }
                 for (const auto& [child, fk]: st_.catalog().referencing(o.rid)) {
-                    if (std::ranges::find(fk->parent_cols, int16_t(col.attnum)) != fk->parent_cols.end()) {
-                        out.push_back({{K::fkey, child->oid, fk->name}, pg(fk->oid)});
-                    }
+                    if (std::ranges::find(fk->parent_cols, int16_t(col.attnum)) == fk->parent_cols.end()) continue;
+                    const bool own = child->oid == o.rid && std::ranges::find(fk->cols, int16_t(col.attnum)) != fk->cols.end();
+                    out.push_back({{K::fkey, child->oid, fk->name}, pg(fk->oid), 0, own});
                 }
                 if (auto own = owned_.find(o.rid); own != owned_.end()) {
                     for (const auto& q: own->second) {
@@ -641,6 +664,7 @@ Expected<void> drop_one(Storage& st, Prepared* p, Ctx* ctx, const Dependent& d, 
             for (const auto& q: c.contents().sequences) {
                 if (q->oid != o.rid) continue;
                 if (d.automatic && with({K::relation, q->owner, {}})) return {};   // its table's DROP takes it
+                if (auto t = d.automatic ? c.table_of_rid(q->owner) : nullptr; t && with({K::column, q->owner, column_named(*t, q->owner_col)})) return {};
                 return st.drop_sequence(seq_key(*q));
             }
             return {};
@@ -694,7 +718,7 @@ Expected<void> drop_one(Storage& st, Prepared* p, Ctx* ctx, const Dependent& d, 
             return std::ranges::find(t->policies, o.name, &Policy::name) == t->policies.end() ? Expected<void>{} : st.drop_policy(rel, o.name);
         case K::default_: {
             const int i = t->find(o.name);
-            if (i < 0 || !t->cols[size_t(i)].default_) return {};
+            if (i < 0 || !t->cols[size_t(i)].default_ || with({K::column, o.rid, o.name})) return {};
             const auto attnum = int16_t(attnum_of(*t, size_t(i)));
             LOGOS_TRY_VOID(alter_by_text(st, *t, std::format("ALTER TABLE {} ALTER COLUMN {} DROP DEFAULT", table, sql_ident(o.name))));
             return unlink_defaults(st, o.rid, attnum);
@@ -708,7 +732,7 @@ Expected<void> drop_one(Storage& st, Prepared* p, Ctx* ctx, const Dependent& d, 
             return st.drop_fkey(rel, o.name);
         }
         case K::column:
-            if (t->find(o.name) < 0) return {};
+            if (t->find(o.name) < 0 || d.root) return {};   // ALTER TABLE's own: it drops it
             return run_own(p, ctx, std::format("ALTER TABLE {} DROP COLUMN {} CASCADE", table, sql_ident(o.name)));
         default: return {};
     }
