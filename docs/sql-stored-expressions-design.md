@@ -4,7 +4,8 @@ Status: built 2026-12-22: S1, S2, S3, S4a, S4b, S4c, S4d, S5, S6a, S6b, S6b2 and
 4); S4c and S6 approved 2026-12-22; S7 built 2026-12-25: catalog format 3, older stores
 refused, the text paths of tables, indexes and domains removed; S8 (names under any
 search path) built 2026-12-27; S9 (dependencies by identifier): built 2026-12-27; S10 (fields
-named by their types), S11 (a field dropped) and S12 (a column dropped): built 2026-12-27,
+named by their types), S11 (a field dropped), S12 (a column dropped) and S13
+(a column's type changed): built 2026-12-27,
 catalog format 8 (M2 of
 [sql-architecture-design.md](sql-architecture-design.md); the IRs per
 [sql-ir-design.md](sql-ir-design.md)).
@@ -984,14 +985,39 @@ without its history), so S4 introduces the format number and the migration (D8).
 
    **Law.** After DROP COLUMN each stored definition that is left binds.
 
-   **Not done.** `ALTER COLUMN .. TYPE` looks for views and bodies only: PostgreSQL refuses it under a
-   policy too, its table's or another's. Here it goes through, and a policy whose expression has no
-   operator for the new type fails at the next read of its table.
-
    **Tests**: `sql l3: S12, ...` (both stores, opens, a ROLLBACK, the policy that is left asked by a
    role); `tests/pgdiff/inputs/stored_column_drop.sql`. Two differences are kept: the order of
    generated columns after SET EXPRESSION, and which of a key's partitions a foreign key is said to
    depend on.
+
+13. **S13. A column's type changed, and what reads it.** Decided and built 2026-12-27.
+
+   **What was wrong.** `ALTER COLUMN .. TYPE` looked for views, SQL-standard bodies and its table's
+   generated columns. Under a policy, its table's or another's, it went through; when the policy's
+   expression had no operator for the new type (int to text), every read of the policy's table failed
+   from then on. The same of a trigger's WHEN, an argument's DEFAULT, another table's CHECK and
+   DEFAULT over a function's row, a trigger of a partition; and of `ALTER TYPE .. ALTER ATTRIBUTE ..
+   TYPE`, which looked for nothing but the tables that hold the type.
+
+   **The rule** (PostgreSQL's RememberAllDependentForRebuilding). What names the column, or a
+   partition's of the name, or the attribute, is asked of the walk, one step and no further
+   (`retyped`, `lib/session/depends.cpp`).
+   - Refused, 0A000, with the object and the column named: a policy, a trigger (UPDATE OF too), a
+     function or procedure, a generated column, a DEFAULT, an index, a domain, a partition key.
+   - Another object's CHECK is bound again after the change, whose error is the statement's: it stays
+     when it still binds.
+   - Made again as before: the table's own CHECKs, DEFAULTs, indexes, keys and foreign keys.
+   - A view of the table is refused when the change breaks it or changes its columns (Q-R7), not
+     always as in PostgreSQL. One that names an attribute is refused always.
+
+   **Law.** After ALTER COLUMN TYPE and ALTER ATTRIBUTE TYPE each stored definition binds.
+
+   **Not done.** Another table's CHECK that follows is not asked of that table's rows again, as
+   PostgreSQL does.
+
+   **Tests**: `sql l3: S13, ...` (both stores, opens); `tests/pgdiff/inputs/stored_column_type.sql`,
+   whose differences are the views that stay (above) and two messages (a DEFAULT is called one, a
+   domain is named).
 
 ## 5. Costs
 

@@ -492,12 +492,20 @@ Expected<void> alter_composite(Prepared& p, const std::shared_ptr<const UserType
         }
         if (!user.empty()) return sql_error("0A000", std::format("cannot alter type \"{}\" because column \"{}\" uses it", old->name, user));
     }
-    // S11: what depends on an attribute dropped.
+    // S11, S13: what depends on an attribute dropped, or of another type now.
+    std::vector<uint64_t> retyped_checks;
     for (const Stmt* cs: cmds) {
         const TypeDefRef c(*cs);
-        if (c.alter_op() != "drop_attribute" || std::ranges::find(old->attrs, c.column(), &RecordField::name) == old->attrs.end()) continue;
+        const bool drop = c.alter_op() == "drop_attribute";
+        if ((!drop && c.alter_op() != "type_attribute") || std::ranges::find(old->attrs, c.column(), &RecordField::name) == old->attrs.end()) continue;
+        const std::vector<DepObject> attr{{DepObject::K::attribute, old->oid, std::string(c.column())}};
+        if (!drop) {
+            LOGOS_TRY(const auto checks, retyped(st, attr, true));
+            retyped_checks.insert(retyped_checks.end(), checks.begin(), checks.end());
+            continue;
+        }
         std::vector<std::string> dropped;
-        LOGOS_TRY_VOID(drop_objects(st, &p, &ctx, {DepObject{DepObject::K::attribute, old->oid, std::string(c.column())}}, c.cascade(), &dropped));
+        LOGOS_TRY_VOID(drop_objects(st, &p, &ctx, attr, c.cascade(), &dropped));
         cascade_notice(p, dropped);
     }
     // The new attributes' places in the old (-1: added).
@@ -530,7 +538,8 @@ Expected<void> alter_composite(Prepared& p, const std::shared_ptr<const UserType
             if (c.alter_op() != "rename_attribute") continue;
             LOGOS_TRY_VOID(st.rename_field_uses(old->oid, c.column(), c.target()));
         }
-        return st.reread_views();
+        LOGOS_TRY_VOID(st.reread_views());
+        return checks_bind(st, retyped_checks);
     };
     bool same = origin.size() == old->attrs.size();
     for (size_t i = 0; same && i < origin.size(); i++) same = origin[i] == int(i);

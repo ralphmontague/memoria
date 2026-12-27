@@ -67,6 +67,19 @@ public:
         return out;
     }
 
+    // S13: what names the object itself, by age (PostgreSQL's order of a scan of pg_depend).
+    Expected<std::vector<Dependent>> users(const DepObject& o)
+    {
+        LOGOS_TRY(auto next, direct(o));
+        std::ranges::stable_sort(next, {}, [](const Edge& e) { return std::pair(e.oid, e.sub); });
+        std::vector<Dependent> out;
+        const auto me = next.empty() ? std::string() : shown(o);
+        for (const auto& e: next) {
+            if (!e.automatic) out.push_back(Dependent{e.it, false, false, shown(e.it), me});
+        }
+        return out;
+    }
+
     std::string shown(const DepObject& o) const
     {
         const auto& c = st_.catalog();
@@ -745,6 +758,73 @@ Expected<std::vector<Dependent>> dependents_of(Storage& st, const std::vector<De
     DependencyWalk w(st);
     if (Binder::check_resolutions.load(std::memory_order_relaxed)) { LOGOS_TRY_VOID(w.check(roots)); }
     return w.run(roots);
+}
+
+std::vector<DepObject> column_and_partitions(const Storage& st, const Table& t, std::string_view col)
+{
+    std::vector<DepObject> r;
+    std::map<uint64_t, std::set<uint64_t>> parts;
+    if (t.part_spec) {
+        for (const auto& x: st.catalog().contents().tables) {
+            if (x->part_parent) parts[x->part_parent].insert(x->oid);
+        }
+    }
+    auto add = [&](this const auto& self, uint64_t oid) -> void {
+        if (auto it = parts.find(oid); it != parts.end()) {
+            for (uint64_t c: it->second) self(c);
+        }
+        r.push_back({DepObject::K::column, oid, std::string(col)});
+    };
+    add(t.oid);
+    return r;
+}
+
+Expected<std::vector<uint64_t>> retyped(Storage& st, const std::vector<DepObject>& roots, bool views)
+{
+    DependencyWalk w(st);
+    std::vector<uint64_t> again;
+    for (const auto& r: roots) {
+        LOGOS_TRY(const auto users, w.users(r));
+        for (const auto& u: users) {
+            auto no = [&](std::string_view used, std::string_view what = {}) {
+                return sql_error_detail("0A000", std::format("cannot alter type of a column used {}", used),
+                                        std::format("{}{} depends on column \"{}\".", what, u.shown, r.name));
+            };
+            switch (u.it.kind) {
+                case K::policy: return no("in a policy definition");
+                case K::trigger: return no("in a trigger definition");
+                case K::function: return no("by a function or procedure");
+                case K::default_: return no("by a default value");
+                case K::index: return no("by an index");
+                case K::type: case K::domain_check: return no("by a domain");
+                case K::column:
+                    return sql_error_detail("0A000", "cannot alter type of a column used by a generated column",
+                                            std::format("Column \"{}\" is used by generated column \"{}\".", r.name, u.it.name));
+                case K::relation: {
+                    const auto t = st.catalog().table_of_rid(u.it.rid);
+                    if (t && !t->matview()) return no("in a partition key");
+                    if (views) return no("by a view or rule", "rule _RETURN on ");
+                    break;
+                }
+                case K::check: again.push_back(u.it.rid); break;
+                default: break;   // keys, sequences: made again with the table
+            }
+        }
+    }
+    return again;
+}
+
+Expected<void> checks_bind(Storage& st, const std::vector<uint64_t>& tables)
+{
+    for (uint64_t oid: tables) {
+        const auto t = st.catalog().table_of_rid(oid);
+        if (!t) continue;
+        TextPool pool;
+        std::vector<SqlType> pts;
+        Binder b(st, pool, pts);
+        if (auto r = b.bind_checks(*t); !r) return Unexpected(placeless(std::move(r.error())));
+    }
+    return {};
 }
 
 std::optional<DepObject> relation_object(const Storage& st, const std::string& key)

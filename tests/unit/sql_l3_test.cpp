@@ -1504,3 +1504,96 @@ TEST_CASE("sql l3: S12, DROP COLUMN sees what reads the column", "[sql][l3]")
         std::filesystem::remove(path, ec);
     }
 }
+
+// S13 (docs/sql-stored-expressions-design.md): a column of another type: refused under a policy, a trigger, a body, a
+// DEFAULT; what is left when it goes through binds.
+TEST_CASE("sql l3: S13, ALTER COLUMN TYPE sees what reads the column", "[sql][l3]")
+{
+    using Rows = std::vector<std::string>;
+    struct Flag {
+        Flag() { Binder::check_resolutions = true; }
+        ~Flag() { Binder::check_resolutions = false; }
+    } flag;
+    for (auto kind: {StoreKind::memory, StoreKind::oltp}) {
+        const char* dir = std::getenv("TMPDIR");
+        const auto path = std::filesystem::path(dir && *dir ? dir : "/tmp") / std::format("sql-l3-column-type-{}-{}.db", int(kind), ::getpid());
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+        auto opened = [&] {
+            auto db = Database::open(path.string(), kind);
+            if (!db) FAIL(memoria::to_string(db.error()));
+            return db;
+        };
+        auto refused = [&](Database& db, const char* sql, const char* message, const char* detail) {
+            INFO(sql);
+            auto r = db.exec(sql);
+            REQUIRE(!r);
+            CHECK(sqlstate(r.error()) == "0A000");
+            CHECK(sql_message(r.error()) == message);
+            CHECK(sql_detail(r.error()) == detail);
+        };
+        {
+            auto db = opened();
+            for (const char* s: {
+                     "CREATE ROLE reader",
+                     "CREATE TABLE w (a int, b int, c int, d int, f int)",
+                     "INSERT INTO w VALUES (1, 1, 1, 1, 1)",
+                     "CREATE FUNCTION tr() RETURNS w STABLE LANGUAGE sql AS 'SELECT * FROM w LIMIT 1'",
+                     "CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END'",
+                     "CREATE TABLE e (x int)",
+                     "INSERT INTO e VALUES (1), (2)",
+                     "GRANT SELECT ON w, e TO reader",
+                     "ALTER TABLE e ENABLE ROW LEVEL SECURITY",
+                     "CREATE POLICY pa ON e USING (x = (SELECT max(a) FROM w))",
+                     "CREATE POLICY own ON w USING (b > 0)",
+                     "CREATE TRIGGER t3 BEFORE INSERT ON e FOR EACH ROW WHEN (NEW.x > (tr()).c) EXECUTE FUNCTION tf()",
+                     "CREATE FUNCTION fd(x int DEFAULT (tr()).d) RETURNS int LANGUAGE sql AS 'SELECT $1'",
+                     "CREATE TABLE k (x int CHECK (x > (tr()).f))",
+                     "CREATE MATERIALIZED VIEW mv AS SELECT count(*) AS n FROM w WHERE f > 0",
+                     "CREATE TABLE pt (a int, b int) PARTITION BY RANGE (b)",
+                     "CREATE TABLE pt1 PARTITION OF pt FOR VALUES FROM (0) TO (10)",
+                     "CREATE POLICY pp ON e AS RESTRICTIVE USING (0 = (SELECT count(a) FROM pt1))",
+                     "CREATE TYPE ct AS (g int, h int)",
+                     "CREATE FUNCTION made(x int) RETURNS ct IMMUTABLE LANGUAGE plpgsql AS 'DECLARE r ct; BEGIN r.g := x; RETURN r; END'",
+                     "CREATE POLICY pg ON e USING (x = (made(7)).g)",
+                 }) {
+                INFO(s);
+                CHECK(run(*db, s) == "ok");
+            }
+            REQUIRE(db->close());
+        }
+        {
+            auto db = opened();
+            const char* policy = "cannot alter type of a column used in a policy definition";
+            refused(*db, "ALTER TABLE w ALTER COLUMN a TYPE text", policy, "policy pa on table e depends on column \"a\".");
+            refused(*db, "ALTER TABLE w ALTER COLUMN b TYPE bigint", policy, "policy own on table w depends on column \"b\".");
+            refused(*db, "ALTER TABLE pt ALTER COLUMN a TYPE bigint", policy, "policy pp on table e depends on column \"a\".");
+            refused(*db, "ALTER TYPE ct ALTER ATTRIBUTE g TYPE text", policy, "policy pg on table e depends on column \"g\".");
+            refused(*db, "ALTER TABLE w ALTER COLUMN c TYPE bigint", "cannot alter type of a column used in a trigger definition",
+                    "trigger t3 on table e depends on column \"c\".");
+            refused(*db, "ALTER TABLE w ALTER COLUMN d TYPE bigint", "cannot alter type of a column used by a function or procedure",
+                    "function fd(integer) depends on column \"d\".");
+            // A CHECK and a view of the same columns follow, when they can.
+            CHECK(run(*db, "ALTER TABLE w ALTER COLUMN f TYPE text") != "ok");
+            CHECK(run(*db, "BEGIN; DROP MATERIALIZED VIEW mv") == "ok");
+            CHECK(run(*db, "ALTER TABLE w ALTER COLUMN f TYPE text") == "42883");   // k's CHECK
+            run(*db, "ROLLBACK");
+            CHECK(run(*db, "ALTER TABLE w ALTER COLUMN f TYPE bigint") == "ok");
+            CHECK(run(*db, "ALTER TYPE ct ALTER ATTRIBUTE h TYPE text") == "ok");
+            CHECK(run(*db, "DROP POLICY own ON w; ALTER TABLE w ALTER COLUMN b TYPE text") == "ok");
+            REQUIRE(db->close());
+        }
+        auto db = opened();
+        CHECK(run(*db, "INSERT INTO k VALUES (5)") == "ok");
+        CHECK(run(*db, "INSERT INTO k VALUES (0)") == "23514");
+        CHECK(run(*db, "REFRESH MATERIALIZED VIEW mv") == "ok");
+        CHECK(column_of(*db, "SELECT n::text FROM mv") == Rows{"1"});
+        CHECK(run(*db, "SET ROLE reader") == "ok");
+        CHECK(run(*db, "SELECT * FROM e") == "42501");   // pt1 is not the reader's: the policy is asked, and binds
+        CHECK(run(*db, "RESET ROLE; GRANT SELECT ON pt1 TO reader; SET ROLE reader") == "ok");
+        CHECK(column_of(*db, "SELECT x::text FROM e") == Rows{"1"});
+        CHECK(run(*db, "RESET ROLE") == "ok");
+        REQUIRE(db->close());
+        std::filesystem::remove(path, ec);
+    }
+}

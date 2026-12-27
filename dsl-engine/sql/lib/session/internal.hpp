@@ -1545,6 +1545,12 @@ struct Dependent {
 // The objects and all that depends on them, in the order they go: each after what depends on it.
 Expected<std::vector<Dependent>> dependents_of(Storage& st, const std::vector<DepObject>& roots);
 std::optional<DepObject> relation_object(const Storage& st, const std::string& key);
+// S13: the types of the columns (of attributes) named are to change: refused, 0A000, by what names one and
+// cannot follow (`views`: a view too); what comes back are the tables whose CHECKs do, to be bound again after.
+Expected<std::vector<uint64_t>> retyped(Storage& st, const std::vector<DepObject>& roots, bool views);
+Expected<void> checks_bind(Storage& st, const std::vector<uint64_t>& tables);
+// S12: a column and its partitions' of the name, the partitions before their parent, each level's by age.
+std::vector<DepObject> column_and_partitions(const Storage& st, const Table& t, std::string_view col);
 // DROP of the objects: RESTRICT refused (2BP01) while others depend on them, CASCADE takes
 // those too; what goes beyond the objects (`all`: with them) into `dropped`, as the NOTICE
 // names it. No statement (p, ctx: null): the session's own, of temporary relations.

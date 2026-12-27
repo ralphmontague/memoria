@@ -761,8 +761,8 @@ TEST_CASE("sql m3: Q6, dependencies are the trees' objects", "[sql][m3]")
                                    "policy p on table t depends on function h(integer)");
     r = db->exec("ALTER TABLE t ALTER COLUMN a TYPE bigint");
     REQUIRE(!r);
-    CHECK(sql_message(r.error()) == "cannot alter type of a column used by function or procedure");
-    CHECK(sql_detail(r.error()) == "function g() depends on column \"a\"");
+    CHECK(sql_message(r.error()) == "cannot alter type of a column used by a function or procedure");
+    CHECK(sql_detail(r.error()) == "function g() depends on column \"a\".");
     r = db->exec("DROP SEQUENCE s2");
     REQUIRE(!r);
     CHECK(sql_detail(r.error()) == "function f(integer) depends on sequence s2");

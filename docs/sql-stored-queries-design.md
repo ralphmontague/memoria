@@ -514,7 +514,7 @@ law reads.
      Depends keys, as now.
    - **A column's dependents.** DROP COLUMN refuses (2BP01) or with CASCADE drops a
      function whose tree reads the column; ALTER COLUMN TYPE refuses it (0A000,
-     PostgreSQL's "cannot alter type of a column used by function or procedure").
+     PostgreSQL's "cannot alter type of a column used by a function or procedure").
    - **Law (Q-L5).** Under `check_resolutions`, DROP FUNCTION finds the dependents with
      trees both ways, by their trees and by binding them, and they are one set (XX000
      "M3 Q6" if not).

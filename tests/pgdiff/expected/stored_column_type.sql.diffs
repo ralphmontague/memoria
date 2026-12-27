@@ -1,0 +1,6 @@
+# stored_column_type.sql: the units known to differ from PostgreSQL 19 (docs/sql-stored-expressions-design.md, S13).
+40    # a view that the new type neither breaks nor changes stays, PostgreSQL refuses the change (Q-R7, S13)
+43    # a materialized view, as 40
+58    # another table's DEFAULT is called a default value, PostgreSQL's words are a generated column's (S13, Q9)
+72    # a partition's view, as 40
+103    # a domain's constraint is named, PostgreSQL's error is an internal one (S13, Q9)

@@ -552,21 +552,7 @@ static Expected<void> alter_table_action(Prepared& p, [[maybe_unused]] Ctx& ctx)
     // of the name: refused, or with CASCADE dropped before it.
     if (ar.alter_op() == "drop" && t->find(ar.column()) >= 0) {
         const std::string col(ar.column());
-        // (The partitions before their parent, each level's by age: PostgreSQL's order.)
-        std::vector<DepObject> roots;
-        std::map<uint64_t, std::set<uint64_t>> parts;
-        if (t->part_spec) {
-            for (const auto& x: st.catalog().contents().tables) {
-                if (x->part_parent) parts[x->part_parent].insert(x->oid);
-            }
-        }
-        auto add = [&](this const auto& self, uint64_t oid) -> void {
-            if (auto it = parts.find(oid); it != parts.end()) {
-                for (uint64_t c: it->second) self(c);
-            }
-            roots.push_back({DepObject::K::column, oid, col});
-        };
-        add(t->oid);
+        const auto roots = column_and_partitions(st, *t, col);
         std::vector<std::string> dropped;
         LOGOS_TRY_VOID(drop_objects(st, &p, &ctx, roots, ar.cascade(), &dropped));
         cascade_notice(p, dropped);
@@ -754,7 +740,7 @@ static Expected<void> alter_table_action(Prepared& p, [[maybe_unused]] Ctx& ctx)
         }
         if (ar.alter_op() == "type") {
             return sql_error_detail("0A000", "cannot alter type of a column used by a view or rule",
-                                    std::format("rule _RETURN on view {} depends on column \"{}\".", v->name, ar.column()));
+                                    std::format("rule _RETURN on {} depends on column \"{}\".", described(st, views[0]), ar.column()));
         }
         if (!ar.cascade()) {
             // DETAIL: the readers of the column, then theirs (reportDependentObjects').
@@ -786,20 +772,14 @@ static Expected<void> alter_table_action(Prepared& p, [[maybe_unused]] Ctx& ctx)
     std::vector<SqlType> pts;
     Binder b(st, pool, pts);
     BExprP conv;
-    // M3 Q5, Q6: the SQL-standard bodies whose trees read the column (PostgreSQL's
-    // prosqlbody dependency on it): ALTER COLUMN TYPE refused (DROP COLUMN's: above, S12).
-    if (ar.alter_op() == "type" && t->find(ar.column()) >= 0) {
-        const int32_t attnum = attnum_of(*t, size_t(t->find(ar.column())));
-        for (const auto& [oid, f]: st.catalog().cat().functions) {
-            if (!f->def || std::ranges::find(f->refs, t->oid) == f->refs.end()) continue;
-            LOGOS_TRY(auto refs, l3::refs_of(*f->def, l3::DefKind::body, st.catalog().cat()));
-            if (std::ranges::find(refs, l3::Ref{t->oid, attnum}) == refs.end()) continue;
-            return sql_error_detail("0A000", "cannot alter type of a column used by function or procedure",
-                                    std::format("{} {}({}) depends on column \"{}\"", f->kind == 'p' ? "procedure" : "function", f->name,
-                                                function_args_text(*f, false, false, false), ar.column()));
-        }
-    }
     if (ar.alter_op() == "type") { LOGOS_TRY(conv, type_conversion(*t, *nt, s, b)); }
+    // S13 (docs/sql-stored-expressions-design.md): what reads the column, its partitions' too (the parent's first).
+    std::vector<uint64_t> retyped_checks;
+    if (ar.alter_op() == "type") {
+        auto roots = column_and_partitions(st, *t, t->cols[size_t(t->find(ar.column()))].name);
+        std::ranges::reverse(roots);
+        LOGOS_TRY(retyped_checks, retyped(st, roots, false));
+    }
     for (size_t i = 0; i < nt->cols.size(); i++) {   // G4: PostgreSQL's checks of the expressions
         if (!nt->cols[i].generated) continue;
         auto g = b.bind_generated(*nt, i, true);
@@ -878,7 +858,8 @@ static Expected<void> alter_table_action(Prepared& p, [[maybe_unused]] Ctx& ctx)
         // An index's expression's error has no place in this statement (H-R2).
         auto rb = st.rebuild(key, nt, out.size(), [&](size_t i, Row& row) { out.decode(i, row); }, all.second, true);
         if (!rb) return Unexpected(placeless(std::move(rb.error())));
-        return check_readers();
+        LOGOS_TRY_VOID(check_readers());
+        return checks_bind(st, retyped_checks);
     }
     if (ar.alter_op() == "add") {
         const auto& col = nt->cols.back();
