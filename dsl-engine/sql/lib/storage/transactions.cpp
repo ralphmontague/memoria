@@ -925,6 +925,12 @@ std::optional<StoreAccess::ViewCircuit> Storage::view_circuit() const
 }
 size_t Storage::view_rows(uint64_t view) const { return impl_->sh->keeper ? impl_->sh->keeper->rows(view) : 0; }
 
+ChangeListener* Storage::listen(ChangeListener* to) noexcept
+{
+    impl_->views_version = ~uint64_t{0};
+    return std::exchange(impl_->listener, to);
+}
+
 size_t Storage::incremental_work_mem() const
 {
     constexpr std::string_view name = "incremental_work_mem";

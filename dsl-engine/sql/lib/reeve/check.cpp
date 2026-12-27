@@ -233,6 +233,7 @@ private:
         }
         if (top(e)) {
             if (called) return;
+            if (e.is == NameKind::fn || e.is == NameKind::constant) refer(e.pos, {}, e.text, e.is == NameKind::fn ? "fn" : "const");
             switch (e.is) {
                 case NameKind::fn:
                     if (m_.fns[size_t(e.index)]->kind == FnKind::task) error(e.pos, std::format("`{}` is a task: it can only be called", e.text));
@@ -248,6 +249,7 @@ private:
         if (called) {
             e.is = NameKind::sqlfn;   // of SQL's own, looked for at the definition
             m_.sql_functions.emplace_back(e.text, e.pos);
+            refer(e.pos, {}, e.text, "sql");
             return;
         }
         if (e.text == "_") {
@@ -260,14 +262,19 @@ private:
         error(e.pos, std::format("there is no `{}` here", e.text), near.empty() ? std::string() : std::format("is `{}` meant?", near));
     }
 
+    void refer(Pos at, std::string module, std::string name, std::string kind, int args = -1)
+    {
+        m_.references.push_back({at, std::move(module), std::move(name), std::move(kind), args});
+    }
     void type(const Type& t)
     {
         if (t.elem) return type(*t.elem);
-        if (t.name.empty() || std::ranges::find(Types, t.name) != std::end(Types) || schema_index(t.name) >= 0) return;
+        if (t.name.empty() || std::ranges::find(Types, t.name) != std::end(Types)) return;
+        if (schema_index(t.name) >= 0) return refer(t.pos, {}, t.name, "schema");
         if (const size_t dot = t.name.find('.'); dot != std::string::npos) {
-            if (index_of(m_.uses, t.name.substr(0, dot), [](const Use& u) -> std::string_view { return u.as; }) < 0) {
-                error(t.pos, std::format("there is no module `{}` here", t.name.substr(0, dot)), std::format("write `use {};`", t.name.substr(0, dot)));
-            }
+            const int u = index_of(m_.uses, t.name.substr(0, dot), [](const Use& u) -> std::string_view { return u.as; });
+            if (u < 0) error(t.pos, std::format("there is no module `{}` here", t.name.substr(0, dot)), std::format("write `use {};`", t.name.substr(0, dot)));
+            else refer(t.pos, m_.uses[size_t(u)].name, t.name.substr(dot + 1), "schema");
             return;
         }
         static constexpr std::pair<std::string_view, std::string_view> other[] = {
@@ -323,6 +330,7 @@ private:
     }
     void function_call(const Expr& e, const Fn& f)
     {
+        refer(e.pos, {}, f.actor >= 0 ? m_.actors[size_t(f.actor)].name + "." + f.name : f.name, f.kind == FnKind::task ? "task" : "fn", int(e.args.size()));
         if (e.args.size() != f.params.size()) {
             error(e.pos, std::format("`{}` takes {} argument{}, {} given", f.name, f.params.size(), f.params.size() == 1 ? "" : "s", e.args.size()),
                   e.args.size() < f.params.size() && comma_taken(e) ? std::string(CommaHint) : signature(f));
@@ -332,6 +340,7 @@ private:
                 error(e.pos, std::format("`{}` is a task: a function runs in a transaction and cannot call it", f.name), "make this a `task`, or call it from an action");
             }
             else if (fr_->transaction) error(e.pos, "a task cannot be called inside `transaction { .. }`");
+            m_.tasks = true;
         }
     }
     void builtin_call(const Expr& e, const Builtin& b)
@@ -341,6 +350,14 @@ private:
             error(e.pos, std::format("`{}` takes {} argument{}, {} given", b.name, b.least == b.most ? std::to_string(b.least) : b.most < 0 ? std::format("{} or more", b.least) : std::format("{} to {}", b.least, b.most),
                                      b.most == 1 ? "" : "s", n));
         }
+        // A table or a query of a text that stands here.
+        const bool given = n && e.args[0]->k == EK::str && e.args[0]->args.empty() && !e.args[0]->parts.empty();
+        if (given && b.is == BI::table) {
+            std::string q;
+            for (char c: e.args[0]->parts[0]) q += c == '.' ? std::string("\".\"") : c == '"' ? std::string("\"\"") : std::string(1, c);
+            m_.texts.emplace_back(e.pos, "select 1 from \"" + q + "\"");
+        }
+        if (given && b.is == BI::sql_text) m_.texts.emplace_back(e.pos, e.args[0]->parts[0]);
         switch (b.is) {
             case BI::random: if (in_step()) error(e.pos, "`random()` is not known in a step: a replay would go another way", "use `next_id()`, or an action"); break;
             case BI::reject: case BI::next_id:
@@ -362,7 +379,9 @@ private:
             case EK::null_: case EK::bool_: case EK::int_: case EK::num: return;
             case EK::name: return name(e, false);
             case EK::field:
-                if (e.a->k == EK::name && !find(e.a->text) && top(*e.a) && e.a->is == NameKind::module) return;   // another module's constant
+                if (e.a->k == EK::name && !find(e.a->text) && top(*e.a) && e.a->is == NameKind::module) {   // another module's constant
+                    return refer(e.pos, m_.uses[size_t(e.a->index)].name, e.text, "const");
+                }
                 if (e.a->k == EK::name && e.a->text == "action" && !find("action") && fr_->kind == FnKind::action && e.text == "id") {
                     e.a->is = NameKind::self;
                     return;
@@ -375,7 +394,9 @@ private:
                 switch (e.a->is) {
                     case NameKind::fn: return function_call(e, *m_.fns[size_t(e.a->index)]);
                     case NameKind::builtin: return builtin_call(e, Builtins[e.a->index]);
-                    case NameKind::rules: return arguments(e, m_.rules[size_t(e.a->index)].params.size(), std::format("`{}`", e.a->text));
+                    case NameKind::rules:
+                        refer(e.pos, {}, e.a->text, "rules", int(e.args.size()));
+                        return arguments(e, m_.rules[size_t(e.a->index)].params.size(), std::format("`{}`", e.a->text));
                     case NameKind::actor: return error(e.pos, std::format("`{}` is an actor", e.a->text), std::format("write `{}.new(..)`", e.a->text));
                     case NameKind::schema: return error(e.pos, std::format("`{}` is a schema", e.a->text), std::format("write `x as {}`", e.a->text));
                     case NameKind::constant: case NameKind::module: case NameKind::service: case NameKind::self:
@@ -420,6 +441,7 @@ private:
                     return expr(e.a);
                 }
                 method(*e.a, true);
+                if (e.k == EK::call_actor) m_.tasks = true;
                 if (in_step()) error(e.pos, e.k == EK::ask ? "`ask` waits for another actor and is not known in a step" : "`call` waits for another actor and is not known in a step", "send a message; the answer comes as an event");
                 else if (e.k == EK::call_actor && ((!outside() && fr_->kind != FnKind::test) || fr_->transaction)) {
                     error(e.pos, "`call` waits for a step that comes after this transaction's end", fr_->transaction ? "take it out of `transaction { .. }`" : "make this a `task`, or `send` the message");
@@ -434,8 +456,11 @@ private:
         for (auto& a: e.args) expr(a);
         if (e.a->k == EK::name && !find(e.a->text) && top(*e.a)) {
             switch (e.a->is) {
-                case NameKind::module: return;
+                case NameKind::module:
+                    refer(e.pos, m_.uses[size_t(e.a->index)].name, e.text, "fn", int(e.args.size()));
+                    return;
                 case NameKind::service:
+                    m_.tasks = true;
                     if (!outside() && fr_->kind != FnKind::test) {
                         error(e.pos, "a service cannot be called in a transaction", in_step() ? "order an action: `do name(..);`" : "make this a `task`, or order an action");
                     }
@@ -455,6 +480,7 @@ private:
         if (e.text == "push") {
             arguments(e, 1, "`push`");
             if (e.a->k != EK::name || e.a->is != NameKind::var) error(e.pos, "`push` puts a longer array into a variable", "write `list.push(x);`");
+            else e.a->var->assigned = true;
         }
     }
 
@@ -501,6 +527,7 @@ private:
                 }
                 kind(p, *(*r)[0]);
                 for (auto& c: p.captures) c.target = c.relation && !p.query && before_target(p.parts[c.part]);
+                m_.statements.push_back(&p);
                 return;
             }
             const Error err = std::move(r.error());
@@ -580,6 +607,7 @@ private:
                 if (Var* v = find(t.text)) {
                     t.is = NameKind::var;
                     t.var = v;
+                    v->assigned = true;
                     return;
                 }
                 if (top(t)) return error(t.pos, std::format("`{}` is {} and does not change", t.text, t.is == NameKind::constant ? "a constant" : "no variable"));
@@ -645,6 +673,7 @@ private:
             case SK_::transaction: {
                 if (!outside() && fr_->kind != FnKind::test) error(s.pos, "a function runs in the transaction of its caller", "`transaction { .. }` belongs in a `task` or an action");
                 else if (fr_->transaction) error(s.pos, "a transaction in a transaction");
+                m_.tasks = true;
                 const bool was = std::exchange(fr_->transaction, true);
                 block(s.body);
                 fr_->transaction = was;
@@ -660,6 +689,7 @@ private:
                     const Fn& f = *m_.fns[size_t(i)];
                     if (f.kind != FnKind::action || f.name != s.name) continue;
                     s.index = i;
+                    refer(s.pos, {}, actor_->name + "." + f.name, "action", int(s.args.size()));
                     if (s.args.size() != f.params.size()) error(s.pos, std::format("`{}` takes {} arguments, {} given", f.name, f.params.size(), s.args.size()), signature(f));
                     return;
                 }
@@ -816,7 +846,7 @@ SqlText sql_text_of(const SqlPiece& p)
         r.text += p.parts[i];
         if (i < p.captures.size()) {
             r.runs.push_back({uint32_t(r.text.size()), p.captures[i].at, true});
-            r.text += p.captures[i].relation ? "reeve_relation" : std::format("${}", i + 1);
+            r.text += p.captures[i].relation ? std::string(RelationName) : std::format("${}", i + 1);
         }
     }
     return r;

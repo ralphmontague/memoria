@@ -87,6 +87,12 @@ struct Code {
     std::vector<Ins> code;
     std::vector<bool> boxed_param;
     std::vector<VT> quick;            // a parameter's type told by its value's: null: none given; bound: look closer
+    // Its variables, and the instructions where they have a value (an error's report, a run's steps).
+    struct Seen {
+        const Var* var;
+        int from{}, to{INT32_MAX};
+    };
+    std::vector<Seen> seen;
     // A closure's cells: a slot of the function around (>= 0), or that one's cell (~n).
     std::vector<int> cells;
 };

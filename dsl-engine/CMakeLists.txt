@@ -54,7 +54,9 @@ target_link_libraries(mdatalog PRIVATE MemoriaSql MemoriaMachine McpLib)
 # docs/msql-design.md.
 file(GLOB MSQL_SOURCES CONFIGURE_DEPENDS msql/*.cpp)
 add_executable(msql ${MSQL_SOURCES})
-target_link_libraries(msql PRIVATE MemoriaSqlEmbedded MemoriaSqlFunctions)
+target_link_libraries(msql PRIVATE MemoriaSqlEmbedded MemoriaSqlFunctions McpLib)
+# The language in brief, for a model (msql/mcp.cpp).
+set_source_files_properties(msql/mcp.cpp PROPERTIES OBJECT_DEPENDS ${CMAKE_SOURCE_DIR}/docs/reeve-brief.md)
 
 # sqllogictest: SQLite's test format against the engine; with libpq, the
 # PostgreSQL oracle that writes the expectations (tests/sql/pg-oracle.sh).

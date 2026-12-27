@@ -184,7 +184,7 @@ bool steady(const SExpr& e)
         case Fn::relation_is_updatable: case Fn::column_is_updatable: case Fn::trig: case Fn::partition_info: case Fn::pg_get_constraintdef:
         case Fn::pg_get_triggerdef: case Fn::function_result: case Fn::get_viewdef: case Fn::function_args: case Fn::is_other_temp_schema:
         case Fn::listening_channels: case Fn::serial_sequence: case Fn::set_domains: case Fn::branch_create: case Fn::branch_delete:
-        case Fn::branch_checkout: case Fn::active_branch: case Fn::branch_reset: case Fn::current_point: case Fn::backend_thread:
+        case Fn::branch_checkout: case Fn::active_branch: case Fn::branch_reset: case Fn::reeve: case Fn::current_point: case Fn::backend_thread:
         case Fn::functiondef: case Fn::function_sqlbody: case Fn::trgm_similarity_op: case Fn::trgm_word_similarity_op:
         case Fn::trgm_word_similarity_commutator_op: case Fn::trgm_strict_word_similarity_op: case Fn::trgm_strict_word_similarity_commutator_op:
         case Fn::trgm_show_limit: case Fn::trgm_set_limit:

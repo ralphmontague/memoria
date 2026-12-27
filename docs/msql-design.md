@@ -107,6 +107,9 @@ OIDs, which drivers read for metadata.
   databases unless the word is a connection string or has a `/` (a file then: `./name`);
   `-` and no word: the current one again; `''`: memory (A-R6, 2026-12-13). Short options
   go together as getopt's (`-Atq`).
+- **`msql --mcp [TARGET]`** serves four tools for models over stdin and stdout, `define`, `run`,
+  `ask` and `explain`, on either kind of connection (`mcp.cpp`;
+  [reeve-design.md](reeve-design.md), 11.1).
 - **Errors**: `ERROR:  message` and the SQLSTATE as psql prints them (`\set VERBOSITY`),
   the position of a parse error under the line.
 

@@ -129,17 +129,48 @@ struct AdvisoryLock {
     std::vector<Wait> waits;
 };
 
-// Rows that a statement is given, and their columns' types.
+// What Reeve has for models (docs/reeve-design.md, 11): the functions' and the relations'
+// numbers, a relation's cell.
+enum class ReeveFn : uint8_t { try_, report, with, why };
+enum class SessionRelation : uint8_t { runs, steps, modules, functions, calls, uses };
 struct SqlRows {
     std::shared_ptr<const std::vector<std::vector<Value>>> rows;   // null: none
     std::vector<SqlType> types;
+};
+using SessionCell = std::variant<std::monostate, int64_t, std::string, bool, double>;
+
+// What a statement of SQL uses of the database, told by the binder without a run
+// (docs/reeve-design.md, 11.6).
+struct SqlUse {
+    char does{};                      // 'r' reads, 'w' writes, 'm' makes, changes or drops, 'c' calls a function
+    std::string schema, relation, column;   // column empty: none told
+    bool operator==(const SqlUse&) const = default;
+};
+struct SqlUses {
+    std::vector<SqlUse> uses;
+    std::optional<Error> error;       // it does not bind; `uses` then by the names in its text
 };
 
 class Session {
 public:
     virtual ~Session() = default;
+    // `reeve_try(code)`, `reeve_report()`, `reeve_with(module, piece)`,
+    // `reeve_why(code, row)`; none: a NULL.
+    virtual Expected<std::optional<std::string>> reeve(ReeveFn f, std::string_view a, std::string_view b, Ctx& ctx)
+    {
+        (void)f; (void)a; (void)b; (void)ctx;
+        return sql_error("0A000", "a session is needed here");
+    }
     // An array of documents that a statement of Reeve's reads as a relation, `reeve_rows(number)`; null: none.
     virtual SqlRows held_rows(int64_t number) const { (void)number; return {}; }
+    virtual std::vector<std::vector<SessionCell>> relation_rows(SessionRelation r) const { (void)r; return {}; }
+    // `types`: the parameters' (unknown: not told). `unknown`: a name in FROM that stands for
+    // a relation nobody knows yet; a statement with it is told of by its names alone.
+    virtual SqlUses uses_of(std::string_view sql, std::span<const SqlType> types, std::string_view unknown) const
+    {
+        (void)sql; (void)types; (void)unknown;
+        return {};
+    }
     // F5: the triggers' functions running (pg_trigger_depth()).
     int trigger_depth{};
     // A nested statement of one SQL text (42601 for none or several).

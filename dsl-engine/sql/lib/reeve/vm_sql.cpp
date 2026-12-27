@@ -46,11 +46,17 @@ void SessionState::put(std::string key, Stmt_ s)
     kept++;
 }
 
+static const char StateKey{};
+
+const SessionState* state_in(const std::unordered_map<const void*, std::shared_ptr<void>>& caches)
+{
+    const auto it = caches.find(&StateKey);
+    return it == caches.end() ? nullptr : static_cast<const SessionState*>(it->second.get());
+}
 SessionState& state_of(Session& s) { return state_of(*s.pl_caches()); }
 SessionState& state_of(std::unordered_map<const void*, std::shared_ptr<void>>& caches)
 {
-    static const char key{};
-    auto& p = caches[&key];
+    auto& p = caches[&StateKey];
     if (!p) p = std::make_shared<SessionState>();
     return *static_cast<SessionState*>(p.get());
 }
@@ -413,9 +419,21 @@ Expected<Val> Run::run(Text& t, size_t max_rows, bool reads)
     }
     // A relation does not write: nobody could say how many times it runs (6).
     const bool was = reads && session_.set_relation_reads(true);
+    const int64_t began = trace_ ? microseconds() : 0;
+    if (trace_) trace_->depth = depth_ + int(frames_.size());
     auto got = session_.nested_run(*stmt, nullptr, t.types, t.params, ctx_, max_rows);
     if (reads) session_.set_relation_reads(was);
     ran_ = true;
+    if (trace_ && !frames_.empty()) {
+        auto* values = new ArrayO;
+        const Val held = Val::of(VT::array, values);
+        for (size_t i = 0; i < t.params.size(); i++) {
+            auto v = from_sql(t.params[i], t.types[i]);
+            values->v.push_back(v ? std::move(*v) : Val());
+        }
+        const Frame& f = frames_.back();
+        step(f, f.pc ? f.code->code[f.pc - 1].pos : 0, "sql", t.text.substr(0, 4000), brief(held), !got ? -1 : got->dml ? int64_t(got->changes) : int64_t(got->rows.size()), microseconds() - began);
+    }
     if (!got) {
         if (stmt->bind_failed && empties_as_texts(t)) return run(t, max_rows, reads);
         return placed(std::move(got.error()));
@@ -452,13 +470,13 @@ Expected<Val> Run::gathered(Iter& it)
     return r;
 }
 
-Expected<Val> Run::rows(const Val& v)
+Expected<Val> Run::rows(const Val& v, size_t most)
 {
     if (v.is(VT::array)) return v;
     if (!v.is(VT::relation)) {
         return fail("42804", std::format("a query is wanted, and here is {}", kind_of(v)), v.is(VT::ruleset) ? "take one of its relations: `routes(q).reach`" : v.is(VT::integer) ? "a statement that writes has rows with RETURNING" : "");
     }
-    LOGOS_TRY(auto it, open(v, 0));
+    LOGOS_TRY(auto it, open(v, most));
     return gathered(it.as<Iter>());
 }
 

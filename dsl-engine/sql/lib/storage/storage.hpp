@@ -69,6 +69,8 @@ struct CatalogMark {
     bool operator==(const CatalogMark&) const = default;
 };
 
+class ChangeListener;
+
 class Storage final: public StoreAccess {
 public:
     // A new database: in a memory store, or with `path` a store of `kind`
@@ -360,6 +362,8 @@ public:
     enum class ViewFill: uint8_t { as_needed, fill, anew };
     Expected<void> settle_views(ViewFill fill = ViewFill::as_needed);
     size_t view_rows(uint64_t view) const;
+    // Told of each row this session changes (storage/keeper.hpp); null: nobody. Who it was before.
+    ChangeListener* listen(ChangeListener* to) noexcept;
     // V-e (17): values of the branch, by numbers, that the keeper has there; they go with the transaction. Not for a store that no
     // file has.
     bool keeps_view_state() const noexcept;

@@ -15,6 +15,7 @@
 // msql: the interactive shell of Memoria's SQL engine (docs/msql-design.md).
 // Its options are psql's where psql has them.
 
+#include "mcp.hpp"
 #include "shell.hpp"
 #include "remote.hpp"
 
@@ -67,6 +68,8 @@ const char* Usage =
     "  -d, --dbname=DBNAME      the database name, or a postgres:// or key=value string\n"
     "  -w, --no-password        never ask for a password\n"
     "  -W, --password           ask for the password before connecting\n"
+    "      --mcp                a server of the Model Context Protocol on stdin and stdout: the database for\n"
+    "                           a model, with SQL, Datalog and Reeve (docs/reeve-design.md, 11)\n"
     "      --parse              parse each line of the input as statements: the errors (the grammar's check)\n"
     "      --help, --version\n";
 
@@ -122,7 +125,7 @@ int main(int argc, char** argv)
     std::vector<std::pair<std::string, std::string>> remote;   // -h, -p, -U, -d as conninfo pairs
     bool ask_password = false;
     bool have_target = false, quiet = false, align = true, tuples = false, expanded = false, csv = false;
-    bool single = false, parse = false;
+    bool single = false, parse = false, mcp = false;
     // Short options together as getopt reads them (psql's): "-At" is "-A -t",
     // "-tc SQL" and "-tcSQL" give -c its value (A-R6: "-At" was unknown).
     std::vector<std::string> split{argv[0]};
@@ -195,6 +198,7 @@ int main(int argc, char** argv)
         else if (a == "--csv") csv = true;
         else if (a == "-1" || a == "--single-transaction") single = true;
         else if (a == "--parse") parse = true;
+        else if (a == "--mcp") mcp = true;
         else if (a.starts_with("-") && a != "-") {
             std::cerr << "msql: unknown option " << a << "\nTry \"msql --help\" for more information.\n";
             return 1;
@@ -268,6 +272,7 @@ int main(int argc, char** argv)
         if (err && !err->detail.empty()) std::cerr << "DETAIL:  " << err->detail << "\n";
         return 2;
     }
+    if (mcp) return run_mcp(*conn);
     Shell sh(std::move(conn), target);
     for (auto& [k, v]: vars) sh.vars[k] = v;
     if (quiet) sh.vars["QUIET"] = "on";

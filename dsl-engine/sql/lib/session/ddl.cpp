@@ -178,6 +178,7 @@ Expected<void> run_do_block(Prepared& p, [[maybe_unused]] Ctx& ctx)
     [[maybe_unused]] const Stmt& s = *p.stmt;
     const FnDef fd = RoutineRef(s).fn();   // B5e2
     if (fd.language == "sql") return sql_error("0A000", "language \"sql\" does not support inline code execution");
+    if (fd.language == "reeve") return do_reeve(p, fd.as.empty() ? std::string() : fd.as[0], ctx);
     if (fd.language != "plpgsql") return sql_error("42704", std::format("language \"{}\" does not exist", fd.language));
     {
         Function f;

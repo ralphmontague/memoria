@@ -30,8 +30,6 @@ namespace memoria::sql::reeve {
 
 std::optional<SqlType> scalar_type(std::string_view name) noexcept;
 
-namespace {
-
 Unexpected told(std::string_view text, const std::vector<Diag>& errors)
 {
     std::string detail;
@@ -44,6 +42,8 @@ Unexpected told(std::string_view text, const std::vector<Diag>& errors)
                                    errors.size() > 1 ? detail : std::string(), errors[0].hint);
     return Unexpected(with_position(std::move(e.error()), errors[0].pos));
 }
+
+namespace {
 
 // A parameter's type in SQL: a document is a jsonb, and what no client can give is none.
 std::optional<std::string> sql_type(const Type& t)
@@ -97,12 +97,25 @@ std::string dollars(std::string_view s)
 
 }
 
+Expected<std::string> module_with(const SessionCatalog& c, std::string_view name, std::string_view piece)
+{
+    const auto f = source_of(c, name);
+    if (!f) return fail("3F000", std::format("there is no module `{}`", name), "CREATE MODULE makes one");
+    std::vector<Diag> errors;
+    auto r = with_items(f->body, piece, errors);
+    if (!errors.empty()) return told(piece, errors);
+    return r;
+}
+
 bool is_module(const SessionCatalog& c, std::string_view name) { return source_of(c, name) != nullptr; }
 
 Expected<std::shared_ptr<const Program>> module_named(Ctx& ctx, std::string_view name)
 {
-    auto& st = state_of(*ctx.session);
-    const auto f = source_of(ctx.st->catalog(), name);
+    return module_in(ctx.st->catalog(), state_of(*ctx.session), name);
+}
+Expected<std::shared_ptr<const Program>> module_in(const SessionCatalog& cat, SessionState& st, std::string_view name)
+{
+    const auto f = source_of(cat, name);
     if (!f) return fail("3F000", std::format("there is no module `{}`", name), "CREATE MODULE makes one");
     auto it = st.modules.find(name);
     if (it != st.modules.end()) {
@@ -300,6 +313,15 @@ Expected<std::vector<std::vector<Value>>> call_function_rows(const Function& f, 
         for (size_t i = 0; i < p->test_codes.size(); i++) {
             LOGOS_TRY(const uint64_t sub, ctx.session->sub_begin());
             Expected<Val> r = Val();
+            // The values at an error's places are told.
+            auto& state = state_of(*ctx.session);
+            Trace own;
+            struct Held {
+                Trace*& at;
+                Trace* const was;
+                ~Held() { at = was; }
+            } held{state.trace, state.trace};
+            if (!state.trace) state.trace = &own;
             {
                 Run run(ctx);
                 run.testing = true;
@@ -310,6 +332,13 @@ Expected<std::vector<std::vector<Value>>> call_function_rows(const Function& f, 
             if (!r) {
                 if (!has_sqlstate(r.error()) || sqlstate(r.error()) == "57014") return Unexpected(std::move(r.error()));
                 LOGOS_TRY(auto e, error_value(r.error()));
+                LOGOS_TRY(auto frames, from_json(error_frames(*state.trace)));
+                state.trace->caught();
+                auto& d = e.as<DocO>();
+                auto shape = std::make_shared<Shape>(*d.shape);
+                shape->names.emplace_back("frames");
+                d.shape = std::move(shape);
+                d.v.push_back(std::move(frames));
                 LOGOS_TRY(why, to_jsonb(e, ctx.pool));
             }
             out.push_back({Value::of_text(TypeId::text, ctx.pool.keep(p->module->tests[i]->name)), Value::of_bool(bool(r)), why});

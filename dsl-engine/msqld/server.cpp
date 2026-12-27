@@ -116,7 +116,7 @@ bool calls_sequence_write(std::string_view text)
     };
     // A store of branches' functions and views (docs/sql-branches-design.md):
     // the store's, its thread's.
-    return has("nextval") || has("setval") || has("memoria_");
+    return has("nextval") || has("setval") || has("memoria_") || has("reeve_");   // Reeve's runs are undone writes
 }
 
 bool ends_transaction(SK k) { return k == SK::commit || k == SK::rollback; }

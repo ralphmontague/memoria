@@ -19,6 +19,7 @@
 // `module` whose body is the text, a function `test`, and one function for each `pub fn`.
 
 #include "../exec/exec.hpp"
+#include "../storage/storage.hpp"
 
 #include <string>
 #include <string_view>
@@ -26,6 +27,9 @@
 #include <vector>
 
 namespace memoria::sql::reeve {
+
+struct Diag;
+struct Trace;
 
 // What a module's text makes in its schema.
 struct Definition {
@@ -41,6 +45,9 @@ struct Definition {
     std::vector<std::pair<std::string, uint32_t>> sql_functions;   // the functions of SQL's it calls
 };
 
+// Errors of a text as one of SQL's, and an error's frames as JSON.
+Unexpected told(std::string_view text, const std::vector<Diag>& errors);
+std::string error_frames(const Trace& t);
 // Its errors come together: the first in the message and the position, all in the DETAIL.
 Expected<Definition> define(std::string_view text);
 // Its functions made, those that are gone dropped, by SQL of the session's. `place`: the
@@ -49,8 +56,20 @@ Expected<void> define_module(const Definition& d, std::string_view text, bool or
 Expected<void> drop_module(const std::string& name, bool cascade, Ctx& ctx);
 bool is_module(const SessionCatalog& c, std::string_view name);
 
+// For models (11): a piece of code run and undone, its report, a JSON text; one run and kept (DO);
+// the report of the session's last run; the runs' relations.
+Expected<std::string> try_piece(std::string_view code, Storage& st, Ctx& ctx);
+// Why the relation of rules that a piece's value is has the row, a JSON document of columns, or has none (11.8).
+Expected<std::string> why_piece(std::string_view code, std::string_view row, Storage& st, Ctx& ctx);
+Expected<void> do_piece(std::string_view code, Storage& st, Ctx& ctx);
+// The text of a module of the database with a piece put into it.
+Expected<std::string> module_with(const SessionCatalog& c, std::string_view name, std::string_view piece);
+std::optional<std::string> last_report(Session& s);
+// The program as relations (11.6): `which` from modules on.
+std::vector<std::vector<SessionCell>> program_rows(const SessionCatalog& cat, std::unordered_map<const void*, std::shared_ptr<void>>& caches, const Session& session, SessionRelation which);
 // The rows under a number, while the statement they were given to runs; null: none.
 SqlRows held_rows(std::unordered_map<const void*, std::shared_ptr<void>>& caches, int64_t number);
+std::vector<std::vector<SessionCell>> run_rows(const std::unordered_map<const void*, std::shared_ptr<void>>& caches, SessionRelation which);
 
 Expected<Value> call_function(const Function& f, std::span<const Value> args, Ctx& ctx);
 Expected<std::vector<std::vector<Value>>> call_function_rows(const Function& f, std::span<const Value> args, Ctx& ctx);

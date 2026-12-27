@@ -31,6 +31,16 @@ foreach(file ${MSQL_TEST_SCRIPTS})
   set_tests_properties(msql.${ext}.${name} PROPERTIES LABELS msql TIMEOUT 300)
 endforeach()
 
+# A model's session (docs/reeve-design.md, 11): mcp_session.jsonl is what it sends, its answers reviewed.
+add_test(NAME msql.mcp_session
+  COMMAND ${CMAKE_COMMAND}
+    -DDATASCOPE=$<TARGET_FILE:msql>
+    -DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/mcp_session.jsonl
+    -DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/mcp_session.expected.jsonl
+    -DARGS=--mcp
+    -P ${CMAKE_SOURCE_DIR}/tools/datascope/tests/run_session.cmake)
+set_tests_properties(msql.mcp_session PROPERTIES LABELS msql TIMEOUT 60)
+
 # msql on a terminal: a pseudo-terminal driven by Python (pty_session.py).
 find_program(MSQL_PYTHON python3)
 if (MSQL_PYTHON)

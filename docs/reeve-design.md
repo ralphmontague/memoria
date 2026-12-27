@@ -1,6 +1,6 @@
 # Reeve, a scripting language for the database
 
-**Status:** 2026-12-26. ML1 to ML3 are built (section 14): modules, functions, relations as values, sets of rules, tasks, a module's tests. Actors and services are parsed and checked, and at run time say that they are not built. What was built otherwise than proposed is in 4.2 and 7.1. What the user decided is marked **(user)**. The rest is proposed; the
+**Status:** 2026-12-26. ML1 to ML3 are built (section 14): modules, functions, relations as values, sets of rules, tasks, a module's tests. ML4 is (section 11): code tried and undone, reports, steps, `msql --mcp`; the program as relations; why a row of rules is there. Actors and services are parsed and checked, and at run time say that they are not built. What was built otherwise than proposed is in 4.2 and 7.1. What the user decided is marked **(user)**. The rest is proposed; the
 questions are in section 15. Points marked *(trial)* came from [the first trial on paper](reeve-trial.md); the user has agreed to them, 2026-12-26. *(trial 2)* is from the second one, of the same day; the user has agreed to these too, 2026-12-26. Actors are written in this language: how they live is a design of its own, still a draft; this document says how they are written.
 
 ## 1. What it is for
@@ -344,14 +344,120 @@ Several statements of a `do` or a `task` that belong together stand in `transact
 
 ## 11. For models
 
-- **Four tools over MCP** (`tools/mcp` is there): `define` a module or one function of it; `run` a function or a piece of code; `ask` a relation, with SQL or Datalog; `explain` an error, a run, a row or a plan.
+What a model needs to write programs here: a short way from a text to its effect, and answers that have all that the next try needs.
+
+- **Four tools over MCP** (`tools/mcp` is there): `define` a module or one function of it; `run` a piece of code; `ask` a relation, with SQL or Datalog; `explain` a plan, a run or a row.
 - **`run` is rolled back unless told otherwise**, and says which rows of which tables would have changed.
-- **An error has all that is needed for the next try**: the place, the values of the variables there, similar names, the row at which it happened, the expected words for a syntax error. Several errors of one definition come at once, as the parser goes on after a `;` or a `}`.
-- **The program can be asked as data**: relations of modules, functions, who calls whom, which function reads or writes which table and column, runs and their errors. "What breaks if I drop this column" is a query.
-- **A run can be recorded**: the versions, the arguments, the time, random numbers, answers of services, rows that statements gave. A replay goes through the same with any step looked at. In a memory store the snapshot is enough for the rows. An OLTP store keeps no old states, so there the rows are in the record, up to a limit.
-- `why` for rows of rules is there (K6).
+- **An error has all that is needed for the next try**: the place, the values of the variables there, similar names. Several errors of one definition come at once, as the parser goes on after a `;` or a `}`.
+- **The program can be asked as data**: relations of modules, functions, who calls whom, which function reads or writes which table and column, runs and their steps. "What breaks if I drop this column" is a query.
 
 **Before anything is built** the language is tried on paper: a brief in two pages, six programs, and models that write others. Where several of them err at the same place, the language is changed. [Two trials](reeve-trial.md) are done.
+
+### 11.1. Where it is
+
+All of it is in the engine, as functions, a statement and relations of SQL. The MCP server is a client of a database: `msql --mcp [TARGET]`, where the target is what msql takes, a file, nothing (a database in memory) or a server's address. So a model works on a live msqld with the same four tools, a person has the same things in any client of PostgreSQL, and the rights are those of the user who is connected.
+
+| SQL | What it does |
+|---|---|
+| `reeve_try(code)` | runs a piece of code, undoes what it did, gives the report (11.3), a `jsonb` |
+| `DO $$ .. $$ LANGUAGE reeve` | runs a piece of code and keeps what it did |
+| `reeve_report()` | the report of the session's last run, by `DO` too |
+| `reeve_with(module, piece)` | the module's text with one item of it put in or changed (11.5) |
+| `reeve_why(code, row)` | why a set of rules gives a row, or does not (11.8) |
+| `reeve_runs`, `reeve_steps` | the session's last runs and what they did, step by step (11.4) |
+| `reeve_modules`, `reeve_functions`, `reeve_calls`, `reeve_uses` | the program (11.6) |
+
+A model's program is given the server as any other of MCP, for instance `claude mcp add shop -- msql --mcp postgres://user@host/shop`. The server tells the model what to read first; the language in brief is in it (`explain` with `about: "reeve"`).
+
+### 11.2. A piece of code
+
+A piece is statements, with declarations among them if it needs some (`use`, `const`, `schema`, `fn`, `rules`). Its value is that of `return`, or of its last statement if this is an expression; the last `;` may be left out. `1 + 2`, `sql select * from orders` and `shop.take(@{..})` are pieces.
+
+Modules of the database are known in it by their names, without `use`. A closed function stays closed: a piece is no part of a module.
+
+A piece is one transaction, as a function is. If it calls a task or has `transaction { .. }`, it is a task, and each of its statements is a transaction of its own. That is told by its text. Under `reeve_try` nothing is committed in either case, as in a test.
+
+### 11.3. A report
+
+```
+{ ok: true, value: .., kept: false, run: 7, steps: 41,
+  changes: [ { table: "public.orders", inserted: 1, updated: 2, deleted: 0,
+               rows: [ { now: {..} }, { was: {..}, now: {..} } ] } ],
+  log: [ ".." ],
+  error: { kind, message, data, detail, hint, where,
+           frames: [ { function: "shop.take", line: 12, text: "let n = value(..)", vars: { id: 7, items: [..] } } ] } }
+```
+
+- **`changes`** is what the piece changed in the end. A row that was put in and taken out is not in it, nor is what a `try` undid. Triggers and foreign keys count, whoever changed the row. The first 50 rows of a table are shown and all are counted; past 10,000 changes the rest is counted by its kind alone, and `more: true` says so. Temporary tables are not told of.
+- **`frames`** go from the place of the error out. `vars` are the variables that the place can see, a long value is cut.
+- Deferred constraints are checked at the end of a `reeve_try`, as a commit would.
+- What a sequence gave is not taken back, as in PostgreSQL.
+- The results of `shop.test()` have `frames` in their `error` too.
+
+How the changes are found: the session's storage tells each changed row to the incremental views' keeper already. While a piece runs, a listener stands before the keeper and passes everything on. A row written otherwise costs what it cost.
+
+### 11.4. Steps
+
+A run by `reeve_try` or `DO` is written down: a call with its arguments, what it returned, a variable set, a statement of SQL with its values, its rows and its time, an error and whether it was caught. `reeve_steps(run, step, depth, function, line, kind, name, value, rows, us)` has them, for the last 10 runs of the session, the first 10,000 steps of each; a value is cut at 400 bytes. With the values set, the variables at any step can be told from the relation, and a question about a run is a query:
+
+```sql
+select line, value from reeve_steps where run = 7 and kind = 'set' and name = 'total';
+```
+
+The machine's loop is compiled twice, with the writing down and without, so that a call that nobody watches pays nothing.
+
+**Replay is left for ML6.** What a replay is for, to look at any step of a run, the relation gives. Running again with the same inputs is of use where the inputs do not come again: a service's answers. It comes with services.
+
+### 11.5. A definition
+
+`define` takes a module's text or one item (`fn`, `task`, `rules`, `schema`, `const`, `test`, `use`, `actor`) with the module's name. The item takes the place of the one of its kind and name, with the comment that stands right before it, or goes to the end of the module. The answer has the errors, or the functions made, notes and the tests' results.
+
+A **note** is told of what may be right and looks wrong: a table, a column or a function of SQL that is not there now, in a query or in a statement that writes. It is not an error, since the table may be made later, by the module itself. With a table's name comes the nearest one there is.
+
+With `try: true` nothing is kept.
+
+### 11.6. The program as relations
+
+- `reeve_modules(name, text, functions, tests, error)`; `error`: the text is not right any more.
+- `reeve_functions(module, name, kind, open, arguments, result, line, last_line, text)`; `kind`: fn, task, rules, test, const, schema, actor, action, on.
+- `reeve_calls(module, function, line, callee_module, callee, kind, problem)`: every place that names a function, a set of rules, a constant or a schema. `callee_module` is null for a function of SQL's, `kind` is `sql` then. `problem`: another module has no such function any more, has closed it, or takes another number of arguments.
+- `reeve_uses(module, function, line, does, schema, relation, column, problem)`; `does`: `read`, `write`, `make` (made, changed or dropped), `call` (a function of a user's called in SQL). The statements are bound to the catalog as it is when the relation is read, by the binder that runs them, and stopped before they read or write.
+
+A problem is a row of its own, with `does` null: the message of a statement that does not bind. The notes of 11.5 are the problems of both relations.
+
+What is not told, or told in part:
+
+- A relation captured by `$q` in FROM is not known before a run. A statement with one is told of by the names in its text, without columns.
+- The type of a captured value is known if it is a parameter with a type that nothing is assigned to, a field of such a document, a text or a cast. Of a statement with another value only missing names are told, since the rest may follow from the type.
+- A view is told of without its columns, and what it reads is the view's own.
+- A table that the module makes itself is not missing. A statement over it does not bind before a run, and is told of by the names in its text.
+- `table(name)` and `sql_text(..)` are seen where their text stands in the program.
+
+```sql
+-- what breaks if this column goes
+select module, function, line from reeve_uses where relation = 'orders' and "column" = 'note';
+```
+
+### 11.7. Steps of ML4
+
+- **a.** Built. A piece, `reeve_try`, `DO`, the report with changes and frames, the steps; `msql --mcp` with `define`, `run`, `ask`, `explain` of plans and runs.
+- **b.** Built. The program as relations, notes in the answer of `define`.
+- **c.** Built. Why a row of rules is there, for `explain` (11.8).
+
+### 11.8. Why a row of rules is there
+
+`reeve_why(code, row)` answers for a relation that a set of rules derives. The code's value is that relation, `lib.routes(sql { select a, b, km from road }, 10).reach`; the row is a JSON document of some of its columns, and those left out may be anything. The answer is a text, a tree of rules and rows, with the lines of the module:
+
+```
+reach("x", "z")  by line 5: reach(a, c) :- reach(a, b), road(b, c, k), k <= $most.
+  reach("x", "y")  by line 4: reach(a, b) :- road(a, b, k), k <= $most.
+    road("x", "y", 3)  given
+  road("y", "z", 4)  given
+```
+
+If there is no such row, the answer has the rules that come nearest to it, and for each what is missing.
+
+The rules run once more for the question, in a circuit, whose search is that of [datalog-why-design.md](datalog-why-design.md). So a question costs a run of the rules, and the program that is not asked pays nothing. What a circuit does not take (`autoinc()`) cannot be asked about. A null in a relation given to the rules is refused, as at a run. What the code did is undone.
 
 ## 12. A larger example: a robot's head
 
@@ -440,7 +546,7 @@ What it showed about the design:
 - **S2. The two hosts agree**: a recorded run and its replay go the same way.
 - **F1. Fibers do not show**: a program run on a thread without a reactor gives what it gives in msqld.
 
-**Costs**, instructions a turn by `scripts/reeve-costs.py` on a release build, 2026-12-26:
+**Costs**, instructions a turn by `scripts/reeve-costs.py` on a release build, 2026-12-26 (measured again with the steps of 11.4 built and nobody watching: the same within the 2%):
 
 | | Reeve | PL/pgSQL |
 |---|---|---|
@@ -460,8 +566,8 @@ The numbers move by 1 to 2% from run to run, Reeve's call by 8%. Most of a query
 0. **The language on paper**: [the brief](reeve-brief.md) with six programs, [two trials](reeve-trial.md), done.
 1. **ML1. The parser**, built: section 4.2, the checker of names and places. G3.
 2. **ML2. Functions**, built: values, control flow, statements with captures, errors, `try`; tasks; `CREATE MODULE`; calls from SQL. Bytecode and a machine with its frames on the heap (`lib/reeve/vm*.cpp`).
-3. **ML3. Relations as values**, built: rule sets with parameters, `keep`. R1, R2, G1. A module that uses a changed one is not checked again; a query's tables are looked up when it runs.
-4. **ML4. For models**: relations of the program, `run` that is rolled back, traces, tests, MCP.
+3. **ML3. Relations as values**, built: rule sets with parameters, `keep`. R1, R2, G1. A module that uses a changed one is not checked again when that one changes, `reeve_calls` tells what does not fit (11.6); a query's tables are looked up when it runs.
+4. **ML4. For models**, built (section 11): relations of the program, `run` that is rolled back, traces, tests, MCP.
 5. **ML5. Actors**: the two hosts, `rules`, `on`, `do`. S1, S2. With AC2 and AC3 of the actors' design.
 6. **ML6. Services**: descriptions read, calls, channels; a module as a service.
 

@@ -1283,6 +1283,7 @@ struct Storage::Impl {
     {
         if (!holds_writer) return;
         if (sh->keeper) sh->keeper->finish(committed_now);
+        if (listener) listener->finish(committed_now);
         committed_now = false;
         sh->writer_tag.store(nullptr, std::memory_order_relaxed);
         if (sh->fiber_waits) {
@@ -2444,12 +2445,39 @@ struct Storage::Impl {
     bool rebuilding{};           // the rows written are those that were there
     uint64_t views_version{~uint64_t{0}};
     bool views_on{};             // there are incremental views, by the catalog of views_version
+    bool told_on{};              // the same, or somebody listens
+
+    // A listener stands before the views' keeper and passes on what it hears.
+    ChangeListener* listener{};
+    struct Tap final: ViewKeeper {
+        Impl& m;
+        explicit Tap(Impl& of): m(of) {}
+        ViewKeeper* under() const { return m.views_on ? m.sh->keeper.get() : nullptr; }
+        Expected<void> before(Storage& st, const Table& t) override { return under() ? under()->before(st, t) : Expected<void>{}; }
+        Expected<void> changed(Storage& st, const Table& t, const Row* old, int64_t rid, const Row* row, int64_t now) override
+        {
+            m.listener->changed(st, t, old, rid, row, now);
+            return under() ? under()->changed(st, t, old, rid, row, now) : Expected<void>{};
+        }
+        Expected<bool> watches_now(Storage&, const Table&) override { return true; }
+        // The rest is asked of the keeper itself.
+        Expected<void> settle(Storage&, Fill) override { return {}; }
+        Expected<void> keep(Storage&) override { return {}; }
+        std::optional<Storage::ViewCircuit> circuit() const override { return std::nullopt; }
+        size_t rows(uint64_t) const override { return 0; }
+        Mark mark() const override { return {}; }
+        Mark start() const override { return {}; }
+        void back(Storage&, const Mark&, std::span<const Relocated>) noexcept override {}
+        void rewritten(uint64_t, Rewritten) noexcept override {}
+        void finish(bool) noexcept override {}
+    } tap{*this};
+    std::vector<size_t> sp_heard;   // the savepoints' places in what the listener heard, as sp_views
 
     // Who is to know of a write to the table; null: nobody.
     ViewKeeper* keeper_for(const Table& t, uint64_t version)
     {
         if (views_version != version) [[unlikely]] find_views(version);
-        return views_on && !rebuilding && !temp_id(t.oid) ? sh->keeper.get() : nullptr;
+        return told_on && !rebuilding && !temp_id(t.oid) ? listener ? &tap : sh->keeper.get() : nullptr;
     }
     [[gnu::cold]] void find_views(uint64_t version)
     {
@@ -2458,15 +2486,19 @@ struct Storage::Impl {
             return kv.second->matview() && kv.second->populated && kv.second->incremental();
         });
         if (views_on && !sh->keeper && view_keeping()) sh->keeper = view_keeping()->make();
+        told_on = views_on || listener;
     }
     void mark_views(size_t savepoints)
     {
         sp_views.resize(savepoints - 1);
         sp_views.push_back(sh->keeper && writing() ? std::optional(sh->keeper->mark()) : std::nullopt);
+        sp_heard.resize(savepoints - 1);
+        sp_heard.push_back(listener ? listener->mark() : 0);
     }
     // ROLLBACK TO the last of sp_paths, the store's rows as they were then, but these at other RIDs.
     void views_back(Storage& st, std::span<const ViewKeeper::Relocated> rows)
     {
+        if (listener && sp_heard.size() >= sp_paths.size()) listener->back(sp_heard[sp_paths.size() - 1]);
         if (!sh->keeper || !holds_writer) return;
         const auto& m = sp_views.at(sp_paths.size() - 1);
         sh->keeper->back(st, m ? *m : sh->keeper->start(), rows);

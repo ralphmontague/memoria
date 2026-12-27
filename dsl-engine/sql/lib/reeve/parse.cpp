@@ -81,7 +81,76 @@ public:
         return m;
     }
 
+    // The items' places, by their words; a module's from after its name.
+    struct Place {
+        std::string kind, name;
+        Pos begin{}, end{};
+    };
+    std::vector<Place> items(bool named)
+    {
+        Module m;
+        m_ = &m;
+        std::vector<Place> r;
+        if (named) {
+            next();
+            dotted("the module's name");
+            expect(";");
+        }
+        while (!at_end() && !failed_) {
+            Place i;
+            i.begin = peek().at;
+            const bool pub = word("pub");
+            const Token k = pub ? peek2() : peek();
+            i.kind = k.text;
+            // The name: after the kind.
+            const Pos back = i.begin;
+            if (pub) next();
+            next();
+            if (word("service") && i.kind == "use" && peek2().k == T::ident && peek2().text != "as") next();
+            i.name = peek().k == T::quote ? std::string(s_.substr(la_.at, over(la_.at) - la_.at)) : std::string(peek().text);
+            seek(back);
+            item();
+            i.end = at_;
+            r.push_back(std::move(i));
+        }
+        return r;
+    }
+
+    std::shared_ptr<Module> piece(FnKind kind)
+    {
+        auto m = std::make_shared<Module>();
+        m_ = m.get();
+        piece_ = true;
+        auto f = std::make_unique<Fn>();
+        f->kind = kind;
+        f->name = PieceName;
+        for (;;) {
+            if (failed_) recover();
+            if (is("}")) {
+                error(la_.at, "a `}` has nothing to close");
+                failed_ = false;
+                next();
+                continue;
+            }
+            if (at_end()) break;
+            if (item_follows()) {
+                item();
+                continue;
+            }
+            auto s = statement();
+            if (s && !failed_) f->body.push_back(std::move(s));
+        }
+        if (!f->body.empty()) {
+            Stmt& last = *f->body.back();
+            if (last.k == SK_::expr && last.e && last.e->k != EK::sql_block) last.k = SK_::return_;
+        }
+        m->piece = int(m->fns.size());
+        m->fns.push_back(std::move(f));
+        return m;
+    }
+
 private:
+    bool piece_{};
     std::string_view s_;
     std::vector<Diag>& errors_;
     Module* m_{};
@@ -1279,6 +1348,7 @@ private:
     {
         if (take(";") || failed_) return;
         const Token t = peek();
+        if (piece_ && t.k == T::end) return;
         if (t.k == T::ident || t.k == T::quote || t.k == T::integer || t.text == "}") {
             // A `;` forgotten: told where the statement ends.
             error(at_, std::format("`;` expected before {}", shown(t)));
@@ -1402,6 +1472,13 @@ private:
 
     // ---- A module's items
 
+    bool item_follows()
+    {
+        const Token t = peek(), n = peek2();
+        if (t.k != T::ident || n.k != T::ident) return false;
+        static constexpr std::string_view words[] = {"use", "const", "schema", "fn", "task", "rules", "pub"};
+        return std::ranges::find(words, t.text) != std::end(words);
+    }
     std::vector<Param> params(bool typed, std::string_view what)
     {
         std::vector<Param> r;
@@ -1440,8 +1517,21 @@ private:
         f.body = block();
     }
 
+    // An item for who asks about the program: from `begin` to the last token taken.
+    void noted(std::string kind, std::string name, bool pub, Pos begin, const std::vector<Param>* params = nullptr, const Type* result = nullptr)
+    {
+        if (failed_ || name.empty()) return;
+        Item i{std::move(kind), std::move(name), pub, begin, at_, params ? int(params->size()) : -1, {}, {}};
+        if (params) {
+            for (const auto& p: *params) i.arguments += (i.arguments.empty() ? "" : ", ") + p.name + (p.type.given() ? ": " + type_text(p.type) : "");
+        }
+        if (result && result->given()) i.result = type_text(*result);
+        m_->items.push_back(std::move(i));
+    }
+
     void item()
     {
+        const Pos begin = peek().at;
         const bool pub = take_word("pub");
         const Token t = peek();
         const std::string_view w = t.k == T::ident ? t.text : std::string_view();
@@ -1469,6 +1559,7 @@ private:
             expect("=");
             f->value = expr();
             expect(";");
+            noted("const", f->name, pub, begin);
             if (!failed_) m_->consts.push_back(std::move(f));
         }
         else if (w == "schema") {
@@ -1496,6 +1587,7 @@ private:
             }
             expect("}");
             take(";");
+            noted("schema", s.name, pub, begin);
             if (!failed_) m_->schemas.push_back(std::move(s));
         }
         else if (w == "fn" || w == "task") {
@@ -1506,6 +1598,7 @@ private:
             f->pos = peek().at;
             f->name = ident(w == "fn" ? "the function's name" : "the task's name");
             function_rest(*f);
+            noted(f->kind == FnKind::fn ? "fn" : "task", f->name, pub, begin, &f->params, &f->ret);
             if (!f->name.empty()) m_->fns.push_back(std::move(f));
         }
         else if (w == "rules") {
@@ -1515,11 +1608,12 @@ private:
             r.pos = peek().at;
             r.name = ident("the rules' name");
             rules_rest(r);
+            noted("rules", r.name, pub, begin, &r.params);
             if (!failed_) m_->rules.push_back(std::move(r));
         }
         else if (w == "actor") {
             next();
-            actor(pub);
+            actor(pub, begin);
         }
         else if (w == "test") {
             if (pub) error(t.at, "a test has no `pub`");
@@ -1530,6 +1624,7 @@ private:
             if (peek().k != T::quote) unexpected("the test's name in quotes");
             else f->name = plain_text();
             f->body = block();
+            noted("test", f->name, false, begin);
             m_->tests.push_back(std::move(f));
         }
         else if (w == "module") {
@@ -1549,7 +1644,7 @@ private:
         r.text = rules_piece(la_.at);
     }
 
-    void actor(bool pub)
+    void actor(bool pub, Pos begin)
     {
         Actor a;
         a.pub = pub;
@@ -1561,6 +1656,7 @@ private:
         for (;;) {
             if (failed_) recover();
             if (is("}") || at_end()) break;
+            const Pos from = peek().at;
             const bool p = take_word("pub");
             const Token t = peek();
             const std::string_view w = t.k == T::ident ? t.text : std::string_view();
@@ -1582,6 +1678,7 @@ private:
                 r.pos = t.at;
                 rules_rest(r);
                 if (p && !failed_) error(t.at, "an actor's rules have no `pub`");
+                noted("rules", a.name + ".rules", false, from);
                 if (!failed_) a.rules.push_back(std::move(r));
             }
             else if (w == "on" || w == "do" || w == "fn") {
@@ -1602,6 +1699,7 @@ private:
                     f->params = params(false, "");
                     param_vars(*f);
                     f->body = block();
+                    noted("on", a.name + ".on " + f->event + (f->outcome.empty() ? "" : "." + f->outcome), false, from, &f->params);
                     a.handlers.push_back(std::move(f));
                 }
                 else if (w == "do") {
@@ -1624,12 +1722,14 @@ private:
                         else f->within = plain_text();
                     }
                     f->body = block();
+                    noted("action", a.name + "." + f->name, false, from, &f->params);
                     a.fns.push_back(int(m_->fns.size()));
                     m_->fns.push_back(std::move(f));
                 }
                 else {
                     f->kind = FnKind::fn;
                     function_rest(*f);
+                    noted("fn", a.name + "." + f->name, p, from, &f->params, &f->ret);
                     a.fns.push_back(int(m_->fns.size()));
                     m_->fns.push_back(std::move(f));
                 }
@@ -1638,6 +1738,7 @@ private:
         }
         if (!failed_ && at_end()) error(open, "the actor's `{` is not closed");
         else expect("}");
+        noted("actor", a.name, pub, begin);
         m_->actors.push_back(std::move(a));
     }
 };
@@ -1695,6 +1796,75 @@ Parsed parse_module(std::string_view text)
 {
     Parsed r;
     auto m = Parser(text, r.errors).module();
+    check_module(*m, text, r.errors);
+    std::ranges::stable_sort(r.errors, {}, &Diag::pos);
+    if (r.errors.empty()) r.module = std::move(m);
+    return r;
+}
+
+std::string with_items(std::string_view text, std::string_view piece, std::vector<Diag>& errors)
+{
+    std::vector<Diag> old_errors;
+    const auto old = Parser(text, old_errors).items(true);
+    const auto items = Parser(piece, errors).items(false);
+    if (errors.empty() && items.empty()) errors.push_back({0, "nothing to put into the module", "a piece is `fn`, `task`, `rules`, `schema`, `const`, `test`, `use` or `actor`, whole"});
+    if (!errors.empty()) return {};
+    // Where the comment right before a place begins: lines of it without an empty one between.
+    auto comment = [&](Pos at) {
+        Pos from = at;
+        for (Pos b = at; b > 0;) {
+            const size_t nl = b >= 2 ? text.rfind('\n', b - 2) : std::string_view::npos;
+            const Pos line = nl == std::string_view::npos ? 0 : Pos(nl + 1);
+            std::string_view l = text.substr(line, b - line);
+            while (!l.empty() && std::isspace(uint8_t(l[0]))) l.remove_prefix(1);
+            if (!l.starts_with("//")) break;
+            from = b = line;
+        }
+        return from;
+    };
+    auto of = [](const std::string& kind) { return kind == "test" ? 1 : kind == "use" ? 2 : 0; };
+    struct Change {
+        Pos from, to;
+        std::string text;
+    };
+    std::vector<Change> changes;
+    std::string end;
+    Pos last = 0;
+    for (const auto& i: items) {
+        std::string_view with = piece.substr(last, i.end - last);
+        while (!with.empty() && std::isspace(uint8_t(with[0]))) with.remove_prefix(1);
+        last = i.end;
+        const bool said = with.size() > i.end - i.begin;
+        const auto it = std::ranges::find_if(old, [&](const auto& o) { return o.name == i.name && of(o.kind) == of(i.kind); });
+        if (it == old.end()) end += "\n" + std::string(with) + "\n";
+        else changes.push_back({said ? comment(it->begin) : it->begin, it->end, std::string(with)});
+    }
+    std::ranges::sort(changes, {}, &Change::from);
+    std::string r;
+    Pos at = 0;
+    for (const auto& c: changes) {
+        r += text.substr(at, c.from - at);
+        r += c.text;
+        at = c.to;
+    }
+    r += text.substr(at);
+    if (!end.empty() && !r.ends_with('\n')) r += '\n';
+    return r + end;
+}
+
+Parsed parse_piece(std::string_view text, const std::vector<std::string>& modules, FnKind kind)
+{
+    Parsed r;
+    auto m = Parser(text, r.errors).piece(kind);
+    // The database's modules, where the piece has no such name of its own.
+    for (const auto& name: modules) {
+        const std::string as = name.substr(name.rfind('.') + 1);
+        const auto named = [&](const auto& of) { return std::ranges::any_of(of, [&](const auto& x) { return x.name == as; }); };
+        const auto held = [&](const auto& of) { return std::ranges::any_of(of, [&](const auto& x) { return x->name == as; }); };
+        if (named(m->schemas) || named(m->rules) || held(m->fns) || held(m->consts)) continue;
+        if (std::ranges::any_of(m->uses, [&](const Use& u) { return u.as == as; })) continue;
+        m->uses.push_back({name, as, false, 0});
+    }
     check_module(*m, text, r.errors);
     std::ranges::stable_sort(r.errors, {}, &Diag::pos);
     if (r.errors.empty()) r.module = std::move(m);

@@ -310,7 +310,7 @@ template <ScalarHandle E> bool steady_in(const E& e)
                 case Fn::random: case Fn::uuid_random: case Fn::uuidv7: case Fn::array_shuffle: case Fn::array_sample: case Fn::advisory:
                 case Fn::nextval: case Fn::currval: case Fn::lastval: case Fn::setval: case Fn::seq_last_value: case Fn::set_config:
                 case Fn::relation_size: case Fn::database_size: case Fn::notify: case Fn::export_snapshot: case Fn::trigger_depth:
-                case Fn::sleep: case Fn::cancel_backend: case Fn::reload_conf: case Fn::terminate_backend:
+                case Fn::sleep: case Fn::cancel_backend: case Fn::reload_conf: case Fn::terminate_backend: case Fn::reeve:
                     return false;
                 case Fn::user:
                     if (!e->get_ufn() || e->get_ufn()->volatility == 'v') return false;
@@ -334,7 +334,7 @@ template <ScalarHandle E> bool immutable_in(const E& e, StoreAccess* inline_st, 
             case Fn::setval: case Fn::seq_last_value: case Fn::current_setting: case Fn::set_config: case Fn::session_fact:
             case Fn::relation_size: case Fn::database_size: case Fn::reg_in: case Fn::to_reg: case Fn::format_type:
             case Fn::get_userbyid: case Fn::table_is_visible: case Fn::type_is_visible: case Fn::object_visible:
-            case Fn::notify: case Fn::backend_pid: case Fn::export_snapshot: case Fn::trigger_depth: case Fn::sleep: case Fn::cancel_backend: case Fn::reload_conf:
+            case Fn::reeve: case Fn::notify: case Fn::backend_pid: case Fn::export_snapshot: case Fn::trigger_depth: case Fn::sleep: case Fn::cancel_backend: case Fn::reload_conf:
             case Fn::terminate_backend: case Fn::to_timestamp_fmt: case Fn::to_date_fmt: case Fn::age: case Fn::xid_age:
                 return false;
             case Fn::user:

@@ -58,6 +58,7 @@ struct Var {
     int slot{-1};
     bool boxed{};
     bool constant{};                  // a parameter of a `for`, a pattern's: may still be assigned; a const may not
+    bool assigned{};                  // changed somewhere after it was made
 };
 
 // A piece of SQL: text between captures. Statements of `sql { a; b }` are a piece each.
@@ -238,6 +239,24 @@ struct Use {
     Pos pos{};
 };
 
+// An item of a module for who asks about the program (11.6), an actor's own among them
+// ("stock.taken", "stock.on failed").
+struct Item {
+    std::string kind, name;
+    bool pub{};
+    Pos begin{}, end{};
+    int params{-1};                   // -1: it takes none by its kind
+    std::string arguments, result;    // as written
+};
+// A place that names a function, a set of rules, a constant or a schema.
+struct Reference {
+    Pos pos{};
+    std::string module;               // another module's; empty: this one's, or SQL's
+    std::string name;
+    std::string kind;                 // fn, task, rules, const, schema, action, sql; another module's function: fn
+    int args{-1};                     // of a call
+};
+
 struct Module {
     std::string name;
     Pos name_pos{};
@@ -251,6 +270,16 @@ struct Module {
     // The checker's: functions of SQL's called by name (4.1's `lower(x)`): the definition looks
     // whether there are such.
     std::vector<std::pair<std::string, Pos>> sql_functions;
+    // A piece of code (parse_piece): its statements' number in `fns`, whether they are a task's
+    // by what they do.
+    int piece{-1};
+    bool tasks{};
+    // For the program's relations (11.6): the parser's items; the checker's references,
+    // statements of SQL, and the texts that `table("..")` and `sql_text("..")` are given.
+    std::vector<Item> items;
+    std::vector<Reference> references;
+    std::vector<const SqlPiece*> statements;
+    std::vector<std::pair<Pos, std::string>> texts;
 };
 
 // The functions the language has of its own.
@@ -279,6 +308,14 @@ struct Parsed {
 // A module's text parsed and its names checked. Several errors come at once: the parser
 // goes on after a `;` or a `}`.
 Parsed parse_module(std::string_view text);
+// A piece of code (docs/reeve-design.md, 11.2): statements with declarations among them, its value
+// the last one's. `modules`: those of the database, known in it without `use`. `kind`: `test` may
+// do all, `fn` and `task` what these may.
+Parsed parse_piece(std::string_view text, const std::vector<std::string>& modules, FnKind kind);
+// A module's text with the items of `piece` in it: each in the place of the one of its name, or
+// at the end (11.5). Errors: of the piece.
+std::string with_items(std::string_view text, std::string_view piece, std::vector<Diag>& errors);
+inline constexpr std::string_view PieceName = "(code)";
 // 4.3: `f(sql select a from t, 3)` is one argument, whose FROM goes on.
 inline constexpr std::string_view CommaHint = "a comma after a query is SQL's: beside other arguments a query stands in braces, `f(sql { .. }, x)`";
 
@@ -295,6 +332,7 @@ struct SqlText {
     Pos place(size_t at) const noexcept;
     int capture_at(size_t at) const noexcept;   // the capture that begins there, -1: none
 };
+inline constexpr std::string_view RelationName = "reeve_relation";   // stands for a captured relation
 SqlText sql_text_of(const SqlPiece& p);
 
 // The rules' text checked by Datalog's parser (rules.cpp).

@@ -2762,6 +2762,29 @@ Expected<void> attach_catalog_relations(StoreAccess& st, const AttachRelation& a
             return r;
         }));
     }
+    // Reeve's watched runs of the session (docs/reeve-design.md, 11.4).
+    LOGOS_TRY_VOID(add(PgCatalogOid, "reeve_runs",
+                       {{"run", CT::i4}, {"code", CT::text}, {"kept", CT::boolean}, {"ok", CT::boolean}, {"us", CT::i8}, {"steps", CT::i8}, {"report", CT::text}},
+                       [](StoreAccess&, const SessionCatalog::Contents&) { return tls_session ? tls_session->relation_rows(SessionRelation::runs) : CRows{}; }));
+    LOGOS_TRY_VOID(add(PgCatalogOid, "reeve_steps",
+                       {{"run", CT::i4}, {"step", CT::i4}, {"depth", CT::i4}, {"function", CT::text}, {"line", CT::i4}, {"kind", CT::text}, {"name", CT::text},
+                        {"value", CT::text}, {"rows", CT::i8}, {"us", CT::i8}},
+                       [](StoreAccess&, const SessionCatalog::Contents&) { return tls_session ? tls_session->relation_rows(SessionRelation::steps) : CRows{}; }));
+    // The program (11.6).
+    auto program = [](SessionRelation which) {
+        return [which](StoreAccess&, const SessionCatalog::Contents&) { return tls_session ? tls_session->relation_rows(which) : CRows{}; };
+    };
+    LOGOS_TRY_VOID(add(PgCatalogOid, "reeve_modules",
+                       {{"name", CT::text}, {"text", CT::text}, {"functions", CT::i4}, {"tests", CT::i4}, {"error", CT::text}}, program(SessionRelation::modules)));
+    LOGOS_TRY_VOID(add(PgCatalogOid, "reeve_functions",
+                       {{"module", CT::text}, {"name", CT::text}, {"kind", CT::text}, {"open", CT::boolean}, {"arguments", CT::text}, {"result", CT::text},
+                        {"line", CT::i4}, {"last_line", CT::i4}, {"text", CT::text}}, program(SessionRelation::functions)));
+    LOGOS_TRY_VOID(add(PgCatalogOid, "reeve_calls",
+                       {{"module", CT::text}, {"function", CT::text}, {"line", CT::i4}, {"callee_module", CT::text}, {"callee", CT::text}, {"kind", CT::text},
+                        {"problem", CT::text}}, program(SessionRelation::calls)));
+    LOGOS_TRY_VOID(add(PgCatalogOid, "reeve_uses",
+                       {{"module", CT::text}, {"function", CT::text}, {"line", CT::i4}, {"does", CT::text}, {"schema", CT::text}, {"relation", CT::text},
+                        {"column", CT::text}, {"problem", CT::text}}, program(SessionRelation::uses)));
     // What keeps the incremental views (docs/sql-datalog-views-design.md, 17), once something was written to a table that one reads.
     LOGOS_TRY_VOID(add(PgCatalogOid, "memoria_view_circuit",
                        {{"from_tables", CT::i8}, {"from_state", CT::i8}, {"unused", CT::text}, {"bytes", CT::i8}, {"stored", CT::i8}, {"journal", CT::i8}},

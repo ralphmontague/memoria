@@ -1741,7 +1741,7 @@ void Binder::need_literal_schema(const SExpr& lit)
 void Binder::need_function(const Function& f)
 {
     if (!temp_function && SessionCatalog::is_temp_id(f.oid)) temp_function = &f;
-    if (!st_.catalog().has_roles()) return;
+    if (!st_.catalog().has_roles() && !collect_relations) return;
     PermNeed n;
     n.rid = f.oid;
     n.kind = 'f';

@@ -1,0 +1,32 @@
+{"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}
+{"jsonrpc": "2.0", "method": "notifications/initialized"}
+{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "ask", "arguments": {"sql": "select 1 as a, 'x' as b, null as c, true as d, 2.5 as e, '{\"k\": [1]}'::jsonb as f"}}}
+{"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "run", "arguments": {"code": "sql { create table orders (id int primary key, who text, sum numeric); insert into orders values (1, 'ann', 10), (2, 'bob', 20); }", "commit": true}}}
+{"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "define", "arguments": {"text": "module shop;\npub fn total(who: text) -> numeric {\n    return value(sql select sum(sum) from orders where who = $wh);\n}\nfn f( { }\n"}}}
+{"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "define", "arguments": {"text": "module shop;\npub fn total(who: text) -> numeric {\n    return value(sql select sum(sum) from orders where who = $who);\n}\ntest \"ann\" { assert(total(\"ann\") == 11, \"ann has 11\"); }\n"}}}
+{"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "define", "arguments": {"module": "shop", "text": "test \"ann\" { assert(total(\"ann\") == 10, \"ann has 10\"); }\npub task twice(id: int) { sql update orders set sum = sum * 2 where id = $id; }"}}}
+{"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "define", "arguments": {"module": "shop", "text": "pub fn total(who: text) { return nothing; }"}}}
+{"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "define", "arguments": {"module": "shop", "text": "fn gone() { }", "try": true}}}
+{"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "ask", "arguments": {"sql": "select shop.module()"}}}
+{"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "run", "arguments": {"code": "shop.twice(1); shop.total(\"ann\")"}}}
+{"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {"name": "run", "arguments": {"code": "let n = 3;\nfor i in 0..n { let left = n - i - 1; n = 10 / left; }"}}}
+{"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {"name": "explain", "arguments": {"run": 3}}}
+{"jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": {"name": "explain", "arguments": {"run": 3, "step": 4}}}
+{"jsonrpc": "2.0", "id": 13, "method": "tools/call", "params": {"name": "run", "arguments": {"code": "sql delete from orders where id = 1", "commit": true}}}
+{"jsonrpc": "2.0", "id": 14, "method": "tools/call", "params": {"name": "ask", "arguments": {"sql": "select * from orders"}}}
+{"jsonrpc": "2.0", "id": 15, "method": "tools/call", "params": {"name": "ask", "arguments": {"sql": "delete from orders"}}}
+{"jsonrpc": "2.0", "id": 16, "method": "tools/call", "params": {"name": "ask", "arguments": {"sql": "select * from ordrs"}}}
+{"jsonrpc": "2.0", "id": 17, "method": "tools/call", "params": {"name": "ask", "arguments": {"datalog": ".table orders(id, who not null)\n.decl r(who: symbol)\n.output r\nr(w) :- orders(i, w), i > 1."}}}
+{"jsonrpc": "2.0", "id": 18, "method": "tools/call", "params": {"name": "ask", "arguments": {"sql": "select g from generate_series(1, 5) g", "limit": 2}}}
+{"jsonrpc": "2.0", "id": 19, "method": "tools/call", "params": {"name": "explain", "arguments": {"sql": "select 1"}}}
+{"jsonrpc": "2.0", "id": 20, "method": "tools/call", "params": {"name": "explain", "arguments": {}}}
+{"jsonrpc": "2.0", "id": 21, "method": "tools/call", "params": {"name": "run", "arguments": {"code": "while true { }", "timeout": 1}}}
+{"jsonrpc": "2.0", "id": 22, "method": "tools/call", "params": {"name": "ask", "arguments": {"sql": "select 1"}}}
+{"jsonrpc": "2.0", "id": 23, "method": "tools/call", "params": {"name": "ask", "arguments": {"sql": "select whoo from orders"}}}
+{"jsonrpc": "2.0", "id": 24, "method": "tools/call", "params": {"name": "ask", "arguments": {"datalog": ".table orders(id)\n.decl r(a: number)\n.output r\nr(a) :- order(a)."}}}
+{"jsonrpc": "2.0", "id": 25, "method": "tools/call", "params": {"name": "explain", "arguments": {"run": 77}}}
+{"jsonrpc": "2.0", "id": 26, "method": "tools/call", "params": {"name": "run", "arguments": {"code": "fail(\"late\")", "commit": true}}}
+{"jsonrpc": "2.0", "id": 27, "method": "tools/call", "params": {"name": "define", "arguments": {"module": "shop", "text": "fn late(id: int) {\n    sql update ordrs set sum = 0 where id = $id;\n    return rows(sql select whoo from orders);\n}"}}}
+{"jsonrpc": "2.0", "id": 28, "method": "tools/call", "params": {"name": "ask", "arguments": {"sql": "select function, line, does, relation, \"column\" from reeve_uses where module = 'shop' and problem is null"}}}
+{"jsonrpc": "2.0", "id": 29, "method": "tools/call", "params": {"name": "explain", "arguments": {"why": "rules near(o: relation) { up(a, b) :- o(a, _), o(b, _), b = a + 1. }\nnear(sql select id, who from orders).up", "row": {"a": 2}}}}
+{"jsonrpc": "2.0", "id": 30, "method": "tools/call", "params": {"name": "explain", "arguments": {"why": "rules near(o: relation) { up(a, b) :- o(a, _), o(b, _), b = a + 1. }\nnear(sql select id, who from orders).up", "row": {"a": 2, "c": 1}}}}

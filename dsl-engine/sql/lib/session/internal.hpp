@@ -290,6 +290,7 @@ struct Prepared {
 
     // Bound
     bool describing{};          // a DML statement bound to describe it, not run
+    std::vector<PermNeed>* uses{};   // described for what it uses (uses_in): its needs go here, unchecked
     // M4 B5g2: CREATE SCHEMA's CREATE TABLE: its foreign keys made after, by the ALTER
     // TABLEs that follow (run_create_table makes none).
     bool fkeys_later{};
@@ -830,6 +831,7 @@ Expected<void> engine_rollback_to(Engine& e, std::string_view name, bool interna
 Expected<void> engine_release(Engine& e, std::string_view name, bool internal);
 Expected<std::vector<std::vector<Value>>> call_user_function_rows(Engine& e, const Function& f, std::span<const Value> args, Ctx& ctx);
 
+SqlUses uses_in(Engine& e, std::string_view sql, std::span<const SqlType> types, std::string_view unknown);   // uses.cpp
 Expected<std::shared_ptr<NestedStmt>> nested_prepare_in(Engine& e, std::string_view sql);
 Expected<NestedResult> nested_run_in(Engine& e, NestedStmt& s, const ParamScope* scope, std::span<const SqlType> types,
                                      std::span<const Value> params, Ctx& ctx, size_t max_rows);
@@ -844,6 +846,9 @@ Expected<void> check_any(Engine& e, uint64_t rid, char kind, uint32_t privs, std
 
 void set_writer_timeouts(Engine& e);
 bool transaction_read_only(const Engine& e);
+// Reeve for models (docs/reeve-design.md, 11.1): its functions, and DO's block.
+Expected<std::optional<std::string>> reeve_function(Engine& e, Session& s, ReeveFn f, std::string_view a, std::string_view b, Ctx& ctx);
+Expected<void> do_reeve(Prepared& p, const std::string& code, Ctx& ctx);
 
 class EngineSession final: public Session {
 public:
@@ -864,7 +869,17 @@ public:
     {
         return call_user_function(e_, fn, args, ctx);
     }
+    Expected<std::optional<std::string>> reeve(ReeveFn f, std::string_view a, std::string_view b, Ctx& ctx) override
+    {
+        return reeve_function(e_, *this, f, a, b, ctx);
+    }
     SqlRows held_rows(int64_t number) const override { return reeve::held_rows(e_.pl_caches, number); }
+    std::vector<std::vector<SessionCell>> relation_rows(SessionRelation r) const override
+    {
+        if (r == SessionRelation::runs || r == SessionRelation::steps) return reeve::run_rows(e_.pl_caches, r);
+        return reeve::program_rows(e_.st->catalog(), e_.pl_caches, *this, r);
+    }
+    SqlUses uses_of(std::string_view sql, std::span<const SqlType> types, std::string_view unknown) const override { return uses_in(e_, sql, types, unknown); }
     bool inlinable(const Function& fn) const override { return sql_inlinable(e_, fn); }
     bool inlined_immutable(const Function& fn) const override { return sql_inlined_immutable(e_, fn); }
     std::string function_qualifier(const Function& fn) const override

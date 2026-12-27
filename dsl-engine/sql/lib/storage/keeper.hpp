@@ -78,6 +78,20 @@ public:
     virtual void finish(bool committed) noexcept = 0;
 };
 
+// Who is told of each row that a session's statements change, before the views' keeper is: a run of
+// Reeve that says what it changed (docs/reeve-design.md, 11.3). Not of a temporary table's, nor
+// of rows written anew by DDL.
+class ChangeListener {
+public:
+    virtual ~ChangeListener() = default;
+    virtual void changed(const Storage& st, const Table& t, const Row* old, int64_t rid, const Row* row, int64_t now) = 0;
+    // A place to go back to, as a savepoint's; and what came after it undone.
+    virtual size_t mark() const noexcept = 0;
+    virtual void back(size_t mark) noexcept = 0;
+    // The transaction ended, another may follow.
+    virtual void finish(bool committed) noexcept = 0;
+};
+
 // Who makes one (set by the session's module), and what a view that is to be kept may not have:
 // `query` is its query in the statement, for the places of errors.
 struct ViewKeeping {

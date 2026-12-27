@@ -1782,6 +1782,15 @@ Expected<SExpr> Binder::builtin_func(ExprRef e, Scope& s)
     if (name == "memoria_active_branch" && arity(0, 0)) {
         return call(Fn::active_branch, SqlType{TypeId::text}, std::move(args));
     }
+    // Reeve for models (docs/reeve-design.md, 11.1).
+    for (const auto& [n, f, count]: {std::tuple{"reeve_try", ReeveFn::try_, 1}, {"reeve_report", ReeveFn::report, 0}, {"reeve_with", ReeveFn::with, 2}, {"reeve_why", ReeveFn::why, 2}}) {
+        if (name != n || !arity(count, count)) continue;
+        for (size_t i = 0; i < args.size(); i++) { LOGOS_TRY_VOID(text_arg(i)); }
+        // What was tried is undone, and to do it the statement writes.
+        if (f == ReeveFn::try_ || f == ReeveFn::why) writes_sequences = true;
+        args.insert(args.begin(), constant(Value::of_int(TypeId::int4, int(f)), SqlType{TypeId::int4}));
+        return call(Fn::reeve, SqlType{f == ReeveFn::with || f == ReeveFn::why ? TypeId::text : TypeId::jsonb}, std::move(args));
+    }
     if (name == "pg_trigger_depth" && arity(0, 0)) {
         return call(Fn::trigger_depth, SqlType{TypeId::int4}, std::move(args));
     }

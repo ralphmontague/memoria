@@ -1485,6 +1485,27 @@ Expected<void> create_module(Prepared& p, Ctx& ctx)
     return {};
 }
 
+Expected<std::optional<std::string>> reeve_function(Engine& e, Session& s, ReeveFn f, std::string_view a, std::string_view b, Ctx& ctx)
+{
+    if (f == ReeveFn::report) return reeve::last_report(s);
+    if (f == ReeveFn::with) return reeve::module_with(e.st->catalog(), a, b);
+    if (transaction_read_only(e)) {
+        return sql_error_detail_hint("25006", std::format("cannot execute {}() in a read-only transaction", f == ReeveFn::why ? "reeve_why" : "reeve_try"), {}, "what the code does is undone, and to do it the transaction has to write");
+    }
+    return pl_call(e, [&] { return f == ReeveFn::why ? reeve::why_piece(a, b, *e.st, ctx) : reeve::try_piece(a, *e.st, ctx); });
+}
+
+// DO $$ .. $$ LANGUAGE reeve.
+Expected<void> do_reeve(Prepared& p, const std::string& code, Ctx& ctx)
+{
+    auto& e = *p.engine;
+    NonAtomic na(e, !e.st->in_transaction() && !e.implicit_block && (e.fn_depth == 0 || e.pl_nonatomic));
+    auto r = pl_call(e, [&] { return reeve::do_piece(code, *e.st, ctx); });
+    if (r || sql_position(r.error()) <= 0) return r;
+    const auto at = uint32_t(sql_position(r.error()) - 1);
+    return Unexpected(repositioned(std::move(r.error()), body_offset(*p.stmt, Function{}, 0, at)));
+}
+
 Expected<void> create_function(Prepared& p, Ctx& ctx)
 {
     auto& st = *p.engine->st;

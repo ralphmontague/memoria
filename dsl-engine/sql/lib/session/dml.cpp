@@ -343,6 +343,7 @@ Expected<void> bind(Prepared& p)
         p.cte_main = written_query(*main);   // B6e2: read as L2, kept with the plan
         if (!p.cte_main) return sql_error("XX000", "a query without its WITH is not held by L2");
         Binder b(st, p.plan_pool, p.param_types);
+        b.collect_relations = p.uses;
         b.outer_ctes(*p.ctes, p.ctes_visible);
         LOGOS_TRY(p.plan, compile(b.bind_query(*p.cte_main)));
         p.names = p.plan->names;
@@ -354,6 +355,7 @@ Expected<void> bind(Prepared& p)
     }
     else if (s.kind == SK::select) {
         Binder b(st, p.plan_pool, p.param_types);
+        b.collect_relations = p.uses;
         b.resolutions = p.resolutions;
         LOGOS_TRY(p.plan, compile(b.bind_query(*sq)));
         p.names = p.plan->names;
@@ -455,6 +457,7 @@ Expected<void> bind(Prepared& p)
     }
     // A DML statement binds when it runs; asked before (a protocol's
     // Describe), it is bound to describe it (describe_dml).
+    if (p.uses) p.uses->append_range(p.perms);
     p.described = !(s.kind == SK::insert || s.kind == SK::update || s.kind == SK::delete_ || s.kind == SK::merge || s.kind == SK::call);
     return {};
 }
@@ -542,6 +545,7 @@ Expected<void> prepare_ctes(Prepared& p, std::vector<CteRef> with, bool recursiv
             ctx.session = &session;
             ctx.notices = &np->notices;
             np->describing = true;
+            np->uses = p.uses;
             auto r = run_dml(*np, ctx);
             np->describing = false;
             np->plan_pool.clear();
@@ -2069,6 +2073,7 @@ Expected<void> run_insert(Prepared& p, Ctx& ctx)
 
     TextPool& pool = p.plan_pool;
     Binder b(st, pool, p.param_types);
+    b.collect_relations = p.uses;
     if (p.ctes) b.outer_ctes(*p.ctes, p.ctes_visible);
     b.note_target(s.name(), s.alias(), key);
     b.target_view = tv;
@@ -2264,8 +2269,8 @@ Expected<void> run_insert(Prepared& p, Ctx& ctx)
         b.read_before = outer;
         LOGOS_TRY_VOID(std::move(bound));
     }
-    if (p.describing) return described(p, b, ctx);
-    if (st.catalog().has_roles()) {
+    if (p.describing && !p.uses) return described(p, b, ctx);
+    if (st.catalog().has_roles() || p.uses) {
         // G7b2: INSERT of the columns given (ON CONFLICT DO UPDATE: UPDATE of
         // its SET's; RETURNING: SELECT of its columns), the source's.
         PermNeed n;
@@ -2300,6 +2305,10 @@ Expected<void> run_insert(Prepared& p, Ctx& ctx)
             LOGOS_TRY_VOID(view_perm_needs(st, *tv, std::move(n), std::move(reads), b.perms));
         }
         else b.perms.insert(b.perms.begin(), std::move(n));   // (the target's first, as PostgreSQL's)
+        if (p.uses) {
+            p.uses->append_range(b.perms);
+            return {};
+        }
         LOGOS_TRY_VOID(check_perms(*p.engine, b.perms));
     }
     LOGOS_TRY_VOID(settle_params(p));
@@ -2717,6 +2726,7 @@ Expected<void> run_update_delete(Prepared& p, Ctx& ctx)
     const auto key = st.catalog().resolve(ps.schema(), ps.name());
     auto t = st.catalog().table(key);
     Binder b(st, p.plan_pool, p.param_types);
+    b.collect_relations = p.uses;
     if (p.ctes) b.outer_ctes(*p.ctes, p.ctes_visible);
     b.note_target(ps.name(), ps.alias(), key);
     if (p.merge) b.read_before = &p.merge->target;
@@ -2864,8 +2874,8 @@ Expected<void> run_update_delete(Prepared& p, Ctx& ctx)
         for (int i: slots) where_used[size_t(i)] = 1;
     }
     LOGOS_TRY(const BExprP where, compile(std::move(cond)));
-    if (p.describing) return described(p, b, ctx);
-    if (st.catalog().has_roles()) {
+    if (p.describing && !p.uses) return described(p, b, ctx);
+    if (st.catalog().has_roles() || p.uses) {
         // G7b2: UPDATE of the columns set, DELETE; SELECT of the columns read.
         PermNeed n;
         n.rid = tv ? tv->shape->oid : t->oid;
@@ -2889,6 +2899,10 @@ Expected<void> run_update_delete(Prepared& p, Ctx& ctx)
             LOGOS_TRY_VOID(view_perm_needs(st, *tv, std::move(n), std::move(reads), b.perms));
         }
         else b.perms.insert(b.perms.begin(), std::move(n));   // (the target's first, as PostgreSQL's)
+        if (p.uses) {
+            p.uses->append_range(b.perms);
+            return {};
+        }
         LOGOS_TRY_VOID(check_perms(*p.engine, b.perms));
     }
     LOGOS_TRY_VOID(settle_params(p));
@@ -3311,7 +3325,7 @@ Expected<void> merge_perms(Prepared& p, DmlRef s, const Table& t)
 {
     using namespace merge_ast;
     auto& st = *p.engine->st;
-    if (!st.catalog().has_roles()) return {};
+    if (!st.catalog().has_roles() && !p.uses) return {};
     auto q = std::make_shared<ast::Query>();
     q->pos = s.pos();
     const auto read = [&](ExprH e) {
@@ -3348,12 +3362,17 @@ Expected<void> merge_perms(Prepared& p, DmlRef s, const Table& t)
     if (!lq) return sql_error("XX000", "a made query is not held by L2");
     auto types = p.param_types;
     Binder b(st, p.plan_pool, types);
+    b.collect_relations = p.uses;
     b.outer_ctes(*p.ctes, p.merge_with.size() - 1);
     LOGOS_TRY_VOID(b.bind_query(*lq));
     // A target of which nothing is read needs no SELECT, unless nothing is done to it either.
     std::erase_if(b.perms, [&](const PermNeed& n) {
         return writes && n.rid == t.oid && n.kind == 'r' && !n.as && n.read && std::ranges::none_of(*n.read, [](uint8_t x) { return x != 0; });
     });
+    if (p.uses) {
+        p.uses->append_range(b.perms);
+        return {};
+    }
     return check_perms(*p.engine, b.perms);
 }
 
@@ -3713,6 +3732,7 @@ Expected<void> run_merge(Prepared& p, Ctx& ctx)
         if (bound.empty() && !s.returning().empty()) bound.push_back(changes(0, SK::delete_));
         for (auto& a: bound) {
             a.np->describing = true;
+            a.np->uses = p.uses;
             auto r = run_dml(*a.np, ctx);
             a.np->describing = false;
             LOGOS_TRY_VOID(std::move(r));
@@ -3726,7 +3746,7 @@ Expected<void> run_merge(Prepared& p, Ctx& ctx)
                 p.rows = Rows(p.types);
             }
         }
-        if (p.describing) return {};
+        if (p.describing) return p.uses ? merge_perms(p, s, *t) : Expected<void>{};
     }
     LOGOS_TRY_VOID(merge_perms(p, s, *t));
     LOGOS_TRY_VOID(settle_params(p));

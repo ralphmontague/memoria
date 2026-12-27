@@ -19,6 +19,7 @@
 // statements, as PL/pgSQL's.
 
 #include "program.hpp"
+#include "trace.hpp"
 
 #include "../exec/exec.hpp"
 
@@ -27,6 +28,16 @@
 #include <unordered_map>
 
 namespace memoria::sql::reeve {
+
+// A run by `reeve_try` or DO, as the session keeps it (11.4).
+struct Ran {
+    int number{};
+    std::string code, report;
+    bool kept{}, ok{};
+    int64_t us{};
+    std::vector<Trace::Step> steps;
+    size_t made{};
+};
 
 // A session's: its modules compiled and its statements bound. A statement is out of `idle`
 // while a run uses it (a function that calls itself in a loop over a query makes another).
@@ -42,7 +53,10 @@ struct SessionState {
     std::unordered_map<std::string, std::string> rules;         // rules_program's texts, by what they were made of
     std::unordered_map<int64_t, SqlRows> held;                  // the arrays of documents in the statements that run
     int64_t last_held{};
-    static constexpr size_t MostKept = 2000;
+    static constexpr size_t MostKept = 2000, MostRuns = 10;
+    Trace* trace{};                   // the watched run's
+    std::deque<Ran> runs;             // the last ones
+    int last_run{};
     Stmt_ take(const std::string& key);
     void put(std::string key, Stmt_ s);
 };
@@ -61,9 +75,14 @@ private:
 
 SessionState& state_of(Session& s);
 SessionState& state_of(std::unordered_map<const void*, std::shared_ptr<void>>& caches);
+const SessionState* state_in(const std::unordered_map<const void*, std::shared_ptr<void>>& caches);   // null: none yet
 
 // A module of the database compiled; an error if there is none.
 Expected<std::shared_ptr<const Program>> module_named(Ctx& ctx, std::string_view name);
+Expected<std::shared_ptr<const Program>> module_in(const SessionCatalog& cat, SessionState& state, std::string_view name);
+
+// "is `orders` meant?" of an error that says that a table or a column of `query` is not there.
+std::string near_hint(const SessionCatalog& cat, const Error& e, std::string_view query);
 
 class Run {
 public:
@@ -72,7 +91,7 @@ public:
     // A function of a program, by its number in `codes`.
     Expected<Val> call(std::shared_ptr<const Program> p, int code, std::vector<Val> args);
     // A relation's rows, an array of documents.
-    Expected<Val> rows(const Val& relation);
+    Expected<Val> rows(const Val& relation, size_t most = 0);   // 0: all
     // A value of a type of the program's, as at a call.
     Expected<Val> typed(const Program& p, Val v, const Type& t, const std::string& what) { return as_type(p, std::move(v), t, How::call, what); }
 
@@ -90,6 +109,7 @@ private:
         size_t base{};                // its variables on the stack
         size_t below{};               // the stack's size when it is left
         std::vector<Val> cells;       // a closure's
+        int64_t began{};              // a watched one's
     };
     struct Handler {
         size_t frames;                // the frames when it was made
@@ -123,8 +143,11 @@ private:
     static constexpr size_t MostLines = 40;
     bool ran_{};                      // the task's transaction has something in it
     uint32_t ticks_{};
+    Trace* const trace_;
+    const int depth_;                 // of its first call in the watched run
 
-    Expected<void> loop(size_t down_to);
+    // Watched: each variable set is written down.
+    template <bool Watched> Expected<void> loop(size_t down_to);
     Expected<void> step(Frame& f, const Ins& i);
     Expected<bool> caught(Error& e, size_t down_to);
     Expected<void> leave(Handler h, bool rollback);
@@ -142,6 +165,13 @@ private:
     Expected<void> enter(const Program& p, int code, size_t args, std::vector<Val> cells = {}, size_t below = 0);
     Expected<Val> nested(const Program& p, int code, std::vector<Val> args, std::vector<Val> cells = {});
     const Program& hold(std::shared_ptr<const Program> p);
+
+    // ---- What a watched run writes down (vm_trace.cpp)
+    void step(const Frame& f, Pos at, const char* kind, std::string name, std::string value, int64_t rows = -1, int64_t us = -1);
+    void called();
+    void set(const Frame& f, const Ins& i);
+    void failed(const Error& e, bool taken);
+    void place(const Frame& f);       // of an error that goes out of it
 
     Expected<bool> truth(const Val& v);
     Expected<Val> binary(BinOp op, const Val& a, const Val& b);
@@ -191,6 +221,9 @@ private:
     Expected<void> before_write();
     Expected<void> transaction_end(bool rollback);
 };
+
+// A function's name with its module's; a piece of code's own.
+std::string name_of(const Program& p, const Code& c);
 
 // A program's error as SQL's: its kind (an SQLSTATE as it is, else P0001 with the kind in the
 // DETAIL, a JSON document), and back: @{kind, message, data, hint, where}.

@@ -101,7 +101,10 @@ private:
         c.name = std::move(name);
         c.params = int(f.params.size());
         c.slots = f.slots;
-        for (const auto& v: f.vars) c.boxed_param.push_back(v->boxed);
+        for (const auto& v: f.vars) {
+            c.boxed_param.push_back(v->boxed);
+            c.seen.push_back({v.get()});
+        }
         for (const auto& a: f.params) {
             const auto& t = a.type;
             c.quick.push_back(!t.given() || t.name == "any" ? VT::null : t.elem ? VT::bound : t.name == "text" ? VT::text : t.name == "bool" ? VT::boolean
@@ -158,7 +161,22 @@ private:
         if (v.fn != ctx_.back().fn && v.boxed) emit(Op::store_cell, at, cell_of(v));
         else emit(v.boxed ? Op::store_box : Op::store, at, v.slot);
     }
-    void define(const Var& v, Pos at) { emit(v.boxed ? Op::new_box : Op::store, at, v.slot); }
+    void define(const Var& v, Pos at)
+    {
+        emit(v.boxed ? Op::new_box : Op::store, at, v.slot);
+        code().seen.push_back({&v, here()});
+    }
+    void define(const Pattern& p)
+    {
+        if (p.var) code().seen.push_back({p.var.get(), here()});
+        for (const auto& f: p.fields) define(*f.second);
+    }
+    // The variables made since `first` end here.
+    size_t scope() { return code().seen.size(); }
+    void end_scope(size_t first)
+    {
+        for (auto& c = code(); first < c.seen.size(); first++) c.seen[first].to = std::min(c.seen[first].to, here());
+    }
 
     // ---- Expressions
 
@@ -306,6 +324,7 @@ private:
                 }
                 else emit(Op::iter, e.c->pos);
                 const int top = here();
+                const size_t vars = scope();
                 const size_t next = emit(Op::next, e.pos, 0, e.vars.size() == 2);
                 if (e.vars.size() == 2) define(*e.vars[1], e.pos);
                 define(*e.vars[0], e.pos);
@@ -316,6 +335,7 @@ private:
                 expr(*e.a);
                 emit(Op::append, e.pos);
                 emit(Op::jump, e.pos, top);
+                end_scope(vars);
                 to_here(next);
                 return;
             }
@@ -355,10 +375,12 @@ private:
 
     void block(const Stmts& b)
     {
+        const size_t vars = scope();
         for (const auto& s: b) {
             statement(*s);
             if (s->k == SK_::let || s->k == SK_::assign || s->k == SK_::expr) commit(s->pos);
         }
+        end_scope(vars);
     }
     void loop_body(const Stmts& b, int depth)
     {
@@ -417,6 +439,7 @@ private:
                 else emit(Op::iter, s.e->pos);
                 ctx_.back().depth++;
                 const int top = here();
+                const size_t vars = scope();
                 const size_t next = emit(Op::next, s.pos, 0, s.vars.size() == 2);
                 if (s.vars.size() == 2) define(*s.vars[1], s.pos);
                 define(*s.vars[0], s.pos);
@@ -425,6 +448,7 @@ private:
                 ctx_.back().loops.pop_back();
                 for (size_t j: l.continues) code().code[j].a = top;
                 emit(Op::jump, s.pos, top);
+                end_scope(vars);
                 for (size_t j: l.breaks) to_here(j);
                 if (!l.breaks.empty()) emit(Op::pop, s.pos);   // `break` leaves the iterator, `next` takes it away
                 ctx_.back().depth--;
@@ -436,6 +460,8 @@ private:
                 for (const auto& a: s.arms) {
                     p_.patterns.push_back(a.pat.get());
                     const size_t m = emit(Op::match, a.pat->pos, int(p_.patterns.size() - 1));
+                    const size_t vars = scope();
+                    define(*a.pat);
                     size_t guard = 0;
                     if (a.guard) {
                         expr(*a.guard);
@@ -444,6 +470,7 @@ private:
                     emit(Op::pop, a.pat->pos);
                     block(a.body);
                     outs.push_back(emit(Op::jump, a.pat->pos));
+                    end_scope(vars);
                     code().code[m].b = here();
                     if (a.guard) to_here(guard);
                 }
@@ -470,9 +497,11 @@ private:
                 emit(Op::end_try, s.pos);
                 const size_t out = emit(Op::jump, s.pos);
                 to_here(t);
+                const size_t vars = scope();
                 if (s.vars.empty()) emit(Op::pop, s.pos);   // the error
                 else define(*s.vars[0], s.pos);
                 block(s.else_);
+                end_scope(vars);
                 return to_here(out);
             }
             case SK_::transaction:

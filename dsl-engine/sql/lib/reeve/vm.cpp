@@ -25,7 +25,7 @@
 
 namespace memoria::sql::reeve {
 
-Run::Run(Ctx& ctx): ctx_(ctx), session_(*ctx.session), state_(state_of(*ctx.session)) {}
+Run::Run(Ctx& ctx): ctx_(ctx), session_(*ctx.session), state_(state_of(*ctx.session)), trace_(state_.trace), depth_(trace_ ? trace_->depth : 0) {}
 
 const Program& Run::hold(std::shared_ptr<const Program> p)
 {
@@ -53,7 +53,7 @@ Expected<Val> Run::nested(const Program& p, int code, std::vector<Val> args, std
     const size_t base = frames_.size(), low = stack_.size(), n = args.size();
     for (auto& a: args) push(std::move(a));
     auto r = enter(p, code, n, std::move(cells));
-    if (r) r = loop(base);
+    if (r) r = trace_ ? loop<true>(base) : loop<false>(base);
     if (!r) {
         stack_.resize(low);
         return Unexpected(std::move(r.error()));
@@ -67,7 +67,8 @@ Expected<void> Run::enter(const Program& p, int code, size_t args, std::vector<V
     if (frames_.size() >= MaxFrames) return fail("54001", std::format("more than {} calls inside one another", MaxFrames), "does a function call itself without an end?");
     LOGOS_TRY_VOID(poll());
     if (args != size_t(c.params)) {
-        return fail("42883", std::format("`{}` takes {} argument{}, {} given", c.name, c.params, c.params == 1 ? "" : "s", args));
+        return fail("42883", std::format("`{}` takes {} argument{}, {} given", c.name, c.params, c.params == 1 ? "" : "s", args),
+                    args && args < size_t(c.params) && stack_.back().is(VT::relation) ? std::string(CommaHint) : std::string());
     }
     const size_t base = stack_.size() - args;
     for (size_t i = 0; i < args; i++) {
@@ -87,6 +88,7 @@ Expected<void> Run::enter(const Program& p, int code, size_t args, std::vector<V
     }
     stack_.resize(base + size_t(std::max(c.slots, c.params)));
     frames_.push_back({&p, &c, 0, base, base - below, std::move(cells)});
+    if (trace_) [[unlikely]] called();
     return {};
 }
 
@@ -168,8 +170,10 @@ Expected<bool> Run::caught(Error& e, size_t down_to)
     const bool can = has_sqlstate(e) && sqlstate(e) != "57014";
     // One line a function; a recursion's are told once with their number.
     std::vector<std::pair<std::string, size_t>> lines;
+    if (trace_) failed(e, can && std::ranges::any_of(handlers_, [&](const Handler& h) { return h.frames > down_to && h.pc != 0; }));
     auto line = [&] {
         const Frame& f = frames_.back();
+        if (trace_) place(f);
         const Pos at = f.pc ? f.code->code[f.pc - 1].pos : 0;
         const int n = f.program->line(at);
         if (last_.code == f.code && last_.line == n && !lines.empty()) {
@@ -177,7 +181,7 @@ Expected<bool> Run::caught(Error& e, size_t down_to)
             return;
         }
         last_ = {f.code, n};
-        if (lines.size() < MostLines) lines.emplace_back(std::format("Reeve function {}.{} line {}", f.program->module->name, f.code->name, n), 1);
+        if (lines.size() < MostLines) lines.emplace_back(std::format("Reeve function {} line {}", name_of(*f.program, *f.code), n), 1);
     };
     auto told = [&] {
         std::string all;
@@ -196,6 +200,7 @@ Expected<bool> Run::caught(Error& e, size_t down_to)
         if (h.pc == 0 || !can) continue;
         line();
         told();
+        if (trace_) trace_->caught();
         stack_.resize(h.stack);
         frames_.back().pc = h.pc;
         LOGOS_TRY(auto v, error_value(e));
@@ -247,11 +252,15 @@ Expected<void> Run::transaction_end(bool rollback)
 
 // ---- The loop
 
+template <bool Watched>
 Expected<void> Run::loop(size_t down_to)
 {
     while (frames_.size() > down_to) {
         Frame& f = frames_.back();
         const Ins& i = f.code->code[f.pc++];
+        if constexpr (Watched) {
+            if (i.op == Op::store || i.op == Op::store_box || i.op == Op::new_box || i.op == Op::store_cell) set(f, i);
+        }
         switch (i.op) {
             case Op::load: push(stack_[f.base + size_t(i.a)]); continue;
             case Op::store:
@@ -489,6 +498,7 @@ Expected<void> Run::step(Frame& f, const Ins& i)
                 handlers_.pop_back();
                 LOGOS_TRY_VOID(leave(h, false));
             }
+            if (trace_) step(f, i.pos, "return", {}, brief(v), -1, microseconds() - f.began);
             stack_.resize(f.below);
             frames_.pop_back();
             push(std::move(v));
@@ -673,6 +683,7 @@ void Run::bind(const Var& v, Val x, Frame& f)
         c->v = std::move(x);
         x = Val::of(VT::bound, c);
     }
+    if (trace_ && !v.name.empty()) step(f, v.pos, "set", v.name, brief(v.boxed ? x.as<Cell>().v : x));
     stack_[f.base + size_t(v.slot)] = std::move(x);
 }
 
@@ -1189,6 +1200,7 @@ Expected<Val> Run::builtin(BI b, std::vector<Val> a)
             LOGOS_TRY_VOID(session_.sub_end(sub, true));
             if (r) return Val();
             if (!has_sqlstate(r.error()) || sqlstate(r.error()) == "57014") return Unexpected(std::move(r.error()));
+            if (trace_) trace_->caught();
             return error_value(r.error());
         }
         case BI::draft: {
@@ -1213,6 +1225,10 @@ Expected<Val> Run::builtin(BI b, std::vector<Val> a)
         }
         case BI::log: {
             LOGOS_TRY(auto m, show(a[0]));
+            if (trace_) {
+                trace_->log.push_back(m.substr(0, 2000));
+                step(frames_.back(), frames_.back().code->code[frames_.back().pc - 1].pos, "log", {}, json_text(m.substr(0, 400)));
+            }
             if (ctx_.notices) ctx_.notices->push_back(Notice{"NOTICE", "00000", std::move(m), {}, {}, {}, 0});
             return Val();
         }

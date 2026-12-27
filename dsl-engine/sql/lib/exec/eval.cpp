@@ -3246,6 +3246,13 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
             if (!p) return Value::null_of(TypeId::int8);
             return Value::of_int(TypeId::int8, int64_t(std::stoull(*p)));
         }
+        case Fn::reeve: {
+            if (!ctx.session) return sql_error("0A000", "no session here");
+            LOGOS_TRY(auto r, ctx.session->reeve(ReeveFn(a.i), e.args.size() > 1 ? b.s : std::string_view(), e.args.size() > 2 ? av[2].s : std::string_view(), ctx));
+            if (!r) return Value::null_of(e.type.id);
+            if (e.type.id == TypeId::jsonb) { LOGOS_TRY(*r, jsonb_in(*r)); }
+            return Value::of_text(e.type.id, ctx.pool.keep(std::move(*r)));
+        }
         case Fn::active_branch:
             if (!ctx.st) return sql_error("0A000", "no store here");
             return Value::of_text(TypeId::text, ctx.pool.keep(ctx.st->branch()));
