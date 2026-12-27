@@ -243,6 +243,30 @@ pub fn into_(n: text) { let t = table(n); sql create table if not exists $t (a i
     CHECK(error_of(db, "select r.many()").message == "`value` wants one row, and there are more");
 }
 
+TEST_CASE("reeve: a captured query's names in statements that write", "[reeve]")
+{
+    // The statement's WITH has the name of the table that the captured query reads. UPDATE .. FROM, DELETE .. USING and
+    // MERGE are bound by queries made of theirs, in documents of their own.
+    auto db = memory();
+    exec(db, "create table c (k int, v int); insert into c values (1, 10), (2, 20); create table t (k int primary key, a int)");
+    auto after = [&](const std::string& statement) {
+        exec(db, "delete from t; insert into t values (1, 0), (2, 0), (3, 0)");
+        exec(db, "create or replace module w as $$ module w;\npub fn f() { let x = sql select k, v from c; sql with c as (select 3 as k, 99 as v) " + statement + "; } $$");
+        rows(db, "select w.f()");
+        return rows(db, "select string_agg(k || ':' || coalesce(a::text, '-'), ' ' order by k) from t");
+    };
+    CHECK(after("insert into t select x.k + 10, x.v from $x x") == "1:0 2:0 3:0 11:10 12:20");
+    CHECK(after("insert into t values (1, 5) on conflict (k) do update set a = (select max(x.v) from $x x)") == "1:20 2:0 3:0");
+    CHECK(after("update t set a = x.v from $x x where x.k = t.k") == "1:10 2:20 3:0");
+    CHECK(after("update t set a = c.v from c, $x x where c.k = t.k and x.k = 1") == "1:0 2:0 3:99");
+    CHECK(after("update t set a = (select x.v from $x x where x.k = t.k)") == "1:10 2:20 3:-");
+    CHECK(after("delete from t using $x x where x.k = t.k") == "3:0");
+    CHECK(after("merge into t using $x x on x.k = t.k when matched then update set a = x.v") == "1:10 2:20 3:0");
+    CHECK(after("merge into t using c on c.k = t.k when matched then update set a = (select max(x.v) from $x x)") == "1:0 2:0 3:20");
+    CHECK(after("merge into t using (select 9 as k) z on z.k = t.k when not matched then insert values (z.k, (select max(x.v) from $x x))") == "1:0 2:0 3:0 9:20");
+    CHECK(after(", d as (update t set a = x.v from $x x where x.k = t.k returning t.k) select count(*) from d") == "1:10 2:20 3:0");
+}
+
 TEST_CASE("reeve: sets of rules", "[reeve]")
 {
     auto db = memory();

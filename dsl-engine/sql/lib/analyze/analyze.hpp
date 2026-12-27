@@ -545,6 +545,9 @@ public:
     // The tables whose reads by what is bound from now on are of the rows before the statement too (keys; null: none but
     // outer_ctes'): a statement that writes them row by row or in several parts.
     const std::set<std::string>* read_before{};
+    // What is bound is the statement's text, also where its document is another, made of the statement's
+    // (UPDATE .. FROM's join, MERGE's parts): its places are those of ClosedTexts.
+    bool own_text{};
 
     // H-R1: a DML statement's target (PostgreSQL's target RTE, in the range
     // table, not visible to its FROM's items): its errors name it.

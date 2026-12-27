@@ -740,8 +740,9 @@ Expected<RExpr> Binder::relation_body(RangeRef t, Scope& s)
         }
         CteDef* cte = nullptr;
         const ClosedTexts* closed = st_.catalog().closed_texts;
+        if (closed && t.doc() != closed->doc && !(own_text && view_depth_ == 0)) closed = nullptr;
         for (auto it = cte_env_.rbegin(); it != cte_env_.rend() && t.schema().empty(); ++it) {
-            if ((*it)->name == t.name() && !(closed && closed->hides(t.doc(), t.pos(), (*it)->pos))) {
+            if ((*it)->name == t.name() && !(closed && closed->hides(t.pos(), (*it)->pos))) {
                 cte = *it;
                 break;
             }

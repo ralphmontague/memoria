@@ -56,9 +56,8 @@ inline int16_t attnum_of(const Table& t, size_t i) noexcept
 struct ClosedTexts {
     const void* doc{};
     std::vector<std::pair<uint32_t, uint32_t>> at;   // [begin, end) each, bytes of the text
-    bool hides(const void* in, uint32_t name, uint32_t with) const noexcept
+    bool hides(uint32_t name, uint32_t with) const noexcept
     {
-        if (in != doc) return false;
         for (const auto& [b, e]: at) {
             if (name >= b && name < e && (with < b || with >= e)) return true;
         }

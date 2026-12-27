@@ -344,6 +344,7 @@ Expected<void> bind(Prepared& p)
         if (!p.cte_main) return sql_error("XX000", "a query without its WITH is not held by L2");
         Binder b(st, p.plan_pool, p.param_types);
         b.collect_relations = p.uses;
+        b.own_text = true;
         b.outer_ctes(*p.ctes, p.ctes_visible);
         LOGOS_TRY(p.plan, compile(b.bind_query(*p.cte_main)));
         p.names = p.plan->names;
@@ -2074,6 +2075,7 @@ Expected<void> run_insert(Prepared& p, Ctx& ctx)
     TextPool& pool = p.plan_pool;
     Binder b(st, pool, p.param_types);
     b.collect_relations = p.uses;
+    b.own_text = true;
     if (p.ctes) b.outer_ctes(*p.ctes, p.ctes_visible);
     b.note_target(s.name(), s.alias(), key);
     b.target_view = tv;
@@ -2727,6 +2729,7 @@ Expected<void> run_update_delete(Prepared& p, Ctx& ctx)
     auto t = st.catalog().table(key);
     Binder b(st, p.plan_pool, p.param_types);
     b.collect_relations = p.uses;
+    b.own_text = true;
     if (p.ctes) b.outer_ctes(*p.ctes, p.ctes_visible);
     b.note_target(ps.name(), ps.alias(), key);
     if (p.merge) b.read_before = &p.merge->target;
@@ -3363,6 +3366,7 @@ Expected<void> merge_perms(Prepared& p, DmlRef s, const Table& t)
     auto types = p.param_types;
     Binder b(st, p.plan_pool, types);
     b.collect_relations = p.uses;
+    b.own_text = true;
     b.outer_ctes(*p.ctes, p.merge_with.size() - 1);
     LOGOS_TRY_VOID(b.bind_query(*lq));
     // A target of which nothing is read needs no SELECT, unless nothing is done to it either.
@@ -3561,6 +3565,7 @@ Expected<void> run_merge(Prepared& p, Ctx& ctx)
     PlanP jplan;
     {
         Binder b(st, p.plan_pool, p.param_types);
+        b.own_text = true;
         b.outer_ctes(defs, jn);
         p.merge_join_query = written_query(*q);   // B6e2: read as L2, kept with the plan
         if (!p.merge_join_query) return sql_error("XX000", "a made query is not held by L2");
