@@ -85,12 +85,13 @@ int json_record_fn(std::string_view name) noexcept
     for (int i = 0; i < 8; i++) {
         if (json_record_names[i] == name) return i;
     }
+    if (name == "reeve_rows") return 16;
     return -1;
 }
 
 std::string_view json_record_fn_name(int code) noexcept
 {
-    return code >= 0 && code < 8 ? json_record_names[code] : std::string_view();
+    return code == 16 ? "reeve_rows" : code >= 0 && code < 8 ? json_record_names[code] : std::string_view();
 }
 
 std::string_view json_srf_name(JsonSrf fn, TypeId t) noexcept

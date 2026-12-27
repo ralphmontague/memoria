@@ -138,7 +138,7 @@ constexpr Handlers make_handlers()
     set({SK::alter_view_opts}, {.run = no_ctx<alter_view_options>});
     set({SK::lock_table}, {.run = no_ctx<lock_table>});
     set({SK::refresh_matview}, {.run = refresh_matview});
-    set({SK::create_function}, {.run = no_ctx<create_function>});
+    set({SK::create_function}, {.run = create_function});
     set({SK::drop_function}, {.run = drop_function});
     set({SK::alter_function}, {.run = no_ctx<alter_function>});
     set({SK::create_trigger}, {.run = no_ctx<create_trigger>});

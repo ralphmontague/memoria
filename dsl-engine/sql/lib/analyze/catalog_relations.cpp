@@ -302,7 +302,7 @@ std::vector<Cell> pg_proc_row(StoreAccess& st, const Function& f, Cell schema)
         mb.push(Value::of_text(TypeId::text, m));
         nb.push(Value::of_text(TypeId::text, a.name));
     }
-    const int64_t lang = f.language == "sql" ? 14 : f.language == "c" ? 13 : f.language == "internal" ? 12 : 13617;
+    const int64_t lang = f.language == "sql" ? 14 : f.language == "c" ? 13 : f.language == "internal" ? 12 : f.language == "reeve" ? 13618 : 13617;
     return {int64_t(st.catalog().pg_oid(f.oid)), f.name, std::move(schema), owner_oid(st, f.oid), lang, f.cost, f.rows, variadic,
             std::string(1, f.kind), f.definer, f.leakproof, f.strict, f.setof, std::string(1, f.volatility), std::string(1, f.parallel),
             int64_t(in.size()), int64_t(ndef),
@@ -2309,6 +2309,8 @@ Expected<void> attach_catalog_relations(StoreAccess& st, const AttachRelation& a
                          Cell{int64_t(0)}, Cell{int64_t(0)}, Cell{int64_t(2248)}, Cell{}});
         r.push_back(CRow{Cell{int64_t(13617)}, Cell{std::string("plpgsql")}, Cell{RoleOid}, Cell{true}, Cell{true},
                          Cell{int64_t(13614)}, Cell{int64_t(13615)}, Cell{int64_t(13616)}, Cell{}});
+        r.push_back(CRow{Cell{int64_t(13618)}, Cell{std::string("reeve")}, Cell{RoleOid}, Cell{true}, Cell{true},
+                         Cell{int64_t(0)}, Cell{int64_t(0)}, Cell{int64_t(0)}, Cell{}});
         return r;
     }));
     LOGOS_TRY_VOID(add(PgCatalogOid, "pg_init_privs",

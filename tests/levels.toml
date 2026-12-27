@@ -83,6 +83,11 @@ tests = ["label:sql", "label:sql-jit", "unit:sql_array", "unit:sql_collation", "
          "unit:sql_ordered_set", "unit:sql_dense_*", "unit:tables"]
 under = ["sql", "datalog"]
 
+# Reeve, the language of stored functions (docs/reeve-design.md).
+[area.reeve]
+src = ["dsl-engine/sql/lib/reeve/", "docs/reeve-brief.md", "scripts/reeve-costs.py", "examples/reeve/"]
+tests = ["unit:sql_reeve"]
+
 # The dataflow under Datalog's circuit and, later, SQL's views.
 [area.flow]
 src = ["dsl-engine/flow/", "tests/flow/"]

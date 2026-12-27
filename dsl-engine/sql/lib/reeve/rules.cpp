@@ -1,0 +1,480 @@
+// Copyright 2026 Ralph Montague
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+#include "rules.hpp"
+
+#include <memoria/sql/datalog.hpp>
+#include <memoria/sql/errors.hpp>
+
+#include <algorithm>
+#include <cctype>
+#include <format>
+#include <map>
+#include <set>
+
+namespace memoria::sql::reeve {
+
+namespace {
+
+bool word_char(char c) noexcept { return std::isalnum(uint8_t(c)) || c == '_'; }
+
+// Words of Datalog that the rules may use as names (4.6).
+constexpr std::string_view Free[] = {"contains", "match"};
+std::string free_name(std::string_view n) { return std::ranges::find(Free, n) == std::end(Free) ? std::string(n) : std::string(n) + "_"; }
+
+struct Type_ {
+    ee::Kind kind{};
+    std::string domain;
+    bool known{};
+};
+
+struct Infer {
+    const RulesRead& r;
+    std::map<std::string, std::vector<Type_>, std::less<>> rels;
+    bool changed{};
+
+    using Env = std::map<std::string, Type_, std::less<>>;
+
+    void put(Env& env, const std::string& v, const Type_& t)
+    {
+        if (!t.known) return;
+        auto& e = env[v];
+        if (!e.known) e = t, changed = true;
+    }
+    Type_ type(const ee::Expr& e, Env& env)
+    {
+        using K = ee::Kind;
+        auto is = [](K k) { return Type_{k, {}, true}; };
+        switch (e.op) {
+            case ee::ExprOp::var: {
+                auto it = env.find(e.name);
+                return it == env.end() ? Type_{} : it->second;
+            }
+            case ee::ExprOp::constant:
+                return is(e.literal_string ? K::symbol : e.literal_float ? K::float_ : e.literal_unsigned ? K::unsigned_ : K::number);
+            case ee::ExprOp::aggregate: {
+                if (e.name == "count") return is(K::number);
+                if (e.name == "mean") return is(K::float_);
+                Env in = env;
+                for (int i = 0; i < 4; i++) body(e.body, in);
+                return e.args.empty() || !e.args[0] ? Type_{} : type(*e.args[0], in);
+            }
+            case ee::ExprOp::functor: {
+                static const std::map<std::string, K, std::less<>> fixed{
+                    {"cat", K::symbol}, {"substr", K::symbol}, {"to_string", K::symbol}, {"strlen", K::number}, {"ord", K::number}, {"to_number", K::number},
+                    {"to_float", K::float_}, {"to_unsigned", K::unsigned_}, {"autoinc", K::number}};
+                if (auto it = fixed.find(e.name); it != fixed.end()) return is(it->second);
+                for (const auto& a: e.args) {
+                    if (Type_ t = type(*a, env); t.known) return t;
+                }
+                return {};
+            }
+            default: return {};
+        }
+    }
+    void body(const std::vector<ee::Literal>& ls, Env& env)
+    {
+        for (const auto& l: ls) {
+            if (l.kind == ee::LitKind::atom) {
+                auto it = rels.find(l.atom.rel);
+                if (it == rels.end()) continue;
+                for (size_t i = 0; i < l.atom.args.size() && i < it->second.size(); i++) {
+                    if (l.atom.args[i]->op == ee::ExprOp::var) put(env, l.atom.args[i]->name, it->second[i]);
+                }
+            }
+            else if (l.kind == ee::LitKind::constraint && l.cond && l.cond->op == ee::ExprOp::functor && l.cond->name == "=" && l.cond->args.size() == 2) {
+                const auto &a = *l.cond->args[0], &b = *l.cond->args[1];
+                if (a.op == ee::ExprOp::var) put(env, a.name, type(b, env));
+                if (b.op == ee::ExprOp::var) put(env, b.name, type(a, env));
+            }
+        }
+    }
+    void run()
+    {
+        do {
+            changed = false;
+            for (const auto& rule: r.program.rules) {
+                auto it = rels.find(rule.head.rel);
+                if (it == rels.end()) continue;
+                Env env;
+                const bool was = changed;
+                for (int i = 0; i < 4; i++) body(rule.body, env);
+                changed = was;
+                for (size_t i = 0; i < rule.head.args.size() && i < it->second.size(); i++) {
+                    if (it->second[i].known) continue;
+                    Type_ t = type(*rule.head.args[i], env);
+                    if (t.known) it->second[i] = std::move(t), changed = true;
+                }
+            }
+        } while (changed);
+    }
+};
+
+std::string type_word(const Type_& t)
+{
+    if (!t.domain.empty()) return t.domain;
+    switch (t.kind) {
+        case ee::Kind::float_: return "float";
+        case ee::Kind::symbol: return "symbol";
+        case ee::Kind::unsigned_: return "unsigned";
+        default: return "number";
+    }
+}
+
+std::string quoted_column(std::string_view n)
+{
+    std::string r = "\"";
+    for (char c: n) {
+        if (c == '"' || c == '\\') r += '\\';
+        r += c;
+    }
+    return r + "\"";
+}
+
+}
+
+Pos RulesText::place(size_t at) const noexcept
+{
+    const SqlText::Run* r = &runs[0];
+    for (const auto& x: runs) {
+        if (x.at <= at) r = &x;
+    }
+    return r->capture ? r->from : Pos(r->from + (at - r->at));
+}
+
+int RulesRead::find(std::string_view name) const noexcept
+{
+    for (size_t i = 0; i < derived.size(); i++) {
+        if (derived[i].name == name) return int(i);
+    }
+    return -1;
+}
+
+RulesText rules_text(const Rules& r)
+{
+    // The words that are names here: a parameter's, or a rule's head's.
+    std::set<std::string_view> renamed;
+    for (auto w: Free) {
+        if (std::ranges::any_of(r.params, [&](const Param& p) { return p.name == w; })) renamed.insert(w);
+        bool begins = true;
+        for (const auto& part: r.text.parts) {
+            for (size_t i = 0; i < part.size();) {
+                if (std::isspace(uint8_t(part[i]))) { i++; continue; }
+                if (word_char(part[i])) {
+                    size_t e = i;
+                    while (e < part.size() && word_char(part[e])) e++;
+                    if (begins && std::string_view(part).substr(i, e - i) == w) renamed.insert(w);
+                    begins = false;
+                    i = e;
+                    continue;
+                }
+                begins = part[i] == '.';
+                i++;
+            }
+        }
+    }
+    // Clause by clause: one with captures gets them from reeve_args.
+    struct Piece {
+        std::string text;
+        Pos from;
+        bool capture;
+        int no;
+    };
+    RulesText out;
+    std::vector<Piece> clause;
+    auto flush = [&](bool ended) {
+        std::vector<int> used;
+        for (const auto& p: clause) if (p.capture) used.push_back(p.no);
+        std::string args;
+        if (!used.empty() && ended) {
+            args = "reeve_args(";
+            for (size_t i = 0; i < r.text.captures.size(); i++) {
+                args += (i ? ", " : "") + (std::ranges::find(used, int(i)) != used.end() ? std::format("reeve_c{}", i) : std::string("_"));
+            }
+            args += ")";
+        }
+        auto add = [&](std::string_view t, Pos from, bool capture) {
+            out.runs.push_back({uint32_t(out.text.size()), from, capture});
+            out.text += t;
+        };
+        bool in_body = false;
+        for (size_t k = 0; k < clause.size(); k++) {
+            const auto& p = clause[k];
+            if (p.capture) {
+                add(p.text, p.from, true);
+                continue;
+            }
+            std::string_view t = p.text;
+            size_t from = 0;
+            const size_t end = k + 1 == clause.size() && ended && !args.empty() ? t.rfind('.') : t.size();
+            if (!args.empty() && !in_body) {
+                size_t i = 0;
+                bool str = false;
+                for (; i + 1 < end; i++) {
+                    if (t[i] == '\\' && str) { i++; continue; }
+                    if (t[i] == '"') str = !str;
+                    if (!str && t[i] == ':' && t[i + 1] == '-') break;
+                }
+                if (i + 1 < end) {
+                    add(t.substr(0, i + 2), p.from, false);
+                    add(" " + args + ", (", Pos(p.from + i + 2), true);
+                    from = i + 2;
+                    in_body = true;
+                }
+            }
+            add(t.substr(from, end - from), Pos(p.from + from), false);
+            if (end < t.size()) {
+                add(in_body ? ")" : " :- " + args, Pos(p.from + end), true);
+                add(t.substr(end), Pos(p.from + end), false);
+            }
+        }
+        clause.clear();
+    };
+    int depth = 0;
+    for (size_t k = 0; k < r.text.parts.size(); k++) {
+        const std::string& part = r.text.parts[k];
+        std::string cur;
+        Pos from = r.text.starts[k];
+        auto cut = [&](size_t next) {
+            if (!cur.empty()) clause.push_back({std::move(cur), from, false, -1});
+            cur.clear();
+            from = Pos(r.text.starts[k] + next);
+        };
+        for (size_t i = 0; i < part.size();) {
+            const char c = part[i];
+            if (c == '"') {
+                size_t e = i + 1;
+                while (e < part.size() && part[e] != '"') e += part[e] == '\\' ? 2 : 1;
+                e = std::min(part.size(), e + 1);
+                cur += part.substr(i, e - i);
+                i = e;
+                continue;
+            }
+            if (word_char(c)) {
+                size_t e = i;
+                while (e < part.size() && word_char(part[e])) e++;
+                const auto w = std::string_view(part).substr(i, e - i);
+                cur += w;
+                i = e;
+                if (renamed.contains(w)) {
+                    cut(i);
+                    clause.back().text += "_";
+                }
+                continue;
+            }
+            if (c == '(' || c == '{' || c == '[') depth++;
+            if (c == ')' || c == '}' || c == ']') depth--;
+            cur += c;
+            i++;
+            if (c == '.' && depth == 0) {
+                const char n = i < part.size() ? part[i] : ' ', p = i >= 2 ? part[i - 2] : ' ';
+                const bool directive = (std::isspace(uint8_t(p)) || i < 2) && std::isalpha(uint8_t(n));
+                if (!directive && (!word_char(n) || p == ')' || p == '}')) {
+                    cut(i);
+                    flush(true);
+                }
+            }
+        }
+        cut(part.size());
+        if (k < r.text.captures.size()) clause.push_back({std::format("reeve_c{}", k), r.text.captures[k].at, true, int(k)});
+    }
+    flush(false);
+    if (out.runs.empty()) out.runs.push_back({0, r.text.begin, false});
+    return out;
+}
+
+std::expected<RulesRead, RulesError> read_rules(const Rules& r)
+{
+    RulesRead out;
+    out.text = rules_text(r);
+    auto p = parse_datalog(out.text.text, "rules");
+    auto place = [&](ee::Loc l) { return l.line ? out.text.place(datalog_offset(out.text.text, l)) : r.pos; };
+    if (!p) {
+        const DatalogError e = datalog_error(p.error());
+        std::string hint;
+        if (e.what.contains("':'") || e.what.contains("'='")) hint = "Datalog compares by `=`, and a rule is `head(..) :- body(..), body(..).`";
+        return std::unexpected(RulesError{place(e.loc), "rules: " + e.what, hint});
+    }
+    out.program = std::move(*p);
+    // A plain name with no parentheses in a body is a variable there, not an error of the parser's.
+    for (const auto& d: out.program.rels) {
+        if (d.input || d.output || d.printsize) return std::unexpected(RulesError{place(d.io.line ? d.io : d.loc), std::format("`{}`: rules in a module read no files", d.name), "give the relation as a parameter: `rules name(r: relation) { .. }`"});
+        RulesRead::Derived x{d.name, d.name, {}, place(d.loc), true};
+        for (const auto& a: d.attrs) x.columns.push_back(a.name);
+        out.derived.push_back(std::move(x));
+    }
+    for (const auto& rule: out.program.rules) {
+        const auto& h = rule.head;
+        const bool known = std::ranges::any_of(out.derived, [&](const auto& d) { return d.rel == h.rel; });
+        if (known) continue;
+        std::string name = h.rel;
+        for (auto w: Free) if (name == std::string(w) + "_") name = w;
+        RulesRead::Derived x{name, h.rel, {}, place(h.loc), false};
+        for (size_t i = 0; i < h.args.size(); i++) {
+            std::string c = h.args[i]->op == ee::ExprOp::var && !h.args[i]->name.starts_with("reeve_c") ? h.args[i]->name : std::format("c{}", i + 1);
+            if (std::ranges::find(x.columns, c) != x.columns.end()) c = std::format("c{}", i + 1);
+            x.columns.push_back(std::move(c));
+        }
+        out.derived.push_back(std::move(x));
+    }
+    return out;
+}
+
+void check_rules(const Rules& r, const Actor* a, std::vector<Diag>& errors)
+{
+    auto read = read_rules(r);
+    if (!read) {
+        errors.push_back({read.error().at, read.error().what, read.error().hint});
+        return;
+    }
+    auto place = [&](ee::Loc l) { return read->text.place(datalog_offset(read->text.text, l)); };
+    std::map<std::string, size_t, std::less<>> known;
+    std::vector<std::string> names;
+    auto add = [&](const std::string& n, size_t arity) {
+        known.emplace(free_name(n), arity);
+        names.push_back(n);
+    };
+    for (const auto& p: r.params) {
+        if (p.type.name == "relation" || !p.type.given()) add(p.name, SIZE_MAX);
+    }
+    std::set<std::string, std::less<>> actions;
+    if (a) {
+        for (const auto& x: a->rels) add(x.name, x.cols.size());
+        add("now", 1);
+    }
+    for (const auto& d: read->derived) {
+        if (std::ranges::find(r.params, d.name, &Param::name) != r.params.end() && !d.declared) {
+            errors.push_back({d.at, std::format("`{}` is given to the rules and cannot be derived by them", d.name), "derive a relation of another name"});
+        }
+        add(d.rel, d.columns.size());
+    }
+    auto atom = [&](const ee::Atom& x, bool head) {
+        std::string_view n = x.rel;
+        const bool outcome = a && (n.ends_with(".failed") || n.ends_with(".unknown"));
+        if (outcome || n == "reeve_args") return;
+        auto it = known.find(n);
+        if (it == known.end()) {
+            const auto near = nearest(n, names);
+            errors.push_back({place(x.loc), std::format("rules: there is no relation `{}`", n), near.empty() ? "a relation is a parameter of the rules, or stands at a rule's beginning" : std::format("is `{}` meant?", near)});
+        }
+        else if (it->second != SIZE_MAX && it->second != x.args.size()) {
+            errors.push_back({place(x.loc), std::format("rules: `{}` has {} columns, {} given", n, it->second, x.args.size()), {}});
+        }
+        if (!a && x.change) {
+            errors.push_back({place(x.loc), std::format("rules: `{}{}` belongs to an actor", x.change, n), head ? "a relation of these rules is derived without `+`" : ""});
+        }
+    };
+    std::function<void(const std::vector<ee::Literal>&)> body;
+    std::function<void(const ee::ExprPtr&)> expr = [&](const ee::ExprPtr& e) {
+        if (!e) return;
+        for (const auto& x: e->args) expr(x);
+        body(e->body);
+    };
+    body = [&](const std::vector<ee::Literal>& ls) {
+        for (const auto& l: ls) {
+            if (l.kind == ee::LitKind::constraint) expr(l.cond);
+            else atom(l.atom, false);
+        }
+    };
+    if (!a && !read->program.phases.empty()) errors.push_back({r.pos, "rules: `.phase` belongs to an actor", {}});
+    for (const auto& rule: read->program.rules) {
+        if (a) {
+            // The head: a wish for a state or a timer, an action, or a relation of the rules' own.
+            const auto& h = rule.head;
+            const auto rel = std::ranges::find(a->rels, h.rel, &Rel::name);
+            if (rel != a->rels.end() && !h.change) {
+                errors.push_back({place(h.loc), rel->kind == Rel::event ? std::format("rules: `{}` is an event and is not derived", h.rel) : std::format("rules: `{}` is a {}: write `+{}(..)`", h.rel, rel->kind == Rel::state ? "state" : "timer", h.rel), {}});
+            }
+        }
+        atom(rule.head, true);
+        body(rule.body);
+    }
+}
+
+std::expected<std::string, RulesError> rules_program(const RulesRead& r, std::span<const RulesTable> tables, std::span<const SqlType> args, size_t want)
+{
+    Infer in{r, {}, false};
+    std::string text;
+    auto add_table = [&](const std::string& from, const std::string& name, const std::vector<std::string>& cols, std::span<const SqlType> types) -> std::optional<RulesError> {
+        std::vector<Type_> ts;
+        text += ".table reeve_in_" + from + " as " + name + "(";   // a name of its own: a CTE hides a table
+        for (size_t i = 0; i < cols.size(); i++) {
+            const auto k = datalog_kind(types[i].id);
+            if (!k) return RulesError{0, std::format("the column `{}` of `{}` is of a type that rules do not know", cols[i], name), "cast it in the query that is given to them"};
+            ts.push_back({*k, std::string(datalog_domain(types[i].id)), true});
+            text += (i ? ", " : "") + quoted_column(cols[i]) + std::format(" as c{} not null", i + 1);
+        }
+        text += ")\n";
+        in.rels[name] = std::move(ts);
+        return std::nullopt;
+    };
+    for (size_t i = 0; i < tables.size(); i++) {
+        const auto& t = tables[i];
+        if (auto e = add_table(std::to_string(i + 1), free_name(t.name), t.columns, t.types)) return std::unexpected(std::move(*e));
+    }
+    if (!args.empty()) {
+        std::vector<std::string> cols;
+        for (size_t i = 0; i < args.size(); i++) cols.push_back(std::format("c{}", i));
+        if (auto e = add_table("args", "reeve_args", cols, args)) return std::unexpected(std::move(*e));
+    }
+    auto place = [&](ee::Loc l) { return r.text.place(datalog_offset(r.text.text, l)); };
+    // Arguments by position: a table's columns are counted.
+    std::optional<RulesError> bad;
+    auto check = [&](const ee::Atom& a) {
+        for (const auto& t: tables) {
+            if (!bad && free_name(t.name) == a.rel && t.columns.size() != a.args.size()) {
+                std::string cols;
+                for (const auto& c: t.columns) cols += (cols.empty() ? "" : ", ") + c;
+                bad = RulesError{place(a.loc), std::format("`{}` has {} columns ({}), {} given", t.name, t.columns.size(), cols, a.args.size()), "give the rules a query with the columns they need"};
+            }
+        }
+    };
+    std::function<void(const std::vector<ee::Literal>&)> body;
+    std::function<void(const ee::ExprPtr&)> expr = [&](const ee::ExprPtr& e) {
+        if (!e) return;
+        for (const auto& x: e->args) expr(x);
+        body(e->body);
+    };
+    body = [&](const std::vector<ee::Literal>& ls) {
+        for (const auto& l: ls) {
+            if (l.kind == ee::LitKind::constraint) expr(l.cond);
+            else check(l.atom);
+        }
+    };
+    for (const auto& rule: r.program.rules) body(rule.body);
+    if (bad) return std::unexpected(std::move(*bad));
+    for (const auto& d: r.derived) {
+        if (!d.declared) in.rels.emplace(d.rel, std::vector<Type_>(d.columns.size()));
+    }
+    for (const auto& d: r.program.rels) {
+        std::vector<Type_> ts;
+        for (const auto& a: d.attrs) ts.push_back({a.kind, a.domain, true});
+        in.rels[d.name] = std::move(ts);
+    }
+    in.run();
+    for (const auto& d: r.derived) {
+        if (d.declared) continue;
+        const auto& ts = in.rels[d.rel];
+        text += ".decl " + d.rel + "(";
+        for (size_t i = 0; i < ts.size(); i++) {
+            if (!ts[i].known) return std::unexpected(RulesError{d.at, std::format("the type of column {} of `{}` does not follow from the rules", i + 1, d.name), std::format("declare it: `.decl {}(..: number, ..: symbol)`", d.name)});
+            text += std::format("{}c{}: {}", i ? ", " : "", i + 1, type_word(ts[i]));
+        }
+        text += ")\n";
+    }
+    text += ".output " + r.derived[want].rel + "\n";
+    return text + r.text.text;
+}
+
+}

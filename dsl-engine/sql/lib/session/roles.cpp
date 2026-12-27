@@ -1866,8 +1866,8 @@ Expected<std::optional<bool>> session_has_privilege(Engine& e, const Session::Pr
         }
         case 'l': {
             LOGOS_TRY(auto ask, privs_asked(q.privs, usage));
-            const std::string n = q.oid ? (*q.oid == 13 ? "internal" : *q.oid == 14 ? "sql" : *q.oid == 12 ? "c" : "plpgsql") : q.name;
-            if (n == "sql" || n == "plpgsql") return R{w.super || bool(ask.first & usage)};
+            const std::string n = q.oid ? (*q.oid == 13 ? "internal" : *q.oid == 14 ? "sql" : *q.oid == 12 ? "c" : *q.oid == 13618 ? "reeve" : "plpgsql") : q.name;
+            if (n == "sql" || n == "plpgsql" || n == "reeve") return R{w.super || bool(ask.first & usage)};
             if (n == "c" || n == "internal") return R{w.super};
             return sql_error("42704", std::format("language \"{}\" does not exist", n));
         }

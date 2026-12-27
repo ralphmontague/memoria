@@ -380,6 +380,7 @@
                                 //       TARGET (rename's, schema's, owner's), ITEMS (options' TS_DEFs; the
                                 //       dictionaries), COLS (the token types), VALUE (REPLACE's old), RHS (its new),
                                 //       IF_EXISTS
+    MODULE_STMT         = 252   // Reeve: OP (create, drop), KIND (OR REPLACE), NAME (its parts), VALUE (its text), IF_EXISTS, TARGET (drop's behavior)
     EXTENSION_STMT      = 241   // E1: OP (create, drop, update, schema), NAME, IF_EXISTS, ITEMS (create: options; drop: names), KIND (drop's behavior), VALUE (a version), TARGET (a schema)
     LOCK_TABLE          = 240   // CC4: LOCK [TABLE]: COLS (LIST of LISTs: VALUE a qname), OP (lock_level: VALUE a WORD of VALUE, OP, NAME)
     TYPE_ATTR_CMD       = 238   // H-R3: OP (add, drop, type, rename), NAME (the attribute's; add's: VALUE a COMP_ATTR),
@@ -647,6 +648,7 @@
     KW_PLACING     = /[pP][lL][aA][cC][iI][nN][gG]/
     KW_LOCKED      = /[Ll][Oo][Cc][Kk][Ee][Dd]/
     KW_EXTENSION   = /[Ee][Xx][Tt][Ee][Nn][Ss][Ii][Oo][Nn]/
+    KW_MODULE      = /[Mm][Oo][Dd][Uu][Ll][Ee]/
     KW_TEXT        = /[Tt][Ee][Xx][Tt]/
     KW_SEARCH      = /[Ss][Ee][Aa][Rr][Cc][Hh]/
     KW_PARSER      = /[Pp][Aa][Rr][Ss][Ee][Rr]/
@@ -869,7 +871,7 @@
           / create_schema / set_stmt / show_stmt / checkpoint_stmt / deallocate_stmt / discard_stmt / notify_stmt
           / declare_stmt / fetch_stmt / close_stmt / prepare_stmt / execute_stmt / maintenance_stmt / copy_stmt
           / database_stmt / function_stmt / trigger_stmt / type_stmt / role_stmt / comment_stmt / matview_stmt
-          / collation_stmt / policy_stmt / lock_stmt / extension_stmt / ts_stmt
+          / collation_stmt / policy_stmt / lock_stmt / extension_stmt / ts_stmt / module_stmt
 
     // G15: collations (gram.y's DefineStmt COLLATION, AlterCollationStmt, RenameStmt,
     // AlterOwnerStmt, AlterObjectSchemaStmt, DropStmt of OBJECT_COLLATION).
@@ -885,6 +887,10 @@
                       => { CODE: COLLATION_STMT, OP: "refresh_db", NAME: $3, TARGET: $6 }
                     / KW_DROP KW_COLLATION if_exists? qname_list drop_behavior?
                       => { CODE: COLLATION_STMT, OP: "drop", IF_EXISTS: $3, ITEMS: $4, KIND: $5 }
+    // Reeve's modules (docs/reeve-design.md, 7): lowered to its text's function's
+    // CREATE and DROP. The name may be left to the text (`module crm.money;`).
+    module_stmt <- KW_CREATE or_replace? KW_MODULE dotted_names? KW_AS str_lit => { CODE: MODULE_STMT, OP: "create", KIND: $2, NAME: $4, VALUE: $6 }
+                 / KW_DROP KW_MODULE if_exists? dotted_names drop_behavior? => { CODE: MODULE_STMT, OP: "drop", IF_EXISTS: $3, NAME: $4, TARGET: $5 }
     // E1 (docs/sql-fts-extensions-design.md): gram.y's CreateExtensionStmt,
     // AlterExtensionStmt (UPDATE), AlterObjectSchemaStmt, DropStmt of OBJECT_EXTENSION.
     extension_stmt <- KW_CREATE KW_EXTENSION if_not_exists? name KW_WITH? ext_opt*
@@ -1771,7 +1777,7 @@
            / !(KW_FORMAT KW_JSON) bare_kw => { CODE: IDENTIFIER, VALUE: $2 }
     // Keywords that are bare labels too (PostgreSQL's), as they were names
     // before they were keywords: the cursor statements' (S3).
-    bare_kw <- KW_DATALOG / KW_DECLARE / KW_CURSOR / KW_MOVE / KW_CLOSE / KW_SCROLL / KW_HOLD / KW_BINARY / KW_INSENSITIVE
+    bare_kw <- KW_DATALOG / KW_MODULE / KW_DECLARE / KW_CURSOR / KW_MOVE / KW_CLOSE / KW_SCROLL / KW_HOLD / KW_BINARY / KW_INSENSITIVE
              / KW_ASENSITIVE / KW_PRIOR / KW_ABSOLUTE / KW_RELATIVE / KW_FORWARD / KW_BACKWARD / KW_NO
              / KW_JSON / KW_JSON_OBJECT / KW_JSON_ARRAY / KW_JSON_OBJECTAGG / KW_JSON_ARRAYAGG / KW_JSON_SCALAR / KW_JSON_SERIALIZE / KW_FORMAT / KW_ENCODING / KW_ABSENT / KW_KEYS / KW_SCALAR / KW_VALUE / KW_OBJECT
              / KW_JSON_EXISTS / KW_JSON_VALUE / KW_JSON_QUERY / KW_PASSING / KW_WRAPPER / KW_CONDITIONAL / KW_UNCONDITIONAL / KW_KEEP / KW_OMIT / KW_QUOTES / KW_STRING / KW_ERROR / KW_EMPTY / KW_UNKNOWN

@@ -1,0 +1,12 @@
+Write three programs in Reeve.
+
+## 1. Sales report
+Tables `sales(id bigint, shop int, sku text, qty int, price numeric, at timestamptz)`, `shops(id int, name text, region text)`. 
+A public function gets a document of filters, each of which may be missing: a region, a list of skus, a first and a last day, a least amount for a row. It returns a relation of the sales that fit. Two other functions use it: one returns a document with the total, the number of rows and the three best shops (name, total) as an array; the other writes the totals by shop and day into a table that it makes if it is not there, whose name is given by the caller, and says how many rows were written. An unknown field among the filters must be an error that names it. One test.
+
+## 2. Who may do what
+Tables `member(who text, of_group text)` (groups are in groups, to any depth), `grants(grp text, action text, object text)`, `denies(grp text, action text, object text)`, `contains(outer_object text, inner_object text)` (a right to an object is a right to all that is in it, to any depth). A denial anywhere wins over a grant.
+Write: (a) the rules; (b) a function `may(who, action, object)`, true or false; (c) a function that explains a refusal in words: that there is no grant, or which group's denial on which object did it; (d) a function that gets a proposed additional membership and says, as an array of documents, which rights would be new, without changing anything.
+
+## 3. A machine watched
+An actor for one machine. Every few seconds it gets a reading: temperature and vibration. If the temperature is over 90 for a whole minute without a break, there is an alarm. For an alarm two services are asked, `diagnosis` (gets the last 20 readings, answers a cause) and `spares` (gets the machine's model, answers whether parts are in stock); this takes up to a minute each and should not take the sum. When both have answered, a ticket is written into the database's table `tickets(id bigint generated always as identity, machine text, cause text, parts boolean, at timestamptz)` and a message goes to the person on duty by a service `pager`. If nobody acknowledges within 10 minutes, the head is paged, once. If one of the two services does not answer in the end, the ticket is written without it. A second alarm while one is open must not start all this again. From outside one can ask for the average temperature of the last 20 readings.

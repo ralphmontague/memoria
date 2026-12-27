@@ -917,6 +917,7 @@ Expected<RExpr> Binder::query(QueryRef q, Scope* parent, std::vector<SExpr>* cor
         }
         auto d = std::make_unique<CteDef>();
         d->name = c.name();
+        d->pos = c.pos();
         d->cols = c.cols().strings();
         d->q = c.query();
         d->recursive = q.recursive();

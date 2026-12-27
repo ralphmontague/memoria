@@ -251,6 +251,7 @@ public:
         }
     }
     Pos pos() const noexcept { return l2::num<uint32_t>(m_, l2::Pos, 0); }
+    const void* doc() const noexcept { return m_.holder(); }   // its document's identity
     Pos name_end() const noexcept { return l2::num<uint32_t>(m_, 42, 0); }
     TextRef schema() const noexcept
     {

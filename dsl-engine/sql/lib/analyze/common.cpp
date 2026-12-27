@@ -50,6 +50,7 @@ void Binder::outer_ctes(const StmtCtes& c, size_t visible)
         const CteRef x = c.with[i];
         auto d = std::make_shared<CteDef>();
         d->name = x.name();
+        d->pos = x.pos();
         d->cols = x.cols().strings();
         d->recursive = c.recursive;
         d->env = cte_env_;

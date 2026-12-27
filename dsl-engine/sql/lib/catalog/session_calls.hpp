@@ -50,11 +50,28 @@ inline int16_t attnum_of(const Table& t, size_t i) noexcept
     return t.cols[i].attnum ? t.cols[i].attnum : int16_t(i + 1);
 }
 
+// The parts of a statement's text that were composed into it (docs/reeve-design.md, 7.1): a name
+// in one is never a WITH query from outside it. `doc` is the statement's document, since views
+// and policies have places in texts of their own.
+struct ClosedTexts {
+    const void* doc{};
+    std::vector<std::pair<uint32_t, uint32_t>> at;   // [begin, end) each, bytes of the text
+    bool hides(const void* in, uint32_t name, uint32_t with) const noexcept
+    {
+        if (in != doc) return false;
+        for (const auto& [b, e]: at) {
+            if (name >= b && name < e && (with < b || with >= e)) return true;
+        }
+        return false;
+    }
+};
+
 // A statement of a PL/pgSQL function run by the session (docs/sql-functions-design.md,
 // 4): prepared once, run with the variables as its parameters.
 struct NestedStmt {
     virtual ~NestedStmt() = default;
     bool bind_failed{};   // its last run's error was its binding's (a plan's error)
+    ClosedTexts closed;   // set by who composed its text
     std::string_view writes;   // the word of a statement that writes ("INSERT"), empty if it reads (K-R9)
 };
 
@@ -112,9 +129,17 @@ struct AdvisoryLock {
     std::vector<Wait> waits;
 };
 
+// Rows that a statement is given, and their columns' types.
+struct SqlRows {
+    std::shared_ptr<const std::vector<std::vector<Value>>> rows;   // null: none
+    std::vector<SqlType> types;
+};
+
 class Session {
 public:
     virtual ~Session() = default;
+    // An array of documents that a statement of Reeve's reads as a relation, `reeve_rows(number)`; null: none.
+    virtual SqlRows held_rows(int64_t number) const { (void)number; return {}; }
     // F5: the triggers' functions running (pg_trigger_depth()).
     int trigger_depth{};
     // A nested statement of one SQL text (42601 for none or several).
@@ -155,6 +180,9 @@ public:
         (void)n; (void)rollback;
         return sql_error("0A000", "subtransactions need a session");
     }
+    // A relation of Reeve is read (docs/reeve-design.md, 6): a statement that writes is an
+    // error while it is; as it was before.
+    virtual bool set_relation_reads(bool v) { return v && false; }
     // PL/pgSQL's compiled functions of the session, by their code.
     virtual std::unordered_map<const void*, std::shared_ptr<void>>* pl_caches() { return nullptr; }
     // PL/pgSQL's calls running in the session, the innermost last (GET

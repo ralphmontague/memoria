@@ -2847,6 +2847,12 @@ static Expected<bool> run_window(const Plan& p, Ctx& ctx, const Sink& sink,
     for (size_t j = 0; j < c.args.size(); j++) {
         LOGOS_TRY(ja[j], eval(*c.args[j], r, ctx));
     }
+    if (c.jrec & 16) {
+        auto held = ctx.session && !ja[0].null ? ctx.session->held_rows(ja[0].i) : SqlRows();
+        const bool fits = held.rows && std::ranges::equal(held.types, record_shape_fields(c.shape), [](const SqlType& t, const RecordField& f) { return t.id == f.type.id && t.elem == f.type.elem; });
+        if (!fits) return sql_error("22023", "reeve_rows is for the statements that Reeve makes");
+        return std::move(held.rows);
+    }
     std::vector<Value> base;
     const bool has_base = (c.jrec & 4) && !ja[0].null && ja[0].type == TypeId::record;
     if (has_base) base = record_fields(ja[0].s);

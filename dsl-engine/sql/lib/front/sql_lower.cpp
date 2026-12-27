@@ -3398,6 +3398,33 @@ private:
             if (has(n, T::VALUE)) s->values.push_back(str_value(get(n, T::VALUE)));
             return s;
         }
+        case T::MODULE_STMT: {   // docs/reeve-design.md, 7
+            const bool drop = text_of(get(n, T::OP)) == "drop";
+            auto s = make(drop ? SK::drop_function : SK::create_function, n);
+            s->object_kind = "module";
+            s->name = "module";
+            for (AnyVal q: items_of(get(n, T::NAME))) s->schema += (s->schema.empty() ? "" : ".") + ident(q);
+            if (has(n, T::NAME)) s->name_pos = pos(get(n, T::NAME));
+            if (drop) {
+                s->if_exists = has(n, T::IF_EXISTS);
+                s->cascade = has(n, T::TARGET) && lower(text_of(get(n, T::TARGET))) == "cascade";
+                FnRef r;
+                r.schema = s->schema;
+                r.name = "module";
+                s->fn_refs.push_back(std::move(r));
+                return s;
+            }
+            s->or_replace = has(n, T::KIND);
+            auto f = std::make_shared<FnDef>();
+            f->pos = pos(n);
+            f->has_returns = true;
+            f->ret.name = "text";
+            f->language = "reeve";
+            f->as.push_back(str_value(get(n, T::VALUE)));
+            f->body_pos = pos(get(n, T::VALUE));
+            s->fn = std::move(f);
+            return s;
+        }
         case T::EXTENSION_STMT: {
             auto s = make(SK::extension, n);
             s->alter_op = std::string(text_of(get(n, T::OP)));

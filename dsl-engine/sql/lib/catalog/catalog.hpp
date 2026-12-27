@@ -34,6 +34,7 @@ struct ForeignKey;
 struct Function;
 struct Index;
 struct ParamScope;
+struct ClosedTexts;
 struct PartNode;
 struct PartTree;
 struct PredefinedRole;
@@ -1110,6 +1111,9 @@ public:
     // says, PostgreSQL's parse analysis: an empty tsquery literal's NOTICE;
     // none outside a statement's execution).
     const ParamScope* param_scope{};
+    // The statement's texts that see no WITH from outside them (Reeve's captured queries);
+    // none: it has no such texts.
+    const ClosedTexts* closed_texts{};
     std::vector<Notice>* bind_notices{};
     // The catalog's version: a change of it bumps it (the store's), and what
     // was made of an older one is made again (plans bound before rebind, the

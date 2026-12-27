@@ -262,6 +262,8 @@ pub schema AlterPartition : code(0x00010000000000F9) { name: WAny = 1, value: Op
 // V-a: a Datalog program as a query.
 pub schema DatalogQuery : code(0x00010000000000FB) { value: WRef<LitStr> = 3, cols: Option<WRef<List>> = 11, span: i64 = 51 }
 pub schema LitBit : code(0x00010000000000FA) { value: &str = 3, span: i64 = 51 }
+// Reeve's modules (docs/reeve-design.md, 7).
+pub schema ModuleStmt : code(0x00010000000000FC) { name: Option<WRef<List>> = 1, value: Option<WRef<LitStr>> = 3, op: &str = 4, kind: Option<WAny> = 23, target: Option<WAny> = 34, if_exists: Option<WAny> = 37, span: i64 = 51 }
 
 export Script;
 export Identifier;
@@ -502,3 +504,4 @@ export HashElem;
 export AlterPartition;
 export LitBit;
 export DatalogQuery;
+export ModuleStmt;

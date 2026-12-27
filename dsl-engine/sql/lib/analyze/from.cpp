@@ -133,6 +133,7 @@ Expected<RExpr> Binder::cte_plan(CteDef& c)
     for (const auto& w: q.with()) {
         auto d = std::make_unique<CteDef>();
         d->name = w.name();
+        d->pos = w.pos();
         d->cols = w.cols().strings();
         d->q = w.query();
         d->recursive = q.recursive();
@@ -429,7 +430,7 @@ Expected<RExpr> Binder::relation_body(RangeRef t, Scope& s)
             // PB1 (docs/sql-pgboss-design.md): json[b]_to_record[set] (a column
             // definition list's columns), json[b]_populate_record[set] (its
             // base's type's): a project_set over one row, a column a SrfCall.
-            const SqlType jt{jr & 1 ? TypeId::jsonb : TypeId::json};
+            const SqlType jt{jr & 16 ? TypeId::int8 : jr & 1 ? TypeId::jsonb : TypeId::json};
             const bool populate = jr & 4;
             if (args.size() != (populate ? 2u : 1u) || !(is_unknown(args.back()) || args.back()->get_type().id == jt.id)) {
                 return missing_function(std::format("{}({})", t.name(), arg_types()), t.name(), args.size());
@@ -738,8 +739,9 @@ Expected<RExpr> Binder::relation_body(RangeRef t, Scope& s)
             alias = t.name();
         }
         CteDef* cte = nullptr;
+        const ClosedTexts* closed = st_.catalog().closed_texts;
         for (auto it = cte_env_.rbegin(); it != cte_env_.rend() && t.schema().empty(); ++it) {
-            if ((*it)->name == t.name()) {
+            if ((*it)->name == t.name() && !(closed && closed->hides(t.doc(), t.pos(), (*it)->pos))) {
                 cte = *it;
                 break;
             }

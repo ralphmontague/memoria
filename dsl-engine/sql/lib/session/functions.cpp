@@ -223,6 +223,10 @@ Expected<void> run_fn_statement(Prepared& p, std::span<const Value> args, Ctx& o
             }
         }
         if (s.kind == SK::maintenance) return run_maintenance(p);   // PB5: writes nothing
+        if (e.relation_reads) [[unlikely]] {
+            return sql_error_detail_hint("25006", std::format("a function called by a query executes {}, and a relation does not write", write_word(s)), {},
+                                         "Nobody can say how often a relation is run. Call the function by itself, or write by a statement: sql insert into t select ..");
+        }
         LOGOS_TRY_VOID(st.writing());
         e.nested_wrote = true;
         p.described = true;
@@ -304,12 +308,20 @@ Expected<NestedResult> nested_run_in(Engine& e, NestedStmt& ns, const ParamScope
     // The stack's check is the limit; a count of calls a net under it (K-R10).
     if (e.fn_depth >= MaxFnDepth || stack_too_deep()) return stack_depth_error();
     const ParamScope* saved = st.catalog().param_scope;
+    const ClosedTexts* saved_closed = st.catalog().closed_texts;
+    if (!n.closed.at.empty()) n.closed.doc = p.stmt->item.m.holder();
     st.catalog().param_scope = scope;
+    st.catalog().closed_texts = n.closed.at.empty() ? nullptr : &n.closed;
     struct Restore {
         Storage& st;
         const ParamScope* saved;
-        ~Restore() { st.catalog().param_scope = saved; }
-    } restore{st, saved};
+        const ClosedTexts* saved_closed;
+        ~Restore()
+        {
+            st.catalog().param_scope = saved;
+            st.catalog().closed_texts = saved_closed;
+        }
+    } restore{st, saved, saved_closed};
     const bool binding = !p.plan;
     n.bind_failed = false;
     n.one.clear();
@@ -519,6 +531,7 @@ Expected<Value> call_user_function(Engine& e, const Function& f, std::span<const
     FnSettings fs(e);
     if (f.definer || !f.config.empty()) { LOGOS_TRY_VOID(fs.enter(f)); }
     if (f.language == "plpgsql") return pl_call(e, [&] { return plpgsql_call(f, args, ctx); });
+    if (f.language == "reeve") return pl_call(e, [&] { return reeve::call_function(f, args, ctx); });
     if (f.language == "c" || f.language == "internal") return pl_call(e, [&] { return native_call(f, args, ctx); });
     if (f.language != "sql") return sql_error("0A000", std::format("functions in language \"{}\" are not supported yet", f.language));
     LOGOS_TRY(auto run, run_fn_body(e, f, args, ctx, !f.setof));

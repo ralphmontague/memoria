@@ -1,0 +1,2 @@
+# pg_dump_support.sql: the units known to differ from PostgreSQL 19 (docs/reeve-design.md).
+45     # pg_language has reeve too; its OID is one of initdb's, so pg_dump leaves it out

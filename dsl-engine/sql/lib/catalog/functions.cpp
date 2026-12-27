@@ -485,7 +485,7 @@ Expected<std::shared_ptr<Function>> function_of_def(const Stmt& s, const RowType
     if (std_body && !d.as.empty()) return sql_error("42P13", "duplicate function body specified");
     if (f->language.empty()) return sql_error("42P13", "no language specified");
     const bool native = f->language == "internal" || f->language == "c";
-    if (f->language != "sql" && f->language != "plpgsql" && !native) return sql_error("42704", std::format("language \"{}\" does not exist", f->language));
+    if (f->language != "sql" && f->language != "plpgsql" && f->language != "reeve" && !native) return sql_error("42704", std::format("language \"{}\" does not exist", f->language));
     if (std_body && f->language != "sql") return sql_error("42P13", "inline SQL function body only valid for language SQL");
     if (f->trigger) {
         // fmgr_sql_validator's, plpgsql_validator's (pl_handler.c).

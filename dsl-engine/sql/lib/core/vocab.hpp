@@ -395,7 +395,8 @@ template <class E> struct SrfCallT {
     uint8_t tsrf{};   // tsearch: the function (tsearch::Srf)
     JsonSrf jsrf{};
     // json_record: json_record_fn's code (1 jsonb, 2 a set, 4 populate's base
-    // first), `shape` the columns' record shape.
+    // first; 16 reeve_rows(number), the rows an array of documents of Reeve's has),
+    // `shape` the columns' record shape.
     uint8_t jrec{};   // (8: the base a record of no type, the shape a column definition list's)
     int32_t shape = -1;
     int32_t bshape = -1;   // json_record: such a base's own shape (-1: its values')

@@ -587,6 +587,7 @@ Expected<std::vector<std::vector<Value>>> call_user_function_rows(Engine& e, con
     FnSettings fs(e);
     if (f.definer || !f.config.empty()) { LOGOS_TRY_VOID(fs.enter(f)); }
     if (f.language == "plpgsql") return pl_call(e, [&] { return plpgsql_call_rows(f, args, ctx); });
+    if (f.language == "reeve") return pl_call(e, [&] { return reeve::call_function_rows(f, args, ctx); });
     if (f.language == "c" || f.language == "internal") return pl_call(e, [&] { return native_call_rows(f, args, ctx); });
     if (f.language != "sql") return sql_error("0A000", std::format("functions in language \"{}\" are not supported yet", f.language));
     LOGOS_TRY(auto run, run_fn_body(e, f, args, ctx, false));
@@ -1463,11 +1464,33 @@ Expected<void> engine_release(Engine& e, std::string_view name, bool internal)
     return {};
 }
 
-Expected<void> create_function(Prepared& p)
+// Reeve's: CREATE [OR REPLACE] MODULE [name] AS 'text' (docs/reeve-design.md, 7).
+Expected<void> create_module(Prepared& p, Ctx& ctx)
+{
+    const Stmt& s = *p.stmt;
+    const RoutineRef r(s);
+    const FnDef def = r.fn();
+    const std::string& text = def.as.at(0);
+    auto placed = [&](Error&& err) -> Unexpected {
+        const int at = sql_position(err);
+        if (at <= 0) return Unexpected(std::move(err));
+        return Unexpected(repositioned(std::move(err), body_offset(s, Function{}, 0, uint32_t(at - 1))));
+    };
+    auto d = reeve::define(text);
+    if (!d) return placed(std::move(d.error()));
+    if (!r.schema().empty() && r.schema() != d->name) {
+        return sql_error_detail_hint("42601", std::format("the text is of the module `{}`, and the statement says `{}`", d->name, std::string_view(r.schema())), {}, "the name may be left out: CREATE MODULE AS $$ .. $$");
+    }
+    if (auto done = reeve::define_module(*d, text, r.or_replace(), ctx); !done) return placed(std::move(done.error()));
+    return {};
+}
+
+Expected<void> create_function(Prepared& p, Ctx& ctx)
 {
     auto& st = *p.engine->st;
     const Stmt& s = *p.stmt;
     const RoutineRef r(s);   // B5e2
+    if (r.object_kind() == "module") return create_module(p, ctx);
     LOGOS_TRY(uint64_t schema, creation_schema(st, r, false));
     LOGOS_TRY(auto f, function_of_def(s, row_types(st), &st.catalog()));
     f->schema = schema;
@@ -1594,6 +1617,15 @@ Expected<void> drop_function(Prepared& p, Ctx& ctx)
     const Stmt& s = *p.stmt;
     const RoutineRef rt(s);   // B5e2
     const auto rt_fn_refs = rt.fn_refs();
+    if (rt.object_kind() == "module") {
+        const std::string name = rt_fn_refs.at(0).schema;
+        if (!reeve::is_module(st.catalog(), name)) {
+            if (!rt.if_exists()) return sql_error("3F000", std::format("there is no module `{}`", name));
+            notice(p, "00000", std::format("there is no module `{}`, skipping", name));
+            return {};
+        }
+        return reeve::drop_module(name, rt.cascade(), ctx);
+    }
     std::vector<FunctionP> fns;
     for (const auto& r: rt_fn_refs) {
         LOGOS_TRY_VOID(schema_usage(*p.engine, r.schema));   // H-R5

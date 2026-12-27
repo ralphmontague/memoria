@@ -69,6 +69,7 @@ namespace memoria::sql {
 
 #include "../analyze/table_def.hpp"
 #include "../exec/compile.hpp"
+#include "../reeve/reeve.hpp"
 
 namespace memoria::sql {
 
@@ -188,6 +189,7 @@ public:
     int pl_subs_active{};
     bool stmt_write{};
     int fn_depth{};
+    bool relation_reads{};   // a relation of Reeve is read: no statement of it writes (docs/reeve-design.md, 6)
     bool nested_wrote{};
     int nested_stmts{};   // a function's statements running (K-R2: SET CONSTRAINTS in one)
     bool pl_txn_fresh{};  // a procedure's transaction begun by its COMMIT, no query in it yet
@@ -862,6 +864,7 @@ public:
     {
         return call_user_function(e_, fn, args, ctx);
     }
+    SqlRows held_rows(int64_t number) const override { return reeve::held_rows(e_.pl_caches, number); }
     bool inlinable(const Function& fn) const override { return sql_inlinable(e_, fn); }
     bool inlined_immutable(const Function& fn) const override { return sql_inlined_immutable(e_, fn); }
     std::string function_qualifier(const Function& fn) const override
@@ -953,6 +956,7 @@ public:
     }
     Expected<void> pl_transaction(bool rollback, bool chain) override;
     bool set_nonatomic(bool v) override { return std::exchange(e_.pl_nonatomic, v); }
+    bool set_relation_reads(bool v) override { return std::exchange(e_.relation_reads, v); }
     std::string cursor_unnamed() override
     {
         // PostgreSQL's SPI_cursor_open: "<unnamed portal N>", a name not in use.
@@ -1714,7 +1718,7 @@ std::string ts_desc(Storage& st, const tsearch::Object& o);
 bool owns_schema_of(Engine& e, uint64_t schema);
 Expected<void> schema_usage(Engine& e, const std::string& schema);
 Expected<std::pair<uint64_t, std::string>> role_of_spec(const Engine& e, const std::string& spec);
-Expected<void> create_function(Prepared& p);
+Expected<void> create_function(Prepared& p, Ctx& ctx);
 Expected<void> drop_function(Prepared& p, Ctx& ctx);
 }   // namespace session_impl
 

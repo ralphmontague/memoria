@@ -41,7 +41,7 @@ from collections import defaultdict
 
 # The modules, lowest first (A5).
 ORDER = ['sql-ir', 'sql-types', 'sql-front', 'sql-catalog', 'sql-core', 'sql-analyze', 'sql-exec',
-         'engine-datalog', 'sql-storage', 'sql-views', 'sql-session']
+         'engine-datalog', 'sql-storage', 'sql-views', 'sql-reeve', 'sql-session']
 
 # A file's module: the first pattern that matches its path, relative to SQL_DIR
 # (a generated parser: gen/<name>). A module is a directory lib/<dir> (C5 of
@@ -65,6 +65,8 @@ MODULES = [
     ('sql-storage', ['lib/storage/*', 'include/memoria/sql/inspect.hpp']),
     # The incremental views: a circuit under the writer (docs/sql-datalog-views-design.md, 12).
     ('sql-views', ['lib/views/*']),
+    # Reeve, the language of stored functions (docs/reeve-design.md).
+    ('sql-reeve', ['lib/reeve/*']),
     ('sql-session', ['lib/session/*', 'include/memoria/sql/database.hpp', 'include/memoria/sql/embedded.hpp',
                      'include/memoria/sql/capi.h']),
     # Values, types and their functions (jsonpath's and GIN's too), text search's

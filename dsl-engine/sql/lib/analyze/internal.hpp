@@ -109,6 +109,7 @@ struct Binder::CteDef {
     Scope* parent{};
     std::vector<SExpr>* corr{};
     std::vector<CteDef*> env;   // the CTEs visible to its body
+    Pos pos{};
     // While its recursive term is bound: the work table.
     int work_id{};
     bool work_used{};   // the recursive term read it

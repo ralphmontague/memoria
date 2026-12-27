@@ -1,0 +1,316 @@
+# Reeve in brief
+
+**Status:** draft 2026-12-26, for trials of the language on paper, changed after [two of them](reeve-trial.md). Built: modules, functions, SQL, rules, tasks, tests. Not built: actors, services. The design and its reasons are in [reeve-design.md](reeve-design.md).
+
+Reeve is a small dynamic language inside a database. It joins control flow, SQL (PostgreSQL's dialect) and Datalog (Soufflé's dialect). A program is a **module**.
+
+## The base
+
+- `module m;` first. Then in any order: `use other.module as x;`, `use service mail;`, `const n = ..;`, `schema`, `fn`, `task`, `rules`, `actor`, `test`. Everything is closed, that is, known only inside its module, unless `pub` stands before it.
+- `let x = 1;` makes a variable, `x = 2;` changes it. `if c { } else if d { } else { }`, `while c { }`, `for x in seq { }`, `for i in 0..n { }` (without `n`), `break`, `continue`, `return`. No parentheses are needed around conditions.
+- `fn f(a: int, b) { .. }`: types are optional and are checked at the call. `fn f(a: int) -> int` says what it gives. A function is a value: `fn(x) { return x + 1; }`.
+- Types: `bool int float numeric text bytes uuid date timestamptz interval relation any`, `[T]`, a schema's name, `actor`. `T?` may be null.
+- Operators are SQL's: `+ - * / %`, `< <= > >=`, `and or not`, `||` joins texts, `7 / 2` is 3. `==` and `!=` treat null as a value and compare documents by content. `and` and `or` stop when the answer is known. A null in a condition counts as false.
+- `"text with ${expr}"`. `now()`, `interval("3 days")`, `"2030-01-07 10:00+00" as timestamptz`, `len(x)`, `x as int`, `coalesce(x, 0)`. Comments: `//` and `/* */`.
+- `fail("kind", "message", data)` raises an error. `try { .. } catch e { .. }` undoes what was written to the database in it (variables keep their values) and gives `e.kind`, `e.message`, `e.data`. `fail(e)` raises it again.
+- A function runs in the transaction of its caller. An error that nobody catches undoes all of it.
+- `task t(a: int) { .. }` is like a function but runs outside a transaction: each of its SQL statements is a transaction of its own, `transaction { .. }` joins several. A client, an action or another task may start it, a function may not. A function that it calls is one transaction. `try` in it does not undo what is committed already.
+
+## Documents (Writ)
+
+- `@{id: 1, tags: @["a", "b"], who: $name, sum: ${a + b}}`. Inside a literal a variable is `$name`, a field `$x.field`, an expression `${..}`. `@{}` and `@[]` are empty.
+- `d.id`, `d.tags[0]`. A missing field is an error; `d.note?` gives null instead. Documents never change; `@{..$d, note: "new"}` and `@[..$list, $x]` make new ones. `list.push(x);` gives the variable a longer array, `list[i..j]` is a part (without `j`).
+- `@[x * x for x in list if x > 0]` is a comprehension.
+- `schema Item { sku: text, qty: int, note: text? }`; `d as Item` checks and gives the document, or fails with the path of what does not fit. A field `T?` that is missing becomes null; a field that the schema does not name is an error, unless the schema ends with `..`.
+- `match d { @{kind: "a", id} => { .. }  @{kind: "b", ..} => { .. }  other => { .. } }`. A name in a pattern takes the field's value. Fields not named in the pattern are allowed only with `..`.
+
+## SQL
+
+- **All SQL begins with the word `sql`**: `sql insert into t values ($x, ${x + 1});`, or several: `sql { create table t (a int); create index on t (a); }`.
+- `$x`, `$x.field` and `${expr}` are values, never text. In FROM `$x` is a relation or an array of documents. An array of texts or numbers is an SQL array: `any($a)`, `unnest($a)`. A name without `$` is a column. `//` and `--` are comments.
+- **A query is a value, a relation.** It is not run where it is written. It can be passed to functions, returned, and used in FROM of another query; it reads the tables when it is used, with the values that its `$x` had where it was written. `for r in q { .. r.id .. }` runs it, and so do `rows(q)` (an array of documents), `row(q)` (one, or null), `value(q)` (one row, one column, or null), `exists(q)`, `count(q)`. `keep(q)` takes the rows now.
+- A statement that writes runs at once. Its value is the number of rows, or with RETURNING the rows: `let id = value(sql insert into t (a) values (1) returning id);`.
+- As one of several arguments a query stands in braces: `f(sql { select a from t }, 3)`.
+- `let t = table(name);` is the table whose name is in a text. `$t` then stands wherever SQL wants a table: `sql create table if not exists $t (a int);`, `sql insert into $t ..`.
+
+## Rules (Datalog)
+
+- `rules reach(road: relation) { r(a, b) :- road(a, b).  r(a, c) :- r(a, b), road(b, c). }`. A call gives its relations: `reach(q).r`. Arguments go by position; the columns have the names of the variables in the first head. `reach(sql { .. })` takes any query; a null in it is an error. A `numeric` in rules is only equal or not, and loses its zeros at the end; compare, add and round in SQL before or after.
+- `!p(x)` is negation, `x != y` compares, `n = sum s : { p(_, s) }` and `n = count : { p(x, _) }` count, `cat(a, b)` joins texts, `to_string(n)` makes one of a number. `$name` and `${expr}` are the program's values; a parameter may be a plain value, too: `rules r(road: relation, from: text)`, then `$from`.
+
+## Actors
+
+An actor is an instance with a state and one queue of messages. It takes them one by one; taking one is a **step**, a transaction of its own.
+
+- `pub event e(..);` a message, which others can send because of the `pub`; an event for the actor's own use has none. `state s(..);` rows that stay, a set; with `pub` others can SELECT them from `module.actor_s`, with a first column `actor`. `timer t(at: timestamptz, ..);` a row put in waits, and at its time it is there for one step like an event.
+- `rules { .. }`: `+s(x) :- ..` puts a row into a state or a timer, `-s(x) :- ..` takes it out. `now(t)` is the step's time. An action is ordered by its name in the head: `mail(x) :- e(x).` In a body `+s(x)` means that the row has just come, `-s(x)` that it has just gone. A rule that orders an action or sets a timer needs something momentary in its body: an event, a timer, `now`, `+s` or `-s`. Changes made by rules are seen by rules after the next `.phase name`, or in the next step. A row wished in and out at once is in.
+- `on e(x) { .. }` is a handler of an event, a timer, or an action's outcome (`on mail.failed(x, why)`), with all its columns; `return` leaves it. It reads and writes states and timers by SQL; `now()` is the step's time; it orders an action by `do mail(x);`. Handlers run before the rules, and the rules see their changes, also as `+s(x)`. `on new(a, b)` gets the arguments of `clerk.new(a, b)`. `next_id()` gives a new number. `reject("why")` refuses the message and undoes the step.
+- Steps (`rules` and `on`) have no access to the database's tables, to services or to `random()`.
+- `do mail(x: text) retry 3 { .. }` is an **action**. It runs after the step, may take long, may use the database's tables and services, and cannot touch the state; what it found it sends: `send self.sent(x);`. It says `retry n` or `once`: after an error or a crash a `retry` runs again, a `once` does not. `within "5 minutes"` after it limits the time of all tries. When it failed for good the actor has the event `mail.failed(x, why)`; a `once` that broke off, by a crash, by `within` or without an answer of the service, gives `mail.unknown(x)`, since nobody knows whether it happened. Both have all the action's arguments. `action.id` is the same in each try. As in a `task`, each of its SQL statements is a transaction of its own. Several actions run side by side.
+- `cancel mail(x);` in a handler, `-mail(x) :- ..` in a rule, stop an action; `_` is any argument.
+- A `fn` inside an actor sees its state; called by a handler it may write and order actions. From outside: `let c = clerk.new();`, `send c.e(1);`, and `ask c.f()` for an `fn` that only reads; the actor, the event and the `fn` have to be `pub` for that. `let r = call c.e(1);` sends, waits for the step, and gives what the step said by `reply(x)`; a `reject` is an error there. `ask` and `call` are not allowed in a step; `call` only in a `task` or an action. What is sent goes when the sender's transaction commits.
+
+## Services
+
+`use service mail;` names a service that an administrator has set up. A call is `mail.send(@{to: $a, body: $b})`: one document in, one document out. Some give a sequence: `for part in llm.stream(@{prompt: $p}) { .. }`.
+Services are called in actions and tasks only, and not inside `transaction { .. }`.
+
+## Tests
+
+`test "name" { .. }` runs and is rolled back. `assert(cond, "message")`. `error_of(fn() { .. })` gives the error or null and undoes what was written. For actors: `stub mail { fn send(m) { return @{ok: true}; } }` in place of the service, and `pass(interval("3 days"));` delivers what was sent (a `call` does so too), moves the clock and makes all that is due on the way. In a test `call` and tasks are allowed.
+
+# Six programs
+
+## 1. Orders
+
+```
+module orders;
+
+schema Item  { sku: text, qty: int, price: numeric }
+schema Order { id: int, customer: text, items: [Item], note: text? }
+
+fn take(sku: text, qty: int) {
+    let n = sql update stock set amount = amount - $qty where sku = $sku and amount >= $qty;
+    if n == 0 { fail("no_stock", "not enough of ${sku}", @{sku: $sku, wanted: $qty}); }
+}
+
+pub fn accept(msg: any) {
+    match msg {
+        @{kind: "order", body} => {
+            let o = body as Order;
+            sql insert into orders (id, customer, note) values ($o.id, $o.customer, $o.note);
+            for i in o.items { take(i.sku, i.qty); }
+            sql insert into lines (order_id, sku, qty, price) select $o.id, sku, qty, price from $o.items;
+            return @{ok: true, total: ${value(sql select sum(qty * price) from $o.items)}};
+        }
+        @{kind: "cancel", id} => {
+            for l in rows(sql delete from lines where order_id = $id returning sku, qty) {
+                sql update stock set amount = amount + $l.qty where sku = $l.sku;
+            }
+            return @{ok: true};
+        }
+        other => { fail("bad_message", "unknown message", other); }
+    }
+}
+
+test "an order without stock leaves nothing" {
+    sql insert into stock values ('A1', 0);
+    let e = error_of(fn() {
+        accept(@{kind: "order", body: @{id: 1, customer: "Ann", items: @[@{sku: "A1", qty: 1, price: 2.0}]}});
+    });
+    assert(e.kind == "no_stock");
+}
+```
+
+## 2. Roads
+
+```
+module roads;
+
+pub fn recent(t: relation, days: int) {
+    return sql select * from $t where at > now() - $days * interval '1 day';
+}
+
+pub rules routes(road: relation) {
+    reach(a, b) :- road(a, b).
+    reach(a, c) :- reach(a, b), road(b, c).
+    degree(a, n) :- road(a, _), n = count : { road(a, _) }.
+}
+
+pub fn stuck(city: text) {
+    let open = recent(table("crm.roads"), 7);
+    let ok = routes(sql { select a, b from $open where passable }).reach;
+    return sql select id, dest from orders o
+        where not exists (select 1 from $ok r where r.a = $city and r.b = o.dest);
+}
+```
+
+## 3. A clerk who reminds
+
+```
+module shop;
+use service mail;
+const period = interval("3 days");
+
+pub actor clerk {
+    pub event placed(id: int, amount: numeric, address: text);
+    pub event paid(id: int);
+    pub state open(id: int, amount: numeric, address: text);
+    state undelivered(address: text);
+    timer remind(at: timestamptz, id: int);
+
+    on placed(id, amount, address) {
+        if amount <= 0 { reject("the amount must be positive"); }
+        if exists(sql select 1 from open where id = $id) { reject("order ${id} is there already"); }
+        reply(@{total: ${debt() + amount}});
+    }
+
+    rules {
+        +open(i, s, a) :- placed(i, s, a).
+        +remind(t + $period, i) :- placed(i, _, _), now(t).
+        -open(i, s, a) :- paid(i), open(i, s, a).
+        letter(a, cat("Still open: ", to_string(i))) :- remind(_, i), open(i, _, a).
+        +remind(t + $period, i) :- remind(_, i), open(i, _, _), now(t).
+        +undelivered(a) :- letter.failed(a, _, _).
+    }
+
+    do letter(address: text, body: text) retry 3 {
+        mail.send(@{to: $address, body: $body, key: $action.id});
+    }
+
+    pub fn debt() { return value(sql select coalesce(sum(amount), 0) from open); }
+}
+
+pub task place(c: actor, id: int, amount: numeric, address: text) {
+    let r = call c.placed(id, amount, address);
+    return r.total;
+}
+
+test "a letter after three days, none after payment" {
+    let sent = @[];
+    stub mail { fn send(m) { sent.push(m.to); return @{ok: true}; } }
+    let c = clerk.new();
+    assert(place(c, 1, 10.50, "ann@example.org") == 10.50);
+    pass(interval("4 days"));
+    assert(sent == @["ann@example.org"]);
+    send c.paid(1);
+    pass(interval("10 days"));
+    assert(len(sent) == 1 and ask c.debt() == 0);
+}
+```
+
+## 4. A robot's head
+
+```
+module robot;
+use service llm;  use service arm;  use service speech;
+const patience = interval("1500 ms");
+schema Proposal { act: text, object: text }
+
+pub actor head {
+    pub event heard(id: int, who: text, words: text);
+    pub event saw(o: text, kind: text, place: text, sure: int);
+    event proposed(id: int, act: text, o: text);
+    event arm_done(id: int);
+    state at(o: text, kind: text, place: text);
+    state thinks(id: int);
+    state running(id: int, act: text, o: text);
+    timer late(at: timestamptz, id: int);
+
+    rules {
+        .phase sense
+        -at(o, k, p) :- saw(o, _, q, c), c >= 60, at(o, k, p), p != q.
+        +at(o, k, p) :- saw(o, k, p, c), c >= 60.
+        -thinks(j) :- heard(i, _, _), thinks(j), j < i.
+        +thinks(i) :- heard(i, _, _).
+        +late(t + $patience, i) :- heard(i, _, _), now(t).
+
+        .phase judge
+        danger(cat(o, " is near the arm")) :- at(o, "child", "table").
+        refused(i, "I do not see it") :- proposed(i, _, o), !at(o, _, _).
+        refused(i, "that is no longer asked") :- proposed(i, _, _), !thinks(i).
+        refused(i, "the arm is busy") :- proposed(i, _, _), running(_, _, _).
+        refused(i, w) :- proposed(i, _, _), danger(w).
+
+        .phase act
+        think(i, w, t) :- heard(i, w, t).
+        move(i, a, o) :- proposed(i, a, o), !refused(i, _).
+        +running(i, a, o) :- proposed(i, a, o), !refused(i, _).
+        -thinks(i) :- proposed(i, _, _), thinks(i).
+        -running(i, a, o) :- arm_done(i), running(i, a, o).
+        -running(i, a, o) :- +danger(_), running(i, a, o).
+        stop(i, w) :- +danger(w), running(i, _, _).
+        speak(cat("I will not: ", w)) :- refused(_, w).
+        speak("one moment") :- late(_, i), thinks(i).
+        speak(cat("I do not know whether I did it: ", o)) :- move.unknown(_, _, o).
+    }
+
+    do think(id: int, who: text, words: text) retry 2 {
+        let scene = rows(ask self.scene());
+        let p = llm.answer(@{who: $who, words: $words, scene: $scene}) as Proposal;
+        send self.proposed(id, p.act, p.object);
+    }
+    do move(id: int, act: text, o: text) once {
+        arm.perform(@{id: $action.id, act: $act, object: $o});
+        send self.arm_done(id);
+    }
+    do stop(id: int, why: text) retry 5 { arm.stop(@{why: $why}); }
+    do speak(words: text) once { speech.say(@{text: $words}); }
+
+    fn scene() { return sql select o, kind, place from at; }
+}
+```
+
+## 5. An import
+
+```
+module imports;
+
+schema Person { email: text, born: date, tags: [text] }
+
+pub fn prepare() {
+    sql {
+        create table if not exists people (email text primary key, born date, tags text[]);
+        create table if not exists rejected (line int, why text, data jsonb);
+    }
+}
+
+pub fn load(lines: [any], limit: int) {
+    let bad = 0;
+    for i in 0..len(lines) {
+        try {
+            let p = lines[i] as Person;
+            sql insert into people values ($p.email, $p.born, $p.tags)
+                on conflict (email) do update set born = excluded.born, tags = excluded.tags;
+        } catch e {
+            bad = bad + 1;
+            sql insert into rejected values (${i + 1}, $e.message, ${lines[i]});
+            if bad > limit { fail("too_many", "more than ${limit} bad lines", @{at: ${i + 1}}); }
+        }
+    }
+    return @{read: ${len(lines)}, bad: $bad};
+}
+```
+
+## 6. A model with a memory
+
+```
+module assistant;
+use service llm;
+
+pub actor talk {
+    pub event asked(n: int, words: text);
+    event part(n: int, piece: text);
+    event done(n: int, words: text);
+    pub event stopped();
+    pub state answer(n: int, words: text);
+    state busy(n: int, words: text);
+
+    on asked(n, words) {
+        for b in rows(sql select n, words from busy) { cancel reply(b.n, b.words); }
+        sql delete from busy;
+        sql insert into busy values ($n, $words);
+        sql insert into answer values ($n, '');
+        do reply(n, words);
+    }
+    on part(n, piece) { sql update answer set words = words || $piece where n = $n; }
+    on done(n, words) { sql delete from busy where n = $n; }
+
+    rules {
+        -reply(n, w) :- stopped(), busy(n, w).
+        -busy(n, w) :- stopped(), busy(n, w).
+        -busy(n, w) :- reply.failed(n, w, _), busy(n, w).
+    }
+
+    do reply(n: int, words: text) retry 1 {
+        let known = rows(sql select fact from facts order by similarity(fact, $words) desc limit 5);
+        let all = "";
+        for p in llm.stream(@{prompt: $words, facts: $known}) {
+            send self.part(n, p.text);
+            all = all || p.text;
+        }
+        sql insert into talks (question, answer) values ($words, $all);
+        send self.done(n, all);
+    }
+}
+```

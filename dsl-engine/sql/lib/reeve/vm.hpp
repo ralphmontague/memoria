@@ -1,0 +1,200 @@
+// Copyright 2026 Ralph Montague
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+#pragma once
+
+// Reeve's machine (docs/reeve-design.md, 9): runs a module's functions on the fiber that calls
+// it, as blocking code; its frames are on the heap. SQL is run by the session as nested
+// statements, as PL/pgSQL's.
+
+#include "program.hpp"
+
+#include "../exec/exec.hpp"
+
+#include <deque>
+#include <map>
+#include <unordered_map>
+
+namespace memoria::sql::reeve {
+
+// A session's: its modules compiled and its statements bound. A statement is out of `idle`
+// while a run uses it (a function that calls itself in a loop over a query makes another).
+struct SessionState {
+    struct Module_ {
+        std::weak_ptr<const Function> source;
+        std::shared_ptr<const Program> program;
+    };
+    using Stmt_ = std::shared_ptr<NestedStmt>;
+    std::map<std::string, Module_, std::less<>> modules;
+    std::unordered_map<std::string, std::vector<Stmt_>> idle;   // by the text and the parameters' types
+    size_t kept{};
+    std::unordered_map<std::string, std::string> rules;         // rules_program's texts, by what they were made of
+    std::unordered_map<int64_t, SqlRows> held;                  // the arrays of documents in the statements that run
+    int64_t last_held{};
+    static constexpr size_t MostKept = 2000;
+    Stmt_ take(const std::string& key);
+    void put(std::string key, Stmt_ s);
+};
+// Rows given to a statement for the time it runs; it names them by their number,
+// `reeve_rows(number)`.
+struct HeldRows {
+    HeldRows(SessionState& s, SqlRows rows);
+    ~HeldRows();
+    HeldRows(const HeldRows&) = delete;
+    HeldRows& operator=(const HeldRows&) = delete;
+    const int64_t number;
+
+private:
+    SessionState& state_;
+};
+
+SessionState& state_of(Session& s);
+SessionState& state_of(std::unordered_map<const void*, std::shared_ptr<void>>& caches);
+
+// A module of the database compiled; an error if there is none.
+Expected<std::shared_ptr<const Program>> module_named(Ctx& ctx, std::string_view name);
+
+class Run {
+public:
+    explicit Run(Ctx& ctx);
+
+    // A function of a program, by its number in `codes`.
+    Expected<Val> call(std::shared_ptr<const Program> p, int code, std::vector<Val> args);
+    // A relation's rows, an array of documents.
+    Expected<Val> rows(const Val& relation);
+    // A value of a type of the program's, as at a call.
+    Expected<Val> typed(const Program& p, Val v, const Type& t, const std::string& what) { return as_type(p, std::move(v), t, How::call, what); }
+
+    // Why a relation of a set of rules has a row, or has none (why.cpp).
+    Expected<std::string> why(const Val& relation, const Val& row);
+
+    bool testing{};                   // a test's run: no transaction of its own ends
+
+private:
+    static constexpr size_t MaxFrames = 10000;
+    struct Frame {
+        const Program* program;
+        const Code* code;
+        size_t pc{};
+        size_t base{};                // its variables on the stack
+        size_t below{};               // the stack's size when it is left
+        std::vector<Val> cells;       // a closure's
+    };
+    struct Handler {
+        size_t frames;                // the frames when it was made
+        size_t stack;
+        size_t pc;                    // 0: `transaction { .. }`
+        enum Sub : uint8_t { none, wanted, begun } sub{};
+        bool task{};                  // of a task's own statements
+        uint64_t number{};
+    };
+    struct Iter;
+    struct Text {                     // a statement composed
+        std::string text;
+        std::vector<Value> params;
+        std::vector<SqlType> types;
+        TextPool pool;
+        std::vector<std::unique_ptr<HeldRows>> held;         // of the arrays of documents in it
+        std::vector<std::pair<uint32_t, uint32_t>> closed;   // where the captured relations stand in it
+    };
+    enum class How : uint8_t { call, cast, inside };
+
+    Ctx& ctx_;
+    Session& session_;
+    SessionState& state_;
+    std::vector<Val> stack_;
+    std::vector<Frame> frames_;
+    std::vector<Handler> handlers_;
+    std::map<std::pair<const Program*, int>, Val> consts_;
+    std::vector<std::shared_ptr<const Program>> held_;   // the programs of this run
+    std::map<const Schema*, ShapeP> shapes_;
+    struct Line { const Code* code{}; int line{}; } last_;   // of an error's CONTEXT
+    static constexpr size_t MostLines = 40;
+    bool ran_{};                      // the task's transaction has something in it
+    uint32_t ticks_{};
+
+    Expected<void> loop(size_t down_to);
+    Expected<void> step(Frame& f, const Ins& i);
+    Expected<bool> caught(Error& e, size_t down_to);
+    Expected<void> leave(Handler h, bool rollback);
+    Expected<void> poll();
+
+    Val take()
+    {
+        Val v = std::move(stack_.back());
+        stack_.pop_back();
+        return v;
+    }
+    void push(Val v) { stack_.push_back(std::move(v)); }
+    std::vector<Val> take(size_t n);
+    // The arguments are on the stack; `below`: how much more of it the call takes away.
+    Expected<void> enter(const Program& p, int code, size_t args, std::vector<Val> cells = {}, size_t below = 0);
+    Expected<Val> nested(const Program& p, int code, std::vector<Val> args, std::vector<Val> cells = {});
+    const Program& hold(std::shared_ptr<const Program> p);
+
+    Expected<bool> truth(const Val& v);
+    Expected<Val> binary(BinOp op, const Val& a, const Val& b);
+    Expected<Val> negated(const Val& v);
+    Expected<Val> field(const Val& v, const std::string& name, bool optional);
+    Expected<Val> index(const Val& a, const Val& i);
+    Expected<Val> slice(const Val& a, const Val* lo, const Val* hi);
+    Expected<Val> make(const Make& m, bool doc);
+    Expected<Val> iterator(Val of);
+    Expected<bool> next(Iter& it, bool two);   // pushes the key (two) and the value
+    Expected<bool> matches(const Pattern& p, const Val& v, Frame& f);
+    void bind(const Var& v, Val x, Frame& f);
+    Expected<Val> builtin(BI b, std::vector<Val> a);
+    Expected<Val> constant(const Program& p, int no);
+    Expected<Val> aggregate(BI b, const std::vector<Val>& of);
+    Expected<void> call_module(const std::string& module, const std::string& name, size_t args, bool task);
+    Expected<Val> ruleset(const Program& p, int rules, std::vector<Val> args);
+
+    // ---- types
+    Expected<Val> as_type(const Program& p, Val v, const Type& t, How how, const std::string& path);
+    Expected<Val> as_schema(const Program& p, Val v, const Schema& s, How how, const std::string& path);
+    Expected<Val> as_scalar(Val v, SqlType t, How how, const std::string& path, const std::string& name);
+    Expected<ShapeP> shape_of(const Program& p, const Schema& s);
+    Expected<std::pair<const Program*, const Schema*>> schema_of(const Program& p, std::string_view name);
+    Expected<SqlType> column_type(const Program& p, const Type& t);
+
+    // ---- SQL
+    Expected<Val> sql(Frame& f, const SqlPiece& p);
+    Expected<void> value_text(const Val& v, Text& out);
+    Expected<void> relation_text(const Val& v, Text& out, bool target);
+    Expected<void> query_text(const RelationO& r, Text& out);
+    struct RulesIn {                  // what a set of rules was given
+        std::vector<RulesTable> tables;
+        std::vector<SqlArg> args;     // the captured values
+        std::vector<SqlType> types;   // theirs
+    };
+    Expected<RulesIn> rules_input(const RulesetO& r, TextPool& pool);
+    Expected<void> rules_query(const RulesetO& r, int derived, Text& out);
+    Expected<ShapeP> columns(const Val& relation);
+    // Runs it: its rows are the iterator's.
+    static std::string key_of(const Text& t);
+    Expected<Val> run(Text& t, size_t max_rows, bool reads);
+    Expected<Val> open(const Val& relation, size_t max_rows);
+    Expected<Val> gathered(Iter& it);
+    Expected<Val> outcome(Iter& it);
+    Expected<Val> scalar_sql(std::string_view text, std::span<const Val> args, bool reads = true);
+    Expected<void> before_write();
+    Expected<void> transaction_end(bool rollback);
+};
+
+// A program's error as SQL's: its kind (an SQLSTATE as it is, else P0001 with the kind in the
+// DETAIL, a JSON document), and back: @{kind, message, data, hint, where}.
+Unexpected raised(std::string_view kind, std::string message, const Val& data, std::string_view hint = {});
+Expected<Val> error_value(const Error& e);
+
+}
