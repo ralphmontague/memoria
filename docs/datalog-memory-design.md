@@ -292,7 +292,7 @@ it was read, is there or on the shelf.
 | | before | 2,370, 2,796 |
 | S3a | `OverIds`, `OverFlat`, `Few`: the sets of a relation's rules, the program's bookkeeping, the numbers of rules | 1,628, 2,056 |
 | S3b | the edges | 1,380, 1,808 |
-| S3c | a rule's description apart from its text | |
+| S3c | a rule's description apart from its text | 1,028, 1,456 |
 | S3d | texts read from the shelf | |
 
 Each with the instructions of the probes before and after; at the end 1,000,000 rules too.

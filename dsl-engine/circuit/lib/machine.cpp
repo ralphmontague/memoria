@@ -40,7 +40,7 @@ using ee::RelKind;
 constexpr size_t NOW = 0, RULES = 6;
 constexpr size_t OWN = 7;           // relations that every machine has
 
-std::string place_of(const std::string& file, const ee::Rule& rule) { return std::format("{}:{}:{}", file, rule.loc.line, rule.loc.column); }
+std::string place_of(const std::string& file, ee::Loc loc) { return std::format("{}:{}:{}", file, loc.line, loc.column); }
 
 // `fn(atom, whether it is a condition of the rule itself: no negation, not in an aggregate)`.
 void atoms(const std::vector<Literal>& body, bool own, const std::function<void(const ee::Atom&, bool)>& fn);
@@ -143,6 +143,8 @@ Machine::Machine(std::shared_ptr<const MachineType> type): type_(std::move(type)
     on(watches_, b.watches_);
     on(unused_, b.unused_);
     on(kept_, b.kept_);
+    on(files_, b.files_);
+    on(file_ids_, b.file_ids_);
     on(ours_, b.ours_);
     on(asks_of_, b.asks_of_);
     on(suspects_, b.suspects_);
@@ -601,21 +603,22 @@ Expected<void> Machine::unwished(const Wishes& wishes)
 
 Expected<void> Machine::put(uint64_t id, int weight)
 {
-    const ee::Rule rule = ee::unpack(kept_.at(id).bytes);
+    LOGOS_TRY(const ee::Rule rule, read(kept_.at(id)));
     stir(id);
-    if (kept_.at(id).place.empty()) {
-        kept_.change(id).place = place_of(kept_.at(id).file, rule);     // it came from an image
+    if (kept_.at(id).loc.line != rule.loc.line) {
+        kept_.change(id).loc = rule.loc;        // it came from an image
     }
     const Kept& k = kept_.at(id);
+    const size_t phase = k.phase;
+    const std::string file = files_[k.file];
     First first;
     for (uint64_t i = 0; i < k.times; i++) {
-        LOGOS_TRY_VOID(enter(rule, k.phase, k.file, id, weight, {}, first, nullptr, true));
+        LOGOS_TRY_VOID(enter(rule, phase, file, id, weight, {}, first, nullptr, true));
     }
     if (weight > 0 && first.change && k.number != first.change->rule) {
         kept_.change(id).number = first.change->rule;
-        return answers(rule, kept_.at(id).phase, kept_.at(id).file, {}, weight);
     }
-    return answers(rule, k.phase, k.file, {}, weight);
+    return answers(rule, phase, file, {}, weight);
 }
 
 // ---- Relations on demand (docs/datalog-why-design.md, 6)
@@ -792,15 +795,15 @@ Expected<void> Machine::fill_forms(const ee::Rule* coming, const Kept* as, uint6
         const Form f = made_[i];
         for (const uint64_t of: known_[f.relation].filled_by) {
             const Kept& k = kept_.at(of);
-            const ee::Rule rule = ee::unpack(k.bytes);
+            LOGOS_TRY(const ee::Rule rule, read(k));
             First other;
             stir(of);
             for (uint64_t n = 0; n < k.times; n++) {
-                LOGOS_TRY_VOID(enter(rule, k.phase, k.file, of, 1, f, other, &in));
+                LOGOS_TRY_VOID(enter(rule, k.phase, files_[k.file], of, 1, f, other, &in));
             }
         }
         if (coming && as->head == f.relation) {
-            LOGOS_TRY_VOID(enter(*coming, as->phase, as->file, id, 1, f, first, &in));
+            LOGOS_TRY_VOID(enter(*coming, as->phase, files_[as->file], id, 1, f, first, &in));
         }
     }
     return {};
@@ -839,12 +842,9 @@ Machine::Marks Machine::marks_with(const Kept& rule)
         }
         const auto was = marks(k.head);
         auto is = was;
-        for (const size_t r: k.reads) {
-            is.first |= marks(r).first;
-            is.second |= marks(r).second;
-        }
-        for (const size_t r: k.aside) {
-            is.second |= marks(r).first;
+        for (const auto& r: k.reads) {
+            is.first |= marks(r.relation).first;
+            is.second |= marks(r.relation).second || (r.aside && marks(r.relation).first);
         }
         if (is == was) {
             continue;
@@ -853,7 +853,7 @@ Machine::Marks Machine::marks_with(const Kept& rule)
         for (const uint64_t id: known_[k.head].read_by) {
             todo.push_back(&kept_.at(id));
         }
-        if (rule.reads.contains(k.head)) {
+        if (rule.has(k.head)) {
             todo.push_back(&rule);
         }
     }
@@ -892,12 +892,9 @@ Machine::Marks Machine::marks_without(size_t head)
         auto is = now.at(r);
         for (auto it = known_[r].filled_by.begin(); it != known_[r].filled_by.end() && !(is.first && is.second); ++it) {
             const Kept& k = kept_.at(*it);
-            for (const size_t x: k.reads) {
-                is.first |= marks(x).first;
-                is.second |= marks(x).second;
-            }
-            for (const size_t x: k.aside) {
-                is.second |= marks(x).first;
+            for (const auto& x: k.reads) {
+                is.first |= marks(x.relation).first;
+                is.second |= marks(x.relation).second || (x.aside && marks(x.relation).first);
             }
         }
         if (is == now.at(r)) {
@@ -929,7 +926,7 @@ Expected<void> Machine::turn_to(Marks& marks)
         }
         for (const uint64_t id: known_[r].read_by) {
             const Kept& k = kept_.at(id);
-            if (on_demand(k.head) || std::ranges::any_of(k.reads, [&](size_t x) { return on_demand(x); })) {
+            if (on_demand(k.head) || std::ranges::any_of(k.reads, [&](const Kept::Read& x) { return on_demand(x.relation); })) {
                 again.insert(id);
             }
         }
@@ -1051,7 +1048,8 @@ Expected<size_t> Machine::sight(size_t relation, size_t phase)
             const Kept& k = kept_.at(id);
             if (k.phase == p) {
                 stir(id);
-                LOGOS_TRY_VOID(answers(ee::unpack(k.bytes), p, k.file, event, 1));
+                LOGOS_TRY(const ee::Rule rule, read(k));
+                LOGOS_TRY_VOID(answers(rule, p, files_[k.file], event, 1));
             }
         }
     }
@@ -1060,10 +1058,11 @@ Expected<size_t> Machine::sight(size_t relation, size_t phase)
     return inner;
 }
 
-Machine::Row Machine::described(uint64_t id, const Kept& rule)
+Expected<Machine::Row> Machine::described(uint64_t id, const Kept& rule)
 {
-    return {flow::word_of_int(int64_t(id)), symbols().intern(phases_[rule.phase]), symbols().intern(rule.place),
-            symbols().intern(text(ee::unpack(rule.bytes)))};
+    LOGOS_TRY(auto is, read(rule));
+    return Row{flow::word_of_int(int64_t(id)), symbols().intern(phases_[rule.phase]), symbols().intern(place(rule)),
+               symbols().intern(text(std::move(is)))};
 }
 
 Expected<void> Machine::show(size_t relation, size_t to, size_t of)
@@ -1227,7 +1226,8 @@ Expected<void> Machine::translate(std::vector<Literal>& body, size_t phase)
         else if (known_[r].sys == Sys::rules && known_[r].sights.empty()) {
             known_.change(r).sights.emplace(0, is);
             for (const auto& [id, k]: kept_) {
-                LOGOS_TRY_VOID(program_.circuit().change(is, described(id, k), 1));
+                LOGOS_TRY(const Row row, described(id, k));
+                LOGOS_TRY_VOID(program_.circuit().change(is, row, 1));
             }
         }
         if (const char sign = std::exchange(l.atom.change, 0)) {
@@ -1273,28 +1273,29 @@ bool Machine::momentary(size_t relation) const noexcept
 
 bool Machine::momentary(const Kept& rule, const std::set<size_t>& but) const
 {
-    return rule.on_event || std::ranges::any_of(rule.rests_on, [&](size_t r) { return !but.contains(r) && momentary(r); });
+    return rule.on_event || std::ranges::any_of(rule.reads, [&](const Kept::Read& r) { return r.rests && !but.contains(r.relation) && momentary(size_t(r.relation)); });
 }
 
-Expected<Machine::Kept> Machine::look_at(const ee::Rule& given, const std::string& file) const
+Expected<Machine::Looked> Machine::look_at(const ee::Rule& given, const std::string& file) const
 {
     ee::Rule rule = copy_of(given);
     LOGOS_TRY_VOID(ee::check_rule(user_, rule, file));
     const auto refused = [&](ee::Loc at, const std::string& why) {
         return make_error(ErrorCode::INVALID_ARGUMENT, "{}:{}:{}: {}", file, at.line, at.column, why);
     };
-    Kept k;
-    k.file = file;
-    k.head = size_t(rule.head.rel_id);
+    Looked out;
+    Kept& k = out.kept;
+    k.head = uint32_t(rule.head.rel_id);
+    k.loc = rule.loc;
     if (!rule.phase.empty()) {
         const auto p = std::ranges::find(phases_, rule.phase);
         if (p == phases_.end()) {
             return refused(rule.loc, std::format("phase '{}' is not declared", rule.phase));
         }
-        k.phase = size_t(p - phases_.begin());
+        k.phase = uint32_t(p - phases_.begin());
     }
     if (user_.rels[k.head].input && rule.body.empty()) {
-        k.phase = known_[k.head].filled_by.empty() ? 0 : *known_[k.head].phase;     // an input's fact is of no phase
+        k.phase = known_[k.head].filled_by.empty() ? 0 : uint32_t(*known_[k.head].phase);     // an input's fact is of no phase
     }
 
     // The head: what the rule may say of its relation.
@@ -1320,6 +1321,7 @@ Expected<Machine::Kept> Machine::look_at(const ee::Rule& given, const std::strin
     }
 
     // The body.
+    std::map<size_t, Kept::Read> reads;
     std::optional<std::pair<ee::Loc, std::string>> wrong;
     atoms(rule.body, true, [&](const ee::Atom& a, bool own) {
         const size_t r = size_t(a.rel_id);
@@ -1342,33 +1344,35 @@ Expected<Machine::Kept> Machine::look_at(const ee::Rule& given, const std::strin
             const Kept& by = kept_.at(*known_[r].filled_by.begin());
             if (by.phase > k.phase) {
                 wrong.emplace(a.loc, std::format("'{}' is derived in the later phase '{}' ({}): carry it over by a state", name(r),
-                                                 phases_[by.phase], by.place));
+                                                 phases_[by.phase], place(by)));
             }
         }
-        k.reads.insert(r);
+        Kept::Read& read = reads.emplace(r, Kept::Read{}).first->second;
+        read.relation = uint32_t(r);
         if (own) {
             if (a.change || kind(r) == RelKind::event || kind(r) == RelKind::timer) {
                 k.on_event = true;
             }
             else if (kind(r) == RelKind::plain) {
-                k.rests_on.insert(r);
+                read.rests = 1;
             }
         }
-        else if (kind(r) == RelKind::plain && std::ranges::find(k.aside, r) == k.aside.end()) {
-            k.aside.push_back(r);
+        else if (kind(r) == RelKind::plain) {
+            read.aside = 1;
         }
     });
     if (wrong) {
         return refused(wrong->first, wrong->second);
     }
-    k.place = place_of(file, rule);
+    k.reads = ee::Few<Kept::Read, 2>(reads | std::views::values);
+    out.place = place_of(file, rule.loc);
     const Known& h = known_[k.head];
     if (is == RelKind::plain) {
         if (!h.filled_by.empty()) {
             const Kept& by = kept_.at(*h.filled_by.begin());
             if (by.phase != k.phase) {
                 return refused(rule.loc, std::format("'{}' is derived in phase '{}' ({}), and this rule is in phase '{}'", head,
-                                                     phases_[by.phase], by.place, phases_[k.phase]));
+                                                     phases_[by.phase], place(by), phases_[k.phase]));
             }
         }
         if (!h.readers.empty() && h.readers.begin()->first < k.phase) {
@@ -1382,10 +1386,10 @@ Expected<Machine::Kept> Machine::look_at(const ee::Rule& given, const std::strin
                                              "now(t), or what came or went, `+r(...)` or `-r(...)`", head, word_for(is)));
     }
     if (!k.momentary && is == RelKind::plain) {
-        LOGOS_TRY_VOID(may_last(k.head, std::format("{}: with this rule", k.place)));
+        LOGOS_TRY_VOID(may_last(k.head, std::format("{}: with this rule", out.place)));
     }
-    k.product = product(user_, rule);
-    return k;
+    out.product = product(user_, rule);
+    return out;
 }
 
 // Whether a derived relation may have rows that stay from step to step: not if something rests on
@@ -1412,7 +1416,7 @@ Expected<void> Machine::may_last(size_t relation, const std::string& why) const
             }
             else if (kind(k.head) != RelKind::state) {
                 return make_error(ErrorCode::INVALID_ARGUMENT, "{} '{}' has rows that stay from step to step, and '{}', {}, rests on them ({})", why,
-                                  name(relation), name(k.head), word_for(kind(k.head)), k.place);
+                                  name(relation), name(k.head), word_for(kind(k.head)), place(k));
             }
         }
     }
@@ -1460,7 +1464,9 @@ void Machine::settle(size_t relation)
     for (const size_t r: region) {
         for (const uint64_t id: known_[r].filled_by) {
             const Kept& k = kept_.at(id);
-            const bool is = k.on_event || std::ranges::any_of(k.rests_on, [&](size_t x) { return region.contains(x) ? !known_[x].given : momentary(x); });
+            const bool is = k.on_event || std::ranges::any_of(k.reads, [&](const Kept::Read& x) {
+                return x.rests && (region.contains(x.relation) ? !known_[x.relation].given : momentary(size_t(x.relation)));
+            });
             if (is != k.momentary) {
                 kept_.change(id).momentary = is;
             }
@@ -1518,7 +1524,9 @@ void Machine::say(Said s)
 
 Expected<std::vector<Note>> Machine::add_rule(ee::Rule rule, const std::string& file)
 {
-    LOGOS_TRY(Kept k, look_at(rule, file));
+    LOGOS_TRY(Looked looked, look_at(rule, file));
+    Kept& k = looked.kept;
+    k.file = file_id(file);
     const bool begins = kind(k.head) == RelKind::plain && known_[k.head].filled_by.empty();
     const auto phase = known_[k.head].phase;
     if (begins) {
@@ -1566,16 +1574,16 @@ Expected<std::vector<Note>> Machine::add_rule(ee::Rule rule, const std::string& 
         notes = std::move(first.notes);         // that it is there already
     }
     else {
-        if (!k.product.empty()) {
-            notes.push_back({Note::product, std::format("{}: {}", k.place, k.product)});
+        if (!looked.product.empty()) {
+            notes.push_back({Note::product, std::format("{}: {}", looked.place, looked.product)});
         }
-        for (const size_t r: k.reads) {
-            if (r != k.head && known_[r].filled_by.empty()) {
-                note(r, false, k.place, notes);
+        for (const auto& r: k.reads) {
+            if (r.relation != k.head && known_[r.relation].filled_by.empty()) {
+                note(r.relation, false, looked.place, notes);
             }
         }
-        if (known_[k.head].read_by.empty() && !k.reads.contains(k.head)) {
-            note(k.head, true, k.place, notes);
+        if (known_[k.head].read_by.empty() && !k.has(k.head)) {
+            note(k.head, true, looked.place, notes);
         }
     }
     touched_since_ = true;
@@ -1611,14 +1619,15 @@ Expected<std::vector<Note>> Machine::add_rule(ee::Rule rule, const std::string& 
     made_.clear();
     const uint64_t id = touched_ = again_ ? *std::exchange(again_, {}) : ++last_;
     k.number = change.rule;
-    k.bytes = ee::pack(rule);
+    k.bytes = ee::Few<char, 8>(ee::pack(rule));
     stir(id);
-    enlist(id, k);
+    enlist(id, k, std::move(looked.product));
     if (log_) {
         log_->rules().insert(id);
     }
     if (!known_[RULES].sights.empty()) {
-        LOGOS_TRY_VOID(program_.circuit().change(known_[RULES].base, described(id, k), 1));
+        LOGOS_TRY(const Row row, described(id, k));
+        LOGOS_TRY_VOID(program_.circuit().change(known_[RULES].base, row, 1));
     }
     const bool last = !k.momentary && kind(k.head) == RelKind::plain;
     const bool begins_to = last && momentary(k.head);
@@ -1633,27 +1642,28 @@ Expected<std::vector<Note>> Machine::add_rule(ee::Rule rule, const std::string& 
     return notes;
 }
 
-void Machine::enlist(uint64_t id, const Kept& k)
+void Machine::enlist(uint64_t id, const Kept& k, std::string product)
 {
     known_.change(k.head).filled_by.insert(id);
     suspect(k.head);
-    if (!k.product.empty()) {
-        products_.insert(id);
+    if (!product.empty()) {
+        products_.insert_or_assign(id, std::move(product));
     }
-    for (const size_t r: k.reads) {
+    for (const auto& read: k.reads) {
+        const size_t r = read.relation;
         Known& of = known_.change(r);
         of.read_by.insert(id);
         suspect(r);
         of.readers[k.phase]++;
+        if (read.rests) {
+            of.rested_on_by.insert(id);
+        }
         if (k.phase > 0 && (kind(r) == RelKind::state || kind(r) == RelKind::event)) {
             of.read_later.insert(id);
         }
         if (r >= OWN && (kind(r) == RelKind::event || kind(r) == RelKind::timer)) {
             of.matched_by.insert(id);
         }
-    }
-    for (const size_t r: k.rests_on) {
-        known_.change(r).rested_on_by.insert(id);
     }
 }
 
@@ -1676,7 +1686,8 @@ void Machine::delist(uint64_t id, const Kept& k)
     known_.change(k.head).filled_by.erase(id);
     products_.erase(id);
     suspect(k.head);
-    for (const size_t r: k.reads) {
+    for (const auto& read: k.reads) {
+        const size_t r = read.relation;
         Known& of = known_.change(r);
         of.read_by.erase(id);
         suspect(r);
@@ -1685,9 +1696,7 @@ void Machine::delist(uint64_t id, const Kept& k)
         }
         of.read_later.erase(id);
         of.matched_by.erase(id);
-    }
-    for (const size_t r: k.rests_on) {
-        known_.change(r).rested_on_by.erase(id);
+        of.rested_on_by.erase(id);
     }
 }
 
@@ -1739,8 +1748,9 @@ Expected<void> Machine::remove_rule(ee::Rule rule, const std::string& file)
         return {};
     }
     const Kept k = std::move(*kept_.extract(id));
+    LOGOS_TRY(const ee::Rule was, read(k));
     if (journal_) {
-        given_.push_back([bytes = k.bytes, file = k.file, id, numbers = std::move(removed_)](Machine& m) -> Expected<void> {
+        given_.push_back([bytes = std::string(k.bytes.begin(), k.bytes.end()), file = files_[k.file], id, numbers = std::move(removed_)](Machine& m) -> Expected<void> {
             m.again_ = id;
             LOGOS_TRY(const auto notes, m.add(ee::unpack(bytes), file));
             (void)notes;
@@ -1753,9 +1763,10 @@ Expected<void> Machine::remove_rule(ee::Rule rule, const std::string& file)
             return {};
         });
     }
-    LOGOS_TRY_VOID(answers(ee::unpack(k.bytes), k.phase, k.file, {}, -1));
+    LOGOS_TRY_VOID(answers(was, k.phase, files_[k.file], {}, -1));
     if (!known_[RULES].sights.empty()) {
-        LOGOS_TRY_VOID(program_.circuit().change(known_[RULES].base, described(id, k), -1));
+        LOGOS_TRY(const Row row, described(id, k));
+        LOGOS_TRY_VOID(program_.circuit().change(known_[RULES].base, row, -1));
     }
     delist(id, k);
     if (kind(k.head) == RelKind::plain && known_[k.head].filled_by.empty()) {
@@ -1782,8 +1793,8 @@ Expected<void> Machine::remove(uint64_t number)
     if (!k) {
         return make_error(ErrorCode::NOT_FOUND, "there is no rule {}", number);
     }
-    const std::string file = k->file;
-    return remove(ee::unpack(k->bytes), file);
+    LOGOS_TRY(auto rule, read(*k));
+    return remove(std::move(rule), std::string(files_[k->file]));
 }
 
 Expected<std::vector<Note>> Machine::check(ee::Rule rule, const std::string& file)
@@ -2956,7 +2967,32 @@ void Machine::actions(const std::function<void(size_t, std::span<const Word>)>& 
 std::optional<Machine::Told> Machine::rule(uint64_t number) const
 {
     const Kept* const k = kept_.get(number);
-    return !k ? std::nullopt : std::optional(Told{k->place, text(ee::unpack(k->bytes)), k->phase, k->head, k->reads, k->times});
+    if (!k) {
+        return {};
+    }
+    Told t{place(*k), text(std::move(*read(*k))), k->phase, k->head, {}, k->times};
+    for (const auto& r: k->reads) {
+        t.reads.insert(r.relation);
+    }
+    return t;
+}
+
+Expected<ee::Rule> Machine::read(const Kept& rule) const
+{
+    return ee::unpack(std::string_view(rule.bytes.begin(), rule.bytes.end()));
+}
+
+uint32_t Machine::file_id(const std::string& file)
+{
+    if (file_ids_.emplace(file, uint32_t(files_.size()))) {
+        files_.push_back(file);
+    }
+    return file_ids_.at(file);
+}
+
+std::string Machine::place(const Kept& rule) const
+{
+    return place_of(files_[rule.file], rule.loc);
 }
 
 // The reader keeps the text of rules, and none of a fact.
@@ -3033,11 +3069,10 @@ std::vector<Note> Machine::notes() const
     std::vector<Note> out;
     for (const size_t r: suspects_) {
         const bool filled = !known_[r].filled_by.empty();
-        note(r, filled, kept_.at(*(filled ? known_[r].filled_by : known_[r].read_by).begin()).place, out);
+        note(r, filled, place(kept_.at(*(filled ? known_[r].filled_by : known_[r].read_by).begin())), out);
     }
-    for (const uint64_t id: products_) {
-        const Kept& k = kept_.at(id);
-        out.push_back({Note::product, std::format("{}: {}", k.place, k.product)});
+    for (const auto& [id, product]: products_) {
+        out.push_back({Note::product, std::format("{}: {}", place(kept_.at(id)), product)});
     }
     return out;
 }

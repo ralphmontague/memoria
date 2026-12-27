@@ -733,38 +733,55 @@ struct MachineState::Saving {
         return true;
     }
 
-    static void rule(PackWriter& w, const Kept& k)
+    static void rule(PackWriter& w, const Machine& m, uint64_t id)
     {
-        w.text(k.bytes);
-        w.text(k.file);
+        const Kept& k = m.kept_.at(id);
+        const auto numbers = [&](auto of) {
+            std::vector<uint64_t> n;
+            for (const Kept::Read& r: k.reads) {
+                if (of(r)) {
+                    n.push_back(r.relation);
+                }
+            }
+            return n;
+        };
+        w.text(std::string_view(k.bytes.begin(), k.bytes.end()));
+        w.text(m.files_[k.file]);
         w.number(k.phase);
         w.number(k.head);
         w.number(k.times);
         w.byte(k.on_event);
-        put_numbers(w, k.rests_on);
-        put_numbers(w, k.reads);
-        put_numbers(w, k.aside);
-        w.text(k.product);
+        put_numbers(w, numbers([](const Kept::Read& r) { return r.rests; }));
+        put_numbers(w, numbers([](const Kept::Read&) { return true; }));
+        put_numbers(w, numbers([](const Kept::Read& r) { return r.aside; }));
+        const std::string* const product = m.products_.get(id);
+        w.text(product ? *product : std::string());
     }
     static bool rule(PackReader& r, uint64_t id, Machine& m)
     {
         Kept k;
-        k.bytes = r.text();
-        k.file = r.text();
-        k.phase = r.number();
-        k.head = r.number();
+        k.bytes = ee::Few<char, 8>(r.text());
+        const std::string file(r.text());
+        const uint64_t phase = r.number(), head = r.number();
         k.times = r.number();
         k.on_event = r.byte();
-        times(r, [&] { k.rests_on.insert(r.number()); });
-        times(r, [&] { k.reads.insert(r.number()); });
-        times(r, [&] { k.aside.push_back(r.number()); });
-        k.product = r.text();
-        const auto wrong = [&](size_t relation) { return relation >= m.known_.size(); };
-        if (!r.ok || r.more() || k.times == 0 || k.phase >= m.phases_.size() || wrong(k.head) || std::ranges::any_of(k.reads, wrong)
-            || std::ranges::any_of(k.rests_on, wrong) || std::ranges::any_of(k.aside, wrong)) {
+        std::map<uint64_t, Kept::Read> reads;
+        times(r, [&] { reads[r.number()].rests = 1; });
+        times(r, [&] { reads[r.number()]; });
+        times(r, [&] { reads[r.number()].aside = 1; });
+        std::string product(r.text());
+        const auto wrong = [&](uint64_t relation) { return relation >= m.known_.size(); };
+        if (!r.ok || r.more() || k.times == 0 || phase >= m.phases_.size() || wrong(head) || (!reads.empty() && wrong(reads.rbegin()->first))) {
             return false;
         }
-        m.enlist(id, k);
+        k.phase = uint32_t(phase);
+        k.head = uint32_t(head);
+        for (auto& [relation, read]: reads) {
+            read.relation = uint32_t(relation);
+        }
+        k.reads = ee::Few<Kept::Read, 2>(reads | std::views::values);
+        k.file = m.file_id(file);
+        m.enlist(id, k, std::move(product));
         m.kept_.emplace(id, std::move(k));
         return true;
     }
@@ -921,11 +938,13 @@ struct MachineState::Saving {
             ids = keys_of(m.kept_);
         }
         for (const uint64_t id: ids) {
-            LOGOS_TRY_VOID(c.change(to, m.described(id, m.kept_.at(id)), 1));
+            LOGOS_TRY(const auto row, m.described(id, m.kept_.at(id)));
+            LOGOS_TRY_VOID(c.change(to, row, 1));
         }
         if (there) {
             for (const uint64_t id: gone_of(m.kept_)) {
-                LOGOS_TRY_VOID(c.change(to, m.described(id, type->kept_.at(id)), -1));
+                LOGOS_TRY(const auto row, m.described(id, type->kept_.at(id)));
+                LOGOS_TRY_VOID(c.change(to, row, -1));
             }
         }
         return {};
@@ -946,7 +965,7 @@ const Name& MachineType::name() const
         part(MachineState::Saving::memory(m));
         for (const uint64_t id: MachineState::Saving::keys_of(m.kept_.own())) {
             w.number(id);
-            MachineState::Saving::rule(w, m.kept_.at(id));
+            MachineState::Saving::rule(w, m, id);
         }
         const Circuit& c = m.program_.circuit();
         for (const flow::Symbols* const texts: {&c.symbols(), &c.records().table()}) {
@@ -1353,12 +1372,11 @@ Expected<bool> MachineState::image(SealedShelf& shelf, Machine& m, bool must)
                     return true;
                 }));
             }
-            const Machine::Kept* const k = m.kept_.get(id);
-            if (!k) {
+            if (!m.kept_.contains(id)) {
                 return anew ? Expected<void>{} : shelf.drop(at, at + 1);
             }
             PackWriter w;
-            Saving::rule(w, *k);
+            Saving::rule(w, m, id);
             rules += w.out.size();
             return shelf.put(at, w.out);
         };

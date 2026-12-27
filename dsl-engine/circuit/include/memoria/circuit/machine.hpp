@@ -22,6 +22,7 @@
 #include <memoria/circuit/program.hpp>
 #include <memoria/ee/packed.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -234,17 +235,32 @@ private:
 
         static Holds on(const Holds&) { return {}; }
     };
+    // A rule. Its text is the most of it, and no step reads it.
     struct Kept {
-        std::string bytes;                      // ee::pack of the rule as it was read
-        std::string file, place;
+        struct Read {
+            uint32_t relation: 30;
+            uint32_t rests: 1;                  // a derived one that the rule matches
+            uint32_t aside: 1;                  // a derived one that a negation or an aggregate of it reads
+        };
+
         uint64_t number{};                      // the circuit's
-        size_t phase{}, head{};
         uint64_t times{1};
+        uint32_t phase{}, head{};
+        uint32_t file{};                        // of files_
+        ee::Loc loc;
         bool on_event{};                        // it matches an event, a timer, `+r` or `-r`
         bool momentary{};
-        std::set<size_t> rests_on, reads;       // derived relations that it matches; all that it reads
-        std::vector<size_t> aside;              // of these the derived ones that a negation or an aggregate reads
-        std::string product;                    // the note, if nothing joins two parts of its body
+        ee::Few<Read, 2> reads;                 // wherever in it, by their numbers
+        ee::Few<char, 8> bytes;                 // ee::pack of the rule as it was read
+
+        bool has(size_t relation) const noexcept
+        {
+            return std::ranges::any_of(reads, [&](const Read& r) { return r.relation == relation; });
+        }
+    };
+    struct Looked {
+        Kept kept;
+        std::string place, product;             // the note, if nothing joins two parts of its body
     };
     struct FormAt {
         size_t rows, asked;
@@ -276,12 +292,14 @@ private:
     Wishes wished_;                                     // relations and phases, for the first time by the last rule
     ee::OverMap<std::string, size_t> unused_;           // relations of our own that a rule made which was taken back
     std::set<size_t> unfilled_;                         // likewise what phases see of unanswered events
-    ee::OverHashMap<uint64_t, Kept> kept_;
+    ee::OverFlat<Kept> kept_;                           // by our numbers
+    ee::OverVector<std::string> files_;
+    ee::OverMap<std::string, uint32_t, std::less<>> file_ids_;
     ee::OverFlat<uint64_t> ours_;                       // our numbers by the circuit's
     ee::OverFlat<uint64_t> asks_of_;                    // likewise, the rules that ask for others' sake
     std::unordered_map<uint64_t, uint64_t> gone_;       // likewise, those they had before `put` since the last step
     ee::OverSet<size_t> suspects_;                      // the derived relations that rules read and none fills, or the reverse
-    ee::OverIds products_;                              // the rules with a note of their own
+    ee::OverMap<uint64_t, std::string> products_;       // of the rules with a note of their own, that note
     std::vector<uint64_t> removed_;                     // the numbers in the circuit of the rule that goes
     std::set<uint64_t> moved_;                          // rules with more than one number since then, by ours
     ee::OverVector<size_t> special_;                    // the relations that are more than derived or given
@@ -445,14 +463,18 @@ private:
     // `answered(..) :-` its body, for each event of its own that somebody asks about.
     Expected<void> answers(const ee::Rule& rule, size_t phase, const std::string& file, std::optional<size_t> only, int weight);
     Expected<void> unanswered(size_t event, size_t phase, int weight);
-    Row described(uint64_t id, const Kept& rule);
+    Expected<Row> described(uint64_t id, const Kept& rule);
+    uint32_t file_id(const std::string& file);
+    std::string place(const Kept& rule) const;
+    // As it was read.
+    Expected<ee::Rule> read(const Kept& rule) const;
 
     // The relation's note, if it deserves one, at a rule that fills or reads it.
     void note(size_t relation, bool filled, const std::string& place, std::vector<Note>& out) const;
     void suspect(size_t relation);
 
     // The checks, in the user's terms.
-    Expected<Kept> look_at(const ee::Rule& rule, const std::string& file) const;
+    Expected<Looked> look_at(const ee::Rule& rule, const std::string& file) const;
     bool momentary(size_t relation) const noexcept;
     bool momentary(const Kept& rule, const std::set<size_t>& but = {}) const;
     Expected<void> may_last(size_t relation, const std::string& why) const;
@@ -475,7 +497,7 @@ private:
     Expected<void> go_back();
     bool tells() const noexcept { return log_ && !part_ && !taking_back_; }
     // A rule that there is now, in what the machine knows by relations.
-    void enlist(uint64_t id, const Kept& rule);
+    void enlist(uint64_t id, const Kept& rule, std::string product);
     void delist(uint64_t id, const Kept& rule);
     Expected<std::vector<Note>> add_rule(ee::Rule rule, const std::string& file);
     Expected<void> remove_rule(ee::Rule rule, const std::string& file);
