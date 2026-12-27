@@ -840,6 +840,43 @@ bool predicate_implied(ExprRef where, ExprRef pred, const Table& t)
     return true;
 }
 
+// S15 (docs/sql-stored-expressions-design.md): what ON CONFLICT's target names is there and binds
+// (PostgreSQL's transformOnConflictClause); `rel` the relation as the statement names it, a view too.
+// Which index it is (insert_on_conflict's) is asked when it runs.
+Expected<void> conflict_target_binds(Binder& b, const Table& t, const std::string& rel, ConflictRef oc)
+{
+    if (!oc.constraint().empty()) {
+        const auto name = oc.constraint();
+        const bool there = std::ranges::contains(t.checks, name, &Table::Check::name) || std::ranges::contains(t.fkeys, name, &ForeignKey::name)
+            || std::ranges::any_of(t.uniques, [&](const UniqueKey& u) { return u.name == name && !u.index; })
+            || std::ranges::any_of(t.cols, [&](const Column& c) { return c.not_null && c.nn_name == name; });
+        if (there) return {};
+        return sql_error("42704", std::format("constraint \"{}\" for table \"{}\" does not exist", name, rel));
+    }
+    if (oc.cols().empty() && oc.update()) {
+        return sql_error_detail_hint("42601", "ON CONFLICT DO UPDATE requires inference specification or constraint name", {},
+                                     "For example, ON CONFLICT (column_name).");
+    }
+    for (size_t k = 0; k < oc.cols().size(); k++) {
+        const ExprRef x = k < oc.exprs().size() ? ExprRef(oc.exprs()[k]) : ExprRef();
+        if (!x) {
+            if (t.find(oc.cols()[k]) < 0) return sql_error("42703", std::format("column \"{}\" does not exist", oc.cols()[k]));
+        }
+        else if (x.kind() == EK::column && x.qual().empty()) {
+            if (t.find(x.text()) < 0) return sql_error_at("42703", std::format("column \"{}\" does not exist", x.text()), x.pos());
+        }
+        else {
+            LOGOS_TRY(auto bx, b.bind_index_part(x, t, false, true, x.pos()));
+            (void)bx;
+        }
+    }
+    if (oc.index_where()) {
+        LOGOS_TRY(auto bw, b.bind_index_part(*oc.index_where(), t, true, true));
+        (void)bw;
+    }
+    return {};
+}
+
 // INSERT ... ON CONFLICT (docs 6.6): the proposed rows one at a time against
 // the table's state, the statement's writes included.
 // F5: a row's BEFORE INSERT triggers, its checks, then its conflict, as
@@ -883,23 +920,11 @@ Expected<void> insert_on_conflict(Prepared& p, Ctx& ctx, Binder& b, Table& t, co
     std::vector<const Index*> derived_arbiters;
     if (!oc.constraint().empty()) {
         bool found = false;
-        // A constraint's name: not a CREATE UNIQUE INDEX's (Q-R38: taken),
-        // a CHECK's has no index (42809).
+        // A constraint's name (conflict_target_binds'): a key's, another has no index.
         for (size_t u = 0; u < nk; u++) {
             if (t.uniques[u].name == oc.constraint() && !st.catalog().index(rel_key(t.schema, oc.constraint()))) arbiter[u] = found = true;
         }
-        for (const Index* ix: derived) {
-            if (ix->name == oc.constraint()) {
-                derived_arbiters.push_back(ix);
-                found = true;
-            }
-        }
-        if (!found && std::ranges::any_of(t.checks, [&](const auto& c) { return c.name == oc.constraint(); })) {
-            return sql_error("42809", "constraint in ON CONFLICT clause has no associated index");
-        }
-        if (!found) {
-            return sql_error("42704", std::format("constraint \"{}\" for table \"{}\" does not exist", oc.constraint(), t.name));
-        }
+        if (!found) return sql_error("42809", "constraint in ON CONFLICT clause has no associated index");
     }
     else if (!oc.cols().empty()) {
         std::vector<int> cols;
@@ -907,29 +932,15 @@ Expected<void> insert_on_conflict(Prepared& p, Ctx& ctx, Binder& b, Table& t, co
         const l3::Scope scope{&t};
         for (size_t k = 0; k < oc.cols().size(); k++) {
             const ExprRef x = k < oc.exprs().size() ? ExprRef(oc.exprs()[k]) : ExprRef();
-            if (x && x.kind() == EK::column && x.qual().empty()) {
-                const int i = t.find(x.text());
-                if (i < 0) return sql_error_at("42703", std::format("column \"{}\" does not exist", x.text()), x.pos());
-                cols.push_back(i);
+            if (!x || (x.kind() == EK::column && x.qual().empty())) {
+                cols.push_back(t.find(x ? x.text() : oc.cols()[k]));
                 continue;
             }
-            if (x) {
-                LOGOS_TRY(auto bx, b.bind_index_part(x, t, false, true, x.pos()));
-                (void)bx;
-                LOGOS_TRY(auto tx, l3::of(*with_schemas(st, borrowed(x), t), scope));   // S8
-                exprs.push_back(std::move(tx));
-                continue;
-            }
-            const int i = t.find(oc.cols()[k]);
-            if (i < 0) return sql_error("42703", std::format("column \"{}\" does not exist", oc.cols()[k]));
-            cols.push_back(i);
+            LOGOS_TRY(auto tx, l3::of(*with_schemas(st, borrowed(x), t), scope));   // S8
+            exprs.push_back(std::move(tx));
         }
         std::ranges::sort(cols);
         cols.erase(std::unique(cols.begin(), cols.end()), cols.end());
-        if (oc.index_where()) {
-            LOGOS_TRY(auto bw, b.bind_index_part(*oc.index_where(), t, true, true));
-            (void)bw;
-        }
         const ExprH where = oc.index_where() ? with_schemas(st, borrowed(oc.index_where()), t) : ExprH();   // S8
         bool found = false;
         if (exprs.empty()) {   // a key without a predicate fits any inference WHERE
@@ -968,9 +979,6 @@ Expected<void> insert_on_conflict(Prepared& p, Ctx& ctx, Binder& b, Table& t, co
         }
     }
     else {
-        if (oc.update()) {
-            return sql_error("42601", "ON CONFLICT DO UPDATE requires inference specification or constraint name");
-        }
         arbiter.assign(nk, !t.part_spec);   // (P1c2b: a partitioned table's: its leaves' keys, below)
         derived_arbiters = derived;
         every_arbiter = true;
@@ -2266,6 +2274,7 @@ Expected<void> run_insert(Prepared& p, Ctx& ctx)
     // read (the target's and excluded's) need SELECT, as PostgreSQL's.
     std::vector<std::pair<int, BExprP>> conflict_sets;
     BExprP conflict_where;
+    if (s.on_conflict()) { LOGOS_TRY_VOID(conflict_target_binds(b, *t, shape.name, cs.on_conflict())); }   // S15
     if (s.on_conflict() && s.on_conflict().update()) {
         const auto outer = std::exchange(b.read_before, &conflict_written);
         b.target_read = target_read;

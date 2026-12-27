@@ -1693,3 +1693,52 @@ TEST_CASE("sql l3: S14, the rows an ALTER TABLE writes anew are asked", "[sql][l
         std::filesystem::remove(path, ec);
     }
 }
+
+// S15 (docs/sql-stored-expressions-design.md): what a body names is looked up when it is made, not at its calls:
+// ON CONFLICT's target; a WITH query that nothing reads.
+TEST_CASE("sql l3: S15, a body's names are looked up when it is made", "[sql][l3]")
+{
+    using Rows = std::vector<std::string>;
+    struct Flag {
+        Flag() { Binder::check_resolutions = true; }
+        ~Flag() { Binder::check_resolutions = false; }
+    } flag;
+    auto db = Database::open();
+    REQUIRE(db);
+    for (const char* s: {
+             "CREATE ROLE reader",
+             "CREATE TABLE t (a int PRIMARY KEY, b int, CONSTRAINT bc CHECK (b > 0))",
+             "CREATE TABLE secret (x int)",
+         }) {
+        INFO(s);
+        CHECK(run(*db, s) == "ok");
+    }
+    auto made = [&](const std::string& target) {
+        const std::string insert = "INSERT INTO t VALUES (1, 1) ON CONFLICT " + target;
+        const auto quoted = run(*db, "CREATE OR REPLACE FUNCTION f() RETURNS void LANGUAGE sql AS '" + insert + "'");
+        const auto tree = run(*db, "CREATE OR REPLACE FUNCTION g() RETURNS void LANGUAGE sql BEGIN ATOMIC " + insert + "; END");
+        CHECK(quoted == tree);
+        return tree;
+    };
+    CHECK(made("ON CONSTRAINT nosuch DO NOTHING") == "42704");
+    CHECK(made("(a, nosuch) DO NOTHING") == "42703");
+    CHECK(made("((nosuch + 1)) DO NOTHING") == "42703");
+    CHECK(made("(a) WHERE nosuch > 1 DO NOTHING") == "42703");
+    CHECK(made("DO UPDATE SET b = 1") == "42601");
+    // Whether it has an index is the run's question.
+    CHECK(made("ON CONSTRAINT bc DO NOTHING") == "ok");
+    CHECK(run(*db, "SELECT g()") == "42809");
+    CHECK(made("ON CONSTRAINT t_pkey DO UPDATE SET b = t.b + 1") == "ok");
+    CHECK(run(*db, "SELECT g(); SELECT f(); SELECT g()") == "ok");
+    CHECK(column_of(*db, "SELECT b::text FROM t") == Rows{"3"});
+    // A WITH query that nothing reads: held, and bound for its errors alone.
+    CHECK(run(*db, "WITH x AS (SELECT nosuch FROM t) SELECT 1") == "42703");
+    CHECK(run(*db, "WITH x (p, q) AS (SELECT a FROM t) SELECT 1") == "42P10");
+    CHECK(run(*db, "CREATE VIEW v AS WITH x AS (SELECT * FROM secret), y AS (SELECT * FROM x) SELECT 1 AS one") == "ok");
+    CHECK(run(*db, "DROP TABLE secret") == "2BP01");
+    CHECK(run(*db, "CREATE FUNCTION h() RETURNS int LANGUAGE sql BEGIN ATOMIC WITH x AS (DELETE FROM t) SELECT 1; END") == "ok");
+    CHECK(run(*db, "SET ROLE reader; WITH x AS (SELECT * FROM secret) SELECT 1") == "ok");
+    CHECK(run(*db, "SELECT * FROM secret") == "42501");
+    CHECK(run(*db, "RESET ROLE; SELECT h()") == "ok");
+    CHECK(column_of(*db, "SELECT count(*)::text FROM t") == Rows{"0"});
+}

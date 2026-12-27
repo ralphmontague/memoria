@@ -134,6 +134,7 @@ struct Binder::CteDef {
     bool in_anchor{};   // its non-recursive term is bound
     std::vector<SqlType> work_types;
     std::vector<std::string> work_names;
+    bool read{};        // something names it
     bool dml{};         // G6: a data-modifying statement's rows (work_id's)
     bool returning{};   // it has RETURNING
 };

@@ -673,9 +673,16 @@ Expected<void> check_sql_body(Engine& e, const Function& f, const Stmt& create)
 {
     auto& st = *e.st;
     int shift = 0;
+    // Not of a place: functions.c's context.
+    auto of_function = [&](Error&& err) -> Unexpected {
+        const std::string line = std::format("SQL function \"{}\"", f.name);
+        auto c = sql_context(err);
+        return sql_error_fields(sqlstate(err), sql_message(err), sql_detail(err), sql_hint(err), c.empty() ? line : c + "\n" + line);
+    };
+    const bool quoted = f.body_kind != 'r' && f.body_kind != 'a';   // (a standard body is the statement's own text)
     auto placed = [&](Error&& err) -> Unexpected {
         const int at = sql_position(err);
-        if (at <= 0) return Unexpected(std::move(err));
+        if (at <= 0) return quoted ? of_function(std::move(err)) : Unexpected(std::move(err));
         return Unexpected(repositioned(std::move(err), body_offset(create, f, shift, uint32_t(at - 1))));
     };
     auto made = make_fn_body(e, f, false);
@@ -683,11 +690,7 @@ Expected<void> check_sql_body(Engine& e, const Function& f, const Stmt& create)
         // A parse error's place: fn_statements' shift.
         shift = f.body_kind == 'r' ? 7 : f.body_kind == 'a' ? 44 : 0;
         Error err = std::move(made.error());
-        if (sql_position(err) > 0) return placed(std::move(err));
-        // Not of a place: functions.c's context.
-        const std::string line = std::format("SQL function \"{}\"", f.name);
-        auto c = sql_context(err);
-        return sql_error_fields(sqlstate(err), sql_message(err), sql_detail(err), sql_hint(err), c.empty() ? line : c + "\n" + line);
+        return sql_position(err) > 0 ? placed(std::move(err)) : of_function(std::move(err));
     }
     auto body = std::move(*made);
     // F7: a polymorphic function's statements are parsed only (fmgr_sql_validator's):

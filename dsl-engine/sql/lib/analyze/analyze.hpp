@@ -643,6 +643,7 @@ private:
     // reused), for coerce to record the type a node is coerced to.
     std::unordered_map<const void*, std::pair<const void*, SExpr>> rec_src_;
     Expected<RExpr> cte_plan(CteDef& c);
+    Expected<void> cte_unread(CteDef& c);
     Expected<RExpr> cte_from_within(CteDef& c, Scope& s);
     Expected<SExpr> resolve(std::string_view qual, std::string_view name, Scope& s, Pos pos);
     Resolution last_res_{};   // resolve's (M3 Q1), while `resolutions` is set

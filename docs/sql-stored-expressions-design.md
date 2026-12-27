@@ -5,7 +5,7 @@ Status: built 2026-12-22: S1, S2, S3, S4a, S4b, S4c, S4d, S5, S6a, S6b, S6b2 and
 refused, the text paths of tables, indexes and domains removed; S8 (names under any
 search path) built 2026-12-27; S9 (dependencies by identifier): built 2026-12-27; S10 (fields
 named by their types), S11 (a field dropped), S12 (a column dropped), S13
-(a column's type changed) and S14 (the rows asked again): built 2026-12-27,
+(a column's type changed), S14 (the rows asked again) and S15 (what a body names): built 2026-12-27,
 catalog format 8 (M2 of
 [sql-architecture-design.md](sql-architecture-design.md); the IRs per
 [sql-ir-design.md](sql-ir-design.md)).
@@ -1056,6 +1056,33 @@ without its history), so S4 introduces the format number and the migration (D8).
    **Tests**: `sql l3: S14, ...` (both stores, opens); `tests/pgdiff/inputs/stored_rows_asked.sql`,
    whose differences are the CHECKs over functions (above), an index's error without its place and
    ADD COLUMN .. UNIQUE, not supported.
+
+15. **S15. What a body names, looked up when it is made.** Decided and built 2026-12-27.
+
+   **What was wrong.** The target of ON CONFLICT was looked at when the rows were written. A
+   function whose body named a constraint, a column or an expression that is not there was made and
+   failed at each call; a stored tree kept the name of a constraint that never was. And a WITH
+   query that nothing reads was not bound at all: its errors passed unseen, and a view, a
+   materialized view or a standard body with one could not be made (the binder's record had
+   nothing of it, XX000).
+
+   **The rule.**
+   - ON CONFLICT's target is bound with the statement (`conflict_target_binds`; PostgreSQL's
+     transformOnConflictClause), so by CREATE FUNCTION too: the constraint is one of the table's of
+     any kind (42704), a column is the table's (42703), an expression and the predicate bind,
+     DO UPDATE has a target (42601). What needs the indexes stays with the run, as in PostgreSQL: a
+     constraint without one (42809), a target no unique index fits (42P10).
+   - A WITH query that nothing reads is bound after the query it belongs to (`Binder::cte_unread`)
+     and its plan dropped: it is not run and needs no privilege. Within a view that is read it is
+     not bound again.
+   - An error of a quoted body that has no place names the function (CONTEXT).
+
+   **Not done.** PREPARE of a statement that writes binds nothing before its first EXECUTE; an
+   unread WITH query of an INSERT, UPDATE, DELETE or MERGE that is no stored body is not bound.
+   ON CONFLICT ON CONSTRAINT of an updatable view takes its table's constraints, which PostgreSQL
+   refuses.
+
+   **Tests**: `sql l3: S15, ...`; `tests/pgdiff/inputs/stored_bound_names.sql`.
 
 ## 5. Costs
 

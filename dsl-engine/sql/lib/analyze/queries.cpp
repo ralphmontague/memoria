@@ -1036,6 +1036,13 @@ Expected<RExpr> Binder::query(QueryRef q, Scope* parent, std::vector<SExpr>* cor
         }
         return select(q, parent, corr);
     }();
+    // (A view's, when it is read: they bound at its CREATE.)
+    if (view_depth_ == 0 || resolutions) {
+        for (const auto& d: defs | std::views::reverse) {   // (one that another unread one reads: with it)
+            if (!r || d->read) continue;
+            if (auto x = cte_unread(*d); !x) r = Unexpected(std::move(x.error()));
+        }
+    }
     cte_env_.resize(env_size);
     if (resolutions && r) [[unlikely]] resolutions->outputs[q.id()] = (*r)->get_names();   // M3 Q2
     return r;

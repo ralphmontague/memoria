@@ -105,6 +105,23 @@ Expected<RExpr> Binder::cte_from_within(CteDef& c, Scope& s)
     return make::lateral_join(make::lateral(std::move(*plan), std::move(frame)), nullptr, {}, JoinKind::inner);
 }
 
+// S15 (docs/sql-stored-expressions-design.md): a WITH query that nothing reads, bound for its errors
+// and its record alone: it is not run, so it needs no privilege and no rows from before the statement.
+Expected<void> Binder::cte_unread(CteDef& c)
+{
+    const size_t np = perms.size(), ns = snapshots.size();
+    std::vector<SExpr> around;
+    auto* const corr = std::exchange(c.corr, c.corr ? &around : nullptr);
+    auto plan = cte_plan(c);
+    c.corr = corr;
+    perms.resize(np);
+    snapshots.resize(ns);
+    if (!plan) return Unexpected(std::move(plan.error()));
+    if (c.cols.size() <= (*plan)->get_names().size()) return {};
+    return sql_error_at("42P10", std::format("WITH query \"{}\" has {} columns available but {} columns specified", c.name,
+                                             (*plan)->get_names().size(), c.cols.size()), uint32_t(c.pos));
+}
+
 Expected<RExpr> Binder::cte_plan(CteDef& c)
 {
     if (stack_too_deep()) [[unlikely]] return stack_depth_error();
@@ -787,6 +804,7 @@ Expected<RExpr> Binder::relation_body(RangeRef t, Scope& s)
             else if (auto tb = st_.catalog().table(key)) resolved(t.id(), Resolution{.kind = Resolution::K::relation, .rid = tb->oid});
         }
         if (cte) {
+            cte->read = true;
             if (cte->work_id) {
                 cte->work_used = true;
                 plan = make::worktable(cte->work_id, cte->work_types, cte->work_names);

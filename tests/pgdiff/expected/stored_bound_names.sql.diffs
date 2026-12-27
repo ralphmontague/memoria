@@ -1,0 +1,14 @@
+# stored_bound_names.sql: the units known to differ from PostgreSQL 19 (docs/sql-stored-expressions-design.md, S15).
+37    # ON CONFLICT ON CONSTRAINT of an updatable view takes its table's constraints
+43    # no place in the error (the columns of ON CONFLICT have none in L2)
+45    # as 43
+62    # as 43
+63    # as 43
+66    # as 43, DO UPDATE's column
+67    # as 43, ON CONFLICT itself
+77    # as 67
+79    # as 66
+81    # as 43
+97    # as 37
+101   # ON CONFLICT with an expression on a view is not supported
+120   # WITH .. AS MATERIALIZED is taken, not kept
