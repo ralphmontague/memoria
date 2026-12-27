@@ -22,6 +22,7 @@
 #include <memoria/circuit/circuit.hpp>
 #include <memoria/ee/ir.hpp>
 #include <memoria/ee/over.hpp>
+#include <memoria/ee/packed.hpp>
 
 #include <functional>
 #include <map>
@@ -93,19 +94,23 @@ public:
 private:
     enum class How: uint8_t { plain, aggregated, negated };
 
+    struct Read {
+        uint32_t relation: 30;
+        How how: 2;
+    };
     struct Known {
-        uint32_t file;                          // of files_
+        uint32_t file{};                        // of files_
         ee::Loc loc;                            // the first one's, if it was added more than once
-        uint64_t times;
-        size_t head;
-        std::vector<std::pair<size_t, How>> reads;      // each relation once, the most of its hows
+        uint32_t head{};
+        uint64_t times{};
+        ee::Few<Read, 2> reads;                 // each relation once, the most of its hows
     };
     struct Relation_ {
-        ee::OverSet<uint64_t> filled_by, read_by;       // rules
+        ee::OverIds filled_by, read_by;                 // rules
 
         static Relation_ on(const Relation_& base)
         {
-            return {ee::OverSet<uint64_t>::on(base.filled_by), ee::OverSet<uint64_t>::on(base.read_by)};
+            return {ee::OverIds::on(base.filled_by), ee::OverIds::on(base.read_by)};
         }
     };
 
@@ -113,7 +118,7 @@ private:
     Circuit circuit_;
     std::function<std::string(size_t)> names_;
     ee::OverVector<Relation_> relations_;
-    ee::OverHashMap<uint64_t, Known> rules_;            // by the circuit's numbers
+    ee::OverFlat<Known> rules_;                         // by the circuit's numbers
     ee::OverMap<uint64_t, std::vector<Note>> products_;
     ee::OverVector<std::string> files_;
     ee::OverMap<std::string, uint32_t, std::less<>> file_ids_;
@@ -129,7 +134,7 @@ private:
     std::string circle(const Known& rule) const;
     void suspect(size_t relation);
     void note(size_t relation, bool filled, const Known& rule, std::vector<Note>& out) const;
-    static std::vector<std::pair<size_t, How>> reads_of(const ee::Rule& rule);
+    static ee::Few<Read, 2> reads_of(const ee::Rule& rule);
 };
 
 }

@@ -234,3 +234,65 @@ A machine that stands alone is opened and kept at the costs it had ([datalog-sta
 a step's commit the same 104.8 K.
 
 The patterns that watch their relations made a step go over all watches, two for each relation that changes are asked of. Now it looks at those whose relation changed.
+
+## 12. What a step does not read
+
+**Status of sections 12 and 13:** draft, 2026-12-26.
+
+A machine of a million rules takes 2.3 KB for each, and 2.8 KB if it was made in a store. Whose they are (`machine_memory_bench big`, 20,000 rules; what the process has once is left out):
+
+| What | Bytes a rule | Read by a step |
+|---|---|---|
+| the network's tables: edges by their beginning and by their constants, tokens | 200 | yes |
+| the maps of edges: by what an edge is, a key as a string; by its number | 430 | no |
+| sets of rules' numbers in what a relation is: who fills it, reads it, matches it, rests on it | 390 | no |
+| a rule: its text packed, its file and place, the sets of what it reads and rests on | 740 | its phase and its head, for `sys_fired` and its kin |
+| the same relations and rules for the program of the circuit, for its notes and for what it says of a circle | 350 | no |
+| the machine's number of a rule by the circuit's | 80 | yes |
+
+There are two ways for what a step does not read: to lie on the disk, or to be small.
+
+- **The rule's text goes to the disk.** It is the longest part, nothing walks over it, it is read a rule at a time, by the rule's number, and it is in the image already, a value for each rule. A machine
+  without a store has it in memory, packed.
+- **Numbers stay in memory, and small.** A set of rules' numbers as a tree takes 48 bytes for a number of four; the maps of edges have the same cells twice, in strings of their own. Packed, all of them
+  are some 200 bytes a rule. To read them from the disk would save these, and would cost a second format of each with its pieces to be written at a commit, and a read of the disk or more
+  for each rule that comes: a model that adds a thousand rules would wait for a thousand reads. If a machine is ever to have so many rules that this counts, the containers have one place where another
+  kind can be put under them.
+
+**Packed containers** (`memoria/ee/packed.hpp`), which stand on others of their kind as those of `over.hpp` do:
+
+- **`OverIds`**, a set of numbers in order: chunks of 65,536 by the upper bits, each a sorted array of 16-bit numbers, the first eight within the chunk, or a bitmap once that is smaller. Two bytes a
+  number, and an eighth of one in the densest. One of up to eight numbers near to each other takes what one node of a `std::set` does.
+- **`OverFlat<V>`**, a hash table by a number with its elements in one array: 1.3 to 1.9 times their size, no node for each. A reference is good till the next insertion.
+- **`Few<T, N>`**, a few plain things that do not change: within, or in an array of the exact size.
+- **The edges** (`circuit/lib/edges.hpp`): a record for each, with the pattern, the number it begins at, its own, how many rules go through it, and where its constants are; and two tables of the
+  records' places, by the hash of what an edge is and of its number. An edge is compared with the record, there is no string.
+
+**A rule** has in memory its number in the circuit, its phase, its head, how many times it is there, its file, line and column, two flags, and the relations that it reads, four bytes each, with
+whether it rests on them and whether a negation or an aggregate reads them. The checks of a new rule walk over these, from relation to rule and on, so they stay. The text, `ee::pack` of the rule as
+it was read, is there or on the shelf.
+
+- **Where it is read from.** Who opens a machine may give, besides the shelf, a way to get a shelf of the last commit at any time: `MachineState::open(shelf, machine, between)`. `StoredMachine` gives a
+  snapshot, made when the first text is asked for after a commit. The texts of an opened image are not kept; those of rules that came since are in memory until an image has them.
+- **Who reads.** A rule that goes, for `back` and the notes; a rule that has to be put in another way, when a state gets a version or a relation on demand a form; `Machine::rule`, for `why` and the
+  texts of diagnoses; `sys_rule`, all of them once some rule asks for it. No step.
+- **An error of the disk** is an error of whoever asked. A change of rules reads what it needs before it changes anything, and has it till its end, so that what it did can be taken back without
+  reading; a rule that was to go and cannot be told stays. Where that is not so, the machine says that it is of no use.
+- **A type** has the texts in memory, once for all its machines.
+
+## 13. Laws and steps of stage 3
+
+- **C1. The packed containers** say what those of `std` do, over any history, one on another too.
+- **C2. A machine says the same** with its texts on the shelf and in memory: S1 to S3 of [datalog-state-design.md](datalog-state-design.md) run on machines that read theirs.
+- **C3. A step reads nothing from the shelf**: counted by the test's shelf.
+- **C4. An error of the shelf** at any read leaves the machine as it was, or says that it is of no use: one of the two, never another answer.
+
+| Step | What | Bytes a rule, 100,000 rules: made, opened from a file |
+|---|---|---|
+| | before | 2,370, 2,796 |
+| S3a | `OverIds`, `OverFlat`, `Few`: the sets of a relation's rules, the program's bookkeeping, the numbers of rules | 1,628, 2,056 |
+| S3b | the edges | |
+| S3c | a rule's description apart from its text | |
+| S3d | texts read from the shelf | |
+
+Each with the instructions of the probes before and after; at the end 1,000,000 rules too.

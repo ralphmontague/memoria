@@ -20,6 +20,7 @@
 
 #include <memoria/circuit/demand.hpp>
 #include <memoria/circuit/program.hpp>
+#include <memoria/ee/packed.hpp>
 
 #include <cstdint>
 #include <deque>
@@ -192,7 +193,7 @@ private:
     };
     // What a relation is by the rules, and what it has by the steps, apart: of a type the first is its machines' too.
     struct Known {
-        using Rules = ee::OverSet<uint64_t>;    // by our numbers
+        using Rules = ee::OverIds;              // by our numbers
 
         size_t base{};                          // in program_, as the first phase reads it
         std::optional<size_t> waits;            // a timer's rows that no step has had yet
@@ -276,11 +277,11 @@ private:
     ee::OverMap<std::string, size_t> unused_;           // relations of our own that a rule made which was taken back
     std::set<size_t> unfilled_;                         // likewise what phases see of unanswered events
     ee::OverHashMap<uint64_t, Kept> kept_;
-    ee::OverHashMap<uint64_t, uint64_t> ours_;          // our numbers by the circuit's
-    ee::OverHashMap<uint64_t, uint64_t> asks_of_;       // likewise, the rules that ask for others' sake
+    ee::OverFlat<uint64_t> ours_;                       // our numbers by the circuit's
+    ee::OverFlat<uint64_t> asks_of_;                    // likewise, the rules that ask for others' sake
     std::unordered_map<uint64_t, uint64_t> gone_;       // likewise, those they had before `put` since the last step
     ee::OverSet<size_t> suspects_;                      // the derived relations that rules read and none fills, or the reverse
-    ee::OverSet<uint64_t> products_;                    // the rules with a note of their own
+    ee::OverIds products_;                              // the rules with a note of their own
     std::vector<uint64_t> removed_;                     // the numbers in the circuit of the rule that goes
     std::set<uint64_t> moved_;                          // rules with more than one number since then, by ours
     ee::OverVector<size_t> special_;                    // the relations that are more than derived or given

@@ -21,6 +21,7 @@
 #include "rows.hpp"
 
 #include <memoria/ee/over.hpp>
+#include <memoria/ee/packed.hpp>
 
 #include <algorithm>
 #include <cstring>
@@ -112,7 +113,7 @@ struct Circuit::Impl {
         std::optional<size_t> budget{}; // of a recursion with it, in levels a step
         bool asks{};                    // read by a negation or an aggregate only: it waits for what is finished
         size_t node{};                  // among `ranks`
-        OverHashSet<uint64_t> rules{};  // those with it as their head, by number
+        ee::OverIds rules{};            // those with it as their head, by number
 
         // Recursion (docs/datalog-recursion-design.md).
         std::optional<size_t> leveled{};                // its rows with levels, if it ever was in a group
@@ -126,7 +127,7 @@ struct Circuit::Impl {
             Rel r{.is = base.is, .orders = base.orders, .readings = base.readings, .keyless = base.keyless, .absences = base.absences,
                   .asked_by = base.asked_by, .cut = base.cut, .found_for = base.found_for, .values_of = base.values_of,
                   .grouped_for = base.grouped_for, .groups_of = base.groups_of, .id = base.id, .stage = base.stage, .budget = base.budget,
-                  .asks = base.asks, .node = base.node, .rules = OverHashSet<uint64_t>::on(base.rules), .leveled = base.leveled,
+                  .asks = base.asks, .node = base.node, .rules = ee::OverIds::on(base.rules), .leveled = base.leveled,
                   .recursive = base.recursive, .plain = base.plain, .group = base.group};
             return r;
         }
@@ -329,7 +330,7 @@ struct Circuit::Impl {
         uint64_t edges{};
         Places wait{};                  // of (pattern, b, values), a waiting row's columns
         Places place{};                 // of each value, among the key and the others of a waiting row
-        OverMap<uint64_t, uint64_t> kids{};             // b: its edges of this pattern
+        ee::OverFlat<uint64_t> kids{};                  // b: its edges of this pattern
 
         // By the constants (section 4, "The other way round"); made when first taken.
         bool by_consts{};               // its edges are in net_by_consts

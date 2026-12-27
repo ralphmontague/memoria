@@ -98,7 +98,7 @@ Expected<void> Program::declare(const ee::Program& more)
     return {};
 }
 
-std::vector<std::pair<size_t, Program::How>> Program::reads_of(const ee::Rule& rule)
+ee::Few<Program::Read, 2> Program::reads_of(const ee::Rule& rule)
 {
     std::map<size_t, How> reads;
     const std::function<void(const std::vector<Literal>&, bool)> body = [&](const std::vector<Literal>& literals, bool inside) {
@@ -121,7 +121,14 @@ std::vector<std::pair<size_t, Program::How>> Program::reads_of(const ee::Rule& r
         }
     };
     body(rule.body, false);
-    return {reads.begin(), reads.end()};
+    std::vector<Read> out;
+    for (const auto& [r, how]: reads) {
+        Read read;
+        read.relation = uint32_t(r);
+        read.how = how;
+        out.push_back(read);
+    }
+    return ee::Few<Read, 2>(out);
 }
 
 std::string Program::place(uint32_t file, ee::Loc loc) const
@@ -253,7 +260,7 @@ Expected<std::vector<Note>> Program::add(ee::Rule rule, const std::string& file)
     if (file_ids_.emplace(file, uint32_t(files_.size()))) {
         files_.push_back(file);
     }
-    Known known{file_ids_.at(file), rule.loc, 1, size_t(rule.head.rel_id), reads_of(rule)};
+    Known known{file_ids_.at(file), rule.loc, uint32_t(rule.head.rel_id), 1, reads_of(rule)};
     const auto change = circuit_.change_rule(rule, 1);
     if (!change) {
         if (!circuit_.circle().empty()) {
