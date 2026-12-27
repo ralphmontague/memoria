@@ -705,6 +705,17 @@ law reads.
 - **Open:** making each view's AST from its tree in place of parsing its text. This is
   measured at Q3 on a store of 10k views (the probe to be written then).
 
+| Probe (Q13, S9c; 100k rows, the median of 3 runs) | Before | After | Change |
+|---|---|---|---|
+| prepare-ddl | 646,301,436 | 646,846,094 | +0.08 % |
+| prepare-insert | 36,522,508 | 36,484,297 | −0.10 % |
+| prepare-view | 264,024,128 | 264,532,996 | +0.19 % |
+| upsert-expr-insert | 6,412,840,668 | 6,411,197,014 | −0.03 % |
+| insert (control) | 1,056,957,071 | 1,056,805,326 | −0.01 % (spread 0.03 %) |
+
+(`scripts/perf-probe.sh`.) A body that writes costs its `CREATE FUNCTION` one more binding of
+each statement, as a body that reads does; its call runs the printed text as before.
+
 ## 6. Questions (decided 2026-12-22 as recommended)
 
 - **Q10. The record now, or M3 after M4?** Without the record, M3 waits for M4's binder
