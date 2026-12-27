@@ -318,7 +318,11 @@ Expected<Value> eval_dl(const BExpr& e, RowRef row, Ctx& ctx)
         }
 
         case DlFn::cat: {
+            size_t bytes = 0;
+            for (size_t i = 0; i < n; i++) bytes += arg(i).s.size();
+            if (bytes > MaxValueBytes) return too_long();       // n(cat(x, x)) :- n(x) ends here
             std::string r;
+            r.reserve(bytes);
             for (size_t i = 0; i < n; i++) r += arg(i).s;
             return text_value(std::move(r), ctx.pool);
         }

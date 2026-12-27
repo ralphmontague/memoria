@@ -488,8 +488,9 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
             if (!notes) refused(notes.error());
             else said.insert(said.end(), notes->begin(), notes->end());
         }
+        std::set<std::string_view> told;                    // of the alternatives of a rule the same is said
         for (const auto& n: said) {
-            if (m.holds(n)) std::cout << "note: " << n.text << "\n";       // the rules after may have made it untrue
+            if (m.holds(n) && told.insert(n.text).second) std::cout << "note: " << n.text << "\n";       // the rules after may have made it untrue
         }
     };
     const auto change = [&](const std::string& what, const std::string& where, int weight) {

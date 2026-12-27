@@ -97,6 +97,7 @@ std::string Teller::tree(const circuit::Explanation& e, size_t depth, size_t to_
             case Reason::aggregate: s += r.more ? ", of more than these:" : ""; break;
             case Reason::member: s = "of " + (r.cells.empty() ? "a match" : cells(r, 0, r.cells.size())); break;
             case Reason::deeper: s += "  not looked at further"; break;
+            case Reason::left: s += "  no rule gives it any more: its recursion has not ended yet, and it may go"; break;
             case Reason::missing: {
                 s = "no " + s;
                 if (r.what == "no rules") s += "  no rule gives one";

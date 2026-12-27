@@ -84,7 +84,9 @@ class Function {
 public:
     Function(size_t columns, std::vector<Call> code, std::optional<uint32_t> keep, std::vector<uint32_t> out);
 
-    // `counted`: whose work the values of a `range` are, for a single row may have any number of them.
+    // `counted`: whose work the values of a `range` are, for a single row may have any number of them, and the texts that are made: one of
+    // n bytes is as n / TEXT_A_ROW rows.
+    static constexpr size_t TEXT_A_ROW = 16;
     Expected<Rows> run(const Rows& in, World& world, Runner& counted);
 
     // What a row fails by: a call that has no value for its arguments, or the comparison that is false, of
@@ -102,7 +104,9 @@ private:
     std::optional<uint32_t> keep_;
     std::vector<uint32_t> out_;
     std::vector<Word> registers_, row_, args_;
-    std::vector<uint8_t> must_;          // of a call: a condition that `keep` is made of
+    static constexpr uint8_t MUST = 1;   // a condition that `keep` is made of
+    static constexpr uint8_t TEXT = 2;   // it may make a text
+    std::vector<uint8_t> is_;            // the calls
 };
 
 }

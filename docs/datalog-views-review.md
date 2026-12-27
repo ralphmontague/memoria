@@ -192,6 +192,45 @@ TRUNCATEs, some rolled back; and with the rows as facts, in batch and as a machi
 **Held**: 60,000 programs over tables of up to 9 rows, in which 5 were refused for their literals' order and no answer was wrong; after the fixes 4,000 with equal rows and UPDATEs and 15,000 of which each fifth has up to 40 or 150 rows in a
 table; 14,000 against Soufflé. Two of the wide ones were too large for `incremental_work_mem`: the statement is refused as a whole, and the views are as they were.
 
-**Not found**: in a run of 4,000 programs, 24 at a time, one `msql` did not end in 300 s; its script takes 0.13 s and sets a `statement_timeout` of 20 s. Some 30,000 more runs of the script, and 150,000 of `SELECT 1`, ended.
+**Not found**: in a run of 4,000 programs, 24 at a time, one `msql` did not end in 300 s; its script takes 0.13 s and sets a `statement_timeout` of 20 s. Some 30,000 more runs of the script, 150,000 of `SELECT 1`, and an hour of 400 such scripts, 12 at a time, ended.
 
 **Costs**: the analysis 8,834 → 8,921 instructions a rule (`rules_bench 100000 circuit`), the load and the steps as before.
+
+## R7. The machine over MCP
+
+`tests/circuit/mcp_talk.py` (`ctest -R circuit.mcp_talk`, long runs by hand) talks to `mdatalog --mcp` in three ways. *Answers*: a random program over inputs that change; what `query` says is what `oracle.py` derives, and what `why` and
+`why_not` say is checked against the rules by the oracle: the rows that are told give the row by that rule, what is absent or missing is not there, what is in the way is, and each rule is told or counted. *Sessions*: calls in any order, over states,
+events, timers, demand and limits; what only asks changes nothing, and what is dropped, taken back, gone back over and made again, or killed and opened again is as it was. *Garbage*: arguments and lines that are wrong in any way.
+
+**Broken and fixed: a wrong explanation**
+
+- **A variable that is a constant**, `r(x + 1, y) :- b(y), x = 6`, had no value in the search that `why` and `why_not` make. So `why` of a row that such a rule computes was "no rule gives a row of r that is there", an internal error, and `why_not
+  r(5, 1)` of `r(x, y) :- b(y), x = 6` said that `b(1)` is missing, which is there. It says `6 = 5` is false now.
+- **A row that a cut recursion has not come to yet**, though what gave it went, was the same internal error. It is told as left (`Reason::left`).
+- **An alternative of a rule**, `a(x) :- b(x); c(x)`, is a rule with a number of its own, but had the text of both: with one of them removed `program` went on to show the other as the whole. Each has the text that it can be given again by.
+- As rows, an explanation did not say that there is more, or how many rules have other heads.
+
+**Broken and fixed: something was lost**
+
+- **`what_if` with a long chain of steps took the history**: its steps pushed those before it out, and after it there was no step to go back over. The bounds hold again when nothing is supposed.
+- **`back` over more steps than there are** went back over all there are, and told an error. It is all or none.
+
+**Broken and fixed: memory without a limit**
+
+- **`n(cat(x, x)) :- n(x)`** has a row a level, and came to no limit: it took 25 GB in half a minute, and ended when there was no more to be had. Texts that a step makes count as work now, 16 bytes a row. A view that is computed ends with "requested length too large", as in SQL,
+  at 1 GB; an incremental one had `incremental_work_mem`.
+
+**Broken and fixed: an answer that is no JSON, or no use**
+
+- A float that is infinite was `null` in `query`. It is a text, `"inf"`.
+- A step after the last time there is, 9223372036854775807, was told to be at -9223372036854775808.
+- The same note was told for each alternative of a rule.
+
+**As it is**
+
+- `why_not` tells of the rules as they are, and does not look for facts that would do.
+- A step may put out 100,000,000 rows before it is refused, which are some 2 to 9 GB. The tool `limits` says less, or more.
+
+**Held**: 6,000 programs, of which 132,000 answers of `why` and 185,000 of `why_not` were checked; 6,000 sessions, some with a file and killed; 4,000 of garbage. The circuit's tests and 80 seeds of each kind under ASan and UBSan.
+
+**Costs**, instructions: `rules_bench 100000 circuit 1000`, a step 103,545 → 104,484, a rule in or out 55,955 → 56,066, the parse 99,979 → 100,852 a rule.

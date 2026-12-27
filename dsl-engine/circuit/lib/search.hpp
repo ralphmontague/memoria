@@ -61,10 +61,10 @@ struct Indexes {
 class Search {
 public:
     // `steps`: a rule's, plain, the head's last; its relations as `table` knows them. At most `limit` rows
-    // are looked at.
-    Search(std::span<const PlanStep> steps, std::function<Table(size_t relation)> table, Indexes& indexes, World& world,
-           uint64_t limit):
-        steps_(steps), table_(std::move(table)), indexes_(indexes), world_(world), limit_(limit)
+    // are looked at. `kinds`: of a relation's columns.
+    Search(std::span<const PlanStep> steps, std::function<Table(size_t relation)> table, std::function<ee::Kind(size_t relation, size_t column)> kinds,
+           Indexes& indexes, World& world, uint64_t limit):
+        steps_(steps), table_(std::move(table)), kinds_(std::move(kinds)), indexes_(indexes), world_(world), limit_(limit)
     {}
 
     // A row for each step that matches one; empty for the others.
@@ -98,6 +98,7 @@ public:
 private:
     std::span<const PlanStep> steps_;
     std::function<Table(size_t)> table_;
+    std::function<ee::Kind(size_t, size_t)> kinds_;
     Indexes& indexes_;
     World& world_;
     uint64_t limit_, looked_{};
@@ -125,6 +126,7 @@ private:
     Expected<bool> other_head(Row& row);
     void keep(size_t step, bool computes, size_t part, bool only);
     bool fails(const PlanStep& s, Miss& m);
+    ee::Kind kind_of(size_t place) const;
     std::optional<Word> known(const PlanStep& s, size_t column) const;
     bool ready(const Part& p) const;
     Expected<void> next();

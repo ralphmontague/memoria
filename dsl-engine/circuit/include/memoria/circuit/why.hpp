@@ -37,6 +37,7 @@ struct Reason {
         aggregate,      // a value; its children, `member`s, are some of the rows it is of
         member,         // a row of an aggregate's body; its children are what the body met
         deeper,         // a row that was not looked at further: a limit
+        left,           // a row that no rule gives any more: what gave it went, and the recursion was cut before it came to the row
         // Of "why not":
         missing,        // what is asked for, some cells open; `what`: "no rules", "unfinished", or nothing. Its children:
         nearly,         // a rule, by `rule`; `more`: more than one condition is not met. Its children are conditions met, rows

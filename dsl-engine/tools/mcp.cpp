@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <cmath>
 #include <format>
 #include <iostream>
 #include <memory>
@@ -99,7 +100,8 @@ constexpr mcp::Tool tool_list[] = {
      R"("required":["pattern"],"additionalProperties":false})",
      true},
     {"why", "Why a row is there",
-     "The rule and the rows that a row of the last step is there by, and theirs, down to what was given: a tree, a line a node.",
+     "The rule and the rows that a row of the last step is there by, and theirs, down to what was given: a tree, a line a node. As rows, "
+     "more says that an aggregate has more members than are told.",
      R"json({"type":"object","properties":{"row":{"type":"string","description":"path(\"a\", \"b\")"},)json"
      R"("depth":{"type":"integer","minimum":0,"maximum":1000,"default":100,"description":"How far down; what is deeper is told of a row of it"},)"
      R"("as":{"type":"string","enum":["text","rows"],"default":"text","description":"rows: {columns, rows}, a row a node"}},)"
@@ -107,7 +109,8 @@ constexpr mcp::Tool tool_list[] = {
      true},
     {"why_not", "Why a row is not there",
      "How far each rule that could give such a row gets, what it lacks or what is in the way, and rows that nearly fit. _ stands for any "
-     "value. If there is such a row, why it is there.",
+     "value. If there is such a row, why it is there. As rows, more says that a rule lacks more than one condition, or that there are more "
+     "rules; other_heads counts the rules whose head is never such a row. A rule with alternatives, a(x) :- b(x); c(x)., is as many rules here.",
      R"json({"type":"object","properties":{"row":{"type":"string","description":"path(\"a\", _)"},)json"
      R"("depth":{"type":"integer","minimum":0,"maximum":1000,"default":100,"description":"How far down; what is deeper is told of a row of it"},)"
      R"("as":{"type":"string","enum":["text","rows"],"default":"text","description":"rows: {columns, rows}, a row a node"}},)"
@@ -165,7 +168,7 @@ constexpr mcp::Tool tool_list[] = {
      R"("additionalProperties":false})",
      false},
     {"back", "Go back over steps",
-     "To before the last step, or the last so many. What was given for it waits again: make another step, or take_back. why, why_not and query "
+     "To before the last step, or the last so many; all of them or none. What was given for it waits again: make another step, or take_back. why, why_not and query "
      "speak of the step before it then. The step tool makes more steps than one when something still waits after the first: its answer, and "
      "history, list them. Returns {time, waits, kept, ahead}.",
      R"({"type":"object","properties":{"steps":{"type":"integer","minimum":1,"default":1}},"additionalProperties":false})",
@@ -233,6 +236,7 @@ const char* word_for(Reason::Kind k)
         case Reason::aggregate: return "aggregate";
         case Reason::member: return "member";
         case Reason::deeper: return "deeper";
+        case Reason::left: return "left";
         case Reason::missing: return "missing";
         case Reason::nearly: return "nearly";
         case Reason::holds: return "holds";
@@ -353,8 +357,9 @@ public:
             if (r.body.empty()) a.facts++;
             else if (m_.newest() != newest) a.rules.push_back(m_.newest());
         }
+        std::set<std::string_view> told;                    // of the alternatives of a rule the same is said
         for (const auto& n: said) {
-            if (m_.holds(n)) a.notes.push_back(n.text);     // the rules after may have made it untrue
+            if (m_.holds(n) && told.insert(n.text).second) a.notes.push_back(n.text);     // the rules after may have made it untrue
         }
         return a;
     }
@@ -503,6 +508,9 @@ private:
 
     std::expected<int64_t, ToolError> time_of(std::optional<int64_t> given) const
     {
+        if (!given && m_.time() == INT64_MAX) {
+            return wrong("the last step was at " + std::to_string(INT64_MAX) + ", the last time there is: only a step at the same time can follow it");
+        }
         const int64_t at = given.value_or(m_.time() ? *m_.time() + 1 : 0);
         if (m_.time() && at < *m_.time()) {
             return wrong("a step at " + std::to_string(at) + " after one at " + std::to_string(*m_.time()) + ": time does not go back.");
@@ -571,7 +579,10 @@ private:
             switch (a.kind) {
                 case ee::Kind::number: w.value(flow::int_of_word(v)); return;
                 case ee::Kind::unsigned_: w.value(uint64_t(v)); return;
-                case ee::Kind::float_: w.value(flow::real_of_word(v)); return;
+                case ee::Kind::float_:
+                    if (!std::isfinite(flow::real_of_word(v))) break;       // JSON has no such number: a text
+                    w.value(flow::real_of_word(v));
+                    return;
                 default: break;
             }
         }
@@ -633,7 +644,7 @@ private:
         std::vector<size_t> depths(e->nodes.size());
         JsonWriter w;
         w.begin_object();
-        strings(w, "columns", {"node", "parent", "kind", "relation", "row", "rule", "change", "what"});
+        strings(w, "columns", {"node", "parent", "kind", "relation", "row", "rule", "change", "what", "more"});
         w.key("rows").begin_array();
         for (size_t i = 0; i < e->nodes.size(); i++) {
             const Reason& r = e->nodes[i];
@@ -658,9 +669,12 @@ private:
             if (r.kind == Reason::again) w.value("node " + std::to_string(r.same));
             else if (!r.what.empty()) w.value(r.what);
             else w.null();
+            if (r.more) w.value(true);
+            else w.null();
             w.end_array();
         }
         w.end_array();
+        if (e->unfit) w.key("other_heads").value(uint64_t(e->unfit));
         if (cut) w.key("deeper").value(true);
         w.end_object();
         return w.take();
@@ -868,6 +882,10 @@ private:
         const auto steps = number_of(args, "steps", 1);
         if (!steps) return std::unexpected(steps.error());
         const uint64_t n = uint64_t(steps->value_or(1));
+        if (const size_t most = m_.behind(); most && n > most) {
+            return wrong("there " + (most == 1 ? std::string("is 1 step") : "are " + std::to_string(most) + " steps") + " to go back over" +
+                         (m_.suppositions() ? " in the supposition" : "") + ", not " + std::to_string(n) + ". Nothing was gone back over.");
+        }
         for (uint64_t i = 0; i < n; i++) {
             if (const auto st = m_.back(); !st) {
                 return wrong(std::string(st.error().message()) + (i ? "\nIt went back over " + std::to_string(i) + " of them, to " + done({}).value() : ""));

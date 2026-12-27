@@ -266,6 +266,55 @@ TEST_CASE("a machine: a recursion that was cut asks for another step", "[machine
     CHECK(b.rows("path").size() == 15);
 }
 
+TEST_CASE("a machine: why, of a recursion that was cut", "[machine][why]")
+{
+    Body b(".decl next(x: number, y: number) state\n.decl from(x: number) input\n.decl n(x: number)\n.decl p(x: number)\n.decl z(x: number)\n.budget n 2\n"
+           "n(x) :- from(x).\nn(y) :- n(x), next(x, y).\np(x) :- n(x), x > 2.\nz(x) :- next(x, _), !n(x).\n");
+    Machine& m = b.m;
+    std::string facts;
+    for (int i = 1; i < 14; i++) facts += std::format("next({}, {}). ", i, i + 1);
+    // What there is has a reason in every step, or is told to be left, while the recursion goes on. How many are left.
+    const auto all = [&] {
+        size_t n = 0;
+        for (const char* r: {"n", "p", "z"}) {
+            const size_t rel = size_t(m.declared().find_rel(r));
+            std::vector<Machine::Row> rows;
+            m.rows(rel, [&](auto row) { rows.emplace_back(row.begin(), row.end()); });
+            for (const auto& row: rows) {
+                INFO(r << " " << flow::int_of_word(row[0]) << " at " << *m.time());
+                const auto e = m.why(rel, row);
+                if (!e) FAIL_CHECK(e.error().message());
+                else n += size_t(std::ranges::count(e->nodes, circuit::Reason::left, &circuit::Reason::kind));
+            }
+        }
+        return n;
+    };
+    b.step(1, facts + "from(1).");
+    CHECK(b.rows("n").size() < 14);
+    for (int i = 2; i < 12; i++) {
+        CHECK(all() == 0);
+        b.step(i, "");
+    }
+    CHECK(b.rows("n").size() == 14);
+    b.step(20, "", "from(1).");
+    size_t left = 0;
+    for (int i = 21; i < 32; i++) {
+        left += all();
+        b.step(i, "");
+    }
+    CHECK(left > 0);
+    CHECK(all() == 0);
+    CHECK(b.rows("n").empty());
+    b.step(40, "from(1).");
+    b.step(41, "from(7).", "from(1).");
+    for (int i = 42; i < 52; i++) {
+        all();
+        b.step(i, "");
+    }
+    CHECK(all() == 0);
+    CHECK(b.rows("n").size() == 8);
+}
+
 TEST_CASE("a machine: what is refused, and why", "[machine]")
 {
     const std::string d = ".decl e(x: number) event\n.decl s(x: number) state\n.decl t(at: number, x: number) timer\n"
@@ -678,6 +727,32 @@ TEST_CASE("a machine: a step past a limit, and what was given taken back", "[mac
     CHECK(b.rule(".phase two n(x + 1) :- n(x).", -1) == "");
     b.step(4, "raise(6).");
     CHECK(b.rows("n") == Lines{"1", "2", "6"});
+}
+
+TEST_CASE("a machine: the texts that a step makes are work", "[machine][limits]")
+{
+    // A row a level, that takes twice what the one before did; and all in one row.
+    for (const std::string rules: {"n(cat(x, x)) :- n(x).\n", "n(c) :- n(x), a = cat(x, x, x, x, x, x, x, x), b = cat(a, a, a, a, a, a, a, a), c = cat(b, b, b, b, b, b, b, b), strlen(x) > 1000.\n"
+                                                                "n(cat(x, x)) :- n(x), strlen(x) < 2000.\n"}) {
+        Body b(".decl first(x: symbol) input\n.decl n(x: symbol)\nn(x) :- first(x).\n" + rules);
+        Machine& m = b.m;
+        m.set_limits({.levels = 1000, .work = 100'000});
+        CHECK(b.rule("first(\"0123456789\").") == "");
+        const size_t before = m.symbols().text_bytes();
+        const auto st = m.step(1);
+        REQUIRE_FALSE(st);
+        CHECK_THAT(std::string(st.error().message()), ContainsSubstring("a step's work went over 100000 rows"));
+        REQUIRE(m.diagnosis());
+        CHECK(m.diagnosis()->limit == circuit::Diagnosis::work);
+        CHECK(m.symbols().text_bytes() - before < 128 << 20);       // the step's, and what its diagnosis looks at within a limit of its own
+        REQUIRE(m.take_back());
+        b.step(2);
+        CHECK(b.rows("n").empty());
+        // With the limit it is no more than it was.
+        m.set_limits({.levels = 5, .work = 100'000});
+        CHECK(b.rule("first(\"x\").") == "");
+        CHECK_THAT(std::string(m.step(3).error().message()), ContainsSubstring("levels"));
+    }
 }
 
 TEST_CASE("a machine: refused wherever a step stops, and a fact taken back leaves nothing", "[machine][limits]")
@@ -1580,6 +1655,31 @@ TEST_CASE("a history: its bounds, and what is in it", "[machine][history]")
     CHECK(bytes <= 12'000);
     CHECK(m.history().size() >= 2);
     CHECK(m.circuit().history() == m.history().size());
+    // A supposition with more steps than are kept takes none of the history, once it is dropped.
+    m.set_history(3);
+    const auto times = [&] {
+        std::vector<int64_t> out;
+        for (const auto& s: m.history()) out.push_back(s.time);
+        return out;
+    };
+    REQUIRE(times() == std::vector<int64_t>{37, 38, 39});
+    REQUIRE(m.suppose());
+    CHECK(m.behind() == 0);
+    for (int i = 40; i < 50; i++) b.step(i, std::format("e({}, \"b\").", i));
+    CHECK(m.history().size() == 13);
+    CHECK(m.behind() == 10);
+    REQUIRE(m.drop());
+    CHECK(times() == std::vector<int64_t>{37, 38, 39});
+    CHECK(m.circuit().history() == 3);
+    CHECK(m.behind() == 3);
+    REQUIRE(m.back());
+    CHECK(m.time() == 38);
+    REQUIRE(m.forward());
+    REQUIRE(m.suppose());
+    for (int i = 40; i < 50; i++) b.step(i, std::format("e({}, \"b\").", i));
+    REQUIRE(m.keep());
+    CHECK(times() == std::vector<int64_t>{47, 48, 49});
+    CHECK(m.circuit().history() == 3);
     m.set_history(0);
     CHECK(m.history().empty());
     CHECK(m.circuit().history() == 0);

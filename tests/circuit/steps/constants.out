@@ -1,0 +1,87 @@
+note: constants.dl:12:1: no rule reads 'r', and it is no output
+note: constants.dl:13:1: no rule reads 'twice', and it is no output
+note: constants.dl:14:1: no rule reads 'named', and it is no output
+note: constants.dl:15:1: no rule reads 'of', and it is no output
+note: constants.dl:16:1: no rule reads 'half', and it is no output
+note: constants.dl:17:1: no rule reads 'either', and it is no output
+@1
+why
+  r(6, 1)  by constants.dl:12:1
+    b(1)  by constants.steps:1:1
+why not
+  no r(5, 1)
+    by constants.dl:12:1  lacks one condition:
+      b(1)
+      FALSE  6 = 5
+why not
+  no r(6, 2)
+    by constants.dl:12:1  lacks one condition:
+      MISSING  b(2)
+why
+  twice(8, 4)  by constants.dl:13:1
+    b(1)  by constants.steps:1:1
+why not
+  no twice(8, 5)
+    by constants.dl:13:1  lacks more than one condition, the first:
+      FALSE  4 = 5
+why not
+  no twice(6, 3)
+    by constants.dl:13:1  lacks one condition:
+      b(1)
+      FALSE  4 = 3
+why
+  named(1, 1)  by constants.dl:14:1
+    c(1, "a")  by constants.steps:1:13
+why not
+  no named(2, 2)
+    by constants.dl:14:1  lacks one condition:
+      c(2, "b")
+      FALSE  "a" = "b"
+why not
+  no named(3, 3)
+    by constants.dl:14:1  lacks one condition:
+      MISSING  c(3, "a")
+        there is c(1, "a")
+why
+  of(1, 1)  by constants.dl:15:1
+    count = 1 for 1
+      of a match
+        c(1, "a")  by constants.steps:1:13
+why not
+  no of(2, 1)
+    by constants.dl:15:1  lacks more than one condition, the first:
+      FALSE  1 = 2
+why
+  half(1, "half")  by constants.dl:16:1
+    f(0.5)  by constants.steps:1:35
+why not
+  no half(2, _)
+    by constants.dl:16:1  lacks more than one condition, the first:
+      f(0.5)
+      FALSE  1 = 2
+why not
+  no half(1, "whole")
+    by constants.dl:16:1  lacks one condition:
+      f(0.5)
+      FALSE  "half" = "whole"
+why
+  either(1, "b")  by constants.dl:17:1
+    b(1)  by constants.steps:1:1
+why
+  either(2, "b")  by constants.dl:17:1
+    c(2, "b")  by constants.steps:1:24
+why not
+  no either(1, "a")
+    by constants.dl:17:1  lacks one condition:
+      b(1)
+      FALSE  "b" = "a"
+    by constants.dl:17:1  lacks one condition:
+      c(1, "a")
+      FALSE  1 > 1
+why not
+  no either(6, "b")
+    by constants.dl:17:1  lacks one condition:
+      b(6)
+      FALSE  6 < 5
+    by constants.dl:17:1  lacks more than one condition, the first:
+      FALSE  6 < 5

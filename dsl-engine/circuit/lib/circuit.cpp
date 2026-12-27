@@ -2657,6 +2657,14 @@ struct Circuit::Impl {
         return true;
     }
 
+    std::function<ee::Kind(size_t, size_t)> kinds_of_columns() const
+    {
+        return [this](size_t relation, size_t column) {
+            const auto& kinds = rels[relation].is.kinds;
+            return column < kinds.size() ? kinds[column] : ee::Kind::number;
+        };
+    }
+
     struct Why {
         Explanation out;
         WhyLimits limits;
@@ -2730,6 +2738,13 @@ struct Circuit::Impl {
         return out;
     }
 
+    // It is of a recursion that was cut, or rests on one.
+    bool unfinished(size_t relation) const
+    {
+        const auto& r = rels[relation];
+        return open.contains(r.node) || waits.contains(r.node) || (r.recursive && open.contains(rels[*r.leveled].node));
+    }
+
     Expected<Explanation> why_not(size_t relation, const Cells& cells, const WhyLimits& limits)
     {
         LOGOS_TRY(const bool some, trusted ? Expected<bool>(false) : something_waits());
@@ -2754,7 +2769,7 @@ struct Circuit::Impl {
                 continue;
             }
             auto steps = steps_of(rule);
-            Search search(steps, [&](size_t r) { return table_of(r); }, w.indexes, world, limits_left(w));
+            Search search(steps, [&](size_t r) { return table_of(r); }, kinds_of_columns(), w.indexes, world, limits_left(w));
             LOGOS_TRY(auto miss, search.miss(cells));
             w.out.looked += search.looked();
             cut |= search.cut();
@@ -2770,9 +2785,7 @@ struct Circuit::Impl {
         });
         w.out.nodes[0].more = found.size() > limits.rules || cut;
         w.out.whole = !cut;
-        const bool unfinished = open.contains(rels[relation].node) || waits.contains(rels[relation].node) ||
-                                (rels[relation].recursive && open.contains(rels[*rels[relation].leveled].node));
-        w.out.nodes[0].what = rels[relation].rules.empty() ? "no rules" : unfinished ? "unfinished" : "";
+        w.out.nodes[0].what = rels[relation].rules.empty() ? "no rules" : unfinished(relation) ? "unfinished" : "";
         for (const Near& near: std::span(found).first(std::min(found.size(), limits.rules))) {
             const size_t n = add_reason(w, Reason::nearly, 0, relation, cells);
             w.out.nodes[n].rule = near.rule;
@@ -3015,7 +3028,7 @@ struct Circuit::Impl {
             for (const auto& s: steps) {
                 lower.push_back(s.pattern.kind == Pattern::match ? level_in(relation, s.pattern.relation) : std::nullopt);
             }
-            Search search(steps, [&](size_t r) { return table_of(r); }, w.indexes, world, limits_left(w));
+            Search search(steps, [&](size_t r) { return table_of(r); }, kinds_of_columns(), w.indexes, world, limits_left(w));
             bool found = false;
             LOGOS_TRY_VOID(search.run(cells,
                 [&](size_t s, std::span<const Word> of) { return !lower[s] || flow::int_of_word(*level_of(*lower[s], of)) < flow::int_of_word(*level); },
@@ -3030,6 +3043,10 @@ struct Circuit::Impl {
             if (found || search.cut()) {
                 return {};
             }
+        }
+        if (unfinished(relation)) {
+            w.out.nodes[node].kind = Reason::left;      // the recursion goes on over what was taken away, and is not there yet
+            return {};
         }
         return make_error(ErrorCode::INTERNAL, "no rule gives a row of {} that is there", name(relation));
     }
@@ -3052,7 +3069,7 @@ struct Circuit::Impl {
         // Each match counts, also those that give the same values.
         const size_t most = is.adds() ? w.limits.members : 1;
         size_t shown = 0;
-        Search search(steps, [&](size_t r) { return table_of(r); }, w.indexes, world, limits_left(w));
+        Search search(steps, [&](size_t r) { return table_of(r); }, kinds_of_columns(), w.indexes, world, limits_left(w));
         LOGOS_TRY_VOID(search.run(head, [](size_t, auto) { return true; }, [&](const Search::Met& met, const Row& found) {
             if (shown++ == most) {
                 w.out.nodes[node].more = true;
@@ -3079,7 +3096,7 @@ struct Circuit::Impl {
         size_t shown = 0;
         for (const uint64_t rule: rels[of.found].rules) {
             const auto steps = steps_of(rule);
-            Search search(steps, [&](size_t r) { return table_of(r); }, w.indexes, world, limits_left(w));
+            Search search(steps, [&](size_t r) { return table_of(r); }, kinds_of_columns(), w.indexes, world, limits_left(w));
             LOGOS_TRY_VOID(search.run(head, [](size_t, auto) { return true; }, [&](const Search::Met& met, const Row& found) {
                 if (shown++ >= w.limits.members) {
                     w.out.nodes[node].more = true;

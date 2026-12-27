@@ -72,4 +72,8 @@ if(CIRCUIT_PYTHON)
   add_test(NAME circuit.mcp_killed
            COMMAND ${CIRCUIT_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/mcp_killed.py --mdatalog $<TARGET_FILE:mdatalog>)
   set_tests_properties(circuit.mcp_killed PROPERTIES LABELS circuit TIMEOUT 60)
+  # Sessions by chance: what why and why_not say checked against another evaluation, what goes back, and what is wrong in any way.
+  add_test(NAME circuit.mcp_talk
+           COMMAND ${CIRCUIT_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/mcp_talk.py --mdatalog $<TARGET_FILE:mdatalog> --seeds 1:60 --jobs 4)
+  set_tests_properties(circuit.mcp_talk PROPERTIES LABELS circuit TIMEOUT 300)
 endif()

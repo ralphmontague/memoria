@@ -2311,11 +2311,11 @@ void Machine::keep_journal()
     }
 }
 
-// The oldest steps go, if there are too many.
+// The oldest steps go, if there are too many. Not while something is supposed: those before it are the history that is there once it is dropped.
 void Machine::trim()
 {
     Circuit& c = program_.circuit();
-    while (!past_.empty() && (past_.size() > history_ || past_bytes_ > history_bytes_) && (marks_.empty() || forgotten_ < marks_[0].steps)) {
+    while (marks_.empty() && !past_.empty() && (past_.size() > history_ || past_bytes_ > history_bytes_)) {
         forgotten_++;
         past_bytes_ -= past_.front().bytes;
         past_.pop_front();

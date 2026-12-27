@@ -32,7 +32,12 @@
 namespace memoria::sql {
 
 // A body in disjunctive normal form: each element a conjunction, a rule of its own.
-using Dnf = std::vector<std::vector<ee::Literal>>;
+// One of the alternatives of a body, `;` multiplied out, and its text.
+struct Alternative {
+    std::vector<ee::Literal> body;
+    std::string text;
+};
+using Dnf = std::vector<Alternative>;
 
 struct IoTarget {
     std::string name;

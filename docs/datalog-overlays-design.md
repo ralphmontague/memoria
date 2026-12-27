@@ -89,6 +89,8 @@ another. Limits hold in it, and a step of it that is refused is refused alone.
 `differs` is read off the logs: the changes of a relation in the steps since the mark, summed. So it costs what changed.
 
 What was given and still waits at `suppose` is of the supposition's first step too, and waits again after `drop`. `back` does not go before the mark.
+The history's bounds do not hold while something is supposed: its steps are all kept, and so are those before it, which are the history again after
+`drop`. After `keep` the oldest go.
 Rows of one step (events, actions, what the phases did) and relations on demand have no difference to tell: `differs` says so of the one asked for,
 and passes over them where all are asked for.
 

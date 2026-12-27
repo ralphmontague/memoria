@@ -92,14 +92,14 @@ Dnf dnf_and(const Dnf& a, const Dnf& b)
     Dnf r;
     for (const auto& x: a) {
         for (const auto& y: b) {
-            std::vector<Literal> conj;
-            for (const auto& l: x) {
-                conj.push_back(clone(l));
+            Alternative both;
+            for (const auto* of: {&x, &y}) {
+                for (const auto& l: of->body) {
+                    both.body.push_back(clone(l));
+                }
+                both.text += (both.text.empty() || of->text.empty() ? "" : ", ") + of->text;
             }
-            for (const auto& l: y) {
-                conj.push_back(clone(l));
-            }
-            r.push_back(std::move(conj));
+            r.push_back(std::move(both));
         }
     }
     return r;
@@ -244,7 +244,7 @@ bool DatalogState::add_clause(std::vector<Atom> heads, Dnf body)
             Rule r;
             r.head = clone(h);
             r.loc = h.loc;
-            for (const auto& l: conj) {
+            for (const auto& l: conj.body) {
                 r.body.push_back(clone(l));
             }
             program.rules.push_back(std::move(r));
@@ -1413,21 +1413,26 @@ private:
             },
             [&](const dl::Clause& x) {
                 std::vector<Atom> heads;
+                std::vector<std::string> of_heads;
+                const auto body = x.body();
+                tell_ = body && many(x);
                 for (const auto& h: elements<dl::Head>(x.heads())) {
                     const auto* c = h.get_if<dl::Change>();
                     const dl::Atom a = c ? c->value() : *h.get_if<dl::Atom>();
                     // A clause of a relation the deriving component overrides: not inherited.
                     if (ctx_.overridden.contains(qname(a.name()))) return;
                     heads.push_back(c ? change(*c) : atom(a));
+                    if (tell_) of_heads.push_back(text(h));
                 }
-                const auto body = x.body();
                 const size_t from = st_.program.rules.size();
-                st_.add_clause(std::move(heads), body ? dnf(*body) : Dnf{{}});
-                const auto span = uint64_t(x.span());
-                for (size_t i = from; i < st_.program.rules.size(); i++) {
-                    Rule& r = st_.program.rules[i];
+                const Dnf all = body ? dnf(*body) : Dnf(1);
+                st_.add_clause(std::move(heads), all);
+                const size_t made = st_.program.rules.size() - from;
+                for (size_t i = 0; i < made; i++) {
+                    Rule& r = st_.program.rules[from + i];
                     r.phase = phase_;
-                    if (body) r.text = st_.source(tom::span_start(span), tom::span_length(span));
+                    // One of many rules that the clause stands for has a text of its own, that it can be given again by.
+                    if (body) r.text = made == 1 ? text(x) : of_heads[i % of_heads.size()] + " :- " + all[i / of_heads.size()].text + ".";
                 }
             },
         });
@@ -1449,20 +1454,25 @@ private:
         });
         if (over) {
             st_.add_error(at(n), std::format("a body of more than {} alternatives (disjunctions multiplied out)", MaxBodyRules));
-            return Dnf{{}};
+            return Dnf(1);
         }
         return r;
     }
 
     Dnf dnf(const dl::Conj& n)
     {
-        Dnf r{{}};
+        Dnf r(1);
         bool over = false;
         each(n.items(), [&](const dl::Term& t) {
             if (over) return;
             Dnf d = t.visit(overloaded{
                 [&](const dl::Disj& x) { return dnf(x); },
-                [&](const auto& x) { return Dnf{{literal(dl::Literal(x))}}; },
+                [&](const auto& x) {
+                    Dnf one(1);
+                    one[0].body.push_back(literal(dl::Literal(x)));
+                    if (tell_) one[0].text = text(x);
+                    return one;
+                },
             });
             if (r.size() * d.size() > MaxBodyRules) {
                 over = true;
@@ -1472,9 +1482,32 @@ private:
         });
         if (over) {
             st_.add_error(at(n), std::format("a body of more than {} alternatives (disjunctions multiplied out)", MaxBodyRules));
-            return Dnf{{}};
+            return Dnf(1);
         }
         return r;
+    }
+
+    // Whether the clause is as many rules: it has heads, or a `;` that is not in an aggregate.
+    bool many(const dl::Clause& c)
+    {
+        size_t heads = 0, bodies = 0;
+        bool inner = false;
+        for ([[maybe_unused]] const auto& h: elements<dl::Head>(c.heads())) heads++;
+        each(c.body()->items(), [&](const dl::Conj& conj) {
+            bodies++;
+            each(conj.items(), [&](const dl::Term& t) { inner |= t.get_if<dl::Disj>() != nullptr; });
+        });
+        return heads > 1 || bodies > 1 || inner;
+    }
+
+    // A node's text, as written.
+    template<class Node>
+    std::string text(const Node& n)
+    {
+        uint64_t span{};
+        if constexpr (requires { n.span(); }) span = uint64_t(n.span());
+        else span = n.visit([](const auto& x) { return uint64_t(x.span()); });
+        return st_.source(tom::span_start(span), tom::span_length(span));
     }
 
     Literal literal(const dl::Literal& n)
@@ -1571,6 +1604,7 @@ private:
     std::map<std::string, CompDef, std::less<>> globals_;
     std::vector<std::unique_ptr<Inst>> instances_;
     std::string phase_;
+    bool tell_{};                   // the alternatives of the clause that is read have texts of their own
     Ctx ctx_;
     std::vector<const CompDef*> expanding_;     // the components in one another, the innermost last
     size_t made_{};                             // the items of components, once for each time they are read

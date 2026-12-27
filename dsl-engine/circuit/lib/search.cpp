@@ -134,7 +134,7 @@ bool Search::begin(std::span<const std::optional<Word>> head)
         if (p.reads()) {
             parts_.push_back({i, false, table_(p.relation)});
         }
-        if (!p.code.empty()) {
+        if (!p.code.empty() || !p.computed.empty()) {           // without code: a variable that is a constant
             parts_.push_back({i, true});
         }
     }
@@ -183,15 +183,41 @@ bool Search::fails(const PlanStep& s, Miss& m)
             asked = values_[p.values() + c];
         }
         if (asked && *asked != is) {
-            // A register past the row's is a call's.
-            const size_t call = p.computed[c] - in.size();
             m.what = "=";
             m.wanted = {is, *asked};
-            m.kinds = {p.code[call].result, p.code[call].result};
+            // A register past the row's is a call's.
+            if (p.computed[c] >= in.size()) {
+                m.kinds.assign(2, p.code[p.computed[c] - in.size()].result);
+            }
+            else {
+                m.kinds.assign(2, kind_of(p.values() + c));
+            }
             return true;
         }
     }
     return false;
+}
+
+// Of the value at a place, by a column or a call that has it.
+ee::Kind Search::kind_of(size_t place) const
+{
+    for (const PlanStep& s: steps_) {
+        const Pattern& p = s.pattern;
+        for (size_t c = 0; c < p.columns.size(); c++) {
+            const Column& column = p.columns[c];
+            if (column.at == place && (column.kind == Column::key || (column.kind == Column::fresh && p.kind != Pattern::head))) {
+                return kinds_(p.relation, c);
+            }
+        }
+        for (const Call& call: p.code) {
+            for (size_t a = 0; a < std::min(call.args.size(), call.kinds.size()) && place < p.values(); a++) {
+                if (call.args[a] == place + 1) {
+                    return call.kinds[a];
+                }
+            }
+        }
+    }
+    return ee::Kind::number;
 }
 
 void Search::keep(size_t step, bool computes, size_t part, bool only)
@@ -412,7 +438,7 @@ Expected<bool> Search::other_head(Row& row)
 {
     const PlanStep& h = steps_.back();
     Rows computed(h.pattern.computed.size());
-    if (!h.pattern.code.empty()) {
+    if (!h.pattern.computed.empty()) {
         LOGOS_TRY(computed, evaluate(h));
         if (computed.empty()) {
             return true;

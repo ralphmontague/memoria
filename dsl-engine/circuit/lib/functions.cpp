@@ -379,8 +379,11 @@ Expected<void> each_of(Kind k, std::span<const Word> a, Give&& give)
 
 Function::Function(size_t columns, std::vector<Call> code, std::optional<uint32_t> keep, std::vector<uint32_t> out):
     columns_(columns), code_(std::move(code)), keep_(keep), out_(std::move(out)),
-    registers_(columns + code_.size()), row_(out_.size()), must_(code_.size())
+    registers_(columns + code_.size()), row_(out_.size()), is_(code_.size())
 {
+    for (size_t c = 0; c < code_.size(); c++) {
+        is_[c] = code_[c].result == Kind::symbol && code_[c].fn != Fn::field ? TEXT : 0;
+    }
     std::vector<uint32_t> all;
     if (keep_) {
         all.push_back(*keep_);
@@ -391,7 +394,7 @@ Function::Function(size_t columns, std::vector<Call> code, std::optional<uint32_
         if (at < columns_) {
             continue;
         }
-        must_[at - columns_] = 1;
+        is_[at - columns_] |= MUST;
         if (const Call& c = code_[at - columns_]; c.fn == Fn::both) {
             all.insert(all.end(), c.args.begin(), c.args.end());
         }
@@ -404,7 +407,7 @@ Expected<Rows> Function::run(const Rows& in, World& world, Runner& counted)
     const bool many = !code_.empty() && code_.back().fn == Fn::range;
     const size_t calls = code_.size() - many;
     constexpr size_t OFTEN = 4096;
-    size_t made = 0;
+    size_t made = 0, texts = world.symbols.text_bytes();
     auto arguments = [&](const Call& c) {
         args_.clear();
         for (const uint32_t r: c.args) {
@@ -426,7 +429,15 @@ Expected<Rows> Function::run(const Rows& in, World& world, Runner& counted)
                 else {
                     good = call(code_[c], arguments(code_[c]), world, registers_[columns_ + c]);
                 }
-                good = good && (!must_[c] || registers_[columns_ + c]);
+                if (is_[c] & TEXT) {
+                    const size_t now = world.symbols.text_bytes();
+                    made += (now - texts) / TEXT_A_ROW;
+                    texts = now;
+                    if (made >= OFTEN) [[unlikely]] {
+                        LOGOS_TRY_VOID(counted.count(std::exchange(made, 0)));
+                    }
+                }
+                good = good && (!(is_[c] & MUST) || registers_[columns_ + c]);
             }
             if (!good || (keep_ && !registers_[*keep_])) {
                 continue;
@@ -440,7 +451,7 @@ Expected<Rows> Function::run(const Rows& in, World& world, Runner& counted)
             if (many) {
                 LOGOS_TRY_VOID(each_of(code_.back().kinds[0], arguments(code_.back()), [&](Word w) -> Expected<void> {
                     registers_.back() = w;
-                    if (++made == OFTEN) [[unlikely]] {
+                    if (++made >= OFTEN) [[unlikely]] {
                         LOGOS_TRY_VOID(counted.count(std::exchange(made, 0)));
                     }
                     return give();

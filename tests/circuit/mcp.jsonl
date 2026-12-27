@@ -72,3 +72,11 @@
 {"jsonrpc": "2.0", "id": 71, "method": "tools/call", "params": {"name": "back", "arguments": {"steps": 1000}}}
 {"jsonrpc": "2.0", "id": 72, "method": "tools/call", "params": {"name": "history", "arguments": {"keep": 0}}}
 {"jsonrpc": "2.0", "id": 73, "method": "tools/call", "params": {"name": "back", "arguments": {"steps": 0}}}
+{"jsonrpc": "2.0", "id": 74, "method": "tools/call", "params": {"name": "add", "arguments": {"text": ".decl half(x: float) input\n.decl much(x: float)\nmuch(y) :- half(x), y = x / 0.0.\nmuch(x) :- half(x); half(x), x > 9.0.\n"}}}
+{"jsonrpc": "2.0", "id": 75, "method": "tools/call", "params": {"name": "step", "arguments": {"facts": "half(0.5). half(-1.0)."}}}
+{"jsonrpc": "2.0", "id": 76, "method": "tools/call", "params": {"name": "query", "arguments": {"pattern": "much"}}}
+{"jsonrpc": "2.0", "id": 77, "method": "tools/call", "params": {"name": "why", "arguments": {"row": "much(0.5)"}}}
+{"jsonrpc": "2.0", "id": 78, "method": "tools/call", "params": {"name": "program", "arguments": {"relation": "much"}}}
+{"jsonrpc": "2.0", "id": 79, "method": "tools/call", "params": {"name": "step", "arguments": {"time": 9223372036854775807}}}
+{"jsonrpc": "2.0", "id": 80, "method": "tools/call", "params": {"name": "step", "arguments": {}}}
+{"jsonrpc": "2.0", "id": 81, "method": "tools/call", "params": {"name": "step", "arguments": {"time": 9223372036854775807}}}

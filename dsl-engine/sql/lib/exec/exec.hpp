@@ -48,6 +48,15 @@ std::vector<std::vector<Value>> options_table_rows(const Value& opts, TextPool& 
 
 using PlanP = std::shared_ptr<Plan>;
 
+// PostgreSQL's largest value, MaxAllocSize (1 GB - 1): a string longer is
+// 54000 before it is made (Q-R8: lpad of 2^31 ended in std::bad_alloc).
+inline constexpr size_t MaxValueBytes = (size_t(1) << 30) - 1;
+
+inline Unexpected too_long()
+{
+    return sql_error("54000", std::format("requested length too large: the largest value is {} bytes", MaxValueBytes));
+}
+
 struct BExpr {
     // The binder's interface (docs/sql-l4-design.md, "P4 and P5: the way", S1): lib/analyze
     // names no field of a scalar but goes through these, so that an L4 node can stand behind

@@ -45,6 +45,8 @@ public:
     size_t size() const noexcept { return size_; }
     // What it takes itself, about: the texts and what finds them.
     size_t bytes() const noexcept { return text_bytes_ + texts_.size() * sizeof(Entry) + slots_.size() * sizeof(Slot); }
+    // Of its own texts, but the short ones: less a sweep it only grows.
+    size_t text_bytes() const noexcept { return text_bytes_; }
     // All numbers given are below it.
     size_t numbers() const noexcept { return below_ + texts_.size(); }
     // Those below it are the base's.

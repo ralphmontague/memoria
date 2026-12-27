@@ -1,0 +1,17 @@
+// Why, and why not, by rules that call a constant by a name; and alternatives, each a rule with a text of its own.
+.decl b(x: number) input
+.decl c(x: number, s: symbol) input
+.decl f(x: float) input
+.decl r(x: number, y: number)
+.decl twice(x: number, y: number)
+.decl named(x: number, y: number)
+.decl of(x: number, n: number)
+.decl half(x: float, s: symbol)
+.decl either(x: number, s: symbol)
+
+r(x, y) :- b(y), x = 6.
+twice(x + x, x) :- b(_), x = 4.
+named(y, y) :- s = "a", c(y, s).
+of(k, n) :- k = 1, n = count : { c(k, _) }.
+half(x * 2.0, s) :- x = 0.5, f(x), s = "half".
+either(x, s) :- (b(x), s = "b"; c(x, s), x > 1), x < 5.

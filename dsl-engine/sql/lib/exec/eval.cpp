@@ -219,15 +219,6 @@ Expected<Value> checked_float(TypeId t, double x, double a, double b, bool zero_
     return Value::of_float(t, r);
 }
 
-// PostgreSQL's largest value, MaxAllocSize (1 GB - 1): a string longer is
-// 54000 before it is made (Q-R8: lpad of 2^31 ended in std::bad_alloc).
-constexpr size_t MaxValueBytes = (size_t(1) << 30) - 1;
-
-Unexpected too_long()
-{
-    return sql_error("54000", std::format("requested length too large: the largest value is {} bytes", MaxValueBytes));
-}
-
 Unexpected div_zero()
 {
     return sql_error("22012", "division by zero");

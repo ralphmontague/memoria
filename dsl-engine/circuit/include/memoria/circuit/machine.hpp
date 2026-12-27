@@ -96,6 +96,10 @@ public:
     // To before the last step. What was given since goes (take_back), and what was given for that step waits again: for another
     // step, or to be taken back too. Time is that of the step before.
     Expected<void> back();
+    size_t behind() const noexcept                              // steps that back() can go over: those kept, in a supposition its own
+    {
+        return marks_.empty() ? past_.size() : std::min(past_.size(), steps_made() - marks_.back().steps);
+    }
     struct Made {
         int64_t time;
         size_t given;                       // changes: rules, facts

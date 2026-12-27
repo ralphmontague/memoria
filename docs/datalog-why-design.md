@@ -95,6 +95,8 @@ It is honest about three more reasons: the relation has no rules (`"no rules"`);
 (section 6 of the events' design, `"unfinished"`); the search met its limit (`Explanation::whole`), or more rules than are shown
 (`WhyLimits::rules`, 8, the nearest first).
 
+And "why" of one: a row whose reason went, in a recursion that was cut before it came to the row. No rule gives it, and it is there: the node is `left`.
+
 ## 5. The checker (L6)
 
 A small program for the tests, which knows only the rules as they are written and the facts given: it takes a "why" and
@@ -165,7 +167,8 @@ turn one into the other. A limit (section 7) stops such a question, and its diag
 
 ## 7. Limits
 
-`Limits{levels, work}` for a step: the levels of a recursion, and the rows that the step's nodes put out, which is what it costs. A
+`Limits{levels, work}` for a step: the levels of a recursion, and the rows that the step's nodes put out, which is what it costs; a text
+that is made is as many rows as it has times 16 bytes, for `n(cat(x, x)) :- n(x)` has a row a level and doubles what it takes. A
 step past one **is refused with a diagnosis**, and everything is as it was before it, with what it was given still waiting. The
 caller then has two ways:
 
