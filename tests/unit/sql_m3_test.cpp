@@ -176,6 +176,42 @@ TEST_CASE("sql m3: Q1, the record's entries", "[sql][m3]")
     CHECK(failed.empty());
 }
 
+// Q2 with S8: a relation's name in a constant is kept with its schema however the query writes
+// it, and the tree read back is the query still (the corpus's test above is one of L3's).
+TEST_CASE("sql m3: Q2, a query's regclass constants read back as the relations they name", "[sql][m3]")
+{
+    struct Flag {
+        Flag() { Binder::check_resolutions = true; }
+        ~Flag() { Binder::check_resolutions = false; }
+    } flag;
+    auto db = Database::open();
+    REQUIRE(db);
+    REQUIRE(db->exec("CREATE SCHEMA z; CREATE TABLE t (a int); CREATE TABLE z.t (a int); CREATE TABLE \"T'x\" (a int); CREATE SEQUENCE s"));
+    for (const char* path: {"public", "z, public", ""}) {
+        REQUIRE(db->exec(std::format("SET search_path TO {}", *path ? path : "''")));
+        for (const char* q: {
+                 "SELECT attname FROM pg_attribute WHERE attrelid = 'public.t'::regclass AND attnum > 0",
+                 "SELECT 'z.t'::regclass, 'public.t'::regclass::oid, nextval('public.s')",
+                 "SELECT 't'::regclass, 's'::regclass, nextval('s'), currval('s'::regclass), '\"T''x\"'::regclass",
+                 "SELECT attname FROM pg_attribute WHERE attrelid IN ('t'::regclass, '\"T''x\"'::regclass)",
+             }) {
+            INFO(path << ": " << q);
+            const size_t before = Binder::round_trips;
+            auto r = db->exec(q);
+            if (!*path && std::string_view(q).find("'t'") != std::string_view::npos) {
+                CHECK((!r && sqlstate(r.error()) == "42P01"));   // no such relation on an empty path
+                continue;
+            }
+            if (!r) FAIL_CHECK(sql_message(r.error()));
+            CHECK(Binder::round_trips > before);
+        }
+    }
+    // A policy's expressions, by their own law (Q4).
+    REQUIRE(db->exec("SET search_path TO z, public"));
+    auto r = db->exec("CREATE POLICY po ON z.t USING (a > 0 AND 's'::regclass IS NOT NULL) WITH CHECK ('t'::regclass IS NOT NULL)");
+    if (!r) FAIL_CHECK(sql_message(r.error()));
+}
+
 // Q1: a named window no OVER uses is bound, as PostgreSQL's transformWindowDefinitions
 // binds each: an unknown column in it is an error (it was ignored), a known one is read.
 TEST_CASE("sql m3: Q1, an unused named window is bound", "[sql][m3]")

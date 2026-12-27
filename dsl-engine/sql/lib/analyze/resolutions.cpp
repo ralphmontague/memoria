@@ -168,6 +168,21 @@ namespace memoria::sql {
 std::string l4_text(const RExpr& r) { return r ? r.doc()->text(r) : std::string(); }
 std::string l4_text(const SExpr& e) { return e ? e.doc()->text(e) : std::string(); }
 
+std::string relations_whole(const std::string& l4, const Catalog& c, const std::vector<uint64_t>& path)
+{
+    static const std::string call = std::format("fn{}('", int(Fn::reg_in));
+    std::string r;
+    size_t at = 0;
+    while (true) {
+        const size_t i = l4.find(call, at);
+        if (i == std::string::npos) return r + l4.substr(at);
+        const size_t from = i + call.size(), end = l4.find("'::text", from);   // (a quote in it is as it is)
+        if (end == std::string::npos) return r + l4.substr(at);
+        r += l4.substr(at, from - at) + l3::relation_whole_name(c, std::string_view(l4).substr(from, end - from), &path);
+        at = end;
+    }
+}
+
 Expected<void> Binder::query_round_trip(QueryRef q, const Resolutions& rec, const RExpr& r)
 {
     l3::Scope sc;
@@ -206,7 +221,7 @@ Expected<void> Binder::query_round_trip(QueryRef q, const Resolutions& rec, cons
         return b.query(**back, nullptr, nullptr);
     }();
     if (!r2) return sql_error("XX000", std::format("M3 Q2: the query's tree read back does not bind: {}", sql_message(r2.error())));
-    const std::string a = l4_text(r), c = l4_text(*r2);
+    const std::string a = relations_whole(l4_text(r), *sc.cat, path), c = relations_whole(l4_text(*r2), *sc.cat, path);
     if (a != c) {
         size_t i = 0;
         while (i < a.size() && i < c.size() && a[i] == c[i]) i++;

@@ -474,7 +474,8 @@ Expected<void> run_policy(Prepared& p)
                     auto r = lb.bind_policy_expr(*x, *t);
                     if (!r) return sql_error("XX000", std::format("M3 Q4: policy {}'s expression read back does not bind: {}", pol.name,
                                                                   sql_message(r.error())));
-                    const std::string was = i < bound.size() ? l4_text(bound[i]) : std::string(), now = l4_text(*r);
+                    const std::string was = i < bound.size() ? relations_whole(l4_text(bound[i]), *sc.cat, path) : std::string();
+                    const std::string now = relations_whole(l4_text(*r), *sc.cat, path);
                     if (was != now) {
                         size_t at = 0;
                         while (at < was.size() && at < now.size() && was[at] == now[at]) at++;

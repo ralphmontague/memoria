@@ -982,6 +982,11 @@ std::string resolutions_missing(QueryRef q, const Binder::Resolutions& rec,
 // Q2, M3 Q4: what is bound as L4's text (l4::print): equal for two bindings of one query.
 std::string l4_text(const RExpr& r);
 std::string l4_text(const SExpr& e);
+// L4's text with each relation of a 'name'::regclass (Fn::reg_in of a constant) by its whole
+// name, a bare one found along `path`: a tree keeps it so however its source writes it (S8),
+// so the laws that compare the two read this. Names of two relations still differ, so does
+// what names none.
+std::string relations_whole(const std::string& l4, const Catalog& c, const std::vector<uint64_t>& path);
 // M3 Q2b: a query's AST as SQL text that parses back to it (positions aside); not
 // ruleutils' layout (Q7's). 0A000 for what it does not print (JSON_TABLE, SQL/JSON,
 // a data-modifying WITH query).

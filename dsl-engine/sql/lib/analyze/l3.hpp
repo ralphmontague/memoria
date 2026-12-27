@@ -221,6 +221,9 @@ Expected<void> check_round_trip(ExprRef e, const Scope& s, std::string_view what
 // S6c: `sources` false: without the expressions' sources as written (L4's comparisons: never
 // read for meaning).
 Expected<logos::writ::WritCtr> table_def(const Table& t, const Catalog& c, bool sources = true);
+// S8: the relation 'text'::regclass names (a bare name along `path`), by its name with its
+// schema, as a tree keeps it; `text` itself for a temporary one's and for no relation.
+std::string relation_whole_name(const Catalog& c, std::string_view text, const std::vector<uint64_t>* path);
 // The table a definition makes: what table_def keeps, set in t (its name, schema, OID,
 // SQL, containers, a partition's parent and bound the caller's). A column of a domain
 // without a DEFAULT of its own takes its domain's (column_domain's rule).

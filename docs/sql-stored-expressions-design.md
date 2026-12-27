@@ -790,8 +790,13 @@ without its history), so S4 introduces the format number and the migration (D8).
    caller's path. A function of several of its name and number of arguments, or called with its
    DEFAULTs, has its schema in the tree and no RID: its rename is not followed.
 
+   The laws of the stored queries (M3 Q2 and Q4: a query's, a policy's tree read back binds to
+   its source's L4) compare the relations that `regclass` constants name, not the names
+   (`relations_whole`): the query says `'t'`, its tree `'public.t'`.
+
    Tests: `sql l3: S8, stored names mean the same under any search path` (both stores, renames,
-   opens), `tests/pgdiff/inputs/stored_names.sql` (151 units against PostgreSQL 19).
+   opens), `sql m3: Q2, a query's regclass constants read back as the relations they name`,
+   `tests/pgdiff/inputs/stored_names.sql` (151 units against PostgreSQL 19).
 
 ## 5. Costs
 

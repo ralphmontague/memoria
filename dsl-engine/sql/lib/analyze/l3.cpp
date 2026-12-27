@@ -1031,8 +1031,7 @@ private:
         LOGOS_TRY(auto l, ir::Lit::make(doc_));
         LOGOS_TRY_VOID(l.set_kind(uint8_t(x.lit())));
         const auto rid = relation_rid(*s_.cat, x.text(), s_.path);
-        const auto name = rid ? relation_text(*s_.cat, *rid) : std::nullopt;
-        LOGOS_TRY_VOID(l.set_text(name ? text(*name) : text(x.text())));
+        LOGOS_TRY_VOID(l.set_text(text(relation_whole_name(*s_.cat, x.text(), s_.path))));
         if (rid) { LOGOS_TRY_VOID(l.set_rel(*rid)); }
         return l;
     }
@@ -3440,6 +3439,13 @@ Expected<void> check_domain([[maybe_unused]] const UserType& u)
     }
 #endif
     return {};
+}
+
+std::string relation_whole_name(const Catalog& c, std::string_view text, const std::vector<uint64_t>* path)
+{
+    const auto rid = relation_rid(c, text, path);
+    const auto name = rid ? relation_text(c, *rid) : std::nullopt;
+    return name ? *name : std::string(text);
 }
 
 }   // namespace memoria::sql::l3
