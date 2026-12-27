@@ -68,6 +68,7 @@ namespace memoria::sql {
 }   // namespace memoria::sql
 
 #include "../analyze/table_def.hpp"
+#include "../analyze/stored_names.hpp"
 #include "../exec/compile.hpp"
 #include "../reeve/reeve.hpp"
 

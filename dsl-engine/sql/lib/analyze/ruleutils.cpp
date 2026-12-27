@@ -990,6 +990,9 @@ private:
             return {};
         }
         std::string text(e.text());
+        if (e.lit() == Lit::string && t.id == TypeId::regclass && text.starts_with("public.") && public_on_search_path()) {
+            text.erase(0, 7);   // a relation's name as the search path shows it (S8)
+        }
         if (e.lit() == Lit::integer || e.lit() == Lit::decimal) {
             // make_const's value printed by its type's output (1e3: 1000).
             TextPool pool;
@@ -1136,7 +1139,7 @@ private:
     {
         std::string op(opv);
         // generate_function_name: unqualified when the search path finds it.
-        if (op.starts_with("public.") || op.starts_with("pg_catalog.")) op = op.substr(op.find('.') + 1);
+        if ((op.starts_with("public.") && public_on_search_path()) || op.starts_with("pg_catalog.")) op = op.substr(op.find('.') + 1);
         std::string r;
         size_t from = 0;
         while (true) {
@@ -1206,7 +1209,7 @@ private:
             e.args()[0].kind() == EK::literal && e.args()[0].lit() == Lit::string) {
             // Its sequence a regclass constant, by its name as the search path shows it.
             std::string name(e.args()[0].text());
-            if (name.starts_with("public.")) name = name.substr(7);
+            if (name.starts_with("public.") && public_on_search_path()) name = name.substr(7);
             put(lower + "(" + quote_literal(name) + "::regclass");
             for (size_t i = 1; i < e.args().size(); i++) {
                 if (!e.args()[i]) return sql_error("XX000", "a call's argument is missing");

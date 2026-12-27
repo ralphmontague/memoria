@@ -77,6 +77,7 @@ Expected<Resolved> resolve_type(const TypeName& tn, const std::string& schema, c
             // type's description is its type, not a modifier).
             r.type = unmodified(*t);
             r.name = type_name(r.type);
+            if (r.name.starts_with("public.")) r.name.erase(0, 7);   // kept bare (shown_type)
             if (auto d = domain_named(q, scope)) {
                 r.domain = d->oid;
                 r.name = d->shown.empty() ? d->name : d->shown;
@@ -620,10 +621,10 @@ std::string function_sql(const Function& f, std::string_view schema_name)
 }
 
 // ruleutils.c's pg_get_functiondef.
-std::string function_definition(const Function& f, std::string_view schema_name, const std::string* sqlbody)
+std::string function_definition(const Function& f, std::string_view schema_name, const std::string* sqlbody, DefaultShown shown)
 {
     std::string r = std::format("CREATE OR REPLACE {} {}.{}(", f.kind == 'p' ? "PROCEDURE" : "FUNCTION", sql_ident(schema_name), sql_ident(f.name));
-    r += function_args_text(f, true, true, true) + ")\n";
+    r += function_args_text(f, true, true, true, shown) + ")\n";
     if (f.kind != 'p') {
         r += " RETURNS ";
         if (f.returns_table) {
@@ -631,7 +632,7 @@ std::string function_definition(const Function& f, std::string_view schema_name,
             bool first = true;
             for (const auto& a: f.args) {
                 if (a.mode != 't') continue;
-                r += std::string(first ? "" : ", ") + sql_ident(a.name) + " " + a.type_name;
+                r += std::string(first ? "" : ", ") + sql_ident(a.name) + " " + shown_type(a.type_name);
                 first = false;
             }
             r += ")";
@@ -640,7 +641,7 @@ std::string function_definition(const Function& f, std::string_view schema_name,
             std::string tn = f.ret_name;
             std::erase(tn, '"');
             if (tn.starts_with("public.")) tn = tn.substr(7);
-            r += (f.setof ? "SETOF " : "") + tn;
+            r += (f.setof ? "SETOF " : "") + shown_type(tn);
         }
         r += "\n";
     }
@@ -834,7 +835,18 @@ std::string function_identity(const Function& f)
     return r + ")";
 }
 
-std::string function_args_text(const Function& f, bool with_names, bool with_defaults, bool outs)
+std::string shown_type(const std::string& name)
+{
+    if (public_on_search_path() || name.find('.') != std::string::npos) return name;
+    TypeName t;
+    t.name = name;
+    while (t.name.ends_with("[]")) t.name.resize(t.name.size() - 2);
+    static const std::set<std::string_view, std::less<>> pseudo = {"record", "void", "trigger", "event_trigger", "internal", "cstring", "any", "\"any\""};
+    if (type_named(t, nullptr) || pseudo.contains(t.name) || t.name.starts_with("any")) return name;
+    return "public." + name;
+}
+
+std::string function_args_text(const Function& f, bool with_names, bool with_defaults, bool outs, DefaultShown shown)
 {
     std::string r;
     for (const auto& a: f.args) {
@@ -860,8 +872,8 @@ std::string function_args_text(const Function& f, bool with_names, bool with_def
             tn = plain;
             if (const auto dot = tn.find('.'); dot != std::string::npos && tn.substr(0, dot) == "public") tn = tn.substr(dot + 1);
         }
-        r += tn;
-        if (with_defaults && !a.def_sql.empty()) r += " DEFAULT " + a.def_sql;
+        r += shown_type(tn);
+        if (with_defaults && !a.def_sql.empty()) r += " DEFAULT " + (shown ? shown(a.def_sql) : a.def_sql);
     }
     return r;
 }

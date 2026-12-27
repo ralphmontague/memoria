@@ -159,7 +159,6 @@ Expected<void> apply_alter_type(UserType& u, const Stmt& s, const TypeScope* sco
 // A column's type with its collation, as a definition's text has it.
 std::string collate_sql(SqlType t);
 // A CHECK's or a DEFAULT's expression as text (catalog_relations.cpp).
-std::string expr_text(ExprRef e);
 // A type's name with no position: its errors are placed by the statement.
 TypeName unplaced(TypeName t);
 // A partition's own SQL (its columns, checks and keys after its parent's) and its keys' (P1c1, P1c2b).

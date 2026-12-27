@@ -458,6 +458,8 @@ Expected<void> run_policy(Prepared& p)
             sc.cat = &st.catalog().cat();
             sc.table = t.get();
             sc.rec = &rec;
+            const auto path = st.catalog().search_schema_oids();   // S8
+            sc.path = &path;
             LOGOS_TRY(auto doc, l3::policy_of(pol.using_expr, pol.check_expr, sc));
             if (Binder::check_resolutions) {
                 LOGOS_TRY(auto back, l3::policy_ast(doc, sc));

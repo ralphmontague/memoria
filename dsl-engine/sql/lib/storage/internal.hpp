@@ -1688,15 +1688,15 @@ struct Storage::Impl {
         return {q.owner, uint64_t(q.owner_col)};
     }
 
-    // A sequence's column default: nextval of its name, qualified but in public or the
-    // session's temporary schema (PostgreSQL's regclass output, the default search path).
+    // A sequence's column default: nextval of its name with its schema (S8; bare in the
+    // session's temporary one).
     ExprH seq_default_of(const Sequence& q)
     {
         std::string schema;
         for (const auto& [n, o]: wcat().schemas) {
             if (o == q.schema) schema = n;
         }
-        const bool bare = schema.empty() || schema == "public" || SessionCatalog::is_temp_schema(schema);
+        const bool bare = schema.empty() || SessionCatalog::is_temp_schema(schema);
         return nextval_default(bare ? sql_ident(q.name) : sql_ident(schema) + "." + sql_ident(q.name));
     }
 
@@ -4134,6 +4134,13 @@ struct DefsBefore {
         std::vector<std::string> texts;   // l3::expression_texts before
     };
     std::vector<Def> tables, indexes, domains;
+    // S8: the triggers' WHEN: the trigger's RID, its table's, its text before.
+    struct When {
+        uint64_t rid, table;
+        lw::WritCtr def;
+        std::string text;
+    };
+    std::vector<When> whens;
 };
 DefsBefore defs_before(const Catalog& c);
 Expected<void> reread_dependents(Storage::Impl& m, const DefsBefore& b);

@@ -54,19 +54,14 @@ Unexpected not_held(std::string_view what)
 }
 
 // The writer: an AST into the document.
-// S4b: references by identifiers. A name not qualified is looked up in public, then in
-// the table's schema; one in both is not resolved (nor a temporary object): it stays a
-// name, as before.
-std::vector<uint64_t> lookup_schemas(const Catalog& c, const Table* t, std::string_view schema)
+// S4b, S8: references by identifiers. A name with a schema is looked up in it; a bare one
+// along the scope's path (a query's: a stored expression has none, stored_names.hpp). Where
+// a temporary object is found first, the name stays a name.
+std::vector<uint64_t> lookup_schemas(const Catalog& c, const std::vector<uint64_t>* path, std::string_view schema)
 {
-    std::vector<uint64_t> r;
-    if (!schema.empty()) {
-        if (auto it = c.schemas.find(schema); it != c.schemas.end()) r.push_back(it->second);
-        return r;
-    }
-    if (auto it = c.schemas.find("public"); it != c.schemas.end()) r.push_back(it->second);
-    if (t && t->schema && !temp_id(t->schema) && std::ranges::find(r, t->schema) == r.end()) r.push_back(t->schema);
-    return r;
+    if (schema.empty()) return path ? *path : std::vector<uint64_t>{};
+    auto it = c.schemas.find(schema);
+    return it == c.schemas.end() ? std::vector<uint64_t>{} : std::vector<uint64_t>{it->second};
 }
 
 std::string schema_name_of(const Catalog& c, uint64_t oid)
@@ -77,41 +72,37 @@ std::string schema_name_of(const Catalog& c, uint64_t oid)
     return {};
 }
 
-std::optional<uint64_t> relation_rid(const Catalog& c, std::string_view text, const Table* t)
+std::optional<uint64_t> relation_rid(const Catalog& c, std::string_view text, const std::vector<uint64_t>* path)
 {
     const auto parts = name_parts(text);
     if (parts.empty() || parts.size() > 2) return std::nullopt;
-    std::optional<uint64_t> r;
-    for (uint64_t sc: lookup_schemas(c, t, parts.size() == 2 ? std::string_view(parts[0]) : std::string_view())) {
+    for (uint64_t sc: lookup_schemas(c, path, parts.size() == 2 ? std::string_view(parts[0]) : std::string_view())) {
         const auto key = rel_key(sc, parts.back());
         uint64_t rid = 0;
         if (auto x = c.tables.find(key); x != c.tables.end()) rid = x->second->oid;
         else if (auto v = c.views.find(key); v != c.views.end()) rid = v->second.oid;
         else if (auto q = c.sequences.find(key); q != c.sequences.end()) rid = q->second->oid;
         else if (auto i = c.indexes.find(key); i != c.indexes.end()) rid = i->second.oid;
-        if (!rid) continue;
-        if (r || temp_id(rid)) return std::nullopt;
-        r = rid;
+        if (rid) return temp_id(rid) || temp_id(sc) ? std::nullopt : std::optional(rid);
     }
-    return r;
-}
-
-// A relation's name as PostgreSQL's regclass output shows it on the default path: bare
-// in public, else qualified.
-std::optional<std::string> relation_text(const Catalog& c, uint64_t rid)
-{
-    auto shown = [&](uint64_t schema, const std::string& name) {
-        const auto sn = schema_name_of(c, schema);
-        return sn.empty() || sn == "public" ? sql_ident(name) : sql_ident(sn) + "." + sql_ident(name);
-    };
-    for (const auto& [k, x]: c.tables) if (x->oid == rid) return shown(x->schema, x->name);
-    for (const auto& [k, v]: c.views) if (v.oid == rid) return shown(v.schema, v.name);
-    for (const auto& [k, q]: c.sequences) if (q->oid == rid) return shown(q->schema, q->name);
-    for (const auto& [k, i]: c.indexes) if (i.oid == rid) return shown(i.schema, i.name);
     return std::nullopt;
 }
 
-std::optional<std::pair<uint64_t, uint8_t>> user_type_rid(const Catalog& c, const TypeName& tn, const Table* t)
+// A relation's name as regclass reads it, with its schema.
+std::optional<std::string> relation_text(const Catalog& c, uint64_t rid)
+{
+    auto named = [&](uint64_t schema, const std::string& name) {
+        const auto sn = schema_name_of(c, schema);
+        return sn.empty() ? sql_ident(name) : sql_ident(sn) + "." + sql_ident(name);
+    };
+    for (const auto& [k, x]: c.tables) if (x->oid == rid) return named(x->schema, x->name);
+    for (const auto& [k, v]: c.views) if (v.oid == rid) return named(v.schema, v.name);
+    for (const auto& [k, q]: c.sequences) if (q->oid == rid) return named(q->schema, q->name);
+    for (const auto& [k, i]: c.indexes) if (i.oid == rid) return named(i.schema, i.name);
+    return std::nullopt;
+}
+
+std::optional<std::pair<uint64_t, uint8_t>> user_type_rid(const Catalog& c, const TypeName& tn, const std::vector<uint64_t>* path)
 {
     std::string_view name = tn.name;
     uint8_t dims = 0;
@@ -127,41 +118,38 @@ std::optional<std::pair<uint64_t, uint8_t>> user_type_rid(const Catalog& c, cons
         schema = name.substr(0, dot);
         name = name.substr(dot + 1);
     }
-    std::optional<uint64_t> r;
-    for (uint64_t sc: lookup_schemas(c, t, schema)) {
+    for (uint64_t sc: lookup_schemas(c, path, schema)) {
         auto it = c.types.find(rel_key(sc, name));
         if (it == c.types.end() || it->second->name != name) continue;
-        if (r || temp_id(it->second->oid)) return std::nullopt;
-        r = it->second->oid;
+        if (temp_id(it->second->oid)) return std::nullopt;
+        return std::pair{it->second->oid, dims};
     }
-    if (!r) return std::nullopt;
-    return std::pair{*r, dims};
+    return std::nullopt;
 }
 
+// A type's name with its schema.
 std::optional<std::string> user_type_text(const Catalog& c, uint64_t rid, uint8_t dims)
 {
     for (const auto& [k, u]: c.types) {
         if (u->oid != rid) continue;
-        std::string r = u->shown.empty() ? u->name : u->shown;
+        const auto sn = schema_name_of(c, u->schema);
+        std::string r = sn.empty() ? u->name : sn + "." + u->name;
         for (uint8_t i = 0; i < dims; i++) r += "[]";
         return r;
     }
     return std::nullopt;
 }
 
-// The user function a call names: one of its name and number of arguments, with no
-// DEFAULTs and no VARIADIC; a name PostgreSQL has a built-in of only when qualified
-// (the binder tries the built-in first).
-std::optional<uint64_t> user_function_rid(const Catalog& c, ExprRef e, const Table* t)
+// The user function a call names with its schema: one of its name and number of arguments,
+// with no DEFAULTs and no VARIADIC.
+std::optional<uint64_t> user_function_rid(const Catalog& c, ExprRef e)
 {
     if (!e.arg_names().empty() || e.variadic() >= 0 || e.star() || e.distinct()) return std::nullopt;
-    std::string_view schema, name = e.op();
-    if (const auto dot = name.rfind('.'); dot != std::string_view::npos) {
-        schema = name.substr(0, dot);
-        name = name.substr(dot + 1);
-    }
-    if (schema == "pg_catalog" || (schema.empty() && pg_builtin_function_named(name))) return std::nullopt;
-    const auto schemas = lookup_schemas(c, t, schema);
+    const std::string_view op = e.op();
+    const auto dot = op.rfind('.');
+    if (dot == std::string_view::npos || op.substr(0, dot) == "pg_catalog") return std::nullopt;
+    const std::string_view name = op.substr(dot + 1);
+    const auto schemas = lookup_schemas(c, nullptr, op.substr(0, dot));
     std::optional<uint64_t> r;
     for (const auto& [rid, f]: c.functions) {
         if (f->kind != 'f' || f->name != name || std::ranges::find(schemas, f->schema) == schemas.end()) continue;
@@ -179,7 +167,7 @@ std::optional<std::string> function_text(const Catalog& c, uint64_t rid)
     auto it = c.functions.find(rid);
     if (it == c.functions.end()) return std::nullopt;
     const auto sn = schema_name_of(c, it->second->schema);
-    return sn.empty() || sn == "public" ? it->second->name : sn + "." + it->second->name;
+    return sn.empty() ? it->second->name : sn + "." + it->second->name;
 }
 
 class Writer {
@@ -236,9 +224,8 @@ public:
                 if (clauses()) { LOGOS_TRY_VOID(n.set_sql_syntax(flag(e.sql_syntax()))); }
                 if (in_query()) {
                     // M3 Q2: the function the binder chose (none: a built-in).
-                    auto it = s_.rec->nodes.find(e.id());
-                    if (it != s_.rec->nodes.end() && it->second.kind == Resolution::K::function && it->second.rid) {
-                        LOGOS_TRY_VOID(n.set_fn_rid(it->second.rid));
+                    if (auto rid = recorded_function(e)) {
+                        LOGOS_TRY_VOID(n.set_fn_rid(*rid));
                         // Its RID names it: its name without the schema it was written with.
                         if (const size_t d = e.op().rfind('.'); d != std::string::npos) { LOGOS_TRY_VOID(n.set_name(e.op().substr(d + 1))); }
                     }
@@ -257,7 +244,12 @@ public:
                     if (e.within_group()) { LOGOS_TRY_VOID(n.set_within_group(flag(true))); }
                 }
                 else if (s_.cat) {
-                    if (auto rid = user_function_rid(*s_.cat, e, s_.table)) { LOGOS_TRY_VOID(n.set_fn_rid(*rid)); }
+                    // (A policy's outside its subqueries: the binder's choice too.)
+                    if (auto rid = s_.rec ? recorded_function(e) : user_function_rid(*s_.cat, e)) {
+                        LOGOS_TRY_VOID(n.set_fn_rid(*rid));
+                        // Its whole name: a load reads tables before functions.
+                        if (auto x = function_text(*s_.cat, *rid)) { LOGOS_TRY_VOID(n.set_name(*x)); }
+                    }
                 }
                 return ir::Expr(n);
             }
@@ -280,10 +272,7 @@ public:
                 const ExprRef x = e.args().empty() ? ExprRef() : e.args()[0];
                 if (s_.cat && x && x.kind() == EK::literal && x.lit() == Lit::string && e.type().name == "regclass") {
                     // S4b: 'name'::regclass, the relation by its RID.
-                    LOGOS_TRY(auto l, ir::Lit::make(doc_));
-                    LOGOS_TRY_VOID(l.set_kind(uint8_t(x.lit())));
-                    LOGOS_TRY_VOID(l.set_text(text(x.text())));
-                    if (auto rid = relation_rid(*s_.cat, x.text(), s_.table)) { LOGOS_TRY_VOID(l.set_rel(*rid)); }
+                    LOGOS_TRY(auto l, relation_literal(x));
                     LOGOS_TRY_VOID(n.set_arg(ir::Expr(l)));
                     LOGOS_TRY(auto t, type(e.type()));
                     LOGOS_TRY_VOID(n.set_ty(t));
@@ -1027,14 +1016,32 @@ private:
         return it == s_.rec->nodes.end() || it->second.kind != Resolution::K::function || !it->second.rid;   // not a user function
     }
 
+    // The user function the binder chose for the call (none: a built-in).
+    std::optional<uint64_t> recorded_function(ExprRef e) const
+    {
+        auto it = s_.rec->nodes.find(e.id());
+        if (it == s_.rec->nodes.end() || it->second.kind != Resolution::K::function || !it->second.rid) return std::nullopt;
+        return it->second.rid;
+    }
+
+    // 'name' where it is a relation's (regclass): the relation by its RID, the text its name
+    // with its schema (as the reader gives it), however it is written.
+    Expected<ir::Lit> relation_literal(ExprRef x)
+    {
+        LOGOS_TRY(auto l, ir::Lit::make(doc_));
+        LOGOS_TRY_VOID(l.set_kind(uint8_t(x.lit())));
+        const auto rid = relation_rid(*s_.cat, x.text(), s_.path);
+        const auto name = rid ? relation_text(*s_.cat, *rid) : std::nullopt;
+        LOGOS_TRY_VOID(l.set_text(name ? text(*name) : text(x.text())));
+        if (rid) { LOGOS_TRY_VOID(l.set_rel(*rid)); }
+        return l;
+    }
+
     Expected<Seq<ir::Expr>> sequence_args(ExprRef e)
     {
         LOGOS_TRY(auto r, Seq<ir::Expr>::make(doc_, e.args().size()));
         ExprRef x = e.args()[0];
-        LOGOS_TRY(auto l, ir::Lit::make(doc_));
-        LOGOS_TRY_VOID(l.set_kind(uint8_t(x.lit())));
-        LOGOS_TRY_VOID(l.set_text(text(x.text())));
-        if (auto rid = relation_rid(*s_.cat, x.text(), s_.table)) { LOGOS_TRY_VOID(l.set_rel(*rid)); }
+        LOGOS_TRY(auto l, relation_literal(x));
         LOGOS_TRY_VOID(r.push_back(ir::Expr(l)));
         for (size_t i = 1; i < e.args().size(); i++) {
             if (!e.args()[i]) return sql_error("XX000", "an L3 expression's list item is missing");
@@ -1074,7 +1081,7 @@ private:
         // A user type's: by its RID, its name the catalog's (as the reader gives it), not
         // as written: `public.mood` and `mood` are one type, so one definition (a dump's
         // qualified names read back the same, msqld.pg_dump).
-        const auto u = s_.cat ? user_type_rid(*s_.cat, t, s_.table) : std::nullopt;
+        const auto u = s_.cat ? user_type_rid(*s_.cat, t, s_.path) : std::nullopt;
         std::optional<std::string> shown = u ? user_type_text(*s_.cat, u->first, u->second) : std::nullopt;
         LOGOS_TRY_VOID(n.set_name(shown ? std::string_view(*shown) : std::string_view(t.name)));
         if (t.m1 >= 0) { LOGOS_TRY_VOID(n.set_m1(t.m1)); }
@@ -1278,14 +1285,8 @@ public:
                 if (auto t = n.text()) e->text = std::string(*t);
                 if (auto rid = n.rel()) note(*rid);
                 if (auto rid = n.rel(); rid && s_.cat) {
-                    // S4b: its name now. M3 Q2: in a query, the text as written while it names
-                    // the relation still, else its name qualified (the constant is the plan's).
-                    if (levels_.empty()) {
-                        if (auto x = relation_text(*s_.cat, *rid)) e->text = std::move(*x);
-                    }
-                    else if (relation_rid(*s_.cat, e->text, nullptr) != rid) {
-                        if (auto x = qualified_text(*rid)) e->text = std::move(*x);
-                    }
+                    // S4b, S8: its name now, with its schema.
+                    if (auto x = relation_text(*s_.cat, *rid)) e->text = std::move(*x);
                 }
                 return {};
             },
@@ -1350,8 +1351,8 @@ public:
                 e->op = std::string(n.name());
                 if (auto rid = n.fn_rid()) note(*rid);
                 if (auto rid = n.fn_rid(); rid && s_.cat) {
-                    // S4b: its name now; M3 Q2: in a query, qualified (a built-in of its name
-                    // or another schema's function does not take it).
+                    // S4b, S8: its name now, with its schema (a built-in of its name or another
+                    // schema's function does not take it).
                     auto x = levels_.empty() ? function_text(*s_.cat, *rid) : qualified_function(*rid);
                     if (x) e->op = std::move(*x);
                 }
@@ -1755,14 +1756,7 @@ private:
         const Table* table{};
         bool temp{};
     };
-    // A relation's or a function's name for a query's AST: qualified by its schema
-    // (pg_temp a temporary one's).
-    std::optional<std::string> qualified_text(uint64_t rid) const
-    {
-        auto r = rel_of(rid);
-        if (!r) return std::nullopt;
-        return sql_ident(r->temp ? std::string("pg_temp") : r->schema) + "." + sql_ident(r->name);
-    }
+    // A function's name for a query's AST: with its schema (pg_temp a temporary one's).
     std::optional<std::string> qualified_function(uint64_t rid) const
     {
         auto it = s_.cat->functions.find(rid);
@@ -2422,7 +2416,7 @@ Expected<PolicyExprs> policy_ast(const lw::WritCtr& doc, const Scope& s)
     return r;
 }
 
-Expected<lw::WritCtr> func_body_of(std::span<const BodyStatement> stmts, const Catalog& cat)
+Expected<lw::WritCtr> func_body_of(std::span<const BodyStatement> stmts, const Catalog& cat, const std::vector<uint64_t>* path)
 {
     LOGOS_TRY(auto doc, lw::WritCtr::make(1024));
     LOGOS_TRY(auto root, ir::FuncBody::make(doc));
@@ -2432,6 +2426,7 @@ Expected<lw::WritCtr> func_body_of(std::span<const BodyStatement> stmts, const C
         Scope s;
         s.cat = &cat;
         s.rec = st.rec;
+        s.path = path;
         Writer w(doc, s);
         LOGOS_TRY(auto q, w.query(st.query));
         LOGOS_TRY_VOID(qs.push_back(q));
@@ -3152,7 +3147,7 @@ Expected<void> reread_index_expressions(const lw::Object& def, const Table& t, c
 
 namespace {
 
-std::string expr_or_empty(ExprRef e) { return e ? expr_sql_text(e) : std::string(); }
+std::string expr_or_empty(ExprRef e) { return e ? expr_text(e) : std::string(); }
 
 }   // namespace
 
@@ -3354,7 +3349,7 @@ Expected<Tree> when_tree(std::string_view when, const Table& t, const Catalog* c
 Expected<std::string> when_text(const ir::Expr& e, const Table& t, const Catalog* c)
 {
     LOGOS_TRY(auto a, to_ast(e, Scope{&t, false, true, c}));
-    return expr_sql_text(*a);
+    return expr_text(*a);
 }
 
 bool same(ExprRef a, ExprRef b, const Scope& s)
@@ -3392,7 +3387,7 @@ Expected<void> check_round_trip([[maybe_unused]] ExprRef e, [[maybe_unused]] con
         v.star = true;
         return make_node(std::move(v));
     });
-    const std::string want = expr_sql_text(*plain), got = expr_sql_text(*back);
+    const std::string want = expr_text(*plain), got = expr_text(*back);
     if (want != got) {
         return sql_error("XX000", std::format("L1: {}'s expression {} reads back from its L3 tree as {}", what, want, got));
     }

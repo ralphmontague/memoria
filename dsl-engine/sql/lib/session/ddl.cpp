@@ -1973,6 +1973,8 @@ Expected<void> run_create_view(Prepared& p, [[maybe_unused]] Ctx& ctx)
         l3::Scope sc;
         sc.cat = &st.catalog().cat();
         sc.rec = &rec;
+        const auto path = st.catalog().search_schema_oids();   // S8
+        sc.path = &path;
         LOGOS_TRY(auto doc, l3::query_of(*statement_query(s), sc));
         v.def = std::make_shared<const logos::writ::WritCtr>(std::move(doc));
     }

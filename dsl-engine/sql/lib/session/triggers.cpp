@@ -761,7 +761,8 @@ Expected<std::shared_ptr<const logos::writ::WritCtr>> body_tree(Engine& e, const
         }
         stmts.push_back({*statement_query(*p.stmt), &recs[i]});
     }
-    auto doc = l3::func_body_of(stmts, st.catalog().cat());
+    const auto path = st.catalog().search_schema_oids();   // S8
+    auto doc = l3::func_body_of(stmts, st.catalog().cat(), &path);
     if (!doc) {
         if (sqlstate(doc.error()) == "XX000") return Unexpected(std::move(doc.error()));
         return Tree{};
@@ -1597,6 +1598,9 @@ Expected<void> create_function(Prepared& p, Ctx& ctx)
             break;
         }
     }
+    for (auto& a: f->args) {   // S8
+        if (!a.def_sql.empty()) a.def_sql = default_with_schemas(st, a.def_sql);
+    }
     f->sql = function_sql(*f, st.catalog().schema_name(schema));
     // Stored, then its body checked (ProcedureCreate's order: a recursive
     // call finds it); an error undoes the statement.
@@ -2248,7 +2252,7 @@ Expected<void> create_trigger(Prepared& p)
     tr.timing = d.timing;
     tr.events = d.events;
     tr.row = d.row;
-    tr.when = d.when ? d.when_text : std::string();
+    tr.when = d.when ? when_with_schemas(st, *t, d.when_text) : std::string();   // S8
     tr.args = d.args;
     for (const auto& c: d.update_cols) {
         const int i = t->find(c);

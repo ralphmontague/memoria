@@ -911,3 +911,114 @@ TEST_CASE("sql l3: S6b2, a domain CHECK's and a partition key's errors placed", 
     }
     std::filesystem::remove(path, ec);
 }
+
+// S8 (docs/sql-stored-expressions-design.md): a stored definition means the same under any
+// search path, after a rename and an open too; the same against PostgreSQL:
+// tests/pgdiff/inputs/stored_names.sql.
+TEST_CASE("sql l3: S8, stored names mean the same under any search path", "[sql][l3]")
+{
+    using Rows = std::vector<std::string>;
+    for (auto kind: {StoreKind::memory, StoreKind::oltp}) {
+        const char* dir = std::getenv("TMPDIR");
+        const auto path = std::filesystem::path(dir && *dir ? dir : "/tmp") / std::format("sql-l3-names-{}-{}.db", int(kind), ::getpid());
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+        // Each kind of definition used, by paths that find none of its names.
+        auto use = [&](Database& db, int k) {
+            for (const char* p: {"w", "", "public"}) {
+                INFO("search_path " << p << ", " << k);
+                REQUIRE(run(db, std::format("SET search_path TO '{}'", p)) == "ok");
+                CHECK(run(db, "DELETE FROM w.t") == "ok");
+                CHECK(run(db, "INSERT INTO w.t DEFAULT VALUES") == "ok");
+                CHECK(column_of(db, "SELECT b || ',' || c || ',' || d || ',' || e || ',' || g || ',' || (a > 0) FROM w.t") == Rows{"2,3,red,int,102,true"});
+                CHECK(run(db, "INSERT INTO w.t (b) VALUES (-1)") == "23514");
+                CHECK(run(db, "INSERT INTO w.t (b) VALUES (7), (7)") == "23505");
+                CHECK(run(db, "INSERT INTO w.p VALUES (1), (60)") == "ok");
+                CHECK(column_of(db, "SELECT 1::w.dom") == Rows{"1"});
+                CHECK(run(db, "SELECT (-1)::w.dom") == "23514");
+                CHECK(column_of(db, "SELECT x || ',' || m || ',' || r FROM w.v") == Rows{"4,red,true"});
+                CHECK(column_of(db, "SELECT w.f()") == Rows{"8"});
+                CHECK(column_of(db, "SELECT w.d()") == Rows{"10"});
+                CHECK(run(db, "DELETE FROM w.lk") == "ok");
+                CHECK(run(db, "INSERT INTO w.lk (b) VALUES (5)") == "ok");
+            }
+            REQUIRE(run(db, "SET search_path TO public") == "ok");
+        };
+        const char* shown =
+            "SELECT pg_get_expr(adbin, adrelid) FROM pg_attrdef WHERE adrelid = 'w.t'::regclass"
+            " UNION ALL SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE contype = 'c'"
+            " UNION ALL SELECT pg_get_triggerdef(oid) FROM pg_trigger"
+            " UNION ALL SELECT indexdef FROM pg_indexes WHERE tablename IN ('t', 'lk')"
+            " UNION ALL SELECT pg_get_viewdef('w.v'::regclass)"
+            " UNION ALL SELECT pg_get_partkeydef('w.p'::regclass)"
+            " UNION ALL SELECT pg_get_function_arguments('w.d'::regproc) ORDER BY 1";
+        Rows before;
+        {
+            auto db = Database::open(path.string(), kind);
+            REQUIRE(db);
+            for (const char* s: {
+                     "CREATE SCHEMA z",
+                     "CREATE SCHEMA w",
+                     "SET search_path TO z, public",
+                     "CREATE SEQUENCE s",
+                     "CREATE FUNCTION zf(int) RETURNS int IMMUTABLE LANGUAGE sql AS 'SELECT $1 * 2'",
+                     "CREATE FUNCTION public.pf(int) RETURNS int IMMUTABLE LANGUAGE sql AS 'SELECT $1 + 2'",
+                     // One name of two schemas, chosen by the argument.
+                     "CREATE FUNCTION ov(text) RETURNS text IMMUTABLE LANGUAGE sql AS $$SELECT 'text'$$",
+                     "CREATE FUNCTION public.ov(int) RETURNS text IMMUTABLE LANGUAGE sql AS $$SELECT 'int'$$",
+                     "CREATE TYPE color AS ENUM ('red', 'blue')",
+                     "CREATE TABLE w.t (a int DEFAULT nextval('s'), b int DEFAULT zf(1), c int DEFAULT pf(1), d color DEFAULT 'red'::color,"
+                     "  e text DEFAULT ov(1), f text DEFAULT ov('x'::text), g int GENERATED ALWAYS AS (pf(b * 50)) STORED,"
+                     "  CHECK (zf(b) > 0), CHECK ('s'::regclass IS NOT NULL))",
+                     "CREATE UNIQUE INDEX t_i ON w.t (zf(b)) WHERE pf(b) > 0",
+                     "CREATE FUNCTION w.tf() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END'",
+                     "CREATE TRIGGER tr BEFORE INSERT ON w.t FOR EACH ROW WHEN (zf(NEW.b) > 0 AND NEW.d = 'red'::color) EXECUTE FUNCTION w.tf()",
+                     "CREATE TABLE w.p (a int) PARTITION BY RANGE (zf(a))",
+                     "CREATE TABLE w.p1 PARTITION OF w.p FOR VALUES FROM (0) TO (100)",
+                     "CREATE TABLE w.p2 PARTITION OF w.p FOR VALUES FROM (100) TO (1000)",
+                     "CREATE DOMAIN w.dom AS int DEFAULT nextval('s') CHECK (zf(VALUE) > 0)",
+                     "CREATE VIEW w.v AS SELECT zf(2) AS x, 'red'::color AS m, 's'::regclass::oid::bigint > 0 AS r",
+                     "CREATE FUNCTION w.f() RETURNS bigint LANGUAGE sql RETURN zf(4) + 0 * nextval('s')",
+                     "CREATE FUNCTION w.d(x int DEFAULT zf(5)) RETURNS int LANGUAGE sql AS 'SELECT x'",
+                     "CREATE TABLE w.lk (LIKE w.t INCLUDING ALL)",
+                 }) {
+                INFO(s);
+                CHECK(run(*db, s) == "ok");
+            }
+            use(*db, 0);
+            before = column_of(*db, shown);
+            // Every name of z is written with it, public's are bare while the path has it.
+            for (const auto& x: before) {
+                INFO(x);
+                CHECK(x.find("public.pf") == std::string::npos);
+                for (const char* n: {"zf(", "color", "s'::regclass"}) {
+                    for (size_t at = 0; (at = x.find(n, at)) != std::string::npos; at++) {
+                        CHECK((at >= 2 && x.compare(at - 2, 2, "z.") == 0));
+                    }
+                }
+            }
+            REQUIRE(db->close());
+        }
+        {
+            auto db = Database::open(path.string(), kind);
+            if (!db) FAIL(memoria::to_string(db.error()));
+            CHECK(column_of(*db, shown) == before);
+            use(*db, 1);
+            for (const char* s: {"ALTER SEQUENCE z.s RENAME TO s2", "ALTER FUNCTION public.pf(int) RENAME TO pf2"}) {
+                INFO(s);
+                CHECK(run(*db, s) == "ok");
+            }
+            use(*db, 2);
+            before = column_of(*db, shown);
+            CHECK(std::ranges::any_of(before, [](const std::string& x) { return x == "nextval('z.s2'::regclass)"; }));
+            CHECK(std::ranges::any_of(before, [](const std::string& x) { return x == "pf2(1)"; }));
+            REQUIRE(db->close());
+        }
+        auto db = Database::open(path.string(), kind);
+        if (!db) FAIL(memoria::to_string(db.error()));
+        CHECK(column_of(*db, shown) == before);
+        use(*db, 3);
+        REQUIRE(db->close());
+        std::filesystem::remove(path, ec);
+    }
+}

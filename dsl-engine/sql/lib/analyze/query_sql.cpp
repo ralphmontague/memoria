@@ -353,7 +353,7 @@ private:
             const size_t sp = name.find(' ');
             r = name.substr(0, sp) + mods + name.substr(sp);
         }
-        else if (name.find(' ') != std::string::npos || name.find('"') != std::string::npos) {
+        else if ((name.find(' ') != std::string::npos || name.find('"') != std::string::npos) && type_named(TypeName{name}, nullptr)) {
             r = name + mods;   // as the grammar has it: "double precision", "character varying"
         }
         else {

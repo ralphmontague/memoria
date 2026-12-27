@@ -203,7 +203,7 @@ std::string part_spec_sql(const PartSpecDef& spec)
     for (size_t i = 0; i < spec.keys.size(); i++) {
         const auto& k = spec.keys[i];
         if (i) r += ", ";
-        r += k.col.empty() ? "(" + expr_sql_text(*k.expr) + ")" : sql_ident(k.col);
+        r += k.col.empty() ? "(" + expr_text(*k.expr) + ")" : sql_ident(k.col);
         if (!k.collation.empty()) r += " COLLATE " + k.collation;
         if (!k.opclass.empty()) r += " " + k.opclass;
     }

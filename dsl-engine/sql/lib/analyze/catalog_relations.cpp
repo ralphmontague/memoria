@@ -631,6 +631,47 @@ std::string expr_sql_paren_pretty(ExprRef e)
     return r;
 }
 
+// S8 (docs/sql-stored-expressions-design.md): the names of a stored expression as they are
+// shown, `public` left out while the search path has it; expr_text writes them whole.
+thread_local bool whole_names = false;
+
+// `name` with its schema, or without when that is a public one that is seen.
+std::string_view shown_name(std::string_view name)
+{
+    if (!whole_names && name.starts_with("public.") && public_on_search_path()) name.remove_prefix(7);
+    return name;
+}
+
+// A function's name: a user's (it has a schema) quoted by parts; one that would be a
+// built-in's without `public` keeps it.
+std::string function_name_sql(std::string_view op)
+{
+    std::string_view n = shown_name(op);
+    if (n.size() != op.size() && pg_builtin_function_named(n)) n = op;
+    const auto dot = n.rfind('.');
+    if (dot != std::string_view::npos) return sql_ident(n.substr(0, dot)) + "." + sql_ident(n.substr(dot + 1));
+    // A bare name: a user's of public, or a built-in's, never quoted for being a keyword.
+    return n.size() != op.size() ? sql_ident(n) : std::string(n);
+}
+
+std::string type_name_sql(const TypeName& t)
+{
+    std::string_view n = shown_name(t.name), dims;
+    if (const auto b = n.find("[]"); b != std::string_view::npos) {
+        dims = n.substr(b);
+        n = n.substr(0, b);
+    }
+    std::string r;
+    TypeName bare;
+    bare.name = std::string(n);
+    if (n.starts_with('"') || type_named(bare, nullptr)) r = n.size() != t.name.size() - dims.size() ? "public." + sql_ident(n) : bare.name;
+    else if (const auto dot = n.rfind('.'); dot != std::string_view::npos) r = sql_ident(n.substr(0, dot)) + "." + sql_ident(n.substr(dot + 1));
+    else r = sql_ident(n);
+    r += dims;
+    if (t.m1 >= 0) r += std::format("({}{})", t.m1, t.m2 != NoMod ? std::format(",{}", t.m2) : "");
+    return r;
+}
+
 std::string expr_sql(ExprRef e)
 {
     auto list = [](const auto& xs, size_t from = 0) {
@@ -639,11 +680,6 @@ std::string expr_sql(ExprRef e)
             const ExprRef x = xs[i];
             r += (i > from ? ", " : "") + (x ? expr_sql(x) : "NULL");
         }
-        return r;
-    };
-    auto type_text = [](const TypeName& t) {
-        std::string r = t.name;
-        if (t.m1 >= 0) r += std::format("({}{})", t.m1, t.m2 != NoMod ? std::format(",{}", t.m2) : "");
         return r;
     };
     switch (e.kind()) {
@@ -700,7 +736,7 @@ std::string expr_sql(ExprRef e)
             return "(" + expr_sql(e.args()[0]) + " " + op + " " + expr_sql(e.args()[1]) + ")";
         }
         case EK::func:
-            if (e.star()) return e.op() + "(*)";
+            if (e.star()) return function_name_sql(e.op()) + "(*)";
             // SQL's niladic functions as PostgreSQL shows them (Q-R19:
             // "current_timestamp()", a syntax error).
             if (e.args().empty() && (e.op() == "current_date" || e.op() == "current_timestamp" || e.op() == "localtimestamp"
@@ -716,14 +752,21 @@ std::string expr_sql(ExprRef e)
                 for (auto& c: w) c = char(std::toupper(uint8_t(c)));
                 return w + "(" + list(e.args()) + ")";
             }
-            return e.op() + "(" + std::string(e.distinct() ? "DISTINCT " : "") + list(e.args()) + ")";
+            return function_name_sql(e.op()) + "(" + std::string(e.distinct() ? "DISTINCT " : "") + list(e.args()) + ")";
         case EK::cast:
             // ruleutils' get_coercion_expr: a constant's as it is, another's in parentheses.
-            if (e.args()[0].kind() == EK::literal) return expr_sql(e.args()[0]) + "::" + type_text(e.type());
-            if (pretty_paren && (e.args()[0].kind() == EK::column || e.args()[0].kind() == EK::func || e.args()[0].kind() == EK::param)) {
-                return expr_sql(e.args()[0]) + "::" + type_text(e.type());
+            if (e.args()[0].kind() == EK::literal) {
+                if (e.args()[0].lit() == Lit::string && e.type().name == "regclass") {
+                    std::string r = "'";
+                    for (char c: shown_name(e.args()[0].text())) r += c == '\'' ? std::string("''") : std::string(1, c);
+                    return r + "'::regclass";
+                }
+                return expr_sql(e.args()[0]) + "::" + type_name_sql(e.type());
             }
-            return "(" + expr_sql(e.args()[0]) + ")::" + type_text(e.type());
+            if (pretty_paren && (e.args()[0].kind() == EK::column || e.args()[0].kind() == EK::func || e.args()[0].kind() == EK::param)) {
+                return expr_sql(e.args()[0]) + "::" + type_name_sql(e.type());
+            }
+            return "(" + expr_sql(e.args()[0]) + ")::" + type_name_sql(e.type());
         case EK::is: {
             if (pretty_paren) {
                 std::string r = paren_arg(e.args()[0], e, true) + " IS " + (e.negated() ? "NOT " : "");
@@ -810,6 +853,18 @@ struct IndexRow {
     std::vector<int64_t> inc_attnums;
     std::vector<SqlType> inc_types;
 };
+
+// M3 Q7: a policy's USING and WITH CHECK printed from its tree in ruleutils' layout, else
+// the texts kept.
+std::pair<Cell, Cell> policy_cells(StoreAccess& st, const Policy& pol, const Table& t)
+{
+    const auto ruled = ruled_policy(st, pol, t);
+    auto cell = [&](const std::optional<std::string>& printed, const std::string& kept) {
+        if (ruled) return printed ? Cell{*printed} : Cell{};
+        return kept.empty() ? Cell{} : Cell{kept};
+    };
+    return {cell(ruled ? ruled->using_ : std::nullopt, pol.using_), cell(ruled ? ruled->check : std::nullopt, pol.check)};
+}
 
 // G10: a storage parameter as PostgreSQL's flatten_reloptions writes it: the
 // value bare when it is a plain identifier, else a literal.
@@ -1016,7 +1071,7 @@ std::vector<IndexRow> index_rows(StoreAccess& st, const SessionCatalog::Contents
                     row.types.push_back(t->cols[c].type);
                     continue;
                 }
-                row.cols.push_back(in.kind() == EK::func ? std::string(in.op()) : "expr");
+                row.cols.push_back(in.kind() == EK::func ? std::string(in.op().substr(in.op().rfind('.') + 1)) : "expr");
                 row.attnums.push_back(0);
                 row.keys.push_back((in.kind() == EK::func ? xi : "(" + xi + ")") + coll);
                 row.key_text.resize(k);
@@ -1027,7 +1082,7 @@ std::vector<IndexRow> index_rows(StoreAccess& st, const SessionCatalog::Contents
                 continue;
             }
             // PostgreSQL's: attnum 0; the column named by FigureIndexColname.
-            row.cols.push_back(e.kind() == EK::func ? e.op() : "expr");
+            row.cols.push_back(e.kind() == EK::func ? std::string(e.op().substr(e.op().rfind('.') + 1)) : "expr");
             row.attnums.push_back(0);
             const auto x = expr_sql(e);
             row.keys.push_back(e.kind() == EK::func ? x : "(" + x + ")");
@@ -2427,14 +2482,15 @@ Expected<void> attach_catalog_relations(StoreAccess& st, const AttachRelation& a
                        {{"oid", CT::oid}, {"polname", CT::name}, {"polrelid", CT::oid}, {"polcmd", CT::chr},
                         {"polpermissive", CT::boolean}, {"polroles", CT::oidv}, {"polqual", CT::text}, {"polwithcheck", CT::text}},
                        [pg](StoreAccess& st, const SessionCatalog::Contents& c) {
-        // G16: the tables' policies (polroles: 0 PUBLIC; their expressions as written).
+        // G16: the tables' policies (polroles: 0 PUBLIC; their expressions as pg_policies').
         CRows r;
         for (const auto& t: c.tables) {
             for (const auto& pol: t->policies) {
                 std::vector<int64_t> roles;
                 for (uint64_t x: pol.roles) roles.push_back(x == 0 ? 0 : x == UINT64_MAX ? RoleOid : int64_t(st.catalog().role_oid(x)));
+                auto [qual, check] = policy_cells(st, pol, *t);
                 r.push_back({pg(st, pol.oid), pol.name, pg(st, t->oid), std::string(1, pol.cmd), pol.permissive, int_array(TypeId::oid, roles),
-                             pol.using_.empty() ? Cell{} : Cell{pol.using_}, pol.check.empty() ? Cell{} : Cell{pol.check}});
+                             std::move(qual), std::move(check)});
             }
         }
         return r;
@@ -3349,10 +3405,7 @@ Expected<void> attach_catalog_relations(StoreAccess& st, const AttachRelation& a
                 std::ranges::sort(names);
                 for (const auto& n: names) b.push(Value::of_text(TypeId::text, n));
                 const char* cmd = pol.cmd == 'r' ? "SELECT" : pol.cmd == 'a' ? "INSERT" : pol.cmd == 'w' ? "UPDATE" : pol.cmd == 'd' ? "DELETE" : "ALL";
-                // M3 Q7: printed from the tree in ruleutils' layout, else as written.
-                const auto ruled = ruled_policy(st, pol, *t);
-                Cell qual = ruled ? (ruled->using_ ? Cell{*ruled->using_} : Cell{}) : pol.using_.empty() ? Cell{} : Cell{pol.using_};
-                Cell check = ruled ? (ruled->check ? Cell{*ruled->check} : Cell{}) : pol.check.empty() ? Cell{} : Cell{pol.check};
+                auto [qual, check] = policy_cells(st, pol, *t);
                 r.push_back({schema_text(c, t->schema), t->name, pol.name, std::string(pol.permissive ? "PERMISSIVE" : "RESTRICTIVE"),
                              Cell(std::move(b).finish()), std::string(cmd), std::move(qual), std::move(check)});
             }
@@ -3747,11 +3800,14 @@ Expected<void> attach_catalog_relations(StoreAccess& st, const AttachRelation& a
     return {};
 }
 
-// An expression as SQL that parses back to it (pg_get_expr's text; CREATE
-// TABLE ... LIKE writes a source's defaults and checks with it, F79).
+// An expression as SQL that parses back to it under any search path (CREATE
+// TABLE ... LIKE writes a source's defaults and checks with it, F79; S8).
 std::string expr_text(ExprRef e)
 {
-    return expr_sql(e);
+    const bool was = std::exchange(whole_names, true);
+    std::string r = expr_sql(e);
+    whole_names = was;
+    return r;
 }
 
 // F5: pg_get_triggerdef's (ruleutils.c's pg_get_triggerdef_worker): the
@@ -3804,7 +3860,7 @@ std::string trigger_def(const StoreAccess& st, const Table& t, const Trigger& tr
     if (tr.builtin) r += tr.builtin == 1 ? "tsvector_update_trigger" : "tsvector_update_trigger_column";
     else if (auto f = st.catalog().function(tr.fn)) {
         const auto sch = st.catalog().schema_name(f->schema);
-        if (sch != "public" && sch != "pg_catalog") r += sql_ident(sch) + ".";
+        if ((sch != "public" || !public_on_search_path()) && sch != "pg_catalog") r += sql_ident(sch) + ".";
         r += sql_ident(f->name);
     }
     r += "(";

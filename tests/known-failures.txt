@@ -1,3 +1,2 @@
 # Tests known to fail, for scripts/mt: a run is red for the others only. A line is a
 # test's name, a tab, and why; one that passes again is reported, to be taken out.
-pgdiff.create_function_sql	pgdiff's 11, open

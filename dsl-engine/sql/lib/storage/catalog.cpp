@@ -16,6 +16,7 @@
 
 #include "internal.hpp"
 #include "../analyze/l3.hpp"
+#include "../analyze/stored_names.hpp"
 
 namespace memoria::sql {
 
@@ -56,6 +57,7 @@ Expected<void> Storage::create_type(std::shared_ptr<UserType> u)
     auto& m = *impl_;
     const bool tmp = temp_id(u->schema);
     LOGOS_TRY_VOID(m.write_on(tmp));
+    with_schemas(*this, *u);   // S8
     ObjDoc o{.kind = "type", .name = u->name, .schema = u->schema, .tablespace = 0, .refs = {u->schema}, .containers = {},
              .sql = u->sql};
     if (u->kind == 'd') { LOGOS_TRY(o.def, domain_def_of(*u, m.cat())); }   // S4
@@ -100,6 +102,7 @@ Expected<void> Storage::redefine_type(std::shared_ptr<UserType> u)
     auto it = c.types.find(rel_key(u->schema, u->name));
     if (it == c.types.end() || it->second->oid != u->oid) return make_error(ErrorCode::INVALID_ARGUMENT, "no type {}", u->name);
     LOGOS_TRY_VOID(m.write_on(temp_id(u->oid)));
+    with_schemas(*this, *u);   // S8
     LOGOS_TRY(auto o, m.object(u->oid));
     o.sql = u->sql;
     if (u->kind == 'd') { LOGOS_TRY(o.def, domain_def_of(*u, m.cat())); }   // S4

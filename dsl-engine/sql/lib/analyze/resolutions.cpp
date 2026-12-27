@@ -173,6 +173,8 @@ Expected<void> Binder::query_round_trip(QueryRef q, const Resolutions& rec, cons
     l3::Scope sc;
     sc.cat = &st_.catalog().cat();
     sc.rec = &rec;
+    const auto path = st_.catalog().search_schema_oids();
+    sc.path = &path;
     // A statement's WITH (an INSERT's, a data-modifying one's) and a PL/pgSQL statement's
     // variables are no stored query's.
     if (!cte_env_.empty() || (st_.catalog().param_scope && !st_.catalog().param_scope->vars.empty())) {
@@ -248,6 +250,7 @@ Expected<void> Binder::query_round_trip(QueryRef q, const Resolutions& rec, cons
     l3::Scope sc3;
     sc3.cat = sc.cat;
     sc3.rec = &rec3;
+    sc3.path = &path;
     auto doc3 = l3::query_of(q3, sc3);
     if (!doc3) return sql_error("XX000", std::format("M3 Q2b: the query's text's tree: {}: {}", *text, sql_message(doc3.error())));
     if (!logos::writ::writ_equal(doc->root(), doc3->root())) {

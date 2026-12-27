@@ -2,7 +2,8 @@
 
 Status: built 2026-12-22: S1, S2, S3, S4a, S4b, S4c, S4d, S5, S6a, S6b, S6b2 and S6c (section
 4); S4c and S6 approved 2026-12-22; S7 built 2026-12-25: catalog format 3, older stores
-refused, the text paths of tables, indexes and domains removed (M2 of
+refused, the text paths of tables, indexes and domains removed; S8 (names under any
+search path) built 2026-12-27 (M2 of
 [sql-architecture-design.md](sql-architecture-design.md); the IRs per
 [sql-ir-design.md](sql-ir-design.md)).
 
@@ -735,6 +736,63 @@ without its history), so S4 introduces the format number and the migration (D8).
      test's schema and answers), `sql l3: a stored expression's whole row and tableoid`, `sql
      partitions: a renamed column in the whole tree`.
 
+8. **S8. Names that mean the same under any search path.** Decided 2026-12-27.
+
+   **What was wrong.** A stored expression read back named `public`'s objects bare (`pf(a)`,
+   `'s1'::regclass`, `mood`), and each statement binds it under its own session's
+   `search_path`. A name of a schema that only the creator's path had was not resolved at all:
+   the tree's writer looks an unqualified name up in `public` and in the table's own schema.
+   So, with `CREATE SCHEMA z`:
+   - under `search_path = z`, an INSERT into a table of `public` failed when its DEFAULT, CHECK,
+     generated column, index or trigger's WHEN named a function, a sequence or a type of
+     `public`: `relation "ser_id_seq" does not exist` for any `serial` column;
+   - a table, index, domain, trigger, policy or view made under `search_path = z, public` that
+     names something of `z` failed in every session whose path has no `z`, and after a rename of
+     the thing; `DROP SEQUENCE` did not see the views and functions that name it;
+   - `CHECK (a <> 's1'::regclass::oid::int)` of a sequence of `z` refused the CREATE TABLE.
+   PostgreSQL keeps OIDs, and none of this can happen there.
+
+   **The rule.** What the catalog holds names each user object with its schema, `public` too:
+   `public.pf(a)`, `'public.s1'::regclass`, `'a'::public.mood`. Such a definition means the
+   same in any session, may be bound again, copied (`LIKE`, a partition's from its table's) and
+   written again any number of times.
+   - **On the way in**, `with_schemas` (`lib/analyze/stored_names.hpp`) gives each bare user
+     object of an expression the schema the session's path finds it in, where the object is
+     stored (`Storage::create_table`, `redefine`, `rebuild`, `create_index`, `create_type`,
+     `redefine_type`; a trigger's WHEN and a function argument's DEFAULT, kept as text, at
+     their CREATE). A name that has a schema stays, so the pass is idempotent. A function's
+     schema is the only one of the path that has the name; when several have it, or a built-in
+     does, the binder says which (`Binder::resolutions`). `nextval('s1')` becomes
+     `nextval('z.s1'::regclass)`, as PostgreSQL keeps it.
+   - **The tree's writer** looks up a name with a schema in that schema and a bare one nowhere:
+     the guess (`public`, then the table's schema) is gone.
+   - **A stored query** (a view's, a policy's, an SQL-standard body's) has the binder's record
+     for its relations and functions; its types and `regclass` constants are looked up along
+     the session's path (`l3::Scope::path`).
+   - **On the way back**, the reader names everything with its schema. A trigger's WHEN is made
+     again after a rename of what it names, as the other expressions are.
+   - **What is compared with a stored expression** gets its schemas first: ON CONFLICT's
+     expressions and predicate, a partition's CHECK merged with its table's.
+   - **What is shown** (`expr_sql_text`) drops `public` while the session's path has it, as
+     `format_type` does here (docs/sql-pg-dump-design.md, 2.1): `pg_get_expr`,
+     `pg_get_constraintdef`, `pg_get_indexdef`, `pg_get_triggerdef`, a function's arguments, a
+     placed error's source. pg_dump, whose path is empty, gets `public.pf(a)`, which its
+     restore needs. Text that is parsed again is `expr_text`'s, every name whole. Another
+     schema is always shown, on the path or not (PostgreSQL drops it on the path).
+
+   A name that needs quotes is quoted in both (`"Fn X"(y)`, `'a'::"My T"`): it was not, and
+   `CREATE TABLE .. (LIKE ..)` of such a table was a syntax error.
+
+   No format change: a tree already held the RIDs it could resolve.
+
+   **Not covered.** A temporary object's name stays as written. An SQL-standard body with an
+   INSERT, UPDATE, DELETE or MERGE is kept as text (S5 of the stored queries) and read by the
+   caller's path. A function of several of its name and number of arguments, or called with its
+   DEFAULTs, has its schema in the tree and no RID: its rename is not followed.
+
+   Tests: `sql l3: S8, stored names mean the same under any search path` (both stores, renames,
+   opens), `tests/pgdiff/inputs/stored_names.sql` (151 units against PostgreSQL 19).
+
 ## 5. Costs
 
 | Probe (S2) | Before | After | Change |
@@ -746,6 +804,15 @@ without its history), so S4 introduces the format number and the migration (D8).
 against a unique index of that expression and predicate; the median of 5 runs on
 `build/release`. The inference is a statement's, not a row's, and its trees cost nothing
 seen.
+
+| Probe (S8) | Before | After | Change |
+|---|---|---|---|
+| upsert-expr-insert | 1,173,565,421 | 1,173,456,775 | −0.009 % (spread 0.03 %) |
+| insert (control) | 200,978,107 | 200,805,136 | −0.09 % (spread 0.17 %) |
+| prepare-ddl | 646,249,408 | 646,165,899 | −0.013 % |
+
+(20k rows, the median of 3 runs, `scripts/perf-probe.sh`.) The schemas are given to a
+statement's ON CONFLICT once, and to a definition where it is stored.
 
 The binder does what it does today: a stored expression is bound per statement from an AST.
 What changes cost is the load (no replay: faster), the comparisons (tree equality in place of

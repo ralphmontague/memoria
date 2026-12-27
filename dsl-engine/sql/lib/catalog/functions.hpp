@@ -68,11 +68,16 @@ std::shared_ptr<Function> specialize(const Function& f, SqlType elem, SqlType co
 
 // pg_get_function_arguments's (names, defaults, OUT ones) and
 // pg_get_function_identity_arguments's text; a message's "f(integer)".
-std::string function_args_text(const Function& f, bool with_names, bool with_defaults, bool outs);
+// The name of a function's type (Arg::type_name, ret_name) as it is shown: a user's in public
+// with its schema when the search path has not got it (format_type's).
+std::string shown_type(const std::string& name);
+// `shown`: a DEFAULT's text as it is shown (default_shown, lib/analyze/stored_names.hpp; null: as it is kept).
+using DefaultShown = std::string (*)(const std::string& text);
+std::string function_args_text(const Function& f, bool with_names, bool with_defaults, bool outs, DefaultShown shown = nullptr);
 
 // pg_get_functiondef's text (`schema_name` its schema's).
 // `sqlbody`: the SQL-standard body's text, printed from its tree (M3 Q7), else function_sqlbody's.
-std::string function_definition(const Function& f, std::string_view schema_name, const std::string* sqlbody = nullptr);
+std::string function_definition(const Function& f, std::string_view schema_name, const std::string* sqlbody = nullptr, DefaultShown shown = nullptr);
 
 // An SQL-standard body's text (RETURN expr, BEGIN ATOMIC ... END); empty for an AS body.
 std::string function_sqlbody(const Function& f);

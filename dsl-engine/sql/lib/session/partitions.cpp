@@ -292,7 +292,8 @@ std::string index_key_label(ExprRef e0)
     ExprRef e = e0;
     if (e.kind() == EK::collate && !e.args().empty() && e.args()[0]) e = e.args()[0];
     if (e.kind() == EK::column && e.qual().empty() && !e.star()) return e.text();
-    return e.kind() == EK::func ? e.op() : std::string("expr");
+    // A function by its name alone, whatever schema it is written with.
+    return e.kind() == EK::func ? std::string(e.op().substr(e.op().rfind('.') + 1)) : std::string("expr");
 }
 
 // P1c2a: an index of `t` made like `ix` (its parent `ix.parent`), named
@@ -894,7 +895,7 @@ Expected<void> create_partition(Prepared& p, Ctx& ctx, uint64_t schema)
             std::string name = c.name;
             if (name.empty()) name = check_name(names, ts.name(), *c.expr);
             if (auto it = std::ranges::find(inherited, name, &CheckDef::name); it != inherited.end()) {
-                if (!l3::same(*it->expr, *c.expr, l3::Scope{root.get()})) {
+                if (!l3::same(*it->expr, *with_schemas(st, c.expr, *root), l3::Scope{root.get()})) {
                     return sql_error("42710", std::format("constraint \"{}\" for relation \"{}\" already exists", name, ts.name()));
                 }
                 notice(p, "00000", std::format("merging constraint \"{}\" with inherited definition", name), {}, "NOTICE");
@@ -1876,6 +1877,8 @@ Expected<void> create_table_as(Prepared& p, Ctx& ctx)
             l3::Scope sc;
             sc.cat = &st.catalog().cat();
             sc.rec = &rec;
+            const auto path = st.catalog().search_schema_oids();   // S8
+            sc.path = &path;
             LOGOS_TRY(auto doc, l3::query_of(*statement_query(s), sc));
             mv_def = std::make_shared<const logos::writ::WritCtr>(std::move(doc));
         }

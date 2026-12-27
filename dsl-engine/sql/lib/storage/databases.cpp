@@ -16,6 +16,7 @@
 
 #include "internal.hpp"
 #include "../analyze/l3.hpp"
+#include "../analyze/stored_names.hpp"
 
 namespace memoria::sql {
 
@@ -347,6 +348,8 @@ Expected<void> Storage::attach(std::shared_ptr<const External> e, uint64_t schem
 
    // namespace storage_impl
 
+Expected<lw::WritCtr> when_def_of(const Catalog& c, std::string_view key, const Trigger& tr);
+
 // S4 (docs/sql-stored-expressions-design.md): a table's definition as its object keeps
 // it. In builds with assertions the definition read back is the table (L4).
 Expected<lw::WritCtr> table_def_of(const Table& t, const Catalog& c)
@@ -373,6 +376,13 @@ DefsBefore defs_before(const Catalog& c)
     DefsBefore b;
     for (const auto& [k, t]: c.tables) {
         if (auto d = l3::table_def(*t, c)) b.tables.push_back({t->oid, std::move(*d), l3::expression_texts(*t)});
+        for (const auto& tr: t->triggers) {
+            if (tr.when.empty()) continue;
+            auto w = l3::when_tree(tr.when, *t, &c);
+            if (!w) continue;
+            auto text = l3::when_text(w->root(), *t, &c);
+            if (text) b.whens.push_back({tr.oid, t->oid, w->doc(), std::move(*text)});
+        }
     }
     for (const auto& [k, ix]: c.indexes) {
         if (ix.exprs.empty() && !ix.where) continue;
@@ -639,6 +649,22 @@ Expected<void> reread_dependents(Storage::Impl& m, const DefsBefore& b)
         LOGOS_TRY(auto d, domain_def_of(*nu, c));
         LOGOS_TRY_VOID(mark(x.rid, [&](ObjDoc& o) { o.def = std::move(d); }));
     }
+    for (const auto& x: b.whens) {
+        auto it = std::ranges::find_if(c.tables, [&](const auto& y) { return y.second->oid == x.table; });
+        if (it == c.tables.end()) continue;
+        const auto tr = std::ranges::find(it->second->triggers, x.rid, &Trigger::oid);
+        auto e = l3::ir::Expr::view(x.def.root_object());
+        if (tr == it->second->triggers.end() || !e) continue;
+        LOGOS_TRY(auto text, l3::when_text(*e, *it->second, &c));
+        if (text == x.text) continue;
+        auto nt = std::make_shared<Table>(*it->second);
+        Trigger& n = nt->triggers[size_t(tr - it->second->triggers.begin())];
+        n.when = std::move(text);
+        n.when_fn = std::make_shared<TriggerWhen>();   // compiled again
+        it->second = nt;
+        LOGOS_TRY(auto d, when_def_of(c, it->first, n));
+        LOGOS_TRY_VOID(mark(x.rid, [&](ObjDoc& o) { o.def = std::move(d); }));
+    }
     return reread_views(m);   // M3 Q3
 }
 
@@ -652,6 +678,7 @@ Expected<void> Storage::create_table(std::shared_ptr<Table> t)
     if (t->uniques.size() > MaxUniqueKeys) {
         return sql_error("54011", std::format("tables can have at most {} unique keys", MaxUniqueKeys));
     }
+    with_schemas(*this, *t);   // S8
     t->size_hint = 1;
     t->cluster = cluster_column(*t);
     if (t->part_spec) {
@@ -866,7 +893,7 @@ std::string index_sql(const Index& ix, const Table& t, std::string_view schema)
         if (i) sql += ", ";
         ExprRef e = i < ix.exprs.size() ? ExprRef(ix.exprs[i]) : ExprRef();
         if (!e) sql += sql_ident(t.cols[size_t(ix.cols[i])].name);
-        else sql += "(" + expr_sql_text(e) + ")";
+        else sql += "(" + expr_text(e) + ")";
         if (i < ix.opclasses.size() && !ix.opclasses[i].empty()) sql += " " + ix.opclasses[i];   // H-R7
         const int16_t o = i < ix.options.size() ? ix.options[i] : 0;
         if (o & 1) sql += " DESC";
@@ -895,7 +922,7 @@ std::string index_sql(const Index& ix, const Table& t, std::string_view schema)
         }
         sql += ")";
     }
-    if (ix.where) sql += " WHERE " + expr_sql_text(*ix.where);
+    if (ix.where) sql += " WHERE " + expr_text(*ix.where);
     return sql;
 }
 namespace storage_impl {
@@ -929,7 +956,6 @@ Expected<void> Storage::reparent(std::string_view key, std::shared_ptr<Table> nt
     return renumber_columns(before);
 }
 
-Expected<lw::WritCtr> when_def_of(const Catalog& c, std::string_view key, const Trigger& tr);
 
 Expected<void> Storage::renumber_columns(std::span<const std::pair<std::string, std::shared_ptr<const Table>>> before)
 {
@@ -1155,6 +1181,7 @@ Expected<void> Storage::redefine(std::string_view key, std::shared_ptr<Table> nt
 {
     auto& m = *impl_;
     LOGOS_TRY_VOID(m.write_on(temp_id(nt->oid)));
+    with_schemas(*this, *nt);   // S8
     auto it = m.wcat().tables.find(key);
     LOGOS_TRY(auto o, m.object(nt->oid));
     if (it != m.wcat().tables.end()) set_parent_ref(o, it->second->part_parent, nt->part_parent);
@@ -1243,6 +1270,7 @@ Expected<void> Storage::rebuild(std::string_view key, std::shared_ptr<Table> nt,
     const bool tmp = temp_id(nt->oid);
     LOGOS_TRY_VOID(m.write_on(tmp));
     const std::string k(key);
+    with_schemas(*this, *nt);   // S8
     auto old = m.wcat().tables.find(k)->second;
     if (old->part_spec) [[unlikely]] {
         // P1e: a partitioned table: its definition (no containers), its
@@ -1555,6 +1583,7 @@ Expected<void> Storage::create_index(Index ix)
     }();
     LOGOS_TRY_VOID(m.write_on(tmp));
     auto t = m.wtable(ix.table);   // its unique keys change: the draft's own
+    with_schemas(*this, *t, ix);   // S8
     if (!t->part_spec && indexable(*t, ix.cols)) {   // (P1e: a partitioned table's: its leaves')
         // The container, filled from the rows there.
         ix.ctr = m.new_ctr(tmp);

@@ -69,12 +69,12 @@ Expected<std::string> make_serial_sequence(Storage& st, uint64_t schema, const s
     return rel_key(schema, name);
 }
 
-// A column's default of the sequence: its name as PostgreSQL shows a
-// regclass (bare in public and the temporary schema).
+// A column's default of the sequence: its name with its schema (S8 of
+// docs/sql-stored-expressions-design.md; bare in the temporary one).
 ExprH serial_default(const Storage& st, const Sequence& q)
 {
     const auto schema = st.catalog().schema_name(q.schema);
-    const bool bare = schema.empty() || schema == "public" || SessionCatalog::is_temp_schema(schema);
+    const bool bare = schema.empty() || SessionCatalog::is_temp_schema(schema);
     return nextval_default(bare ? sql_ident(q.name) : sql_ident(schema) + "." + sql_ident(q.name));
 }
 

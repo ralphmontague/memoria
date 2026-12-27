@@ -816,7 +816,8 @@ bool predicate_implied(ExprRef where, ExprRef pred, const Table& t)
     std::vector<ExprRef> ts, ps;
     conjuncts(where, ts);
     conjuncts(pred, ps);
-    // The conjuncts as trees over the table (D5): equal trees, one condition.
+    // The conjuncts as trees over the table (D5): equal trees, one condition. (`where`'s names
+    // with their schemas, as the stored predicate's are: S8.)
     const l3::Scope scope{&t};
     std::vector<std::optional<l3::Tree>> tt;
     for (ExprRef x: ts) {
@@ -915,7 +916,7 @@ Expected<void> insert_on_conflict(Prepared& p, Ctx& ctx, Binder& b, Table& t, co
             if (x) {
                 LOGOS_TRY(auto bx, b.bind_index_part(x, t, false, true, x.pos()));
                 (void)bx;
-                LOGOS_TRY(auto tx, l3::of(x, scope));
+                LOGOS_TRY(auto tx, l3::of(*with_schemas(st, borrowed(x), t), scope));   // S8
                 exprs.push_back(std::move(tx));
                 continue;
             }
@@ -929,6 +930,7 @@ Expected<void> insert_on_conflict(Prepared& p, Ctx& ctx, Binder& b, Table& t, co
             LOGOS_TRY(auto bw, b.bind_index_part(*oc.index_where(), t, true, true));
             (void)bw;
         }
+        const ExprH where = oc.index_where() ? with_schemas(st, borrowed(oc.index_where()), t) : ExprH();   // S8
         bool found = false;
         if (exprs.empty()) {   // a key without a predicate fits any inference WHERE
             for (size_t u = 0; u < nk; u++) {
@@ -957,7 +959,7 @@ Expected<void> insert_on_conflict(Prepared& p, Ctx& ctx, Binder& b, Table& t, co
             if (!l3::same_set(ie, exprs)) continue;
             // Its predicate implied by the inference's: the same (the planner's
             // predicate_implied_by, its plain case).
-            if (ix->where && !predicate_implied(oc.index_where(), *ix->where, t)) continue;
+            if (ix->where && !predicate_implied(where, *ix->where, t)) continue;
             derived_arbiters.push_back(ix);
             found = true;
         }

@@ -107,6 +107,9 @@ Expected<std::pair<std::string, SqlType>> index_key_expr(StoreAccess& st, const 
 
 // G10: an expression's text as pg_get_expr's (catalog_relations.cpp).
 std::string expr_sql_text(ExprRef e);
+// The same with every name whole, `public` too: text that is parsed again, under any search
+// path (S8 of docs/sql-stored-expressions-design.md).
+std::string expr_text(ExprRef e);
 
 Expected<std::shared_ptr<UserType>> user_type_of(const Stmt& create, const TypeScope* scope);
 

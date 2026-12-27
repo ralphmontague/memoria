@@ -18,6 +18,7 @@
 // by the frame's values.
 
 #include "compile.hpp"
+#include "../analyze/stored_names.hpp"
 #include "external_sort.hpp"
 #include "../types/formatting.hpp"
 #include "pg_regex.hpp"
@@ -3635,7 +3636,7 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
             if (ctx.st) {
                 if (auto f = ctx.st->catalog().function_of_pg_oid(uint32_t(a.i))) {
                     const bool identity = n > 1 && b.i == 1;
-                    return Value::of_text(TypeId::text, ctx.pool.keep(function_args_text(*f, true, !identity, !identity)));
+                    return Value::of_text(TypeId::text, ctx.pool.keep(function_args_text(*f, true, !identity, !identity, default_shown)));
                 }
             }
             // The catalog's functions are the types' input functions, of a cstring.
@@ -3703,7 +3704,7 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
             if (!f) return Value::null_of(TypeId::text);
             const auto body = ruled_function_sqlbody(*ctx.st, *f);
             return Value::of_text(TypeId::text,
-                                  ctx.pool.keep(function_definition(*f, ctx.st->catalog().schema_name(f->schema), body ? &*body : nullptr)));
+                                  ctx.pool.keep(function_definition(*f, ctx.st->catalog().schema_name(f->schema), body ? &*body : nullptr, default_shown)));
         }
         case Fn::function_sqlbody: {
             if (!ctx.st) return Value::null_of(TypeId::text);
@@ -3721,7 +3722,7 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
                         bool first = true;
                         for (const auto& x: f->args) {
                             if (x.mode != 't') continue;
-                            r += std::string(first ? "" : ", ") + sql_ident(x.name) + " " + x.type_name;
+                            r += std::string(first ? "" : ", ") + sql_ident(x.name) + " " + shown_type(x.type_name);
                             first = false;
                         }
                         r += ")";
@@ -3730,7 +3731,7 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
                         std::string tn = f->ret_name;
                         std::erase(tn, '"');
                         if (tn.starts_with("public.")) tn = tn.substr(7);
-                        r = (f->setof ? "SETOF " : "") + tn;
+                        r = (f->setof ? "SETOF " : "") + shown_type(tn);
                     }
                     return Value::of_text(TypeId::text, ctx.pool.keep(std::move(r)));
                 }

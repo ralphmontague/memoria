@@ -1357,12 +1357,12 @@ Expected<void> add_table_constraint(Prepared& p, const std::string& key, Ctx& ct
         if (t->part_spec) {
             // P1c1: a partition's CHECK of the name: merged into the new one
             // when of its expression (MergeWithExistingConstraint), else 42710.
-            const ExprRef added = *a->checks[0].expr;
+            const ExprH added = with_schemas(st, a->checks[0].expr, *t);   // S8
             LOGOS_TRY_VOID(each_partition_own(st, t->oid, [&](const Table& v, std::vector<ColumnDef>&,
                                                               std::vector<CheckDef>& checks, std::vector<PartKeySql>&) -> Expected<void> {
                 auto it = std::ranges::find(checks, name, &CheckDef::name);
                 if (it == checks.end()) return {};
-                if (!l3::same(*it->expr, added, l3::Scope{&v})) {
+                if (!l3::same(*it->expr, *added, l3::Scope{&v})) {
                     return sql_error("42710", std::format("constraint \"{}\" for relation \"{}\" already exists", name, v.name));
                 }
                 notice(p, "00000", std::format("merging constraint \"{}\" with inherited definition", name), {}, "NOTICE");

@@ -81,6 +81,9 @@ struct Scope {
     const Catalog* cat{};
     // M3 Q2: a query's names, as the binder resolved them (Binder::resolutions).
     const Resolutions* rec{};
+    // S8: where a query's bare type names and regclass constants are looked up, in order:
+    // the session's path (null: a name without a schema stays a name).
+    const std::vector<uint64_t>* path{};
     // M3 Q6: where the reader records each object it reads by RID (null: nowhere).
     std::vector<struct Ref>* refs{};
     Renumbering* renumbering{};
@@ -173,7 +176,7 @@ struct BodyStatement {
     QueryRef query;
     const Resolutions* rec{};
 };
-Expected<logos::writ::WritCtr> func_body_of(std::span<const BodyStatement> stmts, const Catalog& cat);
+Expected<logos::writ::WritCtr> func_body_of(std::span<const BodyStatement> stmts, const Catalog& cat, const std::vector<uint64_t>* path = nullptr);
 Expected<std::vector<ast::QueryP>> func_body_ast(const logos::writ::WritCtr& doc, const Scope& s);
 // M4 B6e2: its queries read as L2 (each a document of its own, as query_l2's).
 Expected<std::vector<QueryH>> func_body_l2(const logos::writ::WritCtr& doc, const Scope& s);
