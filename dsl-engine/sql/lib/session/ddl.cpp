@@ -548,6 +548,33 @@ Expected<void> alter_types(Prepared& p, Ctx& ctx, const std::string& key, const 
     return fkeys_hold(st, fkeys, ctx);
 }
 
+// S18 (docs/sql-stored-expressions-design.md): ALTER VIEW .. RENAME COLUMN: the name in the view's column list, then in
+// the trees that read the view.
+Expected<void> rename_view_column(Prepared& p, const std::string& key, const View& v, const AlterRef& ar)
+{
+    auto& st = *p.engine->st;
+    auto names = view_column_names(st, v);
+    if (!names) return sql_error("XX000", std::format("view {}: its query does not bind", v.name));
+    const auto at = std::ranges::find(*names, std::string_view(ar.column()));
+    if (at == names->end()) return sql_error("42703", std::format("column \"{}\" does not exist", ar.column()));
+    if (std::ranges::find(*names, std::string_view(ar.target())) != names->end()) {
+        return sql_error("42701", std::format("column \"{}\" of relation \"{}\" already exists", ar.target(), v.name));
+    }
+    LOGOS_TRY(const auto readers, Readers::of(st, key));
+    const uint64_t oid = v.oid;
+    const std::string name = v.name;
+    *at = std::string(ar.target());
+    View n = v;
+    n.cols = std::move(*names);
+    LOGOS_TRY(n.sql, view_sql_with(st, n, n.options));
+    LOGOS_TRY_VOID(st.replace_view(key, std::move(n)));
+    LOGOS_TRY_VOID(st.rename_field_uses(oid, ar.column(), ar.target()));
+    LOGOS_TRY_VOID(st.reread_views());
+    const auto broken = readers.broken(st);
+    if (broken.empty()) return {};
+    return sql_error("0A000", std::format("cannot rename column {} of view {}: {} reads it", ar.column(), name, described(st, broken[0])));
+}
+
 }   // namespace
 
 // An ALTER TABLE's action; `types`: its ALTER COLUMN .. TYPE actions, this one the first (S14).
@@ -597,7 +624,12 @@ static Expected<void> alter_table_action(Prepared& p, [[maybe_unused]] Ctx& ctx,
         return alter_partition(p, key, ctx);   // P1c1
     }
     if (!t) {
-        if (!key.empty()) return sql_error("42809", std::format("\"{}\" is not a table", shown));
+        if (const View* v = key.empty() ? nullptr : st.catalog().view(key); v && ar.alter_op() == "rename" && !ar.matview()) {
+            return rename_view_column(p, key, *v, ar);
+        }
+        if (!key.empty()) {
+            return sql_error("42809", std::format("\"{}\" is not a {}", shown, ar.of_view() ? "view" : ar.matview() ? "materialized view" : "table"));
+        }
         if (ar.if_exists()) {
             notice(p, "00000", std::format("relation \"{}\" does not exist, skipping", shown));
             return {};
@@ -605,6 +637,7 @@ static Expected<void> alter_table_action(Prepared& p, [[maybe_unused]] Ctx& ctx,
         return sql_error("42P01", std::format("relation \"{}\" does not exist", shown));
     }
     if (ar.matview() && !t->matview()) return sql_error("42809", std::format("\"{}\" is not a materialized view", shown));
+    if (ar.of_view()) return sql_error("42809", std::format("\"{}\" is not a view", shown));
     LOGOS_TRY_VOID(not_in_use(p, *t, "ALTER TABLE"));
     if (ar.alter_op() == "set_statistics") {   // H-R7: no statistics kept; the column checked
         LOGOS_TRY_VOID(must_own(*p.engine, t->oid, t->matview() ? "materialized view" : "table", t->name));
@@ -1898,7 +1931,8 @@ Expected<void> run_create_view(Prepared& p, [[maybe_unused]] Ctx& ctx)
         if (nn.size() < on.size()) return sql_error("42P16", "cannot drop columns from view");
         for (size_t i = 0; i < on.size(); i++) {
             if (on[i] != nn[i]) {
-                return sql_error("42P16", std::format("cannot change name of view column \"{}\" to \"{}\"", on[i], nn[i]));
+                return sql_error_detail_hint("42P16", std::format("cannot change name of view column \"{}\" to \"{}\"", on[i], nn[i]), "",
+                                             "Use ALTER VIEW ... RENAME COLUMN ... to change name of view column instead.");
             }
             if (oplan->types[i].id != plan->types[i].id || oplan->types[i].elem != plan->types[i].elem) {
                 return sql_error("42P16", std::format("cannot change data type of view column \"{}\" from {} to {}", on[i],

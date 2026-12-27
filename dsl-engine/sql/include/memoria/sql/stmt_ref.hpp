@@ -954,6 +954,7 @@ public:
     TextRef constraint_text() const noexcept { return l2::str(m_, 18); }
     TextRef using_index() const noexcept { return l2::str(m_, 31); }   // S17
     Pos constraint_pos() const noexcept { return l2::num<uint32_t>(m_, 32, 0); }
+    bool of_view() const noexcept { return l2::has(m_, 33); }   // S18
     bool not_valid() const noexcept { return l2::has(m_, 19); }
     TextRef column() const noexcept { return l2::str(m_, 20); }
     bool cascade() const noexcept { return l2::has(m_, 21); }

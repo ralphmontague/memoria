@@ -5,7 +5,7 @@ Status: built 2026-12-22: S1, S2, S3, S4a, S4b, S4c, S4d, S5, S6a, S6b, S6b2 and
 refused, the text paths of tables, indexes and domains removed; S8 (names under any
 search path) built 2026-12-27; S9 (dependencies by identifier): built 2026-12-27; S10 (fields
 named by their types), S11 (a field dropped), S12 (a column dropped), S13
-(a column's type changed), S14 (the rows asked again), S15 (what a body names), S16 (a constraint renamed) and S17 (a constraint of an index): built 2026-12-27,
+(a column's type changed), S14 (the rows asked again), S15 (what a body names), S16 (a constraint renamed), S17 (a constraint of an index) and S18 (a view's column renamed): built 2026-12-27,
 catalog format 8 (M2 of
 [sql-architecture-design.md](sql-architecture-design.md); the IRs per
 [sql-ir-design.md](sql-ir-design.md)).
@@ -1133,6 +1133,40 @@ without its history), so S4 introduces the format number and the migration (D8).
    a key of either kind does not exist here. DEFERRABLE keys.
 
    **Tests**: `sql l3: S17, ...`; `tests/pgdiff/inputs/stored_using_index.sql`.
+
+18. **S18. ALTER VIEW .. RENAME COLUMN.** Decided and built 2026-12-27.
+
+   A materialized view's column could be renamed, a view's could not (a syntax error; ALTER TABLE
+   said that the view is not a table). CREATE OR REPLACE VIEW does not rename either, so a view had
+   to be dropped with all that reads it.
+
+   **The rule** (PostgreSQL's renameatt).
+   - `ALTER VIEW v RENAME [COLUMN] a TO b`, and ALTER TABLE of a view with the same action. ALTER
+     VIEW of a table is refused (42809), as ALTER MATERIALIZED VIEW is, where PostgreSQL takes it.
+   - The view keeps the name in its column list (`View::cols`, all its columns' then); its query's
+     tree does not change.
+   - What reads the view names its columns by number, with the names they had in the range
+     (`RelRange::cols`). The rename changes those names in every tree that depends on the view
+     (`Storage::rename_field_uses`), and the texts are printed again. The reader's own columns keep
+     their names: `SELECT s FROM v` is `SELECT sum AS s FROM v` then.
+   - A view that names the column where a tree keeps a name and no number, in JOIN .. USING, does
+     not bind after the rename: refused (0A000), as a table's column is.
+   - Text bodies are not followed (S15), as in PostgreSQL.
+
+   **Found on the way.** `pg_get_viewdef` of a view of plain VALUES left out its columns' names, so
+   a dump restored it with `column1`. Printed now as PostgreSQL prints it, a SELECT of the VALUES.
+
+   **Found, not done.**
+   - A tree keeps NATURAL as such, and its columns are found again at every bind. A column added to
+     a table, or renamed, can change which columns a stored NATURAL JOIN compares, and the view's
+     rows with it, without an error. PostgreSQL keeps the columns.
+   - JOIN .. USING in an SQL-standard body does not bind after a rename of its column; a view is
+     refused then, a body is not.
+   - A privilege on one column of a view (`GRANT SELECT (a) ON v`) opens all its columns to the
+     role: the view's columns are not given to the check (`need_relation`). It is not shown either
+     (`pg_attribute.attacl`, `has_column_privilege`, `information_schema.column_privileges`).
+
+   **Tests**: `sql l3: S18, ...`; `tests/pgdiff/inputs/stored_view_columns.sql`.
 
 ## 5. Costs
 

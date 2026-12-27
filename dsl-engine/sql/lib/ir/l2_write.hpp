@@ -1345,6 +1345,7 @@ public:
         L2_TRY(text(s.constraint_text, &l2w::AlterStmt::set_constraint_text));
         L2_TRY(text(s.using_index, &l2w::AlterStmt::set_using_index));
         if (s.constraint_pos) { L2_TRY(x.set_constraint_pos(uint32_t(s.constraint_pos))); }
+        L2_TRY(flag(s.of_view, &l2w::AlterStmt::set_of_view));
         L2_TRY(flag(s.not_valid, &l2w::AlterStmt::set_not_valid));
         L2_TRY(text(s.column, &l2w::AlterStmt::set_column));
         L2_TRY(flag(s.cascade, &l2w::AlterStmt::set_cascade));

@@ -361,6 +361,7 @@ struct Draft: Stmt {
     std::string constraint_text;   // ADD CONSTRAINT's constraint as written (G2)
     std::string using_index;       // S17: ADD CONSTRAINT .. USING INDEX's (no columns in unique_keys then)
     Pos constraint_pos{};          // and its place
+    bool of_view{};                // S18: ALTER VIEW .. RENAME COLUMN
     bool not_valid{};              // ADD CONSTRAINT ... NOT VALID (a CHECK's, G2)
     ExprH using_expr;              // ALTER COLUMN TYPE's USING (G2)
     Pos type_pos{};                // ALTER COLUMN TYPE's, CREATE DOMAIN's type's position (G2, G3b)
@@ -673,6 +674,7 @@ inline ast::Draft alter_unsealed(const Stmt& s)
     r.constraint_text = a.constraint_text();
     r.using_index = a.using_index();
     r.constraint_pos = a.constraint_pos();
+    r.of_view = a.of_view();
     r.not_valid = a.not_valid();
     r.column = a.column();
     r.cascade = a.cascade();

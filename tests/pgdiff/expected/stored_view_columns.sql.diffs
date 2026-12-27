@@ -1,0 +1,9 @@
+# stored_view_columns.sql: the units known to differ from PostgreSQL 19 (docs/sql-stored-expressions-design.md, S18).
+35    # an SQL function's error: its statement's number, no line of its text
+37    # a view's columns' privileges are not shown
+38    # as 37
+50    # PostgreSQL lists all the range's columns' names once one is renamed
+128   # a column that a JOIN .. USING of a view names is not renamed
+129   # as 128
+131   # ALTER VIEW of a table is refused
+132   # ALTER MATERIALIZED VIEW of a view is refused

@@ -955,7 +955,7 @@ std::string write_word(const Stmt& s)
         case SK::drop_function: return RoutineRef(s).object_kind() == "module" ? "DROP MODULE" : RoutineRef(s).object_kind() == "procedure" ? "DROP PROCEDURE" : RoutineRef(s).object_kind() == "routine" ? "DROP ROUTINE" : "DROP FUNCTION";
         case SK::alter_function: return RoutineRef(s).object_kind() == "procedure" ? "ALTER PROCEDURE" : RoutineRef(s).object_kind() == "routine" ? "ALTER ROUTINE" : "ALTER FUNCTION";
         case SK::rename: return NamedRef(s).object_kind() == "materialized view" ? "ALTER MATERIALIZED VIEW" : "ALTER TABLE";
-        case SK::alter_table: return AlterRef(s).matview() ? "ALTER MATERIALIZED VIEW" : "ALTER TABLE";   // B5g3
+        case SK::alter_table: return AlterRef(s).matview() ? "ALTER MATERIALIZED VIEW" : AlterRef(s).of_view() ? "ALTER VIEW" : "ALTER TABLE";   // B5g3
         default: return "ALTER TABLE";
     }
 }

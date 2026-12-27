@@ -1591,6 +1591,8 @@
                   => { CODE: ALTER_TABLE, IF_EXISTS: $3, ALL: $4, NAME: $5, VALUE: $6 }
                 / KW_ALTER KW_VIEW if_exists? qname (KW_SET / KW_RESET) rel_opt_list
                   => { CODE: ALTER_VIEW_OPTS, IF_EXISTS: $3, NAME: $4, OP: $5, WITH: $6 }
+                / KW_ALTER KW_VIEW if_exists? qname alter_rename_column
+                  => { CODE: ALTER_TABLE, IF_EXISTS: $3, NAME: $4, VALUE: $5, KIND: $2 }
                 / KW_ALTER KW_INDEX if_exists? qname (KW_SET / KW_RESET) rel_opt_list
                   => { CODE: ALTER_VIEW_OPTS, IF_EXISTS: $3, NAME: $4, OP: $5, WITH: $6, KIND: $2 }
                 / KW_ALTER KW_INDEX if_exists? qname KW_ATTACH KW_PARTITION qname

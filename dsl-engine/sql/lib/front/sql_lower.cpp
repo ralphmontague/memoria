@@ -2861,7 +2861,8 @@ private:
         }
         case T::ALTER_TABLE: {
             auto s = make(SK::alter_table, n);
-            s->matview = has(n, T::KIND);   // G11: ALTER MATERIALIZED VIEW ... RENAME COLUMN
+            s->of_view = has(n, T::KIND) && kind_word(get(n, T::KIND)) == "view";   // S18
+            s->matview = has(n, T::KIND) && !s->of_view;   // G11: ALTER MATERIALIZED VIEW ... RENAME COLUMN
             s->if_exists = has(n, T::IF_EXISTS);
             s->only = has(n, T::ALL);   // P1c2b: ALTER TABLE ONLY
             std::tie(s->schema, s->name) = qname(get(n, T::NAME));

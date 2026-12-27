@@ -624,6 +624,7 @@ pub schema AlterStmt : code(0x000300000000007A) {
     identity: Option<u8> = 29, seq: Option<WSeq<WRef<SeqOption>>> = 30,
     // S17: ADD CONSTRAINT .. USING INDEX: the index's name, the constraint's place.
     using_index: Option<&str> = 31, constraint_pos: Option<u32> = 32,
+    of_view: Option<u8> = 33,   // S18: ALTER VIEW .. RENAME COLUMN
     stmts: Option<WSeq<WRef<Statement>>> = 41, pos: Option<u32> = 40
 }
 

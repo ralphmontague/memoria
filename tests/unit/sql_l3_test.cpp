@@ -1906,3 +1906,84 @@ TEST_CASE("sql l3: S17, a constraint of an index that is there", "[sql][l3]")
         std::filesystem::remove(path, ec);
     }
 }
+
+// S18 (docs/sql-stored-expressions-design.md): ALTER VIEW .. RENAME COLUMN: the readers' trees, their texts, the store
+// opened again.
+TEST_CASE("sql l3: S18, a view's column renamed", "[sql][l3]")
+{
+    using Rows = std::vector<std::string>;
+    struct Flag {
+        Flag() { Binder::check_resolutions = true; }
+        ~Flag() { Binder::check_resolutions = false; }
+    } flag;
+    for (auto kind: {StoreKind::memory, StoreKind::oltp}) {
+        const char* dir = std::getenv("TMPDIR");
+        const auto path = std::filesystem::path(dir && *dir ? dir : "/tmp") / std::format("sql-l3-vcol-{}-{}.db", int(kind), ::getpid());
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+        const auto holds = [](Database& db, const char* a) {
+            CHECK(column_of(db, std::format("SELECT {}::text FROM v", a)) == Rows{"3"});
+            CHECK(column_of(db, "SELECT s::text FROM w") == Rows{"3"});
+            CHECK(column_of(db, "SELECT s::text FROM ws") == Rows{"3"});
+            CHECK(column_of(db, "SELECT s::text FROM wx") == Rows{"3"});
+            CHECK(column_of(db, "SELECT n::text FROM iv") == Rows{"3"});
+            CHECK(column_of(db, "SELECT f()::text") == Rows{"3"});
+            CHECK(column_of(db, "SELECT pg_get_viewdef('w'::regclass)")
+                  == Rows{std::format(" SELECT a,\n    {}\n   FROM v\n  WHERE (b > 0);", std::string(a) == "s" ? "s" : std::string(a) + " AS s")});
+        };
+        {
+            auto db = Database::open(path.string(), kind);
+            REQUIRE(db);
+            for (const char* s: {
+                     "CREATE TABLE t (a int NOT NULL, b int NOT NULL)",
+                     "INSERT INTO t VALUES (1, 2)",
+                     "CREATE VIEW v AS SELECT a, b, a + b AS s FROM t",
+                     "CREATE VIEW w AS SELECT a, s FROM v WHERE b > 0",
+                     "CREATE VIEW ws AS SELECT * FROM v",
+                     "CREATE VIEW wx AS SELECT x.s FROM (SELECT p, s FROM v AS y (p)) x",
+                     "CREATE MATERIALIZED VIEW iv WITH (incremental = true) AS SELECT s AS n FROM v",
+                     "CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT s FROM v; END",
+                 }) {
+                INFO(s);
+                CHECK(run(*db, s) == "ok");
+            }
+            holds(*db, "s");
+            CHECK(run(*db, "ALTER VIEW v RENAME COLUMN nosuch TO x") == "42703");
+            CHECK(run(*db, "ALTER VIEW v RENAME COLUMN s TO a") == "42701");
+            CHECK(run(*db, "ALTER VIEW t RENAME COLUMN a TO x") == "42809");
+            CHECK(run(*db, "ALTER VIEW v RENAME COLUMN s TO total") == "ok");
+            holds(*db, "total");
+            CHECK(run(*db, "UPDATE t SET b = 2 WHERE a = 1") == "ok");
+            holds(*db, "total");
+            // Where a tree has only the name: refused, and nothing changed.
+            CHECK(run(*db, "CREATE VIEW j AS SELECT v.b FROM v JOIN t USING (a)") == "ok");
+            CHECK(run(*db, "ALTER VIEW v RENAME COLUMN a TO x") == "0A000");
+            CHECK(column_of(*db, "SELECT b::text FROM j") == Rows{"2"});
+            CHECK(run(*db, "DROP VIEW j") == "ok");
+            REQUIRE(db->close());
+        }
+        for (int again = 0; again < 2; again++) {
+            auto db = Database::open(path.string(), kind);
+            REQUIRE(db);
+            holds(*db, again ? "s" : "total");
+            // The columns' names kept by a replacement, whatever its list of them.
+            if (!again) {
+                CHECK(run(*db, "CREATE OR REPLACE VIEW v AS SELECT a, b, a + b AS s FROM t") == "42P16");
+                CHECK(run(*db, "CREATE OR REPLACE VIEW v AS SELECT a, b, b + a AS total FROM t") == "ok");
+                holds(*db, "total");
+                // A program's text (Q2b's law wants the text that its tree has, the old names').
+                Binder::check_resolutions = false;
+                CHECK(run(*db, "CREATE VIEW dv AS DATALOG $$.table v(total or 0) .decl r(n: number) .output r r(S) :- v(S).$$") == "ok");
+                CHECK(run(*db, "ALTER TABLE v RENAME total TO s") == "ok");
+                CHECK(column_of(*db, "SELECT n::text FROM dv") == Rows{"3"});
+                CHECK(column_of(*db, "SELECT pg_get_viewdef('dv'::regclass)")
+                      == Rows{"DATALOG $$.table v(s as total or 0) .decl r(n: number) .output r r(S) :- v(S).$$;"});
+                CHECK(run(*db, "DROP VIEW dv") == "ok");
+                Binder::check_resolutions = true;
+                holds(*db, "s");
+            }
+            REQUIRE(db->close());
+        }
+        std::filesystem::remove(path, ec);
+    }
+}

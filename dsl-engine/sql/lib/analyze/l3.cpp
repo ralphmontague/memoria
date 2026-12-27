@@ -2912,6 +2912,16 @@ struct FieldUses {
         if (l2::num<uint64_t>(m, rid, 0) != of || l2::str(m, name) != from) return;
         if (auto n = Node::view(o)) set.push_back([node = *n, rename, now = to]() mutable { return rename(node, now); });
     }
+    // S18: a view's range keeps its columns' names, the range's own aliases first.
+    void view_range(const lw::Object& o)
+    {
+        const auto r = ir::RelRange::view(o);
+        if (!r || r->rid() != of || !r->cols()) return;
+        const auto cols = *r->cols();
+        for (uint64_t i = r->col_aliases() ? r->col_aliases()->size() : 0; i < cols.size(); i++) {
+            if (cols[i].text() == from) set.push_back([node = cols[i], now = to]() mutable { return node.set_text(now); });
+        }
+    }
     void map(const lw::AnyVal& v, lw::MemHolder* h)
     {
         const l2::Map m(v, h);
@@ -2921,6 +2931,7 @@ struct FieldUses {
             case ir::Field::idl_code: use<ir::Field>(m, 4, 2, o, [](ir::Field& n, std::string_view s) { return n.set_name(s); }); break;
             case ir::ArgRef::idl_code: use<ir::ArgRef>(m, 3, 2, o, [](ir::ArgRef& n, std::string_view s) { return n.set_field(s); }); break;
             case ir::Name::idl_code: use<ir::Name>(m, 2, 1, o, [](ir::Name& n, std::string_view s) { return n.set_text(s); }); break;
+            case ir::RelRange::idl_code: view_range(o); break;
             default: break;
         }
         for (uint8_t k = 0; k < 52; k++) value(m.get(k), m.holder());

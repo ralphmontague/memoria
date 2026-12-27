@@ -374,7 +374,22 @@ private:
             // get_values_def, after get_basic_select_query's indentation.
             indent_ += IndentStd;
             if (o_.indent) put(" ");
+            // S18: named otherwise than VALUES names them, a SELECT of them (get_simple_values_rte's).
+            const size_t n = names && !q.values().empty() ? std::min(names->size(), q.values()[0].size()) : 0;
+            bool own = false;
+            for (size_t i = 0; i < n; i++) own = own || (*names)[i] != std::format("column{}", i + 1);
+            for (size_t i = 0; own && i < n; i++) {
+                put(i ? ", " : "SELECT ");
+                if (i) keyword("", -IndentStd, IndentStd, IndentVar);
+                const auto col = std::format("column{}", i + 1);
+                put(col + ((*names)[i] == col ? std::string() : " AS " + quote_ident((*names)[i])));
+            }
+            if (own) {
+                keyword(" FROM ", -IndentStd, IndentStd, 2);
+                put("(");
+            }
             LOGOS_TRY_VOID(values_def(q));
+            if (own) put(") \"*VALUES*\"");
         }
         else if (q.from().size() == 1 && q.from()[0].kind() == TableRef::K::program) {
             // V-a: the program, its columns named where the view names them otherwise.

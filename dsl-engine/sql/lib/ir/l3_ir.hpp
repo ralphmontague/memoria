@@ -4682,6 +4682,9 @@ struct AlterStmt {
     /// `constraint_pos: logos.lang.option.Option<u32>` (key 32).
     std::optional<uint32_t> constraint_pos() const noexcept;
     ::logos::expected<void> set_constraint_pos(const std::optional<uint32_t>& v) noexcept;
+    /// `of_view: logos.lang.option.Option<u8>` (key 33).
+    std::optional<uint8_t> of_view() const noexcept;
+    ::logos::expected<void> set_of_view(const std::optional<uint8_t>& v) noexcept;
     /// `stmts: logos.lang.option.Option<logos.lang.writ.wmap.WSeq<logos.mem.writ.el_ir.WRef<memoria.sql.ir.l3.Statement>>>` (key 41).
     std::optional<::logos::idl::Seq<::memoria::sql::ir::l3::Statement>> stmts() const noexcept;
     ::logos::expected<void> set_stmts(const std::optional<::logos::idl::Seq<::memoria::sql::ir::l3::Statement>>& v) noexcept;
@@ -9136,6 +9139,8 @@ struct AlterStmt::Ref {
     ::logos::idl::WireRef<std::optional<std::string_view>>::type using_index() const noexcept;
     /// `constraint_pos: logos.lang.option.Option<u32>` (key 32), borrowed.
     ::logos::idl::WireRef<std::optional<uint32_t>>::type constraint_pos() const noexcept;
+    /// `of_view: logos.lang.option.Option<u8>` (key 33), borrowed.
+    ::logos::idl::WireRef<std::optional<uint8_t>>::type of_view() const noexcept;
     /// `stmts: logos.lang.option.Option<logos.lang.writ.wmap.WSeq<logos.mem.writ.el_ir.WRef<memoria.sql.ir.l3.Statement>>>` (key 41), borrowed.
     ::logos::idl::WireRef<std::optional<::logos::idl::Seq<::memoria::sql::ir::l3::Statement>>>::type stmts() const noexcept;
     /// `pos: logos.lang.option.Option<u32>` (key 40), borrowed.
@@ -19480,7 +19485,7 @@ inline auto ::memoria::sql::ir::l3::FkSpec::set_pos(const std::optional<uint32_t
     return ::logos::idl::set_field<std::optional<uint32_t>>(idl_map_, 40, v);
 }
 inline auto ::memoria::sql::ir::l3::AlterStmt::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::l3::AlterStmt> {
-    LOGOS_TRY(auto m, doc.make_tiny_map_view(34));
+    LOGOS_TRY(auto m, doc.make_tiny_map_view(35));
     m.set_schema_type_code(idl_code);
     return ::memoria::sql::ir::l3::AlterStmt{std::move(m)};
 }
@@ -19784,6 +19789,15 @@ inline auto ::memoria::sql::ir::l3::AlterStmt::Ref::constraint_pos() const noexc
 }
 inline auto ::memoria::sql::ir::l3::AlterStmt::set_constraint_pos(const std::optional<uint32_t>& v) noexcept -> ::logos::expected<void> {
     return ::logos::idl::set_field<std::optional<uint32_t>>(idl_map_, 32, v);
+}
+inline auto ::memoria::sql::ir::l3::AlterStmt::of_view() const noexcept -> std::optional<uint8_t> {
+    return ::logos::idl::Wire<std::optional<uint8_t>>::read(idl_map_.at(33), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l3::AlterStmt::Ref::of_view() const noexcept -> ::logos::idl::WireRef<std::optional<uint8_t>>::type {
+    return ::logos::idl::WireRef<std::optional<uint8_t>>::read(idl_map_.at(33), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l3::AlterStmt::set_of_view(const std::optional<uint8_t>& v) noexcept -> ::logos::expected<void> {
+    return ::logos::idl::set_field<std::optional<uint8_t>>(idl_map_, 33, v);
 }
 inline auto ::memoria::sql::ir::l3::AlterStmt::stmts() const noexcept -> std::optional<::logos::idl::Seq<::memoria::sql::ir::l3::Statement>> {
     return ::logos::idl::Wire<std::optional<::logos::idl::Seq<::memoria::sql::ir::l3::Statement>>>::read(idl_map_.at(41), idl_map_.holder());
