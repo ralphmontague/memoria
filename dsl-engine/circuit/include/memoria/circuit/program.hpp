@@ -80,7 +80,7 @@ public:
 
     // What the last `add` or `remove` that was taken came to.
     const RuleChange& last() const noexcept { return last_; }
-    // Of other rules, by the last `add`: Circuit::renumbered().
+    // Of other rules, by the last `add` or `remove`: Circuit::renumbered(). One may have the number that another of them had.
     const std::vector<std::pair<uint64_t, uint64_t>>& renumbered() const noexcept { return renumbered_; }
     // The rules there are.
     size_t rules() const noexcept { return rules_.size(); }
@@ -120,6 +120,7 @@ private:
     RuleChange last_;
     bool told_ = true;
     std::vector<std::pair<uint64_t, uint64_t>> renumbered_;
+    void renumber();
     ee::OverSet<size_t> suspects_;                      // the relations read by some rule and filled by none, or the reverse
 
     Program(ee::Program program, Circuit circuit): program_(std::move(program)), circuit_(std::move(circuit)) {}

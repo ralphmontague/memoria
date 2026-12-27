@@ -42,7 +42,10 @@ public:
 
     // The machine that is on the shelf, into `m`, which is as it was made; false: there is none, and `m` is the one to be kept.
     // From here on `m` tells what is done to it; limits and a history are not kept, and are set after this. An error: `m` is of no use.
+    // A machine of a type goes into one of the same type, and only what is its own is on the shelf (docs/datalog-memory-design.md, 8).
     Expected<bool> open(Shelf& shelf, Machine& m);
+    // The name of the type that the machine on the shelf is of; nothing, if it is of none or there is no machine.
+    static Expected<std::optional<Name>> type_of(Shelf& shelf);
     // What was done to the machine since the last one that was committed, in the transaction that is about to be. What is supposed waits
     // until it is kept. After an error the transaction goes back, and nothing else is lost.
     Expected<void> write(Shelf& shelf, Machine& m);
@@ -67,7 +70,9 @@ private:
         uint64_t bytes{};               // of all but the record, about
         uint64_t record_values{};
     };
+    friend class MachineType;
     struct Saving;
+    struct Of;
 
     // False: something in the circuit waits for a step, and no image has to be made now.
     Expected<bool> image(SealedShelf& shelf, Machine& m, bool must);

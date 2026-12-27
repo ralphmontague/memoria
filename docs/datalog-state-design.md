@@ -123,7 +123,8 @@ It costs no more than an open that uses the tables, if rules make few rows of a 
 
 The record is replayed after either.
 
-If the **format** is another, the machine is refused, with a message that says so. There is no such machine yet; the first change of the format has to bring a way over.
+If the **format** is another, the machine is refused, with a message that says so. Format 2 (2026-12-26, for machines of a type,
+[datalog-memory-design.md](datalog-memory-design.md), 8) came with a way over: images in format 1 are read, and the next one is in format 2.
 
 ## 8. The interface
 

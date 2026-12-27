@@ -20,7 +20,7 @@
 //   mdatalog program.dl [-F facts-dir] --circuit-check seed
 //   mdatalog [program.dl] --steps script | -  [--store file]
 //   mdatalog [program.dl] --mcp  [--store file]
-//   mdatalog program.dl --steps script | -  --typed
+//   mdatalog program.dl --steps script | -  --typed  [--store file]
 //
 // --steps: a program with events, a state, actions (docs/datalog-events-design.md), step by step. The
 // script's lines (`-`: from the standard input):
@@ -48,7 +48,8 @@
 // waits. Each line of a script, each call of a model is on the disk before the next. The program is that of a new machine. What is supposed is not kept, nor are
 // limits and the history. A program for a machine that is there is not taken, which is said: its rules are changed by a script or a model.
 //
-// --typed: the program's rules are a type (docs/datalog-memory-design.md), as for many machines, and the machine is one of it: all is as without.
+// --typed: the program's rules are a type (docs/datalog-memory-design.md), as for many machines, and the machine is one of it: all is as without. With --store
+// the file has what is the machine's own, and is refused with another program.
 //
 // --circuit-check: the program on the circuit of rules (docs/datalog-circuit-design.md), its rules
 // and facts in steps, some taken back and given again, against the engine's relations. Prints
@@ -452,13 +453,12 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
             return 1;
         }
         of = std::move(*t);
-        own.emplace(of.type);
     }
-    else if (store.empty()) {
-        own.emplace();
+    if (store.empty()) {
+        of.type ? own.emplace(of.type) : own.emplace();
     }
     else {
-        auto s = machine::StoredMachine::open(store);
+        auto s = machine::StoredMachine::open(store, {}, of.type);
         if (!s) {
             std::cerr << "mdatalog: " << s.error().message() << "\n";
             return 1;
@@ -650,9 +650,8 @@ int run_steps(const std::string& text, const std::string& file, std::istream& sc
         }
         return std::pair{time, size_t(end.ptr - l.data())};
     };
-    if (of.type) take(of.facts, source, 1, std::move(of.notes));
-    else if (!stored || stored->is_new()) change(text, source, 1);
-    else if (!file.empty()) std::cerr << "mdatalog: " << store << " has its machine, and " << file << " is not taken\n";
+    if (!stored || stored->is_new()) of.type ? take(of.facts, source, 1, std::move(of.notes)) : change(text, source, 1);
+    else if (!file.empty() && !of.type) std::cerr << "mdatalog: " << store << " has its machine, and " << file << " is not taken\n";
     if (failed) return 1;
     for (std::string line; kept() && std::getline(script, line);) {
         number++;
@@ -752,7 +751,7 @@ int main(int argc, char** argv)
 {
     constexpr auto usage = "usage: mdatalog program.dl [-F facts-dir] [-D output-dir | -D-] [--stats] [--expect dir] [--dbsp-check seed] [--fold rules]\n"
                            "       mdatalog [program.dl] --steps script | --mcp  [--store file]\n"
-                           "       mdatalog program.dl --steps script --typed\n";
+                           "       mdatalog program.dl --steps script --typed  [--store file]\n";
     std::string file, facts = ".", out = ".", expect, steps, store;
     bool stats = false, mcp = false, typed = false;
     int64_t dbsp_seed = -1, circuit_seed = -1;
@@ -781,8 +780,8 @@ int main(int argc, char** argv)
         std::cerr << "mdatalog: --store is for a machine: --steps or --mcp\n";
         return 2;
     }
-    if (typed && (steps.empty() || file.empty() || !store.empty())) {
-        std::cerr << "mdatalog: --typed is for --steps, with a program and without a store\n";
+    if (typed && (steps.empty() || file.empty())) {
+        std::cerr << "mdatalog: --typed is for --steps, with a program\n";
         return 2;
     }
     if (mcp && file.empty()) return run_mcp("", "", store);

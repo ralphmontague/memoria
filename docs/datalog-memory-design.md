@@ -1,7 +1,6 @@
 # The memory of machines
 
-**Status:** stage 1 built 2026-12-26 (sections 1 to 3). Stage 2, one network for all machines of a type (sections 4 to 11), is built
-but for the image of such a machine (section 8, step S2e).
+**Status:** stages 1 (sections 1 to 3) and 2, one network for all machines of a type (sections 4 to 11), built 2026-12-26.
 Stage 3, what a step does not read kept in the store, comes after it.
 
 A `Machine` ([datalog-events-design.md](datalog-events-design.md)) was made to be one in a process, with a million rules. Actors want the
@@ -81,7 +80,7 @@ A thread keeps at most some 10 MB.
 
 ## 4. One network for the machines of a type
 
-**Status of sections 4 to 10:** draft, 2026-12-26.
+**Status of sections 4 to 11:** built, 2026-12-26.
 
 What is left of a machine is its rules, and those of a type are the same. So they are kept once:
 
@@ -90,7 +89,7 @@ What is left of a machine is its rules, and those of a type are the same. So the
 class MachineType {
 public:
     static Expected<std::shared_ptr<const MachineType>> make(std::unique_ptr<Machine> of);
-    Name name() const noexcept;                 // of all that is in it: its version
+    const Name& name() const;                   // of all that is in it: its version
 };
 
 Machine(std::shared_ptr<const MachineType> type);
@@ -164,10 +163,25 @@ An image of a machine of a type ([datalog-state-design.md](datalog-state-design.
 
 - **Who opens it has the type**, and makes the machine on it: `MachineState::type_of(shelf)` says which is wanted. With another one the open is refused:
   `the machine is of the type 3f.. and was opened with the type 91..`; with none: `the machine is of the type 3f.., and was opened without one`.
-- **The name** is a hash of the declarations, the phases, the budgets and the rules with their numbers and places. Not of the network: a program of another build
-  may make other patterns of the same rules, and then the rows are derived again, as now. So the numbers' names, of patterns and edges, have a hash of their own.
-- **A type is kept as a machine is**: one with rules and no step. To have it again, open that and freeze it.
-- **The files that there are** are of machines without a type, and are read as before: the format has one more number at its end.
+- **The name** is a hash of the declarations, the phases, the budgets, the rules with their numbers and places, and the texts with theirs. Not of the network: a program of
+  another build may make other patterns of the same rules, and then the rows are derived again, as now. So the numbers of patterns and edges have a hash of their own.
+  Both are made at the first question, once for a type.
+- **A type is kept as a machine is**: one with rules and no step. `StoredMachine::type(path)` reads it, `StoredMachine::open(path, settings, type)` opens a machine of it.
+- **The format is 2**, for machines without a type too: of one, all is its own. What was a list of all relations is a list of those that are the machine's, each with its
+  number; what the type has and the machine has not is told by number; and an image tells whether a step has been made. Files in format 1, of machines without a type, are
+  read (`tests/circuit/old/format1.txt`), and the next image is in format 2.
+
+**The network at an open.** The type's edges and tokens are there. What has to come in is the machine's own, and what of the type's is another here:
+
+1. Rules of the type that the machine has not, and those that it has in another way: a version of a state came between, a form was asked for, a phase answers an event. The
+   machine notes the numbers of such rules when it puts them in (`stirred_`), and the image has them. They are taken out in the type's terms, by a second machine of the type that
+   works on the same circuit.
+2. The machine's rules, its versions and watches, and those that were taken out, are put in in the machine's terms, with the numbers that the image has for their edges.
+
+Out goes first: an edge that comes may have the number of one that went. For the same reason an edge of the type that goes and comes back later in the machine's life gets the type's
+number again: an open finds it there.
+
+A machine **before its first step** has no rows, and its rules wait for that step after an open as they did.
 
 ## 9. Laws
 
@@ -186,7 +200,7 @@ An image of a machine of a type ([datalog-state-design.md](datalog-state-design.
 | S2b, built | `Circuit`: what a relation is and what it has, nodes in crews; nothing else changes. Probes before and after |
 | S2c, built | `Circuit` on a circuit: `freeze`, the first step; T1 for circuits |
 | S2d, built | `Program`, `Machine`, `MachineType`; T1 to T3, `machine_memory_bench typed` |
-| S2e | the image, `mdatalog --type`; T1 for an open |
+| S2e, built | the image, `mdatalog --typed --store`, `StoredMachine` with a type; T1 and T3 for an open |
 
 ## 11. What came out
 
@@ -204,5 +218,19 @@ An image of a machine of a type ([datalog-state-design.md](datalog-state-design.
   of them; 9 KB of `Circuit` and `Machine` themselves, that is their empty containers.
 - **What it costs a machine that stands alone**: an event's step is what it was (`machine_bench` with 1, 100 and 100,000 rules), a rule added 1 to 3 % more
   (153,279 → 157,232 instructions with 100,000 rules), a step of `rules_bench` and the views the same.
+
+**Kept and opened** (`machine_memory_bench`, on a shelf in memory: the machine's part of a commit and of an open; the same 91 rows of a machine, after 20 events):
+
+| Rules | 100, alone | 1,000, alone | 1 to 10,000, of a type |
+|---|---|---|---|
+| the image | 30 KB | 295 KB | 0.5 KB |
+| instructions to write it | 1.05 M | 7.9 M | 58 K |
+| instructions to open it | 13.6 M | 123 M | 0.11 M |
+| KB of the machine that was opened | 264 | 2,077 | 10 to 11 |
+
+So a machine that has just been opened is what the estimate said; its first steps make the frames and tables of the rest.
+
+A machine that stands alone is opened and kept at the costs it had ([datalog-state-design.md](datalog-state-design.md), 10): 100,000 rules 12.71 G → 12.75 G instructions an open,
+a step's commit the same 104.8 K.
 
 The patterns that watch their relations made a step go over all watches, two for each relation that changes are asked of. Now it looks at those whose relation changed.

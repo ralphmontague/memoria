@@ -1290,7 +1290,7 @@ struct Circuit::Impl {
 
     Expected<void> expect(Numbers n)
     {
-        if (!edges.empty() || !patterns.empty()) {
+        if (!edges.own().empty() || patterns.size() > patterns.below()) {
             return make_error(ErrorCode::CONFLICT, "numbers are expected of a circuit that has no rules yet");
         }
         auto e = std::make_unique<Expected_>();
@@ -1306,7 +1306,7 @@ struct Circuit::Impl {
             patterns.push_back({.is = {}});
             pat_has.emplace_back(Pattern{});
         }
-        last_b = n.edges_end ? n.edges_end - 1 : 0;
+        last_b = std::max<uint64_t>(last_b, n.edges_end ? n.edges_end - 1 : 0);
         if (n.widths) {
             tokens(size_t(n.widths) - 1);
         }
@@ -1315,11 +1315,19 @@ struct Circuit::Impl {
         return {};
     }
 
+    // An edge of this number is there, and is not the base's to tell. A number of the base's may be another edge's here: the last one of a rule
+    // that went and came another way keeps the rule's.
+    bool own_edge(uint64_t number) const
+    {
+        const Way* const way = way_to.get(number);
+        const Edge* const below = way && base && number <= base->last_b ? base->edges.get(*way->key) : nullptr;
+        return way && !(below && below->to == number);
+    }
     Numbers numbers(size_t piece = 0, std::optional<std::span<const uint64_t>> pieces = {}) const
     {
         Naming names(*this);
         Numbers n;
-        for (size_t p = 0; p < patterns.size(); p++) {
+        for (size_t p = patterns.below(); p < patterns.size(); p++) {
             if (patterns[p].edges) {
                 n.patterns.emplace_back(names.pattern(p), p);
             }
@@ -1327,15 +1335,17 @@ struct Circuit::Impl {
         if (pieces) {
             for (const uint64_t p: *pieces) {
                 for (uint64_t number = p * piece; number < (p + 1) * piece && number <= last_b; number++) {
-                    if (way_to.contains(number)) {
+                    if (own_edge(number)) {
                         n.edges.emplace_back(names.edge(number), number);
                     }
                 }
             }
         }
         else {
-            for (const auto& [number, way]: way_to) {
-                n.edges.emplace_back(names.edge(number), number);
+            for (const auto& [number, way]: way_to.own()) {
+                if (own_edge(number)) {
+                    n.edges.emplace_back(names.edge(number), number);
+                }
             }
         }
         std::ranges::sort(n.edges, {}, &std::pair<Name, uint64_t>::second);
@@ -1372,28 +1382,38 @@ struct Circuit::Impl {
         }
     }
 
-    std::vector<StateTable> state() const
+    // Tables with their names: `whole`, or those that are not the base's.
+    template <typename Fn>
+    void each_table(bool whole, Fn&& table) const
     {
         Naming names(*this);
-        std::vector<StateTable> out;
-        const auto table = [&](At t, const Arrangement& a, const auto& name) {
-            if (in_state(t)) {
-                out.push_back({hash(name()), place_of(t), &a});
+        const auto of = [&](const auto& v) {
+            std::vector<size_t> n;
+            if (whole) {
+                for (size_t i = 0; i < v.size(); i++) {
+                    n.push_back(i);
+                }
             }
+            else {
+                n = v.own_numbers();
+            }
+            return n;
         };
-        for (uint32_t w = 0; w < tokens_.size(); w++) {
-            table({At::tokens, w}, tokens_[w], [&] { return std::format("tokens {}", w); });
+        for (const size_t w: of(tokens_)) {
+            table(At{At::tokens, uint32_t(w)}, tokens_[w], [&] { return std::format("tokens {}", w); });
         }
-        for (uint32_t r = 0; r < rels.size(); r++) {
-            table({At::counts, r}, has[r].counts, [&] { return "counts " + names.relation(r).to_string(); });
+        for (const size_t n: of(has)) {
+            const auto r = uint32_t(n);
+            table(At{At::counts, r}, has[r].counts, [&] { return "counts " + names.relation(r).to_string(); });
             if (has[r].given) {
-                table({At::given, r}, *has[r].given, [&] { return "given " + names.relation(r).to_string(); });
+                table(At{At::given, r}, *has[r].given, [&] { return "given " + names.relation(r).to_string(); });
             }
-            table({At::order, r}, rows_of(r), [&] { return "rows " + names.relation(r).to_string(); });
+            table(At{At::order, r}, rows_of(r), [&] { return "rows " + names.relation(r).to_string(); });
         }
-        for (uint32_t i = 0; i < readings.size(); i++) {
+        for (const size_t n: of(read_has)) {
+            const auto i = uint32_t(n);
             const Reading& g = readings[i];
-            table({At::waiting, i}, read_has[i].waiting, [&] {
+            table(At{At::waiting, i}, read_has[i].waiting, [&] {
                 std::string s = std::format("waiting {} {}:", names.relation(g.relation).to_string(), g.width);
                 for (const uint32_t c: g.key) {
                     s += std::format(" {}", c);
@@ -1401,17 +1421,72 @@ struct Circuit::Impl {
                 return s;
             });
         }
-        for (uint32_t i = 0; i < aggs.size(); i++) {
-            table({At::group, i}, agg_has[i].table, [&] { return "groups " + names.aggregate(i).to_string(); });
+        for (const size_t n: of(agg_has)) {
+            table(At{At::group, uint32_t(n)}, agg_has[n].table, [&] { return "groups " + names.aggregate(n).to_string(); });
         }
-        for (uint32_t i = 0; i < grps.size(); i++) {
-            const std::string of = names.relation(grps[i].values).to_string();
-            table({At::parts, i}, grp_has[i].table, [&] { return "parts " + of; });
+        for (const size_t n: of(grp_has)) {
+            const auto i = uint32_t(n);
+            const std::string values = names.relation(grps[i].values).to_string();
+            table(At{At::parts, i}, grp_has[i].table, [&] { return "parts " + values; });
             for (uint32_t e = 0; e < grp_has[i].extremes.size(); e++) {
-                table({At::extreme, i, e}, grp_has[i].extremes[e], [&] { return std::format("extreme {} {}", e, of); });
+                table(At{At::extreme, i, e}, grp_has[i].extremes[e], [&] { return std::format("extreme {} {}", e, values); });
             }
         }
+    }
+    std::vector<StateTable> state() const
+    {
+        std::vector<StateTable> out;
+        each_table(false, [&](const At& t, const Arrangement& a, const auto& name) {
+            // One of the base's with no rows here has a place there.
+            if (in_state(t) && !(base && a.own().empty())) {
+                out.push_back({hash(name()), place_of(t), &a});
+            }
+        });
         return out;
+    }
+
+    // The base's tables by their names, once for all that stand on it.
+    using ByName = std::unordered_map<std::string, std::pair<uint64_t, size_t>>;
+    mutable std::once_flag placed, numbered;
+    mutable ByName its_places;
+    mutable Name its_numbers;
+    static std::string key_of(const Name& n) { return {reinterpret_cast<const char*>(&n), sizeof(n)}; }
+    void put_places(ByName& to, bool whole) const
+    {
+        each_table(whole, [&](const At& t, const Arrangement& a, const auto& name) { to.emplace(key_of(hash(name())), std::pair{place_of(t), a.columns()}); });
+    }
+    std::function<std::optional<std::pair<uint64_t, size_t>>(const Name&)> places() const
+    {
+        ByName own;
+        put_places(own, false);
+        if (base) {
+            std::call_once(base->placed, [&] { base->put_places(base->its_places, true); });
+        }
+        return [this, own = std::move(own)](const Name& name) -> std::optional<std::pair<uint64_t, size_t>> {
+            const std::string key = key_of(name);
+            const ByName* const below = base ? &base->its_places : nullptr;
+            for (const ByName* const p: {static_cast<const ByName*>(&own), below}) {
+                if (const auto it = p ? p->find(key) : ByName::const_iterator{}; p && it != p->end()) {
+                    return in_state(at_place(it->second.first)) ? std::optional(it->second) : std::nullopt;
+                }
+            }
+            return std::nullopt;
+        };
+    }
+    const Name& numbering() const
+    {
+        std::call_once(numbered, [&] {
+            const Numbers n = numbers();
+            std::string all = std::format("{} {} {}", n.patterns_end, n.edges_end, n.widths);
+            for (const auto* const of: {&n.patterns, &n.edges}) {
+                for (const auto& [name, number]: *of) {
+                    all += key_of(name);
+                    all += std::format(" {}", number);
+                }
+            }
+            its_numbers = hash(all);
+        });
+        return its_numbers;
     }
 
     Expected<void> added(const TakeRows& fn) const
@@ -1507,11 +1582,10 @@ struct Circuit::Impl {
             return make_error(ErrorCode::CONFLICT, "a state is put back between steps, into a circuit with nothing that waits");
         }
         ok = false;
-        const auto empty = [&](Arrangement& a) { a = table(a.columns()); };
+        const auto empty = [&](Arrangement& a) { a.clear_own(); };          // the base's rows stay
         tokens_.each_own([&](size_t, Arrangement& a) { empty(a); });
         std::vector<size_t> all;
         has.each_own([&](size_t id, RelHas& r) {
-            all.push_back(id);
             empty(r.counts);
             if (rels[id].rules.empty()) {
                 r.given.reset();
@@ -1538,7 +1612,7 @@ struct Circuit::Impl {
         };
         for (auto& [place, rows]: tables) {
             LOGOS_TRY(Arrangement* const a, there(place, rows.columns()));
-            *a = std::move(rows);
+            LOGOS_TRY_VOID(a->replace_own(std::move(rows)));
         }
         LOGOS_TRY_VOID(more([&](uint64_t place, size_t n, size_t columns, const Word* cells, const Word* weights) -> Expected<void> {
             LOGOS_TRY(Arrangement* const a, there(place, columns));
@@ -1547,21 +1621,35 @@ struct Circuit::Impl {
             return add_to(*a, rows);
         }));
         // What follows from the counts.
+        all = has.own_numbers();
         for (const size_t id: all) {
             RelHas& r = has.change(id);
+            const RelHas* const below = id < has.below() ? &base->has[id] : nullptr;
             if (!rels[id].plain) {
                 Rows counts(r.counts.columns());
-                for (const auto& of: r.counts.runs()) {
+                for (const auto& of: r.counts.own()) {
                     LOGOS_TRY_VOID(counts.append(of.rows, 0, of.rows.rows()));
                 }
-                if (r.counts.runs().size() > 1) {
+                if (r.counts.own().size() > 1) {
                     LOGOS_TRY(counts, run.sort(std::move(counts)));
                 }
-                LOGOS_TRY(const Rows rows, run.distinct(counts, table(counts.columns())));
+                const Arrangement none = table(counts.columns());
+                LOGOS_TRY(const Rows rows, run.distinct(counts, below ? below->counts : none));
                 LOGOS_TRY_VOID(add_to(r.orders[0].rows, rows));
             }
             for (size_t i = 1; i < r.orders.size(); i++) {
-                LOGOS_TRY_VOID(fill(id, i));
+                if (!below || i >= below->orders.size()) {
+                    LOGOS_TRY_VOID(fill(id, i));                // the base has no such order
+                    continue;
+                }
+                Rows rows(r.orders[0].rows.columns());
+                for (const auto& of: r.orders[0].rows.own()) {
+                    LOGOS_TRY_VOID(rows.append(of.rows, 0, of.rows.rows()));
+                }
+                if (!rows.empty()) {
+                    LOGOS_TRY(const auto s, in_order(id, i, rows));
+                    LOGOS_TRY_VOID(add_to(r.orders[i].rows, s));
+                }
             }
         }
         LOGOS_TRY_VOID(wait_again(waiting));
@@ -2518,6 +2606,7 @@ struct Circuit::Impl {
                 LOGOS_TRY_VOID(move_given(r, run.rows, now));
             }
         }
+        const size_t others = renumbered.size();
         for (size_t i = 0; i < rules.size(); i++) {
             const Moved& m = rules[i];
             const auto steps = form(m.plain, m.head);
@@ -2528,10 +2617,14 @@ struct Circuit::Impl {
             LOGOS_TRY(const auto out, change_edges(m.old, -weight));
             (void)out;
             if (in.rule != m.number) {              // the number that its name is expected to have
-                auto& of = rels.change(m.head).rules;
-                of.erase(m.number);
-                of.insert(in.rule);
+                rels.change(m.head).rules.erase(m.number);
                 renumbered.emplace_back(m.number, in.rule);
+            }
+        }
+        // One may have the number that another had.
+        for (size_t i = 0, n = others; i < rules.size() && n < renumbered.size(); i++) {
+            if (rules[i].number == renumbered[n].first) {
+                rels.change(rules[i].head).rules.insert(renumbered[n++].second);
             }
         }
         ranks.forget_circle();
@@ -3220,6 +3313,28 @@ struct Circuit::Impl {
         }
     }
 
+    // One of the base's that went is it again when it comes, however late: an open finds it there.
+    std::optional<uint64_t> had_or_based(const std::string& key) const
+    {
+        if (const auto number = had(went.edges, key)) {
+            return number;
+        }
+        return based(key);
+    }
+    std::optional<uint64_t> based(const std::string& key) const
+    {
+        const Edge* const below = base ? base->edges.get(key) : nullptr;
+        return below && !way_to.contains(below->to) && !went.never.contains(below->to) ? std::optional(below->to) : std::nullopt;
+    }
+    // The number that an edge is to have: one of its own, or the base's, where that went and came back.
+    std::optional<uint64_t> expected_edge(const Name& name, const std::string& key) const
+    {
+        if (const auto own = expected->of(expected->edges, name)) {
+            return own;
+        }
+        return based(key);
+    }
+
     // The rule's edges, `weight` more of each. `number`: the rule's, if it has one already.
     Expected<RuleChange> change_edges(std::span<const PlanStep> steps, int64_t weight, std::optional<uint64_t> number = {}, bool fresh = false)
     {
@@ -3232,8 +3347,8 @@ struct Circuit::Impl {
             if (fresh_edge) {
                 // What goes and comes before a step is what it was, though a rule of its own is another then, unless it is said not to be.
                 const bool last = &s == &steps.back();
-                const auto old = expected ? expected->of(expected->edges, naming().edge(id, b, s.consts))
-                               : last && number ? number : last && fresh ? std::nullopt : had(went.edges, key);
+                const auto old = expected ? expected_edge(naming().edge(id, b, s.consts), key)
+                               : last && number ? number : last && fresh ? std::nullopt : had_or_based(key);
                 e.second.to = old ? *old : ++last_b;
                 way_to[e.second.to] = Way{id, &e.first};
                 if (touched_edges) {
@@ -4988,7 +5103,9 @@ Circuit& Circuit::operator=(Circuit&&) noexcept = default;
 Circuit::~Circuit() noexcept = default;
 
 flow::Symbols& Circuit::symbols() noexcept { return impl_->symbols; }
+const flow::Symbols& Circuit::symbols() const noexcept { return impl_->symbols; }
 Records& Circuit::records() noexcept { return impl_->world.records; }
+const Records& Circuit::records() const noexcept { return impl_->world.records; }
 const StepStats& Circuit::stats() const noexcept { return impl_->stats; }
 Expected<void> Circuit::step()
 {
@@ -5186,6 +5303,19 @@ Name Circuit::facts_name(size_t relation) const
     return Impl::hash((impl_->rels[r].rules.empty() ? "counts " : "given ") + names.relation(r).to_string());
 }
 std::vector<StateTable> Circuit::state() const { return impl_->state(); }
+std::function<std::optional<std::pair<uint64_t, size_t>>(const Name&)> Circuit::places() const { return impl_->places(); }
+std::vector<size_t> Circuit::altered() const
+{
+    std::vector<size_t> out;
+    for (const size_t r: impl_->rels.own_numbers()) {
+        if (r < impl_->rels.below() && impl_->rels[r].id) {
+            out.push_back(*impl_->rels[r].id);
+        }
+    }
+    return out;
+}
+bool Circuit::stepped() const noexcept { return impl_->stepped && impl_->began; }
+Name Circuit::numbering() const { return impl_->numbering(); }
 Expected<void> Circuit::added(const TakeRows& fn) const { return impl_->added(fn); }
 Expected<void> Circuit::expect(Numbers numbers) { return impl_->expect(std::move(numbers)); }
 bool Circuit::as_expected() const { return impl_->as_expected(); }

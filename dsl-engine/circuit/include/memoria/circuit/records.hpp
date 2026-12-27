@@ -56,6 +56,7 @@ public:
 
     // What they are in, for who keeps a copy: a record's bytes by its number less one.
     flow::Symbols& table() noexcept { return table_; }
+    const flow::Symbols& table() const noexcept { return table_; }
 
 private:
     explicit Records(flow::Symbols table): table_(std::move(table)) {}

@@ -36,6 +36,11 @@ public:
     // another process has open. The machine has no limits and no history: set them.
     static Expected<std::unique_ptr<StoredMachine>> open(const std::string& path, const Settings& settings);
     static Expected<std::unique_ptr<StoredMachine>> open(const std::string& path) { return open(path, Settings()); }
+    // One of a type: the file has what is its own, and is opened with the same type (docs/datalog-memory-design.md, 8).
+    static Expected<std::unique_ptr<StoredMachine>> open(const std::string& path, const Settings& settings, std::shared_ptr<const circuit::MachineType> type);
+    // A type that is kept as a machine with rules and no step: read, and the file closed.
+    static Expected<std::shared_ptr<const circuit::MachineType>> type(const std::string& path, const Settings& settings);
+    static Expected<std::shared_ptr<const circuit::MachineType>> type(const std::string& path) { return type(path, Settings()); }
     ~StoredMachine() noexcept;
     StoredMachine(const StoredMachine&) = delete;
     StoredMachine& operator=(const StoredMachine&) = delete;

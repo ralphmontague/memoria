@@ -26,7 +26,10 @@
 
 #include <fmt/format.h>
 
+#include <linux/perf_event.h>
 #include <malloc.h>
+#include <sys/ioctl.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -36,7 +39,10 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <map>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -68,6 +74,56 @@ double resident()
     std::ifstream("/proc/self/statm") >> all >> there;
     return double(there) * double(sysconf(_SC_PAGESIZE));
 }
+
+// The thread's own instructions in user space, of what `fn` does.
+uint64_t instructions(const std::function<void()>& fn)
+{
+    perf_event_attr a{};
+    a.type = PERF_TYPE_HARDWARE;
+    a.size = sizeof(a);
+    a.config = PERF_COUNT_HW_INSTRUCTIONS;
+    a.exclude_kernel = 1;
+    a.exclude_hv = 1;
+    a.disabled = 1;
+    const int fd = int(syscall(SYS_perf_event_open, &a, 0, -1, -1, 0));
+    if (fd >= 0) ioctl(fd, PERF_EVENT_IOC_ENABLE, 0);
+    fn();
+    uint64_t n = 0;
+    if (fd < 0 || read(fd, &n, sizeof(n)) != ssize_t(sizeof(n))) n = 0;
+    if (fd >= 0) close(fd);
+    return n;
+}
+
+// Values in memory: what the machine's own part of a commit and an open is.
+class MapShelf: public circuit::Shelf {
+public:
+    std::map<int64_t, std::vector<uint8_t>> values;
+
+    size_t bytes() const
+    {
+        size_t n = 0;
+        for (const auto& [at, v]: values) n += v.size();
+        return n;
+    }
+    Expected<void> each(int64_t from, int64_t to, const std::function<Expected<bool>(int64_t, std::span<const uint8_t>)>& fn) override
+    {
+        for (auto it = values.lower_bound(from); it != values.end() && it->first < to; ++it) {
+            LOGOS_TRY(const bool more, fn(it->first, it->second));
+            if (!more) break;
+        }
+        return {};
+    }
+    Expected<void> put(int64_t number, std::span<const uint8_t> value) override
+    {
+        values[number].assign(value.begin(), value.end());
+        return {};
+    }
+    Expected<void> drop(int64_t from, int64_t to) override
+    {
+        values.erase(values.lower_bound(from), values.lower_bound(to));
+        return {};
+    }
+};
 
 constexpr const char* DECLARED = ".decl seen(x: number, n: number, v: number) event\n.decl on(n: number, mode: number) state\n"
                                  ".decl last(n: number, v: number) state\n.decl act(x: number, i: number) action\n.phase one\n";
@@ -162,6 +218,36 @@ void many(int rules, int machines, bool typed)
     const double ran = live(), rss = resident();
     fmt::print("{} machines of {} rules: {:.1f} KB each, after 20 events {:.1f} KB; {:.1f} KB of pages\n", machines, rules, (loaded - none) / machines / 1024,
                (ran - none) / machines / 1024, (rss - pages) / machines / 1024);
+    all.clear();
+
+    // One that is kept, and opened.
+    const auto fresh = [&] { return typed ? std::make_unique<Machine>(type) : std::make_unique<Machine>(); };
+    const auto open = [](MapShelf& shelf, Machine& m, circuit::MachineState& state) { must(state.open(shelf, m)); };
+    MapShelf shelf;
+    uint64_t commit = 0;
+    for (int i = 0; i < 2; i++) {                               // the first has what is made once for all of the type
+        shelf.values.clear();
+        auto m = fresh();
+        circuit::MachineState state;
+        open(shelf, *m, state);
+        if (!typed) add_rules(*m, rules, names);
+        begin(*m, names);
+        events(*m, names, 20);
+        commit = instructions([&] { must(state.write(shelf, *m)); });
+        state.done(*m, true);
+        auto again = fresh();
+        circuit::MachineState s;
+        open(shelf, *again, s);
+        const auto rows = [](const Machine& of) { return of.circuit().sizes(); };
+        if (rows(*m).facts != rows(*again).facts || rows(*m).tokens != rows(*again).tokens) fmt::print("  NOT THE SAME\n");
+        if (i) fmt::print("  its rows: {} facts, {} tokens\n", rows(*m).facts, rows(*m).tokens);
+    }
+    const double before = live();
+    auto again = fresh();
+    circuit::MachineState s;
+    const uint64_t opened = instructions([&] { open(shelf, *again, s); });
+    fmt::print("  kept: {:.1f} KB on the shelf, {} instructions to write; opened with {} instructions, {:.1f} KB\n", double(shelf.bytes()) / 1024, commit, opened,
+               (live() - before) / 1024);
 }
 
 void big(int rules, const char* file)

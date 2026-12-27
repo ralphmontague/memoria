@@ -58,6 +58,10 @@ public:
     // the same change follows, so that rows which cancel one another may be merged away.
     Expected<void> add(BatchView change, bool last = true);
 
+    // Another's rows, one that stands on none, in place of its own, with the runs' numbers. Without one it has none of its own.
+    Expected<void> replace_own(Arrangement&& rows);
+    void clear_own() noexcept;
+
     // All its own rows in one run, or none: for one that others are to stand on.
     Expected<void> settle();
 

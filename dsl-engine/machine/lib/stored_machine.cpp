@@ -101,8 +101,8 @@ private:
 
 struct StoredMachine::Impl {
     SharedPtr<IOLTPStore<CoreApiProfile>> store;
-    circuit::Machine machine{};
-    circuit::MachineState state;
+    std::unique_ptr<circuit::Machine> machine;
+    circuit::MachineState state{};
     bool is_new{};
 
     ~Impl() noexcept
@@ -116,12 +116,15 @@ struct StoredMachine::Impl {
 StoredMachine::StoredMachine(std::unique_ptr<Impl> impl) noexcept: impl_(std::move(impl)) {}
 StoredMachine::~StoredMachine() noexcept = default;
 
-Expected<std::unique_ptr<StoredMachine>> StoredMachine::open(const std::string& path, const Settings& settings)
+Expected<std::unique_ptr<StoredMachine>> StoredMachine::open(const std::string& path, const Settings& settings) { return open(path, settings, nullptr); }
+
+Expected<std::unique_ptr<StoredMachine>> StoredMachine::open(const std::string& path, const Settings& settings, std::shared_ptr<const circuit::MachineType> type)
 {
     static std::once_flag init;
     std::call_once(init, [] { InitMemoriaExplicit(); });
 
     auto impl = std::make_unique<Impl>();
+    impl->machine = type ? std::make_unique<circuit::Machine>(std::move(type)) : std::make_unique<circuit::Machine>();
     impl->state = circuit::MachineState(settings.state);
     std::error_code ec;
     const bool there = std::filesystem::exists(path, ec);
@@ -154,7 +157,7 @@ Expected<std::unique_ptr<StoredMachine>> StoredMachine::open(const std::string& 
     LOGOS_TRY(const auto snapshot, catch_as_error([&] { return impl->store->open(); }));
     LOGOS_TRY(const auto ctr, catch_as_error([&] { return find<Values>(snapshot, id); }));
     CtrShelf shelf(*ctr);
-    auto was = impl->state.open(shelf, impl->machine);
+    auto was = impl->state.open(shelf, *impl->machine);
     if (!was) {
         return make_error(error_code(was.error()), "{}: {}", path, was.error().message());
     }
@@ -162,22 +165,39 @@ Expected<std::unique_ptr<StoredMachine>> StoredMachine::open(const std::string& 
     return std::unique_ptr<StoredMachine>(new StoredMachine(std::move(impl)));
 }
 
-circuit::Machine& StoredMachine::machine() noexcept { return impl_->machine; }
+Expected<std::shared_ptr<const circuit::MachineType>> StoredMachine::type(const std::string& path, const Settings& settings)
+{
+    std::error_code ec;
+    if (!std::filesystem::exists(path, ec)) {
+        return make_error(ErrorCode::NOT_FOUND, "{}: there is no such file, and a type is read of one", path);
+    }
+    LOGOS_TRY(const auto stored, open(path, settings));
+    if (stored->is_new()) {
+        return make_error(ErrorCode::NOT_FOUND, "{} has no machine, and a type is made of one", path);
+    }
+    auto type = circuit::MachineType::make(std::move(stored->impl_->machine));
+    if (!type) {
+        return make_error(error_code(type.error()), "{}: {}", path, type.error().message());
+    }
+    return type;
+}
+
+circuit::Machine& StoredMachine::machine() noexcept { return *impl_->machine; }
 bool StoredMachine::is_new() const noexcept { return impl_->is_new; }
 const circuit::MachineState::Stats& StoredMachine::stats() const noexcept { return impl_->state.stats(); }
 
 Expected<void> StoredMachine::commit()
 {
-    if (!impl_->state.unsaved(impl_->machine)) {
+    if (!impl_->state.unsaved(*impl_->machine)) {
         return {};
     }
     auto st = impl_->store->write([&](auto& txn) -> Expected<void> {
         txn.set_consistency_point(ConsistencyPoint::YES);
         const auto ctr = find<Values>(txn, values_id());
         CtrShelf shelf(*ctr);
-        return impl_->state.write(shelf, impl_->machine);
+        return impl_->state.write(shelf, *impl_->machine);
     });
-    impl_->state.done(impl_->machine, bool(st));
+    impl_->state.done(*impl_->machine, bool(st));
     return st;
 }
 

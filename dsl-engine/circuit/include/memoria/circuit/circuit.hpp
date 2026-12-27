@@ -101,8 +101,10 @@ public:
     // a symbol's its number here, an unsigned's the number itself.
     // A symbol that no table holds is good until the end of the next step.
     flow::Symbols& symbols() noexcept;
+    const flow::Symbols& symbols() const noexcept;
     // The records, likewise.
     Records& records() noexcept;
+    const Records& records() const noexcept;
 
     // A relation more, at any time; its id. (Those of the constructor have their places as ids.)
     size_t add_relation(Relation relation);
@@ -232,8 +234,17 @@ public:
     // From now on: the numbers of the edges that came or went since the last call of `touched_edges`, some more than once.
     void watch_edges();
     std::vector<uint64_t> touched_edges();
-    // The tables that do not follow from the rules and the others: symbols and records are apart.
+    // The tables that do not follow from the rules and the others: symbols and records are apart. Of a circuit on a base its own, with
+    // its own rows alone; and so are the numbers above.
     std::vector<StateTable> state() const;
+    // Where the table of this name is, and its columns; nothing, if there is none. One of the base's need not have rows here.
+    std::function<std::optional<std::pair<uint64_t, size_t>>(const Name&)> places() const;
+    // The base's relations that are something else here: another stage, a budget, more rules.
+    std::vector<size_t> altered() const;
+    // A step was made, and not taken back.
+    bool stepped() const noexcept;
+    // Of all numbers of a frozen one: another with the same rules may have others.
+    Name numbering() const;
     // What the steps of the history added to them, in its order.
     Expected<void> added(const TakeRows& fn) const;
     // For a circuit without rules: those that come get the numbers that their names have here.

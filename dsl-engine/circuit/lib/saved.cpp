@@ -251,7 +251,7 @@ Expected<uint32_t> TablesWriter::add(const Name& name, const Arrangement& a, con
     const auto id = uint32_t(now_.tables.size());
     auto& t = now_.tables.emplace_back(name, a.columns());
     PackWriter w;
-    for (const auto& run: a.runs()) {
+    for (const auto& run: a.own()) {
         const BatchView b = run.rows;
         if (run.number == 0) {
             young(id, b);
@@ -310,6 +310,10 @@ Expected<void> put_texts(Shelf& shelf, uint64_t kind, Circuit& c, size_t table, 
         w.out.clear();
         bool some = false;
         for (Word n = p * PIECE_TEXTS; n < (p + 1) * PIECE_TEXTS && n < s.numbers(); n++) {
+            if (n < s.below()) {
+                w.number(0);                        // another's to keep
+                continue;
+            }
             some = some || s.used(n);
             put_text(w, s, n);
         }
@@ -322,7 +326,7 @@ Expected<void> put_texts(Shelf& shelf, uint64_t kind, Circuit& c, size_t table, 
         }
         return {};
     }
-    for (uint64_t p = 0; p * PIECE_TEXTS < s.numbers(); p++) {
+    for (uint64_t p = s.below() / PIECE_TEXTS; p * PIECE_TEXTS < s.numbers(); p++) {
         LOGOS_TRY_VOID(piece(p));
     }
     return {};

@@ -19,6 +19,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <bit>
 #include <cassert>
 #include <concepts>
@@ -152,6 +153,22 @@ public:
         }
     }
 
+    // The numbers of those that are not the base's, or not any more, in their order.
+    std::vector<size_t> own_numbers() const
+    {
+        std::vector<size_t> out;
+        out.reserve(changed_ + own_.size());
+        for (const Slot& s: slots_) {
+            if (s.is) {
+                out.push_back(s.at);
+            }
+        }
+        std::sort(out.begin(), out.end());
+        for (size_t i = 0; i < own_.size(); i++) {
+            out.push_back(from_ + i);
+        }
+        return out;
+    }
     // Those that are not the base's, or not any more: fn(i, T&).
     template <typename Fn>
     void each_own(Fn&& fn)

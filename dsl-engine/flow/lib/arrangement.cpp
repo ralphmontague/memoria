@@ -336,6 +336,22 @@ Expected<void> Arrangement::add(BatchView change, bool last)
     return change.rows() ? impl().add(change, last) : Expected<void>{};
 }
 
+void Arrangement::clear_own() noexcept { impl_.reset(); }
+
+Expected<void> Arrangement::replace_own(Arrangement&& rows)
+{
+    if (rows.columns_ != columns_ || rows.base_) {
+        return make_error(ErrorCode::INVALID_ARGUMENT, "an arrangement of {} columns gets the rows of one of {}{}", columns_, rows.columns_,
+                          rows.base_ ? " that stands on another" : "");
+    }
+    impl_ = std::move(rows.impl_);
+    if (impl_ && base_) {
+        impl_->below = base_->runs();
+        impl_->list();
+    }
+    return {};
+}
+
 Expected<void> Arrangement::settle()
 {
     if (own().empty() || (own().size() == 1 && own()[0].number)) {

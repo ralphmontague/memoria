@@ -167,12 +167,16 @@ Machine::~Machine() noexcept = default;
 
 Expected<void> Machine::freeze()
 {
-    if (!ok_ || type_ || time_ || fed_ || log_ || !marks_.empty() || !past_.empty() || !timers_.empty() || !busy_.empty()) {
+    if (!ok_ || type_ || time_ || fed_ || !marks_.empty() || !past_.empty() || !timers_.empty()) {
         return make_error(ErrorCode::CONFLICT, "{}", type_ ? "a type is made of a machine that is of none itself"
                                                      : fed_ ? "a type has rules, and no rows from outside: they are for its machines"
-                                                     : log_ ? "a machine that is kept elsewhere is no type"
                                                             : "a type is made of a machine that has made no step");
     }
+    log_.reset();
+    limits_ = {};
+    history_ = 0;
+    program_.circuit().set_limits({});
+    keep_journal();
     // What was given is there to stay.
     given_.clear();
     given_rows_.clear();
@@ -391,9 +395,9 @@ Expected<void> Machine::own_rule(size_t head, std::vector<std::pair<size_t, bool
         r.body.push_back({there ? LitKind::atom : LitKind::negation, atom(inner), {}});
     }
     if (weight < 0) {
-        return program_.remove(std::move(r), "");
+        return into().remove(std::move(r), "");
     }
-    LOGOS_TRY(const auto notes, program_.add(std::move(r), ""));
+    LOGOS_TRY(const auto notes, into().add(std::move(r), ""));
     (void)notes;
     return {};
 }
@@ -598,6 +602,7 @@ Expected<void> Machine::unwished(const Wishes& wishes)
 Expected<void> Machine::put(uint64_t id, int weight)
 {
     const ee::Rule rule = ee::unpack(kept_.at(id).bytes);
+    stir(id);
     if (kept_.at(id).place.empty()) {
         kept_.change(id).place = place_of(kept_.at(id).file, rule);     // it came from an image
     }
@@ -681,6 +686,24 @@ Expected<OnDemand> Machine::in_form(const ee::Rule& rule, size_t phase, const st
     return circuit::on_demand(rule, f ? f->stage : phase, f, d);
 }
 
+// The circuit gave other numbers to rules that are there.
+void Machine::renumber()
+{
+    for (Machine* const m: {this, into_}) {
+        for (auto* const of: {m ? &m->ours_ : nullptr, m ? &m->asks_of_ : nullptr}) {
+            std::vector<std::pair<uint64_t, uint64_t>> moved;
+            for (const auto& [from, to]: of ? std::span(into().renumbered()) : std::span<const std::pair<uint64_t, uint64_t>>{}) {
+                if (const auto n = of->extract(from)) {
+                    moved.emplace_back(to, *n);
+                }
+            }
+            for (const auto& [to, n]: moved) {
+                of->emplace(to, n);
+            }
+        }
+    }
+}
+
 // The rule in or out of the circuit, in all its forms or in one; those without rules yet get theirs from fill_forms().
 Expected<void> Machine::enter(const ee::Rule& rule, size_t phase, const std::string& file, uint64_t id, int weight, const std::optional<Form>& only,
                               First& first, std::vector<Entered>* in, bool moves)
@@ -688,12 +711,12 @@ Expected<void> Machine::enter(const ee::Rule& rule, size_t phase, const std::str
     const auto one = [&](ee::Rule is, bool asks) -> Expected<void> {
         auto& numbers = asks ? asks_of_ : ours_;
         if (weight < 0) {
-            LOGOS_TRY_VOID(program_.remove(std::move(is), file));
-            const RuleChange c = program_.last();
-            const uint64_t* const at = numbers.get(c.rule);
+            LOGOS_TRY_VOID(into().remove(std::move(is), file));
+            const RuleChange c = into().last();
+            const std::optional<uint64_t> at = numbers.contains(c.rule) ? std::optional(numbers.at(c.rule)) : std::nullopt;
             if (!asks && !first.change) {
                 first.change = c;
-                first.id = *at;
+                first.id = at.value_or(0);
             }
             if (c.times == 0 && at) {
                 if (!asks && !moves) {
@@ -704,26 +727,24 @@ Expected<void> Machine::enter(const ee::Rule& rule, size_t phase, const std::str
                     moved_.insert(*at);
                 }
                 numbers.erase(c.rule);
+                if (into_) {
+                    (asks ? into_->asks_of_ : into_->ours_).erase(c.rule);
+                }
             }
+            renumber();
             return {};
         }
         // A rule that somebody gives is a new one, though the same went before the step.
         const bool fresh = !asks && id == coming_ && !taking_back_;
-        program_.circuit().revive(!fresh);
-        auto added = program_.add(in ? copy_of(is) : std::move(is), file);
-        program_.circuit().revive(true);
+        into().circuit().revive(!fresh);
+        auto added = into().add(in ? copy_of(is) : std::move(is), file);
+        into().circuit().revive(true);
         LOGOS_TRY(auto notes, std::move(added));
-        for (const auto& [from, to]: program_.renumbered()) {
-            for (auto* const of: {&ours_, &asks_of_}) {
-                if (const auto n = of->extract(from)) {
-                    of->emplace(to, *n);
-                }
-            }
-        }
+        renumber();
         if (in) {
             in->push_back({std::move(is), file, fresh});
         }
-        const RuleChange c = program_.last();
+        const RuleChange c = into().last();
         numbers.emplace(c.rule, id);
         if (!asks && !first.change) {
             first = {c, std::move(notes), id};
@@ -773,6 +794,7 @@ Expected<void> Machine::fill_forms(const ee::Rule* coming, const Kept* as, uint6
             const Kept& k = kept_.at(of);
             const ee::Rule rule = ee::unpack(k.bytes);
             First other;
+            stir(of);
             for (uint64_t n = 0; n < k.times; n++) {
                 LOGOS_TRY_VOID(enter(rule, k.phase, k.file, of, 1, f, other, &in));
             }
@@ -976,12 +998,12 @@ Expected<void> Machine::answers(const ee::Rule& rule, size_t phase, const std::s
         LOGOS_TRY(a, translated(a, phase));
         a.head.rel = inner_name(to->second);
         if (weight < 0) {
-            LOGOS_TRY_VOID(program_.remove(std::move(a), file));
+            LOGOS_TRY_VOID(into().remove(std::move(a), file));
             continue;
         }
-        if (auto st = program_.add(copy_of(a), file); !st) {
+        if (auto st = into().add(copy_of(a), file); !st) {
             for (const auto& d: done) {
-                LOGOS_TRY_VOID(program_.remove(copy_of(d), file));
+                LOGOS_TRY_VOID(into().remove(copy_of(d), file));
             }
             return std::unexpected(std::move(st).error());
         }
@@ -1028,6 +1050,7 @@ Expected<size_t> Machine::sight(size_t relation, size_t phase)
         for (const uint64_t id: known_[event].matched_by) {
             const Kept& k = kept_.at(id);
             if (k.phase == p) {
+                stir(id);
                 LOGOS_TRY_VOID(answers(ee::unpack(k.bytes), p, k.file, event, 1));
             }
         }
@@ -1572,6 +1595,7 @@ Expected<std::vector<Note>> Machine::add_rule(ee::Rule rule, const std::string& 
     }
     if (change.times > 1) {
         touched_ = ours_.at(change.rule);
+        stir(touched_);
         kept_.change(touched_).times = change.times;
         if (log_) {
             log_->rules().insert(touched_);
@@ -1588,6 +1612,7 @@ Expected<std::vector<Note>> Machine::add_rule(ee::Rule rule, const std::string& 
     const uint64_t id = touched_ = again_ ? *std::exchange(again_, {}) : ++last_;
     k.number = change.rule;
     k.bytes = ee::pack(rule);
+    stir(id);
     enlist(id, k);
     if (log_) {
         log_->rules().insert(id);
@@ -1646,6 +1671,33 @@ Expected<void> Machine::remove(ee::Rule rule, const std::string& file)
     return {};
 }
 
+void Machine::delist(uint64_t id, const Kept& k)
+{
+    known_.change(k.head).filled_by.erase(id);
+    products_.erase(id);
+    suspect(k.head);
+    for (const size_t r: k.reads) {
+        Known& of = known_.change(r);
+        of.read_by.erase(id);
+        suspect(r);
+        if (--of.readers[k.phase] == 0) {
+            of.readers.erase(k.phase);
+        }
+        of.read_later.erase(id);
+        of.matched_by.erase(id);
+    }
+    for (const size_t r: k.rests_on) {
+        known_.change(r).rested_on_by.erase(id);
+    }
+}
+
+void Machine::stir(uint64_t id)
+{
+    if (type_ && type_->machine().kept_.contains(id)) {
+        stirred_.insert(id);
+    }
+}
+
 Expected<void> Machine::remove_rule(ee::Rule rule, const std::string& file)
 {
     ee::Rule checked = copy_of(rule);
@@ -1675,6 +1727,7 @@ Expected<void> Machine::remove_rule(ee::Rule rule, const std::string& file)
         log_->rules().insert(id);
     }
     if (change.times > 0) {
+        stir(id);
         kept_.change(id).times = change.times;
         if (journal_) {
             given_.push_back([bytes = ee::pack(rule), file](Machine& m) -> Expected<void> {
@@ -1704,25 +1757,10 @@ Expected<void> Machine::remove_rule(ee::Rule rule, const std::string& file)
     if (!known_[RULES].sights.empty()) {
         LOGOS_TRY_VOID(program_.circuit().change(known_[RULES].base, described(id, k), -1));
     }
-    known_.change(k.head).filled_by.erase(id);
-    products_.erase(id);
-    suspect(k.head);
+    delist(id, k);
     if (kind(k.head) == RelKind::plain && known_[k.head].filled_by.empty()) {
         // Whoever asks for its absence need not wait for its phase.
         program_.circuit().set_stage(known_[k.head].base, 0);
-    }
-    for (const size_t r: k.reads) {
-        Known& of = known_.change(r);
-        of.read_by.erase(id);
-        suspect(r);
-        if (--of.readers[k.phase] == 0) {
-            of.readers.erase(k.phase);
-        }
-        of.read_later.erase(id);
-        of.matched_by.erase(id);
-    }
-    for (const size_t r: k.rests_on) {
-        known_.change(r).rested_on_by.erase(id);
     }
     if (!k.momentary && kind(k.head) == RelKind::plain) {
         settle(k.head);

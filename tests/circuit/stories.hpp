@@ -468,6 +468,20 @@ struct Story {
             for (const auto& a: asks) (void)m.add(read(".phase " + PHASES[p] + "\na(x, y) :- now(_), " + a + ", x > 1000000.").rules[0], "t.dl");
         }
     }
+    // A type with the rules that ask, and with `more` of its own; one that is refused leaves what was made for it, and is to be given to another too.
+    std::shared_ptr<const circuit::MachineType> type(Given& more)
+    {
+        auto of = std::make_unique<Machine>();
+        rules_of_all(*of);
+        for (size_t i = 5; i-- > 0;) {
+            texts.push_back(rule());
+            more.rules.emplace_back(texts.back(), 1);
+            (void)of->add(read(texts.back()).rules[0], "t.dl");
+        }
+        auto t = circuit::MachineType::make(std::move(of));
+        if (!t) FAIL(t.error().message());
+        return std::move(*t);
+    }
     std::string rule()
     {
         if (demand) return some_rule(dice, phases);
@@ -503,8 +517,9 @@ inline void same(const std::map<std::string, Lines>& now, const std::map<std::st
 }
 
 // Both say the same, and with `sizes` hold as much. `refused`: rules were, of which a record says nothing; what one asked of a phase is told from then on
-// where it was refused.
-inline void same_now(Machine& m, Machine& twin, bool sizes, bool refused)
+// where it was refused. `less`: rules were taken back, or a supposition with them, of which a record says nothing either; what was made for them the twin
+// may not have.
+inline void same_now(Machine& m, Machine& twin, bool sizes, bool refused, bool less = false)
 {
     REQUIRE(twin.declared().rels.size() == m.declared().rels.size());
     const auto is = told(twin, true), want = told(m, true);
@@ -520,7 +535,7 @@ inline void same_now(Machine& m, Machine& twin, bool sizes, bool refused)
     }
     if (sizes) {
         const auto a = m.circuit().sizes(), b = twin.circuit().sizes();
-        REQUIRE(b.tokens == a.tokens);
-        REQUIRE(b.facts == a.facts);
+        REQUIRE((less ? b.tokens <= a.tokens : b.tokens == a.tokens));
+        REQUIRE((less ? b.facts <= a.facts : b.facts == a.facts));
     }
 }

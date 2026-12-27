@@ -25,6 +25,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <ranges>
 
 #include <unistd.h>
 
@@ -77,14 +78,15 @@ private:
 struct Kept {
     MapShelf shelf;
     MachineState::Settings settings{};
+    std::shared_ptr<const circuit::MachineType> type{};
     std::unique_ptr<Machine> m{};
     std::unique_ptr<MachineState> state{};
-    bool settled{true};                 // the image that there is
+    bool settled{true}, stepped{};      // the image that there is
 
     bool open()
     {
         shelf.now = shelf.kept;
-        m = std::make_unique<Machine>();
+        m = type ? std::make_unique<Machine>(type) : std::make_unique<Machine>();
         state = std::make_unique<MachineState>(settings);
         const auto there = state->open(shelf, *m);
         if (!there) FAIL(there.error().message());
@@ -101,7 +103,7 @@ struct Kept {
         else shelf.now = shelf.kept;
         const auto images = state->stats().images;
         state->done(*m, bool(st));
-        if (state->stats().images > images) settled = state->stats().settled;
+        if (state->stats().images > images) std::tie(settled, stepped) = std::pair{state->stats().settled, m->time().has_value()};
         shelf.left = ~size_t{0};
         return bool(st);
     }
@@ -111,12 +113,19 @@ struct Kept {
 
 TEST_CASE("a machine that was closed goes on as one that was not (S1, S2, S3)", "[machine][state]")
 {
-    size_t opens = 0, crashes = 0, images = 0, derived = 0, full = 0, steps = 0, backs = 0, supposed = 0, again = 0, whys = 0, later = 0, unsettled = 0;
-    for (const uint64_t seed: seeds(300)) {
+    size_t opens = 0, crashes = 0, images = 0, derived = 0, full = 0, steps = 0, backs = 0, supposed = 0, again = 0, whys = 0, later = 0, unsettled = 0, typed = 0;
+    for (const uint64_t seed: seeds(600)) {
         INFO("seed " << seed);
         Story story(seed);
         Dice& dice = story.dice;
         Kept k;
+        // The one that is closed may be of a type; the other stands alone with all the rules (docs/datalog-memory-design.md, T1).
+        Given of_type{0, {}, {}};
+        if (seed / 2 % 2) {
+            k.type = story.type(of_type);
+            typed++;
+        }
+        bool begins = true;
         // Whether the rows are derived again, as after another build; a recursion that was cut is then not where it was.
         k.settings.derive = !story.decls.contains(".budget") && dice(3) == 0;
         std::tie(k.settings.part, k.settings.least) = std::array{std::pair{0.0, uint64_t{0}}, std::pair{1e9, uint64_t{0}}, std::pair{0.5, uint64_t{300}},
@@ -125,44 +134,53 @@ TEST_CASE("a machine that was closed goes on as one that was not (S1, S2, S3)", 
         const bool sizes = !story.demand && !k.settings.derive;
         Machine m;
         m.set_history(1000);
-        story.begin(m);
+        story.rules_of_all(m);
+        const size_t in_type = give(m, of_type);
+        REQUIRE(m.step(0));
         REQUIRE_FALSE(k.open());
         // What was done since the last commit, to be done again after a crash.
         struct Done {
             std::function<void(Machine&)> fn;
             int steps;                                  // made, or gone back over
-            char is{};                                  // (, ) or -: a supposition begins, is kept or dropped
+            char is{};                                  // (, ) or -: a supposition begins, is kept or dropped; >: a step forward
         };
         std::vector<Done> since;
         size_t firm = 0;                                // of those, before the first supposition that there is
         std::string log = story.decls + std::format("part {} least {} derive {}\n", k.settings.part, k.settings.least, k.settings.derive);
+        for (const auto& [text, weight]: of_type.rules) log += "  type " + text + "\n";
         const auto both = [&](std::function<void(Machine&)> fn, int made = 0, char is = 0) {
             INFO(log);
             fn(m);
             fn(*k.m);
             since.push_back({std::move(fn), made, is});
         };
-        // What goes back over a step that is older than the last commit cannot be done again after a crash: an open begins a history.
+        // What goes back over a step that is older than the last commit, or forward after a back that is, cannot be done again after a crash: an open
+        // begins a history.
         const auto past = [&] {
-            int n = 0;
-            std::vector<int> before;
+            int n = 0, ahead = 0;
+            std::vector<std::pair<int, int>> before;
             return std::ranges::any_of(since, [&](const Done& d) {
                 n += d.steps;
-                if (d.is == '(') before.push_back(n);
+                ahead = d.is == '>' ? ahead - 1 : d.steps < 0 ? ahead + 1 : d.steps > 0 ? 0 : ahead;
+                if (d.is == '(') before.emplace_back(n, std::exchange(ahead, 0));
                 if (d.is == ')' || d.is == '-') {
-                    if (d.is == '-') n = before.back();
+                    if (d.is == '-') std::tie(n, ahead) = before.back();
                     before.pop_back();
                 }
-                return n < 0;
+                return n < 0 || ahead < 0;
             });
         };
         // As Story::made does.
         {
-            const auto made = [&](Machine& to) { story.begin(to); };
+            const auto made = [&](Machine& to) {
+                if (!k.type) story.rules_of_all(to);
+                REQUIRE(to.step(0));
+            };
             made(*k.m);
             since.push_back({made, 1});
         }
-        size_t marks = 0, refused = 0;
+        size_t marks = 0, refused = in_type;
+        bool lost = false;                              // some rule was taken back
         int relations = 0;
         const auto close = [&](bool crash) {
             INFO(log);
@@ -172,7 +190,7 @@ TEST_CASE("a machine that was closed goes on as one that was not (S1, S2, S3)", 
                 if (!k.commit()) {
                     log += "  full\n";
                     full++;
-                    same_now(m, *k.m, sizes && !refused, refused);
+                    same_now(m, *k.m, sizes && !refused, refused, lost);
                     REQUIRE(k.commit());
                 }
                 // What is supposed waits, and so does all if there has to be an image.
@@ -180,7 +198,7 @@ TEST_CASE("a machine that was closed goes on as one that was not (S1, S2, S3)", 
                     since.erase(since.begin(), marks ? since.begin() + ptrdiff_t(firm) : since.end());
                     firm = 0;
                 }
-                same_now(m, *k.m, sizes && !refused, refused);
+                same_now(m, *k.m, sizes && !refused, refused, lost);
                 if (dice(2) || past()) return;
             }
             images += k.state->stats().images;
@@ -189,18 +207,18 @@ TEST_CASE("a machine that was closed goes on as one that was not (S1, S2, S3)", 
             opens++;
             crashes += crash;
             if (there) {
-                REQUIRE(k.state->stats().derived == (k.settings.derive || !k.settled));
+                if (k.stepped) REQUIRE(k.state->stats().derived == (k.settings.derive || !k.settled));      // before the first step there are no rows
                 unsettled += !k.settled;
                 again += k.state->stats().steps;
                 derived += k.settings.derive;
             }
             for (const auto& d: since) d.fn(*k.m);
-            same_now(m, *k.m, sizes && !refused, refused);
+            same_now(m, *k.m, sizes && !refused, refused, lost);
         };
         for (int move = 0; move < 30; move++) {
             const size_t what = dice(12);
             if (what < 5) {
-                const Given g = story.some(m.time().value_or(0), story.texts.empty());
+                const Given g = story.some(m.time().value_or(0), std::exchange(begins, false));
                 for (const auto& [r, w]: g.rules) log += (w > 0 ? "  + " : "  - ") + r + "\n";
                 for (const auto& [r, row, w]: g.facts) log += std::format("  {}{}({}, {})\n", w > 0 ? "+" : "-", r, row[0], row[1]);
                 both([g, &refused](Machine& to) { refused += give(to, g); });
@@ -213,8 +231,10 @@ TEST_CASE("a machine that was closed goes on as one that was not (S1, S2, S3)", 
                 }
             }
             else if (what < 6) {
+                if (k.type && !m.time()) continue;          // before the first step it is of all rules, and the type's are not the machine's to take back
                 log += "take_back\n";
                 both([](Machine& to) { REQUIRE(to.take_back()); });
+                lost = true;
             }
             else if (what < 7) {
                 // The closed one has no steps to go back over that are older than its open.
@@ -231,12 +251,13 @@ TEST_CASE("a machine that was closed goes on as one that was not (S1, S2, S3)", 
                         if (auto st = to.back(); !st) FAIL(st.error().message());
                     }, -1});
                     backs++;
+                    lost = true;
                 }
                 if (dice(3) == 0 && k.m->ahead()) {
                     log += "forward\n";
                     both([](Machine& to) {
                         if (auto st = to.forward(); !st) FAIL(st.error().message());
-                    }, 1);
+                    }, 1, '>');
                 }
             }
             else if (what < 8) {
@@ -254,6 +275,7 @@ TEST_CASE("a machine that was closed goes on as one that was not (S1, S2, S3)", 
                         if (auto st = k_ == 1 ? to.drop() : to.keep(); !st) FAIL(st.error().message());
                     }, 0, k_ == 1 ? '-' : ')');
                     marks--;
+                    lost = lost || k_ == 1;
                 }
             }
             else if (what < 9 && relations < 4) {
@@ -287,8 +309,13 @@ TEST_CASE("a machine that was closed goes on as one that was not (S1, S2, S3)", 
             std::vector<std::vector<Word>> rows;
             k.m->rows(size_t(id), [&](auto row) { rows.emplace_back(row.begin(), row.end()); });
             for (const auto& row: rows) {
-                const auto e = k.m->why(size_t(id), row);
-                if (!e) FAIL(e.error().message());
+                const auto e = k.m->why(size_t(id), row), was = m.why(size_t(id), row);
+                REQUIRE((e ? "why" : std::string(e.error().message())) == (was ? "why" : std::string(was.error().message())));
+                if (!e) {
+                    // One that a recursion is still about to take away.
+                    CHECK(story.decls.contains(".budget"));
+                    continue;
+                }
                 if (std::ranges::none_of(e->nodes, [](const auto& n) { return n.kind == circuit::Reason::aggregate; })) whys += explained(*k.m, size_t(id), row);
             }
         }
@@ -296,6 +323,7 @@ TEST_CASE("a machine that was closed goes on as one that was not (S1, S2, S3)", 
     }
     INFO(opens << " opens, " << crashes << " crashes, " << images << " images, " << derived << " derived again, " << full << " times full, " << steps << " steps, "
                << again << " made again, " << backs << " back, " << supposed << " supposed, " << whys << " whys, " << later << " declared later, " << unsettled << " opens of what was not settled");
+    CHECK((seeds(600).size() < 600 || typed == 300));
     CHECK(unsettled * 100 < opens);
     CHECK(opens > 1000);
     CHECK(crashes > 300);
@@ -429,7 +457,7 @@ TEST_CASE("a machine's state: what is refused, and what is not kept", "[machine]
     directory[0]++;
     REQUIRE(sealed.put(0, directory));
     Machine next;
-    CHECK_THAT(opened(next), ContainsSubstring("the machine was kept in format 2, and this version of the program knows 1"));
+    CHECK_THAT(opened(next), ContainsSubstring("the machine was kept in format 3, and this version of the program knows 2"));
     directory[0]--;
     directory.pop_back();
     REQUIRE(sealed.put(0, directory));
@@ -495,6 +523,41 @@ TEST_CASE("a machine in a file: a copy at any commit is that commit (S2)", "[mac
     };
     std::ofstream(dir / "text") << "not a store";
     CHECK_THAT(refused(dir / "text"), ContainsSubstring("is not a store of a machine"));
+    // A type that is kept as a machine with rules: each open of the file gives the same, and a machine of it in another file is found by its name.
+    {
+        const auto message = [](const auto& t) { return t ? std::string("a type") : std::string(t.error().message()); };
+        const std::string rules = dir / "type", machine = dir / "typed";
+        CHECK_THAT(message(machine::StoredMachine::type(rules)), ContainsSubstring("there is no such file, and a type is read of one"));
+        {
+            const auto of = machine::StoredMachine::open(rules);
+            REQUIRE(of);
+            REQUIRE((*of)->machine().declare(read(MANY)));
+            give((*of)->machine(), many_rules(0, 50));
+            REQUIRE((*of)->commit());
+        }
+        for (int64_t t = 1; t < 4; t++) {
+            const auto type = machine::StoredMachine::type(rules);
+            REQUIRE(type);
+            const auto of = machine::StoredMachine::open(machine, {}, *type);
+            REQUIRE(of);
+            CHECK((*of)->is_new() == (t == 1));
+            CHECK((*of)->machine().rules() == 50);
+            give((*of)->machine(), "s(1, 5). e(2, 1).");
+            REQUIRE((*of)->machine().step(t));
+            CHECK(rows_of((*of)->machine(), "s") == std::set<Row>{{1, 5}});
+            CHECK((*of)->machine().time() == t);
+            REQUIRE((*of)->commit());
+        }
+        CHECK_THAT(message(machine::StoredMachine::type(machine)), ContainsSubstring("and was opened without one"));
+        const auto of = machine::StoredMachine::open(rules);
+        REQUIRE(of);
+        REQUIRE((*of)->machine().step(1));
+        REQUIRE((*of)->commit());
+    }
+    CHECK_THAT(([&] {
+        const auto t = machine::StoredMachine::type(dir / "type");
+        return t ? std::string("a type") : std::string(t.error().message());
+    })(), ContainsSubstring("a type is made of a machine that has made no step"));
     const auto one = machine::StoredMachine::open(dir / "one");
     REQUIRE(one);
     CHECK(refused(dir / "one") != "opened");
@@ -512,8 +575,11 @@ TEST_CASE("a machine's state with bytes that are not its own is refused, or is a
         Dice& dice = story.dice;
         Kept k;
         k.settings.part = 1e9;
+        Given of_type{0, {}, {}};
+        if (seed / 2 % 2) k.type = story.type(of_type);
         k.open();
-        story.begin(*k.m);
+        if (k.type) REQUIRE(k.m->step(0));
+        else story.begin(*k.m);
         for (int i = 0; i < 6; i++) {
             const Given g = story.some(k.m->time().value_or(0), i == 0);
             give(*k.m, g);
@@ -542,7 +608,8 @@ TEST_CASE("a machine's state with bytes that are not its own is refused, or is a
                     default: std::swap(v, std::next(shelf.now.begin(), ptrdiff_t(dice(shelf.now.size())))->second);
                 }
             }
-            Machine m;
+            const auto one = k.type ? std::make_unique<Machine>(k.type) : std::make_unique<Machine>();
+            Machine& m = *one;
             MachineState state(k.settings);
             const auto st = state.open(shelf, m);
             if (!st) {
@@ -551,7 +618,9 @@ TEST_CASE("a machine's state with bytes that are not its own is refused, or is a
             }
             opened++;
             if (last) continue;
-            // A value that was put in its own place, or one that can be done without.
+            // A value that was put in its own place, or one that can be done without. A recursion that was cut is not where it was, if its rows are
+            // derived again.
+            if (state.stats().derived && story.decls.contains(".budget")) continue;
             const auto is = told(m, true);
             for (const auto& [name, lines]: was) {
                 INFO(name);
@@ -566,4 +635,239 @@ TEST_CASE("a machine's state with bytes that are not its own is refused, or is a
     }
     INFO(refused << " refused, " << opened << " opened");
     CHECK(refused > opened * 10);
+}
+
+TEST_CASE("a machine of a type is kept without the type's rules, and with the type's name", "[machine][state][typed]")
+{
+    const std::string rules = MANY + many_rules(0, 5) + "+s(x, n) :- e(x, n).\n";
+    const auto type = type_of(read(rules)), again = type_of(read(rules)), other = type_of(read(rules + "a(x, 77) :- e(x, 7).\n"));
+    CHECK(type->name() == again->name());
+    CHECK(type->name() != other->name());
+    Kept k;
+    k.type = type;
+    CHECK_FALSE(k.open());
+    give(*k.m, "s(0, 5). e(1, 0).");
+    REQUIRE(k.m->step(1));
+    REQUIRE(k.commit());
+    const auto opened = [&](std::shared_ptr<const circuit::MachineType> of) {
+        Machine m = of ? Machine(std::move(of)) : Machine();
+        MachineState s;
+        const auto st = s.open(k.shelf, m);
+        return st ? std::string(*st ? "there" : "none") : std::string(st.error().message());
+    };
+    const auto is = [](const auto& t) { return t->name().to_string().substr(0, 8); };
+    CHECK(opened(type) == "there");
+    CHECK(opened(again) == "there");
+    CHECK(opened(other) == std::format("the machine is of the type {}, and was opened with the type {}", is(type), is(other)));
+    CHECK(opened(nullptr) == std::format("the machine is of the type {}, and was opened without one", is(type)));
+    const auto kept_of = MachineState::type_of(k.shelf);
+    REQUIRE(kept_of);
+    CHECK(*kept_of == std::optional(type->name()));
+    // Of the rules' texts there is nothing on the shelf, but for those of its own.
+    const auto rules_there = [&] { return std::ranges::count_if(k.shelf.kept, [](const auto& v) { return v.first >> 56 == 5; }); };
+    CHECK(rules_there() == 0);
+    k.settings.least = 0;
+    k.settings.part = 0;
+    REQUIRE(k.open());
+    give(*k.m, "a(x, 78) :- e(x, 8).");
+    REQUIRE(k.m->remove(1));                        // and one of the type's is not in this machine
+    REQUIRE(k.m->step(2));
+    REQUIRE(k.commit());
+    CHECK(rules_there() == 1);
+    REQUIRE(k.open());
+    CHECK_FALSE(k.m->rule(1));
+    CHECK(k.m->rules() == type->machine().rules());
+    CHECK(Machine(type).rule(1));
+    // One without a type.
+    Kept alone;
+    alone.open();
+    give(*alone.m, "");
+    REQUIRE(alone.commit());
+    Machine m(type);
+    MachineState s;
+    const auto st = s.open(alone.shelf, m);
+    REQUIRE_FALSE(st);
+    CHECK(st.error().message() == std::format("the machine is of no type, and was opened with the type {}", is(type)));
+    const auto none = MachineState::type_of(alone.shelf);
+    REQUIRE(none);
+    CHECK_FALSE(*none);
+}
+
+TEST_CASE("what a machine of a type has on the shelf is by its rows, whatever rules there are (T3)", "[machine][state][typed]")
+{
+    std::vector<uint64_t> image, commit;
+    for (const size_t rules: {size_t{100}, size_t{10'000}}) {
+        Kept k;
+        k.settings.least = 1 << 20;
+        k.type = type_of(read(MANY + many_rules(0, rules)));
+        k.open();
+        give(*k.m, "s(1, 5). s(2, 5). s(3, 5). e(1, 3).");
+        REQUIRE(k.m->step(1));
+        k.commit();
+        image.push_back(k.shelf.written);
+        REQUIRE(k.open());
+        give(*k.m, "e(1, 3).");
+        REQUIRE(k.m->step(2));
+        k.commit();
+        commit.push_back(k.shelf.written);
+        CHECK(k.state->stats().images == 0);
+        REQUIRE(k.open());
+        CHECK(k.state->stats().steps == 1);
+        CHECK_FALSE(k.state->stats().derived);
+    }
+    INFO(image[0] << " and " << image[1] << " bytes an image, " << commit[0] << " and " << commit[1] << " a commit");
+    CHECK(image[1] < image[0] + 200);
+    CHECK(image[0] < 4096);
+    CHECK(commit[0] == commit[1]);
+}
+
+TEST_CASE("machines that have made no step are kept as they are", "[machine][state][typed]")
+{
+    size_t opens = 0;
+    for (const uint64_t seed: seeds(200)) {
+        INFO("seed " << seed);
+        Story story(seed);
+        Kept k;
+        k.settings.derive = !story.decls.contains(".budget") && seed / 4 % 2;
+        k.settings.least = seed / 8 % 2 ? 0 : 1 << 20;
+        Machine alone;
+        story.rules_of_all(alone);
+        Given of_type{0, {}, {}};
+        if (seed / 2 % 2) k.type = story.type(of_type);
+        k.open();
+        if (!k.type) story.rules_of_all(*k.m);
+        size_t refused = give(alone, of_type);
+        for (int i = 0; i < 4; i++) {
+            const Given g = story.some(0, i == 0);
+            refused += give(alone, g);
+            give(*k.m, g);
+            REQUIRE(k.commit());
+            if (story.dice(3)) {
+                REQUIRE(k.open());
+                CHECK_FALSE(k.m->time());
+                opens++;
+            }
+        }
+        for (int i = 0; i < 4; i++) {
+            const Given g = story.some(i, false);
+            for (Machine* const m: {&alone, k.m.get()}) {
+                refused += give(*m, g);
+                if (auto st = m->step(g.time + i); !st) FAIL(st.error().message());
+            }
+            same_now(alone, *k.m, false, refused);
+            REQUIRE(k.commit());
+            if (story.dice(2)) REQUIRE(k.open());
+            same_now(alone, *k.m, false, refused);
+        }
+    }
+    CHECK((seeds(200).size() < 200 || opens > 300));
+}
+
+namespace {
+
+const std::string OLD = R"(
+.type Item = [name: symbol, n: number]
+.decl come(who: symbol, what: Item) event
+.decl has(who: symbol, what: Item) state
+.decl edge(x: number, y: number) state
+.decl path(x: number, y: number)
+.decl far(x: number) demand
+.decl ring(at: number, who: symbol) timer
+.decl i(x: number) input
+.decl tell(who: symbol, n: number) action
+.decl did(phase: symbol, came: number) action
+.decl lost(who: symbol) action
+.phase take
+.phase answer
+.phase look
+.budget path 2
+.phase take
++has(w, i) :- come(w, i), i = [_, n], n > 1.
++ring(t + 2, w) :- come(w, _), now(t).
++edge(n, n + 1) :- come(_, [_, n]).
+.phase answer
+tell(w, n) :- +has(w, [_, n]), !i(n).
+tell(cat(w, "!"), x) :- ring(_, w), far(x).
+far(y) :- path(x, y), i(x).
+path(x, y) :- edge(x, y).
+path(x, z) :- edge(x, y), path(y, z).
+-has(w, i) :- ring(_, w), has(w, i).
+.phase look
+did(p, c) :- sys_fired(p, _, c, _), c > 1.
+lost(w) :- sys_unanswered_come(w, _).
+i(3).
+)";
+
+// What it has done; `kept`: after the first part, for an image, and after the second, for a record.
+void did_then(Machine& m, const std::function<void()>& kept)
+{
+    const auto p = read(OLD);
+    REQUIRE(m.declare(p));
+    for (const auto& r: p.rules) REQUIRE(m.add(r, "old.dl"));
+    const auto step = [&](int64_t at, const std::string& facts) {
+        for (const auto& r: read(OLD + facts).rules | std::views::drop(p.rules.size())) REQUIRE(m.add(r, "t.dl"));
+        REQUIRE(m.step(at));
+    };
+    step(0, "edge(3, 4). edge(4, 5). i(2).");
+    step(1, "come(\"ann\", [\"hat\", 3]). come(\"bob\", [\"box\", 1]).");
+    step(2, "come(\"cat\", [\"pen\", 5]).");
+    kept();
+    step(3, "come(\"ann\", [\"new one\", 7]). i(7).");
+    step(4, "edge(9, 3).");
+    kept();
+}
+
+}
+
+// The file is one of the build before `now`: MEMORIA_TEST_WRITE_OLD=1 writes one as this build does.
+TEST_CASE("a machine that was kept in an older format is opened", "[machine][state]")
+{
+    for (const int format: {1}) {
+        INFO("format " << format);
+        const auto name = std::filesystem::path(MEMORIA_CIRCUIT_STEPS) / std::format("../old/format{}.txt", format);
+        Machine alone;
+        if (std::getenv("MEMORIA_TEST_WRITE_OLD")) {
+            Kept k;
+            k.settings.least = 1 << 20;
+            k.open();
+            did_then(*k.m, [&] { REQUIRE(k.commit()); });
+            std::ofstream out(name);
+            for (const auto& [number, value]: k.shelf.kept) {
+                out << number << " ";
+                for (const uint8_t b: value) out << std::format("{:02x}", b);
+                out << "\n";
+            }
+        }
+        did_then(alone, [] {});
+        alone.set_history(1000);
+        Kept k;
+        k.settings.least = 1 << 20;
+        std::ifstream in(name);
+        REQUIRE(in);
+        for (std::string number, hex; in >> number >> hex;) {
+            auto& v = k.shelf.kept[std::stoll(number)];
+            for (size_t i = 0; i < hex.size(); i += 2) v.push_back(uint8_t(std::stoul(hex.substr(i, 2), nullptr, 16)));
+        }
+        REQUIRE(k.open());
+        CHECK(k.state->stats().steps == 2);
+        CHECK_FALSE(k.state->stats().derived);
+        same_now(alone, *k.m, true, false);
+        // It goes on as the other does, is kept as this build keeps it, and opened again.
+        for (int64_t t = 5; t < 9; t++) {
+            for (Machine* const m: {&alone, k.m.get()}) {
+                for (const auto& r: read(OLD + (t == 5 ? "come(\"dan\", [\"x\", 4])." : t == 6 ? "edge(5, 6)." : "come(\"bob\", [\"hat\", 9]).")).rules | std::views::drop(read(OLD).rules.size())) {
+                    REQUIRE(m->add(r, "t.dl"));
+                }
+                REQUIRE(m->step(t));
+            }
+            same_now(alone, *k.m, true, false);
+            if (t == 6) {
+                k.settings.least = 0;
+                k.settings.part = 0;
+            }
+            REQUIRE(k.commit());
+            REQUIRE(k.open());
+            same_now(alone, *k.m, true, false);
+        }
+    }
 }

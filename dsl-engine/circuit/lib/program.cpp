@@ -215,6 +215,38 @@ void Program::note(size_t relation, bool filled, const Known& rule, std::vector<
                                                place(rule.file, rule.loc), d.name, near, near.empty() ? "" : "?"), relation});
 }
 
+void Program::renumber()
+{
+    renumbered_ = circuit_.renumbered();
+    struct Moved {
+        uint64_t to;
+        Known is;
+        std::optional<std::vector<Note>> notes;
+    };
+    std::vector<Moved> moved;
+    for (const auto& [from, to]: renumbered_) {
+        auto is = rules_.extract(from);
+        if (!is) {
+            continue;                                   // the one that comes
+        }
+        relations_.change(is->head).filled_by.erase(from);
+        for (const auto& [r, how]: is->reads) {
+            relations_.change(r).read_by.erase(from);
+        }
+        moved.push_back({to, std::move(*is), products_.extract(from)});
+    }
+    for (auto& m: moved) {
+        relations_.change(m.is.head).filled_by.insert(m.to);
+        for (const auto& [r, how]: m.is.reads) {
+            relations_.change(r).read_by.insert(m.to);
+        }
+        if (m.notes) {
+            products_.emplace(m.to, std::move(*m.notes));
+        }
+        rules_.emplace(m.to, std::move(m.is));
+    }
+}
+
 Expected<std::vector<Note>> Program::add(ee::Rule rule, const std::string& file)
 {
     LOGOS_TRY_VOID(ee::check_rule(program_, rule, file));
@@ -230,25 +262,7 @@ Expected<std::vector<Note>> Program::add(ee::Rule rule, const std::string& file)
         return make_error(error_code(change.error()), "{}:{}", file, change.error().message());
     }
     last_ = *change;
-    renumbered_ = circuit_.renumbered();
-    for (const auto& [from, to]: renumbered_) {
-        auto is = rules_.extract(from);
-        if (!is) {
-            continue;                                   // the one that comes
-        }
-        const auto moves = [&](ee::OverSet<uint64_t>& rules) {
-            rules.erase(from);
-            rules.insert(to);
-        };
-        moves(relations_.change(is->head).filled_by);
-        for (const auto& [r, how]: is->reads) {
-            moves(relations_.change(r).read_by);
-        }
-        if (auto notes = products_.extract(from)) {
-            products_.emplace(to, std::move(*notes));
-        }
-        rules_.emplace(to, std::move(*is));
-    }
+    renumber();
     std::vector<Note> out;
     if (change->times > 1) {
         Known& there = rules_.change(change->rule);
@@ -291,6 +305,7 @@ Expected<void> Program::remove(ee::Rule rule, const std::string& file)
     last_ = *change;
     if (change->times > 0) {
         rules_.change(change->rule).times = change->times;
+        renumber();
         return {};
     }
     const Known known = std::move(*rules_.extract(change->rule));
@@ -301,6 +316,7 @@ Expected<void> Program::remove(ee::Rule rule, const std::string& file)
         suspect(r);
     }
     suspect(known.head);
+    renumber();
     return {};
 }
 

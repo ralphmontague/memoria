@@ -27,6 +27,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <span>
@@ -306,6 +307,14 @@ private:
     std::vector<Form> made_;                            // forms that have no rules yet
     bool finding_{};                                    // a rule that goes: it makes no form
 
+    // The type's rules that are put into the circuit another way here, or once were.
+    std::set<uint64_t> stirred_;
+    void stir(uint64_t id);
+    // Where rules go, if not into this one's circuit: to take the type's out of a machine of it, in the type's terms.
+    Machine* into_{};
+    Program& into() noexcept { return into_ ? into_->program_ : program_; }
+    void renumber();
+
     // With limits or a history.
     Limits limits_;
     bool journal_{};
@@ -466,6 +475,7 @@ private:
     bool tells() const noexcept { return log_ && !part_ && !taking_back_; }
     // A rule that there is now, in what the machine knows by relations.
     void enlist(uint64_t id, const Kept& rule);
+    void delist(uint64_t id, const Kept& rule);
     Expected<std::vector<Note>> add_rule(ee::Rule rule, const std::string& file);
     Expected<void> remove_rule(ee::Rule rule, const std::string& file);
     void keep_journal();
@@ -489,11 +499,16 @@ private:
 // in threads of their own, and hold it.
 class MachineType {
 public:
-    // Of a machine that stands alone, before its first step and with no row given, not kept elsewhere: CONFLICT for another.
+    // Of a machine that stands alone, before its first step and with no row given: CONFLICT for another. One that is kept elsewhere may be made
+    // a type when it is opened, and is not kept further.
     static Expected<std::shared_ptr<const MachineType>> make(std::unique_ptr<Machine> of);
     const Machine& machine() const noexcept { return *machine_; }
+    // Of all that is in it, with its numbers: two types of one name are the same. Made at the first call.
+    const Name& name() const;
 
 private:
+    mutable std::once_flag named_;
+    mutable Name name_{};
     explicit MachineType(std::unique_ptr<Machine> of) noexcept: machine_(std::move(of)) {}
     std::unique_ptr<Machine> machine_;
 };

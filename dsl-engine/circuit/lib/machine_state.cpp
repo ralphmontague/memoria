@@ -32,7 +32,9 @@ using flow::Word;
 namespace {
 
 // Raised by hand when the values are others: such a state is refused.
-constexpr uint64_t FORMAT = 1;
+constexpr uint64_t FORMAT = 2;
+// 1: a machine of a type could not be kept, and all that the type may have is told without its numbers.
+constexpr uint64_t OLDEST = 1;
 // Raised by hand when the tables' rows mean something else, and the names of patterns do not say so: they are derived again.
 constexpr uint64_t ROWS = 1;
 
@@ -127,6 +129,41 @@ void get_all(PackReader& r, std::vector<std::pair<Name, uint64_t>>& numbers, uin
 
 }
 
+// What an image is of, at the beginning of its directory.
+struct MachineState::Of {
+    uint64_t format{};
+    std::optional<Name> type{};
+    Name numbers{};                     // of the type's patterns and edges, which rows name
+    bool stepped{true};                 // no: the rules wait for the first step, and there are no rows
+
+    void read(PackReader& r)
+    {
+        format = r.number();
+        if (format == OLDEST || format != FORMAT) {
+            return;
+        }
+        if (r.byte()) {
+            type = r.name();
+            numbers = r.name();
+        }
+        stepped = r.byte();
+    }
+    static std::string text(const Name& n) { return n.to_string().substr(0, 8); }
+};
+
+Expected<std::optional<Name>> MachineState::type_of(Shelf& to)
+{
+    SealedShelf shelf(to);
+    LOGOS_TRY(const auto directory, bytes_of(shelf, DIRECTORY));
+    if (directory.empty()) {
+        return std::nullopt;
+    }
+    PackReader r(directory);
+    Of of;
+    of.read(r);
+    return r.ok ? Expected<std::optional<Name>>(of.type) : cannot_be_read("directory");
+}
+
 // The machine's memory as bytes, and back. All of it is there between steps, with nothing given that waits.
 struct MachineState::Saving {
     using Known = Machine::Known;
@@ -162,16 +199,69 @@ struct MachineState::Saving {
         return m;
     }
 
-    // What was declared, by the user and by the machine itself.
+    // Keys in their order, so that the same machine has the same bytes.
+    template <typename C>
+    static auto keys_of(const C& own)
+    {
+        std::vector<typename C::key_type> keys;
+        for (const auto& e: own) {
+            if constexpr (std::is_same_v<std::remove_cvref_t<decltype(e)>, typename C::key_type>) {
+                keys.push_back(e);
+            }
+            else {
+                keys.push_back(e.first);
+            }
+        }
+        std::ranges::sort(keys);
+        return keys;
+    }
+    template <typename M>
+    static auto gone_of(const M& m)
+    {
+        std::vector<typename M::key_type> keys;
+        m.each_gone([&](const auto& k) { keys.push_back(k); });
+        std::ranges::sort(keys);
+        return keys;
+    }
+
+    // Something was done to it since the last step; the rules of a type wait for the first one, and are no doing of its machine.
+    static bool touched(const Machine& m)
+    {
+        const bool as_made = m.type_ && !m.time_ && !m.fed_ && m.user_.rels.size() == m.user_.rels.below() && m.kept_.own().empty() && gone_of(m.kept_).empty();
+        return m.touched_since_ && !as_made;
+    }
+    // What was declared, by the user and by the machine itself; of a machine of a type what came after it.
     static std::vector<uint8_t> program(const Machine& m)
     {
         PackWriter w;
-        pack(w, m.user_);
+        ee::Program own;
+        if (m.type_) {
+            for (const auto& [name, fields]: m.user_.records.own()) {
+                own.records.emplace(name, fields);
+            }
+            for (const auto& [name, branches]: m.user_.adts.own()) {
+                own.adts.emplace(name, branches);
+            }
+            for (const auto& [name, is]: m.user_.types.own()) {
+                own.types.emplace(name, is);
+            }
+            for (size_t i = m.user_.rels.below(); i < m.user_.rels.size(); i++) {
+                own.rels.push_back(m.user_.rels[i]);
+            }
+        }
+        pack(w, m.type_ ? own : m.user_);
         const auto& inner = m.program_.declared();
         const Circuit& c = m.program_.circuit();
-        w.number(inner.rels.size());
-        for (size_t i = 0; i < inner.rels.size(); i++) {
+        w.number(inner.rels.size() - inner.rels.below());
+        for (size_t i = inner.rels.below(); i < inner.rels.size(); i++) {
             pack(w, inner.rels[i]);
+            w.number(c.stage(i));
+            put_maybe(w, c.budget(i));
+        }
+        const auto altered = c.altered();
+        w.number(altered.size());
+        for (const size_t i: altered) {
+            w.number(i);
             w.number(c.stage(i));
             put_maybe(w, c.budget(i));
         }
@@ -181,13 +271,14 @@ struct MachineState::Saving {
         }
         return std::move(w.out);
     }
-    static Expected<void> program(PackReader& r, Machine& m)
+    static Expected<void> program(PackReader& r, Machine& m, const Of& of)
     {
         ee::Program user = unpack_program(r), inner;
         inner.records = user.records;
         inner.adts = user.adts;
         const auto& own = m.program_.declared().rels;
-        const size_t known = own.size();
+        // Those that every machine has begin the list, and those of a type are not in it.
+        const size_t known = m.type_ ? 0 : own.size(), below = own.size() - known;
         bool alike = true;
         std::vector<std::pair<size_t, std::optional<size_t>>> stages;
         times(r, [&] {
@@ -201,6 +292,18 @@ struct MachineState::Saving {
                 inner.add_rel(std::move(d));
             }
         });
+        struct Altered {
+            size_t relation, stage;
+            std::optional<size_t> budget;
+        };
+        std::vector<Altered> altered;
+        if (of.format > OLDEST) {
+            times(r, [&] {
+                const size_t i = r.number(), stage = r.number();
+                altered.push_back({i, stage, maybe_of(r)});
+                alike = alike && i < below;
+            });
+        }
         std::vector<std::string> phases;
         times(r, [&] { phases.emplace_back(r.text()); });
         if (!r.ok || phases.empty()) {
@@ -211,19 +314,34 @@ struct MachineState::Saving {
         }
         LOGOS_TRY_VOID(m.program_.declare(inner));
         Circuit& c = m.program_.circuit();
-        for (size_t i = 0; i < stages.size(); i++) {
+        for (size_t n = 0; n < stages.size(); n++) {
+            const size_t i = below + n;
             c.set_key(i, m.program_.declared().rels[i].name);
-            c.set_stage(i, stages[i].first);
-            if (stages[i].second) {
-                LOGOS_TRY_VOID(c.set_budget(i, stages[i].second));
+            c.set_stage(i, stages[n].first);
+            if (stages[n].second) {
+                LOGOS_TRY_VOID(c.set_budget(i, stages[n].second));
             }
         }
-        m.user_.records = user.records;
-        m.user_.adts = user.adts;
-        m.user_.types = user.types;
+        for (const Altered& a: altered) {
+            if (c.stage(a.relation) != a.stage) {
+                c.set_stage(a.relation, a.stage);
+            }
+            if (c.budget(a.relation) != a.budget) {
+                LOGOS_TRY_VOID(c.set_budget(a.relation, a.budget));
+            }
+        }
+        for (const auto& [name, fields]: user.records) {
+            m.user_.records.emplace(name, fields);
+        }
+        for (const auto& [name, branches]: user.adts) {
+            m.user_.adts.emplace(name, branches);
+        }
+        for (const auto& [name, is]: user.types) {
+            m.user_.types.emplace(name, is);
+        }
         for (size_t i = known; i < user.rels.size(); i++) {
             m.demands_ = m.demands_ || user.rels[i].demand;
-            m.user_.add_rel(std::move(user.rels[i]));
+            m.user_.add_rel(user.rels[i]);
         }
         m.phases_ = std::move(phases);
         return {};
@@ -237,10 +355,11 @@ struct MachineState::Saving {
         w.number(m.last_);
         w.number(m.touched_);
         w.byte(m.looks_);
-        w.number(m.known_.size());
-        for (size_t i = 0; i < m.known_.size(); i++) {
+        const auto known = m.known_.own_numbers();
+        w.number(known.size());
+        for (const size_t i: known) {
             const Known& k = m.known_[i];
-            const Machine::Holds& h = m.has_[i];
+            w.number(i);
             w.number(k.base);
             put_maybe(w, k.waits);
             w.number(k.wishes.size());
@@ -249,6 +368,20 @@ struct MachineState::Saving {
                 wish(w, x);
             }
             by_phase(w, k.versions);
+            w.byte(uint8_t(k.given | k.rests << 1 | k.denies << 2));
+            put_maybe(w, k.phase);
+            w.byte(uint8_t(k.sys));
+            w.number(k.of);
+            by_phase(w, k.sights);
+            by_phase(w, k.answered);
+            w.number(k.lasting);
+        }
+        auto busy = m.busy_;
+        std::ranges::sort(busy);
+        w.number(busy.size());
+        for (const size_t i: busy) {
+            const Machine::Holds& h = m.has_[i];
+            w.number(i);
             w.number(h.pending.size());
             for (const auto& [row, on]: h.pending) {
                 put_row(w, row);
@@ -256,11 +389,6 @@ struct MachineState::Saving {
             }
             put_rows(w, h.taken_back);
             put_rows(w, h.alive);
-            w.byte(uint8_t(k.given | k.rests << 1 | k.denies << 2));
-            put_maybe(w, k.phase);
-            w.byte(uint8_t(k.sys));
-            w.number(k.of);
-            by_phase(w, k.sights);
             w.number(h.latest.size());
             for (const auto& rows: h.latest) {
                 put_rows(w, rows);
@@ -271,10 +399,11 @@ struct MachineState::Saving {
                 w.number(at.second);
                 put_rows(w, rows);
             }
-            by_phase(w, k.answered);
         }
-        w.number(m.watches_.size());
-        for (const auto& [inner, x]: m.watches_) {
+        put_numbers(w, gone_of(m.watches_));
+        const auto& watches = m.watches_.own();
+        w.number(watches.size());
+        for (const auto& [inner, x]: watches) {
             w.number(inner);
             w.number(x.before);
             w.number(x.came);
@@ -289,35 +418,64 @@ struct MachineState::Saving {
                 put_rows(w, *x.began);
             }
         }
+        // What the last step changed is not kept, and what each phase saw is behind it: with whose rows it is to be compared.
+        std::set<size_t> compare;
+        for (const auto& [inner, x]: watches) {
+            if (x.compare) {
+                compare.insert(inner);
+            }
+        }
+        m.program_.circuit().changed([&](size_t inner) {
+            if (m.watches_.contains(inner)) {
+                compare.insert(inner);
+            }
+        });
+        put_numbers(w, compare);
         w.number(m.fresh_.size());
         for (const auto& [v, from]: m.fresh_) {
             w.number(v);
             w.number(from.first);
             wish(w, from.second);
         }
-        w.number(m.unused_.size());
-        for (const auto& [name, inner]: m.unused_) {
+        std::vector<size_t> used;
+        m.unused_.each_gone([&](const std::string& name) { used.push_back(m.type_->machine().unused_.at(name)); });
+        std::ranges::sort(used);
+        put_numbers(w, used);
+        w.number(m.unused_.own().size());
+        for (const auto& [name, inner]: m.unused_.own()) {
             w.number(inner);
         }
         put_numbers(w, m.unfilled_);
-        w.number(m.named_.size());
-        for (const auto& [inner, n]: m.named_) {
+        put_numbers(w, gone_of(m.named_));
+        const auto named = keys_of(m.named_.own());
+        w.number(named.size());
+        for (const size_t inner: named) {
+            const Machine::Named& n = m.named_.at(inner);
             w.number(inner);
             w.number(n.relation);
             w.byte(uint8_t(n.change));
         }
-        w.number(m.wish_of_.size());
-        for (const auto& [inner, of]: m.wish_of_) {
+        put_numbers(w, gone_of(m.wish_of_));
+        const auto wishes = keys_of(m.wish_of_.own());
+        w.number(wishes.size());
+        for (const size_t inner: wishes) {
+            const auto& of = m.wish_of_.at(inner);
             w.number(inner);
             w.number(of.first);
             w.number(of.second);
         }
+        const auto form = [&](const Form& f) {
+            w.number(f.relation);
+            w.number(f.known);
+            w.number(f.stage);
+        };
         for (const auto* const forms: {&m.forms_, &m.spare_}) {
-            w.number(forms->size());
-            for (const auto& [f, at]: *forms) {
-                w.number(f.relation);
-                w.number(f.known);
-                w.number(f.stage);
+            const auto gone = gone_of(*forms);
+            w.number(gone.size());
+            std::ranges::for_each(gone, form);
+            w.number(forms->own().size());
+            for (const auto& [f, at]: forms->own()) {
+                form(f);
                 w.number(at.rows);
                 w.number(at.asked);
             }
@@ -328,11 +486,33 @@ struct MachineState::Saving {
             w.number(of.first);
             put_row(w, of.second);
         }
+        // Of the type's rules: which are gone, and which are put into the circuit another way; how often one is there; and whether each rests on something
+        // that does not last. Of a machine without a type the open finds that out, and an image has nothing for each rule.
+        put_numbers(w, gone_of(m.kept_));
+        put_numbers(w, m.stirred_);
+        const auto kept = m.type_ ? keys_of(m.kept_.own()) : std::vector<uint64_t>{};
+        w.number(kept.size());
+        for (const uint64_t id: kept) {
+            const Kept& k = m.kept_.at(id);
+            w.number(id);
+            w.number(k.times);
+            w.byte(k.momentary);
+        }
         return std::move(w.out);
     }
-    // The program is there, and no rules yet.
-    static bool memory(PackReader& r, Machine& m)
+    // What is read of the rules before they are there.
+    struct Rules {
+        std::vector<uint64_t> gone{}, stirred{};
+        struct One {
+            uint64_t times;
+            bool momentary;
+        };
+        std::map<uint64_t, One> own{};
+    };
+    // The program is there, and no rules yet but the type's.
+    static bool memory(PackReader& r, Machine& m, const Of& kept_as, Rules& rules)
     {
+        const bool oldest = kept_as.format == OLDEST;
         const size_t inner = m.program_.declared().rels.size(), user = m.user_.rels.size();
         bool fits = true;
         const auto in = [&](size_t relation) {
@@ -349,12 +529,39 @@ struct MachineState::Saving {
         m.last_ = r.number();
         m.touched_ = r.number();
         m.looks_ = r.byte();
-        m.known_ = {};
-        m.has_ = {};
-        m.busy_.clear();
+        if (!m.type_) {
+            m.known_ = {};
+            m.has_ = {};
+            m.busy_.clear();
+        }
+        const auto holds = [&](Machine::Holds& h) {
+            times(r, [&] {
+                Row row = row_of(r);
+                h.pending.emplace(std::move(row), r.byte());
+            });
+            h.taken_back = rows_of<std::set<Row>>(r);
+            h.alive = rows_of<std::vector<Row>>(r);
+        };
+        const auto did = [&](Machine::Holds& h) {
+            times(r, [&] { h.latest.push_back(rows_of<std::vector<Row>>(r)); });
+            times(r, [&] {
+                const size_t to = r.number(), phase = r.number();
+                h.shown.emplace(std::pair{to, phase}, rows_of<std::vector<Row>>(r));
+            });
+        };
         times(r, [&] {
-            Known& k = m.known_.emplace_back();
-            Machine::Holds& h = m.has_.emplace_back();
+            const size_t at = oldest ? m.known_.size() : r.number();
+            if (at > m.known_.size() || at >= user) {
+                fits = r.ok = false;
+                return;
+            }
+            if (at == m.known_.size()) {
+                m.known_.emplace_back();
+                m.has_.emplace_back();
+            }
+            Known& k = m.known_.change(at);
+            Machine::Holds none, &h = oldest ? m.has_.change(at) : none;
+            k.wishes.clear();
             k.base = in(r.number());
             k.waits = maybe_of(r);
             times(r, [&] {
@@ -362,12 +569,9 @@ struct MachineState::Saving {
                 k.wishes.emplace(phase, wish(r));
             });
             k.versions = by_phase(r);
-            times(r, [&] {
-                Row row = row_of(r);
-                h.pending.emplace(std::move(row), r.byte());
-            });
-            h.taken_back = rows_of<std::set<Row>>(r);
-            h.alive = rows_of<std::vector<Row>>(r);
+            if (oldest) {
+                holds(h);
+            }
             const uint8_t flags = r.byte();
             k.given = flags & 1;
             k.rests = flags & 2;
@@ -376,18 +580,37 @@ struct MachineState::Saving {
             k.sys = Machine::Sys(r.byte());
             k.of = of(r.number());
             k.sights = by_phase(r);
-            times(r, [&] { h.latest.push_back(rows_of<std::vector<Row>>(r)); });
-            times(r, [&] {
-                const size_t to = r.number(), phase = r.number();
-                h.shown.emplace(std::pair{to, phase}, rows_of<std::vector<Row>>(r));
-            });
+            if (oldest) {
+                did(h);
+            }
             k.answered = by_phase(r);
+            if (!oldest) {
+                k.lasting = r.number();
+            }
             for (const auto* const numbers: {&k.versions, &k.sights, &k.answered}) {
                 for (const auto& [phase, relation]: *numbers) {
                     in(relation);
                 }
             }
         });
+        if (!oldest) {
+            times(r, [&] {
+                if (const size_t at = of(r.number()); fits && at < m.has_.size()) {
+                    Machine::Holds& h = m.held(at);
+                    holds(h);
+                    did(h);
+                }
+                else {
+                    r.ok = false;
+                }
+            });
+        }
+        const auto drop = [&](auto& from) {
+            if (!oldest) {
+                times(r, [&] { fits = from.erase(r.number()) && fits; });
+            }
+        };
+        drop(m.watches_);
         times(r, [&] {
             const size_t watched = in(r.number());
             Watch x{};
@@ -399,51 +622,102 @@ struct MachineState::Saving {
             if (r.byte()) {
                 x.began = rows_of<std::set<Row>>(r);
             }
-            x.compare = !x.begins_as && !x.began;
-            m.watches_.emplace(watched, std::move(x));
+            x.compare = oldest && !x.begins_as && !x.began;
+            m.watches_.insert_or_assign(watched, std::move(x));
         });
+        if (!oldest) {
+            times(r, [&] {
+                const size_t watched = r.number();
+                if (const Watch* const x = m.watches_.get(watched); !x) {
+                    fits = false;
+                }
+                else if (!x->begins_as && !x->began) {
+                    m.watches_.change(watched).compare = true;
+                }
+            });
+        }
         times(r, [&] {
             const size_t v = in(r.number()), from = in(r.number());
             m.fresh_.emplace(v, std::pair{from, wish(r)});
         });
+        if (!oldest) {
+            times(r, [&] {
+                if (const size_t n = in(r.number()); fits) {
+                    fits = m.unused_.erase(m.inner_name(n));
+                }
+            });
+        }
         times(r, [&] {
             if (const size_t n = in(r.number()); fits) {
                 m.unused_.emplace(m.inner_name(n), n);
             }
         });
         times(r, [&] { m.unfilled_.insert(in(r.number())); });
-        m.named_.clear();
+        if (!m.type_) {
+            m.named_.clear();
+        }
+        drop(m.named_);
         times(r, [&] {
             const size_t n = in(r.number()), relation = of(r.number());
-            m.named_.emplace(n, Machine::Named{relation, char(r.byte())});
+            m.named_.insert_or_assign(n, Machine::Named{relation, char(r.byte())});
         });
+        drop(m.wish_of_);
         times(r, [&] {
             const size_t n = in(r.number()), phase = r.number();
-            m.wish_of_.emplace(n, std::pair{phase, of(r.number())});
+            m.wish_of_.insert_or_assign(n, std::pair{phase, of(r.number())});
         });
+        const auto form = [&] {
+            Form f{};
+            f.relation = of(r.number());
+            f.known = r.number();
+            f.stage = r.number();
+            return f;
+        };
+        std::vector<std::pair<Form, Machine::FormAt>> all;
         for (auto* const forms: {&m.forms_, &m.spare_}) {
+            if (!oldest) {
+                times(r, [&] {
+                    if (const auto was = forms->extract(form())) {
+                        m.form_of_.erase(was->rows);
+                        m.form_of_.erase(was->asked);
+                    }
+                    else {
+                        fits = false;
+                    }
+                });
+            }
             times(r, [&] {
-                Form f{};
-                f.relation = of(r.number());
-                f.known = r.number();
-                f.stage = r.number();
+                const Form f = form();
                 const size_t rows = in(r.number()), asked = in(r.number());
-                forms->emplace(f, Machine::FormAt{rows, asked});
-                m.form_of_.emplace(rows, f);
-                m.form_of_.emplace(asked, f);
+                all.emplace_back(f, Machine::FormAt{rows, asked});
+                forms->insert_or_assign(f, all.back().second);
             });
+        }
+        for (const auto& [f, at]: all) {
+            m.form_of_.insert_or_assign(at.rows, f);
+            m.form_of_.insert_or_assign(at.asked, f);
         }
         times(r, [&] {
             const int64_t at = get_int(r);
             const size_t relation = of(r.number());
             m.timers_.emplace(at, std::pair{relation, row_of(r)});
         });
+        if (!oldest) {
+            times(r, [&] { rules.gone.push_back(r.number()); });
+            times(r, [&] { rules.stirred.push_back(r.number()); });
+            times(r, [&] {
+                const uint64_t id = r.number(), times = r.number();
+                rules.own.emplace(id, Rules::One{times, bool(r.byte())});
+            });
+        }
         if (!r.ok || r.more() || !fits || m.known_.size() != user) {
             return false;
         }
-        m.special_ = {};
-        m.user_of_.clear();
-        for (size_t i = 0; i < user; i++) {
+        if (!m.type_) {
+            m.special_ = {};
+            m.user_of_.clear();
+        }
+        for (size_t i = m.known_.below(); i < user; i++) {
             if (m.kind(i) == ee::RelKind::plain) {
                 m.user_of_.emplace(m.known_[i].base, i);
             }
@@ -452,7 +726,7 @@ struct MachineState::Saving {
             }
             // Those that a step looks at: what was wished may still be so, with no change that says it.
             const Machine::Holds& h = m.has_[i];
-            if (!m.known_[i].wishes.empty() || !h.pending.empty() || !h.taken_back.empty() || !h.alive.empty() || !h.latest.empty() || !h.shown.empty()) {
+            if (oldest && (!m.known_[i].wishes.empty() || !h.pending.empty() || !h.taken_back.empty() || !h.alive.empty() || !h.latest.empty() || !h.shown.empty())) {
                 m.held(i);
             }
         }
@@ -495,70 +769,196 @@ struct MachineState::Saving {
         return true;
     }
 
-    // The circuit's rules, as the machine makes them of its own. All that they name is there: nothing new is made.
-    static Expected<void> rules(Machine& m)
+    // The circuit's rules that the machine makes of its own: of a relation's versions, and of what a phase sees.
+    static Expected<void> made_for(Machine& m, size_t i, int weight)
+    {
+        const Known& k = m.known_[i];
+        for (const auto& [phase, version]: k.versions) {
+            const auto of = k.wishes.find(phase);
+            if (of == k.wishes.end()) {
+                return cannot_be_read("memory");
+            }
+            LOGOS_TRY(const size_t from, m.seen(i, phase));
+            LOGOS_TRY_VOID(m.own_rule(version, {{of->second.in, true}}, weight));
+            LOGOS_TRY_VOID(of->second.out ? m.own_rule(version, {{from, true}, {*of->second.out, false}}, weight) : m.own_rule(version, {{from, true}}, weight));
+        }
+        if (k.sys == Machine::Sys::unanswered) {
+            for (const auto& [phase, inner]: k.sights) {
+                LOGOS_TRY_VOID(m.unanswered(k.of, phase, weight));
+            }
+        }
+        else if (weight > 0 && !k.sights.empty() && (k.sys == Machine::Sys::fired || k.sys == Machine::Sys::rounds)) {
+            m.program_.circuit().watch(true);
+        }
+        return {};
+    }
+    static Expected<void> made_for(Machine& m, size_t inner, const Watch& w, int weight)
+    {
+        LOGOS_TRY_VOID(m.own_rule(w.came, {{inner, true}, {w.before, false}}, weight));
+        return m.own_rule(w.went, {{w.before, true}, {inner, false}}, weight);
+    }
+    // The rules, as the machine puts them into the circuit. All that they name is there: nothing new is made. Of a machine of a type its own, and what
+    // is another here: that goes in in the machine's terms, and out in the type's.
+    static Expected<void> rules(Machine& m, const Rules& read)
     {
         const size_t relations = m.program_.declared().rels.size();
+        std::set<size_t> of;
+        for (const size_t i: m.known_.own_numbers()) {
+            of.insert(i);
+            if (m.unanswered_of(i)) {
+                of.insert(i + 1);
+            }
+        }
+        const Machine* const type = m.type_ ? &m.type_->machine() : nullptr;
+        const auto as_was = [&](size_t inner, const Watch& w) {
+            const Watch* const x = type ? type->watches_.get(inner) : nullptr;
+            return x && x->before == w.before && x->came == w.came && x->went == w.went;
+        };
+        // Out first: what comes may have the numbers of what went.
+        if (type) {
+            Machine was(m.type_);
+            was.into_ = &m;
+            was.finding_ = true;
+            for (const auto* const ids: {&read.gone, &read.stirred}) {
+                for (const uint64_t id: *ids) {
+                    if (ids == &read.gone || m.kept_.contains(id)) {
+                        LOGOS_TRY_VOID(was.put(id, -1));
+                    }
+                }
+            }
+            for (const size_t i: of) {
+                if (i < was.known_.size()) {
+                    LOGOS_TRY_VOID(made_for(was, i, -1));
+                }
+            }
+            std::vector<size_t> others = gone_of(m.watches_);
+            for (const auto& [inner, w]: m.watches_.own()) {
+                if (type->watches_.contains(inner) && !as_was(inner, w)) {
+                    others.push_back(inner);
+                }
+            }
+            for (const size_t inner: others) {
+                LOGOS_TRY_VOID(made_for(was, inner, type->watches_.at(inner), -1));
+            }
+        }
         m.finding_ = true;                      // a form that is not there is an error
         m.coming_ = 0;
-        for (size_t i = 0; i < m.known_.size(); i++) {
-            const Known& k = m.known_[i];
-            for (const auto& [phase, version]: k.versions) {
-                const auto of = k.wishes.find(phase);
-                if (of == k.wishes.end()) {
-                    return cannot_be_read("memory");
-                }
-                LOGOS_TRY(const size_t from, m.seen(i, phase));
-                LOGOS_TRY_VOID(m.own_rule(version, {{of->second.in, true}}, 1));
-                LOGOS_TRY_VOID(of->second.out ? m.own_rule(version, {{from, true}, {*of->second.out, false}}, 1) : m.own_rule(version, {{from, true}}, 1));
-            }
-            if (k.sys == Machine::Sys::unanswered) {
-                for (const auto& [phase, inner]: k.sights) {
-                    LOGOS_TRY_VOID(m.unanswered(k.of, phase, 1));
-                }
-            }
-            else if (!k.sights.empty() && (k.sys == Machine::Sys::fired || k.sys == Machine::Sys::rounds)) {
-                m.program_.circuit().watch(true);
-            }
+        for (const size_t i: of) {
+            LOGOS_TRY_VOID(made_for(m, i, 1));
         }
-        for (const auto& [inner, w]: m.watches_) {
-            LOGOS_TRY_VOID(m.own_rule(w.came, {{inner, true}, {w.before, false}}, 1));
-            LOGOS_TRY_VOID(m.own_rule(w.went, {{w.before, true}, {inner, false}}, 1));
+        for (const auto& [inner, w]: m.watches_.own()) {
+            if (!as_was(inner, w)) {
+                LOGOS_TRY_VOID(made_for(m, inner, w, 1));
+            }
         }
         std::vector<uint64_t> ids;
-        for (const auto& [id, k]: m.kept_) {
-            ids.push_back(id);
+        for (const auto& [id, k]: m.kept_.own()) {
+            if (!type || !type->kept_.contains(id)) {
+                ids.push_back(id);
+            }
+        }
+        for (const uint64_t id: read.stirred) {
+            if (m.kept_.contains(id)) {
+                ids.push_back(id);
+            }
         }
         std::ranges::sort(ids);
         for (const uint64_t id: ids) {
             LOGOS_TRY_VOID(m.put(id, 1));
         }
         m.finding_ = false;
-        // The rules that last: all are taken for momentary until something says no, as when one goes.
-        std::vector<size_t> last;
-        for (size_t i = 0; i < m.known_.size(); i++) {
-            m.known_.change(i).lasting = 0;
-        }
-        for (const uint64_t id: ids) {
-            m.kept_.change(id).momentary = m.momentary(m.kept_.at(id));
-        }
-        for (const auto& [id, k]: m.kept_) {
-            m.known_.change(k.head).lasting += !k.momentary && m.kind(k.head) == ee::RelKind::plain;
-        }
-        for (size_t i = 0; i < m.known_.size(); i++) {
-            if (m.kind(i) == ee::RelKind::plain && !m.momentary(i)) {
-                last.push_back(i);
+        if (!m.type_) {
+            // The rules that last: all are taken for momentary until something says no, as when one goes.
+            std::vector<size_t> last;
+            for (size_t i = 0; i < m.known_.size(); i++) {
+                m.known_.change(i).lasting = 0;
             }
+            for (const uint64_t id: ids) {
+                m.kept_.change(id).momentary = m.momentary(m.kept_.at(id));
+            }
+            for (const auto& [id, k]: m.kept_) {
+                m.known_.change(k.head).lasting += !k.momentary && m.kind(k.head) == ee::RelKind::plain;
+            }
+            for (size_t i = 0; i < m.known_.size(); i++) {
+                if (m.kind(i) == ee::RelKind::plain && !m.momentary(i)) {
+                    last.push_back(i);
+                }
+            }
+            m.lasts(std::move(last));
         }
-        m.lasts(std::move(last));
         m.gone_.clear();
         m.moved_.clear();
+        m.removed_.clear();
         if (m.program_.declared().rels.size() != relations) {
             return cannot_be_read("memory: the rules need more relations than there are");
         }
         return {};
     }
+    static std::optional<size_t> rules_relation(const Machine& m)
+    {
+        size_t i = 0;
+        while (m.known_[i].sys != Machine::Sys::rules) {
+            i++;
+        }
+        return m.known_[i].sights.empty() ? std::nullopt : std::optional(i);
+    }
+    // The rules' rows in the machine's own relation, if some rule reads it: the type's are the type's.
+    static Expected<void> told_rules(Machine& m)
+    {
+        const auto own = rules_relation(m);
+        if (!own) {
+            return {};
+        }
+        const Machine* const type = m.type_ ? &m.type_->machine() : nullptr;
+        const bool there = type && !type->known_[*own].sights.empty();
+        Circuit& c = m.program_.circuit();
+        const size_t to = m.known_[*own].base;
+        std::vector<uint64_t> ids;
+        if (there) {
+            std::ranges::copy_if(keys_of(m.kept_.own()), std::back_inserter(ids), [&](uint64_t id) { return !type->kept_.contains(id); });
+        }
+        else {
+            ids = keys_of(m.kept_);
+        }
+        for (const uint64_t id: ids) {
+            LOGOS_TRY_VOID(c.change(to, m.described(id, m.kept_.at(id)), 1));
+        }
+        if (there) {
+            for (const uint64_t id: gone_of(m.kept_)) {
+                LOGOS_TRY_VOID(c.change(to, m.described(id, type->kept_.at(id)), -1));
+            }
+        }
+        return {};
+    }
 };
+
+const Name& MachineType::name() const
+{
+    std::call_once(named_, [&] {
+        const Machine& m = *machine_;
+        PackWriter w;
+        const auto part = [&](const std::vector<uint8_t>& bytes) {
+            w.number(bytes.size());
+            w.out.insert(w.out.end(), bytes.begin(), bytes.end());
+        };
+        w.number(FORMAT);
+        part(MachineState::Saving::program(m));
+        part(MachineState::Saving::memory(m));
+        for (const uint64_t id: MachineState::Saving::keys_of(m.kept_.own())) {
+            w.number(id);
+            MachineState::Saving::rule(w, m.kept_.at(id));
+        }
+        const Circuit& c = m.program_.circuit();
+        for (const flow::Symbols* const texts: {&c.symbols(), &c.records().table()}) {
+            w.number(texts->numbers());
+            for (Word n = 0; n < texts->numbers(); n++) {
+                put_text(w, *texts, n);
+            }
+        }
+        name_ = block_hash(w.out);
+    });
+    return name_;
+}
 
 // ---- Reading
 
@@ -572,10 +972,7 @@ Expected<bool> MachineState::open(Shelf& to, Machine& m)
         of->clear();
     }
     LOGOS_TRY(const auto directory, bytes_of(shelf, DIRECTORY));
-    if (m.type_) {
-        return make_error(ErrorCode::UNSUPPORTED, "a machine of a type cannot be kept yet");
-    }
-    if (m.log_ || !m.marks_.empty() || !m.past_.empty() || (m.touched_since_ && !m.journal_)) {
+    if (m.log_ || !m.marks_.empty() || !m.past_.empty() || (Saving::touched(m) && !m.journal_)) {
         return make_error(ErrorCode::CONFLICT, "a machine is kept from between two steps on, once, and before anything is supposed");
     }
     if (directory.empty()) {
@@ -596,15 +993,28 @@ Expected<bool> MachineState::open(Shelf& to, Machine& m)
         m.keep_journal();
         return false;
     }
-    if (m.user_.rels.size() != Machine().user_.rels.size() || !m.kept_.empty() || m.time_ || m.touched_since_) {
+    if (m.user_.rels.size() != (m.type_ ? m.user_.rels.below() : Machine().user_.rels.size()) || !m.kept_.own().empty() || m.time_ || Saving::touched(m)) {
         return make_error(ErrorCode::CONFLICT, "there is a machine on the shelf, and it goes into one that has nothing yet");
     }
     PackReader r(directory);
-    if (const uint64_t format = r.number(); format != FORMAT) {
-        return make_error(ErrorCode::UNSUPPORTED, "the machine was kept in format {}, and this version of the program knows {}", format, FORMAT);
+    Of of;
+    of.read(r);
+    if (of.format < OLDEST || of.format > FORMAT) {
+        return make_error(ErrorCode::UNSUPPORTED, "the machine was kept in format {}, and this version of the program knows {}", of.format, FORMAT);
+    }
+    if (of.type && !m.type_) {
+        return make_error(ErrorCode::INVALID_ARGUMENT, "the machine is of the type {}, and was opened without one", Of::text(*of.type));
+    }
+    if (!of.type && m.type_) {
+        return make_error(ErrorCode::INVALID_ARGUMENT, "the machine is of no type, and was opened with the type {}", Of::text(m.type_->name()));
+    }
+    if (of.type && *of.type != m.type_->name()) {
+        return make_error(ErrorCode::INVALID_ARGUMENT, "the machine is of the type {}, and was opened with the type {}", Of::text(*of.type),
+                          Of::text(m.type_->name()));
     }
     Image has;
     bool derive = r.number() != ROWS || r.byte() == 0 || settings_.derive;
+    derive = derive || (m.type_ && of.numbers != m.type_->machine().circuit().numbering());
     has.bytes = r.number();
     has.rules = r.number();
     has.tables.read(r);
@@ -641,8 +1051,8 @@ Expected<bool> MachineState::open(Shelf& to, Machine& m)
     }
     LOGOS_TRY(const auto program, bytes_of(shelf, PROGRAM));
     PackReader p(program);
-    LOGOS_TRY_VOID(Saving::program(p, m));
-    if (!derive) {
+    LOGOS_TRY_VOID(Saving::program(p, m, of));
+    if (!derive && of.stepped) {
         Numbers numbers;
         LOGOS_TRY(const auto patterns, bytes_of(shelf, PATTERNS));
         PackReader n(patterns);
@@ -664,7 +1074,14 @@ Expected<bool> MachineState::open(Shelf& to, Machine& m)
     }
     LOGOS_TRY(const auto memory, bytes_of(shelf, MEMORY));
     PackReader b(memory);
-    bool ok = Saving::memory(b, m);
+    Saving::Rules read;
+    bool ok = Saving::memory(b, m, of, read);
+    for (const uint64_t id: read.gone) {
+        ok = ok && m.kept_.contains(id);
+        if (ok) {
+            m.delist(id, *m.kept_.extract(id));
+        }
+    }
     if (!ok) {
         return cannot_be_read("memory");
     }
@@ -673,11 +1090,22 @@ Expected<bool> MachineState::open(Shelf& to, Machine& m)
         ok = Saving::rule(of, uint64_t(at - shelf_at(RULES)), m);
         return ok;
     }));
-    if (!ok || m.kept_.size() != rules) {
+    ok = ok && m.kept_.own().size() == rules;
+    for (const auto& [id, one]: read.own) {
+        ok = ok && m.kept_.contains(id) && one.times > 0;
+        if (ok) {
+            auto& k = m.kept_.change(id);
+            k.times = one.times;
+            k.momentary = one.momentary;
+        }
+    }
+    ok = ok && std::ranges::all_of(read.stirred, [&](uint64_t id) { return m.type_ && m.type_->machine().kept_.contains(id); });
+    if (!ok) {
         return cannot_be_read("rules");
     }
+    m.stirred_.insert(read.stirred.begin(), read.stirred.end());
     LOGOS_TRY_VOID(shelf.poll());
-    LOGOS_TRY_VOID(Saving::rules(m));
+    LOGOS_TRY_VOID(Saving::rules(m, read));
 
     // The rows. Another build may have made other patterns of the same rules, and the tables are then not theirs.
     const auto named = has.tables.by_name();
@@ -721,38 +1149,55 @@ Expected<bool> MachineState::open(Shelf& to, Machine& m)
         }
         return std::move(*a);
     };
-    derive = derive || !c.as_expected();
-    if (!derive) {
+    derive = of.stepped && (derive || !c.as_expected());
+    if (!of.stepped) {
+        LOGOS_TRY_VOID(Saving::told_rules(m));                  // all waits for the first step
+    }
+    else if (!derive) {
         LOGOS_TRY_VOID(c.hold_edges(came));
     }
-    LOGOS_TRY_VOID(c.step());                   // the edges are there, and no row
+    if (of.stepped) {
+        // The edges are there, and no row but what is asked for by none: a recursion with such ones may be cut.
+        do {
+            LOGOS_TRY_VOID(c.step());
+        } while (!c.finished());
+    }
     std::vector<std::pair<uint64_t, Arrangement>> tables;
-    if (!derive) {
+    if (of.stepped && !derive) {
         // One of rules that are gone has no place in the circuit, and its rows come to nothing.
-        std::unordered_map<std::string, uint64_t> places;
-        std::unordered_map<std::string, size_t> columns;
-        for (const auto& t: c.state()) {
-            places.emplace(SavedTables::key(t.name), t.at);
-            columns.emplace(SavedTables::key(t.name), t.rows->columns());
-        }
+        const auto places = c.places();
         for (const auto& [name, table]: *named) {
             LOGOS_TRY(auto a, rows(table));
-            const auto at = places.find(name);
-            derive = derive || (at == places.end() ? !cancels_out(a) : a.columns() != columns.at(name));
-            if (!derive && at != places.end()) {
-                tables.emplace_back(at->second, std::move(a));
+            const auto at = places(has.tables.tables[table].name);
+            derive = derive || (!at ? !cancels_out(a) : a.columns() != at->second);
+            if (!derive && at) {
+                tables.emplace_back(at->first, std::move(a));
             }
         }
     }
-    if (!derive) {
+    if (!of.stepped) {
+        // Nothing was derived, and nothing has a number that anybody knows.
+    }
+    else if (!derive) {
         LOGOS_TRY_VOID(c.restore(std::move(tables), [](const TakeRows&) -> Expected<void> { return {}; }, std::move(waiting)));
     }
     else {
         tables.clear();
         c.expect_no_more();
+        const auto own = Saving::rules_relation(m);
+        LOGOS_TRY_VOID(Saving::told_rules(m));
+        std::vector<size_t> watches;
+        for (const auto& [inner, w]: m.watches_) {
+            if (!w.begins_as && !w.began) {
+                watches.push_back(inner);
+            }
+        }
+        for (const size_t inner: watches) {
+            m.watches_.change(inner).compare = true;            // what waited is there now
+        }
         for (size_t i = 0; i < m.program_.declared().rels.size(); i++) {
             const auto it = named->find(SavedTables::key(c.facts_name(i)));
-            if (it == named->end()) {
+            if (it == named->end() || (own && i == m.known_[*own].base)) {
                 continue;
             }
             LOGOS_TRY(const auto a, rows(it->second));
@@ -772,7 +1217,7 @@ Expected<bool> MachineState::open(Shelf& to, Machine& m)
     }
     c.watch_edges();
     has_ = std::move(has);
-    anew_ = derive;
+    anew_ = derive || !of.stepped;
     stats_.derived = derive;
     stats_.image = has_->bytes;
 
@@ -785,7 +1230,7 @@ Expected<bool> MachineState::open(Shelf& to, Machine& m)
         record.insert(record.end(), v.begin(), v.end());
         return true;
     }));
-    m.touched_since_ = m.given_in_part_ = false;
+    m.touched_since_ = m.given_in_part_ = !of.stepped && m.type_ && m.type_->machine().touched_since_;
     m.log_ = std::make_unique<MachineLog>();
     LOGOS_TRY_VOID(MachineLog::replay(m, record));
     m.set_history(0);
@@ -853,7 +1298,8 @@ Expected<bool> MachineState::image(SealedShelf& shelf, Machine& m, bool must)
         Circuit& c = m.program_.circuit();
         // Rules of the machine's own may have come with something that was refused or taken back, and stay.
         std::vector<uint64_t> came;
-        LOGOS_TRY(const bool waits, c.something_waits(&came));
+        const bool stepped = c.stepped();       // before the first step all waits, and an open leaves it so
+        LOGOS_TRY(const bool waits, stepped ? c.something_waits(&came) : Expected<bool>(false));
         if (waits && !must) {
             return false;
         }
@@ -895,7 +1341,11 @@ Expected<bool> MachineState::image(SealedShelf& shelf, Machine& m, bool must)
         LOGOS_TRY_VOID(whole(PROGRAM, Saving::program(m)));
         LOGOS_TRY_VOID(whole(MEMORY, Saving::memory(m)));
         uint64_t rules = anew ? 0 : has_->rules;
+        const auto of_type = [&](uint64_t id) { return m.type_ && m.type_->machine().kept_.contains(id); };
         const auto rule = [&](uint64_t id) -> Expected<void> {
+            if (of_type(id)) {
+                return {};                      // what is another with it here is in the memory
+            }
             const int64_t at = shelf_at(RULES, id);
             if (!anew) {
                 LOGOS_TRY_VOID(shelf.each(at, at + 1, [&](int64_t, std::span<const uint8_t> v) -> Expected<bool> {
@@ -913,12 +1363,7 @@ Expected<bool> MachineState::image(SealedShelf& shelf, Machine& m, bool must)
             return shelf.put(at, w.out);
         };
         if (anew) {
-            std::vector<uint64_t> ids;
-            for (const auto& [id, k]: m.kept_) {
-                ids.push_back(id);
-            }
-            std::ranges::sort(ids);
-            for (const uint64_t id: ids) {
+            for (const uint64_t id: Saving::keys_of(m.kept_.own())) {
                 LOGOS_TRY_VOID(rule(id));
             }
         }
@@ -959,6 +1404,12 @@ Expected<bool> MachineState::image(SealedShelf& shelf, Machine& m, bool must)
         now.bytes = now.tables.bytes + now.rules + fixed + c.symbols().bytes() + c.records().bytes() + numbers.edges_end * EDGE_BYTES;
         w.out.clear();
         w.number(FORMAT);
+        w.byte(m.type_ != nullptr);
+        if (m.type_) {
+            w.name(m.type_->name());
+            w.name(m.type_->machine().circuit().numbering());
+        }
+        w.byte(stepped);
         w.number(ROWS);
         w.byte(settled);
         w.number(now.bytes);
@@ -976,7 +1427,7 @@ Expected<bool> MachineState::image(SealedShelf& shelf, Machine& m, bool must)
             w.words(x.cells.size(), [&](size_t i) { return x.cells[i]; });
         }
         put_numbers(w, came);
-        w.number(m.kept_.size());
+        w.number(uint64_t(std::ranges::count_if(m.kept_.own(), [&](const auto& k) { return !of_type(k.first); })));
         for (size_t t = 0; t < 2; t++) {
             w.number(texts_of(c, t).size());
         }

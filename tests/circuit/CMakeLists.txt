@@ -52,7 +52,9 @@ foreach(script ${CIRCUIT_SCRIPTS})
   if(CIRCUIT_PYTHON)
     add_test(NAME circuit.reopened.${name}
              COMMAND ${CIRCUIT_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/reopened.py --mdatalog $<TARGET_FILE:mdatalog> ${CMAKE_CURRENT_SOURCE_DIR}/steps/${name})
-    set_tests_properties(circuit.reopened.${name} PROPERTIES LABELS circuit TIMEOUT 120)
+    add_test(NAME circuit.reopened_typed.${name}
+             COMMAND ${CIRCUIT_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/reopened.py --mdatalog $<TARGET_FILE:mdatalog> --typed ${CMAKE_CURRENT_SOURCE_DIR}/steps/${name})
+    set_tests_properties(circuit.reopened.${name} circuit.reopened_typed.${name} PROPERTIES LABELS circuit TIMEOUT 120)
   endif()
 endforeach()
 
