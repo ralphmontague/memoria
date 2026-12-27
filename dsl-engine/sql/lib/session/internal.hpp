@@ -834,6 +834,7 @@ Expected<std::vector<std::vector<Value>>> call_user_function_rows(Engine& e, con
 
 SqlUses uses_in(Engine& e, std::string_view sql, std::span<const SqlType> types, std::string_view unknown);   // uses.cpp
 Expected<std::shared_ptr<NestedStmt>> nested_prepare_in(Engine& e, std::string_view sql);
+Expected<std::shared_ptr<NestedStmt>> nested_prepare_in(Engine& e, const StmtP& s);
 Expected<NestedResult> nested_run_in(Engine& e, NestedStmt& s, const ParamScope* scope, std::span<const SqlType> types,
                                      std::span<const Value> params, Ctx& ctx, size_t max_rows);
 Expected<std::pair<FunctionP, ExprRef>> nested_callee_in(Engine& e, NestedStmt& s, const ParamScope* scope,
@@ -897,6 +898,7 @@ public:
     {
         return nested_prepare_in(e_, sql);
     }
+    Expected<std::shared_ptr<NestedStmt>> nested_prepare(const StmtP& s) override { return nested_prepare_in(e_, s); }
     Expected<NestedResult> nested_run(NestedStmt& s, const ParamScope* scope, std::span<const SqlType> types,
                                       std::span<const Value> params, Ctx& ctx, size_t max_rows) override
     {
@@ -1503,7 +1505,6 @@ struct ViewShape {
 std::optional<ViewShape> reader_shape(Storage& st, const std::string& key);
 Expected<std::vector<std::tuple<std::string, uint64_t, std::string>>>
 readers_depth_first(Storage& st, std::vector<std::tuple<std::string, uint64_t, std::string>> firsts, const std::vector<std::string>& skip);
-void in_reader_order(std::vector<std::pair<uint64_t, std::string>>& lines, const std::map<uint64_t, size_t>& order);
 // ---- sequences.cpp
 
 Expected<std::string> make_serial_sequence(Storage& st, uint64_t schema, const std::string& table, const std::string& column,
@@ -1516,9 +1517,40 @@ Expected<void> link_default(Storage& st, uint64_t toid, int16_t attnum, ExprRef 
 std::shared_ptr<const Sequence> identity_sequence(const Storage& st, uint64_t toid, int16_t attnum);
 Expected<void> drop_owned(Storage& st, uint64_t toid, std::optional<int16_t> attnum);
 Expected<void> alter_by_text(Storage& st, const Table& t, const std::string& text);
-Expected<void> drop_relations(Storage& st, const std::vector<std::string>& keys, bool cascade, const char* kind,
-                              std::vector<std::string>* dropped = nullptr, bool all = false,
-                              const std::map<std::string, std::string>* via = nullptr);
+std::string column_named(const Table& t, int16_t attnum);
+// ---- depends.cpp (S9b of docs/sql-stored-expressions-design.md)
+
+// An object or a part of one: what depends on what.
+struct DepObject {
+    enum class K: uint8_t {
+        schema, relation, sequence, index, function, type,
+        array_type, row_type,             // a type's array type, a relation's row type (made with it)
+        trigger, policy, default_, column, check, fkey,   // a relation's, by `name`
+        domain_check, attribute           // a type's, by `name`
+    };
+    K kind{};
+    uint64_t rid{};      // the object's; a part's: the relation's or the type's
+    std::string name;    // a part's
+    auto operator<=>(const DepObject&) const = default;
+};
+struct Dependent {
+    DepObject it;
+    bool root{};         // named by the DROP
+    bool automatic{};    // a part of another that goes, unnamed
+    std::string shown;   // "view v"
+    std::string on;      // what it was found to depend on
+};
+// The objects and all that depends on them, in the order they go: each after what depends on it.
+Expected<std::vector<Dependent>> dependents_of(Storage& st, const std::vector<DepObject>& roots);
+std::optional<DepObject> relation_object(const Storage& st, const std::string& key);
+// DROP of the objects: RESTRICT refused (2BP01) while others depend on them, CASCADE takes
+// those too; what goes beyond the objects (`all`: with them) into `dropped`, as the NOTICE
+// names it. No statement (p, ctx: null): the session's own, of temporary relations.
+Expected<void> drop_objects(Storage& st, Prepared* p, Ctx* ctx, const std::vector<DepObject>& roots, bool cascade,
+                            std::vector<std::string>* dropped = nullptr, bool all = false);
+Expected<void> drop_trigger_clones(Storage& st, const Table& t, const std::string& name);
+// ---- sequences.cpp
+
 std::string command_tag(const Stmt& s, int64_t changes, int64_t rows, bool was_aborted);
 void notice(Prepared& p, std::string_view state, std::string message, std::string detail = {}, const char* severity = "NOTICE");
 void cascade_notice(Prepared& p, const std::vector<std::string>& dropped);
@@ -1547,13 +1579,14 @@ struct TypeDependent {
     std::shared_ptr<const Table> table;
     size_t col{};
     std::string line;   // DETAIL's line
-    bool array{};       // H-R3: a column of its array type
+    bool array{};       // H-R3: a column (S9b: a function) of its array type
     // H-R3 (DROP ... CASCADE): 't' a table's column, 'd' a type over it (a
     // domain's, a range's), 'c' a composite's attribute, 'f' a function; its RID.
     char kind{};
     uint64_t rid{};
 };
-void type_dependents(Storage& st, const UserType& u, std::vector<TypeDependent>& out);
+// `deep`: with what depends on the types over it.
+void type_dependents(Storage& st, const UserType& u, std::vector<TypeDependent>& out, bool deep = true);
 Expected<void> create_type(Prepared& p);
 
 Expected<void> alter_composite(Prepared& p, const std::shared_ptr<const UserType>& old, const Stmt& s);
@@ -1592,6 +1625,7 @@ Expected<std::vector<StmtP>> fn_statements(const Function& f, int& shift);
 std::string statement_word(const Stmt& s);
 Expected<std::shared_ptr<FnBody>> make_fn_body(Engine& e, const Function& f, bool at_call = true);
 Expected<std::shared_ptr<NestedStmt>> nested_prepare_in(Engine& e, std::string_view sql);
+Expected<std::shared_ptr<NestedStmt>> nested_prepare_in(Engine& e, const StmtP& s);
 Expected<NestedResult> nested_run_in(Engine& e, NestedStmt& ns, const ParamScope* scope, std::span<const SqlType> types,
                                      std::span<const Value> params, Ctx& ctx, size_t max_rows);
 Expected<std::pair<FunctionP, ExprRef>> nested_callee_in(Engine& e, NestedStmt& ns, const ParamScope* scope,
@@ -1714,13 +1748,6 @@ Expected<void> sql_result_check(const Function& f, bool rows, std::vector<SqlTyp
 Expected<FunctionP> find_function(Storage& st, const FnRef& r, std::string_view kind, std::string& missing);
 std::string fn_object(const Function& f);
 std::string fn_object_shown(Storage& st, const Function& f);
-Expected<std::vector<std::pair<std::string, std::string>>> schema_dependents(Storage& st, const std::string& schema,
-                                                                            const std::vector<std::string>& rels,
-                                                                            const std::vector<std::shared_ptr<const Function>>& fns,
-                                                                            const std::vector<std::shared_ptr<const UserType>>& types);
-Expected<void> drop_orphan_functions(Prepared& p, std::vector<std::string>& dropped);
-Expected<void> drop_dependent_functions(Prepared& p, const std::vector<uint64_t>& rids, bool cascade, const std::string& what,
-                                        std::vector<std::string>& dropped, std::string_view on = {});
 Expected<void> compile_pl(Engine& e, const Stmt& create, Function& f, std::vector<Notice>* notices);
 Expected<void> engine_savepoint(Engine& e, std::string_view name, bool internal);
 Expected<void> engine_rollback_to(Engine& e, std::string_view name, bool internal);

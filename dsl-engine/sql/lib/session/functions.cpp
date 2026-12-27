@@ -267,7 +267,12 @@ Expected<std::shared_ptr<NestedStmt>> nested_prepare_in(Engine& e, std::string_v
     if (stmts.size() != 1) {
         return sql_error("42601", stmts.empty() ? std::string("empty query") : std::string("cannot insert multiple commands into a prepared statement"));
     }
-    auto& s = stmts[0];
+    stmts[0]->text = std::string(sql);
+    return nested_prepare_in(e, stmts[0]);
+}
+
+Expected<std::shared_ptr<NestedStmt>> nested_prepare_in(Engine& e, const StmtP& s)
+{
     switch (s->kind) {
         case SK::begin: case SK::commit: case SK::rollback: case SK::savepoint: case SK::rollback_to: case SK::release:
             return sql_error("0A000", "transaction control in PL/pgSQL is not supported yet (docs/sql-functions-design.md, F6)");
@@ -284,7 +289,7 @@ Expected<std::shared_ptr<NestedStmt>> nested_prepare_in(Engine& e, std::string_v
     n->p = std::make_shared<Prepared>();
     n->p->engine = &e;
     n->p->stmt = s;
-    n->p->text = std::string(sql);
+    n->p->text = s->text;
     n->p->described = false;
     if (writes(s->kind) || s->kind == SK::call || s->kind == SK::do_block) {
         static constexpr std::string_view words[] = {"INSERT", "UPDATE", "DELETE", "TRUNCATE TABLE", "a statement that writes", "MERGE"};

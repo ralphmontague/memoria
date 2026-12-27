@@ -306,6 +306,11 @@ public:
     {
         return code() == l2::code::FuncRange ? l2::num<int32_t>(l2::child(m_, 1), 6, -1) : -1;
     }
+    // S9: a stored call's function by its RID (0: by its name).
+    uint64_t fn_rid() const noexcept
+    {
+        return code() == l2::code::FuncRange ? l2::num<uint64_t>(l2::child(m_, 1), 7, 0) : 0;
+    }
     bool ordinality() const noexcept { return code() == l2::code::FuncRange && l2::has(m_, 6); }
     bool only() const noexcept { return code() == l2::code::RelName && l2::has(m_, 5); }
     // JSON_TABLE's (J4.3): an AST range's, or one made of an L2 JsonTableRange (B3d4; its

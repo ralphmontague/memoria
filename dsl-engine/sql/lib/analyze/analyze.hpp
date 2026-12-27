@@ -573,6 +573,7 @@ private:
     // H-R1: a multiple-column SET's sub-SELECT, bound once for its columns.
     std::map<const void*, SExpr> multi_subs_;
     ExprBuilder made_;   // B2b: the expressions the binder makes
+    std::vector<ExprH> stored_;   // S9: the functions' DEFAULTs bound, their documents kept
     int depth_ = 0;
     std::vector<int> from_sub_;   // levels binding a FROM subquery that is not LATERAL
     int lateral_ = 0;             // binding a LATERAL item's body
@@ -961,7 +962,7 @@ const std::vector<SqlKeyword>& sql_keywords();
 
 // pg_get_indexdef(oid[, column]): CREATE INDEX's text, or a column's name (1-based);
 // nothing for an OID of no index.
-std::optional<std::string> index_definition(StoreAccess& st, uint64_t oid, int column);
+std::optional<std::string> index_definition(StoreAccess& st, uint64_t oid, int column, bool pretty = false);
 
 // G10: a comment (COMMENT ON) by PostgreSQL's OIDs (classoid 0: any catalog); a view's columns.
 std::optional<std::string> description_of(StoreAccess& st, int64_t objoid, int64_t classoid, int64_t subid, bool shared);

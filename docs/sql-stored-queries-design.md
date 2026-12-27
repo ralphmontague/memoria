@@ -1,6 +1,6 @@
 # Stored queries as resolved trees (M3)
 
-Status: built 2026-12-25 (approved 2026-12-22, the user: Q10, Q11 and Q12 as recommended): Q1 to Q8; Q8b dropped with the support of older stores. M3 of
+Status: built 2026-12-25 (approved 2026-12-22, the user: Q10, Q11 and Q12 as recommended): Q1 to Q8; Q8b dropped with the support of older stores; Q13 decided 2026-12-27, being built. M3 of
 [sql-architecture-design.md](sql-architecture-design.md). It follows M2
 ([sql-stored-expressions-design.md](sql-stored-expressions-design.md)), whose L3 trees,
 laws and steps it extends from expressions to queries.
@@ -717,6 +717,43 @@ law reads.
 - **Q12. Quoted function bodies.** PostgreSQL keeps them as text with no dependencies.
   Following them (parse at CREATE, a tree when every statement binds) would go beyond
   PostgreSQL. **Recommended:** not; a quoted body stays text.
+
+- **Q13. Bodies that write** (S9c of
+  [sql-stored-expressions-design.md](sql-stored-expressions-design.md); decided 2026-12-27).
+  An INSERT, UPDATE, DELETE or MERGE of a `BEGIN ATOMIC` body, and a data-modifying `WITH`
+  query, had no tree: the body stayed the text the user wrote, read under the caller's
+  `search_path`, following no rename and with no dependencies.
+
+  **Decided: a statement that writes is a query with a command**, as PostgreSQL's `Query` has
+  its `commandType`, `resultRelation`, `onConflict` and `mergeActionList`. L3's `Query` gets
+  one key, `modify`, a `Modify`:
+
+  | | its level's ranges | `cond` | `targets` | `Modify` |
+  |---|---|---|---|---|
+  | INSERT | the target; `excluded` with ON CONFLICT DO UPDATE | | RETURNING | the columns (attnums), the source (a query of its own), OVERRIDING, the conflict's arbiter, SET, WHERE |
+  | UPDATE | the target, FROM's items | WHERE | RETURNING | SET (attnum, value) |
+  | DELETE | the target, USING's items | WHERE | RETURNING | |
+  | MERGE | the target, the source | ON | RETURNING | the WHEN clauses: condition, SET or the columns and values |
+
+  A data-modifying `WITH` query is a `Cte` whose query has a `modify`; its columns are its
+  targets. So what is there works on them as it is: the levels and `Var`s, the record, the
+  references, the Depends keys, the renumbering after a rename.
+
+  - **Why not trees of L2's four schemas** (`Insert`, `Update`, `Delete`, `Merge`, with RIDs in
+    place of names): each of the writer, the reader, the record, the printers and the
+    references would have a second form of a level, its ranges and its targets.
+  - **The making.** `modify_query` makes that query from a DML statement, its target and its
+    columns resolved (an INSERT without a column list gets the columns its source gives, as
+    PostgreSQL's does: a column added later is not one of them). The binder binds it for the
+    record alone, each expression seeing the ranges it sees in the statement (a MERGE's NOT
+    MATCHED the source only, an arbiter and an INSERT's RETURNING the target only). The
+    statement itself is bound first as it always is, so an error is the statement's.
+  - **What runs is still the text**, printed from the tree with whole names, as for bodies
+    that only read. The path of a statement does not change.
+  - **Dependencies**: the target, its columns an INSERT's or UPDATE's lists name (as
+    PostgreSQL's), and all that its expressions name.
+  - **`pg_get_function_sqlbody`** prints them in ruleutils' layout.
+  - **Law.** Q-L3 for these too: the printed body, made a tree again, is the same tree.
 
 ## 7. Seen while surveying (2026-12-22)
 

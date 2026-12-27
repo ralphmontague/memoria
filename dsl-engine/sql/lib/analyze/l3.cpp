@@ -60,6 +60,12 @@ Unexpected not_held(std::string_view what)
 std::vector<uint64_t> lookup_schemas(const Catalog& c, const std::vector<uint64_t>* path, std::string_view schema)
 {
     if (schema.empty()) return path ? *path : std::vector<uint64_t>{};
+    if (schema == "pg_temp") {   // the session's
+        for (const auto& [n, o]: c.schemas) {
+            if (temp_id(o)) return {o};
+        }
+        return {};
+    }
     auto it = c.schemas.find(schema);
     return it == c.schemas.end() ? std::vector<uint64_t>{} : std::vector<uint64_t>{it->second};
 }
@@ -83,7 +89,7 @@ std::optional<uint64_t> relation_rid(const Catalog& c, std::string_view text, co
         else if (auto v = c.views.find(key); v != c.views.end()) rid = v->second.oid;
         else if (auto q = c.sequences.find(key); q != c.sequences.end()) rid = q->second->oid;
         else if (auto i = c.indexes.find(key); i != c.indexes.end()) rid = i->second.oid;
-        if (rid) return temp_id(rid) || temp_id(sc) ? std::nullopt : std::optional(rid);
+        if (rid) return rid;
     }
     return std::nullopt;
 }
@@ -92,7 +98,7 @@ std::optional<uint64_t> relation_rid(const Catalog& c, std::string_view text, co
 std::optional<std::string> relation_text(const Catalog& c, uint64_t rid)
 {
     auto named = [&](uint64_t schema, const std::string& name) {
-        const auto sn = schema_name_of(c, schema);
+        const auto sn = temp_id(rid) || temp_id(schema) ? std::string("pg_temp") : schema_name_of(c, schema);
         return sn.empty() ? sql_ident(name) : sql_ident(sn) + "." + sql_ident(name);
     };
     for (const auto& [k, x]: c.tables) if (x->oid == rid) return named(x->schema, x->name);
@@ -140,33 +146,12 @@ std::optional<std::string> user_type_text(const Catalog& c, uint64_t rid, uint8_
     return std::nullopt;
 }
 
-// The user function a call names with its schema: one of its name and number of arguments,
-// with no DEFAULTs and no VARIADIC.
-std::optional<uint64_t> user_function_rid(const Catalog& c, ExprRef e)
-{
-    if (!e.arg_names().empty() || e.variadic() >= 0 || e.star() || e.distinct()) return std::nullopt;
-    const std::string_view op = e.op();
-    const auto dot = op.rfind('.');
-    if (dot == std::string_view::npos || op.substr(0, dot) == "pg_catalog") return std::nullopt;
-    const std::string_view name = op.substr(dot + 1);
-    const auto schemas = lookup_schemas(c, nullptr, op.substr(0, dot));
-    std::optional<uint64_t> r;
-    for (const auto& [rid, f]: c.functions) {
-        if (f->kind != 'f' || f->name != name || std::ranges::find(schemas, f->schema) == schemas.end()) continue;
-        const auto args = f->call_args();
-        if (args.size() != e.args().size()) continue;
-        if (std::ranges::any_of(args, [](const Function::Arg* a) { return !a->def_sql.empty() || a->mode == 'v' || a->poly; })) return std::nullopt;
-        if (r || temp_id(rid)) return std::nullopt;
-        r = rid;
-    }
-    return r;
-}
-
+// A user function's name with its schema.
 std::optional<std::string> function_text(const Catalog& c, uint64_t rid)
 {
     auto it = c.functions.find(rid);
     if (it == c.functions.end()) return std::nullopt;
-    const auto sn = schema_name_of(c, it->second->schema);
+    const auto sn = temp_id(rid) || temp_id(it->second->schema) ? std::string("pg_temp") : schema_name_of(c, it->second->schema);
     return sn.empty() ? it->second->name : sn + "." + it->second->name;
 }
 
@@ -244,8 +229,9 @@ public:
                     if (e.within_group()) { LOGOS_TRY_VOID(n.set_within_group(flag(true))); }
                 }
                 else if (s_.cat) {
-                    // (A policy's outside its subqueries: the binder's choice too.)
-                    if (auto rid = s_.rec ? recorded_function(e) : user_function_rid(*s_.cat, e)) {
+                    // (A policy's outside its subqueries: the binder's choice too.) S9: the one
+                    // the expression has.
+                    if (auto rid = s_.rec ? recorded_function(e) : fn_rid_of(e.fn_rid())) {
                         LOGOS_TRY_VOID(n.set_fn_rid(*rid));
                         // Its whole name: a load reads tables before functions.
                         if (auto x = function_text(*s_.cat, *rid)) { LOGOS_TRY_VOID(n.set_name(*x)); }
@@ -1020,9 +1006,10 @@ private:
     std::optional<uint64_t> recorded_function(ExprRef e) const
     {
         auto it = s_.rec->nodes.find(e.id());
-        if (it == s_.rec->nodes.end() || it->second.kind != Resolution::K::function || !it->second.rid) return std::nullopt;
+        if (it == s_.rec->nodes.end() || it->second.kind != Resolution::K::function || !it->second.rid) return fn_rid_of(e.fn_rid());
         return it->second.rid;
     }
+    static std::optional<uint64_t> fn_rid_of(uint64_t rid) { return rid ? std::optional(rid) : std::nullopt; }
 
     // 'name' where it is a relation's (regclass): the relation by its RID, the text its name
     // with its schema (as the reader gives it), however it is written.
@@ -1348,7 +1335,10 @@ public:
             [&](const ir::Func& n) -> Expected<void> {
                 e->kind = EK::func;
                 e->op = std::string(n.name());
-                if (auto rid = n.fn_rid()) note(*rid);
+                if (auto rid = n.fn_rid()) {
+                    note(*rid);
+                    e->fn_rid = *rid;   // S9: what is bound again calls this one
+                }
                 if (auto rid = n.fn_rid(); rid && s_.cat) {
                     // S4b, S8: its name now, with its schema (a built-in of its name or another
                     // schema's function does not take it).
@@ -1893,6 +1883,7 @@ private:
                 std::string name(f.name());
                 if (auto rid = f.fn_rid()) {
                     note(*rid);
+                    t->fn_rid = *rid;   // S9
                     if (auto x = qualified_function(*rid)) name = std::move(*x);   // its name now
                 }
                 if (const auto dot = name.rfind('.'); dot != std::string::npos) {
@@ -2472,6 +2463,53 @@ Expected<std::vector<Ref>> refs_of(const lw::WritCtr& doc, DefKind kind, const C
     std::ranges::sort(r);
     r.erase(std::unique(r.begin(), r.end()), r.end());
     return r;
+}
+
+namespace {
+
+struct Named {
+    std::vector<uint64_t> rids;
+
+    void rid(l2::Map m, uint8_t key)
+    {
+        if (const uint64_t r = l2::num<uint64_t>(m, key, 0)) rids.push_back(r);
+    }
+    void map(l2::Map m)
+    {
+        switch (m.schema_type_code()) {
+            case ir::Func::idl_code: rid(m, 7); break;       // fn_rid
+            case ir::Lit::idl_code: rid(m, 3); break;        // rel: a regclass constant's
+            case ir::RelRange::idl_code: rid(m, 1); break;
+            case ir::TypeRef::idl_code: rid(m, 5); break;    // user
+            default: break;
+        }
+        for (uint8_t k = 0; k < 52; k++) value(m.get(k), m.holder());
+    }
+    void value(const lw::AnyVal& v, lw::MemHolder* h)
+    {
+        if (lw::is_ref_of(v, lw::tc::TINYMAP)) map(l2::Map(v, h));
+        else if (lw::is_ref_of(v, lw::tc::ARRAY)) {
+            const lw::ArrayRef a(v, h);
+            for (uint64_t i = 0; i < a.size(); i++) value(a.get(i), h);
+        }
+    }
+};
+
+}   // namespace
+
+std::vector<uint64_t> named_objects(const lw::WritCtr& doc)
+{
+    Named n;
+    if (doc) n.value(doc.root(), doc.holder());
+    std::ranges::sort(n.rids);
+    n.rids.erase(std::unique(n.rids.begin(), n.rids.end()), n.rids.end());
+    return std::move(n.rids);
+}
+
+Expected<std::vector<uint64_t>> named_objects(ExprRef e, const Scope& s)
+{
+    LOGOS_TRY(auto t, of(e, s));
+    return named_objects(t.doc());
 }
 
 Expected<bool> renumber(lw::WritCtr& doc, DefKind kind, const Catalog& cat, Renumbering& r, const Table* table)
@@ -3336,19 +3374,64 @@ std::string domain_def_diff(const lw::Object& a, const lw::Object& b)
     return same_view(*x, *y) ? std::string() : std::string("(another field)");
 }
 
-Expected<Tree> when_tree(std::string_view when, const Table& t, const Catalog* c)
+Expected<Tree> when_tree(ExprRef when, const Table& t, const Catalog* c)
 {
-    LOGOS_TRY(auto stmts, parse_sql("SELECT " + std::string(when)));
-    if (stmts.size() != 1 || !statement_query(*stmts[0]) || statement_query(*stmts[0])->items().size() != 1 || !statement_query(*stmts[0])->items()[0].expr()) {
-        return sql_error("XX000", std::format("a trigger's WHEN is not one expression: {}", when));
-    }
-    return of(statement_query(*stmts[0])->items()[0].expr(), Scope{&t, false, true, c});
+    return of(when, Scope{&t, false, true, c});
 }
 
-Expected<std::string> when_text(const ir::Expr& e, const Table& t, const Catalog* c)
+Expected<ExprH> when_ast(const ir::Expr& e, const Table& t, const Catalog* c)
 {
-    LOGOS_TRY(auto a, to_ast(e, Scope{&t, false, true, c}));
-    return expr_text(*a);
+    return to_ast(e, Scope{&t, false, true, c});
+}
+
+Expected<std::string> stored_text(ExprRef e)
+{
+    // pg_get_expr's form; what it does not print ("(...)"), as a query's is.
+    if (auto r = expr_text(e); r.find("(...)") == std::string::npos) return r;
+    return query_expr_sql(e);
+}
+
+Expected<lw::WritCtr> arg_defaults_of(const Function& f, const Catalog& c)
+{
+    if (std::ranges::none_of(f.args, [](const auto& a) { return bool(a.def_expr); })) return lw::WritCtr{};
+    if (std::ranges::any_of(f.args, [](const auto& a) { return !a.def_sql.empty() && !a.def_expr; })) return lw::WritCtr{};
+    Scope s;
+    s.cat = &c;
+    LOGOS_TRY(auto doc, lw::WritCtr::make(256));
+    Writer w(doc, s);
+    LOGOS_TRY(auto root, ir::ArgDefaults::make(doc));
+    LOGOS_TRY(auto xs, Seq<ir::Expr>::make(doc, f.args.size()));
+    for (const auto& a: f.args) {
+        if (!a.def_expr) continue;
+        auto x = w.expr(a.def_expr);
+        if (!x && sqlstate(x.error()) == "0A000") return lw::WritCtr{};   // its text alone
+        if (!x) return Unexpected(std::move(x.error()));
+        LOGOS_TRY_VOID(xs.push_back(*x));
+    }
+    LOGOS_TRY_VOID(root.set_exprs(xs));
+    doc.set_root(root.idl_map_.to_anyval());
+    return doc;
+}
+
+Expected<bool> read_arg_defaults(const lw::WritCtr& doc, const Catalog& c, Function& f)
+{
+    auto d = ir::ArgDefaults::view(doc.root_object());
+    if (!d) return sql_error("XX000", std::format("function {}: its defaults' document holds none", f.name));
+    Scope s;
+    s.cat = &c;
+    const auto xs = d->exprs();
+    uint64_t i = 0;
+    bool changed = false;
+    for (auto& a: f.args) {
+        if (a.def_sql.empty()) continue;
+        if (i >= xs.size()) return sql_error("XX000", std::format("function {}: fewer defaults in its tree", f.name));
+        LOGOS_TRY(a.def_expr, to_ast(xs[i++], s));
+        LOGOS_TRY(auto text, stored_text(*a.def_expr));
+        if (text == a.def_sql) continue;
+        a.def_sql = std::move(text);
+        changed = true;
+    }
+    return changed;
 }
 
 bool same(ExprRef a, ExprRef b, const Scope& s)

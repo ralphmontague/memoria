@@ -573,7 +573,7 @@ Expected<void> run_extension(Prepared& p)
         std::vector<std::string> named;
         for (const auto& [k, d]: views) {
             if (!st.catalog().view(k)) continue;   // an earlier one's CASCADE took it
-            LOGOS_TRY_VOID(drop_relations(st, {k}, true, "view", &named, true));
+            LOGOS_TRY_VOID(drop_objects(st, &p, nullptr, {*relation_object(st, k)}, true, &named, true));
         }
         for (const auto& [k, d]: deps) {
             if (!st.catalog().index(k)) continue;

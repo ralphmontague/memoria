@@ -44,6 +44,7 @@ namespace memoria::sql {
 
 struct Table;
 struct Index;
+struct Function;
 struct UserType;
 struct Catalog;
 struct Resolutions;
@@ -185,6 +186,12 @@ Expected<std::vector<QueryH>> func_body_l2(const logos::writ::WritCtr& doc, cons
 enum class DefKind { query, policy, body };
 Expected<std::vector<Ref>> refs_of(const logos::writ::WritCtr& doc, DefKind kind, const Catalog& cat, const Table* table = nullptr);
 
+// S9: the objects any definition's tree names by RID (user functions, relations, a cast's
+// user types), sorted, each once: found by its nodes' keys, nothing read back.
+std::vector<uint64_t> named_objects(const logos::writ::WritCtr& doc);
+// Those one expression names, over s (its columns are not among them).
+Expected<std::vector<uint64_t>> named_objects(ExprRef e, const Scope& s);
+
 // The numbers of columns in the tree made those there are now, in `cat` (`doc` is written to); whether any was another.
 Expected<bool> renumber(logos::writ::WritCtr& doc, DefKind kind, const Catalog& cat, Renumbering& r, const Table* table = nullptr);
 
@@ -198,10 +205,19 @@ uint64_t hash(const Tree& t) noexcept;
 Expected<logos::writ::WritCtr> index_def(const Index& ix, const Table& t, const Catalog* c = nullptr);
 Expected<void> index_from_def(const logos::writ::Object& def, const Table& t, Index& ix, const Catalog* c = nullptr);
 
-// A trigger's WHEN, its text as the trigger keeps it, as a tree over t's columns (S5);
-// and the text of a tree over t's names now (the deparse).
-Expected<Tree> when_tree(std::string_view when, const Table& t, const Catalog* c = nullptr);
-Expected<std::string> when_text(const ir::Expr& e, const Table& t, const Catalog* c = nullptr);
+// A trigger's WHEN as a tree over t's columns (S5); and the expression of a tree, by t's
+// names now.
+Expected<Tree> when_tree(ExprRef when, const Table& t, const Catalog* c = nullptr);
+Expected<ExprH> when_ast(const ir::Expr& e, const Table& t, const Catalog* c = nullptr);
+
+// S9: a function's arguments' DEFAULTs as trees (a document whose root is an ArgDefaults;
+// none: it has none, or one that a tree does not hold), and those read back into f by the
+// names now: whether any reads otherwise.
+Expected<logos::writ::WritCtr> arg_defaults_of(const Function& f, const Catalog& c);
+Expected<bool> read_arg_defaults(const logos::writ::WritCtr& doc, const Catalog& c, Function& f);
+
+// The text of a stored expression that is kept as text beside its tree.
+Expected<std::string> stored_text(ExprRef e);
 
 // Whether a and b over s are one expression: their trees are equal (D5). False when
 // either is no tree over s (a column not in it, a part L3 does not hold).
@@ -222,7 +238,7 @@ Expected<void> check_round_trip(ExprRef e, const Scope& s, std::string_view what
 // read for meaning).
 Expected<logos::writ::WritCtr> table_def(const Table& t, const Catalog& c, bool sources = true);
 // S8: the relation 'text'::regclass names (a bare name along `path`), by its name with its
-// schema, as a tree keeps it; `text` itself for a temporary one's and for no relation.
+// schema, as a tree keeps it; `pg_temp.name` a temporary one's; `text` itself for no relation.
 std::string relation_whole_name(const Catalog& c, std::string_view text, const std::vector<uint64_t>* path);
 // The table a definition makes: what table_def keeps, set in t (its name, schema, OID,
 // SQL, containers, a partition's parent and bound the caller's). A column of a domain

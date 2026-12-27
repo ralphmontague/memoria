@@ -2195,20 +2195,6 @@ readers_depth_first(Storage& st, std::vector<std::tuple<std::string, uint64_t, s
     }
     return out;
 }
-
-// `lines` (an object's OID, its line) sorted by OID, those of `order`'s OIDs
-// then put in its order in their places.
-void in_reader_order(std::vector<std::pair<uint64_t, std::string>>& lines, const std::map<uint64_t, size_t>& order)
-{
-    std::ranges::sort(lines);
-    std::vector<size_t> at;
-    std::vector<std::pair<uint64_t, std::string>> rs;
-    for (size_t i = 0; i < lines.size(); i++) {
-        if (order.contains(lines[i].first)) at.push_back(i), rs.push_back(std::move(lines[i]));
-    }
-    std::ranges::stable_sort(rs, {}, [&](const auto& l) { return order.at(l.first); });
-    for (size_t i = 0; i < at.size(); i++) lines[at[i]] = std::move(rs[i]);
-}
 }   // namespace session_impl
 
 }   // namespace memoria::sql

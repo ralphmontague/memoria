@@ -75,6 +75,7 @@ namespace memoria::sql::ir::l3 {
     struct PartDatum;
     struct DomainDef;
     struct PolicyDef;
+    struct ArgDefaults;
     struct FuncBody;
     struct Copy;
     struct CopyOption;
@@ -2715,6 +2716,25 @@ struct PolicyDef {
     /// `check: logos.lang.option.Option<logos.mem.writ.el_ir.WRef<memoria.sql.ir.l3.Expr>>` (key 2).
     std::optional<::memoria::sql::ir::l3::Expr> check() const noexcept;
     ::logos::expected<void> set_check(const std::optional<::memoria::sql::ir::l3::Expr>& v) noexcept;
+};
+}  // namespace memoria::sql::ir::l3
+
+namespace memoria::sql::ir::l3 {
+/// The schema `memoria.sql.ir.l3.ArgDefaults`.
+struct ArgDefaults {
+    static constexpr uint64_t idl_code = 0x300000000007full;
+    static constexpr uint64_t idl_required = 0x2ull;
+    ::logos::writ::TinyMapView idl_map_;
+    /// A fresh document of this schema in `doc`, every field absent.
+    static ::logos::expected<::memoria::sql::ir::l3::ArgDefaults> make(::logos::writ::WritCtr& doc) noexcept;
+    /// `o` read as this schema: none unless a tiny map of its code holding every required field.
+    static std::optional<::memoria::sql::ir::l3::ArgDefaults> view(const ::logos::writ::Object& o) noexcept;
+    /// This view borrowed: no ref on the document, which must outlive it.
+    struct Ref;
+    Ref idl_borrow() const noexcept;
+    /// `exprs: logos.lang.writ.wmap.WSeq<logos.mem.writ.el_ir.WRef<memoria.sql.ir.l3.Expr>>` (key 1, required).
+    ::logos::idl::Seq<::memoria::sql::ir::l3::Expr> exprs() const noexcept;
+    ::logos::expected<void> set_exprs(const ::logos::idl::Seq<::memoria::sql::ir::l3::Expr>& v) noexcept;
 };
 }  // namespace memoria::sql::ir::l3
 
@@ -7293,6 +7313,28 @@ struct PolicyDef::Ref {
     ::logos::idl::WireRef<std::optional<::memoria::sql::ir::l3::Expr>>::type qual() const noexcept;
     /// `check: logos.lang.option.Option<logos.mem.writ.el_ir.WRef<memoria.sql.ir.l3.Expr>>` (key 2), borrowed.
     ::logos::idl::WireRef<std::optional<::memoria::sql::ir::l3::Expr>>::type check() const noexcept;
+};
+}  // namespace memoria::sql::ir::l3
+
+namespace memoria::sql::ir::l3 {
+/// The schema `memoria.sql.ir.l3.ArgDefaults` borrowed (LOGOS_IDL_BORROWED_VIEWS): its getters, no ref on the
+/// document (which must outlive the view); a child it reads is borrowed too.
+struct ArgDefaults::Ref {
+    static constexpr uint64_t idl_code = 0x300000000007full;
+    static constexpr uint64_t idl_required = 0x2ull;
+    ::logos::writ::TinyMapRef idl_map_;
+    /// `o` read as this schema: none unless a tiny map of its code holding every required field.
+    static std::optional<Ref> view(const ::logos::writ::Object& o) noexcept;
+    /// Whether a document is viewed (a default-constructed one is the null ref).
+    explicit operator bool() const noexcept { return !idl_map_.is_null(); }
+    /// The viewed node's identity: its address in the document (null for the null ref).
+    const void* id() const noexcept { return idl_map_.ptr(); }
+    /// The same node.
+    friend bool operator==(const Ref& a, const Ref& b) noexcept { return a.id() == b.id(); }
+    /// The owning view (a ref on the document).
+    ::memoria::sql::ir::l3::ArgDefaults idl_own() const noexcept;
+    /// `exprs: logos.lang.writ.wmap.WSeq<logos.mem.writ.el_ir.WRef<memoria.sql.ir.l3.Expr>>` (key 1), borrowed.
+    ::logos::idl::WireRef<::logos::idl::Seq<::memoria::sql::ir::l3::Expr>>::type exprs() const noexcept;
 };
 }  // namespace memoria::sql::ir::l3
 
@@ -14792,6 +14834,33 @@ inline auto ::memoria::sql::ir::l3::PolicyDef::Ref::check() const noexcept -> ::
 }
 inline auto ::memoria::sql::ir::l3::PolicyDef::set_check(const std::optional<::memoria::sql::ir::l3::Expr>& v) noexcept -> ::logos::expected<void> {
     return ::logos::idl::set_field<std::optional<::memoria::sql::ir::l3::Expr>>(idl_map_, 2, v);
+}
+inline auto ::memoria::sql::ir::l3::ArgDefaults::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::l3::ArgDefaults> {
+    LOGOS_TRY(auto m, doc.make_tiny_map_view(1));
+    m.set_schema_type_code(idl_code);
+    return ::memoria::sql::ir::l3::ArgDefaults{std::move(m)};
+}
+inline auto ::memoria::sql::ir::l3::ArgDefaults::view(const ::logos::writ::Object& o) noexcept -> std::optional<::memoria::sql::ir::l3::ArgDefaults> {
+    auto m = o.try_tiny_map();
+    if (!m || m->schema_type_code() != idl_code || (m->bitmap() & idl_required) != idl_required) return std::nullopt;
+    return ::memoria::sql::ir::l3::ArgDefaults{*m};
+}
+inline auto ::memoria::sql::ir::l3::ArgDefaults::idl_borrow() const noexcept -> ::memoria::sql::ir::l3::ArgDefaults::Ref { return ::memoria::sql::ir::l3::ArgDefaults::Ref{idl_map_.borrow()}; }
+inline auto ::memoria::sql::ir::l3::ArgDefaults::Ref::idl_own() const noexcept -> ::memoria::sql::ir::l3::ArgDefaults { return ::memoria::sql::ir::l3::ArgDefaults{idl_map_.own()}; }
+inline auto ::memoria::sql::ir::l3::ArgDefaults::Ref::view(const ::logos::writ::Object& o) noexcept -> std::optional<::memoria::sql::ir::l3::ArgDefaults::Ref> {
+    if (!o.is_tiny_map()) return std::nullopt;
+    auto m = o.as_tiny_map_ref();
+    if (m.schema_type_code() != idl_code || (m.bitmap() & idl_required) != idl_required) return std::nullopt;
+    return ::memoria::sql::ir::l3::ArgDefaults::Ref{m};
+}
+inline auto ::memoria::sql::ir::l3::ArgDefaults::exprs() const noexcept -> ::logos::idl::Seq<::memoria::sql::ir::l3::Expr> {
+    return ::logos::idl::Wire<::logos::idl::Seq<::memoria::sql::ir::l3::Expr>>::read(idl_map_.at(1), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l3::ArgDefaults::Ref::exprs() const noexcept -> ::logos::idl::WireRef<::logos::idl::Seq<::memoria::sql::ir::l3::Expr>>::type {
+    return ::logos::idl::WireRef<::logos::idl::Seq<::memoria::sql::ir::l3::Expr>>::read(idl_map_.at(1), idl_map_.holder());
+}
+inline auto ::memoria::sql::ir::l3::ArgDefaults::set_exprs(const ::logos::idl::Seq<::memoria::sql::ir::l3::Expr>& v) noexcept -> ::logos::expected<void> {
+    return ::logos::idl::set_field<::logos::idl::Seq<::memoria::sql::ir::l3::Expr>>(idl_map_, 1, v);
 }
 inline auto ::memoria::sql::ir::l3::FuncBody::make(::logos::writ::WritCtr& doc) noexcept -> ::logos::expected<::memoria::sql::ir::l3::FuncBody> {
     LOGOS_TRY(auto m, doc.make_tiny_map_view(1));

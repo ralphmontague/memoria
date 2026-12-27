@@ -3529,7 +3529,7 @@ Expected<Value> eval(const BExpr& e, RowRef row, Ctx& ctx)
         }
         case Fn::pg_get_indexdef: {
             if (!ctx.st) return sql_error("0A000", "no catalog here");
-            auto d = index_definition(*ctx.st, uint64_t(a.i), n > 1 ? int(b.i) : 0);
+            auto d = index_definition(*ctx.st, uint64_t(a.i), n > 1 ? int(b.i) : 0, n > 2 && !av[2].null && av[2].b);
             if (!d) return Value::null_of(TypeId::text);
             return Value::of_text(TypeId::text, ctx.pool.keep(std::move(*d)));
         }

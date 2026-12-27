@@ -1,0 +1,8 @@
+# stored_deps_temp.sql: the units known to differ from PostgreSQL 19 (docs/sql-stored-expressions-design.md, S9).
+6     # a function's dependents: the permanent ones before the temporary (no creation order across the two) - D
+12    # the same order - D
+13    # the same order - D
+22    # a cast of a cast printed with parentheses, its type as written - D
+24    # a sequence's dependents: the permanent ones before the temporary - D
+26    # a cast of a cast printed with parentheses - D
+33    # a sequence's dependents: the permanent ones before the temporary - D

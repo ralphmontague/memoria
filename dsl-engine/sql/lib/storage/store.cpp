@@ -1229,6 +1229,13 @@ Expected<void> Storage::Impl::load()
                 LOGOS_TRY(pol.def_text, storage_impl::printed_policy(*pol.def, *t, wcat()));
             }
         }
+        for (const auto& [oid, o]: function_docs) {   // S9: their arguments' DEFAULTs, from the trees
+            if (!o->argdef) continue;
+            auto& f = wcat().functions[oid];
+            auto nf = std::make_shared<Function>(*f);
+            LOGOS_TRY_VOID(l3::read_arg_defaults(o->argdef, wcat(), *nf));
+            f = std::move(nf);
+        }
         for (auto& [oid, f]: wcat().functions) {
             if (!f->def) continue;
             auto nf = std::make_shared<Function>(*f);

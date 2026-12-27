@@ -257,6 +257,9 @@ pub schema PolicyDef : code(0x000300000000004C) { qual: Option<WRef<Expr>> = 1, 
 // M3 Q5: an SQL-standard function body (RETURN e: the query SELECT e), its statements'
 // trees.
 pub schema FuncBody : code(0x000300000000004D) { stmts: WSeq<WRef<Query>> = 1 }
+// S9 (docs/sql-stored-expressions-design.md): a function's arguments' DEFAULTs, those that
+// have one, in the arguments' order.
+pub schema ArgDefaults : code(0x000300000000007F) { exprs: WSeq<WRef<Expr>> = 1 }
 // M4 B3b: an L2 relation by its name as written (a table's, a view's, a WITH query's, a
 // catalog relation's: the binder tells them apart); ONLY; its place and its name's end.
 pub schema RelName : code(0x000300000000004F) {
@@ -701,6 +704,7 @@ export DomainDef;
 export Query;
 export Range;
 export PolicyDef;
+export ArgDefaults;
 export FuncBody;
 export Copy;
 export Utility;

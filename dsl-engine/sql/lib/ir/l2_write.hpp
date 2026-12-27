@@ -242,6 +242,7 @@ public:
                     L2_TRY(n.set_arg_names(ns));
                 }
                 if (e.variadic >= 0) { L2_TRY(n.set_variadic(int32_t(e.variadic))); }
+                if (e.fn_rid) { L2_TRY(n.set_fn_rid(e.fn_rid)); }   // S9
                 if (e.sql_syntax) { L2_TRY(n.set_sql_syntax(uint8_t(1))); }
                 if (std::ranges::any_of(e.arg_name_pos, [](Pos p) { return p != 0; })) {
                     L2_LET(ps, logos::idl::Seq<int64_t>::make(d, e.arg_name_pos.size()));
@@ -2109,6 +2110,7 @@ public:
                     L2_TRY(f.set_arg_name_pos(ps));
                 }
                 if (t.variadic >= 0) { L2_TRY(f.set_variadic(int32_t(t.variadic))); }
+                if (t.fn_rid) { L2_TRY(f.set_fn_rid(t.fn_rid)); }   // S9
                 L2_LET(x, l2w::FuncRange::make(d));
                 L2_TRY(x.set_call(f));
                 if (!t.schema.empty()) { L2_TRY(x.set_schema_name(std::string_view(t.schema))); }
@@ -2206,6 +2208,23 @@ inline QueryH written_query(const ast::Query& q)
     auto n = w.query(q);
     if (!n) return {};
     return QueryH::l2(w.document(), QueryRef::of_l2(n->idl_map_.borrow()));
+}
+
+// S9: a SELECT of a query made or read back, as a statement (`text`: its text); none when L2
+// does not hold it.
+inline StmtP select_statement(const QueryH& q, std::string text)
+{
+    auto w = L2Writer::deep(L2Writer::fresh(512));
+    if (!w.document()) return nullptr;
+    ast::Draft d;
+    d.kind = SK::select;
+    d.query = q;
+    d.text = std::move(text);
+    auto u = w.select_stmt(d);
+    if (!u) return nullptr;
+    auto r = std::make_shared<Stmt>(static_cast<const Stmt&>(d));
+    r->item = StmtH{u->idl_map_.borrow(), w.document()};
+    return r;
 }
 
 }   // namespace memoria::sql

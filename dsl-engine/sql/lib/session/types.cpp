@@ -145,7 +145,7 @@ Expected<void> check_domain(Storage& st, const UserType& u)
     return {};
 }
 
-void type_dependents(Storage& st, const UserType& u, std::vector<TypeDependent>& out)
+void type_dependents(Storage& st, const UserType& u, std::vector<TypeDependent>& out, bool deep)
 {
     const uint32_t oid = st.catalog().pg_oid(u.oid);
     // A type (not an array's) is this one (an enum's, a composite's; a domain's
@@ -178,7 +178,7 @@ void type_dependents(Storage& st, const UserType& u, std::vector<TypeDependent>&
         bool uses = of_array(f->ret);
         for (const auto& a: f->args) uses = uses || of_array(a.type);
         if (uses && u.kind != 'd') {
-            arrays.emplace_back(f->oid, [&, f] { out.push_back({nullptr, 0, std::format("{} depends on type {}[]", fn_object(*f), u.name), false, 'f', f->oid}); });
+            arrays.emplace_back(f->oid, [&, f] { out.push_back({nullptr, 0, std::format("{} depends on type {}[]", fn_object(*f), u.name), true, 'f', f->oid}); });
         }
     }
     std::ranges::stable_sort(arrays, {}, [](const auto& x) { return x.first; });
@@ -190,7 +190,7 @@ void type_dependents(Storage& st, const UserType& u, std::vector<TypeDependent>&
             if (over) {
                 later.emplace_back(d->oid, [&, d] {
                     out.push_back({nullptr, 0, std::format("type {} depends on type {}", d->name, u.name), false, 'd', d->oid});
-                    type_dependents(st, *d, out);
+                    if (deep) type_dependents(st, *d, out);
                 });
             }
         }
@@ -198,7 +198,7 @@ void type_dependents(Storage& st, const UserType& u, std::vector<TypeDependent>&
             // G14: a range over it.
             later.emplace_back(d->oid, [&, d] {
                 out.push_back({nullptr, 0, std::format("type {} depends on type {}", d->name, u.name), false, 'd', d->oid});
-                type_dependents(st, *d, out);
+                if (deep) type_dependents(st, *d, out);
             });
         }
         else if (d->kind == 'c') {
@@ -554,92 +554,11 @@ Expected<void> drop_types(Prepared& p, Ctx& ctx)
         if (domains && u->kind != 'd') return sql_error("42809", std::format("\"{}\" is not a domain", u->name));
         drop.push_back(std::move(u));
     }
-    for (const auto& u: drop) {
-        std::vector<TypeDependent> deps;
-        type_dependents(st, *u, deps);
-        std::vector<std::string> lines;
-        for (const auto& d: deps) {
-            const bool dropped = std::ranges::any_of(drop, [&](const auto& x) {
-                return d.line.starts_with(std::format("type {} depends", x->name)) || d.line.find(std::format(" of composite type {} depends", x->name)) != std::string::npos;
-            });
-            if (!dropped) lines.push_back(d.line);
-        }
-        if (lines.empty()) continue;
-        if (!d.cascade()) {
-            std::string detail;
-            for (const auto& l: lines) detail += (detail.empty() ? "" : "\n") + l;
-            return sql_error_detail_hint("2BP01", std::format("cannot drop type {} because other objects depend on it", u->name),
-                                         detail, "Use DROP ... CASCADE to drop the dependent objects too.");
-        }
-        // H-R3: CASCADE: the columns dropped (their tables altered, as
-        // ALTER TABLE DROP COLUMN ... CASCADE), the functions, the types over
-        // it; a composite's attribute is not (ALTER TYPE DROP ATTRIBUTE: 0A000).
-        std::vector<std::string> what;
-        for (const auto& d: deps) {
-            if (std::ranges::find(lines, d.line) == lines.end()) continue;
-            what.push_back(d.line.substr(0, d.line.find(" depends on ")));
-        }
-        cascade_notice(p, what);
-        const StmtP whole = p.stmt;
-        for (const auto& d: deps) {   // P1b: a partitioned table of a key's column of it
-            if (d.kind != 'T' || std::ranges::find(lines, d.line) == lines.end()) continue;
-            auto t = st.catalog().table_of_rid(d.rid);
-            if (!t) continue;
-            LOGOS_TRY(auto stmts, parse_sql(std::format("DROP TABLE {}.{} CASCADE", sql_ident(st.catalog().schema_name(t->schema)), sql_ident(t->name))));
-            p.stmt = stmts.at(0);
-            const auto notices = p.notices.size();
-            auto r = run_ddl(p, ctx);
-            p.notices.resize(notices);
-            p.stmt = whole;
-            if (!r) return r;
-        }
-        for (const auto& d: deps) {
-            if (d.kind != 't' || std::ranges::find(lines, d.line) == lines.end()) continue;
-            auto t = st.catalog().table_of_rid(d.rid);
-            if (!t || d.col >= t->cols.size()) continue;
-            const auto& col = d.table->cols[d.col];
-            if (t->find(col.name) < 0) continue;   // gone with another
-            LOGOS_TRY(auto stmts, parse_sql(std::format("ALTER TABLE {}.{} DROP COLUMN {} CASCADE", sql_ident(st.catalog().schema_name(t->schema)),
-                                                        sql_ident(t->name), sql_ident(col.name))));
-            p.stmt = stmts.at(0);
-            const auto notices = p.notices.size();
-            auto r = run_ddl(p, ctx);
-            p.notices.resize(notices);   // the cascade's notice above is the statement's
-            p.stmt = whole;
-            if (!r) return r;
-        }
-        // The composites' attributes of it dropped (ALTER TYPE ... DROP ATTRIBUTE).
-        std::map<uint64_t, std::vector<std::string>> attrs;
-        for (const auto& d: deps) {
-            if (d.kind != 'c' || std::ranges::find(lines, d.line) == lines.end()) continue;
-            auto c = st.catalog().user_type_by_rid(d.rid);
-            if (c && d.col < c->attrs.size()) attrs[d.rid].push_back(c->attrs[d.col].name);
-        }
-        for (const auto& [rid, names]: attrs) {
-            auto c = st.catalog().user_type_by_rid(rid);
-            if (!c) continue;
-            std::string text = std::format("ALTER TYPE {}.{}", sql_ident(st.catalog().schema_name(c->schema)), sql_ident(c->name));
-            for (size_t i = 0; i < names.size(); i++) text += std::format("{} DROP ATTRIBUTE IF EXISTS {}", i ? "," : "", sql_ident(names[i]));
-            LOGOS_TRY(auto stmts, parse_sql(text));
-            const auto notices = p.notices.size();
-            LOGOS_TRY_VOID(alter_composite(p, c, *stmts.at(0)));
-            p.notices.resize(notices);
-        }
-        for (const auto& d: deps) {
-            if (d.kind != 'f' || std::ranges::find(lines, d.line) == lines.end()) continue;
-            if (std::ranges::any_of(st.catalog().contents().functions, [&](const auto& f) { return f->oid == d.rid; })) {
-                LOGOS_TRY_VOID(st.drop_function(d.rid));
-            }
-        }
-        // The types over it: the deepest first.
-        for (auto it = deps.rbegin(); it != deps.rend(); ++it) {
-            if (it->kind != 'd' || std::ranges::find(lines, it->line) == lines.end()) continue;
-            if (st.catalog().user_type_by_rid(it->rid)) { LOGOS_TRY_VOID(st.drop_type(it->rid)); }
-        }
-    }
-    for (const auto& u: drop) {
-        LOGOS_TRY_VOID(st.drop_type(u->oid));
-    }
+    std::vector<DepObject> roots;
+    for (const auto& u: drop) roots.push_back({DepObject::K::type, u->oid, {}});
+    std::vector<std::string> dropped;
+    LOGOS_TRY_VOID(drop_objects(st, &p, &ctx, roots, d.cascade(), &dropped));
+    cascade_notice(p, dropped);
     return {};
 }
 

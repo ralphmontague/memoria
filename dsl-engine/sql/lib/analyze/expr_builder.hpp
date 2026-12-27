@@ -41,9 +41,9 @@ public:
     ExprRef field(ExprRef x, std::string_view name, Pos pos);
     ExprRef call(std::string_view name, std::span<const ExprRef> args, Pos pos);
     // A call with named arguments (a FROM function's; "" a positional one) and its
-    // VARIADIC argument's index (-1 none).
+    // VARIADIC argument's index (-1 none); `fn_rid`: a stored call's function (0: by its name).
     ExprRef call(std::string_view name, std::span<const ExprRef> args, Pos pos, std::span<const std::string> names,
-                 std::span<const Pos> name_pos, int variadic);
+                 std::span<const Pos> name_pos, int variadic, uint64_t fn_rid = 0);
     // A SQL/JSON constructor of its clauses (form, formats, ...).
     ExprRef json(std::span<const ExprRef> args, const JsonClause& j, Pos pos);
     // A scalar subquery (its query the AST's until B3).

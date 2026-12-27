@@ -516,6 +516,14 @@ private:
         return {};
     }
 
+    // A relation's name in a constant, whole, as the search path shows it (S8).
+    static std::string relation_shown(std::string whole)
+    {
+        if (whole.starts_with("public.") && public_on_search_path()) whole.erase(0, 7);
+        else if (whole.starts_with("pg_temp.")) whole.erase(0, 8);
+        return whole;
+    }
+
     // GROUP BY ROLLUP (a, b) and CUBE (a, b) the lowering made sets of: their sets
     // recognized (each key one column), the form printed (get_rule_groupingset's).
     static const char* rollup_or_cube(QueryRef q)
@@ -990,9 +998,7 @@ private:
             return {};
         }
         std::string text(e.text());
-        if (e.lit() == Lit::string && t.id == TypeId::regclass && text.starts_with("public.") && public_on_search_path()) {
-            text.erase(0, 7);   // a relation's name as the search path shows it (S8)
-        }
+        if (e.lit() == Lit::string && t.id == TypeId::regclass) text = relation_shown(std::move(text));
         if (e.lit() == Lit::integer || e.lit() == Lit::decimal) {
             // make_const's value printed by its type's output (1e3: 1000).
             TextPool pool;
@@ -1208,9 +1214,7 @@ private:
         if ((lower == "nextval" || lower == "currval" || lower == "setval") && !e.args().empty() && e.args()[0] &&
             e.args()[0].kind() == EK::literal && e.args()[0].lit() == Lit::string) {
             // Its sequence a regclass constant, by its name as the search path shows it.
-            std::string name(e.args()[0].text());
-            if (name.starts_with("public.") && public_on_search_path()) name = name.substr(7);
-            put(lower + "(" + quote_literal(name) + "::regclass");
+            put(lower + "(" + quote_literal(relation_shown(std::string(e.args()[0].text()))) + "::regclass");
             for (size_t i = 1; i < e.args().size(); i++) {
                 if (!e.args()[i]) return sql_error("XX000", "a call's argument is missing");
                 put(", ");

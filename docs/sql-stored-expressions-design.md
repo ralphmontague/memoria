@@ -3,7 +3,8 @@
 Status: built 2026-12-22: S1, S2, S3, S4a, S4b, S4c, S4d, S5, S6a, S6b, S6b2 and S6c (section
 4); S4c and S6 approved 2026-12-22; S7 built 2026-12-25: catalog format 3, older stores
 refused, the text paths of tables, indexes and domains removed; S8 (names under any
-search path) built 2026-12-27 (M2 of
+search path) built 2026-12-27; S9 (dependencies by identifier): S9a and S9b built
+2026-12-27, S9c being built (M2 of
 [sql-architecture-design.md](sql-architecture-design.md); the IRs per
 [sql-ir-design.md](sql-ir-design.md)).
 
@@ -798,6 +799,81 @@ without its history), so S4 introduces the format number and the migration (D8).
    opens), `sql m3: Q2, a query's regclass constants read back as the relations they name`,
    `tests/pgdiff/inputs/stored_names.sql` (151 units against PostgreSQL 19).
 
+9. **S9. What a stored definition names is a dependency, by identifier.** Decided 2026-12-27;
+   S9a, S9b, S9c below.
+
+   **What is wrong** (found by S8's tests; each against PostgreSQL 19).
+   - `DROP FUNCTION f(int)` passes under a generated column, an index's expression or predicate,
+     a trigger's WHEN, a domain's CHECK or DEFAULT that calls `f`: the table then takes no
+     INSERT, or the domain no value. It looks for its callers by binding DEFAULTs, CHECKs,
+     partition keys and policies, one kind after another, and these four were not among them.
+   - `DROP SEQUENCE s` passes under a view, a CHECK, a policy, an index, a domain, a WHEN that
+     says `'s'::regclass` or `nextval('s')`; `DROP TABLE t` under one that says `'t'::regclass`.
+   - A rename is followed only where the tree has the function's RID, and the writer gives one
+     only to a function alone of its name and number of arguments, without DEFAULTs, VARIADIC,
+     polymorphic or named arguments. After `ALTER FUNCTION d(int, int) RENAME TO d2`,
+     `CHECK (d(a) > 0)` fails at each INSERT.
+   - An overload made later takes a stored call over: with `DEFAULT o(1)` over `o(bigint)`,
+     `CREATE FUNCTION o(int)` changes what the DEFAULT gives. PostgreSQL keeps the OID.
+
+   **S9a. A stored call has its function's RID.** L2 and L3 share `Func`, whose key 7 is
+   `fn_rid`: an expression keeps it in memory too (`ExprRef::fn_rid()`, `ast::Expr::fn_rid`).
+   - `with_schemas` (S8) binds an expression that calls a user function, and gives the call the
+     whole name and the RID of the function the binder chose. An expression without a user
+     function's name is not bound, as now.
+   - The writer keeps that RID; the guess by name and number of arguments (`user_function_rid`)
+     goes. The reader gives the RID back with the name the function has now, so a rename and a
+     SET SCHEMA are followed for every function.
+   - The binder, given a call with a RID, has that function as its one candidate: its DEFAULTs,
+     VARIADIC and polymorphic arguments are matched as they are for any call.
+   - A trigger keeps its WHEN's tree beside the text (`Trigger::when_def`), and the text is
+     printed from it again after a rename, as a view's is.
+
+   **S9b. Dependents from the trees.** What a definition's trees name is written with it, and
+   one walk reads it (`lib/session/depends.cpp`).
+   - An object's document has `names`: the RIDs its trees name (`l3::named_objects`: a call's
+     function, a `regclass` constant's relation, a FROM item's, a type's), those of its view's
+     or matview's query and of its arguments' DEFAULTs too. Each write of an object
+     (`Storage::Impl::save`) writes the keys of `Depends` that its new names add and drops
+     those they lost. `Storage::depending(rid)` is a read of those keys. A CHECK, a DEFAULT, an
+     index's expression, a WHEN and a policy are named by their own objects or their table's.
+   - `DependencyWalk` goes over them as PostgreSQL's findDependentObjects does: the latest made
+     first, each object after all that depends on it, a part of an object that goes whole
+     unnamed. The keys say which object to look at; its trees say which of its parts name the
+     object (a DEFAULT, a generated column, a CHECK, an index, a trigger, a policy, a domain's
+     constraint).
+   - DROP of a function, a table, a view, a matview, an index, a sequence, a type, a domain, a
+     schema, a column, an extension and a session's temporary objects all go by it: the DETAIL
+     of a RESTRICT, the NOTICE of a CASCADE, and what is dropped (`drop_objects`). The separate
+     walks they had (one kind of definition after another, some by the text) are removed.
+   - CASCADE drops what PostgreSQL's drops: a DEFAULT, a constraint, a trigger, an index, a
+     policy, the generated column itself, a domain's constraint or DEFAULT, a view, a function.
+   - Catalog OIDs of defaults, checks and keys are given in PostgreSQL's order of creation, since
+     the order of the report is theirs. A domain's constraints have OIDs too.
+   - **The catalog's format is 6**: an older store is refused, as S7 and S8 did.
+   - **Laws** (under `check_resolutions`, at each DROP): the objects a definition's trees name have
+     it among their `Depends` keys, and no others do; a definition calls a function as bound
+     exactly when its tree names it (M3 Q6's law, for the expressions too).
+
+   **S9c. SQL-standard bodies that write.** An INSERT, UPDATE, DELETE or MERGE of a
+   `BEGIN ATOMIC` body, and a data-modifying WITH, get trees, so such a body means the same
+   under any path, follows renames and has dependencies. Its design is in
+   [sql-stored-queries-design.md](sql-stored-queries-design.md), Q13.
+
+   **Costs.** A RID is one key of a node that is there already. A DDL statement binds each
+   expression it stores once more; a statement that reads or writes rows binds a stored call
+   with one candidate in place of a search. Measured by `prepare-ddl` and `insert`.
+
+   **Temporary functions and sequences** have RIDs in trees as others do, their names written
+   `pg_temp.f`; a permanent table's DEFAULT of a temporary sequence goes with the session, as
+   PostgreSQL's does. A temporary object's RID means nothing to another session: there such a
+   DEFAULT is read by its name, as before.
+
+   Tests: `sql l3: S9, stored calls follow their functions, and DROP sees what names an
+   object` (both stores, renames, opens, under the laws); `tests/pgdiff/inputs/stored_deps.sql`
+   (95 units) and `stored_deps_temp.sql` (41) against PostgreSQL 19. Those that differ: the
+   order of a temporary object among permanent ones, and how a VARIADIC call is printed.
+
 ## 5. Costs
 
 | Probe (S2) | Before | After | Change |
@@ -814,6 +890,14 @@ seen.
 |---|---|---|---|
 | upsert-expr-insert | 1,173,565,421 | 1,173,456,775 | −0.009 % (spread 0.03 %) |
 | insert (control) | 200,978,107 | 200,805,136 | −0.09 % (spread 0.17 %) |
+
+| Probe (S9a, S9b; 100k rows, 3 runs) | Before | After | Change |
+|---|---|---|---|
+| prepare-ddl | 646,234,145 | 646,298,531 | +0.01 % |
+| prepare-insert | 36,550,125 | 36,522,820 | −0.07 % |
+| prepare-view | 266,885,849 | 264,086,542 | −1.0 % |
+| upsert-expr-insert | 6,409,279,421 | 6,412,018,776 | +0.04 % |
+| insert (control) | 1,057,247,031 | 1,057,524,486 | +0.03 % (spread 0.09 %) |
 | prepare-ddl | 646,249,408 | 646,165,899 | −0.013 % |
 
 (20k rows, the median of 3 runs, `scripts/perf-probe.sh`.) The schemas are given to a

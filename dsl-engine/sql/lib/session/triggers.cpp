@@ -78,6 +78,25 @@ Expected<Row> TriggerFire::row_of(const Trigger& tr, const Function& f, const Va
     return r;
 }
 
+// tr's WHEN as a function of the trigger's row that PL/pgSQL runs.
+Expected<void> compile_when(const Trigger& tr)
+{
+    auto w = std::make_shared<Function>();
+    w->name = tr.name;
+    w->language = "plpgsql";
+    w->ret = SqlType{TypeId::boolean};
+    w->ret_name = "boolean";
+    w->body = "BEGIN RETURN (" + tr.when + "); END";
+    LOGOS_TRY_VOID(function_compile(*w));
+    if (tr.when_expr) {
+        ast::Query q;
+        q.items.push_back(ast::SelectItem{tr.when_expr, {}, false, {}, 0});
+        w->condition = select_statement(written_query(q), "SELECT (" + tr.when + ")");
+    }
+    tr.when_fn->fn = std::move(w);
+    return {};
+}
+
 Expected<std::optional<Value>> TriggerFire::call(const Trigger& tr, bool row, const Value& nw, const Value& old, Row* row_new, char when)
 {
     auto& st = *p.engine->st;
@@ -118,16 +137,7 @@ Expected<std::optional<Value>> TriggerFire::call(const Trigger& tr, bool row, co
     c.old_ = old;
     if (!tr.when.empty() && when != 's') {
         // WHEN: a PL/pgSQL expression over NEW and OLD, compiled at its first firing.
-        if (!tr.when_fn->fn) {
-            auto w = std::make_shared<Function>();
-            w->name = tr.name;
-            w->language = "plpgsql";
-            w->ret = SqlType{TypeId::boolean};
-            w->ret_name = "boolean";
-            w->body = "BEGIN RETURN (" + tr.when + "); END";
-            LOGOS_TRY_VOID(function_compile(*w));
-            tr.when_fn->fn = std::move(w);
-        }
+        if (!tr.when_fn->fn) { LOGOS_TRY_VOID(compile_when(tr)); }
         NonAtomic na(*p.engine, false);
         LOGOS_TRY(auto ok, pl_call(*p.engine, [&] { return plpgsql_trigger(*tr.when_fn->fn, c, ctx); }));
         if (ok.null || !ok.b) return std::nullopt;
@@ -977,122 +987,6 @@ std::string fn_object_shown(Storage& st, const Function& f)
     return r;
 }
 
-// DROP SCHEMA's objects in findDependentObjects' order (K-R3): each of its
-// own by its RID, then what outside depends on it, depth first (foreign
-// keys of other tables, views reading it), each by its RID. (what, on what).
-// A function's triggers on relations not in `inside` (keys): (the trigger's
-// object, "trigger t on table x"), in their order of creation (PostgreSQL's
-// by OID). DROP SCHEMA ... CASCADE drops them with the function.
-std::vector<std::pair<uint64_t, std::string>> outside_triggers(Storage& st, const Function& f, const std::unordered_set<std::string>& inside)
-{
-    std::vector<std::pair<uint64_t, std::string>> r;
-    auto of = [&](uint64_t schema, const std::string& name, const std::vector<Trigger>& list) {
-        const auto k = rel_key(schema, name);
-        if (inside.contains(k)) return;
-        for (const auto& tr: list) {
-            if (tr.fn == f.oid) r.emplace_back(tr.oid, std::format("trigger {} on {}", tr.name, described(st, k)));
-        }
-    };
-    for (const auto& t: st.catalog().contents().tables) of(t->schema, t->name, t->triggers);
-    for (const auto* v: st.catalog().contents().views) of(v->schema, v->name, v->triggers);
-    std::ranges::sort(r, {}, [&](const auto& x) { return st.catalog().pg_oid(x.first); });
-    return r;
-}
-
-Expected<std::vector<std::pair<std::string, std::string>>> schema_dependents(Storage& st, const std::string& schema,
-                                                                            const std::vector<std::string>& rels,
-                                                                            const std::vector<std::shared_ptr<const Function>>& fns,
-                                                                            const std::vector<std::shared_ptr<const UserType>>& types)
-{
-    struct Member {
-        uint64_t rid;
-        std::string key;                         // a relation's
-        std::shared_ptr<const Function> fn;      // or a function
-        std::shared_ptr<const UserType> type{};  // or a user type
-    };
-    std::vector<Member> members;
-    std::unordered_set<std::string> inside(rels.begin(), rels.end());
-    std::unordered_set<uint64_t> oids;   // P1b: a partition of one of them goes with it, unnamed
-    for (const auto& k: rels) {
-        if (auto t = st.catalog().table(k)) oids.insert(t->oid);
-        else if (const auto* v = st.catalog().view(k)) oids.insert(v->oid);
-    }
-    for (const auto& k: rels) {
-        if (auto t = st.catalog().table(k); t && t->partition() && oids.contains(t->part_parent)) continue;
-        if (auto t = st.catalog().table(k)) members.push_back({t->oid, k, {}});
-        else if (const auto* v = st.catalog().view(k)) members.push_back({v->oid, k, {}});
-        else if (auto q = st.catalog().sequence(k)) {
-            if (!q->owner) members.push_back({q->oid, k, {}});   // an owned one: its table's
-        }
-    }
-    for (const auto& f: fns) members.push_back({f->oid, {}, f});
-    for (const auto& u: types) members.push_back({u->oid, {}, {}, u});
-    std::ranges::sort(members, {}, &Member::rid);
-    std::vector<std::pair<std::string, std::string>> out;
-    std::unordered_set<uint64_t> seen;
-    std::unordered_set<std::string> type_seen;   // the types' dependents' lines
-    std::function<Expected<void> (const std::string&, const std::string&)> deps = [&](const std::string& key, const std::string& shown) -> Expected<void> {
-        std::vector<std::tuple<uint64_t, std::string, std::string>> next;   // (rid, line's object, its key or "")
-        if (auto t = st.catalog().table(key)) {
-            for (const auto& [child, fk]: st.catalog().referencing(t->oid)) {
-                const auto ck = rel_key(child->schema, child->name);
-                if (inside.contains(ck)) continue;
-                next.emplace_back(fk->oid, std::format("constraint {} on {}", fk->name, described(st, ck)), std::string());
-            }
-        }
-        LOGOS_TRY(auto ds, st.dependents(key));
-        for (auto& [dk, rid]: ds) {
-            if (inside.contains(dk)) continue;
-            next.emplace_back(rid, described(st, dk), dk);
-        }
-        std::ranges::sort(next);
-        for (auto& [rid, what, dk]: next) {
-            if (!seen.insert(rid).second) continue;
-            out.emplace_back(what, shown);
-            if (!dk.empty()) {
-                LOGOS_TRY_VOID(deps(dk, what));
-            }
-        }
-        return {};
-    };
-    for (const auto& m: members) {
-        if (m.type) {
-            // getObjectDescription's "type x" (a domain's too), then what of
-            // other schemas depends on it (DROP TYPE ... CASCADE's: a column,
-            // a type over it, a function); the schema's own go with it.
-            const auto shown = "type " + m.type->shown;
-            out.emplace_back(shown, "schema " + schema);
-            std::vector<TypeDependent> tds;
-            type_dependents(st, *m.type, tds);
-
-            for (const auto& d: tds) {
-                std::optional<uint64_t> of;
-                if (d.kind == 't' && d.table) of = d.table->schema;
-                else if (d.kind == 'd' || d.kind == 'c') {
-                    if (auto u = st.catalog().user_type_by_rid(d.rid)) of = u->schema;
-                }
-                else if (d.kind == 'f') {
-                    if (std::ranges::any_of(fns, [&](const auto& f) { return f->oid == d.rid; })) continue;
-                }
-                if (of && *of == m.type->schema) continue;
-                if (!type_seen.insert(d.line).second) continue;
-                out.emplace_back(d.line.substr(0, d.line.find(" depends on ")), shown);
-            }
-            continue;
-        }
-        const auto shown = m.fn ? fn_object_shown(st, *m.fn) : described(st, m.key);
-        out.emplace_back(shown, "schema " + schema);
-        if (!m.fn) {
-            LOGOS_TRY_VOID(deps(m.key, shown));
-        }
-        else {
-            // Its triggers on relations of other schemas (theirs inside go with them).
-            for (auto& [o, line]: outside_triggers(st, *m.fn, inside)) out.emplace_back(std::move(line), shown);
-        }
-    }
-    return out;
-}
-
 // An SQL-standard body's objects (PostgreSQL records them for prosqlbody):
 // the relations its statements name, the sequences of nextval('name'), the
 // user functions it calls.
@@ -1127,12 +1021,9 @@ Expected<std::vector<uint64_t>> body_refs(Storage& st, const Function& f)
             }
         }
     }
-    // The defaults' (every function's) and the body's: nextval('name') and
-    // its kin's sequence, the functions called.
-    std::string b = std_body ? f.body : std::string();
-    for (const auto& a: f.args) {
-        if (!a.def_sql.empty()) b += " " + a.def_sql;
-    }
+    // The body's nextval('name') and its kin's sequence, the functions called. (The
+    // arguments' DEFAULTs: their trees', kept with the function's object, S9.)
+    const std::string b = std_body ? f.body : std::string();
     for (size_t at = 0; (at = b.find('(', at)) != std::string::npos; at++) {
         size_t w = at;
         while (w > 0 && (std::isalnum(uint8_t(b[w - 1])) || b[w - 1] == '_')) w--;
@@ -1161,69 +1052,6 @@ Expected<std::vector<uint64_t>> body_refs(Storage& st, const Function& f)
         }
     }
     return r;
-}
-
-// The functions whose objects are gone (a CASCADE's drop of a view that one
-// named): dropped too, their names into `dropped`.
-Expected<void> drop_orphan_functions(Prepared& p, std::vector<std::string>& dropped)
-{
-    auto& st = *p.engine->st;
-    for (bool again = true; again;) {
-        again = false;
-        const auto c = st.catalog().contents();
-        std::unordered_set<uint64_t> live;
-        for (const auto& t: c.tables) live.insert(t->oid);
-        for (const auto* v: c.views) live.insert(v->oid);
-        for (const auto& q: c.sequences) live.insert(q->oid);
-        for (const auto& f: c.functions) live.insert(f->oid);
-        for (const auto& f: c.functions) {
-            const auto rts = f->rowtypes();
-            const bool gone = std::ranges::any_of(f->refs, [&](uint64_t r) { return !live.contains(r); })
-                           || std::ranges::any_of(rts, [&](uint64_t r) { return !live.contains(r); });
-            if (!gone) continue;
-            LOGOS_TRY_VOID(st.drop_function(f->oid));
-            p.engine->fn_bodies.erase(f->oid);
-            dropped.push_back(fn_object(*f));
-            again = true;
-            break;
-        }
-    }
-    return {};
-}
-
-// The functions that depend on the objects (their RIDs): dropped with CASCADE
-// (and theirs), else 2BP01 for `what` (PostgreSQL's "cannot drop table t ...").
-Expected<void> drop_dependent_functions(Prepared& p, const std::vector<uint64_t>& rids, bool cascade, const std::string& what,
-                                        std::vector<std::string>& dropped, std::string_view on)
-{
-    auto& st = *p.engine->st;
-    std::vector<uint64_t> todo = rids;
-    std::vector<FunctionP> deps;
-    std::string why;
-    while (!todo.empty()) {
-        const uint64_t at = todo.back();
-        todo.pop_back();
-        for (const auto& f: st.catalog().contents().functions) {
-            if (std::ranges::find(rids, f->oid) != rids.end() || std::ranges::find(deps, f) != deps.end()) continue;
-            const auto rts = f->rowtypes();
-            const bool on_type = std::ranges::find(rts, at) != rts.end();
-            if (!on_type && std::ranges::find(f->refs, at) == f->refs.end()) continue;
-            deps.push_back(f);
-            todo.push_back(f->oid);
-            if (!on.empty()) why += std::format("{}{} depends on {}", why.empty() ? "" : "\n", fn_object(*f), on_type ? "type " + std::string(on.substr(on.find(' ') + 1)) : std::string(on));
-        }
-    }
-    if (deps.empty()) return {};
-    if (!cascade) {
-        return sql_error_detail_hint("2BP01", std::format("cannot drop {} because other objects depend on it", what), why,
-                                     "Use DROP ... CASCADE to drop the dependent objects too.");
-    }
-    for (const auto& f: deps) {
-        LOGOS_TRY_VOID(st.drop_function(f->oid));
-        p.engine->fn_bodies.erase(f->oid);
-        dropped.push_back(fn_object(*f));
-    }
-    return {};
 }
 
 // A PL/pgSQL body parsed, its SQL parts' syntax checked (check_function_bodies:
@@ -1599,7 +1427,10 @@ Expected<void> create_function(Prepared& p, Ctx& ctx)
         }
     }
     for (auto& a: f->args) {   // S8
-        if (!a.def_sql.empty()) a.def_sql = default_with_schemas(st, a.def_sql);
+        if (a.def_sql.empty()) continue;
+        auto d = default_with_schemas(st, a.def_sql);
+        a.def_sql = std::move(d.text);
+        a.def_expr = std::move(d.expr);   // S9
     }
     f->sql = function_sql(*f, st.catalog().schema_name(schema));
     // Stored, then its body checked (ProcedureCreate's order: a recursive
@@ -1620,12 +1451,8 @@ Expected<void> create_function(Prepared& p, Ctx& ctx)
     if (made->language == "sql") {   // M3 Q5
         LOGOS_TRY(auto tree, body_tree(*p.engine, *made));
         if (tree) {
-            // Q6: its dependencies the tree's objects, and its argument defaults' sequences
-            // (body_refs of it without its body), in place of the body's scans.
-            Function g = *made;
-            g.body_kind = 0;
-            g.body.clear();
-            LOGOS_TRY(auto refs, body_refs(st, g));
+            // Q6: its dependencies the tree's objects, in place of the body's scans.
+            std::vector<uint64_t> refs;
             LOGOS_TRY(auto named, l3::refs_of(*tree, l3::DefKind::body, st.catalog().cat()));
             for (const auto& r: named) {
                 if (r.rid != made->oid && std::ranges::find(refs, r.rid) == refs.end()) refs.push_back(r.rid);
@@ -1713,219 +1540,10 @@ Expected<void> drop_function(Prepared& p, Ctx& ctx)
         }
         if (std::ranges::find(fns, f) == fns.end()) fns.push_back(f);
     }
+    std::vector<DepObject> roots;
+    for (const auto& f: fns) roots.push_back({DepObject::K::function, f->oid, {}});
     std::vector<std::string> dropped;
-    for (const auto& f: fns) {
-        if (!st.catalog().function(f->oid)) continue;   // a CASCADE's before
-        // F5: its triggers (PostgreSQL's normal dependency): 2BP01, or dropped with CASCADE.
-        {
-            // (relation key, trigger, "table x"), in the triggers' order of creation (PostgreSQL's by OID).
-            std::vector<std::tuple<uint64_t, std::string, std::string, std::string>> deps;
-            auto of = [&](uint64_t schema, const std::string& name, const std::vector<Trigger>& list, const char* kind) {
-                for (const auto& tr: list) {
-                    if (tr.fn == f->oid) deps.emplace_back(st.catalog().pg_oid(tr.oid), rel_key(schema, name), tr.name, std::format("{} {}", kind, name));
-                }
-            };
-            for (const auto& t: st.catalog().contents().tables) of(t->schema, t->name, t->triggers, "table");
-            for (const auto* v: st.catalog().contents().views) of(v->schema, v->name, v->triggers, "view");
-            std::ranges::sort(deps);
-            std::vector<std::tuple<std::string, std::string, std::string>> trs;
-            std::string why;
-            for (auto& [o, k, n, rel]: deps) {
-                why += std::format("{}trigger {} on {} depends on {}", why.empty() ? "" : "\n", n, rel, fn_object_shown(st, *f));
-                trs.emplace_back(std::move(k), std::move(n), std::move(rel));
-            }
-            if (!trs.empty() && !rt.cascade()) {
-                return sql_error_detail_hint("2BP01", std::format("cannot drop {} because other objects depend on it", fn_object_shown(st, *f)), why,
-                                             "Use DROP ... CASCADE to drop the dependent objects too.");
-            }
-            for (const auto& [k, n, rel]: trs) {
-                dropped.push_back(std::format("trigger {} on {}", n, rel));
-                LOGOS_TRY_VOID(st.drop_trigger(k, n));
-            }
-        }
-        // K-R5: views calling it, columns' defaults and CHECK constraints
-        // calling it (PostgreSQL's normal dependencies, recorded at their
-        // CREATE; found here by binding them).
-        {
-            auto calls = [&](auto&& bind) {
-                TextPool pool;
-                std::vector<SqlType> pts;
-                Binder b(st, pool, pts);
-                std::vector<uint64_t> used;
-                b.used_fns = &used;
-                bind(b);
-                return std::ranges::find(used, f->oid) != used.end();
-            };
-            struct Dep {
-                uint64_t rid;
-                std::string line;            // "view v", "default value for column ...", "constraint ... on table t"
-                std::string key;             // the relation's
-                char kind;                   // 'v' a view, 'd' a default, 'c' a check, 't' a partitioned table (P1b), 'p' a policy
-                std::string what;            // the column's or the constraint's name
-            };
-            std::vector<Dep> deps;
-            // P1b: a partitioned table of a key expression calling it.
-            for (const auto& t: st.catalog().contents().tables) {
-                if (!t->part_spec) continue;
-                LOGOS_TRY(auto tree, partition_tree(st, t->oid));
-                if (!tree) continue;
-                for (const auto& [o, node]: tree->nodes) {
-                    auto v = st.catalog().table(node->key);
-                    const auto& sp = v ? v->part_spec : t->part_spec;
-                    if (!sp) continue;
-                    const bool uses = std::ranges::any_of(sp->keys, [&](const PartKeyDef& k) {
-                        return k.expr && calls([&](Binder& b) { (void)b.bind_over_table(*k.expr, *t, t->name); });
-                    });
-                    if (uses) deps.push_back({o, described(st, node->key), node->key, 't', {}});
-                }
-            }
-            // M3 Q6: a definition with a tree by the tree's objects (Q-L5: under
-            // check_resolutions, bound too and found alike), one without by binding it.
-            const bool law = Binder::check_resolutions.load(std::memory_order_relaxed);
-            auto named = [&](const logos::writ::WritCtr& def, l3::DefKind kind, const Table* t) -> Expected<bool> {
-                LOGOS_TRY(auto refs, l3::refs_of(def, kind, st.catalog().cat(), t));
-                return std::ranges::any_of(refs, [&](const l3::Ref& r) { return r.rid == f->oid; });
-            };
-            // The law's: binding a definition binds the views it reads, so it calls what
-            // they call; its tree names those views (PostgreSQL's dependency is on them).
-            std::map<uint64_t, bool> through_memo;
-            std::function<Expected<bool> (const std::vector<l3::Ref>&)> through = [&](const std::vector<l3::Ref>& refs) -> Expected<bool> {
-                for (const auto& r: refs) {
-                    if (r.rid == f->oid) return true;
-                    if (auto m = through_memo.find(r.rid); m != through_memo.end()) {
-                        if (m->second) return true;
-                        continue;
-                    }
-                    through_memo[r.rid] = false;
-                    for (const auto* w: st.catalog().contents().views) {
-                        if (w->oid != r.rid) continue;
-                        LOGOS_TRY(auto wr, l3::refs_of(*w->def, l3::DefKind::query, st.catalog().cat()));
-                        LOGOS_TRY(bool uses, through(wr));
-                        through_memo[r.rid] = uses;
-                        if (uses) return true;
-                    }
-                }
-                return false;
-            };
-            auto agree = [&](const logos::writ::WritCtr& def, l3::DefKind kind, const Table* t, bool by_binding, const std::string& what) -> Expected<void> {
-                LOGOS_TRY(auto refs, l3::refs_of(def, kind, st.catalog().cat(), t));
-                LOGOS_TRY(bool by_tree, through(refs));
-                if (by_tree == by_binding) return {};
-                return sql_error("XX000", std::format("M3 Q6: {}'s tree {} function {}, its binding {}", what, by_tree ? "names" : "does not name",
-                                                      f->name, by_binding ? "calls it" : "does not"));
-            };
-            for (const auto* v: st.catalog().contents().views) {
-                LOGOS_TRY(bool uses, named(*v->def, l3::DefKind::query, nullptr));
-                if (law) { LOGOS_TRY_VOID(agree(*v->def, l3::DefKind::query, nullptr, calls([&](Binder& b) { (void)b.bind_query(*v->query); }), "view " + v->name)); }
-                if (uses) {
-                    const auto k = rel_key(v->schema, v->name);
-                    deps.push_back({v->oid, described(st, k), k, 'v', {}});
-                }
-            }
-            // A materialized view by its tree.
-            for (const auto& t: st.catalog().contents().tables) {
-                if (!t->matview()) continue;
-                LOGOS_TRY(bool uses, named(*t->mv_def, l3::DefKind::query, nullptr));
-                if (uses) {
-                    const auto k = rel_key(t->schema, t->name);
-                    deps.push_back({t->oid, described(st, k), k, 'm', {}});
-                }
-            }
-            // Other functions' argument defaults calling it.
-            for (const auto& g: st.catalog().contents().functions) {
-                if (g->oid == f->oid) continue;
-                bool uses = false;
-                for (const auto* a: g->call_args()) {
-                    if (a->def_sql.empty() || uses) continue;
-                    auto stmts = parse_sql("SELECT " + a->def_sql);
-                    if (!stmts || stmts->size() != 1 || !statement_query(*(*stmts)[0]) || statement_query(*(*stmts)[0])->items().empty()) continue;
-                    const ExprRef x = statement_query(*(*stmts)[0])->items()[0].expr();
-                    uses = calls([&](Binder& b) { (void)b.bind_scalar(x); });
-                }
-                if (uses) deps.push_back({g->oid, fn_object(*g), std::to_string(g->oid), 'f', {}});
-            }
-            for (const auto& t: st.catalog().contents().tables) {
-                const auto k = rel_key(t->schema, t->name);
-                for (const auto& c: t->cols) {
-                    if (c.default_ && calls([&](Binder& b) { (void)b.bind_scalar(*c.default_); })) {
-                        deps.push_back({t->oid, std::format("default value for column {} of {}", c.name, described(st, k)), k, 'd', c.name});
-                    }
-                }
-                for (const auto& c: t->checks) {
-                    if (c.expr && calls([&](Binder& b) { (void)b.bind_over_table(*c.expr, *t, t->name); })) {
-                        deps.push_back({t->oid, std::format("constraint {} on {}", c.name, described(st, k)), k, 'c', c.name});
-                    }
-                }
-                // Its policies calling it (they were dropped past: the policy then failed
-                // every read of its table).
-                for (const auto& pol: t->policies) {
-                    auto bound = [&] {
-                        return (pol.using_expr && calls([&](Binder& b) { (void)b.bind_policy_expr(*pol.using_expr, *t); })) ||
-                               (pol.check_expr && calls([&](Binder& b) { (void)b.bind_policy_expr(*pol.check_expr, *t); }));
-                    };
-                    bool uses = false;
-                    LOGOS_TRY(uses, named(*pol.def, l3::DefKind::policy, t.get()));   // M3 Q6
-                    if (law) { LOGOS_TRY_VOID(agree(*pol.def, l3::DefKind::policy, t.get(), bound(), "policy " + pol.name)); }
-                    if (uses) deps.push_back({t->oid, std::format("policy {} on {}", pol.name, described(st, k)), k, 'p', pol.name});
-                }
-            }
-            std::ranges::stable_sort(deps, {}, &Dep::rid);
-            if (!deps.empty() && !rt.cascade()) {
-                std::string why;
-                for (const auto& d: deps) why += std::format("{}{} depends on {}", why.empty() ? "" : "\n", d.line, fn_object_shown(st, *f));
-                return sql_error_detail_hint("2BP01", std::format("cannot drop {} because other objects depend on it", fn_object_shown(st, *f)), why,
-                                             "Use DROP ... CASCADE to drop the dependent objects too.");
-            }
-            for (const auto& d: deps) {
-                if (d.kind == 't' || d.kind == 'm') {   // P1b: DROP TABLE ... CASCADE of it; Q6: a materialized view's
-                    auto t = st.catalog().table(d.key);
-                    const View* v = t ? nullptr : st.catalog().view(d.key);
-                    if (!t && !v) continue;
-                    const uint64_t schema = t ? t->schema : v->schema;
-                    const std::string name = t ? t->name : v->name;
-                    LOGOS_TRY(auto stmts, parse_sql(std::format("DROP {} {}.{} CASCADE", d.kind == 'm' ? "MATERIALIZED VIEW" : "TABLE",
-                                                                sql_ident(st.catalog().schema_name(schema)), sql_ident(name))));
-                    const StmtP whole = p.stmt;
-                    p.stmt = stmts.at(0);
-                    const auto notices = p.notices.size();
-                    auto r = run_ddl(p, ctx);
-                    p.notices.resize(notices);
-                    p.stmt = whole;
-                    if (!r) return r;
-                    dropped.push_back(d.line);
-                    continue;
-                }
-                if (d.kind == 'v') {
-                    if (!st.catalog().view(d.key)) continue;   // an earlier one's CASCADE took it
-                    LOGOS_TRY_VOID(drop_relations(st, {d.key}, true, "view", &dropped, true));
-                    continue;
-                }
-                if (d.kind == 'f') {
-                    const uint64_t g = std::stoull(d.key);
-                    if (!st.catalog().function(g)) continue;
-                    dropped.push_back(d.line);
-                    LOGOS_TRY_VOID(st.drop_function(g));
-                    p.engine->fn_bodies.erase(g);
-                    continue;
-                }
-                auto t = st.catalog().table(d.key);
-                if (!t) continue;
-                if (d.kind == 'p') {
-                    if (std::ranges::none_of(t->policies, [&](const Policy& x) { return x.name == d.what; })) continue;
-                    dropped.push_back(d.line);
-                    LOGOS_TRY_VOID(st.drop_policy(d.key, d.what));
-                    continue;
-                }
-                dropped.push_back(d.line);
-                const auto table = std::format("{}.{}", sql_ident(st.catalog().schema_name(t->schema)), sql_ident(t->name));
-                LOGOS_TRY_VOID(alter_by_text(st, *t, d.kind == 'd' ? std::format("ALTER TABLE {} ALTER COLUMN {} DROP DEFAULT", table, sql_ident(d.what))
-                                                                   : std::format("ALTER TABLE {} DROP CONSTRAINT {}", table, sql_ident(d.what))));
-            }
-        }
-        LOGOS_TRY_VOID(drop_dependent_functions(p, {f->oid}, rt.cascade(), fn_object(*f), dropped, fn_object(*f)));
-        LOGOS_TRY_VOID(st.drop_function(f->oid));
-        p.engine->fn_bodies.erase(f->oid);
-    }
+    LOGOS_TRY_VOID(drop_objects(st, &p, &ctx, roots, rt.cascade(), &dropped));
     cascade_notice(p, dropped);
     return {};
 }
@@ -2252,7 +1870,11 @@ Expected<void> create_trigger(Prepared& p)
     tr.timing = d.timing;
     tr.events = d.events;
     tr.row = d.row;
-    tr.when = d.when ? when_with_schemas(st, *t, d.when_text) : std::string();   // S8
+    if (d.when) {   // S8, S9
+        auto w = when_with_schemas(st, *t, d.when_text);
+        tr.when = std::move(w.text);
+        tr.when_expr = std::move(w.expr);
+    }
     tr.args = d.args;
     for (const auto& c: d.update_cols) {
         const int i = t->find(c);
@@ -2264,16 +1886,7 @@ Expected<void> create_trigger(Prepared& p)
         tr.update_cols.push_back(a);
     }
     // WHEN compiled now: its syntax errors at CREATE (PostgreSQL's transformWhereClause).
-    if (d.when) {
-        auto w = std::make_shared<Function>();
-        w->name = d.name;
-        w->language = "plpgsql";
-        w->ret = SqlType{TypeId::boolean};
-        w->ret_name = "boolean";
-        w->body = "BEGIN RETURN (" + tr.when + "); END";
-        if (auto c = function_compile(*w); !c) return Unexpected(std::move(c.error()));
-        tr.when_fn->fn = std::move(w);
-    }
+    if (d.when) { LOGOS_TRY_VOID(compile_when(tr)); }
     const std::string sql = trigger_def(st, *t, tr);
     const Trigger made = tr;
     if (auto old = std::ranges::find(t->triggers, d.name, &Trigger::name); old != t->triggers.end()) {

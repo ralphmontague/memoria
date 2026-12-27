@@ -182,6 +182,12 @@ public:
         (void)sql;
         return sql_error("0A000", "nested statements need a session");
     }
+    // S9: that of a statement parsed already.
+    virtual Expected<std::shared_ptr<NestedStmt>> nested_prepare(const StmtP& s)
+    {
+        (void)s;
+        return sql_error("0A000", "nested statements need a session");
+    }
     // It run: `scope` the variables' names (none: $1.. only, EXECUTE's), `types`
     // and `params` their slots'; `max_rows` rows kept (0: all).
     virtual Expected<NestedResult> nested_run(NestedStmt& s, const ParamScope* scope, std::span<const SqlType> types,

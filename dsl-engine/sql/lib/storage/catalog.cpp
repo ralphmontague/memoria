@@ -106,8 +106,7 @@ Expected<void> Storage::redefine_type(std::shared_ptr<UserType> u)
     LOGOS_TRY(auto o, m.object(u->oid));
     o.sql = u->sql;
     if (u->kind == 'd') { LOGOS_TRY(o.def, domain_def_of(*u, m.cat())); }   // S4
-    LOGOS_TRY(auto bytes, Impl::encode(o));
-    LOGOS_TRY_VOID(m.obj_update(u->oid, bytes));
+    LOGOS_TRY_VOID(m.save(u->oid, o));
     if (u->kind == 'd') {
         // G3b: the columns of it with its default (theirs not their own) take the new one.
         for (auto& [k, t]: c.tables) {
@@ -229,8 +228,7 @@ Expected<void> Storage::move_collation(uint64_t rid, std::string_view name, uint
         LOGOS_TRY(auto k, m.dep_key(ref, rid));
         LOGOS_TRY_VOID(catch_as_error([&]{ c.depends->upsert(k); }));
     }
-    LOGOS_TRY(auto bytes, Impl::encode(o));
-    LOGOS_TRY_VOID(m.obj_update(rid, bytes));
+    LOGOS_TRY_VOID(m.save(rid, o));
     auto uc = std::make_shared<UserCollation>(*it->second);
     CollationDesc d = collation_desc(uc->id);
     d.name = uc->name = std::string(name);
@@ -333,8 +331,7 @@ Expected<void> Storage::put_ts_object(std::shared_ptr<tsearch::Object> x)
             LOGOS_TRY(auto k, m.dep_key(rf, rid));
             LOGOS_TRY_VOID(catch_as_error([&]{ c.depends->upsert(k); }));
         }
-        LOGOS_TRY(auto bytes, Impl::encode(o));
-        LOGOS_TRY_VOID(m.obj_update(rid, bytes));
+        LOGOS_TRY_VOID(m.save(rid, o));
         x->oid = catalog().pg_oid(rid);
     }
     m.wcat().ts_objects[x->rid] = std::move(x);
@@ -388,8 +385,7 @@ Expected<void> Storage::update_extension(uint64_t rid, std::string version, uint
         LOGOS_TRY(auto k, m.dep_key(ref, rid));
         LOGOS_TRY_VOID(catch_as_error([&]{ c.depends->upsert(k); }));
     }
-    LOGOS_TRY(auto bytes, Impl::encode(o));
-    LOGOS_TRY_VOID(m.obj_update(rid, bytes));
+    LOGOS_TRY_VOID(m.save(rid, o));
     auto x = std::make_shared<Extension>(*it->second);
     x->version = std::move(version);
     x->schema = schema;
@@ -430,6 +426,7 @@ Expected<void> Storage::create_function(std::shared_ptr<Function> f)
     // (PostgreSQL's "effectively temporary"), gone with the session.
     const bool tmp = std::ranges::any_of(o.refs, [](uint64_t r) { return temp_id(r); });
     if (f->def) { LOGOS_TRY(o.def, storage_impl::copy_def(*f->def)); }   // M3 Q5
+    LOGOS_TRY(o.argdef, l3::arg_defaults_of(*f, m.cat()));   // S9
     LOGOS_TRY_VOID(m.write_on(tmp));
     LOGOS_TRY(f->oid, m.add_object(o, tmp));
     m.wcat().functions[f->oid] = std::move(f);
@@ -486,8 +483,8 @@ Expected<void> Storage::replace_function(std::shared_ptr<Function> f)
     o.sql = f->sql;
     o.def = {};   // M3 Q5: a rename's copy keeps its tree; a new body has none (set_function_def's)
     if (f->def) { LOGOS_TRY(o.def, storage_impl::copy_def(*f->def)); }
-    LOGOS_TRY(auto bytes, Impl::encode(o));
-    LOGOS_TRY_VOID(m.obj_update(f->oid, bytes));
+    LOGOS_TRY(o.argdef, l3::arg_defaults_of(*f, m.cat()));   // S9
+    LOGOS_TRY_VOID(m.save(f->oid, o));
     it->second = std::move(f);
     if (before) { LOGOS_TRY_VOID(storage_impl::reread_dependents(m, *before)); }
     catalog_->version++;
@@ -557,8 +554,7 @@ Expected<void> Storage::redefine_sequence(std::string_view key, std::shared_ptr<
     LOGOS_TRY_VOID(m.write_on(temp_id(it->second->oid)));
     LOGOS_TRY(auto o, m.object(it->second->oid));
     o.sql = q->sql;
-    LOGOS_TRY(auto bytes, Impl::encode(o));
-    LOGOS_TRY_VOID(m.obj_update(q->oid, bytes));
+    LOGOS_TRY_VOID(m.save(q->oid, o));
     it->second = std::move(q);
     catalog_->version++;
     return {};
@@ -649,8 +645,7 @@ Expected<void> Storage::replace_role(Role r)
             const uint64_t at = it->second;
             LOGOS_TRY(auto o, m.object(at));
             d.pg_oid = o.pg_oid;
-            LOGOS_TRY(auto bytes, Impl::encode(d));
-            LOGOS_TRY_VOID(m.obj_update(at, bytes));
+            LOGOS_TRY_VOID(m.save(at, d));
         }
         else {
             LOGOS_TRY(uint64_t at, m.add_object(d));
@@ -673,8 +668,7 @@ Expected<void> Storage::replace_role(Role r)
     }
     ObjDoc d = Impl::role_doc(r);
     d.pg_oid = o.pg_oid;
-    LOGOS_TRY(auto bytes, Impl::encode(d));
-    LOGOS_TRY_VOID(m.obj_update(r.oid, bytes));
+    LOGOS_TRY_VOID(m.save(r.oid, d));
     m.wcat().roles.erase(old->name);
     std::string name = r.name;
     m.wcat().roles.emplace(std::move(name), std::make_shared<const Role>(std::move(r)));

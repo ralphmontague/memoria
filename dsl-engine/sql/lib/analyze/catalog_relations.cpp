@@ -642,6 +642,13 @@ std::string_view shown_name(std::string_view name)
     return name;
 }
 
+// A relation's as a regclass constant has it: a temporary one's bare too (it is the first seen).
+std::string_view shown_relation(std::string_view name)
+{
+    if (!whole_names && name.starts_with("pg_temp.")) return name.substr(8);
+    return shown_name(name);
+}
+
 // A function's name: a user's (it has a schema) quoted by parts; one that would be a
 // built-in's without `public` keeps it.
 std::string function_name_sql(std::string_view op)
@@ -752,13 +759,23 @@ std::string expr_sql(ExprRef e)
                 for (auto& c: w) c = char(std::toupper(uint8_t(c)));
                 return w + "(" + list(e.args()) + ")";
             }
-            return function_name_sql(e.op()) + "(" + std::string(e.distinct() ? "DISTINCT " : "") + list(e.args()) + ")";
+            {
+                std::string r = function_name_sql(e.op()) + "(" + (e.distinct() ? "DISTINCT " : "");
+                const auto names = e.arg_names();   // S9: a call by names means its names
+                for (size_t i = 0; i < e.args().size(); i++) {
+                    if (i) r += ", ";
+                    if (int(i) == e.variadic()) r += "VARIADIC ";
+                    if (i < names.size() && !names[i].empty()) r += sql_ident(names[i]) + " => ";
+                    r += expr_sql(e.args()[i]);
+                }
+                return r + ")";
+            }
         case EK::cast:
             // ruleutils' get_coercion_expr: a constant's as it is, another's in parentheses.
             if (e.args()[0].kind() == EK::literal) {
                 if (e.args()[0].lit() == Lit::string && e.type().name == "regclass") {
                     std::string r = "'";
-                    for (char c: shown_name(e.args()[0].text())) r += c == '\'' ? std::string("''") : std::string(1, c);
+                    for (char c: shown_relation(e.args()[0].text())) r += c == '\'' ? std::string("''") : std::string(1, c);
                     return r + "'::regclass";
                 }
                 return expr_sql(e.args()[0]) + "::" + type_name_sql(e.type());
@@ -836,6 +853,7 @@ struct IndexRow {
     std::vector<SqlType> types;
     std::vector<int16_t> options;
     std::string exprs, pred, with;
+    std::string pred_pretty;   // pg_get_indexdef(.., true)'s
     std::vector<std::string> key_text;   // an expression's alone (pg_get_indexdef's of one column)
     // P1c2a: a partitioned table's (relkind I), the PostgreSQL OID of the
     // index it is a partition of (0: none), indisvalid, an index attached to it.
@@ -1101,7 +1119,10 @@ std::vector<IndexRow> index_rows(StoreAccess& st, const SessionCatalog::Contents
         row.options.resize(ix->cols.size());
         row.opclasses = ix->opclasses;
         row.nulls_not_distinct = ix->nulls_not_distinct;
-        if (ix->where) row.pred = expr_sql(*ix->where);
+        if (ix->where) {
+            row.pred = expr_sql(*ix->where);
+            row.pred_pretty = expr_sql_paren_pretty(*ix->where);
+        }
         for (size_t i = 0; i < ix->reloptions.size(); i++) row.with += (i ? ", " : "") + reloption_text(ix->reloptions[i]);
         row.reloptions = ix->reloptions;
         if (ix->gin && !ix->cols.empty()) {
@@ -1125,7 +1146,7 @@ std::vector<IndexRow> index_rows(StoreAccess& st, const SessionCatalog::Contents
     return r;
 }
 
-std::string index_def(const IndexRow& ix)
+std::string index_def(const IndexRow& ix, bool pretty = false)
 {
     std::string r = std::format("CREATE {}INDEX {} ON {}{}.{} USING {} (", ix.unique ? "UNIQUE " : "", sql_ident(ix.name),
                                 ix.parted ? "ONLY " : "", sql_ident(ix.schema_name), sql_ident(ix.table),
@@ -1143,7 +1164,7 @@ std::string index_def(const IndexRow& ix)
     r += include_sql(ix.inc_cols);   // PB4
     if (ix.nulls_not_distinct) r += " NULLS NOT DISTINCT";   // H-R7
     if (!ix.with.empty()) r += " WITH (" + ix.with + ")";
-    if (!ix.pred.empty()) r += " WHERE " + ix.pred;
+    if (!ix.pred.empty()) r += " WHERE " + (pretty ? ix.pred_pretty : ix.pred);
     return r;
 }
 
@@ -1707,7 +1728,7 @@ CatalogCache& catalog_cache(StoreAccess& st)
 
 }
 
-std::optional<std::string> index_definition(StoreAccess& st, uint64_t oid, int column)
+std::optional<std::string> index_definition(StoreAccess& st, uint64_t oid, int column, bool pretty)
 {
     auto& cache = catalog_cache(st);
     if (!cache.indexes) {
@@ -1727,7 +1748,7 @@ std::optional<std::string> index_definition(StoreAccess& st, uint64_t oid, int c
         if (size_t(column) <= ix.keys.size()) return ix.keys[size_t(column - 1)];
         return sql_ident(ix.cols[size_t(column - 1)]);
     }
-    return index_def(ix);
+    return index_def(ix, pretty);
 }
 
 std::optional<std::string> constraint_definition(StoreAccess& st, uint64_t oid)

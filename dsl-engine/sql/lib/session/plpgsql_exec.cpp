@@ -475,7 +475,7 @@ struct Exec {
             c.scoped = true;
         }
         if (!c.stmt || c.types != ts_buf || dynamic) {
-            LOGOS_TRY(c.stmt, session.nested_prepare(sql));
+            LOGOS_TRY(c.stmt, fn && fn->condition ? session.nested_prepare(fn->condition) : session.nested_prepare(sql));
             c.types = ts_buf;
         }
         const ParamScope* sc = dynamic ? nullptr : &c.scope;

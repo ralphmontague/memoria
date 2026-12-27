@@ -220,7 +220,8 @@ struct Trigger {
     uint8_t events{};                  // TrigInsert | TrigDelete | TrigUpdate | TrigTruncate
     bool row{};                        // FOR EACH ROW
     std::vector<int16_t> update_cols;  // UPDATE OF's columns by attnum
-    std::string when;                  // WHEN's condition as written; empty: none
+    std::string when;                  // WHEN's condition's text; empty: none
+    ExprH when_expr;                   // S9: the condition, its calls by their functions' RIDs
     std::vector<std::string> args;     // the function's arguments (TG_ARGV)
     char enabled{'O'};                 // pg_trigger's tgenabled: 'O', 'D', 'A', 'R'
     // P1c3: a partition's clone of its parent's row trigger: the parent's
@@ -572,6 +573,7 @@ struct Function {
         SqlType type;
         std::string type_name;         // as PostgreSQL names it (format_type)
         std::string def_sql;           // its DEFAULT's text; empty: none
+        ExprH def_expr;                // S9: the DEFAULT, its calls by their functions' RIDs
         uint64_t rowtype{};            // a table's row type: the table's RID
         uint64_t domain{};             // G3b: a domain's RID (`type` its base's)
         // F7: a polymorphic pseudo-type ('e' anyelement, 'a' anyarray, 'n'
@@ -626,6 +628,8 @@ struct Function {
     bool window{};                     // WINDOW (refused at CREATE: not supported)
     // A PL/pgSQL body parsed (at CREATE and at load).
     std::shared_ptr<const plpgsql::Function> pl;
+    // S9: a trigger's WHEN: the body's one expression as a SELECT, its calls by RID.
+    StmtP condition;
     // LANGUAGE c, internal: its registration (null: the program has none of
     // that name; a call is then 42883).
     const NativeFunction* native{};

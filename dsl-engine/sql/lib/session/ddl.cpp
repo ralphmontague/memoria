@@ -797,7 +797,11 @@ static Expected<void> alter_table_action(Prepared& p, [[maybe_unused]] Ctx& ctx)
                                          detail, "Use DROP ... CASCADE to drop the dependent objects too.");
         }
         std::vector<std::string> dropped;
-        LOGOS_TRY_VOID(drop_relations(st, views, true, "view", &dropped, true));
+        std::vector<DepObject> roots;
+        for (const auto& vk: views) {
+            if (auto o = relation_object(st, vk)) roots.push_back(*o);
+        }
+        LOGOS_TRY_VOID(drop_objects(st, &p, &ctx, roots, true, &dropped, true));
         cascade_notice(p, dropped);
         return {};
     };
@@ -852,7 +856,7 @@ static Expected<void> alter_table_action(Prepared& p, [[maybe_unused]] Ctx& ctx)
         // below over the new names (they were left naming the old one, the trigger
         // failing at its next firing).
         struct When {
-            std::string key, trigger, was;
+            std::string key, trigger;
             l3::Tree tree;
         };
         std::vector<When> whens;
@@ -860,9 +864,8 @@ static Expected<void> alter_table_action(Prepared& p, [[maybe_unused]] Ctx& ctx)
         for (size_t i = 0; i < tree.size(); i++) {
             for (const auto& tr: tree[i]->triggers) {
                 if (tr.when.empty()) continue;
-                LOGOS_TRY(auto w, l3::when_tree(tr.when, *tree[i]));
-                LOGOS_TRY(auto was, l3::when_text(w.root(), *tree[i]));
-                whens.push_back({rel_key(tree[i]->schema, tree[i]->name), tr.name, std::move(was), std::move(w)});
+                LOGOS_TRY(auto w, l3::when_tree(tr.when_expr, *tree[i], &st.catalog().cat()));
+                whens.push_back({rel_key(tree[i]->schema, tree[i]->name), tr.name, std::move(w)});
             }
             if (!tree[i]->part_spec) continue;
             const uint64_t up = tree[i]->oid;
@@ -875,12 +878,14 @@ static Expected<void> alter_table_action(Prepared& p, [[maybe_unused]] Ctx& ctx)
         LOGOS_TRY_VOID(st.redefine(key, nt, true, &renamed));
         for (const auto& w: whens) {
             auto cur = st.catalog().table(w.key);
-            LOGOS_TRY(auto when, l3::when_text(w.tree.root(), *cur));
-            if (when == w.was) continue;   // not of the column
+            LOGOS_TRY(auto expr, l3::when_ast(w.tree.root(), *cur, &st.catalog().cat()));
+            LOGOS_TRY(auto when, l3::stored_text(*expr));
             const auto tr = std::ranges::find(cur->triggers, w.trigger, &Trigger::name);
             if (tr == cur->triggers.end()) return sql_error("XX000", std::format("trigger {} of {} is not there after a rename", w.trigger, cur->name));
+            if (when == tr->when) continue;   // not of the column
             Trigger n = *tr;
             n.when = std::move(when);
+            n.when_expr = std::move(expr);
             n.when_fn = std::make_shared<TriggerWhen>();
             std::string sql = trigger_def(st, *cur, n);
             LOGOS_TRY_VOID(st.replace_trigger(w.key, w.trigger, std::move(n), std::move(sql)));
@@ -1160,48 +1165,16 @@ Expected<void> run_drop_relation(Prepared& p, [[maybe_unused]] Ctx& ctx)
                                          std::format("You can drop index {} instead.", un));
         }
     }
-    std::map<std::string, std::string> part_via;   // P1b: a partition added: the relation named
-    if (p.stmt->kind == SK::drop_table) {
-        for (const auto& key: keys) {
-            if (auto t = st.catalog().table(key)) { LOGOS_TRY_VOID(not_in_use(p, *t, s.matview() ? "DROP MATERIALIZED VIEW" : "DROP TABLE")); }
+    std::vector<DepObject> roots;
+    for (const auto& key: keys) {
+        if (auto t = st.catalog().table(key); t && p.stmt->kind == SK::drop_table) {
+            LOGOS_TRY_VOID(not_in_use(p, *t, s.matview() ? "DROP MATERIALIZED VIEW" : "DROP TABLE"));
         }
-        // P1b: a partitioned relation's partitions go with it; a
-        // partition's rows with it (its root's not dropped).
-        const size_t named = keys.size();
-        for (size_t i = 0; i < named; i++) {
-            const auto via_key = keys[i];
-            uint64_t oid = 0;
-            if (auto t = st.catalog().table(keys[i]); t && t->part_spec) oid = t->oid;
-            if (!oid) continue;
-            LOGOS_TRY(auto tree, partition_tree(st, oid));
-            if (!tree) continue;
-            for (uint64_t c: partition_subtree(*tree, oid)) {
-                auto it = tree->parent.find(c);
-                const auto& ck = it->second.first->children[it->second.second].key;
-                if (std::ranges::find(keys, ck) == keys.end()) {
-                    keys.push_back(ck);
-                    part_via[ck] = via_key;
-                }
-            }
-        }
+        roots.push_back(*relation_object(st, key));
     }
-    std::vector<std::string> dropped, fdropped;
-    {
-        // The functions of their row types, of their names in SQL-standard
-        // bodies (docs/sql-functions-design.md): dropped with CASCADE, else 2BP01.
-        for (const auto& key: keys) {
-            uint64_t rid = 0;
-            std::string name;
-            if (auto t = st.catalog().table(key)) rid = t->oid, name = t->name;
-            else if (const auto* v = st.catalog().view(key)) rid = v->oid, name = v->name;
-            if (!rid) continue;
-            const std::string what = std::format("{} {}", kind, name);
-            LOGOS_TRY_VOID(drop_dependent_functions(p, {rid}, s.cascade(), what, fdropped, what));
-        }
-    }
-    LOGOS_TRY_VOID(drop_relations(st, keys, s.cascade(), kind, &dropped, false, &part_via));
-    dropped.insert(dropped.end(), fdropped.begin(), fdropped.end());
-    LOGOS_TRY_VOID(drop_orphan_functions(p, dropped));
+    // Its partitions, sequences and row type go with a relation (S9b: drop_objects).
+    std::vector<std::string> dropped;
+    LOGOS_TRY_VOID(drop_objects(st, &p, &ctx, roots, s.cascade(), &dropped));
     cascade_notice(p, dropped);
     return {};
 }
@@ -1228,14 +1201,10 @@ Expected<void> run_drop_sequence(Prepared& p, [[maybe_unused]] Ctx& ctx)
         }
         if (std::find(keys.begin(), keys.end(), key) == keys.end()) keys.push_back(key);
     }
-    std::vector<std::string> dropped, fdropped;
-    for (const auto& key: keys) {
-        auto q = st.catalog().sequence(key);
-        const std::string what = "sequence " + q->name;
-        LOGOS_TRY_VOID(drop_dependent_functions(p, {q->oid}, s.cascade(), what, fdropped, what));
-    }
-    LOGOS_TRY_VOID(drop_relations(st, keys, s.cascade(), "sequence", &dropped));
-    dropped.insert(dropped.end(), fdropped.begin(), fdropped.end());
+    std::vector<DepObject> roots;
+    for (const auto& key: keys) roots.push_back(*relation_object(st, key));
+    std::vector<std::string> dropped;
+    LOGOS_TRY_VOID(drop_objects(st, &p, &ctx, roots, s.cascade(), &dropped));
     cascade_notice(p, dropped);
     return {};
 }
@@ -1376,112 +1345,9 @@ Expected<void> run_drop_schema(Prepared& p, [[maybe_unused]] Ctx& ctx)
                 cascade_notice(p, gone);
             }
         }
-        const auto rels = st.catalog().relations_in(*oid);
-        const auto fns = st.catalog().functions(*oid, {});
-        // Its user types (enums, domains, composites, ranges).
-        std::vector<std::shared_ptr<const UserType>> types;
-        for (auto& u: st.catalog().user_types()) {
-            if (u->schema == *oid) types.push_back(std::move(u));
-        }
-        if ((!rels.empty() || !fns.empty() || !types.empty()) && !s.cascade()) {
-            // reportDependentObjects' DETAIL (K-R3).
-            LOGOS_TRY(auto objs, schema_dependents(st, name, rels, fns, types));
-            std::string detail;
-            for (const auto& [what, on]: objs) detail += std::format("{}{} depends on {}", detail.empty() ? "" : "\n", what, on);
-            return sql_error_detail_hint("2BP01", std::format("cannot drop schema {} because other objects depend on it", name), detail,
-                                         "Use DROP ... CASCADE to drop the dependent objects too.");
-        }
-        // The NOTICE's objects, as the DETAIL's (K-R3), found before they go.
-        LOGOS_TRY(auto objs, schema_dependents(st, name, rels, fns, types));
         std::vector<std::string> dropped;
-        std::vector<std::pair<uint64_t, std::string>> fdropped;   // by RID: their order of creation
-        // Its relations' names in drop_relations' words, their RIDs.
-        std::map<std::string, uint64_t> rel_rids;
-        for (const auto& k: rels) {
-            if (auto t = st.catalog().table(k)) rel_rids.emplace("table " + t->name, t->oid);
-            else if (const auto* v = st.catalog().view(k)) rel_rids.emplace("view " + v->name, v->oid);
-            else if (auto q = st.catalog().sequence(k)) rel_rids.emplace("sequence " + q->name, q->oid);
-        }
-        // Its functions (their triggers on other schemas' relations
-        // first), and the functions of its tables' row types.
-        {
-            const std::unordered_set<std::string> inside(rels.begin(), rels.end());
-            // (relation key, trigger), found before any goes.
-            std::vector<std::pair<std::string, std::string>> trs;
-            auto of = [&](std::string k, const std::vector<Trigger>& list) {
-                if (inside.contains(k)) return;
-                for (const auto& tr: list) {
-                    if (std::ranges::any_of(fns, [&](const auto& f) { return f->oid == tr.fn; })) trs.emplace_back(k, tr.name);
-                }
-            };
-            {
-                const auto c = st.catalog().contents();
-                for (const auto& t: c.tables) of(rel_key(t->schema, t->name), t->triggers);
-                for (const auto* v: c.views) of(rel_key(v->schema, v->name), v->triggers);
-            }
-            for (const auto& [k, n]: trs) {
-                LOGOS_TRY_VOID(st.drop_trigger(k, n));
-            }
-        }
-        for (const auto& f: fns) {
-            LOGOS_TRY_VOID(st.drop_function(f->oid));
-            p.engine->fn_bodies.erase(f->oid);
-            fdropped.emplace_back(f->oid, fn_object(*f));
-        }
-        {
-            std::vector<uint64_t> rids;
-            for (const auto& k: rels) {
-                if (auto t = st.catalog().table(k)) rids.push_back(t->oid);
-            }
-            for (const auto& f: st.catalog().contents().functions) {
-                const auto rts = f->rowtypes();
-                if (!std::ranges::any_of(rts, [&](uint64_t r) { return std::ranges::find(rids, r) != rids.end(); })) continue;
-                LOGOS_TRY_VOID(st.drop_function(f->oid));
-                p.engine->fn_bodies.erase(f->oid);
-                fdropped.emplace_back(f->oid, fn_object(*f));
-            }
-        }
-        LOGOS_TRY_VOID(drop_relations(st, rels, true, "schema", &dropped, true));
-        // Its types, as DROP TYPE ... CASCADE (what of other schemas uses
-        // them goes too: a column, a function, a domain over one); one
-        // gone with another's cascade skipped. Their notices are the
-        // statement's below.
-        for (const auto& u: types) {
-            if (!st.catalog().user_type_by_rid(u->oid)) continue;
-            const StmtP whole = p.stmt;
-            LOGOS_TRY(auto stmts, parse_sql(std::format("DROP {} IF EXISTS {}.{} CASCADE", u->kind == 'd' ? "DOMAIN" : "TYPE",
-                                                        sql_ident(name), sql_ident(u->name))));
-            p.stmt = stmts.at(0);
-            const auto notices = p.notices.size();
-            auto r = run_ddl(p, ctx);
-            p.notices.resize(notices);
-            p.stmt = whole;
-            if (!r) return r;
-        }
-        {
-            // PostgreSQL's notice lists them by their creation.
-            std::vector<std::pair<uint64_t, std::string>> all = std::move(fdropped);
-            uint64_t last = 0;
-            for (auto& d: dropped) {
-                if (auto it = rel_rids.find(d); it != rel_rids.end()) last = it->second;
-                all.emplace_back(last, std::move(d));
-            }
-            std::ranges::stable_sort(all, {}, &std::pair<uint64_t, std::string>::first);
-            dropped.clear();
-            for (auto& [r, d]: all) dropped.push_back(std::move(d));
-        }
-        // findDependentObjects' order and names (K-R3); what the drops
-        // found beyond them (defaults of sequences) after.
-        {
-            std::vector<std::string> shown;
-            for (const auto& [what, on]: objs) shown.push_back(what);
-            for (auto& d: dropped) {
-                if (d.starts_with("default value")) shown.push_back(std::move(d));
-            }
-            dropped = std::move(shown);
-        }
+        LOGOS_TRY_VOID(drop_objects(st, &p, &ctx, {DepObject{DepObject::K::schema, *oid, {}}}, s.cascade(), &dropped));
         cascade_notice(p, dropped);
-        LOGOS_TRY_VOID(st.drop_schema(name));
     }
     return {};
 }

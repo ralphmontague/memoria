@@ -1,0 +1,3 @@
+# stored_deps.sql: the units known to differ from PostgreSQL 19 (docs/sql-stored-expressions-design.md, S9).
+31    # a VARIADIC call printed as written, v2(1, 2, 3), not v2(VARIADIC ARRAY[1, 2, 3]): the same call - D
+67    # the same call - D

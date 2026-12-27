@@ -755,9 +755,10 @@ TEST_CASE("sql m3: Q6, dependencies are the trees' objects", "[sql][m3]")
     auto r = db->exec("DROP FUNCTION h(int)");
     REQUIRE(!r);
     CHECK(sqlstate(r.error()) == "2BP01");
-    CHECK(sql_detail(r.error()) == "policy p on table t depends on function h(integer)\n"
+    CHECK(sql_detail(r.error()) == "function f(integer) depends on function h(integer)\n"   // (as PostgreSQL 19 lists them)
                                    "view v depends on function h(integer)\n"
-                                   "materialized view mv depends on function h(integer)");
+                                   "materialized view mv depends on function h(integer)\n"
+                                   "policy p on table t depends on function h(integer)");
     r = db->exec("ALTER TABLE t ALTER COLUMN a TYPE bigint");
     REQUIRE(!r);
     CHECK(sql_message(r.error()) == "cannot alter type of a column used by function or procedure");

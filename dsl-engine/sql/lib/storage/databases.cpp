@@ -48,8 +48,7 @@ Expected<void> Storage::set_db_attrs(DbAttrs a)
         LOGOS_TRY(auto o, m.object(old->rid));
         ObjDoc d = Impl::dbattr_doc(a);
         d.pg_oid = o.pg_oid;
-        LOGOS_TRY(auto bytes, Impl::encode(d));
-        LOGOS_TRY_VOID(m.obj_update(old->rid, bytes));
+        LOGOS_TRY_VOID(m.save(old->rid, d));
         m.wcat().dbattrs[a.datoid] = std::make_shared<const DbAttrs>(std::move(a));
     }
     else {
@@ -73,8 +72,7 @@ Expected<void> Storage::set_owner(uint64_t rid, uint64_t role)
     LOGOS_TRY_VOID(m.write_on(temp_id(rid)));
     LOGOS_TRY(auto o, m.object(rid));
     o.rolowner = role;
-    LOGOS_TRY(auto bytes, Impl::encode(o));
-    LOGOS_TRY_VOID(m.obj_update(rid, bytes));
+    LOGOS_TRY_VOID(m.save(rid, o));
     if (role) m.wcat().owners[rid] = role;
     else m.wcat().owners.erase(rid);
     catalog_->version++;
@@ -115,8 +113,7 @@ Expected<void> Storage::set_comment(uint64_t rid, char kind, std::string key, st
     if (text && !text->empty()) c[{kind, std::move(key)}] = std::move(*text);
     else c.erase({kind, key});
     o.comments = text_of_comments(c);
-    LOGOS_TRY(auto bytes, Impl::encode(o));
-    LOGOS_TRY_VOID(m.obj_update(at, bytes));
+    LOGOS_TRY_VOID(m.save(at, o));
     if (c.empty()) m.wcat().comments.erase(rid);
     else m.wcat().comments[rid] = std::make_shared<const ObjectComments>(std::move(c));
     catalog_->version++;
@@ -136,8 +133,7 @@ Expected<void> Storage::set_acl(uint64_t rid, Acl a)
     LOGOS_TRY_VOID(m.write_on(temp_id(rid)));
     LOGOS_TRY(auto o, m.object(rid));
     Impl::doc_of_acl(o, a);
-    LOGOS_TRY(auto bytes, Impl::encode(o));
-    LOGOS_TRY_VOID(m.obj_update(rid, bytes));
+    LOGOS_TRY_VOID(m.save(rid, o));
     if (a.empty()) m.wcat().acls.erase(rid);
     else m.wcat().acls[rid] = std::make_shared<const Acl>(std::move(a));
     catalog_->version++;
@@ -161,8 +157,7 @@ Expected<void> Storage::set_default_acls(std::vector<DefaultAcl> d)
                                              uint64_t(i.privs) | uint64_t(i.grants) << 32});
         }
     }
-    LOGOS_TRY(auto bytes, Impl::encode(o));
-    LOGOS_TRY_VOID(m.obj_update(DatabaseOid, bytes));
+    LOGOS_TRY_VOID(m.save(DatabaseOid, o));
     std::erase_if(d, [](const DefaultAcl& x) { return x.items.empty(); });
     m.wcat().default_acls = std::move(d);
     catalog_->version++;
@@ -195,8 +190,7 @@ Expected<void> Storage::relink_sequence(std::string_view key, uint64_t owner, in
     o.owner = Impl::owner_of(*q);
     o.defaults.clear();
     for (const auto& [t, c]: q->defaults) o.defaults.insert(o.defaults.end(), {t, uint64_t(c)});
-    LOGOS_TRY(auto bytes, Impl::encode(o));
-    LOGOS_TRY_VOID(m.obj_update(q->oid, bytes));
+    LOGOS_TRY_VOID(m.save(q->oid, o));
     // A new default reads as the load writes it: nextval of the sequence's name now.
     for (const auto& d: q->defaults) {
         if (std::ranges::find(it->second->defaults, d) == it->second->defaults.end()) m.seq_default_set(*q, d.first, d.second);
@@ -378,10 +372,8 @@ DefsBefore defs_before(const Catalog& c)
         if (auto d = l3::table_def(*t, c)) b.tables.push_back({t->oid, std::move(*d), l3::expression_texts(*t)});
         for (const auto& tr: t->triggers) {
             if (tr.when.empty()) continue;
-            auto w = l3::when_tree(tr.when, *t, &c);
-            if (!w) continue;
-            auto text = l3::when_text(w->root(), *t, &c);
-            if (text) b.whens.push_back({tr.oid, t->oid, w->doc(), std::move(*text)});
+            auto w = l3::when_tree(tr.when_expr, *t, &c);
+            if (w) b.whens.push_back({tr.oid, t->oid, w->doc()});
         }
     }
     for (const auto& [k, ix]: c.indexes) {
@@ -393,6 +385,9 @@ DefsBefore defs_before(const Catalog& c)
     for (const auto& [k, u]: c.types) {
         if (u->kind != 'd') continue;
         if (auto d = l3::domain_def(*u, c)) b.domains.push_back({u->oid, std::move(*d), l3::expression_texts(*u)});
+    }
+    for (const auto& [rid, f]: c.functions) {
+        if (auto d = l3::arg_defaults_of(*f, c); d && *d) b.functions.push_back({rid, std::move(*d)});
     }
     return b;
 }
@@ -423,11 +418,17 @@ Expected<lw::WritCtr> copy_def(const lw::WritCtr& d)
     return r;
 }
 
-Expected<std::string> printed_query(const lw::WritCtr& def, const Catalog& c)
+// S9: a stored query as it is bound: its tree's, its calls by their functions' RIDs.
+Expected<QueryH> stored_query(const lw::WritCtr& def, const Catalog& c)
 {
     l3::Scope sc;
     sc.cat = &c;
-    LOGOS_TRY(auto q, l3::query_l2(def, sc));   // B6e2
+    return l3::query_l2(def, sc);   // B6e2
+}
+
+Expected<std::string> printed_query(const lw::WritCtr& def, const Catalog& c)
+{
+    LOGOS_TRY(auto q, stored_query(def, c));
     return query_sql(*q);
 }
 
@@ -514,14 +515,12 @@ Expected<void> reread_views(Storage::Impl& m)
         v.def_text = text;
         LOGOS_TRY(auto sql, with_query_text(v.sql, text, std::format("view {}", v.name)));
         if (sql == v.sql) continue;
-        LOGOS_TRY(auto again, parse_sql(sql));
         LOGOS_TRY_VOID(m.write_on(temp_id(v.oid)));
         LOGOS_TRY(auto o, m.object(v.oid));
         o.sql = sql;
-        LOGOS_TRY(auto bytes, Storage::Impl::encode(o));
-        LOGOS_TRY_VOID(m.obj_update(v.oid, bytes));
+        LOGOS_TRY_VOID(m.save(v.oid, o));
         v.sql = std::move(sql);
-        v.query = statement_query(*again[0]);
+        v.query = std::move(q);
     }
     // Q3b: the materialized views'.
     for (auto& [key, tp]: c.tables) {
@@ -536,15 +535,13 @@ Expected<void> reread_views(Storage::Impl& m)
             tp = std::move(nt);
             continue;
         }
-        LOGOS_TRY(auto again, parse_sql(sql));
         LOGOS_TRY_VOID(m.write_on(temp_id(tp->oid)));
         LOGOS_TRY(auto o, m.object(tp->oid));
         o.mvquery = sql;
-        LOGOS_TRY(auto bytes, Storage::Impl::encode(o));
-        LOGOS_TRY_VOID(m.obj_update(tp->oid, bytes));
+        LOGOS_TRY_VOID(m.save(tp->oid, o));
         auto nt = std::make_shared<Table>(*tp);
         nt->mv_sql = std::move(sql);
-        nt->mv_query = statement_query(*again[0]);
+        nt->mv_query = std::move(q);
         nt->mv_def_text = std::move(text);
         tp = std::move(nt);
     }
@@ -565,8 +562,7 @@ Expected<void> reread_views(Storage::Impl& m)
             LOGOS_TRY_VOID(m.write_on(temp_id(n.oid)));
             LOGOS_TRY(auto o, m.object(n.oid));
             o.sql = policy_sql(n);
-            LOGOS_TRY(auto bytes, Storage::Impl::encode(o));
-            LOGOS_TRY_VOID(m.obj_update(n.oid, bytes));
+            LOGOS_TRY_VOID(m.save(n.oid, o));
             if (!nt) nt = std::make_shared<Table>(*tp);
             nt->policies[i] = std::move(n);
         }
@@ -589,8 +585,7 @@ Expected<void> reread_views(Storage::Impl& m)
         LOGOS_TRY_VOID(m.write_on(temp_id(nf->oid)));
         LOGOS_TRY(auto o, m.object(nf->oid));
         o.sql = nf->sql;
-        LOGOS_TRY(auto bytes, Storage::Impl::encode(o));
-        LOGOS_TRY_VOID(m.obj_update(nf->oid, bytes));
+        LOGOS_TRY_VOID(m.save(nf->oid, o));
         fp = std::move(nf);
     }
     return {};
@@ -603,8 +598,7 @@ Expected<void> reread_dependents(Storage::Impl& m, const DefsBefore& b)
         LOGOS_TRY_VOID(m.write_on(temp_id(oid)));
         LOGOS_TRY(auto o, m.object(oid));
         more(o);
-        LOGOS_TRY(auto bytes, Storage::Impl::encode(o));
-        return m.obj_update(oid, bytes);
+        return m.save(oid, o);
     };
     for (const auto& x: b.tables) {
         auto it = std::ranges::find_if(c.tables, [&](const auto& y) { return y.second->oid == x.rid; });
@@ -655,15 +649,35 @@ Expected<void> reread_dependents(Storage::Impl& m, const DefsBefore& b)
         const auto tr = std::ranges::find(it->second->triggers, x.rid, &Trigger::oid);
         auto e = l3::ir::Expr::view(x.def.root_object());
         if (tr == it->second->triggers.end() || !e) continue;
-        LOGOS_TRY(auto text, l3::when_text(*e, *it->second, &c));
-        if (text == x.text) continue;
+        LOGOS_TRY(auto when, l3::when_ast(*e, *it->second, &c));
+        LOGOS_TRY(auto text, l3::stored_text(*when));
+        if (text == tr->when) continue;
         auto nt = std::make_shared<Table>(*it->second);
         Trigger& n = nt->triggers[size_t(tr - it->second->triggers.begin())];
         n.when = std::move(text);
+        n.when_expr = std::move(when);
         n.when_fn = std::make_shared<TriggerWhen>();   // compiled again
         it->second = nt;
         LOGOS_TRY(auto d, when_def_of(c, it->first, n));
         LOGOS_TRY_VOID(mark(x.rid, [&](ObjDoc& o) { o.def = std::move(d); }));
+    }
+    for (const auto& x: b.functions) {
+        auto it = c.functions.find(x.rid);
+        if (it == c.functions.end()) continue;
+        auto nf = std::make_shared<Function>(*it->second);
+        LOGOS_TRY(const bool changed, l3::read_arg_defaults(x.def, c, *nf));
+        if (!changed) continue;
+        std::string schema;
+        for (const auto& [n, o]: c.schemas) {
+            if (o == nf->schema) schema = n;
+        }
+        nf->sql = function_sql(*nf, schema);
+        LOGOS_TRY(auto d, l3::arg_defaults_of(*nf, c));
+        LOGOS_TRY_VOID(mark(x.rid, [&](ObjDoc& o) {
+            o.sql = nf->sql;
+            o.argdef = std::move(d);
+        }));
+        it->second = std::move(nf);
     }
     return reread_views(m);   // M3 Q3
 }
@@ -714,9 +728,8 @@ Expected<void> Storage::create_table(std::shared_ptr<Table> t)
         for (uint64_t r: rels) {
             if (std::find(o.refs.begin(), o.refs.end(), r) == o.refs.end()) o.refs.push_back(r);
         }
-        LOGOS_TRY(auto stmts, parse_sql(sql));
         t->mv_sql = o.mvquery = sql;
-        t->mv_query = statement_query(*stmts[0]);
+        LOGOS_TRY(t->mv_query, stored_query(*t->mv_def, m.cat()));   // S9
         LOGOS_TRY(o.mvdef, storage_impl::copy_def(*t->mv_def));   // M3 Q3b
         t->mv_def_text = std::move(text);
         o.mvnodata = !t->populated;
@@ -750,8 +763,7 @@ Expected<void> Storage::set_populated(std::string_view key, bool populated)
     LOGOS_TRY_VOID(m.write_on(temp_id(it->second->oid)));
     LOGOS_TRY(auto o, m.object(it->second->oid));
     o.mvnodata = !populated;
-    LOGOS_TRY(auto bytes, Impl::encode(o));
-    LOGOS_TRY_VOID(m.obj_update(it->second->oid, bytes));
+    LOGOS_TRY_VOID(m.save(it->second->oid, o));
     auto t = std::make_shared<Table>(*it->second);   // the version's is not changed
     t->populated = populated;
     it->second = std::move(t);
@@ -973,8 +985,7 @@ Expected<void> Storage::renumber_columns(std::span<const std::pair<std::string, 
         LOGOS_TRY_VOID(m.write_on(temp_id(oid)));
         LOGOS_TRY(auto o, m.object(oid));
         LOGOS_TRY_VOID(by(o));
-        LOGOS_TRY(auto bytes, Impl::encode(o));
-        return m.obj_update(oid, bytes);
+        return m.save(oid, o);
     };
     // The tree with the numbers there are now; null: it has none of them.
     using Def = std::shared_ptr<const lw::WritCtr>;
@@ -1108,8 +1119,7 @@ Expected<void> Storage::remap_fkeys(std::string_view key, const Table& old)
             f = std::move(v);
             LOGOS_TRY(auto o, m.object(f.oid));
             o.fk = Impl::fk_ints(f);
-            LOGOS_TRY(auto b, Impl::encode(o));
-            LOGOS_TRY_VOID(m.obj_update(f.oid, b));
+            LOGOS_TRY_VOID(m.save(f.oid, o));
             catalog_->version++;
         }
     }
@@ -1218,8 +1228,7 @@ Expected<void> Storage::redefine(std::string_view key, std::shared_ptr<Table> nt
         if (nt->large) o.containers.push_back(nt->large);
     }
     LOGOS_TRY(o.def, table_def_of(*nt, m.cat()));
-    LOGOS_TRY(auto bytes, Impl::encode(o));
-    LOGOS_TRY_VOID(m.obj_update(nt->oid, bytes));
+    LOGOS_TRY_VOID(m.save(nt->oid, o));
     // Its indexes' SQL names its columns: written again (a column renamed).
     const std::string schema = catalog().schema_name(nt->schema);
     const auto& before = *it->second;
@@ -1230,8 +1239,7 @@ Expected<void> Storage::redefine(std::string_view key, std::shared_ptr<Table> nt
         LOGOS_TRY(auto io, m.object(ix.oid));
         io.sql = ix.sql;
         LOGOS_TRY(io.def, index_def_of(ix, *nt, m.cat()));
-        LOGOS_TRY(auto ib, Impl::encode(io));
-        LOGOS_TRY_VOID(m.obj_update(ix.oid, ib));
+        LOGOS_TRY_VOID(m.save(ix.oid, io));
     }
     const uint64_t oid = nt->oid;
     const bool parted = bool(nt->part_spec);
@@ -1256,8 +1264,7 @@ Expected<void> Storage::set_index_options(std::string_view key, std::vector<std:
     LOGOS_TRY(auto io, m.object(ix.oid));
     io.sql = ix.sql;
     LOGOS_TRY(io.def, index_def_of(ix, *tt->second, m.cat()));
-    LOGOS_TRY(auto ib, Impl::encode(io));
-    LOGOS_TRY_VOID(m.obj_update(ix.oid, ib));
+    LOGOS_TRY_VOID(m.save(ix.oid, io));
     catalog_->version++;
     return {};
 }
@@ -1458,8 +1465,7 @@ Expected<void> Storage::rebuild(std::string_view key, std::shared_ptr<Table> nt,
         o.containers.push_back(nt->uniques[u].ctr);
     }
     LOGOS_TRY(o.def, table_def_of(*nt, m.cat()));
-    LOGOS_TRY(auto bytes, Impl::encode(o));
-    LOGOS_TRY_VOID(m.obj_update(nt->oid, bytes));
+    LOGOS_TRY_VOID(m.save(nt->oid, o));
     m.wcat().tables[k] = nt;
     m.clustereds.clear();
     catalog_->version++;
@@ -1512,8 +1518,7 @@ Expected<void> Storage::rebuild(std::string_view key, std::shared_ptr<Table> nt,
         io.sql = ix.sql;
         LOGOS_TRY(io.def, index_def_of(ix, *nt, m.cat()));
         io.containers = {ix.ctr};
-        LOGOS_TRY(auto ib, Impl::encode(io));
-        LOGOS_TRY_VOID(m.obj_update(ix.oid, ib));
+        LOGOS_TRY_VOID(m.save(ix.oid, io));
         if (ix.unique && !ix.derived()) nt->uniques.push_back(UniqueKey{ix.name, ix.cols, ix.ctr, false, true, {}, false, false, ix.include});
         m.wcat().indexes.emplace(rel_key(ix.schema, ix.name), std::move(ix));
     }
@@ -1623,8 +1628,7 @@ Expected<void> Storage::set_key_tree(std::string_view table, std::string_view na
     LOGOS_TRY(auto o, m.object(t->oid));
     o.keytree = keytree_text(*t);
     LOGOS_TRY(o.def, table_def_of(*t, m.cat()));
-    LOGOS_TRY(auto b, Impl::encode(o));
-    LOGOS_TRY_VOID(m.obj_update(t->oid, b));
+    LOGOS_TRY_VOID(m.save(t->oid, o));
     catalog_->version++;
     return {};
 }
@@ -1640,8 +1644,7 @@ Expected<void> Storage::set_index_tree(std::string_view key, uint64_t parent, bo
     LOGOS_TRY(auto io, m.object(ix.oid));
     io.ixparent = parent;
     io.ixinvalid = !valid;
-    LOGOS_TRY(auto ib, Impl::encode(io));
-    LOGOS_TRY_VOID(m.obj_update(ix.oid, ib));
+    LOGOS_TRY_VOID(m.save(ix.oid, io));
     ix.parent = parent;
     ix.valid = valid;
     catalog_->version++;
@@ -1703,8 +1706,7 @@ Expected<void> Storage::set_fkey_links(std::string_view key, std::string_view na
     LOGOS_TRY(auto o, m.object(f->oid));
     o.fkparent = f->parent_fk;
     o.fkparts = fkparts_text(*f);
-    LOGOS_TRY(auto b, Impl::encode(o));
-    LOGOS_TRY_VOID(m.obj_update(f->oid, b));
+    LOGOS_TRY_VOID(m.save(f->oid, o));
     catalog_->version++;
     return {};
 }
@@ -1725,7 +1727,7 @@ Expected<lw::WritCtr> when_def_of(const Catalog& c, std::string_view key, const 
     if (tr.when.empty()) return lw::WritCtr{};
     auto it = c.tables.find(key);
     if (it == c.tables.end()) return lw::WritCtr{};
-    LOGOS_TRY(auto d, l3::when_tree(tr.when, *it->second, &c));
+    LOGOS_TRY(auto d, l3::when_tree(tr.when_expr, *it->second, &c));
     return d.doc();
 }
 
@@ -1867,26 +1869,30 @@ Expected<std::vector<std::pair<std::string, uint64_t>>> Storage::dependents(std:
     if (!oid) {
         return r;
     }
-    const Value key = Value::of_int(TypeId::int8, int64_t(oid));
-    std::vector<int64_t> refs;
-    if (!temp_id(oid)) {
-        LOGOS_TRY(refs, m.ids(*m.depends, std::span<const Value>(&key, 1)));
+    LOGOS_TRY(auto refs, depending(oid));
+    for (uint64_t ref: refs) {
+        for (const auto& [n, v]: m.cat().views) {
+            if (v.oid == ref) r.emplace_back(n, v.oid);
+        }
+        for (const auto& [n, t]: m.cat().tables) {   // G11: materialized views
+            if (t->oid == ref && t->matview()) r.emplace_back(n, t->oid);
+        }
     }
-    // The session's temporary views may read it (SS-2: their entries are the session store's).
+    return r;
+}
+
+Expected<std::vector<uint64_t>> Storage::depending(uint64_t oid) const
+{
+    auto& m = *impl_;
+    const Value key = Value::of_int(TypeId::int8, int64_t(oid));
+    LOGOS_TRY(auto refs, m.ids(*m.depends, std::span<const Value>(&key, 1)));   // (a temporary function's: a table's trigger)
+    // The session's temporary objects may name it (SS-2: their entries are the session store's).
     if (m.ts()) {
         LOGOS_TRY(auto oc, m.objs(TempBase));
         LOGOS_TRY(auto more, m.ids(*oc.depends, std::span<const Value>(&key, 1)));
         refs.insert(refs.end(), more.begin(), more.end());
     }
-    for (int64_t ref: refs) {
-        for (const auto& [n, v]: m.cat().views) {
-            if (v.oid == uint64_t(ref)) r.emplace_back(n, v.oid);
-        }
-        for (const auto& [n, t]: m.cat().tables) {   // G11: materialized views
-            if (t->oid == uint64_t(ref) && t->matview()) r.emplace_back(n, t->oid);
-        }
-    }
-    return r;
+    return std::vector<uint64_t>(refs.begin(), refs.end());
 }
 namespace storage_impl {
 
@@ -2179,8 +2185,7 @@ Expected<void> Storage::rename(std::string_view key, std::string_view to)
     LOGOS_TRY(auto new_key, Impl::key(name_key(o.schema, Impl::name_class(o.kind), o.name)));
     LOGOS_TRY(auto r, writ_upsert(*oc.names, new_key.view(), nd));
     (void)r;
-    LOGOS_TRY(auto bytes, Impl::encode(o));
-    LOGOS_TRY_VOID(m.obj_update(oid, bytes));
+    LOGOS_TRY_VOID(m.save(oid, o));
 
     // The engine's catalog.
     if (auto t = m.wcat().tables.find(from_key); t != m.wcat().tables.end()) {
@@ -2235,9 +2240,8 @@ Expected<void> Storage::create_view(View v)
     LOGOS_TRY(auto sql, with_query_text(v.sql, v.def_text, std::format("view {}", v.name)));
     LOGOS_TRY(auto rels, tree_relations(*v.def, m.cat(), 0));
     for (uint64_t r: rels) o.refs.push_back(r);
-    LOGOS_TRY(auto stmts, parse_sql(sql));
     v.sql = o.sql = sql;
-    v.query = statement_query(*stmts[0]);
+    LOGOS_TRY(v.query, stored_query(*v.def, m.cat()));   // S9: its calls by RID, as a load has it
     LOGOS_TRY(o.def, storage_impl::copy_def(*v.def));
     LOGOS_TRY(v.oid, m.add_object(o));
     m.wcat().views.emplace(rel_key(v.schema, v.name), std::move(v));
@@ -2320,11 +2324,10 @@ Expected<void> Storage::replace_view(std::string_view key, View v)
     LOGOS_TRY(auto sql, with_query_text(v.sql, text, std::format("view {}", v.name)));
     LOGOS_TRY(auto rels, tree_relations(*v.def, m.cat(), oid));
     for (uint64_t r: rels) o.refs.push_back(r);
-    LOGOS_TRY(auto stmts, parse_sql(sql));
+    LOGOS_TRY(auto query, stored_query(*v.def, m.cat()));   // S9
     o.sql = sql;
     LOGOS_TRY(o.def, storage_impl::copy_def(*v.def));   // M3 Q3
-    LOGOS_TRY(auto bytes, Impl::encode(o));
-    LOGOS_TRY_VOID(m.obj_update(oid, bytes));
+    LOGOS_TRY_VOID(m.save(oid, o));
     for (uint64_t ref: o.refs) {
         LOGOS_TRY(auto k, m.dep_key(ref, oid));
         LOGOS_TRY_VOID(catch_as_error([&]{ oc.depends->upsert(k); }));
@@ -2332,7 +2335,7 @@ Expected<void> Storage::replace_view(std::string_view key, View v)
     View& w = it->second;
     w.cols = std::move(v.cols);
     w.sql = sql;
-    w.query = statement_query(*stmts[0]);
+    w.query = std::move(query);
     w.options = std::move(v.options);   // H-R5
     w.def = std::move(v.def);
     w.def_text = std::move(text);

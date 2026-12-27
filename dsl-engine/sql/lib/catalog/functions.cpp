@@ -312,6 +312,7 @@ Expected<std::shared_ptr<Function>> function_of_def(const Stmt& s, const RowType
         if (a.def) {
             if (a.mode == 'o') return sql_error_at("42P13", "only input parameters can have default values", uint32_t(a.pos));
             x.def_sql = a.def_text;
+            x.def_expr = a.def;
             defaults = true;
         }
         else if (defaults && a.mode != 'o') {

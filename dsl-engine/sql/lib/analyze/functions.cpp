@@ -218,8 +218,13 @@ Expected<SExpr> Binder::bind_call(ExprRef e)
 Expected<SExpr> Binder::user_func(ExprRef e, Scope& s, bool proc_call, Error* builtin)
 {
     auto [schema, name] = split_fn_name(e.op());
+    // S9 (docs/sql-stored-expressions-design.md): a stored call has its function, the one
+    // candidate; the names and the path are not looked at.
+    const FunctionP known = e.fn_rid() ? st_.catalog().function(e.fn_rid()) : nullptr;
     std::vector<uint64_t> schemas;
-    if (!schema.empty()) {
+    if (known) {
+    }
+    else if (!schema.empty()) {
         auto oid = st_.catalog().schema_oid(schema);
         if (!oid) return sql_error("3F000", std::format("schema \"{}\" does not exist", schema));
         schemas.push_back(*oid);
@@ -230,6 +235,7 @@ Expected<SExpr> Binder::user_func(ExprRef e, Scope& s, bool proc_call, Error* bu
     }
     // The visible candidates: by the path's order, one of a signature (the first schema's).
     std::vector<FunctionP> cands;
+    if (known) cands.push_back(known);
     std::set<std::string> sigs;
     for (uint64_t sc: schemas) {
         for (auto& f: st_.catalog().functions(sc, name)) {
@@ -535,13 +541,12 @@ Expected<SExpr> Binder::user_func(ExprRef e, Scope& s, bool proc_call, Error* bu
         }
         else {
             // Its DEFAULT, as written at CREATE.
-            LOGOS_TRY(auto stmts, parse_sql("SELECT " + ins[j]->def_sql));
-            if (stmts.size() != 1 || !statement_query(*stmts[0]) || statement_query(*stmts[0])->items().empty()) {
-                return sql_error("XX000", std::format("function {}: its default {} is not an expression", f.name, ins[j]->def_sql));
-            }
+            const ExprH def = ins[j]->def_expr;
+            if (!def) return sql_error("XX000", std::format("function {}: its default {} is not an expression", f.name, ins[j]->def_sql));
+            stored_.push_back(def);   // (its document as long as what is bound)
             Scope ds;
             ds.no_aggs = "DEFAULT expressions";
-            LOGOS_TRY(a, expr(statement_query(*stmts[0])->items()[0].expr(), ds));
+            LOGOS_TRY(a, expr(def, ds));
         }
         if (!same_type(a->get_type(), ins[j]->type)) {
             LOGOS_TRY(a, coerce(a, ins[j]->type));
@@ -624,6 +629,7 @@ Expected<SExpr> Binder::func(ExprRef e, Scope& s)
         // G6: a MERGE's RETURNING's (run_merge replaces it by its action's word).
         return sql_error_at("42601", "MERGE_ACTION() can only be used in the RETURNING list of a MERGE command", e.pos());
     }
+    if (e.fn_rid() && st_.catalog().function(e.fn_rid())) return user_func(e, s, false);   // S9
     if (!e.over() && !e.star() && !e.filter() && e.agg_order().empty() && user_named(e.op())) {
         const bool qualified = e.op().find('.') != std::string::npos;
         if (qualified || !e.arg_names().empty() || e.variadic() >= 0) return user_func(e, s, false);
@@ -810,7 +816,7 @@ Expected<SExpr> Binder::builtin_func(ExprRef e, Scope& s)
     }
     // An ordered-set aggregate without WITHIN GROUP: its error, unless a user
     // function has the name (its call then).
-    if (e.within_group() || ((e.op() == "percentile_cont" || e.op() == "percentile_disc" || e.op() == "mode") && !user_named(e.op()))) {
+    if (e.within_group() || ((e.op() == "percentile_cont" || e.op() == "percentile_disc" || e.op() == "mode") && !e.fn_rid() && !user_named(e.op()))) {
         return ordered_set_agg(e, s);
     }
     if (e.over()) {

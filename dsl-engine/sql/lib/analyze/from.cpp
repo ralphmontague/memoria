@@ -298,7 +298,7 @@ Expected<RExpr> Binder::relation_body(RangeRef t, Scope& s)
         // Named and VARIADIC arguments as positional ones.
         std::vector<ExprRef> targs(t.args().begin(), t.args().end());
         const std::string fq = t.schema().empty() || t.schema() == "pg_catalog" ? t.name() : t.schema() + "." + t.name();
-        const bool user = user_named(fq);
+        const bool user = t.fn_rid() || user_named(fq);
         if (!user && (!t.arg_names().empty() || t.variadic() >= 0)) {
             const ExprRef fe = made_.call(t.name(), targs, t.pos(), t.arg_names().strings(), t.arg_name_pos(), t.variadic());
             LOGOS_TRY(auto n, named_args(fe, fs));
@@ -601,7 +601,8 @@ Expected<RExpr> Binder::relation_body(RangeRef t, Scope& s)
         else if (t.name() != "generate_series" && !subscripts) {
             // Another function: a scalar one's value as one row, PostgreSQL's; a
             // composite's fields its columns (pg_input_error_info's).
-            const ExprRef fe = user ? made_.call(fq, targs, t.pos(), t.arg_names().strings(), t.arg_name_pos(), t.variadic()) : made_.call(fq, targs, t.pos());
+            const ExprRef fe = user ? made_.call(fq, targs, t.pos(), t.arg_names().strings(), t.arg_name_pos(), t.variadic(), t.fn_rid())
+                                    : made_.call(fq, targs, t.pos());
             // A user function's set (docs/sql-functions-design.md): a project_set
             // over one row, a column each of its result's.
             std::vector<SSrf> fsrfs;

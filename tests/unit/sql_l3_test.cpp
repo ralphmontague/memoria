@@ -687,7 +687,7 @@ TEST_CASE("sql l3: S4c, a store of an older catalog format is refused", "[sql][l
             REQUIRE_FALSE(db);
             const std::string what = memoria::describe(db.error());
             INFO(what);
-            CHECK(what.find(std::format("the database's SQL catalog is format {}, made by an older build of Memoria: this build reads format 5 only. "
+            CHECK(what.find(std::format("the database's SQL catalog is format {}, made by an older build of Memoria: this build reads format 6 only. "
                                         "To keep its data, dump it with pg_dump from the build that made it and restore it into a new database",
                                         format)) != std::string::npos);
         }
@@ -1018,6 +1018,98 @@ TEST_CASE("sql l3: S8, stored names mean the same under any search path", "[sql]
         if (!db) FAIL(memoria::to_string(db.error()));
         CHECK(column_of(*db, shown) == before);
         use(*db, 3);
+        REQUIRE(db->close());
+        std::filesystem::remove(path, ec);
+    }
+}
+
+TEST_CASE("sql l3: S9, stored calls follow their functions, and DROP sees what names an object", "[sql][l3]")
+{
+    using Rows = std::vector<std::string>;
+    struct Flag {   // the laws: a definition's names are its Depends keys, its calls its binding's
+        Flag() { Binder::check_resolutions = true; }
+        ~Flag() { Binder::check_resolutions = false; }
+    } flag;
+    for (auto kind: {StoreKind::memory, StoreKind::oltp}) {
+        const char* dir = std::getenv("TMPDIR");
+        const auto path = std::filesystem::path(dir && *dir ? dir : "/tmp") / std::format("sql-l3-deps-{}-{}.db", int(kind), ::getpid());
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+        auto opened = [&] {
+            auto db = Database::open(path.string(), kind);
+            if (!db) FAIL(memoria::to_string(db.error()));
+            return db;
+        };
+        auto use = [&](Database& db) {
+            CHECK(run(db, "DELETE FROM r") == "ok");
+            CHECK(run(db, "INSERT INTO r (a) VALUES (1)") == "ok");
+            CHECK(column_of(db, "SELECT concat_ws(',', a, b, c, e, h, o) FROM r") == Rows{"1,3,5,2,2,big"});
+            CHECK(run(db, "INSERT INTO r (a) VALUES (-20)") == "23514");
+            CHECK(run(db, "INSERT INTO r (a, b) VALUES (1, 5)") == "23505");
+            CHECK(run(db, "SELECT (-1)::dm") == "23514");
+            CHECK(run(db, "SELECT 1::dm") == "ok");
+        };
+        {
+            auto db = opened();
+            for (const char* s: {
+                     "CREATE SEQUENCE s",
+                     "CREATE FUNCTION f(int) RETURNS int IMMUTABLE LANGUAGE sql AS 'SELECT $1 * 2'",
+                     "CREATE FUNCTION f(text) RETURNS text IMMUTABLE LANGUAGE sql AS 'SELECT $1'",
+                     "CREATE FUNCTION d(int, int DEFAULT 10) RETURNS int IMMUTABLE LANGUAGE sql AS 'SELECT $1 + $2'",
+                     "CREATE FUNCTION v(VARIADIC int[]) RETURNS int IMMUTABLE LANGUAGE sql AS 'SELECT array_length($1, 1)'",
+                     "CREATE FUNCTION an(anyelement) RETURNS anyelement IMMUTABLE LANGUAGE sql AS 'SELECT $1'",
+                     "CREATE FUNCTION nm(a int, b int) RETURNS int IMMUTABLE LANGUAGE sql AS 'SELECT a - b'",
+                     "CREATE FUNCTION o(bigint) RETURNS text IMMUTABLE LANGUAGE sql AS $$SELECT 'big'$$",
+                     "CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END'",
+                     "CREATE TABLE r (a int CHECK (d(a) > 0), b int DEFAULT v(1, 2, 3), c int DEFAULT an(5), e int DEFAULT nm(b => 1, a => 3),"
+                     "  h int GENERATED ALWAYS AS (f(a)) STORED, o text DEFAULT o(1))",
+                     "CREATE UNIQUE INDEX r_i ON r (d(a, 1)) WHERE f(a) > 0",
+                     "CREATE TRIGGER r_t BEFORE INSERT ON r FOR EACH ROW WHEN (f(NEW.a) > 0) EXECUTE FUNCTION tf()",
+                     "CREATE DOMAIN dm AS int CHECK (f(VALUE) > 0)",
+                     "CREATE FUNCTION o(int) RETURNS text IMMUTABLE LANGUAGE sql AS $$SELECT 'int'$$",   // takes no stored call over
+                     "CREATE VIEW sv AS SELECT 's'::regclass AS r",
+                     "CREATE TABLE sq (a int CHECK (a <> 's'::regclass::oid::int))",
+                 }) {
+                INFO(s);
+                CHECK(run(*db, s) == "ok");
+            }
+            use(*db);
+            for (const char* s: {"ALTER FUNCTION f(int) RENAME TO f2", "ALTER FUNCTION d(int, int) RENAME TO d2", "ALTER FUNCTION v(int[]) RENAME TO v2",
+                                 "ALTER FUNCTION an(anyelement) RENAME TO an2", "ALTER FUNCTION nm(int, int) RENAME TO nm2",
+                                 "ALTER FUNCTION o(bigint) RENAME TO o2"}) {
+                INFO(s);
+                CHECK(run(*db, s) == "ok");
+            }
+            use(*db);
+            REQUIRE(db->close());
+        }
+        {   // The names, and what names an object, are the store's.
+            auto db = opened();
+            use(*db);
+            CHECK(column_of(*db, "SELECT pg_get_expr(adbin, adrelid) FROM pg_attrdef WHERE adrelid = 'r'::regclass ORDER BY adnum")
+                  == Rows{"v2(1, 2, 3)", "an2(5)", "nm2(b => 1, a => 3)", "f2(a)", "o2(1)"});
+            for (const char* s: {"DROP FUNCTION f2(int)", "DROP FUNCTION d2(int, int)", "DROP FUNCTION v2(int[])", "DROP FUNCTION an2(anyelement)",
+                                 "DROP FUNCTION nm2(int, int)", "DROP FUNCTION o2(bigint)", "DROP FUNCTION tf()", "DROP SEQUENCE s"}) {
+                INFO(s);
+                CHECK(run(*db, s) == "2BP01");
+            }
+            CHECK(run(*db, "DROP FUNCTION f(text)") == "ok");
+            CHECK(run(*db, "DROP FUNCTION o(int)") == "ok");
+            use(*db);
+            CHECK(run(*db, "DROP FUNCTION f2(int) CASCADE") == "ok");
+            CHECK(run(*db, "DROP SEQUENCE s CASCADE") == "ok");
+            REQUIRE(db->close());
+        }
+        auto db = opened();
+        // The generated column, the index, the trigger, the domain's CHECK, the view and the table's CHECK went; the domain did not.
+        CHECK(column_of(*db, "SELECT attname FROM pg_attribute WHERE attrelid = 'r'::regclass AND attnum > 0 AND NOT attisdropped ORDER BY attnum")
+              == Rows{"a", "b", "c", "e", "o"});
+        CHECK(column_of(*db, "SELECT count(*) FROM pg_index WHERE indrelid = 'r'::regclass") == Rows{"0"});
+        CHECK(column_of(*db, "SELECT count(*) FROM pg_trigger") == Rows{"0"});
+        CHECK(run(*db, "SELECT (-1)::dm") == "ok");
+        CHECK(run(*db, "SELECT * FROM sv") == "42P01");
+        CHECK(column_of(*db, "SELECT count(*) FROM pg_constraint WHERE conrelid = 'sq'::regclass AND contype = 'c'") == Rows{"0"});
+        CHECK(run(*db, "INSERT INTO r (a) VALUES (3)") == "ok");
         REQUIRE(db->close());
         std::filesystem::remove(path, ec);
     }

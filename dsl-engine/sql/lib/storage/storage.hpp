@@ -302,6 +302,9 @@ public:
     // The views that read the relation (a table or a view), by the catalog's
     // reverse references (T7): their keys and OIDs.
     Expected<std::vector<std::pair<std::string, uint64_t>>> dependents(std::string_view key) const;
+    // S9b (docs/sql-stored-expressions-design.md): the objects (their RIDs) whose references
+    // or trees name the object, by the catalog's Depends keys.
+    Expected<std::vector<uint64_t>> depending(uint64_t rid) const;
 
     // A new type (its object; `u->oid`, `u->mod` set); one changed (its SQL and
     // description anew, its object kept; the tables' columns of it retyped).

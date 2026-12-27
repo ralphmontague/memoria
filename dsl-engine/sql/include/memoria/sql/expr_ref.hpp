@@ -209,6 +209,9 @@ public:
     bool spec() const noexcept;
     bool parens() const noexcept;
     bool sql_syntax() const noexcept;
+    // S9 (docs/sql-stored-expressions-design.md): the user function a stored call names, by
+    // its RID (0: by its name).
+    uint64_t fn_rid() const noexcept;
     WindowRef over() const noexcept;
     ExprRef filter() const noexcept;
     // An AST node's clauses, or those an L2 Json item holds (made: hold the pointer, not a
@@ -472,6 +475,7 @@ inline bool ExprRef::parens() const noexcept
     }
 }
 inline bool ExprRef::sql_syntax() const noexcept { return code() == l2::code::Func && l2::has(m_, 11); }
+inline uint64_t ExprRef::fn_rid() const noexcept { return code() == l2::code::Func ? l2::num<uint64_t>(m_, 7, 0) : 0; }
 inline ExprRef ExprRef::filter() const noexcept
 {
     return code() == l2::code::Func ? opt(m_, 9) : ExprRef();

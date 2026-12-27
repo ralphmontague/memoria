@@ -68,6 +68,7 @@ struct Expr {
     std::vector<std::string> arg_names;
     std::vector<Pos> arg_name_pos;   // where each named argument's name is
     int variadic = -1;
+    uint64_t fn_rid{};   // S9: a stored call's user function by its RID (0: by its name)
     // S6c (docs/sql-stored-expressions-design.md): a stored expression's root: its text as
     // written (its errors placed in it, when it still binds to what the expression does).
     std::shared_ptr<const std::string> src;
@@ -115,6 +116,7 @@ struct TableRef {
     std::vector<std::string> arg_names;   // as Expr's
     std::vector<Pos> arg_name_pos;
     int variadic = -1;
+    uint64_t fn_rid{};
     bool ordinality{};   // a function's WITH ORDINALITY: a bigint column "ordinality" after its own
     bool only{};         // P1b: FROM ONLY name (a partitioned table's: no rows)
     std::shared_ptr<JsonTable> jtable;   // JSON_TABLE's (kind function, name json_table)
@@ -396,6 +398,7 @@ inline ast::Expr node_value_plain(ExprRef r, const std::shared_ptr<const void>& 
     e.arg_names = r.arg_names();
     e.arg_name_pos = r.arg_name_pos();
     e.variadic = r.variadic();
+    e.fn_rid = r.fn_rid();
     return e;
 }
 
@@ -439,6 +442,7 @@ inline ast::TableRefP range_ast(RangeRef t, const std::shared_ptr<const void>& d
     r->arg_names = t.arg_names().strings();
     r->arg_name_pos = t.arg_name_pos();
     r->variadic = t.variadic();
+    r->fn_rid = t.fn_rid();
     r->ordinality = t.ordinality();
     r->only = t.only();
     r->jtable = t.jtable(doc);

@@ -16,6 +16,7 @@
 // same under any search path.
 
 #include "stored_names.hpp"
+#include "l3.hpp"
 #include "../front/front.hpp"
 #include "../ir/l2_write.hpp"
 
@@ -51,10 +52,11 @@ private:
                         return make_node(std::move(v));
                     }
                 }
-                auto n = function(*x);
-                if (!n) return std::nullopt;
+                auto f = function(*x);
+                if (!f) return std::nullopt;
                 ast::Expr v = open(x);
-                v.op = std::move(*n);
+                v.op = std::move(f->name);
+                v.fn_rid = f->rid;
                 return make_node(std::move(v));
             }
             case EK::cast: {
@@ -123,10 +125,10 @@ private:
         return e.args()[0];
     }
 
-    std::string schema(uint64_t oid) const { return st_.catalog().schema_name(oid); }
+    std::string schema(uint64_t oid) const { return temp_id(oid) ? std::string("pg_temp") : st_.catalog().schema_name(oid); }
 
-    // A relation's name as regclass reads it, with its schema; none: it has one, there is no
-    // such relation, or it is a temporary one.
+    // A relation's name as regclass reads it, with its schema (pg_temp a temporary one's);
+    // none: it has one, or there is no such relation.
     std::optional<std::string> relation(std::string_view text) const
     {
         const auto parts = name_parts(text);
@@ -135,7 +137,7 @@ private:
         if (key.empty()) return std::nullopt;
         const uint64_t s = key_schema(key);
         const auto sn = schema(s);
-        if (temp_id(s) || sn.empty()) return std::nullopt;
+        if (sn.empty()) return std::nullopt;
         return sql_ident(sn) + "." + sql_ident(parts[0]);
     }
 
@@ -154,30 +156,37 @@ private:
         return sn + "." + std::string(name);
     }
 
-    std::optional<std::string> function(ExprRef e)
+    // The function a call names: its name with its schema and its RID (0: the binder says none,
+    // the expression not one it takes). None: a built-in, one known.
+    struct Called {
+        std::string name;
+        uint64_t rid{};
+    };
+    std::optional<Called> function(ExprRef e)
     {
-        const std::string_view name = e.op();
-        if (name.empty() || name.find('.') != std::string_view::npos) return std::nullopt;
-        // The schemas of the path that have a function of the name.
-        uint64_t only = 0;
-        bool several = false;
-        for (uint64_t s: st_.catalog().function_schema_oids()) {
-            if (st_.catalog().functions(s, name).empty()) continue;
-            several = several || only;
-            if (!only) only = s;
+        if (e.fn_rid()) return std::nullopt;
+        const std::string_view op = e.op();
+        const auto dot = op.rfind('.');
+        const bool bare = dot == std::string_view::npos;
+        const std::string_view name = bare ? op : op.substr(dot + 1);
+        if (name.empty()) return std::nullopt;
+        std::vector<uint64_t> schemas;
+        if (bare) schemas = st_.catalog().function_schema_oids();
+        else if (auto s = st_.catalog().schema_oid(op.substr(0, dot))) schemas.push_back(*s);
+        // Those that have a function of the name.
+        std::erase_if(schemas, [&](uint64_t s) { return st_.catalog().functions(s, name).empty(); });
+        if (schemas.empty()) return std::nullopt;
+        if (auto f = chosen(e)) {
+            const auto fn = f->rid ? st_.catalog().function(f->rid) : nullptr;
+            if (!fn) return std::nullopt;
+            const auto sn = schema(fn->schema);
+            if (sn.empty()) return std::nullopt;
+            return Called{sn + "." + fn->name, fn->oid};
         }
-        if (!only) return std::nullopt;
-        if (several || pg_builtin_function_named(name)) {
-            // The binder chooses among them (a built-in stays as written).
-            auto f = chosen(e);
-            if (!f || !f->rid) return std::nullopt;
-            auto fn = st_.catalog().function(f->rid);
-            if (!fn || temp_id(fn->schema)) return std::nullopt;
-            only = fn->schema;
-        }
-        const auto sn = schema(only);
-        if (sn.empty()) return std::nullopt;
-        return sn + "." + std::string(name);
+        if (!bare || schemas.size() > 1 || pg_builtin_function_named(name)) return std::nullopt;
+        const auto sn = schema(schemas[0]);
+        if (sn.empty() || temp_id(schemas[0])) return std::nullopt;
+        return Called{sn + "." + std::string(name)};
     }
 
     std::optional<Resolution> chosen(ExprRef e)
@@ -202,19 +211,18 @@ private:
     Resolutions rec_;
 };
 
-std::string text_with_schemas(StoreAccess& st, std::string_view text, const BindStored& bind)
+StoredText text_with_schemas(StoreAccess& st, std::string_view text, const BindStored& bind)
 {
-    auto stmts = parse_sql("SELECT " + std::string(text));
-    if (!stmts || stmts->size() != 1) return std::string(text);
-    const auto q = statement_query(*(*stmts)[0]);
-    if (!q || q->items().size() != 1 || !q->items()[0].expr()) return std::string(text);
-    const ExprH e = borrowed(q->items()[0].expr());
-    const ExprH n = with_schemas(st, e, bind);
-    if (n->id() == e->id()) return std::string(text);
-    // pg_get_expr's form; what it does not print ("(...)"), as a query's is.
-    if (auto r = expr_text(*n); r.find("(...)") == std::string::npos) return r;
-    auto r = query_expr_sql(*n);
-    return r ? *r : std::string(text);
+    StoredText r{{}, std::string(text)};
+    auto stmts = parse_sql("SELECT " + r.text);
+    if (!stmts || stmts->size() != 1) return r;
+    const QueryH q = statement_query(*(*stmts)[0]);
+    if (!q || q->items().size() != 1 || !q->items()[0].expr()) return r;
+    const ExprH e = ExprH::l2(q.doc(), q->items()[0].expr());
+    r.expr = with_schemas(st, e, bind);
+    if (r.expr->id() == e->id()) return r;
+    if (auto t = l3::stored_text(*r.expr)) r.text = std::move(*t);
+    return r;
 }
 
 }   // namespace
@@ -268,12 +276,12 @@ void with_schemas(StoreAccess& st, UserType& u)
     u.default_ = with_schemas(st, u.default_, [](Binder& b, ExprRef x) { (void)b.bind_scalar(x); });
 }
 
-std::string when_with_schemas(StoreAccess& st, const Table& t, std::string_view when)
+StoredText when_with_schemas(StoreAccess& st, const Table& t, std::string_view when)
 {
     return text_with_schemas(st, when, [&](Binder& b, ExprRef x) { (void)b.bind_over_tables(x, t, "new", "old"); });
 }
 
-std::string default_with_schemas(StoreAccess& st, std::string_view text)
+StoredText default_with_schemas(StoreAccess& st, std::string_view text)
 {
     return text_with_schemas(st, text, [](Binder& b, ExprRef x) { (void)b.bind_scalar(x); });
 }

@@ -112,7 +112,7 @@ ExprRef ExprBuilder::call(std::string_view name, std::span<const ExprRef> args, 
 }
 
 ExprRef ExprBuilder::call(std::string_view name, std::span<const ExprRef> args, Pos pos, std::span<const std::string> names,
-                          std::span<const Pos> name_pos, int variadic)
+                          std::span<const Pos> name_pos, int variadic, uint64_t fn_rid)
 {
     ast::Expr e;
     e.kind = EK::func;
@@ -122,6 +122,7 @@ ExprRef ExprBuilder::call(std::string_view name, std::span<const ExprRef> args, 
     e.arg_names.assign(names.begin(), names.end());
     e.arg_name_pos.assign(name_pos.begin(), name_pos.end());
     e.variadic = variadic;
+    e.fn_rid = fn_rid;
     return keep(std::move(e));
 }
 
@@ -165,6 +166,7 @@ ExprRef ExprBuilder::with_call(ExprRef e, std::string_view name, std::span<const
     c.args = operands(args);
     c.arg_names.clear();
     c.variadic = -1;
+    c.fn_rid = 0;
     if (!text.empty()) c.text = std::string(text);
     return keep(std::move(c));
 }

@@ -142,7 +142,7 @@ constexpr uint64_t DefaultTablespaceOid = 2;
 // 4: some view's query is, or has in it, a Datalog program (docs/sql-datalog-views-design.md, V-a).
 // 5: an index's keys of arrays have their shape in them, those of records are their fields' (types/dense_key.cpp;
 // docs/datalog-views-review.md, R4).
-constexpr uint64_t CatalogFormat = 5;
+constexpr uint64_t CatalogFormat = 6;
 Expected<void> check_catalog_format(uint64_t format);
 
 // An object of the catalog as its document says (T-c1).
@@ -152,6 +152,9 @@ struct ObjDoc {
     uint64_t schema{};
     uint64_t tablespace{};
     std::vector<uint64_t> refs;
+    // S9 (docs/sql-stored-expressions-design.md): what its trees name (l3::named_objects;
+    // Impl::save's, add_object's): Depends keys, as the refs are.
+    std::vector<uint64_t> names;
     std::vector<uint64_t> containers;
     std::string sql;
     uint32_t pg_oid{};   // PostgreSQL's OID (docs/sql-pg-compat-design.md, P4); 0: given when made
@@ -207,6 +210,7 @@ struct ObjDoc {
     std::string mvquery;
     bool mvnodata{};
     lw::WritCtr mvdef;   // M3 Q3b: its query's tree (null: none)
+    lw::WritCtr argdef;  // S9: a function's arguments' DEFAULTs (null: none, or their text alone)
     // E4: a partition of its own column order: Table::col_order (attnums).
     std::vector<uint64_t> colorder;
     // P1c2a: an index's parent index (Index::parent) and !Index::valid.
@@ -1688,16 +1692,16 @@ struct Storage::Impl {
         return {q.owner, uint64_t(q.owner_col)};
     }
 
-    // A sequence's column default: nextval of its name with its schema (S8; bare in the
-    // session's temporary one).
+    // A sequence's column default: nextval of its name with its schema (S8; pg_temp a
+    // temporary one's).
     ExprH seq_default_of(const Sequence& q)
     {
         std::string schema;
         for (const auto& [n, o]: wcat().schemas) {
             if (o == q.schema) schema = n;
         }
-        const bool bare = schema.empty() || SessionCatalog::is_temp_schema(schema);
-        return nextval_default(bare ? sql_ident(q.name) : sql_ident(schema) + "." + sql_ident(q.name));
+        if (temp_id(q.schema)) schema = "pg_temp";
+        return nextval_default(schema.empty() ? sql_ident(q.name) : sql_ident(schema) + "." + sql_ident(q.name));
     }
 
     // A sequence's column default (its table's in the draft catalog).
@@ -3217,6 +3221,10 @@ struct Storage::Impl {
         LOGOS_TRY_VOID(map->put("tablespace", ts, arena));
         LOGOS_TRY(auto refs, int_array(arena, o.refs));
         LOGOS_TRY_VOID(map->put("refs", refs, arena));
+        if (!o.names.empty()) {
+            LOGOS_TRY(auto names, int_array(arena, o.names));
+            LOGOS_TRY_VOID(map->put("names", names, arena));
+        }
         LOGOS_TRY(auto ctrs, int_array(arena, o.containers));
         LOGOS_TRY_VOID(map->put("containers", ctrs, arena));
         LOGOS_TRY(auto sql, str_val(arena, o.sql));
@@ -3347,6 +3355,12 @@ struct Storage::Impl {
             if (d.is_null() || cs.failed) return make_error(ErrorCode::INTERNAL, "a materialized view's tree not copied");
             LOGOS_TRY_VOID(map->put("mvdef", d, arena));
         }
+        if (o.argdef) {
+            lw::DeepCopyState cs(doc.holder());
+            const lw::AnyVal d = lw::deep_copy_anyval(o.argdef.root(), cs);
+            if (d.is_null() || cs.failed) return make_error(ErrorCode::INTERNAL, "a function's defaults not copied");
+            LOGOS_TRY_VOID(map->put("argdef", d, arena));
+        }
         if (!o.keys.empty()) {
             LOGOS_TRY(auto a, int_array(arena, o.keys));
             LOGOS_TRY_VOID(map->put("keys", a, arena));
@@ -3406,6 +3420,7 @@ struct Storage::Impl {
         o.schema = num("schema");
         o.tablespace = num("tablespace");
         o.refs = nums("refs");
+        o.names = nums("names");
         o.containers = nums("containers");
         o.sql = str("sql");
         o.pg_oid = uint32_t(num("pgoid"));
@@ -3453,6 +3468,13 @@ struct Storage::Impl {
             const lw::AnyVal c = lw::deep_copy_anyval(d, cs);
             if (c.is_null() || cs.failed) return make_error(ErrorCode::CORRUPT_DATA, "a materialized view's tree not read");
             o.mvdef.set_root(c);
+        }
+        if (const lw::AnyVal d = map.get("argdef"); !d.is_null()) {
+            LOGOS_TRY(o.argdef, lw::WritCtr::make(256));
+            lw::DeepCopyState cs(o.argdef.holder());
+            const lw::AnyVal c = lw::deep_copy_anyval(d, cs);
+            if (c.is_null() || cs.failed) return make_error(ErrorCode::CORRUPT_DATA, "a function's defaults not read");
+            o.argdef.set_root(c);
         }
         return o;
     }
@@ -3580,6 +3602,41 @@ struct Storage::Impl {
         doc_of_acl(o, a);
     }
 
+    // S9: what o's trees name: its definition's, a materialized view's query's, a
+    // function's arguments' DEFAULTs'.
+    static std::vector<uint64_t> names_of(const ObjDoc& o)
+    {
+        std::vector<uint64_t> r = l3::named_objects(o.def);
+        for (const auto* d: {&o.mvdef, &o.argdef}) {
+            const auto more = l3::named_objects(*d);
+            r.insert(r.end(), more.begin(), more.end());
+        }
+        std::ranges::sort(r);
+        r.erase(std::unique(r.begin(), r.end()), r.end());
+        return r;
+    }
+
+    // An object's document written, the reverse entries of what its trees name with it.
+    Expected<void> save(uint64_t oid, ObjDoc& o)
+    {
+        const auto before = std::exchange(o.names, names_of(o));
+        std::erase(o.names, oid);
+        LOGOS_TRY(auto bytes, encode(o));
+        LOGOS_TRY_VOID(obj_update(oid, bytes));
+        if (before.empty() && o.names.empty()) return {};
+        LOGOS_TRY(auto c, wobjs(oid));
+        for (uint64_t r: before) {
+            if (std::ranges::binary_search(o.names, r) || std::ranges::find(o.refs, r) != o.refs.end()) continue;
+            LOGOS_TRY(auto k, dep_key(r, oid));
+            LOGOS_TRY_VOID(catch_as_error([&]{ c.depends->remove(k); }));
+        }
+        for (uint64_t r: o.names) {
+            LOGOS_TRY(auto k, dep_key(r, oid));
+            LOGOS_TRY_VOID(catch_as_error([&]{ c.depends->upsert(k); }));
+        }
+        return {};
+    }
+
     // An object made: its document (its OID the RID given), its name, the
     // reverse entries of its references.
     // A temporary relation's (its schema the session's) and the session's
@@ -3593,6 +3650,7 @@ struct Storage::Impl {
         if (!o.pg_oid) {
             LOGOS_TRY(o.pg_oid, alloc_pg_oid(tmp));
         }
+        o.names = names_of(o);
         LOGOS_TRY(auto bytes, encode(o));
         LOGOS_TRY(auto c, wobjs(tmp ? TempBase : 0));
         LOGOS_TRY(uint64_t oid, catch_as_error([&]{ return c.objects->append(bytes); }));
@@ -3606,9 +3664,11 @@ struct Storage::Impl {
         LOGOS_TRY(auto img, key(name_key(o.schema, name_class(o.kind), o.name)));
         LOGOS_TRY(auto r, writ_upsert(*c.names, img.view(), nd));
         (void)r;
-        for (uint64_t ref: o.refs) {
-            LOGOS_TRY(auto k, dep_key(ref, oid));
-            LOGOS_TRY_VOID(catch_as_error([&]{ c.depends->upsert(k); }));
+        for (const auto* refs: {&o.refs, &o.names}) {
+            for (uint64_t ref: *refs) {
+                LOGOS_TRY(auto k, dep_key(ref, oid));
+                LOGOS_TRY_VOID(catch_as_error([&]{ c.depends->upsert(k); }));
+            }
         }
         return oid;
     }
@@ -3735,11 +3795,13 @@ struct Storage::Impl {
         if (stmts.size() != 1 || stmts[0]->kind != SK::create_trigger || !AttachedRef(*stmts[0]).has_trig()) return bad();
         const TriggerDef td = AttachedRef(*stmts[0]).trig();   // M4 B5e1
         tr.when = td.when_text;
+        tr.when_expr = td.when;
         if (o.def && t) {
             // S5: WHEN by its tree, over the columns' names now.
             auto e = l3::ir::Expr::view(o.def.root_object());
             if (!e) return bad();
-            LOGOS_TRY(tr.when, l3::when_text(*e, *t, &wcat()));
+            LOGOS_TRY(tr.when_expr, l3::when_ast(*e, *t, &wcat()));
+            LOGOS_TRY(tr.when, l3::stored_text(*tr.when_expr));
         }
         tr.args = td.args;
         if (o.refs.size() == 2) {
@@ -3926,6 +3988,9 @@ struct Storage::Impl {
     {
         LOGOS_TRY(auto o, object(oid));
         LOGOS_TRY(auto c, wobjs(oid));
+        for (uint64_t r: o.names) {
+            if (std::ranges::find(o.refs, r) == o.refs.end()) o.refs.push_back(r);
+        }
         for (uint64_t ref: o.refs) {
             LOGOS_TRY(auto k, dep_key(ref, oid));
             LOGOS_TRY_VOID(catch_as_error([&]{ c.depends->remove(k); }));
@@ -3966,19 +4031,22 @@ struct Storage::Impl {
     // The keys a relation has (catalog_relations.cpp names them so): its row
     // type and array type; a table's unique keys' constraints (and index, when
     // no index object is), CHECKs, NOT NULLs, defaults.
+    // In the order PostgreSQL makes them (their OIDs order what depends on an object, S9b).
     std::vector<std::pair<char, std::string>> wanted_keys(const Table* t, const UserType* u = nullptr)
     {
-        // Sorted (assign_keys compares them with the catalog's, in its order;
-        // S-R3: a view's were not, its row type renumbered at each DDL).
         std::vector<std::pair<char, std::string>> r{{'a', ""}, {'t', ""}};
         if (u && u->kind == 'r') {
             // G14: a range's multirange type and its array's ('M' < 'a' < 'm' < 't').
             r = {{'M', ""}, {'a', ""}, {'m', ""}, {'t', ""}};
         }
+        if (u && u->kind == 'd') {   // S9b: a domain's constraints
+            if (u->not_null) r.emplace_back('n', u->name + "_not_null");
+            for (const auto& k: u->checks) r.emplace_back('c', k.name);
+        }
         if (!t) return r;
-        for (const auto& u: t->uniques) {
-            r.emplace_back('c', u.name);
-            if (!wcat().indexes.contains(rel_key(t->schema, u.name))) r.emplace_back('i', u.name);
+        for (size_t i = 0; i < t->cols.size(); i++) {
+            // An identity's: none (SQ3); a generated column's expression's (G4).
+            if ((t->cols[i].default_ && !t->cols[i].identity) || t->cols[i].generated) r.emplace_back('d', t->cols[i].name);
         }
         for (const auto& k: t->checks) r.emplace_back('c', k.name);
         std::vector<bool> nn(t->cols.size());
@@ -3989,11 +4057,11 @@ struct Storage::Impl {
         }
         for (size_t i = 0; i < t->cols.size(); i++) {
             if (nn[i]) r.emplace_back('n', t->cols[i].nn_name.empty() ? std::format("{}_{}_not_null", t->name, t->cols[i].name) : t->cols[i].nn_name);
-            // An identity's: none (SQ3); a generated column's expression's (G4).
-            if ((t->cols[i].default_ && !t->cols[i].identity) || t->cols[i].generated) r.emplace_back('d', t->cols[i].name);
         }
-        std::ranges::sort(r);
-        r.erase(std::unique(r.begin(), r.end()), r.end());
+        for (const auto& u: t->uniques) {
+            r.emplace_back('c', u.name);
+            if (!wcat().indexes.contains(rel_key(t->schema, u.name))) r.emplace_back('i', u.name);
+        }
         return r;
     }
 
@@ -4006,7 +4074,11 @@ struct Storage::Impl {
         std::set<uint64_t> live;
         auto one = [&](uint64_t rid, const Table* t, const UserType* u = nullptr) -> Expected<void> {
             live.insert(rid);
-            const auto want = wanted_keys(t, u);
+            const auto made = wanted_keys(t, u);
+            // Sorted: compared with the catalog's, in its order (S-R3).
+            auto want = made;
+            std::ranges::sort(want);
+            want.erase(std::unique(want.begin(), want.end()), want.end());
             auto lo = c.key_oids.lower_bound({rid, '\0', std::string()});
             std::vector<std::pair<char, std::string>> have;
             for (auto it = lo; it != c.key_oids.end() && std::get<0>(it->first) == rid; ++it) {
@@ -4020,7 +4092,7 @@ struct Storage::Impl {
                 else c.key_oid_set.erase(it->second);
                 it = c.key_oids.erase(it);
             }
-            for (const auto& k: want) {
+            for (const auto& k: made) {
                 if (next.contains(k)) continue;
                 LOGOS_TRY(uint32_t pg, alloc_pg_oid(temp_id(rid)));
                 c.key_oid_set.insert(pg);
@@ -4134,13 +4206,18 @@ struct DefsBefore {
         std::vector<std::string> texts;   // l3::expression_texts before
     };
     std::vector<Def> tables, indexes, domains;
-    // S8: the triggers' WHEN: the trigger's RID, its table's, its text before.
+    // S8: the triggers' WHEN: the trigger's RID, its table's.
     struct When {
         uint64_t rid, table;
         lw::WritCtr def;
-        std::string text;
     };
     std::vector<When> whens;
+    // S9: the functions' arguments' DEFAULTs.
+    struct Defaults {
+        uint64_t rid;
+        lw::WritCtr def;
+    };
+    std::vector<Defaults> functions;
 };
 DefsBefore defs_before(const Catalog& c);
 Expected<void> reread_dependents(Storage::Impl& m, const DefsBefore& b);
