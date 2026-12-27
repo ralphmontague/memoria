@@ -208,7 +208,7 @@ Expected<void> Storage::move_collation(uint64_t rid, std::string_view name, uint
     if (it == cs.end()) return make_error(ErrorCode::INVALID_ARGUMENT, "no collation {}", rid);
     LOGOS_TRY_VOID(m.write_on(temp_id(rid)));
     LOGOS_TRY(auto o, m.object(rid));
-    LOGOS_TRY(auto c, m.objs(rid));
+    LOGOS_TRY(auto c, m.wobjs(rid));
     LOGOS_TRY(auto old_key, Impl::key(name_key(o.schema, Impl::name_class(o.kind), o.name)));
     LOGOS_TRY_VOID(catch_as_error([&]{ c.names->remove_key(old_key.view()); }));
     for (uint64_t ref: o.refs) {
@@ -310,7 +310,7 @@ Expected<void> Storage::put_ts_object(std::shared_ptr<tsearch::Object> x)
         const uint64_t rid = x->rid;
         LOGOS_TRY_VOID(m.write_on(temp_id(rid)));
         LOGOS_TRY(auto o, m.object(rid));
-        LOGOS_TRY(auto c, m.objs(rid));
+        LOGOS_TRY(auto c, m.wobjs(rid));
         LOGOS_TRY(auto old_key, Impl::key(name_key(o.schema, Impl::name_class(o.kind), o.name)));
         LOGOS_TRY_VOID(catch_as_error([&]{ c.names->remove_key(old_key.view()); }));
         for (uint64_t r: o.refs) {
@@ -374,7 +374,7 @@ Expected<void> Storage::update_extension(uint64_t rid, std::string version, uint
     if (it == xs.end()) return make_error(ErrorCode::INVALID_ARGUMENT, "no extension {}", rid);
     LOGOS_TRY_VOID(m.write_on(false));
     LOGOS_TRY(auto o, m.object(rid));
-    LOGOS_TRY(auto c, m.objs(rid));
+    LOGOS_TRY(auto c, m.wobjs(rid));
     for (uint64_t ref: o.refs) {
         LOGOS_TRY(auto k, m.dep_key(ref, rid));
         LOGOS_TRY_VOID(catch_as_error([&]{ c.depends->remove(k); }));
@@ -457,7 +457,7 @@ Expected<void> Storage::replace_function(std::shared_ptr<Function> f)
     }
     if (o.name != identity || o.schema != f->schema || o.refs != refs) {
         // A rename, a schema's change: its name's entry moved.
-        LOGOS_TRY(auto c, m.objs(f->oid));
+        LOGOS_TRY(auto c, m.wobjs(f->oid));
         LOGOS_TRY(auto old_key, Impl::key(name_key(o.schema, 'p', o.name)));
         LOGOS_TRY_VOID(catch_as_error([&]{ c.names->remove_key(old_key.view()); }));
         for (uint64_t ref: o.refs) {
@@ -659,7 +659,7 @@ Expected<void> Storage::replace_role(Role r)
         return {};
     }
     LOGOS_TRY(auto o, m.object(r.oid));
-    LOGOS_TRY(auto oc, m.objs(r.oid));
+    LOGOS_TRY(auto oc, m.wobjs(r.oid));
     if (old->name != r.name) {
         LOGOS_TRY(auto old_key, Impl::key(name_key(0, 'a', old->name)));
         LOGOS_TRY_VOID(catch_as_error([&]{ oc.names->remove_key(old_key.view()); }));

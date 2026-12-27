@@ -1492,7 +1492,13 @@ struct Storage::Impl {
         catalog_writes++;
         return *draft_;
     }
-    uint64_t catalog_writes{};   // DDL's changes of the draft (F4: an OLTP savepoint's check)
+    uint64_t catalog_writes{};   // DDL's changes of the draft, and unlogged() (F4: an OLTP savepoint's check)
+    // The database is about to be written past the undo log: an OLTP savepoint of before is none to go back to. Told
+    // before the write, not when all is done: a cancel or an error may come in between.
+    void unlogged(bool tmp) noexcept
+    {
+        if (!tmp) catalog_writes++;   // a temporary relation's: twriter() counts them
+    }
     // P1e: what a partition's table made again keeps of the one before: its
     // object, containers, indexes' keys, triggers, foreign keys, policies.
     static void keep_partition_state(Table& nt, const Table& old)
@@ -1956,6 +1962,7 @@ struct Storage::Impl {
     SnpSharedPtr<IROStoreWritableSnapshotCtrOps<P>> wsnp_of(uint64_t n)
     {
         if (temp_id(n)) return memoria_static_pointer_cast<IROStoreWritableSnapshotCtrOps<P>>(ts()->writer);
+        unlogged(false);
         return wsnp();
     }
     uint64_t new_ctr(bool tmp)
@@ -2071,9 +2078,15 @@ struct Storage::Impl {
         }));
         return ObjCtrs{s->objects.get(), s->names.get(), s->depends.get(), rid - TempBase};
     }
+    // To write to them.
+    Expected<ObjCtrs> wobjs(uint64_t rid)
+    {
+        unlogged(temp_id(rid));
+        return objs(rid);
+    }
     Expected<void> obj_update(uint64_t rid, Span<const uint8_t> bytes)
     {
-        LOGOS_TRY(auto c, objs(rid));
+        LOGOS_TRY(auto c, wobjs(rid));
         return catch_as_error([&]{ c.objects->update(c.rid, bytes); });
     }
 
@@ -3549,7 +3562,7 @@ struct Storage::Impl {
             LOGOS_TRY(o.pg_oid, alloc_pg_oid(tmp));
         }
         LOGOS_TRY(auto bytes, encode(o));
-        LOGOS_TRY(auto c, objs(tmp ? TempBase : 0));
+        LOGOS_TRY(auto c, wobjs(tmp ? TempBase : 0));
         LOGOS_TRY(uint64_t oid, catch_as_error([&]{ return c.objects->append(bytes); }));
         if (tmp) oid += TempBase;
         name_pg_oid(oid, o.pg_oid);
@@ -3880,7 +3893,7 @@ struct Storage::Impl {
     Expected<void> remove_object(uint64_t oid)
     {
         LOGOS_TRY(auto o, object(oid));
-        LOGOS_TRY(auto c, objs(oid));
+        LOGOS_TRY(auto c, wobjs(oid));
         for (uint64_t ref: o.refs) {
             LOGOS_TRY(auto k, dep_key(ref, oid));
             LOGOS_TRY_VOID(catch_as_error([&]{ c.depends->remove(k); }));

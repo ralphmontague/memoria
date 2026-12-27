@@ -228,8 +228,10 @@ Decided at F4 (2026-12-15):
   so differ from PostgreSQL's (no order is promised).
 - The old rows are kept in memory (their bytes in a pool) until the transaction's
   end; the log in the session store (spills there) is an open item.
-- DDL inside a subtransaction on OLTP: noticed by the catalog's version at the
-  savepoint; ROLLBACK TO it is 0A000 "rolling back DDL to a savepoint is not
+- DDL inside a subtransaction on OLTP: noticed by the count of the writes past the
+  undo log at the savepoint (`Impl::unlogged`, counted before the write: DDL that
+  a cancel or a trigger's error ended half way counts, 2026-12-26); ROLLBACK TO it is
+  0A000 "rolling back DDL to a savepoint is not
   supported by this database's store (OLTP)". Sequences are not rolled back on
   OLTP (PostgreSQL's nextval is not either); the memory store's savepoint is its
   snapshot, sequences with it, as before.

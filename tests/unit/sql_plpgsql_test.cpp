@@ -514,5 +514,26 @@ TEST_CASE("oltp: savepoints by the undo log", "[sql][fn][exception]")
     CHECK(error_of(db, "ROLLBACK TO a").starts_with("0A000: rolling back DDL to a savepoint is not supported by this database's store (OLTP)"));
     exec(db, "ROLLBACK");
     CHECK(error_of(db, "SELECT * FROM z").starts_with("42P01"));
+    // DDL that fails after it wrote: refused too, the rows that TRUNCATE removed do not come back.
+    exec(db, "CREATE FUNCTION no() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE 'no'; END $$");
+    exec(db, "CREATE TRIGGER no AFTER TRUNCATE ON h EXECUTE FUNCTION no()");
+    exec(db, "BEGIN");
+    exec(db, "SAVEPOINT a");
+    CHECK(error_of(db, "TRUNCATE h").starts_with("P0001"));
+    CHECK(error_of(db, "ROLLBACK TO a").starts_with("0A000: rolling back DDL to a savepoint"));
+    exec(db, "ROLLBACK");
+    CHECK(rows(db, "SELECT count(*), sum(k) FROM h") == "100|5050");
+    CHECK(error_of(db, "DO $$ BEGIN BEGIN TRUNCATE h; EXCEPTION WHEN OTHERS THEN NULL; END; END $$").starts_with("0A000: rolling back DDL to a savepoint"));
+    CHECK(rows(db, "SELECT count(*), sum(k) FROM h") == "100|5050");
+    // One that failed before is nothing to roll back.
+    exec(db, "BEGIN");
+    exec(db, "SAVEPOINT a");
+    exec(db, "DELETE FROM h WHERE k > 50");
+    CHECK(error_of(db, "CREATE TABLE h (x int)").starts_with("42P07"));
+    exec(db, "ROLLBACK TO a");
+    CHECK(error_of(db, "DROP TABLE nowhere").starts_with("42P01"));
+    exec(db, "ROLLBACK TO a");
+    exec(db, "COMMIT");
+    CHECK(rows(db, "SELECT count(*), sum(k) FROM h") == "100|5050");
     REQUIRE(db.close());
 }

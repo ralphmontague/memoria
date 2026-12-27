@@ -1511,6 +1511,7 @@ Expected<void> Storage::truncate(Table& t)
     auto& m = *impl_;
     LOGOS_TRY_VOID(m.write_on(temp_id(t.oid)));
     LOGOS_TRY_VOID(rows_go(t));
+    m.unlogged(temp_id(t.oid));
     std::vector<uint64_t> ixs;
     for (const auto& u: t.uniques) {
         if (u.ctr && u.ctr != t.ctr) ixs.push_back(u.ctr);
@@ -2135,7 +2136,7 @@ Expected<void> Storage::rename(std::string_view key, std::string_view to)
     // Its document and its name.
     LOGOS_TRY(auto o, m.object(oid));
     const std::string from = o.name;
-    LOGOS_TRY(auto oc, m.objs(oid));
+    LOGOS_TRY(auto oc, m.wobjs(oid));
     LOGOS_TRY(auto old_key, Impl::key(name_key(o.schema, Impl::name_class(o.kind), o.name)));
     LOGOS_TRY_VOID(catch_as_error([&]{ oc.names->remove_key(old_key.view()); }));
     o.name = dest;
@@ -2272,7 +2273,7 @@ Expected<void> Storage::replace_view(std::string_view key, View v)
     const uint64_t oid = it->second.oid;
     LOGOS_TRY_VOID(m.write_on(temp_id(oid)));
     LOGOS_TRY(auto o, m.object(oid));
-    LOGOS_TRY(auto oc, m.objs(oid));
+    LOGOS_TRY(auto oc, m.wobjs(oid));
     for (uint64_t ref: o.refs) {
         LOGOS_TRY(auto k, m.dep_key(ref, oid));
         LOGOS_TRY_VOID(catch_as_error([&]{ oc.depends->remove(k); }));
