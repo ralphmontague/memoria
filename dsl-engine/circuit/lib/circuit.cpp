@@ -14,6 +14,7 @@
 
 #include <memoria/circuit/circuit.hpp>
 
+#include "edges.hpp"
 #include "pattern.hpp"
 #include "levels.hpp"
 #include "ranks.hpp"
@@ -171,12 +172,12 @@ struct Circuit::Impl {
     {
         budgets = true;
         std::vector<std::pair<uint64_t, size_t>> rules;        // that end with this head
-        for (const auto& [number, way]: way_to) {
-            const Pattern& p = patterns[way.pattern].is;
+        edges.each([&](const Edges::Edge& e) {
+            const Pattern& p = patterns[e.pattern].is;
             if (p.kind == Pattern::head && rels[p.relation].asked_by.empty()) {
-                rules.emplace_back(number, rels[p.relation].plain.value_or(p.relation));
+                rules.emplace_back(e.to, rels[p.relation].plain.value_or(p.relation));
             }
-        }
+        });
         std::ranges::sort(rules);
         for (const auto& [number, head]: rules) {
             auto steps = steps_of(number);
@@ -184,7 +185,7 @@ struct Circuit::Impl {
             if (std::ranges::none_of(steps, bare)) {
                 continue;
             }
-            const auto times = int(edges.at(*way_to.at(number).key).rules);
+            const auto times = int(edges.at(number)->rules);
             const auto old = form(steps, head);
             for (auto& s: steps) {
                 if (bare(s)) {
@@ -496,7 +497,6 @@ struct Circuit::Impl {
         on(pat_has, b.pat_has);
         on(pattern_of, b.pattern_of);
         on(edges, b.edges);
-        on(way_to, b.way_to);
         on(groups, b.groups);
         on(group_has, b.group_has);
         on(negative, b.negative);
@@ -602,16 +602,6 @@ struct Circuit::Impl {
         return {};
     }
 
-    struct Edge {
-        uint64_t to{};
-        uint64_t rules{};
-    };
-    // An edge, found by where it goes.
-    struct Way {
-        size_t pattern{};
-        const std::string* key{};       // in `edges`
-    };
-
     Impl(std::vector<Relation> relations, const Options& o): options(o)
     {
         for (auto& r: relations) {
@@ -657,8 +647,7 @@ struct Circuit::Impl {
     OverVector<Pat> patterns;
     OverVector<PatHas> pat_has;
     OverHashMap<std::string, size_t> pattern_of;
-    OverHashMap<std::string, Edge> edges;           // (pattern, b, constants)
-    OverHashMap<uint64_t, Way> way_to;
+    Edges edges;
     // With a log: the numbers that edges had, and rules by their plain steps, which go with the next step, the last at the end; and those
     // that no rule has had, for the one that got it was refused or taken back.
     struct Went {
@@ -671,7 +660,7 @@ struct Circuit::Impl {
     {
         if (const auto it = of.find(key); it != of.end()) {
             for (const uint64_t n: it->second | std::views::reverse) {
-                if (!went.never.contains(n) && !way_to.contains(n)) {
+                if (!went.never.contains(n) && !edges.contains(n)) {
                     return n;
                 }
             }
@@ -1251,15 +1240,13 @@ struct Circuit::Impl {
                     todo.pop_back();
                     continue;
                 }
-                const Way& way = c_.way_to.at(n);
-                std::vector<Word> key(way.key->size() / sizeof(Word));
-                std::memcpy(key.data(), way.key->data(), way.key->size());
-                if (key[1] != 0 && !edges_.contains(key[1])) {
-                    todo.push_back(key[1]);
+                const Edges::Edge e = *c_.edges.at(n);
+                if (e.b != 0 && !edges_.contains(e.b)) {
+                    todo.push_back(e.b);
                     continue;
                 }
                 todo.pop_back();
-                edges_.emplace(n, edge(way.pattern, key[1], std::span<const Word>(key).subspan(2)));
+                edges_.emplace(n, edge(e.pattern, e.b, e.consts));
             }
             return number == 0 ? Name{} : edges_.at(number);
         }
@@ -1291,7 +1278,7 @@ struct Circuit::Impl {
 
     Expected<void> expect(Numbers n)
     {
-        if (!edges.own().empty() || patterns.size() > patterns.below()) {
+        if (edges.own_size() || patterns.size() > patterns.below()) {
             return make_error(ErrorCode::CONFLICT, "numbers are expected of a circuit that has no rules yet");
         }
         auto e = std::make_unique<Expected_>();
@@ -1320,9 +1307,9 @@ struct Circuit::Impl {
     // that went and came another way keeps the rule's.
     bool own_edge(uint64_t number) const
     {
-        const Way* const way = way_to.get(number);
-        const Edge* const below = way && base && number <= base->last_b ? base->edges.get(*way->key) : nullptr;
-        return way && !(below && below->to == number);
+        const auto e = edges.at(number);
+        const auto below = e && base && number <= base->last_b ? base->edges.find(e->pattern, e->b, e->consts) : std::nullopt;
+        return e && !(below && below->to == number);
     }
     Numbers numbers(size_t piece = 0, std::optional<std::span<const uint64_t>> pieces = {}) const
     {
@@ -1343,11 +1330,11 @@ struct Circuit::Impl {
             }
         }
         else {
-            for (const auto& [number, way]: way_to.own()) {
-                if (own_edge(number)) {
-                    n.edges.emplace_back(names.edge(number), number);
+            edges.each_own([&](const Edges::Edge& e) {
+                if (own_edge(e.to)) {
+                    n.edges.emplace_back(names.edge(e.to), e.to);
                 }
-            }
+            });
         }
         std::ranges::sort(n.edges, {}, &std::pair<Name, uint64_t>::second);
         n.patterns_end = patterns.size();
@@ -1749,11 +1736,11 @@ struct Circuit::Impl {
             of.insert(readings[*reading].patterns.begin(), readings[*reading].patterns.end());
         }
         std::vector<uint64_t> all;
-        for (const auto& [number, way]: way_to) {
-            if (patterns[way.pattern].is.kind == Pattern::head) {
-                all.push_back(number);
+        edges.each([&](const Edges::Edge& e) {
+            if (patterns[e.pattern].is.kind == Pattern::head) {
+                all.push_back(e.to);
             }
-        }
+        });
         std::ranges::sort(all);
         for (const uint64_t rule: all) {
             if (of.empty() || out.size() == 8) {
@@ -2185,7 +2172,7 @@ struct Circuit::Impl {
 
     // ---- Rules
 
-    static std::string edge_key(size_t pattern, uint64_t b, const std::vector<Word>& consts)
+    static std::string edge_key(size_t pattern, uint64_t b, std::span<const Word> consts)
     {
         std::string s((2 + consts.size()) * 8, '\0');
         const Word head[2] = {pattern, b};
@@ -2454,15 +2441,12 @@ struct Circuit::Impl {
     {
         std::vector<PlanStep> steps;
         for (uint64_t b = rule; b != 0;) {
-            const Way& way = way_to.at(b);
-            const Pattern& p = patterns[way.pattern].is;
+            const Edges::Edge e = *edges.at(b);
+            const Pattern& p = patterns[e.pattern].is;
             PlanStep s;
             s.pattern = p;
-            s.consts.resize(p.edge_consts());
-            if (!s.consts.empty()) {
-                std::memcpy(s.consts.data(), way.key->data() + 16, s.consts.size() * 8);
-            }
-            std::memcpy(&b, way.key->data() + 8, 8);
+            s.consts.assign(e.consts.begin(), e.consts.end());
+            b = e.b;
             // An aggregate's value was asked for, from the same token.
             std::optional<PlanStep> ask;
             if (p.kind == Pattern::match && rels[p.relation].values_of) {
@@ -2552,7 +2536,7 @@ struct Circuit::Impl {
                 rules.push_back({r, number, std::move(plain), std::move(old)});
             }
         }
-        const auto times = [&](const Moved& m) { return edges.at(*way_to.at(m.number).key).rules; };
+        const auto times = [&](const Moved& m) { return edges.at(m.number)->rules; };
         std::vector<uint64_t> n;
         for (const auto& m: rules) {
             n.push_back(times(m));
@@ -2663,15 +2647,11 @@ struct Circuit::Impl {
     // Whether the rule's head may be this row: by its constants, before its steps are looked for.
     bool may_give(uint64_t rule, std::span<const std::optional<Word>> row) const
     {
-        const Way& way = way_to.at(rule);
-        const Pattern& p = patterns[way.pattern].is;
+        const Edges::Edge e = *edges.at(rule);
+        const Pattern& p = patterns[e.pattern].is;
         for (size_t c = 0; c < row.size(); c++) {
-            if (row[c] && p.columns[c].kind == Column::constant) {
-                Word w;
-                std::memcpy(&w, way.key->data() + 16 + size_t(p.columns[c].at) * 8, 8);
-                if (w != *row[c]) {
-                    return false;
-                }
+            if (row[c] && p.columns[c].kind == Column::constant && e.consts[p.columns[c].at] != *row[c]) {
+                return false;
             }
         }
         return true;
@@ -3261,7 +3241,7 @@ struct Circuit::Impl {
         uint64_t b = 0;
         for (const auto& s: steps) {
             const size_t* const p = pattern_of.get(s.pattern.text());
-            const Edge* const e = p ? edges.get(edge_key(*p, b, s.consts)) : nullptr;
+            const auto e = p ? edges.find(*p, b, s.consts) : std::nullopt;
             if (!e) {
                 return make_error(ErrorCode::NOT_FOUND, "{}:{}: there is no such rule to take away", loc.line, loc.column);
             }
@@ -3315,25 +3295,27 @@ struct Circuit::Impl {
     }
 
     // One of the base's that went is it again when it comes, however late: an open finds it there.
-    std::optional<uint64_t> had_or_based(const std::string& key) const
+    std::optional<uint64_t> had_or_based(size_t pattern, uint64_t b, std::span<const Word> consts) const
     {
-        if (const auto number = had(went.edges, key)) {
-            return number;
+        if (!went.edges.empty()) {
+            if (const auto number = had(went.edges, edge_key(pattern, b, consts))) {
+                return number;
+            }
         }
-        return based(key);
+        return based(pattern, b, consts);
     }
-    std::optional<uint64_t> based(const std::string& key) const
+    std::optional<uint64_t> based(size_t pattern, uint64_t b, std::span<const Word> consts) const
     {
-        const Edge* const below = base ? base->edges.get(key) : nullptr;
-        return below && !way_to.contains(below->to) && !went.never.contains(below->to) ? std::optional(below->to) : std::nullopt;
+        const auto below = base ? base->edges.find(pattern, b, consts) : std::nullopt;
+        return below && !edges.contains(below->to) && !went.never.contains(below->to) ? std::optional(below->to) : std::nullopt;
     }
     // The number that an edge is to have: one of its own, or the base's, where that went and came back.
-    std::optional<uint64_t> expected_edge(const Name& name, const std::string& key) const
+    std::optional<uint64_t> expected_edge(size_t pattern, uint64_t b, std::span<const Word> consts)
     {
-        if (const auto own = expected->of(expected->edges, name)) {
+        if (const auto own = expected->of(expected->edges, naming().edge(pattern, b, consts))) {
             return own;
         }
-        return based(key);
+        return based(pattern, b, consts);
     }
 
     // The rule's edges, `weight` more of each. `number`: the rule's, if it has one already.
@@ -3343,21 +3325,19 @@ struct Circuit::Impl {
         RuleChange change;
         for (const auto& s: steps) {
             LOGOS_TRY(const size_t id, pattern(s.pattern));
-            const std::string key = edge_key(id, b, s.consts);
-            const auto [e, fresh_edge] = edges.lay(key);
-            if (fresh_edge) {
+            auto e = edges.lay(id, b, s.consts);
+            if (!e) {
                 // What goes and comes before a step is what it was, though a rule of its own is another then, unless it is said not to be.
                 const bool last = &s == &steps.back();
-                const auto old = expected ? expected_edge(naming().edge(id, b, s.consts), key)
-                               : last && number ? number : last && fresh ? std::nullopt : had_or_based(key);
-                e.second.to = old ? *old : ++last_b;
-                way_to[e.second.to] = Way{id, &e.first};
+                const auto old = expected ? expected_edge(id, b, s.consts)
+                               : last && number ? number : last && fresh ? std::nullopt : had_or_based(id, b, s.consts);
+                e = edges.add(id, b, s.consts, old ? *old : ++last_b);
                 if (touched_edges) {
-                    touched_edges->push_back(e.second.to);
+                    touched_edges->push_back(edges.number(*e));
                 }
             }
-            const uint64_t to = e.second.to, were = e.second.rules, are = uint64_t(int64_t(were) + weight);
-            e.second.rules = are;
+            const uint64_t to = edges.number(*e), were = edges.rules(*e), are = uint64_t(int64_t(were) + weight);
+            edges.set_rules(*e, are);
             change = {to, are};
             if ((were > 0) != (are > 0)) {
                 const bool is = are > 0;
@@ -3381,19 +3361,15 @@ struct Circuit::Impl {
                     }
                 }
                 if (!is) {
-                    if (const Way* const way = way_to.get(to); way && *way->key == key) {
-                        way_to.erase(to);
-                        if (touched_edges) {
-                            touched_edges->push_back(to);
-                        }
+                    if (edges.erase(*e) && touched_edges) {
+                        touched_edges->push_back(to);
                     }
                     if (keeps()) {
-                        went.edges[key].push_back(to);
+                        went.edges[edge_key(id, b, s.consts)].push_back(to);
                     }
                     if (expected) {
                         naming().gone(to);
                     }
-                    edges.erase(key);
                 }
             }
             if (!s.aside) {

@@ -16,6 +16,8 @@
 
 #include <memoria/ee/packed.hpp>
 
+#include "edges.hpp"
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
@@ -23,10 +25,12 @@
 #include <numeric>
 #include <random>
 #include <set>
+#include <tuple>
 #include <unordered_map>
 #include <vector>
 
 using namespace memoria::ee;
+using memoria::circuit::Edges;
 
 namespace {
 
@@ -180,6 +184,135 @@ void map_laws(uint64_t seed, size_t keys)
     same_map(moved, of_a, keys);
 }
 
+// Edges as two maps: what they are to their numbers and rules, and back.
+struct Model {
+    using Key = std::tuple<size_t, uint64_t, std::vector<uint64_t>>;
+    std::map<Key, std::pair<uint64_t, uint64_t>> edges;
+    std::map<uint64_t, Key> way_to;
+};
+
+Model::Key some_edge(Rng& one)
+{
+    const size_t pattern = one(5);
+    std::vector<uint64_t> consts(pattern % 3);          // so many as the pattern has
+    for (auto& c: consts) {
+        c = one(4);
+    }
+    return {pattern, one(6), consts};
+}
+
+void same_edges(const Edges& a, const Model& m, Rng& one, uint64_t last)
+{
+    REQUIRE(a.size() == m.edges.size());
+    const auto check = [&](const std::optional<Edges::Edge>& e, const Model::Key& key) {
+        const auto& [to, rules] = m.edges.at(key);
+        REQUIRE((e && Model::Key(e->pattern, e->b, std::vector(e->consts.begin(), e->consts.end())) == key));
+        REQUIRE(e->to == to);
+        REQUIRE(e->rules == rules);
+    };
+    for (const auto& [key, is]: m.edges) {
+        check(a.find(std::get<0>(key), std::get<1>(key), std::get<2>(key)), key);
+    }
+    for (size_t i = 0; i < 20; i++) {
+        const auto key = some_edge(one);
+        REQUIRE(a.find(std::get<0>(key), std::get<1>(key), std::get<2>(key)).has_value() == m.edges.contains(key));
+    }
+    for (uint64_t n = 0; n <= last + 1; n++) {
+        const auto it = m.way_to.find(n);
+        REQUIRE(a.contains(n) == (it != m.way_to.end()));
+        if (it != m.way_to.end()) {
+            check(a.at(n), it->second);
+        }
+    }
+    std::map<uint64_t, Model::Key> all;
+    a.each([&](const Edges::Edge& e) {
+        REQUIRE(all.emplace(e.to, Model::Key(e.pattern, e.b, std::vector(e.consts.begin(), e.consts.end()))).second);
+    });
+    REQUIRE(all == m.way_to);
+}
+
+// As the circuit changes them: one goes when no rule is left; at times one takes the number of another, which goes next.
+void change_edges(Edges& a, Model& m, Rng& one, uint64_t& last, size_t n, size_t of_ten)
+{
+    const auto lay = [&](const Model::Key& k) { return a.lay(std::get<0>(k), std::get<1>(k), std::get<2>(k)); };
+    const auto erase = [&](const Model::Key& key) {
+        const uint64_t to = m.edges.at(key).first;
+        const auto way = m.way_to.find(to);
+        const bool named = way != m.way_to.end() && way->second == key;
+        const auto at = lay(key);
+        REQUIRE(at);
+        REQUIRE(a.number(*at) == to);
+        REQUIRE(a.erase(*at) == named);
+        if (named) {
+            m.way_to.erase(way);
+        }
+        m.edges.erase(key);
+    };
+    const auto add = [&](const Model::Key& key, uint64_t to) {
+        const uint32_t at = a.add(std::get<0>(key), std::get<1>(key), std::get<2>(key), to);
+        a.set_rules(at, 1);
+        m.edges[key] = {to, 1};
+        m.way_to[to] = key;
+    };
+    for (size_t i = 0; i < n; i++) {
+        const auto key = some_edge(one);
+        const auto it = m.edges.find(key);
+        const auto at = lay(key);
+        REQUIRE(at.has_value() == (it != m.edges.end()));
+        if (one(10) < of_ten) {
+            if (at) {
+                REQUIRE(a.rules(*at) == it->second.second);
+                a.set_rules(*at, ++it->second.second);
+            }
+            else if (!m.edges.empty() && one(3) == 0) {
+                auto other = m.edges.begin();
+                std::advance(other, ptrdiff_t(one(m.edges.size())));
+                const auto its = other->first;
+                add(key, other->second.first);
+                erase(its);
+            }
+            else {
+                add(key, ++last);
+            }
+        }
+        else if (at && it->second.second > 1) {
+            a.set_rules(*at, --it->second.second);
+        }
+        else if (at) {
+            erase(key);
+        }
+    }
+}
+
+}
+
+TEST_CASE("edges are found by what they are and by their numbers, on others too (C1)", "[circuit][packed]")
+{
+    for (uint64_t seed = 0; seed < 300; seed++) {
+        INFO("seed " << seed);
+        Rng one{std::mt19937_64(seed)};
+        Edges base;
+        Model is;
+        uint64_t last = 0;
+        for (const size_t of_ten: {9, 3, 8}) {
+            change_edges(base, is, one, last, one(seed % 4 * 60 + 1), of_ten);
+            same_edges(base, is, one, last);
+        }
+        const Model was = is;
+        const uint64_t last_of_base = last;
+        Edges a = Edges::on(base), b = Edges::on(base);
+        Model of_a = is, of_b = is;
+        uint64_t last_a = last, last_b = last;
+        same_edges(a, of_a, one, last);
+        for (const size_t of_ten: {5, 1, 9}) {
+            change_edges(a, of_a, one, last_a, one(60), of_ten);
+            change_edges(b, of_b, one, last_b, one(60), of_ten);
+            same_edges(a, of_a, one, last_a);
+            same_edges(b, of_b, one, last_b);
+        }
+        same_edges(base, was, one, last_of_base);
+        a.each_own([&](const Edges::Edge& e) { REQUIRE(of_a.way_to.contains(e.to)); });
+    }
 }
 
 TEST_CASE("packed numbers are as a set of them, on others too (C1)", "[circuit][packed]")
