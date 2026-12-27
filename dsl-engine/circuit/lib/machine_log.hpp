@@ -92,6 +92,8 @@ private:
     bool past_{};
     std::set<uint64_t> rules_;
 
+    void slim() noexcept;
+
     // How many steps have to be kept for each `back` in it to find its own.
     static size_t history_for(std::span<const uint8_t> bytes);
 };

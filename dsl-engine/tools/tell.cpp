@@ -52,8 +52,7 @@ std::string Teller::row(size_t rel, std::span<const circuit::Word> row)
 
 std::string Teller::place(uint64_t rule)
 {
-    const auto told = machine_.rule(rule);
-    return told ? told->place : "a rule that is gone";
+    return machine_.place_of(rule).value_or("a rule that is gone");
 }
 
 std::string Teller::cells(const circuit::Reason& r, size_t from, size_t to)
@@ -150,8 +149,12 @@ std::string Teller::diagnosis(const circuit::Diagnosis& d)
     }
     if (d.level && d.grows.empty() && !d.way.nodes.empty()) out << "  no value grows on the way: it may end, with more rows\n";
     for (const uint64_t r: d.rules) {
-        const auto told = machine_.rule(r);
-        out << "  by " << place(r) << (told ? "  " + told->text : "") << "\n";
+        out << "  by " << place(r);
+        if (machine_.place_of(r)) {
+            const auto told = machine_.rule(r);
+            out << "  " << (told ? told->text : std::string(told.error().message()));
+        }
+        out << "\n";
     }
     if (!d.way.nodes.empty()) {
         out << "  one of its last rows:\n";

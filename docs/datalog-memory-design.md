@@ -1,7 +1,7 @@
 # The memory of machines
 
-**Status:** stages 1 (sections 1 to 3) and 2, one network for all machines of a type (sections 4 to 11), built 2026-12-26.
-Stage 3, what a step does not read kept in the store, comes after it.
+**Status:** built, 2026-12-26: stage 1, the buffers (sections 1 to 3); stage 2, one network for all machines of a type (4 to 11);
+stage 3, what a step does not read, small or in the store (12 to 14).
 
 A `Machine` ([datalog-events-design.md](datalog-events-design.md)) was made to be one in a process, with a million rules. Actors want the
 other end too: thousands of small ones in a process, many of them with the same rules.
@@ -237,9 +237,7 @@ The patterns that watch their relations made a step go over all watches, two for
 
 ## 12. What a step does not read
 
-**Status of sections 12 and 13:** draft, 2026-12-26.
-
-A machine of a million rules takes 2.3 KB for each, and 2.8 KB if it was made in a store. Whose they are (`machine_memory_bench big`, 20,000 rules; what the process has once is left out):
+A machine of a million rules took 2.3 KB for each before this stage, and more if it was made in a store. Whose they were (`machine_memory_bench big`, 20,000 rules; what the process has once is left out):
 
 | What | Bytes a rule | Read by a step |
 |---|---|---|
@@ -293,6 +291,31 @@ it was read, is there or on the shelf.
 | S3a | `OverIds`, `OverFlat`, `Few`: the sets of a relation's rules, the program's bookkeeping, the numbers of rules | 1,628, 2,056 |
 | S3b | the edges | 1,380, 1,808 |
 | S3c | a rule's description apart from its text | 1,028, 1,456 |
-| S3d | texts read from the shelf | |
+| S3d | texts read from the shelf | 1,028, 1,188 |
 
-Each with the instructions of the probes before and after; at the end 1,000,000 rules too.
+
+## 14. What came out of stage 3
+
+`machine_memory_bench big RULES FILE` and `many`, `build/release`:
+
+| | Before stage 1 | Before stage 3 | Now |
+|---|---|---|---|
+| bytes a rule, 1,000,000 rules, no store | 2,795 | 2,269 | 974 |
+| the same, made in a store | 3,326 | | 764 |
+| the same, opened from the store | 2,827 | 2,324 | 754 |
+| bytes a rule, 100,000 rules, no store | 2,877 | 2,370 | 1,028 |
+| the same, made in a store | 3,694 | 3,109 | 1,215 |
+| the same, opened from the store | 3,362 | 2,796 | 1,188 |
+| KB a machine of 1, 100, 1,000 rules | 4,693, 4,898, 6,835 | 122, 333, 2,264 | 118, 205, 1,031 |
+
+- **The store's cache** is in these numbers, up to 64 MB of it (`cache_mb`), the same whatever the rules: 640 bytes a rule with 100,000 of them, 64 with a million.
+- **Opened from a store, a million rules** take 0.75 GB: what a step reads and the numbers of section 12, without the texts, which are 270 bytes a rule.
+- **A step** has the instructions it had: the medians of `machine_bench`, `rules_bench`, `recursion_bench` and `views_bench` are within 0.6 %, one view of theirs 1.6 %; the 90th percentile of a step of `rules_bench` with
+  100,000 rules is 2.4 % more. It reads nothing of the store (C3).
+- **A rule added** is 1 to 6 % less than after stage 2 (`machine_bench`), a program's load in `rules_bench` 7 % less, an open of 100,000 rules 8 % less, 12.75 G → 11.73 G.
+- **A text in the file** costs 7,700 instructions more than one in memory: 20.5 K to tell a rule, not 12.8 K; 217 K to take one away, not 199 K (`machine_store_bench`), with the block in the cache.
+- **`machine_store_bench`'s event** goes up and down between the steps of this stage, 417 K to 501 K with 100,000 rules, the same in each run of one binary. It is glibc: how it joins the chunks that an
+  open has freed (`unlink_chunk`, by perf), not what the machine does.
+
+What is not done: `sys_rule` holds the texts of all rules once some rule asks for it, for they are its rows then. The numbers and descriptions of rules stay in memory, some 500 bytes a rule with the
+network's tables (section 12 says why).

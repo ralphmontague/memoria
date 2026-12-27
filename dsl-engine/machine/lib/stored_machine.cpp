@@ -105,8 +105,26 @@ struct StoredMachine::Impl {
     circuit::MachineState state{};
     bool is_new{};
 
+    // The last commit, from the first that reads it till the next one is made.
+    struct Last {
+        decltype(std::declval<IOLTPStore<CoreApiProfile>&>().open()) snapshot;
+        decltype(find<Values>(std::declval<const decltype(snapshot)&>(), CtrID())) ctr;
+        CtrShelf shelf;
+
+        explicit Last(IOLTPStore<CoreApiProfile>& store): snapshot(store.open()), ctr(find<Values>(snapshot, values_id())), shelf(*ctr) {}
+    };
+    std::unique_ptr<Last> last;
+    Expected<circuit::Shelf*> between()
+    {
+        if (!last) {
+            LOGOS_TRY(last, catch_as_error([&] { return std::make_unique<Last>(*store); }));
+        }
+        return &last->shelf;
+    }
+
     ~Impl() noexcept
     {
+        last.reset();
         if (store) {
             (void)catch_as_error([&] { store->close(); });
         }
@@ -154,10 +172,8 @@ Expected<std::unique_ptr<StoredMachine>> StoredMachine::open(const std::string& 
             memoria::create<Values>(txn, Values(), id);
         }));
     }
-    LOGOS_TRY(const auto snapshot, catch_as_error([&] { return impl->store->open(); }));
-    LOGOS_TRY(const auto ctr, catch_as_error([&] { return find<Values>(snapshot, id); }));
-    CtrShelf shelf(*ctr);
-    auto was = impl->state.open(shelf, *impl->machine);
+    LOGOS_TRY(circuit::Shelf* const shelf, impl->between());
+    auto was = impl->state.open(*shelf, *impl->machine, [of = impl.get()] { return of->between(); });
     if (!was) {
         return make_error(error_code(was.error()), "{}: {}", path, was.error().message());
     }
@@ -198,6 +214,7 @@ Expected<void> StoredMachine::commit()
         return impl_->state.write(shelf, *impl_->machine);
     });
     impl_->state.done(*impl_->machine, bool(st));
+    impl_->last.reset();
     return st;
 }
 

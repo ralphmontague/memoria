@@ -45,6 +45,8 @@ public:
     StoredMachine(const StoredMachine&) = delete;
     StoredMachine& operator=(const StoredMachine&) = delete;
 
+    // The texts of its rules are read from the file when they are asked for, never by a step (docs/datalog-memory-design.md, 12): an error of the file may be
+    // one of a change of rules or of a question. Is the machine not usable() after it, it is to be opened again.
     circuit::Machine& machine() noexcept;
     // Whether the file had no machine.
     bool is_new() const noexcept;

@@ -530,7 +530,9 @@ inline void same_now(Machine& m, Machine& twin, bool sizes, bool refused, bool l
     }
     REQUIRE(twin.numbers(0) == m.numbers(0));
     for (const uint64_t n: m.numbers(0)) {
-        const auto a = *m.rule(n), b = *twin.rule(n);
+        const auto told_a = m.rule(n), told_b = twin.rule(n);
+        REQUIRE((told_a && told_b));
+        const auto &a = *told_a, &b = *told_b;
         REQUIRE(std::tie(b.place, b.text, b.phase, b.head, b.reads, b.times) == std::tie(a.place, a.text, a.phase, a.head, a.reads, a.times));
     }
     if (sizes) {

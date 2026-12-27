@@ -180,6 +180,24 @@ int main(int argc, char** argv)
     const auto again = took(counter, [&] { must(s->commit()); });
     fmt::print("  a commit with an image, one more rule: {:.0f} M instr, {:.0f} ms, {} image\n", again.mi, again.ms, s->stats().images);
     open(keep);
+    // Rules whose texts are in the file only, and then the same, given again, with the texts in memory.
+    std::vector<uint64_t> numbers;
+    for (size_t i = 0; const uint64_t r: s->machine().numbers()) {
+        if (i++ % (size_t(n) / 1000 + 1) == 0) numbers.push_back(r);
+    }
+    for (const char* where: {"in the file", "in memory"}) {
+        auto& m = s->machine();
+        std::vector<uint64_t> told, gone;
+        std::vector<std::string> texts;
+        for (const uint64_t r: numbers) told.push_back(uint64_t(took(counter, [&] { texts.push_back(must(m.rule(r)).text); }).mi * 1e6));
+        for (const uint64_t r: numbers) gone.push_back(uint64_t(took(counter, [&] { must(m.remove(r)); }).mi * 1e6));
+        fmt::print("  {} rules with their texts {}: median {} instr to tell one, {} to take it away\n", numbers.size(), where, median(told), median(gone));
+        for (size_t i = 0; i < numbers.size(); i++) {
+            const auto again = must(sql::parse_datalog(text.substr(0, text.find("-last(")) + ".phase two\n" + texts[i] + "\n", "rules.dl"));
+            must(m.add(again.rules[0], "rules.dl"));
+            numbers[i] = m.last();
+        }
+    }
     const auto file = std::filesystem::file_size(path);
     keep.state.derive = true;
     open(keep);

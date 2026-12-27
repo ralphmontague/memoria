@@ -733,9 +733,10 @@ struct MachineState::Saving {
         return true;
     }
 
-    static void rule(PackWriter& w, const Machine& m, uint64_t id)
+    static Expected<void> rule(PackWriter& w, const Machine& m, uint64_t id)
     {
         const Kept& k = m.kept_.at(id);
+        LOGOS_TRY(const std::string text, m.bytes(id, k));
         const auto numbers = [&](auto of) {
             std::vector<uint64_t> n;
             for (const Kept::Read& r: k.reads) {
@@ -745,7 +746,7 @@ struct MachineState::Saving {
             }
             return n;
         };
-        w.text(std::string_view(k.bytes.begin(), k.bytes.end()));
+        w.text(text);
         w.text(m.files_[k.file]);
         w.number(k.phase);
         w.number(k.head);
@@ -756,11 +757,49 @@ struct MachineState::Saving {
         put_numbers(w, numbers([](const Kept::Read& r) { return r.aside; }));
         const std::string* const product = m.products_.get(id);
         w.text(product ? *product : std::string());
+        return {};
     }
-    static bool rule(PackReader& r, uint64_t id, Machine& m)
+    // The texts of an image's rules, while it is opened: each is needed once more.
+    struct Texts {
+        std::vector<std::string> pieces;
+        ee::FlatMap<std::string_view> all;
+
+        void put(uint64_t id, std::string_view text)
+        {
+            if (pieces.empty() || pieces.back().capacity() - pieces.back().size() < text.size()) {
+                pieces.emplace_back().reserve(std::max(PIECE, text.size()));
+            }
+            std::string& to = pieces.back();
+            to += text;
+            all.emplace(id, std::string_view(to).substr(to.size() - text.size()));
+        }
+        static constexpr size_t PIECE = 1 << 20;
+    };
+    static Expected<std::string> text_of(Shelf& shelf, uint64_t id)
+    {
+        SealedShelf sealed(shelf);
+        std::optional<std::string> out;
+        LOGOS_TRY_VOID(sealed.each(shelf_at(RULES, id), shelf_at(RULES, id) + 1, [&](int64_t, std::span<const uint8_t> v) -> Expected<bool> {
+            PackReader r(v);
+            const auto text = r.text();
+            if (r.ok && !text.empty()) {
+                out.emplace(text);
+            }
+            return false;
+        }));
+        return out ? Expected<std::string>(std::move(*out)) : cannot_be_read(std::format("rule {}", id));
+    }
+    // `texts`: they stay there.
+    static bool rule(PackReader& r, uint64_t id, Machine& m, Texts* texts)
     {
         Kept k;
-        k.bytes = ee::Few<char, 8>(r.text());
+        const auto text = r.text();
+        if (texts) {
+            texts->put(id, text);
+        }
+        else {
+            k.bytes = ee::Few<char, 8>(text);
+        }
         const std::string file(r.text());
         const uint64_t phase = r.number(), head = r.number();
         k.times = r.number();
@@ -771,7 +810,7 @@ struct MachineState::Saving {
         times(r, [&] { reads[r.number()].aside = 1; });
         std::string product(r.text());
         const auto wrong = [&](uint64_t relation) { return relation >= m.known_.size(); };
-        if (!r.ok || r.more() || k.times == 0 || phase >= m.phases_.size() || wrong(head) || (!reads.empty() && wrong(reads.rbegin()->first))) {
+        if (!r.ok || r.more() || text.empty() || k.times == 0 || phase >= m.phases_.size() || wrong(head) || (!reads.empty() && wrong(reads.rbegin()->first))) {
             return false;
         }
         k.phase = uint32_t(phase);
@@ -965,7 +1004,7 @@ const Name& MachineType::name() const
         part(MachineState::Saving::memory(m));
         for (const uint64_t id: MachineState::Saving::keys_of(m.kept_.own())) {
             w.number(id);
-            MachineState::Saving::rule(w, m, id);
+            (void)MachineState::Saving::rule(w, m, id);         // a type's texts are in memory
         }
         const Circuit& c = m.program_.circuit();
         for (const flow::Symbols* const texts: {&c.symbols(), &c.records().table()}) {
@@ -981,8 +1020,15 @@ const Name& MachineType::name() const
 
 // ---- Reading
 
-Expected<bool> MachineState::open(Shelf& to, Machine& m)
+Expected<bool> MachineState::open(Shelf& to, Machine& m, Between between)
 {
+    Machine::Texts later;
+    if (between) {
+        later = [between = std::move(between)](uint64_t id) -> Expected<std::string> {
+            LOGOS_TRY(Shelf* const shelf, between());
+            return Saving::text_of(*shelf, id);
+        };
+    }
     SealedShelf shelf(to);
     has_.reset();
     next_.reset();
@@ -1010,6 +1056,7 @@ Expected<bool> MachineState::open(Shelf& to, Machine& m)
         texts_of(c, 1).watch();
         m.log_ = std::make_unique<MachineLog>();
         m.keep_journal();
+        m.texts_ = std::move(later);
         return false;
     }
     if (m.user_.rels.size() != (m.type_ ? m.user_.rels.below() : Machine().user_.rels.size()) || !m.kept_.own().empty() || m.time_ || Saving::touched(m)) {
@@ -1104,9 +1151,16 @@ Expected<bool> MachineState::open(Shelf& to, Machine& m)
     if (!ok) {
         return cannot_be_read("memory");
     }
+    const auto texts = later ? std::make_shared<Saving::Texts>() : nullptr;
+    if (later) {
+        m.texts_ = [texts](uint64_t id) -> Expected<std::string> {
+            const auto it = texts->all.find(id);
+            return it == texts->all.end() ? Expected<std::string>(cannot_be_read(std::format("rule {}", id))) : std::string(it->second);
+        };
+    }
     LOGOS_TRY_VOID(shelf.each(shelf_at(RULES), shelf_at(RULES + 1), [&](int64_t at, std::span<const uint8_t> v) -> Expected<bool> {
         PackReader of(v);
-        ok = Saving::rule(of, uint64_t(at - shelf_at(RULES)), m);
+        ok = Saving::rule(of, uint64_t(at - shelf_at(RULES)), m, texts.get());
         return ok;
     }));
     ok = ok && m.kept_.own().size() == rules;
@@ -1259,6 +1313,7 @@ Expected<bool> MachineState::open(Shelf& to, Machine& m)
     if (derive) {
         m.log_->need_image();
     }
+    m.texts_ = std::move(later);
     return true;
 }
 
@@ -1278,6 +1333,7 @@ Expected<void> MachineState::write(Shelf& to, Machine& m)
     next_.reset();
     next_image_ = false;
     taken_ = 0;
+    wrote_.clear();
     MachineLog& log = *m.log_;
     const uint64_t replay = log.rows() * REPLAY_ROW + log.length() * REPLAY_BYTE;
     const bool much = has_ && replay > settings_.least && double(replay) > settings_.part * double(has_->bytes);
@@ -1376,7 +1432,8 @@ Expected<bool> MachineState::image(SealedShelf& shelf, Machine& m, bool must)
                 return anew ? Expected<void>{} : shelf.drop(at, at + 1);
             }
             PackWriter w;
-            Saving::rule(w, m, id);
+            LOGOS_TRY_VOID(Saving::rule(w, m, id));
+            wrote_.push_back(id);
             rules += w.out.size();
             return shelf.put(at, w.out);
         };
@@ -1486,6 +1543,11 @@ void MachineState::done(Machine& m, bool committed) noexcept
         has_ = std::move(next_);
         if (next_image_) {
             m.log_->image_made(first_.size(), std::move(first_rules_));
+            for (const uint64_t id: wrote_) {
+                if (m.texts_ && m.kept_.contains(id)) {
+                    m.kept_.change(id).bytes = {};      // the shelf has it
+                }
+            }
             for (auto* const of: {&texts_[0], &texts_[1], &edges_}) {
                 of->clear();
             }
@@ -1504,6 +1566,7 @@ void MachineState::done(Machine& m, bool committed) noexcept
     next_.reset();
     next_image_ = false;
     taken_ = 0;
+    wrote_.clear();
     first_.clear();
     first_rules_.clear();
 }

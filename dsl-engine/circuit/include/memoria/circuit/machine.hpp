@@ -149,12 +149,18 @@ public:
         std::set<size_t> reads;             // relations, wherever in the rule
         uint64_t times;                     // that it was added
     };
-    // The rule of this number, if it is there. Numbers go up from 1, and are not given again.
-    std::optional<Told> rule(uint64_t number) const;
+    // The rule of this number. Numbers go up from 1, and are not given again. NOT_FOUND: it is not there; another error: its text could not
+    // be read from the store where the machine is kept.
+    Expected<Told> rule(uint64_t number) const;
+    // Its place alone, which is at hand always; nothing, if there is no such rule.
+    std::optional<std::string> place_of(uint64_t number) const;
     uint64_t newest() const noexcept { return last_; }
     // How many there are, facts of a program too.
     size_t rules() const noexcept { return kept_.size(); }
     const std::shared_ptr<const MachineType>& type() const noexcept { return type_; }
+    // No: something failed in the midst, a step or a text of a rule that could not be read, and nothing can be done with it any more. One that is
+    // kept can be opened again from its last commit.
+    bool usable() const noexcept { return ok_; }
     // Their numbers, those after one, in order.
     std::vector<uint64_t> numbers(uint64_t after = 0) const;
     // The rules that fill the relation or read it.
@@ -251,7 +257,7 @@ private:
         bool on_event{};                        // it matches an event, a timer, `+r` or `-r`
         bool momentary{};
         ee::Few<Read, 2> reads;                 // wherever in it, by their numbers
-        ee::Few<char, 8> bytes;                 // ee::pack of the rule as it was read
+        ee::Few<char, 8> bytes;                 // ee::pack of the rule as it was read; none: it is where the machine is kept
 
         bool has(size_t relation) const noexcept
         {
@@ -432,6 +438,7 @@ private:
     Expected<void> own_rule(size_t head, std::vector<std::pair<size_t, bool>> body, int weight);
     Expected<size_t> seen(size_t relation, size_t phase);
     Expected<Watch> watched(size_t inner);
+    std::vector<uint64_t> read_after(const Known& k, size_t phase) const;
     Expected<Wish> wished(size_t relation, size_t phase);
     Expected<void> unwished(size_t relation, size_t phase);
     Expected<void> unwished(const Wishes& wishes);
@@ -451,6 +458,7 @@ private:
     Expected<void> take_out(std::vector<Entered>& in);
     Marks marks_with(const Kept& rule);
     Marks marks_without(size_t head);
+    std::vector<uint64_t> turned_by(const Marks& marks) const;
     void swap_marks(Marks& marks);
     Expected<void> turn_to(Marks& marks);
     void unmake();
@@ -466,8 +474,19 @@ private:
     Expected<Row> described(uint64_t id, const Kept& rule);
     uint32_t file_id(const std::string& file);
     std::string place(const Kept& rule) const;
+    // Where the texts are that are not in memory, by our numbers. What an operation reads it has till its end, so what it did can be
+    // taken back without reading.
+    using Texts = std::function<Expected<std::string>(uint64_t number)>;
+    Texts texts_;
+    mutable std::unordered_map<uint64_t, std::string> near_;
+    mutable bool unread_{};                             // one could not be read, and what was done since the operation began stands
+    unsigned operations_{};
+    struct Operation;
+    Expected<std::string> bytes(uint64_t id, const Kept& rule) const;
     // As it was read.
-    Expected<ee::Rule> read(const Kept& rule) const;
+    Expected<ee::Rule> read(uint64_t id, const Kept& rule) const;
+    // That the texts of these are at hand, before anything is another.
+    Expected<void> ready(std::span<const uint64_t> ids) const;
 
     // The relation's note, if it deserves one, at a rule that fills or reads it.
     void note(size_t relation, bool filled, const std::string& place, std::vector<Note>& out) const;
@@ -499,6 +518,7 @@ private:
     // A rule that there is now, in what the machine knows by relations.
     void enlist(uint64_t id, const Kept& rule, std::string product);
     void delist(uint64_t id, const Kept& rule);
+    Expected<void> may_change() const;
     Expected<std::vector<Note>> add_rule(ee::Rule rule, const std::string& file);
     Expected<void> remove_rule(ee::Rule rule, const std::string& file);
     void keep_journal();

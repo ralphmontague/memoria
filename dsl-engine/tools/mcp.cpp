@@ -273,10 +273,10 @@ public:
             about_.instructions = told_;
             // Texts that the machine had before keep their names to themselves.
             for (const uint64_t n: m_.numbers()) {
-                const auto r = m_.rule(n);
-                if (r && r->place.starts_with("add")) {
+                const auto place = m_.place_of(n);
+                if (place && place->starts_with("add")) {
                     size_t number = 0;
-                    const auto [end, ec] = std::from_chars(r->place.data() + 3, r->place.data() + r->place.size(), number);
+                    const auto [end, ec] = std::from_chars(place->data() + 3, place->data() + place->size(), number);
                     if (ec == std::errc() && *end == ':') sources_ = std::max(sources_, number);
                 }
             }
@@ -375,6 +375,10 @@ private:
     {
         const auto told = m_.rule(number);
         w.begin_object().key("number").value(number);
+        if (!told) {
+            w.key("place").value(m_.place_of(number).value_or("")).key("error").value(told.error().message()).end_object();
+            return;
+        }
         if (phase) w.key("phase").value(m_.phases()[told->phase]);
         w.key("place").value(told->place).key("text").value(told->text);
         if (told->times > 1) w.key("times").value(told->times);

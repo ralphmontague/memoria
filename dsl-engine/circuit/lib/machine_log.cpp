@@ -411,9 +411,19 @@ void MachineLog::keep()
     entry(w_, KEEP, {});
 }
 
+// What a load of many rules needed is not kept for the records of steps.
+void MachineLog::slim() noexcept
+{
+    constexpr size_t LEAST = 4096;
+    if (w_.out.empty() && w_.out.capacity() > LEAST) {
+        decltype(w_.out)().swap(w_.out);
+    }
+}
+
 void MachineLog::taken(size_t bytes)
 {
     w_.out.erase(w_.out.begin(), w_.out.begin() + ptrdiff_t(bytes));
+    slim();
     taken_ += bytes;
     for (Mark& m: marks_) {
         m.at -= bytes;
@@ -427,6 +437,7 @@ void MachineLog::taken(size_t bytes)
 void MachineLog::image_made(size_t bytes, std::set<uint64_t> rules) noexcept
 {
     w_.out.clear();
+    slim();
     steps_ = rows_ = 0;
     taken_ = bytes;
     past_ = false;

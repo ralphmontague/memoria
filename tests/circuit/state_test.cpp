@@ -74,9 +74,37 @@ private:
     }
 };
 
+// The last commit, for reading. After `left` more values one says that it cannot.
+class LastShelf: public Shelf {
+public:
+    explicit LastShelf(const MapShelf& s): of(s) {}
+    size_t reads{}, left{~size_t{0}};
+    bool failed{};
+
+    Expected<void> each(int64_t from, int64_t to, const std::function<Expected<bool>(int64_t, std::span<const uint8_t>)>& fn) override
+    {
+        reads++;
+        failed = left == 0;
+        if (failed) return make_error(ErrorCode::IO, "the shelf fell down");
+        left--;
+        for (auto it = of.kept.lower_bound(from); it != of.kept.end() && it->first < to; ++it) {
+            LOGOS_TRY(const bool more, fn(it->first, it->second));
+            if (!more) break;
+        }
+        return {};
+    }
+    Expected<void> put(int64_t, std::span<const uint8_t>) override { return make_error(ErrorCode::INTERNAL, "a reader writes"); }
+    Expected<void> drop(int64_t, int64_t) override { return make_error(ErrorCode::INTERNAL, "a reader writes"); }
+
+private:
+    const MapShelf& of;
+};
+
 // A machine on a shelf, that can be closed.
 struct Kept {
     MapShelf shelf;
+    LastShelf last{shelf};
+    bool apart{};                       // the texts of its rules stay on the shelf
     MachineState::Settings settings{};
     std::shared_ptr<const circuit::MachineType> type{};
     std::unique_ptr<Machine> m{};
@@ -88,7 +116,7 @@ struct Kept {
         shelf.now = shelf.kept;
         m = type ? std::make_unique<Machine>(type) : std::make_unique<Machine>();
         state = std::make_unique<MachineState>(settings);
-        const auto there = state->open(shelf, *m);
+        const auto there = state->open(shelf, *m, apart ? [this] { return Expected<Shelf*>(&last); } : MachineState::Between());
         if (!there) FAIL(there.error().message());
         m->set_history(1000);
         return *there;
@@ -113,7 +141,7 @@ struct Kept {
 
 TEST_CASE("a machine that was closed goes on as one that was not (S1, S2, S3)", "[machine][state]")
 {
-    size_t opens = 0, crashes = 0, images = 0, derived = 0, full = 0, steps = 0, backs = 0, supposed = 0, again = 0, whys = 0, later = 0, unsettled = 0, typed = 0;
+    size_t opens = 0, crashes = 0, images = 0, derived = 0, full = 0, steps = 0, backs = 0, supposed = 0, again = 0, whys = 0, later = 0, unsettled = 0, typed = 0, reads = 0;
     for (const uint64_t seed: seeds(600)) {
         INFO("seed " << seed);
         Story story(seed);
@@ -125,6 +153,7 @@ TEST_CASE("a machine that was closed goes on as one that was not (S1, S2, S3)", 
             k.type = story.type(of_type);
             typed++;
         }
+        k.apart = seed / 4 % 2;                         // C2 of the memory's design
         bool begins = true;
         // Whether the rows are derived again, as after another build; a recursion that was cut is then not where it was.
         k.settings.derive = !story.decls.contains(".budget") && dice(3) == 0;
@@ -224,9 +253,11 @@ TEST_CASE("a machine that was closed goes on as one that was not (S1, S2, S3)", 
                 both([g, &refused](Machine& to) { refused += give(to, g); });
                 if (dice(6)) {
                     log += std::format("step {}\n", g.time);
+                    const size_t before = k.last.reads;
                     both([at = g.time](Machine& to) {
                         if (auto st = to.step(at); !st) FAIL(st.error().message());
                     }, 1);
+                    REQUIRE(k.last.reads == before);                    // C3
                     steps++;
                 }
             }
@@ -320,12 +351,14 @@ TEST_CASE("a machine that was closed goes on as one that was not (S1, S2, S3)", 
             }
         }
         images += k.state->stats().images;
+        reads += k.last.reads;
     }
-    INFO(opens << " opens, " << crashes << " crashes, " << images << " images, " << derived << " derived again, " << full << " times full, " << steps << " steps, "
+    INFO(reads << " texts read, " << opens << " opens, " << crashes << " crashes, " << images << " images, " << derived << " derived again, " << full << " times full, " << steps << " steps, "
                << again << " made again, " << backs << " back, " << supposed << " supposed, " << whys << " whys, " << later << " declared later, " << unsettled << " opens of what was not settled");
     CHECK((seeds(600).size() < 600 || typed == 300));
     CHECK(unsettled * 100 < opens);
     CHECK(opens > 1000);
+    CHECK(reads > 10'000);
     CHECK(crashes > 300);
     CHECK(images > 500);
     CHECK(derived > 100);
@@ -719,6 +752,128 @@ TEST_CASE("what a machine of a type has on the shelf is by its rows, whatever ru
     CHECK(image[1] < image[0] + 200);
     CHECK(image[0] < 4096);
     CHECK(commit[0] == commit[1]);
+}
+
+TEST_CASE("a text that cannot be read: the machine is as it was, or says that it is of no use (C4)", "[machine][state]")
+{
+    size_t failed = 0, as_was = 0, of_no_use = 0;
+    for (const uint64_t seed: seeds(300)) {
+        INFO("seed " << seed);
+        Story story(seed);
+        Dice& dice = story.dice;
+        Kept k;
+        k.apart = true;
+        k.settings = {.part = 0, .least = 0};           // each commit is an image: only what came since has its text in memory
+        Given of_type{0, {}, {}};
+        if (seed / 2 % 2) k.type = story.type(of_type);
+        Machine m;
+        m.set_history(1000);
+        story.rules_of_all(m);
+        size_t refused = give(m, of_type);
+        REQUIRE(m.step(0));
+        k.open();
+        if (!k.type) story.rules_of_all(*k.m);
+        REQUIRE(k.m->step(0));
+        REQUIRE(k.commit());
+        std::vector<std::function<Expected<void>(Machine&)>> since;     // the last commit
+        int steps = 0;
+        bool begins = true;
+        std::string log = story.decls;
+        // As the lone machine does, and at times the shelf fails first.
+        const auto both = [&](const std::string& what, std::function<Expected<void>(Machine&)> fn) {
+            log += what + "\n";
+            INFO(log);
+            for (bool again = dice(2); again;) {
+                again = false;
+                k.last.left = dice(3);
+                k.last.failed = false;
+                const auto st = fn(*k.m);
+                k.last.left = ~size_t{0};
+                if (!k.last.failed) {
+                    // It is done, or is refused for what it is, and the other says so too.
+                    const auto its = fn(m);
+                    REQUIRE((st ? "" : std::string(st.error().message())) == (its ? "" : std::string(its.error().message())));
+                    since.push_back(std::move(fn));
+                    return bool(st);
+                }
+                failed++;
+                REQUIRE_FALSE(st);
+                CHECK_THAT(std::string(st.error().message()), ContainsSubstring("the shelf fell down"));
+                if (k.m->usable()) {
+                    as_was++;
+                    log += "  not read, as it was\n";
+                }
+                else {
+                    of_no_use++;
+                    log += "  not read, of no use\n";
+                    const auto step = k.m->step(1000);
+                    REQUIRE_FALSE(step);
+                    CHECK(error_code(step.error()) == ErrorCode::CONFLICT);
+                    REQUIRE_FALSE(k.state->write(k.shelf, *k.m));
+                    REQUIRE(k.open());
+                    for (const auto& f: since) (void)f(*k.m);
+                }
+                same_now(m, *k.m, false, refused, true);
+            }
+            const auto st = fn(*k.m), its = fn(m);
+            REQUIRE((st ? "" : std::string(st.error().message())) == (its ? "" : std::string(its.error().message())));
+            since.push_back(std::move(fn));
+            return bool(st);
+        };
+        for (int move = 0; move < 25; move++) {
+            const size_t what = dice(10);
+            if (what < 6) {
+                const Given g = story.some(m.time().value_or(0), std::exchange(begins, false));
+                for (const auto& [text, w]: g.rules) {
+                    refused += !both((w > 0 ? "  + " : "  - ") + text, [text, w](Machine& to) -> Expected<void> {
+                        if (w < 0) return to.remove(read(text).rules[0], "t.dl");
+                        LOGOS_TRY(const auto notes, to.add(read(text).rules[0], "t.dl"));
+                        (void)notes;
+                        return {};
+                    }) && w > 0;
+                }
+                both(std::format("facts, step {}", g.time), [facts = Given{0, {}, g.facts}, at = g.time](Machine& to) {
+                    give(to, facts);
+                    return to.step(at);
+                });
+                steps++;
+            }
+            else if (what < 7) both("take_back", [](Machine& to) { return to.take_back(); });
+            else if (what < 8 && steps > 0) {
+                both("back", [](Machine& to) { return to.back(); });
+                steps--;
+            }
+            else if (what < 9) {
+                const auto numbers = m.numbers();
+                if (numbers.empty()) continue;
+                const uint64_t n = numbers[dice(numbers.size())];
+                both(std::format("remove {}", n), [n](Machine& to) { return to.remove(n); });
+            }
+            else {
+                log += "commit\n";
+                REQUIRE(k.commit());
+                if (!k.state->unsaved(*k.m)) {
+                    since.clear();
+                    steps = 0;
+                }
+            }
+            INFO(log);
+            same_now(m, *k.m, false, refused, true);
+        }
+        // What only looks is not of no use after it.
+        REQUIRE(k.commit());
+        for (const uint64_t n: k.m->numbers()) {
+            k.last.left = 0;
+            k.last.failed = false;
+            const auto told = k.m->rule(n);
+            CHECK(bool(told) == !k.last.failed);
+            CHECK(k.m->place_of(n));
+            CHECK(k.m->usable());
+            k.last.left = ~size_t{0};
+        }
+    }
+    INFO(failed << " times a text could not be read, " << as_was << " machines were as before, " << of_no_use << " of no use");
+    CHECK((seeds(300).size() < 300 || (as_was > 100 && of_no_use > 0)));
 }
 
 TEST_CASE("machines that have made no step are kept as they are", "[machine][state][typed]")

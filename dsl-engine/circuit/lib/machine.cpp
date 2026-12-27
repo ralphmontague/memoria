@@ -40,7 +40,7 @@ using ee::RelKind;
 constexpr size_t NOW = 0, RULES = 6;
 constexpr size_t OWN = 7;           // relations that every machine has
 
-std::string place_of(const std::string& file, ee::Loc loc) { return std::format("{}:{}:{}", file, loc.line, loc.column); }
+std::string place_at(const std::string& file, ee::Loc loc) { return std::format("{}:{}:{}", file, loc.line, loc.column); }
 
 // `fn(atom, whether it is a condition of the rule itself: no negation, not in an aggregate)`.
 void atoms(const std::vector<Literal>& body, bool own, const std::function<void(const ee::Atom&, bool)>& fn);
@@ -167,6 +167,22 @@ Machine::Machine(std::shared_ptr<const MachineType> type): type_(std::move(type)
 
 Machine::~Machine() noexcept = default;
 
+// A change of rules, or what makes one for a while. If a text could not be read, and what was done was not taken back, the machine is of no use.
+struct Machine::Operation {
+    explicit Operation(Machine& m): of(m) { of.operations_++; }
+    ~Operation()
+    {
+        if (--of.operations_ == 0) {
+            of.ok_ = of.ok_ && !of.unread_;
+            of.unread_ = false;
+            of.near_.clear();
+        }
+    }
+    Operation(const Operation&) = delete;
+
+    Machine& of;
+};
+
 Expected<void> Machine::freeze()
 {
     if (!ok_ || type_ || time_ || fed_ || !marks_.empty() || !past_.empty() || !timers_.empty()) {
@@ -174,6 +190,14 @@ Expected<void> Machine::freeze()
                                                      : fed_ ? "a type has rules, and no rows from outside: they are for its machines"
                                                             : "a type is made of a machine that has made no step");
     }
+    // Its machines are on many threads: all that it has is in memory.
+    for (const auto& [id, rule]: kept_) {
+        if (!rule.bytes.size()) {
+            LOGOS_TRY(const std::string is, bytes(id, rule));
+            kept_.change(id).bytes = ee::Few<char, 8>(is);
+        }
+    }
+    texts_ = {};
     log_.reset();
     limits_ = {};
     history_ = 0;
@@ -460,6 +484,14 @@ Expected<Machine::Watch> Machine::watched(size_t inner)
     return w;
 }
 
+// The rules of later phases than this that read a state or an event.
+std::vector<uint64_t> Machine::read_after(const Known& k, size_t phase) const
+{
+    std::vector<uint64_t> later;
+    std::ranges::copy_if(k.read_later, std::back_inserter(later), [&](uint64_t id) { return kept_.at(id).phase > phase; });
+    return later;
+}
+
 // The first wish of a phase for a state or an event makes a version of it, if later phases read
 // it: their rules are taken out and come again to read that.
 Expected<Machine::Wish> Machine::wished(size_t relation, size_t phase)
@@ -468,6 +500,8 @@ Expected<Machine::Wish> Machine::wished(size_t relation, size_t phase)
         return it->second;
     }
     Known& k = known_.change(relation);
+    const std::vector<uint64_t> later = read_after(k, phase);
+    LOGOS_TRY_VOID(ready(later));
     const auto& attrs = user_.rels[relation].attrs;
     const std::string is = name(relation) + in_phase("in", phase);
     Wish w{};
@@ -479,12 +513,8 @@ Expected<Machine::Wish> Machine::wished(size_t relation, size_t phase)
         wish_of_.emplace(*w.out, std::pair{phase, relation});
         named_.emplace(*w.out, Named{relation, '-'});
     }
-    std::vector<uint64_t> later;
-    for (const uint64_t id: k.read_later) {
-        if (kept_.at(id).phase > phase) {
-            LOGOS_TRY_VOID(put(id, -1));
-            later.push_back(id);
-        }
+    for (const uint64_t id: later) {
+        LOGOS_TRY_VOID(put(id, -1));
     }
     // What sys_unanswered says of an event in a phase speaks of the version that the phase before it saw.
     std::vector<size_t> asked;
@@ -532,12 +562,10 @@ Expected<void> Machine::unwished(size_t relation, size_t phase)
     const auto at = k.versions.find(phase);
     if (at != k.versions.end()) {
         const size_t v = at->second;
-        std::vector<uint64_t> later;
-        for (const uint64_t id: k.read_later) {
-            if (kept_.at(id).phase > phase) {
-                LOGOS_TRY_VOID(put(id, -1));
-                later.push_back(id);
-            }
+        const std::vector<uint64_t> later = read_after(k, phase);
+        LOGOS_TRY_VOID(ready(later));
+        for (const uint64_t id: later) {
+            LOGOS_TRY_VOID(put(id, -1));
         }
         std::vector<size_t> asked;
         if (const Known* const asks = unanswered_of(relation)) {
@@ -603,7 +631,7 @@ Expected<void> Machine::unwished(const Wishes& wishes)
 
 Expected<void> Machine::put(uint64_t id, int weight)
 {
-    LOGOS_TRY(const ee::Rule rule, read(kept_.at(id)));
+    LOGOS_TRY(const ee::Rule rule, read(id, kept_.at(id)));
     stir(id);
     if (kept_.at(id).loc.line != rule.loc.line) {
         kept_.change(id).loc = rule.loc;        // it came from an image
@@ -795,7 +823,7 @@ Expected<void> Machine::fill_forms(const ee::Rule* coming, const Kept* as, uint6
         const Form f = made_[i];
         for (const uint64_t of: known_[f.relation].filled_by) {
             const Kept& k = kept_.at(of);
-            LOGOS_TRY(const ee::Rule rule, read(k));
+            LOGOS_TRY(const ee::Rule rule, read(of, k));
             First other;
             stir(of);
             for (uint64_t n = 0; n < k.times; n++) {
@@ -916,8 +944,8 @@ Machine::Marks Machine::marks_without(size_t head)
     return out;
 }
 
-// The marks are these, and `marks` what they were. Rules that ask by what one of the relations binds are written anew.
-Expected<void> Machine::turn_to(Marks& marks)
+// The rules that ask by what one of the relations binds, whose marks will be others.
+std::vector<uint64_t> Machine::turned_by(const Marks& marks) const
 {
     std::set<uint64_t> again;
     for (const auto& [r, rests, denies]: marks) {
@@ -931,6 +959,13 @@ Expected<void> Machine::turn_to(Marks& marks)
             }
         }
     }
+    return {again.begin(), again.end()};
+}
+
+// The marks are these, and `marks` what they were. Those rules are written anew.
+Expected<void> Machine::turn_to(Marks& marks)
+{
+    const auto again = turned_by(marks);
     for (const uint64_t id: again) {
         LOGOS_TRY_VOID(put(id, -1));
     }
@@ -1048,7 +1083,7 @@ Expected<size_t> Machine::sight(size_t relation, size_t phase)
             const Kept& k = kept_.at(id);
             if (k.phase == p) {
                 stir(id);
-                LOGOS_TRY(const ee::Rule rule, read(k));
+                LOGOS_TRY(const ee::Rule rule, read(id, k));
                 LOGOS_TRY_VOID(answers(rule, p, files_[k.file], event, 1));
             }
         }
@@ -1060,7 +1095,7 @@ Expected<size_t> Machine::sight(size_t relation, size_t phase)
 
 Expected<Machine::Row> Machine::described(uint64_t id, const Kept& rule)
 {
-    LOGOS_TRY(auto is, read(rule));
+    LOGOS_TRY(auto is, read(id, rule));
     return Row{flow::word_of_int(int64_t(id)), symbols().intern(phases_[rule.phase]), symbols().intern(place(rule)),
                symbols().intern(text(std::move(is)))};
 }
@@ -1224,9 +1259,13 @@ Expected<void> Machine::translate(std::vector<Literal>& body, size_t phase)
             LOGOS_TRY(is, seen(r, phase));
         }
         else if (known_[r].sys == Sys::rules && known_[r].sights.empty()) {
-            known_.change(r).sights.emplace(0, is);
+            std::vector<Row> rows;
+            rows.reserve(kept_.size());
             for (const auto& [id, k]: kept_) {
-                LOGOS_TRY(const Row row, described(id, k));
+                LOGOS_TRY(rows.emplace_back(), described(id, k));
+            }
+            known_.change(r).sights.emplace(0, is);
+            for (const Row& row: rows) {
                 LOGOS_TRY_VOID(program_.circuit().change(is, row, 1));
             }
         }
@@ -1365,7 +1404,7 @@ Expected<Machine::Looked> Machine::look_at(const ee::Rule& given, const std::str
         return refused(wrong->first, wrong->second);
     }
     k.reads = ee::Few<Kept::Read, 2>(reads | std::views::values);
-    out.place = place_of(file, rule.loc);
+    out.place = place_at(file, rule.loc);
     const Known& h = known_[k.head];
     if (is == RelKind::plain) {
         if (!h.filled_by.empty()) {
@@ -1497,6 +1536,8 @@ bool Machine::is_fact(const ee::Rule& rule) const
 
 Expected<std::vector<Note>> Machine::add(ee::Rule rule, const std::string& file)
 {
+    LOGOS_TRY_VOID(may_change());
+    const Operation operation(*this);
     if (is_fact(rule)) {
         LOGOS_TRY_VOID(fact(rule, file, 1));
         return std::vector<Note>{};
@@ -1510,6 +1551,11 @@ Expected<std::vector<Note>> Machine::add(ee::Rule rule, const std::string& file)
         say({.rule = std::move(bytes), .file = file, .relation = {}, .row = {}, .weight = 1, .rows = {}});
     }
     return notes;
+}
+
+Expected<void> Machine::may_change() const
+{
+    return ok_ || taking_back_ ? Expected<void>{} : make_error(ErrorCode::CONFLICT, "the machine failed in an earlier step and cannot go on");
 }
 
 // Something was given: what was to come is not to come any more.
@@ -1548,6 +1594,7 @@ Expected<std::vector<Note>> Machine::add_rule(ee::Rule rule, const std::string& 
             known_.change(k.head).phase = phase;
             program_.circuit().set_stage(known_[k.head].base, 0);
         }
+        unread_ = false;
         return std::unexpected(std::move(e));
     };
     First first;
@@ -1555,6 +1602,7 @@ Expected<std::vector<Note>> Machine::add_rule(ee::Rule rule, const std::string& 
     const auto all = [&]() -> Expected<void> {
         if (demands_) {
             marks = marks_with(k);
+            LOGOS_TRY_VOID(ready(turned_by(marks)));
             turned = true;
             LOGOS_TRY_VOID(turn_to(marks));
             if (on_demand(k.head)) {
@@ -1669,6 +1717,8 @@ void Machine::enlist(uint64_t id, const Kept& k, std::string product)
 
 Expected<void> Machine::remove(ee::Rule rule, const std::string& file)
 {
+    LOGOS_TRY_VOID(may_change());
+    const Operation operation(*this);
     if (is_fact(rule)) {
         return fact(rule, file, -1);
     }
@@ -1729,9 +1779,10 @@ Expected<void> Machine::remove_rule(ee::Rule rule, const std::string& file)
         return st && !first.change ? make_error(ErrorCode::NOT_FOUND, "{}:{}:{}: there is no such rule", file, rule.loc.line, rule.loc.column)
                                    : std::move(st);
     }
-    touched_since_ = true;
     const RuleChange change = *first.change;
-    const uint64_t id = touched_ = first.id;
+    const uint64_t id = first.id;
+    const bool touched_since = std::exchange(touched_since_, true);
+    const auto touched = std::exchange(touched_, id);
     if (log_) {
         log_->rules().insert(id);
     }
@@ -1747,10 +1798,28 @@ Expected<void> Machine::remove_rule(ee::Rule rule, const std::string& file)
         }
         return {};
     }
-    const Kept k = std::move(*kept_.extract(id));
-    LOGOS_TRY(const ee::Rule was, read(k));
+    auto text = bytes(id, kept_.at(id));
+    if (!text) {
+        // Back it goes: it is not gone, if its text cannot be told.
+        First back;
+        const bool taking = std::exchange(taking_back_, true);
+        auto st = enter(rule, phase, file, id, 1, {}, back);
+        taking_back_ = taking;
+        LOGOS_TRY_VOID(std::move(st));
+        if (back.change->rule != kept_.at(id).number) {
+            stir(id);
+            kept_.change(id).number = back.change->rule;
+        }
+        unread_ = false;
+        touched_since_ = touched_since;
+        touched_ = touched;
+        return std::unexpected(std::move(text.error()));
+    }
+    const ee::Rule was = ee::unpack(*text);
+    Kept k = std::move(*kept_.extract(id));
+    k.bytes = ee::Few<char, 8>(*text);
     if (journal_) {
-        given_.push_back([bytes = std::string(k.bytes.begin(), k.bytes.end()), file = files_[k.file], id, numbers = std::move(removed_)](Machine& m) -> Expected<void> {
+        given_.push_back([bytes = std::move(*text), file = files_[k.file], id, numbers = std::move(removed_)](Machine& m) -> Expected<void> {
             m.again_ = id;
             LOGOS_TRY(const auto notes, m.add(ee::unpack(bytes), file));
             (void)notes;
@@ -1793,12 +1862,14 @@ Expected<void> Machine::remove(uint64_t number)
     if (!k) {
         return make_error(ErrorCode::NOT_FOUND, "there is no rule {}", number);
     }
-    LOGOS_TRY(auto rule, read(*k));
+    LOGOS_TRY(auto rule, read(number, *k));
     return remove(std::move(rule), std::string(files_[k->file]));
 }
 
 Expected<std::vector<Note>> Machine::check(ee::Rule rule, const std::string& file)
 {
+    LOGOS_TRY_VOID(may_change());
+    const Operation operation(*this);
     if (is_fact(rule)) {
         ee::Rule c = copy_of(rule);
         LOGOS_TRY_VOID(ee::check_rule(user_, c, file));
@@ -2707,6 +2778,7 @@ Expected<void> Machine::take_back()
 
 Expected<void> Machine::take_all_back()
 {
+    const Operation operation(*this);
     if (!ok_) {
         return make_error(ErrorCode::CONFLICT, "the machine failed in an earlier step and cannot go on");
     }
@@ -2889,6 +2961,7 @@ Expected<void> Machine::supposing(size_t relation, std::span<const std::optional
             asked.push_back(*cells[i]);
         }
     }
+    const Operation operation(*this);
     std::vector<Entered> in;
     First first;
     auto at = form(f);
@@ -2896,6 +2969,7 @@ Expected<void> Machine::supposing(size_t relation, std::span<const std::optional
     if (!st) {
         LOGOS_TRY_VOID(take_out(in));
         unmake();
+        unread_ = false;
         return st;
     }
     made_.clear();
@@ -2964,22 +3038,60 @@ void Machine::actions(const std::function<void(size_t, std::span<const Word>)>& 
 
 // ---- Why
 
-std::optional<Machine::Told> Machine::rule(uint64_t number) const
+std::optional<std::string> Machine::place_of(uint64_t number) const
+{
+    const Kept* const k = kept_.get(number);
+    return k ? std::optional(place(*k)) : std::nullopt;
+}
+
+Expected<Machine::Told> Machine::rule(uint64_t number) const
 {
     const Kept* const k = kept_.get(number);
     if (!k) {
-        return {};
+        return make_error(ErrorCode::NOT_FOUND, "there is no rule {}", number);
     }
-    Told t{place(*k), text(std::move(*read(*k))), k->phase, k->head, {}, k->times};
+    LOGOS_TRY(auto is, read(number, *k));
+    Told t{place(*k), text(std::move(is)), k->phase, k->head, {}, k->times};
     for (const auto& r: k->reads) {
         t.reads.insert(r.relation);
     }
     return t;
 }
 
-Expected<ee::Rule> Machine::read(const Kept& rule) const
+Expected<std::string> Machine::bytes(uint64_t id, const Kept& rule) const
 {
-    return ee::unpack(std::string_view(rule.bytes.begin(), rule.bytes.end()));
+    if (rule.bytes.size()) {
+        return std::string(rule.bytes.begin(), rule.bytes.end());
+    }
+    if (const auto it = near_.find(id); it != near_.end()) {
+        return it->second;
+    }
+    auto text = texts_ ? texts_(id) : Expected<std::string>(make_error(ErrorCode::INTERNAL, "the text of the rule {} is nowhere", id));
+    if (!text) {
+        unread_ = operations_ > 0;
+        return make_error(error_code(text.error()), "the rule at {} cannot be read: {}", place(rule), text.error().message());
+    }
+    if (operations_) {
+        near_.emplace(id, *text);
+    }
+    return text;
+}
+
+Expected<void> Machine::ready(std::span<const uint64_t> ids) const
+{
+    for (const uint64_t id: ids) {
+        if (const Kept& k = kept_.at(id); !k.bytes.size()) {
+            LOGOS_TRY(const auto is, bytes(id, k));
+            (void)is;
+        }
+    }
+    return {};
+}
+
+Expected<ee::Rule> Machine::read(uint64_t id, const Kept& rule) const
+{
+    LOGOS_TRY(const std::string is, bytes(id, rule));
+    return ee::unpack(is);
 }
 
 uint32_t Machine::file_id(const std::string& file)
@@ -2992,7 +3104,7 @@ uint32_t Machine::file_id(const std::string& file)
 
 std::string Machine::place(const Kept& rule) const
 {
-    return place_of(files_[rule.file], rule.loc);
+    return place_at(files_[rule.file], rule.loc);
 }
 
 // The reader keeps the text of rules, and none of a fact.
