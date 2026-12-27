@@ -946,7 +946,7 @@ TEST_CASE("sql pgboss: PB5 a WITH query whose LATERAL item reads its own row is 
                       "SELECT (SELECT sum(x) FROM stats), (SELECT max(name) FROM stats)") == "5|b");
     CHECK(rows_of(db, "SELECT o.name, (WITH c AS (SELECT n.v, s.y FROM unnest(ARRAY[10,20]) n(v) LEFT JOIN LATERAL "
                       "(SELECT n.v + o.c AS y) s ON true) SELECT sum(y) FROM c) FROM qq o ORDER BY 1") == "a|32;b|34");
-    // One that reads an outer query's row, in a subquery: still 0A000.
-    CHECK(error_of(db, "SELECT o.name, (WITH c AS (SELECT n.v, s.y FROM unnest(ARRAY[10,20]) n(v) LEFT JOIN LATERAL "
-                       "(SELECT n.v + o.c AS y) s ON true) SELECT (SELECT sum(y) FROM c)) FROM qq o") == "0A000");
+    // One that reads an outer query's row, in a subquery.
+    CHECK(rows_of(db, "SELECT o.name, (WITH c AS (SELECT n.v, s.y FROM unnest(ARRAY[10,20]) n(v) LEFT JOIN LATERAL "
+                      "(SELECT n.v + o.c AS y) s ON true) SELECT (SELECT sum(y) FROM c)) FROM qq o ORDER BY 1") == "a|32;b|34");
 }

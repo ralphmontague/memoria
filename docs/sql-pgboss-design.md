@@ -322,9 +322,10 @@ against msqld 2026-12-19, each with a probe against PostgreSQL 19:
   pg_stat_user_indexes a row an index of pg_index; pg_options_to_table of 200
   random arrays against a model; xid, the autovacuum parameters, pg_settings'
   base units, the bit(64) key; REINDEX's forms, errors, transaction blocks and
-  functions; the LATERAL CTE); pgdiff regress_pgboss_maint (new) 66 of 73 (the
-  rest: no catalog indexes, age of an xid, CTEs correlated to an outer query,
-  PostgreSQL's other autovacuum parameters, its statistics' lag). pg-boss's
+  functions; the LATERAL CTE); pgdiff regress_pgboss_maint (new) 66 of 73, 68 since
+  docs/datalog-views-review.md, R9, CTEs correlated to an outer query (the
+  rest: no catalog indexes, age of an xid, PostgreSQL's other autovacuum
+  parameters, its statistics' lag). pg-boss's
   `supervise()`, `getReindexCommands()` and the reindex they run go through
   with no failed statement.
   Costs (sql_bench, callgrind, 100000 rows; before: PB4's build; the short

@@ -1,0 +1,4 @@
+# dml_levels.sql: the units known to differ from PostgreSQL 19 (docs/datalog-views-review.md, R9).
+109    # the ambiguous name told with its qualifier
+114    # no HINT of the alias
+174    # a BEFORE ROW trigger sees none of an INSERT's rows (docs/sql-functions-design.md)

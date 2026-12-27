@@ -57,9 +57,11 @@ A target row is written once.
   of F is used as in a SELECT. Its rows, the first of each key, go to a hash table
   (`FromJoin`: `Rows` own their strings, a `RowIndex` by the key's hash).
 - The UPDATE or DELETE of the target alone. Its WHERE is W's conjuncts that read no FROM
-  item (an index of the target finds the rows by them); a row is hit when J has its key.
-  SET values and RETURNING items read the FROM columns as hidden columns (`\x01f<n>`)
-  after the target's own, the row's J values.
+  item and give the same whenever computed (an index of the target finds the rows by
+  them); a row is hit when J has its key. SET's values and RETURNING are bound over one
+  row, the target's columns and then those of F that anything reads
+  (`Binder::join_target`; since 2026-12-27, docs/datalog-views-review.md R9: they were
+  rewritten as text before, with F's columns hidden columns of the target).
 
 The key: the primary key, else a unique key of NOT NULL columns, else every column. Rows of
 equal values in a table with no key are told apart by nothing, and need not be: they join
@@ -499,7 +501,11 @@ statement's WITH, `StmtCtes::written`); the read becomes a work table filled bef
 CTEs run (`Binder::snapshots`, `run_cte_stmts`). A row two parts change (two CTEs, or a
 CTE and the main statement) is changed by the first only: the rows each UPDATE / DELETE
 may touch are those there before (`Engine::StmtRows`), a row already touched is skipped
-(PostgreSQL's TM_SelfModified, its outcome there unspecified).
+(PostgreSQL's TM_SelfModified, its outcome there unspecified). What a statement writes
+(`add_written`): its table, a view's table, every relation of a partitioned table's tree,
+the tables whose foreign keys act (R9, 2026-12-27). Two statements write in parts by
+themselves, and read their target so too (`Binder::read_before`): INSERT .. ON CONFLICT in
+DO UPDATE and RETURNING, and a MERGE of several actions.
 
 **MERGE** is a rewrite into the engine's statements (`run_merge`):
 
@@ -516,8 +522,12 @@ may touch are those there before (`Engine::StmtRows`), a row already touched is 
   `UPDATE target SET ... FROM j WHERE identity = j's`, `DELETE ... USING`, `INSERT INTO
   target (columns) SELECT values FROM j` (a DEFAULT value: the column left out; DEFAULT
   VALUES: no columns). The updates and deletes run first, in the clauses' order, then
-  the inserts; their triggers, constraints and foreign keys are those statements'. The
-  tag is `MERGE n`, n the rows changed.
+  the inserts. The tag is `MERGE n`, n the rows changed.
+- The actions are one statement (`MergeRun`; R9, 2026-12-27). What their expressions read of
+  the target is read before the first of them writes. When the identity is no key, or an
+  UPDATE sets it, an action takes only rows that were there before the MERGE and that no
+  other action has written. The statement triggers are the MERGE's, one of a kind; the
+  foreign keys are checked, and then the AFTER triggers run, when all have written.
 - RETURNING: each action's, with `merge_action()` its word (anywhere else it is
   PostgreSQL's 42601); `*` the source's columns then the target's (PostgreSQL's
   namespace order). An INSERT's source columns pass through its query after the

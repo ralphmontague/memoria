@@ -129,6 +129,13 @@ alone. A run: `sqldiff.py --seeds 1:100 --queries 80` (8000 queries, ~4 minutes)
 `sqldiff` runs 10 seeds. First runs: 25 differences in 600 queries; after F61–F64, none in
 8000 but F65's and F67's, F68's apart.
 
+Two more generators (2026-12-27, series 14, R9): `sqldiff.py --deep` has queries correlated at
+any depth, `sqldiff.py --dml` puts them into INSERT, UPDATE, DELETE and MERGE and compares the
+tables after each. tests/sqldiff/waysdiff.py needs no PostgreSQL: it runs a query in fourteen
+ways (a view, the view's printed text, prepared, a cursor, functions, an incremental view as
+the tables change) and compares msqld with itself. ctest: `sqldiff.deep`, `sqldiff.dml`,
+`waysdiff`, `waysdiff.deep`.
+
 V7 (2026-12-11): the Soufflé tests left out, by features (docs/sql-engine-design.md 5.2.1):
 components and `#define`, records, ADTs, eqrel, choice-domain; the corpus has 146 of Soufflé's
 149 evaluation tests, the 3 left out each for a stated reason. Random programs:
@@ -225,7 +232,7 @@ are what they found):
 | F40 | V3 | B | a CTE's or a subquery's untyped column (`'foo'`) stayed unknown, PostgreSQL's is text | fixed V3 |
 | F41 | V3 | B | a recursive term with an aggregate over the work table, or reading it in a subquery, on an outer join's nullable side or twice, looped forever (msqld's with.sql timed out) | fixed V3: PostgreSQL's checks (42P19) |
 | F42 | V3 | B | `FOR UPDATE` in a recursive query was dropped and the query looped | fixed V3: 0A000, PostgreSQL's |
-| F43 | V3 | B | a CTE over an outer query's column, read in a subquery deeper than its WITH, crashed (the correlation frame was the subquery's) | fixed V3: refused (0A000); reading it there is a G, low |
+| F43 | V3 | B | a CTE over an outer query's column, read in a subquery deeper than its WITH, crashed (the correlation frame was the subquery's) | fixed V3: refused (0A000); read there since series 14, R9 |
 | F44 | V4 | B | `''::bytea` into a bytea column: "cannot cast type bytea to bytea" (the assignment's cast of a bytea) | fixed V4 |
 | F45 | V4 | G+B | infinite dates and timestamps refused (0A000); msqld read a binary date or timestamp outside the range as a value (asyncpg writes `date.min` as `-infinity`: stored as 5877612 BC) | fixed V4: PostgreSQL's values and rules (docs/sql-engine-design.md 6.5), binary range checked (22008) |
 | F46 | V4 | G | infinite intervals (PostgreSQL 17); `age` and a difference with an infinite timestamp are errors here | done (G9, 2026-12-16; extract's numeric Infinity refused) |

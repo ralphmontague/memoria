@@ -213,6 +213,71 @@ Expected<void> no_other_constant(ExprRef e, std::string_view clause)
 }
 }   // namespace binder_impl
 
+namespace {
+
+// A FROM item's column (a target view's: what it is over its table's row).
+SExpr column_of(const Rel& rel, size_t c)
+{
+    rel.mark(c);
+    return rel.exprs.empty() ? colref(rel.offset + int(c), rel.types[c], rel.alias + "." + rel.cols[c]) : rel.exprs[c];
+}
+
+}
+
+Expected<bool> Binder::star_items(ItemRef it, Scope& s, std::vector<SExpr>& items, std::vector<std::string>& names)
+{
+    if (it.star()) {
+        bool any = false;
+        // '*': the FROM's columns, USING's first and once; t.*: t's own,
+        // in its order, a USING column too (PostgreSQL's). (What run_merge adds
+        // to its join's rows is not t's.)
+        std::vector<std::pair<int, int>> own;
+        if (!it.star_qual().empty()) {
+            for (size_t r = 0; r < s.rels.size(); r++) {
+                if (!qual_matches(s.rels[r], it.star_qual())) continue;
+                for (size_t c = 0; c < s.rels[r].cols.size(); c++) {
+                    if (!s.rels[r].cols[c].starts_with('\x01')) own.emplace_back(int(r), int(c));
+                }
+            }
+        }
+        for (auto [r, c]: it.star_qual().empty() ? s.star : own) {
+            const auto& rel = s.rels[size_t(r)];
+            items.push_back(column_of(rel, size_t(c)));
+            names.push_back(rel.cols[size_t(c)]);
+            if (resolutions) [[unlikely]] resolutions->stars[it.id()].push_back(Resolution{.kind = Resolution::K::column, .col = c, .level = s.query, .range = rel.ref});   // M3 Q1
+            any = true;
+        }
+        if (resolutions) [[unlikely]] resolutions->stars.try_emplace(it.id());   // (none: no columns)
+        if (!it.star_qual().empty() && !any) {
+            bool known = false;
+            for (const auto& rel: s.rels) known |= qual_matches(rel, it.star_qual());
+            if (!known) {
+                return it.pos() && !view_depth_ ? Unexpected(with_position(std::move(missing_rte(it.star_qual(), s).error()), uint32_t(it.pos())))
+                                                : missing_rte(it.star_qual(), s);
+            }
+        }
+        if (it.star_qual().empty() && s.rels.empty()) {
+            return sql_error("42601", "SELECT * with no tables specified is not valid");
+        }
+        return true;
+    }
+    if (it.expr().kind() == EK::field && it.expr().star()) {
+        // (x).*: x's fields, each a column (PostgreSQL's expansion).
+        LOGOS_TRY(auto x, expr(it.expr().args()[0], s));
+        if (x->get_type().id != TypeId::record || x->get_type().mod < 0) {
+            return sql_error("42809", std::format("type {} is not composite", tname(x->get_type())));
+        }
+        const auto fields = record_shape_fields(x->get_type().mod);
+        for (size_t i = 0; i < fields.size(); i++) {
+            items.push_back(call(Fn::record_field, fields[i].type, {x, constant(Value::of_int(TypeId::int4, int64_t(i)), SqlType{TypeId::int4})}));
+            names.push_back(fields[i].name);
+            if (resolutions) [[unlikely]] resolutions->stars[it.id()].push_back(Resolution{.kind = Resolution::K::output, .col = int(i)});   // M3 Q2
+        }
+        return true;
+    }
+    return false;
+}
+
 Expected<RExpr> Binder::select(QueryRef q, Scope* parent, std::vector<SExpr>* corr)
 {
     struct Level {
@@ -258,53 +323,9 @@ Expected<RExpr> Binder::select(QueryRef q, Scope* parent, std::vector<SExpr>* co
     std::vector<std::string> names;
     std::vector<ExprRef> item_ast;
     for (const auto& it: q.items()) {
-        if (it.star()) {
-            bool any = false;
-            // '*': the FROM's columns, USING's first and once; t.*: t's own,
-            // in its order, a USING column too (PostgreSQL's).
-            std::vector<std::pair<int, int>> own;
-            if (!it.star_qual().empty()) {
-                for (size_t r = 0; r < s.rels.size(); r++) {
-                    if (!qual_matches(s.rels[r], it.star_qual())) continue;
-                    for (size_t c = 0; c < s.rels[r].cols.size(); c++) own.emplace_back(int(r), int(c));
-                }
-            }
-            for (auto [r, c]: it.star_qual().empty() ? s.star : own) {
-                const auto& rel = s.rels[size_t(r)];
-                rel.mark(size_t(c));
-                items.push_back(colref(rel.offset + c, rel.types[size_t(c)], rel.alias + "." + rel.cols[size_t(c)]));
-                names.push_back(rel.cols[size_t(c)]);
-                item_ast.push_back(ExprRef());
-                if (resolutions) [[unlikely]] resolutions->stars[it.id()].push_back(Resolution{.kind = Resolution::K::column, .col = c, .level = q.id(), .range = rel.ref});   // M3 Q1
-                any = true;
-            }
-            if (resolutions) [[unlikely]] resolutions->stars.try_emplace(it.id());   // (none: no columns)
-            if (!it.star_qual().empty() && !any) {
-                bool known = false;
-                for (const auto& rel: s.rels) known |= qual_matches(rel, it.star_qual());
-                if (!known) {
-                    return it.pos() && !view_depth_ ? Unexpected(with_position(std::move(missing_rte(it.star_qual(), s).error()), uint32_t(it.pos())))
-                                                  : missing_rte(it.star_qual(), s);
-                }
-            }
-            if (it.star_qual().empty() && s.rels.empty()) {
-                return sql_error("42601", "SELECT * with no tables specified is not valid");
-            }
-            continue;
-        }
-        if (it.expr().kind() == EK::field && it.expr().star()) {
-            // (x).*: x's fields, each a column (PostgreSQL's expansion).
-            LOGOS_TRY(auto x, expr(it.expr().args()[0], s));
-            if (x->get_type().id != TypeId::record || x->get_type().mod < 0) {
-                return sql_error("42809", std::format("type {} is not composite", tname(x->get_type())));
-            }
-            const auto fields = record_shape_fields(x->get_type().mod);
-            for (size_t i = 0; i < fields.size(); i++) {
-                items.push_back(call(Fn::record_field, fields[i].type, {x, constant(Value::of_int(TypeId::int4, int64_t(i)), SqlType{TypeId::int4})}));
-                names.push_back(fields[i].name);
-                item_ast.push_back(ExprRef());
-                if (resolutions) [[unlikely]] resolutions->stars[it.id()].push_back(Resolution{.kind = Resolution::K::output, .col = int(i)});   // M3 Q2
-            }
+        LOGOS_TRY(const bool star, star_items(it, s, items, names));
+        if (star) {
+            item_ast.resize(items.size());
             continue;
         }
         LOGOS_TRY(auto e, expr(it.expr(), s));
@@ -508,7 +529,7 @@ Expected<RExpr> Binder::select(QueryRef q, Scope* parent, std::vector<SExpr>* co
         }
         groups = std::move(once);
     }
-    bool grouped = !groups.empty() || !aggs.empty() || sets;
+    const bool grouped = !groups.empty() || !aggs.empty() || sets || having;   // HAVING alone: one group of all rows
     if (grouped) {
         for (const auto& g: groups) {
             LOGOS_TRY_VOID(needs_equality(g->get_type()));
@@ -614,7 +635,9 @@ Expected<RExpr> Binder::select(QueryRef q, Scope* parent, std::vector<SExpr>* co
                     LOGOS_TRY(x, regroup(x, groups, na, gid, origin_pos));
                 }
             }
-            LOGOS_TRY(w.agg.arg, regroup(w.agg.arg, groups, na, gid, origin_pos));
+            for (auto* x: {&w.agg.arg, &w.agg.arg2, &w.agg.filter}) {
+                LOGOS_TRY(*x, regroup(*x, groups, na, gid, origin_pos));
+            }
         }
         for (auto& c: srfs) {
             for (auto& x: c.args) {
@@ -628,10 +651,6 @@ Expected<RExpr> Binder::select(QueryRef q, Scope* parent, std::vector<SExpr>* co
     else if (grouping_used) {
         return sql_error_at("42803", "arguments to GROUPING must be grouping expressions of the associated query level",
                             s.grouping_pos.value_or(0));
-    }
-    else if (having) {
-        // HAVING without grouping: one group of all rows.
-        return sql_error("0A000", "HAVING without GROUP BY or aggregates is not supported");
     }
 
     // Window functions: a column each after the input's (6.5).
@@ -738,16 +757,11 @@ Expected<RExpr> Binder::select(QueryRef q, Scope* parent, std::vector<SExpr>* co
             if (keys.empty()) return sql_error("42601", "WITH TIES cannot be specified without ORDER BY clause");
             for (const auto& k: keys) ties.push_back(colref(k.col, plan->get_types()[size_t(k.col)]));
         }
-        Scope none;
         SExpr count, skip;
-        if (q.limit()) {
-            LOGOS_TRY(count, expr(q.limit(), none));
-            LOGOS_TRY(count, coerce(count, SqlType{TypeId::int8}));
-        }
-        if (q.offset()) {
-            LOGOS_TRY(skip, expr(q.offset(), none));
-            LOGOS_TRY(skip, coerce(skip, SqlType{TypeId::int8}));
-        }
+        s.aggs = nullptr;
+        s.wins = nullptr;
+        if (q.limit()) { LOGOS_TRY(count, row_count(q.limit(), s, "LIMIT")); }
+        if (q.offset()) { LOGOS_TRY(skip, row_count(q.offset(), s, "OFFSET")); }
         plan = make::limit(std::move(plan), std::move(count), std::move(skip), q.with_ties(), std::move(ties));
     }
 
@@ -758,6 +772,14 @@ Expected<RExpr> Binder::select(QueryRef q, Scope* parent, std::vector<SExpr>* co
     }
     if (any_origin) plan->set_origins(std::move(origins));
     return plan;
+}
+
+Expected<SExpr> Binder::row_count(ExprRef e, Scope& s, const char* clause)
+{
+    s.no_aggs = clause;
+    LOGOS_TRY(auto n, expr(e, s));
+    if (reads_own_column(*n)) return sql_error_at("42P10", std::format("argument of {} must not contain variables", clause), leftmost_pos(e));
+    return coerce(n, SqlType{TypeId::int8});
 }
 
 // G15: whether a query's column has an explicit collation (a COLLATE in its
@@ -943,16 +965,13 @@ Expected<RExpr> Binder::query(QueryRef q, Scope* parent, std::vector<SExpr>* cor
                     if (q.order().empty()) return sql_error("42601", "WITH TIES cannot be specified without ORDER BY clause");
                     ties = p->get_exprs();   // the sort's: its columns
                 }
-                Scope none;
+                Scope around;
+                around.parent = parent;
+                around.corr = corr;
+                around.query = q.id();
                 SExpr count, skip;
-                if (q.limit()) {
-                    LOGOS_TRY(count, expr(q.limit(), none));
-                    LOGOS_TRY(count, coerce(count, SqlType{TypeId::int8}));
-                }
-                if (q.offset()) {
-                    LOGOS_TRY(skip, expr(q.offset(), none));
-                    LOGOS_TRY(skip, coerce(skip, SqlType{TypeId::int8}));
-                }
+                if (q.limit()) { LOGOS_TRY(count, row_count(q.limit(), around, "LIMIT")); }
+                if (q.offset()) { LOGOS_TRY(skip, row_count(q.offset(), around, "OFFSET")); }
                 p = make::limit(std::move(p), std::move(count), std::move(skip), q.with_ties(), std::move(ties));
             }
             return p;
@@ -1154,13 +1173,19 @@ Expected<SExpr> Binder::bind_over_tables(ExprRef e, const Table& t, const std::s
     return expr(e, s);
 }
 
-Expected<Binder::Returning> Binder::bind_returning(Items items, const Table& t, const std::string& alias)
+// ---- a statement's own expressions over its target
+
+Expected<void> Binder::target_scope(Scope& s, const Table& t, const std::string& alias)
 {
-    const auto in = doc_.scope(st_);
-    Scope s;
-    s.no_aggs = "RETURNING";
-    LOGOS_TRY_VOID(push_target(s, t, alias, 0, target_read));   // G7b2
-    const Rel& rel = s.rels[0];
+    LOGOS_TRY_VOID(push_target(s, t, alias, 0, target_read));   // G7b2: the target's columns read
+    for (size_t c = 0; c < s.rels[0].cols.size(); c++) s.star.emplace_back(0, int(c));
+    if (target_join_) {
+        s.rels.insert(s.rels.end(), target_join_->rels.begin() + 1, target_join_->rels.end());
+        for (const auto x: target_join_->star) {
+            if (x.first > 0) s.star.push_back(x);
+        }
+        s.width = target_join_->width;
+    }
     if (returning_extra) {
         Rel x;
         x.alias = returning_extra->alias;
@@ -1169,47 +1194,107 @@ Expected<Binder::Returning> Binder::bind_returning(Items items, const Table& t, 
         x.hidden.assign(x.cols.size(), false);
         x.offset = s.width;
         s.width += int(x.cols.size());
-        for (size_t c = 0; c < x.cols.size(); c++) s.star.emplace_back(1, int(c));
+        for (size_t c = 0; c < x.cols.size(); c++) s.star.emplace_back(int(s.rels.size()), int(c));
         s.rels.push_back(std::move(x));
     }
-    Returning r;
-    std::vector<SExpr> exprs;
-    for (const ItemRef it: items) {
-        if (it.star()) {
-            if (!it.star_qual().empty() && !qual_matches(s.rels[0], it.star_qual())) {
-                return it.pos() && !view_depth_ ? Unexpected(with_position(std::move(missing_rte(it.star_qual(), s).error()), uint32_t(it.pos())))
-                                                  : missing_rte(it.star_qual(), s);
-            }
-            const Rel& tr = s.rels[0];
-            for (size_t c = 0; c < tr.cols.size(); c++) {
-                SExpr e;
-                if (!tr.exprs.empty()) {
-                    tr.mark(c);
-                    e = tr.exprs[c];
-                }
-                else {
-                    e = mk(BK::column, tr.types[c]);
-                    e->set_index(int(c));
-                    set_key(*e);
-                }
-                exprs.push_back(e);
-                r.names.push_back(tr.cols[c]);
-                r.types.push_back(tr.types[c]);
-            }
-            continue;
-        }
-        LOGOS_TRY(auto e, expr(it.expr(), s));
-        r.names.push_back(it.alias().empty() ? col_name(*e, it.expr()) : std::string(it.alias()));
-        r.types.push_back(e->get_type().id == TypeId::unknown ? SqlType{TypeId::text} : e->get_type());
-        if (e->get_type().id == TypeId::unknown) {
-            LOGOS_TRY(e, coerce(e, SqlType{TypeId::text}));
-        }
-        exprs.push_back(e);
-    }
-    r.exprs = std::move(exprs);
-    (void)rel;
+    return {};
+}
+
+Expected<SExpr> Binder::set_base(ExprRef e, Scope& s)
+{
+    if (e.kind() != EK::column || s.rels.size() < 2) return expr(e, s);
+    std::vector<Rel> others(std::make_move_iterator(s.rels.begin() + 1), std::make_move_iterator(s.rels.end()));
+    s.rels.resize(1);
+    auto r = expr(e, s);
+    s.rels.insert(s.rels.end(), std::make_move_iterator(others.begin()), std::make_move_iterator(others.end()));
     return r;
 }
+
+Expected<SExpr> Binder::bind_set(ExprRef e, const Table& t, const std::string& alias)
+{
+    const auto in = doc_.scope(st_);
+    Scope s;
+    s.no_aggs = "UPDATE";
+    LOGOS_TRY_VOID(target_scope(s, t, alias));
+    LOGOS_TRY(auto r, expr(e, s));
+    if (target_join_) slots_of(*r, target_join_->read);
+    return r;
+}
+
+Expected<Binder::Returning> Binder::bind_returning(Items items, const Table& t, const std::string& alias)
+{
+    const auto in = doc_.scope(st_);
+    Scope s;
+    s.no_aggs = "RETURNING";
+    LOGOS_TRY_VOID(target_scope(s, t, alias));
+    Returning r;
+    for (const ItemRef it: items) {
+        LOGOS_TRY(const bool star, star_items(it, s, r.exprs, r.names));
+        if (star) continue;
+        LOGOS_TRY(auto e, expr(it.expr(), s));
+        r.names.push_back(it.alias().empty() ? col_name(*e, it.expr()) : std::string(it.alias()));
+        r.exprs.push_back(std::move(e));
+    }
+    for (auto& e: r.exprs) {
+        if (e->get_type().id == TypeId::unknown) { LOGOS_TRY(e, coerce(e, SqlType{TypeId::text})); }
+        r.types.push_back(e->get_type());
+        if (target_join_) slots_of(*e, target_join_->read);
+    }
+    return r;
+}
+
+Expected<void> Binder::join_target(QueryRef j)
+{
+    const auto in = doc_.scope(st_);
+    auto x = std::make_shared<TargetJoin>();
+    Scope s;
+    s.query = j.id();
+    LOGOS_TRY(x->plan, from_clause(j, s, x.get()));
+    x->rels = std::move(s.rels);
+    x->star = std::move(s.star);
+    x->width = s.width;
+    const Rel& own = x->rels[0];
+    if (own.used) x->where_read = *own.used;
+    else x->where_read.assign(own.cols.size(), 1);
+    target_join_ = std::move(x);
+    return {};
+}
+
+SExpr Binder::target_conditions()
+{
+    const auto in = doc_.scope(st_);
+    const int n = int(target_join_->rels[0].cols.size());
+    std::vector<SExpr> own;
+    for (const auto& c: target_join_->conjuncts) {
+        std::vector<int> slots;
+        slots_of(*c, slots);
+        if (steady_in<SExpr>(c) && std::ranges::all_of(slots, [&](int i) { return i < n; })) own.push_back(c);
+    }
+    return and_all(own);
+}
+
+const std::vector<uint8_t>& Binder::target_where_read() const { return target_join_->where_read; }
+
+RExpr Binder::target_join_rows(std::span<const int> key, std::vector<int>& slots, int& width)
+{
+    const auto in = doc_.scope(st_);
+    auto& x = *target_join_;
+    const Rel& own = x.rels[0];
+    width = x.width;
+    slots.clear();
+    for (int i: x.read) {
+        if (size_t(i) >= own.cols.size()) slots.push_back(i);
+    }
+    std::ranges::sort(slots);
+    slots.erase(std::ranges::unique(slots).begin(), slots.end());
+    std::vector<SExpr> cols;
+    for (int c: key) cols.push_back(column_of(own, size_t(c)));
+    for (int i: slots) cols.push_back(colref(i, x.plan->get_types()[size_t(i)]));
+    if (cols.empty()) cols.push_back(constant(Value::of_bool(true), SqlType{TypeId::boolean}));   // a table of no columns
+    std::vector<std::string> names(cols.size());
+    return make::project(x.plan, std::move(cols), std::move(names));
+}
+
 namespace binder_impl {
 
 ExprRef first_subquery_of(ExprRef e)

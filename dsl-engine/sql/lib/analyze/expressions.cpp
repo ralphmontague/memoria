@@ -1138,7 +1138,7 @@ Expected<SExpr> Binder::window(ExprRef e, Scope& s)
     if (e.distinct()) {
         return sql_error("0A000", "DISTINCT is not implemented for window functions");
     }
-    if (e.filter()) {
+    if (e.filter() && w.fn != WinFn::aggregate) {
         return sql_error("0A000", "FILTER is not implemented for non-aggregate window functions");
     }
 
@@ -1216,21 +1216,19 @@ Expected<SExpr> Binder::window(ExprRef e, Scope& s)
             if (w.mode == FrameMode::range && w.order.size() != 1) {
                 return sql_error_at("42P20", "RANGE with offset PRECEDING/FOLLOWING requires exactly one ORDER BY column", over->pos);
             }
-            Scope none;
-            auto b = expr(*fb.n, none);
-            if (!b) {
-                // H-R6: a column of the query: parse_clause.c's checkExprIsVarFree
-                // (42P10 at the column), not an unknown column.
-                if (sqlstate(b.error()) == "42703" || sqlstate(b.error()) == "42P01") {
-                    InWin guard(s.in_win);
-                    if (auto again = expr(*fb.n, s); again && has_column_ref(**again)) {
-                        return sql_error_at("42P10", std::format("argument of {} must not contain variables", construct),
-                                            first_column_pos(*fb.n));
-                    }
-                }
-                return Unexpected(std::move(b.error()));
+            InWin guard(s.in_win);
+            const std::string clause = std::format("window {}", construct);
+            auto* const aggs = std::exchange(s.aggs, nullptr);
+            const char* const was = std::exchange(s.no_aggs, clause.c_str());
+            auto bound = expr(*fb.n, s);
+            s.aggs = aggs;
+            s.no_aggs = was;
+            LOGOS_TRY(auto b, std::move(bound));
+            if (reads_own_column(*b)) {
+                // H-R6: parse_clause.c's checkExprIsVarFree (42P10 at the column). One of a query around is a constant here.
+                return sql_error_at("42P10", std::format("argument of {} must not contain variables", construct), first_column_pos(*fb.n));
             }
-            wb.n = *b;
+            wb.n = b;
         }
         return {};
     };
@@ -1356,6 +1354,11 @@ Expected<SExpr> Binder::window(ExprRef e, Scope& s)
                 if (two) args[1] = w.agg.arg2;
             }
             w.type = w.agg.type;
+            if (e.filter()) {
+                InWin guard(s.in_win);
+                LOGOS_TRY(w.agg.filter, agg_filter(e.filter(), s));
+                args.push_back(w.agg.filter);        // after the aggregate's arguments
+            }
             break;
         }
     }

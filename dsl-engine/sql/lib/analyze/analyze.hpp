@@ -25,6 +25,7 @@
 #include "../ir/ast.hpp"   // B6e3b: the AST, the writer's input (memoria/sql/ast.hpp with it)
 #include <memoria/sql/query_ref.hpp>
 #include <atomic>
+#include <functional>
 #include <unordered_map>
 #include <memoria/ee/ir.hpp>
 
@@ -424,6 +425,18 @@ public:
         std::vector<SqlType> types;
     };
     Expected<Returning> bind_returning(Items items, const Table& t, const std::string& alias);
+    // G1: an UPDATE's FROM, a DELETE's USING, F: the join of the target and F under WHERE bound, `j` the query of it (its
+    // FROM's first item the target, which F's own items do not see). What bind_set and bind_returning bind after it reads
+    // the columns of F's items too, their slots after the target's.
+    Expected<void> join_target(QueryRef j);
+    // Its conditions that read the target alone, their values the same whenever they are computed (none: null), and
+    // the target's columns that all of them read.
+    SExpr target_conditions();
+    const std::vector<uint8_t>& target_where_read() const;
+    // Its rows: the target's columns `key`, then the slots of F's that were read (`slots`, in order). `width`: a whole row's.
+    RExpr target_join_rows(std::span<const int> key, std::vector<int>& slots, int& width);
+    // A value of UPDATE's SET.
+    Expected<SExpr> bind_set(ExprRef e, const Table& t, const std::string& alias);
     // H-R1: a second relation RETURNING reads after the target's columns (a
     // MERGE's INSERT: the source's).
     struct ExtraRel {
@@ -529,6 +542,9 @@ public:
     // after (an INSERT's, UPDATE's, DELETE's own parts; a data-modifying CTE's
     // statement the ones before it).
     void outer_ctes(const StmtCtes& c, size_t visible);
+    // The tables whose reads by what is bound from now on are of the rows before the statement too (keys; null: none but
+    // outer_ctes'): a statement that writes them row by row or in several parts.
+    const std::set<std::string>* read_before{};
 
     // H-R1: a DML statement's target (PostgreSQL's target RTE, in the range
     // table, not visible to its FROM's items): its errors name it.
@@ -558,7 +574,16 @@ private:
     Expected<RExpr> query(QueryRef q, Scope* parent, std::vector<SExpr>* corr);
     Expected<RExpr> set_query(QueryRef q, Scope* parent, std::vector<SExpr>* corr);
     Expected<RExpr> select(QueryRef q, Scope* parent, std::vector<SExpr>* corr);
-    Expected<RExpr> from_clause(QueryRef q, Scope& s);
+    // `target`: the first item is an UPDATE's or a DELETE's target, not seen by the others (its scope and conditions kept there).
+    struct TargetJoin;
+    std::shared_ptr<TargetJoin> target_join_;
+    Expected<RExpr> from_clause(QueryRef q, Scope& s, TargetJoin* target = nullptr);
+    // The scope of the statement's own expressions: the target, then F's items.
+    Expected<void> target_scope(Scope& s, const Table& t, const std::string& alias);
+    // SET c[i] = v, SET c.f = v: c, the target's whatever columns F's items have.
+    Expected<SExpr> set_base(ExprRef e, Scope& s);
+    // `*`, `t.*`, `(x).*`: the columns; false: another item.
+    Expected<bool> star_items(ItemRef it, Scope& s, std::vector<SExpr>& items, std::vector<std::string>& names);
     Expected<RExpr> from_item(RangeRef t, Scope& s, std::vector<SExpr>& conjuncts, bool flatten,
                               std::vector<SUnit>* units);
     Expected<RExpr> relation(RangeRef t, Scope& s);
@@ -592,6 +617,7 @@ private:
     // reused), for coerce to record the type a node is coerced to.
     std::unordered_map<const void*, std::pair<const void*, SExpr>> rec_src_;
     Expected<RExpr> cte_plan(CteDef& c);
+    Expected<RExpr> cte_from_within(CteDef& c, Scope& s);
     Expected<SExpr> resolve(std::string_view qual, std::string_view name, Scope& s, Pos pos);
     Resolution last_res_{};   // resolve's (M3 Q1), while `resolutions` is set
     void resolved(const void* node, const Resolution& r)
@@ -607,6 +633,8 @@ private:
     Expected<SExpr> expr_body(ExprRef e, Scope& s);
     // A ROW(...)'s x.* items as x's fields, (x).f1, (x).f2, ... (F5: ROW(OLD.*) compared).
     Expected<ExprRef> row_stars(ExprRef row, Scope& s);
+    // What an expression of the query around `s` is in `s`: a value of its frame.
+    SExpr from_around(const SExpr& e, Scope& s);
     Expected<SExpr> column(ExprRef e, Scope& s);
     Expected<SExpr> func(ExprRef e, Scope& s);
     Expected<SExpr> builtin_func(ExprRef e, Scope& s);
@@ -619,6 +647,14 @@ private:
     Expected<ExprRef> named_args(ExprRef e, Scope& s);
     Expected<SExpr> window(ExprRef e, Scope& s);
     Expected<void> agg_type(SAgg& spec, std::string_view name);
+    // An aggregate's (GROUPING's) call bound in the query around, when it is that one's: `read`, what its arguments
+    // are, has columns of queries around and none of this one (SQL's rule; PostgreSQL's check_agglevels_and_constraints).
+    struct AggArgs;
+    // `direct`, an ordered-set aggregate's, are to be of that query too.
+    Expected<std::optional<SExpr>> agg_around(ExprRef e, const AggArgs& of, const std::vector<SExpr>& read, const std::vector<SExpr>& direct = {});
+    Expected<SExpr> agg_filter(ExprRef e, Scope& s);
+    // The number of a LIMIT or an OFFSET: it may read columns of the queries around.
+    Expected<SExpr> row_count(ExprRef e, Scope& s, const char* clause);
     // G18: an ordered-set or hypothetical-set aggregate (WITHIN GROUP), or its misuse.
     Expected<SExpr> ordered_set_agg(ExprRef e, Scope& s);
     Expected<SExpr> subquery(ExprRef e, Scope& s);
@@ -789,6 +825,8 @@ template <class N> bool same_node(const N& a, const N& b);
 // subquery's address).
 template <class N> std::string key_text(const N& e);
 
+// A copy of the expression with each column of its row replaced by what `f` gives for it.
+template <ScalarHandle E> E with_columns(const E& e, const std::function<E (const E&)>& f);
 // A copy of the expression whose slots are mapped by `map` (slot -> new slot).
 template <ScalarHandle E> E remap(const E& e, const std::vector<int>& map);
 

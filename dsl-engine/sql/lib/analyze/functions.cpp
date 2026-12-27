@@ -671,14 +671,12 @@ Expected<SExpr> Binder::ordered_set_agg(ExprRef e, Scope& s)
     if (e.over()) return sql_error_at("0A000", std::format("OVER is not supported for ordered-set aggregate {}", name), e.pos());
     if (e.distinct()) return sql_error_at("42601", "cannot use DISTINCT with WITHIN GROUP", e.pos());
     if (e.star()) return sql_error_at("42601", "cannot use * with WITHIN GROUP", e.pos());
-    if (!s.aggs) return sql_error("42803", std::format("aggregate functions are not allowed in {}", s.no_aggs));
-    if (s.in_agg) return sql_error("42803", "aggregate function calls cannot be nested");
+    const AggArgs in(s);
     SAgg spec;
     spec.fn = *fn;
     // The direct arguments and the keys are of the group's rows: bound as an
     // aggregate's argument (a direct argument's value is the group's first row's;
     // PostgreSQL's: a grouped column's or a constant).
-    s.in_agg = true;
     std::vector<SExpr> direct, keys;
     std::vector<uint32_t> key_pos;
     Expected<void> bound{};
@@ -694,7 +692,6 @@ Expected<SExpr> Binder::ordered_set_agg(ExprRef e, Scope& s)
         keys.push_back(*x);
         key_pos.push_back(uint32_t(o.expr().pos()));
     }
-    s.in_agg = false;
     LOGOS_TRY_VOID(std::move(bound));
     auto missing = [&] {
         std::string sig = std::string(name) + "(";
@@ -753,18 +750,55 @@ Expected<SExpr> Binder::ordered_set_agg(ExprRef e, Scope& s)
         spec.nulls_first.push_back(o.nulls() == 0 ? o.desc() : o.nulls() == 1);
     }
     spec.direct = std::move(direct);
-    if (e.filter()) {
-        s.in_agg = true;
-        auto f = expr(e.filter(), s);
-        s.in_agg = false;
-        LOGOS_TRY(spec.filter, std::move(f));
-        LOGOS_TRY(spec.filter, boolean(spec.filter, "FILTER"));
-    }
+    if (e.filter()) { LOGOS_TRY(spec.filter, agg_filter(e.filter(), s)); }
+    std::vector<SExpr> read = spec.order;
+    read.push_back(spec.filter);
+    LOGOS_TRY(auto around, agg_around(e, in, read, spec.direct));
+    if (around) return *around;
+    if (!s.aggs) return sql_error("42803", std::format("aggregate functions are not allowed in {}", s.no_aggs));
+    if (in.nested) return sql_error("42803", "aggregate function calls cannot be nested");
     auto r = mk(BK::agg, spec.type);
     r->set_index(int(s.aggs->size()));
     s.aggs->push_back(std::move(spec));
     set_key(*r);
     return r;
+}
+
+// An aggregate's FILTER: with no aggregate of this query in it, no window function.
+Expected<SExpr> Binder::agg_filter(ExprRef e, Scope& s)
+{
+    auto* const aggs = std::exchange(s.aggs, nullptr);
+    auto* const wins = std::exchange(s.wins, nullptr);
+    const char* const clause = std::exchange(s.no_aggs, "FILTER");
+    auto f = expr(e, s);
+    s.aggs = aggs;
+    s.wins = wins;
+    s.no_aggs = clause;
+    LOGOS_TRY(auto is, std::move(f));
+    return boolean(is, "FILTER", leftmost_pos(e));
+}
+
+Expected<std::optional<SExpr>> Binder::agg_around(ExprRef e, const AggArgs& of, const std::vector<SExpr>& read,
+                                                   const std::vector<SExpr>& direct)
+{
+    Scope& s = of.s;
+    if (!s.parent) return std::nullopt;
+    bool any = false;
+    for (const auto& x: read) {
+        if (!x) continue;
+        if (reads_own_column(*x)) return std::nullopt;
+        any = any || has_column_ref(*x);
+    }
+    if (!any) return std::nullopt;                   // count(*), sum(1)
+    if (std::ranges::any_of(direct, [](const SExpr& d) { return reads_own_column(*d); })) {
+        return sql_error("42803", "outer-level aggregate cannot contain a lower-level variable in its direct arguments");
+    }
+    size_t i = 0;
+    for (Scope* p = &s; p; p = p->parent) {
+        if (p->corr) p->corr->erase(p->corr->begin() + ptrdiff_t(of.frames[i++]), p->corr->end());
+    }
+    LOGOS_TRY(const auto r, builtin_func(e, *s.parent));
+    return from_around(r, s);
 }
 
 Expected<SExpr> Binder::builtin_func(ExprRef e, Scope& s)
@@ -791,7 +825,7 @@ Expected<SExpr> Binder::builtin_func(ExprRef e, Scope& s)
 
     // GROUPING(a, ...) (V6): over the groups; regroup makes it its bits.
     if (name == "grouping" && !e.star() && !e.args().empty()) {
-        if (!s.aggs) return sql_error("42803", std::format("grouping operations are not allowed in {}", s.no_aggs));
+        const AggArgs in(s, false);
         if (e.args().size() > 31) return sql_error("54023", "GROUPING must have fewer than 32 arguments");
         auto r = mk(BK::call, SqlType{TypeId::int4});
         r->set_fn(Fn::grouping);
@@ -802,6 +836,9 @@ Expected<SExpr> Binder::builtin_func(ExprRef e, Scope& s)
             // The argument's position, for regroup's error.
             at.push_back(constant(Value::of_int(TypeId::int4, int64_t(a.pos())), SqlType{TypeId::int4}));
         }
+        LOGOS_TRY(auto around, agg_around(e, in, xs));
+        if (around) return *around;
+        if (!s.aggs) return sql_error("42803", std::format("grouping operations are not allowed in {}", s.no_aggs));
         r->set_args(std::move(xs));
         r->set_items(std::move(at));
         set_key(*r);
@@ -816,7 +853,7 @@ Expected<SExpr> Binder::builtin_func(ExprRef e, Scope& s)
         // G12: SET a[i][j] = v (sql_lower's): Fn::array_set (base, value,
         // then an index a dimension, or Fn::array_set_slice's (lo, hi) pairs,
         // ArrayNoBound for one not given).
-        LOGOS_TRY(auto a, expr(e.args()[0], s));
+        LOGOS_TRY(auto a, set_base(e.args()[0], s));
         const std::string col = e.args()[0].kind() == EK::column ? std::string(e.args()[0].text()) : std::string("?");
         LOGOS_TRY(auto v, expr(e.args()[1], s));
         std::vector<ExprRef> subs;
@@ -827,21 +864,27 @@ Expected<SExpr> Binder::builtin_func(ExprRef e, Scope& s)
     if (name == "\x01set_error") return sql_error_at("42601", std::string(e.text()), e.pos());
     if (name == "\x01merge_when") {
         // H-R1: a MERGE's WHEN condition (run_merge's): no aggregate, window
-        // or set-returning function (PostgreSQL's EXPR_KIND_MERGE_WHEN).
+        // or set-returning function (PostgreSQL's EXPR_KIND_MERGE_WHEN). A row
+        // of one side alone ('t', no target's; 's', no source's) has not the
+        // other side's columns.
+        const int away = s.rels.size() != 2 ? -1 : e.text() == "t" ? 0 : e.text() == "s" ? 1 : -1;
         struct Restore {
             Scope& s;
             std::vector<SSrf>* srfs;
             std::vector<SAgg>* aggs;
             std::vector<SWin>* wins;
             const char* no;
+            int away;
+            Rel rel;
             ~Restore()
             {
                 s.srfs = srfs;
                 s.aggs = aggs;
                 s.wins = wins;
                 s.no_aggs = no;
+                if (away >= 0) s.rels[size_t(away)] = std::move(rel);
             }
-        } restore{s, s.srfs, s.aggs, s.wins, s.no_aggs};
+        } restore{s, s.srfs, s.aggs, s.wins, s.no_aggs, away, away >= 0 ? std::exchange(s.rels[size_t(away)], Rel{}) : Rel{}};
         s.srfs = nullptr;
         s.aggs = nullptr;
         s.wins = nullptr;
@@ -880,7 +923,7 @@ Expected<SExpr> Binder::builtin_func(ExprRef e, Scope& s)
 
     if (name == "\x01field_set") {
         // G3c: UPDATE's SET c.f = v (sql_lower's): c's record, f replaced.
-        LOGOS_TRY(auto r, expr(e.args()[0], s));
+        LOGOS_TRY(auto r, set_base(e.args()[0], s));
         const auto* tn = r->get_type().id == TypeId::record ? record_shape_name(r->get_type().mod) : nullptr;
         if (!tn) {
             return sql_error("42804", std::format("cannot assign to field \"{}\" of column \"{}\" because its type {} is not a composite type",
@@ -901,12 +944,7 @@ Expected<SExpr> Binder::builtin_func(ExprRef e, Scope& s)
     // Aggregates.
     if (auto afn = sql_agg_of(name)) {
         const AggFn fn = *afn;
-        if (!s.aggs) {
-            return sql_error("42803", std::format("aggregate functions are not allowed in {}", s.no_aggs));
-        }
-        if (s.in_agg) {
-            return sql_error("42803", "aggregate function calls cannot be nested");
-        }
+        const AggArgs in(s);
         SAgg spec;
         spec.fn = fn;
         spec.distinct = e.distinct();
@@ -921,12 +959,8 @@ Expected<SExpr> Binder::builtin_func(ExprRef e, Scope& s)
             if (e.args().size() != (fn == AggFn::string_agg || fn == AggFn::json_object_agg ? 2u : 1u)) {
                 return sql_error("42883", std::format("function {} does not exist", name));
             }
-            s.in_agg = true;
-            auto a = expr(e.args()[0], s);
-            auto a2 = e.args().size() > 1 ? expr(e.args()[1], s) : Expected<SExpr>(SExpr{});
-            s.in_agg = false;
-            LOGOS_TRY(spec.arg, std::move(a));
-            LOGOS_TRY(spec.arg2, std::move(a2));
+            LOGOS_TRY(spec.arg, expr(e.args()[0], s));
+            if (e.args().size() > 1) { LOGOS_TRY(spec.arg2, expr(e.args()[1], s)); }
             SExpr raw = spec.arg, raw2 = spec.arg2;
             LOGOS_TRY_VOID(agg_type(spec, name));
             if (spec.distinct) {
@@ -949,10 +983,7 @@ Expected<SExpr> Binder::builtin_func(ExprRef e, Scope& s)
             }
         }
         for (const SortRef o: e.agg_order()) {
-            s.in_agg = true;
-            auto k = expr(o.expr(), s);
-            s.in_agg = false;
-            LOGOS_TRY(auto ke, std::move(k));
+            LOGOS_TRY(auto ke, expr(o.expr(), s));
             if (is_unknown(ke)) {
                 LOGOS_TRY(ke, coerce(ke, SqlType{TypeId::text}));
             }
@@ -982,13 +1013,13 @@ Expected<SExpr> Binder::builtin_func(ExprRef e, Scope& s)
                 spec.nulls_first.push_back(false);
             }
         }
-        if (e.filter()) {
-            s.in_agg = true;
-            auto f = expr(e.filter(), s);
-            s.in_agg = false;
-            LOGOS_TRY(spec.filter, std::move(f));
-            LOGOS_TRY(spec.filter, boolean(spec.filter, "FILTER"));
-        }
+        if (e.filter()) { LOGOS_TRY(spec.filter, agg_filter(e.filter(), s)); }
+        std::vector<SExpr> read = spec.order;
+        read.insert(read.end(), {spec.arg, spec.arg2, spec.filter});
+        LOGOS_TRY(auto around, agg_around(e, in, read));
+        if (around) return *around;
+        if (!s.aggs) return sql_error("42803", std::format("aggregate functions are not allowed in {}", s.no_aggs));
+        if (in.nested) return sql_error("42803", "aggregate function calls cannot be nested");
         // G15: the arguments' collation (string_agg's two, min's one) the
         // result's; explicit ones that differ fail.
         CollState agg_coll;

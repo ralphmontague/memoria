@@ -8,7 +8,6 @@
 153   # DISABLE TRIGGER ALL does not disable foreign keys (F5 open)
 193   # C trigger functions (F5 open)
 195   # suppress_redundant_updates_trigger (C, F5 open)
-241   # a view's definition as written, not deparsed
 266   # UPDATE with an alias without AS or FROM: not in the engine
 270   # follows 266
 278   # not in the engine

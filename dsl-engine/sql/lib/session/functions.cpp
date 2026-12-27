@@ -138,17 +138,9 @@ bool simple_select(const Plan& p)
     return p.kind == PK::project && p.in && p.in->kind == PK::one && p.srfs.empty();
 }
 
-Expected<void> run_fn_statement(Prepared& p, std::span<const Value> args, Ctx& outer, size_t max_rows, std::vector<Value>* one)
+Ctx nested_ctx(Prepared& p, const Ctx& outer)
 {
-    auto& e = *p.engine;
-    auto& st = *e.st;
-    const Stmt& s = *p.stmt;
-    p.rows.clear();
-    p.changes = 0;
-    p.run_pool.clear();
-    p.notices.clear();
-    p.params.assign(args.begin(), args.end());
-    Ctx ctx{&st, p.run_pool, p.params, {}, {}, {}};
+    Ctx ctx{p.engine->st.get(), p.run_pool, p.params, {}, {}, {}};
     ctx.session = outer.session;
     ctx.notices = outer.notices;
     ctx.work_mem = outer.work_mem;
@@ -159,6 +151,20 @@ Expected<void> run_fn_statement(Prepared& p, std::span<const Value> args, Ctx& o
     ctx.next_yield = outer.next_yield;
     ctx.read_only = outer.read_only;
     ctx.worktables = outer.worktables;   // G6: the statement's data-modifying CTEs' rows
+    return ctx;
+}
+
+Expected<void> run_fn_statement(Prepared& p, std::span<const Value> args, Ctx& outer, size_t max_rows, std::vector<Value>* one)
+{
+    auto& e = *p.engine;
+    auto& st = *e.st;
+    const Stmt& s = *p.stmt;
+    p.rows.clear();
+    p.changes = 0;
+    p.run_pool.clear();
+    p.notices.clear();
+    p.params.assign(args.begin(), args.end());
+    Ctx ctx = nested_ctx(p, outer);
     e.nested_stmts++;
     if (s.kind != SK::set_transaction) e.pl_txn_fresh = false;
     struct Unnest {

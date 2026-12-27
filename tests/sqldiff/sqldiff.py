@@ -21,7 +21,7 @@
 # ternary logic partitioning: its rows are those of WHERE p, WHERE NOT p and
 # WHERE (p) IS NULL together, on msqld alone.
 #
-#   sqldiff.py [--seeds A:B] [--queries N] [--report FILE] [--show N]
+#   sqldiff.py [--seeds A:B] [--queries N] [--deep|--dml] [--report FILE] [--show N]
 #
 # Exit status 1 when a query differs; the report lists each with both outputs.
 
@@ -34,7 +34,9 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "..", "pgdiff"))
+import deepgen  # noqa: E402
 import pgdiff  # noqa: E402
 
 TYPES = ["int4", "int8", "numeric", "text", "bool", "float8", "date", "int2", "varchar", "timestamp", "interval"]
@@ -524,6 +526,8 @@ def main():
     ap.add_argument("--show", type=int, default=3)
     ap.add_argument("--timeout", type=int, default=600)
     ap.add_argument("--data-errors", action="store_true", help="report the data errors on one side too")
+    ap.add_argument("--deep", action="store_true", help="deepgen.py's queries")
+    ap.add_argument("--dml", action="store_true", help="deepgen.py's INSERT, UPDATE, DELETE and MERGE")
     a = ap.parse_args()
     pgbin = a.pgbin or sorted([d for d in (os.path.join("/usr/lib/postgresql", v, "bin") for v in os.listdir("/usr/lib/postgresql"))
                                if os.path.exists(os.path.join(d, "initdb"))], key=lambda d: int(d.split("/")[-2]))[-1]
@@ -534,7 +538,7 @@ def main():
     total = {"queries": 0, "equal": 0, "both-error": 0, "pg-refuses": 0, "data-error": 0, "different": 0, "tlp": 0}
     try:
         for seed in range(lo, hi + 1):
-            g = Gen(seed)
+            g = (deepgen.Dml if a.dml else deepgen.Gen if a.deep else Gen)(seed)
             setup = g.setup()
             qs = []
             kinds = []

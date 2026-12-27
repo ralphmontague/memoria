@@ -308,7 +308,7 @@ template <class E> struct WinBoundT {
 
 template <class E> struct WinSpecT {
     WinFn fn{};
-    std::vector<E> args;
+    std::vector<E> args;                // an aggregate's FILTER after its arguments
     AggSpecT<E> agg;                    // fn == aggregate
     std::vector<E> partition;
     std::vector<E> order;

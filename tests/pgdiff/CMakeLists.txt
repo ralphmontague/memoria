@@ -33,6 +33,15 @@ if (PGDIFF_PYTHON AND TARGET msql)
     COMMAND ${PGDIFF_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/../sqldiff/spilldiff.py --msql $<TARGET_FILE:msql> --seeds 1:3)
   set_tests_properties(spilldiff PROPERTIES LABELS "sqldiff;work-mem" TIMEOUT 900)
 endif()
+# Series 14, R9 (docs/datalog-views-review.md): a query run in many ways, msqld against
+# itself; long runs by hand (tests/sqldiff/waysdiff.py --msqld PATH --seeds A:B [--deep]).
+if (PGDIFF_PYTHON)
+  add_test(NAME waysdiff
+    COMMAND ${PGDIFF_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/../sqldiff/waysdiff.py --msqld $<TARGET_FILE:msqld> --seeds 1:4 --queries 40)
+  add_test(NAME waysdiff.deep
+    COMMAND ${PGDIFF_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/../sqldiff/waysdiff.py --msqld $<TARGET_FILE:msqld> --seeds 1:4 --queries 40 --deep --store oltp)
+  set_tests_properties(waysdiff waysdiff.deep PROPERTIES LABELS "sqldiff" TIMEOUT 900)
+endif()
 if (NOT PGDIFF_PYTHON OR NOT PGDIFF_PSQL OR NOT PGDIFF_PGBINS)
   message(STATUS "pgdiff: not run (it needs python3, psql and PostgreSQL's initdb)")
   return()
@@ -51,7 +60,13 @@ endforeach()
 add_test(NAME sqldiff
   COMMAND ${PGDIFF_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/../sqldiff/sqldiff.py --msqld $<TARGET_FILE:msqld> --psql ${PGDIFF_PSQL}
           --seeds 1:10 --queries 60)
-set_tests_properties(sqldiff PROPERTIES LABELS "pgdiff;sqldiff" TIMEOUT 900)
+add_test(NAME sqldiff.deep
+  COMMAND ${PGDIFF_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/../sqldiff/sqldiff.py --msqld $<TARGET_FILE:msqld> --psql ${PGDIFF_PSQL}
+          --seeds 1:6 --queries 60 --deep)
+add_test(NAME sqldiff.dml
+  COMMAND ${PGDIFF_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/../sqldiff/sqldiff.py --msqld $<TARGET_FILE:msqld> --psql ${PGDIFF_PSQL}
+          --seeds 1:6 --queries 60 --dml)
+set_tests_properties(sqldiff sqldiff.deep sqldiff.dml PROPERTIES LABELS "pgdiff;sqldiff" TIMEOUT 900)
 
 # Series 13 H-R14 (docs/pg-gaps-cluster-review.md): pg_hba.conf's reading and
 # matching against PostgreSQL 19's (pg_hba_file_rules of hostile files, logins

@@ -19,6 +19,7 @@ namespace memoria::sql {
 template void set_key(SNode&);
 template std::string key_text(const SNode&);
 template bool same_node(const SNode&, const SNode&);
+template SExpr with_columns(const SExpr&, const std::function<SExpr (const SExpr&)>&);
 template SExpr remap(const SExpr&, const std::vector<int>&);
 template void slots_of(const SNode&, std::vector<int>&);
 template void conjuncts_of(const SExpr&, std::vector<SExpr>&);
@@ -29,6 +30,7 @@ template CollState coll_state(const SNode&);
 template bool derive_coll(SNode&);
 template SExpr and_all(const std::vector<SExpr>&);
 template bool immutable_in(const SExpr&, StoreAccess*, int);
+template bool steady_in(const SExpr&);
 
 }   // namespace binder_impl
 

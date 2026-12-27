@@ -284,3 +284,50 @@ two threads, a disk that is full, one long statement beside a session that asks 
 room.
 
 **Costs**, instructions: `rules_bench 100000 circuit 1000`, a step 104,484 → 105,385; `views_bench` of all kinds within 0.7 %; `recursion_bench` the same.
+
+## R9. SQL queries over the new IRs
+
+M2 to M5 put trees between the parser and the engines: L2, L3, L4. This round asks for the queries that the tests in the tree do not have: subqueries at any depth, each with columns, aggregates, windows, LIMITs and WITH queries of the levels around them, in every place of a
+SELECT, an INSERT, an UPDATE, a DELETE and a MERGE. Two ways to know the answer: PostgreSQL 19, and msqld itself, which runs one query in fourteen ways.
+
+- `tests/sqldiff/deepgen.py`, random queries of this kind: `sqldiff.py --deep`, against PostgreSQL. **Before the round 6.7 % of them differed, now none of 89,000**, but for the order in which two errors of one query are told.
+- `sqldiff.py --dml`: the same in changes. The statement's rows and every table's rows after it are compared. **Before 8.5 %, now none of 188,000.**
+- `waysdiff.py`: the query itself, as a view, as the view's printed text, WITH, a FROM item, prepared, with its literals as parameters, a cursor, SQL and PL/pgSQL functions, CREATE TABLE AS, a materialized view, a small `work_mem`, and an incremental view beside its query as the tables
+  change. 50,000 queries on the three stores, and 12,000 on the round's last build: no way differs.
+- `tests/pgdiff/inputs/query_levels.sql`, `dml_levels.sql`; `sql_query_levels_test.cpp`.
+
+**Broken and fixed: wrong answers in queries**
+
+- **An aggregate of an outer query's columns was the inner query's.** `SELECT (SELECT max(t.k)) FROM t` gave a row for each of `t`, not one. An aggregate is of the innermost query that its arguments' columns are of. So it is with `grouping()`, FILTER, ORDER BY in the arguments, WITHIN GROUP, and so are the refusals: in WHERE, JOIN, UPDATE, inside another aggregate.
+- `SELECT DISTINCT FROM t` was taken, as were `SELECT DISTINCT` and `DISTINCT ON (x)` with nothing after it. PostgreSQL refuses them.
+- The printed text of a view was read again as another query, or not at all: a GROUP BY item that is a constant with a cast, or has a subquery (it is printed as its number now); a cast over a cast; IS DISTINCT FROM as the lower bound of BETWEEN.
+
+**Broken and fixed: wrong changes**
+
+- **An UPDATE or a DELETE under row level security changed nothing, without a word**, when the table's large values are kept apart from its rows. The scan that finds the rows did not read the policy's column.
+- **A MERGE into a table without a unique key changed or deleted a wrong row.** Each WHEN clause is a statement of its own, which finds its rows by their values. A row that one of them had just written could be taken by the next. The number of rows was wrong too.
+- **The clauses of a MERGE saw each other's changes**, in subqueries of SET, VALUES and RETURNING. So did the rows of INSERT .. ON CONFLICT DO UPDATE. What the expressions read of the target, of its partitions by their names, of a view over it, or of a table that its foreign keys change, is of before the statement now. The same for what a data-modifying WITH writes through a view or a partition.
+- **A MERGE's foreign keys were checked after each clause**, so that a statement which is right at its end was refused, 23503; AFTER triggers ran in the middle, and statement triggers once for each clause. They come at the end now, in PostgreSQL's order.
+- **Names in UPDATE .. FROM, DELETE .. USING and MERGE.** The statement's expressions were rewritten as text. A column of FROM that is written without its table was not found in a subquery, a window, a LIMIT, or was another table's; an ambiguous one was taken; a whole row, `(y).*`, `*` after USING, and two columns of one name were wrong. They are bound now as one row, the target's columns and FROM's.
+- **A MERGE and an UPDATE .. FROM did not ask for the SELECT privilege on the target's columns that ON, WHEN and WHERE read.** By the number of rows changed a user who may only UPDATE found out what they hold. They also asked for columns of the source that nothing reads.
+- A volatile condition of UPDATE .. FROM was computed twice.
+
+**Broken and fixed: refused**
+
+- A LATERAL item of a join that reads an item before the join (`FROM t, generate_series(1, t.k) g LEFT JOIN u ON ..`), under every kind of join.
+- FILTER of an aggregate over a window. HAVING without GROUP BY and aggregates. LIMIT, OFFSET and a frame's bounds with an outer query's columns.
+- A WITH query that reads outer columns, read from a subquery.
+
+**As it is**
+
+- PostgreSQL 19 is wrong here, we are not: of a MERGE with two clauses `UPDATE SET (a, b) = (SELECT ..)`, the values of one are put in the rows of the other.
+- Not taken: an alias of a join (`(a JOIN b ON ..) AS j`, `USING (k) AS j`), `RETURNING old.a, new.a`, MERGE into a view, `tableoid` of a MERGE's source.
+- A STABLE function called for each row of a MERGE or an ON CONFLICT sees the rows written so far; a BEFORE ROW trigger sees none of an INSERT's rows (sql-functions-design.md).
+- A key is checked when the statement has written its rows: `UPDATE t SET k = k + 1` goes through, PostgreSQL stops at the first row that meets another. With a MERGE that deletes and inserts one key, which comes first is PostgreSQL's order of rows, our order of clauses.
+- Two equal subqueries, in the select list and in GROUP BY, are two expressions: 42803. `GROUP BY 1` is right.
+- A row of a table by its name (`SELECT t FROM t`) is a `record`: not a column of a view.
+- For R10: conditions on one side of an outer join are not passed below it; a condition of a subquery that reads none of its own columns is computed for each of its rows, not once before them (a DELETE with such an EXISTS took 89 s, PostgreSQL milliseconds); UPDATE .. FROM reads all of its target, however few rows FROM has.
+
+**Held**: 120,000 more random changes on the three stores, UPDATE .. FROM, DELETE .. USING, MERGE and ON CONFLICT against PostgreSQL: what differs is its bug above, and keys checked by row; 33 statements of a user who has rights to some columns, with row level security. Under ASan and UBSan: the unit tests of queries, functions, triggers, partitions, foreign keys, row level security, 1,440 random changes and 1,440 random queries.
+
+**Costs**, instructions: `sql_bench` within 0.35 % (window aggregates 123.9 → 124.0 M, a prepare of a view 251.3 → 252.2 M, the others the same); through msqld UPDATE .. FROM of 20,000 rows 594.7 → 592.9 M, MERGE 737.5 → 736.2 M, INSERT .. ON CONFLICT of one row 277,356 → 287,414 (+3.6 %): its RETURNING and SET are looked at for what they read of the table.

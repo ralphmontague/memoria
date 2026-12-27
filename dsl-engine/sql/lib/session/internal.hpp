@@ -273,6 +273,8 @@ struct Producer {
     size_t chunk_next{};
 };
 
+namespace session_impl { struct MergeRun; }
+
 struct Prepared {
     ~Prepared();
     bool writes_sequences{};   // a SELECT that calls nextval or setval (it writes)
@@ -282,7 +284,6 @@ struct Prepared {
     Engine* engine{};
     int float_digits{1};   // the session's extra_float_digits when it ran (F66)
     StmtP stmt;
-    StmtP from_rewritten;   // G1: an UPDATE ... FROM's, a DELETE ... USING's statement as it runs
     std::string text;
 
     // Bound
@@ -358,6 +359,8 @@ struct Prepared {
     // the rows of the tables two of its parts write.
     std::vector<std::pair<int, PlanP>> snapshots;
     std::vector<std::unique_ptr<Rows>> snapshot_rows;
+    session_impl::MergeRun* merge{};   // a MERGE's action: what it shares with the others
+    int parts{1};        // a MERGE: how many of its actions look for the rows they change
     std::unique_ptr<Engine::StmtRows> stmt_rows;
     std::vector<PermNeed> perms;   // G7b2: its query's privileges, checked at each run
     QueryH cte_main;   // B6e2: written, read as L2 (its plan's)
@@ -626,6 +629,20 @@ struct StmtRowsScope {
     }
 };
 Expected<StmtRowsScope> run_cte_stmts(Prepared& p, Ctx& ctx);
+// A nested statement's context: its own pool and parameters, the rest the outer one's.
+Ctx nested_ctx(Prepared& p, const Ctx& outer);
+
+// A MERGE's actions are one statement: what their expressions read of the target is of before any of them wrote
+// (`target`: read when they are bound, `reading`, if there are several); the foreign keys are checked and the AFTER
+// triggers run when all have written (`keys`, `rows`; the actions' contexts live until then); the statement triggers
+// are the MERGE's.
+struct MergeRun {
+    std::set<std::string> target;
+    bool reading{};
+    std::vector<std::unique_ptr<Ctx>> contexts;
+    using Phase = std::move_only_function<Expected<void>()>;
+    std::vector<Phase> keys, rows;
+};
 
 // F5 (docs/sql-functions-design.md 7): a statement's firing of a table's
 // triggers for one event (TrigInsert, ...); `set_cols` an UPDATE's SET
@@ -1329,27 +1346,11 @@ Expected<void> rows_unchanged(Storage& st, const Table& t, const std::vector<int
 // values and RETURNING read> FROM target, F WHERE W, planned as any (a hash
 // join on W's equalities); its rows by the key in a hash table. The
 // statement then runs over the target alone: a row is hit when J has its
-// key, and its SET values and RETURNING items read F's columns as hidden
-// columns after the target's own, J's values. W's conjuncts that read no F
-// item are the statement's WHERE too (an index finds the rows by them). A
-// name of both the target's and F's columns, unqualified, is 42702.
+// key, and its SET values and RETURNING items are bound over the target's
+// columns and F's after them, J's values (Binder::join_target). W's
+// conditions that read the target alone are the statement's WHERE too (an
+// index finds the rows by them).
 
-struct FromScope {
-    std::vector<std::string> quals;   // F's items' names and aliases, in order
-    std::set<std::string> cols;       // F's columns
-    std::set<std::string> target;     // the target's columns
-    bool is_qual(std::string_view q) const
-    {
-        const auto dot = q.rfind('.');
-        const auto last = dot == std::string_view::npos ? q : q.substr(dot + 1);
-        return std::find(quals.begin(), quals.end(), last) != quals.end();
-    }
-};
-
-// Whether e (a WHERE's conjunct) reads an F item: a column qualified by one,
-// or unqualified and F's only; in a nested query, a qualified one.
-Expected<bool> reads_from(ExprRef e, const FromScope& f, bool top);
-Expected<bool> reads_from(ExprRef e, const FromScope& f, bool top);
 Expected<void> run_update_delete(Prepared& p, Ctx& ctx);
 namespace merge_ast {
 

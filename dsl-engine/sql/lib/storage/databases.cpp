@@ -1861,6 +1861,21 @@ Expected<std::vector<std::pair<std::string, uint64_t>>> Storage::dependents(std:
 }
 namespace storage_impl {
 
+void table_refs_of_expr(ExprRef e, std::vector<RangeRef>& out, std::vector<std::string>& ctes);
+
+void table_refs_of_window(WindowRef w, std::vector<RangeRef>& out, std::vector<std::string>& ctes)
+{
+    for (ExprRef x: w.partition()) {
+        if (x) table_refs_of_expr(x, out, ctes);
+    }
+    for (const SortRef o: w.order()) {
+        if (o.expr()) table_refs_of_expr(o.expr(), out, ctes);
+    }
+    for (const WindowRef::Bound& b: {w.start(), w.end()}) {
+        if (b.n) table_refs_of_expr(b.n, out, ctes);
+    }
+}
+
 void table_refs_of_expr(ExprRef e, std::vector<RangeRef>& out, std::vector<std::string>& ctes)
 {
     if (e.query()) table_refs_of(e.query(), out, ctes);
@@ -1870,17 +1885,7 @@ void table_refs_of_expr(ExprRef e, std::vector<RangeRef>& out, std::vector<std::
     if (e.else_()) table_refs_of_expr(e.else_(), out, ctes);
     // A window's, an aggregate's FILTER and ORDER BY (Q-R37: their subqueries
     // were no dependencies, a renamed table's view read another of its name).
-    if (const WindowRef w = e.over()) {
-        for (ExprRef x: w.partition()) {
-            if (x) table_refs_of_expr(x, out, ctes);
-        }
-        for (const SortRef o: w.order()) {
-            if (o.expr()) table_refs_of_expr(o.expr(), out, ctes);
-        }
-        for (const WindowRef::Bound& b: {w.start(), w.end()}) {
-            if (b.n) table_refs_of_expr(b.n, out, ctes);
-        }
-    }
+    if (const WindowRef w = e.over()) table_refs_of_window(w, out, ctes);
     if (e.filter()) table_refs_of_expr(e.filter(), out, ctes);
     for (const SortRef o: e.agg_order()) {
         if (o.expr()) table_refs_of_expr(o.expr(), out, ctes);
@@ -1927,6 +1932,7 @@ void table_refs_of(QueryRef q, std::vector<RangeRef>& out, std::vector<std::stri
         if (e) table_refs_of_expr(e, out, ctes);
     }
     for (ExprRef g: q.group()) table_refs_of_expr(g, out, ctes);
+    for (const WindowRef w: q.windows()) table_refs_of_window(w, out, ctes);
     // DISTINCT ON, ORDER BY, LIMIT, OFFSET (Q-R37: not dependencies).
     for (ExprRef d: q.distinct_on()) {
         if (d) table_refs_of_expr(d, out, ctes);

@@ -21,37 +21,6 @@ namespace memoria::sql {
 
 namespace binder_impl {
 
-// A plan reads its correlation frame (BK::outer) itself, not in a subquery's.
-bool correlated(const SNode& e)
-{
-    if (e.get_kind() == BK::outer) return true;
-    for (const auto& a: e.get_args()) {
-        if (a && correlated(*a)) return true;
-    }
-    for (const auto& a: e.get_items()) {
-        if (a && correlated(*a)) return true;
-    }
-    return (e.get_else() && correlated(*e.get_else())) || (e.get_lhs() && correlated(*e.get_lhs()));
-}
-
-bool correlated(const RNode& p)
-{
-    auto any = [](const auto& es) {
-        for (const auto& e: es) {
-            if (e && correlated(*e)) return true;
-        }
-        return false;
-    };
-    if ((p.get_pred() && correlated(*p.get_pred())) || any(p.get_exprs()) || any(p.get_exprs2())) return true;
-    for (const auto& r: p.get_rows()) {
-        if (any(r)) return true;
-    }
-    // A LATERAL item's body and an apply's reads their own frame (made of in's
-    // row by exprs, checked above), not this plan's (PB5: pg-boss's queue stats).
-    if (p.get_kind() == PK::lateral || p.get_kind() == PK::apply) return p.get_in() && correlated(*p.get_in());
-    return std::ranges::any_of(p.get_inputs(), [](const RExpr& in) { return correlated(*in); });
-}
-
 int work_reads(const SNode& e, int cte)
 {
     int n = e.get_sub() ? work_reads(*e.get_sub(), cte) : 0;
@@ -115,6 +84,25 @@ Expected<RExpr> Binder::unknowns_as_text(RExpr p)
     auto pr = make::project(p, std::move(cols), p->get_names());
     pr->set_origins(p->get_origins());
     return pr;
+}
+
+// A WITH query read in a subquery of its level: its frame is of values that the queries in between hand on to `s`.
+Expected<RExpr> Binder::cte_from_within(CteDef& c, Scope& s)
+{
+    std::vector<Scope*> way;                         // from `s` out to the level of the WITH
+    for (Scope* p = &s; p && p->parent != c.parent; p = p->parent) way.push_back(p);
+    std::vector<SExpr> frame;
+    auto* const own = std::exchange(c.corr, &frame);
+    auto plan = cte_plan(c);
+    c.corr = own;
+    if (!plan || frame.empty()) return plan;
+    Scope* const level = way.back()->parent;
+    if (!level) return sql_error("XX000", std::format("WITH query \"{}\": its level is not around", c.name));
+    for (auto& e: frame) {
+        e = from_around(e, *level);
+        for (Scope* p: way | std::views::reverse) e = from_around(e, *p);
+    }
+    return make::lateral_join(make::lateral(std::move(*plan), std::move(frame)), nullptr, {}, JoinKind::inner);
 }
 
 Expected<RExpr> Binder::cte_plan(CteDef& c)
@@ -277,7 +265,9 @@ Expected<RExpr> Binder::relation_body(RangeRef t, Scope& s)
     };
     if (t.kind() == TableRef::K::subquery && t.lateral()) {
         lateral_++;
+        const char* const clause = std::exchange(s.no_aggs, "FROM clause of their own query level");
         auto lq = query(t.query(), &s, &lat_corr);
+        s.no_aggs = clause;
         lateral_--;
         LOGOS_TRY(plan, std::move(lq));
         origins = plan->get_origins();
@@ -293,6 +283,17 @@ Expected<RExpr> Binder::relation_body(RangeRef t, Scope& s)
         fs.parent = &s;
         fs.corr = &lat_corr;
         fs.no_aggs = "functions in FROM";
+        struct Clause {                              // an aggregate of the FROM's columns too
+            const char*& is;
+            int& lateral;
+            const char* const was = std::exchange(is, "functions in FROM");
+            const int around = lateral++;
+            ~Clause()
+            {
+                is = was;
+                lateral = around;
+            }
+        } const clause{s.no_aggs, lateral_};
         // Named and VARIADIC arguments as positional ones.
         std::vector<ExprRef> targs(t.args().begin(), t.args().end());
         const std::string fq = t.schema().empty() || t.schema() == "pg_catalog" ? t.name() : t.schema() + "." + t.name();
@@ -779,12 +780,7 @@ Expected<RExpr> Binder::relation_body(RangeRef t, Scope& s)
                 plan = make::worktable(cte->work_id, cte->work_types, cte->work_names);
             }
             else {
-                LOGOS_TRY(plan, cte_plan(*cte));
-                if (s.parent != cte->parent && correlated(*plan)) {
-                    // Its correlation frame is its own level's, not this one's.
-                    return sql_error("0A000", std::format("WITH query \"{}\" refers to an outer query's columns: it is read "
-                                                          "only at the level of its WITH, not in a subquery", cte->name));
-                }
+                LOGOS_TRY(plan, s.parent == cte->parent ? cte_plan(*cte) : cte_from_within(*cte, s));
                 if (!cte->cols.empty()) {
                     if (cte->cols.size() > plan->get_names().size()) {
                         return sql_error("42P10", std::format("WITH query \"{}\" has {} columns available but {} columns specified",
@@ -864,10 +860,10 @@ Expected<RExpr> Binder::relation_body(RangeRef t, Scope& s)
                 plan = make::filter(std::move(plan), std::move(pred));
                 plan->set_cols_used(std::move(used));
             }
-            // H-R1: a table the statement's CTEs write, read by the
-            // statement: the rows the plan reads before they run (a work
-            // table; the plan reads every column).
-            if (snap_keys_ && snap_keys_->contains(key)) {
+            // H-R1: a table that the statement's CTEs write, or that it
+            // writes in parts, read by the statement: the rows the plan reads
+            // before that (a work table; the plan reads every column).
+            if ((snap_keys_ && snap_keys_->contains(key)) || (read_before && read_before->contains(key))) [[unlikely]] {
                 const int work = -1000000 - int(snapshots.size());
                 auto w = make::worktable(work, plan->get_types(), plan->get_names(), plan->get_cols_used());
                 plan->set_cols_used(nullptr);
@@ -1079,6 +1075,13 @@ Expected<RExpr> Binder::from_item(RangeRef t, Scope& s, std::vector<SExpr>& conj
         head.insert(head.end(), star.begin(), star.end());
         s.star = std::move(head);
     }
+    auto item_of = [&](int slot) {
+        std::string name;
+        for (const auto& r: s.rels) {
+            if (slot >= r.offset && slot < r.offset + int(r.cols.size())) name = r.alias;
+        }
+        return name;
+    };
     if (t.on()) {
         auto saved = s.no_aggs;
         s.no_aggs = "JOIN conditions";
@@ -1096,11 +1099,7 @@ Expected<RExpr> Binder::from_item(RangeRef t, Scope& s, std::vector<SExpr>& conj
         slots_of(*c, sl);
         for (int x: sl) {
             if (x >= lo) continue;
-            std::string name;
-            for (const auto& r: s.rels) {
-                if (x >= r.offset && x < r.offset + int(r.cols.size())) name = r.alias;
-            }
-            return sql_error("42P01", std::format("invalid reference to FROM-clause entry for table \"{}\"", name));
+            return sql_error("42P01", std::format("invalid reference to FROM-clause entry for table \"{}\"", item_of(x)));
         }
         cond = cond ? call(Fn::and_, SqlType{TypeId::boolean}, {cond, c}) : c;
     }
@@ -1113,35 +1112,61 @@ Expected<RExpr> Binder::from_item(RangeRef t, Scope& s, std::vector<SExpr>& conj
     // An outer join, or a join inside one: one plan of slots lo..width, its
     // sides' plans joined here (their conjuncts are this join's ON).
     RExpr lp = left, rp = right;
-    auto deps_in = [&](const RExpr& u, int from, int to) {
-        for (const auto& e: u->get_exprs()) {
-            std::vector<int> sl;
-            slots_of(*e, sl);
-            for (int x: sl) {
-                if (x < from || x >= to) return false;
-            }
+    // A LATERAL side may read a FROM item outside this join (`a, LATERAL f(a.x) b LEFT JOIN c
+    // ON ...`): the join is a LATERAL unit then, and its frame is the query's own and those
+    // columns.
+    std::vector<SExpr> frame;
+    bool reads_outside = false;
+    auto outer_at = [](size_t i, const SExpr& e) {
+        auto o = mk(BK::outer, e->get_type());
+        o->set_index(int(i));
+        o->set_name(e->get_name());
+        set_key(*o);
+        return o;
+    };
+    auto from_frame = [&](const SExpr& column) -> SExpr {
+        if (column->get_index() >= lo) return column;
+        if (!std::exchange(reads_outside, true) && s.corr) {
+            for (size_t i = 0; i < s.corr->size(); i++) frame.push_back(outer_at(i, (*s.corr)[i]));
         }
-        return true;
+        const auto at = std::ranges::find_if(frame, [&](const SExpr& f) { return same_node(*f, *column); });
+        const size_t i = size_t(at - frame.begin());
+        if (at == frame.end()) frame.push_back(column);
+        return outer_at(i, column);
+    };
+    auto of_this_join = [&](const RExpr& unit) {
+        std::vector<SExpr> reads;
+        for (const auto& e: unit->get_exprs()) reads.push_back(with_columns<SExpr>(e, from_frame));
+        return make::lateral(unit->get_in2(), std::move(reads));
+    };
+    auto slots_read = [](const RExpr& unit) {
+        std::vector<int> sl;
+        for (const auto& e: unit->get_exprs()) slots_of(*e, sl);
+        return sl;
+    };
+    auto whole = [&](RExpr p) {
+        if (reads_outside) p = make::lateral(std::move(p), std::move(frame));
+        if (flatten) units->push_back(SUnit{p, lo, s.width});
+        return p;
     };
     std::vector<int> shift(size_t(s.width), 0);
     for (int i = 0; i < s.width; i++) shift[size_t(i)] = i - lo;
     if (lateral_unit(lp)) {
-        if (!deps_in(lp, 0, 0)) {
-            return sql_error("0A000", "a LATERAL subquery refers to a FROM item outside its join");
-        }
-        lp = make::lateral_join(lp, nullptr, shift, JoinKind::inner);
+        lp = make::lateral_join(of_this_join(lp), nullptr, shift, JoinKind::inner);
     }
     if (lateral_unit(rp)) {
-        if (t.join() == JoinKind::right || t.join() == JoinKind::full) {
-            return sql_error("42601", "The combining JOIN type must be INNER or LEFT for a LATERAL reference.");
+        rp = of_this_join(rp);
+        const bool either = t.join() == JoinKind::right || t.join() == JoinKind::full;
+        if (const auto sl = slots_read(rp); either && !sl.empty()) {
+            return sql_error_detail("42P10", std::format("invalid reference to FROM-clause entry for table \"{}\"", item_of(sl[0])),
+                                    "The combining JOIN type must be INNER or LEFT for a LATERAL reference.");
         }
-        if (!deps_in(rp, lo, mid)) {
-            return sql_error("0A000", "a LATERAL subquery refers to a FROM item outside its join");
+        if (!either) {
+            auto p = make::lateral_join(rp, lp, shift, t.join() == JoinKind::left ? JoinKind::left : JoinKind::inner);
+            if (cond) p->set_pred(remap(cond, shift));
+            return whole(p);
         }
-        auto p = make::lateral_join(rp, lp, shift, t.join() == JoinKind::left ? JoinKind::left : JoinKind::inner);
-        if (cond) p->set_pred(remap(cond, shift));
-        if (flatten) units->push_back(SUnit{p, lo, s.width});
-        return RExpr(p);
+        rp = make::lateral_join(rp, nullptr, shift, JoinKind::inner);
     }
     auto p = make::outer_join(st_, t.join(), lp, rp, cond, lo, mid, s.width);
     if (!merged_exprs.empty()) {
@@ -1158,22 +1183,33 @@ Expected<RExpr> Binder::from_item(RangeRef t, Scope& s, std::vector<SExpr>& conj
             cols.push_back(remap(merged_exprs[i], map));
             names.push_back(using_cols[i]);
         }
-        auto pr = make::project(p, std::move(cols), std::move(names));
-        if (flatten) units->push_back(SUnit{pr, lo, s.width});
-        return pr;
+        return whole(make::project(p, std::move(cols), std::move(names)));
     }
-
-    if (flatten) units->push_back(SUnit{p, lo, s.width});
-    return p;
+    return whole(p);
 }
 
-Expected<RExpr> Binder::from_clause(QueryRef q, Scope& s)
+Expected<RExpr> Binder::from_clause(QueryRef q, Scope& s, TargetJoin* target)
 {
     std::vector<SUnit> units;
     std::vector<SExpr> conjuncts;
+    Rel own;   // the target's, away while the others are bound
     for (const auto& t: q.from()) {
-        LOGOS_TRY(auto p, from_item(t, s, conjuncts, true, &units));
-        (void)p;
+        const auto before = target && units.empty() ? std::exchange(read_before, nullptr) : read_before;   // (the target: by its key)
+        auto p = from_item(t, s, conjuncts, true, &units);
+        read_before = before;
+        LOGOS_TRY_VOID(std::move(p));
+        if (target && units.size() == 1) {
+            own = std::exchange(s.rels[0], Rel{});
+            seen_.pop_back();   // (note_target's is there)
+        }
+    }
+    if (target) {
+        for (const auto& r: s.rels) {
+            if (!r.alias.empty() && r.alias == own.alias && r.schema == own.schema) {
+                return sql_error("42712", std::format("table name \"{}\" specified more than once", r.alias));
+            }
+        }
+        s.rels[0] = std::move(own);
     }
     if (q.where()) {
         auto saved = s.aggs;
@@ -1185,6 +1221,7 @@ Expected<RExpr> Binder::from_clause(QueryRef q, Scope& s)
         LOGOS_TRY(c, boolean(c, "WHERE", leftmost_pos(q.where())));
         conjuncts_of(c, conjuncts);
     }
+    if (target) target->conjuncts = conjuncts;
 
     return make::block(st_, std::move(units), std::move(conjuncts), s.width);
 }

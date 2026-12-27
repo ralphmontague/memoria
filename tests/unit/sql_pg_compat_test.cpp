@@ -549,9 +549,9 @@ TEST_CASE("sql pg compat: V3 queries", "[sql][pgcompat]")
     CHECK(one(db, "SELECT tb.*, ta.* FROM ta JOIN tb USING (k)") == "1|b|1|a");
     // FOR UPDATE in a recursive query is refused (it looped: the clause was dropped).
     CHECK(error_of(db, "WITH RECURSIVE x(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM x FOR UPDATE) SELECT * FROM x").first == "0A000");
-    // A CTE over an outer query's column read in a deeper subquery is refused
-    // (it crashed: the correlation frame was the subquery's).
-    CHECK(error_of(db, "SELECT (WITH c(v) AS (VALUES (k)) SELECT (SELECT v FROM c)) FROM ta").first == "0A000");
+    // A CTE over an outer query's column read in a deeper subquery (it crashed:
+    // the correlation frame was the subquery's; then 0A000, until series 14, R9).
+    CHECK(one(db, "SELECT (WITH c(v) AS (VALUES (k)) SELECT (SELECT v FROM c)) FROM ta") == "1");
     CHECK(one(db, "SELECT string_agg((WITH c(v) AS (VALUES (k)) SELECT v FROM c)::text, ',') FROM ta") == "1");
     // A USING column of a right join is the right's, of a full join COALESCE of both.
     REQUIRE(db.exec("INSERT INTO ta VALUES (2, 'a2'); INSERT INTO tb VALUES (3, 'b3')"));

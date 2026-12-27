@@ -35,6 +35,60 @@ static Expected<std::vector<std::pair<int, PlanP>>> compiled_snapshots(const Bin
 }
 
 
+// The relations whose rows a write of `key` ('i' INSERT, 'u' any UPDATE, 'd'
+// DELETE) can change, by key: a view's table, a partition's whole tree, the
+// tables whose foreign keys act (not what triggers write).
+static Expected<void> add_written(Storage& st, const std::string& key, char cmd, std::set<std::string>& out)
+{
+    if (key.empty() || !out.insert(key).second) return {};
+    const auto t = st.catalog().table(key);
+    if (!t) {
+        const auto tv = target_view_of(st, key, cmd);   // (none, or an error: the statement's own)
+        return tv && *tv && (*tv)->table ? add_written(st, rel_key((*tv)->table->schema, (*tv)->table->name), cmd, out) : Expected<void>{};
+    }
+    std::vector<uint64_t> oids{t->oid};
+    if (t->part_spec || t->partition()) {
+        LOGOS_TRY(const auto tree, partition_tree(st, t->oid));
+        if (tree) {
+            oids = partition_subtree(*tree, tree->root->oid);
+            oids.push_back(tree->root->oid);
+        }
+    }
+    for (const uint64_t oid: oids) {
+        if (const auto x = st.catalog().table_of_rid(oid)) out.insert(rel_key(x->schema, x->name));
+        if (cmd == 'i') continue;
+        for (const auto& [child, fk]: st.catalog().referencing(oid)) {
+            const auto acts = [](char a) { return a != 'a' && a != 'r'; };
+            if (acts(fk->on_delete) || (cmd == 'u' && acts(fk->on_update))) {
+                LOGOS_TRY_VOID(add_written(st, rel_key(child->schema, child->name), 'u', out));
+            }
+        }
+    }
+    return {};
+}
+
+// A MERGE's action bound before any of them runs: what it reads of the
+// target, read now (as work tables; run_cte_stmts gives them to its run).
+static Expected<void> described(Prepared& p, const Binder& b, Ctx& ctx)
+{
+    if (!p.merge || !p.merge->reading) return {};
+    p.snapshot_rows.clear();
+    for (const auto& [id, tree]: b.snapshots) {
+        LOGOS_TRY(const auto plan, compile(tree));
+        auto rows = std::make_unique<Rows>(plan->types);
+        LOGOS_TRY(bool ok, run(*plan, ctx, [&](RowRef r) -> Expected<bool> {
+            if (ctx.due()) [[unlikely]] { LOGOS_TRY_VOID(ctx.poll_interrupt()); }
+            LOGOS_TRY(uint32_t n, rows->append(r));
+            (void)n;
+            return true;
+        }));
+        (void)ok;
+        ctx.worktables[id] = Ctx::WorkTable{rows.get(), 0, rows->size()};
+        p.snapshot_rows.push_back(std::move(rows));
+    }
+    return {};
+}
+
 // S6a: a DEFAULT's error placed (below).
 Error default_error(Error e, const Table& t, const Column& col, Ctx& ctx);
 Error set_error(Error e, const Table& t, int c, SetRefs sets, Ctx& ctx);
@@ -457,8 +511,8 @@ Expected<void> prepare_ctes(Prepared& p, std::vector<CteRef> with, bool recursiv
     c->recursive = recursive;
     for (const CteRef x: with) {
         if (const DmlRef d = x.stmt(); d && !x.name().starts_with('\x01')) {
-            auto k = p.engine->st->catalog().resolve(d.schema(), d.name());
-            if (!k.empty()) c->written.insert(std::move(k));
+            const char cmd = d.kind() == SK::insert && !d.on_conflict() ? 'i' : d.kind() == SK::delete_ ? 'd' : 'u';
+            LOGOS_TRY_VOID(add_written(*p.engine->st, p.engine->st->catalog().resolve(d.schema(), d.name()), cmd, c->written));
         }
     }
     c->dml.resize(with.size());
@@ -515,9 +569,14 @@ Expected<void> prepare_ctes(Prepared& p, std::vector<CteRef> with, bool recursiv
 // PostgreSQL's one snapshot: docs/sql-pg-gaps-design.md G6).
 Expected<StmtRowsScope> run_cte_stmts(Prepared& p, Ctx& ctx)
 {
-    // H-R1: the statement's reads of what its CTEs write, read first.
-    p.snapshot_rows.clear();
-    for (const auto& [id, plan]: p.snapshots) {
+    // H-R1: the statement's reads of what its CTEs write, read first (a
+    // MERGE's action's: read when it was bound).
+    if (!p.merge) p.snapshot_rows.clear();
+    for (size_t i = 0; i < p.snapshot_rows.size(); i++) {
+        ctx.worktables[p.snapshots[i].first] = Ctx::WorkTable{p.snapshot_rows[i].get(), 0, p.snapshot_rows[i]->size()};
+    }
+    for (size_t i = p.snapshot_rows.size(); i < p.snapshots.size(); i++) {
+        const auto& [id, plan] = p.snapshots[i];
         auto rows = std::make_unique<Rows>(plan->types);
         LOGOS_TRY(bool ok, run(*plan, ctx, [&](RowRef r) -> Expected<bool> {
             LOGOS_TRY(uint32_t n, rows->append(r));
@@ -530,7 +589,7 @@ Expected<StmtRowsScope> run_cte_stmts(Prepared& p, Ctx& ctx)
     }
     // The tables two of its parts write: their rows before it.
     p.stmt_rows.reset();
-    if (p.ctes && p.cte_writes) {
+    if (p.ctes && (p.cte_writes || p.parts > 1)) {
         std::map<std::string, int> writers;
         for (const auto& np: p.cte_stmts) {
             if (np) writers[p.engine->st->catalog().resolve(DmlRef(*np->stmt).schema(), DmlRef(*np->stmt).name())]++;
@@ -538,7 +597,7 @@ Expected<StmtRowsScope> run_cte_stmts(Prepared& p, Ctx& ctx)
         const DmlRef s(*p.stmt);
         const auto k = s.kind();
         if (k == SK::insert || k == SK::update || k == SK::delete_ || k == SK::merge) {
-            writers[p.engine->st->catalog().resolve(s.schema(), s.name())]++;
+            writers[p.engine->st->catalog().resolve(s.schema(), s.name())] += p.parts;
         }
         for (const auto& [key, n]: writers) {
             auto t = n > 1 && !key.empty() ? p.engine->st->catalog().table(key) : nullptr;
@@ -781,7 +840,8 @@ bool predicate_implied(ExprRef where, ExprRef pred, const Table& t)
 // ExecInsert's; `fi` and `fu` the INSERT's and DO UPDATE's triggers.
 Expected<void> insert_on_conflict(Prepared& p, Ctx& ctx, Binder& b, Table& t, const Rows& rows, Returner& ret,
                                   const RowChecks& checks, TriggerFire& fi, TriggerFire* fu, DmlRef s,
-                                  const RowChecks& view_conflict, PartFire* pf)
+                                  const RowChecks& view_conflict, PartFire* pf,
+                                  const std::vector<std::pair<int, BExprP>>& sets, const BExprP& where)
 {
     auto& st = *p.engine->st;
     const ConflictRef oc = s.on_conflict();
@@ -907,12 +967,6 @@ Expected<void> insert_on_conflict(Prepared& p, Ctx& ctx, Binder& b, Table& t, co
         arbiter.assign(nk, !t.part_spec);   // (P1c2b: a partitioned table's: its leaves' keys, below)
         derived_arbiters = derived;
         every_arbiter = true;
-    }
-
-    std::vector<std::pair<int, BExprP>> sets;
-    BExprP where;
-    if (oc.update()) {
-        LOGOS_TRY_VOID(bind_conflict_update(b, t, s, sets, where));
     }
 
     // The keys without an index (C10): a set of the table's, a row id per one
@@ -1233,7 +1287,7 @@ Expected<SExpr> column_default(Binder& b, const Column& col)
 // error of a row goes through `at_row` (COPY's CONTEXT of its line).
 Expected<void> insert_rows(Prepared& p, Ctx& ctx, Table& t, Rows& rows, Returner& ret,
                            const std::function<Error(Error&&, size_t)>& at_row, Error* failed = nullptr,
-                           const std::vector<uint32_t>* tags = nullptr)
+                           const std::vector<uint32_t>* tags = nullptr, bool keys = true)
 {
     // P1e: a partitioned target's rows' leaves (check_row's routes), one each.
     if (tags && tags->size() != rows.size()) tags = nullptr;
@@ -1338,6 +1392,8 @@ Expected<void> insert_rows(Prepared& p, Ctx& ctx, Table& t, Rows& rows, Returner
     p.changes = int64_t(rows.size());
     // FK1: the rows' foreign keys, once all are written (a row may
     // reference one the statement wrote: PostgreSQL's AFTER triggers).
+    // (`keys` false: the caller's.)
+    if (!keys) return {};
     return fk_check_children(st, t, rows, nullptr, ctx);
 }
 
@@ -2024,6 +2080,7 @@ Expected<void> run_insert(Prepared& p, Ctx& ctx)
     };
     const QueryRef q = s.query();
     Returner ret;
+    if (p.merge) b.read_before = &p.merge->target;
     // H-R1: a MERGE's INSERT: the query's last columns its source's, for RETURNING.
     const size_t pass = s.merge_pass();
     PlanP plan;
@@ -2038,7 +2095,16 @@ Expected<void> run_insert(Prepared& p, Ctx& ctx)
         b.returning_extra = std::move(x);
     }
     b.target_read = std::make_shared<std::vector<uint8_t>>(shape.cols.size(), uint8_t(0));   // G7b2: RETURNING's
-    LOGOS_TRY_VOID(ret.init(p, b, *t, s));
+    std::set<std::string> conflict_written;
+    if (s.on_conflict()) { LOGOS_TRY_VOID(add_written(st, rel_key(t->schema, t->name), 'u', conflict_written)); }
+    {
+        // (ON CONFLICT's rows are written one after another, each with its RETURNING.)
+        const auto outer = b.read_before;
+        if (s.on_conflict()) b.read_before = &conflict_written;
+        auto bound = ret.init(p, b, *t, s);
+        b.read_before = outer;
+        LOGOS_TRY_VOID(std::move(bound));
+    }
     auto target_read = std::exchange(b.target_read, nullptr);
     LOGOS_TRY(auto checks, compile(b.bind_checks(*t)));
     if (tv) { LOGOS_TRY_VOID(view_checks(b, *tv, checks)); }
@@ -2185,16 +2251,20 @@ Expected<void> run_insert(Prepared& p, Ctx& ctx)
             LOGOS_TRY(defaults[i], compile(std::move(e)));
         }
     }
-    if (p.describing) {
-        // DO UPDATE's parameters: the statement's (insert_on_conflict binds
-        // them again when it runs).
-        if (s.on_conflict() && s.on_conflict().update()) {
-            std::vector<std::pair<int, BExprP>> sets;
-            BExprP where;
-            LOGOS_TRY_VOID(bind_conflict_update(b, *t, cs, sets, where));
-        }
-        return {};
+    // DO UPDATE's SET and WHERE. The rows are written one after another: what
+    // they read of the table is of before the first. H-R5: the columns they
+    // read (the target's and excluded's) need SELECT, as PostgreSQL's.
+    std::vector<std::pair<int, BExprP>> conflict_sets;
+    BExprP conflict_where;
+    if (s.on_conflict() && s.on_conflict().update()) {
+        const auto outer = std::exchange(b.read_before, &conflict_written);
+        b.target_read = target_read;
+        auto bound = bind_conflict_update(b, *t, cs, conflict_sets, conflict_where);
+        b.target_read = nullptr;
+        b.read_before = outer;
+        LOGOS_TRY_VOID(std::move(bound));
     }
+    if (p.describing) return described(p, b, ctx);
     if (st.catalog().has_roles()) {
         // G7b2: INSERT of the columns given (ON CONFLICT DO UPDATE: UPDATE of
         // its SET's; RETURNING: SELECT of its columns), the source's.
@@ -2220,15 +2290,6 @@ Expected<void> run_insert(Prepared& p, Ctx& ctx)
                     if (const int i = t->find(c); i >= 0) n.updated.push_back(attnum_of(*t, size_t(i)));
                 }
             }
-            // H-R5: the columns DO UPDATE's SET and WHERE read (the target's
-            // and excluded's) need SELECT, as PostgreSQL's; bound here for
-            // them (insert_on_conflict binds them again when it runs).
-            std::vector<std::pair<int, BExprP>> sets;
-            BExprP where;
-            b.target_read = target_read;
-            auto bound = bind_conflict_update(b, *t, cs, sets, where);
-            b.target_read = nullptr;
-            LOGOS_TRY_VOID(std::move(bound));
         }
         if (std::ranges::any_of(*target_read, [](uint8_t x) { return x != 0; })) {
             n.privs |= priv::select;
@@ -2238,7 +2299,7 @@ Expected<void> run_insert(Prepared& p, Ctx& ctx)
             LOGOS_TRY(auto reads, b.target_view_reads());
             LOGOS_TRY_VOID(view_perm_needs(st, *tv, std::move(n), std::move(reads), b.perms));
         }
-        else b.perms.push_back(std::move(n));
+        else b.perms.insert(b.perms.begin(), std::move(n));   // (the target's first, as PostgreSQL's)
         LOGOS_TRY_VOID(check_perms(*p.engine, b.perms));
     }
     LOGOS_TRY_VOID(settle_params(p));
@@ -2249,23 +2310,24 @@ Expected<void> run_insert(Prepared& p, Ctx& ctx)
     // F5: the table's triggers. ON CONFLICT's statement fires INSERT's
     // statement triggers (and DO UPDATE's UPDATE's); its rows' triggers
     // fire in insert_on_conflict.
-    TriggerFire fire(p, ctx, *t, TrigInsert);
+    const auto own_fire = std::make_shared<TriggerFire>(p, ctx, *t, TrigInsert);
+    TriggerFire& fire = *own_fire;
     std::optional<TriggerFire> fire_upd;
     if (s.on_conflict() && s.on_conflict().update()) {
         std::vector<int> all_cols(t->cols.size());
         for (size_t i = 0; i < all_cols.size(); i++) all_cols[i] = int(i);
         fire_upd.emplace(p, ctx, *t, TrigUpdate, std::move(all_cols));
     }
-    LOGOS_TRY_VOID(fire.statement('b'));
+    if (!p.merge) { LOGOS_TRY_VOID(fire.statement('b')); }
     if (fire_upd) {
         LOGOS_TRY_VOID(fire_upd->statement('b'));
     }
     // P1c3: a partitioned table's rows: their leaves' row triggers.
-    std::optional<PartFire> pf;
+    std::shared_ptr<PartFire> pf;
     if (t->part_spec && !instead) {
         std::vector<int> all_cols;
         if (fire_upd) all_cols = fire_upd->set_cols;
-        pf.emplace(p, ctx, *t, std::move(all_cols));
+        pf = std::make_shared<PartFire>(p, ctx, *t, std::move(all_cols));
         LOGOS_TRY_VOID(pf->init(fire_upd ? uint8_t(TrigInsert | TrigUpdate) : uint8_t(TrigInsert)));
         if (pf->leaves.empty()) pf.reset();
     }
@@ -2431,7 +2493,7 @@ Expected<void> run_insert(Prepared& p, Ctx& ctx)
                 view_conflict.emplace_back("\x07" + tv->levels[l].view->name, std::move(e));
             }
         }
-        LOGOS_TRY_VOID(insert_on_conflict(p, ctx, b, *t, rows, ret, checks, fire, fire_upd ? &*fire_upd : nullptr, cs, view_conflict, pf ? &*pf : nullptr));
+        LOGOS_TRY_VOID(insert_on_conflict(p, ctx, b, *t, rows, ret, checks, fire, fire_upd ? &*fire_upd : nullptr, cs, view_conflict, pf ? &*pf : nullptr, conflict_sets, conflict_where));
         if (failed) return std::unexpected(std::move(*failed));
         if (fire_upd) {
             LOGOS_TRY_VOID(fire_upd->statement('a'));
@@ -2440,8 +2502,17 @@ Expected<void> run_insert(Prepared& p, Ctx& ctx)
     }
 
     if (pass) ret.extra = &extras;
-    LOGOS_TRY_VOID(insert_rows(p, ctx, *t, rows, ret, {}, failed ? &*failed : nullptr, t->part_spec ? &tags : nullptr));
+    LOGOS_TRY_VOID(insert_rows(p, ctx, *t, rows, ret, {}, failed ? &*failed : nullptr, t->part_spec ? &tags : nullptr, !p.merge));
     p.changes = int64_t(rows.size());
+    if (p.merge) {
+        const auto news = std::make_shared<Rows>(std::move(rows));
+        if (!t->fkeys.empty()) p.merge->keys.push_back([&st, &ctx, t, news] { return fk_check_children(st, *t, *news, nullptr, ctx); });
+        p.merge->rows.push_back([own_fire, pf, t, news, tags = std::move(tags)]() -> Expected<void> {
+            if (pf) { LOGOS_TRY_VOID(pf->after_inserted(*news, tags)); }
+            return own_fire->after_rows(nullptr, &*news);
+        });
+        return {};
+    }
     if (pf) { LOGOS_TRY_VOID(pf->after_inserted(rows, tags)); }   // P1c3: the leaves' AFTER ROW
     LOGOS_TRY_VOID(fire.after_rows(nullptr, &rows));
     return fire.statement('a');
@@ -2527,140 +2598,6 @@ Expected<void> rows_unchanged(Storage& st, const Table& t, const std::vector<int
                                  "", "Consider using an AFTER trigger instead of a BEFORE trigger to propagate changes to other rows.");
 }
 
-void from_quals(RangeRef r, std::vector<std::string>& q)
-{
-    if (r.kind() == ast::TableRef::K::join && r.alias().empty()) {
-        if (r.left()) from_quals(r.left(), q);
-        if (r.right()) from_quals(r.right(), q);
-        return;
-    }
-    q.emplace_back(r.alias().empty() ? r.name() : r.alias());
-}
-
-// H-R1: F as a nested query sees it: the names its own FROM and WITH define
-// hide F's items of those names (`UPDATE t ... FROM s` with `(SELECT s.v
-// FROM s ...)` in SET reads the subquery's s, not F's).
-std::optional<FromScope> shadowed(const FromScope& f, QueryRef q)
-{
-    std::vector<std::string> own;
-    for (const RangeRef t: q.from()) {
-        if (t) from_quals(t, own);
-    }
-    for (const CteRef c: q.with()) own.emplace_back(c.name());
-    if (std::ranges::none_of(own, [&](const std::string& n) { return std::ranges::find(f.quals, n) != f.quals.end(); })) return std::nullopt;
-    FromScope g = f;
-    std::erase_if(g.quals, [&](const std::string& n) { return std::ranges::find(own, n) != own.end(); });
-    return g;
-}
-
-Expected<bool> reads_from_query(QueryRef q, const FromScope& f0)
-{
-    if (!q) return false;
-    const auto sh = shadowed(f0, q);
-    const FromScope& f = sh ? *sh : f0;
-    bool r = false;
-    auto ex = [&](ExprRef e) -> Expected<void> {
-        if (r || !e) return {};
-        LOGOS_TRY(bool x, reads_from(e, f, false));
-        r |= x;
-        return {};
-    };
-    for (const ItemRef i: q.items()) { LOGOS_TRY_VOID(ex(i.expr())); }
-    LOGOS_TRY_VOID(ex(q.where()));
-    LOGOS_TRY_VOID(ex(q.having()));
-    for (ExprRef g: q.group()) { LOGOS_TRY_VOID(ex(g)); }
-    for (const SortRef o: q.order()) { LOGOS_TRY_VOID(ex(o.expr())); }
-    for (const auto row: q.values()) {
-        for (ExprRef v: row) { LOGOS_TRY_VOID(ex(v)); }
-    }
-    std::function<Expected<void>(RangeRef)> tr = [&](RangeRef t) -> Expected<void> {
-        if (!t) return {};
-        LOGOS_TRY_VOID(ex(t.on()));
-        for (ExprRef a: t.args()) { LOGOS_TRY_VOID(ex(a)); }
-        if (t.query()) {
-            LOGOS_TRY(bool x, reads_from_query(t.query(), f));
-            r |= x;
-        }
-        LOGOS_TRY_VOID(tr(t.left()));
-        return tr(t.right());
-    };
-    for (const RangeRef t: q.from()) { LOGOS_TRY_VOID(tr(t)); }
-    for (const CteRef c: q.with()) {
-        LOGOS_TRY(bool x, reads_from_query(c.query(), f));
-        r |= x;
-    }
-    if (!r && q.left()) { LOGOS_TRY(r, reads_from_query(q.left(), f)); }
-    if (!r && q.right()) { LOGOS_TRY(r, reads_from_query(q.right(), f)); }
-    return r;
-}
-
-// Whether a column reference is F's (`top`: the statement's own expression,
-// where an unqualified name of both is ambiguous).
-Expected<bool> from_column(ExprRef e, const FromScope& f, bool top)
-{
-    if (!e.qual().empty()) return f.is_qual(e.qual());
-    if (!top || !f.cols.contains(e.text())) return false;
-    if (f.target.contains(e.text())) {
-        return sql_error_at("42702", std::format("column reference \"{}\" is ambiguous", e.text()), e.pos());
-    }
-    return true;
-}
-
-Expected<bool> reads_from(ExprRef e, const FromScope& f, bool top)
-{
-    if (!e) return false;
-    if (e.kind() == EK::column) return from_column(e, f, top);
-    bool r = false;
-    for (ExprRef a: e.args()) {
-        LOGOS_TRY(bool x, reads_from(a, f, top));
-        r |= x;
-    }
-    LOGOS_TRY(bool x, reads_from(e.else_(), f, top));
-    r |= x;
-    if (e.filter()) {
-        LOGOS_TRY(bool y, reads_from(e.filter(), f, top));
-        r |= y;
-    }
-    for (const SortRef o: e.agg_order()) {
-        LOGOS_TRY(bool y, reads_from(o.expr(), f, top));
-        r |= y;
-    }
-    if (e.query()) {
-        LOGOS_TRY(bool y, reads_from_query(e.query(), f));
-        r |= y;
-    }
-    return r;
-}
-
-void conjuncts(const ExprH& e, std::vector<ExprH>& out)
-{
-    if (!e) return;
-    if (e->kind() == EK::binary && e->op() == "and") {
-        conjuncts(e.operand(e->args()[0]), out);
-        conjuncts(e.operand(e->args()[1]), out);
-        return;
-    }
-    out.push_back(e);
-}
-
-ExprH and_of(const std::vector<ExprH>& cs)
-{
-    ExprH r;
-    for (const auto& c: cs) {
-        if (!r) {
-            r = c;
-            continue;
-        }
-        ast::Expr a;
-        a.kind = EK::binary;
-        a.op = "and";
-        a.pos = c->pos();
-        a.args = {r, c};
-        r = make_node(std::move(a));
-    }
-    return r;
-}
-
 ExprH column_ref(std::string qual, std::string name, Pos pos)
 {
     ast::Expr c;
@@ -2671,95 +2608,13 @@ ExprH column_ref(std::string qual, std::string name, Pos pos)
     return make_node(std::move(c));
 }
 
-// Copies of expressions with F's columns references to hidden ones ("\x01f<n>",
-// unqualified: a nested query reads them as its outer row's); `sources`
-// the references replaced, J's items.
-struct Hider {
-    const FromScope* fp;
-    std::vector<ExprH> sources;
-    std::map<std::string, size_t> by_name;
-
-    static std::string hidden(size_t i) { return "\x01" "f" + std::to_string(i); }
-
-    ExprH hide(ExprRef e)
-    {
-        const auto key = e.qual() + "." + e.text();
-        auto it = by_name.find(key);
-        if (it == by_name.end()) {
-            it = by_name.emplace(key, sources.size()).first;
-            sources.push_back(column_ref(e.qual(), e.text(), e.pos()));
-        }
-        return column_ref({}, hidden(it->second), e.pos());
-    }
-
-    Expected<ExprH> expr(const ExprH& e, bool top)
-    {
-        if (!e) return e;
-        if (e->kind() == EK::column) {
-            LOGOS_TRY(bool mine, from_column(*e, *fp, top));
-            return mine ? hide(*e) : e;
-        }
-        ast::Expr c = node_value(*e, e.doc());
-        for (auto& a: c.args) { LOGOS_TRY(a, expr(a, top)); }
-        LOGOS_TRY(c.else_, expr(c.else_, top));
-        LOGOS_TRY(c.filter, expr(c.filter, top));
-        for (auto& o: c.agg_order) { LOGOS_TRY(o.expr, expr(o.expr, top)); }
-        LOGOS_TRY(c.query, query(c.query));
-        return make_node(std::move(c));
-    }
-
-    Expected<ast::TableRefP> table(const ast::TableRefP& t)
-    {
-        if (!t) return t;
-        auto c = std::make_shared<ast::TableRef>(*t);
-        LOGOS_TRY(c->on, expr(c->on, false));
-        for (auto& a: c->args) { LOGOS_TRY(a, expr(a, false)); }
-        LOGOS_TRY(c->query, query(c->query));
-        LOGOS_TRY(c->left, table(c->left));
-        LOGOS_TRY(c->right, table(c->right));
-        return ast::TableRefP(c);
-    }
-
-    Expected<ast::QueryP> query(const ast::QueryP& q)
-    {
-        if (!q) return q;
-        // B6e2: the AST (a node's query, this rewriter's input and output) read as L2.
-        const QueryH lq = written_query(*q);
-        if (!lq) return sql_error("XX000", "a rewritten query is not held by L2");
-        LOGOS_TRY(bool reads, reads_from_query(*lq, *fp));
-        if (!reads) return q;
-        // H-R1: the names the query defines are its own inside it.
-        const auto sh = shadowed(*fp, *lq);
-        struct Swap {
-            const FromScope*& p;
-            const FromScope* saved;
-            ~Swap() { p = saved; }
-        } swap{fp, fp};
-        if (sh) fp = &*sh;
-        auto c = std::make_shared<ast::Query>(*q);
-        for (auto& i: c->items) { LOGOS_TRY(i.expr, expr(i.expr, false)); }
-        LOGOS_TRY(c->where, expr(c->where, false));
-        LOGOS_TRY(c->having, expr(c->having, false));
-        for (auto& g: c->group) { LOGOS_TRY(g, expr(g, false)); }
-        for (auto& o: c->order) { LOGOS_TRY(o.expr, expr(o.expr, false)); }
-        for (auto& row: c->values) {
-            for (auto& v: row) { LOGOS_TRY(v, expr(v, false)); }
-        }
-        for (auto& t: c->from) { LOGOS_TRY(t, table(t)); }
-        for (auto& w: c->with) { LOGOS_TRY(w.query, query(w.query)); }
-        LOGOS_TRY(c->left, query(c->left));
-        LOGOS_TRY(c->right, query(c->right));
-        return ast::QueryP(c);
-    }
-};
-
 struct FromJoin {
-    StmtP stmt;                     // the statement over the target alone
-    std::shared_ptr<Table> bound;   // the target with the hidden columns after its own
     std::vector<int> key;           // the target's columns that tell its rows apart
+    std::vector<int> slots;         // F's columns read: their places in the statement's row
+    int width{};                    // that row's
     PlanP join;                     // J
     QueryH join_query;              // J's query (B6e2: a made one, written)
-    // J's rows, the first of each key: the key, the hidden values (their
+    // J's rows, the first of each key: the key, F's columns read (their
     // strings owned here, not by the run's batches); by the key's hash.
     Rows found;
     RowIndex index;
@@ -2800,13 +2655,12 @@ struct FromJoin {
         return find(k);
     }
 
-    // r with the hidden values of its J row m.
+    // r with the values of F's columns of its J row m.
     void extend(RowRef r, int64_t m, Row& out) const
     {
-        const size_t w = r.size();
-        out.resize(w + found.arity() - key.size());
+        out.resize(size_t(width));
         std::copy(r.begin(), r.end(), out.begin());
-        found.decode(size_t(m), std::span<Value>(out).subspan(w), key.size());
+        for (size_t i = 0; i < slots.size(); i++) out[size_t(slots[i])] = found.cell(size_t(m), key.size() + i);
     }
 };
 
@@ -2829,104 +2683,9 @@ std::vector<int> row_identity(const Table& t, bool* unique = nullptr)
     return k;
 }
 
-Expected<std::unique_ptr<FromJoin>> plan_from(Binder& b, DmlRef s, const Table& t)
+// J bound: what `b` binds of the statement's own expressions reads F's columns from now on.
+Expected<std::unique_ptr<FromJoin>> join_from(Binder& b, DmlRef s, const Table& t)
 {
-    FromScope f;
-    for (const RangeRef r: s.from()) from_quals(r, f.quals);
-    for (const auto& c: t.cols) f.target.insert(c.name);
-    const std::string self = s.alias().empty() ? s.name() : s.alias();
-    if (std::find(f.quals.begin(), f.quals.end(), self) != f.quals.end()) {
-        return sql_error("42712", std::format("table name \"{}\" specified more than once", self));
-    }
-    // An F item's columns' names (q: one item's; empty: all of F's).
-    auto columns = [&](const std::string& q) -> Expected<std::vector<std::string>> {
-        auto sel = std::make_shared<ast::Query>();
-        sel->pos = s.pos();
-        ast::SelectItem star;
-        star.star = true;
-        star.star_qual = q;
-        sel->items.push_back(star);
-        for (const RangeRef r: s.from()) sel->from.push_back(range_ast(r, nullptr));
-        const QueryH lsel = written_query(*sel);   // B6e2
-        if (!lsel) return sql_error("XX000", "a made query is not held by L2");
-        LOGOS_TRY(auto plan, compile(b.bind_query(*lsel)));
-        return plan->names;
-    };
-    LOGOS_TRY(auto all, columns({}));
-    f.cols.insert(all.begin(), all.end());
-
-    auto j = std::make_unique<FromJoin>();
-    auto r = dml_value(s);   // rewritten: a writer's input
-    r->from.clear();
-    Hider h{&f, {}, {}};
-    // WHERE: the conjuncts of the target alone.
-    std::vector<ExprH> cs, own;
-    conjuncts(s.where(), cs);
-    for (const auto& c: cs) {
-        LOGOS_TRY(bool x, reads_from(ExprRef(c), f, true));
-        if (!x) own.push_back(c);
-    }
-    r->where = and_of(own);
-    for (auto& [name, e]: r->sets) {
-        if (e && e->kind() != EK::default_) { LOGOS_TRY(e, h.expr(e, true)); }
-    }
-    // RETURNING: a star the target's columns and F's (PostgreSQL's), each named.
-    std::vector<ast::SelectItem> ret;
-    for (const auto& item: s.returning()) {
-        if (!item.star()) {
-            ast::SelectItem c = item_value(item);
-            if (c.alias.empty() && c.expr->kind() == EK::column) c.alias = c.expr->text();
-            LOGOS_TRY(c.expr, h.expr(c.expr, true));
-            ret.push_back(std::move(c));
-            continue;
-        }
-        const bool mine = item.star_qual().empty() || item.star_qual() == self;
-        if (mine) {
-            for (const auto& c: t.cols) {
-                ast::SelectItem i;
-                i.expr = column_ref(self, c.name, s.pos());
-                i.alias = c.name;
-                ret.push_back(std::move(i));
-            }
-        }
-        std::vector<std::string> qs;
-        if (item.star_qual().empty()) qs = f.quals;
-        else if (!mine) qs = {item.star_qual()};
-        for (const auto& q: qs) {
-            LOGOS_TRY(auto names, columns(q));
-            for (const auto& n: names) {
-                ast::SelectItem i;
-                i.expr = h.hide(*column_ref(q, n, s.pos()));
-                i.alias = n;
-                ret.push_back(std::move(i));
-            }
-        }
-    }
-    r->returning = std::move(ret);
-
-    j->key = row_identity(t);
-
-    auto q = std::make_shared<ast::Query>();
-    q->pos = s.pos();
-    for (int c: j->key) {
-        ast::SelectItem i;
-        i.expr = column_ref(self, t.cols[size_t(c)].name, s.pos());
-        q->items.push_back(std::move(i));
-    }
-    for (const auto& src: h.sources) {
-        ast::SelectItem i;
-        i.expr = src;
-        q->items.push_back(std::move(i));
-    }
-    if (q->items.empty()) {
-        ast::SelectItem i;
-        ast::Expr t;
-        t.kind = EK::literal;
-        t.lit = Lit::boolean;
-        t.text = "true";
-        i.expr = make_node(std::move(t));
-        q->items.push_back(std::move(i));
-    }
     auto target = std::make_shared<ast::TableRef>();
     target->kind = ast::TableRef::K::table;
     target->pos = s.name_pos();
@@ -2934,21 +2693,19 @@ Expected<std::unique_ptr<FromJoin>> plan_from(Binder& b, DmlRef s, const Table& 
     target->name = s.name();
     target->alias = s.alias();
     target->only = s.only();   // P1b
-    q->from.push_back(target);
-    for (const RangeRef fr: s.from()) q->from.push_back(range_ast(fr, nullptr));
+    auto q = std::make_shared<ast::Query>();
+    q->pos = s.pos();
+    ast::SelectItem star;
+    star.star = true;
+    q->items.push_back(std::move(star));
+    q->from.push_back(std::move(target));
+    for (const RangeRef r: s.from()) q->from.push_back(range_ast(r, nullptr));
     q->where = s.where();
+    auto j = std::make_unique<FromJoin>();
     j->join_query = written_query(*q);   // B6e2: read as L2, kept with J's plan
     if (!j->join_query) return sql_error("XX000", "a made query is not held by L2");
-    LOGOS_TRY(j->join, compile(b.bind_query(*j->join_query)));
-
-    j->bound = std::make_shared<Table>(t);
-    for (size_t i = 0; i < h.sources.size(); i++) {
-        Column c;
-        c.name = Hider::hidden(i);
-        c.type = j->join->types[j->key.size() + i];
-        j->bound->cols.push_back(std::move(c));
-    }
-    j->stmt = written(std::move(r));
+    LOGOS_TRY_VOID(b.join_target(*j->join_query));
+    j->key = row_identity(t);
     return j;
 }
 
@@ -2962,12 +2719,12 @@ Expected<void> run_update_delete(Prepared& p, Ctx& ctx)
     Binder b(st, p.plan_pool, p.param_types);
     if (p.ctes) b.outer_ctes(*p.ctes, p.ctes_visible);
     b.note_target(ps.name(), ps.alias(), key);
+    if (p.merge) b.read_before = &p.merge->target;
     std::unique_ptr<FromJoin> fj;
     if (t && !ps.from().empty()) {
-        LOGOS_TRY(fj, plan_from(b, *p.stmt, *t));
-        p.from_rewritten = fj->stmt;
+        LOGOS_TRY(fj, join_from(b, ps, *t));
     }
-    const DmlRef s(fj ? *fj->stmt : *p.stmt);
+    const DmlRef& s = ps;
     // The table the statement's SET values and RETURNING are bound over.
     bool instead = false;   // F5: a view's, its INSTEAD OF triggers' rows
     std::shared_ptr<TargetView> tv;   // P1a: an automatically updatable view's, its table's rows
@@ -2995,17 +2752,18 @@ Expected<void> run_update_delete(Prepared& p, Ctx& ctx)
         return sql_error("0A000", std::format("{} of a view by its INSTEAD OF triggers with {} is not supported",
                                               s.kind() == SK::update ? "UPDATE" : "DELETE", s.kind() == SK::update ? "FROM" : "USING"));
     }
-    const Table* bt = fj ? fj->bound.get() : t.get();
     // G7b2: the target's columns read (SET's values, RETURNING; WHERE's below);
-    // with FROM, the join's need of the target is its own (below).
-    if (fj) std::erase_if(b.perms, [&](const PermNeed& n) { return n.rid == t->oid && !n.as; });
+    // with FROM, the join's need of the target is among them.
+    if (fj) std::erase_if(b.perms, [&](const PermNeed& n) { return n.rid == t->oid && n.kind == 'r' && !n.as; });
     b.target_read = std::make_shared<std::vector<uint8_t>>(shape.cols.size(), uint8_t(0));
     SExpr cond;   // the WHERE; `where` its compiled one, below
-    // The columns WHERE reads (a prefilter's, below; P1a: a view's every
-    // column of its table, its own the view's columns read).
-    auto where_used = std::make_shared<std::vector<uint8_t>>(t->cols.size(), uint8_t(tv ? 1 : 0));
-    auto where_marks = tv ? std::make_shared<std::vector<uint8_t>>(shape.cols.size(), uint8_t(0)) : where_used;
-    if (s.where()) {
+    // The columns WHERE reads, as the statement names them (P1a: a view's).
+    auto where_marks = std::make_shared<std::vector<uint8_t>>(shape.cols.size(), uint8_t(0));
+    if (fj) {
+        cond = b.target_conditions();
+        if (!s.merge_action()) *where_marks = b.target_where_read();   // (its join, by the key: run_merge's own)
+    }
+    else if (s.where()) {
         LOGOS_TRY(cond, b.bind_over_table(*s.where(), *t, s.alias(), where_marks));
         if (cond->get_type().id != TypeId::boolean) {
             return sql_error_at("42804", std::format("argument of WHERE must be type boolean, not type {}", type_name(cond->get_type())), leftmost_pos(*s.where()));
@@ -3030,7 +2788,7 @@ Expected<void> run_update_delete(Prepared& p, Ctx& ctx)
         const ExprH& e = s.sets()[k].expr();
         // (c[i] = v, c.f = v: its column first, transformAssignmentIndirection's.)
         if (e->kind() == EK::default_ || (e->kind() == EK::func && (e->op() == "\x01array_set" || e->op() == "\x01field_set"))) continue;
-        LOGOS_TRY(values[k], b.bind_over_table(*e, *bt, s.alias(), nullptr, "UPDATE"));
+        LOGOS_TRY(values[k], b.bind_set(*e, *t, s.alias()));
     }
     for (size_t k = 0; k < s.sets().size(); k++) {
         const auto& [name, e] = s.sets()[k];
@@ -3063,7 +2821,7 @@ Expected<void> run_update_delete(Prepared& p, Ctx& ctx)
             continue;
         }
         if (t->cols[size_t(i)].identity == 'a' || t->cols[size_t(i)].generated) return update_always(t->cols[size_t(i)]);
-        if (!values[k]) { LOGOS_TRY(values[k], b.bind_over_table(*e, *bt, s.alias(), nullptr, "UPDATE")); }
+        if (!values[k]) { LOGOS_TRY(values[k], b.bind_set(*e, *t, s.alias())); }
         auto co = b.coerce_assign(values[k], t->cols[size_t(i)].type, name);
         // H-R1: at the value (a sub-SELECT's column's: SET (a, b) = (SELECT ...)).
         if (!co && e->pos() && e->kind() == EK::func && e->op() == "\x01multiassign") return Unexpected(with_position(std::move(co.error()), uint32_t(e->pos())));
@@ -3072,8 +2830,9 @@ Expected<void> run_update_delete(Prepared& p, Ctx& ctx)
         sets.emplace_back(i, be);
     }
     Returner ret;
-    LOGOS_TRY_VOID(ret.init(p, b, *bt, s));
+    LOGOS_TRY_VOID(ret.init(p, b, *t, s));
     auto target_read = std::exchange(b.target_read, nullptr);
+    if (fj) { LOGOS_TRY(fj->join, compile(b.target_join_rows(fj->key, fj->slots, fj->width))); }
     LOGOS_TRY(auto checks, compile(b.bind_checks(*t)));
     if (tv && s.kind() == SK::update) { LOGOS_TRY_VOID(view_checks(b, *tv, checks)); }
     // P1e: an UPDATE of a leaf partition: its constraint first (ExecUpdateAct's).
@@ -3097,8 +2856,15 @@ Expected<void> run_update_delete(Prepared& p, Ctx& ctx)
         }
         if (s.kind() == SK::update) { LOGOS_TRY_VOID(add_checks(checks, b.rls_checks(*t, 'w', reads))); }
     }
+    // The table's columns that say whether a row is hit: WHERE's, a view's levels', the policies' (a prefilter's, below).
+    std::vector<uint8_t> where_used(t->cols.size(), 0);
+    if (cond) {
+        std::vector<int> slots;
+        slots_of(*cond, slots);
+        for (int i: slots) where_used[size_t(i)] = 1;
+    }
     LOGOS_TRY(const BExprP where, compile(std::move(cond)));
-    if (p.describing) return {};
+    if (p.describing) return described(p, b, ctx);
     if (st.catalog().has_roles()) {
         // G7b2: UPDATE of the columns set, DELETE; SELECT of the columns read.
         PermNeed n;
@@ -3122,7 +2888,7 @@ Expected<void> run_update_delete(Prepared& p, Ctx& ctx)
             LOGOS_TRY(auto reads, b.target_view_reads());
             LOGOS_TRY_VOID(view_perm_needs(st, *tv, std::move(n), std::move(reads), b.perms));
         }
-        else b.perms.push_back(std::move(n));
+        else b.perms.insert(b.perms.begin(), std::move(n));   // (the target's first, as PostgreSQL's)
         LOGOS_TRY_VOID(check_perms(*p.engine, b.perms));
     }
     LOGOS_TRY_VOID(settle_params(p));
@@ -3133,13 +2899,14 @@ Expected<void> run_update_delete(Prepared& p, Ctx& ctx)
     // F5: the table's triggers.
     std::vector<int> set_cols;
     for (const auto& x: sets) set_cols.push_back(x.first);
-    TriggerFire fire(p, ctx, *t, s.kind() == SK::update ? TrigUpdate : TrigDelete, std::move(set_cols));
-    LOGOS_TRY_VOID(fire.statement('b'));
+    const auto own_fire = std::make_shared<TriggerFire>(p, ctx, *t, s.kind() == SK::update ? TrigUpdate : TrigDelete, std::move(set_cols));
+    TriggerFire& fire = *own_fire;
+    if (!p.merge) { LOGOS_TRY_VOID(fire.statement('b')); }
     // P1c3: a partitioned table's rows: their leaves' row triggers (a row an
     // UPDATE moves to another leaf: its DELETE's and INSERT's).
-    std::optional<PartFire> pf;
+    std::shared_ptr<PartFire> pf;
     if (t->part_spec && !instead) {
-        pf.emplace(p, ctx, *t, fire.set_cols);
+        pf = std::make_shared<PartFire>(p, ctx, *t, fire.set_cols);
         LOGOS_TRY_VOID(pf->init(s.kind() == SK::update ? uint8_t(TrigUpdate | TrigInsert | TrigDelete) : uint8_t(TrigDelete)));
         if (pf->leaves.empty()) pf.reset();
     }
@@ -3196,7 +2963,7 @@ Expected<void> run_update_delete(Prepared& p, Ctx& ctx)
             }
             else if (lf.table->large) {
                 std::vector<uint8_t> lu;
-                if (!m.same() && where_used) lu = m.used_from(*where_used, lf.table->cols.size());
+                if (!m.same()) lu = m.used_from(where_used, lf.table->cols.size());
                 LOGOS_TRY_VOID(st.stream(*lf.table, [&](int64_t id, RowRef r) -> Expected<bool> {
                     if (ctx.due()) [[unlikely]] { LOGOS_TRY_VOID(ctx.poll_interrupt()); }
                     if (!m.same()) [[unlikely]] {
@@ -3206,7 +2973,7 @@ Expected<void> run_update_delete(Prepared& p, Ctx& ctx)
                     LOGOS_TRY(bool hit, eval_pred(*where, r, ctx));
                     if (hit) ids.push_back(id);
                     return true;
-                }, m.same() || !where_used ? where_used.get() : &lu));
+                }, m.same() ? &where_used : &lu));
             }
             else {
                 LOGOS_TRY_VOID(st.stream(*lf.table, take(lf.tag)));
@@ -3230,7 +2997,7 @@ Expected<void> run_update_delete(Prepared& p, Ctx& ctx)
             LOGOS_TRY(bool hit, eval_pred(*where, r, ctx));
             if (hit) hits.push_back(id);
             return true;
-        }, where_used.get()));
+        }, &where_used));
         LOGOS_TRY(table, st.read(*t, hits));
     }
     else {
@@ -3409,6 +3176,15 @@ Expected<void> run_update_delete(Prepared& p, Ctx& ctx)
             LOGOS_TRY_VOID(st.remove(*t, ids[i], r));
         }
         p.changes = int64_t(ids.size());
+        if (p.merge) {
+            const auto gone_ones = std::make_shared<Rows>(std::move(olds));
+            p.merge->keys.push_back([&st, &ctx, &p, t, gone_ones] { return fk_check_parent(st, *t, *gone_ones, nullptr, ctx, &p); });
+            p.merge->rows.push_back([own_fire, pf, t, gone_ones]() -> Expected<void> {
+                if (pf) { LOGOS_TRY_VOID(pf->fire_after()); }
+                return own_fire->after_rows(&*gone_ones, nullptr);
+            });
+            return {};
+        }
         // FK1: the rows removed referenced by none (NO ACTION: at the
         // statement's end, so a key removed and not there again).
         LOGOS_TRY_VOID(fk_check_parent(st, *t, olds, nullptr, ctx, &p));
@@ -3434,6 +3210,18 @@ Expected<void> run_update_delete(Prepared& p, Ctx& ctx)
         LOGOS_TRY_VOID(st.remove(*t, gone[i], r));
     }
     if (rows_touched) rows_touched->insert(gone.begin(), gone.end());
+    if (p.merge) {
+        const auto was = std::make_shared<Rows>(std::move(olds)), is = std::make_shared<Rows>(std::move(news));
+        p.merge->keys.push_back([&st, &ctx, &p, t, was, is]() -> Expected<void> {
+            LOGOS_TRY_VOID(fk_check_children(st, *t, *is, &*was, ctx));
+            return fk_check_parent(st, *t, *was, &*is, ctx, &p);
+        });
+        p.merge->rows.push_back([own_fire, pf, t, was, is]() -> Expected<void> {
+            if (pf) { LOGOS_TRY_VOID(pf->fire_after()); }
+            return own_fire->after_rows(&*was, &*is);
+        });
+        return {};
+    }
     // FK1: the new keys referencing (a row whose key did not change is not
     // checked), the old keys referenced.
     LOGOS_TRY_VOID(fk_check_children(st, *t, news, &olds, ctx));
@@ -3503,16 +3291,71 @@ ExprRef find_qual(ExprRef e, std::string_view q)
     return find_qual(e.else_(), q);
 }
 
-bool reads_qual(ExprRef e, std::string_view q)
+// A MERGE's expression over the rows of a match ('m'), of the target's alone ('s'), of the source's alone ('t').
+ExprH of_sides(const ExprH& e, char match)
 {
-    if (!e) return false;
-    if (e.kind() == EK::column && e.qual() == q) return true;
-    for (ExprRef a: e.args()) {
-        if (reads_qual(a, q)) return true;
-    }
-    return reads_qual(e.else_(), q);
+    ast::Expr f;
+    f.kind = EK::func;
+    f.pos = e->pos();
+    f.op = "\x01merge_when";
+    f.text = std::string(1, match);
+    f.args = {e};
+    return make_node(std::move(f));
 }
 }   // namespace merge_ast
+
+// G7b2: what a MERGE reads of its source and of its target: the columns of ON, of the WHENs' conditions and values,
+// of RETURNING (its join reads more: the target's key, the source's columns all). To INSERT, to UPDATE, to DELETE:
+// its actions' statements'.
+Expected<void> merge_perms(Prepared& p, DmlRef s, const Table& t)
+{
+    using namespace merge_ast;
+    auto& st = *p.engine->st;
+    if (!st.catalog().has_roles()) return {};
+    auto q = std::make_shared<ast::Query>();
+    q->pos = s.pos();
+    const auto read = [&](ExprH e) {
+        ast::SelectItem it;
+        it.expr = std::move(e);
+        q->items.push_back(std::move(it));
+    };
+    read(lit(Lit::integer, "1", s.pos()));
+    bool writes = false;
+    for (const auto& w: s.merge_whens()) {
+        writes |= w.action() != 'n';
+        if (w.cond()) read(of_sides(w.cond(), w.match()));
+        for (const auto& [name, e]: w.sets()) {
+            if (e->kind() != EK::default_) read(of_sides(e, w.match()));
+        }
+        for (const ExprRef e: w.values()) {
+            if (e.kind() != EK::default_) read(of_sides(borrowed(e), w.match()));
+        }
+    }
+    for (const ItemRef it: s.returning()) {
+        if (it.star()) q->items.push_back(item_value(it));
+        else read(with_action(item_value(it).expr, "DELETE"));
+    }
+    auto target = std::make_shared<ast::TableRef>();
+    target->kind = ast::TableRef::K::table;
+    target->pos = s.name_pos();
+    target->schema = s.schema();
+    target->name = s.name();
+    target->alias = s.alias();
+    q->from.push_back(std::move(target));
+    q->from.push_back(range_ast(s.from()[0], nullptr));
+    q->where = s.where();
+    const QueryH lq = written_query(*q);
+    if (!lq) return sql_error("XX000", "a made query is not held by L2");
+    auto types = p.param_types;
+    Binder b(st, p.plan_pool, types);
+    b.outer_ctes(*p.ctes, p.merge_with.size() - 1);
+    LOGOS_TRY_VOID(b.bind_query(*lq));
+    // A target of which nothing is read needs no SELECT, unless nothing is done to it either.
+    std::erase_if(b.perms, [&](const PermNeed& n) {
+        return writes && n.rid == t.oid && n.kind == 'r' && !n.as && n.read && std::ranges::none_of(*n.read, [](uint8_t x) { return x != 0; });
+    });
+    return check_perms(*p.engine, b.perms);
+}
 
 Expected<void> run_merge(Prepared& p, Ctx& ctx)
 {
@@ -3557,12 +3400,11 @@ Expected<void> run_merge(Prepared& p, Ctx& ctx)
             if (!w.cond()) terminal[k] = true;
         }
     }
-    std::vector<std::string> squals;
-    from_quals(s.from()[0], squals);
-    if (squals.size() != 1) {
+    const RangeRef src = s.from()[0];
+    if (src.kind() == ast::TableRef::K::join && src.alias().empty()) {
         return sql_error("0A000", "MERGE whose source is a join of several relations is not supported (a subquery is)");
     }
-    const std::string sq = squals[0];
+    const std::string sq = src.alias().empty() ? src.name() : src.alias();
     if (sq == self) {
         return sql_error_detail_hint("42712", std::format("name \"{}\" specified more than once", self),
                                      "The name is used both as MERGE target table and data source.", "");
@@ -3638,16 +3480,7 @@ Expected<void> run_merge(Prepared& p, Ctx& ctx)
             if (w.match() == 'm') when = and_(present(need_t, self, "\x01tp", true), present(need_s, sq, "\x01sp", true), at);
             else if (w.match() == 't') when = present(need_t, self, "\x01tp", false);
             else when = present(need_s, sq, "\x01sp", false);
-            ExprH cond;
-            if (w.cond()) {
-                ast::Expr f;
-                f.kind = EK::func;
-                f.pos = w.cond()->pos();
-                f.op = "\x01merge_when";
-                f.args = {w.cond()};
-                cond = make_node(std::move(f));
-            }
-            when = and_(when, cond, at);
+            when = and_(when, w.cond() ? of_sides(w.cond(), w.match()) : ExprH(), at);
             if (!when) when = lit(Lit::boolean, "true", at);
             c.args.push_back(when);
             c.args.push_back(lit(Lit::integer, std::to_string(i + 1), at));
@@ -3662,6 +3495,12 @@ Expected<void> run_merge(Prepared& p, Ctx& ctx)
         ast::SelectItem it;
         it.star = true;
         it.star_qual = sq;
+        q->items.push_back(std::move(it));
+    }
+    if (need_s) {   // whether the row has a source's one: its whole row's, y's
+        ast::SelectItem it;
+        it.expr = column_ref(sq, "\x01sp", at);
+        it.alias = "\x01sp";
         q->items.push_back(std::move(it));
     }
     auto wrap = [&](ast::TableRefP inner, const std::string& alias, const char* col) {
@@ -3706,20 +3545,16 @@ Expected<void> run_merge(Prepared& p, Ctx& ctx)
         b.outer_ctes(defs, jn);
         p.merge_join_query = written_query(*q);   // B6e2: read as L2, kept with the plan
         if (!p.merge_join_query) return sql_error("XX000", "a made query is not held by L2");
+        if (!defs.written.empty()) b.read_before = &defs.written;
         LOGOS_TRY(jplan, compile(b.bind_query(*p.merge_join_query)));
-        // G7b2: the source's privileges (the target's: its actions' statements').
-        std::erase_if(b.perms, [&](const PermNeed& n) { return n.rid == t->oid && !n.as; });
-        LOGOS_TRY_VOID(check_perms(*p.engine, b.perms));
+        LOGOS_TRY(p.snapshots, compiled_snapshots(b));
         auto& d = defs.dml[jn];
         d.id = -1 - int(jn);
         d.returning = true;
         d.types = jplan->types;
         d.names = jplan->names;
     }
-    std::vector<std::string> scols;   // the source's columns
-    for (size_t i = ident.size() + 1; i < jplan->names.size(); i++) {
-        if (!jplan->names[i].starts_with('\x01')) scols.push_back(jplan->names[i]);
-    }
+    const size_t source_width = jplan->names.size() - ident.size() - 1 - (need_s ? 1 : 0);
 
     // The clauses' statements.
     struct Action {
@@ -3727,6 +3562,7 @@ Expected<void> run_merge(Prepared& p, Ctx& ctx)
         std::shared_ptr<Prepared> np;
     };
     std::vector<Action> actions;
+    MergeRun merge;
     auto source_of = [&](size_t k) {
         auto sub = std::make_shared<ast::Query>();
         sub->pos = at;
@@ -3746,8 +3582,7 @@ Expected<void> run_merge(Prepared& p, Ctx& ctx)
         r->query = sub;
         return ast::TableRefP(r);
     };
-    auto returning = [&](const WhenRef w, bool insert) -> Expected<std::vector<ast::SelectItem>> {
-        const std::string_view word = w.action() == 'u' ? "UPDATE" : w.action() == 'd' ? "DELETE" : "INSERT";
+    auto returning = [&](std::string_view word) {
         std::vector<ast::SelectItem> r;
         for (const ItemRef it: s.returning()) {
             if (!it.star()) {
@@ -3760,110 +3595,123 @@ Expected<void> run_merge(Prepared& p, Ctx& ctx)
             }
             // '*': the source's columns, then the target's (PostgreSQL's
             // namespace order: the source is joined first).
-            if (it.star_qual().empty() || it.star_qual() == sq) {
-                for (const auto& n: scols) {
-                    ast::SelectItem c;
-                    c.expr = column_ref(sq, n, at);
-                    c.alias = n;
-                    r.push_back(std::move(c));
-                }
+            if (!it.star_qual().empty()) {
+                r.push_back(item_value(it));
+                continue;
             }
-            if (it.star_qual().empty() || it.star_qual() == self) {
+            for (const auto& qual: {sq, self}) {
                 ast::SelectItem c;
                 c.star = true;
-                c.star_qual = self;
+                c.star_qual = qual;
                 r.push_back(std::move(c));
             }
         }
-        (void)insert;
         return r;
+    };
+    auto action = [&](size_t k, std::shared_ptr<ast::Draft> ns) {
+        auto np = std::make_shared<Prepared>();
+        np->engine = p.engine;
+        np->stmt = written(std::move(ns));
+        np->text = p.text;
+        np->declared = p.param_types;
+        np->param_types = p.param_types;
+        np->params = p.params;
+        np->ctes = p.ctes;
+        np->ctes_visible = p.merge_with.size();
+        np->merge = &merge;
+        return Action{k, std::move(np)};
+    };
+    // The k-th clause's UPDATE or DELETE.
+    auto changes = [&](size_t k, SK kind) {
+        const WhenRef w = s.merge_whens()[k];
+        auto ns = std::make_shared<ast::Draft>();
+        ns->pos = at;
+        ns->schema = s.schema();
+        ns->name = s.name();
+        ns->name_pos = s.name_pos();
+        ns->alias = s.alias();
+        ns->kind = kind;
+        ns->merge_action = true;
+        if (kind == SK::update) {
+            ns->sets = sets_value(w.sets());
+            ns->set_pos = positions_value(w.set_pos());
+        }
+        ns->from.push_back(source_of(k));
+        ExprH where;
+        for (size_t i = 0; i < ident.size(); i++) {
+            auto l = column_ref(self, t->cols[size_t(ident[i])].name, at);
+            auto r = column_ref(sq, "\x01k" + std::to_string(i), at);
+            where = and_(where, unique ? binary("=", l, r, at) : is("distinct", true, l, r, at), at);
+        }
+        ns->where = where;
+        ns->returning = returning(kind == SK::update ? "UPDATE" : "DELETE");
+        return action(k, std::move(ns));
     };
     for (int pass = 0; pass < 2; pass++) {
         for (size_t k = 0; k < s.merge_whens().size(); k++) {
             const WhenRef w = s.merge_whens()[k];
             if (w.action() == 'n' || (w.action() == 'i') != (pass == 1)) continue;
+            if (w.action() != 'i') {
+                actions.push_back(changes(k, w.action() == 'u' ? SK::update : SK::delete_));
+                continue;
+            }
             auto ns = std::make_shared<ast::Draft>();
             ns->pos = at;
             ns->schema = s.schema();
             ns->name = s.name();
             ns->name_pos = s.name_pos();
             ns->alias = s.alias();
-            if (w.action() == 'i') {
-                ns->kind = SK::insert;
-                ns->overriding = w.overriding();
-                auto sel = std::make_shared<ast::Query>();
-                sel->pos = at;
-                sel->from.push_back(source_of(k));
-                if (!w.default_values()) {
-                    std::vector<std::string> cols = w.cols().strings();
-                    if (cols.empty()) {
-                        for (size_t i = 0; i < t->cols.size() && i < w.values().size(); i++) cols.push_back(t->cols[i].name);
-                    }
-                    if (w.values().size() > cols.size()) {
-                        return sql_error_at("42601", "INSERT has more expressions than target columns", uint32_t(w.values()[cols.size()].pos()));
-                    }
-                    if (w.values().size() < cols.size()) {
-                        const Pos cp = w.values().size() < w.col_pos().size() ? w.col_pos()[w.values().size()] : at;
-                        return sql_error_at("42601", "INSERT has more target columns than expressions", uint32_t(cp));
-                    }
-                    for (size_t i = 0; i < cols.size(); i++) {
-                        if (w.values()[i].kind() == EK::default_) continue;
-                        ns->cols.push_back(cols[i]);
-                        ast::SelectItem it;
-                        it.expr = borrowed(w.values()[i]);
-                        sel->items.push_back(std::move(it));
-                    }
-                    if (ns->cols.empty()) ns->cols.clear();
+            ns->kind = SK::insert;
+            ns->overriding = w.overriding();
+            auto sel = std::make_shared<ast::Query>();
+            sel->pos = at;
+            sel->from.push_back(source_of(k));
+            if (!w.default_values()) {
+                std::vector<std::string> cols = w.cols().strings();
+                if (cols.empty()) {
+                    for (size_t i = 0; i < t->cols.size() && i < w.values().size(); i++) cols.push_back(t->cols[i].name);
                 }
-                if (ns->cols.empty() && !sel->items.empty()) return sql_error("XX000", "MERGE: no columns");
-                LOGOS_TRY(ns->returning, returning(w, true));
-                if (!ns->returning.empty()) {
-                    // H-R1: the source's columns passed through, RETURNING's.
-                    for (const auto& n: scols) {
-                        ast::SelectItem it;
-                        it.expr = column_ref(sq, n, at);
-                        sel->items.push_back(std::move(it));
-                    }
-                    ns->merge_pass = scols.size();
-                    ns->merge_pass_qual = sq;
+                if (w.values().size() > cols.size()) {
+                    return sql_error_at("42601", "INSERT has more expressions than target columns", uint32_t(w.values()[cols.size()].pos()));
                 }
-                ns->query = written_query(*sel);   // B6e3: a draft's query is L2's (sel complete)
-                if (!ns->query) return sql_error("XX000", "MERGE: an action's query is not held by L2");
+                if (w.values().size() < cols.size()) {
+                    const Pos cp = w.values().size() < w.col_pos().size() ? w.col_pos()[w.values().size()] : at;
+                    return sql_error_at("42601", "INSERT has more target columns than expressions", uint32_t(cp));
+                }
+                for (size_t i = 0; i < cols.size(); i++) {
+                    if (w.values()[i].kind() == EK::default_) continue;
+                    ns->cols.push_back(cols[i]);
+                    ast::SelectItem it;
+                    it.expr = borrowed(w.values()[i]);
+                    sel->items.push_back(std::move(it));
+                }
             }
-            else {
-                ns->kind = w.action() == 'u' ? SK::update : SK::delete_;
-                ns->merge_action = true;
-                if (w.action() == 'u') {
-                    ns->sets = sets_value(w.sets());
-                    ns->set_pos = positions_value(w.set_pos());
-                }
-                ns->from.push_back(source_of(k));
-                ExprH where;
-                for (size_t i = 0; i < ident.size(); i++) {
-                    auto l = column_ref(self, t->cols[size_t(ident[i])].name, at);
-                    auto r = column_ref(sq, "\x01k" + std::to_string(i), at);
-                    where = and_(where, unique ? binary("=", l, r, at) : is("distinct", true, l, r, at), at);
-                }
-                ns->where = where;
-                LOGOS_TRY(ns->returning, returning(w, false));
+            if (ns->cols.empty() && !sel->items.empty()) return sql_error("XX000", "MERGE: no columns");
+            ns->returning = returning("INSERT");
+            if (!ns->returning.empty()) {
+                // H-R1: the source's columns passed through, RETURNING's.
+                ast::SelectItem it;
+                it.star = true;
+                it.star_qual = sq;
+                sel->items.push_back(std::move(it));
+                ns->merge_pass = source_width;
+                ns->merge_pass_qual = sq;
             }
-            auto np = std::make_shared<Prepared>();
-            np->engine = p.engine;
-            np->stmt = written(std::move(ns));
-            np->text = p.text;
-            np->declared = p.param_types;
-            np->param_types = p.param_types;
-            np->params = p.params;
-            np->ctes = p.ctes;
-            np->ctes_visible = p.merge_with.size();
-            actions.push_back({k, std::move(np)});
+            ns->query = written_query(*sel);   // B6e3: a draft's query is L2's (sel complete)
+            if (!ns->query) return sql_error("XX000", "MERGE: an action's query is not held by L2");
+            actions.push_back(action(k, std::move(ns)));
         }
     }
 
     {
         // Each action bound (its errors before J's run); the RETURNING's
-        // columns the first action's.
-        for (auto& a: actions) {
+        // columns the first action's (with none that would be of any: a DELETE,
+        // not run).
+        if (actions.size() > 1) { LOGOS_TRY_VOID(add_written(st, key, 'u', merge.target)); }
+        merge.reading = !p.describing;
+        std::vector<Action> bound = actions;
+        if (bound.empty() && !s.returning().empty()) bound.push_back(changes(0, SK::delete_));
+        for (auto& a: bound) {
             a.np->describing = true;
             auto r = run_dml(*a.np, ctx);
             a.np->describing = false;
@@ -3872,16 +3720,43 @@ Expected<void> run_merge(Prepared& p, Ctx& ctx)
             for (size_t i = 0; i < a.np->param_types.size(); i++) {
                 if (p.param_types[i].id == TypeId::unknown) p.param_types[i] = a.np->param_types[i];
             }
-            if (&a == &actions.front()) {
+            if (&a == &bound.front()) {
                 p.names = a.np->names;
                 p.types = a.np->types;
+                p.rows = Rows(p.types);
             }
         }
         if (p.describing) return {};
     }
+    LOGOS_TRY_VOID(merge_perms(p, s, *t));
     LOGOS_TRY_VOID(settle_params(p));
+    // An action finds the rows it changes by their keys: with several of them, and a key that is not one or that an
+    // UPDATE changes, a row that another action wrote can have the key of one of its rows.
+    p.parts = 1;
+    int changers = 0;
+    bool moves = !unique;
+    std::vector<int> set_cols;
+    uint8_t events = 0;
+    for (const auto& a: actions) {
+        const WhenRef w = s.merge_whens()[a.clause];
+        events |= w.action() == 'i' ? TrigInsert : w.action() == 'u' ? TrigUpdate : TrigDelete;
+        changers += w.action() != 'i';
+        for (const auto& [name, e]: w.sets()) {
+            const int c = t->find(name);
+            moves |= std::ranges::contains(ident, c);
+            if (!std::ranges::contains(set_cols, c)) set_cols.push_back(c);
+        }
+    }
+    if (moves) p.parts = std::max(changers, 1);
     LOGOS_TRY(auto rows_scope, run_cte_stmts(p, ctx));
     (void)rows_scope;
+    // The statement triggers: one of a kind, whatever the number of its actions (ExecInitModifyTable's order; back at the end).
+    std::vector<std::unique_ptr<TriggerFire>> fires;
+    for (const uint8_t ev: {TrigInsert, TrigUpdate, TrigDelete}) {
+        if (t->triggers.empty() || !(events & ev)) continue;
+        fires.push_back(std::make_unique<TriggerFire>(p, ctx, *t, ev, ev == TrigUpdate ? set_cols : std::vector<int>()));
+        LOGOS_TRY_VOID(fires.back()->statement('b'));
+    }
 
     // J's rows; a target's row changed twice: ExecUpdate's error.
     p.merge_rows = Rows(jplan->types);
@@ -3957,7 +3832,14 @@ Expected<void> run_merge(Prepared& p, Ctx& ctx)
     p.changes = 0;
     bool first = true;
     for (auto& a: actions) {
-        LOGOS_TRY_VOID(run_fn_statement(*a.np, p.params, ctx, 0, nullptr));
+        a.np->rows.clear();
+        a.np->changes = 0;
+        a.np->params = p.params;
+        merge.contexts.push_back(std::make_unique<Ctx>(nested_ctx(*a.np, ctx)));
+        Ctx& own = *merge.contexts.back();
+        LOGOS_TRY_VOID(run_dml(*a.np, own));
+        if (ctx.now == INT64_MIN) ctx.now = own.now;
+        if (ctx.stmt_now == INT64_MIN) ctx.stmt_now = own.stmt_now;
         p.changes += a.np->changes;
         if (s.returning().empty()) continue;
         if (first) {
@@ -3972,6 +3854,12 @@ Expected<void> run_merge(Prepared& p, Ctx& ctx)
             LOGOS_TRY(uint32_t n, p.rows.append(r));
             (void)n;
         }
+    }
+    for (auto& f: merge.keys) { LOGOS_TRY_VOID(f()); }
+    for (auto& f: merge.rows) { LOGOS_TRY_VOID(f()); }
+    while (!fires.empty()) {
+        LOGOS_TRY_VOID(fires.back()->statement('a'));
+        fires.pop_back();
     }
     return {};
 }

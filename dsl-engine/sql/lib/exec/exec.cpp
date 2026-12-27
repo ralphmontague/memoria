@@ -896,6 +896,9 @@ Expected<Value> frame_offset(const WinBound& b, Ctx& ctx, bool start, bool range
     return v;
 }
 
+// Whether a windowed aggregate's FILTER, the last of its function's arguments, has said yes to a row.
+static bool window_takes(const Value& f) noexcept { return !f.null && f.b; }
+
 // One window function over the rows' order `idx` (sorted by its partition and
 // order): its value per row, in `out` by the row's number.
 Expected<void> window_values(const WinSpec& ws, const Rows& kv, std::span<const uint32_t> idx, Ctx& ctx,
@@ -1152,6 +1155,7 @@ Expected<void> window_values(const WinSpec& ws, const Rows& kv, std::span<const 
                         const Pieces ps = pieces(pos, f);
                         for (size_t i = 0; i < ps.n; i++) {
                             for (size_t at = ps.p[i].first; at < ps.p[i].second; at++) {
+                                if (ws.agg.filter && !window_takes(arg(at, ws.args.size() - 1))) continue;
                                 const Value v = ws.agg.arg ? arg(at, 0) : Value{};
                                 if (ws.agg.arg2) {   // H-R6: string_agg's, json_object_agg's
                                     const Value v2 = arg(at, 1);
@@ -1169,6 +1173,7 @@ Expected<void> window_values(const WinSpec& ws, const Rows& kv, std::span<const 
                             added = f.first;
                         }
                         for (; added < f.second; added++) {
+                            if (ws.agg.filter && !window_takes(arg(added, ws.args.size() - 1))) continue;
                             const Value v = ws.agg.arg ? arg(added, 0) : Value{};
                             if (ws.agg.arg2) {   // H-R6: string_agg's, json_object_agg's
                                 const Value v2 = arg(added, 1);
@@ -2585,11 +2590,17 @@ static Expected<bool> window_stage(const Plan& p, Ctx& ctx, size_t k, ExternalSo
                 break;
             }
             default: {   // a running aggregate
+                bool takes = true;
+                if (ws.agg.filter) {
+                    LOGOS_TRY(const Value f, eval(*ws.args.back(), base.first(w), ctx));
+                    takes = window_takes(f);
+                }
                 Value v;
-                if (ws.agg.arg) {
+                if (takes && ws.agg.arg) {
                     LOGOS_TRY(v, eval(*ws.args[0], base.first(w), ctx));
                 }
-                if (ws.agg.arg2) {   // H-R6: string_agg's, json_object_agg's
+                if (!takes) {}
+                else if (ws.agg.arg2) {   // H-R6: string_agg's, json_object_agg's
                     LOGOS_TRY(Value v2, eval(*ws.args[1], base.first(w), ctx));
                     LOGOS_TRY_VOID(accumulate(ws.agg, st, v, ctx.pool, &v2));
                 }

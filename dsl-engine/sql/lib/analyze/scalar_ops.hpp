@@ -171,25 +171,35 @@ template <class N> bool same_node(const N& a, const N& b)
     return a.get_key() == b.get_key() && (&a == &b || key_text(a) == key_text(b));
 }
 
-template <ScalarHandle E> E remap(const E& e, const std::vector<int>& map)
+template <ScalarHandle E> E with_columns(const E& e, const std::function<E (const E&)>& f)
 {
     if (!e) {
         return e;
     }
-    auto c = clone(e);
-    if (c->get_kind() == BK::column) {
-        c->set_index(map[size_t(c->get_index())]);
+    if (e->get_kind() == BK::column) {
+        return f(e);
     }
-    map_args(c, row_args(*c), [&](const E& a) { return remap(a, map); });
-    c->set_lhs(remap(c->get_lhs(), map));
+    auto c = clone(e);
+    map_args(c, row_args(*c), [&](const E& a) { return with_columns(a, f); });
+    c->set_lhs(with_columns(c->get_lhs(), f));
     if (!c->get_items().empty()) {
         std::vector<E> items = c->get_items();
-        for (auto& a: items) a = remap(a, map);
+        for (auto& a: items) a = with_columns(a, f);
         c->set_items(std::move(items));
     }
-    c->set_else(remap(c->get_else(), map));
+    c->set_else(with_columns(c->get_else(), f));
     set_key(*c);
     return c;
+}
+
+template <ScalarHandle E> E remap(const E& e, const std::vector<int>& map)
+{
+    return with_columns<E>(e, [&](const E& column) {
+        auto c = clone(column);
+        c->set_index(map[size_t(c->get_index())]);
+        set_key(*c);
+        return c;
+    });
 }
 
 template <class N> void slots_of(const N& e, std::vector<int>& out)

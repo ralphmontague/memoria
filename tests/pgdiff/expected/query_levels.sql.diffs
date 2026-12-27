@@ -1,0 +1,9 @@
+# query_levels.sql: the units known to differ from PostgreSQL 19 (docs/datalog-views-review.md, R9). All are the same error, told otherwise.
+31     # the error's place: the aggregate, not its direct argument
+42     # no place: GROUP BY 1 names the aggregate
+60     # WHERE is read before the select list, so its unknown column is told
+77     # no DETAIL of the column that a set operation hides
+105    # no place in a window's FILTER
+143    # no place in a LATERAL item
+156    # no place and no DETAIL of an ON that reads an item before its join
+158    # no HINT to write LATERAL

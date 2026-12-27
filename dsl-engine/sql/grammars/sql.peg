@@ -145,7 +145,7 @@
     SET_OP              = 53    // OP: UNION | EXCEPT | INTERSECT, ALL: ALL | DISTINCT | null, LHS, RHS
     VALUES              = 54    // ITEMS: LIST per row
     SELECT              = 55    // DISTINCT, ITEMS, FROM, WHERE, GROUP, HAVING
-    DISTINCT_CLAUSE     = 56    // OP: DISTINCT | ALL, ARGS: DISTINCT ON's
+    DISTINCT_CLAUSE     = 56    // OP: DISTINCT, ARGS: DISTINCT ON's
     STAR_ITEM           = 57    // SCHEMA, QUAL
     SELECT_ITEM         = 58    // VALUE, ALIAS
     JOIN                = 59    // KIND (JOIN_TYPE or CROSS), NATURAL, LHS, RHS, VALUE: ON_COND | USING_COLS
@@ -1751,14 +1751,16 @@
     values_query <- KW_VALUES row_values (COMMA row_values)* => { CODE: VALUES, ITEMS: $... }
     row_values <- LPAREN expr_list RPAREN
 
-    select_core <- KW_SELECT distinct_clause? select_items? from_clause? where_clause? group_clause? having_clause? window_clause?
+    // DISTINCT is of some items; a SELECT without it may have none (G2).
+    select_core <- KW_SELECT distinct_clause select_items from_clause? where_clause? group_clause? having_clause? window_clause?
                    => { CODE: SELECT, DISTINCT: $2, ITEMS: $3, FROM: $4, WHERE: $5, GROUP: $6, HAVING: $7, TARGET: $8 }
+                 / KW_SELECT KW_ALL? select_items? from_clause? where_clause? group_clause? having_clause? window_clause?
+                   => { CODE: SELECT, ITEMS: $3, FROM: $4, WHERE: $5, GROUP: $6, HAVING: $7, TARGET: $8 }
     // G8: WINDOW name AS (spec), ...
     window_clause <- KW_WINDOW window_named (COMMA window_named)* => { CODE: LIST, ITEMS: $... }
     window_named <- name KW_AS window_spec => { CODE: WINDOW_NAMED, NAME: $1, VALUE: $3 }
     distinct_clause <- KW_DISTINCT KW_ON LPAREN expr_list RPAREN => { CODE: DISTINCT_CLAUSE, OP: $1, ARGS: $4 }
                      / KW_DISTINCT => { CODE: DISTINCT_CLAUSE, OP: $1 }
-                     / KW_ALL => { CODE: DISTINCT_CLAUSE, OP: $1 }
     select_items <- select_item (COMMA select_item)* => { CODE: LIST, ITEMS: $... }
     select_item <- STAR => { CODE: STAR_ITEM }
                  / name DOT name DOT STAR => { CODE: STAR_ITEM, SCHEMA: $1, QUAL: $3 }
@@ -1983,13 +1985,14 @@
                 / add_expr ( other_op !(quant LPAREN) add_expr => { CODE: BINOP, OP: $1, LHS: $0, RHS: $3 } )*
     distinct_rhs <- KW_NOT not_expr => { CODE: UNARY, OP: $1, VALUE: $2 }
                   / cmp_expr
-    // BETWEEN's lower bound is PostgreSQL's b_expr: a comparison, no AND.
-    between_lo <- other_expr ( cmp_op other_expr => { CODE: BINOP, OP: $1, LHS: $0, RHS: $2 } )?
+    // BETWEEN's lower bound is PostgreSQL's b_expr: no AND.
+    between_lo <- b_expr
     like_word <- KW_LIKE / KW_ILIKE
     escape <- KW_ESCAPE other_expr
 
-    // b_expr: no boolean operators (DEFAULT's value).
-    b_expr <- other_expr
+    // b_expr: no boolean operators, of IS only IS DISTINCT FROM (DEFAULT's value too).
+    b_expr <- b_cmp ( KW_IS KW_NOT? KW_DISTINCT KW_FROM b_cmp => { CODE: IS, LHS: $0, NEG: $2, OP: $3, RHS: $5 } )?
+    b_cmp <- other_expr ( cmp_op other_expr => { CODE: BINOP, OP: $1, LHS: $0, RHS: $2 } )?
 
     // PostgreSQL's "any other operator": ||, the regular expressions' matches.
     // An OPERATOR(op) before ANY (...) or ALL (...) is a quantified comparison's.

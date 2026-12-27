@@ -83,7 +83,8 @@ Expected<SExpr> Binder::resolve(std::string_view qual, std::string_view name, Sc
                 if (n++ == 0) hit = int(r);
             }
         }
-        if (n == 1 || (n > 1 && !qual.empty())) {
+        if (n > 1 && qual.empty()) return sql_error("42702", "column reference \"tableoid\" is ambiguous");
+        if (n >= 1) {
             const auto& rel = s.rels[size_t(hit)];
             if (resolutions) [[unlikely]] last_res_ = Resolution{.kind = Resolution::K::column, .col = -2, .level = s.query, .range = rel.ref};   // tableoid
             uint32_t oid = rel.table_oid;
@@ -131,20 +132,27 @@ Expected<SExpr> Binder::resolve(std::string_view qual, std::string_view name, Sc
             std::vector<RecordField> fields;
             std::vector<SExpr> xs;
             // Every column of its own, a USING copy hidden from bare names too.
+            // (Not what run_merge adds: its marks that a side has a row tell a
+            // null-extended one.)
+            int present = -1;
             for (size_t c = 0; c < rel.cols.size(); c++) {
+                if (rel.cols[c].starts_with('\x01')) {
+                    if (rel.cols[c] == "\x01sp" || rel.cols[c] == "\x01tp") present = int(c);
+                    continue;
+                }
                 rel.mark(c);
                 fields.push_back(RecordField{rel.cols[c], rel.types[c]});
                 xs.push_back(rel.exprs.empty() ? colref(rel.offset + int(c), rel.types[c], rel.alias + "." + rel.cols[c]) : rel.exprs[c]);
             }
             const SqlType rt{TypeId::record, record_shape(fields)};
             auto rec = call(Fn::record_ctor, rt, std::move(xs));
-            if (!rel.nullable) return rec;
+            if (!rel.nullable && present < 0) return rec;
             // A null-extended row's is NULL (PostgreSQL's): its NOT NULL column
             // null, or with none every column null (F76: a table's own row of
             // nulls reads NULL there too).
             auto test = mk(BK::is_null, SqlType{TypeId::boolean});
-            if (!rel.not_null.empty()) {
-                const int c = rel.not_null[0];
+            if (present >= 0 || !rel.not_null.empty()) {
+                const int c = present >= 0 ? present : rel.not_null[0];
                 test->set_args({colref(rel.offset + c, rel.types[size_t(c)], rel.alias + "." + rel.cols[size_t(c)])});
             }
             else {
@@ -164,19 +172,7 @@ Expected<SExpr> Binder::resolve(std::string_view qual, std::string_view name, Sc
             return r;
         }
         if ((*r)->get_kind() == BK::param) return r;   // a function's parameter: no row's
-        auto& corr = *s.corr;
-        size_t idx = 0;
-        for (; idx < corr.size(); idx++) {
-            if (same_node(*corr[idx], **r)) break;
-        }
-        if (idx == corr.size()) {
-            corr.push_back(*r);
-        }
-        auto o = mk(BK::outer, (*r)->get_type());
-        o->set_index(int(idx));
-        o->set_name((*r)->get_name());
-        set_key(*o);
-        return o;
+        return from_around(*r, s);
     }
     // A function body's parameter by its name (after the columns).
     if (const ParamScope* ps = st_.catalog().param_scope) {
@@ -225,6 +221,19 @@ Expected<SExpr> Binder::resolve(std::string_view qual, std::string_view name, Sc
     return sql_error("42703", std::format("column \"{}\" does not exist", name));
 }
 
+SExpr Binder::from_around(const SExpr& e, Scope& s)
+{
+    auto& corr = *s.corr;
+    size_t idx = 0;
+    while (idx < corr.size() && !same_node(*corr[idx], *e)) idx++;
+    if (idx == corr.size()) corr.push_back(e);
+    auto o = mk(BK::outer, e->get_type());
+    o->set_index(int(idx));
+    o->set_name(e->get_name());
+    set_key(*o);
+    return o;
+}
+
 void Binder::note_target(const std::string& name, const std::string& alias, std::string key)
 {
     SeenRel x;
@@ -263,7 +272,9 @@ Unexpected Binder::missing_rte(std::string_view qual, const Scope& s) const
         }
     }
     const std::string there = std::format("There is an entry for table \"{}\", but it cannot be referenced from this part of the query.", hit->ref);
-    if (hit->target && lateral_) return sql_error_detail_hint("42P10", m, "", there);
+    if (hit->target && lateral_) {
+        return sql_error_detail_hint("42P10", std::format("invalid reference to FROM-clause entry for table \"{}\"", hit->ref), "", there);
+    }
     const bool lateral_hint = !hit->target && !from_sub_.empty() && hit->depth == from_sub_.back() && depth_ == hit->depth + 1;
     return sql_error_detail_hint("42P01", m, there, lateral_hint ? "To reference that table, you must mark this subquery with LATERAL." : "");
 }

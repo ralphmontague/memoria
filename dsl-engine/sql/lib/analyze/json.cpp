@@ -668,6 +668,17 @@ bool has_column_ref(const SNode& e)
     }
     return false;
 }
+
+bool reads_own_column(const SNode& e)
+{
+    if (e.get_kind() == BK::column) return true;
+    for (size_t i = 0; i < row_args(e); i++) {
+        if (e.get_args()[i] && reads_own_column(*e.get_args()[i])) return true;
+    }
+    const auto items = e.get_items();
+    return (e.get_lhs() && reads_own_column(*e.get_lhs())) || (e.get_else() && reads_own_column(*e.get_else())) ||
+           std::ranges::any_of(items, [](const auto& a) { return a && reads_own_column(*a); });
+}
 }   // namespace binder_impl
 
 // A SQL/JSON function's context item: jsonb (a string's text parsed, json's cast;

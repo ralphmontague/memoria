@@ -143,6 +143,37 @@ struct Binder::Scope {
     std::vector<SSrf>* srfs{};   // the select list's set-returning functions (P3)
 };
 
+// An UPDATE's FROM, a DELETE's USING, F (G1): the level that the statement's own expressions are bound at, the target's
+// columns and then those of F's items, and the join of the two under WHERE, whose rows are of the same layout.
+struct Binder::TargetJoin {
+    RExpr plan;
+    std::vector<Rel> rels;                  // the target's first
+    std::vector<std::pair<int, int>> star;
+    int width{};
+    std::vector<SExpr> conjuncts;           // WHERE's, and F's inner joins'
+    std::vector<uint8_t> where_read;        // the target's columns that the join reads
+    std::vector<int> read;                  // the slots that the statement's expressions read
+};
+
+// While an aggregate's arguments are bound: no other of this query is in them. And how the frames were before, for
+// agg_around: the arguments are to be bound again there.
+struct Binder::AggArgs {
+    explicit AggArgs(Scope& scope, bool aggregate = true): s(scope), nested(scope.in_agg)
+    {
+        s.in_agg = nested || aggregate;
+        for (const Scope* p = &s; p; p = p->parent) {
+            if (p->corr) frames.push_back(p->corr->size());
+        }
+    }
+    ~AggArgs() { s.in_agg = nested; }
+    AggArgs(const AggArgs&) = delete;
+    AggArgs& operator=(const AggArgs&) = delete;
+
+    Scope& s;
+    const bool nested;            // it is itself in such arguments
+    std::vector<size_t> frames;   // their sizes, this scope's first
+};
+
 namespace binder_impl {
 
 // A set of a FROM's units, any number of them (Q-R31: a uint64_t, a 65th unit
@@ -252,6 +283,7 @@ std::optional<SqlType> compare_type(const SqlType& a, const SqlType& b);
 std::optional<TypeId> timestamp_series(const std::vector<SExpr>& args);
 std::string col_name(const SNode& e, ExprRef a);
 bool contains_agg(const SNode& e);
+bool reads_own_column(const SNode& e);   // of the query it is in
 }   // namespace binder_impl
 
 // ---- coercion.cpp
@@ -287,6 +319,7 @@ namespace binder_impl {
 
 bool inlined_immutable(StoreAccess& st, const Function& f, int depth);
 template <ScalarHandle E> bool immutable_in(const E& e, StoreAccess* inline_st, int depth);
+template <ScalarHandle E> bool steady_in(const E& e);
 }   // namespace binder_impl
 
 // ---- row_security.cpp

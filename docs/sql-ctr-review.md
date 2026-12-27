@@ -232,11 +232,9 @@ Reproduced and fixed (tests/sql/slt/review_q6.test):
 
 Open:
 
-- An aggregate whose arguments use only an outer query's columns belongs to the outer
-  query in PostgreSQL (`SELECT (SELECT sum(t.a) FROM u) FROM t` is one row, the sum); the
-  binder makes it the subquery's (three rows, or 42803 "must appear in the GROUP BY"). The
-  aggregate must be bound in the outer scope and read from the subquery as an outer
-  column.
+- Closed (docs/datalog-views-review.md, R9): an aggregate whose arguments use only an outer
+  query's columns belongs to the outer query (`SELECT (SELECT sum(t.a) FROM u) FROM t` is
+  one row, the sum).
 - Numeric results past 38 digits are an overflow (the coefficient is 128 bits); PostgreSQL's
   numeric has up to 1000 digits after the point.
 - Found on the way, not wrong results: ROLLUP/CUBE/GROUPING SETS, FETCH WITH TIES, named
@@ -421,7 +419,7 @@ Open:
 
 - A sliding frame whose start moves rebuilds its aggregate each row: O(n^2) (50000 rows:
   10 s, PostgreSQL 0.04 s with inverse transitions).
-- A frame offset reading an outer query's column is 42P01 (bound without the outer scope).
+- Closed (docs/datalog-views-review.md, R9): a frame offset reading an outer query's column.
 - Not implemented, clean errors: RANGE with an interval offset over dates and timestamps,
   GROUP BY in a recursive term, a forward reference between CTEs of WITH RECURSIVE,
   SEARCH/CYCLE, WITH ... INSERT ... RETURNING.
@@ -1426,7 +1424,7 @@ Open:
   gives the left's date, not the common type: only a full join's USING columns are
   computed.
 - Chained comparisons parse: `a <= b <> c` (PostgreSQL: 42601).
-- A LIMIT or OFFSET correlated to an outer query is 42P01.
+- Closed (docs/datalog-views-review.md, R9): a LIMIT or OFFSET correlated to an outer query.
 - Nesting limits are below PostgreSQL's (each a clean 54001): about 200 parentheses, 1307
   UNION ALL arms, fewer than 2000 joins, 1000 nested NOTs.
 - Not implemented: expression indexes, an empty select list, `UPDATE ... FROM`,
@@ -1572,14 +1570,14 @@ Open:
   - named windows and window inheritance;
   - EXCLUDE;
   - IGNORE NULLS;
-  - FILTER over windows;
+  - FILTER over windows (built: docs/datalog-views-review.md, R9);
   - string_agg as a window;
   - RANGE with interval offsets;
   - ordered-set and hypothetical-set aggregates;
   - regr_*, corr, covar_*, any_value, bit_and/or/xor;
   - avg and sum of interval;
   - string_agg of bytea;
-  - HAVING without GROUP BY or aggregates;
+  - HAVING without GROUP BY or aggregates (built: the same);
   - ORDER BY ... USING;
   - multidimensional array_agg.
 

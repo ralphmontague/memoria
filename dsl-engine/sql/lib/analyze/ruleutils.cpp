@@ -700,12 +700,28 @@ private:
         if (const Resolution* c = column_of(x)) return var(x, *c);
         static const std::set<std::string_view, std::less<>> not_funcexpr = {"coalesce", "nullif", "greatest", "least", "current_date",
             "current_timestamp", "localtimestamp", "localtime", "current_catalog", "current_user", "session_user", "current_role", "user",
-            "current_time", "current_schema"};
+            "current_time", "current_schema", "grouping"};
         const bool paren = o_.paren || (x.kind() == EK::func && !(not_funcexpr.contains(x.op()) && !x.over() && !x.filter())) || function_cast(x);
-        if (paren) put("(");
-        LOGOS_TRY_VOID(expr(x, true));
-        if (paren) put(")");
+        std::string key;
+        std::string* const saved = std::exchange(buf_, &key);
+        auto r = expr(x, true);
+        buf_ = saved;
+        if (!r) return r;
+        // A number alone would be read as an output's (2::int), or refused (0.5::numeric):
+        // with its type, as a constant's.
+        const bool number = key.find_first_not_of("0123456789.-() ") == std::string::npos;
+        put(paren ? "(" + key + ")" : key);
+        if (const auto t = type_of(x); number && t && t->id != TypeId::unknown) put("::" + type_name(*t));
         return {};
+    }
+
+    // Whether the expression has a subquery in it.
+    static bool has_query(ExprRef e)
+    {
+        if (e.kind() == EK::subquery || e.kind() == EK::exists || e.kind() == EK::in_query) return true;
+        if (e.kind() == EK::array && e.query()) return true;
+        if (e.else_() && has_query(e.else_())) return true;
+        return std::ranges::any_of(e.args(), [](ExprRef a) { return a && has_query(a); });
     }
 
     // A cast PostgreSQL makes a FuncExpr (a cast function's call): not a constant's, not
@@ -733,7 +749,9 @@ private:
                 ordinal = it->second.col + 1;
             }
         }
-        if (force_colno && ordinal > 0) put(std::to_string(ordinal));
+        // Two subqueries are two expressions, whatever their texts: an output with one in it by
+        // its number too.
+        if (ordinal > 0 && (force_colno || has_query(x))) put(std::to_string(ordinal));
         else { LOGOS_TRY_VOID(sort_group_expr(x ? x : o.expr())); }
         if (o.desc()) put(" DESC");
         if (o.nulls() == 1 && !o.desc()) put(" NULLS FIRST");
@@ -743,7 +761,12 @@ private:
 
     Expected<void> group_key(QueryRef q, ExprRef e)
     {
-        const ExprRef x = output_expr(q, e, nullptr);
+        int ordinal = 0;
+        const ExprRef x = output_expr(q, e, &ordinal);
+        if (x && has_query(x)) {   // as a sort key's
+            put(std::to_string(ordinal));
+            return {};
+        }
         return sort_group_expr(x ? x : e);
     }
 
@@ -1207,6 +1230,16 @@ private:
             bool done = false;
             LOGOS_TRY_VOID(sql_syntax(e, lower, done));
             if (done) return {};
+        }
+        if (lower == "grouping") {   // over the groups' expressions as they are
+            put("GROUPING(");
+            for (size_t i = 0; i < e.args().size(); i++) {
+                if (!e.args()[i]) return sql_error("XX000", "a call's argument is missing");
+                if (i) put(", ");
+                LOGOS_TRY_VOID(expr(e.args()[i], true));
+            }
+            put(")");
+            return {};
         }
         if (special.contains(lower)) {
             std::string w = lower;
