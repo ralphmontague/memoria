@@ -514,12 +514,25 @@ Expected<void> alter_composite(Prepared& p, const std::shared_ptr<const UserType
             *at = c.target();
         }
     }
+    // S10: what is stored names a renamed attribute by its new name; a view's (x).* stays the
+    // fields it was made of.
+    auto renamed = [&]() -> Expected<void> {
+        for (const Stmt* cs: cmds) {
+            const TypeDefRef c(*cs);
+            if (c.alter_op() != "rename_attribute") continue;
+            LOGOS_TRY_VOID(st.rename_field_uses(old->oid, c.column(), c.target()));
+        }
+        return st.reread_views();
+    };
     bool same = origin.size() == old->attrs.size();
     for (size_t i = 0; same && i < origin.size(); i++) same = origin[i] == int(i);
-    if (same) return st.redefine_type(std::move(u));
+    if (same) {
+        LOGOS_TRY_VOID(st.redefine_type(std::move(u)));
+        return renamed();
+    }
     std::vector<TypeId> added;
     for (const auto& a: u->attrs) added.push_back(a.type.id);
-    return rewrite_typed(st, TypeId::record, old->mod, [&](Value& v, TextPool& pool) {
+    LOGOS_TRY_VOID(rewrite_typed(st, TypeId::record, old->mod, [&](Value& v, TextPool& pool) {
         const auto fs = record_fields(v.s);
         std::vector<Value> out;
         for (size_t j = 0; j < origin.size(); j++) {
@@ -527,7 +540,8 @@ Expected<void> alter_composite(Prepared& p, const std::shared_ptr<const UserType
             out.push_back(k >= 0 && size_t(k) < fs.size() ? fs[size_t(k)] : Value::null_of(added[j]));
         }
         v = Value::of_text(TypeId::record, pool.keep(make_record(out)));
-    }, [&] { return st.redefine_type(std::move(u)); });
+    }, [&] { return st.redefine_type(std::move(u)); }));
+    return renamed();
 }
 
 Expected<void> drop_types(Prepared& p, Ctx& ctx)

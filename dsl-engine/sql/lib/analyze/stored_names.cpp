@@ -59,6 +59,25 @@ private:
                 v.fn_rid = f->rid;
                 return make_node(std::move(v));
             }
+            case EK::field: {   // S10
+                if (x->of() || x->star() || x->args().empty() || !x->args()[0]) return std::nullopt;
+                const ExprRef a = x->args()[0];
+                bind();
+                if (const auto it = rec_.nodes.find(x->id()); it != rec_.nodes.end() && it->second.kind == Resolution::K::column) {
+                    // (t).a, (NEW).a of a whole row: the column.
+                    ast::Expr v;
+                    v.kind = EK::column;
+                    v.pos = x->pos();
+                    v.text = std::string(x->text());
+                    if (a.text() == "new" || a.text() == "old") v.qual = std::string(a.text());
+                    return make_node(std::move(v));
+                }
+                const uint64_t of = l3::field_owner(st_.catalog().cat(), rec_, a);
+                if (!of) return std::nullopt;
+                ast::Expr v = open(x);
+                v.of = of;
+                return make_node(std::move(v));
+            }
             case EK::cast: {
                 const ExprRef a = x->args().empty() ? ExprRef() : x->args()[0];
                 if (x->type().name == "regclass" && a && a.kind() == EK::literal && a.lit() == Lit::string) {
@@ -189,16 +208,20 @@ private:
         return Called{sn + "." + std::string(name)};
     }
 
+    // The binder's record of the whole expression.
+    void bind()
+    {
+        if (std::exchange(bound_, true)) return;
+        TextPool pool;
+        std::vector<SqlType> pts;
+        Binder b(st_, pool, pts);
+        b.resolutions = &rec_;
+        if (bind_) bind_(b, *root_);
+    }
+
     std::optional<Resolution> chosen(ExprRef e)
     {
-        if (!bound_) {
-            bound_ = true;
-            TextPool pool;
-            std::vector<SqlType> pts;
-            Binder b(st_, pool, pts);
-            b.resolutions = &rec_;
-            if (bind_) bind_(b, *root_);
-        }
+        bind();
         auto it = rec_.nodes.find(e.id());
         if (it == rec_.nodes.end() || it->second.kind != Resolution::K::function) return std::nullopt;
         return it->second;

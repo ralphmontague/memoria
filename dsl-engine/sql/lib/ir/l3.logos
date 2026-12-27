@@ -45,6 +45,8 @@ pub schema Func : code(0x0003000000000005) {
     sql_syntax: Option<u8> = 11,
     // G18: agg_order written as WITHIN GROUP (ORDER BY ...), an ordered-set aggregate's input.
     within_group: Option<u8> = 12,
+    // S10: "\x01field_set"'s: the type its field is of (as Field's).
+    of: Option<u64> = 13,
     pos: Option<u32> = 40, parens: Option<u8> = 41,
     // B1: a named argument's name's position, one an argument (0: positional); a schema
     // the call's errors name (AT TIME ZONE's pg_catalog.timezone).
@@ -54,7 +56,8 @@ pub schema Func : code(0x0003000000000005) {
     // its message): its text.
     text: Option<&str> = 47
 }
-pub schema Name : code(0x0003000000000006) { text: &str = 1 }
+// S10: `of`, a field's name (an INSERT's t(c.f)): the type it is of (as Field's).
+pub schema Name : code(0x0003000000000006) { text: &str = 1, of: Option<u64> = 2 }
 // CASE [operand] WHEN w THEN t ... [ELSE e]: `whens` the pairs, w then t.
 pub schema Case : code(0x0003000000000007) {
     operand: Option<WRef<Expr>> = 1, whens: WSeq<WRef<Expr>> = 2, otherwise: Option<WRef<Expr>> = 3,
@@ -103,7 +106,9 @@ pub schema Subscript : code(0x0003000000000010) {
 pub schema AnyArray : code(0x0003000000000011) { op: &str = 1, lhs: WRef<Expr> = 2, rhs: WRef<Expr> = 3, all: Option<u8> = 4, pos: Option<u32> = 40, parens: Option<u8> = 41, src: Option<&str> = 46 }
 // M3 Q2: a select list's (x).*, a target a field: the first `star` the fields' number, the
 // others 0.
-pub schema Field : code(0x0003000000000012) { arg: WRef<Expr> = 1, name: &str = 2, star: Option<u32> = 3, pos: Option<u32> = 40, parens: Option<u8> = 41, src: Option<&str> = 46 }
+// S10 (docs/sql-stored-expressions-design.md): `of`, the type the field is of by its RID: a
+// composite type, a table (its row); absent: an unnamed row's. A rename writes `name` again.
+pub schema Field : code(0x0003000000000012) { arg: WRef<Expr> = 1, name: &str = 2, star: Option<u32> = 3, of: Option<u64> = 4, pos: Option<u32> = 40, parens: Option<u8> = 41, src: Option<&str> = 46 }
 pub schema Collate : code(0x0003000000000013) { arg: WRef<Expr> = 1, name: &str = 2, pos: Option<u32> = 40, parens: Option<u8> = 41, src: Option<&str> = 46 }
 // A SQL/JSON constructor (form: json, json_object, json_array, ...; its arguments) or
 // x IS [NOT] JSON (form: value, scalar, array, object; args the operand), with the
@@ -148,8 +153,9 @@ pub schema DefaultExpr : code(0x0003000000000023) { pos: Option<u32> = 40, paren
 pub schema Var : code(0x0003000000000017) { up: Option<u32> = 1, range: u32 = 2, attno: i32 = 3 }
 // ORDER BY's or GROUP BY's name of an output column: its number from 0.
 pub schema OutputRef : code(0x0003000000000018) { n: i32 = 1 }
-// A function body's parameter by its number from 0; a composite's field by its name.
-pub schema ArgRef : code(0x0003000000000019) { n: i32 = 1, field: Option<&str> = 2 }
+// A function body's parameter by its number from 0; a composite's field by its name
+// and its type (S10, as Field's).
+pub schema ArgRef : code(0x0003000000000019) { n: i32 = 1, field: Option<&str> = 2, of: Option<u64> = 3 }
 // A subquery: kind 1 EXISTS, 2 a scalar subquery, 3 lhs op ANY | ALL | IN (quant: any,
 // all; IN: op "=" and quant absent), 4 ARRAY(query).
 pub schema SubLink : code(0x000300000000001A) {

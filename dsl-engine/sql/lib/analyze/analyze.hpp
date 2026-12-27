@@ -308,6 +308,7 @@ struct Resolution {
     uint64_t rid{};
     const void* level{};   // the ast::Query whose scope resolved it
     const void* range{};   // a column's FROM item (ast::TableRef; a join's: its USING column col)
+    int32_t shape{-1};     // S10: a parameter's field's: its composite's shape (SqlType::mod)
 };
 struct Resolutions {
     std::unordered_map<const void*, Resolution> nodes;
@@ -318,6 +319,7 @@ struct Resolutions {
     std::unordered_map<const void*, std::vector<std::string>> columns;
     // Q7: an expression's type as the binder gave it (by its ast::Expr), and the type it
     // was coerced to where it is an argument (an implicit cast's; a literal's type then).
+    // S10: the type of the column an assignment sets a field of, by the assignment.
     std::unordered_map<const void*, SqlType> types;
     std::unordered_map<const void*, SqlType> coerced;
 };
@@ -656,6 +658,8 @@ private:
     // What an expression of the query around `s` is in `s`: a value of its frame.
     SExpr from_around(const SExpr& e, Scope& s);
     Expected<SExpr> column(ExprRef e, Scope& s);
+    // Whether e is the whole row of a FROM item: (t).a is then its column a.
+    bool names_row(ExprRef e, const Scope& s) const;
     Expected<SExpr> func(ExprRef e, Scope& s);
     Expected<SExpr> builtin_func(ExprRef e, Scope& s);
     // A user function's call (docs/sql-functions-design.md, F1): PostgreSQL's

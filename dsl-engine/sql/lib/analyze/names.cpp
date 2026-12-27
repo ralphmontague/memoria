@@ -198,7 +198,7 @@ Expected<SExpr> Binder::resolve(std::string_view qual, std::string_view name, Sc
                 const auto fields = record_shape_fields(p->get_type().mod);
                 for (size_t j = 0; j < fields.size(); j++) {
                     if (fields[j].name == name) {
-                        if (resolutions) [[unlikely]] last_res_ = Resolution{.kind = Resolution::K::param, .col = int(i), .rid = j + 1};   // its field j
+                        if (resolutions) [[unlikely]] last_res_ = Resolution{.kind = Resolution::K::param, .col = int(i), .rid = j + 1, .shape = p->get_type().mod};   // its field j
                         auto r = call(Fn::record_field, fields[j].type,
                                       {p, constant(Value::of_int(TypeId::int4, int64_t(j)), SqlType{TypeId::int4})});
                         r->set_name(std::string(name));
@@ -296,6 +296,26 @@ Expected<ExprRef> Binder::row_stars(ExprRef row, Scope& s)
         for (const auto& f: record_shape_fields(x->get_type().mod)) args.push_back(made_.field(made_.copy(a), f.name, a.pos()));
     }
     return made_.with_args(row, args);
+}
+
+// As resolve finds a bare name: a PL/pgSQL variable before a column, then level by level its
+// columns, then its rows.
+bool Binder::names_row(ExprRef e, const Scope& s) const
+{
+    if (e.kind() != EK::column || !e.qual().empty()) return false;
+    const std::string_view name = e.text();
+    if (const ParamScope* ps = st_.catalog().param_scope; ps && ps->conflict != 'c' && !ps->vars.empty() && ps->find("", name)) return false;
+    for (const Scope* at = &s; at; at = at->parent) {
+        for (const auto& rel: at->rels) {
+            for (size_t c = 0; c < rel.cols.size(); c++) {
+                if (rel.cols[c] == name && !rel.hidden[c]) return false;
+            }
+        }
+        for (const auto& rel: at->rels) {
+            if (qual_matches(rel, name)) return !rel.scalar;
+        }
+    }
+    return false;
 }
 
 Expected<SExpr> Binder::column(ExprRef e, Scope& s)

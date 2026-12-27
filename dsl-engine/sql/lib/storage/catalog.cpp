@@ -129,6 +129,7 @@ Expected<void> Storage::redefine_type(std::shared_ptr<UserType> u)
     u->mod = describe_type(*u, catalog().pg_oid(u->oid), catalog().key_pg_oid(u->oid, 'a'), catalog().schema_name(u->schema), catalog().key_pg_oid(u->oid, 'm'),
                            catalog().key_pg_oid(u->oid, 'M'), catalog().schema_name(u->mr_schema));
     // The tables' columns of it: the new description (their SQL names the type).
+    std::vector<uint64_t> rows;
     for (auto& [k, t]: c.tables) {
         bool changed = false;
         for (const auto& col: t->cols) {
@@ -139,7 +140,11 @@ Expected<void> Storage::redefine_type(std::shared_ptr<UserType> u)
         auto nt = std::make_shared<Table>(*t);
         for (auto& col: nt->cols) retype(col.type, kind, from, u->mod);
         t = std::move(nt);
+        rows.push_back(t->oid);
     }
+    // S10: the functions that take or give it, or a row with it.
+    storage_impl::retype_functions(c, [&, now = u->mod](SqlType& x) { return retype(x, kind, from, now); });
+    for (uint64_t rid: rows) storage_impl::retype_functions(c, [](SqlType&) { return false; }, rid);
     // H-R3: the composites with an attribute of it described again (their
     // columns retyped in turn), the domains over it given its description.
     const int32_t to = u->mod;

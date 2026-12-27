@@ -69,6 +69,7 @@ struct Expr {
     std::vector<Pos> arg_name_pos;   // where each named argument's name is
     int variadic = -1;
     uint64_t fn_rid{};   // S9: a stored call's user function by its RID (0: by its name)
+    uint64_t of{};       // S10: a stored field's type by its RID (0: none)
     // S6c (docs/sql-stored-expressions-design.md): a stored expression's root: its text as
     // written (its errors placed in it, when it still binds to what the expression does).
     std::shared_ptr<const std::string> src;
@@ -431,6 +432,7 @@ inline ast::Expr node_value_plain(ExprRef r, const std::shared_ptr<const void>& 
     e.arg_name_pos = r.arg_name_pos();
     e.variadic = r.variadic();
     e.fn_rid = r.fn_rid();
+    e.of = r.of();
     return e;
 }
 

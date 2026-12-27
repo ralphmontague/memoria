@@ -1,0 +1,5 @@
+# stored_fields.sql: the units known to differ from PostgreSQL 19 (docs/sql-stored-expressions-design.md, S10).
+37     # a cast printed with parentheses of its own, ((ROW(..))::ct).ff - D
+52     # the same - D
+57     # the same - D
+66     # a partition key's expression with a pair of parentheses fewer - D

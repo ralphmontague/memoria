@@ -3,7 +3,8 @@
 Status: built 2026-12-22: S1, S2, S3, S4a, S4b, S4c, S4d, S5, S6a, S6b, S6b2 and S6c (section
 4); S4c and S6 approved 2026-12-22; S7 built 2026-12-25: catalog format 3, older stores
 refused, the text paths of tables, indexes and domains removed; S8 (names under any
-search path) built 2026-12-27; S9 (dependencies by identifier): built 2026-12-27 (M2 of
+search path) built 2026-12-27; S9 (dependencies by identifier): built 2026-12-27; S10 (fields
+named by their types): built 2026-12-27, catalog format 7 (M2 of
 [sql-architecture-design.md](sql-architecture-design.md); the IRs per
 [sql-ir-design.md](sql-ir-design.md)).
 
@@ -872,6 +873,60 @@ without its history), so S4 introduces the format number and the migration (D8).
    object` (both stores, renames, opens, under the laws); `tests/pgdiff/inputs/stored_deps.sql`
    (95 units) and `stored_deps_temp.sql` (41) against PostgreSQL 19. Those that differ: the
    order of a temporary object among permanent ones, and how a VARIADIC call is printed.
+
+10. **S10. A field is named by its type.** Decided and built 2026-12-27.
+
+   **What was wrong** (against PostgreSQL 19). `ALTER TYPE ct RENAME ATTRIBUTE f TO ff` reached no
+   stored definition: a tree kept `(c).f` as the name `f` alone. After it a view, a CHECK, a
+   DEFAULT, a generated column, an index, a partition key, a trigger's WHEN, a policy, an
+   argument's DEFAULT and an SQL-standard body that read or set the field failed (42703), an INSERT
+   into such a table too. The same with a table's row, `(tr()).a` or a parameter's `p.a`, after
+   `ALTER TABLE .. RENAME COLUMN`; `(w).a` in a view refused the rename. A view's `(c).*` showed the
+   new name as its own column, and after ADD ATTRIBUTE one column more. And the functions that take
+   or give the type kept its old description until the store was opened again: after any ALTER TYPE
+   a call with a value of the type found no function.
+
+   **The rule.** Where a tree names a field, it names the type it is a field of, by its RID (`of`):
+   a composite type's, or the table's whose row it is.
+   - **Where**: `Field` and `ArgRef` (a parameter's field), `Func` (`SET c.f`, its name
+     `\x01field_set`), and `Name` in an INSERT's `t(c.f.g)`: each name of the path its own. L2 has
+     it too, so that an expression kept in memory keeps it (`ExprRef::of()`, as `fn_rid()`).
+   - **Who says it**: the binder, whose record has the type of each expression
+     (`Resolutions::types`). A stored query is written with that record; a stored expression gets
+     it on the way in, from `with_schemas` (S8), which binds one that reads a field.
+   - **A field of an unnamed row** (`(ROW(1, 2)).f1`, a subquery's row) has none: nothing renames it.
+   - **A field of a FROM item's whole row is its column**: `(w).a` in a query, `(t).a` in the table's
+     own CHECK, WHEN's `(NEW).a` are bound and kept as the column, by its number (PostgreSQL's
+     ParseComplexProjection). `Binder::names_row` tells a row from a column or a variable of the name.
+   - **A function in FROM has all its columns named in the tree** (`FROM mk(7) AS mk(f, g)`), as
+     PostgreSQL prints it: what names them, the type's fields or the function, may be renamed, the
+     query's columns stay.
+   - **A rename writes the trees again**: `Storage::rename_field_uses(rid, from, to)` takes the
+     objects whose `Depends` keys have the type (S9b), changes the name in each node that has it
+     with that `of`, and reads the definitions back. Why not the attribute's number, as columns have:
+     a composite's attributes are a list here, and DROP ATTRIBUTE would renumber them in every tree;
+     a name with its type is as exact, and a rename is rare.
+   - **The functions' signatures** in memory are given the type's new description with the tables'
+     columns (`storage_impl::retype_functions`), a table's row type its columns' after any change of them.
+   - **`(x).*`** stays one item, x bound once, while its fields are the type's, by their names; else
+     it is read back field by field, `(c).ff AS f, (c).g AS g`, as PostgreSQL's always is. So a
+     view's columns stay what they were.
+   - **Dependencies**: the type is among the objects the tree names, so DROP TYPE sees them; a
+     table's field is a reference to its column, so DROP COLUMN and ALTER COLUMN TYPE do.
+   - **The catalog's format is 7**: trees of format 6 do not say whose field it is. An older store is
+     refused, as S7, S8 and S9 did.
+
+   **Law.** After a rename of an attribute or a column, every stored tree is the tree that the same
+   definition, written with the new name, gets.
+
+   **Not done.** `ALTER TYPE .. DROP ATTRIBUTE` does not look for what names the attribute (PostgreSQL
+   refuses, or drops it with CASCADE): the `of` keys say it, `direct()` in `lib/session/depends.cpp` has
+   the place for it (`K::attribute`). A cast of a row written out, `ROW(1, 'a')::ct`, in a view fails after
+   ADD ATTRIBUTE (PostgreSQL's tree has the row's NULL added).
+
+   **Tests**: `sql l3: S10, ...` (both stores, renames of an attribute and a column, undone by a
+   ROLLBACK, an open, under the laws); `tests/pgdiff/inputs/stored_fields.sql` (106 units against
+   PostgreSQL 19, four printed with other parentheses); `stored_bodies.sql` has the rename.
 
 ## 5. Costs
 

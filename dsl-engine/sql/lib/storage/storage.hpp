@@ -474,6 +474,9 @@ public:
     // S9c: a constraint of the table `rel` is named `now`: the SQL-standard bodies that name it (ON CONFLICT ON
     // CONSTRAINT) do so by its new name.
     Expected<void> rename_constraint_uses(uint64_t rel, std::string_view name, std::string_view now);
+    // S10 (docs/sql-stored-expressions-design.md): the field `name` of the type `rid`, a composite type's or a
+    // table's row's, is named `now`: what is stored and names it does so by its new name.
+    Expected<void> rename_field_uses(uint64_t rid, std::string_view name, std::string_view now);
     Expected<void> drop_view(std::string_view key);
 
     // A new sequence: its object, its heap, its state at its start.

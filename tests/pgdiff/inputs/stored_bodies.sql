@@ -97,6 +97,7 @@ SELECT pg_get_function_sqlbody('w7'::regproc);
 ALTER TABLE w RENAME a TO aa;
 ALTER TABLE w RENAME CONSTRAINT w_u TO w_uu;
 ALTER TABLE w RENAME COLUMN c TO cc;
+ALTER TYPE ct RENAME ATTRIBUTE f TO ff;
 ALTER VIEW wv RENAME TO wv2;
 ALTER TABLE w2 RENAME TO "W 2";
 SELECT pg_get_function_sqlbody('w1'::regproc);

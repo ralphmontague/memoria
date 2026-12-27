@@ -365,28 +365,32 @@ Expected<lw::WritCtr> table_def_of(const Table& t, const Catalog& c)
 
 namespace storage_impl {
 
-DefsBefore defs_before(const Catalog& c)
+DefsBefore defs_before(const Catalog& c, const std::set<uint64_t>* only)
 {
     DefsBefore b;
+    const auto asked = [&](uint64_t rid) { return !only || only->contains(rid); };
     for (const auto& [k, t]: c.tables) {
-        if (auto d = l3::table_def(*t, c)) b.tables.push_back({t->oid, std::move(*d), l3::expression_texts(*t)});
+        if (asked(t->oid)) {
+            if (auto d = l3::table_def(*t, c)) b.tables.push_back({t->oid, std::move(*d), l3::expression_texts(*t)});
+        }
         for (const auto& tr: t->triggers) {
-            if (tr.when.empty()) continue;
+            if (tr.when.empty() || !asked(tr.oid)) continue;
             auto w = l3::when_tree(tr.when_expr, *t, &c);
             if (w) b.whens.push_back({tr.oid, t->oid, w->doc()});
         }
     }
     for (const auto& [k, ix]: c.indexes) {
-        if (ix.exprs.empty() && !ix.where) continue;
+        if ((ix.exprs.empty() && !ix.where) || !asked(ix.oid)) continue;
         auto t = c.tables.find(ix.table);
         if (t == c.tables.end()) continue;
         if (auto d = l3::index_def(ix, *t->second, &c)) b.indexes.push_back({ix.oid, std::move(*d), l3::expression_texts(ix)});
     }
     for (const auto& [k, u]: c.types) {
-        if (u->kind != 'd') continue;
+        if (u->kind != 'd' || !asked(u->oid)) continue;
         if (auto d = l3::domain_def(*u, c)) b.domains.push_back({u->oid, std::move(*d), l3::expression_texts(*u)});
     }
     for (const auto& [rid, f]: c.functions) {
+        if (!asked(rid)) continue;
         if (auto d = l3::arg_defaults_of(*f, c); d && *d) b.functions.push_back({rid, std::move(*d)});
     }
     return b;
@@ -406,6 +410,59 @@ bool take_changed(T& now, const T& fresh, const std::vector<std::string>& before
         any = true;
     }
     return any;
+}
+
+// Whether the tables' rows have the same fields (names, types).
+bool same_row(const Table& a, const Table& b)
+{
+    return std::ranges::equal(a.cols, b.cols, [](const Column& x, const Column& y) { return x.name == y.name && x.type == y.type; });
+}
+
+void retype_functions(Catalog& c, const std::function<bool (SqlType&)>& retyped, uint64_t row)
+{
+    std::vector<std::pair<std::string, SqlType>> cols;
+    SqlType shape{TypeId::record};
+    for (const auto& [k, t]: c.tables) {
+        if (!row || t->oid != row) continue;
+        std::vector<RecordField> fields;
+        for (const auto& x: t->cols) {
+            fields.push_back(RecordField{x.name, x.type});
+            cols.emplace_back(x.name, x.type);
+        }
+        shape.mod = record_shape(fields);
+    }
+    const auto of_it = [&](SqlType t) { return retyped(t); };
+    for (auto& [oid, fp]: c.functions) {
+        const bool any = (row && fp->ret_rowtype == row) || of_it(fp->ret) ||
+                         std::ranges::any_of(fp->args, [&](const auto& a) { return (row && a.rowtype == row) || of_it(a.type); }) ||
+                         std::ranges::any_of(fp->cols, [&](const auto& x) { return of_it(x.second); });
+        if (!any) continue;
+        auto nf = std::make_shared<Function>(*fp);
+        Function& f = *nf;
+        for (auto& a: f.args) {
+            if (row && a.rowtype == row) a.type = shape;
+            else (void)retyped(a.type);
+        }
+        if (row && f.ret_rowtype == row) {
+            f.ret = shape;
+            f.cols = cols;
+        }
+        else {
+            const bool ret = retyped(f.ret);
+            bool in = false;
+            for (auto& [n, t]: f.cols) in |= retyped(t);
+            if (ret && f.ret.id == TypeId::record) {   // the composite type itself: its fields
+                f.cols.clear();
+                for (const auto& x: record_shape_fields(f.ret.mod)) f.cols.emplace_back(x.name, x.type);
+            }
+            else if (in && f.ret.id == TypeId::record) {   // TABLE's or OUT arguments' row
+                std::vector<RecordField> fields;
+                for (const auto& [n, t]: f.cols) fields.push_back(RecordField{n, t});
+                f.ret.mod = record_shape(fields);
+            }
+        }
+        fp = std::move(nf);
+    }
 }
 
 Expected<lw::WritCtr> copy_def(const lw::WritCtr& d)
@@ -1243,7 +1300,9 @@ Expected<void> Storage::redefine(std::string_view key, std::shared_ptr<Table> nt
     }
     const uint64_t oid = nt->oid;
     const bool parted = bool(nt->part_spec);
+    const bool same = same_row(before, *nt);
     it->second = std::move(nt);
+    if (!same) retype_functions(m.wcat(), [](SqlType&) { return false; }, oid);   // S10
     catalog_->version++;
     // P1e: its partitions' tables are made of its (columns, CHECKs).
     if (parted && partitions) { LOGOS_TRY_VOID(refresh_partitions(oid, renamed)); }
@@ -1467,6 +1526,7 @@ Expected<void> Storage::rebuild(std::string_view key, std::shared_ptr<Table> nt,
     LOGOS_TRY(o.def, table_def_of(*nt, m.cat()));
     LOGOS_TRY_VOID(m.save(nt->oid, o));
     m.wcat().tables[k] = nt;
+    if (!same_row(*old, *nt)) retype_functions(m.wcat(), [](SqlType&) { return false; }, nt->oid);   // S10
     m.clustereds.clear();
     catalog_->version++;
 
@@ -2364,6 +2424,65 @@ Expected<void> Storage::rename_constraint_uses(uint64_t rel, std::string_view na
         any = true;
     }
     return any ? reread_views() : Expected<void>{};
+}
+
+Expected<void> Storage::rename_field_uses(uint64_t rid, std::string_view name, std::string_view now)
+{
+    auto& m = *impl_;
+    LOGOS_TRY(const auto by, depending(rid));
+    const std::set<uint64_t> uses(by.begin(), by.end());
+    // The trees of expressions made from them, renamed, and read back.
+    auto before = storage_impl::defs_before(m.cat(), &uses);
+    const auto rename_all = [&](auto& xs) -> Expected<void> {
+        for (auto& x: xs) { LOGOS_TRY_VOID(l3::rename_field(x.def, rid, name, now)); }
+        return {};
+    };
+    LOGOS_TRY_VOID(rename_all(before.tables));
+    LOGOS_TRY_VOID(rename_all(before.indexes));
+    LOGOS_TRY_VOID(rename_all(before.domains));
+    LOGOS_TRY_VOID(rename_all(before.whens));
+    LOGOS_TRY_VOID(rename_all(before.functions));
+    // The queries' trees, which are kept: null, it does not name the field.
+    using Def = std::shared_ptr<const lw::WritCtr>;
+    const auto renamed = [&](uint64_t oid, const Def& def, lw::WritCtr ObjDoc::* at) -> Expected<Def> {
+        if (!def || !uses.contains(oid)) return Def{};
+        LOGOS_TRY(auto d, storage_impl::copy_def(*def));
+        LOGOS_TRY(const bool any, l3::rename_field(d, rid, name, now));
+        if (!any) return Def{};
+        LOGOS_TRY_VOID(m.write_on(temp_id(oid)));
+        LOGOS_TRY(auto o, m.object(oid));
+        LOGOS_TRY(o.*at, storage_impl::copy_def(d));
+        LOGOS_TRY_VOID(m.save(oid, o));
+        return std::make_shared<const lw::WritCtr>(std::move(d));
+    };
+    auto& c = m.wcat();
+    for (auto& [k, v]: c.views) {
+        LOGOS_TRY(auto def, renamed(v.oid, v.def, &ObjDoc::def));
+        if (def) v.def = std::move(def);
+    }
+    for (auto& [k, tp]: c.tables) {
+        LOGOS_TRY(auto mv, renamed(tp->oid, tp->mv_def, &ObjDoc::mvdef));
+        std::vector<std::pair<size_t, Def>> policies;
+        for (size_t i = 0; i < tp->policies.size(); i++) {
+            LOGOS_TRY(auto def, renamed(tp->policies[i].oid, tp->policies[i].def, &ObjDoc::def));
+            if (def) policies.emplace_back(i, std::move(def));
+        }
+        if (!mv && policies.empty()) continue;
+        auto nt = std::make_shared<Table>(*tp);
+        if (mv) nt->mv_def = std::move(mv);
+        for (auto& [i, def]: policies) nt->policies[i].def = std::move(def);
+        tp = std::move(nt);
+    }
+    for (auto& [oid, fp]: c.functions) {
+        LOGOS_TRY(auto def, renamed(oid, fp->def, &ObjDoc::def));
+        if (!def) continue;
+        auto nf = std::make_shared<Function>(*fp);
+        nf->def = std::move(def);
+        fp = std::move(nf);
+    }
+    LOGOS_TRY_VOID(storage_impl::reread_dependents(m, before));
+    catalog_->version++;
+    return {};
 }
 
 Expected<void> Storage::reread_views()

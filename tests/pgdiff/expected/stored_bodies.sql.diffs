@@ -1,4 +1,4 @@
 # stored_bodies.sql: the units known to differ from PostgreSQL 19 (docs/sql-stored-queries-design.md, Q13).
 40     # a column a MERGE assigns is one its body depends on: DROP COLUMN names bm() too - D
-103    # the same, w6() - D
-112    # a MERGE's target under its alias, named by its table: another message - D
+104    # the same, w6() - D
+113    # a MERGE's target under its alias, named by its table: another message - D

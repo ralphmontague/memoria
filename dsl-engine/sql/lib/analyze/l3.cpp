@@ -146,6 +146,23 @@ std::optional<std::string> user_type_text(const Catalog& c, uint64_t rid, uint8_
     return std::nullopt;
 }
 
+// S10: the names of the fields of a composite type, of a table's row (none: no such type).
+std::optional<std::vector<std::string>> field_names(const Catalog& c, uint64_t rid)
+{
+    std::vector<std::string> r;
+    for (const auto& [k, u]: c.types) {
+        if (u->oid != rid) continue;
+        for (const auto& a: u->attrs) r.push_back(a.name);
+        return r;
+    }
+    for (const auto& [k, t]: c.tables) {
+        if (t->oid != rid) continue;
+        for (const auto& x: t->cols) r.push_back(x.name);
+        return r;
+    }
+    return std::nullopt;
+}
+
 // A user function's name with its schema.
 std::optional<std::string> function_text(const Catalog& c, uint64_t rid)
 {
@@ -198,6 +215,7 @@ public:
                 LOGOS_TRY(auto n, ir::Func::make(doc_));
                 LOGOS_TRY_VOID(n.set_name(e.op()));
                 if (e.op() == "\x01field_set" || e.op() == "\x01multiassign") { LOGOS_TRY_VOID(n.set_text(e.text())); }   // S9c: SET c.f, SET (a, b)
+                if (e.op() == "\x01field_set") { LOGOS_TRY_VOID(n.set_of(rid(field_owner(e.args()[0])))); }   // S10
                 LOGOS_TRY(auto as, sequence_call(e) ? sequence_args(e) : list(e.args(), 0));
                 LOGOS_TRY_VOID(n.set_args(as));
                 LOGOS_TRY_VOID(n.set_distinct(flag(e.distinct())));
@@ -364,11 +382,18 @@ public:
                 return ir::Expr(n);
             }
             case EK::field: {
-                if (in_query() && !e.star() && !e.args().empty() && e.args()[0] && e.args()[0].kind() == EK::param) {
+                if (s_.rec && !e.star()) {
+                    // S10: (t).a of a whole row is its column.
+                    if (const Resolution* r = resolution(e.id()); r && r->kind == Resolution::K::column) return var(*r);
+                }
+                if (e.args().empty()) return sql_error("XX000", "an L3 expression's operand is missing");
+                const auto of = rid(s_.rec ? field_owner(e.args()[0]) : e.of());
+                if (in_query() && !e.star() && e.args()[0] && e.args()[0].kind() == EK::param) {
                     // ($1).f is r.f, r the parameter: one ArgRef with its field.
                     LOGOS_TRY(auto n, ir::ArgRef::make(doc_));
                     LOGOS_TRY_VOID(n.set_n(int32_t(e.args()[0].param() - 1)));
                     LOGOS_TRY_VOID(n.set_field(std::string_view(e.text())));
+                    LOGOS_TRY_VOID(n.set_of(of));
                     return ir::Expr(n);
                 }
                 LOGOS_TRY(auto a, arg(e, 0));
@@ -377,11 +402,13 @@ public:
                     LOGOS_TRY(auto n, ir::ArgRef::make(doc_));
                     LOGOS_TRY_VOID(n.set_n(r->n()));
                     LOGOS_TRY_VOID(n.set_field(std::string_view(e.text())));
+                    LOGOS_TRY_VOID(n.set_of(of));
                     return ir::Expr(n);
                 }
                 LOGOS_TRY(auto n, ir::Field::make(doc_));
                 LOGOS_TRY_VOID(n.set_arg(a));
                 LOGOS_TRY_VOID(n.set_name(e.text()));
+                LOGOS_TRY_VOID(n.set_of(of));
                 return ir::Expr(n);
             }
             case EK::collate: {
@@ -656,7 +683,7 @@ private:
                 }
             }
             if (!a.fields().empty()) {
-                LOGOS_TRY(auto ns, names(a.fields()));
+                LOGOS_TRY(auto ns, fields(a));
                 LOGOS_TRY_VOID(x.set_fields(ns));
             }
             if (!a.subs().empty()) {
@@ -698,6 +725,7 @@ private:
                 // (x).*: a target a field, x written again for each (PostgreSQL's expansion).
                 auto st = s_.rec->stars.find(it.id());
                 if (st == s_.rec->stars.end() || it.expr().args().empty()) return sql_error("XX000", "the binder's record has no fields of a (x).*");
+                const auto of = rid(field_owner(it.expr().args()[0]));
                 for (size_t i = 0; i < st->second.size(); i++) {
                     LOGOS_TRY(auto f, ir::Field::make(doc_));
                     LOGOS_TRY(auto a, arg(it.expr(), 0));
@@ -705,6 +733,7 @@ private:
                     if (k >= outs.size()) return sql_error("XX000", "a query's targets outnumber the binder's output names");
                     LOGOS_TRY_VOID(f.set_name(outs[k]));
                     LOGOS_TRY_VOID(f.set_star(uint32_t(i == 0 ? st->second.size() : 0)));
+                    LOGOS_TRY_VOID(f.set_of(of));
                     LOGOS_TRY_VOID(target(ir::Expr(f)));
                 }
                 continue;
@@ -811,7 +840,10 @@ private:
             // A FROM function's alias by default is its name: one written so is none.
             const bool default_alias = t.kind() == ast::TableRef::K::function && t.alias() == t.name();
             LOGOS_TRY_VOID(x.set_alias(text(default_alias ? std::string() : t.alias())));
-            const std::vector<std::string> ca = apart ? *apart : t.col_aliases().strings();
+            // S10: a function's columns are all named: what gives them their names (a type's
+            // fields, the function's own name) may be renamed, the query's columns are not.
+            const bool all = t.kind() == ast::TableRef::K::function && !t.has_jtable() && !t.has_col_defs();
+            const std::vector<std::string> ca = apart ? *apart : all ? bound_cols : t.col_aliases().strings();
             if (!ca.empty()) {
                 LOGOS_TRY(auto ns, names(ca));
                 LOGOS_TRY_VOID(x.set_col_aliases(ns));
@@ -1035,7 +1067,11 @@ private:
             case Resolution::K::param: {
                 LOGOS_TRY(auto n, ir::ArgRef::make(doc_));
                 LOGOS_TRY_VOID(n.set_n(int32_t(r->col)));
-                if (r->rid) { LOGOS_TRY_VOID(n.set_field(std::string_view(e.text()))); }
+                if (r->rid) {
+                    LOGOS_TRY_VOID(n.set_field(std::string_view(e.text())));
+                    const uint64_t of = s_.cat ? composite_rid(*s_.cat, SqlType{TypeId::record, r->shape}) : 0;
+                    LOGOS_TRY_VOID(n.set_of(rid(of ? of : param_row(r->col))));
+                }
                 return ir::Expr(n);
             }
             case Resolution::K::output: {
@@ -1181,6 +1217,40 @@ private:
             if (!e) return sql_error("XX000", "an L3 expression's list item is missing");
             LOGOS_TRY(auto x, expr(e));
             LOGOS_TRY_VOID(r.push_back(x));
+        }
+        return r;
+    }
+
+    static std::optional<uint64_t> rid(uint64_t r) { return r ? std::optional(r) : std::nullopt; }
+
+    // S10: the type whose field `x` is asked for, by its RID (0: an unnamed row's).
+    uint64_t field_owner(ExprRef x) const
+    {
+        if (!s_.rec || !s_.cat || !x) return 0;
+        const Resolution* r = resolution(x.id());
+        if (x.kind() == EK::param) return owner_of(x, param_row(x.param() - 1));
+        return owner_of(x, r && r->kind == Resolution::K::param && !r->rid ? param_row(r->col) : 0);
+    }
+    uint64_t owner_of(ExprRef x, uint64_t row) const { return row ? row : l3::field_owner(*s_.cat, *s_.rec, x); }
+    // A body's parameter's row type: its table's RID (0: none).
+    uint64_t param_row(int i) const { return s_.params && i >= 0 && size_t(i) < s_.params->size() ? (*s_.params)[size_t(i)] : 0; }
+
+    // An assignment's path of fields, each name with the type it is a field of.
+    Expected<Seq<ir::Name>> fields(AssignRef a)
+    {
+        LOGOS_TRY(auto r, names(a.fields()));
+        if (!s_.rec || !s_.cat) return r;
+        const auto at = s_.rec->types.find(a.id());
+        if (at == s_.rec->types.end()) return r;
+        SqlType t = at->second;
+        for (uint64_t i = 0; i < r.size(); i++) {
+            ir::Name n = r[i];
+            LOGOS_TRY_VOID(n.set_of(rid(composite_rid(*s_.cat, t))));
+            if (t.id != TypeId::record) break;
+            const auto fs = record_shape_fields(t.mod);
+            const auto f = std::ranges::find(fs, n.text(), &RecordField::name);
+            if (f == fs.end()) break;
+            t = f->type;
         }
         return r;
     }
@@ -1595,7 +1665,9 @@ public:
             [&](const ir::Field& n) -> Expected<void> {
                 e->kind = EK::field;
                 e->text = std::string(n.name());
-                e->star = n.star().value_or(0) > 0;   // L2's (x).* (an L3 query's targets read theirs before)
+                e->star = s_.l2 && n.star().value_or(0) > 0;   // L2's (x).* (an L3 query's targets read theirs before)
+                e->of = n.of().value_or(0);
+                note_field(e->of, n.name());
                 return push(*e, n.arg());
             },
             [&](const ir::Collate& n) -> Expected<void> {
@@ -1620,6 +1692,8 @@ public:
                 if (auto f = n.field()) {
                     e->kind = EK::field;
                     e->text = std::string(*f);
+                    e->of = n.of().value_or(0);
+                    note_field(e->of, *f);
                     e->args.push_back(w_.finish(std::move(p)));
                     return {};
                 }
@@ -1729,7 +1803,7 @@ public:
                 for (uint64_t i = 0; i < ts->size(); i++) {
                     const ir::Target t = (*ts)[i];
                     const auto target = t.expr();   // get_if points into it
-                    if (auto f = target.get_if<ir::Field>(); f && f->star().value_or(0) > 0) {
+                    if (auto f = target.get_if<ir::Field>(); f && f->star().value_or(0) > 0 && whole_star(*ts, i, *f->star())) {
                         // (x).*: its fields' targets one item again, x bound once.
                         ast::SelectItem it;
                         ast::Expr x;
@@ -2274,6 +2348,37 @@ private:
         return t;
     }
 
+    // S10: whether the `n` targets from `i`, the fields of a (x).*, are those its type has now,
+    // each a target of the field's name.
+    bool whole_star(const Seq<ir::Target>& ts, uint64_t i, uint64_t n) const
+    {
+        std::optional<std::vector<std::string>> now;
+        for (uint64_t k = 0; k < n; k++) {
+            if (i + k >= ts.size()) return false;
+            const ir::Target t = ts[i + k];
+            const auto x = t.expr();   // get_if points into it
+            const auto f = x.get_if<ir::Field>();
+            if (!f || f->name() != t.name()) return false;
+            if (k == 0 && s_.cat && f->of()) {
+                now = field_names(*s_.cat, *f->of());
+                if (now && now->size() != n) return false;
+            }
+            if (now && (*now)[k] != f->name()) return false;
+        }
+        return true;
+    }
+
+    // S10: a field of a table's row type is a reference to its column.
+    void note_field(uint64_t of, std::string_view name) const
+    {
+        if (!s_.refs || !s_.cat || !of) return;
+        for (const auto& [k, t]: s_.cat->tables) {
+            if (t->oid != of) continue;
+            const int i = t->find(name);
+            note(of, i < 0 ? 0 : attnum_of(*t, size_t(i)));
+        }
+    }
+
     // M3 Q6: an object read, recorded in the scope's sink.
     void note(uint64_t rid, int32_t attnum = 0) const
     {
@@ -2615,7 +2720,8 @@ Expected<PolicyExprs> policy_ast(const lw::WritCtr& doc, const Scope& s)
     return r;
 }
 
-Expected<lw::WritCtr> func_body_of(std::span<const BodyStatement> stmts, const Catalog& cat, const std::vector<uint64_t>* path)
+Expected<lw::WritCtr> func_body_of(std::span<const BodyStatement> stmts, const Catalog& cat, const std::vector<uint64_t>* path,
+                                   const std::vector<uint64_t>* params)
 {
     LOGOS_TRY(auto doc, lw::WritCtr::make(1024));
     LOGOS_TRY(auto root, ir::FuncBody::make(doc));
@@ -2626,6 +2732,7 @@ Expected<lw::WritCtr> func_body_of(std::span<const BodyStatement> stmts, const C
         s.cat = &cat;
         s.rec = st.rec;
         s.path = path;
+        s.params = params;
         Writer w(doc, s);
         LOGOS_TRY(auto q, w.query(st.query));
         LOGOS_TRY_VOID(qs.push_back(q));
@@ -2686,7 +2793,10 @@ struct Named {
     void map(l2::Map m)
     {
         switch (m.schema_type_code()) {
-            case ir::Func::idl_code: rid(m, 7); break;       // fn_rid
+            case ir::Func::idl_code: rid(m, 7); rid(m, 13); break;   // fn_rid; of
+            case ir::Field::idl_code: rid(m, 4); break;      // of: a field's type (S10)
+            case ir::ArgRef::idl_code: rid(m, 3); break;     // of
+            case ir::Name::idl_code: rid(m, 2); break;       // of
             case ir::Lit::idl_code: rid(m, 3); break;        // rel: a regclass constant's
             case ir::RelRange::idl_code: rid(m, 1); break;
             case ir::TypeRef::idl_code: rid(m, 5); break;    // user
@@ -2704,7 +2814,80 @@ struct Named {
     }
 };
 
+// S10: the nodes that name a field of a type: what gives each its name now.
+struct FieldUses {
+    uint64_t of;
+    std::string_view from, to;
+    std::vector<std::function<Expected<void>()>> set{};
+
+    template <typename Node>
+    void use(l2::Map m, uint8_t rid, uint8_t name, const lw::Object& o, Expected<void> (*rename)(Node&, std::string_view))
+    {
+        if (l2::num<uint64_t>(m, rid, 0) != of || l2::str(m, name) != from) return;
+        if (auto n = Node::view(o)) set.push_back([node = *n, rename, now = to]() mutable { return rename(node, now); });
+    }
+    void map(const lw::AnyVal& v, lw::MemHolder* h)
+    {
+        const l2::Map m(v, h);
+        const lw::Object o(v, h);
+        switch (m.schema_type_code()) {
+            case ir::Func::idl_code: use<ir::Func>(m, 13, 47, o, [](ir::Func& n, std::string_view s) { return n.set_text(s); }); break;
+            case ir::Field::idl_code: use<ir::Field>(m, 4, 2, o, [](ir::Field& n, std::string_view s) { return n.set_name(s); }); break;
+            case ir::ArgRef::idl_code: use<ir::ArgRef>(m, 3, 2, o, [](ir::ArgRef& n, std::string_view s) { return n.set_field(s); }); break;
+            case ir::Name::idl_code: use<ir::Name>(m, 2, 1, o, [](ir::Name& n, std::string_view s) { return n.set_text(s); }); break;
+            default: break;
+        }
+        for (uint8_t k = 0; k < 52; k++) value(m.get(k), m.holder());
+    }
+    void value(const lw::AnyVal& v, lw::MemHolder* h)
+    {
+        if (lw::is_ref_of(v, lw::tc::TINYMAP)) map(v, h);
+        else if (lw::is_ref_of(v, lw::tc::ARRAY)) {
+            const lw::ArrayRef a(v, h);
+            for (uint64_t i = 0; i < a.size(); i++) value(a.get(i), h);
+        }
+    }
+};
+
 }   // namespace
+
+uint64_t composite_rid(const Catalog& c, const SqlType& t)
+{
+    const auto* n = t.id == TypeId::record && t.mod >= 0 ? record_shape_name(t.mod) : nullptr;
+    if (!n) return 0;
+    if (const auto it = c.rid_of.find(n->oid); it != c.rid_of.end()) return it->second;
+    auto row = [&](uint64_t rid) {
+        const auto it = c.key_oids.find({rid, 't', std::string()});
+        return it != c.key_oids.end() && it->second == n->oid;
+    };
+    for (const auto& [k, x]: c.tables) {
+        if (row(x->oid)) return x->oid;
+    }
+    for (const auto& [k, x]: c.views) {
+        if (row(x.oid)) return x.oid;
+    }
+    return 0;
+}
+
+uint64_t field_owner(const Catalog& c, const Resolutions& rec, ExprRef x)
+{
+    if (const auto t = rec.types.find(x.id()); t != rec.types.end()) {
+        if (const uint64_t rid = composite_rid(c, t->second)) return rid;
+    }
+    // A function's result of a table's row type: an unnamed shape.
+    const auto r = rec.nodes.find(x.id());
+    if (r == rec.nodes.end() || r->second.kind != Resolution::K::function) return 0;
+    const auto f = c.functions.find(r->second.rid);
+    return f == c.functions.end() ? 0 : f->second->ret_rowtype;
+}
+
+Expected<bool> rename_field(lw::WritCtr& doc, uint64_t of, std::string_view from, std::string_view to)
+{
+    FieldUses u{of, from, to};
+    if (doc) u.value(doc.root(), doc.holder());
+    for (auto& set: u.set) { LOGOS_TRY_VOID(set()); }
+    return !u.set.empty();
+}
 
 std::vector<uint64_t> named_objects(const lw::WritCtr& doc)
 {

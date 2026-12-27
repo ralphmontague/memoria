@@ -417,6 +417,7 @@ class AssignRef {
 public:
     static AssignRef of_l2(l2::Map m) noexcept { return AssignRef(m); }
     void operator&() const = delete("an AssignRef is read, not kept");
+    const void* id() const noexcept { return static_cast<const void*>(m_.ptr()); }
     int32_t attnum() const noexcept { return l2::num<int32_t>(m_, 1, 0); }
     TextRef name() const noexcept { return TextRef(l2::str(m_, 2)); }
     ExprRef value() const noexcept { return l2::has(m_, 3) ? ExprRef::of_l2(l2::child(m_, 3)) : ExprRef(); }

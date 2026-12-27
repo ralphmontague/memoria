@@ -1,0 +1,115 @@
+-- A composite type's attribute, a table's column renamed: what is stored and names the field of a value of the
+-- type follows (S10, docs/sql-stored-expressions-design.md).
+CREATE TYPE ct AS (f int, g text);
+CREATE TYPE other AS (f int, g text);
+CREATE TYPE outr AS (n ct, f int);
+CREATE TABLE w (a int PRIMARY KEY, c ct, o other, r outr, arr ct[]);
+CREATE FUNCTION mk(x int) RETURNS ct IMMUTABLE LANGUAGE sql AS $$ SELECT ROW(x, 'm')::ct $$;
+CREATE FUNCTION mks(x int) RETURNS SETOF ct IMMUTABLE LANGUAGE sql AS $$ SELECT ROW(x, 'm')::ct $$;
+INSERT INTO w VALUES (1, ROW(1, 'x'), ROW(2, 'y'), ROW(ROW(3, 'z'), 4), ARRAY[ROW(5, 'q')::ct]);
+-- Queries.
+CREATE VIEW v1 AS SELECT (c).f, (o).f AS of, (r).f AS rf, ((r).n).f AS rnf, (arr[1]).f AS af FROM w;
+CREATE VIEW v2 AS SELECT (c).* FROM w;
+CREATE VIEW v3 AS SELECT (mk(a)).f, (mk(a)).g FROM w WHERE (c).f > 0 GROUP BY a, (c).f HAVING max((c).f) > 0 ORDER BY (c).f;
+CREATE VIEW v4 AS SELECT f, g FROM mk(7);
+CREATE VIEW v5 AS SELECT m.f, w.a FROM w, LATERAL mks(w.a) AS m;
+CREATE VIEW v6 AS SELECT (ROW(1, 'a')::ct).f AS x, (SELECT (z.c).f FROM w z WHERE (z.c).f = (w.c).f) AS y FROM w;
+CREATE VIEW v7 AS SELECT x.c, (x.c).f FROM (SELECT c FROM w) x;
+CREATE VIEW v8 AS SELECT * FROM mks(8);
+CREATE MATERIALIZED VIEW mv AS SELECT (c).f AS x FROM w;
+-- Expressions.
+CREATE TABLE e (a int, c ct CHECK ((c).f > 0), o other CHECK ((o).f > 0), d int DEFAULT (ROW(9, 'd')::ct).f,
+  gc int GENERATED ALWAYS AS ((c).f * 2) STORED);
+CREATE INDEX e_i ON e (((c).f)) WHERE (c).f > 1;
+CREATE TABLE ep (c ct) PARTITION BY RANGE (((c).f));
+CREATE TABLE ep1 PARTITION OF ep FOR VALUES FROM (0) TO (10);
+CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END';
+CREATE TRIGGER e_t BEFORE INSERT ON e FOR EACH ROW WHEN ((NEW.c).f > 0) EXECUTE FUNCTION tf();
+CREATE POLICY e_p ON e USING ((c).f = 1) WITH CHECK ((SELECT max((w.c).f) FROM w) > 0);
+CREATE FUNCTION ad(x int DEFAULT (ROW(3, 'd')::ct).f) RETURNS int LANGUAGE sql AS 'SELECT $1';
+-- Bodies.
+CREATE FUNCTION b1(p ct) RETURNS int LANGUAGE sql RETURN p.f + (p).f + ($1).f;
+CREATE FUNCTION b2(p ct, q other) RETURNS SETOF int LANGUAGE sql BEGIN ATOMIC SELECT (c).f + p.f + q.f FROM w; END;
+CREATE FUNCTION b3(x int) RETURNS void LANGUAGE sql BEGIN ATOMIC
+  UPDATE w SET c.f = x, o.f = 8, r.n.f = 9, r.f = 10 WHERE (c).f IS NOT NULL;
+  INSERT INTO w (a, c.f, o.f, r.n.f) VALUES (x, 1, 2, 3) ON CONFLICT (a) DO UPDATE SET c.f = (excluded.c).f, c.g = 'e';
+  MERGE INTO w USING (SELECT 1 AS k) s ON w.a = s.k WHEN MATCHED THEN UPDATE SET c.f = (w.c).f + 1, o.f = 1;
+END;
+ALTER TYPE ct RENAME ATTRIBUTE f TO ff;
+SELECT pg_get_viewdef('v1'::regclass);
+SELECT pg_get_viewdef('v2'::regclass);
+SELECT pg_get_viewdef('v3'::regclass);
+SELECT pg_get_viewdef('v4'::regclass);
+SELECT pg_get_viewdef('v5'::regclass);
+SELECT pg_get_viewdef('v6'::regclass);
+SELECT pg_get_viewdef('v7'::regclass);
+SELECT pg_get_viewdef('v8'::regclass);
+SELECT pg_get_viewdef('mv'::regclass);
+SELECT * FROM v1;
+SELECT * FROM v2;
+SELECT * FROM v3;
+SELECT * FROM v4;
+SELECT * FROM v5;
+SELECT * FROM v6;
+SELECT * FROM v7;
+SELECT * FROM v8;
+REFRESH MATERIALIZED VIEW mv;
+SELECT * FROM mv;
+SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 'e'::regclass AND contype = 'c' ORDER BY 1;
+SELECT adnum, pg_get_expr(adbin, adrelid) FROM pg_attrdef WHERE adrelid = 'e'::regclass ORDER BY 1;
+SELECT pg_get_indexdef('e_i'::regclass);
+SELECT pg_get_partkeydef('ep'::regclass);
+SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE tgname = 'e_t';
+SELECT pg_get_expr(polqual, polrelid), pg_get_expr(polwithcheck, polrelid) FROM pg_policy WHERE polname = 'e_p';
+SELECT pg_get_function_arguments('ad'::regproc);
+SELECT ad();
+SELECT pg_get_function_sqlbody('b1'::regproc);
+SELECT pg_get_function_sqlbody('b2'::regproc);
+SELECT pg_get_function_sqlbody('b3'::regproc);
+INSERT INTO e (a, c, o) VALUES (1, ROW(2, 'i'), ROW(1, 'o'));
+INSERT INTO e (a, c, o) VALUES (1, ROW(-2, 'i'), ROW(1, 'o'));
+SELECT * FROM e;
+INSERT INTO ep VALUES (ROW(3, 'p'));
+INSERT INTO ep VALUES (ROW(30, 'p'));
+SELECT tableoid::regclass, * FROM ep;
+SELECT b1(ROW(1, 'b')::ct);
+SELECT * FROM b2(ROW(1, 'b')::ct, ROW(2, 'c')::other);
+SELECT b3(1);
+SELECT * FROM w;
+-- A table's row.
+CREATE VIEW t1 AS SELECT (w).a AS x, w.a FROM w;
+CREATE FUNCTION tb(p w) RETURNS int LANGUAGE sql RETURN p.a;
+CREATE FUNCTION tr() RETURNS w LANGUAGE sql AS 'SELECT * FROM w LIMIT 1';
+CREATE VIEW t2 AS SELECT (tr()).a AS x;
+ALTER TABLE w RENAME a TO aa;
+SELECT pg_get_viewdef('t1'::regclass);
+SELECT pg_get_viewdef('t2'::regclass);
+SELECT pg_get_function_sqlbody('tb'::regproc);
+SELECT * FROM t1;
+SELECT * FROM t2;
+SELECT tb(w) FROM w;
+-- What a function in FROM gives keeps the names the query has for it.
+CREATE TYPE rt AS (f int, g text);
+CREATE VIEW j1 AS SELECT f FROM jsonb_populate_recordset(null::rt, '[{"f": 1}]');
+CREATE VIEW j2 AS SELECT f, g FROM json_populate_record(null::rt, '{"f": 1}') AS q(f);
+CREATE VIEW j3 AS SELECT * FROM json_populate_record(ROW(1, 'q')::rt, '{}') WITH ORDINALITY;
+CREATE VIEW j4 AS SELECT (unnest(ARRAY[ROW(1, 'a')::rt])).f;
+CREATE VIEW j5 AS SELECT (x).f, x FROM (SELECT ROW(1, 'a')::rt AS x) y;
+CREATE VIEW j6 AS WITH q AS (SELECT (ROW(1, 'a')::rt).*) SELECT q.f, (q).g FROM q;
+ALTER TYPE rt RENAME ATTRIBUTE f TO ff;
+SELECT * FROM j1;
+SELECT * FROM j2;
+SELECT * FROM j3;
+SELECT * FROM j4;
+SELECT * FROM j5;
+SELECT * FROM j6;
+SELECT pg_get_viewdef('j2'::regclass);
+-- A field of a table's whole row in its own definitions is its column.
+CREATE TABLE own (a int, b int, CONSTRAINT own_a CHECK ((own).a > 0));
+CREATE FUNCTION own_f() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END';
+CREATE TRIGGER own_t BEFORE INSERT ON own FOR EACH ROW WHEN ((NEW).a > 1) EXECUTE FUNCTION own_f();
+ALTER TABLE own RENAME a TO aa;
+SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'own_a';
+SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE tgname = 'own_t';
+INSERT INTO own VALUES (-1, 2);
+INSERT INTO own VALUES (3, 4);

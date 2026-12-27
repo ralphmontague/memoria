@@ -687,7 +687,7 @@ TEST_CASE("sql l3: S4c, a store of an older catalog format is refused", "[sql][l
             REQUIRE_FALSE(db);
             const std::string what = memoria::describe(db.error());
             INFO(what);
-            CHECK(what.find(std::format("the database's SQL catalog is format {}, made by an older build of Memoria: this build reads format 6 only. "
+            CHECK(what.find(std::format("the database's SQL catalog is format {}, made by an older build of Memoria: this build reads format 7 only. "
                                         "To keep its data, dump it with pg_dump from the build that made it and restore it into a new database",
                                         format)) != std::string::npos);
         }
@@ -1217,6 +1217,107 @@ TEST_CASE("sql l3: S9c, SQL-standard bodies that write", "[sql][l3]")
             CHECK(column_of(*db, "SELECT proname FROM pg_proc WHERE proname IN ('ins', 'vw')").empty());
             REQUIRE(db->close());
         }
+        std::filesystem::remove(path, ec);
+    }
+}
+
+// S10 (docs/sql-stored-expressions-design.md): a field is named by its type: an attribute renamed (ALTER TYPE), a
+// table's column (its row type's field) renamed, and what is stored and names the field goes on, the functions that
+// take or give the type too. `(x).*` of a stored query stays the fields it was.
+TEST_CASE("sql l3: S10, stored names of a type's fields follow the type", "[sql][l3]")
+{
+    using Rows = std::vector<std::string>;
+    struct Flag {
+        Flag() { Binder::check_resolutions = true; }
+        ~Flag() { Binder::check_resolutions = false; }
+    } flag;
+    for (auto kind: {StoreKind::memory, StoreKind::oltp}) {
+        const char* dir = std::getenv("TMPDIR");
+        const auto path = std::filesystem::path(dir && *dir ? dir : "/tmp") / std::format("sql-l3-fields-{}-{}.db", int(kind), ::getpid());
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+        auto opened = [&] {
+            auto db = Database::open(path.string(), kind);
+            if (!db) FAIL(memoria::to_string(db.error()));
+            return db;
+        };
+        // `f`, `a`: the attribute's and the column's names now. `errors`: what is refused too
+        // (not in a transaction, which an error ends).
+        auto use = [&](Database& db, const std::string& f, const std::string& a, bool errors = true) {
+            INFO(f << ", " << a);
+            CHECK(run(db, "DELETE FROM w") == "ok");
+            CHECK(run(db, "DELETE FROM p") == "ok");
+            CHECK(run(db, "INSERT INTO w VALUES (1, ROW(5, 'x'), ROW(6, 'y'), ARRAY[ROW(7, 'z')::ct])") == "ok");
+            CHECK(column_of(db, "SELECT concat_ws(',', d, gc) FROM w") == Rows{"9,10"});
+            if (errors) {
+                CHECK(run(db, "INSERT INTO w VALUES (2, ROW(-5, 'x'), ROW(6, 'y'))") == "23514");
+                CHECK(run(db, "INSERT INTO w VALUES (3, ROW(5, 'x'), ROW(6, 'y'))") == "23505");
+                CHECK(run(db, "INSERT INTO p VALUES (ROW(30, 'p'))") == "23514");
+            }
+            CHECK(run(db, "INSERT INTO p VALUES (ROW(3, 'p')); INSERT INTO p VALUES (ROW(4, 'p'))") == "ok");
+            CHECK(column_of(db, "SELECT concat_ws(',', x, y, z, n) FROM v") == Rows{"5,6,7,3"});
+            CHECK(column_of(db, "SELECT concat_ws(',', f, g) FROM star") == Rows{"5,x"});
+            CHECK(column_of(db, "SELECT concat_ws(',', f, g) FROM fr") == Rows{"8,m"});
+            CHECK(run(db, "REFRESH MATERIALIZED VIEW mv") == "ok");
+            CHECK(column_of(db, "SELECT x::text FROM mv") == Rows{"5"});
+            CHECK(column_of(db, "SELECT concat_ws(',', ad(), take(ROW(4, 'q')::ct), whole(w), own) FROM w, rowf") == Rows{"3,8,1,1"});
+            CHECK(column_of(db, "SELECT concat_ws(',', x, y) FROM whole_row") == Rows{"1,1"});
+            CHECK(run(db, "SELECT put(20)") == "ok");
+            CHECK(column_of(db, std::format("SELECT concat_ws(',', (c).{0}, (o).f, (made(2)).{0}, (first()).{1}) FROM w", f, a)) == Rows{"21,8,2,1"});
+        };
+        {
+            auto db = opened();
+            for (const char* s: {
+                     "CREATE TYPE ct AS (f int, g text)",
+                     "CREATE TYPE other AS (f int, g text)",
+                     "CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END'",
+                     "CREATE FUNCTION made(x int) RETURNS ct IMMUTABLE LANGUAGE sql AS $$SELECT ROW(x, 'm')::ct$$",
+                     "CREATE FUNCTION mades(x int) RETURNS SETOF ct IMMUTABLE LANGUAGE sql AS $$SELECT ROW(x, 'm')::ct$$",
+                     "CREATE TABLE w (a int PRIMARY KEY, c ct CHECK ((c).f > 0), o other CHECK ((o).f > 0), arr ct[], d int DEFAULT (ROW(9, 'd')::ct).f,"
+                     "  gc int GENERATED ALWAYS AS ((c).f * 2) STORED)",
+                     "CREATE UNIQUE INDEX w_i ON w (((c).f)) WHERE (c).f > 1",
+                     "CREATE TRIGGER w_t BEFORE INSERT ON w FOR EACH ROW WHEN ((NEW.c).f > 0) EXECUTE FUNCTION tf()",
+                     "CREATE POLICY w_p ON w USING ((c).f > 0)",
+                     "CREATE TABLE p (c ct) PARTITION BY RANGE (((c).f))",
+                     "CREATE TABLE p1 PARTITION OF p FOR VALUES FROM (0) TO (10)",
+                     "CREATE VIEW v AS SELECT (c).f AS x, (o).f AS y, (arr[1]).f AS z, (SELECT (made(3)).f) AS n FROM w WHERE (c).f > 0 ORDER BY (c).f",
+                     "CREATE VIEW star AS SELECT (c).* FROM w",
+                     "CREATE VIEW fr AS SELECT * FROM mades(8)",
+                     "CREATE MATERIALIZED VIEW mv AS SELECT (c).f AS x FROM w",
+                     "CREATE FUNCTION ad(x int DEFAULT (ROW(3, 'd')::ct).f) RETURNS int LANGUAGE sql AS 'SELECT $1'",
+                     "CREATE FUNCTION take(x ct) RETURNS int LANGUAGE sql RETURN x.f + (x).f",
+                     "CREATE FUNCTION whole(x w) RETURNS int LANGUAGE sql RETURN x.a",
+                     "CREATE FUNCTION first() RETURNS w LANGUAGE sql AS 'SELECT * FROM w LIMIT 1'",
+                     "CREATE VIEW rowf AS SELECT (first()).a AS own",
+                     "CREATE VIEW whole_row AS WITH q AS (SELECT a FROM w) SELECT (w).a AS x, (q).a AS y FROM w, q",
+                     "CREATE FUNCTION put(x int) RETURNS void LANGUAGE sql BEGIN ATOMIC"
+                     "  UPDATE w SET c.f = x + 1, o.f = 8 WHERE (c).f IS NOT NULL; END",
+                 }) {
+                INFO(s);
+                CHECK(run(*db, s) == "ok");
+            }
+            use(*db, "f", "a");
+            CHECK(run(*db, "ALTER TYPE ct RENAME ATTRIBUTE f TO ff") == "ok");
+            use(*db, "ff", "a");
+            CHECK(run(*db, "ALTER TABLE w RENAME a TO aa") == "ok");
+            use(*db, "ff", "aa");
+            // Undone with its transaction, the functions' signatures too.
+            CHECK(run(*db, "BEGIN; ALTER TYPE ct RENAME ATTRIBUTE ff TO fff; ALTER TABLE w RENAME aa TO aaa") == "ok");
+            use(*db, "fff", "aaa", false);
+            CHECK(run(*db, "ROLLBACK") == "ok");
+            use(*db, "ff", "aa");
+            REQUIRE(db->close());
+        }
+        auto db = opened();
+        use(*db, "ff", "aa");
+        CHECK(column_of(*db, "SELECT pg_get_expr(polqual, polrelid) FROM pg_policy") == Rows{"((c).ff > 0)"});
+        CHECK(column_of(*db, "SELECT pg_get_function_sqlbody('take'::regproc)") == Rows{"RETURN ((x).ff + (x).ff)"});
+        // An attribute more: the queries' columns are what they were, the functions take the type as it is.
+        CHECK(run(*db, "ALTER TYPE ct ADD ATTRIBUTE h int") == "ok");
+        CHECK(column_of(*db, "SELECT concat_ws(',', f, g) FROM star") == Rows{"21,x"});
+        CHECK(column_of(*db, "SELECT count(*) FROM pg_attribute WHERE attrelid = 'star'::regclass") == Rows{"2"});
+        CHECK(column_of(*db, "SELECT take(c)::text FROM w") == Rows{"42"});
+        REQUIRE(db->close());
         std::filesystem::remove(path, ec);
     }
 }

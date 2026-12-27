@@ -351,6 +351,7 @@ public:
                 L2_TRY(arg(n.idl_map_, 1, e, 0));
                 L2_TRY(n.set_name(e.text));
                 if (e.star) { L2_TRY(n.set_star(uint32_t(1))); }
+                if (e.of) { L2_TRY(n.set_of(e.of)); }   // S10
                 return n.idl_map_;
             }
             case EK::collate: {

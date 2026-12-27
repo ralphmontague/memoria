@@ -777,10 +777,10 @@ each statement, as a body that reads does; its call runs the printed text as bef
     refused ("a query's targets outnumber the binder's output names"), a view too: the record
     had the `*`'s columns once for each binding. A MERGE's target or source written with its
     schema (`MERGE INTO public.t USING public.s ON public.t.a = ..`) was not found in ON.
-  - **Not followed:** `ALTER TYPE .. RENAME ATTRIBUTE`: a field is kept by its name, in views'
-    `(c).f` as in a body's `SET c.f`.
+  - **A field's name** (`(c).f` in a view, `SET c.f` in a body) follows `ALTER TYPE .. RENAME
+    ATTRIBUTE` since S10 ([sql-stored-expressions-design.md](sql-stored-expressions-design.md)).
   - Tests: `sql l3: S9c, SQL-standard bodies that write` (both stores, another search path,
-    renames, opens, DROPs, under the laws); `tests/pgdiff/inputs/stored_bodies.sql` (114 units
+    renames, opens, DROPs, under the laws); `tests/pgdiff/inputs/stored_bodies.sql` (115 units
     against PostgreSQL 19, three of them another way: the columns a MERGE assigns, twice, and
     an error's words).
 

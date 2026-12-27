@@ -214,6 +214,16 @@ Expected<SExpr> Binder::expr_body(ExprRef e, Scope& s)
             return call(Fn::record_ctor, SqlType{TypeId::record, record_shape(fs)}, std::move(xs));
         }
         case EK::field: {
+            if (names_row(e.args()[0], s)) {
+                // (t).a of a FROM item's whole row: its column (PostgreSQL's ParseComplexProjection).
+                auto r = resolve(e.args()[0].text(), e.text(), s, e.pos());
+                if (r) {
+                    resolved(e.id(), last_res_);
+                    last_res_.col = -1;   // the row
+                    resolved(e.args()[0].id(), last_res_);
+                }
+                return r;
+            }
             LOGOS_TRY(auto a, expr(e.args()[0], s));
             if (a->get_type().id != TypeId::record) {
                 return sql_error("42809", std::format("column notation .{} applied to type {}, which is not a composite type",

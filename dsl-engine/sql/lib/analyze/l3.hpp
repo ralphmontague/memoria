@@ -30,6 +30,7 @@
 #include "../ir/ast.hpp"   // B6e3b: the AST, the writer's input (memoria/sql/ast.hpp with it)
 #include <memoria/sql/query_ref.hpp>
 #include <memoria/sql/errors.hpp>
+#include <memoria/sql/types.hpp>
 
 #include <logos/writ/document.hpp>
 
@@ -96,6 +97,8 @@ struct Scope {
     const std::vector<uint64_t>* path{};
     // M3 Q6: where the reader records each object it reads by RID (null: nowhere).
     std::vector<struct Ref>* refs{};
+    // S10: a function body's parameters' row types: their tables' RIDs (0: another type's).
+    const std::vector<uint64_t>* params{};
     Renumbering* renumbering{};
     ConstraintUse* constraint{};
     // M4 B1 (docs/sql-binder-writ-design.md): the reader reads L2, the expression as
@@ -187,7 +190,8 @@ struct BodyStatement {
     QueryRef query;
     const Resolutions* rec{};
 };
-Expected<logos::writ::WritCtr> func_body_of(std::span<const BodyStatement> stmts, const Catalog& cat, const std::vector<uint64_t>* path = nullptr);
+Expected<logos::writ::WritCtr> func_body_of(std::span<const BodyStatement> stmts, const Catalog& cat, const std::vector<uint64_t>* path = nullptr,
+                                                const std::vector<uint64_t>* params = nullptr);
 Expected<std::vector<ast::QueryP>> func_body_ast(const logos::writ::WritCtr& doc, const Scope& s);
 // M4 B6e2: its queries read as L2 (each a document of its own, as query_l2's).
 Expected<std::vector<QueryH>> func_body_l2(const logos::writ::WritCtr& doc, const Scope& s);
@@ -201,6 +205,15 @@ Expected<std::vector<Ref>> refs_of(const logos::writ::WritCtr& doc, DefKind kind
 std::vector<uint64_t> named_objects(const logos::writ::WritCtr& doc);
 // Those one expression names, over s (its columns are not among them).
 Expected<std::vector<uint64_t>> named_objects(ExprRef e, const Scope& s);
+
+// S10: the type a composite value's fields are of, by its RID: a composite type's, a table's
+// or a view's whose row it is (0: a value of another type, an unnamed row); that of x as the
+// binder's record has it.
+uint64_t composite_rid(const Catalog& c, const SqlType& t);
+uint64_t field_owner(const Catalog& c, const Resolutions& rec, ExprRef x);
+// S10: `to` for the name `from` in each node of any definition's tree that names a field of
+// the type `of` (`doc` is written to); whether any did.
+Expected<bool> rename_field(logos::writ::WritCtr& doc, uint64_t of, std::string_view from, std::string_view to);
 
 // S9c: whether an SQL-standard body names the constraint of the table `rel`; and with its name made `now` there (`body` is
 // written to).

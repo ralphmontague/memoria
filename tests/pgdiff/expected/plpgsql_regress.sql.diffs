@@ -17,9 +17,6 @@
 577   # WHERE CURRENT OF: not in the engine (F6 open)
 578   # follows 577
 579   # follows 577
-591   # differs: select * from returnqueryf();
-593   # differs: select * from returnqueryf();
-595   # differs: select * from returnqueryf();
 606   # differs: select compos();
 619   # differs: select compos();
 621   # differs: select * from compos();

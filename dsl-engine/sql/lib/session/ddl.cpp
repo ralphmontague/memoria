@@ -890,6 +890,8 @@ static Expected<void> alter_table_action(Prepared& p, [[maybe_unused]] Ctx& ctx)
             std::string sql = trigger_def(st, *cur, n);
             LOGOS_TRY_VOID(st.replace_trigger(w.key, w.trigger, std::move(n), std::move(sql)));
         }
+        // S10: a field of its row (a function's result, a parameter), its partitions' too.
+        for (const auto& x: tree) { LOGOS_TRY_VOID(st.rename_field_uses(x->oid, ar.column(), ar.target())); }
         // M3 Q3, Q4: the views, materialized views and policies reading it name it by its
         // new name; a view's columns' names are the tree's, as at its CREATE (PostgreSQL's
         // keep attnums).

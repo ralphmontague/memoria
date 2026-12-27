@@ -790,7 +790,9 @@ Expected<std::shared_ptr<const logos::writ::WritCtr>> body_tree(Engine& e, const
         stmts.push_back({*queries.back(), &recs[i]});
     }
     const auto path = st.catalog().search_schema_oids();   // S8
-    auto doc = l3::func_body_of(stmts, st.catalog().cat(), &path);
+    std::vector<uint64_t> rows;   // S10
+    for (const auto* a: f.call_args()) rows.push_back(a->rowtype);
+    auto doc = l3::func_body_of(stmts, st.catalog().cat(), &path, &rows);
     if (!doc) {
         if (sqlstate(doc.error()) == "XX000") return Unexpected(std::move(doc.error()));
         return Tree{};

@@ -351,9 +351,15 @@ Expected<RExpr> Binder::modify(QueryRef q, Scope* parent, std::vector<SExpr>* co
         if (a && !a->subs().empty()) return bind_array_assignment(type, std::move(e), a->subs(), name);
         return coerce_assign(std::move(e), type, name);
     };
+    // An item's column; the record has its type, for the fields the item names (S10).
+    auto column_of = [&](AssignRef a) -> Expected<size_t> {
+        LOGOS_TRY(const size_t c, column(a.name()));
+        if (resolutions && !a.fields().empty()) resolutions->types[a.id()] = s.rels[0].types[c];
+        return c;
+    };
     auto assigned = [&](Assigns xs, Sees w, std::string_view what) -> Expected<void> {
         for (const AssignRef a: xs) {
-            LOGOS_TRY(const size_t c, column(a.name()));
+            LOGOS_TRY(const size_t c, column_of(a));
             std::string name = std::format("{} {}", what, a.name());
             const ExprRef v = a.value();
             if (!v) return sql_error("XX000", std::format("column \"{}\" is assigned no value", a.name()));
@@ -385,7 +391,7 @@ Expected<RExpr> Binder::modify(QueryRef q, Scope* parent, std::vector<SExpr>* co
         };
         auto item = [&](size_t i) -> Expected<To> {
             if (i < m.sets().size()) {
-                LOGOS_TRY(const size_t c, column(m.sets()[i].name()));
+                LOGOS_TRY(const size_t c, column_of(m.sets()[i]));
                 return To{c, m.sets()[i]};
             }
             if (!m.sets().empty() || i >= s.rels[0].cols.size()) return sql_error("42601", "INSERT has more expressions than target columns");
