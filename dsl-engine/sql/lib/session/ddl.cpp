@@ -403,8 +403,155 @@ Expected<void> run_create_table(Prepared& p, [[maybe_unused]] Ctx& ctx)
     return {};
 }
 
-// An ALTER TABLE's action.
-static Expected<void> alter_table_action(Prepared& p, [[maybe_unused]] Ctx& ctx)
+namespace {
+
+// The views (materialized, incremental too) that read a table, with their columns' names and
+// types before it changes: one the change breaks or gives other columns is the changed column's
+// reader (Q-R7: was a match of the name in their SQL, literals and other tables' columns too).
+struct Readers {
+    std::vector<std::pair<std::string, std::optional<ViewShape>>> views;
+
+    static Expected<Readers> of(Storage& st, const std::string& key)
+    {
+        Readers r;
+        // P1b: a partition follows its table: its own readers are the column's.
+        std::vector<std::string> todo{key};
+        while (!todo.empty()) {
+            const auto at = std::move(todo.back());
+            todo.pop_back();
+            LOGOS_TRY(auto deps, st.dependents(at));
+            for (const auto& [vk, oid]: deps) {
+                if (auto pt = st.catalog().table(vk); pt && pt->partition()) {
+                    todo.push_back(vk);
+                    continue;
+                }
+                if (std::ranges::any_of(r.views, [&](const auto& x) { return x.first == vk; })) continue;
+                r.views.emplace_back(vk, reader_shape(st, vk));
+            }
+        }
+        return r;
+    }
+
+    std::vector<std::string> broken(Storage& st) const
+    {
+        std::vector<std::string> r;
+        for (const auto& [vk, before]: views) {
+            if (!st.catalog().view(vk) && !st.catalog().table(vk)) continue;
+            if (!before || reader_shape(st, vk) != before) r.push_back(vk);
+        }
+        return r;
+    }
+};
+
+// S11: a function's rows of t's row type, of a partition's, have its columns of now in what reads them.
+Expected<void> rows_reread(Storage& st, const Table& t)
+{
+    LOGOS_TRY_VOID(st.reread_row(t.oid));
+    if (!t.part_spec) return {};
+    LOGOS_TRY(const auto tree, partition_tree(st, t.oid));
+    if (!tree) return {};
+    for (uint64_t oid: partition_subtree(*tree, t.oid)) { LOGOS_TRY_VOID(st.reread_row(oid)); }
+    return {};
+}
+
+// P1b: a column of a partition key (any level's) neither goes nor changes its type.
+Expected<void> not_partition_key(Storage& st, const Table& t, const AlterRef& ar)
+{
+    LOGOS_TRY(auto name, partition_key_user(st, t, ar.column()));
+    if (name.empty()) return {};
+    if (ar.alter_op() == "drop") {
+        return sql_error("42P16", std::format("cannot drop column \"{}\" because it is part of the partition key of relation \"{}\"", ar.column(), name));
+    }
+    return sql_error_at("42P16", std::format("cannot alter column \"{}\" because it is part of the partition key of relation \"{}\"", ar.column(), name),
+                        uint32_t(ar.column_pos()));
+}
+
+// G2, S13, S14 (docs/sql-stored-expressions-design.md): a statement's ALTER COLUMN .. TYPE
+// `actions` on the table t, one change: each conversion over the rows as they were, the table
+// written once, then what reads the columns asked.
+Expected<void> alter_types(Prepared& p, Ctx& ctx, const std::string& key, const Table& t, std::span<const StmtP> actions)
+{
+    auto& st = *p.engine->st;
+    auto nt = std::make_shared<Table>(t);
+    TextPool pool;
+    std::vector<SqlType> pts;
+    Binder b(st, pool, pts);
+    std::vector<size_t> cols;
+    std::vector<BExprP> convs;
+    for (const auto& a: actions) {
+        const AlterRef ar(*a);
+        const int i = t.find(ar.column());
+        if (i >= 0) {
+            LOGOS_TRY_VOID(not_partition_key(st, t, ar));
+            if (ar.only() && t.part_spec) {   // N-R6
+                LOGOS_TRY(auto parts, partition_keys_of(st, t));
+                if (!parts.empty()) return sql_error("42P16", std::format("type of inherited column \"{}\" must be changed in child tables too", ar.column()));
+            }
+            if (t.cols[size_t(i)].generated && ar.using_expr()) {
+                auto e = sql_error_detail("42611", "cannot specify USING when altering type of generated column",
+                                          std::format("Column \"{}\" is a generated column.", ar.column()));
+                return Unexpected(with_position(std::move(e.error()), uint32_t(ar.column_pos())));
+            }
+            if (std::ranges::find(cols, size_t(i)) != cols.end()) {
+                return sql_error("0A000", std::format("cannot alter type of column \"{}\" twice", ar.column()));
+            }
+        }
+        LOGOS_TRY_VOID(apply_alter(*nt, *a, &st.catalog()));
+        LOGOS_TRY(auto conv, compile(type_conversion(t, *nt, *a, b)));
+        cols.push_back(size_t(i));
+        convs.push_back(std::move(conv));
+    }
+    for (size_t i: cols) {
+        const auto& c = nt->cols[i];
+        if (!c.default_) continue;
+        LOGOS_TRY(auto de, b.bind_scalar(*c.default_));
+        if (!b.coerce_assign(de, c.type, c.name, true)) {
+            return sql_error("42804", std::format("default for column \"{}\" cannot be cast automatically to type {}", c.name, type_name(c.type)));
+        }
+    }
+    LOGOS_TRY(const auto readers, Readers::of(st, key));
+    // The columns, their partitions' too (each parent's before them).
+    std::vector<DepObject> roots;
+    for (size_t i: cols) {
+        const auto r = column_and_partitions(st, t, t.cols[i].name);
+        roots.insert(roots.end(), r.rbegin(), r.rend());
+    }
+    LOGOS_TRY_VOID(retyped(st, roots, false));
+    LOGOS_TRY(const auto checks, checks_reading(st, roots));
+    LOGOS_TRY(const auto fkeys, fkeys_reading(st, roots, *nt));
+    for (size_t i: cols) {   // G4: PostgreSQL's checks of the expressions
+        if (!nt->cols[i].generated) continue;
+        if (auto g = b.bind_generated(*nt, i, true); !g) return Unexpected(placeless(std::move(g.error())));
+    }
+    // A check's error has no place in this statement (its text is the CREATE's).
+    if (auto r = b.bind_checks(*nt); !r) return Unexpected(placeless(std::move(r.error())));
+    auto computed = compile(b.bind_computed(*nt, cols));
+    if (!computed) return Unexpected(placeless(std::move(computed.error())));
+    unqualify_checks(*nt);
+    LOGOS_TRY(const auto all, st.read(t));
+    LOGOS_TRY(const auto out, alter_column_types(st, t, *nt, cols, convs, all.first, *computed, ctx));
+    // An index's expression's error has no place in this statement (H-R2).
+    auto rb = st.rebuild(key, nt, out.size(), [&](size_t i, Row& row) { out.decode(i, row); }, all.second, true);
+    if (!rb) return Unexpected(placeless(std::move(rb.error())));
+    LOGOS_TRY_VOID(rows_reread(st, t));
+    if (const auto broken = readers.broken(st); !broken.empty()) {
+        std::string col = t.cols[cols[0]].name;
+        if (const auto by = relation_object(st, broken[0]); by && cols.size() > 1) {
+            LOGOS_TRY(const auto* c, named_root(st, roots, *by));
+            if (c) col = c->name;
+        }
+        return sql_error_detail("0A000", "cannot alter type of a column used by a view or rule",
+                                std::format("rule _RETURN on {} depends on column \"{}\".", described(st, broken[0]), col));
+    }
+    LOGOS_TRY_VOID(partition_keys_hold(st, roots, ctx));
+    LOGOS_TRY_VOID(checks_hold(st, checks, ctx));
+    return fkeys_hold(st, fkeys, ctx);
+}
+
+}   // namespace
+
+// An ALTER TABLE's action; `types`: its ALTER COLUMN .. TYPE actions, this one the first (S14).
+static Expected<void> alter_table_action(Prepared& p, [[maybe_unused]] Ctx& ctx, std::span<const StmtP> types = {})
 {
     [[maybe_unused]] auto& st = *p.engine->st;
     [[maybe_unused]] const Stmt& s = *p.stmt;
@@ -506,17 +653,11 @@ static Expected<void> alter_table_action(Prepared& p, [[maybe_unused]] Ctx& ctx)
         notice(p, "42701", std::format("column \"{}\" of relation \"{}\" already exists, skipping", ar_columns.at(0).name, t->name));
         return {};
     }
-    if ((ar.alter_op() == "drop" || ar.alter_op() == "type") && t->find(ar.column()) >= 0) {
-        // P1b: a column of a partition key (any level's).
-        LOGOS_TRY(auto name, partition_key_user(st, *t, ar.column()));
-        if (!name.empty()) {
-            if (ar.alter_op() == "drop") {
-                return sql_error("42P16", std::format("cannot drop column \"{}\" because it is part of the partition key of relation \"{}\"", ar.column(), name));
-            }
-            return sql_error_at("42P16", std::format("cannot alter column \"{}\" because it is part of the partition key of relation \"{}\"", ar.column(), name),
-                                uint32_t(ar.column_pos()));
-        }
+    if (ar.alter_op() == "type") {
+        const StmtP one = p.stmt;
+        return alter_types(p, ctx, key, *t, types.empty() ? std::span(&one, 1) : types);
     }
+    if (ar.alter_op() == "drop" && t->find(ar.column()) >= 0) { LOGOS_TRY_VOID(not_partition_key(st, *t, ar)); }
     if (ar.only() && t->part_spec) {
         // N-R6: ALTER TABLE ONLY of a partitioned table with partitions
         // (ATPrepCmd's and its executors' refusals: the tree's columns are one).
@@ -527,9 +668,6 @@ static Expected<void> alter_table_action(Prepared& p, [[maybe_unused]] Ctx& ctx)
             if (o == "add") return sql_error("42P16", "column must be added to child tables too");
             if (o == "drop" && t->find(ar.column()) >= 0) {
                 return sql_error_detail_hint("42P16", "cannot drop column from only the partitioned table when partitions exist", "", only_hint);
-            }
-            if (o == "type" && t->find(ar.column()) >= 0) {
-                return sql_error("42P16", std::format("type of inherited column \"{}\" must be changed in child tables too", ar.column()));
             }
             if (o == "rename" && t->find(ar.column()) >= 0) {
                 return sql_error("42P16", std::format("inherited column \"{}\" must be renamed in child tables too", ar.column()));
@@ -688,47 +826,14 @@ static Expected<void> alter_table_action(Prepared& p, [[maybe_unused]] Ctx& ctx)
         return st.redefine(key, nt);
     }
 
-    // The views reading the table: their columns (names, types) now;
-    // a view the change breaks or changes is the column's reader
-    // (Q-R7: was a match of the name in their SQL, literals and
-    // other tables' columns too, and a regex of the name).
-    std::vector<std::pair<std::string, std::optional<ViewShape>>> readers;
-    if (ar.alter_op() != "add") {
-        // P1b: a partition follows its table: its own readers are the column's.
-        std::vector<std::string> todo{key};
-        while (!todo.empty()) {
-            const auto at = std::move(todo.back());
-            todo.pop_back();
-            LOGOS_TRY(auto deps, st.dependents(at));
-            for (const auto& [vk, oid]: deps) {
-                if (auto pt = st.catalog().table(vk); pt && pt->partition()) {
-                    todo.push_back(vk);
-                    continue;
-                }
-                if (std::ranges::any_of(readers, [&](const auto& r) { return r.first == vk; })) continue;
-                readers.emplace_back(vk, reader_shape(st, vk));
-            }
-        }
-    }
-    // S11: a function's rows of its row type, of a partition's, have its columns of now in what reads them.
-    auto row_changed = [&]() -> Expected<void> {
-        LOGOS_TRY_VOID(st.reread_row(t->oid));
-        if (!t->part_spec) return {};
-        LOGOS_TRY(const auto tree, partition_tree(st, t->oid));
-        if (!tree) return {};
-        for (uint64_t oid: partition_subtree(*tree, t->oid)) { LOGOS_TRY_VOID(st.reread_row(oid)); }
-        return {};
-    };
+    Readers readers;
+    if (ar.alter_op() != "add") { LOGOS_TRY(readers, Readers::of(st, key)); }
     // After the change: the readers it broke. RENAME is refused for
     // them (their SQL names the old column); DROP drops them with
     // CASCADE, else is refused. The statement's error undoes it.
     auto check_readers = [&]() -> Expected<void> {
-        LOGOS_TRY_VOID(row_changed());
-        std::vector<std::string> views;
-        for (const auto& [vk, before]: readers) {
-            if (!st.catalog().view(vk) && !st.catalog().table(vk)) continue;
-            if (!before || reader_shape(st, vk) != before) views.push_back(vk);
-        }
+        LOGOS_TRY_VOID(rows_reread(st, *t));
+        const auto views = readers.broken(st);
         if (views.empty()) return {};
         const auto* vv = st.catalog().view(views[0]);
         auto vt = vv ? nullptr : st.catalog().table(views[0]);
@@ -737,10 +842,6 @@ static Expected<void> alter_table_action(Prepared& p, [[maybe_unused]] Ctx& ctx)
         if (ar.alter_op() == "rename") {
             return sql_error("0A000", std::format("cannot rename column {} of table {}: view {} reads it",
                                                   ar.column(), t->name, v->name));
-        }
-        if (ar.alter_op() == "type") {
-            return sql_error_detail("0A000", "cannot alter type of a column used by a view or rule",
-                                    std::format("rule _RETURN on {} depends on column \"{}\".", described(st, views[0]), ar.column()));
         }
         if (!ar.cascade()) {
             // DETAIL: the readers of the column, then theirs (reportDependentObjects').
@@ -771,24 +872,13 @@ static Expected<void> alter_table_action(Prepared& p, [[maybe_unused]] Ctx& ctx)
     TextPool pool;
     std::vector<SqlType> pts;
     Binder b(st, pool, pts);
-    BExprP conv;
-    if (ar.alter_op() == "type") { LOGOS_TRY(conv, type_conversion(*t, *nt, s, b)); }
-    // S13 (docs/sql-stored-expressions-design.md): what reads the column, its partitions' too (the parent's first).
-    std::vector<uint64_t> retyped_checks;
-    if (ar.alter_op() == "type") {
-        auto roots = column_and_partitions(st, *t, t->cols[size_t(t->find(ar.column()))].name);
-        std::ranges::reverse(roots);
-        LOGOS_TRY(retyped_checks, retyped(st, roots, false));
-    }
     for (size_t i = 0; i < nt->cols.size(); i++) {   // G4: PostgreSQL's checks of the expressions
         if (!nt->cols[i].generated) continue;
         auto g = b.bind_generated(*nt, i, true);
         if (!g) return Unexpected(placeless(std::move(g.error())));
     }
     // A check's error has no place in this statement (its text is the CREATE's).
-    auto bound_checks = compile(b.bind_checks(*nt));
-    if (!bound_checks) return Unexpected(placeless(std::move(bound_checks.error())));
-    auto checks = std::move(*bound_checks);
+    if (auto r = b.bind_checks(*nt); !r) return Unexpected(placeless(std::move(r.error())));
     unqualify_checks(*nt);
     if (ar.alter_op() == "rename") {
         // S5 (docs/sql-stored-expressions-design.md): the triggers' WHEN, its own and its
@@ -841,25 +931,29 @@ static Expected<void> alter_table_action(Prepared& p, [[maybe_unused]] Ctx& ctx)
     LOGOS_TRY(auto all, st.read(*t));
     const auto& rows = all.first;
     if (ar.alter_op() == "set_expression") {
-        // G4: the rows' values computed again (check_row's), their checks.
+        // G4: the rows' values computed again; S14: what reads them asked.
+        const std::vector<size_t> set{size_t(nt->find(ar.column()))};
+        const auto cs = column_and_partitions(st, *t, nt->cols[set[0]].name);
+        const std::vector<DepObject> roots(cs.rbegin(), cs.rend());
+        LOGOS_TRY(const auto checks, checks_reading(st, roots));
+        LOGOS_TRY(const auto fkeys, fkeys_reading(st, roots, *nt));
+        LOGOS_TRY(const auto computed, compile(b.bind_computed(*nt, set)));
         Rows out(types_of(*nt));
-        Row r(nt->cols.size());
+        Row r(nt->cols.size()), nr;
         for (size_t i = 0; i < rows.size(); i++) {
+            if (ctx.due()) [[unlikely]] { LOGOS_TRY_VOID(ctx.poll_interrupt()); }
             rows.decode(i, r);
-            LOGOS_TRY_VOID(check_row(*nt, r, checks, ctx));
-            LOGOS_TRY(uint32_t k, out.append(r));
+            nr = r;
+            LOGOS_TRY_VOID(rewritten_row(st, *t, r, *nt, set, computed, nr, ctx));
+            LOGOS_TRY(uint32_t k, out.append(nr));
             (void)k;
         }
+        LOGOS_TRY_VOID(keys_hold(*nt, set, out, ctx));
         LOGOS_TRY_VOID(st.rebuild(key, nt, out.size(), [&](size_t i, Row& row) { out.decode(i, row); }, all.second, true));
-        return check_readers();
-    }
-    if (ar.alter_op() == "type") {
-        LOGOS_TRY(auto out, alter_column_type(st, *t, *nt, s, rows, conv, checks, ctx));
-        // An index's expression's error has no place in this statement (H-R2).
-        auto rb = st.rebuild(key, nt, out.size(), [&](size_t i, Row& row) { out.decode(i, row); }, all.second, true);
-        if (!rb) return Unexpected(placeless(std::move(rb.error())));
         LOGOS_TRY_VOID(check_readers());
-        return checks_bind(st, retyped_checks);
+        LOGOS_TRY_VOID(partition_keys_hold(st, roots, ctx));
+        LOGOS_TRY_VOID(checks_hold(st, checks, ctx));
+        return fkeys_hold(st, fkeys, ctx);
     }
     if (ar.alter_op() == "add") {
         const auto& col = nt->cols.back();
@@ -873,9 +967,17 @@ static Expected<void> alter_table_action(Prepared& p, [[maybe_unused]] Ctx& ctx)
             LOGOS_TRY(e, b.coerce_assign(e, col.type, col.name));
             LOGOS_TRY(def, compile(std::move(e)));
         }
-        if (!def && (rows.size() == 0 || !col.not_null) && checks.empty()) {
+        // S14: its own values; then the CHECKs that come with it.
+        const std::vector<size_t> added{nt->cols.size() - 1};
+        LOGOS_TRY(const auto computed, compile(b.bind_computed(*nt, added)));
+        std::vector<DepObject> checks;
+        for (const auto& c: nt->checks) {
+            if (std::ranges::find(t->checks, c.name, &Table::Check::name) == t->checks.end()) checks.push_back({DepObject::K::check, nt->oid, c.name});
+        }
+        if (!def && (rows.size() == 0 || !col.not_null) && computed.empty()) {
             LOGOS_TRY_VOID(st.redefine(key, nt));   // the rows read the new column as NULL
-            LOGOS_TRY_VOID(row_changed());
+            LOGOS_TRY_VOID(rows_reread(st, *t));
+            LOGOS_TRY_VOID(checks_hold(st, checks, ctx));
             return create_fkeys(st, key, ar_fkeys, true, ctx);   // FK1: ADD COLUMN ... REFERENCES
         }
         // The rows with the column's value: evaluated a row at a time.
@@ -888,16 +990,13 @@ static Expected<void> alter_table_action(Prepared& p, [[maybe_unused]] Ctx& ctx)
             if (def) {
                 LOGOS_TRY(nr.back(), eval(*def, RowRef{}, ctx));
             }
-            if (nr.back().null && col.not_null) {
-                return about(sql_error("23502", std::format("column \"{}\" of relation \"{}\" contains null values", col.name, t->name)),
-                             rel_object(&st, *t, col.name));
-            }
-            LOGOS_TRY_VOID(check_row(*nt, nr, checks, ctx));
+            LOGOS_TRY_VOID(rewritten_row(st, *t, r, *nt, added, computed, nr, ctx));
             LOGOS_TRY(uint32_t k, out.append(nr));
             (void)k;
         }
         LOGOS_TRY_VOID(st.rebuild(key, nt, out.size(), [&](size_t i, Row& row) { out.decode(i, row); }, all.second));
-        LOGOS_TRY_VOID(row_changed());
+        LOGOS_TRY_VOID(rows_reread(st, *t));
+        LOGOS_TRY_VOID(checks_hold(st, checks, ctx));
         return create_fkeys(st, key, ar_fkeys, true, ctx, ar.only());
     }
     // DROP: the rows without the column.
@@ -1825,6 +1924,18 @@ Expected<void> run_alter_table(Prepared& p, Ctx& ctx)
 
 namespace {
 Expected<void> run_ddl_action(Prepared& p, Ctx& ctx);
+
+// S14: several ALTER COLUMN .. TYPE actions of a statement, each allowed as one alone is.
+Expected<void> run_alter_types(Prepared& p, Ctx& ctx, std::span<const StmtP> actions)
+{
+    for (const auto& a: actions) {
+        p.stmt = a;
+        LOGOS_TRY_VOID(ownership_checks(p));
+        LOGOS_TRY_VOID(creation_checks(p));
+    }
+    p.stmt = actions[0];
+    return alter_table_action(p, ctx, actions);
+}
 }
 
 Expected<void> run_ddl(Prepared& p, Ctx& ctx)
@@ -1840,10 +1951,14 @@ Expected<void> run_ddl(Prepared& p, Ctx& ctx)
     actions.insert(actions.end(), more.begin(), more.end());
     std::ranges::stable_sort(actions, {}, [](const StmtP& a) { return alter_pass(*a); });
     Expected<void> r;
-    for (const auto& a: actions) {
-        p.stmt = a;
-        r = run_ddl_action(p, ctx);
-        if (!r) break;
+    for (size_t i = 0, n; r && i < actions.size(); i += n) {
+        // S14: its ALTER COLUMN .. TYPE ones (a pass of their own) together.
+        n = 1;
+        if (AlterRef(*actions[i]).alter_op() == "type") {
+            while (i + n < actions.size() && AlterRef(*actions[i + n]).alter_op() == "type") n++;
+        }
+        p.stmt = actions[i];
+        r = n == 1 ? run_ddl_action(p, ctx) : run_alter_types(p, ctx, std::span(actions).subspan(i, n));
     }
     p.stmt = whole;
     return r;

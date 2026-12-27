@@ -435,6 +435,8 @@ Expected<void> rls_check_row(const Table& t, const Row& row, const RowChecks& ch
 Expected<void> view_check_row(const Row& row, const RowChecks& checks, Ctx& ctx);
 Expected<void> no_partition(const Table& t, const Row& row, const PartNode* failed, Ctx& ctx);
 Expected<void> check_row(const Table& t, Row& row, const RowChecks& checks, Ctx& ctx);
+// S14: a row's generated values and its domains' constraints alone (Binder::bind_computed's).
+Expected<void> computed_row(const Table& t, Row& row, const RowChecks& computed, Ctx& ctx);
 Expected<void> view_perm_needs(Storage& st, const TargetView& tv, PermNeed top,
                                std::vector<std::shared_ptr<std::vector<uint8_t>>> reads, std::vector<PermNeed>& out);
 Expected<void> view_checks(Binder& b, const TargetView& tv, RowChecks& out);
@@ -1546,9 +1548,12 @@ struct Dependent {
 Expected<std::vector<Dependent>> dependents_of(Storage& st, const std::vector<DepObject>& roots);
 std::optional<DepObject> relation_object(const Storage& st, const std::string& key);
 // S13: the types of the columns (of attributes) named are to change: refused, 0A000, by what names one and
-// cannot follow (`views`: a view too); what comes back are the tables whose CHECKs do, to be bound again after.
-Expected<std::vector<uint64_t>> retyped(Storage& st, const std::vector<DepObject>& roots, bool views);
-Expected<void> checks_bind(Storage& st, const std::vector<uint64_t>& tables);
+// cannot follow (`views`: a view too).
+Expected<void> retyped(Storage& st, const std::vector<DepObject>& roots, bool views);
+// S14: the CHECKs that read one of them: the columns' tables' own, then other tables', each once.
+Expected<std::vector<DepObject>> checks_reading(Storage& st, const std::vector<DepObject>& roots);
+// The first of `roots` that `by` names, null: none.
+Expected<const DepObject*> named_root(Storage& st, const std::vector<DepObject>& roots, const DepObject& by);
 // S12: a column and its partitions' of the name, the partitions before their parent, each level's by age.
 std::vector<DepObject> column_and_partitions(const Storage& st, const Table& t, std::string_view col);
 // DROP of the objects: RESTRICT refused (2BP01) while others depend on them, CASCADE takes
@@ -1613,9 +1618,24 @@ Expected<void> fkey_clones_dropped(Storage& st, const Table& t, const std::strin
 Expected<void> not_in_use(Prepared& p, const Table& t, std::string_view what);
 std::string row_relation(Storage& st, const Table& t, const Row& row, Ctx& ctx);
 Expected<void> check_rows(Storage& st, const Table& t, size_t check, Ctx& ctx);
-Expected<BExprP> type_conversion(const Table& t, const Table& nt, const Stmt& s, Binder& b);
-Expected<Rows> alter_column_type(Storage& st, const Table& t, const Table& nt, const Stmt& s, const Rows& rows, const BExprP& conv,
-                                 const RowChecks& checks, Ctx& ctx);
+// S14 (docs/sql-stored-expressions-design.md): what the rows meet once a table is written anew: the CHECKs
+// named, bound again, the valid ones asked of their tables' rows; then foreign keys.
+Expected<void> checks_hold(Storage& st, const std::vector<DepObject>& checks, Ctx& ctx);
+Expected<void> fkeys_hold(Storage& st, const std::vector<DepObject>& fkeys, Ctx& ctx);
+// The foreign keys, of either side, that a column of `cols` (a table's and its partitions') is in, by age,
+// their types compared as the columns have them in `nt`: refused when one cannot be.
+Expected<std::vector<DepObject>> fkeys_reading(Storage& st, const std::vector<DepObject>& cols, const Table& nt);
+// A row of `nt`, made of t's row `old`: its columns `cols` computed (Binder::bind_computed's), not NULL.
+Expected<void> rewritten_row(Storage& st, const Table& t, const Row& old, const Table& nt, const std::vector<size_t>& cols,
+                             const RowChecks& computed, Row& row, Ctx& ctx);
+// nt's unique keys of a column of `cols`: no two of its new rows have one key. A partitioned
+// table's are its leaves', asked once they are written.
+Expected<void> keys_hold(const Table& nt, const std::vector<size_t>& cols, const Rows& rows, Ctx& ctx);
+Expected<void> partition_keys_hold(Storage& st, const std::vector<DepObject>& cols, Ctx& ctx);
+Expected<SExpr> type_conversion(const Table& t, const Table& nt, const Stmt& s, Binder& b);
+// The rows with each column `cols[k]` its conversion's value, all of them over the row as it was.
+Expected<Rows> alter_column_types(Storage& st, const Table& t, const Table& nt, const std::vector<size_t>& cols,
+                                  const std::vector<BExprP>& convs, const Rows& rows, const RowChecks& computed, Ctx& ctx);
 Expected<void> alter_constraint(Prepared& p, const std::string& key, Ctx& ctx);
 Expected<void> fk_rows_checked(Storage& st, const Table& t, const ForeignKey& fk, Ctx& ctx);
 Expected<void> fk_tree_alter(Storage& st, const std::string& key, const std::string& name,

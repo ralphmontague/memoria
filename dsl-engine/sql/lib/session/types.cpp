@@ -493,14 +493,15 @@ Expected<void> alter_composite(Prepared& p, const std::shared_ptr<const UserType
         if (!user.empty()) return sql_error("0A000", std::format("cannot alter type \"{}\" because column \"{}\" uses it", old->name, user));
     }
     // S11, S13: what depends on an attribute dropped, or of another type now.
-    std::vector<uint64_t> retyped_checks;
+    std::vector<DepObject> retyped_checks;
     for (const Stmt* cs: cmds) {
         const TypeDefRef c(*cs);
         const bool drop = c.alter_op() == "drop_attribute";
         if ((!drop && c.alter_op() != "type_attribute") || std::ranges::find(old->attrs, c.column(), &RecordField::name) == old->attrs.end()) continue;
         const std::vector<DepObject> attr{{DepObject::K::attribute, old->oid, std::string(c.column())}};
         if (!drop) {
-            LOGOS_TRY(const auto checks, retyped(st, attr, true));
+            LOGOS_TRY_VOID(retyped(st, attr, true));
+            LOGOS_TRY(const auto checks, checks_reading(st, attr));
             retyped_checks.insert(retyped_checks.end(), checks.begin(), checks.end());
             continue;
         }
@@ -539,7 +540,7 @@ Expected<void> alter_composite(Prepared& p, const std::shared_ptr<const UserType
             LOGOS_TRY_VOID(st.rename_field_uses(old->oid, c.column(), c.target()));
         }
         LOGOS_TRY_VOID(st.reread_views());
-        return checks_bind(st, retyped_checks);
+        return checks_hold(st, retyped_checks, ctx);   // S14
     };
     bool same = origin.size() == old->attrs.size();
     for (size_t i = 0; same && i < origin.size(); i++) same = origin[i] == int(i);
@@ -678,6 +679,28 @@ Unexpected fk_missing_column(const std::string& c)
     return sql_error("42703", std::format("column \"{}\" referenced in foreign key constraint does not exist", c));
 }
 
+// A foreign key's column and the referenced one, of the types `a` and `b`: their values compare.
+static Expected<void> fk_implementable(std::string_view fk, std::string_view col, SqlType a, std::string_view pcol, SqlType b)
+{
+    if (!fk_comparable(a, b)) {
+        return sql_error_detail("42804", std::format("foreign key constraint \"{}\" cannot be implemented", fk),
+                                std::format("Key columns \"{}\" of the referencing table and \"{}\" of the referenced table are of "
+                                            "incompatible types: {} and {}.", col, pcol,
+                                            type_name(unmodified(a)), type_name(unmodified(b))));   // format_type_be's: no modifier
+    }
+    // G15b: PostgreSQL's (ATAddForeignKeyConstraint): a nondeterministic
+    // collation's equality on one side only would match other rows.
+    const uint16_t ca = collatable(a) ? a.coll : 0, cb = collatable(b) ? b.coll : 0;
+    if (ca != cb && (collate_nondeterministic(ca) || collate_nondeterministic(cb))) {
+        return sql_error_detail("42804", std::format("foreign key constraint \"{}\" cannot be implemented", fk),
+                                std::format("Key columns \"{}\" of the referencing table and \"{}\" of the referenced table have "
+                                            "incompatible collations: \"{}\" and \"{}\".  If either collation is nondeterministic, "
+                                            "then both collations have to be the same.", col, pcol, collation_desc(ca).name,
+                                            collation_desc(cb).name));
+    }
+    return {};
+}
+
 // FK1: the foreign keys `defs` of the table `key` made (CREATE TABLE's,
 // ALTER TABLE ADD's): the parent resolved, its key found, the types
 // compared; `check_rows`: the table's rows checked (ALTER TABLE ADD without
@@ -798,25 +821,8 @@ Expected<void> create_fkeys(Storage& st, const std::string& key, const std::vect
             return sql_error("42830", std::format("there is no unique constraint matching given keys for referenced table \"{}\"", parent->name));
         }
         for (size_t i = 0; i < cols.size(); i++) {
-            const SqlType a = t->cols[size_t(cols[i])].type, b = parent->cols[size_t(pcols[i])].type;
-            if (!fk_comparable(a, b)) {
-                return sql_error_detail("42804", std::format("foreign key constraint \"{}\" cannot be implemented", fk.name),
-                                        std::format("Key columns \"{}\" of the referencing table and \"{}\" of the referenced table are of "
-                                                    "incompatible types: {} and {}.", t->cols[size_t(cols[i])].name,
-                                                    parent->cols[size_t(pcols[i])].name,
-                                                    // format_type_be's: no modifier
-                                                    type_name(unmodified(a)), type_name(unmodified(b))));
-            }
-            // G15b: PostgreSQL's (ATAddForeignKeyConstraint): a nondeterministic
-            // collation's equality on one side only would match other rows.
-            const uint16_t ca = collatable(a) ? a.coll : 0, cb = collatable(b) ? b.coll : 0;
-            if (ca != cb && (collate_nondeterministic(ca) || collate_nondeterministic(cb))) {
-                return sql_error_detail("42804", std::format("foreign key constraint \"{}\" cannot be implemented", fk.name),
-                                        std::format("Key columns \"{}\" of the referencing table and \"{}\" of the referenced table have "
-                                                    "incompatible collations: \"{}\" and \"{}\".  If either collation is nondeterministic, "
-                                                    "then both collations have to be the same.", t->cols[size_t(cols[i])].name,
-                                                    parent->cols[size_t(pcols[i])].name, collation_desc(ca).name, collation_desc(cb).name));
-            }
+            const auto &c = t->cols[size_t(cols[i])], &pc = parent->cols[size_t(pcols[i])];
+            LOGOS_TRY_VOID(fk_implementable(fk.name, c.name, c.type, pc.name, pc.type));
         }
         // The table's rows (ALTER TABLE ADD): each references a parent row
         // (P1c4a: a partitioned table's are its leaves', by their clones).
@@ -1164,29 +1170,127 @@ std::string row_relation(Storage& st, const Table& t, const Row& row, Ctx& ctx)
     return it == (*tree)->rels.end() ? t.name : it->second.name;
 }
 
+// S14: t's rows asked of those of its bound `checks` that are named, in one scan.
+static Expected<void> rows_meet(Storage& st, const Table& t, const RowChecks& checks, const std::vector<std::string>& names, Ctx& ctx)
+{
+    // By their names: a domain's constraints are first in `checks` (G3b).
+    std::vector<const RowChecks::value_type*> asked;
+    for (const auto& c: checks) {
+        if (std::ranges::find(names, c.first) != names.end()) asked.push_back(&c);
+    }
+    if (asked.empty()) return {};
+    const RowChecks::value_type* bad = nullptr;
+    Row failing;
+    LOGOS_TRY_VOID(st.stream(t, [&](int64_t, RowRef r) -> Expected<bool> {
+        if (ctx.due()) [[unlikely]] { LOGOS_TRY_VOID(ctx.poll_interrupt()); }
+        for (const auto* c: asked) {
+            LOGOS_TRY(auto v, eval(*c->second, r, ctx));
+            if (v.null || v.b) continue;
+            bad = c;
+            failing.assign(r.begin(), r.end());
+            return false;
+        }
+        return true;
+    }));
+    if (!bad) return {};
+    return about(sql_error("23514", std::format("check constraint \"{}\" of relation \"{}\" is violated by some row", bad->first,
+                                                row_relation(st, t, failing, ctx))),
+                 rel_object(&st, t, {}, bad->first));
+}
+
 Expected<void> check_rows(Storage& st, const Table& t, size_t check, Ctx& ctx)
 {
     TextPool pool;
     std::vector<SqlType> pts;
     Binder b(st, pool, pts);
     LOGOS_TRY(auto checks, compile(b.bind_checks(t)));
-    // By its name: a domain's constraints are first in `checks` (G3b).
-    const auto at = std::ranges::find_if(checks, [&](const auto& x) { return x.first == t.checks.at(check).name; });
-    if (at == checks.end()) return {};
-    const auto& [name, e] = *at;
-    bool bad = false;
-    Row failing;
-    LOGOS_TRY_VOID(st.stream(t, [&](int64_t, RowRef r) -> Expected<bool> {
-        if (ctx.due()) [[unlikely]] { LOGOS_TRY_VOID(ctx.poll_interrupt()); }
-        LOGOS_TRY(auto v, eval(*e, r, ctx));
-        bad = !v.null && !v.b;
-        if (bad) failing.assign(r.begin(), r.end());
-        return !bad;
-    }));
-    if (bad) {
-        return about(sql_error("23514", std::format("check constraint \"{}\" of relation \"{}\" is violated by some row", name,
-                                                    row_relation(st, t, failing, ctx))),
-                     rel_object(&st, t, {}, name));
+    return rows_meet(st, t, checks, {t.checks.at(check).name}, ctx);
+}
+
+Expected<void> checks_hold(Storage& st, const std::vector<DepObject>& checks, Ctx& ctx)
+{
+    using K = DepObject::K;
+    // A partition's CHECK that is its parent's too is asked with the parent's rows.
+    auto asked = [&](const Table& t, const Table::Check& c) {
+        return c.validated && std::ranges::find(checks, DepObject{K::check, t.oid, c.name}) != checks.end();
+    };
+    auto by_parent = [&](const Table& t, const Table::Check& c) {
+        const auto up = c.inherited > 0 && t.part_parent ? st.catalog().table_of_rid(t.part_parent) : nullptr;
+        if (!up) return false;
+        const auto pc = std::ranges::find(up->checks, c.name, &Table::Check::name);
+        return pc != up->checks.end() && asked(*up, *pc);
+    };
+    std::vector<uint64_t> tables;
+    for (const auto& c: checks) {
+        if (std::ranges::find(tables, c.rid) == tables.end()) tables.push_back(c.rid);
+    }
+    for (uint64_t oid: tables) {
+        const auto t = st.catalog().table_of_rid(oid);
+        if (!t) continue;
+        TextPool pool;
+        std::vector<SqlType> pts;
+        Binder b(st, pool, pts);
+        // S13: the table's CHECKs bind (their text is their CREATE's: no place in this statement).
+        auto bound = compile(b.bind_checks(*t));
+        if (!bound) return Unexpected(placeless(std::move(bound.error())));
+        std::vector<std::string> names;
+        for (const auto& c: t->checks) {
+            if (asked(*t, c) && !by_parent(*t, c)) names.push_back(c.name);
+        }
+        LOGOS_TRY_VOID(rows_meet(st, *t, *bound, names, ctx));
+    }
+    return {};
+}
+
+Expected<std::vector<DepObject>> fkeys_reading(Storage& st, const std::vector<DepObject>& cols, const Table& nt)
+{
+    using K = DepObject::K;
+    auto changed = [&](const Table& t, int c) { return std::ranges::find(cols, DepObject{K::column, t.oid, t.cols[size_t(c)].name}) != cols.end(); };
+    auto type_of = [&](const Table& t, int c) {
+        const auto& col = t.cols[size_t(c)];
+        return changed(t, c) ? nt.cols[size_t(nt.find(col.name))].type : col.type;
+    };
+    std::vector<std::pair<uint32_t, DepObject>> found;
+    for (const auto& t: st.catalog().contents().tables) {
+        for (const auto& fk: t->fkeys) {
+            const auto parent = st.catalog().table_of_rid(fk.parent);
+            if (!parent) continue;
+            bool reads = false;
+            for (size_t k = 0; k < fk.cols.size(); k++) {
+                const int c = column_at(*t, fk.cols[k]), pc = column_at(*parent, fk.parent_cols[k]);
+                if (c < 0 || pc < 0 || (!changed(*t, c) && !changed(*parent, pc))) continue;
+                reads = true;
+                LOGOS_TRY_VOID(fk_implementable(fk.name, t->cols[size_t(c)].name, type_of(*t, c), parent->cols[size_t(pc)].name, type_of(*parent, pc)));
+            }
+            if (reads) found.emplace_back(st.catalog().pg_oid(fk.oid), DepObject{K::fkey, t->oid, fk.name});
+        }
+    }
+    std::ranges::sort(found);
+    std::vector<DepObject> r;
+    for (auto& [oid, f]: found) r.push_back(std::move(f));
+    return r;
+}
+
+Expected<void> fkeys_hold(Storage& st, const std::vector<DepObject>& fkeys, Ctx& ctx)
+{
+    for (const auto& f: fkeys) {
+        const auto t = st.catalog().table_of_rid(f.rid);
+        if (!t) continue;
+        const auto fk = std::ranges::find(t->fkeys, f.name, &ForeignKey::name);
+        if (fk == t->fkeys.end() || !fk->validated || !fk->enforced) continue;
+        LOGOS_TRY_VOID(fk_rows_checked(st, *t, *fk, ctx));   // (a partitioned table's: its leaves' clones')
+    }
+    return {};
+}
+
+Expected<void> rewritten_row(Storage& st, const Table& t, const Row& old, const Table& nt, const std::vector<size_t>& cols,
+                             const RowChecks& computed, Row& row, Ctx& ctx)
+{
+    LOGOS_TRY_VOID(computed_row(nt, row, computed, ctx));
+    for (size_t c: cols) {
+        if (!row[c].null || !nt.cols[c].not_null) continue;
+        return about(sql_error("23502", std::format("column \"{}\" of relation \"{}\" contains null values", nt.cols[c].name, row_relation(st, t, old, ctx))),
+                     rel_object(&st, nt, nt.cols[c].name));
     }
     return {};
 }
@@ -1357,19 +1461,14 @@ Expected<void> add_table_constraint(Prepared& p, const std::string& key, Ctx& ct
     return st.rebuild(key, nt, rows.size(), [&](size_t i, Row& row) { rows.decode(i, row); }, all.second);
 }
 
-// G2: ALTER COLUMN TYPE's rows: each row's value converted (USING's
-// expression over the old row, else the column, by an assignment cast:
-// PostgreSQL's), the new rows checked (NOT NULL, the checks, the keys over
-// the column); the column's default and its foreign keys' types checked.
-// G2c: the conversion of ALTER COLUMN TYPE's column (USING's or an assignment
-// cast) and its default's, checked before the table's checks and generated
+// G2c: the conversion of ALTER COLUMN TYPE's column (USING's expression over the old row,
+// else the column, by an assignment cast), checked before the table's checks and generated
 // columns are bound again (PostgreSQL's ATPrepAlterColumnType, phase 1).
-Expected<BExprP> type_conversion(const Table& t, const Table& nt, const Stmt& s, Binder& b)
+Expected<SExpr> type_conversion(const Table& t, const Table& nt, const Stmt& s, Binder& b)
 {
     const AlterRef ar(s);   // B5g3
     const auto ar_using_expr = ar.using_expr();
-    const auto i = size_t(t.find(ar.column()));
-    const SqlType to = nt.cols[i].type;
+    const SqlType to = nt.cols[size_t(t.find(ar.column()))].type;
     const auto tn = type_name(to);
     auto src = ar_using_expr;
     if (!src) {
@@ -1389,80 +1488,54 @@ Expected<BExprP> type_conversion(const Table& t, const Table& nt, const Stmt& s,
         return sql_error_detail_hint("42804", std::format("column \"{}\" cannot be cast automatically to type {}", ar.column(), tn), {},
                                      std::format("You might need to specify \"USING {}::{}\".", sql_ident(ar.column()), tn));
     }
-    if (const auto& d = nt.cols[i].default_) {
-        LOGOS_TRY(auto de, b.bind_scalar(*d));
-        if (!b.coerce_assign(de, to, ar.column(), true)) {
-            return sql_error("42804", std::format("default for column \"{}\" cannot be cast automatically to type {}", ar.column(), tn));
-        }
-    }
-    return compile(std::move(*conv));
+    return conv;
 }
 
-Expected<Rows> alter_column_type(Storage& st, const Table& t, const Table& nt, const Stmt& s, const Rows& rows, const BExprP& conv,
-                                 const RowChecks& checks, Ctx& ctx)
+Expected<void> partition_keys_hold(Storage& st, const std::vector<DepObject>& cols, Ctx& ctx)
 {
-    const AlterRef ar(s);   // B5g3
-    const auto i = size_t(t.find(ar.column()));
-    const SqlType to = nt.cols[i].type;
-    // Its foreign keys' columns still comparable (PostgreSQL's ATPostAlterTypeCleanup
-    // makes them again).
-    const int16_t attnum = attnum_of(t, i);
-    auto incompatible = [&](const ForeignKey& fk, const Table& child, int cc, const Table& parent, int pc) {
-        const SqlType a = child.cols[size_t(cc)].type, p = parent.cols[size_t(pc)].type;
-        return sql_error_detail("42804", std::format("foreign key constraint \"{}\" cannot be implemented", fk.name),
-                                std::format("Key columns \"{}\" of the referencing table and \"{}\" of the referenced table are of "
-                                            "incompatible types: {} and {}.", child.cols[size_t(cc)].name, parent.cols[size_t(pc)].name,
-                                            type_name(unmodified(a)), type_name(unmodified(p))));
-    };
-    for (const auto& fk: nt.fkeys) {
-        const auto parent = fk.parent == t.oid ? std::shared_ptr<const Table>(&nt, [](const Table*) {}) : st.catalog().table_of_rid(fk.parent);
-        if (!parent) continue;
-        for (size_t k = 0; k < fk.cols.size(); k++) {
-            const int cc = column_at(nt, fk.cols[k]), pc = column_at(*parent, fk.parent_cols[k]);
-            if (cc < 0 || pc < 0 || (fk.cols[k] != attnum && !(fk.parent == t.oid && fk.parent_cols[k] == attnum))) continue;
-            if (!fk_comparable(nt.cols[size_t(cc)].type, parent->cols[size_t(pc)].type)) return incompatible(fk, nt, cc, *parent, pc);
+    std::set<uint64_t> seen;
+    for (const auto& c: cols) {
+        const auto t = seen.insert(c.rid).second ? st.catalog().table_of_rid(c.rid) : nullptr;
+        if (!t || !t->part_parent || t->part_spec) continue;
+        std::vector<size_t> own;
+        for (size_t i = 0; i < t->cols.size(); i++) {
+            if (std::ranges::find(cols, DepObject{DepObject::K::column, t->oid, t->cols[i].name}) != cols.end()) own.push_back(i);
         }
+        const bool keyed = std::ranges::any_of(t->uniques, [&](const UniqueKey& u) {
+            return std::ranges::any_of(own, [&](size_t i) { return std::ranges::find(u.cols, int(i)) != u.cols.end(); });
+        });
+        if (!keyed) continue;
+        LOGOS_TRY(const auto rows, st.read(*t));
+        LOGOS_TRY_VOID(keys_hold(*t, own, rows.first, ctx));
     }
-    for (const auto& [child, fk]: st.catalog().referencing(t.oid)) {
-        if (child->oid == t.oid) continue;   // its own: above
-        for (size_t k = 0; k < fk->cols.size(); k++) {
-            if (fk->parent_cols[k] != attnum) continue;
-            const int cc = column_at(*child, fk->cols[k]);
-            if (cc >= 0 && !fk_comparable(child->cols[size_t(cc)].type, to)) return incompatible(*fk, *child, cc, nt, int(i));
-        }
+    return {};
+}
+
+Expected<void> keys_hold(const Table& nt, const std::vector<size_t>& cols, const Rows& rows, Ctx& ctx)
+{
+    if (nt.part_spec) return {};   // its leaves': partition_keys_hold
+    for (const auto& u: nt.uniques) {
+        const bool reads = std::ranges::any_of(cols, [&](size_t c) { return std::ranges::find(u.cols, int(c)) != u.cols.end(); });
+        if (reads) { LOGOS_TRY_VOID(unique_rows(nt, u, rows, ctx)); }
     }
-    // The rows' checks: PostgreSQL's messages of a table's rows (ATRewriteTable's).
+    return {};
+}
+
+Expected<Rows> alter_column_types(Storage& st, const Table& t, const Table& nt, const std::vector<size_t>& cols,
+                                  const std::vector<BExprP>& convs, const Rows& rows, const RowChecks& computed, Ctx& ctx)
+{
     Rows out(types_of(nt));
-    Row r(t.cols.size());
+    Row r(t.cols.size()), nr;
     for (size_t n = 0; n < rows.size(); n++) {
         if (ctx.due()) [[unlikely]] { LOGOS_TRY_VOID(ctx.poll_interrupt()); }
         rows.decode(n, r);
-        LOGOS_TRY(auto v, eval(*conv, r, ctx));
-        r[i] = v;
-        for (const auto& [name, ce]: checks) {   // G4: the generated columns' again
-            if (!name.starts_with('\x02')) continue;
-            LOGOS_TRY(r[size_t(std::stoul(name.substr(1)))], eval(*ce, r, ctx));
-        }
-        for (size_t c = 0; c < nt.cols.size(); c++) {
-            if (r[c].null && nt.cols[c].not_null) {
-                return about(sql_error("23502", std::format("column \"{}\" of relation \"{}\" contains null values", nt.cols[c].name, nt.name)),
-                             rel_object(&st, nt, nt.cols[c].name));
-            }
-        }
-        for (const auto& [name, ce]: checks) {
-            if (name.starts_with('\x02')) continue;
-            LOGOS_TRY(auto ok, eval(*ce, r, ctx));
-            if (!ok.null && !ok.b) {
-                if (auto d = domain_of_check(name)) return domain_violation(d->first, d->second);
-                return sql_error("23514", std::format("check constraint \"{}\" of relation \"{}\" is violated by some row", name, nt.name));
-            }
-        }
-        LOGOS_TRY(uint32_t k, out.append(r));
+        nr = r;
+        for (size_t k = 0; k < cols.size(); k++) { LOGOS_TRY(nr[cols[k]], eval(*convs[k], r, ctx)); }
+        LOGOS_TRY_VOID(rewritten_row(st, t, r, nt, cols, computed, nr, ctx));
+        LOGOS_TRY(uint32_t k, out.append(nr));
         (void)k;
     }
-    for (const auto& u: nt.uniques) {
-        if (std::ranges::find(u.cols, int(i)) != u.cols.end()) { LOGOS_TRY_VOID(unique_rows(nt, u, out, ctx)); }
-    }
+    LOGOS_TRY_VOID(keys_hold(nt, cols, out, ctx));
     return out;
 }
 

@@ -464,6 +464,9 @@ public:
     // A table's CHECK constraints over its row: (name, boolean expression).
     using Checks = std::vector<std::pair<std::string, SExpr>>;
     Expected<Checks> bind_checks(const Table& t);
+    // S14: of these only what makes the rows' values of the columns `cols`: their generated
+    // values and their domains' constraints.
+    Expected<Checks> bind_computed(const Table& t, const std::vector<size_t>& cols);
     // One of t's CHECK constraints' expression, as bind_checks binds it.
     Expected<SExpr> bind_table_check(const Table& t, ExprRef e);
     // S6 (docs/sql-stored-expressions-design.md, D7): each node bound here, the position

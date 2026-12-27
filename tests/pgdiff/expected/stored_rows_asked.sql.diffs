@@ -1,0 +1,8 @@
+# stored_rows_asked.sql: the units known to differ from PostgreSQL 19 (docs/sql-stored-expressions-design.md, S14).
+104   # an index's expression's error has no place in this statement (H-R2)
+134   # a table's own CHECK over a function of its rows sees the new ones (S14), PostgreSQL's the old
+135   # as 134
+136   # as 134
+137   # as 134
+238   # ADD COLUMN .. UNIQUE is not supported
+368   # a CHECK over a STABLE function sees the new rows (S14), PostgreSQL's sees none

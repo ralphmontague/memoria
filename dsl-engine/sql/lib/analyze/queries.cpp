@@ -16,6 +16,7 @@
 
 #include "internal.hpp"
 #include "../ir/l2_write.hpp"
+#include <numeric>
 
 namespace memoria::sql {
 
@@ -1624,17 +1625,30 @@ Expected<SExpr> Binder::bind_index_part(ExprRef e, const Table& t, bool predicat
 Expected<Binder::Checks> Binder::bind_checks(const Table& t)
 {
     const auto in = doc_.scope(st_);
+    std::vector<size_t> all(t.cols.size());
+    std::iota(all.begin(), all.end(), size_t(0));
+    LOGOS_TRY(auto r, bind_computed(t, all));
+    for (const auto& c: t.checks) {
+        LOGOS_TRY(auto e, bind_table_check(t, *c.expr));
+        r.emplace_back(c.name, e);
+    }
+    return r;
+}
+
+Expected<Binder::Checks> Binder::bind_computed(const Table& t, const std::vector<size_t>& cols)
+{
+    const auto in = doc_.scope(st_);
     Checks r;
     // G4: the generated columns' values first, named "\x02<column>" (check_row
     // writes them into the row; the checks then see them).
-    for (size_t i = 0; i < t.cols.size(); i++) {
+    for (size_t i: cols) {
         if (!t.cols[i].generated) continue;
         LOGOS_TRY(auto e, bind_generated(t, i, false));
         r.emplace_back(std::format("\x02{}", i), e);
     }
     // G3b: the columns' domains' constraints first (a domain's base domain's
     // before its own), named "\x01<domain>\x01<constraint>" (empty: NOT NULL).
-    for (size_t i = 0; i < t.cols.size(); i++) {
+    for (size_t i: cols) {
         const auto& col = t.cols[i];
         if (!col.domain_elem) continue;
         auto d = st_.catalog().user_type_by_rid(col.domain_elem);
@@ -1645,7 +1659,8 @@ Expected<Binder::Checks> Binder::bind_checks(const Table& t)
         LOGOS_TRY(auto c, domain_checked(v, *d, 2));
         r.emplace_back(std::format("\x01{}\x01", d->name), std::move(c));
     }
-    for (const auto& col: t.cols) {
+    for (size_t i: cols) {
+        const auto& col = t.cols[i];
         if (!col.domain) continue;
         std::vector<std::shared_ptr<const UserType>> chain;
         for (auto d = st_.catalog().user_type_by_rid(col.domain); d; d = d->parent ? st_.catalog().user_type_by_rid(d->parent) : nullptr) {
@@ -1657,16 +1672,12 @@ Expected<Binder::Checks> Binder::bind_checks(const Table& t)
                 LOGOS_TRY(auto c, bind_check_over(*domain_check_over(check, col.name), t));
                 // PostgreSQL's messages name the column's domain (a base domain's checks too).
                 // S6b2: the column's position after it, for its errors' places.
-                r.emplace_back(std::format("\x01{}\x01{}\x01{}", chain.back()->name, name, &col - t.cols.data()), std::move(c));
+                r.emplace_back(std::format("\x01{}\x01{}\x01{}", chain.back()->name, name, i), std::move(c));
                 return {};
             };
             if (d->not_null) { LOGOS_TRY_VOID(one(nullptr, "")); }
             for (const auto& c: d->checks) { LOGOS_TRY_VOID(one(c.expr, c.name)); }
         }
-    }
-    for (const auto& c: t.checks) {
-        LOGOS_TRY(auto e, bind_table_check(t, *c.expr));
-        r.emplace_back(c.name, e);
     }
     return r;
 }

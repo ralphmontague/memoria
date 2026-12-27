@@ -560,9 +560,7 @@ Expected<void> apply_alter_body(Table& t, const Stmt& s, const TypeScope* scope)
             if (!name.empty() && taken(name)) {
                 return sql_error("42710", std::format("constraint \"{}\" for relation \"{}\" already exists", name, t.name));
             }
-            if (name.empty()) {
-                name = choose_name(t.name, c.name, "check", taken);
-            }
+            if (name.empty()) name = check_name(t, t.name, *k.expr);
             t.checks.push_back(Table::Check{name, k.expr});
         }
     }

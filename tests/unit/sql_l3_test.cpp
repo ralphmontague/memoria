@@ -1597,3 +1597,99 @@ TEST_CASE("sql l3: S13, ALTER COLUMN TYPE sees what reads the column", "[sql][l3
         std::filesystem::remove(path, ec);
     }
 }
+
+// S14 (docs/sql-stored-expressions-design.md): a table's rows written anew: a statement's type changes are one, and what
+// reads the changed columns is asked: CHECKs, keys, foreign keys, the valid ones only.
+TEST_CASE("sql l3: S14, the rows an ALTER TABLE writes anew are asked", "[sql][l3]")
+{
+    using Rows = std::vector<std::string>;
+    struct Flag {
+        Flag() { Binder::check_resolutions = true; }
+        ~Flag() { Binder::check_resolutions = false; }
+    } flag;
+    for (auto kind: {StoreKind::memory, StoreKind::oltp}) {
+        const char* dir = std::getenv("TMPDIR");
+        const auto path = std::filesystem::path(dir && *dir ? dir : "/tmp") / std::format("sql-l3-rows-asked-{}-{}.db", int(kind), ::getpid());
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+        auto opened = [&] {
+            auto db = Database::open(path.string(), kind);
+            if (!db) FAIL(memoria::to_string(db.error()));
+            return db;
+        };
+        auto refused = [&](Database& db, const char* sql, const char* state, const char* message) {
+            INFO(sql);
+            auto r = db.exec(sql);
+            REQUIRE(!r);
+            CHECK(sqlstate(r.error()) == state);
+            CHECK(sql_message(r.error()) == message);
+        };
+        {
+            auto db = opened();
+            for (const char* s: {
+                     "CREATE TABLE t (a int, b int, UNIQUE (a, b), CHECK (a <> b))",
+                     "INSERT INTO t VALUES (1, 2), (3, 4)",
+                     "CREATE TABLE w (a int, b int)",
+                     "INSERT INTO w VALUES (1, 5)",
+                     "CREATE FUNCTION wr() RETURNS w LANGUAGE sql AS 'SELECT * FROM w LIMIT 1'",
+                     "CREATE TABLE k (x int CONSTRAINT kc CHECK (x < (wr()).b - (wr()).a))",
+                     "INSERT INTO k VALUES (3)",
+                     "CREATE TABLE n (x int)",
+                     "INSERT INTO n VALUES (100)",
+                     "ALTER TABLE n ADD CONSTRAINT nc CHECK (x < (wr()).b) NOT VALID",
+                     "CREATE TABLE pa (id int PRIMARY KEY)",
+                     "CREATE TABLE ch (pid int REFERENCES pa)",
+                     "INSERT INTO pa VALUES (1), (2)",
+                     "INSERT INTO ch VALUES (2)",
+                     "CREATE TABLE p (k int, v int) PARTITION BY RANGE (k)",
+                     "CREATE TABLE p1 PARTITION OF p FOR VALUES FROM (0) TO (10)",
+                     "INSERT INTO p VALUES (1, 1), (2, 2)",
+                     "ALTER TABLE p1 ADD CONSTRAINT p1u UNIQUE (v), ADD CONSTRAINT p1c CHECK (v < 50)",
+                     "CREATE TABLE g (a int, g int GENERATED ALWAYS AS (a * 2) STORED UNIQUE)",
+                     "INSERT INTO g VALUES (1), (2)",
+                 }) {
+                INFO(s);
+                CHECK(run(*db, s) == "ok");
+            }
+            REQUIRE(db->close());
+        }
+        {
+            auto db = opened();
+            // One change: the columns exchanged; the key and the CHECK over both see the new rows alone.
+            CHECK(run(*db, "ALTER TABLE t ALTER a TYPE bigint USING b, ALTER b TYPE bigint USING a") == "ok");
+            CHECK(column_of(*db, "SELECT a::text || ' ' || b FROM t ORDER BY a") == Rows{"2 1", "4 3"});
+            CHECK(run(*db, "ALTER TABLE t ALTER a TYPE int USING 0, ALTER b TYPE int USING b") == "ok");
+            refused(*db, "ALTER TABLE t ALTER a TYPE int, ALTER a TYPE text", "0A000", "cannot alter type of column \"a\" twice");
+            refused(*db, "ALTER TABLE t ALTER a TYPE int USING b", "23514", "check constraint \"t_check\" of relation \"t\" is violated by some row");
+            // Another table's rows; those a NOT VALID one let in are not asked.
+            refused(*db, "ALTER TABLE w ALTER a TYPE int USING 4", "23514", "check constraint \"kc\" of relation \"k\" is violated by some row");
+            CHECK(run(*db, "ALTER TABLE w ALTER a TYPE bigint USING 4, ALTER b TYPE bigint USING 8") == "ok");
+            CHECK(run(*db, "ALTER TABLE n ALTER x TYPE bigint, ADD y int DEFAULT 1") == "ok");
+            // Foreign keys, from both sides.
+            const char* fk = "insert or update on table \"ch\" violates foreign key constraint \"ch_pid_fkey\"";
+            refused(*db, "ALTER TABLE pa ALTER id TYPE int USING id + 100", "23503", fk);
+            refused(*db, "ALTER TABLE ch ALTER pid TYPE int USING pid + 100", "23503", fk);
+            CHECK(run(*db, "ALTER TABLE pa ALTER id TYPE bigint USING 3 - id") == "ok");
+            // A partition's own key and CHECK; a CHECK that comes with a column.
+            refused(*db, "ALTER TABLE p ALTER v TYPE int USING 5", "23505", "could not create unique index \"p1u\"");
+            refused(*db, "ALTER TABLE p ALTER v TYPE int USING v + 48", "23514", "check constraint \"p1c\" of relation \"p1\" is violated by some row");
+            refused(*db, "ALTER TABLE p ALTER v TYPE int USING NULL, ALTER v SET NOT NULL", "23502", "column \"v\" of relation \"p1\" contains null values");
+            refused(*db, "ALTER TABLE p ADD c int DEFAULT 3 CHECK (c < 2)", "23514", "check constraint \"p_c_check\" of relation \"p1\" is violated by some row");
+            // A generated column's key.
+            refused(*db, "ALTER TABLE g ALTER g SET EXPRESSION AS (5)", "23505", "could not create unique index \"g_g_key\"");
+            refused(*db, "ALTER TABLE g ALTER g TYPE bigint USING 5", "42611", "cannot specify USING when altering type of generated column");
+            REQUIRE(db->close());
+        }
+        auto db = opened();
+        CHECK(column_of(*db, "SELECT a::text || ' ' || b FROM t ORDER BY b") == Rows{"0 1", "0 3"});
+        CHECK(column_of(*db, "SELECT a::text || ' ' || b FROM w") == Rows{"4 8"});
+        CHECK(column_of(*db, "SELECT id::text FROM pa ORDER BY id") == Rows{"1", "2"});
+        CHECK(column_of(*db, "SELECT v::text FROM p ORDER BY k") == Rows{"1", "2"});
+        CHECK(column_of(*db, "SELECT g::text FROM g ORDER BY a") == Rows{"2", "4"});
+        CHECK(run(*db, "INSERT INTO k VALUES (4)") == "23514");
+        CHECK(run(*db, "INSERT INTO n VALUES (9, 9)") == "23514");
+        CHECK(run(*db, "INSERT INTO ch VALUES (3)") == "23503");
+        REQUIRE(db->close());
+        std::filesystem::remove(path, ec);
+    }
+}

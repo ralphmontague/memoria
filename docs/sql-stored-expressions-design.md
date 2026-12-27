@@ -4,8 +4,8 @@ Status: built 2026-12-22: S1, S2, S3, S4a, S4b, S4c, S4d, S5, S6a, S6b, S6b2 and
 4); S4c and S6 approved 2026-12-22; S7 built 2026-12-25: catalog format 3, older stores
 refused, the text paths of tables, indexes and domains removed; S8 (names under any
 search path) built 2026-12-27; S9 (dependencies by identifier): built 2026-12-27; S10 (fields
-named by their types), S11 (a field dropped), S12 (a column dropped) and S13
-(a column's type changed): built 2026-12-27,
+named by their types), S11 (a field dropped), S12 (a column dropped), S13
+(a column's type changed) and S14 (the rows asked again): built 2026-12-27,
 catalog format 8 (M2 of
 [sql-architecture-design.md](sql-architecture-design.md); the IRs per
 [sql-ir-design.md](sql-ir-design.md)).
@@ -1012,12 +1012,50 @@ without its history), so S4 introduces the format number and the migration (D8).
 
    **Law.** After ALTER COLUMN TYPE and ALTER ATTRIBUTE TYPE each stored definition binds.
 
-   **Not done.** Another table's CHECK that follows is not asked of that table's rows again, as
-   PostgreSQL does.
-
    **Tests**: `sql l3: S13, ...` (both stores, opens); `tests/pgdiff/inputs/stored_column_type.sql`,
    whose differences are the views that stay (above) and two messages (a DEFAULT is called one, a
    domain is named).
+
+14. **S14. A table written anew, and which rows are asked again.** Decided and built 2026-12-27.
+
+   **What was wrong.** ALTER COLUMN TYPE, ADD COLUMN and SET EXPRESSION write a table's rows anew,
+   each asking its own set of constraints, too few or too many.
+   - Two TYPE actions of a statement ran one after the other, the second's USING over the first's
+     rows: `ALTER a TYPE int USING b, ALTER b TYPE int USING a` lost a's values instead of
+     exchanging them, and a CHECK or a key over both was asked between them.
+   - A foreign key was compared by its types only: `ALTER id TYPE int USING id + 100` left the
+     referencing rows without their parents, in silence. Another table's CHECK was bound again, its
+     rows not asked. A partition's own CHECK was not asked either, nor one that comes with ADD
+     COLUMN of a partitioned table.
+   - A unique key was not asked after SET EXPRESSION, nor a partition's own one: two rows of one
+     key stayed in it.
+   - A CHECK that is NOT VALID was asked, so no column of such a table could change its type and
+     none with a default could be added.
+
+   **The rule.**
+   - A statement's TYPE actions are one change: every USING reads the old row, the table is written
+     once, a column named twice is refused (0A000).
+   - What a row is made with is asked while it is written: its generated values, the domain's
+     constraints and NOT NULL, of the columns that change and no others.
+   - What the rows have to meet is asked once the table is written, of the valid constraints that
+     read a changed column, the table's, its partitions' and other tables', one scan a table: CHECKs
+     (`checks_hold`), then the foreign keys of both directions (`fkeys_hold`). With ADD COLUMN: the
+     CHECKs that come with it. Unique keys of a changed column before them, a partitioned table's
+     by its leaves.
+   - The error names the constraint and the relation its row is in, a partition's its own name
+     (23514 `... is violated by some row`, 23502 `... contains null values`).
+
+   **Kept apart from PostgreSQL.** A CHECK that reads the table through a STABLE function sees the
+   new rows. PostgreSQL's sees none of them (its snapshot is the statement's), so a violation can
+   pass there; the same of a table's own CHECK that reads the table by a function, asked there
+   while the rows are written.
+
+   **Law.** After an ALTER TABLE that writes rows anew each valid CHECK, unique key and foreign key
+   that reads a changed column holds.
+
+   **Tests**: `sql l3: S14, ...` (both stores, opens); `tests/pgdiff/inputs/stored_rows_asked.sql`,
+   whose differences are the CHECKs over functions (above), an index's error without its place and
+   ADD COLUMN .. UNIQUE, not supported.
 
 ## 5. Costs
 

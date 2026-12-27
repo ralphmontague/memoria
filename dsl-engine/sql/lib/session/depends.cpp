@@ -779,10 +779,9 @@ std::vector<DepObject> column_and_partitions(const Storage& st, const Table& t, 
     return r;
 }
 
-Expected<std::vector<uint64_t>> retyped(Storage& st, const std::vector<DepObject>& roots, bool views)
+Expected<void> retyped(Storage& st, const std::vector<DepObject>& roots, bool views)
 {
     DependencyWalk w(st);
-    std::vector<uint64_t> again;
     for (const auto& r: roots) {
         LOGOS_TRY(const auto users, w.users(r));
         for (const auto& u: users) {
@@ -806,25 +805,44 @@ Expected<std::vector<uint64_t>> retyped(Storage& st, const std::vector<DepObject
                     if (views) return no("by a view or rule", "rule _RETURN on ");
                     break;
                 }
-                case K::check: again.push_back(u.it.rid); break;
-                default: break;   // keys, sequences: made again with the table
+                default: break;   // CHECKs: checks_reading; keys, sequences: made again with the table
             }
         }
     }
-    return again;
+    return {};
 }
 
-Expected<void> checks_bind(Storage& st, const std::vector<uint64_t>& tables)
+Expected<std::vector<DepObject>> checks_reading(Storage& st, const std::vector<DepObject>& roots)
 {
-    for (uint64_t oid: tables) {
-        const auto t = st.catalog().table_of_rid(oid);
+    std::vector<DepObject> r;
+    auto add = [&](DepObject c) {
+        if (std::ranges::find(r, c) == r.end()) r.push_back(std::move(c));
+    };
+    for (const auto& c: roots) {
+        const auto t = c.kind == K::column ? st.catalog().table_of_rid(c.rid) : nullptr;
         if (!t) continue;
-        TextPool pool;
-        std::vector<SqlType> pts;
-        Binder b(st, pool, pts);
-        if (auto r = b.bind_checks(*t); !r) return Unexpected(placeless(std::move(r.error())));
+        for (const auto& k: t->checks) {
+            if (k.expr && reads_column(*k.expr, c.name)) add({K::check, t->oid, k.name});
+        }
     }
-    return {};
+    DependencyWalk w(st);
+    for (const auto& c: roots) {
+        LOGOS_TRY(const auto users, w.users(c));
+        for (const auto& u: users) {
+            if (u.it.kind == K::check) add(u.it);
+        }
+    }
+    return r;
+}
+
+Expected<const DepObject*> named_root(Storage& st, const std::vector<DepObject>& roots, const DepObject& by)
+{
+    DependencyWalk w(st);
+    for (const auto& c: roots) {
+        LOGOS_TRY(const auto users, w.users(c));
+        if (std::ranges::find(users, by, &Dependent::it) != users.end()) return &c;
+    }
+    return nullptr;
 }
 
 std::optional<DepObject> relation_object(const Storage& st, const std::string& key)

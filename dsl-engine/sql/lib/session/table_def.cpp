@@ -322,6 +322,18 @@ Expected<void> partition_check_row(const Table& t, const Row& row, const RowChec
     return {};
 }
 
+Expected<void> computed_row(const Table& t, Row& row, const RowChecks& computed, Ctx& ctx)
+{
+    size_t at = 0;
+    for (; at < computed.size() && computed[at].first.starts_with('\x02'); at++) {
+        const size_t c = size_t(std::stoul(computed[at].first.substr(1)));
+        auto ev = eval(*computed[at].second, row, ctx);
+        if (!ev) return Unexpected(generated_error(std::move(ev.error()), t, c, row, ctx));
+        row[c] = std::move(*ev);
+    }
+    return domain_check_row(t, row, computed, ctx, at);
+}
+
 Expected<void> check_row(const Table& t, Row& row, const RowChecks& checks, Ctx& ctx)
 {
     // G4: the generated columns' values (first in `checks`), in the columns' order.
