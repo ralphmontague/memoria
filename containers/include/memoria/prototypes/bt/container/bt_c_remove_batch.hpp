@@ -257,8 +257,8 @@ struct MEMORIA_PART(bt::Access::write) RemoveBatchPart {
             return {};
         }
 
-        const size_t idx = self.ctr_get_child_idx(path[level], path[level - 1]->id());
-        LOGOS_TRY_VOID(self.ctr_remove_branch_content(path, level, idx, idx + 1));
+        const size_t child_idx = self.ctr_get_child_idx(path[level], path[level - 1]->id());
+        LOGOS_TRY(const size_t idx, self.ctr_remove_branch_content(path, level, child_idx, child_idx + 1));
 
         const bool before = idx > 0;
         TreeNodeConstPtr node = path[level];

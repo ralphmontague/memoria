@@ -128,7 +128,15 @@ public:
             return node.try_remove_entries(std::forward<decltype(args)>(args)...);
         }
     };
-    Expected<void> ctr_remove_branch_content(this MyType& self, TreePathT& path, size_t level, size_t start, size_t end);
+    // Removes [start, end) of the branch node of `path` at `level`, and lets the children go. `path` then points to the
+    // node that has the entry before `start`, or the first after the range when there is none before it: the node may
+    // have been split (ctr_remove_branch_entries()). The range began at the returned index of that node.
+    Expected<size_t> ctr_remove_branch_content(this MyType& self, TreePathT& path, size_t level, size_t start, size_t end);
+
+    // The same without the children. A removal can need room: which children begin a key is a run-length coded bitmap, and
+    // a run cut inside its pattern is some runs on each side. A full node is split then, so that both parts keep some
+    // entries, and each has room for its part of the removal.
+    Expected<size_t> ctr_remove_branch_entries(this MyType& self, TreePathT& path, size_t level, size_t start, size_t end);
 };
 
 } // namespace bt
@@ -379,7 +387,7 @@ Expected<void> bt::BranchCommonPart<Ctx>::ctr_split_path_raw(this MyType& self, 
 }
 
 template <typename Ctx>
-Expected<void> bt::BranchCommonPart<Ctx>::ctr_remove_branch_content(this MyType& self, TreePathT& path, size_t level, size_t start, size_t end)
+Expected<size_t> bt::BranchCommonPart<Ctx>::ctr_remove_branch_content(this MyType& self, TreePathT& path, size_t level, size_t start, size_t end)
 {
 
     LOGOS_TRY_VOID(self.ctr_cow_clone_path(path, level));
@@ -396,11 +404,55 @@ Expected<void> bt::BranchCommonPart<Ctx>::ctr_remove_branch_content(this MyType&
         LOGOS_TRY_VOID(self.ctr_unref_block(id));
     }
 
-    PkdUpdateStatus status = self.branch_dispatcher().dispatch(path[level].as_mutable(), RemoveSpaceFn(), start, end);
-    assert_success(status);
-    LOGOS_TRY_VOID(self.ctr_update_path(path, level));
+    return self.ctr_remove_branch_entries(path, level, start, end);
+}
 
-    return {};
+template <typename Ctx>
+Expected<size_t> bt::BranchCommonPart<Ctx>::ctr_remove_branch_entries(this MyType& self, TreePathT& path, size_t level, size_t start, size_t end)
+{
+    const auto remove = [&](size_t from, size_t to) {
+        return self.branch_dispatcher().dispatch(path[level].as_mutable(), RemoveSpaceFn(), from, to);
+    };
+
+    if (MMA_LIKELY(is_success(remove(start, end))))
+    {
+        LOGOS_TRY_VOID(self.ctr_update_path(path, level));
+        return start;
+    }
+
+    // Neither part may be left empty.
+    const size_t size = self.ctr_get_node_size(path[level], 0);
+    size_t split_at = size / 2;
+    if (start == 0 && split_at <= end) {
+        split_at = end + 1;
+    }
+    else if (end == size && split_at >= start) {
+        split_at = start - 1;
+    }
+    if (MMA_UNLIKELY(split_at == 0 || split_at >= size)) {
+        panic("Removal of [{}, {}) of {} entries does not fit in branch node {}", start, end, size, path[level]->id());
+    }
+
+    LOGOS_TRY_VOID(self.ctr_split_path_raw(path, level, split_at));
+
+    if (end > split_at)
+    {
+        const PkdUpdateStatus right = remove(std::max(start, split_at) - split_at, end - split_at);
+        assert_success(right);
+        LOGOS_TRY_VOID(self.ctr_update_path(path, level));
+    }
+    if (start > split_at) {
+        return start - split_at;
+    }
+
+    LOGOS_TRY_VOID(self.ctr_expect_prev_node(path, level));
+    if (start < split_at)
+    {
+        const PkdUpdateStatus left = remove(start, std::min(end, split_at));
+        assert_success(left);
+        LOGOS_TRY_VOID(self.ctr_update_path(path, level));
+    }
+    return start;
 }
 
 }

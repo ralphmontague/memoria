@@ -57,11 +57,6 @@ public:
 public:
 
 
-    struct TryRemoveNonLeafNodeEntryFn {
-        auto treeNode(auto&& node, auto&&... args) const {
-            return node.try_remove_entries(std::forward<decltype(args)>(args)...);
-        }
-    };
     Expected<void> ctr_remove_branch_node_entry(this MyType& self, TreePathT& path, size_t level, size_t idx) ;
 
     struct UpdateNodeFn {
@@ -85,14 +80,10 @@ Expected<void> bt::BranchVariablePart<Ctx>::ctr_remove_branch_node_entry(this My
 
     LOGOS_TRY_VOID(self.ctr_cow_clone_path(path, level));
 
-    TreeNodeConstPtr node = path[level];
-    LOGOS_TRY_VOID(self.ctr_update_block_guard(node));
+    LOGOS_TRY_VOID(self.ctr_update_block_guard(path[level]));
 
-    PkdUpdateStatus status = self.branch_dispatcher().dispatch(node.as_mutable(), TryRemoveNonLeafNodeEntryFn(), start, start + 1);
-    assert_success(status);
-
-    LOGOS_TRY_VOID(self.ctr_update_path(path, level));
-
+    // The only caller is a merge: `start` is the merged node's, and `path` stays that of the one it went to, before it.
+    LOGOS_TRY_VOID(self.ctr_remove_branch_entries(path, level, start, start + 1));
     return {};
 }
 
