@@ -346,6 +346,23 @@ std::optional<Reply> check_modern_meta(const Message& m) {
     return std::nullopt;
 }
 
+// An argument that the tool does not have: what to say of it. It was passed over, and who misspelt one was told that all
+// is done.
+std::optional<std::string> strange_argument(const Tool& tool, const Object& args) {
+    const auto schema = parse_json(tool.input_schema);
+    if (!schema || args.is_null()) return std::nullopt;
+    const auto open = schema->root().get("additionalProperties");
+    const auto known = schema->root().get("properties");
+    if (!open || !known || !known->is_map() || open->as_bool().value_or(true)) return std::nullopt;
+    std::string strange, has;
+    args.as_map().for_each([&](std::string_view k, logos::writ::AnyVal) {
+        if (strange.empty() && !known->get(k)) strange = k;
+    });
+    if (strange.empty()) return std::nullopt;
+    known->as_map().for_each([&](std::string_view k, logos::writ::AnyVal) { has += (has.empty() ? "" : ", ") + std::string(k); });
+    return "'" + std::string(tool.name) + "' has no argument '" + strange + "'" + (has.empty() ? ": it has none" : "; it has: " + has) + ". Nothing was done";
+}
+
 Reply call_tool(const Message& m, Era era, Service& service) {
     const auto& id_json = m.id_json;
     if (!m.name) return reply(error_response(id_json, invalid_params, "Invalid params: name (a string) is required"));
@@ -358,6 +375,7 @@ Reply call_tool(const Message& m, Era era, Service& service) {
     for (auto& t: service.tools())
         if (t.name == *m.name) def = &t;
     if (!def) return reply(error_response(id_json, invalid_params, "Unknown tool: " + *m.name));
+    if (auto strange = strange_argument(*def, args)) return reply(result_for(era, service.about(), id_json, tool_result(*strange, true)));
     const auto done = service.call(def->name, args);
     return reply(result_for(era, service.about(), id_json, tool_result(done ? *done : done.error().message, !done)));
 }

@@ -1334,7 +1334,8 @@ Expected<void> bind(Prepared& p);
 void describe_dml(Prepared& p);
 Expected<void> prepare_ctes(Prepared& p, std::vector<CteRef> with, bool recursive, const std::shared_ptr<const void>& doc);
 
-Expected<void> run_fn_statement(Prepared& p, std::span<const Value> args, Ctx& outer, size_t max_rows, std::vector<Value>* one);
+Expected<void> run_fn_statement(Prepared& p, std::span<const Value> args, Ctx& outer, size_t max_rows, std::vector<Value>* one,
+                                NestedStmt* nested = nullptr);
 Expected<void> run_maintenance(Prepared& p);
 Expected<void> set_transaction_snapshot(Prepared& p);
 Expected<StmtRowsScope> run_cte_stmts(Prepared& p, Ctx& ctx);
@@ -1589,7 +1590,6 @@ bool transaction_read_only(const Engine& e);
 Expected<std::vector<StmtP>> fn_statements(const Function& f, int& shift);
 std::string statement_word(const Stmt& s);
 Expected<std::shared_ptr<FnBody>> make_fn_body(Engine& e, const Function& f, bool at_call = true);
-Expected<void> run_fn_statement(Prepared& p, std::span<const Value> args, Ctx& outer, size_t max_rows, std::vector<Value>* one);
 Expected<std::shared_ptr<NestedStmt>> nested_prepare_in(Engine& e, std::string_view sql);
 Expected<NestedResult> nested_run_in(Engine& e, NestedStmt& ns, const ParamScope* scope, std::span<const SqlType> types,
                                      std::span<const Value> params, Ctx& ctx, size_t max_rows);

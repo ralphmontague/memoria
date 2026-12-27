@@ -51,8 +51,6 @@
 771   # composite types and domains: not in the engine
 776   # differs: create or replace function unreserved_test() returns int as $$
 777   # differs: select unreserved_test();
-809   # composite types and domains: not in the engine
-810   # composite types and domains: not in the engine
 824   # differs: explain (verbose, costs off)
 826   # differs: explain (verbose, costs off)
 828   # differs: explain (verbose, costs off)

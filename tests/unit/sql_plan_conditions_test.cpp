@@ -1,0 +1,426 @@
+// Copyright 2026 Ralph Montague
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Where a plan's conditions are computed (docs/sql-plan-conditions-design.md): below outer joins, once before the rows,
+// by an index that the statement makes.
+//
+// The law: `c` and `(c OR random() < 0)` are one condition, and the second stays where it is written, since it is not
+// steady. A query gives the same rows with either.
+
+#include <memoria/sql/database.hpp>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <chrono>
+#include <format>
+#include <random>
+#include <string>
+#include <vector>
+
+using namespace memoria;
+using namespace memoria::sql;
+
+namespace {
+
+Database memory()
+{
+    auto db = Database::open();
+    REQUIRE(db);
+    return std::move(*db);
+}
+
+void exec(Database& db, std::string_view text)
+{
+    auto r = db.exec(text);
+    if (!r) FAIL(std::string(text) + ": " + sql_message(r.error()));
+}
+
+// The rows, sorted; an error's SQLSTATE.
+std::vector<std::string> rows(Database& db, std::string_view sql)
+{
+    auto st = db.prepare(sql);
+    if (!st) return {"error " + std::string(sqlstate(st.error()))};
+    std::vector<std::string> out;
+    while (true) {
+        auto r = st->step();
+        if (!r) return {"error " + std::string(sqlstate(r.error()))};
+        if (!*r) break;
+        std::string line;
+        for (size_t i = 0; i < st->column_count(); i++) {
+            auto t = format(st->column(i));
+            line += (i ? "|" : "") + (t ? std::string(*t) : std::string("-"));
+        }
+        out.push_back(std::move(line));
+    }
+    std::ranges::sort(out);
+    return out;
+}
+
+std::string one(Database& db, std::string_view sql)
+{
+    const auto r = rows(db, sql);
+    return r.empty() ? std::string("none") : r[0];
+}
+
+// A plan's lines, indents and all.
+std::string plan(Database& db, std::string_view sql)
+{
+    auto st = db.prepare("EXPLAIN " + std::string(sql));
+    if (!st) FAIL(std::string(sql) + ": " + sql_message(st.error()));
+    std::string out;
+    while (true) {
+        auto r = st->step();
+        REQUIRE(r);
+        if (!*r) break;
+        std::string line(*format(st->column(0)));
+        const size_t at = line.find("->  ");
+        out += (out.empty() ? "" : "; ") + (at == std::string::npos ? line : line.substr(at + 4));
+    }
+    return out;
+}
+
+bool has(const std::string& text, std::string_view part) { return text.find(part) != std::string::npos; }
+
+std::string held(const std::string& c) { return "(" + c + " OR random() < 0)"; }
+
+Database three_tables()
+{
+    auto db = memory();
+    exec(db, "CREATE TABLE t(id int PRIMARY KEY, k int, s text); CREATE TABLE u(id int PRIMARY KEY, k int, s text); CREATE TABLE v(id int, k bigint, s text)");
+    exec(db, "INSERT INTO t SELECT i, CASE WHEN i % 5 = 0 THEN NULL ELSE i % 7 END, 's' || i % 4 FROM generate_series(1, 23) i");
+    exec(db, "INSERT INTO u SELECT i, CASE WHEN i % 6 = 0 THEN NULL ELSE i % 9 END, CASE WHEN i % 4 = 0 THEN NULL ELSE 's' || i % 5 END FROM generate_series(1, 19) i");
+    exec(db, "INSERT INTO v SELECT i % 11, CASE WHEN i % 3 = 0 THEN NULL ELSE i % 8 END, 's' || i % 6 FROM generate_series(1, 17) i");
+    exec(db, "CREATE VIEW tu AS SELECT t.id, t.k, u.id AS uid, u.k AS uk, u.s AS us FROM t LEFT JOIN u ON u.k = t.k");
+    exec(db, "CREATE VIEW vs AS SELECT k, count(*) AS n, min(id) AS least FROM v GROUP BY k");
+    return db;
+}
+
+}
+
+TEST_CASE("sql plan conditions: P1 below an outer join", "[sql][plan_conditions]")
+{
+    auto db = memory();
+    exec(db, "CREATE TABLE a(id int PRIMARY KEY, x int, y int); CREATE TABLE b(id int PRIMARY KEY, x int, y int); CREATE TABLE c(id int PRIMARY KEY, x int, y int)");
+    exec(db, "INSERT INTO a SELECT i, i % 50, i FROM generate_series(1, 1000) i; INSERT INTO b SELECT i, i % 50, i FROM generate_series(1, 1000) i; INSERT INTO c SELECT i, i % 50, i FROM generate_series(1, 1000) i");
+    exec(db, "CREATE INDEX b_x ON b(x)");
+    // Of the kept side: read by its index, and few rows then find the other side's by its.
+    auto p = plan(db, "SELECT * FROM a LEFT JOIN b ON b.x = a.x WHERE a.id < 5");
+    CHECK(has(p, "Index Scan a (range of id)"));
+    p = plan(db, "SELECT * FROM a LEFT JOIN b ON b.x = a.x WHERE a.id = 5");
+    CHECK(has(p, "Bind Left Join (per row)"));
+    CHECK(has(p, "Index Scan b (x)"));
+    p = plan(db, "SELECT * FROM a RIGHT JOIN c ON c.x = a.x WHERE c.id = 5");
+    CHECK(has(p, "Index Scan c (id)"));
+    CHECK(has(p, "Hash Right Join"));
+    // Of the padded side: the join need not pad.
+    p = plan(db, "SELECT * FROM a LEFT JOIN c ON c.x = a.x WHERE c.y > 5");
+    CHECK(has(p, "Hash Inner Join"));
+    p = plan(db, "SELECT * FROM a FULL JOIN c ON c.x = a.x WHERE c.y > 5");
+    CHECK(has(p, "Hash Right Join"));
+    p = plan(db, "SELECT * FROM a FULL JOIN c ON c.x = a.x WHERE c.y + a.y > 5");
+    CHECK(has(p, "Hash Inner Join"));
+    p = plan(db, "SELECT * FROM a FULL JOIN c ON c.x = a.x WHERE coalesce(c.y, 0) > 5");
+    CHECK(has(p, "Hash Full Join"));
+    p = plan(db, "SELECT * FROM a LEFT JOIN c ON c.x = a.x WHERE c.y IS NULL");
+    CHECK(has(p, "Hash Left Join"));
+    CHECK(has(plan(db, "SELECT * FROM a LEFT JOIN c ON c.x = a.x WHERE c.y IS NOT NULL"), "Hash Inner Join"));
+    CHECK(has(plan(db, "SELECT * FROM a LEFT JOIN c ON c.x = a.x WHERE c.y > 1 OR a.y > 1"), "Hash Left Join"));
+    CHECK(has(plan(db, "SELECT * FROM a LEFT JOIN c ON c.x = a.x WHERE c.y > 1 OR c.y < 0"), "Hash Inner Join"));
+    // A join above says so too, by its ON.
+    CHECK(has(plan(db, "SELECT * FROM a LEFT JOIN c ON c.x = a.x JOIN b ON b.id = c.y"), "Hash Inner Join"));
+    CHECK(!has(plan(db, "SELECT * FROM a LEFT JOIN c ON c.x = a.x JOIN b ON b.id = c.y"), "Left"));
+    CHECK(has(plan(db, "SELECT * FROM a LEFT JOIN c ON c.x = a.x JOIN b ON b.id = a.y"), "Left"));
+    // ON's of the padded side: before the join, by an index if there is one.
+    CHECK(has(plan(db, "SELECT * FROM a LEFT JOIN c ON c.x = a.x AND c.id = 5"), "Index Scan c (id)"));
+    CHECK(has(plan(db, "SELECT * FROM a LEFT JOIN c ON c.x = a.x AND c.y = 5"), "Hash Left Join (1 keys); Scan a; Filter; Scan c"));
+    // ON's of the kept side decides who is matched, not who is there.
+    CHECK(has(plan(db, "SELECT * FROM a LEFT JOIN c ON c.x = a.x AND a.id = 5"), "Hash Left Join (1 keys); Scan a; Scan c"));
+    // Through a view's columns.
+    exec(db, "CREATE VIEW av AS SELECT a.id, a.x, c.y AS cy FROM a LEFT JOIN c ON c.x = a.x");
+    CHECK(has(plan(db, "SELECT * FROM av WHERE id BETWEEN 5 AND 7"), "Index Scan a (range of id)"));
+    CHECK(has(plan(db, "SELECT * FROM av WHERE cy > 7"), "Hash Inner Join"));
+    // A condition that can fail is not computed on rows that the view does not show.
+    CHECK(has(plan(db, "SELECT * FROM av WHERE 10 / cy > 7"), "Hash Left Join"));
+}
+
+TEST_CASE("sql plan conditions: P2 once, before the rows", "[sql][plan_conditions]")
+{
+    auto db = memory();
+    exec(db, "CREATE TABLE a(id int PRIMARY KEY, x int); CREATE TABLE b(id int PRIMARY KEY, x int); CREATE SEQUENCE q");
+    exec(db, "INSERT INTO a SELECT i, i % 50 FROM generate_series(1, 1000) i; INSERT INTO b SELECT i, i % 50 FROM generate_series(1, 1000) i");
+    CHECK(has(plan(db, "SELECT * FROM a, b WHERE a.x = b.x AND current_setting('server_version') = 'none'"), "One-Time Filter"));
+    CHECK(has(plan(db, "SELECT * FROM a WHERE EXISTS (SELECT 1 FROM b WHERE x = 1)"), "One-Time Filter"));
+    CHECK(!has(plan(db, "SELECT * FROM a WHERE random() < 0.5"), "One-Time"));
+    CHECK(!has(plan(db, "SELECT * FROM a WHERE TRUE"), "Filter"));
+    // A volatile function is called for each row, as PostgreSQL's.
+    CHECK(one(db, "SELECT count(*) FROM a WHERE nextval('q') > 0") == "1000");
+    CHECK(one(db, "SELECT currval('q')") == "1000");
+    // One in a subquery that reads nothing outside: once.
+    CHECK(one(db, "SELECT count(*) FROM a WHERE (SELECT nextval('q')) > 0") == "1000");
+    CHECK(one(db, "SELECT currval('q')") == "1001");
+    CHECK(one(db, "SELECT count(*) FROM a WHERE EXISTS (SELECT 1 FROM b, b b2 WHERE a.x = 7 AND b.x = b2.x)") == "20");
+    CHECK(one(db, "SELECT count(*) FROM a LEFT JOIN b ON false") == "1000");
+    CHECK(one(db, "SELECT count(b.id) FROM a LEFT JOIN b ON false") == "0");
+    CHECK(one(db, "SELECT count(*) FROM a WHERE NULL") == "0");
+}
+
+TEST_CASE("sql plan conditions: P3 an index for the statement's time", "[sql][plan_conditions]")
+{
+    auto db = memory();
+    exec(db, "CREATE TABLE a(id int PRIMARY KEY, x int, s text); CREATE TABLE b(id int PRIMARY KEY, x bigint, s varchar(10))");
+    exec(db, "INSERT INTO a SELECT i, i % 290, 's' || i FROM generate_series(1, 600) i; INSERT INTO b SELECT i, nullif(i % 300, 7), 's' || i % 200 FROM generate_series(1, 700) i");
+    CHECK(has(plan(db, "SELECT * FROM a, LATERAL (SELECT count(*) FROM b WHERE b.x = a.x) q"), "Scan b (statement's index: x)"));
+    CHECK(has(plan(db, "SELECT * FROM a, LATERAL (SELECT count(*) FROM b WHERE b.x = a.x AND lower(b.s) = a.s) q"), "Scan b (statement's index: x, s)"));
+    CHECK(has(plan(db, "SELECT * FROM a, LATERAL (SELECT count(*) FROM b WHERE b.id = a.x) q"), "Index Scan b (id)"));
+    // A key of both rows is another one for each outer row.
+    CHECK(!has(plan(db, "SELECT * FROM a, LATERAL (SELECT count(*) FROM b WHERE b.x + a.x = a.id) q"), "statement's index"));
+    CHECK(!has(plan(db, "SELECT * FROM a, LATERAL (SELECT count(*) FROM b WHERE b.x > a.x) q"), "statement's index"));
+    const std::vector<std::string> queries = {
+        "SELECT count(*) FROM a WHERE EXISTS (SELECT 1 FROM b WHERE {})",
+        "SELECT count(*) FROM a WHERE NOT EXISTS (SELECT 1 FROM b WHERE {})",
+        "SELECT sum((SELECT count(*) FROM b WHERE {})) FROM a",
+        "SELECT sum(x) FROM a WHERE x IN (SELECT id % 100 FROM b WHERE {})",
+        "SELECT sum(q.n) FROM a, LATERAL (SELECT max(id) AS n FROM b WHERE {}) q",
+    };
+    for (const char* key: {"b.x = a.x", "b.s = a.s", "a.id = b.x AND b.s = a.s", "b.x = a.x AND b.id > a.id"}) {
+        for (const auto& q: queries) {
+            const std::string fast = std::vformat(q, std::make_format_args(key)), k = held(key);
+            const std::string slow = std::vformat(q, std::make_format_args(k));
+            INFO(fast);
+            const auto r = rows(db, fast);
+            CHECK(r == rows(db, slow));
+            CHECK(r[0].find("error") == std::string::npos);
+        }
+    }
+    // Past work_mem the table is read as before.
+    exec(db, "INSERT INTO b SELECT i, i % 1000, 's' FROM generate_series(1001, 10000) i; SET work_mem = '64kB'");
+    const auto small = one(db, "SELECT sum((SELECT count(*) FROM b WHERE b.x = a.x)) FROM a WHERE id < 50");
+    exec(db, "SET work_mem = '4MB'");
+    CHECK(small == one(db, "SELECT sum((SELECT count(*) FROM b WHERE b.x = a.x)) FROM a WHERE id < 50"));
+    // A statement that changes the table it asks: the rows before it.
+    exec(db, "UPDATE b SET id = b.id + 50000 + (SELECT count(*) FROM b y WHERE y.x = b.x) * 0");
+    CHECK(one(db, "SELECT count(*), min(id) FROM b") == "9700|50001");
+}
+
+TEST_CASE("sql plan conditions: P4 a joined statement's few rows by their key", "[sql][plan_conditions]")
+{
+    auto db = memory();
+    exec(db, "CREATE TABLE a(id int PRIMARY KEY, x int); CREATE TABLE c(k text, n int, x int, PRIMARY KEY (n, k)); CREATE TABLE p(k int, n int, x int, PRIMARY KEY (k, n)) PARTITION BY LIST (k)");
+    exec(db, "CREATE TABLE p1 PARTITION OF p FOR VALUES IN (1); CREATE TABLE p2(x int, n int NOT NULL, k int NOT NULL); ALTER TABLE p ATTACH PARTITION p2 FOR VALUES IN (2); CREATE TABLE n(x int); CREATE INDEX ON n(x)");
+    auto fill = [&] {
+        exec(db, "TRUNCATE a, c, p, n; INSERT INTO a SELECT i, i FROM generate_series(1, 400) i; INSERT INTO c SELECT 'k' || i % 7, i, i FROM generate_series(1, 400) i");
+        exec(db, "INSERT INTO p SELECT 1 + i % 2, i, i FROM generate_series(1, 400) i; INSERT INTO n SELECT nullif(i, 7) FROM generate_series(1, 400) i");
+    };
+    // `few` rows joined, then many: the same is done to the few.
+    const std::string few = "(SELECT i FROM generate_series(3, 390, 43) i)", many = "(SELECT i FROM generate_series(3, 390, 43) i UNION ALL SELECT 1000 + i FROM generate_series(1, 400) i)";
+    for (const char* t: {"a", "c", "p", "n"}) {
+        const std::string name = t, key = name == "a" ? "id" : name == "n" ? "x" : "n";
+        for (const std::string& made: {"UPDATE " + name + " SET x = " + name + ".x + 1000 FROM {} j(i) WHERE " + name + "." + key + " = j.i RETURNING " + name + ".*, j.i",
+                                       "DELETE FROM " + name + " USING {} j(i) WHERE " + name + "." + key + " = j.i AND " + name + ".x <> 46 RETURNING " + name + ".*",
+                                       "MERGE INTO " + name + " USING {} j(i) ON " + name + "." + key + " = j.i WHEN MATCHED AND " + name + ".x > 100 THEN DELETE WHEN MATCHED THEN UPDATE SET x = 0 RETURNING merge_action(), " + name + ".*"}) {
+            std::vector<std::string> done[2], left[2];
+            for (int i = 0; i < 2; i++) {
+                fill();
+                const std::string text = std::vformat(made, std::make_format_args(i ? many : few));
+                INFO(text);
+                done[i] = rows(db, text);
+                left[i] = rows(db, "SELECT * FROM " + name);
+                CHECK(done[i].size() >= 8);
+            }
+            CHECK(done[0] == done[1]);
+            CHECK(left[0] == left[1]);
+        }
+    }
+    // The large table written first is read by the few rows' values, by its index only.
+    exec(db, "TRUNCATE a, n; INSERT INTO a SELECT i, i FROM generate_series(1, 9000) i; INSERT INTO n SELECT i FROM generate_series(1, 9000) i; CREATE TABLE few(i int); INSERT INTO few VALUES (5), (7), (5), (NULL), (99999)");
+    for (const char* from: {"a, few j WHERE a.id = j.i", "a JOIN few j ON a.id = j.i", "a, (VALUES (5), (7), (5), (NULL), (99999)) j(i) WHERE a.id = j.i AND a.x > 0"}) {
+        const std::string q = std::string("SELECT a.*, j.i FROM ") + from;
+        INFO(q);
+        CHECK(has(plan(db, q), "Index Scan a (id)"));
+        CHECK(rows(db, q) == std::vector<std::string>{"5|5|5", "5|5|5", "7|7|7"});
+    }
+    CHECK(has(plan(db, "SELECT 1 FROM a, few j WHERE a.x = j.i"), "Hash Inner Join"));
+    CHECK(has(plan(db, "SELECT 1 FROM a, n j WHERE a.id = j.x"), "Hash Inner Join"));
+    CHECK(one(db, "SELECT count(*) FROM a, few j, n WHERE a.id = j.i AND n.x = a.x") == "3");
+}
+
+TEST_CASE("sql plan conditions: P5 a hash table kept from run to run", "[sql][plan_conditions]")
+{
+    auto db = memory();
+    exec(db, "CREATE TABLE e(a int, b int); INSERT INTO e SELECT i, i + 1 FROM generate_series(1, 3000) i; CREATE TABLE f(b int, s text); INSERT INTO f SELECT i, 's' || i % 10 FROM generate_series(1, 3000) i");
+    // The step's rows look the others' up, whatever the order in FROM.
+    for (const char* from: {"r JOIN e ON e.a = r.b", "e JOIN r ON e.a = r.b"}) {
+        const std::string q = std::string("WITH RECURSIVE r(b) AS (SELECT 1 UNION ALL SELECT e.b FROM ") + from + ") SELECT count(*), max(b) FROM r";
+        CHECK(has(plan(db, q), "Hash Inner Join (1 keys); WorkTable Scan; Scan e"));
+        CHECK(one(db, q) == "3001|3001");
+    }
+    CHECK(one(db, "WITH RECURSIVE r(b, s) AS (SELECT 1, 'x' UNION ALL SELECT e.b, f.s FROM e JOIN r ON e.a = r.b LEFT JOIN f ON f.b = e.b AND f.s <> 's3') SELECT count(*), count(s) FROM r") == "3001|2700");
+    // One that differs from run to run is made for each.
+    exec(db, "CREATE SEQUENCE q");
+    CHECK(one(db, "WITH RECURSIVE r(b, n) AS (SELECT 1, 0::bigint UNION ALL SELECT r.b + 1, x.n FROM r JOIN (SELECT nextval('q') AS n) x ON true WHERE r.b < 6) SELECT count(DISTINCT n) FROM r") == "6");
+    CHECK(rows(db, "SELECT o.a, (SELECT count(*) FROM f JOIN (SELECT b FROM e WHERE e.a < o.a) x ON x.b = f.b) FROM e o WHERE o.a IN (1, 5, 9) ") == std::vector<std::string>{"1|0", "5|4", "9|8"});
+    CHECK(rows(db, "SELECT o.a, (SELECT count(*) FROM f JOIN e ON e.b = f.b WHERE f.b < o.a) FROM e o WHERE o.a IN (1, 5, 9)") == std::vector<std::string>{"1|0", "5|3", "9|7"});
+}
+
+TEST_CASE("sql plan conditions: the law", "[sql][plan_conditions][law]")
+{
+    auto db = three_tables();
+    std::mt19937_64 rng(20261227);
+    auto pick = [&](const std::vector<std::string>& v) { return v[rng() % v.size()]; };
+    // Conditions over the relations named, a column of a relation or two.
+    struct Rel {
+        std::string text, name;
+        std::vector<std::string> ints, texts;
+    };
+    const std::vector<Rel> rels = {
+        {"t {}", "", {"id", "k"}, {"s"}}, {"u {}", "", {"id", "k"}, {"s"}}, {"v {}", "", {"id", "k"}, {"s"}},
+        {"tu {}", "", {"id", "k", "uid", "uk"}, {"us"}}, {"vs {}", "", {"k", "n", "least"}, {}},
+        {"(SELECT k, max(id) AS m FROM t GROUP BY k) {}", "", {"k", "m"}, {}},
+        {"(SELECT t.id, u.s FROM t FULL JOIN u ON t.k = u.k WHERE t.id > 3) {}", "", {"id"}, {"s"}},
+        {"(SELECT id, k, row_number() OVER (ORDER BY id, k) AS r FROM v) {}", "", {"id", "k", "r"}, {}},
+        {"(SELECT id, s FROM u ORDER BY id LIMIT 7) {}", "", {"id"}, {"s"}}};
+    std::function<std::string(const std::vector<Rel>&, int)> cond = [&](const std::vector<Rel>& in, int depth) -> std::string {
+        auto number = [&]() {
+            const Rel& r = in[rng() % in.size()];
+            const std::string c = r.name + "." + pick(r.ints);
+            switch (rng() % 9) {
+                case 0: return c + " + 1";
+                case 3: {
+                    const Rel& other = in[rng() % in.size()];
+                    return c + " + " + other.name + "." + pick(other.ints);
+                }
+                case 1: return "coalesce(" + c + ", 3)";
+                case 2: return std::to_string(rng() % 9);
+                default: return c;
+            }
+        };
+        const auto op = [&] { return pick({"=", "=", "=", "<", ">", "<=", "<>"}); };
+        switch (rng() % (depth > 0 ? 12 : 9)) {
+            case 0: return number() + " IS NULL";
+            case 1: return number() + " IS NOT NULL";
+            case 2: return number() + " IN (1, 3, 5)";
+            case 3: return number() + " NOT IN (2, 4)";
+            case 4: {
+                const Rel& r = in[rng() % in.size()];
+                if (!r.texts.empty()) return r.name + "." + r.texts[0] + " " + op() + " 's2'";
+                return number() + " " + op() + " " + number();
+            }
+            case 5: return number() + " IS DISTINCT FROM " + number();
+            case 9: return "(" + cond(in, depth - 1) + " AND " + cond(in, depth - 1) + ")";
+            case 10: return "(" + cond(in, depth - 1) + " OR " + cond(in, depth - 1) + ")";
+            case 11: return "NOT " + cond(in, 0);
+            default: return number() + " " + op() + " " + number();
+        }
+    };
+    const int count = 3000;
+    int kept = 0;
+    for (int i = 0; i < count; i++) {
+        // Relations joined from the left, or with a join of two on the right; ON's and WHERE's conditions free or held.
+        std::vector<Rel> in;
+        std::vector<std::string> free, tied;
+        auto rel = [&]() {
+            Rel r = rels[rng() % rels.size()];
+            r.name = std::format("r{}", in.size());
+            r.text = std::vformat(r.text, std::make_format_args(r.name));
+            in.push_back(r);
+            return r.text;
+        };
+        std::string text[2];
+        auto put = [&](const std::string& s) { text[0] += s; text[1] += s; };
+        auto put_cond = [&](const std::string& c) { text[0] += c; text[1] += held(c); };
+        const char* kinds[] = {" LEFT JOIN ", " LEFT JOIN ", " RIGHT JOIN ", " FULL JOIN ", " JOIN "};
+        put("SELECT * FROM " + rel());
+        const int joins = 1 + int(rng() % 3);
+        for (int j = 0; j < joins; j++) {
+            put(kinds[rng() % 5]);
+            const size_t from = in.size();
+            const bool nested = rng() % 4 == 0;
+            if (nested) {
+                put("(" + rel() + kinds[rng() % 5] + rel() + " ON ");
+                const std::vector<Rel> own(in.begin() + ptrdiff_t(from), in.end());
+                const std::string key = own[0].name + "." + pick(own[0].ints) + " = " + own[1].name + "." + pick(own[1].ints);
+                put(key);
+                if (rng() % 2) {
+                    put(" AND ");
+                    put_cond(cond(own, 1));
+                }
+                put(")");
+            }
+            else put(rel());
+            const Rel& l = in[rng() % from];
+            const Rel& r = in[from + rng() % (in.size() - from)];
+            // (FULL JOIN is only supported with conditions of equality: the key.)
+            put(" ON " + l.name + "." + pick(l.ints) + " = " + r.name + "." + pick(r.ints));
+            if (rng() % 2) {
+                put(" AND ");
+                put_cond(cond(in, 1));
+            }
+        }
+        put(" WHERE ");
+        put_cond(cond(in, 1));
+        for (uint64_t more = rng() % 3; more > 0; more--) {
+            put(" AND ");
+            put_cond(cond(in, 1));
+        }
+        const auto a = rows(db, text[0]), b = rows(db, text[1]);
+        INFO(text[0]);
+        INFO("held: " << text[1]);
+        REQUIRE(a == b);
+        kept += !a.empty() && a[0].find("error") == std::string::npos;
+    }
+    INFO(kept);
+    CHECK(kept > count / 4);
+    // Subqueries of an outer row.
+    int found = 0;
+    for (int i = 0; i < count; i++) {
+        std::vector<Rel> in;
+        auto rel = [&](const char* name) {
+            Rel r = rels[rng() % rels.size()];
+            r.name = name;
+            r.text = std::vformat(r.text, std::make_format_args(r.name));
+            return r;
+        };
+        const Rel out = rel("o"), a = rel("a"), b = rel("b");
+        std::string text[2];
+        auto put = [&](const std::string& s) { text[0] += s; text[1] += s; };
+        auto put_cond = [&](const std::string& c) { text[0] += c; text[1] += held(c); };
+        const bool two = rng() % 2;
+        const std::string from = two ? a.text + pick({" LEFT JOIN ", " JOIN ", " RIGHT JOIN "}) + b.text + " ON a." + pick(a.ints) + " = b." + pick(b.ints) : a.text;
+        const std::vector<Rel> all = two ? std::vector<Rel>{out, a, b} : std::vector<Rel>{out, a};
+        const std::string item = "a." + pick(a.ints);
+        switch (rng() % 4) {
+            case 0: put("SELECT * FROM " + out.text + " WHERE EXISTS (SELECT 1 FROM " + from + " WHERE "); break;
+            case 1: put("SELECT * FROM " + out.text + " WHERE o." + pick(out.ints) + (rng() % 2 ? " IN" : " NOT IN") + " (SELECT " + item + " FROM " + from + " WHERE "); break;
+            case 2: put("SELECT o.*, (SELECT count(*) FROM " + from + " WHERE "); break;
+            default: put("SELECT * FROM " + out.text + pick({", LATERAL", " LEFT JOIN LATERAL"}) + " (SELECT sum(" + item + ") AS x FROM " + from + " WHERE "); break;
+        }
+        put_cond("a." + pick(a.ints) + " = o." + pick(out.ints));
+        for (uint64_t more = rng() % 3; more > 0; more--) {
+            put(" AND ");
+            put_cond(cond(all, 1));
+        }
+        put(")");
+        if (text[0].starts_with("SELECT o.*")) put(" FROM " + out.text);
+        else if (has(text[0], "LEFT JOIN LATERAL")) put(" q ON true");
+        else if (has(text[0], ", LATERAL")) put(" q");
+        const auto x = rows(db, text[0]), y = rows(db, text[1]);
+        INFO(text[0]);
+        INFO("held: " << text[1]);
+        REQUIRE(x == y);
+        found += !x.empty() && x[0].find("error") == std::string::npos;
+    }
+    INFO(found);
+    CHECK(found > count / 3);
+}

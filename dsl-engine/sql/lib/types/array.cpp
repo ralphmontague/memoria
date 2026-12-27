@@ -59,6 +59,29 @@ void store(std::string& out, T v)
 
 bool is_float_type(TypeId t) noexcept { return t == TypeId::float4 || t == TypeId::float8; }
 
+// An element's bytes when it is not NULL (a NULL's: 1), its first byte among them; 0: they differ.
+size_t fixed_size(TypeId t) noexcept
+{
+    switch (enc_of(t)) {
+        case Enc::byte: return 2;
+        case Enc::word: return 9;
+        case Enc::interval: return 17;
+        default: return 0;
+    }
+}
+
+// The bytes that `v` takes at most as an element, about (only a value kept as bytes has `s`: another's is not set).
+size_t room(TypeId t, const Value& v) noexcept { return 24 + (!v.null && enc_of(t) == Enc::bytes ? v.s.size() : 0); }
+
+// The bytes of the element at `p`.
+size_t item_size(const char* p, TypeId t) noexcept
+{
+    if (p[0] == 0) return 1;
+    if (const size_t n = fixed_size(t)) return n;
+    if (enc_of(t) == Enc::numeric) return p[0] == 1 ? 21 : p[0] == 2 ? 2 : 10 + size_t(load<uint32_t>(p + 6));
+    return 5 + size_t(load<uint32_t>(p + 1));
+}
+
 }
 
 namespace {
@@ -246,14 +269,20 @@ Value detail::get_value(std::string_view bytes, size_t pos, TypeId elem_, size_t
     return Value::null_of(elem_);
 }
 
+size_t ArrayView::offset(size_t i) const noexcept
+{
+    // A NULL has 1 byte: all of this size, none is one.
+    const size_t size = fixed_size(elem_);
+    if (size && bytes_.size() - start_ == n_ * size) return start_ + i * size;
+    size_t pos = start_;
+    for (size_t k = 0; k < i; k++) pos += item_size(bytes_.data() + pos, elem_);
+    return pos;
+}
+
 Value ArrayView::operator[](size_t i) const noexcept
 {
-    size_t pos = start_, next = 0;
-    for (size_t k = 0; k < i; k++) {
-        (void)read(pos, next);
-        pos = next;
-    }
-    return read(pos, next);
+    size_t next = 0;
+    return read(offset(i), next);
 }
 
 Value ArrayView::Iterator::operator*() const noexcept
@@ -264,9 +293,7 @@ Value ArrayView::Iterator::operator*() const noexcept
 
 ArrayView::Iterator& ArrayView::Iterator::operator++() noexcept
 {
-    size_t next;
-    (void)a_->read(pos_, next);
-    pos_ = next;
+    pos_ += item_size(a_->bytes_.data() + pos_, a_->elem_);
     at_++;
     return *this;
 }
@@ -459,6 +486,13 @@ Expected<std::string> push_array(std::string_view bytes, const Value& v, bool fr
     if (s.ndim == 1 && (front ? s.lbs[0] == INT32_MIN : int64_t(s.lbs[0]) + s.dims[0] > INT32_MAX)) {
         return sql_error("22003", "integer out of range");
     }
+    if (!front && !a->vector()) {
+        std::string out;
+        out.reserve(bytes.size() + room(a->elem(), v));
+        out.append(bytes);
+        LOGOS_TRY_VOID(append_item(out, v));
+        return out;
+    }
     ArrayBuilder b(a->elem());
     if (front) b.push(v);
     for (Value w: *a) b.push(w);
@@ -467,6 +501,42 @@ Expected<std::string> push_array(std::string_view bytes, const Value& v, bool fr
     else s.dims[0]++;
     b.set_shape(s);
     return std::move(b).finish();
+}
+
+Expected<void> append_item(std::string& bytes, const Value& v)
+{
+    const auto a = ArrayView::of(bytes);
+    if (!a || a->ndim() > 1 || a->vector()) {
+        LOGOS_TRY(bytes, push_array(bytes, v, false));
+        return {};
+    }
+    const ArrayShape s = a->shape();
+    if (s.ndim == 1 && int64_t(s.lbs[0]) + s.dims[0] > INT32_MAX) return sql_error("22003", "integer out of range");
+    if (a->size() >= MaxArrayItems) return sql_error("54000", std::format("array size exceeds the maximum allowed ({})", MaxArrayItems));
+    const uint32_t n = uint32_t(a->size()) + 1;
+    const TypeId elem = a->elem();
+    if (a->shaped()) {
+        // [the element's TypeId][1 dimension][its length][its lower bound][n]
+        std::memcpy(bytes.data() + 2, &n, 4);
+        std::memcpy(bytes.data() + 10, &n, 4);
+    }
+    else std::memcpy(bytes.data() + 1, &n, 4);
+    detail::put_value(bytes, elem, v);
+    return {};
+}
+
+bool replace_item(std::string& bytes, int64_t index, const Value& v)
+{
+    const auto a = ArrayView::of(bytes);
+    if (!a || a->ndim() != 1 || a->vector() || v.null || !fixed_size(a->elem())) return false;
+    const int64_t i = index - a->shape().lbs[0];
+    if (i < 0 || i >= int64_t(a->size())) return false;
+    const size_t at = a->offset(size_t(i));
+    if (bytes[at] == 0) return false;
+    std::string item;
+    detail::put_value(item, a->elem(), v);
+    std::memcpy(bytes.data() + at, item.data(), item.size());
+    return true;
 }
 
 Expected<std::string> stack_arrays(TypeId elem, std::span<const Value> subs)
@@ -523,6 +593,24 @@ Expected<std::optional<std::string>> assign_array(const Value& base, TypeId elem
         if (!slice && lo[d] == ArrayNoBound) return sql_error("22004", "array subscript in assignment must not be null");
     }
     if (slice && v.null) return std::optional<std::string>();   // the array kept
+    if (!slice && k == 1 && S.ndim == 1 && a->elem() == elem && !a->vector()) {
+        // An element that is there, or the one after the last: the others' bytes as they are.
+        const int64_t i = lo[0] - S.lbs[0];
+        if (i >= 0 && i < int64_t(a->size())) {
+            const size_t at = a->offset(size_t(i));
+            const size_t next = at + item_size(base.s.data() + at, elem);
+            std::string out;
+            out.reserve(base.s.size() + room(elem, v));
+            out.append(base.s.substr(0, at));
+            detail::put_value(out, elem, v);
+            out.append(base.s.substr(next));
+            return std::optional<std::string>(std::move(out));
+        }
+        if (i == int64_t(a->size()) && a->size() < MaxArrayItems && lo[0] < INT32_MAX) {
+            LOGOS_TRY(auto out, push_array(base.s, v, false));
+            return std::optional<std::string>(std::move(out));
+        }
+    }
     std::vector<Value> src;
     if (slice) {
         auto sv = ArrayView::of(v.s);

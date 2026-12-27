@@ -25,6 +25,7 @@
 
 #include "sql_parser.hpp"
 
+#include "../ir/chains.hpp"
 #include "../ir/tom_read.hpp"
 #include "../ir/l2_write.hpp"
 
@@ -986,6 +987,39 @@ private:
         return e;
     }
 
+    // `a AND b AND c ..`, or of ORs, `n` the last of the operators; a long one balanced (LongChain).
+    ExprH chain(AnyVal n, const std::string& op)
+    {
+        std::vector<AnyVal> ops;          // the operators' nodes, the last first
+        AnyVal first = n;
+        while (code_of(first) == T::BINOP && op_text(get(first, T::OP)) == op) {
+            ops.push_back(first);
+            first = get(first, T::LHS);
+        }
+        std::ranges::reverse(ops);
+        ExprH left = expr(first);
+        const Pos start = left->pos();
+        auto join = [&](size_t i, ExprH a, auto&& b) -> ExprH {
+            auto e = node(EK::binary, op_pos(get(ops[i], T::LHS), start));
+            e->op = op;
+            e->args.push_back(std::move(a));
+            e->args.push_back(b());
+            return e;
+        };
+        if (ops.size() + 1 <= LongChain) {
+            for (size_t i = 0; i < ops.size(); i++) left = join(i, std::move(left), [&] { return expr(get(ops[i], T::RHS)); });
+            return left;
+        }
+        std::vector<ExprH> items{std::move(left)};
+        for (const AnyVal o: ops) items.push_back(expr(get(o, T::RHS)));
+        auto part = [&](auto& self, size_t lo, size_t hi) -> ExprH {
+            if (hi - lo == 1) return std::move(items[lo]);
+            const size_t mid = (lo + hi) / 2;
+            return join(mid - 1, self(self, lo, mid), [&] { return self(self, mid, hi); });
+        };
+        return part(part, 0, items.size());
+    }
+
     ExprH expr(AnyVal n)
     {
         const Pos p = pos(n);
@@ -1039,8 +1073,9 @@ private:
             return e;
         }
         case T::BINOP: {
-            auto a = expr(get(n, T::LHS));
             auto op = op_text(get(n, T::OP));
+            if (op == "and" || op == "or") return chain(n, op);
+            auto a = expr(get(n, T::LHS));
             if (op == "~~" || op == "!~~" || op == "~~*" || op == "!~~*") {
                 // PostgreSQL's operators of LIKE and ILIKE.
                 auto e = node(EK::like, a->pos());

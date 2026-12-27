@@ -31,6 +31,7 @@
 #include <random>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 using Catch::Matchers::ContainsSubstring;
@@ -89,6 +90,55 @@ TEST_CASE("a machine: orders, a state, a timer, actions", "[machine]")
     CHECK_THAT(std::string(b.m.step(100).error().message()), ContainsSubstring("time does not go back"));
     b.step(171);
     CHECK(b.actions().empty());
+}
+
+// A relation's rows stay from step to step when a rule makes them of what stays, and that not of the relation itself, through
+// others or not. Whether they do is known without a look at all of its rules, wherever a rule goes.
+TEST_CASE("a machine: which relations' rows stay, as rules come and go", "[machine]")
+{
+    constexpr int N = 5;
+    for (uint32_t seed = 1; seed <= 40; seed++) {
+        std::mt19937 rng(seed);
+        std::string decls = ".decl s(x: number) state\n.decl e(x: number) event\n.decl a(x: number) action\n";
+        for (int i = 0; i < N; i++) decls += ".decl p" + std::to_string(i) + "(x: number)\n";
+        Body b(decls);
+        struct Of {
+            int head;
+            bool event;
+            std::set<int> on;
+        };
+        std::map<std::string, Of> rules;
+        for (int turn = 0; turn < 60; turn++) {
+            if (!rules.empty() && rng() % 5 < 2) {
+                const auto at = std::next(rules.begin(), long(rng() % rules.size()));
+                REQUIRE(b.rule(at->first, -1) == "");
+                rules.erase(at);
+            }
+            else {
+                Of r{.head = int(rng() % N), .event = rng() % 6 == 0, .on = {}};
+                std::string text = "p" + std::to_string(r.head) + "(x) :- s(x), x != " + std::to_string(rng() % 3);
+                for (uint32_t n = rng() % 3; n > 0; n--) r.on.insert(int(rng() % N));
+                for (const int q: r.on) text += ", p" + std::to_string(q) + "(x)";
+                text += r.event ? ", e(x)." : ".";
+                if (rules.contains(text)) continue;
+                REQUIRE(b.rule(text) == "");
+                rules.emplace(text, r);
+            }
+            std::set<int> stay;
+            for (bool more = true; std::exchange(more, false);) {
+                for (const auto& [text, r]: rules) {
+                    if (!r.event && std::ranges::includes(stay, r.on) && stay.insert(r.head).second) more = true;
+                }
+            }
+            for (int i = 0; i < N; i++) {
+                const std::string probe = "a(x) :- p" + std::to_string(i) + "(x).";
+                const std::string said = b.rule(probe);
+                INFO("seed " << seed << ", turn " << turn << ", p" << i << ": " << said);
+                REQUIRE(said.empty() == !stay.contains(i));
+                if (said.empty()) REQUIRE(b.rule(probe, -1) == "");
+            }
+        }
+    }
 }
 
 TEST_CASE("a machine: a chain of steps, events that rules raise", "[machine]")

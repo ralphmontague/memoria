@@ -1306,7 +1306,7 @@ Expected<SExpr> Binder::builtin_func(ExprRef e, Scope& s)
         for (const auto& a: e.args()) apos.push_back(uint32_t(a.pos()));
         LOGOS_TRY(args, unify(std::move(args), name == "coalesce" ? "COALESCE" : name == "greatest" ? "GREATEST" : "LEAST", apos));
         const Fn fn = name == "coalesce" ? Fn::coalesce : name == "greatest" ? Fn::greatest : Fn::least;
-        const SqlType t = args[0]->get_type();
+        const SqlType t = united_type(args);
         return call(fn, t, std::move(args));
     }
     if (name == "nullif" && arity(2, 2)) {
@@ -1435,8 +1435,16 @@ Expected<SExpr> Binder::builtin_func(ExprRef e, Scope& s)
         return call(Fn::database_size, SqlType{TypeId::int8}, std::move(args));
     }
     if (name == "octet_length" && arity(1, 1)) {
-        LOGOS_TRY_VOID(text_arg(0));
+        // (character(n)'s own: with its spaces)
+        if (args[0]->get_type().id != TypeId::bpchar) { LOGOS_TRY_VOID(text_arg(0)); }
         return call(Fn::octet_length, SqlType{TypeId::int4}, std::move(args));
+    }
+    if (name == "bit_length" && arity(1, 1)) {
+        if (args[0]->get_type().id != TypeId::bytea) {
+            LOGOS_TRY_VOID(text_arg(0));
+            LOGOS_TRY(args[0], coerce(args[0], SqlType{TypeId::text}));
+        }
+        return binop("*", call(Fn::octet_length, SqlType{TypeId::int4}, std::move(args)), constant(Value::of_int(TypeId::int4, 8), SqlType{TypeId::int4}));
     }
     // Dates, times, intervals and bytes (R5).
     auto temporal_arg = [&](size_t i, bool date_as_ts) -> Expected<void> {
@@ -2671,7 +2679,7 @@ Expected<SExpr> Binder::builtin_func(ExprRef e, Scope& s)
                 LOGOS_TRY(a, coerce(a, SqlType{TypeId::int4}));
             }
         }
-        const SqlType t0 = args[0]->get_type();
+        const SqlType t0 = unmodified(args[0]->get_type());
         return call(name == "gcd" ? Fn::gcd : Fn::lcm, t0, std::move(args));
     }
     if ((name == "log" || name == "log10") && arity(1, name == "log" ? 2 : 1)) {

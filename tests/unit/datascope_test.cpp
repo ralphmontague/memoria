@@ -451,11 +451,16 @@ TEST_CASE("datascope.mcp_tools", "[datascope]") {
     CHECK(one.get("relations")->size() == 1);
     CHECK(Rpc::is_error(rpc.tool("schema", R"({"relation":"nope"})")));
 
-    for (auto name: {"open_store", "close_store", "list_stores", "dump_block", "check"}) {
-        auto p = rpc.tool(name, R"({"name":"a","path":"/tmp/x","store":"a","block_id":"1"})");
+    for (auto [name, args]: {std::pair{"open_store", R"({"name":"a","path":"/tmp/x"})"}, {"close_store", R"({"name":"a"})"}, {"list_stores", "{}"},
+                             {"dump_block", R"({"store":"a","block_id":"1"})"}, {"check", R"({"store":"a"})"}}) {
+        auto p = rpc.tool(name, args);
         CHECK(Rpc::is_error(p));
         CHECK(Rpc::text(p).find("not available") != std::string::npos);
     }
+    // An argument that a tool has not is told, with those that it has: it was passed over.
+    auto p = rpc.tool("schema", R"({"relations":"edges"})");
+    CHECK(Rpc::is_error(p));
+    CHECK(Rpc::text(p) == "'schema' has no argument 'relations'; it has: relation. Nothing was done");
 }
 
 TEST_CASE("datascope.mcp_serve_streams", "[datascope]") {

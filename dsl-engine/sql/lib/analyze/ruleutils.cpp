@@ -20,6 +20,7 @@
 
 #include "internal.hpp"
 #include "l3.hpp"
+#include "../ir/chains.hpp"
 
 #include <memoria/sql/errors.hpp>
 
@@ -1153,17 +1154,6 @@ private:
         return "OPERATOR(" + std::string(op) + ")";
     }
 
-    // AND's and OR's operands, the left ones of the same kind flattened (makeAndExpr's).
-    void flatten(ExprRef e, std::string_view op, std::vector<ExprRef>& out)
-    {
-        if (e.kind() == EK::binary && e.op() == op && e.args().size() == 2 && e.args()[0] && e.args()[1]) {
-            flatten(e.args()[0], op, out);
-            out.push_back(e.args()[1]);
-            return;
-        }
-        out.push_back(e);
-    }
-
     Expected<void> sublink_query(ExprRef e)
     {
         if (!e.query()) return sql_error("XX000", "a subquery's query is missing");
@@ -1525,8 +1515,7 @@ private:
             }
             case EK::binary: {
                 if (e.op() == "and" || e.op() == "or") {
-                    std::vector<ExprRef> xs;
-                    flatten(e, e.op(), xs);
+                    const auto xs = chain_items(e);
                     open();
                     const PNode me = pn(PNode::boolexpr, e.op() == "and" ? 'a' : 'o');
                     for (size_t i = 0; i < xs.size(); i++) {

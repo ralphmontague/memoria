@@ -85,6 +85,7 @@ struct Var {
     bool not_null{};
     Value v;
     std::unique_ptr<TextPool> pool;   // made for a value with bytes
+    std::unique_ptr<std::string> bytes;   // an array's that is changed in place
     const Decl* cursor{};             // F6: a bound cursor's declaration
     BExprP dcheck;                    // G3b: a domain's constraints over a row of the value (null: none)
     std::shared_ptr<TextPool> dcheck_pool;   // its constants' texts
@@ -99,6 +100,28 @@ struct Var {
         auto fresh = std::make_unique<TextPool>();
         this->v = own(v, *fresh);
         pool = std::move(fresh);
+        bytes.reset();
+    }
+
+    // An array of its type that can be changed in place.
+    bool changeable() const
+    {
+        if (type.id != TypeId::array || v.null || constant || dcheck) return false;
+        const auto a = ArrayView::of(v.s);
+        return a && a->ndim() <= 1 && a->elem() == type.elem && !a->vector();
+    }
+
+    // Its bytes, the variable's own; `v` views them again by changed().
+    std::string& to_change()
+    {
+        if (!bytes || v.s.data() != bytes->data()) bytes = std::make_unique<std::string>(v.s);
+        return *bytes;
+    }
+
+    void changed()
+    {
+        v.s = *bytes;
+        pool.reset();
     }
 };
 
@@ -154,6 +177,7 @@ struct Exec {
     std::vector<SqlType> ts_buf;
     std::vector<Value> ps_buf;
     SqlType last_type;                     // value_of's last value's type (a record's shape)
+    bool appended{};                       // NestedStmt::appended of the last run
     char conflict{'e'};                    // #variable_conflict or plpgsql.variable_conflict
     bool strict_params{};                  // #print_strict_params or plpgsql.print_strict_params
     int extra_warnings{}, extra_errors{};  // plpgsql.extra_*: 2 too_many_rows, 4 strict_multi_assignment
@@ -315,6 +339,15 @@ struct Exec {
         return k;
     }
 
+    // A value as one of `to`, by an assignment's cast; `of`, the type it has when that is known: only a value's kind is
+    // in it, not whether it fits varchar(n).
+    static Expected<Value> fitted(const Value& v, const SqlType& to, TextPool& pool, const SqlType* of = nullptr)
+    {
+        if (v.null) return Value::null_of(to.id);
+        if (v.type == to.id && ((of && *of == to) || (to.id != TypeId::array && !has_modifier(to)))) return v;
+        return cast(v, to, pool, true);
+    }
+
     // The value into the variable: its type's (an assignment's cast), kept in its pool.
     Expected<void> assign(Var& x, const Value& v, const SqlType* shape = nullptr)
     {
@@ -323,15 +356,15 @@ struct Exec {
             // G3b: a domain's: its constraints over the value of its base type.
             TextPool tmp;
             Value c = v;
-            if (!v.null && (v.type != x.type.id || x.type.id == TypeId::array)) {
-                LOGOS_TRY(c, cast(v, x.type, tmp, true));
+            if (!v.null) {
+                LOGOS_TRY(c, fitted(v, x.type, tmp));
             }
             const Value one[1] = {c};
             LOGOS_TRY(auto ok, eval(*x.dcheck, RowRef(one), ctx));
             (void)ok;
         }
         // A value of its type with no bytes (an integer, a boolean, ...): kept as it is.
-        if (!v.null && v.s.empty() && v.type == x.type.id && !x.record && x.type.id != TypeId::array && !is_string(v.type)) {
+        if (!v.null && v.s.empty() && v.type == x.type.id && !x.record && x.type.id != TypeId::array && !is_string(v.type) && !has_modifier(x.type)) {
             x.v = v;
             return {};
         }
@@ -356,15 +389,13 @@ struct Exec {
                 x.type.mod = shape_of_value(nv);
             }
         }
-        else if (v.type == x.type.id && x.type.id != TypeId::array) {
-            nv = own(v, *fresh);
-        }
         else {
-            LOGOS_TRY(auto c, cast(v, x.type, *fresh, true));
+            LOGOS_TRY(auto c, fitted(v, x.type, *fresh, shape));
             nv = own(c, *fresh);
         }
         x.v = nv;
         x.pool = std::move(fresh);
+        x.bytes.reset();
         return {};
     }
 
@@ -377,11 +408,9 @@ struct Exec {
             std::vector<Value> vals;
             TextPool tmp;
             for (size_t c = 0; c < fields.size(); c++) {
-                Value v = c < rows.arity() ? rows.cell(i, c) : Value::null_of(fields[c].type.id);
-                if (!v.null && (v.type != fields[c].type.id || v.type == TypeId::array)) {
-                    LOGOS_TRY(v, cast(v, fields[c].type, tmp, true));
-                }
-                vals.push_back(v);
+                const Value v = c < rows.arity() ? rows.cell(i, c) : Value::null_of(fields[c].type.id);
+                LOGOS_TRY(auto f, fitted(v, fields[c].type, tmp, c < types.size() ? &types[c] : nullptr));
+                vals.push_back(f);
             }
             return assign(x, Value::of_text(TypeId::record, tmp.keep(make_record(vals))));
         }
@@ -425,8 +454,9 @@ struct Exec {
     // The part's statement run with the variables; its result. `sql`: the text
     // run (an expression's "SELECT " + its text).
     Expected<NestedResult> run(const void* key, const std::string& sql, size_t max_rows, bool dynamic = false,
-                               std::span<const Value> using_ = {})
+                               std::span<const Value> using_ = {}, int grows = -1)
     {
+        appended = false;
         auto& c = cache.parts[key];
         ts_buf.clear();
         ps_buf.clear();
@@ -449,7 +479,11 @@ struct Exec {
             c.types = ts_buf;
         }
         const ParamScope* sc = dynamic ? nullptr : &c.scope;
-        return session.nested_run(*c.stmt, sc, ts_buf, ps_buf, ctx, max_rows);
+        const auto stmt = c.stmt;
+        stmt->grows = grows;
+        auto r = session.nested_run(*stmt, sc, ts_buf, ps_buf, ctx, max_rows);
+        appended = stmt->appended;
+        return r;
     }
 
     // An expression's one value (NULL for no row); `what` names it in errors.
@@ -534,9 +568,10 @@ struct Exec {
         return with_context(std::move(e), std::format("PL/pgSQL expression \"{}\"", sql));
     }
 
-    Expected<Value> value_of(const void* key, const std::string& sql, const std::string* assign = nullptr)
+    // `grows`: a variable, an array: of `it || x` the value is x, and `appended` says so.
+    Expected<Value> value_of(const void* key, const std::string& sql, const std::string* assign = nullptr, int grows = -1)
     {
-        auto rr = run(key, "SELECT " + sql, 2);
+        auto rr = run(key, "SELECT " + sql, 2, false, {}, grows);
         if (!rr) return Unexpected(expr_error(std::move(rr.error()), key, sql, assign));
         auto& r = *rr;
         if (r.rows->arity() != 1) {
@@ -804,11 +839,7 @@ struct Exec {
         for (size_t c = 0; c < fields.size(); c++) {
             if (fields[c].name != n[1]) continue;
             hit = true;
-            if (v.null) vals[c] = Value::null_of(fields[c].type.id);
-            else if (v.type == fields[c].type.id && v.type != TypeId::array) vals[c] = v;
-            else {
-                LOGOS_TRY(vals[c], cast(v, fields[c].type, tmp, true));
-            }
+            LOGOS_TRY(vals[c], fitted(v, fields[c].type, tmp));
         }
         if (!hit) {
             return sql_error("42703", std::format("record \"{}\" has no field \"{}\"", x.name, n[1]));
@@ -943,6 +974,10 @@ struct Exec {
         if (r.first.id == TypeId::record) {
             record = true;
             fixed = r.second != 0 || r.first.mod >= 0;
+        }
+        // An argument's type has no modifier; a variable's has.
+        if (auto whole = type_named(statement_query(*stmts[0])->items()[0].expr().type(), &st.catalog()); whole && unmodified(*whole) == r.first) {
+            return *whole;
         }
         return r.first;
     }
@@ -1459,10 +1494,35 @@ struct Exec {
     // PostgreSQL's array_set_element and array_set_slice).
     Expected<void> assign_element(const Stmt& s)
     {
+        if (s.target.size() == 2 && find(s.target[0], s.target[1]) < 0) {
+            if (const int r = find("", s.target[0]); r >= 0 && vars[size_t(r)].record) {
+                // A record's field: changed apart, and put back.
+                const Var& x = vars[size_t(r)];
+                const auto fields = record_shape_fields(x.type.mod);
+                const auto at = std::ranges::find(fields, s.target[1], &RecordField::name);
+                Var y;
+                y.name = s.target[1];
+                y.v = Value::null_of(TypeId::array);
+                if (at != fields.end()) {
+                    y.type = at->type;
+                    const auto vals = x.v.null ? std::vector<Value>() : record_fields(x.v.s);
+                    const size_t c = size_t(at - fields.begin());
+                    if (c < vals.size() && !vals[c].null) y.keep(vals[c]);
+                    LOGOS_TRY_VOID(assign_element(s, y));
+                }
+                LOGOS_TRY(bool done, assign_field(s.target, y.v));   // (no such field: its error)
+                (void)done;
+                return {};
+            }
+        }
         LOGOS_TRY(int k, target(s.target, s.pos));
-        Var& x = vars[size_t(k)];
+        return assign_element(s, vars[size_t(k)]);
+    }
+
+    Expected<void> assign_element(const Stmt& s, Var& x)
+    {
         if (x.type.id != TypeId::array) {
-            return sql_error("42804", std::format("cannot subscript type {} because it does not support subscripting", type_name(x.type)));
+            return sql_error("42804", std::format("cannot subscript type {} because it does not support subscripting", type_name(unmodified(x.type))));
         }
         TextPool tmp;
         const bool slice = std::ranges::any_of(s.uppers, [](const auto& t) { return !t.sql.empty(); });
@@ -1491,15 +1551,41 @@ struct Exec {
                 if (v.type != TypeId::array) {
                     LOGOS_TRY(v, cast(v, SqlType{TypeId::text}, tmp, true));
                 }
-                LOGOS_TRY(v, cast(v, x.type, tmp, true));
             }
-            else if (v.type != x.type.elem || v.type == TypeId::array) {
-                LOGOS_TRY(v, cast(v, x.type.element(), tmp, true));
+            if (slice || v.type != x.type.elem || v.type == TypeId::array || (has_modifier(x.type) && last_type != x.type.element())) {
+                auto c = cast(v, slice ? x.type : x.type.element(), tmp, true);
+                if (!c) return placed(Unexpected(std::move(c.error())), s);
+                v = *c;
             }
+        }
+        if (!slice && lo.size() == 1 && x.changeable()) {
+            v = own(v, tmp);
+            const auto a = ArrayView::of(x.v.s);
+            const bool next = a->ndim() == 1 && lo[0] == int64_t(a->shape().lbs[0]) + int64_t(a->size()) && lo[0] < INT32_MAX && a->size() < MaxArrayItems;
+            auto& bytes = x.to_change();
+            bool done = replace_item(bytes, lo[0], v);
+            if (!done && next) {
+                LOGOS_TRY_VOID(append_item(bytes, v));
+                done = true;
+            }
+            x.changed();
+            if (done) return {};
         }
         LOGOS_TRY(auto r, assign_array(x.v, x.type.elem, slice, lo, hi, v));
         if (!r) return {};
         return assign(x, Value::of_text(TypeId::array, tmp.keep(std::move(*r))));
+    }
+
+    // A value that does not fit its target's varchar(n) or numeric(p, s): the error with the assignment, as PostgreSQL's
+    // that casts it in the expression.
+    static Expected<void> placed(Expected<void> r, const Stmt& s)
+    {
+        if (r) return r;
+        const auto code = sqlstate(r.error());
+        if (code == "22001" || code == "22026" || (code == "22003" && sql_message(r.error()).contains("numeric field overflow"))) {
+            return Unexpected(with_context(std::move(r.error()), std::format("PL/pgSQL assignment \"{}\"", s.assign_text)));
+        }
+        return r;
     }
 
     Expected<void> stmt(const Stmt& s)
@@ -1508,12 +1594,31 @@ struct Exec {
             case Kind::block: return block(*s.block, &s);
             case Kind::assign: {
                 if (!s.subscripts.empty()) return assign_element(s);
-                LOGOS_TRY(auto v, value_of(&s.expr, s.expr.sql, &s.assign_text));
+                int grows = s.target.size() == 1 ? find("", s.target[0]) : -1;
+                if (grows >= 0 && !vars[size_t(grows)].changeable()) grows = -1;
+                LOGOS_TRY(auto v, value_of(&s.expr, s.expr.sql, &s.assign_text, grows));
+                if (appended) {
+                    Var& x = vars[size_t(grows)];
+                    TextPool tmp;
+                    v = own(v, tmp);
+                    if (last_type == unmodified(x.type)) {
+                        auto item = fitted(v, x.type.element(), tmp);
+                        if (!item) return placed(Unexpected(std::move(item.error())), s);
+                        v = *item;
+                        if (auto r = append_item(x.to_change(), v); !r) return Unexpected(expr_error(std::move(r.error()), &s.expr, s.expr.sql, &s.assign_text));
+                        x.changed();
+                        return {};
+                    }
+                    auto r = push_array(x.v.s, v, false);
+                    if (!r) return Unexpected(expr_error(std::move(r.error()), &s.expr, s.expr.sql, &s.assign_text));
+                    return placed(assign(x, Value::of_text(TypeId::array, tmp.keep(std::move(*r))), &last_type), s);
+                }
                 // a.b: a record's field, or a block's (or the function's) variable.
-                LOGOS_TRY(bool field, assign_field(s.target, v));
-                if (field) return {};
+                auto field = assign_field(s.target, v);
+                if (!field) return placed(Unexpected(std::move(field.error())), s);
+                if (*field) return {};
                 LOGOS_TRY(int k, target(s.target, s.pos));
-                return assign(vars[size_t(k)], v, &last_type);
+                return placed(assign(vars[size_t(k)], v, &last_type), s);
             }
             case Kind::if_: {
                 for (size_t i = 0; i < s.conds.size(); i++) {

@@ -2948,7 +2948,40 @@ Expected<void> run_update_delete(Prepared& p, Ctx& ctx)
         by_part = std::move(tr.by_part);
     }
     std::pair<Rows, std::vector<int64_t>> table{Rows(types_of(*t)), {}};
-    if (by_part) {
+    // Few rows joined of a large table: each by its key (P4 of docs/sql-plan-conditions-design.md).
+    TargetRead by_key;
+    bool unique = false;
+    if (fj) row_identity(*t, &unique);
+    if (unique && !keep_whole) {
+        LOGOS_TRY(const int64_t rows, st.row_count(*t));
+        if (int64_t(fj->found.size()) < rows / 8) by_key = plan_key_read(st, *t, fj->key);
+    }
+    if (by_key.by_index.ctr || by_key.by_part) {
+        std::vector<int64_t> hits;
+        std::vector<uint32_t> at;
+        Row row(fj->found.arity());
+        for (size_t i = 0; i < fj->found.size(); i++) {
+            if (ctx.due()) [[unlikely]] { LOGOS_TRY_VOID(ctx.poll_interrupt()); }
+            fj->found.decode(i, row);
+            const RowRef k = RowRef(row).first(fj->key.size());
+            if (!by_key.by_part) {
+                LOGOS_TRY(const auto ids, index_row_ids(st, by_key.by_index.ctr, by_key.by_index.vals, {}, false, {}, false, {}, k, ctx));
+                hits.insert(hits.end(), ids.begin(), ids.end());
+                continue;
+            }
+            at.clear();
+            LOGOS_TRY_VOID(part_read_leaves(*by_key.by_part, k, ctx, at));
+            for (const uint32_t l: at) {
+                const PartLeafRead& lf = by_key.by_part->leaves[l];
+                LOGOS_TRY(const auto ids, index_row_ids(st, lf.ix.ctr, lf.ix.vals, {}, false, {}, false, {}, k, ctx));
+                for (const int64_t id: ids) hits.push_back(part_rid(lf.tag, id));
+            }
+        }
+        std::ranges::sort(hits);
+        hits.erase(std::ranges::unique(hits).begin(), hits.end());
+        LOGOS_TRY(table, st.read(*t, hits));
+    }
+    else if (by_part) {
         // E2: the leaves WHERE's conjuncts admit, each by its index or
         // whole (a leaf with values moved out: the rows WHERE hits, as a
         // table's below), their RIDs tagged.

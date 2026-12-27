@@ -72,6 +72,10 @@ struct NestedStmt {
     bool bind_failed{};   // its last run's error was its binding's (a plan's error)
     ClosedTexts closed;   // set by who composed its text
     std::string_view writes;   // the word of a statement that writes ("INSERT"), empty if it reads (K-R9)
+    // A parameter, an array that its caller can change in place (-1: none): of the expression `$n || x` only x is
+    // computed, and `appended` says so.
+    int grows{-1};
+    bool appended{};
 };
 
 // A nested statement's rows: its Rows, or the one row of a simple expression's

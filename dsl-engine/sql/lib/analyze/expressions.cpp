@@ -272,7 +272,7 @@ Expected<SExpr> Binder::expr_body(ExprRef e, Scope& s)
             if (e.else_()) std::rotate(results.begin(), results.end() - 1, results.end());
             LOGOS_TRY(results, unify(std::move(results), "CASE", rpos));
             if (e.else_()) std::rotate(results.begin(), results.begin() + 1, results.end());
-            auto c = mk(BK::case_, results[0]->get_type());
+            auto c = mk(BK::case_, united_type(results));
             std::vector<SExpr> xs;
             xs.reserve(2 * conds.size());
             for (size_t i = 0; i < conds.size(); i++) {
@@ -546,11 +546,19 @@ Expected<SExpr> Binder::expr_body(ExprRef e, Scope& s)
         case EK::in_list: {
             if (e.args()[0].kind() == EK::row) {
                 // (a, b) IN ((1, 2), ...): the rows' equalities ORed.
-                ExprRef any;
+                std::vector<ExprRef> eqs;
                 for (size_t i = 1; i < e.args().size(); i++) {
                     LOGOS_TRY(auto eq, row_compare(made_, "=", e.args()[0], e.args()[i]));
-                    any = any ? made_.binary("or", any, eq, e.pos()) : eq;
+                    eqs.push_back(eq);
                 }
+                // (balanced: the list may have thousands)
+                auto part = [&](auto& self, size_t lo, size_t hi) -> ExprRef {
+                    if (hi - lo == 1) return eqs[lo];
+                    const size_t mid = (lo + hi) / 2;
+                    const ExprRef a = self(self, lo, mid), b = self(self, mid, hi);
+                    return made_.binary("or", a, b, e.pos());
+                };
+                ExprRef any = part(part, 0, eqs.size());
                 if (e.negated()) any = made_.unary("not", any, e.pos());
                 return expr(any, s);
             }
@@ -1320,7 +1328,7 @@ Expected<SExpr> Binder::window(ExprRef e, Scope& s)
                 args[0] = u[0];
                 args[2] = u[1];
             }
-            w.type = args[0]->get_type();
+            w.type = args.size() > 2 ? united_type({args[0], args[2]}) : args[0]->get_type();
             break;
         }
         case WinFn::first_value:

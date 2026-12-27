@@ -310,6 +310,7 @@ bool has_column_ref(const SNode& e);
 int work_reads(const RNode& p, int cte);
 int work_reads(const SNode& e, int cte);
 int work_reads(const RNode& p, int cte);
+SqlType united_type(const std::vector<SExpr>& es);
 template <ScalarHandle E> E and_all(const std::vector<E>& cs);
 // ---- queries.cpp
 

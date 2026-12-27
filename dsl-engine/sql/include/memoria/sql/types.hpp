@@ -153,6 +153,9 @@ constexpr SqlType unmodified(SqlType t) noexcept
     return r;
 }
 
+// Whether it has a modifier that a value must fit, varchar(n)'s.
+constexpr bool has_modifier(SqlType t) noexcept { return t.mod >= 0 && unmodified(t).mod < 0; }
+
 // FTS1: tsvector or tsquery (one comparison: their ids are adjacent).
 constexpr bool is_tsearch(TypeId t) noexcept { return uint8_t(uint8_t(t) - uint8_t(TypeId::tsvector)) <= 1; }
 // PB3: bit or bit varying.

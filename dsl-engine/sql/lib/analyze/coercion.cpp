@@ -266,6 +266,14 @@ Expected<std::vector<SExpr>> Binder::unify(std::vector<SExpr> es, std::string_vi
     return es;
 }
 
+// The type of what unify() gave: a typmod only when all have it (select_common_typmod). Each of them keeps its own, so
+// the first one's type is not theirs: greatest(v, 'longer'::varchar) of a varchar(3) was a varchar(3), and went into one.
+SqlType binder_impl::united_type(const std::vector<SExpr>& es)
+{
+    const SqlType t = es[0]->get_type();
+    return std::ranges::all_of(es, [&](const SExpr& e) { return e->get_type().mod == t.mod; }) ? t : unmodified(t);
+}
+
 // R1 (docs/sql-fts-extensions-design.md): a pg_trgm function's name (bare or
 // in the extension's schema) while the extension is on: its Fn and kind (0 no
 // arguments, 1 one, 2 two giving float4, 3 two giving boolean); else Fn::none.

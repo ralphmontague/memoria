@@ -125,6 +125,11 @@ private:
     ArrayView(std::string_view b, TypeId e, size_t n, size_t start) noexcept: bytes_(b), elem_(e), n_(n), start_(start) {}
     // The element at byte offset `pos`, and the offset after it.
     Value read(size_t pos, size_t& next) const noexcept;
+    // Element i's byte offset: computed when the elements are of one size and none is NULL, else counted from the first.
+    size_t offset(size_t i) const noexcept;
+    friend bool replace_item(std::string& bytes, int64_t index, const Value& v);
+    friend Expected<std::optional<std::string>> assign_array(const Value& base, TypeId elem, bool slice, std::span<const int64_t> lo,
+                                                             std::span<const int64_t> hi, const Value& v);
 
     std::string_view bytes_;
     TypeId elem_;
@@ -191,6 +196,11 @@ Expected<std::string> concat_arrays(std::string_view x, std::string_view y);
 // array_append (front: array_prepend): an empty array or one dimension
 // (its lower bound kept), 22000 otherwise.
 Expected<std::string> push_array(std::string_view a, const Value& v, bool front);
+// push_array at the end, in place: `bytes` a whole array's, `v` not a view into them.
+Expected<void> append_item(std::string& bytes, const Value& v);
+// a[index] := v in place, `bytes` a whole array's. False, and nothing changed: the element is not there, or of another
+// size than `v` (assign_array's then).
+bool replace_item(std::string& bytes, int64_t index, const Value& v);
 // G12: an assignment to a[i][j]... (array_set_element) or, `slice`, to
 // a[lo:hi][...] (array_set_slice): `base` the array (NULL: an empty one) of
 // `elem`; an index ArrayNoBound when not given (a slice's); `v` an element of

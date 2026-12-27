@@ -295,7 +295,7 @@ Cat cat_of(TypeId t) noexcept
 bool chainable(const Plan& p) noexcept
 {
     switch (p.kind) {
-        case PK::filter:
+        case PK::filter: return !p.once;
         case PK::project:
         case PK::extend:
             return true;

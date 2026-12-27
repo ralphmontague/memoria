@@ -16,6 +16,7 @@
 
 #include "exec.hpp"
 #include "gin.hpp"
+#include "../analyze/analyze.hpp"
 
 #include <memoria/tables/relation.hpp>
 
@@ -81,6 +82,13 @@ std::string line(const Plan& p)
                 }
                 return s + ")";
             }
+            if (p.keyed) {
+                std::vector<int> slots;
+                for (const auto& k: p.keyed->keys) slots_of(*k, slots);
+                std::string cols;
+                for (size_t i = 0; i < slots.size(); i++) cols += (i ? ", " : "") + p.table->cols[size_t(slots[i])].name;
+                return std::format("Scan {} (statement's index: {})", p.table->name, cols);
+            }
             if (!p.index) return std::format("Scan {}", p.table->name);
             if (p.gin) {
                 return std::format("Bitmap Heap Scan {} (gin {}: {} {})", p.table->name, p.gin->index,
@@ -98,7 +106,7 @@ std::string line(const Plan& p)
             return std::format("Index Scan {} ({})", p.table->name, cols);
         }
         case PK::values: return std::format("Values ({} rows)", p.rows.size());
-        case PK::filter: return "Filter";
+        case PK::filter: return p.once ? "One-Time Filter" : "Filter";
         case PK::project: return std::format("Project ({} columns)", p.exprs.size());
         case PK::join:
             return p.exprs.empty() ? std::format("Nested Loop {} Join", join_name(p.join))

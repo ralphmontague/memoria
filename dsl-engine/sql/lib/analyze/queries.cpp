@@ -1004,7 +1004,7 @@ Expected<RExpr> Binder::query(QueryRef q, Scope* parent, std::vector<SExpr>* cor
                 for (auto& r: rows) col.push_back(r[c]);
                 LOGOS_TRY(col, unify(std::move(col), "VALUES"));
                 for (size_t i = 0; i < rows.size(); i++) rows[i][c] = col[i];
-                SqlType ct = col[0]->get_type();
+                SqlType ct = united_type(col);
                 if (collatable(ct)) {
                     // H-R10: the column's collation over its rows (select_common_collation:
                     // explicit ones that differ fail, implicit ones that differ leave none).

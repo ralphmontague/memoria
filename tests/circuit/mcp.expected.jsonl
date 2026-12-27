@@ -79,3 +79,5 @@
 {"jsonrpc":"2.0","id":79,"result":{"content":[{"type":"text","text":"{\"steps\":[{\"time\":9223372036854775807,\"actions\":[]}],\"waits\":false,\"wake\":null}"}],"isError":false}}
 {"jsonrpc":"2.0","id":80,"result":{"content":[{"type":"text","text":"the last step was at 9223372036854775807, the last time there is: only a step at the same time can follow it"}],"isError":true}}
 {"jsonrpc":"2.0","id":81,"result":{"content":[{"type":"text","text":"{\"steps\":[{\"time\":9223372036854775807,\"actions\":[]}],\"waits\":false,\"wake\":null}"}],"isError":false}}
+{"jsonrpc":"2.0","id":82,"result":{"content":[{"type":"text","text":"'step' has no argument 'text'; it has: time, facts, once, limit. Nothing was done"}],"isError":true}}
+{"jsonrpc":"2.0","id":83,"result":{"content":[{"type":"text","text":"'suppose' has no argument 'facts': it has none. Nothing was done"}],"isError":true}}

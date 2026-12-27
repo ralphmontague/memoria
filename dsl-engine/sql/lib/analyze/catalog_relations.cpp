@@ -18,6 +18,7 @@
 // what drivers read (docs/sql-pg-compat-design.md, P5). One role (OID 10, a
 // superuser), no ACLs, no comments.
 
+#include "../ir/chains.hpp"
 #include "../types/varbit_types.hpp"
 #include "analyze.hpp"
 #include "l3.hpp"
@@ -687,7 +688,14 @@ std::string expr_sql(ExprRef e)
             return "(" + e.op() + expr_sql(e.args()[0]) + ")";
         case EK::binary: {
             std::string op = e.op();
-            if (op == "and" || op == "or") op = op == "and" ? "AND" : "OR";
+            if (op == "and" || op == "or") {
+                op = op == "and" ? "AND" : "OR";
+                if (!pretty_paren) {
+                    std::string r;
+                    for (const ExprRef x: chain_items(e)) r += (r.empty() ? "" : " " + op + " ") + expr_sql(x);
+                    return "(" + r + ")";
+                }
+            }
             if (pretty_paren) return paren_arg(e.args()[0], e, true) + " " + op + " " + paren_arg(e.args()[1], e, false);
             return "(" + expr_sql(e.args()[0]) + " " + op + " " + expr_sql(e.args()[1]) + ")";
         }

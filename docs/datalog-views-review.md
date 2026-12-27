@@ -331,3 +331,47 @@ SELECT, an INSERT, an UPDATE, a DELETE and a MERGE. Two ways to know the answer:
 **Held**: 120,000 more random changes on the three stores, UPDATE .. FROM, DELETE .. USING, MERGE and ON CONFLICT against PostgreSQL: what differs is its bug above, and keys checked by row; 33 statements of a user who has rights to some columns, with row level security. Under ASan and UBSan: the unit tests of queries, functions, triggers, partitions, foreign keys, row level security, 1,440 random changes and 1,440 random queries.
 
 **Costs**, instructions: `sql_bench` within 0.35 % (window aggregates 123.9 → 124.0 M, a prepare of a view 251.3 → 252.2 M, the others the same); through msqld UPDATE .. FROM of 20,000 rows 594.7 → 592.9 M, MERGE 737.5 → 736.2 M, INSERT .. ON CONFLICT of one row 277,356 → 287,414 (+3.6 %): its RETURNING and SET are looked at for what they read of the table.
+
+## R10. Sizes and time
+
+The rounds before asked whether an answer is right. This one asks what it costs as the data, the statements and the programs grow: each kind of statement at n and at 4n, the memory after it, the depth it may have, and PostgreSQL 19 beside it. One of its questions, what a value's size is,
+found wrong answers again.
+
+- `tests/unit/sql_plan_conditions_test.cpp`: random queries, a condition `c` in one and `(c OR random() < 0)` in the other, which stays where it is written. `sql_sizes_test.cpp`: arrays changed in place against a model, moving frames against `array_agg`, chains of thousands of conditions, sizes of types.
+- `tests/pgdiff/inputs/type_modifiers.sql`, 599 statements.
+- `machine_test.cpp`: which relations' rows stay, as rules come and go.
+
+**Broken and fixed: wrong answers**
+
+- **A value too long for a column was written into it.** `greatest(v, 'longer'::varchar)` of a `varchar(3)` was said to be a `varchar(3)`, so nothing was checked. The same for `coalesce`, CASE, ARRAY, `lag`, `lead`, VALUES and USING, for `numeric(p, s)`, `timestamp(p)`, `varbit(n)`, and for the results of `||`, `array_append`,
+  `array_replace` and others on arrays. A common type has a size only when all that it is made of have it.
+- **What is compared was cut.** `v = ANY('{abcd}')` of a `varchar(3)` was true for 'abc'.
+- **PL/pgSQL did not know the sizes of its variables' types.** `DECLARE a varchar(2) := 'abc'` kept 'abc', `numeric(4,1)` all the digits. The same for a record's fields, `%TYPE`, `INTO`. A literal of a composite type cut its fields and told nothing.
+- An element of an array that is a record's field, `r.xs[1] := v`, could not be assigned.
+- `octet_length` of a `character(n)` counted without its spaces; there was no `bit_length` but for bit strings.
+- **An MCP server passed over an argument that its tool has not.** A model that asks `step` with `text` for `facts` got the answer "done", and nothing was. It is refused with the names that there are; so in `mdatalog`, `msql` and `datascope`, which have one server.
+
+**Broken and fixed: time that grows faster than the data** ([sql-plan-conditions-design.md](sql-plan-conditions-design.md) has the plans)
+
+- The conditions on one side of an outer join are passed below it; a condition that reads none of its query's columns is computed once, before the tables are read; an outer join that WHERE makes an inner one is one.
+- A correlated subquery whose table has no index for it makes one for the statement's time.
+- UPDATE .. FROM, DELETE .. USING and MERGE read the target by its key when FROM has few rows: one row of 20,000 3.8 → 0.1 ms. A query whose large table is written first begins with the few rows too.
+- The step of WITH RECURSIVE keeps the hash table of the edges.
+- **PL/pgSQL copied an array to change an element of it.** `a := a || x` and `a[i] := x` change it in place: 12,000 of them 783 → 7 ms, 1,566 → 12 ms.
+- **A window's moving frame was added up anew for each row.** Rows that leave it are taken from `count` and from the sums and averages of integers: 80,000 rows, a wide RANGE, 1,062 → 123 ms. A window is cancelled in the middle now.
+- **`x = 1 OR x = 2 OR ..` was refused past 704 of them**, and an IN of pairs and AND past 1,000. A chain of more than 64 is kept as a balanced tree, and printed flat.
+- **A rule that leaves the machine looked at all the rules of its relation.** 4,000 at once 224 → 102 ms, one by one from ^1.5 to ^1.05.
+
+**As it is**
+
+- How deep a statement may be (54001 past it), PostgreSQL's in brackets: a chain of `+` or `||` 704 (3,840), parentheses, calls, NOT and scalar subqueries 200, CASE in CASE 100, UNION 704, UNION ALL 992 (8,704), a WITH query over another 176, FROM in FROM 192. A PL/pgSQL function may call itself 160 times deep (700), an SQL one 144 (7,600).
+- `min` and `max` over a moving frame are computed for each row anew, as sums of floating point numbers and of `numeric` are: 80,000 rows with a wide frame 6.6 s.
+- A string that grows by `s := s || x` is copied each time; so is a `jsonb`.
+- COMMENT ON COLUMN of a table with 1,200 columns takes 1.5 ms; 2,400 CREATE TABLEs in one message 5.5 s, each goes over all.
+- A recursion of 20,000 levels in the machine takes 18 kB a level, which is used again and does not grow.
+- `nullif(v, 'abc')` of a varchar is a varchar, PostgreSQL's a text; a `text[]` is compared with a `varchar[]`, which PostgreSQL refuses.
+- What a block nested loop is left for, a join by an expression that no hash takes, is slow: of 75,000 random changes four statements took more than 0.5 s, the longest 3.8 s (PostgreSQL 0.5 s).
+
+**Held**: the memory of the server after 19 large statements, six times each, on the memory and OLTP stores: nothing grows. The random comparisons of R9 on the round's last build: 40,000 queries and changes against PostgreSQL, 4,000 queries in 54,000 ways, no difference; 1,740 joins of large and small tables, partitioned ones too, with their keys told and hidden. Under ASan and UBSan: the unit tests of arrays, functions (but for a recursion, whose 15 calls are more than the stack of such a build), triggers, levels, `work_mem` and of this round, and the machine's; 720 random changes, and 360 queries in 5,000 ways.
+
+**Costs**, instructions, R9 → R10: `sql_bench`: a prepare of a view 251.3 → 266.0 M (+5.8 %), of a join of three tables +3.0 %, of a point query +1.0 %; a moving frame by rows +0.9 %, by a range −2.5 %; `= ANY(array)` −6.1 %, WITH RECURSIVE −1.3 %; `ts_stat` +1.8 %; a point query 102,635 → 102,728; the others within 0.6 %. `rules_bench 100000 circuit 1000`: a step 105,385, as it was.

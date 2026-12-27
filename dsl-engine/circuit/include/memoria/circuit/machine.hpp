@@ -503,6 +503,8 @@ private:
     Expected<void> may_last(size_t relation, const std::string& why) const;
     void lasts(std::vector<size_t> relations);
     void settle(size_t relation);
+    bool stands(size_t relation) const;
+    std::set<size_t> lasting_by(size_t relation) const;
 
     bool is_fact(const ee::Rule& rule) const;
     Expected<std::pair<size_t, Row>> row_of(const ee::Rule& fact, const std::string& file);

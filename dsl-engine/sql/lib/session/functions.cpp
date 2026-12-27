@@ -154,7 +154,8 @@ Ctx nested_ctx(Prepared& p, const Ctx& outer)
     return ctx;
 }
 
-Expected<void> run_fn_statement(Prepared& p, std::span<const Value> args, Ctx& outer, size_t max_rows, std::vector<Value>* one)
+Expected<void> run_fn_statement(Prepared& p, std::span<const Value> args, Ctx& outer, size_t max_rows, std::vector<Value>* one,
+                                NestedStmt* nested)
 {
     auto& e = *p.engine;
     auto& st = *e.st;
@@ -192,8 +193,14 @@ Expected<void> run_fn_statement(Prepared& p, std::span<const Value> args, Ctx& o
             }
             if (one && simple_select(*p.plan)) {
                 one->resize(p.plan->exprs.size());
-                for (size_t i = 0; i < p.plan->exprs.size(); i++) {
-                    LOGOS_TRY((*one)[i], eval(*p.plan->exprs[i], RowRef{}, ctx));
+                const auto& es = p.plan->exprs;
+                if (nested && nested->grows >= 0 && es.size() == 1 && es[0]->kind == BK::call && es[0]->fn == Fn::array_append &&
+                    es[0]->args[0]->kind == BK::param && es[0]->args[0]->index == nested->grows) {
+                    LOGOS_TRY((*one)[0], eval(*es[0]->args[1], RowRef{}, ctx));
+                    nested->appended = true;
+                }
+                else {
+                    for (size_t i = 0; i < es.size(); i++) { LOGOS_TRY((*one)[i], eval(*es[i], RowRef{}, ctx)); }
                 }
                 // A subquery's value (ARRAY(SELECT ...), a scalar one) is in its
                 // cache's pool, which goes with `ctx`: kept in the statement's.
@@ -325,7 +332,8 @@ Expected<NestedResult> nested_run_in(Engine& e, NestedStmt& ns, const ParamScope
     const bool binding = !p.plan;
     n.bind_failed = false;
     n.one.clear();
-    if (auto ran = run_fn_statement(p, params, ctx, max_rows, &n.one); !ran) {
+    n.appended = false;
+    if (auto ran = run_fn_statement(p, params, ctx, max_rows, &n.one, &n); !ran) {
         n.bind_failed = binding && !p.plan;
         return Unexpected(std::move(ran.error()));
     }

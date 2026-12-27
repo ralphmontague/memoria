@@ -30,6 +30,7 @@ struct Cursors;
 struct FkDeferred;
 struct GinRead;
 struct JsonExprSpec;
+struct KeyedRead;
 struct PartRead;
 struct PartRoute;
 struct Plan;
@@ -236,6 +237,9 @@ struct Plan {
     std::vector<SrfCall> srfs;   // project_set's
     std::vector<std::vector<BExprP>> rows;
     BExprP pred;
+    // filter: `pred` reads nothing of the input's rows; it is computed once, before the input is run, which is not
+    // when it is not true (docs/sql-plan-conditions-design.md, P2).
+    bool once{};
     std::vector<BExprP> exprs, exprs2;
     std::vector<AggSpec> aggs;
     std::vector<bool> desc;
@@ -263,6 +267,10 @@ struct Plan {
     BExprP lo, hi;                    // scan by an index: the range of the column after bind_cols
     bool lo_strict{}, hi_strict{};
     std::vector<BExprP> in_items;     // scan by an index: or that column's values (IN)
+    // scan of a table: by an index that the statement makes for itself (docs/sql-plan-conditions-design.md, P3).
+    std::shared_ptr<const KeyedRead> keyed;
+    bool keep_build{};                // join: its right side gives the same rows in each run; the hash table is kept from the second on (P5)
+    int64_t est{-1};                  // a scan by an index, a filter: its rows as the planner has them; -1: it does not say
     // scan of a partitioned table (P1e E2): its leaves pruned, each by its
     // index or its scan; none: every leaf's scan.
     std::shared_ptr<const PartRead> part;
@@ -285,6 +293,12 @@ struct GinRead {
     uint32_t col{};       // UINT32_MAX: an expression's index (FTS4)
     BExprP query;         // over no slots of the table
     std::string index;    // the index's name (EXPLAIN's)
+};
+
+// Of the table's row the keys, of the frame their values, each pair of types equal by hash_values. The rows with them are
+// asked for; the equalities stay conditions of the reader's.
+struct KeyedRead {
+    std::vector<BExprP> keys, vals;
 };
 
 struct IndexRead {
@@ -334,6 +348,26 @@ struct SubCache {
     uint32_t running{};         // results being made (a nested evaluation of the same subquery)
 };
 
+// A keyed scan's index: the pairs (hash of the key, row id), sorted. Made when its runs have read as many rows as the
+// table has.
+struct KeyedIndex {
+    enum class State: uint8_t { reading, made, too_large } state{};
+    int64_t rows{-1};                     // the table's
+    int64_t read{};
+    std::vector<std::pair<uint64_t, int64_t>> at;
+};
+
+// A join's right side, its rows (with the keys that are not its columns after them) and their index.
+struct JoinBuild {
+    Rows rows;
+    RowIndex index;
+};
+
+struct KeptBuild {
+    uint32_t runs{};
+    std::shared_ptr<const JoinBuild> build;
+};
+
 struct Ctx {
     StoreAccess* st;                      // none for Datalog (5.5)
     TextPool& pool;
@@ -350,6 +384,8 @@ struct Ctx {
     };
     std::unordered_map<int, WorkTable> worktables;
     DlState* dl{};
+    std::unordered_map<const Plan*, KeyedIndex> keyed;
+    std::unordered_map<const Plan*, KeptBuild> builds;
     bool release_rows{};              // W1: rows given in loops release their consumers' strings (a SELECT's)
     int64_t work_mem{};               // W2: the bytes an operator keeps before it spills (docs/sql-work-mem.md); 0: no bound
     int64_t now{INT64_MIN};           // now(): the statement's first call's clock (a timestamptz)

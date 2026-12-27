@@ -899,6 +899,21 @@ Expected<Value> frame_offset(const WinBound& b, Ctx& ctx, bool start, bool range
 // Whether a windowed aggregate's FILTER, the last of its function's arguments, has said yes to a row.
 static bool window_takes(const Value& f) noexcept { return !f.null && f.b; }
 
+// Whether a row that a moving frame leaves can be taken out of the state: of a count, of an integers' sum. PostgreSQL's
+// moving-aggregate mode; of a float's sum it would not be the same sum, of min and max nobody can say.
+static bool retractable(const AggSpec& a) noexcept
+{
+    if (a.fn == AggFn::count_star || a.fn == AggFn::count) return true;
+    return (a.fn == AggFn::sum || a.fn == AggFn::avg) && a.arg && is_integer(a.arg->type.id);
+}
+
+static void retract(const AggSpec& a, AggState& s, const Value& v) noexcept
+{
+    if (a.fn != AggFn::count_star && v.null) return;
+    s.count--;
+    if (a.fn == AggFn::sum || a.fn == AggFn::avg) s.isum -= v.i;
+}
+
 // One window function over the rows' order `idx` (sorted by its partition and
 // order): its value per row, in `out` by the row's number.
 Expected<void> window_values(const WinSpec& ws, const Rows& kv, std::span<const uint32_t> idx, Ctx& ctx,
@@ -955,7 +970,8 @@ Expected<void> window_values(const WinSpec& ws, const Rows& kv, std::span<const 
             return size_t(g) >= ngroups ? m : gstarts[size_t(g)];
         };
 
-        // RANGE with an offset: the bound's position by the order key.
+        // RANGE with an offset: the bound's position by the order key; the rows of a key that is not NULL.
+        size_t valued_from = SIZE_MAX, valued_to = 0;
         auto range_pos = [&](size_t pos, const Value& n, int sign, bool after) -> Expected<size_t> {
             const Value key = kv.cell(part[pos], np);
             if (key.null) return size_t(after ? ge[pos] : gs[pos]);
@@ -963,9 +979,12 @@ Expected<void> window_values(const WinSpec& ws, const Rows& kv, std::span<const 
             bool every = false;
             LOGOS_TRY(auto t, moved(key, n, sign * dir, every, ctx.pool));
             // The non-null rows' span of the partition.
-            size_t lo = 0, hi = m;
-            while (lo < m && kv.cell(part[lo], np).null) lo++;
-            while (hi > lo && kv.cell(part[hi - 1], np).null) hi--;
+            if (valued_from == SIZE_MAX) {
+                valued_from = 0, valued_to = m;
+                while (valued_from < m && kv.cell(part[valued_from], np).null) valued_from++;
+                while (valued_to > valued_from && kv.cell(part[valued_to - 1], np).null) valued_to--;
+            }
+            const size_t lo = valued_from, hi = valued_to;
             if (every) {
                 // Every row, but the NaN ones, which sort past +Infinity and
                 // are not reached from a key that is not NaN (PostgreSQL's
@@ -1077,9 +1096,11 @@ Expected<void> window_values(const WinSpec& ws, const Rows& kv, std::span<const 
             return r;
         };
         st = AggState{};
-        size_t added = 0;
+        size_t added = 0, from = 0;      // the rows in the state: [from, added)
+        const bool retracts = ws.fn == WinFn::aggregate && retractable(ws.agg);
         size_t ntile_from = SIZE_MAX;   // ntile's first row with a count
         for (size_t pos = 0; pos < m; pos++) {
+            if (ctx.due()) [[unlikely]] { LOGOS_TRY_VOID(ctx.poll_interrupt()); }
             Value& r = out[part[pos]];
             switch (ws.fn) {
                 case WinFn::row_number: r = Value::of_int(TypeId::int8, int64_t(pos + 1)); break;
@@ -1155,6 +1176,7 @@ Expected<void> window_values(const WinSpec& ws, const Rows& kv, std::span<const 
                         const Pieces ps = pieces(pos, f);
                         for (size_t i = 0; i < ps.n; i++) {
                             for (size_t at = ps.p[i].first; at < ps.p[i].second; at++) {
+                                if (ctx.due()) [[unlikely]] { LOGOS_TRY_VOID(ctx.poll_interrupt()); }
                                 if (ws.agg.filter && !window_takes(arg(at, ws.args.size() - 1))) continue;
                                 const Value v = ws.agg.arg ? arg(at, 0) : Value{};
                                 if (ws.agg.arg2) {   // H-R6: string_agg's, json_object_agg's
@@ -1168,11 +1190,18 @@ Expected<void> window_values(const WinSpec& ws, const Rows& kv, std::span<const 
                         }
                     }
                     else {
-                        if (!running) {
+                        if (retracts && f.first >= from && f.first <= added && f.second >= added) {
+                            for (; from < f.first; from++) {
+                                if (ws.agg.filter && !window_takes(arg(from, ws.args.size() - 1))) continue;
+                                retract(ws.agg, st, ws.agg.arg ? arg(from, 0) : Value{});
+                            }
+                        }
+                        else if (!running) {
                             st = AggState{};
-                            added = f.first;
+                            added = from = f.first;
                         }
                         for (; added < f.second; added++) {
+                            if (ctx.due()) [[unlikely]] { LOGOS_TRY_VOID(ctx.poll_interrupt()); }
                             if (ws.agg.filter && !window_takes(arg(added, ws.args.size() - 1))) continue;
                             const Value v = ws.agg.arg ? arg(added, 0) : Value{};
                             if (ws.agg.arg2) {   // H-R6: string_agg's, json_object_agg's
@@ -1281,6 +1310,79 @@ Expected<bool> run_index_scan(const Plan& p, RowRef outer, Ctx& ctx, const Sink&
         stopped = !more;
         return more;
     }, p.cols_used.get()));
+    return !stopped;
+}
+
+}
+
+namespace {
+
+// A keyed scan (docs/sql-plan-conditions-design.md, P3): its index made of the whole table, 16 bytes a row; past
+// work_mem none.
+Expected<void> make_keyed(const Plan& p, KeyedIndex& ix, Ctx& ctx)
+{
+    const auto& keys = p.keyed->keys;
+    std::vector<int> slots;
+    for (const auto& k: keys) slots_of(*k, slots);
+    std::vector<uint8_t> used(p.types.size(), 0);
+    for (int i: slots) used[size_t(i)] = 1;
+    Row key(keys.size());
+    const size_t most = ctx.work_mem > 0 ? size_t(ctx.work_mem) / sizeof(ix.at[0]) : SIZE_MAX;
+    if (size_t(ix.rows) <= most) ix.at.reserve(size_t(ix.rows));
+    bool fits = true;
+    LOGOS_TRY_VOID(ctx.st->stream(*p.table, [&](int64_t id, RowRef row) -> Expected<bool> {
+        if (ctx.due()) [[unlikely]] { LOGOS_TRY_VOID(ctx.poll_interrupt()); }
+        for (size_t i = 0; i < keys.size(); i++) {
+            LOGOS_TRY(key[i], eval(*keys[i], row, ctx));
+            if (key[i].null) return true;   // = NULL holds for no row
+        }
+        fits = ix.at.size() < most;
+        if (fits) ix.at.emplace_back(hash_values(key), id);
+        return fits;
+    }, &used));
+    if (!fits) {
+        ix.at = {};
+        ix.state = KeyedIndex::State::too_large;
+        return {};
+    }
+    std::ranges::sort(ix.at);
+    ix.state = KeyedIndex::State::made;
+    return {};
+}
+
+Expected<bool> run_keyed_scan(const Plan& p, Ctx& ctx, const Sink& sink)
+{
+    KeyedIndex& ix = ctx.keyed[&p];
+    if (ix.state == KeyedIndex::State::reading) {
+        if (ix.rows < 0) { LOGOS_TRY(ix.rows, ctx.st->row_count(*p.table)); }
+        if (ix.read >= ix.rows && ix.read > 0) { LOGOS_TRY_VOID(make_keyed(p, ix, ctx)); }
+    }
+    bool stopped = false;
+    auto give_row = [&](int64_t, RowRef row) -> Expected<bool> {
+        if (ctx.due()) [[unlikely]] { LOGOS_TRY_VOID(ctx.poll_interrupt()); }
+        LOGOS_TRY(bool more, give(sink, row, ctx));
+        stopped = !more;
+        return more;
+    };
+    if (ix.state != KeyedIndex::State::made) {
+        LOGOS_TRY_VOID(ctx.st->stream(*p.table, [&](int64_t id, RowRef row) -> Expected<bool> {
+            ix.read++;
+            return give_row(id, row);
+        }, p.cols_used.get()));
+        return !stopped;
+    }
+    const auto& vals = p.keyed->vals;
+    Row key(vals.size());
+    for (size_t i = 0; i < vals.size(); i++) {
+        LOGOS_TRY(key[i], eval(*vals[i], RowRef{}, ctx));
+        if (key[i].null) return true;
+    }
+    const auto found = std::ranges::equal_range(ix.at, hash_values(key), {}, &std::pair<uint64_t, int64_t>::first);
+    if (found.empty()) return true;
+    std::vector<int64_t> ids;
+    ids.reserve(found.size());
+    for (const auto& [h, id]: found) ids.push_back(id);
+    LOGOS_TRY_VOID(ctx.st->fetch(*p.table, ids, give_row, p.cols_used.get()));
     return !stopped;
 }
 
@@ -1420,17 +1522,29 @@ static Expected<bool> run_block_nested_loop(const Plan& p, Ctx& ctx, const Sink&
     std::vector<bool> any;
     Row joined(lw + rw);
     const std::span<Value> joined_right(joined.data() + lw, rw);
-    // A keyed join's keys of a pair: equal, none NULL (a hash join's match).
+    // A keyed join's keys, computed once for a row of a block and once for an inner row: equal, none NULL (a hash join's match).
     const bool keyed = !p.exprs.empty();
-    auto keys_match = [&](RowRef l, RowRef r) -> Expected<bool> {
-        for (size_t j = 0; j < p.exprs.size(); j++) {
-            Value lk, rk;
-            if (p.exprs[j]->kind == BK::column) lk = l[size_t(p.exprs[j]->index)];
-            else { LOGOS_TRY(lk, eval(*p.exprs[j], l, ctx)); }
-            if (lk.null) return false;
-            if (p.exprs2[j]->kind == BK::column) rk = r[size_t(p.exprs2[j]->index)];
-            else { LOGOS_TRY(rk, eval(*p.exprs2[j], r, ctx)); }
-            if (rk.null || !same(lk, rk)) return false;
+    struct Key {
+        Row at;
+        uint64_t hash{};
+        bool null{};
+    };
+    std::vector<Key> lkeys;
+    Key rkey;
+    auto key_of = [&](const std::vector<BExprP>& es, RowRef row, Key& k) -> Expected<void> {
+        k.at.resize(es.size());
+        k.null = false;
+        for (size_t j = 0; j < es.size(); j++) {
+            LOGOS_TRY(k.at[j], eval(*es[j], row, ctx));
+            k.null |= k.at[j].null;
+        }
+        k.hash = k.null ? 0 : hash_values(k.at);
+        return {};
+    };
+    auto keys_match = [](const Key& l, const Key& r) {
+        if (l.null || l.hash != r.hash) return false;
+        for (size_t j = 0; j < l.at.size(); j++) {
+            if (!same(l.at[j], r.at[j])) return false;
         }
         return true;
     };
@@ -1438,6 +1552,10 @@ static Expected<bool> run_block_nested_loop(const Plan& p, Ctx& ctx, const Sink&
         if (block.size() == 0) return true;
         lrows.assign(block.size(), Row(lw));
         for (size_t i = 0; i < block.size(); i++) block.decode(i, lrows[i]);
+        if (keyed) {
+            lkeys.resize(block.size());
+            for (size_t i = 0; i < block.size(); i++) { LOGOS_TRY_VOID(key_of(p.exprs, lrows[i], lkeys[i])); }
+        }
         any.assign(block.size(), false);
         SpillReader rd(inner, 0, inner.size());
         std::string_view b;
@@ -1446,11 +1564,12 @@ static Expected<bool> run_block_nested_loop(const Plan& p, Ctx& ctx, const Sink&
             LOGOS_TRY(bool more, rd.next(b));
             if (!more) break;
             rcodec.decode(b, joined_right);
+            if (keyed) {
+                LOGOS_TRY_VOID(key_of(p.exprs2, RowRef(joined_right.data(), rw), rkey));
+                if (rkey.null) continue;
+            }
             for (size_t li = 0; li < lrows.size(); li++) {
-                if (keyed) {
-                    LOGOS_TRY(bool eq, keys_match(lrows[li], RowRef(joined_right.data(), rw)));
-                    if (!eq) continue;
-                }
+                if (keyed && !keys_match(lkeys[li], rkey)) continue;
                 std::copy(lrows[li].begin(), lrows[li].end(), joined.begin());
                 if (p.pred) {
                     LOGOS_TRY(bool ok, eval_pred(*p.pred, joined, ctx));
@@ -1547,9 +1666,12 @@ static Expected<bool> run_hash_join(const Plan& p, Ctx& ctx, const Sink& sink,
         return {};
     };
 
-    Rows right(concat(p.in2->types, extra));
-    RowIndex index;
-    {
+    KeptBuild* const keep = p.keep_build && depth == 0 ? &ctx.builds[&p] : nullptr;
+    std::shared_ptr<const JoinBuild> kept = keep ? keep->build : nullptr;
+    const auto own = kept ? nullptr : std::make_shared<JoinBuild>(JoinBuild{Rows(concat(p.in2->types, extra)), {}});
+    if (own) {
+        Rows& right = own->rows;
+        RowIndex& index = own->index;
         Row k(p.exprs2.size()), ex(extra.size());
         uint32_t since_check = 0;
         LOGOS_TRY(bool r1, right_in([&](RowRef r) -> Expected<bool> {
@@ -1620,8 +1742,13 @@ static Expected<bool> run_hash_join(const Plan& p, Ctx& ctx, const Sink& sink,
             return true;
         }));
         (void)r1;
+        // The first run keeps nothing: most joins are run once.
+        if (keep && ++keep->runs == 2 && !inner && !spilling) keep->build = own;
+        kept = own;
     }
     if (inner) return run_block_nested_loop(p, ctx, sink, *inner, inner_rows, left_in);
+    const Rows& right = kept->rows;
+    const RowIndex& index = kept->index;
     // A probe's key against a right row's key cells.
     auto key_equal = [&](uint32_t ri, RowRef key) {
         for (size_t j = 0; j < key.size(); j++) {
@@ -1692,8 +1819,6 @@ static Expected<bool> run_hash_join(const Plan& p, Ctx& ctx, const Sink& sink,
     }
     if (!spilling) return true;
     // The batches: each pair of partitions joined, the hash's next bits.
-    right = Rows();
-    index = RowIndex();
     auto reader = [&](std::optional<SpillFile>* f, const RowCodec& codec) {
         return [&ctx, f, &codec](const Sink& to) -> Expected<bool> {
             if (!f || !*f) return true;
@@ -2887,6 +3012,7 @@ Expected<bool> run(const Plan& p, Ctx& ctx, const Sink& sink)
 
         case PK::scan: {
             if (p.index || p.part) return run_index_scan(p, RowRef{}, ctx, sink);
+            if (p.keyed) return run_keyed_scan(p, ctx, sink);
             bool stopped = false;
             LOGOS_TRY_VOID(ctx.st->stream(*p.table, [&](int64_t, RowRef row) -> Expected<bool> {
                 if (ctx.due()) [[unlikely]] { LOGOS_TRY_VOID(ctx.poll_interrupt()); }
@@ -2913,6 +3039,10 @@ Expected<bool> run(const Plan& p, Ctx& ctx, const Sink& sink)
         }
 
         case PK::filter:
+            if (p.once) {
+                LOGOS_TRY(bool ok, eval_pred(*p.pred, RowRef{}, ctx));
+                return ok ? run(*p.in, ctx, sink) : Expected<bool>(true);
+            }
             return run(*p.in, ctx, [&](RowRef r) -> Expected<bool> {
                 LOGOS_TRY(bool ok, eval_pred(*p.pred, r, ctx));
                 if (!ok) return true;

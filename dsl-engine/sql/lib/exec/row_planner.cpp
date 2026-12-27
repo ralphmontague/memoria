@@ -69,41 +69,77 @@ bool reads_frame(const BExprP& e)
 
 namespace {
 
-bool reads_frame(const std::vector<BExprP>& v)
+// Whether `f` is true of one of the expressions of a node, not of those of its inputs.
+template <class F>
+bool any_own(const std::vector<BExprP>& v, F& f)
 {
-    return std::ranges::any_of(v, [](const BExprP& e) { return reads_frame(e); });
+    return std::ranges::any_of(v, [&](const BExprP& e) { return e && f(e); });
 }
 
-bool reads_frame(const AggSpec& a)
+template <class F>
+bool any_own(const AggSpec& a, F& f)
 {
-    return reads_frame(a.arg) || reads_frame(a.arg2) || reads_frame(a.filter) || reads_frame(a.raw) || reads_frame(a.raw2) || reads_frame(a.order) ||
-           reads_frame(a.witnesses) || reads_frame(a.direct);
+    for (const auto* e: {&a.arg, &a.arg2, &a.filter, &a.raw, &a.raw2}) {
+        if (*e && f(*e)) return true;
+    }
+    return any_own(a.order, f) || any_own(a.witnesses, f) || any_own(a.direct, f);
+}
+
+template <class F>
+bool any_own(const Plan& p, F f)
+{
+    for (const auto* v: {&p.exprs, &p.exprs2, &p.in_items}) {
+        if (any_own(*v, f)) return true;
+    }
+    for (const auto* e: {&p.pred, &p.limit, &p.offset, &p.lo, &p.hi}) {
+        if (*e && f(*e)) return true;
+    }
+    if (std::ranges::any_of(p.rows, [&](const auto& row) { return any_own(row, f); })) return true;
+    if (std::ranges::any_of(p.aggs, [&](const AggSpec& a) { return any_own(a, f); })) return true;
+    for (const auto& w: p.wins) {
+        if (any_own(w.args, f) || any_own(w.partition, f) || any_own(w.order, f) || any_own(w.agg, f)) return true;
+        if ((w.start.n && f(w.start.n)) || (w.end.n && f(w.end.n))) return true;
+    }
+    if (std::ranges::any_of(p.srfs, [&](const SrfCall& s) { return any_own(s.args, f); })) return true;
+    if (p.part && std::ranges::any_of(p.part->eqs, [&](const auto& e) { return e.second && f(e.second); })) return true;
+    return p.keyed && any_own(p.keyed->vals, f);
 }
 
 }   // namespace
 
 bool reads_frame(const Plan& p)
 {
-    for (const auto* v: {&p.exprs, &p.exprs2, &p.in_items}) {
-        if (reads_frame(*v)) return true;
-    }
-    for (const auto* e: {&p.pred, &p.limit, &p.offset, &p.lo, &p.hi}) {
-        if (reads_frame(*e)) return true;
-    }
-    if (std::ranges::any_of(p.rows, [](const auto& row) { return reads_frame(row); })) return true;
-    if (std::ranges::any_of(p.aggs, [](const AggSpec& a) { return reads_frame(a); })) return true;
-    for (const auto& w: p.wins) {
-        if (reads_frame(w.args) || reads_frame(w.partition) || reads_frame(w.order) || reads_frame(w.start.n) || reads_frame(w.end.n) || reads_frame(w.agg)) return true;
-    }
-    if (std::ranges::any_of(p.srfs, [](const SrfCall& f) { return reads_frame(f.args); })) return true;
-    if (p.part && std::ranges::any_of(p.part->eqs, [](const auto& e) { return reads_frame(e.second); })) return true;
+    if (any_own(p, [](const BExprP& e) { return reads_frame(e); })) return true;
     if (p.in && reads_frame(*p.in)) return true;
     // The right side of these is run in a frame of its own.
     return p.in2 && p.kind != PK::lateral && p.kind != PK::apply && reads_frame(*p.in2);
 }
 
+namespace {
+
+// Whether each run of `p` in one statement gives the same rows: it reads neither a frame nor a recursion's rows, and
+// nothing of it is volatile.
+bool same_each_run(const Plan& p)
+{
+    switch (p.kind) {
+        case PK::one: case PK::values: case PK::range: case PK::scan: case PK::filter: case PK::project: case PK::extend: case PK::sort: case PK::distinct:
+        case PK::aggregate: case PK::window: case PK::limit: case PK::join: case PK::bind_join: case PK::setop: break;
+        default: return false;
+    }
+    if (any_own(p, [](const BExprP& e) { return reads_frame(e) || !steady_expr(e); })) return false;
+    return (!p.in || same_each_run(*p.in)) && (!p.in2 || same_each_run(*p.in2));
+}
+
+bool reads_recursion(const Plan& p)
+{
+    return p.kind == PK::worktable || (p.in && reads_recursion(*p.in)) || (p.in2 && reads_recursion(*p.in2));
+}
+
+}   // namespace
+
 bool found_by_frame(const Plan& p)
 {
+    const auto by_frame = [](const BExprP& e) { return reads_frame(e); };
     switch (p.kind) {
         case PK::one: case PK::values: case PK::range: return true;
         case PK::scan:
@@ -111,8 +147,8 @@ bool found_by_frame(const Plan& p)
                 return std::ranges::all_of(p.part->leaves, [](const PartLeafRead& l) { return l.ix.ctr != 0; }) &&
                        std::ranges::any_of(p.part->eqs, [](const auto& e) { return reads_frame(e.second); });
             }
-            return p.index && !p.gin && reads_frame(p.exprs);
-        case PK::program: return p.question && reads_frame(p.exprs);
+            return p.index && !p.gin && std::ranges::any_of(p.exprs, by_frame);
+        case PK::program: return p.question && std::ranges::any_of(p.exprs, by_frame);
         case PK::filter: case PK::project: case PK::sort: case PK::distinct: case PK::aggregate: case PK::project_set: case PK::window: case PK::limit:
         case PK::bind_join: case PK::lateral: case PK::apply:
             return p.in && found_by_frame(*p.in);
@@ -129,6 +165,102 @@ int64_t plan_rows(StoreAccess& st, const Plan& p)
     for (const auto& in: p.inputs) n += plan_rows(st, *in);
     return n;
 }
+
+// ---- where conditions are computed (docs/sql-plan-conditions-design.md)
+
+namespace {
+
+bool subquery(const BExpr& e) noexcept { return e.kind == BK::exists || e.kind == BK::scalar_sub || e.kind == BK::in_sub || e.kind == BK::array_sub; }
+
+// Whether an expression that reads no row has one value for a run of its plan: a steady one, subqueries in it too (the
+// result of one is kept, by the values it is given).
+bool settled(const BExprP& e)
+{
+    if (!e || steady_expr(e)) return true;
+    const auto all = [](const std::vector<BExprP>& v) { return std::ranges::all_of(v, [](const BExprP& x) { return settled(x); }); };
+    if (!all(e->args) || !all(e->items) || !settled(e->lhs) || !settled(e->else_)) return false;
+    if (subquery(*e)) return true;
+    // Its own function, over values.
+    auto own = std::make_shared<BExpr>(*e);
+    own->args.clear();
+    own->items.clear();
+    own->lhs = own->else_ = nullptr;
+    return steady_expr(own);
+}
+
+bool within(const std::vector<int>& slots, int lo, int hi) { return std::ranges::all_of(slots, [&](int x) { return x >= lo && x < hi; }); }
+
+// Whether `e` is NULL where the slots [lo, hi) are.
+bool null_with(const BExprP& e, int lo, int hi)
+{
+    if (!e) return false;
+    const auto any = [&] { return std::ranges::any_of(e->args, [&](const BExprP& x) { return null_with(x, lo, hi); }); };
+    switch (e->kind) {
+        case BK::column: return e->index >= lo && e->index < hi;
+        case BK::cast: return any();
+        case BK::call:
+            switch (e->fn) {
+                case Fn::add: case Fn::sub: case Fn::mul: case Fn::div: case Fn::mod: case Fn::pow: case Fn::neg:
+                case Fn::eq: case Fn::ne: case Fn::lt: case Fn::le: case Fn::gt: case Fn::ge: case Fn::not_:
+                case Fn::abs: case Fn::length: case Fn::char_length: case Fn::lower: case Fn::upper: case Fn::round: case Fn::trunc:
+                case Fn::ceil: case Fn::floor: case Fn::sign: case Fn::mod_fn:
+                case Fn::date_pli: case Fn::date_mii: case Fn::date_mi: case Fn::ts_pl_iv: case Fn::ts_mi_iv: case Fn::ts_mi:
+                    return any();
+                default: return false;
+            }
+        case BK::in_list: return !e->args.empty() && null_with(e->args[0], lo, hi);
+        default: return false;
+    }
+}
+
+}   // namespace
+
+bool refuses_nulls(const BExprP& cond, int lo, int hi)
+{
+    if (!cond) return false;
+    if (cond->kind == BK::call && cond->fn == Fn::and_) return std::ranges::any_of(cond->args, [&](const BExprP& x) { return refuses_nulls(x, lo, hi); });
+    if (cond->kind == BK::call && cond->fn == Fn::or_) return std::ranges::all_of(cond->args, [&](const BExprP& x) { return refuses_nulls(x, lo, hi); });
+    if (cond->kind == BK::is_null && cond->negated) return !cond->args.empty() && null_with(cond->args[0], lo, hi);
+    return null_with(cond, lo, hi);
+}
+
+bool moves_to(const BExprP& cond, int lo, int hi)
+{
+    std::vector<int> slots;
+    slots_of(*cond, slots);
+    return !slots.empty() && within(slots, lo, hi) && steady_expr(cond);
+}
+
+PlanP filtered(PlanP in, const std::vector<BExprP>& conds)
+{
+    return conds.empty() ? in : filter(std::move(in), and_all(conds));
+}
+
+namespace {
+
+// `conds` that read no row, before `in`.
+PlanP filtered_once(PlanP in, const std::vector<BExprP>& conds)
+{
+    if (conds.empty()) return in;
+    auto p = filter(std::move(in), and_all(conds));
+    p->once = true;
+    return p;
+}
+
+// A plan's rows, estimated; 1000: it does not say.
+int64_t rows_of(StoreAccess& st, const Plan& p)
+{
+    if (p.est >= 0) return p.est;
+    switch (p.kind) {
+        case PK::one: return 1;
+        case PK::values: return std::max<int64_t>(1, int64_t(p.rows.size()));
+        case PK::scan: return p.table && !p.index && !p.part ? table_rows(st, *p.table) : 1000;
+        case PK::filter: case PK::project: return p.in->kind == PK::scan || p.in->est >= 0 || p.in->kind == PK::filter ? rows_of(st, *p.in) : 1000;
+        default: return 1000;
+    }
+}
+
+}   // namespace
 
 void wants_of(const BExprP& pred, int lo, int hi, std::vector<Want>& out)
 {
@@ -594,9 +726,14 @@ Expected<PlanP> plan_block(StoreAccess& st, std::vector<Unit> units, std::vector
         }
         return 0;
     };
+    std::vector<BExprP> once;       // of no unit: before them all
     for (auto& c: conjuncts) {
         std::vector<int> sl;
         slots_of(*c, sl);
+        if (sl.empty() && settled(c)) {
+            if (c->kind != BK::constant || c->val.null || !c->val.b) once.push_back(c);   // (TRUE says nothing)
+            continue;
+        }
         UnitSet m;
         for (int x: sl) m |= UnitSet::bit(size_t(unit_of(x)));
         cs.push_back(Conj{c, m});
@@ -734,6 +871,7 @@ Expected<PlanP> plan_block(StoreAccess& st, std::vector<Unit> units, std::vector
     auto by_index = [&](size_t u, IndexChoice ch) {
         auto p = std::make_shared<Plan>(*units[u].plan);
         p->gin = nullptr;
+        p->keyed = nullptr;
         p->index = ch.ctr;
         p->bind_cols = std::move(ch.cols);
         p->exprs = std::move(ch.vals);
@@ -742,7 +880,32 @@ Expected<PlanP> plan_block(StoreAccess& st, std::vector<Unit> units, std::vector
         p->lo_strict = ch.lo_strict;
         p->hi_strict = ch.hi_strict;
         p->in_items = std::move(ch.in_items);
+        p->est = ch.est;
         return p;
+    };
+    // No index: one that the statement makes, by the equalities of the unit's columns to what its frame gives (P3).
+    auto by_keys = [&](size_t u) {
+        auto r = std::make_shared<KeyedRead>();
+        std::vector<int> local(size_t(row_width), 0);
+        for (int i = units[u].lo; i < units[u].hi; i++) local[size_t(i)] = i - units[u].lo;
+        for (auto& c: cs) {
+            if (c.units != UnitSet::bit(u) || c.e->kind != BK::call || c.e->fn != Fn::eq || collate_nondeterministic(c.e->coll)) continue;
+            for (int side = 0; side < 2; side++) {
+                const BExprP& key = c.e->args[size_t(side)];
+                const BExprP& val = c.e->args[size_t(1 - side)];
+                std::vector<int> ks, vs;
+                slots_of(*key, ks);
+                slots_of(*val, vs);
+                if (ks.empty() || !vs.empty() || reads_frame(key) || !reads_frame(val) || !key_compatible(key->type, val->type) || !steady_expr(key) || !steady_expr(val)) continue;
+                r->keys.push_back(remap(key, local));
+                r->vals.push_back(val);
+                break;
+            }
+        }
+        if (r->keys.empty()) return;
+        auto p = std::make_shared<Plan>(*units[u].plan);
+        p->keyed = std::move(r);
+        units[u].plan = std::move(p);
     };
     // The ranges `column op value` of unit u's columns, the values over no slots.
     auto tab_ranges = [&](size_t u) {
@@ -771,8 +934,10 @@ Expected<PlanP> plan_block(StoreAccess& st, std::vector<Unit> units, std::vector
                 auto p = std::make_shared<Plan>(*units[u].plan);
                 p->part = pr;
                 est[u] = std::min(est[u], pr->est);
+                p->est = est[u];
                 units[u].plan = p;
             }
+            else by_keys(u);
             continue;
         }
         auto ch = choose_index(st, *units[u].plan->table, eqs, eqs.size(), tab_ranges(u));
@@ -783,7 +948,10 @@ Expected<PlanP> plan_block(StoreAccess& st, std::vector<Unit> units, std::vector
         }
         // Else a GIN index's conjunct (G3).
         const auto gins = st.gin_indexes_of(*units[u].plan->table);
-        if (gins.empty()) continue;
+        if (gins.empty()) {
+            by_keys(u);
+            continue;
+        }
         for (auto& c: cs) {
             if (c.units != UnitSet::bit(u)) continue;
             auto g = gin_read(*c.e, gins, [&](int slot) { return unit_of(slot) == int(u); }, units[u].lo);
@@ -792,9 +960,11 @@ Expected<PlanP> plan_block(StoreAccess& st, std::vector<Unit> units, std::vector
             p->index = g->ctr;
             p->gin = std::move(g);
             est[u] = std::max<int64_t>(1, tab_size(u) / 10);
+            p->est = est[u];
             units[u].plan = p;
             break;
         }
+        if (!units[u].plan->gin) by_keys(u);
     }
 
     // LATERAL units: placed after the units they refer to, never by a hash join.
@@ -823,10 +993,43 @@ Expected<PlanP> plan_block(StoreAccess& st, std::vector<Unit> units, std::vector
     for (size_t u = 0; u < units.size(); u++) {
         if (first < units.size() && is_ext(first) && placeable(u) && standalone[u] < standalone[first]) first = u;
     }
+    // A step's rows before a table scanned: the others' hash tables are kept from step to step.
+    if (first < units.size() && is_tab(first) && !units[first].plan->index) {
+        for (size_t u = 0; u < units.size(); u++) {
+            if (!placeable(u) || is_lateral_unit(units[u].plan) || !reads_recursion(*units[u].plan)) continue;
+            first = u;
+            break;
+        }
+    }
     // A table read by an index before a table scanned.
     if (first < units.size() && is_tab(first)) {
         for (size_t u = 0; u < units.size(); u++) {
             if (is_tab(u) && placeable(u) && (units[u].plan->index || units[u].plan->part) && est[u] < est[first]) first = u;
+        }
+    }
+    // Few rows before a large table that is read by their values: a table scanned that is written first was read whole.
+    // A subquery's rows are taken for 1000, as elsewhere.
+    if (first < units.size() && is_tab(first) && !units[first].plan->index && !units[first].plan->part) {
+        const auto rows_at_most = [&](size_t u) {
+            const Plan* p = units[u].plan.get();
+            while (p->kind == PK::project && p->in) p = p->in.get();
+            return is_tab(u) || p->kind == PK::values ? est[u] : p->kind == PK::one ? 1 : int64_t(1000);
+        };
+        const size_t table = first;
+        for (size_t u = 0; u < units.size() && first == table; u++) {
+            if (u == table || is_ext(u) || !placeable(u) || is_lateral_unit(units[u].plan) || rows_at_most(u) * 8 > tab_size(table)) continue;
+            const auto before = map;
+            place(u);
+            const auto eqs = tab_eqs(table, true);
+            map = before;
+            width = 0;
+            joined = {};
+            if (eqs.empty()) continue;
+            if (units[table].plan->table->part_spec) {
+                const auto pr = choose_part_read(st, *units[table].plan->table, eqs, 0, {});
+                if (pr && pr->joined && pr->ix_joined) first = u;
+            }
+            else if (choose_index(st, *units[table].plan->table, eqs, 0, {}).ctr) first = u;
         }
     }
     if (first == units.size()) first = 0;
@@ -911,6 +1114,7 @@ Expected<PlanP> plan_block(StoreAccess& st, std::vector<Unit> units, std::vector
                 if (!pr || !pr->joined || left_est * 8 > tab_size(u) || (!pr->ix_joined && left_est * pr->est > tab_size(u) * 4)) continue;
                 left_est = std::max<int64_t>(1, left_est * pr->est);
                 auto sp = std::make_shared<Plan>(*units[u].plan);
+                sp->keyed = nullptr;
                 sp->part = std::move(pr);
                 auto j = std::make_shared<Plan>();
                 j->kind = PK::bind_join;
@@ -940,6 +1144,7 @@ Expected<PlanP> plan_block(StoreAccess& st, std::vector<Unit> units, std::vector
             left_est = std::max<int64_t>(1, left_est * ch.est);
             auto sp = std::make_shared<Plan>(*units[u].plan);
             sp->gin = nullptr;
+            sp->keyed = nullptr;
             sp->index = ch.ctr;
             sp->bind_cols = std::move(ch.cols);
             sp->exprs = std::move(ch.vals);
@@ -1056,6 +1261,7 @@ Expected<PlanP> plan_block(StoreAccess& st, std::vector<Unit> units, std::vector
         j->join = JoinKind::inner;
         j->in = plan;
         j->in2 = un.plan;
+        j->keep_build = same_each_run(*un.plan);
         j->types = plan->types;
         j->types.insert(j->types.end(), un.plan->types.begin(), un.plan->types.end());
         j->names = plan->names;
@@ -1104,16 +1310,17 @@ Expected<PlanP> plan_block(StoreAccess& st, std::vector<Unit> units, std::vector
         }
         plan = p;
     }
-    return plan;
+    return filtered_once(std::move(plan), once);
 }
 
-PlanP plan_outer_join(StoreAccess& st, JoinKind kind, PlanP lp, PlanP rp, BExprP cond, int lo, int mid, int width)
+Expected<PlanP> plan_outer_join(StoreAccess& st, JoinKind kind, PlanP lp, PlanP rp, BExprP cond, int lo, int mid, int width)
 {
     auto p = std::make_shared<Plan>();
     p->kind = PK::join;
     p->join = kind;
     p->in = lp;
     p->in2 = rp;
+    p->keep_build = same_each_run(*rp);
     p->types = lp->types;
     p->types.insert(p->types.end(), rp->types.begin(), rp->types.end());
     p->names = lp->names;
@@ -1190,7 +1397,7 @@ PlanP plan_outer_join(StoreAccess& st, JoinKind kind, PlanP lp, PlanP rp, BExprP
             }
         }
         const int64_t right_rows = table_rows(st, *rp->table);
-        const int64_t left_rows = lp->kind == PK::scan && lp->table && !lp->index && !lp->part ? table_rows(st, *lp->table) : 1000;
+        const int64_t left_rows = rows_of(st, *lp);
         // E2: a partitioned table's leaves by the left row's values.
         std::shared_ptr<const PartRead> pr;
         if (rp->table->part_spec && !(eqs.empty() && ranges.empty())) {
@@ -1232,6 +1439,27 @@ PlanP plan_outer_join(StoreAccess& st, JoinKind kind, PlanP lp, PlanP rp, BExprP
             p = j;
         }
     }
+    // The conditions of ON that read the padded table alone: on its rows, before the join (P1).
+    if (p->kind == PK::join && p->join == JoinKind::left && rp->kind == PK::scan && rp->table && !rest.empty()) {
+        std::vector<int> all(size_t(width), 0), right(size_t(width), 0);
+        for (int i = 0; i < width; i++) {
+            all[size_t(i)] = i - lo;
+            right[size_t(i)] = i - mid;
+        }
+        std::vector<BExprP> own, joined;
+        for (auto& c: rest) {
+            std::vector<int> slots;
+            slots_of(*c, slots);
+            if (slots.empty() ? settled(c) : moves_to(c, mid, width)) own.push_back(remap(c, right));
+            else joined.push_back(remap(c, all));
+        }
+        if (!own.empty()) {
+            const int w = width - mid;
+            LOGOS_TRY(p->in2, plan_block(st, {Unit{{rp, 0, w}, {}}}, std::move(own), w));
+            p->keep_build = same_each_run(*p->in2);
+            p->pred = joined.empty() ? BExprP{} : and_all(joined);
+        }
+    }
     return p;
 }
 
@@ -1240,6 +1468,21 @@ TargetRead plan_target_read(StoreAccess& st, const Table& t, const BExprP& where
     TargetRead r;
     if (t.part_spec) r.by_part = choose_part_read(st, t, column_equalities(where), SIZE_MAX, column_ranges(where));
     else r.by_index = choose_index(st, t, column_equalities(where), SIZE_MAX, column_ranges(where));
+    return r;
+}
+
+TargetRead plan_key_read(StoreAccess& st, const Table& t, const std::vector<int>& key)
+{
+    std::vector<std::pair<uint32_t, BExprP>> eqs;
+    for (size_t i = 0; i < key.size(); i++) eqs.emplace_back(uint32_t(key[i]), column_at(int(i), t.cols[size_t(key[i])].type));
+    TargetRead r;
+    if (t.part_spec) {
+        r.by_part = choose_part_read(st, t, eqs, SIZE_MAX, {});
+        if (r.by_part && !std::ranges::all_of(r.by_part->leaves, [&](const PartLeafRead& l) { return l.ix.ctr && l.ix.vals.size() == key.size(); })) r.by_part = nullptr;
+        return r;
+    }
+    r.by_index = choose_index(st, t, eqs, SIZE_MAX, {});
+    if (r.by_index.vals.size() != key.size()) r.by_index = {};
     return r;
 }
 

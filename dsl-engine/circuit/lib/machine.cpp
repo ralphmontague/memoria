@@ -1482,9 +1482,8 @@ void Machine::lasts(std::vector<size_t> relations)
     }
 }
 
-// A rule that made `relation` last is gone. It, and those that lasted because of it, are taken for
-// momentary until something else says no: so it does not matter that they rest on each other.
-void Machine::settle(size_t relation)
+// `relation` and those that may last because of it.
+std::set<size_t> Machine::lasting_by(size_t relation) const
 {
     std::set<size_t> region{relation};
     std::vector<size_t> open{relation};
@@ -1498,6 +1497,45 @@ void Machine::settle(size_t relation)
             }
         }
     }
+    return region;
+}
+
+// Whether `relation` lasts still, whatever became of one of its rules: it has rows from outside, or another rule that rests on
+// nothing that lasts because of it. Mostly the first rule looked at is one: of a relation with a million rules one can go
+// without a look at the others.
+bool Machine::stands(size_t relation) const
+{
+    if (known_[relation].given) {
+        return true;
+    }
+    std::optional<std::set<size_t>> region;
+    for (const uint64_t id: known_[relation].filled_by) {
+        const Kept& k = kept_.at(id);
+        if (k.momentary) {
+            continue;
+        }
+        const auto rests = [&](const Kept::Read& x) { return x.rests && !known_[x.relation].given; };
+        if (std::ranges::none_of(k.reads, rests)) {
+            return true;
+        }
+        if (!region) {
+            region = lasting_by(relation);
+        }
+        if (std::ranges::none_of(k.reads, [&](const Kept::Read& x) { return rests(x) && region->contains(x.relation); })) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// A rule that made `relation` last is gone. It, and those that lasted because of it, are taken for
+// momentary until something else says no: so it does not matter that they rest on each other.
+void Machine::settle(size_t relation)
+{
+    if (stands(relation)) {
+        return;
+    }
+    const std::set<size_t> region = lasting_by(relation);
     std::vector<size_t> last;
     std::map<size_t, uint64_t> lasting;
     for (const size_t r: region) {
@@ -1843,6 +1881,7 @@ Expected<void> Machine::remove_rule(ee::Rule rule, const std::string& file)
         program_.circuit().set_stage(known_[k.head].base, 0);
     }
     if (!k.momentary && kind(k.head) == RelKind::plain) {
+        known_.change(k.head).lasting--;
         settle(k.head);
     }
     if (demands_ && kind(k.head) == RelKind::plain) {

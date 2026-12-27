@@ -20,6 +20,7 @@
 #pragma once
 
 #include "internal.hpp"
+#include "../ir/chains.hpp"
 
 namespace memoria::sql {
 
@@ -283,19 +284,26 @@ template <class N> bool derive_coll(N& e)
 
 template <ScalarHandle E> E and_all(const std::vector<E>& cs)
 {
-    E r;
-    for (const auto& c: cs) {
-        if (!r) {
-            r = c;
-            continue;
-        }
-        auto a = new_scalar_like(r, BK::call, SqlType{TypeId::boolean});
+    auto both = [](const E& x, const E& y) -> E {
+        auto a = new_scalar_like(x, BK::call, SqlType{TypeId::boolean});
         a->set_fn(Fn::and_);
-        a->set_args({r, c});
+        a->set_args({x, y});
         derive_coll(*a);
         set_key(*a);
-        r = std::move(a);
+        return a;
+    };
+    if (cs.size() > LongChain) {
+        // (not as deep as the conditions are many)
+        auto part = [&](auto& self, size_t lo, size_t hi) -> E {
+            if (hi - lo == 1) return cs[lo];
+            const size_t mid = (lo + hi) / 2;
+            const E x = self(self, lo, mid);
+            return both(x, self(self, mid, hi));
+        };
+        return part(part, 0, cs.size());
     }
+    E r;
+    for (const auto& c: cs) r = r ? both(r, c) : c;
     return r;
 }
 

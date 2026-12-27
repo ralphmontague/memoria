@@ -1,0 +1,8 @@
+# type_modifiers.sql: the units known to differ from PostgreSQL 19 (docs/datalog-views-review.md, R10). No value differs.
+198    # the error's place, which PostgreSQL does not tell
+295    # nullif(varchar, unknown) is varchar, PostgreSQL's text
+534    # the assignment is told, in PostgreSQL only of a constant's
+548    # the same
+572    # the assignment is not told
+574    # no place
+576    # the assignment is not told

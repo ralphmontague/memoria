@@ -80,3 +80,5 @@
 {"jsonrpc": "2.0", "id": 79, "method": "tools/call", "params": {"name": "step", "arguments": {"time": 9223372036854775807}}}
 {"jsonrpc": "2.0", "id": 80, "method": "tools/call", "params": {"name": "step", "arguments": {}}}
 {"jsonrpc": "2.0", "id": 81, "method": "tools/call", "params": {"name": "step", "arguments": {"time": 9223372036854775807}}}
+{"jsonrpc": "2.0", "id": 82, "method": "tools/call", "params": {"name": "step", "arguments": {"text": "e(1, 2)."}}}
+{"jsonrpc": "2.0", "id": 83, "method": "tools/call", "params": {"name": "suppose", "arguments": {"facts": "e(1, 2)."}}}

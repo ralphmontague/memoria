@@ -630,6 +630,15 @@ std::string_view name_of(std::string_view s) noexcept
 
 }
 
+// A type's input for a variable or a record's field: a text too long for varchar(n) is an error, as an assignment's is,
+// where parse_value, an explicit cast's, cuts it.
+static Expected<Value> input_value(std::string_view text, SqlType t, TextPool& pool)
+{
+    if (!has_modifier(t)) return parse_value(text, t, pool);
+    LOGOS_TRY(const auto v, parse_value(text, unmodified(t), pool));
+    return cast(v, t, pool, true);
+}
+
 Expected<Value> parse_value(std::string_view text, SqlType t, TextPool& pool)
 {
     switch (t.id) {
@@ -893,7 +902,7 @@ Expected<Value> parse_value(std::string_view text, SqlType t, TextPool& pool)
                     vs.push_back(Value::null_of(fields[i].type.id));
                     continue;
                 }
-                LOGOS_TRY(auto v, parse_value(pool.keep(std::move(*texts[i])), fields[i].type, pool));
+                LOGOS_TRY(auto v, input_value(pool.keep(std::move(*texts[i])), fields[i].type, pool));
                 vs.push_back(v);
             }
             return Value::of_text(TypeId::record, pool.keep(make_record(vs)));
@@ -910,7 +919,7 @@ Expected<Value> cast(const Value& v, SqlType to, TextPool& pool, bool assignment
     }
     const TypeId from = v.type;
     if (from == TypeId::unknown) {
-        return parse_value(v.s, to, pool);
+        return assignment ? input_value(v.s, to, pool) : parse_value(v.s, to, pool);
     }
     // G9: "char" and the integers (i4tochar, chartoi4: the byte signed).
     if (to.id == TypeId::char_ && is_integer(from)) {
@@ -957,7 +966,8 @@ Expected<Value> cast(const Value& v, SqlType to, TextPool& pool, bool assignment
             LOGOS_TRY(auto image, varbit::coerce(any.s, to.id == TypeId::varbit, to.mod, !assignment));
             return Value::of_text(to.id, pool.keep(std::move(image)));
         }
-        return parse_value(from == TypeId::bpchar ? rtrim_spaces(v.s) : v.s, to, pool);
+        const std::string_view text = from == TypeId::bpchar ? rtrim_spaces(v.s) : v.s;
+        return assignment ? input_value(text, to, pool) : parse_value(text, to, pool);
     }
     if (from == TypeId::enum_ && to.id == TypeId::enum_) return v;   // one type's (the binder's)
     if (from == TypeId::range && to.id == TypeId::range) return v;   // G14: one type's (the binder's)

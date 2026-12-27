@@ -55,7 +55,7 @@ public:
     Expected<PlanP> rel(l4ir::Rel::Ref r)
     {
         if (!r) return lower_error("a relation of no kind");
-        if (!wants_.empty()) return rel_body(r);        // a plan of its own: what is asked is this reader's
+        if (!wants_.empty() || !under_.empty()) return rel_body(r);        // a plan of its own: what is asked is this reader's
         if (auto it = rels_.find(r.id()); it != rels_.end()) return it->second;
         LOGOS_TRY(PlanP p, rel_body(r));
         rels_.emplace(r.id(), p);
@@ -146,13 +146,230 @@ private:
         return wants;
     }
 
-    // `r` read by the values of `cols`, a frame's; null: that costs as much as all of it.
+    // `r`'s rows that `conds` are true of, read by the values of `cols`, a frame's; null: that costs as much as all of it.
     Expected<PlanP> by_values(l4ir::Rel::Ref r, const std::vector<SqlType>& types, const std::vector<std::pair<uint32_t, SqlType>>& cols,
-                              std::vector<Want> more = {})
+                              const std::vector<BExprP>& conds, std::vector<Want> more = {})
     {
         for (uint32_t i = 0; i < cols.size(); i++) more.push_back(want_of_frame(cols[i].first, types[cols[i].first], i, cols[i].second));
-        LOGOS_TRY(auto p, rel(r, std::move(more)));
+        LOGOS_TRY(auto p, lower_under(r, conds, std::move(more)));
         return found_by_frame(*p) ? p : PlanP{};
+    }
+
+    // ---- conditions on their way down (docs/sql-plan-conditions-design.md, P1)
+
+    std::vector<BExprP> under_;         // of the join or the projection lowered next: what its rows are asked to be; it computes them
+
+    static std::optional<l4ir::Join::Ref> unplanned_join(l4ir::Rel::Ref r)
+    {
+        auto j = r.get_if<l4ir::Join::Ref>();
+        if (!j || !j->unplanned() || j->dl()) return std::nullopt;
+        return *j;
+    }
+
+    static bool is_apply(l4ir::Rel::Ref r) { return bool(r.get_if<l4ir::Apply::Ref>()); }
+
+    // `e`'s slots moved by `by`: those of a row of `width`.
+    static BExprP moved(const BExprP& e, int by, int width)
+    {
+        std::vector<int> map(static_cast<size_t>(width));
+        for (int i = 0; i < width; i++) map[size_t(i)] = i + by;
+        return remap(e, map);
+    }
+
+    // The kind of an outer join with the slots [lo, mid) and [mid, hi), of whose rows `conds` are asked: one that refuses
+    // the rows padded on a side makes them needless.
+    static JoinKind reduced(JoinKind k, const std::vector<BExprP>& conds, int lo, int mid, int hi)
+    {
+        auto refused = [&](int a, int b) { return std::ranges::any_of(conds, [&](const BExprP& c) { return refuses_nulls(c, a, b); }); };
+        if ((k == JoinKind::left || k == JoinKind::full) && refused(mid, hi)) k = k == JoinKind::left ? JoinKind::inner : JoinKind::right;
+        if ((k == JoinKind::right || k == JoinKind::full) && refused(lo, mid)) k = k == JoinKind::right ? JoinKind::inner : JoinKind::left;
+        return k == JoinKind::cross ? JoinKind::inner : k;
+    }
+
+    // Whether a condition says nothing of the rows it is computed on, by an error or otherwise: below a view it is computed
+    // on rows that the view does not show.
+    static bool harmless(const BExprP& e)
+    {
+        const auto all = [](const std::vector<BExprP>& v) { return std::ranges::all_of(v, harmless); };
+        switch (e->kind) {
+            case BK::constant: case BK::param: case BK::column: case BK::outer: return true;
+            case BK::is_null: case BK::is_bool: case BK::is_distinct: case BK::in_list: return all(e->args) && all(e->items);
+            case BK::cast: return is_integer(e->type.id) && is_integer(e->args[0]->type.id) && plain_column(e) && harmless(e->args[0]);
+            case BK::call:
+                switch (e->fn) {
+                    case Fn::and_: case Fn::or_: case Fn::not_: case Fn::eq: case Fn::ne: case Fn::lt: case Fn::le: case Fn::gt: case Fn::ge: return all(e->args);
+                    default: return false;
+                }
+            default: return false;
+        }
+    }
+
+    // `r`'s rows that `conds` (steady, over its columns, each reading some) are true of: computed on the way as far below as
+    // they can be, and nowhere again.
+    Expected<PlanP> lower_under(l4ir::Rel::Ref r, std::vector<BExprP> conds, std::vector<Want> wants)
+    {
+        if (conds.empty() || !env_.st) {
+            LOGOS_TRY(auto p, rel(r, std::move(wants)));
+            return filtered(std::move(p), conds);
+        }
+        if (unplanned_join(r)) {
+            under_ = std::move(conds);
+            return rel(r, std::move(wants));
+        }
+        const int w = int(l4::width(r));
+        if (auto g = r.get_if<l4ir::Get::Ref>(); g && !g->dl()) {
+            for (const Want& x: wants) conds.push_back(x.eq);
+            LOGOS_TRY(auto p, rel(r));
+            return plan_block(*env_.st, {Unit{{std::move(p), 0, w}, {}}}, std::move(conds), w);
+        }
+        for (const auto& c: conds) wants_of(c, 0, w, wants);
+        if (auto m = r.get_if<l4ir::Map::Ref>()) {
+            const auto body = m->input();
+            const auto j = body.get_if<l4ir::Join::Ref>();
+            if (!j || !j->dl()) {
+                LOGOS_TRY(const auto exprs, list(m->scalars()));
+                std::vector<BExprP> here;
+                for (auto& c: conds) {
+                    std::vector<int> slots;
+                    slots_of(*c, slots);
+                    const bool below = harmless(c) && std::ranges::all_of(slots, [&](int i) { return exprs[size_t(i)]->kind == BK::column; });
+                    (below ? under_ : here).push_back(std::move(c));
+                }
+                LOGOS_TRY(auto p, rel(r, std::move(wants)));
+                return filtered(std::move(p), here);
+            }
+        }
+        LOGOS_TRY(auto p, rel(r, std::move(wants)));
+        return filtered(std::move(p), conds);
+    }
+
+    // An unplanned join, its rows that `under` are true of.
+    Expected<PlanP> joined(const l4ir::Join::Ref& n, std::vector<BExprP> under, const std::vector<Want>& wants)
+    {
+        const auto ins = n.inputs();
+        const JoinKind kind = JoinKind(n.kind());
+        if (!n.pair() && (kind == JoinKind::inner || kind == JoinKind::cross)) {
+            LOGOS_TRY(auto cs, list(n.preds()));
+            cs.append_range(std::move(under));
+            std::vector<l4ir::Rel::Ref> rs;
+            for (size_t i = 0; i < ins.size(); i++) rs.push_back(ins[i]);
+            return block(std::move(rs), std::move(cs), wants);
+        }
+        if (ins.size() != 2) return lower_error("an unplanned join of two inputs, not two");
+        const int lw = int(l4::width(ins[0])), width = lw + int(l4::width(ins[1]));
+        LOGOS_TRY(auto cond, opt(n.pred()));
+        std::vector<BExprP> on;
+        if (cond) conjuncts_of(cond, on);
+        std::vector<BExprP> all = under;
+        for (const Want& w: wants) all.push_back(w.eq);
+        const JoinKind k = reduced(kind, all, 0, lw, width);
+        const bool lateral = is_apply(ins[0]) || is_apply(ins[1]);
+        if (k == JoinKind::inner && !lateral) {
+            on.append_range(std::move(under));
+            return block({ins[0], ins[1]}, std::move(on), wants);
+        }
+        std::vector<Unit> units;
+        for (size_t i = 0; i < 2; i++) {
+            const int at = i ? lw : 0, end = i ? width : lw;
+            const bool padded = k == JoinKind::full || k == (i ? JoinKind::left : JoinKind::right);     // its rows padded, or not all matched
+            const bool kept = k == JoinKind::full || k == (i ? JoinKind::right : JoinKind::left);
+            const auto side = ins[i];
+            // A table that is padded is read by the rows of the other side, if at all: the conditions are plan_outer_join's.
+            const bool table = k == JoinKind::left && padded && side.get_if<l4ir::Get::Ref>();
+            // What is asked of the join holds for the rows of a side that it does not pad, and ON for those of a side that it does not keep.
+            std::vector<BExprP> own;
+            auto take = [&](std::vector<BExprP>& from) {
+                std::erase_if(from, [&](const BExprP& c) {
+                    if (!moves_to(c, at, end)) return false;
+                    own.push_back(moved(c, -at, width));
+                    return true;
+                });
+            };
+            if (!is_apply(side)) {
+                if (!padded) take(under);
+                if (!kept && !table) take(on);
+            }
+            std::vector<Want> asked;
+            if (!padded) asked = between(wants, size_t(at), size_t(end));
+            if (!kept && !table) {
+                for (const auto& c: on) wants_of(c, at, end, asked);
+            }
+            LOGOS_TRY(auto u, lower_under(side, std::move(own), std::move(asked)));
+            units.push_back(Unit{{std::move(u), at, end}, {}});
+        }
+        LOGOS_TRY(auto p, plan_outer_join(*env_.st, k, units[0].plan, units[1].plan, on.empty() ? BExprP{} : binder_impl::and_all(on), 0, lw, width));
+        return filtered(std::move(p), under);
+    }
+
+    // An inner join of `ins`, its conjuncts `cs` over their columns side by side.
+    Expected<PlanP> block(std::vector<l4ir::Rel::Ref> ins, std::vector<BExprP> cs, const std::vector<Want>& wants)
+    {
+        for (const Want& w: wants) cs.push_back(w.eq);
+        // An input that is an inner join itself, or an outer one that need not be: its inputs are this one's.
+        int width = 0;
+        for (const auto& x: ins) width += int(l4::width(x));
+        for (size_t i = 0, at = 0; i < ins.size();) {
+            const int w = int(l4::width(ins[i]));
+            const auto j = unplanned_join(ins[i]);
+            if (j) {
+                const auto js = j->inputs();
+                bool lateral = false;
+                for (size_t c = 0; c < js.size(); c++) lateral |= is_apply(js[c]);
+                const JoinKind kind = JoinKind(j->kind());
+                const bool block = !j->pair() && (kind == JoinKind::inner || kind == JoinKind::cross);
+                const int lw = int(l4::width(js[0]));
+                if (!lateral && (block || reduced(kind, cs, int(at), int(at) + lw, int(at) + w) == JoinKind::inner)) {
+                    std::vector<BExprP> own;
+                    if (block) { LOGOS_TRY(own, list(j->preds())); }
+                    else {
+                        LOGOS_TRY(auto cond, opt(j->pred()));
+                        if (cond) conjuncts_of(cond, own);
+                    }
+                    for (const auto& c: own) cs.push_back(moved(c, int(at), w));
+                    std::vector<l4ir::Rel::Ref> more;
+                    for (size_t c = 0; c < js.size(); c++) more.push_back(js[c]);
+                    ins.erase(ins.begin() + ptrdiff_t(i));
+                    ins.insert(ins.begin() + ptrdiff_t(i), more.begin(), more.end());
+                    // What came with it may refuse the rows that one before it pads.
+                    i = at = 0;
+                    continue;
+                }
+            }
+            at += size_t(w);
+            i++;
+        }
+        std::vector<Unit> units;
+        int at = 0;
+        for (const auto& x: ins) {
+            const int w = int(l4::width(x));
+            if (x.get_if<l4ir::Get::Ref>() || x.get_if<l4ir::Apply::Ref>()) {
+                LOGOS_TRY(auto u, rel(x));
+                units.push_back(Unit{{std::move(u), at, at + w}, {}});
+                at += w;
+                continue;
+            }
+            std::vector<BExprP> own;
+            if (unplanned_join(x) || x.get_if<l4ir::Map::Ref>()) {
+                const bool view = !unplanned_join(x);
+                std::erase_if(cs, [&](const BExprP& c) {
+                    if (!moves_to(c, at, at + w) || (view && !harmless(c))) return false;
+                    own.push_back(moved(c, -at, width));
+                    return true;
+                });
+            }
+            std::vector<Want> asked;
+            for (const auto& c: cs) wants_of(c, at, at + w, asked);
+            LOGOS_TRY(auto u, lower_under(x, own, asked));
+            std::function<Expected<PlanP>(const std::vector<std::pair<uint32_t, SqlType>>&)> by;
+            // Run in a frame of the join's, it cannot read the one around.
+            if (!reads_frame(*u)) {
+                std::erase_if(asked, [&](const Want& a) { return reads_frame(a.val); });
+                by = [this, x, types = u->types, own, asked](const std::vector<std::pair<uint32_t, SqlType>>& cols) { return by_values(x, types, cols, own, asked); };
+            }
+            units.push_back(Unit{{std::move(u), at, at + w}, std::move(by)});
+            at += w;
+        }
+        return plan_block(*env_.st, std::move(units), std::move(cs), at);
     }
 
     // ---- P6: Datalog's rules
@@ -378,6 +595,7 @@ private:
     Expected<PlanP> rel_body(l4ir::Rel::Ref r)
     {
         const auto wants = std::exchange(wants_, {});
+        auto under = std::exchange(under_, {});
         auto p = std::make_shared<Plan>();
         Plan& q = *p;   // an unplanned join's plan is the planner's: `p` then another node
         auto in = [&](l4ir::Rel::Ref x) -> Expected<PlanP> { return rel(x); };
@@ -434,7 +652,7 @@ private:
                     for (const Want& w: wants) cs.push_back(w.eq);
                     LOGOS_TRY(auto by, plan_block(*env_.st, {Unit{{p, 0, int(q.types.size())}, {}}}, std::move(cs), int(q.types.size())));
                     const Plan& read = by->kind == PK::filter ? *by->in : *by;
-                    if (read.kind == PK::scan && (read.index || read.part)) p = std::move(by);
+                    if (read.kind == PK::scan && (read.index || read.part || read.keyed)) p = std::move(by);
                 }
                 return {};
             },
@@ -460,7 +678,14 @@ private:
                     return {};
                 }
                 LOGOS_TRY(q.exprs, list(n.scalars()));
-                LOGOS_TRY(q.in, rel(n.input(), through(wants, q.exprs)));
+                if (under.empty()) {
+                    LOGOS_TRY(q.in, rel(n.input(), through(wants, q.exprs)));
+                    return {};
+                }
+                std::vector<int> from(q.exprs.size(), 0);   // (lower_under's: all of plain columns)
+                for (size_t i = 0; i < from.size(); i++) from[i] = q.exprs[i]->kind == BK::column ? q.exprs[i]->index : 0;
+                for (auto& c: under) c = remap(c, from);
+                LOGOS_TRY(q.in, lower_under(n.input(), std::move(under), through(wants, q.exprs)));
                 return {};
             },
             [&](const l4ir::Join::Ref& n) -> Expected<void> {
@@ -469,53 +694,7 @@ private:
                 if (n.unplanned()) {
                     // P3: the planner's.
                     if (!env_.st) return lower_error("an unplanned join without a store to plan it by");
-                    std::vector<Unit> units;
-                    int at = 0;
-                    const JoinKind k = JoinKind(n.kind());
-                    if (n.pair() || (k != JoinKind::inner && k != JoinKind::cross)) {
-                        if (ins.size() != 2) return lower_error("an unplanned join of two inputs, not two");
-                        LOGOS_TRY(auto cond, opt(n.pred()));
-                        // What is asked of the join holds for the rows of a side that it keeps, and ON for those of a side that it does not.
-                        for (size_t i = 0; i < 2; i++) {
-                            const int w = int(l4::width(ins[i]));
-                            const bool outer = k == JoinKind::full || k == (i ? JoinKind::left : JoinKind::right);     // its rows padded, or not all matched
-                            const bool kept = k == JoinKind::full || k == (i ? JoinKind::right : JoinKind::left);
-                            const auto side = ins[i];
-                            std::vector<Want> asked;
-                            if (!outer) asked = between(wants, size_t(at), size_t(at + w));
-                            // A table that is padded is read by the rows of the other side, if at all.
-                            if (!kept && cond && !(outer && side.get_if<l4ir::Get::Ref>())) wants_of(cond, at, at + w, asked);
-                            LOGOS_TRY(auto u, rel(side, std::move(asked)));
-                            units.push_back(Unit{{std::move(u), at, at + w}, {}});
-                            at += w;
-                        }
-                        p = plan_outer_join(*env_.st, k, units[0].plan, units[1].plan, std::move(cond), 0, units[0].hi, at);
-                        return {};
-                    }
-                    LOGOS_TRY(auto cs, list(n.preds()));
-                    for (const Want& w: wants) cs.push_back(w.eq);
-                    for (size_t i = 0; i < ins.size(); i++) {
-                        const auto x = ins[i];
-                        const int w = int(l4::width(x));
-                        if (x.get_if<l4ir::Get::Ref>() || x.get_if<l4ir::Apply::Ref>()) {
-                            LOGOS_TRY(auto u, in(x));
-                            units.push_back(Unit{{std::move(u), at, at + w}, {}});
-                            at += w;
-                            continue;
-                        }
-                        std::vector<Want> asked;
-                        for (const auto& c: cs) wants_of(c, at, at + w, asked);
-                        LOGOS_TRY(auto u, rel(x, asked));
-                        std::function<Expected<PlanP>(const std::vector<std::pair<uint32_t, SqlType>>&)> by;
-                        // Run in a frame of the join's, it cannot read the one around.
-                        if (!reads_frame(*u)) {
-                            std::erase_if(asked, [&](const Want& a) { return reads_frame(a.val); });
-                            by = [this, x, types = u->types, asked](const std::vector<std::pair<uint32_t, SqlType>>& cols) { return by_values(x, types, cols, asked); };
-                        }
-                        units.push_back(Unit{{std::move(u), at, at + w}, std::move(by)});
-                        at += w;
-                    }
-                    LOGOS_TRY(p, plan_block(*env_.st, std::move(units), std::move(cs), at));
+                    LOGOS_TRY(p, joined(n, std::move(under), wants));
                     return {};
                 }
                 common(q, n);
@@ -685,7 +864,7 @@ private:
                 LOGOS_TRY(q.question, engine->question(q, [&](size_t table, const std::vector<uint32_t>& cols) -> Expected<PlanP> {
                     std::vector<std::pair<uint32_t, SqlType>> values;
                     for (const uint32_t c: cols) values.emplace_back(c, q.inputs[table]->types[c]);
-                    return by_values(n.inputs()[table], q.inputs[table]->types, values);
+                    return by_values(n.inputs()[table], q.inputs[table]->types, values, {});
                 }));
                 if (!q.question) {
                     q.bind_cols.clear();
@@ -865,6 +1044,8 @@ public:
         if (auto d = part(a->part.get(), b->part.get(), at + ".part"); !d.empty()) return d;
         D(jit)
         D(count_rows)
+        D(once)
+        D(keep_build)
 #undef D
         auto x = [&](const BExprP& ea, const BExprP& eb, const char* f) { return expr(ea.get(), eb.get(), at + "." + f); };
         auto xs = [&](const std::vector<BExprP>& ea, const std::vector<BExprP>& eb, const std::string& f) { return exprs(ea, eb, at + "." + f); };

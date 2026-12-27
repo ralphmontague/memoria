@@ -65,6 +65,15 @@ bool found_by_frame(const Plan& p);
 // The rows of the tables that it reads, estimated as if it read them whole.
 int64_t plan_rows(StoreAccess& st, const Plan& p);
 
+// ---- where conditions are computed (docs/sql-plan-conditions-design.md)
+
+// Whether a row whose slots [lo, hi) are all NULL is one that `cond` is not true of. False: nobody can say.
+bool refuses_nulls(const BExprP& cond, int lo, int hi);
+// Whether `cond` may be computed below a join, on the rows of its side with the slots [lo, hi): it reads some of them and
+// no others, and is the same however often it is computed.
+bool moves_to(const BExprP& cond, int lo, int hi);
+PlanP filtered(PlanP in, const std::vector<BExprP>& conds);
+
 // A LATERAL unit of a block (a lateral node without its input; its frame's values over the
 // block's row), and that unit joined to `in` (null: alone), its frame's values remapped to
 // in's row.
@@ -115,7 +124,7 @@ Expected<PlanP> plan_block(StoreAccess& st, std::vector<Unit> units, std::vector
 // over the canonical row, its sides' slots [lo, mid) and [mid, width). Its hash keys (the
 // equalities between the sides), the rest its predicate; a LEFT join of a table read by an
 // index or by its partitions per left row when that is cheaper.
-PlanP plan_outer_join(StoreAccess& st, JoinKind kind, PlanP lp, PlanP rp, BExprP cond, int lo, int mid, int width);
+Expected<PlanP> plan_outer_join(StoreAccess& st, JoinKind kind, PlanP lp, PlanP rp, BExprP cond, int lo, int mid, int width);
 
 // An UPDATE's or a DELETE's target read by WHERE (C5): the index its equalities and ranges
 // bind, or a partitioned table's leaves.
@@ -124,6 +133,9 @@ struct TargetRead {
     std::shared_ptr<const PartRead> by_part;
 };
 TargetRead plan_target_read(StoreAccess& st, const Table& t, const BExprP& where);
+// The target's rows found by the values of its columns `key`, slots 0.. of the row that the read is given; an empty one: no
+// index has all of them.
+TargetRead plan_key_read(StoreAccess& st, const Table& t, const std::vector<int>& key);
 
 // ---- Datalog's rules (P6)
 

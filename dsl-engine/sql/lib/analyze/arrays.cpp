@@ -55,7 +55,7 @@ Expected<SExpr> Binder::array_expr(ExprRef e, Scope& s)
             }
             if (typed.empty()) return sql_error("42P18", "cannot determine type of empty array");
             LOGOS_TRY(typed, unify(std::move(typed), "ARRAY"));
-            const SqlType at = typed[0]->get_type();
+            const SqlType at = united_type(typed);
             for (auto& x: xs) {
                 LOGOS_TRY(x, coerce(x, at));
             }
@@ -64,7 +64,7 @@ Expected<SExpr> Binder::array_expr(ExprRef e, Scope& s)
         SqlType t{TypeId::unknown};
         if (!xs.empty()) {
             LOGOS_TRY(xs, unify(std::move(xs), "ARRAY"));
-            t = elem_type_of(xs[0]->get_type());
+            t = elem_type_of(united_type(xs));
         }
         // ARRAY[] has no element type until a cast gives it one (PostgreSQL:
         // "cannot determine type of empty array" without the cast).
@@ -210,12 +210,12 @@ Expected<SExpr> Binder::any_all_rest(ExprRef e, SExpr x, SExpr a, Scope& s)
         return r;
     }
     if (is_unknown(a)) {
-        LOGOS_TRY(a, coerce(a, SqlType::array_of(elem_type_of(x->get_type()))));
+        LOGOS_TRY(a, coerce(a, SqlType::array_of(unmodified(elem_type_of(x->get_type())))));
     }
     if (a->get_type().id != TypeId::array) {
         return sql_error("42809", std::format("op ANY/ALL (array) requires array on right side"));
     }
-    SqlType elem = a->get_type().element();
+    SqlType elem = unmodified(a->get_type().element());
     if (elem.id == TypeId::unknown) elem = elem_type_of(x->get_type());
     if (is_unknown(x)) {
         LOGOS_TRY(x, coerce(x, elem));
@@ -331,10 +331,10 @@ Expected<SExpr> Binder::array_binop(std::string_view op, SExpr a, SExpr b)
     // An unknown literal beside an array is an array of its type (PostgreSQL's
     // anyarray resolution).
     if (is_unknown(a) && b->get_type().id == TypeId::array) {
-        LOGOS_TRY(a, coerce(a, b->get_type().elem == TypeId::unknown ? SqlType::array_of(SqlType{TypeId::text}) : SqlType::array_of(b->get_type().element())));
+        LOGOS_TRY(a, coerce(a, b->get_type().elem == TypeId::unknown ? SqlType::array_of(SqlType{TypeId::text}) : SqlType::array_of(unmodified(b->get_type().element()))));
     }
     if (is_unknown(b) && a->get_type().id == TypeId::array) {
-        LOGOS_TRY(b, coerce(b, a->get_type().elem == TypeId::unknown ? SqlType::array_of(SqlType{TypeId::text}) : SqlType::array_of(a->get_type().element())));
+        LOGOS_TRY(b, coerce(b, a->get_type().elem == TypeId::unknown ? SqlType::array_of(SqlType{TypeId::text}) : SqlType::array_of(unmodified(a->get_type().element()))));
     }
     const bool aa = a->get_type().id == TypeId::array, ba = b->get_type().id == TypeId::array;
     // Both arrays in their elements' common type.
@@ -370,7 +370,7 @@ Expected<SExpr> Binder::array_binop(std::string_view op, SExpr a, SExpr b)
         // array || element, element || array: the element in the array's type.
         SExpr arr = aa ? a : b;
         SExpr el = aa ? b : a;
-        SqlType et = arr->get_type().element();
+        SqlType et = unmodified(arr->get_type().element());
         if (et.id == TypeId::unknown) et = elem_type_of(el->get_type());
         if (is_unknown(el)) {
             LOGOS_TRY(el, coerce(el, et));
@@ -379,8 +379,9 @@ Expected<SExpr> Binder::array_binop(std::string_view op, SExpr a, SExpr b)
         if (!ct) return no_operator(op, a->get_type(), b->get_type());
         LOGOS_TRY(el, coerce(el, *ct));
         LOGOS_TRY(arr, coerce(arr, SqlType::array_of(*ct)));
-        if (aa) return call(Fn::array_append, arr->get_type(), {arr, el});
-        return call(Fn::array_prepend, arr->get_type(), {el, arr});
+        // (no typmod: the element need not have it, and a function's result has none)
+        if (aa) return call(Fn::array_append, unmodified(arr->get_type()), {arr, el});
+        return call(Fn::array_prepend, unmodified(arr->get_type()), {el, arr});
     }
     return no_operator(op, a->get_type(), b->get_type());
 }
@@ -424,10 +425,10 @@ Expected<SExpr> Binder::array_func(const std::string& name, std::vector<SExpr>& 
         if (name == "array_cat") {
             // H-R8: anycompatiblearray twice: an unknown one the other's type.
             if (is_unknown(args[0]) && !is_unknown(args[1]) && args[1]->get_type().id == TypeId::array) {
-                LOGOS_TRY(args[0], coerce(args[0], args[1]->get_type()));
+                LOGOS_TRY(args[0], coerce(args[0], unmodified(args[1]->get_type())));
             }
             if (is_unknown(args[1]) && !is_unknown(args[0]) && args[0]->get_type().id == TypeId::array) {
-                LOGOS_TRY(args[1], coerce(args[1], args[0]->get_type()));
+                LOGOS_TRY(args[1], coerce(args[1], unmodified(args[0]->get_type())));
             }
             LOGOS_TRY_VOID(array_arg(0));
             LOGOS_TRY_VOID(array_arg(1));
@@ -437,7 +438,7 @@ Expected<SExpr> Binder::array_func(const std::string& name, std::vector<SExpr>& 
             LOGOS_TRY_VOID(array_arg(a));
             // anycompatible: an unknown one is an element, not an array as to `||`.
             if (is_unknown(args[1 - a])) {
-                LOGOS_TRY(args[1 - a], coerce(args[1 - a], args[a]->get_type().element()));
+                LOGOS_TRY(args[1 - a], coerce(args[1 - a], unmodified(args[a]->get_type().element())));
             }
         }
         return array_binop("||", args[0], args[1]);
@@ -446,10 +447,10 @@ Expected<SExpr> Binder::array_func(const std::string& name, std::vector<SExpr>& 
     auto array_and_elem = [&](size_t ai, size_t ei) -> Expected<void> {
         // anycompatiblearray, anycompatible: an unknown array of the element's type.
         if (is_unknown(args[ai]) && !is_unknown(args[ei])) {
-            LOGOS_TRY(args[ai], coerce(args[ai], SqlType::array_of(SqlType{args[ei]->get_type().id, args[ei]->get_type().mod})));
+            LOGOS_TRY(args[ai], coerce(args[ai], SqlType::array_of(unmodified(args[ei]->get_type()))));
         }
         LOGOS_TRY_VOID(array_arg(ai));
-        SqlType et = args[ai]->get_type().element();
+        SqlType et = unmodified(args[ai]->get_type().element());
         if (is_unknown(args[ei])) {
             LOGOS_TRY(args[ei], coerce(args[ei], et));
         }
@@ -470,9 +471,9 @@ Expected<SExpr> Binder::array_func(const std::string& name, std::vector<SExpr>& 
     if ((name == "array_remove" && args.size() == 2) || (name == "array_replace" && args.size() == 3)) {
         LOGOS_TRY_VOID(array_and_elem(0, 1));
         if (args.size() == 3) {
-            LOGOS_TRY(args[2], coerce(args[2], args[0]->get_type().element()));
+            LOGOS_TRY(args[2], coerce(args[2], unmodified(args[0]->get_type().element())));
         }
-        return call(name == "array_remove" ? Fn::array_remove : Fn::array_replace, args[0]->get_type(), args);
+        return call(name == "array_remove" ? Fn::array_remove : Fn::array_replace, unmodified(args[0]->get_type()), args);
     }
     if (name == "array_dims" && args.size() == 1) {
         LOGOS_TRY_VOID(array_arg(0));
@@ -485,7 +486,7 @@ Expected<SExpr> Binder::array_func(const std::string& name, std::vector<SExpr>& 
             if (!is_unknown(args[i]) && args[i]->get_type().id != TypeId::boolean) return nofn();
             LOGOS_TRY(args[i], coerce(args[i], SqlType{TypeId::boolean}));
         }
-        return call(Fn::array_sort, args[0]->get_type(), args);
+        return call(Fn::array_sort, unmodified(args[0]->get_type()), args);
     }
     if ((name == "array_shuffle" && args.size() == 1) || (name == "array_sample" && args.size() == 2)) {
         LOGOS_TRY_VOID(array_arg(0));
@@ -493,7 +494,7 @@ Expected<SExpr> Binder::array_func(const std::string& name, std::vector<SExpr>& 
             LOGOS_TRY_VOID(int_arg(1));
         }
         // Volatile: each call its own (random()'s).
-        auto r = call(name == "array_shuffle" ? Fn::array_shuffle : Fn::array_sample, args[0]->get_type(), args);
+        auto r = call(name == "array_shuffle" ? Fn::array_shuffle : Fn::array_sample, unmodified(args[0]->get_type()), args);
         auto c = clone(r);
         own_key(c);
         return c;
@@ -508,7 +509,7 @@ Expected<SExpr> Binder::array_func(const std::string& name, std::vector<SExpr>& 
         if (args.size() == 2) {
             LOGOS_TRY_VOID(int_arg(1));
         }
-        return call(name == "trim_array" ? Fn::trim_array : Fn::array_reverse, args[0]->get_type(), args);
+        return call(name == "trim_array" ? Fn::trim_array : Fn::array_reverse, unmodified(args[0]->get_type()), args);
     }
     if (name == "array_fill" && (args.size() == 2 || args.size() == 3)) {
         if (is_unknown(args[0])) {
@@ -522,7 +523,7 @@ Expected<SExpr> Binder::array_func(const std::string& name, std::vector<SExpr>& 
             if (args[i]->get_type().id != TypeId::array || !(is_integer(args[i]->get_type().elem))) return nofn();
             LOGOS_TRY(args[i], coerce(args[i], SqlType::array_of(i4)));
         }
-        return call(Fn::array_fill, SqlType::array_of(elem_type_of(args[0]->get_type())), args);
+        return call(Fn::array_fill, SqlType::array_of(unmodified(elem_type_of(args[0]->get_type()))), args);
     }
     if (name == "array_to_string" && (args.size() == 2 || args.size() == 3)) {
         LOGOS_TRY_VOID(array_arg(0));

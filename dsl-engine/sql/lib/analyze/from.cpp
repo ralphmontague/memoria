@@ -1050,7 +1050,7 @@ Expected<RExpr> Binder::from_item(RangeRef t, Scope& s, std::vector<SExpr>& conj
         if (resolutions) [[unlikely]] resolutions->columns[t.id()] = using_cols;   // M3 Q2: a join's, its USING columns
         for (size_t i = 0; i < merged.size(); i++) {
             LOGOS_TRY(auto both, unify({merged[i].first, merged[i].second}, "JOIN/USING"));
-            const SqlType type = both[0]->get_type();
+            const SqlType type = united_type(both);
             auto c = call(Fn::coalesce, type, std::move(both));
             m.cols.push_back(using_cols[i]);
             m.types.push_back(c->get_type());
