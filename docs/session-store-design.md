@@ -977,6 +977,16 @@ bound to the application thread that began it. SS6e gives them a reactor.
   callbacks on the caller's thread and a call from one refused with 55000; a forked child
   refused with MSQL_MISUSE); the bindings' suites and msql's run on the reactors as they are.
 
+- **A lost wake-up, fixed 2026-12-27.** A call hung about once in 10,000 runs of msql's
+  `\copy`: the caller's word already said DONE (or CALLBACK), the caller slept on it.
+  libstdc++'s `notify_one()` (GCC 16.2) reads its count of waiters with a plain load and
+  wakes no one at 0; after a release store the load may come before the store is seen,
+  while the caller counts itself and reads the old word. The word is stored seq_cst now
+  (`Call::tell_caller`; one `xchg` for a `mov`). What a fiber waits on goes by the
+  reactors' wake words, whose read-modify-writes have the barrier. Test:
+  `msql.embedded_calls`, 400,000 calls with writes to cold memory before each wake-up; the
+  code before it stops within some 10,000.
+
 ### 7.4 Stages
 
 | stage | content |

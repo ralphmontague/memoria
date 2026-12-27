@@ -41,6 +41,10 @@ private:
     friend bool run(int, std::function_ref<void(Call&)>) noexcept;
 
     enum : uint32_t { RUNNING, CALLBACK, DONE };
+
+    // The state the calling thread waits for, and its wake-up.
+    void tell_caller(uint32_t state) noexcept;
+
     std::atomic<uint32_t> state_{RUNNING};
     std::function_ref<void()>* callback_{};
     fibers::FiberContext* fiber_{};

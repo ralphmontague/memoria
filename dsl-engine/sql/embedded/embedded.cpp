@@ -143,8 +143,7 @@ bool run(int home, std::function_ref<void(Call&)> fn) noexcept
     app->send_message(home, reactor::make_one_way_lambda_message(home, [&call, fn]() {
         fn(call);
         // The caller may free `call` once it sees DONE.
-        call.state_.store(Call::DONE, std::memory_order_release);
-        call.state_.notify_one();
+        call.tell_caller(Call::DONE);
     }));
     while (true) {
         uint32_t s = call.state_.load(std::memory_order_acquire);
@@ -164,6 +163,17 @@ bool run(int home, std::function_ref<void(Call&)> fn) noexcept
     return true;
 }
 
+// seq_cst, not release: libstdc++'s notify_one() first reads its count of waiters with a
+// plain load (GCC 16.2, __notify_impl) and wakes no one at 0. After a release store that load
+// may come before the store is seen: the caller counts itself, reads the old state and sleeps,
+// and nothing wakes it (tests/msql/embedded_calls_test.cpp). An atomic read-modify-write before
+// a notify has the barrier on x86-64 whatever its order (the reactor's WakeWord, inbox).
+void Call::tell_caller(uint32_t state) noexcept
+{
+    state_.store(state, std::memory_order_seq_cst);
+    state_.notify_one();
+}
+
 void Call::on_caller(std::function_ref<void()> fn) noexcept
 {
     if (in_place_) {
@@ -176,8 +186,7 @@ void Call::on_caller(std::function_ref<void()> fn) noexcept
     cpu_ = r.cpu();
     // The resume is a message: it is taken by the event loop, which runs
     // after this fiber suspends (nothing yields in between).
-    state_.store(CALLBACK, std::memory_order_release);
-    state_.notify_one();
+    tell_caller(CALLBACK);
     r.suspend_fiber("embedded: the caller's callback");
 }
 

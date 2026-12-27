@@ -31,6 +31,12 @@ foreach(file ${MSQL_TEST_SCRIPTS})
   set_tests_properties(msql.${ext}.${name} PROPERTIES LABELS msql TIMEOUT 300)
 endforeach()
 
+# The calls msql's local mode and the C API make to their reactors: no wake-up lost.
+add_executable(msql_embedded_calls_test embedded_calls_test.cpp)
+target_link_libraries(msql_embedded_calls_test PRIVATE MemoriaSqlEmbedded)
+add_test(NAME msql.embedded_calls COMMAND msql_embedded_calls_test)
+set_tests_properties(msql.embedded_calls PROPERTIES LABELS msql TIMEOUT 120)
+
 # A model's session (docs/reeve-design.md, 11): mcp_session.jsonl is what it sends, its answers reviewed.
 add_test(NAME msql.mcp_session
   COMMAND ${CMAKE_COMMAND}
